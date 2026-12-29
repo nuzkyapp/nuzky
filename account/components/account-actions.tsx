@@ -42,7 +42,7 @@ export function PasswordForm({ email, hasPassword }: { email: string; hasPasswor
             onChange={(e) => setCurrent(e.target.value)}
           />
         ) : (
-          <Note>Set a password to also sign in with your email address.</Note>
+          <Note>You don&apos;t need one: we can always email you a code. Set a password to also sign in with it.</Note>
         )}
         <Field label="New password" {...newPasswordField} value={next} onChange={(e) => setNext(e.target.value)} />
         {problem ? <Problem>{problem}</Problem> : null}

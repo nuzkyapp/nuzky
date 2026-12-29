@@ -335,6 +335,8 @@ const forgetPreviewError = () =>
 export async function openProject(path: string) {
   if (!sameProject(useEngine.getState().snapshot?.path, path)) await leaveWork();
   forgetPreviewError();
+  // The computer's last edits come first, when it has the project open.
+  await result('nearbyOpening', { path }).catch(() => {});
   acceptSnapshot(await call<Snapshot>('open', { path }));
 }
 
@@ -349,6 +351,7 @@ export async function createProject(media: string[], format: string) {
 /** Closes the open project; with `wait` only once nothing holds its file any more. */
 export async function closeProject(wait = false) {
   await call('close', { wait });
+  call('nearbyClosed').catch(() => {});
   set((s) => ({ ...NO_PROJECT, error: s.error === NOT_SAVED || s.error === s.previewError ? null : s.error }));
 }
 

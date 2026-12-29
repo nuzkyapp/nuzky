@@ -3,7 +3,7 @@ import { AudioWaveform, Blend, ChevronRight, ClipboardCopy, ClipboardPaste, Copy
 import { chose } from "../../lib/exit";
 import { shotOf } from "../../lib/shots";
 import { pickAndFill, pickAndRelink, pickAndReplace } from "../panel/assets";
-import { AI_EDITING, MAIN_TRACK, addTransition, transitionsInUse, mainCuts, openCut, sameTransition, transitionName, nothingCopied, attributeTargets, canSplitClip, copySelection, cutSelection, deleteSelection, detachAudio, detachBlocker, duplicateAsLayer, duplicateSelection, findClip, flipBlocker, flipSelection, freezeAtPlayhead, freezeBlocker, onVideoTrack, pasteAttributes, pasteAttributesBlocker, pasteClips, replaceBlocker, rotateBlocker, rotateSelection, selectTrack, splitAtPlayhead, splitSoundBlocker, useAiLocked, useEditor } from "../../lib/store";
+import { MAIN_TRACK, addTransition, transitionsInUse, mainCuts, openCut, sameTransition, transitionName, nothingCopied, attributeTargets, canSplitClip, copySelection, cutSelection, deleteSelection, detachAudio, detachBlocker, duplicateAsLayer, duplicateSelection, findClip, flipBlocker, flipSelection, freezeAtPlayhead, freezeBlocker, onVideoTrack, pasteAttributes, pasteAttributesBlocker, pasteClips, replaceBlocker, rotateBlocker, rotateSelection, selectTrack, splitAtPlayhead, splitSoundBlocker, useLockWhy, useEditor } from "../../lib/store";
 import { editSpeech, speechOf } from "../../lib/readAloud";
 import { SPLITTING, splitSound, useSplitSound } from "../../lib/splitSound";
 import type { Clip } from "../../lib/types";
@@ -63,7 +63,8 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
   const timelines = useEditor((s) => s.snap!.timelines);
   const found = findClip(project, at.clipId);
   const picked = selection.map((id) => findClip(project, id)?.clip).filter((c): c is Clip => !!c);
-  const locked = useAiLocked();
+  const lockWhy = useLockWhy();
+  const locked = lockWhy !== null;
   const clipboard = useEditor((s) => s.clipboard);
   const splittable = useEditor((s) => picked.filter((c) => canSplitClip(c, s.timeUs, project.canvas.fps)).length);
   const atEdge = useEditor((s) => picked.some((c) => s.timeUs >= c.startUs && s.timeUs <= c.startUs + c.durationUs));
@@ -142,7 +143,7 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
   };
   const cut = mainCuts(project).find((c) => c.clipId === clip.id);
   const transitionReason = locked
-    ? AI_EDITING
+    ? lockWhy
     : n > 1
       ? "Select one clip on the main track"
       : found.track.id !== MAIN_TRACK
@@ -208,7 +209,7 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
         disabled={locked || splittable === 0}
         reason={
           locked
-            ? AI_EDITING
+            ? lockWhy
             : atEdge
               ? "Move the playhead at least a frame away from the clip's edge to split it"
               : n === 1
@@ -222,7 +223,7 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
         label="Freeze frame"
         shortcut={key("freeze")}
         disabled={locked || !!freezeReason}
-        reason={locked ? AI_EDITING : freezeReason && freezeReason[0].toUpperCase() + freezeReason.slice(1)}
+        reason={locked ? lockWhy : freezeReason && freezeReason[0].toUpperCase() + freezeReason.slice(1)}
         onSelect={run(() => freezeAtPlayhead(clip))}
       />
       <button
@@ -257,43 +258,43 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
           }}
         />
       )}
-      <Item icon={<Copy size={14} />} label={many("Duplicate", "Duplicate")} shortcut={key("duplicate")} disabled={locked} reason={AI_EDITING} onSelect={run(duplicateSelection)} />
+      <Item icon={<Copy size={14} />} label={many("Duplicate", "Duplicate")} shortcut={key("duplicate")} disabled={locked} reason={lockWhy ?? undefined} onSelect={run(duplicateSelection)} />
       <Item
         icon={<Layers2 size={14} />}
         label={n === 1 || layers === 0 ? "Duplicate as layer" : layers === n ? `Duplicate ${n} clips as layer` : `Duplicate ${layers} of ${n} clips as layer`}
         disabled={locked || layers === 0}
-        reason={locked ? AI_EDITING : n === 1 ? "Only clips on video tracks duplicate as a layer" : "None of the selected clips is on a video track"}
+        reason={locked ? lockWhy : n === 1 ? "Only clips on video tracks duplicate as a layer" : "None of the selected clips is on a video track"}
         onSelect={run(duplicateAsLayer)}
       />
       <Item
         icon={<Unlink size={14} />}
         label={n === 1 || detachable.length === 0 ? "Detach audio" : `Detach audio of ${detachable.length} clip${detachable.length === 1 ? "" : "s"}`}
         disabled={locked || detachable.length === 0}
-        reason={locked ? AI_EDITING : detachReason}
+        reason={locked ? lockWhy : detachReason}
         onSelect={run(() => detachAudio(detachable.map((c) => c.id)))}
       />
-      <Item icon={<RotateCwSquare size={14} />} label="Rotate 90°" disabled={locked || !!rotateReason} reason={locked ? AI_EDITING : rotateReason} onSelect={run(rotateSelection)} />
-      <Item icon={<TrianglesCenterlineDashedVertical size={14} />} label="Flip horizontally" disabled={locked || !!flipReason} reason={locked ? AI_EDITING : flipReason} onSelect={run(() => flipSelection("horizontal"))} />
-      <Item icon={<TrianglesCenterlineDashedHorizontal size={14} />} label="Flip vertically" disabled={locked || !!flipReason} reason={locked ? AI_EDITING : flipReason} onSelect={run(() => flipSelection("vertical"))} />
-      {n === 1 && speechOf(project, clip) && <Item icon={<Speech size={14} />} label="Change what it says…" disabled={locked} reason={AI_EDITING} onSelect={run(() => editSpeech(clip.id))} />}
+      <Item icon={<RotateCwSquare size={14} />} label="Rotate 90°" disabled={locked || !!rotateReason} reason={locked ? lockWhy : rotateReason} onSelect={run(rotateSelection)} />
+      <Item icon={<TrianglesCenterlineDashedVertical size={14} />} label="Flip horizontally" disabled={locked || !!flipReason} reason={locked ? lockWhy : flipReason} onSelect={run(() => flipSelection("horizontal"))} />
+      <Item icon={<TrianglesCenterlineDashedHorizontal size={14} />} label="Flip vertically" disabled={locked || !!flipReason} reason={locked ? lockWhy : flipReason} onSelect={run(() => flipSelection("vertical"))} />
+      {n === 1 && speechOf(project, clip) && <Item icon={<Speech size={14} />} label="Change what it says…" disabled={locked} reason={lockWhy ?? undefined} onSelect={run(() => editSpeech(clip.id))} />}
       <Item
         icon={<AudioWaveform size={14} />}
         label={n === 1 || splitSounds.length === 0 ? "Split voice and background" : `Split voice of ${splitSounds.length} clip${splitSounds.length === 1 ? "" : "s"}`}
         disabled={locked || splitting || splitSounds.length === 0}
-        reason={locked ? AI_EDITING : splitting ? SPLITTING : n === 1 ? splitSoundBlocker(project, picked[0]) : "None of the selected clips has sound to split"}
+        reason={locked ? lockWhy : splitting ? SPLITTING : n === 1 ? splitSoundBlocker(project, picked[0]) : "None of the selected clips has sound to split"}
         onSelect={run(() => void splitSound(splitSounds.map((c) => c.id)))}
       />
-      {gone && <Item icon={<FolderSearch size={14} />} label="Relink media…" disabled={locked} reason={AI_EDITING} onSelect={run(() => pickAndRelink(gone))} />}
+      {gone && <Item icon={<FolderSearch size={14} />} label="Relink media…" disabled={locked} reason={lockWhy ?? undefined} onSelect={run(() => pickAndRelink(gone))} />}
       <Item
         icon={<Replace size={14} />}
         label={shot ? "Choose a video…" : "Replace media…"}
         disabled={locked || !!replaceReason}
-        reason={locked ? AI_EDITING : replaceReason}
+        reason={locked ? lockWhy : replaceReason}
         onSelect={run(() => (shot ? pickAndFill(shot.clip.id, false) : pickAndReplace(clip.id, found.track.kind === "audio")))}
       />
       <Item icon={<ListChecks size={14} />} label="Select all on track" onSelect={run(() => selectTrack(clip.id))} />
       <div className="mx-2 my-1 h-px bg-white/[.08]" />
-      <Item icon={<ScissorsLineDashed size={14} />} label={many("Cut", "Cut")} shortcut={key("cut")} disabled={locked} reason={AI_EDITING} onSelect={run(cutSelection)} />
+      <Item icon={<ScissorsLineDashed size={14} />} label={many("Cut", "Cut")} shortcut={key("cut")} disabled={locked} reason={lockWhy ?? undefined} onSelect={run(cutSelection)} />
       <Item icon={<ClipboardCopy size={14} />} label={many("Copy", "Copy")} shortcut={key("copy")} onSelect={run(copySelection)} />
       {others.length > 0 && (
         <button
@@ -303,7 +304,7 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
           aria-haspopup="menu"
           aria-expanded={!!timelineMenu}
           aria-disabled={locked || undefined}
-          title={locked ? AI_EDITING : undefined}
+          title={locked ? lockWhy : undefined}
           data-copy-to-timeline
           onPointerEnter={() => openTimelines(false)}
           onClick={(e) => openTimelines(e.detail === 0)}
@@ -341,7 +342,7 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
         label={copies > 1 ? `Paste ${copies} clips at playhead` : "Paste at playhead"}
         shortcut={key("paste")}
         disabled={locked || copies === 0}
-        reason={locked ? AI_EDITING : nothingCopied()}
+        reason={locked ? lockWhy : nothingCopied()}
         onSelect={run(pasteClips)}
       />
       <Item
@@ -349,11 +350,11 @@ export function ClipMenu({ at, onClose }: { at: MenuAt; onClose: () => void }) {
         label={looks > 1 ? `Paste attributes to ${looks} clips` : "Paste attributes"}
         shortcut={key("pasteAttributes")}
         disabled={locked || looks === 0}
-        reason={locked ? AI_EDITING : pasteAttributesBlocker(project, selection, clipboard)}
+        reason={locked ? lockWhy : pasteAttributesBlocker(project, selection, clipboard)}
         onSelect={run(pasteAttributes)}
       />
       <div className="mx-2 my-1 h-px bg-white/[.08]" />
-      <Item icon={<Trash2 size={14} />} label={many("Delete", "Delete")} shortcut={key("delete")} disabled={locked} reason={AI_EDITING} onSelect={run(deleteSelection)} />
+      <Item icon={<Trash2 size={14} />} label={many("Delete", "Delete")} shortcut={key("delete")} disabled={locked} reason={lockWhy ?? undefined} onSelect={run(deleteSelection)} />
     </div>
   );
 }

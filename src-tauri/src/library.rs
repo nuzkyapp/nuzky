@@ -103,12 +103,16 @@ pub fn trash_projects(app: AppHandle, state: State<'_, AppState>, paths: Vec<Str
     let failed = move |message| {
         app.emit("trash-failed", message).ok();
     };
-    state.library.trash(paths, &current, failed).map_err(err)
+    state.library.trash(paths.clone(), &current, failed).map_err(err)?;
+    crate::nearby::trashed(&paths);
+    Ok(())
 }
 
 #[tauri::command]
 pub fn restore_projects(state: State<'_, AppState>, paths: Vec<String>) -> CmdResult<()> {
-    state.library.restore(&paths).map_err(err)
+    state.library.restore(&paths).map_err(err)?;
+    crate::nearby::restored(&paths);
+    Ok(())
 }
 
 #[tauri::command]

@@ -56,7 +56,7 @@ export default function Privacy() {
           />
           <Row
             label="Nuzky account"
-            detail="account.nuzky.app gets your email, Your style and your caption styles, while you are signed in."
+            detail="account.nuzky.app gets your email, the names and network addresses of your devices, Your style and your caption styles, while you are signed in. Projects go straight between your own devices."
             value={signedIn ? 'On' : 'Off'}
             onPress={() => router.push('/account')}
           />

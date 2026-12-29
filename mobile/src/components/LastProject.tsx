@@ -225,7 +225,7 @@ export function LastProject({
                   <View style={styles.line}>
                     {project.missing && <FileX size={15} color={color.warn} />}
                     <Text numberOfLines={1} maxFontSizeMultiplier={grows} style={styles.meta}>
-                      {project.missing ? 'Media missing' : `${length}, edited ${edited}`}
+                      {project.missing ? 'Media missing' : `${length}, ${edited}`}
                     </Text>
                   </View>
                 )}

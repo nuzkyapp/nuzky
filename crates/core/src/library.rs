@@ -282,7 +282,7 @@ pub fn fold(text: &str) -> String {
 }
 
 /// Nothing to lose: the name it was created with, no media, no clips and no corrections.
-fn pristine(project: &Project) -> bool {
+pub fn holds_nothing(project: &Project) -> bool {
     project.name == UNTITLED
         && project.assets.is_empty()
         && !project.has_timelines()
@@ -370,6 +370,11 @@ impl Library {
             .collect()
     }
 
+    /// The files of every listed project.
+    pub fn files(&self) -> Vec<PathBuf> {
+        self.paths(&self.shown_index().0)
+    }
+
     pub fn list(&self, current: &str) -> Listing {
         let (index, notice) = self.shown_index();
         let projects_dir = key(&store::projects_dir());
@@ -401,7 +406,7 @@ impl Library {
             // Projects left empty by New project or a first start go away once something else is open.
             if self.shell.remove_empty
                 && path_key != current
-                && pristine(&project)
+                && holds_nothing(&project)
                 && path_key.starts_with(&projects_dir)
                 && self.remove_pristine(&path)
             {
@@ -451,7 +456,9 @@ impl Library {
         // Its versions may hold what it had before it was emptied, and a newer Nuzky may keep there what this one
         // does not see.
         let opened = std::fs::read(path).ok().and_then(|bytes| nuzky_engine::format::read(&bytes).ok());
-        let Some(project) = opened.filter(|o| !o.newer()).map(|o| o.project).filter(pristine) else { return false };
+        let Some(project) = opened.filter(|o| !o.newer()).map(|o| o.project).filter(holds_nothing) else {
+            return false;
+        };
         if sidecar(path, ".checkpoint.json").exists()
             || nuzky_session::other_versions(path, &project)
             || self.shell.chats_dir.is_some_and(|chats_dir| chats_dir(path).exists())

@@ -6,7 +6,7 @@ import { chose } from "../lib/exit";
 import { fontCss } from "../lib/fonts";
 import { parseNumber } from "../lib/numbers";
 import { weightOf } from "../lib/presets";
-import { AI_EDITING, COMPARING, useAiLocked, useEditor } from "../lib/store";
+import { AI_EDITING, useLockWhy } from "../lib/store";
 import { reducedMotion, useCanvasRatio, useTilePicture, type TileSource } from "../lib/tiles";
 import type { AnimationKind, TextShadow, TextStyle } from "../lib/types";
 
@@ -137,7 +137,7 @@ export function DisabledHint() {
     setHint({ text, x: Math.max(half, Math.min(window.innerWidth - half, r.left + r.width / 2)), y: above ? r.top - 6 : r.bottom + 6, above });
   };
   // A run that starts or ends locks or unlocks the focused control, so its hint follows.
-  const locked = useAiLocked();
+  const locked = useLockWhy();
   useEffect(() => {
     if (document.activeElement instanceof HTMLElement) show(document.activeElement);
   }, [locked]);
@@ -390,13 +390,11 @@ export function Tooltip() {
 }
 
 /**
- * Locks the editing controls inside while an agent's run is open. Buttons stay focusable and give
+ * Locks the editing controls inside while an agent's run is open or another device edits the project. Buttons stay focusable and give
  * the reason; fields are disabled with the reason as their tooltip.
  */
 export function AiLock({ children }: { children: ReactNode }) {
-  const locked = useAiLocked();
-  const comparing = useEditor((s) => s.comparing !== null);
-  return <LockReason.Provider value={comparing ? COMPARING : locked ? AI_EDITING : null}>{children}</LockReason.Provider>;
+  return <LockReason.Provider value={useLockWhy()}>{children}</LockReason.Provider>;
 }
 
 export function Field({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {

@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { pickFiles } from "../../lib/pick";
 import { Layers2, Plus } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
-import { AI_EDITING, aiLocked, currentEpoch, useEditor } from "../../lib/store";
+import { AI_EDITING, aiLocked, currentEpoch, useEditor, useLockWhy } from "../../lib/store";
 import { IMAGE_EXTENSIONS, KindIcon, VIDEO_EXTENSIONS, addOverlay, importPaths } from "../panel/assets";
 import { Menu, lockedProps } from "../ui";
 
@@ -19,7 +19,8 @@ async function importOverlay() {
 
 /** Overlay in the header of the empty lane above the main track: a video or picture of the project, or one imported, goes over the video at the playhead. */
 export function OverlayButton({ locked }: { locked: boolean }) {
-  const lock = locked ? AI_EDITING : null;
+  const lockWhy = useLockWhy();
+  const lock = locked ? (lockWhy ?? AI_EDITING) : null;
   const button = useRef<HTMLButtonElement>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean } | null>(null);
   const pictures = useEditor(useShallow((s) => s.snap?.project.assets.filter((a) => a.kind !== "audio" && !a.emptyShot && !s.snap?.missing.includes(a.id)) ?? []));

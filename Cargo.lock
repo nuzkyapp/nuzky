@@ -2953,6 +2953,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "if-addrs"
+version = "0.16.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "66e27d2dfde140aa27f47efd755d684f7149e8144084b1ccca0c09870b1fca05"
+dependencies = [
+ "libc",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "imagesize"
 version = "0.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3998,6 +4008,7 @@ dependencies = [
  "base64 0.23.1",
  "dunce",
  "env_logger",
+ "if-addrs",
  "jiff",
  "libc",
  "log",
@@ -4011,7 +4022,9 @@ dependencies = [
  "nuzky-session",
  "nuzky-vision",
  "png 0.18.1",
+ "ring",
  "rtrb",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.11.0",
@@ -4120,6 +4133,7 @@ name = "nuzky-mobile"
 version = "1.0.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
  "libc",
  "log",
  "ndk-context",

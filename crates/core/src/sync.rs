@@ -417,7 +417,7 @@ fn store(account: &Account, subject: &str, kind: &str, revision: u64, body: &Val
 }
 
 /// This computer's name as the user sees it, which the history shows beside each change.
-fn computer() -> &'static str {
+pub(crate) fn computer() -> &'static str {
     static NAME: OnceLock<String> = OnceLock::new();
     if let Some(phone) = crate::account::phone() {
         return phone;

@@ -22,6 +22,7 @@ const config: NextConfig = {
     process.env.NODE_ENV === "production"
       ? [
           { source: "/:path*", headers: securityHeaders },
+          { source: "/link", headers: [{ key: "Referrer-Policy", value: "no-referrer" }] },
           { source: "/((?!_next/static/).*)", headers: noStore },
         ]
       : [],

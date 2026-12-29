@@ -33,6 +33,7 @@ const MESSAGES: Record<string, string> = {
 };
 
 export function explain(failure: Failure): string {
+  if (failure.code === "TOO_MANY_CODES") return "We sent too many codes to this address. Use the last one, or try again in an hour.";
   if (failure.status === 429) return "Too many tries. Wait a minute and try again.";
   return MESSAGES[failure.code] ?? "Something went wrong. Try again in a moment.";
 }

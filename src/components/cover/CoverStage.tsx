@@ -3,7 +3,7 @@ import { AlertCircle, Loader2 } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
 import { COVER_FORMATS, frameAt, chooseFrame, coverFormat, downloadModels, draftCover, editCover, editOverlay, editText, mask, selectPart, switchFormat, thumbnailOf, useCover } from "../../lib/cover";
 import { useEffectsVersion } from "../../lib/plugins";
-import { AI_EDITING, projectDuration, useAiLocked, useEditor } from "../../lib/store";
+import { projectDuration, useLockWhy, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import type { CoverView, LayerBounds, Snapshot, Thumbnail, ThumbnailFormat, Transform } from "../../lib/types";
 import { LayerBox, type LayerSource } from "../preview/LayerOverlay";
@@ -278,7 +278,8 @@ export function CoverBar({ format }: { format: ThumbnailFormat }) {
     const id = thumbnailOf(s.snap?.project, format)?.image;
     return id ? (s.snap?.project.assets.find((a) => a.id === id)?.name ?? null) : null;
   });
-  const locked = useAiLocked();
+  const lockWhy = useLockWhy();
+  const locked = lockWhy !== null;
   return (
     <div className="bar grid h-11 w-full max-w-[620px] grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-full pl-[18px] pr-1.5" data-testid="cover-bar">
       {image ? (
@@ -289,7 +290,7 @@ export function CoverBar({ format }: { format: ThumbnailFormat }) {
             className="h-6 shrink-0 px-2.5 text-[12px]"
             title={`Replace ${image} with the frame at the playhead`}
             disabled={locked}
-            disabledReason={AI_EDITING}
+            disabledReason={lockWhy ?? undefined}
             onClick={() => void chooseFrame(format, useEditor.getState().timeUs)}
           >
             Use frame

@@ -415,7 +415,9 @@ export const missingAgent = (id: AgentId) => (useSandbox.getState().allowProgram
 /** Why a message cannot be sent right now, or null; `thumbnail`: whether it asks for one. */
 export function sendBlocked(thumbnail = useAgent.getState().thumbnail): string | null {
   const s = useAgent.getState();
-  if (useEditor.getState().snap?.readOnly) return "This project is open to look at only. Edit a copy to ask the AI";
+  const { snap } = useEditor.getState();
+  if (snap?.elsewhere) return `You're editing this project on ${snap.elsewhere}. Choose Edit here to ask the AI`;
+  if (snap?.readOnly) return "This project is open to look at only. Edit a copy to ask the AI";
   if (s.agent === "chatgpt") {
     const { status } = useChatGpt.getState();
     const error = useModels.getState().errors.chatgpt;

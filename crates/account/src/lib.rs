@@ -4,6 +4,9 @@
 //! a token. Nothing in Nuzky needs the account. Signed in, it keeps documents the app syncs between
 //! the user's computers, which the app reads and writes here, so the token never leaves this crate.
 
+mod devices;
+mod link;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,6 +14,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
+pub use devices::{Device, Devices, Kind, Presence};
+pub use link::{Code, Offer, Options, State as CodeState};
 pub use nuzky_oauth::Vault;
 use nuzky_oauth::{Attempt, Callback, CallbackError, Entry, Listener, TokenError, TokenResponse};
 use serde::{Deserialize, Serialize};
@@ -70,14 +75,25 @@ pub enum Notice {
     NotRevoked,
 }
 
-/// How the browser signs in: Google goes straight to Google's account chooser, Email to Nuzky's page.
+/// How the browser signs in: Apple and Google go straight to that company's page, Email to Nuzky's.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(rename = "AccountProvider"))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Provider {
+    Apple,
     Google,
     Email,
+}
+
+impl Provider {
+    fn company(self) -> Option<&'static str> {
+        match self {
+            Self::Apple => Some("apple"),
+            Self::Google => Some("google"),
+            Self::Email => None,
+        }
+    }
 }
 
 /// One document as the account keeps it: revision 0 without a body is none yet. The body is left out
@@ -164,8 +180,8 @@ impl Account {
         Self { issuer, dir, vault, phone: false }
     }
 
-    /// The account of the phone app. Its pages offer no Google: an app that signs in with another company's account
-    /// owes the App Store one that can hide the email address too (guideline 4.8).
+    /// The account of the phone app. Its pages offer Google only beside Apple: an app that signs in with another company's
+    /// account owes the App Store one that can hide the email address too (guideline 4.8).
     pub fn on_phone(self) -> Self {
         Self { phone: true, ..self }
     }
@@ -222,7 +238,7 @@ impl Account {
 
     /// Signs in through the system browser, which `open` shows the server's page in, and waits up
     /// to five minutes for it to come back. `another_account` asks for the sign-in page even when
-    /// the browser is still signed in; Google always goes to Google.
+    /// the browser is still signed in; Apple and Google always go to their own page.
     pub fn sign_in(
         &self,
         provider: Provider,
@@ -238,27 +254,15 @@ impl Account {
         let listener = Listener::bind()?;
         let attempt = Attempt::new(listener.redirect_uri());
         let challenge = attempt.challenge();
-        let mut query = vec![
-            ("response_type", "code"),
-            ("client_id", CLIENT_ID),
-            ("redirect_uri", attempt.redirect_uri.as_str()),
-            ("scope", SCOPE),
-            ("state", &attempt.state),
-            ("nonce", &attempt.nonce),
-            ("code_challenge_method", "S256"),
-            ("code_challenge", &challenge),
-        ];
-        // Google chosen in Nuzky goes to Google even when the browser is signed in to another account here.
-        if provider == Provider::Google {
-            query.push(("provider", "google"));
+        let mut extra = Vec::new();
+        // A company chosen in Nuzky is asked even when the browser is signed in to another account here.
+        if let Some(company) = provider.company() {
+            extra.push(("provider", company));
         }
-        if another_account || provider == Provider::Google {
-            query.push(("prompt", "login"));
+        if another_account || provider.company().is_some() {
+            extra.push(("prompt", "login"));
         }
-        if self.phone {
-            query.push(ON_PHONE);
-        }
-        if open(&nuzky_oauth::with_query(&self.url(AUTHORIZE), &query)).is_err() {
+        if open(&self.authorize_url(&attempt, &challenge, &extra)).is_err() {
             bail!("SIGN_IN_FAILED: Could not open the browser");
         }
 
@@ -286,6 +290,25 @@ impl Account {
                 }
             }
         }
+    }
+
+    /// The page `attempt` signs in on, with what else it is asked in `extra`.
+    fn authorize_url(&self, attempt: &Attempt, challenge: &str, extra: &[(&str, &str)]) -> String {
+        let mut query = vec![
+            ("response_type", "code"),
+            ("client_id", CLIENT_ID),
+            ("redirect_uri", attempt.redirect_uri.as_str()),
+            ("scope", SCOPE),
+            ("state", &attempt.state),
+            ("nonce", &attempt.nonce),
+            ("code_challenge_method", "S256"),
+            ("code_challenge", challenge),
+        ];
+        query.extend_from_slice(extra);
+        if self.phone {
+            query.push(ON_PHONE);
+        }
+        nuzky_oauth::with_query(&self.url(AUTHORIZE), &query)
     }
 
     /// Exchanges the code, asks who signed in and keeps the tokens, ending the session of an

@@ -84,6 +84,9 @@ export default function Root() {
         <Stack.Screen name="cover" options={{ gestureEnabled: false }} />
         <Stack.Screen name="new" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="setup" options={{ gestureEnabled: false }} />
+        <Stack.Screen name="sign-in" options={{ gestureEnabled: false }} />
+        <Stack.Screen name="scan" options={{ presentation: 'fullScreenModal' }} />
+        <Stack.Screen name="link" options={fitted} />
         <Stack.Screen name="add-media" options={sheet(0.72)} />
         <Stack.Screen name="sounds" options={sheet(SOUNDS_HEIGHT)} />
         <Stack.Screen name="versions" options={sheet(0.72)} />

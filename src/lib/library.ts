@@ -435,6 +435,22 @@ async function leaveOpen(paths: string[]) {
   });
 }
 
+let leaving = false;
+
+/** The phone deleted the project open here: another one opens in its place, unless the person is in the editor with it. */
+export async function makeWay(path: string) {
+  const { snap, view, aiRun } = useEditor.getState();
+  if (leaving || snap?.path !== path || view === "editor" || aiRun) return;
+  leaving = true;
+  try {
+    await leaveOpen([path]);
+  } catch (e) {
+    failed(e);
+  } finally {
+    leaving = false;
+  }
+}
+
 /** Hides them at once; Undo in the toast brings them back until they really go to the Trash. */
 export async function trashProjects(paths: string[]) {
   if (paths.length === 0) return;

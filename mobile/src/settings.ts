@@ -54,6 +54,10 @@ export type Settings = {
   ran: string | null;
   /** The version before the ones whose notes were not opened yet. */
   newSince: string | null;
+  /** The account was offered before anything else, once. */
+  signInOffered: boolean;
+  /** Home no longer says to sign in on a computer too. */
+  computerHintClosed: boolean;
   /** Your style no longer offers the Nuzky account. */
   styleSignInClosed: boolean;
   /** The version of the style Nuzky rewrote by itself whose card was closed. */
@@ -89,6 +93,8 @@ const DEFAULTS: Settings = {
   projectSort: 'recent',
   ran: null,
   newSince: null,
+  signInOffered: false,
+  computerHintClosed: false,
   styleSignInClosed: false,
   styleRewrittenClosed: 0,
   reelFinish: { clean: true, captions: true, zooms: true },

@@ -52,6 +52,9 @@ pub struct SessionState {
     pub shown: Option<Shown>,
     pub undo_run_id: Option<String>,
     pub read_only: bool,
+    /// The person's other device that edits the project now, which this one only shows meanwhile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub elsewhere: Option<String>,
 }
 
 impl SessionState {
@@ -134,6 +137,8 @@ pub enum Origin {
     Recovery,
     /// A version from the history, through `undo_to`.
     Restore,
+    /// The person's other device changed the project, or took it over or gave it back.
+    Elsewhere,
 }
 
 #[derive(Clone, Debug)]

@@ -6,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { showActionSheet } from '../../src/ActionSheet';
 import { LastProject, useTallest } from '../../src/components/LastProject';
+import { ClashNotice, ComputerRow, NewAccountNotice, ThereCard } from '../../src/components/Nearby';
 import { useWorking } from '../../src/components/WorkLine';
 import { sameProject, useEngine } from '../../src/engine';
 import { CrashNotice, useGreeting } from '../../src/greet';
@@ -23,6 +24,7 @@ import {
   unreadableLabel,
   useLibrary,
 } from '../../src/library';
+import { useNearby } from '../../src/nearby';
 import { setSettings, useSettings } from '../../src/settings';
 import { startTour } from '../../src/tour';
 import type { Collection, HomeProject } from '../../src/types';
@@ -66,6 +68,8 @@ function sectionsOf(projects: HomeProject[], byDate: boolean, title: string): Se
   return sections;
 }
 
+const editedLine = (ago: string, device: string | undefined) => (device ? `${ago} on ${device}` : `edited ${ago}`);
+
 export default function Home() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -75,10 +79,14 @@ export default function Home() {
   const listError = useEngine((s) => s.listError);
   const { collection, selection } = useLibrary();
   const setUp = useSettings((s) => s.setUp);
+  const signInOffered = useSettings((s) => s.signInOffered);
+  const nearby = useNearby((s) => s.status);
+  const changedOn = (p: HomeProject) => Object.entries(nearby?.changedOn ?? {}).find(([path]) => sameProject(path, p.path))?.[1];
   const sort = useSettings((s) => s.projectSort);
   const selecting = selection !== null;
   const whole = !selecting && collection === null;
   const working = useWorking();
+  const there = whole ? (nearby?.there ?? []) : [];
   const openPath = useEngine((s) => s.snapshot?.path);
   const last = (working && projects?.find((p) => sameProject(p.path, openPath))) || projects?.find((p) => !unreadable(p));
   const led = whole && (projects === null ? !listError : !!last);
@@ -86,7 +94,9 @@ export default function Home() {
   const [scrollY] = useState(() => new Animated.Value(0));
   const [nameTop, setNameTop] = useState(tallest);
   const nameUnderBar = Math.max(61, nameTop - insets.top);
-  const underBar = led ? scrollY.interpolate({ inputRange: [nameUnderBar - 60, nameUnderBar], outputRange: [0, 1], extrapolate: 'clamp' }) : 1;
+  const underBar = led
+    ? scrollY.interpolate({ inputRange: [nameUnderBar - 60, nameUnderBar], outputRange: [0, 1], extrapolate: 'clamp' })
+    : 1;
   const columns = window.fontScale >= TWO_COLUMNS_FROM ? 2 : COLUMNS;
   const tile = Math.floor((window.width - 2 * EDGE - (columns - 1) * GAP) / columns);
   const tabTop = Math.max(insets.bottom, 16) + TAB_BAR;
@@ -129,7 +139,7 @@ export default function Home() {
     });
   };
 
-  if (!setUp) return <Redirect href="/setup" />;
+  if (!setUp) return <Redirect href={signInOffered ? '/setup' : '/sign-in'} />;
 
   return (
     <View style={styles.screen}>
@@ -142,7 +152,7 @@ export default function Home() {
           <LastProject
             key={last.path}
             project={last}
-            edited={when(last.modifiedMs).replace('Yesterday', 'yesterday')}
+            edited={editedLine(when(last.modifiedMs).replace('Yesterday', 'yesterday'), changedOn(last))}
             working={working}
             scrollY={scrollY}
             onNameTop={setNameTop}
@@ -161,6 +171,7 @@ export default function Home() {
             )}
           </View>
         )}
+        {whole && <ComputerRow />}
         {collections.length > 0 && <Collections collections={collections} current={collection} />}
         {projects === null && (listError ? <ListError why={listError} /> : <Loading tile={tile} />)}
         {projects?.length === 0 && (
@@ -182,6 +193,18 @@ export default function Home() {
           <View style={styles.empty}>
             <Text style={styles.emptyText}>No projects here yet. Touch and hold a project to move it here, or start a new one.</Text>
             <Button kind="raised" label="Show all projects" onPress={() => useLibrary.setState({ collection: null })} />
+          </View>
+        )}
+        {there.length > 0 && (
+          <View style={styles.section}>
+            <Text accessibilityRole="header" style={styles.recent}>
+              On your computer
+            </Text>
+            <View style={styles.grid}>
+              {there.map((project) => (
+                <ThereCard key={project.id} project={project} width={tile} />
+              ))}
+            </View>
           </View>
         )}
         {sections.map((section, i) => (
@@ -222,6 +245,8 @@ export default function Home() {
         />
       )}
       <CrashNotice bottom={tabTop + 12} />
+      <ClashNotice bottom={tabTop + 12} />
+      <NewAccountNotice bottom={tabTop + 12} />
     </View>
   );
 }
@@ -273,7 +298,8 @@ function Act({
   run: (p: HomeProject[]) => void;
 }) {
   const movable = label === 'Move' ? projects.filter((p) => !unreadable(p)) : projects;
-  const reason = projects.length === 0 ? 'Choose projects first.' : movable.length === 0 ? "A project that can't be opened can't be moved." : null;
+  const reason =
+    projects.length === 0 ? 'Choose projects first.' : movable.length === 0 ? "A project that can't be opened can't be moved." : null;
   return (
     <Button
       kind="raised"

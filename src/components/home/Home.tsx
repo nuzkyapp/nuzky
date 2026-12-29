@@ -71,7 +71,7 @@ import { trySample } from "../../lib/tour";
 import { useEditor } from "../../lib/store";
 import { formatLength } from "../../lib/time";
 import { quotedAfter } from "../../lib/transcript";
-import type { Collection, LibraryProject, Said } from "../../lib/types";
+import type { NearbyProject, Collection, LibraryProject, Said } from "../../lib/types";
 import { JobIndicator } from "../TopBar";
 import { AiRunCapsule } from "../AiRunCapsule";
 import { ExportCapsule } from "../ExportCapsule";
@@ -88,6 +88,8 @@ import { openSettings } from "../../lib/settings";
 import { openPalette } from "../../lib/palette";
 import { actionOf, chordsOf, keysOf, systemKey, useKeys } from "../../lib/keys";
 import { initial, useAccount } from "../../lib/account";
+import { phonesHere, refreshNearby, useNearby } from "../../lib/nearby";
+import { ArrivingCard, CopyingLine } from "./Nearby";
 import { keyLabel } from "../settings/KeysPane";
 import { useSyncedLabel } from "../settings/AccountPane";
 import { TRASH } from "../../lib/system";
@@ -427,6 +429,8 @@ export function Home() {
   }, [found, searching, sort]);
 
   const buttonsInBar = useWindowButtons((s) => s.inBar);
+  useEffect(refreshNearby, []);
+  const arriving = useNearby((s) => s.status?.there) ?? NONE;
   return (
     <div className="flex h-full flex-col bg-bg" aria-label="Projects">
       <header data-tauri-drag-region="deep" className={`flex h-[60px] shrink-0 items-center gap-2 pr-2 ${buttonsInBar ? "pl-[92px]" : "pl-2"}`}>
@@ -463,7 +467,7 @@ export function Home() {
             detail={
               page === "drafts"
                 ? draftCount > 0 && (draftCount === 1 ? "1 draft on this computer" : `${draftCount} drafts on this computer`)
-                : projects && !firstRun && !searching && (inView.length === 1 ? "1 project" : `${inView.length} projects`)
+                : projects && !searching && <CopyingLine>{!firstRun && (inView.length === 1 ? "1 project" : `${inView.length} projects`)}</CopyingLine>
             }
             beside={
               searching &&
@@ -546,6 +550,13 @@ export function Home() {
               )
             ) : (
               <>
+                {arriving.length > 0 && !searching && filter === "all" && (
+                  <section aria-label="On their way from your phone" className={`mb-7 ${CARD_GRID}`}>
+                    {arriving.map((p) => (
+                      <ArrivingCard key={p.id} p={p} />
+                    ))}
+                  </section>
+                )}
                 {found.length > 0 && (
                   <div ref={grid} role="listbox" aria-label="Projects" aria-multiselectable onKeyDown={onGridKey} className="flex flex-col gap-7">
                     {sections.map((section) => (
@@ -666,6 +677,8 @@ export function SpeechNote({ query, said, hits, projects, inScope, collection }:
     </>
   );
 }
+
+const NONE: NearbyProject[] = [];
 
 type SaidState = { query: string; result: Said | null; searching: boolean };
 
@@ -1021,9 +1034,10 @@ function AccountRow({ onKeyDown }: { onKeyDown: (e: KeyboardEvent<HTMLButtonElem
   const status = useAccount((s) => s.status);
   const sync = useAccount((s) => s.sync);
   const synced = useSyncedLabel(sync?.syncedMs ?? null);
+  const phone = phonesHere(useNearby((s) => s.status))[0];
   if (!status) return null;
   const signedIn = status.state === "signedIn" ? status : null;
-  const line = !signedIn ? "Nuzky account" : !sync || sync.syncing ? "Syncing…" : sync.error ? "Couldn't sync" : (synced ?? "Not synced yet");
+  const line = !signedIn ? "Nuzky account" : phone ? `${phone.name} connected` : !sync || sync.syncing ? "Syncing…" : sync.error ? "Couldn't sync" : (synced ?? "Not synced yet");
   return (
     <button
       type="button"

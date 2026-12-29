@@ -70,15 +70,27 @@ function digits(code: string): string {
   return `<p style="margin:24px 0;text-align:center;">${[...code].map((digit) => `<span style="${box}">${digit}</span>`).join("")}</p>`;
 }
 
-export function codeMessage(to: string, code: string, purpose: "verify" | "reset"): Message {
-  const [subject, doing, foot] =
-    purpose === "verify"
-      ? [`${code} is your Nuzky code`, "creating your Nuzky account", "If you didn't try to create a Nuzky account, you can ignore this email."]
-      : [
-          `${code} is your code to reset your Nuzky password`,
-          "resetting your Nuzky password",
-          "If you didn't ask for it, you can ignore this email. Your password stays the same.",
-        ];
+const PURPOSES = {
+  "sign-in": {
+    subject: (code: string) => `${code} is your Nuzky code`,
+    doing: "signing in to Nuzky",
+    foot: "If you didn't try to sign in, you can ignore this email. Nobody gets in without the code, so don't share it.",
+  },
+  verify: {
+    subject: (code: string) => `${code} confirms your email for Nuzky`,
+    doing: "signing in to Nuzky with your password",
+    foot: "If you didn't try to sign in, you can ignore this email. Nobody gets in without the code, so don't share it.",
+  },
+  reset: {
+    subject: (code: string) => `${code} is your code to reset your Nuzky password`,
+    doing: "resetting your Nuzky password",
+    foot: "If you didn't ask for it, you can ignore this email. Your password stays the same.",
+  },
+};
+
+export function codeMessage(to: string, code: string, purpose: keyof typeof PURPOSES): Message {
+  const { doing, foot } = PURPOSES[purpose];
+  const subject = PURPOSES[purpose].subject(code);
   return {
     to,
     code,
@@ -89,23 +101,6 @@ export function codeMessage(to: string, code: string, purpose: "verify" | "reset
       "Your code",
       paragraph(`Enter it on the page where you are ${doing}.`) + digits(code) + paragraph("It works for 10 minutes."),
       foot,
-    ),
-  };
-}
-
-export function existingAccountMessage(to: string, baseURL: string): Message {
-  const subject = "You already have a Nuzky account";
-  const button = `<a href="${baseURL}/forgot-password" style="display:inline-block;margin:6px 0 4px;padding:10px 18px;border-radius:8px;background:#0071e3;color:#ffffff;text-decoration:none;font:600 14px ${SANS};">Set a new password</a>`;
-  return {
-    to,
-    code: null,
-    subject,
-    text: `Someone, probably you, tried to create a Nuzky account with this address. It already has one.\n\nSign in with your password or with Google. The phone app takes only a password. If you have none or don't remember it, choose Forgot password at ${baseURL}/forgot-password to set a new one.\n\nIf it wasn't you, you can ignore this email.\n`,
-    html: page(
-      subject,
-      "You already have an account",
-      paragraph("Someone, probably you, tried to create a Nuzky account with this address. Sign in with your password or with Google. The phone app takes only a password, which you can set here if you have none.") + button,
-      "If it wasn't you, you can ignore this email.",
     ),
   };
 }

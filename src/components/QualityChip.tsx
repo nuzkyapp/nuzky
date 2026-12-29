@@ -3,7 +3,7 @@ import { ChevronDown } from "lucide-react";
 import { TOP_CAPSULE } from "../lib/layout";
 import { FRAME_RATES, RESOLUTIONS, bitrateFor, estimateBytes, outputSize, resolutionName } from "../lib/exportOptions";
 import { canvasSize } from "../lib/presets";
-import { AI_EDITING, projectDuration, useAiLocked, useEditor } from "../lib/store";
+import { projectDuration, useLockWhy, useEditor } from "../lib/store";
 import { formatLength } from "../lib/time";
 import { QUALITIES, formatBytes, loadOptions, savedFormatHere, useFormatOffer } from "./ExportDialog";
 import { AiLock, Button, Segmented } from "./ui";
@@ -19,7 +19,8 @@ export function QualityChip() {
   // The export dialog remembers its resolution, preset and quality; the chip shows them again once it closes.
   useEditor((s) => s.exportOpen);
   const edit = useEditor((s) => s.edit);
-  const locked = useAiLocked();
+  const lockWhy = useLockWhy();
+  const locked = lockWhy !== null;
   /** Open, and whether from the keyboard, which then moves focus into it. */
   const [open, setOpen] = useState<{ keyboard: boolean } | null>(null);
   const box = useRef<HTMLDivElement>(null);
@@ -79,7 +80,7 @@ export function QualityChip() {
         aria-label={`Quality: ${name}, ${options.fps} fps`}
         title={`Exports at ${size.w} × ${size.h}, ${options.fps} fps`}
         disabled={locked}
-        disabledReason={AI_EDITING}
+        disabledReason={lockWhy ?? undefined}
         // A click has a pointer position; Enter and Space have none.
         onClick={(e) => setOpen(open ? null : { keyboard: e.detail === 0 })}
         className={`tabular ${TOP_CAPSULE} ${open ? "bg-white/[.13]" : ""}`}

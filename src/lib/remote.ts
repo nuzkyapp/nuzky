@@ -14,7 +14,7 @@ import { graphicName } from "./graphics";
 import { shapeName } from "./shapes";
 import {
   AI_EDITING,
-  READ_ONLY,
+  readOnlyWhy,
   MAIN_TRACK,
   canSplitClip,
   currentEpoch,
@@ -45,6 +45,8 @@ interface RemoteState {
   /** The devices that have the page open. */
   pages: string[];
   dialog: boolean;
+  /** The dialog shows the link for a phone without the app, in place of the code that signs the app in. */
+  link: boolean;
   error: string | null;
   /** Files from the page waiting for their turn on the timeline. */
   adding: string[];
@@ -52,7 +54,7 @@ interface RemoteState {
   exportJob: { id: string; width: number; height: number; durationUs: number } | null;
 }
 
-export const useRemote = create<RemoteState>(() => ({ sharing: null, pages: [], dialog: false, error: null, adding: [], exportJob: null }));
+export const useRemote = create<RemoteState>(() => ({ sharing: null, pages: [], dialog: false, link: false, error: null, adding: [], exportJob: null }));
 
 type Action =
   | { action: "add"; path: string }
@@ -77,8 +79,12 @@ type Action =
   | { action: "newProject"; format: string }
   | { action: "openProject"; id: string };
 
+/** Opens Your phone; while a page edits through the link, on that link. */
+export const openPhone = () => useRemote.setState((s) => ({ dialog: true, link: !!s.sharing, error: null }));
+
+/** Turns the link on and shows it. */
 export async function openSharing() {
-  useRemote.setState({ dialog: true, error: null });
+  useRemote.setState({ dialog: true, link: true, error: null });
   if (useRemote.getState().sharing) return;
   // The page lists the projects and the agents, which the editor otherwise loads only for the home screen and the AI panel.
   void refreshLibrary();
@@ -154,7 +160,7 @@ const projectId = (path: string) => {
 /** Why the page cannot edit now; the same lock the editor's controls show. */
 const editBlocked = () => {
   const { aiRun, snap } = useEditor.getState();
-  return snap?.readOnly ? READ_ONLY : aiRun ? AI_EDITING : null;
+  return snap?.readOnly ? readOnlyWhy(snap) : aiRun ? AI_EDITING : null;
 };
 
 /** A clip action from the page, on the clip it names, as if it was selected and clicked here. */

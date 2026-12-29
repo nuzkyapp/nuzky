@@ -90,7 +90,7 @@ import { usePreview } from "./preview";
 import { openReelsToFind, useReels } from "./reels";
 import { chooseDeliverable, deliverableBlocker } from "./deliverable";
 import { TOOLS, withPeriod, type ToolId } from "./tools";
-import { openSharing } from "./remote";
+import { openPhone } from "./remote";
 import { useSource } from "./source";
 import { openSettings } from "./settings";
 import { useSetup } from "./setup";
@@ -101,7 +101,8 @@ import { useStickers } from "./stickers";
 import { openStyle } from "./style";
 import {
   AI_EDITING,
-  READ_ONLY,
+  lockWhy,
+  readOnlyWhy,
   addTransition,
   findClip,
   flipBlocker,
@@ -195,7 +196,7 @@ function whyNot(action: ActionId): string | null {
   if (useCover.getState().open && RESTS_IN_COVER.has(action)) return "Close the cover editor first.";
   if (useReels.getState().open && !WORKS_IN_REELS.has(action)) return "Leave reels first.";
   if (usePreview.getState().full && RESTS_IN_FULL.has(action)) return FULL;
-  if (EDITS.has(action) && s.snap.readOnly) return READ_ONLY;
+  if (EDITS.has(action) && s.snap.readOnly) return readOnlyWhy(s.snap);
   if (EDITS.has(action) && s.aiRun && s.lockShown) return AI_EDITING;
   const t = Math.round(s.timeUs);
   switch (action) {
@@ -317,10 +318,7 @@ function tab(id: string, label: string, panelTab: PanelTab, icon: LucideIcon, te
   };
 }
 
-const locked = () => {
-  const s = useEditor.getState();
-  return s.aiRun && s.lockShown ? AI_EDITING : null;
-};
+const locked = () => lockWhy(useEditor.getState());
 
 /** Why the control `selector` names cannot be pressed: what it says itself while disabled, as a sentence. */
 function controlWhy(selector: string): string | null {
@@ -333,7 +331,7 @@ function controlWhy(selector: string): string | null {
   // The full screen preview covers everything but its own controls.
   if (usePreview.getState().full && !el.closest("section[aria-label=Preview]")) return FULL;
   if (!el.disabled && el.getAttribute("aria-disabled") !== "true") return null;
-  if (locked()) return AI_EDITING;
+  if (locked()) return locked();
   // "Rotate: select a clip first" names the button the row already names.
   const said = (el.title || el.getAttribute("aria-label") || "").replace(/^[^:]+:\s*/, "").replace(/\.$/, "");
   return said ? sentence(said) : null;
@@ -406,7 +404,7 @@ const COMMANDS: Command[] = [
     edits: true,
     why: () => {
       const { snap, selection } = useEditor.getState();
-      if (locked()) return AI_EDITING;
+      if (locked()) return locked();
       if (useSplitSound.getState().job) return `${SPLITTING}.`;
       const clips = snap ? selection.map((id) => findClip(snap.project, id)?.clip).filter((c) => !!c) : [];
       if (!snap || clips.length === 0) return "Select a clip with sound first.";
@@ -425,7 +423,7 @@ const COMMANDS: Command[] = [
     edits: true,
     why: () => {
       const { snap, selection } = useEditor.getState();
-      if (locked()) return AI_EDITING;
+      if (locked()) return locked();
       const clips = snap ? selection.map((id) => findClip(snap.project, id)) : [];
       const pictures = clips.filter((f) => f?.clip.content.type === "media" && f.track.kind === "video");
       if (pictures.length === 0) return "Select a video or image clip first.";
@@ -443,7 +441,7 @@ const COMMANDS: Command[] = [
     edits: true,
     why: () => {
       const { snap, selection } = useEditor.getState();
-      if (locked()) return AI_EDITING;
+      if (locked()) return locked();
       const found = snap && selection.length === 1 ? findClip(snap.project, selection[0]) : undefined;
       return found?.clip.content.type === "media" && found.track.kind === "video" ? null : "Select one video or image clip first.";
     },
@@ -468,8 +466,8 @@ const COMMANDS: Command[] = [
       if (useCover.getState().open) return "Close the cover editor first.";
       if (useReels.getState().open) return "Leave reels first.";
       if (usePreview.getState().full) return FULL;
-      if (s.snap.readOnly) return READ_ONLY;
-      if (locked()) return AI_EDITING;
+      if (s.snap.readOnly) return readOnlyWhy(s.snap);
+      if (locked()) return locked();
       const blocker = rotateBlocker(s.snap.project, s.selection);
       return blocker && sentence(blocker);
     },
@@ -495,8 +493,8 @@ const COMMANDS: Command[] = [
         if (useCover.getState().open) return "Close the cover editor first.";
         if (useReels.getState().open) return "Leave reels first.";
         if (usePreview.getState().full) return FULL;
-        if (s.snap.readOnly) return READ_ONLY;
-        if (locked()) return AI_EDITING;
+        if (s.snap.readOnly) return readOnlyWhy(s.snap);
+        if (locked()) return locked();
         const blocker = flipBlocker(s.snap.project, s.selection);
         return blocker && sentence(blocker);
       },
@@ -592,14 +590,14 @@ const COMMANDS: Command[] = [
   { id: "templates", label: "New video from a template…", section: "App", detail: "Templates", home: true, icon: LayoutTemplate, terms: "template start preset šablona nové video začít", why: () => null, run: showTemplates },
   {
     id: "share",
-    label: "Edit from your phone",
+    label: "Your phone",
     section: "App",
-    detail: "Or another computer",
+    detail: "Sign it in, or edit in its browser",
     icon: QrCode,
-    terms: "qr code remote mobile share telefon mobil sdílet",
+    terms: "qr code remote mobile share edit sync copy iphone android telefon mobil sdílet",
     home: true,
-    why: () => (useEditor.getState().snap ? null : "Open a project first."),
-    run: () => void openSharing(),
+    why: () => null,
+    run: openPhone,
   },
   { id: "settings", label: "Settings", section: "App", detail: "Settings", icon: Settings, terms: "preferences options nastavení předvolby", home: true, why: () => null, run: () => openSettings() },
   { id: "keys", label: "Keyboard shortcuts", section: "App", detail: "Settings", icon: Keyboard, terms: "keys hotkeys klávesové zkratky klávesy", home: true, why: () => null, run: () => openSettings("keyboard") },
@@ -663,7 +661,7 @@ function animationWhy(kind: AnimationKind, textOnly: boolean): string | null {
   if (!s.snap) return "Open a project first.";
   if (useCover.getState().open) return "Close the cover editor first.";
   if (useReels.getState().open) return "Leave reels first.";
-  if (s.snap.readOnly) return READ_ONLY;
+  if (s.snap.readOnly) return readOnlyWhy(s.snap);
   if (s.aiRun && s.lockShown) return AI_EDITING;
   const project = s.snap.project;
   const clips = s.selection.map((id) => findClip(project, id)?.clip).filter((c): c is Clip => !!c);
