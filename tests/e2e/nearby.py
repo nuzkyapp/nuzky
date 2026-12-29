@@ -31,14 +31,14 @@ def setup(r):
 class Phone:
     """The phone app's engine without its screens."""
 
-    def __init__(self, r):
-        self.r, self.data = r, r.work / 'phone'
+    def __init__(self, r, name=PHONE):
+        self.r, self.name, self.data = r, name, r.work / name
         self.process, self.lines = None, None
 
     def start(self):
-        env = {**os.environ, 'NUZKY_ACCOUNT_ISSUER': self.r.endpoints['url'], 'NUZKY_TEST_PHONE': PHONE,
-               'NUZKY_TEST_ACCOUNT_KEYCHAIN': str(self.r.work / 'phone-keychain.json')}
-        log = (self.r.work / 'phone.log').open('a')
+        env = {**os.environ, 'NUZKY_ACCOUNT_ISSUER': self.r.endpoints['url'], 'NUZKY_TEST_PHONE': self.name,
+               'NUZKY_TEST_ACCOUNT_KEYCHAIN': str(self.r.work / f'{self.name}-keychain.json')}
+        log = (self.r.work / f'{self.name}.log').open('a')
         self.process = subprocess.Popen([str(DRIVE), str(self.data / 'data'), str(self.data / 'cache')], env=env, text=True,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log)
         lines = self.lines = queue.Queue()
@@ -150,6 +150,8 @@ def nearby(r):
         phone.rename('Morning run, phone')
         r.check("the phone's edit shows on the computer at once", wait(lambda: snap(r)['name'] == 'Morning run, phone', 10), snap(r))
         r.check('the bar says where it is edited', wait(lambda: f'Editing on {PHONE}' in r.s.run(BAR), 5), r.s.run(BAR))
+        r.s.run("const s = window.__nuzky.store; s.setState({selection: [s.getState().snap.project.tracks.find((t) => t.id === 'main').clips[0].id]})")
+        r.check('and the clip settings are locked', wait(lambda: r.s.run("return !!document.querySelector('[data-dock-slot=inspector] [data-ai-dim]')"), 5))
         time.sleep(0.5)
         r.shot('editing-on-phone')
         rename(r, 'Refused')

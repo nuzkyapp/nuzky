@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState } from "react";
 import { AlertTriangle, ChevronsLeftRight, Plus, Puzzle } from "lucide-react";
-import { AI_EDITING, addTransition, mainClips, mainCuts, openCut, transitionLabel, useEditor } from "../../lib/store";
+import { AI_EDITING, addTransition, mainClips, mainCuts, openCut, transitionLabel, useEditor, useLockWhy } from "../../lib/store";
 import { US, formatDuration } from "../../lib/time";
 import { useEffectIssues } from "../../lib/plugins";
 import { useKeyLabels } from "../../lib/keys";
@@ -58,6 +58,7 @@ export const CutMarkers = memo(function CutMarkers({
     };
   }, [cuts, zoom]);
 
+  const lockWhy = useLockWhy();
   const issues = useEffectIssues((s) => s.issues);
   const missing = issues.filter((i) => i.transition && !i.installed && !i.slow).flatMap((i) => i.clipIds);
   const focusAt = lastFocused === null ? -1 : cuts.findIndex((c) => c.clipId === lastFocused);
@@ -92,7 +93,7 @@ export const CutMarkers = memo(function CutMarkers({
               data-cut={c.clipId}
               data-cut-icon={t ? t.kind : shown ? "add" : "cut"}
               aria-label={t ? `${name} transition, ${formatDuration(t.durationUs)}` : "Add transition"}
-              title={t ? `${name} · ${formatDuration(t.durationUs)}${missing.includes(c.clipId) ? " · not drawn on this computer" : ""}` : locked ? AI_EDITING : withKey("Add a Dissolve", "addTransition")}
+              title={t ? `${name} · ${formatDuration(t.durationUs)}${missing.includes(c.clipId) ? " · not drawn on this computer" : ""}` : locked ? (lockWhy ?? AI_EDITING) : withKey("Add a Dissolve", "addTransition")}
               aria-pressed={on}
               aria-disabled={(locked && !t) || undefined}
               onFocus={() => setLastFocused(c.clipId)}

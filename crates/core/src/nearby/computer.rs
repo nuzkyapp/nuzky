@@ -225,7 +225,7 @@ impl Nearby {
             Ask::Offer { project, parts, poster } => self.offered(phone, project, &parts, poster),
             Ask::Take { part, from, whole } => return self.take_file(wire, phone, &part, from, &whole, gone),
             Ask::Write { id, body, base, modified_ms } => self.written(phone, &id, body, base, modified_ms),
-            Ask::Trash { id, base } => self.trashed(&id, &base),
+            Ask::Trash { id, base } => self.trashed(phone, &id, &base),
             Ask::Edit { id, seen } => Ok(self.edit(phone, &id, seen.as_deref())),
             Ask::Give { id } => {
                 self.taken_back(&id);
@@ -420,13 +420,12 @@ impl Nearby {
         Ok(Answer::Written { hash })
     }
 
-    fn trashed(&self, id: &str, base: &str) -> Result<Answer> {
+    fn trashed(&self, phone: &Phone, id: &str, base: &str) -> Result<Answer> {
         let Some(mine) = self.find(id) else { return Ok(Answer::Done) };
         if mine.carried.hash != base || mine.busy {
             return Ok(Answer::Changed);
         }
-        self.place.trash(&mine.path)?;
-        self.place.projects_changed();
+        self.trash_for(&phone.id, id, &mine.path)?;
         Ok(Answer::Done)
     }
 

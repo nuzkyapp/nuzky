@@ -6,7 +6,12 @@ import type { NearbyStatus } from '../../src/lib/types';
 import { call, fail, loadProjects, result, useEngine } from './engine';
 
 /** The person's projects on their computer, which the engine keeps the same as here. */
-export const useNearby = create<{ status: NearbyStatus | null; posters: Record<string, string> }>(() => ({ status: null, posters: {} }));
+export const useNearby = create<{
+  status: NearbyStatus | null;
+  posters: Record<string, string>;
+  /** The project changed on both devices whose choice waits, by id; the computer's row on Home asks again. */
+  later: string | null;
+}>(() => ({ status: null, posters: {}, later: null }));
 
 const asked = new Set<string>();
 

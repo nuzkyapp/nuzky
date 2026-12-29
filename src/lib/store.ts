@@ -810,8 +810,10 @@ useEditor.subscribe((s, prev) => {
 
 /** The open canvas's `canvasUnit`. */
 export const useCanvasUnit = () => useEditor((s) => (s.snap ? canvasUnit(s.snap.project.canvas) : 1));
-/** While an agent's run is open the editing controls are locked. */
-export const useAiLocked = () => useEditor((s) => (s.aiRun !== null && s.lockShown) || s.comparing !== null);
+/** Why the editing controls are locked: another device edits the project, versions are compared, or an agent's run is open. */
+export const lockWhy = (s: EditorState) => (s.snap?.elsewhere ? readOnlyWhy(s.snap) : s.comparing !== null ? COMPARING : s.aiRun !== null && s.lockShown ? AI_EDITING : null);
+export const useLockWhy = () => useEditor(lockWhy);
+export const useAiLocked = () => useLockWhy() !== null;
 
 /**
  * The playhead for readouts that follow it, such as keyframed values in the inspector: in 0.1 s steps while

@@ -76,7 +76,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use nuzky_engine::Project;
 use nuzky_engine::edit::{EditCmd, new_id};
@@ -126,7 +126,6 @@ pub struct AppState {
     bounds_text: Mutex<Option<nuzky_engine::text::TextRenderer>>,
     covers: Mutex<cover::Covers>,
     tiles: tiles::Tiles,
-    fonts: OnceLock<FontFamilies>,
     /// Why the most recent project was not opened at startup.
     startup_notice: Option<String>,
     library: Arc<library::Library>,
@@ -1099,17 +1098,13 @@ pub struct FontFamilies {
 
 #[tauri::command]
 fn list_fonts(state: State<'_, AppState>) -> FontFamilies {
-    state
-        .fonts
-        .get_or_init(|| {
-            use nuzky_engine::text::{BUNDLED_FONT_FAMILIES, TextRenderer};
-            let mut renderer = state.bounds_text.lock().unwrap();
-            let families = renderer.get_or_insert_with(TextRenderer::new).font_families();
-            let (bundled, system) =
-                families.into_iter().partition(|name| BUNDLED_FONT_FAMILIES.contains(&name.as_str()));
-            FontFamilies { bundled, system }
-        })
-        .clone()
+    use nuzky_engine::text::{BUNDLED_FONT_FAMILIES, TextRenderer};
+    let mut renderer = state.bounds_text.lock().unwrap();
+    let renderer = renderer.get_or_insert_with(TextRenderer::new);
+    renderer.refresh();
+    let (bundled, system) =
+        renderer.font_families().into_iter().partition(|name| BUNDLED_FONT_FAMILIES.contains(&name.as_str()));
+    FontFamilies { bundled, system }
 }
 
 /// The weights a text in `family` can pick; a family this computer lacks gives those of the font drawn instead.
@@ -1702,7 +1697,6 @@ pub fn run() {
                 bounds_text: Mutex::new(None),
                 covers: Mutex::default(),
                 tiles: tiles::Tiles::default(),
-                fonts: OnceLock::new(),
                 startup_notice,
                 library: Arc::new(library::new()),
                 sounds: Default::default(),

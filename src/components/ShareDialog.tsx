@@ -112,24 +112,23 @@ function AppCode() {
         {code ? <img alt="QR code that signs your phone in" className="h-full w-full [image-rendering:pixelated]" src={svg(code.qr)} /> : <div className="skeleton h-full w-full rounded-lg" />}
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
-        <p className="text-[15px] font-semibold text-fg">Scan with your phone's camera</p>
+        {!error && (here ?? joined) && (
+          <p className="mb-2 flex items-center gap-1.5 text-[13px] font-medium text-fg" role="status">
+            <Check size={14} strokeWidth={2.5} className="shrink-0 text-ok" />
+            {here ? `${here} is connected` : `${joined} is signed in. Open Nuzky on it to copy your projects.`}
+          </p>
+        )}
+        <p className="text-[15px] font-semibold text-fg">{here ? "Add another phone" : "Scan with your phone's camera"}</p>
         <p className="text-[13px] leading-[19px] text-muted">
-          It opens Nuzky and signs in as <span className="break-words text-fg/85">{signedIn.email}</span>. Projects then copy by themselves while both are on this Wi-Fi with Nuzky open.
+          {here ? "Scan with its camera. It" : "It"} opens Nuzky and signs in as <span className="break-words text-fg/85">{signedIn.email}</span>. Projects then copy by themselves while both are on this Wi-Fi with Nuzky open.
         </p>
-        {error ? (
+        {error && (
           <div className="mt-2 flex flex-col items-start gap-2.5">
             <Problem text={error} />
             <Button pill onClick={again}>
               Try again
             </Button>
           </div>
-        ) : (
-          (here ?? joined) && (
-            <p className="mt-2 flex items-center gap-1.5 text-[13px] font-medium text-fg" role="status">
-              <Check size={14} strokeWidth={2.5} className="shrink-0 text-ok" />
-              {here ? `${here} is connected` : `${joined} is signed in. Open Nuzky on it to copy your projects.`}
-            </p>
-          )
         )}
       </div>
     </div>
@@ -197,6 +196,7 @@ export function ShareDialog() {
   const open = useRemote((s) => s.dialog);
   const link = useRemote((s) => s.link);
   const sharing = useRemote((s) => !!s.sharing);
+  const signIn = useAccount((s) => s.status?.state !== "signedIn") && !link;
   const dialog = useRef<HTMLDivElement>(null);
   const close = () => useRemote.setState({ dialog: false });
 
@@ -253,8 +253,8 @@ export function ShareDialog() {
               Stop sharing
             </Button>
           )}
-          <Button pill variant="primary" data-autofocus onClick={close}>
-            Done
+          <Button pill variant={signIn ? "secondary" : "primary"} data-autofocus={!signIn || undefined} onClick={close}>
+            {signIn ? "Close" : "Done"}
           </Button>
         </div>
       </div>

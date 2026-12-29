@@ -280,6 +280,7 @@ impl<'a> Visit<'a> {
             live.refused = (!granted).then(|| (id.clone(), self.computer.name.clone()));
             if let Some(editing) = live.editing.as_mut().filter(|editing| editing.id == id) {
                 editing.granted = Some(granted);
+                editing.asked = false;
             }
             if !granted {
                 live.editing = None;
@@ -365,7 +366,9 @@ impl<'a> Visit<'a> {
         let (agreed, removed) = {
             let state = self.nearby.state.lock().unwrap();
             let agreed = state.peers.get(&self.computer.id).and_then(|peer| peer.projects.get(id?).cloned());
-            (agreed, id.and_then(|id| state.gone.get(id)).map(|gone| gone.how))
+            // What was deleted on this computer and is there again was put back there.
+            let gone = id.and_then(|id| state.gone.get(id)).filter(|gone| gone.by.as_ref() != Some(&self.computer.id));
+            (agreed, gone.map(|gone| gone.how))
         };
         // A project that lies outside the computer's own folder is not made anew when its drive is away.
         if theirs == Side::Absent && agreed.is_some() && id.is_some_and(|id| id.starts_with("x-")) {
@@ -469,9 +472,8 @@ impl<'a> Visit<'a> {
             (Step::TrashHere, Some(here), _) => {
                 let open = nearby.place.open().is_some_and(|host| carry::id_of(&host.session.path()) == id);
                 if !open {
-                    nearby.place.trash(&here.path)?;
+                    nearby.trash_for(&self.computer.id, id, &here.path)?;
                     self.forget(id);
-                    nearby.place.projects_changed();
                 }
             }
             (Step::TrashThere, _, Some(there)) => {

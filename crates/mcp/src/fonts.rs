@@ -55,7 +55,8 @@ pub fn missing<'a>(families: impl IntoIterator<Item = &'a str>) -> Vec<String> {
     if families.is_empty() {
         return Vec::new();
     }
-    let renderer = MEASURE.lock().unwrap();
+    let mut renderer = MEASURE.lock().unwrap();
+    renderer.refresh();
     families.into_iter().filter(|family| !renderer.has_family(family)).map(str::to_owned).collect()
 }
 

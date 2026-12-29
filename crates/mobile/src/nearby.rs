@@ -58,8 +58,8 @@ impl Place for Phone {
         trash::hold(&[folder.to_owned()], on);
     }
 
-    fn fonts_changed(&self) {
-        crate::look::forget_fonts();
+    fn prepare(&self) {
+        crate::work::relocate_all();
     }
 }
 

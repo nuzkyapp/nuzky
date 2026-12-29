@@ -1037,7 +1037,7 @@ function AccountRow({ onKeyDown }: { onKeyDown: (e: KeyboardEvent<HTMLButtonElem
   const phone = phonesHere(useNearby((s) => s.status))[0];
   if (!status) return null;
   const signedIn = status.state === "signedIn" ? status : null;
-  const line = !signedIn ? "Nuzky account" : phone ? `${phone.name} is here` : !sync || sync.syncing ? "Syncing…" : sync.error ? "Couldn't sync" : (synced ?? "Not synced yet");
+  const line = !signedIn ? "Nuzky account" : phone ? `${phone.name} connected` : !sync || sync.syncing ? "Syncing…" : sync.error ? "Couldn't sync" : (synced ?? "Not synced yet");
   return (
     <button
       type="button"

@@ -6,7 +6,7 @@ import { useFollow } from "../../lib/follow";
 import { picturedClips } from "../../lib/framing";
 import { layOut, reframe, useReframe } from "../../lib/reframe";
 import { pickedFormat } from "../../lib/screen";
-import { AI_EDITING, useAiLocked, useEditor } from "../../lib/store";
+import { useLockWhy, useEditor } from "../../lib/store";
 import { Button, PresetTile } from "../ui";
 
 type Style = "fill" | "fade" | "stack";
@@ -57,7 +57,8 @@ export function RatioMenu() {
   const following = useFollow((s) => !!s.job);
   const edit = useEditor((s) => s.edit);
   const open = useEditor((s) => s.ratioOpen);
-  const locked = useAiLocked();
+  const lockWhy = useLockWhy();
+  const locked = lockWhy !== null;
   const short = Math.min(canvas.width, canvas.height);
   const setOpen = (ratioOpen: boolean) => useEditor.setState({ ratioOpen });
   const [layouts, setLayouts] = useState<string | null>(null);
@@ -110,7 +111,7 @@ export function RatioMenu() {
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={`Ratio: ${formatLabel(canvas.width, canvas.height)}`}
-        title={locked ? AI_EDITING : "Canvas ratio"}
+        title={locked ? lockWhy : "Canvas ratio"}
         disabled={locked}
         onClick={() => setOpen(!open)}
         className={`flex h-9 items-center gap-[3px] rounded-full pr-[7px] pl-2.5 text-[13px] font-medium text-fg transition-colors duration-[120ms] ease-out disabled:cursor-not-allowed disabled:opacity-40 @max-[460px]:pr-2.5 ${

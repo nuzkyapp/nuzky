@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { AlertCircle, Link2, Pause, Play, WifiOff, X } from "lucide-react";
 import { api, errorText, plainError } from "../lib/api";
-import { AI_EDITING, useAiLocked, useEditor } from "../lib/store";
+import { useLockWhy, useEditor } from "../lib/store";
 import { US, clock, formatLength, lengthText, parseClock } from "../lib/time";
 import type { Filmstrip, Part, Transport, VideoPreview, YoutubeVideo } from "../lib/types";
 import { addYoutubeVideo, useYoutube } from "../lib/youtube";
@@ -380,7 +380,8 @@ function Chooser({ url, video, preview, onImport, onCancel }: { url: string; vid
   // The preview engine's `Transport.generation`, Infinity from a seek here until the engine reports it.
   const generation = useRef(0);
   const whole = part.startUs === 0 && part.endUs === duration;
-  const locked = useAiLocked();
+  const lockWhy = useLockWhy();
+  const locked = lockWhy !== null;
   const root = useRef<HTMLDivElement>(null);
   const [nudging, setNudging] = useState<string | null>(null);
   const focusRoot = () => root.current?.focus({ preventScroll: true });
@@ -611,7 +612,7 @@ function Chooser({ url, video, preview, onImport, onCancel }: { url: string; vid
         <Button pill onClick={onCancel}>
           Cancel
         </Button>
-        <Button pill variant="primary" disabled={locked} disabledReason={AI_EDITING} onClick={add}>
+        <Button pill variant="primary" disabled={locked} disabledReason={lockWhy ?? undefined} onClick={add}>
           {whole ? "Import whole video" : `Import ${lengthText(length)}`}
         </Button>
       </div>

@@ -57,7 +57,8 @@ pub trait Place: Send + Sync + 'static {
     fn remove(&self, path: &Path) -> Result<()>;
     /// `folder` of `media` belongs to a project that is not saved yet, or no longer needs this.
     fn hold(&self, folder: &str, on: bool);
-    fn fonts_changed(&self) {}
+    /// Runs before any project is read.
+    fn prepare(&self) {}
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -170,6 +171,8 @@ struct Peer {
 struct Gone {
     how: Removed,
     at_ms: u64,
+    /// The device the person deleted it on, when that was not this one.
+    by: Option<String>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -428,6 +431,8 @@ pub struct Nearby {
     leaving: AtomicBool,
     /// One project arrives at a time.
     arriving: Mutex<()>,
+    /// `Place::prepare` is done.
+    ready: OnceLock<()>,
 }
 
 static NEARBY: OnceLock<Arc<Nearby>> = OnceLock::new();
@@ -458,11 +463,14 @@ pub fn start(place: impl Place) {
         at_once: AtomicBool::new(false),
         leaving: AtomicBool::new(false),
         arriving: Mutex::new(()),
+        ready: OnceLock::new(),
     });
     if NEARBY.set(nearby.clone()).is_err() {
         return;
     }
     let started = std::thread::Builder::new().name("nearby".into()).spawn(move || {
+        nearby.place.prepare();
+        nearby.ready.set(()).ok();
         nearby.tidy();
         match nearby.kind {
             Kind::Computer => computer::run(&nearby),
@@ -509,7 +517,7 @@ fn part_of(key: &str) -> PathBuf {
 
 /// What a person reads about why something does not copy.
 fn words(error: &anyhow::Error) -> String {
-    let text = format!("{error:#}");
+    let text = format!("{error:#}").replace(store::BUSY, "PROJECT_BUSY");
     let code =
         text.split(": ").find(|part| part.len() > 3 && part.bytes().all(|b| b.is_ascii_uppercase() || b == b'_'));
     match code {
@@ -686,7 +694,7 @@ impl Nearby {
                 let id = carry::id_of(path);
                 state.taken.remove(&id);
                 if !state.peers.is_empty() {
-                    state.gone.insert(id, Gone { how, at_ms: now_ms() });
+                    state.gone.insert(id, Gone { how, at_ms: now_ms(), by: None });
                 }
             }
         });
@@ -696,6 +704,19 @@ impl Nearby {
     /// Takes a project another device has off this one.
     pub fn take_off(&self, path: &Path) -> Result<()> {
         self.place.remove(path)?;
+        self.place.projects_changed();
+        Ok(())
+    }
+
+    /// The person deleted a project on `device`: it goes to the Trash here too, and from every other device that has it
+    /// as it is.
+    fn trash_for(&self, device: &str, id: &str, path: &Path) -> Result<()> {
+        let gone = Gone { how: Removed::Everywhere, at_ms: now_ms(), by: Some(device.to_owned()) };
+        self.change(|state| state.gone.insert(id.to_owned(), gone));
+        if let Err(error) = self.place.trash(path) {
+            self.change(|state| state.gone.remove(id));
+            return Err(error);
+        }
         self.place.projects_changed();
         Ok(())
     }
@@ -748,6 +769,7 @@ impl Nearby {
 
     /// The projects of this device, as they are now.
     fn mine(&self) -> Vec<Mine> {
+        self.ready.wait();
         let open = self.place.open().map(|host| (key(&host.session.path()), host));
         let mut found = Vec::new();
         let mut seen = HashSet::new();
@@ -968,7 +990,7 @@ impl Nearby {
                     let fonts = store::data_dir().join("fonts");
                     std::fs::create_dir_all(&fonts)?;
                     std::fs::rename(&here, fonts.join(format!("{}-{name}", part.key)))?;
-                    self.place.fonts_changed();
+                    nuzky_engine::text::fonts_changed();
                 }
             }
         }
@@ -1017,7 +1039,7 @@ impl Nearby {
         modified_ms: u64,
         device: &str,
     ) -> Result<Option<String>> {
-        let project = carry::land(body, |key| places.get(key).cloned())?;
+        let land = |replaced: Option<&Project>| carry::land(body, |key| places.get(key).cloned(), replaced);
         let hash_of = |project: &Project| -> Result<String> {
             Ok(carry::carry(project, &mut self.state.lock().unwrap().notes)?.hash)
         };
@@ -1028,6 +1050,7 @@ impl Nearby {
                 return Ok(None);
             }
             let path = carry::path_of(id);
+            let project = land(None)?;
             store::create(&path, &project)?;
             set_modified(&path, modified_ms);
             return Ok(Some(hash_of(&project)?));
@@ -1042,6 +1065,7 @@ impl Nearby {
         if Some(hash_of(&state.project)?.as_str()) != base {
             return Ok(None);
         }
+        let project = land(Some(&state.project))?;
         let expect = Expect { revision: Some(state.stamp.revision), ..Expect::default() };
         session.follow(project, &label, expect)?;
         let hash = hash_of(&session.state()?.project)?;
@@ -1119,8 +1143,18 @@ impl Nearby {
             }
         }
         let now = now_ms();
+        // A file that is away now, as on a drive that is not plugged in, stays known while a project names it: without
+        // its key the project would read as one without the file.
+        let mut named = HashSet::new();
+        let mut all_read = true;
+        for path in self.place.library().files() {
+            match store::read_valid(&path) {
+                Ok(opened) => named.extend(opened.project.assets.into_iter().map(|asset| PathBuf::from(asset.path))),
+                Err(_) => all_read = false,
+            }
+        }
         self.change(|state| {
-            state.notes.retain(|path, _| path.exists());
+            state.notes.retain(|path, _| !all_read || named.contains(path) || path.exists());
             state.gone.retain(|_, gone| gone.how == Removed::Here || now.saturating_sub(gone.at_ms) < REMEMBERED_MS);
         });
     }

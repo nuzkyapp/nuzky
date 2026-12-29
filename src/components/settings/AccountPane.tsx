@@ -16,11 +16,11 @@ const CARD = "rounded-[10px] border border-white/[.05] bg-white/[.024]";
 const THIS_COMPUTER = navigator.userAgent.includes("Mac") ? "This Mac" : "This computer";
 
 /** Google's own Sign in with Google button in its dark format, as Google's branding guidelines ask. */
-export function GoogleButton({ size = "h-10 w-[236px] text-[14px]" }: { size?: string }) {
+export function GoogleButton({ first, size = "h-10 w-[236px] text-[14px]" }: { first?: boolean; size?: string }) {
   return (
     <button
       type="button"
-      data-autofocus
+      data-autofocus={first || undefined}
       onClick={() => void signIn("google")}
       className={`inline-flex ${size} max-w-full shrink-0 items-center justify-center gap-2.5 rounded-full bg-[#131314] pr-4 pl-3 font-medium text-[#e3e3e3] shadow-[inset_0_0_0_1px_#8e918f] transition-colors duration-[120ms] ease-out hover:bg-[#1f1f20] active:brightness-90`}
     >
@@ -35,6 +35,7 @@ function AppleButton({ size = "h-10 w-[236px] text-[14px]" }: { size?: string })
   return (
     <button
       type="button"
+      data-autofocus
       onClick={() => void signIn("apple")}
       className={`inline-flex ${size} max-w-full shrink-0 items-center justify-center gap-2 rounded-full bg-white pr-4 pl-3 font-medium text-black transition-[filter] duration-[120ms] ease-out hover:brightness-95 active:brightness-90`}
     >
@@ -51,7 +52,7 @@ export function SignInButtons({ size = "h-10 w-[236px] text-[14px]", row = false
   return (
     <div className={row ? "flex flex-wrap gap-2" : "flex flex-col items-start gap-2.5"}>
       {apple && <AppleButton size={size} />}
-      <GoogleButton size={size} />
+      <GoogleButton first={!apple} size={size} />
       <Button pill onClick={() => void signIn("email")} className={`${size} max-w-full`}>
         <Mail size={15} />
         Continue with email
@@ -158,7 +159,7 @@ function SyncRow() {
 /** The phone and what goes between it and this computer, and the person's other devices. */
 function Devices() {
   const status = useNearby((s) => s.status);
-  const last = (ms: number | null) => (ms ? `Last here ${when(ms)}` : "Not here yet");
+  const last = (ms: number | null) => (ms ? `Last connected ${when(ms)}` : "Not connected yet");
   const devices = status?.devices ?? [];
   return (
     <Group title="Your devices" note="Projects and videos go straight between your phone and this computer over your Wi-Fi, never through Nuzky's server.">

@@ -496,8 +496,9 @@ fn used(project: &Project) -> HashSet<String> {
     used
 }
 
-/// The picture that holds a shot's place: one plain colour in the shape of the footage that was there.
-fn empty_shot(name: String, (width, height): (u32, u32)) -> Result<Asset> {
+/// The file and size of the picture that holds a shot's place: one plain colour in the shape of the footage that was
+/// there.
+pub fn empty_shot_picture((width, height): (u32, u32)) -> Result<(PathBuf, u32, u32)> {
     let k = (1080.0 / f64::from(width.max(height).max(1))).min(1.0);
     let side = |v: u32| ((f64::from(v) * k).round() as u32).max(2);
     let (width, height) = (side(width), side(height));
@@ -511,6 +512,11 @@ fn empty_shot(name: String, (width, height): (u32, u32)) -> Result<Asset> {
             Ok(())
         })?;
     }
+    Ok((path, width, height))
+}
+
+fn empty_shot(name: String, size: (u32, u32)) -> Result<Asset> {
+    let (path, width, height) = empty_shot_picture(size)?;
     Ok(Asset {
         id: new_id(),
         name,

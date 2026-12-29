@@ -3,7 +3,7 @@ import { Loader2 } from "lucide-react";
 import { api } from "../../lib/api";
 import { CHECK_STALE, COVERED_KIND, NO_FREE_PLACE, describes } from "../../lib/covered";
 import { moveAll, show, useFaces } from "../../lib/faces";
-import { AI_EDITING, undoAction, useAiLocked, useEditor } from "../../lib/store";
+import { undoAction, useLockWhy, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import { openTimelineOf } from "../../lib/timelineViews";
 import { Button } from "../ui";
@@ -20,7 +20,8 @@ export function FacesStatus() {
   const moved = useFaces((s) => s.moved);
   const job = useEditor((s) => (id ? s.jobs[id] : undefined));
   const snap = useEditor((s) => s.snap);
-  const locked = useAiLocked();
+  const lockWhy = useLockWhy();
+  const locked = lockWhy !== null;
   const ref = useRef<HTMLDivElement>(null);
   // Keyboard focus goes back to the button that started the check, not to the page, when the chip's button goes.
   const leave = () => {
@@ -68,7 +69,7 @@ export function FacesStatus() {
           pill
           className={small}
           disabled={locked}
-          disabledReason={AI_EDITING}
+          disabledReason={lockWhy ?? undefined}
           onClick={() => {
             close();
             undo.run();
@@ -107,7 +108,7 @@ export function FacesStatus() {
         pill
         className={small}
         disabled={locked || stale || !movable}
-        disabledReason={locked ? AI_EDITING : stale ? CHECK_STALE : NO_FREE_PLACE}
+        disabledReason={locked ? lockWhy : stale ? CHECK_STALE : NO_FREE_PLACE}
         onClick={() => {
           leave();
           void moveAll();

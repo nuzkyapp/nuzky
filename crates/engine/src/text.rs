@@ -5,7 +5,8 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock, Mutex, OnceLock};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use cosmic_text::{
     Align, Attrs, AttrsList, Buffer, CacheKey, Color, Fallback, Family, FeatureTag, FontFeatures, FontSystem, LineIter,
@@ -136,8 +137,8 @@ impl Fallback for EmojiFirst {
 /// looks the same on every machine.
 pub const DEFAULT_FAMILY: &str = "Inter";
 
-/// Fonts the user added where the system offers no way to install one, on the phone.
-static ADDED_FONTS: OnceLock<PathBuf> = OnceLock::new();
+/// Counts the changes to the fonts in `added_fonts_dir`.
+static FONTS: AtomicU64 = AtomicU64::new(0);
 
 /// The families a font file holds; none when it is no font the renderer can draw.
 pub fn families_in(data: Vec<u8>) -> Vec<String> {
@@ -146,9 +147,20 @@ pub fn families_in(data: Vec<u8>) -> Vec<String> {
     db.faces().flat_map(|face| face.families.iter().map(|(name, _)| name.clone())).collect()
 }
 
-/// Where the fonts the user adds are kept; every renderer made afterwards draws them as installed ones.
-pub fn set_added_fonts(dir: PathBuf) {
-    let _ = ADDED_FONTS.set(dir);
+/// Where Nuzky keeps fonts of its own, drawn as installed ones: those added on the phone, which has no way to install
+/// one, and those that came with a project from another device.
+pub fn added_fonts_dir() -> Option<PathBuf> {
+    crate::data_dir().map(|dir| dir.join("fonts"))
+}
+
+/// A font was put into `added_fonts_dir`: every text renderer reads the fonts again before it next draws.
+pub fn fonts_changed() {
+    FONTS.fetch_add(1, Ordering::Release);
+}
+
+/// Differs once `fonts_changed` was called.
+pub fn fonts_version() -> u64 {
+    FONTS.load(Ordering::Acquire)
 }
 
 /// The fonts in `db` with the bundled ones in place of any installed copy of them, and the names of their families.
@@ -214,6 +226,8 @@ pub(crate) fn nearest_weight(ranges: &[(u16, u16)], wanted: u16) -> Weight {
 
 pub struct TextRenderer {
     fonts: FontSystem,
+    /// The `fonts_version` that `fonts` was read at.
+    version: u64,
     families: HashSet<String>,
     /// The weights each family has, as ranges, by family name.
     weights: HashMap<String, Vec<(u16, u16)>>,
@@ -232,11 +246,19 @@ impl Default for TextRenderer {
 
 impl TextRenderer {
     pub fn new() -> Self {
+        let version = fonts_version();
         let (locale, mut db) = FontSystem::new().into_locale_and_db();
-        if let Some(dir) = ADDED_FONTS.get() {
+        if let Some(dir) = added_fonts_dir() {
             db.load_fonts_dir(dir);
         }
-        Self::with_fonts(locale, db)
+        Self { version, ..Self::with_fonts(locale, db) }
+    }
+
+    /// Reads the fonts again when one was added since.
+    pub fn refresh(&mut self) {
+        if self.version != fonts_version() {
+            *self = Self { stats: self.stats, ..Self::new() };
+        }
     }
 
     /// A renderer with the installed fonts in `db` and the bundled ones.
@@ -244,6 +266,7 @@ impl TextRenderer {
         let (fonts, families) = font_system(locale, db);
         Self {
             fonts,
+            version: fonts_version(),
             families,
             weights: HashMap::new(),
             swash: SwashCache::new(),
@@ -291,6 +314,7 @@ impl TextRenderer {
 
     /// The weights from 100 to 900 a text in `family` can pick, each drawn as the family's nearest one.
     pub fn font_weights(&mut self, family: Option<&str>) -> Vec<u16> {
+        self.refresh();
         let family = self.family(family);
         let mut weights: Vec<u16> = self
             .weight_ranges(family)
@@ -354,6 +378,7 @@ impl TextRenderer {
         keys: &[Range<usize>],
         ages: Option<&[f32]>,
     ) -> TextImage {
+        self.refresh();
         let karaoke =
             style.highlight.is_some() || style.keywords.is_some() || !keys.is_empty() || style.arrive_from.is_some();
         // Key words on a line of their own are laid out apart, so which words are key is part of the layout.
@@ -417,6 +442,7 @@ impl TextRenderer {
     /// How wide `text` is on one line in `style` with its outline and box, in canvas pixels before a transform's scale:
     /// it stays on one line while this is no more than the wrap width.
     pub fn line_width(&mut self, text: &str, style: &TextStyle) -> f32 {
+        self.refresh();
         let size = finite_clamp(style.font_size, 1.0, MAX_GLYPH_PX / MIN_RASTER_SCALE);
         let line = TextStyle { max_lines: Some(1), ..style.clone() };
         let (buffer, ..) = self.shape(text, &line, size, MAX_LAYOUT_SIDE, Align::Left);

@@ -1,17 +1,18 @@
 import { memo, useMemo, type ReactNode } from "react";
 import { AudioLines, Captions, Eye, EyeOff, Image as ImageIcon, Layers2, Lock, LockOpen, Music2, Shapes, SlidersHorizontal, Type, Volume2, VolumeX } from "lucide-react";
 import { languageName } from "../../lib/transcript";
-import { AI_EDITING, MAIN_TRACK, isCaptionTrack, useEditor } from "../../lib/store";
+import { AI_EDITING, MAIN_TRACK, isCaptionTrack, useEditor, useLockWhy } from "../../lib/store";
 import { CoverTile } from "../cover/CoverTile";
 import type { Track } from "../../lib/types";
 
 /** Track header toggle. Off states swap the icon and brighten it; accent stays for selection. */
 function TrackToggle({ off, label, onIcon, offIcon, onClick, locked }: { off: boolean; label: string; onIcon: ReactNode; offIcon: ReactNode; onClick: () => void; locked: boolean }) {
+  const lockWhy = useLockWhy() ?? AI_EDITING;
   return (
     <button
       type="button"
-      aria-label={locked ? `${label}: the AI is editing` : label}
-      title={locked ? AI_EDITING : label}
+      aria-label={locked ? `${label}: ${lockWhy}` : label}
+      title={locked ? lockWhy : label}
       aria-pressed={off}
       // Focusable while locked, so the keyboard reaches it and its reason.
       aria-disabled={locked || undefined}

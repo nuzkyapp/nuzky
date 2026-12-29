@@ -1,7 +1,7 @@
 import { useRouter } from 'expo-router';
 import { Laptop, Play, X } from 'lucide-react-native';
 import { useState } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import Svg, { Circle, Rect } from 'react-native-svg';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -14,6 +14,7 @@ import { bring, choose, computerOf, computers, editHere, keepAccount, setCopying
 import { setSettings, useSettings } from '../settings';
 import { FIXED_TEXT, LARGE_TEXT, color, font, time } from '../theme';
 import { Button } from '../ui';
+import { useBack } from '../useBack';
 import { Notice } from './Notice';
 
 const clock = (ms: number) => new Date(ms).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' });
@@ -27,8 +28,8 @@ function moment(ms: number) {
   return new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
 }
 
-/** How far copying is, with Stop in its middle. */
-function Ring({ value, size = 34 }: { value: number; size?: number }) {
+/** How far copying is; with `pause`, a button that pauses it. */
+function Ring({ value, size = 34, pause }: { value: number; size?: number; pause?: boolean }) {
   const length = 2 * Math.PI * 14;
   return (
     <Svg width={size} height={size} viewBox="0 0 34 34">
@@ -45,8 +46,8 @@ function Ring({ value, size = 34 }: { value: number; size?: number }) {
         rotation={-90}
         origin="17, 17"
       />
-      <Rect x={13} y={13} width={2.8} height={8} rx={1} fill={color.fg} />
-      <Rect x={18.2} y={13} width={2.8} height={8} rx={1} fill={color.fg} />
+      {pause && <Rect x={13} y={13} width={2.8} height={8} rx={1} fill={color.fg} />}
+      {pause && <Rect x={18.2} y={13} width={2.8} height={8} rx={1} fill={color.fg} />}
     </Svg>
   );
 }
@@ -70,38 +71,50 @@ export function ComputerRow() {
             Get Nuzky at nuzky.app and sign in there with the same account. Your projects then show on both.
           </Text>
         </View>
-        <Pressable accessibilityRole="button" accessibilityLabel="Don't show again" hitSlop={13} onPress={() => setSettings({ computerHintClosed: true })}>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Don't show again"
+          hitSlop={13}
+          onPress={() => setSettings({ computerHintClosed: true })}>
           <X size={18} color={color.muted} />
         </Pressable>
       </View>
     );
   }
   const { copying, paused, problem } = status;
-  const left = copying ? timeLeft(copying.secondsLeft) : null;
-  const clash = status.clashes[0]?.name;
+  const left = copying && !paused ? timeLeft(copying.secondsLeft) : null;
+  const clash = status.clashes[0];
   const detail = paused
     ? 'Copying is paused'
     : copying
-      ? [`Copying ${copying.name || 'a project'}`, left].filter(Boolean).join(', ')
+      ? `Copying ${copying.name || 'a project'}`
       : !computer.here
         ? computer.lastMs
-          ? `Not here. Last seen ${moment(computer.lastMs)}`
+          ? `Not connected. Last seen ${moment(computer.lastMs)}`
           : 'Open Nuzky on it, on the same Wi-Fi'
-        : (problem ?? (clash ? `You changed ${clash} on both` : 'Projects are the same on both'));
+        : (problem ?? (clash ? `You changed ${clash.name} on both. Choose one` : 'Projects are the same on both'));
+  const choosing = !!clash && !paused && !copying && computer.here && !problem;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${computer.name}. ${detail}`}
-      onPress={() => router.push('/account')}
+      accessibilityLabel={`${computer.name}. ${[detail, left].filter(Boolean).join(', ')}`}
+      onPress={() => (choosing ? useNearby.setState({ later: null }) : router.push('/account'))}
       style={styles.row}>
       <Laptop size={22} color={computer.here ? color.fg : color.muted} />
       <View style={styles.words}>
         <Text numberOfLines={1} maxFontSizeMultiplier={LARGE_TEXT} style={styles.name}>
           {computer.name}
         </Text>
-        <Text numberOfLines={2} maxFontSizeMultiplier={LARGE_TEXT} style={styles.detail}>
-          {detail}
-        </Text>
+        <View style={styles.line}>
+          <Text numberOfLines={copying && !paused ? 1 : 2} maxFontSizeMultiplier={LARGE_TEXT} style={[styles.detail, styles.shrinks]}>
+            {detail}
+          </Text>
+          {left && (
+            <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.detail}>
+              , {left}
+            </Text>
+          )}
+        </View>
       </View>
       {(copying || paused) && (
         <Pressable
@@ -110,7 +123,7 @@ export function ComputerRow() {
           hitSlop={6}
           onPress={() => setCopying(paused)}
           style={styles.stop}>
-          {paused ? <Play size={20} color={color.fg} /> : <Ring value={copying ? copying.done / Math.max(1, copying.total) : 0} />}
+          {paused ? <Play size={20} color={color.fg} /> : <Ring value={copying ? copying.done / Math.max(1, copying.total) : 0} pause />}
         </Pressable>
       )}
     </Pressable>
@@ -123,11 +136,30 @@ export function ThereCard({ project, width }: { project: NearbyProject; width: n
   const copying = useNearby((s) => (s.status?.copying?.id === project.id ? s.status.copying : null));
   const [wanted, setWanted] = useState(false);
   const here = useNearby((s) => computers(s.status).some((d) => d.here));
+  const paused = useNearby((s) => !!s.status?.paused);
   const coming = project.coming || wanted;
-  const line = project.newer ? 'Update Nuzky' : copying ? `${Math.floor((copying.done / Math.max(1, copying.total)) * 100)} %` : coming ? 'Waiting' : amount(project.bytes);
+  const line = project.newer
+    ? 'Update Nuzky'
+    : coming && paused
+      ? 'Paused'
+      : copying
+        ? `${Math.floor((copying.done / Math.max(1, copying.total)) * 100)} %`
+        : coming
+          ? 'Waiting'
+          : amount(project.bytes);
   const take = () => {
-    if (project.newer) return useEngine.setState({ info: 'A newer Nuzky saved this project. Update Nuzky on this phone to open it.', offer: null, infoStays: false });
-    if (!here) return useEngine.setState({ info: `It is on ${project.device}. Open Nuzky there, on the same Wi-Fi, to bring it here.`, offer: null, infoStays: false });
+    if (project.newer)
+      return useEngine.setState({
+        info: 'A newer Nuzky saved this project. Update Nuzky on this phone to open it.',
+        offer: null,
+        infoStays: false,
+      });
+    if (!here)
+      return useEngine.setState({
+        info: `It is on ${project.device}. Open Nuzky there, on the same Wi-Fi, to bring it here.`,
+        offer: null,
+        infoStays: false,
+      });
     setWanted(true);
     bring(project.id);
   };
@@ -165,57 +197,66 @@ export function ThereCard({ project, width }: { project: NearbyProject; width: n
 /** The project was cut on both devices while they were apart: the person chooses which one goes on. */
 export function ClashNotice({ bottom }: { bottom: number }) {
   const clash = useNearby((s) => s.status?.clashes[0]);
-  const [later, setLater] = useState<string | null>(null);
+  const later = useNearby((s) => s.later);
   const crashed = useEngine((s) => s.crashed);
   if (!clash || later === clash.id || crashed) return null;
-  return <Choice key={clash.id} clash={clash} bottom={bottom} onLater={() => setLater(clash.id)} />;
+  return <Choice key={clash.id} clash={clash} bottom={bottom} onLater={() => useNearby.setState({ later: clash.id })} />;
 }
 
 function Choice({ clash, bottom, onLater }: { clash: NearbyClash; bottom: number; onLater: () => void }) {
-  const [mine, setMine] = useState(clash.mine.modifiedMs >= clash.theirs.modifiedMs);
+  const insets = useSafeAreaInsets();
+  const window = useWindowDimensions();
+  const mineNewer = clash.mine.modifiedMs >= clash.theirs.modifiedMs;
+  const [mine, setMine] = useState(mineNewer);
+  useBack(() => {
+    onLater();
+    return true;
+  });
   const poster = useEngine((s) => s.projects?.find((p) => p.path.split('/').pop() === clash.path.split('/').pop())?.poster);
   const theirs = useNearby((s) => s.posters[clash.id]);
   const sides = [
-    { own: true, name: 'This phone', at: clash.mine, uri: poster ? `file://${poster}` : undefined },
-    { own: false, name: clash.device, at: clash.theirs, uri: theirs },
-  ];
+    { own: true, newer: mineNewer, name: 'This phone', at: clash.mine, uri: poster ? `file://${poster}` : undefined },
+    { own: false, newer: !mineNewer, name: clash.device, at: clash.theirs, uri: theirs },
+  ].map((side) => ({ ...side, when: side.newer ? `Newer, ${moment(side.at.modifiedMs)}` : moment(side.at.modifiedMs) }));
   return (
     <>
       <View style={styles.dim} />
       <View accessibilityViewIsModal style={[styles.wrap, { bottom }]} pointerEvents="box-none">
         <Glass radius={20} fill style={styles.sheet}>
-          <View style={styles.inner}>
-            <Text accessibilityRole="header" maxFontSizeMultiplier={LARGE_TEXT} style={styles.title}>
-              You changed {clash.name} on both
-            </Text>
-            <Text style={styles.text}>Choose which one to keep editing. The other one stays in Versions on its device.</Text>
-            <View accessibilityRole="radiogroup" style={styles.sides}>
-              {sides.map((side) => (
-                <Pressable
-                  key={side.name}
-                  accessibilityRole="radio"
-                  accessibilityState={{ checked: mine === side.own }}
-                  accessibilityLabel={`${side.name}, ${time(side.at.durationUs)}, changed ${moment(side.at.modifiedMs)}`}
-                  onPress={() => setMine(side.own)}
-                  style={[styles.side, mine === side.own && styles.sideOn]}>
-                  <View style={styles.picture}>
-                    {side.uri && <Image source={{ uri: side.uri }} style={StyleSheet.absoluteFill} resizeMode="cover" />}
-                    <View style={styles.duration}>
-                      <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.durationLabel}>
-                        {time(side.at.durationUs)}
-                      </Text>
+          <View style={[styles.inner, { maxHeight: window.height - bottom - insets.top - 12 }]}>
+            <ScrollView alwaysBounceVertical={false} style={styles.scroll} contentContainerStyle={styles.scrolled}>
+              <Text accessibilityRole="header" maxFontSizeMultiplier={LARGE_TEXT} style={styles.title}>
+                You changed {clash.name} on both
+              </Text>
+              <Text style={styles.text}>Choose which one to keep editing. The other one stays in Versions on its device.</Text>
+              <View accessibilityRole="radiogroup" style={styles.sides}>
+                {sides.map((side) => (
+                  <Pressable
+                    key={side.name}
+                    accessibilityRole="radio"
+                    accessibilityState={{ checked: mine === side.own }}
+                    accessibilityLabel={`${side.name}, ${time(side.at.durationUs)}, ${side.when}`}
+                    onPress={() => setMine(side.own)}
+                    style={[styles.side, mine === side.own && styles.sideOn]}>
+                    <View style={styles.picture}>
+                      {side.uri && <Image source={{ uri: side.uri }} style={StyleSheet.absoluteFill} resizeMode="cover" />}
+                      <View style={styles.duration}>
+                        <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.durationLabel}>
+                          {time(side.at.durationUs)}
+                        </Text>
+                      </View>
                     </View>
-                  </View>
-                  <Text numberOfLines={1} maxFontSizeMultiplier={LARGE_TEXT} style={styles.sideName}>
-                    {side.name}
-                  </Text>
-                  <Text numberOfLines={1} maxFontSizeMultiplier={LARGE_TEXT} style={styles.sideWhen}>
-                    {moment(side.at.modifiedMs)}
-                  </Text>
-                </Pressable>
-              ))}
-            </View>
-            <Button label={mine ? "Use this phone's version" : `Use the version on ${clash.device}`} onPress={() => choose(clash.id, mine)} />
+                    <Text numberOfLines={1} maxFontSizeMultiplier={LARGE_TEXT} style={styles.sideName}>
+                      {side.name}
+                    </Text>
+                    <Text numberOfLines={2} maxFontSizeMultiplier={LARGE_TEXT} style={styles.sideWhen}>
+                      {side.when}
+                    </Text>
+                  </Pressable>
+                ))}
+              </View>
+            </ScrollView>
+            <Button label={mine ? "Use this phone's version" : "Use the computer's version"} onPress={() => choose(clash.id, mine)} />
             <Button kind="raised" label="Not now" onPress={onLater} />
           </View>
         </Glass>
@@ -236,12 +277,9 @@ export function NewAccountNotice({ bottom }: { bottom: number }) {
       asks
       Icon={Laptop}
       title="This is a new account"
-      text="If you already use Nuzky on your computer, sign in with the account you have there. Otherwise your projects won't meet."
+      text="If you already use Nuzky on your computer, sign in with the account you have there. With two accounts, your projects don't copy."
       action="Scan the code on my computer"
-      onAction={() => {
-        keepAccount();
-        router.push('/scan');
-      }}
+      onAction={() => router.push('/scan')}
       more={{ label: 'Keep this account', onPress: keepAccount }}
       bottom={bottom}
     />
@@ -258,7 +296,7 @@ export function ElsewhereNotice({ onLeave }: { onLeave: () => void }) {
       asks
       Icon={Laptop}
       title={`You're editing this on ${device}`}
-      text="Go on here, and it only shows the project there. Nothing is lost."
+      text={`Edit here, and ${device} only shows the project. Nothing is lost.`}
       action="Edit here"
       onAction={editHere}
       onClose={onLeave}
@@ -268,14 +306,33 @@ export function ElsewhereNotice({ onLeave }: { onLeave: () => void }) {
 }
 
 const styles = StyleSheet.create({
-  row: { minHeight: 60, borderRadius: 18, backgroundColor: color.panel, flexDirection: 'row', alignItems: 'center', gap: 14, paddingVertical: 10, paddingHorizontal: 16 },
+  row: {
+    minHeight: 60,
+    borderRadius: 18,
+    backgroundColor: color.panel,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+    paddingVertical: 10,
+    paddingHorizontal: 16,
+  },
   hint: { alignItems: 'flex-start', paddingVertical: 16 },
   words: { flex: 1, gap: 2 },
   name: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   detail: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18, fontVariant: ['tabular-nums'] },
+  line: { flexDirection: 'row' },
+  shrinks: { flexShrink: 1 },
   stop: { width: 44, height: 44, marginRight: -6, alignItems: 'center', justifyContent: 'center' },
   card: { gap: 6 },
-  thumb: { aspectRatio: 9 / 16, borderRadius: 14, overflow: 'hidden', backgroundColor: color.raised, padding: 6, justifyContent: 'flex-end', alignItems: 'flex-end' },
+  thumb: {
+    aspectRatio: 9 / 16,
+    borderRadius: 14,
+    overflow: 'hidden',
+    backgroundColor: color.raised,
+    padding: 6,
+    justifyContent: 'flex-end',
+    alignItems: 'flex-end',
+  },
   veil: { ...StyleSheet.absoluteFill, backgroundColor: '#0000009e', alignItems: 'center', justifyContent: 'center' },
   duration: { borderRadius: 6, paddingVertical: 2, paddingHorizontal: 6, backgroundColor: '#000000a0' },
   durationLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 11, fontVariant: ['tabular-nums'] },
@@ -286,12 +343,31 @@ const styles = StyleSheet.create({
   wrap: { position: 'absolute', left: 12, right: 12, alignItems: 'center' },
   sheet: { width: '100%', maxWidth: 440 },
   inner: { padding: 20, gap: 14, borderRadius: 20, backgroundColor: '#18181bf0' },
+  scroll: { flexGrow: 0 },
+  scrolled: { gap: 14 },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 19 },
   text: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21, marginTop: -6 },
   sides: { flexDirection: 'row', gap: 10 },
-  side: { flex: 1, borderRadius: 14, padding: 8, backgroundColor: color.raised, borderWidth: 2, borderColor: 'transparent' },
+  side: {
+    width: 0,
+    minWidth: 0,
+    flexGrow: 1,
+    borderRadius: 14,
+    padding: 8,
+    backgroundColor: color.raised,
+    borderWidth: 2,
+    borderColor: 'transparent',
+  },
   sideOn: { borderColor: color.accent },
-  picture: { height: 150, borderRadius: 8, overflow: 'hidden', backgroundColor: color.panel, justifyContent: 'flex-end', alignItems: 'flex-end', padding: 6 },
+  picture: {
+    height: 150,
+    borderRadius: 8,
+    overflow: 'hidden',
+    backgroundColor: color.panel,
+    justifyContent: 'flex-end',
+    alignItems: 'flex-end',
+    padding: 6,
+  },
   sideName: { color: color.fg, fontFamily: font.semibold, fontSize: 14, marginTop: 8, marginHorizontal: 2 },
   sideWhen: { color: color.muted, fontFamily: font.regular, fontSize: 13, marginTop: 1, marginHorizontal: 2 },
 });

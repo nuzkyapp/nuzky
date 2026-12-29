@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -20,6 +20,8 @@ const FILE: &str = "nuzky-file:";
 /// A media file that was gone already where the project comes from.
 const LOST: &str = "nuzky-lost:";
 const PROJECT: &str = "nuzky-project:";
+/// The picture of an empty shot of a template, which every device draws itself.
+const EMPTY_SHOT: &str = "nuzky-empty-shot:";
 
 /// What of a file is read to tell it from others of its size: the first and last megabyte and blocks between them.
 const EDGE: u64 = 1 << 20;
@@ -166,7 +168,11 @@ pub fn carry(project: &Project, notes: &mut Notes) -> Result<Carried> {
     let mut body = serde_json::to_value(Saved::new(project.settled().as_ref()))?;
     let mut parts = BTreeMap::new();
     let mut sources = HashMap::new();
-    for asset in assets(&mut body).filter(|asset| !is_empty_shot(asset)) {
+    for asset in assets(&mut body) {
+        if is_empty_shot(asset) {
+            asset["path"] = EMPTY_SHOT.into();
+            continue;
+        }
         let path = PathBuf::from(asset["path"].as_str().unwrap_or_default());
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
         asset["path"] = match note(notes, &path) {
@@ -241,57 +247,76 @@ fn looks(body: &Value) -> Vec<(What, PathBuf, String)> {
     found
 }
 
+type Fonts = Arc<Vec<(String, PathBuf)>>;
+
 /// The families and files of the fonts the person added themselves, not those of the system.
-fn installed_fonts() -> &'static [(String, PathBuf)] {
-    static FONTS: OnceLock<Vec<(String, PathBuf)>> = OnceLock::new();
-    FONTS.get_or_init(|| {
-        let mut dirs = vec![store::data_dir().join("fonts")];
-        if let Some(home) = std::env::home_dir() {
-            for place in ["Library/Fonts", ".local/share/fonts", ".fonts", "AppData/Local/Microsoft/Windows/Fonts"] {
-                dirs.push(home.join(place));
+fn installed_fonts() -> Fonts {
+    static FONTS: Mutex<Option<(u64, Fonts)>> = Mutex::new(None);
+    let version = nuzky_engine::text::fonts_version();
+    let mut known = FONTS.lock().unwrap();
+    if let Some((_, fonts)) = known.as_ref().filter(|(of, _)| *of == version) {
+        return fonts.clone();
+    }
+    let fonts = Arc::new(read_fonts());
+    *known = Some((version, fonts.clone()));
+    fonts
+}
+
+fn read_fonts() -> Vec<(String, PathBuf)> {
+    let mut dirs = vec![store::data_dir().join("fonts")];
+    if let Some(home) = std::env::home_dir() {
+        for place in ["Library/Fonts", ".local/share/fonts", ".fonts", "AppData/Local/Microsoft/Windows/Fonts"] {
+            dirs.push(home.join(place));
+        }
+    }
+    let mut found = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let font = path.extension().is_some_and(|x| ["ttf", "otf"].iter().any(|kind| x.eq_ignore_ascii_case(kind)));
+            if path.is_dir() {
+                dirs.push(path);
+            } else if font && entry.metadata().is_ok_and(|meta| meta.len() <= MAX_FONT) {
+                let families: BTreeSet<_> =
+                    std::fs::read(&path).map(nuzky_engine::text::families_in).unwrap_or_default().into_iter().collect();
+                found.extend(families.into_iter().map(|family| (family, path.clone())));
             }
         }
-        let mut found = Vec::new();
-        while let Some(dir) = dirs.pop() {
-            for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-                let path = entry.path();
-                let font =
-                    path.extension().is_some_and(|x| ["ttf", "otf"].iter().any(|kind| x.eq_ignore_ascii_case(kind)));
-                if path.is_dir() {
-                    dirs.push(path);
-                } else if font && entry.metadata().is_ok_and(|meta| meta.len() <= MAX_FONT) {
-                    let families: BTreeSet<_> = std::fs::read(&path)
-                        .map(nuzky_engine::text::families_in)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .collect();
-                    found.extend(families.into_iter().map(|family| (family, path.clone())));
-                }
-            }
-        }
-        found
-    })
+    }
+    found
 }
 
 /// A name safe on every system for a file that comes from another one.
 pub fn plain_name(name: &str) -> String {
     let plain: String =
-        name.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '_' } else { c }).take(120).collect();
-    let plain = plain.trim().trim_matches('.').to_owned();
-    if plain.is_empty() { "media".into() } else { plain }
+        name.chars().map(|c| if c.is_control() || r#"/\:*?"<>|"#.contains(c) { '_' } else { c }).collect();
+    let plain = plain.trim().trim_matches('.');
+    let (stem, kind) = plain.rsplit_once('.').filter(|(_, kind)| kind.len() <= 8).unwrap_or((plain, ""));
+    let stem = &stem[..stem.floor_char_boundary(120)];
+    match (stem, kind) {
+        ("", _) => "media".into(),
+        (stem, "") => stem.into(),
+        (stem, kind) => format!("{stem}.{kind}"),
+    }
 }
 
-/// The project in `body` on this device, whose media `find` knows by key.
-pub fn land(mut body: Value, find: impl Fn(&str) -> Option<PathBuf>) -> Result<Project> {
+/// The project in `body` on this device, whose media `find` knows by key. A file that was gone where the project comes
+/// from stays where `replaced`, the project here until now, has it.
+pub fn land(mut body: Value, find: impl Fn(&str) -> Option<PathBuf>, replaced: Option<&Project>) -> Result<Project> {
     for asset in assets(&mut body) {
         let path = asset["path"].as_str().unwrap_or_default();
         let here = if let Some(key) = path.strip_prefix(FILE) {
             ensure!(is_key(key), "INVALID_PROJECT: a media file has no proper name");
             find(key).with_context(|| format!("MEDIA_NOT_HERE: {key}"))?
         } else if let Some(name) = path.strip_prefix(LOST) {
-            store::data_dir().join("media").join("lost").join(plain_name(name))
-        } else if is_empty_shot(asset) {
-            continue;
+            let known = replaced.and_then(|old| old.assets.iter().find(|known| asset["id"] == *known.id));
+            match known.filter(|known| !known.empty_shot) {
+                Some(known) => PathBuf::from(&known.path),
+                None => store::data_dir().join("media").join("lost").join(plain_name(name)),
+            }
+        } else if is_empty_shot(asset) && path == EMPTY_SHOT {
+            let side = |name: &str| asset[name].as_u64().and_then(|side| u32::try_from(side).ok()).unwrap_or(1080);
+            nuzky_mcp::templates::empty_shot_picture((side("width"), side("height")))?.0
         } else {
             bail!("INVALID_PROJECT: a media file says where it lies on another device");
         };
@@ -306,4 +331,28 @@ pub fn land(mut body: Value, find: impl Fn(&str) -> Option<PathBuf>) -> Result<P
     let opened = format::read_value_with(body, format::MIGRATIONS)?.checked(nuzky_session::validate)?;
     ensure!(!opened.newer(), "NEWER_NUZKY: a newer Nuzky saved this project");
     Ok(opened.project)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_video_that_was_away_where_the_project_comes_from_stays_known_here() {
+        let mut project = Project::new("Trip");
+        project.assets.push(nuzky_engine::model::Asset {
+            id: "a".into(),
+            name: "clip.mp4".into(),
+            path: "/drive/nowhere/clip.mp4".into(),
+            duration_us: 1_000_000,
+            width: 1080,
+            height: 1920,
+            fps: 30.0,
+            ..Default::default()
+        });
+        let body = carry(&project, &mut Notes::new()).unwrap().body;
+        let path = |replaced: Option<&Project>| land(body.clone(), |_| None, replaced).unwrap().assets[0].path.clone();
+        assert_eq!(path(Some(&project)), "/drive/nowhere/clip.mp4");
+        assert_ne!(path(None), "/drive/nowhere/clip.mp4");
+    }
 }

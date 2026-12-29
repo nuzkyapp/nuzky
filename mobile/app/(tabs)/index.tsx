@@ -68,6 +68,8 @@ function sectionsOf(projects: HomeProject[], byDate: boolean, title: string): Se
   return sections;
 }
 
+const editedLine = (ago: string, device: string | undefined) => (device ? `${ago} on ${device}` : `edited ${ago}`);
+
 export default function Home() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
@@ -92,7 +94,9 @@ export default function Home() {
   const [scrollY] = useState(() => new Animated.Value(0));
   const [nameTop, setNameTop] = useState(tallest);
   const nameUnderBar = Math.max(61, nameTop - insets.top);
-  const underBar = led ? scrollY.interpolate({ inputRange: [nameUnderBar - 60, nameUnderBar], outputRange: [0, 1], extrapolate: 'clamp' }) : 1;
+  const underBar = led
+    ? scrollY.interpolate({ inputRange: [nameUnderBar - 60, nameUnderBar], outputRange: [0, 1], extrapolate: 'clamp' })
+    : 1;
   const columns = window.fontScale >= TWO_COLUMNS_FROM ? 2 : COLUMNS;
   const tile = Math.floor((window.width - 2 * EDGE - (columns - 1) * GAP) / columns);
   const tabTop = Math.max(insets.bottom, 16) + TAB_BAR;
@@ -148,7 +152,7 @@ export default function Home() {
           <LastProject
             key={last.path}
             project={last}
-            edited={`${changedOn(last) ? `on ${changedOn(last)}` : 'edited'} ${when(last.modifiedMs).replace('Yesterday', 'yesterday')}`}
+            edited={editedLine(when(last.modifiedMs).replace('Yesterday', 'yesterday'), changedOn(last))}
             working={working}
             scrollY={scrollY}
             onNameTop={setNameTop}
@@ -294,7 +298,8 @@ function Act({
   run: (p: HomeProject[]) => void;
 }) {
   const movable = label === 'Move' ? projects.filter((p) => !unreadable(p)) : projects;
-  const reason = projects.length === 0 ? 'Choose projects first.' : movable.length === 0 ? "A project that can't be opened can't be moved." : null;
+  const reason =
+    projects.length === 0 ? 'Choose projects first.' : movable.length === 0 ? "A project that can't be opened can't be moved." : null;
   return (
     <Button
       kind="raised"

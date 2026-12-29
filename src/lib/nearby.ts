@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
+import { forgetFonts } from "./fonts";
 import { makeWay, refreshLibrary, useLibrary } from "./library";
 import { useEditor } from "./store";
 import type { NearbyStatus } from "./types";
@@ -54,6 +55,7 @@ export function listenNearby() {
   const offs = [
     listen<NearbyStatus>("nearby-changed", (e) => show(e.payload)),
     listen("nearby-projects", () => {
+      forgetFonts();
       if (useLibrary.getState().projects) void refreshLibrary();
     }),
     listen<string>("nearby-leave", (e) => void makeWay(e.payload)),

@@ -101,6 +101,7 @@ import { useStickers } from "./stickers";
 import { openStyle } from "./style";
 import {
   AI_EDITING,
+  lockWhy,
   readOnlyWhy,
   addTransition,
   findClip,
@@ -317,10 +318,7 @@ function tab(id: string, label: string, panelTab: PanelTab, icon: LucideIcon, te
   };
 }
 
-const locked = () => {
-  const s = useEditor.getState();
-  return s.aiRun && s.lockShown ? AI_EDITING : null;
-};
+const locked = () => lockWhy(useEditor.getState());
 
 /** Why the control `selector` names cannot be pressed: what it says itself while disabled, as a sentence. */
 function controlWhy(selector: string): string | null {
@@ -333,7 +331,7 @@ function controlWhy(selector: string): string | null {
   // The full screen preview covers everything but its own controls.
   if (usePreview.getState().full && !el.closest("section[aria-label=Preview]")) return FULL;
   if (!el.disabled && el.getAttribute("aria-disabled") !== "true") return null;
-  if (locked()) return AI_EDITING;
+  if (locked()) return locked();
   // "Rotate: select a clip first" names the button the row already names.
   const said = (el.title || el.getAttribute("aria-label") || "").replace(/^[^:]+:\s*/, "").replace(/\.$/, "");
   return said ? sentence(said) : null;
@@ -406,7 +404,7 @@ const COMMANDS: Command[] = [
     edits: true,
     why: () => {
       const { snap, selection } = useEditor.getState();
-      if (locked()) return AI_EDITING;
+      if (locked()) return locked();
       if (useSplitSound.getState().job) return `${SPLITTING}.`;
       const clips = snap ? selection.map((id) => findClip(snap.project, id)?.clip).filter((c) => !!c) : [];
       if (!snap || clips.length === 0) return "Select a clip with sound first.";
@@ -425,7 +423,7 @@ const COMMANDS: Command[] = [
     edits: true,
     why: () => {
       const { snap, selection } = useEditor.getState();
-      if (locked()) return AI_EDITING;
+      if (locked()) return locked();
       const clips = snap ? selection.map((id) => findClip(snap.project, id)) : [];
       const pictures = clips.filter((f) => f?.clip.content.type === "media" && f.track.kind === "video");
       if (pictures.length === 0) return "Select a video or image clip first.";
@@ -443,7 +441,7 @@ const COMMANDS: Command[] = [
     edits: true,
     why: () => {
       const { snap, selection } = useEditor.getState();
-      if (locked()) return AI_EDITING;
+      if (locked()) return locked();
       const found = snap && selection.length === 1 ? findClip(snap.project, selection[0]) : undefined;
       return found?.clip.content.type === "media" && found.track.kind === "video" ? null : "Select one video or image clip first.";
     },
@@ -469,7 +467,7 @@ const COMMANDS: Command[] = [
       if (useReels.getState().open) return "Leave reels first.";
       if (usePreview.getState().full) return FULL;
       if (s.snap.readOnly) return readOnlyWhy(s.snap);
-      if (locked()) return AI_EDITING;
+      if (locked()) return locked();
       const blocker = rotateBlocker(s.snap.project, s.selection);
       return blocker && sentence(blocker);
     },
@@ -496,7 +494,7 @@ const COMMANDS: Command[] = [
         if (useReels.getState().open) return "Leave reels first.";
         if (usePreview.getState().full) return FULL;
         if (s.snap.readOnly) return readOnlyWhy(s.snap);
-        if (locked()) return AI_EDITING;
+        if (locked()) return locked();
         const blocker = flipBlocker(s.snap.project, s.selection);
         return blocker && sentence(blocker);
       },

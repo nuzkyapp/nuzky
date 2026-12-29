@@ -87,7 +87,7 @@ import { FINISH_DRAFT } from "../../lib/capcut";
 import { downloadModels, useCover } from "../../lib/cover";
 import { chose } from "../../lib/exit";
 import { openSettings } from "../../lib/settings";
-import { AI_EDITING, openRecap, undoRun, useAiLocked, useEditor } from "../../lib/store";
+import { openRecap, undoRun, useLockWhy, useEditor } from "../../lib/store";
 import { formatTime, whenLabel } from "../../lib/time";
 import { Button, ElapsedSince, IconButton, LockReason, ProgressBar, SegThumb, Segmented, lockedProps, tabListKeys } from "../ui";
 import { answerModelQuestion, questionTitle } from "../ModelQuestionDialog";
@@ -1274,7 +1274,7 @@ function Composer() {
   const frame = useAgent((s) => s.frame);
   const thumbnail = useAgent((s) => s.thumbnail && about === "project");
   const template = useEditor((s) => (about === "project" ? (s.snap?.project.template ?? null) : null));
-  const aiLocked = useAiLocked();
+  const lockWhy = useLockWhy();
   const models = useCover((s) => s.models);
   const modelsJob = useEditor((s) => {
     const id = useCover.getState().modelsJob;
@@ -1428,7 +1428,7 @@ function Composer() {
                     e.stopPropagation();
                     void stopUsing();
                   }}
-                  {...lockedProps(aiLocked ? AI_EDITING : null)}
+                  {...lockedProps(lockWhy)}
                   className="flex h-[22px] w-5 items-center justify-center rounded-r-md text-muted hover:bg-white/[.08] hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
                 >
                   <X size={11} />

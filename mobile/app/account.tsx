@@ -47,8 +47,8 @@ export default function Account() {
           <>
             {status.notice && <Warning text={NOTICE[status.notice]} />}
             <Text style={styles.text}>
-              Your projects copy between your phone and your computer over Wi-Fi, and Your style comes along. Use the same account on
-              both. Everything in Nuzky works without one.
+              Your projects copy between your phone and your computer over Wi-Fi, and Your style comes along. Use the same account on both.
+              Everything in Nuzky works without one.
             </Text>
             <SignInButtons email={status.email} />
           </>
@@ -97,6 +97,12 @@ function SignedInAccount({ status }: { status: SignedIn }) {
       ],
     );
 
+  const askSignOut = () =>
+    Alert.alert('Sign out on this phone?', 'Your projects stay here. They stop copying with your computer.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Sign out', style: 'destructive', onPress: signOut },
+    ]);
+
   return (
     <>
       <View accessible style={styles.who}>
@@ -121,6 +127,7 @@ function SignedInAccount({ status }: { status: SignedIn }) {
           label="Sync now"
           value={offline ?? (syncing ? 'Syncing…' : sync.error ? undefined : (synced ?? undefined))}
           disabled={syncing || !online}
+          acts
           onPress={syncNow}
         />
         <Row Icon={History} label="History" value={offline} disabled={!online} onPress={() => router.push('/sync-history')} />
@@ -133,7 +140,8 @@ function SignedInAccount({ status }: { status: SignedIn }) {
           label="Sign out"
           value={action === 'signingOut' ? 'Signing out…' : undefined}
           disabled={busy}
-          onPress={signOut}
+          acts
+          onPress={askSignOut}
         />
       </Group>
       <Button
@@ -149,7 +157,7 @@ function SignedInAccount({ status }: { status: SignedIn }) {
 }
 
 const LIMITS = [5, 20, 50, null];
-const limitLabel = (gigabytes: number | null) => (gigabytes === null ? 'All of them' : `Newest ${gigabytes} GB`);
+const limitLabel = (gigabytes: number | null) => (gigabytes === null ? 'All of them' : `Newest, up to ${gigabytes} GB`);
 
 /** The person's computers and how many of their projects this phone takes by itself. */
 function Devices() {
@@ -170,10 +178,12 @@ function Devices() {
   return (
     <Group title="Your computer">
       {all.map((device) => (
-        <Row key={device.id} Icon={Laptop} label={device.name} value={device.here ? 'Connected' : 'Not here'} />
+        <Row key={device.id} Icon={Laptop} label={device.name} value={device.here ? 'Connected' : 'Not connected'} />
       ))}
       {all.length === 0 && <Row Icon={QrCode} label="Scan the code on my computer" onPress={() => router.push('/scan')} />}
-      {all.length > 0 && <Row Icon={Download} label="Projects taken" value={limitLabel(status?.limitGb ?? null)} onPress={chooseLimit} />}
+      {all.length > 0 && (
+        <Row Icon={Download} label="Copy to this phone" value={limitLabel(status?.limitGb ?? null)} onPress={chooseLimit} />
+      )}
     </Group>
   );
 }

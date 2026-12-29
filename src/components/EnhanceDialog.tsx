@@ -3,7 +3,7 @@ import { AlertTriangle, Loader2 } from "lucide-react";
 import { api, errorText, plainError } from "../lib/api";
 import { followPointer } from "../lib/drag";
 import { aboutTime, downloadEnhanceModel, enhanceClips, isEnhanced, useEnhance, useEnhanceModel } from "../lib/enhance";
-import { findClip, useAiLocked, useEditor, AI_EDITING } from "../lib/store";
+import { findClip, useLockWhy, useEditor } from "../lib/store";
 import type { EnhanceLook } from "../lib/types";
 import { BeforeAfterLine } from "./preview/CompareDivider";
 import { Button, ProgressBar, Segmented, trapTab } from "./ui";
@@ -44,7 +44,8 @@ export function EnhanceDialog() {
 }
 
 function Comparison({ clipId, atUs, epoch, onClose }: { clipId: string; atUs: number; epoch: string | undefined; onClose: () => void }) {
-  const locked = useAiLocked();
+  const lockWhy = useLockWhy();
+  const locked = lockWhy !== null;
   const clip = useEditor((s) => (s.snap ? findClip(s.snap.project, clipId)?.clip : undefined));
   const models = useEnhanceModel();
   const [pictures, setPictures] = useState<Pictures | null>(null);
@@ -148,7 +149,7 @@ function Comparison({ clipId, atUs, epoch, onClose }: { clipId: string; atUs: nu
             Close
           </Button>
           {!on && pictures && (
-            <Button pill variant={pictures.look.helps ? "primary" : "secondary"} disabled={locked || !clip} disabledReason={locked ? AI_EDITING : "The clip is no longer there"} onClick={start}>
+            <Button pill variant={pictures.look.helps ? "primary" : "secondary"} disabled={locked || !clip} disabledReason={locked ? lockWhy : "The clip is no longer there"} onClick={start}>
               Enhance clip
             </Button>
           )}

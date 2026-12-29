@@ -91,7 +91,9 @@ export async function trashProjects(projects: HomeProject[]) {
   showActionSheet(
     {
       title: `Delete ${named(projects)}?`,
-      message: `Removed from this phone, ${projects.length === 1 ? 'it stays' : 'they stay'} on ${computer}. Deleted everywhere, ${projects.length === 1 ? 'it goes' : 'they go'} to the Trash on both.`,
+      message: projects.length === 1
+          ? `Remove it from this phone and it stays on ${computer}. Delete it everywhere and it goes to the Trash on both.`
+          : `Remove them from this phone and they stay on ${computer}. Delete them everywhere and they go to the Trash on both.`,
       options: ['Remove from this phone', 'Delete everywhere', 'Cancel'],
       cancelButtonIndex: 2,
       destructiveButtonIndex: 1,

@@ -332,7 +332,6 @@ fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
     std::fs::create_dir_all(&data)?;
     // SAFETY: the shell calls setup once, before anything in the engine reads the environment.
     unsafe { std::env::set_var("NUZKY_DATA_DIR", &data) };
-    nuzky_engine::text::set_added_fonts(data.join("fonts"));
     nuzky_session::show_set_aside();
     nuzky_session::on_set_aside(|| emit("setAside", &Value::Null, &[]));
     account::init(phone);
