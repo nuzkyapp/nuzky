@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """A browser for the Nuzky account server, without a window: it walks the server's sign-in from the address Nuzky opens
 to the callback, as account/README.md describes it without JavaScript, and keeps its cookies between runs as a browser
-keeps its session. What it does comes from the JSON file in NUZKY_FAKE_ACCOUNT_PLAN: `mode` is signup, signin, google
-or ignore, with `email`, `password` and the account server's `mail` folder. The last page goes to
+keeps its session. What it does comes from the JSON file in NUZKY_FAKE_ACCOUNT_PLAN: `mode` is email, google or
+ignore, with `email` and the account server's `mail` folder. The last page goes to
 NUZKY_FAKE_BROWSER_PAGE and every address it opened to NUZKY_FAKE_ACCOUNT_VISITS."""
 import json, os, sys, time, urllib.error, urllib.request
 from http.cookies import SimpleCookie
@@ -70,12 +70,10 @@ def code_for(email):
 
 
 def sign_in_page(query):
-    """What a person does on /sign-in; the answer names the callback."""
-    email, password = plan['email'], plan['password']
-    if plan['mode'] == 'signup':
-        post('/api/auth/sign-up/email', {'email': email, 'password': password, 'name': ''})
-        return post('/api/auth/email-otp/verify-email', {'email': email, 'otp': code_for(email), 'oauth_query': query})['url']
-    return post('/api/auth/sign-in/email', {'email': email, 'password': password, 'oauth_query': query})['url']
+    """What a person does on /sign-in with a mailed code; the answer names the callback."""
+    email = plan['email']
+    post('/api/auth/email-otp/send-verification-otp', {'email': email, 'type': 'sign-in'})
+    return post('/api/auth/sign-in/email-otp', {'email': email, 'otp': code_for(email), 'oauth_query': query})['url']
 
 
 if plan['mode'] == 'ignore':
@@ -87,7 +85,7 @@ for _ in range(20):
         break
     target = location if '://' in location else server + location
     parts = urlsplit(target)
-    if target.startswith(server + '/sign-in?') and plan['mode'] in ('signup', 'signin'):
+    if target.startswith(server + '/sign-in?') and plan['mode'] == 'email':
         target = sign_in_page(parts.query)
     elif plan['mode'] == 'google' and not target.startswith(server) and parts.path.endswith('/authorize') \
             and 'login_hint=' not in parts.query:

@@ -9,7 +9,7 @@ from e2e.harness import ROOT, Session, close_window, flow, leave_editor, wait
 from e2e.home import TYPE, resize
 
 SERVER = ROOT / 'account/.next/standalone/server.js'
-EMAIL, PASSWORD = 'creator@example.test', 'cutting-reels-42'
+EMAIL = 'creator@example.test'
 GOOGLE = 'friend@example.test'
 PANE = '[role=dialog][data-settings] [data-setting=account]'
 VIEW = """const d = document.querySelector(arguments[0]);
@@ -41,9 +41,9 @@ def setup(r):
                  NUZKY_FAKE_BROWSER_PAGE=str(r.work / 'browser.html'))
 
 
-def browse(r, mode, email=EMAIL, password=PASSWORD):
+def browse(r, mode, email=EMAIL):
     """What the next sign-in does in the browser."""
-    plan = {'mode': mode, 'email': email, 'password': password, 'server': r.endpoints['url'], 'mail': r.endpoints['mail']}
+    plan = {'mode': mode, 'email': email, 'server': r.endpoints['url'], 'mail': r.endpoints['mail']}
     (r.work / 'browser-plan.json').write_text(json.dumps(plan))
     (r.work / 'browser.html').unlink(missing_ok=True)
     (r.work / 'browser-visits.jsonl').unlink(missing_ok=True)
@@ -166,7 +166,7 @@ def account(r):
         r.check('Cancel goes back to the two buttons without an error or tokens',
                 wait(lambda: 'Continue with email' in view(r).get('text', ''), 5) and not view(r)['alert'] and not stored(r), view(r))
 
-        browse(r, 'signup')
+        browse(r, 'email')
         click(r, 'Continue with email')
         r.check('signing up with the mailed code signs Nuzky in as that email',
                 wait(lambda: EMAIL in view(r).get('text', '') and 'Sign out' in view(r)['text'], 20), view(r))
@@ -247,7 +247,7 @@ def account(r):
                 and f'Last signed in as {GOOGLE}.' in view(r)['text'] and not stored(r), view(r))
         shot(r, 'ended')
 
-        browse(r, 'signin')
+        browse(r, 'email')
         click(r, 'Use another account')
         r.check('Use another account signs in again by email',
                 wait(lambda: EMAIL in view(r).get('text', '') and 'Sign out' in view(r)['text'], 20), view(r))

@@ -3,8 +3,9 @@ computer's own style and caption style reach the account when it signs in, anoth
 caption styles both computers changed meanwhile all stay, a style changed on both keeps the newer change, and a signed
 out computer leaves the account alone. The other computer is this flow, signed in to the same account over HTTP."""
 import base64, hashlib, json, secrets, time, urllib.error, urllib.parse, urllib.request
+from pathlib import Path
 
-from e2e.account import EMAIL, PASSWORD, browse, click, close_settings, needs, open_account, setup, shot, view
+from e2e.account import EMAIL, browse, click, close_settings, needs, open_account, setup, shot, view
 from e2e.harness import ROOT, flow, wait
 from e2e.home import resize
 from e2e.style import OLD, answer
@@ -23,7 +24,7 @@ class Stay(urllib.request.HTTPRedirectHandler):
 class OtherComputer:
     """Nuzky on another computer, signed in to the same account as the app."""
 
-    def __init__(self, server):
+    def __init__(self, server, mail):
         self.server = server
         opener = urllib.request.build_opener(Stay)
         verifier = secrets.token_urlsafe(32)
@@ -38,8 +39,11 @@ class OtherComputer:
             raise RuntimeError('authorize did not send the browser to sign in')
         except urllib.error.HTTPError as error:
             sign_in = urllib.parse.urlsplit(error.headers['Location']).query
-        signed_in = self.request('POST', '/api/auth/sign-in/email', {'email': EMAIL, 'password': PASSWORD, 'oauth_query': sign_in},
-                                 {'Origin': server})
+        origin = {'Origin': server}
+        self.request('POST', '/api/auth/email-otp/send-verification-otp', {'email': EMAIL, 'type': 'sign-in'}, origin)
+        newest = max(Path(mail).glob('*.json'), key=lambda path: path.stat().st_mtime)
+        otp = json.loads(newest.read_text())['code']
+        signed_in = self.request('POST', '/api/auth/sign-in/email-otp', {'email': EMAIL, 'otp': otp, 'oauth_query': sign_in}, origin)
         code = urllib.parse.parse_qs(urllib.parse.urlsplit(signed_in['url']).query)['code'][0]
         form = urllib.parse.urlencode({'grant_type': 'authorization_code', 'code': code, 'redirect_uri': redirect,
                                        'client_id': 'nuzky-desktop', 'code_verifier': verifier}).encode()
@@ -106,10 +110,10 @@ def account_sync(r):
                 r.s.call('window.__nuzky.api.saveCaptionStyle(arguments[0])', caption('Mine'))['ok'] and mine(r) == ['Mine'])
 
         open_account(r)
-        browse(r, 'signup')
+        browse(r, 'email')
         click(r, 'Continue with email')
         r.check('signing up signs Nuzky in', wait(lambda: EMAIL in view(r).get('text', '') and 'Sign out' in view(r)['text'], 20), view(r))
-        other = OtherComputer(r.endpoints['url'])
+        other = OtherComputer(r.endpoints['url'], r.endpoints['mail'])
         r.check("signing in sends this computer's style and caption style to the account",
                 wait(lambda: other.style() == MINE and other.captions() == ['Mine'], 15, 1), other.read())
         r.check('Settings › Account says they synced just now', wait(lambda: synced_line(r), 10), view(r))
