@@ -4,7 +4,7 @@ import { Gauge, RotateCcw, Trash2, ZoomIn } from "lucide-react";
 import { keyAsText, keyLine, onKey, type CaptionWordRef } from "../../lib/keywords";
 import { followPointer } from "../../lib/drag";
 import { selectUntilTouched } from "../../lib/selectField";
-import { restoreCuts, useWordPick } from "../../lib/speech";
+import { restoreCuts } from "../../lib/speech";
 import { MAX_WORD_CHARS, cutCount, cutLabel, distinctCuts, layout, sameShape, sentenceAt, speedText, takeIssues, takeRows, tokenAt, tokenCounts, type Block, type Run, type TakeRows, type Token } from "../../lib/transcript";
 import { aiLocked, markKeyWords, useEditor } from "../../lib/store";
 import { formatDuration, formatTime } from "../../lib/time";
@@ -416,17 +416,6 @@ export function TranscriptText({
     }
     shown.current = tokens;
   }, [tokens]);
-
-  // A word asked for elsewhere, as the tour asks for the first one: selected and played from, ready for Delete.
-  const pick = useWordPick((s) => s.startUs);
-  useEffect(() => {
-    const i = pick === null ? -1 : tokens.findIndex((t) => t.kind === "word" && t.startUs === pick);
-    if (i < 0) return;
-    useWordPick.setState({ startUs: null });
-    setSel({ anchor: i, focus: i });
-    useEditor.getState().seek(tokens[i].startUs);
-    requestAnimationFrame(() => box.current?.querySelector(`[data-t="${i}"]`)?.scrollIntoView({ block: "nearest" }));
-  }, [pick, tokens]);
 
   // An AI run that starts meanwhile closes the field without saving.
   useEffect(() => {

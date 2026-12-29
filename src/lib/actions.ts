@@ -18,6 +18,8 @@ export const RESTS_IN_COVER = new Set<ActionId>(["playPause", "playBackward", "s
 export const WORKS_IN_REELS = new Set<ActionId>(["undo", "redo", "framePrev", "frameNext", "secondBack", "secondForward", "previewWindow"]);
 /** What comparing the AI's versions lets through to the preview. */
 export const WORKS_IN_LOOKS = new Set<ActionId>(["playPause", "playBackward", "stop", "playForward", "goStart", "goEnd", "secondBack", "secondForward", "mute", "fullScreen", "previewWindow"]);
+/** What the intro has no place for yet: it shows only the panes a step needs, and one project. */
+export const RESTS_IN_INTRO = new Set<ActionId>(["projects", "crop", "addTransition", "import", "export", "aiPanel", "nextTimeline", "previousTimeline"]);
 /** What would change the hidden timeline unseen in the full screen preview. */
 export const RESTS_IN_FULL = new Set<ActionId>(["delete", "split", "deleteLeft", "deleteRight", "freeze", "addTransition", "duplicate", "import", "undo", "redo", "cut", "paste", "pasteAttributes", "nextTimeline", "previousTimeline"]);
 /** What a media item shown in the preview takes from the timeline. */

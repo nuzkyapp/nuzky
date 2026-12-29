@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api, errorText } from "./api";
 import { copyText } from "./clipboard";
+import { offersSong } from "./nextMove";
 import { aiLocked, currentEpoch, soundStartUs, useEditor } from "./store";
 import type { Sound, SoundKind } from "./types";
 
@@ -259,7 +260,7 @@ export async function addSound(sound: Sound, timeUs = soundStartUs()) {
   const epoch = currentEpoch();
   useSounds.setState((s) => ({ adding: [...s.adding, sound.id] }));
   try {
-    setSnap(await api.soundAdd(sound.id, timeUs, epoch));
+    setSnap(await api.soundAdd(sound.id, timeUs, sound.kind === "music" && offersSong(useEditor.getState().snap), epoch));
   } catch (e) {
     const text = errorText(e);
     if (!text.includes("CANCELLED") && !offerOwnYtdlp(sound, text, { timeUs, epoch })) toast({ kind: "error", text: `Could not add ${sound.title}: ${text}` });

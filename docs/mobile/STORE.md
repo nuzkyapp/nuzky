@@ -25,7 +25,7 @@ Description:
 
 - iPhone 6.9" (1320 × 2868): what the iPhone 17 Pro Max simulator captures with `agent-device screenshot <file> --pixel-density 3`.
 - Google Play: at least two phone screenshots, 9:16 and 1080 px or more on the short side, a feature graphic (1024 × 500, no transparency) and the 512 × 512 icon.
-- Use the maintainer's own projects only with his consent; otherwise the sample project (Settings, Take the tour; Skip tour closes its card).
+- Use the maintainer's own projects only with his consent; otherwise a project made from a video of your own.
 
 ## Age rating
 

@@ -7,7 +7,7 @@ import { formatTime } from "../../lib/time";
 import { addTimeline, deleteTimeline, duplicateTimeline, exportTimeline, moveTimeline, openTimeline, renameTimeline, switchBlocked, useTimelines } from "../../lib/timelines";
 import type { TimelineInfo } from "../../lib/types";
 import { useVoiceover } from "../../lib/voiceover";
-import { FormatShape } from "../home/Home";
+import { FormatShape } from "../FormatShape";
 import { IconButton, Menu, type MenuEntry } from "../ui";
 
 const MAX_NAME = 100;

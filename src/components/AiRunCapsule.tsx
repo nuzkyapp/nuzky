@@ -16,7 +16,7 @@ export function AiRunCapsule({ className = "h-8", short = false }: { className?:
   const full = Math.min(LABEL_MAX, plugin ? labelWidth(plugin, 500, 13) + labelWidth(" is running", 400, 13) : labelWidth(`${name} is editing`, 500, 13));
   return (
     <div
-      data-tour="run-bar"
+      data-spot="run-bar"
       role="status"
       title={plugin ? (short ? `${plugin} is running` : undefined) : `${name} is editing: ${run}`}
       className={`flex min-w-0 shrink-0 items-center gap-2 rounded-full bg-accent/[.12] py-1 pr-1 pl-3 text-[13px] font-medium whitespace-nowrap text-fg inset-ring inset-ring-accent/35 ${className}`}

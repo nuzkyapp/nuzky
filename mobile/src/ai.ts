@@ -98,7 +98,7 @@ export type AiFile = {
 
 /** What the user sends: their words, what they attached, and whether it asks for covers, with the words as wishes. `title`
  * names the chat it starts where Nuzky wrote the words, and `task` says which button asks. */
-export type Message = { text: string; attachments?: Attachment[]; cover?: boolean; title?: string; task?: AiTask };
+export type Message = { text: string; attachments?: Attachment[]; cover?: boolean; title?: string; task?: AiTask; pauses?: PromptContext['pauses'] };
 
 export type ChatItem =
   /** `at`: when it was sent, in ms. */
@@ -141,8 +141,6 @@ type AiState = {
   startedAt: number | null;
   /** The project the conversation is about. */
   epoch: string | null;
-  /** The conversation is the tour's scripted one, which no AI answers. */
-  demo: boolean;
   /** The conversation, by the name its file has; none before its first message. */
   chat: string | null;
   /** How many items came from a reopened chat: their runs can no longer be undone and their choices no longer answered. */
@@ -199,7 +197,6 @@ export const useAi = create<AiState>(() => ({
   stopping: null,
   startedAt: null,
   epoch: null,
-  demo: false,
   chats: null,
   draft: '',
   attachments: [],
@@ -308,6 +305,7 @@ export async function signIn(anotherAccount = false): Promise<string | null> {
   if (job.error) return job.cancelled || job.error.startsWith('CANCELLED') ? null : message(job.error);
   account++;
   set((s) => ({ status: job.result, models: null, gone: s.gone === 'notSetUp' ? null : s.gone }));
+  if (useSettings.getState().justMe) setSettings({ justMe: false });
   if (providerOf(useSettings.getState().aiModel) !== 'chatgpt') setSettings({ aiModel: null });
   loadModels().catch(() => {});
   return null;
@@ -363,8 +361,12 @@ export const chooseEffort = (effort: string) => choose(providerOf(useSettings.ge
 
 export const WAIT = 'Wait for the answer, or stop it.';
 
+/** Whether the user has an AI and wants it to edit. */
+export const editsWithAi = (s: Pick<AiState, 'status' | 'keys'>, { justMe } = useSettings.getState()) => !justMe && aiReady(s);
+
 /** Edits with `provider` from now on, with the model picked for it last. */
 export function editWith(provider: AiProvider) {
+  if (useSettings.getState().justMe) setSettings({ justMe: false });
   const { aiModel, aiChoices } = useSettings.getState();
   if (aiModel && providerOf(aiModel) === provider) return;
   if (useAi.getState().turn) return say(WAIT);
@@ -375,8 +377,8 @@ export function editWith(provider: AiProvider) {
 
 // Another AI does not know the conversation, so it starts a new one; the draft stays.
 useSettings.subscribe((s, before) => {
-  const { demo, turn } = useAi.getState();
-  if (providerOf(s.aiModel) !== providerOf(before.aiModel) && !demo && !turn) startAnew();
+  const { turn } = useAi.getState();
+  if (providerOf(s.aiModel) !== providerOf(before.aiModel) && !turn) startAnew();
 });
 
 let asked: ((agreed: boolean) => void) | null = null;
@@ -411,7 +413,6 @@ export function followProject(epoch: string | null) {
     turn: null,
     stopping: null,
     startedAt: null,
-    demo: false,
     dropSelection: false,
     dropPlayhead: false,
     frame: false,
@@ -456,8 +457,8 @@ function saveChat(chat: string, items: ChatItem[]) {
 }
 
 function keepChat() {
-  const { chat, items, demo } = useAi.getState();
-  if (chat && !demo) saveChat(chat, items);
+  const { chat, items } = useAi.getState();
+  if (chat) saveChat(chat, items);
 }
 
 // Between answers a change such as a chosen option or an undone run is kept too.
@@ -490,8 +491,8 @@ let reopened: string | null = null;
 export async function reopenLast() {
   const epoch = sessionEpoch();
   const idle = () => {
-    const { chat, items, turn, demo, draft, attachments } = useAi.getState();
-    const untouched = !chat && !turn && !demo && !draft && items.length === 0 && attachments.length === 0;
+    const { chat, items, turn, draft, attachments } = useAi.getState();
+    const untouched = !chat && !turn && !draft && items.length === 0 && attachments.length === 0;
     return epoch === sessionEpoch() && untouched;
   };
   if (!epoch || reopened === epoch) return;
@@ -579,18 +580,19 @@ export function chosenClips(
 }
 
 /** What a message carries, as the chips show it; `typed`: what the user took out in the field, or put in, counts. */
-function contextNow(about: AiAbout, { attachments = [], cover = false, task }: Message, typed: boolean): PromptContext {
+function contextNow(about: AiAbout, { attachments = [], cover = false, task, pauses }: Message, typed: boolean): PromptContext {
   if (about === 'style') return { selection: null, playheadUs: null, frame: false, style: true, thumbnail: false, attachments };
   const s = useAi.getState();
   const { snapshot, transport } = useEngine.getState();
   const clips = chosenClips(snapshot?.project ?? null, useEditor.getState());
   return {
     selection: (typed && s.dropSelection) || clips.length === 0 ? null : clips.map((clip) => clip.id),
-    playheadUs: typed && s.dropPlayhead ? null : Math.round(transport.tUs),
+    playheadUs: pauses || (typed && s.dropPlayhead) ? null : Math.round(transport.tUs),
     frame: typed && s.frame,
     style: false,
     thumbnail: cover,
     ...(task ? { task } : {}),
+    ...(pauses ? { pauses } : {}),
     attachments,
   };
 }
@@ -796,10 +798,10 @@ export function askInstead({ retry }: Extract<ChatItem, { kind: 'error' }>, prov
 
 /** Stops the answer, or between answers what the AI left running, which the thread then says. */
 export async function stop() {
-  const { turn, demo, chat } = useAi.getState();
+  const { turn, chat } = useAi.getState();
   set({ stopping: turn });
   try {
-    await call('aiStop', { turn: demo ? null : turn });
+    await call('aiStop', { turn });
     const { items, chat: open } = useAi.getState();
     if (!turn && chat && chat === open && items.at(-1)?.kind !== 'stopped') set({ items: [...items, { kind: 'stopped' }] });
   } catch (e) {
@@ -927,7 +929,7 @@ type RunSummary = {
 /** A run ended, and a moment later what its cut removed is counted. */
 function onRun({ epoch, label, ...run }: RunSummary) {
   const s = useAi.getState();
-  if (epoch !== s.epoch || s.demo) return;
+  if (epoch !== s.epoch) return;
   if (puttingIn !== null) {
     const used = { version: puttingIn, changes: run.changes, runId: run.runId };
     puttingIn = null;

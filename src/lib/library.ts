@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { pickFiles } from "./pick";
 import { api, errorText, plainError } from "./api";
+import { noteNewProject } from "./nextMove";
 import { runAutomatically } from "./plugins";
 import { fold } from "./projectList";
 import { pickedFormat } from "./screen";
@@ -26,6 +27,8 @@ export interface PendingSwitch {
   atUs?: number;
   /** What to show once it is open, such as Reels from a long video. */
   then?: () => void;
+  /** Called instead when it did not open. */
+  stayed?: () => void;
   /** The project it opens, to ask about it when a newer Nuzky saved it (`newer`) or its media is on a server (`serversAsked`). */
   project?: { path: string; name: string };
 }
@@ -260,14 +263,16 @@ async function runSwitch(pending: PendingSwitch) {
     if (pending.project && text.startsWith("NEWER_PROJECT:")) useLibrary.setState({ newer: { ...pending.project, why: plainError(text) } });
     else if (pending.project && text.startsWith("NETWORK_MEDIA:")) await askServers(pending, pending.project).catch(failed);
     else failed(e);
+    pending.stayed?.();
     void refreshLibrary();
     return;
   }
   useEditor.setState({ timeUs: 0 });
   showEditor(pending.atUs);
+  const path = useEditor.getState().snap?.path;
+  if (pending.verb === "start" && path) noteNewProject(path);
   pending.then?.();
   // A project started while a collection is shown belongs to it.
-  const path = useEditor.getState().snap?.path;
   if (pending.verb === "start" && filter !== "all" && path) await api.setCollection([path], filter).catch(failed);
   void refreshLibrary();
 }
@@ -276,8 +281,10 @@ async function runSwitch(pending: PendingSwitch) {
 export async function resolveSwitch(choice: "keep" | "undo" | "cancel") {
   const pending = useLibrary.getState().pendingSwitch;
   useLibrary.setState({ pendingSwitch: null });
-  if (!pending || choice === "cancel") return;
+  if (!pending) return;
+  if (choice === "cancel") return pending.stayed?.();
   if (await stopAiRun(choice === "undo")) await finishSwitch(pending);
+  else pending.stayed?.();
 }
 
 export function openProject(p: Pick<LibraryProject, "path" | "name">, atUs?: number, then?: () => void) {
@@ -325,17 +332,19 @@ export function newProject(width: number, height: number) {
     const filter = useLibrary.getState().filter;
     void edit({ type: "setCanvas", width, height });
     pickedFormat();
+    noteNewProject(snap.path);
     if (filter !== "all") void api.setCollection([snap.path], filter).then(() => refreshLibrary(), failed);
     return showEditor();
   }
   switchTo({ what: "start a new project", verb: "start", run: () => api.newProject(width, height), then: pickedFormat });
 }
 
-/** A project of these videos, in this order, in the format of the first one. */
-export function newProjectFromMedia(paths: string[], then?: () => void) {
+/** A project of these videos, in this order, in the format of the first one; `stayed` when it did not open. */
+export function newProjectFromMedia(paths: string[], then?: () => void, stayed?: () => void) {
   switchTo({
     what: "start a new project",
     verb: "start",
+    stayed,
     run: async () => {
       const result = await api.newProjectFromMedia(paths);
       toastImport(result);
@@ -348,20 +357,6 @@ export function newProjectFromMedia(paths: string[], then?: () => void) {
   });
 }
 
-/** A new project of the sample video Nuzky ships, then `then`; it joins no projects, so no collection either. */
-export function newSampleProject(then?: () => void) {
-  switchTo({
-    what: "open the sample video",
-    verb: "open",
-    run: async () => {
-      const result = await api.openSample();
-      toastImport(result);
-      return result.snapshot;
-    },
-    then,
-  });
-}
-
 /** A new project that `run` makes of the CapCut draft `name` and opens; the draft stays as it was. */
 export function newProjectFromDraft(name: string, run: () => Promise<Snapshot>, then?: () => void) {
   switchTo({ what: `open “${name}” from CapCut`, verb: "start", run, then });
@@ -370,6 +365,19 @@ export function newProjectFromDraft(name: string, run: () => Promise<Snapshot>, 
 /** A new project that `run` makes of the template `name` and opens, with its shots empty. */
 export function newProjectFromTemplate(name: string, run: () => Promise<Snapshot>, then?: () => void) {
   switchTo({ what: `start from the template “${name}”`, verb: "start", run, then });
+}
+
+/** Makes a project of each of `makes` in turn without showing it, then opens the project open before again. Returns what failed, by its place in `makes`. */
+export function makeProjects(makes: (() => Promise<Snapshot>)[]): Promise<Map<number, string>> {
+  const failures = new Map<number, string>();
+  const run = async () => {
+    const before = useEditor.getState().snap?.path;
+    for (const [i, make] of makes.entries()) await switchProject(make).catch((e) => void failures.set(i, plainError(errorText(e))));
+    if (before && useEditor.getState().snap?.path !== before) await switchProject(() => api.openProject(before));
+    await refreshLibrary();
+  };
+  switching = switching.then(run).catch(failed);
+  return switching.then(() => failures);
 }
 
 export async function pickVideosForNewProject() {

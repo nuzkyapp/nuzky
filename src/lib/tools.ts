@@ -87,6 +87,8 @@ export type ToolState = { line: ToolLine | null; job: ToolJob | null; action: To
 /** What the tools read beyond the project; null where it is not known yet. */
 export interface ToolInputs {
   project: Project;
+  /** The intro just ended with every long pause cut. */
+  pausesGone: boolean;
   jobs: Record<string, JobEvent>;
   view: TranscriptView | null;
   viewError: string | null;
@@ -121,6 +123,7 @@ function cleanup(x: ToolInputs): ToolState {
   if (model) return { line: null, job: jobOf(model, "Downloading the speech model", "Stop downloading the speech model"), action: transcribe("Wait for the speech model to download", x.view) };
   const job = speechJob(x.jobs);
   if (job?.kind === "transcript") return { line: null, job: jobOf(job, "Recognising speech", "Stop recognising speech"), action: transcribe(BUSY, x.view) };
+  if (x.pausesGone) return { line: { text: "The long pauses are gone", tone: "ok" }, job: null, action: review };
   if (x.viewError) return { line: { text: x.viewError, tone: "danger" }, job: null, action: review };
   const view = x.view;
   if (!view) return { line: muted("Checking…"), job: null, action: review };
@@ -255,6 +258,7 @@ function inputsNow(): ToolInputs | null {
   const beats = useBeats.getState();
   return {
     project: snap.project,
+    pausesGone: false,
     jobs,
     view,
     viewError: null,

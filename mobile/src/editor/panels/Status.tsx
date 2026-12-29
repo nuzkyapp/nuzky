@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { Captions, Check, ImagePlus, Music2, Scissors, ZoomIn, type LucideIcon } from 'lucide-react-native';
+import { Captions, Check, ImagePlus, Music2, Scissors, WandSparkles, ZoomIn, type LucideIcon } from 'lucide-react-native';
 import { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -14,9 +14,11 @@ import {
   zoomedClips,
 } from '../../../../src/lib/projectStatus';
 import { sayWhy } from '../../Messages';
+import { setDrawNextMove, useDrawsNext } from '../../intro';
 import { FIXED_TEXT, color, font, time } from '../../theme';
 import { useTranscript } from '../../transcript';
 import type { Project } from '../../types';
+import { Toggle } from '../../ui';
 import { PanelFrame, PanelHead } from '../parts';
 import { openPanel, openTranscript, projectDuration, select, useEditorWidth } from '../state';
 
@@ -40,6 +42,7 @@ export function StatusTool({ project }: { project: Project }) {
   );
   const speech = speechStatus(project, view, error);
   const covers = coversOf(project);
+  const drawNextMove = useDrawsNext();
   const durationUs = projectDuration(project);
   /** Beside the video with the phone held sideways a second button would leave a song's name no room. */
   const narrow = useEditorWidth() < 340;
@@ -119,6 +122,16 @@ export function StatusTool({ project }: { project: Project }) {
           },
         ]}
       />
+      <View style={styles.step}>
+        <WandSparkles size={18} color={color.muted} />
+        <View style={styles.words}>
+          <Text style={styles.title}>Draw the next move</Text>
+          <Text numberOfLines={1} style={styles.detail}>
+            Pauses to cut and a lane for a song
+          </Text>
+        </View>
+        <Toggle value={drawNextMove} onChange={setDrawNextMove} label="Draw the next move" />
+      </View>
     </PanelFrame>
   );
 }

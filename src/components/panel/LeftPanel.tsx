@@ -1,15 +1,19 @@
 import { X } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useCover } from "../../lib/cover";
 import { useDock } from "../../lib/dock";
 import { GAP, PANE_MIN, RAIL } from "../../lib/layout";
 import { useReels } from "../../lib/reels";
 import { closeVoiceover, useVoiceover } from "../../lib/voiceover";
-import { openLibrary, useEditor, type PanelTab } from "../../lib/store";
+import { useIntro } from "../../lib/intro";
+import { wholeLength } from "../../lib/nextMove";
+import { openLibrary, projectDuration, useEditor, type PanelTab } from "../../lib/store";
+import { US, formatLength } from "../../lib/time";
 import { CoverFrames } from "../cover/CoverFrames";
 import { ReelTrim } from "../reels/ReelTrim";
 import { ToolsPanel } from "../tools/ToolsPanel";
 import { AiLock, IconButton, Splitter, TabPanel } from "../ui";
+import { useCounted } from "../intro/IntroEditor";
 import { AudioTab } from "./AudioTab";
 import { CaptionsTab } from "./CaptionsTab";
 import { EffectsTab } from "./EffectsTab";
@@ -21,6 +25,34 @@ import { TextTab } from "./TextTab";
 import { TranscriptTab } from "./TranscriptTab";
 import { TransitionsTab } from "./TransitionsTab";
 import { VoiceoverPanel } from "./VoiceoverPanel";
+
+const COUNT_MS = 600;
+/** Slows down towards the result, but lets every second on the way be seen. */
+const countDown = (t: number) => 1 - (1 - t) ** 2;
+/** The finished edit whose result was counted down already, so it stands when Tools opens again. */
+let counted: object | null = null;
+
+/** Over Tools right after the intro: how much shorter the first edit made the video, counted down once. */
+function FirstEdit({ folded }: { folded: boolean }) {
+  const project = useEditor((s) => s.snap!.project);
+  const [was, is] = [wholeLength(project), projectDuration(project)];
+  const finished = useIntro((s) => s.finished);
+  const [from, setFrom] = useState(() => (finished && counted !== finished ? was : is));
+  useEffect(() => {
+    counted = finished;
+    setFrom(is);
+  }, [finished, is]);
+  const now = useCounted(from, COUNT_MS, countDown);
+  const seconds = was < 100 * US;
+  const text = (us: number) => (seconds ? String(Math.round(us / US)) : formatLength(us));
+  const shorter = was - is > US / 2 && text(was) !== text(is);
+  return (
+    <div className="flex min-w-0 flex-1 flex-col gap-1">
+      <h2 className={`truncate leading-4 font-semibold ${shorter && !folded ? "text-[13px] text-muted" : "text-[15px] text-fg"}`}>Your first edit is done</h2>
+      {shorter && !folded && <p data-first-edit aria-label={seconds ? `${text(was)} seconds became ${text(is)}` : `${text(was)} became ${text(is)}`} className="tabular truncate text-[20px] leading-[25px] font-semibold tracking-[-0.3px] text-fg">{seconds ? `${text(was)} seconds became ${text(now)}` : `${text(was)} became ${text(now)}`}</p>}
+    </div>
+  );
+}
 
 const closeLibrary = () => useEditor.setState({ libraryOpen: false });
 
@@ -48,6 +80,7 @@ export function LeftPanel({ width, max, folded, onResize, onReset }: { width: nu
   const voiceover = useVoiceover((s) => s.phase !== "closed");
   const home = useEditor((s) => s.view === "home");
   const epoch = useEditor((s) => s.snap?.sessionEpoch);
+  const finished = useIntro((s) => !!s.finished && s.finished.epoch === epoch);
   const rail = useRef<HTMLDivElement>(null);
   // The voiceover gives the library back when another view takes the pane, the editor goes, or another project opens.
   useEffect(() => {
@@ -111,10 +144,11 @@ export function LeftPanel({ width, max, folded, onResize, onReset }: { width: nu
     closeLibrary();
     rail.current?.querySelector<HTMLElement>(`[data-tab="${tab}"]`)?.focus();
   };
+  const done = finished && tab === "tools";
   const label = LIBRARY_TABS.find((t) => t.id === tab)?.label;
   return (
     <aside
-      data-tour="library"
+      data-spot="library"
       className={`relative flex shrink-0 gap-1.5 ${folded ? "mr-1.5" : ""}`}
       onKeyDown={onKeyDown}
       onPointerDownCapture={touch}
@@ -132,8 +166,8 @@ export function LeftPanel({ width, max, folded, onResize, onReset }: { width: nu
           }`}
           style={folded ? { left: RAIL + GAP, width } : { width }}
         >
-          <header className={`flex shrink-0 items-center gap-2 ${folded ? "h-12 border-b border-white/[.07] pr-2 pl-4" : "h-10 pr-1.5 pl-3.5"}`}>
-            <h2 className={`min-w-0 flex-1 truncate font-semibold text-fg ${folded ? "text-[15px]" : "text-[13px]"}`}>{label}</h2>
+          <header className={`flex shrink-0 items-center gap-2 ${done && !folded ? "pt-3 pr-1.5 pb-2 pl-3.5" : folded ? "h-12 border-b border-white/[.07] pr-2 pl-4" : "h-10 pr-1.5 pl-3.5"}`}>
+            {done ? <FirstEdit folded={folded} /> : <h2 className={`min-w-0 flex-1 truncate font-semibold text-fg ${folded ? "text-[15px]" : "text-[13px]"}`}>{label}</h2>}
             {folded && (
               <IconButton
                 label="Close library (Esc)"

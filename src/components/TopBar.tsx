@@ -143,7 +143,7 @@ export function JobIndicator() {
   // The voiceover panel has the Stop of what it reads aloud and of the voice it downloads while it shows them.
   const reading = useVoiceover((s) => s.phase !== "closed" && s.mode === "read");
   const making = useVoiceover((s) => s.phase !== "closed" && s.mode === "own");
-  const running = Object.values(jobs).filter((j) => j.status === "running" && j.kind !== "export" && !j.id.startsWith("cover-export:") && !(j.kind === "voice-model" && (j.id === OWN_DOWNLOAD ? making : voiceShown(j.id))) && !(j.kind === "own-voice" && making));
+  const running = Object.values(jobs).filter((j) => j.status === "running" && j.kind !== "export" && j.kind !== "pauses" && !j.id.startsWith("cover-export:") && !(j.kind === "voice-model" && (j.id === OWN_DOWNLOAD ? making : voiceShown(j.id))) && !(j.kind === "own-voice" && making));
   if (running.length === 0) return null;
   const j =
     // Its Stop is here (and in Get set up for the download it started); recognition has its own in its tab.
@@ -400,7 +400,7 @@ export function TopBar() {
     // The middle column centres the name on the window; the side columns are equal until one side needs more room, and
     // only then does the name move away from it.
     <header data-tauri-drag-region="deep" className="grid h-[60px] shrink-0 grid-cols-[1fr_minmax(0,auto)_1fr] items-center gap-x-5 px-2">
-      <div className={`flex items-center gap-1.5 ${buttonsInBar ? "pl-[84px]" : ""}`}>
+      <div data-arrives className={`flex items-center gap-1.5 ${buttonsInBar ? "pl-[84px]" : ""}`}>
         <ProjectsButton />
         <div className="flex items-center gap-1">
           <FeedbackButton />
@@ -434,7 +434,7 @@ export function TopBar() {
           )}
         </div>
       </div>
-      <div className="flex items-center justify-end gap-2">
+      <div data-arrives className="flex items-center justify-end gap-2">
         {(reels || comparing) && <AiRunCapsule />}
         <RecordingIndicator />
         <JobIndicator />
@@ -462,7 +462,7 @@ export function TopBar() {
           <ExportCapsule />
         ) : comparing ? null : (
           <Button
-            data-tour="export"
+            data-spot="export"
             variant="primary"
             pill
             disabled={empty || reels}

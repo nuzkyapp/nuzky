@@ -7,7 +7,7 @@ import os, platform, shutil, subprocess, sys, time
 
 import numpy as np
 
-from e2e.harness import MODELS, ROOT, TARGET, Bridge, flow, link_models, wait
+from e2e.harness import FIXTURES, MODELS, TARGET, Bridge, flow, link_models, wait
 from e2e.layout import resize
 from e2e.read_aloud import button, captions, click, panel, show_voices, speech, voices as listed, write
 
@@ -84,8 +84,8 @@ def model_removed(r, models):
       'and with the real models the text shown becomes one that reads aloud, also for an agent, and can be deleted', before=setup)
 def own_voice(r):
     models = r.work / 'data/nuzky/models'
-    r.import_media(ROOT / 'assets/sample/spotlight-effect.mp4')
-    r.add_clip('spotlight-effect.mp4')
+    r.import_media(FIXTURES / 'desk-talk.mp4')
+    r.add_clip('desk-talk.mp4')
     r.s.run('window.__nuzky.store.getState().select([])')
     r.seek(1_000_000)
     click(r, '[data-voiceover-button]')

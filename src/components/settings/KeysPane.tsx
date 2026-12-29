@@ -1,56 +1,28 @@
-import { Fragment, useRef, useState, type KeyboardEvent } from "react";
+import { Fragment, useRef, useState } from "react";
 import { AlertCircle, Check, ChevronDown, RotateCcw } from "lucide-react";
 import { pickFiles } from "../../lib/pick";
 import { api, errorText } from "../../lib/api";
-import { ACTIONS, PRESETS, choosePreset, chordsOf, keysOf, reserved, resetKey, setKey, systemKey, takeImported, useKeys, type ActionId, type PresetId, type Saved } from "../../lib/keys";
+import { actionLabel as labelOf, keyHolder as holder, useKeyCapture } from "../../lib/keyCapture";
+import { ACTIONS, PRESETS, choosePreset, keysOf, resetKey, systemKey, takeImported, useKeys, type ActionId, type PresetId, type Saved } from "../../lib/keys";
 import { Button, IconButton, Menu, SearchField } from "../ui";
 
-
 const GROUPS = [...new Set(ACTIONS.map((a) => a.group))];
-const labelOf = (id: ActionId) => ACTIONS.find((a) => a.id === id)!.label;
-
-/** A key another action holds, waiting for Use it here; `reset` when ↺ asked for it, so the set's other keys come back too. */
-type Pending = { id: ActionId; chord: string; from: ActionId; reset?: boolean };
-/** The action other than `id` that holds `chord` now. */
-const holder = (chord: string, id?: ActionId) => ACTIONS.find((a) => a.id !== id && keysOf(a.id).includes(chord))?.id;
 
 /** Settings › Keyboard: the editor's keys, a set like another editor's, a file of keys from one, and each key by hand. */
 export function KeysPane() {
   const s = useKeys();
   const [query, setQuery] = useState("");
-  const [recording, setRecording] = useState<ActionId | null>(null);
-  const [pending, setPending] = useState<Pending | null>(null);
-  const [note, setNote] = useState<{ id: ActionId; text: string } | null>(null);
+  const { recording, pending, note, wait, record, released, stop, clear, ask, take } = useKeyCapture();
   const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean } | null>(null);
   // What the last Reset all, set or import did, with the keys before it for Undo.
   const [status, setStatus] = useState<{ ok: boolean; text: string; undo?: Saved } | null>(null);
   const dialog = useRef<HTMLDivElement>(null);
-  // Space released after it was recorded would click the keys again and start waiting anew.
-  const spaceTaken = useRef(false);
   const keyButton = (id: ActionId) => dialog.current?.querySelector<HTMLButtonElement>(`[data-keys="${id}"]`);
-
-  const record = (id: ActionId, e: KeyboardEvent<HTMLButtonElement>) => {
-    if (e.key === "Tab") return setRecording(null);
-    e.preventDefault();
-    e.stopPropagation();
-    if (e.key === "Escape") return setRecording(null);
-    const chords = chordsOf(e.nativeEvent);
-    if (!chords.length) return;
-    spaceTaken.current = e.key === " ";
-    setRecording(null);
-    if (chords.some(reserved)) return setNote({ id, text: `${systemKey(chords[0])} keeps its own job in Nuzky. Try another key.` });
-    // Another editor's set names some keys by their place (Ctrl+Shift+[), so the key is taken in the form an action holds.
-    const chord = chords.find((c) => holder(c)) ?? chords[0];
-    const from = holder(chord, id);
-    if (from) return setPending({ id, chord, from });
-    setKey(id, chord);
-  };
 
   const importFile = async () => {
     const path = await pickFiles({ multiple: false, filters: [{ name: "Premiere Pro, Final Cut Pro or DaVinci Resolve keys", extensions: ["kys", "commandset", "txt"] }] });
     if (typeof path !== "string") return;
-    setPending(null);
-    setNote(null);
+    clear();
     const name = path.split(/[\\/]/).pop();
     const undo = useKeys.getState();
     try {
@@ -66,8 +38,7 @@ export function KeysPane() {
   /** Puts a whole set in place; changes made by hand go, with Undo. */
   const takeSet = (id: PresetId, text: string) => {
     const undo = useKeys.getState();
-    setPending(null);
-    setNote(null);
+    clear();
     choosePreset(id);
     const dropped = Object.keys(undo.changed).length;
     setStatus(dropped ? { ok: true, text: `${text} ${dropped === 1 ? "Your 1 changed key is" : `Your ${dropped} changed keys are`} gone.`, undo } : null);
@@ -136,19 +107,10 @@ export function KeysPane() {
                           type="button"
                           data-keys={id}
                           aria-label={recording === id ? `${label}: press the new keys, Esc cancels` : `${label}: ${keys.map(systemKey).join(" or ") || "no key"}. Change`}
-                          onClick={() => {
-                            setNote(null);
-                            setPending(null);
-                            setRecording(recording === id ? null : id);
-                          }}
+                          onClick={() => wait(recording === id ? null : id)}
                           onKeyDown={(e) => recording === id && record(id, e)}
-                          onKeyUp={(e) => {
-                            if (e.key === " " && spaceTaken.current) {
-                              e.preventDefault();
-                              spaceTaken.current = false;
-                            }
-                          }}
-                          onBlur={() => recording === id && setRecording(null)}
+                          onKeyUp={released}
+                          onBlur={() => recording === id && stop()}
                           className={`flex h-7 shrink-0 items-center gap-1 rounded-md px-1 transition-colors duration-[120ms] ease-out ${recording === id ? "px-2.5 text-[12px] text-accent shadow-[inset_0_0_0_1.5px_var(--color-accent)]" : "hover:bg-white/[.06]"}`}
                         >
                           {recording === id ? "Press the new keys… Esc cancels" : keys.length ? keys.map((k, i) => <Keycap key={k} chord={k} changed={own} or={i > 0} />) : <span className="px-1 text-[12px] text-muted">No key</span>}
@@ -159,7 +121,7 @@ export function KeysPane() {
                               label={`Back to ${PRESETS[s.preset].name}'s key${PRESETS[s.preset].keys[id].length ? ` (${PRESETS[s.preset].keys[id][0]})` : ""}`}
                               onClick={() => {
                                 const held = PRESETS[s.preset].keys[id].find((k) => holder(k, id));
-                                if (held) return setPending({ id, chord: held, from: holder(held, id)!, reset: true });
+                                if (held) return ask({ id, chord: held, from: holder(held, id)!, reset: true });
                                 resetKey(id);
                                 keyButton(id)?.focus();
                               }}
@@ -185,7 +147,7 @@ export function KeysPane() {
                             pill
                             className="h-7 shrink-0 px-3"
                             onClick={() => {
-                              setPending(null);
+                              clear();
                               keyButton(id)?.focus();
                             }}
                           >
@@ -197,9 +159,7 @@ export function KeysPane() {
                             autoFocus
                             className="h-7 shrink-0 px-3"
                             onClick={() => {
-                              setKey(pending.id, pending.chord);
-                              if (pending.reset) resetKey(pending.id);
-                              setPending(null);
+                              take();
                               keyButton(id)?.focus();
                             }}
                           >

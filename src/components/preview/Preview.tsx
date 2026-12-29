@@ -42,6 +42,10 @@ import { ReframeStatus } from "./ReframeStatus";
 import { SplitSoundStatus } from "./SplitSoundStatus";
 import { VoiceoverCountdown } from "../panel/VoiceoverPanel";
 import { useKeyLabels } from "../../lib/keys";
+import { useMove } from "../../lib/intro";
+import { WaitingCaption } from "../intro/IntroCaptions";
+import { IntroSkipped } from "../intro/IntroSkipped";
+import { useCounted } from "../intro/IntroEditor";
 
 const SAFE_ZONE_KEY = "nuzky.safeZone";
 
@@ -53,8 +57,23 @@ const followPlayhead = (t: number, playing: boolean, generation: number) => {
 };
 
 /** Playhead time and length; the only part of the preview that follows playback frame by frame. */
-function Timecode({ duration }: { duration: number }) {
-  return <TimeFace now={formatTime(useEditor((s) => s.timeUs))} length={formatTime(duration)} lengthClass="@max-[620px]:hidden" />;
+function Timecode({ duration, lengthClass = "@max-[620px]:hidden" }: { duration: number; lengthClass?: string }) {
+  return <TimeFace now={formatTime(useEditor((s) => s.timeUs))} length={formatTime(duration)} lengthClass={lengthClass} />;
+}
+
+/** The intro's transport: the time and Play, and nothing else to learn yet. */
+function IntroTransport({ duration, disabled }: { duration: number; disabled: boolean }) {
+  const { withKey } = useKeyLabels();
+  const playing = useEditor((s) => s.playing);
+  const label = withKey(playing ? "Pause" : "Play", "playPause");
+  return (
+    <div data-transport className="relative flex h-11 w-full items-center">
+      <Timecode duration={useCounted(duration)} lengthClass="" />
+      <span className="absolute left-1/2 -translate-x-1/2">
+        <PlayButton playing={playing} label={label} title={label} disabled={disabled} onClick={() => useEditor.getState().togglePlay()} />
+      </span>
+    </div>
+  );
 }
 
 /** The media item's transport, laid out as the timeline's so Play stays where the hand expects it. */
@@ -160,6 +179,7 @@ export function Preview() {
   const marking = useObject((s) => !!s.marking);
   const drawing = useMaskUi((s) => !!s.drawing);
   const { togglePlay, seek } = useEditor.getState();
+  const intro = useMove()?.step ?? null;
   const sectionRef = useRef<HTMLElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -331,6 +351,7 @@ export function Preview() {
             <CropStatus />
             <FacesStatus />
             <SplitSoundStatus />
+            <IntroSkipped />
           </div>
         )}
         {source && (
@@ -385,13 +406,14 @@ export function Preview() {
             {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && marking && <ObjectBrush width={fit.w} height={fit.h} />}
             {!empty && !engineError && canvas && fit.w > 0 && !reels && compare === null && !cover && drawing && <MaskPen width={fit.w} height={fit.h} />}
             {!empty && !engineError && cropping && fit.w > 0 && <CropOverlay width={fit.w} height={fit.h} />}
-            {!empty && !engineError && canvas && fit.w > 0 && !reels && !looks && compare === null && !picking && !pickingScreen && !marking && !drawing && !cropping && (
+            {!empty && !engineError && canvas && fit.w > 0 && !reels && !looks && compare === null && !picking && !pickingScreen && !marking && !drawing && !cropping && !intro && (
               <>
                 <LayerOverlay width={fit.w} height={fit.h} bleed={bleed} />
                 {!cover && <MaskOverlay width={fit.w} height={fit.h} bleed={bleed} />}
               </>
             )}
-            {!empty && !engineError && !reels && !looks && !cover && compare === null && !picking && !pickingScreen && !marking && !drawing && !cropping && <EmptyShotHint />}
+            {!empty && !engineError && !reels && !looks && !cover && compare === null && !picking && !pickingScreen && !marking && !drawing && !cropping && !intro && <EmptyShotHint />}
+            {intro === "captions" && !empty && !engineError && fit.w > 0 && <WaitingCaption width={fit.w} height={fit.h} />}
             {!empty && !engineError && canvas && !reels && !looks && !cover && !cropping && <PreviewDrop canvas={canvas} />}
             {compare !== null && !empty && !engineError && !reels && !cover && !source && fit.w > 0 && <CompareDivider width={fit.w} />}
             <VoiceoverCountdown />
@@ -409,17 +431,17 @@ export function Preview() {
             <AiRunCapsule />
           </div>
         )}
-        {cover ? <CoverBar format={cover} /> : reels ? <ReelBar /> : source ? (
+        {intro && !full ? <IntroTransport duration={duration} disabled={empty} /> : cover ? <CoverBar format={cover} /> : reels ? <ReelBar /> : source ? (
           <SourceTransport>
             {muteButton}
             {windowButton("@max-[460px]:hidden")}
             {fullButton}
           </SourceTransport>
         ) : (
-          <div data-transport className={TRANSPORT}>
+          <div data-transport data-arrives="ground" className={TRANSPORT}>
             <div className="flex min-w-0 items-center justify-between gap-2 pr-2">
               <Timecode duration={duration} />
-              <div className="flex items-center gap-2">
+              <div data-arrives className="flex items-center gap-2">
                 <IconButton round label={withKey(loop ? "Stop looping" : "Loop", "loop")} active={loop} onClick={toggleLoop} className={`${TRANSPORT_ICON} @max-[540px]:hidden`} data-loop>
                   <Repeat size={18} />
                 </IconButton>
@@ -429,7 +451,7 @@ export function Preview() {
               </div>
             </div>
             <PlayButton playing={playing} label={withKey(playing ? "Pause" : "Play", "playPause")} title={withKey(playing ? "Pause" : "Play", "playPause")} disabled={empty} onClick={togglePlay} />
-            <div className="flex min-w-0 items-center justify-between gap-1.5 pr-2 pl-2.5">
+            <div data-arrives className="flex min-w-0 items-center justify-between gap-1.5 pr-2 pl-2.5">
               <div className="flex items-center gap-1.5">
                 <IconButton round label={withKey("Go to end", "goEnd")} onClick={() => seek(duration)} disabled={empty} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
                   <SkipForward size={18} />

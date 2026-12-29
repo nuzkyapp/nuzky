@@ -18,7 +18,7 @@ const SOUND: &[&str] = &["pcm", "stems", "voice", "dereverb", "sounds", "speech"
 /// Preview copies of heavy video, filmstrips, outlines of the person and of objects, measured eyes and camera motion, cover masks, project cards,
 /// pictures sent to agents and what agents are told the files show.
 const PICTURES: &[&str] =
-    &["proxy", "strips", "matte", "object", "eyes", "motion", "masks", "posters", "attachments", "looks"];
+    &["proxy", "strips", "matte", "object", "eyes", "motion", "masks", "posters", "samples", "attachments", "looks"];
 const YOUTUBE: &[&str] = &["youtube"];
 /// The sharper copies of enhanced clips, apart as they are large and take minutes to make again.
 const ENHANCED: &[&str] = &["enhanced"];

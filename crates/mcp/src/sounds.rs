@@ -1062,7 +1062,7 @@ pub fn existing<'a>(assets: &'a [Asset], id: &str) -> Option<&'a Asset> {
             && path.file_stem().is_some_and(|s| *s == *name)
             && path.parent().map(Path::to_path_buf) == dunce::canonicalize(library_dir()).ok()
     };
-    // Footage credits its source too, such as the tour's sample video from YouTube.
+    // Footage credits its source too, such as a video from YouTube.
     assets.iter().find(|a| {
         a.kind == AssetKind::Audio
             && (a.credit.as_ref().is_some_and(|c| c.source == source && c.id == id) || linked(a))

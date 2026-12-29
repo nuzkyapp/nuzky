@@ -44,8 +44,11 @@ const downloading = () => {
 };
 
 /** Lets the user choose the language spoken in the videos, which decides the word timing model. */
-export function chooseLanguage() {
-  if (downloading()) return sayWhy('Wait until the captions model is downloaded, then change the language.');
+export function chooseLanguage(closed?: () => void) {
+  if (downloading()) {
+    closed?.();
+    return sayWhy('Wait until the captions model is downloaded, then change the language.');
+  }
   showActionSheet(
     {
       title: 'Spoken language',
@@ -54,6 +57,7 @@ export function chooseLanguage() {
       userInterfaceStyle: 'dark',
     },
     (i) => {
+      closed?.();
       if (i >= SPEECH_LANGUAGES.length) return;
       setSettings({ speechLanguage: SPEECH_LANGUAGES[i][0], speechLanguageChosen: true });
       refreshModels().catch((e) => useEngine.setState({ error: message(e) }));

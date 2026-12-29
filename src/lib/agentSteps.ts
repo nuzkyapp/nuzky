@@ -1,5 +1,6 @@
 /** What the AI panel says of an agent's work: its steps, choices, jobs and answers. The phone app shares it, so it imports nothing of Tauri, the store or the DOM. */
 import { formatTime } from "./time";
+import type { TimeRange } from "./types";
 
 /** One line of what a run changed, from comparing the project before and after it. */
 export interface RunChange {
@@ -58,6 +59,8 @@ export interface PromptContext {
   /** Make a thumbnail: the agent gets the MCP prompt `thumbnail`, with the text as the user's wishes. */
   thumbnail: boolean;
   task?: AiTask;
+  /** The pauses the message asks to cut, which only the timeline draws. */
+  pauses?: TimeRange[];
   attachments: Attachment[];
 }
 

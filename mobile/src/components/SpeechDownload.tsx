@@ -27,11 +27,11 @@ export function useSpeechDownload() {
   return { running, error, done: (job?.progress ?? 0) * total, total, label: describe(speechModel, exactTiming) };
 }
 
-export const describe = (model: string, exactTiming: boolean) =>
+const describe = (model: string, exactTiming: boolean) =>
   `${choiceLabel(model)}${exactTiming && useModels.getState().speech?.wordTiming ? ', with exact word timing' : ''}`;
 
 /** The progress line under a model: bytes so far and Cancel. */
-export function ProgressLine({ done, total, onCancel }: { done: number; total: number; onCancel: () => void }) {
+function ProgressLine({ done, total, onCancel }: { done: number; total: number; onCancel: () => void }) {
   return (
     <View style={styles.progress}>
       <Progress value={total ? done / total : 0} />

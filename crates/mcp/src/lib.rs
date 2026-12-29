@@ -49,7 +49,6 @@ pub mod read_aloud;
 pub mod recap;
 pub mod reels;
 mod rules;
-pub mod sample;
 mod schema_text;
 pub mod sounds;
 pub mod speech_models;

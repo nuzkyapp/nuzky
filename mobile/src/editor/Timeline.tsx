@@ -1,6 +1,6 @@
-import { EyeOff, Plus, VolumeX } from 'lucide-react-native';
+import { EyeOff, Music2, Plus, VolumeX } from 'lucide-react-native';
 import * as Haptics from 'expo-haptics';
-import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
 import {
   Animated,
   PanResponder,
@@ -36,7 +36,9 @@ import { MIN_ZOOM, clipEdges, contentEnd, findClip } from '../../../src/lib/proj
 import { formatDuration, lastFrame, nearestFrame, tickStep } from '../../../src/lib/time';
 import { showActionSheet } from '../ActionSheet';
 import { call, edit, holdPlayhead, message, playhead, sessionEpoch, useEngine } from '../engine';
+import { Shift } from '../intro/motion';
 import { sayWhy } from '../Messages';
+import { useDrawsNext } from '../intro';
 import type { Clip, Project, Track } from '../types';
 import { FIXED_TEXT, color, font, timecode, type } from '../theme';
 import { editedCaptions, useCaptionUi } from './captions';
@@ -107,7 +109,16 @@ type Props = {
   onMissing: () => void;
   onSeek: (tUs: number) => void;
   onScrubbing: (scrubbing: boolean) => void;
+  /** The main track alone, as tall as this, without the cover, the + and the empty lanes. */
+  tall?: number;
+  /** Room over the main track for the captions that wait, in place of the ones there are. */
+  above?: number;
+  /** Draws over the lanes what is not in the project. */
+  over?: (place: Over) => ReactNode;
 };
+
+/** Where to draw over the lanes: the place of a time, the part near the screen, and the main track's lane. */
+export type Over = { x: (us: number) => number; view: [number, number]; zoom: number; main: Row; above: number };
 
 /** Where a finger left the lanes with no panel open: they go back there after a panel, which may also take the whole
  * timeline away. */
@@ -120,12 +131,17 @@ const gapUnder = (kind: ClipKind, compact?: boolean) => (compact ? COMPACT_GAP :
 const edgeOf = (side: 'left' | 'right', { startUs, durationUs }: Trimmed) => (side === 'left' ? startUs : startUs + durationUs);
 
 /** Where each track's lane sits, and where the lanes end. */
-function lanesOf(tracks: Track[], compact: boolean | undefined, chapters: boolean): { rows: Rows; bottom: number } {
+function lanesOf(
+  tracks: Track[],
+  compact: boolean | undefined,
+  chapters: boolean,
+  tall = 0,
+): { rows: Rows; bottom: number } {
   const rows: Rows = new Map();
   let top = compact ? 0 : RULER + (chapters ? CHAPTERS : 0);
   for (const track of tracks) {
     const kind = clipKind(track);
-    const height = (compact ? COMPACT : HEIGHT)[kind];
+    const height = (kind === 'video' && tall) || (compact ? COMPACT : HEIGHT)[kind];
     rows.set(track.id, { top, height });
     top += height + gapUnder(kind, compact);
   }
@@ -147,7 +163,7 @@ function offerUnlock(track: Track) {
   );
 }
 
-export function Timeline({ project, bottomInset, compact, missing, onMissing, onSeek, onScrubbing }: Props) {
+export function Timeline({ project, bottomInset, compact, missing, onMissing, onSeek, onScrubbing, tall, above = 0, over }: Props) {
   const width = useEditorWidth();
   const half = width / 2;
   const root = useRef<ComponentRef<typeof View>>(null);
@@ -156,6 +172,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
   const visible = useRef(0);
   const scrolled = useRef(0);
   const [lanesY] = useState(() => new Animated.Value(0));
+  const [from] = useState(() => ({ x: (playhead() / 1e6) * useEditor.getState().zoom, y: 0 }));
   const placedFor = useRef('');
   const dragging = useRef(false);
   const zoom = useEditor((s) => s.zoom);
@@ -171,13 +188,19 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
   const soundUs = contentEnd(project);
   const x = (us: number) => half + (us / 1e6) * zoom;
   const contentWidth = x(Math.max(durationUs, trimmedTo)) + half;
-  const tracks = useMemo(() => displayTracks(project), [project]);
+  const tracks = useMemo(() => displayTracks(project).filter((t) => !above || !isCaptionTrack(t)), [project, above]);
   const chapters = !compact && !!project.chapters?.length;
-  const { rows, bottom } = useMemo(() => lanesOf(tracks, compact, chapters), [tracks, compact, chapters]);
+  /** How far the main track stands moved down: the lane of the captions that come takes that room over without a movement. */
+  const stood = useRef(0);
+  if (above) stood.current = above;
+  else if (!tracks.some(isCaptionTrack)) stood.current = 0;
+  const moved = stood.current;
+  const { rows, bottom } = useMemo(() => lanesOf(tracks, compact, chapters, tall), [tracks, compact, chapters, tall]);
   const step = useEngine((s) => Math.floor(((s.transport.tUs / 1e6) * zoom) / VIEW_STEP));
   const view = useMemo<[number, number]>(() => [(step - 1) * VIEW_STEP, (step + 2) * VIEW_STEP + width], [step, width]);
   const hasSound = project.tracks.some((t) => t.kind === 'audio' && t.clips.length > 0);
   const empty = durationUs === 0;
+  const song = useDrawsNext();
   const live = useRef({ project, rows, durationUs, soundUs, half, zoom, onSeek, onMissing, onScrubbing, missing });
   live.current = { project, rows, durationUs, soundUs, half, zoom, onSeek, onMissing, onScrubbing, missing };
   const finger = useRef({ x: NaN, dx: 0, dy: 0, left: 0, width: 0 });
@@ -637,6 +660,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
         <ScrollView
           ref={scroll}
           horizontal
+          contentOffset={from}
           scrollEnabled={still}
           showsHorizontalScrollIndicator={false}
           scrollEventThrottle={16}
@@ -653,14 +677,17 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
           <Pressable
             accessible={false}
             onPress={() => useEditor.getState().picked === null && select(null)}
-            style={[styles.content, { minHeight: bottom + (compact ? 0 : (hasSound ? 1 : 2) * (GHOST + LANE_GAP)) }]}>
+            style={[styles.content, { minHeight: bottom + above + (compact || tall ? 0 : (hasSound ? 1 : 2) * (GHOST + LANE_GAP)) }]}>
             {chapters && (
               <View style={styles.chapters}>
                 <ChapterBand x={x} durationUs={durationUs} />
               </View>
             )}
             {tracks.map((track) => (
-              <View key={track.id} style={[styles.lane, rows.get(track.id)]}>
+              <Shift
+                key={track.id}
+                by={track.id === MAIN_TRACK ? moved : 0}
+                style={[styles.lane, rows.get(track.id), track.id === MAIN_TRACK && !above && moved > 0 && { marginTop: -moved }]}>
                 <Lane
                   track={track}
                   project={project}
@@ -668,12 +695,13 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
                   origin={half}
                   view={view}
                   compact={compact}
+                  tall={tall}
                   missing={missing}
                   selectedClip={selection?.trackId === track.id ? selection.clipId : null}
                   handlers={handlers}
                   trimming={handlers}
                 />
-              </View>
+              </Shift>
             ))}
             {soundUs > durationUs && durationUs > 0 && x(durationUs) < view[1] && (
               <View
@@ -687,7 +715,8 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
                 </Svg>
               </View>
             )}
-            {mainRow && drawn(half - COVER, COVER) && (
+            {mainRow && over?.({ x, view, zoom, main: mainRow, above })}
+            {mainRow && !tall && drawn(half - COVER, COVER) && (
               <CoverTile
                 project={project}
                 size={compact ? COMPACT.video : COVER_SIDE}
@@ -695,7 +724,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
                 style={[styles.cover, { left: half - COVER, top: mainRow.top + (compact ? 0 : 2) }]}
               />
             )}
-            {!compact && mainRow && !moving && !trimming && drawn(mainEnd, 40) && (
+            {!compact && !tall && mainRow && !moving && !trimming && drawn(mainEnd, 40) && (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Add media at the end"
@@ -705,10 +734,18 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
                 <Plus size={20} color="#000" />
               </Pressable>
             )}
-            {!compact && !hasSound && (
-              <Ghost top={bottom} left={half} right={x(durationUs)} view={view} label="Add sound" onPress={() => router.push('/sounds')} />
+            {!compact && !tall && !hasSound && (
+              <Ghost
+                top={bottom}
+                left={half}
+                right={x(durationUs)}
+                view={view}
+                label={song && !empty ? 'Add a song. It gets quieter when you talk.' : 'Add sound'}
+                song={song && !empty}
+                onPress={() => router.push('/sounds')}
+              />
             )}
-            {!compact && (
+            {!compact && !tall && (
               <Ghost
                 top={bottom + (hasSound ? 0 : GHOST + LANE_GAP)}
                 left={half}
@@ -946,6 +983,7 @@ function Ghost({
   right,
   view: [start, end],
   label,
+  song,
   onPress,
 }: {
   top: number;
@@ -953,6 +991,8 @@ function Ghost({
   right: number;
   view: [number, number];
   label: string;
+  /** It is the next move, so it stands out in the colour of sound. */
+  song?: boolean;
   onPress: () => void;
 }) {
   const zoom = useEditor((s) => s.zoom);
@@ -967,10 +1007,10 @@ function Ghost({
       accessibilityLabel={label}
       hitSlop={{ top: 3, bottom: 3 }}
       onPress={onPress}
-      style={[styles.ghost, { top, left: from, width: to - from }]}>
+      style={[styles.ghost, song && styles.ghostSong, { top, left: from, width: to - from }]}>
       <View style={[styles.ghostLabel, { left: Math.max(8, scrolled + 8 - from) }, !clear && styles.hidden]}>
-        <Plus size={12} color={color.muted} />
-        <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.ghostText}>
+        {song ? <Music2 size={14} color={SONG_ICON} /> : <Plus size={12} color={color.muted} />}
+        <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.ghostText, song && styles.ghostSongText]}>
           {label}
         </Text>
       </View>
@@ -978,6 +1018,7 @@ function Ghost({
   );
 }
 
+const SONG_ICON = '#a9e3c2';
 const TICK_LABEL = 60;
 const COVER_SIDE = 52;
 /** The Cover tile and the room between it and the first clip. */
@@ -1040,6 +1081,8 @@ const styles = StyleSheet.create({
   },
   ghostLabel: { position: 'absolute', top: 0, bottom: 0, flexDirection: 'row', alignItems: 'center', gap: 4 },
   ghostText: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
+  ghostSong: { borderColor: '#7fe0a4b0', backgroundColor: '#17603c40' },
+  ghostSongText: { color: '#c9ecd8', fontSize: 12 },
   hidden: { opacity: 0 },
   playhead: { position: 'absolute', top: 19, width: 2, backgroundColor: '#ffffff', boxShadow: '0px 0px 3px #00000099' },
   playheadCompact: { top: 4 },

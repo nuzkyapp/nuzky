@@ -166,7 +166,6 @@ fn generate() -> String {
     types.visit::<crate::transcripts::TranscriptCut>();
     types.visit::<crate::transcripts::TakeChosen>();
     types.visit::<crate::transcripts::WordsCorrected>();
-    types.visit::<nuzky_core::sample::SampleRun>();
     types.visit::<nuzky_core::tiles::TileRequest>();
     types.visit::<nuzky_core::tiles::TileFrame>();
     types.visit::<crate::clicks::RecordedClicks>();
@@ -189,6 +188,8 @@ fn generate() -> String {
     types.visit::<nuzky_core::voiceover::MicLevel>();
     types.visit::<nuzky_core::voiceover::VoiceoverState>();
     types.visit::<nuzky_core::beats::BeatPlans>();
+    types.visit::<nuzky_core::pauses::PausesView>();
+    types.visit::<nuzky_core::pauses::CaptionGhost>();
     types.visit::<crate::beats::BeatCutDone>();
     types.visit::<nuzky_mcp::reels::MadeReel>();
     types.visit::<nuzky_mcp::reels::Framing>();

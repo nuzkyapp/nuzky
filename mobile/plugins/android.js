@@ -13,6 +13,9 @@ const DIALOG = {
 
 const NIGHT = 'AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_YES)';
 
+/** What Nuzky uses but works without, as its permissions would otherwise keep it from phones and tablets that lack them. */
+const OPTIONAL = ['android.hardware.camera', 'android.hardware.camera.autofocus', 'android.hardware.microphone'];
+
 /**
  * What Expo's Android template leaves for the app to say: Nuzky is dark whatever the phone's theme is, opens on its own
  * background with the scissors instead of the template's placeholder, and keeps its left-to-right layout, as it is in
@@ -22,7 +25,10 @@ module.exports = function android(config) {
   const background = config.backgroundColor;
 
   config = withAndroidManifest(config, (mod) => {
-    mod.modResults.manifest.application[0].$['android:supportsRtl'] = 'false';
+    const { manifest } = mod.modResults;
+    manifest.application[0].$['android:supportsRtl'] = 'false';
+    const optional = OPTIONAL.map((name) => ({ $: { 'android:name': name, 'android:required': 'false' } }));
+    manifest['uses-feature'] = [...(manifest['uses-feature'] ?? []).filter(({ $ }) => !OPTIONAL.includes($['android:name'])), ...optional];
     return mod;
   });
 

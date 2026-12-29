@@ -357,6 +357,15 @@ export type CapCutDraft = {
 export type CaptionChange = "back" | "goes" | "changes" | "same";
 
 /**
+ * A caption the timeline's words would get, before anybody made it.
+ */
+export type CaptionGhost = {
+  startUs: number,
+  endUs: number,
+  text: string,
+};
+
+/**
  * How captions are laid out for where a video of one shape is watched when nobody says otherwise: their place, size and
  * how much one holds. `assets/presets/caption_layouts.json` has one for vertical videos (Reels, TikTok, Shorts), one
  * for wide ones (YouTube) and one for the feed's square and 4:5.
@@ -1794,7 +1803,7 @@ export type ImportedKeys = {
 
 export type JobEvent = {
   id: string,
-  kind: "audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "object" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model" | "own-voice" | "split-sound" | "speech" | "cover" | "reframe" | "follow" | "faces" | "reels" | "reels-find" | "speech-model" | "agent" | "beats" | "zooms",
+  kind: "audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "object" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model" | "own-voice" | "split-sound" | "speech" | "cover" | "reframe" | "follow" | "faces" | "reels" | "reels-find" | "speech-model" | "agent" | "beats" | "zooms" | "pauses",
   label: string,
   status: "running" | "done" | "failed" | "cancelled",
   progress: number,
@@ -2297,6 +2306,45 @@ export type PastEnd = {
 };
 
 /**
+ * A pause on the timeline that can be cut, silence only: the pause length of the chosen tightness stays around it.
+ */
+export type PauseGhost = {
+  /**
+   * Names the silence in its file, the same after other cuts moved it, so a pause the person keeps stays kept.
+   */
+  key: string,
+  startUs: number,
+  endUs: number,
+  /**
+   * The clip it lies in, the first one when a cut inside the pause parted it.
+   */
+  clipId: string,
+  /**
+   * The timeline is already cut where the pause starts, so trimming its clip from the left up to its end removes it.
+   */
+  split: boolean,
+};
+
+/**
+ * The pauses of the timeline as it is now.
+ */
+export type PausesView = {
+  ghosts: Array<PauseGhost>,
+  /**
+   * Every file is listened to, so no more ghosts come.
+   */
+  done: boolean,
+  /**
+   * How far along the main track the sound is heard already.
+   */
+  heardUntilUs: number,
+  /**
+   * How much shorter the main track is than the whole files it was made from.
+   */
+  shorterUs: number,
+};
+
+/**
  * The code a phone signs in with.
  */
 export type PhoneCode = {
@@ -2718,30 +2766,6 @@ export type SaidHit = {
   before: string,
   text: string,
   after: string,
-};
-
-/**
- * What the tour's edit did, counted as the run's card counts it.
- */
-export type SampleRun = {
-  beforeUs: number,
-  afterUs: number,
-  /**
-   * Words cut out, those of retakes included.
-   */
-  words: number,
-  /**
-   * Earlier attempts at a sentence that were cut out.
-   */
-  retakes: number,
-  /**
-   * Cuts without a word: pauses shortened or removed.
-   */
-  pauses: number,
-  /**
-   * Captions on the timeline once it is done.
-   */
-  captions: number,
 };
 
 export type ScreenRecording = {
@@ -4070,6 +4094,7 @@ export type TileScene = {
   atUs: number,
   maxWords?: number | null,
   clipIds?: Array<string> | null,
+  said?: string | null,
 };
 
 /**

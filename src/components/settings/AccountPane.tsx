@@ -6,6 +6,7 @@ import { syncedLabel } from "../../lib/revisions";
 import type { AccountStatus } from "../../lib/types";
 import { useNearby } from "../../lib/nearby";
 import { openPhone } from "../../lib/remote";
+import { THIS_COMPUTER } from "../../lib/system";
 import { when } from "../../lib/time";
 import { AppleLogo } from "../AppleLogo";
 import { GoogleLogo } from "../GoogleLogo";
@@ -13,7 +14,6 @@ import { Button } from "../ui";
 import { Group, Item } from "./parts";
 
 const CARD = "rounded-[10px] border border-white/[.05] bg-white/[.024]";
-const THIS_COMPUTER = navigator.userAgent.includes("Mac") ? "This Mac" : "This computer";
 
 /** Google's own Sign in with Google button in its dark format, as Google's branding guidelines ask. */
 export function GoogleButton({ first, size = "h-10 w-[236px] text-[14px]" }: { first?: boolean; size?: string }) {

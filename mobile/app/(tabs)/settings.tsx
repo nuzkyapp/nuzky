@@ -3,7 +3,7 @@ import {
   AtSign,
   Bug,
   Captions,
-  Compass,
+  Clapperboard,
   Film,
   Gift,
   HardDrive,
@@ -13,6 +13,7 @@ import {
   Mail,
   Scale,
   ScanFace,
+  Scissors,
   Shield,
   Sparkles,
   SwatchBook,
@@ -38,8 +39,8 @@ import {
   refreshVision,
   useModels,
 } from '../../src/models';
+import { startIntro } from '../../src/intro';
 import { setSettings, useOnline, useSettings } from '../../src/settings';
-import { startTour } from '../../src/tour';
 import type { StorageUsage } from '../../src/types';
 import { color, font } from '../../src/theme';
 import { Group, Row, ScreenTitle, megabytes } from '../../src/ui';
@@ -180,7 +181,8 @@ export default function Settings() {
           />
         </Group>
         <Group title="Help">
-          <Row Icon={Compass} label="Take the tour" onPress={() => startTour(router)} />
+          <Row Icon={Clapperboard} label="Play the intro again" onPress={() => startIntro(router)} />
+          <Row Icon={Scissors} label="Go through setup again" onPress={() => router.push({ pathname: '/welcome', params: { again: '1' } })} />
           <Row Icon={Bug} label="Report a problem" onPress={() => router.push('/report')} />
           <Row Icon={Lightbulb} label="Share an idea" onPress={() => feedback('idea')} />
           <Row Icon={Mail} label="Write an email" onPress={() => visit(SUPPORT)} />

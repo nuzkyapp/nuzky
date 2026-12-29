@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { paneShown } from "./settings";
 import { useEditor } from "./store";
+import { useWelcome } from "./welcome";
 import type { AccountProvider, AccountStatus, SignInOptions, SyncStatus } from "./types";
 
 /**
@@ -14,6 +15,8 @@ type Account = {
   status: AccountStatus | null;
   checking: boolean;
   action: "signingIn" | "signingOut" | null;
+  /** What the browser signs in with while `action` is `signingIn`. */
+  provider: AccountProvider | null;
   /** What went wrong last, in plain words. */
   error: string | null;
   /** How syncing Your style and caption styles goes; null until the backend answers. */
@@ -26,6 +29,7 @@ export const useAccount = create<Account>(() => ({
   status: null,
   checking: false,
   action: null,
+  provider: null,
   error: null,
   sync: null,
   options: null,
@@ -59,7 +63,7 @@ export async function loadOptions() {
 /** Each sign-in's number; a later one, or Cancel, makes an earlier one's answer stale. */
 let attempt = 0;
 
-const shown = () => paneShown("account");
+const shown = () => paneShown("account") || useWelcome.getState().open;
 
 let checking: Promise<void> | null = null;
 
@@ -82,7 +86,7 @@ async function checkNow(renew: boolean) {
 
 export async function signIn(provider: AccountProvider, anotherAccount = false) {
   const mine = ++attempt;
-  useAccount.setState({ action: "signingIn", error: null });
+  useAccount.setState({ action: "signingIn", provider, error: null });
   try {
     const status = await api.accountSignIn(provider, anotherAccount);
     // Cancelled too late to stop it: the sign-in happened, so Settings shows what is stored now.

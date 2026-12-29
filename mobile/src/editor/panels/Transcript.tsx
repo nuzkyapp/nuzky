@@ -311,7 +311,7 @@ function Start({ project, view, running, children }: { project: Project; view: T
   const silent = !blocker && view.untranscribed.length === 0;
   return (
     <View style={styles.start}>
-      <Option label="Spoken language" value={languageName(speechLanguage)} onPress={chooseLanguage} />
+      <Option label="Spoken language" value={languageName(speechLanguage)} onPress={() => chooseLanguage()} />
       <Option label="Recognition" value={choiceLabel(speechModel)} onPress={() => openModels('Transcript')} />
       <Missing project={project} view={view} running={running} first />
       {children}

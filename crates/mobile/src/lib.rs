@@ -23,6 +23,7 @@ mod look;
 mod media;
 mod nearby;
 mod open;
+mod pauses;
 mod picture;
 mod platform;
 mod prepare;
@@ -49,6 +50,7 @@ const AREAS: &[Area] = &[
     sound::AREA,
     words::AREA,
     timeline::AREA,
+    pauses::AREA,
     picture::AREA,
     colour::AREA,
     text::AREA,
@@ -219,7 +221,6 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             let path = work::create(&media, args["format"].as_str().unwrap_or("original"))?;
             open::open(app, &path)
         }
-        "sampleProject" => Ok(json!(work::sample_project()?)),
         "projectFrame" => {
             let project = nuzky_session::store::load(&PathBuf::from(text("path")?))?;
             work::frame(project, int("tUs")?, (int("width")? as u32, int("height")? as u32), &cache)

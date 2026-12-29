@@ -46,6 +46,10 @@ const FADE = { fill: '#00000073', stroke: '#ffffffb0', strokeWidth: 1 };
 /** How tall the strip of a video's own sound is along the bottom of its clip, and of an overlay's. */
 const SOUND_STRIP = 14;
 const OVERLAY_STRIP = 10;
+/** How much of a tall main track its sound takes. */
+const TALL_SOUND = 0.3;
+/** The height its frames are cut for, whatever its own is, so they stay the same ones while it grows and shrinks. */
+const TALL_FILM = 100;
 
 const KIND_NAMES: Record<ClipKind, string> = { video: 'Video clip', audio: 'Sound', caption: 'Caption', text: 'Text', overlay: 'Overlay' };
 
@@ -106,6 +110,8 @@ type Props = {
   to: number;
   zoom: number;
   compact?: boolean;
+  /** How tall the main track is drawn when it stands alone, with its sound under the pictures. */
+  tall?: number;
   selected: boolean;
   /** Framed with its trim handles outside, so nothing marks it inside. */
   framed?: boolean;
@@ -131,6 +137,7 @@ export const ClipView = memo(function ClipView({
   to,
   zoom,
   compact,
+  tall: tallMain,
   selected,
   framed,
   lifted,
@@ -141,7 +148,8 @@ export const ClipView = memo(function ClipView({
   after = 0,
   handlers,
 }: Props) {
-  const height = (compact ? COMPACT : HEIGHT)[kind];
+  const tall = kind === 'video' ? tallMain : undefined;
+  const height = tall ?? (compact ? COMPACT : HEIGHT)[kind];
   const content = clip.content.type === 'media' ? clip.content : null;
   const asset = assetOf(project, clip);
   const pictured = !missing && !!asset && (kind === 'video' || (kind === 'overlay' && !compact));
@@ -162,7 +170,8 @@ export const ClipView = memo(function ClipView({
     asset.hasAudio &&
     content.speed > 0 &&
     content.volume > 0;
-  const stripHeight = kind === 'video' ? SOUND_STRIP : OVERLAY_STRIP;
+  const stripHeight = tall ? Math.round(tall * TALL_SOUND) : kind === 'video' ? SOUND_STRIP : OVERLAY_STRIP;
+  const filmHeight = tall ? height - stripHeight : height;
   const shown = to - from;
   const corner = cornerOf(kind);
   const corners = {
@@ -188,7 +197,7 @@ export const ClipView = memo(function ClipView({
       style={[
         styles.clip,
         corners,
-        { left: left + from, width: shown, backgroundColor: missing ? MISSING_FILL : FILL[kind] },
+        { left: left + from, width: shown, backgroundColor: missing ? MISSING_FILL : tall ? undefined : FILL[kind] },
         off && styles.off,
         lifted && styles.lifted,
       ]}>
@@ -196,7 +205,9 @@ export const ClipView = memo(function ClipView({
         <Filmstrip
           strip={strip}
           clip={clip}
-          pitch={Math.max(16, Math.round(height * (project.canvas.width / project.canvas.height)))}
+          height={filmHeight}
+          pitch={Math.max(16, Math.round((tall ? TALL_FILM : filmHeight) * (project.canvas.width / project.canvas.height)))}
+          steady={!!tall}
           width={w}
           from={from}
           to={to}
@@ -210,11 +221,11 @@ export const ClipView = memo(function ClipView({
         </View>
       )}
       {soundStrip && w > 8 && (
-        <View pointerEvents="none" style={[styles.soundStrip, { height: stripHeight }, muted && styles.off]}>
+        <View pointerEvents="none" style={[styles.soundStrip, !!tall && styles.soundUnder, { height: stripHeight }, muted && styles.off]}>
           <Waveform project={project} clip={clip} from={from} to={to} height={stripHeight} zoom={zoom} bars={VIDEO_BARS} rising />
         </View>
       )}
-      {kind === 'video' && !missing && w > 24 && (bare !== '' || marks) && (
+      {kind === 'video' && !tall && !missing && w > 24 && (bare !== '' || marks) && (
         <Sticky left={left + from} width={shown} inset={4} style={styles.chipPlace}>
           <View style={[styles.nameChip, { maxWidth: shown - 8 }]}>
             {markIcon}
@@ -292,18 +303,23 @@ const pictureAt = ({ pictures, intervalUs }: Strip, sourceUs: number): string | 
   pictures[Math.max(0, Math.min(pictures.length - 1, Math.round(sourceUs / intervalUs)))];
 
 /** One frame per tile, as wide as the canvas's shape at the clip's height, of the moment the clip plays there. */
-function Filmstrip({
+export function Filmstrip({
   strip,
   clip,
+  height,
   pitch,
   width,
   from,
   to,
   zoom,
+  steady,
 }: {
   strip: Strip;
   clip: Clip;
+  height: number;
   pitch: number;
+  /** The frames keep their place in the file, not in the clip, so a cut moves them along instead of drawing others. */
+  steady?: boolean;
   width: number;
   from: number;
   to: number;
@@ -311,12 +327,21 @@ function Filmstrip({
 }) {
   if (clip.content.type !== 'media') return null;
   const map = retime(clip.content, clip.durationUs);
+  const { speed, ramp, reverse, sourceInUs } = clip.content;
+  const ahead = steady && speed === 1 && !ramp?.length && !reverse ? (sourceInUs / 1e6) * zoom : 0;
   const tiles = [];
-  for (let i = Math.floor(from / pitch); i * pitch < Math.min(to, width); i++) {
-    const uri = pictureAt(strip, map.sourceAt((((i + 0.5) * pitch) / zoom) * 1e6));
-    tiles.push(<Image key={i} fadeDuration={0} source={{ uri }} style={[styles.tile, { left: i * pitch - from, width: pitch - 1 }]} />);
+  for (let i = Math.floor((from + ahead) / pitch); i * pitch - ahead < Math.min(to, width); i++) {
+    const uri = pictureAt(strip, ahead ? (((i + 0.5) * pitch) / zoom) * 1e6 : map.sourceAt((((i + 0.5) * pitch) / zoom) * 1e6));
+    tiles.push(
+      <Image
+        key={i}
+        fadeDuration={0}
+        source={{ uri }}
+        style={[styles.tile, { left: i * pitch - ahead - from, width: pitch - 1, height }]}
+      />,
+    );
   }
-  return <View style={styles.strip}>{tiles}</View>;
+  return <View style={[styles.strip, steady && styles.stripBare]}>{tiles}</View>;
 }
 
 /** A sound's fades as shaded corners over its waveform: the part above the line is how much quieter it plays there. */
@@ -403,8 +428,10 @@ const styles = StyleSheet.create({
   lifted: { opacity: 0.35 },
   picked: { borderColor: '#ffffff' },
   strip: { ...StyleSheet.absoluteFill, backgroundColor: color.well },
-  tile: { position: 'absolute', top: 0, bottom: 0 },
+  stripBare: { backgroundColor: 'transparent' },
+  tile: { position: 'absolute', top: 0 },
   soundStrip: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: '#00000080' },
+  soundUnder: { backgroundColor: '#101013' },
   animation: { position: 'absolute', top: 0, height: 3, backgroundColor: '#ffffffcc' },
   loop: { backgroundColor: '#ffffff59' },
   keyframe: {

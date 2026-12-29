@@ -1,11 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Check, Copy, Loader2 } from "lucide-react";
 import { api, errorText, type WebPage } from "../../lib/api";
 import { copyText } from "../../lib/clipboard";
 import { useEditor } from "../../lib/store";
-import type { AgentKind } from "../../lib/types";
+import type { AgentKind, AgentStatus } from "../../lib/types";
 import { IconButton } from "../ui";
 import { MAC, WINDOWS } from "../../lib/system";
+
+export const AGENTS: AgentKind[] = ["claudeCode", "codex", "antigravity"];
+/** Gemini runs in Google's Antigravity CLI, `agy`, which is what gets installed and connected. */
+export const AGENT_NAME: Record<AgentKind, string> = { claudeCode: "Claude Code", codex: "Codex", antigravity: "Gemini" };
+/** Antigravity CLI cannot say whether it is signed in without going online, so it is never shown signed out. */
+export const SIGN_IN: Partial<Record<AgentKind, string[]>> = { claudeCode: ["claude"], codex: ["codex login"] };
 
 /** On Windows the commands below are PowerShell's. */
 export const TERMINAL = MAC ? "Terminal" : WINDOWS ? "PowerShell" : "a terminal";
@@ -51,6 +57,68 @@ export async function connectAgent(agent: AgentKind, write: boolean, update: (ru
     update({ ...run, phase: "failed", error: errorText(e) });
     return false;
   }
+}
+
+/** The agents on this computer and what connecting each came to. It looks once by itself and checks again an agent connected before, so Connected always means it reaches Nuzky now; `connected` runs once one does. */
+export function useAgents(connected: (agent: AgentKind) => void) {
+  const [status, setStatus] = useState<Partial<Record<AgentKind, AgentStatus>>>({});
+  const [runs, setRuns] = useState<Partial<Record<AgentKind, Run>>>({});
+  const [looking, setLooking] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [now, setNow] = useState(Date.now());
+  const live = useRef(true);
+  const runsNow = useRef(runs);
+  runsNow.current = runs;
+
+  const update = (agent: AgentKind, run: Run) => live.current && setRuns((all) => ({ ...all, [agent]: run }));
+
+  const connect = async (agent: AgentKind, write: boolean) => {
+    if (await connectAgent(agent, write, (run) => update(agent, run))) connected(agent);
+  };
+
+  const look = () => {
+    setLooking(true);
+    setError(null);
+    return Promise.all(
+      AGENTS.map((agent) =>
+        api.agentStatus(agent).then(
+          (found) => {
+            if (!live.current) return;
+            setStatus((all) => ({ ...all, [agent]: found }));
+            const run = runsNow.current[agent];
+            if (run?.phase === "writing" || run?.phase === "checking") return;
+            if (found.installed && found.signedIn !== "signedOut" && found.connection.state === "connected") void connect(agent, false);
+            else if (run)
+              setRuns((all) => {
+                const rest = { ...all };
+                delete rest[agent];
+                return rest;
+              });
+          },
+          (e) => live.current && setError(errorText(e)),
+        ),
+      ),
+    ).finally(() => live.current && setLooking(false));
+  };
+
+  const lookNow = useRef(look);
+  lookNow.current = look;
+  useEffect(() => {
+    live.current = true;
+    void lookNow.current();
+    return () => {
+      live.current = false;
+    };
+  }, []);
+
+  const checking = Object.values(runs).some((r) => r.phase === "checking");
+  useEffect(() => {
+    if (!checking) return;
+    const id = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [checking]);
+
+  return { status, runs, looking, error, now, look, connect };
 }
 
 const ROW_ICON = {

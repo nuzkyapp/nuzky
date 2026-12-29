@@ -281,6 +281,14 @@ pub fn fold(text: &str) -> String {
         .collect()
 }
 
+/// Whether `path` is a project the tour of earlier versions made of its sample video, `<id>.nuzky` in the tour folder;
+/// reels made of it sit beside it as `<id>-reel-<n>.nuzky` and are the person's.
+pub fn is_tour_project(path: &Path) -> bool {
+    let parent = path.parent().and_then(Path::file_name).is_some_and(|name| name == "tour");
+    let id = path.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.chars().all(|c| c.is_ascii_hexdigit()));
+    parent && id && path.extension().is_some_and(|x| x == nuzky_session::store::EXTENSION)
+}
+
 /// Nothing to lose: the name it was created with, no media, no clips and no corrections.
 pub fn holds_nothing(project: &Project) -> bool {
     project.name == UNTITLED
@@ -475,10 +483,10 @@ impl Library {
         true
     }
 
-    /// Projects opened from elsewhere stay in the list; the tour's own never joins it.
+    /// Projects opened from elsewhere stay in the list; those of the tour earlier versions had never join it.
     pub fn remember(&self, path: &Path) {
         let path_key = key(path);
-        if path_key.starts_with(&key(&store::projects_dir())) || crate::sample::is_tour_project(path) {
+        if path_key.starts_with(&key(&store::projects_dir())) || is_tour_project(path) {
             return;
         }
         let added = self.update(|index| {

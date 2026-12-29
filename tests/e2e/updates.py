@@ -61,7 +61,7 @@ const statuses = [...h.querySelectorAll('[role=status]')];
 return {update: x(h.querySelector('[data-update-button], [data-update-waiting], [data-update-progress]')),
         name: x(h.querySelector(':scope > div:nth-child(2) > div')?.firstElementChild),
         saved: x(statuses.find((s) => /^(Saved|Saving)/.test(s.textContent.trim()))),
-        run: x(h.querySelector('[data-tour=run-bar]'))};"""
+        run: x(h.querySelector('[data-spot=run-bar]'))};"""
 # The sidebar row's text, percentage and Stop as drawn: hidden or covered, the percentage is not what a point on it hits.
 ROW_PROGRESS = """const b = document.querySelector('[data-version]'), stop = b.parentElement.querySelector('button:not([data-version])');
 const pct = [...b.querySelectorAll('span')].find((s) => !s.children.length && /^\\d+%$/.test(s.textContent)), label = pct?.parentElement;

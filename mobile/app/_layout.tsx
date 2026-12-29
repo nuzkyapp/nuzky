@@ -16,7 +16,9 @@ import { ColorPickerHost } from '../src/ColorPicker';
 import { call, message, startEngine, useEngine } from '../src/engine';
 import { ModelQuestionHost } from '../src/editor/ai/Questions';
 import { greet } from '../src/greet';
+import { useIntro } from '../src/intro';
 import { MessageHost, screensOpen } from '../src/Messages';
+import { useWelcome } from '../src/welcome/steps';
 import { noteError, watchErrors } from '../src/telemetry';
 import { color, font, liquidGlass } from '../src/theme';
 import { Button } from '../src/ui';
@@ -54,6 +56,7 @@ export default function Root() {
   });
   const ready = useEngine((s) => s.ready);
   const error = useEngine((s) => s.error);
+  const decided = useWelcome((s) => s.due !== null);
 
   useEffect(() => {
     watchErrors();
@@ -66,7 +69,7 @@ export default function Root() {
     return () => sub.remove();
   }, []);
 
-  if (!fonts || !ready) {
+  if (!fonts || !ready || !decided) {
     return (
       <View style={{ flex: 1, backgroundColor: color.bg, justifyContent: 'center', padding: 32 }}>
         {fonts && error && <Text style={{ color: color.fg, fontFamily: font.regular, fontSize: 15 }}>{error}</Text>}
@@ -80,16 +83,22 @@ export default function Root() {
         screenOptions={{ headerShown: false, orientation: 'portrait', contentStyle: { backgroundColor: color.bg } }}
         screenListeners={{ state: ({ data }) => screensOpen(data.state.routes.length) }}>
         <Stack.Screen name="(tabs)" />
-        <Stack.Screen name="editor" options={{ gestureEnabled: false, orientation: 'default' }} />
+        <Stack.Screen
+          name="editor"
+          options={() => ({ gestureEnabled: false, orientation: 'default', animation: useIntro.getState().opening ? 'none' : 'default' })}
+        />
         <Stack.Screen name="cover" options={{ gestureEnabled: false }} />
         <Stack.Screen name="new" options={{ presentation: 'fullScreenModal' }} />
-        <Stack.Screen name="setup" options={{ gestureEnabled: false }} />
+        <Stack.Screen name="welcome" options={{ gestureEnabled: false, animation: 'fade' }} />
         <Stack.Screen name="sign-in" options={{ gestureEnabled: false }} />
+        <Stack.Screen name="intro" options={{ gestureEnabled: false, animation: 'fade' }} />
+        <Stack.Screen name="intro-record" options={{ gestureEnabled: false }} />
         <Stack.Screen name="scan" options={{ presentation: 'fullScreenModal' }} />
         <Stack.Screen name="link" options={fitted} />
         <Stack.Screen name="add-media" options={sheet(0.72)} />
         <Stack.Screen name="sounds" options={sheet(SOUNDS_HEIGHT)} />
         <Stack.Screen name="versions" options={sheet(0.72)} />
+        <Stack.Screen name="report-example" options={fitted} />
         <Stack.Screen name="improve" options={sheet(0.92)} />
         <Stack.Screen name="sound-sources" options={fitted} />
         <Stack.Screen name="reels-review" options={{ gestureEnabled: false }} />

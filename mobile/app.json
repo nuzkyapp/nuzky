@@ -13,9 +13,9 @@
       "infoPlist": {
         "NSPhotoLibraryUsageDescription": "Nuzky shows your videos and photos so you can pick the ones to edit.",
         "NSPhotoLibraryAddUsageDescription": "Nuzky saves the videos you export to Photos.",
-        "NSCameraUsageDescription": "Nuzky reads the code your computer shows to sign you in. No picture is kept.",
+        "NSCameraUsageDescription": "Nuzky films you when you record a video of yourself, and reads the code your computer shows to sign you in. No picture of the code is kept.",
         "NSLocalNetworkUsageDescription": "Nuzky looks for your computer, so your projects copy straight between them.",
-        "NSMicrophoneUsageDescription": "Nuzky records your voice when you make a voiceover. The recording stays on this phone.",
+        "NSMicrophoneUsageDescription": "Nuzky records your voice when you make a voiceover or film yourself. The recording stays on your own devices.",
         "PHPhotoLibraryPreventAutomaticLimitedAccessAlert": true,
         "ITSAppUsesNonExemptEncryption": false,
         "BGTaskSchedulerPermittedIdentifiers": [
@@ -179,15 +179,15 @@
         "expo-image-picker",
         {
           "photosPermission": "Nuzky shows your videos and photos so you can pick the ones to edit.",
-          "cameraPermission": "Nuzky reads the code your computer shows to sign you in. No picture is kept.",
-          "microphonePermission": "Nuzky records your voice when you make a voiceover. The recording stays on this phone."
+          "cameraPermission": "Nuzky films you when you record a video of yourself, and reads the code your computer shows to sign you in. No picture of the code is kept.",
+          "microphonePermission": "Nuzky records your voice when you make a voiceover or film yourself. The recording stays on your own devices."
         }
       ],
       [
         "expo-camera",
         {
-          "cameraPermission": "Nuzky reads the code your computer shows to sign you in. No picture is kept.",
-          "microphonePermission": "Nuzky records your voice when you make a voiceover. The recording stays on this phone.",
+          "cameraPermission": "Nuzky films you when you record a video of yourself, and reads the code your computer shows to sign you in. No picture of the code is kept.",
+          "microphonePermission": "Nuzky records your voice when you make a voiceover or film yourself. The recording stays on your own devices.",
           "recordAudioAndroid": false
         }
       ],

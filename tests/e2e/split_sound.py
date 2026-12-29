@@ -5,7 +5,7 @@ the picture, and go with one Undo. An agent does the same over MCP."""
 import array, json, math, subprocess
 
 from e2e.graphics import Models
-from e2e.harness import CLI, MODELS, ROOT, Bridge, flow, press, wait
+from e2e.harness import CLI, FIXTURES, MODELS, ROOT, Bridge, flow, press, wait
 
 DIALOG = 'dialog[aria-labelledby="split-sound-model-title"]'
 BUTTON = '[data-split-sound]'
@@ -66,10 +66,10 @@ def only(stem):
 def split_sound(r):
     voice, music, talk = r.work / 'voice.wav', r.work / 'music.wav', r.work / 'talk-over-music.mov'
     ff = lambda *args: subprocess.run(['ffmpeg', '-v', 'error', '-y', *map(str, args)], check=True)
-    sample = ROOT / 'assets/sample/spotlight-effect.mp4'
-    ff('-ss', 5, '-t', 12, '-i', sample, '-vn', '-ac', 2, '-ar', RATE, '-c:a', 'pcm_f32le', voice)
+    talking = FIXTURES / 'desk-talk.mp4'
+    ff('-ss', 5, '-t', 12, '-i', talking, '-vn', '-ac', 2, '-ar', RATE, '-c:a', 'pcm_f32le', voice)
     ff('-ss', 20, '-t', 12, '-i', ROOT / 'assets/sounds/dancing.ogg', '-af', 'volume=0.25', '-ac', 2, '-ar', RATE, '-c:a', 'pcm_f32le', music)
-    ff('-ss', 5, '-t', 12, '-i', sample, '-i', voice, '-i', music, '-filter_complex', '[1][2]amix=inputs=2:normalize=0[a]',
+    ff('-ss', 5, '-t', 12, '-i', talking, '-i', voice, '-i', music, '-filter_complex', '[1][2]amix=inputs=2:normalize=0[a]',
        '-map', '0:v', '-map', '[a]', '-c:v', 'libx264', '-preset', 'veryfast', '-c:a', 'pcm_f32le', talk)
     r.import_media(talk)
     r.add_clip(talk.name)

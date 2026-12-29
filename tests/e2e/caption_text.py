@@ -20,7 +20,7 @@ const e = new PointerEvent(type, {bubbles: true, button: 0, pointerId: 1, client
 if (type === 'pointerdown') document.elementFromPoint(x, y).dispatchEvent(e); else window.dispatchEvent(e);"""
 
 SECTION = 'aside[aria-label=Inspector]'
-LIBRARY = 'aside[data-tour=library]'
+LIBRARY = 'aside[data-spot=library]'
 REEL = {'fontSize': 95, 'color': '#ffffff', 'bold': False, 'strokeWidth': 7.5, 'strokeColor': '#000000', 'background': None}
 TEXTS = ['no a pak', 'tohle je fakt', 'ne?']
 ADD = """window.__nuzky.store.getState().edit({type: 'addCaptions', style: arguments[0],

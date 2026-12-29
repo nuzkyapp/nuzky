@@ -7,7 +7,6 @@ import { useEditor } from "../../lib/store";
 import { creditsNeeded } from "../../lib/usage";
 import { FreesoundKey, OPENVERSE, SEARCH_SENDS } from "./FreesoundKey";
 import { formatDuration } from "../../lib/time";
-import { SONG, useTour } from "../../lib/tour";
 import type { Sound, SoundKind } from "../../lib/types";
 import { useToastsAbove } from "../Toasts";
 import { ChatGptLogo } from "../ChatGptLogo";
@@ -24,8 +23,6 @@ function SoundRow({ sound, inProject, showKind = true }: { sound: Sound; inProje
   const adding = useSounds((s) => s.adding.includes(sound.id));
   const progress = useSounds((s) => s.progress[sound.id] ?? 0);
   const lock = useLockReason();
-  // The tour points at this row's +, so it shows without the pointer over it.
-  const pointedAt = useTour((s) => s.step === "song") && sound.id === SONG;
   const online = sound.provider !== "Built in";
   const license = sound.license === "by" ? "CC BY" : "CC0";
   const licensed = online && sound.license !== null;
@@ -107,7 +104,7 @@ function SoundRow({ sound, inProject, showKind = true }: { sound: Sound; inProje
             title={inProject ? "In this project. Add it again at the playhead" : "Add at playhead"}
             onClick={() => addSound(sound)}
             {...lockedProps(lock)}
-            className={`btn-prominent ${ACTION} ${pointedAt ? "" : inProject ? "hidden group-focus-within:flex group-hover:flex" : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"}`}
+            className={`btn-prominent ${ACTION} ${inProject ? "hidden group-focus-within:flex group-hover:flex" : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"}`}
           >
             <Plus size={16} />
           </button>
@@ -169,7 +166,7 @@ function SoundSearch({ kind }: { kind: SoundKind }) {
 /** Music from YouTube and sounds ChatGPT made have no credit; their files in the library are named after them. */
 const KEPT_FILE = /^(youtube-[\w-]{11}|openai-[a-z\d]+)\.\w+$/;
 
-/** Ids of the library sounds the project already has. A credited video, such as the tour's sample from YouTube, is no sound. */
+/** Ids of the library sounds the project already has. A credited video, such as one from YouTube, is no sound. */
 function useInProject() {
   const assets = useEditor((s) => s.snap?.project.assets);
   return new Set(

@@ -5,7 +5,6 @@ import {
   Blend,
   Captions,
   ChevronLeft,
-  Compass,
   Columns2,
   ChevronRight,
   ChevronsLeft,
@@ -122,7 +121,7 @@ import {
   useEditor,
   type PanelTab,
 } from "./store";
-import { trySample } from "./tour";
+import { startIntro } from "./intro";
 import type { AnimationKind, Clip, Project } from "./types";
 import { setVoiceoverMode, useVoiceover } from "./voiceover";
 import { chooseEarlier, earlierVersions, useUpdates } from "./updates";
@@ -742,7 +741,7 @@ function homeCommands(): Command[] {
     { id: "style", label: "Your style", section: "App", detail: "How your videos are cut", icon: Scissors, terms: "style edit md rules styl pravidla", home: true, why: ready, run: openStyle },
     { id: "drafts", label: "CapCut drafts", section: "App", detail: "Open one as a project", icon: Film, terms: "capcut draft koncepty", home: true, why: ready, run: () => goHome("drafts") },
     { id: "setup", label: "Get set up", section: "App", detail: "Models, music and your AI", icon: ListChecks, terms: "setup start models download nastavení modely", home: true, why: ready, run: () => useSetup.getState().openSetup() },
-    { id: "tour", label: "Take the tour", section: "App", detail: "On the sample video", icon: Compass, terms: "tour sample help learn prohlídka ukázka", home: true, why: ready, run: trySample },
+    { id: "intro", label: "Play the intro again", section: "App", detail: "On a new project with a video of yours", icon: Clapperboard, terms: "intro onboarding first cut help learn úvod průvodce začátek", home: true, why: ready, run: () => void startIntro() },
     ...useLibrary.getState().collections.map((c): Command => ({
       id: `collection:${c.id}`,
       label: c.name,

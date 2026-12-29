@@ -5,7 +5,7 @@ import type { GalleryPlugin, GalleryState } from "./gallery";
 import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
-import type { LinkState, NearbyStatus, PhoneCode, SignInOptions, OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, SampleRun, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
+import type { LinkState, NearbyStatus, PhoneCode, SignInOptions, OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionGhost, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PausesView, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileLook, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
 import { WINDOWS } from "./system";
 
 /**
@@ -173,10 +173,6 @@ export const api = {
   /** A new project with the media on its timeline, in the format of the first picture. */
   newProjectFromMedia: (paths: string[]) =>
     invoke<{ snapshot: Snapshot; added: string[]; failed: { path: string; error: string }[]; silent: { path: string; error: string }[] }>("new_project_from_media", { paths }),
-  /** A new, uncut project of the tour's sample video, opened at once. */
-  openSample: () => invoke<{ snapshot: Snapshot; added: string[]; failed: { path: string; error: string }[]; silent: { path: string; error: string }[] }>("open_sample"),
-  /** The tour's AI edit of the open sample, as one run; CANCELLED when Stop ended it. */
-  sampleRun: (epoch: Epoch) => invoke<SampleRun>("sample_run", { expectedEpoch: epoch }),
   /** The CapCut draft in that folder as a new project, opened at once; the draft stays as it was. */
   listTemplates: () => invoke<TemplateInfo[]>("list_templates"),
   /** The picture of a template's card as a data URL; null when it cannot be drawn. */
@@ -232,7 +228,8 @@ export const api = {
   /** Stops downloading a sound being added. */
   soundCancel: (id: string) => invoke<void>("sound_cancel", { id }),
   /** Adds the sound at `startUs` on an audio track, as one undo step. */
-  soundAdd: (id: string, startUs: number, epoch: Epoch) => invoke<Snapshot>("sound_add", { id, startUs: Math.round(startUs), expectedEpoch: epoch }),
+  /** `underSpeech`: it gets quieter whenever someone speaks, in the same undo step. */
+  soundAdd: (id: string, startUs: number, underSpeech: boolean, epoch: Epoch) => invoke<Snapshot>("sound_add", { id, startUs: Math.round(startUs), underSpeech, expectedEpoch: epoch }),
   /** Nuzky's own stickers and the emoji, in the order the Text tab shows them. */
   stickerCatalog: () => invoke<StickerCatalog>("sticker_catalog"),
   /** Keys of the emoji and stickers that match, best first. */
@@ -495,6 +492,21 @@ export const api = {
   voiceoverRecordStart: (startUs: number) => invoke<void>("voiceover_record_start", { startUs: Math.round(startUs) }),
   /** `keep` puts the take on the timeline where it started, as one undo step; otherwise it is deleted. */
   voiceoverRecordStop: (keep: boolean, epoch: Epoch) => invoke<Snapshot | null>("voiceover_record_stop", { keep, expectedEpoch: epoch }),
+  /** Listens to the main track for long pauses as a `pauses` job; null when all of it is heard. `pauses-changed` says when more are known. */
+  findPauses: (epoch: Epoch) => invoke<string | null>("find_pauses", { expectedEpoch: epoch }),
+  /** `revision`: of the project the pauses lie on. */
+  pausesView: (level: number, epoch: Epoch) => invoke<PausesView & { revision: number }>("pauses_view", { level, expectedEpoch: epoch }),
+  captionGhosts: (epoch: Epoch) => invoke<CaptionGhost[]>("caption_ghosts_view", { expectedEpoch: epoch }),
+  /** Finds the height the captions go at ahead of `previewCaptions`, which waits for it otherwise. */
+  placeCaptions: (epoch: Epoch) => invoke<void>("place_captions", { expectedEpoch: epoch }),
+  /**
+   * Draws the project with the captions its words would get until `previewEdits`, whose `id` it shares: see-through, or
+   * `solid`. `standIn` while nothing is transcribed is said at `atUs`.
+   */
+  previewCaptions: (id: number, look: TileLook, standIn: string | null, atUs: number, solid: boolean, epoch: Epoch) =>
+    invoke<void>("preview_captions", { id, look, standIn, atUs: Math.round(atUs), solid, expectedEpoch: epoch }),
+  /** Where the caption drawn last by `previewCaptions` shows, or null between captions. */
+  previewCaptionBounds: (tUs: number, epoch: Epoch) => invoke<LayerBounds | null>("preview_caption_bounds", { tUs: Math.round(tUs), expectedEpoch: epoch }),
   /** Finds the beat of the song under `clipId` as a `beats` job; null when it is known already. */
   findBeats: (clipId: string, epoch: Epoch) => invoke<string | null>("find_beats", { clipId, expectedEpoch: epoch }),
   /** What each rhythm would cut; null while the song's beat is not known. Nothing changes. */

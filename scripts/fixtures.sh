@@ -275,6 +275,13 @@ krysar() {
 }
 media krysar-cs.wav krysar
 
+# A minute of a woman talking at a desk with a dog in her lap, for sound, graphics and the scene model: 2:55 to 3:56 of
+# "Stop Performing and Unlock Confidence, Creativity & Calm (Solo Table Theory)" by Dianne Glavaš
+# (https://www.youtube.com/watch?v=SfmKRW_bSHI), CC BY 3.0, scaled to 1920x1080. Nuzky's history has the cut.
+desk_talk=$out/desk-talk.mp4 desk_talk_sha=8072e237ca81b3a38dd2b5f898f06c7b626d5824894c051f5a79070554c93a5d
+[ -f "$desk_talk" ] && sha256_is "$desk_talk" "$desk_talk_sha" || fetch "$desk_talk" "$desk_talk_sha" \
+  https://raw.githubusercontent.com/nuzkyapp/nuzky/5f186ee70c36e4a3eb3bea549f10e40479be7301/assets/sample/spotlight-effect.mp4
+
 # A real face for thumbnail frame choice and person masking (crates/vision/tests): the first 10 MiB (13 s) of a
 # NASA live interview with astronaut Jeanette Epps, 4 October 2019, a US government work in the public domain
 # (https://images.nasa.gov/details/iss061m2627771232_Live_Interviews_Jeanette_Epps_191004). The S3 object is

@@ -12,7 +12,7 @@ import { KeyCaps, Menu, type MenuEntry } from "../ui";
 import { TRANSITION_ICONS } from "../panel/TransitionsTab";
 import { copyToTimeline } from "../../lib/timelines";
 import { formatTime } from "../../lib/time";
-import { FormatShape } from "../home/Home";
+import { FormatShape } from "../FormatShape";
 
 export interface MenuAt {
   clipId: string;

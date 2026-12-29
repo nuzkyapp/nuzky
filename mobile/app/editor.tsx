@@ -1,4 +1,4 @@
-import { useFocusEffect, useRouter } from 'expo-router';
+import { Stack, useFocusEffect, useRouter } from 'expo-router';
 import {
   ArrowUpFromLine,
   ChevronLeft,
@@ -14,7 +14,7 @@ import {
   type LucideIcon,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { AccessibilityInfo, Alert, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { AccessibilityInfo, Alert, Animated, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { AI_EDITING, EditorWidth, useLock } from '../src/editor/state';
@@ -27,6 +27,7 @@ import { openExport, useExportCovers } from '../src/editor/export/exporting';
 import { CompareVersions } from '../src/editor/ai/CompareVersions';
 import { closeMade, madeTitle, useMade } from '../src/editor/ai/made';
 import { closeVersions, useVersions } from '../src/editor/ai/versions';
+import { captionTracks } from '../src/editor/captions';
 import { useFaces } from '../src/editor/faces';
 import { Compare, useComparing } from '../src/editor/Compare';
 import { FullScreen } from '../src/editor/FullScreen';
@@ -46,6 +47,7 @@ import {
   GRAPHIC_EDIT,
   TEXT_EDIT,
   coverBottom,
+  mainClips,
   openPanel,
   projectDuration,
   select,
@@ -56,7 +58,6 @@ import {
 import { goTo, goToEdge, stepPlayhead, tellStep } from '../src/editor/steps';
 import { NOTHING_YET, Timeline } from '../src/editor/Timeline';
 import { findLost, lostAssets, lostKind, useFinding } from '../src/editor/missing';
-import { Tour } from '../src/editor/Tour';
 import { LayerGestures } from '../src/editor/LayerGestures';
 import { VoiceoverGuard } from '../src/editor/panels/Voiceover';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar } from '../src/editor/tools';
@@ -65,12 +66,25 @@ import { Preview, call, closeProject, message, openTimeline, redo, seek, undo, u
 import { say, sayWhy } from '../src/Messages';
 import { Glass } from '../src/Glass';
 import { showActionSheet } from '../src/ActionSheet';
+import { CaptionGhosts, PauseGhosts } from '../src/intro/GhostLayer';
+import { IntroBottom } from '../src/intro/Bottom';
+import { BUTTON, CAPTION_ROOM, DOCK as INTRO_DOCK, lanesOf, stageOf } from '../src/intro/layout';
+import { VoiceLines } from '../src/intro/Lines';
+import { AFTER_MOVE_MS, Arrive, Counted, Fade, Reveal, Shift, Slide, Veil, useCalm } from '../src/intro/motion';
+import { Poster } from '../src/intro/Poster';
+import { CaptionOnVideo, ComingRow, NextMove, SkippedToast, Steps, others } from '../src/intro/Parts';
+import { comingText, readable, useWaiting, waitForWifi } from '../src/intro/words';
+import { IntroWork } from '../src/intro/Work';
+import { canAsk, cutPauses, hearWords, inWords, leaveIntro, leftOf, resultText, seconds, skipIntro, useDrawsNext, useIntro, useIntroHere, useStep } from '../src/intro';
+import { editsWithAi, loadStatus, useAi } from '../src/ai';
+import { useSpeechDownload } from '../src/components/SpeechDownload';
+import { useOnline, useSettings } from '../src/settings';
 import { nothingIn, renameOpen } from '../src/library';
 import { refreshModels } from '../src/models';
 import { useKeyboardHeight } from '../src/phone';
 import { useSpeechAfterDownload } from '../src/speech';
 import { FIXED_TEXT, color, font, liquidGlass, time, type } from '../src/theme';
-import { Button, GlassButton } from '../src/ui';
+import { Button, GlassButton, megabytes } from '../src/ui';
 import { useBack } from '../src/useBack';
 
 const DOCK = 62;
@@ -82,6 +96,16 @@ const ABOVE_PANEL = 126;
 const SIDE_MIDDLE = 340;
 /** How long the line under the project's name says what Undo took back. */
 const UNDONE_MS = 2500;
+/** The line that says what came of the intro, under Play. */
+const RESULT = 26;
+/** The room Intro skipped takes over the dock. */
+const TOAST = 76;
+const NO_KEYS: string[] = [];
+/** The place of a picture that does not move. */
+const NOWHERE = { left: 0, top: 0, width: 0, height: 0 };
+
+/** Where captions will be before their words are known: one over each clip. */
+const blanks = (project: Project) => mainClips(project).map((c) => ({ startUs: c.startUs, endUs: c.startUs + c.durationUs, text: '' }));
 
 export default function Editor() {
   const insets = useSafeAreaInsets();
@@ -118,9 +142,34 @@ export default function Editor() {
   const versions = useVersions((s) => s.looks);
   const lock = useLock();
 
+  const step = useStep();
+  const intro = useIntroHere();
+  const { view, words, handed, held, byHand, closing, settling, opening } = useIntro();
+  const marks = useSettings((s) => s.intro?.kept) ?? NO_KEYS;
+  const drawNext = useDrawsNext();
+  const { online } = useOnline();
+  const connected = useAi(editsWithAi);
+  const byAi = canAsk(online, connected, byHand);
+  const waiting = useWaiting();
+  const modelBytes = useSpeechDownload().total;
+  const running = step !== null;
+  /** What takes long to build comes once the picture the video was picked by has travelled most of its way. */
+  const [start] = useState(() => opening?.rect);
+  const travels = !!start;
+  const calm = useCalm(travels);
+  const [landed, setLanded] = useState(!travels);
+  useEffect(() => {
+    if (landed || !calm) return;
+    const land = setTimeout(() => setLanded(true), AFTER_MOVE_MS);
+    return () => clearTimeout(land);
+  }, [landed, calm]);
+
   useEffect(() => {
     refreshModels().catch(() => {});
   }, [snapshot?.sessionEpoch]);
+  useEffect(() => {
+    if (running) loadStatus().catch(() => {});
+  }, [running]);
 
   // Also on the way back from a screen over the editor, which may have played another project or in another size.
   const epoch = snapshot?.sessionEpoch;
@@ -170,7 +219,29 @@ export default function Editor() {
   const durationUs = projectDuration(project);
   const empty = durationUs === 0;
   const dockBottom = liquidGlass ? Math.max(insets.bottom - 8, 12) : 0;
-  const video = fitted(box, project.canvas.width / project.canvas.height);
+  const aspect = project.canvas.width / project.canvas.height;
+  const coming = readable(waiting) || held === 'captions' ? 'words' : 'coming';
+  /** Where the intro puts everything, null in the editor as it always is. */
+  const stage =
+    step && step !== 'whole' && !panel && !sideways
+      ? stageOf(step, coming, byAi, { width: window.width, height: window.height, top: insets.top, bottom: insets.bottom }, aspect)
+      : null;
+  const result = !stage && !panel && !sideways && intro ? resultText(project, view) : '';
+  const left = closing ?? leftOf(view, marks);
+  const toast = !!intro?.skipped && !panel && !item && !picking && !sideways;
+  const plainHead = wide
+    ? 340 + insets.top - 62
+    : window.height - (liquidGlass ? dockBottom : insets.bottom) - DOCK - TIMELINE_ROOM - (toast ? TOAST : 0);
+  const plainLanes = window.height - plainHead - (liquidGlass ? 0 : insets.bottom + DOCK);
+  /** The intro is on screen: it lays everything out as the whole editor does, and its steps only slide it (`Slide`). */
+  const inIntro = step !== null && !panel && !sideways;
+  const placed = inIntro
+    ? { width: window.width - (wide ? 80 : 0), height: plainHead - insets.top - 46 - 18 - 57 - RESULT }
+    : null;
+  const shownBox = placed ?? box;
+  const video = fitted(shownBox, aspect);
+  const home = placed && video ? { left: video.left + (wide ? 40 : 0), top: video.top + insets.top + 56, width: video.width, height: video.height } : NOWHERE;
+  const playTop = plainHead - 57 - RESULT;
 
   const askExport = () => {
     if (lost.length === 0) return openExport();
@@ -185,6 +256,7 @@ export default function Editor() {
   /** The project stays open with its work, as on the computer; only playback and a voiceover stop. One with nothing in
    * it is closed, so it goes instead of standing on Home. */
   async function leave() {
+    leaveIntro(step);
     await closeVoiceover();
     if (snapshot && nothingIn(snapshot)) await closeProject(true).catch(() => {});
     else call('pause').catch(() => {});
@@ -209,6 +281,15 @@ export default function Editor() {
         if (chosen && !chosen.open) void closeVoiceover().then(() => openTimeline(chosen.id)).catch((e) => sayWhy(message(e)));
       },
     );
+  const skipButton = (
+    <Glass radius={22}>
+      <Pressable accessibilityRole="button" accessibilityLabel="Skip intro" onPress={skipIntro} style={styles.skip}>
+        <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.skipLabel}>
+          Skip intro
+        </Text>
+      </Pressable>
+    </Glass>
+  );
   const metaText = `${openName ? `${openName} · ` : ''}${time(durationUs)} · ${format(project)}`;
   const saveState = saveFailed ? 'Not saved' : saved ? 'Saved' : 'Saving…';
   const meta = `${metaText} · ${saveState}`;
@@ -222,9 +303,13 @@ export default function Editor() {
   const lockedBy = snapshot.openRunLabel ? 'AI is editing' : `On ${snapshot.elsewhere}`;
   const metaState = (
     <View style={styles.meta} accessible accessibilityLabel={meta}>
-      <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.metaText}>
-        {metaText}
-      </Text>
+      {step ? (
+        <Counted value={durationUs} text={(us) => time(us, true)} style={styles.metaText} />
+      ) : (
+        <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.metaText}>
+          {metaText}
+        </Text>
+      )}
       <View style={[styles.saveDot, { backgroundColor: saveFailed ? color.danger : saved ? color.ok : color.subtle }]} />
       <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.metaText}>
         {saveState}
@@ -243,7 +328,7 @@ export default function Editor() {
           {lockedBy}
         </Text>
       </View>
-    ) : saveFailed ? (
+    ) : saveFailed || stage ? (
       metaState
     ) : (
       <Preparing project={project}>{metaState}</Preparing>
@@ -271,7 +356,7 @@ export default function Editor() {
       </Text>
     </Pressable>
   );
-  const step = (verb: string, what: () => Promise<Step | null>) => () => {
+  const history = (verb: string, what: () => Promise<Step | null>) => () => {
     if (lock) return sayWhy(lock);
     what()
       .then((done) => {
@@ -300,8 +385,8 @@ export default function Editor() {
   );
   const undoRedo = (
     <>
-      {stepButton('Undo', snapshot.canUndo, Undo2, step('Undid', undo))}
-      {stepButton('Redo', snapshot.canRedo, Redo2, step('Redid', redo))}
+      {stepButton('Undo', snapshot.canUndo, Undo2, history('Undid', undo))}
+      {stepButton('Redo', snapshot.canRedo, Redo2, history('Redid', redo))}
     </>
   );
   const playButton = (size: number) => (
@@ -341,16 +426,96 @@ export default function Editor() {
       <Button Icon={Plus} label="Add media" height={44} reason={lock} onPress={() => router.push('/add-media')} />
     </View>
   );
+  const headHeight = inIntro
+    ? plainHead
+    : panel === 'ai'
+      ? roomOverAi
+      : typing && covered
+        ? window.height - covered
+        : panel && covered && !full
+          ? Math.max(260, Math.min(window.height - PANEL_TIMELINE, window.height - covered - ABOVE_PANEL))
+          : panel || wide
+            ? (full ? 350 : panel ? 300 : 340) + insets.top - 62
+            : plainHead;
   const compactPreview = !!panel && !wide;
+  const several = left.length === 1 ? 'the last one' : `the other ${inWords(left.length)}`;
+  const keptHere = view?.ghosts.filter((ghost) => marks.includes(ghost.key)).length ?? 0;
+  const headline =
+    step === 'split'
+      ? { title: 'Cut where you stop talking', why: 'The dashed part is silence.' }
+      : step === 'none'
+        ? { title: 'No long pauses. Nice.', why: 'Drag to a spot you like and split there.' }
+        : step === 'delete'
+          ? { title: 'Drop the silence', why: 'Delete it, and the gap closes by itself.' }
+          : step === 'rest' && byAi
+            ? { title: `Ask for ${several}`, why: 'Same cuts, in one go.' }
+            : step === 'rest'
+              ? keptHere === 0
+                ? { title: others(left.length, 'Cut'), why: 'Each line ends where you stop talking. Tap a pause to keep it.' }
+                : {
+                    title: left.length === 0 ? `Keep ${keptHere === 1 ? 'it' : 'them all'}` : `Cut ${inWords(left.length)}, keep ${inWords(keptHere)}`,
+                    why: `The kept ${keptHere === 1 ? 'pause stays' : 'pauses stay'} in the video. Tap ${keptHere === 1 ? 'it' : 'one'} again to cut it.`,
+                  }
+              : step === 'captions'
+                ? coming === 'words'
+                  ? { title: waiting.kind === 'making' || held === 'captions' ? 'Your words become captions' : 'Tap a style to keep the captions' }
+                  : comingText(waiting, modelBytes)
+                : { title: 'Listening for silence', why: 'You can start as soon as the first pause is found.' };
+  /** The title waits for what moves under it, and comes sooner where nothing does. */
+  const titleAfter = step === 'delete' || waiting.kind === 'making' || held === 'captions' ? 60 : AFTER_MOVE_MS + 60;
+  const comingRow =
+    waiting.kind === 'download'
+      ? {
+          label: `${Math.ceil(waiting.done / 1e6)} of ${megabytes(waiting.total)}`,
+          value: waiting.total ? waiting.done / waiting.total : 0,
+          action: waiting.cellular ? { label: 'Wait for Wi-Fi', run: waitForWifi } : undefined,
+        }
+      : waiting.kind === 'writing'
+        ? { label: waiting.progress < 0.01 ? 'Listening to your voice' : `${Math.round(waiting.progress * 100)}\u00a0%`, value: waiting.progress }
+        : waiting.kind === 'refused' || waiting.kind === 'failed'
+          ? { label: waiting.kind === 'failed' ? 'Stopped' : megabytes(modelBytes), value: null, action: { label: waiting.kind === 'failed' ? 'Try again' : 'Download', run: () => hearWords(online) } }
+          : null;
   const layers =
-    comparing && video ? <Compare project={project} frame={video} /> : <LayerGestures project={project} item={item} box={box} />;
+    comparing && video ? <Compare project={project} frame={video} /> : <LayerGestures project={project} item={item} box={shownBox} />;
+  const above = stage && step === 'captions' ? CAPTION_ROOM : 0;
+  const tall = stage && !stage.listed ? stage.main : undefined;
+  const nextMove = !step && !panel && drawNext && !item && !lock && !captionTracks(project).speech ? left : null;
   const timeline = (
     <Timeline
+      tall={tall}
+      above={above}
+      over={
+        step === 'captions' && stage
+          ? (place) => <CaptionGhosts words={coming === 'words' && words?.length ? words : blanks(project)} real={held === 'captions'} place={place} />
+          : stage
+            ? (place) => (
+                <PauseGhosts
+                  ghosts={step === 'none' || settling ? [] : left}
+                  chosen={step === 'delete' ? left[0]?.key : undefined}
+                  listening={step === 'listening'}
+                  heardUntilUs={view?.done ? undefined : (view?.heardUntilUs ?? 0)}
+                  endUs={durationUs}
+                  place={place}
+                />
+              )
+            : nextMove?.length
+              ? (place) => (
+                  <PauseGhosts
+                    ghosts={nextMove}
+                    endUs={durationUs}
+                    place={place}
+                    onPress={(ghost) =>
+                      say(`${seconds(ghost.endUs - ghost.startUs)} of silence.`, { label: 'Cut it', run: () => cutPauses([ghost]) })
+                    }
+                  />
+                )
+              : undefined
+      }
       project={project}
       compact={sideways}
       missing={lostIds}
       onMissing={() => setSkipped(null)}
-      bottomInset={!liquidGlass ? 0 : !sideways ? covered || dockBottom + DOCK : item || picking ? dockBottom + DOCK : 0}
+      bottomInset={!liquidGlass || stage ? 0 : !sideways ? covered || dockBottom + DOCK : item || picking ? dockBottom + DOCK : 0}
       onScrubbing={(on) => {
         useEngine.setState({ scrubbing: on });
         if (on && playing) call('pause');
@@ -389,6 +554,8 @@ export default function Editor() {
   const covering = fullScreen || !!versions || exports || !!made || lostNotice;
   return (
     <View style={styles.screen}>
+      <Stack.Screen options={{ orientation: running && step !== 'whole' ? 'portrait' : 'default' }} />
+      <IntroWork project={project} step={step} />
       <View
         style={styles.under}
         accessibilityElementsHidden={covering}
@@ -503,24 +670,15 @@ export default function Editor() {
           </View>
         ) : (
           <>
-            <View
-              style={[
-                styles.previewArea,
-                {
-                  height:
-                    panel === 'ai'
-                      ? roomOverAi
-                      : typing && covered
-                        ? window.height - covered
-                        : panel && covered && !full
-                          ? Math.max(260, Math.min(window.height - PANEL_TIMELINE, window.height - covered - ABOVE_PANEL))
-                          : panel || wide
-                            ? (full ? 350 : panel ? 300 : 340) + insets.top - 62
-                            : window.height - (liquidGlass ? dockBottom : insets.bottom) - DOCK - TIMELINE_ROOM,
-                },
-              ]}>
-              <Preview ambient style={StyleSheet.absoluteFill} />
-              <View pointerEvents="none" style={styles.ambientFade} />
+            <View pointerEvents="none" style={[styles.ambient, { height: headHeight }]}>
+              {landed && (
+                <Fade on={travels} style={StyleSheet.absoluteFill}>
+                  <Preview ambient style={StyleSheet.absoluteFill} />
+                </Fade>
+              )}
+              <View style={styles.ambientFade} />
+            </View>
+            <View pointerEvents="box-none" style={[styles.previewArea, { height: headHeight }]}>
               <View style={{ height: insets.top }} />
               <View style={styles.topBar}>
                 {back}
@@ -530,42 +688,76 @@ export default function Editor() {
                   </Text>
                   {metaRow}
                 </Pressable>
-                {exportButton}
+                {stage ? skipButton : step ? <Arrive>{exportButton}</Arrive> : exportButton}
               </View>
-              <View
-                style={[
-                  styles.videoWrap,
-                  compactPreview && styles.videoWrapCompact,
-                  wide && (!panel || panel === 'ai') && styles.videoWide,
-                ]}
+              {opening && inIntro && <Veil lifts={calm} style={[styles.veil, { height: window.height }]} />}
+              <Slide
+                base={home}
+                rect={calm ? stage?.video : start}
+                radius={10}
+                style={[styles.videoWrap, compactPreview && styles.videoWrapCompact, wide && (!panel || panel === 'ai') && styles.videoWide]}
                 onLayout={(e) => setBox(e.nativeEvent.layout)}>
-                {video && (
-                  <View
-                    pointerEvents="none"
-                    style={[styles.card, { top: video.top, left: video.left, width: video.width, height: video.height }]}>
-                    <Preview style={StyleSheet.absoluteFill} />
-                    <SafeZone project={project} />
-                    <View style={styles.cardRim} />
-                  </View>
+                {(radius) => (
+                  <>
+                    {video && (
+                      <Animated.View
+                        pointerEvents="none"
+                        style={[
+                          styles.card,
+                          { top: video.top, left: video.left, width: video.width, height: video.height, borderRadius: radius },
+                        ]}>
+                        <Preview style={StyleSheet.absoluteFill} />
+                        {opening && <Poster picture={opening.picture} landed={landed} />}
+                        <SafeZone project={project} />
+                        <Animated.View style={[styles.cardRim, { borderRadius: radius }]} />
+                      </Animated.View>
+                    )}
+                    {!stage && layers}
+                    {stage && step === 'captions' && video && (
+                      <View pointerEvents="none" style={[styles.over, video]}>
+                        <CaptionOnVideo project={project} video={video} coming={coming === 'coming'} />
+                      </View>
+                    )}
+                    {missingFrame || emptyFrame}
+                    {video && !empty && !stage && (
+                      <Buttons after={step ? AFTER_MOVE_MS : null}>
+                        <PreviewButtons
+                          project={project}
+                          video={video}
+                          margin={wide ? styles.videoWide.marginHorizontal : 0}
+                          panel={!!panel}
+                          onFull={() => setFullScreen(true)}
+                        />
+                      </Buttons>
+                    )}
+                  </>
                 )}
-                {layers}
-                {missingFrame || emptyFrame}
-                {video && !empty && (
-                  <PreviewButtons
-                    project={project}
-                    video={video}
-                    margin={wide ? styles.videoWide.marginHorizontal : 0}
-                    panel={!!panel}
-                    onFull={() => setFullScreen(true)}
-                  />
-                )}
-              </View>
-              {lock && panel !== 'ai' ? (
+              </Slide>
+              {stage?.side && (
+                <View style={[styles.beside, { top: stage.video.top, left: stage.video.left + stage.video.width + 16 }]}>
+                  <NextMove side {...headline} after={titleAfter} />
+                  <Arrive after={AFTER_MOVE_MS} style={styles.besidePlay}>
+                    {playButton(48)}
+                    <GlassButton
+                      Icon={Undo2}
+                      label="Undo"
+                      iconSize={20}
+                      disabled={!snapshot.canUndo}
+                      reason={lock}
+                      onPress={history('Undid', undo)}
+                    />
+                  </Arrive>
+                </View>
+              )}
+              {lock && panel !== 'ai' && !stage ? (
                 <RunPill label={snapshot.openRunLabel ?? ''} />
               ) : faces && panel !== 'ai' ? (
                 <FacesBar />
               ) : (
-                <View style={[styles.playbackRow, compactPreview && styles.playbackRowCompact]}>
+                <Shift pointerEvents="box-none" by={stage && !stage.side ? stage.play - playTop : 0}>
+                  <Reveal
+                    shown={calm && !stage?.side}
+                    style={[styles.playbackRow, compactPreview && styles.playbackRowCompact]}>
                   <GoToEnds disabled={empty}>
                     <Glass radius={18}>
                       <View style={styles.pill}>
@@ -583,17 +775,56 @@ export default function Editor() {
                   <Glass radius={18} style={lock ? styles.dimmed : undefined}>
                     <View style={[styles.pill, styles.undoPill]}>{undoRedo}</View>
                   </Glass>
+                  </Reveal>
+                </Shift>
+              )}
+              {stage && landed && !stage.side && (
+                <View style={[styles.words, { top: stage.play + 48 }]}>
+                  {step === 'working' && handed ? <Steps handed={handed} left={left.map((g) => g.key)} /> : <NextMove {...headline} after={titleAfter} />}
                 </View>
               )}
+              {stage?.side && step === 'captions' && comingRow && (
+                <View style={[styles.coming, { top: stage.head - 76 }]}>
+                  <ComingRow {...comingRow} />
+                </View>
+              )}
+              {(result !== '' || inIntro) && (
+                <Arrive key={result === '' ? 'room' : 'result'} after={step ? AFTER_MOVE_MS * 1.5 : 0} pointerEvents="none" style={styles.result}>
+                  <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.resultText}>
+                    {result}
+                  </Text>
+                </Arrive>
+              )}
             </View>
-            {!full && !typing && timeline}
+            {!full && !typing && (
+              // Without a key React Native keeps the height the intro gave it once the timeline fills what is left.
+              <Shift key={inIntro ? 'intro' : 'editor'} by={stage ? stage.head - plainHead : 0} style={inIntro ? { height: plainLanes } : styles.under}>
+                {inIntro && <View pointerEvents="none" style={[styles.ground, { height: window.height }]} />}
+                {inIntro && <View pointerEvents="none" style={styles.groundFade} />}
+                {stage?.listed ? (
+                  <View style={[styles.lines, { height: window.height - stage.head, paddingBottom: stage.foot + INTRO_DOCK + 16 + BUTTON }]}>
+                    <VoiceLines project={project} ghosts={view?.ghosts ?? []} kept={marks} width={window.width - 32} cutting={held === 'rest'} />
+                  </View>
+                ) : (
+                  <Fade key={landed ? 'lanes' : 'empty'} on={inIntro} style={inIntro ? { height: stage ? lanesOf(stage.main) : plainLanes } : styles.under}>
+                    {landed && timeline}
+                  </Fade>
+                )}
+              </Shift>
+            )}
             {liquidGlass && <View style={[styles.underDock, { height: dockBottom }]} />}
             <VoiceoverGuard />
-            {bottom}
+            {stage && step ? (
+              landed && <IntroBottom project={project} step={step} stage={stage} width={window.width} byAi={byAi} waiting={waiting} />
+            ) : (
+              bottom
+            )}
+            {toast && (
+              <SkippedToast kept={(view?.shorterUs ?? 0) > 0} bottom={(liquidGlass ? dockBottom : insets.bottom) + DOCK + 12} />
+            )}
           </>
         )}
       </View>
-      {!covering && <Tour />}
       {fullScreen && <FullScreen project={project} durationUs={durationUs} onClose={() => setFullScreen(false)} />}
       {versions && <CompareVersions project={project} looks={versions} />}
       <Exports project={project} />
@@ -620,6 +851,16 @@ export default function Editor() {
         />
       )}
     </View>
+  );
+}
+
+/** The preview's buttons, which come after the video when the intro ends and are just there otherwise. */
+function Buttons({ after, children }: { after: number | null; children: ReactNode }) {
+  if (after === null) return children;
+  return (
+    <Arrive after={after} pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+      {children}
+    </Arrive>
   );
 }
 
@@ -789,7 +1030,35 @@ const TOOLBAR_TINT = '#222226d9';
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   under: { flex: 1 },
-  previewArea: { overflow: 'hidden' },
+  skip: { height: 44, paddingHorizontal: 14, justifyContent: 'center' },
+  skipLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 14 },
+  words: { position: 'absolute', left: 16, right: 16 },
+  beside: { position: 'absolute', right: 16, height: 192, justifyContent: 'space-between' },
+  besidePlay: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  coming: { position: 'absolute', left: 16, right: 16 },
+  lines: { position: 'absolute', top: 0, left: 0, right: 0 },
+  ground: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    backgroundColor: color.well,
+    borderTopWidth: 1,
+    borderTopColor: color.hairline,
+  },
+  groundFade: {
+    position: 'absolute',
+    top: -160,
+    left: 0,
+    right: 0,
+    height: 160,
+    backgroundImage: `linear-gradient(to bottom, ${color.bg}00 0%, ${color.bg} 100%)`,
+  },
+  result: { height: 26 },
+  resultText: { lineHeight: 18, textAlign: 'center', color: color.muted, fontFamily: font.medium, fontSize: 14, fontVariant: ['tabular-nums'] },
+  previewArea: { zIndex: 1 },
+  ambient: { position: 'absolute', top: 0, left: 0, right: 0, overflow: 'hidden' },
+  veil: { position: 'absolute', top: 0, left: 0, right: 0, backgroundColor: color.bg },
   ambientFade: { ...StyleSheet.absoluteFill, backgroundImage: `linear-gradient(to bottom, ${color.bg}00 55%, ${color.bg} 100%)` },
   topBar: { height: 44, marginTop: 2, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 16 },
   over: { position: 'absolute' },

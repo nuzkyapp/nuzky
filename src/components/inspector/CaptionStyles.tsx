@@ -15,7 +15,7 @@ const PLAYS_US = 3_000_000;
 
 /**
  * What a style's tile shows before there are captions: the captions Generate would make in the look, over the clips
- * `clipIds` or the whole video, at the playhead, over the video there, or over the sample video and its words without
+ * `clipIds` or the whole video, at the playhead, over the video there, or over a picture and words of its own without
  * a video or a transcript.
  */
 export function useGenerateSource(clipIds: string[] | null): (look: CaptionLook) => TileSource {

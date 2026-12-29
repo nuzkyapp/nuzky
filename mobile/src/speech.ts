@@ -19,7 +19,7 @@ export type CaptionRequest = { preset: string; look?: CaptionPreset; maxWords: n
 
 /** Recognises the timeline's speech, every file again with `refresh`, and makes `captions` from it when given; `anyModel` goes
  * on with a model that writes nonsense in the language heard. */
-export type SpeechRequest = { captions?: CaptionRequest; refresh?: boolean; anyModel?: boolean };
+export type SpeechRequest = { captions?: CaptionRequest; refresh?: boolean; anyModel?: boolean; /** Its screen says itself how it ended. */ quiet?: boolean };
 
 /** Speech recognition waits for a model download that started for it, also after its panel closed. */
 export const useWaitingSpeech = create<{ request: SpeechRequest | null; epoch?: string }>(() => ({ request: null }));
@@ -82,9 +82,9 @@ export async function startSpeech(request: SpeechRequest) {
   try {
     const job = await (captions ? runJob('captions', { ...args, ...captions }) : runJob('transcribe', args));
     const { panel } = useEditor.getState();
-    const seen = panel === (captions ? 'captions' : 'transcript');
+    const seen = !!request.quiet || panel === (captions ? 'captions' : 'transcript');
     const note: string | undefined = job.result?.note;
-    if (note && (!seen || note.includes('. '))) say(onPhone(`${captions ? 'Added' : 'Transcribed'} ${note}`).replace(/\.?$/, '.'));
+    if (note && !request.quiet && (!seen || note.includes('. '))) say(onPhone(`${captions ? 'Added' : 'Transcribed'} ${note}`).replace(/\.?$/, '.'));
     if (job.error?.includes('MODEL_WEAK')) {
       const answer = epoch === sessionEpoch() ? await askModel(job.error) : null;
       if (answer && epoch === sessionEpoch()) await startSpeech({ ...request, ...answer });

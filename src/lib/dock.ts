@@ -66,7 +66,7 @@ const sharedColumn = () => {
 export function togglePanel() {
   if (!sharedColumn() || useDock.getState().column === "ai") return useDock.setState((s) => ({ open: !s.open, column: "ai" }));
   useDock.setState({ column: "ai" });
-  requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-tour=ai-field] textarea")?.focus());
+  requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-spot=ai-field] textarea")?.focus());
 }
 
 /** The widest a docked column can be in this window, or null when a column does not fit at all. */

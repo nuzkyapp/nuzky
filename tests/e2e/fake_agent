@@ -7,6 +7,8 @@ of the bridge from --mcp-config or -c, so its edits go through Nuzky like a real
 stream-json user messages from stdin while it works; Codex reads one prompt up to EOF. The message picks what it does:
   "cut"      reads the project and its activity, says a message before and after opening its run, cuts 1-3 s out,
              adds two captions and answers
+  "cut the other five pauses"  (the intro) cuts the pauses Nuzky names with the message one by one, from the last to the
+             first; with FAKE_AGENT_LEAVES=1 it stops with an error once one is cut
   "discard"  cuts 1-3 s out in a run and discards it; "keep one, discard one" first adds a caption in a run it keeps
   "take it back"  adds a caption in a run it keeps and then takes that run back with undo_run; "fix, then take it back"
              first cuts 1-3 s out in a run that stays
@@ -489,6 +491,22 @@ elif thumbnail:
                 time.sleep(0.5)
     call('end_run', {'run_id': run, 'action': 'keep'})
     say(f'Hotovo: cover i náhledovka pro YouTube mají hook „{hook}“ za hlavou.')
+elif message.startswith('cut the ') and (named := re.search(r'\[Nuzky\] The \d+ pauses the user means, in µs on the timeline as it is now: ([\d, -]+)\.', prompt)):
+    ranges = [tuple(map(int, r.split('-'))) for r in named[1].split(', ')]
+    call('get_state', {})
+    run = call('begin_run', {'label': f'Removed {len(ranges)} pauses'})['run_id']
+    for i, (start, end) in enumerate(reversed(ranges)):
+        if i == 1 and os.environ.get('FAKE_AGENT_LEAVES') == '1':
+            call('end_run', {'run_id': run, 'action': 'keep'})
+            emit({'type': 'assistant', 'error': 'rate_limit', 'parent_tool_use_id': None,
+                  'message': {'content': [{'type': 'text', 'text': "You've hit your limit · resets 9pm"}]}})
+            emit({'type': 'result', 'subtype': 'success', 'is_error': True, 'result': "You've hit your limit · resets 9pm"})
+            sys.exit(1)
+        call('apply_edits', {'run_id': run, 'request_id': f'pause-{i}', 'edits': [
+            {'type': 'rippleDeleteRanges', 'ranges': [{'startUs': start, 'endUs': end}]}]})
+        time.sleep(1.2)
+    call('end_run', {'run_id': run, 'action': 'keep'})
+    say(f'Hotovo, {len(ranges)} pauz je pryč.')
 elif message.startswith('translate the captions into english'):
     read = call('translate_captions', {'language': 'en'})
     said = ["Today I'll show you how to edit a video.", 'First we import the clips.', 'Then we add the captions.']

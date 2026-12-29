@@ -1,5 +1,5 @@
 //! What the Projects, Search and Settings screens ask for: managing projects and collections, the Trash, search in what
-//! was said, the space Nuzky takes, the report of a problem, and the tour's own edit of the sample video.
+//! was said, the space Nuzky takes and the report of a problem.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -20,10 +20,10 @@ use nuzky_session::store;
 use serde_json::{Value, json};
 
 use crate::args::{Area, Args};
-use crate::open::{Open, wait_released};
+use crate::open::wait_released;
 use crate::{App, jobs, trash};
 
-pub const AREA: Area = Area { free, app, project };
+pub const AREA: Area = Area { free, app, project: |_, _, _, _| None };
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -131,13 +131,6 @@ fn app(method: &str, args: &Args, app: &mut App) -> Option<Result<Value>> {
                 Ok(json!({ "path": diagnostics::save_report(&cache.join("reports"), &text)?, "url": url }))
             })
         }),
-        _ => return None,
-    })
-}
-
-fn project(method: &str, args: &Args, open: &Open, _cache: &Path) -> Option<Result<Value>> {
-    Some(match method {
-        "sampleRun" => sample_run(args, open),
         _ => return None,
     })
 }
@@ -320,17 +313,6 @@ pub fn report(host: Option<&Host>, cache: &Path) -> diagnostics::Report {
 
 fn memory_gb() -> Option<u64> {
     crate::platform::memory().map(|bytes| bytes.div_ceil(1 << 30))
-}
-
-/// The tour's AI edit of the open sample project: Nuzky's own, with no agent, network or model. Stopping the run ends
-/// it with what it did so far.
-fn sample_run(args: &Args, open: &Open) -> Result<Value> {
-    open.check_epoch(args.epoch())?;
-    let host = open.host.clone();
-    let (run, samples) = nuzky_core::sample::begin(&host)?;
-    jobs::spawn("sample", move |_, _| {
-        Ok(json!(nuzky_core::sample::run(&host, &run, &samples, nuzky_core::sample::BREATH)?))
-    })
 }
 
 /// The file that is there while the person is in Nuzky: one left behind says that Nuzky crashed or did not start.

@@ -14,7 +14,7 @@ import { graphicName } from "./graphics";
 import { formatTime } from "./time";
 import { shapeName } from "./shapes";
 import { useSandbox } from "./system";
-import type { Clip, Project, Snapshot } from "./types";
+import type { Clip, Project, Snapshot, TimeRange } from "./types";
 
 export type { AiTask, Attachment, Choice, PromptContext, RunChange, Step } from "./agentSteps";
 
@@ -136,12 +136,10 @@ interface AgentState {
   member: number;
   /** Sent while the agent worked, but it could not take it in that turn: it goes as the next message once the turn ends. `stopped`: Codex stopped for it. */
   next: { text: string; context: PromptContext; stopped: boolean } | null;
-  /** The tour's sample: the panel plays a scripted edit instead of running an agent (src/lib/demo.ts). */
-  demo: boolean;
-  /** The conversation shown is the scripted one: it is never saved, and a real message starts a new chat. */
-  demoItems: boolean;
   /** The language the agent was asked to translate the captions into, until its turn ends. */
   translating: string | null;
+  /** The pauses the intro's request in the field means, which go with it while its words stay (src/lib/intro.ts). */
+  pauses: { text: string; ranges: TimeRange[] } | null;
 }
 
 const AGENT_KEY = "nuzky.aiAgent";
@@ -186,9 +184,8 @@ export const useAgent = create<AgentState>(() => ({
   sentTeam: null,
   member: 0,
   next: null,
-  demo: false,
-  demoItems: false,
   translating: null,
+  pauses: null,
 }));
 
 const agentApi = {
@@ -260,7 +257,7 @@ export function newChat() {
 function endChat() {
   const { turn } = useAgent.getState();
   if (turn) void agentApi.stop(turn).catch((e) => useEditor.getState().toast({ kind: "error", text: plainError(errorText(e)) }));
-  return { chat: null, pastCount: null, items: [], jobs: [], demoItems: false };
+  return { chat: null, pastCount: null, items: [], jobs: [] };
 }
 
 /** Lists the chats the open project keeps. */
@@ -513,7 +510,8 @@ export async function send(text = useAgent.getState().draft.trim(), about: AiAbo
   const fromDraft = text === s.draft.trim();
   const attached = attachments ?? (fromDraft ? s.attachments : []);
   if ((!text && !attached.length && !(s.thumbnail && about === "project")) || sendBlocked()) return;
-  const context = { ...promptContext(about, attached), ...(task ? { task } : {}) };
+  const pauses = about === "project" && s.pauses?.text === text ? s.pauses.ranges : undefined;
+  const context = { ...promptContext(about, attached), ...(task ? { task } : {}), ...(pauses ? { pauses } : {}) };
   const thumbnailOnly = !text && context.thumbnail;
   // A cover, or a talk about the style, is one agent's work.
   const team = s.agentCount > 1 && !teamBlocked(s.agent) && about === "project" && !context.thumbnail ? { agents: s.agentCount, mode: s.teamMode } : null;
@@ -521,7 +519,7 @@ export async function send(text = useAgent.getState().draft.trim(), about: AiAbo
   useAgent.setState({
     // Earlier problems are over once a new message goes; their Try again would send this one.
     items: [
-      ...(s.demoItems ? [] : s.items.filter((i) => i.kind !== "error")),
+      ...s.items.filter((i) => i.kind !== "error"),
       { kind: "user", text: thumbnailOnly ? "Make a thumbnail" : text, context: under || null, at: Date.now(), ...(attached.length ? { attachments: attached } : {}), ...(task ? { task } : {}) },
     ],
     agentCount: 1,
@@ -534,7 +532,6 @@ export async function send(text = useAgent.getState().draft.trim(), about: AiAbo
     dropPlayhead: false,
     frame: false,
     thumbnail: false,
-    demoItems: false,
   });
   await start(text, context, team);
 }
@@ -805,7 +802,7 @@ useEditor.subscribe((s, prev) => {
   // What the agent did before another project opened is kept, even when it was cut short mid-answer.
   const old = useAgent.getState();
   if (old.chat) void saveChat(old.chat, old.items);
-  useAgent.setState({ chat: null, pastCount: null, chats: null, items: [], jobs: [], status: "idle", next: null, demoItems: false, translating: null });
+  useAgent.setState({ chat: null, pastCount: null, chats: null, items: [], jobs: [], status: "idle", next: null, translating: null });
   void loadChats().then(() => {
     const { chats, chat, items, status } = useAgent.getState();
     if (chats?.length && chat === null && !items.length && status === "idle") void openChat(chats[0].id);

@@ -21,12 +21,12 @@ pub mod nearby;
 // Phones have neither the memory nor the room for the model it speaks with.
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod own_voice;
+pub mod pauses;
 pub mod prepare;
 pub mod read_aloud;
 pub mod recap;
 pub mod reels;
 pub mod rest;
-pub mod sample;
 pub mod sounds;
 pub mod source_preview;
 pub mod speech;

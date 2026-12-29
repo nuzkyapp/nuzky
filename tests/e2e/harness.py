@@ -53,9 +53,9 @@ DEBUG_PORT = 4445  # The webview's on Windows, which Edge WebDriver attaches to.
 DRIVER_PORT = int(os.environ.get('NUZKY_REPRO_DRIVER_PORT', '4444'))
 
 
-def flow(name, description, before=None, home=False, first_launch=False, reuse_transcripts=False, needs=None, manual=False, alone=False):
+def flow(name, description, before=None, home=False, welcome=False, reuse_transcripts=False, needs=None, manual=False, alone=False):
     """`home`: the flow starts on the home screen; others start in the editor of the restored project.
-    `first_launch`: a fresh profile's first project asks which editor's keys to use; other flows start without it.
+    `welcome`: the flow starts in setup, as a person's first launch does; others start as if it was seen.
     `reuse_transcripts`: the flow only reads what was said, so it starts with what an earlier run recognised in the same
     media with the same model (`transcript_pool`); a flow that checks recognition itself must not set it.
     `needs`: what of this machine the flow needs, as a function that returns what is missing in plain words, or None;
@@ -67,7 +67,7 @@ def flow(name, description, before=None, home=False, first_launch=False, reuse_t
         fn.home = home
         fn.manual = manual
         fn.alone = alone
-        fn.first_launch = first_launch
+        fn.welcome = welcome
         fn.reuse_transcripts = reuse_transcripts
         fn.needs = needs
         FLOWS[name] = (description, before, fn)
@@ -440,9 +440,9 @@ def run_flow(name):
             # The menu bar and the Dock of a small display leave the window shorter than the flows count on.
             webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
             wait(lambda: r.s.run('return window.innerHeight') == 900, 5)
-        if not body.first_launch:
-            # Nuzky's keys stay; it is not asked which editor's to use.
-            r.s.run('window.__nuzky.keysQuestion.setState({due: false})')
+        if not body.welcome:
+            # As for a person who has seen setup; tests/e2e/welcome.py goes through it.
+            r.s.run('window.__nuzky.welcome.setState({open: false, seen: true})')
         if not body.home:
             r.s.run("window.__nuzky.store.setState({view: 'editor'})")
         time.sleep(1)

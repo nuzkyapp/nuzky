@@ -18,7 +18,7 @@ import { CRASHED, sendReport, startTelemetry, useTelemetry } from "./lib/telemet
 import { listed } from "./lib/beatText";
 import { currentEpoch, leftBehind, PLUGIN_RUN, runningExports, runWasDiscarded, undoAction, useEditor } from "./lib/store";
 import { formatDuration } from "./lib/time";
-import { MOVES_SOURCE, RESTS_IN_COVER, RESTS_IN_FULL, WORKS_IN_LOOKS, WORKS_IN_REELS, isClipboard, runAction } from "./lib/actions";
+import { MOVES_SOURCE, RESTS_IN_COVER, RESTS_IN_FULL, RESTS_IN_INTRO, WORKS_IN_LOOKS, WORKS_IN_REELS, isClipboard, runAction } from "./lib/actions";
 import type { Asset, HeardWords, JobEvent, ProjectSummary, Snapshot, ModelQuestion, Transport } from "./lib/types";
 import { AGENT_VISION_MODELS } from "./components/ModelQuestionDialog";
 import { showsVisionDownload } from "./components/setup/steps/VisionStep";
@@ -26,15 +26,15 @@ import { useYoutube } from "./lib/youtube";
 import { importLutPaths, useLuts } from "./lib/color";
 import { MEDIA_EXTENSIONS, importPaths, mediaKind, refreshMissing, resolveDrop } from "./components/panel/assets";
 import { Toasts } from "./components/Toasts";
-import { Tour } from "./components/Tour";
 import { listenAgentEvents, panelRunEnded, takeRunSummary, useAgent } from "./lib/agent";
 import { agentUsed, useAgentCursor } from "./lib/agentCursor";
 import { listenNearby, useNearby } from "./lib/nearby";
 import { listenRemote, useRemote } from "./lib/remote";
+import { introRunsIn, introStarts, introTells, openVideos, resumeAtLaunch, skipIntro, startIntro, useIntro, useIntroRuns, useIntroStarts } from "./lib/intro";
+import { listenNextMove, useNextMove } from "./lib/nextMove";
 import { listenPreviewWindow, usePreviewWindow } from "./lib/previewWindow";
 import { togglePanel, useDock, useDockLayout, useWindowSize } from "./lib/dock";
 import { checkYtdlp, useSetup } from "./lib/setup";
-import { useTour } from "./lib/tour";
 import { GAP, MARGIN, RAIL, paneLayout, usePanes } from "./lib/layout";
 import { Button, DisabledHint, Tooltip } from "./components/ui";
 import { Home } from "./components/home/Home";
@@ -42,6 +42,7 @@ import { openDraft, useCapCut, openDraftFolder } from "./lib/capcut";
 import { newProjectFromMedia, openProject, refreshLibrary, showHome, trashProjects, useLibrary } from "./lib/library";
 import { useSandbox } from "./lib/system";
 import { checkForUpdates, startUpdates, useUpdates } from "./lib/updates";
+import { startWelcome, useWelcome } from "./lib/welcome";
 import { startWhatsNew } from "./lib/whatsNew";
 import { useSounds } from "./lib/sounds";
 import { useStickers } from "./lib/stickers";
@@ -100,6 +101,16 @@ function useShortcuts() {
       // The home screen and the launcher have their own keys. While an update installs, a key would change the project it is saving.
       if (s.view === "home" || s.launcherOpen || s.snap?.recovery || useUpdates.getState().install?.stage === "installing") return;
       const action = actionOf(chordsOf(e));
+      const covered = !!document.querySelector("dialog[open], [aria-modal='true'], [role=menu]");
+      const intro = introRunsIn(s.snap);
+      if (intro && e.key === "Escape" && !covered && !usePreview.getState().full) {
+        e.preventDefault();
+        return skipIntro();
+      }
+      if (intro && action && RESTS_IN_INTRO.has(action)) {
+        if (!isTyping(target) || e.ctrlKey || e.metaKey || e.altKey) e.preventDefault();
+        return;
+      }
       // The AI panel's and the launcher's keys also work from a text field, but only with a modifier, so typing stays typing.
       const typed = isTyping(target) && !(e.ctrlKey || e.metaKey || e.altKey);
       if (action === "aiPanel" && !typed) {
@@ -241,6 +252,7 @@ function onJob(job: JobEvent) {
   if (job.kind === "zooms") onZoomsJob(job);
   if (job.kind === "beats" && job.status === "done") onBeatsFound(job.id.slice("beats:".length));
   if (job.kind === "beats" && job.status === "failed") toast({ kind: "error", text: `The beat could not be found: ${plainError(job.message ?? "")}` });
+  if (introTells(job)) return;
   if (job.kind === "captions" && job.status === "done") toastSpeech(`Added ${job.output ?? "captions"}`);
   // The dialog closes once an export starts, so a toast says what it was drawn without, unless one already names it.
   const exported = job.kind === "export" || job.id.startsWith("cover-export:");
@@ -480,6 +492,7 @@ function useBackendEvents() {
     );
     offs.push(
       getCurrentWebview().onDragDropEvent((e) => {
+        if (introStarts()) return;
         const dpr = window.devicePixelRatio || 1;
         const p = e.payload;
         // While media files are dragged over the window, the timeline shows where they would land.
@@ -492,7 +505,7 @@ function useBackendEvents() {
         }
         if ((p.type === "enter" || p.type === "over") && hasMedia) useEditor.setState({ fileDrag: { x: p.position.x / dpr, y: p.position.y / dpr, kind: single, several } });
         if (p.type === "leave" || p.type === "drop") useEditor.setState({ fileDrag: null });
-        if (p.type !== "drop" || useEditor.getState().snap?.recovery) return;
+        if (p.type !== "drop" || useEditor.getState().snap?.recovery || useWelcome.getState().open) return;
         const template = p.paths.find((path) => path.toLowerCase().endsWith(`.${TEMPLATE_EXTENSION}`));
         if (template) return void importTemplate(template);
         // On the home screen a dropped project opens, and dropped videos start a new project.
@@ -606,7 +619,7 @@ window.addEventListener("focus", () => {
 // Test hook for WebDriver runs; native file dialogs cannot be automated.
 if (import.meta.env.DEV)
   Object.assign(window, {
-    __nuzky: { importPaths, importLutPaths, luts: useLuts, exportVideo, plugins: usePlugins, runPlugin, gallery: useGallery, store: useEditor, cover: useCover, reels: useReels, looks: useLooks, chapters: useChapters, openReelsToFind, speech: useSpeech, names: useNames, api, agent: useAgent, agentCursor: useAgentCursor, dock: useDock, setup: useSetup, library: useLibrary, style: useStyle, template: useTemplate, measureTemplate: measure, addProjects, findDrafts, newProjectFromMedia, capcut: useCapCut, openDraft, openDraftFolder, openProject, refreshLibrary, trashProjects, updates: useUpdates, checkForUpdates, sounds: useSounds, stickers: useStickers, tour: useTour, youtube: useYoutube, previewWindow: appWindow, separateWindow: usePreviewWindow, remote: useRemote, nearby: useNearby, source: useSource, keys: useKeys, keysQuestion: useKeysQuestion, telemetry: useTelemetry, settings: useSettings, openSettings, voiceover: useVoiceover, micLevel: useMicLevel, answerNextSave, savesAsked, account: useAccount, answerNextFolder, foldersAsked },
+    __nuzky: { importPaths, importLutPaths, luts: useLuts, exportVideo, plugins: usePlugins, runPlugin, gallery: useGallery, store: useEditor, cover: useCover, reels: useReels, looks: useLooks, chapters: useChapters, openReelsToFind, speech: useSpeech, names: useNames, api, agent: useAgent, agentCursor: useAgentCursor, dock: useDock, setup: useSetup, library: useLibrary, style: useStyle, template: useTemplate, measureTemplate: measure, addProjects, findDrafts, newProjectFromMedia, capcut: useCapCut, openDraft, openDraftFolder, openProject, refreshLibrary, trashProjects, updates: useUpdates, checkForUpdates, sounds: useSounds, stickers: useStickers, youtube: useYoutube, previewWindow: appWindow, separateWindow: usePreviewWindow, remote: useRemote, nearby: useNearby, source: useSource, keys: useKeys, keysQuestion: useKeysQuestion, welcome: useWelcome, telemetry: useTelemetry, settings: useSettings, openSettings, voiceover: useVoiceover, micLevel: useMicLevel, answerNextSave, savesAsked, account: useAccount, answerNextFolder, foldersAsked, intro: useIntro, startIntro, openIntroVideos: openVideos, nextMove: useNextMove },
   });
 
 async function startEditor() {
@@ -620,10 +633,12 @@ async function startEditor() {
   useSandbox.setState({ allowPrograms: boot.allowPrograms });
   startUpdates(boot.version, boot.updateChecks, boot.updateWay, boot.updateNote);
   startTelemetry(boot.telemetry);
+  startWelcome(!boot.snapshot.recovery && !boot.startupNotice && !boot.crashed && useEditor.getState().view === "home");
   void checkYtdlp();
   shareLanguage();
   void followModel();
   void sayCardFailed();
+  resumeAtLaunch();
   // A warning stays until dismissed, so the reason a different project opened is not missed.
   // Once per launch: StrictMode and Try again can start the editor more than once.
   if (boot.startupNotice && !startupNoticeShown) {
@@ -729,6 +744,8 @@ function BootScreen() {
 // The editor behind the home screen and the dialogs load once the home screen is on screen.
 const Editor = lazy(() => import("./components/Editor"));
 const Dialogs = lazy(() => import("./components/Dialogs"));
+const Welcome = lazy(() => import("./components/welcome/Welcome"));
+const IntroStart = lazy(() => import("./components/intro/IntroStart"));
 
 /** True from the frame after the first one drawn with a project. */
 function useDrawn(ready: boolean) {
@@ -747,7 +764,10 @@ export default function App() {
   const projectName = useEditor((s) => s.snap?.project.name ?? null);
   useEffect(() => titleWindow(view === "editor" ? projectName : null), [view, projectName]);
   const setupOpen = useSetup((s) => s.open);
+  const introStart = useIntroStarts();
+  const introRuns = useIntroRuns();
   const launcherOpen = useEditor((s) => s.launcherOpen);
+  const welcomeOpen = useWelcome((s) => s.open);
   const dock = useDockLayout();
   const win = useWindowSize();
   // A column docked at either edge narrows the editor; sharing the inspector's column, the panel is the inspector's width.
@@ -761,6 +781,7 @@ export default function App() {
   useEffect(listenAgentEvents, []);
   useEffect(listenRemote, []);
   useEffect(listenNearby, []);
+  useEffect(listenNextMove, []);
   useEffect(listenPreviewWindow, []);
   const drawn = useDrawn(!!snap);
 
@@ -775,7 +796,7 @@ export default function App() {
         </Suspense>
       )}
       {home && (
-        <div className="fixed inset-0 z-[60]" inert={snap.recovery || setupOpen || launcherOpen}>
+        <div className="fixed inset-0 z-[60]" inert={snap.recovery || setupOpen || launcherOpen || introStart || welcomeOpen}>
           <Home />
         </div>
       )}
@@ -784,12 +805,21 @@ export default function App() {
           <Dialogs />
         </Suspense>
       )}
-      {drawn && <Tour />}
+      {drawn && introStart && !snap.recovery && (
+        <Suspense fallback={<div className="fixed inset-0 z-[65] bg-bg" />}>
+          <IntroStart />
+        </Suspense>
+      )}
+      {welcomeOpen && (
+        <Suspense fallback={<div className="fixed inset-0 z-[110] bg-bg" />}>
+          <Welcome />
+        </Suspense>
+      )}
       {/* On the home screen at the grid's left edge, clear of the sidebar; in the editor over the library, clear of the rail, or with the
           library folded, over the timeline's start; always clear of a panel docked left. */}
       <Toasts
         bottom={home || dock.folded ? 18 : panes.timeline + 18}
-        left={home ? 268 : (dock.open && dock.mode === "left" ? dock.width + MARGIN : 0) + (dock.folded || dock.libraryInline ? 18 : MARGIN + RAIL + GAP + 12)}
+        left={home ? 268 : introRuns ? MARGIN + 12 : (dock.open && dock.mode === "left" ? dock.width + MARGIN : 0) + (dock.folded || dock.libraryInline ? 18 : MARGIN + RAIL + GAP + 12)}
         room={home || dock.folded ? undefined : panes.library + (dock.libraryInline ? RAIL + GAP : 0) - 24}
       />
       <DisabledHint />

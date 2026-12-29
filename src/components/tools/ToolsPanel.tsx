@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, AlertTriangle, Check, Loader2, type LucideIcon } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
 import { loadBeats, useBeats } from "../../lib/beats";
+import { usePausesGone } from "../../lib/intro";
 import { useReframe } from "../../lib/reframe";
 import { useSpeechSetupMissing, useTranscriptView } from "../../lib/speech";
 import { undoAction, useEditor } from "../../lib/store";
@@ -58,6 +59,7 @@ function useToolInputs(): ToolInputs {
   }, [clipId, revision]);
   return {
     project,
+    pausesGone: usePausesGone(),
     jobs,
     view,
     viewError: error,

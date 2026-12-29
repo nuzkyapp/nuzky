@@ -368,21 +368,23 @@ fn music_ducks_under_speech_and_comes_back_in_the_pause() {
 }
 
 /// Beside a roar about as loud as the speaker, whose level tells no words apart, music still goes down while they speak
-/// and comes back in a gap. The sample's speech plays in 0–8 s and 11–19 s over steady low noise.
+/// and comes back in a gap. The sample of the voice Heart, over and over, plays in 0–8 s and 11–19 s over steady low noise.
 #[test]
 fn music_comes_back_between_the_words_of_somebody_beside_a_loud_roar() {
     use nuzky_engine::audio::Mixer;
     let d = dir("ducking-roar");
     let (talk, music) = (d.join("talk.mkv"), d.join("music.wav"));
-    let sample = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sample/spotlight-effect.mp4");
+    let reading = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/voices/en-heart.ogg");
     let layers = "[0:a]aresample=48000,aformat=channel_layouts=stereo,volume=-3.5dB,asplit[a][b];\
         [a]atrim=0:8[first];[b]atrim=8:16,asetpts=PTS-STARTPTS,adelay=11000:all=1[second];\
         [2:a]highpass=f=60,lowpass=f=900,volume=-2dB,aformat=channel_layouts=stereo[roar];\
         [first][second][roar]amix=inputs=3:normalize=0:duration=longest[a]";
     ff(
         &[
+            "-stream_loop",
+            "3",
             "-i",
-            sample.to_str().unwrap(),
+            reading.to_str().unwrap(),
             "-f",
             "lavfi",
             "-i",

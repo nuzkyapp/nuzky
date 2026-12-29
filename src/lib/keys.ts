@@ -296,6 +296,12 @@ export function setKey(id: ActionId, chord: string) {
   useKeys.setState({ changed: tidy(s.preset, changed) });
 }
 
+/** Leaves the action without a key. */
+export function clearKey(id: ActionId) {
+  const s = useKeys.getState();
+  useKeys.setState({ changed: tidy(s.preset, { ...s.changed, [id]: [] }) });
+}
+
 /** Back to the preset's keys; another action that took one of them meanwhile keeps it. */
 export function resetKey(id: ActionId) {
   const s = useKeys.getState();

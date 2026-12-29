@@ -11,6 +11,7 @@ const native = requireNativeModule<{
   copyOut(path: string, uri: string): Promise<void>;
   copyText(text: string): Promise<void>;
   holdSides(top: number, bottom: number): Promise<void>;
+  askLater(on: boolean): void;
   clock24(): boolean;
   microphone(on: boolean): Promise<{ granted: boolean; name?: string } | null>;
   importMedia(id: string, folder: string, token: string): Promise<string>;
@@ -40,6 +41,9 @@ export const copyText = (text: string) => native.copyText(text);
 /** Android: a swipe from either side of the screen between `top` and `bottom` is Nuzky's and not the system's Back, until
  * both are 0. The system grants no more than 200 points of a side. */
 export const holdSides = (top: number, bottom: number) => native.holdSides(top, bottom);
+
+/** Android: `on`, work in the background does not ask whether it may show in a notification; off, the next one does. */
+export const askLater = (on: boolean) => native.askLater(on);
 
 /** Whether the phone shows the time of day as 23:33 rather than 11:33 PM, which its language does not tell. */
 export const clock24 = () => native.clock24();
