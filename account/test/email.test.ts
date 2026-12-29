@@ -8,11 +8,16 @@ import {
   CLIENT_ID,
   exchange,
   form,
+  json,
   loopback,
   mailFor,
+  openDatabase,
+  pendingSignIn,
   refresh,
   SCOPE,
+  signInByCode,
   startStack,
+  unconfirmedAccount,
   uniqueEmail,
   waitForMail,
   type Stack,
@@ -27,10 +32,6 @@ before(async () => {
 after(async () => {
   await stack?.stop();
 });
-
-async function json(response: Response) {
-  return (await response.json()) as Record<string, any>;
-}
 
 async function signInPage(browser: Browser, authorize: string): Promise<string> {
   const response = await browser.get(authorize);
@@ -53,15 +54,15 @@ async function signUp(browser: Browser, email: string, redirectUri = loopback())
   const { url, verifier, state } = authorizeUrl(stack.url, redirectUri);
   const oauthQuery = await signInPage(browser, url);
 
-  const created = await browser.post("/api/auth/sign-up/email", { email, password: PASSWORD, name: "" });
-  assert.equal(created.status, 200);
+  const sent = await browser.post("/api/auth/email-otp/send-verification-otp", { email, type: "sign-in" });
+  assert.equal(sent.status, 200);
   const [mail] = await waitForMail(stack.mail, email);
   assert.match(mail.code ?? "", /^\d{6}$/);
   assert.ok(mail.html.split("<body")[1].replace(/<[^>]+>/g, "").includes(mail.code!), "the code copies from the HTML email as one word");
 
-  const verified = await browser.post("/api/auth/email-otp/verify-email", { email, otp: mail.code, oauth_query: oauthQuery });
-  assert.equal(verified.status, 200);
-  const body = await json(verified);
+  const signedIn = await browser.post("/api/auth/sign-in/email-otp", { email, otp: mail.code, oauth_query: oauthQuery });
+  assert.equal(signedIn.status, 200);
+  const body = await json(signedIn);
   assert.equal(body.redirect, true);
   return { code: appCallback(body.url, redirectUri, state), verifier, redirectUri };
 }
@@ -78,7 +79,7 @@ async function userinfo(accessToken: string) {
   return fetch(`${stack.url}/api/auth/oauth2/userinfo`, { headers: { authorization: `Bearer ${accessToken}` } });
 }
 
-describe("email and password", () => {
+describe("email", () => {
   test("the README sequence signs up with a code and gives the app tokens that rotate and revoke", async () => {
     const email = uniqueEmail("readme");
     const { browser, tokens } = await signedUpWithTokens(email);
@@ -154,7 +155,7 @@ describe("email and password", () => {
     const redirectUri = loopback();
     const { url, verifier, state } = authorizeUrl(stack.url, redirectUri, { prompt: "login" });
     const oauthQuery = await signInPage(browser, url);
-    const signedIn = await browser.post("/api/auth/sign-in/email", { email, password: PASSWORD, oauth_query: oauthQuery });
+    const signedIn = await signInByCode(browser, stack, email, oauthQuery);
     assert.equal(signedIn.status, 200);
     const code = appCallback((await json(signedIn)).url, redirectUri, state);
     assert.equal((await exchange(stack.url, code, redirectUri, verifier)).status, 200);
@@ -178,33 +179,62 @@ describe("email and password", () => {
     }
   });
 
-  test("signing up with an address that has an account reveals nothing and changes nothing", async () => {
+  test("a code signs in once, three wrong guesses end it, and no answer tells whether the address has an account", async () => {
     const { email } = await signedUpWithTokens(uniqueEmail("owner"));
-    const fresh = uniqueEmail("fresh");
-    const stranger = new Browser(stack.url);
+    const answers = async (address: string) => {
+      const before = mailFor(stack.mail, address).length;
+      const sent = await new Browser(stack.url).post("/api/auth/email-otp/send-verification-otp", { email: address, type: "sign-in" });
+      const all = [{ status: sent.status, body: await json(sent) }];
+      const { code } = (await waitForMail(stack.mail, address, before)).at(-1)!;
+      const wrong = code === "000000" ? "111111" : "000000";
+      for (const otp of [wrong, wrong, wrong, code]) {
+        const response = await new Browser(stack.url).post("/api/auth/sign-in/email-otp", { email: address, otp });
+        all.push({ status: response.status, body: await json(response) });
+      }
+      return all;
+    };
+    const known = await answers(email);
+    assert.deepEqual(known, await answers(uniqueEmail("nobody")));
+    assert.notEqual(known.at(-1)!.status, 200, "the right code no longer works after three wrong ones");
 
-    const duplicate = await stranger.post("/api/auth/sign-up/email", { email, password: "another password 1", name: "" });
-    const brandNew = await stranger.post("/api/auth/sign-up/email", { email: fresh, password: "another password 1", name: "" });
-    assert.equal(duplicate.status, brandNew.status);
-    const [a, b] = [await json(duplicate), await json(brandNew)];
-    assert.deepEqual(Object.keys(a).sort(), Object.keys(b).sort());
-    assert.deepEqual(Object.keys(a.user).sort(), Object.keys(b.user).sort());
-    assert.equal(a.token, null);
-    assert.equal(a.user.emailVerified, b.user.emailVerified);
-    assert.equal(a.user.email, email);
+    const browser = new Browser(stack.url);
+    assert.equal((await signInByCode(browser, stack, email)).status, 200);
+    const { code } = mailFor(stack.mail, email).at(-1)!;
+    assert.equal((await new Browser(stack.url).post("/api/auth/sign-in/email-otp", { email, otp: code })).status, 400, "a used code");
 
-    const mails = await waitForMail(stack.mail, email, 1);
-    const notice = mails.at(-1)!;
-    assert.equal(notice.code, null, "the owner gets a notice, not a code");
-    assert.match(notice.subject, /already have a Nuzky account/);
+    await new Browser(stack.url).post("/api/auth/email-otp/send-verification-otp", { email, type: "sign-in" });
+    const late = mailFor(stack.mail, email).at(-1)!.code;
+    const database = openDatabase(stack);
+    const { value, minutes } = database
+      .prepare("SELECT value, (julianday(expiresAt) - julianday(createdAt)) * 1440 AS minutes FROM verification WHERE identifier LIKE ?")
+      .get(`sign-in-otp-${email}`) as { value: string; minutes: number };
+    assert.ok(Math.abs(minutes - 10) < 0.1 && !value.includes(late!), `it lives ${minutes} minutes and only its hash is stored`);
+    database.prepare("UPDATE verification SET expiresAt = ? WHERE identifier LIKE ?").run(new Date(Date.now() - 1000).toISOString(), `sign-in-otp-${email}`);
+    database.close();
+    assert.equal((await new Browser(stack.url).post("/api/auth/sign-in/email-otp", { email, otp: late })).status, 400, "an expired code");
+  });
 
-    const owner = new Browser(stack.url);
-    assert.equal((await owner.post("/api/auth/sign-in/email", { email, password: PASSWORD })).status, 200);
-    assert.equal((await owner.post("/api/auth/sign-in/email", { email, password: "another password 1" })).status, 401);
+  test("whoever signed up with the address and never confirmed it cannot get in after its owner signs in with a code", async () => {
+    const email = uniqueEmail("squatted");
+    await unconfirmedAccount(stack, email, PASSWORD);
+    const squatter = new Browser(stack.url);
+    assert.equal((await squatter.post("/api/auth/sign-in/email", { email, password: PASSWORD })).status, 403);
+
+    assert.equal((await signInByCode(new Browser(stack.url), stack, email)).status, 200);
+    assert.equal((await squatter.post("/api/auth/sign-in/email", { email, password: PASSWORD })).status, 401);
+    assert.equal((await squatter.get("/account")).status, 307, "the squatter has no session either");
+  });
+
+  test("one address gets at most 20 codes an hour, whoever asks", async () => {
+    const email = uniqueEmail("flooded");
+    const statuses = [];
+    for (let i = 0; i < 21; i++)
+      statuses.push((await new Browser(stack.url).post("/api/auth/email-otp/send-verification-otp", { email, type: "sign-in" })).status);
+    assert.deepEqual(statuses, [...Array(20).fill(200), 429]);
   });
 
   test("reset by code gives the same answer for any address, then signs in and continues to the app", async () => {
-    const { email } = await signedUpWithTokens(uniqueEmail("reset"));
+    const { email, tokens } = await signedUpWithTokens(uniqueEmail("reset"));
     const browser = new Browser(stack.url);
     const nobody = uniqueEmail("nobody");
 
@@ -217,6 +247,8 @@ describe("email and password", () => {
 
     const resetMail = (await waitForMail(stack.mail, email, 1)).at(-1)!;
     assert.match(resetMail.subject, /reset your Nuzky password/);
+    const leaked = await browser.post("/api/auth/email-otp/reset-password", { email, otp: resetMail.code, password: "password1234" });
+    assert.equal((await json(leaked)).code, "PASSWORD_COMPROMISED");
     const newPassword = "a brand new password";
     const reset = await browser.post("/api/auth/email-otp/reset-password", { email, otp: resetMail.code, password: newPassword });
     assert.equal(reset.status, 200);
@@ -227,6 +259,7 @@ describe("email and password", () => {
     assert.equal((await browser.post("/api/auth/sign-in/email", { email, password: PASSWORD, oauth_query: oauthQuery })).status, 401);
     const signedIn = await browser.post("/api/auth/sign-in/email", { email, password: newPassword, oauth_query: oauthQuery });
     assert.equal(signedIn.status, 200);
+    assert.equal((await refresh(stack.url, tokens.refresh_token)).status, 200, "an app signed in before stays signed in");
     const code = appCallback((await json(signedIn)).url, redirectUri, state);
     assert.equal((await exchange(stack.url, code, redirectUri, verifier)).status, 200);
   });
@@ -255,20 +288,17 @@ describe("email and password", () => {
   test("an unverified account's first password sign-in waits for the code, then continues to the app", async () => {
     const email = uniqueEmail("later");
     const browser = new Browser(stack.url);
-    assert.equal((await browser.post("/api/auth/sign-up/email", { email, password: PASSWORD, name: "" })).status, 200);
-    await waitForMail(stack.mail, email);
-
-    const redirectUri = loopback();
-    const { url, verifier, state } = authorizeUrl(stack.url, redirectUri);
-    const oauthQuery = await signInPage(browser, url);
+    await unconfirmedAccount(stack, email, PASSWORD);
+    const { redirectUri, verifier, state, oauthQuery } = await pendingSignIn(browser);
     const waiting = await browser.post("/api/auth/sign-in/email", { email, password: PASSWORD, oauth_query: oauthQuery });
     assert.equal(waiting.status, 403);
     assert.equal((await json(waiting)).code, "EMAIL_NOT_VERIFIED");
-    const codeMail = (await waitForMail(stack.mail, email, 1)).at(-1)!;
+    const codeMail = (await waitForMail(stack.mail, email)).at(-1)!;
 
     const verified = await browser.post("/api/auth/email-otp/verify-email", { email, otp: codeMail.code, oauth_query: oauthQuery });
     const code = appCallback((await json(verified)).url, redirectUri, state);
     assert.equal((await exchange(stack.url, code, redirectUri, verifier)).status, 200);
+    assert.equal((await new Browser(stack.url).post("/api/auth/sign-in/email", { email, password: PASSWORD })).status, 200, "the password stays");
   });
 
   test("deleting the account makes the app's next refresh fail with invalid_grant", async () => {
@@ -280,13 +310,6 @@ describe("email and password", () => {
     assert.equal(refreshed.status, 400);
     assert.equal(refreshed.body.error, "invalid_grant");
     assert.equal((await userinfo(tokens.access_token)).status, 401);
-  });
-
-  test("a leaked password is refused", async () => {
-    const browser = new Browser(stack.url);
-    const response = await browser.post("/api/auth/sign-up/email", { email: uniqueEmail("leaked"), password: "password1234", name: "" });
-    assert.equal(response.status, 400);
-    assert.equal((await json(response)).code, "PASSWORD_COMPROMISED");
   });
 
   test("too many sign-in attempts get 429", async () => {
@@ -310,10 +333,19 @@ describe("email and password", () => {
     assert.equal((await browser.post("/api/auth/sign-in/email", body)).status, 401);
   });
 
+  test("the old sign-up address leads to the sign-in page with the app's request", async () => {
+    const browser = new Browser(stack.url);
+    const { oauthQuery } = await pendingSignIn(browser);
+    const moved = await browser.get(`/sign-up?${oauthQuery}`);
+    assert.equal(moved.status, 307);
+    const target = new URL(moved.headers.get("location")!, stack.url);
+    assert.deepEqual([target.pathname, [...target.searchParams]], ["/sign-in", [...new URLSearchParams(oauthQuery)]]);
+  });
+
   test("endpoints the app and pages don't use answer 404", async () => {
     const browser = new Browser(stack.url);
     assert.equal((await browser.post("/api/auth/oauth2/register", { redirect_uris: [loopback()] })).status, 404);
-    assert.equal((await browser.post("/api/auth/sign-in/email-otp", { email: "a@example.com", otp: "000000" })).status, 404);
+    assert.equal((await browser.post("/api/auth/sign-up/email", { email: "a@example.com", password: PASSWORD, name: "" })).status, 404);
     assert.equal(
       (await browser.post("/api/auth/email-otp/send-verification-otp", { email: "a@example.com", type: "email-verification" })).status,
       404,

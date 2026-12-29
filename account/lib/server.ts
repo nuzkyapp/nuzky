@@ -4,6 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 import { getMigrations } from "better-auth/db/migration";
 import { CLIENT_ID, createAuth, REDIRECT_URI, SCOPES, type Auth } from "./auth";
 import { PWNED_PASSWORDS_URL, readConfig, type Config } from "./config";
+import { createDeviceTable, forgetOldDevices } from "./devices";
+import { createLinkTable, forgetOldLinks } from "./link";
 import { createMailer } from "./mail";
 import { createSyncTable, pruneHistory } from "./sync";
 import { forgetExpiredTokens } from "./tokens";
@@ -41,10 +43,14 @@ async function start(): Promise<Server> {
   const { runMigrations } = await getMigrations(auth.options);
   await runMigrations();
   createSyncTable(database);
+  createDeviceTable(database);
+  createLinkTable(database);
   await seedDesktopClient(auth);
   const tidy = async () => {
     pruneHistory(database);
     forgetExpiredTokens(database);
+    forgetOldDevices(database);
+    forgetOldLinks(database);
     await deleteUnverifiedAccounts(auth, config.unverifiedTtlSeconds);
   };
   await tidy();

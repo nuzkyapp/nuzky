@@ -6,7 +6,7 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { startMockGoogle } from "./mock-google.mjs";
+import { startMockApple, startMockGoogle } from "./mock-google.mjs";
 
 const GOOGLE_CLIENT_ID = "nuzky-account-test";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -22,6 +22,7 @@ const { values } = parseArgs({
     "unverified-ttl-seconds": { type: "string" },
     "telemetry-retention-seconds": { type: "string" },
     "admin-emails": { type: "string" },
+    "no-apple": { type: "boolean" },
   },
 });
 
@@ -30,7 +31,7 @@ function fail(message) {
   process.exit(1);
 }
 
-if (!values.data) fail("Usage: node account/scripts/e2e-server.mjs --data <dir> [--port <port>]");
+if (!values.data) fail("Usage: node account/scripts/e2e-server.mjs --data <dir> [--port <port>] [--no-apple]");
 if (!existsSync(serverScript)) fail(`${serverScript} is missing. Run npm ci and npm run build in account/ first.`);
 
 const dataDir = path.resolve(values.data);
@@ -52,6 +53,7 @@ function freePort() {
 }
 
 const google = await startMockGoogle({ clientId: GOOGLE_CLIENT_ID });
+const apple = values["no-apple"] ? null : await startMockApple({ clientId: "app.nuzky.account.test", teamId: "TESTTEAM01", keyId: "TESTKEY001" });
 const port = values.port ? Number(values.port) : await freePort();
 const url = `http://127.0.0.1:${port}`;
 
@@ -67,13 +69,20 @@ const env = {
   GOOGLE_CLIENT_ID,
   GOOGLE_CLIENT_SECRET: "nuzky-account-test-secret",
   GOOGLE_DISCOVERY_URL: google.discoveryUrl,
+  ...(apple && {
+    APPLE_CLIENT_ID: apple.clientId,
+    APPLE_TEAM_ID: apple.teamId,
+    APPLE_KEY_ID: apple.keyId,
+    APPLE_PRIVATE_KEY: apple.privateKey.replaceAll("\n", "\\n"),
+    APPLE_DISCOVERY_URL: apple.discoveryUrl,
+  }),
   MAIL_TRANSPORT: "file",
   MAIL_DIR: mailDir,
   PWNED_PASSWORDS_URL: google.url,
   NEXT_TELEMETRY_DISABLED: "1",
 };
 for (const [flag, value] of Object.entries(values))
-  if (flag !== "data" && flag !== "port") env[flag.toUpperCase().replaceAll("-", "_")] = value;
+  if (!["data", "port", "no-apple"].includes(flag)) env[flag.toUpperCase().replaceAll("-", "_")] = value;
 
 const server = spawn(process.execPath, [serverScript], { cwd: path.dirname(serverScript), env, stdio: ["ignore", "pipe", "pipe"] });
 server.stdout.pipe(process.stderr);
@@ -93,7 +102,7 @@ async function stop(code) {
       });
     });
   }
-  await google.stop();
+  await Promise.all([google.stop(), apple?.stop()]);
   process.exit(code);
 }
 
@@ -117,4 +126,4 @@ for (;;) {
   await new Promise((resolve) => setTimeout(resolve, 100));
 }
 
-process.stdout.write(`${JSON.stringify({ url, google: google.url, mail: mailDir })}\n`);
+process.stdout.write(`${JSON.stringify({ url, google: google.url, apple: apple?.url ?? null, mail: mailDir })}\n`);

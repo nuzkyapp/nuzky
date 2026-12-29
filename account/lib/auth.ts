@@ -2,10 +2,15 @@ import type { DatabaseSync } from "node:sqlite";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { hash, verify, type Options as ArgonOptions } from "@node-rs/argon2";
 import { betterAuth } from "better-auth";
+import { APIError, createAuthMiddleware } from "better-auth/api";
 import { emailOTP, genericOAuth, haveIBeenPwned, jwt } from "better-auth/plugins";
+import { appleProvider } from "./apple";
 import type { Config } from "./config";
+import { devices } from "./device-endpoints";
 import { FRESH_SIGN_IN_SECONDS } from "./fresh";
-import { codeMessage, existingAccountMessage, type Mailer } from "./mail";
+import { requestCounter } from "./limit";
+import { link } from "./link-endpoints";
+import { codeMessage, type Mailer } from "./mail";
 import { sync } from "./sync-endpoints";
 
 export const CLIENT_ID = "nuzky-desktop";
@@ -14,6 +19,8 @@ export const REDIRECT_URI = "http://127.0.0.1/auth/callback";
 const LOOPBACK_CALLBACK = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/auth\/callback$/;
 const AUTHORIZATION_CODE_SECONDS = 120;
 const SIGN_IN_PAGE_SECONDS = 15 * 60;
+const MAILED_CODES = new Set(["/email-otp/send-verification-otp", "/email-otp/request-password-reset"]);
+const CODES_PER_HOUR = 20;
 
 const ARGON2ID: ArgonOptions = { algorithm: 2, memoryCost: 19456, timeCost: 2, parallelism: 1 };
 
@@ -31,6 +38,7 @@ function isAuthorizationCode(value: string): boolean {
 }
 
 export function createAuth(config: Config, database: DatabaseSync, mail: Mailer) {
+  const waitForCode = requestCounter(CODES_PER_HOUR, 60 * 60 * 1000);
   return betterAuth({
     appName: "Nuzky",
     baseURL: config.baseURL,
@@ -40,6 +48,7 @@ export function createAuth(config: Config, database: DatabaseSync, mail: Mailer)
     telemetry: { enabled: false },
     emailAndPassword: {
       enabled: true,
+      disableSignUp: true,
       requireEmailVerification: true,
       minPasswordLength: 10,
       maxPasswordLength: 128,
@@ -48,11 +57,15 @@ export function createAuth(config: Config, database: DatabaseSync, mail: Mailer)
         hash: (password) => hash(password, ARGON2ID),
         verify: ({ hash: stored, password }) => verify(stored, password),
       },
-      onExistingUserSignUp: ({ user }) => mail(existingAccountMessage(user.email, config.baseURL)),
     },
-    emailVerification: { sendOnSignUp: true, sendOnSignIn: true, autoSignInAfterVerification: true },
+    emailVerification: { sendOnSignIn: true, autoSignInAfterVerification: true },
     session: { expiresIn: config.sessionSeconds, freshAge: FRESH_SIGN_IN_SECONDS },
-    user: { deleteUser: { enabled: true } },
+    user: {
+      deleteUser: { enabled: true },
+      validateUserInfo: ({ user, source }) => {
+        if (source.action === "create-user" && !user.emailVerified) return { error: "email_not_verified" };
+      },
+    },
     account: {
       encryptOAuthTokens: true,
       accountLinking: { enabled: true, requireLocalEmailVerified: false },
@@ -60,7 +73,21 @@ export function createAuth(config: Config, database: DatabaseSync, mail: Mailer)
     rateLimit: {
       enabled: true,
       storage: "database",
-      customRules: { "/sign-in/email": { window: 60, max: 5 }, "/jwks": false, "/sync/**": false },
+      customRules: {
+        "/sign-in/email": { window: 60, max: 5 },
+        "/email-otp/send-verification-otp": { window: 60, max: 5 },
+        "/sign-in/email-otp": { window: 60, max: 10 },
+        "/jwks": false,
+        "/sync/**": false,
+        "/devices/**": false,
+        "/link/**": false,
+      },
+    },
+    hooks: {
+      before: createAuthMiddleware(async (ctx) => {
+        if (!MAILED_CODES.has(ctx.path) || typeof ctx.body?.email !== "string") return;
+        if (waitForCode(ctx.body.email.trim().toLowerCase())) throw new APIError("TOO_MANY_REQUESTS", { code: "TOO_MANY_CODES" });
+      }),
     },
     advanced: { ipAddress: { ipAddressHeaders: ["x-forwarded-for"] } },
     onAPIError: { errorURL: `${config.baseURL}/error` },
@@ -110,6 +137,7 @@ export function createAuth(config: Config, database: DatabaseSync, mail: Mailer)
         storeOTP: "hashed",
         overrideDefaultEmailVerification: true,
         sendVerificationOTP: async ({ email, otp, type }) => {
+          if (type === "sign-in") await mail(codeMessage(email, otp, "sign-in"));
           if (type === "email-verification") await mail(codeMessage(email, otp, "verify"));
           if (type === "forget-password") await mail(codeMessage(email, otp, "reset"));
         },
@@ -127,12 +155,15 @@ export function createAuth(config: Config, database: DatabaseSync, mail: Mailer)
             prompt: "select_account",
             requireIdTokenVerification: true,
           },
+          ...(config.apple ? [appleProvider(config.apple)] : []),
         ],
       }),
       haveIBeenPwned({
         customPasswordCompromisedMessage: "This password has appeared in a data leak. Choose a different one.",
       }),
       sync(database, CLIENT_ID),
+      devices(database, CLIENT_ID),
+      link(database, CLIENT_ID, AUTHORIZATION_CODE_SECONDS),
     ],
   });
 }

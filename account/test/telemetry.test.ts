@@ -5,7 +5,7 @@ import { request as httpRequest } from "node:http";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
-import { Browser, rawRequest, startStack, uniqueEmail, uniqueIp, waitForMail, type Stack } from "./harness.ts";
+import { Browser, rawRequest, signInByCode, startStack, uniqueEmail, uniqueIp, type Stack } from "./harness.ts";
 
 const DAY = 24 * 60 * 60 * 1000;
 const ADMIN = uniqueEmail("admin");
@@ -64,9 +64,7 @@ function streamed(endpoint: string, body: string): Promise<number | "reset"> {
 
 async function signedIn(email: string) {
   const browser = new Browser(stack.url);
-  assert.equal((await browser.post("/api/auth/sign-up/email", { email, password: "correct horse battery", name: "" })).status, 200);
-  const [mail] = await waitForMail(stack.mail, email);
-  assert.equal((await browser.post("/api/auth/email-otp/verify-email", { email, otp: mail.code })).status, 200);
+  assert.equal((await signInByCode(browser, stack, email)).status, 200);
   return browser;
 }
 

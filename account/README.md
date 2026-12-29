@@ -1,6 +1,6 @@
 # Nuzky account server
 
-The optional Nuzky account at `https://account.nuzky.app`: sign up and sign in with email and password or with Google, in the system browser, for one public native client, the Nuzky app on the computer and on the phone. Nothing in Nuzky needs it. Signed in, the app keeps the creator's style and caption styles in it, the same on every computer and phone.
+The optional Nuzky account at `https://account.nuzky.app`: sign in with Apple, with Google or with a code sent by email, in the system browser, for one public native client, the Nuzky app on the computer and on the phone. A computer that is signed in can also sign a phone in with a code it shows. Nothing in Nuzky needs it. Signed in, the app keeps the creator's style and caption styles in it, the same on every computer and phone, and knows the account's devices so they find each other on the same network.
 
 Next.js 16 (App Router, standalone output) with better-auth 1.7 and its OAuth 2.1 provider, SQLite through `node:sqlite`, Node 26. Deployment is in [`deploy/`](deploy/README.md).
 
@@ -16,23 +16,27 @@ The issuer is `https://account.nuzky.app/api/auth`. Every path below is under `h
 | Userinfo | `GET /api/auth/oauth2/userinfo` with `Authorization: Bearer` |
 | JWKS (ID token keys) | `GET /api/auth/jwks` |
 | Discovery | `GET /api/auth/.well-known/openid-configuration` |
+| Ways to sign in | `GET /api/auth/sign-in/options` |
 | Page after a finished sign-in | `GET /done` |
+| Page a computer's QR code opens | `GET /link` |
 
 The client is `nuzky-desktop`, public (no secret), PKCE S256 required, no consent screen, grants `authorization_code` and `refresh_token` only. Its redirect is `http://127.0.0.1:<any port>/auth/callback`; `localhost`, `[::1]`, https, another path, a query or a trailing slash are refused, and the browser lands on `/error` instead of the given address. Scopes: `openid email profile offline_access nuzky`.
 
 Authorize takes `response_type=code, client_id, redirect_uri, scope, state, nonce, code_challenge, code_challenge_method=S256`, and three optional parameters:
 
-- `provider=google` sends a browser straight to Google's account chooser.
+- `provider=apple` or `provider=google` sends a browser straight to that company.
 - `prompt=login` shows the sign-in page even when the browser has a session.
-- `app=phone` says that the phone app asks. The pages then leave Google out: `/sign-in`, also after an error, `/sign-up`, `/forgot-password` and the way back to `/account` from `/error`. An iPhone app that offers another company's sign-in for its account owes the App Store one that can hide the email address too (App Review guideline 4.8). The phone app opens `/account?app=phone` as well, whose links keep it.
+- `app=phone` says that the phone app asks. The pages then show Google only while Apple is configured too, and hand `app=phone` on to each other: an iPhone app that offers another company's sign-in for its account owes the App Store one that can hide the email address too (App Review guideline 4.8). The phone app opens `/account?app=phone` as well, whose links keep it.
+
+`GET /api/auth/sign-in/options` answers `{"apple": true, "google": true}` without a token. `apple` is true once Sign in with Apple is configured. `google` is true, but with `?app=phone` only while `apple` is.
 
 Without a session and without `provider` the browser lands on `/sign-in`. With a session and without `prompt=login` it returns to the app at once.
 
-The app gets `http://127.0.0.1:<port>/auth/callback?code=…&state=…&iss=https%3A%2F%2Faccount.nuzky.app%2Fapi%2Fauth`. The `iss` parameter (RFC 9207) is added by the library and equals the issuer. Once the app has the code it can redirect the browser to `/done`, which says "You're signed in. Go back to Nuzky. You can close this tab." None of the current flows sends `error=access_denied`: a cancelled Google sign-in comes back to `/sign-in` with a message, and the app's own Cancel ends the wait.
+The app gets `http://127.0.0.1:<port>/auth/callback?code=…&state=…&iss=https%3A%2F%2Faccount.nuzky.app%2Fapi%2Fauth`. The `iss` parameter (RFC 9207) is added by the library and equals the issuer. Once the app has the code it can redirect the browser to `/done`, which says "You're signed in. Go back to Nuzky. You can close this tab." None of the current flows sends `error=access_denied`: a cancelled Apple or Google sign-in comes back to `/sign-in` with a message, and the app's own Cancel ends the wait.
 
 The token response has `access_token` (opaque), `refresh_token`, `expires_in` (3600), `expires_at`, `token_type` (`Bearer`), `scope` and `id_token`. A code lives 2 minutes and works once. A refresh token lives 30 days and rotates on every use. It keeps working after the browser's sign-in has ended. An hourly sweep forgets refresh tokens once their 30 days are over, with the access tokens they issued. Using a rotated one again within 60 seconds returns the same answer; after that it is refused with `invalid_grant` and the whole chain ends, so the app has to sign in again. A revoked token, a deleted account or an unknown token answers `400 {"error":"invalid_grant",…}`.
 
-Userinfo answers `sub`, `name`, `email`, `email_verified`. `name` is empty for accounts made with email and password, and the Google name for Google accounts.
+Userinfo answers `sub`, `name`, `email`, `email_verified`. `name` is empty for accounts made by email, the Google name for Google accounts, and for Apple accounts the name Apple tells once, at the first sign-in.
 
 ### Telemetry
 
@@ -57,19 +61,55 @@ Read answers `{"documents": {"style": {"revision": 3, "body": {…}}, "caption-s
 
 Every stored revision is kept with its origin for 90 days, at most 500 of each document, and always the one the document is at; an hourly sweep forgets the rest. `GET /api/auth/sync/<kind>/history` answers `{"revisions": [{"revision", "computer", "computerId", "label", "at"}]}` newest first, without the bodies, and `GET /api/auth/sync/<kind>/history/<revision>` one of them with its `body`, or `404` once it is forgotten. Deleting the account deletes its documents and their history.
 
+## Signing in a phone with a code from a computer
+
+A computer that is signed in shows a QR code of `https://account.nuzky.app/link#<secret>`, and the phone app signs in with the secret, without a browser. The secret is in the fragment, so a browser never sends it to the server. These requests take only `Content-Type: application/json` (`415` otherwise) and at most 16 KB (`413`), need no `Origin`, ignore cookies and set none. Together they share a limit of 120 requests a minute per address. A wrong shape answers `400 {"code": "INVALID_REQUEST"}`, a missing or foreign token `401` as sync does. Names have 1 to 80 characters.
+
+| | Path |
+|---|---|
+| Make a code, with the app's token | `POST /api/auth/link` with `{"computer": "<name>"}` |
+| How it stands, with a token of the same account | `GET /api/auth/link/<id>` |
+| Whose it is | `POST /api/auth/link/peek` with `{"secret"}` |
+| Sign in with it | `POST /api/auth/link/redeem` with `{"secret", "device": "<name>", "oauth_query"}` |
+
+Making one answers `{"id", "secret", "expiresIn": 300}`. The server keeps only the SHA-256 of the secret. An account has at most 5 live codes; a sixth ends the oldest. `GET /api/auth/link/<id>` answers `{"state": "waiting" | "used" | "expired", "device": "<name>" | null}`, or `404 {"code": "NOT_FOUND"}` for another account's code and from about an hour after its time.
+
+Peek answers `{"email", "name", "computer"}` and leaves the code as it was. An unknown, used or expired one answers `404 {"code": "NOT_FOUND"}`, also from redeem.
+
+To sign in, the phone asks authorize with its own PKCE challenge, takes the signed query from the `302` to `/sign-in?<signed query>` without opening it, and sends it as `oauth_query`. Redeem uses the code up, of two at once for one, and answers `200 {"redirect": true, "url": "http://127.0.0.1:<port>/auth/callback?code=…&state=…&iss=…"}`; the phone reads the code from that address and exchanges it with its verifier. A missing `oauth_query` answers `400 {"code": "INVALID_REQUEST"}`, a changed or expired one `400 {"error": "invalid_signature"}` as signing in on the page does, and neither uses the code up. The session the server makes on the way is told to nobody and is deleted once the phone has its tokens, which go on without it.
+
+`/link` in a phone's browser offers Open Nuzky, which opens `nuzky://link?secret=<secret>`.
+
+## Devices
+
+The devices signed in to an account, so a phone finds the computer on the same network. All take the app's token, like sync, and share a limit of 120 requests a minute per address.
+
+| | Path |
+|---|---|
+| Store or refresh | `PUT /api/auth/devices/<id>` with `{"name", "kind": "computer" \| "phone", "key", "addresses", "port"}` |
+| List | `GET /api/auth/devices` |
+| Forget | `DELETE /api/auth/devices/<id>` |
+
+`<id>` is 8 to 80 characters of `[A-Za-z0-9_-]`, `name` 1 to 80 characters, `key` 64 lowercase hex digits, `port` 0 to 65535 and `addresses` at most 8 IPv4 or IPv6 literals. Only private, link-local, carrier-grade NAT (`100.64.0.0/10`) and unique local addresses are taken, without a zone such as `%en0`. Anything else answers `400 {"code": "INVALID_REQUEST"}` and stores nothing. PUT and DELETE answer `{}`, DELETE also when the device is gone.
+
+The list answers `{"account": {"createdAt": "<ISO 8601>"}, "devices": [{"id", "name", "kind", "key", "addresses", "port", "seenAt"}]}`, newest seen first. An account keeps 20 devices, and the one seen longest ago goes; an hourly sweep forgets those not refreshed for 60 days. Deleting the account deletes its devices and codes.
+
 ## Behaviour
 
-- An email and password account confirms its address with a 6-digit code in the same tab. Only the first password sign-in waits for the code, then the pending authorization continues to the app. "Send a new code" signs in again with the password, which sends a fresh code.
-- Signing up with an address that already has an account answers exactly like a new sign-up. The owner gets an email that says the account exists, with no code, and nothing about the account changes.
-- A Google account has no password, so it cannot sign in on the phone until it gets one: with Forgot password, as the phone's sign-in page and the email to an address that already has an account say, or on `/account` after signing in with Google in a browser. The reset leaves Google linked, and an app signed in with Google stays signed in.
+- Signing in by email needs no password: the page sends a 6-digit code and the code signs in, making the account when there is none. A code works once and for 10 minutes, three wrong guesses end it, only its hash is stored, and a new one replaces it. The page and the answers are the same whether or not the address has an account.
+- An address gets at most 20 codes an hour, whoever asks, for signing in and for resetting a password together. That bounds guessing from many client addresses at once.
+- "Use a password instead" is for accounts that have a password. New ones set it with Forgot password or on `/account`. An account from when people signed up with a password, whose address was never confirmed, still signs in with it: the first time it waits for a code sent to the address and then keeps the password.
+- When the owner of such an address signs in with a code, Apple or Google instead, the unconfirmed password and its sessions are removed first, so whoever typed the password cannot get in. Unconfirmed accounts that have only a password are deleted after 24 hours.
+- `/sign-up` leads to `/sign-in` with its query.
 - Password reset by code gives the same answer whether or not the address has an account, then signs in and continues to the app. It signs out the other browsers.
-- Google accounts count as confirmed from Google's `email_verified`. When the owner of an address signs in with Google while someone has signed up with that address and never confirmed it, the unconfirmed password and its sessions are removed before Google is linked, so the person who typed the password cannot get in. Accounts that are still unconfirmed after 24 hours and have only a password are deleted.
+- Apple and Google accounts join the account of the same confirmed address, by the company's `email_verified`; an address it doesn't vouch for makes no account. An address hidden with Apple's relay is an address like any other, so it makes an account of its own.
+- Apple answers with a form its page posts to `/api/auth/callback/apple`, since it gives the name and email no other way. The post comes from Apple's site and so without our cookies. That path takes only such a form, and only passes it on as a `GET` of the same address, where the state cookie must be the one of the browser that asked. Each request for Apple's tokens gets a client secret of its own that lives 5 minutes.
 - Passwords are hashed with argon2id (19 MiB, 2 passes, 1 lane), need at least 10 characters and are checked against Have I Been Pwned (only the first 5 characters of the SHA-1 leave the server).
-- Rate limits are stored in SQLite and keyed by the client address that Caddy puts in `X-Forwarded-For`: 5 password sign-ins per minute, 3 code checks per minute, and better-auth's defaults elsewhere. The sync endpoints' limit is counted in memory, so a sync check that finds nothing new writes nothing to the database.
-- Every browser POST must carry this server's `Origin`; only `/oauth2/token` and `/oauth2/revoke` accept requests without one. Every other better-auth endpoint answers 404, including dynamic client registration.
+- Rate limits are stored in SQLite and keyed by the client address that Caddy puts in `X-Forwarded-For`: 5 password sign-ins, 5 sign-in codes sent and 10 checked per minute, 3 per minute for the other codes, and better-auth's defaults elsewhere. The limits of sync, devices, codes from a computer and codes per email address are counted in memory, so a sync check that finds nothing new writes nothing to the database.
+- Every browser POST must carry this server's `Origin`; only `/oauth2/token`, `/oauth2/revoke`, `/link`, `/link/peek`, `/link/redeem` and Apple's callback accept requests without one. Every other better-auth endpoint answers 404, including dynamic client registration.
 - Telemetry is kept in its own `telemetry.db` beside `account.db` and is not backed up. A row holds the SHA-256 of the install id, never the id, with the kind, the time, the version, the system and the event's data, and nothing ties it to an account. No address, header or cookie is stored, the per-address limit is counted in memory only, and Caddy does not log `/api/telemetry*`. Rows are deleted 90 days after they arrived.
 - `/admin` shows the telemetry of the last 7 or 30 days to a browser signed in with an address in `ADMIN_EMAILS`. Everyone else gets a 404.
-- `/account` shows who is signed in, changes the password (or sets one for a Google account), signs this browser out and deletes the account. Deleting and setting a password need a sign-in from the last 10 minutes. Deleting removes the sessions, linked accounts and OAuth tokens, so the app's next refresh gets `invalid_grant`.
+- `/account` shows who is signed in, changes the password (or sets the first one), signs this browser out and deletes the account. Deleting and setting a password need a sign-in from the last 10 minutes. Deleting removes the sessions, linked accounts and OAuth tokens, so the app's next refresh gets `invalid_grant`.
 
 ## Development
 
@@ -86,30 +126,32 @@ npm test
 ## The end-to-end server
 
 ```sh
-node account/scripts/e2e-server.mjs --data <dir> [--port <port>] [--access-token-seconds <s>] [--telemetry-retention-seconds <s>] [--admin-emails <a,b>]
+node account/scripts/e2e-server.mjs --data <dir> [--port <port>] [--access-token-seconds <s>] [--telemetry-retention-seconds <s>] [--admin-emails <a,b>] [--no-apple]
 ```
 
-It starts the built server (`npm ci && npm run build` in `account/` first) on a free port of 127.0.0.1 with a fresh database in `<dir>`, a mock Google (`oauth2-mock-server`) and the file mail transport, and prints one line on stdout once the server answers:
+It starts the built server (`npm ci && npm run build` in `account/` first) on a free port of 127.0.0.1 with a fresh database in `<dir>`, a mock Google and a mock Apple (`oauth2-mock-server`) and the file mail transport, and prints one line on stdout once the server answers:
 
 ```json
-{"url":"http://127.0.0.1:65047","google":"http://127.0.0.1:65046","mail":"/abs/dir/mail"}
+{"url":"http://127.0.0.1:65047","google":"http://127.0.0.1:65046","apple":"http://127.0.0.1:65048","mail":"/abs/dir/mail"}
 ```
 
-Everything else goes to stderr. SIGTERM or SIGINT stops the server and the mock. Each mail is one file in `mail`, `{"to","subject","text","code"}`, where `code` is the 6-digit code or `null`.
+Everything else goes to stderr. SIGTERM or SIGINT stops the server and the mocks. `--no-apple` starts it without Sign in with Apple, and `apple` is then `null`. Each mail is one file in `mail`, `{"to","subject","text","code"}`, where `code` is the 6-digit code or `null`.
 
 The mock Google signs in as the address in `login_hint` on its authorize URL, `google-user@example.com` without one, with `email_verified: true` and the name before the `@`. It also answers the Have I Been Pwned range API, where only `password1234` is leaked.
 
-### Signing up by email without JavaScript
+The mock Apple does the same with `login_hint`, `apple-user@privaterelay.appleid.com` without one, and `email_verified=false` on its authorize URL makes it not vouch for the address. It answers with a page whose form posts to the callback, with the name Ada Appleseed the first time an address signs in, and its token endpoint takes only a client secret signed with the server's key for that request.
+
+### Signing in by email without JavaScript
 
 This is what `test/email.test.ts` runs as "the README sequence". Keep one cookie jar for the server's address. Send `Accept: text/html` and no `Sec-Fetch-*` headers on every GET, as a browser navigation would; send `Content-Type: application/json`, `Accept: application/json` and `Origin: <url>` on every POST.
 
 1. `GET <url>/api/auth/oauth2/authorize?response_type=code&client_id=nuzky-desktop&redirect_uri=http%3A%2F%2F127.0.0.1%3A<port>%2Fauth%2Fcallback&scope=openid+email+profile+offline_access+nuzky&state=<state>&nonce=<nonce>&code_challenge=<S256 of verifier>&code_challenge_method=S256` answers `302` to `/sign-in?<signed query>`. Keep that query string, without the `?`, as `oauth_query`.
-2. `POST <url>/api/auth/sign-up/email` with `{"email":…, "password":…, "name":""}` answers `200`.
+2. `POST <url>/api/auth/email-otp/send-verification-otp` with `{"email":…, "type":"sign-in"}` answers `200 {"success":true}`.
 3. Read the newest file in `mail` whose `to` is the address and take its `code`.
-4. `POST <url>/api/auth/email-otp/verify-email` with `{"email":…, "otp":<code>, "oauth_query":<oauth_query>}` answers `200 {"redirect":true,"url":"http://127.0.0.1:<port>/auth/callback?code=…&state=<state>&iss=…"}` and sets the session cookie.
+4. `POST <url>/api/auth/sign-in/email-otp` with `{"email":…, "otp":<code>, "oauth_query":<oauth_query>}` answers `200 {"redirect":true,"url":"http://127.0.0.1:<port>/auth/callback?code=…&state=<state>&iss=…"}` and sets the session cookie.
 5. `POST <url>/api/auth/oauth2/token` as a form with `grant_type=authorization_code, code, redirect_uri, client_id=nuzky-desktop, code_verifier`.
 
-Signing in later is step 1 with `prompt=login`, then `POST <url>/api/auth/sign-in/email` with `{"email","password","oauth_query"}`, which answers `200 {"redirect":true,"url":…}`.
+It makes the account when there is none. Signing in later is the same with `prompt=login` in step 1. An account with a password can replace steps 2 to 4 with `POST <url>/api/auth/sign-in/email` with `{"email","password","oauth_query"}`, which answers `200 {"redirect":true,"url":…}`.
 
 ### Signing in with Google without JavaScript
 
@@ -121,20 +163,26 @@ This is "the README sequence" in `test/google.test.ts`. Same headers and cookie 
 4. `GET` that callback with the cookie jar. It answers `302` to `http://127.0.0.1:<port>/auth/callback?code=…&state=<state>&iss=…`.
 5. Exchange the code as above.
 
+### Signing in with Apple without JavaScript
+
+As with Google, with `provider=apple`, `/sign-in/apple` and the mock Apple. Step 3 answers `200` with a page instead of a redirect: `POST` the hidden inputs of its form as `application/x-www-form-urlencoded` to the form's `action`, `<url>/api/auth/callback/apple`, without the cookie jar, as a browser does coming from another site. That answers `302` to the same address with the fields as a query; go on with step 4.
+
 ## Configuration
 
 | Variable | |
 |---|---|
 | `BASE_URL` | `https://account.nuzky.app` |
-| `AUTH_SECRET` | At least 32 characters. It signs cookies and encrypts Google's tokens and the signing keys. |
+| `AUTH_SECRET` | At least 32 characters. It signs cookies and encrypts Google's and Apple's tokens and the signing keys. |
 | `DATA_DIR` | Where `account.db` and `telemetry.db` live, `/data` by default. |
 | `ADMIN_EMAILS` | Comma-separated addresses whose signed-in browser sees `/admin`. Empty by default. |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` | The Google Cloud Web client. |
 | `GOOGLE_DISCOVERY_URL` | Google's by default; tests point it at the mock. |
+| `APPLE_CLIENT_ID`, `APPLE_TEAM_ID`, `APPLE_KEY_ID`, `APPLE_PRIVATE_KEY` | Sign in with Apple: the Services ID, the team, and the key with the text of its `.p8` file, where `\n` may stand for a new line. All four, or none to leave Apple out; the server refuses to start with some of them. |
+| `APPLE_DISCOVERY_URL` | Apple's by default; tests point it at the mock. |
 | `MAIL_TRANSPORT` | `smtp` (default) or `file`. |
 | `SMTP_URL` | For example `smtps://user:password@smtp.example.com:465`. |
 | `MAIL_FROM` | `Nuzky <account@nuzky.app>` by default. |
 | `MAIL_DIR` | For the file transport. |
 | `ACCOUNT_MODE` | `production` unless it is `test`. |
 
-Unless `ACCOUNT_MODE=test`, the server refuses to start with an `http` base URL, a secret shorter than 32 characters, another Google discovery URL, the file mail transport, or any of the test-only variables `PWNED_PASSWORDS_URL`, `ACCESS_TOKEN_SECONDS`, `SESSION_SECONDS`, `REFRESH_REUSE_SECONDS`, `UNVERIFIED_TTL_SECONDS` and `TELEMETRY_RETENTION_SECONDS`.
+Unless `ACCOUNT_MODE=test`, the server refuses to start with an `http` base URL, a secret shorter than 32 characters, another Google or Apple discovery URL, the file mail transport, or any of the test-only variables `PWNED_PASSWORDS_URL`, `ACCESS_TOKEN_SECONDS`, `SESSION_SECONDS`, `REFRESH_REUSE_SECONDS`, `UNVERIFIED_TTL_SECONDS` and `TELEMETRY_RETENTION_SECONDS`.

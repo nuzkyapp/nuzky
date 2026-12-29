@@ -4,9 +4,8 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before, describe, test } from "node:test";
 import { pruneHistory } from "../lib/sync.ts";
 import { forgetExpiredTokens } from "../lib/tokens.ts";
-import { authorizeUrl, Browser, exchange, form, CLIENT_ID, loopback, refresh, SCOPE, startStack, uniqueEmail, waitForMail, type Stack } from "./harness.ts";
+import { Browser, exchange, form, CLIENT_ID, json, openDatabase, pendingSignIn, refresh, SCOPE, signedInApp, startStack, uniqueEmail, type Stack } from "./harness.ts";
 
-const PASSWORD = "correct horse battery";
 let stack: Stack;
 
 before(async () => {
@@ -16,20 +15,7 @@ after(async () => {
   await stack?.stop();
 });
 
-/** Signs up by email as the README describes and returns the browser and the app's tokens. */
-async function signedUp(email = uniqueEmail("sync"), scope = SCOPE, on = stack) {
-  const browser = new Browser(on.url);
-  const redirectUri = loopback();
-  const { url, verifier } = authorizeUrl(on.url, redirectUri, { scope });
-  const signIn = new URL((await browser.get(url)).headers.get("location")!, on.url);
-  assert.equal((await browser.post("/api/auth/sign-up/email", { email, password: PASSWORD, name: "" })).status, 200);
-  const [mail] = await waitForMail(on.mail, email);
-  const verified = await browser.post("/api/auth/email-otp/verify-email", { email, otp: mail.code, oauth_query: signIn.search.slice(1) });
-  const code = new URL(((await verified.json()) as { url: string }).url).searchParams.get("code")!;
-  const tokens = await exchange(on.url, code, redirectUri, verifier);
-  assert.equal(tokens.status, 200, JSON.stringify(tokens.body));
-  return { browser, accessToken: tokens.body.access_token as string, refreshToken: tokens.body.refresh_token as string };
-}
+const signedUp = (email = uniqueEmail("sync"), scope = SCOPE, on = stack) => signedInApp(on, email, scope);
 
 async function read(accessToken: string, known = "", on = stack) {
   const response = await fetch(`${on.url}/api/auth/sync${known}`, { headers: { authorization: `Bearer ${accessToken}` } });
@@ -112,6 +98,9 @@ describe("sync", () => {
     const email = uniqueEmail("delete");
     const { browser, accessToken } = await signedUp(email);
     assert.equal((await write(accessToken, "style", 0, STYLE)).status, 200);
+    assert.equal((await api("POST", "/link", { token: accessToken, body: { computer: "Mac" } })).status, 200);
+    const phone = { name: "iPhone", kind: "phone", key: "0".repeat(64), addresses: [], port: 0 };
+    assert.equal((await api("PUT", "/devices/my-iphone", { token: accessToken, body: phone })).status, 200);
     const database = new DatabaseSync(path.join(path.dirname(stack.mail), "account.db"), { readOnly: true });
     const documents = () => {
       const { n } = database
@@ -123,6 +112,8 @@ describe("sync", () => {
     assert.equal(documents(), 1);
     assert.equal((await browser.post("/api/auth/delete-user", {})).status, 200);
     assert.equal((await read(accessToken)).status, 401);
+    for (const table of ["device", "link_code"])
+      assert.deepEqual(database.prepare(`SELECT * FROM ${table} WHERE user_id = ?`).all(id), [], `${table} goes with the account`);
     const { n } = database.prepare("SELECT count(*) AS n FROM sync_document WHERE user_id = ?").get(id) as { n: number };
     const history = database.prepare("SELECT count(*) AS n FROM sync_revision WHERE user_id = ?").get(id) as { n: number };
     database.close();
@@ -215,5 +206,120 @@ describe("sync", () => {
     } finally {
       await short.stop();
     }
+  });
+});
+
+async function api(method: string, path: string, { token, body }: { token?: string; body?: unknown } = {}) {
+  const headers = { ...(token ? { authorization: `Bearer ${token}` } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) };
+  const response = await fetch(`${stack.url}/api/auth${path}`, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  return { status: response.status, cookies: response.headers.getSetCookie(), body: await json(response) };
+}
+
+describe("signing a phone in with a code from a computer", () => {
+  const shown = async (token: string) => (await api("POST", "/link", { token, body: { computer: "Studio iMac" } })).body as { id: string; secret: string };
+  const NOT_FOUND = { code: "NOT_FOUND" };
+
+  test("the phone sees whose code it is, one of two at once gets in, and it stays signed in without a browser session", async () => {
+    const computer = await signedUp();
+    const { id, secret } = await shown(computer.accessToken);
+    const peeked = await api("POST", "/link/peek", { body: { secret } });
+    assert.deepEqual(peeked.body, { email: computer.email, name: "", computer: "Studio iMac" });
+    assert.deepEqual((await api("GET", `/link/${id}`, { token: computer.accessToken })).body, { state: "waiting", device: null });
+
+    const { oauthQuery, redirectUri, verifier, state } = await pendingSignIn(new Browser(stack.url), { app: "phone" });
+    for (const bad of [undefined, "", oauthQuery.replace("nuzky-desktop", "someone-else")])
+      assert.equal((await api("POST", "/link/redeem", { body: { secret, device: "iPhone", oauth_query: bad } })).status, 400);
+
+    const redeem = () => api("POST", "/link/redeem", { body: { secret, device: "iPhone", oauth_query: oauthQuery } });
+    const both = await Promise.all([redeem(), redeem()]);
+    assert.deepEqual(both.map(({ status }) => status).sort(), [200, 404]);
+    const { body, cookies } = both.find(({ status }) => status === 200)!;
+    assert.deepEqual([body.redirect, cookies], [true, []]);
+    const callback = new URL(body.url);
+    assert.deepEqual([`${callback.origin}${callback.pathname}`, callback.searchParams.get("state")], [redirectUri, state]);
+
+    const tokens = await exchange(stack.url, callback.searchParams.get("code")!, redirectUri, verifier);
+    assert.equal(tokens.status, 200, JSON.stringify(tokens.body));
+    const database = openDatabase(stack);
+    const { sessions } = database
+      .prepare('SELECT count(*) AS sessions FROM session WHERE userId = (SELECT id FROM "user" WHERE email = ?)')
+      .get(computer.email) as { sessions: number };
+    database.close();
+    assert.equal(sessions, 1, "only the computer's browser keeps a session");
+    assert.equal((await read(String(tokens.body.access_token))).status, 200);
+    const renewed = await refresh(stack.url, String(tokens.body.refresh_token));
+    assert.equal(renewed.status, 200, JSON.stringify(renewed.body));
+
+    assert.deepEqual((await api("GET", `/link/${id}`, { token: computer.accessToken })).body, { state: "used", device: "iPhone" });
+    assert.deepEqual((await api("POST", "/link/peek", { body: { secret } })).body, NOT_FOUND);
+  });
+
+  test("a code ends after its time, the sixth ends the first, and another account learns nothing of it", async () => {
+    const mine = await signedUp();
+    const theirs = await signedUp();
+    const [first, second] = [await shown(mine.accessToken), await shown(mine.accessToken)];
+    assert.deepEqual((await api("GET", `/link/${second.id}`, { token: theirs.accessToken })).body, NOT_FOUND);
+    assert.equal((await api("GET", `/link/${second.id}`)).status, 401);
+    assert.equal((await api("POST", "/link", { body: { computer: "Mac" } })).status, 401);
+
+    for (let i = 0; i < 4; i++) await shown(mine.accessToken);
+    const state = async (id: string) => (await api("GET", `/link/${id}`, { token: mine.accessToken })).body.state;
+    assert.deepEqual([await state(first.id), await state(second.id)], ["expired", "waiting"]);
+
+    const database = openDatabase(stack);
+    database.prepare("UPDATE link_code SET expires_at = ? WHERE id = ?").run(Date.now() - 1, second.id);
+    database.close();
+    assert.equal(await state(second.id), "expired");
+    const { oauthQuery } = await pendingSignIn(new Browser(stack.url));
+    for (const { secret } of [first, second]) {
+      assert.equal((await api("POST", "/link/peek", { body: { secret } })).status, 404);
+      assert.equal((await api("POST", "/link/redeem", { body: { secret, device: "iPhone", oauth_query: oauthQuery } })).status, 404);
+    }
+  });
+});
+
+describe("devices", () => {
+  const MAC = { name: "Studio iMac", kind: "computer", key: "ab".repeat(32), addresses: ["192.168.1.20", "fe80::1c2a", "100.100.3.4"], port: 51234 };
+
+  test("the account's devices come newest seen first, at most 20 of them, and nobody else sees or removes them", async () => {
+    const mine = await signedUp();
+    const theirs = await signedUp();
+    const token = mine.accessToken;
+    for (let i = 0; i < 21; i++) assert.equal((await api("PUT", `/devices/device-${i}`, { token, body: { ...MAC, port: i } })).status, 200);
+    assert.equal((await api("PUT", "/devices/device-5", { token, body: MAC })).status, 200);
+
+    const { body } = await api("GET", "/devices", { token });
+    assert.ok(Date.now() - Date.parse(body.account.createdAt) < 60_000);
+    assert.equal(body.devices.length, 20);
+    const { seenAt, ...newest } = body.devices[0];
+    assert.deepEqual(newest, { id: "device-5", ...MAC });
+    assert.ok(Date.now() - Date.parse(seenAt) < 60_000);
+    assert.ok(!body.devices.some((device: { id: string }) => device.id === "device-0"), "the one seen longest ago goes");
+
+    assert.deepEqual((await api("GET", "/devices", { token: theirs.accessToken })).body.devices, []);
+    assert.equal((await api("DELETE", "/devices/device-5", { token: theirs.accessToken })).status, 200);
+    assert.equal((await api("GET", "/devices", { token })).body.devices.length, 20);
+    for (let i = 0; i < 2; i++) assert.deepEqual((await api("DELETE", "/devices/device-5", { token })).body, {});
+    assert.equal((await api("GET", "/devices", { token })).body.devices.length, 19);
+    assert.equal((await api("GET", "/devices")).status, 401);
+  });
+
+  test("an address outside the device's own network and other wrong shapes are refused", async () => {
+    const { accessToken: token } = await signedUp();
+    for (const wrong of [
+      { addresses: ["8.8.8.8"] },
+      { addresses: ["2001:db8::1"] },
+      { addresses: ["127.0.0.1"] },
+      { addresses: ["studio.local"] },
+      { addresses: Array(9).fill("10.0.0.1") },
+      { key: "AB".repeat(32) },
+      { kind: "tablet" },
+      { name: "x".repeat(81) },
+      { port: 65536 },
+    ]) {
+      const refused = await api("PUT", "/devices/studio-imac", { token, body: { ...MAC, ...wrong } });
+      assert.deepEqual([refused.status, refused.body], [400, { code: "INVALID_REQUEST" }], JSON.stringify(wrong));
+    }
+    assert.deepEqual((await api("GET", "/devices", { token })).body.devices, []);
   });
 });
