@@ -5,7 +5,22 @@
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  ${If} $DeleteAppDataCheckboxState = 1
+  ${AndIf} $UpdateMode <> 1
+  ${AndIf} ${Cmd} `MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "Also delete your projects and the voice-overs and screen recordings made in Nuzky? This can't be undone.$\n$\nTranscripts, sounds, plugins, your style and downloaded models go too. Videos you imported from this computer and exported files stay.$\n$\nNo uninstalls Nuzky and keeps all of its data." /SD IDNO IDNO`
+    StrCpy $DeleteAppDataCheckboxState 0
+  ${EndIf}
   ${If} $UpdateMode <> 1
     ExecWait '"$INSTDIR\${MAINBINARYNAME}.exe" uninstalling'
+  ${EndIf}
+!macroend
+
+; Tauri deletes only the folders named by the app's identifier; Nuzky keeps its data and its cache in `nuzky`.
+!macro NSIS_HOOK_POSTUNINSTALL
+  ${If} $DeleteAppDataCheckboxState = 1
+  ${AndIf} $UpdateMode <> 1
+    SetShellVarContext current
+    RMDir /r "$APPDATA\nuzky"
+    RMDir /r "$LOCALAPPDATA\nuzky"
   ${EndIf}
 !macroend
