@@ -232,7 +232,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
                       ? 'Your ChatGPT sign-in ended. Sign in again, or edit with your own API key.'
                       : about === 'style'
                         ? 'Talk your style through with AI. It changes how it edits every video.'
-                        : 'Tell AI what to change in your own words. It edits this video with your ChatGPT plan, or your own Claude or OpenRouter API key.'}
+                        : 'Tell AI what to change in your own words.'}
                 </Text>
                 <Button Icon={Sparkles} label="Set up AI" onPress={() => router.push('/ai-picker')} />
               </View>

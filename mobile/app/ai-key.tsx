@@ -1,6 +1,6 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
-import { ActivityIndicator, Alert, Linking, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { NAMES, forgetKey, setKey as keepKey, useAi, type KeyProvider } from '../src/ai';
 import { message } from '../src/engine';
@@ -8,22 +8,18 @@ import { useOnline } from '../src/settings';
 import { color, font } from '../src/theme';
 import { Button, FitSheet } from '../src/ui';
 
-const KEPT = Platform.OS === 'ios' ? "The key stays in this phone's keychain." : 'The key stays on this phone, encrypted.';
-
-const KEYS: Record<KeyProvider, { company: string; starts: string; bills: string; goes: string; get: string; url: string }> = {
+const KEYS: Record<KeyProvider, { company: string; starts: string; bills: string; get: string; url: string }> = {
   claude: {
     company: 'Anthropic',
     starts: 'sk-ant-…',
-    bills: 'Claude edits with your Anthropic API key, and Anthropic bills your account for what it uses.',
-    goes: 'What you ask, the pictures you attach, the transcript and the frames Claude checks go to Anthropic.',
+    bills: 'Anthropic bills your account for what Claude uses.',
     get: 'Get a key in the Claude Console',
     url: 'https://platform.claude.com/settings/keys',
   },
   openrouter: {
     company: 'OpenRouter',
     starts: 'sk-or-…',
-    bills: 'The model you choose edits with your OpenRouter API key, and OpenRouter takes what it uses from your credit.',
-    goes: 'What you ask, the pictures you attach, the transcript and the frames the AI checks go to OpenRouter, which passes them to a company that runs the model.',
+    bills: 'AI edits use your OpenRouter credit.',
     get: 'Get a key on OpenRouter',
     url: 'https://openrouter.ai/settings/keys',
   },
@@ -32,7 +28,7 @@ const KEYS: Record<KeyProvider, { company: string; starts: string; bills: string
 /** Adds, replaces or removes the user's API key for one AI. */
 export default function AiKey() {
   const { provider } = useLocalSearchParams<{ provider: KeyProvider }>();
-  const { company, starts, bills, goes, get, url } = KEYS[provider];
+  const { company, starts, bills, get, url } = KEYS[provider];
   const router = useRouter();
   const { online } = useOnline();
   const kept = useAi((s) => s.keys?.[provider]);
@@ -63,9 +59,7 @@ export default function AiKey() {
   return (
     <FitSheet title={NAMES[provider]}>
       <View style={styles.content}>
-        <Text style={styles.body}>
-          {bills} {goes} {KEPT}
-        </Text>
+        <Text style={styles.body}>{bills} The key stays on this phone.</Text>
         {kept?.key ? (
           <View style={styles.kept}>
             <Text style={styles.keptLabel}>API key</Text>

@@ -64,9 +64,7 @@ export default function Setup() {
             <ScreenTitle>Get Nuzky ready</ScreenTitle>
             <Text style={styles.count}>{Number(ready) + Number(faces.ready) + Number(aiReady)} of 3 done</Text>
           </View>
-          <Text style={styles.intro}>
-            Your videos stay on this phone. AI editing sends what you ask, the transcript and a few frames to the AI you choose.
-          </Text>
+          <Text style={styles.intro}>Your videos stay on this phone.</Text>
         </View>
         <View style={styles.step}>
           <View style={styles.stepTop}>

@@ -44,7 +44,7 @@ export default function Privacy() {
           />
           <Row
             label="OpenRouter"
-            detail="OpenRouter, and a company that runs the model you choose there, gets your messages, the pictures you attach, your style, the transcript and the frames the AI checks, with your API key."
+            detail="OpenRouter and the company that runs your model get the same, with your API key."
             value={keys?.openrouter.key ? 'On' : 'Off'}
             onPress={ai}
           />

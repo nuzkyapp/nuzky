@@ -116,16 +116,12 @@ export default function AiPicker() {
         : status?.notice === 'ended'
           ? 'Your sign-in ended. Sign in again.'
           : online
-            ? 'Sign in with your ChatGPT account'
+            ? 'Your ChatGPT plan'
             : 'Sign in when you are online';
 
   return (
     <FitSheet title="Who edits for you">
       <View style={styles.content}>
-        <Text style={styles.body}>
-          What you ask, the pictures you attach, the transcript and the frames the AI checks go to Anthropic for Claude, to OpenAI for
-          ChatGPT, or to OpenRouter and a company that runs the model you choose there. Your videos stay on this phone.
-        </Text>
         {KEY_OPTIONS.map(({ provider, title, company }) => {
           const kept = keys?.[provider];
           return (
@@ -133,7 +129,7 @@ export default function AiPicker() {
               key={provider}
               title={title}
               mark={<AiMark provider={provider} />}
-              detail={kept?.key ? `Your ${company} API key ${kept.hint ?? ''}` : `Add your ${company} API key`}
+              detail={kept?.key ? `API key ${kept.hint ?? ''}` : `Your ${company} API key`}
               tint={AI_TINTS[provider]}
               chosen={chosen === provider}
               onPress={() => pickKey(provider)}
@@ -239,7 +235,6 @@ function Option({
 
 const styles = StyleSheet.create({
   content: { paddingHorizontal: 16, gap: 12 },
-  body: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18, paddingHorizontal: 4, paddingBottom: 4 },
   option: {
     flexDirection: 'row',
     alignItems: 'center',

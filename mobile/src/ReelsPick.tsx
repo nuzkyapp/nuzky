@@ -336,7 +336,7 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
         )}
         {status && !ready ? (
           <>
-            <Text style={styles.signInText}>AI finds the moments, with ChatGPT, or Claude or OpenRouter on your API key.</Text>
+            <Text style={styles.signInText}>AI finds the moments for you.</Text>
             <Button Icon={Sparkles} label="Set up AI" disabled={!online} onPress={() => router.push('/ai-picker')} />
           </>
         ) : (
