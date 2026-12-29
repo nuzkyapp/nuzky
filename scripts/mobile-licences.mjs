@@ -110,8 +110,8 @@ const TOOLS =
 const ffmpeg = (() => {
   const script = read(path.join(root, 'scripts/ios/build-ffmpeg.sh'));
   const version = script.match(/^VERSION=(.+)$/m)[1];
-  const built = [['ios', 'ios-arm64'], ['android', 'arm64-v8a']].map(([system, slice]) =>
-    path.join(depsDir(), `ffmpeg-${system}-${version}-dav1d-lame`, slice, 'licenses'));
+  const built = [['ios', 'dav1d-lame/ios-arm64'], ['android', 'dav1d-lame-p010/arm64-v8a']].map(([system, build]) =>
+    path.join(depsDir(), `ffmpeg-${system}-${version}-${build}`, 'licenses'));
   const licences = built.find(existsSync);
   if (!licences) throw new Error(`FFmpeg ${version} is not built yet: run scripts/ios/build-ffmpeg.sh or scripts/android/build-ffmpeg.sh first.`);
   return { version, licence: path.join(licences, 'ffmpeg/COPYING.LGPLv2.1'), lame: path.join(licences, 'lame/COPYING') };

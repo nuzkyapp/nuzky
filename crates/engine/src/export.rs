@@ -717,22 +717,25 @@ pub fn hdr_footage(project: &Project) -> Vec<String> {
     names
 }
 
-/// The HEVC encoder an HDR export writes with: libx265, or without it Apple's own, as on an iPhone. FFmpeg gives
-/// Android's encoders only 8-bit frames. Phones and platforms play 10-bit HEVC in HLG as HDR.
-fn hdr_encoder() -> Option<ff::Codec> {
+/// Whether an encoder writes HDR here: libx265, or without it Apple's own, as on an iPhone. Not every Android phone has
+/// one that takes 10 bits, so there it must open. Phones and platforms play 10-bit HEVC in HLG as HDR.
+fn writes_hdr() -> bool {
+    if cfg!(target_os = "android") {
+        return hdr_opens((1280, 720, 30));
+    }
     init();
-    ["libx265", "hevc_videotoolbox"].into_iter().find_map(ff::encoder::find_by_name)
+    ["libx265", "hevc_videotoolbox"].into_iter().any(|name| ff::encoder::find_by_name(name).is_some())
 }
 
 const NO_HDR_ENCODER: &str = if cfg!(target_os = "android") {
-    "Nuzky can't write HDR with Android's video encoder."
+    "This phone's video encoder can't write HDR."
 } else {
     "This copy of FFmpeg has no libx265 encoder, which HDR export needs."
 };
 
 /// Why this video cannot export in HDR, as a sentence for the user; `None` when it can.
 pub fn hdr_unavailable(project: &Project) -> Option<&'static str> {
-    if hdr_encoder().is_none() {
+    if !writes_hdr() {
         Some(NO_HDR_ENCODER)
     } else if hdr_footage(project).is_empty() {
         Some("No clip in this video was filmed in HDR.")

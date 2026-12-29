@@ -1,0 +1,300 @@
+diff --git a/libavcodec/mediacodec_wrapper.c b/libavcodec/mediacodec_wrapper.c
+--- a/libavcodec/mediacodec_wrapper.c
++++ b/libavcodec/mediacodec_wrapper.c
+@@ -179,6 +179,7 @@ struct JNIAMediaCodecFields {
+     jmethodID stop_id;
+     jmethodID release_id;
+ 
++    jmethodID get_input_format_id;
+     jmethodID get_output_format_id;
+ 
+     jmethodID dequeue_input_buffer_id;
+@@ -232,6 +233,7 @@ static const struct FFJniField jni_amediacodec_mapping[] = {
+         { "android/media/MediaCodec", "stop", "()V", FF_JNI_METHOD, OFFSET(stop_id), 1 },
+         { "android/media/MediaCodec", "release", "()V", FF_JNI_METHOD, OFFSET(release_id), 1 },
+ 
++        { "android/media/MediaCodec", "getInputFormat", "()Landroid/media/MediaFormat;", FF_JNI_METHOD, OFFSET(get_input_format_id), 0 },
+         { "android/media/MediaCodec", "getOutputFormat", "()Landroid/media/MediaFormat;", FF_JNI_METHOD, OFFSET(get_output_format_id), 1 },
+ 
+         { "android/media/MediaCodec", "dequeueInputBuffer", "(J)I", FF_JNI_METHOD, OFFSET(dequeue_input_buffer_id), 1 },
+@@ -366,7 +368,6 @@ int ff_AMediaCodecProfile_getProfileFromAVCodecContext(AVCodecContext *avctx)
+     (void)VP9Profile2HDR10Plus;
+     (void)VP9Profile3HDR10Plus;
+     (void)MPEG4ProfileSimpleFace;
+-    (void)AV1ProfileMain10;
+     (void)AV1ProfileMain10HDR10;
+     (void)AV1ProfileMain10HDR10Plus;
+ 
+@@ -456,7 +457,7 @@ int ff_AMediaCodecProfile_getProfileFromAVCodecContext(AVCodecContext *avctx)
+         switch (avctx->profile)
+         {
+         case AV_PROFILE_AV1_MAIN:
+-            return AV1ProfileMain8;
++            return avctx->pix_fmt == AV_PIX_FMT_P010LE ? AV1ProfileMain10 : AV1ProfileMain8;
+         case AV_PROFILE_AV1_HIGH:
+         case AV_PROFILE_AV1_PROFESSIONAL:
+         default:
+@@ -467,7 +468,30 @@ int ff_AMediaCodecProfile_getProfileFromAVCodecContext(AVCodecContext *avctx)
+     return -1;
+ }
+ 
+-char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int encoder, void *log_ctx)
++static int supports_color_format(JNIEnv *env, const struct JNIAMediaCodecListFields *jfields,
++                                 jobject capabilities, int color_format, void *log_ctx)
++{
++    int found = 0;
++    jint *formats;
++    jsize count;
++    jintArray array = (*env)->GetObjectField(env, capabilities, jfields->color_formats_id);
++
++    if (ff_jni_exception_check(env, 1, log_ctx) < 0 || !array)
++        return 0;
++
++    count = (*env)->GetArrayLength(env, array);
++    formats = (*env)->GetIntArrayElements(env, array, NULL);
++    if (formats) {
++        for (jsize i = 0; i < count && !found; i++)
++            found = formats[i] == color_format;
++        (*env)->ReleaseIntArrayElements(env, array, formats, JNI_ABORT);
++    }
++    (*env)->DeleteLocalRef(env, array);
++
++    return found;
++}
++
++char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int color_format, int encoder, void *log_ctx)
+ {
+     int ret;
+     int i;
+@@ -586,6 +610,11 @@ char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int e
+                 goto done;
+             }
+ 
++            if (color_format >= 0 &&
++                !supports_color_format(env, &jfields, capabilities, color_format, log_ctx)) {
++                goto done_with_type;
++            }
++
+             profile_levels = (*env)->GetObjectField(env, capabilities, jfields.profile_levels_id);
+             if (ff_jni_exception_check(env, 1, log_ctx) < 0) {
+                 goto done;
+@@ -1659,7 +1688,7 @@ fail:
+     return ret;
+ }
+ 
+-static FFAMediaFormat* mediacodec_jni_getOutputFormat(FFAMediaCodec* ctx)
++static FFAMediaFormat* mediacodec_jni_getFormat(FFAMediaCodec* ctx, jmethodID method)
+ {
+     FFAMediaFormat *ret = NULL;
+     JNIEnv *env = NULL;
+@@ -1669,7 +1698,7 @@ static FFAMediaFormat* mediacodec_jni_getOutputFormat(FFAMediaCodec* ctx)
+ 
+     JNI_GET_ENV_OR_RETURN(env, codec, NULL);
+ 
+-    mediaformat = (*env)->CallObjectMethod(env, codec->object, codec->jfields.get_output_format_id);
++    mediaformat = (*env)->CallObjectMethod(env, codec->object, method);
+     if (ff_jni_exception_check(env, 1, codec) < 0) {
+         goto fail;
+     }
+@@ -1681,6 +1710,17 @@ fail:
+     return ret;
+ }
+ 
++static FFAMediaFormat* mediacodec_jni_getInputFormat(FFAMediaCodec* ctx)
++{
++    jmethodID method = ((FFAMediaCodecJni *)ctx)->jfields.get_input_format_id;
++    return method ? mediacodec_jni_getFormat(ctx, method) : NULL;
++}
++
++static FFAMediaFormat* mediacodec_jni_getOutputFormat(FFAMediaCodec* ctx)
++{
++    return mediacodec_jni_getFormat(ctx, ((FFAMediaCodecJni *)ctx)->jfields.get_output_format_id);
++}
++
+ static int mediacodec_jni_infoTryAgainLater(FFAMediaCodec *ctx, ssize_t idx)
+ {
+     FFAMediaCodecJni *codec = (FFAMediaCodecJni *)ctx;
+@@ -1813,6 +1853,7 @@ static const FFAMediaCodec media_codec_jni = {
+     .queueInputBuffer = mediacodec_jni_queueInputBuffer,
+ 
+     .dequeueOutputBuffer = mediacodec_jni_dequeueOutputBuffer,
++    .getInputFormat = mediacodec_jni_getInputFormat,
+     .getOutputFormat = mediacodec_jni_getOutputFormat,
+ 
+     .releaseOutputBuffer = mediacodec_jni_releaseOutputBuffer,
+diff --git a/libavcodec/mediacodec_wrapper.h b/libavcodec/mediacodec_wrapper.h
+--- a/libavcodec/mediacodec_wrapper.h
++++ b/libavcodec/mediacodec_wrapper.h
+@@ -57,7 +57,7 @@
+ 
+ int ff_AMediaCodecProfile_getProfileFromAVCodecContext(AVCodecContext *avctx);
+ 
+-char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int encoder, void *log_ctx);
++char *ff_AMediaCodecList_getCodecNameByType(const char *mime, int profile, int color_format, int encoder, void *log_ctx);
+ 
+ typedef struct FFAMediaFormat FFAMediaFormat;
+ struct FFAMediaFormat {
+@@ -217,6 +217,8 @@ struct FFAMediaCodec {
+ 
+     ssize_t (*dequeueOutputBuffer)(FFAMediaCodec* codec, FFAMediaCodecBufferInfo *info, int64_t timeoutUs);
+     FFAMediaFormat* (*getOutputFormat)(FFAMediaCodec* codec);
++    // NULL without a JVM.
++    FFAMediaFormat* (*getInputFormat)(FFAMediaCodec* codec);
+ 
+     int (*releaseOutputBuffer)(FFAMediaCodec* codec, size_t idx, int render);
+     int (*releaseOutputBufferAtTime)(FFAMediaCodec *codec, size_t idx, int64_t timestampNs);
+@@ -304,6 +306,11 @@ static inline ssize_t ff_AMediaCodec_dequeueOutputBuffer(FFAMediaCodec* codec, F
+     return codec->dequeueOutputBuffer(codec, info, timeoutUs);
+ }
+ 
++static inline FFAMediaFormat* ff_AMediaCodec_getInputFormat(FFAMediaCodec* codec)
++{
++    return codec->getInputFormat ? codec->getInputFormat(codec) : NULL;
++}
++
+ static inline FFAMediaFormat* ff_AMediaCodec_getOutputFormat(FFAMediaCodec* codec)
+ {
+     return codec->getOutputFormat(codec);
+diff --git a/libavcodec/mediacodecdec_common.c b/libavcodec/mediacodecdec_common.c
+--- a/libavcodec/mediacodecdec_common.c
++++ b/libavcodec/mediacodecdec_common.c
+@@ -775,7 +775,7 @@ static int mediacodec_dec_get_video_codec(AVCodecContext *avctx, MediaCodecDecCo
+         av_log(avctx, AV_LOG_WARNING, "Unsupported or unknown profile\n");
+     }
+ 
+-    s->codec_name = ff_AMediaCodecList_getCodecNameByType(mime, profile, 0, avctx);
++    s->codec_name = ff_AMediaCodecList_getCodecNameByType(mime, profile, -1, 0, avctx);
+     if (!s->codec_name) {
+         // getCodecNameByType() can fail due to missing JVM, while NDK
+         // mediacodec can be used without JVM.
+diff --git a/libavcodec/mediacodecenc.c b/libavcodec/mediacodecenc.c
+--- a/libavcodec/mediacodecenc.c
++++ b/libavcodec/mediacodecenc.c
+@@ -71,6 +71,9 @@ typedef struct MediaCodecEncContext {
+     int fps;
+     int width;
+     int height;
++    // Layout of the P010 input buffers in bytes and rows, 0 until the first one.
++    int p010_stride;
++    int p010_slice_height;
+ 
+     uint8_t *extradata;
+     int extradata_size;
+@@ -107,6 +110,7 @@ typedef struct MediaCodecEncContext {
+ enum {
+     COLOR_FormatYUV420Planar                              = 0x13,
+     COLOR_FormatYUV420SemiPlanar                          = 0x15,
++    COLOR_FormatYUVP010                                   = 0x36,
+     COLOR_FormatSurface                                   = 0x7F000789,
+ };
+ 
+@@ -116,6 +120,7 @@ static const struct {
+ } color_formats[] = {
+     { COLOR_FormatYUV420Planar,         AV_PIX_FMT_YUV420P },
+     { COLOR_FormatYUV420SemiPlanar,     AV_PIX_FMT_NV12    },
++    { COLOR_FormatYUVP010,              AV_PIX_FMT_P010LE  },
+     { COLOR_FormatSurface,              AV_PIX_FMT_MEDIACODEC },
+ };
+ 
+@@ -123,6 +128,7 @@ static const enum AVPixelFormat avc_pix_fmts[] = {
+     AV_PIX_FMT_MEDIACODEC,
+     AV_PIX_FMT_YUV420P,
+     AV_PIX_FMT_NV12,
++    AV_PIX_FMT_P010LE,
+     AV_PIX_FMT_NONE
+ };
+ 
+@@ -218,8 +224,31 @@ static int mediacodec_init_bsf(AVCodecContext *avctx)
+     return ret;
+ }
+ 
+-static void copy_frame_to_buffer(AVCodecContext *avctx, const AVFrame *frame,
+-                                 uint8_t *dst, size_t size)
++/* Hardware encoders pad the rows and planes of P010 buffers more than those of
++ * 8-bit ones and say so only in the input format.
++ */
++static void p010_layout(AVCodecContext *avctx)
++{
++    MediaCodecEncContext *s = avctx->priv_data;
++    FFAMediaFormat *format = ff_AMediaCodec_getInputFormat(s->codec);
++    int32_t stride = 0, slice_height = 0;
++
++    if (format) {
++        ff_AMediaFormat_getInt32(format, "stride", &stride);
++        ff_AMediaFormat_getInt32(format, "slice-height", &slice_height);
++        ff_AMediaFormat_delete(format);
++    }
++    // Some give the stride in samples.
++    if (stride >= s->width && stride < s->width * 2)
++        stride *= 2;
++    s->p010_stride = FFMAX(stride, s->width * 2);
++    s->p010_slice_height = FFMAX(slice_height, s->height);
++    av_log(avctx, AV_LOG_DEBUG, "P010 input: stride %d, slice height %d\n",
++           s->p010_stride, s->p010_slice_height);
++}
++
++static int copy_frame_to_buffer(AVCodecContext *avctx, const AVFrame *frame,
++                                uint8_t *dst, size_t size)
+ {
+     MediaCodecEncContext *s = avctx->priv_data;
+     uint8_t *dst_data[4] = {};
+@@ -238,12 +267,28 @@ static void copy_frame_to_buffer(AVCodecContext *avctx, const AVFrame *frame,
+ 
+         dst_linesize[0] = s->width;
+         dst_linesize[1] = s->width;
++    } else if (avctx->pix_fmt == AV_PIX_FMT_P010LE) {
++        size_t luma_size;
++
++        if (!s->p010_stride)
++            p010_layout(avctx);
++        luma_size = (size_t)s->p010_stride * s->p010_slice_height;
++        if (!dst || luma_size + (size_t)s->p010_stride * (avctx->height / 2) > size) {
++            av_log(avctx, AV_LOG_ERROR, "P010 input buffer of %zu bytes is too small\n", size);
++            return AVERROR_EXTERNAL;
++        }
++        dst_data[0] = dst;
++        dst_data[1] = dst + luma_size;
++
++        dst_linesize[0] = s->p010_stride;
++        dst_linesize[1] = s->p010_stride;
+     } else {
+         av_assert0(0);
+     }
+ 
+     av_image_copy2(dst_data, dst_linesize, frame->data, frame->linesize,
+                    avctx->pix_fmt, avctx->width, avctx->height);
++    return 0;
+ }
+ 
+ 
+@@ -430,6 +475,19 @@ static av_cold int mediacodec_init(AVCodecContext *avctx)
+         av_assert0(0);
+     }
+ 
++    /* An encoder without 10 bits may take the format all the same and write 8 bits,
++     * and the first encoder of a type is not always the one that has them.
++     */
++    if (avctx->pix_fmt == AV_PIX_FMT_P010LE && !s->name) {
++        s->name = ff_AMediaCodecList_getCodecNameByType(codec_mime,
++                        ff_AMediaCodecProfile_getProfileFromAVCodecContext(avctx),
++                        COLOR_FormatYUVP010, 1, avctx);
++        if (!s->name) {
++            av_log(avctx, AV_LOG_ERROR, "No encoder for type %s takes P010\n", codec_mime);
++            return AVERROR(ENOSYS);
++        }
++    }
++
+     if (s->name)
+         s->codec = ff_AMediaCodec_createCodecByName(s->name, s->use_ndk_codec);
+     else
+@@ -824,7 +882,9 @@ static int mediacodec_send(AVCodecContext *avctx,
+ 
+     if (frame) {
+         input_buf = ff_AMediaCodec_getInputBuffer(codec, index, &input_size);
+-        copy_frame_to_buffer(avctx, frame, input_buf, input_size);
++        ret = copy_frame_to_buffer(avctx, frame, input_buf, input_size);
++        if (ret < 0)
++            return ret;
+ 
+         pts = av_rescale_q(frame->pts, avctx->time_base, AV_TIME_BASE_Q);
+     } else {
