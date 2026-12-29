@@ -417,6 +417,7 @@ const BESIDE_US: i64 = 1_000_000;
 
 const SAME_SENTENCE_GAP_US: i64 = 200_000;
 const LONGER_THAN_A_CLICK_US: i64 = 60_000;
+const LISTENED_PAST_AN_EDGE_US: i64 = SAME_SENTENCE_GAP_US + LONGER_THAN_A_CLICK_US;
 const ROOM_BESIDE_UNWRITTEN_WORDS_US: i64 = 80_000;
 
 /// Pauses each thread listens to at least; an hour of talk has hundreds, and the Transcript panel waits for them.
@@ -472,8 +473,8 @@ pub fn clear_of_voice(
         let clear_edges = || level(&[&before[before.len() - 2..], &after[..2]].concat()) <= outside;
         if beside.is_empty()
             || clear_edges()
-                && !soon(r.start_us, (r.start_us + SAME_SENTENCE_GAP_US).min(r.end_us))
-                && !soon((r.end_us - SAME_SENTENCE_GAP_US).max(r.start_us), r.end_us)
+                && !soon(r.start_us, (r.start_us + LISTENED_PAST_AN_EDGE_US).min(r.end_us))
+                && !soon((r.end_us - LISTENED_PAST_AN_EDGE_US).max(r.start_us), r.end_us)
         {
             return Some(r);
         }
@@ -486,7 +487,7 @@ pub fn clear_of_voice(
         let nearest = edges().filter(|&e| e <= r.end_us).max().map_or(first, block).max(first);
         let (mut a, mut b, mut outside_voice) = (first, last, None);
         let levels = inputs::levels(&power);
-        let soon = (SAME_SENTENCE_GAP_US / inputs::LEVEL_BLOCK_US) as usize;
+        let soon = (LISTENED_PAST_AN_EDGE_US / inputs::LEVEL_BLOCK_US) as usize;
         let (mut left_voice, mut right_voice) = (false, false);
         let with_room = |r: TimeRange, left: bool, right: bool| {
             let spare = r.end_us - r.start_us - SHORTEST_CUT_US;
