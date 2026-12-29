@@ -4117,7 +4117,7 @@ dependencies = [
 
 [[package]]
 name = "nuzky-mobile"
-version = "0.1.22-alpha"
+version = "0.1.22"
 dependencies = [
  "anyhow",
  "libc",

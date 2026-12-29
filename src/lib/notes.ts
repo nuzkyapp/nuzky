@@ -1,4 +1,4 @@
-/** What a released version brought, from its notes (`src/whats-new/<version>.md`), as the computer and the phone read them. */
+/** What a released version brought, from its notes: `src/whats-new/<version>.md` on the computer, `mobile/whats-new/<version>.md` on the phone. */
 export type Notes = { version: string; date: string | null; added: string[]; fixes: string[] };
 
 /** A notes file: a `date:` between `---` lines, then a list under `## What's new` and one under `## Fixes`. */
@@ -29,21 +29,6 @@ export function compareVersions(a: string, b: string): number {
   if (preA === undefined) return 1;
   if (preB === undefined) return -1;
   return preA < preB ? -1 : 1;
-}
-
-/** What the phone shows of a version's notes, by how each entry starts: the entry as it is, none of it when it is only
- * about the computer, or the phone's own words where the computer's name its keys and places. */
-export type PhoneNotes = Record<string, boolean | string>;
-
-/** The notes the phone shows; an entry `choice` does not name stays out. */
-export function notesOnPhone(notes: Notes, choice: PhoneNotes): Notes {
-  const chosen = Object.entries(choice);
-  const shown = (items: string[]) =>
-    items.flatMap((item) => {
-      const kept = chosen.find(([start]) => item.replace(/^\*\*/, "").startsWith(start))?.[1];
-      return kept === true ? [item] : kept ? [kept] : [];
-    });
-  return { ...notes, added: shown(notes.added), fixes: shown(notes.fixes) };
 }
 
 export const isVersion = (v: unknown): v is string => typeof v === "string" && /^\d+(\.\d+)*(-[\w.]+)?$/.test(v);

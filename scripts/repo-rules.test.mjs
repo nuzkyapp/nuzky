@@ -90,11 +90,12 @@ test('every MCP tool is in the agent guide and in a test of the real binary', ()
   assert.deepEqual(untested, [], `no test in crates/cli/tests calls ${untested.join(', ')} through the real nuzky binary`);
 });
 
-test("the phone app has the workspace's version", () => {
-  const workspace = read('Cargo.toml').match(/^version = "([^"]+)"/m)[1];
-  const phone = JSON.parse(read('mobile/app.json')).expo.version;
+test('the phone app and its engine have the same version', () => {
+  const app = JSON.parse(read('mobile/app.json')).expo.version;
+  const engine = read('crates/mobile/Cargo.toml').match(/^version = "([^"]+)"/m)?.[1];
   // The stores take only numbers and dots.
-  assert.equal(phone, workspace.split('-')[0], `mobile/app.json says ${phone} and Cargo.toml ${workspace}: Settings and bug reports on the phone show the version of the engine`);
+  assert.match(app, /^\d+\.\d+\.\d+$/, `mobile/app.json says ${app}: the stores take only three numbers`);
+  assert.equal(engine, app, `mobile/app.json says ${app} and crates/mobile/Cargo.toml ${engine}: the stores show the first, Settings and bug reports on the phone the second`);
 });
 
 // Programs that are not started for the user: Nuzky itself and the system's own tools on macOS and Windows.
