@@ -348,11 +348,12 @@ mod tests {
 
     #[test]
     fn a_video_that_was_away_where_the_project_comes_from_stays_known_here() {
+        let away = std::env::temp_dir().join("nuzky-drive-that-is-away").join("clip.mp4");
         let mut project = Project::new("Trip");
         project.assets.push(nuzky_engine::model::Asset {
             id: "a".into(),
             name: "clip.mp4".into(),
-            path: "/drive/nowhere/clip.mp4".into(),
+            path: away.to_string_lossy().into_owned(),
             duration_us: 1_000_000,
             width: 1080,
             height: 1920,
@@ -360,12 +361,12 @@ mod tests {
             ..Default::default()
         });
         let note = Note { bytes: 9, modified: 1, key: format!("9-{}", "a".repeat(40)) };
-        let read_before = Notes::from([(PathBuf::from("/drive/nowhere/clip.mp4"), note)]);
+        let read_before = Notes::from([(away.clone(), note)]);
         for mut notes in [Notes::new(), read_before] {
             let carried = carry(&project, &mut notes).unwrap();
             assert!(carried.at_hand().is_empty());
             let land = |replaced: Option<&Project>| land(carried.body.clone(), |_| None, replaced).unwrap();
-            assert_eq!(land(Some(&project)).assets[0].path, "/drive/nowhere/clip.mp4");
+            assert_eq!(Path::new(&land(Some(&project)).assets[0].path), away);
             assert!(Path::new(&land(None).assets[0].path).ends_with("lost/clip.mp4"));
         }
     }
