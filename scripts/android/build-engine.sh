@@ -6,7 +6,7 @@ API=26
 SDK="$HOME/Library/Android/sdk"
 NDK="${ANDROID_NDK_HOME:-$SDK/ndk/27.1.12297006}"
 TOOLCHAIN="$NDK/toolchains/llvm/prebuilt/darwin-x86_64"
-FFMPEG="$HOME/.cache/nuzky/deps/ffmpeg-android-8.1.3-dav1d-lame/arm64-v8a"
+FFMPEG="$HOME/.cache/nuzky/deps/ffmpeg-android-8.1.3-dav1d-lame-p010/arm64-v8a"
 MODULE=mobile/modules/nuzky-engine/android
 OUT="$MODULE/src/main/jniLibs/arm64-v8a"
 [ -f "$FFMPEG/lib/libavcodec.a" ] || bash scripts/android/build-ffmpeg.sh

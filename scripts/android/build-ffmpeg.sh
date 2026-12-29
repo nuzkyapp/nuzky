@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # Builds LGPL FFmpeg static libraries for Android arm64-v8a, with MediaCodec for hardware video,
-# dav1d for AV1 and LAME for MP3.
+# dav1d for AV1 and LAME for MP3. ffmpeg-p010.patch hands MediaCodec's encoders 10-bit frames, which HDR needs and
+# FFmpeg does not do by itself.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
 VERSION=8.1.3
 SHA256=7138d28c96d9d3e3af4ee3d8cad72741f8ffb40da90c1112235dea3ecd3178a3
 API=26
-ROOT="$HOME/.cache/nuzky/deps/ffmpeg-android-$VERSION-dav1d-lame"
+ROOT="$HOME/.cache/nuzky/deps/ffmpeg-android-$VERSION-dav1d-lame-p010"
 ARCHIVE="$ROOT/ffmpeg-$VERSION.tar.xz"
 PREFIX="$ROOT/arm64-v8a"
 WORK="$ROOT/build/arm64-v8a"
@@ -25,6 +26,7 @@ else
   rm -rf "$WORK"
   mkdir -p "$WORK"
   tar -xf "$ARCHIVE" -C "$WORK" --strip-components=1
+  patch -d "$WORK" -p1 <scripts/android/ffmpeg-p010.patch
   bash scripts/build-dav1d.sh "$PREFIX" android "$TOOLCHAIN/bin/llvm-ar" "$TOOLCHAIN/bin/llvm-strip" \
     "$TOOLCHAIN/bin/aarch64-linux-android$API-clang"
   bash scripts/build-lame.sh "$PREFIX" aarch64-linux-android "$TOOLCHAIN/bin/llvm-ar" "$TOOLCHAIN/bin/llvm-ranlib" \

@@ -146,10 +146,8 @@ impl Target {
     /// The first hardware encoder that opens for this video.
     pub(crate) fn hardware(&self) -> Option<ff::Codec> {
         init();
-        // FFmpeg gives Android's encoders only 8-bit frames.
-        let deep = |name: &str| !self.hdr || !name.ends_with("_mediacodec");
-        let names = self.codec.hardware().iter().filter(|name| deep(name));
-        names.filter_map(|name| ff::encoder::find_by_name(name)).find(|codec| self.opens(*codec))
+        let built = self.codec.hardware().iter().filter_map(|name| ff::encoder::find_by_name(name));
+        built.into_iter().find(|codec| self.opens(*codec))
     }
 
     fn opens(&self, codec: ff::Codec) -> bool {
