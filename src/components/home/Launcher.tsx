@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { ChevronRight, FolderOpen, LayoutGrid, Loader2, Lock, Search, Sparkles, TriangleAlert, Upload } from "lucide-react";
 import {
   blocked,
@@ -240,7 +240,7 @@ export function Launcher() {
     "all",
     "All projects",
     () => {
-      useLibrary.setState({ page: "projects", filter: "all", selection: [] });
+      useLibrary.setState({ page: "projects", filter: "all", selection: [], handoffQuery: "" });
       showHome();
     },
     projects?.length,
@@ -473,6 +473,7 @@ export function Launcher() {
     }
   };
 
+  const keepFocusInField = (e: MouseEvent) => e.target !== input.current && e.preventDefault();
   let index = 0;
   const option = (option: Option, i: number) => (
     <div
@@ -500,6 +501,7 @@ export function Launcher() {
           role="dialog"
           aria-modal
           aria-label="Projects"
+          onMouseDown={keepFocusInField}
           className="dialog-in overlay overlay-thick pointer-events-auto flex max-h-[calc(100vh-min(120px,14vh)-24px)] w-[640px] max-w-full flex-col overflow-hidden rounded-[14px] bg-[#1a1a1d] shadow-[inset_0_1px_0_rgb(255_255_255/.08),inset_0_0_0_1px_rgb(255_255_255/.12),0_1px_3px_rgb(0_0_0/.35),0_24px_56px_rgb(0_0_0/.55)]"
         >
           <label className="flex h-14 shrink-0 items-center gap-3 border-b border-white/[.07] px-[18px]">
