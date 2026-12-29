@@ -999,6 +999,7 @@ const MODELS = {
 
 const ASKED = { vision: "visionModelQuestion", scene: "sceneModelQuestion", separation: "separationModelQuestion", enhance: "enhanceModelQuestion", object: "objectModelQuestion", voice: "voiceModelQuestion" } as const;
 const GETTING = { vision: "visionModelJob", scene: "sceneModelJob", separation: "separationModelJob", enhance: "enhanceModelJob", object: "objectModelJob", voice: "voiceModelJob" } as const;
+const MODEL_KINDS = Object.keys(ASKED) as (keyof typeof ASKED)[];
 
 /** An agent's job waits for the face and person, the scene, the voice separation or the enhancing model, or for a voice: Download here, and the agent goes on once they are in. */
 function ModelsQuestion({ kind }: { kind: keyof typeof MODELS }) {
@@ -1096,6 +1097,8 @@ function Conversation() {
   const startedAt = useAgent((s) => s.startedAt);
   const scroller = useRef<HTMLDivElement>(null);
   const pinned = useRef(true);
+  const modelCard = useEditor((s) => MODEL_KINDS.some((kind) => s[ASKED[kind]] || s.jobs[s[GETTING[kind]] ?? ""]?.status === "running"));
+  const hasLatest = items.length > 0 || (project && modelCard);
   // The timeline, the preview and buttons take the pointer without clearing the page's text selection, which would keep Cmd+C on the chat text.
   useEffect(() => {
     const dropChatSelection = (e: PointerEvent) => {
@@ -1110,23 +1113,24 @@ function Conversation() {
   const [scrolledUp, setScrolledUp] = useState(false);
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && pinned.current) el.scrollTop = el.scrollHeight;
-  }, [items, visionQuestion, sceneQuestion, separationQuestion, enhanceQuestion, objectQuestion, voiceQuestion, working]);
+    if (el && hasLatest && pinned.current) el.scrollTop = el.scrollHeight;
+  }, [hasLatest, items, visionQuestion, sceneQuestion, separationQuestion, enhanceQuestion, objectQuestion, voiceQuestion, working]);
   const member = useAgent((s) => s.member);
   // Another agent's tab opens at what it does now.
   useLayoutEffect(() => {
     pinned.current = true;
-    if (scroller.current) scroller.current.scrollTop = scroller.current.scrollHeight;
-  }, [member]);
+    setScrolledUp(false);
+    if (scroller.current) scroller.current.scrollTop = hasLatest ? scroller.current.scrollHeight : 0;
+  }, [member, hasLatest]);
   useEffect(() => {
     const el = scroller.current;
-    if (!el) return;
+    if (!el || !hasLatest) return;
     const keepBottom = new ResizeObserver(() => {
       if (pinned.current) el.scrollTop = el.scrollHeight;
     });
     keepBottom.observe(el);
     return () => keepBottom.disconnect();
-  }, []);
+  }, [hasLatest]);
   const toLatest = () => {
     const el = scroller.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -1156,6 +1160,7 @@ function Conversation() {
       <div
         ref={scroller}
         onScroll={(e) => {
+          if (!hasLatest) return;
           const el = e.currentTarget;
           pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
           setScrolledUp(!pinned.current);

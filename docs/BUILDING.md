@@ -319,6 +319,8 @@ node scripts/build-bundles.mjs
 
 The script puts each FFmpeg DLL next to `nuzky-app.exe` in the NSIS installer. This lets the Windows loader resolve FFmpeg before Rust starts, without a runtime PATH change or a machine-wide FFmpeg installation. Tauri also bundles the Visual C++ runtime; its default WebView2 installer downloads the runtime if missing, so first installation may require internet. The installer is not Authenticode signed and can trigger SmartScreen.
 
+The uninstaller keeps the user's data. With **Delete the application data** checked it first asks, with No as the default, as `%APPDATA%\nuzky` holds the projects, the voice-overs and the videos from the phone or YouTube; Yes deletes that folder and the cache in `%LOCALAPPDATA%\nuzky` (`src-tauri/windows-installer.nsh`). An update and a silent uninstall never delete them.
+
 ## What ffmpeg-sys-next actually reads
 
 Inspected `~/.cargo/registry/src/*/ffmpeg-sys-next-9.1.1/build.rs`, particularly `main()` and `link_to_libraries()`:
