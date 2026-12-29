@@ -657,6 +657,7 @@ mod tests {
         host.session.undo().unwrap();
         let (_, _, removed_us) = cut(&host, &shown.key, pauses(Some(vec![2])), PAUSES, None).unwrap();
         assert_eq!(removed_us, 300_000);
+        drop(host);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
