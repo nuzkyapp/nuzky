@@ -4,7 +4,7 @@ import { hash, verify, type Options as ArgonOptions } from "@node-rs/argon2";
 import { betterAuth } from "better-auth";
 import { APIError, createAuthMiddleware } from "better-auth/api";
 import { emailOTP, genericOAuth, haveIBeenPwned, jwt } from "better-auth/plugins";
-import { appleProvider } from "./apple";
+import { appleProvider, appleRevocation } from "./apple";
 import type { Config } from "./config";
 import { devices } from "./device-endpoints";
 import { FRESH_SIGN_IN_SECONDS } from "./fresh";
@@ -161,6 +161,7 @@ export function createAuth(config: Config, database: DatabaseSync, mail: Mailer)
       haveIBeenPwned({
         customPasswordCompromisedMessage: "This password has appeared in a data leak. Choose a different one.",
       }),
+      ...(config.apple ? [appleRevocation(config.apple)] : []),
       sync(database, CLIENT_ID),
       devices(database, CLIENT_ID),
       link(database, CLIENT_ID, AUTHORIZATION_CODE_SECONDS),

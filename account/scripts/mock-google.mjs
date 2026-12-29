@@ -54,7 +54,11 @@ async function listen(server, issuer) {
   return {
     url,
     discoveryUrl: `${url}/.well-known/openid-configuration`,
-    stop: () => new Promise((resolve) => server.close(resolve)),
+    stop: () =>
+      new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+      }),
   };
 }
 
@@ -78,7 +82,9 @@ function clientSecretProblem(secret, { clientId, teamId, keyId, publicKey }) {
 
 /**
  * Apple as the account server meets it: its page posts the code to the callback, with the name only the first time an
- * address signs in, and its token endpoint takes only a client secret signed with the key given to the server.
+ * address signs in, and its token and revocation endpoints take only a client secret signed with the key given to the
+ * server. `GET /revocations` answers the refresh tokens it issued and the ones it revoked, and with `?answer=refuse` or
+ * `?answer=never` it does so to the revocations that follow.
  */
 export async function startMockApple({ clientId, teamId, keyId }) {
   const { privateKey, publicKey: publicPem } = generateKeyPairSync("ec", {
@@ -89,7 +95,9 @@ export async function startMockApple({ clientId, teamId, keyId }) {
   const publicKey = createPublicKey(publicPem);
   const issuer = new OAuth2Issuer();
   await issuer.keys.generate("RS256");
-  const service = new OAuth2Service(issuer);
+  const service = new OAuth2Service(issuer, { revoke: "/auth/revoke" });
+  const revocations = { issued: [], revoked: [] };
+  let answering = "revoke";
   const consents = new Map();
   const known = new Set();
 
@@ -107,10 +115,25 @@ export async function startMockApple({ clientId, teamId, keyId }) {
   });
   service.on("beforeResponse", (response, req) => {
     const problem = clientSecretProblem(req.body?.client_secret, { clientId, teamId, keyId, publicKey });
-    if (!problem && consents.delete(req.body?.code)) return;
+    if (!problem && consents.delete(req.body?.code)) {
+      revocations.issued.push(response.body.refresh_token);
+      return;
+    }
     response.statusCode = 400;
     response.body = { error: problem ? "invalid_client" : "invalid_grant", error_description: problem ?? "unknown code" };
   });
+
+  async function revoke(req, res) {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const form = new URLSearchParams(Buffer.concat(chunks).toString("utf8"));
+    const asked = form.get("client_id") === clientId && form.get("token_type_hint") === "refresh_token";
+    const problem = clientSecretProblem(form.get("client_secret"), { clientId, teamId, keyId, publicKey });
+    if (answering === "never") return;
+    if (asked && !problem && answering === "revoke") revocations.revoked.push(form.get("token"));
+    res.writeHead(asked && !problem && answering === "revoke" ? 200 : 400);
+    res.end();
+  }
 
   function postingPage(callback) {
     const escape = (text) => text.replaceAll("&", "&amp;").replaceAll('"', "&quot;");
@@ -121,6 +144,12 @@ export async function startMockApple({ clientId, teamId, keyId }) {
 
   const server = createServer((req, res) => {
     const { pathname, searchParams } = new URL(req.url ?? "/", "http://localhost");
+    if (pathname === "/revocations") {
+      answering = searchParams.get("answer") ?? answering;
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify(revocations));
+    }
+    if (pathname === "/auth/revoke" && req.method === "POST") return revoke(req, res);
     if (pathname !== "/authorize") return service.requestHandler(req, res);
     if (searchParams.get("response_mode") !== "form_post" || searchParams.get("client_id") !== clientId) {
       res.writeHead(400, { "content-type": "text/plain" });

@@ -110,6 +110,7 @@ The list answers `{"account": {"createdAt": "<ISO 8601>"}, "devices": [{"id", "n
 - Telemetry is kept in its own `telemetry.db` beside `account.db` and is not backed up. A row holds the SHA-256 of the install id, never the id, with the kind, the time, the version, the system and the event's data, and nothing ties it to an account. No address, header or cookie is stored, the per-address limit is counted in memory only, and Caddy does not log `/api/telemetry*`. Rows are deleted 90 days after they arrived.
 - `/admin` shows the telemetry of the last 7 or 30 days to a browser signed in with an address in `ADMIN_EMAILS`. Everyone else gets a 404.
 - `/account` shows who is signed in, changes the password (or sets the first one), signs this browser out and deletes the account. Deleting and setting a password need a sign-in from the last 10 minutes. Deleting removes the sessions, linked accounts and OAuth tokens, so the app's next refresh gets `invalid_grant`.
+- Deleting an account that signs in with Apple first revokes its refresh token at the `revocation_endpoint` Apple's discovery names, as App Review guideline 5.1.1(v) asks. When Apple refuses or takes more than 4 seconds, the server logs that without the token or address and deletes the account all the same.
 
 ## Development
 
@@ -139,7 +140,7 @@ Everything else goes to stderr. SIGTERM or SIGINT stops the server and the mocks
 
 The mock Google signs in as the address in `login_hint` on its authorize URL, `google-user@example.com` without one, with `email_verified: true` and the name before the `@`. It also answers the Have I Been Pwned range API, where only `password1234` is leaked.
 
-The mock Apple does the same with `login_hint`, `apple-user@privaterelay.appleid.com` without one, and `email_verified=false` on its authorize URL makes it not vouch for the address. It answers with a page whose form posts to the callback, with the name Ada Appleseed the first time an address signs in, and its token endpoint takes only a client secret signed with the server's key for that request.
+The mock Apple does the same with `login_hint`, `apple-user@privaterelay.appleid.com` without one, and `email_verified=false` on its authorize URL makes it not vouch for the address. It answers with a page whose form posts to the callback, with the name Ada Appleseed the first time an address signs in, and its token endpoint takes only a client secret signed with the server's key for that request. `/auth/revoke` takes the same. `GET <apple>/revocations` answers `{"issued": […], "revoked": […]}`, the refresh tokens it gave out and the ones revoked; `?answer=refuse` or `?answer=never` makes it refuse or never answer the next ones, and `?answer=revoke` ends that.
 
 ### Signing in by email without JavaScript
 

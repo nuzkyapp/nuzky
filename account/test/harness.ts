@@ -187,7 +187,8 @@ export function authorizeUrl(base: string, redirectUri: string, extra: Record<st
   return { url: `${base}/api/auth/oauth2/authorize?${params}`, verifier, state };
 }
 
-export function loopback(port = 49152 + Math.floor(Math.random() * 10000)) {
+/** The app's address, on a port below the ones the system gives the servers of the tests. */
+export function loopback(port = 20000 + Math.floor(Math.random() * 10000)) {
   return `http://127.0.0.1:${port}/auth/callback`;
 }
 

@@ -5,7 +5,9 @@ import {
   Browser,
   exchange,
   loopback,
+  openDatabase,
   rawRequest,
+  refresh,
   signInByCode,
   startStack,
   unconfirmedAccount,
@@ -177,6 +179,11 @@ describe("Google", () => {
   });
 });
 
+async function revocations(answer?: string) {
+  const response = await fetch(`${stack.apple}/revocations${answer ? `?answer=${answer}` : ""}`);
+  return (await response.json()) as { issued: string[]; revoked: string[] };
+}
+
 describe("Apple", () => {
   test("signs in on the computer and the phone, keeps the name Apple tells once and joins the account of the same address", async () => {
     const email = uniqueEmail("apple");
@@ -194,6 +201,30 @@ describe("Apple", () => {
     }
     const page = await (await browser.get("/account")).text();
     assert.ok(page.includes("Apple, Google, or an emailed code"), "the account page names every way to sign in");
+
+    const { issued } = await revocations();
+    const database = openDatabase(stack);
+    const kept = database.prepare("SELECT refreshToken FROM account WHERE providerId = 'apple' ORDER BY updatedAt DESC LIMIT 1").get() as { refreshToken: string };
+    database.close();
+    assert.ok(kept.refreshToken && !kept.refreshToken.includes(issued.at(-1)!), "Apple's token is kept encrypted");
+    assert.equal((await browser.post("/api/auth/delete-user", {})).status, 200);
+    assert.deepEqual((await revocations()).revoked, [issued.at(-1)], "deleting the account ends its sign-in at Apple");
+  });
+
+  test("an account is deleted soon also when Apple refuses to end its sign-in or never answers", async () => {
+    try {
+      for (const answer of ["refuse", "never"]) {
+        const browser = new Browser(stack.url);
+        const { tokens } = await signInWith("apple", browser, uniqueEmail(answer));
+        await revocations(answer);
+        const started = Date.now();
+        assert.equal((await browser.post("/api/auth/delete-user", {})).status, 200, answer);
+        assert.ok(Date.now() - started < 6000, `${answer}: ${Date.now() - started} ms`);
+        assert.equal((await refresh(stack.url, tokens.refresh_token)).body.error, "invalid_grant");
+      }
+    } finally {
+      await revocations("revoke");
+    }
   });
 
   test("an answer from Apple counts only in the browser that asked, and only as a posted form", async () => {
