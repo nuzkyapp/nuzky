@@ -89,7 +89,7 @@ Read Nuzky's editing guide by topic: the steps, numbers and exact edits. Read a 
 - cover: a cover or YouTube thumbnail
 - reels: several reels from one recording
 - chapters: chapters or a YouTube description
-- timelines: get_state lists timelines, another format in the same project
+- timelines: get_state lists timelines, a short or other format in the project
 - hooks: a file per recorded hook
 - moment: a part of the video as its own file
 - editors: the cut for Premiere, Final Cut or Resolve
@@ -120,7 +120,7 @@ Read Nuzky's editing guide by topic: the steps, numbers and exact edits. Read a 
 - enhance: small or soft footage
 - speed: a freeze frame, speed, a ramp, slow motion, reverse
 - fit-length: a length the user names
-- asides: self-talk, words to the crew or the editor
+- asides: self-talk, words to the crew or editor
 - speed-through-waits: waits in a screen recording, also where nobody speaks
 - cold-open: a hook from later in the video
 - punch-in: where and how long, where the face goes

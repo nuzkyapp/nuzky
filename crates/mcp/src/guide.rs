@@ -85,7 +85,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "timelines",
         "Several timelines in one project",
-        "get_state lists timelines, another format in the same project",
+        "get_state lists timelines, a short or other format in the project",
         &["apply_edits"],
     ),
     topic("hooks", "Hook variants", "a file per recorded hook", &["export_video"]),
@@ -234,7 +234,7 @@ macro_rules! skill {
 
 pub(crate) const SKILLS: &[Skill] = &[
     skill!("fit-length", "a length the user names", &["edit_transcript"]),
-    skill!("asides", "self-talk, words to the crew or the editor", &[]),
+    skill!("asides", "self-talk, words to the crew or editor", &[]),
     skill!(
         "speed-through-waits",
         "waits in a screen recording, also where nobody speaks",
