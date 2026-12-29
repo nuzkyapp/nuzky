@@ -22,13 +22,13 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "cut",
         "Cut slips and pauses, then caption",
-        "a rough cut by words with captions and export, in one call",
+        "a rough cut by words with captions and export in one call, jump cuts",
         &["analyze", "rough_cut"],
     ),
     topic(
         "cut-steps",
         "Cut step by step",
-        "cutting and exporting step by step, when rough_cut does not fit",
+        "the cut step by step, when rough_cut does not fit",
         &[
             "edit_transcript",
             "get_waveform",
@@ -54,7 +54,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "restore",
         "Bring cuts back and choose another take",
-        "bringing cuts back, another take of a sentence, cuts that feel more natural or tighter",
+        "cuts brought back, another take, looser or tighter cuts",
         &["analyze", "choose_take", "set_cut_level", "apply_edits"],
     ),
     topic("translate", "Captions in another language", "captions in a second language", &["translate_captions"]),
@@ -66,12 +66,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     ),
     topic("footage", "See the footage", "finding where something happens", &[]),
     topic("clips", "Know each clip", "what a file holds: when recorded, frames, objects", &["frame_sheet"]),
-    topic(
-        "cut-list",
-        "A list of the cuts",
-        "each cut's words and what is over it, cuts as JSON or in a file",
-        &["get_cuts"],
-    ),
+    topic("cut-list", "A list of the cuts", "each cut's words and what is over it, as JSON too", &["get_cuts"]),
     topic(
         "reframe",
         "Wide footage for a reel",
@@ -90,7 +85,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "timelines",
         "Several timelines in one project",
-        "get_state lists timelines, a short or another format in the same project",
+        "get_state lists timelines, a short or other format in the project",
         &["apply_edits"],
     ),
     topic("hooks", "Hook variants", "a file per recorded hook", &["export_video"]),
@@ -98,7 +93,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "editors",
         "Finish the cut in another editor",
-        "the cut for Premiere Pro, Final Cut Pro or Resolve",
+        "the cut for Premiere, Final Cut or Resolve",
         &["export_timeline"],
     ),
     topic(
@@ -110,7 +105,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "titles",
         "Titles and text styles",
-        "a title or a named text or caption look",
+        "a title, one behind a person, a named look",
         &["apply_edits", "text_styles"],
     ),
     topic(
@@ -122,7 +117,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "broll",
         "B-roll and picture in picture",
-        "B-roll, a web or generated picture, stickers",
+        "B-roll, cutaways, a web or generated picture, stickers",
         &["apply_edits", "find_broll", "import_web_image", "inspect_image", "add_sticker"],
     ),
     topic(
@@ -154,7 +149,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "voiceover",
         "A script for a voiceover, or a voice that reads it",
-        "a script to read over the video, or a voice that reads it aloud",
+        "a script, or a voice that reads it",
         &["add_speech", "apply_edits"],
     ),
     topic(
@@ -188,7 +183,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "copy",
         "Repeat, restyle and replace clips",
-        "repeating clips, a copy as a layer, copying a look, other media in a clip",
+        "clips repeated, a copy as a layer, a look copied, other media in a clip",
         &["apply_edits"],
     ),
     topic(
@@ -212,7 +207,7 @@ pub(crate) const TOPICS: &[Topic] = &[
     topic(
         "speed",
         "Freeze, speed, slow motion and reverse",
-        "a freeze frame, speed, slow motion, reverse",
+        "a freeze frame, speed, a ramp, slow motion, reverse",
         &["apply_edits"],
     ),
 ];
@@ -238,21 +233,31 @@ macro_rules! skill {
 }
 
 pub(crate) const SKILLS: &[Skill] = &[
-    skill!("fit-length", "cutting to a length the user names", &["edit_transcript"]),
-    skill!("asides", "muttered self-talk, directions to the crew, notes to the editor", &[]),
+    skill!("fit-length", "a length the user names", &["edit_transcript"]),
+    skill!("asides", "self-talk, words to the crew or editor", &[]),
     skill!(
         "speed-through-waits",
-        "waits in a screen recording (a build, an install, loading), and cutting one where nobody speaks",
+        "waits in a screen recording, also where nobody speaks",
         &["frame_sheet", "analyze", "apply_edits"]
     ),
-    skill!("cold-open", "a hook or cold open from later in the video", &["quiet_point", "apply_edits", "get_waveform"]),
-    skill!("punch-in", "where and how long to punch in, where the face goes", &["apply_zooms"]),
+    skill!("cold-open", "a hook from later in the video", &["quiet_point", "apply_edits", "get_waveform"]),
+    skill!("punch-in", "where and how long, where the face goes", &["apply_zooms"]),
     skill!("choosing-transitions", "whether a cut needs a transition", &["get_waveform"]),
-    skill!("color-match", "clips from different cameras that should look alike", &["frame_sheet", "apply_edits"]),
+    skill!(
+        "cuts-between-shots",
+        "several shots; J-, L-, match, smash and invisible cuts, cut on action, cross-cutting, montage, whip pan",
+        &["frame_sheet", "apply_edits"]
+    ),
+    skill!("color-match", "clips that should match, a mood by colour", &["frame_sheet", "apply_edits"]),
     skill!(
         "frame-screen",
         "a screen recording too small to read",
         &["zoom_on_clicks", "frame_sheet", "quiet_point", "track_object", "follow_object", "reframe", "apply_edits"]
+    ),
+    skill!(
+        "sound-design",
+        "a silent beat, sounds of the place and of what moves",
+        &["mix_sound", "search_sounds", "add_sound", "frame_sheet", "apply_edits"]
     ),
     skill!("sponsor-segue", "a sponsor segment recorded apart", &["quiet_point", "apply_edits", "get_waveform"]),
     skill!(
