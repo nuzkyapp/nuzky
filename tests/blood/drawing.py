@@ -170,8 +170,7 @@ def scene_3d():
             values = lambda s: next(c["content"].get("values") for c in clips(s) if c["id"] == made)
             app.until("the number", lambda s: values(s) == {"degrees": 12})
             dial, corner = (0.4, 0.4, 0.6, 0.6), (0.05, 0.05, 0.2, 0.2)
-            colder = app.becomes(lambda p: changed(shown, p, dial) > 0.02, "the typed number")
-            assert changed(shown, colder, corner) < 0.01
+            colder = app.becomes(lambda p: changed(shown, p, dial) > 0.02 and changed(shown, p, corner) < 0.01, "the typed number, and only that,")
             app.key("Space")
             app.until("playing on", lambda s: s["timeUs"] > 5 * SECOND)
             app.key("Space")
