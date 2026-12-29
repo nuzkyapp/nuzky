@@ -1,4 +1,24 @@
 {
+  "0.1.23-alpha": {
+    "A redesigned editor": false,
+    "Lock a track": "**Locked tracks.** A track you lock on the computer stays as it is on the phone too. Tap one of its clips to unlock it.",
+    "Flip a clip": false,
+    "Crop right in the preview": false,
+    "The Noir look": "**The Noir look.** A dark, cool room with you in your own colors, thin white captions with one large word, and a few giant words behind your head. Ask the AI to edit the video in the Noir look, with the accent color you want. The caption style Noir works on its own too.",
+    "Reels without an AI": false,
+    "Make a sound with ChatGPT": false,
+    "Fewer preview copies": "**Old preview copies go by themselves.** The lighter copies Nuzky makes for the preview are deleted when unused for 30 days, and so are the longest unused ones when all of them take too much space. Your original videos are never touched.",
+    "Remove retakes and pauses no longer cuts sentences": true,
+    "Remove retakes and pauses no longer cuts into": true,
+    "A video is transcribed in the language spoken": "A video is transcribed in the language spoken in it, not the phone's, unless you pick a language. When the chosen model gets too many words wrong in that language, Nuzky offers a better one before it starts.",
+    "Before an export replaces files": false,
+    "Cancelling an export says so": false,
+    "Space plays the video": false,
+    "Suggest zooms shows its progress": false,
+    "Opening the first video on a Mac": false,
+    "Windows": false,
+    "Linux": false
+  },
   "0.1.22-alpha": {
     "Several videos in one project": "**Several videos in one project.** A project made on the computer can hold several timelines, such as a long video and its vertical shorts. The phone names the one that is open and switches between them. Adding, renaming and deleting them is done on the computer.",
     "Read text aloud": false,

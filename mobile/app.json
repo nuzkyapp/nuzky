@@ -2,7 +2,7 @@
   "expo": {
     "name": "Nuzky",
     "slug": "nuzky",
-    "version": "0.1.22",
+    "version": "0.1.23",
     "orientation": "default",
     "userInterfaceStyle": "dark",
     "backgroundColor": "#060607",
