@@ -6,8 +6,6 @@ priv const TAB_NAME_MOST: u64 = 100
 /// How far a tab is dragged before it moves, so a click with a shaky hand stays a click.
 priv const TAB_DRAG: f32 = 4.0
 priv const EMPTY_ONE: str = "Add something to this timeline first"
-priv const NEW_MENU: str = "new-timeline"
-priv const ALL_MENU: str = "all-timelines"
 
 struct TabDrag { id: str, to: Option<u64>, x: f32 }
 

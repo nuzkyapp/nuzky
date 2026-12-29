@@ -46,7 +46,8 @@ fn App.go(a: App, name: str, move chore: Chore) needs { Working } {
 
 priv fn watched_chore(move t: Task<Chore>) needs { Around } {
     let left = t.app.witness()
-    let _ = nz.app.jobs.catching<Task<Chore>, ()>(left.state, "shell", move t, { move w => w.answer({ move t => done(move t) }) }).is_ok()
+    let ended = nz.app.jobs.catching<Task<Chore>, ()>("shell", move t, { move w => w.answer({ move t => done(move t) }) })
+    if ended.is_err() { left.saw_a_bug() }
     Witness.release(move left)
 }
 

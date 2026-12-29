@@ -158,15 +158,34 @@ priv fn known(store: nz.session.transcripts.TranscriptStore, asset: nz.model.Ass
 
 priv fn work_apart(move w: Work) needs { nz.mcp.Around } {
     let Work { ticket, memories, store, held, cache, assets, skipped, unchanged, language, model, files } = move w
-    let nz.mcp.Memories { session, agent, engine, graphics, vision, mcp, fonts } = move memories
+    let begun = try ticket.begin()
     let todo = Todo { cache, assets, skipped, unchanged, language, model, files }
-    let result = provide {
+    let given = Inside { begun, progress: ticket.progress(), cancel: ticket.cancel(), memories: move memories, store: move store, held: move held, todo }
+    nz.session.jobs.Ticket.finish(move ticket, nz.mcp.works.guarded("transcription", move given, { move w => w.answer({ move i => inside(move i) }) }))
+}
+
+priv struct Inside {
+    begun: Result<(), nz.model.Error>
+    progress: nz.session.jobs.Progress
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>
+    memories: nz.mcp.Memories
+    store: nz.session.transcripts.TranscriptStore
+    held: std.sync.Shared<std.sync.Mutex<nz.mcp.Held>>
+    todo: Todo
+}
+
+priv fn inside(move i: Inside) -> Result<nz.serde.Value, nz.model.Error> needs { nz.mcp.Around } {
+    let Inside { begun, progress, cancel, memories, store, held, todo } = move i
+    let nz.mcp.Memories { session, agent, engine, graphics, vision, mcp, fonts } = move memories
+    let result: Result<nz.serde.Value, nz.model.Error> = provide {
         nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
         nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Over(move vision), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
-    } { try recognise_all(mut ticket, store, held, todo) }
+    } { if begun is .Err(why) { .Err(why.clone()) } else { try recognise_all(progress, cancel, store, held, todo) } }
     nz.session.transcripts.TranscriptStore.release(move store)
     std.sync.Shared.release_mutex(move held)
-    nz.session.jobs.Ticket.finish(move ticket, result)
+    nz.session.jobs.Progress.release(move progress)
+    std.sync.Shared.release_atomic(move cancel)
+    result
 }
 
 priv struct Todo {
@@ -180,13 +199,9 @@ priv struct Todo {
 }
 
 priv fn recognise_all(
-    mut ticket: nz.session.jobs.Ticket, store: nz.session.transcripts.TranscriptStore, held: std.sync.Shared<std.sync.Mutex<nz.mcp.Held>>, move todo: Todo,
+    progress: nz.session.jobs.Progress, cancel: std.sync.Shared<std.sync.Atomic<bool>>, store: nz.session.transcripts.TranscriptStore,
+    held: std.sync.Shared<std.sync.Mutex<nz.mcp.Held>>, move todo: Todo,
 ) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
-    ticket.begin()?
-    let progress = ticket.progress()
-    defer nz.session.jobs.Progress.release(move progress)
-    let cancel = ticket.cancel()
-    defer std.sync.Shared.release_atomic(move cancel)
     if todo.files is .None && !todo.assets.is_empty() {
         if (try nz.mcp.transcript.ask_for_model(cancel, progress)) is .Err(why) {
             // Declined, stopped or failed: this agent's next call says so at once instead of asking again.

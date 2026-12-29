@@ -6,6 +6,7 @@ pub fn update(mut e: Editor, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {
     e.gesture = c.gesture
     e.by_keyboard = c.keyboard
     e.held = c.held
+    e.still = c.still
     e.covered = c.covered
     e.touches = c.hands
     if e.takes_once(c) { return }
@@ -158,10 +159,10 @@ pub fn Editor.set_snap(mut e: Editor, move snap: nz.session.Snapshot, kind: nz.u
     let duration = snap.project.duration_us()
     let ids: Set<str> = Set.new()
     for t in snap.project.tracks { if !t.locked { for c in t.clips { let _ = ids.insert(c.id.clone()) } } }
-    let chosen: Vec<str> = if snap.select.len() > 0 { snap.select.clone() } else if kind is .Fresh { [] } else { std.mem.take(mut e.selection) }
+    let chosen: Vec<str> = if snap.select.len() > 0 { snap.select.clone() } else if kind is .Opened { [] } else { std.mem.take(mut e.selection) }
     chosen.retain { id => ids.contains(id) }
     e.selection = move chosen
-    let cut_stays = snap.select.is_empty() && !(kind is .Fresh) && e.cut is .Some(id) && nz.ui.transitions.cut_of(snap.project, id) is .Some(_)
+    let cut_stays = snap.select.is_empty() && !(kind is .Opened) && e.cut is .Some(id) && nz.ui.transitions.cut_of(snap.project, id) is .Some(_)
     if !cut_stays { e.cut = .None }
     if switched { e.saving = .Saved } else if changed { e.saving = .Saving }
     e.time_us = std.num.min(e.time_us, duration)
@@ -305,9 +306,6 @@ pub fn Editor.stop_run_then(mut e: Editor, discard: bool, move then: Msg) {
 
 /// Whether the user took back the run that just ended, asked once per run.
 fn Editor.run_was_discarded(mut e: Editor) -> bool { std.mem.replace(mut e.discarding, false) }
-
-/// What the last run changed, once.
-pub fn Editor.take_run_told(mut e: Editor) -> Option<RunTold> { std.mem.take(mut e.run_told) }
 
 /// Reads again which media files are gone, as a folder renamed while the project was open leaves them.
 pub fn Editor.refresh_missing(mut e: Editor) { if e.snap is .Some(s) { e.ask_for(.MissingMedia { expected_epoch: .Some(s.session_epoch.clone()) }, .Inner(.Missing { revision: s.revision })) } }

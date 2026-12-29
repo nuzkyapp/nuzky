@@ -113,6 +113,7 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
         u.row("top-middle-at", h: .Fill, w: .Hug, align: .Center, pad: nz.ui.kit.Edges { left: x }) { mut u => u.row("top-middle", w: .Px(wide), h: .Px(34.0), gap: 8.0, align: .Center) { mut u => if wide >= state_w { middle(e, mut u, std.num.min<f32>(m.name_w, wide - state_w), tight) } } }
         u.row("top-right-at", w: .Fill, h: .Fill, align: .Center, justify: .End, pad: nz.ui.kit.Edges { right: 8.0 }) { mut u => u.row("top-right", w: .Hug, h: .Px(34.0), gap: 8.0, align: .Center) { mut u => u.known_as("top-right"); tools(e, mut u) } }
     }
+    u.on_empty(.Shell(.BarPressed))
     if u.has_menu("versions") {
         let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
         for v in e.screens.top.versions {

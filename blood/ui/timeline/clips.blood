@@ -479,6 +479,12 @@ priv fn edges(e: nz.ui.Editor, p: nz.model.Project, l: Places, t: nz.model.Track
                 let spot = f.spot(x.to_f32() + 3.0, (if set { -3.0 } else { WAVE_TOP }) + 3.0, 10.0, 10.0)
                 u.paint(spot, nz.ui.kit.white(1.0), nz.ui.kit.Mark { radius: 5.0, line: nz.ui.kit.CLIP_AUDIO, line_w: 1.5 })
             }
+            for i in 0..2u64 {
+                let (x, set) = dots[i]
+                if s.locked || !set && !s.selected && s.fades is .None && !s.hovered { continue }
+                u.put("fade-$i", f.spot(x.to_f32(), if set { -3.0 } else { WAVE_TOP }, FADE_HANDLE.to_f32(), FADE_HANDLE.to_f32()), nz.ui.kit.Lay {}) { mut _u => () }
+                u.tip("Drag to fade the sound ${if i == 0 { "in" } else { "out" }}")
+            }
         }
     } }
 }

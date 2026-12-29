@@ -391,6 +391,7 @@ priv fn bar(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
         nz.ui.screens.hang(.Export, e, mut u)
         nz.ui.screens.hang(.HomeBar, e, mut u)
     }
+    u.on_empty(.Shell(.BarPressed))
 }
 
 /// What can be done with the selected projects at once.

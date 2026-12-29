@@ -22,6 +22,7 @@ fn App.listen_for_beats(a: App, asset: nz.model.Asset, stop: std.sync.Shared<std
 
 fn App.beat_plans(a: App, clip_id: str, epoch: Option<str>) -> Option<nz.app.beats.BeatPlans> needs { Working } fails { nz.model.Error } {
     let host = a.host(epoch)?
+    nz.sys.traps.meet_a_bug("request")
     defer nz.session.host.Host.release(move host)
     nz.app.beats.plans(a.panels.beats, host, clip_id) catch { why => fail plainly(why) }
 }

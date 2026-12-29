@@ -222,7 +222,7 @@ priv fn watch(asks: std.sync.Channel<PosterRequest>, state: nz.app.State, cache:
             first: std.mem.take(mut first), asks: asks.with_receiver({ r => r.share() }), drawing: drawing.share(), state: state.share(), cache: cache.clone(),
             engine: nz.engine.Kept.share(), graphics: nz.graphics.Kept.share(),
         }
-        let ended = nz.app.jobs.catching(state, "nuzky-posters", move round, { move w => w.answer({ move r => paint(move r) }) })
+        let ended = nz.app.jobs.catching("nuzky-posters", move round, { move w => w.answer({ move r => paint(move r) }) })
         if ended is .Ok(_) { break }
         let left: Option<PosterRequest> = drawing.with_mutex({ mut d => std.mem.take(mut d) })
         if move left is .Some(tripped) {

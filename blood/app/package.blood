@@ -23,7 +23,7 @@ Package {
         Dep { name: "nz.vision", allow_ffi: true },
     ]
     ffi: Ffi {
-        symbols: ["nz_app_*", "nz_app_join"]
-        common: Link { c_sources: ["native/crash.c", "native/kept.c", "native/sample.c", "native/traps.c", "native/wake.c"], c_flags: ["-std=c23", "-Wall", "-Wextra"] }
+        symbols: ["nz_app_*"]
+        common: Link { c_sources: ["native/crash.c", "native/kept.c", "native/sample.c", "native/wake.c"], c_flags: ["-std=c23", "-Wall", "-Wextra"] }
     }
 }

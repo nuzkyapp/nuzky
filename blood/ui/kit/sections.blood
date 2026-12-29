@@ -149,13 +149,9 @@ pub fn Ui.progress<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
     let g = u.open(.Stack, key, Lay { w: .Fill, h: .Px(h), radius: ROUND, fill: white(0.1), clip: true })
     let ground = u.place().ground
     if w > 0.0 {
-        if known { u.mark(0.0, 0.0, w * std.num.min<f64>(std.num.max<f64>(0.02, value), 1.0).to_f32(), h, h * 0.5, ACCENT, ground) }
-        else {
-            let part = (u.v.now_ns % 1_200_000_000).to_f32() / 1_200_000_000.0
-            let eased = part * part * (3.0 - 2.0 * part)
-            u.mark((eased * 4.0 - 1.0) * w / 3.0, 0.0, w / 3.0, h, h * 0.5, ACCENT, ground)
-            u.frame.moving = true
-        }
+        if known { let share = u.filled(value); u.mark(0.0, 0.0, w * share, h, h * 0.5, ACCENT, ground) }
+        else if u.mem.still { u.striped(w, h) }
+        else { u.mark((u.sweep() * 4.0 - 1.0) * w / 3.0, 0.0, w / 3.0, h, h * 0.5, ACCENT, ground) }
     }
     u.shut(move g)
     let percent = if known { "${std.f64.round(value * 100.0).to_i64()}%" } else { "working" }
@@ -164,6 +160,31 @@ pub fn Ui.progress<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
     if u.mem.recording && !u.v.is_probe {
         for s in mut u.frame.seen { if s.id == id { s.role = .Progress; s.name = name.clone(); s.value = percent.clone() } }
     }
+}
+
+/// How much of a bar is filled on its way to `value`.
+fn Ui.filled<M: std.Storable + std.Clone>(mut u: Ui<M>, value: f64) -> f32 { u.eased("filled", std.num.min<f64>(std.num.max<f64>(0.02, value), 1.0).to_f32(), FILL) }
+
+/// How far along the piece is that runs through a bar whose work has not said how far it is: `indeterminate`.
+fn Ui.sweep<M: std.Storable + std.Clone>(mut u: Ui<M>) -> f32 {
+    u.keep_moving()
+    bend((u.mem.at_ns % 1_200_000_000).to_f32() / 1_200_000_000.0, 0.42, 0.0, 0.58, 1.0)
+}
+
+/// The same with less motion, where a piece that stands still would read as a third done: a whole bar of stripes.
+fn Ui.striped<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32) {
+    let ground = u.place().ground
+    u.mark(0.0, 0.0, w, h, h * 0.5, ACCENT.fade(0.35), ground)
+    let step: f32 = 8.0 * 1.41421356
+    let stripes: Vec<(f32, f32, f32, f32, f32, f32)> = []
+    let x = -h
+    while x < w {
+        let (a, b, c, d) = ((x + h, 0.0f32), (x + h + step * 0.5, 0.0f32), (x + step * 0.5, h), (x, h))
+        stripes.push((a.0, a.1, b.0, b.1, c.0, c.1))
+        stripes.push((a.0, a.1, c.0, c.1, d.0, d.1))
+        x += step
+    }
+    u.triangles(stripes, ACCENT)
 }
 
 pub struct TileSpec<M> {

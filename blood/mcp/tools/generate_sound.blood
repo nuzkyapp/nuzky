@@ -63,8 +63,21 @@ priv struct Making {
 priv fn make(move m: Making) needs { nz.sys.Host, std.Log, nz.model.edit.Ids, nz.mcp.Native, nz.ff.Ff } {
     let Making { ticket, args, agent, mcp } = move m
     let begun = try ticket.begin()
-    let cancel = ticket.cancel()
-    let progress = ticket.progress()
+    let given = Inside { begun, progress: ticket.progress(), cancel: ticket.cancel(), args, agent: move agent, mcp: move mcp }
+    nz.session.jobs.Ticket.finish(move ticket, nz.mcp.works.guarded("sound", move given, { move w => w.answer({ move i => inside(move i) }) }))
+}
+
+priv struct Inside {
+    begun: Result<(), nz.model.Error>
+    progress: nz.session.jobs.Progress
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>
+    args: nz.mcp.params.GenerateSound
+    agent: std.sync.Shared<std.sync.Mutex<nz.agent.Memory>>
+    mcp: nz.mcp.Memory
+}
+
+priv fn inside(move i: Inside) -> Result<nz.serde.Value, nz.model.Error> needs { nz.sys.Host, std.Log, nz.model.edit.Ids, nz.mcp.Native, nz.ff.Ff } {
+    let Inside { begun, progress, cancel, args, agent, mcp } = move i
     progress.set("making_sound", .None)
     let made: Result<nz.mcp.sounds.Sound, nz.model.Error> = provide { nz.agent.Kept.Over(move agent), nz.mcp.Kept.Over(move mcp) } {
         if begun is .Err(why) { .Err(why.clone()) } else {
@@ -73,8 +86,8 @@ priv fn make(move m: Making) needs { nz.sys.Host, std.Log, nz.model.edit.Ids, nz
     }
     nz.session.jobs.Progress.release(move progress)
     std.sync.Shared.release_atomic(move cancel)
-    ticket.finish(match made {
+    match made {
         .Ok(sound) => .Ok(nz.mcp.json.object([("sound", nz.mcp.json.of(sound))]))
         .Err(why) => .Err(why.clone())
-    })
+    }
 }

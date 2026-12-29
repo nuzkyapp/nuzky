@@ -433,7 +433,9 @@ priv fn beside(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
 priv fn glow(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, area: nz.ui.preview.stage.Area) {
     let (left, top) = nz.ui.preview.stage.INSET
     let (w, h) = (area.w + left * 2.0, area.h + top + nz.ui.preview.stage.under(e))
-    u.behind("glow", w, h, nz.ui.preview.frames.GLOW)
+    if !u.has_picture(nz.ui.preview.frames.GLOW) { return }
+    let shows = u.appears("glow-shows", nz.ui.kit.Pace { ms: 300.0, ..nz.ui.kit.TOUCH })
+    u.behind("glow", w, h, nz.ui.preview.frames.GLOW, shows)
 }
 
 priv fn frame(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, reels: bool) {

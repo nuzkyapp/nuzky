@@ -306,6 +306,8 @@ test "screens-topbar-export: the capsule of a running export opens its popover, 
         assert t.d.shows("export-popover") && !t.d.shows("export-dialog")
         let said = t.d.text("export-popover")
         assert said.contains("Talk.mp4") && said.contains("1080p · 30 fps · Movies") && said.contains("Rendering") && said.contains("50% · 10 s left")
+        t.key("Enter")
+        assert t.d.shows("export-popover") && t.backend.count({ r => r is .CancelJob { .. } }) == 0
         t.key("Esc")
         assert !t.d.shows("export-popover")
         t.click("export-capsule")?

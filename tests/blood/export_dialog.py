@@ -492,7 +492,7 @@ def retry_by_hand():
         over()
         app.show(other)
         app.named("Details")
-        app.says("Export failed", "This was an export of “Talk”. Open that project to export it again.")
+        app.says("Export failed", "Nuzky isn't allowed to save in that folder", "This was an export of “Talk”. Open that project to export it again.")
         assert app.way() == "Export" and not app.find("export-replace")
         app.show(talk)
         app.says("Export failed")

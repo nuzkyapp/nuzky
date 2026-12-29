@@ -44,12 +44,17 @@ fn last(t: nz.ui.rig.Test) -> Sent {
     Sent { chat: "", text: "(nothing sent)", model: .None, effort: .None, context: nz.app.agent_panel.PromptContext { selection: .None, playhead_us: .None, frame: false, style: false, thumbnail: false, task: .None, attachments: [] }, team: .None, agent: .Claude }
 }
 
+/// Has the window take the waits that news of the shell asked for, as the app does, and is no press or key of a person.
+fn nothing_by_hand() -> nz.ui.Msg { nz.ui.agent_cursor.me(.Gone { serial: 0 }) }
+
 /// Lets time pass until it holds of the editor, without waiting for what moves by itself to end; whether it came to that.
 fn until(mut t: nz.ui.rig.Test, ms: u64, ready: fn(nz.ui.Editor) -> bool) -> bool needs { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing } {
     let end = std.sys.Clock.now() + ms * 1_000_000
     while std.sys.Clock.now() < end {
         t.d.state.now_ms = (std.sys.Clock.now() / 1_000_000).to_i64()
+        let news = !t.backend.events.is_empty() || t.d.state.is_asking()
         t.backend.serve(mut t.d.state)
+        if news { t.d.stage.give(nothing_by_hand()) }
         t.d.turn()
         if ready(t.d.state) { return true }
         std.sys.Clock.sleep(std.time.millis(4))
@@ -98,7 +103,16 @@ test "The panel opens as a column, sends with the selection and the frame, locks
         t.settle()
         assert !t.d.state.screens.agent.frame && t.d.named(.Button, "Don't send the playhead") is .Some(_)
         t.click("ai-frame")?
-        send(mut t, "Cut the pause at the start and add captions")
+        assert t.d.focused() == "ai-field"
+        t.d.focus("new-chat")
+        let row = t.d.place("ai-tools")?
+        t.d.move_to(row.x + row.w - 60.0, row.y + row.h + 4.0)
+        t.d.press_here()
+        t.settle()
+        assert t.d.focused() == "ai-field"
+        t.d.type_text("Cut the pause at the start and add captions")
+        t.settle()
+        t.key("Ctrl+Enter")
         assert last(t).text == "Cut the pause at the start and add captions" && last(t).model is .None && last(t).effort is .None
         assert last(t).context.selection == .Some(["a"]) && last(t).context.playhead_us == .Some(0) && last(t).context.frame
 
@@ -109,6 +123,7 @@ test "The panel opens as a column, sends with the selection and the frame, locks
         tool(mut t, "1", "get_state", .Running)
         t.settle()
         assert t.d.state.lock() is .Some(_) && panel(t).contains("Read the project") && t.d.text("ai-working").contains("Working") && t.d.shows("ai-stop")
+        assert t.d.text("run-label") == "Claude is editing"
         assert keys(t, "copy-reply").is_empty()
         for i in 1u64..4 { tool(mut t, "$i", "get_state", .Done) }
         tool(mut t, "4", "inspect_frames", .Done, "{\"times_us\":[0,1000000]}")
@@ -574,6 +589,9 @@ test "The panel moves: docked left, over the editor, beside the inspector in one
         assert t.d.shows("column-ai") && t.d.shows("column-inspector")
         t.click("column-inspector")?
         assert t.d.text("ai").contains("Project") && !t.d.shows("ai-field")
+        t.click("column-ai")?
+        assert t.d.focused() == "ai-field"
+        t.click("column-inspector")?
         t.key("Ctrl+J")
         assert t.d.shows("ai-field")
         t.key("Ctrl+J")
@@ -601,9 +619,8 @@ test "Other screens hand work to the AI: a translation, a plugin to fix, a thumb
         assert t.backend.count({ r => r is .AgentStop { .. } }) == 1
         done(mut t, true)
         assert t.d.state.translating is .None && t.d.state.translate_blocked is .None
-        nz.ui.agent.fix_plugin(mut t.d.state, "beat-cuts", "Beat cuts", "line 3: boom")
-        t.settle()
-        assert last(t).text == "Fix the Nuzky plugin “Beat cuts” (beat-cuts). Nuzky says: line 3: boom" && last(t).context.task is .Some(.Plugin)
+        t.say(nz.ui.plugins.me(.Fix { id: "beat-cuts", error: "line 3: boom" }))
+        assert last(t).text == "Fix the Nuzky plugin “beat-cuts” (beat-cuts). Nuzky says: line 3: boom" && last(t).context.task is .Some(.Plugin)
         t.d.state.tell(.AskAi { text: "Find chapters" })
         t.settle()
         assert field(t) == "Find chapters" && sends(t) == 2

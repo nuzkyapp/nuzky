@@ -158,18 +158,19 @@ pub fn Ui.grid<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, n: u64, per_
 }
 
 /// A picture the app holds under a name (`Stage.picture`), filling a box of this size: cut or fit it before it is given. Until
-/// it is there the place shows a still skeleton and the name is among `Stage.wanted_pictures`; after `Stage.no_picture` it
+/// it is there a light passes over the place and the name is among `Stage.wanted_pictures`; after `Stage.no_picture` it
 /// shows that there is none. `says` is its name for a screen reader, empty for one that only decorates.
 pub fn Ui.picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, says: str = "") {
     let held = u.mem.pictures.lookup(name)
     if held is .Some(id) {
         if !u.v.is_probe { u.frame.shown.push(name.clone()) }
-        u.v.image_styled(key, ui.Size { w, h }, id, u.v.style(ui.Style { opacity: u.picture_alpha(), fade_enter: u.dimming() >= 1.0 }))
+        let comes = u.comes_in(name)
+        u.v.image_styled(key, ui.Size { w, h }, id, u.v.style(ui.Style { opacity: u.picture_alpha() * comes }))
     } else if u.mem.missing.contains(name) {
         u.row(key, w: .Px(w), h: .Px(h), fill: Ink { rgb: 0x0f0f0f }, align: .Center, justify: .Center) { mut u => u.icon(nz.ui.icons.IMAGE_OFF, size: 16.0, ink: MUTED) }
     } else {
         if !u.v.is_probe { u.frame.pictures.push(name.clone()) }
-        u.shape(key, w: .Px(w), h: .Px(h), fill: if drawn_here(name) { CLEAR } else { Ink { rgb: 0x2e2e33 } })
+        if drawn_here(name) { u.shape(key, w: .Px(w), h: .Px(h)) } else { u.skeleton(key, .Px(w), .Px(h)) }
     }
     u.last = u.child_id(key)
     if says != "" { u.named(u.last, says, .Image); let _ = u.see(Seen { id: u.last, key: key.clone(), role: .Image, name: says.clone() }) } else { u.v.decorative() }
@@ -193,9 +194,10 @@ pub fn Ui.cover_at<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
     let (pw, ph) = if ratio * h >= w { (w, w / ratio) } else { (h * ratio, h) }
     let fills = std.num.max<f32>(w / pw, h / ph)
     let k = fills * scale
+    let comes = u.comes_in(name)
     u.stack(key, w: .Px(w), h: .Px(h), clip: true) { mut u =>
         u.at("shown", (w - pw) * 0.5, (h - ph) * 0.5) { mut u =>
-            u.v.image_styled("whole", ui.Size { w: pw, h: ph }, id, u.v.style(ui.Style { opacity: u.dimming(), scale: k, anchor_x: fixed(w, pw, fills, scale, x), anchor_y: fixed(h, ph, fills, scale, y), fade_enter: true }))
+            u.v.image_styled("whole", ui.Size { w: pw, h: ph }, id, u.v.style(ui.Style { opacity: u.dimming() * comes, scale: k, anchor_x: fixed(w, pw, fills, scale, x), anchor_y: fixed(h, ph, fills, scale, y) }))
             u.v.decorative()
         }
     }
@@ -253,8 +255,8 @@ pub fn Ui.played<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, on: bool) 
     if !on { return .None }
     let id = u.child_id(key).bits
     if !u.v.is_probe { u.frame.plays.push(id); u.frame.moving = true }
-    let since = u.mem.plays.lookup(id) ?? u.v.now_ns
-    .Some(if u.v.now_ns > since { ((u.v.now_ns - since) / 1_000_000).to_f32() / 1000.0 } else { 0.0 })
+    let since = u.mem.plays.lookup(id) ?? u.mem.at_ns
+    .Some(if u.mem.at_ns > since { ((u.mem.at_ns - since) / 1_000_000).to_f32() / 1000.0 } else { 0.0 })
 }
 
 /// Lines and shapes drawn by hand: a curve, a waveform, a guide. `paint` gets the canvas in points from the box's top left;

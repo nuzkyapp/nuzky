@@ -53,6 +53,8 @@ fn cut_marks(e: nz.ui.Editor, main: [nz.model.Clip], l: Places, marks: Vec<CutMa
         } else { (if k.adds { nz.ui.icons.PLUS } else { nz.ui.icons.CHEVRONS_LEFT_RIGHT }, nz.ui.kit.PANEL, nz.ui.kit.white(if k.adds { 0.6 } else { 0.3 }), nz.ui.kit.FG) }
         let x = k.x.to_f32() - HEADER_COL - 8.0
         let y = (h - 16.0) * 0.5
+        fill = u.tinged("cut-${c.id}", fill)
+        line = u.tinged("cut-line-${c.id}", line)
         u.paint(nz.ui.kit.Spot { x, y, w: 16.0, h: 16.0 }, fill, nz.ui.kit.Mark { radius: 5.0 })
         u.paint(nz.ui.kit.Spot { x, y, w: 16.0, h: 16.0 }, nz.ui.kit.CLEAR, nz.ui.kit.Mark { radius: 5.0, line: if line.a < 1.0 { line.over(fill) } else { line } })
         u.glyph(x + 3.0, y + 3.0, icon, nz.ui.kit.IconLook { size: 10.0, ink })
@@ -98,7 +100,7 @@ fn chapter_band(e: nz.ui.Editor, p: nz.model.Project, l: Places, mut u: nz.ui.ki
     if s.list is .Some(list) { for c in list.chapters { if c.start_us is .Some(at) { if c.left_out is .Some(_) { marks.push(l.at(at)) } else { starts.push(at) } } } }
     let now = nz.ui.chapters.current(starts, head_us(e))
     u.stack("chapter-band", w: .Fill, h: .Fill, clip: true) { mut u =>
-        if starts.is_empty() && s.finding { u.put("finding-chapters", nz.ui.kit.Spot { x: l.at(0), y: 4.0, w: larger(24.0, l.px(end).to_f32() - 2.0), h: 15.0 }, nz.ui.kit.Lay { fill: nz.ui.kit.Ink { rgb: 0x2a2a2e }, radius: 4.0 }) { mut _u => () } }
+        if starts.is_empty() && s.finding { u.put("finding-chapters", nz.ui.kit.Spot { x: l.at(0), y: 4.0, w: larger(24.0, l.px(end).to_f32() - 2.0), h: 15.0 }, nz.ui.kit.Lay {}) { mut u => let w = larger(24.0, l.px(end).to_f32() - 2.0); u.skeleton("wait", .Px(w), .Px(15.0), 4.0) } }
         let .Some(list) = s.list else { return }
         let k: u64 = 0
         for i in 0..list.chapters.len() {

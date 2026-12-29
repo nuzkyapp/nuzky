@@ -34,43 +34,6 @@ pub fn current(all: Vec<Entry>) -> Vec<str> {
     out
 }
 
-/// A version of Your style this computer keeps.
-@derive(Eq) pub struct Kept { pub index: u64, pub label: str, pub at_ms: u64 }
-
-/// How far apart this computer's clock and the server's may be.
-priv const SKEW_MS: u64 = 300_000
-
-/// The account's versions of Your style (`synced`) and those this computer keeps in one list, each change once. A change made
-/// here reaches the account under its own name some time later, or never when another one followed before it synced; a change
-/// from another computer arrives here later, as "From another device". What only this computer has is called `here`.
-pub fn with_kept(synced: Vec<Entry>, kept: Vec<Kept>, here: str) -> Vec<Entry> {
-    let left: Vec<bool> = [true for _ in kept]
-    let newest: Vec<Entry> = [e.clone() for e in synced]
-    newest.sort_by { (a: Entry, b: Entry) -> Ordering => b.rev.revision.cmp(a.rev.revision) }
-    for e in mut newest {
-        if !e.rev.mine { continue }
-        let made: Option<u64> = .None
-        for i in 0..kept.len() {
-            if !left[i] || kept[i].label != e.rev.label || kept[i].at_ms > e.rev.at_ms + SKEW_MS { continue }
-            if !(made is .Some(j) && apart(kept[j], e) <= apart(kept[i], e)) { made = .Some(i) }
-        }
-        if made is .Some(i) { left[i] = false; e.version = .Some(kept[i].index) }
-    }
-    for i in 0..kept.len() {
-        if kept[i].label != "From another device" { continue }
-        for e in mut newest {
-            if e.rev.mine || e.rev.at_ms > kept[i].at_ms + SKEW_MS { continue }
-            left[i] = false
-            if e.version is .None { e.version = .Some(kept[i].index) }
-            break
-        }
-    }
-    for i in 0..kept.len() { if left[i] { newest.push(Entry { kind: .Style, rev: nz.account.Revision { revision: NOT_SYNCED, computer: here.clone(), mine: false, label: kept[i].label.clone(), at_ms: kept[i].at_ms }, version: .Some(kept[i].index) }) } }
-    newest_first(move newest)
-}
-
-priv fn apart(k: Kept, e: Entry) -> u64 { if k.at_ms > e.rev.at_ms { k.at_ms - e.rev.at_ms } else { e.rev.at_ms - k.at_ms } }
-
 pub fn change_label(e: Entry) -> str { if e.rev.label != "" { e.rev.label.clone() } else { "Changed ${if e.kind is .Style { "your style" } else { "caption styles" }}" } }
 
 /// The day a version is listed under: Today, Yesterday, Nov 12 as the system's language writes it.

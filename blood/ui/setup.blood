@@ -129,7 +129,7 @@ priv fn read(mut e: nz.ui.Editor) {
 
 pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     match news {
-        .Started => { read(mut e); nz.ui.setup.vision.look(mut e) }
+        .Started => { read(mut e); nz.ui.setup.vision.look(mut e); nz.ui.setup.music.opened(mut e) }
         _ => ()
     }
 }

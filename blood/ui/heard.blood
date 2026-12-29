@@ -68,6 +68,9 @@ pub fn Editor.go_home(mut e: Editor) {
 /// The window came to the front.
 pub fn Editor.came_to_front(mut e: Editor) { if e.page is .Editor { e.refresh_missing() }; e.tell(.Front) }
 
+/// The person went to another window.
+pub fn Editor.left_the_front(mut e: Editor) { e.tell(.Away) }
+
 /// The kind of a media file by its name, None for what Nuzky does not open.
 pub fn media_kind(path: str) -> Option<nz.model.AssetKind> {
     let dot = path.rfind(".") catch { std.NotFound { .. } => return .None }

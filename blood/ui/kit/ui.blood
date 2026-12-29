@@ -57,6 +57,8 @@ pub const ROUND: f32 = 9999.0
     pub floats: bool = false
     /// The shape of the pointer over the box and what is in it.
     pub cursor: Cursor = .Auto
+    /// How large it shows with all in it, from its middle, without taking more or less room.
+    pub scale: f32 = 1.0
 }
 
 /// A CSS `box-shadow` in black: `0 dy blur rgb(0 0 0 / a)`.
@@ -99,6 +101,10 @@ fn Lay.sharp(l: Lay) -> Lay {
     scroller: ui.Id = ui.Id.none()
     /// Locked and faded as one, so nothing inside fades once more.
     whole: bool = false
+    /// What the control it is in is in (`state_of`).
+    state: u8 = 0
+    /// In a control whose colours change at once.
+    at_once: bool = false
     /// In a control, whose name is the last of `called`.
     inside: bool = false
     count: u64 = 0
@@ -120,6 +126,9 @@ pub struct Ui<M> {
     queued: Vec<QueuedMenu<M>> = []
     /// The names of the controls being drawn, each in the one before it, whose own words need not be said twice.
     called: Vec<str> = []
+    /// The state of the control that was opened last and whether its colours change at once.
+    state: u8 = 0
+    at_once: bool = false
     /// Keys known by their place alone, each with the layer that declared it, until all that are typed so have come.
     by_place: Vec<(u32, nz.ui.keys.Press, M)> = []
 }
@@ -191,6 +200,7 @@ fn Ui.surface<M: std.Storable + std.Clone>(u: Ui<M>, l: Lay, exact: bool) -> (ui
     if l.radius >= ROUND { st.corners = .Capsule } else { st.radius = l.radius }
     if l.corner is .Some(r) { st.radii = .Some(ui.CornerRadii { tl: l.radius, tr: l.radius, br: r, bl: l.radius }) }
     if l.fade < 1.0 { st.opacity = l.fade }
+    if l.scale != 1.0 { st.scale = l.scale }
     if l.glass {
         if l.fill.a > 0.0 { st.bg = .Some(l.fill.through().color()) }
         if l.line.a > 0.0 {
@@ -230,10 +240,10 @@ fn Ui.shine<M: std.Storable + std.Clone>(mut u: Ui<M>, l: Lay, fill: Ink, w: f32
     }
 }
 
-fn Ui.ring<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32, radius: f32, off: f32) {
+fn Ui.ring<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32, radius: f32, off: f32, shows: f32 = 1.0) {
     let out = off + 2.0
     let r = std.num.min<f32>(radius, std.num.min<f32>(w, h) * 0.5) + out
-    let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(-out, -out, w + out * 2.0, h + out * 2.0), fill: ui.Color.clear(), radius: r, border_w: 2.0, border_color: u.shown(ACCENT, u.place().ground).color() })
+    let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(-out, -out, w + out * 2.0, h + out * 2.0), fill: ui.Color.clear(), radius: r, border_w: 2.0, border_color: u.shown(if shows < 1.0 { ACCENT.fade(shows) } else { ACCENT }, u.place().ground).color() })
 }
 
 fn Ui.child_id<M: std.Storable + std.Clone>(u: Ui<M>, key: str) -> ui.Id { u.v.scope_id().child(key) }
@@ -264,6 +274,11 @@ fn Ui.open<M: std.Storable + std.Clone>(mut u: Ui<M>, axis: Axis, key: str, lay:
     let ix = outside.count
     u.places[u.places.len() - 1].count = ix + 1
     let id = if key == "" { u.v.id_at("~", ix) } else { u.child_id(key) }
+    if outside.inside && !outside.at_once && !u.snaps() {
+        let (fill, line) = u.coated(id, l.fill, l.line, outside.state)
+        l.fill = fill
+        l.line = line
+    }
     let next = Place { id, axis, count: 0, ..outside }
     if l.dim < 1.0 {
         u.dims.truncate(outside.dims)
@@ -396,7 +411,7 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
         inner = leave(move u, mut v, mut mem)
     }
     u.mem = move mem
-    let Frame { seen, tips, stops, leaving, arrives, cells, points, says, told, tops, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, fence: _, pictures, shown, labels, toasts, moving, scrollers, reads, sticks, captures, named, starts, held, pins, faces, films, plays, sheets, cursors, voices } = move inner
+    let Frame { seen, tips, stops, leaving, arrives, cells, points, says, told, rolled, writes, placed, keys, fields, asked, opens, first_mark: _, submenus: _, seen_toasts, layers, fence: _, pictures, shown, labels, toasts, moving, easing, restacked, scrollers, reads, sticks, captures, named, starts, held, pins, faces, films, plays, sheets, cursors, voices } = move inner
     u.frame.seen = move seen
     u.frame.tips.append_move(move tips)
     let drawn = u.frame.stops.len()
@@ -415,7 +430,8 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
     for a in move arrives { let (id, msg) = move a; u.frame.arrives.push((id, wrap(move msg))) }
     for m in move says { u.frame.says.push(wrap(move m)) }
     u.frame.told.append_move(move told)
-    u.frame.tops.append_move(move tops)
+    u.frame.rolled.append_move(move rolled)
+    if writes is .Some(_) { u.frame.writes = writes }
     u.frame.placed.append_move(move placed)
     u.frame.keys.append_move(move keys)
     u.frame.fields.append_move(move fields)
@@ -430,6 +446,8 @@ pub fn Ui.part<M: std.Storable + std.Clone, C: std.Storable + std.Clone>(mut u: 
     u.frame.labels.append_move(move labels)
     if toasts is .Some(_) { u.frame.toasts = toasts }
     if moving { u.frame.moving = true }
+    if easing { u.frame.easing = true }
+    if restacked is .Some(_) { u.frame.restacked = restacked }
     if captures { u.frame.captures = true }
     u.frame.scrollers.append_move(move scrollers)
     u.frame.reads.append_move(move reads)
@@ -478,13 +496,21 @@ pub fn Ui.is_locked<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.lock.len(
 /// A text without a control of its own.
 pub fn Ui.label<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type = Type {}) { u.label_in(text, look, .None) }
 
+/// The colour of a word or an icon, which follows that of the control it is in.
+fn Ui.word_ink<M: std.Storable + std.Clone>(mut u: Ui<M>, what: str, ix: u64, ink: Ink) -> Ink {
+    let p = u.place()
+    if !p.inside || p.at_once || u.snaps() { return ink }
+    let id = u.v.id_at(what, ix)
+    u.coated(id, ink, CLEAR, p.state).0
+}
+
 fn Ui.label_in<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type, face: Option<u8>) {
     let font = look.font()
     if face is .Some(slot) { font.face = slot }
     let p = u.place()
-    let ink = if look.hover is .Some(h) && p.lit { h } else { look.ink }
-    let st = u.v.style(ui.Style { font, color: .Some(u.shown(ink, p.ground).color()) })
     let ix = p.count
+    let ink = u.word_ink("t", ix, if look.hover is .Some(h) && p.lit { h } else { look.ink })
+    let st = u.v.style(ui.Style { font, color: .Some(u.shown(ink, p.ground).color()) })
     u.places[u.places.len() - 1].count = ix + 1
     let one = ui.Sizing.Fixed { pt: look.height() }
     let (w, h) = match look.fit {
@@ -593,9 +619,9 @@ pub fn Ui.width_of<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: T
 /// A lucide icon. It says nothing to a screen reader: the control or text beside it does.
 pub fn Ui.icon<M: std.Storable + std.Clone>(mut u: Ui<M>, icon: Icon, look: IconLook = IconLook {}) {
     let p = u.place()
-    let ink = if look.hover is .Some(h) && p.lit { h } else { look.ink }
-    let st = u.v.style(ui.Style { font: icon_font(look.size), color: .Some(u.shown(ink, p.ground).color()) })
     let ix = p.count
+    let ink = u.word_ink("i", ix, if look.hover is .Some(h) && p.lit { h } else { look.ink })
+    let st = u.v.style(ui.Style { font: icon_font(look.size), color: .Some(u.shown(ink, p.ground).color()) })
     u.places[u.places.len() - 1].count = ix + 1
     let g = u.v.open_col_at("i", ix, ui.Box { w: .Fixed { pt: look.size }, h: .Fixed { pt: look.size } })
     u.v.text_box("i", icon.text(), .Fill, .Fill, st)

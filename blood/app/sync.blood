@@ -267,7 +267,7 @@ priv fn go_on(move w: Work) needs { Syncing } {
         nz.app.rest.wait(w.state)
         w.state.nudged.with_mutex({ mut nudged => { nudged = false } })
         let given = Work { state: w.state.share(), events: w.events.share() }
-        let done = nz.app.jobs.catching<Work, ()>(w.state, "account-sync", move given, { move thread => thread.answer({ move given => sync_now(move given) }) })
+        let done = nz.app.jobs.catching<Work, ()>("account-sync", move given, { move thread => thread.answer({ move given => sync_now(move given) }) })
         if done.is_err() { break }
     }
     Work.release(move w)

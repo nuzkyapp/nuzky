@@ -73,7 +73,7 @@ priv fn in_project(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.
     let coming: Vec<u64> = []
     for i in 0..e.importing.len() { if e.importing[i].kind is .Audio { coming.push(i) } }
     if own.is_empty() && coming.is_empty() {
-        u.empty("no-music", nz.ui.icons.MUSIC, "No music yet", "Add a song, or pick one in Music or Sound effects.", nz.ui.kit.EmptySpec { hint_w: 180.0, top: 24.0 }) { mut _u => () }
+        u.empty("no-music", nz.ui.icons.MUSIC, "No music yet", "Add a song, or pick one in Music or Sound effects.", nz.ui.kit.EmptySpec { hint_w: 180.0, hint_tip: "MP3, WAV, M4A, FLAC or OGG", top: 24.0 }) { mut _u => () }
         return
     }
     let ids: Vec<str> = []

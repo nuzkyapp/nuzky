@@ -48,17 +48,25 @@ priv fn pixels(w: f32) -> u32 { std.num.max<u32>(64, std.f32.ceil(w * 2.0 / 16.0
 
 /// Draws what a tile shows, `w` wide in the canvas's shape. `tile` names it among all tiles of the window.
 pub fn picture(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, tile: str, shows: nz.app.tiles.TileScene, w: f32, plays: bool) {
+    show(e, mut u, tile, name_of(e, tile, shows, w), w, plays)
+}
+
+/// The same by the picture's name (`name_of`), for a tile whose scene is slow to say.
+pub fn show(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, tile: str, name: str, w: f32, plays: bool) {
     let h = w / ratio(e)
-    let name = name_of(e, tile, shows, w)
     let old = e.screens.tiles.ready.lookup(tile)
     if u.has_picture(name) || old is .None { u.film("shown", name, w, h, plays); return }
     u.want(name)
     u.picture("shown", old ?? name, w, h)
 }
 
-priv fn name_of(e: nz.ui.Editor, tile: str, shows: nz.app.tiles.TileScene, w: f32) -> str {
+/// The name of the picture of what a tile shows, `w` wide.
+pub fn name_of(e: nz.ui.Editor, tile: str, shows: nz.app.tiles.TileScene, w: f32) -> str { "tile:$tile|${state(e)}|${std.json.encode(nz.app.tiles.TileRequest { scene: shows.clone(), width: pixels(w) })}" }
+
+/// Names the state of the project and of all else that can change a tile's picture.
+pub fn state(e: nz.ui.Editor) -> str {
     let (epoch, revision) = if e.snap is .Some(s) { (s.session_epoch.clone(), s.revision) } else { ("", 0u64) }
-    "tile:$tile|$epoch ${revision} ${e.screens.tiles.changes}|${std.json.encode(nz.app.tiles.TileRequest { scene: shows.clone(), width: pixels(w) })}"
+    "$epoch ${revision} ${e.screens.tiles.changes}"
 }
 
 /// The tile a picture is of, and its request.

@@ -14,7 +14,7 @@ pub struct State {
     example: bool = false
 }
 
-pub enum Msg { Ask, Problems, Conversations, Example, Share, Skip, Kept { problems: bool, conversations: bool }, Quiet }
+pub enum Msg { Ask, Problems, Conversations, Example, Share, Skip, Kept { problems: bool, conversations: bool } }
 
 pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Improve(m)) }
 

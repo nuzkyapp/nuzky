@@ -219,6 +219,12 @@ pub fn Ui.on_wheel<M: std.Storable + std.Clone>(mut u: Ui<M>, on: |Touch| -> Too
     }
 }
 
+/// Sends `pressed` when the first button goes down where nothing in the container drawn last takes it, for a bar that moves the
+/// window.
+pub fn Ui.on_empty<M: std.Storable + std.Clone>(mut u: Ui<M>, pressed: M) {
+    u.v.on_input { move e => if e.kind is .Down { button, .. } && button == .Left { ui.Reply<Act<M>>.Send(.Say { msg: pressed.clone() }) } else { .Pass } }
+}
+
 /// Sends `came` when the pointer comes over what was drawn last and `left` when it goes; `there` says that it counts as
 /// being there already.
 pub fn Ui.on_rest<M: std.Storable + std.Clone>(mut u: Ui<M>, there: bool, came: M, left: M) {

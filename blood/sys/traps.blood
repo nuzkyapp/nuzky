@@ -1,0 +1,91 @@
+/// Bugs met on a thread. A trap ends the whole process of a program, but in a library, which the app is, only the thread it
+/// happens on. So work that may meet a bug runs on a thread of its own, and whoever waits for it learns what happened.
+namespace nz.sys.traps
+
+/// Joins a thread of [[joined]], which traps again when a trap ended the thread. Called from C, so that this trap ends here.
+@export("nz_traps_join")
+pub fn join(at: u64) { std.sys.Thread.join(std.hot.box_into_inner<std.sys.Thread<()>>(at)) }
+
+/// Waits for the end of a thread; whether a bug ended it, which joining it any other way would raise again here.
+pub fn joined(move t: std.sys.Thread<()>) -> bool needs { nz.sys.Machine } {
+    match move std.hot.try_box_new_shared(move t) {
+        .Ok(at) => nz.sys.Machine.thread_trapped(at)
+        .Err(thread) => {
+            std.sys.Thread.join(move thread)
+            false
+        }
+    }
+}
+
+/// What a thread of [[caught]] is given.
+pub struct Work<A, R> { priv given: A, priv out: std.sync.Sink<R>, priv thread: u64 }
+
+/// Runs `work` on what the thread was given and answers with what it makes.
+pub fn Work.answer<A: ?Discard + std.Portable, R: std.Portable>(move w: Work<A, R>, work: (move A) -> R) needs { nz.sys.Machine } {
+    let Work { given, out, thread } = move w
+    nz.sys.Machine.thread_watch(thread)
+    let _ = out.send(work(move given))
+    std.sync.Sink.release(move out)
+}
+
+/// What `entry` makes of `given` on a thread called `name`, or what a bug in it said, which is also in the log. `entry` is
+/// written `{ move w => w.answer({ move given => .. }) }`; it reaches services without state as they stand, and gets every
+/// other one with `given`. Handles the work held when it trapped are never given back, and a lock it held traps from then on.
+/// Without a thread to be had, `entry` runs on this one.
+pub fn caught<A: std.Portable + ?Discard, R: std.Portable>(name: str, move given: A, entry: (move Work<A, R>) -> ()) -> Result<R, str>
+    needs { nz.sys.Machine, std.sys.Threads, std.Log } {
+    let answer = std.sync.Channel.new<R>(1)
+    let thread = nz.sys.Machine.thread_number()
+    let why = "unknown error"
+    match move std.sys.Thread.spawn(Work<A, R> { given: move given, out: answer.sink(), thread }, .{ name: .Some(name.clone()) }, entry) {
+        .Ok(t) => if joined(move t) { why = bug(name, thread) }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            entry(move arg)
+        }
+    }
+    let made = answer.try_recv()
+    std.sync.Channel.release(move answer)
+    match move made { .Ok(r) => .Ok(move r), .Err(_) => .Err(why) }
+}
+
+/// What the bug said that ended the thread `name`, which `Machine.thread_watch` knows by the number, once it was joined.
+pub fn bug(name: str, thread: u64) -> str needs { nz.sys.Machine, std.Log } { noted(name, nz.sys.Machine.thread_said(thread) ?? "unknown error") }
+
+/// Logs a bug that ended the thread `name` and answers what it was. The app's log counts it for Help improve Nuzky.
+pub fn noted(name: str, said: str) -> str needs { std.Log } {
+    let (place, message) = parted(said.strip_prefix("trap: ") ?? said)
+    let at = if place.is_empty() { "" } else { " at $place" }
+    std.Log.log(.Error, "panic", "Thread $name panicked$at: $message", [.Str("thread", name), .Str("place", place), .Str("message", message)])
+    message
+}
+
+/// `bounds_check in nz.model:nz.model.f at blood/model/a.blood:7: index 7 out of bounds for len 3` as the place, without the
+/// folders of the computer that built it, and the rest.
+pub fn parted(said: str) -> (str, str) {
+    let .Some((before, after)) = cut(said, " at ") else { return ("", said.clone()) }
+    let (place, why) = cut(after, ": ") ?? (after.clone(), "")
+    let start = place.len()
+    let folders: u64 = 0
+    while start > 0 {
+        if place.byte(start - 1) == '/' { folders += 1; if folders == 3 { break } }
+        start -= 1
+    }
+    (place[start..place.len()].clone(), if why.is_empty() { before } else { "$before: $why" })
+}
+
+priv fn cut(text: str, mark: str) -> Option<(str, str)> {
+    let at: Option<u64> = try text.find(mark)
+    if at is .Some(i) { .Some((text[0..i].clone(), text[i + mark.len()..text.len()].clone())) } else { .None }
+}
+
+/// Meets a bug when a test asked for one here: its file holds `place`, and is taken away, so the bug comes once.
+pub fn meet_a_bug(place: str) needs { nz.sys.Machine, std.sys.Fs } {
+    let .Some(file) = nz.sys.Machine.provoked_bugs() else { return }
+    let asked = std.text.from_utf8_lossy(std.sys.Fs.read(file) ?? [])
+    if asked.trim() != place { return }
+    std.sys.Fs.remove(file) ?? ()
+    let _ = byte_at(asked, asked.len())
+}
+
+priv fn byte_at(text: str, at: u64) -> u8 { text.byte(at) }

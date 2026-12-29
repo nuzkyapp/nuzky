@@ -90,6 +90,8 @@ struct Flags {
     set_aside: Vec<str> = []
     /// The requests that wait for a dialog of the system.
     dialogs: Vec<(u64, bool)> = []
+    /// A bug ended work that may have had a handle on the open project, which would keep it locked once another one is opened.
+    handle_lost: bool = false
 }
 
 /// Everything the requests share. `share` gives another handle, as for a thread; each is released.

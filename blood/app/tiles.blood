@@ -200,7 +200,7 @@ priv fn watch(asks: std.sync.Channel<Job>, state: nz.app.State) needs { Within }
     let first: Option<Job> = .None
     while true {
         let round = Round { first: std.mem.take(mut first), asks: asks.with_receiver({ r => r.share() }), drawing: drawing.share(), state: state.share(), memory: Memory.take() }
-        let ended = nz.app.jobs.catching(state, "nuzky-tiles", move round, { move w => w.answer({ move r => paint(move r) }) })
+        let ended = nz.app.jobs.catching("nuzky-tiles", move round, { move w => w.answer({ move r => paint(move r) }) })
         if ended is .Ok(_) { break }
         std.Log.warn("A tile picture cannot be drawn: the renderer failed")
         let left = drawing.with_mutex({ mut d => std.mem.take(mut d) })

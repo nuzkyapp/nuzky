@@ -208,7 +208,7 @@ priv fn text(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, cover: nz.model.Th
     }
     let scale = t.transform.scale.to_f64()
     let to = nz.ui.inspector.text.Target.Cover { format: nz.ui.cover_parts.format_of(format).key, at: i }
-    let m = nz.ui.inspector.text.Mixed { least: scale, most: scale }
+    let m = nz.ui.inspector.text.alone(t.style, scale)
     u.scroll("cover-text-$i", nz.ui.inspector.BODY, true) { mut u =>
         u.section("words", "") { mut u =>
             let key = "text:$i:text"

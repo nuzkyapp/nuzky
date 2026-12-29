@@ -16,15 +16,10 @@ fn Held.release(move h: Held) needs { nz.mcp.Host } {
     std.sync.Shared.release_atomic(move stopped)
 }
 
-/// A bug that ended one of the threads stays there: joining it any other way would raise it again here.
-fn Closing.join(move c: Closing) needs { nz.app.Native } {
+/// A bug that ended one of the threads stays there.
+fn Closing.join(move c: Closing) needs { nz.sys.Machine } {
     let Closing { threads, .. } = move c
-    std.Vec.drain_with(move threads, { move t =>
-        match move std.hot.try_box_new_shared(move t) {
-            .Ok(at) => { let _ = nz.app.Native.joined(at) }
-            .Err(thread) => std.sys.Thread.join(move thread)
-        }
-    })
+    std.Vec.drain_with(move threads, { move t => let _ = nz.sys.traps.joined(move t) })
 }
 
 /// At the end nobody waits for what does not close by itself in time; the end of the program ends it.
@@ -43,7 +38,7 @@ fn Closing.over(c: Closing) -> bool {
 }
 
 /// Whether a project let go of before still has work, which keeps its lock. Those that closed are forgotten.
-fn still_closing(closing: std.sync.Shared<std.sync.Mutex<Vec<Closing>>>, path: str) -> bool needs { nz.app.Native } {
+fn still_closing(closing: std.sync.Shared<std.sync.Mutex<Vec<Closing>>>, path: str) -> bool needs { nz.sys.Machine } {
     closing.with_mutex({ mut all =>
         let i: u64 = 0
         let busy = false
@@ -182,6 +177,7 @@ priv fn App.replace(a: App, move next: Opened, read_only: bool) -> nz.session.Sn
             if !read_only && (try project.host.session.mark_opened()) is .Err(why) { std.Log.error("Cannot mark the project opened: ${why.full()}") }
             let before = a.open.with_mutex({ mut p => std.mem.replace(mut p, move project) })
             let kept = a.held.with_mutex({ mut h => std.mem.replace(mut h, move held) })
+            if a.flags({ mut f => std.mem.replace(mut f.handle_lost, false) }) { before.host.session.lost_a_handle() }
             let_go(a.closing, move before, move kept, move agents)
             a.close_item()
             a.tell_player(.Seek(0))
@@ -230,7 +226,7 @@ fn App.start_pump(a: App, move events: std.sync.Channel<nz.session.SessionEvent>
 }
 
 /// Keeps a thread that ends by itself, to be joined once it has, and joins those that have.
-fn App.leave(a: App, move thread: std.sys.Thread<()>) needs { nz.app.Native } {
+fn App.leave(a: App, move thread: std.sys.Thread<()>) needs { nz.sys.Machine } {
     let _ = still_closing(a.closing, "")
     let threads = std.Vec.new_linear<std.sys.Thread<()>>()
     threads.push_linear(move thread)

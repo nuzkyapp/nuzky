@@ -50,6 +50,5 @@ fn Ui.open_check_row<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label:
 pub fn Ui.afterglow<M: std.Storable + std.Clone>(mut u: Ui<M>, since: i64, over: i64) -> Ink {
     if u.mem.still || since < 0 || since >= over { return CLEAR }
     u.keep_moving()
-    let left = 1.0 - since.to_f32() / over.to_f32()
-    ACCENT.fade(0.18 * left * left)
+    ACCENT.fade(0.18 * (1.0 - bend(since.to_f32() / over.to_f32(), 0.0, 0.0, 0.58, 1.0)))
 }

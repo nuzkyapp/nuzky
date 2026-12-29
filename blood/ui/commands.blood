@@ -333,7 +333,7 @@ pub fn why(e: nz.ui.Editor, c: Command) -> Option<str> {
             .Project => if e.snap is .None { .Some(NO_PROJECT) } else { .None }
             .Content => if e.duration_us() > 0 { .None } else { .Some(NO_CONTENT) }
             .Notes => e.screens.commands.no_notes.clone()
-            .Earlier => e.screens.commands.no_earlier.clone()
+            .Earlier => if e.screens.commands.no_earlier is .None && e.screens.updates.install != .No { .Some("Another version is on its way.") } else { e.screens.commands.no_earlier.clone() }
         }
     }
 }

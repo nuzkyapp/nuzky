@@ -1,0 +1,45 @@
+/// The menu of a right click in a field or on words that can be selected: Cut, Copy, Paste and Select all.
+namespace nz.ui.kit
+
+const ONLY_READ: str = "This text cannot be changed"
+priv const NO_WORDS: str = "Select some text first"
+priv const EMPTY: str = "There is no text here"
+/// Why the dots of a key are not copied.
+const HIDDEN: str = "Hidden text cannot be copied"
+
+/// The menu of the field `f`. `fixed`: why its text cannot be changed; `kept`: why it cannot be copied; `pastes`: what Cmd+V sends
+/// where the app looks at the clipboard first.
+fn Ui.field_menu<M: std.Storable + std.Clone>(mut u: Ui<M>, f: ui.TextField, fixed: Option<str>, kept: Option<str>, move pastes: Option<M>) {
+    let .Some(m) = u.mem.menu else { return }
+    let id = m.anchor
+    let all = f.clone()
+    all.select_all()
+    all.rev += 1
+    let rests: Option<str> = if m.text { .None } else { fixed.clone() }
+    let copies = either(either(rests, kept), if f.selection.empty() { Option<str>.Some(NO_WORDS) } else { .None })
+    let paste = deed<M>("Paste", nz.ui.icons.CLIPBOARD_PASTE, "Ctrl+V", fixed, .Some(.Clip { id, what: .Paste, field: f.clone() }))
+    if fixed is .None && pastes is .Some(_) { paste.deed = .None; paste.msg = move pastes }
+    u.menu("Text", [
+        deed<M>("Cut", nz.ui.icons.SCISSORS_LINE_DASHED, "Ctrl+X", either(fixed, copies), .Some(.Clip { id, what: .Cut, field: f.clone() }))
+        deed<M>("Copy", nz.ui.icons.CLIPBOARD_COPY, "Ctrl+C", copies, .Some(.Clip { id, what: .Copy, field: f.clone() }))
+        move paste
+        line<M>()
+        deed<M>("Select all", nz.ui.icons.LIST_CHECKS, "Ctrl+A", either(rests, if f.value == "" { Option<str>.Some(EMPTY) } else { .None }), .Some(.All { id, field: move all }))
+    ], 180.0)
+}
+
+/// The menu of the words of a sheet, of which `from` to `to` are selected.
+fn Ui.words_menu<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, text: str, from: u64, to: u64) {
+    let fixed: Option<str> = .Some(ONLY_READ)
+    u.menu("Text", [
+        deed<M>("Cut", nz.ui.icons.SCISSORS_LINE_DASHED, "Ctrl+X", fixed, .None)
+        deed<M>("Copy", nz.ui.icons.CLIPBOARD_COPY, "Ctrl+C", if from == to { Option<str>.Some(NO_WORDS) } else { .None }, .Some(.CopyWords { text: "${text[from..to]}" }))
+        deed<M>("Paste", nz.ui.icons.CLIPBOARD_PASTE, "Ctrl+V", fixed, .None)
+        line<M>()
+        deed<M>("Select all", nz.ui.icons.LIST_CHECKS, "Ctrl+A", .None, .Some(.AllWords { id, to: text.len() }))
+    ], 180.0)
+}
+
+priv fn deed<M: std.Storable + std.Clone>(label: str, icon: Icon, chord: str, off: Option<str>, move does: Option<Deed>) -> MenuItem<M> {
+    MenuItem<M> { label: label.clone(), icon: .Some(icon), keys: nz.ui.keys.system_key(chord), off: off.clone(), deed: move does }
+}

@@ -191,7 +191,7 @@ priv fn overlay_button(e: nz.ui.Editor, p: nz.model.Project, mut u: nz.ui.kit.Ui
         for a in p.assets {
             if a.kind is .Audio || a.empty_shot || missing.contains(a.id) { continue }
             if first { items.push(nz.ui.kit.line<nz.ui.Msg>()); first = false }
-            items.push(nz.ui.kit.item(a.name, me(.Overlay { asset_id: a.id.clone() }), icon: .Some(if a.kind is .Image { nz.ui.icons.IMAGE } else { nz.ui.icons.FILM })))
+            items.push(nz.ui.kit.item(a.name, nz.ui.assets.me(.Overlay { asset_id: a.id.clone() }), icon: .Some(if a.kind is .Image { nz.ui.icons.IMAGE } else { nz.ui.icons.FILM })))
         }
         u.menu("Overlay", items)
     }

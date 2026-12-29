@@ -55,6 +55,7 @@ const TOAST_W: f32 = 336.0
 /// all else a screen draws but its dialogs. F8 goes to the newest, Esc there dismisses it.
 pub fn Ui.toasts<M: std.Storable + std.Clone>(mut u: Ui<M>, left: f32, bottom: f32, room: f32 = TOAST_W) {
     let n = u.mem.toasts.len()
+    let shows = u.toasts_come(n)
     let layer = u.v.style(ui.Style { overlay: true, blocks_input: false })
     let g = u.v.open_col("nz-toasts", ui.Box { w: .Fill, h: .Fill, justify: ui.Justify.End, gap: 8.0, pad: ui.Insets { left, top: 0.0, right: 0.0, bottom }, style: layer })
     if n > 0 { u.v.key(.F { n: 8 }, ui.Mods {}, .Own { own: .NewestToast }) }
@@ -64,13 +65,39 @@ pub fn Ui.toasts<M: std.Storable + std.Clone>(mut u: Ui<M>, left: f32, bottom: f
     let w = std.num.min<f32>(TOAST_W, room)
     for i in 0..n {
         let t = u.mem.toasts[i].clone()
-        u.toast(t, w, room < TOAST_W, i + 1 == n)
+        u.toast(t, w, room < TOAST_W, i + 1 == n, if shows.len() == n { shows[i] } else { 1.0 })
     }
     u.places.truncate(u.places.len() - 1)
     u.v.end(move g)
 }
 
-fn Ui.toast<M: std.Storable + std.Clone>(mut u: Ui<M>, t: Toast, room: f32, narrow: bool, newest: bool) {
+/// Draws the toasts that are on their way under the toasts themselves, first those that went. How much of each shows.
+fn Ui.toasts_come<M: std.Storable + std.Clone>(mut u: Ui<M>, n: u64) -> Vec<f32> {
+    if u.snaps() { return [] }
+    let ids: Vec<ui.Id> = []
+    let moved = u.mem.stacked.len() != n
+    let now: Vec<u64> = []
+    for i in 0..n {
+        now.push(u.mem.toasts[i].id)
+        if !moved && u.mem.stacked[i] != u.mem.toasts[i].id { moved = true }
+        ids.push(u.child_id("nz-toasts").child("toast-${u.mem.toasts[i].id}"))
+    }
+    let before = u.mem.stacked.clone()
+    let out: Vec<f32> = []
+    for i in 0..n {
+        let place = u.rect_of(ids[i]) ?? ui.Rect.zero()
+        let shows = u.entering(ids[i], Entry { pace: TOAST_IN, scale: 0.98, from: (place.x + place.w * 0.5, place.y + place.h * 0.5), under: 8.0, toast: true })
+        // Where the others go is known only once this frame has its layout, so they show where they were for this one.
+        out.push(if moved && before.contains(now[i]) { UNSEEN } else { shows })
+    }
+    u.draw_leaving(true)
+    for i in 0..n { if out[i] < 1.0 { for k in 0..u.mem.casts.len() { if u.mem.casts[k].id == ids[i] { u.draw_cast(k) } } } }
+    u.frame.restacked = .Some((moved, move now))
+    if moved { u.frame.easing = true }
+    out
+}
+
+fn Ui.toast<M: std.Storable + std.Clone>(mut u: Ui<M>, t: Toast, room: f32, narrow: bool, newest: bool, shows: f32) {
     let look = Type { weight: .Medium, fit: .Wrap }
     let label = t.action ?? ""
     let stacked = t.secondary is .Some(_) || (label != "" && (narrow || label.char_count() >= 12) && t.text.char_count() + label.char_count() > 40)
@@ -82,7 +109,7 @@ fn Ui.toast<M: std.Storable + std.Clone>(mut u: Ui<M>, t: Toast, room: f32, narr
     let w = std.num.min<f32>(room, fixed + words)
     let id = t.id
     let key = "toast-$id"
-    u.col(key, Lay { w: .Px(w), min_h: 48.0, radius: 14.0, pad: Edges { top: 8.0, right: 8.0, bottom: 8.0, left: 14.0 }, justify: .Center, ..Lay { line, ..Lay {}.overlay() } }) { mut u =>
+    u.col(key, Lay { w: .Px(w), min_h: 48.0, radius: 14.0, pad: Edges { top: 8.0, right: 8.0, bottom: 8.0, left: 14.0 }, justify: .Center, fade: shows, ..Lay { line, ..Lay {}.overlay() } }) { mut u =>
         let box = u.place().id
         let _ = u.see(Seen { id: box, key: key.clone(), role: .Toast, name: t.text.clone(), value: match t.kind { .Info => "info", .Success => "success", .Warning => "warning", .Error => "error" } })
         u.v.describe_live_polite()

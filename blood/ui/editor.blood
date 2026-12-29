@@ -27,6 +27,8 @@ pub enum Msg {
     Woke
     CloseAsked(Win)
     Changed { win: Win, focused: bool, scale: f32 }
+    /// The first button went down where a bar that moves the window is empty.
+    BarPressed
 }
 
 /// What the editor sends to itself.
@@ -298,6 +300,8 @@ pub struct Editor {
     pub by_keyboard: bool = false
     /// The key behind the last message, when it is held and the system repeats it.
     pub held: nz.ui.kit.Held = .No
+    /// Whether the system asks for less motion, as of the last message of the window.
+    pub still: bool = false
     /// The tags of the toasts that show, as of the last message of the window.
     pub toasts: Vec<str> = []
     /// Whether a dialog, a popover or a menu is open over the window, whether the window is in front, and how much the
@@ -415,6 +419,8 @@ pub enum News {
     Settings
     /// The window came to the front.
     Front
+    /// The person went to another window.
+    Away
     Job(nz.app.api.JobEvent)
     /// Files dropped on the window.
     Dropped(Dropped)

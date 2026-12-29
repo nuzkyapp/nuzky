@@ -122,6 +122,14 @@ test "nothing of the project before reaches the one opened after it" {
         let late = b.snapshot([], .None)
         e.receive(.ProjectChanged { snapshot: late })
         assert e.epoch() == .Some("epoch-2")
+
+        for epoch in ["epoch-3", "epoch-4"] {
+            let copy = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+            copy.epoch = epoch.clone()
+            e.open_project(copy.snapshot([], .None))
+            assert e.selection.is_empty()
+            e.select(["a"])
+        }
     }
 }
 

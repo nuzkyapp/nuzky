@@ -316,6 +316,7 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     match news {
         .OpenYoutube => open(mut e, "")
         .Event(what) => match what {
+            .CloseToHome => close(mut e)
             .Progress { of, id, progress } => {
                 if of == nz.app.api.VIDEO_PROGRESS { if e.screens.youtube.step is .Download { .. } { if e.screens.youtube.video is .Some(v) && v.id == id { e.screens.youtube.step = .Download { progress } } } }
                 else if id == "yt-dlp" && e.screens.youtube.installing is .Some(_) { e.screens.youtube.installing = .Some(progress) }

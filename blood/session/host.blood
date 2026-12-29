@@ -98,6 +98,7 @@ pub fn Host.retire(move h: Host) -> std.sys.Thread<()> needs { nz.session.Saving
 priv fn finish(move h: Host) needs { nz.session.Saving } {
     h.jobs.shutdown()
     if (try h.session.disconnect()) is .Err(why) { std.sys.Stdio.eprintln("SAVE_FAILED: closing host: ${why.full()}") }
+    h.session.close_if_lost()
     Host.release(move h)
 }
 

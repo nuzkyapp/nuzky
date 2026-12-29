@@ -31,19 +31,29 @@ pub struct AreaLook {
     pub read_only: bool = false
 }
 
-priv const BREAK: str = "\u{e0ff}"
+const BREAK: str = "\u{e0ff}"
 
 struct Row { from: u64, to: u64, stops: Vec<(u64, f32)> }
 
+/// What has the size of `BREAK` and parts words as a break does.
+priv const PARTS: str = "\u{2028}"
+
 @derive(Copy, Eq) enum Clip { Copy, Cut, Paste }
 
-fn Ui.rows<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type, room: f32) -> Vec<Row> {
+/// The lines of `text` in `room`, from the line that starts at `from`. `known`: where lines start in the rest that did not change;
+/// at the first of them it stops and answers how many of `known` come before.
+fn Ui.rows_from<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type, room: f32, from: u64, known: Vec<u64>) -> (Vec<Row>, Option<u64>) {
     let out: Vec<Row> = []
     let n = text.len()
-    let row = Row { from: 0, to: 0, stops: [(0, 0.0)] }
+    let row = Row { from, to: from, stops: [(from, 0.0)] }
     let x: f32 = 0.0
-    let i: u64 = 0
+    let i = from
+    let next_known: u64 = 0
     while i <= n {
+        if i == row.from {
+            while next_known < known.len() && known[next_known] < i { next_known += 1 }
+            if next_known < known.len() && known[next_known] == i { return (out, .Some(next_known)) }
+        }
         if i == n || text[i..n].starts_with(BREAK) {
             row.to = i
             out.push(move row)
@@ -56,13 +66,13 @@ fn Ui.rows<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type, roo
         let end = i
         let gap = text.byte(i) == 32u8
         while end < n && (text.byte(end) == 32u8) == gap && !text[end..n].starts_with(BREAK) { end = text.next_grapheme(end) }
-        let word = text[i..end].clone()
-        let wide = u.width_of(word, look)
+        let wide = u.width_of(text[i..end], look)
         if !gap && x > 0.0 && x + wide > room {
             row.to = i
             out.push(move row)
             row = Row { from: i, to: i, stops: [(i, 0.0)] }
             x = 0.0
+            continue
         }
         let widths: Vec<f32> = []
         let sum: f32 = 0.0
@@ -89,31 +99,81 @@ fn Ui.rows<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type, roo
         }
         i = end
     }
-    out
+    (out, .None)
 }
 
-/// The lines of a text area, kept while its text, look and width stay. `sure`: broken twice the same, as a word measured for the
-/// first time has only a rough width.
-struct Laid { text: str, look: (f32, bool), room: f32, rows: Vec<Row>, sure: bool }
+/// The lines of a text area, kept while its text, look and width stay. `loose`: the part set only once so far, as a word measured
+/// for the first time has only a rough width.
+struct Laid { text: str, look: (f32, bool), room: f32, rows: Vec<Row>, loose: Option<(u64, u64)> }
 
-priv fn Laid.fits(l: Laid, text: str, look: Type, room: f32) -> bool { l.room == room && l.look == (look.size, look.mono) && l.text == text }
-
-priv fn same_rows(a: Vec<Row>, b: Vec<Row>) -> bool {
+fn same_rows(a: [Row], b: [Row]) -> bool {
     if a.len() != b.len() { return false }
     for i in 0..a.len() { if a[i].to != b[i].to || x_of(a[i], a[i].to) != x_of(b[i], b[i].to) { return false } }
     true
 }
 
-priv fn Ui.lay_out<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, text: str, look: Type, room: f32) -> Laid {
-    let before: Option<Laid> = if u.mem.laid.contains(id.bits) { u.mem.laid.remove(id.bits) } else { .None }
-    let known = before is .Some(l) && l.fits(text, look, room)
-    if move before is .Some(l) {
-        if known && l.sure { return l }
-        let rows = u.rows(text, look, room)
-        let sure = known && same_rows(l.rows, rows)
-        return Laid { text: text.clone(), look: (look.size, look.mono), room, rows: move rows, sure }
+/// How many bytes two texts have in common at their start, and after those at their end.
+priv fn shared_ends(a: [u8], b: [u8]) -> (u64, u64) {
+    let most = std.num.min(a.len(), b.len())
+    let head: u64 = 0
+    while head < most && a[head] == b[head] { head += 1 }
+    let tail: u64 = 0
+    while tail < most - head && a[a.len() - 1 - tail] == b[b.len() - 1 - tail] { tail += 1 }
+    (head, tail)
+}
+
+/// Whether a line that starts here starts with a whole word, and so would again.
+priv fn starts_word(text: str, at: u64) -> bool { at == 0 || text.byte(at - 1) == 32u8 || at >= BREAK.len() && text[0..at].ends_with(BREAK) }
+
+/// Sets the lines around what changed since `l` anew and keeps those before and after them: a letter typed into a long text
+/// moves the words of a line or two.
+priv fn Ui.lay_again<M: std.Storable + std.Clone>(mut u: Ui<M>, move l: Laid, text: str, look: Type, room: f32) -> Laid {
+    let Laid { text: old, look: looked, rows, loose, .. } = move l
+    let same = old == text
+    let (head, tail) = if same { (text.len(), 0u64) } else { shared_ends(old, text) }
+    let (first, last) = (head, old.len() - tail)
+    if loose is .Some((a, b)) { first = std.num.min(first, a); last = if same { b } else { std.num.max(last, b) } }
+    let at = rows.len() - 1
+    while at > 0 && rows[at].from > first { at -= 1 }
+    if at > 0 { at -= 1 }
+    while at > 0 && !starts_word(old, rows[at].from) { at -= 1 }
+    let start = rows[at].from
+    let known: Vec<u64> = []
+    let nth: Vec<u64> = []
+    for i in at + 1..rows.len() { if rows[i].from >= last && starts_word(old, rows[i].from) { known.push(rows[i].from + text.len() - old.len()); nth.push(i) } }
+    let (fresh, met) = u.rows_from(text, look, room, start, known)
+    let rest = if met is .Some(k) { nth[k] } else { rows.len() }
+    let sure = same && same_rows(rows.view_of()[at..rest], fresh.view_of())
+    let end = if rest < rows.len() { rows[rest].from + text.len() - old.len() } else { text.len() }
+    let out: Vec<Row> = []
+    let i: u64 = 0
+    for row in move rows {
+        if i == at { out.append_move(std.mem.take(mut fresh)) }
+        if i < at { out.push(move row) } else if i >= rest { out.push(moved(move row, old.len(), text.len())) }
+        i += 1
     }
-    Laid { text: text.clone(), look: (look.size, look.mono), room, rows: u.rows(text, look, room), sure: false }
+    Laid { text: text.clone(), look: looked, room, rows: move out, loose: if sure { .None } else { .Some((start, end)) } }
+}
+
+/// A line of a text that was `was` bytes long and is `now`, past what changed.
+priv fn moved(move r: Row, was: u64, now: u64) -> Row {
+    if was == now { return r }
+    r.from = r.from + now - was
+    r.to = r.to + now - was
+    for s in mut r.stops { s.0 = s.0 + now - was }
+    r
+}
+
+fn Ui.lay_out<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, text: str, look: Type, room: f32) -> Laid {
+    let looked = (look.size, look.mono)
+    let before: Option<Laid> = if u.mem.laid.contains(id.bits) { u.mem.laid.remove(id.bits) } else { .None }
+    if move before is .Some(l) {
+        if l.room == room && l.look == looked {
+            if l.loose is .None && l.text == text { return l }
+            return u.lay_again(move l, text, look, room)
+        }
+    }
+    Laid { text: text.clone(), look: looked, room, rows: u.rows_from(text, look, room, 0, []).0, loose: .Some((0, text.len())) }
 }
 
 priv fn row_of(rows: Vec<Row>, at: u64) -> u64 {
@@ -133,18 +193,60 @@ priv fn at_x(r: Row, x: f32) -> u64 {
     best
 }
 
-priv fn word_end(s: str, from: u64, back: bool) -> u64 {
-    let at = from
-    let seen = false
-    loop {
-        if back && at == 0 || !back && at >= s.len() { break at }
-        let next = if back { s.prev_grapheme(at) } else { s.next_grapheme(at) }
-        let b = s.byte(if back { next } else { at })
-        let gap = b < 48 && b != 39u8 || b > 57 && b < 65 || s[if back { next } else { at }..s.len()].starts_with(BREAK)
-        if seen && gap { break at }
-        if !gap { seen = true }
-        at = next
-        continue
+/// The letter under a point of a line, which a double click takes by either of its halves.
+priv fn letter_at(r: Row, x: f32) -> u64 {
+    let last = r.from
+    for (i, sx) in r.stops { if i < r.to && sx <= x { last = i } }
+    last
+}
+
+/// The paragraph around a place, by its first byte and past its last, without its break.
+priv fn paragraph(text: str, at: u64) -> (u64, u64) {
+    let (from, to) = (0u64, text.len())
+    let i: u64 = 0
+    while i + BREAK.len() <= text.len() {
+        if text.byte(i) != BREAK.byte(0) || text.byte(i + 1) != BREAK.byte(1) || text.byte(i + 2) != BREAK.byte(2) { i += 1; continue }
+        if i < at { from = i + BREAK.len() } else { return (from, i) }
+        i += BREAK.len()
+    }
+    (from, to)
+}
+
+/// What a press selects around a place: nothing, a word or a paragraph with its break.
+priv fn around(text: str, at: u64, clicks: u32) -> ui.FieldSelection {
+    let (from, to) = paragraph(text, at)
+    if clicks == 3 { return ui.FieldSelection { anchor: from, caret: std.num.min<u64>(text.len(), to + BREAK.len()) } }
+    if clicks != 2 { return ui.FieldSelection { anchor: at, caret: at } }
+    let (a, b) = ui.edit_run(text, from, to - from, at - from)
+    ui.FieldSelection { anchor: from + a, caret: from + b }
+}
+
+/// The pointer went down on a line: a letter, a word or a paragraph is selected, by how many times it did.
+fn pressed(mut f: ui.TextField, row: Row, x: f32, clicks: u32, e: ui.InputEvent) {
+    let s = f.selection
+    let many = (std.num.max<u32>(clicks, 1) - 1) % 3 + 1
+    let to = around(f.value, if many == 2 { letter_at(row, x) } else { at_x(row, x) }, many)
+    if e.mods.shift { to.anchor = if s.empty() || to.caret >= s.start() { s.start() } else { s.end() } }
+    f.select(to.anchor, to.caret)
+    f.pointer = ui.FieldPointer { down: true, time: e.time_ns, x: e.x, clicks: many, origin: to }
+}
+
+/// The pointer goes on with the button held: what it selects grows by what the press took.
+fn dragged(mut f: ui.TextField, row: Row, x: f32) {
+    let p = f.pointer
+    let to = around(f.value, if p.clicks == 2 { letter_at(row, x) } else { at_x(row, x) }, p.clicks)
+    if p.clicks < 2 { f.select(p.origin.anchor, to.caret) }
+    else if to.start() < p.origin.start() { f.select(p.origin.end(), to.start()) }
+    else { f.select(p.origin.start(), std.num.max<u64>(p.origin.end(), to.end())) }
+    f.pointer = p
+}
+
+/// Where one step from a place lands: a letter, past a word, or the end of its line.
+priv fn step(text: str, rows: Vec<Row>, from: u64, right: bool, unit: ui.CaretUnit) -> u64 {
+    match unit {
+        .Line => { let r: view Row = rows[row_of(rows, from)]; if right { r.to } else { r.from } }
+        .Word => ui.edit_step(text.replace(BREAK, PARTS), 0, text.len(), from, right, .Word)
+        .Grapheme => if right { if from < text.len() { text.next_grapheme(from) } else { from } } else if from > 0 { text.prev_grapheme(from) } else { 0 }
     }
 }
 
@@ -155,7 +257,8 @@ pub fn Ui.text_area<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
     let dead = off is .Some(_)
     let box = u.child_id(key)
     let hit = box.child("hit")
-    let has = u.mem.focus == hit
+    let writes = u.mem.focus == hit
+    let has = writes || u.menu_of(hit)
     let type = Type { size: look.size, weight: look.weight, line: look.line, mono: look.mono, track: look.track }
     let tall = type.height()
     let inner = value.replace("\r\n", "\n").replace("\n", BREAK)
@@ -166,146 +269,224 @@ pub fn Ui.text_area<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: s
     }
     let f = u.held(hit, owed ?? inner.clone())
     if look.from_start && !u.mem.typed.contains(hit.bits) { f.select(0, 0) }
+    let composes = f.marked_line != ""
+    let text = if composes { f.marked_line.clone() } else { f.value.clone() }
+    let chosen = if composes { f.clause } else { f.selection }
+    if composes && !u.v.is_probe { u.frame.leaving.push(Leaving<M> { id: hit, msg: on(text.replace(BREAK, "\n")) }) }
     let wide = if u.rect_of(box) is .Some(r) { r.w } else { 0.0 }
     let room = std.num.max<f32>(20.0, wide - look.pad.left - look.pad.right - (if look.h > 0.0 { 0.0 } else { 1.0 }))
-    let laid = u.lay_out(hit, f.value, type, room)
+    let laid = u.lay_out(hit, text, type, room)
     let rows: view Vec<Row> = laid.rows
     let n = rows.len()
-    let shown = if look.h > 0.0 { std.num.max<u64>(1, ((look.h - look.pad.top) / tall).to_u64()) } else { std.num.clamp<u64>(n, look.least, look.most) }
-    let caret = row_of(rows, f.selection.caret)
-    let top = std.num.min<u64>(u.mem.tops.lookup(hit.bits) ?? 0, n - std.num.min<u64>(n, shown))
-    if has && !u.v.is_probe {
-        if caret < top { top = caret }
-        if caret >= top + shown { top = caret + 1 - shown }
-        if u.mem.tops.lookup(hit.bits) != .Some(top) { u.frame.tops.push((hit.bits, top)) }
+    let h = if look.h > 0.0 { look.h } else { std.num.clamp<u64>(n, look.least, look.most).to_f32() * tall + look.pad.top + look.pad.bottom }
+    let most = std.num.max<f32>(0.0, look.pad.top + n.to_f32() * tall + look.pad.bottom - h)
+    let caret = row_of(rows, chosen.caret)
+    let before = u.mem.rolled.lookup(hit.bits) ?? Rolled {}
+    let now = Rolled { y: std.num.clamp<f32>(before.y, 0.0, most), caret: if has { chosen.caret } else { std.u64.MAX }, len: text.len(), rows: n, at_ns: before.at_ns }
+    if has && (now.caret != before.caret || now.len != before.len || now.rows != before.rows) {
+        let line = caret.to_f32() * tall
+        now.y = std.num.clamp<f32>(std.num.clamp<f32>(now.y, line + look.pad.top + tall + look.pad.bottom - h, line), 0.0, most)
     }
-    let h = if look.h > 0.0 { look.h } else { shown.to_f32() * tall + look.pad.top + look.pad.bottom }
+    if now != before && !u.v.is_probe { u.frame.rolled.push((hit.bits, now)) }
+    let shift = look.pad.top - half(now.y)
     u.dimmed(dead)
     let g = u.open(.Stack, key, Lay { w: .Fill, h: .Px(h), radius: look.radius, fill: look.fill, line: if has && !look.still { ACCENT } else { look.line_ink }, clip: true, cursor: if dead { .Default } else { .Text } })
     let ground = u.place().ground
-    let (lo, hi) = (f.selection.start(), f.selection.end())
-    if has {
-        for i in top..std.num.min<u64>(n, top + shown) {
-            let y = look.pad.top + (i - top).to_f32() * tall
-            if lo < hi && rows[i].to >= lo && rows[i].from <= hi {
-                let a = x_of(rows[i], std.num.max<u64>(lo, rows[i].from))
-                let b = if hi > rows[i].to { x_of(rows[i], rows[i].to) + 4.0 } else { x_of(rows[i], hi) }
-                u.mark(look.pad.left + a, y, b - a, tall, 0.0, ACCENT.fade(0.35), ground)
-            }
-            if i == caret && lo == hi { u.mark(look.pad.left + x_of(rows[i], f.selection.caret), y + tall * 0.08, 1.0, tall * 0.84, 0.0, FG, ground) }
+    let paper = u.open(.Stack, "lines", Lay { w: .Fill, h: .Fill, clip: true })
+    let (lo, hi) = (chosen.start(), chosen.end())
+    if text == "" && look.hint != "" { u.set_line(look.hint, look.pad.left, look.pad.top, Type { ink: look.hint_ink, ..type }) }
+    for i in 0..n {
+        let y = shift + i.to_f32() * tall
+        if y + tall <= 0.0 || y >= h { continue }
+        let r: view Row = rows[i]
+        if has && lo < hi && r.to >= lo && r.from <= hi {
+            let a = x_of(r, std.num.max<u64>(lo, r.from))
+            let b = if hi > r.to { x_of(r, r.to) + 4.0 } else { x_of(r, hi) }
+            u.mark(look.pad.left + a, y, b - a, tall, 0.0, ACCENT.fade(0.35), ground)
+        }
+        if writes && i == caret && lo == hi { u.mark(look.pad.left + x_of(r, chosen.caret), y + tall * 0.08, 1.0, tall * 0.84, 0.0, FG, ground) }
+        u.set_line(text[r.from..r.to], look.pad.left, y, type)
+        if composes && r.to >= f.marked.start() && r.from <= f.marked.end() {
+            let a = x_of(r, std.num.max<u64>(f.marked.start(), r.from))
+            u.mark(look.pad.left + a, y + half(tall * 0.5 + look.size * 0.5), x_of(r, std.num.min<u64>(f.marked.end(), r.to)) - a, 1.0, 0.0, FG, ground)
         }
     }
+    if look.h > 0.0 && most > 0.0 && wide > 0.0 {
+        let part = std.num.max<f32>(20.0, h * h / (h + most))
+        u.mark(wide - 8.0, 2.0 + now.y / most * (h - part - 4.0), 6.0, part, 3.0, white(0.14), ground)
+    }
+    u.shut(move paper)
     let clear = u.v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
     u.v.button_box("hit", name, .Fill, .Fill, clear, .Own { own: .Nothing })
     u.v.describe(if dead { ui.DISABLED } else { 0u8 }, value)
     u.voice(hit, .Field)
-    if look.h > 0.0 && n > shown && wide > 0.0 {
-        let part = std.num.max<f32>(20.0, h * shown.to_f32() / n.to_f32())
-        u.mark(wide - 8.0, 2.0 + top.to_f32() / (n - shown).to_f32() * (h - part - 4.0), 6.0, part, 3.0, white(0.14), ground)
-    }
+    let pastes: Option<M> = .None
     if !dead && !u.mem.captured {
         for k in move keys {
             let mods = k.mods()
             let Key { key: pressed, act, .. } = move k
+            if mods.cmd && pressed == (ui.KeyIn.Char { ch: 118 }) && act is .Say { msg } { pastes = .Some(msg.clone()) }
             u.v.on_key(pressed, mods, move act)
         }
-        let pad = look.pad
+        if writes && u.rect_of(hit) is .Some(r) {
+            let at = OpenMenu { anchor: hit, x: r.x + look.pad.left + x_of(rows[caret], chosen.caret), y: r.y + std.num.clamp<f32>(shift + (caret + 1).to_f32() * tall, 0.0, h) + 2.0, keyboard: true }
+            u.v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .Own { own: .TextMenu { menu: at, field: f.clone() } })
+        }
+        let along: Option<f32> = if u.mem.typed.get_view(hit.bits) is .Some(t) { t.along } else { .None }
+        let how = Paper { now, h, most, tall, pad: look.pad, along }
         let fixed = look.read_only
         u.v.on_input { move e =>
             let next = f.clone()
-            let does = area_input(e, mut next, rows, top, shown, tall, pad)
-            if fixed && does is .Changed { return .Take }
+            let does = area_input(e, mut next, rows, how)
+            if fixed && does is .Changed | .Parted { return .Take }
             match does {
                 .Leave => ui.Reply<Act<M>>.Pass
+                .Take => .Take
                 .Seen => .Send(.Own { own: .Selected { id: hit, field: move next } })
-                .Scroll(to) => .Send(.Own { own: .Top { id: hit, top: to } })
+                .Climbed(x) => .Send(.Own { own: .Climbed { id: hit, field: move next, x } })
+                .Scroll(to) => .Send(.Own { own: .Rolled { id: hit, to } })
                 .Clip(what) => .Send(.Own { own: .Clip { id: hit, what, field: move next } })
+                .Menu => .Send(.Own { own: .TextMenu { menu: menu_at(hit, e), field: move next } })
                 .Changed => { let text = next.value.replace(BREAK, "\n"); .Send(.Both { own: .Typed { id: hit, field: move next }, msg: on(text) }) }
+                .Parted => { let text = next.value.replace(BREAK, "\n"); .Send(.Both { own: .Parted { id: hit, field: move next }, msg: on(text) }) }
             }
         }
     }
     u.v.spacer_styled("own-ring", .Fixed { pt: 0.0 }, .Fixed { pt: 0.0 }, u.v.style(ui.Style { focus_for: hit }))
+    if u.menu_of(hit) { u.field_menu(f, if off is .Some(_) { off.clone() } else if look.read_only { .Some(ONLY_READ) } else { .None }, .None, move pastes) }
     if !u.v.is_probe {
         if !dead { u.frame.stops.push(Stop { id: hit, group: ui.Id.none(), home: false, layer: u.place().layer }) }
         u.frame.keys.push((key.clone(), hit))
         u.held_by(hit)
         u.frame.fields.push(FieldSeen { id: hit, text: inner.clone(), whole: look.whole, area: true })
+        if writes && !dead && !look.read_only && !u.mem.captured {
+            let at = ui.Rect.new(look.pad.left + x_of(rows[caret], chosen.caret), std.num.clamp<f32>(shift + caret.to_f32() * tall, 0.0, h), 1.0, tall)
+            u.frame.writes = .Some(Writes { id: hit, at, from: ui.edit_utf16(f.value, 0, f.value.len(), f.selection.start()), to: ui.edit_utf16(f.value, 0, f.value.len(), f.selection.end()) })
+        }
         if u.place().seen is .Some(at) { u.frame.seen[at] = Seen { id: hit, key: key.clone(), role: .Field, name: name.clone(), value: value.clone(), off: off.clone(), parent: u.frame.seen[at].parent, layer: u.frame.seen[at].layer } }
         if off is .Some(why) { u.tip_for(hit, why, true) }
     }
-    u.at("lines", look.pad.left, look.pad.top) { mut u =>
-        if f.value == "" && look.hint != "" { u.words(look.hint, Type { ink: look.hint_ink, ..type }) }
-        for i in top..std.num.min<u64>(n, top + shown) {
-            let text = f.value[rows[i].from..rows[i].to].clone()
-            if text == "" { u.shape("", h: .Px(tall)) } else { u.words(text, type) }
-        }
-    }
     u.shut(move g)
+    if dead { u.resting_hands(hit) }
     u.mem.laid.insert(hit.bits, move laid)
     u.last = hit
     u.undim(dead)
 }
 
-@derive(Copy) enum AreaDoes { Leave, Seen, Changed, Scroll(u64), Clip(Clip) }
+/// One line of an area, painted where it is scrolled to.
+priv fn Ui.set_line<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, x: f32, y: f32, look: Type) {
+    if text.len() == 0 || u.v.is_probe { return }
+    u.paint_line(text, x, y, look, look.font(), u.shown(look.ink, u.place().ground).color())
+}
 
-priv fn did(before: ui.TextField, after: ui.TextField) -> AreaDoes { if before.value == after.value { .Seen } else { .Changed } }
+fn menu_at(id: ui.Id, e: ui.InputEvent) -> OpenMenu { OpenMenu { anchor: id, x: e.rect.x + e.x, y: e.rect.y + e.y } }
 
-fn area_input(e: ui.InputEvent, mut f: ui.TextField, rows: Vec<Row>, top: u64, shown: u64, tall: f32, pad: Edges) -> AreaDoes {
+/// How an area shows its lines: `most` is how far it can be scrolled, `along` where ↑ and ↓ go on.
+@derive(Copy) struct Paper { now: Rolled, h: f32, most: f32, tall: f32, pad: Edges, along: Option<f32> = .None }
+
+/// What a page leaves of the one before it, as `Roll.far`.
+priv fn Paper.page(p: Paper) -> f32 { std.num.max<f32>(p.h * 0.8, p.h - 40.0) }
+
+/// How long after its last wheel event a swipe that reached the end of an area still belongs to it.
+priv const SWIPE_NS: u64 = 250_000_000
+
+priv fn Paper.rolled(p: Paper, by: f32, ns: u64) -> AreaDoes {
+    let y = std.num.clamp<f32>(p.now.y + by, 0.0, p.most)
+    if y == p.now.y && (p.now.at_ns == 0 || ns > p.now.at_ns + SWIPE_NS) { return .Leave }
+    .Scroll(Rolled { y, at_ns: ns, ..p.now })
+}
+
+@derive(Copy) enum AreaDoes { Leave, Take, Seen, Changed, Parted, Climbed(f32), Scroll(Rolled), Clip(Clip), Menu }
+
+priv fn did(before: str, after: ui.TextField) -> AreaDoes { if before == after.value { .Seen } else { .Changed } }
+
+fn area_input(e: ui.InputEvent, mut f: ui.TextField, rows: Vec<Row>, how: Paper) -> AreaDoes {
     let s = f.selection
-    let over = rows[std.num.min<u64>(rows.len() - 1, top + (std.num.max<f32>(0.0, e.y - pad.top) / tall).to_u64())].clone()
-    let at = at_x(over, e.x - pad.left)
+    let down = std.num.max<f32>(0.0, e.y - how.pad.top + how.now.y) / how.tall
+    let over: view Row = rows[std.num.min<u64>(rows.len() - 1, down.to_u64())]
+    let x = e.x - how.pad.left
     match e.kind {
-        .Down { button, .. } => { if button != .Left { return .Leave }; f.press(at, e.x, e.mods.shift, e.time_ns); .Seen }
-        .Move => { if !f.pointer.down { return .Leave }; f.drag(at); .Seen }
-        .Up { .. } | .Cancel => { f.release(); .Seen }
-        .Wheel { dy, .. } => {
-            let most = rows.len() - std.num.min<u64>(rows.len(), shown)
-            if most == 0 { return .Leave }
-            .Scroll(if dy > 0.0 { std.num.min<u64>(top + 1, most) } else { top - std.num.min<u64>(top, 1) })
-        }
-        .Text { text } => { let before = f.clone(); let _ = f.commit(text.replace("\n", BREAK), e.time_ns); did(before, f) }
-        .Composing { text, caret } => { f.preedit(text, caret, caret); .Seen }
-        .Key { key, .. } => {
-            let m = e.mods
-            let before = f.clone()
-            let row = row_of(rows, s.caret)
-            let to: Option<u64> = match key {
-                .Left => .Some(if m.cmd { rows[row].from } else if m.opt { word_end(f.value, s.caret, true) } else if !m.shift && !s.empty() { s.start() } else if s.caret > 0 { f.value.prev_grapheme(s.caret) } else { 0 })
-                .Right => .Some(if m.cmd { rows[row].to } else if m.opt { word_end(f.value, s.caret, false) } else if !m.shift && !s.empty() { s.end() } else if s.caret < f.value.len() { f.value.next_grapheme(s.caret) } else { s.caret })
-                .Up => .Some(if m.cmd || row == 0 { 0 } else { at_x(rows[row - 1], x_of(rows[row], s.caret)) })
-                .Down => .Some(if m.cmd || row + 1 == rows.len() { f.value.len() } else { at_x(rows[row + 1], x_of(rows[row], s.caret)) })
-                .Home => .Some(rows[row].from)
-                .End => .Some(rows[row].to)
-                _ => .None
+        .Down { button, clicks } => {
+            if button == .Right {
+                let at = letter_at(over, x)
+                if s.empty() || at < s.start() || at >= s.end() { let word = around(f.value, at, 2); f.select(word.anchor, word.caret) }
+                return .Menu
             }
-            if to is .Some(c) { f.select(if m.shift { s.anchor } else { c }, c); return .Seen }
-            match key {
-                .Space => { let _ = f.commit(" ", e.time_ns) }
-                .Enter => { if m.cmd { return .Leave }; let _ = f.commit(BREAK, e.time_ns) }
-                .Backspace | .Delete => {
-                    let back = key is .Backspace
-                    if s.empty() {
-                        let far = if m.opt { word_end(f.value, s.caret, back) } else if m.cmd && back { rows[row].from } else if back && s.caret > 0 { f.value.prev_grapheme(s.caret) } else if !back && s.caret < f.value.len() { f.value.next_grapheme(s.caret) } else { s.caret }
-                        if far == s.caret { return .Seen }
-                        f.select(far, s.caret)
-                    }
-                    let _ = f.cut()
-                }
-                .Char { ch } => {
-                    if !m.cmd { return .Leave }
-                    match ch {
-                        97 => { f.select_all(); return .Seen }
-                        99 => return if s.empty() { .Leave } else { .Clip(.Copy) }
-                        120 => return if s.empty() { .Leave } else { .Clip(.Cut) }
-                        118 => return .Clip(.Paste)
-                        122 => { let op = if m.shift { ui.FieldOperation.Redo } else { ui.FieldOperation.Undo }; let _ = f.apply_change(ui.FieldChange { operation: op, selection: s }) }
-                        _ => return .Leave
-                    }
-                }
-                _ => return .Leave
-            }
-            did(before, f)
+            if button != .Left { return .Leave }
+            let parts = f.marked_line != ""
+            if parts { let _ = f.commit_ime(f.marked_line[f.marked.start()..f.marked.end()].clone(), e.time_ns) }
+            pressed(mut f, over, x, clicks, e)
+            if parts { .Parted } else { .Seen }
         }
+        .Move => {
+            if !f.pointer.down { return .Leave }
+            dragged(mut f, over, x)
+            .Seen
+        }
+        .Up { .. } | .Cancel => { if !f.pointer.down { return .Leave }; f.release(); .Seen }
+        .Wheel { dy, .. } => if how.most <= 0.0 || dy == 0.0 { .Leave } else { how.rolled(dy, e.time_ns) }
+        .Text { text } => { let before = f.value.clone(); let _ = f.commit(text.replace("\n", BREAK), e.time_ns); did(before, f) }
+        .Composing { text, caret } => { f.preedit(text.replace("\n", BREAK), caret, caret); .Seen }
+        .Key { key, .. } => area_key(key, e.mods, e.time_ns, mut f, rows, how)
         _ => .Leave
     }
+}
+
+/// ↑, ↓, Page Up and Page Down: how many lines the caret goes, all with Cmd, to the ends of paragraphs with Option.
+priv fn climbed(key: ui.KeyIn, m: ui.Mods, mut f: ui.TextField, rows: Vec<Row>, how: Paper) -> AreaDoes {
+    let s = f.selection
+    let down = key is .Down | .PageDown
+    let by = if key is .Up | .Down { 1u64 } else { std.num.max<u64>(1, (how.page() / how.tall).to_u64()) }
+    let from = if m.shift || s.empty() { s.caret } else if down { s.end() } else { s.start() }
+    let row = row_of(rows, from)
+    let x = how.along ?? x_of(rows[row], from)
+    let to = if m.cmd { if down { f.value.len() } else { 0 } }
+        else if m.opt && key is .Up | .Down {
+            let (a, b) = paragraph(f.value, from)
+            if down { if b > from { b } else { paragraph(f.value, std.num.min<u64>(f.value.len(), b + BREAK.len())).1 } }
+            else if a < from { a } else { paragraph(f.value, a - std.num.min<u64>(a, BREAK.len())).0 }
+        }
+        else if down { if row + 1 == rows.len() { f.value.len() } else { at_x(rows[std.num.min<u64>(row + by, rows.len() - 1)], x) } }
+        else if row == 0 { 0 } else { at_x(rows[row - std.num.min<u64>(row, by)], x) }
+    f.select(if m.shift { s.anchor } else { to }, to)
+    if m.cmd || m.opt && key is .Up | .Down { .Seen } else { .Climbed(x) }
+}
+
+priv fn area_key(key: ui.KeyIn, m: ui.Mods, ns: u64, mut f: ui.TextField, rows: Vec<Row>, how: Paper) -> AreaDoes {
+    let s = f.selection
+    match key {
+        .Up | .Down => return if m.ctrl { .Leave } else { climbed(key, m, mut f, rows, how) }
+        .PageUp | .PageDown => {
+            if m.shift || m.opt { return climbed(key, m, mut f, rows, how) }
+            return if how.most <= 0.0 || m.cmd || m.ctrl { .Leave } else { how.rolled(if key is .PageDown { how.page() } else { -how.page() }, ns) }
+        }
+        _ => {}
+    }
+    let before = f.value.clone()
+    match ui.edit_key(key, m) {
+        .Move { unit, right, extend } => {
+            let to = if !extend && unit is .Grapheme && !s.empty() { if right { s.end() } else { s.start() } } else { step(f.value, rows, s.caret, right, unit) }
+            f.select(if extend { s.anchor } else { to }, to)
+            return .Seen
+        }
+        .Delete { unit, right } => {
+            if !s.empty() { let _ = f.cut(); return did(before, f) }
+            let op = if right { ui.FieldOperation.ForwardDelete } else { ui.FieldOperation.Backspace }
+            let to = step(f.value, rows, s.caret, right, unit)
+            if to == s.caret || unit is .Grapheme { let _ = f.apply_change(ui.FieldChange { operation: op, selection: s, time_ns: ns }) }
+            else { f.select(to, s.caret); let _ = f.cut() }
+        }
+        .SelectAll => { f.select_all(); return .Seen }
+        .Copy => return if s.empty() { .Leave } else { .Clip(.Copy) }
+        .Cut => return if s.empty() { .Leave } else { .Clip(.Cut) }
+        .Paste => return .Clip(.Paste)
+        .Undo => { let _ = f.apply_change(ui.FieldChange { operation: .Undo, selection: s }) }
+        .Redo => { let _ = f.apply_change(ui.FieldChange { operation: .Redo, selection: s }) }
+        .Pass => match key {
+            .Space => { if m.cmd || m.ctrl { return .Leave }; let _ = f.commit(" ", ns) }
+            .Enter => { if m.cmd { return .Leave }; let _ = f.commit(BREAK, ns) }
+            _ => return .Leave
+        }
+    }
+    did(before, f)
 }

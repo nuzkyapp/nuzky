@@ -509,7 +509,7 @@ priv fn encoded(rgba: [u8], w: u32, h: u32, quality: i32) -> Vec<u8> needs { nz.
 pub fn save(out: str, bytes: [u8], replace_existing: bool, cancel: std.sync.Atomic<bool>) needs { nz.engine.export.Writing } fails { nz.engine.Error } {
     let part = nz.engine.files.beside(out, ".nuzky-part-${nz.engine.new_id()?}${nz.engine.new_id()?}.part")
     errdefer nz.engine.files.discard(part)
-    write_new(part, bytes) catch { e => fail nz.engine.Error.from_io(e).within("Cannot write beside $out") }
+    write_new(part, bytes) catch { e => fail nz.engine.export.not_written(out, e, "Cannot write beside $out") }
     nz.engine.export.publish(part, out, replace_existing, cancel)?
 }
 

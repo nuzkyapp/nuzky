@@ -59,7 +59,7 @@ pub fn Ui.segments<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
     let side: f32 = if bar { 14.0 } else if tabs || spec.compact { 4.0 } else { 8.0 }
     let size: f32 = if spec.track is .Bar | .Tabs { 13.0 } else { 12.0 }
     let group = u.child_id(key)
-    let lay = Lay { w: if bar { .Hug } else if spec.w == .Auto { .Fill } else { spec.w }, h: .Px(h + 4.0), radius, gap: 2.0, pad: pad(2.0, 2.0) }
+    let lay = Lay { w: if bar { .Hug } else if spec.w == .Auto { .Fill } else { spec.w }, h: .Px(h + 4.0), radius, gap: 2.0, pad: Edges { top: 2.0, right: 2.0, bottom: 2.0 } }
     lay = if bar { Lay { fill: white(0.043), line: white(0.07), ..lay } } else { lay.track() }
     let ids: Vec<str> = []
     for o in options { ids.push(o.id.clone()) }
@@ -75,6 +75,24 @@ pub fn Ui.segments<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
     let n = options.len()
     let room = if known is .Some(r) { r.w - 4.0 - 2.0 * (n.to_f32() - 1.0) } else { 0.0 }
     let widths = segment_widths(needs, room, spec.track)
+    let (left, chosen_at): (f32, Option<u64>) = (2.0, .None)
+    let among: u64 = n
+    for i in 0..n {
+        among = among.rotate_left(7) ^ ids_hash(ids[i])
+        if options[i].id == value { chosen_at = .Some(i) } else if chosen_at is .None { left += (if bar { needs[i] } else if widths.len() == n { widths[i] } else { 0.0 }) + 2.0 }
+    }
+    // The gap before the first segment stands in for the track's padding.
+    let slot = u.open(.Stack, "plate", Lay { w: .Px(0.0), h: .Px(0.0) })
+    if chosen_at is .Some(i) { if bar || widths.len() == n {
+        let dead = either(all_off, options[i].off) is .Some(_)
+        let (x, w) = u.thumb_at(group, ids_hash(value), among, left, if bar { needs[i] } else { widths[i] })
+        let look = Lay { w: .Px(w), h: .Px(h), radius: plate, fill: white(0.15) }
+        if !bar { look.shine = white(0.1); look.shadow = Shadow { dy: 1.0, blur: 3.0, a: 0.4 } }
+        u.dimmed(dead)
+        u.put("thumb", Spot { x, y: 0.0, w, h }, look) { mut _u => }
+        u.undim(dead)
+    } }
+    u.shut(move slot)
     for i in 0..n {
         let o = options[i].clone()
         let chosen = o.id == value
@@ -92,10 +110,6 @@ pub fn Ui.segments<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
         if w is .Px(pt) { how.size = .Some((pt, h)) }
         u.dimmed(dead)
         let lit = Lay { w, h: .Px(h), radius: plate, gap: if o.dot { 10.0 } else { 6.0 }, align: .Center, justify: .Center }
-        if chosen {
-            lit.fill = white(0.15)
-            if !bar { lit.shine = white(0.1); lit.shadow = Shadow { dy: 1.0, blur: 3.0, a: 0.4 } }
-        }
         let (box, row) = u.open_control(o.id, if o.name == "" { o.label } else { o.name }, lit, s, move how, .Say { msg: on(o.id) })
         let ink = if chosen || s.over { FG } else { MUTED }
         if o.icon is .Some(icon) { u.icon(icon, size: 15.0, ink: ink) }
@@ -107,6 +121,8 @@ pub fn Ui.segments<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: st
     u.shut(move g)
     if u.mem.recording && !u.v.is_probe { u.name_group(group, name) }
 }
+
+fn ids_hash(id: str) -> u64 { ui.Id.root().child(id).bits }
 
 fn segment_weight(t: Track, chosen: bool) -> Weight {
     match t { .SmallTabs => .Medium, _ => if chosen { .Semibold } else { .Medium } }
@@ -235,17 +251,9 @@ pub fn Ui.toggle<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str,
 fn Ui.switch_track<M: std.Storable + std.Clone>(mut u: Ui<M>, on: bool, knob: f32, focused: bool, off: f32 = 2.0) {
     let g = u.open(.Stack, "", Lay { w: .Px(34.0), h: .Px(20.0), radius: ROUND, fill: if on { ACCENT_STRONG } else { white(0.16) } })
     if focused { u.ring(34.0, 20.0, ROUND, off) }
-    u.at("k", 2.0 + knob, 2.0) { mut u => u.shape("knob", w: .Px(16.0), h: .Px(16.0), radius: ROUND, fill: white(1.0), shadow: Shadow { dy: 1.0, blur: 2.0, a: 0.28 }) }
+    let at = u.eased("k-moves", knob)
+    u.at("k", 2.0 + at, 2.0) { mut u => u.shape("knob", w: .Px(16.0), h: .Px(16.0), radius: ROUND, fill: white(1.0), shadow: Shadow { dy: 1.0, blur: 2.0, a: 0.28 }) }
     u.shut(move g)
-}
-
-/// A radio button and what stands beside it, one of a group: `body` draws the row right of the ring.
-@inline
-pub fn Ui.radio<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, on: bool, move msg: M, body: |mut Ui<M>| -> ()) {
-    u.press(key, name, Lay { w: .Fill, gap: 8.0, align: .Start, cursor: .Pointer }, Hit<M> { role: .Radio, on: .Some(on), space: true }, move msg) { mut u =>
-        u.shape("", w: .Px(14.0), h: .Px(14.0), radius: ROUND, line: if on { ACCENT } else { SUBTLE }, line_w: if on { 4.0 } else { 1.5 })
-        body(mut u)
-    }
 }
 
 /// A colour as a swatch, its hex and a chevron in one control; `msg` opens the picker: `ColorInput`.

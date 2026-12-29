@@ -428,9 +428,13 @@ test "setup: the captions model with Stop, resuming, Try again and Skip, kept af
         t.backend.job("speech-model:setup", "failed", message: .Some("The speech model could not be downloaded."))
         t.settle()
         assert t.d.text("step-foot").contains("could not be downloaded. Open logs folder") && t.d.text("step-way") == "Try again" && t.toasts().is_empty()
+        t.backend.on({ r => if r is .StartSpeechSetup { .. } { .Some(.Fail("NO_SPACE: Free up 722 MB more to download it.")) } else { .None } })
         t.click("step-way")?
+        t.backend.off()
+        t.key("Enter")
         t.backend.job("speech-model:setup", "running", progress: 0.5)
         t.settle()
+        assert t.d.focused() == "step-stop"
         t.click("setup-skip")?
         assert t.d.text("setup-tab-captions").contains("Skipped") && t.d.text("setup-panel").contains("Face and person models")
         t.backend.on_computer { mut c => c.download("small") }

@@ -34,7 +34,7 @@ fn either(a: Option<str>, b: Option<str>) -> Option<str> { if a is .Some(x) { .S
 fn Ui.open_field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, shown: str, look: FieldLook, off: Option<str>) -> (ui.Group, ui.Id, ui.StyleId, ui.Font) {
     let box = u.child_id(key)
     let hit = box.child("hit")
-    let has = u.mem.focus == hit
+    let has = u.mem.focus == hit || u.menu_of(hit)
     let edge = if look.alarm is .Some(a) { a } else if has { ACCENT } else { white(0.08) }
     let lay = if look.bare { Lay { w: look.w, h: .Px(look.h) } } else { Lay { w: look.w, h: .Px(look.h), radius: look.radius, fill: white(0.055), line: edge } }
     let outside = u.place()
@@ -83,6 +83,114 @@ fn Ui.shut_field<M: std.Storable + std.Clone>(mut u: Ui<M>, move g: ui.Group, hi
     u.v.end(move g)
 }
 
+/// The size of a field's text and its line, and where the line starts.
+priv fn FieldLook.set(look: FieldLook) -> (Type, f32, f32) {
+    let line = std.f32.round(look.size * 1.4)
+    (Type { size: look.size, weight: look.weight, tabular: look.tabular }, line, std.num.max<f32>(0.0, (look.h - line) * 0.5))
+}
+
+/// Where the text of a field stands in it, as Blood's own field sets it: its left edge, how far it is scrolled to show the
+/// caret, and the room it has.
+priv fn Ui.field_line<M: std.Storable + std.Clone>(mut u: Ui<M>, hit: ui.Id, look: FieldLook, row: Row, caret: u64, scrolls: bool) -> (f32, f32, f32) {
+    let kept: f32 = if look.after == "" { 0.0 } else { std.f32.ceil(u.width_of(look.after, Type { size: look.size, weight: look.weight })) + 2.0 }
+    let wide = (if u.rect_of(hit) is .Some(r) { r.w } else { 0.0 }) - look.pad.left - look.pad.right - kept
+    let long = x_of(row, row.to)
+    let room = std.num.max<f32>(0.0, wide - 1.5)
+    let scroll = if scrolls && long > room { std.num.clamp<f32>(x_of(row, caret) - room + std.num.min<f32>(14.0, room * 0.2), 0.0, long - room) } else { 0.0 }
+    let free = if long < wide { wide - long } else { 0.0 }
+    (look.pad.left + (match look.side { .Left => 0.0, .Center => free * 0.5, .Right => free }), scroll, wide)
+}
+
+/// The field while its menu is open, which has the keyboard then: the text stands as it did, with what is selected in it.
+fn Ui.resting_field<M: std.Storable + std.Clone>(mut u: Ui<M>, name: str, f: ui.TextField, look: FieldLook, hit: ui.Id) {
+    let (type, line, over) = look.set()
+    let rows = u.rows_from(f.value, type, 1.0e9, 0, []).0
+    let (x, scroll, wide) = u.field_line(hit, look, rows[0], f.selection.caret, true)
+    let paper = u.v.open_stack("rest", ui.Box { w: .Fill, h: .Fill, pad: ui.Insets { left: look.pad.left, top: 0.0, right: look.pad.right, bottom: 0.0 } })
+    let inside = u.v.open_stack("in", ui.Box { w: .Fill, h: .Fill, style: u.v.style(ui.Style { clip_children: true }) })
+    let page = u.v.open_stack("line", ui.Box { w: .Fill, h: .Fill })
+    let from = x - look.pad.left - scroll
+    if !u.v.is_probe && wide > 0.0 {
+        let a = x_of(rows[0], f.selection.start())
+        let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(from + a, over, x_of(rows[0], f.selection.end()) - a, line), fill: ui.Color.srgb(88u8, 132u8, 255u8, 0.32) })
+        let _ = u.v.paint_text(f.value, ui.PaintText { at: ui.Rect.new(from, over, 10000.0, line), color: u.shown(look.ink, u.place().ground).color(), font: ui.Font { line_height: 0.0, trim_line_height: true, ..type.font() } })
+    }
+    u.v.end(move page)
+    u.v.end(move inside)
+    u.v.end(move paper)
+    let clear = u.v.style(ui.Style { font: ui.Font.sized(0.0, 0u8), bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), pad: ui.Insets.zero() })
+    u.v.button_box("hit", name, .Fill, .Fill, clear, .Own { own: .Nothing })
+}
+
+/// The field with the selection it has now.
+priv fn Ui.live<M: std.Storable + std.Clone>(u: Ui<M>, hit: ui.Id, f: ui.TextField) -> ui.TextField {
+    let out = f.clone()
+    if u.mem.focus == hit { if u.mem.picked is .Some(p) { if p.id == hit { out.select(p.anchor, p.caret) } } }
+    out
+}
+
+/// ↑ goes to the start of a line and ↓ to its end, as in every field of a Mac, where the field has no use of its own for them.
+priv fn Ui.to_ends<M: std.Storable + std.Clone>(mut u: Ui<M>, hit: ui.Id, f: ui.TextField, up: bool, down: bool) {
+    if u.mem.focus != hit || u.menu_of(hit) { return }
+    let now = u.live(hit, f)
+    for (key, there, to) in [(ui.KeyIn.Up, up, 0u64), (.Down, down, f.value.len())] {
+        if !there { continue }
+        for (shift, cmd) in [(false, false), (true, false), (false, true), (true, true)] {
+            let next = now.clone()
+            next.select(if shift { now.selection.anchor } else { to }, to)
+            next.rev += 1
+            u.v.on_key(key, ui.Mods { shift, cmd }, .Own { own: .Selected { id: hit, field: move next } })
+        }
+    }
+}
+
+/// What the pointer does in the field drawn last beyond what Blood's own does: a second press takes the word, a third all of the
+/// text, and a right click opens the menu, for the word under it unless that is selected already. So do the Menu key and Shift+F10
+/// with the keyboard in it. It listens in every frame, since a control that begins to listen is a new one to Blood's ui.
+fn Ui.field_hands<M: std.Storable + std.Clone>(mut u: Ui<M>, hit: ui.Id, f: ui.TextField, look: FieldLook) {
+    let has = u.mem.focus == hit
+    if u.mem.captured || !has && !u.v.hover_within(hit) { u.v.on_input { move _e => ui.Reply<Act<M>>.Pass }; return }
+    let live = u.live(hit, f)
+    let rows = u.rows_from(f.value, look.set().0, 1.0e9, 0, []).0
+    let (x, scroll, _) = u.field_line(hit, look, rows[0], live.selection.caret, has)
+    if has && u.rect_of(hit) is .Some(r) {
+        let at = OpenMenu { anchor: hit, x: r.x + std.num.clamp<f32>(x - scroll + x_of(rows[0], live.selection.caret), 0.0, r.w), y: r.y + r.h + 2.0, keyboard: true }
+        u.v.on_key(.F { n: 10 }, ui.Mods { shift: true }, .Own { own: .TextMenu { menu: at, field: live.clone() } })
+    }
+    u.v.on_input { move e =>
+        let next = live.clone()
+        let to = e.x - x + scroll
+        match e.kind {
+            .Down { button, clicks } => {
+                if button == .Right {
+                    let s = next.selection
+                    let at = letter_at(rows[0], to)
+                    if s.empty() || at < s.start() || at >= s.end() { let word = around(next.value, at, 2); next.select(word.anchor, word.caret) }
+                    return ui.Reply<Act<M>>.Send(.Own { own: .TextMenu { menu: menu_at(hit, e), field: move next } })
+                }
+                if button != .Left || clicks % 3 == 1 { return .Pass }
+                pressed(mut next, rows[0], to, clicks, e)
+            }
+            .Move => { if !next.pointer.down { return .Pass }; dragged(mut next, rows[0], to) }
+            .Up { .. } | .Cancel => { if !next.pointer.down { return .Pass }; next.release() }
+            _ => return .Pass
+        }
+        next.rev += 1
+        .Send(.Own { own: .Selected { id: hit, field: move next } })
+    }
+}
+
+/// A right click in the box drawn last, whose field `hit` rests, opens the menu too, whose items say why they rest.
+fn Ui.resting_hands<M: std.Storable + std.Clone>(mut u: Ui<M>, hit: ui.Id) {
+    u.v.on_input { move e => if e.kind is .Down { button, .. } && button == .Right { ui.Reply<Act<M>>.Send(.Own { own: .OpenMenu { menu: menu_at(hit, e) } }) } else { .Pass } }
+}
+
+/// The text of a field that the clipboard changed from its menu, and what was pasted, until the app has heard of it.
+fn Ui.owed<M: std.Storable + std.Clone>(mut u: Ui<M>, hit: ui.Id) -> Option<(ui.TextField, str)> {
+    if u.mem.typed.get_view(hit.bits) is .Some(t) { if t.owed { return .Some((t.field.clone(), t.pasted.clone())) } }
+    .None
+}
+
 fn Ui.name_field<M: std.Storable + std.Clone>(mut u: Ui<M>, name: str) {
     let at = u.v.decl.bytes.len().to_u32()
     std.buf.push_str(mut u.v.decl.bytes.items, name)
@@ -104,39 +212,61 @@ fn Ui.held<M: std.Storable + std.Clone>(u: Ui<M>, hit: ui.Id, value: str) -> ui.
 pub fn Ui.field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: str, look: FieldLook, move keys: Vec<Key<M>>, on: |str| -> M) { u.paste_field(key, name, value, look, move keys, { t, _ => on(t) }) }
 
 /// The same that also tells whether what was pasted is now all of its text, for a field that acts on a pasted link at once.
-@inline
 pub fn Ui.paste_field<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: str, look: FieldLook, move keys: Vec<Key<M>>, on: |str, bool| -> M) {
     let off = either(u.locked_by(), look.off)
     let dead = off is .Some(_)
     u.dimmed(dead)
-    let shown = if look.secret { dots(value) } else { value.clone() }
+    let shown = if look.secret { dots(value) } else { "$value" }
+    let box = u.child_id(key)
+    let owed = u.owed(box.child("hit"))
+    if owed is .Some((field, pasted)) {
+        let next = field.clone()
+        let text = if look.secret { undotted(value, mut next) } else { next.value.clone() }
+        if !u.v.is_probe {
+            u.frame.says.push(on(text, is_all(pasted, text)))
+            u.frame.told.push(box.child("hit").bits)
+        }
+        shown = next.value.clone()
+    }
     let (g, hit, style, font) = u.open_field(key, name, shown, look, off)
     let f = u.held(hit, shown)
     f.read_only = dead || u.mem.captured
     if look.whole && !u.v.is_probe { u.frame.fields.push(FieldSeen { id: hit, text: shown.clone(), whole: true }) }
     else if !u.v.is_probe { u.frame.fields.push(FieldSeen { id: hit, text: shown.clone(), whole: false }) }
+    let (real, hides) = (value.clone(), look.secret)
     let spec = ui.FieldSpec { w: .Fill, h: .Fill, style, font: .Some(font) }
-    u.v.text_field("hit", look.hint, f, spec) { move change =>
+    if u.menu_of(hit) { u.resting_field(name, f, look, hit) }
+    else { u.v.text_field("hit", look.hint, f, spec) { move change =>
         let next = f.clone()
         let _ = next.apply_change(change)
         if next.value == f.value { Act<M>.Own { own: .Typed { id: hit, field: move next } } }
         else {
-            let text = if look.secret { undotted(value, mut next) } else { next.value.clone() }
-            let whole = change.operation is .Paste && std.text.trim(text) != "" && std.text.trim(text) == std.text.trim(change.text)
+            let text = if hides { undotted(real, mut next) } else { next.value.clone() }
+            let whole = change.operation is .Paste && is_all(change.text, text)
             .Both { own: .Typed { id: hit, field: move next }, msg: on(text, whole) }
         }
     }
-    u.name_field(name)
+    u.name_field(name) }
     if dead { u.v.describe(ui.DISABLED, "") }
+    let (up, down) = (false, false)
     for k in move keys {
         if u.mem.captured { break }
         let mods = k.mods()
         let Key { key: pressed, act, .. } = move k
+        if pressed is .Up { up = true }
+        if pressed is .Down { down = true }
         u.v.on_key(pressed, mods, move act)
     }
+    if !dead && !u.mem.captured { u.to_ends(hit, f, !up, !down) }
+    if u.menu_of(hit) { u.field_menu(f, off, if look.secret { Option<str>.Some(HIDDEN) } else { .None }, .None) }
+    if !dead { u.field_hands(hit, f, look) }
     u.shut_field(move g, hit)
+    if dead { u.resting_hands(hit) }
     u.undim(dead)
 }
+
+/// Whether what was pasted is now all of a text.
+fn is_all(pasted: str, text: str) -> bool { std.text.trim(text) != "" && std.text.trim(text) == std.text.trim(pasted) }
 
 const DOT: str = "•"
 
@@ -239,12 +369,13 @@ pub fn Ui.number<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str,
     let f = u.held(hit, shown)
     f.read_only = dead || u.mem.captured
     if !u.v.is_probe { u.frame.fields.push(FieldSeen { id: hit, text: move rest, whole: true }) }
-    u.v.text_field("hit", "", f, ui.FieldSpec { w: .Fill, h: .Fill, style, font: .Some(font) }) { move change =>
+    if u.menu_of(hit) { u.resting_field(name, f, look, hit) }
+    else { u.v.text_field("hit", "", f, ui.FieldSpec { w: .Fill, h: .Fill, style, font: .Some(font) }) { move change =>
         let next = f.clone()
         let _ = next.apply_change(change)
         Act<M>.Own { own: if next.value == f.value { Own.Selected { id: hit, field: move next } } else { .Typed { id: hit, field: move next } } }
     }
-    u.name_field(name)
+    u.name_field(name) }
     if dead { u.v.describe(ui.DISABLED, "") }
     if !dead {
         for k in move keys {
@@ -254,7 +385,10 @@ pub fn Ui.number<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str,
             u.v.on_key(pressed, mods, move act)
         }
     }
+    if u.menu_of(hit) { u.field_menu(f, off, if look.secret { Option<str>.Some(HIDDEN) } else { .None }, .None) }
+    if !dead { u.field_hands(hit, f, look) }
     u.shut_field(move g, hit)
+    if dead { u.resting_hands(hit) }
     u.undim(dead && !look.bare)
 }
 

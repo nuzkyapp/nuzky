@@ -56,12 +56,12 @@ fn skipped_notice(name: str, instead: Option<str>, error: nz.model.Error) -> str
     "“$name” $why, so ${other ?? "a new project opened instead."} $advice"
 }
 
-/// What the interface starts with.
+/// What the interface starts with. The note of an update is taken first, as a Nuzky that ended for its update did not crash.
 fn App.boot(a: App) -> nz.app.api.Boot needs { Working } fails { nz.model.Error } {
+    let update_note = a.take_note()
     nz.app.telemetry.booted(a.state)
     let snap = a.open.with_mutex({ mut p => snapshot(p, [])? })
     let (transport, engine_error) = a.playing()
-    let update_note = a.take_note()
     .{
         limits: nz.model.edit.limits(), snapshot: snap, preview_url: "", transport, engine_error,
         startup_notice: a.flags({ mut f => f.startup_notice.clone() }), version: VERSION, update_checks: updates_enabled(), update_way: update_way(),

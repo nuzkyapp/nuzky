@@ -32,7 +32,13 @@ pub fn toggle(mut e: nz.ui.Editor, which: Which) {
     if which is .Model { e.cmds.after(20, me(.Center)) }
 }
 
-pub fn shows(e: nz.ui.Editor) -> bool { e.screens.ai_menus.open is .Some(_) && e.page is .Editor && nz.ui.dock.layout(e).open }
+pub fn shows(e: nz.ui.Editor) -> bool {
+    let .Some(which) = e.screens.ai_menus.open else { return false }
+    if beside_style(e) { which is .Agent | .Model } else { e.page is .Editor && nz.ui.dock.layout(e).open }
+}
+
+/// The panel beside Your style chooses its agent and its model in the same menus.
+priv fn beside_style(e: nz.ui.Editor) -> bool { nz.ui.style.chat.shows(e) }
 
 pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     match move m {
@@ -104,7 +110,7 @@ priv fn places(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
 priv fn agents(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let now = nz.ui.agent.picked(e)
     let busy = nz.ui.agent.is_busy(e)
-    let shared = nz.ui.dock.is_shared(e)
+    let shared = !beside_style(e) && nz.ui.dock.is_shared(e)
     let wait = "Wait for the answer, or stop it"
     let all: Vec<(nz.agent.AgentId, str, Option<str>)> = []
     if e.screens.agent.agents is .Some(list) { for a in list {
@@ -159,7 +165,7 @@ priv fn menu_h(e: nz.ui.Editor) -> f32 { std.num.max<f32>(184.0, std.num.min<f32
 
 priv fn room_over(e: nz.ui.Editor) -> f32 {
     let d = nz.ui.dock.layout(e)
-    (if d.mode is .Float { d.float.h } else { e.window.1 - nz.ui.layout.TOP_BAR - nz.ui.layout.MARGIN }) - 52.0
+    (if d.mode is .Float && !beside_style(e) { d.float.h } else { e.window.1 - nz.ui.layout.TOP_BAR - nz.ui.layout.MARGIN }) - 52.0
 }
 
 priv fn list_h(e: nz.ui.Editor) -> f32 { menu_h(e) - (if has_efforts(e) { EFFORT_H } else { 0.0 }) }
@@ -184,7 +190,7 @@ priv fn chosen_at(e: nz.ui.Editor) -> (f32, f32) {
 priv fn models(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let agent = nz.ui.agent.picked(e)
     let d = nz.ui.dock.layout(e)
-    let panel = if d.mode is .Float { d.float.w } else if d.mode is .Inspector { (if nz.ui.frame_inspector(e) is .Some(r) { r.w } else { 332.0 }) - nz.ui.layout.MARGIN } else { d.width }
+    let panel = if beside_style(e) { nz.ui.style.chat.W } else if d.mode is .Float { d.float.w } else if d.mode is .Inspector { (if nz.ui.frame_inspector(e) is .Some(r) { r.w } else { 332.0 }) - nz.ui.layout.MARGIN } else { d.width }
     let w = std.num.min<f32>(344.0, panel - 48.0 + 16.0)
     let with = nz.ui.models.resolved(e, agent)
     let tall = menu_h(e)

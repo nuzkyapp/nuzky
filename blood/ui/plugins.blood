@@ -88,7 +88,6 @@ pub enum Msg {
     Fix { id: str, error: str }
     Change { id: str }
     Make
-    MakeLook
     CopyError { error: str }
 }
 
@@ -391,7 +390,6 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         .Fix { id, error } => { let name: str = if find(e, id) is .Some(p) { name_of(p) } else { id.clone() }; e.tell(.SendToAi { text: "Fix the Nuzky plugin “$name” ($id). Nuzky says: $error" }) }
         .Change { id } => { let name: str = if find(e, id) is .Some(p) { name_of(p) } else { id.clone() }; e.tell(.AskAi { text: "Change the Nuzky plugin “$name” ($id) so that " }) }
         .Make => e.tell(.AskAi { text: "Make a Nuzky plugin that " })
-        .MakeLook => e.tell(.AskAi { text: "Make a Nuzky plugin with an effect that " })
         .CopyError { error } => e.cmds.copy_text(error)
         _ => ()
     }

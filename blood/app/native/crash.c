@@ -183,7 +183,7 @@ static void on_signal(int number, siginfo_t *info, void *context) {
   }
 }
 
-extern void nz_app_signal_stack(void);
+extern void nz_traps_signal_stack(void);
 
 /* Writes how this process crashes into the file, which stays open until it quits. Only the first call installs. */
 void nz_app_crash_install(int32_t file) {
@@ -195,7 +195,7 @@ void nz_app_crash_install(int32_t file) {
   void *program = dlsym(RTLD_DEFAULT, "main");
   own_program = program ? base_of(program, &info) : NULL;
   for (int i = 0; i < SIGNALS; i++) sigaction(signals[i].number, NULL, &previous[i]);
-  nz_app_signal_stack();
+  nz_traps_signal_stack();
   for (int i = 0; i < SIGNALS; i++) {
     struct sigaction action = {.sa_flags = SA_SIGINFO | SA_ONSTACK};
     action.sa_sigaction = on_signal;

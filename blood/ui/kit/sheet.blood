@@ -229,6 +229,29 @@ fn Ui.sheet_link<M: std.Storable + std.Clone>(mut u: Ui<M>, s: Sheet, i: u64, fi
 
 fn Ui.underline<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32) { u.at("line", 0.0, h * 0.5 + 6.0) { mut u => u.shape("", w: .Px(w), h: .Px(1.0), fill: ACCENT) } }
 
+/// A text over as many lines as it needs, whose words can be selected and copied, such as why something did not work.
+pub fn Ui.passage<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, runs: [Stretch], how: Setting = Setting {}) {
+    let g = u.open(.Col, key, Lay { w: .Fill })
+    let (whole, _) = joined(runs)
+    let w = u.room()
+    if w > 0.0 {
+        let id = sheet_id(whole, w, (how.size * 100.0 + how.line).to_u64())
+        for r in runs { id = mix(id, r.ink.rgb.to_u64() + (r.ink.a * 100.0).to_u64()) }
+        let s = u.take_sheet(id) ?? Sheet { w }
+        if !s.settled {
+            let next = Sheet { w }
+            let (h, _) = u.set(mut next, runs, 0.0, 0.0, w, how)
+            next.h = h
+            u.settle_sheet(mut next, s)
+            s = move next
+        }
+        let inside = u.open_sheet("words", s)
+        u.shut(move inside)
+        u.keep_sheet(id, move s)
+    } else { u.label(whole, size: how.size, line: how.line, fit: .Wrap) }
+    u.shut(move g)
+}
+
 /// Whether the pointer is over any piece of a link.
 priv fn Ui.pointer_in<M: std.Storable + std.Clone>(mut u: Ui<M>, s: Sheet, link: u64) -> bool {
     for i in 0..s.bits.len() {
@@ -254,7 +277,12 @@ fn Ui.open_sheet<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, s: Sheet) 
             u.paint(Spot { x: t.at.x + left, y: t.at.y, w: u.width_of(t.text[from - t.from..to - t.from], t.look), h: t.at.h }, ACCENT.fade(0.4))
         }
         u.v.key(.Char { ch: 99 }, ui.Mods { cmd: true }, .Own { own: .CopyMarked { text: s.text[a..b].clone() } })
+        if u.rect_of(id) is .Some(r) { for t in s.bits { if b > t.from && b <= t.from + t.text.len() {
+            let at = OpenMenu { anchor: id, x: r.x + t.at.x + u.width_of(t.text[0..b - t.from], t.look), y: r.y + t.at.y + t.at.h + 2.0, keyboard: true }
+            u.v.key(.F { n: 10 }, ui.Mods { shift: true }, .Own { own: .WordsMenu { menu: at, from: a, to: b } })
+        } } }
     }
+    if u.menu_of(id) { let (a, b) = marked ?? (0u64, 0u64); u.words_menu(id, s.text, a, b) }
     for b in s.bits { u.cursor_at(b.at, .Text) }
     if !u.v.is_probe { for b in s.bits { let _ = u.v.paint_text(b.text, ui.PaintText { at: ui.Rect.new(b.at.x, b.at.y, b.at.w + 200.0, b.at.h), color: u.finished(if b.link is .Some(_) { ACCENT } else { b.look.ink }, false), font: b.look.font() }) } }
     if !u.v.is_probe && u.mem.recording { let _ = u.see(Seen { id, key: "", role: .Text, name: s.text.clone() }) }
@@ -263,10 +291,12 @@ fn Ui.open_sheet<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, s: Sheet) 
     g
 }
 
-/// Lets the pointer select in the sheet: a drag its words, a second press one word, a third all.
+/// Lets the pointer select in the sheet: a drag its words, a second press one word, a third a paragraph. A right click opens the
+/// menu for what is selected under it, else for the word there.
 fn Ui.sheet_hits<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, s: Sheet) {
     let held = if u.mem.marked is .Some(m) { m.id == id && m.down } else { false }
     let start = if u.mem.marked is .Some(m) { if m.id == id { m.from } else { 0 } } else { 0u64 }
+    let (lo, hi) = if u.mem.marked is .Some(m) { if m.id == id { (std.num.min(m.from, m.to), std.num.max(m.from, m.to)) } else { (0u64, 0u64) } } else { (0u64, 0u64) }
     let stops: Vec<(Spot, u64, Vec<f32>)> = []
     if u.v.hover_within(id) || held { for b in s.bits { stops.push((b.at, b.from, u.stops_of(b))) } }
     let text = if stops.is_empty() { "" } else { s.text.clone() }
@@ -276,8 +306,12 @@ fn Ui.sheet_hits<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, s: Sheet)
     u.v.on_input { move e => match e.kind {
         .Down { button, clicks } => if button == .Left {
             let at = place_at(stops, text, e.x, e.y)
-            let (a, b) = if clicks >= 3 { (0u64, text.len()) } else if clicks == 2 { word_at(text, at) } else { (at, at) }
+            let (a, b) = if clicks >= 3 { paragraph_at(text, at) } else if clicks == 2 { word_at(text, at) } else { (at, at) }
             ui.Reply<Act<M>>.Send(.Own { own: .Mark { id, from: a, to: b, down: true } })
+        } else if button == .Right {
+            let at = place_at(stops, text, e.x, e.y)
+            let (a, b) = if at >= lo && at <= hi && lo < hi { (lo, hi) } else { word_at(text, at) }
+            if a == b { .Pass } else { .Send(.Own { own: .WordsMenu { menu: menu_at(id, e), from: a, to: b } }) }
         } else { .Pass }
         .Move => if held { .Send(.Own { own: .Mark { id, from: start, to: place_at(stops, text, e.x, e.y), down: true } }) } else { .Pass }
         .Up { .. } | .Cancel => if held { .Send(.Own { own: .MarkDone { id } }) } else { .Pass }
@@ -320,6 +354,13 @@ priv fn word_at(text: str, at: u64) -> (u64, u64) {
     let (a, b) = (at, at)
     while a > 0 && !is_gap(text, text.prev_grapheme(a)) { a = text.prev_grapheme(a) }
     while b < text.len() && !is_gap(text, b) { b = text.next_grapheme(b) }
+    (a, b)
+}
+
+priv fn paragraph_at(text: str, at: u64) -> (u64, u64) {
+    let (a, b) = (at, at)
+    while a > 0 && text.byte(a - 1) != 10u8 { a -= 1 }
+    while b < text.len() && text.byte(b) != 10u8 { b += 1 }
     (a, b)
 }
 

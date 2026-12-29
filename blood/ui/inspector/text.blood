@@ -122,6 +122,13 @@ pub fn mixed_of(s: nz.model.TextStyle, scale: f64, clips: Vec<view nz.model.Clip
     m
 }
 
+fn count(on: bool) -> u64 { if on { 1 } else { 0 } }
+
+/// The same for a text that stands alone, drawn at `scale` times its font size.
+pub fn alone(s: nz.model.TextStyle, scale: f64) -> Mixed {
+    Mixed { n: 1, lit: count(nz.ui.text_style.has(s, .Highlight)), picks: count(pick_of(s) is .Some(_)), outlined: count(s.stroke_width > 0.0), boxed: count(s.background is .Some(_)), shaded: count(s.shadow is .Some(_)), least: scale, most: scale }
+}
+
 fn change(to: Target, what: str, move by: nz.ui.text_style.Change) -> nz.ui.Msg { me(.Style { to: to.clone(), change: move by, key: key_of(to, what), at: .None }) }
 fn patch() -> nz.model.edit.TextStylePatch { std.Default.default() }
 fn set(move p: nz.model.edit.TextStylePatch) -> nz.ui.text_style.Change { .Set(move p) }
@@ -460,16 +467,20 @@ fn caption_looks(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.Pr
 
 fn caption_tile(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.Project, c: nz.model.Clip, preset: nz.model.edit.CaptionPreset, own: bool, track_id: Option<str>, clips: Vec<view nz.model.Clip>, translation: bool, unit: f64, w: f32) {
     let put = nz.ui.text_style.for_track(preset, translation, own)
-    let look = look_of(put)
     let on = true
     for x in clips { if on { on = x.content is .Text(t) && nz.ui.presets.is_look(put, t.style, x.anim_in, x.anim_out, unit) } }
-    let (from, until) = nz.ui.tile_scenes.restyled_span(c)
-    let cmds = if track_id is .Some(_) { nz.ui.text_style.caption_look_within(p, look, track_id, from, until) } else { nz.ui.text_style.caption_look_edits(c, look, unit) }
-    let shows = nz.ui.tile_scenes.restyled(c, look, move cmds, e.screens.tiles.at_us, p.canvas.fps)
     let name = preset.name.clone()
+    let key = nz.ui.caption_styles.key_of(name, own)
+    let of = "${nz.ui.tiles.state(e)} ${e.screens.caption_styles.reads} ${e.screens.tiles.at_us} $w $translation ${c.id} ${track_id ?? ""}"
+    let picture = u.noted("picture-$key", of) {
+        let look = look_of(put)
+        let (from, until) = nz.ui.tile_scenes.restyled_span(c)
+        let cmds = if track_id is .Some(_) { nz.ui.text_style.caption_look_within(p, look, track_id, from, until) } else { nz.ui.text_style.caption_look_edits(c, look, unit) }
+        nz.ui.tiles.name_of(e, key, nz.ui.tile_scenes.restyled(c, look, move cmds, e.screens.tiles.at_us, p.canvas.fps), nz.ui.caption_styles.inner(w))
+    }
     let look_at: Option<nz.ui.Msg> = if u.is_locked() { .None } else { .Some(me(.LookAtCaption { clip_id: c.id.clone(), track_id: track_id.clone(), name: name.clone(), own })) }
     let how = nz.ui.caption_styles.Tile { on, tip: if track_id is .Some(_) { "Apply $name to all captions" } else { "Apply $name style" }, look: look_at, own }
-    nz.ui.caption_styles.tile(e, mut u, name, shows, w, move how, me(.Caption { clip_id: c.id.clone(), track_id: track_id.clone(), name: name.clone(), own }))
+    nz.ui.caption_styles.tile(e, mut u, name, picture, w, move how, me(.Caption { clip_id: c.id.clone(), track_id: track_id.clone(), name: name.clone(), own }))
 }
 
 const PLACES: [(str, str, f64, f64, f64, str); 5] = [("scale", "Scale", 10.0, 400.0, 1.0, "%"), ("x", "Position X", -100.0, 100.0, 0.5, "%"), ("y", "Position Y", -100.0, 100.0, 0.5, "%"), ("rotation", "Rotation", -180.0, 180.0, 1.0, "°"), ("opacity", "Opacity", 0.0, 100.0, 1.0, "%")]
@@ -709,4 +720,5 @@ pub fn follow(mut e: nz.ui.Editor, id: str, fresh: bool) {
 
 pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     if news is .Selected | .Opened { shut_fonts(mut e); e.end_preview() }
+    if news is .Away { shut_fonts(mut e) }
 }

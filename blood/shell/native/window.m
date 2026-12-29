@@ -50,6 +50,7 @@ static BOOL dropped(NSView *view, SEL cmd, id<NSDraggingInfo> drag) {
 
 static void pinched(NSView *view, SEL cmd, NSEvent *event) {
   (void)cmd;
+  if (view.window != named[0]) return;
   NSPoint at = [view convertPoint:event.locationInWindow fromView:nil];
   nz_shell_say(NZ_PINCHED, at.x, view.isFlipped ? at.y : view.bounds.size.height - at.y, (int64_t)(event.magnification * 1e6), nil);
 }
@@ -59,6 +60,80 @@ static void opened(id delegate, SEL cmd, NSApplication *app, NSArray<NSURL *> *u
   NSMutableArray<NSString *> *paths = [NSMutableArray new];
   for (NSURL *url in urls) if (url.isFileURL && url.path) [paths addObject:url.path];
   if (paths.count) nz_shell_say(NZ_FILES_OPENED, 0, 0, 0, paths);
+}
+
+/* What the person last did with the first button, which the loop hears of only afterwards. */
+static NSEvent *press, *lift;
+static bool carried, zooms;
+
+static bool same_place(NSEvent *one, NSEvent *other) { return NSEqualPoints(one.locationInWindow, other.locationInWindow) && one.windowNumber == other.windowNumber; }
+
+/* What the person chose in System Settings for a double click on a title bar. */
+static void bar_double_click(NSWindow *window) {
+  if (!window || window.styleMask & NSWindowStyleMaskFullScreen) return;
+  NSString *does = [NSUserDefaults.standardUserDefaults stringForKey:@"AppleActionOnDoubleClick"];
+  if ([does isEqualToString:@"None"]) return;
+  if ([does isEqualToString:@"Minimize"]) [window miniaturize:nil];
+  else [window zoom:nil];
+}
+
+/* Notes a press and the lifting after it. macOS keeps the lifting to itself when it moved the window, so the loop gets one
+   before the next event. */
+static NSEvent *follow_press(NSApplication *app, NSEvent *event) {
+  if (event.type == NSEventTypeLeftMouseDown) {
+    press = event;
+    lift = nil;
+    carried = zooms = false;
+  } else if (event.type == NSEventTypeLeftMouseUp) {
+    lift = event;
+    carried = false;
+    if (zooms && same_place(press, lift)) dispatch_async(dispatch_get_main_queue(), ^{ bar_double_click(named[0]); });
+    zooms = false;
+  } else if (carried && !(NSEvent.pressedMouseButtons & 1)) {
+    carried = false;
+    [app postEvent:event atStart:YES];
+    return [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:press.locationInWindow modifierFlags:0 timestamp:event.timestamp windowNumber:press.windowNumber context:nil eventNumber:press.eventNumber clickCount:press.clickCount pressure:0];
+  }
+  return event;
+}
+
+/* The person pressed the first button where the top bar is empty: the window follows the pointer, and a second click does what
+   it does on a title bar. */
+void nz_shell_press_bar(void) {
+  NSWindow *window = named[0];
+  if (!window || !press || press.window != window) return;
+  if (press.clickCount % 2 == 0) {
+    if (!lift) zooms = true;
+    else if (same_place(press, lift)) bar_double_click(window);
+  } else if (!lift && !(window.styleMask & NSWindowStyleMaskFullScreen)) {
+    carried = true;
+    [window performWindowDragWithEvent:press];
+  }
+}
+
+@interface NSView (NzPress)
+- (void)pushNonPanelMouseDown:(NSEvent *)event button:(uint32_t)button;
+@end
+
+static IMP own_press;
+
+/* Blood's view passes each press on to the window, which would move by the upper part of the bar whatever stands there. */
+static void pressed(NSView *view, SEL cmd, NSEvent *event) {
+  if (view.window == named[0] && [view respondsToSelector:@selector(pushNonPanelMouseDown:button:)]) [view pushNonPanelMouseDown:event button:0];
+  else ((void (*)(id, SEL, id))own_press)(view, cmd, event);
+}
+
+static BOOL moves_no_window(NSView *view, SEL cmd) {
+  (void)view, (void)cmd;
+  return NO;
+}
+
+/* Ctrl+Cmd+Space, which macOS puts into the Edit menu: Blood's loop asks that menu for no key. */
+static NSEvent *open_symbols(NSApplication *app, NSEvent *event) {
+  const NSEventModifierFlags all = NSEventModifierFlagCommand | NSEventModifierFlagControl | NSEventModifierFlagOption | NSEventModifierFlagShift;
+  if (event.type != NSEventTypeKeyDown || event.keyCode != kVK_Space || (event.modifierFlags & all) != (NSEventModifierFlagCommand | NSEventModifierFlagControl)) return event;
+  if (!event.isARepeat) [app orderFrontCharacterPalette:nil];
+  return [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:event.timestamp windowNumber:0 context:nil subtype:0 data1:0 data2:0];
 }
 
 static bool repeats, fresh, quits;
@@ -96,7 +171,8 @@ bool nz_shell_quit_asked(void) {
 /* Blood's loop takes the keys from the queue itself and never sends them on, so a monitor of events would not see them. */
 static NSEvent *next_event(NSApplication *app, SEL cmd, NSEventMask mask, NSDate *until, NSRunLoopMode mode, BOOL take) {
   NSEvent *event = ((NSEvent * (*)(id, SEL, NSEventMask, NSDate *, NSRunLoopMode, BOOL)) own_next)(app, cmd, mask, until, mode, take);
-  if (!take) return event;
+  if (!take || !event) return event;
+  event = open_symbols(app, follow_press(app, event));
   switch (event.type) {
     case NSEventTypeKeyDown:
       repeats = event.isARepeat;
@@ -113,6 +189,21 @@ static NSEvent *next_event(NSApplication *app, SEL cmd, NSEventMask mask, NSDate
     default: break;
   }
   return event;
+}
+
+uint64_t blood_ui_post_event(uint64_t host, uint64_t kind, uint64_t mods, int64_t a, int64_t b);
+
+static IMP own_insert;
+
+/* An accent chosen from the list of a held key takes the place of the letter before the caret, which Blood's ui leaves standing. */
+static void insert_over(NSView<NSTextInputClient> *view, SEL cmd, id text, NSRange over) {
+  static const uint64_t key = 7, backspace = 127;
+  NSRange selected = view.selectedRange;
+  if (over.location != NSNotFound && over.length && !view.hasMarkedText && !selected.length && NSMaxRange(over) == selected.location) {
+    uint64_t host = ((uint64_t(*)(id, SEL))objc_msgSend)(view, NSSelectorFromString(@"shellHandle"));
+    for (NSUInteger i = 0; i < over.length; i++) blood_ui_post_event(host, key, 0, backspace, 0);
+  }
+  ((void (*)(id, SEL, id, NSRange))own_insert)(view, cmd, text, over);
 }
 
 static uint64_t keyboards = 1;
@@ -287,6 +378,17 @@ static NSWindow *window_titled(NSString *title) {
   return nil;
 }
 
+/* The preview has the system's own title bar over its picture, which keeps its size. */
+static void give_title_bar(NSWindow *window) {
+  NSSize inside = window.contentView.frame.size;
+  window.styleMask &= ~NSWindowStyleMaskFullSizeContentView;
+  window.titlebarAppearsTransparent = NO;
+  window.titleVisibility = NSWindowTitleVisible;
+  window.backgroundColor = NSColor.blackColor;
+  [window setContentSize:inside];
+  [window center];
+}
+
 /* What Blood's ui leaves out of a window it opened: files dragged in, pinching and the place of its buttons. Does nothing once
    it was done, so it may be called at each turn. */
 bool nz_shell_adopt(const uint8_t *title, size_t len, bool preview) {
@@ -299,10 +401,13 @@ bool nz_shell_adopt(const uint8_t *title, size_t len, bool preview) {
     class_addMethod(view.class, @selector(magnifyWithEvent:), (IMP)pinched, "v@:@");
     class_replaceMethod(view.class, @selector(resetCursorRects), (IMP)lay_shapes, "v@:");
     class_replaceMethod(view.class, @selector(cursorUpdate:), (IMP)show_shape, "v@:@");
+    if (!own_insert) own_insert = take_over(view.class, @"insertText:replacementRange:", (IMP)insert_over);
     if (preview) {
-      window.backgroundColor = NSColor.blackColor;
+      give_title_bar(window);
       return true;
     }
+    own_press = take_over(view.class, @"mouseDown:", (IMP)pressed);
+    class_addMethod(view.class, @selector(mouseDownCanMoveWindow), (IMP)moves_no_window, "c@:");
     class_addMethod(view.class, @selector(draggingEntered:), (IMP)dragged, "Q@:@");
     class_addMethod(view.class, @selector(draggingUpdated:), (IMP)dragged, "Q@:@");
     class_addMethod(view.class, @selector(draggingExited:), (IMP)left, "v@:@");
@@ -326,6 +431,51 @@ void nz_shell_settle_buttons(void) {
 }
 
 bool nz_shell_full_screen(void) { return named[0] && (named[0].styleMask & NSWindowStyleMaskFullScreen); }
+
+bool nz_shell_preview_full_screen(void) { return named[1] && (named[1].styleMask & NSWindowStyleMaskFullScreen); }
+
+/* What the menu bar of Blood's ui lacks. */
+@interface NzAbout : NSObject
+@property(copy) NSString *version;
+@end
+@implementation NzAbout
+- (void)show:(id)sender {
+  (void)sender;
+  [NSApp orderFrontStandardAboutPanelWithOptions:@{NSAboutPanelOptionApplicationName : @"Nuzky", NSAboutPanelOptionApplicationVersion : self.version}];
+}
+@end
+
+static NSMenu *add_menu(NSString *title, NSInteger at) {
+  NSMenuItem *item = [NSMenuItem new];
+  item.submenu = [[NSMenu alloc] initWithTitle:title];
+  [NSApp.mainMenu insertItem:item atIndex:at];
+  return item.submenu;
+}
+
+/* About Nuzky with the version, Services, File and Help, as macOS apps have them. */
+void nz_shell_fill_menus(const uint8_t *version, size_t len) {
+  static NzAbout *about;
+  if (about || NSApp.mainMenu.numberOfItems < 1) return;
+  @autoreleasepool {
+    about = [NzAbout new];
+    about.version = [[NSString alloc] initWithBytes:version length:len encoding:NSUTF8StringEncoding];
+    NSMenu *app = [NSApp.mainMenu itemAtIndex:0].submenu;
+    [app insertItemWithTitle:@"About Nuzky" action:@selector(show:) keyEquivalent:@"" atIndex:0].target = about;
+    [app insertItem:NSMenuItem.separatorItem atIndex:1];
+    NSMenuItem *services = [app insertItemWithTitle:@"Services" action:NULL keyEquivalent:@"" atIndex:2];
+    services.submenu = [NSMenu new];
+    NSApp.servicesMenu = services.submenu;
+    [app insertItem:NSMenuItem.separatorItem atIndex:3];
+    [add_menu(@"File", 1) addItemWithTitle:@"Close Window" action:@selector(performClose:) keyEquivalent:@"w"];
+    NSMenu *windows = NSApp.windowsMenu;
+    NSInteger closes = [windows indexOfItemWithTarget:nil andAction:@selector(performClose:)];
+    if (closes >= 0) {
+      [windows itemAtIndex:closes].title = @"Close Window";
+      [windows insertItem:NSMenuItem.separatorItem atIndex:closes];
+    }
+    NSApp.helpMenu = add_menu(@"Help", NSApp.mainMenu.numberOfItems);
+  }
+}
 
 /* Fills the screen under the menu bar, as a double click on the title bar does; one that does already stays. */
 void nz_shell_maximize(void) {

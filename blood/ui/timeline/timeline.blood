@@ -113,8 +113,6 @@ pub enum Msg {
     Away
     Follow
     Wheel { dx: f64, dy: f64, x: f32, zooms: bool, shift: bool }
-    /// Two fingers spread on the trackpad by this share, 0.02 for 2 %, at `x` of the window: for the shell.
-    Pinch { by: f64, x: f32 }
     BarTo { across: bool, start: bool, at: f32 }
     BarDone
     Snapping
@@ -140,7 +138,6 @@ pub enum Msg {
     Tabs(TabsMsg)
     Cover(CoverMsg)
     Mirrored { name: str }
-    Overlay { asset_id: str }
     ImportOverlay
     EditSpeech { clip_id: str }
     TransitionIn { clip_id: str, transition: nz.model.Transition }
@@ -214,7 +211,6 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             if edge_scroll(mut e) { let o = e.screens.timeline.pointer; follow(mut e, o.x, o.y); keep_following(mut e) }
         }
         .Wheel { dx, dy, x, zooms, shift } => wheel(mut e, dx, dy, x - e.screens.timeline.at.x, zooms, shift)
-        .Pinch { by, x } => zoom_at(mut e, 1.0 + by, x - e.screens.timeline.at.x)
         .BarTo { across, start, at } => bar_to(mut e, across, start, at)
         .BarDone => e.screens.timeline.bar = .None
         .Snapping => e.screens.timeline.snapping = !e.screens.timeline.snapping
@@ -253,7 +249,6 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
         }
         .Tabs(t) => tabs_update(mut e, move t)
         .Cover(c) => cover_update(mut e, move c)
-        .Overlay { asset_id } => e.edit([.AddOverlay { asset_id, start_us: e.time_us, duration_us: .None, transform: .None, anim_in: .None, anim_out: .None }], nz.ui.Edit {})
         .TransitionIn { clip_id, transition } => e.add_transition(clip_id, transition.kind, transition.look)
         .ImportOverlay => if !e.locked() { nz.ui.assets.ask_files(mut e, "Video and images", nz.ui.assets.pictures(), true, me(.ImportOverlay)) }
         .EditSpeech { clip_id } => nz.ui.read_aloud.edit_speech(mut e, clip_id)
@@ -344,6 +339,14 @@ fn wheel(mut e: nz.ui.Editor, dx: f64, dy: f64, x: f32, zooms: bool, shift: bool
     if e.screens.timeline.follows() { let o = e.screens.timeline.pointer; follow(mut e, o.x, o.y) }
 }
 
+/// Two fingers that spread or close on the trackpad over the timeline zoom it as far as they move, as the wheel with Cmd does.
+fn pinched(mut e: nz.ui.Editor, x: f32, y: f32, by: f32) {
+    let s: view State = e.screens.timeline
+    let (left, top) = (x - s.at.x, y - s.at.y)
+    if !(e.page is .Editor) || !shows(e) || e.covered || left < 0.0 || top < 0.0 || left >= s.w || top >= s.h { return }
+    wheel(mut e, 0.0, -100.0 * by.to_f64(), left, true, false)
+}
+
 /// Zooms by a factor with the time under `x` staying where it is.
 fn zoom_at(mut e: nz.ui.Editor, by: f64, x: f32) {
     sync(mut e)
@@ -405,7 +408,9 @@ pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
         .RunBegan => let_go(mut e, false)
         .RunEnded { .. } => e.screens.timeline.touched = .None
         .Shows(_) | .Job(_) => { cover_sync(mut e); return }
+        .Event(what) => if what is .Pinched { x, y, by } { pinched(mut e, x, y, by) } else { return }
         .Selected => return
+        .Away => { e.cmds.close_named(CLIP_MENU); return }
         _ => return
     }
     peek_sync(mut e)

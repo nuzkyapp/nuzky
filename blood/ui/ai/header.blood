@@ -114,7 +114,7 @@ priv fn switch(e: nz.ui.Editor, demo: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
         let first = u.list_keys(ids, 0, false) { i => .Some(nz.ui.dock.me(.Show { column: if i == 0 { .Ai } else { .Inspector } })) }
         let second = u.list_keys(ids, 1, false) { i => .Some(nz.ui.dock.me(.Show { column: if i == 0 { .Ai } else { .Inspector } })) }
         let tip = if demo { DEMO_TIP } else if on_ai { "Choose the agent" } else { "Show ${nz.ui.agent.name(e, nz.ui.agent.picked(e))}" }
-        let does = if on_ai && !demo { nz.ui.ai.menus.me(.Toggle { which: .Agent }) } else { nz.ui.dock.me(.Show { column: .Ai }) }
+        let does = if !on_ai { nz.ui.dock.me(.Toggle) } else if demo { nz.ui.dock.me(.Show { column: .Ai }) } else { nz.ui.ai.menus.me(.Toggle { which: .Agent }) }
         let ink = if on_ai || u.is_over("column-ai") { nz.ui.kit.FG } else { nz.ui.kit.MUTED }
         u.press("column-ai", called, segment(on_ai, if demo { 8.0 } else { 4.0 }), nz.ui.kit.Hit<nz.ui.Msg> { role: .Tab, on: .Some(on_ai), tip, group, home: on_ai, keys: first }, does) { mut u =>
             u.words(called, nz.ui.kit.Type { size: 12.0, weight: .Semibold, ink, max_w: 120.0 })

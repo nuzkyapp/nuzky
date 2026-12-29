@@ -301,6 +301,8 @@ priv fn cancelled() -> nz.model.Error { nz.model.Error.new("CANCELLED: job cance
 /// Another handle on what says that the job is to stop.
 pub fn Ticket.cancel(t: Ticket) -> std.sync.Shared<std.sync.Atomic<bool>> { t.cancel.share() }
 
+pub fn Ticket.kind(t: Ticket) -> str { t.kind.clone() }
+
 pub fn Ticket.progress(t: Ticket) -> Progress { Progress { id: t.id.clone(), board: t.board.share() } }
 
 /// Keeps the computer awake until the job ends.

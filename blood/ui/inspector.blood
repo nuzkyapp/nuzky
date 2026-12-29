@@ -200,9 +200,15 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
             hand_masks(mut e)
             follow(mut e, false)
             if page is .Animation { nz.ui.inspector.animation.show_chosen(mut e) }
+            if !(page is .Audio) { nz.ui.sound_effects.stop(mut e) }
         }
         .More { kind } => { toggle(mut e.screens.inspector.more, kind); hand_masks(mut e); follow(mut e, false) }
-        .Fold { part } => { toggle(mut e.screens.inspector.open, part); hand_masks(mut e); follow(mut e, false) }
+        .Fold { part } => {
+            toggle(mut e.screens.inspector.open, part)
+            hand_masks(mut e)
+            follow(mut e, false)
+            if e.screens.sound_effects.now is .Some(n) && part_of(n.choice.group) == part && !is_open(e, part) { nz.ui.sound_effects.stop(mut e) }
+        }
         .Set { ids, to, key, at } => {
             if key != "" { e.drag_to(key, at) }
             e.change_clips(chosen(e, ids), .Media(move to), key)
@@ -210,14 +216,25 @@ pub fn update(mut e: nz.ui.Editor, move m: Msg) {
     }
 }
 
+/// The section whose choices are listened to.
+fn part_of(g: nz.ui.sound_effects.Group) -> Part { match g { .Voice => .VoiceEffect, .Equalizer => .Equalizer, .Room => .Room } }
+
 fn toggle<T: Copy + Eq>(mut all: Vec<T>, one: T) { if all.contains(one) { all.retain { t => t != one } } else { all.push(one.clone()) } }
 
 pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
     if news is .Opened { e.screens.inspector.pointed = .None }
     if news is .Selected | .Opened { e.screens.inspector.shown += 1 }
     if news is .Selected | .Opened | .Revised | .Job(_) { follow(mut e, news is .Selected | .Opened) }
+    if news is .Selected | .Opened { drop_names(mut e) }
     if news is .Selected { nz.ui.inspector.animation.show_chosen(mut e) }
     if news is .Selected | .Opened { hand_masks(mut e) }
+}
+
+/// A name being typed for a curve, a layout or a caption style belongs to the clips that were shown.
+fn drop_names(mut e: nz.ui.Editor) {
+    e.screens.inspector_curve.own = nz.ui.own_tiles.Own {}
+    e.screens.saved_layouts.own = nz.ui.own_tiles.Own {}
+    e.screens.caption_styles.naming = .None
 }
 
 /// Gives the preview's handles to the masks of the clip shown while their section is open, and takes them back.

@@ -6,6 +6,8 @@ import pathlib
 import time
 import types
 
+from PIL import Image
+
 from app import clips
 from panel import Panel
 from rig import ASK_FIRST, EXPORT, MEDIA, SAMPLE, SPEECH, Agent, Person, frame, journey, place, probe
@@ -93,7 +95,9 @@ def daily_check():
         assert server.requests == 0
         app.sees(NEWER, f"You have {version}.", key="version-row", seconds=25)
         assert server.requests == 1 and not app.find(name="Dismiss")
-        app.begin(SAMPLE)
+        photo = place() / "photo.png"
+        Image.new("RGB", (640, 360), "red").save(photo)
+        app.begin(photo)
         app.sees(f"{NEWER}.")
         app.shows("update-button")
         quiet(app)

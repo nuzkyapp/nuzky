@@ -26,6 +26,7 @@ pub struct Driver<S, M> {
     h: f32
     x: f32 = 0.0
     y: f32 = 0.0
+    /// Everything moves as it does for a person; without it whatever a movement leads to is there at once.
     motion: bool = false
     /// Keys held while the pointer acts: `d.held = ui.Mods { shift: true }`.
     pub held: ui.Mods = ui.Mods {}
@@ -54,20 +55,31 @@ pub fn Driver.turn<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S
     let draw = d.draw
     let update = d.update
     d.stage.still = !d.motion
+    d.stage.snaps = !d.motion
     let _ = d.stage.turn(mut d.state,
         { _s, mut sh => sh.window_with(nz.ui.Win.Main, "Nuzky", spec) },
         { _win, s, mut u => draw(s, mut u) },
         { mut s, move m, mut c => update(mut s, move m, mut c) })
 }
 
-/// Turns until nothing is left to draw or do, as after each of the acts below.
+/// How many turns the longest of the acts below may take to come to rest.
+priv const RESTLESS: u64 = 200
+/// A window that nobody sees gets no ticks of a display, which end what the pointer left while the content went away under it.
+/// After so many turns without rest it gets one.
+priv const TICK_AFTER: u64 = 50
+
+/// Turns until nothing is left to draw or do, as after each of the acts below. The test ends when that never comes, as when a
+/// frame asks for another one without end.
 pub fn Driver.settle<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>) needs { ui.WindowHost } {
     let calm: u64 = 0
-    for _ in 0..200u64 {
+    for k in 1..=RESTLESS {
         d.turn()
         calm = if d.stage.rests() { calm + 1 } else { 0 }
         if calm == 3 { return }
+        if k % TICK_AFTER == 0 { d.post(ui.engine.EV_TICK, 0, 0, 0) }
     }
+    let _ = dbg("The window goes on drawing after $RESTLESS turns. The frame shows:\n${d.outline()}")
+    assert calm == 3
 }
 
 /// Draws again after a test changed `state` itself.
@@ -80,6 +92,17 @@ pub fn Driver.redraw<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver
 pub fn Driver.send<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, move msg: M) needs { ui.WindowHost } {
     d.stage.give(move msg)
     d.settle()
+}
+
+/// Holds the time of the movements still, so that `pass` alone moves it on: for the steps of a movement, whose pictures then are
+/// the same on every computer. Set `motion` first.
+pub fn Driver.hold_time<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>) { if d.stage.clock is .None { d.stage.clock = .Some(d.stage.runner.now_ns()) } }
+
+/// Lets `ms` of that time pass and draws what is there then.
+pub fn Driver.pass<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, ms: u64) needs { ui.WindowHost } {
+    d.hold_time()
+    d.stage.clock = .Some((d.stage.clock ?? 0) + ms * 1_000_000)
+    d.redraw()
 }
 
 /// Lets the time of the tooltips, toasts and `Cmds.after` pass.
@@ -101,7 +124,8 @@ pub fn Driver.wait_for<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driv
     true
 }
 
-/// Turns until `ready` holds of the state, at most `ms`; whether it came to that.
+/// Turns until `ready` holds of the state, at most `ms`; whether it came to that. It does not wait for rest: a drag held at an
+/// edge goes on scrolling.
 pub fn Driver.until<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<S, M>, ms: u64, ready: fn(S) -> bool) -> bool needs { ui.WindowHost, std.sys.Clock } {
     let end = std.sys.Clock.now() + ms * 1_000_000
     while !ready(d.state) {
@@ -109,7 +133,6 @@ pub fn Driver.until<S: std.Storable, M: std.Storable + std.Clone>(mut d: Driver<
         d.turn()
         std.sys.Clock.sleep(std.time.millis(4))
     }
-    d.settle()
     true
 }
 

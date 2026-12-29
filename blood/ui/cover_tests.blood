@@ -68,7 +68,8 @@ test "thumbnail: the playhead chooses the frame, Pick for me finds others, and a
         assert t.d.shows("cover-stage") && !t.backend.playing && cover(t) is .None && t.d.on("deliver/cover")?.on == .Some(true)
         assert t.d.on("make-cover-ai")?.off is .None && t.d.text("cover-frames").contains("Finds frames with open eyes and a sharp face.")
         t.key("Space")
-        assert !t.backend.playing
+        t.key("↑")
+        assert !t.backend.playing && cover(t) is .None && t.d.state.time_us == 18_000_000
         // The playhead is the frame, one undo step for each gesture.
         t.say(.Do(.Seek { t_us: 2_000_000 }))
         assert time(t) == 2_000_000
@@ -134,6 +135,13 @@ test "thumbnail: the playhead chooses the frame, Pick for me finds others, and a
             assert r.w > 40.0 && r.x >= of.x && r.x + r.w <= of.x + of.w && r.y >= of.y && r.y + r.h <= of.y + of.h
         }
         t.d.resize(1440.0, 900.0)
+        t.settle()
+        t.click("more-style/fold")?
+        assert t.d.on("text-bg")?.on == .Some(false) && t.d.on("text-shadow")?.on == .Some(false)
+        t.click("text-shadow")?
+        assert text(t).style.shadow is .Some(_) && t.d.on("text-shadow")?.on == .Some(true)
+        t.key("Ctrl+Z")
+        t.click("more-style/fold")?
         t.settle()
 
         // Esc clears the selection first; Delete takes a selected text off with Undo in a toast.

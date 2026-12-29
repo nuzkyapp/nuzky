@@ -356,7 +356,7 @@ fn act(mut e: nz.ui.Editor, move a: Action) {
         .Seek { us } => e.seek(us)
         .Stop => nz.ui.agent.stop(mut e)
         .Export => export(mut e)
-        .Play => e.toggle_play()
+        .Play => if e.deliverable is .Reels { nz.ui.reels.update(mut e, .Toggle) } else { e.toggle_play() }
         .Undo => e.act(.Undo)
         .Redo => e.act(.Redo)
         // The playhead may have left the clip since the page drew it; the editor would then split the main track instead.

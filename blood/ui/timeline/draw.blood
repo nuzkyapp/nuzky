@@ -120,6 +120,8 @@ priv fn head_pill(e: nz.ui.Editor, p: nz.model.Project, l: Places, text: str, mu
     HeadPill { x: at, left: at - w * 0.5 + push, w }
 }
 
+priv fn frame_dot(l: Places, c: Candidate) -> nz.ui.kit.Spot { nz.ui.kit.Spot { x: l.at(c.time_us) - 3.0, y: RULER_H - 8.0, w: 6.0, h: 6.0 } }
+
 /// The times over their ticks, at least 72 px apart. A time shows only whole: one the end of the lanes or the header column
 /// would cut is left out, and so is one the playhead's head covers or touches.
 priv fn ruler(e: nz.ui.Editor, p: nz.model.Project, l: Places, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
@@ -147,15 +149,25 @@ priv fn ruler(e: nz.ui.Editor, p: nz.model.Project, l: Places, mut u: nz.ui.kit.
         if left < pill.left + pill.w + 3.0 && left + w > pill.left - 3.0 { continue }
         u.write(nz.ui.kit.Spot { x: left, y: 5.0, w: w + 2.0, h: 13.0 }, text, look)
     }
-    if e.deliverable is .Cover {
-        for c in e.screens.timeline.candidates { u.paint(nz.ui.kit.Spot { x: l.at(c.time_us) - 3.0, y: RULER_H - 8.0, w: 6.0, h: 6.0 }, nz.ui.kit.FG.fade(0.6), nz.ui.kit.Mark { radius: 3.0 }) }
-    }
     let (end, last) = (p.duration_us(), nz.ui.project.content_end(p))
-    if end > 0 && last > end {
-        let x = l.at(end)
+    let x = l.at(end)
+    let ends_early = end > 0 && last > end
+    if ends_early {
         let y: f32 = 0.0
         while y < RULER_H { u.paint(nz.ui.kit.Spot { x, y, w: 1.0, h: 3.0 }, nz.ui.kit.MUTED); y += 6.0 }
-        if x > -4.0 && x < l.w - HEADER_COL { u.put("video-end", nz.ui.kit.Spot { x: x - 4.0, y: 0.0, w: 8.0, h: RULER_H }, nz.ui.kit.Lay {}) { mut _u => () }; u.tip(END_TIP) }
+    }
+    if e.deliverable is .Cover {
+        for c in e.screens.timeline.candidates { u.paint(frame_dot(l, c), nz.ui.kit.FG.fade(0.6), nz.ui.kit.Mark { radius: 3.0 }) }
+        for c in e.screens.timeline.candidates {
+            let spot = frame_dot(l, c)
+            if spot.x < 0.0 || spot.x + spot.w > l.w - HEADER_COL { continue }
+            u.put("frame-${c.time_us}", spot, nz.ui.kit.Lay {}) { mut _u => () }
+            u.tip(c.says)
+        }
+    }
+    if ends_early && x > -4.0 && x < l.w - HEADER_COL {
+        u.put("video-end", nz.ui.kit.Spot { x: x - 4.0, y: 0.0, w: 8.0, h: RULER_H }, nz.ui.kit.Lay {}) { mut _u => () }
+        u.tip(END_TIP)
     }
 }
 

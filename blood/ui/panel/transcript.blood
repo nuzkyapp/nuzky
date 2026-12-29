@@ -153,13 +153,21 @@ priv fn said_so_far(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) 
         u.stop("heard-so-far", "Recognised so far", at, nz.ui.kit.Hit<nz.ui.Msg> { free: true, ring: -2.0 }, 0.0, .Do(.Nothing)) { _ => .None }
         u.rolls("heard-text")
         u.scroll_end("heard-text", nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.pad(14.0, 14.0) }) { mut u =>
-            for (from, to) in nz.ui.transcript.paragraphs(nz.ui.transcript.heard(words)) {
-                let text = ""
-                for i in from..to { if i > from { text.push(" ") }; text.push(words[i].text) }
-                u.row("heard-$from", w: .Fill, pad: nz.ui.kit.Edges { bottom: 12.0 }) { mut u =>
-                    u.col("time", w: .Px(40.0)) { mut u => u.label(nz.ui.time.format_time(words[from].start_us, false), size: 11.0, line: 22.0, tabular: true, ink: nz.ui.kit.MUTED) }
-                    u.label(text, line: 22.0, ink: nz.ui.kit.FG.fade(0.9), fit: .Wrap)
-                }
+            u.col("heard-words", w: .Fill) { mut u =>
+                let w = u.room()
+                let paragraphs = nz.ui.transcript.paragraphs(nz.ui.transcript.heard(words))
+                let all = std.text.join([x.text.clone() for x in words], " ")
+                if w > 0.0 { u.sheet("text", nz.ui.kit.sheet_id(all, w), w, { mut u, mut s =>
+                    for (from, to) in paragraphs {
+                        let text = ""
+                        for i in from..to { if i > from { text.push(" ") }; text.push(words[i].text) }
+                        s.next()
+                        let _ = u.set(mut s, [nz.ui.kit.Stretch { text: nz.ui.time.format_time(words[from].start_us, false), ink: nz.ui.kit.MUTED }], 0.0, s.h, 40.0, size: 11.0, line: 22.0, tabular: true)
+                        s.next()
+                        let (h, _) = u.set(mut s, [nz.ui.kit.Stretch { text, ink: nz.ui.kit.FG.fade(0.9) }], 40.0, s.h, w - 40.0, line: 22.0)
+                        s.h += h + 12.0
+                    }
+                }) { _to => .Do(.Nothing) } }
             }
         }
     }

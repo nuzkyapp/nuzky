@@ -5,7 +5,7 @@ bundle Acting = { nz.engine.Live, CoreAudio, Output.Quiet, std.Log.Null }
 
 /// What a card of the tests does.
 @derive(Copy, Eq, Show) enum Act {
-    /// Draws at once, but never a project named "broken".
+    /// Draws at once, but meets a bug in a project named "broken".
     Quick
     /// Takes 200 ms to draw a whole frame of 540 × 960, less with fewer pixels, as a weak graphics card does.
     Slow
@@ -61,7 +61,7 @@ priv fn acted(act: Act, card: Card, move ask: Ask) -> Answer needs { std.sys.Clo
             let Shot { project, plan, .. } = move shot
             let broken = project.with() { p => p.name == "broken" }
             std.sync.Shared.release(move project)
-            if act is .Quick && broken { return Answer { made: .Err(nz.engine.Error.new("bad project")) } }
+            if act is .Quick && broken { return Answer { made: .Ok([]), bug: .Some("bad project") } }
             if act is .Failing && card.left() > 0 {
                 card.set(card.left() - 1)
                 return Answer { made: .Err(nz.engine.Error { kind: .GpuLost, message: "removed" }) }
@@ -253,8 +253,7 @@ test "a picture that keeps failing is reported and one failure is not" {
     }
 }
 
-/// Rust also catches a panic of the renderer here and opens a new one, which Blood cannot.
-test "a broken project is reported and the preview renders the next one" {
+test "a broken frame is reported once and the preview renders the next project with a fresh renderer" {
     provide { Acting } {
         let events = std.sync.Channel.unbounded<Event>()
         defer std.sync.Channel.release(move events)
@@ -262,21 +261,27 @@ test "a broken project is reported and the preview renders the next one" {
         defer Screen.release(move screen)
         let card = Card.new()
         defer Card.release(move card)
-        let engine = act(empty("broken", 0), .Quick, card, events, screen)?
+        let engine = act(empty("broken", 60_000_000), .Quick, card, events, screen)?
         defer Engine.finish(move engine)
         let heard: Vec<Option<str>> = []
-        engine.send(.Resize(64, 64))
+        engine.set_muted(true)
+        engine.send(.Play)
         said(events, mut heard, 1)
+        // A broken frame is tried once, not in a loop, and playback stops.
         assert heard.len() == 1
-        assert starts_with(heard[0], "bad project. Nuzky tries again when you move the playhead or change the project.")
+        assert heard[0] == .Some("Rendering failed (bad project). Change the project or move the playhead to try again.")
         assert engine.error() is .Some(_)
+        assert !engine.transport().playing
         // Later commands are still handled: the same project fails again, a fixed one renders.
         engine.send(.Seek(0))
-        engine.send(.Project(std.sync.Shared.new(empty("fixed", 0))))
         said(events, mut heard, 2)
-        assert heard.len() == 2 && heard[1] is .None
+        assert heard.len() == 2
+        engine.send(.Project(std.sync.Shared.new(empty("fixed", 0))))
+        said(events, mut heard, 3)
+        assert heard.len() == 3 && heard[2] is .None
         assert engine.error() is .None
         assert screen.take() is .Some(_)
-        assert card.opened.with({ n => n.load(.SeqCst) }) == 1
+        // Each bug starts a fresh renderer.
+        assert card.opened.with({ n => n.load(.SeqCst) }) == 3
     }
 }

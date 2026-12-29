@@ -188,7 +188,9 @@ priv fn follow_undo(mut e: nz.ui.Editor) {
     let .Some(run) = e.screens.tour.edited.clone() else { return }
     let .Some(s) = e.snap else { return }
     let (undone, back) = (s.redo_run == .Some(run.clone()), s.undo_run == .Some(run))
-    if undone { e.screens.tour.undone = true } else if back { e.screens.tour.undone = false }
+    if !undone && !back || e.screens.tour.undone == undone { return }
+    e.screens.tour.undone = undone
+    take_keyboard(mut e)
 }
 
 pub fn end(mut e: nz.ui.Editor) {
@@ -368,9 +370,11 @@ pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
     let spot = nz.ui.kit.Spot { x: std.f32.round(x), y: std.f32.round(y), w: CARD_W, h: tall }
     u.shortcut("Esc", if e.play.full { nz.ui.Msg.Escape } else { me(.End) }, true)
     let lit: Option<nz.ui.kit.Light> = if light is .Some(l) { .Some(nz.ui.kit.Light { at: l, radius: t.radius + PAD }) } else { .None }
-    u.spotlight("tour-light", lit, 0.62, spot)
+    let dark = u.appears("tour-dark", nz.ui.kit.DIALOG_IN)
+    u.spotlight("tour-light", lit, 0.62 * dark, spot)
+    let shows = u.comes_over(["tour-at", "tour"], spot)
     u.at("tour-at", spot.x, spot.y) { mut u =>
-        u.col("tour", nz.ui.kit.Lay { w: .Px(CARD_W), radius: 14.0, pad: nz.ui.kit.pad(0.0, 16.0) }.overlay()) { mut u =>
+        u.col("tour", nz.ui.kit.Lay { w: .Px(CARD_W), radius: 14.0, pad: nz.ui.kit.pad(0.0, 16.0), fade: shows }.overlay()) { mut u =>
             u.known_as("tour-card")
             says(e, mut u, step, t.next || step is .Watch && e.screens.tour.stopped)
         }

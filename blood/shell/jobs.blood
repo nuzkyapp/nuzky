@@ -108,6 +108,9 @@ pub linear struct Witness { state: nz.app.State, events: nz.app.Events, jobs: nz
 
 pub fn App.witness(a: App) -> Witness { Witness { state: a.state.share(), events: a.events.share(), jobs: a.jobs.share(), flags: a.flags.share() } }
 
+/// Notes that a bug ended the work.
+fn Witness.saw_a_bug(w: Witness) { w.flags.with_mutex({ mut f => { f.handle_lost = true } }) }
+
 pub fn Witness.release(move w: Witness) needs { std.sys.Fs, nz.app.Native } {
     let Witness { state, events, jobs, flags } = move w
     nz.app.State.release(move state)
@@ -264,7 +267,8 @@ priv fn App.run_job(a: App, move job: Job, name: str, move stop: std.sync.Shared
     }
     let report = Reporter.new(a, id, kind, label)
     let task = Task.of(a, Errand.Work { work: move work, stop: stop.share(), progress: report.progress.share() })
-    let caught = nz.app.jobs.catching<Task<Errand>, Result<Option<str>, nz.model.Error>>(a.state, name, move task, { move w => w.answer({ move t => does(move t) }) })
+    let caught = nz.app.jobs.catching<Task<Errand>, Result<Option<str>, nz.model.Error>>(name, move task, { move w => w.answer({ move t => does(move t) }) })
+    if caught.is_err() { a.flags({ mut f => { f.handle_lost = true } }) }
     let made: Result<Option<str>, nz.model.Error> = match move caught { .Ok(done) => move done, .Err(why) => .Err(move why) }
     let cancelled = is_up(stop)
     std.sync.Shared.release_atomic(move stop)

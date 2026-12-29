@@ -95,22 +95,36 @@ priv struct Work { ticket: nz.session.jobs.Ticket, memories: nz.mcp.Memories, ca
 
 priv fn work_apart(move w: Work) needs { nz.mcp.Around } {
     let Work { ticket, memories, cache, source } = move w
+    let begun = try ticket.begin()
+    let given = Inside { begun, progress: ticket.progress(), cancel: ticket.cancel(), memories: move memories, cache, source }
+    nz.session.jobs.Ticket.finish(move ticket, nz.mcp.works.guarded("template", move given, { move w => w.answer({ move i => inside(move i) }) }))
+}
+
+priv struct Inside {
+    begun: Result<(), nz.model.Error>
+    progress: nz.session.jobs.Progress
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>
+    memories: nz.mcp.Memories
+    cache: str
+    source: Measured
+}
+
+priv fn inside(move i: Inside) -> Result<nz.serde.Value, nz.model.Error> needs { nz.mcp.Around } {
+    let Inside { begun, progress, cancel, memories, cache, source } = move i
     let nz.mcp.Memories { session, agent, engine, graphics, vision, mcp, fonts } = move memories
-    let result = provide {
+    let result: Result<nz.serde.Value, nz.model.Error> = provide {
         nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
         nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Over(move vision), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
-    } { try measure(mut ticket, cache, source) }
-    nz.session.jobs.Ticket.finish(move ticket, result)
+    } { if begun is .Err(why) { .Err(why.clone()) } else { try measure(progress, cancel, cache, source) } }
+    nz.session.jobs.Progress.release(move progress)
+    std.sync.Shared.release_atomic(move cancel)
+    result
 }
 
 priv const NEXT: str = "Show the user what it learned: each rule's summary and what was not measured. Then use_template with this job_id: target project to cut only this project like it, or target style to put it into the creator's style for every video once they agreed. leave_out names rules the user turned off."
 
-priv fn measure(mut ticket: nz.session.jobs.Ticket, cache: str, source: Measured) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
-    ticket.begin()?
-    let progress = ticket.progress()
-    defer nz.session.jobs.Progress.release(move progress)
-    let cancel = ticket.cancel()
-    defer std.sync.Shared.release_atomic(move cancel)
+priv fn measure(progress: nz.session.jobs.Progress, cancel: std.sync.Shared<std.sync.Atomic<bool>>, cache: str, source: Measured) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
     let ready = try nz.mcp.transcript.models(nz.mcp.transcript.best_model())
     if ready.is_err() && nz.mcp.transcript.can_ask() { nz.mcp.transcript.ask_for_model(cancel, progress)? }
     let (path, name, fetched) = match source {

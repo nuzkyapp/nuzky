@@ -184,6 +184,10 @@ test "tour: the AI beside Your style says that the tour's turn was a demo" {
         t.click("row-style")?
         t.key("Ctrl+J")
         assert t.d.text("style-chat").contains("Tour demo · no AI ran") && t.d.on("style-ai")?.name == "AI"
+        t.click("ai-agent")?
+        assert t.d.shows("agent-menu")
+        t.key("Esc")
+        assert !t.d.shows("agent-menu") && t.d.shows("style-chat")
         t.click("style-ai")?
         assert !t.d.shows("style-chat") && t.d.on("style-ai")?.name == "Ask AI"
     }

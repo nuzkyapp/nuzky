@@ -282,7 +282,8 @@ priv fn preset(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.edit
     let over = nz.ui.text_style.CaptionLook { style: nz.ui.text_style.preset_over(p.style, pending.style, 1.0), anim_in: p.anim_in, anim_out: p.anim_out }
     let made = nz.ui.speech.caption_look(e, .Some(nz.ui.text_style.CaptionLook { style: nz.ui.presets.scale_style(over.style, e.unit().to_f64()), anim_in: p.anim_in, anim_out: p.anim_out }))
     let how = nz.ui.caption_styles.Tile { on: nz.ui.presets.is_look(p, pending.style, pending.anim_in, pending.anim_out), off: wait.clone(), tip: "Use ${p.name} for new captions", own }
-    nz.ui.caption_styles.tile(e, mut u, p.name, nz.ui.caption_styles.generated(e, made, ids), w, move how, nz.ui.speech.me(.Look { look: Box.new(over) }))
+    let picture = nz.ui.tiles.name_of(e, nz.ui.caption_styles.key_of(p.name, own), nz.ui.caption_styles.generated(e, made, ids), nz.ui.caption_styles.inner(w))
+    nz.ui.caption_styles.tile(e, mut u, p.name, picture, w, move how, nz.ui.speech.me(.Look { look: Box.new(over) }))
 }
 
 /// Translates the speech captions again into the language of the translation picked, replacing it.
@@ -348,6 +349,7 @@ priv fn edit_style(mut e: nz.ui.Editor, track_id: str) {
     } }
     let .Some((id, start, on)) = found else { return }
     if !on { e.seek(start) }
+    nz.ui.dock.show_inspector(mut e)
     nz.ui.inspector.show_caption_text(mut e)
     e.select([id])
     e.cmds.focus("font")

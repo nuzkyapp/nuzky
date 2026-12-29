@@ -14,7 +14,7 @@ pub fn transport(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
             u.icon_button("reel-start", e.keys.with("Reel start", .GoStart), nz.ui.icons.SKIP_BACK, nz.ui.reels.me(.Start), icon)
             let name = e.keys.with(if e.playing { "Pause" } else { "Play the reel" }, .PlayPause)
             let lay = nz.ui.kit.Lay { w: .Px(36.0), h: .Px(36.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: nz.ui.kit.FG, dim: if none { 0.4 } else { 1.0 }, shadow: nz.ui.kit.Shadow { dy: 1.0, blur: 3.0, a: if none { 0.0 } else { 0.4 } } }
-            u.press("play", name, lay, nz.ui.kit.Hit<nz.ui.Msg> { off: if none { .Some(name.clone()) } else { .None }, tip: name.clone() }, nz.ui.reels.me(.Toggle)) { mut u => u.sign(if e.playing { nz.ui.kit.Sign.Pause } else { .Play }, 16.0, nz.ui.kit.black(1.0)) }
+            u.press("play", name, lay, nz.ui.kit.Hit<nz.ui.Msg> { off: if none { .Some(name.clone()) } else { .None }, tip: name.clone(), gives: true }, nz.ui.reels.me(.Toggle)) { mut u => u.sign(if e.playing { nz.ui.kit.Sign.Pause } else { .Play }, 16.0, nz.ui.kit.black(1.0)) }
             u.icon_button("reel-ending", e.keys.with("Hear the ending", .GoEnd), nz.ui.icons.SKIP_FORWARD, nz.ui.reels.me(.Ending), icon)
         }
     }

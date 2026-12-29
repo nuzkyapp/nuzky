@@ -66,7 +66,7 @@ fn about(e: nz.ui.Editor, p: nz.mcp.plugin_gallery.Entry, mut u: nz.ui.kit.Ui<nz
         }
     }
     u.section("way", "") { mut u => u.col("ways", w: .Fill, gap: 10.0) { mut u => way(e, p, mut u) } }
-    if p.description != "" { u.section("author", "From the author") { mut u => u.col("words", w: .Fill) { mut u => for line in p.description.split("\n") { u.label(if line == "" { " " } else { line }, nz.ui.kit.Type { ink, ..SMALL }) } } } }
+    if p.description != "" { u.section("author", "From the author") { mut u => u.passage("words", [nz.ui.kit.Stretch { text: p.description.clone(), ink }], size: 12.0, line: 15.0) } }
     u.section("files", "Files") { mut u =>
         u.col("list", w: .Fill, gap: 4.0) { mut u =>
             for i in 0..p.files.len() {
@@ -122,7 +122,7 @@ fn way(e: nz.ui.Editor, p: nz.mcp.plugin_gallery.Entry, mut u: nz.ui.kit.Ui<nz.u
 fn trouble(mut u: nz.ui.kit.Ui<nz.ui.Msg>, why: nz.ui.gallery.Problem, offline: bool) {
     u.row("trouble", w: .Fill, gap: 8.0) { mut u =>
         u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(if offline { nz.ui.icons.WIFI_OFF } else { nz.ui.icons.ALERT_CIRCLE }, size: 14.0, ink: if offline { nz.ui.kit.MUTED } else { nz.ui.kit.WARN }) }
-        u.col("words", w: .Fill) { mut u => let w = u.room(); u.two_inks("${why.title}.", " ${why.detail}", 20, if w > 0.0 { w } else { 260.0 }, SMALL, nz.ui.kit.MUTED) }
+        u.passage("words", [nz.ui.kit.Stretch { text: "${why.title}." }, nz.ui.kit.Stretch { text: " ${why.detail}", ink: nz.ui.kit.MUTED }], size: 12.0, line: 15.0)
     }
 }
 

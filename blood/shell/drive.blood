@@ -4,19 +4,23 @@
 ///
 ///     {"token": "..", "do": "click", "key": "export-dialog/cancel"}
 ///
-/// `do` is one of
+/// The answer comes once the app is at rest, or with `now` as soon as it was done. `do` is one of
 /// - `find` with `key`, `name` and `role`, each optional: what the last frame shows of it, with its place;
 /// - `click`, `double_click`, `right_click` and `hover` with `key`, or `x` and `y`; `hover` answers the pointer's shape;
-/// - `drag` with `key` or `x` and `y`, and `dx` and `dy`; `wheel` with `dy`;
+/// - `drag` with `key` or `x` and `y`, and `dx` and `dy`, in `steps` moves; `wheel` with `dy`, `times` over;
 /// - `key` with `chord`, such as "Ctrl+Z", held until the system repeated it `times`; `type` with `text`;
+/// - `turns`: how long the window's loop worked in each turn since this was asked last, in microseconds, without the driver's own part, what of it the app waited, how often it drew, and how long that took by the clock;
 /// - `text` with `key`: the words in it; `outline`: the frame in words;
-/// - `state`: the project, the playhead, the jobs and what waits for an answer;
+/// - `state`: the project, unless `brief`, the playhead, the jobs and what waits for an answer;
 /// - `screenshot` with `path`, of the window's picture as a PNG;
 /// - `wait` with `ms`, and with `key` until it shows, or no longer with `gone`;
 /// - `open` with `paths`, as the Finder does; `drop` with `paths`, `x` and `y`;
 /// - `ask` with `name` and `args`: a request, as drive_ask.blood says, whose change of the project the window follows; `events`: what the app said since they were asked for last;
 /// - `paths`: the folders the app keeps to, which a test makes sure are its own;
+/// - `front` with `on`: the person comes to the window, or goes to another one;
 /// - `resize` with `width` and `height`; `close`, as the window's button; `quit`, as Cmd+Q;
+/// - `moves` with `on`: whether what goes from one state to the next moves there, as for a person, or is there at once, as tests
+///   start; with `pass` the time of these movements stands still but for so many ms; it answers how many frames were drawn;
 /// - `unasked`: a new profile's first project does not ask which editor's keys to use, nor a second start for reports.
 ///
 /// `window` is "main" or "preview". Acts answer once nothing is left to draw and no request is without an answer.
@@ -42,8 +46,25 @@ linear struct Drive {
     changed: Option<nz.session.Snapshot> = .None
     /// What the app said, until a test asks for it.
     events: Vec<nz.serde.Value> = []
+    /// The turns since a test asked for them.
+    turns: Vec<nz.serde.Value> = []
     /// Ends the thread that listens.
     over: std.sync.Shared<std.sync.Atomic<bool>>
+}
+
+/// The processor time of the window's thread before a turn, after the windows had theirs and after the app had its own, and
+/// how long that last part took by the clock: what it takes beyond its processor time the app waited for another thread. `draws`: how
+/// often a window was drawn. `shown_ns`: how long by the clock from the first of these until the picture was handed over, 0 when
+/// nothing was drawn.
+@derive(Copy) struct Turned { began: u64, used: u64, ended: u64, after_ns: u64, draws: u64, shown_ns: u64 }
+
+priv const TURNS_KEPT: u64 = 100_000
+
+/// Keeps how long a turn took: all its work, and what of it the app waited.
+priv fn Drive.note(mut d: Drive, t: Turned) {
+    if d.turns.len() >= TURNS_KEPT { return }
+    let own = t.ended - t.used
+    d.turns.push(.List([.Unsigned((t.ended - t.began) / 1000), .Unsigned((t.after_ns - std.num.min(own, t.after_ns)) / 1000), .Unsigned(t.draws), .Unsigned(t.shown_ns / 1000)]))
 }
 
 /// What is left to do of a request.
@@ -225,9 +246,10 @@ fn Drive.hear(mut d: Drive, event: nz.app.api.Event) -> bool {
 }
 
 /// Goes on with the request at hand by as much as one turn of the windows allows.
-fn Loop.drive(mut l: Loop, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>) needs { Working, ui.WindowHost } {
+fn Loop.drive(mut l: Loop, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>, turned: Turned) needs { Working, ui.WindowHost } {
     let held = std.mem.replace(mut l.driver, .None)
     let .Some(d) = move held else { return }
+    d.note(turned)
     if d.now is .None {
         if move d.commands.try_recv() is .Ok(c) {
             let Command { ask, reply } = move c
@@ -275,10 +297,11 @@ priv fn begin(ask: nz.serde.Value, move reply: std.sync.Sink<str>, now: u64) -> 
         "drag" => {
             let (dx, dy) = (number(ask, "dx") ?? 0.0, number(ask, "dy") ?? 0.0)
             steps.push_back(.Press { down: true, right: false })
-            for _ in 0..8u64 { steps.push_back(.MoveBy { dx: dx / 8.0, dy: dy / 8.0 }) }
+            let moves = std.num.max<u64>((number(ask, "steps") ?? 8.0).to_u64(), 1)
+            for _ in 0..moves { steps.push_back(.MoveBy { dx: dx / moves.to_f32(), dy: dy / moves.to_f32() }) }
             steps.push_back(.Press { down: false, right: false })
         }
-        "wheel" => steps.push_back(.Post { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: sixteenths(-(number(ask, "dy") ?? 0.0)) })
+        "wheel" => for _ in 0..std.num.max<u64>((number(ask, "times") ?? 1.0).to_u64(), 1) { steps.push_back(.Post { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: sixteenths(-(number(ask, "dy") ?? 0.0)) }) }
         "key" => if nz.ui.driver.key_event(word(ask, "chord")) is .Some((mods, code)) {
             steps.push_back(.Post { kind: ui.engine.EV_KEY, mods, a: code, b: 0 })
             let times = (number(ask, "times") ?? 0.0).to_u64()
@@ -298,7 +321,7 @@ priv fn begin(ask: nz.serde.Value, move reply: std.sync.Sink<str>, now: u64) -> 
         "wait" => steps.push_back(.Wait { until: now + (number(ask, "ms") ?? 0.0).to_f64().to_u64() * 1_000_000 })
         _ => ()
     }
-    steps.push_back(.Settle)
+    if !(ask.get("now") is .Some(.Bool(true))) { steps.push_back(.Settle) }
     Acting { reply: move reply, win: if word(ask, "window") == "preview" { .Preview } else { .Main }, ask: ask.clone(), steps, until: now + SETTLE_NS }
 }
 
@@ -373,7 +396,7 @@ priv fn Loop.goes_on(mut l: Loop, mut d: Drive, mut a: Acting, mut s: Shown, mut
         .Post { kind, mods, a: first, b } => post(mut stage, a.win, kind, mods, first, b)
     }
     let _ = a.steps.pop_front()
-    if a.steps.is_empty() && what is "open" | "drop" | "close" | "quit" | "resize" | "unasked" && !(a.ask.get("sent") is .Some(_)) {
+    if a.steps.is_empty() && what is "open" | "drop" | "close" | "quit" | "resize" | "unasked" | "front" | "moves" && !(a.ask.get("sent") is .Some(_)) {
         nz.mcp.json.set(mut a.ask, "sent", .Bool(true))
         l.act(a, what, mut s, mut stage)
         a.steps.push_back(.Settle)
@@ -400,7 +423,13 @@ priv fn Loop.act(mut l: Loop, a: Acting, what: str, mut s: Shown, mut stage: nz.
             stage.runner.with_window(a.win) { mut sh => sh.set_logical_size(w.to_u32(), h.to_u32()) }
             post(mut stage, a.win, ui.engine.EV_RESIZE, 0, sixteenths(w), sixteenths(h))
         }
+        "front" => s.said.push(.Changed { win: .Main, focused: a.ask.get("on") is .Some(.Bool(true)), scale: s.e.pixels })
         "quit" => s.quits = true
+        "moves" => {
+            stage.snaps = if a.ask.get("on") is .Some(.Bool(on)) { !on } else { false }
+            stage.clock = if number(a.ask, "pass") is .Some(ms) { .Some((stage.clock ?? stage.runner.now_ns()) + (ms * 1_000_000.0).to_u64()) } else { .None }
+            stage.runner.invalidate_all()
+        }
         "unasked" => { s.e.keys_due = false; s.e.keys_question = false; s.e.screens.improve.due = false; s.e.screens.improve.open = false }
         _ => s.said.push(.CloseAsked(a.win))
     }
@@ -436,13 +465,15 @@ priv fn Loop.finished(mut l: Loop, a: Acting, mut d: Drive, mut s: Shown, mut st
             stage.runner.with_window(a.win) { mut sh => done = sh.screenshot(path) }
             if done { value(.Text(path)) } else { told_error("the picture could not be written to $path") }
         }
-        "state" => value(l.state(s, stage))
+        "state" => value(l.state(s, stage, a.ask.get("brief") is .Some(.Bool(true))))
+        "turns" => value(.List(std.mem.take(mut d.turns)))
         "paths" => value(nz.mcp.json.object([
             ("home", nz.mcp.json.text(nz.sys.Machine.home() ?? "")), ("cache", nz.mcp.json.text(l.app.cache)), ("data", nz.mcp.json.text(nz.session.store.data_dir())),
         ]))
         "events" => value(.List(std.mem.take(mut d.events)))
+        "moves" => value(nz.mcp.json.object([("drawn", nz.mcp.json.count(stage.drawn(a.win)))]))
         "hover" => value(.Text("${stage.cursor(a.win).name()}"))
-        "click" | "double_click" | "right_click" | "drag" | "wheel" | "key" | "type" | "wait" | "open" | "drop" | "resize" | "close" | "quit" | "unasked" => value(.Null)
+        "click" | "double_click" | "right_click" | "drag" | "wheel" | "key" | "type" | "wait" | "open" | "drop" | "resize" | "close" | "quit" | "unasked" | "front" => value(.Null)
         other => told_error("the driver does not know $other")
     }
 }
@@ -465,7 +496,7 @@ priv fn described(mut stage: nz.ui.kit.Stage<nz.ui.Msg>, win: nz.ui.Win, at: nz.
 }
 
 /// What a test wants to know and no control says.
-priv fn Loop.state(l: Loop, s: Shown, stage: nz.ui.kit.Stage<nz.ui.Msg>) -> nz.serde.Value {
+priv fn Loop.state(l: Loop, s: Shown, stage: nz.ui.kit.Stage<nz.ui.Msg>, brief: bool) -> nz.serde.Value {
     let out = nz.serde.Value.new_object()
     nz.mcp.json.set(mut out, "page", .Text(if s.e.page is .Home { "home" } else { "editor" }))
     nz.mcp.json.set(mut out, "title", .Text(s.title.clone()))
@@ -473,9 +504,10 @@ priv fn Loop.state(l: Loop, s: Shown, stage: nz.ui.kit.Stage<nz.ui.Msg>) -> nz.s
     nz.mcp.json.set(mut out, "timeUs", .Signed(s.e.time_us))
     nz.mcp.json.set(mut out, "saved", .Bool(s.e.saving is .Saved))
     nz.mcp.json.set(mut out, "previewWindow", .Bool(stage.is_open(.Preview)))
+    nz.mcp.json.set(mut out, "barPresses", .Unsigned(s.bar_presses))
     nz.mcp.json.set(mut out, "engineError", if s.e.engine_error is .Some(why) { .Text(why.clone()) } else { .Null })
     nz.mcp.json.set(mut out, "selection", .List([nz.serde.Value.Text(id.clone()) for id in s.e.selection]))
-    nz.mcp.json.set(mut out, "snapshot", if s.e.snap is .Some(snap) { snap.json() } else { .Null })
+    nz.mcp.json.set(mut out, "snapshot", if s.e.snap is .Some(snap) && !brief { snap.json() } else { .Null })
     nz.mcp.json.set(mut out, "framesShown", .Unsigned(s.e.screens.preview.frames.count))
     if s.e.screens.preview.frames.shown is .Some(f) {
         let frame = nz.serde.Value.new_object()

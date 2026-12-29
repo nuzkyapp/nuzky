@@ -36,19 +36,35 @@ pub fn Queue.release(move q: Queue) {
 pub struct Turns {
     priv queue: Queue
     priv on_wait: Option<std.sync.Sink<bool>>
+    /// How many turns the work of `counted` has now.
+    priv held: Option<std.sync.Shared<std.sync.Atomic<u64>>>
 }
 
-pub fn Turns.new(move queue: Queue, move on_wait: Option<std.sync.Sink<bool>>) -> Turns { Turns { queue: move queue, on_wait: move on_wait } }
+pub fn Turns.new(move queue: Queue, move on_wait: Option<std.sync.Sink<bool>>) -> Turns { Turns { queue: move queue, on_wait: move on_wait, held: .None } }
+
+/// For work that a bug may end: afterwards `give_back` returns the turns it had.
+pub fn Turns.counted(move t: Turns) -> Turns {
+    let Turns { queue, on_wait, held } = move t
+    if move held is .Some(count) { std.sync.Shared.release_atomic(move count) }
+    Turns { queue: move queue, on_wait: move on_wait, held: .Some(std.sync.Shared.new_atomic(0u64)) }
+}
+
+pub fn Turns.give_back(t: Turns) {
+    let .Some(count) = t.held else { return }
+    let left = count.with({ n => n.swap(0u64, .SeqCst) })
+    t.queue.line.with_mutex({ mut line => { line.busy -= left } })
+}
 
 /// Another handle on the same place, as for a thread.
 pub fn Turns.share(t: Turns) -> Turns {
     let on_wait: Option<std.sync.Sink<bool>> = if t.on_wait is .Some(sink) { .Some(sink.share()) } else { .None }
-    Turns { queue: t.queue.share(), on_wait: move on_wait }
+    Turns { queue: t.queue.share(), on_wait: move on_wait, held: if t.held is .Some(count) { .Some(count.share()) } else { .None } }
 }
 
 pub fn Turns.release(move t: Turns) {
-    let Turns { queue, on_wait } = move t
+    let Turns { queue, on_wait, held } = move t
     if move on_wait is .Some(sink) { std.sync.Sink.release(move sink) }
+    if move held is .Some(count) { std.sync.Shared.release_atomic(move count) }
     Queue.release(move queue)
 }
 
@@ -58,6 +74,7 @@ pub struct Turn { priv turns: Turns }
 pub fn Turn.release(move t: Turn) {
     let Turn { turns } = move t
     turns.queue.line.with_mutex({ mut line => { line.busy -= 1 } })
+    if turns.held is .Some(count) { count.with({ n => { let _ = n.fetch_sub(1u64, .SeqCst) } }) }
     Turns.release(move turns)
 }
 
@@ -100,6 +117,7 @@ priv fn Turns.stand(t: Turns, first: bool, stopped: () -> bool) -> Option<Turn> 
         std.sys.Clock.sleep(std.time.Duration { ns: LOOK_NS })
     }
     if told { t.tell(false) }
+    if mine && t.held is .Some(count) { count.with({ n => { let _ = n.fetch_add(1u64, .SeqCst) } }) }
     if mine { .Some(Turn { turns: t.share() }) } else { .None }
 }
 

@@ -27,7 +27,8 @@ pub fn Editor.work(e: Editor, kind: str, keys: Vec<str>) -> Option<Work> {
     if failed is .Some(message) { .Some(.Failed { message: message.clone() }) } else { .None }
 }
 
-priv fn writes_export(j: nz.app.api.JobEvent) -> bool { j.kind == "export" || j.id.starts_with("cover-export:") }
+/// Whether the job writes the video or a cover to a file of the person's.
+pub fn writes_export(j: nz.app.api.JobEvent) -> bool { j.kind == "export" || j.id.starts_with("cover-export:") }
 
 /// The exports and cover exports running now, the dialog's first.
 pub fn Editor.running_exports(e: Editor) -> Vec<nz.app.api.JobEvent> {

@@ -432,3 +432,206 @@ test "a list scrolls by the wheel, by its thumb, to the control that Tab reaches
         d.close()
     }
 }
+
+test "a long text scrolls by points under the keyboard, by pages, and back to the caret when it is typed into" {
+    provide { Rig } {
+        let d = rig()
+        d.state.long = true
+        d.state.script = std.text.join(["line $i" for i in 0..12u64], "\n")
+        d.redraw()
+        d.click("script")?
+        d.key("Ctrl+↓")
+        let at = d.stage.writes() ?? ui.Rect.zero()
+        let box = d.place("script")?
+        assert at.x > box.x && at.y > box.y && at.y + at.h <= box.y + box.h
+        d.wheel(-4.0)
+        assert (d.stage.writes() ?? ui.Rect.zero()).y == at.y + 4.0
+        d.wheel(-3.0)
+        assert (d.stage.writes() ?? ui.Rect.zero()).y == at.y + 7.0
+        d.type_text("x")
+        assert d.stage.writes() is .Some(c) && c.y == at.y && d.state.script.ends_with("line 11x")
+        d.key("PgUp")
+        assert (d.stage.writes() ?? ui.Rect.zero()).y > at.y
+        d.key("PgDn")
+        assert std.f32.abs((d.stage.writes() ?? ui.Rect.zero()).y - at.y) < 0.6
+        d.key("Shift+PgUp")
+        d.key("Backspace")
+        assert d.state.script.len() < 80 && d.state.script.starts_with("line 0")
+        d.focus("")
+        assert d.stage.writes() is .None
+        d.close()
+    }
+}
+
+test "letters that come faster than frames stay in their order in the middle of a text" {
+    provide { Rig } {
+        let d = rig()
+        d.state.long = true
+        d.state.script = "ad"
+        d.redraw()
+        d.focus("script")
+        d.key("←")
+        d.stage.runner.with_window(nz.ui.Win.Main) { mut sh => for ch in [98i32, 99] { let _ = sh.post_event(ui.engine.EV_TEXT, 0, 0, ch) } }
+        d.settle()
+        assert d.state.script == "abcd"
+        d.type_text("!")
+        assert d.state.script == "abc!d"
+        d.close()
+    }
+}
+
+test "words, lines and paragraphs of a text are taken by clicks and by keys as on a Mac" {
+    provide { Rig } {
+        let d = rig()
+        d.state.long = true
+        d.state.script = "one two, three\nfour"
+        d.redraw()
+        let box = d.place("script")?
+        d.move_to(box.x + 12.0, box.y + 14.0)
+        for _ in 0..2u64 { d.down(); d.up() }
+        d.settle()
+        d.type_text("1")
+        assert d.state.script == "1 two, three\nfour"
+        d.key("Alt+→")
+        d.key("Alt+Shift+→")
+        d.key("Backspace")
+        assert d.state.script == "1 two\nfour"
+        d.key("Ctrl+↓")
+        d.key("Alt+↑")
+        d.key("Ctrl+Backspace")
+        assert d.state.script == "1 twofour"
+        d.key("Alt+Backspace")
+        assert d.state.script == "1 four"
+        d.key("Ctrl+Shift+→")
+        d.key("Backspace")
+        assert d.state.script == "1 "
+        d.key("Ctrl+Z")
+        assert d.state.script == "1 four"
+        d.state.script = "one two, three\nfour"
+        d.redraw()
+        d.move_to(box.x + 40.0, box.y + 15.0)
+        for _ in 0..3u64 { d.down(); d.up() }
+        d.settle()
+        d.type_text("x")
+        assert d.state.script == "xfour"
+        d.state.long = false
+        d.redraw()
+        d.click("name")?
+        d.type_text("one two three")
+        let line = d.place("name")?
+        d.move_to(line.x + 72.0, line.y + 14.0)
+        for _ in 0..2u64 { d.down(); d.up() }
+        d.settle()
+        d.type_text("2")
+        assert d.state.name == "one 2 three"
+        d.move_to(line.x + 82.0, line.y + 14.0)
+        for _ in 0..3u64 { d.down(); d.up() }
+        d.settle()
+        d.type_text("x")
+        assert d.state.name == "x"
+        d.close()
+    }
+}
+
+test "a right click in a text offers to cut, copy, paste and select all, and the keyboard comes back to it" {
+    provide { Rig } {
+        let d = rig()
+        d.state.long = true
+        d.redraw()
+        d.right_click("script")?
+        assert d.names(.MenuItem) == ["Cut", "Copy", "Paste", "Select all"]
+        assert d.named(.MenuItem, "Cut") is .Some(cut) && cut.off == .Some("Select some text first") && d.named(.MenuItem, "Paste") is .Some(paste) && paste.off is .None
+        d.key("Esc")
+        assert d.focused() == "script"
+        d.type_text("one two")
+        let box = d.place("script")?
+        d.move_to(box.x + 14.0, box.y + 15.0)
+        d.press_here(true)
+        d.click_named(.MenuItem, "Cut")?
+        assert d.state.script == " two" && d.copied() == "one" && d.focused() == "script"
+        d.key("Ctrl+→")
+        d.key("Shift+F10")
+        d.key("P")
+        d.key("Enter")
+        assert d.state.script == " twoone"
+        d.key("Shift+F10")
+        d.key("End")
+        d.key("Enter")
+        d.type_text("all")
+        assert d.state.script == "all"
+        d.state.long = false
+        d.redraw()
+        d.click("name")?
+        d.type_text("talk")
+        d.right_click("name")?
+        d.click_named(.MenuItem, "Copy")?
+        assert d.copied() == "talk" && d.focused() == "name"
+        d.key("Ctrl+→")
+        d.right_click("name")?
+        d.click_named(.MenuItem, "Paste")?
+        assert d.state.name == "talk"
+        d.key("Ctrl+→")
+        d.key("Shift+F10")
+        d.key("P")
+        d.key("Enter")
+        assert d.state.name == "talktalk"
+        d.key("↑")
+        d.type_text("a ")
+        d.key("Shift+↓")
+        d.key("Backspace")
+        assert d.state.name == "a "
+        d.click("scale-value")?
+        d.right_click("scale-value")?
+        d.click_named(.MenuItem, "Cut")?
+        d.type_text("50")
+        d.key("Enter")
+        assert d.state.scale == 50.0
+        d.close()
+    }
+}
+
+test "what moves acts in its final place at once, goes on from where it stands and then rests" {
+    provide { Rig } {
+        let d = rig()
+        d.motion = true
+        d.hold_time()
+        d.pass(20)
+        d.move_to(700.0, 400.0)
+        d.settle()
+        let split = d.place("split")?
+        let (x, y) = (split.x + 3.0, split.y + split.h * 0.5)
+        let rest = d.color_at(x, y)
+        d.hover("split")?
+        assert d.color_at(x, y) == rest
+        d.pass(30)
+        let on_its_way = d.color_at(x, y)
+        assert on_its_way > rest
+        d.move_to(700.0, 400.0)
+        d.settle()
+        assert d.color_at(x, y) == on_its_way
+        d.pass(130)
+        assert d.color_at(x, y) == rest
+
+        d.click("more")?
+        d.click("menu-0")?
+        d.click("split")?
+        assert d.state.log == ["duplicate", "split"]
+        assert !d.shows("menu")
+        d.click("export")?
+        assert d.focused() == "change"
+        d.click("change")?
+        d.key("Esc")
+        d.click("split")?
+        assert d.state.log == ["duplicate", "split", "change", "split"]
+
+        d.send(.Toast { text: "Captions made", kind: .Success })
+        d.send(.Toast { text: "Split into 2 clips", kind: .Success })
+        d.click("act")?
+        assert d.state.log[d.state.log.len() - 1] == "undo"
+        d.pass(400)
+        let drawn = d.stage.drawn(.Main)
+        for _ in 0..20u64 { d.turn() }
+        assert d.stage.drawn(.Main) == drawn
+        d.close()
+    }
+}

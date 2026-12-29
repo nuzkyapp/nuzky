@@ -245,21 +245,33 @@ fn start(host: nz.session.host.Host, owner: str, run: Option<str>, mode: Mode, m
 
 priv fn work_on(move job: Job) needs { nz.mcp.Around } {
     let Job { ticket, session, work, memories } = move job
+    let begun = try ticket.begin()
+    let kept = session.share()
+    let given = Inside { begun, progress: ticket.progress(), cancel: ticket.cancel(), session: move session, work, memories: move memories }
+    nz.session.jobs.Ticket.finish(move ticket, nz.mcp.works.guarded_in(move kept, "plugin", move given, { move w => w.answer({ move i => inside(move i) }) }))
+}
+
+priv struct Inside {
+    begun: Result<(), nz.model.Error>
+    progress: nz.session.jobs.Progress
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>
+    session: nz.session.ProjectSession
+    work: Work
+    memories: nz.mcp.Memories
+}
+
+priv fn inside(move i: Inside) -> Result<nz.serde.Value, nz.model.Error> needs { nz.mcp.Around } {
+    let Inside { begun, progress, cancel, session, work, memories } = move i
     let nz.mcp.Memories { session: kept, agent, engine, graphics, vision, mcp, fonts } = move memories
     provide {
         nz.session.Kept.Over(move kept), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
         nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Over(move vision), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
     } {
-        let cancel = ticket.cancel()
-        let progress = ticket.progress()
-        let result = try {
-            ticket.begin()?
-            cancel.with({ flag => try worked(session, work, flag, progress) })?
-        }
+        let result: Result<nz.serde.Value, nz.model.Error> = if begun is .Err(why) { .Err(why.clone()) } else { cancel.with({ flag => try worked(session, work, flag, progress) }) }
         progress.release()
         std.sync.Shared.release_atomic(move cancel)
-        ticket.finish(result)
         nz.session.ProjectSession.release(move session)
+        result
     }
 }
 

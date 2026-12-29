@@ -123,7 +123,7 @@ priv fn now(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, voice: Option<nz.ap
                 about.retain { t => t != "" }
                 u.label(std.text.join(about, ", "), size: 12.0, ink: nz.ui.kit.MUTED, fit: .Cut)
             } else { u.space() }
-            u.icon(if open { nz.ui.icons.CHEVRON_UP } else { nz.ui.icons.CHEVRON_DOWN }, size: 14.0, ink: nz.ui.kit.MUTED)
+            u.chevron("opens", 14.0, nz.ui.kit.MUTED, if open { 3.0 } else { 1.0 }, nz.ui.kit.Pace { ms: 150.0, ..nz.ui.kit.FILL })
         }
     }
 }

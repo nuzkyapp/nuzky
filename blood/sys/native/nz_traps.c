@@ -8,6 +8,8 @@
 #include <string.h>
 #include <sys/mman.h>
 
+#include "nz_bytes.h"
+
 enum { SAID_MAX = 1024, STACK_BYTES = 64 * 1024 };
 
 typedef struct said {
@@ -69,7 +71,7 @@ static void at_thread_end(void (*run)(void *), void *with) { __cxa_thread_atexit
 #endif
 
 /* Lets the crash handler run after a stack overflow of the calling thread. */
-void nz_app_signal_stack(void) {
+void nz_traps_signal_stack(void) {
   stack_t now;
   if (sigaltstack(NULL, &now) || !(now.ss_flags & SS_DISABLE)) return;
   void *stack = mmap(NULL, STACK_BYTES, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0);
@@ -79,7 +81,7 @@ void nz_app_signal_stack(void) {
   else at_thread_end(stack_ends, stack);
 }
 
-uint64_t nz_app_thread_name(void) {
+uint64_t nz_traps_number(void) {
   pthread_mutex_lock(&lock);
   uint64_t thread = ++last_thread;
   pthread_mutex_unlock(&lock);
@@ -87,13 +89,13 @@ uint64_t nz_app_thread_name(void) {
 }
 
 /* Keeps what a trap that ends the calling thread says, under the thread's number. */
-void nz_app_thread_watch(uint64_t thread) {
-  nz_app_signal_stack();
+void nz_traps_watch(uint64_t thread) {
+  nz_traps_signal_stack();
   at_thread_end(thread_ends, (void *)(uintptr_t)thread);
 }
 
 /* The length of what the trap of that thread said, 0 when none is known. */
-uint64_t nz_app_thread_said(uint64_t thread, uint8_t *out, size_t cap) {
+uint64_t nz_traps_said(uint64_t thread, uint8_t *out, size_t cap) {
   uint64_t n = 0;
   pthread_mutex_lock(&lock);
   for (said **at = &all; *at; at = &(*at)->next) {
@@ -108,13 +110,20 @@ uint64_t nz_app_thread_said(uint64_t thread, uint8_t *out, size_t cap) {
   return n;
 }
 
-extern void nz_app_join(uint64_t thread);
+extern void nz_traps_join(uint64_t thread);
 
 /* Joins the thread behind a handle, which traps again when it ended in a trap. Answers the trap's code. */
-int32_t nz_app_joined(uint64_t handle) {
-  nz_app_join(handle);
+int32_t nz_traps_joined(uint64_t handle) {
+  nz_traps_join(handle);
   return trap_code();
 }
 
 /* What the call into Blood that just returned to C trapped with: the length of the text, 0 for no trap. */
-uint64_t nz_app_call_said(uint8_t *out, size_t cap) { return trap_code() ? copied(trap_text(), out, cap) : 0; }
+uint64_t nz_traps_call_said(uint8_t *out, size_t cap) { return trap_code() ? copied(trap_text(), out, cap) : 0; }
+
+static char *provoked;
+
+/* Keeps where a test asks for bugs, until the program ends. */
+void nz_traps_provoke(const char *file) { provoked = strdup(file); }
+
+nz_bytes *nz_traps_provoked(void) { return provoked ? nz_bytes_of(provoked, strlen(provoked)) : NULL; }

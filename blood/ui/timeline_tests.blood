@@ -102,7 +102,10 @@ test "timeline_select: a click on empty space moves the playhead and clears the 
         t.say(nz.ui.timeline.me(.BarDone))
         let near = t.d.place("clip-a")?
         assert !t.d.shows("clip-b")
-        t.d.press_through(near.x + 100.0, near.y + near.h + 16.0, [(near.x + 120.0, near.y + near.h + 16.0), (1420.0, near.y + 10.0)])
+        t.d.move_to(near.x + 100.0, near.y + near.h + 16.0)
+        t.d.down()
+        t.d.move_to(near.x + 120.0, near.y + near.h + 16.0)
+        t.d.move_to(1420.0, near.y + 10.0)
         assert t.d.until(8000, { e => nz.ui.project.has(e.selection, "b") })
         drop(mut t)
     }
@@ -655,6 +658,12 @@ test "edit: zoom with the wheel, split and delete with keys, trim both edges wit
         let under = (t.d.state.screens.timeline.left + 100.0) / t.d.state.zoom
         assert t.d.state.screens.timeline.left > 80.0 && std.f64.abs(under - 100.0 / 60.0) < 0.05
         t.d.held = ui.Mods {}
+        t.say(.Do(.Zoom { zoom: 60.0 }))
+        let lane = t.d.place("clip-a")?
+        t.backend.send(.Pinched { x: lane.x + 100.0, y: lane.y + 30.0, by: 0.1 })
+        t.backend.send(.Pinched { x: 700.0, y: 200.0, by: 0.1 })
+        t.settle()
+        assert std.f64.abs(t.d.state.zoom - 60.0 * std.f64.exp(0.1)) < 0.01
         t.say(.Do(.Zoom { zoom: 60.0 }))
 
         t.say(.Do(.Seek { t_us: 2_000_000 }))

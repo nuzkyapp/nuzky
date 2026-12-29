@@ -30,7 +30,6 @@ pub enum Msg {
 fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorPlugin(m)) }
 
 priv const PREVIEW_DELAY_MS: u64 = 300
-priv const LONGEST_TEXT: u64 = 500
 priv const OUTSIDE: str = "Works outside the project, so the preview can’t show it"
 
 fn shown(e: nz.ui.Editor) -> Option<nz.mcp.plugins.Plugin> { if e.screens.plugins.open is .Some(id) { nz.ui.plugins.find(e, id) } else { .None } }
@@ -239,7 +238,8 @@ fn foot(e: nz.ui.Editor, p: nz.mcp.plugins.Plugin, mut u: nz.ui.kit.Ui<nz.ui.Msg
     let all = nz.ui.plugins.actions_of(p)
     u.shape("foot-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
     u.col("foot", w: .Fill, gap: 10.0, pad: nz.ui.kit.pad(10.0, 10.0)) { mut u =>
-        u.col("outcome", w: .Fill, dim: if o.stale { 0.5 } else { 1.0 }) { mut u =>
+        let shows = u.eased("outcome-shows", if o.stale { 0.5 } else { 1.0 }, nz.ui.kit.Pace { ms: 120.0, ..nz.ui.kit.FILL })
+        u.col("outcome", w: .Fill, dim: shows) { mut u =>
             let quiet = nz.ui.kit.Type { size: 12.0, line: 15.0, ink: nz.ui.kit.MUTED, fit: .Wrap }
             if o.blocked is .Some(why) { u.label(why, quiet) } else if o.lines is .Some(lines) { would(mut u, "${std.text.join(lines, ". ")}.", o.marked) } else { u.label(if running { " " } else { "Checking…" }, quiet) }
         }

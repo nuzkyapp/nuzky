@@ -20,11 +20,6 @@ pub shareable extern service Native {
     fn arm64() -> i32 = "nz_app_arm64"
     fn sample_video(mut out: [u8]) -> u64 = "nz_app_sample_video"
     fn touch(file: i32) = "nz_app_touch"
-
-    fn thread_name() -> u64 = "nz_app_thread_name"
-    fn thread_watch(thread: u64) = "nz_app_thread_watch"
-    fn thread_said(thread: u64, mut out: [u8]) -> u64 = "nz_app_thread_said"
-    fn joined(thread: u64) -> i32 = "nz_app_joined"
 }
 
 /// The end the window's loop watches is 0, the end that wakes it 1.

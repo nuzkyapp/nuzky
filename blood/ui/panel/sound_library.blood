@@ -166,7 +166,7 @@ priv fn link_result(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, has: Set<st
 pub fn problem(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, offline: bool, text: str, move again: Option<nz.ui.Msg>) {
     u.row(key, w: .Fill, gap: 8.0) { mut u =>
         u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => if offline { u.icon(nz.ui.icons.WIFI_OFF, size: 14.0, ink: nz.ui.kit.MUTED) } else { u.icon(nz.ui.icons.ALERT_CIRCLE, size: 14.0, ink: nz.ui.kit.WARN) } }
-        u.label(text, note())
+        u.passage("words", [nz.ui.kit.Stretch { text: text.clone(), ink: nz.ui.kit.MUTED }], size: 12.0, line: 15.0)
         if move again is .Some(m) { u.button("try-again", "Try again", move m, h: 28.0, size: 12.0) }
     }
 }
@@ -207,7 +207,7 @@ priv fn sound(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: nz.mcp.sounds.
     let lit = u.is_over(key) || used
     let id = x.id.clone()
     let lay = nz.ui.kit.Lay { w: .Fill, h: .Px(ROW_H), radius: 12.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(6.0, 6.0), fill: if lit || plays { nz.ui.kit.RAISED } else { nz.ui.kit.CLEAR }, cursor: .Pointer }
-    let how = nz.ui.kit.Hit<nz.ui.Msg> { free: true, pass: true, twice: if locked { .None } else { .Some(sounds(.Add { id: id.clone() })) } }
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { free: true, pass: true, at_once: true, twice: if locked { .None } else { .Some(sounds(.Add { id: id.clone() })) } }
     u.press(key, x.title, lay, move how, sounds(.Toggle { id: id.clone() })) { mut u =>
         u.unlocked { mut u =>
             u.press("play", if plays { "Stop ${x.title}" } else { "Play ${x.title}" }, nz.ui.kit.Lay { w: .Px(40.0), h: .Px(40.0), radius: 6.0, align: .Center, justify: .Center, fill: if x.kind is .Music { nz.ui.kit.CLIP_AUDIO } else { nz.ui.kit.white(0.07) } }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(plays), tip: if plays { "Stop" } else { "Play" } }, sounds(.Toggle { id: id.clone() })) { mut u =>

@@ -49,7 +49,7 @@ pub fn time(mut u: nz.ui.kit.Ui<nz.ui.Msg>, now: str, length: str, room: f32) {
 
 /// Play or Pause, a light circle. `why` is said while it is off.
 pub fn play(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, playing: bool, name: str, why: str, off: bool, move msg: nz.ui.Msg) {
-    let how = nz.ui.kit.Hit<nz.ui.Msg> { off: if off { .Some(if why == "" { name.clone() } else { why.clone() }) } else { .None }, tip: name.clone() }
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { off: if off { .Some(if why == "" { name.clone() } else { why.clone() }) } else { .None }, tip: name.clone(), gives: true }
     let lay = nz.ui.kit.Lay { w: .Px(38.0), h: .Px(38.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: nz.ui.kit.FG, dim: if off { 0.4 } else { 1.0 }, shadow: nz.ui.kit.Shadow { dy: 1.0, blur: 3.0, a: if off { 0.0 } else { 0.4 } } }
     u.press(key, name, lay, move how, move msg) { mut u => u.sign(if playing { nz.ui.kit.Sign.Pause } else { .Play }, 16.0, nz.ui.kit.WELL) }
 }
