@@ -47,6 +47,7 @@ function meta(p: LibraryProject, open: boolean, exportStartedMs?: number): { whe
 
 export function ProjectCard({
   p,
+  collection,
   focusable,
   selected,
   menuOpen,
@@ -57,6 +58,7 @@ export function ProjectCard({
   onDragStart,
 }: {
   p: LibraryProject;
+  collection?: string;
   /** The one card the grid's Tab stop lands on. */
   focusable: boolean;
   selected: boolean;
@@ -75,7 +77,7 @@ export function ProjectCard({
   const reason = blocked(p);
   const exporting = useCardExport(p.path);
   const detail = meta(p, open, exporting?.started.startedAtMs);
-  const line = [detail.when, detail.ratio].filter(Boolean).join(" · ");
+  const line = [detail.when, detail.ratio, collection].filter(Boolean).join(" · ");
 
   const onClick = (e: MouseEvent) => {
     if ((e.target as Element).closest("[data-card-button]")) return;
@@ -149,6 +151,11 @@ export function ProjectCard({
               )}
             </span>
             {detail.ratio && <span className="shrink-0 whitespace-pre">{` · ${detail.ratio}`}</span>}
+            {collection && (
+              <span data-collection title={collection} className="min-w-0 shrink-[9999] truncate whitespace-pre text-muted">
+                {` · ${collection}`}
+              </span>
+            )}
           </div>
         </div>
         <button
