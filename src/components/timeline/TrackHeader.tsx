@@ -11,7 +11,7 @@ function TrackToggle({ off, label, onIcon, offIcon, onClick, locked }: { off: bo
   return (
     <button
       type="button"
-      aria-label={locked ? `${label}: ${lockWhy}` : label}
+      aria-label={locked ? `${label}: ${lockWhy === AI_EDITING ? "the AI is editing" : lockWhy}` : label}
       title={locked ? lockWhy : label}
       aria-pressed={off}
       // Focusable while locked, so the keyboard reaches it and its reason.

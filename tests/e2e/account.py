@@ -31,7 +31,7 @@ def setup(r):
     log = (r.work / 'account-server.log').open('w')
     r.server = subprocess.Popen(['node', str(ROOT / 'account/scripts/e2e-server.mjs'), '--data', str(data),
                                  # Every renewal check finds the token within its last five minutes.
-                                 '--access-token-seconds', '60'],
+                                 '--access-token-seconds', '60', '--refresh-reuse-seconds', '2'],
                                 stdout=subprocess.PIPE, stderr=log, text=True)
     r.endpoints = json.loads(r.server.stdout.readline())
     r.env.update(NUZKY_ACCOUNT_ISSUER=r.endpoints['url'],
@@ -153,8 +153,8 @@ def account(r):
         r.check('the palette finds the Nuzky account by "sign in"',
                 wait(lambda: (r.s.run(found) or [''])[0].startswith('Nuzky account'), 5), r.s.run(found))
         r.s.run("document.querySelector('#launcher-list [role=group][aria-label=Settings] [role=option]').click()")
-        r.check('choosing it shows Settings › Account with Continue with Google on the keyboard',
-                wait(lambda: view(r).get('focused') == 'Continue with Google', 5), view(r))
+        r.check('choosing it shows Settings › Account with the first way to sign in on the keyboard',
+                wait(lambda: view(r).get('focused') == 'Continue with Apple', 5), view(r))
         time.sleep(2.6)  # The light on the row search found fades before the next picture.
 
         browse(r, 'ignore')
@@ -226,6 +226,8 @@ def account(r):
         r.check('Sign out remembers the email and offers both ways to sign in again',
                 wait(lambda: f'Last signed in as {EMAIL}.' in view(r).get('text', '') and 'Continue with Google' in view(r)['text'], 10)
                 and not stored(r), view(r))
+        # Signing out may renew it first, and the server takes the one before for two seconds more.
+        time.sleep(3)
         r.check('the server no longer renews the signed-out refresh token', refresh_refused(r, spent))
 
         browse(r, 'google', email=GOOGLE)
