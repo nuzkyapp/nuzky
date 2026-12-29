@@ -97,6 +97,7 @@ Also on the App content page: no ads, no account needed for the app (App access:
 - The microphone records a voiceover: in a project, Voiceover in the dock asks for it, and it is open only while that panel is. The recording stays on the phone and, on an iPhone, in the user's own iCloud backup, so it is no collected data on either store.
 - Work goes on in the background as `BGContinuedProcessingTask`s, each started by the user's tap: exports, captions and transcripts, model downloads and AI edits. Exports and speech recognition ask for the GPU with the entitlement `com.apple.developer.background-tasks.continued-processing.gpu`. The App ID has Background GPU Access, so the distribution profile EAS makes carries it.
 - `com.apple.developer.kernel.increased-memory-limit` is for speech recognition and 4K video on phones with little memory.
+- `com.apple.developer.applesignin` keeps Sign in with Apple on for the App ID. The account server signs people in through it, and `eas build` turns off every capability the app does not ask for.
 - The app plays sound only after a tap on Play and has no background audio mode.
 
 ## Before submitting

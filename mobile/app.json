@@ -26,6 +26,9 @@
         ]
       },
       "entitlements": {
+        "com.apple.developer.applesignin": [
+          "Default"
+        ],
         "com.apple.developer.background-tasks.continued-processing.gpu": true,
         "com.apple.developer.kernel.increased-memory-limit": true
       },
