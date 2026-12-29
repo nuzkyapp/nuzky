@@ -1,12 +1,16 @@
 namespace nz.text
 
-/// HarfBuzz and FreeType.
+/// HarfBuzz and FreeType, and the order a folder has on the disk.
 pub shareable extern service Type {
     priv fn blob_bundled(font: u32) -> Blob = "nzt_blob_bundled"
     priv fn blob_open(path: std.ffi.CStr) -> Option<Blob> = "nzt_blob_open"
     priv fn blob_len(blob: Blob) -> u32 = "hb_blob_get_length"
     priv fn blob_read(blob: Blob, at: u32, mut out: [u8]) = "nzt_blob_read"
     priv fn blob_close(blob: Blob) = "hb_blob_destroy"
+
+    priv fn folder_open(path: std.ffi.CStr) -> Option<Folder> = "nzt_folder_open"
+    priv fn folder_next(folder: Folder, mut name: [u8]) -> i64 = "nzt_folder_next"
+    priv fn folder_close(folder: Folder) -> i32 = "nzt_folder_close"
 
     priv fn shaper_open(blob: Blob, index: u32) -> Option<Shaper> = "nzt_shaper_open"
     priv fn shaper_vary(shaper: Shaper, tag: u32, value: f32) = "nzt_shaper_vary"
@@ -28,6 +32,7 @@ pub shareable extern service Type {
 }
 
 @repr(transparent) @derive(Copy) struct Blob { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct Folder { priv raw: u64 }
 @repr(transparent) @derive(Copy) struct Shaper { priv raw: u64 }
 @repr(transparent) @derive(Copy) struct Library { priv raw: u64 }
 @repr(transparent) @derive(Copy) struct Scaler { priv raw: u64 }
@@ -36,6 +41,13 @@ fn Blob.open(path: str) -> Option<Blob> needs { Type } {
     provide { std.mem.Arena } {
         let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return .None }
         Type.blob_open(name)
+    }
+}
+
+fn Folder.open(path: str) -> Option<Folder> needs { Type } {
+    provide { std.mem.Arena } {
+        let name = std.ffi.CStr.from_str(path) catch { std.Malformed { .. } => return .None }
+        Type.folder_open(name)
     }
 }
 

@@ -135,3 +135,41 @@ opposite one where they attach marks.
  				 * is, from first to last in the glyph stream.
  				 * If we, process them from last to first.
  				 * This flag only applies to state-table based
+
+harfrust reads the values of a kerning action one by one, so a list at the very end of its subtable still counts. Waseem
+ends with such lists, which lift the letters before a final meem. A value past the end is 0 in the kern table and ends the
+action in the kerx table.
+
+--- a/src/hb-aat-layout-kerx-table.hh
++++ b/src/hb-aat-layout-kerx-table.hh
+@@ -282,12 +282,7 @@
+ 	unsigned int kern_idx = Format1EntryT::kernActionIndex (entry);
+ 	kern_idx = Types::byteOffsetToIndex (kern_idx, &table->machine, kernAction.arrayZ);
+ 	const FWORD *actions = &kernAction[kern_idx];
+-	if (!c->sanitizer.check_array (actions, depth, tuple_count))
+-	{
+-	  depth = 0;
+-	  return;
+-	}
+-	hb_barrier ();
++	const FWORD *first_action = actions;
+ 
+ 	hb_mask_t kern_mask = c->plan->kern_mask;
+ 
+@@ -298,7 +293,15 @@
+ 	while (!last && depth)
+ 	{
+ 	  unsigned int idx = stack[--depth];
+-	  int v = *actions;
++	  bool present = c->sanitizer.check_array (actions, 1, tuple_count);
++	  hb_barrier ();
++	  if (!present && Types::extended) return;
++	  if (!present && actions == first_action)
++	  {
++	    depth = 0;
++	    return;
++	  }
++	  int v = present ? (int) *actions : 0;
+ 	  actions += tuple_count;
+ 	  if (idx >= buffer->len) continue;
+ 

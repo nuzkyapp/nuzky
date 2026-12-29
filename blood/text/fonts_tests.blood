@@ -64,12 +64,15 @@ test "what a font lacks comes from the emoji font at any weight, then from the o
     }
 }
 
-test "installed fonts are found, and an installed copy gives way to the bundled one" {
+test "installed fonts are found, those alike tried as the disk lists them, and a copy gives way to the bundled one" {
     provide { std.sys.Host, Type, nz.sys.Vars.Live, nz.sys.Sys } {
         let dir = std.r#test.TempDir.with_prefix("nuzky-fonts")?
         defer dir.close()?
         std.sys.Fs.make_dir_all(dir.join("more/deep"))?
-        std.sys.Fs.write(dir.join("more/deep/Mine.ttf"), renamed(std.sys.Fs.read("assets/fonts/anton/Anton-Regular.ttf")?))?
+        let anton = std.sys.Fs.read("assets/fonts/anton/Anton-Regular.ttf")?
+        std.sys.Fs.write(dir.join("more/deep/Mine.ttf"), renamed(anton.clone(), "Zebra"))?
+        std.sys.Fs.make_dir_all(dir.join("alike"))?
+        for i in 10..30u32 { std.sys.Fs.write(dir.join("alike/Zeb$i.ttf"), renamed(anton.clone(), "Zeb$i"))? }
         std.sys.Fs.write(dir.join("more/Inter.ttf"), std.sys.Fs.read("assets/fonts/poppins/Poppins-Bold.ttf")?)?
         std.sys.Fs.write(dir.join("more/notes.ttf"), std.bytes.of_str("not a font"))?
         let f = Fonts.installed(.Some(dir.path()), "cs-CZ")
@@ -82,14 +85,17 @@ test "installed fonts are found, and an installed copy gives way to the bundled 
         assert f.family_of(font) == "Zebra"
         let (key, _) = GlyphKey.at(font, 36, 400, 40.0, 0.0)
         assert f.glyph(key).is_some()
+        let listed = provide { std.os.Libc } { [entry.name[0..5].clone() for entry in std.os.list_dir(dir.join("alike"))?] }
+        let tried = [f.family_of(m.id) for m in f.db.matches("Inter", 800)]
+        assert [family.clone() for family in tried if listed.contains(family)] == listed
     }
 }
 
-priv fn renamed(move data: Vec<u8>) -> Vec<u8> {
+priv fn renamed(move data: Vec<u8>, name: str) -> Vec<u8> {
     for i in 0..data.len() - 10 {
         let wide = data[i] == 0 && data[i + 1] == 65 && data[i + 3] == 110 && data[i + 5] == 116 && data[i + 7] == 111 && data[i + 9] == 110
         if wide && data[i + 2] == 0 && data[i + 4] == 0 {
-            for c in 0..5u64 { data[i + c * 2 + 1] = "Zebra".byte(c) }
+            for c in 0..5u64 { data[i + c * 2 + 1] = name.byte(c) }
         }
     }
     data

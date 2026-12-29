@@ -1,3 +1,4 @@
+#include <dirent.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -27,6 +28,19 @@ hb_blob_t *nzt_blob_copy(const uint8_t *data, size_t len) {
 void nzt_blob_read(hb_blob_t *blob, uint32_t at, uint8_t *out, size_t len) {
     memcpy(out, hb_blob_get_data(blob, NULL) + at, len);
 }
+
+DIR *nzt_folder_open(const char *path) { return opendir(path); }
+
+int64_t nzt_folder_next(DIR *folder, uint8_t *name, size_t cap) {
+    struct dirent *entry = readdir(folder);
+    if (!entry) return -1;
+    size_t len = strlen(entry->d_name);
+    if (len > cap) return 0;
+    memcpy(name, entry->d_name, len);
+    return (int64_t)len;
+}
+
+int32_t nzt_folder_close(DIR *folder) { return closedir(folder); }
 
 hb_font_t *nzt_shaper_open(hb_blob_t *blob, uint32_t index) {
     hb_face_t *face = hb_face_create_or_fail(blob, index);
