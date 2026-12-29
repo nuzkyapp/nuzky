@@ -189,7 +189,7 @@ pub linear struct Renderer {
     lettered: Map<u64, nz.engine.pictures.Shown> = std.Map.new<u64, nz.engine.pictures.Shown>()
     /// The blurred copies of pictures, by picture and radius.
     blurred: Map<(u64, u64), nz.engine.pictures.Shown> = std.Map.new<(u64, u64), nz.engine.pictures.Shown>()
-    /// Each frame's copy blurred behind its person, by frame, matte and radius, kept while the frame is drawn.
+    /// Each frame's copy blurred behind its person, by frame, matte, radius and light, kept while the frame is drawn.
     behind: Map<RoomKey, nz.engine.pictures.Shown> = std.Map.new<RoomKey, nz.engine.pictures.Shown>()
     /// Each frame with its eyes moved, by the frame as decoded and by how far they moved, which a trim elsewhere in the take
     /// can change, while the frame is drawn.
