@@ -74,42 +74,42 @@ Nuzky's own editing guide, one topic at a time: the steps, numbers and edits an 
 <summary>Full description, as agents read it</summary>
 
 Read Nuzky's editing guide by topic: the steps, numbers and exact edits. Read a topic before you first work on it, several in one call (topics: ["cut", "zoom"]), none twice in a conversation. Without topics: every request's rules and this list. Topics:
-- cut: a rough cut by words with captions and export, in one call
-- cut-steps: cutting and exporting step by step, when rough_cut does not fit
+- cut: a rough cut by words with captions and export in one call, jump cuts
+- cut-steps: the cut step by step, when rough_cut does not fit
 - captions: new captions, no cut, any look, spoken word marked
 - caption-looks: restyling existing captions, marking key words
-- restore: bringing cuts back, another take of a sentence, cuts that feel more natural or tighter
+- restore: cuts brought back, another take, looser or tighter cuts
 - translate: captions in a second language
 - capcut: get_state has imported, or a CapCut look to copy
 - footage: finding where something happens
 - clips: what a file holds: when recorded, frames, objects
-- cut-list: each cut's words and what is over it, cuts as JSON or in a file
+- cut-list: each cut's words and what is over it, as JSON too
 - reframe: wide footage made vertical outside rough_cut, following a person or thing, covered faces
 - masks: a picture cropped or in a shape
 - cover: a cover or YouTube thumbnail
 - reels: several reels from one recording
 - chapters: chapters or a YouTube description
-- timelines: get_state lists timelines, a short or another format in the same project
+- timelines: get_state lists timelines, another format in the same project
 - hooks: a file per recorded hook
 - moment: a part of the video as its own file
-- editors: the cut for Premiere Pro, Final Cut Pro or Resolve
+- editors: the cut for Premiere, Final Cut or Resolve
 - zoom: zooms, punch-ins, slow camera moves
-- titles: a title or a named text or caption look
+- titles: a title, one behind a person, a named look
 - transitions: transitions, clip animations and loops, effects, easing
-- broll: B-roll, a web or generated picture, stickers
+- broll: B-roll, cutaways, a web or generated picture, stickers
 - shapes: a box, circle, arrow or line over the video
 - layout: split screen, one grade over many clips
 - brand: a brand's logo, captions in its colours
 - music: music, sound effects, better sound, a livelier video, a YouTube link
 - beats: cutting to the beat
 - headless: no app open, AGENT_ACCESS_OFF, APP_NOT_RUNNING, APP_CLOSED
-- voiceover: a script to read over the video, or a voice that reads it aloud
+- voiceover: a script, or a voice that reads it
 - edits: apply_edits, transforms, flips, track order, undo and history, fonts
 - plugins: the user's plugins and effects
 - style: reading or changing how the creator edits
 - template: a video by a saved template, empty_shots or template in get_state, a video to cut like
 - ask: offering the user choices
-- copy: repeating clips, a copy as a layer, copying a look, other media in a clip
+- copy: clips repeated, a copy as a layer, a look copied, other media in a clip
 - sound: what a recording needs: noise, echo, loudness, one ear; a WAV
 - look: log footage, a LUT
 - background: a blurred or replaced background
@@ -118,15 +118,17 @@ Read Nuzky's editing guide by topic: the steps, numbers and exact edits. Read a 
 - eye-contact: a speaker who reads a script
 - stabilize: shaky footage
 - enhance: small or soft footage
-- speed: a freeze frame, speed, slow motion, reverse
-- fit-length: cutting to a length the user names
-- asides: muttered self-talk, directions to the crew, notes to the editor
-- speed-through-waits: waits in a screen recording (a build, an install, loading), and cutting one where nobody speaks
-- cold-open: a hook or cold open from later in the video
-- punch-in: where and how long to punch in, where the face goes
+- speed: a freeze frame, speed, a ramp, slow motion, reverse
+- fit-length: a length the user names
+- asides: self-talk, words to the crew or the editor
+- speed-through-waits: waits in a screen recording, also where nobody speaks
+- cold-open: a hook from later in the video
+- punch-in: where and how long, where the face goes
 - choosing-transitions: whether a cut needs a transition
-- color-match: clips from different cameras that should look alike
+- cuts-between-shots: several shots; J-, L-, match, smash and invisible cuts, cut on action, cross-cutting, montage, whip pan
+- color-match: clips that should match, a mood by colour
 - frame-screen: a screen recording too small to read
+- sound-design: a silent beat, sounds of the place and of what moves
 - sponsor-segue: a sponsor segment recorded apart
 - motion-graphics: the steps of a how-to, calm or branded too, and small graphics: a name, a source, a list, a chart, a quote, an end card
 - graphics-3d: graphics for a reel, a story, a creator, an explanation, its numbers too: what the video says as one 3D scene; first choice unless it should be calm; not for a how-to done on camera, unless asked for graphics or to show how it works
