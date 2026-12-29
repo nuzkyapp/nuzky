@@ -1,15 +1,9 @@
-#include <stddef.h>
-#include <stdint.h>
 #include <string.h>
+
+#include "library.h"
 
 static const uint8_t sounds_json[] = {
 #embed "../../../assets/sounds/manifest.json"
-};
-static const uint8_t stickers_json[] = {
-#embed "../../../assets/stickers/catalog.json"
-};
-static const uint8_t stickers_pack[] = {
-#embed "../../../assets/stickers/art.pack"
 };
 static const uint8_t quick_cuts_jpg[] = {
 #embed "../../../assets/templates/quick-cuts.jpg"
@@ -174,14 +168,8 @@ static const uint8_t dangerous_voyage_ogg[] = {
 #embed "../../../assets/sounds/dangerous-voyage.ogg"
 };
 
-static const struct {
-    const char *name;
-    const uint8_t *bytes;
-    size_t size;
-} files[] = {
+static const struct nz_mcp_file files[] = {
     {"sounds.json", sounds_json, sizeof sounds_json},
-    {"stickers.json", stickers_json, sizeof stickers_json},
-    {"stickers.pack", stickers_pack, sizeof stickers_pack},
     {"quick-cuts.jpg", quick_cuts_jpg, sizeof quick_cuts_jpg},
     {"before-and-after.jpg", before_and_after_jpg, sizeof before_and_after_jpg},
     {"three-tips.jpg", three_tips_jpg, sizeof three_tips_jpg},
@@ -238,16 +226,22 @@ static const struct {
     {"dangerous-voyage.ogg", dangerous_voyage_ogg, sizeof dangerous_voyage_ogg},
 };
 
-int64_t nz_mcp_library_size(const uint8_t *name, size_t name_size) {
+static const struct nz_mcp_file *named(const uint8_t *name, size_t name_size) {
     for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
-        if (strlen(files[i].name) == name_size && !memcmp(files[i].name, name, name_size)) return (int64_t)files[i].size;
+        if (strlen(files[i].name) == name_size && !memcmp(files[i].name, name, name_size)) return &files[i];
     }
-    return -1;
+    for (size_t i = 0; i < sizeof nz_mcp_stickers / sizeof *nz_mcp_stickers; i++) {
+        if (strlen(nz_mcp_stickers[i].name) == name_size && !memcmp(nz_mcp_stickers[i].name, name, name_size)) return &nz_mcp_stickers[i];
+    }
+    return NULL;
+}
+
+int64_t nz_mcp_library_size(const uint8_t *name, size_t name_size) {
+    const struct nz_mcp_file *file = named(name, name_size);
+    return file ? (int64_t)file->size : -1;
 }
 
 void nz_mcp_library_read(const uint8_t *name, size_t name_size, uint64_t from, uint8_t *out, size_t out_size) {
-    for (size_t i = 0; i < sizeof files / sizeof *files; i++) {
-        if (strlen(files[i].name) != name_size || memcmp(files[i].name, name, name_size)) continue;
-        if (from <= files[i].size && out_size <= files[i].size - from) memcpy(out, files[i].bytes + from, out_size);
-    }
+    const struct nz_mcp_file *file = named(name, name_size);
+    if (file && from <= file->size && out_size <= file->size - from) memcpy(out, file->bytes + from, out_size);
 }

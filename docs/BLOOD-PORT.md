@@ -33,7 +33,7 @@ Blood code lives in `blood/<name>/`, one package per folder, with `workspace.blo
 | `nz.analysis`, `nz.vision` | The crates of the same name, over the C interfaces of whisper.cpp and ONNX Runtime |
 | `nz.analyze` | `crates/analysis/src/main.rs`, the program `nuzky-analyze` |
 | `nz.agent`, `nz.account` | `crates/agent`; `crates/account`, `crates/oauth` and `crates/chatgpt` |
-| `nz.mcp`, `nz.cli` | The crates of the same name. `nz.cli.main` is the `nuzky` program of a build from source; in the app `nuzky-app cli` runs the same `nz.cli.run`, which `Contents/Resources/bin/nuzky` starts |
+| `nz.mcp`, `nz.cli` | The crates of the same name. `nz.command.main` is the `nuzky` program of a build from source; in the app `nuzky-app cli` runs the same `nz.cli.run`, which `Contents/Resources/bin/nuzky` starts |
 | `nz.app` | `crates/core` |
 | `nz.shell`, `nz.ui` | `src-tauri` and `src` |
 | `nz.nuzky`, `nz.nuzky_dev` | New: the app as it is released, and the one tests drive, which has no window and no sound |
@@ -47,7 +47,8 @@ A Rust module becomes a namespace: `crates/session/src/history.rs` is `blood/ses
 
 ## Rules
 
-- **Toolchain:** Blood 0.0.25, pinned in `workspace.blood`. Read `blood guide language`, `ownership`, `effects`, `ffi`, `testing` and `traps`, and look a function up with `blood map --sig` before you use it.
+- **Toolchain:** Blood 0.0.26, pinned in `workspace.blood`. Read `blood guide language`, `ownership`, `effects`, `ffi`, `testing` and `traps`, and look a function up with `blood map --sig` before you use it.
+- **Running tests:** `scripts/blood-test.sh <files> [-k words]` after every small change. It takes about 10 seconds of processor time where a plain `blood test -k` may take minutes, as it lets Blood keep and find what it worked out before. Its text says how. For types and ownership alone `blood check blood/<package>` answers in a second or two.
 - **Names** stay the same as in Rust: `split_clip` is `split_clip`, a method `Project::format` is `Project.format`. Someone who knows the Rust file finds their way in the Blood file.
 - **JSON** of anything serde writes today goes through the deriver of `nz.serde`; `@derive(std.Json)` alone cannot skip a default or tell `null` from a missing field. Field names, their order, omitted fields, defaults, tags and unknown fields behave as serde does today. Check it against real files written by the Rust build, not only by a round trip.
 - **Numbers:** arithmetic traps on overflow in Blood, also in release. Where Rust uses `wrapping_*`, `saturating_*` or a cast that truncates, write the same behaviour out. Integer conversions wrap silently, so clamp first where Rust would.
@@ -146,12 +147,14 @@ The interface is drawn by Blood's `ui`, without a web view. The program is a sma
 
 Every program that runs plugins answers `plugin-sandbox` with `nz.mcp.plugins.sandbox_main()`: a plugin runs in the same program started again, so its memory, its time and a crash of the script engine stay out of the app.
 
-## Known limits of Blood 0.0.25
+## Known limits of Blood, met in 0.0.25
 
 - `blood check` accepts code that `blood build` and `blood test` refuse. Build what you finish.
 - An enum's payload cannot be changed in place: `match` and `is` only look. The variants of `ClipContent` hold structs, and a clip changes through `clip.edit_media { mut m => .. }`.
 
 - Only a package with `ffi` can `provide` an `extern service` outside `main` and tests. A `shareable` one needs no second `provide` on a thread: the closure of `Thread.spawn` calls it as it stands.
 - `@loader_path` in an `-rpath` is refused under `ffi.common`; put it under `ffi.macos`.
+- Blood remembers a finished build only when it can vouch for every C source. One of over 64 MB after its `#embed`s it cannot, and then links the whole program again in every build, so large files are spread over several sources (`blood/mcp/native`).
+- A package other packages depend on cannot be a program since 0.0.26: its `main` may provide nothing. So `nz.command` stands apart from `nz.cli`.
 - Every `@export` name must be listed in `ffi.symbols`, although `blood check` passes without it and only `blood build` refuses.
 - The language is pre-alpha and its ownership checker has known gaps. A crash in code without FFI is worth a minimal reproduction.

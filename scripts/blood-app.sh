@@ -8,6 +8,7 @@
 #
 # Only --release, which is for users, optimises the whole program at once when it is linked. That takes most of a build
 # after a small change, so every other build leaves it out. `--release --lto off` is a release without it, to try one sooner.
+# `--dev` optimises nothing: the quickest build, of an app that is slower.
 #
 # NUZKY_APART=nuzky-blood makes a copy to try beside the installed Nuzky: called as its folder is, with its data and cache in
 # folders of that name, without updates, and without taking over Nuzky's files.
@@ -19,6 +20,10 @@ case " $* " in
   *" --release "* | *" --dev "* | *" --lto"*) ;;
   *) set -- --lto off "$@" ;;
 esac
+# Blood answers at once when nothing changed, but only while the file it wrote is as it left it. So it writes one that
+# stays here, and the folder gets a copy, which is changed and signed.
+kept=target/blood/$package$(printf %s "$*" | tr -cs a-z0-9 -)
+mkdir -p "$kept"
 if [[ $out != *.app ]]; then
   mkdir -p "$out"
   programs=$out libraries=$out rpath=@loader_path
@@ -28,7 +33,8 @@ else
   mkdir -p "$programs" "$libraries" "$resources"
   rpath=@executable_path/../Frameworks
 fi
-PATH="$HOME/.blood/bin:$PATH" blood build "$package" --emit cdylib "$@" -o "$libraries/libnuzky.dylib"
+PATH="$HOME/.blood/bin:$PATH" blood build "$package" --emit cdylib "$@" -o "$kept/libnuzky.dylib"
+cp -c "$kept/libnuzky.dylib" "$libraries/libnuzky.dylib"
 install_name_tool -id @rpath/libnuzky.dylib "$libraries/libnuzky.dylib" 2> /dev/null
 cc -std=c23 -Wall -Wextra ${NUZKY_APART:+"-DNUZKY_APART=\"$NUZKY_APART\""} -mmacosx-version-min=15.0 blood/app/program/main.c -L"$libraries" -lnuzky -Wl,-rpath,"$rpath" -o "$programs/nuzky-app"
 if [[ $out != *.app ]]; then

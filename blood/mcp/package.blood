@@ -26,7 +26,7 @@ Package {
     ffi: Ffi {
         symbols: ["nz_mcp_*"]
         common: Link {
-            c_sources: ["native/embedded.c", "native/library.c", "native/script.c"],
+            c_sources: ["native/embedded.c", "native/library.c", "native/script.c", "native/stickers.c"],
             c_flags: ["-std=c23"],
             include_dirs: ["vendor/include"],
             lib_dirs: ["vendor/lib"],

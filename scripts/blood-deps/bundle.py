@@ -15,18 +15,11 @@ for opened in sys.argv[3:]:
 origin = {pending[0]: None}
 
 
-def linked(file):
-    lines = subprocess.run(["otool", "-L", file], check=True, capture_output=True, text=True).stdout.splitlines()[1:]
-    return [re.sub(r" \(compatibility.*", "", line).strip() for line in lines]
-
-
-def rpaths(file):
+def names(file):
+    """What the library links, and the folders it looks in."""
     text = subprocess.run(["otool", "-l", file], check=True, capture_output=True, text=True).stdout
-    return re.findall(r"cmd LC_RPATH\n.*\n\s+path (.*) \(offset", text)
-
-
-def change(file, *flags):
-    subprocess.run(["install_name_tool", *flags, file], check=True, stderr=subprocess.DEVNULL)
+    links = re.findall(r"cmd LC_(?:LOAD|LOAD_WEAK|REEXPORT)_DYLIB\n.*\n\s+name (.*) \(offset", text)
+    return links, re.findall(r"cmd LC_RPATH\n.*\n\s+path (.*) \(offset", text)
 
 
 done = set()
@@ -37,14 +30,16 @@ while pending:
     done.add(file)
     file.chmod(0o755)
     beside = origin.get(file)
-    for name in linked(file):
+    links, rpaths = names(file)
+    flags = ["-id", f"@rpath/{file.name}"]
+    for name in links:
         if name.startswith(("/usr/lib/", "/System/")) or pathlib.Path(name).name == file.name:
             continue
         target = folder / pathlib.Path(name).name
         if not target.exists():
             places = [pathlib.Path(name)] if name.startswith("/") else []
             tail = name.split("/", 1)[1]
-            places += [pathlib.Path(p) / tail for p in rpaths(file) if p.startswith("/")]
+            places += [pathlib.Path(p) / tail for p in rpaths if p.startswith("/")]
             if beside:
                 places.append(beside / tail)
             found = next((p for p in places if p.exists()), None)
@@ -53,7 +48,8 @@ while pending:
             shutil.copy(found.resolve(), target)
             origin[target] = found.parent
         pending.append(target)
-        change(file, "-change", name, f"@loader_path/{target.name}")
-    change(file, "-id", f"@rpath/{file.name}")
-    for path in rpaths(file):
-        change(file, "-delete_rpath", path)
+        flags += ["-change", name, f"@loader_path/{target.name}"]
+    for path in rpaths:
+        flags += ["-delete_rpath", path]
+    # Once for each library, as it writes the whole file anew.
+    subprocess.run(["install_name_tool", *flags, file], check=True, stderr=subprocess.DEVNULL)
