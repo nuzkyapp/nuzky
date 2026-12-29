@@ -860,7 +860,8 @@ function Sidebar({
   const left = useSetup((s) => stepsLeft(s.states));
   const done = useSetup((s) => SETUP_STEPS.filter((step) => s.states[step] === "done").length);
   const drafts = useCapCut((s) => s.drafts?.length ?? 0);
-  const pick = (id: string) => useLibrary.setState({ filter: id, page: "projects", selection: [] });
+  /** Another collection narrows the results of a search to it; All projects, or the one shown, leaves them. */
+  const pick = (id: string) => useLibrary.setState({ filter: id, page: "projects", selection: [], ...((id === "all" || id === filter) && { handoffQuery: "" }) });
   useEffect(() => void findDrafts(), []);
 
   const rowKeys = (e: KeyboardEvent<HTMLElement>) => {

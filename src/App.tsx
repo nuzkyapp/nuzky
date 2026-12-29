@@ -78,7 +78,8 @@ function isTyping(el: HTMLElement | null) {
 
 /** Controls whose own Space action (toggle, pick a menu item) wins over play and pause. */
 function usesSpace(el: HTMLElement | null) {
-  if (!(el instanceof Element)) return false;
+  // A timeline clip is an option of its lane, but Enter selects it; a click on one must not take Space from playing.
+  if (!(el instanceof Element) || el.hasAttribute("data-clip-id")) return false;
   if (el instanceof HTMLInputElement && (el.type === "checkbox" || el.type === "radio")) return true;
   return /^(checkbox|radio|switch|menuitem|menuitemradio|menuitemcheckbox|option)$/.test(el.getAttribute("role") ?? "");
 }
