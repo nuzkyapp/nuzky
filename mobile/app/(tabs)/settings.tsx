@@ -190,7 +190,7 @@ export default function Settings() {
           <Row Icon={Shield} label="Privacy" onPress={() => router.push('/privacy')} />
           <Row Icon={Scale} label="Licences" onPress={() => router.push('/licences')} />
           <Row Icon={Gift} label="What's new" value={unread ? 'New' : undefined} onPress={() => router.push('/whats-new')} />
-          <Row Icon={Info} label="Version" value={version.split('-')[0]} />
+          <Row Icon={Info} label="Version" value={version} />
         </Group>
       </ScrollView>
       <VisionStopped bottom={Math.max(insets.bottom, 16) + 62 + 12} />

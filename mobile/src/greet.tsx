@@ -33,7 +33,7 @@ export function useGreeting() {
       const { version, fresh } = useFresh.getState();
       if (told || fresh.length === 0) return;
       told = true;
-      say(`Updated to Nuzky ${version.split('-')[0]}.`, { label: "What's new", run: () => router.push('/whats-new') });
+      say(`Updated to Nuzky ${version}.`, { label: "What's new", run: () => router.push('/whats-new') });
     }, [crashed, due, asked, router]),
   );
 }
