@@ -197,6 +197,11 @@ pub struct Exported {
     pub options: ExportOptions,
 }
 
+/// The credits file that CC BY sounds and footage of `project` bring beside `out`, if they do.
+pub fn credits_file(project: &Project, out: &Path) -> Option<PathBuf> {
+    nuzky_engine::credits::credits(project).map(|_| nuzky_engine::credits::credits_path(out))
+}
+
 /// Fails when the credits file that CC BY sounds and footage of `project` bring beside `out` is already there.
 pub fn check_credits(project: &Project, out: &Path) -> Result<(), String> {
     let credits = nuzky_engine::credits::credits_path(out);
@@ -281,6 +286,12 @@ pub fn prepare(
 }
 
 impl Export {
+    /// The files that go beside the video once it is saved: captions, chapters and credits.
+    pub fn files_beside(&self) -> Vec<PathBuf> {
+        let (captions, chapters) = (self.options.captions.iter(), self.options.chapters.iter());
+        captions.chain(chapters).map(|(path, _)| path.clone()).chain(credits_file(&self.project, &self.out)).collect()
+    }
+
     /// Renders the export: clips with a background need the person found in every frame they show first, and the
     /// model that finds them (`mattes` runs after that, also when it stopped partway). A hardware encoder that fails
     /// partway does not end it (`export_again`), and the note says so. Once it is out and not stopped, the style learns

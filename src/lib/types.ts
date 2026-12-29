@@ -1801,6 +1801,10 @@ export type JobEvent = {
   phase: string | null,
   message: string | null,
   output: string | null,
+  /**
+   * Every file a finished export wrote: the videos, then the captions, chapters and credits beside them.
+   */
+  files: Array<string>,
 };
 
 export type KeyLine = {

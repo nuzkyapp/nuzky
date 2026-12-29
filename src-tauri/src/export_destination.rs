@@ -88,6 +88,7 @@ mod tests {
             phase: None,
             message: None,
             output: Some("/videos/run.mp4".into()),
+            files: Vec::new(),
         };
         assert_eq!(exported(&job("export:1", "export", "done")), Some(PathBuf::from("/videos/run.mp4")));
         assert_eq!(exported(&job("cover-export:1", "cover", "done")), Some(PathBuf::from("/videos/run.mp4")));

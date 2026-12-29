@@ -8,7 +8,8 @@ import { exportOrigin, openedElse } from "../../lib/exportOrigin";
 import { currentEpoch, runningExports, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import type { ThumbnailFormat } from "../../lib/types";
-import { EXPORT_LABEL, ExportFileRows, FORM, REPLACE_FIRST, fileOf, folderOf, useExportFile } from "../ExportFile";
+import { EXPORT_LABEL, ExportFileRows, FORM, REPLACE_FIRST, TakenNotice, fileOf, folderOf, useExportFile } from "../ExportFile";
+import { ExportMessages, LongText } from "../ExportMessages";
 import { Button, Notice, Segmented } from "../ui";
 
 type Kind = "png" | "jpg";
@@ -121,6 +122,9 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
             ]}
           />
         </div>
+      </div>
+
+      <ExportMessages more={cover && <TakenNotice file={file} />}>
         {!cover && (
           <Notice kind="warn" role="status">
             There is no {f.noun} yet. Make it in the cover editor first.
@@ -129,10 +133,10 @@ export function CoverExport({ close, onFacts }: { close: () => void; onFacts: (f
         {failed && (
           <div className="flex items-start gap-2 rounded-[10px] border border-danger/30 bg-danger/10 p-3 text-[12px] font-medium text-danger" role="alert">
             <AlertCircle size={16} className="mt-px shrink-0" />
-            <span>Export failed: {plainError(failed)}</span>
+            <LongText>Export failed: {plainError(failed)}</LongText>
           </div>
         )}
-      </div>
+      </ExportMessages>
 
       <div data-tips-end className="flex shrink-0 items-center justify-end gap-2 border-t border-white/[.07] px-5 py-3.5">
         <Button pill onClick={close} className="h-[34px] px-4">

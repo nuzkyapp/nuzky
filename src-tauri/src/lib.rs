@@ -361,6 +361,7 @@ impl OpenSession {
                                 phase: None,
                                 message: error,
                                 output: None,
+                                files: Vec::new(),
                             },
                         )
                         .ok();

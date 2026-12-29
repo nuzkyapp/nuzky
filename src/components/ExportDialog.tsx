@@ -49,7 +49,8 @@ import { exportPicture } from "../lib/exportPicture";
 import { exportOrigin, openedElse, type ExportOrigin } from "../lib/exportOrigin";
 import { currentEpoch, isCaptionTrack, openLibrary, projectDuration, runningExports, stopAiRun, useEditor, type ExportStarted } from "../lib/store";
 import { CoverExport } from "./cover/CoverExport";
-import { EXPORT_LABEL, ExportFileRows, FIELD, FORM, LINE, REPLACE_FIRST, fileOf, folderOf, useExportFile } from "./ExportFile";
+import { EXPORT_LABEL, ExportFileRows, FIELD, FORM, LINE, REPLACE_FIRST, TakenNotice, fileOf, folderOf, useExportFile } from "./ExportFile";
+import { ExportMessages, LongText } from "./ExportMessages";
 import { ExportPicture } from "./ExportPicture";
 import { TimelineExport } from "./TimelineExport";
 import { LogsButton } from "./Feedback";
@@ -743,6 +744,7 @@ export function ExportDialog() {
 
   const failed = asking || before ? null : (error ?? jobFailed);
   const settingsLocked = !!before || !!savedCaptions;
+  const footerBusy = settingsLocked || !!asking;
   const hasCaptions = several ? chosen.some((t) => t.captions) : captionNames.length > 0;
   const noChapters = several ? (chosen.some((t) => t.chapters) ? null : NO_CHAPTERS) : !chapterList.list?.chapters.length ? NO_CHAPTERS : (chapterList.list.problem ?? null);
   /** Which of several timelines have it, when not all do. */
@@ -913,12 +915,6 @@ export function ExportDialog() {
                 <Segmented label="Format" value={audio.format} onChange={(format) => chooseSound({ format })} options={AUDIO_FORMATS.map(({ id, label }) => ({ id, label }))} />
                 <span className={label}>Loudness</span>
                 <Segmented label="Loudness" value={audio.loudness} onChange={(loudness) => chooseSound({ loudness })} options={LOUDNESS} />
-                {nothingToWrite && !settingsLocked && (
-                  <p className="col-start-2 flex items-start gap-1.5 text-[12px] text-fg" role="alert">
-                    <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
-                    {nothingToWrite}
-                  </p>
-                )}
               </div>
             </fieldset>
           ) : what === "recap" ? (
@@ -1194,8 +1190,17 @@ export function ExportDialog() {
           </fieldset>
           )}
 
-          {download && !settingsLocked && !asking && <p className="text-[12px] text-muted">{downloadNote(download)}</p>}
-          {report && (what === "video" || what === "audio") && <PassNotes report={report} />}
+        </div>
+
+        <ExportMessages
+          more={
+            <>
+              {!footerBusy && <TakenNotice file={fileShown} />}
+              {!footerBusy && download && <p className="text-[12px] text-muted">{downloadNote(download)}</p>}
+              {report && (what === "video" || what === "audio") && <PassNotes report={report} />}
+            </>
+          }
+        >
           {before && (
             <div className="flex flex-col gap-2" role="status">
               <div className="flex justify-between gap-3 text-[12px]">
@@ -1213,21 +1218,27 @@ export function ExportDialog() {
               <p className="text-[12px] text-muted">The export starts when it's done.</p>
             </div>
           )}
-          {report?.cancelled && !before && !job && (what === "video" || what === "audio") && <p className="text-[12px] text-muted">Export cancelled. No file was written.</p>}
+          {report?.cancelled && !footerBusy && !failed && !job && (what === "video" || what === "audio") && (
+            <p className="text-[12px] text-muted" role="status">
+              Export cancelled. No file was written.
+            </p>
+          )}
           {savedCaptions && (
             <div className="flex items-start gap-2 rounded-[10px] border border-ok/25 bg-ok/10 p-3 text-[12px] font-medium text-fg" role="status">
               <CheckCircle2 size={16} className="mt-px shrink-0 text-ok" />
-              {savedCaptions.length === 1 ? (
-                <span className="break-all">{savedTo(savedCaptions[0])}</span>
-              ) : (
-                <span className="flex min-w-0 flex-col gap-0.5">
-                  <span className="break-all">Saved to {savedCaptions[0].replace(/[\\/][^\\/]*$/, "")}</span>
-                  <span className="break-words text-muted">{savedCaptions.map(fileName).join(" · ")}</span>
-                </span>
-              )}
+              <LongText>
+                {savedCaptions.length === 1 ? (
+                  <span className="break-all">{savedTo(savedCaptions[0])}</span>
+                ) : (
+                  <span className="flex min-w-0 flex-col gap-0.5">
+                    <span className="break-all">Saved to {savedCaptions[0].replace(/[\\/][^\\/]*$/, "")}</span>
+                    <span className="break-words text-muted">{savedCaptions.map(fileName).join(" · ")}</span>
+                  </span>
+                )}
+              </LongText>
             </div>
           )}
-          {unfilled && !several && what !== "audio" && !before && (
+          {unfilled && !several && what !== "audio" && !footerBusy && (
             <Notice kind="warn">
               <span>{unfilled}</span>
               <Button className="h-7 self-start px-2.5 text-[12px]" onClick={showEmptyShot}>
@@ -1235,22 +1246,25 @@ export function ExportDialog() {
               </Button>
             </Notice>
           )}
+          {what === "audio" && nothingToWrite && !footerBusy && <Notice kind="warn">{nothingToWrite}</Notice>}
           {asking && (
             <Notice kind="warn" className={captionsExist ? "break-words" : "break-all"}>
-              {asking} {askingMany ? "already exist. Replace them?" : "already exists. Replace it?"}
+              <LongText showsEnd>
+                {asking} {askingMany ? "already exist. Replace them?" : "already exists. Replace it?"}
+              </LongText>
             </Notice>
           )}
           {failed && (
             <div className="flex items-start gap-2 rounded-[10px] border border-danger/30 bg-danger/10 p-3 text-[12px] font-medium text-danger" role="alert">
               <AlertCircle size={16} className="mt-px shrink-0" />
               <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
-                <span>Export failed: {plainError(failed)}</span>
+                <LongText>Export failed: {plainError(failed)}</LongText>
                 {elsewhere && <span>{elsewhere}</span>}
                 <LogsButton />
               </div>
             </div>
           )}
-        </div>
+        </ExportMessages>
 
         <div data-tips-end className="flex shrink-0 items-center justify-between gap-3 border-t border-white/[.07] px-5 py-3.5">
           {what === "recap" ? (

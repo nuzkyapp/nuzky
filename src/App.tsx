@@ -15,6 +15,7 @@ import { canRetrySpeech, followModel, forgetHeard, loadCutLevel, offerBetterMode
 import { useNames } from "./lib/names";
 import { reportBug } from "./lib/diagnostics";
 import { CRASHED, sendReport, startTelemetry, useTelemetry } from "./lib/telemetry";
+import { listed } from "./lib/beatText";
 import { currentEpoch, leftBehind, PLUGIN_RUN, runningExports, runWasDiscarded, undoAction, useEditor } from "./lib/store";
 import { formatDuration } from "./lib/time";
 import { MOVES_SOURCE, RESTS_IN_COVER, RESTS_IN_FULL, WORKS_IN_LOOKS, WORKS_IN_REELS, isClipboard, runAction } from "./lib/actions";
@@ -314,17 +315,27 @@ function onJob(job: JobEvent) {
   if (job.kind === "export" || job.id.startsWith("cover-export:")) endExport(job);
   // The dialog closes once an export starts, so a toast reports the result; a failure the open dialog shows itself.
   if (job.kind === "export" && job.id === exportJobId) {
-    if (job.status === "done") toast({ kind: "success", text: "Export finished", action: job.output ? { label: "Show in folder", run: () => showInFolder(job.output!) } : undefined });
+    if (job.status === "done") toast({ kind: "success", text: finishedText(job.files), action: job.output ? { label: "Show in folder", run: () => showInFolder(job.output!) } : undefined });
     if (job.status === "done" || job.status === "cancelled") useEditor.setState({ exportJobId: null });
     if (job.status === "failed" && !exportOpen) toast({ kind: "error", text: `Export failed: ${plainError(job.message ?? "")}`, action: { label: "Details", run: () => useEditor.setState({ exportOpen: true }) } });
   }
 }
 
+function finishedText(files: string[]) {
+  if (files.length < 2) return "Export finished";
+  const names = files.map((f) => f.split(/[\\/]/).pop() || f);
+  return `Export finished. Saved ${listed(names.length > 4 ? [...names.slice(0, 3), `${names.length - 3} more files`] : names)}.`;
+}
+
 function endExport(job: JobEvent) {
   if (job.status === "running") return;
-  const { exportStarted, jobs } = useEditor.getState();
+  const { exportStarted, jobs, toast } = useEditor.getState();
   if (job.status !== "done" && !runningExports(jobs).length) useEditor.setState({ exportPopover: false });
   const started = exportStarted[job.id];
+  if (job.status === "cancelled") {
+    const name = started?.name ?? job.label.replace(/^Exporting /, "");
+    toast({ kind: "info", text: `Export of ${name} cancelled. ${started?.files ? "Files already finished stay." : "No file was written."}` });
+  }
   if (job.status !== "failed" && started) {
     const { [job.id]: _, ...rest } = exportStarted;
     useEditor.setState({ exportStarted: rest });

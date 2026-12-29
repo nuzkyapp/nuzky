@@ -80,12 +80,10 @@ export function useExportFile(open: boolean, side: string, defaultStem: string, 
 
 export type ExportFile = ReturnType<typeof useExportFile>;
 
-/** The File name and Save to rows of a form in the Export dialog, and the notice when the file is already there. */
+/** The File name and Save to rows of a form in the Export dialog. */
 export function ExportFileRows({ file, ext, onEnter, disabled = false }: { file: ExportFile; ext: string; onEnter: () => void; disabled?: boolean }) {
   const input = useRef<HTMLInputElement>(null);
   const where = file.folder ? folderLabel(file.folder) : null;
-  const name = `${stemOf(file.stem, ext) || file.stem}.${ext}`;
-  const at = file.existing;
   return (
     <>
       <label htmlFor="export-file-name" className={EXPORT_LABEL}>
@@ -93,7 +91,7 @@ export function ExportFileRows({ file, ext, onEnter, disabled = false }: { file:
       </label>
       <div
         className={`${FIELD} cursor-text gap-0.5 ${
-          file.problem && file.folder ? "border-danger" : at && file.path && !file.replace ? "border-warn" : `${LINE} focus-within:border-accent focus-within:shadow-[0_0_0_0.5px_var(--color-accent)]`
+          file.problem && file.folder ? "border-danger" : isTaken(file) && !file.replace ? "border-warn" : `${LINE} focus-within:border-accent focus-within:shadow-[0_0_0_0.5px_var(--color-accent)]`
         }`}
         onPointerDown={(e) => {
           if (e.target === e.currentTarget) {
@@ -155,22 +153,26 @@ export function ExportFileRows({ file, ext, onEnter, disabled = false }: { file:
           Change…
         </Button>
       </div>
-      {at && file.path && (
-        <div className="col-span-2">
-          <Notice kind="warn">
-            <span className="break-words">
-              {name} is already in {where?.name}. Rename it, or allow replacing.
-            </span>
-            <Checkbox
-              label={`Replace the existing file${at.modifiedMs || at.bytes ? ` (${[at.modifiedMs && savedOn(at.modifiedMs), at.bytes && formatBytes(at.bytes)].filter(Boolean).join(", ")})` : ""}`}
-              checked={file.replace}
-              disabled={disabled}
-              onChange={file.setReplace}
-            />
-          </Notice>
-        </div>
-      )}
     </>
+  );
+}
+
+const isTaken = (file: ExportFile) => !!file.existing && !!file.path;
+
+export function TakenNotice({ file }: { file: ExportFile }) {
+  const at = file.existing;
+  if (!at || !file.path) return null;
+  return (
+    <Notice kind="warn">
+      <span className="break-words">
+        {fileOf(file.path)} is already in {file.folder && folderLabel(file.folder).name}. Rename it, or allow replacing.
+      </span>
+      <Checkbox
+        label={`Replace the existing file${at.modifiedMs || at.bytes ? ` (${[at.modifiedMs && savedOn(at.modifiedMs), at.bytes && formatBytes(at.bytes)].filter(Boolean).join(", ")})` : ""}`}
+        checked={file.replace}
+        onChange={file.setReplace}
+      />
+    </Notice>
   );
 }
 

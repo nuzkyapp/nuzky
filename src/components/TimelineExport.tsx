@@ -9,6 +9,7 @@ import { formatTime } from "../lib/time";
 import { NO_CLIPS, TIMELINE_FORMATS, leftOutLine } from "../lib/timelineFormats";
 import type { TimelineExport as Exported, TimelineFormat } from "../lib/types";
 import { EXPORT_LABEL, FORM } from "./ExportFile";
+import { ExportMessages, LongText } from "./ExportMessages";
 import { Button, Notice, Segmented } from "./ui";
 
 const FORMAT_KEY = "nuzky.export.timeline";
@@ -146,7 +147,6 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
             </p>
           </div>
         </fieldset>
-        {!saved && blocked && <Notice kind="warn">{blocked}</Notice>}
         {leftOut && (
           <div className={`flex flex-col gap-2.5 ${saved ? "opacity-50" : ""}`}>
             {leftOut.length > 0 ? (
@@ -162,30 +162,40 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
             )}
           </div>
         )}
+      </div>
+
+      <ExportMessages>
+        {!saved && blocked && <Notice kind="warn">{blocked}</Notice>}
         {saved && (
           <div className="flex items-start gap-2 rounded-[10px] border border-ok/30 bg-ok/10 p-3 text-[12px] font-medium text-fg" role="status">
             <CheckCircle2 size={16} className="mt-px shrink-0 text-ok" />
-            <span className="flex min-w-0 flex-col gap-0.5">
-              <span className="break-all">{savedTo(saved.path)}</span>
-              {saved.captions.length > 0 && <span className="break-words text-muted">Captions saved beside it: {saved.captions.map(fileName).join(" · ")}</span>}
-            </span>
+            <LongText>
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span className="break-all">{savedTo(saved.path)}</span>
+                {saved.captions.length > 0 && <span className="break-words text-muted">Captions saved beside it: {saved.captions.map(fileName).join(" · ")}</span>}
+              </span>
+            </LongText>
           </div>
         )}
         {exists && own && (
           <Notice kind="warn" className="break-words">
-            {exists.names} {exists.many ? "already exist. Replace them?" : "already exists. Replace it?"}
+            <LongText showsEnd>
+              {exists.names} {exists.many ? "already exist. Replace them?" : "already exists. Replace it?"}
+            </LongText>
           </Notice>
         )}
         {error && (
           <div className="flex items-start gap-2 rounded-[10px] border border-danger/30 bg-danger/10 p-3 text-[12px] font-medium text-danger" role="alert">
             <AlertCircle size={16} className="mt-px shrink-0" />
             <span className="flex min-w-0 flex-col gap-1">
-              <span className="break-words">Export failed: {plainError(error)}</span>
+              <LongText>
+                <span className="break-words">Export failed: {plainError(error)}</span>
+              </LongText>
               {elsewhere && <span>{elsewhere}</span>}
             </span>
           </div>
         )}
-      </div>
+      </ExportMessages>
 
       <div data-tips-end className="flex shrink-0 items-center justify-end gap-2 border-t border-white/[.07] px-5 py-3.5">
         {saved ? (
