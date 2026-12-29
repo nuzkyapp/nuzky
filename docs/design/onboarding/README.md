@@ -19,29 +19,30 @@ Both can be skipped at any moment, and both work without AI.
 
 `sample-person-*` and `sample-photo-*` stand for the user's own media and must not ship. All pictures were generated with AI, except `icon.png`. Names, file names, numbers and projects are sample content.
 
-Colours are the `m-*` variables, with the values of the tokens in `DESIGN.md` when the design was drawn. Where the two differ now, `DESIGN.md` wins.
+The editor in the pictures is the app as it looked on `main` at `5f186ee70`: its panes, sizes, colours, clips and icons follow `DESIGN.md`, and the phone's follow `mobile/README.md`. Use the components the app has. Where a picture and those files differ in a detail of the editor, the files win.
 
 ## Before you start
 
-The design was drawn on an older version of Nuzky, then compared with `main` at `5f186ee70`. Extend what the app has. Do not build a second one beside it.
+Much of what the onboarding asks about is in the app already. Extend it. Do not build a second one beside it.
 
 | Need | Already in the app |
 |---|---|
 | Keys of other editors | `src/lib/keys.ts` (`PRESETS`), `src/lib/keysQuestion.ts`, `KeysQuestionDialog.tsx`, Settings › Keyboard |
 | Connect an AI | Get set up's Connect your AI (`src/components/setup/`), `mobile/app/ai-agents.tsx`, `ai-key.tsx`, `ai-consent.tsx` |
-| Account | Settings › Account, `mobile/app/sign-in.tsx` |
+| Account, and the same projects on both devices | Settings › Account, Your phone, `crates/core/src/nearby`, `mobile/app/sign-in.tsx` |
 | What Nuzky may send | `ImproveDialog.tsx`, `src/lib/telemetry.ts`, `mobile/app/improve.tsx` |
 | Captions model and language | Get set up's Captions model, `mobile/app/captions-model.tsx`, `mobile/src/models.ts` |
 | CapCut drafts | The home screen's CapCut drafts |
 | Silences in a sound | `silences_cancellable` in `crates/analysis/src/audio.rs` |
-| Finished-video steps | Project status (`src/lib/projectStatus.ts`), used by G6 and G8 |
+| What is done and what is left | Tools in the library's rail (`src/lib/tools.ts`), open in G6 and G8, and Project in the phone's dock |
+| Caption styles | `assets/presets/captions.json`. The pictures use Nuzky, Minimal, Headline, Yellow, Karaoke and Clean |
 | First launch on the phone | `mobile/app/setup.tsx` and the `setUp` setting |
 
 ### Where the pictures are not the truth
 
-- **Shortcuts** come from `src/lib/keys.ts`. O3 shows a simplified set: in CapCut's set, for example, Full screen is `Ctrl+Shift+F`, not `F`. Light up exactly the keys the chosen set has, and draw `Ctrl` instead of `⌘` outside macOS (W1).
-- **AI providers** are the ones the app supports on that device, now also Gemini and OpenCode on the computer, and Claude or OpenRouter with the user's own key on the phone. MO4's "Nuzky on your computer" does not exist; leave it out. "Just me" is always the last row and is as easy to choose as the others.
-- **Sign-in buttons** follow what the account server offers. The app leaves Google out while Sign in with Apple is not offered; keep that.
+- **Shortcuts** come from `src/lib/keys.ts`. O3 shows only part of CapCut's set. Light up the keys the chosen set has, and draw `Ctrl` instead of `⌘` outside macOS (W1).
+- **AI providers** are the ones the app supports on that device, with their real state. "Just me" is always the last row and is as easy to choose as the others.
+- **Sign-in buttons** follow what the account server offers. The phone leaves Google out while Sign in with Apple is not offered; keep that.
 - **Model sizes** come from the model that is really downloading. 465 MB is an example.
 - **CapCut drafts**: the switch in O2 shows only when drafts were found, with their real number. It opens each as a new project the way the home screen does, and the drafts in CapCut stay as they are.
 - **Android and iOS before 26** have solid bars instead of glass, as in the rest of the app.
@@ -57,6 +58,8 @@ These parts of `docs/INTERACTION.md` and `DESIGN.md` say otherwise today. Change
 | What Nuzky may send is asked at the second launch | O6 and MO6 ask it. After an answer it never asks by itself |
 | Nothing asks for the account | O5 and MO3 offer it once, with Not now |
 | `DESIGN.md`: no decorative illustrations | The take in setup is the one exception. The editor stays graphite |
+| The tour on the sample video is how a new user learns the editor | The intro on the user's own video replaces it. See What goes away |
+| The main track's band is 70 px | It stands taller during the intro, 200 px and 170 px with captions, so silences are easy to see. G6 and G8 have the normal 70 px |
 
 Somebody who skips setup before O6 is asked what Nuzky may send at the second launch, as today. A profile that used Nuzky before sees neither part by itself.
 
@@ -71,7 +74,7 @@ Somebody who skips setup before O6 is asked what Nuzky may send at the second la
 | O4 | `o4-connect-your-ai.jpg` | An AI is connected |
 | O4b | `o4b-just-me-no-ai.jpg` | Just me is chosen |
 | O4c | `o4c-no-ai-installed.jpg` | No agent on this computer. Just me is chosen from the start |
-| O5 | `o5-sign-in.jpg` | The optional account: what syncs and what stays |
+| O5 | `o5-sign-in.jpg` | The optional account: what is the same on both devices and what stays |
 | O5b | `o5b-finish-in-your-browser.jpg` | Waiting for the browser. It moves on by itself |
 | O6 | `o6-help-improve-nuzky.jpg` | What Nuzky may send |
 | O7 | `o7-nice-cut.jpg` | All the pieces closed up, with the answers on the strip |
@@ -84,7 +87,7 @@ Somebody who skips setup before O6 is asked what Nuzky may send at the second la
 
 **O6.** Both switches are off at first. The picture shows Problems and usage after the user turned it on. The main button says what the switches say and is disabled, with the reason, while both are off. Don't share has the same size and turns both off. The report shown is the example from `ImproveDialog.tsx`.
 
-**O7.** Open a video starts the intro. "No video? Fix a jump" opens G7.
+**O7.** Open a video starts the intro. Look around first opens an empty project in the full editor, as Skip does.
 
 ## Setup on the phone
 
@@ -104,7 +107,7 @@ The drop is 390 × 844 units, with cuts at y = 222, 368, 510 and 632. `shaders/s
 
 | Screen | Picture | What happens |
 |---|---|---|
-| G1 | `intro-desktop/g1-your-own-video.jpg` | Drop or open a video, or send one from the phone. The picture shows a file being dragged; before that the outline is quiet |
+| G1 | `intro-desktop/g1-your-own-video.jpg` | Drop or open a video, or send one from the phone. The picture shows a file being dragged; before that the outline is quiet. No video yet? Look around opens the full editor |
 | G1b | `g1b-opening-your-video.jpg` | Nuzky listens for silence and ghosts appear as it finds them. The spoken language is chosen here |
 | G2 | `g2-the-next-cut-is-already-drawn.jpg` | The playhead waits at the first silence. Split makes the cut |
 | G2b | `g2b-no-pauses-found.jpg` | No silence: the user splits where they like, and the intro goes on to captions |
@@ -116,12 +119,12 @@ The drop is 390 × 844 units, with cuts at y = 222, 368, 510 and 632. `shaders/s
 | G5 | `g5-your-words-waiting.jpg` | Captions wait as ghosts. Choosing a style makes them real |
 | G5a | `g5a-without-ai-captions.jpg` | The same without the AI panel |
 | G5c | `g5c-captions-still-on-their-way.jpg` | The speech model is still downloading. The style can be chosen already, and Continue without waiting goes to G6 |
-| G6 | `g6-the-whole-editor.jpg` | Every pane is there. What is done and what is left comes from Project status |
-| G7 | `g7-no-video-yet.jpg` | No video: put the shots of the jump in order |
-| G7b | `g7b-the-jump-is-fixed.jpg` | In order, the jump plays through |
+| G6 | `g6-the-whole-editor.jpg` | Every pane is there. Tools is open and says what is done and what is left |
 | G8 | `g8-skipped-with-esc.jpg` | What the editor looks like after Skip |
 
 G4 and G4c show Claude Code; the name is the agent the user connected.
+
+**Where things stand.** Every pane arrives where the app keeps it: the preview between the library and the inspector, the AI panel as the column at the right edge beside the timeline, Captions beside the rail with only its own item in it. The Next move row sits in the timeline's toolbar row: over the playhead while there are no tools yet, then right of them. When a pane changes the timeline's width, the timeline zooms so that the whole video still fits.
 
 ## Intro on the phone
 
@@ -165,17 +168,26 @@ Recording needs the camera and microphone permissions, with their texts and stor
 - An edit the intro did not ask for is fine. The ghosts are worked out again, and a step whose work is done is passed over.
 - The captions model starts downloading once the language is known in G1b or MG1c, not in setup. The phone asks first over mobile data, as today. Offline, G5 says so and the intro goes on to G6.
 - A failed AI turn shows its reason in the panel and offers the way without AI (G4a, MG3a).
-- "Keep drawing the next move" in G6 is on after the intro and off after Skip. It draws silences and the empty song lane in new projects.
-- The intro works on the original file and never changes it.
+- "Draw the next move" in G6 is on after the intro and off after Skip. It draws silences and the empty song lane in new projects.
+- The intro makes a normal project from the video and never changes the file. The project goes to the user's other devices as any other does.
 - Everything has a keyboard path and a screen reader label. A ghost reads as, for example, "Pause, 1.6 seconds at 0:11, will be cut".
+
+## What goes away
+
+The maintainer decided to delete the sample video and the tour. Do it in the pull request that puts the intro in the first start on that device, not before:
+
+- the sample: `assets/sample/`, `scripts/build-sample.py`, `sample.rs` in `crates/core`, `crates/mcp` and `src-tauri`, and its part of `.githooks/pre-push`, `scripts/build-bundles.mjs` and `docs/BUILDING.md`
+- the tour: `src/components/Tour.tsx`, `src/lib/tour.ts`, `src/lib/demo.ts`, `mobile/src/tour.ts`, `mobile/src/editor/Tour.tsx` and the AI panel's demo
+- Try the sample video and Take the tour on the home screen, in Get set up, in Settings and on the phone. Play the intro again takes the place of Take the tour
+- their sections in `docs/INTERACTION.md`, `README.md` and `mobile/README.md`
+
+Some tests use the sample as their media (`tests/e2e/graphics.py`, `own_voice.py`, `read_aloud.py`, `split_sound.py`, `crates/engine/tests/qa/qa_audio.rs`, `crates/vision/tests/vision/scene.rs`, `crates/cli/tests/cli/mcp_stdio.rs`). Give them other media first. Projects people made from the sample must still open.
+
+The computer and the phone share the sample, so it can go only when both have the intro.
 
 ## Still open
 
-Ask the maintainer about these. Do not decide them alone.
-
-1. **The sample video and today's tour.** The design replaces both, but nobody has said to delete them. Take them out of the first start and leave the files in place.
-2. **The jump in G7** has only still pictures. It needs a real clip of about six seconds that the repository may ship, listed in a manifest as the other built-in media. Until then hide "No video? Fix a jump" and "No video yet? Fix this jump".
-3. **The size of the app.** Make the take's pictures smaller before shipping and give the size they add.
+Make the take's pictures smaller before shipping, and tell the maintainer how much they add to the app.
 
 ## Order of work
 
@@ -185,7 +197,7 @@ Each part is useful on its own:
 2. The intro with AI: G4, G4c, G5.
 3. Setup on the computer, reusing the questions the app has.
 4. The intro on the phone, then setup on the phone.
-5. The jump, once there is a clip.
+5. Delete the sample video and what is left of the tour.
 
 Put what both apps need (finding silences for ghosts, the state of the intro) in a shared crate, not in `src-tauri/`.
 
