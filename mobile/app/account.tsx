@@ -182,7 +182,7 @@ function Devices() {
       ))}
       {all.length === 0 && <Row Icon={QrCode} label="Scan the code on my computer" onPress={() => router.push('/scan')} />}
       {all.length > 0 && (
-        <Row Icon={Download} label="Copy to this phone" value={limitLabel(status?.limitGb ?? null)} onPress={chooseLimit} />
+        <Row Icon={Download} label="Copy to phone" value={limitLabel(status?.limitGb ?? null)} onPress={chooseLimit} />
       )}
     </Group>
   );

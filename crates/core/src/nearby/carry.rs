@@ -69,6 +69,12 @@ impl Carried {
     pub fn bytes(&self) -> u64 {
         self.parts.iter().map(|part| part.bytes).sum()
     }
+
+    /// The parts whose file is here now; the project goes over without the others.
+    pub fn at_hand(&self) -> Vec<Part> {
+        let here = |part: &&Part| self.sources.get(&part.key).is_some_and(|path| path.is_file());
+        self.parts.iter().filter(here).cloned().collect()
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -181,7 +187,7 @@ pub fn carry(project: &Project, notes: &mut Notes) -> Result<Carried> {
                     note.key.clone(),
                     Part { key: note.key.clone(), name, bytes: note.bytes, what: What::Media },
                 );
-                if path.exists() {
+                if path.exists() || !sources.contains_key(&note.key) {
                     sources.insert(note.key.clone(), path);
                 }
                 format!("{FILE}{}", note.key).into()
@@ -301,19 +307,22 @@ pub fn plain_name(name: &str) -> String {
 }
 
 /// The project in `body` on this device, whose media `find` knows by key. A file that was gone where the project comes
-/// from stays where `replaced`, the project here until now, has it.
+/// from, so it did not come along, stays where `replaced`, the project here until now, has it.
 pub fn land(mut body: Value, find: impl Fn(&str) -> Option<PathBuf>, replaced: Option<&Project>) -> Result<Project> {
     for asset in assets(&mut body) {
         let path = asset["path"].as_str().unwrap_or_default();
-        let here = if let Some(key) = path.strip_prefix(FILE) {
-            ensure!(is_key(key), "INVALID_PROJECT: a media file has no proper name");
-            find(key).with_context(|| format!("MEDIA_NOT_HERE: {key}"))?
-        } else if let Some(name) = path.strip_prefix(LOST) {
+        let gone = |name: &str| {
             let known = replaced.and_then(|old| old.assets.iter().find(|known| asset["id"] == *known.id));
             match known.filter(|known| !known.empty_shot) {
                 Some(known) => PathBuf::from(&known.path),
                 None => store::data_dir().join("media").join("lost").join(plain_name(name)),
             }
+        };
+        let here = if let Some(key) = path.strip_prefix(FILE) {
+            ensure!(is_key(key), "INVALID_PROJECT: a media file has no proper name");
+            find(key).unwrap_or_else(|| gone(asset["name"].as_str().unwrap_or_default()))
+        } else if let Some(name) = path.strip_prefix(LOST) {
+            gone(name)
         } else if is_empty_shot(asset) && path == EMPTY_SHOT {
             let side = |name: &str| asset[name].as_u64().and_then(|side| u32::try_from(side).ok()).unwrap_or(1080);
             nuzky_mcp::templates::empty_shot_picture((side("width"), side("height")))?.0
@@ -350,9 +359,14 @@ mod tests {
             fps: 30.0,
             ..Default::default()
         });
-        let body = carry(&project, &mut Notes::new()).unwrap().body;
-        let path = |replaced: Option<&Project>| land(body.clone(), |_| None, replaced).unwrap().assets[0].path.clone();
-        assert_eq!(path(Some(&project)), "/drive/nowhere/clip.mp4");
-        assert_ne!(path(None), "/drive/nowhere/clip.mp4");
+        let note = Note { bytes: 9, modified: 1, key: format!("9-{}", "a".repeat(40)) };
+        let read_before = Notes::from([(PathBuf::from("/drive/nowhere/clip.mp4"), note)]);
+        for mut notes in [Notes::new(), read_before] {
+            let carried = carry(&project, &mut notes).unwrap();
+            assert!(carried.at_hand().is_empty());
+            let land = |replaced: Option<&Project>| land(carried.body.clone(), |_| None, replaced).unwrap();
+            assert_eq!(land(Some(&project)).assets[0].path, "/drive/nowhere/clip.mp4");
+            assert!(Path::new(&land(None).assets[0].path).ends_with("lost/clip.mp4"));
+        }
     }
 }

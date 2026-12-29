@@ -851,18 +851,20 @@ impl Nearby {
         }
     }
 
+    /// A media file of a project here that holds what `key` names.
+    fn own_media(&self, key: &str) -> Option<PathBuf> {
+        let mut state = self.state.lock().unwrap();
+        let known: Vec<PathBuf> = state.notes.iter().filter(|(_, n)| n.key == key).map(|(p, _)| p.clone()).collect();
+        known
+            .into_iter()
+            .find(|path| path.is_file() && carry::note(&mut state.notes, path).is_some_and(|note| note.key == key))
+    }
+
     /// The file here that holds what `part` does: a project's own, or one that arrived for it.
     fn have(&self, part: &Part) -> Option<PathBuf> {
         let path = match part.what {
             What::Lut | What::Font => None,
-            What::Media => {
-                let mut state = self.state.lock().unwrap();
-                let known: Vec<PathBuf> =
-                    state.notes.iter().filter(|(_, n)| n.key == part.key).map(|(p, _)| p.clone()).collect();
-                known.into_iter().find(|path| {
-                    path.is_file() && carry::note(&mut state.notes, path).is_some_and(|note| note.key == part.key)
-                })
-            }
+            What::Media => self.own_media(&part.key),
         };
         path.or_else(|| Some(staged(&part.key)).filter(|path| path.is_file())).or_else(|| self.look_here(part))
     }
@@ -1039,7 +1041,9 @@ impl Nearby {
         modified_ms: u64,
         device: &str,
     ) -> Result<Option<String>> {
-        let land = |replaced: Option<&Project>| carry::land(body, |key| places.get(key).cloned(), replaced);
+        let land = |replaced: Option<&Project>| {
+            carry::land(body, |key| places.get(key).cloned().or_else(|| self.own_media(key)), replaced)
+        };
         let hash_of = |project: &Project| -> Result<String> {
             Ok(carry::carry(project, &mut self.state.lock().unwrap().notes)?.hash)
         };

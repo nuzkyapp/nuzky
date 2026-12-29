@@ -275,7 +275,7 @@ impl Nearby {
             Some(mine) => Answer::Project {
                 project: Self::listed(&mine),
                 body: mine.carried.body.clone(),
-                parts: mine.carried.parts.clone(),
+                parts: mine.carried.at_hand(),
             },
             None => Answer::Changed,
         }
@@ -299,7 +299,7 @@ impl Nearby {
     ) -> Result<()> {
         let found = self.live.lock().unwrap().carried.values().find_map(|(_, carried, _)| {
             let part = carried.parts.iter().find(|part| part.key == key)?;
-            Some((carried.sources.get(key)?.clone(), part.bytes))
+            Some((carried.sources.get(key).filter(|path| path.is_file())?.clone(), part.bytes))
         });
         let paused = self.live.lock().unwrap().paused;
         let Some((path, bytes)) = found.filter(|(path, bytes)| {

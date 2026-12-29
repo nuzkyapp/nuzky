@@ -552,7 +552,7 @@ impl<'a> Visit<'a> {
         if self.haul.is_some() && self.need_files.contains(&waits) {
             return Ok(());
         }
-        let parts = here.carried.parts.clone();
+        let parts = here.carried.at_hand();
         let poster = if base.is_none() {
             let picture = nearby.place.library().poster_picture(&here.path).ok().flatten();
             picture.map(|picture| BASE64_STANDARD.encode(picture.png))
@@ -578,8 +578,6 @@ impl<'a> Visit<'a> {
                     Some((part, there))
                 })
                 .collect::<Vec<_>>();
-            let missing = sources.iter().any(|(part, _)| !here.carried.sources.contains_key(&part.key));
-            ensure!(!missing, "MEDIA_NOT_HERE: a file of the project is missing on this phone");
             self.haul(&Nearby::listed(here), &parts, Vec::new(), sources);
             return Ok(());
         }
@@ -699,7 +697,9 @@ fn carry_files(
         if sending {
             let source = {
                 let live = nearby.live.lock().unwrap();
-                live.carried.values().find_map(|(_, carried, _)| carried.sources.get(&part.key).cloned())
+                live.carried
+                    .values()
+                    .find_map(|(_, carried, _)| carried.sources.get(&part.key).filter(|path| path.is_file()).cloned())
             };
             let source = source.context("MEDIA_NOT_HERE: a file of the project is gone")?;
             wire.send(&Ask::Take { part: part.clone(), from, whole: whole.clone() })?;
