@@ -127,6 +127,22 @@ fn check_captions(files: &[(PathBuf, String)]) -> Result<(), String> {
     }
 }
 
+/// The one question for the refusals of several files of an export: every credits file that is there, or else every
+/// captions and chapters file, so nobody agrees to replace a file that was not named. `prepare` refuses the credits first.
+pub fn ask_together(refused: &[String]) -> Option<String> {
+    ["CREDITS_EXIST", "CAPTIONS_EXIST"].into_iter().find_map(|kind| {
+        let names: Vec<&str> = refused
+            .iter()
+            .filter_map(|why| why.strip_prefix(kind)?.strip_prefix(": ")?.split(" already exist").next())
+            .collect();
+        match names.as_slice() {
+            [] => None,
+            [_] => refused.iter().find(|why| why.starts_with(kind)).cloned(),
+            _ => Some(format!("{kind}: {} already exist", names.join(", "))),
+        }
+    })
+}
+
 /// Saves only the captions of `project`, as `.srt` files beside `base` (`reel.srt`, or `reel.cs.srt` and
 /// `reel.en.srt`), and returns where. An existing file is replaced only with `replace_existing`.
 pub fn save_captions(
