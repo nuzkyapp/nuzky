@@ -8,8 +8,13 @@ import type { AiProvider } from '../src/settings';
 import { color, font } from '../src/theme';
 import { Button, FitSheet } from '../src/ui';
 
-const COMPANY: Record<AiProvider, { name: string; policy: string }> = {
+const COMPANY: Record<AiProvider, { name: string; policy: string; passes?: string }> = {
   claude: { name: 'Anthropic', policy: 'https://www.anthropic.com/legal/privacy' },
+  openrouter: {
+    name: 'OpenRouter',
+    policy: 'https://openrouter.ai/privacy',
+    passes: 'OpenRouter passes it to a company that runs the model you choose, such as Anthropic, OpenAI, Google, Moonshot AI or Z.ai.',
+  },
   chatgpt: { name: 'OpenAI', policy: 'https://openai.com/policies/privacy-policy' },
 };
 
@@ -24,7 +29,7 @@ const SENT = [
 export default function AiConsent() {
   const router = useRouter();
   const { provider } = useLocalSearchParams<{ provider: AiProvider }>();
-  const { name, policy } = COMPANY[provider];
+  const { name, policy, passes } = COMPANY[provider];
   // Closing the sheet any other way is no.
   useEffect(() => () => answerConsent(provider, false), [provider]);
   const agree = () => {
@@ -45,6 +50,7 @@ export default function AiConsent() {
             </View>
           ))}
         </View>
+        {passes && <Text style={styles.text}>{passes}</Text>}
         <Text style={styles.text}>Your videos and their sound stay on this phone.</Text>
         <Button label="Agree" onPress={agree} />
         <Button kind="raised" label="Not now" onPress={() => router.back()} />

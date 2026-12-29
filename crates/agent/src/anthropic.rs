@@ -1,7 +1,9 @@
 //! Claude with the user's own Anthropic API key, without an installed agent: the turn talks to Anthropic's Messages
 //! API itself (https://platform.claude.com/docs/en/api/messages) and runs Nuzky's tools in the app, as the ChatGPT turn
-//! does. Anthropic has no official Rust SDK, so this is plain HTTP with server-sent events.
+//! does. Anthropic has no official Rust SDK, so this is plain HTTP with server-sent events. OpenRouter answers the same
+//! API for the models of many companies (https://openrouter.ai/docs/api/api-reference/anthropic-messages/create-a-message).
 
+use crate::AgentId;
 use crate::chatgpt::{IDLE, MAX_ERROR_BYTES, MAX_ROUNDS, POLL, STOPPED, Tools, call_tool, pause, tool_error};
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
 use crate::offer::{MORE, WEB, always, given, more, needed, searches};
@@ -15,22 +17,75 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub const API: &str = "https://api.anthropic.com/v1";
+/// Who answers the Messages API on the user's key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Service {
+    Anthropic,
+    OpenRouter,
+}
+
+impl Service {
+    pub fn api(self) -> &'static str {
+        match self {
+            Self::Anthropic => "https://api.anthropic.com/v1",
+            Self::OpenRouter => "https://openrouter.ai/api/v1",
+        }
+    }
+
+    pub fn agent(self) -> AgentId {
+        match self {
+            Self::Anthropic => AgentId::Claude,
+            Self::OpenRouter => AgentId::OpenRouter,
+        }
+    }
+
+    /// Who answers, as the user knows it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Anthropic => "Claude",
+            Self::OpenRouter => "OpenRouter",
+        }
+    }
+
+    /// Who bills the key.
+    pub fn company(self) -> &'static str {
+        match self {
+            Self::Anthropic => "Anthropic",
+            Self::OpenRouter => "OpenRouter",
+        }
+    }
+
+    /// Where the user manages the key.
+    fn site(self) -> &'static str {
+        match self {
+            Self::Anthropic => "the Claude Console",
+            Self::OpenRouter => "OpenRouter's website",
+        }
+    }
+
+    fn sign<B>(self, request: ureq::RequestBuilder<B>, key: &str) -> ureq::RequestBuilder<B> {
+        match self {
+            Self::Anthropic => request.header("x-api-key", key).header("anthropic-version", VERSION),
+            Self::OpenRouter => request.header("authorization", format!("Bearer {key}")),
+        }
+    }
+}
+
 const VERSION: &str = "2023-06-01";
 /// Server-side fallback on a safety refusal, routed by the refusal's category, and tools added in the middle of a
 /// conversation by a system message, Anthropic's web search too (Claude Opus 5.5 and Sonnet 5.5, the models the panel
-/// offers).
+/// offers). OpenRouter turns on what a request needs by itself.
 const BETAS: &str = "server-side-fallback-2026-07-01,inline-tools-2026-09-15";
+/// OpenRouter's web search, for any model.
+const OPENROUTER_SEARCH: &str = "openrouter:web_search";
 const MAX_TOKENS: u32 = 32_000;
 /// Anthropic asks to retry an overloaded (529) or briefly failing (500) request after a pause.
 const BACKOFF: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(5), Duration::from_secs(10)];
 const HERE: &str = "Nuzky's tools are your functions. MCP resources and prompts are not available here: the guide's rules and the creator's style are below, get_guide gives the guide's topics, the parameters of apply_edits list every edit's fields and get_guide(edits) what they mean. You start with the tools every request needs, and reading a topic gives you the ones its work needs from your next step, so read the guide's topic before you work on it, as the guide says, and no topic of work the user did not ask for. Get any other tool a topic, a message or an answer names, and your web search, with use_tools.";
-const KEY_REFUSED: &str = "Anthropic didn't accept the API key. Check it in Settings, AI for editing.";
-const TOO_LONG: &str =
-    "This chat is longer than Claude can read. Start a new chat with your message; your edits stay in the project.";
 
 pub struct ClaudeRequest {
-    /// `https://api.anthropic.com/v1`, or a test server.
+    pub service: Service,
+    /// The service's own address, or a test server.
     pub api: String,
     pub key: String,
     pub model: String,
@@ -44,41 +99,46 @@ pub struct ClaudeRequest {
     pub run: Arc<dyn Tools>,
 }
 
+impl ClaudeRequest {
+    /// Whether the model takes tools added in the middle of a conversation, which only Claude does.
+    fn takes_additions(&self) -> bool {
+        self.service == Service::Anthropic || self.model.starts_with("anthropic/")
+    }
+}
+
 impl Turn {
-    /// Starts a Claude turn; `emit` gets its events from the turn's thread, ending with `Done` or `Error`.
+    /// Starts a turn on the Messages API; `emit` gets its events from the turn's thread, ending with `Done` or `Error`.
     pub fn claude_api(req: ClaudeRequest, mut emit: impl FnMut(AgentEvent) + Send + 'static) -> Result<Turn> {
         let (stopping, finished) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let inbox = Arc::new(Mutex::new(Some(Vec::new())));
         let (stop, done, waiting) = (stopping.clone(), finished.clone(), inbox.clone());
+        let agent = req.service.agent();
         std::thread::spawn(move || {
             let end = run(&req, &stop, &waiting, &mut emit);
             waiting.lock().unwrap().take();
             done.store(true, Ordering::Release);
             emit(end);
         });
-        Ok(Turn {
-            pid: None,
-            scope: None,
-            agent: crate::AgentId::Claude,
-            stopping,
-            finished,
-            inbox: Inbox::ChatGpt(inbox),
-        })
+        Ok(Turn { pid: None, scope: None, agent, stopping, finished, inbox: Inbox::ChatGpt(inbox) })
     }
 }
 
-/// Checks a key with the free model list; Err says why it does not work.
-pub fn check_key(api: &str, key: &str) -> Result<(), String> {
-    let response = http()
-        .get(format!("{api}/models?limit=1"))
-        .header("x-api-key", key)
-        .header("anthropic-version", VERSION)
+/// Checks a key with a request that costs nothing; Err says why it does not work.
+pub fn check_key(service: Service, api: &str, key: &str) -> Result<(), String> {
+    let (company, site) = (service.company(), service.site());
+    let url = match service {
+        Service::Anthropic => format!("{api}/models?limit=1"),
+        // Its model list answers without a key too.
+        Service::OpenRouter => format!("{api}/key"),
+    };
+    let response = service
+        .sign(http().get(url), key)
         .call()
-        .map_err(|error| format!("Couldn't reach Anthropic. Check the internet connection.\n{error}"))?;
+        .map_err(|error| format!("Couldn't reach {company}. Check the internet connection.\n{error}"))?;
     match response.status().as_u16() {
         200 => Ok(()),
-        401 | 403 => Err("Anthropic didn't accept this key. Copy it again from the Claude Console.".to_owned()),
-        status => Err(format!("Anthropic couldn't check the key just now (HTTP {status}). Try again in a minute.")),
+        401 | 403 => Err(format!("{company} didn't accept this key. Copy it again from {site}.")),
+        status => Err(format!("{company} couldn't check the key just now (HTTP {status}). Try again in a minute.")),
     }
 }
 
@@ -99,7 +159,7 @@ fn run(req: &ClaudeRequest, stop: &Arc<AtomicBool>, inbox: &Waiting, emit: &mut 
     {
         end = failure(
             ErrorCode::AgentFailed,
-            &format!("Nuzky couldn't finish Claude's edits. Press Stop to edit yourself.\n{error:#}"),
+            &format!("Nuzky couldn't finish {}'s edits. Press Stop to edit yourself.\n{error:#}", req.service.name()),
         );
     }
     let kept = if answered {
@@ -131,6 +191,7 @@ fn converse(
     emit: &mut dyn FnMut(AgentEvent),
 ) -> (AgentEvent, bool) {
     let http = http();
+    let name = req.service.name();
     // Without tools it is a question outside the panel, whose guide is all the model is told.
     let question = req.tools.is_null();
     let cache = json!({"type": "ephemeral"});
@@ -141,11 +202,17 @@ fn converse(
         let text = format!("{SYSTEM}\n\n{HERE} {IN_ORDER}\n\n{}", req.guide);
         json!([{"type": "text", "text": text, "cache_control": cache}])
     };
-    let tools = if question { Vec::new() } else { deferred(&req.tools) };
+    let additions = req.takes_additions();
+    let whole = if question || !additions { Vec::new() } else { deferred(&req.tools, req.service) };
     let mut answered = false;
     for _ in 0..MAX_ROUNDS {
-        let addition = addition(&req.tools, messages);
+        let addition = if additions { addition(&req.tools, messages) } else { None };
+        let tools = if question || additions { whole.clone() } else { so_far(&req.tools, messages, req.service) };
         let mut sent = messages.clone();
+        // What added tools for Claude earlier in the chat, before the user chose another company's model.
+        if !additions {
+            sent.retain(|message| message["role"] != "system");
+        }
         // Marked here only: the mark on the whole request ends before a system message, so the added tools would be read in
         // full once more.
         sent.extend(addition.clone().map(|mut addition| {
@@ -161,8 +228,10 @@ fn converse(
             "tools": tools,
             "messages": sent,
             "stream": true,
-            "fallbacks": "default",
         });
+        if req.service == Service::Anthropic {
+            body["fallbacks"] = json!("default");
+        }
         // Nothing reads a question's request again, and writing to the cache costs more than plain input.
         if !question {
             body["cache_control"] = cache.clone();
@@ -179,13 +248,19 @@ fn converse(
         match reason.as_str() {
             "refusal" => {
                 return (
-                    failure(ErrorCode::AgentFailed, "Claude declined this request. Try putting it another way."),
+                    failure(
+                        ErrorCode::AgentFailed,
+                        &format!("{name} declined this request. Try putting it another way."),
+                    ),
                     true,
                 );
             }
             "max_tokens" => {
                 return (
-                    failure(ErrorCode::AgentFailed, "Claude's answer grew too long and was cut off. Send \"go on\"."),
+                    failure(
+                        ErrorCode::AgentFailed,
+                        &format!("{name}'s answer grew too long and was cut off. Send \"go on\"."),
+                    ),
                     true,
                 );
             }
@@ -220,7 +295,7 @@ fn converse(
         messages.push(json!({"role": "user", "content": results}));
     }
     let message = format!(
-        "Claude stopped after {MAX_ROUNDS} rounds of tools in one message, so a model going in circles can't use up your credit. Send \"go on\" to let it continue."
+        "{name} stopped after {MAX_ROUNDS} rounds of tools in one message, so a model going in circles can't use up your credit. Send \"go on\" to let it continue."
     );
     (failure(ErrorCode::AgentFailed, &message), answered)
 }
@@ -248,11 +323,17 @@ fn echoed(content: Vec<Value>) -> Vec<Value> {
 
 /// Takes Claude's reasoning out of a conversation. Anthropic signs each block for the system prompt and the messages it
 /// followed and can refuse a conversation where any of them changed since, as when a picture is left out of the saved
-/// copy or the guide carries another style; the words and the tool calls stay.
+/// copy or the guide carries another style; the words and the tool calls stay. OpenRouter's searches go too: what one
+/// found is in such a block, and without it, or with another model, the search is a call nothing answers. So do the empty
+/// words some models leave around one, which they refuse without it.
 pub fn forget_thinking(history: &mut [Value]) {
     for message in history.iter_mut().filter(|message| message["role"] == "assistant") {
         let Some(blocks) = message["content"].as_array_mut() else { continue };
-        blocks.retain(|block| !matches!(block["type"].as_str(), Some("thinking" | "redacted_thinking")));
+        blocks.retain(|block| {
+            !matches!(block["type"].as_str(), Some("thinking" | "redacted_thinking"))
+                && block["name"] != OPENROUTER_SEARCH
+                && block["text"] != ""
+        });
         // A message needs some content, and one gone from between two others would leave them out of order.
         if blocks.is_empty() {
             blocks.push(json!({"type": "text", "text": "(no words)"}));
@@ -278,23 +359,26 @@ fn respond(
     stop: &Arc<AtomicBool>,
     emit: &mut dyn FnMut(AgentEvent),
 ) -> Result<(Vec<Value>, String), AgentEvent> {
+    let (service, name) = (req.service, req.service.name());
+    let interrupted = |detail: &str| interrupted(service, detail);
     let mut pauses = BACKOFF.iter().copied();
     let events = loop {
-        let wire = post(http.clone(), format!("{}/messages", req.api), req.key.clone(), body.to_owned(), stop.clone());
-        match next(&wire, stop)? {
+        let url = format!("{}/messages", req.api);
+        let wire = post(http.clone(), service, url, req.key.clone(), body.to_owned(), stop.clone());
+        match next(service, &wire, stop)? {
             Wire::Open => break wire,
-            Wire::Refused { status: status @ (429 | 500 | 529), body, retry_after } => match pauses.next() {
+            Wire::Refused { status: status @ (429 | 500 | 503 | 529), body, retry_after } => match pauses.next() {
                 Some(time) => pause(retry_after.map_or(time, |s| Duration::from_secs(s.min(30))), stop)?,
-                None => return Err(refused(status, &body)),
+                None => return Err(refused(service, status, &body)),
             },
-            Wire::Refused { status, body, .. } => return Err(refused(status, &body)),
+            Wire::Refused { status, body, .. } => return Err(refused(service, status, &body)),
             Wire::Broken(error) => {
                 return Err(failure(
                     ErrorCode::AgentFailed,
-                    &format!("Couldn't reach Claude. Check the internet connection.\n{error}"),
+                    &format!("Couldn't reach {name}. Check the internet connection.\n{error}"),
                 ));
             }
-            _ => return Err(interrupted("Claude answered without a stream")),
+            _ => return Err(interrupted(&format!("{name} answered without a stream"))),
         }
     };
     let mut blocks: Vec<Value> = Vec::new();
@@ -302,18 +386,25 @@ fn respond(
     let mut reason = String::new();
     // The searches the panel shows; the code the web search runs to filter its results on Anthropic's side is not one.
     let mut searches: Vec<String> = Vec::new();
+    // OpenRouter's search sends no result: it is over once the answer goes on.
+    let mut searching: Option<Value> = None;
     loop {
-        let event = match next(&events, stop)? {
+        let event = match next(service, &events, stop)? {
             Wire::Event(event) => event,
             Wire::Broken(error) => return Err(interrupted(&error)),
             _ => return Err(interrupted("The stream ended before message_stop")),
         };
         let index = event["index"].as_u64().unwrap_or_default() as usize;
+        if matches!(event["type"].as_str(), Some("content_block_start" | "message_delta"))
+            && let Some(block) = searching.take()
+        {
+            emit(search(&block, ToolStatus::Done));
+        }
         match event["type"].as_str().unwrap_or_default() {
             "content_block_start" => {
                 let block = event["content_block"].clone();
                 if block["type"] == "server_tool_use" {
-                    log::info!("Claude used its server tool {}", block["name"]);
+                    log::info!("{name} used its server tool {}", block["name"]);
                 }
                 if block["type"] == "server_tool_use" && shown(&block) {
                     emit(search(&block, ToolStatus::Running));
@@ -361,19 +452,22 @@ fn respond(
                 }
                 if block["type"] == "server_tool_use" && shown(block) {
                     emit(search(block, ToolStatus::Running));
+                    if block["name"] == OPENROUTER_SEARCH {
+                        searching = Some(block.clone());
+                    }
                 }
             }
             "message_start" => {
-                log::info!("Claude {} usage at start: {}", event["message"]["model"], event["message"]["usage"])
+                log::info!("{name} {} usage at start: {}", event["message"]["model"], event["message"]["usage"])
             }
             "message_delta" => {
-                log::info!("Claude usage at end: {}", event["usage"]);
+                log::info!("{name} usage at end: {}", event["usage"]);
                 if let Some(stop_reason) = event["delta"]["stop_reason"].as_str() {
                     reason = stop_reason.to_owned();
                 }
             }
             "message_stop" => return Ok((blocks.into_iter().filter(|block| !block.is_null()).collect(), reason)),
-            "error" => return Err(problem(None, &event["error"])),
+            "error" => return Err(problem(service, None, &event["error"])),
             _ => {}
         }
     }
@@ -385,7 +479,7 @@ fn append(block: &mut Value, field: &str, text: &str) {
 }
 
 fn shown(block: &Value) -> bool {
-    matches!(block["name"].as_str(), Some("web_search" | "web_fetch"))
+    matches!(block["name"].as_str(), Some("web_search" | "web_fetch" | OPENROUTER_SEARCH))
 }
 
 fn search(block: &Value, status: ToolStatus) -> AgentEvent {
@@ -399,19 +493,24 @@ fn search(block: &Value, status: ToolStatus) -> AgentEvent {
 }
 
 /// Sends one request on its own thread, so the turn can stop without waiting for the network.
-fn post(http: ureq::Agent, url: String, key: String, body: String, stop: Arc<AtomicBool>) -> Receiver<Wire> {
+fn post(
+    http: ureq::Agent,
+    service: Service,
+    url: String,
+    key: String,
+    body: String,
+    stop: Arc<AtomicBool>,
+) -> Receiver<Wire> {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         if stop.load(Ordering::Acquire) {
             return;
         }
-        let response = http
-            .post(&url)
-            .header("x-api-key", key)
-            .header("anthropic-version", VERSION)
-            .header("anthropic-beta", BETAS)
-            .header("content-type", "application/json")
-            .send(body);
+        let mut request = service.sign(http.post(&url), &key).header("content-type", "application/json");
+        if service == Service::Anthropic {
+            request = request.header("anthropic-beta", BETAS);
+        }
+        let response = request.send(body);
         let mut response = match response {
             Ok(response) => response,
             Err(error) => return drop(tx.send(Wire::Broken(error.to_string()))),
@@ -437,7 +536,7 @@ fn post(http: ureq::Agent, url: String, key: String, body: String, stop: Arc<Ato
             } else if line.is_empty() && !data.is_empty() {
                 let wire = match serde_json::from_str(&std::mem::take(&mut data)) {
                     Ok(event) => Wire::Event(event),
-                    Err(error) => Wire::Broken(format!("Reading Claude's answer: {error}")),
+                    Err(error) => Wire::Broken(format!("Reading {}'s answer: {error}", service.name())),
                 };
                 if tx.send(wire).is_err() {
                     return;
@@ -449,7 +548,7 @@ fn post(http: ureq::Agent, url: String, key: String, body: String, stop: Arc<Ato
     rx
 }
 
-fn next(wire: &Receiver<Wire>, stop: &AtomicBool) -> Result<Wire, AgentEvent> {
+fn next(service: Service, wire: &Receiver<Wire>, stop: &AtomicBool) -> Result<Wire, AgentEvent> {
     let since = Instant::now();
     loop {
         if stop.load(Ordering::Acquire) {
@@ -458,7 +557,9 @@ fn next(wire: &Receiver<Wire>, stop: &AtomicBool) -> Result<Wire, AgentEvent> {
         match wire.recv_timeout(POLL) {
             Ok(wire) => return Ok(wire),
             Err(RecvTimeoutError::Timeout) if since.elapsed() < IDLE => {}
-            Err(RecvTimeoutError::Timeout) => return Err(interrupted("Claude sent nothing for 5 minutes")),
+            Err(RecvTimeoutError::Timeout) => {
+                return Err(interrupted(service, &format!("{} sent nothing for 5 minutes", service.name())));
+            }
             Err(RecvTimeoutError::Disconnected) => return Ok(Wire::End),
         }
     }
@@ -518,7 +619,7 @@ fn content(result: &Value) -> Vec<Value> {
 
 /// Every tool goes in every request, the same from the first, so the prompt cache and preserved thinking's check of
 /// the history hold; the ones not offered from the start wait with `defer_loading` until `addition` adds them.
-fn deferred(tools: &Value) -> Vec<Value> {
+fn deferred(tools: &Value, service: Service) -> Vec<Value> {
     let tools = tools.as_array().cloned().unwrap_or_default();
     let mut functions = functions(&tools);
     for (function, tool) in functions.iter_mut().zip(&tools) {
@@ -526,7 +627,20 @@ fn deferred(tools: &Value) -> Vec<Value> {
             function["defer_loading"] = json!(true);
         }
     }
-    functions.extend(self::functions(&[more("Anthropic")]));
+    functions.extend(self::functions(&[more(service.company())]));
+    functions
+}
+
+/// The tools the conversation has come to need by now, for a model that takes them only from the request's own list.
+fn so_far(tools: &Value, messages: &[Value], service: Service) -> Vec<Value> {
+    let needed = needed(tools, messages);
+    let offered = |tool: &&Value| always(tool) || needed.iter().any(|name| tool["name"] == *name);
+    let mut offered: Vec<Value> = tools.as_array().into_iter().flatten().filter(offered).cloned().collect();
+    offered.push(more(service.company()));
+    let mut functions = functions(&offered);
+    if searches(messages) {
+        functions.push(json!({"type": OPENROUTER_SEARCH, "parameters": {"max_results": 5}}));
+    }
     functions
 }
 
@@ -599,42 +713,59 @@ fn failure(code: ErrorCode, message: &str) -> AgentEvent {
     AgentEvent::Error { code, message: message.to_owned() }
 }
 
-fn interrupted(detail: &str) -> AgentEvent {
+fn interrupted(service: Service, detail: &str) -> AgentEvent {
     failure(
         ErrorCode::AgentFailed,
-        &format!("The connection to Claude broke off before the answer was complete.\n{detail}"),
+        &format!("The connection to {} broke off before the answer was complete.\n{detail}", service.name()),
     )
 }
 
-fn refused(status: u16, body: &str) -> AgentEvent {
+fn refused(service: Service, status: u16, body: &str) -> AgentEvent {
     let body: Value = serde_json::from_str(body).unwrap_or_default();
-    problem(Some(status), &body["error"])
+    problem(service, Some(status), &body["error"])
 }
 
 /// What an error means for the user, by Anthropic's documented error types
-/// (https://platform.claude.com/docs/en/api/errors).
-fn problem(status: Option<u16>, error: &Value) -> AgentEvent {
+/// (https://platform.claude.com/docs/en/api/errors), which OpenRouter answers with too.
+fn problem(service: Service, status: Option<u16>, error: &Value) -> AgentEvent {
     let kind = error["type"].as_str().unwrap_or_default();
     let message = error["message"].as_str().unwrap_or_default();
-    log::warn!("Claude refused a request: status {status:?}, type {kind}");
+    let (name, company, site) = (service.name(), service.company(), service.site());
+    log::warn!("{name} refused a request: status {status:?}, type {kind}");
+    let too_long = ["prompt is too long", "context length", "context window"].iter().any(|said| message.contains(said));
     match (kind, status) {
-        ("authentication_error" | "permission_error", _) | (_, Some(401 | 403)) => {
-            failure(ErrorCode::NotSignedIn, KEY_REFUSED)
-        }
-        ("rate_limit_error", _) | (_, Some(429)) => {
-            failure(ErrorCode::UsageLimit, "Your Anthropic account reached its rate limit. Try again in a minute.")
-        }
-        ("overloaded_error", _) | ("api_error", _) | (_, Some(500..)) => {
-            failure(ErrorCode::AgentFailed, "Claude isn't available just now. Try again in a few minutes.")
-        }
-        _ if message.contains("prompt is too long") => failure(ErrorCode::SessionGone, TOO_LONG),
-        _ if message.contains("credit balance") => failure(
-            ErrorCode::UsageLimit,
-            "Your Anthropic credit has run out. Add credit in the Claude Console, then try again.",
+        ("authentication_error", _) | (_, Some(401)) => failure(
+            ErrorCode::NotSignedIn,
+            &format!("{company} didn't accept the API key. Check it in Settings, AI for editing."),
         ),
-        _ if message.is_empty() => failure(ErrorCode::AgentFailed, "Claude refused the request without saying why."),
+        // OpenRouter refuses so what a key's own limit or the account's privacy settings rule out, and says which.
+        ("permission_error", _) | (_, Some(403)) if service == Service::Anthropic || message.is_empty() => failure(
+            ErrorCode::NotSignedIn,
+            &format!("{company} didn't accept the API key. Check it in Settings, AI for editing."),
+        ),
+        ("billing_error", _) | (_, Some(402)) => out_of_credit(company, site),
+        _ if message.contains("credit balance") => out_of_credit(company, site),
+        ("rate_limit_error", _) | (_, Some(429)) => failure(
+            ErrorCode::UsageLimit,
+            &format!("Your {company} account reached its rate limit. Try again in a minute."),
+        ),
+        ("overloaded_error" | "api_error", _) | (_, Some(500..)) => {
+            failure(ErrorCode::AgentFailed, &format!("{name} isn't available just now. Try again in a few minutes."))
+        }
+        _ if too_long => failure(
+            ErrorCode::SessionGone,
+            "This chat is longer than the AI can read. Start a new chat with your message; your edits stay in the project.",
+        ),
+        _ if message.is_empty() => {
+            failure(ErrorCode::AgentFailed, &format!("{name} refused the request without saying why."))
+        }
         _ => failure(ErrorCode::AgentFailed, &format!("{message}\nHTTP {}", status.unwrap_or_default())),
     }
+}
+
+fn out_of_credit(company: &str, site: &str) -> AgentEvent {
+    let message = format!("Your {company} credit has run out. Add credit on {site}, then try again.");
+    failure(ErrorCode::UsageLimit, &message)
 }
 
 fn http() -> ureq::Agent {
@@ -664,6 +795,21 @@ mod tests {
         ];
         let kept: Vec<String> = echoed(content).iter().map(|b| b["type"].as_str().unwrap().to_owned()).collect();
         assert_eq!(kept, ["text", "fallback", "thinking", "tool_use"]);
+    }
+
+    #[test]
+    fn a_chat_that_searched_through_openrouter_goes_on_with_another_model() {
+        let mut history = [
+            json!({"role": "user", "content": [{"type": "text", "text": "Which green?"}]}),
+            json!({"role": "assistant", "content": [
+                {"type": "server_tool_use", "id": "ws_1", "name": OPENROUTER_SEARCH, "input": {}},
+                {"type": "text", "text": ""},
+                {"type": "redacted_thinking", "data": "openrouter-server-tool.x"},
+                {"type": "text", "text": "#1ED760"},
+            ]}),
+        ];
+        forget_thinking(&mut history);
+        assert_eq!(history[1]["content"], json!([{"type": "text", "text": "#1ED760"}]));
     }
 
     #[test]

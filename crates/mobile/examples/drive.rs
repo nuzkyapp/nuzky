@@ -15,8 +15,8 @@
 //! With `--events` it also prints what the AI sheet hears: the AI's answer, its questions about models, what its runs
 //! changed and what it exported. `wait {"id":"ai:<turn>"}` waits until the AI answered a message, `sleep {"ms":500}`
 //! waits that long, `$question` stands for the last question's id and `$run` for the last run's. A debug build asks a
-//! test server on 127.0.0.1 instead of Anthropic with `NUZKY_ANTHROPIC_API` and `NUZKY_TEST_KEYCHAIN`, the file it
-//! keeps the key in.
+//! test server on 127.0.0.1 instead of Anthropic or OpenRouter with `NUZKY_ANTHROPIC_API` or `NUZKY_OPENROUTER_API`, and
+//! keeps the keys in files beside `NUZKY_TEST_KEYCHAIN` rather than in the keychain.
 
 use std::collections::HashMap;
 use std::ffi::{CStr, CString, c_char};

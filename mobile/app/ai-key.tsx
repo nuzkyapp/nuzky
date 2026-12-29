@@ -1,20 +1,41 @@
-import { useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter } from 'expo-router';
 import { useState } from 'react';
 import { ActivityIndicator, Alert, Linking, Platform, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
-import { forgetClaudeKey, setClaudeKey, useAi } from '../src/ai';
+import { NAMES, forgetKey, setKey as keepKey, useAi, type KeyProvider } from '../src/ai';
 import { message } from '../src/engine';
 import { useOnline } from '../src/settings';
 import { color, font } from '../src/theme';
 import { Button, FitSheet } from '../src/ui';
 
 const KEPT = Platform.OS === 'ios' ? "The key stays in this phone's keychain." : 'The key stays on this phone, encrypted.';
-const CONSOLE = 'https://platform.claude.com/settings/keys';
 
-export default function ClaudeKey() {
+const KEYS: Record<KeyProvider, { company: string; starts: string; bills: string; goes: string; get: string; url: string }> = {
+  claude: {
+    company: 'Anthropic',
+    starts: 'sk-ant-…',
+    bills: 'Claude edits with your Anthropic API key, and Anthropic bills your account for what it uses.',
+    goes: 'What you ask, the pictures you attach, the transcript and the frames Claude checks go to Anthropic.',
+    get: 'Get a key in the Claude Console',
+    url: 'https://platform.claude.com/settings/keys',
+  },
+  openrouter: {
+    company: 'OpenRouter',
+    starts: 'sk-or-…',
+    bills: 'The model you choose edits with your OpenRouter API key, and OpenRouter takes what it uses from your credit.',
+    goes: 'What you ask, the pictures you attach, the transcript and the frames the AI checks go to OpenRouter, which passes them to a company that runs the model.',
+    get: 'Get a key on OpenRouter',
+    url: 'https://openrouter.ai/settings/keys',
+  },
+};
+
+/** Adds, replaces or removes the user's API key for one AI. */
+export default function AiKey() {
+  const { provider } = useLocalSearchParams<{ provider: KeyProvider }>();
+  const { company, starts, bills, goes, get, url } = KEYS[provider];
   const router = useRouter();
   const { online } = useOnline();
-  const claude = useAi((s) => s.claude);
+  const kept = useAi((s) => s.keys?.[provider]);
   const [key, setKey] = useState('');
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -23,33 +44,32 @@ export default function ClaudeKey() {
     if (!key.trim() || checking) return;
     setChecking(true);
     setError(null);
-    const why = await setClaudeKey(key);
+    const why = await keepKey(provider, key);
     setChecking(false);
     if (why) setError(why);
     else router.back();
   };
 
   const remove = () =>
-    Alert.alert('Remove the API key?', 'AI stops editing with Claude until you add a key again.', [
+    Alert.alert('Remove the API key?', `AI stops editing with ${NAMES[provider]} until you add a key again.`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Remove',
         style: 'destructive',
-        onPress: () => forgetClaudeKey().catch((e) => Alert.alert("Couldn't remove the key", message(e))),
+        onPress: () => forgetKey(provider).catch((e) => Alert.alert("Couldn't remove the key", message(e))),
       },
     ]);
 
   return (
-    <FitSheet title="Claude">
+    <FitSheet title={NAMES[provider]}>
       <View style={styles.content}>
         <Text style={styles.body}>
-          Claude edits with your Anthropic API key, and Anthropic bills your account for what it uses. What you ask, the pictures you
-          attach, the transcript and the frames Claude checks go to Anthropic. {KEPT}
+          {bills} {goes} {KEPT}
         </Text>
-        {claude?.key ? (
+        {kept?.key ? (
           <View style={styles.kept}>
             <Text style={styles.keptLabel}>API key</Text>
-            <Text style={styles.keptValue}>{claude.hint}</Text>
+            <Text style={styles.keptValue}>{kept.hint}</Text>
           </View>
         ) : null}
         <View style={[styles.field, error && styles.fieldError]}>
@@ -59,7 +79,7 @@ export default function ClaudeKey() {
               setKey(text);
               setError(null);
             }}
-            placeholder={claude?.key ? 'New key' : 'sk-ant-…'}
+            placeholder={kept?.key ? 'New key' : starts}
             placeholderTextColor={color.muted}
             secureTextEntry
             autoCapitalize="none"
@@ -69,7 +89,7 @@ export default function ClaudeKey() {
             onSubmitEditing={save}
             editable={!checking}
             style={styles.input}
-            accessibilityLabel="Anthropic API key"
+            accessibilityLabel={`${company} API key`}
           />
           {checking && <ActivityIndicator color={color.accent} />}
         </View>
@@ -80,10 +100,10 @@ export default function ClaudeKey() {
           disabled={!key.trim() || checking || !online}
           onPress={save}
         />
-        <Pressable accessibilityRole="link" onPress={() => Linking.openURL(CONSOLE)} style={styles.secondary}>
-          <Text style={styles.link}>Get a key in the Claude Console</Text>
+        <Pressable accessibilityRole="link" onPress={() => Linking.openURL(url)} style={styles.secondary}>
+          <Text style={styles.link}>{get}</Text>
         </Pressable>
-        {claude?.key && (
+        {kept?.key && (
           <Pressable accessibilityRole="button" onPress={remove} style={[styles.secondary, styles.removeButton]}>
             <Text style={styles.remove}>Remove key</Text>
           </Pressable>

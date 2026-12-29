@@ -64,7 +64,7 @@ order you send them, so inspect_frames of what an edit changes goes in the same 
 /// OpenCode and an older Codex take them from the MCP server, and what they keep of them is theirs to decide.
 pub fn gets_whole(info: &AgentInfo, instructions: &str) -> bool {
     match info.id {
-        AgentId::ChatGpt | AgentId::Antigravity => true,
+        AgentId::ChatGpt | AgentId::OpenRouter | AgentId::Antigravity => true,
         AgentId::Claude => info.path.as_deref().is_some_and(|exe| claude::whole(exe, instructions)),
         AgentId::Codex => codex::defers(info.version.as_deref()),
         AgentId::Opencode => false,
@@ -263,7 +263,9 @@ impl Turn {
             AgentId::Claude => (claude::command(&req), req.cwd.clone()),
             AgentId::Opencode => (opencode::command(&req)?, req.cwd.clone()),
             AgentId::Codex => (codex::command(&req), req.cwd.clone()),
-            AgentId::ChatGpt => bail!("ChatGPT runs in Nuzky, not as a process"),
+            AgentId::ChatGpt | AgentId::OpenRouter => {
+                bail!("{} runs in Nuzky, not as a process", req.agent.name())
+            }
             AgentId::Antigravity => (antigravity::command(&req), antigravity::workspace(&req)?),
         };
         cmd.current_dir(&cwd);
@@ -336,7 +338,7 @@ impl Turn {
             AgentId::Opencode => Parser::OpenCode(opencode::Parser::new(&req)),
             AgentId::Codex => Parser::Codex(codex::Parser::new(pid).telling(&req)),
             AgentId::Antigravity => Parser::Antigravity(antigravity::Parser::new(pid, &req)),
-            AgentId::ChatGpt => unreachable!("refused above"),
+            AgentId::ChatGpt | AgentId::OpenRouter => unreachable!("refused above"),
         };
         std::thread::spawn(move || {
             let mut failed: Option<(ErrorCode, String)> = None;

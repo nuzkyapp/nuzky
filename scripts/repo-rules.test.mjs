@@ -24,7 +24,7 @@ const NETWORK = /\b(ureq|reqwest|tungstenite)::|\b(TcpStream|TcpListener|UdpSock
 // Each file that may reach the network, and what it may reach. A new one is the maintainer's decision.
 const REACHES_NETWORK = {
   'crates/account/src/lib.rs': 'account.nuzky.app, from the computer and the phone: sign-in, token renewal, sync of EDIT.md and caption styles, their history',
-  'crates/agent/src/anthropic.rs': "api.anthropic.com: the phone's AI panel on the user's own API key, the key check and Claude's answers",
+  'crates/agent/src/anthropic.rs': "api.anthropic.com and openrouter.ai: the phone's AI panel on the user's own API key for one of them, the key check and the AI's answers",
   'crates/agent/src/chatgpt.rs': 'api.openai.com: the AI panel ChatGPT model list and answers',
   'crates/chatgpt/src/lib.rs': 'auth.openai.com: Sign in with ChatGPT and token renewal',
   'crates/chatgpt/src/oauth.rs': 'auth.openai.com tokens, revocation and signing keys',

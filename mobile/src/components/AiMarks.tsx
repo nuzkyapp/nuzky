@@ -1,4 +1,5 @@
 import Svg, { Path } from 'react-native-svg';
+import type { AiProvider } from '../settings';
 import { BrandIcon } from './BrandIcons';
 
 const CHATGPT =
@@ -14,4 +15,12 @@ export function ChatGptMark({ size = 21, color = '#fff' }: { size?: number; colo
       <Path d={CHATGPT} fill={color} />
     </Svg>
   );
+}
+
+export const AI_TINTS: Record<AiProvider, string> = { claude: '#d97757', openrouter: '#64748b', chatgpt: '#10a37f' };
+
+/** The mark of an AI, as large as the others beside it at `size`. */
+export function AiMark({ provider, size = 18 }: { provider: AiProvider; size?: number }) {
+  if (provider === 'claude') return <ClaudeMark size={size} />;
+  return provider === 'openrouter' ? <BrandIcon name="openrouter" size={size} /> : <ChatGptMark size={size + 2} />;
 }

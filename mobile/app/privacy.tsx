@@ -19,7 +19,7 @@ export default function Privacy() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const status = useAi((s) => s.status);
-  const claude = useAi((s) => s.claude);
+  const keys = useAi((s) => s.keys);
   const account = useAccount((s) => s.status);
   useFocusEffect(
     useCallback(() => {
@@ -39,7 +39,13 @@ export default function Privacy() {
           <Row
             label="Claude"
             detail="Anthropic gets your messages, the pictures you attach, your style, the transcript and the frames Claude checks, with your API key."
-            value={claude?.key ? 'On' : 'Off'}
+            value={keys?.claude.key ? 'On' : 'Off'}
+            onPress={ai}
+          />
+          <Row
+            label="OpenRouter"
+            detail="OpenRouter, and a company that runs the model you choose there, gets your messages, the pictures you attach, your style, the transcript and the frames the AI checks, with your API key."
+            value={keys?.openrouter.key ? 'On' : 'Off'}
             onPress={ai}
           />
           <Row

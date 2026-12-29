@@ -67,11 +67,14 @@ export type ChatGptStatus =
   | { state: 'signedOut'; email: string | null; notice: 'ended' | 'notRevoked' | null }
   | { state: 'signedIn'; email: string | null; plan: boolean };
 
-/** Whether an Anthropic API key is kept in the keychain, with its last characters; never the key. */
-export type ClaudeStatus = { key: boolean; hint: string | null };
+/** The AIs that work on the user's own API key. */
+export type KeyProvider = Exclude<AiProvider, 'chatgpt'>;
 
-/** A saved or removed key, and whether that ended a Claude conversation. */
-type KeyChange = { status: ClaudeStatus; ended: boolean };
+/** Whether an API key is kept in the keychain for each, with its last characters; never the key. */
+export type AiKeys = Record<KeyProvider, { key: boolean; hint: string | null }>;
+
+/** A saved or removed key, and whether that ended a conversation on it. */
+type KeyChange = { keys: AiKeys; ended: boolean };
 
 export type AiModel = { slug: string; displayName: string; efforts: string[]; defaultEffort: string | null };
 
@@ -126,7 +129,7 @@ export type ChatItem =
 
 type AiState = {
   status: ChatGptStatus | null;
-  claude: ClaudeStatus | null;
+  keys: AiKeys | null;
   models: AiModel[] | null;
   modelsError: string | null;
   items: ChatItem[];
@@ -189,7 +192,7 @@ const NO_CHAT = { chat: null, pastCount: null, gone: null, items: [], next: null
 
 export const useAi = create<AiState>(() => ({
   status: null,
-  claude: null,
+  keys: null,
   models: null,
   modelsError: null,
   turn: null,
@@ -225,17 +228,26 @@ export { AI_EDITING } from './editor/state';
 
 export const planReady = (status: ChatGptStatus | null) => status?.state === 'signedIn' && status.plan;
 
-export const isClaude = (model: string | null) => !!model?.startsWith('claude-');
-export const CLAUDE_DEFAULT = 'claude-opus-5-5';
-export const providerOf = (model: string | null): AiProvider => (isClaude(model) ? 'claude' : 'chatgpt');
+/** Whose a model is; OpenRouter names one by its company too, as in `openai/gpt-6.2-sol`. */
+export const providerOf = (model: string | null): AiProvider =>
+  model?.includes('/') ? 'openrouter' : model?.startsWith('claude-') ? 'claude' : 'chatgpt';
 
-/** Whether AI can edit: a Claude key is kept or ChatGPT lets Nuzky use the plan. */
-export const aiReady = (s: Pick<AiState, 'status' | 'claude'>) => !!s.claude?.key || planReady(s.status);
+/** What an AI edits with until its models are listed. */
+const DEFAULTS: Record<AiProvider, string | null> = {
+  claude: 'claude-opus-5-5',
+  openrouter: 'anthropic/claude-opus-5.6',
+  chatgpt: null,
+};
 
-export const providerReady = (provider: AiProvider, s: Pick<AiState, 'status' | 'claude'> = useAi.getState()) =>
-  provider === 'claude' ? !!s.claude?.key : planReady(s.status);
+export const PROVIDERS: AiProvider[] = ['claude', 'openrouter', 'chatgpt'];
 
-export const NAMES: Record<AiProvider, string> = { claude: 'Claude', chatgpt: 'ChatGPT' };
+export const providerReady = (provider: AiProvider, s: Pick<AiState, 'status' | 'keys'> = useAi.getState()) =>
+  provider === 'chatgpt' ? !!planReady(s.status) : !!s.keys?.[provider].key;
+
+/** Whether AI can edit: a key is kept or ChatGPT lets Nuzky use the plan. */
+export const aiReady = (s: Pick<AiState, 'status' | 'keys'>) => PROVIDERS.some((provider) => providerReady(provider, s));
+
+export const NAMES: Record<AiProvider, string> = { claude: 'Claude', openrouter: 'OpenRouter', chatgpt: 'ChatGPT' };
 
 /** Who edits with the chosen model, for the AI panel's header. */
 export const providerName = (model: string | null) => NAMES[providerOf(model)];
@@ -245,48 +257,48 @@ let account = 0;
 
 export async function loadStatus(renew = false) {
   const asked = account;
-  const [status, claude] = await Promise.all([
+  const [status, keys] = await Promise.all([
     result<ChatGptStatus>('chatgptStatus', { renew }),
-    call<ClaudeStatus>('claudeStatus').catch(() => null),
+    call<AiKeys>('aiKeys').catch(() => null),
   ]);
-  if (asked === account) set({ status, claude });
+  if (asked === account) set({ status, keys });
 }
 
-/** Another key ended Claude's conversations, as none is sent on under another one; what they show stays in Past chats. */
-function keyChanged({ status: claude, ended }: KeyChange) {
+/** Another key ended the conversations of its AI, as none is sent on under another one; what they show stays in Past chats. */
+function keyChanged(provider: KeyProvider, { keys, ended }: KeyChange) {
   account++;
-  set({ claude, models: null });
+  set({ keys, models: null });
   if (!ended) return;
   const { chat, items } = useAi.getState();
-  if (providerOf(useSettings.getState().aiModel) === 'claude' && (chat || items.length > 0)) set({ ...NO_CHAT, turn: null });
+  if (providerOf(useSettings.getState().aiModel) === provider && (chat || items.length > 0)) set({ ...NO_CHAT, turn: null });
 }
 
 let lastKeyChange: Promise<unknown> = Promise.resolve();
 
 /** Each change waits for the one before, so a key still being checked is never kept after it was removed or replaced. */
-function changeKey(change: () => Promise<KeyChange>): Promise<void> {
+function changeKey(provider: KeyProvider, change: () => Promise<KeyChange>): Promise<void> {
   const changed = lastKeyChange.then(async () => {
     await saved;
-    keyChanged(await change());
+    keyChanged(provider, await change());
   });
   lastKeyChange = changed.catch(() => {});
   return changed;
 }
 
-/** Keeps the key once Anthropic accepts it and edits with Claude from then on; resolves with why it did not work, or null. */
-export async function setClaudeKey(key: string): Promise<string | null> {
+/** Keeps the key once its company accepts it and edits with that AI from then on; resolves with why it did not work, or null. */
+export async function setKey(provider: KeyProvider, key: string): Promise<string | null> {
   try {
-    await changeKey(() => result('claudeSetKey', { key }));
+    await changeKey(provider, () => result('aiSetKey', { provider, key }));
   } catch (e) {
     return message(e);
   }
-  editWith('claude');
+  editWith(provider);
   await loadModels();
   return null;
 }
 
-export async function forgetClaudeKey() {
-  await changeKey(() => call('claudeForget'));
+export async function forgetKey(provider: KeyProvider) {
+  await changeKey(provider, () => call('aiForgetKey', { provider }));
   await loadModels();
 }
 
@@ -296,7 +308,7 @@ export async function signIn(anotherAccount = false): Promise<string | null> {
   if (job.error) return job.cancelled || job.error.startsWith('CANCELLED') ? null : message(job.error);
   account++;
   set((s) => ({ status: job.result, models: null, gone: s.gone === 'notSetUp' ? null : s.gone }));
-  if (isClaude(useSettings.getState().aiModel)) setSettings({ aiModel: null });
+  if (providerOf(useSettings.getState().aiModel) !== 'chatgpt') setSettings({ aiModel: null });
   loadModels().catch(() => {});
   return null;
 }
@@ -358,7 +370,7 @@ export function editWith(provider: AiProvider) {
   if (useAi.getState().turn) return say(WAIT);
   const listed = useAi.getState().models?.filter((m) => providerOf(m.slug) === provider) ?? [];
   const last = listed.find((m) => m.slug === aiChoices[provider]?.model);
-  setSettings({ aiModel: (last ?? listed[0])?.slug ?? (provider === 'claude' ? CLAUDE_DEFAULT : null) });
+  setSettings({ aiModel: (last ?? listed[0])?.slug ?? DEFAULTS[provider] });
 }
 
 // Another AI does not know the conversation, so it starts a new one; the draft stays.
@@ -600,7 +612,7 @@ export const AT_ONCE = 2;
 
 /** Why several agents cannot work on the next message, or null. */
 export const teamBlocked = (model = useSettings.getState().aiModel) =>
-  isClaude(model) ? null : 'Several agents work only with Claude for now, not with ChatGPT.';
+  providerOf(model) === 'claude' ? null : 'Several agents work only with Claude on an Anthropic API key for now.';
 
 /** The chat ends with the error that it grew too long. */
 export const longChat = (items: ChatItem[]) => {

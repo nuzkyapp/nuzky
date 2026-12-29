@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { aiReady as canEdit, isClaude, loadStatus, useAi } from '../src/ai';
+import { aiReady as canEdit, loadStatus, NAMES, providerOf, useAi } from '../src/ai';
 import { DownloadProgress, DownloadStopped, describe, useSpeechDownload } from '../src/components/SpeechDownload';
 import { VisionProgress, VisionStopped, useVisionDownload } from '../src/components/VisionDownload';
 import {
@@ -33,9 +33,9 @@ export default function Setup() {
   const [opening, setOpening] = useState(false);
   const ready = modelReady(speech, speechModel, exactTiming);
   const status = useAi((s) => s.status);
-  const claude = useAi((s) => s.claude);
-  const aiModel = useSettings((s) => s.aiModel);
-  const aiReady = canEdit({ status, claude });
+  const keys = useAi((s) => s.keys);
+  const provider = useSettings((s) => providerOf(s.aiModel));
+  const aiReady = canEdit({ status, keys });
 
   useEffect(() => {
     refreshModels().catch(() => {});
@@ -131,8 +131,8 @@ export default function Setup() {
               <Text style={styles.stepDetail}>
                 {!aiReady
                   ? 'Tell it what to cut in your own words'
-                  : isClaude(aiModel) && claude?.key
-                    ? `Claude · API key ${claude.hint ?? ''}`
+                  : provider !== 'chatgpt' && keys?.[provider].key
+                    ? `${NAMES[provider]} · API key ${keys[provider].hint ?? ''}`
                     : status?.state === 'signedIn' && status.email
                       ? `ChatGPT · ${status.email}`
                       : 'ChatGPT'}

@@ -130,6 +130,7 @@ pub async fn agent_models(agent: AgentId) -> CmdResult<Vec<AgentModel>> {
                 .ok_or_else(|| "MODELS_FAILED: Couldn't list OpenCode's models. Try again.".into())
         }
         AgentId::ChatGpt => chatgpt::chatgpt().models().map_err(err),
+        AgentId::OpenRouter => Err("MODELS_FAILED: OpenRouter works only in Nuzky on the phone.".into()),
         // Without a PATH, as in a turn: signed out, agy would open the browser at Google's sign-in and wait.
         AgentId::Antigravity => {
             let failed = "MODELS_FAILED: Couldn't list Gemini's models. Sign in to Antigravity CLI in a terminal, then try again.";
