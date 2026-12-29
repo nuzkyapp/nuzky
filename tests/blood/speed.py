@@ -116,7 +116,8 @@ def make():
            "-ar", "48000", "-t", MINUTES * 60, talk)
     stored.unlink()
     ffmpeg("-f", "lavfi", "-i", "testsrc2=s=1080x1350,hue=h=40", "-frames:v", "1", photo)
-    os.environ["NUZKY_JOURNEY"] = str(KEPT)
+    folder = pathlib.Path(tempfile.mkdtemp(prefix="nuzky-speed-", dir="/private/tmp"))
+    os.environ["NUZKY_JOURNEY"] = str(folder)
     with Person() as app:
         app.begin(talk, photo, ROOT / "assets/sounds/dancing.ogg")
         asset = {a["name"]: a["id"] for a in app.project["assets"]}
@@ -130,8 +131,11 @@ def make():
                  *[{"type": "addOverlay", "assetId": asset["photo.png"], "startUs": length * k // 12, "durationUs": 4 * SECOND} for k in range(12)])
         app.until("what runs", lambda s: not any(j["status"] == "running" for j in s["jobs"]), 600)
         app.saved()
-        (KEPT / "path").write_text(str(app.path))
+        (KEPT / "path").write_text(str(app.path.relative_to(app.folder)))
         app.leave()
+    shutil.rmtree(app.folder / "run", ignore_errors=True)
+    shutil.move(app.folder, KEPT / "app")
+    folder.rmdir()
     (KEPT / "ready").touch()
 
 
@@ -143,8 +147,7 @@ def person(app_with=True):
     if app_with:
         shutil.rmtree(app.folder)
         subprocess.run(["cp", "-c", "-R", KEPT / "app", app.folder], check=True)
-        kept = pathlib.Path((KEPT / "path").read_text())
-        app.path = app.folder / kept.relative_to(KEPT / "app") if kept.is_relative_to(KEPT / "app") else kept
+        app.path = app.folder / (KEPT / "path").read_text()
     return app
 
 
