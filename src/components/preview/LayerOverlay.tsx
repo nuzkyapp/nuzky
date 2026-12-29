@@ -5,7 +5,7 @@ import { followPointer } from "../../lib/drag";
 import { NO_FLIPS, flipCrop, flipMask, flipsOf, type Flips } from "../../lib/flip";
 import { NO_CROP } from "../../lib/presets";
 import { onLayer, shapeHit, type Pt, type ShapeHit } from "../../lib/hit";
-import { EDGE_CORNERS, centreOf, cropDrag, guidesOf, rotateAbout, snapBy, stretchDrag, type Edge, type Guides, type ShapeSize } from "../../lib/layerBox";
+import { EDGE_CORNERS, centreOf, cropDrag, guidesOf, rotateAbout, snapBy, stretchDrag, turnHandle, type Edge, type Guides, type ShapeSize, type TurnHandle } from "../../lib/layerBox";
 import { masksOf } from "../../lib/keyframes";
 import { maskOutline } from "../../lib/mask";
 import { useHeldMask } from "../../lib/maskUi";
@@ -19,6 +19,7 @@ type Mode = "move" | "scale" | "rotate" | Edge;
 const HANDLE = 9;
 const CROP_BAR = 18;
 const ROTATE_GAP = 24;
+const ROTATE_CLEAR = 16;
 const SNAP_SCREEN_PX = 6;
 /** How far a press may shake, in screen pixels, before it moves the layer; a double click shakes too. */
 const SHAKE = 3;
@@ -46,6 +47,8 @@ interface Gesture {
   frame: Pt[];
   start: Pt;
   key: string;
+  /** The round handle a rotation holds, in canvas pixels; it stays under the pointer. */
+  turn?: TurnHandle;
 }
 
 /**
@@ -95,7 +98,7 @@ export interface LayerSource {
 
 /**
  * Selection box over the preview frame: click selects the top-most layer under the pointer,
- * dragging moves it, corners scale it, the top handle rotates it (Shift snaps to 15°). On videos and
+ * dragging moves it, corners scale it, the round handle rotates it (Shift snaps to 15°). On videos and
  * images the bars in the middle of each edge crop that edge; on shapes they stretch it, keeping its outline as wide.
  * A double click on a video or an image opens its crop. Moving, scaling, cropping and stretching snap the box to the edges and middle of the frame.
  * Draws nothing while the engine reports no layer bounds.
@@ -196,7 +199,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
   const { canvas, bounds } = source;
   const locked = useAiLocked();
   const ref = useRef<HTMLDivElement>(null);
-  const [live, setLive] = useState<{ corners: Pt[]; frame?: Pt[]; guides: Guides } | null>(null);
+  const [live, setLive] = useState<{ corners: Pt[]; frame?: Pt[]; guides: Guides; turn?: TurnHandle } | null>(null);
   // Ends the running gesture's window listeners and frame request; also called on unmount.
   const stop = useRef<(() => void) | null>(null);
   // The gesture outlives renders; it reads the source as it is now.
@@ -212,7 +215,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
   };
 
   /** Changed transform fields, box and guides for the pointer at `p` during gesture `g`. */
-  const solve = (g: Gesture, p: Pt, shift: boolean): { patch: Partial<Transform>; size?: Partial<ShapeSize>; corners: Pt[]; guides: Guides } => {
+  const solve = (g: Gesture, p: Pt, shift: boolean): { patch: Partial<Transform>; size?: Partial<ShapeSize>; corners: Pt[]; guides: Guides; turn?: TurnHandle } => {
     // The layer scales and turns about the centre of the whole picture, which a crop moves off the box's centre.
     const pivot = centreOf(g.frame);
     const size: Pt = [canvas.width, canvas.height];
@@ -223,6 +226,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
     // How far each corner moves per unit of the gesture; a rotation does not snap.
     const each = (v: Pt) => g.corners.map(() => v);
     let vel = each([0, 0]);
+    let turn: TurnHandle | undefined;
     if (g.mode === "move") {
       const shifted = (dx: number, dy: number) => g.corners.map(([x, y]): Pt => [x + dx, y + dy]);
       let dx = p[0] - g.start[0];
@@ -245,7 +249,9 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
       rot = ((((rot + 180) % 360) + 360) % 360) - 180;
       if (shift) rot = Math.round(rot / 15) * 15;
       t.rotation = Math.round(rot * 10) / 10;
-      corners = g.corners.map((q) => rotateAbout(q, pivot, t.rotation - g.base.rotation));
+      const turned = (q: Pt) => rotateAbout(q, pivot, t.rotation - g.base.rotation);
+      corners = g.corners.map(turned);
+      turn = g.turn && { from: turned(g.turn.from), at: turned(g.turn.at) };
     } else {
       const base = { ...g.base, crop: flipCrop(g.base.crop ?? NO_CROP, g.flips) };
       const drag = { edge: g.mode, corners: g.corners, frame: g.frame, base, from: g.start };
@@ -254,7 +260,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
       return { patch: { crop: flipCrop(crop, g.flips) }, corners, guides };
     }
     const patch = g.mode === "move" ? { x: t.x, y: t.y } : g.mode === "scale" ? { scale: t.scale } : { rotation: t.rotation };
-    return { patch, corners, guides: guidesOf(corners, vel, size, g.mode === "move") };
+    return { patch, corners, guides: guidesOf(corners, vel, size, g.mode === "move"), turn };
   };
 
   const run = (g: Gesture, initial: { x: number; y: number; shift: boolean }) => {
@@ -267,9 +273,9 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
       if (!ref.current) return;
       const to = toCanvas(latest.x, latest.y);
       if (g.mode === "move" && !lastEdit && Math.hypot(to[0] - g.start[0], to[1] - g.start[1]) * k < SHAKE) return;
-      const { patch, size, corners, guides } = solve(g, to, latest.shift);
+      const { patch, size, corners, guides, turn } = solve(g, to, latest.shift);
       // While cropping, a dashed outline shows the whole layer.
-      setLive({ corners, frame: g.mode in NO_CROP && !g.shape ? g.frame : undefined, guides });
+      setLive({ corners, frame: g.mode in NO_CROP && !g.shape ? g.frame : undefined, guides, turn });
       lastEdit = size && src.current.stretch ? src.current.stretch(g.clipId, size, patch, g.key) : src.current.change(g.clipId, patch, g.key);
     };
     const halt = () => {
@@ -371,11 +377,11 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
     if (g) run(g, latest);
   };
 
-  const onHandle = (mode: Mode, b: LayerBounds) => (e: React.PointerEvent) => {
+  const onHandle = (mode: Mode, b: LayerBounds, turn?: TurnHandle) => (e: React.PointerEvent) => {
     if (e.button !== 0 || src.current.locked()) return;
     e.stopPropagation();
     const g = begin(mode, b, e);
-    if (g) run(g, { x: e.clientX, y: e.clientY, shift: e.shiftKey });
+    if (g) run({ ...g, turn }, { x: e.clientX, y: e.clientY, shift: e.shiftKey });
   };
 
   const selected = source.selected === null ? undefined : bounds.find((b) => b.clipId === source.selected);
@@ -393,28 +399,19 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
   const frameClip = selected ? (selected.frame as Pt[]).map(([x, y]) => `${x * k},${y * k}`).join(" ") : "";
   // Visible preview area in overlay coordinates; the preview clips everything outside it.
   const pad = HANDLE / 2 + 1;
-  const visible = (p: Pt) => p[0] >= -bleed.x + pad && p[0] <= width + bleed.x - pad && p[1] >= -bleed.y + pad && p[1] <= height + bleed.y - pad;
   const pin = (p: Pt): Pt => [
     Math.max(-bleed.x + pad, Math.min(width + bleed.x - pad, p[0])),
     Math.max(-bleed.y + pad, Math.min(height + bleed.y - pad, p[1])),
   ];
-  // Rotation handle sits above the middle of the top edge, along the box's own "up", only where the
-  // preview area has room for it there; a layer filling the canvas turns in the inspector.
-  const top = screen && ([(screen[0][0] + screen[1][0]) / 2, (screen[0][1] + screen[1][1]) / 2] as Pt);
-  const c = screen && centreOf(screen);
-  const up =
-    top &&
-    c &&
-    (() => {
-      const len = Math.hypot(top[0] - c[0], top[1] - c[1]) || 1;
-      const out: Pt = [top[0] + ((top[0] - c[0]) / len) * ROTATE_GAP, top[1] + ((top[1] - c[1]) / len) * ROTATE_GAP];
-      return visible(out) ? out : null;
-    })();
+  const times = (p: Pt, by: number): Pt => [p[0] * by, p[1] * by];
+  const turn = live?.turn
+    ? { from: pin(times(live.turn.from, k)), at: pin(times(live.turn.at, k)) }
+    : screen && turnHandle(screen, selected && !live ? times(centreOf(selected.frame as Pt[]), k) : null, pin, ROTATE_GAP, ROTATE_CLEAR);
   const guide = "pointer-events-none absolute bg-warn shadow-[0_0_0_1px_rgba(0,0,0,0.55)]";
 
   return (
     <div ref={ref} className="absolute inset-0" style={{ cursor: selected && !locked ? "move" : "default" }} onPointerDown={onPointerDown} onDoubleClick={onDoubleClick} data-testid="layer-overlay">
-      {screen && selected && !source.hidden && top && (
+      {screen && selected && !source.hidden && (
         <>
           <svg className="pointer-events-none absolute inset-0 overflow-visible" width={width} height={height}>
             {live?.frame && (
@@ -430,7 +427,7 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
               return closed ? <polygon key={i} {...look} /> : <polyline key={i} clipPath={`url(#layer-frame-${selected.clipId})`} {...look} />;
             })}
             <polygon points={screen.map((p) => p.join(",")).join(" ")} fill="none" stroke="var(--color-fg)" strokeOpacity={held < 0 ? 0.9 : 0.45} strokeWidth={1} />
-            {held < 0 && up && <line x1={top[0]} y1={top[1]} x2={up[0]} y2={up[1]} stroke="var(--color-fg)" strokeOpacity={0.72} strokeWidth={1} />}
+            {handles && turn && <line x1={turn.from[0]} y1={turn.from[1]} x2={turn.at[0]} y2={turn.at[1]} stroke="var(--color-fg)" strokeOpacity={0.72} strokeWidth={1} />}
           </svg>
           {/* Over the box's outline, which would hide a guide on the frame's edge. */}
           {live?.guides.x.map((x) => <div key={`x${x}`} data-guide="x" className={`${guide} inset-y-0 w-px`} style={{ left: Math.min(width - 1, Math.max(0, x * k - 0.5)) }} />)}
@@ -471,13 +468,13 @@ export function LayerBox({ width, height, bleed, source }: { width: number; heig
                 />
               );
             })}
-          {handles && up && <div
+          {handles && turn && <div
             role="presentation"
             title="Rotate (Shift snaps to 15°)"
             data-handle="rotate"
-            onPointerDown={onHandle("rotate", selected)}
+            onPointerDown={onHandle("rotate", selected, { from: times(turn.from, 1 / k), at: times(turn.at, 1 / k) })}
             className="absolute rounded-full border border-black/60 bg-fg"
-            style={{ left: up[0] - 5.5, top: up[1] - 5.5, width: 11, height: 11, cursor: "grab" }}
+            style={{ left: turn.at[0] - 5.5, top: turn.at[1] - 5.5, width: 11, height: 11, cursor: "grab" }}
           />}
         </>
       )}
