@@ -1,5 +1,5 @@
-//! The AI panel on the phone: Claude on the user's Anthropic API key, or ChatGPT on the user's plan, signed in with
-//! `crates/chatgpt`, editing the open project with Nuzky's tools in the engine through the desktop's AI panel
+//! The AI panel on the phone: Claude on the user's Anthropic API key, a model of OpenRouter on the user's key there, or
+//! ChatGPT on the user's plan, signed in with `crates/chatgpt`, editing the open project with Nuzky's tools in the engine through the desktop's AI panel
 //! (`nuzky_core::agent_panel`). Its turns stream to the shell as `agent` events; the shell gets the status, never a
 //! token or the key once it is kept in the keychain.
 
@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use nuzky_agent::{
-    ANTHROPIC_API, AgentEvent, AgentId, Asked, ChatGptRequest, ClaudeRequest, Message, Tools, Turn, check_claude_key,
+    AgentEvent, AgentId, Asked, ChatGptRequest, ClaudeRequest, Message, Service, Tools, Turn, check_key,
 };
 use nuzky_chatgpt::ChatGpt;
 use nuzky_core::agent_panel::{
@@ -75,71 +75,112 @@ pub fn sign_out() -> Result<Value> {
     Ok(serde_json::to_value(chatgpt().sign_out()?)?)
 }
 
-/// The user's Anthropic API key in the keychain.
-const CLAUDE_KEY: Entry = Entry { name: "Claude", host_id: "api key" };
-
 /// Claude's models the panel offers, each with the efforts it takes; medium suits editing with many tool calls.
 const CLAUDE_MODELS: [(&str, &str); 2] =
     [("claude-opus-5-5", "Claude Opus 5.5"), ("claude-sonnet-5-5", "Claude Sonnet 5.5")];
+const CLAUDE_EFFORTS: &[&str] = &["low", "medium", "high", "xhigh"];
 
-/// Anthropic and where its key is kept. Debug builds can talk to a test server on 127.0.0.1 (`NUZKY_ANTHROPIC_API`) with
-/// the key in a file (`NUZKY_TEST_KEYCHAIN`), as the desktop's can to one for ChatGPT.
-fn anthropic() -> (String, Vault) {
+/// OpenRouter's models the panel offers, each with the efforts it takes: ones that call tools, look at pictures and
+/// answer the Messages API there (https://openrouter.ai/api/v1/models).
+const OPENROUTER_MODELS: [(&str, &str, &[&str]); 8] = [
+    ("anthropic/claude-opus-5.6", "Claude Opus 5.6", CLAUDE_EFFORTS),
+    ("anthropic/claude-sonnet-5.6", "Claude Sonnet 5.6", CLAUDE_EFFORTS),
+    ("anthropic/claude-haiku-5.5", "Claude Haiku 5.5", CLAUDE_EFFORTS),
+    ("openai/gpt-6.3-astra", "GPT-6.3 Astra", CLAUDE_EFFORTS),
+    ("openai/gpt-6.2-sol", "GPT-6.2 Sol", CLAUDE_EFFORTS),
+    ("google/gemini-4-neon", "Gemini 4 Neon", CLAUDE_EFFORTS),
+    ("moonshotai/kimi-k3.2-flash", "Kimi K3.2 Flash", CLAUDE_EFFORTS),
+    ("z-ai/glm-5.4", "GLM 5.4", &["low", "high"]),
+];
+
+/// The services the user can add an API key for.
+const SERVICES: [Service; 2] = [Service::Anthropic, Service::OpenRouter];
+
+/// The service the shell names as it does the AI of a chat.
+pub fn service(provider: AgentId) -> Result<Service> {
+    SERVICES.into_iter().find(|service| service.agent() == provider).context("This AI has no API key")
+}
+
+/// A service's key in the keychain.
+fn entry(service: Service) -> Entry<'static> {
+    Entry { name: service.name(), host_id: "api key" }
+}
+
+/// Where a service answers and where its key is kept. Debug builds can talk to a test server on 127.0.0.1
+/// (`NUZKY_ANTHROPIC_API`, `NUZKY_OPENROUTER_API`) with each key in a file beside `NUZKY_TEST_KEYCHAIN`, as the desktop's can
+/// to one for ChatGPT.
+fn reach(service: Service) -> (String, Vault) {
     #[cfg(debug_assertions)]
-    if let (Ok(api), Some(keys)) = (std::env::var("NUZKY_ANTHROPIC_API"), std::env::var_os("NUZKY_TEST_KEYCHAIN"))
-        && api.starts_with("http://127.0.0.1:")
     {
-        return (api, Vault::File(keys.into()));
+        let api = match service {
+            Service::Anthropic => "NUZKY_ANTHROPIC_API",
+            Service::OpenRouter => "NUZKY_OPENROUTER_API",
+        };
+        if let Some(mut keys) = std::env::var_os("NUZKY_TEST_KEYCHAIN") {
+            keys.push(format!(".{}", service.name().to_lowercase()));
+            let api = std::env::var(api).ok().filter(|api| api.starts_with("http://127.0.0.1:"));
+            return (api.unwrap_or_else(|| service.api().to_owned()), Vault::File(keys.into()));
+        }
     }
-    (ANTHROPIC_API.to_owned(), Vault::Keychain)
+    (service.api().to_owned(), Vault::Keychain)
 }
 
-fn claude_key() -> Result<Option<String>> {
-    anthropic().1.load(CLAUDE_KEY)
+fn key(service: Service) -> Result<Option<String>> {
+    reach(service).1.load(entry(service))
 }
 
-/// Whether a key is kept, with its last characters so the user can tell which one.
-pub fn claude_status() -> Result<Value> {
-    let key = claude_key()?;
-    let hint = key.as_deref().map(|key| format!("…{}", &key[key.len().saturating_sub(4)..]));
-    Ok(json!({ "key": key.is_some(), "hint": hint }))
+/// Whether a key is kept for each service, with its last characters so the user can tell which one.
+pub fn keys() -> Result<Value> {
+    let mut all = json!({});
+    for service in SERVICES {
+        let key = key(service)?;
+        let hint = key.as_deref().map(|key| format!("…{}", &key[key.len().saturating_sub(4)..]));
+        all[json!(service.agent()).as_str().unwrap_or_default()] = json!({ "key": key.is_some(), "hint": hint });
+    }
+    Ok(all)
 }
 
-/// Keeps a key once Anthropic accepts it.
-pub fn claude_set_key(key: &str) -> Result<Value> {
+/// Keeps a key once its service accepts it.
+pub fn set_key(service: Service, key: &str) -> Result<Value> {
     let key = key.trim();
-    anyhow::ensure!(
-        key.starts_with("sk-ant-") && key.is_ascii(),
-        "That isn't an Anthropic API key. It starts with sk-ant-."
-    );
-    let (api, vault) = anthropic();
-    check_claude_key(&api, key).map_err(anyhow::Error::msg)?;
-    let ended = end_claude()?;
-    vault.save(CLAUDE_KEY, &key)?;
-    Ok(json!({ "status": claude_status()?, "ended": ended }))
+    let (what, start) = match service {
+        Service::Anthropic => ("an Anthropic", "sk-ant-"),
+        Service::OpenRouter => ("an OpenRouter", "sk-or-"),
+    };
+    anyhow::ensure!(key.starts_with(start) && key.is_ascii(), "That isn't {what} API key. It starts with {start}.");
+    let (api, vault) = reach(service);
+    check_key(service, &api, key).map_err(anyhow::Error::msg)?;
+    let ended = end_chats(service)?;
+    vault.save(entry(service), &key)?;
+    Ok(json!({ "keys": keys()?, "ended": ended }))
 }
 
-pub fn claude_forget() -> Result<Value> {
-    let ended = end_claude()?;
-    anthropic().1.delete(CLAUDE_KEY)?;
-    Ok(json!({ "status": claude_status()?, "ended": ended }))
+pub fn forget_key(service: Service) -> Result<Value> {
+    let ended = end_chats(service)?;
+    reach(service).1.delete(entry(service))?;
+    Ok(json!({ "keys": keys()?, "ended": ended }))
 }
 
-/// Ends Claude's conversations, the saved ones too, as one begun under a key is never sent on under another or none;
-/// says whether one was going on. What they show stays to read, and ChatGPT's go on.
-fn end_claude() -> Result<bool> {
-    let ended = PANEL.end(|agent| agent == AgentId::Claude);
-    forget_saved(trash::chats(&nuzky_session::store::data_dir()), AgentId::Claude)?;
+/// Ends the service's conversations, the saved ones too, as one begun under a key is never sent on under another or
+/// none; says whether one was going on. What they show stays to read, and the other AIs' go on.
+fn end_chats(service: Service) -> Result<bool> {
+    let ended = PANEL.end(|agent| agent == service.agent());
+    forget_saved(trash::chats(&nuzky_session::store::data_dir()), service.agent())?;
     Ok(ended)
 }
 
-/// Claude's models when a key is kept, then ChatGPT's when signed in.
+/// Claude's models and OpenRouter's when their key is kept, then ChatGPT's when signed in.
 pub fn models() -> Result<Value> {
+    let model = |slug: &str, name: &str, efforts: &[&str]| {
+        let default = if efforts.contains(&"medium") { "medium" } else { efforts[0] };
+        json!({ "slug": slug, "displayName": name, "efforts": efforts, "defaultEffort": default })
+    };
     let mut list: Vec<Value> = Vec::new();
-    if claude_key()?.is_some() {
-        list.extend(CLAUDE_MODELS.iter().map(|(slug, name)| {
-            json!({ "slug": slug, "displayName": name, "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium" })
-        }));
+    if key(Service::Anthropic)?.is_some() {
+        list.extend(CLAUDE_MODELS.iter().map(|(slug, name)| model(slug, name, CLAUDE_EFFORTS)));
+    }
+    if key(Service::OpenRouter)?.is_some() {
+        list.extend(OPENROUTER_MODELS.iter().map(|(slug, name, efforts)| model(slug, name, efforts)));
     }
     match chatgpt().models() {
         Ok(models) => list.extend(serde_json::to_value(models)?.as_array().cloned().unwrap_or_default()),
@@ -149,15 +190,19 @@ pub fn models() -> Result<Value> {
     Ok(Value::from(list))
 }
 
-fn is_claude(model: &str) -> bool {
-    model.starts_with("claude-")
+/// The service that runs `model` on the user's key; none for ChatGPT's. OpenRouter names a model by its company too.
+fn service_of(model: &str) -> Option<Service> {
+    if model.contains('/') {
+        return Some(Service::OpenRouter);
+    }
+    model.starts_with("claude-").then_some(Service::Anthropic)
 }
 
 /// The AI behind `model` for a question outside the panel; none when it has no key or is signed out.
 pub fn asked(model: String) -> Option<Asked> {
-    if is_claude(&model) {
-        let key = claude_key().ok()??;
-        return Some(Asked::ClaudeApi { api: anthropic().0, key, model });
+    if let Some(service) = service_of(&model) {
+        let key = key(service).ok()??;
+        return Some(Asked::ClaudeApi { service, api: reach(service).0, key, model });
     }
     chatgpt().access_token(false).ok()?;
     let token = Arc::new(|renew| chatgpt().access_token(renew));
@@ -186,8 +231,9 @@ pub fn send(host: &Arc<Host>, path: &Path, cache: &Path, send: Send) -> Result<V
     validate_chat_id(&send.chat).map_err(anyhow::Error::msg)?;
     let stops = PANEL.begin().map_err(anyhow::Error::msg)?;
     let project = project_to_edit(host, "").map_err(anyhow::Error::msg)?;
-    // Claude and ChatGPT keep a conversation in different shapes, so another of the two starts it afresh.
-    let agent = if is_claude(&send.model) { AgentId::Claude } else { AgentId::ChatGpt };
+    // What was said to one of them is not sent to another company, so another AI starts the conversation afresh.
+    let service = service_of(&send.model);
+    let agent = service.map_or(AgentId::ChatGpt, Service::agent);
     let conversation = PANEL.conversation(host, path, &send.chat, agent, Some(&send.model), true);
     let guide = format!("{}\n\n{HERE}", nuzky_mcp::instructions());
     PANEL.guided(&send.chat, &guide);
@@ -202,7 +248,7 @@ pub fn send(host: &Arc<Host>, path: &Path, cache: &Path, send: Send) -> Result<V
     let reader = Reader { known: Known::new(host, path, &conversation.owner).ok(), styled: true };
     let mut prompt = message(cache, &send.text, &send.context, &project, &reader).map_err(anyhow::Error::msg)?;
     let run = in_app_tools(host.clone(), path, conversation.owner.clone(), Some(assistant::phone(cache)))?;
-    let using = Using { agent, model: send.model.clone(), effort: send.effort, guide, tools };
+    let using = Using { service, model: send.model.clone(), effort: send.effort, guide, tools };
     let team = match send.team {
         Some(ask) => {
             anyhow::ensure!(
@@ -229,7 +275,7 @@ pub fn send(host: &Arc<Host>, path: &Path, cache: &Path, send: Send) -> Result<V
     let turn = send.turn.clone();
     let (chat, events) = (send.chat, turn.clone());
     // Claude on the user's key, which is not Claude Code as on the computer.
-    let name = if agent == AgentId::Claude { "Claude" } else { agent.name() };
+    let name = service.map_or(agent.name(), Service::name);
     let mut telemetry = AiTurn::new(name, Some(&send.model), &chat, &send.text);
     let not_started = telemetry.clone();
     let (working, host, owner) = (team.clone(), Arc::downgrade(host), conversation.owner);
@@ -261,7 +307,8 @@ pub fn send(host: &Arc<Host>, path: &Path, cache: &Path, send: Send) -> Result<V
 /// The AI the user chose, for each agent on a message.
 #[derive(Clone)]
 struct Using {
-    agent: AgentId,
+    /// None for ChatGPT.
+    service: Option<Service>,
     model: String,
     effort: Option<String>,
     guide: String,
@@ -276,13 +323,14 @@ impl Using {
         run: Arc<dyn Tools>,
         emit: impl FnMut(AgentEvent) + std::marker::Send + 'static,
     ) -> Result<Turn> {
-        let Using { agent, model, effort, guide, tools } = self.clone();
-        if agent == AgentId::Claude {
-            let key =
-                claude_key()?.context("NOT_SIGNED_IN: Add your Anthropic API key in Settings, AI for editing.")?;
-            let api = anthropic().0;
+        let Using { service, model, effort, guide, tools } = self.clone();
+        if let Some(service) = service {
+            let key = key(service)?.with_context(|| {
+                format!("NOT_SIGNED_IN: Add your {} API key in Settings, AI for editing.", service.company())
+            })?;
+            let (api, run) = (reach(service).0, for_claude(run));
             return Turn::claude_api(
-                ClaudeRequest { api, key, model, effort, guide, tools, prompt, history, run: for_claude(run) },
+                ClaudeRequest { service, api, key, model, effort, guide, tools, prompt, history, run },
                 emit,
             );
         }

@@ -24,6 +24,7 @@ import { grouped, rowDetail, type RunChange, type Step } from '../../../../src/l
 import { findClip } from '../../../../src/lib/project';
 import {
   NAMES,
+  PROVIDERS,
   WAIT,
   answer,
   askInstead,
@@ -40,6 +41,7 @@ import {
   type AiAbout,
   type AiFile,
   type ChatItem,
+  type KeyProvider,
 } from '../../ai';
 import { ChatGptMark } from '../../components/AiMarks';
 import { copyCredits } from '../../credits';
@@ -53,7 +55,10 @@ import { select, useEditor, useLock } from '../state';
 import { madeName, madeSize, openMade } from './made';
 
 const CHATGPT_USAGE = 'https://chatgpt.com/settings/usage';
-const CLAUDE_CONSOLE = 'https://platform.claude.com';
+const BILLING: Record<KeyProvider, { label: string; url: string }> = {
+  claude: { label: 'Claude Console', url: 'https://platform.claude.com' },
+  openrouter: { label: 'OpenRouter credit', url: 'https://openrouter.ai/settings/credits' },
+};
 
 const signInAgain = () => signIn().then((why) => why && useEngine.setState({ error: why }), tell);
 
@@ -393,14 +398,13 @@ export function FileCard({ file }: { file: AiFile }) {
 export function ErrorCard({ item, about, last }: { item: Extract<ChatItem, { kind: 'error' }>; about: AiAbout; last: boolean }) {
   const router = useRouter();
   const provider = useSettings((s) => providerOf(s.aiModel));
-  const other = provider === 'claude' ? 'chatgpt' : 'claude';
-  const otherReady = useAi((s) => providerReady(other, s));
+  const other = useAi((s) => PROVIDERS.find((p) => p !== provider && providerReady(p, s)));
   const busy = useAi((s) => !!s.turn);
   const name = NAMES[provider];
   const visit = (url: string) => Linking.openURL(url).catch(tell);
   const reason = busy ? WAIT : null;
   const retry = <CardButton label="Try again" reason={reason} onPress={() => tryAgain(item, about).catch(tell)} />;
-  const instead = otherReady && (
+  const instead = other && (
     <CardButton label={`Ask ${NAMES[other]} instead`} reason={reason} onPress={() => askInstead(item, other)} />
   );
   const main = (label: string, onPress: () => void) => <CardButton prominent label={label} onPress={onPress} />;
@@ -414,10 +418,12 @@ export function ErrorCard({ item, about, last }: { item: Extract<ChatItem, { kin
       : item.code === 'NOT_SIGNED_IN'
         ? [
             danger,
-            provider === 'claude' ? 'Claude needs a working API key' : "ChatGPT isn't signed in",
+            provider === 'chatgpt' ? "ChatGPT isn't signed in" : `${name} needs a working API key`,
             kept,
             <>
-              {provider === 'claude' ? main('API key', () => router.push('/claude-key')) : main('Sign in', signInAgain)}
+              {provider === 'chatgpt'
+                ? main('Sign in', signInAgain)
+                : main('API key', () => router.push({ pathname: '/ai-key', params: { provider } }))}
               {retry}
               {instead}
             </>,
@@ -425,13 +431,13 @@ export function ErrorCard({ item, about, last }: { item: Extract<ChatItem, { kin
         : item.code === 'USAGE_LIMIT'
           ? [
               // OpenAI asks to keep ChatGPT's identity on its usage limit.
-              provider === 'claude' ? warn : <ChatGptMark size={16} />,
-              provider === 'claude' ? 'Claude reached a limit of your account' : "ChatGPT can't run on your plan right now",
+              provider === 'chatgpt' ? <ChatGptMark size={16} /> : warn,
+              provider === 'chatgpt' ? "ChatGPT can't run on your plan right now" : `${name} reached a limit of your account`,
               kept,
               <>
-                {provider === 'claude'
-                  ? main('Claude Console', () => visit(CLAUDE_CONSOLE))
-                  : main('Manage usage', () => visit(CHATGPT_USAGE))}
+                {provider === 'chatgpt'
+                  ? main('Manage usage', () => visit(CHATGPT_USAGE))
+                  : main(BILLING[provider].label, () => visit(BILLING[provider].url))}
                 {retry}
                 {instead}
               </>,

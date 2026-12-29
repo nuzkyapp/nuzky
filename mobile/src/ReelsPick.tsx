@@ -69,8 +69,8 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
   const model = useSettings((s) => s.aiModel);
   const [thumb, setThumb] = useState<string | null>(null);
   const [choosing, setChoosing] = useState(false);
-  const claude = useAi((s) => s.claude);
-  const ready = aiReady({ status, claude });
+  const keys = useAi((s) => s.keys);
+  const ready = aiReady({ status, keys });
   const hasModels = models !== null;
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const topicField = useRef<ComponentRef<typeof TextInput>>(null);
@@ -336,7 +336,7 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
         )}
         {status && !ready ? (
           <>
-            <Text style={styles.signInText}>AI finds the moments, with Claude or ChatGPT.</Text>
+            <Text style={styles.signInText}>AI finds the moments for you.</Text>
             <Button Icon={Sparkles} label="Set up AI" disabled={!online} onPress={() => router.push('/ai-picker')} />
           </>
         ) : (

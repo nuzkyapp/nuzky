@@ -169,12 +169,12 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         }
         "chatgptSignIn" => return ai::sign_in(given.flag("anotherAccount")),
         "chatgptSignOut" => return account::job(ai::sign_out),
-        "claudeStatus" => return ai::claude_status(),
-        "claudeSetKey" => {
-            let key = text("key")?;
-            return account::job(move || ai::claude_set_key(&key));
+        "aiKeys" => return ai::keys(),
+        "aiSetKey" => {
+            let (service, key) = (ai::service(given.read("provider")?)?, text("key")?);
+            return account::job(move || ai::set_key(service, &key));
         }
-        "claudeForget" => return ai::claude_forget(),
+        "aiForgetKey" => return ai::forget_key(ai::service(given.read("provider")?)?),
         "probe" => return Ok(media::probe(given.read("paths")?)),
         "stopSound" => {
             media::stop_preview();

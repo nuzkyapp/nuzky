@@ -7,7 +7,7 @@ import { readLayouts, type SavedLayout } from '../../src/lib/layoutParts';
 import type { AudioFormat, SavedOptions } from '../../src/lib/exportOptions';
 import type { AudioLoudness, ReelFinish, ReelFraming, TimelineFormat } from '../../src/lib/types';
 
-export type AiProvider = 'claude' | 'chatgpt';
+export type AiProvider = 'claude' | 'openrouter' | 'chatgpt';
 
 export type Settings = {
   setUp: boolean;
@@ -36,7 +36,7 @@ export type Settings = {
   previewSpeed: number;
   /** The preview of a vertical video shows what Reels and TikTok cover of it. */
   safeZone: boolean;
-  /** The model the AI edits with now, Claude's or ChatGPT's. */
+  /** The model the AI edits with now, Claude's, OpenRouter's or ChatGPT's. */
   aiModel: string | null;
   /** The model and the effort picked last for each. */
   aiChoices: Partial<Record<AiProvider, { model?: string; effort?: string }>>;

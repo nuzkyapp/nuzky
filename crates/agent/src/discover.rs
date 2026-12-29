@@ -18,6 +18,9 @@ pub enum AgentId {
     /// Runs in Nuzky on the user's ChatGPT sign-in, so there is nothing to install or find.
     #[serde(rename = "chatgpt")]
     ChatGpt,
+    /// Runs in Nuzky on the user's OpenRouter API key, on the phone.
+    #[serde(rename = "openrouter")]
+    OpenRouter,
 }
 
 impl AgentId {
@@ -28,6 +31,7 @@ impl AgentId {
             AgentId::Codex => "Codex",
             AgentId::Antigravity => "Antigravity CLI",
             AgentId::ChatGpt => "ChatGPT",
+            AgentId::OpenRouter => "OpenRouter",
         }
     }
 
@@ -38,7 +42,7 @@ impl AgentId {
             AgentId::Opencode => Some(("opencode", "NUZKY_AGENT_OPENCODE")),
             AgentId::Codex => Some(("codex", "NUZKY_AGENT_CODEX")),
             AgentId::Antigravity => Some(("agy", "NUZKY_AGENT_AGY")),
-            AgentId::ChatGpt => None,
+            AgentId::ChatGpt | AgentId::OpenRouter => None,
         }
     }
 }
@@ -428,7 +432,7 @@ pub fn signed_in(id: AgentId, path: &Path) -> SignIn {
             Some(1) => Some(false),
             _ => None,
         },
-        AgentId::Opencode | AgentId::ChatGpt | AgentId::Antigravity => None,
+        AgentId::Opencode | AgentId::ChatGpt | AgentId::OpenRouter | AgentId::Antigravity => None,
     };
     match logged_in {
         Some(true) => SignIn::SignedIn,

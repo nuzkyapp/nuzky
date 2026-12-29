@@ -567,6 +567,7 @@ fn in_panel(spec: &Arc<Spec>, host: &Arc<Host>, project: &Path, steps: &mut Vec<
         let mut tools = nuzky_mcp::tool_list().unwrap();
         tools.as_array_mut().unwrap().retain(|tool| !spec.left_out.iter().any(|name| tool["name"] == **name));
         let request = ClaudeRequest {
+            service: nuzky_agent::Service::Anthropic,
             api: spec.api.clone(),
             key: spec.key.clone(),
             model,
