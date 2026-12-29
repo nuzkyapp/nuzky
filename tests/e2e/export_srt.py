@@ -16,6 +16,10 @@ SRT_BOX = """return (([l]) => l && {checked: l.querySelector('input').checked, d
   [...document.querySelectorAll('[role=dialog] label')].filter((l) => l.textContent.includes('Also save as .srt')))"""
 TOGGLE = "[...document.querySelectorAll('[role=dialog] label')].find((l) => l.textContent.includes('Also save as .srt')).querySelector('input').click()"
 
+RENAME = """const input = document.getElementById('export-file-name');
+Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, arguments[0]);
+input.dispatchEvent(new Event('input', {bubbles: true}));"""
+
 
 def stamp_ms(stamp):
     h, m, rest = stamp.split(':')
@@ -195,6 +199,21 @@ def export_srt(r):
     r.check('Replace writes them', wait(lambda: 'Saved to' in r.s.run(DIALOG), 10) and cs.read_text() != 'my own notes')
     matches(r, cs, speech(r), 'replaced')
     close_dialog(r)
+
+    # A question about the video's captions files goes away with the name it asked about, so Replace never writes over them.
+    video.unlink()
+    cs.write_text('my own notes')
+    open_dialog(r)
+    r.s.run(f'{EXPORT}.click()')
+    asked = wait(lambda: 'Replace them?' in r.s.run(DIALOG), 10)
+    r.s.run(RENAME, 'Evening routine')
+    gone = wait(lambda: 'Replace them?' not in r.s.run(DIALOG), 5)
+    r.check('another File name takes the question away and offers Export', asked and gone and not r.s.run(BUTTON, 'Replace')
+            and r.s.run(BUTTON, 'Export'), r.s.run(DIALOG))
+    r.s.run(f'{EXPORT}.click()')
+    r.check('the video and its captions go out under the new name and the old files stay',
+            wait(lambda: (folder / 'Evening routine.mp4').exists() and (folder / 'Evening routine.cs.srt').exists(), 300)
+            and cs.read_text() == 'my own notes' and not video.exists(), sorted(p.name for p in folder.iterdir()))
 
     # The cover goes to the same folder as the video and its captions.
     r.s.run("[...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === 'Make a cover' || b.title === 'Make a cover').click()")

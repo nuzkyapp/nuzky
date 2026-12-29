@@ -402,7 +402,7 @@ pub fn start_export(
     if several {
         nuzky_core::export::takes_several(Path::new(&files[0].path))?;
     }
-    let mut exports = Vec::new();
+    let (mut exports, mut refused) = (Vec::new(), Vec::new());
     for ExportFile { timeline_id, path, options: mut request } in files {
         if timeline_id.is_some() {
             request = suited(&host, timeline_id.as_deref(), request)?;
@@ -410,17 +410,19 @@ pub fn start_export(
         let options =
             ExportOptions { replace_credits, replace_captions, replace_chapters, ..request.options(replace_existing) };
         let of = timeline_id.as_deref();
-        // Questions about files that exist name them; anything else says which timeline it is about.
+        // Questions about files that exist name them and are asked together; anything else says which timeline it is about.
         let about = |why: String| match (several, of.map(|id| host.session.state_on(id))) {
-            (true, Some(Ok(there))) if !why.contains("EXIST") => {
-                format!("“{}”: {why}", there.project.open_timeline().1)
-            }
+            (true, Some(Ok(there))) => format!("“{}”: {why}", there.project.open_timeline().1),
             _ => why,
         };
-        exports.push(
-            nuzky_core::export::prepare(&host, of, PathBuf::from(path), options, request.srt, request.chapters)
-                .map_err(about)?,
-        );
+        match nuzky_core::export::prepare(&host, of, PathBuf::from(path), options, request.srt, request.chapters) {
+            Ok(export) => exports.push(export),
+            Err(why) if why.contains("_EXIST: ") => refused.push(why),
+            Err(why) => return Err(about(why)),
+        }
+    }
+    if let Some(question) = nuzky_core::export::ask_together(&refused) {
+        return Err(question);
     }
     let out = exports.first().ok_or("Choose a timeline to export")?.out.clone();
     drop(host);
