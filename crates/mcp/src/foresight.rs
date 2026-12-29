@@ -415,14 +415,23 @@ pub fn in_quiet(project: &Project, words: &[TimelineWord], delete: &[[usize; 2]]
 /// much of the pause a slow pace keeps.
 const BESIDE_US: i64 = 1_000_000;
 
+/// A voice that sounds again within this long after a quiet moment only paused between two sounds of a word or a sentence,
+/// so the moment is no quiet to cut in.
+const RESUMES_US: i64 = 200_000;
+/// A voice this long is more than a click or the burst of a consonant.
+const VOICED_US: i64 = 40_000;
+
+/// What a cut keeps beside words recognition left out, as before a word it wrote: they start softer than they go on.
+const BESIDE_VOICE_US: i64 = 80_000;
+
 /// Pauses each thread listens to at least; an hour of talk has hundreds, and the Transcript panel waits for them.
 const LEAST_PER_THREAD: usize = 8;
 
 /// What `ranges` cut once no pause among them is cut in the middle of a voice, such as an "uh" recognition did not
-/// write: the louder edge moves further into the pause until both sides meet in quiet, or else clear of the voice, and
-/// `None` is a pause without room for that, which stays whole. A range that takes one of `words` or a hesitation of
-/// `gone` was chosen, so it is cut as asked. Only the clips that say the words are heard, so music beside them is no
-/// voice.
+/// write, or words it left out: the louder edge moves further into the pause until both sides meet in quiet that lasts
+/// (`RESUMES_US`), or else clear of the voice, and `None` is a pause without room for that, which stays whole. A range
+/// that takes one of `words` or a hesitation of `gone` was chosen, so it is cut as asked. Only the clips that say the
+/// words are heard, so music beside them is no voice.
 pub fn clear_of_voice(
     project: &Project,
     words: &[TimelineWord],
@@ -461,7 +470,16 @@ pub fn clear_of_voice(
         let beside = [heard(&before, from), heard(&after, r.end_us)].concat();
         let quiet = (loud_level(&beside) - QUIET_DB).max(percentile(&beside, 10) + ROOM_DB);
         let outside = quiet.max(loud_level(&beside) - VOICE_DB);
-        if beside.is_empty() || level(&[&before[before.len() - 2..], &after[..2]].concat()) <= outside {
+        let resumes = |levels: &[f64]| {
+            levels.iter().filter(|&&l| l > outside).count() as i64 * inputs::LEVEL_BLOCK_US >= VOICED_US
+        };
+        let mut soon = |from: i64, to: i64| speech.power(from, to).is_ok_and(|power| resumes(&inputs::levels(&power)));
+        let clear_edges = || level(&[&before[before.len() - 2..], &after[..2]].concat()) <= outside;
+        if beside.is_empty()
+            || clear_edges()
+                && !soon(r.start_us, (r.start_us + RESUMES_US).min(r.end_us))
+                && !soon((r.end_us - RESUMES_US).max(r.start_us), r.end_us)
+        {
             return Some(r);
         }
         let Ok(power) = speech.power(from, to) else { return Some(r) };
@@ -472,6 +490,14 @@ pub fn clear_of_voice(
         let furthest = edges().filter(|&e| e >= r.start_us).min().map_or(last, block).min(last);
         let nearest = edges().filter(|&e| e <= r.end_us).max().map_or(first, block).max(first);
         let (mut a, mut b, mut outside_voice) = (first, last, None);
+        let levels = inputs::levels(&power);
+        let soon = (RESUMES_US / inputs::LEVEL_BLOCK_US) as usize;
+        let (mut left_voice, mut right_voice) = (false, false);
+        let with_room = |r: TimeRange, left: bool, right: bool| {
+            let spare = r.end_us - r.start_us - SHORTEST_CUT_US;
+            let room = BESIDE_VOICE_US.min(spare / (i64::from(left) + i64::from(right)).max(1));
+            TimeRange { start_us: r.start_us + room * i64::from(left), end_us: r.end_us - room * i64::from(right) }
+        };
         loop {
             let range = TimeRange {
                 start_us: if a == first { r.start_us } else { time(a) },
@@ -488,13 +514,19 @@ pub fn clear_of_voice(
                 (true, false, _) => starts,
                 (false, _, false) => ends,
             };
-            if met <= quiet {
-                return Some(range);
+            let ends_early = left_moves && resumes(&levels[a..(a + soon).min(b)]);
+            let starts_late = right_moves && resumes(&levels[b.saturating_sub(soon).max(a)..b]);
+            let lasts = !ends_early && !starts_late;
+            (left_voice, right_voice) = (left_voice || ends_early, right_voice || starts_late);
+            // An edge that lies clear of a voice from the start stays where the pause length put it.
+            if lasts && (met <= quiet || (a, b) == (first, last) && met <= outside) {
+                return Some(with_room(range, left_voice, right_voice));
             }
-            if met <= outside {
-                outside_voice.get_or_insert(range);
+            if lasts && met <= outside {
+                outside_voice.get_or_insert(with_room(range, left_voice, right_voice));
             }
-            if left_moves && (ends >= starts || !right_moves) {
+            let left_first = if ends_early != starts_late { ends_early } else { ends >= starts };
+            if left_moves && (left_first || !right_moves) {
                 a += 1;
             } else if right_moves {
                 b -= 1;
