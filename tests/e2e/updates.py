@@ -900,17 +900,19 @@ def go_back(r):
         r.check('without the nuzky command in the terminal it says nothing of it', 'nuzky command' not in dialog['text'], dialog)
         first = lambda version: f"Remove the nuzky command in Settings › General first, as it would only open Nuzky {version}'s window."
         r.s.call('window.__nuzky.api.setTerminalCommand(true)')
-        r.check('with it there, it says to remove it first, as that version would open its window', first(three[0]) in choose_earlier(r).get('text', ''), r.s.run(DIALOG))
+        opened = choose_earlier(r)
+        r.check('and nothing for a version that has the command', opened.get('chosen') == three[0] and 'nuzky command' not in opened['text'], opened)
+        without = '0.1.21-alpha'
+        r.s.run("window.__nuzky.updates.setState((s) => ({choosing: {...s.choosing, versions: [...s.choosing.versions.filter((v) => v.version !== arguments[0]), {version: arguments[0], date: null}]}}))", without)
+        r.s.run("document.querySelector(`[data-go-back] input[value='${arguments[0]}']`).click()", without)
+        r.check('for one without it, it says to remove the command first, as that version would open its window',
+                wait(lambda: (d := r.s.run(DIALOG)) and d['chosen'] == without and first(without) in d['text'], 3), r.s.run(DIALOG))
         webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
         wait(lambda: r.s.run('return window.innerWidth') == 1024, 5)
         time.sleep(0.5)
         r.check('which still fits a 1024 x 640 window', (r.s.run(DIALOG) or {}).get('fits'), r.s.run(DIALOG))
         r.shot('go-back-command')
         webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-        r.s.run("window.__nuzky.updates.setState((s) => ({choosing: {...s.choosing, versions: [{version: '0.1.22-alpha', date: null}, ...s.choosing.versions]}}))")
-        r.s.run("document.querySelector(`[data-go-back] input[value='0.1.22-alpha']`).click()")
-        r.check('and nothing for a version that has the command',
-                wait(lambda: (d := r.s.run(DIALOG)) and d['chosen'] == '0.1.22-alpha' and 'nuzky command' not in d['text'], 3), r.s.run(DIALOG))
         press('Escape')
         r.s.call('window.__nuzky.api.setTerminalCommand(false)')
 

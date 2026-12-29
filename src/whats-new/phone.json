@@ -10,7 +10,7 @@
     "Fewer preview copies": "**Old preview copies go by themselves.** The lighter copies Nuzky makes for the preview are deleted when unused for 30 days, and so are the longest unused ones when all of them take too much space. Your original videos are never touched.",
     "Remove retakes and pauses no longer cuts sentences": true,
     "Remove retakes and pauses no longer cuts into": true,
-    "A video is transcribed in the language spoken": "A video is transcribed in the language spoken in it, not the phone's, unless you pick a language. When the chosen model gets too many words wrong in that language, Nuzky offers a better one before it starts.",
+    "A video is transcribed in the language spoken": "A video is transcribed in the language spoken in it, not the phone's, unless you pick a language.",
     "Before an export replaces files": false,
     "Cancelling an export says so": false,
     "Space plays the video": false,
