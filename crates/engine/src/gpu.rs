@@ -1202,7 +1202,6 @@ pub(crate) struct Submitted {
     padded_row: u32,
     last: wgpu::SubmissionIndex,
     mapped: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
-    own_shaders: bool,
     hung: bool,
     _drawing: crate::hold::Drawing,
 }
@@ -2383,10 +2382,10 @@ impl Gpu {
         let hung = self.hung_frames > 0;
         self.hung_frames = self.hung_frames.saturating_sub(1);
         for _ in 1..self.repeats {
-            let (encoder, _) = self.encode(w, h, background, layers)?;
+            let encoder = self.encode(w, h, background, layers)?;
             self.queue.submit(Some(encoder.finish()));
         }
-        let (mut encoder, own_shaders) = self.encode(w, h, background, layers)?;
+        let mut encoder = self.encode(w, h, background, layers)?;
         let device = self.device.clone();
         let target = self.target.as_mut().expect("encoding a frame makes its target");
         let padded_row = target.padded_row;
@@ -2420,7 +2419,7 @@ impl Gpu {
         readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             tx.send(r).ok();
         });
-        Ok(Submitted { device, size: (w, h), readback, padded_row, last, mapped, own_shaders, hung, _drawing: drawing })
+        Ok(Submitted { device, size: (w, h), readback, padded_row, last, mapped, hung, _drawing: drawing })
     }
 
     /// Whether `submitted` was handed to this device, not to one it took over from.
@@ -2435,8 +2434,8 @@ impl Gpu {
         limit: Option<Duration>,
         stop: &AtomicBool,
     ) -> Result<Vec<u8>> {
-        let Submitted { size: (w, h), readback, padded_row, last, mapped, own_shaders, hung, .. } = &submitted;
-        let (w, h, own_shaders) = (*w, *h, *own_shaders);
+        let Submitted { size: (w, h), readback, padded_row, last, mapped, hung, .. } = &submitted;
+        let (w, h) = (*w, *h);
         wait(&self.device, last, *hung, limit, stop)?;
         if let Some(why) = self.lost.lock().unwrap().clone() {
             return Err(GpuFault::Lost(why).into());
@@ -2447,10 +2446,7 @@ impl Gpu {
         }
         let mapped = mapped.recv_timeout(limit.unwrap_or(Duration::from_secs(60)));
         let mapped = mapped.map_err(|_| GpuFault::Lost("no answer from the GPU".into()))?;
-        if mapped.is_err() && own_shaders {
-            return Err(GpuFault::Lost("the frame could not be read back".into()).into());
-        }
-        mapped.context("Mapping readback buffer failed")?;
+        mapped.map_err(|_| GpuFault::Lost("the frame could not be read back".into()))?;
         let row = (w * self.frame_texel_bytes()) as usize;
         let mut out = Vec::with_capacity(row * h as usize);
         {
@@ -2471,20 +2467,13 @@ impl Gpu {
         Ok(out)
     }
 
-    /// The commands that draw the frame into `target`, and whether they run the shaders of plugins.
-    fn encode(
-        &mut self,
-        w: u32,
-        h: u32,
-        background: [f32; 4],
-        layers: &[Draw],
-    ) -> Result<(wgpu::CommandEncoder, bool)> {
+    /// The commands that draw the frame into `target`.
+    fn encode(&mut self, w: u32, h: u32, background: [f32; 4], layers: &[Draw]) -> Result<wgpu::CommandEncoder> {
         let background = Self::output_color(background, self.hdr);
         let mut bind_groups = Vec::new();
         let encoder = self.device.create_command_encoder(&Default::default());
         let mut drawing = Drawing { encoder, used: Vec::new(), adjusted: 0, effects: 0, keys: 0 };
         let mut three_slots = 0;
-        let mut looks = false;
         // A picture drawn on the way is in the frames' colour: HLG in an HDR export.
         let transfer = if self.hdr { Transfer::Hlg } else { Transfer::Sdr };
         let plain = Layer { transfer, ..crate::render::solid(&Image::new(1, 1, Arc::new(vec![0; 4])), w, h) };
@@ -2588,7 +2577,6 @@ impl Gpu {
                         pictures.push(picture);
                     }
                     let shown = self.draw_look(&mut drawing.encoder, pass, [&pictures[0], &pictures[1]], (w, h))?;
-                    looks = true;
                     bind_groups.push(self.layer_group(&mut drawing, &plain, Some(&shown), (w, h), false)?);
                 }
                 Draw::Transition(pair) => {
@@ -2603,7 +2591,7 @@ impl Gpu {
                 }
             }
         }
-        let Drawing { mut encoder, used, keys: key_slots, effects: effect_slots, .. } = drawing;
+        let Drawing { mut encoder, used, keys: key_slots, .. } = drawing;
         self.textures.retain(|k, _| used.contains(k));
         self.keyed.truncate(key_slots);
         self.curves.retain(|k, _| used.contains(k));
@@ -2612,7 +2600,7 @@ impl Gpu {
         self.target(w, h);
         let target = self.target.as_ref().unwrap();
         self.draw_pass(&mut encoder, &target.view, background, &bind_groups, false);
-        Ok((encoder, effect_slots > 0 || looks))
+        Ok(encoder)
     }
 }
 
