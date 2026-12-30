@@ -181,7 +181,7 @@ export function ProjectCard({
 
 /** An export of the card's project running: what it makes, how far it got and Cancel, over a dimmed picture. */
 function CardExport({ job, started }: NonNullable<ReturnType<typeof useCardExport>>) {
-  const left = exportEta(job.progress, started.startedAtMs);
+  const left = exportEta(job, started.startedAtMs);
   const what = started.w > 0 ? `Exporting ${started.w} × ${started.h}` : "Exporting sound";
   return (
     <div data-card-export className="@container absolute inset-0 flex flex-col justify-center gap-2.5 bg-black/65 px-4" role="status" title={`${what} · ${started.name}`}>

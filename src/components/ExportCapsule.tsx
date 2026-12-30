@@ -45,7 +45,7 @@ function Running({ job, now }: { job: JobEvent; now: number }) {
   const started = useEditor((s) => s.exportStarted[job.id]);
   const e = startedOf(job, started);
   const pct = Math.round(job.progress * 100);
-  const eta = exportEta(job.progress, e.startedAtMs, now);
+  const eta = exportEta(job, e.startedAtMs, now);
   return (
     <div className="flex flex-col gap-2.5 p-4" role="group" aria-label={`Exporting ${e.name}`}>
       <div className="flex items-center gap-3">
@@ -158,7 +158,7 @@ export function ExportCapsule({ home = false }: { home?: boolean }) {
   if (!job && !open) return null;
   const e = job ? startedOf(job, started[job.id]) : null;
   const pct = job ? `${Math.round(job.progress * 100)}%` : "";
-  const eta = job && e ? exportEta(job.progress, e.startedAtMs, now) : null;
+  const eta = job && e ? exportEta(job, e.startedAtMs, now) : null;
   const status = job ? `Exporting ${pct}${eta ? ` · ${eta}` : ""}` : "Exported";
   return (
     <div className="relative" ref={box}>
@@ -179,9 +179,11 @@ export function ExportCapsule({ home = false }: { home?: boolean }) {
         <span className="tabular whitespace-nowrap" role="status">
           {job ? (
             <>
-              {compact ? "" : "Exporting "}
-              <span className="inline-block min-w-[3ch] text-right">{pct}</span>
-              {eta && !compact && <span className="font-normal text-muted"> · {eta}</span>}
+              <span className={`inline-block ${compact ? "min-w-[3.1em] text-center" : "min-w-[13.2em] text-left"}`}>
+                {compact ? "" : "Exporting "}
+                <span className={compact ? "" : "inline-block min-w-[2.2em] text-right"}>{pct}</span>
+                {!compact && <span className="font-normal text-muted"> · {eta ?? (job.progress < 1 ? "Starting…" : "Saving…")}</span>}
+              </span>
               {running.length > 1 && <span className="font-normal text-muted"> +{running.length - 1}</span>}
             </>
           ) : (

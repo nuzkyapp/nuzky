@@ -1472,11 +1472,29 @@ export function runningExports(jobs: Record<string, JobEvent>, first: string | n
   return running.sort((a, b) => Number(b.id === first) - Number(a.id === first));
 }
 
-/** "8 s left" or "3 min left" from how far a job got since it started; null until that says something. */
-export function exportEta(progress: number, startedAtMs: number | undefined, nowMs = Date.now()) {
-  if (!startedAtMs || progress < 0.03 || progress >= 1) return null;
-  const left = ((nowMs - startedAtMs) / 1000 / progress) * (1 - progress);
-  return left < 60 ? `${Math.max(1, Math.ceil(left))} s left` : `${Math.ceil(left / 60)} min left`;
+const estimates = new Map<string, { fromMs: number; from: number; progress: number; endMs: number | null }>();
+
+/**
+ * "8 s left" or "3 min left" from how far a job got since it started; null until that says something. The time counts
+ * down by the clock, and moves only when the pace so far says it is clearly off, so it does not flicker.
+ */
+export function exportEta(job: Pick<JobEvent, "id" | "progress">, startedAtMs: number | undefined, nowMs = Date.now()) {
+  const { id, progress } = job;
+  if (!startedAtMs) return null;
+  let e = estimates.get(id);
+  if (!e || progress < e.progress) estimates.set(id, (e = { fromMs: e ? Date.now() : startedAtMs, from: e ? progress : 0, progress: -1, endMs: null }));
+  if (progress !== e.progress) {
+    e.progress = progress;
+    const done = progress - e.from;
+    if (done >= 0.03) {
+      const at = Date.now();
+      const left = ((at - e.fromMs) / done) * (1 - progress);
+      if (e.endMs === null || Math.abs(at + left - e.endMs) > Math.max(2000, left * 0.15)) e.endMs = at + left;
+    }
+  }
+  if (e.endMs === null || progress >= 1) return null;
+  const seconds = (e.endMs - nowMs) / 1000;
+  return seconds < 60 ? `${Math.max(1, Math.ceil(seconds))} s left` : `${Math.ceil(seconds / 60)} min left`;
 }
 
 /** Export, also Ctrl+E: while an export runs its popover opens, where it can be followed or cancelled; else the dialog. */
