@@ -376,7 +376,9 @@ Installed copies read `releases/latest/download/latest.json` at most once a day.
 
 Go back to an earlier version offers the three versions before the installed one that have a file in `src/whats-new/`, and reads `releases/download/v<version>/latest.json` of the one chosen. So keep that file only for published versions, and keep the assets of old releases: a release turned back into a draft or deleted can no longer be gone back to. One marked as a prerelease still can.
 
-`retry.yml` reruns, at most twice, the failed jobs of a run whose every failed or cancelled job lost its runner. A failed step, a job over its time limit and a run someone or `concurrency` cancelled stay failed.
+`retry.yml` runs the jobs that lost their machine again, each at most twice (`scripts/retry-lost-jobs.mjs`). When other jobs of the run failed by themselves, it runs the lost ones again one after the other, as GitHub reruns either one job or all that failed, and the real failures stay in the run. A failed step, a job over its time limit and a run someone or `concurrency` cancelled are never run again. `node scripts/retry-lost-jobs.mjs <run id> --dry-run` says what it would do.
+
+The CI runs the Rust tests through `scripts/watch-tests.mjs`. A test in which nothing used the processor for 3 minutes is stuck, and so is one that takes over 20 minutes; the slowest working one takes 11 on Windows. It fails with its name and with where every thread of its program and of the programs that one started stands, and the test programs after it still run.
 
 Linux's `ldd` and extraction check cannot substitute for testing the installers (step 4 below); a system nobody tested is named as untested in the release notes. If a target compiler exposes a platform-specific API issue, the owning engineer must fix it before release; CI does not skip failing platforms. CLI commands and tests that spawn the external `ffmpeg` executable still need it on PATH; only its libraries are shipped to end users.
 

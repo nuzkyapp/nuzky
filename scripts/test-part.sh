@@ -8,13 +8,20 @@ cd "$(dirname "$0")/.."
 targets=$(cargo metadata --format-version 1 --no-deps --locked |
   jq -r '.packages[] | .name as $package | .targets[] | select(.kind == ["test"]) | "\($package) \(.name)"' | tr -d '\r')
 
+# On Windows a program keeps the names of its functions only in the file `strip` leaves out, and without them the stack
+# of a stuck test (scripts/watch-tests.mjs) is only numbers. Set here, it builds no dependency again.
+names=()
+if [[ ${OS:-} == Windows_NT ]]; then
+  for package in nuzky-engine nuzky-cli; do names+=(--config "profile.dev.package.$package.strip='none'"); done
+fi
+
 # Runs the test programs the pattern selects among the lines `<package> <program>` with the arguments after it.
 run() {
   local tests=()
   while read -r _ name; do tests+=(--test "$name"); done < <(grep -E "$1" <<< "$targets")
   [[ ${#tests[@]} -gt 0 ]] || { echo "No test program matches $1" >&2; return 1; }
   shift
-  cargo test --workspace --locked --no-fail-fast "${tests[@]}" "$@"
+  node scripts/watch-tests.mjs cargo test ${names[@]+"${names[@]}"} --workspace --locked --no-fail-fast "${tests[@]}" "$@"
 }
 
 # On Windows without a graphics card the engine's `qa` tests take 13 minutes, so two machines share them.

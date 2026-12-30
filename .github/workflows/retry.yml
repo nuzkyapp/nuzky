@@ -8,6 +8,7 @@ on:
 permissions:
   actions: write
   checks: read
+  contents: read
 
 jobs:
   retry:
@@ -15,41 +16,16 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      # workflow_run has a write token even for fork PRs. Never check out or execute their code here.
+      # workflow_run has a write token even for fork PRs. This checks out main, never their code, and must not run any.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
       - name: Retry only failures caused by runners
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_ID: ${{ github.event.workflow_run.id }}
-          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-        shell: bash
-        run: |
-          echo "Run $RUN_ID, attempt $ATTEMPT" >> "$GITHUB_STEP_SUMMARY"
-          if (( ATTEMPT >= 3 )); then
-            echo 'Not rerunning: the limit of two automatic retries has been reached.' >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-          # Checks (checks.yml) only repeats that another job failed, and runs again with it.
-          jobs=$(gh api --paginate "repos/$GH_REPO/actions/runs/$RUN_ID/attempts/$ATTEMPT/jobs" |
-            jq -s '[.[].jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled")
-              | select(all(.steps[]; .name != "Every part passed" or .conclusion != "failure"))]')
-          retry=true
-          while IFS= read -r job; do
-            name=$(jq -r '.name' <<< "$job")
-            check=$(jq -r '.check_run_url' <<< "$job")
-            annotations=$(gh api --paginate "$check/annotations" | jq -s 'add')
-            reason=$(jq -r '[.[] | select(.annotation_level == "failure") | .message |
-              select(test("not acquired by Runner|lost communication with the server|received a shutdown signal"; "i"))] | join("; ")' <<< "$annotations")
-            if [[ -n $reason ]] && jq -e 'all(.steps[]; .conclusion != "failure")' <<< "$job" > /dev/null; then
-              printf '\n- %s: %s\n' "$name" "$reason" >> "$GITHUB_STEP_SUMMARY"
-            else
-              printf '\n- %s: not a runner failure, or a step failed.\n' "$name" >> "$GITHUB_STEP_SUMMARY"
-              retry=false
-            fi
-          done < <(jq -c '.[]' <<< "$jobs")
-          if [[ $retry == true ]] && [[ $(jq 'length' <<< "$jobs") -gt 0 ]]; then
-            gh run rerun "$RUN_ID" --failed
-            echo 'Reran failed jobs: every failed or cancelled job had a runner failure annotation.' >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo 'Not rerunning: not every failed or cancelled job was caused by a runner.' >> "$GITHUB_STEP_SUMMARY"
-          fi
+        run: node scripts/retry-lost-jobs.mjs "$RUN_ID"

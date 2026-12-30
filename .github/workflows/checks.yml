@@ -12,9 +12,10 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event_name == 'push' && github.ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.event_name == 'push' && github.run_attempt == 1 && github.ref || github.run_id }}
   # On main a run finishes, or a row of merges would leave none to save the build cache the pull requests start from.
-  # A run on request has a group of its own, so it neither waits nor takes the place of a merge.
+  # A run on request and one of main run again have a group of their own, so they neither wait nor take the place of a
+  # merge, and no merge cancels a rerun that waits, which would hide what failed in it.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:

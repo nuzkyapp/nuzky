@@ -9,9 +9,10 @@ on:
   workflow_dispatch:
   workflow_call:
 
-# A run on request has a group of its own, so it neither waits nor takes the place of a merge.
+# A run on request and one run again have a group of their own, so they neither wait nor take the place of a merge, and
+# no merge cancels a rerun that waits, which would hide what failed in it.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'push' && github.run_attempt == 1 && github.ref || github.run_id }}
   cancel-in-progress: false
 
 permissions:
@@ -94,7 +95,7 @@ jobs:
         run: node scripts/fetch-onnxruntime.mjs
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
         if: matrix.part == 'clippy'
-      - run: cargo test --workspace --locked --no-fail-fast
+      - run: node scripts/watch-tests.mjs cargo test --workspace --locked --no-fail-fast
         if: runner.os != 'macOS' && matrix.part == 'test'
       - run: bash scripts/test-part.sh ${{ matrix.part }}
         if: contains(fromJSON('["engine-1", "engine-2", "programs", "rest"]'), matrix.part)
@@ -103,7 +104,7 @@ jobs:
       # Nuzky itself builds against ffmpeg.
       - name: cargo test --workspace --locked --no-fail-fast
         if: runner.os == 'macOS' && matrix.part == 'test'
-        run: PATH="$(brew --prefix ffmpeg-full)/bin:$PATH" cargo test --workspace --locked --no-fail-fast
+        run: PATH="$(brew --prefix ffmpeg-full)/bin:$PATH" node scripts/watch-tests.mjs cargo test --workspace --locked --no-fail-fast
       - name: Build installers
         if: matrix.part == 'installers'
         run: node scripts/build-bundles.mjs
