@@ -112,3 +112,20 @@ def screens_shell(r):
         r.s.run("window.__nuzky.cover.setState({open: null})")
         set_ai(r, False)
         time.sleep(0.4)
+
+    # Wide enough for the AI's column until the library opens: the panel moves, and the keyboard is not its.
+    resize(r, 1280, 800)
+    set_ai(r, True)
+    r.s.run("window.__nuzky.store.setState({libraryOpen: false})")
+    time.sleep(0.4)
+    r.check('1280x800: the AI has a column of its own', not shared(r))
+    focused = lambda: r.s.run('return document.activeElement?.dataset.tab ?? document.activeElement?.tagName')
+    r.s.run(f"{TAB}.focus(); {TAB}.dispatchEvent(new MouseEvent('click', {{bubbles: true, detail: 1}}))", 'media')
+    r.check('1280x800: the library moves the AI to the inspector column and leaves the keyboard alone',
+            wait(lambda: shared(r) and r.s.run(PANE), 5) and focused() == 'media', focused())
+    r.key('Escape')
+    r.check('1280x800: Esc brings the column back with the keyboard on the rail item',
+            wait(lambda: not shared(r) and not r.s.run(PANE), 5) and focused() == 'media', focused())
+    set_ai(r, False)
+    set_ai(r, True)
+    r.check('1280x800: opened again, the AI panel takes the keyboard', wait(lambda: focused() == 'TEXTAREA', 3), focused())

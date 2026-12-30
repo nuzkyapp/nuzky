@@ -1266,6 +1266,9 @@ function OtherRun({ label }: { label: string }) {
   );
 }
 
+/** The field that left in this very commit: one that comes in its place is the same panel in another column. */
+let gone: { mode: DockMode; focused: boolean } | null = null;
+
 function Composer() {
   const about = useContext(About);
   const draft = useAgent((s) => s.draft);
@@ -1324,8 +1327,21 @@ function Composer() {
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }, [draft]);
-  // The field takes focus when the panel opens, so typing can start at once.
-  useEffect(() => field.current?.focus(), []);
+  // The field takes focus when the panel opens, so typing can start at once. When only the room moved the panel, the keyboard stays where it was.
+  const quiet = useRef(false);
+  useLayoutEffect(() => {
+    const el = field.current;
+    const { mode } = useDock.getState();
+    quiet.current = !!gone && gone.mode === mode && !gone.focused;
+    return () => {
+      const now = { mode, focused: document.activeElement === el };
+      gone = now;
+      queueMicrotask(() => gone === now && (gone = null));
+    };
+  }, []);
+  useEffect(() => {
+    if (!quiet.current) field.current?.focus();
+  }, []);
 
   // Enter that cannot send says why for a moment, instead of doing nothing.
   const [why, setWhy] = useState<string | null>(null);
