@@ -352,7 +352,7 @@ pub(super) fn filtered(frames: &[Measured], own: std::ops::Range<usize>, picture
                 Some((v, by * (-((v - x) / 0.25).powi(2) / 2.0).exp()))
             }))
         });
-        let (mut shift, mut strength, mut facing) = (0.0, 0.0, 0.0);
+        let (mut shift, mut sure) = (0.0, 0.0);
         if let (Some(x), Some((_, weight))) = (calm, held[i]) {
             let by = wide(15);
             let steady = mean(
@@ -362,23 +362,22 @@ pub(super) fn filtered(frames: &[Measured], own: std::ops::Range<usize>, picture
             let aside = (off / ball).clamp(-1.0, 1.0).asin().to_degrees();
             let left = LEFT_DEG * (aside / LEFT_DEG).tanh();
             shift = ball * left.to_radians().sin() - off;
-            facing = (1.0 - smooth(ASIDE_FADE.0, ASIDE_FADE.1, aside.abs()))
+            sure = weight
+                * (1.0 - smooth(ASIDE_FADE.0, ASIDE_FADE.1, aside.abs()))
                 * (1.0 - smooth(TURN_FADE.0, TURN_FADE.1, turn.to_degrees().abs()));
-            strength = weight * facing;
         }
         // A closing eye, by its lids or by an iris that cannot be found, stays as it is.
         let gap_now = here.gap();
         let clear = here.clear[0].min(here.clear[1]);
-        strength *= smooth(0.55, 0.85, gap_now) * smooth(0.05, 0.2, clear).max(smooth(1.0, 1.3, gap_now));
+        let strength = sure * smooth(0.55, 0.85, gap_now) * smooth(0.05, 0.2, clear).max(smooth(1.0, 1.3, gap_now));
         let by = wide(4);
         let low = mean(near(i, by).map(|(j, _)| (lasting[j], fade(i, j, by))));
         let meant = 1.0 - smooth(DOWN_FADE.0, DOWN_FADE.1, low);
-        strength *= meant;
         let below = (low - LENS_DOWN).max(0.0);
         let lift = LIFT_MAX
             * (((below * below + 4.0).sqrt() - 2.0) / LIFT_MAX).tanh()
             * meant
-            * facing
+            * sure
             * smooth(0.35, 0.9, gap_now);
         // The side the irises come from: 1 on the right of the picture, 0 on the left.
         let from = usize::from(shift < 0.0);
@@ -413,7 +412,7 @@ pub(super) fn filtered(frames: &[Measured], own: std::ops::Range<usize>, picture
                 clean: clean as f32,
             }
         });
-        (t_us, EyeFrame { eyes, shift: (shift * strength) as f32, lift: lift as f32 })
+        (t_us, EyeFrame { eyes, shift: (shift * strength * meant) as f32, lift: lift as f32 })
     })
     .collect()
 }
