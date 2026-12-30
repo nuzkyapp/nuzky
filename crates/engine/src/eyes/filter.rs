@@ -281,7 +281,6 @@ pub(super) fn filtered(frames: &[Measured], own: std::ops::Range<usize>, picture
 
     // Which frames show where the eyes look.
     let all = || known.iter().flatten();
-    let typical = [0, 1].map(|e| median(all().map(|k| k.open[e])));
     let squint = median(all().map(|k| k.iris[0][0] - k.iris[1][0]));
     let usual = [0, 1].map(|e| median(all().map(|k| k.mesh[e] - k.iris[e][0])));
     let rest = [0, 1].map(|e| median(all().map(|k| k.mesh[e])));
@@ -292,8 +291,7 @@ pub(super) fn filtered(frames: &[Measured], own: std::ops::Range<usize>, picture
                 (k.iris[0][0] - k.iris[1][0] - squint).abs() < 1.6
                     && k.gap() > 0.75
                     && (0..2).all(|e| {
-                        k.open[e] > 0.55 * typical[e]
-                            && k.clear[e] > 0.12
+                        k.clear[e] > 0.12
                             && (k.mesh[e] - k.iris[e][0] - usual[e]).abs()
                                 < 1.4 + MESH_DIFFERS * (k.mesh[e] - rest[e]).abs()
                     })
