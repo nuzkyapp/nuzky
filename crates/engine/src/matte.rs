@@ -29,8 +29,8 @@ use ffmpeg_next as ff;
 
 /// Raised whenever mattes are made differently, so ones made before are made again.
 pub const MATTE_VERSION: &str = "m3";
-/// How what a person holds is told from them; another version makes it again.
-const HELD_VERSION: &str = "h2";
+/// How what a person holds is told from them; another version makes it again, as another one of the mattes must.
+const HELD_VERSION: &str = "h3";
 /// The longer side of a matte at most: about the size the preview shows a clip at, and half of a 1080p export's,
 /// which the GPU's filtering fills in smoothly.
 pub const LONG_SIDE: u32 = 960;
