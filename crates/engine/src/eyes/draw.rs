@@ -13,7 +13,37 @@ pub(super) struct Patch {
     pub pixels: Vec<[f32; 3]>,
 }
 
+/// Pixels that are worth another thread.
+const SHARE: usize = 16_384;
+
 impl Patch {
+    /// This patch with the colours `draw` gives for its pixels, `None` leaving one as it is; a large one is drawn on
+    /// several threads, as playback waits for it.
+    fn drawn(&self, draw: impl Fn(usize) -> Option<[f32; 3]> + Sync) -> Patch {
+        let mut out = self.clone();
+        let cores = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8);
+        let share = self.pixels.len().div_ceil(cores).max(SHARE);
+        let fill = |first: usize, pixels: &mut [[f32; 3]]| {
+            for (i, pixel) in pixels.iter_mut().enumerate() {
+                if let Some(colour) = draw(first + i) {
+                    *pixel = colour;
+                }
+            }
+        };
+        std::thread::scope(|scope| {
+            let mut parts = out.pixels.chunks_mut(share).enumerate();
+            let own = parts.next();
+            for (k, pixels) in parts {
+                let fill = &fill;
+                scope.spawn(move || fill(k * share, pixels));
+            }
+            if let Some((_, pixels)) = own {
+                fill(0, pixels);
+            }
+        });
+        out
+    }
+
     fn at(&self, x: i64, y: i64) -> [f32; 3] {
         let (x, y) = (x.clamp(0, self.width as i64 - 1) as usize, y.clamp(0, self.height as i64 - 1) as usize);
         self.pixels[y * self.width + x]
@@ -166,20 +196,19 @@ impl Eye {
         let some = (dx.abs() / ((0.12 + 0.26 * (1.0 - clean)) * r)).min(1.0);
         let low = luma(self.take(patch, ix + way * 0.55 * r, iy, margin)).min(0.7 * top);
         let far = 1.18 * r + 2.0 * soft;
-        let mut out = patch.clone();
-        for (i, pixel) in out.pixels.iter_mut().enumerate() {
+        patch.drawn(|i| {
             let (s, t) = self.local(patch, i);
             if s.abs() > half + 1.0 {
-                continue;
+                return None;
             }
             let (new, old) = ((s - ix - dx).hypot(t - iy), (s - ix).hypot(t - iy));
             if new > far && old > far {
-                continue;
+                return None;
             }
             let (u, l) = (poly(&self.upper, s), poly(&self.lower, s));
             let inside = smoothstep((-0.6, 0.6 + 0.04 * r), (t - u).min(l - t).min(half - s.abs()));
             if inside <= 0.0 {
-                continue;
+                return None;
             }
             // On the side the iris leaves: painted from the other side of the iris, mirrored about it, as far between
             // the lids as here, with this side's own light. A side that shows plenty of its own white gets a plain one.
@@ -218,24 +247,20 @@ impl Eye {
                 }
             }
             let a = 1.0 - smoothstep((1.06 * r, 1.06 * r + 1.6 * soft), new);
-            for c in 0..3 {
-                let v = base[c] * (1.0 - a) + iris[c] * a;
-                pixel[c] = pixel[c] * (1.0 - inside) + v * inside;
-            }
-        }
-        out
+            let was = patch.pixels[i];
+            Some(std::array::from_fn(|c| was[c] * (1.0 - inside) + (base[c] * (1.0 - a) + iris[c] * a) * inside))
+        })
     }
 
     /// `patch` with the iris and the upper lid moved up together by `dy` pixels: the skin above gives way up to the
     /// brow, and the lower lid follows a little.
     pub fn lifted(&self, patch: &Patch, dy: f32) -> Patch {
         let (r, half, iy) = (self.radius, self.half, self.iris[1]);
-        let mut out = patch.clone();
-        for (i, pixel) in out.pixels.iter_mut().enumerate() {
+        patch.drawn(|i| {
             let (s, t) = self.local(patch, i);
             let bend = 1.0 - (s / (1.12 * half)).powi(2);
             if bend <= 0.0 {
-                continue;
+                return None;
             }
             let full = dy * bend.powf(1.2);
             let c = s.clamp(-half, half);
@@ -250,10 +275,7 @@ impl Eye {
                 };
                 d = full * v * (1.0 - smoothstep((0.0, 0.45 * half), q - l));
             }
-            if d >= 0.02 {
-                *pixel = patch.sample(self.place(s, t + d), true);
-            }
-        }
-        out
+            (d >= 0.02).then(|| patch.sample(self.place(s, t + d), true))
+        })
     }
 }
