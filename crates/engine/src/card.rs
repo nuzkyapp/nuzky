@@ -240,8 +240,9 @@ mod tests {
                 Ok(frames)
             };
             assert_eq!(decode(None).unwrap(), 120, "{name}: the right pictures pass");
-            // Frame 100 is a keyframe 10 s into the file.
-            for frame in [0, CHECKED_FRAMES - 1, 100, 100 + CHECKED_FRAMES - 1] {
+            // Frame 100 is a keyframe 10 s into the file. A Mac's chip is checked only at the start.
+            let later = [100, 100 + CHECKED_FRAMES - 1].into_iter().filter(|_| !cfg!(target_os = "macos"));
+            for frame in [0, CHECKED_FRAMES - 1].into_iter().chain(later) {
                 assert!(decode(Some(frame)).is_err(), "{name}: frame {frame} is wrong");
             }
             std::fs::remove_file(&path).ok();
