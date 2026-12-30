@@ -238,8 +238,9 @@ Settings, Licences shows the licence of Nuzky and of everything the app ships fr
 On a Mac with Xcode, Rust's `aarch64-apple-ios` and `aarch64-apple-ios-sim` targets and Node:
 
 ```sh
+npm --prefix mobile ci                  # first: the engine build reads the packages' licences
 bash scripts/ios/build-engine.sh        # FFmpeg for iOS on first run, then NuzkyEngine.xcframework
-cd mobile && npm ci && npx expo prebuild -p ios && (cd ios && pod install)
+cd mobile && npx expo prebuild -p ios && (cd ios && pod install)
 cd ios && xcodebuild -workspace Nuzky.xcworkspace -scheme Nuzky -configuration Release \
   -destination 'platform=iOS Simulator,name=iPhone 17' ONLY_ACTIVE_ARCH=YES ARCHS=arm64 build
 ```
@@ -254,7 +255,7 @@ On both platforms FFmpeg reads AV1 with dav1d, which `scripts/build-dav1d.sh` bu
 
 `bash scripts/android/play.sh` builds the engine and a signed App Bundle with EAS on this Mac and sends it to Google Play's internal testing as a draft; `BUILD_ONLY=1` stops at `mobile/build/nuzky.aab`. EAS keeps the upload key and Google Play's service account and raises `versionCode`; none of them is in the repository.
 
-On Android the module is Kotlin (`modules/nuzky-engine/android`) with a small C bridge to the same three functions; the preview shows the engine's frames as on iOS, export encodes with MediaCodec, and a sign-in opens in a browser tab over Nuzky, which the engine's listener on 127.0.0.1 hears; Nuzky closes the tab when the sign-in ends, and closing it first cancels the sign-in. Export, its apps and share button, and Reels hand the file to other apps through a content URI. Build the engine, then `npx expo prebuild -p android` and `cd android && ./gradlew :app:assembleDebug`.
+On Android the module is Kotlin (`modules/nuzky-engine/android`) with a small C bridge to the same three functions; the preview shows the engine's frames as on iOS, export encodes with MediaCodec, and a sign-in opens in a browser tab over Nuzky, which the engine's listener on 127.0.0.1 hears; Nuzky closes the tab when the sign-in ends, and closing it first cancels the sign-in. Export, its apps and share button, and Reels hand the file to other apps through a content URI. Run `npm --prefix mobile ci`, build the engine, then `npx expo prebuild -p android` and `cd android && ./gradlew :app:assembleDebug`.
 
 `cargo run -p nuzky-mobile --example drive -- <data folder> <cache folder>` runs the engine on the computer: it reads a method and its JSON arguments per line, as the app sends them, and prints the answers and the ends of jobs, with `--events` also what the AI sheet hears. `NUZKY_ANTHROPIC_API` or `NUZKY_OPENROUTER_API` with `NUZKY_TEST_KEYCHAIN` have a debug build talk to a test server in Anthropic's or OpenRouter's place. With the server of `account/scripts/e2e-server.mjs` in `NUZKY_ACCOUNT_ISSUER` and `NUZKY_TELEMETRY_URL`, and a file for the tokens in `NUZKY_TEST_ACCOUNT_KEYCHAIN`, a debug build signs in, syncs and sends reports there. CI checks the phone app's types, the advisories of its packages when they change (and every day in `advisories.yml`) and that both bundles build (`Phone app` in `.github/workflows/checks.yml`).
 

@@ -95,7 +95,7 @@ function Devices() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   content: { flexGrow: 1, paddingHorizontal: 20, gap: 24 },
-  close: { marginLeft: -4 },
+  close: { alignSelf: 'flex-start', marginLeft: -4 },
   middle: { flexGrow: 1, justifyContent: 'center' },
   title: { color: color.fg, fontFamily: font.bold, fontSize: 28, lineHeight: 34, letterSpacing: -0.6, marginTop: 30 },
   text: { color: color.muted, fontFamily: font.regular, fontSize: 16, lineHeight: 23, marginTop: 10 },

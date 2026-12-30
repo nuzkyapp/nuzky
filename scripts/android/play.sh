@@ -5,8 +5,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
+npm --prefix mobile ci --no-audit --no-fund
 bash scripts/android/build-engine.sh
 cd mobile
-npm ci --no-audit --no-fund
 eas build --platform android --profile production --local --output build/nuzky.aab
 [ -n "${BUILD_ONLY:-}" ] || eas submit --platform android --profile production --path build/nuzky.aab
