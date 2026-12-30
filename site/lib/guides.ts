@@ -29,7 +29,7 @@ export const guides: Guide[] = [
     name: "Auto captions",
     title: "Free auto captions for TikTok, Reels and Shorts, no watermark",
     description:
-      "Nuzky writes captions from what you say, on your computer, with no limit and no watermark. Pick a style, fix any word and export a vertical video for TikTok, Reels or Shorts.",
+      "Nuzky writes captions from what you say, on your computer, with no limit and no watermark. Fix any word, pick a style and export for TikTok, Reels or Shorts.",
     heading: ["Free auto captions.", "Written on your computer."],
     stepsHeading: ["You talk.", "Nuzky types."],
     intro:
@@ -91,13 +91,13 @@ export const guides: Guide[] = [
   {
     path: "/remove-filler-words",
     name: "Remove filler words",
-    title: "Remove ums, pauses and retakes from a video automatically",
+    title: "Remove filler words, pauses and retakes from video",
     description:
-      "Cut filler words, long pauses and retakes out of a talking-head video in one click, or delete words from the transcript. Free and open source, with one undo for the whole cut.",
+      "Cut filler words, long pauses and retakes out of a talking-head video in one click, or delete words from the transcript. Free, open source and easy to undo.",
     heading: ["Cut the ums and retakes.", "In one click."],
-    stepsHeading: ["Say it as many times as you need.", "Only the last good take stays."],
+    stepsHeading: ["Say it as many times as you need.", "Nuzky looks for the best take."],
     intro:
-      "Nuzky turns your recording into text. Then one button cuts the retakes, the filler words and the long pauses, and you edit the rest like a document. It's free, and one undo takes the whole cut back.",
+      "Nuzky turns your recording into text. Then one button cuts the retakes it finds, the filler words and the long pauses, and you edit the rest like a document. It's free, and one undo takes the whole cut back.",
     focus: "edit",
     steps: [
       {
@@ -106,7 +106,7 @@ export const guides: Guide[] = [
       },
       {
         title: "Remove retakes and pauses",
-        text: "One button keeps the best take of each sentence you said again, cuts filler words and hesitations, and shortens long pauses to the length you set.",
+        text: "One button looks for sentences you said more than once and keeps the best take. It also cuts filler words and hesitations, and shortens long pauses to the length you set.",
       },
       {
         title: "Delete what else should go",
@@ -114,7 +114,7 @@ export const guides: Guide[] = [
       },
       {
         title: "Check it and export",
-        text: "Check what was cut and undo it if needed. Save the edited transcript as text with or without timestamps, then export for Reels, TikTok, Shorts or YouTube.",
+        text: "It can miss a retake or cut words you wanted. What it cut stays in the transcript, struck through, so you can bring any of it back. Save the edited transcript as text with or without timestamps, then export for Reels, TikTok, Shorts or YouTube.",
       },
     ],
     details: [
@@ -131,6 +131,10 @@ export const guides: Guide[] = [
         a: "Retakes, hesitations and pauses are cut in every language Nuzky transcribes. Filler words are looked for in English and Czech, where a word like “um” can't mean something else.",
       },
       {
+        q: "Does it find every retake?",
+        a: "No. It misses some, mostly when you said the sentence differently the second time or something else in between. It can also cut words you meant to keep, so read the transcript after the cut.",
+      },
+      {
         q: "Can I undo it?",
         a: "Yes. The whole cleanup is one step, so one undo brings everything back.",
       },
@@ -141,7 +145,8 @@ export const guides: Guide[] = [
       },
       {
         q: "Is it free?",
-        a: "Yes. Nuzky is free and open source, with no subscription and no watermark.",
+        a: "Yes. Nuzky is free and open source, with no subscription, no watermark and no AI credits to buy.",
+        link: { label: "Compare Nuzky and Descript", href: "/descript-alternative" },
       },
     ],
   },
@@ -150,7 +155,7 @@ export const guides: Guide[] = [
     name: "AI video editor",
     title: "AI video editor that works with ChatGPT and Claude",
     description:
-      "Ask ChatGPT, Claude Code or Codex to cut your video in plain words and watch it edit in Nuzky, a free, open source video editor. It runs on the plan you already pay for.",
+      "Ask ChatGPT, Claude Code or Codex to cut your video and watch it edit in Nuzky, a free, open source video editor. It runs on the plan you already pay for.",
     heading: ["Your ChatGPT or Claude.", "Editing your video."],
     stepsHeading: ["Tell it what to cut.", "Watch it cut."],
     intro:

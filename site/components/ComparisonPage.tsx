@@ -129,7 +129,7 @@ export function ComparisonPage({ path }: { path: string }) {
                 </a>
               </span>
             ))}
-            , checked in {c.checked}. {c.fineprint}
+            , checked {c.checked}. {c.fineprint}
           </p>
         </div>
       </main>
