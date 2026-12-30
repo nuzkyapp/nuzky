@@ -33,6 +33,13 @@ function takeOff(tile: HTMLElement, path: string) {
 
 const deletes = (e: KeyboardEvent) => e.key === "Delete" || e.key === "Backspace";
 
+/** Keeps Delete among the attachments from the editor, which would take the selected clips. */
+function keepDelete(e: KeyboardEvent) {
+  if (!deletes(e)) return;
+  e.preventDefault();
+  e.stopPropagation();
+}
+
 const kindName = (a: Attachment) => (a.kind === "video" ? "Video" : "Picture");
 
 /** The conversation and the field, over which a click on an attachment shows it larger. */
@@ -67,6 +74,15 @@ function LargerLook({ look, go, close }: { look: Look; go: (at: number) => void;
   const shown = list[at];
   const step = (by: number) => go((at + by + list.length) % list.length);
   useEffect(() => card.current?.focus(), [look.opened]);
+  const back = useRef(from);
+  useLayoutEffect(() => void (back.current = from), [from]);
+  // However it closes, the keyboard goes back to the picture: left on the page, Delete would take the selected clips.
+  useLayoutEffect(() => {
+    const el = card.current!;
+    return () => {
+      if (el.contains(document.activeElement)) back.current.focus();
+    };
+  }, []);
   useEffect(() => {
     const down = (e: PointerEvent) => {
       const target = e.target as Element;
@@ -75,15 +91,11 @@ function LargerLook({ look, go, close }: { look: Look; go: (at: number) => void;
     window.addEventListener("pointerdown", down, true);
     return () => window.removeEventListener("pointerdown", down, true);
   });
-  const leave = () => {
-    close();
-    if (from.isConnected) from.focus();
-  };
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const own = e.target === e.currentTarget;
     if (deletes(e)) {
       if (look.draft) takeOff(from.parentElement!.parentElement!.children[at].querySelector("button")!, shown.path);
-    } else if (e.key === "Escape" || (e.key === " " && own)) leave();
+    } else if (e.key === "Escape" || (e.key === " " && own)) close();
     else if (e.key === "ArrowLeft" && list.length > 1) step(-1);
     else if (e.key === "ArrowRight" && list.length > 1) step(1);
     else return;
@@ -127,7 +139,7 @@ function LargerLook({ look, go, close }: { look: Look; go: (at: number) => void;
             </IconButton>
           </span>
         )}
-        <IconButton label="Close (Esc)" onClick={leave} className="h-7 w-7" quiet>
+        <IconButton label="Close (Esc)" onClick={close} className="h-7 w-7" quiet>
           <X size={15} />
         </IconButton>
       </div>
@@ -176,7 +188,12 @@ function Tile({ list, at, removable = false }: { list: Attachment[]; at: number;
   }, [open, removable]);
   const length = a.kind === "video" && a.durationUs ? formatLength(a.durationUs) : null;
   return (
-    <span className="group/tile relative h-10 w-10 shrink-0">
+    <span
+      onKeyDown={(e) => {
+        if (removable && deletes(e)) takeOff(tile.current!, a.path);
+      }}
+      className="group/tile relative h-10 w-10 shrink-0"
+    >
       <button
         ref={tile}
         type="button"
@@ -188,13 +205,6 @@ function Tile({ list, at, removable = false }: { list: Attachment[]; at: number;
           e.stopPropagation();
           if (open) close();
           else show(list, at, e.currentTarget);
-        }}
-        onKeyDown={(e) => {
-          if (!deletes(e)) return;
-          // Not the selected clips, which the editor's Delete would take.
-          e.preventDefault();
-          e.stopPropagation();
-          if (removable) takeOff(e.currentTarget, a.path);
         }}
         className="relative block h-full w-full overflow-hidden rounded-[7px] bg-raised active:brightness-75"
       >
@@ -241,6 +251,7 @@ export function DraftAttachments({ attachments, adding }: { attachments: Attachm
       ref={row}
       role="group"
       aria-label="Attachments"
+      onKeyDown={keepDelete}
       onWheel={(e) => {
         if (!e.deltaX) e.currentTarget.scrollLeft += e.deltaY;
       }}
@@ -269,7 +280,7 @@ export function SentAttachments({ attachments }: { attachments: Attachment[] }) 
   const more = attachments.length - shown;
   const open = look?.list === attachments && look.at >= shown;
   return (
-    <div role="group" aria-label="Attached" className="flex w-max gap-1">
+    <div role="group" aria-label="Attached" onKeyDown={keepDelete} className="flex w-max gap-1">
       {attachments.slice(0, shown).map((a, i) => (
         <Tile key={a.path} list={attachments} at={i} />
       ))}
