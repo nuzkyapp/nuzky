@@ -293,7 +293,7 @@ def graphics_3d_flow(r):
 
 
 PERSON_MODELS = {
-    '/huggingface.co/Younicorn/rf-detr-seg-nano-ONNX/resolve/23de68c72e31ae35373be9a4f5b582a03097c987/onnx/model_int8.onnx':
+    '/Younicorn/rf-detr-seg-nano-ONNX/resolve/23de68c72e31ae35373be9a4f5b582a03097c987/onnx/model_int8.onnx':
         'rf-detr-seg-nano-int8.onnx',
     '/github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx': 'rvm-mobilenetv3.onnx',
     '/media.githubusercontent.com/media/opencv/opencv_zoo/26cc381e4d2594bb9f47a26eb8fd96c94a13660d/models/face_detection_yunet/face_detection_yunet_2026may.onnx':
@@ -321,7 +321,7 @@ def graphics_3d_person_flow(r):
     r.s.run('window.__nuzky.store.getState().select(arguments[0])', [done['created'][0]])
     r.check('a graphic without inputs has no tabs, only its Transform', wait(lambda: 'Transform' in r.s.run(PANEL), 5) and tabs(r) == [], [tabs(r), r.s.run(PANEL)])
     r.check('the inspector says what it needs and how large it is',
-            wait(lambda: 'Showing and exporting it needs the person models (204 MB)' in r.s.run(PANEL), 10), r.s.run(PANEL))
+            wait(lambda: 'Showing and exporting it needs the person models (242 MB)' in r.s.run(PANEL), 10), r.s.run(PANEL))
     waiting = preview(r)
     r.shot('person-needs-models')
     r.s.run(f"[...document.querySelectorAll('{INSPECTOR} button')].find((b) => b.textContent.trim() === 'Download').click()")
