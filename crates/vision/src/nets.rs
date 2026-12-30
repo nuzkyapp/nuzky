@@ -468,6 +468,8 @@ pub struct Matting {
 
 /// The longer side the model looks at the frame with; its refiner brings the alpha back to the size it was given.
 const MATTING_LOOK: f32 = 480.0;
+/// How far shadows are lifted for it where asked: a black hoodie on a black chair is one dark shape to it otherwise.
+const MATTING_LIFT: f32 = 0.4;
 const MATTING_STATE: [&str; 4] = ["r1i", "r2i", "r3i", "r4i"];
 
 impl Matting {
@@ -478,20 +480,23 @@ impl Matting {
     }
 
     /// The person's alpha, 0..1, in each pixel of an upright RGBA frame, which follows the one given before
-    /// unless `first`.
+    /// unless `first`; `lift` brightens the shadows it looks at.
     pub fn alpha(
         &mut self,
         rgba: &[u8],
         (width, height): (u32, u32),
         first: bool,
+        lift: bool,
         cancel: &AtomicBool,
     ) -> Result<Vec<f32>> {
         let (w, h) = (width as usize, height as usize);
         anyhow::ensure!(rgba.len() == w * h * 4, "The person model got {} bytes for {w}×{h} pixels", rgba.len());
+        let power = if lift { MATTING_LIFT } else { 1.0 };
+        let levels: [f32; 256] = std::array::from_fn(|v| (v as f32 / 255.0).powf(power));
         let mut src = vec![0f32; 3 * w * h];
         for (i, p) in rgba.as_chunks::<4>().0.iter().enumerate() {
             for c in 0..3 {
-                src[c * w * h + i] = p[c] as f32 / 255.0;
+                src[c * w * h + i] = levels[p[c] as usize];
             }
         }
         let zeros = || Tensor::from_array((vec![1usize, 1, 1, 1], vec![0f32])).map(|t| t.into_dyn()).map_err(ort_error);
@@ -519,6 +524,109 @@ impl Matting {
         let alpha = alpha.to_vec();
         self.state = Some(state);
         Ok(alpha)
+    }
+}
+
+/// RF-DETR-Seg Nano: finds people and everyday things in a picture, with a coarse outline of each.
+pub struct People(Session);
+
+/// What the recogniser saw in a picture, as log odds in square grids over the whole of it.
+#[derive(Clone)]
+pub struct Seen {
+    /// A person is there; at most 0, which says nothing, on a thing somebody may hold.
+    pub person: Vec<f32>,
+    /// What people sit or lie on is there.
+    pub seat: Vec<f32>,
+    /// A person is on a seat or right beside it.
+    pub seated: bool,
+}
+
+/// The side of the square the whole picture is squeezed into for it.
+const PEOPLE_SIDE: u32 = 312;
+const PEOPLE_MIN_SCORE: f32 = 0.3;
+/// How sure it counts as at most, in log odds.
+const PEOPLE_SUREST: f32 = 12.0;
+const PEOPLE_LIFT: f32 = 0.5;
+// Classes as COCO numbers them.
+const PERSON_CLASS: usize = 1;
+/// A bench, a chair, a couch and a bed.
+const SEATS: [usize; 4] = [15, 62, 63, 65];
+/// Things people hold, wear or show: bags and an umbrella, sports gear, dishes, food, a remote, a phone, a book, a
+/// vase, scissors, a teddy bear, a hair drier and a toothbrush.
+const IN_HAND: [std::ops::RangeInclusive<usize>; 6] = [27..=34, 37..=43, 44..=61, 75..=75, 77..=77, 84..=90];
+/// The cells of a seat beside a person from which they count as on it.
+const SEATED_CELLS: usize = 12;
+
+impl People {
+    pub fn load(dir: &Path) -> Result<Self> {
+        let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4));
+        Ok(Self(session(&crate::models::PEOPLE.path(dir), threads)?))
+    }
+
+    /// The people and seats in an upright RGBA picture.
+    pub fn find(&mut self, rgba: &[u8], (width, height): (u32, u32), cancel: &AtomicBool) -> Result<Seen> {
+        let lifted: [u8; 256] = std::array::from_fn(|v| ((v as f32 / 255.0).powf(PEOPLE_LIFT) * 255.0).round() as u8);
+        let picture = Frame { width, height, rgba: rgba.iter().map(|&v| lifted[v as usize]).collect() };
+        let picture = picture.resized(PEOPLE_SIDE, PEOPLE_SIDE);
+        let n = PEOPLE_SIDE as usize;
+        let mut input = vec![0f32; 3 * n * n];
+        for (i, p) in picture.rgba.as_chunks::<4>().0.iter().enumerate() {
+            for (c, (mean, spread)) in [(0.485, 0.229), (0.456, 0.224), (0.406, 0.225)].into_iter().enumerate() {
+                input[c * n * n + i] = (p[c] as f32 / 255.0 - mean) / spread;
+            }
+        }
+        let outputs = run(&mut self.0, &[1, 3, n, n], &input, cancel)?;
+        let [scores, _, masks] = &outputs[..] else { bail!("Unexpected outputs of the person recogniser") };
+        let (&[_, found, classes], &[_, outlined, rows, columns]) = (&scores.shape[..], &masks.shape[..]) else {
+            bail!("Unexpected outputs of the person recogniser");
+        };
+        let (classes, side) = (classes as usize, rows as usize);
+        let cells = side * side;
+        let fits = found == outlined
+            && rows == columns
+            && side > 2
+            && classes > *IN_HAND[5].end()
+            && scores.data.len() == found as usize * classes
+            && masks.data.len() == found as usize * cells;
+        anyhow::ensure!(fits, "Unexpected outputs of the person recogniser");
+        let least = (PEOPLE_MIN_SCORE / (1.0 - PEOPLE_MIN_SCORE)).ln();
+        let nothing = || vec![-PEOPLE_SUREST; cells];
+        let (mut person, mut seat, mut anybody) = (nothing(), nothing(), false);
+        for (score, mask) in scores.data.chunks_exact(classes).zip(masks.data.chunks_exact(cells)) {
+            let is = |class: usize| score[class] > least;
+            let add = |grid: &mut [f32], most: f32| {
+                for (cell, &inside) in grid.iter_mut().zip(mask) {
+                    *cell = cell.max(inside.min(most));
+                }
+            };
+            if is(PERSON_CLASS) {
+                anybody = true;
+                add(&mut person, PEOPLE_SUREST);
+                continue;
+            }
+            if IN_HAND.into_iter().flatten().any(is) {
+                add(&mut person, 0.0);
+            }
+            if SEATS.into_iter().any(is) {
+                add(&mut seat, PEOPLE_SUREST);
+            }
+        }
+        if !anybody {
+            return Ok(Seen { person: vec![0.0; cells], seat: nothing(), seated: false });
+        }
+        // It doubts that a person goes on to the very top and bottom of the picture, where they are often cut off.
+        for (edge, beside) in [(0, 1), (side - 1, side - 2)] {
+            for x in 0..side {
+                person[edge * side + x] = person[edge * side + x].max(person[beside * side + x].min(0.0));
+            }
+        }
+        let beside_person = |cell: usize| {
+            let (x, y) = (cell % side, cell / side);
+            (y.saturating_sub(1)..=(y + 1).min(side - 1))
+                .any(|y| (x.saturating_sub(1)..=(x + 1).min(side - 1)).any(|x| person[y * side + x] > 0.0))
+        };
+        let seated = (0..cells).filter(|&cell| seat[cell] > 0.0 && beside_person(cell)).count() >= SEATED_CELLS;
+        Ok(Seen { person, seat, seated })
     }
 }
 

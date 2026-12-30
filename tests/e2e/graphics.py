@@ -293,6 +293,8 @@ def graphics_3d_flow(r):
 
 
 PERSON_MODELS = {
+    '/huggingface.co/Younicorn/rf-detr-seg-nano-ONNX/resolve/23de68c72e31ae35373be9a4f5b582a03097c987/onnx/model_int8.onnx':
+        'rf-detr-seg-nano-int8.onnx',
     '/github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx': 'rvm-mobilenetv3.onnx',
     '/media.githubusercontent.com/media/opencv/opencv_zoo/26cc381e4d2594bb9f47a26eb8fd96c94a13660d/models/face_detection_yunet/face_detection_yunet_2026may.onnx':
         'yunet-2026may.onnx',
@@ -338,7 +340,7 @@ SHEETS = {'name': 'Nine sheets to two', 'fields': {'colors': ['#14213A', '#2E6A7
     {'at': 4.5, 'clear': True, 'title': 'Time for clients', 'cells': [{'value': 6, 'of': 8, 'suffix': ' h', 'text': 'back a day'}]}]}}
 
 
-@flow('colour-fields', 'Colour fields move the video aside in the preview; their inspector asks for the small person model alone and '
+@flow('colour-fields', 'Colour fields move the video aside in the preview; their inspector asks for the person model alone and '
       'lists every beat\'s words and numbers without a Transform tab; a longer title and another number show and undo', before=without_models)
 def colour_fields_flow(r):
     r.import_media(TALK)
@@ -356,15 +358,15 @@ def colour_fields_flow(r):
 
     r.s.run('window.__nuzky.store.getState().select(arguments[0])', [added])
     r.check('it has no tabs, only its own fields', wait(lambda: fields(r), 5) and tabs(r) == [], tabs(r))
-    r.check('it asks for the small person model alone',
-            wait(lambda: 'Showing and exporting it needs the person model (15 MB)' in r.s.run(PANEL), 10), r.s.run(PANEL))
+    r.check('it asks for the person model alone',
+            wait(lambda: 'Showing and exporting it needs the person model (54 MB)' in r.s.run(PANEL), 10), r.s.run(PANEL))
     r.shot('fields-inputs')
     shown = [(f['label'], f['value']) for f in fields(r)]
     r.check('every beat\'s words and numbers are fields', shown == [
         ('Title 1', 'Nine sheets a week'), ('Title 2', 'Now two'), ('Title 3', 'Time for clients'), ('Number 3.1', '6'), ('Text 3.1', 'back a day')], shown)
     r.s.run(f"[...document.querySelectorAll('{INSPECTOR} button')].find((b) => b.textContent.trim() === 'Download').click()")
     r.check('once it is here it asks for nothing', wait(lambda: 'person model' not in r.s.run(PANEL), 60), r.s.run(PANEL))
-    r.check('one model came', [q['path'].rsplit('/', 1)[1] for q in r.models.requests] == ['rvm_mobilenetv3_fp32.onnx'], r.models.requests)
+    r.check('its two files came', sorted(q['path'].rsplit('/', 1)[1] for q in r.models.requests) == ['model_int8.onnx', 'rvm_mobilenetv3_fp32.onnx'], r.models.requests)
 
     before = preview(r)
     title = f"document.querySelector('{INSPECTOR} textarea[aria-label=\"Title 1\"]')"

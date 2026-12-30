@@ -28,7 +28,7 @@ use crate::retime::NEAR_US;
 use ffmpeg_next as ff;
 
 /// Raised whenever mattes are made differently, so ones made before are made again.
-pub const MATTE_VERSION: &str = "m2";
+pub const MATTE_VERSION: &str = "m3";
 /// How what a person holds is told from them; another version makes it again.
 const HELD_VERSION: &str = "h2";
 /// The longer side of a matte at most: about the size the preview shows a clip at, and half of a 1080p export's,
@@ -37,6 +37,9 @@ pub const LONG_SIDE: u32 = 960;
 pub(crate) const CHUNK_US: i64 = 2_000_000;
 /// Decoded before a run of chunks, so the model has seen the person before the first frame it keeps.
 const CONTEXT_US: i64 = 300_000;
+/// How much of the file goes to the person model at once at least: two frames of a 30 fps video. A model that looks
+/// closely at the last of them only stays fast, and a hand does not get far meanwhile.
+const TOGETHER_US: i64 = 60_000;
 /// Most frames a chunk can hold: 2 s at 240 fps, with room for odd timestamps.
 pub(crate) const MAX_FRAMES: usize = 1024;
 /// The share of a frame a person covers at least: one an eighth as tall as the frame covers 1.3 %, and the specks the
@@ -455,9 +458,9 @@ fn eroded(alpha: &[u8], (w, h): (u32, u32), by: usize) -> Vec<u8> {
     out
 }
 
-/// The person model: the upright RGBA frames of a stretch of the file in order, with their width and height and
-/// whether the frame starts the stretch; the person's alpha, 0..1, in each pixel out.
-pub type Segment<'a> = dyn FnMut(&[u8], (u32, u32), bool) -> Result<Vec<f32>> + 'a;
+/// The person model: the upright RGBA frames of a stretch of the file in order, a few at once, with their width and
+/// height and whether the first of them starts the stretch; the person's alpha, 0..1, in each pixel of each out.
+pub type Segment<'a> = dyn FnMut(&[Vec<u8>], (u32, u32), bool) -> Result<Vec<Vec<f32>>> + 'a;
 
 /// The size of the mattes of a frame stored at `width` × `height`.
 pub(crate) fn matte_size((width, height): (u32, u32)) -> (u32, u32) {
@@ -596,7 +599,9 @@ fn outline(
     // The frame waiting to be looked at. A decoder shows the last of frames at one time, and the last frame before
     // the start is the one shown at it, so a later frame at the same time, or before the context, takes its place.
     let mut pending: Option<(i64, ff::frame::Video)> = None;
-    let mut fresh = true;
+    // The frames that go to the model together, and the time of the last one it was given.
+    let mut together: Vec<(i64, Vec<u8>)> = Vec::new();
+    let mut given: Option<i64> = None;
     loop {
         let next = if decoder.is_image() && pending.is_some() { None } else { decoder.next_frame()? };
         if let (Some((t, _)), Some((waiting, _))) = (&next, &pending) {
@@ -617,18 +622,26 @@ fn outline(
         };
         let small = decoder.convert(&frame, t, size.0, size.1)?;
         let pixels = small.data.as_chunks::<4>().0;
-        let picture: Vec<u8> = shown.iter().flat_map(|&i| pixels[i]).collect();
-        let person = segment(&picture, upright, fresh)?;
-        fresh = false;
-        anyhow::ensure!(person.len() == shown.len(), "The person model gave {} pixels", person.len());
-        nobody.look(&person);
-        let mut alpha = vec![0; shown.len()];
-        for (&i, &p) in shown.iter().zip(&person) {
-            alpha[i] = (p * 255.0).round().clamp(0.0, 255.0) as u8;
+        together.push((t, shown.iter().flat_map(|&i| pixels[i]).collect()));
+        let last = pending.as_ref().is_none_or(|(t, _)| *t >= end);
+        if !last && given.is_some_and(|given| t - given < TOGETHER_US) {
+            continue;
         }
-        each(t, alpha)?;
-        nobody.unmark();
-        if pending.as_ref().is_some_and(|(t, _)| *t >= end) {
+        let (times, pictures): (Vec<i64>, Vec<Vec<u8>>) = std::mem::take(&mut together).into_iter().unzip();
+        let people = segment(&pictures, upright, given.is_none())?;
+        given = Some(t);
+        anyhow::ensure!(people.len() == times.len(), "The person model gave {} outlines", people.len());
+        for (t, person) in times.into_iter().zip(people) {
+            anyhow::ensure!(person.len() == shown.len(), "The person model gave {} pixels", person.len());
+            nobody.look(&person);
+            let mut alpha = vec![0; shown.len()];
+            for (&i, &p) in shown.iter().zip(&person) {
+                alpha[i] = (p * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+            each(t, alpha)?;
+            nobody.unmark();
+        }
+        if last {
             return Ok(());
         }
     }

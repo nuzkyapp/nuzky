@@ -1,5 +1,5 @@
-//! The person mattes of clips with a background (`nuzky_engine::matte`), made with Robust Video Matting: the engine
-//! decodes and stores them, this runs the model.
+//! The person mattes of clips with a background (`nuzky_engine::matte`), found by two models together
+//! (`crate::cutout`): the engine decodes and stores them, this runs the models.
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -8,9 +8,10 @@ use std::sync::{Mutex, MutexGuard};
 use anyhow::Result;
 use nuzky_engine::{Project, matte, model::Asset};
 
+use crate::cutout::Cutout;
 use crate::mask::Subjects;
 use crate::models;
-use crate::nets::{Matting, check_cancel};
+use crate::nets::check_cancel;
 
 /// Makes every matte the project's backgrounds show that is not made yet and follows the objects cut out of its clips
 /// (`crate::object`), then measures the eyes its clips with eye
@@ -146,12 +147,12 @@ pub fn prepare_at(
         frames.extend(file.at_us.iter().copied().chain(looks).map(|at| (&file.asset, at)));
     }
     let mut model = None;
-    let mut segment = |rgba: &[u8], size, first| {
+    let mut segment = |pictures: &[Vec<u8>], size, first| {
         let model = match &mut model {
             Some(model) => model,
-            None => model.insert(Matting::load(models_dir)?),
+            None => model.insert(Cutout::load(models_dir)?),
         };
-        model.alpha(rgba, size, first, cancel)
+        model.alphas(pictures, size, first, cancel)
     };
     while !frames.is_empty() {
         let mut others = Vec::new();
@@ -201,8 +202,8 @@ pub fn prepare_file(
         .collect();
     let share = if held.is_empty() { 1.0 } else { 0.6 };
     {
-        let mut model = Matting::load(models_dir)?;
-        let mut segment = |rgba: &[u8], size, first| model.alpha(rgba, size, first, cancel);
+        let mut model = Cutout::load(models_dir)?;
+        let mut segment = |pictures: &[Vec<u8>], size, first| model.alphas(pictures, size, first, cancel);
         matte::prepare(cache_dir, asset, &outlines, &mut segment, &mut |p| {
             give_way(cancel)?;
             progress(p * share);

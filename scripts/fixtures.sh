@@ -221,6 +221,8 @@ model selfie-segmenter.onnx 7759b1df460279b03bb39813ee1cec7bc3a1a4be38006e98ddd4
   $vision_models/selfie-segmenter.onnx
 model rvm-mobilenetv3.onnx 88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828 \
   https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx
+model rf-detr-seg-nano-int8.onnx fcfc08a52ada899fa3af735fc8f7855e1655b93442e1e36a77e72dbc95e2f657 \
+  https://huggingface.co/Younicorn/rf-detr-seg-nano-ONNX/resolve/23de68c72e31ae35373be9a4f5b582a03097c987/onnx/model_int8.onnx
 model birefnet-lite.onnx 8fd304fd859a8dc999a4a93f1fb58f4c9a6bf575de64d95c2a78027e7964d7be \
   https://github.com/tomasmach/nuzky-models/releases/download/birefnet-lite-1/birefnet-lite.onnx
 # The object model of cut out objects, pinned the same way.

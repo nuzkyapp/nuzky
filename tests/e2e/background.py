@@ -58,10 +58,11 @@ def link_person_model(r):
     comma_locale(r)
     models = r.work / 'data/nuzky/models'
     models.mkdir(parents=True, exist_ok=True)
-    try:
-        os.link(MODELS / 'rvm-mobilenetv3.onnx', models / 'rvm-mobilenetv3.onnx')
-    except OSError:
-        shutil.copy(MODELS / 'rvm-mobilenetv3.onnx', models / 'rvm-mobilenetv3.onnx')
+    for model in ('rvm-mobilenetv3.onnx', 'rf-detr-seg-nano-int8.onnx'):
+        try:
+            os.link(MODELS / model, models / model)
+        except OSError:
+            shutil.copy(MODELS / model, models / model)
 
 
 def set_background(r, clip_id, background):
