@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { useDockLayout } from "../lib/dock";
+import { useDrawnLibrary, type useDockLayout } from "../lib/dock";
 import { GAP, MARGIN, PANE_MIN, paneLayout, setPane } from "../lib/layout";
 import { usePreview } from "../lib/preview";
 import { useReels } from "../lib/reels";
@@ -39,6 +39,7 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
   const reels = useReels((s) => s.open);
   const looks = useEditor((s) => s.comparing !== null);
   const full = usePreview((s) => s.full);
+  useDrawnLibrary();
   const starts = useIntroStarts();
   const { intro, settling } = useIntroLayout();
   const root = useRef<HTMLDivElement>(null);

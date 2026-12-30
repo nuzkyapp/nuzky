@@ -126,6 +126,15 @@ def screens_shell(r):
     r.key('Escape')
     r.check('1280x800: Esc brings the column back with the keyboard on the rail item',
             wait(lambda: not shared(r) and not r.s.run(PANE), 5) and focused() == 'media', focused())
+    r.s.run(f"{TAB}.focus(); {TAB}.dispatchEvent(new MouseEvent('click', {{bubbles: true, detail: 1}}))", 'media')
+    wait(lambda: shared(r), 5)
+    r.s.run("window.__nuzky.dock.setState({column: 'inspector'})")
+    time.sleep(0.4)
+    r.key('Escape')
+    r.check('1280x800: so it does when the column showed the inspector', wait(lambda: not shared(r) and ai_open(r), 5) and focused() == 'media', focused())
     set_ai(r, False)
+    click_tab(r, 'media')
+    # Long enough that the library closes as the AI opens.
+    time.sleep(2.2)
     set_ai(r, True)
     r.check('1280x800: opened again, the AI panel takes the keyboard', wait(lambda: focused() == 'TEXTAREA', 3), focused())

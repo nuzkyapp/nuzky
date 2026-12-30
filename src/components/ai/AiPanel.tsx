@@ -79,7 +79,7 @@ import { grouped, replies, rowDetail, type AiTask } from "../../lib/agentSteps";
 import { openTemplate, stopUsing } from "../../lib/template";
 import { FILL_WITH_AI } from "../../lib/templates";
 import { emptyShots } from "../../lib/shots";
-import { DOCK_LABELS, TOO_NARROW, useDock, useDockLayout, type Column, type DockMode } from "../../lib/dock";
+import { DOCK_LABELS, TOO_NARROW, libraryMoves, useDock, useDockLayout, type Column, type DockMode } from "../../lib/dock";
 import { api, type WebPage } from "../../lib/api";
 import { copyText } from "../../lib/clipboard";
 import { FINISH_DRAFT } from "../../lib/capcut";
@@ -1266,8 +1266,8 @@ function OtherRun({ label }: { label: string }) {
   );
 }
 
-/** The field that left in this very commit: one that comes in its place is the same panel in another column. */
-let gone: { mode: DockMode; focused: boolean } | null = null;
+/** The field that left in this very commit had the keyboard. */
+let leftFocused = false;
 
 function Composer() {
   const about = useContext(About);
@@ -1327,16 +1327,14 @@ function Composer() {
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }, [draft]);
-  // The field takes focus when the panel opens, so typing can start at once. When only the room moved the panel, the keyboard stays where it was.
-  const quiet = useRef(false);
+  // The field takes focus when the panel opens, so typing can start at once. When the library moved the panel to another column, the keyboard stays where it was.
+  const quiet = useRef<boolean | null>(null);
   useLayoutEffect(() => {
     const el = field.current;
-    const { mode } = useDock.getState();
-    quiet.current = !!gone && gone.mode === mode && !gone.focused;
+    quiet.current ??= libraryMoves() && !leftFocused;
     return () => {
-      const now = { mode, focused: document.activeElement === el };
-      gone = now;
-      queueMicrotask(() => gone === now && (gone = null));
+      leftFocused = document.activeElement === el;
+      queueMicrotask(() => (leftFocused = false));
     };
   }, []);
   useEffect(() => {

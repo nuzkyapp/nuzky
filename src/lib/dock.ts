@@ -108,6 +108,18 @@ export function showInspector() {
   if (sharedColumn()) useDock.setState({ column: "inspector" });
 }
 
+/** Whether the library was open when the editor was drawn last. */
+let drawnLibrary = false;
+
+/** While the editor draws the library opened or closed: a panel that comes in then was moved by it, not opened. */
+export const libraryMoves = () => useEditor.getState().libraryOpen !== drawnLibrary;
+
+/** For the editor, whose effects run after those of the panels in it. */
+export function useDrawnLibrary() {
+  const library = useEditor((s) => s.libraryOpen);
+  useEffect(() => void (drawnLibrary = library), [library]);
+}
+
 export function useDockLayout() {
   const { open, mode, width, float, column, libraryInline } = useDock();
   const library = useEditor((s) => s.libraryOpen);
