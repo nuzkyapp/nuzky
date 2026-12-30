@@ -46,7 +46,6 @@ import {
   agentName,
   missingAgent,
   attach,
-  detach,
   choose,
   chooseAgent,
   clipName,
@@ -97,6 +96,7 @@ import { VoiceDetails } from "../VoiceTerms";
 import { LooksCard, MemberView, SharedPart, TeamDone, TeamMenu, TeamTabs } from "./Team";
 import { Markdown } from "./Markdown";
 import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "../panel/assets";
+import { AttachmentLooks, DraftAttachments, SentAttachments } from "./Attachments";
 import { ChatGptLogo } from "../ChatGptLogo";
 import { ContinueButton } from "../settings/ChatGptSection";
 import { openWebPage } from "../WebPage";
@@ -881,28 +881,6 @@ function Empty() {
   );
 }
 
-/** What went with a message, as small pictures; a video is marked as one. */
-function Attached({ attachments }: { attachments: Attachment[] }) {
-  return (
-    <div className="flex flex-wrap justify-end gap-1.5">
-      {attachments.map((a) => (
-        <div key={a.path} title={a.name} aria-label={`${a.kind === "video" ? "Video" : "Picture"} ${a.name}`} role="img" className="relative h-16 overflow-hidden rounded-[10px] bg-raised">
-          {a.preview ? (
-            <img src={a.preview} alt="" className="h-full min-w-16 max-w-[120px] object-cover" />
-          ) : (
-            <span className="flex h-full w-16 items-center justify-center text-muted">{a.kind === "video" ? <Film size={16} /> : <ImageIcon size={16} />}</span>
-          )}
-          {a.kind === "video" && a.preview && (
-            <span className="absolute bottom-1 left-1 flex h-4 w-4 items-center justify-center rounded bg-black/60 text-white">
-              <Film size={10} />
-            </span>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
-
 function CopyButton({ text, label, shown = false, className = "" }: { text: string; label: string; shown?: boolean; className?: string }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -945,7 +923,7 @@ function SentContext({ context }: { context: string }) {
 function UserMessage({ text, context, attachments }: { text: string; context: string | null; attachments?: Attachment[] }) {
   return (
     <div className="group flex max-w-[88%] flex-col items-end gap-[5px] self-end">
-      {attachments?.length ? <Attached attachments={attachments} /> : null}
+      {attachments?.length ? <SentAttachments attachments={attachments} /> : null}
       {text && (
         <div className="flex max-w-full items-end gap-1">
           <CopyButton text={text} label="Copy message" />
@@ -1409,26 +1387,9 @@ function Composer() {
             </span>
           </div>
         )}
-        {(attachments.length > 0 || attaching > 0 || (about === "project" && ((selected > 0 && !dropSelection) || !dropPlayhead || frame || thumbnail || template))) && (
+        <DraftAttachments attachments={attachments} adding={attaching} />
+        {about === "project" && ((selected > 0 && !dropSelection) || !dropPlayhead || frame || thumbnail || template) && (
           <div className="flex max-h-[76px] flex-wrap gap-1.5 overflow-y-auto">
-            {attachments.map((a) => (
-              <Chip
-                key={a.path}
-                icon={a.preview ? <img src={a.preview} alt="" className="h-4 w-4 shrink-0 rounded-[3px] object-cover" /> : a.kind === "video" ? <Film size={12} /> : <ImageIcon size={12} />}
-                label={a.name}
-                onRemove={() => detach(a.path)}
-              >
-                <span className="max-w-[160px] truncate" title={a.name}>
-                  {a.name}
-                </span>
-              </Chip>
-            ))}
-            {attaching > 0 && (
-              <span className="flex h-[22px] items-center gap-1.5 rounded-md bg-white/[.08] px-2 text-[12px] text-muted" role="status">
-                <Loader2 size={12} className="animate-spin" />
-                Adding…
-              </span>
-            )}
             {template && (
               <span
                 className="flex h-[22px] min-w-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-white/[.08] pl-1.5 text-[12px] text-fg/90 [&>svg]:text-muted"
@@ -1883,11 +1844,11 @@ export function AiPanel({
       {listing ? (
         <ChatList onBack={() => setListing(false)} />
       ) : (
-        <div className="relative flex min-h-0 flex-1 flex-col">
+        <AttachmentLooks>
           <Conversation />
           <Composer />
           <FileDrop />
-        </div>
+        </AttachmentLooks>
       )}
     </aside>
     </About>

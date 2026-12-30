@@ -382,6 +382,9 @@ export async function attach(files: (string | File)[]) {
   }
 }
 
+/** The attached file's own picture, larger than its preview, as a data URL. */
+export const attachmentPicture = (path: string) => invoke<string>("agent_attachment_picture", { path });
+
 export function detach(path: string) {
   useAgent.setState((s) => ({ attachments: s.attachments.filter((a) => a.path !== path) }));
 }

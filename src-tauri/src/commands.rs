@@ -10,6 +10,7 @@ pub const COMMANDS: &[&str] = &[
     "agent_access",
     "agent_attach_file",
     "agent_attach_pasted",
+    "agent_attachment_picture",
     "agent_chat_open",
     "agent_chat_save",
     "agent_chats",

@@ -2000,6 +2000,7 @@ pub fn run() {
             agent_panel::agent_jobs,
             attachments::agent_attach_file,
             attachments::agent_attach_pasted,
+            attachments::agent_attachment_picture,
             transcripts::correct_words,
             reels::reel_bounds,
             reels::start_find_reels,

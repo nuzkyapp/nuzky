@@ -1024,7 +1024,13 @@ mod tests {
         let text = prompt("Zkrať to", &selection, &selected, &Reader::default());
         assert!(text.contains("covering 00:00.00–01:24.10 (0–84100000 µs)"), "{text}");
         assert!(text.contains("song-clip (\"My song\", audio track)"), "{text}");
-        let attachment = |path: &str, kind| Attachment { path: path.into(), kind, name: String::new(), preview: None };
+        let attachment = |path: &str, kind| Attachment {
+            path: path.into(),
+            kind,
+            name: String::new(),
+            preview: None,
+            duration_us: None,
+        };
         let attached = PromptContext {
             attachments: vec![
                 attachment("/a/shot.png", AttachmentKind::Image),

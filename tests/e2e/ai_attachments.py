@@ -15,8 +15,10 @@ const blob = await new Promise((done) => c.toBlob(done, 'image/png'));
 const data = new DataTransfer(); data.items.add(new File([blob], name, {type: 'image/png'}));
 const t = document.querySelector('aside[aria-label=AI] textarea'); t.focus();
 return t.dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));"""
-SENT = "return [...document.querySelectorAll('aside[aria-label=AI] [role=img]')].map((e) => e.getAttribute('aria-label'))"
-PREVIEWS = "return document.querySelectorAll('aside[aria-label=AI] span > img[src^=\"data:image/png\"]').length"
+SENT = "return [...document.querySelectorAll('aside[aria-label=AI] [aria-label=Attached] button')].map((e) => e.getAttribute('aria-label'))"
+PREVIEWS = "return document.querySelectorAll('aside[aria-label=AI] [aria-label=Attachments] img[src^=\"data:image/png\"]').length"
+LOOK = """const l = document.querySelector('[data-testid=attachment-look]'), i = l?.querySelector('img');
+return l && {name: l.getAttribute('aria-label'), own: i?.src.startsWith('data:image/jpeg') && [i.naturalWidth, i.naturalHeight], focused: l === document.activeElement}"""
 TOASTS = "return window.__nuzky.store.getState().toasts.map((t) => t.text)"
 
 
@@ -39,7 +41,7 @@ def open_panel(r):
 
 
 @flow('ai_attachments', 'Pictures and videos go with an AI panel message: + picks files, Cmd+V pastes a screenshot and files drop on the chat, '
-      'chips show them with ×, Claude gets each picture turned the way Nuzky shows it and no larger than models take, '
+      'small pictures show them with × and larger on a click, Claude gets each picture turned the way Nuzky shows it and no larger than models take, '
       'a video as its path to import, also in a message sent while it works, and the chat keeps them', before=setup)
 def ai_attachments(r):
     chat, timeline = 'aside[aria-label=AI]', 'section[aria-label=Timeline]'
@@ -61,7 +63,7 @@ def ai_attachments(r):
     open_panel(r)
 
     r.s.run(ANSWER_FILE_DIALOG, [str(photo), str(video), str(sound)])
-    r.check('+ attaches the picture and the video picked, each as a chip with its own preview',
+    r.check('+ attaches the picture and the video picked, each as a small picture',
             click(r, 'Attach pictures or videos. You can also drop them on the chat or paste them.') == 'false'
             and wait(lambda: r.s.run(CHIPS)[:2] == ["Don't send portrait-photo.jpg", "Don't send talk.mp4"], 15)
             and wait(lambda: r.s.run(PREVIEWS) == 2, 5), [r.s.run(CHIPS), r.s.run(PREVIEWS)])
@@ -69,7 +71,7 @@ def ai_attachments(r):
             wait(lambda: any('beep.wav has no picture' in t for t in r.s.run(TOASTS)), 5), r.s.run(TOASTS))
 
     pasted = paste(r, 3000, 1500, 'Screenshot.png')
-    r.check('a pasted screenshot becomes a chip too, without pasting any text',
+    r.check('a pasted screenshot is attached too, without pasting any text',
             pasted.get('ok') and wait(lambda: r.s.run(CHIPS)[2:3] == ["Don't send Screenshot.png"], 15)
             and agent(r)['draft'] == '', [pasted, r.s.run(CHIPS), agent(r)])
     kept = sorted((r.work / 'data/nuzky/attachments').glob('*.png'))
@@ -97,6 +99,15 @@ def ai_attachments(r):
             r.s.run(SENT) == ['Picture portrait-photo.jpg', 'Video talk.mp4', 'Picture Screenshot.png']
             and r.s.run(CHIPS) == ["Don't send the playhead"], [r.s.run(SENT), r.s.run(CHIPS)])
     r.shot('sent')
+    click(r, 'Picture Screenshot.png')
+    r.check('a click on a sent picture shows it larger, from the file itself, and takes the keyboard',
+            wait(lambda: r.s.run(LOOK) == {'name': 'Picture Screenshot.png', 'own': [1568, 784], 'focused': True}, 10), r.s.run(LOOK))
+    r.shot('larger')
+    r.key('ArrowLeft')
+    r.check('← goes to the one before it', wait(lambda: (r.s.run(LOOK) or {}).get('name') == 'Video talk.mp4', 5), r.s.run(LOOK))
+    r.key('Escape')
+    r.check('Esc closes it and gives the keyboard back to the picture', wait(lambda: r.s.run(LOOK) is None, 5)
+            and r.s.run("return document.activeElement?.getAttribute('aria-label')") == 'Picture Screenshot.png', r.s.run(LOOK))
     saved = wait(lambda: [json.loads(f.read_text()) for f in (r.work / 'data/nuzky/chats').glob('*/*.json')], 5)
     attached = [it.get('attachments') for it in saved[0]['items'] if it['kind'] == 'user'] if saved else None
     r.check('the saved chat keeps the attachments with their previews, so reopening it shows them',
