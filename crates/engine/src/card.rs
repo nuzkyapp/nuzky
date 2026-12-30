@@ -11,7 +11,8 @@ use crate::media::VideoDecoder;
 /// Reads the pictures a Windows graphics card decoded, and compares some with the software decoder's: the first few of
 /// the file, and a few from a keyframe every `CHECK_EVERY_US` on. Windows computers have cards and drivers of many
 /// makers and ages, and one that decodes wrongly reports no error, while the copy made from its pictures stays. A Mac's
-/// ignores where a file crops its pictures on the left or at the top, and changes the colours of one with transparency.
+/// ignores where a file crops its pictures on the left or at the top, and changes the colours of one with transparency:
+/// that is wrong from the first picture, so the first few are enough.
 pub(crate) struct Card {
     path: PathBuf,
     /// Copied from the card, in its layout. New memory for every picture of 4K took longer than filling it.
@@ -72,13 +73,20 @@ impl Card {
         Ok(picture)
     }
 
+    /// Checks that a jump in the file cut short start again where it lands.
+    pub fn jumped(&mut self) {
+        if self.software.take().is_some() {
+            self.next_us = i64::MIN;
+        }
+    }
+
     /// Errs when the card's picture at `t` is not the software decoder's.
     pub fn compare(&mut self, t: i64, card: &frame::Video) -> Result<()> {
         if self.next_us == i64::MIN || card.is_key() && t >= self.next_us {
             let mut software = VideoDecoder::open(&self.path)?;
             software.seek(t)?;
             self.software = Some((software, CHECKED_FRAMES));
-            self.next_us = t.saturating_add(CHECK_EVERY_US);
+            self.next_us = if cfg!(target_os = "macos") { i64::MAX } else { t.saturating_add(CHECK_EVERY_US) };
         }
         let Some((software, left)) = &mut self.software else { return Ok(()) };
         let mut plain = false;

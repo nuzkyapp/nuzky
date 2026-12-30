@@ -1245,6 +1245,9 @@ impl VideoDecoder {
             self.input.seek(0, ..).ok();
         }
         self.decoder.flush();
+        if let Some(card) = &mut self.card {
+            card.jumped();
+        }
         self.pending = None;
         self.given_us = None;
         self.unsent = None;
