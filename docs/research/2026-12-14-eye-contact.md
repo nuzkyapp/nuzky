@@ -66,3 +66,17 @@ The first version follows the plan with three changes, each from a run on the te
 ## Not verified
 
 Real reading footage; the 0.25 compression and the 6-10° fade on reading; head-pose compensation; Nuzky's ONNX path with a tracked crop; any viewer test; rotated, variable-frame-rate and HDR handling in the product pipeline; framings other than waist-up; footage without glasses; the 4K cost of the copy.
+
+## Second version (30 Dec 2026)
+
+The first version failed on the first real reading take: a script on a laptop beside the phone (1080×1920 HLG, 30 fps, waist-up, 2:25). Everything here was **run**, on that take and on clips of an earlier take of the same speaker looking into the lens.
+
+- **Why it failed.** The reference was where the eyes look most of the take, and in a read take that is the script. The eyes were held to the laptop: half the frames moved by under 0.3 px, none on purpose towards the lens, and looks into the lens were pulled away from it or left by the 6-10° fade.
+- **The lens follows from the face.** Both eyes' iris offsets, averaged, are 0 for eyes on the lens, whatever the eyes' own asymmetry, plus a part of the head's turn. On four clips looking into the lens the average was -0.0° to 3.7°; on the read take 11°. The turn's part is 0.2° per degree from anatomy, 0.4° within the read take and 0.6° on the lens clips; 0.3° is used.
+- **Face Mesh sees less than the eyes turn.** Irises slid by known distances and measured again came out at 0.4-0.7 of the distance on five clips of two speakers, so an exported take measures further from the lens than its irises are drawn. On real eyes its circles sat within about 1.5 px of the iris. The look aside is divided by 0.8, chosen by eye: 3° more than measured looked the most direct on six frames, 6° too far on some.
+- **Result.** On the first 29 s of the take as cut, exported through `nuzky render` with and without the correction, Face Mesh reads the eyes 11.7° from the lens before and 3.0° after (median), within 4° of it in 5 % of frames before and 71 % after, and the frame-to-frame change of the gaze did not grow (median 0.74° before, 0.58° after).
+- **Blinks keep the correction.** Fading it out around a blink, harmless at 1 px, would swing the eyes to the script and back at 3 px. The gaze is bridged over frames that do not show it, for up to 0.3 s.
+- **Vertical correction rejected again.** Moving the iris up under a fixed lid looks sleepy; moving the lid along with it opens the eye only partly and still does not look into the lens. Tried on a downward glance of about 8° in another speaker's footage.
+- **No model fits.** LivePortrait is about 280 MB and redraws the face; the small gaze warps (under 0.1 MB to 3 MB) are trained on data whose licence does not allow shipping them ([jadamsowers/eye-contact](https://github.com/jadamsowers/eye-contact), [Toasty360/Gaze-Detection](https://github.com/Toasty360/Gaze-Detection)); NVIDIA Maxine needs an NVIDIA card. The second repository's own comparison also finds a geometric eyeball places the iris better than its learned warp.
+
+Still not verified: other speakers beyond a few seconds, a script above 20° to a side, glasses with a script beside the lens, and any viewer test.

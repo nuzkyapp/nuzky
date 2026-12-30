@@ -1709,7 +1709,7 @@ impl Renderer {
                     None => {}
                 }
                 if *eye_contact && asset.kind == AssetKind::Video {
-                    frame = self.eyes_for(project, asset, source_t, frame)?;
+                    frame = self.eyes_for(asset, source_t, frame)?;
                 }
                 let picking = self.unkeyed.as_ref().is_some_and(|whole| whole.clip_id == clip.id);
                 if !picking {
@@ -1901,12 +1901,10 @@ impl Renderer {
 
     /// `frame` with its eyes turned back towards the lens (`crate::eyes`); as recorded while they are not measured,
     /// when the renderer may.
-    fn eyes_for(&mut self, project: &Project, asset: &Asset, source_t: i64, frame: RgbaFrame) -> Result<RgbaFrame> {
-        let shown = crate::eyes::shown_of(project, asset);
-        let found =
-            self.eyes.as_mut().map_or(Found::Missing, |eyes| eyes.find(&asset.path, &shown, source_t, frame.t_us));
-        let (eyes, reference) = match found {
-            Found::Eyes(eyes, reference) => (eyes, reference),
+    fn eyes_for(&mut self, asset: &Asset, source_t: i64, frame: RgbaFrame) -> Result<RgbaFrame> {
+        let found = self.eyes.as_mut().map_or(Found::Missing, |eyes| eyes.find(&asset.path, source_t, frame.t_us));
+        let eyes = match found {
+            Found::Eyes(eyes) => eyes,
             Found::Nothing => return Ok(frame),
             Found::Missing if matches!(self.mattes, Some((_, Pending::Original))) => return Ok(frame),
             Found::Missing => bail!(
@@ -1915,7 +1913,7 @@ impl Renderer {
                 frame.t_us as f64 / 1e6
             ),
         };
-        let Some(shifts) = crate::eyes::shifts(&eyes, &reference) else { return Ok(frame) };
+        let Some(shifts) = crate::eyes::shifts(&eyes) else { return Ok(frame) };
         let key = (Arc::as_ptr(&frame.data) as usize, shifts.map(f32::to_bits));
         if let Some([_, fixed]) = self.eye_fixed.get(&key) {
             return Ok(fixed.clone());

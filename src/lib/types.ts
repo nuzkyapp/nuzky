@@ -663,9 +663,8 @@ export type ClipContent = {
    */
   background?: Background,
   /**
-   * Eye contact, experimental (video clips): a speaker reading a column of text centred just below the lens
-   * looks into it (`crate::eyes`); the eyes slide sideways towards where they look most of the take. They are
-   * measured once per file in the background.
+   * Eye contact, experimental (video clips): a speaker reading a script from beside the lens looks into it
+   * (`crate::eyes`); the eyes slide sideways. They are measured once per file in the background.
    */
   eyeContact?: boolean,
   /**
@@ -1215,9 +1214,9 @@ export type EditCmd = {
    */
   background?: Background | null,
   /**
-   * Video clips, experimental: eye contact for a speaker reading a column of text centred just below the lens;
-   * the eyes slide sideways towards where they look most of the take, and glances further away, blinks and
-   * head turns stay as recorded. The eyes are measured once per file in the background.
+   * Video clips, experimental: eye contact for a speaker reading a script from beside the lens, up to about
+   * 20° to a side; the eyes slide sideways into the lens, and looks further away and heads turned further
+   * stay as recorded. The eyes are measured once per file in the background.
    */
   eyeContact?: boolean | null,
   /**
