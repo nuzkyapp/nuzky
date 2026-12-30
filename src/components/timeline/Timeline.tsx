@@ -480,16 +480,6 @@ const keepHeadIn = (head: HTMLElement, x: number) => {
   if (head.style.translate !== translate) head.style.translate = translate;
 };
 
-const coverLabels = (root: HTMLElement | null, x: number, w: number) => {
-  const over = x < 60 ? w / 2 - LANE_PAD - x : 0;
-  const l = x - w / 2 + Math.max(0, over) - 3;
-  const r = l + w + 6;
-  for (const label of root?.querySelector("[data-ruler]")?.querySelectorAll<HTMLElement>("[data-tick-label]") ?? []) {
-    const covered = Number(label.dataset.r) > l && Number(label.dataset.l) < r;
-    if (covered !== label.hasAttribute("data-covered")) label.toggleAttribute("data-covered", covered);
-  }
-};
-
 /** Carries the playhead line on over the horizontal scrollbar, which the line itself, inside the scroller, ends above. */
 function placeTail(tail: HTMLDivElement | null, scroller: HTMLDivElement | null, x: number) {
   if (tail && scroller) tail.style.transform = `translateX(${LANE_PAD + x - scroller.scrollLeft}px)`;
@@ -504,15 +494,14 @@ function Playhead({ zoom, scroller, tail, follow, atUs, fraction, glides }: { /*
   const playing = useEditor((s) => s.playing);
   const line = useRef<HTMLDivElement>(null);
   const time = useRef<HTMLSpanElement>(null);
-  const head = useRef({ x: 0, w: 0 });
+  const headX = useRef(0);
   useLayoutEffect(() => {
     if (!playing && time.current) {
       time.current.textContent = formatTime(timeUs, fraction);
-      head.current = { x: (timeUs / US) * zoom, w: time.current.offsetWidth };
-      keepHeadIn(time.current, head.current.x);
+      headX.current = (timeUs / US) * zoom;
+      keepHeadIn(time.current, headX.current);
     }
   }, [playing, timeUs, fraction, zoom]);
-  useLayoutEffect(() => coverLabels(scroller.current, head.current.x, head.current.w));
   const stood = useRef({ x: 0, zoom, moves: 0 });
   useLayoutEffect(() => {
     const x = (timeUs / US) * zoom;
@@ -524,7 +513,7 @@ function Playhead({ zoom, scroller, tail, follow, atUs, fraction, glides }: { /*
   // Not in a layout effect: the scroller around this line has no ref yet when the line first shows.
   useEffect(() => {
     const el = scroller.current;
-    const place = () => placeTail(tail.current, el, head.current.x);
+    const place = () => placeTail(tail.current, el, headX.current);
     place();
     el?.addEventListener("scroll", place);
     return () => el?.removeEventListener("scroll", place);
@@ -551,13 +540,10 @@ function Playhead({ zoom, scroller, tail, follow, atUs, fraction, glides }: { /*
       if (line.current) line.current.style.transform = `translateX(${x}px)`;
       const text = formatTime(us, fraction);
       if (text !== label && time.current) {
-        const resized = text.length !== label.length;
         time.current.textContent = label = text;
-        if (resized) head.current.w = time.current.offsetWidth;
         keepHeadIn(time.current, x);
       }
-      head.current.x = x;
-      coverLabels(scroller.current, x, head.current.w);
+      headX.current = x;
       placeTail(tail.current, scroller.current, x);
       frame = requestAnimationFrame(move);
     };
@@ -1449,10 +1435,7 @@ export function Timeline({ height }: { height: number }) {
                     <div key={t} className="absolute inset-y-0" style={{ left: t * zoom }}>
                       {whole && (
                         <span
-                          data-tick-label
-                          data-l={l}
-                          data-r={l + w}
-                          className="timecode absolute top-[5px] text-[11px] leading-[13px] font-medium whitespace-nowrap text-muted data-covered:invisible"
+                          className="timecode absolute top-[5px] text-[11px] leading-[13px] font-medium whitespace-nowrap text-muted"
                           style={t === 0 ? { left: -LANE_PAD } : { left: 0, transform: "translateX(-50%)" }}
                         >
                           {text}
