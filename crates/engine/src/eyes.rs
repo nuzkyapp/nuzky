@@ -1,13 +1,12 @@
-//! Eye contact, experimental: a speaker who reads a script from a line just below the lens, head towards it, gets
-//! their eyes turned back to the lens. Viewers are far less sensitive to a gaze a little below their eyes than to
-//! one beside or above them (Chen, CHI 2002), so only the sideways part is corrected: each iris slides along its eye
-//! under lids that stay put, to a quarter of how far it is from where the eyes look most of the take as the project shows it, which for a
-//! column of text centred under the lens is the lens, so reading still moves the eyes a little. Glances further
-//! away, blinks and turns of the head fade the correction out, both eyes together. Research and measurements:
+//! Eye contact, experimental: a speaker who reads a script from a screen beside the lens gets their eyes turned back
+//! to the lens. Eyes that look into the lens have their irises, taken together, in the middle of their eyes, but for
+//! what comes with the turn of the head, so where the lens is follows from the face alone and nothing about the take
+//! has to be known. `iris` finds each iris in the picture, `head` follows the head from frame to frame, `filter` turns
+//! both into how far the eyes move and `draw` draws it. Research and measurements:
 //! docs/research/2026-12-14-eye-contact.md.
 //!
 //! The eyes are measured once per file in the background and kept per file like person mattes (`crate::matte`), in
-//! the same 2 s chunks of source time. Each chunk is measured from its own stretch of the file with half a second
+//! the same 2 s chunks of source time. Each chunk is measured from its own stretch of the file with 0.7 s
 //! more on each side, so it comes out the same whichever chunks were measured with it. Measuring needs a face model,
 //! which this crate does not run: the caller passes one in (`nuzky_vision::eyes`). The renderer moves the pixels of
 //! the decoded frame before anything else draws it, so the preview, export, effects and HDR all show the same eyes.
@@ -25,118 +24,89 @@ use crate::media::{RgbaFrame, VideoDecoder, file_key};
 use crate::model::{Asset, AssetKind, ClipContent, Project};
 use crate::retime::NEAR_US;
 
+mod draw;
+mod filter;
+mod head;
+mod iris;
+
+use filter::{Measured, Raw};
+
 /// Raised whenever the eyes are measured differently, so measurements made before are made again.
-pub const EYES_VERSION: &str = "e1";
+pub const EYES_VERSION: &str = "e3";
 /// Measured on each side of a chunk, so its filters see the same frames whichever chunks ran with it.
-const CONTEXT_US: i64 = 500_000;
+const CONTEXT_US: i64 = 700_000;
 /// The longer side of the picture the face model looks at: the eyes of a 4K take keep their detail.
 const ANALYSIS_LONG_SIDE: u32 = 1920;
-const MAGIC: &[u8; 4] = b"NZE1";
+const MAGIC: &[u8; 4] = b"NZE3";
 /// Most frames a chunk can hold: 2 s at 240 fps, with room for odd timestamps.
 const MAX_FRAMES: usize = 1024;
 /// Chunks a renderer keeps read.
 const KEPT_CHUNKS: usize = 8;
-/// The share of the distance from the lens that remains, so reading still moves the eyes.
-const KEEP: f32 = 0.25;
-/// Degrees from the lens over which the correction fades out: further is a glance the speaker meant.
-const FADE_DEG: (f32, f32) = (6.0, 10.0);
-/// Degrees the head turns from where it mostly is over which the correction fades out.
-const YAW_DEG: (f32, f32) = (8.0, 15.0);
-/// The iris's diameter over the eyeball's radius, 11.7 mm over 12 mm: an iris moved by `d` diameters turns the eye
-/// by `asin(IRIS_OVER_RADIUS * d)`.
-const IRIS_OVER_RADIUS: f32 = 0.97;
-/// How far inside the lids a moved pixel is taken from, so no lash is pulled into the eye.
-const LID_MARGIN: f32 = 0.75;
-/// Frames on each side of one that its measurements are filtered over.
-const FILTER: usize = 2;
+/// Frames of a second, at 30 fps, between two that try other sizes of the iris.
+const SCAN_EVERY: i64 = 6;
+/// An iris and an eyeball's radius, in mm.
+const IRIS_MM: f32 = 11.7;
+const BALL_MM: f32 = 12.0;
 
-/// Face Mesh landmarks of one eye: its corners from the left of the picture to the right, the iris's centre and
-/// ring, and the lids from corner to corner.
-struct Landmarks {
-    corners: [usize; 2],
-    iris: usize,
-    ring: [usize; 4],
-    upper: [usize; 9],
-    lower: [usize; 9],
-}
-
-/// The person's right eye, on the left of the picture, then their left eye.
-const EYE_LANDMARKS: [Landmarks; 2] = [
-    Landmarks {
-        corners: [33, 133],
-        iris: 468,
-        ring: [469, 470, 471, 472],
-        upper: [33, 246, 161, 160, 159, 158, 157, 173, 133],
-        lower: [33, 7, 163, 144, 145, 153, 154, 155, 133],
-    },
-    Landmarks {
-        corners: [362, 263],
-        iris: 473,
-        ring: [474, 475, 476, 477],
-        upper: [362, 398, 384, 385, 386, 387, 388, 466, 263],
-        lower: [362, 382, 381, 380, 374, 373, 390, 249, 263],
-    },
-];
-/// Face Mesh landmarks the head's turn is read from: the cheeks, the forehead and the chin.
-const CHEEKS: [usize; 2] = [234, 454];
-const FOREHEAD: usize = 10;
-const CHIN: usize = 152;
-
-/// One eye as measured, in the upright picture with its width as 1.
+/// One eye as it is drawn, in the upright picture with its width as 1.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Eye {
     /// Its corners, the one on the left of the picture first.
-    pub corners: [[f32; 2]; 2],
-    /// The iris's centre from the middle of the corners, along them, in iris diameters.
-    pub offset: f32,
-    /// The same across them, towards the chin.
-    pub across: f32,
-    pub radius: f32,
-    /// The lids as `t = a s² + b s + c`: `s` along the corners from their middle and `t` across towards the chin,
-    /// both in halves of the corners' distance.
-    pub upper: [f32; 3],
-    pub lower: [f32; 3],
+    corners: [[f32; 2]; 2],
+    /// The iris's radius.
+    radius: f32,
+    /// The iris's middle from the middle of the corners, along them and across them towards the chin, in mm.
+    iris: [f32; 2],
+    /// The lids as polynomials, highest power first, of the way along the corners from their middle, both in halves of
+    /// the corners' distance.
+    upper: [f32; 5],
+    lower: [f32; 5],
+    /// How bright the white is on the side the iris leaves against its other side.
+    white: [f32; 3],
+    /// How much of its own white the side the iris leaves shows, 0 to 1.
+    clean: f32,
 }
 
-/// The eyes of one frame, filtered over the frames around it.
+/// The eyes of one frame and how far they turn.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct EyeFrame {
     /// The person's right eye, then their left.
-    pub eyes: [Eye; 2],
-    /// The head's turn, in degrees.
-    pub yaw: f32,
-    /// How much of the correction may apply, 0 to 1: none while an eye blinks or is measured badly, easing in and
-    /// out over a few frames.
-    pub weight: f32,
+    eyes: [Eye; 2],
+    /// How far both irises move to the right of the picture, in mm.
+    shift: f32,
+    /// How far both eyes and their upper lids turn up, in degrees.
+    lift: f32,
 }
 
-const FLOATS: usize = 2 * 13 + 2;
+const FLOATS: usize = 2 * 21 + 2;
 
 impl EyeFrame {
     fn to_floats(self) -> [f32; FLOATS] {
-        let mut out = [0.0; FLOATS];
-        for (e, eye) in self.eyes.iter().enumerate() {
-            let o = &mut out[e * 13..][..13];
-            o[..4].copy_from_slice(&[eye.corners[0][0], eye.corners[0][1], eye.corners[1][0], eye.corners[1][1]]);
-            o[4..7].copy_from_slice(&[eye.offset, eye.across, eye.radius]);
-            o[7..10].copy_from_slice(&eye.upper);
-            o[10..13].copy_from_slice(&eye.lower);
+        let mut out = Vec::with_capacity(FLOATS);
+        for eye in &self.eyes {
+            out.extend(eye.corners.as_flattened());
+            out.push(eye.radius);
+            out.extend(eye.iris);
+            out.extend(eye.upper);
+            out.extend(eye.lower);
+            out.extend(eye.white);
+            out.push(eye.clean);
         }
-        out[26] = self.yaw;
-        out[27] = self.weight;
-        out
+        out.extend([self.shift, self.lift]);
+        std::array::from_fn(|i| out[i])
     }
 
     fn from_floats(f: &[f32]) -> EyeFrame {
         let eye = |o: &[f32]| Eye {
             corners: [[o[0], o[1]], [o[2], o[3]]],
-            offset: o[4],
-            across: o[5],
-            radius: o[6],
-            upper: [o[7], o[8], o[9]],
-            lower: [o[10], o[11], o[12]],
+            radius: o[4],
+            iris: [o[5], o[6]],
+            upper: std::array::from_fn(|i| o[7 + i]),
+            lower: std::array::from_fn(|i| o[12 + i]),
+            white: [o[17], o[18], o[19]],
+            clean: o[20],
         };
-        EyeFrame { eyes: [eye(&f[..13]), eye(&f[13..26])], yaw: f[26], weight: f[27] }
+        EyeFrame { eyes: [eye(&f[..21]), eye(&f[21..42])], shift: f[42], lift: f[43] }
     }
 }
 
@@ -153,12 +123,6 @@ pub fn needed(project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
     })
 }
 
-/// The chunks of `asset`'s file that the project's clips with eye contact show, whose eyes give the reference, so the
-/// clips cut from one take turn the eyes the same way and a split shows no jump.
-pub(crate) fn shown_of(project: &Project, asset: &Asset) -> BTreeSet<i64> {
-    needed(project).into_iter().find(|(a, _)| a.path == asset.path).map(|(_, chunks)| chunks).unwrap_or_default()
-}
-
 /// What `needed` asks for that is not measured yet.
 pub fn missing(cache_dir: &Path, project: &Project) -> Vec<(Asset, BTreeSet<i64>)> {
     unmade(needed(project), |_, key, c| chunk_path(cache_dir, key, c))
@@ -167,13 +131,6 @@ pub fn missing(cache_dir: &Path, project: &Project) -> Vec<(Asset, BTreeSet<i64>
 /// The face model: an upright RGBA frame with its width and height in, the 478 Face Mesh landmarks of its face in
 /// its pixels out (x, y and depth on the scale of x), or `None` when it shows no face.
 pub type Measure<'a> = dyn FnMut(&[u8], (u32, u32)) -> Result<Option<Vec<[f32; 3]>>> + 'a;
-
-/// One frame as the model saw it, before filtering.
-#[derive(Clone, Copy, Debug)]
-struct Raw {
-    eyes: [Eye; 2],
-    yaw: f32,
-}
 
 /// Measures the `chunks` of `asset`'s eyes that are not measured yet, from the file itself. Other callers for the same
 /// file wait for this one. An error from `progress` stops it and leaves no unfinished chunk.
@@ -203,7 +160,8 @@ pub fn prepare(
     for (first, last) in runs {
         let (start, end) = (first * CHUNK_US - CONTEXT_US, (last + 1) * CHUNK_US + CONTEXT_US);
         decoder.seek(start.max(0))?;
-        let mut frames: Vec<(i64, Option<Raw>)> = Vec::new();
+        let mut frames: Vec<Measured> = Vec::new();
+        let mut before = None;
         let mut next = first;
         while let Some((t, frame)) = decoder.next_frame()? {
             if t >= end {
@@ -215,36 +173,41 @@ pub fn prepare(
             let rgba = decoder.convert(&frame, t, size.0, size.1)?;
             let pixels = rgba.data.as_chunks::<4>().0;
             let picture: Vec<u8> = shown.iter().flat_map(|&i| pixels[i]).collect();
-            let raw = measure(&picture, upright)?.and_then(|points| raw_eyes(&points, upright.0 as f32));
             // A later frame at the same time is the one shown.
-            match frames.last_mut() {
-                Some(last) if last.0 == t => *last = (t, raw),
-                _ => frames.push((t, raw)),
+            if frames.last().is_some_and(|last| last.t_us == t) {
+                frames.pop();
             }
+            let points = measure(&picture, upright)?;
+            let picture = iris::Picture { rgba: &picture, width: upright.0 as usize, height: upright.1 as usize };
+            let scan = (t as f64 / 1e6 * fps).round() as i64 % SCAN_EVERY == 0;
+            let raw = points.and_then(|points| Raw::of(picture, points, scan));
+            let (measured, seen) = Measured::next(t, picture, raw, before.as_ref());
+            (before, _) = (seen, frames.push(measured));
             // A chunk is written once the frames after it are in, so a job stopped later keeps it.
             while next <= last && t >= (next + 1) * CHUNK_US + CONTEXT_US {
-                write_measured(cache_dir, &key, next, &frames)?;
+                write_measured(cache_dir, &key, next, &frames, upright.0)?;
                 next += 1;
-                frames.retain(|(f, _)| *f >= next * CHUNK_US - CONTEXT_US);
+                frames.retain(|f| f.t_us >= next * CHUNK_US - CONTEXT_US);
             }
             done += 1.0;
             progress((done / total).min(1.0) as f32)?;
         }
         for c in next..=last {
-            write_measured(cache_dir, &key, c, &frames)?;
+            write_measured(cache_dir, &key, c, &frames, upright.0)?;
         }
     }
     Ok(())
 }
 
-/// Writes chunk `c` from the measured `frames` around it.
-fn write_measured(cache_dir: &Path, key: &str, c: i64, frames: &[(i64, Option<Raw>)]) -> Result<()> {
+/// Writes chunk `c` from the measured `frames` around it, in a picture `width` wide.
+fn write_measured(cache_dir: &Path, key: &str, c: i64, frames: &[Measured], width: u32) -> Result<()> {
     let (from, to) = (c * CHUNK_US, (c + 1) * CHUNK_US);
-    let window: Vec<(i64, Option<Raw>)> =
-        frames.iter().filter(|(t, _)| *t >= from - CONTEXT_US && *t < to + CONTEXT_US).copied().collect();
+    let before = |t_us: i64| frames.partition_point(|f| f.t_us < t_us);
+    let window = &frames[before(from - CONTEXT_US)..before(to + CONTEXT_US)];
+    let within = |t_us: i64| window.partition_point(|f| f.t_us < t_us);
     // The chunk's own frames, after the one shown at its start.
-    let own = window.partition_point(|(t, _)| *t < from).saturating_sub(1)..window.partition_point(|(t, _)| *t < to);
-    write_chunk(&chunk_path(cache_dir, key, c), &filtered(&window, own))
+    let own = within(from).saturating_sub(1)..within(to);
+    write_chunk(&chunk_path(cache_dir, key, c), &filter::filtered(window, own, width as f64))
 }
 
 fn write_chunk(path: &Path, frames: &[(i64, EyeFrame)]) -> Result<()> {
@@ -292,376 +255,105 @@ fn parsed(bytes: &[u8]) -> Option<Vec<(i64, EyeFrame)>> {
     frames.iter().all(|(_, f)| f.to_floats().iter().all(|v| v.is_finite())).then_some(frames)
 }
 
-/// The eyes and the head's turn from the landmarks of one frame, with the picture `width` wide.
-fn raw_eyes(points: &[[f32; 3]], width: f32) -> Option<Raw> {
-    if points.len() < 478 || width <= 0.0 {
-        return None;
-    }
-    let at = |i: usize| [points[i][0] / width, points[i][1] / width];
-    let mut eyes = [Eye::default(); 2];
-    for (eye, marks) in eyes.iter_mut().zip(&EYE_LANDMARKS) {
-        let (a, b) = (at(marks.corners[0]), at(marks.corners[1]));
-        let half = distance(a, b) / 2.0;
-        if half <= 0.0 {
-            return None;
-        }
-        let axis = [(b[0] - a[0]) / (2.0 * half), (b[1] - a[1]) / (2.0 * half)];
-        let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
-        let local = |p: [f32; 2]| {
-            let q = [p[0] - mid[0], p[1] - mid[1]];
-            [(q[0] * axis[0] + q[1] * axis[1]) / half, (-q[0] * axis[1] + q[1] * axis[0]) / half]
-        };
-        let centre = at(marks.iris);
-        let radius = marks.ring.iter().map(|&i| distance(at(i), centre)).sum::<f32>() / 4.0;
-        if radius <= 0.0 {
-            return None;
-        }
-        let iris = local(centre);
-        *eye = Eye {
-            corners: [a, b],
-            offset: iris[0] * half / (2.0 * radius),
-            across: iris[1] * half / (2.0 * radius),
-            radius,
-            upper: quadratic(&marks.upper.map(|i| local(at(i))))?,
-            lower: quadratic(&marks.lower.map(|i| local(at(i))))?,
-        };
-    }
-    // The face's normal from its width and height in depth: its sideways part is the head's turn.
-    let sub =
-        |a: usize, b: usize| [points[a][0] - points[b][0], points[a][1] - points[b][1], points[a][2] - points[b][2]];
-    let (x, y) = (sub(CHEEKS[1], CHEEKS[0]), sub(CHIN, FOREHEAD));
-    let n = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]];
-    let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-    if length <= 0.0 {
-        return None;
-    }
-    Some(Raw { eyes, yaw: (n[0] / length).clamp(-1.0, 1.0).asin().to_degrees() })
+fn poly<T: Copy + Default + std::ops::Mul<Output = T> + std::ops::Add<Output = T>>(c: &[T], x: T) -> T {
+    c.iter().fold(T::default(), |sum, &c| sum * x + c)
 }
 
-fn distance(a: [f32; 2], b: [f32; 2]) -> f32 {
-    (a[0] - b[0]).hypot(a[1] - b[1])
+/// 0 at `a` or before, 1 at `b` or after, smooth between.
+fn smooth(a: f64, b: f64, x: f64) -> f64 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
-/// The least-squares `t = a s² + b s + c` through `points` (`[s, t]`).
-fn quadratic(points: &[[f32; 2]]) -> Option<[f32; 3]> {
-    let mut m = [[0f64; 4]; 3];
-    for &[s, t] in points {
-        let (s, t) = (s as f64, t as f64);
-        let row = [s * s, s, 1.0];
-        for i in 0..3 {
-            for j in 0..3 {
-                m[i][j] += row[i] * row[j];
-            }
-            m[i][3] += row[i] * t;
-        }
-    }
-    for col in 0..3 {
-        let pivot = (col..3).max_by(|&a, &b| m[a][col].abs().total_cmp(&m[b][col].abs()))?;
-        m.swap(col, pivot);
-        if m[col][col].abs() < 1e-12 {
-            return None;
-        }
-        let pivot = m[col];
-        for (row, values) in m.iter_mut().enumerate() {
-            if row != col {
-                let k = values[col] / pivot[col];
-                for (value, p) in values.iter_mut().zip(pivot).skip(col) {
-                    *value -= k * p;
-                }
-            }
-        }
-    }
-    Some([0, 1, 2].map(|i| (m[i][3] / m[i][i]) as f32))
-}
-
-fn poly(c: [f32; 3], s: f32) -> f32 {
-    (c[0] * s + c[1]) * s + c[2]
-}
-
-/// 0 at `edges.0` or before, 1 at `edges.1` or after, smooth between.
 fn smoothstep(edges: (f32, f32), x: f32) -> f32 {
     let t = ((x - edges.0) / (edges.1 - edges.0)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
 }
 
-fn median(values: &mut [f32]) -> f32 {
-    if values.is_empty() {
-        return 0.0;
-    }
-    values.sort_by(f32::total_cmp);
-    values[values.len() / 2]
-}
-
-/// How far an eye looks along its corners, in degrees, from its iris's offset.
-fn degrees(offset: f32) -> f32 {
-    (IRIS_OVER_RADIUS * offset).clamp(-1.0, 1.0).asin().to_degrees()
-}
-
-/// How open an eye is: the lids' distance in its middle, in halves of the corners' distance.
-fn opening(eye: &Eye) -> f32 {
-    eye.lower[2] - eye.upper[2]
-}
-
-/// The frames `own` of `window`, each the median of the frames around it, with the weight of the correction: none
-/// where a frame is missing, an eye is closing, an iris has the wrong size or lies outside its lids, or the eyes
-/// disagree, eased over a few frames so it never switches within one.
-fn filtered(window: &[(i64, Option<Raw>)], own: std::ops::Range<usize>) -> Vec<(i64, EyeFrame)> {
-    let present: Vec<&Raw> = window.iter().filter_map(|(_, r)| r.as_ref()).collect();
-    let typical = |f: &dyn Fn(&Raw) -> f32| median(&mut present.iter().map(|r| f(r)).collect::<Vec<_>>());
-    let open = [0, 1].map(|e| typical(&|r: &Raw| opening(&r.eyes[e])));
-    let radius = [0, 1].map(|e| typical(&|r: &Raw| r.eyes[e].radius));
-    let apart = typical(&|r: &Raw| degrees(r.eyes[0].offset) - degrees(r.eyes[1].offset));
-    let trust: Vec<f32> = window
-        .iter()
-        .map(|(_, raw)| {
-            let Some(raw) = raw else { return 0.0 };
-            let mut w =
-                1.0 - smoothstep((4.0, 6.0), (degrees(raw.eyes[0].offset) - degrees(raw.eyes[1].offset) - apart).abs());
-            for (e, eye) in raw.eyes.iter().enumerate() {
-                w *= smoothstep((0.5, 0.7), opening(eye) / open[e].max(1e-6));
-                w *= 1.0 - smoothstep((0.15, 0.25), (eye.radius / radius[e].max(1e-9) - 1.0).abs());
-                let half = (distance(eye.corners[0], eye.corners[1]) / 2.0).max(1e-9);
-                let (s, t) = (eye.offset * 2.0 * eye.radius / half, eye.across * 2.0 * eye.radius / half);
-                if !(poly(eye.upper, s) < t && t < poly(eye.lower, s)) {
-                    w = 0.0;
-                }
-            }
-            w
-        })
-        .collect();
-    let around = |i: usize| i.saturating_sub(FILTER)..(i + FILTER + 1).min(window.len());
-    let lowest: Vec<f32> = (0..window.len()).map(|i| trust[around(i)].iter().copied().fold(1.0, f32::min)).collect();
-    own.map(|i| {
-        let (t, centre) = window[i];
-        let Some(centre) = centre else { return (t, EyeFrame::default()) };
-        let near: Vec<&Raw> = window[around(i)].iter().filter_map(|(_, r)| r.as_ref()).collect();
-        let med = |f: &dyn Fn(&Raw) -> f32| median(&mut near.iter().map(|r| f(r)).collect::<Vec<_>>());
-        let mut frame = EyeFrame {
-            eyes: centre.eyes,
-            yaw: med(&|r: &Raw| r.yaw),
-            weight: lowest[around(i)].iter().sum::<f32>() / (2 * FILTER + 1) as f32,
-        };
-        for (e, eye) in frame.eyes.iter_mut().enumerate() {
-            for c in 0..2 {
-                for k in 0..2 {
-                    eye.corners[c][k] = med(&|r: &Raw| r.eyes[e].corners[c][k]);
-                }
-            }
-            eye.offset = med(&|r: &Raw| r.eyes[e].offset);
-            eye.across = med(&|r: &Raw| r.eyes[e].across);
-            eye.radius = med(&|r: &Raw| r.eyes[e].radius);
-            for k in 0..3 {
-                eye.upper[k] = med(&|r: &Raw| r.eyes[e].upper[k]);
-                eye.lower[k] = med(&|r: &Raw| r.eyes[e].lower[k]);
-            }
-        }
-        (t, frame)
-    })
-    .collect()
-}
-
-/// Where each eye looks most of the take as the project shows it, in degrees, and where the head is turned then: for
-/// a speaker reading a column of text centred under the lens, or talking into it, that is the lens.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct Reference {
-    looks: [f32; 2],
-    yaw: f32,
-}
-
-impl Reference {
-    /// The median of the frames the correction could apply to; `None` with too few of them.
-    fn of<'a>(frames: impl Iterator<Item = &'a EyeFrame>) -> Option<Reference> {
-        let good: Vec<&EyeFrame> = frames.filter(|f| f.weight >= 0.9).collect();
-        if good.len() < 15 {
-            return None;
-        }
-        let med = |f: &dyn Fn(&EyeFrame) -> f32| median(&mut good.iter().map(|g| f(g)).collect::<Vec<_>>());
-        Some(Reference {
-            looks: [0, 1].map(|e| med(&|g: &EyeFrame| degrees(g.eyes[e].offset))),
-            yaw: med(&|g: &EyeFrame| g.yaw),
-        })
+impl EyeFrame {
+    /// What `correct` moves, for telling corrected frames apart; `None` when the eyes stay as they are.
+    pub(crate) fn moves(&self) -> Option<[u32; 2]> {
+        (self.shift.abs() >= 0.02 || self.lift >= 0.1).then(|| [self.shift.to_bits(), self.lift.to_bits()])
     }
 }
 
-/// How far each iris moves along its eye, in iris diameters, to bring the eyes towards where they look most of the
-/// take; `None` when they stay.
-pub(crate) fn shifts(frame: &EyeFrame, reference: &Reference) -> Option<[f32; 2]> {
-    let looks = [0, 1].map(|e| degrees(frame.eyes[e].offset));
-    let off = (looks[0] - reference.looks[0] + looks[1] - reference.looks[1]) / 2.0;
-    let strength = frame.weight.clamp(0.0, 1.0)
-        * (1.0 - smoothstep(FADE_DEG, off.abs()))
-        * (1.0 - smoothstep(YAW_DEG, (frame.yaw - reference.yaw).abs()));
-    let turn = -(1.0 - KEEP) * off * strength;
-    if turn.abs() < 0.05 {
-        return None;
-    }
-    Some([0, 1].map(|e| {
-        let to = ((looks[e] + turn).to_radians().sin() / IRIS_OVER_RADIUS).clamp(-1.0, 1.0);
-        to - frame.eyes[e].offset
-    }))
-}
-
-/// `frame` with each iris moved by `shifts` (iris diameters) along its eye, under its lids, which stay put; the eyes
-/// are in the upright picture, and the frame is stored turned by `rotation` and maybe mirrored, as `texture_uv` reads
-/// it. Pixels the irises do not move keep their exact values.
-pub(crate) fn correct(frame: &RgbaFrame, eyes: &EyeFrame, shifts: [f32; 2], rotation: u32, mirror: bool) -> RgbaFrame {
+/// `frame` with its eyes turned; they are in the upright picture, and the frame is stored turned by `rotation` and
+/// maybe mirrored, as `texture_uv` reads it. Pixels that do not move keep their exact values.
+pub(crate) fn correct(frame: &RgbaFrame, eyes: &EyeFrame, rotation: u32, mirror: bool) -> RgbaFrame {
     let (w, h) = (frame.width as usize, frame.height as usize);
     let (uw, uh) = if rotation % 180 == 90 { (h, w) } else { (w, h) };
-    let scale = uw as f32;
-    let pixels = Pixels { data: &frame.data, texels: frame.texels, width: w, height: h };
     let mut out = (*frame.data).clone();
-    let stored = |x: f32, y: f32| {
-        let [u, v] = texture_uv(x / uw as f32, y / uh as f32, rotation, mirror);
-        [u * w as f32, v * h as f32]
+    let stored = |x: usize, y: usize| {
+        let [u, v] = texture_uv((x as f32 + 0.5) / uw as f32, (y as f32 + 0.5) / uh as f32, rotation, mirror);
+        ((v * h as f32) as usize).min(h - 1) * w + ((u * w as f32) as usize).min(w - 1)
     };
-    for (eye, shift) in eyes.eyes.iter().zip(shifts) {
-        let r = eye.radius * scale;
-        let moved = shift * 2.0 * r;
-        let (a, b) = (eye.corners[0].map(|v| v * scale), eye.corners[1].map(|v| v * scale));
-        let half = distance(a, b) / 2.0;
-        // An eye a few pixels wide, as in a small proxy, has nothing to move.
-        if moved.abs() < 0.01 || r < 0.5 || half < 2.0 || !moved.is_finite() {
+    for eye in &eyes.eyes {
+        let Some(eye) = draw::Eye::of(eye, uw as f32) else { continue };
+        let dx = eyes.shift * eye.millimetre();
+        let dy = BALL_MM * eyes.lift.to_radians().sin() * eye.millimetre();
+        let [x0, y0, x1, y1] = eye.reach(dy.max(0.0));
+        let (x0, y0) = (x0.floor().max(0.0) as usize, y0.floor().max(0.0) as usize);
+        let (x1, y1) = ((x1.ceil().max(0.0) as usize).min(uw), (y1.ceil().max(0.0) as usize).min(uh));
+        if x0 >= x1 || y0 >= y1 {
             continue;
         }
-        let axis = [(b[0] - a[0]) / (2.0 * half), (b[1] - a[1]) / (2.0 * half)];
-        let normal = [-axis[1], axis[0]];
-        let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
-        let top = |s: f32| poly(eye.upper, s / half) * half;
-        let bottom = |s: f32| poly(eye.lower, s / half) * half;
-        let target = [eye.offset * 2.0 * r + moved, eye.across * 2.0 * r];
-        let reach = 1.4 * half;
-        let (x0, x1) =
-            (((mid[0] - reach).floor().max(0.0)) as usize, ((mid[0] + reach).ceil().max(0.0) as usize).min(uw));
-        let (y0, y1) =
-            (((mid[1] - reach).floor().max(0.0)) as usize, ((mid[1] + reach).ceil().max(0.0) as usize).min(uh));
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let q = [x as f32 + 0.5 - mid[0], y as f32 + 0.5 - mid[1]];
-                let (s, t) = (q[0] * axis[0] + q[1] * axis[1], q[0] * normal[0] + q[1] * normal[1]);
-                let edge = (t - top(s)).min(bottom(s) - t).min(half - s.abs());
-                let inside = smoothstep((-0.5, 0.5), edge);
-                if inside <= 0.0 {
-                    continue;
-                }
-                let near = 1.0 - smoothstep((r + 0.3, r + 0.3 + 0.7 * half), (s - target[0]).hypot(t - target[1]));
-                let by = near * moved;
-                if by.abs() < 1e-3 {
-                    continue;
-                }
-                let from_s = (s - by).clamp(-half + LID_MARGIN, half - LID_MARGIN);
-                let (lo, hi) = (top(from_s) + LID_MARGIN, bottom(from_s) - LID_MARGIN);
-                let from_t = if lo < hi { t.clamp(lo, hi) } else { (lo + hi) / 2.0 };
-                // Cubic where its 4×4 reach stays inside the lids, else bilinear, so no lash bleeds in.
-                let sharp = from_s.abs() < half - 2.5 && from_t > top(from_s) + 2.5 && from_t < bottom(from_s) - 2.5;
-                let from = stored(
-                    mid[0] + from_s * axis[0] + from_t * normal[0],
-                    mid[1] + from_s * axis[1] + from_t * normal[1],
-                );
-                let sample = if sharp { pixels.cubic(from) } else { pixels.bilinear(from) };
-                let to = stored(x as f32 + 0.5, y as f32 + 0.5);
-                let (tx, ty) = ((to[0] as usize).min(w - 1), (to[1] as usize).min(h - 1));
-                let old = pixels.get(tx, ty);
-                pixels.put(&mut out, tx, ty, std::array::from_fn(|c| inside * sample[c] + (1.0 - inside) * old[c]));
+        let places: Vec<usize> =
+            (y0..y1).flat_map(|y| (x0..x1).map(move |x| (x, y))).map(|(x, y)| stored(x, y)).collect();
+        let before = draw::Patch {
+            x0: x0 as i64,
+            y0: y0 as i64,
+            width: x1 - x0,
+            height: y1 - y0,
+            pixels: places.iter().map(|&i| frame.texels.colour(&out, i)).collect(),
+        };
+        let mut after = if dx.abs() >= 0.02 { eye.turned(&before, dx) } else { before.clone() };
+        if dy >= 0.05 {
+            after = eye.lifted(&after, dy);
+        }
+        for ((&i, old), new) in places.iter().zip(&before.pixels).zip(&after.pixels) {
+            if old != new {
+                frame.texels.set_colour(&mut out, i, *new);
             }
         }
     }
     RgbaFrame { data: Arc::new(out), ..frame.clone() }
 }
 
-struct Pixels<'a> {
-    data: &'a [u8],
-    texels: Texels,
-    width: usize,
-    height: usize,
-}
-
-impl Pixels<'_> {
-    fn get(&self, x: usize, y: usize) -> [f32; 4] {
-        let i = (y * self.width + x) * 4;
-        match self.texels {
-            Texels::Rgba8 => std::array::from_fn(|c| self.data[i + c] as f32),
-            Texels::Rgba16Float => std::array::from_fn(|c| {
-                let at = (i + c) * 2;
-                half::f16::from_le_bytes([self.data[at], self.data[at + 1]]).to_f32()
-            }),
-        }
-    }
-
-    fn put(&self, out: &mut [u8], x: usize, y: usize, value: [f32; 4]) {
-        let i = (y * self.width + x) * 4;
-        for (c, v) in value.into_iter().enumerate() {
-            match self.texels {
-                Texels::Rgba8 => out[i + c] = v.round().clamp(0.0, 255.0) as u8,
-                Texels::Rgba16Float => {
-                    let at = (i + c) * 2;
-                    out[at..at + 2].copy_from_slice(&half::f16::from_f32(v).to_le_bytes());
-                }
+impl Texels {
+    /// The colour of pixel `i`, 0 to 255.
+    fn colour(self, data: &[u8], i: usize) -> [f32; 3] {
+        std::array::from_fn(|c| match self {
+            Texels::Rgba8 => data[i * 4 + c] as f32,
+            Texels::Rgba16Float => {
+                let at = i * 8 + c * 2;
+                half::f16::from_le_bytes([data[at], data[at + 1]]).to_f32() * 255.0
             }
-        }
-    }
-
-    fn clamped(&self, x: i64, y: i64) -> [f32; 4] {
-        self.get(x.clamp(0, self.width as i64 - 1) as usize, y.clamp(0, self.height as i64 - 1) as usize)
-    }
-
-    /// At a point in pixel coordinates, pixel centres at .5.
-    fn bilinear(&self, [x, y]: [f32; 2]) -> [f32; 4] {
-        let (x, y) = (x - 0.5, y - 0.5);
-        let (x0, y0) = (x.floor(), y.floor());
-        let (fx, fy) = (x - x0, y - y0);
-        let (x0, y0) = (x0 as i64, y0 as i64);
-        let (a, b, c, d) =
-            (self.clamped(x0, y0), self.clamped(x0 + 1, y0), self.clamped(x0, y0 + 1), self.clamped(x0 + 1, y0 + 1));
-        std::array::from_fn(|k| (a[k] * (1.0 - fx) + b[k] * fx) * (1.0 - fy) + (c[k] * (1.0 - fx) + d[k] * fx) * fy)
-    }
-
-    /// Catmull-Rom, kept within the four nearest pixels so a dark iris on white gets no halo.
-    fn cubic(&self, [x, y]: [f32; 2]) -> [f32; 4] {
-        let (x, y) = (x - 0.5, y - 0.5);
-        let (x0, y0) = (x.floor(), y.floor());
-        let (fx, fy) = (x - x0, y - y0);
-        let (x0, y0) = (x0 as i64, y0 as i64);
-        let weights = |t: f32| {
-            let (t2, t3) = (t * t, t * t * t);
-            [
-                (-t3 + 2.0 * t2 - t) / 2.0,
-                (3.0 * t3 - 5.0 * t2 + 2.0) / 2.0,
-                (-3.0 * t3 + 4.0 * t2 + t) / 2.0,
-                (t3 - t2) / 2.0,
-            ]
-        };
-        let (wx, wy) = (weights(fx), weights(fy));
-        let mut sum = [0.0; 4];
-        for (j, wy) in wy.iter().enumerate() {
-            for (i, wx) in wx.iter().enumerate() {
-                let p = self.clamped(x0 - 1 + i as i64, y0 - 1 + j as i64);
-                for k in 0..4 {
-                    sum[k] += p[k] * wx * wy;
-                }
-            }
-        }
-        let near =
-            [self.clamped(x0, y0), self.clamped(x0 + 1, y0), self.clamped(x0, y0 + 1), self.clamped(x0 + 1, y0 + 1)];
-        std::array::from_fn(|k| {
-            let (lo, hi) = near.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p[k]), hi.max(p[k])));
-            sum[k].clamp(lo, hi)
         })
     }
+
+    fn set_colour(self, data: &mut [u8], i: usize, colour: [f32; 3]) {
+        for (c, v) in colour.into_iter().enumerate() {
+            match self {
+                Texels::Rgba8 => data[i * 4 + c] = v.round().clamp(0.0, 255.0) as u8,
+                Texels::Rgba16Float => {
+                    let at = i * 8 + c * 2;
+                    data[at..at + 2].copy_from_slice(&half::f16::from_f32(v / 255.0).to_le_bytes());
+                }
+            }
+        }
+    }
 }
 
-/// Measured eyes as the renderer reads them, keeping the chunks it read last and the reference of each set of chunks
-/// of a file that clips show.
+/// Measured eyes as the renderer reads them, keeping the chunks it read last.
 pub(crate) struct Eyes {
     dir: PathBuf,
     chunks: HashMap<PathBuf, Arc<Vec<(i64, EyeFrame)>>>,
-    references: HashMap<(String, Vec<i64>), Option<Reference>>,
 }
 
 /// What the renderer finds for a frame of a clip with eye contact.
 pub(crate) enum Found {
-    /// The eyes and the reference to bring them back to.
-    Eyes(EyeFrame, Reference),
-    /// Measured, but nothing to correct: no face in the frame, or too few open eyes in the take.
+    Eyes(EyeFrame),
+    /// Measured, but the chunk holds no such frame.
     Nothing,
     /// Not measured yet.
     Missing,
@@ -669,44 +361,22 @@ pub(crate) enum Found {
 
 impl Eyes {
     pub(crate) fn new(dir: PathBuf) -> Self {
-        Self { dir, chunks: HashMap::new(), references: HashMap::new() }
+        Self { dir, chunks: HashMap::new() }
     }
 
     /// The eyes of the frame of `source` the decoder gave at `t_us` for source time `at_us`, from the chunk of
     /// `at_us`, which export reads too; a frame that is not the one shown there, such as one late in playback, is
-    /// looked for in its own chunk. `shown` names the chunks of the file the clips show, whose eyes give the reference,
-    /// so it waits until they are all measured.
-    pub(crate) fn find(&mut self, source: &str, shown: &BTreeSet<i64>, at_us: i64, t_us: i64) -> Found {
+    /// looked for in its own chunk.
+    pub(crate) fn find(&mut self, source: &str, at_us: i64, t_us: i64) -> Found {
         let key = file_key(source);
-        let stretch = (key.clone(), shown.iter().copied().collect::<Vec<_>>());
-        let reference = match self.references.get(&stretch) {
-            Some(reference) => *reference,
-            None => {
-                // Checked before anything is read: while a long take is measured, every frame would read all the
-                // chunks done so far.
-                if shown.iter().any(|&c| !chunk_path(&self.dir, &key, c).exists()) {
-                    return Found::Missing;
-                }
-                let mut chunks = Vec::new();
-                for &c in shown {
-                    match read_chunk(&chunk_path(&self.dir, &key, c)) {
-                        Some(chunk) => chunks.push(chunk),
-                        None => return Found::Missing,
-                    }
-                }
-                let reference = Reference::of(chunks.iter().flatten().map(|(_, f)| f));
-                self.references.insert(stretch, reference);
-                reference
-            }
-        };
         let (shown, own) = (chunk_of(at_us), chunk_of(t_us));
         let found = self
             .frame(chunk_path(&self.dir, &key, shown), t_us, own != shown)
             .or_else(|| (own != shown).then(|| self.frame(chunk_path(&self.dir, &key, own), t_us, false))?);
-        match (found, reference) {
-            (None, _) => Found::Missing,
-            (Some(Some(frame)), Some(reference)) => Found::Eyes(frame, reference),
-            (Some(_), _) => Found::Nothing,
+        match found {
+            None => Found::Missing,
+            Some(Some(frame)) => Found::Eyes(frame),
+            Some(None) => Found::Nothing,
         }
     }
 
@@ -736,87 +406,130 @@ mod tests {
     use super::*;
     use crate::media::Transfer;
 
-    /// A grey picture with a dark iris in a white eye between two lids, upright 200×100, and its measurement.
-    fn picture(rotation: u32) -> (RgbaFrame, EyeFrame) {
-        let (uw, uh) = (200usize, 100usize);
-        let (w, h) = if rotation % 180 == 90 { (uh, uw) } else { (uw, uh) };
-        let mut data = vec![0u8; w * h * 4];
-        for y in 0..uh {
-            for x in 0..uw {
-                let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-                let inside = (fx - 100.0).abs() < 40.0 && (fy - 50.0).abs() < 12.0;
-                let iris = (fx - 100.0).hypot(fy - 50.0) < 8.0;
-                let v = if iris {
-                    20
-                } else if inside {
-                    235
-                } else {
-                    120
+    const WIDTH: usize = 400;
+    const HEIGHT: usize = 300;
+    const EYES: [f32; 2] = [140.0, 260.0];
+    const LINE: f32 = 120.0;
+    const IRIS: f32 = LINE - 5.0;
+
+    /// A face with two white eyes, 60 px wide, whose dark irises lie `aside` px from their middles, open or shut, and
+    /// its Face Mesh landmarks.
+    fn face(aside: f32, open: bool) -> (Vec<u8>, Vec<[f32; 3]>) {
+        // Above and below the line between the corners, as an eye that looks straight ahead.
+        let lid = |s: f32, below: bool| {
+            let most = if !open {
+                1.0
+            } else if below {
+                7.0
+            } else {
+                16.0
+            };
+            most * (1.0 - (s / 30.0).powi(2)).max(0.0)
+        };
+        let mut rgba = Vec::with_capacity(WIDTH * HEIGHT * 4);
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let (x, y) = (x as f32 + 0.5, y as f32 + 0.5);
+                let skin = 120.0 + 25.0 * (x * 0.35).sin() * (y * 0.3).cos();
+                let eye = EYES.iter().find(|e| (x - *e).abs() < 30.0 && (y - LINE).abs() < lid(x - *e, y > LINE));
+                let v = match eye {
+                    Some(e) if (x - e - aside).hypot(y - IRIS) < 12.0 => 25.0,
+                    Some(_) => 225.0,
+                    None => skin,
                 };
-                let [u, vv] = texture_uv(fx / uw as f32, fy / uh as f32, rotation, false);
-                let (sx, sy) = ((u * w as f32) as usize, (vv * h as f32) as usize);
-                data[(sy * w + sx) * 4..][..4].copy_from_slice(&[v, v, v, 255]);
+                rgba.extend([v as u8, v as u8, v as u8, 255]);
             }
         }
-        let width = uw as f32;
-        let eye = Eye {
-            corners: [[60.0 / width, 50.0 / width], [140.0 / width, 50.0 / width]],
-            offset: 0.0,
-            across: 0.0,
-            radius: 8.0 / width,
-            upper: [0.0, 0.0, -0.3],
-            lower: [0.0, 0.0, 0.3],
-        };
-        let mut second = eye;
-        second.corners = [[1.0, 1.0], [1.0001, 1.0]];
-        let frame = RgbaFrame {
-            t_us: 0,
-            width: w as u32,
-            height: h as u32,
-            data: Arc::new(data),
-            transfer: Transfer::Sdr,
-            texels: Texels::Rgba8,
-        };
-        (frame, EyeFrame { eyes: [eye, second], yaw: 0.0, weight: 1.0 })
-    }
-
-    /// Where the iris's dark pixels are on average, in the upright picture.
-    fn iris_x(frame: &RgbaFrame, rotation: u32) -> f32 {
-        let (w, h) = (frame.width as usize, frame.height as usize);
-        let (uw, uh) = if rotation % 180 == 90 { (h, w) } else { (w, h) };
-        let (mut sum, mut n) = (0.0, 0.0);
-        for y in 0..uh {
-            for x in 0..uw {
-                let [u, v] = texture_uv((x as f32 + 0.5) / uw as f32, (y as f32 + 0.5) / uh as f32, rotation, false);
-                let (sx, sy) = ((u * w as f32) as usize, (v * h as f32) as usize);
-                // The iris (20), not the skin (120) or the white (235).
-                let dark = 1.0 - frame.data[(sy * w + sx) * 4] as f32 / 255.0;
-                if dark > 0.75 {
-                    sum += x as f32 * dark;
-                    n += dark;
+        // The rest of the face holds still, spread over the picture and flat towards the camera.
+        let mut points: Vec<[f32; 3]> = (0..478)
+            .map(|i| [200.0 + 60.0 * (i as f32 * 1.7).sin(), 170.0 + 60.0 * (i as f32 * 2.3).cos(), 0.0])
+            .collect();
+        for (i, at) in [(234, [100.0, 160.0]), (454, [300.0, 160.0]), (10, [200.0, 60.0]), (152, [200.0, 260.0])] {
+            points[i] = [at[0], at[1], 0.0];
+        }
+        for (marks, x) in iris::EYE_LANDMARKS.iter().zip(EYES) {
+            for (lids, side) in marks.lids.iter().zip([-1.0, 1.0]) {
+                for (k, &i) in lids.iter().enumerate() {
+                    let s = -30.0 + 7.5 * k as f32;
+                    points[i] = [x + s, LINE + side * lid(s, side > 0.0), 0.0];
                 }
             }
+            points[marks.iris] = [x + aside, IRIS, 0.0];
+            for (k, by) in [[12.0, 0.0], [0.0, -12.0], [-12.0, 0.0], [0.0, 12.0]].into_iter().enumerate() {
+                points[marks.iris + 1 + k] = [x + aside + by[0], IRIS + by[1], 0.0];
+            }
         }
-        sum / n
+        (rgba, points)
+    }
+
+    /// Two seconds at 30 fps of eyes that look `aside` px from their middles and blink once.
+    fn take(aside: f32) -> Vec<(i64, EyeFrame)> {
+        let mut before = None;
+        let frames: Vec<Measured> = (0..60)
+            .map(|i| {
+                let (rgba, points) = face(aside, !(28..33).contains(&i));
+                let picture = iris::Picture { rgba: &rgba, width: WIDTH, height: HEIGHT };
+                let raw = Raw::of(picture, points, i % 6 == 0);
+                let (measured, seen) = Measured::next(i * 33_333, picture, raw, before.as_ref());
+                before = seen;
+                measured
+            })
+            .collect();
+        filter::filtered(&frames, 0..60, WIDTH as f64)
     }
 
     #[test]
-    fn an_iris_moves_along_its_eye_in_the_upright_picture_and_nothing_else_does() {
+    fn eyes_that_read_beside_the_lens_the_whole_take_turn_to_it_up_to_a_blink_and_right_after() {
+        let reading = take(6.0);
+        let open = |i: usize| !(26..35).contains(&i);
+        let millimetres = 6.0 * IRIS_MM / 24.0;
+        for (i, (_, f)) in reading.iter().enumerate().filter(|(i, _)| open(*i)) {
+            assert!(f.shift < -0.7 * millimetres && f.shift > -1.4 * millimetres, "frame {i} moves {} mm", f.shift);
+        }
+        for (i, (_, f)) in take(0.0).iter().enumerate().filter(|(i, _)| open(*i)) {
+            assert!(f.shift.abs() < 0.3, "frame {i} into the lens moves {} mm", f.shift);
+        }
+    }
+
+    #[test]
+    fn an_iris_moves_along_its_eye_in_the_upright_picture_and_leaves_white_behind() {
+        let mut eyes = take(6.0)[10].1;
+        // 5 px to the left, and no lift.
+        (eyes.shift, eyes.lift) = (-5.0 * IRIS_MM / 24.0, 0.0);
         for rotation in [0, 90] {
-            let (frame, eyes) = picture(rotation);
-            let before = iris_x(&frame, rotation);
-            // A quarter of the iris's 16 px diameter: 4 px to the right of the picture.
-            let moved = correct(&frame, &eyes, [0.25, 0.0], rotation, false);
-            let by = iris_x(&moved, rotation) - before;
-            assert!((by - 4.0).abs() < 0.6, "rotation {rotation}: the iris moved {by} px");
-            let changed = frame.data.iter().zip(moved.data.iter()).filter(|(a, b)| a != b).count();
-            assert!(changed > 0);
-            // The lids and the skin stay as they were.
-            for (i, (a, b)) in frame.data.iter().zip(moved.data.iter()).enumerate() {
-                if a != b {
-                    assert!(*a >= 20 && *a <= 235 && *b >= 20 && *b <= 235, "pixel {} changed from {a} to {b}", i / 4);
-                    assert_ne!(*a, 120, "the skin around the eye moved");
+            let (upright, _) = face(6.0, true);
+            let (w, h) = if rotation == 90 { (HEIGHT, WIDTH) } else { (WIDTH, HEIGHT) };
+            let place = |x: usize, y: usize| {
+                let [u, v] =
+                    texture_uv((x as f32 + 0.5) / WIDTH as f32, (y as f32 + 0.5) / HEIGHT as f32, rotation, false);
+                ((v * h as f32) as usize * w + (u * w as f32) as usize) * 4
+            };
+            let mut data = vec![0u8; upright.len()];
+            for y in 0..HEIGHT {
+                for x in 0..WIDTH {
+                    data[place(x, y)..][..4].copy_from_slice(&upright[(y * WIDTH + x) * 4..][..4]);
                 }
+            }
+            let frame = RgbaFrame {
+                t_us: 0,
+                width: w as u32,
+                height: h as u32,
+                data: Arc::new(data),
+                transfer: Transfer::Sdr,
+                texels: Texels::Rgba8,
+            };
+            let moved = correct(&frame, &eyes, rotation, false);
+            let middle = |frame: &RgbaFrame| {
+                let dark: Vec<f32> =
+                    (110..170).filter(|&x| frame.data[place(x, IRIS as usize)] < 90).map(|x| x as f32 + 0.5).collect();
+                dark.iter().sum::<f32>() / dark.len() as f32
+            };
+            let by = middle(&moved) - middle(&frame);
+            assert!((by + 5.0).abs() < 0.8, "rotation {rotation}: the iris moved {by} px");
+            // Where the iris was is white now, and the skin away from the lids is untouched.
+            assert!(moved.data[place(157, IRIS as usize)] > 120, "{}", moved.data[place(157, IRIS as usize)]);
+            for (x, y) in [(140, 98), (140, 132), (200, 120), (100, 120)] {
+                assert_eq!(frame.data[place(x, y)], moved.data[place(x, y)]);
             }
         }
     }

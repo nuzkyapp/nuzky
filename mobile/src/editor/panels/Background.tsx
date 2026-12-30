@@ -316,7 +316,7 @@ function Picture({ asset, on, onPress }: { asset: Asset; on: boolean; onPress: (
   );
 }
 
-/** Turns the eyes of a speaker who read from just below the lens to the lens. The eyes are measured once per file. */
+/** Turns the eyes of a speaker who read from beside the lens to the lens. The eyes are measured once per file. */
 export function EyeContactPanel({ project, items }: Props) {
   const clips = items.map((i) => i.clip);
   const on = clips.map(looksAtLens);
@@ -333,7 +333,7 @@ export function EyeContactPanel({ project, items }: Props) {
       right={<StopFinding finding={finding} onStop={() => after(setMedia({ eyeContact: false }), false)} />}>
       <Switch label="Turn the eyes to the lens" on={on} onChange={(eyeContact) => after(setMedia({ eyeContact }), eyeContact)} />
       {on.some(Boolean) && !finding.detail && !finding.failed && !finding.lacks && (
-        <Text style={styles.tip}>Read from a narrow column centered just below the lens. Only sideways eye movement is corrected.</Text>
+        <Text style={styles.tip}>Put the script close beside the lens, about as high as it. Big looks away stay as recorded.</Text>
       )}
       <FindingNote finding={finding} off="turn it off" />
     </ToolPanel>

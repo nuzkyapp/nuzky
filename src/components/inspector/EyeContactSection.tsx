@@ -11,8 +11,8 @@ import { JobRow } from "./MediaSections";
 const isOn = (clip: Clip) => clip.content.type === "media" && !!clip.content.eyeContact;
 
 /**
- * Eye contact for one or more video clips, experimental: a speaker reading a column of text centred just below the
- * lens gets their eyes slid sideways towards it (`crates/engine/src/eyes.rs`). The eyes are measured once per file in
+ * Eye contact for one or more video clips, experimental: a speaker reading a script from beside the lens gets their
+ * eyes turned to it (`crates/engine/src/eyes.rs`). The eyes are measured once per file in
  * the background; meanwhile the preview shows the clips as recorded and the section says how far it is.
  */
 export function EyeContactSection({ clips, fold = false }: { clips: Clip[]; fold?: boolean }) {
@@ -55,7 +55,7 @@ export function EyeContactSection({ clips, fold = false }: { clips: Clip[]; fold
         <Switch label="Eye contact" checked={on} onChange={(v) => setEyeContact(ids, v)} disabledReason={unavailable && !some ? unavailable : undefined} />
       </div>
       {some && !job && !waiting && (
-        <p className="text-[12px] text-muted">Read from a narrow column centered just below the lens. Only sideways eye movement is corrected.</p>
+        <p className="text-[12px] text-muted">Put the script close beside the lens, about as high as it. Big looks away stay as recorded.</p>
       )}
       {some && unavailable && (
         <p role="status" className="flex items-start gap-1.5 text-[12px] text-muted">
