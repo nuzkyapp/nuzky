@@ -119,8 +119,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   const window = useWindowDimensions();
   const keyboard = useKeyboardHeight();
   const fullHeight = useAiPanelHeight();
-  const demo = useAi((s) => s.demo);
-  const online = useOnline().online || demo;
+  const online = useOnline().online;
   const epoch = useEngine((s) => s.snapshot?.sessionEpoch ?? null);
   const status = useAi((s) => s.status);
   const keys = useAi((s) => s.keys);
@@ -223,7 +222,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
           )}
           {team && about === 'project' && <TeamTabs team={team} narrow={!!header} />}
           <Thread about={about} fit={fit} narrow={!!header} fadeFrom={fadeFrom}>
-            {!ready && status && !demo && (
+            {!ready && status && (
               <View style={styles.signIn}>
                 <Text style={styles.text}>
                   {status.state === 'signedIn' && !status.plan
@@ -244,7 +243,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
               </View>
             )}
           </Thread>
-          {ready && !demo && empty && <Starters about={about} wrap={!!header} />}
+          {ready && empty && <Starters about={about} wrap={!!header} />}
           <View
             style={[
               styles.composer,
@@ -252,7 +251,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
               { paddingBottom: header ? keyboard + 14 : keyboard ? 10 : liquidGlass ? 16 : insets.bottom + 8 },
             ]}>
             <Doing />
-            {ready && !demo && !readOnly && (
+            {ready && !readOnly && (
               <View pointerEvents={online ? 'auto' : 'none'} style={!online && styles.dim}>
                 <Composer about={about} narrow={!!header} />
               </View>
@@ -280,7 +279,6 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
 function Head({ about, listing, onList, narrow }: { about: AiAbout; listing: boolean; onList: (on: boolean) => void; narrow?: boolean }) {
   const router = useRouter();
   const { online } = useOnline();
-  const demo = useAi((s) => s.demo);
   const ready = useAi(aiReady);
   const working = useAi((s) => !!s.turn);
   const started = useAi((s) => s.items.length > 0);
@@ -295,12 +293,6 @@ function Head({ about, listing, onList, narrow }: { about: AiAbout; listing: boo
         <Text accessibilityRole="header" style={[styles.title, styles.flex]}>
           Past chats
         </Text>
-      </View>
-    );
-  if (demo)
-    return (
-      <View style={[styles.head, narrow && styles.headNarrow]}>
-        <Text style={styles.title}>Sample edit, no AI runs</Text>
       </View>
     );
   if (!ready && !kept && !started)

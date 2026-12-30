@@ -78,7 +78,7 @@ export const TrackHeader = memo(function TrackHeader({ track, width, locked }: {
   );
   const selectAll = track.locked ? `Select all on ${name}: unlock the track first` : `Select all on ${name}`;
   return (
-    <div className="sticky left-0 z-[47] flex shrink-0 items-center gap-1 bg-well pr-[7px] pl-[9px]" style={{ width }}>
+    <div data-arrives="inside" className="sticky left-0 z-[47] flex shrink-0 items-center gap-1 bg-well pr-[7px] pl-[9px]" style={{ width }}>
       {main ? (
         <span className="flex min-w-0 flex-1 items-center gap-1.5">
           <CoverTile />

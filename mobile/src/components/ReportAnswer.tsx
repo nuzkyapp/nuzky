@@ -10,10 +10,10 @@ import { color } from '../theme';
 /** The answer being reported, as the AI gave it, and the model that did. */
 export const useReported = create<{ text: string; model: string | null }>(() => ({ text: '', model: null }));
 
-/** Among a finished answer's actions: opens the report of it. The tour's scripted answer comes from no AI. */
+/** Among a finished answer's actions: opens the report of it. */
 export function ReportAnswer({ text }: { text: string }) {
   const router = useRouter();
-  const finished = useAi((s) => !s.turn && !s.demo);
+  const finished = useAi((s) => !s.turn);
   if (!finished || !text) return null;
   const open = () => {
     useReported.setState({ text, model: modelName(useAi.getState().models, useSettings.getState().aiModel) });

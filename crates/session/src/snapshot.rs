@@ -30,7 +30,7 @@ pub struct Snapshot {
     /// The first AI run of the step Redo would make again, when a run made it.
     redo_run: Option<String>,
     path: String,
-    select: Vec<String>,
+    pub select: Vec<String>,
     /// Set when agents cannot attach to this project live; editing works without them.
     pub agent_bridge_error: Option<String>,
     /// Opened to look at only, because a newer Nuzky saved it with what this one does not know.

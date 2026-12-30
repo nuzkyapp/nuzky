@@ -8,7 +8,7 @@ Undo takes that back. An agent has a commentary read aloud over MCP and undoing 
 import time
 
 from e2e.graphics import Models
-from e2e.harness import MODELS, ROOT, Bridge, flow, wait
+from e2e.harness import FIXTURES, MODELS, Bridge, flow, wait
 from e2e.layout import resize
 
 SOURCE = '/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29'
@@ -193,8 +193,8 @@ def czech_voice(r):
 @flow('read-aloud', 'Read aloud: Stop during the download, a Czech voice offered for a Czech text and downloaded only after its terms, an English one on the timeline with captions on its words as one '
       'undo step, the text changed and read again at the same place, and an agent does the same over MCP', before=setup)
 def read_aloud(r):
-    r.import_media(ROOT / 'assets/sample/spotlight-effect.mp4')
-    r.add_clip('spotlight-effect.mp4')
+    r.import_media(FIXTURES / 'desk-talk.mp4')
+    r.add_clip('desk-talk.mp4')
     r.s.run('window.__nuzky.store.getState().select([])')
     r.seek(START_US)
     click(r, '[data-voiceover-button]')

@@ -24,14 +24,25 @@ export function useKeyboardHeight() {
   return height && Platform.OS === 'android' ? height + insets.bottom : height;
 }
 
+let calm = false;
+
+/** Asks the system once whether it wants less motion, so that a screen knows it from its first frame. */
+export async function knowReducedMotion() {
+  calm = await AccessibilityInfo.isReduceMotionEnabled().catch(() => false);
+}
+
 /** Whether the system asks for less motion: loops then stand still. */
 export function useReducedMotion() {
-  const [reduced, setReduced] = useState(false);
+  const [reduced, setReduced] = useState(calm);
   useEffect(() => {
+    const set = (now: boolean) => {
+      calm = now;
+      setReduced(now);
+    };
     AccessibilityInfo.isReduceMotionEnabled()
-      .then(setReduced)
+      .then(set)
       .catch(() => {});
-    const changed = AccessibilityInfo.addEventListener('reduceMotionChanged', setReduced);
+    const changed = AccessibilityInfo.addEventListener('reduceMotionChanged', set);
     return () => changed.remove();
   }, []);
   return reduced;

@@ -1,6 +1,6 @@
-import { memo } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import { AudioLines, Film, Gauge, Image as ImageIcon, Layers, Music2, Plus, Rewind, Shapes, SlidersHorizontal, Snowflake, TriangleAlert, Type } from "lucide-react";
-import { retime, type Timing } from "../../lib/retime";
+import { isRetimed, retime, type Timing } from "../../lib/retime";
 import { graphicName } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
 import { adjustmentName } from "../../lib/effects";
@@ -8,13 +8,14 @@ import { MAIN_TRACK, isCaptionTrack, stemName, useEditor, waveformKey } from "..
 import { US, formatDuration, formatTime } from "../../lib/time";
 import { PEEK_WORDS, type PeekMark } from "../../lib/peek";
 import { flipsOf } from "../../lib/flip";
+import { move as glide } from "../../lib/glide";
 import { labelWidth } from "../../lib/textWidth";
 import type { Animation, Asset, Clip, Filmstrip, Track } from "../../lib/types";
 import { BeatTicks } from "./BeatTicks";
 import { Waveform } from "./Waveform";
 
 /** The leading words of `text` that fit whole in `room` px; null when not even the first does. */
-function fitWords(text: string, room: number) {
+export function fitWords(text: string, room: number) {
   if (labelWidth(text, 400) <= room) return text;
   const words = text.split(" ");
   for (let n = words.length - 1; n > 0; n--) {
@@ -32,6 +33,8 @@ export const CLIP_INSET = 1.5;
 export const trimZone = (width: number) => Math.min(EDGE, width / 4);
 const FADE_HANDLE = 16;
 const WAVE_TOP = 18;
+/** The strip of a video's sound under its pictures. */
+export const SOUND_H = 14;
 
 const fadeCurve = (x: number, run: number, h: number) => `M${x} ${h}C${x + 0.278 * run} ${0.414 * h} ${x + 0.556 * run} ${0.069 * h} ${x + run} 0`;
 const fadeShade = (x: number, run: number, h: number) => `M${x} 0H${x + run}C${x + 0.556 * run} ${0.069 * h} ${x + 0.278 * run} ${0.414 * h} ${x} ${h}Z`;
@@ -70,17 +73,7 @@ export function continuesOn(track: Track, clip: Clip, startUs: number): boolean 
   return false;
 }
 
-/** Frames from the filmstrip sprite matching the source time under each tile. */
-function FilmstripTiles({
-  strip,
-  timing,
-  durationUs,
-  zoom,
-  width,
-  height,
-  visible,
-  mirror,
-}: {
+interface Film {
   strip: Filmstrip;
   /** A CSS transform that mirrors each frame as the clip's flip mirrors its picture. */
   mirror?: string;
@@ -91,31 +84,68 @@ function FilmstripTiles({
   width: number;
   height: number;
   visible: [number, number];
-}) {
-  const tileW = Math.max(8, (height * strip.frameWidth) / strip.frameHeight);
-  const first = Math.max(0, Math.floor(visible[0] / tileW));
-  const last = Math.min(Math.ceil(width / tileW), Math.ceil(visible[1] / tileW));
-  const tiles = [];
+}
+
+/**
+ * Frames from the filmstrip sprite matching the source time under each tile, as wide as they are `laidFor` high and cropped
+ * where the clip has another height. Tiles lie at whole tiles of the file, so a split, a trim or a cut leaves every picture
+ * where it is; a ramp or playing backwards lays them from the clip's start.
+ */
+function FilmTiles({ strip, timing, durationUs, zoom, width, height, visible, mirror, laidFor }: Film & { laidFor: number }) {
+  const tileW = Math.max(8, (laidFor * strip.frameWidth) / strip.frameHeight);
+  const scale = Math.max(height / strip.frameHeight, tileW / strip.frameWidth);
+  const [frameW, frameH] = [strip.frameWidth * scale, strip.frameHeight * scale];
   const map = retime(timing, durationUs);
+  const anchored = !isRetimed(timing) && timing.speed > 0;
+  const shift = anchored ? -(((timing.sourceInUs / timing.speed / US) * zoom + CLIP_INSET) % tileW) : 0;
+  const first = Math.max(0, Math.floor((visible[0] - shift) / tileW));
+  const last = Math.min(Math.ceil((width - shift) / tileW), Math.ceil((visible[1] - shift) / tileW));
+  const tiles = [];
   for (let i = first; i < last; i++) {
-    const sourceUs = map.sourceAt((((i + 0.5) * tileW) / zoom) * US);
+    const sourceUs = map.sourceAt((Math.max(0, Math.min(width, shift + (i + 0.5) * tileW)) / zoom) * US);
     const frame = Math.max(0, Math.min(strip.count - 1, Math.round(sourceUs / strip.intervalUs)));
     tiles.push(
       <div
         key={i}
         className="absolute inset-y-0"
         style={{
-          left: i * tileW,
+          left: shift + i * tileW,
           width: tileW,
           backgroundImage: `url(${strip.url})`,
-          backgroundSize: `${strip.count * tileW}px ${height}px`,
-          backgroundPosition: `${-frame * tileW}px 0`,
+          backgroundSize: `${strip.count * frameW}px ${frameH}px`,
+          backgroundPosition: `${-frame * frameW - (frameW - tileW) / 2}px ${(height - frameH) / 2}px`,
           transform: mirror,
         }}
       />,
     );
   }
-  return <div className="pointer-events-none absolute inset-0 overflow-hidden">{tiles}</div>;
+  return tiles;
+}
+
+/** The clip's pictures. While a track changes its height (`restsAt` is where it goes) they stand still, and those of the new height fade in over them. */
+function FilmstripTiles({ restsAt = 0, ...film }: Film & { restsAt?: number }) {
+  const laidFor = restsAt || film.height;
+  const [laid, setLaid] = useState({ now: laidFor, was: null as number | null });
+  if (laid.now !== laidFor) setLaid({ now: laidFor, was: restsAt ? laid.now : null });
+  const leaving = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (laid.was === null) return;
+    const fade = glide(leaving.current, [{ opacity: 1 }, { opacity: 0 }]);
+    const gone = () => setLaid((l) => ({ ...l, was: null }));
+    if (fade) fade.finished.then(gone, () => {});
+    else gone();
+    return () => fade?.cancel();
+  }, [laid.was, laid.now]);
+  return (
+    <div className="pointer-events-none absolute inset-x-0 top-0 overflow-hidden" style={{ height: film.height }}>
+      <FilmTiles {...film} laidFor={laidFor} />
+      {laid.was !== null && (
+        <div ref={leaving} className="absolute inset-0">
+          <FilmTiles {...film} laidFor={laid.was} />
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** Memoized: playback and pointer moves elsewhere never re-render a clip whose props stay the same. */
@@ -141,6 +171,8 @@ export const ClipView = memo(function ClipView({
   replacing,
   dimmed,
   laneEnd,
+  soundHeight = SOUND_H,
+  picturesRest,
   onPointerDown,
   onContextMenu,
 }: {
@@ -176,6 +208,10 @@ export const ClipView = memo(function ClipView({
   /** While Undo or Redo is hovered: the clip stays as it is, so it steps back for the ones that change. */
   dimmed?: boolean;
   laneEnd?: number;
+  /** The strip of a video's sound under its pictures, taller in the intro, where silence is what counts. */
+  soundHeight?: number;
+  /** How high the pictures are once the track has the height it is changing to. */
+  picturesRest?: number;
   onPointerDown?: (e: React.PointerEvent, clip: Clip, trackId: string) => void;
   onContextMenu?: (e: React.MouseEvent, clip: Clip) => void;
 }) {
@@ -258,7 +294,7 @@ export const ClipView = memo(function ClipView({
       aria-label={`${label}, ${formatDuration(durationUs)}${missing ? ", file missing" : ""}${empty ? ", empty shot" : ""}${track.locked ? ", locked" : ""}`}
     >
       {mirror && still && <div className="pointer-events-none absolute inset-0" style={{ backgroundImage: still, backgroundSize: "auto 100%", backgroundRepeat: "repeat-x", transform: mirror }} />}
-      {strip && c.type === "media" && <FilmstripTiles strip={strip} timing={{ ...c, sourceInUs }} durationUs={durationUs} zoom={zoom} width={width} height={innerH} visible={local} mirror={mirror} />}
+      {strip && c.type === "media" && <FilmstripTiles strip={strip} timing={{ ...c, sourceInUs }} durationUs={durationUs} zoom={zoom} width={width} height={soundHeight > SOUND_H && soundStrip ? innerH - soundHeight : innerH} visible={local} mirror={mirror} restsAt={picturesRest} />}
       {selected && !title && !isCaption && c.type !== "media" && <span aria-hidden className="pointer-events-none absolute inset-0 bg-white/[.08]" />}
       {sound && asset && c.type === "media" && (
         <div className="pointer-events-none absolute inset-x-0" style={{ top: WAVE_TOP, height: waveH }}>
@@ -275,7 +311,7 @@ export const ClipView = memo(function ClipView({
         </svg>
       )}
       {soundStrip && (
-        <div className="pointer-events-none absolute inset-x-0 bottom-0 h-3.5 bg-[#141416]">
+        <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-[#141416]" style={{ height: soundHeight }}>
           <Waveform assetId={asset.id} sourceInUs={sourceInUs} durationUs={durationUs} speed={speed} reverse={c.reverse} ramp={c.ramp} gain={c.volume} width={width} visible={local} color="#a1a1a9" />
         </div>
       )}

@@ -870,7 +870,6 @@ export function Checkbox({
   tabIndex,
   detail,
   children,
-  tour,
   describedBy,
   toggle = false,
 }: {
@@ -888,8 +887,6 @@ export function Checkbox({
   detail?: ReactNode;
   /** What it says in place of `label`, such as a name over a line about it; `label` still names it. */
   children?: ReactNode;
-  /** Names it for the first-run tour, which points at it. */
-  tour?: string;
   /** The id of the line that says what it does, for screen readers. */
   describedBy?: string;
   toggle?: boolean;
@@ -902,7 +899,7 @@ export function Checkbox({
   }, [mixed]);
   if (toggle)
     return (
-      <label className="flex min-h-[26px] cursor-pointer items-center gap-2 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-40" title={lock ?? title} data-tour={tour}>
+      <label className="flex min-h-[26px] cursor-pointer items-center gap-2 has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-40" title={lock ?? title}>
         {children ?? <span className={`min-w-0 flex-1 text-[13px] leading-4 ${(checked || mixed) && !lock ? "text-fg" : "text-muted"}`}>{label}</span>}
         {detail && <span className="tabular shrink-0 text-[12px] text-muted">{detail}</span>}
         <span className="relative flex h-5 w-[34px] shrink-0">
@@ -926,7 +923,6 @@ export function Checkbox({
     <label
       className={`flex cursor-pointer has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-40 ${children ? "min-w-0 flex-1 items-start gap-3" : "items-center gap-2"}`}
       title={lock ?? title}
-      data-tour={tour}
     >
       <span className={`relative inline-flex ${children ? "mt-0.5" : ""}`}>
         <input
@@ -1276,10 +1272,16 @@ export function PictureGrid({ dense = false, children }: { /** Pictures whose wh
  * the first arrives, then the still, playing its frames while `playing` once they are drawn; a muted mark when it cannot
  * be drawn, as of a missing file.
  */
-export function TilePicture({ source, playing, className = "" }: { source: TileSource | null; playing: boolean; className?: string }) {
+export function TilePicture({ source, playing, className = "", onDrawn }: { source: TileSource | null; playing: boolean; className?: string; /** Its first picture is there. */ onDrawn?: () => void }) {
   const ref = useRef<HTMLSpanElement>(null);
   const ratio = useCanvasRatio();
   const { still, motion } = useTilePicture(ref, source, playing);
+  const there = still !== undefined;
+  const drawn = useRef(onDrawn);
+  drawn.current = onDrawn;
+  useEffect(() => {
+    if (there) drawn.current?.();
+  }, [there]);
   return (
     <span ref={ref} className={`relative block w-full overflow-hidden bg-black ${className}`} style={{ aspectRatio: ratio }}>
       {still ? (

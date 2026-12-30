@@ -79,7 +79,6 @@ import { grouped, replies, rowDetail, type AiTask } from "../../lib/agentSteps";
 import { openTemplate, stopUsing } from "../../lib/template";
 import { FILL_WITH_AI } from "../../lib/templates";
 import { emptyShots } from "../../lib/shots";
-import { demoBlocked, sendDemo, stopDemo } from "../../lib/demo";
 import { DOCK_LABELS, TOO_NARROW, useDock, useDockLayout, type Column, type DockMode } from "../../lib/dock";
 import { api, type WebPage } from "../../lib/api";
 import { copyText } from "../../lib/clipboard";
@@ -88,7 +87,8 @@ import { downloadModels, useCover } from "../../lib/cover";
 import { chose } from "../../lib/exit";
 import { openSettings } from "../../lib/settings";
 import { openRecap, undoRun, useLockWhy, useEditor } from "../../lib/store";
-import { formatTime, whenLabel } from "../../lib/time";
+import { useIntroRuns, useMove } from "../../lib/intro";
+import { formatDuration, formatTime, whenLabel } from "../../lib/time";
 import { Button, ElapsedSince, IconButton, LockReason, ProgressBar, SegThumb, Segmented, lockedProps, tabListKeys } from "../ui";
 import { answerModelQuestion, questionTitle } from "../ModelQuestionDialog";
 import { AgentMark } from "./AgentMark";
@@ -393,7 +393,7 @@ const COLUMNS: Column[] = ["ai", "inspector"];
 let switchFocused = false;
 
 /** The switch of the column the AI shares with the inspector: the agent, whose tab opens its menu once chosen, and the inspector, with a dot while something is selected. */
-function ColumnSwitch({ demo }: { demo: boolean }) {
+function ColumnSwitch() {
   const column = useDock((s) => s.column);
   const selected = useEditor((s) => s.selection.length > 0 || s.cut !== null);
   const list = useRef<HTMLDivElement>(null);
@@ -410,23 +410,7 @@ function ColumnSwitch({ demo }: { demo: boolean }) {
   return (
     <div ref={list} role="tablist" aria-label="Column" onKeyDown={tabListKeys(COLUMNS, column, set)} className="seg-track relative flex min-w-0 shrink items-center gap-0.5 rounded-[9px] p-0.5">
       <SegThumb value={column} className="rounded-[7px]" />
-      {demo ? (
-        <button
-          type="button"
-          role="tab"
-          data-tab="ai"
-          data-seg="ai"
-          aria-selected={column === "ai"}
-          tabIndex={column === "ai" ? 0 : -1}
-          title="The tour plays a short scripted edit of the sample. No agent runs."
-          onClick={() => set("ai")}
-          className={`relative h-7 shrink-0 rounded-[7px] px-2 text-[12px] font-semibold transition-colors duration-[120ms] ease-out ${column === "ai" ? "text-fg" : "text-muted hover:text-fg"}`}
-        >
-          AI demo
-        </button>
-      ) : (
-        <AgentMenu tab={{ selected: column === "ai", onSelect: () => set("ai") }} />
-      )}
+      <AgentMenu tab={{ selected: column === "ai", onSelect: () => set("ai") }} />
       <button
         type="button"
         role="tab"
@@ -448,12 +432,11 @@ function ColumnSwitch({ demo }: { demo: boolean }) {
 /** The header of the column the AI shares with the inspector while it shows the inspector: the grip, the switch and Close AI. */
 export function SharedColumnHeader({ panel }: { panel: React.RefObject<HTMLElement | null> }) {
   const { withKey } = useKeyLabels();
-  const demo = useAgent((s) => s.demo);
   const move = (e: React.PointerEvent) => panel.current && startMove(e, panel.current);
   return (
     <header onPointerDown={(e) => e.target === e.currentTarget && move(e)} className="flex h-12 shrink-0 items-center gap-0.5 border-b border-white/[.07] pr-2 pl-1.5">
       <PlaceMenu panel={panel} />
-      <ColumnSwitch demo={demo} />
+      <ColumnSwitch />
       <span className="flex-1 cursor-grab self-stretch" onPointerDown={move} />
       <IconButton label={withKey("Close AI", "aiPanel")} onClick={() => useDock.setState({ open: false })} className="h-7 w-7" quiet>
         <X size={15} />
@@ -831,8 +814,30 @@ function ChatGptSignIn() {
   );
 }
 
+/** In the intro, before the request is sent: the pauses it is about, at the timeline's scale. */
+function PausesLeft() {
+  const left = useMove()?.left ?? [];
+  const total = left.reduce((us, p) => us + p.endUs - p.startUs, 0);
+  /** The widest a second is drawn for all of them to stand in one row. */
+  const pps = Math.min(28, (290 - 4 * Math.min(left.length, 24)) / Math.max(1, total / 1e6));
+  if (left.length === 0) return null;
+  return (
+    <div className="mt-auto flex flex-col gap-2.5 pb-1.5">
+      <div aria-hidden className="flex flex-wrap gap-1">
+        {left.slice(0, 24).map((p) => (
+          <span key={p.key} className="h-7 rounded-[4px] border-[1.25px] border-dashed border-white/50" style={{ width: Math.max(8, ((p.endUs - p.startUs) / 1e6) * pps) }} />
+        ))}
+      </div>
+      <p className="tabular text-[13px] text-muted">
+        {left.length} {left.length === 1 ? "pause" : "pauses"} left, {formatDuration(total)}
+      </p>
+    </div>
+  );
+}
+
 function Empty() {
   const about = useContext(About);
+  const intro = useIntroRuns() && about === "project";
   const agents = useAgent((s) => s.agents);
   const agent = useAgent((s) => s.agent);
   const chatgptReady = useChatGpt((s) => planReady(s.status));
@@ -840,9 +845,7 @@ function Empty() {
   const blocked = useEditor((s) => !!s.aiRun);
   const draft = useEditor((s) => !!s.snap?.project.imported) && about === "project";
   const unfilled = useEditor((s) => !!s.snap && emptyShots(s.snap.project).length > 0);
-  // The tour's request is already in the field, and no agent runs, so nothing here asks for one.
-  const demo = useAgent((s) => s.demo) && about === "project";
-  if (demo) return <p className="mt-auto mb-2 px-2 text-[12px] text-muted">Edits show up live. One Undo takes back all it did for a message, unless you edit in between.</p>;
+  if (intro) return <PausesLeft />;
   if (error) return <div className="mt-auto"><ErrorNotice code="AGENT_FAILED" message={error} /></div>;
   if (agents === null) return <p className="mt-auto px-1 text-[12px] text-muted">Looking for your AI…</p>;
   if (agent === "chatgpt" && !chatgptReady) return <ChatGptSignIn />;
@@ -1092,7 +1095,6 @@ function Conversation() {
     return () => useEditor.setState((s) => ({ aiChats: s.aiChats - 1 }));
   }, [project]);
   const pastCount = useAgent((s) => s.pastCount);
-  const demoItems = useAgent((s) => s.demoItems);
   const working = useAgent((s) => s.status !== "idle");
   const startedAt = useAgent((s) => s.startedAt);
   const scroller = useRef<HTMLDivElement>(null);
@@ -1180,7 +1182,6 @@ function Conversation() {
                 <span className="tabular">{dayAndTime(lines.get(i)!)}</span>
               </Separator>
             )}
-            {demoItems && i === 0 && <Separator>Tour demo · no AI ran</Separator>}
             {item === team ? <MemberView team={team} /> : <Item item={item} last={i === items.length - 1} past={pastCount !== null && i < pastCount} collapsed={item.kind === "steps" && (i < lastUser || (!working && items.slice(i + 1).some((x) => x.kind === "agent" || x.kind === "team")))} />}
             {turnReplies.has(i) && <CopyButton text={turnReplies.get(i)!} label="Copy reply" shown className="-mt-2.5 -ml-1" />}
           </Fragment>
@@ -1315,9 +1316,7 @@ function Composer() {
     const team = s.status === "idle" ? undefined : s.items.findLast((it) => it.kind === "team" && it.endedAt === null);
     return team?.kind === "team" ? team.members.length : 0;
   });
-  // The tour's scripted turn: its request is sent as written, by no agent, so nothing names or configures one.
-  const demo = useAgent((s) => s.demo) && about === "project";
-  const blocked = demo ? demoBlocked() : working ? steerBlocked() : sendBlocked();
+  const blocked = working ? steerBlocked() : sendBlocked();
 
   useLayoutEffect(() => {
     const el = field.current;
@@ -1341,12 +1340,6 @@ function Composer() {
   const submit = () => {
     const now = useAgent.getState();
     if (!now.draft.trim() && !now.thumbnail && !now.attachments.length) return;
-    if (demo) {
-      const reason = demoBlocked();
-      if (reason) setWhy(reason);
-      else void sendDemo();
-      return;
-    }
     const reason = now.attaching ? "Wait until the attachment is added" : now.status === "idle" ? sendBlocked() : steerBlocked();
     if (reason) setWhy(reason);
     else if (useAgent.getState().status === "idle") void send(undefined, about);
@@ -1373,7 +1366,7 @@ function Composer() {
   return (
     <div className="shrink-0 px-3 pt-1 pb-3">
       {otherRun && <OtherRun label={otherRun} />}
-      {plan && !demo && (
+      {plan && (
         <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[12px] text-muted">
           <ChatGptLogo size={12} className="shrink-0" />
           Using ChatGPT plan
@@ -1384,7 +1377,7 @@ function Composer() {
         </div>
       )}
       {/* A click on the model menu or its button keeps the focus there, which the menu needs to stay open. */}
-      <div data-tour="ai-field" onClick={(e) => !(e.target as Element).closest("[role=menu],[aria-haspopup=menu]") && field.current?.focus()} className="flex flex-col gap-2.5 rounded-xl border border-white/[.08] bg-white/[.055] pt-2.5 pr-2.5 pb-2 pl-3">
+      <div data-spot="ai-field" onClick={(e) => !(e.target as Element).closest("[role=menu],[aria-haspopup=menu]") && field.current?.focus()} className="flex flex-col gap-2.5 rounded-xl border border-white/[.08] bg-white/[.055] pt-2.5 pr-2.5 pb-2 pl-3">
         {about === "style" && (
           <div className="flex flex-wrap gap-1.5">
             <span className="flex h-[22px] items-center gap-1.5 rounded-md bg-white/[.08] px-2 text-[12px] text-fg" title="Messages here are about your style, for all your videos">
@@ -1393,7 +1386,7 @@ function Composer() {
             </span>
           </div>
         )}
-        {!demo && (attachments.length > 0 || attaching > 0 || (about === "project" && ((selected > 0 && !dropSelection) || !dropPlayhead || frame || thumbnail || template))) && (
+        {(attachments.length > 0 || attaching > 0 || (about === "project" && ((selected > 0 && !dropSelection) || !dropPlayhead || frame || thumbnail || template))) && (
           <div className="flex max-h-[76px] flex-wrap gap-1.5 overflow-y-auto">
             {attachments.map((a) => (
               <Chip
@@ -1513,9 +1506,8 @@ function Composer() {
           ref={field}
           rows={1}
           value={draft}
-          readOnly={demo}
-          aria-label={demo ? "Request to the AI demo" : `Message to ${name}`}
-          placeholder={demo ? (working ? "" : "After the tour, ask your own AI here") : several ? `Tell all ${several} agents more…` : working ? `Tell ${name} more while it works…` : blocked === "Start a new chat to send this" ? `${name} can't continue this chat` : reopened ? `Continue with ${name}` : agent === "chatgpt" && !plan ? "Sign in to ChatGPT to start" : thumbnail ? "Add a note, e.g. the hook (optional)" : about === "style" ? "What should change in how you edit?" : hasItems ? "Ask for another change…" : `Ask ${name} to edit…`}
+          aria-label={`Message to ${name}`}
+          placeholder={several ? `Tell all ${several} agents more…` : working ? `Tell ${name} more while it works…` : blocked === "Start a new chat to send this" ? `${name} can't continue this chat` : reopened ? `Continue with ${name}` : agent === "chatgpt" && !plan ? "Sign in to ChatGPT to start" : thumbnail ? "Add a note, e.g. the hook (optional)" : about === "style" ? "What should change in how you edit?" : hasItems ? "Ask for another change…" : `Ask ${name} to edit…`}
           onChange={(e) => useAgent.setState({ draft: e.target.value })}
           onPaste={(e) => {
             // A screenshot, or a file copied in Finder; text pastes as usual.
@@ -1538,8 +1530,7 @@ function Composer() {
           className="block max-h-40 w-full resize-none bg-transparent text-[13px] leading-[19px] text-fg outline-none placeholder:text-faint"
         />
         <div className="relative flex items-center gap-0.5">
-          {!demo && (
-            <IconButton
+          <IconButton
               label={pictures ? "Attach pictures or videos. You can also paste them into the field." : `${name} can't see pictures here`}
               disabled={!pictures}
               onClick={() => void pickAttachments()}
@@ -1548,8 +1539,7 @@ function Composer() {
             >
               <Plus size={15} />
             </IconButton>
-          )}
-          {about === "project" && !demo && (
+          {about === "project" && (
           <IconButton
             label={!pictures ? `${name} can't see the frame here` : frame ? "Don't show the agent the frame at the playhead" : "Show the agent the frame at the playhead"}
             disabled={!pictures}
@@ -1562,8 +1552,8 @@ function Composer() {
             {frame && pictures && "Frame"}
           </IconButton>
           )}
-          {(plan || installed) && !working && !demo && <ModelMenu />}
-          {(plan || installed) && !working && !demo && about === "project" && <TeamMenu />}
+          {(plan || installed) && !working && <ModelMenu />}
+          {(plan || installed) && !working && about === "project" && <TeamMenu />}
           <span className="flex-1" />
           {why ? (
             <span className="min-w-0 truncate pr-2 text-[12px] text-fg/85" role="status">
@@ -1580,7 +1570,7 @@ function Composer() {
                 className="h-7 gap-1.5 bg-white/[.09]! px-[11px]! text-[12px] font-semibold hover:bg-white/[.14]! aria-disabled:hover:bg-white/[.09]!"
                 disabled={status === "stopping"}
                 title={several ? "Stop all agents. What they did so far stays, and Undo takes it back." : "Stop the agent. What it did so far stays, and Undo takes it back."}
-                onClick={() => (demo ? stopDemo() : void stop())}
+                onClick={() => void stop()}
               >
                 <Square size={10} strokeWidth={2.5} /> {several ? "Stop all" : "Stop"}
               </Button>
@@ -1783,6 +1773,7 @@ export function AiPanel({
   about = "project",
   onClose,
   shared = false,
+  fixed = false,
 }: {
   panelRef: React.RefObject<HTMLElement | null>;
   className?: string;
@@ -1790,6 +1781,8 @@ export function AiPanel({
   onClose?: () => void;
   /** In the column it shares with the inspector, with the switch between them in place of the agent's name. */
   shared?: boolean;
+  /** It stays where it is, as in the intro. */
+  fixed?: boolean;
 }) {
   const { withKey } = useKeyLabels();
   const busy = useAgent((s) => s.status !== "idle");
@@ -1797,8 +1790,6 @@ export function AiPanel({
   const left = useAgent((s) => s.jobs.some((j) => j.status === "running"));
   const kept = useAgent((s) => (s.chats === null ? null : s.chats.length));
   const projectName = useEditor((s) => s.snap?.project.name);
-  // The tour's scripted turn names no agent and keeps no chat.
-  const demo = useAgent((s) => s.demo) && about === "project";
   const [listing, setListing] = useState(false);
   // An answer starting elsewhere, such as Make it with AI, brings the conversation back.
   useEffect(() => {
@@ -1811,6 +1802,7 @@ export function AiPanel({
   useEffect(() => {
     if (useAgent.getState().agents === null) void loadAgents();
   }, []);
+  const movable = about === "project" && !fixed;
   const move = (e: React.PointerEvent) => panelRef.current && startMove(e, panelRef.current);
   return (
     <About value={about}>
@@ -1821,10 +1813,10 @@ export function AiPanel({
     >
       <header
         // The header's empty space moves the panel too; its buttons keep their clicks.
-        onPointerDown={(e) => about === "project" && e.target === e.currentTarget && move(e)}
+        onPointerDown={(e) => movable && e.target === e.currentTarget && move(e)}
         className="flex h-12 shrink-0 items-center gap-0.5 border-b border-white/[.07] pr-2 pl-1"
       >
-        {about === "project" && <PlaceMenu panel={panelRef} />}
+        {movable ? <PlaceMenu panel={panelRef} /> : fixed && <span className="w-1.5" />}
         {listing ? (
           <>
             <IconButton label="Back to the chat (Esc)" onClick={() => setListing(false)} className="h-7 w-7" quiet>
@@ -1833,16 +1825,12 @@ export function AiPanel({
             <h2 className="min-w-0 truncate px-1 text-[13px] font-semibold text-fg">Chats in {projectName ?? "this project"}</h2>
           </>
         ) : shared ? (
-          <ColumnSwitch demo={demo} />
-        ) : demo ? (
-          <h2 className="min-w-0 truncate px-1.5 text-[13px] font-semibold text-fg" title="The tour plays a short scripted edit of the sample. No agent runs.">
-            AI demo
-          </h2>
+          <ColumnSwitch />
         ) : (
           <AgentMenu />
         )}
-        <span className={`flex-1 self-stretch ${about === "project" ? "cursor-grab" : ""}`} onPointerDown={about === "project" ? move : undefined} />
-        {about === "project" && !listing && !demo && (
+        <span className={`flex-1 self-stretch ${movable ? "cursor-grab" : ""}`} onPointerDown={movable ? move : undefined} />
+        {about === "project" && !listing && (
           <IconButton
             label={busy ? "Past chats: wait for the answer, or stop it." : kept === null ? "Past chats: loading…" : kept === 0 ? "Past chats: none in this project yet." : "Past chats in this project"}
             disabled={busy || !kept}
@@ -1853,7 +1841,7 @@ export function AiPanel({
             <MessagesSquare size={15} />
           </IconButton>
         )}
-        {!listing && !demo && (
+        {!listing && (
         <IconButton
           label={busy ? "New chat: wait for the answer, or stop it." : empty ? "New chat: there is nothing to clear yet." : left ? "New chat: stops what the agent is still doing" : "New chat"}
           disabled={busy || empty}

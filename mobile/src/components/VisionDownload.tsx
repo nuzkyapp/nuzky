@@ -1,9 +1,9 @@
 import { useEffect } from 'react';
 
 import { useEngine } from '../engine';
-import { cancelVisionDownload, downloadVision, refreshVision, useModels } from '../models';
+import { downloadVision, refreshVision, useModels } from '../models';
 import { useOnline } from '../settings';
-import { ProgressLine, Stopped } from './SpeechDownload';
+import { Stopped } from './SpeechDownload';
 
 /** The face models on the phone, their download and how far it got. */
 export function useVisionDownload() {
@@ -22,11 +22,6 @@ export function useVisionDownload() {
   }, [downloaded]);
 
   return { running, error: failed ? job.error! : null, done, total, ready: !!faces && faces.missing === 0 };
-}
-
-export function VisionProgress() {
-  const { done, total } = useVisionDownload();
-  return <ProgressLine done={done} total={total} onCancel={cancelVisionDownload} />;
 }
 
 export function VisionStopped({ bottom }: { bottom?: number }) {

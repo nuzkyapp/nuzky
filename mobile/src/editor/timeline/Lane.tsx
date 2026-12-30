@@ -1,4 +1,4 @@
-import { memo, useRef } from 'react';
+import { memo, useEffect, useReducer, useRef } from 'react';
 import { PanResponder, Pressable, StyleSheet, View } from 'react-native';
 
 import { useEngine } from '../../engine';
@@ -8,8 +8,9 @@ import { editedCaptions, useCaptionUi } from '../captions';
 import { TRANSITIONS } from '../panels/Transition';
 import { MAIN_TRACK, clipKind, selectCut, useEditor } from '../state';
 import { COMPACT, ClipView, FILL, HEIGHT, cornerOf } from './ClipView';
+import { Closing, Gaps, SETTLE_MS, keyOf, useChange } from './Closing';
 import { useMove, useTrim, type LiftHandlers } from './gestures';
-import { clipAt, drawnWidth, lanePieces } from './pieces';
+import { clipAt, drawnWidth, lanePieces, type Shown } from './pieces';
 
 const HANDLE = 10;
 /** How wide a finger's target a trim handle is; on a short clip less of it lies over the clip. */
@@ -41,6 +42,22 @@ function trimmedClips(track: Track, trim: ReturnType<typeof useTrim.getState>['t
   });
 }
 
+/** How tall the main track was until a moment ago, when it no longer stands alone. */
+function useLeaving(tall: number | undefined) {
+  const was = useRef(tall);
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  if (tall) was.current = tall;
+  useEffect(() => {
+    if (tall || !was.current) return;
+    const settled = setTimeout(() => {
+      was.current = undefined;
+      redraw();
+    }, 2 * SETTLE_MS);
+    return () => clearTimeout(settled);
+  }, [tall]);
+  return tall ? undefined : was.current;
+}
+
 /** One track's clips, with the cuts between those of the main track and the frame and handles of the selected one. */
 export const Lane = memo(function Lane({
   track,
@@ -49,6 +66,7 @@ export const Lane = memo(function Lane({
   origin,
   view,
   compact,
+  tall,
   missing,
   selectedClip,
   handlers,
@@ -62,13 +80,15 @@ export const Lane = memo(function Lane({
   /** The part of the lanes near the screen, which is all that is drawn. */
   view: [number, number];
   compact?: boolean;
+  /** How tall the main track is drawn when it stands alone. */
+  tall?: number;
   missing: string[];
   selectedClip: string | null;
   handlers: LiftHandlers;
   trimming: TrimHandlers;
 }) {
   const kind = clipKind(track);
-  const height = (compact ? COMPACT : HEIGHT)[kind];
+  const height = (kind === 'video' && tall) || (compact ? COMPACT : HEIGHT)[kind];
   const picked = useEditor((s) => s.picked);
   const marked = useEditor((s) => s.marked);
   const cut = useEditor((s) => s.cut);
@@ -80,6 +100,9 @@ export const Lane = memo(function Lane({
   const lifted = useMove((s) => s.move?.ids ?? null);
   const trim = useTrim((s) => (s.trim?.track.id === track.id ? s.trim : null));
   const x = (us: number) => origin + (us / 1e6) * zoom;
+  const leaving = useLeaving(main ? tall : undefined);
+  const standing = tall ?? leaving;
+  const change = useChange(track.clips, !!tall && kind === 'video');
   const clips = trimmedClips(track, trim);
   const apart = [...(selectedClip ? [selectedClip] : []), ...(lifted ? lifted.slice(0, 1) : [])].filter((id) =>
     clips.some((c) => c.id === id),
@@ -88,6 +111,27 @@ export const Lane = memo(function Lane({
   const chosen = picked === null && !lifted ? clips.find((c) => c.id === selectedClip) : undefined;
   const isMarked = (id: string) => id === selectedClip || id === marked || !!picked?.includes(id) || captionsOpen;
   const off = track.hidden || (track.muted && kind === 'audio');
+  const kept = new Set(tall && change ? clips.map(keyOf) : []);
+  const named = trim ? (clip: Clip) => clip.id : keyOf;
+  const draw = ({ clip, ...place }: Shown, own?: LiftHandlers, high = tall) => (
+    <ClipView
+      key={clip.id}
+      clip={clip}
+      kind={kind}
+      project={project}
+      {...place}
+      zoom={zoom}
+      compact={compact}
+      tall={high}
+      selected={isMarked(clip.id)}
+      framed={clip.id === chosen?.id}
+      lifted={!!lifted?.includes(clip.id)}
+      off={off}
+      muted={track.muted}
+      missing={clip.content.type === 'media' && missing.includes(clip.content.assetId)}
+      handlers={own}
+    />
+  );
   return (
     <>
       {bands.map((band) => (
@@ -104,25 +148,27 @@ export const Lane = memo(function Lane({
           ]}
         />
       ))}
-      {shown.map(({ clip, ...place }) => (
-        <ClipView
-          key={clip.id}
-          clip={clip}
-          kind={kind}
-          project={project}
-          {...place}
-          zoom={zoom}
-          compact={compact}
-          selected={isMarked(clip.id)}
-          framed={clip.id === chosen?.id}
-          lifted={!!lifted?.includes(clip.id)}
-          off={off}
-          muted={track.muted}
-          missing={clip.content.type === 'media' && missing.includes(clip.content.assetId)}
-          handlers={handlers}
-        />
-      ))}
+      {tall && change && (
+        <>
+          {lanePieces(change.was, x, view, [])
+            .shown.filter(({ clip }) => !kept.has(keyOf(clip)))
+            .map((piece) => (
+              <Closing key={keyOf(piece.clip)} clip={piece.clip} zoom={zoom} change={null}>
+                {draw(piece)}
+              </Closing>
+            ))}
+          <Gaps change={change} x={x} color={color.well} />
+        </>
+      )}
+      {!tall && shown.map((piece) => draw(piece, handlers))}
+      {standing &&
+        shown.map((piece) => (
+          <Closing key={named(piece.clip)} clip={piece.clip} zoom={zoom} change={change}>
+            {draw(piece, tall ? handlers : undefined, standing)}
+          </Closing>
+        ))}
       {main &&
+        !tall &&
         clips.map((clip, i) => {
           const at = x(clip.startUs);
           if (i === 0 || at < view[0] || at > view[1]) return null;
@@ -214,7 +260,8 @@ function Selected({
 }
 
 /** A side of the selected clip: dragging it sideways trims the clip, as one edit when the finger lets go. */
-function Handle({
+/** A side of the selected clip that a finger pulls. */
+export function Handle({
   side,
   clipId,
   left,

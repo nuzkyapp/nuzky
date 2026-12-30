@@ -26,11 +26,12 @@ import {
 } from '../../src/library';
 import { useNearby } from '../../src/nearby';
 import { setSettings, useSettings } from '../../src/settings';
-import { startTour } from '../../src/tour';
+import { startIntro } from '../../src/intro';
 import type { Collection, HomeProject } from '../../src/types';
 import { FIXED_TEXT, LARGE_TEXT, color, font, time } from '../../src/theme';
 import { Button, GlassButton, ScreenTitle } from '../../src/ui';
 import { useBack } from '../../src/useBack';
+import { useWelcome } from '../../src/welcome/steps';
 
 const when = (ms: number) => {
   const minutes = Math.round((Date.now() - ms) / 60000);
@@ -78,8 +79,7 @@ export default function Home() {
   const collections = useEngine((s) => s.collections);
   const listError = useEngine((s) => s.listError);
   const { collection, selection } = useLibrary();
-  const setUp = useSettings((s) => s.setUp);
-  const signInOffered = useSettings((s) => s.signInOffered);
+  const welcome = useWelcome((s) => s.due);
   const nearby = useNearby((s) => s.status);
   const changedOn = (p: HomeProject) => Object.entries(nearby?.changedOn ?? {}).find(([path]) => sameProject(path, p.path))?.[1];
   const sort = useSettings((s) => s.projectSort);
@@ -139,7 +139,7 @@ export default function Home() {
     });
   };
 
-  if (!setUp) return <Redirect href={signInOffered ? '/setup' : '/sign-in'} />;
+  if (welcome) return <Redirect href="/welcome" />;
 
   return (
     <View style={styles.screen}>
@@ -177,7 +177,7 @@ export default function Home() {
         {projects?.length === 0 && (
           <View style={styles.empty}>
             <Text style={styles.recent}>Start your first video</Text>
-            <Button kind="raised" Icon={Play} label="Try the sample video" onPress={() => startTour(router)} />
+            <Button kind="raised" Icon={Play} label="Play the intro" onPress={() => startIntro(router)} />
           </View>
         )}
         {whole && projects !== null && (

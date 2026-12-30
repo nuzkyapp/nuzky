@@ -22,8 +22,9 @@ const RECOGNITION: [&str; 4] = ["captions", "transcript", "transcribe", "style"]
 
 /// Work on the open project whose result only that project can take: recognition (files recognised by then keep their
 /// transcript), Reframe, following, the face check, picking the cover and finding its person, finding and making
-/// reels, splitting sound, reading text aloud and finding moments to zoom on.
-const PROJECT_WORK: [&str; 13] = [
+/// reels, splitting sound, reading text aloud, finding moments to zoom on
+/// and listening for silence.
+const PROJECT_WORK: [&str; 14] = [
     "captions",
     "transcript",
     "transcribe",
@@ -37,6 +38,7 @@ const PROJECT_WORK: [&str; 13] = [
     "split-sound",
     "speech",
     "zooms",
+    "pauses",
 ];
 
 /// Files whose sound is decoded at the same time. Each holds four files open, and macOS lets an app started from the

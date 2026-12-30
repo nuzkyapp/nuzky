@@ -3,6 +3,7 @@ import { agentName, useAgent } from "./agent";
 import { type Action, plan } from "./agentPlan";
 import { stepTitle } from "./agentSteps";
 import { usePreview } from "./preview";
+import { labelWidth } from "./textWidth";
 import { MAIN_TRACK, PLUGIN_RUN, type PanelTab, findClip, isCaptionTrack, useEditor } from "./store";
 import { US } from "./time";
 import type { Clip, Project } from "./types";
@@ -58,6 +59,10 @@ interface AgentCursorState {
 /** The label's place under the tip, and its height. */
 const LABEL_DY = 21;
 const LABEL_H = 24;
+/** Right of the tip, its logo and padding, and the room it keeps to the edge. */
+const LABEL_DX = 15;
+const LABEL_REST = 42;
+const LABEL_GAP = 8;
 
 export const CLAY = "#d97757";
 export const GEMINI = "#8ab4f8";
@@ -121,10 +126,18 @@ export function attachCursor(n: Nodes | null) {
 class Stopped extends Error {}
 
 /** The same curve for a dragged clip and the pointer dragging it. */
-const SLIDE = "cubic-bezier(0.45, 0, 0.25, 1)";
+export const SLIDE = "cubic-bezier(0.45, 0, 0.25, 1)";
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 
 let queue: { before: Project; after: Project }[] = [];
+let beside = false;
+
+/** Moves the playhead for Nuzky itself, which leaves the pointer where it is. */
+export function seekBeside(tUs: number) {
+  beside = true;
+  useEditor.getState().seek(tUs);
+  beside = false;
+}
 let playing = false;
 let present = false;
 /** Whether the pointer only looks through the clips, which an edit or the run's end cuts short where it is. */
@@ -151,7 +164,7 @@ const READS = new Map<string, Place>(
 /** What the panel names once it is done; the label says it meanwhile. */
 const READING: Record<string, string> = { get_state: "Reading the timeline", get_transcript: "Reading the transcript", get_cuts: "Reading the cuts" };
 /** Where the pointer only stays over a control: pressing Export or the Cover tile would open it over the agent's work. */
-const HOVERED: Partial<Record<Place, string>> = { export: '[data-tour="export"]', cover: '[data-testid="cover-tile"]' };
+const HOVERED: Partial<Record<Place, string>> = { export: '[data-spot="export"]', cover: '[data-testid="cover-tile"]' };
 /** The library tab the changes of a tool come from. */
 const EDITS: Record<string, PanelTab> = { edit_transcript: "transcript", correct_words: "transcript", add_sticker: "text" };
 
@@ -220,12 +233,17 @@ function place(p: { x: number; y: number }) {
 
 /**
  * Puts the label for what comes next, once, so it never jumps while the pointer works: clear of the row the pointer
- * works on, under it or over it where there is no room, and left of the pointer near the window's right edge.
+ * works on, under it or over it where there is no room, and left of the pointer where it would reach past the
+ * timeline's right edge, or the window's elsewhere. `reach` is how far right the pointer goes from there.
  */
-function aim(to: { x: number; y: number }, row?: { top: number; bottom: number }) {
+function aim(to: { x: number; y: number }, row?: { top: number; bottom: number }, reach = to.x) {
   const room = (y: number) => y + LABEL_H <= window.innerHeight - 4;
   const dy = row ? (room(row.bottom + 6) ? row.bottom + 6 - to.y : row.top - 6 - LABEL_H - to.y) : room(to.y + LABEL_DY) ? LABEL_DY : -LABEL_DY - LABEL_H + 12;
-  useAgentCursor.setState({ label: { left: to.x > window.innerWidth - 300, dy } });
+  const view = lanes();
+  const edge = (view && to.y >= view.top && to.y <= view.bottom ? view.right : window.innerWidth) - LABEL_GAP;
+  const { name, step } = useAgentCursor.getState();
+  const width = labelWidth(step ? `${name} · ${step}` : name, 500, 12) + LABEL_REST;
+  useAgentCursor.setState({ label: { left: reach + LABEL_DX + width > edge, dy } });
 }
 
 let stepTimer = 0;
@@ -312,7 +330,7 @@ function interrupt() {
   nodes.glyph.style.transform = "";
 }
 
-const libraryTab = (tab: PanelTab) => document.querySelector<HTMLElement>(`[data-tour="library"] [role="tab"][data-tab="${tab}"]`);
+const libraryTab = (tab: PanelTab) => document.querySelector<HTMLElement>(`[data-spot="library"] [role="tab"][data-tab="${tab}"]`);
 
 /** Where a control is, when the window shows all of it. */
 function shown(el: HTMLElement | null) {
@@ -388,7 +406,8 @@ function release(before: Project, after: Project, ms: number, opts: { widths?: b
   const more = queue.length > 0;
   const to = more ? after : (useEditor.getState().snap?.project ?? after);
   useAgentCursor.setState({ release: { from: before, to, ms, widths: !!opts.widths, hideAdded: !!opts.hideAdded, rects: opts.rects, bands: opts.bands }, held: more ? after : null });
-  if (!more) window.clearTimeout(watchdog);
+  if (more) armWatchdog();
+  else window.clearTimeout(watchdog);
 }
 
 /** Puts in the clips that waited hidden for the pointer, left to right. */
@@ -442,7 +461,7 @@ async function cuts(actions: Cut[], before: Project, after: Project, view: View)
       continue;
     }
     const start = { x: part.from, y: a.y };
-    if (!marked.length) aim(start, a);
+    if (!marked.length) aim(start, a, Math.max(...actions.map((c) => Math.min(view.right, (at(c.trackId, c.toUs)?.x ?? start.x)))));
     await glide(start);
     await down();
     marked.push({ el: el(), cut, x: a.x, y: a.y, ...part });
@@ -729,7 +748,7 @@ async function look(view: View) {
     await glide({ x: cut, y: c.y });
     return linger(between(450, 950));
   }
-  aim({ x, y: c.y }, c);
+  aim({ x, y: c.y }, c, Math.min(c.to, x + 240));
   // Already there, as after stopping on a cut, it reads on at once.
   const there = Math.hypot(x - pos.x, c.y - pos.y) < 8;
   await glide({ x, y: c.y });
@@ -890,7 +909,7 @@ async function pump() {
   if (gen === generation && (queue.length || (ending && present))) void pump();
 }
 
-/** A hold lasts at most 5 s from its start, however many edits follow it or however an animation stalls. */
+/** A hold lasts at most 5 s from its start or from the last change it let through, however an animation stalls. */
 function armWatchdog() {
   window.clearTimeout(watchdog);
   watchdog = window.setTimeout(flush, 5000);
@@ -929,7 +948,7 @@ useEditor.subscribe((s, prev) => {
   const started = agentRun(s.aiRun) && !agentRun(prev.aiRun);
   if (s.snap && prev.snap && !sameTimeline(s.snap, prev.snap)) return flush();
   // Playing, moving the playhead or dragging media in needs the timeline as it is.
-  const busy = (s.playing && !prev.playing) || s.seeks !== prev.seeks || (!!s.fileDrag && !prev.fileDrag) || (!!s.assetDrag && !prev.assetDrag);
+  const busy = (s.playing && !prev.playing) || (s.seeks !== prev.seeks && !beside) || (!!s.fileDrag && !prev.fileDrag) || (!!s.assetDrag && !prev.assetDrag);
   // Clips the pointer has yet to put in wait hidden even once the timeline holds nothing back.
   if (busy && (present || useAgentCursor.getState().held)) return flush();
   // The home screen or the launcher covers the timeline, so the pointer goes with it.

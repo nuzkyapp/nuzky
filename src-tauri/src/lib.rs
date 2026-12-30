@@ -32,6 +32,7 @@ mod nearby;
 #[cfg(windows)]
 mod one_window;
 mod own_voice;
+mod pauses;
 mod picker;
 mod plugins;
 #[cfg(target_os = "linux")]
@@ -42,7 +43,6 @@ mod read_aloud;
 mod recap;
 mod reels;
 mod remote;
-mod sample;
 mod screen;
 #[cfg(windows)]
 mod session_end;
@@ -131,6 +131,7 @@ pub struct AppState {
     library: Arc<library::Library>,
     sounds: sounds::Sounds,
     beat_cuts: nuzky_core::beats::BeatCuts,
+    pauses: nuzky_core::pauses::Pauses,
     youtube: youtube_videos::YoutubeVideos,
     screen: screen::ScreenRecorder,
     voiceover: nuzky_core::voiceover::Recorder,
@@ -139,6 +140,10 @@ pub struct AppState {
     plugin_preview: Mutex<Arc<AtomicBool>>,
     /// The latest `preview_edits` request, so one arriving after a newer one is dropped.
     edit_preview: Mutex<u64>,
+    /// The project `pauses::preview_captions` drew last, with its session.
+    caption_preview: Mutex<Option<(Option<String>, Arc<nuzky_engine::Project>)>>,
+    /// The height `pauses::place_captions` found, with its session.
+    caption_height: Mutex<Option<(Option<String>, Option<f32>)>>,
     gallery: plugins::GalleryState,
     /// What the last learning from imported timelines learned, by job, until the creator uses it,
     /// with the version of the style its EDIT.md was shown over.
@@ -1701,6 +1706,7 @@ pub fn run() {
                 library: Arc::new(library::new()),
                 sounds: Default::default(),
                 beat_cuts: Default::default(),
+                pauses: Default::default(),
                 youtube: Default::default(),
                 screen: Default::default(),
                 voiceover: Default::default(),
@@ -1708,6 +1714,8 @@ pub fn run() {
                 source_preview: Mutex::default(),
                 plugin_preview: Mutex::default(),
                 edit_preview: Mutex::default(),
+                caption_preview: Mutex::default(),
+                caption_height: Mutex::default(),
                 gallery: Default::default(),
                 timeline_lessons: Mutex::new(None),
                 template: Mutex::new(None),
@@ -1868,8 +1876,6 @@ pub fn run() {
             set_editor_shown,
             new_project,
             new_project_from_media,
-            sample::open_sample,
-            sample::sample_run,
             open_capcut_draft,
             templates::list_templates,
             templates::template_poster,
@@ -1962,6 +1968,12 @@ pub fn run() {
             beats::find_beats,
             beats::beat_plans,
             beats::cut_to_beat,
+            pauses::find_pauses,
+            pauses::pauses_view,
+            pauses::caption_ghosts_view,
+            pauses::place_captions,
+            pauses::preview_captions,
+            pauses::preview_caption_bounds,
             terminal::terminal_command,
             terminal::terminal_command_outlives,
             terminal::set_terminal_command,

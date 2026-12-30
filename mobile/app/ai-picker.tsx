@@ -1,89 +1,42 @@
-import { useRouter } from 'expo-router';
 import { ChevronDown, Circle, CircleCheck } from 'lucide-react-native';
-import { useEffect, useState, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { Alert, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { showActionSheet } from '../src/ActionSheet';
 import { AI_TINTS, AiMark } from '../src/components/AiMarks';
 import {
-  WAIT,
   aiReady,
-  askConsent,
   chooseEffort,
   chooseModel,
-  editWith,
   effortOf,
-  loadModels,
-  loadStatus,
   modelName,
-  planReady,
   providerOf,
   providerReady,
-  signIn,
   signOut,
   useAi,
-  type KeyProvider,
 } from '../src/ai';
+import { KEY_OPTIONS, useAiChoice } from '../src/aiChoice';
 import { message, useEngine } from '../src/engine';
-import { say } from '../src/Messages';
 import { useOnline, useSettings } from '../src/settings';
 import { color, font } from '../src/theme';
 import { FitSheet, Segmented } from '../src/ui';
 import { EFFORTS, effortLabel } from '../../src/lib/efforts';
 
-const KEY_OPTIONS: { provider: KeyProvider; title: string; company: string }[] = [
-  { provider: 'claude', title: 'Claude', company: 'Anthropic' },
-  { provider: 'openrouter', title: 'OpenRouter', company: 'OpenRouter' },
-];
 const CHATGPT_USAGE = 'https://chatgpt.com/settings/usage';
 
 export default function AiPicker() {
-  const router = useRouter();
   const status = useAi((s) => s.status);
   const keys = useAi((s) => s.keys);
   const models = useAi((s) => s.models);
   const model = useSettings((s) => s.aiModel);
   const chosenEfforts = useSettings((s) => s.aiChoices);
-  const working = useAi((s) => !!s.turn);
   const { online } = useOnline();
-  const [signingIn, setSigningIn] = useState(false);
-  const chatGptReady = planReady(status);
+  const { chatGptDetail, chatGptReady, openKey, pickChatGpt, pickKey, signingIn, startSignIn } = useAiChoice();
   const ready = aiReady({ status, keys });
-  const hasModels = models !== null;
   const provider = providerOf(model);
   const chosen = providerReady(provider, { status, keys }) ? provider : null;
   const choices = models?.filter((m) => providerOf(m.slug) === (chosen ?? 'chatgpt')) ?? [];
   const { effort, efforts } = effortOf(models, model, chosenEfforts);
-
-  useEffect(() => {
-    loadStatus().catch(() => {});
-  }, []);
-  useEffect(() => {
-    if (ready && online && !hasModels) loadModels();
-  }, [ready, online, hasModels]);
-
-  const openKey = (provider: KeyProvider) => router.push({ pathname: '/ai-key', params: { provider } });
-
-  const pickKey = async (provider: KeyProvider) => {
-    if (working) return say(WAIT);
-    if (!(await askConsent(provider))) return;
-    if (keys?.[provider].key) editWith(provider);
-    else openKey(provider);
-  };
-
-  const startSignIn = async (anotherAccount: boolean) => {
-    setSigningIn(true);
-    const why = await signIn(anotherAccount).catch((e) => message(e));
-    setSigningIn(false);
-    if (why) Alert.alert("Signing in didn't work", why);
-  };
-
-  const pickChatGpt = async () => {
-    if (working) return say(WAIT);
-    if (!(await askConsent('chatgpt'))) return;
-    if (chatGptReady) editWith('chatgpt');
-    else await startSignIn(status?.state === 'signedIn');
-  };
 
   const openUsage = () => Linking.openURL(CHATGPT_USAGE).catch((e) => useEngine.setState({ error: message(e) }));
 
@@ -105,19 +58,6 @@ export default function AiPicker() {
     const pick = (i: number) => i < choices.length && chooseModel(choices[i].slug);
     showActionSheet({ options: [...labels, 'Cancel'], cancelButtonIndex: labels.length, title: 'Model' }, pick);
   };
-
-  const chatGptDetail =
-    status?.state === 'signedIn'
-      ? status.plan
-        ? `Your ChatGPT plan${status.email ? ` · ${status.email}` : ''}`
-        : "ChatGPT hasn't allowed Nuzky to use your plan. Tap to sign in again."
-      : status?.notice === 'notRevoked'
-        ? "Signed out here, but Nuzky couldn't reach ChatGPT to end the sign-in there."
-        : status?.notice === 'ended'
-          ? 'Your sign-in ended. Sign in again.'
-          : online
-            ? 'Your ChatGPT plan'
-            : 'Sign in when you are online';
 
   return (
     <FitSheet title="Who edits for you">

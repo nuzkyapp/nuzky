@@ -6,7 +6,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Compass,
+  Clapperboard,
   Copy,
   Folder,
   FolderInput,
@@ -67,7 +67,8 @@ import { FORMATS } from "../../lib/presets";
 import { openReelsToFind } from "../../lib/reels";
 import { useAgent } from "../../lib/agent";
 import { SETUP_STEPS, useSetup, stepsLeft } from "../../lib/setup";
-import { trySample } from "../../lib/tour";
+import { startIntro } from "../../lib/intro";
+import { FormatShape } from "../FormatShape";
 import { useEditor } from "../../lib/store";
 import { formatLength } from "../../lib/time";
 import { quotedAfter } from "../../lib/transcript";
@@ -95,12 +96,6 @@ import { useSyncedLabel } from "../settings/AccountPane";
 import { TRASH } from "../../lib/system";
 
 type MenuState = { items: MenuEntry[]; at: { x: number; y: number; align?: "start" | "end"; above?: boolean }; label: string; keyboard: boolean; back: HTMLElement | null; /** The card it acts on. */ target?: string };
-
-/** A ratio's shape, as in the New project menu and on the first start. */
-export function FormatShape({ width, height, size }: { width: number; height: number; size: number }) {
-  const scale = size / Math.max(width, height);
-  return <span className="inline-block rounded-[2px] border-[1.5px] border-current" style={{ width: Math.round(width * scale), height: Math.round(height * scale) }} />;
-}
 
 function newProjectItems(): MenuEntry[] {
   return [
@@ -758,7 +753,7 @@ function Empty({ icon, title, children }: { icon: ReactNode; title: string; chil
   );
 }
 
-/** No projects yet: a video or the sample to start with, AI to cut it, and the formats to start empty. */
+/** No projects yet: a video or the intro to start with, AI to cut it, and the formats to start empty. */
 function FirstRun() {
   return (
     <div className="mx-auto flex max-w-[748px] flex-col items-center gap-6 pt-20 text-center">
@@ -767,8 +762,8 @@ function FirstRun() {
         <Button variant="primary" pill onClick={() => void pickVideosForNewProject()} className="h-[34px] px-4">
           <Film size={16} /> Open a video…
         </Button>
-        <Button pill onClick={trySample} className="h-[34px] px-4">
-          Try the sample video
+        <Button pill onClick={() => void startIntro()} className="h-[34px] px-4">
+          Play the intro
         </Button>
       </div>
       <div className="flex flex-col items-center gap-2 text-[13px] text-muted">
@@ -846,7 +841,7 @@ function SelectionBar({ showMenu, newCollection }: { showMenu: (items: MenuEntry
 
 /**
  * Search, which opens the palette; All projects, Your style, CapCut drafts and the collections, where projects dragged
- * onto a collection move; at the foot the version or the update, Get set up, the tour, Settings and the account.
+ * onto a collection move; at the foot the version or the update, Get set up, the intro, Settings and the account.
  */
 function Sidebar({
   drag,
@@ -1013,7 +1008,7 @@ function Sidebar({
             onClick={() => useSetup.getState().openSetup()}
             onKeyDown={rowKeys}
           />
-          <Row icon={<Compass size={16} />} label="Take the tour" on={false} onClick={trySample} onKeyDown={rowKeys} />
+          <Row icon={<Clapperboard size={16} />} label="Play the intro again" on={false} onClick={() => void startIntro()} onKeyDown={rowKeys} />
           <Row
             icon={<Settings size={16} />}
             label="Settings"

@@ -7,6 +7,7 @@ import { call, listen } from '../modules/nuzky-engine';
 import { setLimits } from '../../src/lib/limits';
 import type { Limits, MicLevel } from '../../src/lib/types';
 import { plain, startedAnew } from './errors';
+import { drawNextMoveIn } from './settings';
 import type { Collection, HomeProject, Job, Snapshot } from './types';
 import { endText, lower, noPersonText, projectWork, stoppedOutside } from './work';
 
@@ -176,7 +177,7 @@ export async function startEngine() {
   setLimits(limits);
   set({ ready: true, version });
   tellSetAside();
-  call<boolean>('closedUnexpectedly')
+  await call<boolean>('closedUnexpectedly')
     .then((crashed) => crashed && set({ crashed }))
     .catch(() => {});
   setTimeout(() => result('tidy').catch(() => {}), TIDY_AFTER_MS);
@@ -344,6 +345,7 @@ export async function createProject(media: string[], format: string) {
   await leaveWork();
   forgetPreviewError();
   const snapshot = await call<Snapshot>('create', { media, format });
+  drawNextMoveIn(snapshot.path);
   acceptSnapshot(snapshot);
   return snapshot;
 }

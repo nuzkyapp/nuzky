@@ -9,8 +9,38 @@ import type { AudioLoudness, ReelFinish, ReelFraming, TimelineFormat } from '../
 
 export type AiProvider = 'claude' | 'openrouter' | 'chatgpt';
 
+/** What the intro keeps over a restart; where it stands is read from the project. */
+export type KeptIntro = {
+  /** The file of the project it runs on; null while a video is being picked. */
+  project: string | null;
+  skipped: boolean;
+  /** The pauses that stay in the video, as `PauseGhost` names them. */
+  kept: string[];
+  /** The person went on from the pauses, so the kept ones do not hold the intro up. */
+  settled: boolean;
+  /** The person went on without waiting for the captions. */
+  later: boolean;
+  /** The caption style tapped before the words were there. */
+  style: string | null;
+  /** Its screen was open last, so the next start goes back to it. */
+  open: boolean;
+  /** It ended; only the kept pauses still count. */
+  done: boolean;
+};
+
+/** The steps of the setup after the first launch, in their order. */
+export const WELCOME_STEPS = ['cut', 'account', 'ai', 'fingers', 'improve', 'done'] as const;
+export type WelcomeStep = (typeof WELCOME_STEPS)[number];
+
 export type Settings = {
+  /** Nuzky was set up on this phone, now or before the setup became the welcome. */
   setUp: boolean;
+  /** Where the welcome goes on; `over` once it was finished or skipped, and then it never opens by itself. */
+  welcome: WelcomeStep | 'over';
+  /** The gestures of the timeline were tried in it. */
+  gesturesTried: boolean;
+  /** The user edits alone, also with an AI connected, until they pick one again. */
+  justMe: boolean;
   speechModel: string;
   /** The language spoken in the videos as Whisper names it, or `auto`. */
   speechLanguage: string;
@@ -36,6 +66,12 @@ export type Settings = {
   previewSpeed: number;
   /** The preview of a vertical video shows what Reels and TikTok cover of it. */
   safeZone: boolean;
+  /** The intro that runs or was skipped, null without one. */
+  intro: KeptIntro | null;
+  /** New projects draw the pauses worth cutting and an empty lane for a song. */
+  drawNextMove: boolean;
+  /** The files of the projects that draw them while the setting is on, the newest last. */
+  drawNextMoveIn: string[];
   /** The model the AI edits with now, Claude's, OpenRouter's or ChatGPT's. */
   aiModel: string | null;
   /** The model and the effort picked last for each. */
@@ -54,8 +90,6 @@ export type Settings = {
   ran: string | null;
   /** The version before the ones whose notes were not opened yet. */
   newSince: string | null;
-  /** The account was offered before anything else, once. */
-  signInOffered: boolean;
   /** Home no longer says to sign in on a computer too. */
   computerHintClosed: boolean;
   /** Your style no longer offers the Nuzky account. */
@@ -69,6 +103,9 @@ export type Settings = {
 
 const DEFAULTS: Settings = {
   setUp: false,
+  welcome: 'cut',
+  gesturesTried: false,
+  justMe: false,
   speechModel: 'small',
   speechLanguage: 'auto',
   speechLanguageChosen: false,
@@ -84,6 +121,9 @@ const DEFAULTS: Settings = {
   previewMuted: false,
   previewSpeed: 1,
   safeZone: false,
+  intro: null,
+  drawNextMove: false,
+  drawNextMoveIn: [],
   aiModel: null,
   aiChoices: {},
   aiConsent: {},
@@ -93,7 +133,6 @@ const DEFAULTS: Settings = {
   projectSort: 'recent',
   ran: null,
   newSince: null,
-  signInOffered: false,
   computerHintClosed: false,
   styleSignInClosed: false,
   styleRewrittenClosed: 0,
@@ -126,6 +165,15 @@ export function setSettings(change: Partial<Settings>) {
   const target = file();
   if (!target.parentDirectory.exists) target.parentDirectory.create({ intermediates: true });
   target.write(JSON.stringify(useSettings.getState()));
+}
+
+const DRAWN_KEPT = 200;
+
+/** The project at `path` draws its next move from now on, if new projects do. */
+export function drawNextMoveIn(path: string) {
+  const { drawNextMove, drawNextMoveIn: kept } = useSettings.getState();
+  const name = path.split('/').pop();
+  if (drawNextMove && name) setSettings({ drawNextMoveIn: [...kept.filter((other) => other !== name), name].slice(-DRAWN_KEPT) });
 }
 
 function network(state: NetworkState) {

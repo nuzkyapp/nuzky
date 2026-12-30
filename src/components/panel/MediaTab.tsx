@@ -20,7 +20,7 @@ import { MAC, WINDOWS } from "../../lib/system";
 const ACTION = "flex h-[26px] w-[26px] items-center justify-center rounded-full transition-colors duration-[120ms] ease-out aria-disabled:cursor-not-allowed aria-disabled:opacity-40";
 const QUIET_ACTION = `bg-black/55 text-white shadow-[inset_0_0_0_1px_rgb(255_255_255/.18)] hover:bg-black/75 aria-disabled:hover:bg-black/55 ${ACTION}`;
 
-/** Who made a file Nuzky brought in, such as the sample video, as its own line. */
+/** Who made a file Nuzky brought in, such as one from YouTube, as its own line. */
 function credit({ credit: c, kind }: Asset) {
   if (!c) return "";
   const what = kind === "video" ? "Video" : kind === "image" ? "Picture" : "Sound";

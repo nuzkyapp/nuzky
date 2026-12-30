@@ -1,5 +1,5 @@
-//! The scene model on the sample video built into Nuzky (assets/sample, CC BY): a woman on a chair with a dog in
-//! her lap, a laptop and a cup on the desk. Run it with
+//! The scene model on a talk filmed at a desk (tmp-test/desk-talk.mp4, CC BY): a woman on a chair with a dog in her
+//! lap, a laptop and a cup on the desk. Run it with
 //! `scripts/isolated.sh cargo test --workspace --test vision scene:: -- --ignored`.
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -12,9 +12,9 @@ use nuzky_vision::scene::{describe, track};
 
 use crate::vision::models;
 
-fn sample() -> nuzky_engine::model::Asset {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/sample/spotlight-effect.mp4");
-    probe(&dunce::canonicalize(path).unwrap(), "sample".into()).unwrap()
+fn desk_talk() -> nuzky_engine::model::Asset {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tmp-test/desk-talk.mp4");
+    probe(&dunce::canonicalize(path).unwrap(), "desk-talk".into()).unwrap()
 }
 
 /// Token ids from Hugging Face's `tokenizers` 0.23.3 with the pinned tokenizer.json.
@@ -50,8 +50,8 @@ fn prompts_encode_as_hugging_face_encodes_them() {
 
 #[test]
 #[ignore = "Requires the scene model from scripts/fixtures.sh; run with scripts/isolated.sh"]
-fn the_sample_is_described_and_its_dog_followed_but_no_elephant() {
-    let (asset, cancel) = (sample(), AtomicBool::new(false));
+fn a_desk_talk_is_described_and_its_dog_followed_but_no_elephant() {
+    let (asset, cancel) = (desk_talk(), AtomicBool::new(false));
     let start = Instant::now();
     let text = describe(&asset, &[10_000_000], &models(), &cancel, &mut |_| {}).unwrap();
     eprintln!("described in {:?}: {text:?}", start.elapsed());
@@ -83,7 +83,7 @@ fn the_sample_is_described_and_its_dog_followed_but_no_elephant() {
 #[test]
 #[ignore = "Requires the scene model from scripts/fixtures.sh; run with scripts/isolated.sh"]
 fn stop_ends_a_track_at_once() {
-    let (asset, cancel) = (sample(), AtomicBool::new(true));
+    let (asset, cancel) = (desk_talk(), AtomicBool::new(true));
     let error = track(&asset, &[1_000_000], "dog", &models(), &cancel, &mut |_| {}).unwrap_err();
     assert!(error.to_string().starts_with("CANCELLED"), "{error:#}");
 }

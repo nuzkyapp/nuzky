@@ -3766,15 +3766,21 @@ fn agents_read_when_where_frames_quiet_and_hum_of_a_clip_over_stdio() {
     c.finish();
 }
 
-/// One call listens to the sample's clean voice, lays a song under all of it that ends with the video and goes down
+/// One call listens to a clean voice, lays a song under all of it that ends with the video and goes down
 /// under the speech, and puts the hit of each effect on the picture's change, as one edit the run takes back.
 #[test]
 fn an_agent_mixes_the_sound_of_a_whole_video_in_one_call() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let sample = dunce::canonicalize(root.join("assets/sample/spotlight-effect.mp4")).unwrap();
+    let reading = root.join("assets/voices/cs-klara.ogg");
     let mut c = Client::new(true);
-    let run = c.call("begin_run", json!({"label":"sample"}))["run_id"].clone();
-    let id = c.call("import_media", json!({"run_id":run,"paths":[sample]}))["asset_ids"][0].clone();
+    let talk = ffmpeg_media(
+        &c,
+        "talk.mp4",
+        &["testsrc2=s=640x360:r=30:d=25"],
+        &["-stream_loop", "3", "-i", reading.to_str().unwrap(), "-c:v", "libx264", "-c:a", "aac", "-shortest"],
+    );
+    let run = c.call("begin_run", json!({"label":"sound"}))["run_id"].clone();
+    let id = c.call("import_media", json!({"run_id":run,"paths":[talk]}))["asset_ids"][0].clone();
     c.call("apply_edits", json!({"run_id":run,"request_id":"place","edits":[{"type":"addClip","assetId":id}]}));
     let clip = c.call("get_state", json!({}))["tracks"][0]["clips"][0]["id"].clone();
     c.call(

@@ -424,7 +424,7 @@ async function remove(name: string) {
 }
 
 /** The video under the playhead without its texts, for the tiles. */
-function useFrame(project: Project) {
+export function useFrame(project: Project) {
   const [frame, setFrame] = useState<string | null>(null);
   const moment = useEngine((s) => Math.round(s.transport.tUs / 500_000));
   const still = useEngine((s) => !s.transport.playing && !s.scrubbing);

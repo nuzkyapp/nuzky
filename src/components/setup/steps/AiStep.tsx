@@ -8,15 +8,9 @@ import { BrowserFailed, openWebPage } from "../../WebPage";
 import type { AgentKind, AgentStatus } from "../../../lib/types";
 import { Button } from "../../ui";
 import { StepActions } from "../StepActions";
-import { AskGemini, Command, ConnectRows, GUIDE, INSTALL, PASTE, RETURN, TERMINAL, connectAgent, type Run } from "../agentConnect";
+import { AGENTS, AGENT_NAME as NAME, AskGemini, Command, ConnectRows, GUIDE, INSTALL, PASTE, RETURN, SIGN_IN, TERMINAL, useAgents, type Run } from "../agentConnect";
 import { MAC } from "../../../lib/system";
 import { AgentMark, KIND_AGENT } from "../../ai/AgentMark";
-
-const AGENTS: AgentKind[] = ["claudeCode", "codex", "antigravity"];
-/** Gemini runs in Google's Antigravity CLI, `agy`, which is what gets installed and connected. */
-const NAME: Record<AgentKind, string> = { claudeCode: "Claude Code", codex: "Codex", antigravity: "Gemini" };
-/** Antigravity CLI cannot say whether it is signed in without going online, so it is never shown signed out. */
-const SIGN_IN: Partial<Record<AgentKind, string[]>> = { claudeCode: ["claude"], codex: ["codex login"] };
 
 /** Connect your AI: whether Claude Code, Codex and Gemini's Antigravity CLI are installed, signed in and reach Nuzky, and how to get each there. */
 export function AiStep() {
@@ -27,63 +21,7 @@ export function AiStep() {
 
 function Agents() {
   const done = useSetup((s) => s.states.ai === "done");
-  const [status, setStatus] = useState<Partial<Record<AgentKind, AgentStatus>>>({});
-  const [runs, setRuns] = useState<Partial<Record<AgentKind, Run>>>({});
-  const [looking, setLooking] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [now, setNow] = useState(Date.now());
-  const live = useRef(true);
-  const runsNow = useRef(runs);
-  runsNow.current = runs;
-
-  const update = (agent: AgentKind, run: Run) => live.current && setRuns((all) => ({ ...all, [agent]: run }));
-
-  const connect = async (agent: AgentKind, write: boolean) => {
-    if (await connectAgent(agent, write, (run) => update(agent, run))) useSetup.getState().finishStep("ai");
-  };
-
-  // A connected agent is checked again, also one checked before, so Connected always means it reaches Nuzky now.
-  const look = () => {
-    setLooking(true);
-    setError(null);
-    return Promise.all(
-      AGENTS.map((agent) =>
-        api.agentStatus(agent).then(
-          (found) => {
-            if (!live.current) return;
-            setStatus((all) => ({ ...all, [agent]: found }));
-            const run = runsNow.current[agent];
-            if (run?.phase === "writing" || run?.phase === "checking") return;
-            if (found.installed && found.signedIn !== "signedOut" && found.connection.state === "connected") void connect(agent, false);
-            else if (run)
-              setRuns((all) => {
-                const rest = { ...all };
-                delete rest[agent];
-                return rest;
-              });
-          },
-          (e) => live.current && setError(errorText(e)),
-        ),
-      ),
-    ).finally(() => live.current && setLooking(false));
-  };
-
-  const lookNow = useRef(look);
-  lookNow.current = look;
-  useEffect(() => {
-    live.current = true;
-    void lookNow.current();
-    return () => {
-      live.current = false;
-    };
-  }, []);
-
-  const checking = Object.values(runs).some((r) => r.phase === "checking");
-  useEffect(() => {
-    if (!checking) return;
-    const id = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [checking]);
+  const { status, runs, looking, error, now, look, connect } = useAgents(() => useSetup.getState().finishStep("ai"));
 
   const busy = AGENTS.find((a) => runs[a]?.phase === "writing" || runs[a]?.phase === "checking");
   const connectable = (a: AgentKind) => {
@@ -100,7 +38,7 @@ function Agents() {
   // Connect or Check again going away leaves the focus nowhere; it goes to the prominent button, never to Skip.
   useEffect(() => {
     if (document.activeElement !== document.body) return;
-    (document.querySelector<HTMLElement>("#setup-panel .btn-prominent") ?? document.querySelector<HTMLElement>("#setup-panel footer button:not([data-sample])"))?.focus();
+    (document.querySelector<HTMLElement>("#setup-panel .btn-prominent") ?? document.querySelector<HTMLElement>("#setup-panel footer button"))?.focus();
   });
 
   // Nuzky's Flatpak sees neither the agents nor their settings, so each is connected from a terminal.

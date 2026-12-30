@@ -22,7 +22,7 @@ def fits(r, name):
 
 
 STOP = f"""const bar = document.querySelector('{TOOLS}'); const pane = bar.closest('section').getBoundingClientRect();
-const run = bar.querySelector('[data-tour=run-bar]'); const stop = run?.querySelector('button');
+const run = bar.querySelector('[data-spot=run-bar]'); const stop = run?.querySelector('button');
 if (!stop) return null;
 const c = run.getBoundingClientRect(), s = stop.getBoundingClientRect(), tools = bar.querySelector('[data-timeline-tools]').getBoundingClientRect();
 return {{words: run.querySelector('[data-run-label]').textContent, inset: Math.round(pane.right - c.right), stop: Math.round(s.width),
@@ -135,8 +135,8 @@ def screens_timeline(r):
             fits(r, f'{tag} AI editing, docked')
             stop_whole(r, f'{tag} Claude, docked', 'Claude is editing')
             r.check(f'{tag}: the capsule names the agent and has Stop',
-                    r.s.run("const c = document.querySelector('section[aria-label=Timeline] [data-tour=run-bar]'); return c?.textContent") == 'Claude is editingStop')
-            r.check(f'{tag}: the top bar has no run capsule while the timeline shows', not r.s.run("return !!document.querySelector('header [data-tour=run-bar]')"))
+                    r.s.run("const c = document.querySelector('section[aria-label=Timeline] [data-spot=run-bar]'); return c?.textContent") == 'Claude is editingStop')
+            r.check(f'{tag}: the top bar has no run capsule while the timeline shows', not r.s.run("return !!document.querySelector('header [data-spot=run-bar]')"))
             set_ai(r, False)
             step(r, f'{tag}-ai-editing', lambda: time.sleep(0.8))
             fits(r, f'{tag} AI editing')

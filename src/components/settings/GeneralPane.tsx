@@ -1,10 +1,12 @@
 import { Check, Loader2 } from "lucide-react";
 import { PRESETS, useKeys } from "../../lib/keys";
 import { askKeysQuestion } from "../../lib/keysQuestion";
+import { backToIntro, startIntro, useIntro } from "../../lib/intro";
 import { closeSettings } from "../../lib/settings";
 import { SETUP_STEPS, useSetup } from "../../lib/setup";
-import { trySample } from "../../lib/tour";
+import { useEditor } from "../../lib/store";
 import { byHand, checkForUpdates, chooseEarlier, downloadUpdate, earlierVersions, setAutoCheck, useUpdates } from "../../lib/updates";
+import { welcomeAgain } from "../../lib/welcome";
 import { hasNotes, openWhatsNew } from "../../lib/whatsNew";
 import { Button, Switch } from "../ui";
 import { UpdateNuzkyButton } from "../Updates";
@@ -17,6 +19,8 @@ export function GeneralPane() {
   const done = useSetup((s) => SETUP_STEPS.filter((step) => s.states[step] === "done").length);
   const busy = checking ? "Checking for updates…" : install ? `${back ? `Nuzky ${back}` : "The update"} is on its way.` : undefined;
   const earlier = earlierVersions().length > 0 && !install;
+  const path = useEditor((s) => s.snap?.path);
+  const skipped = useIntro((s) => s.state === "skipped" && s.project !== null && s.project === path);
   const preset = useKeys((s) => PRESETS[s.preset].name);
 
   return (
@@ -103,16 +107,40 @@ export function GeneralPane() {
             Open
           </Button>
         </Item>
-        <Item id="tour" title="Take the tour" detail="On a new copy of the sample video">
+        <Item id="welcome" title="Setup" detail="Your keys, AI, account and what Nuzky may send, in five cuts">
           <Button
             pill
             onClick={() => {
               closeSettings();
-              trySample();
+              welcomeAgain();
             }}
           >
-            Start
+            Run again
           </Button>
+        </Item>
+        <Item id="intro" title="Play the intro again" detail={skipped ? "You skipped it in the open project" : "On a new project with a video of yours"}>
+          <div className="flex gap-2">
+            {skipped && (
+              <Button
+                pill
+                onClick={() => {
+                  closeSettings();
+                  backToIntro();
+                }}
+              >
+                Go on
+              </Button>
+            )}
+            <Button
+              pill
+              onClick={() => {
+                closeSettings();
+                void startIntro();
+              }}
+            >
+              Start
+            </Button>
+          </div>
         </Item>
         <Item id="keys-question" title="Keys from another editor" detail={`Keys like ${preset}`}>
           <Button

@@ -2,7 +2,7 @@
 the user, and the question ends with Not now, with a cancelled job and with the agent's end."""
 import json, re, time
 
-from e2e.graphics import SAMPLE, STAGE, without_models
+from e2e.graphics import STAGE, TALK, without_models
 from e2e.harness import Bridge, flow, wait
 
 DIALOG = 'dialog[aria-labelledby="vision-model-title"]'
@@ -33,8 +33,8 @@ def put_on_stage(bridge):
 
 @flow('person-question', 'An agent puts the speaker in a 3D scene without the person models: the edit answers at once and the app asks', before=without_models)
 def person_question(r):
-    r.import_media(SAMPLE)
-    r.add_clip(SAMPLE.name)
+    r.import_media(TALK)
+    r.add_clip(TALK.name)
     asked = lambda: (d := dialog(r))['open'] and d
     bridge = Bridge(r, r.saved_project())
     run, answer = put_on_stage(bridge)

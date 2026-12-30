@@ -152,9 +152,6 @@ function cutUp(was: Project | undefined, now: Project | undefined, ids: string[]
   });
 }
 
-/** A word for the transcript to select, by its start on the timeline, once it shows it; the tour picks the first word. */
-export const useWordPick = create<{ startUs: number | null }>(() => ({ startUs: null }));
-
 /** The words the running recognition has found so far, in timeline order, until the transcript itself is there. */
 export const useHeard = create<{ epoch: string | null; timelineId: string | null; words: HeardWord[] }>(() => ({ epoch: null, timelineId: null, words: [] }));
 

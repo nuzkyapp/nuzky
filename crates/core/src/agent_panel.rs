@@ -717,6 +717,9 @@ pub struct PromptContext {
     /// What a button of Nuzky's asks for, so what the agent needs for it goes with the message.
     #[serde(default)]
     pub task: Option<Task>,
+    /// The pauses the message asks to cut, as Nuzky draws them on the timeline, which the agent cannot see.
+    #[serde(default)]
+    pub pauses: Vec<nuzky_engine::edit::TimeRange>,
     #[serde(default)]
     pub attachments: Vec<Attachment>,
 }
@@ -822,6 +825,14 @@ fn prompt(text: &str, context: &PromptContext, project: &nuzky_engine::Project, 
                 "[Nuzky] The user points at the frame at the playhead: look at it with inspect_frames at {at} µs."
             ));
         }
+    }
+    if !context.pauses.is_empty() {
+        let ranges: Vec<_> = context.pauses.iter().map(|r| format!("{}-{}", r.start_us, r.end_us)).collect();
+        lines.push(format!(
+            "[Nuzky] The {} pauses the user means, in µs on the timeline as it is now: {}. Nuzky heard them in the sound and left the room the user likes around the words, so transcribe nothing and cut exactly these ranges with rippleDeleteRanges, in one run and in at most five apply_edits calls, from the last pause to the first, so the ranges stay right and the user sees them go. Cut nothing else.",
+            ranges.len(),
+            ranges.join(", ")
+        ));
     }
     if context.thumbnail {
         // A frame the user chose stays: the prompt would otherwise pick one anew.
@@ -970,6 +981,7 @@ mod tests {
             style: false,
             thumbnail: false,
             task: None,
+            pauses: Vec::new(),
             attachments: Vec::new(),
         };
         let text = prompt("Zkrať to", &context, &project, &Reader::default());
@@ -982,6 +994,7 @@ mod tests {
             style: false,
             thumbnail: false,
             task: None,
+            pauses: Vec::new(),
             attachments: Vec::new(),
         };
         assert_eq!(prompt("Ahoj", &none, &project, &Reader::default()), "Ahoj");
@@ -1032,6 +1045,7 @@ mod tests {
             style: true,
             thumbnail: false,
             task: None,
+            pauses: Vec::new(),
             attachments: Vec::new(),
         };
         let text = prompt("Nestříhej mi rozloučení", &style, &project, &Reader::default());

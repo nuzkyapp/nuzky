@@ -197,7 +197,7 @@ def toolbar(r):
         r.check('while the AI edits, every editing button is off and says so',
                 all(off for label, off in buttons if not label.startswith('Snapping'))
                 and all('AI' in label for label in editing), buttons)
-        capsule = r.s.run("""const c = document.querySelector('section[aria-label=Timeline] [data-tour=run-bar]'), b = c?.querySelector('button');
+        capsule = r.s.run("""const c = document.querySelector('section[aria-label=Timeline] [data-spot=run-bar]'), b = c?.querySelector('button');
             return c && {text: c.textContent, role: c.getAttribute('role'), stop: b.getAttribute('aria-disabled') !== 'true'};""")
         r.check('beside them the capsule says who edits, with Stop enabled',
                 capsule == {'text': 'AI agent is editingStop', 'role': 'status', 'stop': True}, capsule)

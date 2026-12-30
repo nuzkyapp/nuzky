@@ -6,11 +6,11 @@ the playhead leaves two clips that carry its motion on and keep their own values
 preview once it has counted."""
 import time
 
-from e2e.harness import AI_EDITING, MODELS, ROOT, Bridge, changed_share, flow, press, preview_crop, preview_rect, wait
+from e2e.harness import AI_EDITING, FIXTURES, MODELS, Bridge, changed_share, flow, press, preview_crop, preview_rect, wait
 from e2e.speech_model import Models
 from e2e.text_style import select_all
 
-SAMPLE = ROOT / 'assets' / 'sample' / 'spotlight-effect.mp4'
+TALK = FIXTURES / 'desk-talk.mp4'
 PROJECT = 'return window.__nuzky.store.getState().snap.project'
 INSPECTOR = 'aside[aria-label=Inspector]'
 LOWER_THIRD = {
@@ -90,8 +90,8 @@ def keyboard_to(r, label, presses=4):
       'bottom left; a longer name typed in the inspector changes only that corner and undoes in one step, the field locks '
       'while an agent works, a split keeps each half\'s values, and a counter shows its new number')
 def graphics_flow(r):
-    r.import_media(SAMPLE)
-    r.add_clip(SAMPLE.name)
+    r.import_media(TALK)
+    r.add_clip(TALK.name)
     r.s.call("window.__nuzky.store.getState().edit({type: 'setCanvas', width: 1920, height: 1080, background: null, backgroundBlur: null, fps: null})")
     wait(lambda: r.s.run(PROJECT)['canvas']['width'] == 1920, 5)
     r.s.run('window.__nuzky.store.getState().select(arguments[0])', [])
@@ -240,8 +240,8 @@ DIAL = {
 @flow('graphics-3d', 'An agent\'s 3D scene shows in the preview at once with its words and number as fields in the inspector; a new number '
       'and place typed there show in the scene, it plays without stopping, and one part changed by the agent changes only that')
 def graphics_3d_flow(r):
-    r.import_media(SAMPLE)
-    r.add_clip(SAMPLE.name)
+    r.import_media(TALK)
+    r.add_clip(TALK.name)
     r.s.call("window.__nuzky.store.getState().edit({type: 'setCanvas', width: 1920, height: 1080, background: null, backgroundBlur: null, fps: null})")
     wait(lambda: r.s.run(PROJECT)['canvas']['width'] == 1920, 5)
     r.seek(3_000_000)
@@ -312,8 +312,8 @@ def without_models(r):
 @flow('graphics-3d-person', 'A 3D scene with the person in it says in its inspector that it needs the person models, with their size; '
       'Download gets them and the person then stands in the scene with what they hold', before=without_models)
 def graphics_3d_person_flow(r):
-    r.import_media(SAMPLE)
-    r.add_clip(SAMPLE.name)
+    r.import_media(TALK)
+    r.add_clip(TALK.name)
     r.seek(1_500_000)
     done = agent_edits(r, 'Put her on a stage', [{'type': 'addGraphic', 'startUs': 1_000_000, 'durationUs': 1_000_000, 'scene': STAGE}])
     r.s.run('window.__nuzky.store.getState().select(arguments[0])', [done['created'][0]])
@@ -341,8 +341,8 @@ SHEETS = {'name': 'Nine sheets to two', 'fields': {'colors': ['#14213A', '#2E6A7
 @flow('colour-fields', 'Colour fields move the video aside in the preview; their inspector asks for the small person model alone and '
       'lists every beat\'s words and numbers without a Transform tab; a longer title and another number show and undo', before=without_models)
 def colour_fields_flow(r):
-    r.import_media(SAMPLE)
-    r.add_clip(SAMPLE.name)
+    r.import_media(TALK)
+    r.add_clip(TALK.name)
     r.s.call("window.__nuzky.store.getState().edit({type: 'setCanvas', width: 1920, height: 1080, background: null, backgroundBlur: null, fps: null})")
     wait(lambda: r.s.run(PROJECT)['canvas']['width'] == 1920, 5)
     r.seek(3_000_000)

@@ -249,7 +249,8 @@ const APP_JOBS: [&str; 17] = [
 ];
 
 /// The short calls Nuzky makes of itself, which say nothing of what the person used.
-const UNTOLD: [&str; 7] = ["library", "account", "posters", "moment", "tiles", "cover", "exportFacts"];
+const UNTOLD: [&str; 9] =
+    ["library", "account", "posters", "moment", "tiles", "cover", "exportFacts", "captionGhost", "captionGhosts"];
 
 /// Stops the jobs of the project that is closing, so none keeps it locked after it. An export has its own copy of the
 /// project and goes on.

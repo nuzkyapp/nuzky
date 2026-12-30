@@ -184,6 +184,6 @@ def quality_chip(r):
         time.sleep(0.5)
         quality(r, shot=f'quality-{width}')
         box = r.s.run(f"const b = document.querySelector('{CHIP}').getBoundingClientRect(); return [b.height, b.right]")
-        export = r.s.run("return document.querySelector('[data-tour=export]').getBoundingClientRect().right")
+        export = r.s.run("return document.querySelector('[data-spot=export]').getBoundingClientRect().right")
         r.check(f'the chip stays one line and Export stays in the window at {width}x{height}', box[0] <= 34 and export <= width,
                 [box, export])

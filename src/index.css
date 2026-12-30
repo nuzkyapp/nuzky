@@ -682,3 +682,101 @@ button:focus-visible .pv {
     background: repeating-linear-gradient(135deg, var(--color-accent) 0 4px, color-mix(in srgb, var(--color-accent) 35%, transparent) 4px 8px);
   }
 }
+
+/* The intro (components/intro). Its key is a real key: a face on a darker skirt, which it sinks into when pressed. */
+.keycap {
+  position: relative;
+  display: inline-flex;
+  height: 42px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 11px;
+  background: linear-gradient(#ced0d4, #86888a);
+  color: #101114;
+  font-weight: 700;
+  box-shadow: 0 3px 6px rgb(0 0 0 / 0.45);
+  transition: box-shadow 90ms ease-out;
+}
+.keycap::before {
+  content: "";
+  position: absolute;
+  inset: 1px 2px 5px;
+  border-radius: 9px;
+  background: linear-gradient(#e3e5e9, #f3f5f9);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.75);
+  transition: transform 90ms ease-out;
+}
+.keycap-face {
+  position: relative;
+  display: flex;
+  margin-bottom: 4px;
+  transition: transform 90ms ease-out;
+}
+:is(.keycaps:active, .keycaps.is-held) .keycap {
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.5);
+}
+:is(.keycaps:active, .keycaps.is-held) :is(.keycap::before, .keycap-face) {
+  transform: translateY(3px);
+}
+.keycaps:is(:active, .is-held) .keycap::before {
+  transform: translateY(3px);
+}
+@keyframes keycap-hint {
+  0%,
+  93%,
+  100% {
+    transform: none;
+  }
+  96% {
+    transform: translateY(2px);
+  }
+}
+.keycaps:not(:active, .is-held) .keycap::before,
+.keycaps:not(:active, .is-held) .keycap-face {
+  animation: keycap-hint 5.2s ease-in-out 2.4s infinite;
+}
+@media (max-height: 720px) {
+  .keycap {
+    height: 36px;
+  }
+}
+/* What to do next rises into the row a line after the other. */
+@keyframes intro-rise {
+  from {
+    opacity: 0;
+    transform: translateY(9px);
+  }
+}
+.intro-rise {
+  animation: intro-rise 320ms cubic-bezier(0.32, 0.72, 0, 1) backwards;
+}
+/* The pause the next move is about; the others stay still. */
+@keyframes intro-breathe {
+  50% {
+    opacity: 0.5;
+  }
+}
+.intro-breathe {
+  animation: intro-breathe 2.6s ease-in-out infinite;
+}
+@media (prefers-reduced-motion: reduce) {
+  .keycap::before,
+  .keycap-face,
+  .intro-breathe {
+    animation: none !important;
+  }
+  .intro-rise {
+    animation: scrim-in 160ms ease-out backwards;
+  }
+}
+/* A drawn caption becomes a real one word by word: its fill comes in, then each word takes the clip's colour. */
+@keyframes intro-word {
+  to {
+    opacity: 1;
+  }
+}
+@keyframes intro-word-said {
+  to {
+    color: var(--to);
+  }
+}

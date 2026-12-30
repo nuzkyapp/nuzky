@@ -31,13 +31,12 @@ let ffmpegSource;
 const ort = await fetchOnnxRuntime();
 // The program of the natural voices (crates/vision/src/speak/natural.rs).
 const speaker = speakerRuns() ? buildSpeaker() : null;
-// The emoji and stickers (assets/stickers), the CC BY sample video (assets/sample) and the fonts (assets/fonts) are
-// built into the binary; their licences, and the sample's attribution, go with it, and so do the credits of the voices
-// Read aloud downloads (assets/voices).
+// The emoji and stickers (assets/stickers) and the fonts (assets/fonts) are built into the binary; their licences go
+// with it, and so do the credits of the voices Read aloud downloads (assets/voices).
 const notices = Object.fromEntries([
   ...ort.notices.map((n) => [n, `licenses/onnxruntime/${path.basename(n)}`]),
   ...(speaker?.notices ?? []).map((n) => [n, `licenses/nuzky-speaker/${path.basename(n)}`]),
-  ...['stickers', 'sample', 'voices'].flatMap((dir) => readdirSync(`assets/${dir}`).filter((n) => n.endsWith('.txt'))
+  ...['stickers', 'voices'].flatMap((dir) => readdirSync(`assets/${dir}`).filter((n) => n.endsWith('.txt'))
     .map((n) => [path.join(root, 'assets', dir, n), `licenses/${dir}/${n}`])),
   ...readdirSync('assets/fonts', { withFileTypes: true }).filter((d) => d.isDirectory())
     .map((d) => [path.join(root, 'assets', 'fonts', d.name, 'OFL.txt'), `licenses/fonts/${d.name}/OFL.txt`]),

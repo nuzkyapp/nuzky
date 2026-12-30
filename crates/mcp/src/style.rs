@@ -2121,8 +2121,7 @@ pub struct Moment {
 }
 
 /// What learning from a project the creator exported, or `edited` after an AI cut it, needs, taken
-/// now. None while the creator turned off learning from their edits, while an AI run is open, for a project with the
-/// tour's sample video on its timeline, which is nobody's own cut, or for edits when no AI run was kept. It costs a
+/// now. None while the creator turned off learning from their edits, while an AI run is open, or for edits when no AI run was kept. It costs a
 /// look at the project's newest versions, so the slow part is left to `Moment::lesson`.
 pub fn moment(session: &ProjectSession, project: Project, run_open: bool, edited: bool) -> Result<Option<Moment>> {
     moment_for(&Store::default(), session, project, run_open, edited)
@@ -2138,14 +2137,7 @@ fn moment_for(
     if !store.settings().learn_from_edits {
         return Ok(None);
     }
-    let on_timeline = |asset: &Asset| {
-        project
-            .tracks
-            .iter()
-            .flat_map(|t| &t.clips)
-            .any(|clip| matches!(&clip.content, ClipContent::Media { asset_id, .. } if *asset_id == asset.id))
-    };
-    if run_open || project.assets.iter().any(|asset| on_timeline(asset) && crate::sample::is_sample(asset)) {
+    if run_open {
         return Ok(None);
     }
     let runs = session.run_versions()?;

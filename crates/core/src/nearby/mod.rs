@@ -821,7 +821,7 @@ impl Nearby {
             Some(project) => project,
             None => store::read_valid(path).ok().filter(|opened| !opened.newer())?.project,
         };
-        if crate::library::holds_nothing(&project) || crate::sample::is_tour_project(path) {
+        if crate::library::holds_nothing(&project) || crate::library::is_tour_project(path) {
             return None;
         }
         let head = Head {

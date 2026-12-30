@@ -153,6 +153,11 @@ class NuzkyEngineModule : Module() {
       window.systemGestureExclusionRects = if (held.isEmpty) emptyList() else listOf(held)
     }.runOnQueue(Queues.MAIN)
 
+    Function("askLater") { on: Boolean ->
+      askLater = on
+      keepAwake()
+    }
+
     Function("clock24") { DateFormat.is24HourFormat(Engine.context) }
 
     AsyncFunction("microphone") { on: Boolean, promise: Promise ->
@@ -196,20 +201,21 @@ class NuzkyEngineModule : Module() {
     private var saving: Promise? = null
     private var watched = false
     private var asked = false
+    @Volatile private var askLater = false
 
     fun send(kind: String, json: String) {
       current?.get()?.sendEvent("onEngine", mapOf("kind" to kind, "json" to json))
     }
 
     /** The screen stays on while Nuzky shows and something plays or works. The first work also asks whether Android may
-     * show it in a notification. */
+     * show it in a notification, unless that is left for later (`askLater`). */
     fun keepAwake() {
       val activity = current?.get()?.appContext?.currentActivity ?: return
       activity.runOnUiThread {
         val on = sounding || WorkService.working
         if (on) activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (!WorkService.working || asked || Build.VERSION.SDK_INT < 33) return@runOnUiThread
+        if (!WorkService.working || asked || askLater || Build.VERSION.SDK_INT < 33) return@runOnUiThread
         asked = true
         if (activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
           activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 0)

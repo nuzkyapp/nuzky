@@ -187,8 +187,10 @@ def home(r):
             wait(lambda: view(r)['view'] == 'home', 10) and view(r)['name'] == 'Talk to camera', view(r))
     # The editor and the dialogs come in chunks of their own, fetched once Home has painted.
     order = r.s.run("""const paint = performance.getEntriesByType('paint').find((e) => e.name === 'first-contentful-paint');
-        const chunk = (name) => performance.getEntriesByType('resource')
-          .find((e) => e.name.includes(`/components/${name}.tsx`) || e.name.includes(`/assets/${name}-`));
+        // The webview keeps the first 250 files: one it no longer kept came after the last of them.
+        const kept = performance.getEntriesByType('resource');
+        const chunk = (name) => kept.find((e) => e.name.includes(`/components/${name}.tsx`) || e.name.includes(`/assets/${name}-`))
+          ?? (kept.length >= 250 ? kept.at(-1) : undefined);
         return {paint: paint?.startTime ?? null, editor: chunk('Editor')?.startTime ?? null, dialogs: chunk('Dialogs')?.startTime ?? null,
                 resources: performance.getEntriesByType('resource').length};""")
     r.check('the home screen paints before the code of the editor and the dialogs loads', order['paint'] is not None
@@ -589,7 +591,7 @@ def launcher(r):
         finally:
             allow()
         r.check('Undo changes that cannot be saved says so and leaves the run open', refused and view(r)['aiRun'], refused)
-        click(r, 'Stop', '[data-tour=run-bar]')
+        click(r, 'Stop', '[data-spot=run-bar]')
         more = """return [...document.querySelectorAll('[data-toast]')].filter((t) => t.textContent.includes('Split once more'))
             .map((t) => ({text: t.textContent, undo: [...t.querySelectorAll('button')].some((b) => b.textContent === 'Undo')}));"""
         ended = wait(lambda: r.s.run(more), 10)
@@ -705,7 +707,7 @@ def without_file_dialog(r):
     r.env.update(DBUS_SESSION_BUS_ADDRESS=f"unix:path={r.work / 'bus'}", GTK_USE_PORTAL='1')
 
 
-@flow('first-run', 'The first start offers a video, the sample and AI to cut it; the video '
+@flow('first-run', 'The first start offers a video, the intro and AI to cut it; the video '
       'starts a project, and a format still shapes the project Nuzky made instead of leaving a second empty file. '
       'On Linux without a file dialog Open a video says what to install', before=without_file_dialog, home=True)
 def first_run(r):

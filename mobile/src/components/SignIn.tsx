@@ -13,8 +13,8 @@ import { LARGE_TEXT, color, font } from '../theme';
 import { Button, Row } from '../ui';
 
 /** The ways into the account, each of which makes one when there is none: Apple and Google once the server offers them,
- * email with a code, and the code a computer shows. */
-export function SignInButtons({ email, onSignedIn }: { email?: string | null; onSignedIn?: () => void }) {
+ * email with a code, and the code a computer shows. `plain` is how the welcome shows them: flat, and without the code. */
+export function SignInButtons({ email, plain, onSignedIn }: { email?: string | null; plain?: boolean; onSignedIn?: () => void }) {
   const router = useRouter();
   const { online } = useOnline();
   const options = useAccount((s) => s.options);
@@ -38,15 +38,17 @@ export function SignInButtons({ email, onSignedIn }: { email?: string | null; on
         <Company label={label('apple', 'Continue with Apple')} mark={<AppleLogo />} disabled={signing} reason={reason} onPress={() => start('apple')} light />
       )}
       {options?.google && (
-        <Company label={label('google', 'Continue with Google')} mark={<GoogleLogo />} disabled={signing} reason={reason} onPress={() => start('google')} />
+        <Company label={label('google', 'Continue with Google')} mark={<GoogleLogo />} disabled={signing} reason={reason} onPress={() => start('google')} flat={plain} />
       )}
-      <Button kind={options?.google ? 'raised' : undefined} Icon={Mail} label={label('email', 'Continue with email')} disabled={signing} reason={reason} onPress={() => start('email')} />
-      <Pressable accessibilityRole="button" disabled={signing} onPress={() => router.push('/scan')} style={styles.scan}>
-        <QrCode size={18} color={color.accent} />
-        <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.scanLabel}>
-          Scan the code on my computer
-        </Text>
-      </Pressable>
+      <Button kind={options?.google ? 'raised' : undefined} Icon={Mail} label={label('email', 'Continue with email')} disabled={signing} reason={reason} onPress={() => start('email')} style={plain && (options?.google ? styles.flat : styles.still)} />
+      {!plain && (
+        <Pressable accessibilityRole="button" disabled={signing} onPress={() => router.push('/scan')} style={styles.scan}>
+          <QrCode size={18} color={color.accent} />
+          <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.scanLabel}>
+            Scan the code on my computer
+          </Text>
+        </Pressable>
+      )}
       {!!email && !signing && <Text style={styles.last}>Last signed in as {email}.</Text>}
     </View>
   );
@@ -57,6 +59,7 @@ function Company({
   label,
   mark,
   light,
+  flat,
   disabled,
   reason,
   onPress,
@@ -64,6 +67,7 @@ function Company({
   label: string;
   mark: ReactNode;
   light?: boolean;
+  flat?: boolean;
   disabled: boolean;
   reason: string | null;
   onPress: () => void;
@@ -74,7 +78,7 @@ function Company({
       accessibilityState={{ disabled: disabled || !!reason }}
       disabled={disabled}
       onPress={reason ? () => sayWhy(reason) : onPress}
-      style={({ pressed }) => [styles.company, light ? styles.light : styles.dark, (pressed || disabled || !!reason) && styles.dimmed]}>
+      style={({ pressed }) => [styles.company, light ? styles.light : flat ? styles.flat : styles.dark, (pressed || disabled || !!reason) && styles.dimmed]}>
       {mark}
       <Text maxFontSizeMultiplier={LARGE_TEXT} style={[styles.companyLabel, { color: light ? '#000' : '#e3e3e3' }]}>
         {label}
@@ -137,6 +141,8 @@ const styles = StyleSheet.create({
   company: { minHeight: 52, borderRadius: 26, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 10, paddingHorizontal: 20 },
   light: { backgroundColor: '#fff' },
   dark: { backgroundColor: '#131314', borderWidth: 1, borderColor: '#8e918f' },
+  flat: { backgroundColor: '#ffffff14' },
+  still: { boxShadow: [] },
   dimmed: { opacity: 0.6 },
   companyLabel: { fontFamily: font.semibold, fontSize: 16 },
   scan: { minHeight: 48, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 9 },

@@ -57,7 +57,7 @@ def screens_topbar_export(r):
 
     # Export through the dialog: it closes once the export starts, the file lands in Save to, and the export is the last one.
     resize(r, 1440, 900)
-    r.s.run("document.querySelector('header [data-tour=export]').click()")
+    r.s.run("document.querySelector('header [data-spot=export]').click()")
     r.check('Export opens the dialog', wait(lambda: r.s.run(f"return !!document.querySelector('{DIALOG}')"), 5))
     time.sleep(0.6)
     r.check('the file name starts as the project', r.s.run(f"return document.getElementById('export-file-name').value === {ST}.snap.project.name"),
@@ -123,7 +123,7 @@ def screens_topbar_export(r):
             wait(lambda: r.s.run(f'return {ST}.lockShown'), 10)
             step(r, f'{tag}-locked', lambda: time.sleep(0.6))
             r.check(f'{tag}: the switch and Export stay usable while the AI edits',
-                    r.s.run("return !document.querySelector('header [data-seg=cover]').hasAttribute('aria-disabled') && document.querySelector('header [data-tour=export]').getAttribute('aria-disabled') !== 'true'"))
+                    r.s.run("return !document.querySelector('header [data-seg=cover]').hasAttribute('aria-disabled') && document.querySelector('header [data-spot=export]').getAttribute('aria-disabled') !== 'true'"))
             bridge.call('end_run', {'run_id': run['run_id'], 'action': 'keep'})
             wait(lambda: not r.s.run(f'return {ST}.aiRun'), 10)
         finally:
@@ -132,7 +132,7 @@ def screens_topbar_export(r):
         wait(lambda: r.s.run(f"return {ST}.snap?.path?.endsWith('empty.nuzky') && {ST}.view === 'editor'"), 20)
         step(r, f'{tag}-empty', lambda: time.sleep(1))
         r.check(f'{tag}: an empty timeline disables Export and Cover',
-                r.s.run("return document.querySelector('header [data-tour=export]').getAttribute('aria-disabled') === 'true' && document.querySelector('header [data-seg=cover]').getAttribute('aria-disabled') === 'true'"))
+                r.s.run("return document.querySelector('header [data-spot=export]').getAttribute('aria-disabled') === 'true' && document.querySelector('header [data-seg=cover]').getAttribute('aria-disabled') === 'true'"))
         r.s.run("window.__nuzky.openProject({path: arguments[0], name: 'morning'})", morning)
         wait(lambda: r.s.run(f"return {ST}.snap?.path === arguments[0] && {ST}.view === 'editor'", morning), 20)
         time.sleep(0.8)

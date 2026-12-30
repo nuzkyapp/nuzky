@@ -54,7 +54,7 @@ import { ExportMessages, LongText } from "./ExportMessages";
 import { ExportPicture } from "./ExportPicture";
 import { TimelineExport } from "./TimelineExport";
 import { LogsButton } from "./Feedback";
-import { FormatShape } from "./home/Home";
+import { FormatShape } from "./FormatShape";
 import { US, clock, formatTime, lengthText, parseClock } from "../lib/time";
 import { openTimelineOf } from "../lib/timelineViews";
 import type { ExportFile, TimelineInfo, AudioLoudness, Canvas, Delivery, ExportModels, ExportRequest, FormatOffer, Project, RecapInfo, TimeRange } from "../lib/types";

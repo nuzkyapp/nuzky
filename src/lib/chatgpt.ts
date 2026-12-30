@@ -3,6 +3,7 @@ import { api, errorText, plainError } from "./api";
 import { openSettings, paneShown } from "./settings";
 import { useEditor } from "./store";
 import type { ChatGptStatus } from "./types";
+import { useWelcome } from "./welcome";
 
 /**
  * The ChatGPT sign-in as Settings › AI shows it. The backend keeps the tokens; this knows only
@@ -30,7 +31,7 @@ export const planReady = (status: ChatGptStatus | null) => status?.state === "si
 /** Each sign-in's number; a later one, or Cancel, makes an earlier one's answer stale. */
 let attempt = 0;
 
-const shown = () => paneShown("ai");
+const shown = () => paneShown("ai") || useWelcome.getState().open;
 
 export function openChatGpt() {
   useChatGpt.setState({ error: null });

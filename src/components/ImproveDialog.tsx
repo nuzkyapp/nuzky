@@ -1,12 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { answerTelemetry, useTelemetry } from "../lib/telemetry";
+import { REPORT_EXAMPLE, answerTelemetry, useTelemetry } from "../lib/telemetry";
 import { Button, Checkbox, trapTab } from "./ui";
-
-const EXAMPLE = `Export failed: MEDIA_UNREADABLE
-File 1 (video, 4 clips): mov · hevc 1080×1920 29.97 fps VFR · rotated 90° · aac 48 kHz · iPhone 15 Pro
-Nuzky 0.2.0 · macOS 26.1 · Apple M3 · 16 GB
-Before it: import 2 files · user splitClip · job captions done · job export started`;
 
 const CHOICES = [
   {
@@ -105,7 +100,7 @@ export function ImproveDialog() {
             </button>
             {example && (
               <pre className="mt-1 whitespace-pre-wrap break-words rounded-[10px] bg-black/25 px-3 py-2.5 font-mono text-[11px] leading-[17px] text-fg/80 shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">
-                {EXAMPLE}
+                {REPORT_EXAMPLE.join("\n")}
               </pre>
             )}
           </div>

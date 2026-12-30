@@ -6,7 +6,6 @@ import { ActivityIndicator, StyleSheet, Text, View } from 'react-native';
 import { signInWithCode, useAccount } from '../src/account';
 import { message, result } from '../src/engine';
 import { say } from '../src/Messages';
-import { setSettings } from '../src/settings';
 import { LARGE_TEXT, color, font } from '../src/theme';
 import { Button, FitSheet } from '../src/ui';
 
@@ -32,7 +31,6 @@ export default function Link() {
   const go = async () => {
     const failed = await signInWithCode(code);
     if (failed) return setWhy(failed);
-    setSettings({ signInOffered: true });
     say(`Signed in. Your projects copy with ${offer?.computer} while both are on the same Wi-Fi.`);
     router.dismissTo('/');
   };

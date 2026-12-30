@@ -5,17 +5,15 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { SignInButtons } from '../src/components/SignIn';
 import { useEngine } from '../src/engine';
-import { setSettings } from '../src/settings';
 import { LARGE_TEXT, color, font } from '../src/theme';
 import { GlassButton } from '../src/ui';
 import { useBack } from '../src/useBack';
 
-/** What the account is for and the ways into it: once before anything else, and from Settings. */
+/** What the account is for and the ways into it, from Settings. */
 export default function SignIn() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   const leave = () => {
-    setSettings({ signInOffered: true });
     if (router.canGoBack()) router.back();
     else router.replace('/');
   };

@@ -524,7 +524,7 @@ export function blobUrl(url: string): string {
 function stopsFor(job: JobEvent, project: Project): boolean {
   const at = job.id.indexOf(":");
   const [kind, key] = [job.id.slice(0, at), job.id.slice(at + 1)];
-  if (["captions", "transcript", "reframe", "follow", "faces", "reels", "reels-find", "cover-pick", "cover-mask", "split-sound", "speech", "zooms"].includes(kind)) return true;
+  if (["captions", "transcript", "reframe", "follow", "faces", "reels", "reels-find", "cover-pick", "cover-mask", "split-sound", "speech", "zooms", "pauses"].includes(kind)) return true;
   if (["audio", "split", "voice", "dereverb", "level", "beats"].includes(kind)) return !project.assets.some((a) => a.id === key);
   if (kind === "proxy" || kind === "matte" || kind === "eyes" || kind === "stabilize" || kind === "enhance" || kind === "object") return !project.assets.some((a) => a.path === key);
   return false;
@@ -1326,7 +1326,8 @@ export async function applyCaptionLook(look: CaptionLook, name: string, trackId?
 const PREVIEW_DELAY_MS = 120;
 /** How long the preview keeps a style after the pointer leaves it, so moving to the next tile goes straight to it. */
 const PREVIEW_END_MS = 150;
-let previewId = 0;
+/** Grows also over a reload of the page, as the backend keeps the last one it drew. */
+let previewId = Date.now();
 let previewTimer = 0;
 let endTimer = 0;
 let previewing = false;
@@ -1369,6 +1370,12 @@ export function showEdit(cmds: EditCmd[]) {
 export function sendPreview(cmds: EditCmd[] | null) {
   const epoch = useEditor.getState().snap?.sessionEpoch;
   return api.previewEdits(++previewId, cmds, epoch).catch((e) => console.error("preview_edits", e));
+}
+
+/** Has the preview draw the captions the words would get in `look` until `sendPreview(null)`; `standIn` where none are recognised yet. */
+export function sendCaptions(look: CaptionLook, standIn: string | null, atUs: number, solid: boolean) {
+  const epoch = useEditor.getState().snap?.sessionEpoch;
+  return api.previewCaptions(++previewId, look, standIn, atUs, solid, epoch);
 }
 
 /** Keeps what the preview draws but drops a preview still waiting: a tile's click applies the change it previews. */

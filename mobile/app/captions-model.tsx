@@ -94,7 +94,7 @@ export default function CaptionsModel() {
       />
       <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 120 }]}>
         <Group>
-          <Row label="Spoken language" value={languageName(speechLanguage)} disabled={running} onPress={chooseLanguage} />
+          <Row label="Spoken language" value={languageName(speechLanguage)} disabled={running} onPress={() => chooseLanguage()} />
         </Group>
         <Group title="Model">
           {SPEECH_CHOICES.map((choice) => {

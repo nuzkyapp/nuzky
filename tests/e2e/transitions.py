@@ -24,7 +24,7 @@ document.elementFromPoint(m.left + 8, m.top + 8).dispatchEvent(new PointerEvent(
 TRANSITION = """return window.__nuzky.store.getState().snap.project.tracks.flatMap((t) => t.clips)
   .find((c) => c.id === arguments[0])?.transitionIn ?? null;"""
 # Presses at a point, drags `arguments[2]` px along the timeline and lets go, as a trim of a clip edge.
-LIBRARY = 'aside[data-tour=library]'
+LIBRARY = 'aside[data-spot=library]'
 PRESSED = f"return [...document.querySelectorAll('{LIBRARY} button[aria-pressed=true]')].map((b) => b.textContent.trim())"
 TILE = f"[...document.querySelectorAll('{LIBRARY} button[aria-pressed]')].find((b) => b.textContent.trim() === arguments[0]).click()"
 # The Duration control is in the library's view, and nothing covers it.

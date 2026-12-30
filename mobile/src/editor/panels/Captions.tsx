@@ -219,7 +219,7 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
           look={style.look}
           onPick={(look, name) => setStyle({ look, name })}
         />
-        <Option label="Spoken language" value={languageName(settings.speechLanguage)} onPress={chooseLanguage} />
+        <Option label="Spoken language" value={languageName(settings.speechLanguage)} onPress={() => chooseLanguage()} />
         <Option label="Recognition" value={model} onPress={() => openModels('Captions')} />
         <ChipRow label="Words" items={PER_CAPTION} current={perCaption} onPick={setPerCaption} />
         <ChipRow label="Lines" items={LINES} current={lines} onPick={setLines} />

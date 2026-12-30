@@ -37,14 +37,14 @@ import { US, formatDuration, formatTime, tickStep } from "../../lib/time";
 import type { Clip, EditCmd, Project, Track } from "../../lib/types";
 import { candidateReason, thumbnailOf, useCandidates, useCover } from "../../lib/cover";
 import { describePeek, type PeekMark } from "../../lib/peek";
-import { playRelease, useAgentCursor } from "../../lib/agentCursor";
+import { SLIDE, playRelease, useAgentCursor } from "../../lib/agentCursor";
 import { usePlugins } from "../../lib/plugins";
 import { usePreview } from "../../lib/preview";
 import { addDropResolver, pickAndReplace, type DropMedia } from "../panel/assets";
 import { AiRunCapsule } from "../AiRunCapsule";
 import { IconButton, LockReason, RangeInput } from "../ui";
 import { ClipMenu, type MenuAt } from "./ClipMenu";
-import { CLIP_INSET, ClipView, clipTrack, continuesOn } from "./ClipView";
+import { CLIP_INSET, ClipView, SOUND_H, clipTrack, continuesOn } from "./ClipView";
 import { CutMarkers } from "./CutMarkers";
 import { BAND_H, ChapterBand, useChapterBandShown } from "./ChapterBand";
 import { chaptersBlocked, openChapters, useChapters } from "../../lib/chapters";
@@ -55,6 +55,11 @@ import { openTimelineOf, scrolled, shownText, viewOf } from "../../lib/timelineV
 import { TrackHeader } from "./TrackHeader";
 import { SNAP_PX, dragFade, dragResult, isFade, keepSelection, useTimelineGestures, type Drag } from "./useTimelineGestures";
 import { useKeyLabels } from "../../lib/keys";
+import { EASE, GLIDE_MS, ease, fromFirstFrame, headRuns, lessMotion, useGlide, zipTimes } from "../../lib/glide";
+import { useIntro, useIntroRuns, useMove } from "../../lib/intro";
+import { offersSong, pausesIn, useDraws, useNextMove, wholeLength } from "../../lib/nextMove";
+import { CaptionGhosts, PauseGhosts, PlainHeader, Shorter, SongLane, Unheard } from "../intro/Ghosts";
+import { NextMove } from "../intro/NextMove";
 import { labelWidth } from "../../lib/textWidth";
 import { closeVoiceover, openVoiceover, useMicLevel, useVoiceover } from "../../lib/voiceover";
 import { MAC } from "../../lib/system";
@@ -76,6 +81,7 @@ const QUIET = "text-muted! not-aria-disabled:hover:text-fg!";
 const ON = "inset-ring inset-ring-accent/35 [&>svg]:text-accent-light";
 const LABELLED = "group/tool h-7 w-auto gap-[7px] pr-2.5 pl-2.5 font-medium aria-disabled:hover:bg-white/20 @max-[680px]/edit:w-[35px] @max-[680px]/edit:p-0";
 const TOOL_LABEL = `${LABEL} text-fg/90 group-hover/tool:text-fg`;
+const TOOL_KEY = "ml-px flex h-[22px] items-center rounded-[6px] bg-raised px-[7px] text-[12px] font-semibold text-fg shadow-[0_1px_0_rgb(0_0_0/.6),inset_0_0_0_1px_rgb(255_255_255/.12)]";
 const DIVIDER = "mx-1 h-[18px] w-px shrink-0 bg-white/[.08]";
 const EDITS = "@max-[342px]/edit:hidden";
 const CLIP_TOOLS = "@max-[472px]/edit:hidden";
@@ -262,12 +268,28 @@ function focusClipIn(box: HTMLDivElement | null, id: string, lanesTop: number) {
   else if (r.bottom > bottom) box.scrollTop += r.bottom - bottom;
 }
 
+/** The main track in the intro stands taller, so silence is easy to see. */
+const TALL = 200;
+const TALL_WITH_CAPTIONS = 170;
+/** What stays free under the main track in the intro. */
+const TALL_REST = 30;
+const CAPTION_ROW = 36;
+const SONG_ROW = 58;
+/** The least the intro zooms to, in pixels per second, so a pause still shows; a longer video scrolls. */
+const INTRO_ZOOM = 6;
+
+/** One key cap for a whole chord, as the intro's tools show it: "Ctrl+B", or ⌘B on a Mac. */
+const capText = (key: string) => (MAC ? key.replace("Cmd+", "⌘").replace("Option+", "⌥").replace("Shift+", "⇧") : key);
+
 const VISIBLE_STEP = 400;
 /** Longer than clips take to slide to where a change put them (`useCutMotion`, the agent's pointer). */
 const SLIDES_MS = 600;
 
 const overlayLaneShownFor = (drawn: Project, cover: unknown, peeking: boolean) =>
   !cover && !peeking && !drawn.tracks.some((t) => t.kind === "video" && t.id !== MAIN_TRACK);
+const NO_PAUSES: ReturnType<typeof pausesIn> = [];
+const NO_PIECES: { startUs: number; endUs: number }[] = [];
+const NONE_KEPT: string[] = [];
 const MINOR_TICKS = [1, 2, 3, 4, 6, 7, 8, 9];
 
 const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
@@ -280,7 +302,7 @@ const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
  * Redo is taken while its preview shows or within 400 ms after it closed, as a click closes it before a slow undo lands;
  * nor after a zoom, for a step under 8 px such as a nudge by a frame, or with reduced motion. Places come from the projects, so a clip that was off screen slides in too.
  */
-function useCutMotion(lanes: RefObject<HTMLElement | null>, project: Project | undefined, zoom: number, held: boolean, peeking: boolean) {
+function useCutMotion(lanes: RefObject<HTMLElement | null>, project: Project | undefined, zoom: number, held: boolean, peeking: boolean, weighty: boolean) {
   const was = useRef<{ project: Project | undefined; zoom: number; held: boolean; heldAt: number; peeking: boolean; peekedAt: number }>({ project, zoom, held, heldAt: 0, peeking, peekedAt: 0 });
   useLayoutEffect(() => {
     const before = was.current;
@@ -292,10 +314,14 @@ function useCutMotion(lanes: RefObject<HTMLElement | null>, project: Project | u
     was.current = { project, zoom, held, heldAt, peeking, peekedAt };
     const quiet = at - heldAt < 1500 || at - peekedAt < 400;
     // The agent's pointer let the timeline draw its change: the clips go along with the pointer instead.
-    if (release && lanes.current && before.project === release.from && project === release.to && before.zoom === zoom) return playRelease(lanes.current, release, zoom);
+    if (release && lanes.current && before.project === release.from && project === release.to && before.zoom === zoom) {
+      if (weighty) slidePauses(lanes.current, release, zoom);
+      return playRelease(lanes.current, release, zoom);
+    }
     // Shown at once, the clips are where a press or right-click lands, not on their way there.
     if (before.project && before.project === useAgentCursor.getState().jumped) return;
     if (!before.project || !project || before.project === project || before.zoom !== zoom || quiet || reducedMotion.matches) return;
+    if (weighty) return closeGaps(lanes.current, before.project, project, zoom);
     const place = (p: Project) => new Map(p.tracks.flatMap((t) => t.clips.map((c) => [c.id, { track: t.id, startUs: c.startUs }] as const)));
     const then = place(before.project);
     const now = place(project);
@@ -312,13 +338,124 @@ function useCutMotion(lanes: RefObject<HTMLElement | null>, project: Project | u
   });
 }
 
+interface Gap {
+  /** Where it closed, and how much time it took out, or gave back when less than 0. */
+  at: number;
+  us: number;
+}
+
+/** What a cut took out of the main track. Clips are told by the part of the file they play, as a cut inside one leaves pieces with new ids. */
+function gapsBetween(was: Project, now: Project): Gap[] {
+  const old = mainClips(was);
+  const gaps: Gap[] = [];
+  let last = 0;
+  for (const c of [...mainClips(now)].sort((a, b) => a.startUs - b.startUs)) {
+    if (c.content.type !== "media") continue;
+    const { assetId, sourceInUs } = c.content;
+    const from = old.find((o) => o.content.type === "media" && o.content.assetId === assetId && o.content.sourceInUs <= sourceInUs + 1000 && sourceInUs < o.content.sourceInUs + o.durationUs);
+    if (from?.content.type !== "media") continue;
+    const shift = from.startUs + sourceInUs - from.content.sourceInUs - c.startUs;
+    if (Math.abs(shift - last) < 1000) continue;
+    gaps.push({ at: c.startUs, us: shift - last });
+    last = shift;
+  }
+  return gaps;
+}
+
+const gapsBefore = (gaps: Gap[], us: number) => gaps.filter((g) => g.at <= us + 1000).length;
+const drawnPauses = (lanes: HTMLElement, zoom: number) => [...lanes.querySelectorAll<HTMLElement>("[data-pause]")].map((el) => ({ el, startUs: (parseFloat(el.style.left) / zoom) * US }));
+
+/**
+ * The intro's cuts close with weight: what is right of a gap slides over it while the gap's outline shrinks, one gap after
+ * another from the left (`zipTimes`), and the playhead rides along.
+ */
+function closeGaps(lanes: HTMLElement | null, was: Project, now: Project, zoom: number) {
+  if (!lanes) return;
+  const gaps = gapsBetween(was, now);
+  if (gaps.length === 0) return strike(lanes, was, now, zoom);
+  const { each, step, total } = zipTimes(gaps.length);
+  const frames = gaps.length === 1 ? 1 : Math.ceil(total / 16);
+  /** How far a piece with `n` gaps before it still is from its place, at a share of the time. */
+  const offset = (n: number, t: number) => gaps.slice(0, n).reduce((sum, g, k) => sum + g.us * (1 - ease((t * total - k * step) / each)), 0);
+  const slide = (el: Element | null | undefined, n: number) => {
+    if (!el || n === 0) return;
+    const px = (t: number) => `translateX(${(offset(n, t) / US) * zoom}px)`;
+    if (frames === 1) el.animate([{ transform: px(0) }, { transform: "translateX(0)" }], { id: "intro-cut", duration: total, easing: EASE });
+    else fromFirstFrame(el.animate(Array.from({ length: frames + 1 }, (_, i) => ({ transform: px(i / frames) })), { id: "intro-cut", duration: total }));
+  };
+  for (const c of mainClips(now)) slide(lanes.querySelector(`[data-clip-id="${CSS.escape(c.id)}"]`), gapsBefore(gaps, c.startUs));
+  for (const p of drawnPauses(lanes, zoom)) slide(p.el, gapsBefore(gaps, p.startUs));
+  const lane = lanes.querySelector<HTMLElement>(`[data-track-id="${MAIN_TRACK}"]`);
+  gaps.forEach((g, k) => {
+    if (!lane || g.us <= 0) return;
+    const mark = document.createElement("div");
+    mark.className = "pointer-events-none absolute inset-y-0 origin-left rounded-[4px] border border-dashed border-white/60 bg-[#060607]";
+    const width = (g.us / US) * zoom;
+    Object.assign(mark.style, { left: `${(g.at / US) * zoom}px`, width: `${width}px` });
+    lane.append(mark);
+    const steps = Math.max(12, frames);
+    const closes = mark.animate(
+      Array.from({ length: steps + 1 }, (_, i) => {
+        const t = i / steps;
+        return { transform: `translateX(${(offset(k, t) / US) * zoom}px) scaleX(${1 - ease((t * total - k * step) / each)})` };
+      }),
+      { id: "intro-cut", duration: total, fill: "forwards" },
+    );
+    if (frames > 1) fromFirstFrame(closes);
+    closes.finished.catch(() => {}).finally(() => mark.remove());
+  });
+  const rest = lanes.querySelector<HTMLElement>("[data-shorter]");
+  if (rest && rest.offsetWidth > 0) {
+    const px = ((contentEnd(was) - contentEnd(now)) / US) * zoom;
+    const left = (t: number) => ({ transform: `scaleX(${Math.max(0, rest.offsetWidth - px * (frames === 1 ? 1 - t : offset(gaps.length, t) / offset(gaps.length, 0))) / rest.offsetWidth})` });
+    const makesRoom = rest.animate(Array.from({ length: frames + 1 }, (_, i) => left(i / frames)), { id: "intro-cut", duration: total, easing: frames === 1 ? EASE : "linear" });
+    if (frames > 1) fromFirstFrame(makesRoom);
+  }
+}
+
+/** The drawn pauses go along with the clips the agent's pointer closes a gap with. */
+function slidePauses(lanes: HTMLElement, { from, to, ms }: { from: Project; to: Project; ms: number }, zoom: number) {
+  const gaps = gapsBetween(from, to);
+  for (const { el, startUs } of drawnPauses(lanes, zoom)) {
+    const us = gaps.slice(0, gapsBefore(gaps, startUs)).reduce((sum, g) => sum + g.us, 0);
+    if (us !== 0 && ms > 0) el.animate([{ transform: `translateX(${(us / US) * zoom}px)` }, { transform: "none" }], { id: "agent-slide", duration: ms, easing: SLIDE });
+  }
+}
+
+const STRIKE_PX = 4;
+const STRIKE_MS = 220;
+const FLASH_MS = 80;
+
+/** A split in the intro is felt: light runs down the cut and the two pieces recoil from it and come back. */
+function strike(lanes: HTMLElement, was: Project, now: Project, zoom: number) {
+  const starts = new Set(mainClips(was).map((c) => c.startUs));
+  const fresh = mainClips(now).filter((c) => !starts.has(c.startUs));
+  if (fresh.length !== 1 || mainClips(now).length !== starts.size + 1) return;
+  const at = fresh[0].startUs;
+  const recoil = (el: Element | null, by: number) => el && fromFirstFrame(el.animate([{ transform: "none", easing: "ease-out" }, { transform: `translateX(${by}px)`, offset: 0.3, easing: EASE }, { transform: "none" }], { id: "intro-cut", duration: STRIKE_MS }));
+  const left = mainClips(now).find((c) => Math.abs(c.startUs + c.durationUs - at) < 1000);
+  for (const [clip, by] of [[left, -STRIKE_PX], [fresh[0], STRIKE_PX]] as const) {
+    if (!clip) continue;
+    recoil(lanes.querySelector(`[data-clip-id="${CSS.escape(clip.id)}"]`), by);
+    for (const p of drawnPauses(lanes, zoom)) if (p.startUs >= clip.startUs - 1000 - (2 / zoom) * US && p.startUs < clip.startUs + clip.durationUs) recoil(p.el, by);
+  }
+  const lane = lanes.querySelector(`[data-track-id="${MAIN_TRACK}"]`)?.getBoundingClientRect();
+  const content = lanes.firstElementChild;
+  if (!lane || !content) return;
+  const light = document.createElement("div");
+  light.className = "pointer-events-none absolute z-[46] w-0.5 bg-white shadow-[0_0_8px_2px_rgb(255_255_255/.65)]";
+  Object.assign(light.style, { left: `${HEADER_W + (at / US) * zoom - 1}px`, top: `${lane.top - content.getBoundingClientRect().top}px`, height: `${lane.height}px` });
+  content.append(light);
+  fromFirstFrame(light.animate([{ opacity: 1 }, { opacity: 1, offset: 0.7 }, { opacity: 0 }], { id: "intro-cut", duration: FLASH_MS, fill: "forwards" })).finished.catch(() => {}).finally(() => light.remove());
+}
+
 function useShortRun(bar: RefObject<HTMLDivElement | null>, right: RefObject<HTMLDivElement | null>, running: boolean) {
   const [short, setShort] = useState(false);
   useLayoutEffect(() => {
     const el = bar.current;
     if (!el || !running) return setShort(false);
     const fit = () => {
-      const run = el.querySelector<HTMLElement>("[data-tour=run-bar]");
+      const run = el.querySelector<HTMLElement>("[data-spot=run-bar]");
       const label = run?.querySelector<HTMLElement>("[data-run-label]");
       if (!run || !label) return;
       const full = run.offsetWidth - label.offsetWidth + Number(label.dataset.full);
@@ -329,7 +466,7 @@ function useShortRun(bar: RefObject<HTMLDivElement | null>, right: RefObject<HTM
     fit();
     const ro = new ResizeObserver(fit);
     ro.observe(el);
-    const run = el.querySelector("[data-tour=run-bar]");
+    const run = el.querySelector("[data-spot=run-bar]");
     if (run) ro.observe(run);
     if (right.current) ro.observe(right.current);
     return () => ro.disconnect();
@@ -362,7 +499,7 @@ function placeTail(tail: HTMLDivElement | null, scroller: HTMLDivElement | null,
  * The playhead line, the one part of the timeline that follows playback frame by frame; it keeps itself in view while playing,
  * except while `follow` is off: a box select scrolls the timeline itself.
  */
-function Playhead({ zoom, scroller, tail, follow, atUs, fraction }: { zoom: number; scroller: RefObject<HTMLDivElement | null>; tail: RefObject<HTMLDivElement | null>; follow: boolean; atUs: number | null; fraction: boolean }) {
+function Playhead({ zoom, scroller, tail, follow, atUs, fraction, glides }: { /** In the intro it runs to where the next move is instead of jumping there. */ glides: boolean; zoom: number; scroller: RefObject<HTMLDivElement | null>; tail: RefObject<HTMLDivElement | null>; follow: boolean; atUs: number | null; fraction: boolean }) {
   const timeUs = useEditor((s) => atUs ?? s.timeUs);
   const playing = useEditor((s) => s.playing);
   const line = useRef<HTMLDivElement>(null);
@@ -376,6 +513,14 @@ function Playhead({ zoom, scroller, tail, follow, atUs, fraction }: { zoom: numb
     }
   }, [playing, timeUs, fraction, zoom]);
   useLayoutEffect(() => coverLabels(scroller.current, head.current.x, head.current.w));
+  const stood = useRef({ x: 0, zoom, moves: 0 });
+  useLayoutEffect(() => {
+    const x = (timeUs / US) * zoom;
+    const { x: from, zoom: was } = stood.current;
+    stood.current = { x, zoom, moves: 0 };
+    if (glides && !lessMotion() && !playing && headRuns() && was === zoom && Math.abs(from - x) >= 8)
+      for (const el of [line.current, tail.current]) el?.animate([{ translate: `${from - x}px 0` }, { translate: "0 0" }], { id: "intro-head", duration: GLIDE_MS, easing: EASE });
+  }, [timeUs, zoom, glides, playing, tail]);
   // Not in a layout effect: the scroller around this line has no ref yet when the line first shows.
   useEffect(() => {
     const el = scroller.current;
@@ -448,7 +593,7 @@ function Playhead({ zoom, scroller, tail, follow, atUs, fraction }: { zoom: numb
 }
 
 export function Timeline({ height }: { height: number }) {
-  const { withKey } = useKeyLabels();
+  const { withKey, key: keyOf } = useKeyLabels();
   const snap0 = useEditor((s) => s.snap);
   const project = snap0?.project;
   // While the agent's pointer is on its way to a change, the lanes draw the project before it.
@@ -491,6 +636,9 @@ export function Timeline({ height }: { height: number }) {
   const coverFromImage = useEditor((s) => !!(cover && thumbnailOf(s.snap?.project, cover)?.image));
   const candidates = useCandidates();
   const { select, setZoom } = useEditor.getState();
+  /** Where the playhead stood when the lanes were last drawn, which nothing drawn follows. */
+  const headUs = useRef(0);
+  headUs.current = useEditor.getState().timeUs;
   const scroller = useRef<HTMLDivElement>(null);
   const playheadTail = useRef<HTMLDivElement>(null);
   const toolbar = useRef<HTMLDivElement>(null);
@@ -500,11 +648,12 @@ export function Timeline({ height }: { height: number }) {
   /** The empty lane above the main track that puts dropped media over the video. */
   const overlayLane = useRef<HTMLDivElement>(null);
   const [snapping, setSnapping] = useState(true);
-  const [view, setView] = useState({ left: 0, width: 1000 });
+  /** `outer`: with the scroll bars, which come and go with what is in it. */
+  const [view, setView] = useState({ left: 0, width: 1000, outer: 0 });
   const readView = useCallback(() => {
     const el = scroller.current;
     if (el) Object.assign(scrolled, { left: el.scrollLeft, top: el.scrollTop });
-    if (el) setView((v) => (v.left === el.scrollLeft && v.width === el.clientWidth ? v : { left: el.scrollLeft, width: el.clientWidth }));
+    if (el) setView((v) => (v.left === el.scrollLeft && v.width === el.clientWidth && v.outer === el.offsetWidth ? v : { left: el.scrollLeft, width: el.clientWidth, outer: el.offsetWidth }));
   }, []);
   const readViewBeforePaint = useCallback(() => flushSync(readView), [readView]);
   const zoomAnchor = useRef<{ t: number; px: number } | null>(null);
@@ -519,7 +668,7 @@ export function Timeline({ height }: { height: number }) {
     zoomedLeft.current = (snap0 && openId ? viewOf(snap0.path, openId)?.left : 0) ?? 0;
     setShownTimeline(openKey);
     setShownZoom(zoom);
-    setView({ left: zoomedLeft.current, width: view.width });
+    setView({ ...view, left: zoomedLeft.current });
   } else if (shownZoom !== zoom) {
     const lane = view.width - HEADER_W;
     const t = useEditor.getState().timeUs / US;
@@ -527,7 +676,7 @@ export function Timeline({ height }: { height: number }) {
     const anchor = zoomAnchor.current ?? { t, px: px >= 0 && px <= lane ? px : lane / 2 };
     zoomedLeft.current = Math.max(0, anchor.t * zoom - anchor.px);
     setShownZoom(zoom);
-    setView({ left: zoomedLeft.current, width: view.width });
+    setView({ ...view, left: zoomedLeft.current });
   }
   const [menu, setMenu] = useState<MenuAt | null>(null);
   /** The clip keyboard focus was on last; it stays the timeline's tab stop. */
@@ -567,6 +716,34 @@ export function Timeline({ height }: { height: number }) {
     return elsewhere ? { ...here, lines: [...here.lines, elsewhere] } : here;
   }, [peekShown, project]);
   const drawn = peekShown && described?.draw === "then" ? peekShown.project : shownProject;
+  const intro = useIntroRuns();
+  const nextMove = useMove(drawn);
+  const step = nextMove?.step ?? null;
+  const draws = useDraws() && !cover;
+  const found = useNextMove((s) => s.found);
+  const kept = useIntro((s) => s.kept);
+  const waiting = useIntro((s) => s.captions);
+  const turning = useIntro((s) => s.making);
+  const justDone = useIntro((s) => s.finished !== null && s.finished.epoch === snap0?.sessionEpoch && s.finished.revision === snap0?.revision);
+  useNextMove((s) => (snap0 ? offersSong(snap0, s) : false));
+  const songOffered = !!drawn && !cover && !peekShown && offersSong(snap0);
+  const hasCaptions = !!drawn?.tracks.some((t) => isCaptionTrack(t) && t.clips.length > 0);
+  const captionsWait = step === "captions" && !!drawn && !hasCaptions;
+  const barH = compact ? 44 : 56;
+  const captionH = compact ? 28 : CAPTION_ROW;
+  const waitingRow = captionH + ROW_GAP;
+  const captionRoom = captionsWait || hasCaptions ? waitingRow : 0;
+  const plainH = compact ? 56 : 70;
+  const roomH = height - barH - RULER_H - ROW_GAP - (compact ? 16 : TALL_REST);
+  const tall = (rows: number, most: number) => Math.max(plainH, Math.min(most, roomH - rows));
+  const mainH = Math.round(useGlide(intro ? tall(captionRoom, captionRoom > 0 ? TALL_WITH_CAPTIONS : TALL) : plainH, intro));
+  const waitingH = useGlide(captionsWait ? waitingRow : 0, intro);
+  const captionRow = hasCaptions ? 0 : waitingH;
+  const overlayH = useGlide(!intro && !!drawn && overlayLaneShownFor(drawn, cover, !!peekShown) ? OVERLAY_LANE_H + ROW_GAP : 0, intro);
+  const soundOf = (h: number) => Math.max(SOUND_H, Math.round((h - 70) * 0.385 + SOUND_H));
+  const soundH = soundOf(mainH);
+  const introRest = tall(0, TALL);
+  const picturesRest = intro ? introRest - (soundOf(introRest) > SOUND_H ? soundOf(introRest) : 0) : justDone ? plainH : undefined;
   // While a plugin is open, the clips its run would change are marked where they are now; editing goes on.
   const pluginPreview = usePlugins((s) => s.preview);
   const pluginMarks = useMemo(
@@ -580,7 +757,14 @@ export function Timeline({ height }: { height: number }) {
   // under what is on screen: zooming out at the end keeps its anchor, and a clip dragged past the end has the ruler above it.
   const lanesShown = view.width - HEADER_W;
   const laneEnd = view.left + lanesShown;
-  const laneWidth = Math.max(view.left + lanesShown, (Math.max(duration, project ? contentEnd(project) : 0) / US) * zoom + lanesShown / 2);
+  const whole = drawn && (intro || justDone) ? Math.max(duration, wholeLength(drawn)) : 0;
+  const room = view.outer - HEADER_W - 9;
+  const fit = intro && whole > 0 && room > 100 ? room / (whole / US) : null;
+  const introZoom = fit === null ? null : Math.max(fit, INTRO_ZOOM);
+  const scrolls = fit !== null && fit < INTRO_ZOOM;
+  /** Where the drawn move is made, for the row over it and a long video to scroll to. */
+  const moveAt = step === "split" ? (nextMove?.next?.startUs ?? null) : step === "trim" ? (nextMove?.next?.endUs ?? null) : step === "free" ? Math.round(duration / 2) : null;
+  const laneWidth = fit !== null && zoom === introZoom ? Math.max(lanesShown, (whole / US) * zoom + 9) : Math.max(view.left + lanesShown, (Math.max(duration, project ? contentEnd(project) : 0) / US) * zoom + lanesShown / 2);
   // Clips get the window they draw filmstrip tiles in. It moves in steps, with at least 200 px of margin on
   // each side, so scrolling re-renders the clips once per step instead of on every scroll event.
   const windowFrom = Math.floor(view.left / VISIBLE_STEP) * VISIBLE_STEP;
@@ -592,6 +776,16 @@ export function Timeline({ height }: { height: number }) {
     const timer = window.setTimeout(() => setSettled(drawn), SLIDES_MS);
     return () => window.clearTimeout(timer);
   }, [drawn]);
+  useLayoutEffect(() => {
+    if (introZoom === null) return;
+    const was = useEditor.getState().zoom;
+    zoomAnchor.current = { t: 0, px: 0 };
+    setZoom(introZoom);
+    if (useEditor.getState().zoom === was) zoomAnchor.current = null;
+  }, [introZoom, setZoom]);
+  useLayoutEffect(() => {
+    if (scrolls && moveAt !== null && scroller.current) scroller.current.scrollLeft = Math.max(0, (moveAt / US) * zoom - lanesShown * 0.35);
+  }, [scrolls, moveAt, zoom, lanesShown]);
   // For every clip, also those out of view, so their pictures are there when they come into it.
   useEffect(() => {
     const files = new Map(drawn?.assets.map((a) => [a.id, a]));
@@ -608,7 +802,7 @@ export function Timeline({ height }: { height: number }) {
   // Media dropped on the middle of a clip that can show or play it goes in that clip; its ends insert beside it.
   // While Undo or Redo is hovered the clips are drawn where they were, so nothing is offered.
   const peeking = !!peekShown;
-  useCutMotion(scroller, shownProject, zoom, !!gesture || !!box, peeking);
+  useCutMotion(scroller, shownProject, zoom, !!gesture || !!box, peeking, intro);
   const replaceTarget = useCallback(
     (x: number, y: number, media: DropMedia | null) => {
       const el = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-clip-id]");
@@ -809,15 +1003,22 @@ export function Timeline({ height }: { height: number }) {
 
   if (!project || !drawn) return <section className="pane shrink-0 bg-well" style={{ height }} />;
 
+  const introTools = intro && (step === "rest" || step === "captions");
+  const introRoomy = !intro || view.width >= 860;
+  const introToolsW = introRoomy ? 470 : 300;
+  const pausesShown = draws && step !== "captions" ? pausesIn(drawn) : draws ? pausesIn(drawn).filter((p) => kept.includes(p.key)) : NO_PAUSES;
+  const listenedUs = found?.view.done || step !== "listen" ? duration : (found?.view.heardUntilUs ?? 0);
+  const pieces = captionsWait ? mainClips(drawn).map((c) => ({ startUs: c.startUs, endUs: c.startUs + c.durationUs })) : NO_PIECES;
+
   // The video ends at its last picture or text; music running past it is cut on export.
   const videoEnd = projectDuration(drawn);
   const endX = (videoEnd / US) * zoom;
   const pastEnd = videoEnd > 0 && duration > videoEnd;
-  const step = tickStep(zoom);
-  const firstTick = Math.floor(Math.max(0, view.left - 100) / zoom / step) * step;
+  const tick = tickStep(zoom);
+  const firstTick = Math.floor(Math.max(0, view.left - 100) / zoom / tick) * tick;
   const lastTick = (view.left + view.width + 100) / zoom;
   const ticks: number[] = [];
-  for (let t = firstTick; t <= lastTick; t += step) ticks.push(Math.round(t * 1000) / 1000);
+  for (let t = firstTick; t <= lastTick; t += tick) ticks.push(Math.round(t * 1000) / 1000);
 
   const layout = mainLayout(project, drag, minUs);
   const fadeUs = fading ? dragFade(fading) : 0;
@@ -887,8 +1088,8 @@ export function Timeline({ height }: { height: number }) {
   const dragKind = dragTrack?.kind ?? null;
   const laneOffered = !emptyTimeline && ((!!assetDrag && dragMedia?.kind !== "audio") || (!!drag?.moved && drag.mode === "move" && dragKind === "video"));
   const overLane = !locked && ((!!place?.over && dragMedia?.kind !== "audio") || !!drag?.onLane);
-  const laneRow = overlayLaneShown && (
-    <div key="overlay-lane" data-lane className="relative flex shrink-0" style={{ height: OVERLAY_LANE_H + ROW_GAP }}>
+  const laneRow = overlayLaneShown && !intro && (
+    <div key="overlay-lane" data-lane data-arrives className={`relative flex shrink-0 ${overlayH < OVERLAY_LANE_H + ROW_GAP ? "overflow-clip" : ""}`} style={{ height: overlayH }}>
       <div className="sticky left-0 z-[47] flex shrink-0 items-center bg-well pl-[5px]" style={{ width: HEADER_COL }}>
         {!emptyTimeline && <OverlayButton locked={locked} />}
       </div>
@@ -1011,14 +1212,15 @@ export function Timeline({ height }: { height: number }) {
 
   return (
     <section className="pane relative flex shrink-0 flex-col overflow-hidden bg-well" style={{ height }} aria-label="Timeline">
-      {!cover && <TimelineTabs />}
+      {!cover && !intro && <TimelineTabs />}
       <div
         ref={toolbar}
         data-timeline-toolbar
         data-running={running || undefined}
-        className="group/tools @container flex h-14 shrink-0 items-center gap-1.5 border-b border-white/[.09] px-3 pt-px [@media(max-height:720px)]:h-11"
+        className="group/tools @container relative flex h-14 shrink-0 items-center gap-1.5 border-b border-white/[.09] px-3 pt-px [@media(max-height:720px)]:h-11"
       >
-        <div className={`@container/edit flex flex-1 basis-0 items-center ${cover ? "min-w-0" : ""}`} style={cover ? undefined : { minWidth: TOOLS_MIN }}>
+        {(!intro || introTools) && (
+        <div data-arrives data-leaves={intro || undefined} className={`flex items-center ${intro ? "shrink-0" : "@container/edit flex-1 basis-0"} ${cover ? "min-w-0" : ""}`} style={cover ? undefined : { minWidth: intro ? introToolsW : TOOLS_MIN }}>
           {cover ? (
             <p className="min-w-0 truncate pl-1.5 text-[12px] text-muted">
               {coverFromImage ? "Moving the playhead keeps the image; Use frame takes this frame." : "Click or drag on the timeline to choose the cover's frame."}
@@ -1041,7 +1243,8 @@ export function Timeline({ height }: { height: number }) {
                   className={`${LABELLED} ${EDITS}`}
                 >
                   <Scissors size={16} className="shrink-0" />
-                  <span className={TOOL_LABEL}>Split</span>
+                  <span className={introRoomy ? TOOL_LABEL : "hidden"}>Split</span>
+                  {intro && keyOf("split") && <span className={TOOL_KEY}>{capText(keyOf("split")!)}</span>}
                 </IconButton>
                 <IconButton
                   round
@@ -1051,7 +1254,8 @@ export function Timeline({ height }: { height: number }) {
                   className={`${LABELLED} ${EDITS}`}
                 >
                   <PanelLeftClose size={16} className="shrink-0" />
-                  <span className={TOOL_LABEL}>Trim left</span>
+                  <span className={introRoomy ? TOOL_LABEL : "hidden"}>Trim left</span>
+                  {intro && keyOf("deleteLeft") && <span className={TOOL_KEY}>{capText(keyOf("deleteLeft")!)}</span>}
                 </IconButton>
                 <IconButton
                   round
@@ -1061,8 +1265,11 @@ export function Timeline({ height }: { height: number }) {
                   className={`${LABELLED} ${EDITS}`}
                 >
                   <PanelRightClose size={16} className="shrink-0" />
-                  <span className={TOOL_LABEL}>Trim right</span>
+                  <span className={introRoomy ? TOOL_LABEL : "hidden"}>Trim right</span>
+                  {intro && keyOf("deleteRight") && <span className={TOOL_KEY}>{capText(keyOf("deleteRight")!)}</span>}
                 </IconButton>
+                {!intro && (
+                <>
                 <IconButton
                   round
                   label={locked ? lockedLabel("Freeze frame") : freezeBlocked ? `Freeze frame: ${freezeBlocked}` : withKey("Freeze frame", "freeze")}
@@ -1116,12 +1323,19 @@ export function Timeline({ height }: { height: number }) {
                   <Magnet size={16} className="shrink-0" />
                   <span className={TOOL_LABEL}>Snap</span>
                 </IconButton>
+                </>
+                )}
               </div>
             </LockReason.Provider>
           )}
         </div>
-        <AiRunCapsule className="h-9" short={shortRun} />
-        <div ref={rightTools} className={`flex shrink-0 items-center gap-1 ${RIGHT}`}>
+        )}
+        {intro && nextMove && (
+          <NextMove move={nextMove} project={drawn} floating={!introTools} at={moveAt === null ? null : 1 + HEADER_W + (moveAt / US) * zoom - view.left} width={view.width + 12} />
+        )}
+        {!intro && <AiRunCapsule className="h-9" short={shortRun} />}
+        {!intro && (
+        <div ref={rightTools} data-arrives className={`flex shrink-0 items-center gap-1 ${RIGHT}`}>
           {!cover && (
             <IconButton
               round
@@ -1196,6 +1410,7 @@ export function Timeline({ height }: { height: number }) {
             <UnfoldHorizontal size={16} />
           </IconButton>
         </div>
+        )}
       </div>
 
       <div aria-hidden className="pointer-events-none absolute right-[11px] z-10 bottom-0 h-[11px] overflow-hidden" style={{ left: 1 + HEADER_COL }}>
@@ -1206,7 +1421,7 @@ export function Timeline({ height }: { height: number }) {
         ref={scroller}
         data-timeline
         data-header={HEADER_W}
-        className="relative mr-[11px] mb-px ml-px min-h-0 flex-1 overflow-auto overscroll-none"
+        className={`relative mr-[11px] mb-px ml-px min-h-0 flex-1 overflow-auto overscroll-none ${fit !== null && !scrolls ? "overflow-x-hidden!" : ""}`}
         onScroll={readViewBeforePaint}
       >
         <div className="relative flex flex-col" style={{ width: HEADER_W + laneWidth, minHeight: "100%", "--band-w": `${Math.max(0, view.width - HEADER_COL)}px` } as CSSProperties}>
@@ -1214,15 +1429,19 @@ export function Timeline({ height }: { height: number }) {
             className="sticky left-0 top-0 z-[48] flex shrink-0 items-center gap-[7px] bg-well pl-2.5 text-[12px] font-medium text-muted"
             style={{ width: HEADER_COL, height: RULER_H, marginBottom: -RULER_H }}
           >
-            <Layers size={16} className="shrink-0 text-subtle" />
-            {tracks.length} {tracks.length === 1 ? "track" : "tracks"}
+            {!intro && (
+              <>
+                <Layers size={16} className="shrink-0 text-subtle" />
+                {tracks.length} {tracks.length === 1 ? "track" : "tracks"}
+              </>
+            )}
           </div>
           <div className="sticky top-0 z-40 flex shrink-0 bg-well" style={{ height: RULER_H }}>
             <div className="shrink-0" style={{ width: HEADER_COL }} />
             <div data-ruler className="relative flex-1 cursor-pointer overflow-x-clip" onPointerDown={startScrub}>
               <div className="absolute inset-y-0 right-0" style={{ left: LANE_PAD }}>
                 {ticks.map((t) => {
-                  const text = formatTime(t * US, step < 1);
+                  const text = formatTime(t * US, tick < 1);
                   const w = labelWidth(text, 500, 11, "Geist Mono UI");
                   const l = t === 0 ? -LANE_PAD : t * zoom - w / 2;
                   const whole = l >= view.left - LANE_PAD && l + w <= view.left + view.width - HEADER_W;
@@ -1240,9 +1459,9 @@ export function Timeline({ height }: { height: number }) {
                         </span>
                       )}
                       <div className="absolute h-2.5 w-px bg-white/30" style={{ bottom: TICKS_BOTTOM }} />
-                      <div className="absolute h-1.5 w-px bg-white/30" style={{ bottom: TICKS_BOTTOM, left: (step * zoom) / 2 }} />
+                      <div className="absolute h-1.5 w-px bg-white/30" style={{ bottom: TICKS_BOTTOM, left: (tick * zoom) / 2 }} />
                       {MINOR_TICKS.map((i) => (
-                        <div key={i} className="absolute h-[3px] w-px bg-white/[.12]" style={{ bottom: TICKS_BOTTOM, left: (i * step * zoom) / 10 }} />
+                        <div key={i} className="absolute h-[3px] w-px bg-white/[.12]" style={{ bottom: TICKS_BOTTOM, left: (i * tick * zoom) / 10 }} />
                       ))}
                     </div>
                   );
@@ -1281,11 +1500,11 @@ export function Timeline({ height }: { height: number }) {
           >
             {drag?.moved && drag.target === null && !drag.onLane && dragKind !== "audio" && <div className="h-0.5 rounded-full bg-accent" style={{ marginLeft: HEADER_W }} title="Drop to create a new track" />}
             {tracks.map((track) => {
-              const h = rowHeight(track, compact);
               const isMain = track.id === MAIN_TRACK;
+              const h = isMain ? mainH : rowHeight(track, compact);
               const row = (
                 <div key={track.id} data-lane className="relative flex shrink-0" style={{ height: h + ROW_GAP }}>
-                  <TrackHeader track={track} width={HEADER_COL} locked={locked} />
+                  {intro && (isMain || isCaptionTrack(track)) ? <PlainHeader kind={isMain ? "main" : "captions"} width={HEADER_COL} /> : <TrackHeader track={track} width={HEADER_COL} locked={locked} />}
                   <div
                     ref={(el) => {
                       if (el) rows.current.set(track.id, el);
@@ -1344,6 +1563,8 @@ export function Timeline({ height }: { height: number }) {
                           timing={timing}
                           laneEnd={end > 0 && end < ((timing ?? clip).durationUs / US) * zoom ? Math.round(end) : undefined}
                           fades={fading?.clip.id === clip.id ? fades : undefined}
+                          soundHeight={isMain ? soundH : undefined}
+                          picturesRest={isMain ? picturesRest : undefined}
                           onPointerDown={peekShown ? undefined : startClipDrag}
                           onContextMenu={peekShown ? undefined : openMenu}
                         />
@@ -1359,7 +1580,12 @@ export function Timeline({ height }: { height: number }) {
                         <div className="pointer-events-none absolute -top-0.5 -bottom-0.5 z-20 w-0.5 -translate-x-1/2 rounded-full bg-accent" style={{ left: (layout.slotUs / US) * zoom }} />
                       </>
                     )}
-                    {isMain && !drag?.moved && !peekShown && <CutMarkers project={drawn} zoom={zoom} locked={locked} visible={visible} selection={selection} onTrim={trimAtCut} />}
+                    {isMain && intro && listenedUs < duration && <Unheard x={(listenedUs / US) * zoom} width={((duration - listenedUs) / US) * zoom - CLIP_INSET} />}
+                    {isMain && pausesShown.length > 0 && !drag?.moved && (
+                      <PauseGhosts pauses={pausesShown} kept={intro ? kept : NONE_KEPT} next={nextMove?.next?.key ?? null} step={step} zoom={zoom} height={h} sound={soundH} visible={visible} locked={locked ? lockWhy : null} playheadUs={headUs.current} />
+                    )}
+                    {isMain && (intro || justDone) && whole > duration && !assetDrag && !drag?.moved && <Shorter x={(duration / US) * zoom + 4} width={((whole - duration) / US) * zoom - 5} height={h} us={whole - duration} />}
+                    {isMain && !intro && !drag?.moved && !peekShown && <CutMarkers project={drawn} zoom={zoom} locked={locked} visible={visible} selection={selection} onTrim={trimAtCut} />}
                     {drag?.moved && ghostTrackId === track.id && !block && carried(track, h)}
                     {isMain &&
                       ghostTiming &&
@@ -1398,8 +1624,25 @@ export function Timeline({ height }: { height: number }) {
                   )}
                 </div>
               );
-              return isMain && laneRow ? [laneRow, row] : row;
+              const ghostRow = isMain && intro && captionRow > 1 && (
+                <div key="waiting-captions" data-lane className={`relative flex shrink-0 ${captionRow < captionH ? "overflow-clip" : ""}`} style={{ height: captionRow }}>
+                  <PlainHeader kind="captions" width={HEADER_COL} />
+                  <div className="relative flex-1" style={{ marginTop: ROW_GAP / 2, height: captionH, marginLeft: LANE_PAD }}>
+                    <div aria-hidden className="pointer-events-none absolute inset-y-0 rounded-[6px] bg-panel" style={{ left: view.left - LANE_PAD, width: "var(--band-w)" }} />
+                    {captionsWait && <CaptionGhosts captions={waiting?.epoch === snap0?.sessionEpoch ? (waiting?.list ?? null) : null} pieces={pieces} zoom={zoom} height={captionH} visible={visible} turning={turning} />}
+                  </div>
+                </div>
+              );
+              return isMain ? [laneRow, ghostRow, row] : row;
             })}
+            {songOffered && !assetDrag && !drag?.moved && (
+              <div data-lane data-arrives className="relative flex shrink-0" style={{ height: (compact ? 40 : SONG_ROW) + ROW_GAP }}>
+                <PlainHeader kind="music" width={HEADER_COL} />
+                <div data-lane className="relative flex-1" style={{ marginBlock: ROW_GAP / 2, marginLeft: LANE_PAD }}>
+                  <SongLane width={Math.max(24, (videoEnd / US) * zoom - 2)} height={compact ? 40 : SONG_ROW} locked={locked ? lockWhy : null} />
+                </div>
+              </div>
+            )}
             {drag?.moved && drag.target === null && dragKind === "audio" && (
               <div data-testid="new-audio-track" className="pointer-events-none relative flex shrink-0" style={{ height: ghostHeight + ROW_GAP }}>
                 <div className="sticky left-0 z-[47] shrink-0 bg-well" style={{ width: HEADER_COL }} />
@@ -1443,7 +1686,7 @@ export function Timeline({ height }: { height: number }) {
           {/* Drop position for media dragged from the panel */}
           {dropTime !== null && !place?.over && <div data-testid="drop-line" className="pointer-events-none absolute bottom-0 top-0 z-30 w-0.5 bg-accent" style={{ left: HEADER_W + (dropTime / US) * zoom }} />}
 
-          <Playhead zoom={zoom} scroller={scroller} tail={playheadTail} follow={!box} fraction={step < 1} atUs={drag?.moved && drag.mode === "trimL" && drag.trackId === MAIN_TRACK && ghostTiming && !locked && !playing ? ghostTiming.startUs : null} />
+          <Playhead zoom={zoom} scroller={scroller} tail={playheadTail} follow={!box} fraction={tick < 1} glides={intro} atUs={drag?.moved && drag.mode === "trimL" && drag.trackId === MAIN_TRACK && ghostTiming && !locked && !playing ? ghostTiming.startUs : null} />
 
           {drag?.moved && ghostTiming && (
             // Pinned to the edge being dragged: the start for a move or left trim, the end for a right trim.

@@ -8,8 +8,8 @@ import { useSettings } from './settings';
 /** Help improve Nuzky: what Nuzky may send its author, and whether the question that asks once is due. */
 export const useTelemetry = create<{ status: TelemetryStatus | null; due: boolean }>(() => ({ status: null, due: false }));
 
-/** Once per start, before anything can finish Get Nuzky ready: someone new is asked at the second start, so the first one
- * is left to the first video. */
+/** Once per start, before anything can finish the welcome, which asks it too: who left the welcome before that question is
+ * asked at the next start. */
 export async function startTelemetry() {
   const usedBefore = useSettings.getState().setUp;
   const status = await call<TelemetryStatus>('telemetryStatus');

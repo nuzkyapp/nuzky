@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { useDockLayout } from "../lib/dock";
 import { GAP, MARGIN, PANE_MIN, paneLayout, setPane } from "../lib/layout";
 import { usePreview } from "../lib/preview";
@@ -6,6 +7,9 @@ import { useEditor } from "../lib/store";
 import { DockDragLayer, DockedAiPanel, FloatingAiPanel } from "./ai/AiDock";
 import { SharedColumn } from "./ai/SharedColumn";
 import { AgentCursor } from "./AgentCursor";
+import { IntroCaptions } from "./intro/IntroCaptions";
+import { Arrive, IntroAi, IntroKeys, IntroTopBar, useArrivals, useIntroLayout } from "./intro/IntroEditor";
+import { useIntro, useIntroStarts } from "../lib/intro";
 import { Inspector } from "./inspector/Inspector";
 import { LeftPanel } from "./panel/LeftPanel";
 import { Preview } from "./preview/Preview";
@@ -35,18 +39,28 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
   const reels = useReels((s) => s.open);
   const looks = useEditor((s) => s.comparing !== null);
   const full = usePreview((s) => s.full);
+  const starts = useIntroStarts();
+  const { intro, settling } = useIntroLayout();
+  const root = useRef<HTMLDivElement>(null);
+  const styles = useRef(false);
+  if (intro) styles.current = intro.library;
+  const arrives = useIntro((s) => s.finished !== null || s.skipped !== null);
+  useArrivals(root, intro !== null, styles.current, settling, arrives && !dock.open && !reels);
   const sides = {
     paddingLeft: dock.open && dock.mode === "left" ? GAP : MARGIN,
     paddingRight: dock.open && (dock.mode === "right" || dock.mode === "inspector") ? GAP : MARGIN,
   };
   return (
-    <div className="flex h-full flex-col" inert={recovery || home || launcherOpen} aria-hidden={home || undefined}>
-      <TopBar />
-      <div className="flex min-h-0 flex-1">
-        {dock.open && dock.mode === "left" && <DockedAiPanel side="left" width={dock.width} />}
+    <div ref={root} className="flex h-full flex-col" inert={recovery || home || launcherOpen || starts} aria-hidden={home || undefined}>
+      {intro ? <IntroTopBar canAsk={intro.canAsk} /> : <TopBar />}
+      {intro && <IntroKeys />}
+      <div className="relative flex min-h-0 flex-1">
+        {!intro && dock.open && dock.mode === "left" && <DockedAiPanel side="left" width={dock.width} />}
         <div className="flex min-w-0 flex-1 flex-col">
           {/* The 6 px gaps between the panes are their resize handles. */}
-          <div className="flex min-h-0 flex-1" style={sides}>
+          <div className="relative flex min-h-0 flex-1" style={intro ? { paddingLeft: intro.left, paddingRight: intro.right } : sides}>
+            {intro ? intro.captions && <IntroCaptions width={intro.panes.library} due={intro.step === "captions"} /> : (
+            <Arrive plays={arrives && !styles.current} from="left" className="flex shrink-0">
             <LeftPanel
               width={panes.library}
               max={panes.max.library}
@@ -54,7 +68,9 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
               onResize={(w) => setPane("library", w)}
               onReset={() => setPane("library", null)}
             />
-            {!dock.folded && (
+            </Arrive>
+            )}
+            {!intro && !dock.folded && (
               <Splitter
                 what="library"
                 axis="x"
@@ -67,8 +83,10 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
                 className="relative -mx-0.5"
               />
             )}
-            <Preview />
-            {!reels && !(dock.open && dock.mode === "inspector") && (
+            <div data-settles className="flex min-w-0 flex-1">
+              <Preview />
+            </div>
+            {!intro && !reels && !(dock.open && dock.mode === "inspector") && (
               <>
                 <Splitter
                   what="inspector"
@@ -81,11 +99,13 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
                   onReset={() => setPane("inspector", null)}
                   className="relative -mx-0.5"
                 />
-                <Inspector width={panes.inspector} />
+                <Arrive plays={arrives} from="right" className="flex shrink-0">
+                  <Inspector width={panes.inspector} />
+                </Arrive>
               </>
             )}
           </div>
-          <Splitter
+          {intro ? <div className="h-1.5 shrink-0" /> : <Splitter
             what="timeline"
             axis="y"
             grow={-1}
@@ -95,16 +115,17 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
             onResize={(h) => setPane("timeline", h)}
             onReset={() => setPane("timeline", null)}
             className="relative -my-0.5"
-          />
-          <div className="shrink-0 pb-2" style={sides}>
+          />}
+          <div className="shrink-0 pb-2" style={intro ? { paddingLeft: MARGIN, paddingRight: intro.aiSlot > 0 ? GAP : MARGIN } : sides}>
             {reels ? <ReelList height={panes.timeline} /> : looks ? <LookList height={panes.timeline} /> : <Timeline height={panes.timeline} />}
           </div>
         </div>
-        {dock.open && dock.mode === "right" && <DockedAiPanel side="right" width={dock.width} />}
-        {dock.open && dock.mode === "inspector" && <SharedColumn width={panes.inspector} max={panes.max.inspector} />}
+        <IntroAi width={intro?.panes.aiW ?? 0} slot={intro?.aiSlot ?? 0} shown={!!intro?.ai} leaves={!intro && !dock.open} />
+        {!intro && dock.open && dock.mode === "right" && <DockedAiPanel side="right" width={dock.width} />}
+        {!intro && dock.open && dock.mode === "inspector" && <SharedColumn width={panes.inspector} max={panes.max.inspector} />}
       </div>
       {/* Floating above the editor, it would float above the home screen and the full screen preview too; hidden there, it keeps what was typed. */}
-      {dock.open && dock.mode === "float" && (
+      {!intro && dock.open && dock.mode === "float" && (
         <div hidden={home || full}>
           <FloatingAiPanel rect={dock.float} />
         </div>

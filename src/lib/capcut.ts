@@ -1,10 +1,11 @@
 import { create } from "zustand";
 import { pickFiles } from "./pick";
 import { api } from "./api";
-import { newProjectFromDraft, openProject, refreshLibrary, useLibrary } from "./library";
+import { makeProjects, newProjectFromDraft, openProject, refreshLibrary, useLibrary } from "./library";
 import { blobUrl, toast, useEditor } from "./store";
 import { stored } from "./stored";
 import type { CapCutDraft, LibraryProject } from "./types";
+import { welcomeClosed } from "./welcome";
 
 /** Folders of drafts added by hand, besides the one CapCut keeps them in. */
 const FOLDERS_KEY = "nuzky.capcutFolders";
@@ -90,6 +91,19 @@ export function openDraft(draft: CapCutDraft, again = false) {
       void refreshLibrary();
     },
   );
+}
+
+/** Makes a project of each draft while the home screen or setup stays; a toast says how it went. The drafts stay as they were. */
+export async function bringOverDrafts(drafts: CapCutDraft[]) {
+  if (useEditor.getState().aiRun) return toast({ kind: "warning", text: "An AI agent is editing, so the CapCut drafts were not brought over. Open them from CapCut drafts once it is done." });
+  const failures = await makeProjects(drafts.map((draft) => () => api.openCapCutDraft(draft.path)));
+  await welcomeClosed();
+  const made = drafts.length - failures.size;
+  const count = `${made} CapCut ${made === 1 ? "draft" : "drafts"}`;
+  if (!failures.size) return toast({ kind: "success", text: `Brought over ${count}.` });
+  const left = drafts.filter((_, i) => failures.has(i)).map((draft) => `“${draft.name}”`);
+  const why = left.length === 1 ? ` ${[...failures.values()][0]}` : "";
+  toast({ kind: "warning", text: `${made ? `Brought over ${count}. ` : ""}${left.slice(0, 3).join(", ")}${left.length > 3 ? ` and ${left.length - 3} more` : ""} could not be opened.${why}` });
 }
 
 const loading = new Set<string>();

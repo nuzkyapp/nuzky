@@ -81,7 +81,7 @@ for (const type of arguments[1]) b.dispatchEvent(new PointerEvent(type, {bubbles
 return true;"""
 STOP_TIP = """const t = document.querySelector('[data-tooltip]'); if (!t) return null; const r = t.getBoundingClientRect();
 return {text: t.textContent, width: Math.round(r.width), inside: r.left >= 0 && r.right <= innerWidth,
-        overSteps: r.top < document.querySelector('[data-tour=ai-field]').getBoundingClientRect().top};"""
+        overSteps: r.top < document.querySelector('[data-spot=ai-field]').getBoundingClientRect().top};"""
 
 
 def send_with_mouse(r, text):
@@ -134,7 +134,7 @@ def flag(argv, name):
 
 
 MESSAGES = "return window.__nuzky.agent.getState().items.filter((i) => i.kind === 'agent').map((i) => i.text)"
-WORKING_ROW = """const p = document.querySelector('aside[aria-label=AI]'); const field = p.querySelector('[data-tour=ai-field]');
+WORKING_ROW = """const p = document.querySelector('aside[aria-label=AI]'); const field = p.querySelector('[data-spot=ai-field]');
 const row = [...p.querySelectorAll('[role=status]')].find((s) => s.textContent.startsWith('Working'));
 return {row: !!row, inField: !!row && field.contains(row), time: row?.textContent.match(/(\\d+:\\d\\d)$/)?.[1] ?? null,
         conversation: p.querySelector('.overflow-y-auto').innerText, copies: p.querySelectorAll('button[aria-label="Copy reply"]').length};"""
@@ -637,7 +637,7 @@ def ai_panel_codex(r):
             and agent(r)['draft'] == 'And this', {'draft': agent(r)['draft']})
     r.s.run("window.__nuzky.agent.setState({draft: ''})")
     r.check('the waiting Codex opens its run', wait(lambda: r.state()['aiRun'], 15))
-    click(r, 'Stop', '[data-tour=run-bar]')
+    click(r, 'Stop', '[data-spot=run-bar]')
     r.check('the run\'s Stop sends nothing more and puts the waiting message back into the field',
             wait(lambda: not r.state()['aiRun'] and agent(r)['status'] == 'idle' and agent(r)['draft'] == 'Then that', 10)
             and not wait(lambda: len(runs(r)) > 9, 3), {'runs': len(runs(r)), 'agent': agent(r)})
@@ -1101,7 +1101,7 @@ def ai_panel(r):
         pid = runs(r)[-1]['pid']
         bridge = next(b['bridge'] for b in bridges(r) if b['pid'] == pid)
         started = time.time()
-        click(r, 'Stop', 'aside[aria-label=AI]' if where == 'Stop' else '[data-tour=run-bar]')
+        click(r, 'Stop', 'aside[aria-label=AI]' if where == 'Stop' else '[data-spot=run-bar]')
         gone = wait(lambda: not alive(pid) and not alive(bridge), 5, 0.05)
         took = round(time.time() - started, 2)
         r.check(f'{where} ends the agent and the bridge it started within seconds and unlocks the editor',

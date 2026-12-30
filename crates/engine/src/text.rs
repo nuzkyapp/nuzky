@@ -53,6 +53,20 @@ pub fn text_height(text: &str, words: &[CaptionWord], style: &TextStyle, max_wid
     drawn.image.height as f32 / drawn.scale
 }
 
+/// `text` as a frame draws it when none of its words is being said, wrapped at `max_width` canvas pixels, `scale` output
+/// pixels per canvas pixel large.
+pub fn text_picture(
+    renderer: &mut TextRenderer,
+    text: &str,
+    words: &[CaptionWord],
+    style: &TextStyle,
+    max_width: f32,
+    scale: f32,
+) -> TextImage {
+    let keys = key_words(text, words, style.keywords.as_ref().and_then(|k| k.pick));
+    renderer.render_spoken(text, style, scale, max_width * scale, None, &keys)
+}
+
 /// Rasterised text and the output pixels per canvas pixel it was drawn at. Large text is drawn at
 /// a lower scale than requested, so callers size the layer with this one.
 #[derive(Clone)]

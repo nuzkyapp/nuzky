@@ -38,6 +38,6 @@ export function StepDownload({ text, label, progress, stop, onStop, className = 
 export function useDownloadFocus(running: boolean, stop: string, ended?: unknown) {
   useEffect(() => {
     if (document.activeElement !== document.body) return;
-    document.querySelector<HTMLElement>(running ? `#setup-panel button[aria-label="${stop}"]` : "#setup-panel footer button:not([data-sample])")?.focus();
+    document.querySelector<HTMLElement>(running ? `#setup-panel button[aria-label="${stop}"]` : "#setup-panel footer button")?.focus();
   }, [running, stop, ended]);
 }

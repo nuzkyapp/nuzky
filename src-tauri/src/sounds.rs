@@ -27,6 +27,8 @@ impl Sounds {
 }
 
 const EVENT: &str = "sound-progress";
+/// How much a song goes down while someone speaks, as Lower under speech in the inspector sets it.
+const UNDER_SPEECH_DB: f32 = 12.0;
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -196,12 +198,13 @@ pub fn sound_cancel(state: State<'_, AppState>, id: String) {
 }
 
 /// Adds the sound at `start_us` on an audio track as one undo step, downloading it first when needed.
-/// A sound the project already has gets another clip of the same asset.
+/// A sound the project already has gets another clip of the same asset. `under_speech` lowers it whenever someone speaks.
 #[tauri::command]
 pub async fn sound_add(
     app: AppHandle,
     id: String,
     start_us: i64,
+    under_speech: Option<bool>,
     expected_epoch: Option<String>,
 ) -> CmdResult<Snapshot> {
     let state = app.state::<AppState>();
@@ -224,7 +227,15 @@ pub async fn sound_add(
         }
     };
     let cmds = nuzky_core::sounds::add_edits(existing, asset, start_us);
-    let snap = state.apply_batch(cmds, None, here, expected_epoch.as_deref())?;
+    let step = (under_speech == Some(true)).then(|| format!("song:{}", nuzky_engine::edit::new_id()));
+    let mut snap = state.apply_batch(cmds, step.clone(), here, expected_epoch.as_deref())?;
+    if step.is_some()
+        && let [clip] = snap.select.as_slice()
+    {
+        let lower = serde_json::json!({ "type": "updateClip", "clipId": clip, "duckDb": UNDER_SPEECH_DB });
+        let lower = serde_json::from_value(lower).map_err(err)?;
+        snap = state.apply_batch(vec![lower], step, state.here()?, expected_epoch.as_deref())?;
+    }
     crate::jobs::prepare_media(&state, &snap.project);
     Ok(snap)
 }

@@ -5,9 +5,10 @@ import { FORMATS, canvasSize, sameRatio } from "../../lib/presets";
 import { soundsOf } from "../../lib/projectStatus";
 import { useSounds } from "../../lib/sounds";
 import { openLibrary, projectDuration, useAiLocked, useEditor } from "../../lib/store";
+import { setDrawNextMove, useNextMove } from "../../lib/nextMove";
 import { formatLength } from "../../lib/time";
 import type { Project } from "../../lib/types";
-import { AiLock, Button, ColorInput, Section, Segmented, Slider, tabIds } from "../ui";
+import { AiLock, Button, ColorInput, Section, Segmented, Slider, Switch, tabIds } from "../ui";
 import { BODY, InspectorHeader } from "./Header";
 
 const DEFAULT_BLUR = 0.5;
@@ -124,6 +125,24 @@ function MusicSection({ project }: { project: Project }) {
   );
 }
 
+/** Whether new projects show the next cuts and the empty song lane, for every project from now on. */
+function NextMoveSection() {
+  const on = useNextMove((s) => s.on);
+  return (
+    <Section>
+      <div className="flex items-center justify-between gap-2.5">
+        <div className="flex min-w-0 flex-col gap-[3px]">
+          <h3 className="text-[13px] leading-4 font-semibold text-fg">Draw the next move</h3>
+          <p id="draw-next-move" className="text-[12px] leading-[15px] text-muted">
+            Dashed cuts in every new video
+          </p>
+        </div>
+        <Switch label="Draw the next move" describedBy="draw-next-move" checked={on} onChange={setDrawNextMove} />
+      </div>
+    </Section>
+  );
+}
+
 export function ProjectSection() {
   const project = useEditor((s) => s.snap!.project);
   const { fps } = project.canvas;
@@ -138,6 +157,7 @@ export function ProjectSection() {
           <ProjectSettings />
         </AiLock>
         <MusicSection project={project} />
+        <NextMoveSection />
       </div>
     </>
   );

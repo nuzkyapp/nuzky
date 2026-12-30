@@ -4,17 +4,26 @@ import { useCallback, useEffect, useState } from 'react';
 
 import { Notice } from './components/Notice';
 import { message, result, useEngine } from './engine';
+import { resumeIntro } from './intro';
 import { say } from './Messages';
 import { startTelemetry, useTelemetry } from './telemetry';
+import { startWelcome, useWelcome } from './welcome/steps';
 import { startWhatsNew, useFresh } from './whatsNew';
 
 /** Once the engine runs: what this start has to say or ask on Home. */
 export async function greet() {
+  await startWelcome();
   startWhatsNew(useEngine.getState().version);
   await startTelemetry();
 }
 
 let told = false;
+
+/** Leaves the question and the news to the next start: the welcome was on screen in this one. */
+export function greetLater() {
+  told = true;
+  useTelemetry.setState({ due: false });
+}
 
 /** On Home, one at a time: after a crash its notice, then the question what Nuzky may send its author, then that it was
  * updated. */
@@ -25,7 +34,8 @@ export function useGreeting() {
   const asked = useTelemetry((s) => s.status !== null);
   useFocusEffect(
     useCallback(() => {
-      if (crashed || !asked) return;
+      if (crashed || !asked || useWelcome.getState().due) return;
+      if (resumeIntro(router)) return;
       if (due) {
         useTelemetry.setState({ due: false });
         return router.push('/improve');

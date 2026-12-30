@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { retime } from "../../lib/retime";
 import { PEAKS_PER_BLOCK, PEAKS_PER_SECOND, useEditor, type WaveBlock } from "../../lib/store";
 import { US } from "../../lib/time";
@@ -121,7 +121,7 @@ export function Waveform({
     density.addEventListener("change", changed);
     return () => density.removeEventListener("change", changed);
   }, [dpr]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const el = ref.current;
     if (!el) return;
     height.current ||= el.clientHeight;

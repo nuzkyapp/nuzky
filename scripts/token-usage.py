@@ -129,7 +129,7 @@ MAKE = {
 
 def media_file(name):
     if name == 'sample':
-        return ROOT / 'assets' / 'sample' / 'spotlight-effect.mp4'
+        return ROOT / 'tmp-test' / 'desk-talk.mp4'
     made = CACHE / hashlib.sha256((Path(__file__).read_text().split('# --- Media')[1].split('# --- ')[0]
                                    + json.dumps(PLAN['media'])).encode()).hexdigest()[:16]
     file = made / name
@@ -149,7 +149,7 @@ def record(words, segments, said):
 def transcript(name):
     """The words in a file: the sample's own record, or the interview's words where its splices put them."""
     if name == 'sample':
-        return json.loads((ROOT / 'assets' / 'sample' / 'transcript.json').read_text())
+        return json.loads((ROOT / 'scripts' / 'token-usage' / 'desk-talk.json').read_text())
     if name != 'interview.mp4':
         return None
     said, words, segments, at = json.loads((HERE / 'interview.json').read_text()), [], [], 0

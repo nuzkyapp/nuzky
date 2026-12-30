@@ -19,7 +19,6 @@ use nuzky_mcp::phone::in_hardware;
 use nuzky_session::host::Host;
 use nuzky_session::jobs::wait_turn;
 use nuzky_session::store;
-use nuzky_session::transcripts::TranscriptStore;
 use nuzky_vision::frame::{Frame, exposure, sharpness};
 use serde_json::{Value, json};
 
@@ -169,18 +168,6 @@ pub fn create(media: &[PathBuf], format: &str) -> Result<PathBuf> {
         project.apply(EditCmd::SetCanvas { width, height, background: None, background_blur: None, fps: None })?;
     }
     let path = store::new_project_path();
-    store::create(&path, &project)?;
-    Ok(path)
-}
-
-/// A new project of the sample video, whose words are known, so captions work before any model is on the phone. As on
-/// the desktop it lies outside the projects folder, never shows among the projects, and the earlier ones go.
-pub fn sample_project() -> Result<PathBuf> {
-    log::info!(target: "action", "open the sample video");
-    let data = store::data_dir();
-    let asset = nuzky_core::sample::install(&data, &TranscriptStore::open()?)?;
-    let project = store::project_from_media(nuzky_core::sample::PROJECT, vec![asset])?;
-    let path = nuzky_core::sample::tour_project(&data.join("tour"));
     store::create(&path, &project)?;
     Ok(path)
 }

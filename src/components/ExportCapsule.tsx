@@ -164,7 +164,7 @@ export function ExportCapsule({ home = false }: { home?: boolean }) {
     <div className="relative" ref={box}>
       <button
         type="button"
-        data-tour={home ? undefined : "export"}
+        data-spot={home ? undefined : "export"}
         data-export-capsule
         aria-haspopup="dialog"
         aria-expanded={open}

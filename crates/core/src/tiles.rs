@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine as _;
 use nuzky_analysis::CaptionGrouping;
-use nuzky_engine::edit::{CaptionPreset, EditCmd, TimeRange};
+use nuzky_engine::edit::{CaptionPreset, EditCmd, TimeRange, new_id};
 use nuzky_engine::export::frame_time_us;
 use nuzky_engine::model::{Animation, AssetKind, ClipContent, Project, TextStyle, Transform};
 use nuzky_engine::speech::TimelineWord;
@@ -42,10 +42,16 @@ pub enum TileScene {
     /// `from_us` to `until_us`.
     Edits { cmds: Vec<EditCmd>, at_us: i64, from_us: i64, until_us: i64 },
     /// The captions in `look` Generate would make with these limits, over the clips `clip_ids` or the whole video,
-    /// at the one said at `at_us` or next; the sample video and its words when the project has no picture or no
-    /// transcript.
+    /// at the one said at `at_us` or next. `said` stands in for the words of a project whose speech is not
+    /// transcribed yet; a project without a picture shows them on Nuzky's own.
     #[cfg_attr(feature = "ts", ts(optional_fields = nullable))]
-    Captions { look: Box<TileLook>, at_us: i64, max_words: Option<u8>, clip_ids: Option<Vec<String>> },
+    Captions {
+        look: Box<TileLook>,
+        at_us: i64,
+        max_words: Option<u8>,
+        clip_ids: Option<Vec<String>>,
+        said: Option<String>,
+    },
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -80,8 +86,8 @@ const MOTION_FPS: [u32; 2] = [30, 15];
 const MAX_MOTION_FRAMES: i64 = 60;
 /// How long a caption style tile plays: a caption and those after it.
 const CAPTIONS_MOTION_US: i64 = 3_000_000;
-/// Where the sample video's tile is: "spotlight effect", the first words long enough to show a style.
-const SAMPLE_AT_US: i64 = 590_000;
+/// When the second word over the stand-in picture is said.
+const SAID_AT_US: i64 = 1_000_000;
 /// About 40 MB of pictures are kept.
 const KEPT_BYTES: usize = 40_000_000;
 const IDLE: Duration = Duration::from_secs(30);
@@ -168,12 +174,15 @@ struct Shot {
     key: u64,
 }
 
+/// Whose words a caption tile shows: those of the selected clips, or the ones that stand in for them.
+type WordsOf = (Option<Vec<String>>, Option<String>);
+
 /// Words to make captions from, with the project they are said in.
 struct Words {
     project: Project,
     words: Vec<TimelineWord>,
     keys: Vec<bool>,
-    /// The sample's words start at a fixed place, not at the playhead.
+    /// Words on Nuzky's own picture start at a fixed place, not at the playhead.
     at_us: Option<i64>,
     /// Where Generate would caption: the selected clips, or the whole video.
     ranges: Option<Vec<TimeRange>>,
@@ -208,7 +217,7 @@ impl Worker {
             .sum();
         let waiting = waiting + objects;
         let base = hash(&(serde_json::to_vec(&job.project).unwrap_or_default(), waiting));
-        let mut words: HashMap<Option<Vec<String>>, Option<Words>> = HashMap::new();
+        let mut words: HashMap<WordsOf, Option<Words>> = HashMap::new();
         job.requests
             .iter()
             .map(|request| {
@@ -217,11 +226,12 @@ impl Worker {
                     TileScene::Edits { cmds, at_us, from_us, until_us } => {
                         edits_shot(&job.project, waiting, cmds, *at_us, (*from_us, *until_us))
                     }
-                    TileScene::Captions { look, at_us, max_words, clip_ids } => {
+                    TileScene::Captions { look, at_us, max_words, clip_ids, said } => {
+                        let stand_in = (said.as_deref().unwrap_or(SAID), *at_us);
                         let words = words
-                            .entry(clip_ids.clone())
+                            .entry((clip_ids.clone(), said.clone()))
                             .or_insert_with(|| {
-                                self.words(&job.project, base, &job.store, &job.cache, clip_ids.as_deref())
+                                self.words(&job.project, base, &job.store, &job.cache, clip_ids.as_deref(), stand_in)
                                     .inspect_err(|e| log::warn!("No words for caption tiles: {e:#}"))
                                     .ok()
                             })
@@ -240,7 +250,8 @@ impl Worker {
     }
 
     /// The project's words when it has a picture and Generate would caption it from transcripts already there, over
-    /// the clips `clip_ids` or the whole video, else the sample's in a project of its canvas.
+    /// the clips `clip_ids` or the whole video, else the words of `stand_in`, or `SAID`, said at its time over that picture,
+    /// else `SAID` on Nuzky's own picture in a project of its canvas.
     fn words(
         &mut self,
         project: &Project,
@@ -248,6 +259,7 @@ impl Worker {
         store: &TranscriptStore,
         cache: &Path,
         clip_ids: Option<&[String]>,
+        (said_instead, at_us): (&str, i64),
     ) -> Result<Words> {
         if has_picture(project) {
             let derived = transcript::derive(project, store)?;
@@ -280,8 +292,19 @@ impl Worker {
                     seed,
                 });
             }
+            let (words, keys) = crate::pauses::stand_in_words(project, said_instead, at_us);
+            if !words.is_empty() {
+                return Ok(Words {
+                    project: project.clone(),
+                    words,
+                    keys,
+                    at_us: None,
+                    ranges: None,
+                    seed: hash(&(base, said_instead, at_us)),
+                });
+            }
         }
-        sample_words(project, store)
+        picture_words(project, cache)
     }
 
     /// The tile's picture, drawn unless one of the same shot at this size is kept.
@@ -427,20 +450,18 @@ fn has_picture(project: &Project) -> bool {
     })
 }
 
-/// The sample video filling a project of `project`'s canvas, with its words.
-fn sample_words(project: &Project, store: &TranscriptStore) -> Result<Words> {
-    static ASSET: Mutex<Option<nuzky_engine::model::Asset>> = Mutex::new(None);
-    let asset = {
-        let mut kept = ASSET.lock().unwrap();
-        match kept.as_ref() {
-            Some(asset) if Path::new(&asset.path).is_file() => asset.clone(),
-            _ => {
-                let data = nuzky_engine::data_dir().context("Nuzky has no folder for its data")?;
-                kept.insert(crate::sample::install(&data, store)?).clone()
-            }
-        }
-    };
-    let mut scene = Project::new("Sample video");
+/// The picture a caption style shows on while the project has none, and the words said over it.
+const PICTURE: &[u8] = include_bytes!("../../../assets/captions/tile.jpg");
+const SAID: &str = "Your words here";
+
+/// `PICTURE` filling a project of `project`'s canvas, with `SAID` around `SAID_AT_US`. `cache` keeps the picture's file.
+fn picture_words(project: &Project, cache: &Path) -> Result<Words> {
+    let path = cache.join("caption-tile.jpg");
+    if std::fs::metadata(&path).map_or(0, |m| m.len()) != PICTURE.len() as u64 {
+        nuzky_mcp::sounds::publish(&path, |file| Ok(std::io::Write::write_all(file, PICTURE)?))?;
+    }
+    let asset = nuzky_engine::media::probe(&path, new_id())?;
+    let mut scene = Project::new("Caption style");
     scene.canvas = project.canvas.clone();
     scene.canvas.background = "#000000".into();
     scene.canvas.background_blur = 0.0;
@@ -448,17 +469,16 @@ fn sample_words(project: &Project, store: &TranscriptStore) -> Result<Words> {
     let cover = (scene.canvas.width as f32 / fitted[0]).max(scene.canvas.height as f32 / fitted[1]);
     scene.apply(EditCmd::AddAssets { assets: vec![asset.clone()] })?;
     let added = scene.apply(EditCmd::AddClip { asset_id: asset.id.clone(), start_us: Some(0), track_id: None })?;
-    let clip_id = added.select.first().context("the sample clip was not added")?.clone();
+    let clip_id = added.select.first().context("the picture was not added")?.clone();
     let fill: EditCmd = serde_json::from_value(serde_json::json!({
         "type": "updateClip",
         "clipId": clip_id,
         "transform": Transform { scale: cover, ..Transform::default() },
     }))?;
     scene.apply(fill)?;
-    let derived = transcript::derive(&scene, store)?;
-    let keys = nuzky_analysis::key_words(&derived.words, &vec![Default::default(); derived.words.len()]);
-    let seed = hash(&("sample", serde_json::to_vec(&scene.canvas).unwrap_or_default(), &asset.path));
-    Ok(Words { project: scene, words: derived.caption_words(), keys, at_us: Some(SAMPLE_AT_US), ranges: None, seed })
+    let (words, keys) = crate::pauses::stand_in_words(&scene, SAID, SAID_AT_US);
+    let seed = hash(&("picture", serde_json::to_vec(&scene.canvas).unwrap_or_default()));
+    Ok(Words { project: scene, words, keys, at_us: Some(SAID_AT_US), ranges: None, seed })
 }
 
 /// The captions Generate would make, all of them so they group as Generate groups them, keeping only those the tile
