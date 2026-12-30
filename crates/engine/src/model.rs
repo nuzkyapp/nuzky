@@ -1271,7 +1271,7 @@ pub enum ClipContent {
         #[serde(default, skip_serializing_if = "Background::is_none")]
         background: Background,
         /// Eye contact, experimental (video clips): a speaker reading a script from beside the lens looks into it
-        /// (`crate::eyes`); the eyes slide sideways. They are measured once per file in the background.
+        /// (`crate::eyes`). The eyes are measured once per file in the background.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         eye_contact: bool,
         /// Stabilization (video clips): the camera's shake out of the picture (`crate::stabilize`). The camera's motion

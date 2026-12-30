@@ -1913,12 +1913,12 @@ impl Renderer {
                 frame.t_us as f64 / 1e6
             ),
         };
-        let Some(shifts) = crate::eyes::shifts(&eyes) else { return Ok(frame) };
-        let key = (Arc::as_ptr(&frame.data) as usize, shifts.map(f32::to_bits));
+        let Some(moves) = eyes.moves() else { return Ok(frame) };
+        let key = (Arc::as_ptr(&frame.data) as usize, moves);
         if let Some([_, fixed]) = self.eye_fixed.get(&key) {
             return Ok(fixed.clone());
         }
-        let fixed = crate::eyes::correct(&frame, &eyes, shifts, asset.rotation, asset.mirror);
+        let fixed = crate::eyes::correct(&frame, &eyes, asset.rotation, asset.mirror);
         self.eye_fixed.insert(key, [frame, fixed.clone()]);
         Ok(fixed)
     }

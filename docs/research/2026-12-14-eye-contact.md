@@ -80,3 +80,26 @@ The first version failed on the first real reading take: a script on a laptop be
 - **No model fits.** LivePortrait is about 280 MB and redraws the face; the small gaze warps (under 0.1 MB to 3 MB) are trained on data whose licence does not allow shipping them ([jadamsowers/eye-contact](https://github.com/jadamsowers/eye-contact), [Toasty360/Gaze-Detection](https://github.com/Toasty360/Gaze-Detection)); NVIDIA Maxine needs an NVIDIA card. The second repository's own comparison also finds a geometric eyeball places the iris better than its learned warp.
 
 Still not verified: other speakers beyond a few seconds, a script above 20° to a side, glasses with a script beside the lens, and any viewer test.
+
+## Third version (30 Dec 2026)
+
+GPT 6.3 Astra and Claude Opus 5.6 each built a prototype from the same brief, on the same take, the lens clips and two clips of a second speaker. The app has the second one, ported to Rust, with a narrower fade; both beat the second version on the take. Numbers are **run** unless marked.
+
+- **The iris is found in the picture.** The circle whose open sides part dark from bright best, searched around Face Mesh's iris. Irises moved by known distances came back at 0.98-1.00 of the distance. Face Mesh "sees less" because its eye *corners* follow a moved iris by 0.16-0.42 of the way; 0.22 is taken out of them, in place of the 0.8 above.
+- **The aim.** An iris on the lens lies 7.0 mm times the sine of the head's turn from the middle of its corners, 0.58° per degree instead of 0.3°, fitted on the lens clips. A real look into the lens in the take's raw file (138.3-139.7 s) agrees within 0.15 mm once a personal offset of 0.4 mm is counted, which is left out, so this speaker's eyes land about 2° past the lens.
+- **What stays of a look aside** is 2.5° times tanh(look / 2.5°): looks into the lens are hardly touched.
+- **The head is followed by the skin** between the brows and on the nose (Lucas-Kanade). Face Mesh's head jumps 0.25 px a frame, which the second version passed on to the iris.
+- **New white.** The second version stretched the dark corner of the eye into a smudge that still read as a look aside. Now the iris moves whole and the white it uncovers is painted from the white on its other side with the light of the side it leaves.
+- **Up and down works after all**, when the upper lid moves all the way with the iris; 0.35 of it was tried before. Looks 3-17° below the lens are lifted by up to 10°. On a look at the ground this only halves it.
+- **Limits.** Past about 20° aside the painted corner showed a pale line, so the correction fades out from 18° to 24°.
+
+| the take, 29 s | input | second | third |
+|---|---|---|---|
+| gaze network's angle from the real look into the lens, median | 11.4° | 3.7° | 1.9° |
+| frames within 4° of it | 7 % | 56 % | 80 % |
+| spread of the eye's dark area (sd) | 2.4° | 2.0° | 1.0° |
+| its change from frame to frame, median | 0.40° | 0.60° | 0.35° |
+
+These are of the app's own export. The gaze network is Intel's gaze-estimation-adas-0002, used for measuring only; two settings were picked with it, so it is not fully independent. The Rust port moves the irises as the prototype does: correlation 0.94-1.00 on the four clips, median difference at most 0.03 mm. They part where the prototype took quick looks aside for bad measurements, held the gaze from before them and moved the eyes the wrong way; the port allows Face Mesh and the picture to differ more the further the eyes look aside. By Face Mesh alone, which underestimates, the third version is no better than the second (66 % of frames within 4° against 71 %).
+
+Not verified: a third speaker, dark skin or strong make-up, 4K, high and variable frame rates, glasses with a script beside the lens, a script below the lens, and any viewer test.

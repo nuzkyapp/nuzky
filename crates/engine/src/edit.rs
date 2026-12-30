@@ -537,8 +537,8 @@ pub enum EditCmd {
         /// once per file in the background.
         background: Option<Box<Background>>,
         /// Video clips, experimental: eye contact for a speaker reading a script from beside the lens, up to about
-        /// 20° to a side; the eyes slide sideways into the lens, and looks further away and heads turned further
-        /// stay as recorded. The eyes are measured once per file in the background.
+        /// 18° to a side; the eyes turn into the lens, and looks further away and heads turned further stay as
+        /// recorded. The eyes are measured once per file in the background.
         eye_contact: Option<bool>,
         /// Video clips: takes the camera's shake out. `{"type": "smooth", "strength": 0.5}` keeps the camera's own
         /// moves, strength from 0 (only the jitter goes) to 1 (only slow moves stay, with the most cropped); `{"type":
