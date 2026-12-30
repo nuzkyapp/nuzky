@@ -143,16 +143,18 @@ export function syncNow() {
 /** The letter in the account's circle: the name's first, else the email's. */
 export const initial = (status: Extract<AccountStatus, { state: "signedIn" }>) => [...(status.name || status.email).trim()][0]?.toUpperCase() ?? "";
 
+/** The account signed in with no picture shown, by its email. */
 const withoutPicture = () => {
   const { status } = useAccount.getState();
-  return status?.state === "signedIn" && !status.picture;
+  return status?.state === "signedIn" && !status.picture ? status.email : null;
 };
 
 /** Syncing renews the sign-in, which can bring the account's picture. */
 async function lookForPicture() {
-  if (!withoutPicture()) return;
+  if (withoutPicture() === null) return;
   const status = await api.accountStatus(false).catch(() => null);
-  if (status?.state === "signedIn" && status.picture && withoutPicture()) useAccount.setState({ status });
+  // Somebody may have signed out or in to another account meanwhile.
+  if (status?.state === "signedIn" && status.picture && withoutPicture() === status.email) useAccount.setState({ status });
 }
 
 // The rail shows who is signed in, so it reads what is stored, without the network.
