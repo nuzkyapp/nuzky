@@ -61,16 +61,10 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
           <div className="relative flex min-h-0 flex-1" style={intro ? { paddingLeft: intro.left, paddingRight: intro.right } : sides}>
             {intro ? intro.captions && <IntroCaptions width={intro.panes.library} due={intro.step === "captions"} /> : (
             <Arrive plays={arrives && !styles.current} from="left" className="flex shrink-0">
-            <LeftPanel
-              width={panes.library}
-              max={panes.max.library}
-              folded={dock.folded}
-              onResize={(w) => setPane("library", w)}
-              onReset={() => setPane("library", null)}
-            />
+            <LeftPanel width={panes.library} folded={dock.folded} />
             </Arrive>
             )}
-            {!intro && !dock.folded && (
+            {!intro && !dock.closed && (
               <Splitter
                 what="library"
                 axis="x"

@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { AlertCircle, Check, Loader2 } from "lucide-react";
-import { cancelSignIn, check, initial, signIn, useAccount } from "../../lib/account";
+import { cancelSignIn, check, signIn, useAccount } from "../../lib/account";
+import { Avatar } from "../Avatar";
 import { THIS_COMPUTER } from "../../lib/system";
 import type { AccountProvider } from "../../lib/types";
 import { SignInButtons } from "../settings/AccountPane";
@@ -100,9 +101,7 @@ export function AccountStep({ l, next, back, delay }: StepProps) {
         ) : signedIn ? (
           <>
             <div data-signed-in className="flex h-[60px] items-center gap-3 rounded-[12px] bg-white/[.05] px-4">
-              <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-full bg-avatar text-[15px] font-semibold text-white">
-                {initial(signedIn)}
-              </span>
+              <Avatar status={signedIn} className="size-9 text-[15px]" />
               <span className="min-w-0 flex-1 truncate text-[14px] font-semibold text-fg">{signedIn.email}</span>
               <span className="flex items-center gap-1.5 text-[14px] font-semibold text-fg">
                 <Check size={16} strokeWidth={2.2} className="text-ok" />

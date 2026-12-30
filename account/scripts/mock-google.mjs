@@ -1,10 +1,13 @@
 import { createHash, createPublicKey, generateKeyPairSync, verify } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { OAuth2Issuer, OAuth2Service } from "oauth2-mock-server";
 
 export const DEFAULT_GOOGLE_EMAIL = "google-user@example.com";
 export const DEFAULT_APPLE_EMAIL = "apple-user@privaterelay.appleid.com";
 export const LEAKED_PASSWORD = "password1234";
+
+const PICTURE = new URL("../../assets/captions/tile.jpg", import.meta.url);
 
 function identity(email) {
   const address = email.toLowerCase();
@@ -35,10 +38,11 @@ export async function startMockGoogle({ clientId }) {
   });
   service.on("beforeTokenSigning", (token, req) => {
     const found = identities.get(req.body?.code);
-    if (found) Object.assign(token.payload, found, { aud: clientId });
+    if (found) Object.assign(token.payload, found, { aud: clientId, picture: `${issuer.url}/picture.jpg` });
   });
 
   const server = createServer((req, res) => {
+    if (req.url === "/picture.jpg") return res.writeHead(200, { "content-type": "image/jpeg" }).end(readFileSync(PICTURE));
     const range = /^\/range\/([0-9A-Fa-f]{5})$/.exec(req.url ?? "");
     if (!range) return service.requestHandler(req, res);
     res.writeHead(200, { "content-type": "text/plain" });

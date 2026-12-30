@@ -9,7 +9,7 @@ import { stopRecording, useScreen, watchScreenRecording } from "../lib/screen";
 import { useStyle } from "../lib/style";
 import { openTemplate, useTemplate } from "../lib/template";
 import { formatLength, when } from "../lib/time";
-import { editCopy } from "../lib/library";
+import { editCopy, showHome } from "../lib/library";
 import { editHere } from "../lib/nearby";
 import { OWN_DOWNLOAD } from "../lib/ownVoice";
 import { voiceShown } from "../lib/readAloud";
@@ -113,20 +113,10 @@ function ProjectName() {
   );
 }
 
-/** Opens the launcher: recent projects, new ones and search. */
+/** Goes to the home screen; the project stays open behind it. */
 function ProjectsButton() {
-  const { withKey } = useKeyLabels();
-  const open = useEditor((s) => s.launcherOpen);
   return (
-    <Button
-      variant="bar"
-      pill
-      aria-haspopup="dialog"
-      aria-expanded={open}
-      title={withKey("Projects", "projects")}
-      onClick={() => useEditor.setState({ launcherOpen: !open })}
-      className={`${TOP_CAPSULE} w-[98px] gap-[7px] px-0 ${open ? "bg-white/[.13]" : ""}`}
-    >
+    <Button variant="bar" pill title="Go to all projects" onClick={showHome} className={`${TOP_CAPSULE} w-[98px] gap-[7px] px-0`}>
       <LayoutGrid size={15} /> Projects
     </Button>
   );

@@ -18,7 +18,7 @@ def shared(r):
 
 
 @flow('screens-shell', 'The editor shell at 1440 x 900, 1512 x 945 and 1024 x 640: the library rail beside the library, the library '
-      'folded into the rail while the AI is docked and opened over the preview, the column the AI shares with the inspector, '
+      'folded into the rail while the AI is docked and opened beside the preview, the column the AI shares with the inspector, '
       'toasts, the cover editor beside a docked AI and the AI lock, for looking at the design', before=setup)
 def screens_shell(r):
     wait(lambda: r.s.run(EDITOR), 20)
@@ -47,7 +47,7 @@ def screens_shell(r):
         r.check(f'{tag}: ↑ on the rail moves to Plugins and shows it', r.s.run(f'return {ST}.panelTab') == 'plugins'
                 and r.s.run('return document.activeElement?.dataset.tab') == 'plugins')
         click_tab(r, 'media')
-        # Opened right after working in the library, the library would stay open over the preview.
+        # Opened right after working in the library, the library would stay open.
         r.s.run('document.activeElement?.blur()')
         time.sleep(2.2)
 
@@ -56,7 +56,10 @@ def screens_shell(r):
         r.check(f'{tag}: the library folds into its rail beside the AI', folded and not r.s.run(PANE))
         r.check(f'{tag}: the AI shares the inspector column only where a column does not fit', shared(r) == (width < 1030))
         step(r, f'{tag}-ai-media', lambda: click_tab(r, 'media'))
-        r.check(f'{tag}: a rail item opens the library over the preview', r.s.run(PANE))
+        beside = r.s.run("""const box = (q) => document.querySelector(q)?.getBoundingClientRect();
+            const [library, preview, inspector] = ['[data-library-pane]', 'section[aria-label=Preview]', 'aside[aria-label=Inspector], aside[aria-label=AI]'].map(box);
+            return library && [library.right <= preview.left, preview.right <= inspector.left, preview.width >= 340, document.documentElement.scrollWidth <= innerWidth];""")
+        r.check(f'{tag}: a rail item opens the library beside the preview, which keeps its least width', beside == [True] * 4, beside)
         step(r, f'{tag}-ai-tools', lambda: click_tab(r, 'tools'))
         click_tab(r, 'tools')
         r.check(f'{tag}: choosing the open item again closes it', not r.s.run(PANE))

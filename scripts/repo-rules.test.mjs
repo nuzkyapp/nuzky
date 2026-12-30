@@ -25,6 +25,7 @@ const NETWORK = /\b(ureq|reqwest|tungstenite)::|\b(TcpStream|TcpListener|UdpSock
 const REACHES_NETWORK = {
   'crates/account/src/lib.rs': "account.nuzky.app, from the computer and the phone: sign-in, token renewal, sync of EDIT.md and caption styles, their history, and the devices signed in: each one's name, kind and key fingerprint and a computer's addresses in private networks",
   'crates/account/src/link.rs': 'account.nuzky.app: the ways to sign in, and the one-time code a computer shows to sign a phone in',
+  'crates/account/src/picture.rs': 'googleusercontent.com: the profile picture of the Google account signed in with, when it changes',
   'crates/agent/src/anthropic.rs': "api.anthropic.com and openrouter.ai: the phone's AI panel on the user's own API key for one of them, the key check and the AI's answers",
   'crates/agent/src/chatgpt.rs': 'api.openai.com: the AI panel ChatGPT model list and answers',
   'crates/chatgpt/src/lib.rs': 'auth.openai.com: Sign in with ChatGPT and token renewal',

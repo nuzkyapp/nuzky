@@ -27,7 +27,6 @@ import {
   Sparkles,
   Trash2,
   Upload,
-  UserRound,
   X,
 } from "lucide-react";
 import { followPointer } from "../../lib/drag";
@@ -88,7 +87,8 @@ import { useWindowButtons } from "../../lib/window";
 import { openSettings } from "../../lib/settings";
 import { openPalette } from "../../lib/palette";
 import { actionOf, chordsOf, keysOf, systemKey, useKeys } from "../../lib/keys";
-import { initial, useAccount } from "../../lib/account";
+import { useAccount } from "../../lib/account";
+import { Avatar } from "../Avatar";
 import { phonesHere, refreshNearby, useNearby } from "../../lib/nearby";
 import { ArrivingCard, CopyingLine } from "./Nearby";
 import { keyLabel } from "../settings/KeysPane";
@@ -1042,9 +1042,7 @@ function AccountRow({ onKeyDown }: { onKeyDown: (e: KeyboardEvent<HTMLButtonElem
       onKeyDown={onKeyDown}
       className="flex h-11 shrink-0 items-center gap-2.5 rounded-lg bg-white/[.025] px-2.5 text-left transition-colors duration-[120ms] ease-out hover:bg-white/[.06]"
     >
-      <span aria-hidden className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-semibold ${signedIn ? "bg-avatar text-white" : "bg-white/[.1] text-muted"}`}>
-        {signedIn ? initial(signedIn) : <UserRound size={14} />}
-      </span>
+      <Avatar status={status} className="size-6 text-[11px]" />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate text-[12px] leading-[15px] font-medium text-fg" title={signedIn?.email}>
           {signedIn ? signedIn.email : "Sign in"}

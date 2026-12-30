@@ -115,7 +115,7 @@ def toolbar(r):
             and inside['gap'] == 6 and abs(inside['centre']) <= 1, inside)
     r.s.run(f"{cancel}.dispatchEvent(new PointerEvent('pointerout', {{bubbles: true, pointerType: 'mouse', relatedTarget: null}})); {cancel}.click()")
     wait(lambda: r.s.run("return !document.querySelector('dialog[open]')"), 5)
-    # Projects is closest to the edge; its own tooltip with Ctrl+K is wide enough to be pushed in, so it gets a short one.
+    # Projects is closest to the edge; its own tooltip is wide enough to be pushed in, so it gets a short one.
     edge = "[...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'Projects')"
     # These hovers are only events. The real pointer idles in the window's corner over the header, and on WebKitGTK 2.54
     # it reaches the header about 200 ms after the dialog closed, which takes the tooltip away as a pointer leaving would.
@@ -125,7 +125,7 @@ def toolbar(r):
     centred = wait(lambda: r.s.run(f"""{rest} const t = document.querySelector('[data-tooltip]'); if (!t) return null; const a = t.getBoundingClientRect(), b = {edge}.getBoundingClientRect();
         return Math.round((a.left + a.width / 2) - (b.left + b.width / 2));"""), 2)
     r.check('a short tooltip near the window\'s left edge stays centred under its button', centred == 0, centred)
-    r.s.run(f"{edge}.dispatchEvent(new PointerEvent('pointerout', {{bubbles: true, pointerType: 'mouse', relatedTarget: null}})); {edge}.setAttribute('title', 'Projects (Ctrl+K)')")
+    r.s.run(f"{edge}.dispatchEvent(new PointerEvent('pointerout', {{bubbles: true, pointerType: 'mouse', relatedTarget: null}})); {edge}.setAttribute('title', 'Go to all projects')")
     r.shot('before')
     # talk.mp4 is portrait and fills the 9:16 canvas; turned a quarter it lies across the middle, black above it.
     upright = preview_brightness(r, r.work / 'before.png', 0.1)

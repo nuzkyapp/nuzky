@@ -357,7 +357,7 @@ async function click(el: HTMLElement | null, place: string) {
   const ok = el.isConnected && !dialogOpen();
   if (ok) {
     went(place);
-    // The library folded into its rail would open over the preview, so the pointer only points at its tab there.
+    // The library folded into its rail would take room from the preview, so the pointer only points at its tab there.
     if (el.getAttribute("aria-selected") === "false" && !el.closest("[data-folded]")) el.click();
   }
   await up();

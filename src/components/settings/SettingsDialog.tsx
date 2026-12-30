@@ -1,10 +1,11 @@
 import { Fragment, useEffect, useRef, useState, type ComponentType, type KeyboardEvent } from "react";
-import { UserRound, X } from "lucide-react";
-import { initial, useAccount } from "../../lib/account";
+import { X } from "lucide-react";
+import { useAccount } from "../../lib/account";
 import { actionOf, chordsOf, useKeys } from "../../lib/keys";
 import { openPalette } from "../../lib/palette";
 import { PANES, PANE_TITLES, closeSettings, useSettings, type Pane } from "../../lib/settings";
 import { PANE_ICONS } from "../../lib/settingsIndex";
+import { Avatar } from "../Avatar";
 import { trapTab } from "../ui";
 import { AccountPane } from "./AccountPane";
 import { AiPane } from "./AiPane";
@@ -41,9 +42,7 @@ function AccountTab({ on }: { on: boolean }) {
   const signedIn = status?.state === "signedIn" ? status : null;
   return (
     <>
-      <span aria-hidden="true" className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[13px] font-semibold ${signedIn ? "bg-avatar text-white" : "bg-white/[.1] text-muted"}`}>
-        {signedIn ? initial(signedIn) : <UserRound size={15} className={on ? "text-fg" : undefined} />}
-      </span>
+      <Avatar status={status} icon={15} className={`size-7 text-[13px] ${on && !signedIn ? "text-fg!" : ""}`} />
       <span className="flex min-w-0 flex-col gap-px" title={signedIn ? [signedIn.name, signedIn.email].filter(Boolean).join("\n") : undefined}>
         <span className={`truncate text-[13px] leading-4 font-semibold ${on ? "text-fg" : "text-fg/[.87]"}`}>{signedIn ? "Account" : "Sign in"}</span>
         <span className="truncate text-[11px] leading-[13px] font-normal text-muted">{signedIn ? signedIn.email : "Nuzky account"}</span>

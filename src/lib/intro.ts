@@ -6,7 +6,7 @@ import { seekBeside, useAgentCursor } from "./agentCursor";
 import { api, plainError } from "./api";
 import { after, letHeadRun, noteLeaving, zipTimes } from "./glide";
 import { planReady, useChatGpt } from "./chatgpt";
-import { newProject, newProjectFromMedia, onlyPristine, openProject, refreshLibrary, showEditor, useLibrary } from "./library";
+import { blocked, newProject, newProjectFromMedia, onlyPristine, openProject, refreshLibrary, showEditor, useLibrary } from "./library";
 import { cutPauses, heardAll, pausesIn, useNextMove, wholeLength, type Pause } from "./nextMove";
 import { pickFiles } from "./pick";
 import { CAPTION_STYLES, canvasSize, canvasUnit, sameRatio, scaleStyle } from "./presets";
@@ -408,12 +408,20 @@ function enter() {
 /** The language menu is open, so the step waits for it. */
 export const choosingLanguage = (on: boolean) => void (choosing = on);
 
-/** The intro goes on after a restart: at its first step, or in the project it runs in when that one is open. */
-export function resumeAtLaunch() {
+/** Until it was finished or skipped, the intro goes on after a restart: at its first step, or in its project, which opens when another one is. */
+export async function resumeAtLaunch() {
   const { snap } = useEditor.getState();
   if (useIntro.getState().state !== "running" || !snap || snap.recovery) return;
   if (introStarts()) return void lookForAi();
-  if (introRunsIn(snap)) showEditor();
+  if (introRunsIn(snap)) return showEditor();
+  await refreshLibrary();
+  const { state, project } = useIntro.getState();
+  const { projects } = useLibrary.getState();
+  // The person may have opened something meanwhile.
+  if (state !== "running" || !projects || useEditor.getState().view !== "home") return;
+  const left = projects.find((p) => p.path === project);
+  if (!left) return void startIntro();
+  if (!blocked(left)) openProject(left);
 }
 
 /** Makes the drawn move, as a click on its key does. */

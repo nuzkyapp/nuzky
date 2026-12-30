@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { followPointer } from "../../lib/drag";
 import { DOCK_DEFAULT, DOCK_LABELS, DOCK_MIN, clampFloat, clampWidth, dockMax, useDock, type DockMode, type Rect } from "../../lib/dock";
 import { MARGIN, TOP_BAR } from "../../lib/layout";
+import { useEditor } from "../../lib/store";
 import { Splitter } from "../ui";
 import { AiPanel } from "./AiPanel";
 
@@ -120,6 +121,7 @@ export function DockDragLayer() {
 /** A full-height column at the left or right edge, beside the whole editor. */
 export function DockedAiPanel({ side, width }: { side: "left" | "right"; width: number }) {
   const panel = useRef<HTMLElement>(null);
+  const library = useEditor((s) => s.libraryOpen);
   return (
     <div className={`relative flex shrink-0 flex-col pb-2 ${side === "right" ? "pr-2" : "pl-2"}`} style={{ width: width + MARGIN }}>
       {/* Shows the column's place while the panel is lifted out of it. */}
@@ -132,7 +134,7 @@ export function DockedAiPanel({ side, width }: { side: "left" | "right"; width: 
         grow={side === "right" ? -1 : 1}
         size={width}
         min={DOCK_MIN}
-        max={dockMax(window.innerWidth) ?? DOCK_MIN}
+        max={dockMax(window.innerWidth, library) ?? DOCK_MIN}
         onResize={(w) => useDock.setState({ width: w })}
         onReset={() => useDock.setState({ width: DOCK_DEFAULT })}
         className={`absolute bottom-2 top-0 ${side === "right" ? "-left-2" : "-right-2"}`}

@@ -125,7 +125,7 @@ interface EditorState {
   /** The popover of the export capsule, which takes Export's place while an export runs. */
   exportPopover: boolean;
   panelTab: PanelTab;
-  /** The library opened over the preview from its rail, while the AI panel takes the library's room. */
+  /** The library opened from its rail, while the AI panel takes the library's room. */
   libraryOpen: boolean;
   ratioOpen: boolean;
   /** The home screen with every project, or the editor of the open project behind it. */
