@@ -7,6 +7,7 @@
 pub mod caption_place;
 pub mod clicks;
 pub mod covered;
+mod cutout;
 pub mod enhance;
 pub mod eyes;
 pub mod florence;

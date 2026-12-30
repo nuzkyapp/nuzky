@@ -663,7 +663,7 @@ const PLAIN: ErrorWords = {
   VISION_UNAVAILABLE:
     "Faces and people can't be found on this computer. Covers still let you choose the frame and add text, and a clip's background stays None.",
   MODEL_MISSING: (detail) =>
-    detail.startsWith("person outline (rvm-mobilenetv3.onnx) not installed")
+    /^person (outline|recogniser) \(/.test(detail) && !detail.includes("subject mask")
       ? "The background needs the person model. Download it in the clip's Background section."
       : detail.startsWith("object model")
         ? "Cutting out an object needs its model. Download it in the clip's Cut out object section."

@@ -110,9 +110,9 @@ fn on_person(x: f32, y: f32) -> bool {
 /// Makes what the project's clips need before they show their looks, with stand-ins for the models.
 fn prepare(cache: &Path, project: &Project) -> Result<()> {
     for (asset, chunks) in matte::missing(cache, project) {
-        let mut person = |_: &[u8], (w, h): (u32, u32), _: bool| {
+        let mut person = |pictures: &[Vec<u8>], (w, h): (u32, u32), _: bool| {
             let at = |i: u32| on_person((i % w) as f32 / w as f32, (i / w) as f32 / h as f32);
-            Ok((0..w * h).map(|i| at(i) as u8 as f32).collect())
+            Ok(vec![(0..w * h).map(|i| at(i) as u8 as f32).collect(); pictures.len()])
         };
         matte::prepare(cache, &asset, &chunks, &mut person, &mut |_| Ok(()))?;
     }

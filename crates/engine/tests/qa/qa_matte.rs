@@ -84,6 +84,17 @@ fn stand_in(rgba: &[u8], (width, _): (u32, u32), _first: bool) -> anyhow::Result
         .collect())
 }
 
+type Outlines = anyhow::Result<Vec<Vec<f32>>>;
+
+/// The person model as the engine calls it, of one that looks at each picture on its own.
+fn one_by_one(
+    mut model: impl FnMut(&[u8], (u32, u32), bool) -> anyhow::Result<Vec<f32>>,
+) -> impl FnMut(&[Vec<u8>], (u32, u32), bool) -> Outlines {
+    move |pictures, size, first| {
+        pictures.iter().enumerate().map(|(i, picture)| model(picture, size, first && i == 0)).collect()
+    }
+}
+
 fn project_with(asset: &Asset, background: Background) -> Project {
     let mut project = Project::new("matte");
     (project.canvas.width, project.canvas.height) = (W, H);
@@ -98,7 +109,7 @@ fn project_with(asset: &Asset, background: Background) -> Project {
 
 fn prepare(cache: &Path, project: &Project) {
     for (asset, chunks) in matte::missing(cache, project) {
-        matte::prepare(cache, &asset, &chunks, &mut stand_in, &mut |_| Ok(())).unwrap();
+        matte::prepare(cache, &asset, &chunks, &mut one_by_one(stand_in), &mut |_| Ok(())).unwrap();
     }
 }
 
@@ -106,7 +117,7 @@ fn prepare(cache: &Path, project: &Project) {
 fn glance(cache: &Path, project: &Project, times: &[i64]) {
     for file in matte::missing_at(cache, project, times) {
         for at in file.at_us {
-            matte::glance(cache, &file.asset, at, &mut stand_in, &mut || Ok(())).unwrap();
+            matte::glance(cache, &file.asset, at, &mut one_by_one(stand_in), &mut || Ok(())).unwrap();
         }
     }
     assert!(matte::missing_at(cache, project, times).is_empty());
@@ -216,11 +227,11 @@ fn a_glance_at_an_empty_moment_does_not_say_that_nobody_is_in_the_file() {
         frames += 1;
         if frames == 5 {
             let mut empty = |rgba: &[u8], _, _| Ok(vec![0.0; rgba.len() / 4]);
-            matte::glance(&cache, &asset, 2_500_000, &mut empty, &mut || Ok(())).unwrap();
+            matte::glance(&cache, &asset, 2_500_000, &mut one_by_one(&mut empty), &mut || Ok(())).unwrap();
         }
         stand_in(rgba, size, first)
     };
-    matte::prepare(&cache, &asset, &BTreeSet::from([0]), &mut model, &mut |_| Ok(())).unwrap();
+    matte::prepare(&cache, &asset, &BTreeSet::from([0]), &mut one_by_one(&mut model), &mut |_| Ok(())).unwrap();
     assert!(!matte::nobody(&cache, &asset.path));
 }
 
@@ -293,10 +304,10 @@ fn only_the_chunks_clips_show_are_made_and_every_frame_finds_its_matte() {
             &cache,
             &asset,
             &chunks,
-            &mut |rgba, size, first| {
+            &mut one_by_one(|rgba, size, first| {
                 decoded += 1;
                 stand_in(rgba, size, first)
-            },
+            }),
             &mut |_| Ok(()),
         )
         .unwrap();
@@ -418,7 +429,10 @@ fn the_preview_and_a_new_export_show_the_same_matte_whatever_order_chunks_are_ma
                 let k = if seen == 1 { 0.5 } else { 1.0 };
                 Ok(stand_in(rgba, size, first)?.into_iter().map(|a| a * k).collect())
             };
-            matte::prepare(&cache, &asset, &step.iter().copied().collect(), &mut model, &mut |_| Ok(())).unwrap();
+            matte::prepare(&cache, &asset, &step.iter().copied().collect(), &mut one_by_one(&mut model), &mut |_| {
+                Ok(())
+            })
+            .unwrap();
             let mut export = Renderer::new().unwrap();
             export.use_mattes(cache.clone(), Pending::Fail);
             for &t in &times {

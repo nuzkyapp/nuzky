@@ -75,6 +75,15 @@ pub const MATTING: Model = Model {
     sha256: "88d4531297118f595bf2fd60f6f566aec2e559393802d1f436c380f0cbbd2828",
 };
 
+/// RF-DETR-Seg Nano, Apache-2.0, Roboflow, quantised to 8 bits by Younicorn: finds people and everyday things.
+pub const PEOPLE: Model = Model {
+    file: "rf-detr-seg-nano-int8.onnx",
+    label: "person recogniser",
+    url: "https://huggingface.co/Younicorn/rf-detr-seg-nano-ONNX/resolve/23de68c72e31ae35373be9a4f5b582a03097c987/onnx/model_int8.onnx",
+    size: 38_429_802,
+    sha256: "fcfc08a52ada899fa3af735fc8f7855e1655b93442e1e36a77e72dbc95e2f657",
+};
+
 /// BiRefNet_lite, MIT, exported by scripts/convert-birefnet.py with native `DeformConv`: the
 /// onnx-community export needed 6-7 GB and 7 s a frame, this one about 2 GB and 2 s. Too large for
 /// a file in git, so it is a release asset of the models repository.
@@ -219,9 +228,9 @@ pub const OBJECT: &[Model] = &[OBJECT_ENCODER, OBJECT_DECODER, OBJECT_ATTENTION,
 /// What choosing thumbnail frames reads.
 pub const FRAMES: &[Model] = &[YUNET, FACE_MESH, BLENDSHAPES, SELFIE];
 /// What cutting the person out of every frame for a clip's background reads.
-pub const BACKGROUND: &[Model] = &[MATTING];
+pub const BACKGROUND: &[Model] = &[MATTING, PEOPLE];
 /// What putting the person of the footage, with what they hold, into a 3D scene reads.
-pub const PERSON: &[Model] = &[MATTING, YUNET, BIREFNET];
+pub const PERSON: &[Model] = &[MATTING, PEOPLE, YUNET, BIREFNET];
 /// What measuring the eyes for a clip's eye contact and foreseeing how a cut looks read.
 pub const EYES: &[Model] = &[YUNET, FACE_MESH];
 /// What following a face to reframe clips reads.
