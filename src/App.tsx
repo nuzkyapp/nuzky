@@ -508,11 +508,13 @@ function useBackendEvents() {
           several = media.length > 1;
           carried = { files: p.paths.length, taken: media.filter((path) => mediaKind(path) !== "audio").length };
         }
-        const onChat = p.type !== "leave" && overChat(p.position.x / dpr, p.position.y / dpr);
+        // A drag without files, such as of selected text, is none of the chat's.
+        const onChat = p.type !== "leave" && carried.files > 0 && overChat(p.position.x / dpr, p.position.y / dpr);
         if (p.type === "enter" || p.type === "over") {
           // One place at a time shows that it takes the files.
           useEditor.setState({ fileDrag: hasMedia && !onChat ? { x: p.position.x / dpr, y: p.position.y / dpr, kind: single, several } : null });
-          if (onChat !== !!useAgent.getState().fileDrop) useAgent.setState({ fileDrop: onChat ? carried : null });
+          const fileDrop = onChat ? carried.taken : null;
+          if (fileDrop !== useAgent.getState().fileDrop) useAgent.setState({ fileDrop });
         } else {
           useEditor.setState({ fileDrag: null });
           useAgent.setState({ fileDrop: null });

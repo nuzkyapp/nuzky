@@ -119,8 +119,8 @@ interface AgentState {
   attachments: Attachment[];
   /** Attachments still being read, which the message waits for. */
   attaching: number;
-  /** Files dragged over the chat: how many, and how many of them it takes. */
-  fileDrop: { files: number; taken: number } | null;
+  /** How many of the files dragged over the chat it takes; null while none are over it. */
+  fileDrop: number | null;
   /** What the last message was about, so a choice or Try again stays on it. */
   about: AiAbout;
   /** Context chips the user removed from the next message. */

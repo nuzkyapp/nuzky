@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ChevronLeft, ChevronRight, Film, Image as ImageIcon, Loader2, X } from "lucide-react";
-import { attachmentPicture, detach, type Attachment } from "../../lib/agent";
+import { AlertCircle, ChevronLeft, ChevronRight, Film, Image as ImageIcon, Loader2, X } from "lucide-react";
+import { attachmentPicture, detach, useAgent, type Attachment } from "../../lib/agent";
 import { formatLength } from "../../lib/time";
 import { IconButton } from "../ui";
 
@@ -14,10 +14,24 @@ interface Look {
   at: number;
   /** The picture it was opened from, which takes the focus back. */
   from: HTMLElement;
+  /** From the draft, where `Delete` takes it off. */
+  draft: boolean;
+  /** Each opening takes the keyboard, and stepping through leaves it where it is. */
+  opened: number;
   bottom: number;
 }
 
-const Looks = createContext<{ look: Look | null; show: (list: Attachment[], at: number, from: HTMLElement) => void }>({ look: null, show: () => {} });
+const Looks = createContext<{ look: Look | null; show: (list: Attachment[], at: number, from: HTMLElement) => void; close: () => void }>({ look: null, show: () => {}, close: () => {} });
+
+/** Takes an attachment off the draft; the keyboard goes to the one beside it, or to the field after the last. */
+function takeOff(tile: HTMLElement, path: string) {
+  const place = tile.parentElement!;
+  const beside = (place.nextElementSibling ?? place.previousElementSibling)?.querySelector<HTMLElement>("[data-attachment]");
+  (beside ?? tile.closest("[data-spot=ai-field]")?.querySelector("textarea"))?.focus();
+  detach(path);
+}
+
+const deletes = (e: KeyboardEvent) => e.key === "Delete" || e.key === "Backspace";
 
 const kindName = (a: Attachment) => (a.kind === "video" ? "Video" : "Picture");
 
@@ -25,19 +39,23 @@ const kindName = (a: Attachment) => (a.kind === "video" ? "Video" : "Picture");
 export function AttachmentLooks({ children }: { children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   const [look, setLook] = useState<Look | null>(null);
+  const close = () => setLook(null);
+  const draft = useAgent((s) => s.attachments);
+  const adding = useAgent((s) => s.attaching > 0 || s.fileDrop !== null);
+  const chat = useAgent((s) => s.chat);
+  // It shows a list as it was when opened, over a field of that height.
+  useEffect(close, [draft, adding, chat]);
   const show = (list: Attachment[], at: number, from: HTMLElement) => {
-    // The same picture again closes it.
-    if (look && look.from === from) return setLook(null);
     const area = box.current!.getBoundingClientRect();
     const field = box.current!.querySelector("[data-spot=ai-field]")?.getBoundingClientRect();
     const over = field ? area.bottom - field.top : 0;
-    setLook({ list, at, from, bottom: area.height - over < LOOK_ROOM ? 8 : over + 8 });
+    setLook({ list, at, from, draft: list === draft, opened: performance.now(), bottom: area.height - over < LOOK_ROOM ? 8 : over + 8 });
   };
   return (
-    <Looks.Provider value={{ look, show }}>
+    <Looks.Provider value={{ look, show, close }}>
       <div ref={box} className="relative flex min-h-0 flex-1 flex-col">
         {children}
-        {look && <LargerLook look={look} go={(at) => setLook({ ...look, at })} close={() => setLook(null)} />}
+        {look && <LargerLook look={look} go={(at) => setLook({ ...look, at })} close={close} />}
       </div>
     </Looks.Provider>
   );
@@ -48,7 +66,7 @@ function LargerLook({ look, go, close }: { look: Look; go: (at: number) => void;
   const { list, at, from } = look;
   const shown = list[at];
   const step = (by: number) => go((at + by + list.length) % list.length);
-  useEffect(() => card.current?.focus(), [from]);
+  useEffect(() => card.current?.focus(), [look.opened]);
   useEffect(() => {
     const down = (e: PointerEvent) => {
       const target = e.target as Element;
@@ -63,11 +81,13 @@ function LargerLook({ look, go, close }: { look: Look; go: (at: number) => void;
   };
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     const own = e.target === e.currentTarget;
-    if (e.key === "Escape" || (e.key === " " && own)) leave();
+    if (deletes(e)) {
+      if (look.draft) takeOff(from.parentElement!.parentElement!.children[at].querySelector("button")!, shown.path);
+    } else if (e.key === "Escape" || (e.key === " " && own)) leave();
     else if (e.key === "ArrowLeft" && list.length > 1) step(-1);
     else if (e.key === "ArrowRight" && list.length > 1) step(1);
     else return;
-    // The editor's own arrows and Space rest while it is open.
+    // The editor's own arrows, Space and Delete rest while it is open.
     e.preventDefault();
     e.stopPropagation();
   };
@@ -87,13 +107,19 @@ function LargerLook({ look, go, close }: { look: Look; go: (at: number) => void;
         <span className="min-w-0 flex-1 truncate font-medium text-secondary" title={shown.name}>
           {shown.name}
         </span>
-        {shown.durationUs ? <span className="tabular shrink-0 text-tertiary">{formatLength(shown.durationUs)}</span> : null}
+        {shown.kind === "video" && (
+          <span className="tabular flex shrink-0 items-center gap-1 text-tertiary" title="Video, shown as a still">
+            <Film size={12} />
+            {shown.durationUs ? formatLength(shown.durationUs) : null}
+          </span>
+        )}
         {list.length > 1 && (
           <span className="flex shrink-0 items-center">
             <IconButton label="Previous (←)" onClick={() => step(-1)} className="h-7 w-7" quiet>
               <ChevronLeft size={15} />
             </IconButton>
             <span className="tabular text-tertiary" role="status">
+              <span className="sr-only">{shown.name}, </span>
               {at + 1} of {list.length}
             </span>
             <IconButton label="Next (→)" onClick={() => step(1)} className="h-7 w-7" quiet>
@@ -125,12 +151,13 @@ function LargerPicture({ of }: { of: Attachment }) {
   return (
     <>
       {picture ? (
-        <img src={picture} alt="" className="max-h-[320px] min-h-0 w-full rounded-lg bg-stage object-contain" />
+        <img src={picture} alt="" draggable={false} className="max-h-[320px] min-h-0 w-full rounded-lg bg-stage object-contain" />
       ) : (
         <span className="flex h-40 items-center justify-center rounded-lg bg-stage text-muted">{failed ? <ImageIcon size={20} /> : <Loader2 size={18} className="animate-spin" />}</span>
       )}
       {failed && (
-        <p role="status" className="shrink-0 px-1.5 pt-1.5 text-[12px] text-muted">
+        <p role="status" className="flex shrink-0 items-center gap-1.5 px-1.5 pt-1.5 text-[12px] text-secondary">
+          <AlertCircle size={13} className="shrink-0 text-danger" />
           The file can't be read any more.
         </p>
       )}
@@ -139,37 +166,44 @@ function LargerPicture({ of }: { of: Attachment }) {
 }
 
 function Tile({ list, at, removable = false }: { list: Attachment[]; at: number; removable?: boolean }) {
-  const { look, show } = useContext(Looks);
+  const { look, show, close } = useContext(Looks);
+  const tile = useRef<HTMLButtonElement>(null);
   const a = list[at];
+  const open = look?.list === list && look.at === at;
+  // Going through them with the arrows keeps the shown one in sight.
+  useEffect(() => {
+    if (open && removable) tile.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [open, removable]);
   const length = a.kind === "video" && a.durationUs ? formatLength(a.durationUs) : null;
   return (
     <span className="group/tile relative h-10 w-10 shrink-0">
       <button
+        ref={tile}
         type="button"
         data-attachment
         aria-label={`${kindName(a)} ${a.name}`}
-        aria-expanded={!!look && look.list[look.at].path === a.path && look.list.includes(a)}
+        aria-expanded={open}
         title={a.name}
         onClick={(e) => {
           e.stopPropagation();
-          show(list, at, e.currentTarget);
+          if (open) close();
+          else show(list, at, e.currentTarget);
         }}
         onKeyDown={(e) => {
-          if (!removable || (e.key !== "Delete" && e.key !== "Backspace")) return;
+          if (!deletes(e)) return;
           // Not the selected clips, which the editor's Delete would take.
           e.preventDefault();
           e.stopPropagation();
-          e.currentTarget.closest<HTMLElement>("[data-spot=ai-field]")?.querySelector("textarea")?.focus();
-          detach(a.path);
+          if (removable) takeOff(e.currentTarget, a.path);
         }}
-        className="relative block h-full w-full overflow-hidden rounded-[7px] bg-raised"
+        className="relative block h-full w-full overflow-hidden rounded-[7px] bg-raised active:brightness-75"
       >
         {a.preview ? (
-          <img src={a.preview} alt="" className="h-full w-full object-cover" />
+          <img src={a.preview} alt="" draggable={false} className="h-full w-full object-cover" />
         ) : (
           <span className="flex h-full items-center justify-center text-muted">{a.kind === "video" ? <Film size={15} /> : <ImageIcon size={15} />}</span>
         )}
-        <span className="absolute inset-0 rounded-[7px] border border-white/10" />
+        <span className={`absolute inset-0 rounded-[7px] ${open ? "border-2 border-accent" : "border border-white/10 group-hover/tile:border-white/40"}`} />
         {a.kind === "video" && a.preview && (
           <span className="tabular absolute bottom-[3px] left-[3px] flex h-[14px] items-center rounded bg-black/70 px-[3px] text-[11px] leading-none font-medium text-white">
             {length && length.length <= 5 ? length : <Film size={10} />}
@@ -210,7 +244,7 @@ export function DraftAttachments({ attachments, adding }: { attachments: Attachm
       onWheel={(e) => {
         if (!e.deltaX) e.currentTarget.scrollLeft += e.deltaY;
       }}
-      className="no-scrollbar -my-1 -mr-2.5 -ml-1 flex gap-1.5 overflow-x-auto py-1 pr-2.5 pl-1"
+      className="no-scrollbar -my-1 -mr-2.5 -ml-1 flex scroll-px-1 gap-1.5 overflow-x-auto py-1 pr-2.5 pl-1"
     >
       {attachments.map((a, i) => (
         <Tile key={a.path} list={attachments} at={i} removable />
@@ -230,9 +264,10 @@ export function DraftAttachments({ attachments, adding }: { attachments: Attachm
 
 /** What went with a message, as one row of small pictures. */
 export function SentAttachments({ attachments }: { attachments: Attachment[] }) {
-  const { show } = useContext(Looks);
+  const { look, show, close } = useContext(Looks);
   const shown = attachments.length > SENT_MOST ? SENT_MOST - 1 : attachments.length;
   const more = attachments.length - shown;
+  const open = look?.list === attachments && look.at >= shown;
   return (
     <div role="group" aria-label="Attached" className="flex w-max gap-1">
       {attachments.slice(0, shown).map((a, i) => (
@@ -243,12 +278,13 @@ export function SentAttachments({ attachments }: { attachments: Attachment[] }) 
           type="button"
           data-attachment
           aria-label={`Show ${more} more`}
+          aria-expanded={open}
           title={attachments
             .slice(shown)
             .map((a) => a.name)
             .join("\n")}
-          onClick={(e) => show(attachments, shown, e.currentTarget)}
-          className="tabular h-10 w-10 shrink-0 rounded-[7px] bg-raised text-[12px] font-semibold text-secondary hover:bg-[#35353a]"
+          onClick={(e) => (open ? close() : show(attachments, shown, e.currentTarget))}
+          className={`tabular h-10 w-10 shrink-0 rounded-[7px] bg-raised text-[12px] font-semibold text-secondary hover:bg-[#35353a] active:brightness-75 ${open ? "border-2 border-accent" : ""}`}
         >
           +{more}
         </button>

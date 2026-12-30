@@ -1233,17 +1233,17 @@ async function pickAttachments() {
 
 /** Over the chat while files are dragged over it: that it takes them, or why it does not. */
 function FileDrop() {
-  const drop = useAgent((s) => s.fileDrop);
+  const taken = useAgent((s) => s.fileDrop);
   const agent = useAgent((s) => s.agent);
-  if (!drop) return null;
-  const refused = !seesPictures(agent) ? `${agentName(agent)} can't see pictures here` : drop.taken === 0 ? "The chat takes pictures and videos" : null;
+  if (taken === null) return null;
+  const refused = !seesPictures(agent) ? `${agentName(agent)} can't see pictures here` : taken === 0 ? "The chat takes pictures and videos" : null;
   return (
     <div
       data-testid="chat-drop"
       className={`pointer-events-none absolute inset-1.5 z-20 flex items-center justify-center rounded-[10px] border-2 ${refused ? "border-danger bg-danger/15" : "border-accent bg-accent/15"}`}
     >
       <span className="rounded-md bg-bg px-2 py-1 text-[12px] leading-tight font-semibold text-white">
-        {refused ?? (drop.taken === 1 ? "Attach to your message" : `Attach ${drop.taken} files to your message`)}
+        {refused ?? (taken === 1 ? "Attach to your message" : `Attach ${taken} files to your message`)}
       </span>
     </div>
   );
@@ -1312,7 +1312,7 @@ function Composer() {
     const team = s.status === "idle" ? undefined : s.items.findLast((it) => it.kind === "team" && it.endedAt === null);
     return team?.kind === "team" ? team.members.length : 0;
   });
-  const blocked = working ? steerBlocked() : sendBlocked();
+  const blocked = attaching ? "Wait until the attachment is added" : working ? steerBlocked() : sendBlocked();
 
   useLayoutEffect(() => {
     const el = field.current;
