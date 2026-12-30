@@ -88,7 +88,7 @@ pub struct Meter {
     recent: [f64; 4],
     steps: usize,
     blocks: Vec<f64>,
-    peak: TruePeak,
+    peak: Option<TruePeak>,
     true_peak: f32,
 }
 
@@ -107,9 +107,14 @@ impl Meter {
             recent: [0.0; 4],
             steps: 0,
             blocks: Vec::new(),
-            peak: TruePeak::new(),
+            peak: Some(TruePeak::new()),
             true_peak: 0.0,
         }
+    }
+
+    /// Leaves the true peak out, which takes most of the work.
+    pub(crate) fn without_peak() -> Self {
+        Self { peak: None, ..Self::new() }
     }
 
     pub fn push(&mut self, samples: &[f32]) {
@@ -118,7 +123,9 @@ impl Meter {
                 let y = high_pass.run(shelf.run(x as f64));
                 self.step_power += y * y;
             }
-            self.true_peak = self.true_peak.max(self.peak.push(frame));
+            if let Some(peak) = &mut self.peak {
+                self.true_peak = self.true_peak.max(peak.push(frame));
+            }
             self.step_frames += 1;
             if self.step_frames == STEP {
                 self.recent[self.steps % 4] = self.step_power;
@@ -138,8 +145,10 @@ impl Meter {
     /// Also the powers of the 400 ms blocks, one every 100 ms.
     pub(crate) fn finish_with_blocks(mut self) -> (Loudness, Vec<f64>) {
         // The last samples' oversampled peaks lie in the detector's delay.
-        for _ in 0..DELAY {
-            self.true_peak = self.true_peak.max(self.peak.push(&[0.0; CHANNELS]));
+        if let Some(peak) = &mut self.peak {
+            for _ in 0..DELAY {
+                self.true_peak = self.true_peak.max(peak.push(&[0.0; CHANNELS]));
+            }
         }
         (Loudness { integrated: gated(&self.blocks), true_peak: self.true_peak }, self.blocks)
     }

@@ -133,6 +133,16 @@ fn lay_out(card: &frame::Video, picture: &mut frame::Video) {
     }
 }
 
+/// The picture `f` in NV12 with its chroma in two planes, as the software decoder gives it.
+pub(crate) fn planar(f: &frame::Video) -> Result<frame::Video> {
+    let mut picture = frame::Video::new(Pixel::YUV420P, f.width(), f.height());
+    lay_out(f, &mut picture);
+    if unsafe { ff::ffi::av_frame_copy_props(picture.as_mut_ptr(), f.as_ptr()) } < 0 {
+        bail!("Cannot keep what the picture says about itself");
+    }
+    Ok(picture)
+}
+
 /// Whether two pictures have the same samples.
 fn same_picture(card: &frame::Video, software: &frame::Video) -> bool {
     let bytes = match (card.format(), software.format()) {

@@ -138,6 +138,16 @@ impl Whole {
     }
 }
 
+/// A frame of an export the GPU is drawing.
+pub(crate) struct Started {
+    draws: Vec<Draw>,
+    background: [f32; 4],
+    size: (u32, u32),
+    effects: Vec<(u64, String, String)>,
+    /// `None` when the GPU failed on it at once.
+    submitted: Option<crate::gpu::Submitted>,
+}
+
 pub struct Renderer {
     pub(crate) gpu: Gpu,
     pub(crate) text: TextRenderer,
@@ -317,6 +327,33 @@ fn upcoming(track: &Track, t_us: i64, reverse: bool) -> impl Iterator<Item = (&C
         let start = if main { transition_window(clip).map(|w| w.0).unwrap_or(clip.start_us) } else { clip.start_us };
         (video && start > t_us && start <= t_us + PREFETCH_US).then_some((clip, clip.start_us))
     })
+}
+
+/// Picture pixels per canvas pixel a graphic of `size` is drawn with to show `shown` times as large.
+fn graphic_scale(shown: f32, size: (f32, f32), max_side: u32) -> f32 {
+    let wanted = 2.0_f32.powf(shown.clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
+    wanted.min((max_side - 1) as f32 / size.0.max(size.1).max(1.0))
+}
+
+/// The graphics `which` picks at `t_us` with the time and the scale `render` draws their pictures at, `k` output pixels per
+/// canvas pixel.
+pub(crate) fn graphics_at(
+    project: &Project,
+    t_us: i64,
+    k: f32,
+    max_side: u32,
+    which: fn(&Clip) -> bool,
+) -> Vec<(&Clip, i64, f32)> {
+    let t_us = settled(project, t_us);
+    let shown = project.tracks.iter().flat_map(|track| visible_clips(track, t_us)).map(|visible| visible.clip);
+    shown
+        .filter(|clip| which(clip))
+        .filter_map(|clip| {
+            let pose = pose_at(clip, t_us);
+            let size = crate::graphics::frame(project, clip).filter(|_| !pose.hidden())?.size;
+            Some((clip, t_us, graphic_scale(k * pose.transform.scale, size, max_side)))
+        })
+        .collect()
 }
 
 /// `framing_at` with the crop and the masks where the clip's box shows them once its picture is flipped.
@@ -1166,6 +1203,71 @@ impl Renderer {
         playing: bool,
         stop: &AtomicBool,
     ) -> Result<Vec<u8>> {
+        let mut draws = self.draws_at(project, t_us, out_w, out_h, wait, playing, stop)?;
+        let started = Instant::now();
+        let frame = self.composite(out_w, out_h, parse_color(&project.canvas.background), &mut draws, stop);
+        self.drawing = started.elapsed();
+        frame
+    }
+
+    /// Starts drawing an export's frame, so the CPU prepares the next one while the GPU draws it. Frames are finished in
+    /// the order they were started.
+    pub(crate) fn start(
+        &mut self,
+        project: &Project,
+        t_us: i64,
+        (w, h): (u32, u32),
+        stop: &AtomicBool,
+    ) -> Result<Started> {
+        let draws = self.draws_at(project, t_us, w, h, Wait::Exact, true, stop)?;
+        let background = parse_color(&project.canvas.background);
+        self.gpu.compare = 0.0;
+        let submitted = match self.gpu.submit(w, h, background, &draws, stop) {
+            Ok(submitted) => Some(submitted),
+            Err(error) if matches!(error.downcast_ref(), Some(GpuFault::Stopped)) => {
+                self.stale_gpu = true;
+                return Err(error);
+            }
+            Err(error) if error.downcast_ref::<GpuFault>().is_some() => None,
+            Err(error) => return Err(error),
+        };
+        Ok(Started { draws, background, size: (w, h), effects: std::mem::take(&mut self.frame_effects), submitted })
+    }
+
+    /// The pixels of a frame `start` started. One the GPU failed on is drawn again as `render_until` draws it.
+    pub(crate) fn finish(&mut self, started: Started, stop: &AtomicBool) -> Result<Vec<u8>> {
+        let Started { mut draws, background, size: (w, h), effects, submitted } = started;
+        if let Some(submitted) = submitted.filter(|submitted| self.gpu.has(submitted)) {
+            match self.gpu.finish(submitted, Some(self.frame_limit), stop) {
+                Err(error) if matches!(error.downcast_ref(), Some(GpuFault::Stopped)) => {
+                    self.stale_gpu = true;
+                    return Err(error);
+                }
+                Err(error) if error.downcast_ref::<GpuFault>().is_some() => {
+                    log::warn!("Drawing a frame once more: {error:#}");
+                    self.renew_gpu()?;
+                }
+                done => return done,
+            }
+        }
+        let next = std::mem::replace(&mut self.frame_effects, effects);
+        let frame = self.composite(w, h, background, &mut draws, stop);
+        self.frame_effects = next;
+        frame
+    }
+
+    /// The layers of the frame at `t_us`, from the lowest up.
+    #[allow(clippy::too_many_arguments)]
+    fn draws_at(
+        &mut self,
+        project: &Project,
+        t_us: i64,
+        out_w: u32,
+        out_h: u32,
+        wait: Wait,
+        playing: bool,
+        stop: &AtomicBool,
+    ) -> Result<Vec<Draw>> {
         let t_us = settled(project, t_us);
         if self.stale_gpu {
             self.renew_gpu()?;
@@ -1341,10 +1443,7 @@ impl Renderer {
         let drawn: HashSet<usize> =
             draws.iter().flat_map(layers_of).map(|layer| Arc::as_ptr(&layer.image.data) as usize).collect();
         self.eye_fixed.retain(|_, [_, fixed]| drawn.contains(&(Arc::as_ptr(&fixed.data) as usize)));
-        let started = Instant::now();
-        let frame = self.composite(out_w, out_h, parse_color(&canvas.background), &mut draws, stop);
-        self.drawing = started.elapsed();
-        frame
+        Ok(draws)
     }
 
     /// Decoders of removed or relinked clips go at once, others after idling. Runs before drawing,
@@ -1760,9 +1859,7 @@ impl Renderer {
                 (self.solids[0].clone(), (0, false), Adjust::default(), Transfer::Sdr)
             }
             ClipContent::Graphic { scene, .. } => {
-                let wanted = 2.0_f32.powf((k * transform.scale).clamp(1.0 / 64.0, MAX_TEXT_SCALE).log2().ceil());
-                let fits = (self.gpu.max_texture_dimension() - 1) as f32 / size.0.max(size.1).max(1.0);
-                let scale = wanted.min(fits);
+                let scale = graphic_scale(k * transform.scale, size, self.gpu.max_texture_dimension());
                 let image = if crate::graphics::has_three(clip) {
                     let name = format!("the 3D part of {}", crate::graphics::name(scene));
                     let key = plugin_effects::seed(&format!("{name}{scene}")) as u64;
@@ -3399,6 +3496,35 @@ mod tests {
             })
             .unwrap();
         project
+    }
+
+    #[test]
+    fn frames_an_export_draws_ahead_come_out_whole_when_the_graphics_card_fails() {
+        let project = karaoke_project(Some("#ffe14d"));
+        let (size, stop) = ((270, 480), AtomicBool::new(false));
+        let times = [200_000, 500_000, 800_000, 1_100_000].map(|t| KARAOKE_START + t);
+        let mut renderer = Renderer::new().unwrap();
+        renderer.wait_for_effects();
+        let alone = times.map(|t| renderer.render(&project, t, size.0, size.1, Wait::Exact, true).unwrap());
+        assert!(alone.windows(2).all(|pair| pair[0] != pair[1]));
+        let failures: [fn(&mut Renderer); 3] = [
+            |_| {},
+            |renderer| renderer.lose_gpu(),
+            |renderer| {
+                renderer.set_export_limits(Duration::from_millis(200), Duration::from_secs(60));
+                renderer.hang_gpu(1);
+            },
+        ];
+        for (which, fail) in failures.into_iter().enumerate() {
+            let mut started = renderer.start(&project, times[0], size, &stop).unwrap();
+            fail(&mut renderer);
+            for (i, alone) in alone.iter().enumerate() {
+                let next = times.get(i + 1).map(|t| renderer.start(&project, *t, size, &stop).unwrap());
+                assert!(renderer.finish(started, &stop).unwrap() == *alone, "frame {i} after failure {which}");
+                let Some(next) = next else { break };
+                started = next;
+            }
+        }
     }
 
     /// Highlight yellow (#ffe14d, also where it fades into the black outline) and white text, by pixel index.

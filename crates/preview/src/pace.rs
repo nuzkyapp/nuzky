@@ -86,12 +86,14 @@ impl Pace {
 
     /// Learns from a frame played at `self.playing` with `interval` from one frame to the next.
     pub fn played(&mut self, drawn: Drawn, interval: Duration) {
-        let left = interval.mul_f32(SHARE).saturating_sub(drawn.whole.saturating_sub(drawn.gpu)).max(interval / 5);
+        // Half of the time is the card's whatever preparing took: fewer pixels would not bring such a frame in time.
+        let left = interval.mul_f32(SHARE).saturating_sub(drawn.whole.saturating_sub(drawn.gpu)).max(interval / 2);
         let at = self.playing;
         if drawn.gpu > left {
             (self.slow, self.steady) = (self.slow + 1, 0);
-            // One frame can be held up by other work on the computer; one far too late is not waited out twice.
-            if self.slow > 1 || drawn.gpu > left * 2 {
+            // One frame can be held up by other work on the computer; one the graphics card alone brings far too late is
+            // not waited out twice.
+            if self.slow > 1 || drawn.gpu > interval.mul_f32(SHARE * 2.0) {
                 if self.trying {
                     // The level before was in time.
                     (self.playing, self.late) = (at + 1, Some((at, drawn.effects.passes)));
@@ -180,6 +182,15 @@ mod tests {
         let levels = play(&mut Pace::default(), 900, 200.0, 3.0, steep);
         let late = levels.iter().filter(|&&level| level == 0).count();
         assert!((2..=7).contains(&late), "{late} of 900 frames were late");
+    }
+
+    #[test]
+    fn frames_that_took_long_to_prepare_leave_the_picture_sharp() {
+        let mut pace = Pace::default();
+        play(&mut pace, 30, 6.0, 2.0, as_told());
+        play(&mut pace, 1, 19.0, 41.0, as_told());
+        play(&mut pace, 1, 15.0, 32.0, as_told());
+        assert!(play(&mut pace, 60, 6.0, 2.0, as_told()).iter().all(|&level| level == 0));
     }
 
     #[test]

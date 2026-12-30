@@ -164,12 +164,12 @@ pub enum Missed {
 
 impl VideoWorker {
     pub fn spawn(path: PathBuf) -> Self {
-        Self::start(path.clone(), None, false, move || VideoDecoder::open(&path))
+        Self::start(path.clone(), None, false, move || VideoDecoder::open_for_export(&path))
     }
 
     /// For an HDR export, whose HDR frames it gives in 16-bit floats (`VideoDecoder::deep`).
     pub fn spawn_deep(path: PathBuf) -> Self {
-        Self::start(path.clone(), None, true, move || VideoDecoder::open(&path))
+        Self::start(path.clone(), None, true, move || VideoDecoder::open_for_export(&path))
     }
 
     /// For the preview, which jumps around the file (`VideoDecoder::open_for_seeking`).
@@ -361,7 +361,7 @@ fn run(
     let mut decoder = match open() {
         Ok(mut d) => {
             d.deep = deep;
-            d.activity = activity;
+            d.activity = activity.clone();
             d
         }
         Err(e) => {
@@ -422,6 +422,26 @@ fn run(
             (false, _, _) if each => decode_next(&mut decoder, size),
             (false, _, _) => decode_on(&mut decoder, want, size),
         };
+        let nothing = matches!(&result, Ok(Step::Piece { frames, .. }) if frames.is_empty());
+        if decoder.on_hardware() && (result.is_err() || nothing) && !activity.abandon.load(Ordering::Relaxed) {
+            let why = result.err().map_or("no picture came".into(), |e| format!("{e:#}"));
+            log::warn!("Decoding {} in software: {why}", path.display());
+            match VideoDecoder::open(&path) {
+                Ok(software) => {
+                    decoder = software;
+                    (decoder.deep, decoder.activity) = (deep, activity.clone());
+                    kept = Kept::default();
+                    // The new decoder starts at the file's start, not after the frames in the queue.
+                    shared.state.lock().unwrap().detached = true;
+                    continue;
+                }
+                Err(e) => {
+                    shared.state.lock().unwrap().error = Some(format!("{e:#}"));
+                    shared.cv.notify_all();
+                    continue;
+                }
+            }
+        }
         let mut st = shared.state.lock().unwrap();
         if st.shutdown {
             return;

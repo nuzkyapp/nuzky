@@ -615,6 +615,11 @@ impl Mixers {
         Self { mixers: std::iter::once(first).chain(others).collect(), ahead: Vec::new(), from: 0 }
     }
 
+    /// How many parts of the timeline are mixed at once.
+    pub(crate) fn count(&self) -> usize {
+        self.mixers.len()
+    }
+
     /// Mixes only the track at `place` of the project from now on (`Mixer::only`).
     pub(crate) fn only(&mut self, place: usize) {
         self.mixers.iter_mut().for_each(|mixer| mixer.only = Some(place));

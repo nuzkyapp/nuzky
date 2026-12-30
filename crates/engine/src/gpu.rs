@@ -1189,8 +1189,22 @@ struct Target {
     size: (u32, u32),
     texture: wgpu::Texture,
     view: wgpu::TextureView,
+    /// Buffers frames were read back through, for the next ones.
+    readbacks: Vec<wgpu::Buffer>,
+    padded_row: u32,
+}
+
+/// A frame the GPU draws while the CPU goes on.
+pub(crate) struct Submitted {
+    device: wgpu::Device,
+    size: (u32, u32),
     readback: wgpu::Buffer,
     padded_row: u32,
+    last: wgpu::SubmissionIndex,
+    mapped: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
+    own_shaders: bool,
+    hung: bool,
+    _drawing: crate::hold::Drawing,
 }
 
 /// What the frame being drawn has so far: its commands, the images it uses and how many textures of each pool.
@@ -1680,13 +1694,7 @@ impl Gpu {
             });
             let view = texture.create_view(&Default::default());
             let padded_row = (w * self.frame_texel_bytes()).div_ceil(256) * 256;
-            let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("readback"),
-                size: padded_row as u64 * h as u64,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            });
-            self.target = Some(Target { size: (w, h), texture, view, readback, padded_row });
+            self.target = Some(Target { size: (w, h), texture, view, readbacks: Vec::new(), padded_row });
         }
         self.target.as_ref().unwrap()
     }
@@ -2354,11 +2362,24 @@ impl Gpu {
         limit: Option<Duration>,
         stop: &AtomicBool,
     ) -> Result<Vec<u8>> {
+        let submitted = self.submit(w, h, background, layers, stop)?;
+        self.finish(submitted, limit, stop)
+    }
+
+    /// Hands the frame to the GPU, for `finish` to wait for.
+    pub(crate) fn submit(
+        &mut self,
+        w: u32,
+        h: u32,
+        background: [f32; 4],
+        layers: &[Draw],
+        stop: &AtomicBool,
+    ) -> Result<Submitted> {
         let max = self.max_texture_dimension();
         if w > max || h > max {
             bail!("This resolution is larger than your GPU supports (max {max} px)");
         }
-        let Some(_drawing) = crate::hold::drawing(stop) else { return Err(GpuFault::Stopped.into()) };
+        let Some(drawing) = crate::hold::drawing(stop) else { return Err(GpuFault::Stopped.into()) };
         let hung = self.hung_frames > 0;
         self.hung_frames = self.hung_frames.saturating_sub(1);
         for _ in 1..self.repeats {
@@ -2366,7 +2387,17 @@ impl Gpu {
             self.queue.submit(Some(encoder.finish()));
         }
         let (mut encoder, own_shaders) = self.encode(w, h, background, layers)?;
-        let target = self.target.as_ref().expect("encoding a frame makes its target");
+        let device = self.device.clone();
+        let target = self.target.as_mut().expect("encoding a frame makes its target");
+        let padded_row = target.padded_row;
+        let readback = target.readbacks.pop().unwrap_or_else(|| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("readback"),
+                size: padded_row as u64 * h as u64,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            })
+        });
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &target.texture,
@@ -2375,23 +2406,38 @@ impl Gpu {
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
-                buffer: &target.readback,
+                buffer: &readback,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(target.padded_row),
+                    bytes_per_row: Some(padded_row),
                     rows_per_image: None,
                 },
             },
             wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        self.queue.submit(Some(encoder.finish()));
-
-        let slice = target.readback.slice(..);
-        let (tx, rx) = std::sync::mpsc::channel();
-        slice.map_async(wgpu::MapMode::Read, move |r| {
+        let last = self.queue.submit(Some(encoder.finish()));
+        let (tx, mapped) = std::sync::mpsc::channel();
+        readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             tx.send(r).ok();
         });
-        wait(&self.device, hung, limit, stop)?;
+        Ok(Submitted { device, size: (w, h), readback, padded_row, last, mapped, own_shaders, hung, _drawing: drawing })
+    }
+
+    /// Whether `submitted` was handed to this device, not to one it took over from.
+    pub(crate) fn has(&self, submitted: &Submitted) -> bool {
+        self.device == submitted.device
+    }
+
+    /// The pixels of a frame `submit` handed to this device.
+    pub(crate) fn finish(
+        &mut self,
+        submitted: Submitted,
+        limit: Option<Duration>,
+        stop: &AtomicBool,
+    ) -> Result<Vec<u8>> {
+        let Submitted { size: (w, h), readback, padded_row, last, mapped, own_shaders, hung, .. } = &submitted;
+        let (w, h, own_shaders) = (*w, *h, *own_shaders);
+        wait(&self.device, last, *hung, limit, stop)?;
         if let Some(why) = self.lost.lock().unwrap().clone() {
             return Err(GpuFault::Lost(why).into());
         }
@@ -2399,7 +2445,7 @@ impl Gpu {
         if !errors.is_empty() {
             return Err(GpuFault::Error(errors.join("; ")).into());
         }
-        let mapped = rx.recv_timeout(limit.unwrap_or(Duration::from_secs(60)));
+        let mapped = mapped.recv_timeout(limit.unwrap_or(Duration::from_secs(60)));
         let mapped = mapped.map_err(|_| GpuFault::Lost("no answer from the GPU".into()))?;
         if mapped.is_err() && own_shaders {
             return Err(GpuFault::Lost("the frame could not be read back".into()).into());
@@ -2408,13 +2454,16 @@ impl Gpu {
         let row = (w * self.frame_texel_bytes()) as usize;
         let mut out = Vec::with_capacity(row * h as usize);
         {
-            let data = slice.get_mapped_range().context("Reading back the frame failed")?;
+            let data = readback.slice(..).get_mapped_range().context("Reading back the frame failed")?;
             for y in 0..h as usize {
-                let start = y * target.padded_row as usize;
+                let start = y * *padded_row as usize;
                 out.extend_from_slice(&data[start..start + row]);
             }
         }
-        target.readback.unmap();
+        readback.unmap();
+        if let Some(target) = self.target.as_mut().filter(|target| target.size == (w, h)) {
+            target.readbacks.push(submitted.readback);
+        }
         self.drew = true;
         if self.hdr {
             half_to_u16(&mut out);
@@ -2579,8 +2628,14 @@ fn half_to_u16(bytes: &mut [u8]) {
     }
 }
 
-/// Waits for the frame submitted to `device`, looking at `stop` every `WAIT_SLICE`.
-fn wait(device: &wgpu::Device, hung: bool, limit: Option<Duration>, stop: &AtomicBool) -> Result<()> {
+/// Waits for the frame submitted to `device` as `last`, looking at `stop` every `WAIT_SLICE`.
+fn wait(
+    device: &wgpu::Device,
+    last: &wgpu::SubmissionIndex,
+    hung: bool,
+    limit: Option<Duration>,
+    stop: &AtomicBool,
+) -> Result<()> {
     let started = Instant::now();
     loop {
         if stop.load(Ordering::Relaxed) {
@@ -2591,7 +2646,7 @@ fn wait(device: &wgpu::Device, hung: bool, limit: Option<Duration>, stop: &Atomi
         if hung {
             std::thread::sleep(slice);
         } else {
-            match device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(slice) }) {
+            match device.poll(wgpu::PollType::Wait { submission_index: Some(last.clone()), timeout: Some(slice) }) {
                 Err(wgpu::PollError::Timeout) => {}
                 polled => return polled.map(drop).context("GPU poll failed"),
             }
