@@ -6,6 +6,7 @@
 
 mod devices;
 mod link;
+mod picture;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -54,13 +55,12 @@ const PAGE_STALE: &str = "This sign-in page is out of date. Go back to Nuzky and
 #[serde(tag = "state", rename_all = "camelCase")]
 pub enum Status {
     /// `email`: the account signed in to before, when there was one.
-    SignedOut {
-        email: Option<String>,
-        notice: Option<Notice>,
-    },
+    SignedOut { email: Option<String>, notice: Option<Notice> },
     SignedIn {
         email: String,
         name: Option<String>,
+        /// The picture of a Google account, as a data URL.
+        picture: Option<String>,
     },
 }
 
@@ -201,7 +201,7 @@ impl Account {
         if renew && tokens.expires_at <= now() + RENEW_BEFORE && !self.refresh(&mut reg, tokens)? {
             return Ok(signed_out(reg.email, Some(Notice::Ended)));
         }
-        Ok(signed_in(reg))
+        Ok(self.signed_in(reg))
     }
 
     /// False once the server refused the refresh token, which is then removed. The name and email
@@ -218,6 +218,7 @@ impl Account {
                     Ok(who) if reg.subject.as_deref() == Some(who.sub.as_str()) => {
                         reg.email = Some(who.email);
                         reg.name = who.name;
+                        reg.picture = self.keep_picture(&http, reg.picture.take(), who.picture);
                         reg.save(&self.dir)?;
                     }
                     Ok(_) => log::warn!("The Nuzky account server named another account after renewing"),
@@ -227,6 +228,7 @@ impl Account {
             }
             Err(TokenError::Refused { code, .. }) if UNUSABLE_REFRESH.contains(&code.as_str()) => {
                 self.vault.delete(reg.entry())?;
+                picture::remove(&self.dir);
                 Ok(false)
             }
             Err(error) => {
@@ -345,16 +347,21 @@ impl Account {
             let mut reg = Registration::load_or_create(&self.dir)?;
             let replaced = self.vault.load::<Tokens>(reg.entry()).ok().flatten();
             self.vault.save(reg.entry(), &tokens)?;
+            if reg.subject.as_ref() != Some(&who.sub) {
+                picture::remove(&self.dir);
+                reg.picture = None;
+            }
             reg.subject = Some(who.sub);
             reg.email = Some(who.email);
             reg.name = who.name;
+            reg.picture = self.keep_picture(&http, reg.picture.take(), who.picture);
             reg.save(&self.dir)?;
             (reg, replaced)
         };
         if let Some(old) = replaced {
             nuzky_oauth::revoke(&http, &self.url(REVOKE), CLIENT_ID, &old.refresh_token, NAME);
         }
-        Ok(signed_in(reg))
+        Ok(self.signed_in(reg))
     }
 
     /// Ends the session on the server and removes the tokens. The email stays, so Settings can say
@@ -373,6 +380,7 @@ impl Account {
             }
         };
         self.vault.delete(reg.entry())?;
+        picture::remove(&self.dir);
         Ok(signed_out(reg.email, (!revoked).then_some(Notice::NotRevoked)))
     }
 
@@ -381,7 +389,8 @@ impl Account {
         let _lock = lock(&self.dir)?;
         if let Some(reg) = Registration::load(&self.dir) {
             self.vault.delete(reg.entry())?;
-            Registration { subject: None, email: None, name: None, ..reg }.save(&self.dir)?;
+            picture::remove(&self.dir);
+            Registration { subject: None, email: None, name: None, picture: None, ..reg }.save(&self.dir)?;
         }
         Ok(signed_out(None, None))
     }
@@ -542,6 +551,16 @@ impl Account {
         Ok(Some((subject, tokens.access_token)))
     }
 
+    /// The phone shows no picture, so it asks Google for none.
+    fn keep_picture(&self, http: &ureq::Agent, kept: Option<String>, asked: Option<String>) -> Option<String> {
+        picture::keep(http, &self.dir, &self.issuer, kept, asked.filter(|_| !self.phone))
+    }
+
+    fn signed_in(&self, reg: Registration) -> Status {
+        let picture = reg.picture.and_then(|_| picture::read(&self.dir));
+        Status::SignedIn { email: reg.email.unwrap_or_default(), name: reg.name, picture }
+    }
+
     fn url(&self, path: &str) -> String {
         format!("{}{path}", self.issuer)
     }
@@ -559,6 +578,9 @@ struct Registration {
     email: Option<String>,
     #[serde(default)]
     name: Option<String>,
+    /// The web address of the picture kept beside this file.
+    #[serde(default)]
+    picture: Option<String>,
 }
 
 impl Registration {
@@ -592,8 +614,13 @@ impl Registration {
             !Self::path(dir).exists(),
             "Nuzky can't read account.json in its data folder, so it doesn't replace it. Check that the folder is readable."
         );
-        let reg =
-            Self { host_id: format!("urn:uuid:{}", uuid::Uuid::new_v4()), subject: None, email: None, name: None };
+        let reg = Self {
+            host_id: format!("urn:uuid:{}", uuid::Uuid::new_v4()),
+            subject: None,
+            email: None,
+            name: None,
+            picture: None,
+        };
         reg.save(dir)?;
         Ok(reg)
     }
@@ -642,6 +669,8 @@ struct UserInfo {
     email: String,
     #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
+    picture: Option<String>,
 }
 
 /// Who the access token belongs to, as the server says over TLS.
@@ -662,10 +691,6 @@ fn userinfo(http: &ureq::Agent, url: &str, access_token: &str) -> Result<UserInf
 /// Held while the sign-in is read or changed, so two windows never refresh the same rotating token.
 fn lock(dir: &Path) -> Result<fs::File> {
     nuzky_oauth::lock(dir, "account.lock", NAME)
-}
-
-fn signed_in(reg: Registration) -> Status {
-    Status::SignedIn { email: reg.email.unwrap_or_default(), name: reg.name }
 }
 
 fn signed_out(email: Option<String>, notice: Option<Notice>) -> Status {

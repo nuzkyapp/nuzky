@@ -178,7 +178,8 @@ def account(r):
                 and authorize['redirect_uri'][0].startswith('http://127.0.0.1:') and authorize['redirect_uri'][0].endswith('/auth/callback')
                 and 'provider' not in authorize and 'prompt' not in authorize, authorize)
         r.check("the browser ends on the server's page saying the sign-in worked",
-                "You're signed in" in (r.work / 'browser.html').read_text() and visits(r)[-1]['url'].endswith('/done'), visits(r)[-2:])
+                wait(lambda: (r.work / 'browser.html').exists() and "You're signed in" in (r.work / 'browser.html').read_text(), 5)
+                and visits(r)[-1]['url'].endswith('/done'), visits(r)[-2:])
         r.check('the keychain holds exactly the access and refresh tokens and their expiry',
                 set(stored(r)) == {'access_token', 'refresh_token', 'expires_at'})
         r.check('account.json keeps who signed in and no token',
@@ -239,14 +240,21 @@ def account(r):
                 google_authorize.get('provider') == ['google'] and google_authorize.get('prompt') == ['login']
                 and not any(v['status'] == 200 and urllib.parse.urlsplit(v['url']).path == '/sign-in' for v in visits(r)), visits(r))
         check_private(r, 'no token appears in the page or the logs after signing in with Google')
+        picture = "const p = document.querySelector(arguments[0] + ' [data-account-picture]'); return !!p && p.naturalWidth > 0"
+        r.check("the Google account's picture shows in place of the initial", wait(lambda: r.s.run(picture, PANE), 5))
         shot(r, 'signed-in-google')
+        close_settings(r)
+        r.s.run("[...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'Projects').click()")
+        r.check('and at the foot of the home screen, where Projects goes', wait(lambda: r.s.run(picture, '[data-account]'), 5))
+        shot(r, 'home-google')
+        r.s.run("window.__nuzky.store.setState({view: 'editor'})")
 
         r.check('Delete account on the account page succeeds', delete_in_browser(r) == 200)
-        close_settings(r)
         open_account(r)
         r.check("the next check ends a deleted account's sign-in and says so",
                 wait(lambda: 'Your sign-in ended. Sign in again to keep using your account.' in view(r).get('text', ''), 10)
                 and f'Last signed in as {GOOGLE}.' in view(r)['text'] and not stored(r), view(r))
+        r.check('its picture is gone from this computer', not (r.work / 'data/nuzky/account-picture').exists())
         shot(r, 'ended')
 
         browse(r, 'email')

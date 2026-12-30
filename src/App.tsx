@@ -633,12 +633,11 @@ async function startEditor() {
   useSandbox.setState({ allowPrograms: boot.allowPrograms });
   startUpdates(boot.version, boot.updateChecks, boot.updateWay, boot.updateNote);
   startTelemetry(boot.telemetry);
-  startWelcome(!boot.snapshot.recovery && !boot.startupNotice && !boot.crashed && useEditor.getState().view === "home");
   void checkYtdlp();
   shareLanguage();
   void followModel();
   void sayCardFailed();
-  resumeAtLaunch();
+  void resumeAtLaunch();
   // A warning stays until dismissed, so the reason a different project opened is not missed.
   // Once per launch: StrictMode and Try again can start the editor more than once.
   if (boot.startupNotice && !startupNoticeShown) {
@@ -658,6 +657,7 @@ async function startEditor() {
       action: sends ? { label: "Report a bug…", run: reportBug } : { label: "Send crash report", run: () => void sendReport() },
     });
   }
+  startWelcome();
 }
 
 /** Says once that a crash on the graphics card moved speech recognition to the processor, in this Nuzky, the CLI or an agent's server. */
@@ -774,7 +774,7 @@ export default function App() {
   const side = dock.open && (dock.mode === "left" || dock.mode === "right");
   const column = side ? dock.width + MARGIN : 0;
   const tabs = useEditor((s) => (s.snap?.timelines.length ?? 1) > 1);
-  const panes = paneLayout(usePanes(), win.w - column, win.h, dock.folded, side, tabs);
+  const panes = paneLayout(usePanes(), win.w - column, win.h, !dock.placed, side, tabs);
   useShortcuts();
   useBackendEvents();
   useUiContext();
@@ -818,9 +818,9 @@ export default function App() {
       {/* On the home screen at the grid's left edge, clear of the sidebar; in the editor over the library, clear of the rail, or with the
           library folded, over the timeline's start; always clear of a panel docked left. */}
       <Toasts
-        bottom={home || dock.folded ? 18 : panes.timeline + 18}
-        left={home ? 268 : introRuns ? MARGIN + 12 : (dock.open && dock.mode === "left" ? dock.width + MARGIN : 0) + (dock.folded || dock.libraryInline ? 18 : MARGIN + RAIL + GAP + 12)}
-        room={home || dock.folded ? undefined : panes.library + (dock.libraryInline ? RAIL + GAP : 0) - 24}
+        bottom={home || !dock.placed ? 18 : panes.timeline + 18}
+        left={home ? 268 : introRuns ? MARGIN + 12 : (dock.open && dock.mode === "left" ? dock.width + MARGIN : 0) + (!dock.placed || dock.libraryInline ? 18 : MARGIN + RAIL + GAP + 12)}
+        room={home || !dock.placed ? undefined : panes.library + (dock.libraryInline ? RAIL + GAP : 0) - 24}
       />
       <DisabledHint />
       <Tooltip />

@@ -85,7 +85,7 @@ def bilingual(r):
     r.check('Redo brings them back', wait(lambda: english(r) is not None, 5))
     en = english(r)
 
-    # Picking English in Languages makes the tab about English, which stays open over the preview beside the AI panel that
+    # Picking English in Languages makes the tab about English, which stays open beside the AI panel that
     # translated, as Translate was pressed there; Edit style shows an English caption in the inspector.
     r.s.run("document.querySelector('[role=radio][aria-label=\"English captions\"]').click()")
     picked = wait(lambda: r.s.run("return [...document.querySelectorAll('h3')].some((h) => h.textContent === 'Style · English')"), 5)

@@ -19,6 +19,10 @@ export type AccountStatus = {
   "state": "signedIn",
   email: string,
   name: string | null,
+  /**
+   * The picture of a Google account, as a data URL.
+   */
+  picture: string | null,
 };
 
 /**

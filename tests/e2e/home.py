@@ -513,14 +513,18 @@ def launcher_seed(r):
     make(r, 'croatia.nuzky', 'Croatia day 2', [FIXTURES / 'wide.mp4'], 2)
 
 
-@flow('launcher', 'Over the editor, Projects or Ctrl+K opens the launcher: open, start or find a project. Switching '
+@flow('launcher', 'Over the editor, Projects goes to the home screen and Ctrl+K opens the launcher: open, start or find a project. Switching '
       'while an agent edits asks whether to keep or undo its changes, and an agent holding a project shows it busy',
       before=launcher_seed)
 def launcher(r):
     r.check('the flow starts in the editor of the newest project', view(r)['view'] == 'editor' and view(r)['name'] == 'Talk to camera', view(r))
     if MACOS:
-        start = r.s.run(BAR_START, 'header button[title^="Projects"]')
+        start = r.s.run(BAR_START, 'header button[title="Go to all projects"]')
         r.check("Projects starts 16 px after the window's buttons", start == AFTER_WINDOW_BUTTONS, start)
+    click(r, 'Projects', 'header')
+    r.check('Projects goes to the home screen', wait(lambda: view(r)['view'] == 'home', 5) and not view(r)['launcher'], view(r))
+    r.key('Escape')
+    r.check('Esc goes back to the open project', wait(lambda: view(r)['view'] == 'editor', 5) and view(r)['name'] == 'Talk to camera', view(r))
     r.s.run(MAXIMIZED)
     r.s.run('document.activeElement?.blur()')
     r.key('k', ctrlKey=True)

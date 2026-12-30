@@ -48,7 +48,7 @@ export function setPane(pane: Pane, size: number | null) {
  * The sizes the panes get in an editor `editorW` wide (the window less a docked AI column) and a
  * window `h` high, and the most each may take now. When the preview would get under 340 px, the
  * inspector gives up space first, then the library; each gets its size back when there is room.
- * `folded`: the library is not beside the rail but opens over the preview, so `library` is the width
+ * `folded`: the library has no place beside the rail but opens over the preview, so `library` is the width
  * it opens at there and the inspector alone shares the room with the preview. `docked`: an AI column sits beside the
  * editor, so a gap rather than the window's margin separates them.
  */

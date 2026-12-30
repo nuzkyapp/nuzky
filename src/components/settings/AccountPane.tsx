@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, AlertTriangle, ArrowUpRight, Check, Laptop, Loader2, Mail, QrCode, RefreshCw, Scissors, Smartphone, UserRound } from "lucide-react";
-import { cancelSignIn, check, initial, loadOptions, manage, signIn, signOut, syncNow, useAccount } from "../../lib/account";
+import { cancelSignIn, check, loadOptions, manage, signIn, signOut, syncNow, useAccount } from "../../lib/account";
 import { openHistory } from "../../lib/history";
 import { syncedLabel } from "../../lib/revisions";
 import type { AccountStatus } from "../../lib/types";
@@ -10,6 +10,7 @@ import { THIS_COMPUTER } from "../../lib/system";
 import { when } from "../../lib/time";
 import { AppleLogo } from "../AppleLogo";
 import { GoogleLogo } from "../GoogleLogo";
+import { Avatar } from "../Avatar";
 import { Button } from "../ui";
 import { Group, Item } from "./parts";
 
@@ -196,9 +197,7 @@ function SignedIn({ status }: { status: Extract<AccountStatus, { state: "signedI
   return (
     <div className="flex flex-col gap-4">
       <div role="group" aria-label="Nuzky account" className={`flex min-h-[76px] items-center gap-3.5 p-4 ${CARD}`}>
-        <span aria-hidden="true" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full bg-avatar text-[18px] font-semibold text-white">
-          {initial(status)}
-        </span>
+        <Avatar status={status} className="size-11 text-[18px]" />
         <div className="flex min-w-0 flex-1 flex-col gap-[3px]">
           <span className="truncate text-[15px] font-semibold text-fg" title={status.name ?? status.email}>
             {status.name ?? status.email}

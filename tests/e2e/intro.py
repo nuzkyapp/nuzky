@@ -79,8 +79,11 @@ def intro(r):
     r.key('Escape')
     r.check('Esc shows the whole editor with the cut in it', wait(lambda: state(r)['state'] == 'skipped', 3) and state(r)['clips'] == 2 and 'Export' in state(r)['text'], state(r))
     r.check('Back to intro goes on at the same step', click(r, 'Back to intro') and at(r, 'rest', 5), state(r))
+    r.s.run('window.__nuzky.newProjectFromMedia([arguments[0]])', str(FIXTURES / 'portrait.mp4'))
+    r.check('another project opens without the intro', wait(lambda: state(r)['step'] is None and state(r)['clips'] == 1, 10), state(r))
+    r.wait_saved()
     relaunch(r)
-    r.check('so does the next launch', at(r, 'rest') and state(r)['clips'] == 2, state(r))
+    r.check('the next launch goes back to the intro, though the other project was used last', at(r, 'rest') and state(r)['clips'] == 2, state(r))
     kept = state(r)['seconds']
     r.s.run("document.querySelectorAll('[data-pause-button]')[0].click()")
     r.check('a click keeps a pause', wait(lambda: 'Cut the other one' in state(r)['text'], 3), state(r)['text'][:600])

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { GAP, MARGIN, PANE_MIN, PREVIEW_MIN, RAIL, TOP_BAR } from "./layout";
+import { useEditor } from "./store";
 
 /** Where the AI panel sits: a full-height column at either edge, sharing the inspector's column, or floating. */
 export type DockMode = "right" | "left" | "inspector" | "float";
@@ -15,11 +16,11 @@ const FLOAT_MIN_W = 300;
 const FLOAT_MIN_H = 320;
 /**
  * The editor beside a docked panel: the window's margin, the rail, a 300 px inspector, the narrowest preview, and the gaps,
- * the last one before the panel; the library opens over the preview. The cover editor, reels and the voiceover keep the
- * library's pane beside the rail, so the editor needs that much more while one of them shows.
+ * the last one before the panel. The library's pane beside the rail needs that much more: an open library without it opens
+ * over the preview, and the cover editor, reels and the voiceover always keep it.
  */
 const EDITOR_MIN = MARGIN + RAIL + PANE_MIN.inspector + PREVIEW_MIN + 3 * GAP;
-const LIBRARY_INLINE = PANE_MIN.library + GAP;
+const LIBRARY_ROOM = PANE_MIN.library + GAP;
 
 type Saved = { open: boolean; mode: DockMode; width: number; float: Rect };
 /** `libraryInline`: the cover editor, reels or the voiceover take the library's pane, which then stays beside the rail (LeftPanel keeps it). */
@@ -69,13 +70,16 @@ export function togglePanel() {
   requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-spot=ai-field] textarea")?.focus());
 }
 
-/** The widest a docked column can be in this window, or null when a column does not fit at all. */
-export function dockMax(windowW: number): number | null {
-  const room = windowW - EDITOR_MIN - (useDock.getState().libraryInline ? LIBRARY_INLINE : 0) - MARGIN;
+/** The widest a docked column can be in this window, or null when a column does not fit at all. `library`: beside the open library. */
+export function dockMax(windowW: number, library = false): number | null {
+  const room = windowW - EDITOR_MIN - (library || useDock.getState().libraryInline ? LIBRARY_ROOM : 0) - MARGIN;
   return room < DOCK_MIN ? null : Math.min(DOCK_MAX, room);
 }
 
-export const clampWidth = (w: number, windowW: number) => Math.round(Math.max(DOCK_MIN, Math.min(dockMax(windowW) ?? DOCK_MIN, w)));
+/** The widest the column gets now: it makes room for an open library that fits beside it. */
+export const columnMax = (windowW: number, library = false) => (library ? dockMax(windowW, true) : null) ?? dockMax(windowW) ?? DOCK_MIN;
+
+export const clampWidth = (w: number, windowW: number, library = false) => Math.round(Math.max(DOCK_MIN, Math.min(columnMax(windowW, library), w)));
 
 /** Keeps a floating panel inside the window, at least its minimum size, with its header reachable. */
 export function clampFloat(r: Rect, windowW = window.innerWidth, windowH = window.innerHeight): Rect {
@@ -110,17 +114,22 @@ export function showInspector() {
 export function useDockLayout() {
   const { open, mode, width, float, column, libraryInline } = useDock();
   const { w, h } = useWindowSize();
+  const library = useEditor((s) => s.libraryOpen);
   const shown = shownMode(mode, w);
+  const folded = open && shown !== "float" && !libraryInline;
+  const fits = shown === "inspector" || dockMax(w, true) !== null;
   return {
     open,
     mode: shown,
-    width: clampWidth(width, w),
+    width: clampWidth(width, w, library),
     float: clampFloat(float, w, h),
     sideFits: dockMax(w) !== null,
     column,
     libraryInline,
-    /** Docked, the AI takes the library's room: the library opens over the preview from its rail. */
-    folded: open && shown !== "float" && !libraryInline,
+    /** Docked, the AI takes the library's room: the library folds into its rail and opens from it. */
+    folded,
+    /** The library's pane has a place beside the rail; folded, it does while open where there is room, and else opens over the preview. */
+    placed: !folded || (library && fits),
   };
 }
 

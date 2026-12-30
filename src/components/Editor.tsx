@@ -65,12 +65,13 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
               width={panes.library}
               max={panes.max.library}
               folded={dock.folded}
+              over={!dock.placed}
               onResize={(w) => setPane("library", w)}
               onReset={() => setPane("library", null)}
             />
             </Arrive>
             )}
-            {!intro && !dock.folded && (
+            {!intro && dock.placed && (
               <Splitter
                 what="library"
                 axis="x"

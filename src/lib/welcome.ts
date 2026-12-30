@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { AgentId } from "./agent";
 import { usedBefore } from "./launch";
+import { useEditor } from "./store";
 import { stored } from "./stored";
 
 /**
@@ -59,9 +60,28 @@ useWelcome.subscribe(({ seen, step, reached, played, ai, veteran }) => localStor
 
 export const stepIndex = (step: WelcomeStep) => WELCOME_STEPS.indexOf(step);
 
-/** Opens setup where it was left, unless it was seen or something more urgent is on screen; then the next quiet launch opens it. */
-export function startWelcome(quiet: boolean) {
-  if (quiet && !useWelcome.getState().seen) useWelcome.setState({ open: true, again: false });
+/** The home screen shows, with nothing on it to answer first: a recovered project, or a warning or an error not dismissed yet. */
+const homeIsQuiet = () => {
+  const { snap, view, toasts } = useEditor.getState();
+  return view === "home" && !!snap && !snap.recovery && !toasts.some((t) => t.kind === "warning" || t.kind === "error");
+};
+
+let waits = false;
+
+/** Opens setup where it was left, at every launch until it was finished or skipped, as soon as the home screen is quiet. */
+export function startWelcome() {
+  const open = () => {
+    const { seen, open } = useWelcome.getState();
+    if (!seen && !open && homeIsQuiet()) useWelcome.setState({ open: true, again: false });
+    return seen || useWelcome.getState().open;
+  };
+  if (open() || waits) return;
+  waits = true;
+  const off = useEditor.subscribe(() => {
+    if (!open()) return;
+    waits = false;
+    off();
+  });
 }
 
 /** Runs setup from its first step again. */
