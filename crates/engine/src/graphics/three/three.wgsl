@@ -365,8 +365,9 @@ fn nuzky_surface(in: nuzky_vertex) -> Surface {
     s.emissive = s.color * in.edge.w;
     // Grain: tiny unevenness of the surface, which is what tells a real material from a computed one.
     let grain = in.more.x;
-    // It shows in what lamps and surroundings light, not in the faint light along edges alone.
-    if grain > 0.0 && (nuzky.counts.x > 0.0 || nuzky.top.w > 0.0) {
+    // It shows in what lamps and surroundings light, not in the faint light along edges alone. A material's own code may
+    // read it all the same.
+    if grain > 0.0 && (nuzky.counts.x > 0.0 || nuzky.top.w > 0.0 || nuzky_reads_grain) {
         let q = in.local * in.more.y;
         let e = 0.35;
         let h = nuzky_noise3(q) + 0.5 * nuzky_noise3(q * 2.03 + 11.0);

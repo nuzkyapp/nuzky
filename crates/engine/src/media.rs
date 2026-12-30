@@ -1160,7 +1160,8 @@ impl VideoDecoder {
         Ok(decoder)
     }
 
-    /// For an export, which reads a file straight through: on a Mac what phones record is decoded on the GPU.
+    /// For an export, which reads a file straight through: on a Mac what phones record is decoded on the GPU, and
+    /// `next_frame` errs on a picture unlike the software decoder's (`Card::compare`).
     pub(crate) fn open_for_export(path: &Path) -> Result<Self> {
         let decoder = Self::open(path)?;
         let phones = matches!(decoder.decoder.id(), ff::codec::Id::H264 | ff::codec::Id::HEVC)
@@ -1168,7 +1169,9 @@ impl VideoDecoder {
         if !cfg!(target_os = "macos") || !phones || decoder.is_image {
             return Ok(decoder);
         }
-        Self::open_hardware(path).or(Ok(decoder))
+        Ok(Self::open_hardware(path)
+            .map(|hardware| Self { card: Some(Box::new(Card::new(path))), ..hardware })
+            .unwrap_or(decoder))
     }
 
     pub(crate) fn on_hardware(&self) -> bool {
@@ -1506,7 +1509,7 @@ impl Picture {
             f
         } else if GPU.is_none_or(|(_, format)| f.format() != format) {
             bail!("The hardware decoder does not decode this video");
-        } else if let Some(card) = card {
+        } else if let Some(card) = card.filter(|_| cfg!(windows)) {
             card.picture(&f)?
         } else {
             let mut mapped = frame::Video::empty();
@@ -1948,6 +1951,21 @@ mod tests {
                 .filter(|&y| got.data[y * row..][..row] != expected.data(0)[y * expected.stride(0)..][..row])
                 .count();
             assert_eq!(differ, 0, "{differ} rows of {case} differ");
+        }
+        for format in [Pixel::YUV420P10LE, Pixel::P010LE] {
+            let mut f = noise(format, full_hd, Space::BT2020NCL, Range::MPEG);
+            f.set_color_transfer_characteristic(color::TransferCharacteristic::ARIB_STD_B67);
+            let ((w, h), flags) = (full_hd, rgba_flags(true, true));
+            let mut one_pass = scaling::Context::get(format, w, h, Pixel::RGBA64LE, w, h, flags).unwrap();
+            set_sws_colorspace(&mut one_pass, SWS_CS_BT2020, false, SWS_CS_DEFAULT, true);
+            let mut expected = frame::Video::new(Pixel::RGBA64LE, w, h);
+            one_pass.run(&f, &mut expected).unwrap();
+            let row = w as usize * 8;
+            let mut halves: Vec<u8> =
+                expected.data(0).chunks(expected.stride(0)).take(h as usize).flat_map(|r| &r[..row]).copied().collect();
+            u16_to_half(&mut halves);
+            let got = to_rgba(&mut None, &f, 0, full_hd, true).unwrap();
+            assert!(*got.data == halves, "{format:?} for an HDR export differs");
         }
     }
 

@@ -1,4 +1,4 @@
-//! The pictures of a Windows graphics card's video decoder.
+//! The pictures of a graphics card's video decoder: a Windows card's, and a Mac's in an export.
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,8 @@ use crate::media::VideoDecoder;
 
 /// Reads the pictures a Windows graphics card decoded, and compares some with the software decoder's: the first few of
 /// the file, and a few from a keyframe every `CHECK_EVERY_US` on. Windows computers have cards and drivers of many
-/// makers and ages, and one that decodes wrongly reports no error, while the copy made from its pictures stays.
+/// makers and ages, and one that decodes wrongly reports no error, while the copy made from its pictures stays. A Mac's
+/// ignores where a file crops its pictures on the left or at the top, and changes the colours of one with transparency.
 pub(crate) struct Card {
     path: PathBuf,
     /// Copied from the card, in its layout. New memory for every picture of 4K took longer than filling it.
@@ -80,17 +81,24 @@ impl Card {
             self.next_us = t.saturating_add(CHECK_EVERY_US);
         }
         let Some((software, left)) = &mut self.software else { return Ok(()) };
+        let mut plain = false;
         let same = loop {
             match software.next_frame()? {
                 Some((at, _)) if at < t => {}
-                Some((at, picture)) => break at == t && same_picture(card, &picture),
+                Some((at, picture)) => {
+                    plain = is_plain(&picture);
+                    let planes =
+                        matches!(card.format(), Pixel::NV12 | Pixel::P010LE).then(|| planar(card)).transpose()?;
+                    break at == t && same_picture(planes.as_ref().unwrap_or(card), &picture);
+                }
                 None => break false,
             }
         };
         if !same {
             bail!("The graphics card's picture at {t} µs is not the software decoder's");
         }
-        *left -= 1;
+        // One colour all over looks right however wrong it is decoded.
+        *left -= usize::from(!plain);
         if *left == 0 {
             self.software = None;
         }
@@ -133,9 +141,19 @@ fn lay_out(card: &frame::Video, picture: &mut frame::Video) {
     }
 }
 
-/// The picture `f` in NV12 with its chroma in two planes, as the software decoder gives it.
+/// Whether the picture's brightness is the same everywhere.
+fn is_plain(f: &frame::Video) -> bool {
+    let bytes = if f.format() == Pixel::YUV420P10LE { 2 } else { 1 };
+    let width = f.width() as usize * bytes;
+    let data = f.data(0);
+    let first = &data[..bytes];
+    data.chunks_exact(f.stride(0)).all(|row| row[..width].chunks_exact(bytes).all(|sample| sample == first))
+}
+
+/// The picture `f`, in NV12 or P010, with its chroma in two planes, as the software decoder gives it.
 pub(crate) fn planar(f: &frame::Video) -> Result<frame::Video> {
-    let mut picture = frame::Video::new(Pixel::YUV420P, f.width(), f.height());
+    let format = if f.format() == Pixel::P010LE { Pixel::YUV420P10LE } else { Pixel::YUV420P };
+    let mut picture = frame::Video::new(format, f.width(), f.height());
     lay_out(f, &mut picture);
     if unsafe { ff::ffi::av_frame_copy_props(picture.as_mut_ptr(), f.as_ptr()) } < 0 {
         bail!("Cannot keep what the picture says about itself");

@@ -160,7 +160,7 @@ fn needed(frame: &Frame, size: [f32; 2]) -> u32 {
         }
     }
     // The orders the samples go through the shutter in are whole only for powers of two.
-    (moved.ceil() as u32).next_power_of_two().clamp(SMOOTH_EDGES, all)
+    (moved.ceil() as u32).clamp(1, all).next_power_of_two().clamp(SMOOTH_EDGES, all)
 }
 
 /// Where a point of the scene shows in the view, 0..1 from its top left; `None` behind the camera.
@@ -354,7 +354,8 @@ pub struct Three {
 }
 
 fn scene_source(hook: &str) -> String {
-    format!("{hook}\n{SCENE}{}", crate::gpu::HDR_WGSL)
+    let reads_grain = hook.contains("normal") || hook.contains("roughness");
+    format!("{hook}\nconst nuzky_reads_grain = {};\n{SCENE}{}", reads_grain, crate::gpu::HDR_WGSL)
 }
 
 /// Checks a material's own `fn surface(s: Surface) -> Surface`.

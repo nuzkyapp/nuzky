@@ -164,12 +164,17 @@ pub enum Missed {
 
 impl VideoWorker {
     pub fn spawn(path: PathBuf) -> Self {
-        Self::start(path.clone(), None, false, move || VideoDecoder::open_for_export(&path))
+        Self::start(path.clone(), None, false, move || VideoDecoder::open(&path))
     }
 
-    /// For an HDR export, whose HDR frames it gives in 16-bit floats (`VideoDecoder::deep`).
+    /// For an HDR renderer, whose HDR frames it gives in 16-bit floats (`VideoDecoder::deep`).
     pub fn spawn_deep(path: PathBuf) -> Self {
-        Self::start(path.clone(), None, true, move || VideoDecoder::open_for_export(&path))
+        Self::start(path.clone(), None, true, move || VideoDecoder::open(&path))
+    }
+
+    /// For an export, which reads whole files (`VideoDecoder::open_for_export`), in 16-bit floats when `deep`.
+    pub(crate) fn spawn_for_export(path: PathBuf, deep: bool) -> Self {
+        Self::start(path.clone(), None, deep, move || VideoDecoder::open_for_export(&path))
     }
 
     /// For the preview, which jumps around the file (`VideoDecoder::open_for_seeking`).

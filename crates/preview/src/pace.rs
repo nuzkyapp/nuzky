@@ -38,6 +38,8 @@ const SHARE: f32 = 0.8;
 const AT_ONCE: Duration = Duration::from_millis(50);
 /// Frames drawn in time before more detail is tried, and the most it goes up to while trying keeps failing.
 const STEADY: u32 = 15;
+/// Late frames in a row that count as a graphic coming in, not as a computer that cannot keep up.
+const PREPARING: u32 = 5;
 const STEADY_MOST: u32 = 900;
 
 /// What the frame just drawn took and was made of.
@@ -58,6 +60,8 @@ pub struct Pace {
     /// Frames in a row that took too long, and that were in time.
     slow: u32,
     steady: u32,
+    /// Frames in a row that took longer than until the next one, whatever held them up.
+    behind: u32,
     /// Whether more detail is being tried, the level where that came late with how many effects it drew, and how many frames
     /// have to be in time before that one is tried again.
     trying: bool,
@@ -67,7 +71,7 @@ pub struct Pace {
 
 impl Default for Pace {
     fn default() -> Self {
-        Self { playing: 0, paused: 0, slow: 0, steady: 0, trying: false, late: None, patience: STEADY }
+        Self { playing: 0, paused: 0, slow: 0, steady: 0, behind: 0, trying: false, late: None, patience: STEADY }
     }
 }
 
@@ -86,8 +90,11 @@ impl Pace {
 
     /// Learns from a frame played at `self.playing` with `interval` from one frame to the next.
     pub fn played(&mut self, drawn: Drawn, interval: Duration) {
-        // Half of the time is the card's whatever preparing took: fewer pixels would not bring such a frame in time.
-        let left = interval.mul_f32(SHARE).saturating_sub(drawn.whole.saturating_sub(drawn.gpu)).max(interval / 2);
+        self.behind = if drawn.whole > interval { self.behind + 1 } else { 0 };
+        // Half of the time is the card's while a few frames take long to prepare, as the first of a graphic do: fewer pixels
+        // would hardly bring them sooner. When they all do, the card gives up more.
+        let least = if self.behind > PREPARING { interval / 5 } else { interval / 2 };
+        let left = interval.mul_f32(SHARE).saturating_sub(drawn.whole.saturating_sub(drawn.gpu)).max(least);
         let at = self.playing;
         if drawn.gpu > left {
             (self.slow, self.steady) = (self.slow + 1, 0);
@@ -191,6 +198,10 @@ mod tests {
         play(&mut pace, 1, 19.0, 41.0, as_told());
         play(&mut pace, 1, 15.0, 32.0, as_told());
         assert!(play(&mut pace, 60, 6.0, 2.0, as_told()).iter().all(|&level| level == 0));
+        assert!(
+            play(&mut pace, 60, 15.0, 25.0, as_told()).last() > Some(&0),
+            "a slow processor leaves the card less time"
+        );
     }
 
     #[test]

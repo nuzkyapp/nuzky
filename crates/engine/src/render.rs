@@ -159,6 +159,8 @@ pub struct Renderer {
     pub(crate) solids: [Image; 3],
     /// The cache to find preview proxies in; `None` decodes the originals, as export must.
     proxies: Option<PathBuf>,
+    /// It draws a whole export, whose files are read through, and not single frames.
+    exports: bool,
     /// The person mattes of clips with a background (`crate::matte`), and what to draw while one is not made.
     mattes: Option<(Mattes, Pending)>,
     /// The outlines of objects cut out of clips (`crate::object`), read beside the mattes.
@@ -796,6 +798,7 @@ impl Renderer {
             blurred: HashMap::new(),
             solids: [[0, 0, 0, 0], [0, 0, 0, 255], [255; 4]].map(|c| Image::new(1, 1, Arc::new(c.to_vec()))),
             proxies: None,
+            exports: false,
             mattes: None,
             objects: None,
             holding: false,
@@ -1156,6 +1159,10 @@ impl Renderer {
         self.proxies = Some(cache_dir);
     }
 
+    pub(crate) fn draw_an_export(&mut self) {
+        self.exports = true;
+    }
+
     pub fn drawing(&self) -> Duration {
         self.drawing
     }
@@ -1245,6 +1252,9 @@ impl Renderer {
                 }
                 Err(error) if error.downcast_ref::<GpuFault>().is_some() => {
                     log::warn!("Drawing a frame once more: {error:#}");
+                    if self.waits && matches!(error.downcast_ref(), Some(GpuFault::Timeout(_))) {
+                        self.frame_limit = self.again_limit;
+                    }
                     self.renew_gpu()?;
                 }
                 done => return done,
@@ -1574,11 +1584,12 @@ impl Renderer {
         let proxy = proxies.and_then(|dir| crate::proxy::ready(dir, Path::new(path)));
         // Only the preview reads proxies, and it jumps around; export reads straight through.
         let preview = self.proxies.is_some();
-        let hdr = self.gpu.is_hdr();
+        let (hdr, exports) = (self.gpu.is_hdr(), self.exports);
         let spawn = |proxy: Option<PathBuf>| match proxy {
             _ if copy.is_some() => VideoWorker::spawn_enhanced(copy.unwrap().clone()),
             Some(proxy) => VideoWorker::spawn_proxy(proxy),
             None if preview => VideoWorker::spawn_for_seeking(PathBuf::from(path)),
+            None if exports => VideoWorker::spawn_for_export(PathBuf::from(path), hdr),
             None if hdr => VideoWorker::spawn_deep(PathBuf::from(path)),
             None => VideoWorker::spawn(PathBuf::from(path)),
         };

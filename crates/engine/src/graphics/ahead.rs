@@ -77,9 +77,11 @@ pub fn drawing_ahead<'p, T>(
                     if frame >= frames || !now.wait_for(frame, FRAMES) {
                         return;
                     }
-                    for (clip, t_us, scale) in shown(frame, is_flat) {
+                    let graphics = shown(frame, is_flat);
+                    let together = graphics.len();
+                    for (clip, t_us, scale) in graphics {
                         let room = |bytes: usize| {
-                            let ahead = (MAX_PICTURE_BYTES / 2 / bytes.max(1)) as u64;
+                            let ahead = (MAX_PICTURE_BYTES / 2 / (bytes * together).max(1)) as u64;
                             now.wait_for(frame, ahead.clamp(1, FRAMES))
                         };
                         drawn_ahead(&mut own, project, clip, t_us, scale, room);
