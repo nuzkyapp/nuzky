@@ -127,7 +127,7 @@ export const comparisons: Comparison[] = [
       "Nuzky is a free, open source video editor that cuts video when you delete words from its transcript. Transcription, editing and export run on your computer, there are no media minutes or AI credits, and ChatGPT, Claude Code, Codex or any MCP client can edit the open project. It is in alpha. Descript is better for recording remote guests, editing as a team, dubbing, AI avatars, more transcription languages, Intel Macs and editing in a browser.",
     covers: "Text-based editing, price and limits, uploads, AI editing and platforms compared, with what Descript does better",
     // Checked against descript.com/pricing and Descript's help centre. The pricing page lists 25 transcription
-    // languages and the help centre 26.
+    // languages and 30 for dubbing, the help centre 26 and 28.
     rows: [
       {
         label: "Price",
@@ -147,7 +147,7 @@ export const comparisons: Comparison[] = [
       {
         label: "Ums, pauses and retakes",
         nuzky: "One button cuts them for free. It misses some retakes and can cut words you wanted, so check the result. Finds filler words in English and Czech.",
-        rival: "AI tools cut them, and filler words and pauses use AI credits. Finds filler words in English only.",
+        rival: "AI tools cut them and use AI credits. Finds filler words in English only.",
       },
       {
         label: "Your videos",
@@ -201,7 +201,7 @@ export const comparisons: Comparison[] = [
       },
       {
         q: "Can I edit video by text without uploading it?",
-        a: "Yes. Nuzky transcribes, cuts and exports on your computer. The first transcription downloads the speech models it needs. If you ask an AI agent to edit, its provider can receive the transcript and the frames it checks.",
+        a: "Yes. Nuzky transcribes, cuts and exports on your computer. The first transcription downloads the speech models it needs. If you ask an AI agent to edit, its provider can receive your messages, project details, the transcript and the frames it checks.",
       },
       {
         q: "Can I use my own Claude or ChatGPT?",
@@ -230,6 +230,7 @@ export const comparisons: Comparison[] = [
       },
       { label: "editing by text", href: "https://help.descript.com/getting-started/edit-like-a-doc" },
       { label: "filler words", href: "https://help.descript.com/script-editing/filler-words" },
+      { label: "other audio tools", href: "https://help.descript.com/descript-tour/sound-good-tools" },
       { label: "saving to the cloud", href: "https://help.descript.com/working-in-projects/save" },
       { label: "connecting AI assistants", href: "https://help.descript.com/api-and-mcp/mcp" },
       { label: "system requirements", href: "https://help.descript.com/getting-started/descript-system-requirements" },

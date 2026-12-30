@@ -132,7 +132,7 @@ export const guides: Guide[] = [
       },
       {
         q: "Does it find every retake?",
-        a: "No. It misses some, mostly when you said the sentence differently the second time or something else in between. It can also cut words you meant to keep, so read the transcript after the cut.",
+        a: "No. It misses some, for example when you changed the sentence the second time, said something else in between or broke off after a few words. It can also cut words you meant to keep, so read the transcript after the cut.",
       },
       {
         q: "Can I undo it?",
