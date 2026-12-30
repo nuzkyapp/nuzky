@@ -60,7 +60,7 @@ What these runs show for the promises of Response time, on this computer and not
 What people wait for on a long project is the work in the background: transcription, export and the preview copies. Profiles were taken with macOS `sample` for 12 s during each job.
 
 - **Transcription**: Whisper's encoder on the GPU, which works on 30 s however short the speech is, about 0.7 s each time. The talk has 68 stretches of speech, many under a second, and each had a pass of its own; now 22 windows and 7 stretches recognised alone make 29. The decoder takes 6 of the 27 s that recognition takes alone; with word times measured beside it, as in the app, it takes 33 s. Measuring word times on the processor goes on beside it and ends about 2 s after it.
-- **Export** keeps about 9.5 of the 12 cores busy. x264 at `medium` takes about half of that: alone it encodes this 1080×1920 video at about 300 frames a second, while the whole export makes about 160. Decoding the phone's HEVC in software takes about 15 % (31 s of CPU for 2 minutes of video; on the GPU 3 s), converting colours and rendering the rest. Nuzky's own code takes under 1 %.
+- **Export** keeps about 9.5 of the 12 cores busy. x264 at `medium` takes about half of that: alone it encodes this 1080×1920 video at about 300 frames a second, while the whole export makes about 160. Decoding the phone's HEVC in software takes about 15 % (31 s of CPU for 2 minutes of video; on the GPU 3 s), converting colours and rendering the rest. Nuzky's own code takes under 1 %. A video full of graphics was held up elsewhere ("Export of a video full of graphics" below).
 - **Preview copies** decode on the GPU of a Mac and encode with x264 at `veryfast`, two parts at once (#152), each encoder on two threads before the change below.
 - The debug build took three times as long to transcribe: measure with `NUZKY_REPRO_RELEASE=1`.
 
@@ -161,9 +161,30 @@ From asking for a frame to having it decoded, dragging over 12 s of video there 
 
 In the app two of the 1080p over each other played from the original, and a third made its copy. Not measured: a Mac, Windows, a computer that is really slow, and footage from a real phone. The results of the long project above are from before this change.
 
+## Export of a video full of graphics
+
+An 85 s vertical video for Reels, made by a user: 21 pieces of 1080p HEVC HLG from an iPhone, 159 captions, 19 graphics with the speaker standing in a 3D scene, 15 flat ones with pictures and 11 tracks of sound. It took 115 s to export while only 2 to 3 of the 12 cores were busy: 80 % of the time the processor waited for the graphics card to draw the 955 frames with a 3D scene, 123 ms each. High quality, preset reels, five runs each on an M4 Pro with 83 to 94 % of the processor idle before a run, both alternating with a version in between:
+
+| | Runs (s) | Median |
+|---|---|---|
+| Before | 112.3, 113.7, 114.6, 115.4, 115.6 | 114.6 s |
+| After | 30.9, 32.6, 33.1, 33.2, 35.0 | 33.1 s |
+
+Now x264 takes about three quarters of the processor time, so little is left to gain without changing the file. The most memory it held went from 2.5 to 3.2 GB. Without graphics, at 1080p and Recommended quality (three runs each, alternating): 60 s from the iPhone 16.1 to 13.2 s, 20 s of 4K HEVC 8.6 to 5.3 s, and 60 s of 8-bit H.264 as long as before, 13.2 and 13.1 s.
+
+- **3D scenes draw only what shows** (`crates/engine/src/graphics/three/draw.rs`, `three.wgsl`). Lamps that are off, the shadow of a sky nothing mirrors and a person the scene does not light were worked out in full and then multiplied by zero, and pictures nothing reads were written to memory. Without them 34 frames of the 19 scenes took 1.3 s instead of 4.7 s, every pixel the same.
+- **Scenes without shadows, lenses and beams average fewer pictures**: 8, or as many as the fastest thing in them moves pixels, instead of always 32, each still with 4 samples a pixel. The same frames then took 0.4 s, and 0.26 s without the grain on surfaces no lamp lights. They differ from before by a PSNR of 53 dB on average and 46 dB at worst, along edges. Scenes with shadows keep all 32.
+- **The next frame is prepared while the card draws one** (`render.rs`, `gpu.rs`), and **flat graphics are drawn up to 8 frames ahead** on three threads (`graphics/ahead.rs`). A phone does neither: it may not draw in the background and has less memory.
+- **A Mac decodes H.264 and HEVC on its video chip** (`media.rs`, `worker.rs`), and in software when that fails, also in the middle of a file. For ordinary files its frames are the software decoder's, byte for byte, in 8 and 10 bits, at full and half size, for SDR and HDR; where a file is damaged the two fill in the missing part differently. The chip ignores a crop on the left or at the top and changes the colours of HEVC with transparency without an error, so the first five pictures each decoder reads that are not one colour all over are compared with the software decoder's, and one that differs sends the file to software. Comparing again after every cut made this export 1.5 s longer. Single frames, as for covers, are decoded in software as before. An earlier try was slower, as the colours of 10-bit frames were converted on one thread; now they are on several.
+- **The loudness of each track is measured at the same time as the others'** (`export.rs`), and without the peaks nobody reads. The sound of the file is the same.
+
+**The preview of that video no longer turns blocky after a cut** (`crates/preview/src/pace.rs`). The first frame of a graphic takes up to 60 ms to prepare on the processor. The preview blamed the graphics card, dropped to half the size and took 1.5 s to come back. Playing 14 s of it, 21 % of the frames were drawn in fewer pixels before and none in three runs now; with an export beside it 23 to 25 % before and 4 to 6 % now. As many frames were shown, 419 or 420 of 420 alone; beside an export 415 to 419 in two of three runs, and in the first, right after the export started, 307 before and 341 now.
+
+Not measured: Windows, Linux, a slower Mac, and scenes with lamps and shadows, whose frames take about as long as before.
+
 ## Not changed
 
-- Export keeps its output exactly as it is. Decoding the phone video on the GPU for export, with its frames laid out as the software decoder's, gave the same frames, byte for byte, but 2 minutes took 27.0 and 34.5 s instead of 22.5 and 23.9 s: FFmpeg hands the GPU's decoder one frame at a time. x264 at `veryfast` would take about a third off by the shares above, but changes the file.
+- x264 at `veryfast` would take about a third off an export by the shares above, but changes the file.
 - Seeking, scrubbing, playing and zooming already show their frame within one to four refreshes of the display.
 
 ## The preview under stacked looks
@@ -227,7 +248,7 @@ A stabilized talk with a blurred background and a green screen with Glow played 
 
 **Effects are not drawn where the picture ends**, in the preview and the export. The last effect of a clip, and shrinking its picture, skip what lies outside the canvas. A clip that reaches far past it, as a wide video filling a vertical canvas does, gains the most. Every pixel stays the same.
 
-**The preview draws simpler frames when it cannot keep up** (`crates/preview/src/pace.rs`). It times each frame on the GPU. When two in a row, or one by far, take more than four fifths of the time to the next frame, the following ones are drawn with effects at the size they show at, then at half of it, then the whole picture at 70, 50 and 35 % of its size; how far it goes is worked out from what the frame draws. After half a second in time it tries one step more detail, and less and less often while that fails. Paused, a picture that took longer than 50 ms is drawn simply first, and whole after 150 ms without a change. Video keeps being read at full size throughout, as another size would start its decoder over. There is no setting. The same code runs on the phone.
+**The preview draws simpler frames when it cannot keep up** (`crates/preview/src/pace.rs`). It times each frame on the GPU. When two in a row, or one by far, take more than four fifths of the time to the next frame, less what preparing the frame took but never less than half of it, the following ones are drawn with effects at the size they show at, then at half of it, then the whole picture at 70, 50 and 35 % of its size; how far it goes is worked out from what the frame draws. After half a second in time it tries one step more detail, and less and less often while that fails. Paused, a picture that took longer than 50 ms is drawn simply first, and whole after 150 ms without a change. Video keeps being read at full size throughout, as another size would start its decoder over. There is no setting. The same code runs on the phone.
 
 **The export is unchanged.** Nine exports of the scenarios above, SDR, 1 s each, came out of both versions as the same files, byte for byte; so did 392 single frames in SDR and HDR with the clip in place, scaled, turned and far outside the canvas. A test draws effects with and without what the canvas leaves out and compares every pixel, in both ranges.
 

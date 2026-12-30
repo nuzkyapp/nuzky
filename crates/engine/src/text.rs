@@ -1279,22 +1279,19 @@ fn dilate(mask: &[u8], w: usize, h: usize, radius: f32) -> Vec<u8> {
     }
     offsets.sort_unstable();
     offsets.dedup();
+    let stamp: Vec<u8> = mask.iter().map(|v| ((u32::from(*v) * share) >> 8) as u8).collect();
     for (dx, dy) in offsets {
-        for y in 0..h as i32 {
-            let sy = y - dy;
-            if sy < 0 || sy >= h as i32 {
-                continue;
-            }
-            let (row, src) = (y as usize * w, sy as usize * w);
-            for x in 0..w as i32 {
-                let sx = x - dx;
-                if sx >= 0 && sx < w as i32 {
-                    let v = ((mask[src + sx as usize] as u32 * share) >> 8) as u8;
-                    let o = &mut out[row + x as usize];
-                    if v > *o {
-                        *o = v;
-                    }
-                }
+        let (across, down) = (dx.unsigned_abs() as usize, dy.unsigned_abs() as usize);
+        if across >= w || down >= h {
+            continue;
+        }
+        let (to_x, from_x) = if dx >= 0 { (across, 0) } else { (0, across) };
+        let (to_y, from_y) = if dy >= 0 { (down, 0) } else { (0, down) };
+        for y in 0..h - down {
+            let to = &mut out[(y + to_y) * w + to_x..][..w - across];
+            let from = &stamp[(y + from_y) * w + from_x..][..w - across];
+            for (o, v) in to.iter_mut().zip(from) {
+                *o = (*o).max(*v);
             }
         }
     }

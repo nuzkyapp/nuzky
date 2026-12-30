@@ -422,6 +422,29 @@ pub struct Frame {
     pub detail: f32,
 }
 
+impl Light {
+    /// Whether it gives any light; one turned off is drawn as if it were not there.
+    fn shines(&self) -> bool {
+        self.color.iter().any(|c| *c != 0.0)
+    }
+}
+
+impl Frame {
+    /// Whether what hides a body from the sky shows on anything.
+    fn sky_shades(&self) -> bool {
+        let caught = self.floor.is_some() || self.wall.is_some();
+        let lit = self.env_intensity > 0.0 || self.env.rim[3] > 0.0;
+        let bodies = self.batches.iter().any(|b| b.picture.as_deref() != Some(PERSON));
+        self.env.shade > 0.0 && (caught || lit && bodies)
+    }
+
+    /// Whether no shadow, beam or lens makes the samples of the frame differ, as in a scene of glowing flat colours.
+    fn is_flatly_lit(&self) -> bool {
+        let shaded = self.env.shade > 0.0 && (self.env_intensity > 0.0 || self.floor.is_some() || self.wall.is_some());
+        !shaded && !self.lights.iter().any(Light::shines) && self.eyes.iter().all(|eye| eye.aperture <= 0.0)
+    }
+}
+
 /// The picture of the person cut out of the main footage, as a material names it.
 pub const PERSON: &str = "@person";
 /// How much wider and higher than the frame that picture is.

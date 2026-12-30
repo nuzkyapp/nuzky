@@ -759,11 +759,13 @@ impl Scaler {
 /// One thread per core, at most eight, for frames of Full HD and larger, as export converts them. On a 12-core Apple
 /// M-series eight converted faster than twelve, whose bands on the efficiency cores finished last, and every video
 /// layer of a project has a converter of its own. The preview's frames, at most 1280 px, stay on one thread: on eight
-/// they took the cores the preview renders on, and a frame took twice as long to render while playing. A frame kept at
-/// its size goes through swscale's special converters, already fast, and on several threads the NV12 one garbled rows
-/// (FFmpeg 8.1); of those only the encoder's from RGBA, which the tests compare, gets threads.
+/// they took the cores the preview renders on, and a frame took twice as long to render while playing. An 8-bit frame
+/// kept at its size goes through swscale's special converters, already fast, and on several threads the NV12 one garbled
+/// rows (FFmpeg 8.1); of those only the encoder's from RGBA gets threads. 10-bit ones have no special converter. The tests
+/// compare every kind that gets threads.
 fn scaler_threads(src: Pixel, src_size: (u32, u32), (dst_w, dst_h): (u32, u32)) -> i64 {
-    if u64::from(dst_w) * u64::from(dst_h) < 1920 * 1080 || src_size == (dst_w, dst_h) && src != Pixel::RGBA {
+    let special = src_size == (dst_w, dst_h) && !matches!(src, Pixel::RGBA | Pixel::YUV420P10LE | Pixel::P010LE);
+    if u64::from(dst_w) * u64::from(dst_h) < 1920 * 1080 || special {
         return 1;
     }
     std::thread::available_parallelism().map_or(1, |n| n.get().min(8)) as i64
@@ -865,7 +867,7 @@ fn rgba_flags(same_size: bool, deep: bool) -> scaling::Flags {
 /// `deep` converts an HDR frame to 16-bit floats (`Texels::Rgba16Float`), as an HDR export draws it; any other frame
 /// becomes 8-bit RGBA.
 fn to_rgba(
-    scaler: &mut Option<(ScalerKey, Scaler)>,
+    scaler: &mut Option<(ScalerKey, Scaler, frame::Video)>,
     f: &frame::Video,
     t_us: i64,
     (w, h): (u32, u32),
@@ -881,10 +883,10 @@ fn to_rgba(
         let colorspace = [(space, is_full_range(f)), (ff::ffi::SWS_CS_DEFAULT, true)];
         let src = (f.format(), f.width(), f.height());
         let flags = rgba_flags((f.width(), f.height()) == (w, h), deep);
-        *scaler = Some((key, Scaler::new(src, (dst, w, h), flags, colorspace)?));
+        *scaler = Some((key, Scaler::new(src, (dst, w, h), flags, colorspace)?, frame::Video::new(dst, w, h)));
     }
-    let mut out = frame::Video::new(dst, w, h);
-    scaler.as_mut().unwrap().1.run(f, &mut out)?;
+    let (_, scaler, out) = scaler.as_mut().unwrap();
+    scaler.run(f, out)?;
     let stride = out.stride(0);
     let row = w as usize * if deep { 8 } else { 4 };
     let src = out.data(0);
@@ -988,7 +990,7 @@ pub struct VideoDecoder {
     hardware: Option<Picture>,
     /// A packet the hardware decoder had no room for yet.
     unsent: Option<ff::Packet>,
-    scaler: Option<(ScalerKey, Scaler)>,
+    scaler: Option<(ScalerKey, Scaler, frame::Video)>,
     pub frame_duration_us: i64,
     /// `convert` gives HDR frames in 16-bit floats, for an HDR export.
     pub deep: bool,
@@ -1158,6 +1160,24 @@ impl VideoDecoder {
         Ok(decoder)
     }
 
+    /// For an export, which reads a file straight through: on a Mac what phones record is decoded on the GPU, and
+    /// `next_frame` errs on a picture unlike the software decoder's (`Card::compare`).
+    pub(crate) fn open_for_export(path: &Path) -> Result<Self> {
+        let decoder = Self::open(path)?;
+        let phones = matches!(decoder.decoder.id(), ff::codec::Id::H264 | ff::codec::Id::HEVC)
+            && matches!(decoder.decoder.format(), Pixel::YUV420P | Pixel::YUVJ420P | Pixel::YUV420P10LE);
+        if !cfg!(target_os = "macos") || !phones || decoder.is_image {
+            return Ok(decoder);
+        }
+        Ok(Self::open_hardware(path)
+            .map(|hardware| Self { card: Some(Box::new(Card::new(path))), ..hardware })
+            .unwrap_or(decoder))
+    }
+
+    pub(crate) fn on_hardware(&self) -> bool {
+        self.hardware.is_some()
+    }
+
     pub fn is_image(&self) -> bool {
         self.is_image
     }
@@ -1225,6 +1245,9 @@ impl VideoDecoder {
             self.input.seek(0, ..).ok();
         }
         self.decoder.flush();
+        if let Some(card) = &mut self.card {
+            card.jumped();
+        }
         self.pending = None;
         self.given_us = None;
         self.unsent = None;
@@ -1385,7 +1408,12 @@ impl VideoDecoder {
     }
 
     pub fn convert(&mut self, f: &frame::Video, t_us: i64, w: u32, h: u32) -> Result<RgbaFrame> {
-        to_rgba(&mut self.scaler, f, t_us, (w.max(2), h.max(2)), self.deep)
+        let size = (w.max(2), h.max(2));
+        if f.format() == Pixel::NV12 && size == (f.width(), f.height()) {
+            // swscale's special converter for NV12 (`rgba_flags`) garbles widths that are no multiple of 16 (FFmpeg 8.1).
+            return to_rgba(&mut self.scaler, &crate::card::planar(f)?, t_us, size, self.deep);
+        }
+        to_rgba(&mut self.scaler, f, t_us, size, self.deep)
     }
 }
 
@@ -1484,7 +1512,7 @@ impl Picture {
             f
         } else if GPU.is_none_or(|(_, format)| f.format() != format) {
             bail!("The hardware decoder does not decode this video");
-        } else if let Some(card) = card {
+        } else if let Some(card) = card.filter(|_| cfg!(windows)) {
             card.picture(&f)?
         } else {
             let mut mapped = frame::Video::empty();
@@ -1892,6 +1920,7 @@ mod tests {
             (Pixel::NV12, full_hd, Space::BT709, Range::MPEG, (1024, 576), (SWS_CS_ITU709, false)),
             (Pixel::NV12, (3840, 2160), Space::BT709, Range::MPEG, full_hd, (SWS_CS_ITU709, false)),
             (Pixel::P010LE, (3840, 2160), Space::BT2020NCL, Range::MPEG, (3840, 2160), (SWS_CS_BT2020, false)),
+            (Pixel::P010LE, full_hd, Space::BT2020NCL, Range::MPEG, full_hd, (SWS_CS_BT2020, false)),
             (Pixel::YUVA420P, full_hd, Space::Unspecified, Range::MPEG, full_hd, (SWS_CS_ITU709, false)),
             (Pixel::GRAY8, (800, 600), Space::Unspecified, Range::JPEG, (800, 600), (SWS_CS_ITU601, true)),
             (Pixel::RGB24, (1000, 750), Space::Unspecified, Range::Unspecified, (1000, 750), (SWS_CS_DEFAULT, false)),
@@ -1917,13 +1946,29 @@ mod tests {
             let got = to_rgba(&mut scaler, &f, 0, (w, h), false).unwrap();
             let threads = scaler.unwrap().1.threads();
             let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
-            let threaded = w * h >= 1920 * 1080 && (size != (w, h) || format == Pixel::RGBA) && cores > 1;
+            let general = matches!(format, Pixel::RGBA | Pixel::YUV420P10LE | Pixel::P010LE);
+            let threaded = w * h >= 1920 * 1080 && (size != (w, h) || general) && cores > 1;
             assert_eq!(threads > 1, threaded, "{case} converts on {threads} threads");
             let row = w as usize * 4;
             let differ = (0..h as usize)
                 .filter(|&y| got.data[y * row..][..row] != expected.data(0)[y * expected.stride(0)..][..row])
                 .count();
             assert_eq!(differ, 0, "{differ} rows of {case} differ");
+        }
+        for format in [Pixel::YUV420P10LE, Pixel::P010LE] {
+            let mut f = noise(format, full_hd, Space::BT2020NCL, Range::MPEG);
+            f.set_color_transfer_characteristic(color::TransferCharacteristic::ARIB_STD_B67);
+            let ((w, h), flags) = (full_hd, rgba_flags(true, true));
+            let mut one_pass = scaling::Context::get(format, w, h, Pixel::RGBA64LE, w, h, flags).unwrap();
+            set_sws_colorspace(&mut one_pass, SWS_CS_BT2020, false, SWS_CS_DEFAULT, true);
+            let mut expected = frame::Video::new(Pixel::RGBA64LE, w, h);
+            one_pass.run(&f, &mut expected).unwrap();
+            let row = w as usize * 8;
+            let mut halves: Vec<u8> =
+                expected.data(0).chunks(expected.stride(0)).take(h as usize).flat_map(|r| &r[..row]).copied().collect();
+            u16_to_half(&mut halves);
+            let got = to_rgba(&mut None, &f, 0, full_hd, true).unwrap();
+            assert!(*got.data == halves, "{format:?} for an HDR export differs");
         }
     }
 

@@ -9,6 +9,7 @@
 //! moves the scene's later times with the footage. A cue is a moment of a media file, found on the timeline when the
 //! frame is drawn.
 
+pub(crate) mod ahead;
 mod anim;
 pub mod check;
 mod depth;
@@ -21,9 +22,9 @@ pub mod scene;
 mod text;
 pub mod three;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard};
 
 use serde_json::Value;
 
@@ -48,22 +49,50 @@ struct State {
     fields: HashMap<u64, Arc<fields::Built>>,
     words: fields::Cache,
     texts: draw::TextCache,
-    pictures: HashMap<(u64, u64, u32), Image>,
+    pictures: HashMap<PictureKey, Image>,
+    /// The keys of `pictures`, the one drawn longest ago first.
+    picture_order: VecDeque<PictureKey>,
     picture_bytes: usize,
+    /// The pictures being drawn ahead (`ahead`), which are not drawn a second time meanwhile.
+    drawing: HashSet<PictureKey>,
 }
 
-static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| {
-    Mutex::new(State {
-        fonts: text::Fonts::bundled(),
-        layouts: HashMap::new(),
-        threes: HashMap::new(),
-        fields: HashMap::new(),
-        words: fields::Cache::default(),
-        texts: draw::TextCache::default(),
-        pictures: HashMap::new(),
-        picture_bytes: 0,
-    })
-});
+/// The graphic as it is laid out with its files, what of it shows, and the scale.
+type PictureKey = (u64, u64, u32);
+
+impl State {
+    fn new() -> Self {
+        State {
+            fonts: text::Fonts::bundled(),
+            layouts: HashMap::new(),
+            threes: HashMap::new(),
+            fields: HashMap::new(),
+            words: fields::Cache::default(),
+            texts: draw::TextCache::default(),
+            pictures: HashMap::new(),
+            picture_order: VecDeque::new(),
+            picture_bytes: 0,
+            drawing: HashSet::new(),
+        }
+    }
+
+    fn keep(&mut self, key: PictureKey, image: &Image) {
+        self.picture_bytes += image.data.len();
+        if let Some(before) = self.pictures.insert(key, image.clone()) {
+            self.picture_bytes -= before.data.len();
+        } else {
+            self.picture_order.push_back(key);
+        }
+        while self.picture_bytes > MAX_PICTURE_BYTES && self.picture_order.len() > 1 {
+            let oldest = self.picture_order.pop_front().and_then(|oldest| self.pictures.remove(&oldest));
+            self.picture_bytes -= oldest.map_or(0, |image| image.data.len());
+        }
+    }
+}
+
+static STATE: LazyLock<Mutex<State>> = LazyLock::new(|| Mutex::new(State::new()));
+/// A picture drawn ahead is there, or will not come.
+static DRAWN_AHEAD: Condvar = Condvar::new();
 
 fn state() -> MutexGuard<'static, State> {
     STATE.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -506,42 +535,101 @@ pub fn picture(project: &Project, clip: &Clip, t_us: i64, scale: f32) -> Option<
     let cues = cue_times(project, clip);
     let t = scene_time(clip, parts.offset_us, t_us);
     let versions = image::versions(project, parts.scene);
-    let mut shown = std::hash::DefaultHasher::new();
-    versions.hash(&mut shown);
-    let shown = shown.finish();
-    let drawn = {
+    {
         let mut state = state();
-        let (key, laid) = laid_in(&mut state, project, parts, &cues);
-        let laid = laid.as_ref().as_ref().ok()?;
-        state.pictures.get(&(key ^ shown, draw::signature(laid, t), scale.to_bits())).cloned()
-    };
-    if drawn.is_some() {
-        return drawn;
+        let key = picture_key(&mut state, project, parts, &cues, &versions, t, scale)?;
+        while state.drawing.contains(&key) {
+            state = DRAWN_AHEAD.wait(state).unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+        if let Some(image) = state.pictures.get(&key) {
+            return Some(image.clone());
+        }
     }
     // Decoded only for a frame not drawn yet, and outside the lock, so a large photo holds up no other graphic.
     let images = image::load_all(project, &versions);
     let mut state = state();
-    let (key, laid) = laid_in(&mut state, project, parts, &cues);
-    let laid = laid.as_ref().as_ref().ok()?;
-    let picture_key = (key ^ shown, draw::signature(laid, t), scale.to_bits());
-    if let Some(image) = state.pictures.get(&picture_key) {
+    let key = picture_key(&mut state, project, parts, &cues, &versions, t, scale)?;
+    if let Some(image) = state.pictures.get(&key) {
         return Some(image.clone());
     }
-    let State { fonts, texts, .. } = &mut *state;
-    let px = laid.u_px * scale;
-    let mut painter = draw::Painter { laid, key, fonts, cache: texts, px, images: &images };
+    let image = draw_picture(&mut state, project, parts, &cues, t, scale, &images)?;
+    state.keep(key, &image);
+    Some(image)
+}
+
+fn picture_key(
+    state: &mut State,
+    project: &Project,
+    parts: Parts,
+    cues: &BTreeMap<String, f64>,
+    versions: &BTreeMap<String, String>,
+    t: f64,
+    scale: f32,
+) -> Option<PictureKey> {
+    let mut shown = std::hash::DefaultHasher::new();
+    versions.hash(&mut shown);
+    let (key, laid) = laid_in(state, project, parts, cues);
+    let laid = laid.as_ref().as_ref().ok()?;
+    Some((key ^ shown.finish(), draw::signature(laid, t), scale.to_bits()))
+}
+
+fn draw_picture(
+    state: &mut State,
+    project: &Project,
+    parts: Parts,
+    cues: &BTreeMap<String, f64>,
+    t: f64,
+    scale: f32,
+    images: &HashMap<String, Arc<image::Picture>>,
+) -> Option<Image> {
+    let (key, laid) = laid_in(state, project, parts, cues);
+    let laid = laid.as_ref().as_ref().ok()?;
+    let State { fonts, texts, .. } = state;
+    let mut painter = draw::Painter { laid, key, fonts, cache: texts, px: laid.u_px * scale, images };
     let pixmap = painter.draw(t)?;
     let (width, height) = (pixmap.width(), pixmap.height());
     let mut rgba = pixmap.take();
     straight_alpha(&mut rgba);
-    let image = Image::new(width, height, Arc::new(rgba));
-    if state.picture_bytes + image.data.len() > MAX_PICTURE_BYTES {
-        state.pictures.clear();
-        state.picture_bytes = 0;
+    Some(Image::new(width, height, Arc::new(rgba)))
+}
+
+/// Draws what `picture` will be asked for with the fonts and texts of `own`, so other graphics are drawn meanwhile. `room`
+/// gets the bytes it takes and answers whether to go on.
+fn drawn_ahead(
+    own: &mut State,
+    project: &Project,
+    clip: &Clip,
+    t_us: i64,
+    scale: f32,
+    room: impl FnOnce(usize) -> bool,
+) -> Option<()> {
+    struct Claim(PictureKey);
+    impl Drop for Claim {
+        fn drop(&mut self) {
+            state().drawing.remove(&self.0);
+            DRAWN_AHEAD.notify_all();
+        }
     }
-    state.picture_bytes += image.data.len();
-    state.pictures.insert(picture_key, image.clone());
-    Some(image)
+    let parts = Parts::of(clip)?;
+    let cues = cue_times(project, clip);
+    let t = scene_time(clip, parts.offset_us, t_us);
+    let versions = image::versions(project, parts.scene);
+    let board = board(project, clip)?;
+    if !room((board.size.0 * scale) as usize * (board.size.1 * scale) as usize * 4) {
+        return None;
+    }
+    let claim = {
+        let mut state = state();
+        let key = picture_key(&mut state, project, parts, &cues, &versions, t, scale)?;
+        if state.pictures.contains_key(&key) || !state.drawing.insert(key) {
+            return None;
+        }
+        Claim(key)
+    };
+    let images = image::load_all(project, &versions);
+    let image = draw_picture(own, project, parts, &cues, t, scale, &images)?;
+    state().keep(claim.0, &image);
+    Some(())
 }
 
 /// Turns premultiplied pixels into the straight alpha layers and ProRes files hold, in place; most are clear or opaque.

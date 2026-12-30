@@ -19,6 +19,8 @@ const SMOOTH: u32 = 4;
 /// Samples handed to the GPU at once: a system ends an app whose work holds the GPU for seconds, as a heavy scene does
 /// on a phone or an old computer.
 const AT_ONCE: u32 = 4;
+/// Samples that smooth the edges of a scene in which nothing else differs between them; each also has `SMOOTH` of its own.
+const SMOOTH_EDGES: u32 = 8;
 const AROUND_SIDE: u32 = 128;
 const AROUND_LEVELS: u32 = 7;
 /// Halvings of a view 1080 pixels across its shorter side for its glow; others get as many as end at the same size, so
@@ -133,9 +135,41 @@ fn look(eyes: [Eye; 2], frame: &Frame, aspect: f32, size: [f32; 2], s: u32, n: u
     (multiply(&perspective(window, 0.1, far), &view(position, right, up, ahead)), position, shutter)
 }
 
+/// How many of the frame's samples show a difference. Soft shadows, the sky's shade, a lens and beams take all of them.
+/// Without those they only smooth edges, which few do, and motion, which takes one for every pixel something moves.
+fn needed(frame: &Frame, size: [f32; 2]) -> u32 {
+    let all = frame.samples.max(1);
+    if all <= SMOOTH_EDGES || !frame.is_flatly_lit() {
+        return all;
+    }
+    let [opens, closes] = frame.eyes.map(|eye| projection_from([eye; 2], frame, size[0] / size[1]));
+    let mut moved = 0.0f32;
+    for batch in &frame.batches {
+        let [low, high] = batch.mesh.bounds;
+        for body in &frame.instances[batch.first as usize..(batch.first + batch.count) as usize] {
+            for corner in 0..8 {
+                let p: P3 = std::array::from_fn(|c| {
+                    if corner >> c & 1 == 0 { low[c] - body.pull[c] } else { high[c] + body.pull[c] }
+                });
+                let (Some(a), Some(b)) = (opens(super::apply(&body.opens, p)), closes(super::apply(&body.closes, p)))
+                else {
+                    return all;
+                };
+                moved = moved.max(((b[0] - a[0]) * size[0]).hypot((b[1] - a[1]) * size[1]));
+            }
+        }
+    }
+    // The orders the samples go through the shutter in are whole only for powers of two.
+    (moved.ceil() as u32).clamp(1, all).next_power_of_two().clamp(SMOOTH_EDGES, all)
+}
+
 /// Where a point of the scene shows in the view, 0..1 from its top left; `None` behind the camera.
 pub fn projection(frame: &Frame, aspect: f32) -> impl Fn(P3) -> Option<[f32; 2]> + use<> {
-    let mut plain = frame.eyes;
+    projection_from(frame.eyes, frame, aspect)
+}
+
+fn projection_from(eyes: [Eye; 2], frame: &Frame, aspect: f32) -> impl Fn(P3) -> Option<[f32; 2]> + use<> {
+    let mut plain = eyes;
     plain.iter_mut().for_each(|eye| eye.aperture = 0.0);
     let (vp, ..) = look(plain, frame, aspect, [1000.0; 2], 0, 1);
     move |p| {
@@ -320,7 +354,8 @@ pub struct Three {
 }
 
 fn scene_source(hook: &str) -> String {
-    format!("{hook}\n{SCENE}{}", crate::gpu::HDR_WGSL)
+    let reads_grain = hook.contains("normal") || hook.contains("roughness");
+    format!("{hook}\nconst nuzky_reads_grain = {};\n{SCENE}{}", reads_grain, crate::gpu::HDR_WGSL)
 }
 
 /// Checks a material's own `fn surface(s: Surface) -> Surface`.
@@ -475,12 +510,18 @@ struct Attach<'a> {
     view: &'a wgpu::TextureView,
     resolve: Option<&'a wgpu::TextureView>,
     clear: bool,
+    /// Whether anything reads `view` after the pass, besides what it resolves to.
+    keep: bool,
+}
+
+fn store(keep: bool) -> wgpu::StoreOp {
+    if keep { wgpu::StoreOp::Store } else { wgpu::StoreOp::Discard }
 }
 
 fn begin<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
     color: Option<Attach>,
-    depth: Option<(&wgpu::TextureView, bool)>,
+    depth: Option<(&wgpu::TextureView, bool, bool)>,
 ) -> wgpu::RenderPass<'e> {
     let color = color.map(|c| wgpu::RenderPassColorAttachment {
         view: c.view,
@@ -488,17 +529,17 @@ fn begin<'e>(
         resolve_target: c.resolve,
         ops: wgpu::Operations {
             load: if c.clear { wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT) } else { wgpu::LoadOp::Load },
-            store: wgpu::StoreOp::Store,
+            store: store(c.keep),
         },
     });
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("three"),
         color_attachments: if color.is_some() { std::slice::from_ref(&color) } else { &[] },
-        depth_stencil_attachment: depth.map(|(view, clear)| wgpu::RenderPassDepthStencilAttachment {
+        depth_stencil_attachment: depth.map(|(view, clear, keep)| wgpu::RenderPassDepthStencilAttachment {
             view,
             depth_ops: Some(wgpu::Operations {
                 load: if clear { wgpu::LoadOp::Clear(1.0) } else { wgpu::LoadOp::Load },
-                store: wgpu::StoreOp::Store,
+                store: store(keep),
             }),
             stencil_ops: None,
         }),
@@ -683,7 +724,7 @@ impl Three {
         let k = (MAX_PIXELS / (wanted[0] * wanted[1])).sqrt().min(1.0) * frame.detail;
         let size = wanted.map(|v| ((v * k).round() as u32).max(8));
         let t = self.target((size[0], size[1]), device);
-        let maps = 1 + frame.lights.iter().filter(|l| l.shadow).count() as u32;
+        let maps = 1 + frame.lights.iter().filter(|l| l.shadow && l.shines()).count() as u32;
         let side = frame.shadow_side;
         if self.shadows.as_ref().is_none_or(|([layers, was], _)| *layers < maps || *was != side) {
             let texture = texture_of(device, [side, side, maps.max(2)], 1, 1, DEPTH, DRAWN);
@@ -739,7 +780,7 @@ impl Three {
         }
         let plain = self.picture_group(device, &self.blank);
         let has = |layer: Layering| frame.batches.iter().any(|b| b.layer == layer);
-        let (glass, hazy) = (has(Layering::Glass), frame.lights.iter().any(|l| l.haze > 0.0));
+        let (glass, hazy) = (has(Layering::Glass), frame.lights.iter().any(|l| l.haze > 0.0 && l.shines()));
         let depth_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("three depth"),
             layout: &self.depth,
@@ -748,7 +789,9 @@ impl Three {
                 resource: wgpu::BindingResource::TextureView(&targets.depth),
             }],
         });
-        let n = frame.samples.max(1);
+        let blurred = frame.eyes.iter().any(|e| e.aperture > 0.0);
+        let deep = blurred || hazy;
+        let n = needed(frame, size.map(|v| v as f32));
         let weight = wgpu::Color { r: 1.0 / n as f64, g: 1.0 / n as f64, b: 1.0 / n as f64, a: 1.0 / n as f64 };
         for s in 0..n {
             if s > 0 && s % AT_ONCE == 0 {
@@ -795,7 +838,7 @@ impl Three {
                         wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.smooth) },
                     ],
                 });
-                let mut pass = begin(encoder, None, Some((&view, true)));
+                let mut pass = begin(encoder, None, Some((&view, true, true)));
                 pass.set_bind_group(0, &group, &[]);
                 self.bodies_in(
                     &mut pass,
@@ -812,8 +855,8 @@ impl Three {
             let main = group(&self.blank);
             let mut pass = begin(
                 encoder,
-                Some(Attach { view: &targets.color, resolve: Some(&targets.solid), clear: true }),
-                Some((&targets.depth, true)),
+                Some(Attach { view: &targets.color, resolve: Some(&targets.solid), clear: true, keep: glass }),
+                Some((&targets.depth, true, glass || deep)),
             );
             let paint = |pass: &mut wgpu::RenderPass, group: &wgpu::BindGroup, kind: Pass, layer: Layering| {
                 pass.set_bind_group(0, group, &[]);
@@ -850,21 +893,21 @@ impl Three {
                 let through = group(&targets.solid);
                 let mut pass = begin(
                     encoder,
-                    Some(Attach { view: &targets.color, resolve: Some(&targets.whole), clear: false }),
-                    Some((&targets.depth, false)),
+                    Some(Attach { view: &targets.color, resolve: Some(&targets.whole), clear: false, keep: false }),
+                    Some((&targets.depth, false, deep)),
                 );
                 paint(&mut pass, &through, Pass::Glass, Layering::Glass);
                 paint(&mut pass, &through, Pass::Clear, Layering::Clear);
                 drop(pass);
                 shown = &targets.whole;
             }
-            let blurred = frame.eyes.iter().any(|e| e.aperture > 0.0);
             let source = if blurred {
                 group(shown)
             } else {
                 self.post_group(device, queue, &PostUniform::default(), [shown, &self.blank, &self.blank, &self.blank])
             };
-            let mut pass = begin(encoder, Some(Attach { view: &targets.sum, resolve: None, clear: s == 0 }), None);
+            let mut pass =
+                begin(encoder, Some(Attach { view: &targets.sum, resolve: None, clear: s == 0, keep: true }), None);
             pass.set_pipeline(if blurred { &self.lens } else { &self.passes.copy });
             pass.set_blend_constant(weight);
             pass.set_bind_group(0, &source, &[]);
@@ -874,8 +917,11 @@ impl Three {
             pass.draw(0..3, 0..1);
             drop(pass);
             if s == 0 || hazy {
-                let mut pass =
-                    begin(encoder, Some(Attach { view: &targets.light, resolve: None, clear: s == 0 }), None);
+                let mut pass = begin(
+                    encoder,
+                    Some(Attach { view: &targets.light, resolve: None, clear: s == 0, keep: true }),
+                    None,
+                );
                 if hazy {
                     pass.set_pipeline(&self.haze);
                     pass.set_blend_constant(weight);
@@ -949,7 +995,7 @@ impl Three {
         group: &wgpu::BindGroup,
         view: &wgpu::TextureView,
     ) {
-        let mut pass = begin(encoder, Some(Attach { view, resolve: None, clear: true }), None);
+        let mut pass = begin(encoder, Some(Attach { view, resolve: None, clear: true, keep: true }), None);
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, group, &[]);
         pass.draw(0..3, 0..1);
@@ -1045,7 +1091,11 @@ impl Three {
         let [x, z] = disc((s * 3 + 1) % n, n, 0.7).map(|v| v * 0.94);
         let sky_dir = unit([x, (1.0 - x * x - z * z).max(0.05).sqrt(), z + 0.25]);
         let sky = from(mul(sky_dir, -1.0), 2.0);
-        casters.push((0, sky));
+        let open_sky = !frame.sky_shades();
+        if !open_sky {
+            casters.push((0, sky));
+        }
+        let mut layers = 1;
         let mut lights = [LightUniform {
             pos: [0.0; 4],
             dir: [0.0; 4],
@@ -1053,7 +1103,7 @@ impl Three {
             misc: [-1.0, 0.0, 1.0, 0.0],
             vp: [[0.0; 4]; 4],
         }; MAX_LIGHTS];
-        for (k, (light, out)) in frame.lights.iter().zip(&mut lights).enumerate() {
+        for ((k, light), out) in frame.lights.iter().enumerate().filter(|(_, l)| l.shines()).zip(&mut lights) {
             let [dx, dy] = disc((s * 5 + k as u32 * 3 + 1) % n, n, k as f32).map(|v| v * light.soft / 2.0);
             let straight = unit(sub(light.target, light.position));
             let (right, up) = across(straight);
@@ -1069,7 +1119,8 @@ impl Three {
             let mut map = -1.0;
             let mut unit_of_map = texel;
             if light.shadow {
-                let layer = casters.len() as u32;
+                let layer = layers;
+                layers += 1;
                 map = layer as f32;
                 out.vp = if light.kind == LampKind::Directional {
                     from(dir, 2.0)
@@ -1119,11 +1170,16 @@ impl Three {
             inv: inverse(&vp),
             sky,
             eye: [eye[0], eye[1], eye[2], shutter],
-            sky_dir: [sky_dir[0], sky_dir[1], sky_dir[2], env.shade],
+            sky_dir: [sky_dir[0], sky_dir[1], sky_dir[2], if open_sky { 0.0 } else { env.shade }],
             top: with(env.top, frame.env_intensity),
             side: with(env.side, env.footage),
             bottom: with(env.bottom, texel),
-            counts: [frame.lights.len() as f32, env.boxes.len() as f32, s as f32, n as f32],
+            counts: [
+                frame.lights.iter().filter(|l| l.shines()).count() as f32,
+                env.boxes.len() as f32,
+                s as f32,
+                n as f32,
+            ],
             size: [pixels[0], pixels[1], frame.seconds, on.hlg as u8 as f32],
             to_frame: [p.right[0], p.right[1], p.down[0], p.down[1]],
             offset: [p.corner[0], p.corner[1], on.below.is_some() as u8 as f32, 0.0],

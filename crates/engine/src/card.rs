@@ -1,4 +1,4 @@
-//! The pictures of a Windows graphics card's video decoder.
+//! The pictures of a graphics card's video decoder: a Windows card's, and a Mac's in an export.
 
 use std::path::{Path, PathBuf};
 
@@ -10,7 +10,9 @@ use crate::media::VideoDecoder;
 
 /// Reads the pictures a Windows graphics card decoded, and compares some with the software decoder's: the first few of
 /// the file, and a few from a keyframe every `CHECK_EVERY_US` on. Windows computers have cards and drivers of many
-/// makers and ages, and one that decodes wrongly reports no error, while the copy made from its pictures stays.
+/// makers and ages, and one that decodes wrongly reports no error, while the copy made from its pictures stays. A Mac's
+/// ignores where a file crops its pictures on the left or at the top, and changes the colours of one with transparency:
+/// that is wrong from the first picture, so the first few are enough.
 pub(crate) struct Card {
     path: PathBuf,
     /// Copied from the card, in its layout. New memory for every picture of 4K took longer than filling it.
@@ -71,26 +73,40 @@ impl Card {
         Ok(picture)
     }
 
+    /// Checks that a jump in the file cut short start again where it lands.
+    pub fn jumped(&mut self) {
+        if self.software.take().is_some() {
+            self.next_us = i64::MIN;
+        }
+    }
+
     /// Errs when the card's picture at `t` is not the software decoder's.
     pub fn compare(&mut self, t: i64, card: &frame::Video) -> Result<()> {
         if self.next_us == i64::MIN || card.is_key() && t >= self.next_us {
             let mut software = VideoDecoder::open(&self.path)?;
             software.seek(t)?;
             self.software = Some((software, CHECKED_FRAMES));
-            self.next_us = t.saturating_add(CHECK_EVERY_US);
+            self.next_us = if cfg!(target_os = "macos") { i64::MAX } else { t.saturating_add(CHECK_EVERY_US) };
         }
         let Some((software, left)) = &mut self.software else { return Ok(()) };
+        let mut plain = false;
         let same = loop {
             match software.next_frame()? {
                 Some((at, _)) if at < t => {}
-                Some((at, picture)) => break at == t && same_picture(card, &picture),
+                Some((at, picture)) => {
+                    plain = is_plain(&picture);
+                    let planes =
+                        matches!(card.format(), Pixel::NV12 | Pixel::P010LE).then(|| planar(card)).transpose()?;
+                    break at == t && same_picture(planes.as_ref().unwrap_or(card), &picture);
+                }
                 None => break false,
             }
         };
         if !same {
             bail!("The graphics card's picture at {t} µs is not the software decoder's");
         }
-        *left -= 1;
+        // One colour all over looks right however wrong it is decoded.
+        *left -= usize::from(!plain);
         if *left == 0 {
             self.software = None;
         }
@@ -131,6 +147,26 @@ fn lay_out(card: &frame::Video, picture: &mut frame::Video) {
             }
         }
     }
+}
+
+/// Whether the picture's brightness is the same everywhere.
+fn is_plain(f: &frame::Video) -> bool {
+    let bytes = if f.format() == Pixel::YUV420P10LE { 2 } else { 1 };
+    let width = f.width() as usize * bytes;
+    let data = f.data(0);
+    let first = &data[..bytes];
+    data.chunks_exact(f.stride(0)).all(|row| row[..width].chunks_exact(bytes).all(|sample| sample == first))
+}
+
+/// The picture `f`, in NV12 or P010, with its chroma in two planes, as the software decoder gives it.
+pub(crate) fn planar(f: &frame::Video) -> Result<frame::Video> {
+    let format = if f.format() == Pixel::P010LE { Pixel::YUV420P10LE } else { Pixel::YUV420P };
+    let mut picture = frame::Video::new(format, f.width(), f.height());
+    lay_out(f, &mut picture);
+    if unsafe { ff::ffi::av_frame_copy_props(picture.as_mut_ptr(), f.as_ptr()) } < 0 {
+        bail!("Cannot keep what the picture says about itself");
+    }
+    Ok(picture)
 }
 
 /// Whether two pictures have the same samples.
@@ -204,8 +240,9 @@ mod tests {
                 Ok(frames)
             };
             assert_eq!(decode(None).unwrap(), 120, "{name}: the right pictures pass");
-            // Frame 100 is a keyframe 10 s into the file.
-            for frame in [0, CHECKED_FRAMES - 1, 100, 100 + CHECKED_FRAMES - 1] {
+            // Frame 100 is a keyframe 10 s into the file. A Mac's chip is checked only at the start.
+            let later = [100, 100 + CHECKED_FRAMES - 1].into_iter().filter(|_| !cfg!(target_os = "macos"));
+            for frame in [0, CHECKED_FRAMES - 1].into_iter().chain(later) {
                 assert!(decode(Some(frame)).is_err(), "{name}: frame {frame} is wrong");
             }
             std::fs::remove_file(&path).ok();

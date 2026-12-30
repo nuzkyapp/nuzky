@@ -931,6 +931,7 @@ fn encode(
     let mut renderer = Renderer::with_range(options.hdr)?;
     renderer.use_mattes(cache_dir.to_path_buf(), Pending::Fail);
     renderer.wait_for_effects();
+    renderer.draw_an_export();
     let (w, h) = output_size(project, options, renderer.max_texture_dimension())?;
     let first_frame = frame_count(span.start, fps);
     let total_frames = (frame_count(span.end, fps) - first_frame).max(1);
@@ -975,9 +976,26 @@ fn encode(
         project
     };
     let mut watch = Watch::new(fps, span.start, span.end - span.start);
-    let render = |i| {
+    let side = renderer.max_texture_dimension();
+    let k = w as f32 / project.canvas.width.max(1) as f32;
+    let graphics = |i, which: fn(&Clip) -> bool| {
+        crate::render::graphics_at(project, frame_time_us(first_frame + i, fps), k, side, which)
+    };
+    let mut ahead = None;
+    let mut render = |i| {
+        let mut start = |i| renderer.start(project, frame_time_us(first_frame + i, fps), (w, h), cancel);
         let t = frame_time_us(first_frame + i, fps);
-        let pixels = renderer.render_until(project, t, w, h, Wait::Exact, true, cancel)?;
+        let pixels = if PHONE {
+            // An app in the background may not draw, so a phone's frame is not left with the GPU meanwhile.
+            renderer.render_until(project, t, w, h, Wait::Exact, true, cancel)?
+        } else {
+            let started = match ahead.take() {
+                Some(started) => started,
+                None => start(i)?,
+            };
+            ahead = (i + 1 < total_frames).then(|| start(i + 1)).transpose()?;
+            renderer.finish(started, cancel)?
+        };
         progress(ExportProgress {
             phase: ExportPhase::Rendering,
             frame: i + 1,
@@ -997,7 +1015,13 @@ fn encode(
             watch.sound(pos, mix);
         })
     };
-    overlap(total_frames, cancel, render, write)?;
+    crate::graphics::ahead::drawing_ahead(project, total_frames, graphics, |started| {
+        let render = |i| {
+            started(i);
+            render(i)
+        };
+        overlap(total_frames, cancel, render, write)
+    })?;
     file.finish()?;
     Ok(Measured {
         drawn_without: renderer.effects_drawn_without().to_vec(),
@@ -1458,12 +1482,12 @@ impl Leveled {
 
 /// Loudness of the timeline frames `samples` and of their blocks, read in one-second chunks from `fill`.
 fn measure(
+    mut meter: Meter,
     samples: std::ops::Range<i64>,
     cancel: &AtomicBool,
     mut fill: impl FnMut(i64, &mut [f32]),
     mut report: impl FnMut(f32),
 ) -> Result<(crate::loudness::Loudness, Vec<f64>)> {
-    let mut meter = Meter::new();
     let mut chunk = vec![0f32; MEASURE_CHUNK * CHANNELS];
     let total = samples.end - samples.start;
     let mut pos = samples.start;
@@ -1493,14 +1517,25 @@ fn tracks_alone(
     if places.len() < 2 {
         return Ok(Vec::new());
     }
-    let mut mixers = Mixers::several(cache_dir, project);
-    places
-        .into_iter()
-        .map(|place| {
+    let threads = Mixers::several(cache_dir, project).count().min(places.len());
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || -> Result<Vec<(usize, Vec<f64>)>> {
+        let mut mixers = Mixers::one(cache_dir);
+        let mut done = Vec::new();
+        while let Some(&place) = places.get(next.fetch_add(1, Ordering::Relaxed)) {
             mixers.only(place);
-            Ok(measure(samples.clone(), cancel, |pos, out| mixers.mix(project, pos, out), |_| {})?.1)
-        })
-        .collect()
+            let fill = |pos, out: &mut [f32]| mixers.mix(project, pos, out);
+            done.push((place, measure(Meter::without_peak(), samples.clone(), cancel, fill, |_| {})?.1));
+        }
+        Ok(done)
+    };
+    let mut blocks = std::thread::scope(|scope| {
+        let threads: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        let done = threads.into_iter().map(|t| t.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)));
+        Ok::<_, anyhow::Error>(done.collect::<Result<Vec<_>>>()?.concat())
+    })?;
+    blocks.sort_by_key(|(place, _)| *place);
+    Ok(blocks.into_iter().map(|(_, blocks)| blocks).collect())
 }
 
 /// A gain tried for the mix, and how far under the target loudness and the balance's limit it left it.
@@ -1524,8 +1559,13 @@ fn plan_gain(
 ) -> Result<f64> {
     let passes = (1 + LEVELLING_PASSES) as f32;
     let mut mixers = Mixers::several(cache_dir, project);
-    let (source, blocks) =
-        measure(samples.clone(), cancel, |pos, out| mixers.mix(project, pos, out), |f| report(f / passes))?;
+    let (source, blocks) = measure(
+        Meter::new(),
+        samples.clone(),
+        cancel,
+        |pos, out| mixers.mix(project, pos, out),
+        |f| report(f / passes),
+    )?;
     let Some(lufs) = source.integrated else {
         log::info!("Loudness: nothing above -70 LUFS, exported as it is");
         return Ok(0.0);
@@ -1547,8 +1587,13 @@ fn plan_gain(
     for pass in 1..=LEVELLING_PASSES {
         let mut leveled = Leveled::new(Mixers::several(cache_dir, project), project, gain, samples.start);
         let at = pass as f32;
-        let (result, held) =
-            measure(samples.clone(), cancel, |_, out| leveled.fill(project, out), |f| report((at + f) / passes))?;
+        let (result, held) = measure(
+            Meter::new(),
+            samples.clone(),
+            cancel,
+            |_, out| leveled.fill(project, out),
+            |f| report((at + f) / passes),
+        )?;
         let Some(got) = result.integrated else { break };
         let balance = BALANCE_LU - balance_change(&blocks, &held, gain, &tracks);
         log::info!(

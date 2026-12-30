@@ -192,9 +192,12 @@ fn nuzky_lamp(i: i32, p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
 }
 
 fn nuzky_sky(p: vec3<f32>, n: vec3<f32>) -> f32 {
-    let open = nuzky_shadow(nuzky.sky, 0.0, p + n * nuzky.bottom.w * 2.0 + nuzky.sky_dir.xyz * nuzky.bottom.w, 2.0);
     // The piece of sky lights only what faces it; twice, as half the pieces lie behind a surface on average.
     let facing = clamp(dot(n, nuzky.sky_dir.xyz) * 4.0, 0.0, 1.0);
+    if nuzky.sky_dir.w * facing <= 0.0 {
+        return 1.0;
+    }
+    let open = nuzky_shadow(nuzky.sky, 0.0, p + n * nuzky.bottom.w * 2.0 + nuzky.sky_dir.xyz * nuzky.bottom.w, 2.0);
     return 1.0 - nuzky.sky_dir.w * (1.0 - open) * facing;
 }
 
@@ -205,6 +208,9 @@ fn nuzky_footage(d: vec3<f32>, rough: f32) -> vec3<f32> {
 }
 
 fn nuzky_surroundings(d: vec3<f32>, rough: f32) -> vec3<f32> {
+    if nuzky.top.w <= 0.0 {
+        return vec3<f32>(0.0);
+    }
     let blur = 0.08 + rough * 0.9;
     let up = smoothstep(-blur, blur + 0.35, d.y);
     let down = smoothstep(-blur, blur + 0.35, -d.y);
@@ -226,6 +232,9 @@ fn nuzky_surroundings(d: vec3<f32>, rough: f32) -> vec3<f32> {
 }
 
 fn nuzky_glow(n: vec3<f32>) -> vec3<f32> {
+    if nuzky.top.w <= 0.0 {
+        return vec3<f32>(0.0);
+    }
     let up = n.y * 0.5 + 0.5;
     var c = mix(mix(nuzky.bottom.rgb, nuzky.side.rgb, clamp(up * 2.0, 0.0, 1.0)), nuzky.top.rgb, clamp(up * 2.0 - 1.0, 0.0, 1.0));
     if nuzky.offset.z > 0.5 {
@@ -356,7 +365,9 @@ fn nuzky_surface(in: nuzky_vertex) -> Surface {
     s.emissive = s.color * in.edge.w;
     // Grain: tiny unevenness of the surface, which is what tells a real material from a computed one.
     let grain = in.more.x;
-    if grain > 0.0 {
+    // It shows in what lamps and surroundings light, not in the faint light along edges alone. A material's own code may
+    // read it all the same.
+    if grain > 0.0 && (nuzky.counts.x > 0.0 || nuzky.top.w > 0.0 || nuzky_reads_grain) {
         let q = in.local * in.more.y;
         let e = 0.35;
         let h = nuzky_noise3(q) + 0.5 * nuzky_noise3(q * 2.03 + 11.0);
@@ -392,6 +403,9 @@ fn nuzky_person(in: nuzky_vertex) -> vec4<f32> {
             room = nuzky_hdr_to_sdr(room, 2.0);
         }
         c = vec4<f32>(mix(nuzky_lin(room), c.rgb, c.a), max(c.a, kept));
+    }
+    if in.mat.x <= 0.0 {
+        return vec4<f32>(c.rgb, c.a * in.color.a);
     }
     let size = vec2<f32>(textureDimensions(nuzky_picture));
     let step = vec2<f32>(0.012 * size.y / size.x, 0.012) / nuzky.lens.w;
