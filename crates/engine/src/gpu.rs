@@ -2637,6 +2637,7 @@ fn wait(
     stop: &AtomicBool,
 ) -> Result<()> {
     let started = Instant::now();
+    let mut last = Some(last.clone());
     loop {
         if stop.load(Ordering::Relaxed) {
             return Err(GpuFault::Stopped.into());
@@ -2646,8 +2647,10 @@ fn wait(
         if hung {
             std::thread::sleep(slice);
         } else {
-            match device.poll(wgpu::PollType::Wait { submission_index: Some(last.clone()), timeout: Some(slice) }) {
+            match device.poll(wgpu::PollType::Wait { submission_index: last.clone(), timeout: Some(slice) }) {
                 Err(wgpu::PollError::Timeout) => {}
+                // A lost device took no frame; waiting for whatever it did take tells the renderer that it is lost.
+                Err(wgpu::PollError::WrongSubmissionIndex(..)) if last.is_some() => last = None,
                 polled => return polled.map(drop).context("GPU poll failed"),
             }
         }
