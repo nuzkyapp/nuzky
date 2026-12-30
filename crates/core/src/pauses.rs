@@ -368,7 +368,7 @@ mod tests {
     fn listened() -> (Project, Pauses, PathBuf) {
         let asset = Asset {
             id: "talk".into(),
-            path: "/tmp/nuzky-pauses-talk.mp4".into(),
+            path: std::env::temp_dir().join("nuzky-pauses-talk.mp4").to_string_lossy().into_owned(),
             kind: AssetKind::Video,
             duration_us: 20 * S,
             width: 1920,
