@@ -119,6 +119,8 @@ interface AgentState {
   attachments: Attachment[];
   /** Attachments still being read, which the message waits for. */
   attaching: number;
+  /** Files dragged over the chat: how many, and how many of them it takes. */
+  fileDrop: { files: number; taken: number } | null;
   /** What the last message was about, so a choice or Try again stays on it. */
   about: AiAbout;
   /** Context chips the user removed from the next message. */
@@ -175,6 +177,7 @@ export const useAgent = create<AgentState>(() => ({
   draft: "",
   attachments: [],
   attaching: 0,
+  fileDrop: null,
   dropSelection: false,
   dropPlayhead: false,
   frame: false,
@@ -356,7 +359,7 @@ function promptContext(about: AiAbout, attachments: Attachment[]): PromptContext
   };
 }
 
-/** Attaches pictures and videos to the draft: files the user chose, or what they pasted. */
+/** Attaches pictures and videos to the draft: files the user chose or dropped on the chat, or what they pasted. */
 export async function attach(files: (string | File)[]) {
   const { chat, agent } = useAgent.getState();
   if (!seesPictures(agent)) return useEditor.getState().toast({ kind: "info", text: `${agentName(agent)} can't see pictures here.` });

@@ -26,7 +26,7 @@ import { useYoutube } from "./lib/youtube";
 import { importLutPaths, useLuts } from "./lib/color";
 import { MEDIA_EXTENSIONS, importPaths, mediaKind, refreshMissing, resolveDrop } from "./components/panel/assets";
 import { Toasts } from "./components/Toasts";
-import { listenAgentEvents, panelRunEnded, takeRunSummary, useAgent } from "./lib/agent";
+import { attach, listenAgentEvents, panelRunEnded, takeRunSummary, useAgent } from "./lib/agent";
 import { agentUsed, useAgentCursor } from "./lib/agentCursor";
 import { listenNearby, useNearby } from "./lib/nearby";
 import { listenRemote, useRemote } from "./lib/remote";
@@ -69,6 +69,9 @@ import { useAccount } from "./lib/account";
 import { useMicLevel, useVoiceover } from "./lib/voiceover";
 
 const isMedia = (path: string) => MEDIA_EXTENSIONS.includes(path.split(".").pop()?.toLowerCase() ?? "");
+
+/** Whether a point is over the AI panel, and not over something that covers it. */
+const overChat = (x: number, y: number) => !!document.elementFromPoint(x, y)?.closest("aside[aria-label=AI]");
 
 const TEXT_INPUTS = new Set(["text", "search", "email", "number", "password", "url", "tel"]);
 
@@ -422,6 +425,7 @@ function useBackendEvents() {
     let hasMedia = false;
     let single: Asset["kind"] | null = null;
     let several = false;
+    let carried = { files: 0, taken: 0 };
     // The run seen last, also one already open at boot; a snapshot can clear `aiRun` before this event.
     let lastRun: string | null = useEditor.getState().aiRun;
     const unwatch = useEditor.subscribe((s, prev) => {
@@ -502,10 +506,19 @@ function useBackendEvents() {
           // Several files of one kind, such as songs, are offered only the places that kind can go.
           single = new Set(media.map(mediaKind)).size === 1 ? mediaKind(media[0]) : null;
           several = media.length > 1;
+          carried = { files: p.paths.length, taken: media.filter((path) => mediaKind(path) !== "audio").length };
         }
-        if ((p.type === "enter" || p.type === "over") && hasMedia) useEditor.setState({ fileDrag: { x: p.position.x / dpr, y: p.position.y / dpr, kind: single, several } });
-        if (p.type === "leave" || p.type === "drop") useEditor.setState({ fileDrag: null });
+        const onChat = p.type !== "leave" && overChat(p.position.x / dpr, p.position.y / dpr);
+        if (p.type === "enter" || p.type === "over") {
+          // One place at a time shows that it takes the files.
+          useEditor.setState({ fileDrag: hasMedia && !onChat ? { x: p.position.x / dpr, y: p.position.y / dpr, kind: single, several } : null });
+          if (onChat !== !!useAgent.getState().fileDrop) useAgent.setState({ fileDrop: onChat ? carried : null });
+        } else {
+          useEditor.setState({ fileDrag: null });
+          useAgent.setState({ fileDrop: null });
+        }
         if (p.type !== "drop" || useEditor.getState().snap?.recovery || useWelcome.getState().open) return;
+        if (onChat) return void attach(p.paths);
         const template = p.paths.find((path) => path.toLowerCase().endsWith(`.${TEMPLATE_EXTENSION}`));
         if (template) return void importTemplate(template);
         // On the home screen a dropped project opens, and dropped videos start a new project.

@@ -1253,6 +1253,24 @@ async function pickAttachments() {
   if (picked) await attach(Array.isArray(picked) ? picked : [picked]);
 }
 
+/** Over the chat while files are dragged over it: that it takes them, or why it does not. */
+function FileDrop() {
+  const drop = useAgent((s) => s.fileDrop);
+  const agent = useAgent((s) => s.agent);
+  if (!drop) return null;
+  const refused = !seesPictures(agent) ? `${agentName(agent)} can't see pictures here` : drop.taken === 0 ? "The chat takes pictures and videos" : null;
+  return (
+    <div
+      data-testid="chat-drop"
+      className={`pointer-events-none absolute inset-1.5 z-20 flex items-center justify-center rounded-[10px] border-2 ${refused ? "border-danger bg-danger/15" : "border-accent bg-accent/15"}`}
+    >
+      <span className="rounded-md bg-bg px-2 py-1 text-[12px] leading-tight font-semibold text-white">
+        {refused ?? (drop.taken === 1 ? "Attach to your message" : `Attach ${drop.taken} files to your message`)}
+      </span>
+    </div>
+  );
+}
+
 /** An agent outside the panel, such as one in a terminal, is editing: the panel waits, and Stop in the timeline stops it. */
 function OtherRun({ label }: { label: string }) {
   return (
@@ -1326,6 +1344,11 @@ function Composer() {
   }, [draft]);
   // The field takes focus when the panel opens, so typing can start at once.
   useEffect(() => field.current?.focus(), []);
+  // And once files are added, so what to do with them can be typed at once.
+  const adding = attaching > 0;
+  useEffect(() => {
+    if (adding) field.current?.focus();
+  }, [adding]);
 
   // Enter that cannot send says why for a moment, instead of doing nothing.
   const [why, setWhy] = useState<string | null>(null);
@@ -1531,7 +1554,7 @@ function Composer() {
         />
         <div className="relative flex items-center gap-0.5">
           <IconButton
-              label={pictures ? "Attach pictures or videos. You can also paste them into the field." : `${name} can't see pictures here`}
+              label={pictures ? "Attach pictures or videos. You can also drop them on the chat or paste them." : `${name} can't see pictures here`}
               disabled={!pictures}
               onClick={() => void pickAttachments()}
               className="h-7 w-7"
@@ -1790,11 +1813,12 @@ export function AiPanel({
   const left = useAgent((s) => s.jobs.some((j) => j.status === "running"));
   const kept = useAgent((s) => (s.chats === null ? null : s.chats.length));
   const projectName = useEditor((s) => s.snap?.project.name);
+  const dropping = useAgent((s) => s.fileDrop !== null);
   const [listing, setListing] = useState(false);
-  // An answer starting elsewhere, such as Make it with AI, brings the conversation back.
+  // An answer starting elsewhere, such as Make it with AI, brings the conversation back, and so do files dragged over the list.
   useEffect(() => {
-    if (busy) setListing(false);
-  }, [busy]);
+    if (busy || dropping) setListing(false);
+  }, [busy, dropping]);
   // Your style is about every project, so a project's reopened chat does not continue there.
   useEffect(() => {
     if (about === "style" && useAgent.getState().pastCount !== null) newChat();
@@ -1859,10 +1883,11 @@ export function AiPanel({
       {listing ? (
         <ChatList onBack={() => setListing(false)} />
       ) : (
-        <>
+        <div className="relative flex min-h-0 flex-1 flex-col">
           <Conversation />
           <Composer />
-        </>
+          <FileDrop />
+        </div>
       )}
     </aside>
     </About>

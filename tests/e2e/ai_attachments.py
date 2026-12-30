@@ -24,16 +24,26 @@ def paste(r, w, h, name):
     return r.s.call(f'(async () => {{ {PASTE} }})()', w, h, name)
 
 
+def drag(r, event, paths, where):
+    """Files dragged from the desktop, at the middle of `where`."""
+    return r.s.call("""(() => { const b = document.querySelector(arguments[2]).getBoundingClientRect(), d = window.devicePixelRatio || 1;
+        return window.__TAURI_INTERNALS__.invoke('plugin:event|emit', {event: `tauri://drag-${arguments[0]}`,
+          payload: {paths: arguments[1], position: {x: (b.left + b.width / 2) * d, y: (b.top + b.height / 2) * d}}}); })()""",
+                    event, [str(p) for p in paths], where)
+
+
 def open_panel(r):
     r.s.run('document.body.focus()')
     r.key('j', ctrlKey=True)
     wait(lambda: panel(r), 5)
 
 
-@flow('ai_attachments', 'Pictures and videos go with an AI panel message: + picks files and Cmd+V pastes a screenshot, '
+@flow('ai_attachments', 'Pictures and videos go with an AI panel message: + picks files, Cmd+V pastes a screenshot and files drop on the chat, '
       'chips show them with ×, Claude gets each picture turned the way Nuzky shows it and no larger than models take, '
       'a video as its path to import, also in a message sent while it works, and the chat keeps them', before=setup)
 def ai_attachments(r):
+    chat, timeline = 'aside[aria-label=AI]', 'section[aria-label=Timeline]'
+    offer = "return document.querySelector('[data-testid=chat-drop]')?.innerText ?? null"
     from PIL import Image
 
     # Landscape pixels that EXIF turns upright, as a phone saves a portrait photo.
@@ -52,7 +62,7 @@ def ai_attachments(r):
 
     r.s.run(ANSWER_FILE_DIALOG, [str(photo), str(video), str(sound)])
     r.check('+ attaches the picture and the video picked, each as a chip with its own preview',
-            click(r, 'Attach pictures or videos. You can also paste them into the field.') == 'false'
+            click(r, 'Attach pictures or videos. You can also drop them on the chat or paste them.') == 'false'
             and wait(lambda: r.s.run(CHIPS)[:2] == ["Don't send portrait-photo.jpg", "Don't send talk.mp4"], 15)
             and wait(lambda: r.s.run(PREVIEWS) == 2, 5), [r.s.run(CHIPS), r.s.run(PREVIEWS)])
     r.check('a file with only sound is not attached and says why',
@@ -104,8 +114,33 @@ def ai_attachments(r):
     r.check('a picture sent while Claude works goes with that message', [m['pictures'] for m in got] == [[[800, 600]]], got)
     idle(r)
 
-    # A draft's attachment stays with the chat it was added in, as its text does.
+    # Files dropped on the chat go with the message, and not into the project.
     new_chat(r)
+    assets = len(r.state()['assets'])
+    drag(r, 'enter', [photo, video, sound], timeline)
+    r.check('files dragged over the timeline are not offered to the chat',
+            wait(lambda: r.s.run('return !!window.__nuzky.store.getState().fileDrag'), 5) and r.s.run(offer) is None, r.s.run(offer))
+    drag(r, 'over', [], chat)
+    r.check('over the chat they are, without the sound, and the timeline lets go of them',
+            wait(lambda: r.s.run(offer) == 'Attach 2 files to your message', 5)
+            and r.s.run('return window.__nuzky.store.getState().fileDrag') is None, r.s.run(offer))
+    r.shot('drag')
+    drag(r, 'drop', [photo, video], chat)
+    r.check('dropped there they are attached, the field is ready to type in and nothing is imported',
+            wait(lambda: r.s.run(CHIPS)[:2] == ["Don't send portrait-photo.jpg", "Don't send talk.mp4"], 15) and r.s.run(offer) is None
+            and r.s.run('return document.activeElement?.tagName') == 'TEXTAREA' and len(r.state()['assets']) == assets,
+            [r.s.run(CHIPS), r.s.run(offer), len(r.state()['assets']), assets])
+    drag(r, 'enter', [r.work / 'notes.pdf'], chat)
+    r.check('a file the chat does not take says so before it is dropped',
+            wait(lambda: r.s.run(offer) == 'The chat takes pictures and videos', 5), r.s.run(offer))
+    r.shot('drag-refused')
+    drag(r, 'leave', [], chat)
+    wait(lambda: r.s.run(offer) is None, 5)
+
+    for name in ('portrait-photo.jpg', 'talk.mp4'):
+        click(r, f"Don't send {name}")
+
+    # A draft's attachment stays with the chat it was added in, as its text does.
     send(r, 'Hello there')
     idle(r)
     paste(r, 64, 64, 'ForThisChat.png')
