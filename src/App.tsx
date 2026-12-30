@@ -774,7 +774,7 @@ export default function App() {
   const side = dock.open && (dock.mode === "left" || dock.mode === "right");
   const column = side ? dock.width + MARGIN : 0;
   const tabs = useEditor((s) => (s.snap?.timelines.length ?? 1) > 1);
-  const panes = paneLayout(usePanes(), win.w - column, win.h, dock.closed, side, tabs);
+  const panes = paneLayout(usePanes(), win.w - column, win.h, !dock.placed, side, tabs);
   useShortcuts();
   useBackendEvents();
   useUiContext();
@@ -816,11 +816,11 @@ export default function App() {
         </Suspense>
       )}
       {/* On the home screen at the grid's left edge, clear of the sidebar; in the editor over the library, clear of the rail, or with the
-          library closed, over the timeline's start; always clear of a panel docked left. */}
+          library folded, over the timeline's start; always clear of a panel docked left. */}
       <Toasts
-        bottom={home || dock.closed ? 18 : panes.timeline + 18}
-        left={home ? 268 : introRuns ? MARGIN + 12 : (dock.open && dock.mode === "left" ? dock.width + MARGIN : 0) + (dock.closed || dock.libraryInline ? 18 : MARGIN + RAIL + GAP + 12)}
-        room={home || dock.closed ? undefined : panes.library + (dock.libraryInline ? RAIL + GAP : 0) - 24}
+        bottom={home || !dock.placed ? 18 : panes.timeline + 18}
+        left={home ? 268 : introRuns ? MARGIN + 12 : (dock.open && dock.mode === "left" ? dock.width + MARGIN : 0) + (!dock.placed || dock.libraryInline ? 18 : MARGIN + RAIL + GAP + 12)}
+        room={home || !dock.placed ? undefined : panes.library + (dock.libraryInline ? RAIL + GAP : 0) - 24}
       />
       <DisabledHint />
       <Tooltip />

@@ -1,5 +1,5 @@
 import { useRef } from "react";
-import { useDrawnLibrary, type useDockLayout } from "../lib/dock";
+import { useDockLayout } from "../lib/dock";
 import { GAP, MARGIN, PANE_MIN, paneLayout, setPane } from "../lib/layout";
 import { usePreview } from "../lib/preview";
 import { useReels } from "../lib/reels";
@@ -39,7 +39,6 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
   const reels = useReels((s) => s.open);
   const looks = useEditor((s) => s.comparing !== null);
   const full = usePreview((s) => s.full);
-  useDrawnLibrary();
   const starts = useIntroStarts();
   const { intro, settling } = useIntroLayout();
   const root = useRef<HTMLDivElement>(null);
@@ -62,10 +61,17 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
           <div className="relative flex min-h-0 flex-1" style={intro ? { paddingLeft: intro.left, paddingRight: intro.right } : sides}>
             {intro ? intro.captions && <IntroCaptions width={intro.panes.library} due={intro.step === "captions"} /> : (
             <Arrive plays={arrives && !styles.current} from="left" className="flex shrink-0">
-            <LeftPanel width={panes.library} folded={dock.folded} />
+            <LeftPanel
+              width={panes.library}
+              max={panes.max.library}
+              folded={dock.folded}
+              over={!dock.placed}
+              onResize={(w) => setPane("library", w)}
+              onReset={() => setPane("library", null)}
+            />
             </Arrive>
             )}
-            {!intro && !dock.closed && (
+            {!intro && dock.placed && (
               <Splitter
                 what="library"
                 axis="x"

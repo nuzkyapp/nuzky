@@ -2,7 +2,7 @@ import { X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useCover } from "../../lib/cover";
 import { useDock } from "../../lib/dock";
-import { GAP, RAIL } from "../../lib/layout";
+import { GAP, PANE_MIN, RAIL } from "../../lib/layout";
 import { useReels } from "../../lib/reels";
 import { closeVoiceover, useVoiceover } from "../../lib/voiceover";
 import { useIntro } from "../../lib/intro";
@@ -12,7 +12,7 @@ import { US, formatLength } from "../../lib/time";
 import { CoverFrames } from "../cover/CoverFrames";
 import { ReelTrim } from "../reels/ReelTrim";
 import { ToolsPanel } from "../tools/ToolsPanel";
-import { AiLock, IconButton, TabPanel } from "../ui";
+import { AiLock, IconButton, Splitter, TabPanel } from "../ui";
 import { useCounted } from "../intro/IntroEditor";
 import { AudioTab } from "./AudioTab";
 import { CaptionsTab } from "./CaptionsTab";
@@ -33,7 +33,7 @@ const countDown = (t: number) => 1 - (1 - t) ** 2;
 let counted: object | null = null;
 
 /** Over Tools right after the intro: how much shorter the first edit made the video, counted down once. */
-function FirstEdit() {
+function FirstEdit({ over }: { over: boolean }) {
   const project = useEditor((s) => s.snap!.project);
   const [was, is] = [wholeLength(project), projectDuration(project)];
   const finished = useIntro((s) => s.finished);
@@ -48,8 +48,8 @@ function FirstEdit() {
   const shorter = was - is > US / 2 && text(was) !== text(is);
   return (
     <div className="flex min-w-0 flex-1 flex-col gap-1">
-      <h2 className={`truncate leading-4 font-semibold ${shorter ? "text-[13px] text-muted" : "text-[15px] text-fg"}`}>Your first edit is done</h2>
-      {shorter && <p data-first-edit aria-label={seconds ? `${text(was)} seconds became ${text(is)}` : `${text(was)} became ${text(is)}`} className="tabular truncate text-[20px] leading-[25px] font-semibold tracking-[-0.3px] text-fg">{seconds ? `${text(was)} seconds became ${text(now)}` : `${text(was)} became ${text(now)}`}</p>}
+      <h2 className={`truncate leading-4 font-semibold ${shorter && !over ? "text-[13px] text-muted" : "text-[15px] text-fg"}`}>Your first edit is done</h2>
+      {shorter && !over && <p data-first-edit aria-label={seconds ? `${text(was)} seconds became ${text(is)}` : `${text(was)} became ${text(is)}`} className="tabular truncate text-[20px] leading-[25px] font-semibold tracking-[-0.3px] text-fg">{seconds ? `${text(was)} seconds became ${text(now)}` : `${text(was)} became ${text(now)}`}</p>}
     </div>
   );
 }
@@ -66,8 +66,11 @@ useReels.subscribe(keepInline);
 useVoiceover.subscribe(keepInline);
 const JUST_WORKED_MS = 2000;
 
-/** The library: its rail of tabs and the pane beside it. `folded`, while the AI panel is docked, the pane opens from the rail and closes again. */
-export function LeftPanel({ width, folded }: { width: number; folded: boolean }) {
+/**
+ * The library: its rail of tabs and the pane beside it, `width` wide, up to `max`. `folded`, while the AI panel is docked,
+ * the pane opens from the rail and closes again; `over` where there is no room beside the rail, so it opens over the preview.
+ */
+export function LeftPanel({ width, max, folded, over, onResize, onReset }: { width: number; max: number; folded: boolean; over: boolean; onResize: (w: number) => void; onReset: () => void }) {
   const tab = useEditor((s) => s.panelTab);
   const open = useEditor((s) => s.libraryOpen);
   // In the cover editor the library's place holds the frames for the cover; the tabs act on the video.
@@ -146,7 +149,7 @@ export function LeftPanel({ width, folded }: { width: number; folded: boolean })
   return (
     <aside
       data-spot="library"
-      className={`relative flex shrink-0 gap-1.5 ${shown ? "" : "mr-1.5"}`}
+      className={`relative flex shrink-0 gap-1.5 ${over ? "mr-1.5" : ""}`}
       onKeyDown={onKeyDown}
       onPointerDownCapture={touch}
       onClickCapture={touch}
@@ -156,11 +159,15 @@ export function LeftPanel({ width, folded }: { width: number; folded: boolean })
       {shown && (
         <div
           data-library-pane
-          className="pane flex shrink-0 flex-col overflow-hidden"
-          style={{ width }}
+          className={`pane flex flex-col overflow-hidden ${
+            over
+              ? "absolute top-0 bottom-0 z-40 bg-[#1a1a1d] shadow-[0_1px_3px_rgb(0_0_0/.35),0_24px_56px_rgb(0_0_0/.55),inset_0_1px_0_rgb(255_255_255/.08)] outline-white/[.12]"
+              : "shrink-0"
+          }`}
+          style={over ? { left: RAIL + GAP, width } : { width }}
         >
-          <header className={`flex shrink-0 items-center gap-2 pr-1.5 pl-3.5 ${done ? "pt-3 pb-2" : "h-10"}`}>
-            {done ? <FirstEdit /> : <h2 className="min-w-0 flex-1 truncate text-[13px] font-semibold text-fg">{label}</h2>}
+          <header className={`flex shrink-0 items-center gap-2 ${done && !over ? "pt-3 pr-1.5 pb-2 pl-3.5" : over ? "h-12 border-b border-white/[.07] pr-2 pl-4" : "h-10 pr-1.5 pl-3.5"}`}>
+            {done ? <FirstEdit over={over} /> : <h2 className={`min-w-0 flex-1 truncate font-semibold text-fg ${over ? "text-[15px]" : "text-[13px]"}`}>{label}</h2>}
             {folded && (
               <IconButton
                 label="Close library (Esc)"
@@ -188,6 +195,11 @@ export function LeftPanel({ width, folded }: { width: number; folded: boolean })
               {tab === "tools" && <ToolsPanel />}
             </AiLock>
           </TabPanel>
+        </div>
+      )}
+      {over && open && (
+        <div className="absolute top-0 bottom-0 z-40 flex" style={{ left: RAIL + GAP + width - 2 }}>
+          <Splitter what="library" axis="x" grow={1} size={width} min={PANE_MIN.library} max={max} onResize={onResize} onReset={onReset} className="relative" />
         </div>
       )}
     </aside>

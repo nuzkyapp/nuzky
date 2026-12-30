@@ -113,28 +113,17 @@ def screens_shell(r):
         set_ai(r, False)
         time.sleep(0.4)
 
-    # Wide enough for the AI's column until the library opens: the panel moves, and the keyboard is not its.
+    # Room for the AI's column, but not for the library beside it too.
     resize(r, 1280, 800)
-    set_ai(r, True)
-    r.s.run("window.__nuzky.store.setState({libraryOpen: false})")
-    time.sleep(0.4)
-    r.check('1280x800: the AI has a column of its own', not shared(r))
-    focused = lambda: r.s.run('return document.activeElement?.dataset.tab ?? document.activeElement?.tagName')
-    r.s.run(f"{TAB}.focus(); {TAB}.dispatchEvent(new MouseEvent('click', {{bubbles: true, detail: 1}}))", 'media')
-    r.check('1280x800: the library moves the AI to the inspector column and leaves the keyboard alone',
-            wait(lambda: shared(r) and r.s.run(PANE), 5) and focused() == 'media', focused())
-    r.key('Escape')
-    r.check('1280x800: Esc brings the column back with the keyboard on the rail item',
-            wait(lambda: not shared(r) and not r.s.run(PANE), 5) and focused() == 'media', focused())
-    r.s.run(f"{TAB}.focus(); {TAB}.dispatchEvent(new MouseEvent('click', {{bubbles: true, detail: 1}}))", 'media')
-    wait(lambda: shared(r), 5)
-    r.s.run("window.__nuzky.dock.setState({column: 'inspector'})")
-    time.sleep(0.4)
-    r.key('Escape')
-    r.check('1280x800: so it does when the column showed the inspector', wait(lambda: not shared(r) and ai_open(r), 5) and focused() == 'media', focused())
-    set_ai(r, False)
     click_tab(r, 'media')
-    # Long enough that the library closes as the AI opens.
+    r.s.run("document.querySelector('section[aria-label=Timeline] button').focus()")
     time.sleep(2.2)
     set_ai(r, True)
-    r.check('1280x800: opened again, the AI panel takes the keyboard', wait(lambda: focused() == 'TEXTAREA', 3), focused())
+    focused = lambda: r.s.run('return document.activeElement?.dataset.tab ?? document.activeElement?.tagName')
+    r.check('1280x800: opened from the timeline, the AI panel takes the keyboard', wait(lambda: focused() == 'TEXTAREA', 3) and not r.s.run(PANE), focused())
+    place = "const b = document.querySelector('aside[aria-label=AI]').getBoundingClientRect(); return [b.left, b.width]"
+    before = r.s.run(place)
+    r.s.run(f"{TAB}.focus(); {TAB}.dispatchEvent(new MouseEvent('click', {{bubbles: true, detail: 1}}))", 'media')
+    r.check('1280x800: the library opens over the preview, and neither the AI nor the keyboard moves',
+            wait(lambda: r.s.run(PANE), 5) and r.s.run(place) == before and focused() == 'media', [before, r.s.run(place), focused()])
+    set_ai(r, False)

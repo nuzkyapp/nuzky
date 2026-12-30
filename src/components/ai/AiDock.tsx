@@ -1,7 +1,7 @@
 import { useRef } from "react";
 import { create } from "zustand";
 import { followPointer } from "../../lib/drag";
-import { DOCK_DEFAULT, DOCK_LABELS, DOCK_MIN, clampFloat, clampWidth, dockMax, useDock, type DockMode, type Rect } from "../../lib/dock";
+import { DOCK_DEFAULT, DOCK_LABELS, DOCK_MIN, clampFloat, clampWidth, columnMax, dockMax, useDock, type DockMode, type Rect } from "../../lib/dock";
 import { MARGIN, TOP_BAR } from "../../lib/layout";
 import { useEditor } from "../../lib/store";
 import { Splitter } from "../ui";
@@ -134,7 +134,7 @@ export function DockedAiPanel({ side, width }: { side: "left" | "right"; width: 
         grow={side === "right" ? -1 : 1}
         size={width}
         min={DOCK_MIN}
-        max={dockMax(window.innerWidth, library) ?? DOCK_MIN}
+        max={columnMax(window.innerWidth, library)}
         onResize={(w) => useDock.setState({ width: w })}
         onReset={() => useDock.setState({ width: DOCK_DEFAULT })}
         className={`absolute bottom-2 top-0 ${side === "right" ? "-left-2" : "-right-2"}`}

@@ -79,7 +79,7 @@ import { grouped, replies, rowDetail, type AiTask } from "../../lib/agentSteps";
 import { openTemplate, stopUsing } from "../../lib/template";
 import { FILL_WITH_AI } from "../../lib/templates";
 import { emptyShots } from "../../lib/shots";
-import { DOCK_LABELS, TOO_NARROW, libraryMoves, useDock, useDockLayout, type Column, type DockMode } from "../../lib/dock";
+import { DOCK_LABELS, TOO_NARROW, useDock, useDockLayout, type Column, type DockMode } from "../../lib/dock";
 import { api, type WebPage } from "../../lib/api";
 import { copyText } from "../../lib/clipboard";
 import { FINISH_DRAFT } from "../../lib/capcut";
@@ -1266,9 +1266,6 @@ function OtherRun({ label }: { label: string }) {
   );
 }
 
-/** The field that left in this very commit had the keyboard. */
-let leftFocused = false;
-
 function Composer() {
   const about = useContext(About);
   const draft = useAgent((s) => s.draft);
@@ -1327,19 +1324,8 @@ function Composer() {
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
   }, [draft]);
-  // The field takes focus when the panel opens, so typing can start at once. When the library moved the panel to another column, the keyboard stays where it was.
-  const quiet = useRef<boolean | null>(null);
-  useLayoutEffect(() => {
-    const el = field.current;
-    quiet.current ??= libraryMoves() && !leftFocused;
-    return () => {
-      leftFocused = document.activeElement === el;
-      queueMicrotask(() => (leftFocused = false));
-    };
-  }, []);
-  useEffect(() => {
-    if (!quiet.current) field.current?.focus();
-  }, []);
+  // The field takes focus when the panel opens, so typing can start at once.
+  useEffect(() => field.current?.focus(), []);
 
   // Enter that cannot send says why for a moment, instead of doing nothing.
   const [why, setWhy] = useState<string | null>(null);

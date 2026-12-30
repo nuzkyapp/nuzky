@@ -16,8 +16,8 @@ const FLOAT_MIN_W = 300;
 const FLOAT_MIN_H = 320;
 /**
  * The editor beside a docked panel: the window's margin, the rail, a 300 px inspector, the narrowest preview, and the gaps,
- * the last one before the panel. The library's pane needs that much more: while someone has it open, and while the cover
- * editor, reels or the voiceover keep it.
+ * the last one before the panel. The library's pane beside the rail needs that much more: an open library without it opens
+ * over the preview, and the cover editor, reels and the voiceover always keep it.
  */
 const EDITOR_MIN = MARGIN + RAIL + PANE_MIN.inspector + PREVIEW_MIN + 3 * GAP;
 const LIBRARY_ROOM = PANE_MIN.library + GAP;
@@ -60,7 +60,7 @@ useDock.setState = ((partial: Partial<Dock> | ((s: Dock) => Partial<Dock>)) =>
 /** Where the AI shares the column, the inspector shows in it. */
 const sharedColumn = () => {
   const { open, mode } = useDock.getState();
-  return open && shownMode(mode, window.innerWidth, useEditor.getState().libraryOpen) === "inspector";
+  return open && shownMode(mode, window.innerWidth) === "inspector";
 };
 
 /** Ctrl+J: opens or closes the panel. Where the inspector shows in the column the AI shares, it shows the conversation instead. */
@@ -76,7 +76,10 @@ export function dockMax(windowW: number, library = false): number | null {
   return room < DOCK_MIN ? null : Math.min(DOCK_MAX, room);
 }
 
-export const clampWidth = (w: number, windowW: number, library = false) => Math.round(Math.max(DOCK_MIN, Math.min(dockMax(windowW, library) ?? DOCK_MIN, w)));
+/** The widest the column gets now: it makes room for an open library that fits beside it. */
+export const columnMax = (windowW: number, library = false) => (library ? dockMax(windowW, true) : null) ?? dockMax(windowW) ?? DOCK_MIN;
+
+export const clampWidth = (w: number, windowW: number, library = false) => Math.round(Math.max(DOCK_MIN, Math.min(columnMax(windowW, library), w)));
 
 /** Keeps a floating panel inside the window, at least its minimum size, with its header reachable. */
 export function clampFloat(r: Rect, windowW = window.innerWidth, windowH = window.innerHeight): Rect {
@@ -101,31 +104,20 @@ export function useWindowSize() {
  * Where the panel shows in a window `windowW` wide. A column that no longer fits beside the editor shares the inspector's
  * column instead; the chosen place comes back once the window is wide enough. There it is as wide as the inspector.
  */
-export const shownMode = (mode: DockMode, windowW: number, library = false): DockMode => ((mode === "left" || mode === "right") && dockMax(windowW, library) === null ? "inspector" : mode);
+export const shownMode = (mode: DockMode, windowW: number): DockMode => ((mode === "left" || mode === "right") && dockMax(windowW) === null ? "inspector" : mode);
 
 /** Shows the inspector: where the AI shares its column, the column switches to it. */
 export function showInspector() {
   if (sharedColumn()) useDock.setState({ column: "inspector" });
 }
 
-/** Whether the library was open when the editor was drawn last. */
-let drawnLibrary = false;
-
-/** While the editor draws the library opened or closed: a panel that comes in then was moved by it, not opened. */
-export const libraryMoves = () => useEditor.getState().libraryOpen !== drawnLibrary;
-
-/** For the editor, whose effects run after those of the panels in it. */
-export function useDrawnLibrary() {
-  const library = useEditor((s) => s.libraryOpen);
-  useEffect(() => void (drawnLibrary = library), [library]);
-}
-
 export function useDockLayout() {
   const { open, mode, width, float, column, libraryInline } = useDock();
-  const library = useEditor((s) => s.libraryOpen);
   const { w, h } = useWindowSize();
-  const shown = shownMode(mode, w, library);
+  const library = useEditor((s) => s.libraryOpen);
+  const shown = shownMode(mode, w);
   const folded = open && shown !== "float" && !libraryInline;
+  const fits = shown === "inspector" || dockMax(w, true) !== null;
   return {
     open,
     mode: shown,
@@ -134,10 +126,10 @@ export function useDockLayout() {
     sideFits: dockMax(w) !== null,
     column,
     libraryInline,
-    /** Docked, the AI takes the library's room: the library folds into its rail and opens beside it when asked. */
+    /** Docked, the AI takes the library's room: the library folds into its rail and opens from it. */
     folded,
-    /** Folded, and nobody has it open. */
-    closed: folded && !library,
+    /** The library's pane has a place beside the rail; folded, it does while open where there is room, and else opens over the preview. */
+    placed: !folded || (library && fits),
   };
 }
 

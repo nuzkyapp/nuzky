@@ -25,6 +25,9 @@ export const TRANSPORT = "bar grid h-11 w-full max-w-[744px] grid-cols-[minmax(0
 export const TRANSPORT_FG = "not-aria-pressed:not-aria-disabled:text-fg";
 export const TRANSPORT_ICON = `h-9 w-9 ${TRANSPORT_FG}`;
 export const TOP_ICON = "h-[34px] w-[34px] text-muted! hover:text-fg! aria-disabled:hover:text-muted!";
+/** How much of the preview a library opened over it leaves in view. */
+const PREVIEW_PEEK = 80;
+const FOLDED_LIBRARY = 372;
 
 const load = (pane: Pane) => {
   const v = Number(localStorage.getItem(KEYS[pane]));
@@ -45,17 +48,19 @@ export function setPane(pane: Pane, size: number | null) {
  * The sizes the panes get in an editor `editorW` wide (the window less a docked AI column) and a
  * window `h` high, and the most each may take now. When the preview would get under 340 px, the
  * inspector gives up space first, then the library; each gets its size back when there is room.
- * `closed`: the library is folded into its rail, so the inspector alone shares the room with the preview. `docked`: an AI
- * column sits beside the editor, so a gap rather than the window's margin separates them.
+ * `folded`: the library has no place beside the rail but opens over the preview, so `library` is the width
+ * it opens at there and the inspector alone shares the room with the preview. `docked`: an AI column sits beside the
+ * editor, so a gap rather than the window's margin separates them.
  */
-export function paneLayout(saved: Record<Pane, number | null>, editorW: number, h: number, closed = false, docked = false, tabs = false) {
-  const room = editorW - RAIL - MARGIN - (docked ? GAP : MARGIN) - (closed ? 2 : 3) * GAP - PREVIEW_MIN;
+export function paneLayout(saved: Record<Pane, number | null>, editorW: number, h: number, folded = false, docked = false, tabs = false) {
+  const room = editorW - RAIL - MARGIN - (docked ? GAP : MARGIN) - (folded ? 2 : 3) * GAP - PREVIEW_MIN;
   const wanted = (pane: "library" | "inspector") => Math.max(PANE_MIN[pane], saved[pane] ?? (pane === "library" ? Math.round(editorW * SHARE.library) : INSPECTOR_DEFAULT));
   const timelineMax = Math.max(PANE_MIN.timeline, h - TOP_BAR - PREVIEW_MIN_H - GAP - MARGIN);
   const timeline = Math.min(timelineMax, Math.max(PANE_MIN.timeline, saved.timeline ?? Math.max(TIMELINE_DEFAULT_MIN + (tabs ? TABS_H : 0), Math.round(h * SHARE.timeline))));
-  if (closed) {
+  if (folded) {
     const inspector = Math.max(PANE_MIN.inspector, Math.min(wanted("inspector"), room));
-    return { library: 0, inspector, timeline, max: { library: 0, inspector: Math.max(PANE_MIN.inspector, room), timeline: timelineMax } };
+    const over = Math.max(PANE_MIN.library, room - inspector + PREVIEW_MIN - PREVIEW_PEEK);
+    return { library: Math.min(Math.max(PANE_MIN.library, saved.library ?? FOLDED_LIBRARY), over), inspector, timeline, max: { library: over, inspector: Math.max(PANE_MIN.inspector, room), timeline: timelineMax } };
   }
   const inspector = Math.max(PANE_MIN.inspector, Math.min(wanted("inspector"), room - wanted("library")));
   const library = Math.max(PANE_MIN.library, Math.min(wanted("library"), room - inspector));
