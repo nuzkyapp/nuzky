@@ -1,6 +1,6 @@
 export const url = "https://nuzky.app";
 export const description =
-  "A free video editor for TikTok, Reels, Shorts and YouTube. AI writes the captions in your language and cuts the ums, pauses and retakes. No subscription, no watermark.";
+  "A free, open source video editor for TikTok, Reels, Shorts and YouTube. AI writes the captions and cuts the ums, pauses and retakes. No watermark.";
 
 export const repo = "https://github.com/nuzkyapp/nuzky";
 export const releases = `${repo}/releases`;

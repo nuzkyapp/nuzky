@@ -29,6 +29,7 @@ export type Comparison = {
   faqHeading: string;
   faq: Faq[];
   sources: { label: string; href: string }[];
+  /** With its preposition, such as "in October 2026". */
   checked: string;
   /** After the sources: that the other editor changes, the trademark and that Nuzky isn't affiliated. */
   fineprint: string;
@@ -107,21 +108,148 @@ export const comparisons: Comparison[] = [
       { label: "CapCut help on Pro features", href: "https://www.capcut.com/help/capcut-pro-prompt-standard-user" },
       { label: "CapCut online editor", href: "https://www.capcut.com/tools/online-video-editor" },
     ],
-    checked: "October 2026",
+    checked: "in October 2026",
     fineprint:
       "CapCut's plans change, so check them for the current details. CapCut is a trademark of ByteDance. Nuzky is an independent project and isn't affiliated with ByteDance or CapCut.",
+  },
+  {
+    path: "/descript-alternative",
+    rival: "Descript",
+    name: "Nuzky vs Descript",
+    title: "Nuzky vs Descript: a free, open source Descript alternative",
+    metaTitle: "Free, open source Descript alternative, no uploads | Nuzky",
+    description:
+      "Edit video by deleting words from its transcript, on your own computer. Nuzky is free and open source, and works with the ChatGPT or Claude you already have.",
+    heading: ["The open source", "Descript alternative."],
+    intro:
+      "Nuzky is a free video editor where you delete words from the transcript and the video cuts with them. It runs on your computer, so you don't upload your videos, and your own ChatGPT or Claude can make the rough cut. It's in alpha, so expect rough edges.",
+    summary:
+      "Nuzky is a free, open source video editor that cuts video when you delete words from its transcript. Transcription, editing and export run on your computer, there are no media minutes or AI credits, and ChatGPT, Claude Code, Codex or any MCP client can edit the open project. It is in alpha. Descript is better for recording remote guests, editing as a team, dubbing, AI avatars, more transcription languages, Intel Macs and editing in a browser.",
+    covers: "Text-based editing, price and limits, uploads, AI editing and platforms compared, with what Descript does better",
+    // Checked against descript.com/pricing and Descript's help centre. The pricing page lists 25 transcription
+    // languages and 30 for dubbing, the help centre 26 and 28.
+    rows: [
+      {
+        label: "Price",
+        nuzky: "Free and open source. No subscription and no account needed.",
+        rival: "Free plan, then from $16 a month per person billed yearly, or $24 billed monthly",
+      },
+      {
+        label: "Monthly limits",
+        nuzky: "None on transcription, captions or export",
+        rival: "Free: 60 media minutes a month and 100 AI credits once. Hobbyist: 600 minutes and 400 credits a month.",
+      },
+      {
+        label: "Editing by text",
+        nuzky: "Delete words and the video, captions and overlays cut with them. To reorder, move the clips on the timeline.",
+        rival: "Delete words to cut them, or cut and paste a sentence to move it",
+      },
+      {
+        label: "Ums, pauses and retakes",
+        nuzky: "One button cuts them for free. It misses some retakes and can cut words you wanted, so check the result. Finds filler words in English and Czech.",
+        rival: "AI tools cut them and use AI credits. Finds filler words in English only.",
+      },
+      {
+        label: "Your videos",
+        nuzky: "Stay on your computer. If you use AI editing, the AI reads what's said and looks at a few frames.",
+        rival: "Upload to Descript's cloud. You can't edit offline.",
+      },
+      {
+        label: "AI editing",
+        nuzky: "Sign in with ChatGPT inside the app, or use Claude Code, Codex or any MCP client, on the plan you already have. Nuzky has no credits.",
+        rival: "Its own AI editor, Underlord, uses AI credits. Claude and ChatGPT can connect too, and draw on the same minutes and credits.",
+      },
+      { label: "Export", nuzky: "Up to 4K, never a watermark", rival: "720p with a watermark on the free plan, 1080p on Hobbyist, 4K from Creator up" },
+      { label: "Languages", nuzky: "Transcribes 9 languages. No dubbing.", rival: "Transcribes 25 languages and dubs speech into 30" },
+      {
+        label: "Recording and teamwork",
+        nuzky: "Records your voice, and your screen on Mac and Linux. No remote guests, shared projects or comments.",
+        rival: "Records your screen and remote guests. Teams edit and comment together.",
+      },
+      { label: "Where it runs", nuzky: "Mac with Apple silicon, Linux and Windows", rival: "Mac, Intel included, Windows 11 and the browser" },
+    ],
+    pickNuzky: [
+      "You don't want to upload your recordings",
+      "You want to cut by text without counting minutes or credits",
+      "You already pay for ChatGPT or Claude",
+      "You want an editor whose code is public",
+    ],
+    pickRival: [
+      "You record remote guests or edit with a team",
+      "You need dubbing, AI avatars or a language Nuzky doesn't transcribe",
+      "You have an Intel Mac or edit in a browser",
+      "You need something more finished than an alpha",
+    ],
+    stayWith: "Stay with Descript if",
+    moving: {
+      heading: ["Coming from Descript?", "You still edit the transcript."],
+      mdHeading: "Coming from Descript",
+      items: [
+        { title: "Delete words", text: "Select words in the transcript and press Delete. The video cuts with them, captions included." },
+        { title: "Bring them back", text: "What you cut stays in the transcript, struck through. Double-click it to put it back in the video." },
+        {
+          title: "Finish in another editor",
+          text: "Export the cut for Premiere Pro, Final Cut Pro or DaVinci Resolve. The clips and cuts come over, while titles and effects stay in Nuzky.",
+        },
+      ],
+    },
+    faqHeading: "Questions from Descript users",
+    faq: [
+      {
+        q: "Is there a free, open source alternative to Descript?",
+        a: "Yes. Nuzky is free, its code is public and it has no paid plan. You edit by deleting words from the transcript, as in Descript. It's still in alpha and does less: it can't record remote guests, share a project with a team, dub speech or make avatars.",
+      },
+      {
+        q: "Can I edit video by text without uploading it?",
+        a: "Yes. Nuzky transcribes, cuts and exports on your computer. The first transcription downloads the speech models it needs. If you ask an AI agent to edit, its provider can receive your messages, project details, the transcript and the frames it checks.",
+      },
+      {
+        q: "Can I use my own Claude or ChatGPT?",
+        a: "Yes. Sign in with ChatGPT inside Nuzky, or use Claude Code, Codex or any MCP client. It runs on the plan you already have. Descript connects to Claude and ChatGPT too, but imports use its media minutes and AI edits can use its credits.",
+        link: { label: "AI video editing in Nuzky", href: "/ai-video-editor" },
+      },
+      {
+        q: "Does Nuzky find every retake and filler word?",
+        a: "No. It misses some sentences you said again, and it can cut words you meant to keep. Read the transcript after the cut: everything it removed is still there, struck through, and you can bring it back.",
+        link: { label: "How Nuzky removes filler words", href: "/remove-filler-words" },
+      },
+      {
+        q: "Will Nuzky run on my computer?",
+        a: "On a Mac it needs Apple silicon (M1 or newer) and macOS 15 or newer. Intel Macs aren't supported. It also runs on 64-bit Intel or AMD PCs with Windows 10 or 11, or with Linux and glibc 2.39 or newer.",
+      },
+      {
+        q: "Can I open my Descript projects in Nuzky?",
+        a: "No. Export the video from Descript, or bring your original recordings and transcribe them in Nuzky.",
+      },
+    ],
+    sources: [
+      { label: "Descript pricing", href: "https://www.descript.com/pricing" },
+      {
+        label: "its help on media minutes and AI credits",
+        href: "https://help.descript.com/billing-payments-plans/track-and-understand-your-media-minutes-and-ai-credits",
+      },
+      { label: "editing by text", href: "https://help.descript.com/getting-started/edit-like-a-doc" },
+      { label: "filler words", href: "https://help.descript.com/script-editing/filler-words" },
+      { label: "other audio tools", href: "https://help.descript.com/descript-tour/sound-good-tools" },
+      { label: "saving to the cloud", href: "https://help.descript.com/working-in-projects/save" },
+      { label: "connecting AI assistants", href: "https://help.descript.com/api-and-mcp/mcp" },
+      { label: "system requirements", href: "https://help.descript.com/getting-started/descript-system-requirements" },
+    ],
+    checked: "on 30 December 2026",
+    fineprint:
+      "Descript's plans change, so check them for the current details. Descript is a trademark of its owner. Nuzky is an independent project and isn't affiliated with Descript.",
   },
   {
     path: "/edits-alternative",
     rival: "Edits",
     name: "Nuzky vs Edits",
     title: "Nuzky vs Edits: a free Edits alternative for Mac, Windows and Linux",
-    metaTitle: "Free Edits alternative for Windows, Mac and Linux | Nuzky",
+    metaTitle: "Instagram Edits alternative for Windows, Mac and Linux | Nuzky",
     description:
-      "Looking for Instagram's Edits on Windows or Linux? Nuzky is a free, open source video editor for Reels, TikTok and Shorts on Mac, Windows and Linux, with captions written on your computer and no account required.",
+      "Looking for Instagram's Edits on Windows or Linux? Nuzky is a free, open source video editor for Reels and TikTok, with auto captions and no account required.",
     heading: ["The open source", "Edits alternative."],
     intro:
-      "Edits runs on phones and Macs with Apple silicon, with no Windows version yet. Nuzky is a free, open source video editor for Reels, TikTok, Shorts and YouTube on Windows, Linux and Mac. It needs no account and opens your CapCut drafts.",
+      "Instagram's Edits runs on phones and Macs with Apple silicon, with no Windows version yet. Nuzky is a free, open source video editor for Reels, TikTok, Shorts and YouTube on Windows, Linux and Mac. It needs no account and opens your CapCut drafts.",
     summary:
       "Nuzky is a free, open source video editor for Reels, TikTok, Shorts and YouTube on Mac, Windows and Linux. It needs no account, writes captions on your computer, opens your CapCut drafts and lets ChatGPT, Claude Code, Codex or any MCP client edit the project you have open. It does not post straight to Instagram or have a phone app.",
     covers: "Platforms, account, captions, AI editing and publishing compared, with when each one fits better",
@@ -190,7 +318,7 @@ export const comparisons: Comparison[] = [
       { label: "The Next Web", href: "https://thenextweb.com/news/instagram-launches-free-edits-video-editor-for-mac-with-4k-exports" },
       { label: "CineD", href: "https://www.cined.com/instagram-edits-for-mac-released-multi-track-timeline-lut-import-and-watermark-free-4k-export/" },
     ],
-    checked: "November 2026",
+    checked: "in November 2026",
     fineprint:
       "Instagram plans to update Edits for Mac every week, so check it for the current details. Edits and Instagram are trademarks of Meta. Nuzky is an independent project and isn't affiliated with Meta or Instagram.",
   },

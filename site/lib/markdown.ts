@@ -123,7 +123,7 @@ ${qa(c.faq)}
 
 ## Notes
 
-What this page says about ${c.rival} was checked in ${c.checked} against ${c.sources.map((s) => `[${s.label}](${s.href})`).join(", ")}. ${c.fineprint}
+What this page says about ${c.rival} was checked ${c.checked} against ${c.sources.map((s) => `[${s.label}](${s.href})`).join(", ")}. ${c.fineprint}
 
 - [Nuzky home page](${url})
 - [Source code on GitHub](${repo})
@@ -165,7 +165,7 @@ export function llmsTxt(r: Release) {
 
 ${status(r)}
 
-No account required, no watermark, no subscription. Editing, captions and export run on the computer; an AI agent the user connects sees the transcript and the frames it inspects. It is an alternative to CapCut for creators who edit on a computer, and it opens their CapCut drafts. Agents edit video in Nuzky through its MCP server; the agent guide under Source is the one that server serves.
+No account required, no watermark, no subscription. Editing, captions and export run on the computer; an AI agent the user connects sees the transcript and the frames it inspects. It is an alternative to CapCut for creators who edit on a computer, and it opens their CapCut drafts. It is also an alternative to Descript for those who cut video by editing its transcript. Agents edit video in Nuzky through its MCP server; the agent guide under Source is the one that server serves.
 
 ## Pages
 

@@ -29,7 +29,7 @@ const slogan = "Recording is the fun part. Nuzky does the boring one.";
 
 export const metadata: Metadata = {
   metadataBase: new URL(url),
-  title: { default: "Nuzky | Free, open source CapCut alternative", template: "%s | Nuzky" },
+  title: { default: "Nuzky | Free, open source video editor for Mac, Windows and Linux", template: "%s | Nuzky" },
   description,
   applicationName: "Nuzky",
   openGraph: { title: slogan, description, url, siteName: "Nuzky", type: "website", locale: "en_US" },
