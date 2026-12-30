@@ -49,7 +49,7 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
   const project = snap?.project;
   const epoch = snap?.sessionEpoch;
   const [format, setFormat] = useState<TimelineFormat>(savedFormat);
-  const [plan, setPlan] = useState<{ format: TimelineFormat; epoch: string | undefined; result: Exported | null; error: string | null } | null>(null);
+  const [plan, setPlan] = useState<{ epoch: string | undefined; result: Exported | null; error: string | null } | null>(null);
   const [saved, setSaved] = useState<Exported | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** The files already there ("Talk.xml and Talk.srt"); Replace writes over them. */
@@ -74,8 +74,8 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
     let live = true;
     const asked = currentEpoch();
     api.timelineExportPlan(format, `${name}.${format}`).then(
-      (result) => live && asked === currentEpoch() && setPlan({ format, epoch: asked, result, error: null }),
-      (e) => live && asked === currentEpoch() && setPlan({ format, epoch: asked, result: null, error: errorText(e) }),
+      (result) => live && asked === currentEpoch() && setPlan({ epoch: asked, result, error: null }),
+      (e) => live && asked === currentEpoch() && setPlan({ epoch: asked, result: null, error: errorText(e) }),
     );
     return () => {
       live = false;
@@ -87,7 +87,7 @@ export function TimelineExport({ close, onFacts }: { close: () => void; onFacts:
     if (exists) root.current?.querySelector<HTMLElement>("[data-autofocus]")?.focus();
   }, [exists]);
 
-  const shown = plan && plan.format === format && plan.epoch === epoch ? plan : null;
+  const shown = plan?.epoch === epoch ? plan : null;
   const empty = shown?.error?.startsWith("NOTHING_TO_EXPORT") ? NO_CLIPS : null;
   const captions = shown?.result?.captions.map(fileName) ?? [];
 
