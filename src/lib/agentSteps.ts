@@ -36,6 +36,8 @@ export interface Attachment {
   name: string;
   /** A small PNG data URL. */
   preview: string | null;
+  /** How long a video is; missing for a picture, and in chats kept before it was. */
+  durationUs?: number | null;
 }
 
 /** A chat a project keeps, as the list of past chats shows it. */

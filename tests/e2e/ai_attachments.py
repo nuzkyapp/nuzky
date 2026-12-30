@@ -15,13 +15,23 @@ const blob = await new Promise((done) => c.toBlob(done, 'image/png'));
 const data = new DataTransfer(); data.items.add(new File([blob], name, {type: 'image/png'}));
 const t = document.querySelector('aside[aria-label=AI] textarea'); t.focus();
 return t.dispatchEvent(new ClipboardEvent('paste', {clipboardData: data, bubbles: true, cancelable: true}));"""
-SENT = "return [...document.querySelectorAll('aside[aria-label=AI] [role=img]')].map((e) => e.getAttribute('aria-label'))"
-PREVIEWS = "return document.querySelectorAll('aside[aria-label=AI] span > img[src^=\"data:image/png\"]').length"
+SENT = "return [...document.querySelectorAll('aside[aria-label=AI] [aria-label=Attached] button')].map((e) => e.getAttribute('aria-label'))"
+PREVIEWS = "return document.querySelectorAll('aside[aria-label=AI] [aria-label=Attachments] img[src^=\"data:image/png\"]').length"
+LOOK = """const l = document.querySelector('[data-testid=attachment-look]'), i = l?.querySelector('img');
+return l && {name: l.getAttribute('aria-label'), own: i?.src.startsWith('data:image/jpeg') && [i.naturalWidth, i.naturalHeight], focused: l === document.activeElement}"""
 TOASTS = "return window.__nuzky.store.getState().toasts.map((t) => t.text)"
 
 
 def paste(r, w, h, name):
     return r.s.call(f'(async () => {{ {PASTE} }})()', w, h, name)
+
+
+def drag(r, event, paths, where):
+    """Files dragged from the desktop, at the middle of `where`."""
+    return r.s.call("""(() => { const b = document.querySelector(arguments[2]).getBoundingClientRect(), d = window.devicePixelRatio || 1;
+        return window.__TAURI_INTERNALS__.invoke('plugin:event|emit', {event: `tauri://drag-${arguments[0]}`,
+          payload: {paths: arguments[1], position: {x: (b.left + b.width / 2) * d, y: (b.top + b.height / 2) * d}}}); })()""",
+                    event, [str(p) for p in paths], where)
 
 
 def open_panel(r):
@@ -30,10 +40,12 @@ def open_panel(r):
     wait(lambda: panel(r), 5)
 
 
-@flow('ai_attachments', 'Pictures and videos go with an AI panel message: + picks files and Cmd+V pastes a screenshot, '
-      'chips show them with ×, Claude gets each picture turned the way Nuzky shows it and no larger than models take, '
+@flow('ai_attachments', 'Pictures and videos go with an AI panel message: + picks files, Cmd+V pastes a screenshot and files drop on the chat, '
+      'small pictures show them with × and larger on a click, Claude gets each picture turned the way Nuzky shows it and no larger than models take, '
       'a video as its path to import, also in a message sent while it works, and the chat keeps them', before=setup)
 def ai_attachments(r):
+    chat, timeline = 'aside[aria-label=AI]', 'section[aria-label=Timeline]'
+    offer = "return document.querySelector('[data-testid=chat-drop]')?.innerText ?? null"
     from PIL import Image
 
     # Landscape pixels that EXIF turns upright, as a phone saves a portrait photo.
@@ -51,15 +63,15 @@ def ai_attachments(r):
     open_panel(r)
 
     r.s.run(ANSWER_FILE_DIALOG, [str(photo), str(video), str(sound)])
-    r.check('+ attaches the picture and the video picked, each as a chip with its own preview',
-            click(r, 'Attach pictures or videos. You can also paste them into the field.') == 'false'
+    r.check('+ attaches the picture and the video picked, each as a small picture',
+            click(r, 'Attach pictures or videos. You can also drop them on the chat or paste them.') == 'false'
             and wait(lambda: r.s.run(CHIPS)[:2] == ["Don't send portrait-photo.jpg", "Don't send talk.mp4"], 15)
             and wait(lambda: r.s.run(PREVIEWS) == 2, 5), [r.s.run(CHIPS), r.s.run(PREVIEWS)])
     r.check('a file with only sound is not attached and says why',
             wait(lambda: any('beep.wav has no picture' in t for t in r.s.run(TOASTS)), 5), r.s.run(TOASTS))
 
     pasted = paste(r, 3000, 1500, 'Screenshot.png')
-    r.check('a pasted screenshot becomes a chip too, without pasting any text',
+    r.check('a pasted screenshot is attached too, without pasting any text',
             pasted.get('ok') and wait(lambda: r.s.run(CHIPS)[2:3] == ["Don't send Screenshot.png"], 15)
             and agent(r)['draft'] == '', [pasted, r.s.run(CHIPS), agent(r)])
     kept = sorted((r.work / 'data/nuzky/attachments').glob('*.png'))
@@ -87,6 +99,19 @@ def ai_attachments(r):
             r.s.run(SENT) == ['Picture portrait-photo.jpg', 'Video talk.mp4', 'Picture Screenshot.png']
             and r.s.run(CHIPS) == ["Don't send the playhead"], [r.s.run(SENT), r.s.run(CHIPS)])
     r.shot('sent')
+    click(r, 'Picture Screenshot.png')
+    r.check('a click on a sent picture shows it larger, from the file itself, and takes the keyboard',
+            wait(lambda: r.s.run(LOOK) == {'name': 'Picture Screenshot.png', 'own': [1568, 784], 'focused': True}, 10), r.s.run(LOOK))
+    r.shot('larger')
+    r.key('ArrowLeft')
+    r.check('← goes to the one before it', wait(lambda: (r.s.run(LOOK) or {}).get('name') == 'Video talk.mp4', 5), r.s.run(LOOK))
+    r.s.run("window.__nuzky.store.setState({selection: [window.__nuzky.store.getState().snap.project.tracks.flatMap((t) => t.clips)[0].id]})")
+    r.key('Delete')
+    r.check('Delete there leaves the selected clip alone', len(r.track()) == 1 and r.s.run(LOOK) is not None, r.track())
+    r.s.run('window.__nuzky.store.setState({selection: []})')
+    r.key('Escape')
+    r.check('Esc closes it and gives the keyboard back to the picture', wait(lambda: r.s.run(LOOK) is None, 5)
+            and r.s.run("return document.activeElement?.getAttribute('aria-label')") == 'Picture Screenshot.png', r.s.run(LOOK))
     saved = wait(lambda: [json.loads(f.read_text()) for f in (r.work / 'data/nuzky/chats').glob('*/*.json')], 5)
     attached = [it.get('attachments') for it in saved[0]['items'] if it['kind'] == 'user'] if saved else None
     r.check('the saved chat keeps the attachments with their previews, so reopening it shows them',
@@ -104,8 +129,33 @@ def ai_attachments(r):
     r.check('a picture sent while Claude works goes with that message', [m['pictures'] for m in got] == [[[800, 600]]], got)
     idle(r)
 
-    # A draft's attachment stays with the chat it was added in, as its text does.
+    # Files dropped on the chat go with the message, and not into the project.
     new_chat(r)
+    assets = len(r.state()['assets'])
+    drag(r, 'enter', [photo, video, sound], timeline)
+    r.check('files dragged over the timeline are not offered to the chat',
+            wait(lambda: r.s.run('return !!window.__nuzky.store.getState().fileDrag'), 5) and r.s.run(offer) is None, r.s.run(offer))
+    drag(r, 'over', [], chat)
+    r.check('over the chat they are, without the sound, and the timeline lets go of them',
+            wait(lambda: r.s.run(offer) == 'Attach 2 files to your message', 5)
+            and r.s.run('return window.__nuzky.store.getState().fileDrag') is None, r.s.run(offer))
+    r.shot('drag')
+    drag(r, 'drop', [photo, video], chat)
+    r.check('dropped there they are attached, the field is ready to type in and nothing is imported',
+            wait(lambda: r.s.run(CHIPS)[:2] == ["Don't send portrait-photo.jpg", "Don't send talk.mp4"], 15) and r.s.run(offer) is None
+            and r.s.run('return document.activeElement?.tagName') == 'TEXTAREA' and len(r.state()['assets']) == assets,
+            [r.s.run(CHIPS), r.s.run(offer), len(r.state()['assets']), assets])
+    drag(r, 'enter', [r.work / 'notes.pdf'], chat)
+    r.check('a file the chat does not take says so before it is dropped',
+            wait(lambda: r.s.run(offer) == 'The chat takes pictures and videos', 5), r.s.run(offer))
+    r.shot('drag-refused')
+    drag(r, 'leave', [], chat)
+    wait(lambda: r.s.run(offer) is None, 5)
+
+    for name in ('portrait-photo.jpg', 'talk.mp4'):
+        click(r, f"Don't send {name}")
+
+    # A draft's attachment stays with the chat it was added in, as its text does.
     send(r, 'Hello there')
     idle(r)
     paste(r, 64, 64, 'ForThisChat.png')

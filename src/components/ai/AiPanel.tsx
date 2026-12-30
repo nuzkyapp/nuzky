@@ -46,7 +46,6 @@ import {
   agentName,
   missingAgent,
   attach,
-  detach,
   choose,
   chooseAgent,
   clipName,
@@ -97,6 +96,7 @@ import { VoiceDetails } from "../VoiceTerms";
 import { LooksCard, MemberView, SharedPart, TeamDone, TeamMenu, TeamTabs } from "./Team";
 import { Markdown } from "./Markdown";
 import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "../panel/assets";
+import { AttachmentLooks, DraftAttachments, SentAttachments } from "./Attachments";
 import { ChatGptLogo } from "../ChatGptLogo";
 import { ContinueButton } from "../settings/ChatGptSection";
 import { openWebPage } from "../WebPage";
@@ -881,28 +881,6 @@ function Empty() {
   );
 }
 
-/** What went with a message, as small pictures; a video is marked as one. */
-function Attached({ attachments }: { attachments: Attachment[] }) {
-  return (
-    <div className="flex flex-wrap justify-end gap-1.5">
-      {attachments.map((a) => (
-        <div key={a.path} title={a.name} aria-label={`${a.kind === "video" ? "Video" : "Picture"} ${a.name}`} role="img" className="relative h-16 overflow-hidden rounded-[10px] bg-raised">
-          {a.preview ? (
-            <img src={a.preview} alt="" className="h-full min-w-16 max-w-[120px] object-cover" />
-          ) : (
-            <span className="flex h-full w-16 items-center justify-center text-muted">{a.kind === "video" ? <Film size={16} /> : <ImageIcon size={16} />}</span>
-          )}
-          {a.kind === "video" && a.preview && (
-            <span className="absolute bottom-1 left-1 flex h-4 w-4 items-center justify-center rounded bg-black/60 text-white">
-              <Film size={10} />
-            </span>
-          )}
-        </div>
-      ))}
-    </div>
-  );
-}
-
 function CopyButton({ text, label, shown = false, className = "" }: { text: string; label: string; shown?: boolean; className?: string }) {
   const [copied, setCopied] = useState(false);
   useEffect(() => {
@@ -945,7 +923,7 @@ function SentContext({ context }: { context: string }) {
 function UserMessage({ text, context, attachments }: { text: string; context: string | null; attachments?: Attachment[] }) {
   return (
     <div className="group flex max-w-[88%] flex-col items-end gap-[5px] self-end">
-      {attachments?.length ? <Attached attachments={attachments} /> : null}
+      {attachments?.length ? <SentAttachments attachments={attachments} /> : null}
       {text && (
         <div className="flex max-w-full items-end gap-1">
           <CopyButton text={text} label="Copy message" />
@@ -1253,6 +1231,24 @@ async function pickAttachments() {
   if (picked) await attach(Array.isArray(picked) ? picked : [picked]);
 }
 
+/** Over the chat while files are dragged over it: that it takes them, or why it does not. */
+function FileDrop() {
+  const taken = useAgent((s) => s.fileDrop);
+  const agent = useAgent((s) => s.agent);
+  if (taken === null) return null;
+  const refused = !seesPictures(agent) ? `${agentName(agent)} can't see pictures here` : taken === 0 ? "The chat takes pictures and videos" : null;
+  return (
+    <div
+      data-testid="chat-drop"
+      className={`pointer-events-none absolute inset-1.5 z-20 flex items-center justify-center rounded-[10px] border-2 ${refused ? "border-danger bg-danger/15" : "border-accent bg-accent/15"}`}
+    >
+      <span className="rounded-md bg-bg px-2 py-1 text-[12px] leading-tight font-semibold text-white">
+        {refused ?? (taken === 1 ? "Attach to your message" : `Attach ${taken} files to your message`)}
+      </span>
+    </div>
+  );
+}
+
 /** An agent outside the panel, such as one in a terminal, is editing: the panel waits, and Stop in the timeline stops it. */
 function OtherRun({ label }: { label: string }) {
   return (
@@ -1316,7 +1312,7 @@ function Composer() {
     const team = s.status === "idle" ? undefined : s.items.findLast((it) => it.kind === "team" && it.endedAt === null);
     return team?.kind === "team" ? team.members.length : 0;
   });
-  const blocked = working ? steerBlocked() : sendBlocked();
+  const blocked = attaching ? "Wait until the attachment is added" : working ? steerBlocked() : sendBlocked();
 
   useLayoutEffect(() => {
     const el = field.current;
@@ -1326,6 +1322,11 @@ function Composer() {
   }, [draft]);
   // The field takes focus when the panel opens, so typing can start at once.
   useEffect(() => field.current?.focus(), []);
+  // And once files are added, so what to do with them can be typed at once.
+  const adding = attaching > 0;
+  useEffect(() => {
+    if (adding) field.current?.focus();
+  }, [adding]);
 
   // Enter that cannot send says why for a moment, instead of doing nothing.
   const [why, setWhy] = useState<string | null>(null);
@@ -1386,26 +1387,9 @@ function Composer() {
             </span>
           </div>
         )}
-        {(attachments.length > 0 || attaching > 0 || (about === "project" && ((selected > 0 && !dropSelection) || !dropPlayhead || frame || thumbnail || template))) && (
+        <DraftAttachments attachments={attachments} adding={attaching} />
+        {about === "project" && ((selected > 0 && !dropSelection) || !dropPlayhead || frame || thumbnail || template) && (
           <div className="flex max-h-[76px] flex-wrap gap-1.5 overflow-y-auto">
-            {attachments.map((a) => (
-              <Chip
-                key={a.path}
-                icon={a.preview ? <img src={a.preview} alt="" className="h-4 w-4 shrink-0 rounded-[3px] object-cover" /> : a.kind === "video" ? <Film size={12} /> : <ImageIcon size={12} />}
-                label={a.name}
-                onRemove={() => detach(a.path)}
-              >
-                <span className="max-w-[160px] truncate" title={a.name}>
-                  {a.name}
-                </span>
-              </Chip>
-            ))}
-            {attaching > 0 && (
-              <span className="flex h-[22px] items-center gap-1.5 rounded-md bg-white/[.08] px-2 text-[12px] text-muted" role="status">
-                <Loader2 size={12} className="animate-spin" />
-                Adding…
-              </span>
-            )}
             {template && (
               <span
                 className="flex h-[22px] min-w-0 items-center gap-1.5 whitespace-nowrap rounded-md bg-white/[.08] pl-1.5 text-[12px] text-fg/90 [&>svg]:text-muted"
@@ -1531,7 +1515,7 @@ function Composer() {
         />
         <div className="relative flex items-center gap-0.5">
           <IconButton
-              label={pictures ? "Attach pictures or videos. You can also paste them into the field." : `${name} can't see pictures here`}
+              label={pictures ? "Attach pictures or videos. You can also drop them on the chat or paste them." : `${name} can't see pictures here`}
               disabled={!pictures}
               onClick={() => void pickAttachments()}
               className="h-7 w-7"
@@ -1790,11 +1774,12 @@ export function AiPanel({
   const left = useAgent((s) => s.jobs.some((j) => j.status === "running"));
   const kept = useAgent((s) => (s.chats === null ? null : s.chats.length));
   const projectName = useEditor((s) => s.snap?.project.name);
+  const dropping = useAgent((s) => s.fileDrop !== null);
   const [listing, setListing] = useState(false);
-  // An answer starting elsewhere, such as Make it with AI, brings the conversation back.
+  // An answer starting elsewhere, such as Make it with AI, brings the conversation back, and so do files dragged over the list.
   useEffect(() => {
-    if (busy) setListing(false);
-  }, [busy]);
+    if (busy || dropping) setListing(false);
+  }, [busy, dropping]);
   // Your style is about every project, so a project's reopened chat does not continue there.
   useEffect(() => {
     if (about === "style" && useAgent.getState().pastCount !== null) newChat();
@@ -1859,10 +1844,11 @@ export function AiPanel({
       {listing ? (
         <ChatList onBack={() => setListing(false)} />
       ) : (
-        <>
+        <AttachmentLooks>
           <Conversation />
           <Composer />
-        </>
+          <FileDrop />
+        </AttachmentLooks>
       )}
     </aside>
     </About>

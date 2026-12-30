@@ -25,6 +25,9 @@ pub struct Attachment {
     /// A small PNG data URL the panel shows.
     #[serde(default)]
     pub preview: Option<String>,
+    /// How long a video is; missing for a picture, and in chats saved before it was kept.
+    #[serde(default)]
+    pub duration_us: Option<i64>,
 }
 
 /// About what the models look at closely; a larger picture only costs more of the user's plan.
@@ -44,7 +47,8 @@ pub fn attach(cache: &Path, path: &Path, name: String) -> Result<Attachment, Str
         log::warn!("No preview of the attachment {}: {error:#}", path.display());
         None
     });
-    Ok(Attachment { path: path.to_string_lossy().into_owned(), kind, name, preview })
+    let duration_us = (kind == AttachmentKind::Video).then_some(asset.duration_us);
+    Ok(Attachment { path: path.to_string_lossy().into_owned(), kind, name, preview, duration_us })
 }
 
 /// A file the user chose, named by its file name.
@@ -96,4 +100,11 @@ pub fn model_image(cache: &Path, path: &Path) -> anyhow::Result<PathBuf> {
     std::fs::create_dir_all(out.parent().unwrap())?;
     nuzky_engine::replace::write_whole(&out, bytes)?;
     Ok(out)
+}
+
+/// The picture as the agent gets it, as a data URL, for the panel to show larger than its preview.
+pub fn picture_url(cache: &Path, path: &Path) -> anyhow::Result<String> {
+    use base64::Engine;
+    let jpeg = std::fs::read(model_image(cache, path)?)?;
+    Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg)))
 }
