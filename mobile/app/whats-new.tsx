@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 import { FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { titled, type Notes } from '../../src/lib/notes';
+import type { Notes } from '../../src/lib/notes';
 import { color, font } from '../src/theme';
 import { GlassButton, NavBar } from '../src/ui';
 import { NOTES, read, useFresh } from '../src/whatsNew';
@@ -48,15 +48,12 @@ function Version({ notes, fresh }: { notes: Notes; fresh: boolean }) {
         {fresh && <Text style={styles.fresh}>New</Text>}
         {notes.date && <Text style={styles.date}>{longDate(notes.date)}</Text>}
       </View>
-      {notes.added.map((item, i) => {
-        const { title, text } = titled(item);
-        return (
-          <View key={i} style={styles.item}>
-            {title && <Text style={styles.title}>{title}</Text>}
-            <Text style={styles.text}>{bare(text)}</Text>
-          </View>
-        );
-      })}
+      {notes.added.map(({ title, points }) => (
+        <View key={title} style={styles.item}>
+          <Text style={styles.title}>{title}</Text>
+          <Points of={points} />
+        </View>
+      ))}
       {notes.fixes.length > 0 && (
         <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} onPress={() => setOpen(!open)} style={styles.fold}>
           <Text style={styles.title}>Fixes</Text>
@@ -64,14 +61,20 @@ function Version({ notes, fresh }: { notes: Notes; fresh: boolean }) {
           <Fold size={16} color={color.muted} />
         </Pressable>
       )}
-      {open &&
-        notes.fixes.map((fix, i) => (
-          <Text key={i} style={styles.text}>
-            {bare(fix)}
-          </Text>
-        ))}
+      {open && <Points of={notes.fixes} />}
     </View>
   );
+}
+
+function Points({ of }: { of: string[] }) {
+  return of.map((point, i) => (
+    <View key={i} style={styles.point}>
+      <Text aria-hidden style={styles.text}>
+        •
+      </Text>
+      <Text style={[styles.text, styles.pointText]}>{bare(point)}</Text>
+    </View>
+  ));
 }
 
 const styles = StyleSheet.create({
@@ -82,7 +85,9 @@ const styles = StyleSheet.create({
   number: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   fresh: { flex: 1, color: color.accent, fontFamily: font.semibold, fontSize: 13 },
   date: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 13, textAlign: 'right' },
-  item: { gap: 4 },
+  item: { gap: 6 },
+  point: { flexDirection: 'row', gap: 8 },
+  pointText: { flex: 1 },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   text: { color: color.muted, fontFamily: font.regular, fontSize: 14, lineHeight: 20 },
   fold: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8 },

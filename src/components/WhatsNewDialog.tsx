@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ChevronRight } from "lucide-react";
 import { errorText } from "../lib/api";
 import { useEditor } from "../lib/store";
-import { titled } from "../lib/notes";
 import { closeWhatsNew, loadNotes, longDate, shortDate, useWhatsNew, type Notes } from "../lib/whatsNew";
 import { inlineMarkdown } from "./ai/Markdown";
 import { Button, trapTab } from "./ui";
@@ -130,8 +129,11 @@ function Dialog({ fresh }: { fresh: string[] }) {
               className="scroll-shown min-h-0 flex-1 overflow-y-auto px-6 pb-5 select-text focus-visible:outline-offset-[-2px]"
             >
               <div className="flex flex-col gap-5">
-                {shown.added.map((item, i) => (
-                  <Item key={i} text={item} />
+                {shown.added.map((feature) => (
+                  <section key={feature.title}>
+                    <h3 className="text-[13px] font-semibold leading-[18px] text-fg">{feature.title}</h3>
+                    <Points of={feature.points} />
+                  </section>
                 ))}
               </div>
               {shown.fixes.length > 0 && (
@@ -153,13 +155,7 @@ function Dialog({ fresh }: { fresh: string[] }) {
                     Fixes
                     <span className="font-normal text-muted">{shown.fixes.length}</span>
                   </button>
-                  {fixesOpen && (
-                    <ul className="mt-1 flex list-disc flex-col gap-2 pl-5 leading-5 text-muted marker:text-muted">
-                      {shown.fixes.map((fix, i) => (
-                        <li key={i}>{inlineMarkdown(fix)}</li>
-                      ))}
-                    </ul>
-                  )}
+                  {fixesOpen && <Points of={shown.fixes} />}
                 </div>
               )}
             </div>
@@ -183,14 +179,12 @@ function returnFocus(opener: Element | null) {
   });
 }
 
-/** A feature: its name over what it does, or, written as one sentence, the sentence. */
-function Item({ text }: { text: string }) {
-  const item = titled(text);
-  if (!item.title) return <p className="leading-5 text-muted">{inlineMarkdown(text)}</p>;
+function Points({ of }: { of: string[] }) {
   return (
-    <div>
-      <h3 className="text-[13px] font-semibold leading-[18px] text-fg">{item.title}</h3>
-      <p className="mt-1 leading-5 text-muted">{inlineMarkdown(item.text)}</p>
-    </div>
+    <ul className="mt-1.5 flex list-disc flex-col gap-1.5 pl-4 leading-5 text-muted marker:text-muted">
+      {of.map((point, i) => (
+        <li key={i}>{inlineMarkdown(point)}</li>
+      ))}
+    </ul>
   );
 }

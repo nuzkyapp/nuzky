@@ -37,7 +37,13 @@ test('every notes file the apps show has its date and the sections they draw', (
     assert.match(text, /^---\ndate: \d{4}-\d{2}-\d{2}\n---\n/, `${file} starts with ---, date: YYYY-MM-DD and --- lines`);
     const found = text.split('\n').filter((l) => l.startsWith('## '));
     assert.ok(found[0] === "## What's new" && found.every((l) => l === "## What's new" || l === '## Fixes'), `${file} has ## What's new, then optionally ## Fixes, and no other section: ${found.join(', ')}`);
-    const items = sections(text).flatMap(([, list]) => list.split('\n'));
-    assert.ok(items.every((l) => l.startsWith('- ')), `${file}: every line of a section is one "- " item`);
+    for (const [title, list] of sections(text)) {
+      if (title === 'Fixes') assert.ok(list.split('\n').every((l) => l.startsWith('- ')), `${file}: every line of Fixes is one "- " item`);
+      else {
+        assert.match(`${list}\n`, /^(- \*\*.+\.\*\*\n(  - .+\n)+)+$/, `${file}: What's new is features, each "- **Name.**" with its points under it as "  - " lines`);
+        const long = list.split('\n').filter((l) => l.length > 150);
+        assert.deepEqual(long, [], `${file}: a point is one short thing, at most 150 characters; split or cut these`);
+      }
+    }
   }
 });

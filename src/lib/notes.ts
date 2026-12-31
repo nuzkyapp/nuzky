@@ -1,16 +1,21 @@
 /** What a released version brought, from its notes: `src/whats-new/<version>.md` on the computer, `mobile/whats-new/<version>.md` on the phone. */
-export type Notes = { version: string; date: string | null; added: string[]; fixes: string[] };
+export type Notes = { version: string; date: string | null; added: Feature[]; fixes: string[] };
 
-/** A notes file: a `date:` between `---` lines, then a list under `## What's new` and one under `## Fixes`. */
+/** A feature: its name and, in short points, what it does. */
+export type Feature = { title: string; points: string[] };
+
+/** A notes file: a `date:` between `---` lines, then `- **Name.**` features with their points indented under `## What's new`, and a list under `## Fixes`. */
 export function parseNotes(version: string, text: string): Notes {
   const notes: Notes = { version, date: null, added: [], fixes: [] };
-  let list: string[] | null = null;
+  let section = "";
   for (const line of text.replace(/\r\n/g, "\n").split("\n")) {
     const date = /^date:\s*(\d{4}-\d{2}-\d{2})\s*$/.exec(line);
+    const feature = /^- \*\*(.+)\.\*\*$/.exec(line);
     if (date && !notes.date) notes.date = date[1];
-    else if (line.startsWith("## ")) list = line === "## What's new" ? notes.added : line === "## Fixes" ? notes.fixes : null;
-    else if (list && line.startsWith("- ")) list.push(line.slice(2).trim());
-    else if (list && list.length && line.trim()) list[list.length - 1] += ` ${line.trim()}`;
+    else if (line.startsWith("## ")) section = line.slice(3);
+    else if (section === "What's new" && feature) notes.added.push({ title: feature[1], points: [] });
+    else if (section === "What's new" && line.startsWith("  - ")) notes.added.at(-1)?.points.push(line.slice(4));
+    else if (section === "Fixes" && line.startsWith("- ")) notes.fixes.push(line.slice(2));
   }
   return notes;
 }
@@ -37,10 +42,4 @@ export const isVersion = (v: unknown): v is string => typeof v === "string" && /
 export function newVersions(versions: string[], since: string | null, version: string): string[] {
   if (!since || !versions.includes(version)) return [];
   return versions.filter((v) => compareVersions(v, since) > 0 && compareVersions(v, version) <= 0);
-}
-
-/** A feature as its name and what it does, or, written as one sentence, only the sentence. */
-export function titled(item: string): { title: string | null; text: string } {
-  const [, title, text] = /^\*\*([^*]+)\.\*\*\s+(.+)$/.exec(item) ?? [];
-  return title ? { title, text } : { title: null, text: item };
 }
