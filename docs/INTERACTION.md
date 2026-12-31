@@ -538,6 +538,17 @@ Signed in to the same account, on the same network and with Nuzky open on both, 
 - **Changed on both** while they were apart: neither is touched until the user chooses on the phone which one goes on; the other one stays in Versions on the device it was made on.
 - **Deleting** a project the phone has too moves it to the Trash on both, unless it was changed on the other one since, which brings it back. Undo brings it back on both. A project that is only missing is never deleted anywhere.
 
+### Teams on the phone
+The phone's own screens are in `mobile/README.md` (Teams); what has to hold is here.
+
+- **Whose things show** is chosen at the top of Home, and whose a video is under its name in the editor. Both are there only for people in a team. Switching a video is one undo step, says so with Undo, changes nothing in the picture or sound, and waits while an AI edits.
+- **In a video of a team** the team's sounds, images, caption styles, filters and fonts come first, the person's own are folded, and Nuzky's come last.
+- **From a template**: the shots are filled from the phone's photos before the project is made, each saying what belongs there and how long it is; one too short says how long it has to be. Fill the rest later opens the editor with the others empty, and Export waits for them and leads to the first.
+- **A song from YouTube** plays only in Nuzky on a computer. On the phone it is dimmed with the reason, or silent in a video from a template, which says so on its clip, offers other music and reminds once before the export.
+- **Nothing goes to a team without a word**: videos are refused with the reason, and sounds, templates and fonts ask whether the person may share them.
+- **Offline, downloading, full, blocked** stands in one line on the team's screens with what helps; what is on the phone goes on working. Leaving a team, or being removed, says so once and leaves the projects as they are.
+- **The only admin** of a team with others in it cannot leave it or delete the account; both lead to the people of the team.
+
 ### Edit in the phone's browser
 Show the link in Your phone turns sharing on and shows a QR code of a link, the link's address with Copy link, and who has the page open ("iPhone connected", "iPhone and Mac connected", "3 devices connected"). Scanning the code with a phone's camera, or opening the link in a browser on another computer, opens a page where that person works on the open project while Nuzky does the work on this computer. It needs no app and no account. Both need the same network: Nuzky listens only on this computer's address in a private network, on a random port. Without one the dialog says "Connect this computer to Wi-Fi or a network first" with Try again. The link carries a secret that the first visit trades for a cookie, so the address alone opens nothing; a page without it says "This link no longer works. Scan the code in Nuzky again." While sharing is on, the button is a capsule saying who is connected, or Sharing. Stop sharing turns it off at once: the address stops answering and an open page says "Sharing stopped on the computer". Sharing also ends when Nuzky quits, and after 30 minutes with no page open and no request, which a toast reports. Done, `Esc` or a click beside it closes the dialog and leaves sharing on; focus returns to the button.
 

@@ -1135,7 +1135,7 @@ pub fn suggestions(expected: &str, team: &str, cache: &Path) -> Result<Vec<Sugge
         needs_rights,
         thumbnail: None,
     };
-    let (images, mut families) = in_projects();
+    let (images, mut families) = in_projects(team);
     let mut out = Vec::new();
     for (path, name) in images {
         let hash = team_library::hash_of(&path).unwrap_or_default();
@@ -1183,7 +1183,8 @@ pub fn suggestions(expected: &str, team: &str, cache: &Path) -> Result<Vec<Sugge
 }
 
 /// The pictures at least two of the person's newest projects use, the most used first, and the fonts of all of them.
-fn in_projects() -> (Vec<(PathBuf, String)>, HashSet<String>) {
+/// Projects of another team than `team` are left out: what is in them is that team's.
+fn in_projects(team: &str) -> (Vec<(PathBuf, String)>, HashSet<String>) {
     let mut paths = known_projects().unwrap_or_default();
     let changed = |path: &PathBuf| std::fs::metadata(path).and_then(|meta| meta.modified()).ok();
     paths.sort_by_cached_key(|path| std::cmp::Reverse(changed(path)));
@@ -1192,6 +1193,9 @@ fn in_projects() -> (Vec<(PathBuf, String)>, HashSet<String>) {
     let stickers = store::data_dir().join("stickers");
     for project in paths.iter().take(PROJECTS_LOOKED_AT).filter_map(|path| store::read_valid(path).ok()) {
         let project = project.project;
+        if project.team.as_ref().is_some_and(|of| of.id != team) {
+            continue;
+        }
         families.extend(nuzky_mcp::fonts::families(&project).map(str::to_owned));
         let mut seen = HashSet::new();
         for asset in project.assets.iter().filter(|asset| asset.kind == AssetKind::Image && !asset.empty_shot) {
@@ -1225,7 +1229,7 @@ pub fn add_own(
             let (kind, what) = id.split_once(':').context("INVALID_ARGUMENTS: no such suggestion")?;
             let ended = match kind {
                 "image" => {
-                    let name = in_projects_name(Path::new(what));
+                    let name = in_projects_name(team, Path::new(what));
                     add_file(expected, &to, Kind::Image, Path::new(what), Details { name, ..Details::default() })
                 }
                 "caption-style" => add_caption_style(expected, team, what, replace),
@@ -1264,8 +1268,8 @@ pub fn add_own(
     })
 }
 
-fn in_projects_name(path: &Path) -> Option<String> {
-    in_projects().0.into_iter().find(|(known, _)| known == path).map(|(_, name)| {
+fn in_projects_name(team: &str, path: &Path) -> Option<String> {
+    in_projects(team).0.into_iter().find(|(known, _)| known == path).map(|(_, name)| {
         let stem = Path::new(&name).file_stem().map(|stem| stem.to_string_lossy().into_owned());
         stem.unwrap_or(name)
     })

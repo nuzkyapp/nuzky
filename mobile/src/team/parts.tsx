@@ -18,7 +18,7 @@ const initial = (name: string) => [...name.trim()][0]?.toUpperCase() ?? '';
 /** A team's mark: the first letter of its name on a small square. */
 export function TeamMark({ name, size = 22 }: { name: string; size?: number }) {
   return (
-    <View style={[styles.mark, { width: size, height: size, borderRadius: size * 0.27 }]}>
+    <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[styles.mark, { width: size, height: size, borderRadius: size * 0.27 }]}>
       <Text allowFontScaling={false} style={[styles.markLetter, { fontSize: size * 0.58 }]}>
         {initial(name)}
       </Text>
@@ -29,7 +29,7 @@ export function TeamMark({ name, size = 22 }: { name: string; size?: number }) {
 /** A person's first letter in a circle. */
 export function Avatar({ name, children }: { name?: string; children?: ReactNode }) {
   return (
-    <View style={[styles.avatar, !name && styles.avatarEmpty]}>
+    <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={[styles.avatar, !name && styles.avatarEmpty]}>
       {name ? (
         <Text allowFontScaling={false} style={styles.avatarLetter}>
           {initial(name)}

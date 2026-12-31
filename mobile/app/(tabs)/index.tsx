@@ -29,7 +29,7 @@ import { useNearby } from '../../src/nearby';
 import { setSettings, useSettings } from '../../src/settings';
 import { startIntro } from '../../src/intro';
 import { listedIn, useHasTeams, useShownTeam } from '../../src/teams';
-import { HomeSwitcher } from '../../src/team/parts';
+import { HomeSwitcher, useTeamItems } from '../../src/team/parts';
 import { TemplateRow } from '../../src/team/TemplateCard';
 import type { Collection, HomeProject } from '../../src/types';
 import { FIXED_TEXT, LARGE_TEXT, choice, color, font, time, timecode } from '../../src/theme';
@@ -83,6 +83,7 @@ export default function Home() {
   const everyCollection = useEngine((s) => s.collections);
   const hasTeams = useHasTeams();
   const team = useShownTeam();
+  const hasTemplates = useTeamItems(team?.team.id)?.some(({ item }) => item.kind === 'template');
   const teamId = team?.team.id ?? null;
   const projects = useMemo(() => all?.filter((p) => listedIn(p, teamId)) ?? null, [all, teamId]);
   /** Without those that hold only projects shown elsewhere. */
@@ -196,7 +197,7 @@ export default function Home() {
           <View style={styles.empty}>
             <Text style={styles.recent}>Start your first {team.team.name} video</Text>
             <Text style={styles.emptyText}>
-              {team.sync.total > 0 ? 'Pick a template and put your videos in, or start an empty project. Only you see them.' : 'New projects you start here follow the style of the team. Only you see them.'}
+              {hasTemplates ? 'Pick a template and put your videos in, or start an empty project. Only you see them.' : 'New projects you start here follow the style of the team. Only you see them.'}
             </Text>
           </View>
         )}

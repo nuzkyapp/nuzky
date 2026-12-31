@@ -57,11 +57,11 @@ export function TeamHome({ team: view, bottom }: { team: TeamView; bottom: numbe
         )}
         <TemplateRow team={view} />
         <Group>
-          <Row Icon={ImageIcon} label="Images" detail={items ? counted(of('image'), 'image') : undefined} onPress={go('/team-images')} />
+          <Row Icon={ImageIcon} label="Images" detail={items ? listed([of('image'), 'image']) : undefined} onPress={go('/team-images')} />
           <Row
             Icon={Music2}
             label="Music and sounds"
-            detail={items ? [counted(sounds, 'sound'), songs > 0 && `${songs === sounds ? 'all' : songs === 1 ? 'one' : songs} of them only on a computer`].filter(Boolean).join(', ') : undefined}
+            detail={items ? [listed([sounds, 'sound']), songs > 0 && `${songs === sounds ? 'all' : songs === 1 ? 'one' : songs} of them only on a computer`].filter(Boolean).join(', ') : undefined}
             onPress={go('/team-sounds')}
           />
           <Row

@@ -129,6 +129,7 @@ export default function TeamPeopleScreen() {
           fail(e);
         }
       },
+      true,
     );
   const rename = () =>
     promptText('Rename the team', undefined, team.name, 'Rename', (name) => {
