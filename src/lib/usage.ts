@@ -1,7 +1,7 @@
 import type { Asset, Clip, Project } from "./types";
 
-/** Music from YouTube and sounds AI made have no credit; their files in the library are named after them. */
-const KEPT_FILE = /^(youtube-[\w-]{11}|(?:openai|openrouter)-[a-z\d]+)\.\w+$/;
+/** Music from YouTube, sounds AI made and the user's own have no credit; their files in the library are named after them. */
+const KEPT_FILE = /^(youtube-[\w-]{11}|(?:openai|openrouter)-[a-z\d]+|own-[\da-f]{32})\.\w+$/;
 
 /** Ids of the library sounds the project already has. A credited video, such as one from YouTube, is no sound. */
 export const librarySounds = (assets: Asset[]) =>

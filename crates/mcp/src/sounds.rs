@@ -4,6 +4,7 @@
 //! that one file. Nothing from the project leaves the computer. Music from a YouTube link comes through
 //! the user's own yt-dlp (`crate::youtube`), and the user answers for its rights. A sound nobody has yet is made by
 //! AI from the user's words: on a computer by ChatGPT (`nuzky_agent::make_sound`), on the phone by a model of OpenRouter.
+//! The user's own sound files are copied in and never leave the device.
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,7 @@ use nuzky_engine::edit::new_id;
 use nuzky_engine::model::{Asset, AssetKind, Credit, License};
 use nuzky_session::jobs::check_cancel;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 const OPENVERSE: &str = "https://api.openverse.org/v1/";
 const FREESOUND: &str = "https://freesound.org/apiv2/";
@@ -56,14 +58,16 @@ pub enum Kind {
 #[serde(rename_all = "camelCase")]
 pub struct Sound {
     /// `nuzky:whoosh` for a built-in sound, `openverse:<uuid>`, `freesound:<number>`, `youtube:<video id>`,
-    /// `openai:<id>` for one made by ChatGPT or `openrouter:<id>` for one made by a model of OpenRouter.
+    /// `openai:<id>` for one made by ChatGPT, `openrouter:<id>` for one made by a model of OpenRouter or
+    /// `own:<id>` for a file the user added.
     pub id: String,
     pub kind: Kind,
     pub title: String,
     pub author: String,
     /// 0 when the source does not say.
     pub duration_us: i64,
-    /// None for music from a YouTube link, whose rights are the user's to check, and for a sound AI made.
+    /// None for music from a YouTube link and the user's own files, whose rights are the user's to check, and for a
+    /// sound AI made.
     pub license: Option<License>,
     pub license_version: String,
     pub license_url: String,
@@ -654,7 +658,8 @@ fn saved_youtube(id: &str) -> Option<Sound> {
     (file_name(&sound) == details.file && library_dir().join(&details.file).is_file()).then_some(sound)
 }
 
-/// Songs added from YouTube in any project and the sounds AI made, newest first, without a network lookup.
+/// Songs added from YouTube in any project, the sounds AI made and the user's own, newest first, without a
+/// network lookup.
 pub fn downloaded() -> Vec<Sound> {
     let mut found: Vec<_> = std::fs::read_dir(library_dir())
         .into_iter()
@@ -666,6 +671,7 @@ pub fn downloaded() -> Vec<Sound> {
             let sound = match source {
                 "youtube" => saved_youtube(id)?,
                 OPENAI | OPENROUTER => saved_made(source, id)?,
+                OWN => saved_own(id)?,
                 _ => return None,
             };
             Some((entry.metadata().ok()?.modified().ok()?, sound))
@@ -860,6 +866,166 @@ fn save_details(sound: &Sound, path: &Path) -> Result<()> {
     publish(&path.with_extension("json"), |file| Ok(serde_json::to_writer(file, &details)?))
 }
 
+// ---------- The user's own files ----------
+
+const OWN: &str = "own";
+/// An hour of uncompressed stereo fits.
+const MAX_OWN_BYTES: u64 = 1 << 30;
+
+/// What adding the user's own files came to.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "SoundImport"))]
+#[derive(Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Import {
+    /// The added sounds in the order the files were given, which the library lists them in too.
+    pub sounds: Vec<Sound>,
+    /// A sentence for each file that is no sound Nuzky can add.
+    pub failed: Vec<String>,
+}
+
+/// Named by what is in the file, so the same song added twice is one sound.
+fn valid_own_id(id: &str) -> bool {
+    id.len() == nuzky_engine::speech::OWN_ID_CHARS && id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))
+}
+
+fn own(id: &str, title: String, kind: Kind, duration_us: i64, ext: String) -> Sound {
+    Sound {
+        id: format!("{OWN}:{id}"),
+        kind,
+        title,
+        author: String::new(),
+        duration_us,
+        license: None,
+        license_version: String::new(),
+        license_url: String::new(),
+        url: String::new(),
+        provider: "Your file".into(),
+        category: None,
+        mood: None,
+        file: String::new(),
+        filetype: Some(ext),
+    }
+}
+
+fn extension_of(path: &Path) -> String {
+    path.extension().map(|ext| ext.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
+}
+
+fn saved_own(id: &str) -> Option<Sound> {
+    if !valid_own_id(id) {
+        return None;
+    }
+    let details = details_of(OWN, id)?;
+    let kind = details.kind.unwrap_or(Kind::Music);
+    let title = line(Some(&details.title), 300);
+    let sound = own(id, title, kind, details.duration_us, extension_of(Path::new(&details.file)));
+    (file_name(&sound) == details.file && library_dir().join(&details.file).is_file()).then_some(sound)
+}
+
+/// Copies the user's own sound files into the library as `kind`, so every project offers them and they stay when the
+/// originals go. A file that cannot be added is told in `failed` and does not stop the others.
+pub fn import(paths: &[PathBuf], kind: Kind, cancel: &AtomicBool) -> Result<Import> {
+    let mut done = Import::default();
+    for path in paths.iter().rev() {
+        let added = import_file(path, kind, cancel);
+        check_cancel(cancel)?;
+        match added {
+            Ok(sound) => {
+                done.sounds.retain(|s| s.id != sound.id);
+                done.sounds.push(sound);
+            }
+            Err(why) => {
+                let name = path.file_name().unwrap_or_default().to_string_lossy();
+                done.failed.push(format!("{name} {why}."));
+            }
+        }
+    }
+    done.sounds.reverse();
+    done.failed.reverse();
+    remember(&done.sounds);
+    Ok(done)
+}
+
+fn import_file(path: &Path, kind: Kind, cancel: &AtomicBool) -> std::result::Result<Sound, String> {
+    let failed = |error: anyhow::Error| format!("could not be added: {}", error.root_cause());
+    let unplayable = "is not a sound file Nuzky can play";
+    nuzky_session::local_media_path(&path.to_string_lossy()).map_err(failed)?;
+    let size = std::fs::metadata(path).map_err(|e| failed(e.into()))?.len();
+    if size > MAX_OWN_BYTES {
+        return Err("is over 1 GB, too big for a sound".into());
+    }
+    let asset = nuzky_engine::media::probe(path, new_id()).map_err(|_| unplayable)?;
+    if asset.kind == AssetKind::Video {
+        return Err("is a video, not a sound".into());
+    }
+    if asset.kind != AssetKind::Audio || asset.duration_us <= 0 {
+        return Err(unplayable.into());
+    }
+    let title = line(path.file_stem().map(|stem| stem.to_string_lossy()).as_deref(), 300);
+    let title = if title.is_empty() { "Untitled".into() } else { title };
+    let id = content_id(path, cancel).map_err(failed)?;
+    let sound = own(&id, title, kind, asset.duration_us, extension_of(path));
+    keep_own(&sound, path, cancel).map_err(failed)?;
+    Ok(sound)
+}
+
+fn keep_own(sound: &Sound, from: &Path, cancel: &AtomicBool) -> Result<()> {
+    let kept = library_dir().join(file_name(sound));
+    if !kept.is_file() {
+        publish(&kept, |file| copy(from, file, cancel))?;
+    }
+    save_details(sound, &kept)?;
+    std::fs::remove_file(removed_details(&kept)).ok();
+    Ok(())
+}
+
+fn content_id(path: &Path, cancel: &AtomicBool) -> Result<String> {
+    struct Hashing(Sha256);
+    impl std::io::Write for Hashing {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.update(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut hashing = Hashing(Sha256::new());
+    copy(path, &mut hashing, cancel)?;
+    let hash: String = hashing.0.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    Ok(hash[..nuzky_engine::speech::OWN_ID_CHARS].to_owned())
+}
+
+fn copy(from: &Path, to: &mut impl std::io::Write, cancel: &AtomicBool) -> Result<()> {
+    let mut from = std::fs::File::open(from)?;
+    let mut buffer = vec![0; 1 << 20];
+    loop {
+        check_cancel(cancel)?;
+        match from.read(&mut buffer)? {
+            0 => return Ok(()),
+            n => to.write_all(&buffer[..n])?,
+        }
+    }
+}
+
+fn removed_details(kept: &Path) -> PathBuf {
+    kept.with_extension("removed")
+}
+
+/// Takes the user's own sound off the library's list, or with `listed` puts it back. Its file stays, since projects
+/// play it from there.
+pub fn list_own(id: &str, listed: bool) -> Result<()> {
+    let own = id.strip_prefix("own:").filter(|own| valid_own_id(own));
+    let own = own.with_context(|| format!("SOUND_UNKNOWN: {id:?} is not a sound the user added"))?;
+    let details = library_dir().join(format!("{OWN}-{own}.json"));
+    let removed = removed_details(&details);
+    let (from, to) = if listed { (&removed, &details) } else { (&details, &removed) };
+    if !from.exists() && to.exists() {
+        return Ok(());
+    }
+    std::fs::rename(from, to).context("Changing the sound library")
+}
+
 // ---------- Search and download ----------
 
 /// One page of online results. Sound effects come from Freesound when the user turned it on with a key,
@@ -895,6 +1061,7 @@ pub fn sound(id: &str) -> Result<Sound> {
         }
         ("youtube", video) => youtube_sound(video),
         (OPENAI | OPENROUTER, made) => saved_made(source, made).ok_or_else(unknown),
+        (OWN, own) => saved_own(own).ok_or_else(unknown),
         _ => Err(unknown()),
     }
 }
@@ -915,7 +1082,12 @@ fn file_name(sound: &Sound) -> String {
         .next()
         .and_then(|path| path.rsplit_once('.'))
         .map(|(_, ext)| ext.to_ascii_lowercase());
-    let known = |ext: &String| matches!(ext.as_str(), "mp3" | "ogg" | "opus" | "wav" | "flac" | "m4a" | "aac" | "webm");
+    let known = |ext: &String| {
+        matches!(
+            ext.as_str(),
+            "mp3" | "ogg" | "opus" | "wav" | "flac" | "m4a" | "aac" | "webm" | "aif" | "aiff" | "caf" | "wma" | "amr"
+        )
+    };
     // Openverse calls Jamendo's MP3s "mp32".
     let named = sound.filetype.as_ref().map(|t| t.to_ascii_lowercase().replace("mp32", "mp3"));
     let ext = ext.filter(known).or(named.filter(known)).unwrap_or("audio".into());
@@ -1088,12 +1260,13 @@ pub fn asset(id: &str, cache_dir: &Path, cancelled: impl Fn() -> bool, progress:
 /// The asset of a project that already holds this sound, so adding it again places another clip.
 pub fn existing<'a>(assets: &'a [Asset], id: &str) -> Option<&'a Asset> {
     let (source, id) = id.split_once(':')?;
-    // Music from YouTube and a sound AI made have no credit: they are the files in the library named after them.
+    // Music from YouTube, a sound AI made and the user's own have no credit: they are the files in the library
+    // named after them.
     let name = format!("{source}-{id}");
     let linked = |a: &Asset| {
         let path = Path::new(&a.path);
         // Asset paths are canonical, as probe stores them.
-        matches!(source, "youtube" | OPENAI | OPENROUTER)
+        matches!(source, "youtube" | OPENAI | OPENROUTER | OWN)
             && path.file_stem().is_some_and(|s| *s == *name)
             && path.parent().map(Path::to_path_buf) == dunce::canonicalize(library_dir()).ok()
     };
@@ -1109,7 +1282,6 @@ pub fn existing<'a>(assets: &'a [Asset], id: &str) -> Option<&'a Asset> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use sha2::{Digest, Sha256};
     use std::io::Write;
 
     fn checksum(bytes: &[u8]) -> String {

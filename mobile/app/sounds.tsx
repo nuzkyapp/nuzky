@@ -8,6 +8,7 @@ import {
   ExternalLink,
   FileX,
   Folder,
+  FolderPlus,
   Globe,
   Pause,
   Play,
@@ -22,11 +23,11 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
-  FlatList,
   Keyboard,
   Linking,
   Pressable,
   ScrollView,
+  SectionList,
   StyleSheet,
   Text,
   TextInput,
@@ -37,14 +38,15 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { heardUs, soundStart } from '../../src/lib/soundPlace';
 import { formatDuration } from '../../src/lib/time';
-import type { Sound, SoundKind, SoundPage, SoundSettings } from '../../src/lib/types';
+import type { Sound, SoundImport, SoundKind, SoundPage, SoundSettings } from '../../src/lib/types';
 import { creditsNeeded, librarySounds } from '../../src/lib/usage';
 import { showActionSheet } from '../src/ActionSheet';
 import { Elapsed } from '../src/components/Elapsed';
 import { useReported } from '../src/components/ReportAnswer';
 import { copyCredits } from '../src/credits';
-import { acceptLate, result, call, edit, message, startJob, useEngine, waitJob } from '../src/engine';
-import { sayWhy } from '../src/Messages';
+import { acceptLate, result, call, edit, fail, message, startJob, useEngine, waitJob } from '../src/engine';
+import { Import, Stopped, type Progress } from '../src/importMedia';
+import { say, sayWhy } from '../src/Messages';
 import { findLost, useFinding } from '../src/editor/missing';
 import { stopSound } from '../src/editor/panels/Sound';
 import { importAssets, pickFiles, removeAssets, removeLabel, selections, type Asset } from '../src/editor/panels/Media';
@@ -68,6 +70,8 @@ type Row = Pick<Sound, 'id' | 'title' | 'author' | 'durationUs' | 'license'> & {
   asset?: Asset;
   missing?: boolean;
 };
+
+type Section = { title: string; data: Row[] };
 
 type Tab = 'project' | 'music' | 'effect';
 const TABS: { value: Tab; label: string }[] = [
@@ -96,6 +100,9 @@ const PAUSE_MS = 600;
 /** Sounds under this length show it in tenths of a second, as most effects would all say 0:01. */
 const SHORT_US = 10e6;
 const lengthOf = (us: number) => (us < SHORT_US ? formatDuration(us) : time(Math.ceil(us / 1e6) * 1e6));
+
+const isOwn = (row: Row) => row.id.startsWith('own:');
+const madeByAi = (row: Row) => row.id.startsWith('openrouter:');
 
 const isMood = (word: string) => MOODS.some((m) => m.toLowerCase() === word);
 
@@ -136,6 +143,8 @@ export default function Sounds() {
   const [playing, setPlaying] = useState<{ id: string; job: string } | null>(null);
   const [chosen, setChosen] = useState<string | null>(null);
   const [importing, setImporting] = useState(false);
+  const [getting, setGetting] = useState<Getting | null>(null);
+  const bringing = useRef<Import | null>(null);
   const [adding, setAdding] = useState<{ id: string; job: string | null } | null>(null);
   const progress = useEngine((s) => (playing ? s.jobs[playing.job] : undefined));
   const addJob = useEngine((s) => (adding?.job ? s.jobs[adding.job] : undefined));
@@ -153,14 +162,15 @@ export default function Sounds() {
     return () => {
       shown.current = false;
       clearTimeout(typing.current);
+      bringing.current?.stop();
       stopSound();
     };
   }, []);
 
+  const readLibrary = () => call<Sound[]>('sounds').then(setLibrary).catch(fail);
+
   useEffect(() => {
-    call<Sound[]>('sounds')
-      .then(setLibrary)
-      .catch((e) => useEngine.setState({ error: message(e) }));
+    readLibrary();
     if (made) setChosen(made.id);
   }, [made]);
 
@@ -227,15 +237,20 @@ export default function Sounds() {
   const fits = (s: Row) => !short || tab !== 'music' || (s.durationUs > 0 && s.durationUs < 60e6);
   const results = found?.kind === tab ? found : null;
   const justMade: Row | null = made?.kind === tab ? made : null;
-  const listed: Row[] = (
+  const inTab = library.filter((s) => s.kind === tab && (!category || tab !== 'effect' || s.category === category) && matches(s));
+  const own = inTab.filter(isOwn);
+  const named = own.length > 0;
+  const lists: Section[] =
     tab === 'project'
-      ? projectSounds(project, missing ?? []).filter(matches)
+      ? [{ title: '', data: projectSounds(project, missing ?? []).filter(matches) }]
       : [
-          ...library.filter((s) => s.kind === tab && (!category || tab !== 'effect' || s.category === category) && matches(s)),
-          ...(results?.sounds.map((s) => ({ ...s, online: true })) ?? []),
-        ]
-  ).filter(fits);
-  const rows = justMade ? [justMade, ...listed.filter((s) => s.id !== justMade.id)] : listed;
+          { title: tab === 'music' ? 'Your music' : 'Your sounds', data: own },
+          { title: named ? 'Made with AI' : '', data: inTab.filter(madeByAi) },
+          { title: named ? 'Built in' : '', data: inTab.filter((s) => !isOwn(s) && !madeByAi(s)) },
+          { title: named ? 'Online' : '', data: results?.sounds.map((s) => ({ ...s, online: true })) ?? [] },
+        ];
+  const listed = lists.map(({ title, data }) => ({ title, data: data.filter((s) => fits(s) && s.id !== justMade?.id) }));
+  const sections = [...(justMade ? [{ title: '', data: [justMade] }] : []), ...listed].filter((s) => s.data.length > 0);
   const inProject = librarySounds(project.assets);
   const credits = creditsNeeded(project);
 
@@ -296,6 +311,43 @@ export default function Sounds() {
     } finally {
       setImporting(false);
     }
+  };
+
+  /** Copies sound files into the library, for this video and every other one. The first of them is ready to add. */
+  const addOwn = async (kind: Sound['kind']) => {
+    if (bringing.current) return;
+    const running = new Import();
+    bringing.current = running;
+    setGetting({ kind, progress: null });
+    try {
+      const paths = await running.pickFiles((progress) => shown.current && setGetting({ kind, progress }), ['audio/*']);
+      if (paths.length === 0) return;
+      const { sounds, failed } = await result<SoundImport>('importSounds', { paths, kind });
+      await readLibrary();
+      if (sounds[0]) setChosen(sounds[0].id);
+      if (failed.length > 0) useEngine.setState({ error: failed.join(' ') });
+    } catch (e) {
+      if (!(e instanceof Stopped)) useEngine.setState({ error: message(e) });
+    } finally {
+      running.discard();
+      bringing.current = null;
+      setGetting(null);
+    }
+  };
+
+  const removeOwn = (row: Row) => {
+    const list = async (listed: boolean) => {
+      await call('listOwnSound', { id: row.id, listed });
+      await readLibrary();
+    };
+    const options = ['Remove from your sounds', 'Cancel'];
+    showActionSheet({ title: row.title, message: 'Videos that use it keep it.', options, cancelButtonIndex: 1, destructiveButtonIndex: 0 }, (i) => {
+      if (i !== 0) return;
+      if (playing?.id === row.id) stopSound();
+      list(false)
+        .then(() => say(`Removed ${row.title}`, { label: 'Undo', run: () => void list(true).catch(fail) }))
+        .catch(fail);
+    });
   };
 
   const add = async (row: Row) => {
@@ -434,8 +486,9 @@ export default function Sounds() {
           </ScrollView>
         )}
       </View>
-      <FlatList
-        data={rows}
+      <SectionList
+        sections={sections}
+        stickySectionHeadersEnabled={false}
         style={styles.fill}
         keyExtractor={(r) => r.id}
         keyboardShouldPersistTaps="handled"
@@ -456,8 +509,19 @@ export default function Sounds() {
               <Text style={styles.rowTitle}>Import from Files</Text>
             </Pressable>
           ) : (
-            <MakeRow kind={tab} typed={query.trim()} />
+            <>
+              <AddOwn kind={tab} getting={getting?.kind === tab ? getting : null} onAdd={() => addOwn(tab)} onStop={() => bringing.current?.stop()} />
+              <MakeRow kind={tab} typed={query.trim()} />
+            </>
           )
+        }
+        renderSectionHeader={({ section }) =>
+          section.title ? (
+            <View accessible accessibilityRole="header" accessibilityLabel={section.title} style={styles.section}>
+              <Text style={styles.sectionTitle}>{section.title}</Text>
+              <Text style={styles.sectionCount}>{section.title === 'Online' ? '' : section.data.length}</Text>
+            </View>
+          ) : null
         }
         ListEmptyComponent={results?.loading || results?.error ? undefined : <Text style={styles.empty}>{empty}</Text>}
         ListFooterComponent={
@@ -505,7 +569,7 @@ export default function Sounds() {
               onPlay={() => play(item)}
               onAdd={() => (mine ? adding.job && call('cancel', { id: adding.job }) : add(item))}
               onFind={() => item.asset && findLost(item.asset)}
-              onMore={item.asset ? () => more(item) : madeByAi(item) ? () => report(item) : undefined}
+              onMore={item.asset ? () => more(item) : isOwn(item) ? () => removeOwn(item) : madeByAi(item) ? () => report(item) : undefined}
             />
           );
         }}
@@ -530,7 +594,54 @@ export default function Sounds() {
   );
 }
 
-const madeByAi = (row: Row) => row.id.startsWith('openrouter:');
+/** Files being brought into the library; `progress` is null while the picker is still open. */
+type Getting = { kind: Sound['kind']; progress: Progress | null };
+
+function AddOwn({
+  kind,
+  getting,
+  onAdd,
+  onStop,
+}: {
+  kind: Sound['kind'];
+  getting: Getting | null;
+  onAdd: () => void;
+  onStop: () => void;
+}) {
+  const progress = getting?.progress;
+  const title = kind === 'music' ? 'Add your own music' : 'Add your own sounds';
+  const detail = !progress
+    ? 'MP3, M4A, WAV and more from Files'
+    : progress.of === 1
+      ? 'Getting it'
+      : `Getting ${progress.index + 1} of ${progress.of}`;
+  return (
+    <View style={[styles.row, styles.top]}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={title}
+        accessibilityHint={detail}
+        accessibilityState={{ busy: !!getting }}
+        disabled={!!getting}
+        onPress={onAdd}
+        style={({ pressed }) => [styles.top, styles.fill, pressed && styles.pressed]}>
+        <View style={styles.play}>{progress ? <ActivityIndicator size="small" color="#fff" /> : <FolderPlus size={16} color="#fff" />}</View>
+        <View style={styles.rowText}>
+          <Text style={styles.rowTitle}>{title}</Text>
+          <Text numberOfLines={1} style={styles.byline}>
+            {detail}
+          </Text>
+        </View>
+      </Pressable>
+      {progress && (
+        <Pressable accessibilityRole="button" accessibilityLabel="Stop adding your files" hitSlop={6} onPress={onStop} style={styles.add}>
+          <Square size={10} color="#000" fill="#000" />
+          <Text style={styles.addLabel}>Stop</Text>
+        </Pressable>
+      )}
+    </View>
+  );
+}
 
 /** Above the library's sounds: has AI make a new one, and says how that goes. */
 function MakeRow({ kind, typed }: { kind: SoundKind; typed: string }) {
@@ -822,6 +933,10 @@ const styles = StyleSheet.create({
   rowOn: { backgroundColor: '#ffffff12' },
   top: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   dimmed: { opacity: 0.35 },
+  pressed: { opacity: 0.6 },
+  section: { flexDirection: 'row', alignItems: 'baseline', gap: 6, paddingTop: 16, paddingBottom: 4, paddingHorizontal: 8 },
+  sectionTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
+  sectionCount: { color: color.muted, fontFamily: font.regular, fontSize: 13, fontVariant: ['tabular-nums'] },
   play: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#ffffff14', alignItems: 'center', justifyContent: 'center' },
   playOn: { backgroundColor: color.accentStrong },
   rowText: { flex: 1, gap: 2 },

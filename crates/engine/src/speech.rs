@@ -36,16 +36,26 @@ pub struct TimelineWord {
     pub source_start_us: i64,
 }
 
+/// How long the id is in the name of a file the user added to the sound library.
+pub const OWN_ID_CHARS: usize = 32;
+
+/// `own-<id>.mp3`, a song or an effect the user added to the sound library, in whatever folder: a project copied to
+/// another device brings the file along under its name.
+fn added_to_library(name: &str) -> bool {
+    let id = name.strip_prefix("own-").and_then(|rest| rest.split('.').next()).unwrap_or_default();
+    id.len() == OWN_ID_CHARS && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// The file may hold speech: a video with sound, or the user's own sound file, such as a recorded
 /// voice-over. Sounds from the sound library are music or effects: the credited ones, music from
-/// YouTube, those AI made and a plugin's own sounds, told apart by the folder Nuzky keeps them in, read from the
-/// path alone since the mix asks for every buffer.
+/// YouTube, those AI made, those the user added there and a plugin's own sounds, told apart by the folder Nuzky
+/// keeps them in or their name, read from the path alone since the mix asks for every buffer.
 pub fn speaks(asset: &Asset) -> bool {
     let path = Path::new(&asset.path);
     let folder = path.parent().and_then(Path::file_name).and_then(|n| n.to_str());
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let kept = ["youtube-", "openai-", "openrouter-"].iter().any(|source| name.starts_with(source));
-    let library = (folder == Some("sounds") && kept) || folder == Some("plugin-files");
+    let library = (folder == Some("sounds") && kept) || folder == Some("plugin-files") || added_to_library(name);
     has_audio(asset) && (asset.kind == AssetKind::Video || (asset.credit.is_none() && !library))
 }
 
@@ -203,6 +213,9 @@ mod tests {
         p.apply(EditCmd::AddClip { asset_id: "song".into(), start_us: Some(0), track_id: None }).unwrap();
         let song_words = HashMap::from([("song".to_string(), words["v"].clone())]);
         assert!(map_words(&p, &song_words).is_empty());
+        // The user's own song in a project copied from their phone.
+        let own = format!("/data/nuzky/media/a1/own-{}.mp3", "0a".repeat(OWN_ID_CHARS / 2));
+        assert!(!speaks(&Asset { path: own, ..asset("own", AssetKind::Audio) }));
         p.apply(EditCmd::UpdateTrack {
             track_id: "main".into(),
             muted: Some(true),

@@ -1,14 +1,16 @@
-import { AlertCircle, AudioLines, Check, ChevronDown, Copy, Link2, Loader2, Pause, Play, Plus, SlidersHorizontal, WifiOff, X } from "lucide-react";
+import { AlertCircle, AudioLines, Check, ChevronDown, Copy, FolderPlus, Link2, Loader2, Pause, Play, Plus, SlidersHorizontal, Trash2, WifiOff, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { api, errorText, plainError } from "../../lib/api";
 import { loadAgents, useAgent } from "../../lib/agent";
-import { addSound, answerRights, copyCredits, installYtdlp, loadBuiltIn, loadDownloaded, madeByChatGpt, makeSound, openLink, searchSounds, stopPreview, togglePreview, useSounds } from "../../lib/sounds";
+import { addSound, answerRights, copyCredits, importOwn, installYtdlp, isOwn, loadBuiltIn, loadDownloaded, madeByChatGpt, makeSound, openLink, removeOwn, searchSounds, stopPreview, togglePreview, useSounds } from "../../lib/sounds";
+import { pickFiles } from "../../lib/pick";
 import { useEditor } from "../../lib/store";
 import { creditsNeeded, librarySounds } from "../../lib/usage";
 import { FreesoundKey, OPENVERSE, SEARCH_SENDS } from "./FreesoundKey";
 import { formatDuration } from "../../lib/time";
 import type { Sound, SoundKind } from "../../lib/types";
 import { useToastsAbove } from "../Toasts";
+import { AUDIO_EXTENSIONS, ImportPlaceholder } from "./assets";
 import { ChatGptLogo } from "../ChatGptLogo";
 import { Button, Chip, ElapsedSince, IconButton, LockReason, Menu, SearchField, lockedProps, trapTab, useLockReason } from "../ui";
 import { GetYtdlp, Nowrap } from "../YoutubeDialog";
@@ -23,7 +25,8 @@ function SoundRow({ sound, inProject, showKind = true }: { sound: Sound; inProje
   const adding = useSounds((s) => s.adding.includes(sound.id));
   const progress = useSounds((s) => s.progress[sound.id] ?? 0);
   const lock = useLockReason();
-  const online = sound.provider !== "Built in";
+  const own = isOwn(sound);
+  const online = !own && sound.provider !== "Built in";
   const license = sound.license === "by" ? "CC BY" : "CC0";
   const licensed = online && sound.license !== null;
   return (
@@ -53,8 +56,8 @@ function SoundRow({ sound, inProject, showKind = true }: { sound: Sound; inProje
         )}
       </button>
       <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="truncate text-[13px] text-fg">{sound.title}</span>
-        {(online || showKind) && (
+        <span className="truncate text-[13px] text-fg" title={sound.title}>{sound.title}</span>
+        {!own && (online || showKind) && (
           <span className="truncate text-[12px] text-muted">
             {sound.mood ? (
               <>
@@ -79,7 +82,20 @@ function SoundRow({ sound, inProject, showKind = true }: { sound: Sound; inProje
           {license}
         </button>
       )}
-      <span className="tabular shrink-0 text-[12px] text-muted">{sound.durationUs > 0 ? formatDuration(sound.durationUs) : ""}</span>
+      <span className="grid shrink-0 items-center justify-items-end">
+        <span className={`tabular text-[12px] text-muted [grid-area:1/1] ${own ? "group-focus-within:opacity-0 group-hover:opacity-0" : ""}`}>{sound.durationUs > 0 ? formatDuration(sound.durationUs) : ""}</span>
+        {own && (
+          <button
+            type="button"
+            aria-label={`Remove ${sound.title} from your sounds`}
+            title="Remove from your sounds"
+            onClick={() => removeOwn(sound)}
+            className={`text-muted opacity-0 [grid-area:1/1] group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-white/[.08] hover:text-danger ${ACTION}`}
+          >
+            <Trash2 size={14} />
+          </button>
+        )}
+      </span>
       {adding ? (
         <button
           type="button"
@@ -350,7 +366,32 @@ function MakeSound({ kind }: { kind: SoundKind }) {
   );
 }
 
-/** Songs added from links and sounds ChatGPT made, read again when the user or an agent adds one to the project. */
+/** Copies sound files from this computer into the library; the ones on their way stand under it. */
+function AddOwn({ kind }: { kind: SoundKind }) {
+  const importing = useSounds((s) => s.importing);
+  const add = async () => {
+    const picked = await pickFiles({ multiple: true, filters: [{ name: "Audio", extensions: AUDIO_EXTENSIONS }] });
+    if (picked?.length) await importOwn(kind, picked);
+  };
+  return (
+    <>
+      <button type="button" onClick={add} title="Copied into Nuzky on this computer, ready for all your videos" className={`mb-1 shrink-0 transition-colors duration-[120ms] ease-out hover:bg-raised ${MAKE_ROW}`}>
+        <span className={MAKE_TILE}>
+          <FolderPlus size={18} />
+        </span>
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="truncate text-[13px] text-fg">{kind === "music" ? "Add your own music" : "Add your own sounds"}</span>
+          <span className="truncate text-[12px] text-muted">MP3, WAV, M4A and more</span>
+        </span>
+      </button>
+      {importing
+        .filter((i) => i.kind === kind)
+        .flatMap((i) => i.names.map((name, at) => <ImportPlaceholder key={`${i.key}-${at}`} name={name} compact />))}
+    </>
+  );
+}
+
+/** Songs added from links, sounds ChatGPT made and the user's own, read again when the user or an agent adds one to the project. */
 function useDownloaded() {
   const assets = useEditor((s) => s.snap?.project.assets.length);
   useEffect(() => {
@@ -385,6 +426,7 @@ function Effects() {
   const [category, setCategory] = useState<string | null>(null);
   const categories = [...new Set(builtIn.map((s) => s.category ?? ""))];
   const made = downloaded.filter((s) => madeByChatGpt(s) && s.kind === "effect" && s.title.toLowerCase().includes(asTitle(query)));
+  const own = downloaded.filter((s) => isOwn(s) && s.kind === "effect" && s.title.toLowerCase().includes(query));
   const shown = builtIn.filter((s) => (query ? [s.title, s.category ?? ""].some((t) => t.toLowerCase().includes(query)) : !category || s.category === category));
   // Kinds and the list scroll together, so the smallest window still shows several sounds.
   return (
@@ -398,9 +440,11 @@ function Effects() {
           ))}
         </div>
       )}
+      <AddOwn kind="effect" />
       <MakeSound kind="effect" />
+      {(query || !category) && <SoundList title="Your sounds" sounds={own} className="mb-2" />}
       {(query || !category) && <SoundList title="Made with ChatGPT" sounds={made} className="mb-2" />}
-      <SoundList title="Built in" titled={!!query || made.length > 0} sounds={shown} showKind={!!query || !category} />
+      <SoundList title="Built in" titled={!!query || made.length + own.length > 0} sounds={shown} showKind={!!query || !category} />
       <OnlineResults kind="effect" />
     </div>
   );
@@ -563,7 +607,8 @@ function Music() {
   const matching = (s: Sound) => !words || [s.title, s.author, s.mood ?? ""].some((t) => t.toLowerCase().includes(words));
   const songs = builtIn.filter((s) => s.kind === "music" && matching(s));
   const made = downloaded.filter((s) => madeByChatGpt(s) && s.kind === "music" && s.title.toLowerCase().includes(asTitle(words)));
-  const shown = downloaded.filter((s) => s.id !== linked && !madeByChatGpt(s) && matching(s));
+  const own = downloaded.filter((s) => isOwn(s) && s.kind === "music" && matching(s));
+  const shown = downloaded.filter((s) => s.id !== linked && !madeByChatGpt(s) && !isOwn(s) && matching(s));
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3.5">
       <LinkResult />
@@ -576,11 +621,13 @@ function Music() {
           ))}
         </div>
       )}
+      <AddOwn kind="music" />
       <MakeSound kind="music" />
+      <SoundList title="Your music" sounds={own} className="mb-2" />
       <SoundList title="Made with ChatGPT" sounds={made} className="mb-2" />
       <SoundList title="Built in" sounds={songs} />
       <SoundList title="From YouTube" sounds={shown} className={songs.length > 0 ? "mt-2" : ""} />
-      {words && <OnlineResults kind="music" titled={made.length + shown.length + songs.length > 0} />}
+      {words && <OnlineResults kind="music" titled={own.length + made.length + shown.length + songs.length > 0} />}
     </div>
   );
 }

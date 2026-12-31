@@ -249,6 +249,11 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             sounds.extend(nuzky_mcp::sounds::built_in(""));
             Ok(json!(sounds))
         }
+        "importSounds" => media::import_sounds(given.read("paths")?, given.read("kind")?),
+        "listOwnSound" => {
+            nuzky_mcp::sounds::list_own(&text("id")?, given.flag("listed"))?;
+            Ok(Value::Null)
+        }
         "searchSounds" => media::search(text("query")?, given.read("kind")?, args["page"].as_u64().unwrap_or(1) as u32),
         "playSound" => {
             let source = match args["path"].as_str() {

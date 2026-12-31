@@ -55,6 +55,11 @@ pub fn search(query: String, kind: Kind, page: u32) -> Result<Value> {
     jobs::spawn("soundSearch", move |_, _| Ok(json!(sounds::search(&query, kind, None, page)?)))
 }
 
+/// Copies sound files the user picked into the library as `kind`; the job ends with the sounds and what was not added.
+pub fn import_sounds(paths: Vec<PathBuf>, kind: Kind) -> Result<Value> {
+    jobs::spawn("soundImport", move |cancel, _| Ok(json!(sounds::import(&paths, kind, cancel)?)))
+}
+
 /// What a preview plays: a sound of the library by its id, or a file of the project.
 pub enum Source {
     Library(String),

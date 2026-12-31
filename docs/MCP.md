@@ -2389,8 +2389,8 @@ Find free music and sound effects. The ones built into Nuzky work offline.
 **Input**
 
 - `kind` (one of `"music"`, `"effect"`; required)
-- `query` (string; required): What to look for, in English: "whoosh", "upbeat", "cinematic piano". Empty lists the built-in sounds of the kind, for music also the songs already added from YouTube links.
-- `license` (one of `"cc0"`, `"by"`; optional): Only this licence: "cc0" (no credit needed) or "by" (credit needed). Both by default, with music from YouTube links (no licence) too.
+- `query` (string; required): What to look for, in English: "whoosh", "upbeat", "cinematic piano". Empty lists the built-in sounds of the kind, the ones the user added from their own files and, for music, the songs already added from YouTube links.
+- `license` (one of `"cc0"`, `"by"`; optional): Only this licence: "cc0" (no credit needed) or "by" (credit needed). Both by default, with music from YouTube links and the user's own files (no licence) too.
 - `page` (integer; optional): 1 to 12; online results only.
 
 **Output:** `sounds` with their `id`, licence and author.
@@ -2443,7 +2443,7 @@ Find free music and sound effects. The ones built into Nuzky work offline.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Find music (kind music) or sound effects (kind effect) that a monetized video may use, by short English words ("whoosh", "cinematic"). First the sounds built into Nuzky, which work offline, and the ones added from YouTube links or made by AI before; then, with a query, CC0 (no credit needed) and CC BY (must be credited) sounds from Openverse, or from Freesound with the user's key. Only the query leaves the computer. Each sound has id, title, author, durationUs, license (null for one AI made, which is free to use, and for a YouTube song: its rights are the user's to check, so use one only when they ask for it) and provider; more is true while page 2-12 has results. Offline, online_error says so beside the built-in ones; with nothing to show it fails with OFFLINE, RATE_LIMITED or SOURCE_FAILED. The query may be a link to one YouTube video the user gave (INVALID_LINK or PLAYLIST otherwise): it returns that song through yt-dlp, with rights_confirmed; YTDLP_MISSING, YTDLP_OUTDATED: topic music. settings_error says why the user's Freesound key could not be read.
+Find music (kind music) or sound effects (kind effect) that a monetized video may use, by short English words ("whoosh", "cinematic"). First the sounds built into Nuzky, which work offline, and the ones the user added from their own files (provider "Your file"), added from YouTube links or made by AI before; then, with a query, CC0 (no credit needed) and CC BY (must be credited) sounds from Openverse, or from Freesound with the user's key. Only the query leaves the computer. Each sound has id, title, author, durationUs, license (null for one AI made, which is free to use, for the user's own file, which they put there to use, and for a YouTube song: its rights are the user's to check, so use one only when they ask for it) and provider; more is true while page 2-12 has results. Offline, online_error says so beside the built-in ones; with nothing to show it fails with OFFLINE, RATE_LIMITED or SOURCE_FAILED. The query may be a link to one YouTube video the user gave (INVALID_LINK or PLAYLIST otherwise): it returns that song through yt-dlp, with rights_confirmed; YTDLP_MISSING, YTDLP_OUTDATED: topic music. settings_error says why the user's Freesound key could not be read.
 
 </details>
 
