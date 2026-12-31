@@ -46,7 +46,7 @@ export default function TeamImages() {
                 {entry.item.name}
               </Text>
               <Text numberOfLines={2} maxFontSizeMultiplier={LARGE_TEXT} style={[styles.by, !!entry.refused && styles.refused]}>
-                {standing(entry)}
+                {entry.refused ? 'Not in the team yet' : standing(entry)}
               </Text>
             </Pressable>
           );

@@ -40,7 +40,7 @@ export function TemplateCard({ template, width, why = null }: { template: Templa
         )}
       </View>
       <View style={styles.words}>
-        <Text numberOfLines={1} maxFontSizeMultiplier={LARGE_TEXT} style={styles.name}>
+        <Text numberOfLines={2} maxFontSizeMultiplier={LARGE_TEXT} style={styles.name}>
           {template.name}
         </Text>
         <Text numberOfLines={1} maxFontSizeMultiplier={LARGE_TEXT} style={styles.shots}>

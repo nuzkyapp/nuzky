@@ -367,7 +367,7 @@ export default function Editor() {
     ) : (
       <Preparing project={project}>{metaState}</Preparing>
     );
-  const shotToFill = !step && hollow && !panel && <ShotToFill project={project} clip={hollow} />;
+  const shotToFill = !step && hollow && !panel && !saysSilent && <ShotToFill project={project} clip={hollow} />;
   const missingFrame = missing && missing.path === skipped && (
     <MissingFrame project={project} assets={lost.filter((a) => a.kind !== 'audio')} finding={finding} onFind={findLost} />
   );

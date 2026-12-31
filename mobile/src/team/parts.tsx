@@ -165,7 +165,7 @@ export function PartHead({ mark, title, count, action, onAction }: { mark?: stri
       {count !== undefined && <Text style={styles.partCount}>{count}</Text>}
       {action && (
         <Pressable accessibilityRole="button" accessibilityLabel={`${action}, ${title}`} hitSlop={10} onPress={onAction} style={styles.partAction}>
-          <Text style={styles.link}>{action}</Text>
+          <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.link}>{action}</Text>
         </Pressable>
       )}
     </View>

@@ -62,7 +62,11 @@ export default function FillShots() {
   const busy = working !== null || progress !== null;
 
   const { template: id, team } = params;
-  const leave = useEffectEvent(() => router.back());
+  const leave = useEffectEvent(() => (router.canGoBack() ? router.back() : router.replace('/')));
+  const nowhere = !id && !shots;
+  useEffect(() => {
+    if (nowhere) leave();
+  }, [nowhere]);
   useEffect(() => {
     if (!id) return;
     const read = team ? teams.templates(team) : result<TemplateInfo[]>('templates');
@@ -241,7 +245,7 @@ export default function FillShots() {
   const reason = !params.template && lock ? lock : null;
   const nothing = filled === 0 ? 'Choose a video or photo first.' : null;
   const [song] = songs;
-  const large = width >= 380;
+  const beside = width >= 360;
   const tile = Math.floor((width - 40 - (ACROSS - 1) * GAP) / (shots && shots.length > ACROSS ? ACROSS + 0.35 : ACROSS));
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
@@ -269,10 +273,10 @@ export default function FillShots() {
         ) : (
           <>
             <View style={styles.head}>
-              <Text accessibilityRole="header" accessibilityLiveRegion="polite" numberOfLines={2} style={styles.next}>
+              <Text accessibilityRole="header" accessibilityLiveRegion="polite" numberOfLines={2} maxFontSizeMultiplier={FIXED_TEXT} style={styles.next}>
                 {left === 0 ? 'Every shot is filled' : `Next: ${next?.name}`}
               </Text>
-              <Text style={styles.count}>
+              <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.count}>
                 {filled} of {shots.length}
               </Text>
             </View>
@@ -317,18 +321,18 @@ export default function FillShots() {
         {song && (
           <View style={styles.song}>
             <VolumeX size={18} color={color.warn} />
-            <Text style={styles.songText}>{song.title} is from YouTube, so it&apos;s silent on the phone</Text>
+            <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.songText}>{song.title} is from YouTube, so it&apos;s silent on the phone</Text>
             <Pressable accessibilityRole="button" accessibilityLabel="Change the music" hitSlop={12} disabled={busy} onPress={() => void change()}>
-              <Text style={styles.link}>Change</Text>
+              <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.link}>Change</Text>
             </Pressable>
           </View>
         )}
         {progress ? (
           <ImportProgress progress={progress} onCancel={() => files.running?.stop()} />
         ) : params.template && shots && left > 0 ? (
-          <View style={[styles.buttons, !large && styles.stacked]}>
-            <Button kind="raised" label={working ? 'Opening…' : 'Fill the rest later'} disabled={busy} onPress={() => void done()} style={large && styles.half} />
-            <Button label={`Add ${counted(left, filled > 0 ? 'more shot' : 'shot')}`} reason={`Choose ${left === 1 ? 'a video' : 'videos'} for the ${left === 1 ? 'last shot' : 'shots'} above, or fill the rest later.`} onPress={() => {}} style={large && styles.half} />
+          <View style={[styles.buttons, !beside && styles.stacked]}>
+            <Button kind="raised" label={working ? 'Opening…' : 'Fill the rest later'} disabled={busy} onPress={() => void done()} style={beside && styles.half} />
+            <Button label={`Add ${counted(left, filled > 0 ? 'more shot' : 'shot')}`} reason={`Choose ${left === 1 ? 'a video' : 'videos'} for the ${left === 1 ? 'last shot' : 'shots'} above, or fill the rest later.`} onPress={() => {}} style={beside && styles.half} />
           </View>
         ) : (
           <Button

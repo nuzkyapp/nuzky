@@ -1,7 +1,7 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { ChevronDown, Flag, LogOut, Mail, Pencil, Trash2, UserPlus, XCircle } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 
 import type { TeamInvite, TeamMember, TeamPeople, TeamRole, TeamStorage } from '../../src/lib/types';
 import { promptText, showActionSheet } from '../src/ActionSheet';
@@ -12,7 +12,7 @@ import { showTeam, teams } from '../src/teams';
 import { Avatar, TeamScreen, useTeam, useTeamItems } from '../src/team/parts';
 import { confirm, invite, send } from '../src/team/people';
 import { closed, counted, daysUntil, stored } from '../src/team/words';
-import { color, font } from '../src/theme';
+import { LARGE_TEXT, color, font } from '../src/theme';
 import { Button, GlassButton, Group, Row } from '../src/ui';
 
 const ROLE: Record<TeamRole, string> = { admin: 'Admin', member: 'Member' };
@@ -36,6 +36,7 @@ export default function TeamPeopleScreen() {
   const [storage, setStorage] = useState<TeamStorage | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const large = useWindowDimensions().fontScale >= LARGE_TEXT;
   const team = view?.team;
   const admin = team?.role === 'admin';
   const load = useCallback(() => {
@@ -152,20 +153,24 @@ export default function TeamPeopleScreen() {
           ))}
           {people.invites.map((invited) => {
             const days = daysUntil(invited.expiresAt);
+            const again = (
+              <Pressable accessibilityRole="button" accessibilityLabel={`Send again to ${invited.email}`} hitSlop={12} disabled={busy} onPress={() => void send(team, invited.email, setPeople)}>
+                <Text style={styles.link}>Send again</Text>
+              </Pressable>
+            );
             return (
               <Pressable key={invited.id} accessibilityRole="button" accessibilityLabel={`${invited.email}, invited`} onPress={() => changeInvite(invited)} style={styles.person}>
                 <Avatar>
                   <Mail size={16} color={color.muted} />
                 </Avatar>
                 <View style={styles.words}>
-                  <Text numberOfLines={1} style={styles.name}>
+                  <Text numberOfLines={large ? undefined : 1} style={styles.name}>
                     {invited.email}
                   </Text>
                   <Text style={styles.detail}>{days > 0 ? `Invited, ${counted(days, 'day')} left` : 'The invitation ran out'}</Text>
+                  {large && again}
                 </View>
-                <Pressable accessibilityRole="button" accessibilityLabel={`Send again to ${invited.email}`} hitSlop={12} disabled={busy} onPress={() => void send(team, invited.email, setPeople)}>
-                  <Text style={styles.link}>Send again</Text>
-                </Pressable>
+                {!large && again}
               </Pressable>
             );
           })}
@@ -230,18 +235,22 @@ export default function TeamPeopleScreen() {
 }
 
 function PersonRow({ member, onPress }: { member: TeamMember; onPress?: () => void }) {
+  const large = useWindowDimensions().fontScale >= LARGE_TEXT;
+  const lines = large ? undefined : 1;
+  const role = <Text style={styles.role}>{ROLE[member.role]}</Text>;
   const body = (
     <>
       <Avatar name={member.name || member.email} />
       <View style={styles.words}>
-        <Text numberOfLines={1} style={styles.name}>
+        <Text numberOfLines={lines} style={styles.name}>
           {member.name || member.email}
         </Text>
-        <Text numberOfLines={1} style={styles.detail}>
+        <Text numberOfLines={lines} style={styles.detail}>
           {member.me ? 'You' : member.email}
         </Text>
+        {large && role}
       </View>
-      <Text style={styles.role}>{ROLE[member.role]}</Text>
+      {!large && role}
       {onPress && <ChevronDown size={14} color={color.muted} />}
     </>
   );
@@ -267,7 +276,7 @@ const styles = StyleSheet.create({
   person: { minHeight: 60, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 8 },
   words: { flex: 1, gap: 2 },
   name: { color: color.fg, fontFamily: font.medium, fontSize: 15, fontVariant: ['tabular-nums'] },
-  detail: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18, fontVariant: ['tabular-nums'] },
+  detail: { color: color.muted, fontFamily: font.regular, fontSize: 13, fontVariant: ['tabular-nums'] },
   role: { color: color.muted, fontFamily: font.regular, fontSize: 15 },
   link: { color: color.accent, fontFamily: font.semibold, fontSize: 14 },
   failed: { gap: 12, padding: 16, borderRadius: 20, backgroundColor: color.panel },

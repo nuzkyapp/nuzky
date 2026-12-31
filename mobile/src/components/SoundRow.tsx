@@ -1,6 +1,6 @@
 import { Check, CloudDownload, Ellipsis, ExternalLink, FileX, Music2, Pause, Play, Plus, Replace, Square } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
-import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Linking, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 
 import { formatDuration } from '../../../src/lib/time';
 import type { Sound } from '../../../src/lib/types';
@@ -8,7 +8,7 @@ import type { Asset } from '../editor/panels/Media';
 import { loadPeaks, usePeaks } from '../editor/panels/Waveform';
 import { message, useEngine } from '../engine';
 import { sayWhy } from '../Messages';
-import { color, font, time } from '../theme';
+import { LARGE_TEXT, color, font, time } from '../theme';
 import { BrandIcon } from './BrandIcons';
 
 /** A row of the list: a sound of the library, or one the project has, played from its file. */
@@ -74,6 +74,7 @@ export function SoundRow({
   const licence = row.license === 'by' ? 'CC BY' : row.license === 'cc0' ? 'CC0' : '';
   const mood = row.mood ? row.mood[0].toUpperCase() + row.mood.slice(1) : '';
   const { off = null } = row;
+  const large = useWindowDimensions().fontScale >= LARGE_TEXT;
   const byline = row.byline !== undefined ? row.byline : row.missing ? 'Missing' : [mood, licence, row.author].filter(Boolean).join(' · ');
   const length = row.durationUs > 0 ? lengthOf(row.durationUs) : '';
   const Icon = action === 'Add' ? Plus : Replace;
@@ -104,7 +105,7 @@ export function SoundRow({
           )}
         </Pressable>
         <Pressable accessibilityElementsHidden importantForAccessibility="no" onPress={play} style={styles.rowText}>
-          <Text numberOfLines={1} style={[styles.rowTitle, !!off && styles.off]}>
+          <Text numberOfLines={large ? 2 : 1} style={[styles.rowTitle, !!off && styles.off]}>
             {row.title}
           </Text>
           {byline !== '' && (
@@ -114,7 +115,7 @@ export function SoundRow({
                   <BrandIcon name="youtube" size={13} color="#ff0000" />
                 </View>
               )}
-              <Text numberOfLines={off ? 2 : 1} style={[styles.byline, row.missing && styles.lost]}>
+              <Text numberOfLines={large ? undefined : off ? 2 : 1} style={[styles.byline, row.missing && styles.lost]}>
                 {byline}
               </Text>
             </View>

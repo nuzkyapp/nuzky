@@ -16,7 +16,7 @@ import { FlatList, Linking, Platform, Pressable, StyleSheet, Text, View, useWind
 import { showActionSheet } from '../ActionSheet';
 import { call, fail, fileUri } from '../engine';
 import type { Source } from '../importMedia';
-import { color, font, gallery, time } from '../theme';
+import { FIXED_TEXT, color, font, gallery, time } from '../theme';
 import type { Project } from '../types';
 import { Button } from '../ui';
 
@@ -205,16 +205,16 @@ export function LibraryGrid({
               <Image source={{ uri: item.id }} style={StyleSheet.absoluteFill} contentFit="cover" recyclingKey={item.id} />
               {on && <View pointerEvents="none" style={styles.picked} />}
               {note && <View pointerEvents="none" style={styles.unfit} />}
-              <View style={[styles.select, on && styles.selectOn]}>{on && <Text style={styles.order}>{order + 1}</Text>}</View>
+              <View style={[styles.select, on && styles.selectOn]}>{on && <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.order}>{order + 1}</Text>}</View>
               {note ? (
                 <View style={[styles.note, { top: tile - 26 }]}>
-                  <Text numberOfLines={1} maxFontSizeMultiplier={1.2} style={styles.noteLabel}>
+                  <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.noteLabel}>
                     {note}
                   </Text>
                 </View>
               ) : (
                 item.mediaType === MediaType.VIDEO &&
-                item.duration !== null && <Text style={[styles.duration, { top: tile - 20 }]}>{time(item.duration * 1e3)}</Text>
+                item.duration !== null && <Text maxFontSizeMultiplier={FIXED_TEXT} style={[styles.duration, { top: tile - 20 }]}>{time(item.duration * 1e3)}</Text>
               )}
             </Pressable>
           );
