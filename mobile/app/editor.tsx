@@ -106,8 +106,10 @@ const DOCK_ROOM = 90;
 const TIMELINE_ROOM = 160;
 const PANEL_TIMELINE = 388;
 const ABOVE_PANEL = 126;
-/** The least the preview keeps over a panel with the row with Play. Where a panel leaves less, the row is away. */
-const LEAST_HEAD = 260;
+/** What the preview with Play keeps over a panel, where the panel leaves that much. */
+const HEAD = 260;
+/** The least the top bar, the video and the row with Play need under the status bar. With less, the row is away. */
+const LEAST_HEAD = 200;
 /** What the preview's row under it needs beside a panel with the phone held sideways. */
 const SIDE_MIDDLE = 340;
 /** How long the line under the project's name says what Undo took back. */
@@ -447,15 +449,15 @@ export default function Editor() {
     </View>
   );
   const overPanel = window.height - covered;
-  const cramped = panel === 'ai' ? keyboard : !!panel && !full && covered > 0 && overPanel < LEAST_HEAD;
+  const cramped = panel === 'ai' ? keyboard : !!panel && !full && covered > 0 && overPanel - insets.top < LEAST_HEAD;
   const headHeight = inIntro
     ? plainHead
     : panel === 'ai'
       ? roomOverAi
-      : (typing && covered) || cramped
+      : typing && covered
         ? overPanel
         : panel && covered && !full
-          ? Math.max(LEAST_HEAD, Math.min(window.height - PANEL_TIMELINE, overPanel - ABOVE_PANEL))
+          ? Math.min(overPanel, Math.max(HEAD, Math.min(window.height - PANEL_TIMELINE, overPanel - ABOVE_PANEL)))
           : panel || wide
             ? (full ? 350 : panel ? 300 : 340) + insets.top - 62
             : plainHead;
