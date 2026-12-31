@@ -2414,62 +2414,6 @@
      ]
     },
     {
-     "name": "anstream",
-     "version": "1.0.0",
-     "licence": "MIT OR Apache-2.0",
-     "url": "https://github.com/rust-cli/anstyle",
-     "texts": [
-      {
-       "by": [
-        "Copyright (c) Individual contributors"
-       ],
-       "text": 24
-      }
-     ]
-    },
-    {
-     "name": "anstyle",
-     "version": "1.0.14",
-     "licence": "MIT OR Apache-2.0",
-     "url": "https://github.com/rust-cli/anstyle",
-     "texts": [
-      {
-       "by": [
-        "Copyright (c) Individual contributors"
-       ],
-       "text": 24
-      }
-     ]
-    },
-    {
-     "name": "anstyle-parse",
-     "version": "1.0.0",
-     "licence": "MIT OR Apache-2.0",
-     "url": "https://github.com/rust-cli/anstyle",
-     "texts": [
-      {
-       "by": [
-        "Copyright (c) Individual contributors"
-       ],
-       "text": 24
-      }
-     ]
-    },
-    {
-     "name": "anstyle-query",
-     "version": "1.1.5",
-     "licence": "MIT OR Apache-2.0",
-     "url": "https://github.com/rust-cli/anstyle",
-     "texts": [
-      {
-       "by": [
-        "Copyright (c) Individual contributors"
-       ],
-       "text": 24
-      }
-     ]
-    },
-    {
      "name": "anyhow",
      "version": "1.0.104",
      "licence": "MIT OR Apache-2.0",
@@ -2801,20 +2745,6 @@
       {
        "by": [],
        "text": 11
-      }
-     ]
-    },
-    {
-     "name": "colorchoice",
-     "version": "1.0.5",
-     "licence": "MIT OR Apache-2.0",
-     "url": "https://github.com/rust-cli/anstyle",
-     "texts": [
-      {
-       "by": [
-        "Copyright (c) Individual contributors"
-       ],
-       "text": 24
       }
      ]
     },
@@ -3172,9 +3102,9 @@
     },
     {
      "name": "dirs",
-     "version": "6.0.0",
+     "version": "7.0.0",
      "licence": "MIT OR Apache-2.0",
-     "url": "https://github.com/soc/dirs-rs",
+     "url": "https://codeberg.org/dirs/dirs-rs",
      "texts": [
       {
        "by": [
@@ -3349,34 +3279,6 @@
        "by": [
         "Copyright (c) 2015 The trust-dns Developers",
         "Copyright (c) 2017 Google LLC."
-       ],
-       "text": 24
-      }
-     ]
-    },
-    {
-     "name": "env_filter",
-     "version": "2.0.0",
-     "licence": "MIT OR Apache-2.0",
-     "url": "https://github.com/rust-cli/env_logger",
-     "texts": [
-      {
-       "by": [
-        "Copyright (c) Individual contributors"
-       ],
-       "text": 24
-      }
-     ]
-    },
-    {
-     "name": "env_logger",
-     "version": "0.11.11",
-     "licence": "MIT OR Apache-2.0",
-     "url": "https://github.com/rust-cli/env_logger",
-     "texts": [
-      {
-       "by": [
-        "Copyright (c) Individual contributors"
        ],
        "text": 24
       }
@@ -4348,20 +4250,6 @@
      ]
     },
     {
-     "name": "is_terminal_polyfill",
-     "version": "1.70.2",
-     "licence": "MIT OR Apache-2.0",
-     "url": "https://github.com/polyfill-rs/is_terminal_polyfill",
-     "texts": [
-      {
-       "by": [
-        "Copyright (c) Individual contributors"
-       ],
-       "text": 24
-      }
-     ]
-    },
-    {
      "name": "itertools",
      "version": "0.14.0",
      "licence": "MIT OR Apache-2.0",
@@ -5201,20 +5089,6 @@
       {
        "by": [
         "Copyright (c) 2015 nwin"
-       ],
-       "text": 24
-      }
-     ]
-    },
-    {
-     "name": "pollster",
-     "version": "0.4.0",
-     "licence": "Apache-2.0/MIT",
-     "url": "https://github.com/zesterer/pollster",
-     "texts": [
-      {
-       "by": [
-        "Copyright (c) 2020-2021 Joshua Barretto"
        ],
        "text": 24
       }
@@ -6967,20 +6841,6 @@
      "texts": [
       {
        "by": [],
-       "text": 24
-      }
-     ]
-    },
-    {
-     "name": "utf8parse",
-     "version": "0.2.2",
-     "licence": "Apache-2.0 OR MIT",
-     "url": "https://github.com/alacritty/vte",
-     "texts": [
-      {
-       "by": [
-        "Copyright (c) 2016 Joe Wilm"
-       ],
        "text": 24
       }
      ]
