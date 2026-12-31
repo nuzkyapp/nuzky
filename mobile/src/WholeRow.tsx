@@ -101,6 +101,7 @@ export function WholeRow({
   const scroll = useRef<ScrollViewInstance>(null);
   const measured = useRef<Record<string, number>>({});
   const opened = useRef(false);
+  const openAt = useRef(0);
   const [sizes, setSizes] = useState<Record<string, number>>({});
   const [width, setWidth] = useState(0);
   const more = useMore();
@@ -114,10 +115,15 @@ export function WholeRow({
   const at = chosen ? items.findIndex((item) => chosen(item.node)) : -1;
   const page = pages ? pageWith(pages, at) : 0;
   const awaited = !!chosen && at < 0;
+  /** The system stops short of a place past the end of a row it has not laid out yet, so it is asked again then. */
+  const open = () => {
+    requestAnimationFrame(() => openAt.current > 0 && scroll.current?.scrollTo({ x: openAt.current * step, animated: false }));
+  };
   useEffect(() => {
     if (!known || awaited || opened.current) return;
     opened.current = true;
-    if (page > 0) scroll.current?.scrollTo({ x: page * step, animated: false });
+    openAt.current = page;
+    open();
   }, [known, awaited, page, step]);
 
   const view = (x: number) => {
@@ -150,6 +156,8 @@ export function WholeRow({
         snapToOffsets={place?.starts}
         decelerationRate={pages ? 'fast' : 'normal'}
         onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
+        onContentSizeChange={open}
+        onScrollBeginDrag={() => (openAt.current = 0)}
         onScroll={(e) => {
           more.onScroll(e);
           view(e.nativeEvent.contentOffset.x);
