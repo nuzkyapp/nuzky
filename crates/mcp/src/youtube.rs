@@ -113,6 +113,19 @@ pub fn find() -> Option<PathBuf> {
     locate(search_dirs())
 }
 
+pub(crate) fn tool() -> crate::songs::SongTool {
+    use crate::songs::SongTool;
+    if cfg!(any(target_os = "ios", target_os = "android")) {
+        SongTool::OnComputer
+    } else if find().is_some() {
+        SongTool::Ready
+    } else if release_file().is_some() {
+        SongTool::Download
+    } else {
+        SongTool::Install
+    }
+}
+
 fn missing() -> anyhow::Error {
     if release_file().is_some() {
         return anyhow!(

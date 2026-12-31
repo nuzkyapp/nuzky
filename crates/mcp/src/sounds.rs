@@ -20,6 +20,8 @@ use nuzky_session::jobs::check_cancel;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::team_library::{self, Item};
+
 const OPENVERSE: &str = "https://api.openverse.org/v1/";
 const FREESOUND: &str = "https://freesound.org/apiv2/";
 /// Wikimedia asks for contact details in the User-Agent.
@@ -658,6 +660,11 @@ fn saved_youtube(id: &str) -> Option<Sound> {
     (file_name(&sound) == details.file && library_dir().join(&details.file).is_file()).then_some(sound)
 }
 
+/// Whether the song of this YouTube video is in the library.
+pub(crate) fn has_song(video_id: &str) -> bool {
+    saved_youtube(video_id).is_some()
+}
+
 /// Songs added from YouTube in any project, the sounds AI made and the user's own, newest first, without a
 /// network lookup.
 pub fn downloaded() -> Vec<Sound> {
@@ -1166,6 +1173,59 @@ pub fn list_own(id: &str, listed: bool) -> Result<()> {
     std::fs::rename(from, to).context("Changing the sound library")
 }
 
+// ---------- What a team shares ----------
+
+/// The team's sound with the id `own` in the first of the account's teams that has it.
+fn team_item(own: &str) -> Option<(String, Item)> {
+    let teams = team_library::teams().ok()?;
+    teams.into_iter().find_map(|team| {
+        let items = team_library::items(&team.id, Some(team_library::Kind::Sound)).ok()?;
+        let named = |item: &Item| item.sha256.as_deref().and_then(|hash| hash.get(..own.len())) == Some(own);
+        items.into_iter().find(named).map(|item| (team.id, item))
+    })
+}
+
+fn team_credit(item: &Item) -> Option<Credit> {
+    serde_json::from_value(item.meta.get("credit")?.clone()).ok()
+}
+
+fn team_sound(item: &Item) -> Option<Sound> {
+    let meta = |field: &str| item.meta.get(field).and_then(|value| value.as_str());
+    let duration_us = item.meta.get("durationUs").and_then(|value| value.as_i64()).unwrap_or(0).max(0);
+    let title = line(Some(&item.name), 300);
+    if item.kind == team_library::Kind::YoutubeSong {
+        let id = meta("videoId").filter(|id| crate::youtube::valid_id(id))?;
+        return Some(Sound {
+            id: format!("youtube:{id}"),
+            author: line(meta("artist"), 300),
+            url: crate::youtube::watch_url(id),
+            provider: YOUTUBE.into(),
+            file: crate::youtube::watch_url(id),
+            ..own("", title, Kind::Music, duration_us, String::new())
+        });
+    }
+    let id = item.sha256.as_deref()?.get(..nuzky_engine::speech::OWN_ID_CHARS)?;
+    let kind = if meta("role") == Some("effect") { Kind::Effect } else { Kind::Music };
+    let mut sound = own(id, title, kind, duration_us, item.extension().unwrap_or_default());
+    sound.provider = "Your team".into();
+    if let Some(credit) = team_credit(item) {
+        sound.author = credit.author;
+        sound.license = Some(credit.license);
+        sound.license_version = credit.license_version;
+        sound.license_url = credit.license_url;
+        sound.url = credit.url;
+    }
+    Some(sound)
+}
+
+/// The music and effects a team shares, as the library offers its own: files by an `own:` id and songs from YouTube by a
+/// `youtube:` one, which `asset` turns into media of a project.
+pub fn of_team(team: &str) -> Result<Vec<Sound>> {
+    let mut items = team_library::items(team, None)?;
+    items.retain(|item| matches!(item.kind, team_library::Kind::Sound | team_library::Kind::YoutubeSong));
+    Ok(items.iter().filter_map(team_sound).collect())
+}
+
 // ---------- Search and download ----------
 
 /// One page of online results. Sound effects come from Freesound when the user turned it on with a key,
@@ -1200,7 +1260,9 @@ pub fn sound(id: &str) -> Result<Sound> {
             freesound_sound(number)
         }
         ("youtube", video) => youtube_sound(video),
-        (OWN, own) => saved_own(own).ok_or_else(unknown),
+        (OWN, own) if valid_own_id(own) => {
+            saved_own(own).or_else(|| team_sound(&team_item(own)?.1)).ok_or_else(unknown)
+        }
         (source, made) => MakerName::of(source).and_then(|maker| saved_made(maker, made)).ok_or_else(unknown),
     }
 }
@@ -1353,6 +1415,10 @@ fn fetch_here(id: &str, cache_dir: &Path, cancel: &AtomicBool, progress: impl Fn
     if library.is_file() {
         return Ok((library, sound));
     }
+    if let Some(own) = sound.id.strip_prefix("own:") {
+        let (team, item) = team_item(own).context("SOUND_UNAVAILABLE: the team no longer has this sound")?;
+        return Ok((team_library::keep_for_project(&team, &item)?, sound));
+    }
     let path = cache_dir.join("sounds").join(file_name(&sound));
     if path.is_file() {
         return Ok((path, sound));
@@ -1376,7 +1442,7 @@ fn fetch_here(id: &str, cache_dir: &Path, cancel: &AtomicBool, progress: impl Fn
 pub fn asset(id: &str, cache_dir: &Path, cancelled: impl Fn() -> bool, progress: impl FnMut(f32)) -> Result<Asset> {
     let (fetched, sound) = fetch(id, cache_dir, &cancelled, progress)?;
     ensure!(!cancelled(), "CANCELLED: the download stopped");
-    let path = if fetched.starts_with(library_dir()) {
+    let path = if fetched.starts_with(library_dir()) || fetched.starts_with(team_library::media_dir()) {
         fetched
     } else {
         let kept = library_dir().join(file_name(&sound));
@@ -1392,22 +1458,27 @@ pub fn asset(id: &str, cache_dir: &Path, cancelled: impl Fn() -> bool, progress:
         save_details(&sound, &path)?;
     }
     asset.name = sound.title.clone();
-    asset.credit = sound.credit();
+    asset.credit = match sound.id.strip_prefix("own:") {
+        Some(own) => {
+            team_item(own).filter(|_| path.starts_with(team_library::media_dir())).and_then(|(_, i)| team_credit(&i))
+        }
+        None => sound.credit(),
+    };
     Ok(asset)
 }
 
 /// The asset of a project that already holds this sound, so adding it again places another clip.
 pub fn existing<'a>(assets: &'a [Asset], id: &str) -> Option<&'a Asset> {
     let (source, id) = id.split_once(':')?;
-    // Music from YouTube, a sound AI made and the user's own have no credit: they are the files in the library
-    // named after them.
+    // Music from YouTube, a sound AI made and the user's own have no credit: they are the files named after them. A song
+    // and the user's own keep the name in whatever folder, as a team's or one of a project from another device.
     let name = format!("{source}-{id}");
     let linked = |a: &Asset| {
         let path = Path::new(&a.path);
         // Asset paths are canonical, as probe stores them.
-        (matches!(source, "youtube" | OWN) || MakerName::of(source).is_some())
-            && path.file_stem().is_some_and(|s| *s == *name)
-            && path.parent().map(Path::to_path_buf) == dunce::canonicalize(library_dir()).ok()
+        let in_library = || path.parent().map(Path::to_path_buf) == dunce::canonicalize(library_dir()).ok();
+        path.file_stem().is_some_and(|s| *s == *name)
+            && (matches!(source, "youtube" | OWN) || (MakerName::of(source).is_some() && in_library()))
     };
     // Footage credits its source too, such as a video from YouTube.
     assets.iter().find(|a| {

@@ -1,6 +1,8 @@
-//! Fonts of text that this computer lacks, so the renderer draws that text in Inter.
+//! Fonts of text that this computer lacks, so the renderer draws that text in Inter, and those the person installed.
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use nuzky_engine::{
     Project,
@@ -70,4 +72,46 @@ pub fn warnings<'a>(families: impl IntoIterator<Item = &'a str>) -> Vec<String> 
             )
         })
         .collect()
+}
+
+/// A font file larger than this, as system collections are, stays where it is.
+pub(crate) const MAX_FONT: u64 = 40 << 20;
+
+pub type Fonts = Arc<Vec<(String, PathBuf)>>;
+
+/// The families and files of the fonts the person added themselves, not those of the system.
+pub fn installed() -> Fonts {
+    static FONTS: Mutex<Option<(u64, Fonts)>> = Mutex::new(None);
+    let version = nuzky_engine::text::fonts_version();
+    let mut known = FONTS.lock().unwrap();
+    if let Some((_, fonts)) = known.as_ref().filter(|(of, _)| *of == version) {
+        return fonts.clone();
+    }
+    let fonts = Arc::new(read_fonts());
+    *known = Some((version, fonts.clone()));
+    fonts
+}
+
+fn read_fonts() -> Vec<(String, PathBuf)> {
+    let mut dirs = vec![nuzky_session::store::data_dir().join("fonts")];
+    if let Some(home) = std::env::home_dir() {
+        for place in ["Library/Fonts", ".local/share/fonts", ".fonts", "AppData/Local/Microsoft/Windows/Fonts"] {
+            dirs.push(home.join(place));
+        }
+    }
+    let mut found = Vec::new();
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            let font = path.extension().is_some_and(|x| ["ttf", "otf"].iter().any(|kind| x.eq_ignore_ascii_case(kind)));
+            if path.is_dir() {
+                dirs.push(path);
+            } else if font && entry.metadata().is_ok_and(|meta| meta.len() <= MAX_FONT) {
+                let families: BTreeSet<_> =
+                    std::fs::read(&path).map(nuzky_engine::text::families_in).unwrap_or_default().into_iter().collect();
+                found.extend(families.into_iter().map(|family| (family, path.clone())));
+            }
+        }
+    }
+    found
 }
