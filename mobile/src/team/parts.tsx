@@ -146,7 +146,7 @@ export function SyncNote({ view: { team, sync } }: { view: TeamView }) {
         )}
         {action && (
           <Pressable accessibilityRole="button" hitSlop={6} onPress={act} style={styles.noteAction}>
-            <Text style={styles.link}>{action === 'space' ? 'Make room' : 'Try again'}</Text>
+            <Text style={styles.link}>{action === 'space' ? 'See what takes space' : 'Try again'}</Text>
           </Pressable>
         )}
       </View>

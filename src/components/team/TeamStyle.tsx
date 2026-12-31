@@ -10,7 +10,7 @@ import type { TeamEntry, TeamRule, TeamStyle, TeamStyleChange, TeamStyleWaiting,
 import { Button, Menu, NumberInput, gridKeys, lockedProps, type MenuEntry } from "../ui";
 import { CaptionTile, Items, openItem } from "./items";
 import { Fold, PersonMark, SectionTitle, TextAction, dayOf } from "./parts";
-import { CAPTION_STYLE, VALUES, valueName, valueText } from "./values";
+import { CAPTION_STYLE, VALUES, valueName, valueText } from "../../lib/teamValues";
 
 /** "Captions: two lines at most" is a rule about captions; without a short start before a colon it is about nothing in particular. */
 export function ruleOf(typed: string): { heading: string; text: string } {

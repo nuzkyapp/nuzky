@@ -17,7 +17,7 @@ import { call, message, startEngine, useEngine } from '../src/engine';
 import { ModelQuestionHost } from '../src/editor/ai/Questions';
 import { greet } from '../src/greet';
 import { useIntro } from '../src/intro';
-import { loadTeams } from '../src/teams';
+import { loadTeams, useShownTeam } from '../src/teams';
 import { MessageHost, screensOpen } from '../src/Messages';
 import { useWelcome } from '../src/welcome/steps';
 import { noteError, watchErrors } from '../src/telemetry';
@@ -58,6 +58,7 @@ export default function Root() {
   const ready = useEngine((s) => s.ready);
   const error = useEngine((s) => s.error);
   const decided = useWelcome((s) => s.due !== null);
+  const teamShown = !!useShownTeam();
 
   useEffect(() => {
     watchErrors();
@@ -128,7 +129,7 @@ export default function Root() {
       <ActionSheetHost />
       <ColorPickerHost />
       <ModelQuestionHost />
-      <MessageHost />
+      <MessageHost teamShown={teamShown} />
     </ThemeProvider>
   );
 }

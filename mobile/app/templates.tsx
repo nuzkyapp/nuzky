@@ -23,7 +23,7 @@ export default function Templates() {
   const team = useShownTeam();
   const shared = useTemplatesOf(team);
   const own = useOwnTemplates();
-  const card = Math.floor((width - 2 * EDGE - GAP) / 2);
+  const card = Math.floor((width - 2 * EDGE - 2 * GAP) / 3);
   const cards = (templates: TemplateInfo[]) => templates.map((template) => <TemplateCard key={template.id} template={template} width={card} />);
   const closed = !!shared?.length;
   return (

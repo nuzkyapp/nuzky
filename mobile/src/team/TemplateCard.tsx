@@ -10,6 +10,9 @@ import { PartHead, useTeamItems } from './parts';
 import { itemOf, usePoster, useTeamTemplates } from './templates';
 import { counted, unusable } from './words';
 
+/** The shape of a card, that of most templates; one of another shape stands whole in it. */
+const TALL = 16 / 9;
+
 export const shotsText = ({ shots, durationUs }: TemplateInfo) => [shots.length > 0 && counted(shots.length, 'shot'), durationUs > 0 && time(durationUs)].filter(Boolean).join(' · ');
 
 /** A template by its picture. Pressing it picks the videos for its shots; touching and holding one of a team opens what can be done with it. */
@@ -26,13 +29,13 @@ export function TemplateCard({ template, width, why = null }: { template: Templa
       accessibilityLabel={`${template.name}, ${shotsText(template)}`}
       accessibilityHint={off ?? 'Starts a video from it'}
       accessibilityState={{ disabled: !!off }}
-      accessibilityActions={manage && [{ name: 'activate' }, { name: 'longpress', label: 'Rename, earlier versions or move to trash' }]}
+      accessibilityActions={manage && [{ name: 'activate' }, { name: 'longpress', label: 'Rename, earlier versions or move to Trash' }]}
       onAccessibilityAction={(e) => (e.nativeEvent.actionName === 'longpress' ? manage?.() : off ? sayWhy(off) : start(router, template))}
       onPress={() => (off ? sayWhy(off) : start(router, template))}
       onLongPress={manage}
       style={[styles.card, { width }]}>
-      <View style={[styles.picture, { height: Math.round(width * 1.24) }]}>
-        {poster && <Image source={{ uri: poster }} contentFit="cover" contentPosition={{ top: '35%', left: '50%' }} style={StyleSheet.absoluteFill} />}
+      <View style={[styles.picture, { height: Math.round(width * TALL) }]}>
+        {poster && <Image source={{ uri: poster }} contentFit="contain" style={StyleSheet.absoluteFill} />}
         {(off || poster === null) && (
           <View style={[styles.center, !!off && styles.veil]}>
             <Icon size={22} color={off ? color.fg : color.muted} />
@@ -66,7 +69,7 @@ export function useTemplatesOf(team: TeamView | null) {
 }
 
 const EDGE = 20;
-const CARD = 132;
+const CARD = 112;
 
 /** A sideways row of a team's templates, leafed through like pictures, with the way to all of them. */
 export function TemplateRow({ team }: { team: TeamView }) {
@@ -79,7 +82,7 @@ export function TemplateRow({ team }: { team: TeamView }) {
       <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.scroll} contentContainerStyle={styles.cards}>
         {all
           ? all.map(({ template, why }) => <TemplateCard key={template.id} template={template} width={CARD} why={why} />)
-          : [0, 1, 2].map((i) => <View key={i} style={[styles.picture, { width: CARD, height: Math.round(CARD * 1.24) }]} />)}
+          : [0, 1, 2].map((i) => <View key={i} style={[styles.picture, { width: CARD, height: Math.round(CARD * TALL) }]} />)}
       </ScrollView>
     </View>
   );

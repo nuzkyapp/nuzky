@@ -9,7 +9,7 @@ import { useSounds } from "../../lib/sounds";
 import { ON_THIS_COMPUTER } from "../../lib/system";
 import type { TeamEntry, TeamRevision, TeamView } from "../../lib/types";
 import { Button, FadeImg, IconButton } from "../ui";
-import { valueName, valueText } from "./values";
+import { valueName, valueText } from "../../lib/teamValues";
 import { CaptionSwatch, ItemPicture, LookMark, openItem, playItem } from "./items";
 import { NameInput, PersonMark, dayOf } from "./parts";
 

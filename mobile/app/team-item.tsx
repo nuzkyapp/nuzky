@@ -84,9 +84,9 @@ export default function TeamItemSheet() {
               router.push({ pathname: '/team-report', params: { team: id, item: itemId } });
             }}
           />
-          <Row Icon={Trash2} label="Move to trash" danger acts onPress={change} />
+          <Row Icon={Trash2} label="Move to Trash" danger acts onPress={change} />
         </SheetRows>
-        <Text style={styles.note}>Videos that already use it keep it. The trash keeps it for 30 days.</Text>
+        <Text style={styles.note}>Videos that already use it keep it. The Trash keeps it for 30 days.</Text>
       </SheetScroll>
     </FitSheet>
   );

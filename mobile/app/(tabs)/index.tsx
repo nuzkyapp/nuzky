@@ -420,7 +420,7 @@ function Card({
         </Text>
         <Text numberOfLines={project.teamLeft ? 2 : 1} maxFontSizeMultiplier={LARGE_TEXT} style={styles.date}>
           {when(project.modifiedMs)}
-          {project.teamLeft && project.team && ` · Was in ${project.team.name}`}
+          {project.teamLeft && project.team && ` · Was for ${project.team.name}`}
         </Text>
       </View>
     </Pressable>

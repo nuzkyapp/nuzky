@@ -115,7 +115,7 @@ export default function Search() {
         {found.length > 0 && (
           <Group title={hits.length > 0 ? 'Projects' : undefined}>
             {found.map((p) => (
-              <Row key={p.path} label={p.name} detail={hasTeams ? (p.team ? (p.teamLeft ? `Was in ${p.team.name}` : p.team.name) : 'Personal') : undefined} value={p.durationUs > 0 ? time(p.durationUs) : ''} onPress={() => show(p)} />
+              <Row key={p.path} label={p.name} detail={hasTeams ? (p.team ? (p.teamLeft ? `Was for ${p.team.name}` : p.team.name) : 'Personal') : undefined} value={p.durationUs > 0 ? time(p.durationUs) : ''} onPress={() => show(p)} />
             ))}
           </Group>
         )}

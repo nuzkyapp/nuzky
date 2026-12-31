@@ -7,7 +7,7 @@ import { newProjectFromTemplate } from "./library";
 import { fileName } from "./importText";
 import { pickFiles } from "./pick";
 import { showError, toast, useEditor } from "./store";
-import { ruleParts } from "./styleText";
+export { ruleWords } from "./styleText";
 import { NO_VIDEOS, addToTeam, useTeamShare } from "./teamShare";
 import { asAccount, changeTeamStyle, ended, loadTeamItems, loadTeamStyle, teamOf, useTeams } from "./teams";
 import type { TeamEntry, TeamItemKind, TeamStyleAction, TeamSync, TemplateInfo } from "./types";
@@ -75,12 +75,6 @@ export const KIND: Record<TeamItemKind, string> = {
   font: "Font",
   lut: "Filter",
 };
-
-/** A rule in two parts: what it is about, which its text may say itself ("**Covers:** …"), and what it says. */
-export function ruleWords(heading: string, text: string): { about: string; text: string } {
-  const parts = ruleParts(text);
-  return { about: parts.about ?? (heading === "General" ? "" : heading), text: parts.text };
-}
 
 const GB = 2 ** 30;
 const MB = 2 ** 20;

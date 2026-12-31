@@ -9,7 +9,7 @@ import type { TeamEntry, TeamView } from "../../lib/types";
 import { Button, IconButton } from "../ui";
 import { ItemPicture, Items } from "./items";
 import { Empty, PersonMark } from "./parts";
-import { valueName } from "./values";
+import { valueName } from "../../lib/teamValues";
 
 const HEAD = "text-left text-[12px] font-normal text-muted";
 const CELL = "border-b border-white/[.06] py-2 align-middle";

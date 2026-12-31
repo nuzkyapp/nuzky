@@ -119,7 +119,7 @@ export default function TeamPeopleScreen() {
       '',
       'Close the team',
       async (typed) => {
-        if (typed.trim().toLowerCase() !== team.name.trim().toLowerCase()) return typed && say(`That isn't the name of the team, so ${team.name} stays.`);
+        if (typed.trim().toLowerCase() !== team.name.trim().toLowerCase()) return say(typed ? `That isn't the name of the team, so ${team.name} stays.` : `${team.name} stays. To close it, type its name first.`);
         try {
           await teams.delete(id);
           showTeam(null);

@@ -26,12 +26,23 @@ export const askRights = (team: Pick<Team, 'name'>, what: string) =>
     ),
   );
 
+/** Whether the team has no room for `ids`, so they wait on this phone. */
+async function noRoom(team: Team, ids: string[]) {
+  const [entries, { usedBytes, limitBytes }] = await Promise.all([teams.items(team.id, null, false), teams.storage(team.id)]);
+  const waiting = entries.filter((entry) => entry.waiting && entry.item.size);
+  const size = waiting.reduce((sum, { item }) => sum + (item.size ?? 0), 0);
+  return waiting.some(({ item }) => ids.includes(item.id)) && usedBytes + size > limitBytes;
+}
+
 /** Says what adding came to: each thing that could not be added with its reason, and Undo for the rest. */
-function told(team: Team, { items, failed }: TeamAdded, name?: string) {
+async function told(team: Team, { items, failed }: TeamAdded, name?: string) {
   if (failed.length > 0) useEngine.setState({ error: failed.join(' ') });
   if (items.length === 0) return;
   const what = items.length === 1 ? (name ?? 'It') : counted(items.length, 'thing');
-  say(`${what} ${items.length === 1 ? 'is' : 'are'} in ${closed(team.name)}`, {
+  const one = items.length === 1;
+  const waits = await noRoom(team, items).catch(() => false);
+  const text = waits ? `${what} ${one ? 'waits' : 'wait'} on this phone. The team is out of space.` : `${what} ${one ? 'is' : 'are'} in ${closed(team.name)}`;
+  say(text, {
     label: 'Undo',
     run: () => void teams.trashItems(team.id, items, true).catch(fail),
   });
@@ -60,7 +71,7 @@ export async function addPicked(team: Team, kind: TeamItemKind, from: 'photos' |
     if (needs && !(await askRights(team, paths.length === 1 ? name : `${paths.length} files`))) return false;
     useBringing.setState({ progress: null });
     const added = await teams.addFiles(team.id, kind, paths, needs, role);
-    told(team, added, name);
+    await told(team, added, name);
     return added.items.length > 0;
   } catch (e) {
     if (!(e instanceof Stopped)) fail(e);
@@ -90,7 +101,7 @@ export async function addOwnThing(team: Team, id: string, name: string, needsRig
 /** Shares a picture of the open project as a file, which needs no question about rights. */
 export async function addPicture(team: Team, path: string, name: string) {
   try {
-    told(team, await teams.addFiles(team.id, 'image', [path], false), name);
+    await told(team, await teams.addFiles(team.id, 'image', [path], false), name);
   } catch (e) {
     fail(e);
   }
@@ -102,11 +113,11 @@ export const renameItem = (team: Team, { item }: TeamEntry) =>
     if (name && name !== item.name) teams.renameItem(team.id, item.id, name).catch(fail);
   });
 
-/** Moves an item to the team's trash, where it rests 30 days, with Undo. */
+/** Moves an item to the team's Trash, where it rests 30 days, with Undo. */
 export async function trashItem(team: Team, { item }: TeamEntry) {
   try {
     await teams.trashItems(team.id, [item.id], true);
-    say(`Moved ${item.name} to the trash of ${closed(team.name)}`, {
+    say(`Moved ${item.name} to the Trash of ${closed(team.name)}`, {
       label: 'Undo',
       run: () => void teams.trashItems(team.id, [item.id], false).catch(fail),
     });

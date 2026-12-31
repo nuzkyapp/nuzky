@@ -13,7 +13,7 @@ import { BrandIcon, brandColor } from "../BrandIcons";
 import { Button, Checkbox, FadeImg, ProgressBar } from "../ui";
 import { BrowserFailed, openWebPage } from "../WebPage";
 import { TeamDialog } from "./parts";
-import { valueName, valueText } from "./values";
+import { valueName, valueText } from "../../lib/teamValues";
 
 type Section = "style" | "caption-style" | "template" | "image" | "sound" | "font" | "lut";
 

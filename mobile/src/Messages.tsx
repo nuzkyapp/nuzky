@@ -1,3 +1,4 @@
+import { usePathname } from 'expo-router';
 import { CircleAlert, Info, X } from 'lucide-react-native';
 import { useEffect } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
@@ -5,6 +6,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { FullWindowOverlay } from 'react-native-screens';
 
 import { useEngine, type Offer } from './engine';
+import { useKeyboardHeight } from './phone';
 import { color, font } from './theme';
 import type { Snapshot } from './types';
 
@@ -14,6 +16,9 @@ const OFFERED_MS = 10_000;
 /** How far messages stay from the screen's sides, and the widest one. */
 const SIDE = 16;
 const WIDEST = 440;
+/** Over what stands at the bottom: the edge or the keyboard, and the tab bar or a screen's buttons. */
+const GAP = 16;
+const BAR = 74;
 
 /** Tells the user what happened or why something cannot happen now, over any screen or sheet, with what can be done
  * about it, such as Undo. */
@@ -53,10 +58,29 @@ export function sayDone(text: string, done: Pick<Snapshot, 'revision' | 'session
   forgetOnce(text, ({ snapshot }) => snapshot?.sessionEpoch !== done.sessionEpoch || snapshot.revision > done.revision);
 }
 
+/** The sheets of a team, which leave the top of the screen free. */
+const SHEETS = ['/team-item', '/team-switch', '/team-report'];
+
+/**
+ * How far from the bottom messages stand on a screen of a team, whose heading, switcher and ways to add are at the top;
+ * null where they stand under the bar, as in the rest of the app.
+ */
+function useBottom(teamShown: boolean): number | null {
+  const path = usePathname();
+  const insets = useSafeAreaInsets();
+  const keyboard = useKeyboardHeight();
+  const tab = path === '/style' && teamShown;
+  if (!tab && path !== '/templates' && (!path.startsWith('/team-') || SHEETS.includes(path))) return null;
+  if (keyboard > 0) return keyboard + GAP;
+  const bar = tab || path === '/team-new' || path === '/team-add';
+  return Math.max(insets.bottom, GAP) + (bar ? BAR : 0);
+}
+
 /** The app's messages, over every screen and sheet: they go by themselves unless they tell of a state that lasts. */
-export function MessageHost() {
+export function MessageHost({ teamShown = false }: { /** Home shows a team, whose screen then stands in the place of Style. */ teamShown?: boolean }) {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
+  const bottom = useBottom(teamShown);
   const error = useEngine((s) => s.error);
   const info = useEngine((s) => s.info);
   const offer = useEngine((s) => s.offer);
@@ -76,7 +100,7 @@ export function MessageHost() {
   // Yoga measures a centred row by its own limit alone, so the limit is the room there is.
   const maxWidth = Math.min(WIDEST, width - insets.left - insets.right - 2 * SIDE);
   const messages = (
-    <View pointerEvents="box-none" style={[styles.host, { top: insets.top + 50, left: insets.left + SIDE, right: insets.right + SIDE }]}>
+    <View pointerEvents="box-none" style={[styles.host, { ...(bottom === null ? { top: insets.top + 50 } : { bottom }), left: insets.left + SIDE, right: insets.right + SIDE }]}>
       {error && <Message key={error} text={error} maxWidth={maxWidth} failed onClose={() => useEngine.setState({ error: null })} />}
       {info && <Message key={info} text={info} maxWidth={maxWidth} offer={offer} onClose={forget} />}
     </View>

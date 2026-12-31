@@ -65,7 +65,7 @@ export default function TeamTrash() {
   return (
     <TeamScreen team={view} title="Trash" loading={!gone && !error} note={false}>
       {error && <Text style={styles.text}>{error}</Text>}
-      {gone?.length === 0 && <Empty>The trash is empty. What anyone in the team deletes rests here for 30 days.</Empty>}
+      {gone?.length === 0 && <Empty>The Trash is empty. What anyone in the team deletes rests here for 30 days.</Empty>}
       {!!gone?.length && (
         <>
           <Text style={styles.text}>Things go for good 30 days after somebody deletes them. Until then they take up the storage of the team.</Text>
@@ -89,12 +89,12 @@ export default function TeamTrash() {
             <Button
               kind="raised"
               danger
-              label="Empty trash"
+              label="Empty Trash"
               disabled={busy}
               reason={offline}
               onPress={() =>
-                confirm(`Delete ${counted(gone.length, 'thing')} for good?`, "They go for everyone, and this can't be undone.", 'Empty trash', () =>
-                  run(() => teams.emptyTrash(id), 'Emptied the trash.'),
+                confirm(`Delete ${counted(gone.length, 'thing')} for good?`, "They go for everyone, and this can't be undone.", 'Empty Trash', () =>
+                  run(() => teams.emptyTrash(id), 'Emptied the Trash.'),
                 )
               }
             />

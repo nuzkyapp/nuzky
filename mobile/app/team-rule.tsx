@@ -4,6 +4,8 @@ import { useState } from 'react';
 import { Alert, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, TextInput } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { ruleWords } from '../../src/lib/styleText';
+import { VALUES, valueName, valueText } from '../../src/lib/teamValues';
 import type { TeamStyleAction } from '../../src/lib/types';
 import { message } from '../src/engine';
 import { say } from '../src/Messages';
@@ -13,6 +15,8 @@ import { useTeam } from '../src/team/parts';
 import { color, field, font } from '../src/theme';
 import { Button, GlassButton, Group, NavBar, Row } from '../src/ui';
 import { useBack } from '../src/useBack';
+
+const UNITS: Record<string, string> = { '%': 'percent of the height', s: 'seconds' };
 
 /** A rule of the team's style, or one of its settings, to write, change or delete for everyone. */
 export default function TeamRuleScreen() {
@@ -26,14 +30,26 @@ export default function TeamRuleScreen() {
   const rule = style?.rules.find((r) => r.id === params.rule);
   const value = style?.values.find((v) => v.id === params.value);
   // What the person saw, so somebody else's change meanwhile is never overwritten.
-  const [opened] = useState(() => ({ heading: rule?.heading ?? value?.name ?? '', text: rule?.text ?? value?.value ?? '' }));
+  const [opened] = useState(() => {
+    const { about, text: says } = ruleWords(rule?.heading ?? '', rule?.text ?? '');
+    const form = value && VALUES[value.name];
+    return { form, was: rule?.text ?? '', heading: value ? valueName(value.name) : about, text: value ? (form ? String(form.read(value.value)) : value.value) : says };
+  });
+  const { form } = opened;
+  /** A look learned from videos is no text to write. */
+  const look = !!value?.value.trim().startsWith('{');
   const [heading, setHeading] = useState(opened.heading);
   const [text, setText] = useState(opened.text);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const known = rule?.id ?? value?.id;
   const changed = heading.trim() !== opened.heading || text.trim() !== opened.text;
-  const missing = !heading.trim() ? 'Say what the rule is about first.' : !text.trim() ? 'Write the rule first.' : null;
+  const number = Number(text.trim().replace(',', '.'));
+  const off = !!form && !(number >= form.min && number <= form.max);
+  const missing = !text.trim() ? (value ? 'Write a value first.' : 'Write the rule first.') : form && off ? `Write a number from ${form.min} to ${form.max}.` : null;
+  const name = heading.trim() || 'the rule';
+  /** Without one the rule stands under General, which is left out where it shows. */
+  const kept = heading.trim() || 'General';
 
   const run = async (action: TeamStyleAction, said: string, undo?: TeamStyleAction) => {
     if (busy) return;
@@ -50,10 +66,10 @@ export default function TeamRuleScreen() {
   };
   const save = () =>
     value
-      ? run({ type: 'setValue', name: value.name, value: text.trim() }, `Changed ${value.name} for everyone.`)
+      ? run({ type: 'setValue', name: value.name, value: form ? form.write(number) : text.trim() }, `Changed ${opened.heading} for everyone.`)
       : rule
-        ? run({ type: 'changeRule', id: rule.id, was: opened.text, heading: heading.trim(), text: text.trim() }, `Changed ${heading.trim()} for everyone.`)
-        : run({ type: 'addRule', heading: heading.trim(), text: text.trim() }, `Added ${heading.trim()} to the team's style.`);
+        ? run({ type: 'changeRule', id: rule.id, was: opened.was, heading: kept, text: text.trim() }, `Changed ${name} for everyone.`)
+        : run({ type: 'addRule', heading: kept, text: text.trim() }, `Added ${name} to the team's style.`);
   const close = () => {
     if (!changed) return router.back();
     Alert.alert('Discard your changes?', undefined, [
@@ -70,7 +86,7 @@ export default function TeamRuleScreen() {
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[styles.screen, { paddingTop: insets.top }]}>
       <NavBar
         left={<GlassButton Icon={X} label="Close" onPress={close} />}
-        title={value ? value.name : known ? 'Rule' : 'New rule'}
+        title={value ? opened.heading : known ? 'Rule' : 'New rule'}
         right={<Button label="Save" height={44} disabled={busy} reason={missing ?? (changed ? null : 'Nothing has changed yet.')} onPress={save} style={styles.save} />}
       />
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 24 }]}>
@@ -83,7 +99,7 @@ export default function TeamRuleScreen() {
           <TextInput
             value={heading}
             onChangeText={setHeading}
-            placeholder="What it is about, such as Captions"
+            placeholder="What it is about, such as Captions (optional)"
             placeholderTextColor={color.muted}
             accessibilityLabel="What the rule is about"
             maxLength={120}
@@ -93,17 +109,27 @@ export default function TeamRuleScreen() {
             style={[styles.input, styles.heading]}
           />
         )}
-        <TextInput
-          value={text}
-          onChangeText={setText}
-          multiline={!value}
-          placeholder="What the AI should do or not do in every video for the team"
-          placeholderTextColor={color.muted}
-          accessibilityLabel={value ? value.name : 'The rule'}
-          keyboardAppearance="dark"
-          selectionColor={color.accent}
-          style={[styles.input, !value && styles.text]}
-        />
+        {look ? (
+          <Text style={styles.look}>{valueText(value!.name, value!.value)}</Text>
+        ) : (
+          <TextInput
+            value={text}
+            onChangeText={setText}
+            multiline={!value}
+            keyboardType={form ? 'decimal-pad' : 'default'}
+            placeholder="What the AI should do or not do in every video for the team"
+            placeholderTextColor={color.muted}
+            accessibilityLabel={value ? opened.heading : 'The rule'}
+            keyboardAppearance="dark"
+            selectionColor={color.accent}
+            style={[styles.input, !value && styles.text]}
+          />
+        )}
+        {form && (
+          <Text style={styles.note}>
+            In {UNITS[form.unit] ?? form.unit}, from {form.min} to {form.max}.
+          </Text>
+        )}
         <Text style={styles.note}>The AI follows it in every video for {team.team.name}, whoever makes it.</Text>
         {known && (
           <Group>
@@ -118,7 +144,7 @@ export default function TeamRuleScreen() {
               label="Remove for everyone"
               danger
               acts
-              onPress={() => void run({ type: 'delete', id: known }, `Moved ${opened.heading} to the trash.`, { type: 'restore', id: known })}
+              onPress={() => void run({ type: 'delete', id: known }, `Moved ${opened.heading || 'the rule'} to the Trash.`, { type: 'restore', id: known })}
             />
           </Group>
         )}
@@ -133,6 +159,7 @@ const styles = StyleSheet.create({
   content: { paddingTop: 8, paddingHorizontal: 20, gap: 12 },
   input: { ...field.box, minHeight: 48, paddingHorizontal: 16, paddingVertical: 12, color: color.fg, fontFamily: font.regular, fontSize: 16 },
   heading: { fontFamily: font.semibold },
+  look: { color: color.fg, fontFamily: font.regular, fontSize: 16, paddingVertical: 12 },
   text: { minHeight: 130, paddingTop: 14, lineHeight: 22, textAlignVertical: 'top' },
   note: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18, paddingBottom: 8 },
   error: { color: color.danger, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
