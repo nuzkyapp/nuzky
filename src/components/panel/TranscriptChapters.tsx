@@ -174,7 +174,7 @@ export function ChaptersBar() {
                   />
                 </div>
                 {c.leftOut && (
-                  <span data-left-out className="flex items-center gap-1.5 pl-[60px] text-[11px] text-muted">
+                  <span data-left-out className="flex items-center gap-1.5 pl-[68px] text-[11px] text-muted">
                     <AlertTriangle size={12} className="shrink-0 text-warn" aria-hidden />
                     Left out: {c.leftOut}
                   </span>

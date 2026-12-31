@@ -276,7 +276,7 @@ export function Steps({ handed, left }: { handed: Handed[]; left: string[] }) {
   return (
     <Arrive style={styles.steps}>
       <View style={styles.stepsHead}>
-        <Text accessibilityRole="header" maxFontSizeMultiplier={FIXED_TEXT} style={styles.stepsTitle}>
+        <Text accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={FIXED_TEXT} style={styles.stepsTitle}>
           {name} is editing
         </Text>
         <Text maxFontSizeMultiplier={FIXED_TEXT} style={type.measure}>
@@ -565,8 +565,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: '#ffffff0a',
   },
-  stepsHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  stepsTitle: { color: color.fg, fontFamily: font.bold, fontSize: 20, letterSpacing: -0.3 },
+  stepsHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  stepsTitle: { flexShrink: 1, color: color.fg, fontFamily: font.bold, fontSize: 20, letterSpacing: -0.3 },
   marks: { flexDirection: 'row', justifyContent: 'space-between' },
   mark: { alignItems: 'center', gap: 4 },
   markDone: { width: 20, height: 20, borderRadius: 10, backgroundColor: '#30d15826', alignItems: 'center', justifyContent: 'center' },

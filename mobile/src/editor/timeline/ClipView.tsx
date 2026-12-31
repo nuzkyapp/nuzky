@@ -180,7 +180,7 @@ export const ClipView = memo(function ClipView({
   const stripHeight = tall ? Math.round(tall * TALL_SOUND) : kind === 'video' ? SOUND_STRIP : OVERLAY_STRIP;
   const filmHeight = tall ? height - stripHeight : height;
   const fadedIn = from === 0 && kind === 'audio' && content ? (content.fadeInUs / 1e6) * zoom : 0;
-  const clearOfFade = fadedIn > 0 && fadedIn + 12 < w - 64 ? fadedIn + 6 : 6;
+  const clearOfFade = fadedIn > 0 && fadedIn + 12 < w - 64 ? fadedIn + 6 : 0;
   const waveTop = compact ? COMPACT_WAVE_TOP : WAVE_TOP;
   const shown = to - from;
   const corner = cornerOf(kind);
@@ -263,7 +263,8 @@ export const ClipView = memo(function ClipView({
         <Sticky
           left={left + from}
           width={shown}
-          inset={kind === 'overlay' ? 4 : clearOfFade}
+          inset={kind === 'overlay' ? 4 : 6}
+          start={clearOfFade}
           style={kind === 'audio' ? styles.soundPlace : soundStrip ? [styles.middle, { bottom: stripHeight }] : styles.middle}>
           <View style={[styles.title, { maxWidth: shown - 10 }]}>
             {first && !soundStrip ? (
@@ -426,19 +427,22 @@ export function Sticky({
   left,
   width,
   inset,
+  start = 0,
   style,
   children,
 }: {
   left: number;
   width: number;
   inset: number;
+  /** Where the name starts while the clip's own start is in view, when that is further in. */
+  start?: number;
   style: object;
   children: ReactNode;
 }) {
   const [own, setOwn] = useState(0);
   const zoom = useEditor((s) => s.zoom);
   const offset = useEngine((s) =>
-    Math.max(inset, Math.min(width - own - inset, Math.round((s.transport.tUs / 1e6) * zoom) + inset - left)),
+    Math.max(inset, start, Math.min(width - own - inset, Math.round((s.transport.tUs / 1e6) * zoom) + inset - left)),
   );
   return (
     <View pointerEvents="none" onLayout={(e) => setOwn(e.nativeEvent.layout.width)} style={[styles.sticky, style, { left: offset }]}>
