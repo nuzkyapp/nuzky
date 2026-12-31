@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { ChevronDown, ChevronRight, X } from "lucide-react";
 import { IconButton, LockReason, trapTab } from "../ui";
 
@@ -9,13 +9,6 @@ export function TeamDialog({ title, onClose, width = "w-[440px]", closable = fal
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     (box.current?.querySelector<HTMLElement>("[data-autofocus]") ?? box.current)?.focus();
     return () => opener?.isConnected ? opener.focus() : undefined;
-  }, []);
-  // WebKit says nothing when what has the focus goes away, so the reason shown under a button would outlive the dialog.
-  useLayoutEffect(() => {
-    const el = box.current;
-    return () => {
-      if (el?.contains(document.activeElement) && document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    };
   }, []);
   return (
     <div data-exit className="scrim-in fixed inset-0 z-[110] flex items-center justify-center bg-black/55" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>

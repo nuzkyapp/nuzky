@@ -126,7 +126,7 @@ export function IconButton({
  * as hovering shows the tooltip. Mount once.
  */
 export function DisabledHint() {
-  const [hint, setHint] = useState<{ text: string; x: number; y: number; above: boolean } | null>(null);
+  const [hint, setHint] = useState<{ el: HTMLElement; text: string; x: number; y: number; above: boolean } | null>(null);
   const keyboard = useRef(false);
   const show = (el: HTMLElement | null) => {
     const text = el?.getAttribute("aria-disabled") === "true" ? el.getAttribute("title") : null;
@@ -134,8 +134,15 @@ export function DisabledHint() {
     const r = el.getBoundingClientRect();
     const above = r.bottom + 40 > window.innerHeight;
     const half = text === AI_EDITING ? 155 : 138;
-    setHint({ text, x: Math.max(half, Math.min(window.innerWidth - half, r.left + r.width / 2)), y: above ? r.top - 6 : r.bottom + 6, above });
+    setHint({ el, text, x: Math.max(half, Math.min(window.innerWidth - half, r.left + r.width / 2)), y: above ? r.top - 6 : r.bottom + 6, above });
   };
+  // WebKit fires no `focusout` for a control that goes away, as one whose work is done does with its dialog.
+  const of = hint?.el;
+  useEffect(() => {
+    if (!of) return;
+    const timer = window.setInterval(() => !of.isConnected && setHint(null), 250);
+    return () => window.clearInterval(timer);
+  }, [of]);
   // A run that starts or ends locks or unlocks the focused control, so its hint follows.
   const locked = useLockWhy();
   useEffect(() => {

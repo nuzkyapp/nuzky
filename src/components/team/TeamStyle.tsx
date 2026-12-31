@@ -78,6 +78,8 @@ function Proposal({ view: { team, sync }, waiting: { proposal, outdated }, first
     setBusy(true);
     const done = await restyle(team.id, { type, proposal: proposal.id });
     setBusy(false);
+    // The keyboard goes on to the next suggestion, or to the rules.
+    if (done) requestAnimationFrame(() => document.querySelector<HTMLElement>("[data-proposal] button, [data-new-rule]")?.focus());
     if (done && type === "confirm") toast({ kind: "success", text: `${team.name} edits by it from now on.` });
   };
   return (

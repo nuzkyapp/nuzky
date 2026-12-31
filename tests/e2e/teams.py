@@ -193,10 +193,10 @@ def teams_flow(r):
         tab(r, 'Images')
         click(r, 'Add images', MAIN)
         r.check('a picked logo joins the team', shows(r, 'Alpine logo', MAIN))
-        api(r, "api.newProject(1080, 1920).then((s) => window.__nuzky.store.getState().setSnap(s))")
-        r.import_media(video(r.work / 'clip.mp4', 'orange', 3))
-        r.add_clip('clip.mp4')
+        r.s.call('window.__nuzky.newProjectFromMedia([arguments[0]])', str(video(r.work / 'clip.mp4', 'orange', 3)))
+        wait(lambda: any(t['clips'] for t in r.state()['tracks']), 20)
         r.wait_saved()
+        r.s.run("window.__nuzky.store.setState({view: 'home'})")
         api(r, """api.templatePlan(window.__nuzky.store.getState().snap.path).then((plan) =>
             api.saveTemplate(window.__nuzky.store.getState().snap.path, 'Customer story', [{clipId: plan.clips[0].clipIds[0], name: 'The face'}], false))
             .then((saved) => api.teamShareTemplate(account, arguments[0], saved.id, {empty: [], origins: []}, true))""", team)
@@ -236,6 +236,7 @@ def teams_flow(r):
         r.check('what the AI suggests waits on Team home, with a count beside it',
                 wait(lambda: r.s.run("return document.querySelector('nav [aria-label=\"1 suggested change waits\"]')?.innerText") == '1', 15), answer)
         click(r, 'Team home', 'nav')
+        click(r, 'AI suggests a change', MAIN)
         r.check('and shows on Style', shows(r, 'Hold the logo for 1.5 s', f'{MAIN} [data-proposal]'))
         r.shot('proposal')
         click(r, 'Add for the team', MAIN)
@@ -251,10 +252,10 @@ def teams_flow(r):
         api(r, 'api.teamsSyncNow()')
         r.check("once removed, the team is gone from the home screen",
                 wait(lambda: not r.s.run("return !!document.querySelector('[data-team-switcher]')") and 'Your style' in text(r, 'nav'), 20))
-        r.check('and the video made for it is among the personal ones, with a note',
+        r.check('and the videos made for it are among the personal ones, with a note',
                 shows(r, "You're no longer in Alpine Co.", 'main') and wait(lambda: 'was for Alpine Co.' in text(r, 'main'), 10), text(r, 'main'))
         r.shot('removed')
-        click(r, 'Make it personal', '[data-left-team]')
+        click(r, 'Make them personal', '[data-left-team]')
         r.check('made personal, it no longer names the team', wait(lambda: 'Alpine Co.' not in text(r, 'main'), 10), text(r, 'main'))
     finally:
         if r.server.poll() is None:
