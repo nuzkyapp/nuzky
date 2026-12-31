@@ -1682,6 +1682,8 @@ export function Menu({
   onClose,
   keyboard = false,
   minWidth = 220,
+  heading,
+  checkAtEnd = false,
 }: {
   items: MenuEntry[];
   at: { x: number; y: number; align?: "start" | "end"; /** Opens upwards from `y`, e.g. from a bar at the bottom. */ above?: boolean };
@@ -1689,6 +1691,10 @@ export function Menu({
   onClose: (chose: boolean) => void;
   keyboard?: boolean;
   minWidth?: number;
+  /** What the choice below is about. */
+  heading?: string;
+  /** The check goes to the right end, so every choice keeps its picture. */
+  checkAtEnd?: boolean;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   const [opener] = useState(() => document.activeElement);
@@ -1795,6 +1801,7 @@ export function Menu({
         className="overlay menu-in fixed z-[140] max-h-[calc(100vh-16px)] w-max max-w-[min(420px,calc(100vw-16px))] overflow-y-auto rounded-xl p-1 text-[13px] text-fg outline-none"
         style={{ minWidth, left: place?.left ?? at.x, top: place?.top ?? at.y, visibility: place ? "visible" : "hidden" }}
       >
+        {heading && <div role="presentation" className="px-2 pt-1.5 pb-1 text-[11px] font-semibold text-muted">{heading}</div>}
         {items.map((item, i) =>
           item === "separator" ? (
             <div key={i} role="separator" className="mx-2 my-1 h-px bg-white/[.08]" />
@@ -1823,12 +1830,13 @@ export function Menu({
                 item.disabled ? "opacity-40" : item.danger ? "text-danger" : ""
               }`}
             >
-              <span className={`flex w-4 shrink-0 justify-center ${item.danger ? "text-danger" : item.checked ? "text-accent" : "text-muted"}`}>
-                {item.checked ? <Check size={15} /> : item.icon}
+              <span className={`flex w-4 shrink-0 justify-center ${item.danger ? "text-danger" : item.checked && !checkAtEnd ? "text-accent" : "text-muted"}`}>
+                {item.checked && !checkAtEnd ? <Check size={15} /> : item.icon}
               </span>
               <span className="min-w-0 flex-1 truncate whitespace-nowrap">{item.label}</span>
               {item.shortcut && <span className="min-w-0 truncate pl-4 text-[12px] text-muted">{item.shortcut}</span>}
               {item.keys && <KeyCaps chord={item.keys} className="pl-4" />}
+              {item.checked && checkAtEnd && <Check size={15} className="shrink-0 text-accent" />}
               {item.submenu && <ChevronRight size={14} className="shrink-0 text-muted" />}
             </div>
           ),

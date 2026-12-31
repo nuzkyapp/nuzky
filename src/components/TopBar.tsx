@@ -20,6 +20,7 @@ import type { ProjectVersion } from "../lib/types";
 import { Button, IconButton, Menu, Segmented } from "./ui";
 import { ExportCapsule, useExportCapsuleShown } from "./ExportCapsule";
 import { ShareButton } from "./ShareDialog";
+import { VideoTeamSwitcher } from "./TeamSwitcher";
 import { AiRunCapsule } from "./AiRunCapsule";
 import { UpdateButton } from "./Updates";
 import { FeedbackButton } from "./Feedback";
@@ -400,7 +401,10 @@ export function TopBar() {
               <span className="truncate text-muted">· {snap?.project.name}</span>
             </span>
           ) : (
-            <ProjectName />
+            <>
+              <VideoTeamSwitcher />
+              <ProjectName />
+            </>
           )}
           {readOnly ? (
             <ReadOnlyStatus />

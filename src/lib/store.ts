@@ -28,6 +28,8 @@ export interface Toast {
   /** Errors and warnings stay until dismissed; info and success close by themselves unless `sticky`. */
   kind: "info" | "success" | "warning" | "error";
   text: string;
+  /** A second, quieter line: what stays as it is, or what comes next. */
+  detail?: string;
   sticky?: boolean;
   /** `valid`: the action is offered only while it holds, e.g. Undo while its step is still the newest. */
   action?: { label: string; run: () => void; valid?: () => boolean };
