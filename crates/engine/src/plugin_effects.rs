@@ -1352,6 +1352,13 @@ fn used(project: &Project) -> impl Iterator<Item = (&Clip, &Effect, bool)> {
     })
 }
 
+/// The names of the effects and transitions of the project that come from plugins, each once, whether installed or not.
+pub fn from_plugins(project: &Project) -> Vec<String> {
+    let names =
+        used(project).filter(|(_, effect, _)| effect.plugin != BUILT_IN).map(|(_, effect, _)| display_name(effect));
+    names.collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+}
+
 /// Every effect and transition of the project that is not installed, does not draw or is installed in another version,
 /// in the order the clips come.
 pub fn issues(project: &Project) -> Vec<EffectIssue> {
