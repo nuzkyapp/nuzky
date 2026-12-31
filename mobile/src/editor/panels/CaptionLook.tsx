@@ -26,10 +26,10 @@ import type { KeywordPick } from '../../../../src/lib/types';
 import { promptText, showActionSheet } from '../../ActionSheet';
 import { call, fail, useEngine } from '../../engine';
 import { say } from '../../Messages';
-import { color, font, liquidGlass } from '../../theme';
+import { FIXED_TEXT, color, font, liquidGlass } from '../../theme';
 import type { Clip, Project, Track } from '../../types';
 import { deleteOwnStyle, loadOwnStyles, renameOwnStyle, saveOwnStyle, sharedLook, useOwnStyles } from '../captions';
-import { ChipRow, ColorRow, LockNote, PanelBody, PanelTabs, SideRow } from '../parts';
+import { ChipRow, ColorRow, LockNote, PanelBody, PanelTabs, SideRow, usePanelEdge } from '../parts';
 import { useEditorWidth, useLock } from '../state';
 import { canvasUnit, changing, distinct, editNext, scaleStyle, useDrawnTexts, useSamples, type CaptionPreset } from '../styles';
 import { AnimationRows, ClipPlace, PlaceRows, usePlaces, type Place } from './TextPlace';
@@ -62,7 +62,6 @@ const REST = 440;
 
 const SAMPLE = 'the takeoff';
 const TILE_GAP = 8;
-const PANEL_PAD = 14;
 
 export const lookOf = (preset: CaptionPreset): CaptionLook => ({
   style: preset.style,
@@ -325,7 +324,8 @@ export function StyleTiles({
   const chosen = (preset: CaptionPreset) =>
     looks.length > 0 ? looks.every((l) => isLook(preset, l.style, l.animIn, l.animOut, unit)) : preset.name === current;
   const captionY = clips[0]?.content.type === 'text' ? clips[0].content.transform.y : captionPlace(project.canvas).y;
-  const tile = (width - (liquidGlass ? 24 : 0) - 2 * PANEL_PAD - 3 * TILE_GAP) / 4;
+  const edge = usePanelEdge();
+  const tile = (width - (liquidGlass ? 24 : 0) - 2 * edge - 3 * TILE_GAP) / 4;
 
   const save = () => {
     const now = look ?? sharedLook(clips);
@@ -352,7 +352,7 @@ export function StyleTiles({
       },
     );
   return (
-    <SideRow fade>
+    <SideRow>
       {(reveal) => (
         <>
           {tiles.map(({ preset, label, own }, i) => {
@@ -384,7 +384,12 @@ export function StyleTiles({
                   {samples[i] && <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.sample} />}
                   <View pointerEvents="none" style={[styles.tileEdge, on && styles.tileEdgeOn]} />
                 </View>
-                <Text numberOfLines={1} style={[styles.tileLabel, on && styles.tileLabelOn]}>
+                <Text
+                  numberOfLines={1}
+                  adjustsFontSizeToFit
+                  minimumFontScale={0.8}
+                  maxFontSizeMultiplier={FIXED_TEXT}
+                  style={[styles.tileLabel, on && styles.tileLabelOn]}>
                   {label}
                 </Text>
               </Pressable>
@@ -398,7 +403,7 @@ export function StyleTiles({
             <View style={[styles.swatch, styles.save]}>
               <Plus size={18} color={color.muted} />
             </View>
-            <Text numberOfLines={1} style={styles.tileLabel}>
+            <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} maxFontSizeMultiplier={FIXED_TEXT} style={styles.tileLabel}>
               Save look
             </Text>
           </Pressable>

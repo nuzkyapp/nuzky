@@ -1,6 +1,7 @@
 import { Stack, useFocusEffect, useRouter } from 'expo-router';
 import {
   ArrowUpFromLine,
+  ChevronDown,
   ChevronLeft,
   FileX,
   Maximize2,
@@ -14,10 +15,22 @@ import {
   type LucideIcon,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
-import { AccessibilityInfo, Alert, Animated, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import {
+  AccessibilityInfo,
+  Alert,
+  Animated,
+  PixelRatio,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+  type ScrollViewInstance,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { AI_EDITING, EditorWidth, useLock } from '../src/editor/state';
+import { AI_EDITING, EditorWidth, useEditorWidth, useLock } from '../src/editor/state';
 import { ElsewhereNotice } from '../src/components/Nearby';
 import { Notice } from '../src/components/Notice';
 import { ExportDone } from '../src/editor/ExportDone';
@@ -60,7 +73,7 @@ import { NOTHING_YET, Timeline } from '../src/editor/Timeline';
 import { findLost, lostAssets, lostKind, useFinding } from '../src/editor/missing';
 import { LayerGestures } from '../src/editor/LayerGestures';
 import { VoiceoverGuard } from '../src/editor/panels/Voiceover';
-import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar } from '../src/editor/tools';
+import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar, type DockTool } from '../src/editor/tools';
 import { closeVoiceover } from '../src/editor/voiceover';
 import { Preview, call, closeProject, message, openTimeline, redo, seek, undo, useEngine, resolveRecovery, type Step } from '../src/engine';
 import { say, sayWhy } from '../src/Messages';
@@ -79,6 +92,7 @@ import { canAsk, cutPauses, hearWords, inWords, leaveIntro, leftOf, resultText, 
 import { editsWithAi, loadStatus, providerName, useAi } from '../src/ai';
 import { useSpeechDownload } from '../src/components/SpeechDownload';
 import { useOnline, useSettings } from '../src/settings';
+import { MORE, More, useMore } from '../src/WholeRow';
 import { nothingIn, renameOpen } from '../src/library';
 import { refreshModels } from '../src/models';
 import { useKeyboardHeight } from '../src/phone';
@@ -312,7 +326,7 @@ export default function Editor() {
         </Text>
       )}
       <View style={[styles.saveDot, { backgroundColor: saveFailed ? color.danger : saved ? color.ok : color.subtle }]} />
-      <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.metaText}>
+      <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.metaText, styles.saveState]}>
         {saveState}
       </Text>
     </View>
@@ -405,6 +419,8 @@ export default function Editor() {
       )}
     </Pressable>
   );
+  /** Beside a panel the row under the preview has room for the time without the video's length. */
+  const tight = sideways && middle > 0 && middle < TIGHT;
   const frameButton = (dir: 1 | -1) => {
     const Icon = dir > 0 ? StepForward : StepBack;
     return (
@@ -416,7 +432,7 @@ export default function Editor() {
         disabled={empty}
         onPress={() => stepPlayhead(dir)}
         onLongPress={() => goToEdge(dir)}
-        style={[styles.frameStep, empty && styles.dimmed]}>
+        style={[styles.frameStep, tight && styles.frameStepTight, empty && styles.dimmed]}>
         <Icon size={18} color={color.fg} />
       </Pressable>
     );
@@ -575,8 +591,8 @@ export default function Editor() {
                 },
               ]}>
               <View style={styles.railBack}>{back}</View>
-              <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.railTools}>
-                {DOCK_TOOLS.filter((t) => !t.hidden).map(({ id, label, Icon, open }) => {
+              <RailScroll tools={DOCK_TOOLS.filter((t) => !t.hidden)}>
+                {({ id, label, Icon, open }, height) => {
                   const on = id === (besides ? panel : 'ai');
                   return (
                     <Pressable
@@ -590,15 +606,15 @@ export default function Editor() {
                         if (next) select(null);
                         openPanel(next);
                       }}
-                      style={[styles.railTool, on && styles.railToolOn]}>
+                      style={[styles.railTool, { height }, on && styles.railToolOn]}>
                       <Icon size={19} color={on ? color.accent : color.fg} />
                       <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.railLabel, on && { color: color.accent }]}>
                         {label}
                       </Text>
                     </Pressable>
                   );
-                })}
-              </ScrollView>
+                }}
+              </RailScroll>
               <VoiceoverGuard quiet />
             </View>
             <EditorWidth.Provider value={middle || null}>
@@ -622,8 +638,9 @@ export default function Editor() {
                   ) : (
                     <View style={styles.sidePlayback}>
                       <GoToEnds disabled={empty}>
-                        <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.sideTime}>
-                          <Timecode /> / {time(durationUs)}
+                        <Text numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={FIXED_TEXT} style={styles.sideTime}>
+                          <Timecode />
+                          {!tight && ` / ${time(durationUs)}`}
                         </Text>
                       </GoToEnds>
                       <View style={styles.sidePlay}>
@@ -909,7 +926,8 @@ function GoToEnds({ disabled, children }: { disabled: boolean; children: ReactNo
       accessibilityLabel={atStart ? 'Go to the end' : 'Go to the start'}
       hitSlop={4}
       disabled={disabled}
-      onPress={() => goTo(atStart ? 'end' : 'start')}>
+      onPress={() => goTo(atStart ? 'end' : 'start')}
+      style={styles.goTo}>
       {children}
     </Pressable>
   );
@@ -974,8 +992,8 @@ function Bottom({
       onLayout={coverBottom(liquidGlass ? dockBottom : 0)}
       style={liquidGlass ? [styles.floatingPanel, { bottom: dockBottom }] : { paddingBottom: safeBottom, backgroundColor: color.panel }}>
       <Bar floating={liquidGlass}>
-        <DockScroll at={dockAt}>
-          {DOCK_TOOLS.filter((t) => !t.hidden).map(({ id, label, Icon, open, always }) => {
+        <DockScroll at={dockAt} tools={DOCK_TOOLS.filter((t) => !t.hidden)}>
+          {({ id, label, Icon, open, always }, width) => {
             const off = locked && !always;
             return (
               <Pressable
@@ -984,33 +1002,99 @@ function Bottom({
                 accessibilityState={{ disabled: off }}
                 accessibilityHint={off ? AI_EDITING : undefined}
                 onPress={() => (off ? sayWhy(AI_EDITING) : open ? open() : openPanel(id))}
-                style={[styles.tool, off && styles.locked]}>
+                style={[styles.tool, { width }, off && styles.locked]}>
                 <Icon size={22} color={color.fg} />
                 <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.toolLabel}>
                   {label}
                 </Text>
               </Pressable>
             );
-          })}
+          }}
         </DockScroll>
       </Bar>
     </View>
   );
 }
 
-/** The dock's tools in a row, which is where it was left when it comes back after a clip's toolbar. */
-function DockScroll({ at, children }: { at: RefObject<number>; children: ReactNode }) {
-  const [from] = useState({ x: at.current, y: 0 });
+/** The dock's tools in a row that always rests on whole ones and says when more follow. It is where it was left when it
+ * comes back after a clip's toolbar. */
+function DockScroll({
+  at,
+  tools,
+  children,
+}: {
+  at: RefObject<number>;
+  tools: DockTool[];
+  children: (tool: DockTool, width: number) => ReactNode;
+}) {
+  const [from] = useState(at.current);
+  const scroll = useRef<ScrollViewInstance>(null);
+  const touched = useRef(false);
+  const { fontScale } = useWindowDimensions();
+  const all = useEditorWidth() - (liquidGlass ? 24 : 0) - 2 * DOCK_EDGE;
+  const least = DOCK_TOOL * Math.min(Math.max(fontScale, 1), FIXED_TEXT);
+  const fit = tools.length * least <= all;
+  const room = fit ? all : all - MORE;
+  const width = room / (fit ? tools.length : Math.floor(room / least));
+  /** The system drops a place the row is given before both it and its tools are laid out. */
+  const restore = () => {
+    if (from > 0) requestAnimationFrame(() => !touched.current && scroll.current?.scrollTo({ x: from, animated: false }));
+  };
+  const more = useMore(from + room < tools.length * width - 4);
   return (
-    <ScrollView
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      contentOffset={from}
-      scrollEventThrottle={16}
-      onScroll={(e) => (at.current = e.nativeEvent.contentOffset.x)}
-      contentContainerStyle={styles.dockItems}>
-      {children}
-    </ScrollView>
+    <View style={styles.dock}>
+      <ScrollView
+        ref={scroll}
+        horizontal
+        showsHorizontalScrollIndicator={false}
+        contentOffset={{ x: from, y: 0 }}
+        onLayout={restore}
+        onContentSizeChange={restore}
+        onScrollBeginDrag={() => (touched.current = true)}
+        scrollEventThrottle={16}
+        snapToInterval={width}
+        decelerationRate="fast"
+        onScroll={(e) => {
+          if (touched.current) at.current = e.nativeEvent.contentOffset.x;
+          more.onScroll(e);
+        }}
+        contentContainerStyle={styles.dockItems}>
+        {tools.map((tool) => children(tool, width))}
+      </ScrollView>
+      <More shown={!fit} on={more.on} />
+    </View>
+  );
+}
+
+/** The dock's tools in a column with the phone held sideways, which rests on whole ones and says when more follow. */
+function RailScroll({ tools, children }: { tools: DockTool[]; children: (tool: DockTool, height: number) => ReactNode }) {
+  const { fontScale } = useWindowDimensions();
+  const [all, setAll] = useState(0);
+  const [more, setMore] = useState(true);
+  const least = RAIL_TOOL * Math.min(Math.max(fontScale, 1), FIXED_TEXT);
+  const fit = tools.length * least <= all;
+  const room = fit ? all : all - MORE;
+  const height = fit ? least : room / Math.max(1, Math.floor(room / least));
+  return (
+    <View style={styles.railScroll} onLayout={(e) => setAll(e.nativeEvent.layout.height)}>
+      {all > 0 && (
+        <ScrollView
+          showsVerticalScrollIndicator={false}
+          scrollEventThrottle={64}
+          snapToInterval={height}
+          decelerationRate="fast"
+          onScroll={({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }) =>
+            setMore(contentOffset.y + layoutMeasurement.height < contentSize.height - 4)
+          }>
+          {tools.map((tool) => children(tool, height))}
+        </ScrollView>
+      )}
+      {!fit && (
+        <View pointerEvents="none" style={styles.railMore}>
+          {more && <ChevronDown size={14} color={color.muted} />}
+        </View>
+      )}
+    </View>
   );
 }
 
@@ -1023,6 +1107,14 @@ function Bar({ floating, tint = BAR_TINT, children }: { floating: boolean; tint?
     </Glass>
   );
 }
+
+/** The narrowest preview held sideways whose row has room for the video's length too. */
+const TIGHT = 410;
+const DOCK_EDGE = 6;
+/** The least width of a dock's tool, whose longest label then fits whole. */
+const DOCK_TOOL = 56;
+/** The least height of a tool with the phone held sideways. */
+const RAIL_TOOL = 50;
 
 const BAR_TINT = '#1e1e22b3';
 const BAR_SHADOW = '0px 10px 28px #000000a0';
@@ -1071,14 +1163,16 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   railBack: { marginBottom: 6 },
-  railTools: { gap: 2 },
-  railTool: { width: 62, borderRadius: 10, alignItems: 'center', gap: 3, paddingVertical: 7 },
+  railScroll: { flex: 1 },
+  railTool: { width: 62, borderRadius: 10, alignItems: 'center', justifyContent: 'center', gap: 3 },
+  railMore: { height: MORE, alignItems: 'center', justifyContent: 'center' },
   railToolOn: { backgroundColor: color.accentTint },
   railLabel: { color: color.muted, fontFamily: font.medium, fontSize: 10 },
   middle: { flex: 1 },
   sidePreview: { flex: 1, backgroundColor: '#000', gap: 8 },
   sideVideo: { flex: 1 },
   sidePlayback: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingHorizontal: 14, paddingBottom: 8 },
+  goTo: { flexShrink: 1 },
   sideTime: { color: color.muted, fontFamily: font.mono, fontSize: 12 },
   sidePlay: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   sideActions: { flexDirection: 'row', alignItems: 'center', gap: 16 },
@@ -1095,6 +1189,7 @@ const styles = StyleSheet.create({
   meta: { flexDirection: 'row', alignItems: 'center', gap: 5 },
   metaText: { flexShrink: 1, color: color.muted, fontFamily: font.medium, fontSize: 12 },
   metaLive: { color: color.accent, fontFamily: font.semibold, fontSize: 12 },
+  saveState: { flexShrink: 0 },
   saveDot: { width: 5, height: 5, borderRadius: 2.5 },
   liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: color.accent },
   exportButton: {
@@ -1139,12 +1234,14 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   frameStep: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
+  frameStepTight: { width: 36 },
   play: { backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center', boxShadow: '0px 4px 14px #00000080' },
   playGlyph: { marginLeft: 2 },
   floatingPanel: { position: 'absolute', left: 12, right: 12, gap: 8 },
   solidDock: { backgroundColor: color.panel, borderTopWidth: 1, borderTopColor: color.hairline },
-  dockItems: { height: 62, paddingHorizontal: 6, alignItems: 'center' },
-  tool: { minWidth: 56, paddingHorizontal: 2, height: 50, alignItems: 'center', justifyContent: 'center', gap: 4 },
+  dock: { height: 62, paddingHorizontal: DOCK_EDGE, flexDirection: 'row', alignItems: 'center' },
+  dockItems: { alignItems: 'center' },
+  tool: { height: 50, alignItems: 'center', justifyContent: 'center', gap: 4 },
   toolLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
   locked: { opacity: 0.35 },
   underDock: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: color.well },

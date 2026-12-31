@@ -45,6 +45,7 @@ import { askAi } from '../ai';
 import { edit, message, playhead, useEngine } from '../engine';
 import { sayWhy } from '../Messages';
 import { FIXED_TEXT, color, font, liquidGlass } from '../theme';
+import { More, pagesOf, useMore } from '../WholeRow';
 import type { Clip, Project } from '../types';
 import { AiTool } from './panels/Ai';
 import { CAPTION_TOOLS, CaptionsTool } from './panels/Captions';
@@ -309,32 +310,22 @@ const ORDER = [
 ];
 const rank = (tool: ItemTool) => ORDER.indexOf(tool.id);
 
-/** How many tools fit whole in a row `room` wide, and what each of them gets more to fill it; 0 while all fit or their
- * widths are not known. */
-export function filling(widths: (number | undefined)[], room: number) {
-  if (!room || widths.some((w) => w === undefined)) return { count: 0, extra: 0 };
-  let count = 0;
-  let sum = 0;
-  while (count < widths.length && sum + widths[count]! <= room + 1) sum += widths[count++]!;
-  if (count === 0 || count === widths.length) return { count: 0, extra: 0 };
-  return { count, extra: (room - sum) / count };
+/** How wide each tool of a toolbar is, so that a page of whole ones fills it, where the pages start and the room after the
+ * last tool, which never has a page for itself. Null while all fit. */
+export function fillToolbar(widths: (number | undefined)[], room: number) {
+  const pages = pagesOf(widths, room);
+  if (!pages) return null;
+  const sum = (page: number[]) => page.reduce((all, w) => all + w, 0);
+  const spare = (page: number[]) => Math.max(0, room - sum(page)) / page.length;
+  const [before, last] = pages.slice(-2);
+  if (last.length === 1 && before.length > 2 && sum(last) + before.at(-1)! <= room) last.unshift(before.pop()!);
+  const extra = Math.min(spare(last), spare(before));
+  return {
+    sizes: pages.flatMap((page) => page.map((w) => w + (page === last ? extra : spare(page)))),
+    starts: pages.map((_, i) => i * room),
+    end: (spare(last) - extra) * last.length,
+  };
 }
-
-/** Whether a toolbar has more tools past its right end. */
-export function useMoreTools() {
-  const [on, setOn] = useState(true);
-  const onScroll = ({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }: NativeSyntheticEvent<NativeScrollEvent>) =>
-    setOn(contentOffset.x + layoutMeasurement.width < contentSize.width - 4);
-  return { on, onScroll };
-}
-
-/** The mark at the right end of a toolbar whose tools do not all fit, there while more of them follow. */
-export const MoreTools = ({ shown, on }: { shown: boolean; on: boolean }) =>
-  shown && (
-    <View pointerEvents="none" style={styles.more}>
-      {on && <ChevronRight size={14} color={color.muted} />}
-    </View>
-  );
 
 /** The selected item's tools, in place of the dock, with a chevron back to the dock and Delete at the end. */
 export function ItemToolbar({ item, project, active }: { item: Item; project: Project; active: string | null }) {
@@ -345,13 +336,13 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
   const view = useRef({ x: 0, width: 0, tools: new Map<string, { x: number; width: number }>() });
   const [room, setRoom] = useState(0);
   const [labels, setLabels] = useState<Record<string, number>>({});
-  const more = useMoreTools();
+  const more = useMore();
   const fits = ITEM_TOOLS.filter((tool) => (tool.kinds?.includes(item.kind) ?? true) && (tool.when?.(item, project) ?? true));
   const tools = fits.filter((t) => t.id !== 'delete').sort((a, b) => rank(a) - rank(b));
   const remove = fits.find((t) => t.id === 'delete');
   const toolWidth = Math.max(52, (width - 2 * EDGE - BACK - 2) / 6);
   const natural = (id: string) => (labels[id] === undefined ? undefined : Math.max(toolWidth, labels[id] + 2 * TOOL_PAD));
-  const fill = filling(
+  const fill = fillToolbar(
     tools.map((t) => natural(t.id)),
     room,
   );
@@ -363,8 +354,8 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
     const { x, width, tools } = view.current;
     const at = active ? tools.get(active) : undefined;
     if (!at || !width) return;
-    if (at.x < x) scroll.current?.scrollTo({ x: Math.max(0, at.x - 8), animated: true });
-    else if (at.x + at.width > x + width) scroll.current?.scrollTo({ x: at.x + at.width - width + 8, animated: true });
+    if (at.x < x - 1 || at.x + at.width > x + width + 1)
+      scroll.current?.scrollTo({ x: Math.floor((at.x + 1) / width) * width, animated: true });
   };
   useEffect(reveal, [active]);
   const press = (tool: ItemTool, why: string | null) => {
@@ -396,6 +387,9 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
         horizontal
         showsHorizontalScrollIndicator={false}
         scrollEventThrottle={64}
+        snapToOffsets={fill?.starts}
+        decelerationRate={fill ? 'fast' : 'normal'}
+        contentContainerStyle={{ paddingRight: fill?.end }}
         style={styles.scroll}
         onLayout={(e) => {
           view.current.width = e.nativeEvent.layout.width;
@@ -412,11 +406,11 @@ export function ItemToolbar({ item, project, active }: { item: Item; project: Pr
               view.current.tools.set(tool.id, e.nativeEvent.layout);
               if (tool.id === active) reveal();
             }}>
-            {button(tool, natural(tool.id) === undefined ? undefined : natural(tool.id)! + (i < fill.count ? fill.extra : 0))}
+            {button(tool, fill?.sizes[i] ?? natural(tool.id))}
           </View>
         ))}
       </ScrollView>
-      <MoreTools shown={fill.count > 0} on={more.on} />
+      <More shown={!!fill} on={more.on} />
       {remove && (
         <>
           <View style={styles.divider} />
@@ -485,7 +479,6 @@ const styles = StyleSheet.create({
   back: { width: BACK, height: 50, alignItems: 'center', justifyContent: 'center' },
   divider: { width: 1, height: 28, backgroundColor: '#ffffff1f' },
   scroll: { flex: 1 },
-  more: { width: 14, alignItems: 'center' },
   tool: { height: 50, borderRadius: 22, paddingHorizontal: TOOL_PAD, alignItems: 'center', justifyContent: 'center' },
   toolContent: { alignItems: 'center', gap: 4 },
   toolOpen: { backgroundColor: color.accentTint },

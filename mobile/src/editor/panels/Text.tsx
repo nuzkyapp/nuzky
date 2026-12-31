@@ -11,7 +11,7 @@ import { setSettings, useSettings } from '../../settings';
 import { choice, color, field, font, timecode } from '../../theme';
 import type { Project, Snapshot } from '../../types';
 import { selectMade } from '../clipActions';
-import { KeyboardRoom, LockNote, PanelFrame, PanelHead, PanelTabs } from '../parts';
+import { KeyboardRoom, LockNote, PanelFrame, PanelHead, PanelTabs, SideRow } from '../parts';
 import { TEXT_EDIT, openPanel, select } from '../state';
 import { passEntry } from '../steps';
 import { canvasUnit, scaleStyle, useLock, usePresets, useSamples, type TextPreset } from '../styles';
@@ -274,23 +274,22 @@ function EmojiGrid() {
         </View>
       ) : (
         !asked && (
-          <ScrollView
-            horizontal
-            keyboardShouldPersistTaps="handled"
-            showsHorizontalScrollIndicator={false}
-            contentContainerStyle={styles.chips}>
-            {groups.map((g, i) => (
-              <Pressable
-                key={g.name}
-                accessibilityRole="tab"
-                accessibilityState={{ selected: i === group }}
-                hitSlop={{ top: 7, bottom: 7 }}
-                onPress={() => setGroup(i)}
-                style={[styles.chip, choice.chip, i === group && choice.on]}>
-                <Text style={[styles.chipLabel, choice.label, i === group && choice.labelOn]}>{g.name}</Text>
-              </Pressable>
-            ))}
-          </ScrollView>
+          <SideRow gap={6}>
+            {(reveal) =>
+              groups.map((g, i) => (
+                <Pressable
+                  key={g.name}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: i === group }}
+                  hitSlop={{ top: 7, bottom: 7 }}
+                  onPress={() => setGroup(i)}
+                  onLayout={i === group ? reveal : undefined}
+                  style={[styles.chip, choice.chip, i === group && choice.on]}>
+                  <Text style={[styles.chipLabel, choice.label, i === group && choice.labelOn]}>{g.name}</Text>
+                </Pressable>
+              ))
+            }
+          </SideRow>
         )
       )}
       <ScrollView
@@ -348,7 +347,6 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  chips: { gap: 6 },
   chip: { height: 30, paddingHorizontal: 12, borderRadius: 15, justifyContent: 'center' },
   chipLabel: { fontFamily: font.medium, fontSize: 12 },
   emoji: { height: 176 },

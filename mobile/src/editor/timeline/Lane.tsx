@@ -138,6 +138,7 @@ export const Lane = memo(function Lane({
       lifted={!!lifted?.includes(clip.id)}
       off={off}
       muted={track.muted}
+      flags={Number(!!track.hidden) + Number(!!track.muted)}
       missing={clip.content.type === 'media' && missing.includes(clip.content.assetId)}
       handlers={own}
     />

@@ -2,7 +2,7 @@ import { Image } from 'expo-image';
 import { router } from 'expo-router';
 import { RefreshCw, RotateCcw, ScanFace, Trash2, Sparkles } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import { PanResponder, Pressable, ScrollView, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
+import { PanResponder, Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 
 import { NO_FACE, candidateReason, lastCoverFrame } from '../../../../src/lib/coverParts';
 import { DEFAULT_TRANSFORM } from '../../../../src/lib/presets';
@@ -10,6 +10,7 @@ import type { Thumbnail } from '../../../../src/lib/types';
 import { makeCover } from '../../ai';
 import { call, fail, latestJob, result, useEngine } from '../../engine';
 import { FIXED_TEXT, color, font, time, timecode } from '../../theme';
+import { WholeRow } from '../../WholeRow';
 import type { Job, Project } from '../../types';
 import { Button } from '../../ui';
 import { Action, PanelTabs } from '../parts';
@@ -165,12 +166,7 @@ function Picks({ project, cover }: { project: Project; cover: Thumbnail }) {
   return (
     <View style={styles.found}>
       <View style={styles.picks}>
-        <ScrollView
-          horizontal
-          accessibilityRole="radiogroup"
-          accessibilityLabel="Frames for the cover"
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={styles.pickList}>
+        <WholeRow role="radiogroup" label="Frames for the cover" style={styles.pickList}>
           {picks.map((c) => (
             <Pressable
               key={c.timeUs}
@@ -188,7 +184,7 @@ function Picks({ project, cover }: { project: Project; cover: Thumbnail }) {
               />
             </Pressable>
           ))}
-        </ScrollView>
+        </WholeRow>
         <Pressable accessibilityRole="button" accessibilityLabel="Pick again" onPress={pickFrames} style={styles.again}>
           <RefreshCw size={16} color={color.fg} />
         </Pressable>
@@ -239,7 +235,7 @@ const styles = StyleSheet.create({
   mark: { position: 'absolute', top: 0, height: 44, borderRadius: 6, borderWidth: 2, borderColor: '#fff' },
   found: { gap: 6 },
   picks: { minHeight: 44, flexDirection: 'row', alignItems: 'center', gap: 8 },
-  pickList: { gap: 8 },
+  pickList: { flex: 1 },
   pick: { height: 56, borderRadius: 8, borderWidth: 2, borderColor: 'transparent', backgroundColor: color.raised },
   pickOn: { borderColor: '#fff' },
   again: { width: 44, height: 44, borderRadius: 22, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },

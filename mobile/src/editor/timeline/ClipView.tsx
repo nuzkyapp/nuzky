@@ -125,6 +125,8 @@ type Props = {
   /** Its track is hidden, or a sound track is muted. */
   off?: boolean;
   muted?: boolean;
+  /** How many flags of its track stand at the lane's visible left edge, where its name makes room for them. */
+  flags?: number;
   /** Its file is gone: drawn as missing with its name, in place of its picture. */
   missing?: boolean;
   before?: number;
@@ -150,6 +152,7 @@ export const ClipView = memo(function ClipView({
   lifted,
   off,
   muted,
+  flags = 0,
   missing,
   before = 0,
   after = 0,
@@ -249,7 +252,7 @@ export const ClipView = memo(function ClipView({
         </Sticky>
       )}
       {missing && w > 16 && (
-        <Sticky left={left + from} width={shown} inset={6} style={styles.middle}>
+        <Sticky left={left + from} width={shown} inset={6} flags={flags} style={styles.middle}>
           <View style={[styles.title, { maxWidth: shown - 12 }]}>
             <FileX size={12} color={color.danger} />
             {w > 34 && (
@@ -266,6 +269,7 @@ export const ClipView = memo(function ClipView({
           width={shown}
           inset={kind === 'overlay' ? 4 : 6}
           start={clearOfFade}
+          flags={flags}
           style={kind === 'audio' ? styles.soundPlace : soundStrip ? [styles.middle, { bottom: stripHeight }] : styles.middle}>
           <View style={[styles.title, { maxWidth: shown - 10 }]}>
             {first && !soundStrip ? (
@@ -291,7 +295,7 @@ export const ClipView = memo(function ClipView({
         </View>
       )}
       {!missing && kind === 'text' && w > 14 && name !== '' && (
-        <Sticky left={left + from} width={shown} inset={8} style={styles.middle}>
+        <Sticky left={left + from} width={shown} inset={8} flags={flags} style={styles.middle}>
           <View style={[styles.title, { maxWidth: shown - 16 }]}>
             {w > 34 && <Type size={11} color={selected ? color.fg : color.textIcon} />}
             <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.name, !selected && styles.textName]}>
@@ -430,12 +434,16 @@ function AnimationBars({ clip, width, from, zoom }: { clip: Clip; width: number;
   );
 }
 
-/** Keeps a clip's name at the visible left edge while the clip runs off it. */
+/** The room a flag of the track takes at the lane's left edge. */
+const FLAG_ROOM = 26;
+
+/** Keeps a clip's name at the visible left edge, after the track's `flags`, while the clip runs off it. */
 export function Sticky({
   left,
   width,
   inset,
   start = 0,
+  flags = 0,
   style,
   children,
 }: {
@@ -444,13 +452,14 @@ export function Sticky({
   inset: number;
   /** Where the name starts while the clip's own start is in view, when that is further in. */
   start?: number;
+  flags?: number;
   style: object;
   children: ReactNode;
 }) {
   const [own, setOwn] = useState(0);
   const zoom = useEditor((s) => s.zoom);
   const offset = useEngine((s) =>
-    Math.max(inset, start, Math.min(width - own - inset, Math.round((s.transport.tUs / 1e6) * zoom) + inset - left)),
+    Math.max(inset, start, Math.min(width - own - inset, Math.round((s.transport.tUs / 1e6) * zoom) + inset + flags * FLAG_ROOM - left)),
   );
   return (
     <View pointerEvents="none" onLayout={(e) => setOwn(e.nativeEvent.layout.width)} style={[styles.sticky, style, { left: offset }]}>

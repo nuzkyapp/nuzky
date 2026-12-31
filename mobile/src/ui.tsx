@@ -116,7 +116,7 @@ export function SheetHeader({
         <View style={[styles.grabber, !grabber && styles.hidden]} />
       </View>
       <View style={styles.sheetTitleRow}>
-        <Text numberOfLines={1} accessibilityRole="header" style={styles.sheetTitle}>
+        <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} accessibilityRole="header" style={styles.sheetTitle}>
           {title}
         </Text>
         <Pressable accessibilityRole="button" accessibilityLabel={closeLabel} hitSlop={7} onPress={onClose} style={styles.close}>
@@ -292,6 +292,8 @@ export function Segmented<T extends string | number>({
             {option.icon?.(on)}
             <Text
               numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.7}
               maxFontSizeMultiplier={FIXED_TEXT}
               style={[styles.segmentLabel, labelStyle, on && styles.segmentLabelOn]}>
               {option.label}
@@ -396,8 +398,9 @@ const styles = StyleSheet.create({
   switchOn: { backgroundColor: color.accentStrong },
   knob: { width: 22, height: 22, borderRadius: 11, backgroundColor: '#fff', boxShadow: '0px 1px 2px #00000047' },
   knobOn: { alignSelf: 'flex-end' },
-  segmented: { flexDirection: 'row', backgroundColor: '#ffffff0d', borderRadius: 12, padding: 3, gap: 2 },
+  segmented: { flexShrink: 1, flexDirection: 'row', backgroundColor: '#ffffff0d', borderRadius: 12, padding: 3, gap: 2 },
   segment: {
+    flexShrink: 1,
     minHeight: 30,
     paddingHorizontal: 12,
     borderRadius: 9,
@@ -410,7 +413,7 @@ const styles = StyleSheet.create({
   },
   segmentFill: { flex: 1, paddingHorizontal: 4 },
   segmentOn: { backgroundColor: '#ffffff26', borderColor: '#ffffff1a' },
-  segmentLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
+  segmentLabel: { flexShrink: 1, color: color.muted, fontFamily: font.medium, fontSize: 13 },
   segmentLabelOn: { color: color.fg, fontFamily: font.semibold },
   button: {
     flexDirection: 'row',

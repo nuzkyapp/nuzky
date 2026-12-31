@@ -14,20 +14,7 @@ import {
   type LucideIcon,
 } from 'lucide-react-native';
 import { useEffect, useRef, useState, type ComponentRef } from 'react';
-import {
-  ActivityIndicator,
-  Alert,
-  Animated,
-  Easing,
-  Image,
-  Keyboard,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native';
+import { ActivityIndicator, Alert, Animated, Easing, Image, Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { Elapsed } from '../../components/Elapsed';
 import { jobTitle } from '../../../../src/lib/agentSteps';
@@ -40,6 +27,7 @@ import { useReducedMotion } from '../../phone';
 import { useSettings } from '../../settings';
 import { stopUsing } from '../../template';
 import { FIXED_TEXT, choice, color, font, gallery, timecode } from '../../theme';
+import { WholeRow } from '../../WholeRow';
 import type { ProjectTemplate } from '../../../../src/lib/types';
 import { useEditor, useLock } from '../state';
 import { useAsking } from './Questions';
@@ -136,12 +124,7 @@ function Goes({ about, working }: { about: AiAbout; working: boolean }) {
   const from = Math.min(...clips.map((c) => c.startUs));
   const to = Math.max(...clips.map((c) => c.startUs + c.durationUs));
   return (
-    <ScrollView
-      horizontal
-      keyboardShouldPersistTaps="handled"
-      showsHorizontalScrollIndicator={false}
-      style={styles.chipsRow}
-      contentContainerStyle={styles.chips}>
+    <WholeRow inset={16} style={styles.chipsRow}>
       {about === 'project' && !working && <Agents />}
       {attachments.map((a) => (
         <Chip
@@ -207,7 +190,7 @@ function Goes({ about, working }: { about: AiAbout; working: boolean }) {
           )}
         </>
       )}
-    </ScrollView>
+    </WholeRow>
   );
 }
 
@@ -414,8 +397,7 @@ function Sweep() {
 const styles = StyleSheet.create({
   dim: { opacity: 0.35 },
   pressed: { filter: [{ brightness: 0.9 }] },
-  chipsRow: { flexGrow: 0, marginHorizontal: -16 },
-  chips: { gap: 8, paddingHorizontal: 16, paddingBottom: 8 },
+  chipsRow: { marginHorizontal: -16, marginBottom: 8 },
   chip: {
     height: 32,
     borderRadius: 16,

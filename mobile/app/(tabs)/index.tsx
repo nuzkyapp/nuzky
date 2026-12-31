@@ -1,7 +1,7 @@
 import { Redirect, useFocusEffect, useRouter } from 'expo-router';
 import { Check, ChevronRight, Ellipsis, FileX, FolderInput, GalleryVerticalEnd, Play, Plus, Trash2, X, type LucideIcon } from 'lucide-react-native';
 import { useCallback, useMemo, useState } from 'react';
-import { Animated, Image, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Animated, Image, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { daysAgo, whenLabel } from '../../../src/lib/time';
@@ -30,6 +30,7 @@ import { setSettings, useSettings } from '../../src/settings';
 import { startIntro } from '../../src/intro';
 import type { Collection, HomeProject } from '../../src/types';
 import { FIXED_TEXT, LARGE_TEXT, choice, color, font, time, timecode } from '../../src/theme';
+import { WholeRow } from '../../src/WholeRow';
 import { Button, GlassButton, ScreenTitle } from '../../src/ui';
 import { useBack } from '../../src/useBack';
 import { useWelcome } from '../../src/welcome/steps';
@@ -260,7 +261,7 @@ function Collections({ collections, current }: { collections: Collection[]; curr
     ...collections.map((c) => ({ id: c.id, name: c.name, collection: c })),
   ];
   return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipRow} contentContainerStyle={styles.chips}>
+    <WholeRow inset={EDGE} style={styles.chipRow}>
       {chips.map(({ id, name, collection }) => {
         const on = id === current;
         const menu = collection && (() => collectionMenu(collection));
@@ -281,7 +282,7 @@ function Collections({ collections, current }: { collections: Collection[]; curr
           </Pressable>
         );
       })}
-    </ScrollView>
+    </WholeRow>
   );
 }
 
@@ -410,8 +411,7 @@ const styles = StyleSheet.create({
     backgroundImage: `linear-gradient(180deg, ${color.panel} 0%, ${color.bg} 100%)`,
   },
   titleRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
-  chipRow: { flexGrow: 0, marginHorizontal: -EDGE },
-  chips: { gap: 8, paddingHorizontal: EDGE },
+  chipRow: { marginHorizontal: -EDGE },
   chip: { height: 36, maxWidth: 200, borderRadius: 18, paddingHorizontal: 14, justifyContent: 'center' },
   chipLabel: { fontFamily: font.medium, fontSize: 13 },
   empty: { gap: 12, paddingVertical: 8 },
