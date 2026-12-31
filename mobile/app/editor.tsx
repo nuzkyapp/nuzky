@@ -106,6 +106,8 @@ const DOCK_ROOM = 90;
 const TIMELINE_ROOM = 160;
 const PANEL_TIMELINE = 388;
 const ABOVE_PANEL = 126;
+/** The least the preview keeps over a panel with the row with Play. Where a panel leaves less, the row is away. */
+const LEAST_HEAD = 260;
 /** What the preview's row under it needs beside a panel with the phone held sideways. */
 const SIDE_MIDDLE = 340;
 /** How long the line under the project's name says what Undo took back. */
@@ -149,7 +151,8 @@ export default function Editor() {
   const missing = lost[0] ?? null;
   const finding = useFinding((s) => s.assetId !== null);
   const [skipped, setSkipped] = useState<string | null>(null);
-  const typing = useKeyboardHeight() > 0 && (panel === TEXT_EDIT || panel === CAPTION_EDIT || panel === GRAPHIC_EDIT);
+  const keyboard = useKeyboardHeight() > 0;
+  const typing = keyboard && (panel === TEXT_EDIT || panel === CAPTION_EDIT || panel === GRAPHIC_EDIT);
   const faces = useFaces((s) => s.found !== null);
   const comparing = useComparing() && !fullScreen;
   const made = useMade((s) => s.open);
@@ -443,14 +446,16 @@ export default function Editor() {
       <Button Icon={Plus} label="Add media" height={44} reason={lock} onPress={() => router.push('/add-media')} />
     </View>
   );
+  const overPanel = window.height - covered;
+  const cramped = panel === 'ai' ? keyboard : !!panel && !full && covered > 0 && overPanel < LEAST_HEAD;
   const headHeight = inIntro
     ? plainHead
     : panel === 'ai'
       ? roomOverAi
-      : typing && covered
-        ? window.height - covered
+      : (typing && covered) || cramped
+        ? overPanel
         : panel && covered && !full
-          ? Math.max(260, Math.min(window.height - PANEL_TIMELINE, window.height - covered - ABOVE_PANEL))
+          ? Math.max(LEAST_HEAD, Math.min(window.height - PANEL_TIMELINE, overPanel - ABOVE_PANEL))
           : panel || wide
             ? (full ? 350 : panel ? 300 : 340) + insets.top - 62
             : plainHead;
@@ -696,7 +701,7 @@ export default function Editor() {
               )}
               <View style={styles.ambientFade} />
             </View>
-            <View pointerEvents="box-none" style={[styles.previewArea, { height: headHeight }]}>
+            <View pointerEvents="box-none" style={[inIntro && styles.overLanes, { height: headHeight }]}>
               <View style={{ height: insets.top }} />
               <View style={styles.topBar}>
                 {back}
@@ -771,7 +776,7 @@ export default function Editor() {
                 <RunPill label={snapshot.openRunLabel ?? ''} />
               ) : faces && panel !== 'ai' ? (
                 <FacesBar />
-              ) : (
+              ) : cramped ? null : (
                 <Shift pointerEvents="box-none" by={stage && !stage.side ? stage.play - playTop : 0}>
                   <Reveal
                     shown={calm && !stage?.side}
@@ -1149,7 +1154,7 @@ const styles = StyleSheet.create({
   },
   result: { height: 26 },
   resultText: { lineHeight: 18, textAlign: 'center', color: color.muted, fontFamily: font.medium, fontSize: 14, fontVariant: ['tabular-nums'] },
-  previewArea: { zIndex: 1 },
+  overLanes: { zIndex: 1 },
   ambient: { position: 'absolute', top: 0, left: 0, right: 0, overflow: 'hidden' },
   veil: { position: 'absolute', top: 0, left: 0, right: 0, backgroundColor: color.bg },
   ambientFade: { ...StyleSheet.absoluteFill, backgroundImage: `linear-gradient(to bottom, ${color.bg}00 55%, ${color.bg} 100%)` },

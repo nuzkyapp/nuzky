@@ -289,6 +289,20 @@ pub fn frame(project: Project, t_us: i64, (width, height): (u32, u32), cache: &P
     Ok(json!(path))
 }
 
+/// The cover of the project at `path` that its card shows, `width` pixels wide, for the top of Home: `path` of the
+/// picture, and `provisional` while it is drawn without the person cut out. Null when it cannot be drawn.
+pub fn project_cover(library: &Arc<Library>, path: PathBuf, width: u32, cache: PathBuf) -> Result<Value> {
+    let library = library.clone();
+    jobs::spawn("projectCover", move |_, _| {
+        let Some(picture) = library.cover_picture(&path, width)? else { return Ok(Value::Null) };
+        let dir = cache.join("frames");
+        std::fs::create_dir_all(&dir)?;
+        let file = dir.join(format!("{}.png", new_id()));
+        std::fs::write(&file, &picture.png)?;
+        Ok(json!({ "path": file, "provisional": picture.provisional }))
+    })
+}
+
 /// Deletes the pictures `frame` drew before the app started, which nothing shows any more. The first frames of media stay,
 /// as the editor asks for them again by name.
 pub fn forget_frames(cache: &Path) {
