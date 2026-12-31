@@ -31,6 +31,7 @@ mod prepare;
 mod reels;
 mod sound;
 mod style;
+mod teams;
 mod text;
 mod timeline;
 mod trash;
@@ -58,6 +59,7 @@ const AREAS: &[Area] = &[
     text::AREA,
     assistant::AREA,
     account::AREA,
+    teams::AREA,
     nearby::AREA,
     style::AREA,
     reels::AREA,
@@ -220,7 +222,8 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         "projects" => work::projects(&app.library, app.open.as_ref().map(|open| open.path.as_path())),
         "create" => {
             let media: Vec<PathBuf> = given.read("media")?;
-            let path = work::create(&media, args["format"].as_str().unwrap_or("original"))?;
+            let team = nuzky_core::teams::mark(given.maybe_text("account"), given.maybe_text("team"))?;
+            let path = work::create(&media, args["format"].as_str().unwrap_or("original"), team)?;
             open::open(app, &path)
         }
         "projectFrame" => {

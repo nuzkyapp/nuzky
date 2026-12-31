@@ -66,9 +66,16 @@ pub async fn save_template(
 
 /// A new project of the template, opened at once with its shots empty.
 #[tauri::command]
-pub async fn new_project_from_template(app: AppHandle, id: String) -> CmdResult<Snapshot> {
+pub async fn new_project_from_template(
+    app: AppHandle,
+    id: String,
+    team: Option<String>,
+    account: Option<String>,
+) -> CmdResult<Snapshot> {
     log::info!(target: "action", "new project from a template");
-    let project = blocking(move || templates::timeline(&id).and_then(templates::project).map_err(err)).await?;
+    let mut project = blocking(move || templates::timeline(&id).and_then(templates::project).map_err(err)).await?;
+    let team = nuzky_core::teams::mark(account.as_deref(), team.as_deref()).map_err(err)?;
+    nuzky_core::teams::made_for(&mut project, team);
     crate::open_created(&app, store::new_project_path(), &project)
 }
 

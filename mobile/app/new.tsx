@@ -19,6 +19,7 @@ import { showActionSheet } from '../src/ActionSheet';
 import { ImportProgress } from '../src/components/ProgressRow';
 import { probe } from '../src/editor/panels/Media';
 import { call, closeProject, createProject, fileUri, leaveWork, message, result, sameProject, useEngine } from '../src/engine';
+import { inShownTeam } from '../src/teams';
 import { Import, Stopped, type Progress, type Source } from '../src/importMedia';
 import { joinShownCollection } from '../src/library';
 import { color, font, gallery, time } from '../src/theme';
@@ -220,6 +221,7 @@ export default function NewProject() {
       const { path } = await createProject(
         chosen.map((pick) => pick.path ?? copies[copied.indexOf(pick)]),
         format,
+        inShownTeam(),
       );
       if (files.closed) return await undoCreate(path);
       if (copies.length > 0) probe(copies).catch(() => {});

@@ -237,6 +237,15 @@ fn generate() -> String {
     types.visit::<nuzky_core::sync::SyncStatus>();
     types.visit::<nuzky_account::Revision>();
     types.visit::<nuzky_core::sync::RevisionView>();
+    types.visit::<nuzky_core::team_sync::TeamsView>();
+    types.visit::<nuzky_core::teams::People>();
+    types.visit::<nuzky_core::teams::Entry>();
+    types.visit::<nuzky_core::teams::Added>();
+    types.visit::<nuzky_core::teams::Revision>();
+    types.visit::<nuzky_core::teams::Ready>();
+    types.visit::<nuzky_core::teams::FontChoice>();
+    types.visit::<nuzky_core::teams::Suggestion>();
+    types.visit::<nuzky_core::teams::Storage>();
     let mut out = HEADER.to_string();
     for declaration in types.by_name.values() {
         out.push('\n');

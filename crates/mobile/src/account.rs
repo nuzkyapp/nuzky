@@ -35,6 +35,7 @@ pub fn start() {
         }
     });
     sync::start(Shell, account);
+    crate::teams::start();
     telemetry::start(home::computer);
 }
 
@@ -43,6 +44,7 @@ pub fn in_front(on: bool) {
     nuzky_core::rest::rest(!on);
     if on {
         sync::came_to_front();
+        nuzky_core::team_sync::came_to_front();
         if let Some(nearby) = nuzky_core::nearby::nearby() {
             nearby.back();
         }
@@ -169,7 +171,9 @@ fn page(part: String) -> Result<Value> {
         });
         sync::nudge();
         // The server knows the sign-in no more, as after deleting the account on the page.
-        Ok(json!(if matches!(documents, Ok(None)) { account.forget()? } else { account.status(false)? }))
+        let status = if matches!(documents, Ok(None)) { account.forget()? } else { account.status(false)? };
+        nuzky_core::team_sync::account_changed(&account);
+        Ok(json!(status))
     })
 }
 

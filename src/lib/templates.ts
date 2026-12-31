@@ -2,6 +2,7 @@ import { pickFiles, pickSavePath } from "./pick";
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { newProjectFromTemplate, showHome, useLibrary } from "./library";
+import { inShownTeam } from "./teams";
 import { openAi } from "./plugins";
 import { emptyShots, planFill } from "./shots";
 import { undoAction, useEditor, toast, showError as failed } from "./store";
@@ -71,7 +72,7 @@ export function startFromTemplate(template: TemplateInfo) {
     async () => {
       useTemplates.setState({ opening: template.id });
       try {
-        return await api.newProjectFromTemplate(template.id);
+        return await api.newProjectFromTemplate(template.id, inShownTeam());
       } finally {
         useTemplates.setState({ opening: null });
       }

@@ -13,7 +13,7 @@ use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::export::{
     AudioFormat, ExportOptions, VideoCodec, export_fps, export_size, hardware_bits_per_pixel, sound_format, span,
 };
-use nuzky_engine::model::{Asset, ClipContent, Project, ThumbnailFormat};
+use nuzky_engine::model::{Asset, ClipContent, Project, ProjectTeam, ThumbnailFormat};
 use nuzky_engine::render::{Pending, Renderer, Wait};
 use nuzky_mcp::phone::in_hardware;
 use nuzky_session::host::Host;
@@ -153,8 +153,8 @@ pub fn write_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()
 }
 
 /// Makes a project of `media` in Nuzky's projects folder, in `format` (`9:16`, `16:9`, `1:1` or `original`). It starts
-/// untitled as on the desktop, so the AI may name it after what is said in it.
-pub fn create(media: &[PathBuf], format: &str) -> Result<PathBuf> {
+/// untitled as on the desktop, so the AI may name it after what is said in it, and belongs to `team`.
+pub fn create(media: &[PathBuf], format: &str, team: Option<ProjectTeam>) -> Result<PathBuf> {
     let assets = media.iter().map(|path| nuzky_engine::media::probe(path, new_id())).collect::<Result<Vec<Asset>>>()?;
     let mut project = store::project_from_media(UNTITLED, assets)?;
     let canvas = match format {
@@ -167,6 +167,7 @@ pub fn create(media: &[PathBuf], format: &str) -> Result<PathBuf> {
     if let Some((width, height)) = canvas.filter(|&(w, h)| (w, h) != (project.canvas.width, project.canvas.height)) {
         project.apply(EditCmd::SetCanvas { width, height, background: None, background_blur: None, fps: None })?;
     }
+    nuzky_core::teams::made_for(&mut project, team);
     let path = store::new_project_path();
     store::create(&path, &project)?;
     Ok(path)

@@ -10,6 +10,7 @@ import { allClips, blobUrl, openLibrary, stopAiRun, switchProject, useEditor } f
 import type { Collection, Library, LibraryProject, Project, Said, Snapshot } from "./types";
 import { MEDIA_EXTENSIONS, VIDEO_EXTENSIONS, toastImport } from "../components/panel/assets";
 import { TRASH } from "./system";
+import { inShownTeam, moveVideo } from "./teams";
 
 export { fold, matches, periodOf } from "./projectList";
 
@@ -333,10 +334,11 @@ export function newProject(width: number, height: number) {
     void edit({ type: "setCanvas", width, height });
     pickedFormat();
     noteNewProject(snap.path);
+    moveVideo(inShownTeam()?.team ?? null).catch(failed);
     if (filter !== "all") void api.setCollection([snap.path], filter).then(() => refreshLibrary(), failed);
     return showEditor();
   }
-  switchTo({ what: "start a new project", verb: "start", run: () => api.newProject(width, height), then: pickedFormat });
+  switchTo({ what: "start a new project", verb: "start", run: () => api.newProject(width, height, inShownTeam()), then: pickedFormat });
 }
 
 /** A project of these videos, in this order, in the format of the first one; `stayed` when it did not open. */
@@ -346,7 +348,7 @@ export function newProjectFromMedia(paths: string[], then?: () => void, stayed?:
     verb: "start",
     stayed,
     run: async () => {
-      const result = await api.newProjectFromMedia(paths);
+      const result = await api.newProjectFromMedia(paths, inShownTeam());
       toastImport(result);
       return result.snapshot;
     },
@@ -439,7 +441,7 @@ async function leaveOpen(paths: string[]) {
         if (!/^(NEWER_PROJECT|NETWORK_MEDIA):/.test(errorText(e))) throw e;
       }
     }
-    return api.newProject(width, height);
+    return api.newProject(width, height, inShownTeam());
   });
 }
 

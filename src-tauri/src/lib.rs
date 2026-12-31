@@ -57,6 +57,7 @@ mod storage;
 mod store;
 mod style;
 mod sync;
+mod teams;
 mod telemetry;
 mod templates;
 pub mod terminal;
@@ -1127,13 +1128,17 @@ fn new_project(
     panel: State<'_, agent_panel::AgentPanel>,
     width: u32,
     height: u32,
+    team: Option<String>,
+    account: Option<String>,
 ) -> CmdResult<Snapshot> {
     log::info!(target: "action", "new project");
+    let team = nuzky_core::teams::mark(account.as_deref(), team.as_deref()).map_err(err)?;
     // The panel's agent works on the open project only.
     panel.stop();
     let mut project = Project::new(library::UNTITLED);
     project.canvas.width = width & !1;
     project.canvas.height = height & !1;
+    nuzky_core::teams::made_for(&mut project, team);
     let path = store::new_project_path();
     store::create(&path, &project).map_err(err)?;
     let _still = nuzky_core::nearby::still();
@@ -1141,14 +1146,24 @@ fn new_project(
 }
 
 #[tauri::command]
-async fn new_project_from_media(app: AppHandle, paths: Vec<String>) -> CmdResult<ImportResult> {
+async fn new_project_from_media(
+    app: AppHandle,
+    paths: Vec<String>,
+    team: Option<String>,
+    account: Option<String>,
+) -> CmdResult<ImportResult> {
     log::info!(target: "action", "new project from {} files", paths.len());
     let (assets, failed, silent) = probe_media(paths).await?;
     if assets.is_empty() {
         let reasons: Vec<String> = failed.iter().map(|f| f.error.clone()).collect();
         return Err(format!("None of those files could be opened: {}", reasons.join("; ")));
     }
-    open_new_project(&app, store::new_project_path(), library::UNTITLED, assets, failed, silent)
+    let added: Vec<String> = assets.iter().map(|a| a.id.clone()).collect();
+    let mut project = store::project_from_media(library::UNTITLED, assets).map_err(err)?;
+    let team = nuzky_core::teams::mark(account.as_deref(), team.as_deref()).map_err(err)?;
+    nuzky_core::teams::made_for(&mut project, team);
+    let snapshot = open_created(&app, store::new_project_path(), &project)?;
+    Ok(ImportResult { snapshot, added, failed, silent })
 }
 
 /// Writes the new `project` to `path` and opens it.
@@ -1161,32 +1176,24 @@ fn open_created(app: &AppHandle, path: PathBuf, project: &Project) -> CmdResult<
     state.replace_project(&mut state.session.lock().unwrap(), path, false)
 }
 
-/// Opens a new project at `path` named `name` with the media on its timeline.
-fn open_new_project(
-    app: &AppHandle,
-    path: PathBuf,
-    name: &str,
-    assets: Vec<nuzky_engine::model::Asset>,
-    failed: Vec<ImportFailure>,
-    silent: Vec<ImportFailure>,
-) -> CmdResult<ImportResult> {
-    let added: Vec<String> = assets.iter().map(|a| a.id.clone()).collect();
-    let project = store::project_from_media(name, assets).map_err(err)?;
-    let snapshot = open_created(app, path, &project)?;
-    Ok(ImportResult { snapshot, added, failed, silent })
-}
-
 /// A new project of the CapCut draft in the folder `path`, opened at once; the draft stays as it was. The
 /// snapshot's project says what did not come over.
 #[tauri::command]
-async fn open_capcut_draft(app: AppHandle, path: String) -> CmdResult<Snapshot> {
+async fn open_capcut_draft(
+    app: AppHandle,
+    path: String,
+    team: Option<String>,
+    account: Option<String>,
+) -> CmdResult<Snapshot> {
     let draft = dunce::canonicalize(&path).map_err(|_| format!("The draft {path} is not there any more."))?;
     let families = list_fonts(app.state());
     let fonts: Vec<String> = families.bundled.into_iter().chain(families.system).collect();
-    let project = tauri::async_runtime::spawn_blocking(move || nuzky_mcp::import::capcut_draft(&draft, &fonts))
+    let mut project = tauri::async_runtime::spawn_blocking(move || nuzky_mcp::import::capcut_draft(&draft, &fonts))
         .await
         .map_err(err)?
         .map_err(err)?;
+    let team = nuzky_core::teams::mark(account.as_deref(), team.as_deref()).map_err(err)?;
+    nuzky_core::teams::made_for(&mut project, team);
     open_created(&app, store::new_project_path(), &project)
 }
 
@@ -1733,6 +1740,7 @@ pub fn run() {
             jobs::prepare_media(&app.state::<AppState>(), &project);
             style::watch(app.handle().clone());
             sync::start(app.handle().clone(), nuzky_core::account::account);
+            teams::start(app.handle().clone());
             nearby::start(app.handle().clone());
             plugins::watch(app.handle().clone());
             telemetry::start();
@@ -2087,6 +2095,40 @@ pub fn run() {
             nearby::phone_code,
             nearby::phone_code_state,
             sync::sync_status,
+            teams::teams_view,
+            teams::teams_sync_now,
+            teams::team_create,
+            teams::team_rename,
+            teams::team_delete,
+            teams::team_leave,
+            teams::team_people,
+            teams::team_set_role,
+            teams::team_remove_member,
+            teams::team_invite,
+            teams::team_withdraw_invite,
+            teams::team_report,
+            teams::team_items,
+            teams::team_picture,
+            teams::team_sound_preview,
+            teams::team_add_files,
+            teams::team_add_song,
+            teams::team_font_choices,
+            teams::team_cancel,
+            teams::team_rename_item,
+            teams::team_trash_items,
+            teams::team_purge_item,
+            teams::team_empty_trash,
+            teams::team_item_history,
+            teams::team_revert_item,
+            teams::team_retry,
+            teams::team_discard_change,
+            teams::team_use_item,
+            teams::team_ready_item,
+            teams::team_new_project,
+            teams::set_project_team,
+            teams::team_suggestions,
+            teams::team_add_own,
+            teams::team_storage,
             sync::sync_now,
             sync::sync_history,
             sync::sync_revision,

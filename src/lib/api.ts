@@ -6,7 +6,7 @@ import type { DubPlan, DubRequest, ElevenLabsAccount, SoundMaker, StorageUsage, 
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
 import { spoken } from "./languages";
-import type { LinkState, NearbyStatus, PhoneCode, SignInOptions, OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionGhost, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PausesView, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundImport, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileLook, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
+import type { LinkState, NearbyStatus, PhoneCode, SignInOptions, OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionGhost, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PausesView, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundImport, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, Team, TeamAdded, TeamEntry, TeamFontChoice, TeamItemKind, TeamPeople, TeamReady, TeamRevision, TeamRole, TeamStorage, TeamSuggestion, TeamsView, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileLook, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
 import { KEYCHAIN_HELP, WINDOWS } from "./system";
 
 /**
@@ -14,6 +14,9 @@ import { KEYCHAIN_HELP, WINDOWS } from "./system";
  * another project opens is refused instead of landing in the wrong project.
  */
 type Epoch = string | undefined;
+
+/** The team a new project is made for, with the account that is in it; null for a personal one. */
+export type InTeam = { account: string; team: string } | null;
 
 export type ExportDestination = { bytes: number; modifiedMs: number | null };
 
@@ -161,7 +164,71 @@ export const api = {
   syncRestore: (kind: "style" | "caption-styles", revision: number, seen: string) => invoke<number>("sync_restore", { kind, revision, seen }),
   /** Puts back what restore `number` replaced on this computer, while it is the last restore. */
   syncUndoRestore: (number: number) => invoke<void>("sync_undo_restore", { number }),
-  newProject: (width: number, height: number) => invoke<Snapshot>("new_project", { width, height }),
+
+  /**
+   * The teams of the account signed in and how syncing each goes, without the network; `teams-changed` tells each
+   * change, `teams-left` the teams the account is no longer in. `account` below is `TeamsView.account`: a command for
+   * another account than the one signed in is refused with ACCOUNT_CHANGED.
+   */
+  teamsView: () => invoke<TeamsView>("teams_view"),
+  teamsSyncNow: () => invoke<void>("teams_sync_now"),
+  teamCreate: (account: string, name: string) => invoke<Team>("team_create", { account, name }),
+  teamRename: (account: string, team: string, name: string) => invoke<TeamsView>("team_rename", { account, team, name }),
+  /** Deletes the team with everything it shares, for everyone. Admins only. */
+  teamDelete: (account: string, team: string) => invoke<TeamsView>("team_delete", { account, team }),
+  /** LAST_ADMIN when nobody else is an admin. */
+  teamLeave: (account: string, team: string) => invoke<TeamsView>("team_leave", { account, team }),
+  /** The members and, for admins, the invitations that wait. Needs the internet, as all of the people does. */
+  teamPeople: (account: string, team: string) => invoke<TeamPeople>("team_people", { account, team }),
+  teamSetRole: (account: string, team: string, member: string, role: TeamRole) => invoke<TeamPeople>("team_set_role", { account, team, member, role }),
+  teamRemoveMember: (account: string, team: string, member: string) => invoke<TeamPeople>("team_remove_member", { account, team, member }),
+  /** Emails an invitation; the same address again gets a new one. */
+  teamInvite: (account: string, team: string, email: string) => invoke<TeamPeople>("team_invite", { account, team, email }),
+  teamWithdrawInvite: (account: string, team: string, invite: string) => invoke<TeamPeople>("team_withdraw_invite", { account, team, invite }),
+  teamReport: (account: string, team: string, item: string | null, reason: string) => invoke<void>("team_report", { account, team, item, reason }),
+  /** What the team shares, of one kind or all, or with `trashed` what is in its trash, the last changed first. */
+  teamItems: (account: string, team: string, kind: TeamItemKind | null, trashed: boolean) => invoke<TeamEntry[]>("team_items", { account, team, kind, trashed }),
+  /** What takes up the team's storage, by kind. */
+  teamStorage: (account: string, team: string) => invoke<TeamStorage>("team_storage", { account, team }),
+  /** The picture of an image or a template as a data URL; null for other kinds and while the file is not here. */
+  teamPicture: (account: string, team: string, item: string) => invoke<string | null>("team_picture", { account, team, item }),
+  /** Plays a sound of the team; `sound-preview-ended` names it `team:<item>` and `soundStop` stops it. */
+  teamSoundPreview: (account: string, team: string, item: string) => invoke<PreviewStarted>("team_sound_preview", { account, team, item }),
+  /** Shares files; `rights` confirms that the person may share sounds and fonts. `teamCancel` stops it. */
+  teamAddFiles: (account: string, team: string, kind: TeamItemKind, paths: string[], rights: boolean, role: SoundKind | null = null) => invoke<TeamAdded>("team_add_files", { account, team, kind, paths, rights, role }),
+  /** Shares a song by its YouTube link, never its sound. Resolves with the item's id. */
+  teamAddSong: (account: string, team: string, link: string, rights: boolean) => invoke<string>("team_add_song", { account, team, link, rights }),
+  /** What the person already has that the team may want, without what it has. */
+  teamSuggestions: (account: string, team: string) => invoke<TeamSuggestion[]>("team_suggestions", { account, team }),
+  /** Shares things the person has: `image:<path>`, `sound:<Sound.id>`, `font:<family>`, `lut:<id>`, `caption-style:<name>`, `template:<id>`. */
+  teamAddOwn: (account: string, team: string, ids: string[], rights: boolean, replace = false) => invoke<TeamAdded>("team_add_own", { account, team, ids, rights, replace }),
+  /** The fonts the person installed themselves; those of the system are not shared. */
+  teamFontChoices: () => invoke<TeamFontChoice[]>("team_font_choices"),
+  /** Stops what is being added to a team or brought into the project from one. */
+  teamCancel: () => invoke<void>("team_cancel"),
+  teamRenameItem: (account: string, team: string, item: string, name: string) => invoke<void>("team_rename_item", { account, team, item, name }),
+  /** Puts items into the team's trash, or with `away` false back from it within 30 days. */
+  teamTrashItems: (account: string, team: string, items: string[], away: boolean) => invoke<void>("team_trash_items", { account, team, items, away }),
+  /** Deletes an item for good. Admins only, and only online. */
+  teamPurgeItem: (account: string, team: string, item: string) => invoke<void>("team_purge_item", { account, team, item }),
+  teamEmptyTrash: (account: string, team: string) => invoke<void>("team_empty_trash", { account, team }),
+  /** The earlier versions of an item, newest first. Needs the internet. */
+  teamItemHistory: (account: string, team: string, item: string) => invoke<TeamRevision[]>("team_item_history", { account, team, item }),
+  teamRevertItem: (account: string, team: string, item: string, revision: number) => invoke<void>("team_revert_item", { account, team, item, revision }),
+  /** Tries the changes the account refused once more. */
+  teamRetry: (account: string, team: string) => invoke<void>("team_retry", { account, team }),
+  /** Drops the person's own change of an item that the account does not have. */
+  teamDiscardChange: (account: string, team: string, item: string) => invoke<void>("team_discard_change", { account, team, item }),
+  /** Puts an image, a sound or a song in the open project as one undo step, at `startUs` or in place of what the clip plays. */
+  teamUseItem: (account: string, team: string, item: string, startUs: number, epoch: string, clipId?: string) =>
+    invoke<Snapshot>("team_use_item", { account, team, item, startUs: Math.round(startUs), clipId, expectedEpoch: epoch }),
+  /** Makes a LUT or a caption style ready for an edit that names it. */
+  teamReadyItem: (account: string, team: string, item: string) => invoke<TeamReady>("team_ready_item", { account, team, item }),
+  /** A new project of the team from one of its templates, opened at once. */
+  teamNewProject: (account: string, team: string, item: string) => invoke<Snapshot>("team_new_project", { account, team, item }),
+  /** Makes the open video one of a team, or with null a personal one: no undo step, and refused with RUN_ACTIVE while AI edits. */
+  setProjectTeam: (inTeam: InTeam, epoch: string) => invoke<Snapshot>("set_project_team", { ...inTeam, expectedEpoch: epoch }),
+  newProject: (width: number, height: number, inTeam: InTeam = null) => invoke<Snapshot>("new_project", { width, height, ...inTeam }),
   maximizeWindow: () => invoke<void>("maximize_window"),
   /** While the editor is shown, closing the window goes back to the projects (`close-to-home`). */
   setEditorShown: (shown: boolean) => invoke<void>("set_editor_shown", { shown }),
@@ -172,8 +239,8 @@ export const api = {
   /** The servers its media is on that the user has not allowed yet, which opening it refuses with NETWORK_MEDIA. */
   projectServers: (path: string) => invoke<string[]>("project_servers", { path }),
   /** A new project with the media on its timeline, in the format of the first picture. */
-  newProjectFromMedia: (paths: string[]) =>
-    invoke<{ snapshot: Snapshot; added: string[]; failed: { path: string; error: string }[]; silent: { path: string; error: string }[] }>("new_project_from_media", { paths }),
+  newProjectFromMedia: (paths: string[], inTeam: InTeam = null) =>
+    invoke<{ snapshot: Snapshot; added: string[]; failed: { path: string; error: string }[]; silent: { path: string; error: string }[] }>("new_project_from_media", { paths, ...inTeam }),
   /** The CapCut draft in that folder as a new project, opened at once; the draft stays as it was. */
   listTemplates: () => invoke<TemplateInfo[]>("list_templates"),
   /** The picture of a template's card as a data URL; null when it cannot be drawn. */
@@ -182,12 +249,12 @@ export const api = {
   templatePlan: (path: string) => invoke<TemplatePlan>("template_plan", { path }),
   /** `empty`: the clips that become empty shots, with what belongs there. */
   saveTemplate: (path: string, name: string, empty: EmptyClip[], replace: boolean) => invoke<TemplateInfo>("save_template", { path, name, empty, replace }),
-  newProjectFromTemplate: (id: string) => invoke<Snapshot>("new_project_from_template", { id }),
+  newProjectFromTemplate: (id: string, inTeam: InTeam = null) => invoke<Snapshot>("new_project_from_template", { id, ...inTeam }),
   importTemplate: (path: string) => invoke<TemplateInfo>("import_template", { path }),
   exportTemplate: (id: string, path: string) => invoke<void>("export_template", { id, path }),
   renameTemplate: (id: string, name: string) => invoke<TemplateInfo>("rename_template", { id, name }),
   trashTemplate: (id: string) => invoke<void>("trash_template", { id }),
-  openCapCutDraft: (path: string) => invoke<Snapshot>("open_capcut_draft", { path }),
+  openCapCutDraft: (path: string, inTeam: InTeam = null) => invoke<Snapshot>("open_capcut_draft", { path, ...inTeam }),
   /** A PNG data URL of the picture CapCut keeps of a draft, or null. */
   capCutDraftCover: (path: string) => invoke<string | null>("capcut_draft_cover", { path }),
   library: () => invoke<Library>("library"),

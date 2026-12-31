@@ -2024,6 +2024,15 @@ export type LibraryProject = {
    * How many timelines it has; the length and size are those of the open one.
    */
   timelines: number,
+  /**
+   * The team the video is made for; none for a personal one.
+   */
+  team: ProjectTeam | null,
+  /**
+   * The account signed in is not in that team, or nobody is: the project lists among the personal ones, with a note
+   * of the team it was for.
+   */
+  teamLeft: boolean,
 };
 
 /**
@@ -2099,6 +2108,14 @@ export type Lut = {
   id: string,
   name: string,
   strength: number,
+};
+
+/**
+ * A LUT of the library and the name it was imported under.
+ */
+export type LutInfo = {
+  id: string,
+  name: string,
 };
 
 /**
@@ -2745,6 +2762,20 @@ export type ReelFinish = {
 export type ReelFraming = "crop" | "blur";
 
 export type ReelStatus = "proposed" | "picked" | "rejected" | "made";
+
+/**
+ * A change made here that the account did not take. It is kept: the person can try again or drop it.
+ */
+export type RefusedChange = {
+  itemId: string,
+  kind: TeamItemKind | null,
+  name: string,
+  code: string,
+  /**
+   * Why, in words for the person.
+   */
+  reason: string,
+};
 
 /**
  * A revision as the History dialog previews it.
@@ -3756,6 +3787,254 @@ export type TakePart = {
   cutId: string,
   from: number,
   to: number,
+};
+
+/**
+ * A team the account is in, as the server last said.
+ */
+export type Team = {
+  id: string,
+  name: string,
+  role: TeamRole,
+  members: number,
+  usedBytes: number,
+  limitBytes: number,
+  /**
+   * The number of the team's newest change on the server.
+   */
+  seq: number,
+};
+
+/**
+ * What adding came to.
+ */
+export type TeamAdded = {
+  /**
+   * The ids of the items, also of those the team had already.
+   */
+  items: Array<string>,
+  /**
+   * A sentence for each thing that could not be added.
+   */
+  failed: Array<string>,
+  /**
+   * Of what `add_own` was given, the ids whose name the team has already: added again with `replace`, they become
+   * its newer version.
+   */
+  exists: Array<string>,
+};
+
+/**
+ * An item of a team as its library lists it.
+ */
+export type TeamEntry = {
+  item: TeamItem,
+  file: TeamFileState,
+  /**
+   * The item's file on this device.
+   */
+  path: string | null,
+  /**
+   * A small PNG of an image, and of a template once `picture` drew it.
+   */
+  thumbnail: string | null,
+  /**
+   * Changed here and not in the account yet.
+   */
+  waiting: boolean,
+  /**
+   * Why the account did not take that change, in words.
+   */
+  refused: string | null,
+};
+
+/**
+ * Where an item's file is.
+ */
+export type TeamFileState = "here" | "coming" | "unusable";
+
+/**
+ * A font family the person installed, which a team can share. Fonts of the system are not offered.
+ */
+export type TeamFontChoice = {
+  family: string,
+  paths: Array<string>,
+};
+
+export type TeamInvite = {
+  id: string,
+  email: string,
+  expiresAt: string,
+};
+
+/**
+ * One thing a team shares. `meta` depends on the kind (`account/README.md` lists what each holds).
+ */
+export type TeamItem = {
+  id: string,
+  kind: TeamItemKind,
+  name: string,
+  meta: Record<string, unknown>,
+  sha256: string | null,
+  size: number | null,
+  /**
+   * 0 until the account has it.
+   */
+  revision: number,
+  seq: number,
+  author: string,
+  updatedAt: string,
+  deletedAt: string | null,
+};
+
+export type TeamItemKind = "rule" | "setting" | "caption-style" | "image" | "sound" | "youtube-song" | "template" | "font" | "lut";
+
+export type TeamMember = {
+  id: string,
+  name: string,
+  email: string,
+  role: TeamRole,
+  /**
+   * The person using this device.
+   */
+  me: boolean,
+  joinedAt: string,
+};
+
+/**
+ * Who is in a team.
+ */
+export type TeamPeople = {
+  team: Team,
+  members: Array<TeamMember>,
+  /**
+   * The invitations that wait, for the team's admins only.
+   */
+  invites: Array<TeamInvite>,
+};
+
+/**
+ * An item made ready to be used by an edit of the window's own.
+ */
+export type TeamReady = {
+  "kind": "lut",
+  lut: LutInfo,
+} | {
+  "kind": "caption-style",
+  preset: CaptionPreset,
+};
+
+/**
+ * A version of an item in its history.
+ */
+export type TeamRevision = {
+  revision: number,
+  name: string,
+  meta: Record<string, unknown>,
+  sha256: string | null,
+  author: string,
+  at: string,
+  /**
+   * False for a change somebody else's later one beat.
+   */
+  won: boolean,
+  /**
+   * Its file is no longer kept, so it cannot come back.
+   */
+  fileGone: boolean,
+};
+
+export type TeamRole = "admin" | "member";
+
+/**
+ * What takes up a team's storage.
+ */
+export type TeamStorage = {
+  usedBytes: number,
+  limitBytes: number,
+  kinds: Array<TeamStorageOf>,
+  trashBytes: number,
+  /**
+   * Earlier files of items, kept for 30 days, and files on their way.
+   */
+  earlierBytes: number,
+  /**
+   * What waits here for the account, and is not in `used_bytes`.
+   */
+  waitingBytes: number,
+};
+
+export type TeamStorageOf = {
+  kind: TeamItemKind,
+  items: number,
+  bytes: number,
+};
+
+/**
+ * Something the person already has that a team may want.
+ */
+export type TeamSuggestion = {
+  /**
+   * What `add_own` takes.
+   */
+  id: string,
+  kind: TeamItemKind,
+  name: string,
+  /**
+   * The person has to confirm that they may share it.
+   */
+  needsRights: boolean,
+  thumbnail: string | null,
+};
+
+export type TeamSync = {
+  state: TeamSyncState,
+  /**
+   * Files of the team that are here, of all it shares.
+   */
+  done: number,
+  total: number,
+  /**
+   * Changes made here that the account does not have yet.
+   */
+  waiting: number,
+  refused: Array<RefusedChange>,
+  error: string | null,
+  /**
+   * When this device and the account last agreed, in milliseconds since 1970; none since Nuzky started.
+   */
+  syncedMs: number | null,
+};
+
+/**
+ * How it stands with one team's library here, the most pressing first.
+ */
+export type TeamSyncState = "upToDate" | "syncing" | "downloading" | "offline" | "storageFull" | "refused" | "blocked" | "failed";
+
+export type TeamView = {
+  team: Team,
+  sync: TeamSync,
+};
+
+/**
+ * The teams of the account signed in, as this device knows them.
+ */
+export type TeamsView = {
+  /**
+   * Stands for the account signed in. Every command of teams carries it, so none lands in another account signed in
+   * meanwhile; none when signed out.
+   */
+  account: string | null,
+  teams: Array<TeamView>,
+  /**
+   * How many teams one account can make.
+   */
+  maxTeams: number,
+  /**
+   * Whether the account answered since Nuzky started; until then the teams are those of the last time.
+   */
+  asked: boolean,
+  offline: boolean,
 };
 
 /**
