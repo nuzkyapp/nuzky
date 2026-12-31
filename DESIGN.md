@@ -109,7 +109,7 @@ The values are in `src/index.css`.
 
 ## Type
 
-- Inter for the interface. Geist Mono, through the `timecode` class, for timecodes and clip lengths.
+- Inter for the interface. Geist Mono, through the `timecode` class, for timecodes and lengths on the timeline.
 - Every number that changes is tabular. A negative value has a true minus sign.
 - Body text is 13 px. Text that informs is at least 11 px; only marks on clips and other tiny labels go to 10 px, semibold.
 - No light weights. Titles are in sentence case.
@@ -149,7 +149,7 @@ The values are in `src/index.css`.
 **Overlays**
 
 - A menu's current item has an `accent` check. Its shortcut is drawn as key caps.
-- A dialog's buttons are capsules at the bottom right. Buttons inside panes keep the normal radius.
+- A dialog's buttons are capsules at the bottom right.
 - A question, warning or failure sits between a dialog's scrolling form and its footer, so it stays in view.
 - An empty state is one centred block of icon, title and line, without a frame.
 
@@ -163,7 +163,7 @@ The values are in `src/index.css`.
 ## States
 
 - **Focus** is an `accent` outline on every focusable element. Never remove it without a replacement.
-- **Disabled** controls dim, stay focusable (`aria-disabled`) and say why in their `title`. The reason itself is never dimmed.
+- **Disabled** controls dim and say why in their `title`. Buttons, menu items and tiles stay focusable (`aria-disabled`) and show the reason beside them on keyboard focus. The reason itself is never dimmed.
 - **AI lock**: every control that edits the project takes `useLockReason` and `lockedProps`. Values stay readable. Stop and Nuzky's own settings keep working. A view that hides the timeline's tools shows `AiRunCapsule` itself, so Stop stays in reach.
 - **Errors** have a `danger` icon and text, and the next step as an action beside them.
 - **Work in progress** shows its phase, percentage and Stop. At 0 % the bar is indeterminate.
@@ -181,6 +181,6 @@ The values are in `src/index.css`.
 
 ## App icon
 
-Satin titanium scissors, slightly open, on a near-black body lit from the top: a precision tool. No colour, no text, no picture of the interface.
+Satin titanium scissors, slightly open, on a near-black body lit from the top: a precision tool. No colour, no text, no picture of the interface. It sits in macOS's rounded square with its margin and soft shadow, so the same picture works in the Dock, on Linux and on Windows.
 
 The master is `assets/icon.png`. Run `npx tauri icon assets/icon.png`, then delete the `android` and `ios` folders it adds to `src-tauri/icons`.
