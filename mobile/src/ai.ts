@@ -290,7 +290,7 @@ export async function setKey(provider: KeyProvider, key: string, edits = true): 
     return message(e);
   }
   if (edits) editWith(provider);
-  await loadModels();
+  await loadModels(!edits);
   return null;
 }
 
@@ -318,14 +318,15 @@ export async function signOut() {
   set({ status, models: null });
 }
 
-export async function loadModels() {
+/** Lists the models; one the list lacks gives its place to another, but with `keep` only when none was picked. */
+export async function loadModels(keep = false) {
   const asked = account;
   try {
     const models = await result<AiModel[]>('aiModels');
     if (asked !== account) return;
     set({ models, modelsError: null });
     const chosen = useSettings.getState().aiModel;
-    if (!models.some((m) => m.slug === chosen)) {
+    if (!models.some((m) => m.slug === chosen) && !(keep && chosen)) {
       const provider = providerOf(chosen);
       const own = models.filter((m) => providerOf(m.slug) === provider);
       const last = own.find((m) => m.slug === useSettings.getState().aiChoices[provider]?.model);
@@ -395,6 +396,9 @@ export function askConsent(provider: AiProvider, use?: 'sounds'): Promise<boolea
 }
 
 const SHEET_CLOSES_MS = 500;
+
+/** Whether the AI may have sounds made, which sends their descriptions to OpenRouter whichever company runs it. */
+const soundsAgreed = () => useSettings.getState().aiConsent.openrouter === true;
 
 export function answerConsent(provider: AiProvider, agreed: boolean) {
   if (agreed) setSettings({ aiConsent: { ...useSettings.getState().aiConsent, [provider]: true } });
@@ -684,7 +688,7 @@ async function start(text: string, context: PromptContext, team: TeamAsk | null 
   const { effort } = effortOf(useAi.getState().models, model);
   set({ chat, turn, stopping: null, startedAt: Date.now(), failedJob: null, next: null });
   try {
-    await call('aiSend', { turn, chat, text, model, effort, context, team, speech: await speechArgs() });
+    await call('aiSend', { turn, chat, text, model, effort, context, team, speech: await speechArgs(), soundsAgreed: soundsAgreed() });
     // Kept from its first message, so an answer the app does not live to see does not lose the chat.
     if (useAi.getState().chat === chat) keepChat();
   } catch (e) {
@@ -715,7 +719,9 @@ export async function steer(about: AiAbout = 'project') {
   const context = contextNow(about, message, true);
   const shown = shownAs(message, context);
   set({ items: [...s.items, shown], ...SENT });
-  const sent = speechArgs().then((speech) => call<'taken' | 'next'>('aiSteer', { turn: s.turn, text: message.text, context, speech }));
+  const sent = speechArgs().then((speech) =>
+    call<'taken' | 'next'>('aiSteer', { turn: s.turn, text: message.text, context, speech, soundsAgreed: soundsAgreed() }),
+  );
   const mine = (steering = sent.catch(() => null));
   try {
     if ((await sent) === 'next' && useAi.getState().chat === s.chat) set({ next: { ...message, context } });

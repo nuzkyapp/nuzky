@@ -80,11 +80,10 @@ impl OpenRouter {
             if stopped || started.elapsed() > TIMEOUT {
                 left.store(true, Ordering::Relaxed);
                 ensure!(!stopped, "CANCELLED: making the sound stopped");
-                bail!("SOUND_FAILED: OpenRouter took too long to make the sound. Try again later.");
+                bail!("SOUND_FAILED: OpenRouter took too long to make the sound. {MAY_COST}");
             }
         };
-        let kind = extension(&bytes)
-            .ok_or_else(|| anyhow!("SOUND_FAILED: OpenRouter sent something that is not a sound. Try again."))?;
+        let kind = extension(&bytes);
         Ok((bytes, kind))
     }
 
@@ -102,19 +101,25 @@ impl OpenRouter {
             .header("authorization", format!("Bearer {}", self.key))
             .header("content-type", "application/json")
             .send(body.to_string())
-            .map_err(offline)?;
+            .map_err(|error| match error {
+                ureq::Error::HostNotFound
+                | ureq::Error::ConnectionFailed
+                | ureq::Error::Timeout(ureq::Timeout::Resolve | ureq::Timeout::Connect) => unreachable_now(error),
+                error => lost(error),
+            })?;
         let status = response.status().as_u16();
         let json =
             response.headers().get("content-type").is_some_and(|kind| kind.as_bytes().starts_with(b"application/json"));
         if status != 200 || json {
             let said = response.body_mut().with_config().limit(MAX_ERROR_BYTES).read_to_string().unwrap_or_default();
             let said: Value = serde_json::from_str(&said).unwrap_or_default();
-            return Err(refusal(Some(status), &said["error"], music));
+            let status = if status == 200 { code(&said["error"]) } else { Some(status) };
+            return Err(refusal(status, &said["error"], music));
         }
         if music {
             return streamed(BufReader::new(response.into_body().into_reader()), left);
         }
-        response.body_mut().with_config().limit(MAX_BYTES).read_to_vec().map_err(offline)
+        response.body_mut().with_config().limit(MAX_BYTES).read_to_vec().map_err(lost)
     }
 }
 
@@ -142,7 +147,7 @@ fn streamed(lines: impl BufRead, left: &AtomicBool) -> Result<Vec<u8>> {
     let (mut sound, mut ended) = (Vec::new(), false);
     for line in lines.lines() {
         ensure!(!left.load(Ordering::Relaxed), "CANCELLED: making the sound stopped");
-        let line = line.map_err(offline)?;
+        let line = line.map_err(lost)?;
         let Some(data) = line.strip_prefix("data:").map(str::trim) else { continue };
         if data == "[DONE]" {
             ended = true;
@@ -152,7 +157,7 @@ fn streamed(lines: impl BufRead, left: &AtomicBool) -> Result<Vec<u8>> {
         let choice = &event["choices"][0];
         let error = [&event["error"], &choice["error"]].into_iter().find(|error| !error.is_null());
         if let Some(error) = error {
-            return Err(refusal(error["code"].as_u64().and_then(|code| u16::try_from(code).ok()), error, true));
+            return Err(refusal(code(error), error, true));
         }
         match choice["finish_reason"].as_str() {
             Some("content_filter") => return Err(refused(true)),
@@ -166,13 +171,24 @@ fn streamed(lines: impl BufRead, left: &AtomicBool) -> Result<Vec<u8>> {
             ensure!(sound.len() as u64 <= MAX_BYTES, "SOUND_FAILED: OpenRouter sent a file too big for a sound.");
         }
     }
-    ensure!(ended, "OFFLINE: The connection to OpenRouter was lost before the sound was whole. Try again.");
+    ensure!(ended, lost("the stream ended early"));
     ensure!(!sound.is_empty(), "SOUND_FAILED: OpenRouter sent no sound. Try again or describe it in another way.");
     Ok(sound)
 }
 
-fn offline(error: impl std::fmt::Display) -> Error {
+const MAY_COST: &str = "It may have used your credit already.";
+
+fn unreachable_now(error: impl std::fmt::Display) -> Error {
     anyhow!("OFFLINE: Can't reach OpenRouter. Check your internet connection. ({error})")
+}
+
+/// The connection broke once OpenRouter could have the request, which then goes on there.
+fn lost(error: impl std::fmt::Display) -> Error {
+    anyhow!("OFFLINE: The connection to OpenRouter was lost before the sound was whole. {MAY_COST} ({error})")
+}
+
+fn code(error: &Value) -> Option<u16> {
+    error["code"].as_u64().and_then(|code| u16::try_from(code).ok())
 }
 
 fn refused(music: bool) -> Error {
@@ -182,12 +198,24 @@ fn refused(music: bool) -> Error {
 
 fn refusal(status: Option<u16>, error: &Value, music: bool) -> Error {
     /// What the services say when a description breaks their rules.
-    const RULES: [&str; 8] =
-        ["moderat", "safety", "prohibited", "content_blocked", "blocklist", "recitation", "flagged", "sensitive"];
+    const RULES: [&str; 10] = [
+        "moderat",
+        "safety",
+        "prohibited",
+        "content_blocked",
+        "content_policy",
+        "blocklist",
+        "recitation",
+        "refusal",
+        "flagged",
+        "sensitive",
+    ];
     let message = error["message"].as_str().unwrap_or_default();
     // The lines under the first name the request.
     let said = message.lines().next().unwrap_or_default().trim();
-    let why = error.to_string().to_lowercase();
+    // The rest of the error can quote the description.
+    let why = format!("{message} {} {}", error["metadata"]["error_type"], error["code"]).to_lowercase();
+    let ruled_out = RULES.iter().any(|rule| why.contains(rule));
     let what = if music { "music" } else { "sound effects" };
     match status {
         Some(401) => {
@@ -197,12 +225,13 @@ fn refusal(status: Option<u16>, error: &Value, music: bool) -> Error {
             "USAGE_LIMIT: Your OpenRouter credit has run out. Add credit on OpenRouter's website, then try again."
         ),
         Some(429) => anyhow!("RATE_LIMITED: Too many people use this AI just now. Try again in a minute."),
+        Some(400 | 403) if ruled_out => refused(music),
         Some(403) if why.contains("region") || why.contains("country") => {
             anyhow!("SOUND_NOT_OFFERED: The AI that makes {what} isn't available in your country.")
         }
         // OpenRouter says so too when the account's own privacy settings rule the model out.
         Some(404) => anyhow!("SOUND_NOT_OFFERED: OpenRouter offers no AI for {what} to your account: {said}"),
-        _ if RULES.iter().any(|rule| why.contains(rule)) => refused(music),
+        _ if ruled_out => refused(music),
         Some(408 | 500..) | None => {
             anyhow!("SOUND_FAILED: The AI that makes {what} isn't available just now. Try again in a few minutes.")
         }
@@ -213,11 +242,12 @@ fn refusal(status: Option<u16>, error: &Value, music: bool) -> Error {
     }
 }
 
-fn extension(bytes: &[u8]) -> Option<&'static str> {
+/// What the bytes say they are; anything else is left to FFmpeg to recognise.
+fn extension(bytes: &[u8]) -> &'static str {
     match bytes {
-        [b'I', b'D', b'3', ..] | [0xff, 0xe0..=0xff, ..] => Some("mp3"),
-        [b'R', b'I', b'F', b'F', ..] => Some("wav"),
-        _ => None,
+        [b'I', b'D', b'3', ..] | [0xff, 0xe0..=0xff, ..] => "mp3",
+        [b'R', b'I', b'F', b'F', ..] => "wav",
+        _ => "audio",
     }
 }
 

@@ -4,6 +4,7 @@
 //! token or the key once it is kept in the keychain.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Duration;
 
@@ -24,6 +25,7 @@ use nuzky_oauth::{Entry, Vault};
 use nuzky_session::host::Host;
 use serde_json::{Value, json};
 
+use crate::args::Args;
 use crate::{assistant, emit, jobs, trash};
 
 /// Tools that cannot work on the phone: plugins are compiled out, there is no yt-dlp, and a timeline for another editor
@@ -43,13 +45,32 @@ it uses their OpenRouter credit and about how much; else take one from search_so
 choose from. OpenRouter gets only description and seconds; the sound can come out longer or shorter than seconds. Runs as \
 a job, which can take a minute or more: the result or the job to wait for with job action wait. Result: sound, whose id \
 goes to add_sound or mix_sound; it stays in the library and needs no credit. Ask the user to listen. SOUND_REFUSED: \
-never ask for it in other words. KEY_MISSING: tell the user to add their OpenRouter key in Settings, AI for editing. After \
+never ask for it in other words. KEY_MISSING: tell the user to add their OpenRouter key in Settings, AI for editing. CONSENT_MISSING: tell them what it asks. After \
 any other failure tell the user why and do not call it again unless they ask.",
         effect = cents(false, 10.0),
         longest = nuzky_agent::LONGEST_EFFECT_SECONDS,
         short = cents(true, 30.0),
         long = cents(true, 60.0),
     )
+}
+
+/// Whether the user agreed that descriptions of sounds go to OpenRouter, as the shell last said with a message. A key can
+/// be there without it: an iPhone keeps the keychain when the app is deleted.
+static SOUNDS_AGREED: AtomicBool = AtomicBool::new(false);
+
+pub fn keep_agreed(args: &Args) {
+    SOUNDS_AGREED.store(args.flag("soundsAgreed"), Ordering::Relaxed);
+}
+
+/// Who makes the sounds the AI asks for, whichever company runs that AI.
+pub fn sounds_for_ai() -> Result<Maker> {
+    let maker = sounds()?;
+    anyhow::ensure!(
+        SOUNDS_AGREED.load(Ordering::Relaxed),
+        "CONSENT_MISSING: The user has not agreed yet that OpenRouter gets the descriptions of sounds. Ask them to open \
+Audio, Sound effects, Make a sound, agree there once and ask you again."
+    );
+    Ok(maker)
 }
 
 /// The user's account at OpenRouter, which makes sounds whatever AI edits with them.

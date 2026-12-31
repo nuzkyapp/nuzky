@@ -286,6 +286,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 }
                 "aiSend" => {
                     assistant::keep_speech(&given)?;
+                    ai::keep_agreed(&given);
                     let send = ai::Send {
                         turn: text("turn")?,
                         chat: text("chat")?,
