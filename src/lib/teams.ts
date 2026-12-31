@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { api, errorText, plainError, type InTeam } from "./api";
 import { refreshLibrary, showHome, useLibrary } from "./library";
 import { stored } from "./stored";
-import { currentEpoch, useEditor } from "./store";
+import { currentEpoch, toast, useEditor } from "./store";
 import type { OwnStyleRule, Project, ProjectTeam, Team, TeamEntry, TeamsView, TeamStyle, TeamStyleAction, TeamView } from "./types";
 
 /** The tabs of Team home, and its Trash. */
@@ -64,10 +64,48 @@ function take(view: TeamsView) {
   const still = <T,>(of: Record<string, T>): Record<string, T> => (switched ? {} : Object.fromEntries(Object.entries(of).filter(([team]) => teamOf(view, team))));
   const items = still(get().items);
   set({ view, shown, items, styles: still(get().styles), ...(switched ? { left: [] } : {}) });
+  tellJoined(view);
   for (const team of Object.keys(items)) void loadTeamItems(team);
   // Whose a project is follows from the teams the account is in.
   const inTeams = (of: TeamsView | null) => (of?.teams ?? []).map(({ team }) => team.id).join();
   if (switched || inTeams(before) !== inTeams(view)) void refreshLibrary();
+}
+
+/** A team is being made here, so nobody has to be told that they are in it. */
+let founding = false;
+
+export async function foundTeam(name: string): Promise<Team> {
+  founding = true;
+  try {
+    return await asAccount((account) => api.teamCreate(account, name));
+  } finally {
+    founding = false;
+    if (get().view) tellJoined(get().view!, true);
+  }
+}
+
+const knownKey = (account: string) => `nuzky.knownTeams.${account}`;
+
+/**
+ * Tells about each team once: an invitation is accepted in a browser, and the team then comes by itself. On the home
+ * screen its page opens, where its templates are; a person who edits a video is only told.
+ */
+function tellJoined({ account, teams }: TeamsView, quiet = founding) {
+  if (!account) return;
+  const known = stored<string[]>(knownKey(account));
+  const fresh = teams.map(({ team }) => team).filter(({ id }) => !known?.includes(id));
+  if (known && fresh.length === 0) return;
+  localStorage.setItem(knownKey(account), JSON.stringify([...(known ?? []), ...fresh.map(({ id }) => id)]));
+  if (quiet || fresh.length === 0) return;
+  const [team] = fresh;
+  const atHome = useEditor.getState().view !== "editor";
+  if (known && atHome) openTeamHome(team.id);
+  toast({
+    kind: "success",
+    text: ended(`You're in ${team.name}`),
+    detail: "Pick a template and put your videos in. Only you see them.",
+    ...(known && atHome ? {} : { action: { label: "Show it", run: () => openTeamHome(team.id) } }),
+  });
 }
 
 /** Counts the views that came, so an answer older than an event is dropped. */

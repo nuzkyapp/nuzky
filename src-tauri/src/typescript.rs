@@ -227,6 +227,7 @@ fn generate() -> String {
     types.visit::<nuzky_core::style::StyleTimelineResult>();
     types.visit::<nuzky_mcp::style::TimelinePlan>();
     types.visit::<nuzky_mcp::templates::TemplateInfo>();
+    types.visit::<nuzky_core::templates::TemplatePictures>();
     types.visit::<nuzky_mcp::templates::TemplatePlan>();
     types.visit::<nuzky_mcp::templates::EmptyClip>();
     types.visit::<nuzky_mcp::templates::SharePlan>();

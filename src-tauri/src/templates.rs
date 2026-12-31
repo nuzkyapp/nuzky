@@ -34,10 +34,9 @@ pub async fn list_templates() -> CmdResult<Vec<TemplateInfo>> {
     blocking(|| Ok(templates::list())).await
 }
 
-/// The picture of a template's card as a data URL; `None` when it cannot be drawn.
 #[tauri::command]
-pub async fn template_poster(app: AppHandle, id: String) -> CmdResult<Option<String>> {
-    blocking(move || core::poster(&app.state::<AppState>().library, &id).map_err(err)).await
+pub async fn template_pictures(app: AppHandle, id: String) -> CmdResult<core::TemplatePictures> {
+    blocking(move || core::pictures(&app.state::<AppState>().library, &id).map_err(err)).await
 }
 
 /// What saving the project at `path` as a template would keep and leave out.

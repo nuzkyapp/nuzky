@@ -103,7 +103,7 @@ export function FiltersTab() {
         </>
       )}
       <section className="flex flex-col gap-2" aria-label="Filters">
-        <Heading title="Filters">
+        <Heading title={team ? "Built in" : "Filters"}>
           <GalleryLink />
         </Heading>
         <div className={GRID}>
@@ -269,7 +269,7 @@ function Luts({ target, team }: { target: Target; team?: TeamView }) {
   return (
     <section className="flex flex-col gap-2" aria-label="LUTs">
       {team ? (
-        <OwnHead title="Your LUTs" count={luts.length} shown={shown} onToggle={toggle}>
+        <OwnHead title="Your filters" count={luts.length} shown={shown} onToggle={toggle}>
           {shown && importButton}
         </OwnHead>
       ) : (

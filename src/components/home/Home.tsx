@@ -102,7 +102,7 @@ import { ended, forgetLeft, hasTeams, listedIn, loadTeamItems, openTeamHome, tea
 import { openNewTeam, teamDialogOpen } from "../../lib/teamHome";
 import { HomeTeamSwitcher } from "../TeamSwitcher";
 import { ItemPane, closeItem } from "../team/ItemPane";
-import { TeamHome } from "../team/TeamHome";
+import { TeamHome, TeamTemplates, useTeamTemplates } from "../team/TeamHome";
 import { TeamMark } from "../team/TeamMark";
 
 type MenuState = { items: MenuEntry[]; at: { x: number; y: number; align?: "start" | "end"; above?: boolean }; label: string; keyboard: boolean; back: HTMLElement | null; /** The card it acts on. */ target?: string };
@@ -714,8 +714,31 @@ function LeftTeams({ projects }: { projects: LibraryProject[] }) {
 
 /** No video for the team yet: its templates to start from, or an empty one. */
 function TeamFirstRun({ team }: { team: Team }) {
-  const templates = useTeams((s) => s.items[team.id]?.some(({ item }) => item.kind === "template"));
+  const view = useTeams((s) => teamOf(s.view, team.id));
+  const items = useTeams((s) => s.items[team.id]);
+  const all = useTeamTemplates(team.id);
+  const templates = items?.filter(({ item }) => item.kind === "template") ?? [];
   useEffect(() => void loadTeamItems(team.id), [team.id]);
+  if (view && templates.length > 0)
+    return (
+      <div className="flex flex-col gap-5">
+        <div className="flex items-end gap-4">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <h2 className="text-[17px] font-semibold text-fg">{`Start your first ${team.name} video`}</h2>
+            <p className="text-[13px] text-muted">Pick a template and put your videos in. Only you see them.</p>
+          </div>
+          <Button pill onClick={() => void pickVideosForNewProject()} className="h-[34px] shrink-0 px-4">
+            <Film size={16} /> Open a video…
+          </Button>
+        </div>
+        <TeamTemplates view={view} entries={templates.slice(0, 6)} templates={all} />
+        {templates.length > 6 && (
+          <button type="button" onClick={() => openTeamHome(team.id, "templates")} className="self-start text-[13px] font-medium text-accent hover:underline">
+            {`Show all ${templates.length}`}
+          </button>
+        )}
+      </div>
+    );
   return (
     <div className="mx-auto flex max-w-[460px] flex-col items-center gap-5 pt-24 text-center">
       <TeamMark name={team.name} className="size-11 rounded-[11px] text-[20px]" />
@@ -724,12 +747,7 @@ function TeamFirstRun({ team }: { team: Team }) {
         <p className="text-[13px] text-muted">The ones you make here follow its style, and its logos and music are at hand. Only you see them.</p>
       </div>
       <div className="flex gap-2">
-        {templates && (
-          <Button variant="primary" pill onClick={() => openTeamHome(team.id, "templates")} className="h-[34px] px-4">
-            <LayoutTemplate size={16} /> Start from a template
-          </Button>
-        )}
-        <Button variant={templates ? "secondary" : "primary"} pill onClick={() => void pickVideosForNewProject()} className="h-[34px] px-4">
+        <Button variant="primary" pill onClick={() => void pickVideosForNewProject()} className="h-[34px] px-4">
           <Film size={16} /> Open a video…
         </Button>
       </div>

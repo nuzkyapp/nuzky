@@ -385,7 +385,7 @@ export function StorageCard({ view: { team, sync } }: { view: TeamView }) {
           Open Trash
         </Button>
         <Button pill onClick={() => useTeams.setState({ tab: "largest", item: null })} className={SMALL}>
-          See the largest
+          See what takes space
         </Button>
       </div>
     </section>

@@ -8,7 +8,7 @@ import { openAi } from "./plugins";
 import { emptyShots, planFill } from "./shots";
 import { undoAction, useEditor, toast, showError as failed } from "./store";
 import { TRASH } from "./system";
-import type { EmptyClip, TemplateInfo } from "./types";
+import type { EmptyClip, TemplateInfo, TemplatePictures } from "./types";
 
 // Templates: finished projects kept as their format (docs/INTERACTION.md, Templates). A template also carries the rules
 // of a video the project was cut like, which lib/template.ts measures.
@@ -21,7 +21,7 @@ interface TemplatesState {
   /** null until read; the user's own first. */
   list: TemplateInfo[] | null;
   /** Card pictures by template id, with the version of the template they show; `url` null for one that cannot be drawn. */
-  posters: Record<string, { version: number; url: string | null }>;
+  posters: Record<string, { version: number } & TemplatePictures>;
   /** The template a project is being made of. */
   opening: string | null;
   /** Its card's name is being typed. */
@@ -49,9 +49,9 @@ export function loadPoster({ id, modifiedMs }: Pick<TemplateInfo, "id" | "modifi
   if (useTemplates.getState().posters[id]?.version === modifiedMs || loading.has(key)) return;
   loading.add(key);
   api
-    .templatePoster(id)
-    .catch(() => null)
-    .then((url) => useTemplates.setState((s) => ({ posters: { ...s.posters, [id]: { version: modifiedMs, url } } })))
+    .templatePictures(id)
+    .catch(() => ({ urls: [], drawn: false }))
+    .then((pictures) => useTemplates.setState((s) => ({ posters: { ...s.posters, [id]: { version: modifiedMs, ...pictures } } })))
     .finally(() => loading.delete(key));
 }
 

@@ -49,7 +49,7 @@ function AudioItem({ asset }: { asset: Asset }) {
               Missing
             </span>
           ) : silent ? (
-            <span className="block text-[12px] leading-[14px] text-warn">Missing song, plays silence</span>
+            <span className="block truncate text-[12px] leading-[14px] text-warn">Missing song</span>
           ) : job?.status === "running" ? (
             <ProgressBar value={job.progress} label={job.label} className="mt-1" />
           ) : (
@@ -79,7 +79,7 @@ function AudioItem({ asset }: { asset: Asset }) {
         <span className="tabular shrink-0 text-[12px] text-muted">{formatDuration(asset.durationUs)}</span>
       )}
       {/* Shown on hover or focus. */}
-      <div className="flex shrink-0 items-center gap-1 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100">
+      <div className={`items-center gap-1 ${silent ? "hidden shrink-0 group-focus-within:flex group-hover:flex" : "flex shrink-0 opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"}`}>
         <button
           type="button"
           aria-label={`Remove ${asset.name}`}

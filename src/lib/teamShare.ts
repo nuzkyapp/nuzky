@@ -35,7 +35,7 @@ export const PLURAL: Record<TeamItemKind, string> = {
   "youtube-song": "songs",
   template: "templates",
   font: "fonts",
-  lut: "LUTs",
+  lut: "filters",
 };
 
 export const nameOf = ({ names, kind }: ToShare) => (names.length === 1 ? names[0] : `${names.length} ${PLURAL[kind]}`);

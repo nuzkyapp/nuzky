@@ -4,11 +4,12 @@ import { api } from "../../lib/api";
 import { formatLength } from "../../lib/time";
 import { KIND, change, creditOf, cutOf, durationOf, formatOf, itemState, needsNet, pixels, renameItem, replaceFile, replaceable, ruleWords, teamBlocked, teamSize, trashItem, useAnswer, useTeamHome } from "../../lib/teamHome";
 import { asAccount, teamOf, useTeams } from "../../lib/teams";
-import { loadPoster, useTemplates } from "../../lib/templates";
+import { loadPoster } from "../../lib/templates";
+import { TemplatePicture } from "../templates/TemplatePicture";
 import { useSounds } from "../../lib/sounds";
 import { ON_THIS_COMPUTER } from "../../lib/system";
 import type { TeamEntry, TeamRevision, TeamView } from "../../lib/types";
-import { Button, FadeImg, IconButton } from "../ui";
+import { Button, IconButton } from "../ui";
 import { valueName, valueText } from "./values";
 import { CaptionSwatch, ItemPicture, LookMark, openItem, playItem } from "./items";
 import { NameInput, PersonMark, dayOf } from "./parts";
@@ -116,7 +117,7 @@ function Preview({ view, entry }: { view: TeamView; entry: TeamEntry }) {
         <ItemPicture entry={entry} />
       </div>
     );
-  if (item.kind === "template") return <TemplatePicture entry={entry} box={box} />;
+  if (item.kind === "template") return <TemplateBox entry={entry} box={box} />;
   if (item.kind === "caption-style")
     return (
       <div className={`${box} h-24`}>
@@ -138,15 +139,14 @@ function Preview({ view, entry }: { view: TeamView; entry: TeamEntry }) {
   );
 }
 
-function TemplatePicture({ entry, box }: { entry: TeamEntry; box: string }) {
+function TemplateBox({ entry, box }: { entry: TeamEntry; box: string }) {
   const id = `team:${entry.item.id}`;
-  const url = useTemplates((s) => s.posters[id]?.url);
   const version = Date.parse(entry.item.updatedAt);
   const here = entry.file === "here";
   useEffect(() => {
     if (here) loadPoster({ id, modifiedMs: version });
   }, [id, version, here]);
-  return <div className={`${box} h-[194px]`}>{url && <FadeImg src={url} alt="" draggable={false} className="absolute inset-0 h-full w-full object-contain" />}</div>;
+  return <div className={`${box} h-[194px]`}><div className="absolute inset-0"><TemplatePicture id={id} /></div></div>;
 }
 
 function Fact({ label, children }: { label: string; children: ReactNode }) {

@@ -40,6 +40,7 @@ pub mod team;
 pub mod team_sync;
 pub mod teams;
 pub mod telemetry;
+mod template_picture;
 pub mod templates;
 pub mod terminal;
 pub mod thumbs;

@@ -1,5 +1,5 @@
 import { useState, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
-import { AlertTriangle, History, Pencil, RotateCw, SquareArrowOutUpRight, Trash2, Undo2, WifiOff } from "lucide-react";
+import { AlertTriangle, History, Home, Pencil, RotateCw, Trash2, Undo2, WifiOff } from "lucide-react";
 import { api } from "../../lib/api";
 import { changeTeam, trashTeamItem } from "../../lib/teamItems";
 import { openTeamHome, type TeamTab } from "../../lib/teams";
@@ -32,7 +32,7 @@ export function TeamHead({ team, entries, kind, children, className = "" }: { te
           <span className="ml-auto flex shrink-0 items-center gap-1">
             {children}
             <IconButton quiet label={`Open ${name}'s ${TAB_NAMES[tab]} in Team home`} className="-mr-1 h-6 w-6" onClick={() => openTeamHome(id, tab)}>
-              <SquareArrowOutUpRight size={14} />
+              <Home size={14} />
             </IconButton>
           </span>
         </LockReason.Provider>
@@ -93,7 +93,7 @@ type Opened = { entry: TeamEntry; use: MenuEntry | null; at: { x: number; y: num
 const focusIn = (box: Element | null | undefined) => requestAnimationFrame(() => box?.querySelector<HTMLElement>("button")?.focus({ preventScroll: true }));
 
 /**
- * The menu of a team's things in a panel: using one, Rename (F2), Earlier versions and Move to trash, which change the
+ * The menu of a team's things in a panel: using one, Rename (F2), Earlier versions and Move to Trash, which change the
  * team's library and no video. `field` is where the new name is typed; `on` gives a tile or a row its keys.
  */
 export function useTeamMenu(team: TeamView) {
@@ -139,7 +139,7 @@ export function useTeamMenu(team: TeamView) {
     { label: "Earlier versions", icon: <History size={14} />, run: () => openTeamHome(id, TAB[entry.item.kind], entry.item.id) },
     "separator",
     {
-      label: "Move to trash",
+      label: "Move to Trash",
       icon: <Trash2 size={14} />,
       danger: true,
       run: () => {

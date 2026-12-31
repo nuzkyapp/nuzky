@@ -149,7 +149,7 @@ export async function changeTeam(team: string, run: (account: string) => Promise
 export async function trashTeamItem(team: TeamView, { item }: TeamEntry) {
   const move = (away: boolean) => changeTeam(team.team.id, (account) => api.teamTrashItems(account, team.team.id, [item.id], away));
   if (await move(true))
-    toast({ kind: "info", text: ended(`Moved ${item.name} to the trash of ${team.team.name}`), detail: "Videos that use it keep it. It can come back for 30 days.", action: { label: "Undo", run: () => void move(false) } });
+    toast({ kind: "info", text: ended(`Moved ${item.name} to the Trash of ${team.team.name}`), detail: "Videos that use it keep it. It can come back for 30 days.", action: { label: "Undo", run: () => void move(false) } });
 }
 
 const OWN = "nuzky.teamOwn";

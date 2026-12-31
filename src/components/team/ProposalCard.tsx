@@ -5,6 +5,7 @@ import { decideProposal, undoProposal } from "../../lib/teamWatch";
 import { loadTeamStyle, teamOf, useTeams } from "../../lib/teams";
 import type { TeamStyleChange } from "../../lib/types";
 import { Button, LockReason } from "../ui";
+import { valueName, valueText } from "./values";
 
 const headings = (changes: TeamStyleChange[]) => [...new Set(changes.map((c) => (c.after ?? c.before)?.name).filter(Boolean))].join(", ");
 
@@ -29,7 +30,7 @@ export function ProposalCard({ item }: { item: Extract<ChatItem, { kind: "teamSt
     // The button pressed is gone; the keyboard goes on from what took its place.
     requestAnimationFrame(() => document.activeElement === document.body && box.current?.querySelector("button")?.focus({ preventScroll: true }));
   };
-  const said = (c: TeamStyleChange, text: string) => (c.kind === "setting" ? `${(c.after ?? c.before)!.name}: ${text}` : text);
+  const said = (c: TeamStyleChange, text: string) => (c.kind === "setting" ? `${valueName((c.after ?? c.before)!.name)}: ${valueText((c.after ?? c.before)!.name, text)}` : text);
   const look = "flex flex-col gap-2 rounded-[10px] border border-white/[.04] bg-white/[.04] p-3";
   // It is about the team's style, not the video, so an agent's run does not lock it.
   if (decided || (known && !waiting) || !member) {
@@ -50,7 +51,7 @@ export function ProposalCard({ item }: { item: Extract<ChatItem, { kind: "teamSt
         </div>
         {accepted && (
           <p className="pl-[23px] text-[12px] leading-[17px] text-muted [overflow-wrap:anywhere]">
-            {changes.map((c) => (c.after ? said(c, c.after.text) : `Removed: ${c.before?.text}`)).join(" ")} From now on the AI follows it for everyone.
+            {changes.map((c) => (c.after ? said(c, c.after.text) : `Removed: ${said(c, c.before?.text ?? "")}`)).join(" ")} From now on the AI follows it for everyone.
           </p>
         )}
       </div>
