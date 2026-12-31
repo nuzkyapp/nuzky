@@ -63,7 +63,7 @@ test("production refuses to start without a secret", async () => {
   assert.match(output, /AUTH_SECRET is not set/);
 });
 
-test("the server refuses to start with Sign in with Apple set up halfway or with a key that is none", async () => {
+test("the server refuses to start with Sign in with Apple or the bucket set up halfway, or with a key that is none", async () => {
   const env = {
     BASE_URL: "https://account.nuzky.app",
     AUTH_SECRET: "x".repeat(32),
@@ -79,6 +79,10 @@ test("the server refuses to start with Sign in with Apple set up halfway or with
   const badKey = await start({ ...env, APPLE_KEY_ID: "KEY", APPLE_PRIVATE_KEY: "not a key" });
   assert.equal(badKey.code, 1);
   assert.match(badKey.output, /APPLE_PRIVATE_KEY is not the text/);
+  const { APPLE_CLIENT_ID: _client, APPLE_TEAM_ID: _team, ...withoutApple } = env;
+  const halfBucket = await start({ ...withoutApple, R2_BUCKET: "nuzky-teams" });
+  assert.equal(halfBucket.code, 1);
+  assert.match(halfBucket.output, /R2_ACCOUNT_ID, R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY not set/);
 });
 
 test("the container's health check writes nothing to the database", async () => {

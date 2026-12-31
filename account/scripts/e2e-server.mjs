@@ -22,7 +22,9 @@ const { values } = parseArgs({
     "unverified-ttl-seconds": { type: "string" },
     "telemetry-retention-seconds": { type: "string" },
     "admin-emails": { type: "string" },
+    "team-limit-bytes": { type: "string" },
     "no-apple": { type: "boolean" },
+    "no-files": { type: "boolean" },
   },
 });
 
@@ -31,11 +33,13 @@ function fail(message) {
   process.exit(1);
 }
 
-if (!values.data) fail("Usage: node account/scripts/e2e-server.mjs --data <dir> [--port <port>] [--no-apple]");
+if (!values.data) fail("Usage: node account/scripts/e2e-server.mjs --data <dir> [--port <port>] [--no-apple] [--no-files]");
 if (!existsSync(serverScript)) fail(`${serverScript} is missing. Run npm ci and npm run build in account/ first.`);
 
 const dataDir = path.resolve(values.data);
 const mailDir = path.join(dataDir, "mail");
+const filesDir = path.join(dataDir, "bucket");
+rmSync(filesDir, { recursive: true, force: true });
 mkdirSync(mailDir, { recursive: true });
 for (const name of ["account.db", "account.db-wal", "account.db-shm", "telemetry.db", "telemetry.db-wal", "telemetry.db-shm"])
   rmSync(path.join(dataDir, name), { force: true });
@@ -79,10 +83,11 @@ const env = {
   MAIL_TRANSPORT: "file",
   MAIL_DIR: mailDir,
   PWNED_PASSWORDS_URL: google.url,
+  ...(values["no-files"] ? {} : { TEAM_FILES_DIR: filesDir }),
   NEXT_TELEMETRY_DISABLED: "1",
 };
 for (const [flag, value] of Object.entries(values))
-  if (!["data", "port", "no-apple"].includes(flag)) env[flag.toUpperCase().replaceAll("-", "_")] = value;
+  if (!["data", "port", "no-apple", "no-files"].includes(flag)) env[flag.toUpperCase().replaceAll("-", "_")] = value;
 
 const server = spawn(process.execPath, [serverScript], { cwd: path.dirname(serverScript), env, stdio: ["ignore", "pipe", "pipe"] });
 server.stdout.pipe(process.stderr);

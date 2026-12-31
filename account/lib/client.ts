@@ -29,6 +29,11 @@ const MESSAGES: Record<string, string> = {
   TOO_MANY_ATTEMPTS: "Too many wrong codes. Ask for a new one.",
   SESSION_NOT_FRESH: "For your safety, sign in again first.",
   PASSWORD_ALREADY_SET: "Your account already has a password. Reload the page to change it.",
+  INVITE_GONE: "This invitation no longer works. Ask whoever sent it for a new one.",
+  ALREADY_MEMBER: "You are already in this team.",
+  BLOCKED: "This account can't join teams.",
+  LAST_ADMIN: "You're the only admin of a team with other people. Hand it over or delete it first.",
+  MAIL_FAILED: "We couldn't send the email. Try again in a moment.",
   invalid_signature: "This sign-in page has expired. Go back to Nuzky and start signing in again.",
 };
 
