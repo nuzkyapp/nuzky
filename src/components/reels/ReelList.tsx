@@ -179,7 +179,7 @@ function Cards({ list, current }: { list: ReelCandidate[]; current: string | nul
   };
 
   return (
-    <div ref={grid} role="listbox" aria-label="Reels" onKeyDown={onKey} className="grid min-h-0 flex-1 auto-rows-min grid-cols-[repeat(auto-fill,minmax(320px,1fr))] gap-2 overflow-y-auto p-2 pt-0">
+    <div ref={grid} role="listbox" aria-label="Reels" onKeyDown={onKey} className="grid min-h-0 flex-1 auto-rows-min grid-cols-[repeat(auto-fill,minmax(320px,1fr))] [@media(max-height:820px)]:grid-cols-[repeat(auto-fill,minmax(290px,1fr))] gap-2 overflow-y-auto p-2 pt-0">
       {list.map((c, i) => (
         <Card key={c.id} c={c} current={c.id === current} tabbable={i === at} stale={moved(c, words)} />
       ))}

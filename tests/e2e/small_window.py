@@ -199,8 +199,23 @@ def small_window(r):
     toast(r, READ)
     r.shot('ai-error')
     audit(r, 'the AI docked, with an error')
-    over = r.s.run("""const box = (q) => document.querySelector(q).getBoundingClientRect(); return box('[data-toast]').bottom <= box('[data-preview-frame]').top""")
+    over = r.s.run("""const box = (q) => document.querySelector(q).getBoundingClientRect(); return box('[data-toast]:not([hidden])').bottom <= box('[data-preview-frame]').top""")
     r.check('the video makes room for the error', over)
+    # Beside the panel in each of its places, the error keeps to the preview's column and stays readable.
+    beside = """const box = (q) => document.querySelector(q).getBoundingClientRect(), t = box('[data-toast]:not([hidden])'), p = box('section[aria-label=Preview]');
+        return [t.left >= p.left && t.right <= p.right && t.height <= 60, t.left, t.right, p.left, p.right]"""
+    r.s.run('window.__nuzky.reels.setState({open: true})')
+    time.sleep(0.5)
+    found = r.s.run(beside)
+    r.check('choosing reels, with the AI in the shared column, the error stays beside it', found[0], found)
+    r.s.run('window.__nuzky.reels.setState({open: false})')
+    resize(r, 1280, 680)
+    for place in ('left', 'right'):
+        r.s.run('window.__nuzky.dock.setState({mode: arguments[0]})', place)
+        time.sleep(0.5)
+        found = r.s.run(beside)
+        r.check(f'at 1280 x 680 with the AI docked {place}, the error stays over the preview', found[0], found)
+    resize(r, 1024, 640)
     set_ai(r, False)
     r.s.run('window.__nuzky.store.setState({exportOpen: true})')
     time.sleep(0.6)

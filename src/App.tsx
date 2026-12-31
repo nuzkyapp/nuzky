@@ -817,6 +817,8 @@ export default function App() {
   const overLibrary = !(small && dock.libraryInline) && (dock.placed || (small && libraryOpen));
   const overPreview = small && !home && !introRuns && !overLibrary;
   const previewLeft = MARGIN + RAIL + GAP + (dock.libraryInline ? panes.library + GAP : 0);
+  const shared = dock.open && dock.mode === "inspector";
+  const besidePreview = (side && dock.mode === "right" ? GAP : MARGIN) + (reels && !shared ? 0 : panes.inspector + GAP);
   const editorLeft = dock.open && dock.mode === "left" ? dock.width + MARGIN : 0;
   return (
     <>
@@ -852,7 +854,7 @@ export default function App() {
         bottom={home || !overLibrary ? 18 : panes.timeline + 18}
         left={home ? 268 : introRuns ? MARGIN + 12 : editorLeft + (overPreview ? previewLeft + 4 : !overLibrary ? MARGIN + HEADER_COL + 12 : dock.libraryInline ? 18 : MARGIN + RAIL + GAP + 12)}
         height={home ? win.h - bar : overLibrary || overPreview ? win.h - bar - GAP - MARGIN - panes.timeline : panes.timeline}
-        room={overPreview ? win.w - column - (dock.open && dock.mode !== "left" && dock.mode !== "float" ? GAP : MARGIN) - (reels ? 0 : panes.inspector + GAP) - editorLeft - previewLeft - 8 : home || !overLibrary ? undefined : panes.library + (dock.libraryInline ? RAIL + GAP : 0) - 24}
+        room={overPreview ? win.w - column - previewLeft - besidePreview - 8 : home || !overLibrary ? undefined : panes.library + (dock.libraryInline ? RAIL + GAP : 0) - 24}
       />
       <DisabledHint />
       <Tooltip />

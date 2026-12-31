@@ -127,9 +127,9 @@ export function LeftPanel({ width, max, folded, over, railBelow, onResize, onRes
       </aside>
     </div>
   );
-  if (reels) return instead("Reel", "Go back to Video first", <AiLock><ReelTrim /></AiLock>);
-  if (cover) return instead("Cover frames", "Finish the cover first", <CoverFrames format={cover} />);
-  if (voiceover) return instead("Voiceover", "Close the voiceover first", <AiLock><VoiceoverPanel /></AiLock>);
+  if (reels) return instead("Reel", "Leave reels first.", <AiLock><ReelTrim /></AiLock>);
+  if (cover) return instead("Cover frames", "Close the cover editor first.", <CoverFrames format={cover} />);
+  if (voiceover) return instead("Voiceover", "Close the voiceover first.", <AiLock><VoiceoverPanel /></AiLock>);
 
   const shown = !folded || open;
   const choose = (id: PanelTab, keyboard: boolean) => {
