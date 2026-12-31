@@ -48,7 +48,7 @@ export function askModel(error: string): Promise<{ anyModel: boolean } | null> {
           text: `Use ${choiceLabel(better)}`,
           isPreferred: true,
           onPress: () => {
-            setSettings({ speechModel: better });
+            setSettings({ speechModel: better, speechModelChosen: true });
             resolve({ anyModel: false });
           },
         },

@@ -47,6 +47,8 @@ export type SpeechModels = {
   models: { id: string; label: string; bytes: number; kept: number; installed: boolean; needsGb: number | null; wordsWrong: number | null }[];
   /** The model for this phone and the spoken language. */
   recommended: string;
+  /** The model captions use until the user picks one: the recommended one, or a more accurate one already on this phone. */
+  automatic: string;
   voiceDetector: { bytes: number; installed: boolean };
   /** Null for a language without a word timing model. */
   wordTiming: { bytes: number; installed: boolean } | null;

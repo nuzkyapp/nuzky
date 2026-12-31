@@ -113,7 +113,7 @@ export default function CaptionsModel() {
                   accessibilityState={{ selected: on, disabled: running || !!lacks }}
                   accessibilityLabel={[choice.label, detail, facts].filter(Boolean).join(', ')}
                   disabled={running}
-                  onPress={() => (lacks ? sayWhy(`${lacks}.`) : setSettings({ speechModel: choice.id }))}
+                  onPress={() => (lacks ? sayWhy(`${lacks}.`) : setSettings({ speechModel: choice.id, speechModelChosen: true }))}
                   style={styles.pick}>
                   <View style={[styles.radio, on && styles.radioOn]}>{on && <Check size={12} color={color.accent} strokeWidth={3} />}</View>
                   <View style={styles.choiceText}>

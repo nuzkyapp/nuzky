@@ -102,10 +102,19 @@ fn models(language: &str) -> Value {
             })
         }).collect::<Vec<_>>(),
         "recommended": speech_models::recommended(language),
+        "automatic": automatic(language),
         "voiceDetector": sizes(VAD_MODEL, VAD_INTEGRITY.size),
         "wordTiming": align_model(language).map(|model| sizes(model.file, model.size)),
         "timingInstalled": ALIGN_MODELS.iter().all(|model| kept(&dir.join(model.file), model.size) == model.size),
     })
+}
+
+/// The model captions use until the user picks one: the recommended one, or a more accurate one already on the phone that fits its memory.
+fn automatic(language: &str) -> &'static str {
+    let recommended = speech_models::recommended(language);
+    let fitting = MODELS.iter().rev().filter(|(.., file)| platform::lacks_memory(file.size).is_none());
+    let mut ids = fitting.map(|(id, ..)| *id);
+    ids.find(|id| *id == recommended || speech_models::missing(id) == 0).unwrap_or(recommended)
 }
 
 /// Downloads speech model `model` and what recognising `language` needs beside it, the word timing model only with

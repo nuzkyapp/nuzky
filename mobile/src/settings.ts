@@ -42,6 +42,8 @@ export type Settings = {
   /** The user edits alone, also with an AI connected, until they pick one again. */
   justMe: boolean;
   speechModel: string;
+  /** The user picked the captions model; until then it follows what suits this phone and the language. */
+  speechModelChosen: boolean;
   /** The language spoken in the videos as Whisper names it, or `auto`. */
   speechLanguage: string;
   /** The user chose that language; before Dec 2026 the phone's was kept as if they had. */
@@ -107,6 +109,7 @@ const DEFAULTS: Settings = {
   gesturesTried: false,
   justMe: false,
   speechModel: 'small',
+  speechModelChosen: false,
   speechLanguage: 'auto',
   speechLanguageChosen: false,
   exactTiming: true,
@@ -151,7 +154,8 @@ function keptLanguage({ speechLanguage, speechLanguageChosen }: Partial<Settings
 function read(): Settings {
   try {
     const kept = JSON.parse(file().textSync());
-    return { ...DEFAULTS, ...kept, speechLanguage: keptLanguage(kept), layouts: readLayouts(kept.layouts), skinTone: skinTone(kept.skinTone) };
+    const speechModelChosen = kept.speechModelChosen ?? (kept.speechModel ?? DEFAULTS.speechModel) !== DEFAULTS.speechModel;
+    return { ...DEFAULTS, ...kept, speechModelChosen, speechLanguage: keptLanguage(kept), layouts: readLayouts(kept.layouts), skinTone: skinTone(kept.skinTone) };
   } catch {
     return DEFAULTS;
   }
