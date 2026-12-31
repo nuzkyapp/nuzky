@@ -305,9 +305,9 @@ fn watch_idle(share: Arc<Share>) {
     }
 }
 
-struct Request {
-    method: String,
-    path: String,
+pub(crate) struct Request {
+    pub method: String,
+    pub path: String,
     query: String,
     headers: Vec<(String, String)>,
     /// What came after the head in the first read: the start of the body.
@@ -315,7 +315,7 @@ struct Request {
 }
 
 impl Request {
-    fn header(&self, name: &str) -> Option<&str> {
+    pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
 
@@ -332,7 +332,7 @@ impl Request {
     }
 }
 
-fn read_head(stream: &mut TcpStream) -> Option<Request> {
+pub(crate) fn read_head(stream: &mut TcpStream) -> Option<Request> {
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
     let end = loop {

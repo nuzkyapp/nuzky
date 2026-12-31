@@ -40,7 +40,7 @@ tauri = { version = "2.12.1", features = [] }
 tauri-plugin-dialog = "2.8.1"
 tauri-plugin-opener = "2.7.0"
 tauri-plugin-updater = "2.14.0"
-tungstenite = "0.30"
+ring = "0.17.14"
 semver = "1.0.28"
 png = "0.18"
 base64 = "0.23"
