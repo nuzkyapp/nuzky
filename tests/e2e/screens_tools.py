@@ -90,7 +90,7 @@ def screens_tools(r):
     r.check('Suggest lands on Apply in Transcript', landed, r.s.run('return document.activeElement?.outerHTML.slice(0, 120)'))
     shots(r, 'zooms-found')
 
-    r.s.call(f"window.__nuzky.api.soundAdd('nuzky:dancing', 0, {ST}.snap.sessionEpoch).then((s) => {ST}.setSnap(s))")
+    r.s.call(f"window.__nuzky.api.soundAdd('nuzky:dancing', 0, false, {ST}.snap.sessionEpoch).then((s) => {ST}.setSnap(s))")
     wait(lambda: any(t['kind'] == 'audio' and t['clips'] for t in r.state()['tracks']), 20)
     show(r)
     time.sleep(1.5)

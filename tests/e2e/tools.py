@@ -166,7 +166,7 @@ def tools(r):
             reframe['state'] == 'Needs the face model' and reframe['action'] == 'Download' and not reframe['disabled']
             or reframe['disabled'], reframe)
 
-    r.s.call(f"window.__nuzky.api.soundAdd('nuzky:dancing', 0, {ST}.snap.sessionEpoch).then((s) => {ST}.setSnap(s))")
+    r.s.call(f"window.__nuzky.api.soundAdd('nuzky:dancing', 0, false, {ST}.snap.sessionEpoch).then((s) => {ST}.setSnap(s))")
     song = wait(lambda: next((c['id'] for t in r.state()['tracks'] if t['kind'] == 'audio' for c in t['clips']), None), 20)
     open_tools(r)
     r.check('Cut to beat offers Run once a song is on a music track', wait(lambda: row(r, 'beat')['action'] == 'Run' and not row(r, 'beat')['disabled'], 10), row(r, 'beat'))
