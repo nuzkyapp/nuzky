@@ -27,7 +27,11 @@ pub fn preview_project(path: &Path, cache: &Path, stop: &AtomicBool) -> Result<(
 
 /// The asset of the project that already is the library's sound `id`, which adding it again places another clip of.
 pub fn existing(project: &Project, id: &str) -> Option<String> {
-    sounds::existing(&project.assets, id).map(|a| a.id.clone())
+    existing_in(&project.assets, id)
+}
+
+pub(crate) fn existing_in(assets: &[Asset], id: &str) -> Option<String> {
+    sounds::existing(assets, id).map(|a| a.id.clone())
 }
 
 /// The edits that add a sound at `start_us` on a sound track as one undo step: a clip of the project's `existing`

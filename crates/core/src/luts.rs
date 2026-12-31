@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 use crate::thumbs;
 
 /// A LUT of the library and the name it was imported under.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct LutInfo {
     pub id: String,

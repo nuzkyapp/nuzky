@@ -15,7 +15,7 @@ pub mod editors;
 pub mod elevenlabs;
 pub mod enhance;
 mod findings;
-mod fonts;
+pub mod fonts;
 pub mod foresight;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod gallery_author;

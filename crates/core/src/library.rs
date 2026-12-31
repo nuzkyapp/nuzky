@@ -14,7 +14,7 @@ use base64::Engine as _;
 use nuzky_engine::Project;
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::media::VideoDecoder;
-use nuzky_engine::model::{Asset, Thumbnail, ThumbnailFormat};
+use nuzky_engine::model::{Asset, ProjectTeam, Thumbnail, ThumbnailFormat};
 use nuzky_engine::render::{Renderer, Wait};
 use nuzky_engine::thumbnail::ImageKind;
 use nuzky_session::Expect;
@@ -93,6 +93,11 @@ pub struct Entry {
     pub draft_modified_ms: Option<i64>,
     /// How many timelines it has; the length and size are those of the open one.
     pub timelines: usize,
+    /// The team the video is made for; none for a personal one.
+    pub team: Option<ProjectTeam>,
+    /// The account signed in is not in that team, or nobody is: the project lists among the personal ones, with a note
+    /// of the team it was for.
+    pub team_left: bool,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -387,6 +392,7 @@ impl Library {
         let (index, notice) = self.shown_index();
         let projects_dir = key(&store::projects_dir());
         let mut projects = Vec::new();
+        let teams = nuzky_mcp::team_library::teams().unwrap_or_default();
         for path in self.paths(&index) {
             let path_key = key(&path);
             let Ok(meta) = std::fs::metadata(&path) else { continue };
@@ -451,6 +457,8 @@ impl Library {
                 error: None,
                 draft_modified_ms: project.imported.as_ref().map(|i| i.modified_ms),
                 imported_from: project.imported.map(|i| i.path),
+                team_left: project.team.as_ref().is_some_and(|named| !teams.iter().any(|team| team.id == named.id)),
+                team: project.team,
             });
         }
         projects.sort_by_key(|p| std::cmp::Reverse(p.modified_ms));

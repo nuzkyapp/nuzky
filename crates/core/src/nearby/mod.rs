@@ -5,7 +5,7 @@
 //! media (`carry`) and becomes one undo step where it arrives, so what was there stays in Versions. Files wait in
 //! `nearby` of the data folder until all of a project is there, and go on where they stopped.
 
-mod carry;
+pub(crate) mod carry;
 mod computer;
 mod phone;
 mod plan;

@@ -256,7 +256,7 @@ fn looks(body: &Value) -> Vec<(What, PathBuf, String)> {
 type Fonts = Arc<Vec<(String, PathBuf)>>;
 
 /// The families and files of the fonts the person added themselves, not those of the system.
-fn installed_fonts() -> Fonts {
+pub(crate) fn installed_fonts() -> Fonts {
     static FONTS: Mutex<Option<(u64, Fonts)>> = Mutex::new(None);
     let version = nuzky_engine::text::fonts_version();
     let mut known = FONTS.lock().unwrap();

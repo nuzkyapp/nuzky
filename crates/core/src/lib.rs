@@ -37,6 +37,8 @@ pub mod style;
 pub mod style_form;
 pub mod sync;
 pub mod team;
+pub mod team_sync;
+pub mod teams;
 pub mod telemetry;
 pub mod templates;
 pub mod thumbs;
