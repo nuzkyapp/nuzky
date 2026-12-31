@@ -190,6 +190,20 @@ pub struct Library {
 }
 
 impl Library {
+    /// As the account `subject` sees it: what others changed here waits aside.
+    fn of(mut self, subject: Option<String>) -> Self {
+        (self.pending, self.others) =
+            self.pending.into_iter().partition(|change| change.by.is_none() || change.by == subject);
+        self.subject = subject;
+        self
+    }
+
+    /// As its file keeps it, with the changes of every account.
+    fn whole(mut self) -> Self {
+        self.pending.append(&mut self.others);
+        self
+    }
+
     /// The hashes of the files its items and changes name, those in the trash too.
     pub fn files(&self) -> HashSet<&str> {
         let items = self.items.iter().filter_map(|item| item.sha256.as_deref());
@@ -414,11 +428,8 @@ pub fn library(team: &str) -> Result<Library> {
     let folder = folder(team)?;
     let index = index()?;
     ensure!(index.teams.iter().any(|known| known.id == team), NOT_A_MEMBER);
-    let mut library: Library = nuzky_session::read_settings(&folder.join("library.json"), "The team's library")?;
-    (library.pending, library.others) =
-        library.pending.into_iter().partition(|change| change.by.is_none() || change.by == index.subject);
-    library.subject = index.subject;
-    Ok(library)
+    let library: Library = nuzky_session::read_settings(&folder.join("library.json"), "The team's library")?;
+    Ok(library.of(index.subject))
 }
 
 /// Changes the team's library in one step and returns what `change` does.
@@ -435,9 +446,7 @@ pub(crate) fn update_locked<T>(team: &str, change: impl FnOnce(&mut Library) -> 
     if library != before {
         let folder = folder(team)?;
         fs::create_dir_all(&folder).context(UNWRITABLE)?;
-        let others = std::mem::take(&mut library.others);
-        library.pending.extend(others);
-        nuzky_session::write_json_atomic(&folder.join("library.json"), &library).context(UNWRITABLE)?;
+        nuzky_session::write_json_atomic(&folder.join("library.json"), &library.whole()).context(UNWRITABLE)?;
     }
     Ok(out)
 }
@@ -693,4 +702,38 @@ pub fn edit_md(team: &str) -> Result<Option<String>> {
         out.push(nuzky_analysis::style::settings_block(&settings).trim_end().to_owned());
     }
     Ok(Some(format!("{}\n", out.join("\n\n"))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Two people share a computer and a team: what one of them changed offline waits for them through the other's
+    /// sign-in, neither shown to nor sent as the other.
+    #[test]
+    fn a_change_waits_for_the_account_that_made_it() {
+        let [marta, petr] = ["marta", "petr"].map(|name| Some(name.to_owned()));
+        let rule = |text: &str| Action::Put {
+            kind: Kind::Rule,
+            name: "Cuts".into(),
+            meta: json!({ "text": text }),
+            sha256: None,
+        };
+        let texts = |library: &Library| -> Vec<String> {
+            library.seen().iter().map(|item| meta_text(item, "text").to_owned()).collect()
+        };
+        let mut library = Library::default().of(petr.clone());
+        library.queue(&new_uuid(), rule("Petr's")).unwrap();
+
+        let kept = serde_json::to_string(&library.whole()).unwrap();
+        let mut library = serde_json::from_str::<Library>(&kept).unwrap().of(marta.clone());
+        assert!(library.pending.is_empty() && library.seen().is_empty());
+        library.queue(&new_uuid(), rule("Marta's")).unwrap();
+
+        let kept = serde_json::to_string(&library.whole()).unwrap();
+        let library = serde_json::from_str::<Library>(&kept).unwrap();
+        assert_eq!(texts(&library.clone().of(petr)), ["Petr's"]);
+        assert_eq!(texts(&library.of(marta)), ["Marta's"]);
+    }
 }
