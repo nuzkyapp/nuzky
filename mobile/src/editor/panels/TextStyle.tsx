@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { Plus } from 'lucide-react-native';
 import { useMemo, useRef, useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { BOX_RADIUS, weightOf } from '../../../../src/lib/presets';
 import {
@@ -316,37 +316,46 @@ function Fonts({ style, mixed, onPick }: { style: TextStyle; mixed?: boolean; on
           {missing} isn't on this phone, so it shows in Inter. Add the font file to draw it as on your computer.
         </Text>
       )}
-      <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.list}>
-        {fonts?.map((family, i) => {
-          const on = !mixed && family === current;
-          return (
+      <SideRow>
+        {(reveal) => (
+          <>
+            {fonts?.map((family, i) => {
+              const on = !mixed && family === current;
+              return (
+                <Pressable
+                  key={family}
+                  accessibilityRole="radio"
+                  accessibilityLabel={`Font ${family}`}
+                  accessibilityState={{ selected: on }}
+                  onPress={() => onPick(family)}
+                  onLayout={on ? reveal : undefined}
+                  style={[styles.font, on && styles.fontOn]}>
+                  {samples[i] ? (
+                    <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.fontSample} />
+                  ) : (
+                    <View style={styles.fontSample} />
+                  )}
+                  <Text numberOfLines={1} style={styles.fontName}>
+                    {shortName(family)}
+                  </Text>
+                </Pressable>
+              );
+            })}
             <Pressable
-              key={family}
-              accessibilityRole="radio"
-              accessibilityLabel={`Font ${family}`}
-              accessibilityState={{ selected: on }}
-              onPress={() => onPick(family)}
-              style={[styles.font, on && styles.fontOn]}>
-              {samples[i] ? (
-                <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.fontSample} />
-              ) : (
-                <View style={styles.fontSample} />
-              )}
+              accessibilityRole="button"
+              accessibilityLabel="Add a font"
+              onPress={add}
+              style={[styles.font, missing && styles.fontOn]}>
+              <View style={[styles.fontSample, styles.center]}>
+                <Plus size={18} color={color.fg} />
+              </View>
               <Text numberOfLines={1} style={styles.fontName}>
-                {shortName(family)}
+                Add font
               </Text>
             </Pressable>
-          );
-        })}
-        <Pressable accessibilityRole="button" accessibilityLabel="Add a font" onPress={add} style={[styles.font, missing && styles.fontOn]}>
-          <View style={[styles.fontSample, styles.center]}>
-            <Plus size={18} color={color.fg} />
-          </View>
-          <Text numberOfLines={1} style={styles.fontName}>
-            Add font
-          </Text>
-        </Pressable>
-      </ScrollView>
+          </>
+        )}
+      </SideRow>
     </View>
   );
 }
@@ -354,7 +363,6 @@ function Fonts({ style, mixed, onPick }: { style: TextStyle; mixed?: boolean; on
 const styles = StyleSheet.create({
   fonts: { gap: 8 },
   missing: { color: color.warn, fontFamily: font.regular, fontSize: 12, lineHeight: 16 },
-  list: { gap: 8 },
   font: {
     height: 56,
     minWidth: 64,

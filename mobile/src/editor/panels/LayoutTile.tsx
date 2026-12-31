@@ -55,7 +55,7 @@ export function LayoutTile({
           ))
           .reverse()}
       </View>
-      <Text numberOfLines={1} style={styles.label}>
+      <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.85} style={styles.label}>
         {label}
       </Text>
     </Pressable>

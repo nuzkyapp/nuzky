@@ -183,7 +183,12 @@ export function Tiles<T>({
             onPress={() => (lock ? sayWhy(lock) : onPick(tile.id))}
             style={[styles.tile, on && styles.tileOn, !!lock && styles.off]}>
             <View style={styles.drawing}>{tile.draw(on ? color.accent : color.fg)}</View>
-            <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.tileLabel}>
+            <Text
+              numberOfLines={1}
+              adjustsFontSizeToFit
+              minimumFontScale={0.85}
+              maxFontSizeMultiplier={FIXED_TEXT}
+              style={styles.tileLabel}>
               {tile.label}
             </Text>
           </Pressable>

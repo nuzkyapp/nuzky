@@ -422,7 +422,7 @@ function Round({ Icon, label, why, onPress }: { Icon: LucideIcon; label: string;
 const styles = StyleSheet.create({
   body: { gap: 10 },
   off: { opacity: 0.4 },
-  scope: { width: 196 },
+  scope: { width: 196, flexShrink: 1 },
   error: { color: color.danger, fontFamily: font.regular, fontSize: 12 },
   languages: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   names: { flex: 1 },

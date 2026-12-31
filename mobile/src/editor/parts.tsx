@@ -2,6 +2,7 @@ import { Check, ChevronRight, TriangleAlert, type LucideIcon } from 'lucide-reac
 import {
   Children,
   createContext,
+  isValidElement,
   useContext,
   useEffect,
   useRef,
@@ -33,6 +34,7 @@ import { sayWhy } from '../Messages';
 import { Glass } from '../Glass';
 import { useKeyboardHeight } from '../phone';
 import { FIXED_TEXT, choice, color, field, font, liquidGlass, timecode } from '../theme';
+import { WholeRow } from '../WholeRow';
 import { Slider } from './panels/Slider';
 import { coverBottom, openPanel, useEditorWidth } from './state';
 
@@ -57,6 +59,7 @@ const EDGE = 16;
 const DOCK_EDGE = 14;
 /** The sides of the panel around, which its rows run out under. */
 const PanelEdge = createContext(EDGE);
+export const usePanelEdge = () => useContext(PanelEdge);
 
 /** A tool's panel: floating glass on iOS 26, a solid sheet elsewhere. It takes the dock's place, or with `above` sits
  * over the selected item's toolbar. With the phone held sideways it stands beside the preview, and what is under its head
@@ -129,7 +132,13 @@ export function PanelHead({
 }) {
   return (
     <View style={styles.head}>
-      <Text maxFontSizeMultiplier={FIXED_TEXT} accessibilityRole="header" style={styles.title}>
+      <Text
+        numberOfLines={1}
+        adjustsFontSizeToFit
+        minimumFontScale={0.7}
+        maxFontSizeMultiplier={FIXED_TEXT}
+        accessibilityRole="header"
+        style={styles.title}>
         {title}
       </Text>
       <Text
@@ -153,7 +162,8 @@ export function PanelHead({
   );
 }
 
-/** Segments that share the width on a white 5 % track 32 tall, the chosen one white 15 % with a lighter top edge. */
+/** Segments that share the width on a white 5 % track 32 tall, the chosen one white 15 % with a lighter top edge. In
+ * a narrow panel their names are smaller, so each stays whole. */
 export function PanelTabs<T extends string>({
   tabs,
   value,
@@ -167,8 +177,20 @@ export function PanelTabs<T extends string>({
   label: string;
   style?: StyleProp<ViewStyle>;
 }) {
+  const [width, setWidth] = useState(0);
+  const { fontScale } = useWindowDimensions();
+  const scale = LETTER * Math.min(fontScale, FIXED_TEXT);
+  const letters = tabs.map((tab) => tab.label.length * scale);
+  const room = width - 2 * TAB_GAP - (tabs.length - 1) * TAB_GAP - tabs.length * 2 * TAB_PAD;
+  const named = tabs.length > 3 || (width > 0 && Math.max(...letters) * TAB_TEXT > room / tabs.length);
+  const all = letters.reduce((sum, w) => sum + w, 0);
+  const fontSize = named && width > 0 ? Math.max(TAB_LEAST, Math.min(TAB_TEXT, room / all)) : TAB_TEXT;
   return (
-    <View accessibilityRole="tablist" accessibilityLabel={label} style={[styles.tabs, style]}>
+    <View
+      accessibilityRole="tablist"
+      accessibilityLabel={label}
+      onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
+      style={[styles.tabs, style]}>
       {tabs.map((tab) => {
         const on = tab.id === value;
         return (
@@ -178,8 +200,8 @@ export function PanelTabs<T extends string>({
             accessibilityState={{ selected: on }}
             hitSlop={{ top: 4, bottom: 4 }}
             onPress={() => onChange(tab.id)}
-            style={[styles.tab, tabs.length > 3 ? styles.tabNamed : styles.tabEven, on && styles.tabOn]}>
-            <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.tabLabel, on && styles.tabLabelOn]}>
+            style={[styles.tab, named ? styles.tabNamed : styles.tabEven, on && styles.tabOn]}>
+            <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.tabLabel, { fontSize }, on && styles.tabLabelOn]}>
               {tab.label}
             </Text>
           </Pressable>
@@ -222,78 +244,36 @@ export function Chip({
 }
 
 /**
- * A sideways row that runs out under the panel's edge, with `label` at its left and its items at the right when they
- * fit. With `fade` the items fade into the panel at both edges. It starts scrolled to the child that calls `reveal`
- * from its `onLayout`.
+ * A sideways row of whole items (`WholeRow`) as wide as the panel, with `label` at its left and its items at the right
+ * when they fit. It opens where the child is that has `reveal` as its `onLayout`.
  */
 export function SideRow({
   label,
   inset: own,
-  fade,
+  gap,
   onView,
   children,
 }: {
   label?: string;
   inset?: number;
-  fade?: boolean;
-  /** Hears which part of the row is on screen, in points from its start. */
-  onView?: (from: number, to: number) => void;
-  children: (reveal: (e: LayoutChangeEvent) => void) => ReactNode;
+  gap?: number;
+  onView?: (first: number, last: number) => void;
+  children: (reveal: () => void) => ReactNode;
 }) {
-  const edge = useContext(PanelEdge);
+  const edge = usePanelEdge();
   const inset = own ?? edge;
-  const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
-  const seen = useRef({ width: 0, end: 0, done: false });
-  const show = () => {
-    const { width, end, done } = seen.current;
-    if (done || !width || !end) return;
-    seen.current.done = true;
-    if (end > width - inset) scroll.current?.scrollTo({ x: end - width + inset * 2, animated: false });
-  };
-  const reveal = (e: LayoutChangeEvent) => {
-    seen.current.end = e.nativeEvent.layout.x + e.nativeEvent.layout.width;
-    show();
-  };
   const row = (
-    <ScrollView
-      ref={scroll}
-      horizontal
-      keyboardShouldPersistTaps="handled"
-      showsHorizontalScrollIndicator={false}
-      scrollEventThrottle={100}
-      onScroll={
-        onView &&
-        (({ nativeEvent: { contentOffset, layoutMeasurement } }) => onView(contentOffset.x, contentOffset.x + layoutMeasurement.width))
-      }
-      onLayout={(e) => {
-        seen.current.width = e.nativeEvent.layout.width;
-        onView?.(0, seen.current.width);
-        show();
-      }}
-      style={label ? { flex: 1, marginRight: -inset } : { flexGrow: 0, marginHorizontal: -inset }}
-      contentContainerStyle={[styles.sideItems, label ? [styles.sideEnd, { paddingRight: inset + 2 }] : { paddingHorizontal: inset }]}>
+    <WholeRow
+      gap={gap}
+      inset={inset}
+      insetLeft={label ? 0 : inset}
+      align={label ? 'flex-end' : 'flex-start'}
+      chosen={isRevealed}
+      onView={onView}
+      style={[styles.sideItems, label ? { flex: 1, marginRight: -inset } : { marginHorizontal: -inset }]}>
       {children(reveal)}
-    </ScrollView>
+    </WholeRow>
   );
-  if (fade && !label) {
-    const solid = Math.round((ITEM_GAP / inset) * 100);
-    const edge = (to: 'left' | 'right') => (
-      <View
-        pointerEvents="none"
-        style={[
-          styles.sideFade,
-          { [to]: -inset, width: inset, backgroundImage: `linear-gradient(to ${to}, ${PANEL_FILL}00 0%, ${PANEL_FILL} ${solid}%)` },
-        ]}
-      />
-    );
-    return (
-      <View>
-        {row}
-        {edge('left')}
-        {edge('right')}
-      </View>
-    );
-  }
   if (!label) return row;
   return (
     <View style={styles.sideRow}>
@@ -304,6 +284,9 @@ export function SideRow({
     </View>
   );
 }
+
+const reveal = () => {};
+const isRevealed = (item: ReactNode) => isValidElement<{ onLayout?: unknown }>(item) && item.props.onLayout === reveal;
 
 /** Chips to choose one of `items` from, in a labelled row that shows the chosen one. */
 export function ChipRow<T>({
@@ -337,14 +320,12 @@ export function ChipRow<T>({
   );
 }
 
-/** A row of `Action`s that runs out under the edges of a full panel. */
-export function Actions({ children }: { children: ReactNode }) {
-  return (
-    <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.actionRow} contentContainerStyle={styles.actions}>
-      {children}
-    </ScrollView>
-  );
-}
+/** A row of `Action`s as wide as a full panel. */
+export const Actions = ({ children }: { children: ReactNode }) => (
+  <WholeRow inset={FULL_EDGE} style={styles.actionRow}>
+    {children}
+  </WholeRow>
+);
 
 /** Something a full panel does at once, with what it comes to as `detail`; `why` it cannot now is said when pressed. */
 export function Action({
@@ -390,7 +371,7 @@ export function Action({
         {label}
       </Text>
       {!!detail && (
-        <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.actionDetail}>
+        <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.actionDetail}>
           {detail}
         </Text>
       )}
@@ -666,7 +647,7 @@ export function SliderChoice({ sliders }: { sliders: ComponentProps<typeof Slide
  * other parts, leaves too little room for it. */
 export function PanelBody({ rest, children }: { rest: number; children: ReactNode }) {
   const { height } = useWindowDimensions();
-  const edge = useContext(PanelEdge);
+  const edge = usePanelEdge();
   return (
     <ScrollView
       bounces={false}
@@ -699,13 +680,17 @@ export function KeyboardRoom() {
 const BODY_MIN = 116;
 /** The sides of a full panel, which takes the timeline's place too. */
 const FULL_EDGE = 20;
-const ITEM_GAP = 8;
 const LABEL = 88;
+const TAB_TEXT = 13;
+const TAB_LEAST = 9;
+const TAB_GAP = 2;
+const TAB_PAD = 3;
+/** The width of a letter of a tab's name, in its font's size. */
+const LETTER = 0.56;
 
 /** Dark enough that the timeline lanes under a panel do not show through it. */
 const PANEL_TINT = '#222226d9';
 const PANEL_SHADOW = '0px 10px 28px #000000a0';
-const PANEL_FILL = liquidGlass ? '#19191b' : color.panel;
 
 const styles = StyleSheet.create({
   hundredths: { color: color.muted },
@@ -717,43 +702,40 @@ const styles = StyleSheet.create({
   content: { paddingVertical: 12, paddingHorizontal: EDGE },
   dockContent: { paddingTop: 12, paddingHorizontal: DOCK_EDGE, paddingBottom: 14 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 30 },
-  title: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
+  title: { flexShrink: 1, color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   detail: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 12 },
   detailMono: { fontFamily: font.mono },
   detailEnd: { textAlign: 'right' },
   panelBody: { flexGrow: 0 },
   panelBodyContent: { gap: 10 },
   check: { width: 30, height: 30, borderRadius: 15, backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center' },
-  tabs: { minHeight: 32, flexDirection: 'row', backgroundColor: '#ffffff0d', borderRadius: 9, padding: 2, gap: 2 },
+  tabs: { minHeight: 32, flexDirection: 'row', backgroundColor: '#ffffff0d', borderRadius: 9, padding: TAB_GAP, gap: TAB_GAP },
   tab: {
-    paddingHorizontal: 3,
+    paddingHorizontal: TAB_PAD,
     borderRadius: 7,
     borderTopWidth: 1,
     borderColor: 'transparent',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  /** Among many, each as wide as its name needs, so a long one stays whole. */
+  /** Among many or in a narrow panel, each as wide as its name needs, so a long one stays whole. */
   tabNamed: { flexGrow: 1, flexShrink: 1 },
   tabEven: { flex: 1 },
   tabOn: { backgroundColor: '#ffffff26', borderColor: '#ffffff1a' },
-  tabLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
+  tabLabel: { color: color.muted, fontFamily: font.medium, fontSize: TAB_TEXT },
   tabLabelOn: { color: color.fg, fontFamily: font.semibold },
   chip: { minHeight: 36, paddingHorizontal: 14, borderRadius: 18, justifyContent: 'center' },
   chipLabel: { fontFamily: font.medium, fontSize: 12 },
   sideRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 2 },
   sideLabel: { minWidth: LABEL, color: color.muted, fontFamily: font.regular, fontSize: 14 },
-  sideItems: { gap: ITEM_GAP, paddingVertical: 4, alignItems: 'center' },
-  sideEnd: { flexGrow: 1, justifyContent: 'flex-end' },
-  sideFade: { position: 'absolute', top: 0, bottom: 0 },
+  sideItems: { paddingVertical: 4 },
   lock: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   off: { opacity: 0.4 },
   color: { width: 30, height: 30, marginHorizontal: 1, borderRadius: 15, alignItems: 'center', justifyContent: 'center' },
   colorOn: { borderWidth: 2, borderColor: '#fff' },
   colorFill: { width: 26, height: 26, borderRadius: 13, borderWidth: 1, borderColor: color.rim },
   colorFillOn: { width: 20, height: 20, borderRadius: 10, borderWidth: 0 },
-  actionRow: { flexGrow: 0, flexShrink: 0, marginHorizontal: -FULL_EDGE },
-  actions: { gap: 8, paddingHorizontal: FULL_EDGE, paddingVertical: 4 },
+  actionRow: { marginHorizontal: -FULL_EDGE, paddingVertical: 4 },
   action: {
     height: 32,
     borderRadius: 16,
@@ -761,11 +743,12 @@ const styles = StyleSheet.create({
     gap: 6,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     backgroundColor: color.raised,
   },
   actionMain: { backgroundColor: color.accentStrong },
   actionLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
-  actionDetail: { color: color.fg, opacity: 0.8, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
+  actionDetail: { flexShrink: 1, color: color.fg, opacity: 0.8, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
   note: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28 },
   noteText: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   noteAction: { color: color.accent, fontFamily: font.semibold, fontSize: 13 },

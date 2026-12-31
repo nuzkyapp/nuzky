@@ -91,6 +91,8 @@ const RULER = 25;
 const CHAPTERS = 24;
 const GHOST = 28;
 const GHOST_LABEL_BOTTOM = 22;
+/** The side of a track's flag. */
+const FLAG = 22;
 const LANE_GAP = 6;
 const COMPACT_GAP = 5;
 const CAPTION_GAP = 8;
@@ -766,7 +768,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
         </ScrollView>
         {tracks.map((track) => {
           const row = rows.get(track.id);
-          return row && (track.hidden || track.muted) && <TrackFlag key={track.id} track={track} row={row} />;
+          return row && (track.hidden || track.muted) && <TrackFlag key={track.id} track={track} row={row} compact={compact} />;
         })}
       </Animated.ScrollView>
       <View pointerEvents="none" style={[styles.playhead, compact && styles.playheadCompact, { left: half - 1, bottom: bottomInset }]} />
@@ -836,15 +838,19 @@ function Ruler({
   );
 }
 
-/** Says at the lane's visible left edge that its track is hidden or muted; pressing it shows or plays the track again. */
-function TrackFlag({ track, row }: { track: Track; row: Row }) {
+/** Says at the lane's visible left edge that its track is hidden or muted; pressing it shows or plays the track again. It
+ * hides while the dock or a panel covers part of it. */
+function TrackFlag({ track, row, compact }: { track: Track; row: Row; compact?: boolean }) {
   const lock = useLock();
+  const top = row.top + (row.height - FLAG) / 2;
+  const clear = useLanesShown((s) => compact || top + FLAG <= s.bottom);
   const flags = [
     track.hidden && { Icon: EyeOff, label: `Show ${track.name}`, change: { hidden: false } },
     track.muted && { Icon: VolumeX, label: `Unmute ${track.name}`, change: { muted: false } },
   ].filter((flag) => !!flag);
+  if (!clear) return null;
   return (
-    <View pointerEvents="box-none" style={[styles.flags, { top: row.top + (row.height - 22) / 2 }]}>
+    <View pointerEvents="box-none" style={[styles.flags, { top }]}>
       {flags.map(({ Icon, label, change }) => (
         <Pressable
           key={label}
@@ -1051,8 +1057,8 @@ const styles = StyleSheet.create({
   lengthLabel: { ...StyleSheet.flatten(type.measure), color: color.fg },
   flags: { position: 'absolute', left: 6, flexDirection: 'row', gap: 4 },
   flag: {
-    width: 22,
-    height: 22,
+    width: FLAG,
+    height: FLAG,
     borderRadius: 11,
     backgroundColor: color.raised,
     borderWidth: 1,

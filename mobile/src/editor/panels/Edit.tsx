@@ -16,7 +16,7 @@ import {
 } from 'lucide-react-native';
 import { router } from 'expo-router';
 import { useState, type ReactNode } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { noPauses, removablePauses } from '../../../../src/lib/transcript';
@@ -28,9 +28,12 @@ import { LARGE_TEXT, color, font, liquidGlass } from '../../theme';
 import { readTranscript, removePauses } from '../../transcript';
 import type { Clip, Project } from '../../types';
 import { NOTHING_COPIED, deleteSides, pasteClips } from '../clipActions';
-import { PanelTabs } from '../parts';
+import { PanelBody, PanelTabs } from '../parts';
 import { mainClips, openPanel, openTranscript, useEditor, useLock } from '../state';
 import { ToolPanel } from '../ToolPanel';
+
+/** The preview with Play, the panel's head and what is under the panel. */
+const REST = 338;
 
 const playhead = () => Math.round(useEngine.getState().transport.tUs);
 
@@ -209,57 +212,60 @@ export function EditTool({ project }: { project: Project }) {
           },
         ];
 
+  const { width, height } = useWindowDimensions();
   const entries = [
     { title: 'Transcript', detail: 'Cut by deleting words', Icon: ScrollText, onPress: () => openTranscript('words') },
     { title: 'Format', detail: formatName(project), Icon: Proportions, onPress: () => openPanel('format') },
   ];
   return (
     <ToolPanel title="Edit" detail={said ?? 'Whole video'} dock>
-      <View style={styles.entries}>
-        {entries.map(({ title, detail, Icon, onPress }) => (
-          <Pressable key={title} accessibilityRole="button" onPress={onPress} style={styles.entry}>
-            <View style={styles.entryIcon}>
-              <Icon size={18} color={color.accent} />
-            </View>
-            <View style={styles.entryText}>
-              <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.entryTitle}>
-                {title}
+      <PanelBody rest={height > width ? REST : 0}>
+        <View style={styles.entries}>
+          {entries.map(({ title, detail, Icon, onPress }) => (
+            <Pressable key={title} accessibilityRole="button" onPress={onPress} style={styles.entry}>
+              <View style={styles.entryIcon}>
+                <Icon size={18} color={color.accent} />
+              </View>
+              <View style={styles.entryText}>
+                <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.entryTitle}>
+                  {title}
+                </Text>
+                <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.entryDetail}>
+                  {detail}
+                </Text>
+              </View>
+            </Pressable>
+          ))}
+        </View>
+        <PanelTabs
+          label="Edit"
+          value={tab}
+          onChange={setTab}
+          tabs={[
+            { id: 'cut', label: 'Cut' },
+            { id: 'timeline', label: 'Timeline' },
+          ]}
+        />
+        <View style={styles.actions}>
+          {actions.map(({ id, label, Icon, why: blocked, on, always, onPress }) => (
+            <Pressable
+              key={id}
+              accessibilityRole={on === undefined ? 'button' : 'switch'}
+              accessibilityState={{ disabled: (!!lock && !always) || !!blocked || !!busy, busy: busy === id, checked: on }}
+              accessibilityHint={blocked ?? undefined}
+              disabled={!!busy}
+              onPress={onPress}
+              style={[styles.action, ((lock && !always) || blocked) && styles.off]}>
+              <View style={[styles.actionIcon, on && styles.actionOn]}>
+                {busy === id ? <ActivityIndicator color={color.fg} /> : <Icon size={20} color={on ? color.accent : color.fg} />}
+              </View>
+              <Text numberOfLines={2} maxFontSizeMultiplier={LARGE_TEXT} style={styles.actionLabel}>
+                {label}
               </Text>
-              <Text maxFontSizeMultiplier={LARGE_TEXT} style={styles.entryDetail}>
-                {detail}
-              </Text>
-            </View>
-          </Pressable>
-        ))}
-      </View>
-      <PanelTabs
-        label="Edit"
-        value={tab}
-        onChange={setTab}
-        tabs={[
-          { id: 'cut', label: 'Cut' },
-          { id: 'timeline', label: 'Timeline' },
-        ]}
-      />
-      <View style={styles.actions}>
-        {actions.map(({ id, label, Icon, why: blocked, on, always, onPress }) => (
-          <Pressable
-            key={id}
-            accessibilityRole={on === undefined ? 'button' : 'switch'}
-            accessibilityState={{ disabled: (!!lock && !always) || !!blocked || !!busy, busy: busy === id, checked: on }}
-            accessibilityHint={blocked ?? undefined}
-            disabled={!!busy}
-            onPress={onPress}
-            style={[styles.action, ((lock && !always) || blocked) && styles.off]}>
-            <View style={[styles.actionIcon, on && styles.actionOn]}>
-              {busy === id ? <ActivityIndicator color={color.fg} /> : <Icon size={20} color={on ? color.accent : color.fg} />}
-            </View>
-            <Text numberOfLines={2} maxFontSizeMultiplier={LARGE_TEXT} style={styles.actionLabel}>
-              {label}
-            </Text>
-          </Pressable>
-        ))}
-      </View>
+            </Pressable>
+          ))}
+        </View>
+      </PanelBody>
     </ToolPanel>
   );
 }

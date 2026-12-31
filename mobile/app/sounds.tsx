@@ -26,7 +26,6 @@ import {
   Keyboard,
   Linking,
   Pressable,
-  ScrollView,
   SectionList,
   StyleSheet,
   Text,
@@ -55,6 +54,7 @@ import { select, selected, useEditor, useLock } from '../src/editor/state';
 import { describe, stopMaking, useMaking } from '../src/makeSound';
 import { useOnline } from '../src/settings';
 import { choice, color, field, font, liquidGlass, time } from '../src/theme';
+import { WholeRow } from '../src/WholeRow';
 import type { Project, Snapshot } from '../src/types';
 import { Button, Segmented, SheetHeader } from '../src/ui';
 
@@ -470,7 +470,7 @@ export default function Sounds() {
         )}
         {lock && <Text style={styles.lock}>{lock}</Text>}
         {chips.length > 0 && (
-          <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.chipList} contentContainerStyle={styles.chips}>
+          <WholeRow key={tab} inset={16} style={styles.chipList}>
             {chips.map((chip) => (
               <Pressable
                 key={chip.label}
@@ -481,7 +481,7 @@ export default function Sounds() {
                 <Text style={[styles.chipLabel, choice.label, chip.on && choice.labelOn]}>{chip.label}</Text>
               </Pressable>
             ))}
-          </ScrollView>
+          </WholeRow>
         )}
       </View>
       <SectionList
@@ -902,8 +902,7 @@ const styles = StyleSheet.create({
   offline: { flexDirection: 'row', gap: 10, alignItems: 'center', backgroundColor: color.well, borderRadius: 12, padding: 12 },
   offlineText: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   lock: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
-  chipList: { flexGrow: 0, flexShrink: 0, height: 30, marginHorizontal: -16 },
-  chips: { gap: 8, paddingHorizontal: 16 },
+  chipList: { height: 30, marginHorizontal: -16 },
   chip: { height: 30, borderRadius: 15, paddingHorizontal: 12, justifyContent: 'center' },
   chipLabel: { fontFamily: font.medium, fontSize: 13 },
   list: { paddingHorizontal: 8 },

@@ -147,7 +147,7 @@ export function ZoomTool({ project }: { project: Project }) {
 const styles = StyleSheet.create({
   punch: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   scales: { flex: 1, flexDirection: 'row', gap: 6 },
-  scale: { flex: 1, alignItems: 'center' },
+  scale: { flex: 1, alignItems: 'center', paddingHorizontal: 4 },
   punchButton: { paddingHorizontal: 12 },
   suggest: {
     height: 44,

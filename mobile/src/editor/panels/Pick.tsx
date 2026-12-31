@@ -53,7 +53,8 @@ import {
 import { captionClips, hasSpeech } from '../captions';
 import { itemsOf, openPanel, select, useEditor, useLock, type Item } from '../state';
 import { showClips } from '../steps';
-import { MoreTools, filling, useMoreTools } from '../tools';
+import { More, useMore } from '../../WholeRow';
+import { fillToolbar } from '../tools';
 import { framed } from './Format';
 import { SeveralLayout, canSplit } from './Layouts';
 import { BackgroundPanel, EyeContactPanel } from './Background';
@@ -107,7 +108,7 @@ export function PickToolbar({ project, active }: { project: Project; active: str
   const view = useRef({ x: 0, tools: new Map<string, { x: number; width: number }>() });
   const [room, setRoom] = useState(0);
   const [labels, setLabels] = useState<Record<string, number>>({});
-  const more = useMoreTools();
+  const more = useMore();
   useEditor((s) => s.clipboard);
   const items = usePicked(project);
   const ids = items.map((i) => i.clip.id);
@@ -148,7 +149,7 @@ export function PickToolbar({ project, active }: { project: Project; active: str
   ];
   const shown = tools.filter((tool) => !!tool);
   const natural = (id: string) => (labels[id] === undefined ? undefined : Math.max(TOOL, labels[id] + 2 * TOOL_PAD));
-  const fill = filling(
+  const fill = fillToolbar(
     shown.map((tool) => natural(tool.id)),
     room,
   );
@@ -156,8 +157,8 @@ export function PickToolbar({ project, active }: { project: Project; active: str
     const { x, tools } = view.current;
     const at = active ? tools.get(active) : undefined;
     if (!at || !room) return;
-    if (at.x < x) scroll.current?.scrollTo({ x: at.x, animated: true });
-    else if (at.x + at.width > x + room) scroll.current?.scrollTo({ x: at.x + at.width - room, animated: true });
+    if (at.x < x - 1 || at.x + at.width > x + room + 1)
+      scroll.current?.scrollTo({ x: Math.floor((at.x + 1) / room) * room, animated: true });
   };
   useEffect(reveal, [active, room]);
   /** Opens a panel with one of the pictures it changes in the preview. */
@@ -181,12 +182,11 @@ export function PickToolbar({ project, active }: { project: Project; active: str
     Icon: Trash2,
     run: () => edit([{ type: 'deleteClips', clipIds: ids }]).then(() => useEditor.setState({ picked: [], panel: null })),
   };
-  const button = (tool: Tool, extra = 0) => {
+  const button = (tool: Tool, size = natural(tool.id)) => {
     const { id, label, Icon, run, always } = tool;
     const why = run ? (!always && lock) || tool.why || null : null;
     const open = active === id;
     const tint = tool === remove ? color.danger : open ? color.accent : color.fg;
-    const width = natural(id);
     return (
       <Pressable
         key={id}
@@ -198,7 +198,7 @@ export function PickToolbar({ project, active }: { project: Project; active: str
           view.current.tools.set(id, e.nativeEvent.layout);
           if (open) reveal();
         }}
-        style={[styles.tool, width !== undefined && { minWidth: width + extra }, open && styles.toolOpen, !!why && styles.off]}>
+        style={[styles.tool, size !== undefined && { minWidth: size }, open && styles.toolOpen, !!why && styles.off]}>
         <View
           onLayout={(e) => {
             const wide = Math.ceil(e.nativeEvent.layout.width);
@@ -232,15 +232,18 @@ export function PickToolbar({ project, active }: { project: Project; active: str
             horizontal
             showsHorizontalScrollIndicator={false}
             scrollEventThrottle={64}
+            snapToOffsets={fill?.starts}
+            decelerationRate={fill ? 'fast' : 'normal'}
+            contentContainerStyle={{ paddingRight: fill?.end }}
             onLayout={(e) => setRoom(e.nativeEvent.layout.width)}
             onScroll={(e) => {
               view.current.x = e.nativeEvent.contentOffset.x;
               more.onScroll(e);
             }}
             style={styles.scroll}>
-            {shown.map((tool, i) => button(tool, i < fill.count ? fill.extra : 0))}
+            {shown.map((tool, i) => button(tool, fill?.sizes[i]))}
           </ScrollView>
-          <MoreTools shown={fill.count > 0} on={more.on} />
+          <More shown={!!fill} on={more.on} />
           <View style={styles.divider} />
           {button(remove)}
         </>

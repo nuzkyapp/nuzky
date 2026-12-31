@@ -44,7 +44,6 @@ const LOOK: Size = { width: 58, height: 76 };
 /** How large a tile in the canvas's shape is, in square points, and its longest side. */
 const FRAME_AREA = 9200;
 const FRAME_SIDE = 128;
-const GAP = 8;
 /** How many stills are asked for at once, so the first show while the others are drawn. */
 const AT_ONCE = 4;
 /** The widest strip of a tile's pictures side by side, in pixels: older phones draw no picture wider than 8192. */
@@ -153,11 +152,7 @@ function Row({ label, project, tiles, frames, moving = frames }: Props) {
   const cover = Math.max(size.width / canvas.width, size.height / canvas.height);
   const frame = { width: canvas.width * cover, height: canvas.height * cover };
   const [shown, setShown] = useState({ first: 0, last: -1 });
-  const step = size.width + GAP;
-  const look = (from: number, to: number) => {
-    const [first, last] = [Math.max(0, Math.floor(from / step) - 1), Math.floor(to / step)];
-    setShown((was) => (was.first === first && was.last === last ? was : { first, last }));
-  };
+  const look = (first: number, last: number) => setShown((was) => (was.first === first && was.last === last ? was : { first, last }));
   const pictures = usePictures(tiles, Math.round(frame.width * 3), !!moving && !still, (i) => i >= shown.first && i <= shown.last);
   const several = tiles.some((t) => t.checked !== undefined);
   return (

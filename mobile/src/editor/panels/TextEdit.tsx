@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { Check } from 'lucide-react-native';
 import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
-import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { sameStyle } from '../../../../src/lib/presets';
 import { findClip } from '../../../../src/lib/project';
@@ -62,25 +62,28 @@ export function TextEditPanel({ project, item }: { project: Project; item: Item 
   const { style, text } = clip.content;
   return (
     <WordsField key={clip.id} clip={clip} lock={lock} sample={presets?.some((p) => p.text === text)}>
-      <ScrollView horizontal keyboardShouldPersistTaps="handled" showsHorizontalScrollIndicator={false} contentContainerStyle={styles.tabs}>
-        {TABS.map((t) => (
-          <Pressable
-            key={t.id}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: tab === t.id }}
-            hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
-            onPress={() => {
-              Keyboard.dismiss();
-              setTab(t.id);
-            }}
-            style={styles.tab}>
-            <Text maxFontSizeMultiplier={FIXED_TEXT} style={[styles.tabLabel, tab === t.id && styles.tabLabelOn]}>
-              {t.label}
-            </Text>
-            <View style={[styles.underline, tab === t.id && styles.underlineOn]} />
-          </Pressable>
-        ))}
-      </ScrollView>
+      <SideRow gap={22}>
+        {(reveal) =>
+          TABS.map((t) => (
+            <Pressable
+              key={t.id}
+              accessibilityRole="tab"
+              accessibilityState={{ selected: tab === t.id }}
+              hitSlop={{ top: 8, bottom: 8, left: 6, right: 6 }}
+              onPress={() => {
+                Keyboard.dismiss();
+                setTab(t.id);
+              }}
+              onLayout={tab === t.id ? reveal : undefined}
+              style={styles.tab}>
+              <Text maxFontSizeMultiplier={FIXED_TEXT} style={[styles.tabLabel, tab === t.id && styles.tabLabelOn]}>
+                {t.label}
+              </Text>
+              <View style={[styles.underline, tab === t.id && styles.underlineOn]} />
+            </Pressable>
+          ))
+        }
+      </SideRow>
       <View pointerEvents={lock ? 'none' : 'auto'} style={[styles.body, lock && styles.off]}>
         <PanelBody rest={REST}>
           {tab === 'style' ? (
@@ -252,7 +255,6 @@ const styles = StyleSheet.create({
     fontSize: 15,
   },
   check: { width: 38, height: 38, borderRadius: 19, backgroundColor: color.fg, alignItems: 'center', justifyContent: 'center' },
-  tabs: { gap: 22, paddingHorizontal: 4 },
   tab: { paddingTop: 6, gap: 6, alignItems: 'center' },
   tabLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
   tabLabelOn: { color: color.fg, fontFamily: font.semibold },

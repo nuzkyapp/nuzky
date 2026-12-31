@@ -56,6 +56,7 @@ import { say } from '../../Messages';
 import { useKeyboardHeight, useReducedMotion } from '../../phone';
 import { useOnline, useSettings } from '../../settings';
 import { FIXED_TEXT, color, font, liquidGlass } from '../../theme';
+import { WholeRow } from '../../WholeRow';
 import { Button } from '../../ui';
 import { Answer } from '../ai/Answer';
 import { ErrorCard, FileCard, GoneCard, Options, RunCard, Steps, Stopped } from '../ai/Cards';
@@ -362,20 +363,22 @@ function Starters({ about, wrap }: { about: AiAbout; wrap: boolean }) {
     else if (text === CUT_LIKE) router.push('/cut-like');
     else useAi.setState((s) => ({ draft: text, focus: s.focus + 1 }));
   };
+  const chips = (about === 'style' ? STYLE_STARTERS : STARTERS).map((text) => (
+    <Pressable key={text} accessibilityRole="button" hitSlop={4} onPress={() => start(text)} style={styles.chip}>
+      <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.chipLabel}>
+        {text}
+      </Text>
+    </Pressable>
+  ));
+  if (!wrap)
+    return (
+      <WholeRow inset={16} style={styles.starters}>
+        {chips}
+      </WholeRow>
+    );
   return (
-    <ScrollView
-      horizontal={!wrap}
-      keyboardShouldPersistTaps="handled"
-      showsHorizontalScrollIndicator={false}
-      style={styles.starters}
-      contentContainerStyle={[styles.chips, wrap && styles.chipsWrap]}>
-      {(about === 'style' ? STYLE_STARTERS : STARTERS).map((text) => (
-        <Pressable key={text} accessibilityRole="button" hitSlop={4} onPress={() => start(text)} style={styles.chip}>
-          <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.chipLabel}>
-            {text}
-          </Text>
-        </Pressable>
-      ))}
+    <ScrollView keyboardShouldPersistTaps="handled" style={styles.startersWrap} contentContainerStyle={styles.chipsWrap}>
+      {chips}
     </ScrollView>
   );
 }
@@ -702,9 +705,9 @@ const styles = StyleSheet.create({
   },
   thumbPicture: { width: 64, height: 64 },
   copy: { width: 28, height: 28, alignItems: 'center', justifyContent: 'center' },
-  starters: { flexGrow: 0 },
-  chips: { gap: 8, paddingHorizontal: 16, paddingBottom: 10 },
-  chipsWrap: { flexDirection: 'row', flexWrap: 'wrap', paddingHorizontal: 14 },
+  starters: { marginBottom: 10 },
+  startersWrap: { flexGrow: 0 },
+  chipsWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, paddingHorizontal: 14, paddingBottom: 10 },
   chip: { height: 36, borderRadius: 18, backgroundColor: '#ffffff0f', paddingHorizontal: 14, justifyContent: 'center' },
   chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 13 },
   composer: { paddingHorizontal: 16 },

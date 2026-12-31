@@ -1,6 +1,6 @@
 import { Pause, Play } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
-import { Animated, Image, PanResponder, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Animated, Image, PanResponder, PixelRatio, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { Look } from '../../../../src/lib/agentTeam';
@@ -8,6 +8,7 @@ import { useAi } from '../../ai';
 import { Preview, call, useEngine } from '../../engine';
 import { useReducedMotion } from '../../phone';
 import { FIXED_TEXT, color, font, time } from '../../theme';
+import { WholeRow } from '../../WholeRow';
 import type { Project } from '../../types';
 import { Button } from '../../ui';
 import { PlayheadSlider } from '../panels/Slider';
@@ -117,12 +118,7 @@ export function CompareVersions({ project, looks }: { project: Project; looks: L
       />
       <Transport left={insets.left} right={insets.right} />
       {!sideways && several && (
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          style={styles.row}
-          contentContainerStyle={styles.rowContent}
-          accessibilityRole="radiogroup">
+        <WholeRow role="radiogroup" gap={14} inset={16} align="center" style={styles.row}>
           {looks.map((l, i) => (
             <Pressable
               key={l.version}
@@ -139,7 +135,7 @@ export function CompareVersions({ project, looks }: { project: Project; looks: L
               </Text>
             </Pressable>
           ))}
-        </ScrollView>
+        </WholeRow>
       )}
     </View>
   );
@@ -277,8 +273,7 @@ const styles = StyleSheet.create({
   time: { color: color.fg, fontFamily: font.medium, fontSize: 13, fontVariant: ['tabular-nums'] },
   total: { color: color.muted },
   scrub: { flex: 1 },
-  row: { flexGrow: 0 },
-  rowContent: { flexGrow: 1, justifyContent: 'center', gap: 14, paddingHorizontal: 16, paddingBottom: 4 },
+  row: { paddingBottom: 4 },
   version: { alignItems: 'center', gap: 5, maxWidth: 96 },
   ring: { padding: 2, borderWidth: 2, borderColor: 'transparent' },
   ringOn: { borderColor: color.accent },
