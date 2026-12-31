@@ -403,7 +403,7 @@ function Projects({ tab }: { tab: ProjectsTab }) {
       ) : plans.length === 0 ? (
         <div className="flex flex-col items-center gap-4 px-6 py-8 text-center">
           <p className="max-w-[440px] text-[13px] text-muted">
-            Export each timeline as OpenTimelineIO (.otio), which DaVinci Resolve and other editors can write. The recordings it uses must be on this computer.
+            Export each timeline as OpenTimelineIO (.otio). Its recordings must be on this computer.
           </p>
           <Button pill variant="primary" data-autofocus onClick={() => void choose()}>
             Choose projects…
@@ -477,7 +477,7 @@ function Projects({ tab }: { tab: ProjectsTab }) {
             {running
               ? "Keeps running if you close this."
               : confirming
-                ? "Replace your style with this one? Its learned rules, also those you changed by hand, give way; Your rules stay. Versions bring the old style back."
+                ? "Replace all learned rules, also those you changed? Your rules stay, and Versions bring the old style back."
                 : preview
                   ? replacing
                     ? ""

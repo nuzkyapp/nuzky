@@ -53,11 +53,11 @@ export function GetYtdlp({ of, outdated, installing, onInstall, className }: { o
           </>
         ) : outdated ? (
           <>
-            The <Nowrap>yt-dlp</Nowrap> on this computer couldn't get this {of}, probably because it's out of date. Nuzky can download its own and keep it updated.
+            The <Nowrap>yt-dlp</Nowrap> on this computer couldn't get this {of}. Nuzky can download a newer one.
           </>
         ) : (
           <>
-            {of === "song" ? "Music from YouTube comes" : "Videos from YouTube come"} through <Nowrap>yt-dlp</Nowrap>, a free tool. Nuzky can download it for you.
+            {of === "song" ? "Music from YouTube comes" : "Videos from YouTube come"} through <Nowrap>yt-dlp</Nowrap>, a free tool.
           </>
         )}
       </span>
@@ -329,11 +329,7 @@ export function Rights({ onAnswer }: { onAnswer: (agree: boolean) => void }) {
       <p className="text-[13px] font-semibold">YouTube videos are yours to clear</p>
       <div className="mt-1.5 flex flex-col gap-2 text-[13px] text-fg/85">
         <p>
-          Nuzky downloads the video you link with <span className="whitespace-nowrap">yt-dlp</span> on this computer.
-        </p>
-        <p>
-          You're responsible for having the rights to use it in your video and for following YouTube's Terms of Service. A video that uses someone else's footage or music can be muted,
-          blocked or demonetized.
+          You're responsible for having the rights to it and for following YouTube's Terms of Service. A video with someone else's footage or music can be muted, blocked or demonetized.
         </p>
       </div>
       <div className="mt-4 flex justify-end gap-2">

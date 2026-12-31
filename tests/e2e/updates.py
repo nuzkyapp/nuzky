@@ -881,7 +881,7 @@ def go_back(r):
         r.check('the updates menu opens a choice of the last three versions, the newest of them chosen, with the keyboard on it',
                 dialog.get('versions') == three and dialog['chosen'] == three[0] and dialog['focused'], (dialog, three))
         r.check('it says which version this is, what happens to projects of this version and to updates, before anything is asked or downloaded',
-                all(said in dialog['text'] for said in (f'You have Nuzky {version}.', 'only to look at', 'Nothing in it is lost', 'waits a day'))
+                all(said in dialog['text'] for said in (f'You have Nuzky {version}.', 'Your projects stay', 'only to look at', 'after a day'))
                 and dialog['buttons'] == ['Cancel', f'Go back to Nuzky {three[0]}'] and not server.earlier_requests and not server.package_requests,
                 (dialog, server.earlier_requests))
         time.sleep(0.5)
@@ -947,15 +947,15 @@ def go_back(r):
 
         r.installed.rmdir()
         dialog = choose_earlier(r)
-        r.check('a copy that cannot replace itself says so and offers the release page instead',
-                "This copy can't replace itself" in dialog.get('text', '') and dialog['buttons'] == ['Cancel', 'Open release page…'], dialog)
+        r.check('a copy that cannot replace itself offers the release page instead',
+                'from its release page on GitHub' in dialog.get('text', '') and dialog['buttons'] == ['Cancel', 'Open release page…'], dialog)
         time.sleep(0.5)
         r.shot('go-back-cannot-install')
-        offers = 'its automatic check offers the newest version again'
+        offers = 'Nuzky soon offers the update again'
         r.s.run('window.__nuzky.updates.setState({auto: false})')
-        silent = wait(lambda: (d := r.s.run(DIALOG)) and 'Check automatically stays off' in d['text'] and d, 3)
+        silent = wait(lambda: (d := r.s.run(DIALOG)) and offers not in d['text'] and d, 3)
         r.check('it says that version offers the newest one again only while Check automatically is on',
-                offers in dialog['text'] and silent and offers not in silent['text'], (dialog, silent))
+                offers in dialog['text'] and silent, (dialog, silent))
         r.s.run('window.__nuzky.updates.setState({auto: true})')
         r.s.run(CONFIRM)
         first = f'https://github.com/nuzkyapp/nuzky/releases/tag/v{three[0]}'

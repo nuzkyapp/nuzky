@@ -64,7 +64,7 @@ def ai_attachments(r):
 
     r.s.run(ANSWER_FILE_DIALOG, [str(photo), str(video), str(sound)])
     r.check('+ attaches the picture and the video picked, each as a small picture',
-            click(r, 'Attach pictures or videos. You can also drop them on the chat or paste them.') == 'false'
+            click(r, 'Attach pictures or videos, or drop or paste them here') == 'false'
             and wait(lambda: r.s.run(CHIPS)[:2] == ["Don't send portrait-photo.jpg", "Don't send talk.mp4"], 15)
             and wait(lambda: r.s.run(PREVIEWS) == 2, 5), [r.s.run(CHIPS), r.s.run(PREVIEWS)])
     r.check('a file with only sound is not attached and says why',

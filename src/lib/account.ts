@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { paneShown } from "./settings";
 import { useEditor } from "./store";
+import { KEYCHAIN_HELP } from "./system";
 import { useWelcome } from "./welcome";
 import type { AccountProvider, AccountStatus, SignInOptions, SyncStatus } from "./types";
 
@@ -40,7 +41,7 @@ const WORDS: Record<string, string> = {
   SIGN_IN_DENIED: "Signing in was cancelled in the browser. Choose how to sign in to try again.",
   SIGN_IN_TIMEOUT: "Nuzky stopped waiting for the browser after 5 minutes. Sign in again when you're ready.",
   KEYCHAIN_UNAVAILABLE:
-    "Nuzky keeps your sign-in in the system keychain and couldn't use it. Allow Nuzky when the system asks. On Linux, start GNOME Keyring or KWallet, then restart Nuzky.",
+    `Nuzky couldn't keep your sign-in in the system keychain. ${KEYCHAIN_HELP}`,
 };
 
 const accountError = (text: string) => WORDS[/\b([A-Z][A-Z_]{3,}):/.exec(text)?.[1] ?? ""] ?? plainError(text);

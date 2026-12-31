@@ -206,13 +206,12 @@ export function AskGemini({ agy, fresh }: { agy: string; fresh: boolean }) {
   return (
     <div className="text-[12px] leading-[18px] text-muted">
       <p>
-        In {TERMINAL}, {PASTE} and press {RETURN}. The first time, choose Google OAuth and sign in with the Google account that has your Gemini plan; a free
-        account works too.
+        In {TERMINAL}, {PASTE} and press {RETURN}. The first time, choose Google OAuth and sign in; a free account works too.
       </p>
       <Command parts={shellPath(agy).split(/(?=\/)/)} />
       <p className="mt-2.5">With a video open in Nuzky, ask it, for example:</p>
       <Command parts={EXAMPLE.split(" ")} label="Copy the example" />
-      {fresh && <p className="mt-2.5 text-fg">If Gemini was already running in a terminal, close that window and paste the command in a new one, so it sees Nuzky.</p>}
+      {fresh && <p className="mt-2.5 text-fg">If Gemini was already running, close it and paste the command in a new window.</p>}
     </div>
   );
 }

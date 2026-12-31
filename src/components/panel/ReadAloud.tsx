@@ -55,7 +55,7 @@ export function Working({ phase, note, progress, onStop }: { phase: string; note
 function GetVoice({ voice }: { voice: VoiceInfo }) {
   const voices = useReadAloud((s) => s.voices);
   const job = useEditor((s) => voiceDownload(s.jobs, voices, voice));
-  if (job) return <Working phase={voice.natural ? "Downloading the natural voices" : (job.phase ?? `Downloading the voice ${voice.name}`)} note="You can go on editing meanwhile." progress={job.progress} onStop={() => void api.cancelJob(job.id)} />;
+  if (job) return <Working phase={voice.natural ? "Downloading the natural voices" : (job.phase ?? `Downloading the voice ${voice.name}`)} note="You can go on editing." progress={job.progress} onStop={() => void api.cancelJob(job.id)} />;
   const { started } = voice;
   const whole = formatBytes(voice.sizeMb * 1e6);
   return (
@@ -228,7 +228,7 @@ export function ReadAloud() {
           </div>
         )}
         {job ? (
-          <Working phase={running?.phase ?? "Reading aloud"} note={voice?.natural ? `About ${Math.max(1, Math.round(text.trim().length / 14))} s of speech, and a natural voice takes about as long to read it. You can go on editing meanwhile.` : undefined} progress={running?.progress ?? 0} onStop={stopSpeech} />
+          <Working phase={running?.phase ?? "Reading aloud"} note={voice?.natural ? `About ${Math.max(1, Math.round(text.trim().length / 14))} s of speech, which takes about as long to make` : undefined} progress={running?.progress ?? 0} onStop={stopSpeech} />
         ) : wanted ? (
           <GetVoice voice={voice} />
         ) : (

@@ -88,7 +88,7 @@ def project_format(r):
     r.check('opening it says why it does not open to edit and offers to look at it or edit a copy',
             dialog and dialog['title'] == 'Open “From the future” to look at?'
             and dialog['text'].startswith('“From the future” was saved by Nuzky 9.0.0 with things this Nuzky')
-            and 'A copy leaves those things out.' in dialog['text'], dialog)
+            and 'A copy leaves that out' in dialog['text'], dialog)
     r.shot('newer-dialog')
 
     r.s.run(CLICK, 'Open to look at', 'dialog[aria-labelledby=newer-title]')

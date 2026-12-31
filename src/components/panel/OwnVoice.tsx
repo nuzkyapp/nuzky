@@ -75,7 +75,7 @@ export function OwnVoice() {
         ) : (
           <div className="scroll-shown -mr-1 min-h-0 flex-1 overflow-y-auto pr-1">
             <p className="text-[13px] leading-[18px] text-fg">
-              Read a short text in English, and Nuzky reads English aloud in a computer voice that sounds like you. The recording is not saved, and the voice stays on this computer.
+              Read a short text, and Nuzky reads English aloud in a voice like yours. The voice stays on this computer, and the recording is not saved.
             </p>
             {!missing && !busy && !setup?.notHere && (
               <div className="mt-4 shrink-0">
@@ -118,9 +118,9 @@ export function OwnVoice() {
               </Button>
             </div>
           ) : busy ? (
-            <Working phase={making?.phase ?? "Checking what you said"} note="It takes a minute or two. You can go on editing meanwhile." progress={making?.progress ?? 0} onStop={() => job && void api.cancelJob(job)} />
+            <Working phase={making?.phase ?? "Checking what you said"} note="It takes a minute or two. You can go on editing." progress={making?.progress ?? 0} onStop={() => job && void api.cancelJob(job)} />
           ) : downloading ? (
-            <Working phase={download.phase ?? "Downloading the voice model"} note="You can go on editing meanwhile." progress={download.progress} onStop={() => void api.cancelJob(OWN_DOWNLOAD)} />
+            <Working phase={download.phase ?? "Downloading the voice model"} note="You can go on editing." progress={download.progress} onStop={() => void api.cancelJob(OWN_DOWNLOAD)} />
           ) : missing ? (
             <>
               <p className="tabular mb-2 text-[12px] leading-4 text-muted">

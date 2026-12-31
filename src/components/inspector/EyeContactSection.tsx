@@ -55,7 +55,7 @@ export function EyeContactSection({ clips, fold = false }: { clips: Clip[]; fold
         <Switch label="Eye contact" checked={on} onChange={(v) => setEyeContact(ids, v)} disabledReason={unavailable && !some ? unavailable : undefined} />
       </div>
       {some && !job && !waiting && (
-        <p className="text-[12px] text-muted">Put the script close beside the lens, about as high as it. Big looks away stay as recorded.</p>
+        <p className="text-[12px] text-muted">Works best with the script close beside the lens.</p>
       )}
       {some && unavailable && (
         <p role="status" className="flex items-start gap-1.5 text-[12px] text-muted">

@@ -107,7 +107,7 @@ def telemetry(r):
     r.check('the crash notice offers its report', any('closed unexpectedly' in t for t in r.s.run(TOASTS)), r.s.run(TOASTS))
     time.sleep(0.5)  # The dialog fades in.
     r.shot('question')
-    r.s.run(CLICK, DIALOG, 'Example of a problem report')
+    r.s.run(CLICK, DIALOG, 'See exactly what is sent')
     r.check('the example of a problem report names no file', 'MEDIA_UNREADABLE' in r.s.run(QUESTION, DIALOG)['text'])
     resize(r, 1024, 640)
     r.shot('question-small-window')

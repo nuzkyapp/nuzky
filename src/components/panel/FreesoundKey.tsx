@@ -38,7 +38,7 @@ export function FreesoundKey() {
           title={settings.hasKey ? undefined : "Save your Freesound API key first"}
         />
       )}
-      <p className="text-muted">Needs your own free API key. Freesound offers its API free only for non-commercial use; the sounds stay CC0 or CC BY.</p>
+      <p className="text-muted">Needs your own API key, free for non-commercial use.</p>
       {settings?.hasKey ? (
         <div className="flex items-center justify-between gap-2">
           <span className="text-fg">Your key is saved</span>

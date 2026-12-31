@@ -65,8 +65,7 @@ function Agents() {
       </div>
       {!Object.keys(runs).length && AGENTS.some(connectable) && (
         <p className="text-[12px] leading-4 text-muted">
-          Connect backs up the agent's settings and adds Nuzky to them, so it can edit your videos now and every time Nuzky starts. Gemini may then use Nuzky's tools without asking before
-          each step.
+          Connect backs up the agent's settings first. Gemini may then use Nuzky's tools without asking.
         </p>
       )}
       {error && (
@@ -197,7 +196,7 @@ function AgentCard({
         <>
           <p className="mt-2.5 text-[12px] leading-4 text-muted">
             {gemini && MAC
-              ? "To install Google's Antigravity CLI, open Terminal (press ⌘ Space, type Terminal and press Return), paste this and press Return."
+              ? "To install Google's Antigravity CLI, paste this into Terminal (⌘ Space, type Terminal) and press Return."
               : gemini
                 ? `To install Google's Antigravity CLI, open ${TERMINAL}, ${PASTE} and press Enter.`
                 : `To install, paste this into ${TERMINAL} and press ${RETURN}.`}
@@ -246,7 +245,7 @@ function WithoutAi({ onAgents }: { onAgents: () => void }) {
     <div className="flex flex-col gap-3 pt-3">
       <div>
         <p className="text-[13px] font-semibold leading-4 text-fg">Cut without AI</p>
-        <p className="mt-1 text-[13px] leading-[18px] text-muted">Nuzky writes out what's said. Cutting words from the text cuts them from the video.</p>
+        <p className="mt-1 text-[13px] leading-[18px] text-muted">Cutting words from the transcript cuts them from the video.</p>
       </div>
       <ol className="flex flex-col gap-2.5 text-[13px] leading-[18px] text-fg">
         {["Open a talking head video", <>In Transcript, press <b className="font-medium">Transcribe timeline</b></>, <>Press <b className="font-medium">Remove retakes and pauses</b></>, <>Select other words and press <b className="font-medium">Delete</b></>].map((line, i) => (

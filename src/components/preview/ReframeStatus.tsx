@@ -110,7 +110,7 @@ export function ReframeStatus() {
     <ChipButton
       disabled={!!why}
       disabledReason={why}
-      title="Box a person or a thing in the preview, and the picture keeps it in the frame through the clip"
+      title="Box a person or a thing, and the picture follows it"
       onClick={() => {
         if (!clipId) return;
         useEditor.getState().select([clipId]);

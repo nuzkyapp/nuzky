@@ -53,7 +53,7 @@ function Choose({ mode }: { mode: TemplateMode }) {
   return (
     <div className="flex flex-col items-center gap-4 px-6 py-6 text-center">
       <p className="max-w-[460px] text-[13px] text-muted">
-        Nuzky measures how a finished video is cut, here on this computer: its shots, pauses, zooms, captions and music. Nothing of the video itself goes into yours.
+        Nuzky copies how a finished video is cut: its shots, pauses, zooms, captions and music. Nothing of the video itself goes into yours.
       </p>
       <Button pill variant="primary" data-autofocus onClick={() => void chooseFile()}>
         Choose a video…

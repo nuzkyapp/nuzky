@@ -7,11 +7,11 @@ import { Button, LockReason } from "../ui";
 
 /** The whole advice. While the creator reads it is the tooltip of a line of fixed height, so the script never moves. */
 const WARNINGS: Record<MicWarning, string> = {
-  loud: "Too loud, your voice may distort. Move back from the microphone or turn its input level down.",
+  loud: "Too loud. Move back from the microphone or turn its input level down.",
   quiet: "Too quiet. Move closer to the microphone or turn its input level up.",
   silent: MAC
-    ? "Nuzky hears nothing. Check that the microphone is on and that Nuzky may use it in System Settings › Privacy & Security › Microphone."
-    : "Nuzky hears nothing. Check that the microphone is on and that Nuzky may use it in the system's privacy settings.",
+    ? "Nuzky hears nothing. Check the microphone and System Settings › Privacy & Security › Microphone."
+    : "Nuzky hears nothing. Check the microphone and the system's privacy settings.",
 };
 
 /** The meter spans -60 to 0 dBFS; the mark at -12 dBFS is where a voice's loudest moments should land. */

@@ -92,7 +92,7 @@ function Card({ c, current, tabbable, stale }: { c: ReelCandidate; current: bool
         {stale ? (
           <p className="flex items-start gap-1.5 text-[12px] leading-4 text-fg">
             <AlertTriangle size={12} className="mt-0.5 shrink-0 text-warn" />
-            Its words moved since it was found. Find again proposes it anew.
+            Its words moved since it was found. Find reels again.
           </p>
         ) : (
           c.why && <p className="line-clamp-2 text-[12px] leading-4 text-muted">{c.why}</p>
@@ -286,13 +286,13 @@ function NoReels() {
   if (finding)
     return (
       <Empty icon={<Loader2 size={20} className="animate-spin text-accent" />} title="Finding reels">
-        Your AI is reading the transcript. Reels show up here as soon as it proposes them.
+        They show up here as your AI finds them.
       </Empty>
     );
   if (here)
     return (
       <Empty icon={<Loader2 size={20} className="animate-spin text-accent" />} title={here.step === "transcript" ? "Transcribing the video" : "Finding reels"} actions={<HereProgress className="w-[300px]" />}>
-        {here.step === "transcript" ? "Nuzky needs the words first, then it looks for reels in them. You can go on editing meanwhile." : "Nuzky is going through the words and the sound of the video."}
+        {here.step === "transcript" ? "Then Nuzky looks for reels. You can go on editing." : "You can go on editing."}
       </Empty>
     );
   const withAi = (
@@ -328,7 +328,7 @@ function NoReels() {
   if (searched === "ai" && failed && ai)
     return (
       <Empty icon={<AlertCircle size={20} className="text-danger" />} title="The AI stopped before finding reels" actions={both}>
-        The AI panel says why and what to do next. Nuzky can also look without it.
+        The AI panel says why.
       </Empty>
     );
   if (searched === "ai" && ai)
@@ -345,13 +345,13 @@ function NoReels() {
           </>
         }
       >
-        Your AI found no moment that works on its own. Tell it in the AI panel what to look for, such as “3 tips, 30 s each”.
+        Tell your AI what to look for, such as “3 tips, 30 s each”.
       </Empty>
     );
   if (searched === "here")
     return (
       <Empty icon={<GalleryVerticalEnd size={20} />} title="No reels found" actions={ai ? withAi : useAi}>
-        Nuzky found no stretch of 15 to 60 seconds that starts and ends cleanly. An AI understands what is said, so it may still find some.
+        An AI understands what is said, so it may still find some.
       </Empty>
     );
   if (!ai)
@@ -366,7 +366,7 @@ function NoReels() {
           </>
         }
       >
-        Nuzky picks moments on this computer by how they start, end and sound, and you choose which to make. An AI picks better: it understands what is said and names each reel.
+        Nuzky finds moments that work on their own. An AI picks better, as it understands what is said.
       </Empty>
     );
   return (
@@ -375,7 +375,7 @@ function NoReels() {
       title="No reels yet"
       actions={both}
     >
-      Your AI understands what is said, picks the moments that work on their own and names them. Without it, Nuzky goes only by how they start, end and sound.
+      Your AI picks the moments that work on their own.
     </Empty>
   );
 }

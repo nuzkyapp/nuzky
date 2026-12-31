@@ -33,7 +33,7 @@ export function PluginsPane() {
     <div className="flex flex-col gap-4">
       <Group title="Run automatically" id="plugins-auto" note={runnable.length ? "Each runs on the whole project with the settings it last had." : undefined}>
         {runnable.length === 0 ? (
-          <Item title="No plugins that run" detail="Add one in the Plugins tab of the editor's library, or ask your AI to make one." />
+          <Item title="No plugins that run" detail="Add one in the editor's Plugins tab." />
         ) : (
           <table className="w-full text-left">
             <thead>
@@ -66,7 +66,7 @@ export function PluginsPane() {
       <Group
         title="Full access"
         id="plugins-access"
-        note="A plugin with full access can read, change and delete your files, use the internet and run other apps. Nuzky asks before its first run and again after it changes."
+        note="It can read, change and delete your files, use the internet and run other apps. Nuzky asks before the first run."
       >
         {full.length === 0 ? (
           <Item title="No plugin asks for full access" />

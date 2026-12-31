@@ -87,7 +87,7 @@ export function StoragePane() {
           {error}
         </p>
       )}
-      <p className="text-[12px] text-muted">Clear keeps what the open project uses and never touches your videos. Nuzky makes the rest again when it needs it.</p>
+      <p className="text-[12px] text-muted">Clear never touches your videos. Nuzky makes the rest again when it needs it.</p>
     </div>
   );
 }

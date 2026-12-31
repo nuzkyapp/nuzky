@@ -141,7 +141,7 @@ export function TransformSection({
   return (
     <>
       <Section title="Transform" fold={fold ? folding : undefined} actions={<KeyframeControls clip={clip} at={at} />}>
-        {caption && <p className="-mt-1 text-[12px] text-muted">Moves this caption only. Position of all captions, in the Text tab, moves every caption.</p>}
+        {caption && <p className="-mt-1 text-[12px] text-muted">Moves this caption only. To move all, use the Text tab.</p>}
         {keyed && (
           <div className="-mt-1 flex min-h-6 items-center justify-between gap-2">
             <p className="tabular text-[12px] text-muted">{atIndex >= 0 ? `Edits change keyframe ${atIndex + 1}` : "Edits add a keyframe"}</p>

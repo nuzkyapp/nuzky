@@ -85,7 +85,7 @@ function Dialog() {
           <p className="mt-2 text-[13px] leading-[18px] text-muted">
             {step.openError
               ? "Couldn't open the browser. Open github.com/nuzkyapp/nuzky, start a new issue and attach this file."
-              : "GitHub opened with the bug form filled in. Click Show in folder, drag the file into the issue, then submit it."}
+              : "GitHub opened with the form filled in. Click Show in folder, drag the file into it and submit."}
           </p>
           <div className="mt-4 flex items-center gap-3 rounded-xl bg-white/[.055] p-3 shadow-[inset_0_0_0_1px_rgba(255,255,255,.06)]">
             <FileText size={20} className="shrink-0 text-muted" />
@@ -138,7 +138,7 @@ function Dialog() {
                 <pre data-report tabIndex={0} aria-label="Report" className="mt-1 max-h-[min(240px,calc(100vh-420px))] overflow-auto font-mono text-[11px] leading-[17px] whitespace-pre-wrap text-fg/80">
                   {report ?? "Reading the report…"}
                 </pre>
-                <p className="mt-2 text-[12px] text-muted">It has no folders, captions or other text from your projects; the log names files it had trouble with. Nothing is sent until you submit the issue on GitHub.</p>
+                <p className="mt-2 text-[12px] text-muted">No folders or text from your projects, but the log can name files. Nothing is sent until you submit it on GitHub.</p>
               </div>
             )}
           </div>

@@ -141,7 +141,7 @@ def account(r):
         r.check('the account sits at the top of the panes as Sign in, Nuzky account',
                 (view(r).get('tab') or '').split('\n') == ['Sign in', 'Nuzky account'], view(r))
         r.check('signed out, the pane offers Continue with Apple, Google and email',
-                wait(lambda: all(w in view(r)['text'] for w in ('Sign in to Nuzky', 'Continue with Apple', 'Continue with Google', 'Continue with email', 'Each opens your browser.')), 10)
+                wait(lambda: all(w in view(r)['text'] for w in ('Sign in to Nuzky', 'Continue with Apple', 'Continue with Google', 'Continue with email', 'Use the same one on your phone.')), 10)
                 and not stored(r), view(r))
         shot(r, 'signed-out')
         close_settings(r)
@@ -276,7 +276,7 @@ def account(r):
             shot(r, 'signed-in-small-window')
         click(r, 'Sign out')
         r.check('signing out without the server signs out here and says the server could not end the sign-in',
-                wait(lambda: "Signed out on this computer, but Nuzky couldn't reach the account server" in view(r).get('text', ''), 15)
+                wait(lambda: "Signed out here, but Nuzky couldn't reach the account server" in view(r).get('text', ''), 15)
                 and 'Continue with email' in view(r)['text'] and not stored(r), view(r))
         shot(r, 'signed-out-offline')
         close_settings(r)

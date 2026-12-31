@@ -58,8 +58,8 @@ function Dialog({ versions, canInstall, commandStays }: NonNullable<ReturnType<t
       </h2>
       <p id="go-back-text" className="mt-2 text-[13px] leading-[18px] text-muted">
         {canInstall
-          ? `You have Nuzky ${version}. The version you choose downloads from Nuzky's GitHub releases, then Nuzky saves your project and restarts into it.`
-          : `You have Nuzky ${version}. This copy can't replace itself, so install the version you choose from its release page on GitHub.`}
+          ? `You have Nuzky ${version}. Nuzky saves your project and restarts into the version you choose.`
+          : `You have Nuzky ${version}. Install the version you choose from its release page on GitHub.`}
       </p>
       <div role="radiogroup" aria-label="Version" className="mt-4 flex flex-col gap-1.5">
         {versions.map((v) => {
@@ -86,12 +86,10 @@ function Dialog({ versions, canInstall, commandStays }: NonNullable<ReturnType<t
           );
         })}
       </div>
-      <h3 className="mt-5 text-[13px] font-semibold leading-[18px]">Your projects</h3>
-      <p className="mt-1 text-[13px] leading-[18px] text-muted">
-        They all stay. One that uses something Nuzky {chosen} doesn't know opens there only to look at, or not at all, until you update again. Nothing in it is lost.
+      <p className="mt-4 text-[13px] leading-[18px] text-muted">
+        Your projects stay, but newer ones may open only to look at, or not at all, until you update again.
+        {auto && (canInstall ? " Nuzky offers the update again after a day." : " Nuzky soon offers the update again.")}
       </p>
-      <h3 className="mt-4 text-[13px] font-semibold leading-[18px]">Updates</h3>
-      <p className="mt-1 text-[13px] leading-[18px] text-muted">{afterwards(chosen, canInstall, auto)}</p>
       {commandStays && !hasCommand(chosen) && (
         <p className="mt-2.5 text-[13px] leading-[18px] text-muted">
           Remove the <code className="font-mono text-[11.5px]">nuzky</code> command in Settings › General first, as it would only open Nuzky {chosen}'s window.
@@ -107,11 +105,4 @@ function Dialog({ versions, canInstall, commandStays }: NonNullable<ReturnType<t
       </div>
     </dialog>
   );
-}
-
-/** What the earlier version, which doesn't know it was gone back to, does about updates. */
-function afterwards(chosen: string, canInstall: boolean, auto: boolean) {
-  if (!auto) return "Check automatically stays off. You can update at any time with Check for updates.";
-  if (!canInstall) return `Nuzky ${chosen} doesn't know you went back. Soon after it starts, its automatic check offers the newest version again, unless you turn it off in Settings.`;
-  return `Nuzky ${chosen} doesn't know you went back. Its automatic check waits a day, then offers the newest version again, even if that is the one you have now. It installs nothing by itself, and you can update at any time with Check for updates.`;
 }

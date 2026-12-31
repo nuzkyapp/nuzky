@@ -241,7 +241,7 @@ def moved(r):
                    fourth['from'] + 1)
     r.check('a word of the fourth moment is cut out', cut.get('value') == 'cut', cut)
     card = CARD.format(fourth['id'])
-    r.check('its card says its words moved and what to do', wait(lambda: 'Find again' in (text(r, card) or ''), 10), text(r, card))
+    r.check('its card says its words moved and what to do', wait(lambda: 'Find reels again' in (text(r, card) or ''), 10), text(r, card))
     r.check('and it can no longer be checked or made', r.s.run(f"return document.querySelector('{card} input[type=checkbox]').disabled")
             and r.s.run(f"return [...document.querySelectorAll('{LIST} button')].some((b) => b.textContent === 'Make 1 reel')"),
             text(r, LIST))

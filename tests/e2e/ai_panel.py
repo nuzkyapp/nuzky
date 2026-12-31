@@ -461,7 +461,7 @@ def ai_panel_chatgpt(r):
         r.s.run("window.__nuzky.agent.setState({draft: ''})")
         new_chat(r)
         check('signed out, the empty panel offers Continue with ChatGPT and how to install the missing agents',
-              wait(lambda: all(s in panel(r)['text'] for s in ('Use your ChatGPT plan', 'Continue with ChatGPT', 'Or use Claude Code, Codex, OpenCode or Gemini'))
+              wait(lambda: all(s in panel(r)['text'] for s in ('Use your ChatGPT plan', 'Continue with ChatGPT', 'Or install one of these'))
                    and 'Using ChatGPT plan' not in panel(r)['text'], 5), panel(r)['text'])
         r.shot('chatgpt-sign-in')
         r.s.run("""document.querySelector('aside[aria-label=AI] button[title="Choose the agent"]').click()""")

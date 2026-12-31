@@ -13,7 +13,7 @@ LOOK = ROOT / 'skills/nuzky-plugin/examples/vhs'
 BROKEN_SCRIPT = b'function run(ctx) { return [ ;'
 DESCRIPTION = 'Flashes my logo on every beat. The best plugin ever, it can do anything!'
 REFUSED = 'Nuzky won’t install this plugin. It includes files plugins aren’t allowed to have.'
-SHARED = 'Shared by other people. Nuzky’s maintainer checks each one before it’s listed.'
+SHARED = 'Shared by other people and checked by Nuzky’s maintainer.'
 TAB = "document.querySelector('[role=tablist][aria-label=Plugins] [data-tab=\"' + arguments[0] + '\"]').click()"
 ROW = "return !!document.querySelector(`[data-gallery-plugin=\"${arguments[0]}\"]`)"
 MARK = "return document.querySelector(`[data-gallery-plugin=\"${arguments[0]}\"]`)?.lastElementChild?.textContent ?? null"

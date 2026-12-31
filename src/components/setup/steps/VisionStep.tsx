@@ -37,13 +37,12 @@ export function VisionStep() {
     <div className="flex min-h-0 flex-1 flex-col">
       <div className={`flex flex-col gap-3 pt-3 ${quiet ? "text-[12px] text-muted" : "text-[13px] text-fg/85"}`}>
         <p>
-          These models find faces and the person in your video, on this computer. Nuzky uses them to pick a cover frame, put text behind the person, blur the background and follow a
-          face when it reframes a video to vertical. Your AI uses them too.
+          They find faces and people in your video, for covers, blurred backgrounds and vertical reframing.
         </p>
         {models.unavailable ? (
           <p className="flex gap-1.5 text-[12px] text-fg" role="alert">
             <AlertTriangle size={14} className="mt-px shrink-0 text-warn" />
-            They can't run on this computer, so there is nothing to download. Everything else works.
+            They can't run on this computer. Everything else works.
           </p>
         ) : models.downloaded ? (
           <p className="flex items-center gap-1.5 text-[12px] text-fg">

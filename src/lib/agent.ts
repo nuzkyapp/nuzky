@@ -302,7 +302,7 @@ export async function openChat(id: string) {
 
 /** Keeps the chat with its project: after each turn, and when something in it changes between turns. */
 async function saveChat(chat: string, items: ChatItem[]) {
-  // A problem is about that moment: reopened, its Try again or "Your message is still here" would no longer be true.
+  // A problem is about that moment: reopened, its Try again would no longer be about it.
   // What was said on the Your style page, which shares the conversation, is about every project.
   let style = false;
   const kept = items.filter((it) => {

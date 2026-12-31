@@ -6,7 +6,7 @@ import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
 import type { LinkState, NearbyStatus, PhoneCode, SignInOptions, OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionGhost, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PausesView, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundImport, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileLook, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
-import { WINDOWS } from "./system";
+import { KEYCHAIN_HELP, WINDOWS } from "./system";
 
 /**
  * The session a change was made for. Mutating commands carry it, so a change still in flight when
@@ -640,7 +640,7 @@ const PLAIN: ErrorWords = {
   ),
   READ_ONLY: "This project is open to look at only. Edit a copy to change it.",
   SETTINGS_UNREADABLE: (detail) => `${sentence(detail.split(":")[0])}. Check that Nuzky's data folder can be read, then try again.`,
-  SPEECH_MODEL_UNWRITABLE: "The captions model you picked could not be saved, so it holds until you close Nuzky. Free up space on this computer, then pick it again.",
+  SPEECH_MODEL_UNWRITABLE: "The captions model you picked could not be saved. Free up space on this computer, then pick it again.",
   RECORDING: "The screen is already being recorded.",
   SYNC_FAILED: "Nuzky couldn't reach your account. Check the connection, then try again.",
   SIGNED_OUT: "Sign in to your Nuzky account in Settings › Account first.",
@@ -658,14 +658,14 @@ const PLAIN: ErrorWords = {
   NOT_INSTALLED: (detail) => sentence(detail.replace(/\.$/, "")) + ". Install it and sign in from a terminal.",
   APP_CLOSED: "Nuzky is closing, so this stopped.",
   JOB_FAILED: "The task stopped unexpectedly. Try again.",
-  CRASHED: "Nuzky hit a bug and stopped. Try again, and if it happens again, report it with Send feedback, the megaphone next to Projects.",
+  CRASHED: "Nuzky hit a bug and stopped. Try again, or report it with the megaphone next to Projects.",
   DOWNLOAD_FAILED: (detail) => `The ${detail.split(":")[0]} could not be downloaded. Check the internet connection and free disk space, then try again.`,
   DOWNLOAD_STALLED: "The download stopped. Check the internet connection, then try again.",
   NO_SPACE: (detail) => `There isn't enough free space for the download. Free up ${detail} more on this computer, then try again.`,
-  OBJECT_MISSING: "The object cut out of a clip isn't followed all the way. Choose Continue in the clip's Cut out object section, then try again.",
+  OBJECT_MISSING: "A cut-out object isn't followed all the way. Choose Continue in the clip's Cut out object section.",
   MEDIA_MISSING: (detail) => `${detail.split(/[\\/]/).pop()} is missing. Relink it in Media, then try again.`,
   VISION_UNAVAILABLE:
-    "Faces and people can't be found on this computer. Covers still let you choose the frame and add text, and a clip's background stays None.",
+    "Faces and people can't be found on this computer. You can still choose a cover frame yourself.",
   MODEL_MISSING: (detail) =>
     /^person (outline|recogniser) \(/.test(detail) && !detail.includes("subject mask")
       ? "The background needs the person model. Download it in the clip's Background section."
@@ -680,11 +680,11 @@ const PLAIN: ErrorWords = {
   NOT_READ_ALOUD: "That speech is no longer on the timeline. Add the text as a new one.",
   INVALID_RANGE: "The cover's frame is past the end of the video now. Choose its frame again.",
   NAME_UNKNOWN: (detail) => sentence(detail) + ".",
-  NAMES_UNREADABLE: "Your saved names could not be read. Transcription goes on without them; free up disk space or check that Nuzky's data folder is readable.",
-  NAMES_UNWRITABLE: "Your names could not be saved. Free up disk space or check that Nuzky's data folder is writable, then try again.",
+  NAMES_UNREADABLE: "Your saved names could not be read, so transcription goes on without them.",
+  NAMES_UNWRITABLE: "Your names could not be saved. Free up disk space, then try again.",
   STORE_UNREADABLE: "The saved transcripts could not be read. Transcribe the timeline again.",
   NO_MATCH: (detail) => `${sentence(detail.replace(/, so it was not cut from it$/, ""))}. Skipped.`,
-  STYLE_CHANGED: "Your style changed in another window meanwhile. Copy your text, open the style again and redo your change.",
+  STYLE_CHANGED: "Your style changed in another window. Copy your text, then open the style again.",
   UNLICENSED: (detail) => sentence(detail) + ".",
   KEY_REJECTED: (detail) => `${detail} Check it under Where to search, the sliders button beside the search field.`,
   KEY_MISSING: "Add your Freesound API key under Where to search, the sliders button beside the search field.",
@@ -708,7 +708,7 @@ const PLAIN: ErrorWords = {
   SIGN_IN_TIMEOUT: "Nuzky stopped waiting for the browser after 5 minutes. Continue with ChatGPT to try again.",
   WRONG_ACCOUNT: (detail) => `That's another ChatGPT account. ${detail}`,
   KEYCHAIN_UNAVAILABLE:
-    "Nuzky keeps your ChatGPT sign-in in the system keychain and couldn't use it. Allow Nuzky when the system asks. On Linux, start GNOME Keyring or KWallet, then restart Nuzky.",
+    `Nuzky couldn't keep your ChatGPT sign-in in the system keychain. ${KEYCHAIN_HELP}`,
 };
 
 /**

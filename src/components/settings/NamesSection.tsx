@@ -40,7 +40,7 @@ export function NamesSection() {
     <Group
       title="Names"
       id="names"
-      note="Transcription reads these as a hint, so it is likelier to spell them your way, but it can still mishear one. Transcripts you already have stay as they are."
+      note="New transcripts are likelier to spell these your way."
     >
       {names?.map((name) => (
         <div key={name} className="flex min-h-[40px] items-center gap-2 border-t border-white/[.05] px-3.5 py-1.5 first:border-t-0">
@@ -67,7 +67,7 @@ export function NamesSection() {
         </div>
       ))}
       {names?.length === 0 && !error && (
-        <p className="px-3.5 py-2.5 text-[12px] text-muted">None yet. Save a name from a word you correct in the transcript, or add it here.</p>
+        <p className="px-3.5 py-2.5 text-[12px] text-muted">None yet. Add one here or from a word you correct in the transcript.</p>
       )}
       {error && <p className="px-3.5 py-2.5 text-[12px] text-danger">{error}</p>}
       <form

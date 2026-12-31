@@ -272,7 +272,7 @@ export default function Editor() {
     showActionSheet(
       {
         title: 'Timelines',
-        message: 'Videos from the same media in one project. Add, rename or delete them in Nuzky on the computer.',
+        message: 'Add, rename or delete them in Nuzky on the computer.',
         options: [...timelines.map((t) => `${t.open ? '✓ ' : ''}${t.name} · ${time(t.durationUs)}`), 'Rename project', 'Cancel'],
         cancelButtonIndex: timelines.length + 1,
       },

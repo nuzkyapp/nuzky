@@ -67,8 +67,7 @@ function Choose({ mode }: { mode: TemplateMode }) {
     <>
       <ScrollView style={styles.flex} contentContainerStyle={styles.content}>
         <Text style={styles.text}>
-          Nuzky measures how a finished video is cut: its shots, pauses, zooms, captions and music. Nothing of the video itself goes into
-          yours.
+          Nuzky copies how a finished video is cut: its shots, pauses, zooms, captions and music. Nothing of the video itself goes into yours.
         </Text>
         {measuring !== null && (
           <Text numberOfLines={2} ellipsizeMode="middle" style={styles.name}>

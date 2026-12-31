@@ -34,7 +34,7 @@ function SignedOut() {
       <div>
         <h3 className="text-[13px] font-semibold text-fg">Use your ChatGPT plan</h3>
         <p className="mt-1 text-[12px] leading-[18px] text-muted">
-          Sign in with ChatGPT, and AI in Nuzky can run on your ChatGPT plan. What it uses counts toward your plan's usage limits.
+          ChatGPT edits your videos within your plan's usage limits.
         </p>
       </div>
       {waiting ? WAITING : <ContinueButton />}
@@ -92,8 +92,7 @@ function SignedIn({ email, plan, openUsage }: { email: string | null; plan: bool
       ) : (
         <div className="flex flex-col items-start gap-3">
           <p className="text-[12px] leading-[18px] text-muted">
-            Continue with ChatGPT and allow Nuzky to use your plan when the browser asks. If a work or school workspace blocks it, sign out and use a personal
-            account.
+            Allow it when the browser asks. If a work or school workspace blocks it, use a personal account.
           </p>
           {action === "signingIn" ? (
             WAITING

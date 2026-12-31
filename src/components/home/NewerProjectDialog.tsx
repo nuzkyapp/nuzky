@@ -30,7 +30,7 @@ export function NewerProjectDialog() {
         Open “{newer.name}” to look at?
       </h2>
       <p id="newer-description" className="mt-2 text-[13px] leading-[18px] text-muted">
-        {newer.why} A copy leaves those things out. This project stays as it is either way.
+        {newer.why} A copy leaves that out; this project stays as it is.
       </p>
       <div className="mt-5 flex justify-end gap-2">
         <Button variant="ghost" pill onClick={() => resolveNewer("cancel")}>

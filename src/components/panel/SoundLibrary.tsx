@@ -581,8 +581,7 @@ function RightsDialog() {
             Nuzky downloads only the sound of the video you link, with <Nowrap>yt-dlp</Nowrap> on this computer.
           </p>
           <p>
-            You're responsible for having the rights to use the music in your video and for following YouTube's Terms of Service. Most songs on YouTube are copyrighted, and a video that
-            uses one can be muted, blocked or demonetized.
+            You're responsible for having the rights to the music and for following YouTube's Terms of Service. A video with a copyrighted song can be muted, blocked or demonetized.
           </p>
         </div>
         <div className="mt-6 flex justify-end gap-2">

@@ -101,7 +101,7 @@ function AppCode() {
   if (!signedIn)
     return (
       <div className="flex flex-col items-start gap-4">
-        <p className="max-w-[440px] text-[13px] leading-[19px] text-muted">Sign in here and on your phone with the same account. Your projects then copy between them by themselves, straight over your Wi-Fi.</p>
+        <p className="max-w-[440px] text-[13px] leading-[19px] text-muted">Sign in with the same account here and on your phone, and your projects copy between them over your Wi-Fi.</p>
         {signing ? <Waiting onCancel={cancelSignIn} /> : <SignInButtons />}
         {problem && <Problem text={problem} />}
       </div>
@@ -120,7 +120,7 @@ function AppCode() {
         )}
         <p className="text-[15px] font-semibold text-fg">{here ? "Add another phone" : "Scan with your phone's camera"}</p>
         <p className="text-[13px] leading-[19px] text-muted">
-          {here ? "Scan with its camera. It" : "It"} opens Nuzky and signs in as <span className="break-words text-fg/85">{signedIn.email}</span>. Projects then copy by themselves while both are on this Wi-Fi with Nuzky open.
+          {here ? "Scan with its camera. It" : "It"} opens Nuzky and signs in as <span className="break-words text-fg/85">{signedIn.email}</span>. Projects copy over this Wi-Fi while Nuzky is open on both.
         </p>
         {error && (
           <div className="mt-2 flex flex-col items-start gap-2.5">
@@ -175,7 +175,7 @@ function BrowserLink() {
       </div>
       <div className="flex min-w-0 flex-1 flex-col gap-2">
         <p className="text-[15px] font-semibold text-fg">Scan the code with your phone's camera</p>
-        <p className="text-[12px] text-muted">Or send the link to someone. They need to be on the same Wi-Fi as this computer.</p>
+        <p className="text-[12px] text-muted">Or send someone the link. It works on this Wi-Fi.</p>
         <div className="mt-1 flex min-w-0 items-center gap-2">
           <span className="min-w-0 truncate rounded-md bg-white/[.055] px-2 py-1 text-[12px] text-fg tabular-nums">{sharing?.url ?? "…"}</span>
           <Button pill className="h-7 shrink-0 px-3 text-[12px]" disabled={!sharing} onClick={() => void copy()}>
@@ -186,7 +186,7 @@ function BrowserLink() {
           {connected ? <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-ok" /> : null}
           {connected ? `${connected} connected` : <span className="font-normal text-muted">No one is connected yet</span>}
         </p>
-        <p className="mt-auto text-[12px] text-muted">Anyone with the link can open, start and edit your projects, ask the AI to edit them and download what they export.</p>
+        <p className="mt-auto text-[12px] text-muted">Anyone with the link can edit and export your projects and use your AI.</p>
       </div>
     </div>
   );

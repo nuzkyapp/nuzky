@@ -160,7 +160,7 @@ function AllowAccess({ plugin: p, label, onCancel, onAllow }: { plugin: Plugin; 
   return (
     <div className="flex flex-col gap-2.5" data-plugin-allow>
       <AskFirst
-        text={`${p.name} gets full access to your computer: it can read, change and delete your files, use the internet and run other apps. Allow it only if you trust it. Nuzky asks again if it changes.`}
+        text={`${p.name} gets full access to your computer: it can read, change and delete your files, use the internet and run other apps. Allow it only if you trust it.`}
         go={<span className="truncate">Allow and {label.charAt(0).toLowerCase() + label.slice(1)}</span>}
         onCancel={onCancel}
         onGo={onAllow}

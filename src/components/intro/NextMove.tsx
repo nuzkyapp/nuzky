@@ -70,7 +70,7 @@ function useSaid(move: Move, project: Project): Said {
   if (step === "split" || step === "free") {
     const split = { chord: key("split"), stored: keysOf("split", saved), label: "Split at the playhead", run: () => void makeMove() };
     return step === "split"
-      ? { id: step, title: "Cut where you stop talking", why: "The dashed parts are silence. Nuzky found them while it opened your video.", key: split }
+      ? { id: step, title: "Cut where you stop talking", why: "The dashed parts are silence.", key: split }
       : { id: step, title: "No long pauses. Split anywhere you like", why: "Click the timeline to move the playhead, then cut.", key: split };
   }
   if (step === "trim") {

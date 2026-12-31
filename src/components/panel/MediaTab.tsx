@@ -67,7 +67,7 @@ function MediaItem({ asset }: { asset: Asset }) {
         title={
           missing
             ? `${asset.name}\nMissing from ${asset.path}\nRelink shows Nuzky where the file is now`
-            : `${asset.name}${credit(asset)}${used ? "\nIn the timeline" : ""}${elsewhere ? `\n${used ? "Also on" : "On"} ${elsewhere}` : ""}\nClick to play it in the preview. ${visual ? "Drag onto the timeline, + adds it at the playhead, Overlay puts it over the video" : "Drag onto the timeline, or press + to add at the playhead"}`
+            : `${asset.name}${credit(asset)}${used ? "\nIn the timeline" : ""}${elsewhere ? `\n${used ? "Also on" : "On"} ${elsewhere}` : ""}\nClick to play it, drag it onto the timeline or press +`
         }
       >
         {/* The hairline is an outline, so it draws over the thumbnail rather than under it. */}
@@ -237,7 +237,7 @@ function RecordTile({ compact = false, className = "" }: { compact?: boolean; cl
         type="button"
         aria-label="Record screen"
         aria-haspopup={MAC ? "menu" : undefined}
-        title={reason ?? "Record the whole screen or one window, to show an app over what you say"}
+        title={reason ?? "Record the whole screen or one window"}
         onClick={(e) => void open(e.currentTarget, e.detail === 0)}
         {...lockedProps(reason)}
         data-record-screen

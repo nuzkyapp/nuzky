@@ -113,7 +113,7 @@ export default function IntroStart() {
           <h1 id="intro-start" style={{ animationDelay: `${wait}ms` }} className={`intro-rise max-w-[10.3em] font-bold text-fg ${area.width < 640 ? "text-[34px] leading-[1.08] tracking-[-1.3px]" : "text-[42px] leading-[1.06] tracking-[-1.8px]"}`}>
             Start with a video of you talking
           </h1>
-          <p style={{ animationDelay: `${wait + 40}ms` }} className="intro-rise max-w-[400px] text-[16px] leading-6 text-muted max-[1100px]:text-[14px] max-[1100px]:leading-[21px]">Drop it anywhere. A minute from your phone is enough, and the original file is never changed.</p>
+          <p style={{ animationDelay: `${wait + 40}ms` }} className="intro-rise max-w-[400px] text-[16px] leading-6 text-muted max-[1100px]:text-[14px] max-[1100px]:leading-[21px]">Drop it anywhere. A minute from your phone is enough.</p>
         </div>
         <div style={{ animationDelay: `${wait + 80}ms` }} className="intro-rise flex flex-wrap gap-2.5">
           <Button variant="primary" pill disabled={opening} disabledReason="Your video is opening" onClick={() => void pickVideo()} className="h-11 px-[22px] text-[15px] font-semibold!">

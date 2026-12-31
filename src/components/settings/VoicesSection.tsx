@@ -21,7 +21,7 @@ export function VoicesSection() {
   const others = voices?.filter((v) => !v.own) ?? [];
   const models = [...new Set(others.map((v) => v.model))];
   return (
-    <Group title="Voices" id="voices" note="They read your text aloud in Voiceover. Speech already on a timeline stays when its voice is removed.">
+    <Group title="Voices" id="voices" note="They read your text aloud in Voiceover.">
       {unavailable && <p className="px-3.5 py-2.5 text-[12px] text-fg">{unavailable}</p>}
       {models.map((model) => (
         <VoiceRow key={model} voices={others.filter((v) => v.model === model)} />

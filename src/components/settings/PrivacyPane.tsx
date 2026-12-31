@@ -115,13 +115,13 @@ export function PrivacyPane() {
     updates
       ? { title: "Update check", detail: "GitHub, once a day. Nuzky reads only the newest version number.", state: auto ? "On" : "Off", on: auto, pane: "general", target: "auto-update" }
       : { title: "Update check", detail: flathub ? "Flathub updates this copy, so Nuzky doesn't look for updates." : "This copy doesn't look for updates.", state: "Not in this copy" },
-    { title: "Model downloads", detail: "Only when you click Download. Every file is checked before Nuzky uses it.", state: "When you ask", pane: "models", target: "speech" },
+    { title: "Model downloads", detail: "Only when you click Download.", state: "When you ask", pane: "models", target: "speech" },
     { title: "Sound library", detail: "Openverse, or Freesound with your key, gets only the words you search for.", state: "When you search", pane: "sounds", target: "freesound" },
-    { title: "YouTube", detail: "yt-dlp reaches YouTube only for a link you paste. Nuzky looks for a newer yt-dlp on GitHub once a week.", state: "When you paste a link", pane: "sounds", target: "ytdlp" },
-    { title: "Sounds made by ChatGPT", detail: "Nuzky gives your own Codex only the words that describe the sound and its length. Codex sends them to OpenAI with your global instructions (AGENTS.md), as it always does.", state: "When you ask" },
+    { title: "YouTube", detail: "YouTube, only for a link you paste, and GitHub once a week for a newer yt-dlp.", state: "When you paste a link", pane: "sounds", target: "ytdlp" },
+    { title: "Sounds made by ChatGPT", detail: "OpenAI gets the sound's description and length and your Codex instructions (AGENTS.md).", state: "When you ask" },
     {
       title: "ChatGPT",
-      detail: "OpenAI gets the conversation, Nuzky's guide and what its tools found, while ChatGPT answers in the AI panel.",
+      detail: "OpenAI gets the conversation, Nuzky's guide and what its tools found.",
       state: chatgpt?.state === "signedIn" ? "Signed in" : "Signed out",
       on: chatgpt?.state === "signedIn",
       pane: "ai",
@@ -129,21 +129,21 @@ export function PrivacyPane() {
     },
     {
       title: "Nuzky account",
-      detail: "account.nuzky.app, while you sign in or out, when the sign-in is renewed, to sync Your style and your caption styles, and to tell your phone where this computer is on your network. Signed in with Google, your picture comes from Google (googleusercontent.com).",
+      detail: "account.nuzky.app gets your sign-in, your style, your caption styles and this computer's address on your network. Signed in with Google, your picture comes from googleusercontent.com.",
       state: account?.state === "signedIn" ? "Signed in" : "Signed out",
       on: account?.state === "signedIn",
       pane: "account" as const,
       target: "account",
     },
-    { title: "Claude Code, Codex, OpenCode and Gemini", detail: "In the AI panel they send the conversation to their own provider, as they do in a terminal. After an update that changes how your style is written, the one you edit with rewrites it once.", state: "When you send" },
-    { title: "Plugin gallery", detail: "GitHub, only while the Gallery in the Plugins tab is open or once you or your AI agent look for effects, transitions or colours in it.", state: "When open" },
-    { title: "Your phone", detail: "Only your own network: projects go straight to the phone signed in to your account.", state: phones > 0 ? "Connected" : account?.state === "signedIn" ? "When it is here" : "Off", on: phones > 0, pane: "account" as const, target: "account" },
-    { title: "Edit in the phone's browser", detail: "Only your local network, while sharing is on. Turn it on or off with the QR code button in the top bar.", state: sharing ? "On" : "Off", on: sharing },
+    { title: "Claude Code, Codex, OpenCode and Gemini", detail: "Their own provider gets the conversation. After some updates, the one you edit with rewrites your style once.", state: "When you send" },
+    { title: "Plugin gallery", detail: "GitHub, only while the Gallery is open or you or your AI search it.", state: "When open" },
+    { title: "Your phone", detail: "Only your own network, straight to the phone signed in to your account.", state: phones > 0 ? "Connected" : account?.state === "signedIn" ? "When it is here" : "Off", on: phones > 0, pane: "account" as const, target: "account" },
+    { title: "Edit in the phone's browser", detail: "Only your own network. The QR code button in the top bar turns it on and off.", state: sharing ? "On" : "Off", on: sharing },
   ];
   const local: Row[] = [
     {
       title: "Agent access",
-      detail: "Agents outside Nuzky, such as Claude Code or Codex in a terminal, can edit the open project.",
+      detail: "Agents outside Nuzky, such as in a terminal, can edit the open project.",
       state: access ? (access.on ? "On" : "Off") : "",
       on: access?.on,
       pane: "ai",

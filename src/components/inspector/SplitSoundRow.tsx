@@ -41,7 +41,7 @@ export function SplitSoundRow({ clip }: { clip: Clip }) {
       className="w-full"
       disabled={!!blocker}
       disabledReason={blocker ?? undefined}
-      title="Puts the voice and everything else, such as music or the street, on audio tracks of their own"
+      title="Puts the voice and everything else on audio tracks of their own"
       onClick={() => void splitSound([clip.id])}
     >
       <AudioWaveform size={14} /> Split voice and background

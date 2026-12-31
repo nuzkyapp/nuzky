@@ -135,7 +135,6 @@ def run(r):
     r.check(f'Recommended marks the model for recognition on the {"GPU" if gpu else "processor"}, and the step starts on it',
             marked == [recommended] and card(d, recommended)['checked']
             and r.s.run("return window.__nuzky.speech.getState().model") == recommended, {'gpu': gpu, 'cards': d['cards']})
-    r.check('the step says where speech is recognised', ('graphics card' if gpu else 'processor') in d['text'], d['text'])
     lines = {c['id']: ' '.join(c['lines']) for c in d['cards']}
     facts = {m['id']: m for m in json.loads(r.s.call(SETUP, 'cs')['value'])['models']}
     r.check('each model says how many words it gets wrong in Czech, and the smaller ones how much quicker they are',
@@ -145,7 +144,7 @@ def run(r):
     file, label = (TURBO, 'Most accurate') if recommended == 'large-v3-turbo-q5_0' else (SMALL, 'Balanced')
     full = mb(file, VAD, CS_TIMING)
     r.check(f'for Czech Download gets the word timing model too, {full} MB, and the line above it adds up to that size',
-            d['buttons'] == [f'Download {full} MB', 'Skip'] and 'Czech has a word timing model, so cuts land between words.' in d['text']
+            d['buttons'] == [f'Download {full} MB', 'Skip']
             and f'Download gets the {label} model ({mb(file)} MB), the Czech word timing model ({mb(CS_TIMING)} MB), and the voice detector (1 MB).' in d['text'], d)
     r.shot('captions-step')
     out = small_window(r, 'captions-step-1024')
@@ -154,8 +153,8 @@ def run(r):
     r.s.run(SET_LANGUAGE, 'de')
     d = wait(lambda: (d := step(r)) and d['language'] == 'de' and d['buttons'][0] != f'Download {full} MB' and d, 5)
     without = mb(file, VAD)
-    r.check('in German, which has no word timing model, one sentence says word times are estimates and Download leaves it out',
-            d and 'Word times in German are estimates' in d['text'] and d['buttons'][0] == f'Download {without} MB'
+    r.check('in German, which has no word timing model, one sentence says cuts can land slightly off and Download leaves it out',
+            d and 'In German, a cut between words can land slightly off.' in d['text'] and d['buttons'][0] == f'Download {without} MB'
             and f'Download gets the {label} model ({mb(file)} MB) and the voice detector (1 MB).' in d['text'], d)
     r.shot('captions-step-german')
     r.s.run(SET_LANGUAGE, 'cs')
@@ -309,7 +308,7 @@ def on_processor(r):
     wait_library(r)
     d = open_setup(r, first_start=False)
     r.check('on the processor, in Czech, Recommended marks Balanced, which is still chosen',
-            d and 'recognises speech on its processor' in d['text'] and marked(d) == ['small'] and card(d, 'small')['checked'], d)
+            d and 'Smaller models are much quicker on this computer.' in d['text'] and marked(d) == ['small'] and card(d, 'small')['checked'], d)
     r.s.run(SET_LANGUAGE, 'en')
     d = wait(lambda: (d := step(r)) and d['language'] == 'en' and marked(d) == ['base'] and d, 5)
     time.sleep(0.4)
@@ -375,10 +374,10 @@ def in_settings(r):
     wait(lambda: 'Most accurate' in r.s.run(PANE), 10)
     pick = lambda model: r.s.run(f"document.querySelector('[data-setting=speech] input[value=\"{model}\"]').closest('label').click()")
     pick('small')
-    text = wait(lambda: (t := r.s.run(PANE)) and 'You picked this model; pick Most accurate' in t and t, 5)
+    text = wait(lambda: (t := r.s.run(PANE)) and 'You picked this model. Pick Most accurate to let Nuzky choose again.' in t and t, 5)
     r.check('Settings says for Czech how the models compare and where each is good',
             all(x in r.s.run(PANE) for x in ('words wrong in Czech · 6× quicker than Most accurate', 'Good in English and Spanish', 'Good in every language here')), r.s.run(PANE))
-    r.check('Settings says that Balanced was picked and that captions stay as they are', text and 'you already have stay as they are' in text, r.s.run(PANE))
+    r.check('Settings says that Balanced was picked and how to let Nuzky choose again', text, r.s.run(PANE))
     r.shot('settings-picked')
     seen = listed(r)
     r.check('the command line sees the same: Balanced picked, both downloaded', seen.get('picked_by_user') == 'small' and seen['used_without_model'] == 'small'

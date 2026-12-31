@@ -20,9 +20,8 @@ export const questionTitle = (kind: ModelKind, asked: ModelQuestion | null) => (
 
 /** What an agent's question says: of a voice, whose it is and what it is to read. */
 function questionText(kind: ModelKind, asked: ModelQuestion & { spoken?: string }) {
-  const need = asked.voice ? `The AI wants ${asked.voice.name} to read a commentary in ${asked.voice.speaks.split(" (")[0]}. The voice speaks on this computer` : MODELS[kind].need;
-  const without = asked.voice ? "a voice" : kind === "speech" ? "a transcript" : kind === "vision" ? "them" : "it";
-  return `${need}, a one-time download${ofSize(asked.sizeMb)}${asked.spoken ? ` for ${asked.spoken} speech` : ""}. Once ${kind === "vision" ? "they are" : "it is"} downloaded, the AI goes on by itself; with Not now, it goes on without ${without}.`;
+  const need = asked.voice ? `The AI wants ${asked.voice.name} to read a commentary in ${asked.voice.speaks.split(" (")[0]}` : MODELS[kind].need;
+  return `${need}. A one-time download${ofSize(asked.sizeMb)}${asked.spoken ? ` for ${asked.spoken} speech` : ""} that runs on this computer.`;
 }
 
 /** The label of the download of the face and person models an agent asked for (src-tauri/src/model_question.rs). */
@@ -91,7 +90,7 @@ export function VoiceDialog() {
     key: asking.id,
     voice: asking,
     title: asking.natural ? "Download the natural voices?" : `Download the voice ${asking.name}?`,
-    text: `${asking.natural ? `${asking.name} and the other natural voices read` : `${asking.name} reads ${asking.speaks}`} on this computer, so your text stays here. It is a one-time download of ${formatBytes(asking.downloadMb * 1e6)}, and Settings › Models removes ${asking.natural ? "them" : "it"} again.`,
+    text: `${asking.natural ? `${asking.name} and the other natural voices read` : `${asking.name} reads ${asking.speaks}`} on this computer, so your text stays here. A one-time download of ${formatBytes(asking.downloadMb * 1e6)}.`,
   };
   return <DownloadDialog name="choose-voice" asked={text} onAnswer={answerVoice} />;
 }
@@ -102,7 +101,7 @@ export function SplitSoundDialog() {
   const text = asking && {
     key: asking.clipIds.join(),
     title: "Download the voice separation model?",
-    text: `Nuzky finds the voice with it on this computer, so your sound stays here. It is a one-time download of ${asking.sizeMb} MB. The sound splits as soon as it is downloaded.`,
+    text: `It runs on this computer, so your sound stays here. A one-time download of ${asking.sizeMb} MB.`,
   };
   return <DownloadDialog name="split-sound" asked={text} onAnswer={answerSplitSound} />;
 }
@@ -113,7 +112,7 @@ export function EnhanceModelDialog() {
   const text = asking && {
     key: asking.clipIds.join(),
     title: "Download the enhancing model?",
-    text: `Nuzky sharpens and enlarges with it on this computer, so your footage stays here. It is a one-time download of ${asking.sizeMb} MB. Enhancing starts as soon as it is downloaded${asking.seconds > 0 ? ` and takes about ${aboutTime(asking.seconds)}` : ""}.`,
+    text: `It runs on this computer, so your footage stays here. A one-time download of ${asking.sizeMb} MB${asking.seconds > 0 ? `, then enhancing takes about ${aboutTime(asking.seconds)}` : ""}.`,
   };
   return <DownloadDialog name="enhance-clip" asked={text} onAnswer={answerEnhance} />;
 }

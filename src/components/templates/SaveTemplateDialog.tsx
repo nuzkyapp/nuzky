@@ -112,7 +112,7 @@ function Dialog({ path, suggested }: { path: string; suggested: string }) {
           <h3 className="text-[13px] font-semibold text-fg">New footage each time</h3>
           {plan && plan.clips.length > 0 && <span className="tabular text-[12px] text-muted">{`${empty.size} of ${plan.clips.length}`}</span>}
         </div>
-        <p className="mt-0.5 shrink-0 text-[12px] text-muted">Checked shots are left empty. Name what belongs there, so you know what to film.</p>
+        <p className="mt-0.5 shrink-0 text-[12px] text-muted">Checked shots are left empty. Name what to film for each.</p>
         <div className="scroll-shown -mx-2 mt-2 min-h-[88px] flex-1 overflow-y-auto">
           {!plan && !error && [0, 1, 2].map((i) => <div key={i} className="skeleton mx-2 mb-1 h-11 rounded-lg" />)}
           {plan?.clips.map((clip, i) => (

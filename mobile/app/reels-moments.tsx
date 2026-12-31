@@ -33,7 +33,7 @@ import { Button, GlassButton } from '../src/ui';
 const THUMB = { width: 56, height: 76 };
 const MARK = 11;
 const SORTS = ['time', 'score'] as const;
-const MOVED = 'Its words moved since it was found. Find again proposes it anew.';
+const MOVED = 'Its words moved since it was found. Find reels again.';
 const GONE = "This reel's project is not on this phone. It may be in the Trash.";
 
 const tell = (error: string) => useEngine.setState({ error });

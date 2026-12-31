@@ -177,13 +177,13 @@ export function AgentsSection() {
         </p>
       )}
       {hidden ? (
-        <p className="text-[12px] text-muted">The command adds Nuzky to the agent's own settings, in place of another Nuzky there. Copying it also turns on Agent access.</p>
+        <p className="text-[12px] text-muted">Copying the command also turns on Agent access.</p>
       ) : (
-        <p className="text-[12px] text-muted">Connect backs up the agent's settings and adds only Nuzky. For Gemini, it also lets Antigravity CLI use Nuzky's tools without asking.</p>
+        <p className="text-[12px] text-muted">Connect backs up the agent's settings first. Gemini may then use Nuzky's tools without asking.</p>
       )}
       {allowPrograms && (
         <div>
-          <p className="text-[12px] leading-[18px] text-muted">To use these agents in Nuzky's own AI panel too, let Nuzky start programs outside Flatpak: run this in a terminal, then quit and open Nuzky again.</p>
+          <p className="text-[12px] leading-[18px] text-muted">To use them in Nuzky's own AI panel too, run this in a terminal, then restart Nuzky.</p>
           <Command parts={allowPrograms.split(" ")} />
         </div>
       )}

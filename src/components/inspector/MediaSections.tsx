@@ -252,7 +252,7 @@ export function SpeedSection({ clip, content, asset }: { clip: Clip; content: Me
           label="Keep pitch"
           checked={(content.keepPitch ?? false) && !reverse}
           disabled={reverse}
-          title={reverse ? "Keep pitch works when the clip plays forwards." : "The voice sounds as high as at 1×. Off, it gets higher when faster and lower when slower."}
+          title={reverse ? "Keep pitch works when the clip plays forwards." : "The voice sounds as high as at 1×"}
           onChange={(v) => edit({ type: "updateClip", clipId: clip.id, keepPitch: v })}
         />
       )}
@@ -383,7 +383,7 @@ export function VoiceSection({ clips, coalesce }: { clips: Clip[]; coalesce: str
         label="Match loudness"
         checked={normalize.every(Boolean)}
         mixed={!normalize.every(Boolean) && normalize.some(Boolean)}
-        title="Plays every recording equally loud, at −16 LUFS; Volume still applies on top"
+        title="Plays every recording equally loud, at −16 LUFS"
         onChange={(v) => setVoice(ids, { normalize: v })}
         detail={gain !== null && <span title={`Match loudness ${signedDb(matched!)} with the volume ${signedDb(20 * Math.log10(volume))}`}>{signedDb(gain)}</span>}
       />
@@ -420,7 +420,7 @@ export function DuckingRow({ clips, coalesce }: { clips: Clip[]; coalesce: strin
         label="Lower under speech"
         checked={all}
         mixed={!all && on.length > 0}
-        title="Turns this sound down while someone speaks in a video and back up in the pauses"
+        title="Turns this sound down while someone speaks"
         onChange={turn}
       />
       {all && (
