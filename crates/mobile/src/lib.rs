@@ -227,6 +227,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             let project = nuzky_session::store::load(&PathBuf::from(text("path")?))?;
             work::frame(project, int("tUs")?, (int("width")? as u32, int("height")? as u32), &cache)
         }
+        "projectCover" => work::project_cover(&app.library, PathBuf::from(text("path")?), int("width")? as u32, cache),
         "projectMoment" => work::best_moment(PathBuf::from(text("path")?), cache),
         "close" => {
             let path = app.open.as_ref().map(|open| open.path.clone());

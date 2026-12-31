@@ -149,7 +149,8 @@ pub fn run(
     // These are many and short: the account's calls, the library's searches that come with every few letters typed,
     // tiles drawn as they scroll into view, a cover drawn while a finger moves over it, and the size each setting of an
     // export asks for.
-    let level = if matches!(kind, "library" | "tiles" | "account" | "cover" | "exportFacts" | "moment") {
+    let level = if matches!(kind, "library" | "tiles" | "account" | "cover" | "exportFacts" | "moment" | "projectCover")
+    {
         log::Level::Debug
     } else {
         log::Level::Info
@@ -244,7 +245,7 @@ pub fn ai_ended(turn: &str, stopped: bool) {
 }
 
 /// The jobs that do not belong to a project and go on when it closes.
-const APP_JOBS: [&str; 18] = [
+const APP_JOBS: [&str; 19] = [
     "models",
     "speech-model",
     "vision-models",
@@ -256,6 +257,7 @@ const APP_JOBS: [&str; 18] = [
     "signIn",
     "posters",
     "moment",
+    "projectCover",
     "soundSearch",
     "soundPreview",
     "makeSound",
@@ -266,8 +268,18 @@ const APP_JOBS: [&str; 18] = [
 ];
 
 /// The short calls Nuzky makes of itself, which say nothing of what the person used.
-const UNTOLD: [&str; 9] =
-    ["library", "account", "posters", "moment", "tiles", "cover", "exportFacts", "captionGhost", "captionGhosts"];
+const UNTOLD: [&str; 10] = [
+    "library",
+    "account",
+    "posters",
+    "moment",
+    "projectCover",
+    "tiles",
+    "cover",
+    "exportFacts",
+    "captionGhost",
+    "captionGhosts",
+];
 
 /// Stops the jobs of the project that is closing, so none keeps it locked after it. An export has its own copy of the
 /// project and goes on.
