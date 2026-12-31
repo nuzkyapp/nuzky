@@ -27,7 +27,7 @@ import { QualityChip } from "./QualityChip";
 import { useWindowButtons } from "../lib/window";
 import { systemKey, useKeyLabels } from "../lib/keys";
 import { openSettings } from "../lib/settings";
-import { TOP_CAPSULE, TOP_ICON } from "../lib/layout";
+import { TOP_CAPSULE, TOP_ICON, topBar } from "../lib/layout";
 
 function SaveStatus() {
   const saveState = useEditor((s) => s.saveState);
@@ -382,7 +382,7 @@ export function TopBar() {
     // The middle column centres the name on the window; the side columns are equal until one side needs more room, and
     // only then does the name move away from it. The height and the space at the start fit macOS's window buttons, which
     // `trafficLightPosition` in tauri.conf.json places.
-    <header data-tauri-drag-region="deep" className="grid h-[60px] shrink-0 grid-cols-[1fr_minmax(0,auto)_1fr] items-center gap-x-5 px-2">
+    <header data-tauri-drag-region="deep" className="grid shrink-0 grid-cols-[1fr_minmax(0,auto)_1fr] items-center gap-x-5 px-2" style={{ height: topBar(useWindowSize().h) }}>
       <div data-arrives className={`flex items-center gap-1.5 ${buttonsInBar ? "pl-[84px]" : ""}`}>
         <ProjectsButton />
         <div className="flex items-center gap-1">

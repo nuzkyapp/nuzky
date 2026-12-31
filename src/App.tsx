@@ -36,7 +36,8 @@ import { listenNextMove, useNextMove } from "./lib/nextMove";
 import { listenPreviewWindow, usePreviewWindow } from "./lib/previewWindow";
 import { togglePanel, useDock, useDockLayout, useWindowSize } from "./lib/dock";
 import { checkYtdlp, useSetup } from "./lib/setup";
-import { GAP, HEADER_COL, MARGIN, RAIL, TOP_BAR, paneLayout, usePanes } from "./lib/layout";
+import { GAP, HEADER_COL, MARGIN, RAIL, RAIL_WHOLE_H, SHORT_H, paneLayout, topBar, usePanes } from "./lib/layout";
+import { wholeTimelineHeight } from "./lib/trackRows";
 import { Button, DisabledHint, Tooltip } from "./components/ui";
 import { Home } from "./components/home/Home";
 import { openDraft, useCapCut, openDraftFolder } from "./lib/capcut";
@@ -791,7 +792,9 @@ export default function App() {
   const side = dock.open && (dock.mode === "left" || dock.mode === "right");
   const column = side ? dock.width + MARGIN : 0;
   const tabs = useEditor((s) => (s.snap?.timelines.length ?? 1) > 1);
-  const panes = paneLayout(usePanes(), win.w - column, win.h, !dock.placed, side, tabs);
+  const rows = useEditor((s) => (s.snap && !introRuns ? wholeTimelineHeight(s.snap.project, tabs, win.h <= SHORT_H) : undefined));
+  const libraryOpen = useEditor((s) => s.libraryOpen);
+  const panes = paneLayout(usePanes(), win.w - column, win.h, !dock.placed, side, tabs, rows);
   useShortcuts();
   useBackendEvents();
   useUiContext();
@@ -805,6 +808,12 @@ export default function App() {
   if (!snap) return <BootScreen />;
 
   const home = view === "home";
+  const bar = topBar(win.h);
+  const small = win.h <= RAIL_WHOLE_H;
+  // Where the toasts lie in the editor: over the library's pane, or with it folded over the timeline, and in a small window over the preview.
+  const overLibrary = dock.placed || (small && libraryOpen);
+  const overPreview = small && !home && !introRuns && !overLibrary;
+  const editorLeft = dock.open && dock.mode === "left" ? dock.width + MARGIN : 0;
   return (
     <>
       {drawn && (
@@ -832,13 +841,14 @@ export default function App() {
           <Welcome />
         </Suspense>
       )}
-      {/* On the home screen at the grid's left edge, clear of the sidebar; in the editor over the library, clear of the rail, or with the
-          library folded, over the timeline beside the track headers; always clear of a panel docked left. */}
+      {/* On the home screen at the grid's left edge, clear of the sidebar; in the editor clear of the rail and of a panel docked left. */}
       <Toasts
-        bottom={home || !dock.placed ? 18 : panes.timeline + 18}
-        left={home ? 268 : introRuns ? MARGIN + 12 : (dock.open && dock.mode === "left" ? dock.width + MARGIN : 0) + (!dock.placed ? MARGIN + HEADER_COL + 12 : dock.libraryInline ? 18 : MARGIN + RAIL + GAP + 12)}
-        height={home ? win.h - TOP_BAR : dock.placed ? win.h - TOP_BAR - GAP - MARGIN - panes.timeline : panes.timeline}
-        room={home || !dock.placed ? undefined : panes.library + (dock.libraryInline ? RAIL + GAP : 0) - 24}
+        small={small}
+        top={overPreview ? bar + 4 : undefined}
+        bottom={home || !overLibrary ? 18 : panes.timeline + 18}
+        left={home ? 268 : introRuns ? MARGIN + 12 : editorLeft + (overPreview ? MARGIN + RAIL + GAP + 4 : !overLibrary ? MARGIN + HEADER_COL + 12 : dock.libraryInline ? 18 : MARGIN + RAIL + GAP + 12)}
+        height={home ? win.h - bar : overLibrary || overPreview ? win.h - bar - GAP - MARGIN - panes.timeline : panes.timeline}
+        room={home || !overLibrary ? undefined : panes.library + (dock.libraryInline ? RAIL + GAP : 0) - 24}
       />
       <DisabledHint />
       <Tooltip />

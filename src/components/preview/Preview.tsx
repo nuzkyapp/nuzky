@@ -422,7 +422,7 @@ export function Preview() {
           </div>
         </div>
       </div>
-      <div className={`flex shrink-0 justify-center px-2 pt-[11px] pb-2.5 ${full ? "relative flex-col items-center gap-2 @min-[1280px]:flex-row" : ""}`}>
+      <div className={`flex shrink-0 justify-center px-2 pt-[11px] pb-2.5 [@media(max-height:720px)]:py-1.5 ${full ? "relative flex-col items-center gap-2 @min-[1280px]:flex-row" : ""}`}>
         {/* The top bar and the timeline are hidden; what the AI is doing and its Stop stay in view beside the transport, where they take
             nothing from the video. A screen too narrow for both puts them above it. */}
         {full && (

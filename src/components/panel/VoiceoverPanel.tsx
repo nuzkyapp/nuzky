@@ -145,9 +145,11 @@ function Recorder() {
           : atVideoEnd);
   return (
     <>
-      <Microphone reading={recording || counting} />
+      <div className={`-mx-3.5 -mt-1 flex min-h-0 flex-1 flex-col -mb-0.5 px-3.5 pt-1 pb-0.5 [&_textarea]:min-h-[88px] ${recording || counting ? "" : "scroll-shown overflow-y-auto"}`}>
+        <Microphone reading={recording || counting} />
 
-      {recording || counting ? <ReadingView /> : <ScriptField disabled={lock} />}
+        {recording || counting ? <ReadingView /> : <ScriptField disabled={lock} />}
+      </div>
 
       <div ref={footer} className="shrink-0 pt-3 pb-3.5">
         {unsaved && !recording ? (

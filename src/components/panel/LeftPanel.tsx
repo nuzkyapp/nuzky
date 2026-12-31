@@ -83,7 +83,7 @@ function DubButton() {
   );
 }
 
-export function LeftPanel({ width, max, folded, over, onResize, onReset }: { width: number; max: number; folded: boolean; over: boolean; onResize: (w: number) => void; onReset: () => void }) {
+export function LeftPanel({ width, max, folded, over, railBelow, onResize, onReset }: { width: number; max: number; folded: boolean; over: boolean; railBelow: number; onResize: (w: number) => void; onReset: () => void }) {
   const tab = useEditor((s) => s.panelTab);
   const open = useEditor((s) => s.libraryOpen);
   // In the cover editor the library's place holds the frames for the cover; the tabs act on the video.
@@ -168,7 +168,7 @@ export function LeftPanel({ width, max, folded, over, onResize, onReset }: { wid
       onClickCapture={touch}
       onKeyDownCapture={touch}
     >
-      <LibraryRail ref={rail} value={shown ? tab : null} folded={folded} onChoose={choose} />
+      <LibraryRail ref={rail} value={shown ? tab : null} folded={folded} below={railBelow} onChoose={choose} />
       {shown && (
         <div
           data-library-pane

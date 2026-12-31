@@ -14,6 +14,7 @@ import { CaptionLanguages, useSpeechLanguage, useTranslateBlocked } from "./Capt
 import { MyStyles, StyleTile, useGenerateSource, useMyStyles, type Tile } from "../inspector/CaptionStyles";
 import { showCaptionText } from "../inspector/Inspector";
 import { showInspector } from "../../lib/dock";
+import { useShortWindow } from "../../lib/layout";
 import { useToastsAbove } from "../Toasts";
 import { Button, LockReason, PictureGrid, Segmented, useLockReason } from "../ui";
 import { JobError, SpeechFields, SpeechJobCard, useSpeechJobs } from "./SpeechControls";
@@ -82,7 +83,10 @@ function useCaptions(track: Track | undefined): { clips: Clip[]; look: CaptionLo
   return { clips, look: { style: clip.content.style, animIn: clip.animIn ?? null, animOut: clip.animOut ?? null } };
 }
 
+const FIND_OVER_FACES = "Find text over faces";
+
 export function CaptionsTab() {
+  const short = useShortWindow();
   const footer = useRef<HTMLDivElement>(null);
   useToastsAbove(footer);
   const lock = useLockReason();
@@ -150,6 +154,35 @@ export function CaptionsTab() {
   );
   const heading = translations.length > 0 && editing ? `Style · ${editing.translation ? languageName(editing.translation) : (spoken ?? "Captions")}` : "Style";
 
+  const making = !translation && !running;
+  const main = translation ? (
+    <TranslateAgain language={translation.translation ?? ""} />
+  ) : running ? (
+    <SpeechJobCard job={running} />
+  ) : (
+    <span className="flex">
+      {/* Prominent until there are captions to replace; replacing them is then a secondary action. */}
+      <Button variant={remake ? "secondary" : "primary"} className="min-w-0 flex-1" data-generate-captions disabled={!!blocker} disabledReason={blocker ?? undefined} onClick={start}>
+        <Captions size={15} /> {remake ? "Regenerate captions" : "Generate captions"}
+        {ids.length > 0 && ` for ${clips(ids.length)}`}
+      </Button>
+    </span>
+  );
+  const faces = (
+    <Button
+      variant="plain"
+      className={short ? "w-8 shrink-0 px-0" : "text-[12px]"}
+      data-check-faces
+      aria-label={short ? FIND_OVER_FACES : undefined}
+      title={short ? FIND_OVER_FACES : undefined}
+      disabled={!!faceBlocker || checking || reframing || following || busy}
+      disabledReason={faceBlocker ?? (checking ? "Looking for faces" : reframing ? "Wait for the reframe to finish" : following ? "Wait for Follow to finish" : BUSY)}
+      onClick={() => void checkFaces()}
+    >
+      <ScanFace size={short ? 16 : 14} /> {!short && FIND_OVER_FACES}
+    </Button>
+  );
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="scroll-shown flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-3.5 pb-6">
@@ -202,48 +235,32 @@ export function CaptionsTab() {
         )}
       </div>
       {/* Below the choices, in view however many styles there are. */}
-      <div ref={footer} className="flex shrink-0 flex-col gap-2 border-t border-white/[.1] bg-panel p-3.5">
-        {translation ? (
-          <TranslateAgain language={translation.translation ?? ""} />
-        ) : running ? (
-          <SpeechJobCard job={running} />
-        ) : (
-          <>
-            {selected && (
-              <div className="flex flex-col gap-1.5">
-                <span className="text-[12px] text-muted">Make captions for</span>
-                <Segmented
-                  label="Make captions for"
-                  value={ids.length > 0 ? "selected" : "whole"}
-                  onChange={(id) => useSpeech.setState({ captionsWhole: id === "whole" })}
-                  options={[
-                    { id: "whole", label: "Whole video" },
-                    { id: "selected", label: `${clips(selected.split(" ").length)} selected` },
-                  ]}
-                />
-              </div>
-            )}
-            <span className="flex">
-              {/* Prominent until there are captions to replace; replacing them is then a secondary action. */}
-              <Button variant={remake ? "secondary" : "primary"} className="flex-1" data-generate-captions disabled={!!blocker} disabledReason={blocker ?? undefined} onClick={start}>
-                <Captions size={15} /> {remake ? "Regenerate captions" : "Generate captions"}
-                {ids.length > 0 && ` for ${clips(ids.length)}`}
-              </Button>
-            </span>
-            {replaced > 0 && <span className="text-[12px] text-muted">{`Replaces the ${replaced === 1 ? "caption" : `${replaced} captions`} over them`}</span>}
-          </>
+      <div ref={footer} className="flex shrink-0 flex-col gap-2 border-t border-white/[.1] bg-panel p-3.5 [@media(max-height:720px)]:py-2.5">
+        {making && selected && (
+          <div className="flex flex-col gap-1.5">
+            <span className="text-[12px] text-muted">Make captions for</span>
+            <Segmented
+              label="Make captions for"
+              value={ids.length > 0 ? "selected" : "whole"}
+              onChange={(id) => useSpeech.setState({ captionsWhole: id === "whole" })}
+              options={[
+                { id: "whole", label: "Whole video" },
+                { id: "selected", label: `${clips(selected.split(" ").length)} selected` },
+              ]}
+            />
+          </div>
         )}
+        {short ? (
+          <div className="flex items-center gap-2 *:first:min-w-0 *:first:flex-1">
+            {main}
+            {faces}
+          </div>
+        ) : (
+          main
+        )}
+        {making && replaced > 0 && <span className="text-[12px] text-muted">{`Replaces the ${replaced === 1 ? "caption" : `${replaced} captions`} over them`}</span>}
         {!running && <JobError job={last} />}
-        <Button
-          variant="plain"
-          className="text-[12px]"
-          data-check-faces
-          disabled={!!faceBlocker || checking || reframing || following || busy}
-          disabledReason={faceBlocker ?? (checking ? "Looking for faces" : reframing ? "Wait for the reframe to finish" : following ? "Wait for Follow to finish" : BUSY)}
-          onClick={() => void checkFaces()}
-        >
-          <ScanFace size={14} /> Find text over faces
-        </Button>
+        {!short && faces}
       </div>
     </div>
   );

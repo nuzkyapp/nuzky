@@ -267,12 +267,30 @@ select {
 
 /* Where toasts lie over content that scrolls (Toasts.tsx), it scrolls on by their height, so nothing in it stays under them.
    A scroller `above-another` would push the one under it down instead. */
-[data-toasts] :is(.toast-room.overflow-y-auto, .toast-room :is(.overflow-y-auto, .overflow-y-scroll):not(.overflow-y-auto *, [class*="max-h-"], .above-another))::after {
-  content: "";
-  display: block;
-  flex-shrink: 0;
-  grid-column: 1 / -1;
-  height: calc(var(--toasts) + 8px);
+@media (min-height: 820.02px) {
+  [data-toasts] :is(.toast-room.overflow-y-auto, .toast-room :is(.overflow-y-auto, .overflow-y-scroll):not(.overflow-y-auto *, [class*="max-h-"], .above-another))::after {
+    content: "";
+    display: block;
+    flex-shrink: 0;
+    grid-column: 1 / -1;
+    height: calc(var(--toasts) + 8px);
+  }
+}
+/* In a small window (RAIL_WHOLE_H in layout.ts) the content ends above them instead, and a footer stays where it is under them.
+   Over the preview only those that stay take room, so the picture does not change size for news that goes by itself. */
+@media (max-height: 820px) {
+  [data-toasts] .toast-room:not(.overflow-y-auto, :has([data-below-toasts])) {
+    padding-bottom: calc(var(--toasts) + 12px);
+  }
+  [data-toasts] .toast-room.overflow-y-auto {
+    margin-bottom: calc(var(--toasts) + 26px);
+  }
+  [data-toasts] .toast-room [data-below-toasts] {
+    margin-top: calc(var(--toasts) + 12px);
+  }
+  [data-toasts="stay"] .toasts-over-preview {
+    padding-top: calc(var(--toasts) + 12px);
+  }
 }
 
 /* A row that scrolls sideways without room for a scrollbar, as the timeline tabs. */

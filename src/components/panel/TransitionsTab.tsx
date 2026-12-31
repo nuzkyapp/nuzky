@@ -148,7 +148,7 @@ function TransitionEditor({ cut }: { cut: Cut }) {
         )}
         <SharedLooks kind="transition" blocked={null} onAdd={applyLook} />
       </div>
-      <div ref={footer} className="flex shrink-0 flex-col gap-2 border-t border-white/[.1] bg-panel p-3.5">
+      <div ref={footer} className="flex shrink-0 flex-col gap-2 border-t border-white/[.1] bg-panel p-3.5 [@media(max-height:720px)]:py-2.5">
         <DurationSlider valueUs={durationUs} maxUs={maxUs} onChange={setDuration} title={cut.transition ? undefined : "Duration for the transition you pick next"} />
         <Button disabled={!!blocker} disabledReason={blocker ?? undefined} onClick={() => void applyTransitionToAll(cut.clipId)}>
           {count === 2 ? "Apply to both cuts" : count > 2 ? `Apply to all ${count} cuts` : "Apply to all cuts"}

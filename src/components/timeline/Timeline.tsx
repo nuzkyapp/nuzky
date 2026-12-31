@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { flushSync } from "react-dom";
 import { ArrowDownToLine, Copy, Layers, Link2, Link2Off, ListVideo, Magnet, Mic, Music2, PanelLeftClose, PanelRightClose, RotateCw, Scissors, Snowflake, Trash2, UnfoldHorizontal, ZoomIn, ZoomOut } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
@@ -46,7 +46,7 @@ import { IconButton, LockReason, RangeInput } from "../ui";
 import { ClipMenu, type MenuAt } from "./ClipMenu";
 import { CLIP_INSET, ClipView, SOUND_H, clipTrack, continuesOn } from "./ClipView";
 import { CutMarkers } from "./CutMarkers";
-import { BAND_H, ChapterBand, useChapterBandShown } from "./ChapterBand";
+import { ChapterBand, useChapterBandShown } from "./ChapterBand";
 import { chaptersBlocked, openChapters, useChapters } from "../../lib/chapters";
 import { HistoryButton, type Peek } from "./HistoryButton";
 import { OverlayButton } from "./OverlayButton";
@@ -62,17 +62,15 @@ import { CaptionGhosts, PauseGhosts, PlainHeader, Shorter, SongLane, Unheard } f
 import { NextMove } from "../intro/NextMove";
 import { labelWidth } from "../../lib/textWidth";
 import { closeVoiceover, openVoiceover, useMicLevel, useVoiceover } from "../../lib/voiceover";
-import { HEADER_COL } from "../../lib/layout";
+import { HEADER_COL, useShortWindow } from "../../lib/layout";
+import { BAND_H, OVERLAY_LANE_H, ROW_GAP, RULER_H, hasOverlayLane, rowHeight, toolsHeight } from "../../lib/trackRows";
 import { MAC } from "../../lib/system";
 
 const LANE_PAD = 7;
 const HEADER_W = HEADER_COL + LANE_PAD;
-const RULER_H = 37;
 const TICKS_BOTTOM = 4;
-const ROW_GAP = 6;
 /** How far into each end of a clip dropped media still goes in beside it instead of replacing it, in px. */
 const REPLACE_END = 24;
-const OVERLAY_LANE_H = 20;
 const END_TIP = "The video ends here. Sound after this point is not exported.";
 const LABEL = "@max-[680px]/edit:hidden";
 const TOOL = "h-7 w-[35px] aria-disabled:hover:bg-white/20";
@@ -125,19 +123,6 @@ function RecordingLane({ zoom }: { zoom: number }) {
     </div>
   );
 }
-
-function rowHeight(track: Track, compact: boolean) {
-  if (track.id === MAIN_TRACK) return compact ? 56 : 70;
-  if (track.kind === "video") return compact ? 34 : 40;
-  if (track.kind === "audio") return compact ? 40 : 58;
-  return compact ? 28 : 36;
-}
-
-const shortWindow = matchMedia("(max-height: 720px)");
-const onShortWindow = (changed: () => void) => {
-  shortWindow.addEventListener("change", changed);
-  return () => shortWindow.removeEventListener("change", changed);
-};
 
 type Timing = { startUs: number; durationUs: number };
 
@@ -286,7 +271,7 @@ const VISIBLE_STEP = 400;
 const SLIDES_MS = 600;
 
 const overlayLaneShownFor = (drawn: Project, cover: unknown, peeking: boolean) =>
-  !cover && !peeking && !drawn.tracks.some((t) => t.kind === "video" && t.id !== MAIN_TRACK);
+  !cover && !peeking && hasOverlayLane(drawn);
 const NO_PAUSES: ReturnType<typeof pausesIn> = [];
 const NO_PIECES: { startUs: number; endUs: number }[] = [];
 const NONE_KEPT: string[] = [];
@@ -591,7 +576,7 @@ export function Timeline({ height }: { height: number }) {
   const splitBlocked = useEditor((s) => (s.snap ? splitBlocker(s.snap.project, s.selection, s.timeUs) : "move the playhead over a clip"));
   const freezeBlocked = useEditor((s) => (s.snap ? freezeBlocker(s.snap.project, s.selection, Math.round(s.timeUs)) : "move the playhead over a video clip to freeze its frame"));
   const zoom = useEditor((s) => s.zoom);
-  const compact = useSyncExternalStore(onShortWindow, () => shortWindow.matches);
+  const compact = useShortWindow();
   // Media dragged from the panel, or files dragged in from the desktop.
   const assetDrag = useEditor((s) => s.assetDrag ?? s.fileDrag);
   const dragMedia = useEditor(
@@ -715,7 +700,7 @@ export function Timeline({ height }: { height: number }) {
   const songOffered = !!drawn && !cover && !peekShown && offersSong(snap0);
   const hasCaptions = !!drawn?.tracks.some((t) => isCaptionTrack(t) && t.clips.length > 0);
   const captionsWait = step === "captions" && !!drawn && !hasCaptions;
-  const barH = compact ? 44 : 56;
+  const barH = toolsHeight(compact);
   const captionH = compact ? 28 : CAPTION_ROW;
   const waitingRow = captionH + ROW_GAP;
   const captionRoom = captionsWait || hasCaptions ? waitingRow : 0;

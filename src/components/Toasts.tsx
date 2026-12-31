@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
-import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
+import { flushSync } from "react-dom";
+import { AlertCircle, AlertTriangle, CheckCircle2, ChevronDown, Info, X } from "lucide-react";
 import { useEditor, type Toast } from "../lib/store";
 import { useUpdates } from "../lib/updates";
 
@@ -23,15 +24,20 @@ export function useToastsAbove(bar: RefObject<HTMLElement | null>, shown = true)
     lift();
     const resized = new ResizeObserver(lift);
     resized.observe(el);
+    el.dataset.belowToasts = "";
     return () => {
+      delete el.dataset.belowToasts;
       resized.disconnect();
       useEditor.setState({ toastLift: 0 });
     };
   }, [bar, shown]);
 }
 
+/** The toasts a small window keeps behind the newest one. */
+type Rest = { count: number; open: boolean; toggle: () => void };
+
 /** One toast. Its time runs only while the stack is neither hovered nor focused. */
-function ToastItem({ toast: t, narrow, paused, dismiss }: { toast: Toast; narrow: boolean; paused: boolean; dismiss: (id: number) => void }) {
+function ToastItem({ toast: t, narrow, small, paused, hidden, rest, dismiss }: { toast: Toast; narrow: boolean; small: boolean; paused: boolean; hidden: boolean; rest: Rest | null; dismiss: (id: number) => void }) {
   const onDismiss = useCallback(() => dismiss(t.id), [dismiss, t.id]);
   const left = useRef(lifetime(t));
   useEffect(() => {
@@ -73,6 +79,7 @@ function ToastItem({ toast: t, narrow, paused, dismiss }: { toast: Toast; narrow
     <div
       data-toast={t.id}
       data-exit="float"
+      hidden={hidden}
       tabIndex={-1}
       role={t.kind === "error" ? "alert" : undefined}
       // Only the keyboard (F8, Esc) focuses a toast, so it always shows the focus outline; a click on its text does not focus it.
@@ -90,7 +97,7 @@ function ToastItem({ toast: t, narrow, paused, dismiss }: { toast: Toast; narrow
       ) : (
         <Info size={18} className="shrink-0 text-muted" />
       )}
-      <span className="min-w-0 flex-1 break-words">{t.text}</span>
+      <span className="min-w-0 flex-1 break-words [@media(max-height:820px)]:line-clamp-4" title={small && t.text.length > 120 ? t.text : undefined}>{t.text}</span>
       {action && !stacked && choice(action)}
       {/* After the text, so Tab reaches the actions before Dismiss, which `order` keeps on the first line. */}
       {action && stacked && (
@@ -98,6 +105,18 @@ function ToastItem({ toast: t, narrow, paused, dismiss }: { toast: Toast; narrow
           {t.secondary && choice(t.secondary)}
           {choice(action)}
         </div>
+      )}
+      {rest && (
+        <button
+          type="button"
+          aria-expanded={rest.open}
+          aria-label={rest.open ? "Show only the newest notification" : `Show ${rest.count} more ${rest.count === 1 ? "notification" : "notifications"}`}
+          title={rest.open ? "Show only the newest" : `Show ${rest.count} more`}
+          className="tabular order-1 flex h-[26px] min-w-[26px] shrink-0 items-center justify-center rounded-full bg-white/[.1] px-1.5 text-[12px] font-semibold text-fg transition-colors duration-[120ms] ease-out hover:bg-white/[.16]"
+          onClick={rest.toggle}
+        >
+          {rest.open ? <ChevronDown size={14} /> : `+${rest.count}`}
+        </button>
       )}
       <button
         type="button"
@@ -119,6 +138,9 @@ function ToastItem({ toast: t, narrow, paused, dismiss }: { toast: Toast; narrow
  * home screen they sit at the grid's left edge. As many of the newest show whole as fit half of the height
  * there and the older ones scroll, so they never reach the controls above it. What scrolls under them (`toast-room` in
  * index.css) gets their height at its end, so its controls come out from under them.
+ * A `small` window has nothing to spare under them, so they lie over nothing: only the newest shows, the others wait
+ * behind its count, and what is there gives up their room (index.css). With the library folded they sit `top`, over the
+ * preview's column.
  * The stack is a polite live region; errors are alerts. F8 moves focus to the newest toast, Esc there dismisses it.
  */
 export function Toasts({
@@ -126,7 +148,12 @@ export function Toasts({
   left,
   height,
   room = WIDTH,
+  small,
+  top,
 }: {
+  small: boolean;
+  /** From the window's top edge, instead of `bottom`. */
+  top?: number;
   bottom: number;
   /** From the window's left edge: the editor's library, or the home screen's grid. */
   left: number;
@@ -137,7 +164,7 @@ export function Toasts({
 }) {
   const width = Math.min(WIDTH, room);
   const toasts = useEditor((s) => s.toasts);
-  const lift = useEditor((s) => (s.view === "home" ? 0 : s.toastLift));
+  const lift = useEditor((s) => (s.view === "home" || top !== undefined ? 0 : s.toastLift));
   const dismiss = useEditor((s) => s.dismissToast);
   // An action checks what it depends on each render, so it goes once it no longer applies: Undo once the history moved on,
   // Restart now once work started, Update once the update downloads.
@@ -145,6 +172,9 @@ export function Toasts({
   useUpdates((s) => s.install?.stage);
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [opened, setOpened] = useState(false);
+  const collapsed = small && !opened;
+  if (opened && toasts.length < 2) setOpened(false);
   const stack = useRef<HTMLDivElement>(null);
   /** Where focus was before F8, so it goes back there once the toasts are done with. */
   const back = useRef<HTMLElement | null>(null);
@@ -156,11 +186,12 @@ export function Toasts({
   // A toast that goes fades out where it was (exit.ts, from `data-exit-rect`), and the others slide to their new places
   // instead of jumping there; a moved or resized stack moves them at once.
   const ids = toasts.map((t) => t.id).join();
+  const stays = toasts.some((t) => lifetime(t) === null);
   const isAtEnd = (host: HTMLElement) => host.scrollTop + host.clientHeight >= host.scrollHeight - 1;
   /** Shows as many whole toasts as fit half of the place, and a new one, unless the person is at the stack. */
-  const fit = () => {
+  const fit = (small: boolean, stays: boolean) => {
     const host = stack.current!;
-    const items = [...host.querySelectorAll<HTMLElement>("[data-toast]")];
+    const items = [...host.querySelectorAll<HTMLElement>("[data-toast]:not([hidden])")];
     const scrolledTo = host.scrollTop;
     const half = parseFloat(host.style.getPropertyValue("--half"));
     host.style.maxHeight = `${half}px`;
@@ -175,15 +206,20 @@ export function Toasts({
     items.find((el) => el.contains(document.activeElement))?.scrollIntoView({ block: "nearest" });
     newest.current = Math.max(last, newest.current);
     atEnd.current = isAtEnd(host);
-    document.documentElement.toggleAttribute("data-toasts", items.length > 0);
-    document.documentElement.style.setProperty("--toasts", `${host.offsetHeight}px`);
+    const root = document.documentElement;
+    if (items.length === 0) delete root.dataset.toasts;
+    else root.dataset.toasts = stays ? "stay" : "";
+    root.style.setProperty("--toasts", `${small ? (items.at(-1)?.offsetHeight ?? 0) : host.offsetHeight}px`);
+    // The room they took may have pushed the control the person is on out of view.
+    const at = document.activeElement;
+    if (small && at?.closest(".toast-room")) at.scrollIntoView({ block: "nearest" });
   };
   /** Where each toast sits in the window, leaving out the motion it may be in. */
   const place = (slide: boolean) => {
     const host = stack.current!;
     const box = host.getBoundingClientRect();
     const placed = new Map<string, number>();
-    for (const el of host.querySelectorAll<HTMLElement>("[data-toast]")) {
+    for (const el of host.querySelectorAll<HTMLElement>("[data-toast]:not([hidden])")) {
       const top = box.top + el.offsetTop - host.scrollTop;
       const inView = top + el.offsetHeight > box.top && top < box.bottom;
       if (inView) el.dataset.exit = "float";
@@ -200,13 +236,24 @@ export function Toasts({
     tops.current = placed;
   };
   useLayoutEffect(() => {
-    fit();
+    fit(small, stays);
     place(true);
-  }, [ids]);
+  }, [ids, small, stays]);
   useLayoutEffect(() => {
-    fit();
+    fit(small, stays);
     place(false);
-  }, [bottom, left, lift, width, height]);
+  }, [bottom, top, left, lift, width, height, collapsed, small, stays]);
+  const toggle = () => {
+    atEnd.current = true;
+    setOpened(!opened);
+  };
+  // Opened, the older ones cover what is under them only until the person goes back to it.
+  useEffect(() => {
+    if (!opened) return;
+    const close = (e: PointerEvent) => !stack.current?.contains(e.target as Node) && setOpened(false);
+    window.addEventListener("pointerdown", close, true);
+    return () => window.removeEventListener("pointerdown", close, true);
+  }, [opened]);
 
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
@@ -229,7 +276,8 @@ export function Toasts({
     if (!t) return;
     e.stopPropagation();
     const rest = [...(stack.current?.querySelectorAll<HTMLElement>("[data-toast]") ?? [])].filter((el) => el !== item);
-    dismiss(t.id);
+    // The next one may show only once this one is gone.
+    flushSync(() => dismiss(t.id));
     const next = rest.pop() ?? back.current;
     next?.focus();
   };
@@ -250,11 +298,13 @@ export function Toasts({
         atEnd.current = isAtEnd(e.currentTarget);
         place(false);
       }}
-      style={{ bottom: bottom + lift, left, width, "--half": `${(height - lift) / 2}px` } as CSSProperties}
+      style={{ bottom: top === undefined ? bottom + lift : undefined, top, left, width, "--half": `${opened ? height - lift - 48 : (height - lift) / 2}px` } as CSSProperties}
     >
-      {toasts.map((t) => (
-        <ToastItem key={t.id} toast={t} narrow={width < WIDTH} paused={hovered || focused} dismiss={dismiss} />
-      ))}
+      {toasts.map((t, i) => {
+        const last = i === toasts.length - 1;
+        const rest = small && last && i > 0 ? { count: i, open: opened, toggle } : null;
+        return <ToastItem key={t.id} toast={t} narrow={width < WIDTH} small={small} paused={hovered || focused} hidden={collapsed && !last} rest={rest} dismiss={dismiss} />;
+      })}
     </div>
   );
 }
