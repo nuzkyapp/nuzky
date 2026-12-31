@@ -55,7 +55,7 @@ class WorkService : Service() {
     if (Build.VERSION.SDK_INT >= 29) startForeground(ID, notification(this), shownTypes) else startForeground(ID, notification(this))
   }
 
-  private class Piece(val title: String, val label: String, val gpu: Boolean, var percent: Int? = null)
+  private class Piece(val title: String, val label: String, val network: Boolean, var percent: Int? = null)
 
   companion object {
     private const val ID = 1
@@ -82,7 +82,7 @@ class WorkService : Service() {
       main.post {
         val id = info.optString("id")
         if (info.optBoolean("lasting")) {
-          pieces[id] = Piece(info.optString("title"), info.optString("label"), info.optBoolean("gpu"))
+          pieces[id] = Piece(info.optString("title"), info.optString("label"), info.optBoolean("network"))
           start(context)
           return@post changed()
         }
@@ -130,9 +130,10 @@ class WorkService : Service() {
       }
     }
 
+    /** Android has a type for work on media only from 15 on; before it `dataSync` stands for that too. */
     private fun type(piece: Piece) =
-      if (piece.gpu && Build.VERSION.SDK_INT >= 35) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
-      else ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+      if (piece.network || Build.VERSION.SDK_INT < 35) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+      else ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROCESSING
 
     /** A sign-in moves no data, so it takes Android's short service of about three minutes, unless work already runs. */
     private fun types(): Int = when {

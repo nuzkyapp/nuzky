@@ -349,6 +349,7 @@ fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
     nuzky_core::diagnostics::init(&cache, None);
     platform::hear_sound();
     platform::limit_looking();
+    nuzky_mcp::speech_models::recommend_fitting(|bytes| platform::lacks_memory(bytes).is_none());
     assistant::start();
     std::thread::spawn(nuzky_core::team::copies::sweep);
     let mut app = APP.lock().unwrap();

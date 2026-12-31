@@ -7,7 +7,7 @@ use crate::AgentId;
 use crate::chatgpt::{IDLE, MAX_ERROR_BYTES, MAX_ROUNDS, POLL, STOPPED, Tools, call_tool, pause, tool_error};
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
 use crate::offer::{MORE, WEB, always, given, more, needed, searches};
-use crate::turn::{IN_ORDER, Inbox, Message, SYSTEM, Turn};
+use crate::turn::{IN_ORDER, Message, SYSTEM, Turn};
 use anyhow::Result;
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -112,14 +112,13 @@ impl Turn {
         let (stopping, finished) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
         let inbox = Arc::new(Mutex::new(Some(Vec::new())));
         let (stop, done, waiting) = (stopping.clone(), finished.clone(), inbox.clone());
-        let agent = req.service.agent();
         std::thread::spawn(move || {
             let end = run(&req, &stop, &waiting, &mut emit);
             waiting.lock().unwrap().take();
             done.store(true, Ordering::Release);
             emit(end);
         });
-        Ok(Turn { pid: None, scope: None, agent, stopping, finished, inbox: Inbox::ChatGpt(inbox) })
+        Ok(Turn::in_nuzky(stopping, finished, inbox))
     }
 }
 

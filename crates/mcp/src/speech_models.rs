@@ -54,7 +54,17 @@ pub fn on_gpu() -> bool {
 /// The model for this computer and `language`: on a graphics card with enough memory the most accurate one is quick
 /// enough; elsewhere a smaller one, the quickest where it is good in the language.
 pub fn recommended(language: &str) -> &'static str {
-    recommend(likely(language), on_gpu() && !nuzky_analysis::small_card())
+    let best = recommend(likely(language), on_gpu() && !nuzky_analysis::small_card());
+    let Some(fits) = FITS.get() else { return best };
+    let fitting = || MODELS.iter().rev().filter(|(.., file)| fits(file.size)).map(|(id, ..)| *id);
+    if fitting().any(|id| id == best) { best } else { fitting().next().unwrap_or(FAST) }
+}
+
+static FITS: std::sync::OnceLock<fn(u64) -> bool> = std::sync::OnceLock::new();
+
+/// Has Nuzky recommend only models that `fits` says this device has the memory for, by the size of their file.
+pub fn recommend_fitting(fits: fn(u64) -> bool) {
+    FITS.set(fits).ok();
 }
 
 fn recommend(language: &str, strong_card: bool) -> &'static str {

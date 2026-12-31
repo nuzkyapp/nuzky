@@ -5,7 +5,7 @@
 
 use crate::event::{AgentEvent, ErrorCode, ToolStatus, web_search_input};
 use crate::offer::{MORE, always, given, more, needed, searches};
-use crate::turn::{IN_ORDER, Inbox, Message, SYSTEM, Turn};
+use crate::turn::{IN_ORDER, Message, SYSTEM, Turn};
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -87,14 +87,7 @@ impl Turn {
             done.store(true, Ordering::Release);
             emit(end);
         });
-        Ok(Turn {
-            pid: None,
-            scope: None,
-            agent: crate::AgentId::ChatGpt,
-            stopping,
-            finished,
-            inbox: Inbox::ChatGpt(inbox),
-        })
+        Ok(Turn::in_nuzky(stopping, finished, inbox))
     }
 }
 

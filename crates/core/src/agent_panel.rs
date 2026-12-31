@@ -286,14 +286,17 @@ pub fn project_to_edit(host: &Host, where_to_stop: &str) -> Result<nuzky_engine:
     Ok(session.project)
 }
 
+/// Whether an agent's command line can only take `name` for a model's: up to 100 letters, digits and the marks providers
+/// put in such names, led by a letter or digit, so never by the dash of an option.
+fn is_model_name(name: &str) -> bool {
+    let plain = |c: char| c.is_ascii_alphanumeric();
+    let mark = |c: char| matches!(c, '-' | '_' | '.' | ':' | '/' | '@' | '[' | ']');
+    name.len() <= 100 && name.starts_with(plain) && name.chars().all(|c| plain(c) || mark(c))
+}
+
 /// Refuses a model name an agent's command line could take for an option, and an effort no agent knows.
 pub fn validate_model_effort(model: Option<&str>, effort: Option<&str>) -> Result<(), String> {
-    if let Some(model) = model
-        && (model.is_empty()
-            || model.len() > 100
-            || !model.as_bytes()[0].is_ascii_alphanumeric()
-            || !model.bytes().all(|c| c.is_ascii_alphanumeric() || b"._:/[]@-".contains(&c)))
-    {
+    if !model.is_none_or(is_model_name) {
         return Err("Choose a valid model name, starting with a letter or digit.".into());
     }
     if effort.is_some_and(|effort| !nuzky_chatgpt::EFFORTS.contains(&effort)) {

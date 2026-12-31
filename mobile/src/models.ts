@@ -29,11 +29,18 @@ export const SPEECH_CHOICES = [
 
 export const choiceLabel = (id: string) => SPEECH_CHOICES.find((c) => c.id === id)?.label ?? id;
 
-/** Keeps an answer about the models, unless another language was chosen meanwhile. */
+/**
+ * Keeps an answer about the models, unless another language was chosen meanwhile. A phone without the memory for the
+ * chosen model gets the recommended one, unless the chosen one is on it already.
+ */
 async function keepSpeech(ask: (language: string) => Promise<SpeechModels>) {
   const language = useSettings.getState().speechLanguage;
   const speech = await ask(language);
-  if (language === useSettings.getState().speechLanguage) useModels.setState({ speech });
+  const { speechLanguage, speechModel } = useSettings.getState();
+  if (language !== speechLanguage) return;
+  const chosen = speech.models.find((m) => m.id === speechModel);
+  if (chosen?.needsGb && !chosen.installed) setSettings({ speechModel: speech.recommended });
+  useModels.setState({ speech });
 }
 
 export const refreshModels = () => keepSpeech((language) => call('speechModels', { language }));
