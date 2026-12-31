@@ -21,7 +21,7 @@ import { ENDING_US, REEL_LIMIT_US, candidateOf, keptByCrop, moved, pictureAspect
 import { formatDuration } from '../../src/lib/time';
 import { tokenAt, type Token } from '../../src/lib/transcript';
 import type { ReelCandidate, TakeGroup } from '../../src/lib/types';
-import { Action, Actions, Note, Timecode } from '../src/editor/parts';
+import { Action, Note, Timecode } from '../src/editor/parts';
 import { Words, type WordAction } from '../src/editor/panels/Words';
 import { Preview, call, message, sameProject, seek, useEngine } from '../src/engine';
 import { say } from '../src/Messages';
@@ -182,10 +182,14 @@ function Ends({
   const at = useEngine((s) => tokenAt(tokens, s.transport.tUs));
   const word = tokens[at]?.kind === 'word' ? tokens[at].text : undefined;
   return (
-    <Actions>
-      <Action label="Start here" detail={word} Icon={ArrowLeftToLine} why={why('start', at)} onPress={() => onPut('start', at)} />
-      <Action label="End here" detail={word} Icon={ArrowRightToLine} why={why('end', at)} onPress={() => onPut('end', at)} />
-    </Actions>
+    <View style={styles.ends}>
+      <View style={styles.end}>
+        <Action label="Start here" detail={word} Icon={ArrowLeftToLine} why={why('start', at)} onPress={() => onPut('start', at)} />
+      </View>
+      <View style={styles.end}>
+        <Action label="End here" detail={word} Icon={ArrowRightToLine} why={why('end', at)} onPress={() => onPut('end', at)} />
+      </View>
+    </View>
   );
 }
 
@@ -314,6 +318,8 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   flex: { flex: 1 },
   waiting: { marginTop: 32 },
+  ends: { flexDirection: 'row', gap: 8, paddingVertical: 4 },
+  end: { flex: 1 },
   stage: { alignSelf: 'center', marginTop: 8, borderRadius: 10, overflow: 'hidden', backgroundColor: color.stage },
   dim: { position: 'absolute', backgroundColor: '#00000073' },
   kept: { position: 'absolute', borderWidth: 1, borderStyle: 'dashed', borderColor: '#f2f2f580' },

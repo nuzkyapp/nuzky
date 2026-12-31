@@ -17,6 +17,7 @@ import { color } from './theme';
 export const MORE = 14;
 /** How much wider than its gap the room between two items gets to fill a page. */
 const STRETCH = 12;
+const PIXEL_ROUNDING = 1;
 
 /** How wide items are side by side, `gap` apart; one without a width is not there. */
 const used = (page: number[], gap: number) => {
@@ -112,11 +113,12 @@ export function WholeRow({
 
   const at = chosen ? items.findIndex((item) => chosen(item.node)) : -1;
   const page = pages ? pageWith(pages, at) : 0;
+  const awaited = !!chosen && at < 0;
   useEffect(() => {
-    if (!known || opened.current) return;
+    if (!known || awaited || opened.current) return;
     opened.current = true;
     if (page > 0) scroll.current?.scrollTo({ x: page * step, animated: false });
-  }, [known, page, step]);
+  }, [known, awaited, page, step]);
 
   const view = (x: number) => {
     if (!onView || !known) return;
@@ -130,7 +132,8 @@ export function WholeRow({
   useEffect(() => tell(), [layout]);
 
   const measure = (key: string, w: number) => {
-    if (measured.current[key] === w) return;
+    const was = measured.current[key];
+    if (was !== undefined && Math.abs(was - w) < PIXEL_ROUNDING) return;
     measured.current[key] = w;
     if (items.every((item) => measured.current[item.key] !== undefined)) setSizes({ ...measured.current });
   };

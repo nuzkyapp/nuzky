@@ -371,7 +371,7 @@ export function Action({
         {label}
       </Text>
       {!!detail && (
-        <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.actionDetail}>
+        <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.actionDetail}>
           {detail}
         </Text>
       )}
@@ -743,11 +743,12 @@ const styles = StyleSheet.create({
     gap: 6,
     flexDirection: 'row',
     alignItems: 'center',
+    justifyContent: 'center',
     backgroundColor: color.raised,
   },
   actionMain: { backgroundColor: color.accentStrong },
   actionLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
-  actionDetail: { color: color.fg, opacity: 0.8, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
+  actionDetail: { flexShrink: 1, color: color.fg, opacity: 0.8, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
   note: { flexDirection: 'row', alignItems: 'center', gap: 8, minHeight: 28 },
   noteText: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   noteAction: { color: color.accent, fontFamily: font.semibold, fontSize: 13 },
