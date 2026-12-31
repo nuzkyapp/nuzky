@@ -49,6 +49,7 @@
             "revision": 0,
             "selection": [],
             "speech_layout_key": "aae14f84a12e4981",
+            "style": "cbf29ce484222325",
             "thumbnails": [],
             "tracks": [
               {
@@ -1407,6 +1408,7 @@
           "output": "`own` rules, `learned` text and `suggestions`, which do not count until accepted. In a project of a team, `team` with its `rules`, `settings` and the changes `waiting_for_the_user`, and all of the person's own under `personal`, which holds only where the team says nothing. `fingerprint` is the `style` of `get_state`.",
           "arguments": {},
           "result": {
+            "fingerprint": "54c76a777395ff54",
             "learned": "",
             "notLearned": [],
             "own": ["**Captions:** Captions stay on one line."],
@@ -1424,6 +1426,7 @@
           "errors": ["UNKNOWN_RULE", "NOT_SUGGESTED", "TOO_LONG", "TEAM_STYLE"],
           "arguments": {"action": {"type": "setOwn", "text": "Captions stay on one line.", "topic": "captions"}},
           "result": {
+            "fingerprint": "54c76a777395ff54",
             "learned": "",
             "notLearned": [],
             "own": ["**Captions:** Captions stay on one line."],
@@ -1512,6 +1515,21 @@
                 "width": 1080
               }
             }
+          }
+        },
+        {
+          "name": "list_team_images",
+          "summary": "The logos and other pictures the team shares, in a project of a team.",
+          "unstable": "Added after Nuzky 0.1.23.",
+          "output": "`images` with the `id` that `import_media` takes in `paths`. `not_here` marks one that is not downloaded yet.",
+          "errors": ["NOT_IN_TEAM"],
+          "arguments": {},
+          "result": {
+            "images": [
+              {"file_name": "logo.png", "height": 200, "id": "team:00000007-0000-4000-8000-000000000000", "name": "Alpine logo", "width": 400}
+            ],
+            "revision": 0,
+            "team": "Alpine Co."
           }
         },
         {

@@ -471,8 +471,11 @@ pub(crate) fn settings_of(items: &[Item]) -> Vec<Item> {
     settings
 }
 
+/// A row of Settings: its name and value.
+pub type Row = (String, String);
+
 /// The rules of the team's style by heading, in their order, and the rows of its Settings.
-pub fn style(team: &str) -> Result<(Vec<Item>, Vec<(String, String)>)> {
+pub fn style(team: &str) -> Result<(Vec<Item>, Vec<Row>)> {
     let items = library(team)?.seen();
     let settings = settings_of(&items);
     Ok((

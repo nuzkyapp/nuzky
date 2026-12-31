@@ -1182,7 +1182,7 @@ Measure how a finished video is edited, and cut others like it.
 nuzky style template [--json] [--leave-out <rule>]... [--add | --project <project.nuzky>] (<finished video> | --link <YouTube link> [--rights-confirmed])
 ```
 
-how a finished video is edited, measured on this computer as numbers only; --add puts it into your style,\
+how a finished video is edited, measured on this computer as numbers only; --add puts it into your own style,\
 --project makes one project cut like it
 
 **Writes:** Nothing of yours, unless you add `--add` for your style or `--project` for that project. The first time it downloads the model that times words into Nuzky's data folder.

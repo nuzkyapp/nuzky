@@ -1453,11 +1453,13 @@ fn an_agent_reads_and_moves_the_transcript_slider() {
     assert_eq!(level(&mut c), (2, "team".into()));
     c.call("set_cut_level", json!({"level": 4}));
     assert_eq!(level(&mut c), (4, "chosen".into()));
+    assert_eq!(c.call("list_team_images", json!({}))["images"], json!([]));
 
     put_in_team(&c.dir, false);
     assert_eq!(level(&mut c), (1, "chosen".into()), "the step chosen for personal projects is as it was");
     assert!(c.call("begin_run", json!({"label": "after leaving"}))["style_changed"].is_string());
     assert!(c.call("get_style", json!({}))["team"].is_null());
+    assert!(c.error("list_team_images", json!({})).contains("NOT_IN_TEAM"));
     c.finish();
     let mut reader = Client::start(false, None, Some(None));
     assert!(reader.error("set_cut_level", json!({"level": 2})).contains("READ_ONLY"));

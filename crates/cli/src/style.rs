@@ -17,7 +17,7 @@ use serde_json::json;
 pub const USAGE: &str = "  nuzky style learn [--out <EDIT.md>] [--replace] [--lang auto|cs|en] [--from <timeline.otio|CapCut draft folder>]... [<recording> <cut>]...
   nuzky style compare [--lang auto|cs|en] <recording> <cut> <project.nuzky>
   nuzky style template [--json] [--leave-out <rule>]... [--add | --project <project.nuzky>] (<finished video> | --link <YouTube link> [--rights-confirmed])
-      how a finished video is edited, measured on this computer as numbers only; --add puts it into your style,
+      how a finished video is edited, measured on this computer as numbers only; --add puts it into your own style,
       --project makes one project cut like it";
 
 pub fn run(args: &[String], cache: &Path) -> Result<()> {
