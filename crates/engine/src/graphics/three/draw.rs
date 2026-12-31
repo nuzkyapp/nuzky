@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use super::mesh::{Mesh, P3, Vertex, add, dot, length, mul, sub, unit};
 use super::{Catcher, Eye, Frame, Instance, LampKind, Layering, MAX_BOXES, MAX_LIGHTS, across};
-use crate::gpu::{filled_buffer, uniform_buffer, uniform_entry};
+use crate::gpu::{block_on, filled_buffer, uniform_buffer, uniform_entry};
 use crate::graphics::image::Picture;
 
 const SCENE: &str = include_str!("three.wgsl");
@@ -1314,7 +1314,7 @@ fn scoped<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> Result<T, Strin
     let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
     let made = make();
-    let errors = [validation.pop(), memory.pop(), internal.pop()].map(pollster::block_on);
+    let errors = [validation.pop(), memory.pop(), internal.pop()].map(block_on);
     match errors.into_iter().flatten().next() {
         Some(error) => Err(format!("the GPU cannot draw 3D: {error}")),
         None => Ok(made),
