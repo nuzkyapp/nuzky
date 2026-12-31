@@ -796,6 +796,7 @@ export default function App() {
   // The reels and the versions compared, in the timeline's place, need its usual height.
   const rows = useEditor((s) => (s.snap && !introRuns && !reels && s.comparing === null ? wholeTimelineHeight(s.snap.project, tabs, win.h <= SHORT_H) : undefined));
   const libraryOpen = useEditor((s) => s.libraryOpen);
+  const transcript = useEditor((s) => s.panelTab === "transcript");
   const panes = paneLayout(usePanes(), win.w - column, win.h, !dock.placed, side, tabs, rows);
   useShortcuts();
   useBackendEvents();
@@ -813,10 +814,11 @@ export default function App() {
   const bar = topBar(win.h);
   const small = win.h <= RAIL_WHOLE_H;
   // Where the toasts lie in the editor: over the library's pane, or with it folded over the timeline. In a small window they lie over the
-  // preview's column instead of the timeline, and of the voiceover, the cover's frames or a reel's words, which need all their room.
-  const overLibrary = !(small && dock.libraryInline) && (dock.placed || (small && libraryOpen));
-  const overPreview = small && !home && !introRuns && !overLibrary;
-  const previewLeft = MARGIN + RAIL + GAP + (dock.libraryInline ? panes.library + GAP : 0);
+  // preview's column instead of the timeline, and of the voiceover, the cover's frames, a reel's words and the transcript, which need all their room.
+  const full = dock.libraryInline || transcript;
+  const overPreview = small && !home && !introRuns && (dock.placed ? full : !libraryOpen);
+  const overLibrary = !overPreview && (dock.placed || (small && libraryOpen && !transcript));
+  const previewLeft = MARGIN + RAIL + GAP + (dock.placed ? panes.library + GAP : 0);
   const shared = dock.open && dock.mode === "inspector";
   const besidePreview = (side && dock.mode === "right" ? GAP : MARGIN) + (reels && !shared ? 0 : panes.inspector + GAP);
   const editorLeft = dock.open && dock.mode === "left" ? dock.width + MARGIN : 0;
@@ -850,6 +852,7 @@ export default function App() {
       {/* On the home screen at the grid's left edge, clear of the sidebar; in the editor clear of the rail and of a panel docked left. */}
       <Toasts
         small={small}
+        makesRoom={home || overLibrary}
         top={overPreview ? bar + 4 : undefined}
         bottom={home || !overLibrary ? 18 : panes.timeline + 18}
         left={home ? 268 : introRuns ? MARGIN + 12 : editorLeft + (overPreview ? previewLeft + 4 : !overLibrary ? MARGIN + HEADER_COL + 12 : dock.libraryInline ? 18 : MARGIN + RAIL + GAP + 12)}

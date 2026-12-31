@@ -42,7 +42,7 @@ export function LookList({ height }: { height: number }) {
             <span className="truncate">Use {shown?.name ?? "this version"}</span>
           </Button>
         </div>
-        <div ref={list} role="listbox" aria-label="Versions" onKeyDown={onKey} className="grid min-h-0 flex-1 auto-cols-[minmax(204px,1fr)] grid-flow-col items-start gap-2 overflow-x-auto p-2.5 pt-1">
+        <div ref={list} role="listbox" aria-label="Versions" onKeyDown={onKey} className="grid min-h-0 flex-1 auto-cols-[minmax(204px,1fr)] [@media(max-height:820px)]:auto-cols-[minmax(176px,1fr)] grid-flow-col items-start gap-2 overflow-x-auto p-2.5 pt-1">
           {looks.map((look) => {
             const chosen = look.version === current;
             return (

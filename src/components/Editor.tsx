@@ -40,7 +40,6 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
   const reels = useReels((s) => s.open);
   const looks = useEditor((s) => s.comparing !== null);
   const full = usePreview((s) => s.full);
-  const library = useEditor((s) => s.libraryOpen);
   const starts = useIntroStarts();
   const { intro, settling } = useIntroLayout();
   const root = useRef<HTMLDivElement>(null);
@@ -92,7 +91,7 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
                 className="relative -mx-0.5"
               />
             )}
-            <div data-settles className={`flex min-w-0 flex-1 ${intro || !dock.libraryInline && (dock.placed || library) ? "" : "toasts-over-preview"}`}>
+            <div data-settles className="toasts-over-preview flex min-w-0 flex-1">
               <Preview />
             </div>
             {!intro && !reels && !(dock.open && dock.mode === "inspector") && (

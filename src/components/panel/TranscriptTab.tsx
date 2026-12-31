@@ -385,9 +385,9 @@ export function TranscriptTab() {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
-      {/* In a small window the actions scroll on their own, so the words under them always have room. */}
-      <div className="scroll-shown flex shrink-0 flex-col gap-3 border-b border-white/[.07] p-3.5 [@media(max-height:820px)]:max-h-[45%] [@media(max-height:820px)]:min-h-12 [@media(max-height:820px)]:shrink [@media(max-height:820px)]:overflow-y-scroll [@media(max-height:820px)]:pr-1 [@media(max-height:820px)]:*:shrink-0">
+    // Where the actions, the suggestions and a few lines of words do not fit a small window, they scroll; Delete stays at the foot.
+    <div className="no-scrollbar flex min-h-0 flex-1 flex-col [@media(max-height:820px)]:overflow-y-auto">
+      <div className="flex shrink-0 flex-col gap-3 border-b border-white/[.07] p-3.5">
         {/* What the transcript is, on its own line; under it the actions that work from it, side by side. */}
         <div className="-my-1 flex items-center gap-2">
           <span className="tabular flex-1 whitespace-nowrap text-[12px] text-muted">{view.words.length} word{view.words.length === 1 ? "" : "s"}</span>

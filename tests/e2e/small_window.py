@@ -183,8 +183,13 @@ def small_window(r):
     words = "return document.querySelectorAll('[role=listbox][aria-label=Transcript] [data-t]').length"
     r.check('the transcript shows the words', wait(lambda: (r.s.run(words, retries=3) or 0) > 12, 300, 1))
     clear_toasts(r)
-    r.s.run("document.querySelector('[role=listbox][aria-label=Transcript]').focus()")
-    r.key('ArrowRight')
+    # The first press gives the words the keyboard; the word must stay under the pointer, or the press picks another.
+    press = """const at = () => Math.round(w.getBoundingClientRect().top), w = document.querySelector('[role=listbox][aria-label=Transcript] [data-t]');
+        document.activeElement?.blur(); const before = at();
+        for (const type of ['pointerdown', 'pointerup']) w.dispatchEvent(new PointerEvent(type, {bubbles: true, button: 0, isPrimary: true}));
+        return [before, at()]"""
+    moved = r.s.run(press)
+    r.check('a press on a word leaves the text where it is', moved[0] == moved[1], moved)
     time.sleep(0.4)
     toast(r, READ)
     r.shot('transcript-error')
@@ -192,6 +197,8 @@ def small_window(r):
     bar = r.s.run("""const b = [...document.querySelectorAll('[data-below-toasts] button')].find((b) => b.textContent.trim() === 'Delete')?.getBoundingClientRect();
         const pane = document.querySelector('[data-library-pane]').getBoundingClientRect(); return b && [b.top, b.bottom, pane.bottom]""")
     r.check('Delete stays whole under the error', bar and bar[1] <= bar[2], bar)
+    words = r.s.run("""const list = document.querySelector('[role=listbox][aria-label=Transcript]').getBoundingClientRect(); return Math.round(list.height)""")
+    r.check('two lines of the transcript or more stay in view', words >= 72, words)
     clear_toasts(r)
 
     set_ai(r, True)
