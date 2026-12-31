@@ -224,6 +224,8 @@ export default function Editor() {
   useEffect(() => () => select(null), []);
 
   const item = selected(project, selection);
+  /** A card over the toolbar says why the selected song is silent. */
+  const saysSilent = !!useSilentSong(item?.clip) && !panel && !picking;
 
   useBack(() => {
     if (versions) closeVersions();
@@ -271,7 +273,7 @@ export default function Editor() {
     if (shot) {
       const count = others.length + 1;
       const fill = () => router.push({ pathname: '/fill-shots', params: { clip: shot.clip.id } });
-      return Alert.alert(count === 1 ? 'One shot is still empty' : `${count} shots are still empty`, 'Fill them first, or delete the ones you leave out.', [
+      return Alert.alert(count === 1 ? 'One shot is still empty' : `${count} shots are still empty`, count === 1 ? 'Fill it first, or delete it.' : 'Fill them first, or delete the ones you leave out.', [
         { text: 'Cancel', style: 'cancel' },
         { text: count === 1 ? 'Fill it' : 'Fill them', isPreferred: true, onPress: fill },
       ]);
@@ -467,7 +469,7 @@ export default function Editor() {
       ? roomOverAi
       : typing && covered
         ? window.height - covered
-        : panel && covered && !full
+        : (panel || saysSilent) && covered && !full
           ? Math.max(260, Math.min(window.height - PANEL_TIMELINE, window.height - covered - ABOVE_PANEL))
           : panel || wide
             ? (full ? 350 : panel ? 300 : 340) + insets.top - 62

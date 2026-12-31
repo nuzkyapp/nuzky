@@ -109,7 +109,11 @@ export function SoundRow({
           </Text>
           {byline !== '' && (
             <View style={styles.by}>
-              {row.youtube && <BrandIcon name="youtube" size={13} color="#ff0000" />}
+              {row.youtube && (
+                <View style={styles.mark}>
+                  <BrandIcon name="youtube" size={13} color="#ff0000" />
+                </View>
+              )}
               <Text numberOfLines={off ? 2 : 1} style={[styles.byline, row.missing && styles.lost]}>
                 {byline}
               </Text>
@@ -245,7 +249,8 @@ const styles = StyleSheet.create({
   playOn: { backgroundColor: color.accentStrong },
   rowText: { flex: 1, gap: 2 },
   rowTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
-  by: { flexDirection: 'row', alignItems: 'center', gap: 5 },
+  by: { flexDirection: 'row', alignItems: 'flex-start', gap: 5 },
+  mark: { marginTop: 1 },
   off: { opacity: 0.4 },
   byline: { flexShrink: 1, color: color.muted, fontFamily: font.regular, fontSize: 12 },
   lost: { color: color.danger },

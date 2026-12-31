@@ -1,6 +1,6 @@
 import { useRouter } from 'expo-router';
 import { ChevronDown, ChevronLeft, CloudDownload, HardDrive, TriangleAlert, UserRound, WifiOff } from 'lucide-react-native';
-import { useEffect, type ReactNode } from 'react';
+import { Children, Fragment, useEffect, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -172,6 +172,18 @@ export function PartHead({ mark, title, count, action, onAction }: { mark?: stri
   );
 }
 
+/** Rows in a sheet, divided as those of a `Group`, on a fill that shows over the sheet's own. */
+export const SheetRows = ({ children }: { children: ReactNode }) => (
+  <View style={styles.sheetRows}>
+    {Children.toArray(children).map((row, i) => (
+      <Fragment key={i}>
+        {i > 0 && <View style={styles.sheetLine} />}
+        {row}
+      </Fragment>
+    ))}
+  </View>
+);
+
 /** What stands in an empty part of a screen. */
 export const Empty = ({ children }: { children: ReactNode }) => <Text style={styles.empty}>{children}</Text>;
 
@@ -199,5 +211,7 @@ const styles = StyleSheet.create({
   partCount: { color: color.muted, fontFamily: font.medium, fontSize: 13, fontVariant: ['tabular-nums'] },
   partAction: { marginLeft: 'auto' },
   link: { color: color.accent, fontFamily: font.semibold, fontSize: 14 },
+  sheetRows: { borderRadius: 20, backgroundColor: '#ffffff0a', overflow: 'hidden' },
+  sheetLine: { height: 1, backgroundColor: color.hairline },
   empty: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
 });

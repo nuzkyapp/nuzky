@@ -28,7 +28,7 @@ export const askRights = (team: Pick<Team, 'name'>, what: string) =>
 
 /** Says what adding came to: each thing that could not be added with its reason, and Undo for the rest. */
 function told(team: Team, { items, failed }: TeamAdded, name?: string) {
-  if (failed.length > 0) useEngine.setState({ error: failed.map((why) => why[0].toUpperCase() + why.slice(1)).join(' ') });
+  if (failed.length > 0) useEngine.setState({ error: failed.join(' ') });
   if (items.length === 0) return;
   const what = items.length === 1 ? (name ?? 'It') : counted(items.length, 'thing');
   say(`${what} ${items.length === 1 ? 'is' : 'are'} in ${closed(team.name)}`, {
@@ -44,24 +44,27 @@ export const useBringing = create<{ kind: TeamItemKind | null; progress: Progres
   running: null,
 }));
 
-/** Lets the person pick files for a team in Photos or Files and adds them. Videos are refused there with the reason. */
-export async function addPicked(team: Team, kind: TeamItemKind, from: 'photos' | 'files', role: SoundKind | null = null) {
-  if (useBringing.getState().running) return;
+/** Lets the person pick files for a team in Photos or Files and adds them; resolves whether any got in. Videos are refused there with the reason. */
+export async function addPicked(team: Team, kind: TeamItemKind, from: 'photos' | 'files', role: SoundKind | null = null): Promise<boolean> {
+  if (useBringing.getState().running) return false;
   const running = new Import();
   useBringing.setState({ kind, running, progress: null });
   const onProgress = (progress: Progress) => useBringing.setState({ progress });
   try {
     const types = kind === 'image' ? ['image/*', 'video/*'] : kind === 'sound' ? ['audio/*', 'video/*'] : ['*/*'];
     const paths = await (from === 'photos' ? running.pickPhotos(onProgress) : running.pickFiles(onProgress, types));
-    if (paths.length === 0) return;
+    if (paths.length === 0) return false;
     const [first] = paths;
     const name = first.split('/').pop()?.replace(/\.[^.]+$/, '') ?? 'It';
     const needs = NEEDS_RIGHTS.includes(kind);
-    if (needs && !(await askRights(team, paths.length === 1 ? name : `${paths.length} files`))) return;
+    if (needs && !(await askRights(team, paths.length === 1 ? name : `${paths.length} files`))) return false;
     useBringing.setState({ progress: null });
-    told(team, await teams.addFiles(team.id, kind, paths, needs, role), name);
+    const added = await teams.addFiles(team.id, kind, paths, needs, role);
+    told(team, added, name);
+    return added.items.length > 0;
   } catch (e) {
     if (!(e instanceof Stopped)) fail(e);
+    return false;
   } finally {
     // The team keeps copies of its own.
     running.discard();

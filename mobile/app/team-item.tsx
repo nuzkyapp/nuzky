@@ -9,7 +9,7 @@ import { fail } from '../src/engine';
 import { useOnline } from '../src/settings';
 import { teams, useTeams } from '../src/teams';
 import { renameItem, trashItem } from '../src/team/items';
-import { useTeam, useTeamItems } from '../src/team/parts';
+import { SheetRows, useTeam, useTeamItems } from '../src/team/parts';
 import { KIND_NAMES, dayOf, standing, stored } from '../src/team/words';
 import { color, font, time } from '../src/theme';
 import { FitSheet, Row, SheetScroll } from '../src/ui';
@@ -62,7 +62,7 @@ export default function TeamItemSheet() {
             {!waiting && !refused && item.author && `, ${dayOf(item.updatedAt)}`}
           </Text>
         </View>
-        <View style={styles.rows}>
+        <SheetRows>
           {refused && <Row Icon={RefreshCw} label="Try again" acts onPress={() => void teams.retry(id).catch(fail)} />}
           {refused && item.revision > 0 && <Row Icon={Undo2} label="Drop my change" acts onPress={() => void teams.discardChange(id, itemId).catch(fail)} />}
           <Row Icon={Pencil} label="Rename" acts onPress={() => renameItem(team.team, entry)} />
@@ -85,7 +85,7 @@ export default function TeamItemSheet() {
             }}
           />
           <Row Icon={Trash2} label="Move to trash" danger acts onPress={change} />
-        </View>
+        </SheetRows>
         <Text style={styles.note}>Videos that already use it keep it. The trash keeps it for 30 days.</Text>
       </SheetScroll>
     </FitSheet>
@@ -100,6 +100,5 @@ const styles = StyleSheet.create({
   fact: { color: color.fg, fontFamily: font.medium, fontSize: 13, fontVariant: ['tabular-nums'] },
   by: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   refused: { color: color.warn },
-  rows: { borderRadius: 20, backgroundColor: '#ffffff0a', overflow: 'hidden' },
   note: { color: color.muted, fontFamily: font.regular, fontSize: 12, lineHeight: 17, paddingHorizontal: 4 },
 });

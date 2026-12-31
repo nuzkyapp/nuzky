@@ -16,7 +16,9 @@ import { Button, Group, Row } from '../src/ui';
 /** What a version says: the text of a rule or a value, else the name it had. */
 function said(item: TeamItem | undefined, { name, meta }: TeamRevision) {
   const { text, value } = meta as { text?: string; value?: string };
-  return item?.kind === 'rule' ? `${name}: ${text ?? ''}` : item?.kind === 'setting' ? `${name}: ${value ?? ''}` : name;
+  const words = item?.kind === 'rule' ? text : item?.kind === 'setting' ? value : undefined;
+  if (words === undefined) return name;
+  return name === item?.name ? words : `${name}: ${words}`;
 }
 
 /** The versions of one thing a team shares, who made each and when, any of which can come back. */

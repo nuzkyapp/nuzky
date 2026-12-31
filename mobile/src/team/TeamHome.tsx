@@ -57,21 +57,21 @@ export function TeamHome({ team: view, bottom }: { team: TeamView; bottom: numbe
         )}
         <TemplateRow team={view} />
         <Group>
-          <Row Icon={ImageIcon} label="Images" detail={items ? counted(of('image'), 'logo or picture', 'logos and pictures') : undefined} onPress={go('/team-images')} />
+          <Row Icon={ImageIcon} label="Images" detail={items ? counted(of('image'), 'image') : undefined} onPress={go('/team-images')} />
           <Row
             Icon={Music2}
             label="Music and sounds"
-            detail={items ? [String(sounds), songs > 0 && `${songs === sounds ? 'all' : songs === 1 ? 'one' : songs} of them only on a computer`].filter(Boolean).join(', ') : undefined}
+            detail={items ? [counted(sounds, 'sound'), songs > 0 && `${songs === sounds ? 'all' : songs === 1 ? 'one' : songs} of them only on a computer`].filter(Boolean).join(', ') : undefined}
             onPress={go('/team-sounds')}
           />
           <Row
             Icon={SwatchBook}
             label="Style"
-            detail={items ? `${counted(of('caption-style'), 'caption style')}, ${counted(rules, 'rule')}` : undefined}
+            detail={items ? listed([of('caption-style'), 'caption style'], [rules, 'rule']) : undefined}
             right={proposals > 0 && <Badge n={proposals} />}
             onPress={go('/team-style')}
           />
-          <Row Icon={Type} label="Fonts and filters" detail={items ? String(of('font', 'lut')) : undefined} onPress={go('/team-looks')} />
+          <Row Icon={Type} label="Fonts and filters" detail={items ? listed([of('font'), 'font'], [of('lut'), 'filter']) : undefined} onPress={go('/team-looks')} />
         </Group>
         <Group>
           <Row
@@ -85,6 +85,9 @@ export function TeamHome({ team: view, bottom }: { team: TeamView; bottom: numbe
     </SafeAreaView>
   );
 }
+
+/** "3 caption styles, 7 rules", without those there are none of. */
+const listed = (...all: [number, string][]) => all.filter(([n]) => n > 0).map(([n, one]) => counted(n, one)).join(', ') || 'None yet';
 
 /** How many suggestions wait for a person. */
 function Badge({ n }: { n: number }) {

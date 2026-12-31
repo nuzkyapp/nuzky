@@ -247,7 +247,7 @@ export function LastProject({
         )}
       </Pressable>
       {working && <StopWork />}
-      {switcher && <View style={[styles.switcher, { top: insets.top + 4 }]}>{switcher}</View>}
+      {switcher && <View pointerEvents="box-none" style={[styles.switcher, { top: insets.top + 4 }]}>{switcher}</View>}
       <GlassButton Icon={Ellipsis} label="More" onPress={onMore} style={[styles.more, { top: insets.top + 4 }]} />
     </View>
   );

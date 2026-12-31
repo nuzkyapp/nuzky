@@ -14,6 +14,7 @@ import {
   zoomedClips,
 } from '../../../../src/lib/projectStatus';
 import { emptyShots } from '../../../../src/lib/shots';
+import { fail } from '../../engine';
 import { sayWhy } from '../../Messages';
 import { setDrawNextMove, useDrawsNext } from '../../intro';
 import { FIXED_TEXT, color, font, time } from '../../theme';
@@ -21,6 +22,7 @@ import { useTranscript } from '../../transcript';
 import type { Project } from '../../types';
 import { Toggle } from '../../ui';
 import { PanelFrame, PanelHead } from '../parts';
+import { changeSong, heardSongs, useMissingSongs } from '../songs';
 import { openPanel, openTranscript, projectDuration, select, useEditorWidth, useLock } from '../state';
 
 type Action = { label: string; name: string; main?: boolean; why?: string | null; run: () => void };
@@ -44,6 +46,8 @@ export function StatusTool({ project }: { project: Project }) {
   const speech = speechStatus(project, view, error);
   const waiting = emptyShots(project);
   const lock = useLock();
+  const songs = useMissingSongs();
+  const [silent] = useMemo(() => heardSongs(project, songs), [project, songs]);
   const covers = coversOf(project);
   const drawNextMove = useDrawsNext();
   const durationUs = projectDuration(project);
@@ -100,10 +104,11 @@ export function StatusTool({ project }: { project: Project }) {
       <Step
         Icon={Music2}
         title="Music"
-        done={sounds.length > 0}
-        detail={sounds.length === 1 ? sounds[0] : sounds.length ? counted(sounds.length, 'sound') : 'None'}
+        done={sounds.length > 0 && !silent}
+        detail={silent ? `${silent.title}, silent on the phone` : sounds.length === 1 ? sounds[0] : sounds.length ? counted(sounds.length, 'sound') : 'None'}
         actions={[
-          ...(music && !narrow
+          ...(silent ? [{ label: 'Change', name: 'Choose other music', why: lock, run: () => void changeSong(router).catch(fail) }] : []),
+          ...(music && !silent && !narrow
             ? [
                 {
                   label: 'Cut to beat',

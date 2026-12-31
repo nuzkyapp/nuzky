@@ -7,7 +7,7 @@ import { useLock } from '../src/editor/state';
 import { fail, useEngine } from '../src/engine';
 import { say, sayWhy } from '../src/Messages';
 import { moveVideo, showTeam, teamOf, useShownTeam, useTeams } from '../src/teams';
-import { TeamMark } from '../src/team/parts';
+import { SheetRows, TeamMark } from '../src/team/parts';
 import { closed } from '../src/team/words';
 import { color, font } from '../src/theme';
 import { FitSheet, Row, SheetScroll } from '../src/ui';
@@ -81,11 +81,10 @@ export default function TeamSwitch() {
         {video ? (
           <Text style={styles.note}>The team&apos;s images, music and styles come first, and the AI follows its style. Nobody else sees the video.</Text>
         ) : (
-          <View style={styles.rows}>
+          <SheetRows>
             {current && <Row Icon={Users} label={`Manage ${current.team.name}`} onPress={() => go('/team-people')} />}
-            {current && <View style={styles.line} />}
             <Row Icon={Plus} label="New team" onPress={() => go('/team-new')} />
-          </View>
+          </SheetRows>
         )}
       </SheetScroll>
     </FitSheet>
@@ -99,7 +98,6 @@ const styles = StyleSheet.create({
   dimmed: { opacity: 0.4 },
   row: { minHeight: 56, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16 },
   divided: { borderTopWidth: 1, borderTopColor: color.hairline },
-  line: { height: 1, backgroundColor: color.hairline },
   personal: { width: 26, alignItems: 'center' },
   name: { flex: 1, color: color.fg, fontFamily: font.medium, fontSize: 16 },
   note: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18, paddingHorizontal: 4 },

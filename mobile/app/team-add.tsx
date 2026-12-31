@@ -118,8 +118,8 @@ export default function TeamAdd() {
     }
   };
   const bring = async (from: 'photos' | 'files') => {
-    if (!kind) return;
-    await addPicked(team, kind, from, role ?? null);
+    // What was added stands in the list this screen was opened from.
+    if (kind && (await addPicked(team, kind, from, role ?? null))) router.back();
   };
 
   const loading = !found || !rules;
@@ -140,15 +140,17 @@ export default function TeamAdd() {
           ) : (
             <ActivityIndicator accessibilityLabel="Adding" color={color.muted} />
           ))}
-        <Text style={styles.text}>
-          {first
-            ? 'Everyone in the team gets what you leave ticked. Nothing goes before you press Add.'
-            : kind === 'image'
-              ? "Teams don't share videos. Pictures your videos use often stand here."
-              : 'What you have on this phone and the team does not.'}
-        </Text>
+        {(first || !nothing || kind === 'image') && (
+          <Text style={styles.text}>
+            {first
+              ? 'Everyone in the team gets what you leave ticked. Nothing goes before you press Add.'
+              : kind === 'image'
+                ? "Teams don't share videos, only pictures."
+                : 'What you have on this phone and the team does not.'}
+          </Text>
+        )}
         {loading && <ActivityIndicator accessibilityLabel="Looking for what you have" color={color.muted} style={styles.loading} />}
-        {nothing && <Text style={styles.text}>{first ? 'There is nothing of yours to put in yet. You can add a logo, music and rules any time.' : 'Nothing here yet.'}</Text>}
+        {nothing && !(kind && FILES[kind]) && <Text style={styles.text}>There is nothing of yours to put in yet. You can add a logo, music and rules any time.</Text>}
         {rules && rules.all.length > 0 && (
           <Group title="Rules for the AI, word for word">
             {rules.all.map((rule) => (
@@ -180,7 +182,7 @@ export default function TeamAdd() {
           );
         })}
       </ScrollView>
-      <View style={[styles.foot, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+      {(first || !nothing) && <View style={[styles.foot, { paddingBottom: Math.max(insets.bottom, 16) }]}>
         {first && <Button kind="raised" label="Skip" disabled={busy} onPress={finish} style={styles.half} />}
         <Button
           label={busy ? 'Adding…' : count > 0 ? `Add ${counted(count, 'thing')}` : 'Add'}
@@ -189,7 +191,7 @@ export default function TeamAdd() {
           onPress={add}
           style={styles.half}
         />
-      </View>
+      </View>}
     </View>
   );
 }

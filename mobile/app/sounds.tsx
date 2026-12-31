@@ -61,6 +61,8 @@ type Section = {
   team?: string;
   /** How many there are, when not all of them show. */
   count?: number;
+  /** Before it stand the ways to new sounds. */
+  ways?: boolean;
   /** What shows the rest of them or hides them again. */
   more?: { label: string; run: () => void };
 };
@@ -248,6 +250,7 @@ export default function Sounds() {
             more: theirsShown.length < theirs.length ? { label: 'Show all', run: () => setAllShared(true) } : undefined,
             data: theirsShown,
           },
+          { title: '', ways: !!team, data: [] },
           {
             title: tab === 'music' ? 'Your music' : 'Your sounds',
             count: own.length,
@@ -259,7 +262,7 @@ export default function Sounds() {
           { title: named ? 'Online' : '', data: results?.sounds.map((s) => ({ ...s, online: true })) ?? [] },
         ];
   const listed = lists.map((list) => ({ ...list, data: list.data.filter((s) => fits(s) && s.id !== justMade?.id) }));
-  const sections: Section[] = [...(justMade ? [{ title: '', data: [justMade] }] : []), ...listed].filter((s) => s.data.length > 0 || s.more);
+  const sections: Section[] = [...(justMade ? [{ title: '', data: [justMade] }] : []), ...listed].filter((s) => s.data.length > 0 || s.more || s.ways);
   const inProject = librarySounds(project.assets);
   const credits = creditsNeeded(project);
 
@@ -434,6 +437,13 @@ export default function Sounds() {
         ? categories.map((c) => ({ label: c, on: c === category, onPress: () => setCategory(c === category ? null : c) }))
         : [];
 
+  const ways = tab === 'project' ? undefined : (
+    <>
+      <AddOwn kind={tab} getting={getting?.kind === tab ? getting : null} onAdd={() => addOwn(tab)} onStop={() => bringing.current?.stop()} />
+      <MakeRow kind={tab} typed={query.trim()} />
+      {!query.trim() && !target && <MoreWays />}
+    </>
+  );
   const empty =
     tab === 'project'
       ? 'No sounds in this project yet.'
@@ -523,16 +533,14 @@ export default function Sounds() {
               </View>
               <Text style={styles.rowTitle}>Import from Files</Text>
             </Pressable>
-          ) : (
-            <>
-              <AddOwn kind={tab} getting={getting?.kind === tab ? getting : null} onAdd={() => addOwn(tab)} onStop={() => bringing.current?.stop()} />
-              <MakeRow kind={tab} typed={query.trim()} />
-              {!query.trim() && !target && <MoreWays />}
-            </>
+          ) : team ? undefined : (
+            ways
           )
         }
         renderSectionHeader={({ section }) =>
-          section.title ? (
+          section.ways ? (
+            <View style={styles.ways}>{ways}</View>
+          ) : section.title ? (
             <View style={styles.section}>
               {section.team && <TeamMark name={section.team} size={18} />}
               <Text accessibilityRole="header" numberOfLines={1} style={styles.sectionTitle}>
@@ -685,7 +693,7 @@ function MoreWays() {
     router.push(sheet);
   };
   return (
-    <View style={styles.ways}>
+    <View style={styles.others}>
       <Button Icon={Mic} kind="raised" height={44} label="Read aloud" onPress={() => open('/read-aloud')} style={styles.way} />
       <Button Icon={Languages} kind="raised" height={44} label="Dub" onPress={() => open('/dub')} style={styles.way} />
     </View>
@@ -742,7 +750,8 @@ function MakeRow({ kind, typed }: { kind: SoundKind; typed: string }) {
 }
 
 const styles = StyleSheet.create({
-  ways: { flexDirection: 'row', gap: 8, paddingVertical: 6, paddingHorizontal: 8 },
+  ways: { marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: color.hairline },
+  others: { flexDirection: 'row', gap: 8, paddingVertical: 6, paddingHorizontal: 8 },
   way: { flex: 1 },
   sheet: { flex: 1, backgroundColor: liquidGlass ? '#1c1c1fe6' : color.panel },
   controls: { paddingHorizontal: 16, paddingBottom: 12, gap: 12 },

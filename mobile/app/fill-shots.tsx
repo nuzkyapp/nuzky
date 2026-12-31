@@ -10,8 +10,8 @@ import type { TemplateInfo } from '../../src/lib/types';
 import { LibraryGrid, fromAsset, usePhotoLibrary, type Pick } from '../src/components/PhotoLibrary';
 import { ImportProgress } from '../src/components/ProgressRow';
 import { newAssets, probe } from '../src/editor/panels/Media';
-import { changeSong, useMissingSongs } from '../src/editor/songs';
-import { useLock } from '../src/editor/state';
+import { changeSong, heardSongs, useMissingSongs } from '../src/editor/songs';
+import { select, useLock } from '../src/editor/state';
 import { edit, fail, leaveWork, result, seek, useEngine } from '../src/engine';
 import { Import, Stopped, type Progress } from '../src/importMedia';
 import { discardProject, joinShownCollection } from '../src/library';
@@ -58,7 +58,7 @@ export default function FillShots() {
   const files = useRef(NO_FILES()).current;
   const strip = useRef<ComponentRef<typeof ScrollView>>(null);
   const missing = useMissingSongs();
-  const songs = ready ? missing : (template?.songs ?? []).filter((song) => !song.here);
+  const songs = ready ? (project ? heardSongs(project, missing) : []) : (template?.songs ?? []).filter((song) => !song.here);
   const busy = working !== null || progress !== null;
 
   const { template: id, team } = params;
@@ -94,8 +94,8 @@ export default function FillShots() {
   }, [files]);
 
   useEffect(() => {
-    strip.current?.scrollTo({ x: Math.max(0, at - 1) * (SHOT + GAP), animated: true });
-  }, [at]);
+    strip.current?.scrollTo({ x: Math.max(0, at - 1) * ((width - 40) / ACROSS), animated: true });
+  }, [at, width]);
 
   const next = shots?.[at];
   const filled = shots?.filter((_, i) => picks[i]).length ?? 0;
@@ -221,6 +221,7 @@ export default function FillShots() {
       const after = cmds.length > 0 ? await edit([...newAssets(now, assets), ...cmds]) : useEngine.getState().snapshot!;
       for (const waiting of files.waiting.splice(0)) waiting.done();
       files.made = null;
+      select(null);
       // The first shot still empty, else the moment of the card's picture, where the template's title shows.
       const waits = emptyShots(after.project)[0];
       if (waits) seek(waits.clip.startUs);
@@ -241,6 +242,7 @@ export default function FillShots() {
   const nothing = filled === 0 ? 'Choose a video or photo first.' : null;
   const [song] = songs;
   const large = width >= 380;
+  const tile = Math.floor((width - 40 - (ACROSS - 1) * GAP) / (shots && shots.length > ACROSS ? ACROSS + 0.35 : ACROSS));
   return (
     <View style={[styles.screen, { paddingTop: insets.top }]}>
       <NavBar
@@ -290,7 +292,7 @@ export default function FillShots() {
                       if (pick) setPicks((all) => all.map((p, k) => (k === i ? null : p)));
                       setAt(i);
                     }}
-                    style={styles.shot}>
+                    style={[styles.shot, { width: tile }]}>
                     <View style={[styles.place, !pick && styles.empty, on && styles.on]}>
                       {pick?.picture ? (
                         <Image source={{ uri: pick.picture }} contentFit="cover" recyclingKey={pick.key} style={StyleSheet.absoluteFill} />
@@ -341,7 +343,8 @@ export default function FillShots() {
   );
 }
 
-const SHOT = 80;
+/** How many shots stand side by side; more are leafed through, the next one looking out from behind the edge. */
+const ACROSS = 4;
 const GAP = 10;
 const tabular = { fontVariant: ['tabular-nums' as const] };
 
@@ -364,7 +367,7 @@ const styles = StyleSheet.create({
   count: { color: color.muted, fontFamily: font.regular, fontSize: 13, ...tabular },
   strip: { marginHorizontal: -20 },
   shots: { paddingHorizontal: 20, gap: GAP },
-  shot: { width: SHOT, gap: 7 },
+  shot: { gap: 7 },
   place: { height: 92, borderRadius: 12, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', backgroundColor: color.raised },
   empty: { backgroundColor: 'transparent', borderWidth: 1, borderStyle: 'dashed', borderColor: '#ffffff4d' },
   on: { borderStyle: 'solid', borderWidth: 1.5, borderColor: color.accent, backgroundColor: color.accentTint },

@@ -1,5 +1,5 @@
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Captions, ChevronRight, Plus, SwatchBook } from 'lucide-react-native';
+import { Captions, Check, ChevronRight, Plus, SwatchBook } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -32,7 +32,7 @@ export default function TeamStyleScreen() {
   return (
     <TeamScreen team={team} title="Style" loading={!style || !items} right={<GlassButton Icon={Plus} label="Add a rule" onPress={() => rule({})} />}>
       {style?.proposals.map((waiting) => (
-        <Proposal key={waiting.proposal.id} team={id} waiting={waiting} />
+        <Proposal key={waiting.proposal.id} team={id} waiting={waiting} only={style.proposals.length === 1} />
       ))}
       <Group title="Rules">
         {style?.rules.map((r) => (
@@ -77,7 +77,7 @@ export default function TeamStyleScreen() {
 }
 
 /** What an agent suggests, with what goes away in red and what comes in green. Nothing is written until a person accepts it. */
-function Proposal({ team, waiting: { proposal, outdated } }: { team: string; waiting: TeamStyleWaiting }) {
+function Proposal({ team, waiting: { proposal, outdated }, only }: { team: string; waiting: TeamStyleWaiting; only: boolean }) {
   const [busy, setBusy] = useState(false);
   const decide = async (action: TeamStyleAction, said: string) => {
     setBusy(true);
@@ -91,7 +91,9 @@ function Proposal({ team, waiting: { proposal, outdated } }: { team: string; wai
   };
   return (
     <View accessibilityLabel="Suggested by the AI" style={styles.card}>
-      <Text style={styles.kind}>Suggested by the AI</Text>
+      <Text numberOfLines={2} style={styles.kind}>
+        Suggested by the AI{proposal.project && ` in ${proposal.project}`}
+      </Text>
       {proposal.changes.map(({ before, after }, i) => (
         <View key={i} style={styles.words}>
           <Text style={styles.heading}>{(after ?? before)?.name}</Text>
@@ -111,6 +113,8 @@ function Proposal({ team, waiting: { proposal, outdated } }: { team: string; wai
           style={styles.button}
         />
         <Button
+          kind={only ? 'prominent' : 'raised'}
+          Icon={Check}
           height={44}
           label="Accept"
           disabled={busy}
