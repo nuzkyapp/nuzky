@@ -24,7 +24,9 @@ export default function ReportExample() {
         <Text selectable style={[type.measure, styles.example]}>
           {EXAMPLE}
         </Text>
-        <Text style={styles.detail}>Settings, Privacy shows everything this phone sent, word for word, and deletes it.</Text>
+        <Text style={styles.detail}>
+          Never tied to your name, email or account. Settings, Privacy shows everything this phone sent, word for word, and deletes it.
+        </Text>
       </View>
     </FitSheet>
   );

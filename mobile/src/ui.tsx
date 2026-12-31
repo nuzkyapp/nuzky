@@ -118,13 +118,13 @@ export function SheetHeader({
 }
 
 /** A sheet as tall as `children`, with its title and Close, on the panel's colour down to the screen's edge. */
-export function FitSheet({ title, children }: { title: string; children: ReactNode }) {
+export function FitSheet({ title, closeLabel, children }: { title: string; closeLabel?: string; children: ReactNode }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
   return (
     <View style={{ paddingBottom: liquidGlass ? 0 : insets.bottom + 16 }}>
       <View style={[styles.sheetBackdrop, { bottom: -insets.bottom }]} />
-      <SheetHeader title={title} grabber={false} onClose={() => router.back()} />
+      <SheetHeader title={title} grabber={false} closeLabel={closeLabel} onClose={() => router.back()} />
       {children}
     </View>
   );
