@@ -1,6 +1,16 @@
 import { ChevronRight, X, type LucideIcon } from 'lucide-react-native';
 import { Children, Fragment, type ReactNode } from 'react';
-import { Pressable, StyleSheet, Text, View, useWindowDimensions, type StyleProp, type TextStyle, type ViewStyle } from 'react-native';
+import {
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+  useWindowDimensions,
+  type StyleProp,
+  type TextStyle,
+  type ViewStyle,
+} from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 
@@ -126,6 +136,19 @@ export function FitSheet({ title, closeLabel, children }: { title: string; close
       <View style={[styles.sheetBackdrop, { bottom: -insets.bottom }]} />
       <SheetHeader title={title} grabber={false} closeLabel={closeLabel} onClose={() => router.back()} />
       {children}
+    </View>
+  );
+}
+
+/** What scrolls in a `FitSheet` once it is taller than `upTo` of the window, as with the system's largest text. */
+export function SheetScroll({ upTo, style, children }: { upTo: number; style?: StyleProp<ViewStyle>; children: ReactNode }) {
+  const { height } = useWindowDimensions();
+  // react-native-screens lays a ScrollView it finds right in the sheet over the header.
+  return (
+    <View collapsable={false}>
+      <ScrollView alwaysBounceVertical={false} style={{ maxHeight: height * upTo }} contentContainerStyle={style}>
+        {children}
+      </ScrollView>
     </View>
   );
 }
