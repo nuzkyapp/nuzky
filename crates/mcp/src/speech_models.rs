@@ -54,16 +54,28 @@ pub fn on_gpu() -> bool {
 /// The model for this computer and `language`: on a graphics card with enough memory the most accurate one is quick
 /// enough; elsewhere a smaller one, the quickest where it is good in the language.
 pub fn recommended(language: &str) -> &'static str {
-    let best = recommend(likely(language), on_gpu() && !nuzky_analysis::small_card());
-    let Some(fits) = FITS.get() else { return best };
+    let (language, strong_card) = (likely(language), on_gpu() && !nuzky_analysis::small_card());
+    let Some(fits) = FITS.get() else { return recommend(language, strong_card) };
+    let best = recommend_on_phone(language, strong_card);
     let fitting = || MODELS.iter().rev().filter(|(.., file)| fits(file.size)).map(|(id, ..)| *id);
     if fitting().any(|id| id == best) { best } else { fitting().next().unwrap_or(FAST) }
 }
 
+/// A phone has no Get set up that shows the models before the first captions, so where Balanced is not good in the
+/// language it gets the most accurate one also on its processor, which takes longer.
+fn recommend_on_phone(language: &str, strong_card: bool) -> &'static str {
+    if strong_card || words_wrong(BALANCED, language).is_some_and(|wrong| wrong >= GOOD) {
+        MOST_ACCURATE
+    } else {
+        BALANCED
+    }
+}
+
 static FITS: std::sync::OnceLock<fn(u64) -> bool> = std::sync::OnceLock::new();
 
-/// Has Nuzky recommend only models that `fits` says this device has the memory for, by the size of their file.
-pub fn recommend_fitting(fits: fn(u64) -> bool) {
+/// Has Nuzky recommend models as for a phone, and only those that `fits` says it has the memory for, by the size of
+/// their file.
+pub fn recommend_for_phone(fits: fn(u64) -> bool) {
     FITS.set(fits).ok();
 }
 
