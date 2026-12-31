@@ -1,0 +1,81 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct ProposeReels {
+    pub run_id: str
+    pub request_id: Option<str>
+    pub transcript_key: str
+    pub candidates: Vec<nz.mcp.reels.ReelProposal>
+    pub max_duration_us: Option<i64>
+    pub shorten_pauses_us: Option<i64>
+}
+
+namespace nz.mcp.tools.propose_reels
+
+const ABOUT: str = "Reels from a long video: propose moments of the transcript that each work as a reel on their own, as one edit of your run. Read the video first with get_transcript(detail: \"sentences\") page by page. candidates [{from, to, title, why, score}] are INCLUSIVE word ranges of the current transcript_key (SPEECH_CHANGED when stale): from starts a sentence and to ends one (REEL_BOUNDARY; a comma ends no sentence), inside the transcript (REEL_OUTSIDE_TRANSCRIPT), sharing no words with each other (REEL_OVERLAP; reels already made do not count, since cuts may have moved their words), and at most max_duration_us long once made (default 60000000; REEL_TOO_LONG), measured as make_reels cuts: the words with at most 80 ms before and 120 ms after, longer pauses shortened to shorten_pauses_us where that takes out at least 250 ms or meets a cut already there. When the video itself cuts to another shot within 0.6 s of a candidate's first word while words are already said, the candidate starts at the first word said after that cut instead, so the reel does not open on a flash of the shot before; its from, startUs and hook show the moved start. Leave shorten_pauses_us out unless the user or the creator's rules ask for another pause length in reels: it is then the creator's style's (EDIT.md Settings, edit_transcript shorten_pauses_us), else 300000, and from_style names it when the style gave it. Each candidate keeps its pause length as shortenPausesUs, so trimming and making it later cut the same way whatever the style says by then. title up to 100 characters in the video's language; why up to 300: what makes it work alone, such as a strong opening line, a payoff, one clear idea; score 0-1. Replaces the reels proposed before; made ones stay. Returns candidates with id, from, to, startUs, endUs, hook (the sentence the reel opens with), durationUs, shortenPausesUs and status proposed; get_state lists them as reel_candidates and the user picks them in the app. Requires run_id. Optional request_id: reuse it with identical arguments after a save failure."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "candidates": {
+   "description": "Replace every reel proposed before; reels already made stay.",
+   "items": {
+    "$ref": "#/$defs/ReelProposal"
+   },
+   "type": "array"
+  },
+  "max_duration_us": {
+   "description": "Longest reel once made, 60 s by default.",
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "request_id": {
+   "description": "Reuse this id with identical arguments to retry a failed save without proposing twice.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "run_id": {
+   "type": "string"
+  },
+  "shorten_pauses_us": {
+   "description": "Pauses longer than this are shortened to it when the reels are measured, trimmed and made, except a pause\ninside one clip that would lose less than 250 ms; left out, the creator's style's edit_transcript\nshorten_pauses_us, else 300000.",
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "transcript_key": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "run_id",
+  "transcript_key",
+  "candidates"
+ ],
+ "type": "object"
+}"##
+
+/// The candidates replace those not made yet, as one edit of the run. A retry with the same request_id after a failed save
+/// applies what was planned the first time.
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.ProposeReels, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    let request = args.request_id.clone() ?? nz.model.edit.Ids.new_id()
+    let arguments = nz.mcp.json.object([("propose_reels", nz.mcp.json.of(args))])
+    if b.apply_again(args.run_id, request, arguments, "arguments")? is .Some(answer) { return answer.clone() }
+    let derived = b.said_in(state.project)
+    nz.mcp.transcript.check_key(state.project, derived, args.transcript_key)?
+    let from = nz.mcp.style.Defaults.read(state.project.template)
+    let pause = if args.shorten_pauses_us is .Some(us) { us } else { from.pause_us() ?? nz.mcp.transcript.DEFAULT_PAUSE_US }
+    let proposed = nz.mcp.reels.plan(state.project, derived, args.candidates, args.max_duration_us ?? nz.mcp.reels.DEFAULT_MAX_DURATION_US, pause)?
+    let candidates = state.project.reel_candidates.filter({ c => c.status is .Made })
+    for c in proposed { candidates.push(c.clone()) }
+    let response = from.note(nz.mcp.json.object([("candidates", nz.mcp.json.of(proposed))]))
+    b.apply_new(nz.mcp.PlannedEdit { run: args.run_id.clone(), request, arguments, edits: [.SetReelCandidates { candidates }], expect: state.unchanged(), response })?
+}

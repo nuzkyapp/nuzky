@@ -1,0 +1,79 @@
+namespace nz.text
+
+struct ColorLayers { colr: Vec<u8>, cpal: Vec<u8> }
+
+@derive(Copy) struct ColorLayer { glyph: u32, color: [u8; 4] }
+
+priv const NO_COLOR: [u8; 4] = [128, 128, 128, 255]
+
+fn ColorLayers.of(t: Tables) -> Option<ColorLayers> needs { Type } {
+    .Some(ColorLayers { colr: t.get("COLR")?, cpal: t.get("CPAL")? })
+}
+
+fn ColorLayers.of_glyph(l: ColorLayers, glyph: u32) -> Option<Vec<ColorLayer>> {
+    let (low, high) = (0u64, u16_at(l.colr, 2)?.to_u64())
+    let bases = u32_at(l.colr, 4)?.to_u64()
+    while low < high {
+        let middle = low + (high - low) / 2
+        let at = bases + middle * 6
+        let id = u16_at(l.colr, at)?
+        if glyph < id {
+            high = middle
+        } else if glyph > id {
+            low = middle + 1
+        } else {
+            let first = u32_at(l.colr, 8)?.to_u64() + u16_at(l.colr, at + 2)?.to_u64() * 4
+            let out: Vec<ColorLayer> = []
+            for i in 0..u16_at(l.colr, at + 4)?.to_u64() {
+                let color = u16_at(l.colr, first + i * 4 + 2)?
+                out.push(ColorLayer { glyph: u16_at(l.colr, first + i * 4)?, color: if color == 0xFFFF { NO_COLOR } else { l.color(color) } })
+            }
+            return .Some(out)
+        }
+    }
+    .None
+}
+
+priv fn ColorLayers.color(l: ColorLayers, index: u32) -> [u8; 4] {
+    if (u16_at(l.cpal, 4) ?? 0) == 0 { return NO_COLOR }
+    let colors = (u32_at(l.cpal, 8) ?? return NO_COLOR).to_u64() + (u16_at(l.cpal, 12) ?? return NO_COLOR).to_u64() * 4
+    if index >= (u16_at(l.cpal, 2) ?? 0) { return [0, 0, 0, 0] }
+    let at = colors + index.to_u64() * 4
+    [byte_at(l.cpal, at + 2), byte_at(l.cpal, at + 1), byte_at(l.cpal, at), byte_at(l.cpal, at + 3)]
+}
+
+priv fn byte_at(d: [u8], at: u64) -> u8 { if at < d.len { d[at] } else { 0 } }
+
+priv fn paint_layers(outlines: [Vec<Seg>], layers: [ColorLayer], x_offset: f32) -> Option<GlyphImage> {
+    let all: Vec<Seg> = []
+    for outline in outlines { for seg in outline { all.push(seg) } }
+    let (x0, y0, x1, y1) = bounds(all)
+    let (left, bottom) = (std.f32.floor(x0 + x_offset).to_i32(), std.f32.ceil(y0).to_i32())
+    let (width, height) = (std.f32.ceil(x1 - x0).to_u32(), std.f32.ceil(y1 - y0).to_u32())
+    let (w, h) = (width.to_u64(), height.to_u64())
+    if w > MAX_MASK_PIXELS || h > MAX_MASK_PIXELS || w * h > MAX_MASK_PIXELS { return .None }
+    let top = height.to_i32() + bottom
+    let data = Vec.filled<u8>(w * h * 4, 0)
+    for i in 0..outlines.len {
+        let mask = fill(outlines[i], x_offset)?
+        blend(mask, mask.left - left, top - mask.top, layers[i].color, mut data, w, h)
+    }
+    .Some(GlyphImage { left, top, width, height, colour: true, data: move data })
+}
+
+priv fn blend(mask: GlyphImage, x: i32, y: i32, color: [u8; 4], mut to: Vec<u8>, w: u64, h: u64) {
+    let alpha = color[3].to_u32()
+    for sy in 0..mask.height {
+        let dy = y + sy.to_i32()
+        if dy < 0 || dy.to_u64() >= h { continue }
+        for sx in 0..mask.width {
+            let dx = x + sx.to_i32()
+            if dx < 0 || dx.to_u64() >= w { continue }
+            let a = (mask.data[sy.to_u64() * mask.width.to_u64() + sx.to_u64()].to_u32() * alpha) >> 8
+            if a == 0 { continue }
+            let at = (dy.to_u64() * w + dx.to_u64()) * 4
+            for c in 0..3u64 { to[at + c] = (((255 - a) * to[at + c].to_u32() + a * color[c].to_u32()) >> 8).to_u8() }
+            to[at + 3] = (((255 - a) * to[at + 3].to_u32() + a * 255) >> 8).to_u8()
+        }
+    }
+}

@@ -1,0 +1,43 @@
+namespace nz.mcp.glossary
+
+test "saved names last and one spelling replaces another" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "glossary")?
+        defer temp.close_quiet()
+        let path = "${temp.path()}/data/glossary.json"
+        assert read(path)?.is_empty()
+        // The same name again, cased differently, moves to the newest place with its new spelling.
+        for name in ["Nůžky", "Claude Code", "Nuzky", "nůžky"] { let _ = add_at(path, name)? }
+        assert read(path)? == ["Claude Code", "Nuzky", "nůžky"]
+        let _ = remove_at(path, "Nuzky")?
+        assert read(path)? == ["Claude Code", "nůžky"]
+        assert rename_at(path, "nůžky", "Nůžky")? == ["Claude Code", "Nůžky"]
+        assert nz.mcp.why_of(try rename_at(path, "Nůžky", "claude code")).starts_with("NAME_EXISTS")
+        assert nz.mcp.why_of(try rename_at(path, "Codex", "Codex CLI")).starts_with("NAME_UNKNOWN")
+        for i in 2..MAX_NAMES { let _ = add_at(path, "Name $i")? }
+        assert nz.mcp.why_of(try add_at(path, "One too many")).starts_with("NAMES_FULL")
+        // Saving a name that is there already is never refused.
+        let names = add_at(path, "CLAUDE CODE")?
+        assert names[names.len() - 1] == "CLAUDE CODE"
+    }
+}
+
+test "a damaged file is kept aside and never overwritten" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        nz.session.show_set_aside()
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "glossary")?
+        defer temp.close_quiet()
+        let path = "${temp.path()}/glossary.json"
+        std.sys.write_text(path, "{not json")?
+        assert add_at(path, "Codex")? == ["Codex"]
+        let aside = std.sys.Fs.list(temp.path())?.filter({ e => e.name.starts_with("glossary.json.unreadable-") })
+        assert aside.len() == 1 && std.sys.Fs.read_text("${temp.path()}/${aside[0].name}")? == "{not json"
+        let said = nz.session.take_set_aside()
+        assert said.any({ s => s.starts_with("Your saved names could not be read. Nuzky kept the file as glossary.json.unreadable-") })
+        // One that cannot be read at all is never written over.
+        std.sys.Fs.remove(path)?
+        std.sys.Fs.make_dir_all(path)?
+        assert nz.mcp.why_of(try add_at(path, "Codex")).starts_with("NAMES_UNREADABLE")
+        assert std.sys.Fs.list(path)?.is_empty()
+    }
+}

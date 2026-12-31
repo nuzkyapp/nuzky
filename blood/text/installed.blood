@@ -1,0 +1,95 @@
+namespace nz.text
+
+fn Database.load_installed(mut db: Database) needs { Type, std.sys.Fs, nz.sys.Vars } {
+    let seen: Set<str> = Set.new()
+    for dir in installed_dirs(std.os.target()) { db.load_dir(dir, mut seen) }
+}
+
+priv fn installed_dirs(os: std.os.Os) -> Vec<str> needs { Type, std.sys.Fs, nz.sys.Vars } {
+    match os {
+        .MacOs => {
+            let dirs: Vec<str> = ["/Library/Fonts", "/System/Library/Fonts"]
+            for entry in as_the_disk_lists("/System/Library/AssetsV2") {
+                if entry.name.starts_with("com_apple_MobileAsset_Font") { dirs.push("/System/Library/AssetsV2/${entry.name}") }
+            }
+            dirs.push("/Network/Library/Fonts")
+            if nz.sys.Vars.var("HOME") is .Some(home) { dirs.push("$home/Library/Fonts") }
+            dirs
+        }
+        .Linux => {
+            let dirs = fontconfig_dirs()
+            if dirs.is_empty() {
+                dirs = ["/usr/share/fonts/", "/usr/local/share/fonts/"]
+                if nz.sys.Vars.var("HOME") is .Some(home) {
+                    dirs.push("$home/.fonts")
+                    dirs.push("$home/.local/share/fonts")
+                }
+            }
+            dirs
+        }
+        .Windows => {
+            let dirs: Vec<str> = [if nz.sys.Vars.var("SYSTEMROOT") is .Some(root) { "$root\\Fonts" } else { "C:\\Windows\\Fonts\\" }]
+            if nz.sys.Vars.var("USERPROFILE") is .Some(home) {
+                dirs.push("$home\\AppData\\Local\\Microsoft\\Windows\\Fonts")
+                dirs.push("$home\\AppData\\Roaming\\Microsoft\\Windows\\Fonts")
+            }
+            dirs
+        }
+        .Wasm => []
+    }
+}
+
+// cosmic-text draws a script no preset covers in the first loaded of the fonts nearest in weight, and fontdb loads them as
+// read_dir names them. std.sys.Fs.list sorts by name, which chooses another font.
+priv fn as_the_disk_lists(dir: str) -> Vec<std.sys.DirEntry> needs { Type, std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) ?? return []
+    let places = places_on_disk(dir)
+    entries.sort_by_key({ entry => places.lookup_str(entry.name) ?? std.u64.MAX })
+    entries
+}
+
+priv fn places_on_disk(dir: str) -> Map<str, u64> needs { Type } {
+    let places: Map<str, u64> = Map.new()
+    let .Some(folder) = Folder.open(dir) else { return places }
+    let name: [u8; 1024] = [0; 1024]
+    loop {
+        let len = Type.folder_next(folder, mut name)
+        if len < 0 { break }
+        let known = std.bytes.to_str(name[0..len.to_u64()]) ?? continue
+        places.insert(known, places.len())
+    }
+    let _ = Type.folder_close(folder)
+    places
+}
+
+fn Database.load_dir(mut db: Database, dir: str, mut seen: Set<str>) needs { Type, std.sys.Fs } {
+    for entry in as_the_disk_lists(dir) {
+        let path = std.path.join_in(std.path.host_flavor(), dir, entry.name)
+        let kind = entry.kind
+        if kind is .Symlink {
+            path = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => continue }
+            kind = (std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }).kind
+            if !seen.insert(path.clone()) { continue }
+        } else if !seen.is_empty() {
+            if !seen.insert(path.clone()) { continue }
+        }
+        if kind is .Dir {
+            db.load_dir(path, mut seen)
+        } else if kind is .File && is_font(path) {
+            db.load_file(path)
+        }
+    }
+}
+
+fn Database.load_file(mut db: Database, path: str) needs { Type } {
+    if Blob.open(path) is .Some(blob) {
+        let _ = db.load(.File { path: path.clone() }, blob)
+        Type.blob_close(blob)
+    }
+}
+
+priv fn is_font(path: str) -> bool {
+    match std.path.extension_in(std.path.host_flavor(), path) ?? "" {
+        "ttf" | "ttc" | "TTF" | "TTC" | "otf" | "otc" | "OTF" | "OTC" => true, _ => false
+    }
+}

@@ -1,0 +1,216 @@
+/// Jobs of tools that look at or change pictures and sound. A tool describes its work in `Work`, `Backend.start_work` runs it on
+/// a thread of its own with all of `nz.mcp.Host`, and `Work.run` says which function does it.
+namespace nz.mcp.works
+
+/// What a tool leaves to its job.
+enum Work {
+    Track(nz.mcp.tools.track_object.Work)
+    Follow(nz.mcp.tools.follow_object.Work)
+    Reframe(nz.mcp.tools.reframe.Work)
+    SplitVoice(nz.mcp.tools.split_voice.Work)
+    Enhance(nz.mcp.tools.enhance_clip.Work)
+    Mark(nz.mcp.tools.mark_object.Work)
+    Segment(nz.mcp.tools.segment_subject.Work)
+    Cover(nz.mcp.tools.export_thumbnail.Work)
+    Speech(nz.mcp.tools.add_speech.Work)
+    Export(nz.mcp.tools.export_video.Work)
+    Map(nz.mcp.video_map.Work)
+    Whole(nz.mcp.mattes.Whole)
+    Few(nz.mcp.mattes.Few)
+    MixSounds(nz.mcp.mix.Making)
+    Activity(nz.mcp.tools.activity.Work)
+    Describe(nz.mcp.tools.describe_clip.Work)
+    Analyze(nz.mcp.tools.analyze.Work)
+    Still(nz.mcp.still.Work)
+    CoverFrames(nz.mcp.analyzed.CoverFrames)
+    CoveredFaces(nz.mcp.analyzed.CoveredFaces)
+    FillFrame(nz.mcp.screens.FillFrame)
+    Outlines(nz.mcp.screens.Outlines)
+    FaceModels
+}
+
+priv fn Work.run(todo: Work, at: At, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    match todo {
+        .Track(w) => nz.mcp.tools.track_object.work(at, w, cancel)?
+        .Follow(w) => nz.mcp.tools.follow_object.work(at, w, cancel)?
+        .Reframe(w) => nz.mcp.tools.reframe.work(at, w, cancel)?
+        .SplitVoice(w) => nz.mcp.tools.split_voice.work(at, w, cancel)?
+        .Enhance(w) => nz.mcp.tools.enhance_clip.work(at, w, cancel)?
+        .Mark(w) => nz.mcp.tools.mark_object.work(at, w, cancel)?
+        .Segment(w) => nz.mcp.tools.segment_subject.work(at, w, cancel)?
+        .Cover(w) => nz.mcp.tools.export_thumbnail.work(at, w, cancel)?
+        .Speech(w) => nz.mcp.tools.add_speech.work(at, w, cancel)?
+        .Export(w) => nz.mcp.tools.export_video.work(at, w, cancel)?
+        .Map(w) => nz.mcp.video_map.work(at, w, cancel)?
+        .Whole(w) => nz.mcp.mattes.find_all(at, w, cancel)?
+        .Few(w) => nz.mcp.mattes.find_few(at, w, cancel)?
+        .MixSounds(w) => nz.mcp.mix.make(at, w, cancel)?
+        .Activity(w) => nz.mcp.tools.activity.work(at, w, cancel)?
+        .Describe(w) => nz.mcp.tools.describe_clip.work(at, w, cancel)?
+        .Analyze(w) => nz.mcp.tools.analyze.work(at, w, cancel)?
+        .Still(w) => nz.mcp.still.work(at, w, cancel)?
+        .CoverFrames(w) => nz.mcp.analyzed.cover_frames(at, w, cancel)?
+        .CoveredFaces(w) => nz.mcp.analyzed.covered_faces(at, w, cancel)?
+        .FillFrame(w) => nz.mcp.screens.fill_frame(at, w, cancel)?
+        .Outlines(w) => nz.mcp.screens.outlines(at, w, cancel)?
+        .FaceModels => nz.mcp.vision_models.face_models(at)?
+    }
+}
+
+/// What a job works with. It holds the session but not the host, whose end waits for the job.
+struct At {
+    session: nz.session.ProjectSession
+    transcripts: nz.session.transcripts.TranscriptStore
+    held: std.sync.Shared<std.sync.Mutex<nz.mcp.Held>>
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>
+    progress: nz.session.jobs.Progress
+    cache: str
+    /// The project's folder.
+    dir: str
+}
+
+/// Applies `edits` as one edit of the run and answers the project's new revision with what they made.
+fn At.apply(at: At, run_id: str, move edits: Vec<nz.model.edit.EditCmd>, expect: nz.session.Expect) -> nz.session.EditResult
+    needs { nz.session.Editing } fails { nz.model.Error } {
+    at.session.apply_edits(run_id, nz.model.edit.Ids.new_id(), edits, expect)?
+}
+
+/// As [[At.apply]]; when the project changed meanwhile, the failure says so in `words`.
+fn At.apply_unless_stale(at: At, run_id: str, move edits: Vec<nz.model.edit.EditCmd>, expect: nz.session.Expect, words: str) -> nz.session.EditResult
+    needs { nz.session.Editing } fails { nz.model.Error } {
+    match try at.apply(run_id, edits, expect) {
+        .Ok(result) => result.clone()
+        .Err(why) => if why.message.starts_with("STALE_REVISION") { fail nz.mcp.failed("STALE_REVISION: $words") } else { fail why.clone() }
+    }
+}
+
+/// Who a job is for and what it works on.
+struct Order {
+    owner: str
+    run: Option<str>
+    kind: str
+    stamp: nz.session.Stamp
+    dir: str
+}
+
+priv linear struct Apart {
+    ticket: nz.session.jobs.Ticket
+    session: nz.session.ProjectSession
+    transcripts: nz.session.transcripts.TranscriptStore
+    held: std.sync.Shared<std.sync.Mutex<nz.mcp.Held>>
+    memories: nz.mcp.Memories
+    cache: str
+    dir: str
+    work: Work
+}
+
+/// Starts the work as a job and answers it as `job` shows it.
+fn start(host: nz.session.host.Host, refusals: std.sync.Shared<std.sync.Mutex<nz.mcp.Held>>, order: Order, move work: Work) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let (ticket, job) = host.reserve(order.owner, order.run, order.kind, order.stamp)?
+    let apart = Apart {
+        ticket: move ticket, session: host.session.share(), transcripts: host.transcripts.share(), held: refusals.share(), memories: nz.mcp.Memories.take(),
+        cache: host.cache_dir.clone(), dir: order.dir.clone(), work,
+    }
+    match move std.sys.Thread.spawn(move apart, .{ name: .Some("nuzky-${order.kind}") }, { move a => run(move a) }) {
+        .Ok(thread) => host.jobs.adopt(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            let Apart { ticket, session, transcripts, held, memories, .. } = move arg
+            nz.session.jobs.Ticket.finish(move ticket, .Err(nz.mcp.io(error).context("JOB_FAILED: starting thread")))
+            nz.session.ProjectSession.release(move session)
+            nz.session.transcripts.TranscriptStore.release(move transcripts)
+            std.sync.Shared.release_mutex(move held)
+            nz.mcp.Memories.release(move memories)
+        }
+    }
+    job
+}
+
+/// What the work of a job makes of `given`, or that a bug ended it. `entry` is written as for `nz.sys.traps.caught`.
+fn guarded<A: std.Portable + ?Discard>(kind: str, move given: A, entry: (move nz.sys.traps.Work<A, Result<nz.serde.Value, nz.model.Error>>) -> ()) -> Result<nz.serde.Value, nz.model.Error>
+    needs { nz.sys.Machine, std.sys.Threads, std.Log } {
+    ended(nz.sys.traps.caught<A, Result<nz.serde.Value, nz.model.Error>>("nuzky-$kind", move given, entry))
+}
+
+/// `guarded` for work that has a handle on the project, of which `session` is another one.
+fn guarded_in<A: std.Portable + ?Discard>(
+    move session: nz.session.ProjectSession, kind: str, move given: A, entry: (move nz.sys.traps.Work<A, Result<nz.serde.Value, nz.model.Error>>) -> (),
+) -> Result<nz.serde.Value, nz.model.Error> needs { nz.sys.Machine, std.sys.Threads, std.Log, nz.session.Saving } {
+    let caught = nz.sys.traps.caught<A, Result<nz.serde.Value, nz.model.Error>>("nuzky-$kind", move given, entry)
+    if caught.is_err() { session.lost_a_handle() }
+    nz.session.ProjectSession.release(move session)
+    ended(caught)
+}
+
+priv fn ended(caught: Result<Result<nz.serde.Value, nz.model.Error>, str>) -> Result<nz.serde.Value, nz.model.Error> {
+    match caught {
+        .Ok(result) => result.clone()
+        .Err(_) => .Err(nz.mcp.failed("JOB_FAILED: worker panicked"))
+    }
+}
+
+priv struct Inside { begun: Result<(), nz.model.Error>, at: At, memories: nz.mcp.Memories, work: Work }
+
+/// The ticket stays here, so whatever ends the work, the job ends too and gives back its turn.
+priv fn run(move a: Apart) needs { nz.mcp.Around } {
+    let Apart { ticket, session, transcripts, held, memories, cache, dir, work } = move a
+    let begun = try ticket.begin()
+    let kept = session.share()
+    let at = At { session: move session, transcripts: move transcripts, held: move held, cancel: ticket.cancel(), progress: ticket.progress(), cache, dir }
+    let result = guarded_in(move kept, ticket.kind(), move Inside { begun, at: move at, memories: move memories, work }, { move w => w.answer({ move i => inside(move i) }) })
+    nz.session.jobs.Ticket.finish(move ticket, result)
+}
+
+priv fn inside(move i: Inside) -> Result<nz.serde.Value, nz.model.Error> needs { nz.mcp.Around } {
+    let Inside { begun, at, memories, work } = move i
+    let nz.mcp.Memories { session: kept, agent, engine, graphics, vision, mcp, fonts } = move memories
+    provide {
+        nz.session.Kept.Over(move kept), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Over(move vision), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
+    } {
+        nz.sys.traps.meet_a_bug("job")
+        let result: Result<nz.serde.Value, nz.model.Error> = if begun is .Err(why) { .Err(why.clone()) } else {
+            at.cancel.with({ cancel => try Work.run(work, at, cancel) })
+        }
+        let At { session, transcripts, held, cancel, progress, .. } = move at
+        nz.session.jobs.Progress.release(move progress)
+        std.sync.Shared.release_atomic(move cancel)
+        std.sync.Shared.release_mutex(move held)
+        nz.session.transcripts.TranscriptStore.release(move transcripts)
+        nz.session.ProjectSession.release(move session)
+        result
+    }
+}
+
+namespace nz.mcp
+
+/// Starts the work of a tool as a job of this client, in the open run if there is one.
+fn Backend.start_work(b: Backend, state: nz.session.SessionState, kind: str, move work: nz.mcp.works.Work) -> nz.serde.Value
+    needs { Host } fails { nz.model.Error } {
+    let run: Option<str> = if state.open_run is .Some(open) { .Some(open.run_id.clone()) } else { .None }
+    b.order(run, state, kind, work)?
+}
+
+/// As [[Backend.start_work]], in the run `run_id`.
+fn Backend.start_work_in(b: Backend, run_id: str, state: nz.session.SessionState, kind: str, move work: nz.mcp.works.Work) -> nz.serde.Value
+    needs { Host } fails { nz.model.Error } {
+    b.order(.Some(run_id.clone()), state, kind, work)?
+}
+
+priv fn Backend.order(b: Backend, move run: Option<str>, state: nz.session.SessionState, kind: str, move work: nz.mcp.works.Work) -> nz.serde.Value
+    needs { Host } fails { nz.model.Error } {
+    let order = nz.mcp.works.Order { owner: b.client.id.clone(), run, kind: kind.clone(), stamp: state.stamp.clone(), dir: b.project_dir.clone() }
+    nz.mcp.works.start(b.host, b.held, order, work)?
+}
+
+/// Before a tool starts its job: fails when it cannot have the models it needs (`nz.mcp.vision_models.check`).
+fn Backend.check_models(b: Backend, needed: Vec<nz.vision.models.Model>, sort: nz.mcp.vision_models.Sort) needs { Host } fails { nz.model.Error } {
+    nz.mcp.vision_models.check(b.held, needed, sort)?
+}
+
+/// The edit `value` says as an agent would send it.
+fn edit_of(value: nz.serde.Value) -> nz.model.edit.EditCmd fails { nz.model.Error } {
+    let text = nz.mcp.json.encode(value)
+    std.json.decode<nz.model.edit.EditCmd>(text) catch { bad => fail failed(nz.serde.message(bad, text)) }
+}

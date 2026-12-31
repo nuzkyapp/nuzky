@@ -1,0 +1,195 @@
+/// Effects for the clip the tab names, on for its whole length, and hits on the moment at the playhead.
+namespace nz.ui.panel.effects
+
+pub const PLACE: nz.ui.Place = .Tab
+
+/// `moment`: which effects the tab lists; it stays as chosen while another tab shows.
+pub struct State { moment: bool = false }
+
+pub enum Msg {
+    View { moment: bool }
+    /// Puts the look on the clip, or with `off` takes it off when it is there already.
+    Put { clip_id: str, look: str, off: bool }
+    Remove { clip_id: str, index: u64, look: str }
+    Hit { effect: str }
+    Done { look: str }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.PanelEffects(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.tab is .Effects }
+
+/// How much of a look its tile plays.
+priv const PLAYED_US: i64 = 2_000_000
+
+priv fn key_of(plugin: str, id: str) -> str { "$plugin/$id" }
+priv fn look_key(l: nz.ui.effects.Look) -> str { key_of(l.plugin, l.id) }
+
+/// The effects a clip would have with this look beside those it has, for its tile.
+pub fn with_look(on: Vec<nz.model.Effect>, l: nz.ui.effects.Look) -> Vec<nz.model.Effect> {
+    if nz.ui.effects.has(on, l) { return on.clone() }
+    let out: Vec<nz.model.Effect> = []
+    for i in 0..std.num.min<u64>(on.len(), nz.ui.effects.MOST - 1) { out.push(on[i].clone()) }
+    out.push(nz.ui.effects.effect_of(l, []))
+    out
+}
+
+/// Where on a clip its tiles show it: at the playhead when it rests on the clip, else in its middle.
+pub fn shown_at(c: nz.model.Clip, at_us: i64) -> i64 { if c.contains(at_us) { at_us } else { c.start_us + c.duration_us / 2 } }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(s) = e.snap else { return }
+    let at = e.screens.tiles.at_us
+    let target: Option<view nz.model.Clip> = if nz.ui.effect_target(s.project, e.selection, at) is .Some(id) { s.project.clip(id) } else { .None }
+    let .Some(clip) = target else {
+        u.empty("no-clips", nz.ui.icons.APERTURE, "No clips yet", "Put a video or photo on the main track to try effects on it.", nz.ui.kit.EmptySpec {}) { mut _u => () }
+        return
+    }
+    let moment = e.screens.panel_effects.moment
+    let room = if u.place_of("effects") is .Some(r) { r.w } else { 315.0 }
+    u.col("effects", w: .Fill, h: .Fill) { mut u =>
+        u.col("effects-head", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: 14.0, left: 14.0, right: 14.0, bottom: 8.0 }) { mut u =>
+            u.unlocked { mut u =>
+                u.segments("effects-view", "Effects", if moment { "moment" } else { "clip" }, [nz.ui.kit.Opt { tip: "Effects on for a whole clip", ..nz.ui.kit.opt("clip", "Whole clip") }, nz.ui.kit.Opt { tip: "Effects that hit for half a second", ..nz.ui.kit.opt("moment", "At the playhead") }]) { id => me(.View { moment: id == "moment" }) }
+            }
+            if !moment {
+                let link = nz.ui.shared_looks.link_w(mut u)
+                u.row("on-row", w: .Fill, gap: 8.0) { mut u =>
+                    on_clip(mut u, s, clip, room - 36.0 - link)
+                    nz.ui.shared_looks.gallery_link(mut u)
+                }
+            }
+        }
+        let gutter = u.gutter(if moment { "hits" } else { "looks" })
+        let (cols, w) = nz.ui.kit.columns(room - 28.0 - gutter, nz.ui.tiles.least(e), 8.0)
+        u.scroll(if moment { "hits" } else { "looks" }, nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 16.0, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0 + gutter, top: 6.0, bottom: 14.0 } }, true) { mut u =>
+            if moment { hits(e, mut u, s, at, cols, w); return }
+            grid(e, mut u, "built-in", nz.ui.effects.for_clips(e.screens.plugins.built_in), clip, at, cols, w)
+            let more = nz.ui.plugins.looks(e, .Effect)
+            if more.len() > 0 {
+                u.col("from-plugins", w: .Fill, gap: 8.0) { mut u =>
+                    u.label("From plugins", weight: .Semibold, heading: true)
+                    grid(e, mut u, "plugins", more, clip, at, cols, w)
+                }
+            }
+            nz.ui.shared_looks.section(e, mut u, .Effect, if clip.effects.len() >= nz.ui.effects.MOST { .Some(nz.ui.effects.FULL.clone()) } else { .None }, clip.id, room - 28.0 - gutter)
+        }
+    }
+}
+
+/// The clip's name and the effects on it, each a button that takes it off.
+priv fn on_clip(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: nz.session.Snapshot, clip: nz.model.Clip, room: f32) {
+    let name = if s.project.clip_asset(clip) is .Some(a) { a.name.clone() } else { "Missing media" }
+    let said = if clip.effects.is_empty() { name } else { "On $name:" }
+    let look = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED, max_w: room }
+    let widths: Vec<f32> = [std.num.min<f32>(room, u.width_of(said, look))]
+    for x in clip.effects { widths.push(u.width_of(x.name, size: 12.0) + 30.0) }
+    let lines: Vec<(u64, u64)> = []
+    let (from, used): (u64, f32) = (0, 0.0)
+    for i in 0..widths.len() {
+        if i > from && used + 6.0 + widths[i] > room { lines.push((from, i)); from = i; used = 0.0 }
+        used += widths[i] + (if i > from { 6.0 } else { 0.0 })
+    }
+    lines.push((from, widths.len()))
+    let off = u.lock_reason() is .Some(_)
+    u.col("effects-on", w: .Fill, gap: 6.0) { mut u =>
+        for (a, b) in lines {
+            u.row("line-$a", min_h: 24.0, gap: 6.0, align: .Center) { mut u =>
+                for i in a..b {
+                    if i == 0 { u.label(said, look); continue }
+                    let x: view nz.model.Effect = clip.effects[i - 1]
+                    let lay = nz.ui.kit.Lay { h: .Px(24.0), radius: 7.0, gap: 4.0, align: .Center, pad: nz.ui.kit.Edges { left: 8.0, right: 6.0 }, fill: nz.ui.kit.white(if u.is_over("on-$i") { 0.14 } else { 0.08 }), dim: if off { 0.4 } else { 1.0 } }
+                    u.press("on-$i", "Remove ${x.name}", lay, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Remove ${x.name}" }, me(.Remove { clip_id: clip.id.clone(), index: i - 1, look: key_of(x.plugin, x.effect) })) { mut u =>
+                        u.label(x.name, size: 12.0)
+                        u.icon(nz.ui.icons.X, size: 12.0, ink: nz.ui.kit.MUTED)
+                    }
+                }
+            }
+        }
+    }
+}
+
+priv fn grid(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, looks: Vec<nz.ui.effects.Look>, clip: nz.model.Clip, at: i64, cols: u64, w: f32) {
+    let end = clip.end_us()
+    let shown = shown_at(clip, at)
+    let from = std.num.max(clip.start_us, std.num.min(shown, end - PLAYED_US))
+    u.grid(key, looks.len(), cols, 8.0) { mut u, i =>
+        let l: view nz.ui.effects.Look = looks[i]
+        let id = look_key(l)
+        let on = nz.ui.effects.has(clip.effects, l)
+        let why: Option<str> = if l.error is .Some(_) { nz.ui.plugins.broken(l) } else if !on && clip.effects.len() >= nz.ui.effects.MOST { .Some(nz.ui.effects.FULL.clone()) } else { .None }
+        u.tile("effect-$id", l.name, on, w, me(.Put { clip_id: clip.id.clone(), look: id.clone(), off: true }), nz.ui.kit.TileSpec<nz.ui.Msg> { ratio: .Some(nz.ui.tiles.ratio(e)), off: why, tip: "${if on { "Remove" } else { "Add" }} ${l.name}" }) { mut u =>
+            if l.error is .None { nz.ui.tiles.picture(e, mut u, "effect/$id", nz.ui.tiles.edits([.SetEffects { clip_id: clip.id.clone(), effects: with_look(clip.effects, l) }], shown, from, std.num.min(end, from + PLAYED_US)), w - 2.0, u.plays()) }
+        }
+    }
+}
+
+/// The effect hitting at the playhead, drawn a fifth of the way in, where each one is still strong.
+priv fn hit_scene(p: nz.model.Project, x: nz.model.Effect, at: i64) -> nz.app.tiles.TileScene {
+    let (from, long) = nz.ui.effects.hit_span(p, at)
+    let around = nz.ui.panel.transitions.AROUND_US
+    nz.ui.tiles.edits([nz.ui.effects.hit_edit(p, x, at)], from + long / 5, std.num.max(0, from - around), std.num.min(p.duration_us(), from + long + around))
+}
+
+priv fn hits(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: nz.session.Snapshot, at: i64, cols: u64, w: f32) {
+    let all = nz.ui.effects.hits(e.screens.plugins.built_in)
+    u.grid("hit-grid", all.len(), cols, 8.0) { mut u, i =>
+        let x: view nz.model.Effect = all[i]
+        u.tile("hit-${x.effect}", x.name, false, w, me(.Hit { effect: x.effect.clone() }), nz.ui.kit.TileSpec<nz.ui.Msg> { ratio: .Some(nz.ui.tiles.ratio(e)), tip: "Add ${x.name} for half a second" }) { mut u =>
+            nz.ui.tiles.picture(e, mut u, "hit/${x.effect}", hit_scene(s.project, x, at), w - 2.0, u.plays())
+        }
+    }
+}
+
+priv fn find(e: nz.ui.Editor, key: str) -> Option<nz.ui.effects.Look> {
+    for l in e.screens.plugins.built_in { if look_key(l) == key { return .Some(l.clone()) } }
+    for l in e.screens.plugins.looks { if look_key(l) == key { return .Some(l.clone()) } }
+    .None
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .View { moment } => e.screens.panel_effects.moment = moment
+        .Put { clip_id, look, off } => {
+            nz.ui.inspector.show_adjust(mut e)
+            e.select([clip_id.clone()])
+            e.edit_from(me(.Put { clip_id, look: look.clone(), off }), nz.ui.Edit { then: .Some(me(.Done { look })) })
+        }
+        .Remove { clip_id, index, look } => e.edit_from(me(.Remove { clip_id, index, look }), nz.ui.Edit {})
+        .Hit { effect } => e.edit_from(me(.Hit { effect: effect.clone() }), nz.ui.Edit { then: .Some(me(.Done { look: key_of(nz.engine.plugin_effects.BUILT_IN, effect) })) })
+        .Done { .. } => ()
+    }
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
+    let .Some(s) = e.snap else { return .Nothing }
+    match m {
+        .Put { clip_id, look, off } => {
+            let .Some(c) = s.project.clip(clip_id) else { return .Nothing }
+            let .Some(l) = find(e, look) else { return .Nothing }
+            if nz.ui.effects.has(c.effects, l) {
+                if !off { return .Nothing }
+                return .Edit([.SetEffects { clip_id: clip_id.clone(), effects: [x.clone() for x in c.effects if !nz.ui.effects.same(x, l)] }])
+            }
+            if c.effects.len() >= nz.ui.effects.MOST { return .Nothing }
+            .Edit([.SetEffects { clip_id: clip_id.clone(), effects: with_look(c.effects, l) }])
+        }
+        .Remove { clip_id, index, look } => {
+            let .Some(c) = s.project.clip(clip_id) else { return .Nothing }
+            if index >= c.effects.len() || key_of(c.effects[index].plugin, c.effects[index].effect) != look { return .Nothing }
+            let rest = c.effects.clone()
+            let _ = rest.try_remove(index)
+            .Edit([.SetEffects { clip_id: clip_id.clone(), effects: rest }])
+        }
+        .Hit { effect } => {
+            for x in nz.ui.effects.hits(e.screens.plugins.built_in) { if x.effect == effect { return .Edit([nz.ui.effects.hit_edit(s.project, x, e.time_us)]) } }
+            .Nothing
+        }
+        _ => .Nothing
+    }
+}
+
+/// The settings of an effect just added, which can sit under the inspector's lower edge, come into view.
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    if about is .Done { look } { if !(answer is .Failed { .. }) { e.cmds.show("effect-settings-$look") } }
+}

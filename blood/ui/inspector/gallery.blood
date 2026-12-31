@@ -1,0 +1,153 @@
+/// A plugin of the gallery: what Nuzky lets it do, its button, then what its author says and its files.
+namespace nz.ui.inspector.gallery
+
+pub const PLACE: nz.ui.Place = .Inspector
+
+pub struct State {
+    /// The version of the person's own the button would replace has been asked about, for this plugin in this state.
+    asking: Option<(str, nz.mcp.plugin_gallery.State)> = .None
+    /// What stands in the place of the button, by which a new one is known.
+    way: str = ""
+}
+
+pub enum Msg {
+    Ask { id: str }
+    Cancel
+    Install { id: str }
+    Stop
+}
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorGallery(m)) }
+
+priv const MAIN: str = "gallery-main"
+
+fn shown(e: nz.ui.Editor) -> Option<nz.mcp.plugin_gallery.Entry> { if e.screens.gallery.open is .Some(id) { nz.ui.gallery.find(e, id) } else { .None } }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.gallery.open is .Some(_) && !(e.deliverable is .Cover) && !nz.ui.inspector.plugin.shows(e) && shown(e) is .Some(_) }
+
+fn asks(e: nz.ui.Editor, p: nz.mcp.plugin_gallery.Entry) -> bool { e.screens.inspector_gallery.asking is .Some((id, state)) && id == p.id && state == p.state }
+
+/// Install, Stop and Cancel take their own button away; the keyboard goes on from the button in its place.
+fn keep(mut e: nz.ui.Editor) {
+    let way = if shown(e) is .Some(p) { "${p.id} ${p.state} ${e.screens.gallery.installing is .Some(now) && now.0 == p.id} ${asks(e, p)}" } else { "" }
+    if way == e.screens.inspector_gallery.way { return }
+    let same = way != "" && e.screens.inspector_gallery.way.starts_with(if e.screens.gallery.open is .Some(id) { "$id " } else { " " })
+    e.screens.inspector_gallery.way = way
+    if same { e.cmds.focus_next(MAIN) } else { e.screens.inspector_gallery.asking = .None }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(p) = shown(e) else { return }
+    u.pane("inspector", w: .Fill, h: .Fill) { mut u =>
+        u.small { mut u =>
+            let by = "${if p.author != "" { "By ${p.author}" } else { "From the gallery" }}${if p.version != "" { " · ${p.version}" } else { "" }}${if p.license != "" { " · ${p.license}" } else { "" }}"
+            nz.ui.inspector.plugin.head(mut u, p.name, false, by, false) { mut u =>
+                u.icon_button("close-plugin", "Close plugin", nz.ui.icons.X, nz.ui.gallery.me(.Open { id: .None }), box: 28.0, radius: 6.0, quiet: true)
+            }
+            u.scroll("gallery-${p.id}", nz.ui.inspector.BODY, true) { mut u => about(e, p, mut u) }
+        }
+    }
+}
+
+const SMALL: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, line: 15.0, fit: .Wrap }
+
+fn about(e: nz.ui.Editor, p: nz.mcp.plugin_gallery.Entry, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let ink = nz.ui.kit.FG.fade(0.85)
+    if !p.summary.is_empty() {
+        u.section("lets-it", "What Nuzky lets it do") { mut u =>
+            u.col("summary", w: .Fill, gap: 6.0) { mut u =>
+                for i in 0..p.summary.len() {
+                    u.row("line-$i", w: .Fill, gap: 6.0) { mut u =>
+                        if p.summary[i].new { u.label("New", size: 12.0, line: 15.0, weight: .Medium, ink: nz.ui.kit.ACCENT) }
+                        u.label(p.summary[i].text, nz.ui.kit.Type { ink, ..SMALL })
+                    }
+                }
+            }
+        }
+    }
+    u.section("way", "") { mut u => u.col("ways", w: .Fill, gap: 10.0) { mut u => way(e, p, mut u) } }
+    if p.description != "" { u.section("author", "From the author") { mut u => u.passage("words", [nz.ui.kit.Stretch { text: p.description.clone(), ink }], size: 12.0, line: 15.0) } }
+    u.section("files", "Files") { mut u =>
+        u.col("list", w: .Fill, gap: 4.0) { mut u =>
+            for i in 0..p.files.len() {
+                let f: view nz.mcp.plugin_gallery.Shown = p.files[i]
+                u.row("file-$i", w: .Fill, gap: 12.0) { mut u =>
+                    u.label(f.path, size: 12.0, line: 15.0, fit: .Cut, ink: if f.refused { nz.ui.kit.WARN } else { ink })
+                    u.label(if f.refused { "Not allowed" } else { nz.ui.gallery.size(f.size) }, size: 12.0, line: 15.0, tabular: true, ink: if f.refused { nz.ui.kit.WARN } else { nz.ui.kit.MUTED })
+                }
+            }
+        }
+    }
+}
+
+/// Installing, updating or replacing, with what it would replace said first. Installing changes no project, so the AI lock
+/// leaves it alone.
+fn way(e: nz.ui.Editor, p: nz.mcp.plugin_gallery.Entry, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let quiet = nz.ui.kit.Type { ink: nz.ui.kit.MUTED, ..SMALL }
+    if e.screens.gallery.installing is .Some((id, percent)) { if id == p.id { installing(mut u, p.name, percent); return } }
+    if p.state is .Refused {
+        let files = false
+        for f in p.files { if f.refused { files = true } }
+        u.label(if files { nz.ui.gallery.REFUSED } else { "Nuzky won’t install this plugin. Something in it isn’t allowed in plugins." }, quiet)
+        return
+    }
+    if p.state is .Newer { u.label("This plugin needs a newer Nuzky.", quiet); nz.ui.updates.update_button(e, mut u, 32.0, 13.0, 14.0, .Fill); return }
+    let own: str = if nz.ui.plugins.find(e, p.id) is .Some(mine) { nz.ui.plugins.name_of(mine) } else { p.name.clone() }
+    let note = match p.state {
+        .Update => "You have ${if p.installed_version is .Some(v) { "version $v" } else { "an older version" }}. Updating replaces it."
+        .Changed => "You or your AI edited your copy."
+        .Clash => "Your own plugin “$own” has the same name."
+        .Installed => "This version is installed."
+        _ => ""
+    }
+    let label = match p.state { .Clash => "Replace your plugin", .Changed => "Replace your edited copy", .Update => "Update", _ => "Install" }
+    let failed: Option<str> = if e.screens.gallery.failed is .Some((id, why)) { if id == p.id { .Some(why.clone()) } else { .None } } else { .None }
+    let problem: Option<nz.ui.gallery.Problem> = if failed is .Some(why) { .Some(nz.ui.gallery.problem(why, true)) } else { .None }
+    let asking = asks(e, p)
+    if note != "" { u.label(note, quiet) }
+    if asking {
+        let trash = nz.ui.system.trash()
+        nz.ui.inspector.plugin.ask_first(mut u, if p.state is .Clash { "Your plugin “$own” goes to the $trash. You can put it back from there." } else { "Your edited copy goes to the $trash, with your changes." }, label, me(.Cancel), me(.Install { id: p.id.clone() }))
+        return
+    }
+    if p.state is .Installed { u.button(MAIN, "Open", nz.ui.plugins.me(.Open { id: .Some(p.id.clone()) }), pill: true, w: .Fill) } else {
+        let busy: Option<str> = if e.screens.gallery.installing is .Some(_) { .Some("Another plugin is installing. Wait for it to finish.") } else { .None }
+        let replaces = p.state is .Clash | .Changed
+        let again = problem is .Some(why) && why.retry
+        u.button(MAIN, if again { "Try again" } else { label }, me(if replaces { .Ask { id: p.id.clone() } } else { .Install { id: p.id.clone() } }), look: if replaces { .Secondary } else { .Primary }, pill: true, w: .Fill, off: busy)
+    }
+    if problem is .Some(why) { if failed is .Some(text) { trouble(mut u, why, text.starts_with("OFFLINE")) } }
+}
+
+fn trouble(mut u: nz.ui.kit.Ui<nz.ui.Msg>, why: nz.ui.gallery.Problem, offline: bool) {
+    u.row("trouble", w: .Fill, gap: 8.0) { mut u =>
+        u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(if offline { nz.ui.icons.WIFI_OFF } else { nz.ui.icons.ALERT_CIRCLE }, size: 14.0, ink: if offline { nz.ui.kit.MUTED } else { nz.ui.kit.WARN }) }
+        u.passage("words", [nz.ui.kit.Stretch { text: "${why.title}." }, nz.ui.kit.Stretch { text: " ${why.detail}", ink: nz.ui.kit.MUTED }], size: 12.0, line: 15.0)
+    }
+}
+
+fn installing(mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: str, percent: f32) {
+    u.col("gallery-progress", w: .Fill, gap: 8.0) { mut u =>
+        u.row("said", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+            u.label("Installing… ${percent.to_i64()}%", size: 12.0, ink: nz.ui.kit.MUTED, tabular: true)
+            u.space()
+            u.button(MAIN, "Stop", me(.Stop), h: 28.0, size: 12.0)
+        }
+        u.progress("installing", "Installing $name", percent.to_f64() / 100.0)
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Ask { id } => if nz.ui.gallery.find(e, id) is .Some(p) { e.screens.inspector_gallery.asking = .Some((id, p.state)); e.cmds.focus(nz.ui.inspector.plugin.CANCEL) }
+        .Cancel => e.screens.inspector_gallery.asking = .None
+        .Install { id } => {
+            e.screens.inspector_gallery.asking = .None
+            let .Some(p) = nz.ui.gallery.find(e, id) else { return }
+            nz.ui.gallery.install(mut e, id, if p.state is .Available { .None } else { .Some(p.state) }, .Person)
+        }
+        .Stop => nz.ui.gallery.update(mut e, .Stop)
+    }
+}
+
+pub fn escape(mut e: nz.ui.Editor) -> bool { if e.screens.inspector_gallery.asking is .Some(_) { e.screens.inspector_gallery.asking = .None; true } else { false } }

@@ -1,0 +1,512 @@
+/// The person's plugins: the list of them with the looks they add, the values last set for each, what one would do to the
+/// project, and a run from one of its buttons. `nz.ui.plugin_runs` runs those turned on after an import or before an export.
+namespace nz.ui.plugins
+
+/// When a plugin the person turned on runs by itself: after an import they make in the app, or before an export.
+@derive(Copy, Eq, Show) pub enum Trigger { Import, Export }
+
+/// A choice's option, or a row the plugin found in the project; plain text, shown as it is.
+@derive(nz.serde.Serde, Eq, Show) pub struct Row { pub value: str, pub label: str }
+
+/// What the plugin would do to the project as it is: `project` after its edits, at `revision`.
+pub struct Preview {
+    /// The values it was asked with, as its panel names them.
+    pub key: str
+    pub revision: u64
+    pub project: Option<Box<nz.model.Project>> = .None
+    /// Nuzky's tools the plugin would run after its edits, which the preview names without running.
+    pub tools: Vec<str> = []
+    pub error: Option<str> = .None
+    /// The app is still preparing the sound the plugin needs; a run prepares it itself.
+    pub waiting: bool = false
+    /// Tells this preview from the one before it, also of the same settings.
+    pub serial: u64 = 0
+}
+
+pub struct State {
+    /// None until read.
+    pub list: Option<Vec<nz.mcp.plugins.Plugin>> = .None
+    pub error: Option<str> = .None
+    /// Nuzky's own looks, and those of the plugins.
+    pub built_in: Vec<nz.ui.effects.Look> = []
+    pub looks: Vec<nz.ui.effects.Look> = []
+    /// The plugin shown in the inspector.
+    pub open: Option<str> = .None
+    /// The values last set for each plugin by its inputs, which its automatic runs use too.
+    values: Vec<(str, nz.serde.Value)> = []
+    /// The plugins the person turned on for each trigger. Only they turn them on; never a plugin or the project.
+    pub after_import: Vec<str> = []
+    pub before_export: Vec<str> = []
+    pub preview: Option<Preview> = .None
+    /// The rows each plugin's last preview found for its dynamic inputs, by plugin and input.
+    rows: Vec<(str, Vec<(str, Vec<Row>)>)> = []
+    previews: u64 = 0
+    /// The plugin that runs now, and the action it was started with.
+    pub running: Option<str> = .None
+    pub pressed: Option<str> = .None
+    /// How many times the plugins' files changed while the app ran.
+    pub changes: u64 = 0
+}
+
+/// A run of a plugin, as it was asked for.
+@derive(Eq) pub struct Run {
+    pub id: str
+    pub values: nz.serde.Value
+    /// The primary one without any.
+    pub action: Option<str> = .None
+    pub selection: Vec<str> = []
+    pub playhead_us: i64 = 0
+    /// The file or folder its button asked for.
+    pub file: Option<str> = .None
+    /// For a run by itself: what turned it on, and the project it is for.
+    pub by: Option<Trigger> = .None
+    pub epoch: Option<str> = .None
+}
+
+pub enum Msg {
+    /// Reads the plugins again, then goes on with `then`.
+    Load { then: Option<Box<nz.ui.Msg>> }
+    Open { id: Option<str> }
+    /// Opens it under Installed while it is there.
+    OpenIfThere { id: str }
+    SetAuto { id: str, trigger: Trigger, on: bool }
+    SetValue { id: str, input: str, value: Box<nz.serde.Value> }
+    Preview { id: str, key: str }
+    Previewed { id: str, key: str, preview: u64, revision: u64 }
+    /// One of its buttons, the primary one without `action`.
+    Press { id: str, action: Option<str> }
+    Asked { id: str, action: Option<str>, save: Option<Vec<str>> }
+    Go { run: Box<Run> }
+    Allow { id: str }
+    Revoke { id: str }
+    Allowed
+    Remove { id: str }
+    Removed { id: str, name: str }
+    /// Shows its folder, or that of all plugins.
+    ShowFolder { id: Option<str> }
+    /// Has the AI fix what Nuzky says is wrong, change it as the person goes on to say, or make a new one.
+    Fix { id: str, error: str }
+    Change { id: str }
+    Make
+    CopyError { error: str }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Plugins(m)) }
+
+priv const SETTINGS: str = "nuzky.plugins"
+
+/// Reads a value of the backend's as one of ours; None when it is something else.
+pub fn read<T: std.Json>(v: nz.serde.Value) -> Option<T> { let out = std.json.decode<T>(std.json.encode(v)) catch { std.json.Bad { .. } => return .None }; .Some(move out) }
+
+/// The plugins' looks of a kind.
+pub fn looks(e: nz.ui.Editor, kind: nz.engine.plugin_effects.EffectKind) -> Vec<nz.ui.effects.Look> {
+    let out: Vec<nz.ui.effects.Look> = []
+    for l in e.screens.plugins.looks { if l.kind == kind { out.push(l.clone()) } }
+    out
+}
+
+pub fn find(e: nz.ui.Editor, id: str) -> Option<nz.mcp.plugins.Plugin> {
+    if e.screens.plugins.list is .Some(all) { for p in all { if p.id == id { return .Some(p.clone()) } } }
+    .None
+}
+
+/// Its name, or one made of its folder's when it cannot load.
+pub fn name_of(p: nz.mcp.plugins.Plugin) -> str { if p.manifest is .Some(m) { m.name.clone() } else { nz.ui.error_words.sentence(p.id.replace("-", " ")) } }
+
+/// Why it cannot load, None for one that does.
+pub fn why_broken(p: nz.mcp.plugins.Plugin) -> Option<str> { if p.manifest is .Some(_) { .None } else { .Some(p.error.clone() ?? "Can't load.") } }
+
+/// Its buttons, the first the primary one: "Run" unless the plugin names its own.
+pub fn actions_of(p: nz.mcp.plugins.Plugin) -> Vec<nz.mcp.plugins.Action> {
+    if p.manifest is .Some(m) { return if m.actions.is_empty() { [nz.mcp.plugins.Action { id: "run", label: m.action.clone(), ask: .None }] } else { m.actions.clone() } }
+    [nz.mcp.plugins.Action { id: "run", label: "Run", ask: .None }]
+}
+
+pub fn full_access(p: nz.mcp.plugins.Plugin) -> bool { p.manifest is .Some(m) && m.full_access }
+
+/// The plugin's looks that have an error, by name with what is wrong.
+pub fn broken_looks(p: nz.mcp.plugins.Plugin) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let .Some(m) = p.manifest else { return out }
+    for d in m.effects { for s in p.effects { if s.id == d.id { if s.error is .Some(why) { out.push((d.name.clone(), why.clone())) } } } }
+    out
+}
+
+/// What went wrong in a plugin, without the code in front.
+pub fn plain_detail(text: str) -> str { let (code, rest) = nz.ui.error_words.split(text); if code == "" { text.clone() } else { rest } }
+
+/// What the plugin's script threw, as a person reads it: without the code, the place in plugin.js and a bare "Error: ".
+pub fn readable_error(text: str) -> str {
+    let out = plain_detail(text)
+    if out.starts_with("plugin.js") {
+        let at: u64 = 9
+        while at < out.len() && (out.byte(at) == 58u8 || out.byte(at) >= 48u8 && out.byte(at) <= 57u8) { at += 1 }
+        if at < out.len() && out.byte(at) == 32u8 && out.byte(at - 1) == 58u8 { out = "${out[at + 1..out.len()]}" }
+    }
+    if out.starts_with("Error: ") { "${out[7..out.len()]}" } else { out }
+}
+
+/// Whether the AI can fix the error by changing the plugin; one made for a newer Nuzky needs an update instead, and one not
+/// allowed yet the person's OK.
+pub fn fixable(error: str) -> bool { !error.starts_with("PLUGIN_API_NEWER") && !error.starts_with("PLUGIN_NOT_ALLOWED") }
+
+/// Why a look cannot be used here, for its tile.
+pub fn broken(l: nz.ui.effects.Look) -> Option<str> { if l.error is .Some(text) { let said = plain_detail(text); .Some("Has an error: $said") } else { .None } }
+
+priv fn looks_of(list: Vec<nz.mcp.plugins.Plugin>) -> Vec<nz.ui.effects.Look> {
+    let out: Vec<nz.ui.effects.Look> = []
+    for p in list {
+        let .Some(m) = p.manifest else { continue }
+        for d in m.effects {
+            let why = p.error.clone()
+            for s in p.effects { if s.id == d.id && s.error is .Some(own) { why = .Some(own.clone()) } }
+            out.push(nz.ui.effects.Look { plugin: p.id.clone(), plugin_name: m.name.clone(), version: m.version.clone(), id: d.id.clone(), name: d.name.clone(), kind: d.kind, params: d.params.clone(), error: why })
+        }
+    }
+    out
+}
+
+/// Where a plugin's looks are added: "Add it in Effects and Filters."
+pub fn where_added(p: nz.mcp.plugins.Plugin) -> str {
+    let .Some(m) = p.manifest else { return "" }
+    let tabs: Vec<str> = []
+    for (kind, tab) in [(nz.engine.plugin_effects.EffectKind.Effect, "Effects"), (.Color, "Filters"), (.Transition, "Transitions")] { for d in m.effects { if d.kind == kind && !tabs.contains(tab) { tabs.push(tab.clone()) } } }
+    "Add ${if m.effects.len() == 1 { "it" } else { "them" }} in ${std.text.join(tabs, " and ")}."
+}
+
+/// Why the plugin cannot run on this project now, or None.
+pub fn blocked(p: nz.mcp.plugins.Plugin, has_words: bool) -> Option<str> {
+    let .Some(m) = p.manifest else { return .Some("This plugin can't load. Ask the AI to fix it.") }
+    if !p.runs { return .Some("This plugin only adds looks. ${where_added(p)}") }
+    if m.needs.contains(.Words) && !has_words { return .Some("Needs to know what is said. Transcribe first.") }
+    .None
+}
+
+priv const TOOL_WORDS: [(str, str); 3] = [("build_captions", "captions"), ("apply_zooms", "zooms"), ("apply_motion", "motion")]
+
+/// What the tools a plugin runs after its edits add, such as "Then adds captions and zooms"; None for none.
+pub fn tools_line(tools: Vec<str>, after: bool) -> Option<str> {
+    let words: Vec<str> = []
+    for t in tools {
+        let word = t.clone()
+        for (tool, said) in TOOL_WORDS { if tool == t { word = said.clone() } }
+        if !words.contains(word) { words.push(word) }
+    }
+    if words.is_empty() { .None } else { .Some("${if after { "Then adds" } else { "Adds" }} ${nz.ui.usage.listed(words)}") }
+}
+
+/// The rows the plugin's last preview found for a dynamic input, None before any.
+pub fn rows_of(e: nz.ui.Editor, id: str, input: str) -> Option<Vec<Row>> {
+    for (plugin, all) in e.screens.plugins.rows { if plugin == id { for (own, rows) in all { if own == input { return .Some(rows.clone()) } }; return .Some([]) } }
+    .None
+}
+
+/// The values last set that the plugin still takes; a setting the AI removed or retyped since goes back to its default, and a
+/// row of a dynamic input that its last preview on this project did not find, or before any, is no longer chosen.
+pub fn values_of(e: nz.ui.Editor, p: nz.mcp.plugins.Plugin) -> nz.serde.Value {
+    let out = nz.serde.Value.new_object()
+    let .Some(m) = p.manifest else { return out }
+    let set: Option<view nz.serde.Value> = .None
+    for i in 0..e.screens.plugins.values.len() { if e.screens.plugins.values[i].0 == p.id { set = .Some(e.screens.plugins.values[i].1) } }
+    for input in m.inputs {
+        let id = input.id()
+        let given: Option<view nz.serde.Value> = if set is .Some(s) { s.get(id) } else { .None }
+        let value: Option<nz.serde.Value> = if given is .Some(v) { fitting(e, p.id, input, v) } else { .None }
+        nz.mcp.json.set(mut out, id, value ?? input.default())
+    }
+    out
+}
+
+/// Whether the input's list offers this, its own options or the rows found.
+priv fn offers(e: nz.ui.Editor, plugin: str, id: str, options: nz.mcp.plugins.Options, v: str) -> bool {
+    match options {
+        .Fixed(all) => { for o in all { if o.value == v { return true } }; false }
+        .Dynamic => { if rows_of(e, plugin, id) is .Some(rows) { for r in rows { if r.value == v { return true } } }; false }
+    }
+}
+
+/// The value as the input takes it, None when it does not.
+priv fn fitting(e: nz.ui.Editor, plugin: str, input: nz.mcp.plugins.Input, v: nz.serde.Value) -> Option<nz.serde.Value> {
+    match input {
+        .Number { min, max, .. } => if v.as_f64() is .Some(n) { if n >= min && n <= max { .Some(v.clone()) } else { .None } } else { .None }
+        .Toggle { .. } => if v is .Bool(_) { .Some(v.clone()) } else { .None }
+        .Text { .. } | .Color { .. } => if v is .Text(_) { .Some(v.clone()) } else { .None }
+        .Choice { id, options, .. } => {
+            let .Some(text) = v.as_str() else { return .None }
+            if options is .Dynamic && text == "" || offers(e, plugin, id, options, text) { .Some(v.clone()) } else { .None }
+        }
+        .Multi { id, options, .. } => {
+            let .Some(all) = v.as_list() else { return .None }
+            let kept: Vec<str> = []
+            for one in all { if one.as_str() is .Some(text) { if offers(e, plugin, id, options, "$text") { kept.push("$text") } } }
+            .Some(nz.mcp.json.texts(kept))
+        }
+    }
+}
+
+/// What an automatic run uses: the values last set, with every list the plugin fills at its default, as nobody chose from it in
+/// this project.
+pub fn auto_values(e: nz.ui.Editor, p: nz.mcp.plugins.Plugin) -> nz.serde.Value {
+    let out = values_of(e, p)
+    if p.manifest is .Some(m) { for input in m.inputs { if input.dynamic() { nz.mcp.json.set(mut out, input.id(), input.default()) } } }
+    out
+}
+
+/// The inputs shown for these values: those without `when`, and those whose earlier input is shown with that value.
+pub fn shown_inputs(p: nz.mcp.plugins.Plugin, values: nz.serde.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    let .Some(m) = p.manifest else { return out }
+    for input in m.inputs {
+        let fits = true
+        if input.when() is .Some(w) {
+            fits = false
+            if out.contains(w.input) { if values.get(w.input) is .Some(now) {
+                if w.equals.as_list() is .Some(any) { for x in any { if x == now { fits = true } } } else { fits = w.equals == now }
+            } }
+        }
+        if fits { out.push(input.id()) }
+    }
+    out
+}
+
+pub fn runs_by_itself(e: nz.ui.Editor, id: str, trigger: Trigger) -> bool { if trigger is .Import { e.screens.plugins.after_import.contains(id) } else { e.screens.plugins.before_export.contains(id) } }
+
+pub fn set_auto(mut e: nz.ui.Editor, id: str, trigger: Trigger, on: bool) {
+    if trigger is .Import { e.screens.plugins.after_import.retain { i => i != id } } else { e.screens.plugins.before_export.retain { i => i != id } }
+    if on { if trigger is .Import { e.screens.plugins.after_import.push(id.clone()) } else { e.screens.plugins.before_export.push(id.clone()) } }
+    keep(mut e)
+}
+
+pub fn set_value(mut e: nz.ui.Editor, id: str, input: str, move value: nz.serde.Value) {
+    let at: Option<u64> = e.screens.plugins.values.find_index({ v => v.0 == id })
+    let i = at ?? e.screens.plugins.values.len()
+    if at is .None { e.screens.plugins.values.push((id.clone(), nz.serde.Value.new_object())) }
+    nz.mcp.json.set(mut e.screens.plugins.values[i].1, input, move value)
+    keep(mut e)
+}
+
+/// Writes the values and the switches into the settings of this computer.
+priv fn keep(mut e: nz.ui.Editor) {
+    let values = nz.serde.Value.new_object()
+    for (id, set) in e.screens.plugins.values { nz.mcp.json.set(mut values, id, set.clone()) }
+    let auto = nz.mcp.json.object([("import", nz.mcp.json.texts(e.screens.plugins.after_import)), ("export", nz.mcp.json.texts(e.screens.plugins.before_export))])
+    e.stored.set(SETTINGS, std.json.encode(nz.mcp.json.object([("values", values), ("auto", auto)])))
+}
+
+priv fn kept(mut e: nz.ui.Editor) {
+    let .Some(all) = e.stored.json(SETTINGS) else { return }
+    if all.get("values") is .Some(values) { if values.as_object() is .Some(o) { for id in o.keys { if o.get(id) is .Some(set) { e.screens.plugins.values.push((id.clone(), set.to_owned())) } } } }
+    if all.get("auto") is .Some(auto) {
+        if auto.get("import") is .Some(ids) { e.screens.plugins.after_import = texts(ids) }
+        if auto.get("export") is .Some(ids) { e.screens.plugins.before_export = texts(ids) }
+    }
+}
+
+priv fn texts(v: nz.serde.Value) -> Vec<str> { let out: Vec<str> = []; if v.as_list() is .Some(all) { for x in all { if x.as_str() is .Some(t) { out.push("$t") } } }; out }
+
+/// Reads the plugins again.
+pub fn load(mut e: nz.ui.Editor) { e.ask_app(.ListPlugins, me(.Load { then: .None })) }
+
+/// The same, and handles `then` once the list is there.
+pub fn load_then(mut e: nz.ui.Editor, move then: nz.ui.Msg) { e.ask_app(.ListPlugins, me(.Load { then: .Some(Box.new(move then)) })) }
+
+/// Shows the plugin in the inspector, from the Plugins tab or the launcher: one at a time, of the person's or of the gallery.
+pub fn open(mut e: nz.ui.Editor, id: Option<str>) {
+    close_preview(mut e, id)
+    e.screens.plugins.open = id.clone()
+    if id is .Some(_) {
+        nz.ui.gallery.show_installed(mut e)
+        e.cut = .None
+        e.open_library(.Plugins)
+    }
+}
+
+/// A preview of a plugin no longer shown would only keep a stuck script running.
+fn close_preview(mut e: nz.ui.Editor, next: Option<str>) {
+    if e.screens.plugins.open is .Some(_) && e.screens.plugins.open != next { e.ask(.CancelPluginPreview) }
+    e.screens.plugins.preview = .None
+}
+
+/// Nothing of a plugin shows in the inspector any more.
+pub fn close(mut e: nz.ui.Editor) { if e.screens.plugins.open is .Some(_) { close_preview(mut e, .None); e.screens.plugins.open = .None } }
+
+/// What a stopped or failed run left as it was: with full access it may already have written a file or sent something.
+pub fn unchanged(p: nz.mcp.plugins.Plugin) -> str { if full_access(p) { "The project didn't change." } else { "Nothing changed." } }
+
+priv fn go(mut e: nz.ui.Editor, id: str, action: Option<str>, file: Option<str>) {
+    let .Some(p) = find(e, id) else { return }
+    start(mut e, Run { id: id.clone(), values: values_of(e, p), action: action.clone(), selection: e.selection.clone(), playhead_us: e.time_us, file: file.clone(), epoch: e.epoch() })
+}
+
+/// Starts a run of its own in the queue of edits: the AI lock with Stop while it runs, and one undo step.
+pub fn start(mut e: nz.ui.Editor, move run: Run) {
+    let first: str = if find(e, run.id) is .Some(p) { actions_of(p)[0].id.clone() } else { "run" }
+    e.screens.plugins.running = .Some(run.id.clone())
+    e.screens.plugins.pressed = .Some(run.action.clone() ?? first)
+    e.run_quietly(me(.Go { run: Box.new(move run) }))
+}
+
+priv fn press(mut e: nz.ui.Editor, id: str, action: Option<str>) {
+    if e.locked() || e.screens.plugins.running is .Some(_) { return }
+    let .Some(p) = find(e, id) else { return }
+    let all = actions_of(p)
+    let chosen = all[0].clone()
+    for a in all { if action == .Some(a.id.clone()) { chosen = a.clone() } }
+    let .Some(ask) = chosen.ask else { go(mut e, id, action, .None); return }
+    let kinds = [std.text.upper(x) for x in ask.extensions]
+    let named = std.text.join(kinds, ", ")
+    match ask.kind {
+        .Save => {
+            let project: str = if e.snap is .Some(s) { let name = nz.ui.import_text.file_name(s.path); if name.ends_with(".nuzky") { "${name[0..name.len() - 6]}" } else { name } } else { "Untitled" }
+            let name = (ask.name.clone() ?? "").replace("{project}", project)
+            e.ask_for(.PickSavePath { title: .None, folder: .None, name, extensions: ask.extensions.clone() }, me(.Asked { id: id.clone(), action: action.clone(), save: .Some(ask.extensions.clone()) }))
+        }
+        .Folder => e.ask_for(.PickFolder { title: .None, folder: nz.ui.pick.last_folder(e.stored) }, me(.Asked { id: id.clone(), action: action.clone(), save: .None }))
+        .Open => nz.ui.assets.ask_files(mut e, named, ask.extensions.clone(), false, me(.Asked { id: id.clone(), action: action.clone(), save: .None }))
+    }
+}
+
+/// The path with the first ending the plugin asked for, unless it has one of them.
+priv fn with_ending(path: str, extensions: Vec<str>) -> str {
+    if extensions.is_empty() { return path.clone() }
+    let low = std.text.lower(path)
+    for x in extensions { if low.ends_with(".${std.text.lower(x)}") { return path.clone() } }
+    "$path.${extensions[0]}"
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Load { then } => e.ask_app(.ListPlugins, me(.Load { then }))
+        .Open { id } => open(mut e, id)
+        .OpenIfThere { id } => if find(e, id) is .Some(_) { open(mut e, .Some(id)) }
+        .SetAuto { id, trigger, on } => set_auto(mut e, id, trigger, on)
+        .SetValue { id, input, value } => set_value(mut e, id, input, value.take())
+        .Preview { id, key } => preview(mut e, id, key)
+        .Press { id, action } => press(mut e, id, action)
+        .Allow { id } => if find(e, id) is .Some(p) { if p.access_key is .Some(key) { e.ask_app(.AllowPluginAccess { id, key: key.clone() }, me(.Allowed)) } }
+        .Revoke { id } => e.ask_app(.RevokePluginAccess { id }, me(.Allowed))
+        .Remove { id } => { let name: str = if find(e, id) is .Some(p) { name_of(p) } else { id.clone() }; e.ask_app(.RemovePlugin { id: id.clone() }, me(.Removed { id, name })) }
+        .ShowFolder { id } => e.ask_app(.ShowPluginFolder { id: id.clone() }, me(.ShowFolder { id }))
+        .Fix { id, error } => { let name: str = if find(e, id) is .Some(p) { name_of(p) } else { id.clone() }; e.tell(.SendToAi { text: "Fix the Nuzky plugin “$name” ($id). Nuzky says: $error" }) }
+        .Change { id } => { let name: str = if find(e, id) is .Some(p) { name_of(p) } else { id.clone() }; e.tell(.AskAi { text: "Change the Nuzky plugin “$name” ($id) so that " }) }
+        .Make => e.tell(.AskAi { text: "Make a Nuzky plugin that " })
+        .CopyError { error } => e.cmds.copy_text(error)
+        _ => ()
+    }
+}
+
+/// Asks what the plugin would do with the values set now; `key` names them for its panel.
+pub fn preview(mut e: nz.ui.Editor, id: str, key: str) {
+    let .Some(p) = find(e, id) else { return }
+    let .Some(s) = e.snap else { return }
+    let revision = s.revision
+    e.screens.plugins.previews += 1
+    e.ask_for(.PreviewPlugin { id: id.clone(), values: values_of(e, p), selection: e.selection.clone(), playhead_us: e.time_us }, me(.Previewed { id: id.clone(), key: key.clone(), preview: e.screens.plugins.previews, revision }))
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
+    let .Go { run } = m else { return .Nothing }
+    let r = run.view().to_owned()
+    if r.by is .Some(trigger) && !runs_by_itself(e, r.id, trigger) { return .Nothing }
+    .Ask(.RunPlugin { id: r.id, values: r.values, action: r.action, selection: r.selection, playhead_us: r.playhead_us, expected_epoch: if r.epoch is .Some(_) { r.epoch } else { epoch.clone() }, file: r.file })
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Load { then } => { listed(mut e, move answer); if move then is .Some(next) { e.say_next(next.take()) } }
+        .Previewed { id, key, preview: n, revision } => previewed(mut e, id, key, n, revision, move answer)
+        .Asked { id, action, save } => {
+            let paths: Vec<str> = match move answer { .PickFiles(all) => { if !all.is_empty() { nz.ui.pick.picked(mut e.stored, all[0], false, false) }; all }, .PickSavePath(.Some(p)) => [p], .Failed { message } => { e.error(message); [] }, _ => [] }
+            if paths.is_empty() { return }
+            go(mut e, id, action, .Some(if save is .Some(kinds) { with_ending(paths[0], kinds) } else { paths[0].clone() }))
+        }
+        .Go { run } => {
+            e.screens.plugins.running = .None
+            e.screens.plugins.pressed = .None
+            nz.ui.plugin_runs.ran(mut e, run.take(), move answer)
+        }
+        .Allowed => { if answer is .Failed { message } { e.error(message) }; load(mut e) }
+        .Removed { id, name } => {
+            if answer is .Failed { message } { e.error("Couldn't move “$name” to the ${nz.ui.system.trash()}: $message"); return }
+            if e.screens.plugins.open == .Some(id.clone()) { close(mut e) }
+            set_auto(mut e, id, .Import, false)
+            set_auto(mut e, id, .Export, false)
+            e.news("Moved “$name” to the ${nz.ui.system.trash()}.")
+            load(mut e)
+        }
+        .ShowFolder { .. } => if answer is .Failed { message } { e.error("Couldn't show the folder: $message") }
+        _ => ()
+    }
+}
+
+priv fn listed(mut e: nz.ui.Editor, move answer: nz.app.api.Answer) {
+    match move answer {
+        .ListPlugins(list) => {
+            let runs: Vec<str> = [p.id.clone() for p in list if p.runs || why_broken(p) is .Some(_)]
+            let there = e.screens.plugins.open is .None
+            for p in list { if e.screens.plugins.open == .Some(p.id.clone()) { there = true } }
+            let (imports, exports) = (e.screens.plugins.after_import.len(), e.screens.plugins.before_export.len())
+            e.screens.plugins.after_import.retain { id => runs.contains(id) }
+            e.screens.plugins.before_export.retain { id => runs.contains(id) }
+            e.screens.plugins.looks = looks_of(list)
+            e.screens.plugins.list = .Some(list)
+            e.screens.plugins.error = .None
+            if !there { close(mut e) }
+            if imports != e.screens.plugins.after_import.len() || exports != e.screens.plugins.before_export.len() { keep(mut e) }
+        }
+        .Failed { message } => {
+            e.screens.plugins.error = .Some(nz.ui.plain.text(message))
+            e.screens.plugins.list = .Some([])
+            e.error("Couldn't read your plugins: $message")
+        }
+        _ => ()
+    }
+}
+
+/// An older answer arriving late, a closed plugin or a run that started meanwhile keeps what is shown.
+priv fn previewed(mut e: nz.ui.Editor, id: str, key: str, n: u64, revision: u64, move answer: nz.app.api.Answer) {
+    let now = n == e.screens.plugins.previews && e.screens.plugins.open == .Some(id.clone()) && e.screens.plugins.running is .None
+    match move answer {
+        .PreviewPlugin(v) => {
+            if !now { return }
+            let project: Option<Box<nz.model.Project>> = if v.get("project") is .Some(p) && !p.is_null() { if read<nz.model.Project>(p) is .Some(own) { .Some(Box.new(own)) } else { .None } } else { .None }
+            let error: Option<str> = if v.text("error") is .Some(why) { .Some(plain_detail("$why")) } else { .None }
+            let found: Vec<(str, Vec<Row>)> = []
+            if v.get("items") is .Some(items) { if items.as_object() is .Some(o) { for input in o.keys { if o.get(input) is .Some(rows) { found.push((input.clone(), read<Vec<Row>>(rows) ?? [])) } } } }
+            e.screens.plugins.preview = .Some(Preview { key: key.clone(), revision, project: move project, tools: if v.get("tools") is .Some(all) { texts(all) } else { [] }, error, serial: n })
+            e.screens.plugins.rows.retain { r => r.0 != id }
+            e.screens.plugins.rows.push((id.clone(), found))
+        }
+        .Failed { message } => {
+            if message.starts_with("CANCELLED") || !now { return }
+            e.screens.plugins.preview = .Some(Preview { key: key.clone(), revision, error: .Some(plain_detail(message)), waiting: message.starts_with("AUDIO_NOT_READY"), serial: n })
+        }
+        _ => ()
+    }
+}
+
+/// The rows a plugin found, and the one chosen from them, belong to the project it looked at.
+priv fn forget_rows(mut e: nz.ui.Editor) {
+    e.screens.plugins.rows = []
+    let all: Vec<nz.mcp.plugins.Plugin> = e.screens.plugins.list.clone() ?? []
+    let changed = false
+    for i in 0..e.screens.plugins.values.len() {
+        for p in all {
+            if p.id != e.screens.plugins.values[i].0 { continue }
+            if p.manifest is .Some(m) { for input in m.inputs { if input.dynamic() { nz.mcp.json.set(mut e.screens.plugins.values[i].1, input.id(), input.default()); changed = true } } }
+        }
+    }
+    if changed { keep(mut e) }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Started => { e.screens.plugins.built_in = nz.ui.effects.built_in(); kept(mut e); load(mut e) }
+        .Opened => { close(mut e); forget_rows(mut e) }
+        .Library => { if !(e.tab is .Plugins) { close(mut e) }; if e.shows_tab(.Plugins) || e.shows_tab(.Effects) || e.shows_tab(.Transitions) || e.shows_tab(.Filters) { load(mut e) } }
+        .RunEnded { label, .. } => if label.starts_with(nz.ui.PLUGIN_RUN) && e.screens.plugins.running is .Some(_) { e.tell_itself(nz.ui.RUN) }
+        .Event(what) => if what is .PluginsChanged { e.screens.plugins.changes += 1; load(mut e) }
+        .Command { id } => if id.starts_with("plugin:") { update(mut e, .OpenIfThere { id: "${id["plugin:".len()..id.len()]}" }) }
+        _ => ()
+    }
+}

@@ -1,0 +1,279 @@
+/// Groups transcript words into short on-screen captions, the way reels show them.
+namespace nz.analysis
+
+/// How captions are cut: the limits are hard, and within them captions end where the sense does.
+@derive(Copy, Eq, Show)
+pub struct CaptionGrouping {
+    /// Most words on screen at once.
+    pub max_words: u64 = 5
+    /// Most characters per caption, spaces included; a single longer word still gets its own caption.
+    pub max_chars: u64 = 26
+    /// A pause at least this long between words starts a new caption.
+    pub break_gap_us: i64 = 600000
+    /// A caption stays this long after its last word when the next one is not close.
+    pub hold_us: i64 = 400000
+    /// The most lines a caption may wrap into in a style that sets none; None when its characters were chosen instead.
+    pub max_lines: Option<u8> = .None
+}
+
+/// The limits given, else those of `layout`; characters left out follow the words given, up to 42, which one line of
+/// subtitles holds.
+pub fn CaptionGrouping.of(
+    max_words: Option<u64>, max_chars: Option<u64>, layout: nz.model.edit.CaptionLayout,
+) -> CaptionGrouping {
+    let usual = if max_words is .Some(words) {
+        std.num.clamp(std.num.min(words, 42) * 4 + 6, 15, 42)
+    } else {
+        layout.max_chars
+    }
+    CaptionGrouping {
+        max_words: max_words ?? layout.max_words,
+        max_chars: max_chars ?? usual,
+        max_lines: if max_chars is .None { .Some(layout.max_lines) } else { .None },
+    }
+}
+
+/// What fits the screen: how wide a line may draw, in the pixels `width` of `group_words` answers in, and the lines a
+/// caption may wrap into.
+@derive(Copy, Eq, Show) pub struct Wrap { pub max_width: f32, pub max_lines: u64 }
+
+/// Captions in time order, each a phrase of `language` that ends where the sense does. A caption comes on with its first
+/// word and stays until the next one when they are close, so text does not flicker, otherwise shortly after its last word,
+/// but not over a cut. `cuts` are the times the picture is cut at under the words. Each caption keeps its words and their
+/// times, for karaoke styles. `max_words` counts the words shown, so a corrected word with spaces ("v pohodě.") counts as
+/// each of them. `width` answers how wide a text draws on one line and is asked only when `wrap` is given.
+@overflow(wrap)
+pub fn group_words(
+    words: [nz.model.speech.Word],
+    cuts: [i64],
+    grouping: CaptionGrouping,
+    language: Language,
+    frame_us: i64,
+    wrap: Option<Wrap>,
+    width: |str| -> f32,
+) -> Vec<nz.model.edit.CaptionSegment> {
+    let shown: Vec<nz.model.speech.Word> = []
+    for w in words {
+        if !nz.unicode.trim(w.text).is_empty() {
+            nz.analysis.captions.push_parts(w, std.num.max(grouping.max_words, 1), frame_us, mut shown)
+        }
+    }
+    let fit = nz.analysis.captions.Fit { widths: [], space: 0.0, max_width: 0.0, max_lines: std.u64.MAX }
+    if wrap is .Some(screen) {
+        let pair = width("nn")
+        let outline_and_box = 2.0 * width("n") - pair
+        fit.space = std.f32.max(width("n n") - pair, 0.0)
+        fit.max_width = screen.max_width - outline_and_box
+        fit.max_lines = screen.max_lines
+        for w in shown {
+            let drawn: f32 = width(nz.unicode.trim(w.text).to_owned())
+            fit.widths.push(drawn - outline_and_box)
+        }
+    }
+    nz.analysis.captions.group(shown, cuts, grouping, language, fit)
+}
+
+namespace nz.analysis.captions
+
+/// An empty screen shorter than this between two captions reads as a flicker.
+priv const MIN_BLANK_US: i64 = 350000
+/// A caption shorter than this cannot be read.
+priv const READABLE_US: i64 = 700000
+
+/// What each caption costs, so words go together unless a break between them is good.
+priv const CAPTION: i64 = 60
+priv const LONE_WORD: i64 = 40
+/// Per 10 ms a caption stays short of `READABLE_US`.
+priv const HURRY: i64 = 2
+/// Per character over four fifths of the limit.
+priv const FULL: i64 = 4
+
+/// The screen measured for the words of the captions, so no phrase tried is drawn.
+struct Fit { widths: Vec<f32>, space: f32, max_width: f32, max_lines: u64 }
+
+/// Whether the words from `start` to `end` wrap into no more lines than allowed.
+priv fn holds(fit: Fit, start: u64, end: u64) -> bool {
+    if fit.widths.is_empty() { return true }
+    let lines: u64 = 1
+    let line: f32 = 0.0
+    for i in start..end {
+        let longer = if line > 0.0 { line + fit.space + fit.widths[i] } else { fit.widths[i] }
+        if line > 0.0 && longer > fit.max_width {
+            lines += 1
+            line = fit.widths[i]
+        } else {
+            line = longer
+        }
+    }
+    lines <= fit.max_lines && (end - start < 2 || line <= fit.max_width)
+}
+
+@overflow(wrap)
+fn group(
+    words: [nz.model.speech.Word], cuts: [i64], grouping: nz.analysis.CaptionGrouping, language: nz.analysis.Language, fit: Fit,
+) -> Vec<nz.model.edit.CaptionSegment> {
+    let groups: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 0..words.len {
+        let goes_on = i + 1 < words.len &&
+            (!nz.analysis.phrasing.ends_sentence(words[i].text) &&
+                words[i + 1].start_us - words[i].end_us < grouping.break_gap_us || continues_number(words, i + 1))
+        if goes_on { continue }
+        push_phrases(words, from, i + 1, cuts, grouping, language, fit, mut groups)
+        from = i + 1
+    }
+    let out: Vec<nz.model.edit.CaptionSegment> = []
+    for g in 0..groups.len() {
+        let (first, end) = groups[g]
+        let start_us = words[first].start_us
+        let said = words[end - 1].end_us
+        let end_us = said + grouping.hold_us
+        if g + 1 < groups.len() && words[end].start_us - said < grouping.hold_us + MIN_BLANK_US {
+            end_us = words[end].start_us
+        } else {
+            for cut in cuts { if cut >= said { end_us = std.num.min(end_us, cut) } }
+        }
+        let text = ""
+        let spoken: Vec<nz.model.CaptionWord> = []
+        for i in first..end {
+            let word = nz.unicode.trim(words[i].text).to_owned()
+            if i > first { text.push(" ") }
+            text.push(word)
+            spoken.push(nz.model.CaptionWord {
+                text: word,
+                start_us: words[i].start_us,
+                end_us: words[i].end_us,
+                marked: .None,
+            })
+        }
+        out.push(nz.model.edit.CaptionSegment {
+            start_us,
+            end_us: std.num.max(end_us, start_us + 1),
+            text,
+            words: spoken,
+            reading: .None,
+        })
+    }
+    out
+}
+
+/// Adds the words of one sentence, `from` up to `to`, in the captions that together cost the least.
+@overflow(wrap)
+priv fn push_phrases(
+    words: [nz.model.speech.Word],
+    from: u64,
+    to: u64,
+    cuts: [i64],
+    grouping: nz.analysis.CaptionGrouping,
+    language: nz.analysis.Language,
+    fit: Fit,
+    mut groups: Vec<(u64, u64)>,
+) {
+    let breaks = nz.analysis.phrasing.break_costs(words[from..to], cuts, language)
+    let count = to - from
+    let letters: Vec<u64> = []
+    let shows: Vec<u64> = []
+    let on: Vec<bool> = []
+    for i in from..to {
+        letters.push(std.text.char_count(nz.unicode.trim(words[i].text)))
+        shows.push(nz.unicode.split_whitespace(words[i].text).len())
+        on.push(i > from && continues_number(words, i))
+    }
+    let best: Vec<(i64, u64)> = [(0, 0)]
+    for end in 1..=count {
+        let least = std.i64.MAX
+        let chosen = end - 1
+        let (shown, chars) = (0u64, 0u64)
+        // Whether all from `start` on is one number.
+        let number = true
+        for back in 1..=end {
+            let start = end - back
+            shown += shows[start]
+            chars += letters[start]
+            if back > 1 {
+                chars += 1
+                number = number && on[start + 1]
+            }
+            let over = shown > std.num.max(grouping.max_words, 1) || chars > grouping.max_chars ||
+                !holds(fit, from + start, from + end)
+            if !number && over { break }
+            if on[start] { continue }
+            let until = if from + end < to {
+                words[from + end].start_us
+            } else {
+                words[from + end - 1].end_us + grouping.hold_us
+            }
+            let hurry = std.num.max(READABLE_US - (until - words[from + start].start_us), 0) / 10000 * HURRY
+            let roomy = grouping.max_chars * 4 / 5
+            let full = if chars > roomy { (chars - roomy).to_i64() * FULL } else { 0 }
+            let lone = if back == 1 && count > 1 { LONE_WORD } else { 0 }
+            let after = if end < count { breaks[end - 1].to_i64() } else { 0 }
+            let cost = std.i64.saturating_add(best[start].0, CAPTION + hurry + full + lone + after)
+            if cost < least {
+                least = cost
+                chosen = start
+            }
+        }
+        best.push((least, chosen))
+    }
+    let found: Vec<(u64, u64)> = []
+    let end = count
+    while end > 0 {
+        let start = best[end].1
+        found.push((from + start, from + end))
+        end = start
+    }
+    found.reverse()
+    for g in found { groups.push(g) }
+}
+
+/// A word showing more than `max_words` words, such as the correction "Vzal bys ji?", goes on screen in parts of up to
+/// `max_words`, which share its time by their length. A word too short to give each part a frame stays whole, since
+/// captions starting within a frame of each other merge into one.
+@overflow(wrap)
+fn push_parts(word: nz.model.speech.Word, max_words: u64, frame_us: i64, mut out: Vec<nz.model.speech.Word>) {
+    let shown = nz.unicode.split_whitespace(word.text)
+    let texts: Vec<str> = []
+    if shown.len() > max_words {
+        for i in 0..shown.len() {
+            if i % max_words == 0 {
+                texts.push(shown[i].to_owned())
+            } else {
+                let n = texts.len()
+                texts[n - 1].push(" ")
+                texts[n - 1].push(shown[i])
+            }
+        }
+    }
+    let total: i64 = 0
+    for t in texts { total += std.text.char_count(t).to_i64() }
+    let span = word.end_us - word.start_us
+    let said: i64 = 0
+    let before = out.len()
+    for text in texts {
+        let start_us = word.start_us + span * said / total
+        said += std.text.char_count(text).to_i64()
+        let end_us = word.start_us + span * said / total
+        if end_us - start_us < frame_us {
+            out.truncate(before)
+            break
+        }
+        out.push(nz.model.speech.Word { start_us, end_us, text: text.clone(), probability: word.probability })
+    }
+    if out.len() == before { out.push(word.clone()) }
+}
+
+priv fn ends_number(c: u32) -> bool {
+    c == '…' || c >= '!' && c <= '/' || c >= ':' && c <= '@' || c >= '[' && c <= '`' || c >= '{' && c <= '~'
+}
+
+/// Whether word `i` goes on with the number the word before it writes: "13 000".
+priv fn continues_number(words: [nz.model.speech.Word], i: u64) -> bool {
+    let end = nz.analysis.retakes.last_char(nz.unicode.trim_end(words[i - 1].text))
+    if !(end is .Some(c) && nz.analysis.phrasing.is_digit(c)) { return false }
+    for part in nz.unicode.split_whitespace(words[i].text) {
+        let digits = nz.unicode.trim_end_matches(part, ends_number)
+        if digits.len() != 3 || !nz.analysis.retakes.numeric(digits) { return false }
+    }
+    true
+}

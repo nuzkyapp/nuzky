@@ -1,0 +1,90 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct MakeReels {
+    pub run_id: str
+    pub request_id: Option<str>
+    pub ids: Vec<str>
+    pub canvas: Option<nz.mcp.reels.Framing>
+    pub finish: Option<nz.mcp.reels.Finish>
+}
+
+namespace nz.mcp.tools.make_reels
+
+const ABOUT: str = "Make each reel candidate in ids (get_state.reel_candidates) a project of its own beside this one, as one edit of your run: the same media files, never copied, only the candidate's words, cut as edit_transcript keep cuts them with the pause length each was proposed with (its shortenPausesUs; 300 ms when it has none), without the clips before and after them, on a 1080x1920 canvas. Where the video itself cuts to another shot less than 0.4 s from the reel's start or end with nothing said in between, the reel starts or ends on that cut, so no flash of the other shot stays (not when the speech is on a track kept in place while cutting, which would drift from the picture); the reel can then be a little shorter than proposed, and the candidate's durationUs becomes the made length. canvas crop (default) fills the frame with the middle of the picture; blur fits the whole picture with a blurred copy of it behind. This project changes only in those candidates: status made and projectPath. Returns reels [{id, path, durationUs, skipped}], and warnings when the reels' text uses a font this computer does not have, one per font: that text is drawn in Inter. Make what the user picked (status picked) unless they asked for others. Each reel is its own project: captions, covers and export happen in it, through an MCP server started on its path, since this server edits only this project. UNKNOWN_REEL; REEL_MADE when it is made already; SPEECH_CHANGED when the video changed since it was proposed, so the reel would not be what was proposed: propose again. Requires run_id. Optional request_id: reuse it with identical arguments after a save failure; the projects written then are kept."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "canvas": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Framing"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "crop (default) fills the 9:16 frame with the middle of the picture; blur fits the whole picture with a\nblurred copy behind."
+  },
+  "finish": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Finish"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "What each reel also gets, like {\"clean\": true, \"captions\": true, \"zooms\": true}: clean cuts retakes, fillers\nand hesitations, captions are made as build_captions makes them without arguments, zooms punch in on the\nsentences said with emphasis. Left out, a reel gets none of them. A step that cannot run is left out of that\nreel and named in its `skipped`."
+  },
+  "ids": {
+   "description": "Ids from get_state's reel_candidates.",
+   "items": {
+    "type": "string"
+   },
+   "type": "array"
+  },
+  "request_id": {
+   "description": "Reuse this id with identical arguments to retry a failed save without making the reels twice.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "run_id": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "run_id",
+  "ids"
+ ],
+ "type": "object"
+}"##
+
+/// Writes the reels' projects, then marks them made as one edit of the run. A retry with the same request_id after a failed save
+/// marks the projects written the first time instead of writing new ones.
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.MakeReels, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    let request = args.request_id.clone() ?? nz.model.edit.Ids.new_id()
+    let arguments = nz.mcp.json.object([("make_reels", nz.mcp.json.of(args))])
+    if b.apply_again(args.run_id, request, arguments, "arguments")? is .Some(answer) { return answer.clone() }
+    let derived = b.said_in(state.project)
+    let (made, edits) = nz.mcp.reels.make(
+        b.project_path, state.project, derived, args.ids, args.canvas ?? .Crop, args.finish ?? nz.mcp.reels.Finish {}, b.host.transcripts, b.host.cache_dir,
+        { _ => .Ok(()) }, { => false },
+    )?
+    let fonts: Vec<str> = []
+    for reel in made { for font in reel.fonts { fonts.push(font.clone()) } }
+    let response = nz.mcp.with_warnings(nz.mcp.json.object([("reels", nz.mcp.json.of(made))]), nz.mcp.fonts.warnings(fonts))
+    let planned = nz.mcp.PlannedEdit { run: args.run_id.clone(), request: request.clone(), arguments, edits, expect: state.unchanged(), response }
+    let applied = try b.apply_new(planned)
+    if applied is .Err(why) {
+        if nz.mcp.reels.forget(made, b.host.session.state()?.project) { b.forget_planned(args.run_id, request) }
+        fail why.clone()
+    }
+    applied?
+}

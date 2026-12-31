@@ -1,0 +1,207 @@
+namespace nz.engine.qa
+
+/// Patches: greys from black to white, skin, sky, grass and colours inside the gamut.
+priv fn level_rgb() -> Vec<[f64; 3]> {
+    let all: Vec<[f64; 3]> = [[v; 3] for v in [0.0f64, 8.0, 24.0, 48.0, 72.0, 96.0, 118.0, 140.0, 164.0, 188.0, 210.0, 232.0, 245.0, 255.0, 128.0, 64.0]]
+    let colours: [[f64; 3]; 16] = [
+        [224.0, 172.0, 140.0], [198.0, 134.0, 98.0], [141.0, 85.0, 36.0], [255.0, 219.0, 172.0],
+        [90.0, 140.0, 210.0], [135.0, 206.0, 235.0], [60.0, 120.0, 40.0], [120.0, 180.0, 60.0],
+        [200.0, 40.0, 40.0], [40.0, 160.0, 80.0], [50.0, 60.0, 180.0], [230.0, 200.0, 40.0],
+        [30.0, 30.0, 40.0], [250.0, 240.0, 230.0], [170.0, 90.0, 160.0], [20.0, 200.0, 200.0],
+    ]
+    for c in colours { all.push(c) }
+    all
+}
+
+/// 8 x 4 flat patches over 1920 x 1080.
+priv const COLS: u64 = 8
+priv const ROWS: u64 = 4
+priv const WIDTH: u64 = 1920
+priv const HEIGHT: u64 = 1080
+
+/// How a video stores colour: the luma share of red and blue, the least luma, and the reach of luma and of chroma, whose
+/// middle is `middle`.
+@derive(Copy) priv struct Coding { kr: f64, kb: f64, offset: f64, luma: f64, chroma: f64, middle: f64 }
+
+priv fn bt709(full: bool) -> Coding {
+    if full {
+        Coding { kr: 0.2126, kb: 0.0722, offset: 0.0, luma: 255.0, chroma: 255.0, middle: 128.0 }
+    } else {
+        Coding { kr: 0.2126, kb: 0.0722, offset: 16.0, luma: 219.0, chroma: 224.0, middle: 128.0 }
+    }
+}
+
+/// 10-bit limited range BT.2020, still in the HDR signal's own curve.
+priv const BT2020: Coding = Coding { kr: 0.2627, kb: 0.0593, offset: 64.0, luma: 876.0, chroma: 896.0, middle: 512.0 }
+
+/// RGB in 0 to 255 of Y'CbCr, as the standard defines it.
+priv fn rgb_of(yuv: [f64; 3], k: Coding) -> [f64; 3] {
+    let (y, pb, pr) = ((yuv[0] - k.offset) / k.luma, (yuv[1] - k.middle) / k.chroma, (yuv[2] - k.middle) / k.chroma)
+    let (r, b) = (y + 2.0 * (1.0 - k.kr) * pr, y + 2.0 * (1.0 - k.kb) * pb)
+    let g = (y - k.kr * r - k.kb * b) / (1.0 - k.kr - k.kb)
+    [std.f64.clamp(r * 255.0, 0.0, 255.0), std.f64.clamp(g * 255.0, 0.0, 255.0), std.f64.clamp(b * 255.0, 0.0, 255.0)]
+}
+
+priv fn yuv_of(rgb: [f64; 3], k: Coding) -> [f64; 3] {
+    let y = (k.kr * rgb[0] + (1.0 - k.kr - k.kb) * rgb[1] + k.kb * rgb[2]) / 255.0
+    [k.offset + k.luma * y, k.middle + k.chroma * (rgb[2] / 255.0 - y) / (2.0 * (1.0 - k.kb)), k.middle + k.chroma * (rgb[0] / 255.0 - y) / (2.0 * (1.0 - k.kr))]
+}
+
+/// The planes of one frame of the patches, 4:2:0.
+priv fn patches(k: Coding, deep: bool) -> Vec<u8> {
+    let colours = level_rgb()
+    let bytes = Vec.with_capacity<u8>(WIDTH * HEIGHT * 3)
+    for (plane, step) in [(0u64, 1u64), (1u64, 2u64), (2u64, 2u64)] {
+        let values = [std.f64.round(yuv_of(c, k)[plane]).to_u16() for c in colours]
+        for y in 0..HEIGHT / step {
+            for x in 0..WIDTH / step {
+                let value = values[y * step * ROWS / HEIGHT * COLS + x * step * COLS / WIDTH]
+                if deep { bytes.push_u16_le(value) } else { bytes.push(value.to_u8()) }
+            }
+        }
+    }
+    bytes
+}
+
+/// What each patch of a decoded frame is in RGB, from the samples in its middle.
+priv fn wanted(f: nz.ff.Frame, k: Coding) -> Vec<[f64; 3]> needs { nz.ff.Ff } {
+    let deep = f.facts().format == "yuv420p10le"
+    let planes = [nz.engine.card.plane(f, p) for p in 0..3u32]
+    let out: Vec<[f64; 3]> = []
+    for i in 0..COLS * ROWS {
+        let (x, y) = ((2 * (i % COLS) + 1) * WIDTH / COLS / 2, (2 * (i / COLS) + 1) * HEIGHT / ROWS / 2)
+        let yuv: [f64; 3] = [0.0, 0.0, 0.0]
+        for p in 0..3u64 {
+            let at = if p == 0 { y * WIDTH + x } else { y / 2 * (WIDTH / 2) + x / 2 }
+            yuv[p] = if deep { (planes[p][at * 2].to_u32() | planes[p][at * 2 + 1].to_u32() << 8).to_f64() } else { planes[p][at].to_f64() }
+        }
+        out.push(rgb_of(yuv, k))
+    }
+    out
+}
+
+/// The patch at a place of the frame; places outside it are in patches of their own.
+priv fn patch(x: f64, y: f64) -> i64 {
+    std.f64.floor(y / (HEIGHT / ROWS).to_f64()).to_i64() * COLS.to_i64() + std.f64.floor(x / (WIDTH / COLS).to_f64()).to_i64()
+}
+
+/// The mean signed and mean absolute difference of the patches drawn at `w` x `h` from `want`, where no filter reaches over
+/// a patch's edge.
+fn patch_error(rgba: [u8], w: u64, h: u64, want: [[f64; 3]]) -> (f64, f64) {
+    let (kx, ky) = (WIDTH.to_f64() / w.to_f64(), HEIGHT.to_f64() / h.to_f64())
+    let (mx, my) = (2.0 * std.f64.max(kx, 1.0) + 4.0, 2.0 * std.f64.max(ky, 1.0) + 4.0)
+    let (sum, abs, n): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for i in 0..w * h {
+        let (x, y) = (((i % w).to_f64() + 0.5) * kx, ((i / w).to_f64() + 0.5) * ky)
+        let p = patch(x, y)
+        if patch(x - mx, y - my) != p || patch(x + mx, y + my) != p { continue }
+        for c in 0..3u64 {
+            let d = rgba[i * 4 + c].to_f64() - want[p.to_u64()][c]
+            sum += d
+            abs += d.abs()
+            n += 1.0
+        }
+    }
+    (sum / n, abs / n)
+}
+
+/// Compares the first frame of `path` at the sizes thumbnails and the preview show it, then the one of its proxy, and
+/// answers what its patches are.
+priv fn check_levels(path: str, cache: str, label: str, k: Coding, format: str) -> Vec<[f64; 3]> needs { Decoding, std.sys.Random } fails { nz.engine.Error } {
+    let decoder = nz.engine.media.VideoDecoder.open_for_seeking(path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let .Some(picture) = decoder.next_frame()? else { fail nz.engine.Error.new("$path has no frame") }
+    defer nz.engine.media.Picture.close(move picture)
+    std.test.assert_eq_str(label, picture.frame.facts().format, format)
+    let want = wanted(picture.frame, k)
+    for (w, h) in [(WIDTH, HEIGHT), (1280u64, 720u64), (960u64, 540u64), (214u64, 120u64)] {
+        let shown = decoder.convert(picture, w.to_u32(), h.to_u32())?
+        std.test.assert_msg((shown.transfer is .Sdr) == (k.middle == 128.0), "$label: ${shown.transfer}")
+        check_error("$label decoded", shown.image.data, w, h, want)
+    }
+    if !nz.engine.proxy.wanted(path)? { return want }
+    let proxy = nz.engine.proxy.ensure_proxy(cache, path, { _ => () })?
+    let copy = nz.engine.media.VideoDecoder.open_proxy(proxy)?
+    defer nz.engine.media.VideoDecoder.close(move copy)
+    let .Some(first) = copy.next_frame()? else { fail nz.engine.Error.new("$proxy has no frame") }
+    defer nz.engine.media.Picture.close(move first)
+    check_error("$label from its proxy", copy.convert(first, 1280, 720)?.image.data, 1280, 720, want)
+    want
+}
+
+priv fn check_error(what: str, rgba: [u8], w: u64, h: u64, want: [[f64; 3]]) needs { std.test.Asserts } {
+    let (mean, abs) = patch_error(rgba, w, h, want)
+    std.test.assert_msg(mean.abs() <= 0.5 && abs <= 1.0, "$what at ${w}x$h: off by $mean on average, $abs absolute")
+}
+
+/// The first frame of an export of 1280 x 720 in RGBA, each pixel worked out by hand from its samples.
+priv fn read_back(path: str) -> Vec<u8> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let decoder = nz.engine.media.VideoDecoder.open(path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let .Some(picture) = decoder.next_frame()? else { fail nz.engine.Error.new("$path has no frame") }
+    defer nz.engine.media.Picture.close(move picture)
+    assert picture.frame.facts().colors.range == nz.ff.color.LIMITED
+    let planes = [nz.engine.card.plane(picture.frame, p) for p in 0..3u32]
+    let out = std.Vec.with_capacity<u8>(1280 * 720 * 4)
+    for i in 0..1280 * 720u64 {
+        let chroma = i / 1280 / 2 * 640 + i % 1280 / 2
+        let c = rgb_of([planes[0][i].to_f64(), planes[1][chroma].to_f64(), planes[2][chroma].to_f64()], bt709(false))
+        for v in c { out.push(std.f64.round(v).to_u8()) }
+        out.push(255)
+    }
+    out
+}
+
+/// Scaling, swscale's default RGB output drew limited range SDR about 2 levels of 255 darker than BT.709 on Apple Silicon,
+/// and at the file's own size x86 drew it 0.7 levels darker. The FFmpeg references of the other tests had the same bias, so
+/// here the reference is BT.709 of the decoded Y'CbCr, worked out by hand.
+test "sdr bt709 matches an exact conversion at every size" {
+    provide { Painting } {
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        let dir = std.r#test.TempDir.with_prefix("nuzky-sdr-levels")?
+        defer dir.close_quiet()
+        let h264: Vec<str> = ["-c:v", "libx264", "-preset", "ultrafast"]
+        let hevc: Vec<str> = ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error:pools=1:frame-threads=1", "-tag:v", "hvc1"]
+        for (name, full, codec) in [("h264.mp4", false, h264.clone()), ("h264-full.mp4", true, h264.clone()), ("iphone-hevc.mov", false, hevc)] {
+            let (planes, path) = (dir.join("$name.yuv")?, dir.join(name)?)
+            std.sys.Fs.write(planes, patches(bt709(full), false))?
+            let tags: Vec<str> = ["-color_range", if full { "pc" } else { "tv" }, "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"]
+            ff(joined([
+                ["-f", "rawvideo", "-pix_fmt", "yuv420p", "-s", "1920x1080", "-r", "30", "-stream_loop", "2"], tags.clone(), ["-i", planes.clone()], codec.clone(),
+                ["-crf", "4", "-pix_fmt", "yuv420p", "-frames:v", "3"], tags.clone(),
+            ]), path)
+            let want = check_levels(path, dir.join("cache")?, name, bt709(full), if full { "yuvj420p" } else { "yuv420p" })?
+            let timeline = project(path, 100_000)?
+            for (w, h) in [(1280u64, 720u64), (640, 360)] { check_error("$name drawn", r.render(timeline, 0, w.to_u32(), h.to_u32(), .Exact, false)?, w, h, want) }
+            // Exported smaller than the file, read back as BT.709 in limited range.
+            timeline.canvas.width = 1280
+            timeline.canvas.height = 720
+            let out = dir.join("$name-720p.mp4")?
+            let _ = exported(timeline, dir.join("cache")?, out, quick())?
+            check_error("$name exported", read_back(out)?, 1280, 720, want)
+        }
+    }
+}
+
+/// HDR from phones is 10-bit. swscale's default RGB output drew it about 1.6 levels of 255 darker than BT.2020 at every
+/// size, and its 8-bit proxy 1.7 darker. The tone mapping starts from these values, so here they are compared with BT.2020
+/// of the decoded Y'CbCr, worked out by hand.
+test "hdr bt2020 matches an exact conversion at every size" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, nz.engine.Kept.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-hdr-levels")?
+        defer dir.close_quiet()
+        let planes = dir.join("patches.yuv")?
+        std.sys.Fs.write(planes, patches(BT2020, true))?
+        for transfer in ["arib-std-b67", "smpte2084"] {
+            let path = dir.join("$transfer.mov")?
+            let tags: Vec<str> = ["-color_range", "tv", "-colorspace", "bt2020nc", "-color_primaries", "bt2020", "-color_trc", transfer.clone()]
+            ff(joined([
+                ["-f", "rawvideo", "-pix_fmt", "yuv420p10le", "-s", "1920x1080", "-r", "30", "-stream_loop", "2"], tags.clone(), ["-i", planes.clone()],
+                ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "log-level=error:pools=1:frame-threads=1:crf=4", "-tag:v", "hvc1"],
+                ["-pix_fmt", "yuv420p10le", "-frames:v", "3"], tags.clone(),
+            ]), path)
+            let _ = check_levels(path, dir.join("cache")?, transfer, BT2020, "yuv420p10le")?
+        }
+    }
+}

@@ -1,0 +1,193 @@
+/// Installing an update from a release of the test's own, signed with a key of its own.
+namespace nz.shell
+
+/// Serves what lies in the folder it is given.
+priv const RELEASES: str = r##"
+import functools, http.server, os, socket, sys, threading
+class Quiet(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *_): pass
+    def do_GET(self):
+        with open(os.path.join(sys.argv[1], "asked.txt"), "a") as f: print(self.path, self.headers.get("User-Agent"), self.headers.get("Accept"), file=f)
+        super().do_GET()
+# Naming this computer takes half a minute in some networks, and the server asks for the name as it starts.
+socket.getfqdn = lambda name="": name
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    def handle_error(self, *_): pass
+server = Server(("127.0.0.1", 0), functools.partial(Quiet, directory=sys.argv[1]))
+threading.Thread(target=server.serve_forever, daemon=True).start()
+print(server.server_port, flush=True)
+sys.stdin.read()
+os._exit(0)
+"##
+
+priv fn seed(n: u8) -> [u8; 32] {
+    let out = [0u8; 32]
+    for i in 0..32 { out[i] = n + i.to_u8() }
+    out
+}
+
+priv fn joined(parts: [[u8]]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..parts.len() { for byte in parts[i] { out.push(byte) } }
+    out
+}
+
+priv fn packed(text: str) -> str { std.enc.base64_str(std.bytes.of_str(text), .Standard) }
+
+/// The public key of `seed(n)` as Tauri writes it.
+priv fn public_key(n: u8) -> str {
+    let key = std.crypto.ed25519_public(seed(n))
+    packed("untrusted comment: key\n${std.enc.base64_str(joined([std.bytes.of_str("Ed"), [n, 0, 0, 0, 0, 0, 0, 1], key]), .Standard)}\n")
+}
+
+/// `package` signed with `seed(n)` for `comment`, as `tauri signer sign` does.
+priv fn sign(n: u8, package: [u8], comment: str) -> str {
+    let hash = std.crypto.blake2b(package, 64) ?? []
+    let made = std.crypto.ed25519_sign_bytes(seed(n), hash)
+    let told = std.crypto.ed25519_sign_bytes(seed(n), joined([made, std.bytes.of_str(comment)]))
+    packed("untrusted comment: signature\n${std.enc.base64_str(joined([std.bytes.of_str("ED"), [n, 0, 0, 0, 0, 0, 0, 1], made]), .Standard)}\ntrusted comment: $comment\n${std.enc.base64_str(told, .Standard)}\n")
+}
+
+priv fn latest(version: str, url: str, signature: str, target: str) -> str {
+    "{\"version\":\"$version\",\"pub_date\":\"2026-12-28T00:00:00Z\",\"platforms\":{\"$target\":{\"url\":\"$url\",\"signature\":\"$signature\"}}}"
+}
+
+priv const PACKAGE: str = "the new Nuzky, some bytes of it"
+
+priv fn stage_of(w: Whole) -> str {
+    w.app.outside.stage.with_mutex({ mut stage => match stage { .None => "none", .Downloading => "downloading", .Ready { .. } => "ready", .Installing => "installing", .Installed => "installed" } })
+}
+
+@timeout(ms: 60000)
+test "an update is downloaded, checked, installed and leaves its note" {
+    provide { Shop } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        let own = make_folder()?
+        defer remove_folder()
+        for dir in ["$own/site/v0.0.9", "$own/site/v0.0.8", "$own/installed"] { std.sys.Fs.make_dir_all(dir)? }
+        let server = Server.start(RELEASES, ["$own/site"])?
+        defer Server.close(move server)
+        let w = Whole.new(own, Dev { updates: .Some("${server.url}/latest.json"), update_key: .Some(public_key(7)), installed: .Some("$own/installed"), ..std.Default.default<Dev>() }, std.Default.default<nz.app.Servers>())?
+        defer Whole.close(move w)
+        let package = std.bytes.of_str(PACKAGE)
+        let (file, at) = ("$own/site/latest.json", "${server.url}/package")
+        std.sys.write_text("$own/site/package", PACKAGE)?
+        let target = targets()[1].clone()
+        let good = sign(7, package, "timestamp:1\tfile:a\tversion:99.0.0")
+
+        assert w.why(.RestartToUpdate { note: "{}" }).starts_with("UPDATE_BUSY:")
+        std.sys.write_text(file, latest("99.0.0", at, good, target))?
+        let .CheckForUpdate(found) = w.ask(.CheckForUpdate) else { fail failed("no answer") }
+        assert found == .Some(.{ version: "99.0.0", can_install: true })
+        for (signature, version) in [
+            (sign(9, package, "timestamp:1\tversion:99.0.0"), "99.0.0"),
+            (sign(7, std.bytes.of_str("other bytes"), "timestamp:1\tversion:99.0.0"), "99.0.0"),
+            (sign(7, package, "timestamp:1\tversion:0.0.1"), "99.0.0"),
+            (sign(7, package, "timestamp:1"), "99.0.0"),
+            (good.clone(), "99.0.1"),
+            ("nonsense", "99.0.0"),
+        ] {
+            std.sys.write_text(file, latest(version, at, signature, target))?
+            assert w.why(.DownloadUpdate { back_to: .None }).starts_with("UPDATE_SIGNATURE:")
+            assert stage_of(w) == "none"
+        }
+        std.sys.write_text(file, latest("99.0.0", "https://example.com/package", good, target))?
+        assert w.why(.DownloadUpdate { back_to: .None }).starts_with("UPDATE_SOURCE:")
+        std.sys.write_text(file, latest("99.0.0", at, good, "windows-x86_64"))?
+        assert w.why(.DownloadUpdate { back_to: .None }).starts_with("UPDATE_NO_PACKAGE:")
+        std.sys.write_text(file, latest(VERSION, at, good, target))?
+        assert w.why(.DownloadUpdate { back_to: .None }).starts_with("UPDATE_LATEST:")
+        std.sys.write_text(file, "<html>")?
+        assert w.why(.DownloadUpdate { back_to: .None }).starts_with("UPDATE_NETWORK:")
+
+        std.sys.write_text(file, latest("99.0.0", at, good, target))?
+        let _ = w.inbox.take()
+        let .DownloadUpdate(version) = w.ask(.DownloadUpdate { back_to: .None }) else { fail failed("not downloaded") }
+        assert version == "99.0.0" && stage_of(w) == "ready"
+        let came = 0.0f32
+        for event in w.inbox.take() { if event is .Progress { of, progress, .. } { if of == "update" { came = progress } } }
+        assert came == 1.0
+        let asked = std.sys.Fs.read_text("$own/site/asked.txt")?
+        assert asked.contains("/latest.json Nuzky/$VERSION ") && asked.contains("/latest.json tauri-plugin-updater/2.14.1 application/json")
+        assert asked.contains("/package tauri-plugin-updater/2.14.1 application/octet-stream")
+        let _ = w.ask(.CancelUpdate)
+        assert stage_of(w) == "ready"
+        let .RestartToUpdate(goes_on) = w.ask(.RestartToUpdate { note: "{\"from\":\"a\"}" }) else { fail failed("not installed") }
+        assert !goes_on && std.sys.Fs.read_text("$own/installed/installed")? == PACKAGE
+        assert w.app.take_note() == .Some("{\"from\":\"a\"}") && w.app.take_note() is .None
+        assert w.app.may_close()
+    } }
+}
+
+@timeout(ms: 60000)
+test "going back takes only the version asked for" {
+    provide { Shop } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        let own = make_folder()?
+        defer remove_folder()
+        for dir in ["$own/site/v0.0.9", "$own/site/v0.0.8", "$own/installed"] { std.sys.Fs.make_dir_all(dir)? }
+        let server = Server.start(RELEASES, ["$own/site"])?
+        defer Server.close(move server)
+        let w = Whole.new(own, Dev { updates: .Some("${server.url}/latest.json"), update_key: .Some(public_key(7)), installed: .Some("$own/installed"), ..std.Default.default<Dev>() }, std.Default.default<nz.app.Servers>())?
+        defer Whole.close(move w)
+        let package = std.bytes.of_str(PACKAGE)
+        std.sys.write_text("$own/site/package", PACKAGE)?
+        let (at, target) = ("${server.url}/package", targets()[0].clone())
+        std.sys.write_text("$own/site/v0.0.9/latest.json", latest("0.0.9", at, sign(7, package, "timestamp:1\tversion:0.0.9"), target))?
+        std.sys.write_text("$own/site/v0.0.8/latest.json", latest("0.0.7", at, sign(7, package, "timestamp:1\tversion:0.0.7"), target))?
+        assert w.why(.DownloadUpdate { back_to: .Some("99.0.0") }).starts_with("UPDATE_FAILED:")
+        assert w.why(.DownloadUpdate { back_to: .Some("0.0.8") }).starts_with("UPDATE_NETWORK: Couldn't download Nuzky 0.0.8.")
+        assert w.why(.DownloadUpdate { back_to: .Some("0.0.6") }).starts_with("UPDATE_NETWORK: Couldn't download Nuzky 0.0.6.")
+        let .DownloadUpdate(version) = w.ask(.DownloadUpdate { back_to: .Some("0.0.9") }) else { fail failed("not downloaded") }
+        assert version == "0.0.9" && stage_of(w) == "ready"
+        let _ = w.ask(.CancelUpdate)
+        assert stage_of(w) == "none"
+    } }
+}
+
+priv fn text_in(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+
+@target(os: "macos") @timeout(ms: 60000)
+test "the new app takes the place of the old one in one piece" {
+    provide { Shop } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        let own = make_folder()?
+        defer remove_folder()
+        let app = "$own/It's Nuzky.app"
+        for dir in ["$app/Contents/MacOS", "$own/new/Nuzky.app/Contents/MacOS", "$own/bad/Other"] { std.sys.Fs.make_dir_all(dir)? }
+        std.sys.write_text("$app/Contents/MacOS/nuzky", "old")?
+        std.sys.write_text("$app/Contents/gone.txt", "old")?
+        make_program("$own/new/Nuzky.app/Contents/MacOS/nuzky", "new")?
+        std.sys.write_text("$own/bad/Other/readme", "no app")?
+        for (from, name) in [("new", "Nuzky.app"), ("bad", "Other")] {
+            let pack = std.sys.command("/usr/bin/tar")
+            pack.args = ["-czf", "$own/$from.tar.gz", "-C", "$own/$from", "$name"]
+            let _ = std.sys.Process.run(pack)?
+        }
+        assert (try replace_app(app, std.sys.Fs.read("$own/bad.tar.gz")?)) is .Err(.NoPackage { .. })
+        assert (try replace_app(app, std.bytes.of_str("no archive"))) is .Err(.Other { .. })
+        assert text_in("$app/Contents/MacOS/nuzky") == "old"
+        replace_app(app, std.sys.Fs.read("$own/new.tar.gz")?)?
+        assert text_in("$app/Contents/MacOS/nuzky") == "new" && !std.sys.Fs.exists("$app/Contents/gone.txt")?
+        assert std.sys.Fs.stat(app)?.mode & 0o777 == 0o755 && std.sys.Fs.stat("$app/Contents/MacOS/nuzky")?.mode & 0o777 == 0o700
+        assert std.sys.Fs.list("$own/tmp")?.is_empty()
+
+        std.sys.Fs.rename(app, "$own/before.app")?
+        let kept = left_or(app, "$own/before.app", .Other { why: "x" })
+        assert kept is .Left { path } && path == "$own/It's Nuzky (previous version).app"
+        assert text_in("$own/It's Nuzky (previous version).app/Contents/MacOS/nuzky") == "new"
+    } }
+}
+
+@target(os: "macos")
+test "the administrator's command exchanges the apps" {
+    provide { std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let own = own_folder()
+        for dir in ["$own/a'b.app", "$own/new.app"] { std.sys.Fs.make_dir_all(dir)? }
+        defer remove_folder()
+        std.sys.write_text("$own/new.app/v", "new")?
+        let command = std.sys.command("/bin/sh")
+        command.args = ["-c", privileged("$own/a'b.app", "$own/new.app", "$own/old.app")]
+        let _ = std.sys.Process.run(command)?
+        assert std.sys.Fs.read_text("$own/a'b.app/v")? == "new" && !std.sys.Fs.exists("$own/new.app")?
+    }
+}

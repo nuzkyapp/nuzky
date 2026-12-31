@@ -1,0 +1,71 @@
+namespace nz.blackbox
+
+test "closing a home kills what still runs in it and deletes it" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        let dir = h.dir.clone()
+        let c = h.connect(h.project("Left open"), write: true)
+        assert c.call("get_state", "{}").str("name") == "Left open"
+        let waiting = h.start("tail", ["-f", h.write("tail.txt", "still here\n")], [])
+        assert waiting.line(10) == "still here"
+        h.close()
+        assert waiting.finish_within(5).code == -9
+        assert !(std.sys.Fs.exists(dir) ?? true)
+        c.kill()
+    }
+}
+
+test "an empty project is what the program makes" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.path("made.nuzky")
+        let _ = h.must(["new", "$project"])
+        let made = read_json(project)
+        made.remove("savedBy")
+        assert made == empty_project("CLI project")
+    }
+}
+
+test "files are served over HTTP to a script of the home" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let _ = h.write("web/raw", "over the wire")
+        let (server, address) = h.serve(h.path("web"))
+        let fetch = h.script("fetch", "#!/bin/sh\nexec curl -s \"$$1\"\n")
+        assert h.tool(fetch, ["$address/raw?sig=x"]).stdout == "over the wire"
+        server.kill()
+    }
+}
+
+test "a take is placed with the words said in it" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let c = h.connect(h.project("Take"), write: true)
+        let run = c.begin_run("place")
+        h.place_take(mut c, run, 4_000_000, spaced(["Dobrý", "den"]))
+        let heard = c.call("get_transcript", "{}")
+        assert quoted_list(heard.strs("words", "text")) == quoted_list(["Dobrý", "den"])
+        assert heard.int("words/1/start_us") == 1_000_000 && heard.int("words/1/end_us") == 1_500_000
+        assert c.call("get_state", "{}").int("duration_us") == 4_000_000
+        c.finish()
+    }
+}
+
+test "compact answers are read by name" {
+    let state = json("{assets_folder: '/media', assets: [{name: 'a.mov'}, {name: 'b.mov', path: '/else/b.mov'}], tracks: [
+        {id: 'main', kind: 'video', shared_volume: 0.5, clips: [['a', 0, 100, 7], ['b', 100, 50, null, {volume: 1, animIn: {kind: 'pop'}}]]},
+        {id: 'words', kind: 'text', clips: [['c', 0, 10, 'Hi', {style: {}}]]}]}")
+    let read = named("get_state", state)
+    assert read.at("tracks/0/clips/0") == json("{id: 'a', startUs: 0, durationUs: 100, content: {type: 'media', sourceInUs: 7, volume: 0.5}}")
+    assert read.at("tracks/0/clips/1") == json("{id: 'b', startUs: 100, durationUs: 50, animIn: {kind: 'pop'}, content: {type: 'media', volume: 1}}")
+    assert read.at("tracks/1/clips/0/content") == json("{type: 'text', text: 'Hi', style: {}}")
+    assert quoted_list(read.strs("assets", "path")) == quoted_list(["/media/a.mov", "/else/b.mov"])
+    assert every_clip(read) == "{clip_ids: [\"a\",\"b\",\"c\"]}"
+
+    let said = named("get_transcript", json("{words: ['0 0-400 Hello\\n1 500-900?0.4 there (pause 1.2)'], sentences: ['0-1 0-900 Hello there']}"))
+    assert said.at("words") == json("[{i: 0, start_us: 0, end_us: 400, text: 'Hello', p: null}, {i: 1, start_us: 500, end_us: 900, text: 'there', p: 0.4}]")
+    assert said.at("sentences") == json("[{from: 0, to: 1, start_us: 0, end_us: 900, text: 'Hello there'}]")
+}

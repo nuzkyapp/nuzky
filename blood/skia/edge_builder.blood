@@ -1,0 +1,160 @@
+namespace nz.skia
+
+@derive(Copy, Eq) enum PathEdge {
+    LineTo(Point, Point)
+    QuadTo(Point, Point, Point)
+    CubicTo(Point, Point, Point, Point)
+}
+
+/// The edges of a path, cut to `clip` when there is one; `None` when nothing can be filled. `shift` is that of
+/// `Edge.line`.
+fn build_edges(path: Path, clip: Option<ScreenIntRect>, shift: i32) -> Option<Vec<Edge>> {
+    let edges = Vec.with_capacity<Edge>(64)
+    let iter = PathEdgeIter {}
+    let clipped: Vec<PathEdge> = []
+    while true {
+        let .Some(edge) = iter.next(path) else { break }
+        if clip is .Some(rect) {
+            clipped.clear()
+            clip_edge(edge, rect.to_rect(), mut clipped)
+            for part in clipped {
+                match part {
+                    .LineTo(p0, p1) => {
+                        if !p0.is_finite() || !p1.is_finite() { return .None }
+                        push_line(mut edges, p0, p1, shift)
+                    }
+                    .QuadTo(p0, p1, p2) => {
+                        if !p0.is_finite() || !p1.is_finite() || !p2.is_finite() { return .None }
+                        push_edge(mut edges, Edge.quadratic([p0, p1, p2], shift))
+                    }
+                    .CubicTo(p0, p1, p2, p3) => {
+                        if !p0.is_finite() || !p1.is_finite() || !p2.is_finite() || !p3.is_finite() { return .None }
+                        push_edge(mut edges, Edge.cubic([p0, p1, p2, p3], shift))
+                    }
+                }
+            }
+            continue
+        }
+        match edge {
+            .LineTo(p0, p1) => push_line(mut edges, p0, p1, shift),
+            .QuadTo(p0, p1, p2) => {
+                let mono = nz.skia.path_geometry.chop_quad_at_y_extrema([p0, p1, p2])
+                for i in 0..=mono.cuts { push_edge(mut edges, Edge.quadratic(mono.quad(i), shift)) }
+            }
+            .CubicTo(p0, p1, p2, p3) => {
+                let mono = nz.skia.path_geometry.chop_cubic_at_y_extrema([p0, p1, p2, p3])
+                for i in 0..=mono.cuts { push_edge(mut edges, Edge.cubic(mono.cubic(i), shift)) }
+            }
+        }
+    }
+    if edges.len() < 2 { .None } else { .Some(move edges) }
+}
+
+priv fn push_edge(mut edges: Vec<Edge>, move edge: Option<Edge>) {
+    let .Some(e) = move edge else { return }
+    edges.push(move e)
+}
+
+@derive(Copy, Eq) enum Combine { No, Partial, Total }
+
+priv fn push_line(mut edges: Vec<Edge>, p0: Point, p1: Point, shift: i32) {
+    let .Some(edge) = Edge.line(p0, p1, shift) else { return }
+    let n = edges.len()
+    let combine = if edge.dx == 0 && n > 0 && edges[n - 1].kind == .Line {
+        combine_vertical(edge, mut edges[n - 1])
+    } else {
+        Combine.No
+    }
+    match combine {
+        .Total => edges.truncate(n - 1),
+        .Partial => {}
+        .No => edges.push(move edge),
+    }
+}
+
+/// Adds a vertical line to the one before it where they touch or cancel out.
+priv fn combine_vertical(edge: Edge, mut last: Edge) -> Combine {
+    if last.dx != 0 || edge.x != last.x { return .No }
+    if edge.winding == last.winding {
+        if edge.last_y + 1 == last.first_y {
+            last.first_y = edge.first_y
+            return .Partial
+        }
+        if edge.first_y == last.last_y + 1 {
+            last.last_y = edge.last_y
+            return .Partial
+        }
+        return .No
+    }
+    if edge.first_y == last.first_y {
+        if edge.last_y == last.last_y { return .Total }
+        if edge.last_y < last.last_y {
+            last.first_y = edge.last_y + 1
+        } else {
+            last.first_y = last.last_y + 1
+            last.last_y = edge.last_y
+            last.winding = edge.winding
+        }
+        return .Partial
+    }
+    if edge.last_y == last.last_y {
+        if edge.first_y > last.first_y {
+            last.last_y = edge.first_y - 1
+        } else {
+            last.last_y = last.first_y - 1
+            last.first_y = edge.first_y
+            last.winding = edge.winding
+        }
+        return .Partial
+    }
+    .No
+}
+
+/// Walks a path as edges and closes each contour with a line.
+@derive(Copy) struct PathEdgeIter {
+    verb_index: u64 = 0
+    points_index: u64 = 0
+    move_to: Point = Point {}
+    needs_close_line: bool = false
+}
+
+fn PathEdgeIter.next(mut i: PathEdgeIter, path: Path) -> Option<PathEdge> {
+    while i.verb_index < path.verbs.len() {
+        let verb = path.verbs[i.verb_index]
+        let at = i.points_index
+        i.verb_index += 1
+        match verb {
+            .Move => {
+                let last = if i.needs_close_line { path.points[at - 1] } else { Point {} }
+                let start = i.move_to
+                let closes = i.needs_close_line
+                i.needs_close_line = false
+                i.move_to = path.points[at]
+                i.points_index += 1
+                if closes { return .Some(.LineTo(last, start)) }
+            }
+            .Close => { if i.needs_close_line { return i.close_line(path) } }
+            .Line => {
+                i.needs_close_line = true
+                i.points_index += 1
+                return .Some(.LineTo(path.points[at - 1], path.points[at]))
+            }
+            .Quad => {
+                i.needs_close_line = true
+                i.points_index += 2
+                return .Some(.QuadTo(path.points[at - 1], path.points[at], path.points[at + 1]))
+            }
+            .Cubic => {
+                i.needs_close_line = true
+                i.points_index += 3
+                return .Some(.CubicTo(path.points[at - 1], path.points[at], path.points[at + 1], path.points[at + 2]))
+            }
+        }
+    }
+    if i.needs_close_line { i.close_line(path) } else { .None }
+}
+
+priv fn PathEdgeIter.close_line(mut i: PathEdgeIter, path: Path) -> Option<PathEdge> {
+    i.needs_close_line = false
+    .Some(.LineTo(path.points[i.points_index - 1], i.move_to))
+}

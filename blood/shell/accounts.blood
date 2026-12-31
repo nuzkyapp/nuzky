@@ -1,0 +1,106 @@
+/// The accounts: signing in with ChatGPT, the optional Nuzky account and what it syncs. The window gets the status only, never a
+/// token.
+namespace nz.shell
+
+/// The person's ChatGPT. A development build signs in to a server on this computer, which also stands in for the API, and keeps the
+/// tokens in a file; without a server it reaches nobody. A release always uses OpenAI and the system's keychain.
+fn App.chatgpt(a: App) -> nz.account.chatgpt.ChatGpt needs { nz.sys.Vars, nz.sys.Machine } {
+    let dir = nz.session.store.data_dir()
+    if !a.driven { return nz.account.chatgpt.ChatGpt.new(dir) }
+    let tokens = a.outside.dev.chatgpt_tokens.clone() ?? std.path.join(dir, "chatgpt-tokens.json")
+    nz.account.chatgpt.ChatGpt.with(a.outside.dev.chatgpt.clone() ?? NOBODY, dir, .File { path: tokens })
+}
+
+/// Opens the browser to sign in and answers once it came back, was cancelled or timed out. It ends the sign-in waiting before it.
+fn App.chatgpt_sign_in(a: App, another_account: bool) -> nz.account.chatgpt.Status needs { Working } fails { nz.model.Error } {
+    let cancel = std.sync.Shared.new_atomic(false)
+    defer std.sync.Shared.release_atomic(move cancel)
+    a.wait_for_chatgpt(.Some(cancel.share()))
+    let result = try a.chatgpt().sign_in(another_account, cancel, { url => a.open_browser(url) })
+    if !is_up(cancel) { a.wait_for_chatgpt(.None) }
+    result?
+}
+
+/// Ends the sign-in that waits, and lets `next` wait in its place.
+fn App.wait_for_chatgpt(a: App, move next: Option<std.sync.Shared<std.sync.Atomic<bool>>>) {
+    let earlier = a.outside.signing_in.with_mutex({ mut waiting =>
+        if waiting is .Some(flag) { raise(flag, true) }
+        std.mem.replace(mut waiting, move next)
+    })
+    if move earlier is .Some(flag) { std.sync.Shared.release_atomic(move flag) }
+}
+
+/// Nobody waits for the browser any more, as when the app quits.
+fn App.cancel_sign_ins(a: App) {
+    a.wait_for_chatgpt(.None)
+    nz.app.account.cancel_sign_in(a.state)
+    a.outside.stage.with_mutex({ mut stage => if stage is .Downloading { raise(a.outside.stop, true) } })
+}
+
+fn App.account_sign_in(a: App, provider: nz.account.Provider, another_account: bool) -> nz.account.Status needs { Working } fails { nz.model.Error } {
+    let cancel = nz.app.account.begin_sign_in(a.state)
+    nz.app.account.sign_in(a.state, provider, another_account, move cancel, { url => a.open_browser(url) })?
+}
+
+/// Opens the account's page in the browser, where the person changes their name or password or deletes the account.
+fn App.account_manage(a: App) needs { Working } fails { nz.model.Error } { a.open_browser(nz.app.account.account(a.state).manage_url())? }
+
+/// Makes a revision the style or My caption styles again, as a change of this computer's, which then syncs to the others. Answers
+/// the restore's number, which its Undo names.
+fn App.sync_restore(a: App, kind: str, revision: u64, seen: str) -> u64 needs { Working } fails { nz.model.Error } {
+    nz.app.sync.restore(a.state, kind, revision, seen, { => a.events.emit(.CaptionStylesChanged) })?
+}
+
+/// Puts back what restore `number` replaced on this computer, also what had not synced yet, while it is the last restore.
+fn App.sync_undo_restore(a: App, number: u64) needs { Working } fails { nz.model.Error } {
+    nz.app.sync.undo_restore(a.state, number, { => a.events.emit(.CaptionStylesChanged) })?
+}
+
+/// What works by itself as long as the app runs: syncing with the account and Help improve Nuzky. `App.quit` ends it.
+fn App.start_accounts(a: App) needs { Working } {
+    if move nz.app.sync.start(a.state, a.events) is .Some(t) { a.leave(move t) }
+    if move nz.app.telemetry.start(a.state) is .Some(t) { a.leave(move t) }
+}
+
+/// The files the person adds to a message.
+fn App.attach_file(a: App, path: str) -> nz.app.attachments.Attachment needs { Working } fails { nz.model.Error } { nz.app.attachments.attach_file(a.cache, path)? }
+
+fn App.attach_pasted(a: App, name: Option<str>, bytes: Vec<u8>) -> nz.app.attachments.Attachment needs { Working } fails { nz.model.Error } {
+    if bytes.is_empty() { fail failed("Paste the picture again.") }
+    nz.app.attachments.attach_pasted(nz.session.store.data_dir(), a.cache, name, bytes)?
+}
+
+/// Shows the newest batches sent, as they went, in the file manager.
+fn App.show_telemetry(a: App) needs { std.sys.Fs, Native } fails { nz.model.Error } { a.show_folder(nz.app.telemetry.sent_dir(a.state)?)? }
+
+fn App.show_folder(a: App, dir: str) needs { std.sys.Fs, Native } fails { nz.model.Error } {
+    std.sys.Fs.make_dir_all(dir) catch { e => fail nz.session.files.io(e) }
+    a.open_outside(dir)?
+}
+
+/// The bug report, sent at once to Nuzky's author whether or not Problems and usage is on: the person asked.
+fn App.send_report(a: App, description: str) needs { Working } fails { nz.model.Error } { nz.app.telemetry.send_report(a.state, a.bug_report().full, description)? }
+
+/// The command `nuzky` of the terminal, none in a build from source, which has none to add.
+fn App.terminal_command(a: App) -> Option<nz.app.api.TerminalCommand> needs { nz.sys.Host, nz.agent.Kept } {
+    let status = nz.cli.command.status(a.outside.dev.command_dirs)?
+    let home = nz.sys.Machine.home() ?? ""
+    .Some(.{
+        state: match status.state {
+            .Ready => .Ready
+            .Missing => .Missing
+            .NotOnPath => .NotOnPath
+            .AnotherNuzky => .AnotherNuzky
+            .AnotherProgram => .AnotherProgram
+            .ByHand => .ByHand
+            .InDiskImage => .InDiskImage
+        }
+        path: if status.path is .Some(path) { .Some(nz.shell.connect.tilde(path, home)) } else { .None },
+        addable: status.addable, removable: status.removable, by_hand: status.by_hand.clone(),
+    })
+}
+
+fn App.set_terminal_command(a: App, on: bool) -> Option<nz.app.api.TerminalCommand> needs { nz.sys.Host, nz.agent.Kept, nz.model.edit.Ids } fails { nz.model.Error } {
+    let _ = if on { nz.cli.command.add(a.outside.dev.command_dirs)? } else { nz.cli.command.remove(a.outside.dev.command_dirs)? }
+    a.terminal_command()
+}

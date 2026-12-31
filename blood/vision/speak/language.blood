@@ -1,0 +1,71 @@
+/// Tells a text no voice speaks, so it is not read as if it were English.
+namespace nz.vision.speak.language
+
+/// Words English is full of and other languages do not have.
+priv const ENGLISH: str = "the and you that it he she they your with this not what can how his but would there their him from about when where why which just know its some these those has does been were i'm i'd i'll don't it's you're"
+/// A text with fewer of them than one in this many words is not taken for English because of them, such as Czech with the
+/// name of an English brand.
+priv const ONE_IN: u64 = 8
+/// Words Czech is full of and English does not have: first those only Czech has, then those its relatives have too.
+priv const CZECH: str = "jsem jsme jste jsi jsou není nebo dneska když proč tohle všichni taky ahoj dobrý"
+priv const SLAVIC: str = "že už jak na si je dnes tady máme mám tak"
+/// A text without English words is not English when one in this many is one of those.
+priv const SLAVIC_IN: u64 = 4
+/// How sure the detector has to be of a text without enough of these words, and of one with them.
+priv const SURE: f64 = 0.3
+priv const CERTAIN: f64 = 0.8
+/// Enough to name the language of a text with accents or another script; without them it is often a relative of it.
+priv const LIKELY: f64 = 0.1
+/// A text of a few words is not English either when one in this many has an accent; an English one has a name or two.
+priv const ACCENTED_IN: u64 = 3
+/// The detector is never sure of Czech without its accents, but a text this long without enough of them is not English.
+priv const LONG: u64 = 12
+
+/// The language of `text` when a voice that speaks `language` cannot read it, or "" when only that much is sure. Whoever
+/// picked a Czech voice said that the text is Czech, so only one in other letters is refused.
+fn unspoken(text: str, language: str) -> Option<str> {
+    if language == "en" { not_english(text) } else { in_other_letters(text) }
+}
+
+priv fn in_other_letters(text: str) -> Option<str> {
+    let found = nz.unicode.whatlang.detect(text)?
+    if found.script is .Latin { return .None }
+    .Some(if found.confidence >= LIKELY { found.lang.eng_name() } else { "" })
+}
+
+/// A text too short to tell is let through: with these numbers, of 3,000 Tatoeba sentences a language, 0.4 % of single English
+/// ones are taken for another language, and 12 % of single Czech ones, 3 % of two together and none of four pass as English.
+priv fn not_english(text: str) -> Option<str> {
+    if in_other_letters(text) is .Some(other) { return .Some(other.clone()) }
+    let found = nz.unicode.whatlang.detect(text)?
+    let accented: u64 = 0
+    for word in nz.unicode.split_whitespace(text) { if nz.vision.speak.words.any(word, { c => c > 127 && nz.unicode.char.is_alphabetic(c) }) { accented += 1 } }
+    let small = nz.unicode.to_lowercase(text).replace("’", "'")
+    let (english, czech, relatives) = (count(small, ENGLISH), count(small, CZECH), count(small, SLAVIC))
+    let words: u64 = 0
+    for word in nz.unicode.split_whitespace(small) { if nz.vision.speak.words.any(word, { c => nz.unicode.char.is_alphabetic(c) }) { words += 1 } }
+    let is_english = english > 0 && english * ONE_IN >= words
+    let slavic = !is_english && (czech + relatives) * SLAVIC_IN >= words
+    if found.lang is .Eng && !slavic { return .None }
+    let foreign = words >= ACCENTED_IN && accented * ACCENTED_IN >= words
+    let other = slavic || found.confidence >= CERTAIN || !is_english && (found.confidence >= SURE || words >= LONG || foreign)
+    if !other { return .None }
+    if czech > 0 || nz.vision.speak.words.any(small, { c => c == 'ě' || c == 'ř' || c == 'ů' }) { return .Some("Czech") }
+    let named = found.confidence >= if accented > 0 && !slavic { LIKELY } else { CERTAIN }
+    .Some(if found.lang is .Eng || !named { "" } else { found.lang.eng_name() })
+}
+
+/// How many words of `text` are in `list`; one with 'd at its end counts as the word before it.
+priv fn count(text: str, list: str) -> u64 {
+    let (n, word): (u64, str) = (0, "")
+    for c in "$text ".chars() {
+        if nz.unicode.char.is_alphanumeric(c) || c == '\'' {
+            std.text.push_scalar(mut word, c)
+            continue
+        }
+        let end = if word.ends_with("'d") { word.len() - 2 } else { word.len() }
+        if nz.vision.speak.words.among(list, word[0..end]) { n += 1 }
+        word = ""
+    }
+    n
+}

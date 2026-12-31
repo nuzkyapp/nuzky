@@ -1,0 +1,207 @@
+namespace nz.vision.florence
+
+/// Byte-level BPE as RoBERTa's tokenizer, which Florence-2 uses: GPT-2's split into words, each word's UTF-8 bytes as
+/// printable characters, then the merges in their order. Added tokens in the text are not looked for, so words the user typed
+/// never become a coordinate.
+struct Tokenizer {
+    priv vocabulary: Map<str, i64>
+    /// By the token's number.
+    priv names: Vec<str>
+    /// The place of each merge, by its two parts with a space between them, which no part has.
+    priv merges: Map<str, u64>
+    /// GPT-2's printable character of each byte.
+    priv letters: Vec<u32>
+}
+
+priv const NOT_OURS: str = "Florence-2's tokenizer is not the one Nuzky expects"
+
+fn Tokenizer.load(path: str) -> Tokenizer needs { std.sys.Fs } fails { nz.engine.Error } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail nz.engine.Error.from_io(e).within("Reading $path") }
+    let json = nz.serde.parse(bytes) catch { _ => fail nz.engine.Error.new("Florence-2's tokenizer is not JSON") }
+    let .Some(model) = json.get("model") else { fail nz.engine.Error.new("Florence-2's tokenizer has no vocabulary") }
+    let (vocabulary, names) = words_of(model)?
+    let merges = std.Map.new<str, u64>()
+    let .Some(pairs) = listed(model, "merges") else { fail nz.engine.Error.new("Florence-2's tokenizer has no merges") }
+    for i in 0..pairs.len() {
+        let .Some(pair) = pairs[i].as_str() else { fail nz.engine.Error.new("Florence-2's tokenizer has a broken merge") }
+        if !pair.contains(" ") { fail nz.engine.Error.new("Florence-2's tokenizer has a broken merge") }
+        if !merges.contains_str(pair) { merges.insert(pair.to_owned(), i) }
+    }
+    if listed(json, "added_tokens") is .Some(added) {
+        for token in added {
+            let id: Option<u64> = if token.get("id") is .Some(v) { v.as_u64() } else { .None }
+            if id is .Some(i) && token.text("content") is .Some(name) { put_name(mut names, i, "$name") }
+        }
+    }
+    if vocabulary.len() < 50_000 || names.len() <= FIRST_LOC.to_u64() || names[FIRST_LOC.to_u64()] != "<loc_0>" { fail nz.engine.Error.new(NOT_OURS) }
+    Tokenizer { vocabulary, names, merges, letters: letters() }
+}
+
+priv fn listed(v: nz.serde.Value, key: str) -> Option<view Vec<nz.serde.Value>> from { v } { v.get(key)?.as_list() }
+
+priv fn words_of(model: nz.serde.Value) -> (Map<str, i64>, Vec<str>) fails { nz.engine.Error } {
+    let (vocabulary, names) = (std.Map.new<str, i64>(), std.Vec.new<str>())
+    let .Some(vocab) = model.get("vocab") else { fail nz.engine.Error.new("Florence-2's tokenizer has no vocabulary") }
+    let .Some(words) = vocab.as_object() else { fail nz.engine.Error.new("Florence-2's tokenizer has no vocabulary") }
+    for i in 0..words.keys.len() {
+        let .Some(id) = words.values[i].as_u64() else { fail nz.engine.Error.new("Florence-2's tokenizer has no vocabulary") }
+        vocabulary.insert(words.keys[i].clone(), id.to_i64())
+        put_name(mut names, id, words.keys[i])
+    }
+    (vocabulary, names)
+}
+
+priv const MOST_NAMES: u64 = 1_000_000
+
+priv fn put_name(mut names: Vec<str>, id: u64, name: str) {
+    if id >= MOST_NAMES { return }
+    for _ in names.len()..std.num.max(id + 1, names.len()) { names.push("") }
+    names[id] = name.clone()
+}
+
+/// GPT-2's map of bytes to printable characters: printable Latin-1 stays, the rest moves past U+0100.
+priv fn letters() -> Vec<u32> {
+    let (out, extra): (Vec<u32>, u32) = ([], 0)
+    for b in 0..256u32 {
+        if (b >= 0x21 && b <= 0x7e) || (b >= 0xa1 && b <= 0xac) || (b >= 0xae && b <= 0xff) { out.push(b) } else {
+            out.push(0x100 + extra)
+            extra += 1
+        }
+    }
+    out
+}
+
+/// Token numbers of `text` between BOS and EOS.
+fn Tokenizer.encode(t: Tokenizer, text: str) -> Vec<i64> {
+    let ids: Vec<i64> = [BOS]
+    for piece in pieces(text) {
+        let word: Vec<str> = []
+        for b in std.bytes.of_str(piece) {
+            let one: str = ""
+            std.text.push_scalar(mut one, t.letters[b.to_u64()])
+            word.push(one)
+        }
+        while t.next_merge(word) is .Some(at) { word = merged(word, word[at], word[at + 1]) }
+        for token in word { if t.vocabulary.get_view_str(token) is .Some(id) { ids.push(id) } }
+    }
+    ids.push(EOS)
+    ids
+}
+
+/// Where the pair of `word` that merges first is.
+priv fn Tokenizer.next_merge(t: Tokenizer, word: [str]) -> Option<u64> {
+    let best: Option<(u64, u64)> = .None
+    for i in 1..std.num.max(word.len(), 1) {
+        let .Some(found) = t.merges.get_view_str("${word[i - 1]} ${word[i]}") else { continue }
+        let rank: u64 = found
+        let better = match best { .None => true, .Some(b) => rank < b.0 }
+        if better { best = .Some((rank, i - 1)) }
+    }
+    if best is .Some(b) { .Some(b.1) } else { .None }
+}
+
+/// `word` with every `a` followed by `b` as one.
+priv fn merged(word: [str], a: str, b: str) -> Vec<str> {
+    let (out, i): (Vec<str>, u64) = ([], 0)
+    while i < word.len() {
+        if i + 1 < word.len() && word[i] == a && word[i + 1] == b {
+            out.push("$a$b")
+            i += 2
+        } else {
+            out.push(word[i].clone())
+            i += 1
+        }
+    }
+    out
+}
+
+priv fn is_loc(id: i64) -> bool { id >= FIRST_LOC && id < FIRST_LOC + LOCS }
+
+fn Tokenizer.decode(t: Tokenizer, ids: [i64]) -> Decoded {
+    let (bytes, locs): (Vec<u8>, Vec<i64>) = ([], [])
+    for id in ids {
+        if is_loc(id) {
+            locs.push(id - FIRST_LOC)
+            bytes.push(' ')
+        } else if id >= FIRST_ADDED || (id >= 0 && id <= 3) {
+            bytes.push(' ')
+        } else if id >= 0 && id.to_u64() < t.names.len() {
+            for c in t.names[id.to_u64()].chars() {
+                let letter: u32 = c
+                if t.letters.find_index({ l => l == letter }) is .Some(b) { bytes.push(b.to_u8()) }
+            }
+        }
+    }
+    Decoded { text: std.text.from_utf8_lossy(bytes), locs }
+}
+
+/// The lines of an answer that gives four corners after each, with the box around them.
+fn Tokenizer.texts(t: Tokenizer, ids: [i64]) -> Vec<nz.vision.frame.Spot> {
+    let out: Vec<nz.vision.frame.Spot> = []
+    let (from_, at): (u64, u64) = (0, 0)
+    while at < ids.len() {
+        if !is_loc(ids[at]) {
+            at += 1
+            continue
+        }
+        let start = at
+        while at < ids.len() && is_loc(ids[at]) { at += 1 }
+        let text = clean(t.decode(ids[from_..start]).text)
+        from_ = at
+        if at - start != 8 || text.is_empty() { continue }
+        let (x0, y0) = (place(ids[start] - FIRST_LOC), place(ids[start + 1] - FIRST_LOC))
+        let (x1, y1) = (x0, y0)
+        for k in 1..4u64 {
+            let (x, y) = (place(ids[start + k * 2] - FIRST_LOC), place(ids[start + k * 2 + 1] - FIRST_LOC))
+            x0 = std.f32.min(x0, x)
+            y0 = std.f32.min(y0, y)
+            x1 = std.f32.max(x1, x)
+            y1 = std.f32.max(y1, y)
+        }
+        out.push(.{ text, at: .{ x: x0, y: y0, w: x1 - x0, h: y1 - y0 } })
+    }
+    out
+}
+
+/// What a character is to `pieces`: 0 a letter, 1 a number, 2 a sign, 3 white space.
+priv fn class_of(c: u32) -> u32 {
+    if nz.unicode.char.is_alphabetic(c) { 0 } else if nz.unicode.char.is_numeric(c) { 1 } else if nz.unicode.char.is_whitespace(c) { 3 } else { 2 }
+}
+
+/// GPT-2's pre-tokenizer pattern, `'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+`, as a scan.
+fn pieces(text: str) -> Vec<str> {
+    let chars: Vec<u32> = []
+    for c in text.chars() {
+        let code: u32 = c
+        chars.push(code)
+    }
+    let (n, out, i): (u64, Vec<str>, u64) = (chars.len(), [], 0)
+    while i < n {
+        let end = i
+        let ending = ending_at(chars, i)
+        if ending > 0 { end = i + ending } else {
+            let j = if chars[i] == 0x20 && i + 1 < n && class_of(chars[i + 1]) != 3 { i + 1 } else { i }
+            let class = class_of(chars[j])
+            end = j
+            while end < n && class_of(chars[end]) == class { end += 1 }
+            // White space: all of it at the end, else all but the last character, which goes with the next word.
+            if class == 3 && end < n && end - i > 1 { end -= 1 }
+        }
+        let piece: str = ""
+        for c in chars.view_of()[i..end] { std.text.push_scalar(mut piece, c) }
+        out.push(piece)
+        i = end
+    }
+    out
+}
+
+/// How long an English ending such as `'s` or `'re` at `i` is, or 0.
+priv fn ending_at(chars: [u32], i: u64) -> u64 {
+    if chars[i] != 0x27 || i + 1 >= chars.len() { return 0 }
+    let one = chars[i + 1]
+    if i + 2 < chars.len() {
+        let two = chars[i + 2]
+        if (one == 'r' || one == 'v') && two == 'e' || one == 'l' && two == 'l' { return 3 }
+    }
+    if one == 's' || one == 't' || one == 'm' || one == 'd' { 2 } else { 0 }
+}

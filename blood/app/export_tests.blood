@@ -1,0 +1,16 @@
+namespace nz.app.export
+
+test "unconfirmed existing destination fails before export" {
+    provide { nz.app.Bench } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let out = "$dir/clip.mp4"
+        check_destination(out, false)?
+        nz.engine.files.write(out, "earlier export")?
+        assert nz.app.why_of(try check_destination(out, false)) == "DESTINATION_EXISTS: clip.mp4 already exists"
+        check_destination(out, true)?
+        let link = "$dir/dangling.mp4"
+        std.sys.Fs.symlink("$dir/missing.mp4", link)?
+        assert nz.app.why_of(try check_destination(link, false)).starts_with("DESTINATION_EXISTS")
+    }
+}

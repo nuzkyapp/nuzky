@@ -1,0 +1,255 @@
+/// What a finished cut does to the picture: when its burned-in captions change, and how it zooms and frames each moment
+/// against the same moment of the recording.
+namespace nz.analysis.style
+
+pub fn picture(
+    recording: nz.model.Asset, cut: nz.model.Asset, alignment: Alignment, cancelled: () -> bool,
+) -> Picture needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    if !(recording.kind is .Video) || !(cut.kind is .Video) {
+        return Picture { skipped: .Some("the recording or the cut has no picture") }
+    }
+    if cut.duration_us > nz.analysis.style.picture.MAX_CUT_US {
+        return Picture { skipped: .Some("pictures are analysed in cuts up to 5 minutes long") }
+    }
+    let frames = nz.analysis.style.picture.decode_cut(cut, nz.analysis.style.picture.MAX_CUT_US, { _ => () }, { => cancelled() })?
+    if frames.times.is_empty() { return Picture { skipped: .Some("no frame of the cut could be decoded") } }
+    let (captions, caption_band) = nz.analysis.style.picture.captions(frames)
+    let keep = nz.analysis.style.picture.keep_rows(frames.small_height, caption_band)
+    let shots = nz.analysis.style.picture.shots(frames, alignment, keep)
+    let framing = nz.analysis.style.picture.framing(recording, cut, frames, shots, keep, { => cancelled() })?
+    let zooms = nz.analysis.style.picture.zooms(framing, frames, shots, keep)
+    Picture { captions, caption_band, framing, zooms }
+}
+
+namespace nz.analysis.style.picture
+
+/// Below this match the framing of a moment is unknown, such as over B-roll.
+priv const MIN_MATCH: f32 = 0.75
+/// Zoom steps smaller than this between samples are noise.
+priv const STEP: f32 = 0.012
+/// How far outside its pause a cut found by sound can lie, and how far from a cut without a pause the picture may jump.
+priv const PAUSE_EDGE_US: i64 = 60000
+priv const JUMP_US: i64 = 100000
+/// Further on than this the recording is sought and not read on.
+priv const READ_ON_US: i64 = 2000000
+
+/// Which rows of a small frame are outside the captions.
+fn keep_rows(height: u64, band: Option<nz.analysis.style.Band>) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled<bool>(height, true)
+    if band is .Some(b) {
+        for row in 0..height {
+            let y = (row.to_f32() + 0.5) / height.to_f32()
+            out[row] = y < b.top - 0.02 || y > b.bottom + 0.02
+        }
+    }
+    out
+}
+
+/// The pieces as the picture shows them. Sound puts a cut anywhere in its pause, the picture cuts where it jumps: each join
+/// moves to the biggest jump of the picture within that pause.
+@overflow(wrap)
+fn shots(frames: CutFrames, alignment: nz.analysis.style.Alignment, keep: [bool]) -> Vec<nz.analysis.style.Piece> {
+    let shots = alignment.pieces.clone()
+    for i in 1..shots.len() {
+        let at = shots[i].start_us
+        if shots[i - 1].end_us != at { continue }
+        let (first, last) = (at - JUMP_US, at + JUMP_US)
+        for p in alignment.cut_pauses {
+            if p.start_us - PAUSE_EDGE_US <= at && at <= p.end_us + PAUSE_EDGE_US {
+                first = p.start_us - PAUSE_EDGE_US
+                last = p.end_us + PAUSE_EDGE_US
+                break
+            }
+        }
+        let cut = jump(frames, std.num.max(first, shots[i - 1].start_us), std.num.min(last, shots[i].end_us - 1), keep)
+        shots[i - 1].end_us = cut
+        shots[i].start_us = cut
+    }
+    shots
+}
+
+/// The difference of two small pictures over the rows that count, in grey levels of all pixels together.
+fn difference(a: [u8], b: [u8], keep: [bool]) -> u32 {
+    let sum: u32 = 0
+    for row in 0..keep.len {
+        if !keep[row] { continue }
+        let (x, y) = (a[row * SMALL_WIDTH..(row + 1) * SMALL_WIDTH], b[row * SMALL_WIDTH..(row + 1) * SMALL_WIDTH])
+        for i in 0..SMALL_WIDTH { sum += (if x[i] > y[i] { x[i] - y[i] } else { y[i] - x[i] }).to_u32() }
+    }
+    sum
+}
+
+/// The frame between two times where the picture changes the most, outside the captions.
+@overflow(wrap)
+priv fn jump(frames: CutFrames, first: i64, last: i64, keep: [bool]) -> i64 {
+    let best: Option<(i64, u32)> = .None
+    for f in 1..frames.times.len() {
+        if frames.times[f] <= first || frames.times[f] > last { continue }
+        let apart = difference(frames.small[f - 1], frames.small[f], keep)
+        if !(best is .Some(b) && b.1 >= apart) { best = .Some((frames.times[f], apart)) }
+    }
+    if best is .Some(b) { b.0 } else { (first + last) / 2 }
+}
+
+/// A moment whose framing is measured, and the piece it is in.
+@derive(Copy) priv struct Wanted { time_us: i64, source_us: i64, piece: u64 }
+
+/// Moments spread over every piece. The sound of a cut lands somewhere in its pause, so frames near either end may still show
+/// the neighbouring piece.
+@overflow(wrap)
+priv fn wanted(pieces: [nz.analysis.style.Piece]) -> Vec<Wanted> {
+    let out: Vec<Wanted> = []
+    for i in 0..pieces.len {
+        let p = pieces[i]
+        let (start, end) = (p.start_us + EDGE_US, p.end_us - EDGE_US)
+        if end <= start {
+            let middle = (p.start_us + p.end_us) / 2
+            out.push(Wanted { time_us: middle, source_us: middle + p.offset_us, piece: i })
+            continue
+        }
+        let count = std.num.max((end - start) / SAMPLE_US, 1)
+        for k in 0..=count {
+            let t = start + (end - start) * k / count
+            out.push(Wanted { time_us: t, source_us: t + p.offset_us, piece: i })
+        }
+    }
+    out
+}
+
+/// The recording's size inside the cut's frame at scale 1, as fractions of the frame.
+priv fn contain(recording: nz.model.Asset, cut: nz.model.Asset) -> (f32, f32) {
+    let raw = std.num.max(recording.width, 1).to_f32() / std.num.max(recording.height, 1).to_f32()
+    let frame = std.num.max(cut.width, 1).to_f32() / std.num.max(cut.height, 1).to_f32()
+    if raw > frame { (1.0, frame / raw) } else { (raw / frame, 1.0) }
+}
+
+/// Framing at moments spread over every piece, against the recording at the same moment.
+fn framing(
+    recording: nz.model.Asset, cut: nz.model.Asset, frames: CutFrames, pieces: [nz.analysis.style.Piece], keep: [bool],
+    cancelled: () -> bool,
+) -> Vec<nz.analysis.style.Framing> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let wanted = wanted(pieces)
+    let order: Vec<u64> = Vec.from_fn<u64>(wanted.len(), { i => i })
+    order.sort_by_key { i => (wanted[i].source_us, i) }
+    let source = SourceFrames.open(recording)?
+    defer SourceFrames.close(move source)
+    let sources: Vec<Option<Gray>> = Vec.from_fn<Option<Gray>>(wanted.len(), { _ => .None })
+    for i in order {
+        if cancelled() { fail nz.analysis.style.align.stopped() }
+        sources[i] = source.at(recording, wanted[i].source_us)?
+    }
+    let (fit_w, fit_h) = contain(recording, cut)
+    let out: Vec<nz.analysis.style.Framing> = []
+    let previous: Option<(u64, Fit)> = .None
+    for i in 0..wanted.len() {
+        let (time_us, piece) = (wanted[i].time_us, wanted[i].piece)
+        if sources[i] is .Some(raw) {
+            let after = frames.times.view_of().partition_point({ t => t <= time_us })
+            if after == 0 { continue }
+            let frame = frames.gray(after - 1)
+            let pair = Pair { cut: frame, raw, fit_w, fit_h, keep }
+            let best = Fit { scale: 1.0, x: 0.0, y: 0.0, score: -1.0 }
+            if previous is .Some(p) && p.0 == piece { best = pair.descend(p.1) }
+            if !(best.score >= MIN_MATCH) { best = pair.search() }
+            if best.score >= MIN_MATCH {
+                out.push(nz.analysis.style.Framing { time_us, scale: best.scale, x: best.x, y: best.y })
+                previous = .Some((piece, best))
+            } else {
+                previous = .None
+            }
+        }
+    }
+    out
+}
+
+/// Zoom changes between consecutive framings. Across a cut the zoom changes at the cut; within a piece one step is an instant
+/// zoom and several steps the same way are a gradual move.
+@overflow(wrap)
+fn zooms(
+    framing: [nz.analysis.style.Framing], frames: CutFrames, pieces: [nz.analysis.style.Piece], keep: [bool],
+) -> Vec<nz.analysis.style.ZoomChange> {
+    let inside: Vec<Option<u64>> = []
+    for f in framing { inside.push(std.slice.find_index(pieces, { p => p.start_us <= f.time_us && f.time_us < p.end_us })) }
+    let out: Vec<nz.analysis.style.ZoomChange> = []
+    let i: u64 = 0
+    while i + 1 < framing.len {
+        let (a, b) = (framing[i], framing[i + 1])
+        let step = b.scale - a.scale
+        if inside[i] != inside[i + 1] {
+            if inside[i + 1] is .Some(next) && std.f32.abs(step) >= MIN_ZOOM {
+                let at = pieces[next].start_us
+                out.push(nz.analysis.style.ZoomChange { start_us: at, end_us: at, from: a.scale, to: b.scale, at_cut: true })
+            }
+            i += 1
+            continue
+        }
+        if b.time_us - a.time_us > 2 * SAMPLE_US || std.f32.abs(step) < STEP {
+            i += 1
+            continue
+        }
+        let sign: f32 = if step > 0.0 { 1.0 } else { -1.0 }
+        let j = i
+        while j + 1 < framing.len && inside[j + 1] == inside[i] && framing[j + 1].time_us - framing[j].time_us <= 2 * SAMPLE_US
+            && (framing[j + 1].scale - framing[j].scale) * sign >= STEP {
+            j += 1
+        }
+        let last = framing[j]
+        if std.f32.abs(last.scale - a.scale) >= MIN_ZOOM {
+            let (start_us, end_us) = (a.time_us, last.time_us)
+            if j == i + 1 {
+                start_us = jump(frames, a.time_us, last.time_us, keep)
+                end_us = start_us
+            }
+            out.push(nz.analysis.style.ZoomChange { start_us, end_us, from: a.scale, to: last.scale, at_cut: false })
+        }
+        i = j
+    }
+    out
+}
+
+/// Recording frames in display orientation, read forward and seeking only for jumps.
+priv linear struct SourceFrames {
+    decoder: nz.engine.media.VideoDecoder
+    covering: Option<nz.engine.media.Picture>
+    next: Option<nz.engine.media.Picture>
+    position: Option<i64>
+}
+
+fn SourceFrames.open(asset: nz.model.Asset) -> SourceFrames needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let decoder = nz.engine.media.VideoDecoder.open(asset.path) catch { e => fail e.within("Opening the recording") }
+    SourceFrames { decoder: move decoder, covering: .None, next: .None, position: .None }
+}
+
+fn SourceFrames.close(move s: SourceFrames) needs { nz.ff.Ff } {
+    let SourceFrames { decoder, covering, next, .. } = move s
+    nz.engine.media.drop_picture(move covering)
+    nz.engine.media.drop_picture(move next)
+    nz.engine.media.VideoDecoder.close(move decoder)
+}
+
+@overflow(wrap)
+fn SourceFrames.at(
+    mut s: SourceFrames, asset: nz.model.Asset, time_us: i64,
+) -> Option<Gray> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    if !(s.position is .Some(p) && time_us >= p && time_us <= p + READ_ON_US) {
+        nz.engine.media.VideoDecoder.seek(mut s.decoder, time_us)?
+        nz.engine.media.drop_picture(std.mem.take(mut s.covering))
+        nz.engine.media.drop_picture(std.mem.take(mut s.next))
+    }
+    s.position = .Some(time_us)
+    let (before, after) = (std.mem.take(mut s.covering), std.mem.take(mut s.next))
+    let (covering, next) = nz.engine.media.VideoDecoder.frame_covering(mut s.decoder, time_us, move before, move after)?
+    nz.engine.media.drop_picture(std.mem.replace(mut s.covering, move covering))
+    nz.engine.media.drop_picture(std.mem.replace(mut s.next, move next))
+    if s.covering is .Some(picture) { return .Some(gray(mut s.decoder, picture, asset)?) }
+    if s.next is .Some(picture) { return .Some(gray(mut s.decoder, picture, asset)?) }
+    .None
+}
+
+priv fn gray(
+    mut decoder: nz.engine.media.VideoDecoder, picture: nz.engine.media.Picture, asset: nz.model.Asset,
+) -> Gray needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let height = height_of(MASK_WIDTH, asset)
+    let rgba = upright(mut decoder, picture, MASK_WIDTH, height, asset)?
+    shrink(rgba, MASK_WIDTH, height, SMALL_WIDTH, std.num.max(SMALL_WIDTH * height / MASK_WIDTH, 2))
+}

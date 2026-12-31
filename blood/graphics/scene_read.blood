@@ -1,0 +1,507 @@
+namespace nz.graphics.scene
+
+fn bad(text: str) -> nz.model.Error { nz.model.Error.new(text) }
+
+fn wrong(v: nz.serde.Value, expected: str) -> nz.model.Error { bad("invalid type: ${found(v)}, expected $expected") }
+
+priv fn found(v: nz.serde.Value) -> str {
+    match v {
+        .Null => "null"
+        .Bool(b) => "boolean `$b`"
+        .Unsigned(n) => "integer `$n`"
+        .Signed(n) => "integer `$n`"
+        .Float(_) => "floating point `$v`"
+        .Text(_) => "string $v"
+        .List(_) => "sequence"
+        .Object(_) => "map"
+    }
+}
+
+/// `expected` as serde lists names: "one of `a`, `b`".
+priv fn names_of(names: [str]) -> str {
+    let out: str = if names.len > 2 { "one of " } else { "" }
+    for i in 0..names.len {
+        if i > 0 { out.push(if names.len == 2 { " or " } else { ", " }) }
+        out.push("`${names[i]}`")
+    }
+    out
+}
+
+fn unknown_field(name: str, names: [str]) -> nz.model.Error { bad("unknown field `$name`, expected ${names_of(names)}") }
+
+/// The fields of a struct that stands as a list of its values, as serde takes one. The first `needed` have to be there.
+priv fn listed(items: [nz.serde.Value], what: str, names: [str], needed: u64) -> nz.serde.Value fails { nz.model.Error } {
+    if items.len < needed { fail bad("invalid length ${items.len}, expected struct $what with ${names.len} element${if names.len == 1 { "" } else { "s" }}") }
+    if items.len > names.len { fail bad("invalid length ${items.len}, expected fewer elements in array") }
+    let out = nz.serde.Sorted.new<nz.serde.Value>()
+    for i in 0..items.len { out.insert(names[i].clone(), items[i].clone()) }
+    nz.serde.Value.Object(out)
+}
+
+fn text(v: nz.serde.Value) -> str fails { nz.model.Error } {
+    if v is .Text(s) { s.clone() } else { fail wrong(v, "a string") }
+}
+
+fn some_text(v: nz.serde.Value) -> Option<str> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(text(v)?) } }
+
+fn flag(v: nz.serde.Value) -> bool fails { nz.model.Error } { if v is .Bool(b) { b } else { fail wrong(v, "a boolean") } }
+
+fn some_flag(v: nz.serde.Value) -> Option<bool> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(flag(v)?) } }
+
+fn double(v: nz.serde.Value) -> f64 fails { nz.model.Error } { v.as_f64() ?? fail wrong(v, "f64") }
+
+fn some_double(v: nz.serde.Value) -> Option<f64> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(double(v)?) } }
+
+fn float(v: nz.serde.Value) -> f32 fails { nz.model.Error } {
+    match v { .Unsigned(n) => n.to_f32(), .Signed(n) => n.to_f32(), .Float(x) => x.to_f32(), _ => fail wrong(v, "f32") }
+}
+
+fn some_float(v: nz.serde.Value) -> Option<f32> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(float(v)?) } }
+
+/// A whole number of at most `most`, which serde calls `kind`.
+fn whole(v: nz.serde.Value, most: u64, kind: str) -> u64 fails { nz.model.Error } {
+    match v {
+        .Unsigned(n) if n <= most => n
+        .Unsigned(_) | .Signed(_) => fail bad("invalid value: ${found(v)}, expected $kind")
+        _ => fail wrong(v, kind)
+    }
+}
+
+fn some_whole(v: nz.serde.Value, most: u64, kind: str) -> Option<u64> fails { nz.model.Error } {
+    if v.is_null() { .None } else { .Some(whole(v, most, kind)?) }
+}
+
+fn some_u16(v: nz.serde.Value) -> Option<u16> fails { nz.model.Error } {
+    match some_whole(v, 65_535, "u16")? { .Some(n) => .Some(n.to_u16()), .None => .None }
+}
+
+fn some_u32(v: nz.serde.Value) -> Option<u32> fails { nz.model.Error } {
+    match some_whole(v, 4_294_967_295, "u32")? { .Some(n) => .Some(n.to_u32()), .None => .None }
+}
+
+fn items(v: nz.serde.Value) -> view Vec<nz.serde.Value> from { v } fails { nz.model.Error } {
+    let .Some(list) = v.as_list() else { fail wrong(v, "a sequence") }
+    list
+}
+
+fn floats(v: nz.serde.Value) -> Vec<f32> fails { nz.model.Error } {
+    let out: Vec<f32> = []
+    for item in items(v)? { out.push(float(item)?) }
+    out
+}
+
+/// Exactly `n` numbers.
+fn numbers(v: nz.serde.Value, n: u64) -> Vec<f32> fails { nz.model.Error } {
+    let .Some(list) = v.as_list() else { fail wrong(v, "an array of length $n") }
+    let out: Vec<f32> = []
+    for i in 0..std.num.min(n, list.len()) { out.push(float(list[i])?) }
+    if list.len() < n { fail bad("invalid length ${list.len()}, expected an array of length $n") }
+    if list.len() > n { fail bad("invalid length ${list.len()}, expected fewer elements in array") }
+    out
+}
+
+fn pair(v: nz.serde.Value) -> [f32; 2] fails { nz.model.Error } {
+    let n = numbers(v, 2)?
+    [n[0], n[1]]
+}
+
+fn some_pair(v: nz.serde.Value) -> Option<[f32; 2]> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(pair(v)?) } }
+
+fn four(v: nz.serde.Value) -> [f32; 4] fails { nz.model.Error } {
+    let n = numbers(v, 4)?
+    [n[0], n[1], n[2], n[3]]
+}
+
+fn no_variant(name: str) -> nz.model.Error { bad("data did not match any variant of untagged enum $name") }
+
+fn at_time(v: nz.serde.Value) -> At fails { nz.model.Error } {
+    if v.as_f64() is .Some(s) { return At.Secs(s) }
+    if v is .Text(e) { At.Expr(e.clone()) } else { fail no_variant("At") }
+}
+
+fn some_at(v: nz.serde.Value) -> Option<At> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(at_time(v)?) } }
+
+/// The object `v` is, or the fields a list gives in their order.
+fn fields_of(v: nz.serde.Value, what: str, names: [str], needed: u64) -> nz.serde.Sorted<nz.serde.Value> fails { nz.model.Error } {
+    match v {
+        .Object(m) => m.clone()
+        .List(list) => {
+            let .Object(m) = listed(list, what, names, needed)? else { fail wrong(v, "struct $what") }
+            m
+        }
+        _ => fail wrong(v, "struct $what")
+    }
+}
+
+fn missing(name: str) -> nz.model.Error { bad("missing field `$name`") }
+
+priv fn key(v: nz.serde.Value) -> Key fails { nz.model.Error } {
+    let names: Vec<str> = ["at", "value", "ease"]
+    let (at, value, ease): (Option<At>, Option<f64>, Option<str>) = (.None, .None, .None)
+    let m = fields_of(v, "Key", names, 2)?
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "at" => { at = .Some(at_time(held)?) }
+            "value" => { value = .Some(double(held)?) }
+            "ease" => { ease = some_text(held)? }
+            other => fail unknown_field(other, names)
+        }
+    }
+    let .Some(at) = at else { fail missing("at") }
+    let .Some(value) = value else { fail missing("value") }
+    Key { at, value, ease }
+}
+
+fn anim(v: nz.serde.Value) -> AnimSpec fails { nz.model.Error } {
+    if v.as_f64() is .Some(x) { return AnimSpec.Const(x) }
+    let .Some(list) = v.as_list() else { fail no_variant("AnimSpec") }
+    let keys: Vec<Key> = []
+    for item in list {
+        match try key(item) { .Ok(k) => keys.push(k), .Err(_) => fail no_variant("AnimSpec") }
+    }
+    AnimSpec.Keys(keys)
+}
+
+fn some_anim(v: nz.serde.Value) -> Option<AnimSpec> fails { nz.model.Error } { if v.is_null() { .None } else { .Some(anim(v)?) } }
+
+priv fn preset_fields(v: nz.serde.Value) -> Preset fails { nz.model.Error } {
+    let names: Vec<str> = ["preset", "at", "dur", "stagger", "from", "distance", "ease", "fromValue"]
+    let m = fields_of(v, "PresetFull", names, 8)?
+    let p = Preset { preset: "" }
+    let named = false
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "preset" => { p.preset = text(held)?; named = true }
+            "at" => { p.at = some_at(held)? }
+            "dur" => { p.dur = some_double(held)? }
+            "stagger" => { p.stagger = some_double(held)? }
+            "from" => { p.from = some_text(held)? }
+            "distance" => { p.distance = some_float(held)? }
+            "ease" => { p.ease = some_text(held)? }
+            "fromValue" => { p.from_value = some_double(held)? }
+            other => fail unknown_field(other, names)
+        }
+    }
+    if !named { fail missing("preset") }
+    p
+}
+
+priv fn some_preset(v: nz.serde.Value) -> Option<Preset> fails { nz.model.Error } {
+    if v.is_null() { return .None }
+    if v is .Text(name) { return .Some(Preset { preset: name.clone() }) }
+    match try preset_fields(v) { .Ok(p) => .Some(p), .Err(_) => fail no_variant("PresetSpec") }
+}
+
+priv fn share_fields(v: nz.serde.Value) -> Share fails { nz.model.Error } {
+    let names: Vec<str> = ["value", "of", "max"]
+    let m = fields_of(v, "Share", names, 3)?
+    let (value, of, max): (Option<str>, Option<Vec<str>>, Option<f32>) = (.None, .None, .None)
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "value" => { value = .Some(text(held)?) }
+            "of" => {
+                let ids: Vec<str> = []
+                for id in items(held)? { ids.push(text(id)?) }
+                of = .Some(ids)
+            }
+            "max" => { max = .Some(float(held)?) }
+            other => fail unknown_field(other, names)
+        }
+    }
+    let .Some(value) = value else { fail missing("value") }
+    let .Some(of) = of else { fail missing("of") }
+    let .Some(max) = max else { fail missing("max") }
+    Share { value, of, max }
+}
+
+priv fn some_dim(v: nz.serde.Value) -> Option<Dim> fails { nz.model.Error } {
+    if v.is_null() { return .None }
+    if (try float(v)) is .Ok(u) { return .Some(Dim.U(u)) }
+    if v is .Text(word) { return .Some(Dim.Word(word.clone())) }
+    match try share_fields(v) { .Ok(share) => .Some(Dim.Share(share)), .Err(_) => fail no_variant("Dim") }
+}
+
+priv fn some_pad(v: nz.serde.Value) -> Option<Pad> fails { nz.model.Error } {
+    if v.is_null() { return .None }
+    if (try float(v)) is .Ok(all) { return .Some(Pad.All(all)) }
+    if v is .Text(word) { return .Some(Pad.Word(word.clone())) }
+    match try floats(v) { .Ok(list) => .Some(Pad.List(list)), .Err(_) => fail no_variant("Pad") }
+}
+
+priv fn some_pivot(v: nz.serde.Value) -> Option<Pivot> fails { nz.model.Error } {
+    if v.is_null() { return .None }
+    if v is .Text(name) { return .Some(Pivot.Name(name.clone())) }
+    match try pair(v) { .Ok(at) => .Some(Pivot.Frac(at)), .Err(_) => fail no_variant("Pivot") }
+}
+
+priv fn styled(v: nz.serde.Value) -> StyledSpan fails { nz.model.Error } {
+    let names: Vec<str> = ["text", "color", "weight"]
+    let m = fields_of(v, "StyledSpan", names, 1)?
+    let (shown, color, weight): (Option<str>, Option<str>, Option<u16>) = (.None, .None, .None)
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "text" => { shown = .Some(text(held)?) }
+            "color" => { color = some_text(held)? }
+            "weight" => { weight = some_u16(held)? }
+            other => fail unknown_field(other, names)
+        }
+    }
+    let .Some(shown) = shown else { fail missing("text") }
+    StyledSpan { text: shown, color, weight }
+}
+
+fn span_list(v: nz.serde.Value) -> Vec<SpanSpec> fails { nz.model.Error } {
+    let out: Vec<SpanSpec> = []
+    for item in items(v)? {
+        if item is .Text(plain) {
+            out.push(SpanSpec.Plain(plain.clone()))
+            continue
+        }
+        match try styled(item) { .Ok(s) => out.push(SpanSpec.Styled(s)), .Err(_) => fail no_variant("SpanSpec") }
+    }
+    out
+}
+
+priv fn drop_fields(v: nz.serde.Value) -> DropSpec fails { nz.model.Error } {
+    let names: Vec<str> = ["color", "blur", "x", "y"]
+    let m = fields_of(v, "DropSpec", names, 4)?
+    let d = DropSpec {}
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "color" => { d.color = some_text(held)? }
+            "blur" => { d.blur = some_float(held)? }
+            "x" => { d.x = some_float(held)? }
+            "y" => { d.y = some_float(held)? }
+            other => fail unknown_field(other, names)
+        }
+    }
+    d
+}
+
+priv fn some_shadow(v: nz.serde.Value) -> Option<ShadowSpec> fails { nz.model.Error } {
+    if v.is_null() { return .None }
+    if v is .Bool(on) { return .Some(ShadowSpec.On(on)) }
+    match try drop_fields(v) { .Ok(d) => .Some(ShadowSpec.Drop(d)), .Err(_) => fail no_variant("ShadowSpec") }
+}
+
+priv fn some_mark(v: nz.serde.Value) -> Option<MarkSpec> fails { nz.model.Error } {
+    if v.is_null() { return .None }
+    let names: Vec<str> = ["parts", "at", "dur", "color"]
+    let m = fields_of(v, "MarkSpec", names, 4)?
+    let mark = MarkSpec {}
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "parts" => {
+                if held.is_null() { continue }
+                let parts: Vec<u64> = []
+                for part in items(held)? { parts.push(whole(part, std.u64.MAX, "usize")?) }
+                mark.parts = .Some(parts)
+            }
+            "at" => { mark.at = some_at(held)? }
+            "dur" => { mark.dur = some_double(held)? }
+            "color" => { mark.color = some_text(held)? }
+            other => fail unknown_field(other, names)
+        }
+    }
+    .Some(mark)
+}
+
+priv fn node_names() -> Vec<str> {
+    [
+        "type", "id", "text", "spans", "role", "size", "weight", "color", "font", "case", "tracking", "lineHeight", "textAlign"
+        "maxLines", "shadow", "value", "decimals", "separator", "prefix", "suffix", "w", "h", "fill", "stroke", "strokeWidth"
+        "dash", "radius", "d", "trim", "trimStart", "cap", "on", "pad", "children", "gap", "align", "justify", "padding", "clip"
+        "grow", "place", "x", "y", "scale", "scaleX", "scaleY", "rotation", "opacity", "tiltX", "tiltY", "blur", "pivot", "enter"
+        "exit", "note", "assetId", "crop", "parts", "mark", "blend"
+    ]
+}
+
+priv fn node(v: nz.serde.Value) -> NodeSpec fails { nz.model.Error } {
+    if v is .List(list) {
+        let names = node_names()
+        return node(listed(list, "NodeSpec", names, names.len())?)?
+    }
+    let .Object(m) = v else { fail wrong(v, "struct NodeSpec") }
+    let n = NodeSpec {}
+    let typed = false
+    for i in 0..m.keys.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "type" => { n.kind = text(held)?; typed = true }
+            "id" => { n.id = some_text(held)? }
+            "text" => { n.text = some_text(held)? }
+            "spans" => { if !held.is_null() { n.spans = .Some(span_list(held)?) } }
+            "role" => { n.role = some_text(held)? }
+            "size" => { n.size = some_float(held)? }
+            "weight" => { n.weight = some_u16(held)? }
+            "color" => { n.color = some_text(held)? }
+            "font" => { n.font = some_text(held)? }
+            "case" => { n.letter_case = some_text(held)? }
+            "tracking" => { n.tracking = some_float(held)? }
+            "lineHeight" => { n.line_height = some_float(held)? }
+            "textAlign" => { n.text_align = some_text(held)? }
+            "maxLines" => { n.max_lines = some_whole(held, std.u64.MAX, "usize")? }
+            "shadow" => { n.shadow = some_shadow(held)? }
+            "value" => { n.value = some_anim(held)? }
+            "decimals" => { n.decimals = some_u32(held)? }
+            "separator" => { n.separator = some_text(held)? }
+            "prefix" => { n.prefix = some_text(held)? }
+            "suffix" => { n.suffix = some_text(held)? }
+            "w" => { n.w = some_dim(held)? }
+            "h" => { n.h = some_dim(held)? }
+            "fill" => { n.fill = some_text(held)? }
+            "stroke" => { n.stroke = some_text(held)? }
+            "strokeWidth" => { n.stroke_width = some_float(held)? }
+            "dash" => { n.dash = some_pair(held)? }
+            "radius" => { n.radius = some_float(held)? }
+            "d" => { n.d = some_text(held)? }
+            "trim" => { n.trim = some_anim(held)? }
+            "trimStart" => { n.trim_start = some_anim(held)? }
+            "cap" => { n.cap = some_text(held)? }
+            "on" => { n.on = some_text(held)? }
+            "pad" => { n.pad = some_float(held)? }
+            "children" => { let _ = items(held)? }
+            "gap" => { n.gap = some_float(held)? }
+            "align" => { n.align = some_text(held)? }
+            "justify" => { n.justify = some_text(held)? }
+            "padding" => { n.padding = some_pad(held)? }
+            "clip" => { n.clip = some_flag(held)? }
+            "grow" => { n.grow = some_flag(held)? }
+            "place" => { n.place = some_text(held)? }
+            "x" => { n.x = some_anim(held)? }
+            "y" => { n.y = some_anim(held)? }
+            "scale" => { n.scale = some_anim(held)? }
+            "scaleX" => { n.scale_x = some_anim(held)? }
+            "scaleY" => { n.scale_y = some_anim(held)? }
+            "rotation" => { n.rotation = some_anim(held)? }
+            "opacity" => { n.opacity = some_anim(held)? }
+            "tiltX" => { n.tilt_x = some_anim(held)? }
+            "tiltY" => { n.tilt_y = some_anim(held)? }
+            "blur" => { n.blur = some_anim(held)? }
+            "pivot" => { n.pivot = some_pivot(held)? }
+            "enter" => { n.enter = some_preset(held)? }
+            "exit" => { n.exit = some_preset(held)? }
+            "note" => { n.note = some_text(held)? }
+            "assetId" => { n.asset_id = some_text(held)? }
+            "crop" => { if !held.is_null() { n.crop = .Some(four(held)?) } }
+            "parts" => {
+                if held.is_null() { continue }
+                let parts: Vec<[f32; 4]> = []
+                for part in items(held)? { parts.push(four(part)?) }
+                n.parts = .Some(parts)
+            }
+            "mark" => { n.mark = some_mark(held)? }
+            "blend" => { n.blend = some_text(held)? }
+            other => fail unknown_field(other, node_names())
+        }
+    }
+    if !typed { fail missing("type") }
+    n
+}
+
+/// The node at `path` of the scene. An error names the path and the node's id.
+pub fn parse_node(v: nz.serde.Value, path: str) -> NodeSpec fails { nz.model.Error } {
+    match try node(v) {
+        .Ok(n) => n
+        .Err(e) => {
+            let id: str = if v.text("id") is .Some(own) { " (id \"$own\")" } else { "" }
+            fail bad("$path$id: ${e.message}")
+        }
+    }
+}
+
+priv fn theme(v: nz.serde.Value) -> Theme fails { nz.model.Error } {
+    let names: Vec<str> = ["font", "text", "muted", "accent", "plate", "ink", "radius", "shadow", "separator"]
+    let m = fields_of(v, "Theme", names, 0)?
+    let t = Theme {}
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "font" => { t.font = text(held)? }
+            "text" => { t.text = text(held)? }
+            "muted" => { t.muted = text(held)? }
+            "accent" => { t.accent = text(held)? }
+            "plate" => { t.plate = text(held)? }
+            "ink" => { t.ink = text(held)? }
+            "radius" => { t.radius = float(held)? }
+            "shadow" => { t.shadow = flag(held)? }
+            "separator" => { t.separator = text(held)? }
+            other => fail unknown_field(other, names)
+        }
+    }
+    t
+}
+
+priv fn artboard(v: nz.serde.Value) -> ArtboardSpec fails { nz.model.Error } {
+    let names: Vec<str> = ["anchor", "w", "h", "offset"]
+    let m = fields_of(v, "ArtboardSpec", names, 1)?
+    let a = ArtboardSpec {}
+    let anchored = false
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "anchor" => { a.anchor = text(held)?; anchored = true }
+            "w" => { a.w = some_float(held)? }
+            "h" => { a.h = some_float(held)? }
+            "offset" => { a.offset = some_pair(held)? }
+            other => fail unknown_field(other, names)
+        }
+    }
+    if !anchored { fail missing("anchor") }
+    a
+}
+
+priv fn map(v: nz.serde.Value) -> view nz.serde.Sorted<nz.serde.Value> from { v } fails { nz.model.Error } {
+    let .Some(m) = v.as_object() else { fail wrong(v, "a map") }
+    m
+}
+
+priv fn some_value(v: nz.serde.Value) -> Option<nz.serde.Value> { if v.is_null() { .None } else { .Some(v.clone()) } }
+
+priv fn some_portrait(v: nz.serde.Value) -> Option<Portrait> fails { nz.model.Error } {
+    if v.is_null() { return .None }
+    let names: Vec<str> = ["artboard", "root", "three"]
+    let m = fields_of(v, "Portrait", names, 0)?
+    let p = Portrait {}
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "artboard" => { if !held.is_null() { p.artboard = .Some(artboard(held)?) } }
+            "root" => { p.root = some_value(held) }
+            "three" => { if !held.is_null() { p.three = .Some(map(held)?.to_owned()) } }
+            other => fail unknown_field(other, names)
+        }
+    }
+    .Some(p)
+}
+
+pub fn SceneSpec.parse(v: nz.serde.Value) -> SceneSpec fails { nz.model.Error } {
+    let names: Vec<str> = ["name", "api", "theme", "inputs", "artboard", "portrait", "root", "three", "fields"]
+    let m = fields_of(v, "SceneSpec", names, 0)?
+    let s = SceneSpec { inputs: nz.serde.Sorted.new<str>(), root: nz.serde.Value.Null }
+    for i in 0..m.len() {
+        let held = m.values[i]
+        match m.keys[i] {
+            "name" => { s.name = text(held)? }
+            "api" => { s.api = some_u32(held)? }
+            "theme" => { s.theme = theme(held)? }
+            "inputs" => {
+                let given = map(held)?
+                for k in 0..given.keys.len() { s.inputs.insert(given.keys[k].clone(), text(given.values[k])?) }
+            }
+            "artboard" => { s.artboard = artboard(held)? }
+            "portrait" => { s.portrait = some_portrait(held)? }
+            "root" => { s.root = held.clone() }
+            "three" => { s.three = some_value(held) }
+            "fields" => { s.fields = some_value(held) }
+            other => fail unknown_field(other, names)
+        }
+    }
+    s
+}

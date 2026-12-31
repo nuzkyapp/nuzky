@@ -1,0 +1,238 @@
+/// The conversation: the messages, the steps, the choices, the cards of runs, and what stands in its place while it is empty.
+namespace nz.ui.ai
+
+priv const SIDE: f32 = 16.0
+
+/// The key of the scroller, another for each agent of a team, so that each opens at what it does now.
+fn scroller(e: nz.ui.Editor) -> str { if working_team(e) is .Some(_) { "ai-conversation-${e.screens.agent.member}" } else { "ai-conversation" } }
+
+/// The place of the team at work, when several agents are.
+fn working_team(e: nz.ui.Editor) -> Option<u64> {
+    if !nz.ui.agent.is_busy(e) { return .None }
+    let n = e.screens.agent.items.len()
+    for i in 0..n { if e.screens.agent.items[n - 1 - i] is .Team(t) { return if t.ended_at is .None { .Some(n - 1 - i) } else { .None } } }
+    .None
+}
+
+fn conversation(e: nz.ui.Editor, about: nz.ui.agent.About, r: Room, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view nz.ui.agent.State = e.screens.agent
+    let at = working_team(e)
+    if at is .Some(i) { if s.items[i] is .Team(t) { team_tabs(e, t, r, mut u) } }
+    let key = scroller(e)
+    u.stack("talk", w: .Fill, h: .Fill) { mut u =>
+        let under = u.below(key)
+        u.scroll_end(key, nz.ui.kit.Lay { w: .Fill, h: .Fill }) { mut u =>
+            let (_, view) = u.scrolled()
+            u.col("items", w: .Fill, min_h: view, justify: .End, gap: 14.0, pad: nz.ui.kit.Edges { left: SIDE, right: SIDE, top: 16.0, bottom: 8.0 }) { mut u =>
+                if s.items.is_empty() { empty(e, about, r, mut u) } else { items(e, r.w - SIDE * 2.0, at, mut u) }
+                if about is .Project { for kind in QUESTIONS { question(e, kind, r.w - SIDE * 2.0, mut u) } }
+            }
+        }
+        if under >= 24.0 {
+            u.col("jump-in", w: .Fill, h: .Fill, align: .Center, justify: .End, pad: nz.ui.kit.Edges { bottom: 8.0 }) { mut u =>
+                let over = u.is_over("ai-latest")
+                u.press("ai-latest", "Go to the latest message", nz.ui.kit.Lay { w: .Px(28.0), h: .Px(28.0), radius: nz.ui.kit.ROUND, fill: if over { nz.ui.kit.Ink { rgb: 0x35353a } } else { nz.ui.kit.RAISED }, line: nz.ui.kit.white(0.1), shadow: nz.ui.kit.Shadow { dy: 4.0, blur: 12.0, a: 0.4 }, align: .Center, justify: .Center }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Go to the latest message" }, me(.Latest { key: key.clone() })) { mut u => u.icon(nz.ui.icons.ARROW_DOWN, size: 15.0) }
+            }
+        }
+    }
+}
+
+/// When a message was sent, for the lines that say when a reopened chat was and when today's part of it starts.
+priv fn sent_at(all: Vec<nz.ui.agent_steps.Item>, from: u64) -> Option<i64> {
+    for i in from..all.len() { if all[i] is .User(s) { return s.at } }
+    .None
+}
+
+/// While agents work, the open one's work comes first: what the first one made for all is one row.
+priv fn items(e: nz.ui.Editor, w: f32, team: Option<u64>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view nz.ui.agent.State = e.screens.agent
+    let n = s.items.len()
+    let busy = nz.ui.agent.is_busy(e)
+    let last_user: Option<u64> = .None
+    let answering: u64 = if busy { 0 } else { n }
+    for i in 0..n { if s.items[i] is .User(m) { last_user = .Some(i); if busy && (m.at ?? 0) <= (s.started_ms ?? std.i64.MAX) { answering = i } } }
+    let replies = nz.ui.agent_steps.replies(s.items[0..answering])
+    let asked: Option<u64> = .None
+    if team is .Some(t) { for i in 0..t { if s.items[i] is .User(_) { asked = .Some(i) } } }
+    let from: u64 = if asked is .Some(i) { i + 1 } else { 0 }
+    for i in 0..n {
+        if team is .Some(t) && i >= from && i < t { if i == from { shared(e, from, t, w, mut u) }; continue }
+        if s.items[i] is .Run(run) && run.run_id is .Some(id) { if s.items.any({ x => x is .Looks(l) && l.used is .Some(used) && used.run_id == .Some(id.clone()) && !used.undone }) { continue } }
+        let past = s.past is .Some(p) && i < p
+        if s.past is .Some(p) && (i == 0 || i == p) { if sent_at(s.items, i) is .Some(at) { u.row("day-$i", w: .Fill) { mut u => separator(nz.ui.time.day_and_time(at, e.now_ms, e.zone), true, mut u) } } }
+        if s.demo_items && i == 0 { u.row("demo-line", w: .Fill) { mut u => separator("Tour demo · no AI ran", false, mut u) } }
+        u.when_near("item-$i") { mut u =>
+            if team == .Some(i) { if s.items[i] is .Team(t) { member_view(e, t, w, mut u) } } else {
+                let answered = false
+                for k in i + 1..n { if s.items[k] is .Agent(_) | .Team(_) { answered = true } }
+                let folded = last_user is .Some(l) && i < l || !busy && answered
+                item(e, i, s.items[i], w, folded, past, i + 1 == n, "", mut u)
+            }
+            for (at, text) in replies { if at == i { u.stack("reply", w: .Fill, h: .Px(28.0)) { mut u => u.put("copy", nz.ui.kit.Spot { x: -4.0, y: 4.0, w: 24.0, h: 24.0 }, nz.ui.kit.Lay {}) { mut u => copy_button(e, "copy-reply-$i", "Copy reply", text, true, mut u) } } } }
+        }
+    }
+}
+
+priv fn separator(text: str, tabular: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.row("line", w: .Fill, gap: 10.0, align: .Center) { mut u =>
+        u.shape("a", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06))
+        u.label(text, size: 12.0, ink: nz.ui.kit.TERTIARY, tabular: tabular)
+        u.shape("b", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06))
+    }
+}
+
+/// A button that copies a text and shows a check for a moment.
+fn copy_button(e: nz.ui.Editor, key: str, says: str, text: str, shown: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let copied = e.screens.ai.copied == key
+    let on = shown || copied || u.has_focus(key)
+    let (over, name) = (u.is_over(key), if copied { "Copied" } else { says.clone() })
+    let icon = if copied { nz.ui.icons.CHECK } else { nz.ui.icons.COPY }
+    u.press(key, name, nz.ui.kit.Lay { w: .Px(24.0), h: .Px(24.0), radius: 8.0, align: .Center, justify: .Center, fill: if over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: name.clone() }, me(.Copy { key: key.clone(), text: text.clone() })) { mut u =>
+        if on { u.icon(icon, size: 13.0, ink: if copied { nz.ui.kit.OK } else if over { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.8) }) }
+    }
+}
+
+/// One thing of a conversation, `w` wide. `under`: the start of its keys, for those an agent of a team made.
+fn item(e: nz.ui.Editor, i: u64, it: nz.ui.agent_steps.Item, w: f32, folded: bool, past: bool, last: bool, under: str, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    match it {
+        .User(m) => user_message(e, i, m, w, mut u)
+        .Agent(a) => markdown(mut u, "said", a.text, w)
+        .Steps(s) => steps(e, s.steps, folded, w, mut u)
+        .Options(o) => options(e, o, past, w, mut u)
+        .Run(r) => run_card(e, i, r, past, w, mut u)
+        .Stopped => u.row("stopped", w: .Fill, gap: 8.0, align: .Center, radius: 10.0, fill: nz.ui.kit.RAISED, pad: nz.ui.kit.pad(12.0, 12.0)) { mut u =>
+            u.icon(nz.ui.icons.CIRCLE_STOP, size: 16.0, ink: nz.ui.kit.MUTED)
+            u.label("Stopped", weight: .Semibold)
+            u.label("Nothing changed", size: 12.0, ink: nz.ui.kit.MUTED)
+        }
+        .Team(t) => team_done(e, i, t, w, mut u)
+        .Looks(l) => looks_card(e, i, l, past, w, mut u)
+        .Error(p) => problem(e, .Some(i), p, last, w, mut u)
+    }
+}
+
+priv fn user_message(e: nz.ui.Editor, i: u64, m: nz.ui.agent_steps.Sent, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let most = std.f32.floor(w * 0.88)
+    let over = u.is_over("message")
+    u.row("right", w: .Fill, justify: .End) { mut u =>
+        u.col("message", w: .Hug, gap: 5.0, align: .End) { mut u =>
+            if m.attachments.len() > 0 { attached(m.attachments, most, mut u) }
+            if m.text != "" {
+                u.row("bubble-row", w: .Hug, gap: 4.0, align: .End) { mut u =>
+                    copy_button(e, "copy-message-$i", "Copy message", m.text, over, mut u)
+                    u.col("bubble", radius: 14.0, corner: .Some(4.0), fill: nz.ui.kit.RAISED, pad: nz.ui.kit.pad(12.0, 9.0)) { mut u => plain_words(mut u, "text", m.text, most - 28.0 - 24.0, nz.ui.kit.Setting {}, nz.ui.kit.FG) }
+                }
+            }
+            if m.context is .Some(c) { u.label(c, size: 11.0, weight: .Medium, ink: nz.ui.kit.TERTIARY, tabular: true, max_w: most) }
+        }
+    }
+}
+
+/// The name an attachment's preview is held under.
+pub fn preview_of(a: nz.app.attachments.Attachment) -> str { "attached:${a.path}" }
+
+/// What went with a message, as small pictures 64 high; a video is marked as one.
+priv fn attached(all: Vec<nz.app.attachments.Attachment>, most: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let rows: Vec<Vec<u64>> = [[]]
+    let x: f32 = 0.0
+    let widths: Vec<f32> = [picture_w(a) for a in all]
+    for i in 0..all.len() { if x > 0.0 && x + widths[i] > most { rows.push([]); x = 0.0 }; let last = rows.len() - 1; rows[last].push(i); x += widths[i] + 6.0 }
+    u.col("attached", w: .Hug, gap: 6.0, align: .End) { mut u =>
+        for r in 0..rows.len() { u.row("r$r", w: .Hug, gap: 6.0) { mut u => for i in rows[r] {
+            let a: view nz.app.attachments.Attachment = all[i]
+            let video = a.kind is .Video
+            u.stack("attached-$i", w: .Px(widths[i]), h: .Px(64.0), radius: 10.0, clip: true, fill: nz.ui.kit.RAISED) { mut u =>
+                u.says("${if video { "Video" } else { "Picture" }} ${a.name}")
+                if a.preview is .Some(_) { u.cropped("picture", preview_of(a), widths[i], 64.0) } else { u.row("none", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u => u.icon(if video { nz.ui.icons.FILM } else { nz.ui.icons.IMAGE }, size: 16.0, ink: nz.ui.kit.MUTED) } }
+                if video && a.preview is .Some(_) { u.at("film", 4.0, 44.0) { mut u => u.row("", w: .Px(16.0), h: .Px(16.0), radius: 4.0, fill: nz.ui.kit.black(0.6), align: .Center, justify: .Center) { mut u => u.icon(nz.ui.icons.FILM, size: 10.0, ink: nz.ui.kit.white(1.0)) } } }
+            }
+            u.tip(a.name)
+        } } }
+    }
+}
+
+/// How wide a preview stands 64 high: by its own shape, from 64 to 120.
+priv fn picture_w(a: nz.app.attachments.Attachment) -> f32 {
+    let .Some(url) = a.preview else { return 64.0 }
+    let .Some((w, h)) = nz.ui.attached_pictures.size_of(url) else { return 64.0 }
+    std.num.clamp<f32>(std.f32.round(64.0 * w.to_f32() / std.num.max<u32>(1, h).to_f32()), 64.0, 120.0)
+}
+
+priv fn step_icon(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: nz.ui.agent_steps.Status) {
+    match s {
+        .Running => u.spinner(14.0)
+        .Done => u.icon(nz.ui.icons.CHECK, size: 14.0, ink: nz.ui.kit.OK)
+        .Retrying => u.icon(nz.ui.icons.ROTATE_CW, size: 14.0, ink: nz.ui.kit.MUTED)
+        .Skipped => u.icon(nz.ui.icons.MINUS, size: 14.0, ink: nz.ui.kit.MUTED)
+        .Failed => u.icon(nz.ui.icons.ALERT_CIRCLE, size: 14.0, ink: nz.ui.kit.DANGER)
+        .Stopped | .Interrupted => u.icon(nz.ui.icons.CIRCLE_STOP, size: 14.0, ink: nz.ui.kit.MUTED)
+    }
+}
+
+/// Whether what stands by itself `folded` shows unfolded: turned by the person, or not folded.
+fn unfolded(e: nz.ui.Editor, key: str, folded: bool) -> bool { e.screens.ai.turned.contains(key) == folded }
+
+fn steps(e: nz.ui.Editor, all: Vec<nz.ui.agent_steps.Step>, folded: bool, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    if all.is_empty() { return }
+    let rows = nz.ui.agent_steps.grouped(all.view_of())
+    let key = "steps:${all[0].id}:$folded"
+    if !unfolded(e, key, folded) {
+        let over = u.is_over("steps-fold")
+        let ink = if over { nz.ui.kit.FG } else { nz.ui.kit.TERTIARY }
+        u.stack("fold", h: .Px(19.0)) { mut u => u.put("fold-in", nz.ui.kit.Spot { x: -4.0, y: 0.0, w: 90.0, h: 19.0 }, nz.ui.kit.Lay {}) { mut u =>
+            u.press("steps-fold", if rows.len() == 1 { "1 step" } else { "${rows.len()} steps" }, nz.ui.kit.Lay { h: .Px(19.0), radius: 6.0, gap: 4.0, align: .Center, pad: nz.ui.kit.pad(4.0, 2.0), fill: if over { nz.ui.kit.white(0.06) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> {}, me(.Turn { key })) { mut u =>
+                u.icon(nz.ui.icons.CHEVRON_RIGHT, size: 14.0, ink: ink)
+                u.words(if rows.len() == 1 { "1 step" } else { "${rows.len()} steps" }, nz.ui.kit.Type { size: 12.0, ink })
+            }
+        } }
+        return
+    }
+    u.col("steps", w: .Fill) { mut u =>
+        u.shape("top", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06))
+        u.shape("", w: .Fill, h: .Px(6.0))
+        for i in 0..rows.len() {
+            let r: view nz.ui.agent_steps.Row = rows[i]
+            let running = r.step.status is .Running
+            let detail = nz.ui.agent_steps.row_detail(r) ?? ""
+            u.row("step-$i", w: .Fill, h: .Px(26.0), gap: 8.0, align: .Center) { mut u =>
+                u.row("sign", w: .Px(14.0), justify: .Center) { mut u => step_icon(mut u, r.step.status) }
+                let title = nz.ui.kit.Type { size: 12.0, weight: if running { .Medium } else { .Regular }, ink: if running { nz.ui.kit.FG } else { nz.ui.kit.SECONDARY } }
+                let small = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.TERTIARY, tabular: true }
+                let room = w - 22.0
+                let (a, b) = shares(u.width_of(r.step.title, title) + 1.0, if detail == "" { 0.0 } else { u.width_of(detail, small) + 9.0 }, room)
+                u.label(r.step.title, nz.ui.kit.Type { max_w: a, ..title })
+                u.tip(r.step.title)
+                u.space()
+                if detail != "" { u.label(detail, nz.ui.kit.Type { max_w: std.num.max<f32>(10.0, b - 8.0), ..small }); u.tip(r.step.detail.clone() ?? "") }
+            }
+        }
+        u.shape("", w: .Fill, h: .Px(6.0))
+        u.shape("bottom", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06))
+    }
+}
+
+/// How two texts beside each other give way when both do not fit: each by its share of the room they ask for.
+fn shares(a: f32, b: f32, room: f32) -> (f32, f32) { let over = a + b - room; if over <= 0.0 { (a, b) } else { (a - over * a / (a + b), b - over * b / (a + b)) } }
+
+priv fn options(e: nz.ui.Editor, o: nz.ui.agent_steps.Options, past: bool, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let busy = nz.ui.agent.is_busy(e)
+    u.col("options", w: .Fill, gap: 6.0) { mut u =>
+        if o.question is .Some(q) && q != "" { u.col("question", w: .Fill, pad: nz.ui.kit.Edges { bottom: 8.0 }) { mut u => plain_words(mut u, "text", q, w, nz.ui.kit.Setting {}, SAID) } }
+        for i in 0..o.options.len() {
+            let c: view nz.ui.agent_steps.Choice = o.options[i]
+            let chosen = o.chosen == .Some(c.label.clone())
+            let off = o.chosen is .Some(_) || busy || past
+            let why = if !off || chosen { "" } else if o.chosen is .Some(_) { "Already answered" } else if past { "From an earlier visit. Write your answer below." } else { "Wait for the answer, or stop it" }
+            let key = "option-$i"
+            let over = !off && u.is_over(key)
+            let fill = if chosen { nz.ui.kit.ACCENT_STRONG.fade(0.18) } else if over { nz.ui.kit.Ink { rgb: 0x35353a } } else { nz.ui.kit.RAISED }
+            u.press(key, c.label, nz.ui.kit.Lay { w: .Fill, radius: 10.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(12.0, 8.0), fill, line: if chosen { nz.ui.kit.ACCENT.fade(0.6) } else { nz.ui.kit.CLEAR }, dim: if off && !chosen { 0.5 } else { 1.0 } }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(chosen), off: if off { .Some(why) } else { .None } }, nz.ui.agent.me(.Choose { id: o.id.clone(), label: c.label.clone() })) { mut u =>
+                u.col("words", w: .Fill, gap: 2.0) { mut u =>
+                    u.label(c.label, weight: .Medium, fit: .Wrap)
+                    if c.detail is .Some(d) && d != "" { u.label(d, size: 12.0, line: 17.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+                }
+                if chosen { u.icon(nz.ui.icons.CHECK, size: 15.0, ink: nz.ui.kit.ACCENT_LIGHT) }
+            }
+        }
+    }
+}

@@ -1,0 +1,240 @@
+/// A commentary read aloud from the text in the voiceover panel: the voices to choose from, listening to one, downloading one and
+/// removing it, and putting the speech on the timeline as one undo step. An English voice is downloaded as it first reads; an
+/// optional one only when the person says so.
+namespace nz.app.read_aloud
+
+/// A voice as the panel lists it.
+@derive(nz.serde.Serde, Eq) pub struct VoiceInfo {
+    pub id: str
+    pub name: str
+    /// The language and accent as people read them.
+    pub speaks: str
+    /// "Woman" or "Man".
+    pub sounds: str
+    /// It sounds like a person, from a model only some computers run.
+    pub natural: bool
+    /// The memory it takes while it reads.
+    pub memory_mb: u32
+    /// Why it cannot speak on this computer.
+    pub not_here: Option<str>
+    /// It is downloaded only once the person said yes, not as it first reads.
+    pub optional: bool
+    /// What to expect of a voice that is not as good as the others.
+    pub caution: Option<str>
+    /// What the person agrees to before it is downloaded.
+    pub terms: Option<VoiceTerms>
+    pub size_mb: u32
+    /// What is left to download; 0 once it is here.
+    pub download_mb: u32
+    /// A download of it stopped partway, so it goes on without another question.
+    pub started: bool
+    /// The voices with the same one share a model and are removed together, but for a person's own.
+    pub model: str
+    /// The person made it from a recording of themselves.
+    pub own: bool
+}
+
+@derive(nz.serde.Serde, Eq) pub struct VoiceTerms {
+    pub name: str
+    /// What the person has to do.
+    pub duty: str
+    /// What the voice must not be used for.
+    pub forbidden: Vec<str>
+    pub agreed: bool
+}
+
+priv const SWITCHED: str = "Another project was opened, so the speech was not added."
+/// Of a job that downloads a voice first, the part the download takes.
+priv const DOWNLOAD: f32 = 0.7
+
+priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+fn mb(bytes: u64) -> u32 { ((bytes + 999_999) / 1_000_000).to_u32() }
+
+pub fn VoiceInfo.from_voice(voice: nz.vision.speak.Voice) -> VoiceInfo needs { nz.mcp.read_aloud.Asking } {
+    let models = nz.mcp.read_aloud.files(voice)
+    let bytes: u64 = 0
+    for m in models { bytes += m.size }
+    VoiceInfo {
+        id: voice.id.clone(),
+        name: voice.name.clone(),
+        speaks: voice.speaks.clone(),
+        sounds: voice.sounds.clone(),
+        natural: voice.natural(),
+        memory_mb: voice.memory_mb(),
+        not_here: nz.mcp.read_aloud.unavailable(voice),
+        optional: voice.optional,
+        caution: voice.caution.clone(),
+        terms: if voice.terms is .Some(terms) {
+            .Some(VoiceTerms { name: terms.name.clone(), duty: terms.duty.clone(), forbidden: terms.forbidden.clone(), agreed: nz.mcp.read_aloud.agreed(voice) })
+        } else { .None },
+        size_mb: mb(bytes),
+        download_mb: mb(nz.mcp.read_aloud.left(voice)),
+        started: nz.mcp.read_aloud.started(voice),
+        model: if models.is_empty() { "" } else { models[0].file.clone() },
+        own: voice.is_own(),
+    }
+}
+
+/// The voices there are, or why none can speak on this computer.
+pub fn voices() -> Vec<VoiceInfo> needs { nz.vision.Host } fails { nz.model.Error } {
+    nz.vision.runtime.require() catch {
+        why => {
+            std.Log.error("No voice can speak: ${why.full()}")
+            fail failed("VOICES_UNAVAILABLE: Text can't be read aloud on this computer, as the part of Nuzky that runs voices did not start. Recording works.")
+        }
+    }
+    let all: Vec<VoiceInfo> = []
+    for v in nz.mcp.read_aloud.voices() { all.push(VoiceInfo.from_voice(v)) }
+    all
+}
+
+/// The id of the job that downloads a voice, also when an agent asked for it, so it never downloads twice.
+pub fn download_job(voice: nz.vision.speak.Voice) -> str { "voice-model:${voice.id}" }
+
+/// Why voices may not go while work of this kind runs.
+priv fn in_use(kind: str) -> Option<str> {
+    match kind {
+        "voice-model" => .Some("MODEL_IN_USE: Wait for the voice to download, then remove it.")
+        "own-voice" => .Some("MODEL_IN_USE: Wait until your voice is made, then try again.")
+        "speech" => .Some("MODEL_IN_USE: Wait until the text is read aloud, then remove the voice.")
+        _ => .None
+    }
+}
+
+priv fn check_idle(running: Vec<nz.app.jobs.Running>, others: [str]) fails { nz.model.Error } {
+    for r in running { if in_use(nz.app.jobs.kind(r.id)) is .Some(why) { fail failed(why) } }
+    for kind in others { if in_use(kind) is .Some(why) { fail failed(why) } }
+}
+
+/// Removes the voice and those that share its model, to free their space. Refused while a text is read aloud, by a job of
+/// `jobs` or one of the kinds `others` (the agents' jobs), or while a voice downloads. The jobs are held while the files go, so
+/// nothing starts to read with them in between.
+pub fn remove(jobs: nz.app.jobs.Jobs, others: [str], id: str, cache: str) needs { nz.mcp.read_aloud.Asking } fails { nz.model.Error } {
+    let voice = nz.mcp.read_aloud.voice(id)?
+    jobs.running.with_mutex({ mut running =>
+        check_idle(running, others)?
+        nz.mcp.read_aloud.remove(voice, cache)?
+    })
+}
+
+/// Removes the model of people's own voices, refused as in `remove`.
+pub fn remove_own_model(jobs: nz.app.jobs.Jobs, others: [str]) needs { nz.mcp.read_aloud.Asking } fails { nz.model.Error } {
+    jobs.running.with_mutex({ mut running =>
+        check_idle(running, others)?
+        nz.mcp.read_aloud.remove_own_model()?
+    })
+}
+
+/// What the panel asks for.
+@derive(Eq) pub struct Request { pub text: str, pub voice: str, pub captions: bool }
+
+/// What reading aloud takes.
+pub bundle Reading = { nz.mcp.read_aloud.Speaking, nz.mcp.read_aloud.Downloading }
+
+/// Reads the text aloud, downloading the voice first when it is not here, and answers the sound without adding it.
+pub fn listen(request: Request, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32, Option<str>) -> ()) -> str
+    needs { Reading } fails { nz.model.Error } {
+    read(request, cache, cancel, { at, phase => report(at, phase) })?.1.path.clone()
+}
+
+priv fn read(request: Request, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32, Option<str>) -> ())
+    -> (nz.vision.speak.Voice, nz.mcp.read_aloud.Made) needs { Reading } fails { nz.model.Error } {
+    let voice = nz.mcp.read_aloud.voice(request.voice)?
+    let _ = nz.mcp.read_aloud.check_text(request.text, voice)?
+    nz.vision.runtime.require() catch { why => fail why.clone().to_model() }
+    (voice.clone(), read_with(voice, request.text, cache, cancel, { at, phase => report(at, phase) })?)
+}
+
+/// The sound of `text`, once the voice is here.
+fn read_with(voice: nz.vision.speak.Voice, text: str, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32, Option<str>) -> ())
+    -> nz.mcp.read_aloud.Made needs { Reading } fails { nz.model.Error } {
+    nz.mcp.read_aloud.require_here(voice)?
+    let downloads = nz.mcp.read_aloud.left(voice) > 0
+    if downloads && voice.optional { fail failed("VOICE_NOT_DOWNLOADED: The voice ${voice.name} is not on this computer. Download it first.") }
+    if downloads {
+        let got = cancel.with({ c => try nz.mcp.read_aloud.download(voice, c, { value, phase => report(value * DOWNLOAD, .Some(phase.clone())) }) })
+        got?
+    }
+    let from: f32 = if downloads { DOWNLOAD } else { 0.0 }
+    report(from, .Some("Reading aloud"))
+    let made = cancel.with({ c => try nz.mcp.read_aloud.make(text, voice, cache, c, { now =>
+        match now {
+            .Waiting => report(from, .Some("Waiting for another natural voice to finish"))
+            .At(part) => report(from + part * (1.0 - from), .Some("Reading aloud"))
+        }
+    }) })
+    let sound = made?
+    nz.app.jobs.check_cancelled(cancel)?
+    sound
+}
+
+/// Where the speech went.
+@derive(Eq) pub struct Added { pub step: nz.session.Stamp, pub clip_id: str, pub start_us: i64 }
+
+/// Reads the text aloud and puts it at `place` in the project `open` reaches, as one undo step. Editing goes on meanwhile. New
+/// speech read from the project's script takes the text out of it, as the clip holds it from then on.
+pub fn add(
+    open: nz.app.jobs.Open,
+    request: Request,
+    place: nz.mcp.read_aloud.Place,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+) -> Added needs { Reading, nz.app.jobs.Placing, nz.mcp.Host } fails { nz.model.Error } {
+    let (voice, made) = read(request, cache, cancel, { at, phase => report(at, phase) })?
+    put(open, request, place, voice, made, cache, cancel)?
+}
+
+/// How often an edit made meanwhile may make the finished speech look at the project again before it gives up.
+priv const TRIES: u64 = 5
+
+fn put(
+    open: nz.app.jobs.Open,
+    request: Request,
+    place: nz.mcp.read_aloud.Place,
+    voice: nz.vision.speak.Voice,
+    made: nz.mcp.read_aloud.Made,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+) -> Added needs { nz.app.jobs.Placing, nz.mcp.Host } fails { nz.model.Error } {
+    let transcripts = open.now.with_mutex({ mut p => p.still(open, SWITCHED)?.transcripts.share() })
+    defer nz.session.transcripts.TranscriptStore.release(move transcripts)
+    let asset = nz.mcp.read_aloud.keep(made, request.text, voice, transcripts)?
+    let tries: u64 = 1
+    loop {
+        match try put_once(open, request, place, asset, transcripts, cache, cancel) {
+            .Ok(added) => return added
+            .Err(why) => if tries >= TRIES || !why.full().contains("STALE_REVISION") {
+                std.sys.Fs.remove(asset.path) ?? ()
+                fail why.clone()
+            }
+        }
+        tries += 1
+        continue()
+    }
+}
+
+priv fn put_once(
+    open: nz.app.jobs.Open,
+    request: Request,
+    place: nz.mcp.read_aloud.Place,
+    asset: nz.model.Asset,
+    transcripts: nz.session.transcripts.TranscriptStore,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+) -> Added needs { nz.app.jobs.Placing, nz.mcp.Host } fails { nz.model.Error } {
+    let state = open.state(SWITCHED)?
+    let planned = cancel.with({ c => try nz.mcp.read_aloud.plan(state.project, state.project, asset, place, request.captions, transcripts, cache, c) })
+    let commands = planned?
+    if place is .At(_) && nz.unicode.trim(state.project.script) == nz.unicode.trim(request.text) { commands.push(.SetScript { text: "" }) }
+    nz.app.jobs.check_cancelled(cancel)?
+    open.now.with_mutex({ mut p =>
+        let host = p.still(open, SWITCHED)?
+        let edited = host.session.edit(commands.clone(), .None, state.unchanged())?
+        let project = host.session.state_on(open.timeline)?.project.clone()
+        let .Some(clip) = nz.mcp.read_aloud.clip_of(project, asset) else { fail failed("The speech is not on the timeline") }
+        p.show_change(open)
+        Added { step: edited.stamp.clone(), clip_id: clip.id.clone(), start_us: clip.start_us }
+    })
+}

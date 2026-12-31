@@ -1,0 +1,29 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show, Copy)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct ListTemplates {}
+
+namespace nz.mcp.tools.list_templates
+
+const ABOUT: str = "The saved templates, the user's own and those made by Nuzky: name, duration_us, canvas, music, shots (its empty shots in the order they play, what belongs in each and its duration_us) and missing, what this computer lacks. Use one with use_template."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, _args: nz.mcp.params.ListTemplates, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let templates: Vec<nz.serde.Value> = []
+    for t in nz.mcp.templates.list() {
+        let shots: Vec<nz.serde.Value> = []
+        for s in t.shots { shots.push(nz.mcp.json.object([("name", nz.mcp.json.text(s.name)), ("duration_us", nz.mcp.json.int(s.duration_us))])) }
+        templates.push(nz.mcp.json.object([
+            ("id", nz.mcp.json.text(t.id)), ("name", nz.mcp.json.text(t.name)), ("made_by_nuzky", nz.mcp.json.flag(t.built_in)),
+            ("duration_us", nz.mcp.json.int(t.duration_us)), ("canvas", .List([nz.mcp.json.count(t.width.to_u64()), nz.mcp.json.count(t.height.to_u64())])),
+            ("music", nz.mcp.json.or_null(t.music)), ("missing", nz.mcp.json.texts(t.missing)), ("error", nz.mcp.json.or_null(t.error)), ("shots", .List(shots)),
+        ]))
+    }
+    nz.mcp.json.object([("templates", .List(templates))])
+}

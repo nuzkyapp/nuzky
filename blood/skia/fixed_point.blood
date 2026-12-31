@@ -1,0 +1,50 @@
+/// Numbers with 6 binary places.
+namespace nz.skia.fdot6
+
+fn from_f32(n: f32) -> i32 { (n * 64.0).to_i32() }
+
+fn floor(n: i32) -> i32 { n >> 6 }
+
+@overflow(wrap)
+fn ceil(n: i32) -> i32 { (n + 63) >> 6 }
+
+@overflow(wrap)
+fn round(n: i32) -> i32 { (n + 32) >> 6 }
+
+fn to_fdot16(n: i32) -> i32 { n << 10 }
+
+/// `value` times a number with 6 binary places that is at most 1.
+@overflow(wrap)
+fn small_scale(value: i32, dot6: i32) -> i32 { (value * dot6) >> 6 }
+
+fn div(a: i32, b: i32) -> i32 {
+    if a >= -32768 && a <= 32767 { ((a << 16).to_i64() / b.to_i64()).to_i32() } else { nz.skia.fdot16.div(a, b) }
+}
+
+/// Numbers with 8 binary places.
+namespace nz.skia.fdot8
+
+@overflow(wrap)
+fn from_fdot16(x: i32) -> i32 { (x + 128) >> 8 }
+
+/// Numbers with 16 binary places.
+namespace nz.skia.fdot16
+
+fn from_f32(x: f32) -> i32 { nz.skia.scalar.saturate_from(x * 65536.0) }
+
+fn floor_to_i32(x: i32) -> i32 { x >> 16 }
+
+@overflow(wrap)
+fn ceil_to_i32(x: i32) -> i32 { (x + 65535) >> 16 }
+
+@overflow(wrap)
+fn round_to_i32(x: i32) -> i32 { (x + 32768) >> 16 }
+
+fn mul(a: i32, b: i32) -> i32 { ((a.to_i64() * b.to_i64()) >> 16).to_i32() }
+
+fn div(numer: i32, denom: i32) -> i32 {
+    std.num.clamp((numer.to_i64() << 16) / denom.to_i64(), std.i32.MIN.to_i64(), std.i32.MAX.to_i64()).to_i32()
+}
+
+/// For a numerator that fits 16 bits.
+fn fast_div(a: i32, b: i32) -> i32 { ((a << 16).to_i64() / b.to_i64()).to_i32() }

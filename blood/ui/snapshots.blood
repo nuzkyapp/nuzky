@@ -1,0 +1,100 @@
+/// The project as the backend last confirmed it, and what follows from a new one.
+namespace nz.ui.snapshots
+
+/// The snapshot in an answer of a command that changes the project, and the answer without it, or with a copy where more
+/// than the snapshot was said.
+pub fn taken(move a: nz.app.api.Answer) -> (Option<nz.session.Snapshot>, nz.app.api.Answer) {
+    match move a {
+        .ResolveRecovery(s) => (.Some(move s), .Done)
+        .StopRun(s) => (.Some(move s), .Done)
+        .ApplyEdit(s) => (.Some(move s), .Done)
+        .ApplyEdits(s) => (.Some(move s), .Done)
+        .Undo(s) => (.Some(move s), .Done)
+        .OpenTimeline(s) => (.Some(move s), .Done)
+        .Redo(s) => (.Some(move s), .Done)
+        .RestoreVersion(s) => (.Some(move s), .Done)
+        .NewProject(s) => (.Some(move s), .Done)
+        .OpenCapcutDraft(s) => (.Some(move s), .Done)
+        .OpenProject(s) => (.Some(move s), .Done)
+        .StickerAdd(s) => (.Some(move s), .Done)
+        .SoundAdd(s) => (.Some(move s), .Done)
+        .YoutubeVideoAdd(s) => (.Some(move s), .Done)
+        .AddBroll(s) => (.Some(move s), .Done)
+        .NewProjectFromTemplate(s) => (.Some(move s), .Done)
+        .AgentUseLook(s) => (.Some(move s), .Done)
+        .ScreenRecordStop(s) => (move s, .Done)
+        .VoiceoverRecordStop(s) => (move s, .Done)
+        .ImportMedia(r) => { let snap = r.snapshot.clone(); (.Some(move snap), .ImportMedia(move r)) }
+        .NewProjectFromMedia(r) => { let snap = r.snapshot.clone(); (.Some(move snap), .NewProjectFromMedia(move r)) }
+        .OpenSample(r) => { let snap = r.snapshot.clone(); (.Some(move snap), .OpenSample(move r)) }
+        .RelinkMedia(r) => { let snap = r.snapshot.clone(); (.Some(move snap), .RelinkMedia(move r)) }
+        .CutWords(r) => { let snap = r.snapshot.clone(); (.Some(move snap), .CutWords(move r)) }
+        .RemovePauses(r) => { let snap = r.snapshot.clone(); (.Some(move snap), .RemovePauses(move r)) }
+        .RemoveRetakes(r) => { let snap = r.snapshot.clone(); (.Some(move snap), .RemoveRetakes(move r)) }
+        .ChooseTake(r) => { let snap = r.snapshot.clone(); (.Some(move snap), .ChooseTake(move r)) }
+        .CorrectWords(r) => { let snap = r.snapshot.clone(); (.Some(move snap), .CorrectWords(move r)) }
+        .ZoomOnClicks(r) => { let snap = r.snapshot.clone(); (move snap, .ZoomOnClicks(move r)) }
+        .ApplyZooms(r) => { let snap = r.snapshot.clone(); (.Some(move snap), .ApplyZooms(move r)) }
+        .CutToBeat(r) => { let snap = r.snapshot.clone(); (.Some(move snap), .CutToBeat(move r)) }
+        .RunPlugin(v) => {
+            let snap: Option<nz.session.Snapshot> = if v.get("snapshot") is .Some(s) && !s.is_null() { nz.ui.plugins.read<nz.session.Snapshot>(s) } else { .None }
+            (move snap, .RunPlugin(move v))
+        }
+        other => (.None, move other)
+    }
+}
+
+/// Which snapshot of the backend it is: the answer to a change of the open project, or that of a project just opened or made,
+/// where nothing is selected yet.
+@derive(Copy, Eq, Show) pub enum Kind { Kept, Opened }
+
+/// Whether a job stops when `p` opens instead of the project it works for, as the backend decides. Exports, downloads and
+/// learning the style go on.
+pub fn stops_for(job_id: str, p: nz.model.Project) -> bool {
+    let (kind, key) = halves(job_id)
+    match kind {
+        "captions" | "transcript" | "reframe" | "follow" | "faces" | "reels" | "reels-find" | "cover-pick" | "cover-mask" | "split-sound" | "speech" | "zooms" => true
+        "audio" | "split" | "voice" | "dereverb" | "level" | "beats" => p.asset(key) is .None
+        "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "object" => {
+            for a in p.assets { if a.path == key { return false } }
+            true
+        }
+        _ => false
+    }
+}
+
+fn halves(id: str) -> (str, str) {
+    let at = id.find(":") catch { std.NotFound { .. } => return ("", id.clone()) }
+    ("${id[0..at]}", "${id[at + 1..id.len()]}")
+}
+
+/// At which revision each clip, track and media item last changed, by id, so that what is drawn or worked out from one is
+/// made again only when it did. `old` are the revisions of `p`, the project before.
+pub fn changed_at(old: Map<str, u64>, p: nz.model.Project, next: nz.model.Project, revision: u64) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    let places: Map<str, (u64, u64)> = Map.new()
+    for ti in 0..p.tracks.len() { for ci in 0..p.tracks[ti].clips.len() { places.insert(p.tracks[ti].clips[ci].id.clone(), (ti, ci)) } }
+    for t in next.tracks {
+        let whole = false
+        for was in p.tracks { if was.id == t.id { whole = was == t } }
+        out.insert(t.id.clone(), if whole { old.lookup(t.id) ?? revision } else { revision })
+        for c in t.clips {
+            let same = whole
+            if !whole && places.lookup(c.id) is .Some(at) { same = p.tracks[at.0].clips[at.1] == c }
+            out.insert(c.id.clone(), if same { old.lookup(c.id) ?? revision } else { revision })
+        }
+    }
+    for a in next.assets {
+        let same = p.asset(a.id) is .Some(was) && was == a
+        out.insert(a.id.clone(), if same { old.lookup(a.id) ?? revision } else { revision })
+    }
+    out
+}
+
+/// The same for a project just opened, all of which is new.
+pub fn all_new(p: nz.model.Project, revision: u64) -> Map<str, u64> {
+    let out: Map<str, u64> = Map.new()
+    for t in p.tracks { out.insert(t.id.clone(), revision); for c in t.clips { out.insert(c.id.clone(), revision) } }
+    for a in p.assets { out.insert(a.id.clone(), revision) }
+    out
+}

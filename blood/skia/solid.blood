@@ -1,0 +1,796 @@
+/// Triangles for solid bodies. Ported from the Rust crate `earcut` 0.4.12, whose licenses are in `LICENSE-earcut`.
+/// Outlines that overlap are joined before by `nz.foreign.outlines`, which stands on a library.
+namespace nz.skia.solid
+
+/// Stands for no node: the first one is never used.
+const NONE: u32 = 0
+
+const HOLE_BLOCK_SIZE: u64 = 16
+/// A few short rings are searched directly, which costs less than an index of them.
+const DIRECT_BRIDGE_MAX_VERTICES: u64 = 64
+const DIRECT_BRIDGE_MAX_HOLES: u64 = 4
+const CHUNK_CAPACITY: u64 = 32
+/// How many blocks a new chunk takes, so holes merged later find room in it.
+const CHUNK_FILL: u64 = 16
+
+@derive(Copy) struct Node {
+    /// Which point of the input it is.
+    index: u32
+    steiner: bool = false
+    /// The place on the z-order curve; the block of the node while holes are merged.
+    z: i32 = 0
+    x: f32
+    y: f32
+    prev: u32 = 0
+    next: u32 = 0
+    prev_z: u32 = 0
+    next_z: u32 = 0
+}
+
+@derive(Copy) struct Bounds {
+    min_x: f32 = std.f32.INFINITY
+    min_y: f32 = std.f32.INFINITY
+    max_x: f32 = std.f32.NEG_INFINITY
+    max_y: f32 = std.f32.NEG_INFINITY
+}
+
+fn Bounds.add(mut b: Bounds, o: Bounds) {
+    b.min_x = std.f32.min(b.min_x, o.min_x)
+    b.min_y = std.f32.min(b.min_y, o.min_y)
+    b.max_x = std.f32.max(b.max_x, o.max_x)
+    b.max_y = std.f32.max(b.max_y, o.max_y)
+}
+
+fn Bounds.of(x: f32, y: f32) -> Bounds { Bounds { min_x: x, min_y: y, max_x: x, max_y: y } }
+
+/// Runs of the outer ring with their bounds, in the order of the ring, so a search for a bridge passes over most of it.
+/// A node's `z` names its block; blocks stand in chunks, which have bounds too.
+struct HoleBlocks {
+    bounds: Vec<Bounds> = []
+    heads: Vec<u32> = []
+    chunk_of: Vec<u32> = []
+    chunk_bounds: Vec<Bounds> = []
+    members: Vec<Vec<u32>> = []
+    /// The chunks as the ring goes; empty while the ring is searched directly from `heads[0]`.
+    order: Vec<u32> = []
+}
+
+struct Earcut { nodes: Vec<Node> = [], triangles: Vec<u32> = [], split_stack: Vec<u32> = [], blocks: HoleBlocks = HoleBlocks {} }
+
+/// The triangles of an outline and its holes, as numbers of the points counted through all `rings`. The first ring is the
+/// outline. They are the crate's own as long as the holes lie inside it; where one sticks out, the crate's choice can
+/// depend on how Rust's unstable sort leaves equal keys.
+pub fn triangulate(rings: [Vec<[f32; 2]>]) -> Vec<u32> {
+    let points: Vec<[f32; 2]> = []
+    let holes: Vec<u32> = []
+    for ring in rings {
+        if points.len() > 0 { holes.push(points.len().to_u32()) }
+        points.append_copy(ring)
+    }
+    earcut(points, holes)
+}
+
+/// `holes` says at which of the `points` each hole starts.
+pub fn earcut(points: [[f32; 2]], holes: [u32]) -> Vec<u32> {
+    if points.len < 3 { return [] }
+    let e = Earcut {}
+    e.nodes.reserve(points.len / 2 * 3)
+    e.nodes.push(Node { index: 0, x: std.f32.INFINITY, y: std.f32.INFINITY })
+    let outer_len = if holes.len > 0 { holes[0].to_u64() } else { points.len }
+    let outer = e.linked_list(points, 0, outer_len, true)
+    if outer == NONE || e.node(outer).next == e.node(outer).prev { return [] }
+    if holes.len > 0 { outer = e.eliminate_holes(points, holes, outer) }
+    let grid = Grid {}
+    if points.len > 80 {
+        let b = Bounds.of(points[0][0], points[0][1])
+        for i in 1..outer_len { b.add(Bounds.of(points[i][0], points[i][1])) }
+        let size = std.f32.max(b.max_x - b.min_x, b.max_y - b.min_y)
+        grid = Grid { min_x: b.min_x, min_y: b.min_y, inv_size: if size != 0.0 { 32767.0 / size } else { size } }
+    }
+    e.split_stack.push(outer)
+    while e.split_stack.try_pop() is .Some(start) { e.clip_ears(start, grid) }
+    let Earcut { triangles, .. } = move e
+    triangles
+}
+
+/// How points become places on the z-order curve; `inv_size` is 0 where the curve is not used.
+@derive(Copy) struct Grid { min_x: f32 = 0.0, min_y: f32 = 0.0, inv_size: f32 = 0.0 }
+
+priv fn spread(v: u32) -> u32 {
+    let x = (v | (v << 8)) & 0x00FF00FF
+    x = (x | (x << 4)) & 0x0F0F0F0F
+    x = (x | (x << 2)) & 0x33333333
+    (x | (x << 1)) & 0x55555555
+}
+
+fn Grid.z_order(g: Grid, x: f32, y: f32) -> i32 {
+    (spread(((x - g.min_x) * g.inv_size).to_u32()) | (spread(((y - g.min_y) * g.inv_size).to_u32()) << 1)).to_i32()
+}
+
+priv fn signed_area(points: [[f32; 2]]) -> f32 {
+    let b = points[points.len - 1]
+    let sum: f32 = 0.0
+    for a in points {
+        sum += (b[0] - a[0]) * (a[1] + b[1])
+        b = a
+    }
+    sum
+}
+
+/// Twice the signed area of a triangle.
+priv fn area(p: Node, q: Node, r: Node) -> f32 { (q.y - p.y) * (r.x - q.x) - (q.x - p.x) * (r.y - q.y) }
+
+priv fn equals(a: Node, b: Node) -> bool { a.x == b.x && a.y == b.y }
+
+priv fn point_in_triangle(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, px: f32, py: f32) -> bool {
+    (cx - px) * (ay - py) >= (ax - px) * (cy - py) && (ax - px) * (by - py) >= (bx - px) * (ay - py) &&
+        (bx - px) * (cy - py) >= (cx - px) * (by - py)
+}
+
+priv fn point_in_triangle_except_first(a: Node, b: Node, c: Node, p: Node) -> bool {
+    !equals(a, p) && point_in_triangle(a.x, a.y, b.x, b.y, c.x, c.y, p.x, p.y)
+}
+
+/// Whether `q`, in line with `p` and `r`, lies between them.
+priv fn on_segment(p: Node, q: Node, r: Node) -> bool {
+    q.x <= std.f32.max(p.x, r.x) && q.y <= std.f32.max(p.y, r.y) && q.x >= std.f32.min(p.x, r.x) &&
+        q.y >= std.f32.min(p.y, r.y)
+}
+
+priv fn intersects(p1: Node, q1: Node, p2: Node, q2: Node, include_boundary: bool) -> bool {
+    let o1 = area(p1, q1, p2)
+    let o2 = area(p1, q1, q2)
+    let o3 = area(p2, q2, p1)
+    let o4 = area(p2, q2, q1)
+    if (o1 > 0.0 && o2 < 0.0 || o1 < 0.0 && o2 > 0.0) && (o3 > 0.0 && o4 < 0.0 || o3 < 0.0 && o4 > 0.0) { return true }
+    include_boundary &&
+        (o3 == 0.0 && on_segment(p2, p1, q2) || o4 == 0.0 && on_segment(p2, q1, q2) ||
+            o2 == 0.0 && on_segment(p1, q2, q1) || o1 == 0.0 && on_segment(p1, p2, q1))
+}
+
+fn Earcut.node(e: Earcut, i: u32) -> Node { e.nodes[i.to_u64()] }
+
+/// Adds a point to the ring after `last`, or as a new ring.
+fn Earcut.insert_node(mut e: Earcut, index: u64, point: [f32; 2], last: u32) -> u32 {
+    let i = e.nodes.len().to_u32()
+    let p = Node { index: index.to_u32(), x: point[0], y: point[1], prev: i, next: i }
+    if last != NONE {
+        p.next = e.node(last).next
+        p.prev = last
+        e.nodes[last.to_u64()].next = i
+        e.nodes[p.next.to_u64()].prev = i
+    }
+    e.nodes.push(p)
+    i
+}
+
+/// Takes the node out of its ring; its own links stay.
+fn Earcut.remove_node(mut e: Earcut, i: u32) {
+    let p = e.node(i)
+    e.nodes[p.prev.to_u64()].next = p.next
+    e.nodes[p.next.to_u64()].prev = p.prev
+    if p.prev_z != NONE { e.nodes[p.prev_z.to_u64()].next_z = p.next_z }
+    if p.next_z != NONE { e.nodes[p.next_z.to_u64()].prev_z = p.prev_z }
+}
+
+/// A ring of the points from `start` to `end`, turned the wanted way; its last node, or `NONE`.
+fn Earcut.linked_list(mut e: Earcut, points: [[f32; 2]], start: u64, end: u64, clockwise: bool) -> u32 {
+    if start >= end { return NONE }
+    let last = NONE
+    if clockwise == (signed_area(points[start..end]) > 0.0) {
+        for i in start..end { last = e.insert_node(i, points[i], last) }
+    } else {
+        for k in 0..end - start { last = e.insert_node(end - 1 - k, points[end - 1 - k], last) }
+    }
+    let next = e.node(last).next
+    if equals(e.node(last), e.node(next)) {
+        e.remove_node(last)
+        return next
+    }
+    last
+}
+
+fn Earcut.leftmost(e: Earcut, start: u32) -> u32 {
+    let best = start
+    let i = start
+    while true {
+        let (p, b) = (e.node(i), e.node(best))
+        if p.x < b.x || p.x == b.x && p.y < b.y { best = i }
+        i = p.next
+        if i == start { break }
+    }
+    best
+}
+
+priv fn order_of(a: f32, b: f32) -> Option<Ordering> {
+    if a < b { .Some(.Less) } else if a > b { .Some(.Greater) } else if a == b { .Some(.Equal) } else { .None }
+}
+
+/// From left to right, and holes that start in one point counterclockwise.
+priv fn compare_holes(a: Node, a_next: Node, b: Node, b_next: Node) -> Ordering {
+    match order_of(a.x, b.x) { .Some(.Equal) => {}, .Some(o) => { return o }, .None => { return .Equal } }
+    match order_of(a.y, b.y) { .Some(.Equal) => {}, .Some(o) => { return o }, .None => { return .Equal } }
+    order_of((a_next.y - a.y) / (a_next.x - a.x), (b_next.y - b.y) / (b_next.x - b.x)) ?? .Equal
+}
+
+/// Joins every hole with the outer ring, from left to right.
+fn Earcut.eliminate_holes(mut e: Earcut, points: [[f32; 2]], holes: [u32], outer: u32) -> u32 {
+    let queue: Vec<(u32, Node, Node)> = []
+    for i in 0..holes.len {
+        let end = if i + 1 < holes.len { holes[i + 1].to_u64() } else { points.len }
+        let list = e.linked_list(points, holes[i].to_u64(), end, false)
+        if list != NONE {
+            if e.node(list).next == list { e.nodes[list.to_u64()].steiner = true }
+            let left = e.leftmost(list)
+            queue.push((left, e.node(left), e.node(e.node(left).next)))
+        }
+    }
+    queue.sort_by { (a: (u32, Node, Node), b: (u32, Node, Node)) -> Ordering => compare_holes(a.1, a.2, b.1, b.2) }
+    if points.len <= DIRECT_BRIDGE_MAX_VERTICES && holes.len <= DIRECT_BRIDGE_MAX_HOLES {
+        e.blocks.heads.push(outer)
+    } else {
+        e.index_outer(outer)
+    }
+    let at = outer
+    for q in queue { at = e.eliminate_hole(q.0, at) }
+    e.filter_points(at, NONE, false).0
+}
+
+/// Puts the ring from `head` up to `stop` into new blocks, the whole ring when they are one. The last new block.
+fn Earcut.index_segment(mut e: Earcut, head: u32, stop: u32) -> u64 {
+    let i = head
+    while true {
+        let block = e.blocks.bounds.len()
+        e.blocks.heads.push(i)
+        e.blocks.chunk_of.push(std.u32.MAX)
+        let b = Bounds {}
+        let count: u64 = 0
+        while true {
+            let p = e.node(i)
+            let next = e.node(p.next)
+            e.nodes[i.to_u64()].z = block.to_i32()
+            b.add(Bounds.of(p.x, p.y))
+            b.add(Bounds.of(next.x, next.y))
+            i = p.next
+            count += 1
+            if count == HOLE_BLOCK_SIZE || i == stop { break }
+        }
+        e.blocks.bounds.push(b)
+        if i == stop { return block }
+    }
+    0
+}
+
+fn HoleBlocks.new_chunk(mut b: HoleBlocks) -> u64 {
+    b.members.push([])
+    b.chunk_bounds.push(Bounds {})
+    b.members.len() - 1
+}
+
+fn HoleBlocks.push_member(mut b: HoleBlocks, chunk: u64, block: u32) {
+    b.members[chunk].push(block)
+    b.chunk_of[block.to_u64()] = chunk.to_u32()
+    b.chunk_bounds[chunk].add(b.bounds[block.to_u64()])
+}
+
+fn Earcut.index_outer(mut e: Earcut, outer: u32) {
+    let last = e.index_segment(outer, outer)
+    let chunk: u64 = 0
+    for block in 0..=last {
+        if block % CHUNK_FILL == 0 {
+            chunk = e.blocks.new_chunk()
+            e.blocks.order.push(chunk.to_u32())
+        }
+        e.blocks.push_member(chunk, block.to_u32())
+    }
+}
+
+/// Puts the hole that now runs from `bridge` to `stop` into blocks right after the one `bridge` was in.
+fn Earcut.index_merged_hole(mut e: Earcut, bridge: u32, stop: u32) {
+    let old = e.node(bridge).z.to_u64()
+    let first = e.blocks.bounds.len()
+    let last = e.index_segment(bridge, stop)
+    let added: Vec<u32> = []
+    for block in first..=last { added.push(block.to_u32()) }
+    if e.detach_tail(old, stop) is .Some(tail) { added.push(tail.to_u32()) }
+    let replace = e.live_head(old) == NONE
+    e.blocks.insert_after(old, added, replace)
+}
+
+/// Puts `added` after `block`, or in its place. A chunk that gets too long keeps what stood before.
+fn HoleBlocks.insert_after(mut b: HoleBlocks, block: u64, added: [u32], replace: bool) {
+    let chunk = b.chunk_of[block].to_u64()
+    let old = std.mem.take(mut b.members[chunk])
+    let place = old.find_index { x => x.to_u64() == block } ?? old.len()
+    let at = if replace { place } else { place + 1 }
+    let rest = place + 1
+    if old.len() + added.len - (rest - at) <= CHUNK_CAPACITY {
+        let all = old.slice(0, at)
+        for x in added {
+            all.push(x)
+            b.chunk_of[x.to_u64()] = chunk.to_u32()
+            b.chunk_bounds[chunk].add(b.bounds[x.to_u64()])
+        }
+        for i in rest..old.len() { all.push(old[i]) }
+        b.members[chunk] = move all
+        return
+    }
+    b.chunk_bounds[chunk] = Bounds {}
+    for i in 0..at { b.push_member(chunk, old[i]) }
+    let pending = added.to_vec()
+    for i in rest..old.len() { pending.push(old[i]) }
+    let first_new = b.members.len()
+    let target = chunk
+    let room = if at < CHUNK_FILL { CHUNK_FILL - at } else { 0 }
+    for x in pending {
+        if room == 0 {
+            target = b.new_chunk()
+            room = CHUNK_FILL
+        }
+        b.push_member(target, x)
+        room -= 1
+    }
+    let order = std.mem.take(mut b.order)
+    for c in order {
+        b.order.push(c)
+        if c.to_u64() == chunk { for i in first_new..b.members.len() { b.order.push(i.to_u32()) } }
+    }
+}
+
+/// Makes room in the block's bounds for an edge that now ends in this point.
+fn HoleBlocks.grow(mut b: HoleBlocks, block: u64, x: f32, y: f32) {
+    b.bounds[block].add(Bounds.of(x, y))
+    b.chunk_bounds[b.chunk_of[block].to_u64()].add(Bounds.of(x, y))
+}
+
+/// The first node from `i` on that is still in the ring; removed nodes keep their links.
+fn Earcut.live_from(e: Earcut, i: u32) -> u32 {
+    let head = i
+    while e.node(e.node(head).prev).next != head { head = e.node(head).next }
+    head
+}
+
+/// The first node of the block still in the ring, or `NONE`.
+fn Earcut.live_head(mut e: Earcut, block: u64) -> u32 {
+    let head = e.live_from(e.blocks.heads[block])
+    e.blocks.heads[block] = head
+    if e.node(head).z.to_u64() == block { head } else { NONE }
+}
+
+/// Gives what is left of the block after a merged hole, from `tail` on, a block of its own.
+fn Earcut.detach_tail(mut e: Earcut, old: u64, tail: u32) -> Option<u64> {
+    if e.node(tail).z.to_u64() != old { return .None }
+    let block = e.blocks.bounds.len()
+    let bounds = e.blocks.bounds[old]
+    e.blocks.bounds.push(bounds)
+    e.blocks.heads.push(tail)
+    e.blocks.chunk_of.push(std.u32.MAX)
+    let i = tail
+    while e.node(i).z.to_u64() == old {
+        e.nodes[i.to_u64()].z = block.to_i32()
+        i = e.node(i).next
+    }
+    .Some(block)
+}
+
+fn Earcut.eliminate_hole(mut e: Earcut, hole: u32, outer: u32) -> u32 {
+    let bridge = e.find_hole_bridge(hole, outer)
+    if bridge == NONE { return outer }
+    let bridge_reverse = e.split_polygon(bridge, hole)
+    let indexed = !e.blocks.order.is_empty()
+    if indexed {
+        let bridge2 = e.node(bridge_reverse).next
+        e.index_merged_hole(bridge, e.node(bridge2).next)
+    }
+    let _ = e.filter_points(e.node(bridge_reverse).prev, bridge_reverse, indexed)
+    let b = e.node(bridge)
+    let (a, h) = (e.node(b.prev), e.node(hole))
+    if area(a, b, h) == 0.0 && (a.x - b.x) * (h.x - b.x) + (a.y - b.y) * (h.y - b.y) < 0.0 { return bridge }
+    e.filter_points(bridge, b.next, indexed).0
+}
+
+/// What a search for a bridge knows so far.
+@derive(Copy) struct Search { hole: Node, qx: f32 = std.f32.NEG_INFINITY, best: u32 = NONE, tan_min: f32 = std.f32.INFINITY }
+
+/// Looks at the edge from `i` for where a ray from the hole to the left meets it. True when nothing can be nearer.
+fn Earcut.meet_edge(e: Earcut, mut s: Search, i: u32) -> bool {
+    let p = e.node(i)
+    let next = e.node(p.next)
+    let (hx, hy) = (s.hole.x, s.hole.y)
+    if equals(s.hole, next) {
+        s.best = p.next
+        return true
+    }
+    if hy <= p.y && hy >= next.y && next.y != p.y {
+        let x = p.x + (hy - p.y) * (next.x - p.x) / (next.y - p.y)
+        if x <= hx && x > s.qx {
+            s.qx = x
+            s.best = if p.x < next.x { i } else { p.next }
+            return x == hx
+        }
+    }
+    false
+}
+
+/// Takes the node in place of the best one when it stands between the hole and `m`, the end of the edge met.
+fn Earcut.meet_point(e: Earcut, mut s: Search, m: Node, i: u32) {
+    let p = e.node(i)
+    let (hx, hy) = (s.hole.x, s.hole.y)
+    if !(hx >= p.x && p.x >= m.x && hx != p.x) { return }
+    let (ax, cx) = if hy < m.y { (hx, s.qx) } else { (s.qx, hx) }
+    if !point_in_triangle(ax, hy, m.x, m.y, cx, hy, p.x, p.y) { return }
+    let tan = std.f32.abs(hy - p.y) / (hx - p.x)
+    let next = e.node(p.next)
+    if !(e.locally_inside(p, s.hole) || p.y == hy && next.y == hy && next.x > hx) { return }
+    let best = e.node(s.best)
+    if tan < s.tan_min ||
+        tan == s.tan_min && (p.x > best.x || p.x == best.x && e.sector_contains_sector(best, p))
+    {
+        s.best = i
+        s.tan_min = tan
+    }
+}
+
+/// The node of the outer ring to join the hole's leftmost point with, or `NONE`.
+fn Earcut.find_hole_bridge(mut e: Earcut, hole: u32, outer: u32) -> u32 {
+    let direct = e.blocks.order.is_empty()
+    let head: u32 = NONE
+    if direct {
+        head = e.live_from(e.blocks.heads[0])
+        e.blocks.heads[0] = head
+    }
+    let s = Search { hole: e.node(hole) }
+    if equals(s.hole, e.node(outer)) { return outer }
+    let (hx, hy) = (s.hole.x, s.hole.y)
+    if direct {
+        let i = head
+        while true {
+            if e.meet_edge(mut s, i) { return s.best }
+            i = e.node(i).next
+            if i == head { break }
+        }
+    } else {
+        let single = e.blocks.order.len() == 1
+        for c in 0..e.blocks.order.len() {
+            let chunk = e.blocks.order[c].to_u64()
+            if !single && passes_by(e.blocks.chunk_bounds[chunk], hx, hy, s.qx) { continue }
+            for k in 0..e.blocks.members[chunk].len() {
+                let block = e.blocks.members[chunk][k].to_u64()
+                if passes_by(e.blocks.bounds[block], hx, hy, s.qx) { continue }
+                let first = e.live_head(block)
+                if first == NONE { continue }
+                let i = first
+                while true {
+                    if e.meet_edge(mut s, i) { return s.best }
+                    let next = e.node(i).next
+                    let left = e.node(next).z != e.node(i).z
+                    i = next
+                    if i == first || left { break }
+                }
+            }
+        }
+    }
+    if s.best == NONE { return NONE }
+    let m = e.node(s.best)
+    if direct {
+        let i = head
+        while true {
+            e.meet_point(mut s, m, i)
+            i = e.node(i).next
+            if i == head { break }
+        }
+        return s.best
+    }
+    let near = Bounds { min_x: m.x, min_y: std.f32.min(hy, m.y), max_x: hx, max_y: std.f32.max(hy, m.y) }
+    let single = e.blocks.order.len() == 1
+    for c in 0..e.blocks.order.len() {
+        let chunk = e.blocks.order[c].to_u64()
+        if !single && apart(e.blocks.chunk_bounds[chunk], near) { continue }
+        for k in 0..e.blocks.members[chunk].len() {
+            let block = e.blocks.members[chunk][k].to_u64()
+            if apart(e.blocks.bounds[block], near) { continue }
+            let first = e.live_head(block)
+            if first == NONE { continue }
+            let i = first
+            while e.node(i).z.to_u64() == block {
+                e.meet_point(mut s, m, i)
+                i = e.node(i).next
+                if i == first { break }
+            }
+        }
+    }
+    s.best
+}
+
+/// Whether no edge inside `b` can meet the ray nearer than `qx`.
+priv fn passes_by(b: Bounds, hx: f32, hy: f32, qx: f32) -> bool {
+    hy < b.min_y || hy > b.max_y || b.min_x > hx || b.max_x <= qx
+}
+
+priv fn apart(b: Bounds, near: Bounds) -> bool {
+    b.max_x < near.min_x || b.min_x > near.max_x || b.max_y < near.min_y || b.min_y > near.max_y
+}
+
+/// Whether the corner at `m` holds the corner at `p`, which is in the same place.
+fn Earcut.sector_contains_sector(e: Earcut, m: Node, p: Node) -> bool {
+    area(e.node(m.prev), m, e.node(p.prev)) < 0.0 && area(e.node(p.next), m, e.node(m.next)) < 0.0
+}
+
+/// Whether the diagonal from `a` to `b` starts inside the ring.
+fn Earcut.locally_inside(e: Earcut, a: Node, b: Node) -> bool {
+    let (prev, next) = (e.node(a.prev), e.node(a.next))
+    if area(prev, a, next) < 0.0 {
+        area(a, b, next) >= 0.0 && area(a, prev, b) >= 0.0
+    } else {
+        area(a, b, prev) < 0.0 || area(a, next, b) < 0.0
+    }
+}
+
+/// Takes out points in line or on top of each other from `start` to `end`, or in the whole ring for `NONE`. A node still
+/// in the ring, and whether any went. `indexed` keeps the bounds of the blocks right.
+fn Earcut.filter_points(mut e: Earcut, start: u32, end: u32, indexed: bool) -> (u32, bool) {
+    let full = end == NONE
+    let last = if full { start } else { end }
+    let filtered = false
+    let i = start
+    while true {
+        let p = e.node(i)
+        let next = e.node(p.next)
+        let again = false
+        if i != p.next && !p.steiner && (equals(p, next) || area(e.node(p.prev), p, next) == 0.0) {
+            if full || i == last { last = p.prev }
+            filtered = true
+            if indexed { e.blocks.grow(e.node(p.prev).z.to_u64(), next.x, next.y) }
+            e.remove_node(i)
+            i = p.prev
+            again = true
+        } else if full || i != last {
+            i = p.next
+            again = !full
+        }
+        if !again && i == last { break }
+    }
+    (last, filtered)
+}
+
+/// Joins two nodes by an edge there and back: one ring becomes two, two become one. The new node at `b`.
+fn Earcut.split_polygon(mut e: Earcut, a: u32, b: u32) -> u32 {
+    let a2 = e.nodes.len().to_u32()
+    let b2 = a2 + 1
+    let na = e.node(a)
+    let an = na.next
+    e.nodes[a.to_u64()].next = b
+    let nb = e.node(b)
+    let bp = nb.prev
+    e.nodes[b.to_u64()].prev = a
+    e.nodes[an.to_u64()].prev = a2
+    e.nodes[bp.to_u64()].next = b2
+    e.nodes.push(Node { index: na.index, x: na.x, y: na.y, prev: b2, next: an })
+    e.nodes.push(Node { index: nb.index, x: nb.x, y: nb.y, prev: bp, next: a2 })
+    b2
+}
+
+fn Earcut.push_triangle(mut e: Earcut, a: Node, b: Node, c: Node) {
+    e.triangles.push(a.index)
+    e.triangles.push(b.index)
+    e.triangles.push(c.index)
+}
+
+/// Cuts the ring into triangles, or into two rings for `split_stack` where no ear is left.
+fn Earcut.clip_ears(mut e: Earcut, start: u32, grid: Grid) {
+    let hashed = grid.inv_size != 0.0
+    if hashed { e.index_curve(start, grid) }
+    let ear = start
+    let stop = start
+    let cured = false
+    let convex = hashed && e.is_convex(start)
+    while true {
+        let p = e.node(ear)
+        if p.prev == p.next { return }
+        let (a, c) = (e.node(p.prev), e.node(p.next))
+        let turn = area(a, p, c)
+        let is_ear = if convex {
+            turn < 0.0
+        } else if turn >= 0.0 {
+            false
+        } else if hashed {
+            e.is_ear_hashed(p, a, c, grid)
+        } else {
+            e.is_ear(p, a, c)
+        }
+        if is_ear {
+            e.push_triangle(a, p, c)
+            e.remove_node(ear)
+            ear = p.next
+            stop = p.next
+            continue
+        }
+        convex = false
+        ear = p.next
+        if ear == stop {
+            let (kept, filtered) = e.filter_points(ear, NONE, false)
+            ear = kept
+            if !filtered {
+                if cured {
+                    e.split_earcut(ear)
+                    return
+                }
+                ear = e.cure_local_intersections(ear)
+                cured = true
+            }
+            stop = ear
+        }
+    }
+}
+
+fn Earcut.is_convex(e: Earcut, start: u32) -> bool {
+    let i = start
+    while true {
+        let p = e.node(i)
+        if area(e.node(p.prev), p, e.node(p.next)) >= 0.0 { return false }
+        i = p.next
+        if i == start { break }
+    }
+    true
+}
+
+/// Whether no reflex point lies in the triangle at `b`, looking through the ring.
+fn Earcut.is_ear(e: Earcut, b: Node, a: Node, c: Node) -> bool {
+    let box = Bounds.of(a.x, a.y)
+    box.add(Bounds.of(b.x, b.y))
+    box.add(Bounds.of(c.x, c.y))
+    let i = c.next
+    while i != b.prev {
+        let p = e.node(i)
+        if p.x >= box.min_x && p.x <= box.max_x && p.y >= box.min_y && p.y <= box.max_y && e.blocks_ear(a, b, c, p) {
+            return false
+        }
+        i = p.next
+    }
+    true
+}
+
+/// Whether `p` is a reflex point inside the triangle and not its first corner.
+fn Earcut.blocks_ear(e: Earcut, a: Node, b: Node, c: Node, p: Node) -> bool {
+    point_in_triangle_except_first(a, b, c, p) && area(e.node(p.prev), p, e.node(p.next)) >= 0.0
+}
+
+/// The same, looking only through points near on the z-order curve.
+fn Earcut.is_ear_hashed(e: Earcut, b: Node, a: Node, c: Node, grid: Grid) -> bool {
+    let box = Bounds.of(a.x, a.y)
+    box.add(Bounds.of(b.x, b.y))
+    box.add(Bounds.of(c.x, c.y))
+    let min_z = grid.z_order(box.min_x, box.min_y)
+    let max_z = grid.z_order(box.max_x, box.max_y)
+    let i = b.next_z
+    while i != NONE {
+        let p = e.node(i)
+        if p.z > max_z { break }
+        if i != b.next && e.blocks_ear(a, b, c, p) { return false }
+        i = p.next_z
+    }
+    i = b.prev_z
+    while i != NONE {
+        let p = e.node(i)
+        if p.z < min_z { break }
+        if i != b.next && e.blocks_ear(a, b, c, p) { return false }
+        i = p.prev_z
+    }
+    true
+}
+
+fn Earcut.index_curve(mut e: Earcut, start: u32, grid: Grid) {
+    let order: Vec<(i32, u32)> = []
+    let i = start
+    while true {
+        let p = e.node(i)
+        let z = grid.z_order(p.x, p.y)
+        e.nodes[i.to_u64()].z = z
+        order.push((z, i))
+        i = p.next
+        if i == start { break }
+    }
+    order.sort_by_key { x => x.0 }
+    for k in 0..order.len() {
+        let at = order[k].1.to_u64()
+        e.nodes[at].prev_z = if k > 0 { order[k - 1].1 } else { NONE }
+        e.nodes[at].next_z = if k + 1 < order.len() { order[k + 1].1 } else { NONE }
+    }
+}
+
+/// Cuts off triangles where two edges close together cross.
+fn Earcut.cure_local_intersections(mut e: Earcut, from: u32) -> u32 {
+    let start = from
+    let i = from
+    let cured = false
+    while true {
+        let p = e.node(i)
+        let next = e.node(p.next)
+        let (a, b) = (e.node(p.prev), e.node(next.next))
+        if !equals(a, b) && intersects(a, p, next, b, false) && e.locally_inside(a, b) && e.locally_inside(b, a) {
+            e.push_triangle(a, p, b)
+            e.remove_node(i)
+            e.remove_node(p.next)
+            i = b.next
+            start = next.next
+            cured = true
+        } else {
+            i = p.next
+        }
+        if i == start { break }
+    }
+    if cured { e.filter_points(i, NONE, false).0 } else { i }
+}
+
+/// Parts the ring by the first diagonal that lies inside it.
+fn Earcut.split_earcut(mut e: Earcut, start: u32) {
+    let i = start
+    while true {
+        let a = e.node(i)
+        let k = e.node(a.next).next
+        while k != a.prev {
+            let b = e.node(k)
+            if a.index != b.index && e.is_valid_diagonal(i, k) {
+                let c = e.split_polygon(i, k)
+                let first = e.filter_points(i, e.node(i).next, false).0
+                let second = e.filter_points(c, e.node(c).next, false).0
+                e.split_stack.push(second)
+                e.split_stack.push(first)
+                return
+            }
+            k = b.next
+        }
+        i = a.next
+        if i == start { return }
+    }
+}
+
+fn Earcut.is_valid_diagonal(e: Earcut, ai: u32, bi: u32) -> bool {
+    let (a, b) = (e.node(ai), e.node(bi))
+    let (a_next, a_prev) = (e.node(a.next), e.node(a.prev))
+    if a_next.index == b.index || a_prev.index == b.index { return false }
+    let (b_next, b_prev) = (e.node(b.next), e.node(b.prev))
+    let zero_length = equals(a, b) && area(a_prev, a, a_next) > 0.0 && area(b_prev, b, b_next) > 0.0
+    let open = zero_length || e.locally_inside(a, b) && e.locally_inside(b, a) &&
+        (area(a_prev, a, b_prev) != 0.0 || area(a, b_prev, b) != 0.0)
+    open && !e.intersects_polygon(ai, a, b) && (zero_length || e.middle_inside(ai, a, b))
+}
+
+fn Earcut.intersects_polygon(e: Earcut, start: u32, a: Node, b: Node) -> bool {
+    let box = Bounds.of(a.x, a.y)
+    box.add(Bounds.of(b.x, b.y))
+    let i = start
+    while true {
+        let p = e.node(i)
+        let next = e.node(p.next)
+        if p.index != a.index && p.index != b.index && next.index != a.index && next.index != b.index {
+            let edge = Bounds.of(p.x, p.y)
+            edge.add(Bounds.of(next.x, next.y))
+            if edge.min_x <= box.max_x && edge.max_x >= box.min_x && edge.min_y <= box.max_y && edge.max_y >= box.min_y &&
+                intersects(p, next, a, b, true)
+            {
+                return true
+            }
+        }
+        i = p.next
+        if i == start { break }
+    }
+    false
+}
+
+/// Whether the middle of the diagonal lies inside the ring.
+fn Earcut.middle_inside(e: Earcut, start: u32, a: Node, b: Node) -> bool {
+    let inside = false
+    let (px, py) = ((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)
+    let i = start
+    while true {
+        let p = e.node(i)
+        let next = e.node(p.next)
+        if (p.y > py) != (next.y > py) && next.y != p.y && px < (next.x - p.x) * (py - p.y) / (next.y - p.y) + p.x {
+            inside = !inside
+        }
+        i = p.next
+        if i == start { break }
+    }
+    inside
+}

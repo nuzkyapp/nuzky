@@ -1,0 +1,466 @@
+namespace nz.analysis.retakes
+
+/// Takes of sentences, each followed by its pause in microseconds, laid out back to back on the timeline as one clip per
+/// take. Words inside a sentence are 100 ms apart.
+priv fn timeline(takes: [Vec<(str, i64)>]) -> Vec<nz.model.speech.TimelineWord> {
+    let words: Vec<nz.model.speech.TimelineWord> = []
+    let t: i64 = 300000
+    for take in 0..takes.len {
+        let source = t
+        for (sentence, pause) in takes[take] {
+            for text in std.text.split(sentence, " ") {
+                words.push(nz.model.speech.TimelineWord {
+                    start_us: t,
+                    end_us: t + 280000,
+                    text: " $text",
+                    probability: 0.9,
+                    clip_id: "clip-$take",
+                    asset_id: "reel-$take",
+                    source_start_us: t - source,
+                })
+                t += 380000
+            }
+            t += pause - 100000
+        }
+    }
+    words
+}
+
+/// What Whisper large-v3-turbo-q5_0 recognised in tmp-test/reel-1..3.mp4, misheard words and full stops after unfinished
+/// attempts included.
+priv fn reel() -> Vec<nz.model.speech.TimelineWord> {
+    let takes: Vec<Vec<(str, i64)>> = [
+        [
+            ("Dneska vám ukážu, jak natočit.", 900000),
+            ("Dneska vám ukážu, jak natočit video.", 1100000),
+            ("Dneska vám ukážu, jak natočit video za 10 minut.", 2400000),
+            ("Ehm, nejdžív potřebujete dobrý mikrofon.", 800000),
+        ],
+        [
+            ("Mikrofon vejte co nejblíž k puse.", 2200000),
+            ("Jakoby, potom rešíte světlo z oka.", 900000),
+            ("Kamera musí stát.", 1000000),
+            ("Kamera musí stát pevně na stativu.", 800000),
+        ],
+        [
+            ("Prostě, hotové video nachrajte na Instagram a TikTok.", 2600000),
+            ("Celé to zabere 10 minut.", 1200000),
+            ("Napište mi do komentáře, co chcete vidět díšně.", 600000),
+        ],
+    ]
+    timeline(takes)
+}
+
+priv fn none() -> Map<str, str> { Map.new<str, str>() }
+
+/// Sentences 900 ms apart, in one take.
+priv fn one(sentences: [str]) -> nz.analysis.Retakes { nz.analysis.retakes(spoken(sentences), none()) }
+
+/// Sentences in one take, each followed by its pause in microseconds.
+priv fn paced(sentences: [(str, i64)]) -> nz.analysis.Retakes {
+    let takes: Vec<Vec<(str, i64)>> = [sentences.to_vec()]
+    nz.analysis.retakes(timeline(takes), none())
+}
+
+priv fn spoken(sentences: [str]) -> Vec<nz.model.speech.TimelineWord> {
+    let take: Vec<(str, i64)> = []
+    for s in sentences { take.push((s.clone(), 900000)) }
+    let takes: Vec<Vec<(str, i64)>> = [take]
+    timeline(takes)
+}
+
+priv fn texts(group: nz.analysis.RetakeGroup) -> Vec<(str, bool)> {
+    group.sentences.map { a => (a.text.clone(), a.complete) }
+}
+
+priv fn ranges(list: [(u64, u64)]) -> Vec<nz.analysis.Between> {
+    let out: Vec<nz.analysis.Between> = []
+    for (from, to) in list { out.push(between(from, to)) }
+    out
+}
+
+priv fn reasons(found: nz.analysis.Retakes) -> Vec<str> { found.review.map { r => r.reason.clone() } }
+
+priv fn kept(found: nz.analysis.Retakes) -> Vec<(u64, str)> { found.groups.map { g => (g.keep, g.why.clone()) } }
+
+priv fn deletes(found: nz.analysis.Retakes, from: u64, to: u64) -> bool {
+    found.suggested_delete.find_index({ d => overlap(d, from, to) }).is_some()
+}
+
+test "the_reel_takes_give_two_restarted_sentences_and_three_leading_fillers" {
+    let words = reel()
+    let found = nz.analysis.retakes(words, none())
+    assert found.groups.len() == 2
+    assert texts(found.groups[0]) == [
+        ("Dneska vám ukážu, jak natočit.", false),
+        ("Dneska vám ukážu, jak natočit video.", false),
+        ("Dneska vám ukážu, jak natočit video za 10 minut.", true),
+    ]
+    assert found.groups[0].keep == 2 && found.groups[0].delete == ranges([(0, 4), (5, 10)])
+    assert texts(found.groups[1]) == [("Kamera musí stát.", false), ("Kamera musí stát pevně na stativu.", true)]
+    assert found.groups[1].keep == 1 && found.groups[1].delete == ranges([(37, 39)])
+    assert found.fillers.map { f => (f.from, f.to, f.text.clone()) } ==
+        [(20, 20, "Ehm,"), (31, 31, "Jakoby,"), (46, 46, "Prostě,")]
+    assert found.review.is_empty()
+    assert found.suggested_delete == ranges([(0, 10), (20, 20), (31, 31), (37, 39), (46, 46)])
+    let kept = found.groups[0].sentences[2]
+    assert kept.from == 11 && kept.to == 19
+    assert kept.start_us == words[11].start_us && kept.end_us == words[19].end_us
+    assert std.json.encode(found.groups[1].delete) == "[[37,39]]"
+}
+
+test "a_whole_sentence_said_twice_keeps_the_second" {
+    let found = one(["Kamera musí stát pevně na stativu.", "Kamera musí stát pevně na stativu."])
+    assert found.groups.len() == 1
+    assert found.groups[0].sentences.map { a => a.complete } == [true, true]
+    assert found.groups[0].keep == 1 && found.groups[0].delete == ranges([(0, 5)])
+}
+
+priv const CLEAN: str = "Kamera musí stát pevně na stativu."
+
+/// A pause of 350 ms more after the word `after` of the second take.
+priv fn paused(after: u64, text: str) -> nz.analysis.Retakes {
+    let words = spoken([CLEAN, text.clone()])
+    for i in 6 + after + 1..words.len() {
+        words[i].start_us += 350000
+        words[i].end_us += 350000
+    }
+    nz.analysis.retakes(words, none())
+}
+
+/// The best take stays, not the last: a whole one, then the one without stumbles, then without pauses mid-sentence;
+/// between equal takes the latest.
+test "the_best_take_is_kept_and_says_why" {
+    let found = one([CLEAN, "Kamera musí stát stát pevně na stativu."])
+    assert kept(found) == [(0, "no filler words or stutters")]
+    assert found.groups[0].sentences.map { a => a.stutters } == [0, 1]
+    assert found.suggested_delete == ranges([(6, 12)])
+    found = one([CLEAN, "Kamera musí, ehm, stát pevně na stativu."])
+    assert kept(found) == [(0, "no filler words or stutters")]
+    assert found.groups[0].sentences[1].fillers == 1
+    // A filler that opens a take goes cleanly before it, so it does not count against the take.
+    found = one([CLEAN, "Ehm, kamera musí stát pevně na stativu."])
+    assert kept(found) == [(1, "latest of equal takes")]
+    // A whole take is better than a clean one that stops early.
+    found = one(["Kamera musí stát.", "Kamera musí stát stát pevně na stativu."])
+    assert kept(found) == [(1, "only whole take")]
+    // A pause mid-sentence breaks a take up; one after a comma does not.
+    found = paused(2, CLEAN)
+    assert kept(found) == [(0, "no pauses mid-sentence")]
+    assert found.groups[0].sentences.map { a => a.pauses } == [0, 1]
+    assert kept(paused(2, "Kamera musí stát, pevně na stativu.")) == [(1, "latest of equal takes")]
+}
+
+test "an_unfinished_last_attempt_keeps_the_complete_one_before_it" {
+    let found = one([CLEAN, "Kamera musí stát.", "Celé to zabere deset minut."])
+    assert found.groups.len() == 1
+    assert texts(found.groups[0]) == [("Kamera musí stát pevně na stativu.", true), ("Kamera musí stát.", false)]
+    assert found.groups[0].keep == 0 && found.groups[0].delete == ranges([(6, 8)])
+    // A last attempt only a word shorter is still complete: the creator's latest take stays.
+    assert one(["Kamera musí stát pevně na stativu, jo.", CLEAN]).groups[0].keep == 1
+}
+
+test "sentences_that_only_open_alike_are_not_retakes" {
+    // The same opening several sentences later, and different sentences in a row.
+    let found = one([
+        "Dneska vám ukážu, jak natočit video.",
+        "Mikrofon dejte co nejblíž k puse.",
+        "Potom řešíte světlo z okna.",
+        "Dneska vám ukážu, jak natočit video.",
+        "Dneska vám ukážu, jak ho sestříhat.",
+        "Kamera musí stát pevně.",
+        "Kamera musí mít dobré světlo.",
+        "Tak jo.",
+        "Tak jo, jdeme na to.",
+    ])
+    assert found.groups.is_empty() && found.review.is_empty() && found.suggested_delete.is_empty()
+}
+
+test "a_negation_or_a_number_difference_is_named_and_not_deleted" {
+    let found = one([
+        "Kamera nemusí stát na stativu.",
+        "Kamera musí stát na stativu.",
+        "Celé to zabere 10 minut.",
+        "Celé to zabere 15 minut.",
+    ])
+    assert found.groups.is_empty() && found.suggested_delete.is_empty()
+    assert reasons(found) == [
+        "a negation differs: the earlier says \"nemusí\", the later \"musí\"",
+        "a number differs: the earlier says \"10\", the later \"15\"",
+    ]
+    assert found.review[1].sentences.map { a => a.from } == [10, 15]
+    // A negation the later attempt adds, and the same number written as a word.
+    found = one(["I do want to show it.", "I do not want to show it."])
+    assert found.review.len() == 1
+    assert found.review[0].reason.contains("the earlier says nothing, the later \"not\"")
+    found = one(["Celé to zabere deset minut.", "Celé to zabere 10 minut."])
+    assert found.groups.len() == 1 && found.review.is_empty()
+}
+
+/// Recognition writes an ellipsis at a pause too: what the speaker goes on with keeps its beginning.
+test "words_that_trail_off_go_only_when_they_are_said_again" {
+    let found = paced([
+        ("KDE's window manager is going to have...", 1000000),
+        ("Wayland support, I might be wrong about that.", 900000),
+        ("Whatever, I'll just...", 700000),
+        ("I'll just go live on your couch.", 900000),
+    ])
+    assert found.suggested_delete == ranges([(16, 17)])
+    assert reasons(found) == [TRAILS_OFF]
+    assert reviewed(found.review[0]) == ranges([(0, 6), (7, 14)])
+}
+
+/// Several attempts recognition wrote as one sentence do not win over the clean one for being longer.
+test "a_whole_take_wins_over_two_broken_ones_written_as_one_sentence" {
+    let found = paced([
+        ("And the same glaring contrasts between Ingen-", 900000),
+        (
+            "and the same glaring contrasts between indi indigence And the same glaring contrasts between i-",
+            1000000,
+        ),
+        ("and the same glaring contrasts between indigence and luxu-", 1600000),
+        ("And the same glaring contrasts between indigence and luxury.", 900000),
+    ])
+    assert found.groups.len() == 1
+    assert found.suggested_delete == ranges([(0, 30)])
+}
+
+/// Three attempts in one sentence with the last the shortest, and a last one that breaks off inside a word.
+test "the_whole_take_stays_when_the_last_one_is_shorter" {
+    let found = one(["Dneska vám ukážu jak natočit, dneska vám ukážu jak natočit, dneska vám ukážu."])
+    assert found.suggested_delete.find_index({ d => d.from == 0 && d.to >= 12 }).is_none()
+    found = one(["Dneska vám ukážu kameru.", "Dneska vám ukážu kame-", "Mikrofon dejte k puse."])
+    assert found.suggested_delete == ranges([(4, 7)])
+    found = one(["Dneska vám ukážu kameru…", "Dneska vám ukážu kamer-"])
+    assert found.suggested_delete == ranges([(4, 7)])
+    found = paced([
+        ("Dneska vám ukážu kameru…", 700000),
+        ("Ehm…", 700000),
+        ("Dneska vám, ehm, ukážu kameru.", 900000),
+        ("Mikrofon dejte blízko.", 900000),
+    ])
+    assert found.suggested_delete.find_index({ d => d.from == 0 }).is_none()
+    for sentences in [
+        ["Kamera musí stát pevně na stativu.", "Kamera musí stát na stativu ven-"],
+        ["Tohle auto automaticky brzdí.", "Tohle automaticky brzdí samo."],
+    ] {
+        assert one(sentences).suggested_delete.is_empty()
+    }
+}
+
+test "a_short_sentence_said_twice_a_question_and_a_later_word_of_its_own_are_not_cut" {
+    let different: Vec<Vec<(str, i64)>> = [
+        [("This is much.", 900000), ("This is much.", 900000)],
+        [("They didn't go to L.A.", 900000), ("They didn't go to San Francisco.", 900000)],
+        [("It is unit seven.", 900000), ("What is unit seven?", 900000)],
+        [
+            ("The nerve for the posterior third It's the big long word.", 1200000),
+            ("The nerve for the posterior third is the glostopharyngeal.", 900000),
+        ],
+    ]
+    for sentences in different { assert paced(sentences).suggested_delete.is_empty() }
+}
+
+/// Nearly the same sentences that say different things are for review, never deleted.
+test "a_different_word_or_a_sometimes_for_a_never_is_reviewed_not_deleted" {
+    let found = one([
+        "Tohle se nikdy nepovede.",
+        "Tohle se někdy nepovede.",
+        "Teď ukážu nastavení mikrofonu.",
+        "Teď ukážu nastavení kamery.",
+    ])
+    assert found.groups.is_empty() && found.suggested_delete.is_empty()
+    assert reasons(found) == [
+        "a negation differs: the earlier says \"nikdy\", the later \"někdy\"",
+        "a word differs: the earlier says \"mikrofonu\", the later \"kamery\"",
+    ]
+    // An attempt that stops inside its last word is still the start of the next one.
+    found = one(["Dneska vám ukážu, jak natoč", "Dneska vám ukážu, jak natočit video."])
+    assert found.groups.len() == 1 && found.groups[0].keep == 1
+    // A word only the earlier complete attempt says, in its middle or as its last word.
+    for (earlier, later, word) in [
+        ("Použijte ten malý klopový mikrofon venku.", "Použijte ten malý mikrofon venku.", "klopový"),
+        ("Použijte ten malý klopový mikrofon.", "Použijte ten malý mikrofon na rozhovory.", "klopový"),
+        ("Použijte ten malý mikrofon venku.", "Použijte ten malý mikrofon.", "venku"),
+    ] {
+        let lost = one([earlier.clone(), later.clone()])
+        assert lost.groups.is_empty() && lost.suggested_delete.is_empty()
+        assert reasons(lost) == ["only the earlier says \"$word\""]
+    }
+    // A word stuttered twice is said by the later attempt too: still a retake.
+    found = one(["Dneska vám ukážu ukážu jak natočit video.", "Dneska vám ukážu jak natočit video."])
+    assert found.review.is_empty() && found.groups.len() == 1 && found.groups[0].keep == 1
+    // The same word said again elsewhere is no stutter: "malý pokoj" is lost.
+    found = one([
+        "Použijte malý mikrofon jen pro malý pokoj bez ozvěny.",
+        "Použijte malý mikrofon jen pro pokoj bez ozvěny.",
+    ])
+    assert reasons(found) == ["only the earlier says \"malý\""]
+    // A stuttered word the later attempt leaves out altogether is lost too.
+    found = one([
+        "Tenhle malý mikrofon můžete používat venku venku i bez ochrany.",
+        "Tenhle malý mikrofon můžete používat i bez ochrany.",
+    ])
+    assert found.groups.is_empty() && found.review.len() == 1
+    assert found.review[0].reason.contains("only the earlier says \"venku\"")
+}
+
+/// Recognition often puts no full stop between attempts said in one breath. Only an attempt the next one says all of again
+/// is given up; one that goes on differently is for review.
+test "restarts_inside_one_sentence_keep_the_last_attempt" {
+    let found = one([
+        "Co mi třeba přijde je, co mi třeba přijde je, že má dobrý zvuk.",
+        "Protože jsem si uvědomil, že jsem měl Protože jsem si uvědomil, že jsem měl malý Protože jsem si uvědomil, že mi zmizela úzkost.",
+        "Ptám se, jestli s ním pracuješ, jestli tě baví, jestli za něj platíš.",
+        "Mám rád černou kávu a mám rád černou čokoládu.",
+    ])
+    assert found.groups.len() == 2
+    assert texts(found.groups[0]) ==
+        [("Co mi třeba přijde je,", false), ("co mi třeba přijde je, že má dobrý zvuk.", true)]
+    assert found.groups[0].keep == 1 && found.groups[0].delete == ranges([(0, 4)])
+    assert texts(found.groups[1]) == [
+        ("Protože jsem si uvědomil, že jsem měl", false),
+        ("Protože jsem si uvědomil, že jsem měl malý Protože jsem si uvědomil, že mi zmizela úzkost.", true),
+    ]
+    assert found.suggested_delete == ranges([(0, 4), (14, 20)])
+    let reviewed: Vec<Vec<str>> = found.review.map { r => r.sentences.map { a => a.text.clone() } }
+    assert reviewed == [
+        ["Protože jsem si uvědomil, že jsem měl malý", "Protože jsem si uvědomil, že mi zmizela úzkost."],
+        ["Mám rád černou kávu a", "mám rád černou čokoládu."],
+    ]
+    // A word said only in the earlier attempt keeps it for review too.
+    let dropped = one(["Použijte ten malý klopový mikrofon, použijte ten malý mikrofon."])
+    assert dropped.groups.is_empty() && dropped.suggested_delete.is_empty()
+    assert dropped.review.len() == 1
+}
+
+priv fn reviewed(r: nz.analysis.Review) -> Vec<nz.analysis.Between> { r.sentences.map { a => between(a.from, a.to) } }
+
+/// A repeated clause adds a review pair and deletes nothing that was not deleted without it.
+test "a_repeated_end_of_a_sentence_deletes_nothing_more" {
+    // The clause trails off, but the sentence after it says less, so the stand is said only here.
+    let found = one(["Teď ukážu nastavení, kamera musí stát pevně na stativu…", "Kamera musí stát pevně."])
+    assert found.suggested_delete.is_empty()
+    assert reasons(found) == ["repeats the end of the previous sentence"]
+    assert reviewed(found.review[0]) == ranges([(3, 8), (9, 12)])
+    // The second sentence is already an attempt of the first: one attempt removed, no second report.
+    found = one([
+        "Teď ukážu nastavení, kamera musí stát pevně na stativu.",
+        "Teď ukážu nastavení, kamera musí stát pevně.",
+        "Kamera musí stát pevně.",
+    ])
+    assert found.groups.len() == 1 && found.groups[0].delete == ranges([(9, 15)])
+    assert found.suggested_delete == ranges([(9, 15)])
+    assert found.review.is_empty()
+    // A sentence already in a review pair is not reported again for its last clause.
+    found = one([
+        "Teď ukážu nastavení, kamera musí stát pevně na stativu.",
+        "Teď ukážu nastavení, kamera nemusí stát pevně na stativu.",
+        "Kamera nemusí stát pevně na stativu.",
+    ])
+    assert found.suggested_delete.is_empty()
+    assert found.review.len() == 1 && reviewed(found.review[0]) == ranges([(0, 8), (9, 17)])
+    // The second sentence qualifies the claim the first one rejects: both stay whole.
+    let qualified = "Kamera musí stát pevně na stativu jen při dlouhé expozici."
+    found = one(["Nevěř tomu, že kamera musí stát pevně na stativu.", qualified.clone()])
+    assert found.groups.is_empty() && found.suggested_delete.is_empty()
+    assert found.review.len() == 1
+    found = one(["Spousta lidí na internetu tvrdí, že kamera musí stát pevně na stativu.", qualified])
+    assert found.groups.is_empty() && found.suggested_delete.is_empty()
+    assert reasons(found) == ["repeats the end of the previous sentence"]
+    assert reviewed(found.review[0]) == ranges([(5, 11), (12, 21)])
+}
+
+priv fn stands(gaps: [i64; 3]) -> Vec<nz.model.speech.TimelineWord> {
+    let out: Vec<nz.model.speech.TimelineWord> = []
+    let texts: Vec<str> = ["Kamera", "ehm", "stojí", "pevně."]
+    let t: i64 = 0
+    for i in 0..4u64 {
+        if i > 0 { t += gaps[i - 1] }
+        out.push(nz.model.speech.TimelineWord {
+            start_us: t,
+            end_us: t + 300000,
+            text: texts[i].clone(),
+            probability: 0.9,
+            clip_id: "clip",
+            asset_id: "take",
+            source_start_us: t,
+        })
+        t += 300000
+    }
+    out
+}
+
+/// A filler said straight into the word after it, or straight after the word before it, cannot be cut without a piece of
+/// that word, so it stays; one with a little silence on both sides goes, and a neighbour that goes with it needs no
+/// silence.
+test "a_filler_without_silence_next_to_a_word_it_leaves_is_not_cut" {
+    let clean = CLEAN_CUT_GAP_US
+    assert nz.analysis.retakes(stands([clean, clean, 100000]), none()).suggested_delete == ranges([(1, 1)])
+    assert nz.analysis.retakes(stands([clean, clean - 1, 100000]), none()).suggested_delete.is_empty()
+    assert nz.analysis.retakes(stands([0, 200000, 100000]), none()).suggested_delete.is_empty()
+    assert nz.analysis.retakes(stands([200000, 0, 100000]), none()).fillers.is_empty()
+
+    // A cut is there already.
+    let glued = stands([200000, 0, 100000])
+    glued[2].clip_id = "next"
+    assert nz.analysis.retakes(glued, none()).suggested_delete == ranges([(1, 1)])
+}
+
+test "what_is_said_only_between_or_before_the_attempts_stays" {
+    for middle in ["Kameru Sony.", "Mikrofon Rode.", "To nejde."] {
+        let found = one(["Dneska si ukážeme kameru.", middle.clone(), "Dneska si ukážeme kameru a stativ na cesty."])
+        assert !deletes(found, 4, 5)
+    }
+    let found = one([
+        "Dneska vám ukážu mikrofon, který používám rok.",
+        "Dneska vám ukážu mikrofon.",
+        "Ukážu mikrofon.",
+        "Dneska vám ukážu mikrofon a kameru Sony na cesty.",
+    ])
+    assert !deletes(found, 0, 6)
+}
+
+/// Recognition ends a sentence at a pause, so the pieces between two attempts can say the opposite of the last one.
+test "a_piece_with_another_number_or_without_the_negation_stays" {
+    for (first, middle, last) in [
+        (
+            "Tenhle mikrofon stojí jen",
+            "stojí jen 5 tisíc korun.",
+            "Tenhle mikrofon stojí jen 3 tisíc korun a hraje skvěle.",
+        ),
+        (
+            "This camera is",
+            "this camera is good for beginners.",
+            "This camera is not good for beginners but professionals love it.",
+        ),
+        (
+            "With this app you",
+            "you have no limit on length.",
+            "With this app you have a limit on length and it costs money.",
+        ),
+        (
+            "Honestly this is",
+            "is worth the money.",
+            "Honestly this is not worth the money unless you film every day.",
+        ),
+        ("In this video I", "I use a tripod.", "In this video I never use a tripod because it takes too long."),
+        (
+            "This camera is",
+            "good for beginners.",
+            "This camera is not good for beginners but professionals love it.",
+        ),
+        (
+            "For this video you",
+            "you need a big light.",
+            "For this video you don't need a big light because the window is enough.",
+        ),
+        ("Na tohle video", "velké světlo.", "Na tohle video nepotřebuješ velké světlo a stačí ti okno."),
+        ("This lens costs", "hundred dollars.", "This lens costs 3 hundred dollars and it is worth it."),
+        ("Tenhle týden", "vyšla GPT-6.", "Tenhle týden vyšla GPT-62 a lidi jsou nadšení."),
+    ] {
+        let found = one([first.clone(), middle.clone(), last.clone()])
+        let before = std.text.split(first, " ").len()
+        assert !deletes(found, before, before + std.text.split(middle, " ").len() - 1)
+    }
+}

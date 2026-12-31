@@ -1,0 +1,86 @@
+/// What the tabs of Learn my style have in common.
+namespace nz.ui.learn
+
+/// How much room a tab has at most, without the dialog's edges, title and tabs.
+@derive(Copy) struct Room { w: f32, h: f32 }
+
+/// The title of a dialog with its gap.
+const HEAD: f32 = 44.0
+/// A footer of one line with the gap over it.
+pub const FOOT: f32 = 73.0
+/// What says how a row fared.
+const SIDE: f32 = 196.0
+
+const SMALL: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED }
+
+/// The title of a dialog `w` wide inside its edges, with × at its right.
+pub fn titled(mut u: nz.ui.kit.Ui<nz.ui.Msg>, title: str, key: str, w: f32, move close: nz.ui.Msg) {
+    u.stack("dialog-head", w: .Fill, h: .Px(HEAD)) { mut u =>
+        u.label(title, size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT)
+        u.put("$key-at", nz.ui.kit.Spot { x: w - 24.0, y: -4.0, w: 32.0, h: 32.0 }, nz.ui.kit.Lay {}) { mut u => u.icon_button(key, "Close", nz.ui.icons.X, move close, round: true) }
+    }
+}
+
+/// The line over a dialog's buttons, what they do said at the left.
+@inline
+pub fn foot(mut u: nz.ui.kit.Ui<nz.ui.Msg>, note: str, buttons: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    u.col("dialog-foot", w: .Fill, pad: nz.ui.kit.Edges { top: 24.0 }) { mut u =>
+        u.shape("foot-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.08))
+        u.row("foot-in", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 16.0 }) { mut u =>
+            u.label(note, nz.ui.kit.Type { fit: .Wrap, ..SMALL })
+            buttons(mut u)
+        }
+    }
+}
+
+/// How much more a footer takes than `FOOT` when its note wraps beside buttons with these words.
+pub fn foot_more(mut u: nz.ui.kit.Ui<nz.ui.Msg>, note: str, w: f32, buttons: Vec<str>) -> f32 {
+    if note == "" { return 0.0 }
+    let room = w
+    for i in 0..buttons.len() { room -= u.width_of(buttons[i], weight: if i + 1 == buttons.len() { .Semibold } else { .Medium }) + 36.0 }
+    std.num.max<f32>(0.0, u.mixed_h([nz.ui.kit.Stretch { text: note.clone() }], std.num.max<f32>(room, 60.0), size: 12.0, line: 15.0) - 32.0)
+}
+
+/// Why something was not learned, in two lines at most.
+fn warning(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str, w: f32) {
+    u.row("warning", w: .Px(w), gap: 6.0) { mut u =>
+        u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 14.0, ink: nz.ui.kit.WARN) }
+        u.two_lines(text, w - 20.0, size: 12.0)
+    }
+    u.tip(text)
+}
+
+fn good(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str) {
+    u.row("good", gap: 6.0, align: .Center) { mut u => u.icon(nz.ui.icons.CHECK, size: 14.0, ink: nz.ui.kit.OK); u.label(text, size: 12.0, tabular: true, max_w: SIDE - 20.0) }
+}
+
+/// A row's phase and percentage while learning works on it; none while the bar can only say it is working.
+pub fn running(mut u: nz.ui.kit.Ui<nz.ui.Msg>, phase: Option<str>, progress: f64, label: str, w: f32) {
+    u.col("running", w: .Px(w), gap: 6.0) { mut u =>
+        u.row("phase", w: .Fill, gap: 8.0) { mut u =>
+            u.label(phase ?? "Starting", size: 12.0, fit: .Cut)
+            if progress > 0.0 { u.label(nz.ui.style_text.percent(progress), nz.ui.kit.Type { tabular: true, ..SMALL }) }
+        }
+        u.progress("bar", label, progress)
+    }
+}
+
+/// Why a job failed, under what it was about.
+fn failure(mut u: nz.ui.kit.Ui<nz.ui.Msg>, message: Option<str>) {
+    u.row("failure", w: .Fill, gap: 6.0, pad: nz.ui.kit.Edges { top: 16.0 }) { mut u =>
+        u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 14.0, ink: nz.ui.kit.DANGER) }
+        u.label(nz.ui.plain.text(message ?? "Learning failed."), size: 12.0, fit: .Wrap)
+    }
+}
+
+/// How far the row at `index` of `of` is: a job's progress is over all of them.
+fn part_of(j: Option<nz.app.api.JobEvent>, index: u64, of: u64) -> f64 { if j is .Some(x) { std.num.clamp<f64>(x.progress.to_f64() * of.to_f64() - index.to_f64(), 0.0, 1.0) } else { 0.0 } }
+
+/// EDIT.md as something would make it, to read and select.
+pub fn edit_md(mut u: nz.ui.kit.Ui<nz.ui.Msg>, says: str, text: str, h: f32) {
+    u.col("edit-md-at", w: .Fill, gap: 6.0) { mut u =>
+        u.says(says)
+        u.label("EDIT.md, the style the AI will follow", SMALL)
+        u.text_area("edit-md-preview", "EDIT.md", text, nz.ui.kit.AreaLook { size: 12.5, line: 19.375, mono: true, h, radius: 12.0, read_only: true, from_start: true, pad: nz.ui.kit.Edges { top: 16.0, right: 16.0, bottom: 16.0, left: 16.0 }, fill: nz.ui.kit.black(0.25) }, []) { _t => .Do(.Nothing) }
+    }
+}

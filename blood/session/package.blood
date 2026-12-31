@@ -1,0 +1,5 @@
+Package {
+    name: "nz.session"
+    version: "0.1.0"
+    deps: [Dep { name: "nz.model", caps: [] }, Dep { name: "nz.serde", caps: [] }, Dep { name: "nz.sys", allow_ffi: true }, Dep { name: "nz.unicode", caps: [] }]
+}

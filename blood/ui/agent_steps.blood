@@ -1,0 +1,357 @@
+/// What the AI panel says of an agent's work: the conversation it shows, with its steps, choices, jobs and answers. The
+/// conversation is saved with the project's chats as the React app writes it.
+namespace nz.ui.agent_steps
+
+/// `Retrying`: it failed while the agent still works, which may yet do it another way. `Skipped`: the agent only wanted to
+/// look at something and went on without it. `Failed`: the turn is over and nothing made up for it.
+@derive(nz.serde.Serde, Copy, Eq, Show) pub enum Status { Running, Done, Retrying, Skipped, Failed, Stopped, Interrupted }
+
+@derive(nz.serde.Serde, Eq, Show) pub struct Step { pub id: str, pub title: str, pub status: Status, pub detail: Option<str> }
+
+@derive(nz.serde.Serde, Eq, Show) pub struct Choice { pub label: str, pub detail: Option<str> }
+
+/// A message of the user. `at`: when it was sent, in ms.
+@derive(nz.serde.Serde, Eq, Show) pub struct Sent {
+    pub text: str
+    pub context: Option<str>
+    @nz.serde.Serde(skip: true) pub at: Option<i64>
+    @nz.serde.Serde(skip: true, default: true) pub attachments: Vec<nz.app.attachments.Attachment>
+    @nz.serde.Serde(skip: true) pub task: Option<nz.mcp.known.Task>
+}
+
+/// Words of the agent. `ended`: a tool call the panel does not show came after them, so its next words are a new message.
+@derive(nz.serde.Serde, Eq, Show) pub struct Said { pub text: str, @nz.serde.Serde(skip: true, default: true) pub ended: bool }
+
+@derive(nz.serde.Serde, Eq, Show) pub struct Steps { pub steps: Vec<Step> }
+
+@derive(nz.serde.Serde, Eq, Show) pub struct Options { pub id: str, pub question: Option<str>, pub options: Vec<Choice>, pub chosen: Option<str> }
+
+/// What a run did.
+@derive(nz.serde.Serde, Eq, Show) pub struct Run {
+    pub label: str
+    /// It changed the project, so Undo has something to take back.
+    @nz.serde.Serde(default: true) pub changed: bool
+    @nz.serde.Serde(default: true) pub stopped: bool
+    pub changes: Option<Vec<nz.session.summary.RunChange>>
+    pub run_id: Option<str>
+    /// It cut something a recap can show.
+    @nz.serde.Serde(default: true) pub cut: bool
+    /// It was taken back, here, with the editor's Undo or by the agent, and not made again since.
+    @nz.serde.Serde(skip: true, default: true) pub undone: bool
+}
+
+/// What went wrong with a turn. `retry`: the message that failed after the agent had begun answering, for Try again, with
+/// what was attached to it.
+@derive(nz.serde.Serde, Eq, Show) pub struct Problem {
+    pub code: Code
+    pub message: str
+    @nz.serde.Serde(skip: true) pub retry: Option<str>
+    @nz.serde.Serde(skip: true, default: true) pub retry_attachments: Vec<nz.app.attachments.Attachment>
+    @nz.serde.Serde(skip: true) pub retry_task: Option<nz.mcp.known.Task>
+}
+
+/// What went wrong, so the panel can say what to do next. `SessionGone`: the chat cannot go on, as the agent no longer has the
+/// conversation or it grew longer than ChatGPT can read.
+@derive(nz.serde.Serde, Copy, Eq, Show) pub enum Code {
+    @nz.serde.Serde(rename: "NOT_INSTALLED") NotInstalled
+    @nz.serde.Serde(rename: "NOT_SIGNED_IN") NotSignedIn
+    @nz.serde.Serde(rename: "USAGE_LIMIT") UsageLimit
+    @nz.serde.Serde(rename: "PLAN_UNAVAILABLE") PlanUnavailable
+    @nz.serde.Serde(rename: "AGENT_FAILED") AgentFailed
+    @nz.serde.Serde(rename: "SESSION_GONE") SessionGone
+}
+
+pub fn Code.of(c: nz.agent.ErrorCode) -> Code { match c { .NotSignedIn => .NotSignedIn, .UsageLimit => .UsageLimit, .PlanUnavailable => .PlanUnavailable, .AgentFailed => .AgentFailed, .SessionGone => .SessionGone } }
+
+/// One thing of a conversation, in the order they came.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(tag: "kind")
+pub enum Item {
+    User(Sent)
+    Agent(Said)
+    Steps(Steps)
+    Options(Options)
+    Run(Run)
+    Stopped
+    Team(nz.ui.agent_team.Team)
+    Looks(nz.ui.agent_team.Looks)
+    Error(Problem)
+}
+
+/// Bookkeeping calls the user does not need to see as steps.
+pub fn is_hidden(tool: str) -> bool { tool == "begin_run" || tool == "end_run" || tool == "job" }
+
+/// The tool an agent offers choices with; the panel shows them as buttons, not as a step.
+pub const OFFER: str = "suggest_options"
+priv const SEARCHING: str = "Searching the web"
+priv const IMPORTING: str = "Importing media"
+
+/// Tool names as the agent reports them: `mcp__nuzky__get_state` (Claude) or `nuzky.get_state` (Codex, OpenCode and Gemini).
+pub fn tool_name(raw: str) -> str {
+    let name = if raw.starts_with("mcp__nuzky__") { "${raw[12..raw.len()]}" } else { raw.clone() }
+    if name.starts_with("nuzky.") || name.starts_with("nuzky/") { "${name[6..name.len()]}" } else { name }
+}
+
+priv const TITLES: [(str, str); 68] = [
+    ("get_guide", "Reading the guide"), ("get_state", "Read the project"), ("get_transcript", "Read the transcript"), ("get_cuts", "Read the cuts"), ("transcribe", "Transcribing"),
+    ("apply_edits", "Editing"), ("edit_transcript", "Cutting by the transcript"), ("rough_cut", "Making the rough cut"), ("choose_take", "Switching to another take"), ("correct_words", "Correcting words"),
+    ("apply_zooms", "Adding zooms"), ("zoom_on_clicks", "Zooming on clicks"), ("apply_motion", "Adding motion"), ("cut_to_beats", "Cutting to the beat"), ("build_captions", "Adding captions"),
+    ("text_styles", "Looking through text styles"), ("translate_captions", "Translating the captions"), ("get_chapters", "Reading the chapters"), ("propose_chapters", "Suggesting chapters"), ("inspect_frames", "Checking frames"),
+    ("activity", "Scanning picture and sound"), ("get_waveform", "Listening to the sound"), ("import_media", "Importing media"), ("relink_media", "Relinking missing media"), ("add_sticker", "Adding a sticker"),
+    ("search_sounds", "Looking for sounds"), ("generate_sound", "Making a sound with ChatGPT"), ("add_sound", "Adding a sound"), ("mix_sound", "Mixing the sound"), ("find_broll", "Looking for B-roll"),
+    ("add_youtube_video", "Getting a video from YouTube"), ("export_video", "Exporting"), ("export_timeline", "Exporting for another editor"), ("export_thumbnail", "Exporting the cover"), ("inspect_thumbnail", "Checking the cover"),
+    ("undo_run", "Undoing its changes"), ("undo_to", "Restoring a version"), ("list_history", "Reading the versions"), ("resolve_recovery", "Recovering the project"), ("web_search", "Searching the web"),
+    ("import_web_image", "Getting a picture from the web"), ("inspect_image", "Looking at a picture"), ("clip_metadata", "Reading when and where clips were shot"), ("frame_sheet", "Looking through a clip"), ("quiet_point", "Finding a quiet spot to cut"),
+    ("describe_clip", "Describing a clip"), ("track_object", "Following an object"), ("follow_object", "Keeping something in the frame"), ("split_voice", "Splitting the voice from the background"), ("enhance_clip", "Enhancing a clip"),
+    ("mark_object", "Cutting out an object"), ("add_speech", "Reading a commentary aloud"), ("segment_subject", "Cutting out the subject"), ("reframe", "Following the face"), ("propose_reels", "Suggesting reels"),
+    ("make_reels", "Making reels"), ("measure_template", "Measuring another video's edit"), ("use_template", "Using a template"), ("list_templates", "Looking through the templates"), ("save_template", "Saving a template"),
+    ("get_style", "Reading your style"), ("change_style", "Changing your style"), ("set_cut_level", "Changing how tightly to cut"), ("list_plugins", "Looking through plugins"), ("plugin_gallery", "Looking in the gallery"),
+    ("list_speech_models", "Comparing the caption models"), ("run_plugin", "Running a plugin"), ("save_plugin", "Saving a plugin"),
+]
+
+priv const ANALYSES: [(str, str); 10] = [
+    ("silences", "Finding pauses"), ("loudness", "Measuring loudness"), ("scenes", "Finding scene changes"), ("still", "Finding where nothing moves"), ("fillers", "Finding filler words"),
+    ("retakes", "Finding retakes"), ("emphasis", "Finding sentences to zoom"), ("thumbnail_frames", "Finding frames for a cover"), ("covered_faces", "Finding covered faces"), ("beats", "Finding the beat"),
+]
+
+/// Calls that only look at what is there: without one the agent knows less, and the user still has everything.
+priv const LOOKS: [str; 17] = [
+    "get_guide", "get_state", "get_transcript", "get_cuts", "get_chapters", "get_style", "get_waveform", "quiet_point", "inspect_frames", "inspect_image", "inspect_thumbnail", "frame_sheet", "text_styles", "clip_metadata",
+    "list_history", "list_plugins", "list_speech_models",
+]
+
+priv const JOBS: [(str, str); 10] = [
+    ("sound", "Making a sound"), ("transcription", "Transcribing"), ("export", "Exporting"), ("activity", "Scanning picture and sound"), ("analysis", "Analysing"),
+    ("reframe", "Following the face"), ("matte", "Finding the person"), ("segment", "Finding the person"), ("describe", "Describing a clip"), ("track", "Following an object"),
+]
+
+priv fn named(all: [(str, str)], id: str) -> Option<str> {
+    for p in all { if p.0 == id { return .Some(p.1.clone()) } }
+    .None
+}
+
+/// What a job of `kind` an agent started does.
+pub fn job_title(kind: str) -> str { named(JOBS, kind) ?? "Working" }
+
+/// A field of what a tool was asked, as text.
+priv fn asked(input: Option<nz.serde.Value>, key: str) -> Option<str> {
+    let .Some(v) = input else { return .None }
+    let .Some(field) = v.get(key) else { return .None }
+    if field.as_str() is .Some(t) { .Some("$t") } else { .None }
+}
+
+priv fn listed(input: Option<nz.serde.Value>, key: str) -> Option<Vec<nz.serde.Value>> {
+    let .Some(v) = input else { return .None }
+    let .Some(field) = v.get(key) else { return .None }
+    if field is .List(all) { .Some(all.clone()) } else { .None }
+}
+
+/// A short step title for a tool call, from what it was asked; tools from elsewhere keep their own name, as words.
+pub fn step_title(raw: str, input: Option<nz.serde.Value>) -> str {
+    let name = tool_name(raw)
+    if name == "analyze" { return named(ANALYSES, asked(input, "kind") ?? "") ?? "Analysing the video" }
+    if named(TITLES, name) is .Some(title) { return title }
+    let plain = if name.starts_with("mcp__") { "${name[5..name.len()]}" } else { name }
+    let words = ""
+    for c in plain.chars() { let n: u32 = c; if n == 95 || n == 32 || n >= 9 && n <= 13 { if !words.ends_with(" ") { words.push(" ") } } else { words.push_char(c) } }
+    let all = "${words.trim()}"
+    if all == "" { return all }
+    let first = all.next_grapheme(0)
+    "${nz.unicode.to_uppercase(all[0..first])}${all[first..all.len()]}"
+}
+
+/// The site of an address: "www.cleevio.com" of "https://www.cleevio.com/blog".
+fn host(url: str) -> Option<str> {
+    let at = url.find("://") catch { std.NotFound { .. } => return .None }
+    if at == 0 { return .None }
+    let end = at + 3
+    while end < url.len() && url.byte(end) != 47u8 && url.byte(end) != 63u8 && url.byte(end) != 35u8 { end += 1 }
+    let own = "${url[at + 3..end]}"
+    if (try own.rfind("@")) is .Ok(i) { own = "${own[i + 1..own.len()]}" }
+    let usual = match std.text.lower("${url[0..at]}") { "http" => ":80", "https" => ":443", _ => "" }
+    if usual != "" && own.ends_with(usual) { own = "${own[0..own.len() - usual.len()]}" }
+    if own == "" { .None } else { .Some(std.text.lower(own)) }
+}
+
+/// The name of a file at the end of its path.
+pub fn base_name(path: str) -> str {
+    let from: u64 = 0
+    for i in 0..path.len() { if path.byte(i) == 47u8 || path.byte(i) == 92u8 { from = i + 1 } }
+    "${path[from..path.len()]}"
+}
+
+/// The detail worth showing next to a step: which frames, which file, what it searched for.
+pub fn step_detail(raw: str, input: Option<nz.serde.Value>) -> Option<str> {
+    match tool_name(raw) {
+        "web_search" => if asked(input, "query") is .Some(q) { .Some(q) } else if asked(input, "url") is .Some(u) { host(u) } else { .None }
+        "import_web_image" => if asked(input, "url") is .Some(u) { host(u) } else { .None }
+        "track_object" => asked(input, "words")
+        "inspect_frames" => {
+            let all = listed(input, "times_us")?
+            let shown: Vec<str> = []
+            for i in 0..std.num.min<u64>(4, all.len()) { shown.push(nz.ui.time.format_time((all[i].as_f64() ?? 0.0).to_i64(), false)) }
+            .Some("${std.text.join(shown, " · ")}${if all.len() > 4 { " …" } else { "" }}")
+        }
+        "export_video" | "export_thumbnail" => if asked(input, "path") is .Some(p) { .Some(base_name(p)) } else { .None }
+        "apply_edits" => { let n = (listed(input, "edits")?).len(); .Some(if n == 1 { "1 change" } else { "$n changes" }) }
+        "import_media" => { let all = listed(input, "paths")?; if all.len() == 1 { if all[0].as_str() is .Some(p) { .Some(base_name("$p")) } else { .None } } else { .Some("${all.len()} files") } }
+        _ => .None
+    }
+}
+
+/// A tool call as its events tell of it; `input` is left out of updates that say nothing new about it.
+pub struct Call { pub id: str, pub name: str, pub status: nz.agent.ToolStatus, pub input: Option<nz.serde.Value> }
+
+/// A step's status as the agent reports it, but one that ends once Stop was pressed was cut short: its job stops first and
+/// answers as if it were done.
+priv fn status_of(c: Call, stopping: bool) -> Status {
+    if stopping && !(c.status is .Running) { return .Stopped }
+    match c.status {
+        .Running => .Running
+        .Done => .Done
+        .Failed => { let name = tool_name(c.name); for l in LOOKS { if l == name { return .Skipped } }; .Retrying }
+    }
+}
+
+/// The same work done again: any later call of the kind makes up for a failed one, but an import only for its own file.
+priv fn same_work(a: Step, b: Step) -> bool { a.title == b.title && (a.title != IMPORTING || a.detail == b.detail) }
+
+/// Where the items after the user's last message start.
+pub fn turn_start(items: [Item]) -> u64 {
+    let n = items.len()
+    for i in 0..n { if items[n - 1 - i] is .User(_) { return n - i } }
+    0
+}
+
+/// The conversation with a tool call's news. A call is one step for as long as it lasts, also when something else was shown
+/// meanwhile, and a failed one goes once the agent has done the same work after all. A step still running stays where it is
+/// when the user sent another message meanwhile.
+pub fn with_call(mut items: Vec<Item>, call: Call, stopping: bool = false) {
+    let from = turn_start(items.view_of())
+    let status = status_of(call, stopping)
+    let detail = step_detail(call.name, call.input)
+    let step = Step { id: call.id.clone(), title: step_title(call.name, call.input), status, detail: detail.clone() }
+    let known = false
+    for i in 0..items.len() {
+        let .Steps(s) = items[i] else { continue }
+        let at: Option<u64> = s.steps.find_index { x => x.id == call.id && (i >= from || x.status is .Running) }
+        let .Some(k) = at else { continue }
+        known = true
+        if call.input is .None { step.title = s.steps[k].title.clone() }
+        if detail is .None { step.detail = s.steps[k].detail.clone() }
+        let next = s.steps.clone()
+        for x in mut next { if x.id == call.id { x = step.clone() } }
+        items[i] = .Steps(Steps { steps: move next })
+    }
+    if !known {
+        let last = items.len()
+        let more: Option<Vec<Step>> = if last > 0 { if items[last - 1] is .Steps(s) { .Some(s.steps.clone()) } else { .None } } else { .None }
+        if move more is .Some(all) { all.push(step.clone()); items[last - 1] = .Steps(Steps { steps: move all }) } else { items.push(.Steps(Steps { steps: [step.clone()] })) }
+    }
+    if !(status is .Done) { return }
+    let kept: Vec<Item> = []
+    let i: u64 = 0
+    for it in std.mem.take(mut items) {
+        if it is .Steps(s) {
+            let left: Vec<Step> = []
+            for x in s.steps { if !((x.status is .Retrying || x.status is .Skipped && i >= from) && same_work(x, step)) { left.push(x.clone()) } }
+            if left.len() == s.steps.len() { kept.push(it.clone()) } else if left.len() > 0 { kept.push(.Steps(Steps { steps: move left })) }
+        } else { kept.push(it.clone()) }
+        i += 1
+    }
+    items = move kept
+}
+
+/// The steps once the turn is over: what still ran ends as `running`, and what the agent never made up for has failed.
+pub fn settle(mut items: Vec<Item>, running: Status) {
+    for i in 0..items.len() {
+        let .Steps(s) = items[i] else { continue }
+        let next = s.steps.clone()
+        for x in mut next { if x.status is .Running { x.status = running } else if x.status is .Retrying { x.status = if running is .Stopped { .Stopped } else { .Failed } } }
+        if next != s.steps { items[i] = .Steps(Steps { steps: move next }) }
+    }
+}
+
+/// A row of the list of steps: `times` steps in a row that are the same.
+@derive(Eq, Show) pub struct Row { pub step: Step, pub times: u64 }
+
+/// Steps that did not work out keep their own rows.
+priv fn apart(s: Status) -> bool { s is .Retrying | .Skipped | .Failed }
+
+/// The steps as rows: the same step several times in a row is one that says how many times; one that did not work keeps its
+/// own. Every search shows what it searched for, so only a repeat of the same search joins its row. Calls can run side by
+/// side, so the row runs until every one of them is done.
+pub fn grouped(steps: [Step]) -> Vec<Row> {
+    let rows: Vec<Row> = []
+    for s in steps {
+        let n = rows.len()
+        let joins = n > 0 && rows[n - 1].step.title == s.title && !apart(rows[n - 1].step.status) && !apart(s.status) && !(s.title == SEARCHING && rows[n - 1].step.detail != s.detail)
+        if !joins { rows.push(Row { step: s.clone(), times: 1 }); continue }
+        let last = rows[n - 1].step.status
+        let status: Status = if last is .Running || s.status is .Running { .Running } else if last is .Stopped || s.status is .Stopped { .Stopped } else if last is .Interrupted || s.status is .Interrupted { .Interrupted } else { s.status }
+        rows[n - 1] = Row { step: Step { id: rows[n - 1].step.id.clone(), status, title: s.title.clone(), detail: s.detail.clone() }, times: rows[n - 1].times + 1 }
+    }
+    rows
+}
+
+/// What a row of `grouped` says beside its title: that it did not simply go through, as its icon alone would not say it.
+pub fn row_detail(r: Row) -> Option<str> {
+    match r.step.status {
+        .Retrying => .Some("Didn't work yet")
+        .Skipped => .Some("Skipped")
+        .Failed => .Some("Didn't work")
+        .Stopped => .Some("Stopped")
+        .Interrupted => .Some("Interrupted")
+        _ => if r.times > 1 { .Some("${r.times} times") } else { r.step.detail.clone() }
+    }
+}
+
+/// The question and the choices an agent offers, None when what it sent holds none.
+pub fn offered(id: str, input: Option<nz.serde.Value>) -> Option<Options> {
+    let options: Vec<Choice> = []
+    for o in listed(input, "options")? {
+        let c = if o.as_str() is .Some(t) { Choice { label: "$t", detail: .None } } else { Choice { label: asked(.Some(o.clone()), "label") ?? "", detail: asked(.Some(o.clone()), "detail") } }
+        if c.label.trim() != "" { options.push(c) }
+    }
+    if options.is_empty() { .None } else { .Some(Options { id: id.clone(), question: asked(input, "question"), options, chosen: .None }) }
+}
+
+/// Where Copy stands after each of the agent's finished replies, by the item it follows, with all the agent wrote there as
+/// Markdown.
+pub fn replies(items: [Item]) -> Vec<(u64, str)> {
+    let found: Vec<(u64, str)> = []
+    let turn: Vec<str> = []
+    let at: Option<u64> = .None
+    for i in 0..items.len() {
+        match items[i] {
+            .User(_) => { if at is .Some(k) { found.push((k, std.text.join(turn, "\n\n"))) }; turn.clear(); at = .None }
+            .Agent(s) => { turn.push(s.text.clone()); at = .Some(i) }
+            .Options(o) => {
+                let lines: Vec<str> = []
+                if o.question is .Some(q) && q != "" { lines.push(q.clone()) }
+                for c in o.options { lines.push("- ${c.label}${if c.detail is .Some(d) && d != "" { ": $d" } else { "" }}") }
+                turn.push(std.text.join(lines, "\n"))
+                at = .Some(i)
+            }
+            .Run(_) | .Stopped => if at is .Some(_) { at = .Some(i) }
+            _ => ()
+        }
+    }
+    if at is .Some(k) { found.push((k, std.text.join(turn, "\n\n"))) }
+    found
+}
+
+/// A chat's title: its first message, or the names of what was attached to it.
+pub fn chat_title(first: Sent) -> str {
+    let from = if first.text != "" { first.text.clone() } else { std.text.join([a.name.clone() for a in first.attachments], ", ") }
+    let flat = ""
+    for w in nz.unicode.split_whitespace(from) { if flat != "" { flat.push(" ") }; flat.push(w) }
+    first_chars(flat, 120)
+}
+
+priv fn first_chars(s: str, most: u64) -> str {
+    let n: u64 = 0
+    let at: u64 = 0
+    while at < s.len() && n < most { at = s.next_grapheme(at); n += 1 }
+    "${s[0..at]}"
+}

@@ -1,0 +1,431 @@
+/// Help improve Nuzky: what the person allowed Nuzky to send its author, collected and sent. Nothing goes out while both are
+/// off, except a report the person sends themselves. Events wait in files in Nuzky's data folder and go to account.nuzky.app
+/// in batches, with a random id of this install and never the account. Problems and usage carries what went wrong and what
+/// was used, without typed text, the names of the project and its files, folders or secrets. AI conversations carries the
+/// person's messages in the AI panel and what the agent answered and called, never what the tools gave back, which holds the
+/// transcript and frames.
+namespace nz.app.telemetry
+
+priv const SERVER: str = "https://account.nuzky.app/api/telemetry"
+priv const SECOND_NS: u64 = 1_000_000_000
+/// How often the waiting events are queued and the queue is sent; the first time a minute after starting.
+priv const ROUND_NS: u64 = 600 * SECOND_NS
+priv const FIRST_ROUND_NS: u64 = 60 * SECOND_NS
+/// How long the start event waits for the window and the preview to say what it records.
+priv const START_WAIT_NS: u64 = 10 * SECOND_NS
+priv const TIMEOUT_MS: u64 = 20_000
+priv const ERRORS_PER_LAUNCH: u64 = 50
+priv const ACTIONS_KEPT: u64 = 15
+priv const STARTING: str = "Nuzky is still starting. Try again in a moment."
+priv const UNREACHABLE: str = "Nuzky couldn't reach its server. Check your connection and try again."
+priv const UNREADABLE_CHOICES: str = "Nuzky can't read your privacy choices, so it shares nothing and leaves them as they are. Check that its data folder can be read, then restart Nuzky."
+
+@derive(nz.serde.Serde, Default, Eq, Show)
+@nz.serde.Serde(default: true)
+struct Settings {
+    install: str = ""
+    problems: bool = false
+    conversations: bool = false
+    asked: bool = false
+    sent: u64 = 0
+}
+
+/// What Settings › Privacy and the question after an update show.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub struct TelemetryStatus {
+    pub problems: bool
+    pub conversations: bool
+    /// The person answered the question, sharing or not, so it never asks by itself again.
+    pub asked: bool
+    /// Events sent from this install since it last deleted what it shared.
+    pub sent: u64
+}
+
+@derive(Default)
+struct Sharing {
+    /// `init` has run.
+    begun: bool = false
+    dir: str = ""
+    settings: Settings
+    version: str = ""
+    system: str = ""
+    events: Vec<nz.serde.Value>
+    actions: Vec<str>
+    usage: Map<str, u64>
+    errors: u64 = 0
+    last_error: str = ""
+    started: bool = false
+    /// The window asked how the last run ended, which says whether it crashed or ended for an update.
+    booted: bool = false
+    /// The newest queue file's time, so no two of this process share a name.
+    stamp: u64 = 0
+    /// The privacy choices could not be read at start: nothing is shared and the file is never written this run.
+    unreadable: bool = false
+}
+
+/// What keeping events takes.
+pub bundle Keeping = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Process }
+
+/// Runs `use` once `init` has made what it works on. Nothing in it may log: the log calls in.
+fn with<R>(state: nz.app.State, use: (mut Sharing) -> R from { use }) -> Option<R> {
+    if state.sharing.with({ m => m.is_poisoned() }) || !state.sharing.with_mutex({ mut s => s.begun }) { return .None }
+    .Some(state.sharing.with_mutex(use))
+}
+
+fn server(state: nz.app.State) -> str { "${state.servers.telemetry ?? SERVER}" }
+
+/// When the first round is and how long until each next one.
+priv fn rounds(state: nz.app.State) -> (u64, u64) {
+    if state.servers.telemetry.is_some() && state.servers.telemetry_round_ms is .Some(n) { (n * 1_000_000, n * 1_000_000) } else { (FIRST_ROUND_NS, ROUND_NS) }
+}
+
+/// Before anything logs, so a bug at start counts. `version` is this Nuzky's with the commit it was built from.
+pub fn init(state: nz.app.State, version: str)
+    needs { std.sys.Fs, std.sys.Random, std.Log, nz.sys.Notices, nz.sys.Vars, nz.sys.Machine, nz.model.edit.Ids } {
+    let dir = nz.session.files.join(nz.session.store.data_dir(), "telemetry")
+    let read = try nz.session.read_settings<Settings>(nz.session.files.join(dir, "settings.json"), "Your privacy choices")
+    let unreadable = read.is_err()
+    let settings = if read is .Ok(s) { s.clone() } else { Settings {} }
+    if !is_id(settings.install) { settings.install = new_install() }
+    let made = Sharing { begun: true, dir, settings, version: version.clone(), events: [], actions: [], usage: Map.new<str, u64>(), unreadable }
+    state.sharing.with_mutex({ mut s => { s = made } })
+}
+
+priv fn is_id(install: str) -> bool { (try std.Uuid.parse(install)).is_ok() }
+
+fn new_install() -> str needs { std.sys.Random } { (std.Uuid.v4() ?? std.Uuid.nil()).text() }
+
+/// What sending takes.
+pub bundle Sending = {
+    nz.app.diagnostics.Logging, std.Log, std.sys.Threads, nz.sys.Http, nz.sys.Vars, nz.sys.Machine, nz.app.diagnostics.AskComputer,
+}
+
+/// Starts sending, on a thread that goes on until `State.end`.
+pub fn start(state: nz.app.State) -> Option<std.sys.Thread<()>> needs { Sending } {
+    let system = nz.app.feedback.system()
+    let _ = with(state, { mut s => { s.system = system.clone() } })
+    match move std.sys.Thread.spawn(state.share(), .{ name: .Some("telemetry") }, { move given => run(move given) }) {
+        .Ok(thread) => .Some(move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            nz.app.State.release(move arg)
+            .None
+        }
+    }
+}
+
+priv fn run(move state: nz.app.State) needs { Sending } {
+    let began = std.sys.Clock.now()
+    let (first, every) = rounds(state)
+    let wait = std.num.min(first, START_WAIT_NS)
+    forget_lessons(state)
+    while !(known(state) && nz.app.diagnostics.graphics_known(state)) && std.sys.Clock.now() - began < wait {
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    let facts = nz.app.diagnostics.facts(state, nz.app.diagnostics.AskComputer.computer())
+    let _ = with(state, { mut s =>
+        s.reload()
+        s.record_start(facts)
+        s.write()
+    })
+    let passed = std.sys.Clock.now() - began
+    let going = state.goes_on(std.num.max(first, passed) - passed)
+    while going {
+        nz.app.rest.wait(state)
+        let sent = nz.app.jobs.catching<nz.app.State, ()>("telemetry", state.share(), { move w => w.answer({ move given => round(move given) }) })
+        let _ = sent.is_ok()
+        going = state.goes_on(every)
+    }
+    nz.app.State.release(move state)
+}
+
+priv fn round(move state: nz.app.State) needs { Sending } {
+    send_round(state, nz.app.diagnostics.AskComputer.computer())
+    nz.app.State.release(move state)
+}
+
+priv fn known(state: nz.app.State) -> bool { with(state, { mut s => s.booted }) ?? true }
+
+/// Quitting queues what waits; it goes with the next start.
+pub fn quit(state: nz.app.State) needs { Keeping } { let _ = with(state, { mut s => s.queue(.None) }) }
+
+/// The window took the note of an update, so the start event can say whether the last run crashed.
+pub fn booted(state: nz.app.State) { let _ = with(state, { mut s => { s.booted = true } }) }
+
+fn object(move fields: Vec<(str, nz.serde.Value)>) -> nz.serde.Value {
+    let out = nz.serde.Sorted.new<nz.serde.Value>()
+    for (name, value) in move fields { out.insert(move name, move value) }
+    .Object(out)
+}
+
+fn text(t: str) -> nz.serde.Value { .Text(t.clone()) }
+
+fn event(kind: str, move data: nz.serde.Value) -> nz.serde.Value needs { std.sys.Clock } {
+    object([("kind", text(kind)), ("at", text(std.time.format_rfc3339(std.sys.Clock.wall()))), ("data", move data)])
+}
+
+/// `text` cut to `chars` characters.
+fn capped(text: str, chars: u64) -> str {
+    let at: u64 = 0
+    let left = chars
+    while at < text.len() {
+        if left == 0 { return text[0..at].clone() }
+        at += 1
+        while at < text.len() && (text.byte(at) & 0xC0) == 0x80 { at += 1 }
+        left -= 1
+    }
+    text.clone()
+}
+
+/// The same, saying that something is missing.
+fn cap(text: str, chars: u64) -> str {
+    let kept = capped(text, chars)
+    if kept.len() < text.len() { "$kept…" } else { kept }
+}
+
+fn tenths(seconds: f64) -> nz.serde.Value { nz.serde.Value.from_f64(std.f64.round(seconds * 10.0) / 10.0) }
+
+/// An action's name and what it did, without its numbers: `import 3 files` counts as `import # files`.
+fn usage_key(action: str) -> str {
+    let words: Vec<str> = []
+    for word in nz.unicode.split_whitespace(action) {
+        if word.contains("=") { continue }
+        words.push(if std.bytes.of_str(word).any({ b => std.text.is_ascii_digit(b) }) { "#" } else { "$word" })
+    }
+    std.text.join(words, " ").replace(",", "")
+}
+
+/// `text` without the names of the projects opened since starting or drawn on Home and of their files.
+pub fn forget(state: nz.app.State, text: str) -> str {
+    let out = text.clone()
+    if state.names.with({ m => m.is_poisoned() }) { return out }
+    let names = state.names.with_mutex({ mut names => names.clone() })
+    for name in names { if out.contains(name) { out = out.replace(name, "…") } }
+    out
+}
+
+/// Text from an error, a bug or a report, without typed text, folders, secrets or the names of the projects and files.
+fn clean(state: nz.app.State, text: str) -> str { forget(state, nz.app.diagnostics.scrub(text)) }
+
+/// What the person wrote or the agent answered, as it was but for paths, secrets and the names of the projects and files.
+fn clean_said(state: nz.app.State, text: str) -> str { forget(state, nz.app.diagnostics.hide_folders(text)) }
+
+/// Every log record at info or above: actions, which say what was used, and errors.
+fn log(state: nz.app.State, level: std.log.Level, target: str, said: str) needs { Keeping } {
+    if target == "action" {
+        let action = nz.app.diagnostics.scrub(said)
+        let _ = with(state, { mut s => s.acted(action) })
+    } else if level is .Error && target != "panic" && target != "job" {
+        let message = cap(clean(state, said), 2000)
+        let _ = with(state, { mut s => s.failed(target, said, message) })
+    }
+}
+
+fn Sharing.acted(mut s: Sharing, action: str) {
+    if s.actions.len() == ACTIONS_KEPT { let _ = s.actions.remove(0) ?? "" }
+    if s.settings.problems {
+        let key = usage_key(action)
+        let before = s.usage.get(key) ?? 0
+        s.usage.insert(key, before + 1)
+    }
+    s.actions.push(action.clone())
+}
+
+fn Sharing.failed(mut s: Sharing, target: str, said: str, message: str) needs { Keeping } {
+    if !s.settings.problems || s.errors == ERRORS_PER_LAUNCH || s.last_error == said { return }
+    s.errors += 1
+    s.last_error = said.clone()
+    s.events.push(event("error", object([("source", text(target)), ("message", text(message)), ("actions", s.acts())])))
+    s.write()
+}
+
+fn Sharing.acts(s: Sharing) -> nz.serde.Value { nz.app.diagnostics.texts(s.actions) }
+
+/// A bug that ended a thread, queued at once, as the app may end with it.
+pub fn panic(state: nz.app.State, thread: str, location: str, message: str) needs { Keeping } {
+    let said = cap(clean(state, message), 2000)
+    let _ = with(state, { mut s =>
+        if s.settings.problems {
+            let data = object([("thread", text(thread)), ("location", text(location)), ("message", text(said)), ("actions", s.acts())])
+            s.events.push(event("panic", data))
+            s.queue(.None)
+        }
+    })
+}
+
+/// The project's name and its files' names, so neither the log nor anything sent names them, even a report sent with sharing
+/// off. Every project opened since starting counts.
+pub fn forget_names(state: nz.app.State, project: nz.model.Project) { remember(state, names_of(project)) }
+
+/// The name of a video that is in no project, such as one the style is learned from, kept out of the same.
+pub fn forget_file(state: nz.app.State, path: str) { remember(state, file_names(path)) }
+
+/// The names of the videos the style was learned from, which the AI reads with it, kept out of the same.
+fn forget_lessons(state: nz.app.State) needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    let lessons = nz.session.files.join(nz.engine.files.parent(nz.mcp.style.style_path()), "style/evidence")
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(lessons) ?? [] {
+        if !entry.name.ends_with(".json") { continue }
+        let bytes = std.sys.Fs.read(nz.session.files.join(lessons, entry.name)) catch { std.sys.IoError { .. } => continue }
+        let lesson = nz.serde.parse(bytes) ?? nz.serde.Value.Null
+        for key in ["title", "recording", "cut"] {
+            if lesson.text(key) is .Some(name) { for one in file_names(name) { names.push(one.clone()) } }
+        }
+    }
+    remember(state, names)
+}
+
+fn names_of(project: nz.model.Project) -> Vec<str> {
+    let names: Vec<str> = [project.name.clone()]
+    for timeline in project.timelines { if !unnamed(timeline.name) { names.push(timeline.name.clone()) } }
+    if project.template is .Some(template) { for name in file_names(template.name) { names.push(name.clone()) } }
+    for asset in project.assets {
+        names.push(asset.name.clone())
+        for name in file_names(asset.path) { names.push(name.clone()) }
+    }
+    names
+}
+
+/// A timeline nobody named, such as Timeline 2, says nothing.
+priv fn unnamed(name: str) -> bool {
+    if !name.starts_with("Timeline ") { return false }
+    std.bytes.of_str(name["Timeline ".len()..name.len()]).all({ b => std.text.is_ascii_digit(b) })
+}
+
+/// A file's name with and without its extension.
+fn file_names(path: str) -> Vec<str> {
+    let .Some(name) = nz.engine.files.file_name(path) else { return [] }
+    let dot = name.rfind(".") ?? 0
+    ["$name", if dot == 0 { "$name" } else { "${name[0..dot]}" }]
+}
+
+/// Longest first, so a file's whole name goes before a shorter name inside it.
+fn remember(state: nz.app.State, names: Vec<str>) {
+    if state.names.with({ m => m.is_poisoned() }) { return }
+    state.names.with_mutex({ mut known =>
+        for name in names { if chars_in(name) >= 3 { known.push(name.clone()) } }
+        known.sort()
+        known.dedup()
+        known.sort_by({ (a: str, b: str) -> Ordering => b.len().cmp(a.len()) })
+    })
+}
+
+priv fn chars_in(text: str) -> u64 {
+    let n: u64 = 0
+    for b in std.bytes.of_str(text) { if (b & 0xC0) != 0x80 { n += 1 } }
+    n
+}
+
+/// Every project in the projects folder and its files' names, for a report, whose log may name any of them.
+priv fn library_names() -> Vec<str> needs { std.sys.Fs, std.Log, nz.sys.Vars, nz.sys.Machine } {
+    let dir = nz.session.store.projects_dir()
+    let names: Vec<str> = []
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        let ending = ".${nz.session.store.EXTENSION}"
+        if !entry.name.ends_with(ending) { continue }
+        if (try nz.session.store.load(nz.session.files.join(dir, entry.name))) is .Ok(project) { for name in names_of(project) { names.push(name.clone()) } }
+        names.push(entry.name[0..entry.name.len() - ending.len()].clone())
+    }
+    names
+}
+
+/// A job that ended. A failed one adds the project's file formats, which `files` reads, so call it from a thread that may
+/// wait, not under a lock.
+pub fn job(state: nz.app.State, kind: str, status: str, seconds: f64, error: Option<str>, files: () -> Vec<str>) needs { std.sys.Clock } {
+    if !(with(state, { mut s => s.settings.problems }) ?? false) { return }
+    let data: Vec<(str, nz.serde.Value)> = [("kind", text(kind)), ("status", text(status)), ("seconds", tenths(seconds))]
+    if status == "failed" {
+        let lines: Vec<str> = []
+        for line in files() { lines.push(clean(state, line)) }
+        data.push(("error", text(cap(clean(state, error ?? ""), 2000))))
+        data.push(("files", nz.app.diagnostics.texts(lines)))
+    }
+    let _ = with(state, { mut s =>
+        let whole = data.clone()
+        if status == "failed" { whole.push(("actions", s.acts())) }
+        s.events.push(event("job", object(whole)))
+    })
+}
+
+pub fn status(state: nz.app.State) -> TelemetryStatus {
+    with(state, { mut s => s.status() }) ?? TelemetryStatus { problems: false, conversations: false, asked: true, sent: 0 }
+}
+
+fn Sharing.status(s: Sharing) -> TelemetryStatus {
+    TelemetryStatus { problems: s.settings.problems, conversations: s.settings.conversations, asked: s.settings.asked, sent: s.settings.sent }
+}
+
+/// Runs `use`, or fails before `init` has run.
+priv fn ready<R>(state: nz.app.State, use: (mut Sharing) -> Result<R, nz.model.Error>) -> R fails { nz.model.Error } {
+    let .Some(made) = with(state, use) else { fail nz.model.Error.new(STARTING) }
+    made?
+}
+
+/// The answer to the question, or a switch in Settings › Privacy. What waits of one turned off is dropped.
+pub fn set(state: nz.app.State, problems: bool, conversations: bool) -> TelemetryStatus needs { Keeping } fails { nz.model.Error } {
+    ready(state, { mut s => try s.choose(problems, conversations) })?
+}
+
+fn Sharing.choose(mut s: Sharing, problems: bool, conversations: bool) -> TelemetryStatus needs { Keeping } fails { nz.model.Error } {
+    s.readable()?
+    s.reload()
+    s.settings.problems = problems
+    s.settings.conversations = conversations
+    s.settings.asked = true
+    if !problems { s.usage.clear() }
+    let settings = s.settings.clone()
+    s.events.retain({ e => allowed(settings, e) })
+    let queue = nz.session.files.join(s.dir, "queue")
+    if s.on() { drop_disallowed(queue, s.settings) } else { std.sys.Fs.remove_tree(queue) ?? () }
+    s.save()?
+    s.status()
+}
+
+/// Don't share: the question does not come back by itself.
+pub fn not_now(state: nz.app.State) needs { Keeping } fails { nz.model.Error } { ready(state, { mut s => try s.decline() })? }
+
+fn Sharing.decline(mut s: Sharing) needs { Keeping } fails { nz.model.Error } {
+    s.readable()?
+    s.reload()
+    s.settings.asked = true
+    s.save()?
+}
+
+/// Deletes everything this install sent from the server, then goes on as a new install with both off.
+pub fn delete(state: nz.app.State) -> TelemetryStatus needs { Keeping, nz.sys.Http } fails { nz.model.Error } {
+    let install = ready(state, { mut s => try s.install() })?
+    if !(post("${server(state)}/delete", object([("install", text(install))])) is .Sent) { fail nz.model.Error.new(UNREACHABLE) }
+    ready(state, { mut s => try s.start_over() })?
+}
+
+fn Sharing.install(s: Sharing) -> str fails { nz.model.Error } {
+    s.readable()?
+    s.settings.install.clone()
+}
+
+fn Sharing.start_over(mut s: Sharing) -> TelemetryStatus needs { Keeping } fails { nz.model.Error } {
+    s.settings = Settings { install: new_install(), asked: true }
+    s.events.clear()
+    s.usage.clear()
+    std.sys.Fs.remove_tree(nz.session.files.join(s.dir, "queue")) ?? ()
+    std.sys.Fs.remove_tree(nz.session.files.join(s.dir, "sent")) ?? ()
+    s.save()?
+    s.status()
+}
+
+/// Where the newest batches sent are kept, as they went.
+pub fn sent_dir(state: nz.app.State) -> str fails { nz.model.Error } {
+    let .Some(dir) = with(state, { mut s => nz.session.files.join(s.dir, "sent") }) else { fail nz.model.Error.new(STARTING) }
+    dir
+}
+
+/// The bug report, sent at once to Nuzky's author whether or not Problems and usage is on: the person asked.
+pub fn send_report(state: nz.app.State, report: str, description: str)
+    needs { Keeping, std.Log, nz.sys.Http, nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    remember(state, library_names())
+    let said = object([("text", text(cap(clean(state, report), 60_000))), ("description", text(cap(description, 4000)))])
+    let events: Vec<nz.serde.Value> = [event("report", said)]
+    let .Some(body) = with(state, { mut s => s.envelope(s.version, events) }) else { fail nz.model.Error.new(STARTING) }
+    if !(post(server(state), body) is .Sent) { fail nz.model.Error.new(UNREACHABLE) }
+    let _ = with(state, { mut s => s.sent(events) })
+}

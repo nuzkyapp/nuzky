@@ -1,0 +1,461 @@
+/// The commands that change one clip of a project file, or only show what the change would make of it.
+namespace nz.cli
+
+/// The arguments of a command that are left to read.
+struct Args { all: Vec<str>, at: u64 = 0 }
+
+fn Args.of(all: [str]) -> Args { Args { all: all.to_vec() } }
+
+fn Args.next(mut a: Args) -> Option<str> {
+    if a.at >= a.all.len() { return .None }
+    a.at += 1
+    .Some(a.all[a.at - 1].clone())
+}
+
+/// The next one, or a failure that says `why`.
+fn Args.need(mut a: Args, why: str) -> str fails { nz.model.Error } { a.next() ?? fail failed(why) }
+
+/// The value of a choice written as in the MCP tools, one of `names`.
+fn named<T: std.Json>(what: str, name: Option<str>, names: str) -> T fails { nz.model.Error } {
+    let .Some(name) = name else { fail failed("--$what needs a name: $names") }
+    std.json.decode<T>(std.json.encode(name)) catch { std.json.Bad { .. } => fail failed("Unknown $what $name; use $names") }
+}
+
+priv fn is_a_share(x: f32) -> bool { x >= 0.0 && x <= 1.0 }
+
+/// Sets, changes or removes the chroma key of one clip in the project file.
+fn Setup.chroma_key(s: Setup, path: str, clip_id: str, rest: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let e = s.open_to_edit(path, .Write)?
+    let done = try s.key_clip(e, clip_id, rest)
+    Editing.close(move e)
+    done?
+}
+
+priv fn Setup.key_clip(s: Setup, e: Editing, clip_id: str, rest: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = e.project()?
+    let .Media(now) = known_clip(project, clip_id)?.content else { fail failed("Only video and image clips have a screen") }
+    let (color, strength, softness, spill): (Option<str>, f32, f32, f32) = match now.chroma_key {
+        .None => (.None, 0.5, 0.5, 0.5)
+        .Color { color, strength, softness, spill } => (.Some(color.clone()), strength, softness, spill)
+    }
+    let off = false
+    let args = Args.of(rest)
+    while args.next() is .Some(arg) {
+        match arg {
+            "off" => { off = true }
+            "auto" => { color = .None }
+            "--strength" => { strength = share_after(mut args, arg)? }
+            "--softness" => { softness = share_after(mut args, arg)? }
+            "--spill" => { spill = share_after(mut args, arg)? }
+            _ => {
+                if !arg.starts_with("#") { fail misused() }
+                let hue = nz.model.parse_color(arg)
+                if !nz.engine.key.has_hue([hue[0], hue[1], hue[2]]) { fail failed("$arg is too grey for a screen") }
+                color = .Some(arg.clone())
+            }
+        }
+    }
+    let key: nz.model.ChromaKey = if off { .None } else { .Color { color: s.screen_of(project, clip_id, color)?, strength, softness, spill } }
+    say(nz.mcp.json.plain_exponents(std.json.encode(key)))?
+    let _ = e.edit([nz.mcp.clip_update(clip_id, [("chromaKey", nz.mcp.json.of(key))])?])?
+    e.session.disconnect()?
+}
+
+priv fn share_after(mut args: Args, option: str) -> f32 fails { nz.model.Error } {
+    let value = number32(args.need("$option needs a number from 0 to 1")?)?
+    if !is_a_share(value) { fail failed("$option takes a number from 0 to 1") }
+    value
+}
+
+priv fn Setup.screen_of(s: Setup, project: nz.model.Project, clip_id: str, given: Option<str>) -> str needs { nz.mcp.Host } fails { nz.model.Error } {
+    if given is .Some(color) { return color.clone() }
+    let found = nz.engine.key.find_screen(s.cache, project, clip_id) catch { why => fail why.to_model() }
+    found ?? fail failed("No green or blue screen fills enough of the clip; give its colour as #rrggbb")
+}
+
+/// What `nuzky sound-effects` was asked to change.
+priv struct SoundAsked {
+    voice: Option<nz.model.VoiceEffectKind> = .None
+    strength: Option<f32> = .None
+    room: Option<nz.model.RoomKind> = .None
+    room_strength: Option<f32> = .None
+    equalizer: Option<nz.model.Equalizer> = .None
+    listen: Option<(str, str)> = .None
+}
+
+priv const VOICE_NAMES: str = "higher, lower, robot, telephone, megaphone, radio, off"
+priv const ROOM_NAMES: str = "echo, smallRoom, largeRoom, hall, off"
+
+priv fn or_none(move name: str) -> Option<str> { .Some(if name == "off" { "none" } else { name }) }
+
+priv fn sound_asked(rest: [str]) -> SoundAsked fails { nz.model.Error } {
+    let asked = SoundAsked {}
+    let args = Args.of(rest)
+    while args.next() is .Some(arg) {
+        match arg {
+            "--voice" => { asked.voice = .Some(named<nz.model.VoiceEffectKind>("voice", or_none(args.need("$arg needs $VOICE_NAMES")?), VOICE_NAMES)?) }
+            "--room" => { asked.room = .Some(named<nz.model.RoomKind>("room", or_none(args.need("$arg needs $ROOM_NAMES")?), ROOM_NAMES)?) }
+            "--strength" => { asked.strength = .Some(share_after(mut args, arg)?) }
+            "--room-strength" => { asked.room_strength = .Some(share_after(mut args, arg)?) }
+            "--equalizer" => {
+                let bass_db = band_after(mut args)?
+                let mid_db = band_after(mut args)?
+                asked.equalizer = .Some(nz.model.Equalizer { bass_db, mid_db, treble_db: band_after(mut args)? })
+            }
+            "--listen" => {
+                let before = args.need("$arg needs two .wav files")?
+                asked.listen = .Some((before, args.need("$arg needs two .wav files")?))
+            }
+            _ => fail misused()
+        }
+    }
+    asked
+}
+
+priv fn band_after(mut args: Args) -> f32 fails { nz.model.Error } {
+    let db = number32(args.need("--equalizer needs three numbers from -12 to 12: bass, mid and treble")?)?
+    if !(std.f32.abs(db) <= nz.model.MAX_EQUALIZER_DB) { fail failed("--equalizer takes decibels from -12 to 12") }
+    db
+}
+
+/// Changes the voice, the equalizer and the room of one clip in the project file, or only saves how it would sound.
+fn Setup.sound_effects(s: Setup, path: str, clip_id: str, rest: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let asked = sound_asked(rest)?
+    let e = s.open_to_edit(path, if asked.listen is .Some(_) { .ReadOnly } else { .Write })?
+    let done = try s.change_sound(e, path, clip_id, asked)
+    Editing.close(move e)
+    done?
+}
+
+priv fn Setup.change_sound(s: Setup, e: Editing, path: str, clip_id: str, asked: SoundAsked) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = e.project()?
+    let .Media(now) = known_clip(project, clip_id)?.content else { fail failed("Only clips with sound have sound effects") }
+    let fields: Vec<(str, nz.serde.Value)> = []
+    if asked.equalizer is .Some(equalizer) { fields.push(("equalizer", nz.mcp.json.of(equalizer))) }
+    if asked.voice.is_some() || asked.strength.is_some() {
+        let kind = asked.voice ?? now.voice_effect.kind
+        let kept = if kind == now.voice_effect.kind { now.voice_effect.strength } else { std.Default.default<nz.model.VoiceEffect>().strength }
+        fields.push(("voiceEffect", nz.mcp.json.of(nz.model.VoiceEffect { kind, strength: asked.strength ?? kept })))
+    }
+    if asked.room.is_some() || asked.room_strength.is_some() {
+        let kind = asked.room ?? now.room.kind
+        let kept = if kind == now.room.kind { now.room.strength } else { std.Default.default<nz.model.Room>().strength }
+        fields.push(("room", nz.mcp.json.of(nz.model.Room { kind, strength: asked.room_strength ?? kept })))
+    }
+    let edit = nz.mcp.clip_update(clip_id, fields)?
+    let after = project.clone()
+    let _ = after.apply(edit.clone())?
+    if asked.listen is .Some(files) {
+        check_output(path, files.0)?
+        s.export_alone(project, clip_id, files.0)?
+        check_output(path, files.1)?
+        s.export_alone(after, clip_id, files.1)?
+    } else {
+        let _ = e.edit([edit])?
+        e.session.flush()?
+    }
+    if after.clip(clip_id) is .Some(clip) && clip.content is .Media(m) {
+        say_value(nz.mcp.json.object([("voiceEffect", wide(m.voice_effect)), ("equalizer", wide(m.equalizer)), ("room", wide(m.room))]))?
+    }
+    e.session.disconnect()?
+}
+
+/// Exports the sound of one clip of `project` by itself, from its start until its room has rung out.
+priv fn Setup.export_alone(s: Setup, project: nz.model.Project, clip_id: str, out: str) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let alone = project.clone()
+    for track in mut alone.tracks {
+        track.clips.retain({ clip => clip.id == clip_id })
+        if track.clips.is_empty() { continue }
+        track.kind = .Audio
+        track.muted = false
+        for clip in mut track.clips {
+            clip.start_us = 0
+            clip.transition_in = .None
+        }
+    }
+    let options = nz.engine.export.ExportOptions { audio_only: true, replace_existing: true }
+    let cancel = std.sync.Atomic.new(false)
+    let _ = nz.engine.export.export(alone, s.cache, out, options, cancel, { _ => () }) catch { why => fail why.to_model() }
+}
+
+/// Marks an object in one clip in the project file and follows it, or shows the clip as recorded again.
+fn Setup.cutout(s: Setup, path: str, clip_id: str, rest: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let e = s.open_to_edit(path, .Write)?
+    let done = try s.cut_out(e, clip_id, rest)
+    Editing.close(move e)
+    done?
+}
+
+priv struct CutoutAsked { mode: str = "", at: Option<i64> = .None, add: Vec<nz.vision.frame.Point> = [], not: Vec<nz.vision.frame.Point> = [] }
+
+priv fn cutout_asked(rest: [str]) -> CutoutAsked fails { nz.model.Error } {
+    let asked = CutoutAsked {}
+    let args = Args.of(rest)
+    while args.next() is .Some(arg) {
+        match arg {
+            "keep" | "remove" | "off" => { asked.mode = arg.clone() }
+            "--at" => {
+                let given = args.need("$arg needs a value")?
+                let seconds = number(given) catch { why => fail why.context("--at takes seconds") }
+                asked.at = .Some(std.f64.round(seconds * 1e6).to_i64())
+            }
+            "--object" | "--not" => {
+                let .Some(point) = point_of(args.need("$arg needs a value")?) else { fail failed("$arg takes a point such as 0.5,0.4") }
+                if arg == "--object" { asked.add.push(point) } else { asked.not.push(point) }
+            }
+            _ => fail misused()
+        }
+    }
+    asked
+}
+
+priv fn point_of(text: str) -> Option<nz.vision.frame.Point> {
+    let .Ok(comma) = try text.find(",") else { return .None }
+    let x: Option<f32> = try number32(text[0..comma].clone())
+    let y: Option<f32> = try number32(text[comma + 1..text.len()].clone())
+    .Some(nz.vision.frame.Point { x: x?, y: y? })
+}
+
+priv fn Setup.cut_out(s: Setup, e: Editing, clip_id: str, rest: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let before = e.project()?
+    let (clip, asset) = nz.vision.object.clip_of(before, clip_id) catch { why => fail why.to_model() }
+    let asked = cutout_asked(rest)?
+    let cutout: nz.model.Cutout = if nz.engine.object.cutout_of(clip) is .Some(now) { now.to_owned() } else { .None }
+    if asked.mode == "off" {
+        cutout = .None
+    } else {
+        if asked.at is .Some(at) {
+            install_models(nz.vision.models.object())?
+            let mark = nz.vision.object.mark_at(clip, asset, at, asked.add, asked.not, s.cache) catch { why => fail why.to_model() }
+            cutout = nz.engine.object.with_mark(cutout, mark, nz.engine.object.near_us(asset))
+        }
+        let .Object { marks, remove } = cutout else { fail failed("Mark the object first with --at and --object") }
+        cutout = .Object { marks: marks.clone(), remove: if asked.mode.is_empty() { remove } else { asked.mode == "remove" } }
+    }
+    let project = e.keep([nz.mcp.clip_update(clip_id, [("cutout", nz.mcp.json.of(cutout))])?])?
+    s.prepare_mattes(project)?
+    let report: Option<nz.engine.object.Report> = if project.clip(clip_id) is .Some(made) { nz.engine.object.report(s.cache, project, made) } else { .None }
+    let told = if report is .Some(r) { nz.mcp.json.object([("unsure", in_seconds(r.unsure)), ("gone", in_seconds(r.gone))]) } else { nz.serde.Value.Null }
+    say_value(nz.mcp.json.object([("cutout", wide(cutout)), ("report", told)]))?
+}
+
+priv fn in_seconds(parts: Vec<(i64, i64)>) -> nz.serde.Value {
+    let all: Vec<nz.serde.Value> = []
+    for (from, to) in parts { all.push(nz.serde.Value.List([nz.serde.Value.Float(from.to_f64() / 1e6), nz.serde.Value.Float(to.to_f64() / 1e6)])) }
+    nz.serde.Value.List(all)
+}
+
+priv fn steadiness(rest: [str]) -> nz.model.Stabilize fails { nz.model.Error } {
+    if rest.len == 0 || rest.len == 1 && rest[0] == "smooth" { return .Smooth { strength: 0.5 } }
+    if rest.len == 1 && rest[0] == "tripod" { return .Tripod }
+    if rest.len == 1 && rest[0] == "off" { return .None }
+    let named = rest.len == 2 && rest[0] == "--strength" || rest.len == 3 && rest[0] == "smooth" && rest[1] == "--strength"
+    if !named { fail misused() }
+    let strength = number32(rest[rest.len - 1]) catch { why => fail why.context("--strength needs a number from 0 to 1") }
+    if !is_a_share(strength) { fail failed("--strength takes a number from 0 to 1") }
+    .Smooth { strength }
+}
+
+/// Stabilizes one video clip in the project file, or shows it as recorded again.
+fn Setup.stabilize(s: Setup, path: str, clip_id: str, rest: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let e = s.open_to_edit(path, .Write)?
+    let done = try s.steady(e, clip_id, rest)
+    Editing.close(move e)
+    done?
+}
+
+priv fn Setup.steady(s: Setup, e: Editing, clip_id: str, rest: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let how = steadiness(rest)?
+    let project = e.keep([nz.mcp.clip_update(clip_id, [("stabilize", nz.mcp.json.of(how))])?])?
+    s.prepare_mattes(project)?
+    let cameras = nz.engine.stabilize.Cameras.new(s.cache)
+    let result: Option<nz.engine.stabilize.Stabilized> = if project.clip(clip_id) is .Some(clip) { cameras.result(project, clip) } else { .None }
+    say_value(nz.mcp.json.object([("stabilize", wide(how)), ("result", wide(result))]))?
+}
+
+priv fn ease_asked(text: str) -> nz.model.Ease fails { nz.model.Error } {
+    if !text.contains(",") { return named<nz.model.Ease>("curve", .Some(text.clone()), "linear, easeIn, easeOut, smooth or x1,y1,x2,y2")? }
+    let handles: Vec<f32> = []
+    for part in text.split(",") {
+        handles.push(number32(nz.unicode.trim(part).to_owned()) catch { why => fail why.context("A curve is x1,y1,x2,y2") })
+    }
+    if handles.len() != 4 { fail failed("A curve is four numbers: x1,y1,x2,y2") }
+    .Curve(nz.model.Handles { x1: handles[0], y1: handles[1], x2: handles[2], y2: handles[3] })
+}
+
+/// Sets how one clip in the project file moves from one of its keyframes, or from all of them, to the next.
+fn Setup.curve(s: Setup, path: str, clip_id: str, keyframe: str, ease: str) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let ease = ease_asked(ease)?
+    let e = s.open_to_edit(path, .Write)?
+    let done = try bend(e, clip_id, keyframe, ease)
+    Editing.close(move e)
+    done?
+}
+
+priv fn bend(e: Editing, clip_id: str, keyframe: str, ease: nz.model.Ease) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let keyframes = known_clip(e.project()?, clip_id)?.keyframes.clone()
+    if keyframes.len() < 2 { fail failed("The clip needs two keyframes to move between") }
+    let moves = keyframes.len() - 1
+    let (first, end): (u64, u64) = (0, moves)
+    if keyframe != "all" {
+        let asked: Option<u64> = try whole(keyframe, std.u64.MAX)
+        let place = asked ?? 0
+        if place == 0 || place > moves { fail failed("The keyframe is all or a number from 1 to $moves") }
+        first = place - 1
+        end = place
+    }
+    for i in first..end { keyframes[i].ease = ease }
+    let _ = e.edit([.SetKeyframes { clip_id: clip_id.clone(), keyframes: keyframes.clone() }])?
+    e.session.disconnect()?
+    let eases: Vec<nz.serde.Value> = [wide(keyframes[i].ease) for i in 0..moves]
+    say_value(nz.mcp.json.object([("curves", nz.serde.Value.List(eases))]))?
+}
+
+/// Prints the masks of a video or image clip in the project file, or gives it others.
+fn Setup.clip_masks(s: Setup, path: str, clip_id: str, given: Option<str>) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let e = s.open_to_edit(path, if given is .Some(_) { .Write } else { .ReadOnly })?
+    let done = try mask_clip(e, clip_id, given)
+    Editing.close(move e)
+    done?
+}
+
+priv fn with_masks(t: nz.model.Transform, masks: nz.model.Masks) -> nz.model.Transform {
+    let out = t.clone()
+    out.masks = masks.clone()
+    out
+}
+
+priv fn mask_clip(e: Editing, clip_id: str, given: Option<str>) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let clip = known_clip(e.project()?, clip_id)?
+    let .Media(m) = clip.content else { fail failed("Only video and image clips have masks") }
+    let .Some(asked) = given else {
+        let shown = if clip.keyframes.is_empty() { m.transform.masks.clone() } else { clip.keyframes[0].transform.masks.clone() }
+        return say_value(nz.mcp.json.object([("masks", wide(shown.list))]))?
+    }
+    let masks = nz.model.Masks { list: [] }
+    if asked != "off" {
+        match nz.session.decoded<Vec<nz.model.Mask>>(std.bytes.of_str(given_text(asked)?)) {
+            .Ok(list) => { masks.list = list.clone() }
+            .Err(why) => fail failed(why).context("The masks are a JSON list")
+        }
+    }
+    let edits: Vec<nz.model.edit.EditCmd> = [nz.mcp.clip_update(clip_id, [("transform", nz.mcp.json.of(with_masks(m.transform, masks)))])?]
+    if !clip.keyframes.is_empty() {
+        let keyframes = clip.keyframes.clone()
+        for k in mut keyframes { k.transform.masks = masks.clone() }
+        edits.push(.SetKeyframes { clip_id: clip_id.clone(), keyframes })
+    }
+    let _ = e.edit(edits)?
+    e.session.disconnect()?
+    say_value(nz.mcp.json.object([("masks", wide(masks.list))]))?
+}
+
+/// Enhances one clip in the project file, shows its original again, or only compares one of its pictures.
+fn Setup.enhance(s: Setup, path: str, clip_id: str, rest: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let compares = rest.len > 0 && rest[0] == "--compare"
+    let e = s.open_to_edit(path, if compares { .ReadOnly } else { .Write })?
+    let done = try s.sharpen(e, path, clip_id, rest)
+    Editing.close(move e)
+    done?
+}
+
+priv fn Setup.sharpen(s: Setup, e: Editing, path: str, clip_id: str, rest: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let on = !(rest.len == 1 && rest[0] == "off")
+    let edit = nz.mcp.clip_update(clip_id, [("enhance", nz.mcp.json.flag(on))])?
+    let after = e.project()?
+    let _ = after.apply(edit.clone())?
+    let clip = known_clip(after, clip_id)?
+    let .Media(m) = clip.content else { fail failed("Only video and image clips can be enhanced") }
+    let .Some(found) = after.asset(m.asset_id) else { fail failed("Unknown media") }
+    let asset = found.to_owned()
+    if rest.len == 4 && rest[0] == "--compare" { return s.compare(path, after, clip, asset, rest[1..4])? }
+    if !(rest.len == 0 || rest.len == 1 && (rest[0] == "on" || rest[0] == "off")) { fail misused() }
+    if on && nz.engine.enhance.unfit_file(asset) is .Some(why) { fail failed(why) }
+    let _ = e.edit([edit])?
+    e.session.disconnect()?
+    if !on { return say_value(nz.mcp.json.object([("enhance", nz.mcp.json.flag(false))]))? }
+    s.prepare_mattes(after)?
+    let sharper = nz.engine.enhance.gain(s.cache, after, clip_id)
+    let helps: Option<bool> = if sharper is .Some(gain) { .Some(gain >= nz.engine.enhance.HELPS) } else { .None }
+    let (w, h) = nz.engine.enhance.enlarged((asset.width, asset.height))
+    say_value(nz.mcp.json.object([
+        ("enhance", nz.mcp.json.flag(true)), ("width", nz.mcp.json.count(w.to_u64())), ("height", nz.mcp.json.count(h.to_u64())), ("sharper", wide(sharper)),
+        ("helps", nz.mcp.json.of(helps)),
+    ]))?
+}
+
+/// The picture at a time of the timeline before and after: `rest` is that time and the two files.
+priv fn Setup.compare(s: Setup, path: str, after: nz.model.Project, clip: nz.model.Clip, asset: nz.model.Asset, rest: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    for i in 1..3u64 {
+        check_output(path, rest[i])?
+        check_source(after, rest[i])?
+    }
+    let t = at_seconds(rest[0])?
+    if !clip.contains(t) { fail failed("The clip does not show at ${rest[0]} s") }
+    install_models(nz.vision.models.enhance())?
+    let at = nz.model.retime.source_time(clip, t)
+    let cancel = std.sync.Atomic.new(false)
+    let made = nz.vision.enhance.compare(asset, at, s.cache, nz.analysis.models_dir(), cancel) catch { why => fail why.to_model() }
+    save_picture(rest[1], made.size, made.before)?
+    save_picture(rest[2], made.size, made.after)?
+    let left = nz.engine.enhance.missing(s.cache, nz.engine.enhance.only(after, [clip.id.clone()]))
+    let (w, h) = nz.engine.enhance.enlarged((asset.width, asset.height))
+    say_value(nz.mcp.json.object([
+        ("width", nz.mcp.json.count(w.to_u64())), ("height", nz.mcp.json.count(h.to_u64())), ("sharper", wide(made.gain)),
+        ("helps", nz.mcp.json.flag(made.gain >= nz.engine.enhance.HELPS)), ("seconds", nz.serde.Value.Float(std.f64.ceil(nz.vision.enhance.seconds(s.cache, left)))),
+    ]))?
+}
+
+priv fn save_picture(out: str, size: (u32, u32), rgba: [u8]) needs { std.sys.Fs } fails { nz.model.Error } {
+    let png = nz.engine.enhance.png(rgba, size.0, size.1) catch { why => fail why.to_model() }
+    nz.engine.files.write(out, png) catch { e => fail nz.mcp.io(e).context("Cannot write $out") }
+}
+
+/// Splits the sound of the clips `ids`, or of every main-track clip with sound, in the project file, and prints the new clips as JSON.
+fn Setup.split_voice(s: Setup, path: str, ids: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let e = s.open_to_edit(path, .Write)?
+    let done = try s.split(e, ids)
+    Editing.close(move e)
+    done?
+}
+
+/// The file of a clip that is heard.
+priv fn heard(project: nz.model.Project, clip: nz.model.Clip) -> Option<nz.model.Asset> {
+    let .Media(m) = clip.content else { return .None }
+    if !(m.volume > 0.0) { return .None }
+    let asset = project.asset(m.asset_id)?
+    if nz.model.audio.has_audio(asset) { .Some(asset.to_owned()) } else { .None }
+}
+
+priv fn Setup.split(s: Setup, e: Editing, ids: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = e.project()?
+    let clips: Vec<nz.model.Clip> = []
+    if ids.len == 0 { for clip in project.tracks[0].clips { if heard(project, clip) is .Some(_) { clips.push(clip.clone()) } } }
+    for id in ids { clips.push(known_clip(project, id)?) }
+    if clips.is_empty() { fail failed("No clip on the main track has sound to split") }
+    let commands: Vec<nz.model.edit.EditCmd> = [.SplitSound { clip_id: clip.id.clone() } for clip in clips]
+    let after = project.clone()
+    for command in commands { let _ = after.apply(command.clone())? }
+    install_models(nz.vision.models.separation())?
+    let files = nz.serde.Sorted.new<nz.model.Asset>()
+    for clip in clips { if heard(project, clip) is .Some(asset) { files.insert(asset.id.clone(), asset.clone()) } }
+    for asset in files.values { s.split_file(asset)? }
+    let made = e.edit(commands)?.outcome.select.clone()
+    let split: Vec<nz.serde.Value> = []
+    for i in 0..std.num.min(clips.len(), made.len() / 2) {
+        split.push(nz.mcp.json.object([
+            ("clipId", nz.mcp.json.text(clips[i].id)), ("voice", nz.mcp.json.text(made[i * 2])), ("background", nz.mcp.json.text(made[i * 2 + 1])),
+        ]))
+    }
+    say_json(split)?
+    e.session.disconnect()?
+}
+
+priv fn Setup.split_file(s: Setup, asset: nz.model.Asset) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let start = std.sys.Clock.now()
+    let shown: u32 = 0
+    let _ = nz.engine.stems.ensure_stem(s.cache, asset, .Voice, { done => say_progress(mut shown, done, "  Splitting voice and background") }) catch {
+        why => fail why.to_model()
+    }
+    note("Split ${fixed(asset.duration_us.to_f64() / 1e6, 1)} s of ${asset.name} in ${fixed(seconds_since(start), 1)} s")
+}

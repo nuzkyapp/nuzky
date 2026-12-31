@@ -1,0 +1,1016 @@
+/// The AI panel's conversation with the user's agent: what was said and done, the message being written and what goes with it,
+/// the turn that runs, and the project's chats. `nz.ui.ai` draws it. Other screens hand work over with `ask`, `open_with`,
+/// `ask_for_work` and `translate`.
+namespace nz.ui.agent
+
+@derive(Copy, Eq, Show) pub enum Status { Idle, Working, Stopping }
+
+/// What the panel is about: the open project, or the creator's style on the Your style page.
+@derive(Copy, Eq, Show) pub enum About { Project, Style }
+
+/// A job the agent started that runs on after its turn.
+@derive(Eq, Show) pub struct Job { pub id: str, pub kind: str, pub status: str, pub progress: Option<f64>, pub cancelling: bool, pub error: Option<str> }
+
+/// Sent while the agent worked, but it could not take it in that turn: it goes as the next message once the turn ends.
+/// `stopped`: the agent stopped for it.
+pub struct Next { pub text: str, pub context: nz.app.agent_panel.PromptContext, pub stopped: bool }
+
+priv struct Draft { chat: Option<str>, text: str, attachments: Vec<nz.app.attachments.Attachment> }
+
+pub struct State {
+    /// The agents this computer can run; None until they were looked for.
+    pub agents: Option<Vec<nz.agent.AgentInfo>> = .None
+    pub agents_error: Option<str> = .None
+    looking: bool = false
+    picked: Option<nz.agent.AgentId> = .None
+    pub chat: Option<str> = .None
+    /// How many items came from a reopened chat: their runs can no longer be undone and their choices no longer answered.
+    pub past: Option<u64> = .None
+    /// The chats this project keeps, newest first; None until loaded.
+    pub chats: Option<Vec<nz.app.agent_panel.ChatSummary>> = .None
+    /// The message being answered, so Stop reaches it even while it is starting.
+    pub turn: Option<str> = .None
+    pub items: Vec<nz.ui.agent_steps.Item> = []
+    /// What the agent left running when its turn ended, such as an export it asked about; Stop stops it. One that failed
+    /// meanwhile stays to say so.
+    pub jobs: Vec<Job> = []
+    pub status: Status = .Idle
+    /// When the current answer started, in ms.
+    pub started_ms: Option<i64> = .None
+    pub draft: str = ""
+    pub attachments: Vec<nz.app.attachments.Attachment> = []
+    /// Attachments still being read, which the message waits for.
+    pub attaching: u64 = 0
+    /// What the last message was about, so a choice or Try again stays on it.
+    pub about: About = .Project
+    /// Context chips the user removed from the next message.
+    pub drop_selection: bool = false
+    pub drop_playhead: bool = false
+    pub frame: bool = false
+    /// Make a thumbnail is in the field: the message asks for a cover and a YouTube thumbnail, the text is an optional note.
+    pub thumbnail: bool = false
+    /// How many agents the next message goes to.
+    pub count: u64 = 1
+    mode: Option<nz.app.team.plan.Mode> = .None
+    /// The team the last message asked for.
+    pub sent_team: Option<nz.app.team.plan.Ask> = .None
+    /// The agent of the team whose work the panel shows.
+    pub member: u64 = 0
+    pub next: Option<Next> = .None
+    /// The tour's sample: the panel plays a scripted edit instead of running an agent (`nz.ui.demo`).
+    pub demo: bool = false
+    /// The conversation shown is the scripted one: it is never saved, and a real message starts a new chat.
+    pub demo_items: bool = false
+    /// What was typed in each chat of this session, so a draft stays with its own chat.
+    drafts: Vec<Draft> = []
+    /// A message is on its way to the working agent; the turn's end waits for it, as that decides whether it goes next.
+    steering: u64 = 0
+    /// The turn's last event, while it waits for the news that the project is unlocked or for a message on its way.
+    ending: Option<nz.agent.AgentEvent> = .None
+    ending_serial: u64 = 0
+    watching: bool = false
+    /// The version being put in the project now, whose run its card shows once it ends.
+    putting_in: Option<u64> = .None
+    /// Make it with AI waits for the cover models.
+    cover_waits: Option<str> = .None
+    /// A question for the agents still being looked for.
+    asked: Option<str> = .None
+    was_saved: u64 = 0
+    serial: u64 = 0
+}
+
+pub enum Msg {
+    Look
+    Pick { agent: nz.agent.AgentId }
+    NewChat
+    Chats { epoch: Option<str>, reopen: bool }
+    OpenChat { id: str, epoch: Option<str> }
+    Saved
+    Type { text: str }
+    /// Sends what is in the field, or gives it to the agent at work.
+    Submit { about: About }
+    /// Try again with a message that failed after the agent had begun, or without one with what is in the field.
+    Again { index: Option<u64> }
+    /// New chat with the message that could not go on in this one.
+    Afresh { index: u64 }
+    Started { chat: str, turn: str }
+    Steered { sent: Box<Steer> }
+    Choose { id: str, label: str }
+    Stop
+    Stopped { between: bool, quiet: bool }
+    StopMember { member: u64 }
+    Watch { chat: Option<str>, ask: bool }
+    /// + under the field.
+    AttachFiles
+    Attach { path: str, chat: Option<str> }
+    Paste
+    Pasted { chat: Option<str> }
+    Detach { path: str }
+    /// Leaves out what a chip under the message names.
+    DropSelection
+    DropPlayhead
+    Frame { on: bool }
+    Thumbnail { on: bool }
+    Count { n: u64 }
+    Team { mode: nz.app.team.plan.Mode }
+    Member { index: u64 }
+    /// The news that the project is unlocked took too long.
+    Late { serial: u64 }
+    /// Another second of the answer passed.
+    Tick { turn: str }
+    /// Sends `text` at once when the agent can take it, else puts it in the field.
+    Ask { text: str, task: Option<nz.mcp.known.Task> }
+    /// Opens the panel with `text` in its field.
+    Fill { text: str }
+    /// Compares the versions an agent made, at the one with this number.
+    Compare { index: u64, first: Option<u64> }
+    /// Make it with AI in the cover editor.
+    MakeCover
+    /// The AI no longer cuts this project like the template it was given.
+    StopUsing { name: str }
+}
+
+pub struct Steer { chat: Option<str>, sent: nz.ui.agent_steps.Sent, context: nz.app.agent_panel.PromptContext }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Agent(m)) }
+
+const AGENT_KEY: str = "nuzky.aiAgent"
+const TEAM_KEY: str = "nuzky.aiTeamMode"
+
+/// The agent picked last, on this computer.
+pub fn picked(e: nz.ui.Editor) -> nz.agent.AgentId {
+    if e.screens.agent.picked is .Some(a) { return a }
+    if e.stored.text(AGENT_KEY) is .Some(id) { for (a, name) in nz.ui.models.AGENTS { if name == id { return a } } }
+    .Claude
+}
+
+pub fn team_mode(e: nz.ui.Editor) -> nz.app.team.plan.Mode { e.screens.agent.mode ?? (if e.stored.text(TEAM_KEY) == .Some("split") { .Split } else { .Looks }) }
+
+pub fn info(e: nz.ui.Editor, agent: nz.agent.AgentId) -> Option<nz.agent.AgentInfo> {
+    if e.screens.agent.agents is .Some(all) { for a in all { if a.id == agent { return .Some(a.clone()) } } }
+    .None
+}
+
+pub fn is_installed(e: nz.ui.Editor, agent: nz.agent.AgentId) -> bool { info(e, agent) is .Some(a) && a.path is .Some(_) }
+
+pub fn name(e: nz.ui.Editor, agent: nz.agent.AgentId) -> str {
+    match agent {
+        .Antigravity => "Gemini"
+        .ChatGpt => "ChatGPT"
+        _ => if info(e, agent) is .Some(a) { a.name.clone() } else { match agent { .Codex => "Codex", .Opencode => "OpenCode", _ => "Claude Code" } }
+    }
+}
+
+/// Gemini's Antigravity CLI takes only text from another app, so it gets no attachments and no frame.
+pub fn sees_pictures(agent: nz.agent.AgentId) -> bool { !(agent is .Antigravity) }
+
+/// Whether any agent can answer: an installed one, or ChatGPT signed in with its plan allowed.
+pub fn any(e: nz.ui.Editor) -> bool {
+    if e.screens.agent.agents is .Some(all) { for a in all { if a.path is .Some(_) { return true } } }
+    nz.ui.chatgpt.plan_ready(e)
+}
+
+pub fn is_busy(e: nz.ui.Editor) -> bool { !(e.screens.agent.status is .Idle) }
+
+/// Whether something the agent started still runs after its turn.
+pub fn left_running(e: nz.ui.Editor) -> bool { e.screens.agent.jobs.any { j => j.status == "running" } }
+
+/// What a job the agent left running is doing, with its percentage once known, or why it failed.
+pub fn job_text(j: Job) -> str {
+    let title = nz.ui.agent_steps.job_title(j.kind)
+    if j.status == "failed" { return "$title failed. ${nz.ui.plain.text(j.error ?? "")}" }
+    if j.cancelling { return "Stopping…" }
+    if j.progress is .Some(p) { "$title ${nz.ui.time.round(p * 100.0)}%" } else { "$title…" }
+}
+
+/// Why several agents cannot work on the next message. Only Claude Code lets another agent go on from what the first one read.
+pub fn team_blocked(e: nz.ui.Editor) -> Option<str> {
+    let agent = picked(e)
+    if !(agent is .Claude) { return .Some("Several agents work only with Claude Code for now, not with ${name(e, agent)}") }
+    if e.screens.agent.thumbnail { .Some("Make a thumbnail is one agent's work") } else { .None }
+}
+
+/// Why the panel can't run an agent that has no path.
+pub fn missing(e: nz.ui.Editor, agent: nz.agent.AgentId) -> str { if e.allow_programs is .Some(_) { "Flatpak keeps Nuzky from starting ${name(e, agent)}" } else { "${name(e, agent)} is not installed" } }
+
+/// Why a message cannot be sent right now; `thumbnail`: whether it asks for one.
+pub fn blocked(e: nz.ui.Editor, thumbnail: bool) -> Option<str> {
+    let s: view State = e.screens.agent
+    let agent = picked(e)
+    if e.snap is .Some(p) && p.read_only { return .Some("This project is open to look at only. Edit a copy to ask the AI") }
+    if agent is .ChatGpt {
+        if !nz.ui.chatgpt.is_signed_in(e) { return .Some("Sign in to ChatGPT first") }
+        if !nz.ui.chatgpt.plan_ready(e) { return .Some("Allow Nuzky to use your ChatGPT plan first") }
+        if nz.ui.models.resolved(e, .ChatGpt).model is .None { return .Some(if nz.ui.models.failure(e, .ChatGpt) is .Some(why) { "Your ChatGPT models didn't load. $why" } else { "Loading your ChatGPT models…" }) }
+    } else if s.agents is .Some(_) && !is_installed(e, agent) { return .Some(missing(e, agent)) }
+    if !sees_pictures(agent) && s.attachments.len() > 0 { return .Some("${name(e, agent)} can't see pictures here. Remove them to send") }
+    if is_busy(e) { return .Some("Wait for the answer, or stop it") }
+    if e.comparing is .Some(_) { return .Some("Use a version or keep the project as it is first") }
+    let n = s.items.len()
+    if n > 0 && s.items[n - 1] is .Error(p) && p.code is .SessionGone { return .Some("Start a new chat to send this") }
+    if e.ai_run is .Some(_) { return .Some("Another agent is editing. Wait for it, or stop it in the timeline") }
+    if thumbnail {
+        if e.screens.vision_models.cover is .Some(m) {
+            if m.unavailable is .Some(_) { return .Some("Finding faces doesn't work on this computer, so the AI can't make a thumbnail here") }
+            if !m.downloaded { return .Some("Download the cover models first (${m.size_mb} MB)") }
+        }
+    }
+    .None
+}
+
+/// Why a message cannot go to the agent while it works.
+pub fn steer_blocked(e: nz.ui.Editor) -> Option<str> {
+    let s: view State = e.screens.agent
+    let agent = picked(e)
+    if s.status is .Stopping { return .Some("Wait until it stops") }
+    if s.thumbnail { return .Some("Make a thumbnail waits for the answer, or stop it") }
+    if !sees_pictures(agent) && s.attachments.len() > 0 { return .Some("${name(e, agent)} can't see pictures here. Remove them to send") }
+    if s.next is .Some(_) || s.steering > 0 { return .Some("${name(e, agent)} answers your last message first") }
+    .None
+}
+
+/// Why Make it with AI cannot start now; missing cover models are no reason, as it downloads them first.
+pub fn cover_blocked(e: nz.ui.Editor) -> Option<str> {
+    if e.screens.vision_models.cover is .Some(m) && m.unavailable is .Some(_) { return .Some("Finding faces doesn't work on this computer, so the AI can't make a cover here") }
+    blocked(e, false)
+}
+
+/// Why the captions cannot be translated with the AI now.
+pub fn translate_blocked(e: nz.ui.Editor) -> Option<str> {
+    if e.screens.agent.agents is .None && !nz.ui.chatgpt.plan_ready(e) { return .Some(if e.screens.agent.agents_error is .Some(why) { "Nuzky couldn't look for your AI. $why" } else { "Looking for your AI…" }) }
+    if !any(e) { return .Some("Connect an AI in the AI panel to translate captions") }
+    blocked(e, false)
+}
+
+/// Why reels and chapters cannot be found with the AI now, or a plugin fixed.
+pub fn work_blocked(e: nz.ui.Editor) -> Option<str> {
+    if e.screens.agent.agents is .Some(_) && !any(e) { return .Some("Sign in with ChatGPT first, or install Claude Code or Codex") }
+    blocked(e, false)
+}
+
+/// Why the versions an agent made cannot be compared now.
+pub fn compare_blocked(e: nz.ui.Editor) -> Option<str> { if is_busy(e) { .Some("Wait for the answer, or stop it") } else { nz.ui.versions.blocked(e) } }
+
+/// Puts what other screens show of the agent in the editor, whenever something changed.
+fn publish(mut e: nz.ui.Editor) {
+    let busy = is_busy(e)
+    if !busy { e.translating = .None }
+    let why = translate_blocked(e)
+    if e.translate_blocked != why { e.translate_blocked = why }
+    let ask = work_blocked(e)
+    if e.screens.chapters.ask_blocked != ask { e.screens.chapters.ask_blocked = ask }
+    let who = name(e, picked(e))
+    if e.agent_name != who { e.agent_name = who }
+}
+
+/// Looks for the agents again.
+pub fn look(mut e: nz.ui.Editor) {
+    nz.ui.chatgpt.check(mut e, false)
+    if e.screens.agent.looking { return }
+    e.screens.agent.looking = true
+    e.ask_app(.AgentList, me(.Look))
+}
+
+/// The panel's agent has its model list loaded, also with the panel closed, as Find reels and Make it with AI send from
+/// elsewhere. ChatGPT's follows the signed-in account. Only then: nobody else needs the lists.
+pub fn follow(mut e: nz.ui.Editor) {
+    let agent = picked(e)
+    if !nz.ui.chatgpt.plan_ready(e) { if e.screens.models.chatgpt_for is .Some(_) { nz.ui.models.forget_chatgpt(mut e) } }
+    else if agent is .ChatGpt && e.screens.models.chatgpt_for != .Some(nz.ui.chatgpt.email(e)) { nz.ui.models.update(mut e, .Load { agent: .ChatGpt, account: .Some(nz.ui.chatgpt.email(e)) }) }
+    if !(agent is .ChatGpt) && nz.ui.models.of(e, agent) is .None && nz.ui.models.failure(e, agent) is .None && is_installed(e, agent) { nz.ui.models.update(mut e, .Load { agent, account: .None }) }
+    publish(mut e)
+}
+
+/// A new conversation stops what the old one left running.
+priv fn end_chat(mut e: nz.ui.Editor) {
+    if e.screens.agent.turn is .Some(turn) { e.ask_app(.AgentStop { turn: turn.clone() }, me(.Stopped { between: false, quiet: true })) }
+    e.screens.agent.chat = .None
+    e.screens.agent.past = .None
+    e.screens.agent.items = []
+    e.screens.agent.jobs = []
+    e.screens.agent.demo_items = false
+}
+
+/// Another agent does not know this conversation, so it starts a new one; the draft stays.
+pub fn choose_agent(mut e: nz.ui.Editor, agent: nz.agent.AgentId) {
+    if picked(e) == agent || is_busy(e) { return }
+    e.stored.set(AGENT_KEY, key_of(agent))
+    e.screens.agent.picked = .Some(agent)
+    end_chat(mut e)
+    follow(mut e)
+}
+
+fn key_of(agent: nz.agent.AgentId) -> str { for (a, id) in nz.ui.models.AGENTS { if a == agent { return id.clone() } }; "claude" }
+
+pub fn new_chat(mut e: nz.ui.Editor) { if !is_busy(e) { end_chat(mut e) } }
+
+/// Lists the chats the open project keeps.
+pub fn load_chats(mut e: nz.ui.Editor, reopen: bool = false) { e.ask_app(.AgentChats, me(.Chats { epoch: e.epoch(), reopen })) }
+
+/// Keeps the chat with its project: after each turn, and when something in it changes between turns. A problem is about that
+/// moment: reopened, its Try again would no longer be true. What was said on the Your style page, which shares the
+/// conversation, is about every project.
+priv fn save(mut e: nz.ui.Editor, chat: str) {
+    let style = false
+    let kept: Vec<nz.ui.agent_steps.Item> = []
+    for it in e.screens.agent.items {
+        if it is .User(s) { style = s.context == .Some("Your style") }
+        if !style && !(it is .Error(_)) { kept.push(it.clone()) }
+    }
+    let title: Option<str> = .None
+    for it in kept { if title is .None { if it is .User(s) { title = .Some(nz.ui.agent_steps.chat_title(s)) } } }
+    let .Some(named) = title else { return }
+    let items: Vec<nz.serde.Value> = []
+    for it in kept { items.push(nz.serde.parse(std.json.encode(it)) catch { std.json.Bad { .. } => continue }) }
+    e.ask_app(.AgentChatSave { chat: chat.clone(), title: named, items: .List(move items) }, me(.Saved))
+}
+
+/// Saves the chat after a change between turns, such as a chosen option or an undone run.
+priv fn keep(mut e: nz.ui.Editor) { if !is_busy(e) { if e.screens.agent.chat.clone() is .Some(chat) { if !e.screens.agent.demo_items { save(mut e, chat) } } } }
+
+/// What the next message would carry, as the chips show it.
+priv fn context_of(e: nz.ui.Editor, about: About, attachments: Vec<nz.app.attachments.Attachment>, task: Option<nz.mcp.known.Task>) -> nz.app.agent_panel.PromptContext {
+    let s: view State = e.screens.agent
+    if about is .Style { return nz.app.agent_panel.PromptContext { selection: .None, playhead_us: .None, frame: false, style: true, thumbnail: false, task: task.clone(), attachments: attachments.clone() } }
+    nz.app.agent_panel.PromptContext {
+        selection: if s.drop_selection || e.selection.is_empty() { .None } else { .Some(e.selection.clone()) }
+        playhead_us: if s.drop_playhead { .None } else { .Some(e.time_us) }
+        frame: s.frame && sees_pictures(picked(e)), style: false, thumbnail: s.thumbnail, task: task.clone(), attachments: attachments.clone()
+    }
+}
+
+pub fn clip_name(p: nz.model.Project, c: nz.model.Clip) -> str {
+    match c.content {
+        .Media(m) => if p.asset(m.asset_id) is .Some(a) { a.name.clone() } else { "Missing media" }
+        .Text(t) => { let whole = t.text.trim(); let end = whole.find("\n") catch { std.NotFound { .. } => whole.len() }; let line = "${whole[0..end].trim()}"; if line == "" { "Title" } else { line } }
+        .Shape(s) => nz.ui.shapes.name(s.kind)
+        .Graphic(g) => nz.ui.graphics.name(g.scene)
+        .Adjustment(_) => "Adjustment layer"
+    }
+}
+
+/// What went with a message, in the words under it; one selected clip by its name.
+priv fn context_line(e: nz.ui.Editor, c: nz.app.agent_panel.PromptContext) -> str {
+    if c.style { return "Your style" }
+    let parts: Vec<str> = []
+    if c.thumbnail { parts.push("Make a thumbnail") }
+    if c.selection is .Some(ids) {
+        let one: Option<str> = .None
+        if ids.len() == 1 { if e.project() is .Some(p) { if p.clip(ids[0]) is .Some(clip) { one = .Some(clip_name(p, clip)) } } }
+        parts.push(one ?? (if ids.len() == 1 { "1 clip" } else { "${ids.len()} clips" }))
+    }
+    if c.playhead_us is .Some(us) { parts.push("${if c.frame { "Frame" } else { "Playhead" }} ${nz.ui.time.format_time(us)}") }
+    std.text.join(parts, "  ·  ")
+}
+
+/// What goes with a message besides its words. `attachments`: by default the draft's, when it sends the draft; `task`: the
+/// button that asks.
+pub struct With { pub about: Option<About> = .None, pub attachments: Option<Vec<nz.app.attachments.Attachment>> = .None, pub task: Option<nz.mcp.known.Task> = .None }
+
+/// Sends `text` as the user's message.
+pub fn send(mut e: nz.ui.Editor, text: str, move with: With) {
+    let With { about, attachments, task } = move with
+    let on = about ?? e.screens.agent.about
+    let from_draft = text == e.screens.agent.draft.trim()
+    let given = attachments is .Some(_)
+    let attached: Vec<nz.app.attachments.Attachment> = attachments ?? (if from_draft { e.screens.agent.attachments.clone() } else { [] })
+    let wants_cover = e.screens.agent.thumbnail && on is .Project
+    if text == "" && attached.is_empty() && !wants_cover || blocked(e, e.screens.agent.thumbnail) is .Some(_) { return }
+    let context = context_of(e, on, attached, task)
+    let only_cover = text == "" && context.thumbnail
+    let team: Option<nz.app.team.plan.Ask> = if e.screens.agent.count > 1 && team_blocked(e) is .None && on is .Project && !context.thumbnail { .Some(nz.app.team.plan.Ask { agents: e.screens.agent.count, mode: team_mode(e) }) } else { .None }
+    let under: Vec<str> = []
+    let line = context_line(e, if only_cover { nz.app.agent_panel.PromptContext { thumbnail: false, ..context.clone() } } else { context.clone() })
+    if line != "" { under.push(line) }
+    if team is .Some(t) { under.push(nz.ui.agent_team.context_of(t)) }
+    let below = std.text.join(under, " · ")
+    if e.screens.agent.demo_items { e.screens.agent.items = []; e.screens.agent.chat = .None } else { e.screens.agent.items.retain { it => !(it is .Error(_)) } }
+    e.screens.agent.items.push(.User(nz.ui.agent_steps.Sent { text: if only_cover { "Make a thumbnail" } else { text.clone() }, context: if below == "" { .None } else { .Some(below) }, at: .Some(e.now_ms), attachments: attached, task }))
+    e.screens.agent.count = 1
+    e.screens.agent.sent_team = team
+    e.screens.agent.member = 0
+    e.screens.agent.about = on
+    if from_draft { e.screens.agent.draft = ""; if !given { e.screens.agent.attachments = [] } }
+    e.screens.agent.drop_selection = false
+    e.screens.agent.drop_playhead = false
+    e.screens.agent.frame = false
+    e.screens.agent.thumbnail = false
+    e.screens.agent.demo_items = false
+    start(mut e, text, move context, team)
+}
+
+/// An id no other chat or turn has: chats of a project lie in one folder, each in a file by its id.
+priv fn fresh_id(mut e: nz.ui.Editor) -> str {
+    e.screens.agent.serial += 1
+    let out = ""
+    let from = e.epoch() ?? "nuzky"
+    for i in 0..std.num.min<u64>(from.len(), 36) { let b = from.byte(i); if b >= 48 && b <= 57 || b >= 65 && b <= 90 || b >= 97 && b <= 122 || b == 45 { out.push("${from[i..i + 1]}") } }
+    "$out-${e.now_ms}-${e.screens.agent.serial}"
+}
+
+/// Starts a turn for a message the conversation already shows. The chat is named here, before sending, so even an agent that
+/// fails at once is heard.
+priv fn start(mut e: nz.ui.Editor, text: str, move context: nz.app.agent_panel.PromptContext, team: Option<nz.app.team.plan.Ask>) {
+    let chat = if e.screens.agent.chat is .Some(c) { c.clone() } else { fresh_id(mut e) }
+    let turn = fresh_id(mut e)
+    let agent = picked(e)
+    let with = nz.ui.models.resolved(e, agent)
+    let model: Option<str> = if with.model is .Some(m) { .Some(m.slug.clone()) } else { .None }
+    e.screens.agent.chat = .Some(chat.clone())
+    e.screens.agent.turn = .Some(turn.clone())
+    e.screens.agent.jobs = []
+    e.screens.agent.status = .Working
+    e.screens.agent.started_ms = .Some(e.now_ms)
+    e.screens.agent.ending = .None
+    e.ask_app(.AgentSend { agent, chat: chat.clone(), turn: turn.clone(), text: text.clone(), context, model, effort: with.effort.clone(), team }, me(.Started { chat, turn }))
+    if e.screens.agent.turn.clone() is .Some(turn) { e.cmds.after(1000, me(.Tick { turn: turn.clone() })) }
+    publish(mut e)
+}
+
+/// Sends a message to the agent while it works: it takes it at its next step, or as the next message when it cannot in this
+/// turn.
+priv fn steer(mut e: nz.ui.Editor) {
+    let text = "${e.screens.agent.draft.trim()}"
+    let attached = std.mem.take(mut e.screens.agent.attachments)
+    let .Some(turn) = e.screens.agent.turn.clone() else { e.screens.agent.attachments = attached; return }
+    if text == "" && attached.is_empty() || !(e.screens.agent.status is .Working) { e.screens.agent.attachments = attached; return }
+    let context = context_of(e, e.screens.agent.about, attached, .None)
+    let line = context_line(e, context)
+    let sent = nz.ui.agent_steps.Sent { text: text.clone(), context: if line == "" { .None } else { .Some(line) }, at: .Some(e.now_ms), attachments: attached, task: .None }
+    e.screens.agent.items.push(.User(sent.clone()))
+    e.screens.agent.draft = ""
+    e.screens.agent.drop_selection = false
+    e.screens.agent.drop_playhead = false
+    e.screens.agent.frame = false
+    e.screens.agent.steering += 1
+    let about = Steer { chat: e.screens.agent.chat.clone(), sent: move sent, context: context.clone() }
+    e.ask_app(.AgentSteer { turn, text, context }, me(.Steered { sent: Box.new(move about) }))
+}
+
+/// The answer to a message sent while the agent works. One that did not reach it is not part of the conversation.
+priv fn steered(mut e: nz.ui.Editor, s: Steer, move answer: nz.app.api.Answer) {
+    e.screens.agent.steering -= std.num.min<u64>(e.screens.agent.steering, 1)
+    match move answer {
+        .AgentSteer(how) => if how != "taken" && e.screens.agent.chat == s.chat { e.screens.agent.next = .Some(Next { text: s.sent.text.clone(), context: s.context.clone(), stopped: how == "stopped" }) }
+        .Failed { message } => {
+            let gone = false
+            let kept: Vec<nz.ui.agent_steps.Item> = []
+            for it in std.mem.take(mut e.screens.agent.items) { if !gone && it is .User(u) && u == s.sent { gone = true } else { kept.push(it.clone()) } }
+            e.screens.agent.items = move kept
+            give_back(mut e, s.sent.text, s.sent.attachments)
+            e.error(message)
+        }
+        _ => ()
+    }
+    end_waiting(mut e)
+}
+
+/// Puts a message that did not go back into the field, before what was typed since.
+priv fn give_back(mut e: nz.ui.Editor, text: str, attachments: Vec<nz.app.attachments.Attachment>) {
+    let typed = e.screens.agent.draft.clone()
+    e.screens.agent.draft = if typed == "" { text.clone() } else if text == "" { typed } else { "$text\n$typed" }
+    let all = attachments.clone()
+    all.append_move(std.mem.take(mut e.screens.agent.attachments))
+    e.screens.agent.attachments = move all
+}
+
+/// Ends the turn with an error. A turn that failed before the agent answered gives its message back to the field, so it is
+/// never lost; the user message leaves the conversation then. One that failed later keeps its message on the error, for Try
+/// again.
+priv fn fall(mut e: nz.ui.Editor, code: nz.ui.agent_steps.Code, message: str) {
+    nz.ui.agent_steps.settle(mut e.screens.agent.items, .Interrupted)
+    nz.ui.agent_team.end_teams(mut e.screens.agent.items, e.now_ms, .Interrupted)
+    let next = std.mem.take(mut e.screens.agent.next)
+    let n = e.screens.agent.items.len()
+    let unanswered = n > 0 && e.screens.agent.items[n - 1] is .User(_)
+    let problem = nz.ui.agent_steps.Problem { code, message: message.clone(), retry: .None, retry_attachments: [], retry_task: .None }
+    if unanswered {
+        let from = n
+        while from > 0 && e.screens.agent.items[from - 1] is .User(_) { from -= 1 }
+        let texts: Vec<str> = []
+        let files: Vec<nz.app.attachments.Attachment> = []
+        for i in from..n { if e.screens.agent.items[i] is .User(u) { if u.text != "" { texts.push(u.text.clone()) }; files.append_cloned(u.attachments) } }
+        e.screens.agent.items.truncate(from)
+        give_back(mut e, std.text.join(texts, "\n"), files)
+    } else {
+        if next is .Some(w) { give_back(mut e, w.text, w.context.attachments) }
+        for i in 0..n { if e.screens.agent.items[n - 1 - i] is .User(u) { problem.retry = .Some(u.text.clone()); problem.retry_attachments = u.attachments.clone(); problem.retry_task = u.task.clone(); break } }
+    }
+    e.screens.agent.items.push(.Error(move problem))
+    if code is .SessionGone { e.cmds.focus("new-chat-with-this") }
+    idle(mut e)
+    if picked(e) is .ChatGpt && code is .NotSignedIn | .PlanUnavailable { nz.ui.chatgpt.check(mut e, false) }
+}
+
+/// The turn is over: what waited for it goes on.
+priv fn idle(mut e: nz.ui.Editor) {
+    e.screens.agent.status = .Idle
+    e.screens.agent.ending = .None
+    publish(mut e)
+    if e.screens.chapters.finding { e.screens.chapters.finding = false }
+    keep(mut e)
+    e.tell(.AgentDone)
+}
+
+/// Hears an event of the agent, or of a team, in the open conversation.
+priv fn hear(mut e: nz.ui.Editor, chat: str, event: nz.agent.AgentEvent) {
+    if e.screens.agent.chat != .Some(chat.clone()) { return }
+    match event {
+        .Text { text } => {
+            let n = e.screens.agent.items.len()
+            let before: Option<str> = if n > 0 { if e.screens.agent.items[n - 1] is .Agent(s) && !s.ended { .Some(s.text.clone()) } else { .None } } else { .None }
+            if before is .Some(old) { e.screens.agent.items[n - 1] = .Agent(nz.ui.agent_steps.Said { text: "$old$text", ended: false }) } else { e.screens.agent.items.push(.Agent(nz.ui.agent_steps.Said { text: text.clone(), ended: false })) }
+        }
+        .Tool { id, name, status, input } => {
+            let tool = nz.ui.agent_steps.tool_name(name)
+            if nz.ui.agent_steps.is_hidden(tool) {
+                let n = e.screens.agent.items.len()
+                let before: Option<str> = if n > 0 { if e.screens.agent.items[n - 1] is .Agent(s) && !s.ended { .Some(s.text.clone()) } else { .None } } else { .None }
+                if before is .Some(old) { e.screens.agent.items[n - 1] = .Agent(nz.ui.agent_steps.Said { text: old, ended: true }) }
+                return
+            }
+            if tool == nz.ui.agent_steps.OFFER {
+                if nz.ui.agent_steps.offered(id, input) is .Some(offer) { if !e.screens.agent.items.any({ it => it is .Options(o) && o.id == id }) { e.screens.agent.items.push(.Options(offer)) } }
+                return
+            }
+            let stopping = e.screens.agent.status is .Stopping
+            nz.ui.agent_steps.with_call(mut e.screens.agent.items, nz.ui.agent_steps.Call { id: id.clone(), name: name.clone(), status, input: input.clone() }, stopping)
+        }
+        .Session { .. } => ()
+        .Done { .. } | .Error { .. } => { e.screens.agent.ending = .Some(event.clone()); e.screens.agent.ending_serial += 1; e.cmds.after(LOCK_MS, me(.Late { serial: e.screens.agent.ending_serial })); end_waiting(mut e) }
+    }
+}
+
+/// News that got lost holds nothing up for long.
+priv const LOCK_MS: u64 = 3000
+
+/// Ends the turn once nothing holds its last event back. Nuzky keeps the agent's run as its turn ends, which says so in news of
+/// its own: its card belongs to this message, and the next one is refused while a run is open.
+priv fn end_waiting(mut e: nz.ui.Editor, late: bool = false) {
+    if e.screens.agent.ending is .None || e.screens.agent.steering > 0 { return }
+    if (e.ai_run is .Some(_) || e.last_run is .Some(_)) && !late { return }
+    let .Some(event) = std.mem.take(mut e.screens.agent.ending) else { return }
+    match event {
+        .Error { code, message } => { fall(mut e, nz.ui.agent_steps.Code.of(code), message); watch(mut e) }
+        .Done { stopped } => finish(mut e, stopped)
+        _ => ()
+    }
+}
+
+/// A turn is over. Codex stops for a message sent while it worked, which then goes next; the user's Stop, also the one in the timeline, sends
+/// nothing more. What the turn changed comes last, after the agent's closing words. A run of a stopped turn was stopped,
+/// whether by the panel's Stop or the one in the timeline. When the first agent asked something before the
+/// others started, the answer goes to as many.
+priv fn finish(mut e: nz.ui.Editor, was_stopped: bool) {
+    let waiting = std.mem.take(mut e.screens.agent.next)
+    let goes = e.screens.agent.status is .Working && (if waiting is .Some(w) { !was_stopped || w.stopped } else { false })
+    let stopped = was_stopped && !goes
+    let items = std.mem.take(mut e.screens.agent.items)
+    nz.ui.agent_steps.settle(mut items, if was_stopped { .Stopped } else { .Done })
+    nz.ui.agent_team.end_teams(mut items, e.now_ms, .Stopped)
+    let from = nz.ui.agent_steps.turn_start(items.view_of())
+    let (kept, runs, looks): (Vec<nz.ui.agent_steps.Item>, Vec<nz.ui.agent_steps.Item>, Vec<nz.ui.agent_steps.Item>) = ([], [], [])
+    let (teams, asks) = (false, false)
+    for i in 0..items.len() {
+        if i < from { kept.push(items[i].clone()); continue }
+        match items[i] {
+            .Run(r) => runs.push(.Run(nz.ui.agent_steps.Run { stopped: r.stopped || stopped, ..r.clone() }))
+            .Looks(_) => looks.push(items[i].clone())
+            .Team(_) => { teams = true; kept.push(items[i].clone()) }
+            .Options(o) => { if o.chosen is .None { asks = true }; kept.push(items[i].clone()) }
+            _ => kept.push(items[i].clone())
+        }
+    }
+    let bare = runs.is_empty() && looks.is_empty()
+    kept.append_move(move runs)
+    kept.append_move(move looks)
+    if stopped && bare { kept.push(.Stopped) }
+    e.screens.agent.items = move kept
+    if !was_stopped && !teams && asks { if e.screens.agent.sent_team is .Some(t) { e.screens.agent.count = t.agents } }
+    if goes { e.screens.agent.sent_team = .None } else if waiting is .Some(w) { give_back(mut e, w.text, w.context.attachments) }
+    idle(mut e)
+    if goes { if waiting is .Some(w) { start(mut e, w.text, w.context.clone(), .None) } } else { watch(mut e) }
+}
+
+/// Shows what the agent left running when its turn ended, until it ends or another turn starts.
+priv fn watch(mut e: nz.ui.Editor) {
+    if e.screens.agent.watching || is_busy(e) { return }
+    e.screens.agent.watching = true
+    e.ask_app(.AgentJobs, me(.Watch { chat: e.screens.agent.chat.clone(), ask: false }))
+}
+
+priv fn watched(mut e: nz.ui.Editor, chat: Option<str>, move answer: nz.app.api.Answer) {
+    e.screens.agent.watching = false
+    let .AgentJobs(all) = answer else { return }
+    if is_busy(e) || e.screens.agent.chat != chat { return }
+    let jobs: Vec<Job> = []
+    for v in all {
+        let id = field(v, "job_id")
+        let status = field(v, "status")
+        if status != "running" && !(status == "failed" && e.screens.agent.jobs.any({ j => j.id == id })) { continue }
+        jobs.push(Job { id, kind: field(v, "kind"), status, progress: if v.get("progress") is .Some(p) { p.as_f64() } else { .None }, cancelling: v.get("cancel_requested") is .Some(b) && b is .Bool(on) && on, error: if v.get("error") is .Some(x) { if x.as_str() is .Some(t) { .Some("$t") } else { .None } } else { .None } })
+    }
+    e.screens.agent.jobs = move jobs
+    if left_running(e) { e.screens.agent.watching = true; e.cmds.after(500, me(.Watch { chat: chat.clone(), ask: true })) }
+}
+
+priv fn field(v: nz.serde.Value, key: str) -> str { if v.get(key) is .Some(x) { if x.as_str() is .Some(t) { return "$t" } }; "" }
+
+/// Stops the agent, or between turns what it left running.
+pub fn stop(mut e: nz.ui.Editor) {
+    let .Some(turn) = e.screens.agent.turn.clone() else { return }
+    let between = !is_busy(e) && left_running(e)
+    if !(e.screens.agent.status is .Working) && !between { return }
+    if between { for j in mut e.screens.agent.jobs { j.cancelling = true } } else { e.screens.agent.status = .Stopping }
+    e.ask_app(.AgentStop { turn }, me(.Stopped { between, quiet: false }))
+}
+
+/// The run the panel's agent opened has ended. True when the panel shows it, with Undo, so the editor does not also toast it;
+/// a run from an agent in a terminal is not the panel's. The run that only kept the project locked while the agents worked on
+/// copies. Another run for the same message is one undo step with the first, so its card takes the place of the first one's.
+priv fn run_ended(mut e: nz.ui.Editor, label: str) -> bool {
+    let told = e.run_told.clone()
+    let (id, changes, changed, cut): (Option<str>, Option<Vec<nz.session.summary.RunChange>>, bool, bool) = if told is .Some(t) { (.Some(t.run_id.clone()), .Some(t.changes.clone()), t.changed, t.cut) } else { (.None, .None, false, false) }
+    if std.mem.take(mut e.screens.agent.putting_in) is .Some(version) {
+        for i in 0..e.screens.agent.items.len() {
+            let .Looks(l) = e.screens.agent.items[i] else { continue }
+            if !l.looks.any({ x => x.version == version }) { continue }
+            e.screens.agent.items[i] = .Looks(nz.ui.agent_team.Looks { looks: l.looks.clone(), used: .Some(nz.ui.agent_team.Used { version, changes: changes.clone(), run_id: id.clone(), undone: false }) })
+        }
+        keep(mut e)
+        return true
+    }
+    if !is_busy(e) || label.starts_with(nz.ui.PLUGIN_RUN) { return false }
+    if e.screens.agent.sent_team is .Some(_) && !changed && nz.ui.agent_team.place(e.screens.agent.items.view_of()) is .Some(_) { return true }
+    let first: Option<str> = .None
+    let kept: Vec<nz.ui.agent_steps.Item> = []
+    for it in std.mem.take(mut e.screens.agent.items) { if first is .None && it is .Run(r) && r.run_id is .Some(_) && r.run_id == id { first = .Some(r.label.clone()) } else { kept.push(it.clone()) } }
+    kept.push(.Run(nz.ui.agent_steps.Run { label: first ?? label.clone(), changed, stopped: e.screens.agent.status is .Stopping, changes, run_id: id, cut, undone: false }))
+    e.screens.agent.items = move kept
+    true
+}
+
+/// The counts arrived after the run's card, when they took longer than ending the run. Another run for the same message comes
+/// under the first one's id, so what it changed is both news of that card and the next card's. A version of an agent's joined
+/// the first agent's step, so its card says what the message changed, not the first one's.
+priv fn told(mut e: nz.ui.Editor, t: nz.ui.RunTold) {
+    if e.screens.agent.putting_in is .Some(_) { return }
+    let id: Option<str> = .Some(t.run_id.clone())
+    let n = e.screens.agent.items.len()
+    for i in 0..n {
+        let .Looks(l) = e.screens.agent.items[n - 1 - i] else { continue }
+        let .Some(u) = l.used else { continue }
+        if u.run_id != id { continue }
+        e.screens.agent.items[n - 1 - i] = .Looks(nz.ui.agent_team.Looks { looks: l.looks.clone(), used: .Some(nz.ui.agent_team.Used { changes: .Some(t.changes.clone()), ..u.clone() }) })
+        keep(mut e)
+        return
+    }
+    let any = false
+    for i in 0..n {
+        let .Run(r) = e.screens.agent.items[i] else { continue }
+        if r.run_id != id { continue }
+        any = true
+        e.screens.agent.items[i] = .Run(nz.ui.agent_steps.Run { changes: .Some(t.changes.clone()), changed: t.changed, cut: t.cut, ..r.clone() })
+    }
+    if any { keep(mut e) }
+}
+
+/// Undo and Redo, wherever pressed, and the agent's own undo take a run back and make it again.
+priv fn follow_undo(mut e: nz.ui.Editor) {
+    let .Some(s) = e.snap else { return }
+    let (undo, redo) = (s.undo_run.clone(), s.redo_run.clone())
+    let changed = false
+    for i in 0..e.screens.agent.items.len() {
+        match e.screens.agent.items[i] {
+            .Run(r) => if r.run_id is .Some(_) && r.run_id == (if r.undone { undo.clone() } else { redo.clone() }) { e.screens.agent.items[i] = .Run(nz.ui.agent_steps.Run { undone: !r.undone, ..r.clone() }); changed = true }
+            .Looks(l) => if l.used is .Some(u) { if u.run_id is .Some(_) && u.run_id == (if u.undone { undo.clone() } else { redo.clone() }) { e.screens.agent.items[i] = .Looks(nz.ui.agent_team.Looks { looks: l.looks.clone(), used: .Some(nz.ui.agent_team.Used { undone: !u.undone, ..u.clone() }) }); changed = true } }
+            _ => ()
+        }
+    }
+    if changed { keep(mut e) }
+}
+
+/// Another project, or the app starting, reopens that project's last chat; the backend stops an agent still working on the old
+/// one.
+priv fn opened(mut e: nz.ui.Editor) {
+    if e.screens.agent.chat.clone() is .Some(chat) { if !e.screens.agent.demo_items { save(mut e, chat) } }
+    let s = std.mem.replace(mut e.screens.agent, State {})
+    e.screens.agent = State { agents: s.agents, agents_error: s.agents_error, looking: s.looking, picked: s.picked, turn: s.turn, draft: s.draft, attachments: s.attachments, attaching: s.attaching, count: s.count, mode: s.mode, drafts: s.drafts, demo: s.demo, asked: s.asked, serial: s.serial, frame: s.frame, thumbnail: s.thumbnail, ending_serial: s.ending_serial }
+    load_chats(mut e, true)
+    publish(mut e)
+}
+
+/// Opens a chat the project keeps, to read and continue it; it stops what the current one left running.
+priv fn open_chat(mut e: nz.ui.Editor, id: str) { if !is_busy(e) && e.screens.agent.chat != .Some(id.clone()) { e.ask_app(.AgentChatOpen { chat: id.clone() }, me(.OpenChat { id: id.clone(), epoch: e.epoch() })) } }
+
+priv fn chat_opened(mut e: nz.ui.Editor, o: nz.app.agent_panel.OpenedChat) {
+    let items: Vec<nz.ui.agent_steps.Item> = []
+    if o.items is .List(all) { for v in all { items.push(std.json.decode<nz.ui.agent_steps.Item>(std.json.encode(v)) catch { _ => continue }) } }
+    nz.ui.agent_steps.settle(mut items, .Interrupted)
+    nz.ui.agent_team.end_teams(mut items, e.now_ms, .Interrupted)
+    let before = e.screens.agent.chat.clone()
+    e.screens.agent.drafts.retain { d => d.chat != before }
+    e.screens.agent.drafts.push(Draft { chat: before, text: e.screens.agent.draft.clone(), attachments: std.mem.take(mut e.screens.agent.attachments) })
+    end_chat(mut e)
+    e.screens.agent.picked = .Some(o.agent)
+    e.screens.agent.chat = .Some(o.id.clone())
+    e.screens.agent.past = .Some(items.len())
+    e.screens.agent.items = move items
+    e.screens.agent.draft = ""
+    for d in e.screens.agent.drafts { if d.chat == .Some(o.id.clone()) { e.screens.agent.draft = d.text.clone(); e.screens.agent.attachments = d.attachments.clone() } }
+    save(mut e, o.id)
+    follow(mut e)
+}
+
+/// Attaches pictures and videos to the draft by their files.
+pub fn attach(mut e: nz.ui.Editor, paths: Vec<str>) {
+    if paths.is_empty() { return }
+    let agent = picked(e)
+    if !sees_pictures(agent) { e.news("${name(e, agent)} can't see pictures here."); return }
+    let chat = e.screens.agent.chat.clone()
+    for path in paths { e.screens.agent.attaching += 1; e.ask_app(.AgentAttachFile { path: path.clone() }, me(.Attach { path: path.clone(), chat: chat.clone() })) }
+}
+
+/// What was attached is ready. When another saved chat opened meanwhile, it goes with the draft of the chat it was added in; a
+/// new chat's draft is not kept, so there it stays in sight.
+priv fn attached(mut e: nz.ui.Editor, chat: Option<str>, move answer: nz.app.api.Answer) {
+    e.screens.agent.attaching -= std.num.min<u64>(e.screens.agent.attaching, 1)
+    let one: Option<nz.app.attachments.Attachment> = match move answer { .AgentAttachFile(a) => .Some(a), .AgentAttachPasted(a) => .Some(a), .Failed { message } => { e.error(message); .None }, _ => .None }
+    let .Some(a) = one else { return }
+    if chat is .None || e.screens.agent.chat == chat { if !e.screens.agent.attachments.any({ x => x.path == a.path }) { e.screens.agent.attachments.push(a) }; return }
+    for i in 0..e.screens.agent.drafts.len() {
+        if e.screens.agent.drafts[i].chat != chat { continue }
+        let there = e.screens.agent.drafts[i].attachments.any { x => x.path == a.path }
+        if !there { e.screens.agent.drafts[i].attachments.push(a.clone()) }
+        return
+    }
+    e.screens.agent.drafts.push(Draft { chat: chat.clone(), text: "", attachments: [a] })
+}
+
+/// Opens the panel, with `draft` in its field when there is one, and the keyboard in it.
+pub fn open_with(mut e: nz.ui.Editor, draft: Option<str>) {
+    if draft is .Some(text) { e.screens.agent.draft = text.clone() }
+    nz.ui.dock.open(mut e)
+    e.cmds.focus("ai-field")
+}
+
+/// Asks for work a button of another screen names: sent at once when the agent can take it, else put in the field.
+pub fn ask_for_work(mut e: nz.ui.Editor, text: str, task: Option<nz.mcp.known.Task>) {
+    if blocked(e, e.screens.agent.thumbnail) is .Some(_) { open_with(mut e, .Some(text.clone())); return }
+    open_with(mut e, .None)
+    send(mut e, text, With { about: .Some(.Project), task: task.clone() })
+}
+
+/// Starts work whose result shows elsewhere, such as finding reels or chapters; whether it began. Make a thumbnail waiting in
+/// the field would turn the message into a thumbnail request.
+pub fn find_with_ai(mut e: nz.ui.Editor, text: str, task: nz.mcp.known.Task) -> bool {
+    e.screens.agent.thumbnail = false
+    if work_blocked(e) is .Some(_) { return false }
+    nz.ui.dock.open(mut e)
+    send(mut e, text, With { about: .Some(.Project), task: .Some(task.clone()) })
+    is_busy(e)
+}
+
+/// Asks the agent to translate the captions of the speech, opening the panel: it reads them with translate_captions,
+/// translates them itself and writes them in one run, which Undo takes back.
+pub fn translate(mut e: nz.ui.Editor, language: str) {
+    if translate_blocked(e) is .Some(_) { return }
+    nz.ui.dock.open(mut e)
+    send(mut e, "Translate the captions into ${nz.ui.speech.language_name(language)}.", With { about: .Some(.Project), attachments: .Some([]), task: .Some(.Translate { language: language.clone() }) })
+    if e.screens.agent.status is .Working { e.translating = .Some(language.clone()) }
+}
+
+/// The palette's Ask: goes to the editor, as the AI works on the open project, and opens the panel. It sends `text` when the
+/// agent can take a message now; otherwise `text` waits in an empty field, which takes the keyboard, so nothing typed there
+/// before is lost.
+pub fn ask(mut e: nz.ui.Editor, text: str) {
+    e.page = .Editor
+    e.launcher_open = false
+    nz.ui.dock.open(mut e)
+    if e.screens.agent.agents is .None && e.screens.agent.agents_error is .None { e.screens.agent.asked = .Some(text.clone()); look(mut e); return }
+    if any(e) && blocked(e, e.screens.agent.thumbnail) is .None { send(mut e, text, With { about: .Some(.Project), attachments: .Some([]) }); return }
+    if e.screens.agent.draft.trim() == "" { e.screens.agent.draft = text.clone() } else { e.news("Your unsent message stays in the AI field. Send or clear it first.") }
+    e.cmds.focus("ai-field")
+}
+
+/// Puts Make a thumbnail in the field, opening the panel: a note such as the hook is optional.
+pub fn make_thumbnail(mut e: nz.ui.Editor) {
+    nz.ui.vision_models.update(mut e, .Check { set: .Cover })
+    e.screens.agent.thumbnail = true
+    nz.ui.dock.open(mut e)
+    e.cmds.focus("ai-field")
+}
+
+/// Make it with AI in the cover editor: the agent picks the frame and writes the hook at once, after downloading the cover
+/// models when they are missing.
+pub fn make_cover(mut e: nz.ui.Editor) {
+    if cover_blocked(e) is .Some(_) { return }
+    if e.screens.vision_models.cover is .Some(m) && !m.downloaded { e.screens.agent.cover_waits = e.epoch(); get_cover_models(mut e) } else { start_cover(mut e) }
+}
+
+pub fn get_cover_models(mut e: nz.ui.Editor) { if nz.ui.vision_models.download(e, .Cover) is .None { nz.ui.cover.download_models(mut e) } }
+
+/// The cover models were checked again: once they are here, Make it with AI goes on in the project it was pressed in.
+fn cover_checked(mut e: nz.ui.Editor) {
+    if !(e.screens.vision_models.cover is .Some(m) && m.downloaded) { return }
+    let .Some(epoch) = std.mem.take(mut e.screens.agent.cover_waits) else { return }
+    if e.epoch() == .Some(epoch) { start_cover(mut e); publish(mut e) }
+}
+
+priv fn start_cover(mut e: nz.ui.Editor) {
+    if cover_blocked(e) is .Some(why) { e.news("Make it with AI did not start. $why."); return }
+    e.screens.agent.thumbnail = true
+    nz.ui.dock.open(mut e)
+    send(mut e, "", With { about: .Some(.Project) })
+}
+
+/// Answers the agent's question with the option picked.
+priv fn choose(mut e: nz.ui.Editor, id: str, label: str) {
+    if blocked(e, e.screens.agent.thumbnail) is .Some(_) { return }
+    for i in 0..e.screens.agent.items.len() {
+        let .Options(o) = e.screens.agent.items[i] else { continue }
+        if o.id == id { e.screens.agent.items[i] = .Options(nz.ui.agent_steps.Options { chosen: .Some(label.clone()), ..o.clone() }) }
+    }
+    send(mut e, label, With {})
+}
+
+/// A message from the page of a phone. The panel opens, so whoever sits here sees what was asked. The page selects nothing, so
+/// the clip selected here is not what its message is about; the playhead is, as the page moves it.
+pub fn say_from_page(mut e: nz.ui.Editor, text: str) {
+    nz.ui.dock.open(mut e)
+    let working = e.screens.agent.status is .Working
+    if (if working { steer_blocked(e) } else { blocked(e, false) }) is .Some(_) { return }
+    e.screens.agent.drop_selection = true
+    if !working { send(mut e, text, With { about: .Some(.Project), attachments: .Some([]) }); return }
+    let draft = std.mem.replace(mut e.screens.agent.draft, text.clone())
+    let attached = std.mem.take(mut e.screens.agent.attachments)
+    steer(mut e)
+    e.screens.agent.draft = move draft
+    e.screens.agent.attachments = move attached
+}
+
+/// The page chose what the agent offered.
+pub fn choose_from_page(mut e: nz.ui.Editor, id: str, label: str) {
+    if blocked(e, false) is .Some(_) { return }
+    e.screens.agent.drop_selection = true
+    choose(mut e, id, label)
+}
+
+priv fn versions_of(l: nz.ui.agent_team.Looks) -> Vec<nz.ui.versions.Version> { [nz.ui.versions.Version { name: x.name.clone(), about: x.about.clone(), version: x.version, session: x.session.clone(), finished: x.finished } for x in l.looks] }
+
+/// The version goes in the project: its run is the card's own.
+pub fn puts_in(mut e: nz.ui.Editor, version: Option<u64>) { e.screens.agent.putting_in = version }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Look => look(mut e)
+        .Pick { agent } => { choose_agent(mut e, agent); if agent is .ChatGpt && !nz.ui.chatgpt.plan_ready(e) { nz.ui.chatgpt.open(mut e) } }
+        .NewChat => { new_chat(mut e); e.hand_keyboard("ai-field") }
+        .Chats { .. } => load_chats(mut e)
+        .OpenChat { id, .. } => open_chat(mut e, id)
+        .Type { text } => e.screens.agent.draft = text
+        .Submit { about } => if is_busy(e) { if steer_blocked(e) is .None { steer(mut e) } } else { send(mut e, "${e.screens.agent.draft.trim()}", With { about: .Some(about) }) }
+        .Again { index } => {
+            let from: Option<nz.ui.agent_steps.Problem> = if index is .Some(i) && i < e.screens.agent.items.len() { if e.screens.agent.items[i] is .Error(p) { .Some(p.clone()) } else { .None } } else { .None }
+            if from is .Some(p) && p.retry is .Some(text) { send(mut e, text, With { attachments: .Some(p.retry_attachments.clone()), task: p.retry_task.clone() }) } else { send(mut e, "${e.screens.agent.draft.trim()}", With {}) }
+        }
+        .Afresh { index } => {
+            let from: Option<nz.ui.agent_steps.Problem> = if index < e.screens.agent.items.len() { if e.screens.agent.items[index] is .Error(p) { .Some(p.clone()) } else { .None } } else { .None }
+            new_chat(mut e)
+            if from is .Some(p) && p.retry is .Some(text) { give_back(mut e, text, p.retry_attachments) }
+            e.cmds.focus("ai-field")
+        }
+        .Choose { id, label } => choose(mut e, id, label)
+        .Stop => { stop(mut e); e.cmds.focus("ai-field") }
+        .StopMember { member } => e.ask_app(.AgentStopMember { member }, me(.StopMember { member }))
+        .Watch { chat, .. } => { e.screens.agent.watching = false; if !is_busy(e) && e.screens.agent.chat == chat { watch(mut e) } }
+        .AttachFiles => {
+            e.cmds.focus("ai-field")
+            let kinds = nz.ui.assets.pictures()
+            e.ask_app(.PickFiles { title: .None, name: "Pictures and videos", extensions: kinds, multiple: true, last: .None }, me(.AttachFiles))
+        }
+        .Paste => e.ask_app(.ClipboardMedia, me(.Paste))
+        .Detach { path } => e.screens.agent.attachments.retain { a => a.path != path }
+        .DropSelection => e.screens.agent.drop_selection = true
+        .DropPlayhead => { e.screens.agent.drop_playhead = true; e.screens.agent.frame = false }
+        .Frame { on } => { e.screens.agent.frame = on; if on { e.screens.agent.drop_playhead = false }; e.cmds.focus("ai-field") }
+        .Thumbnail { on } => if on { make_thumbnail(mut e) } else { e.screens.agent.thumbnail = false }
+        .Count { n } => e.screens.agent.count = std.num.clamp<u64>(n, 1, nz.app.team.plan.MOST_AGENTS)
+        .Team { mode } => { e.stored.set(TEAM_KEY, if mode is .Split { "split" } else { "looks" }); e.screens.agent.mode = .Some(mode) }
+        .Member { index } => e.screens.agent.member = index
+        .Late { serial } => if serial == e.screens.agent.ending_serial { end_waiting(mut e, true) }
+        .Tick { turn } => if is_busy(e) && e.screens.agent.turn == .Some(turn.clone()) { e.cmds.after(1000, me(.Tick { turn })) }
+        .Ask { text, task } => ask_for_work(mut e, text, task)
+        .Fill { text } => open_with(mut e, .Some(text))
+        .Compare { index, first } => {
+            if compare_blocked(e) is .Some(_) || index >= e.screens.agent.items.len() { return }
+            let versions: Vec<nz.ui.versions.Version> = if e.screens.agent.items[index] is .Looks(l) { versions_of(l) } else { [] }
+            nz.ui.versions.open(mut e, e.screens.agent.chat ?? "", move versions, first)
+        }
+        .MakeCover => make_cover(mut e)
+        .StopUsing { name } => e.edit([.SetTemplate { template: .None }], nz.ui.Edit { then: .Some(me(.StopUsing { name })) })
+        .Saved | .Started { .. } | .Steered { .. } | .Stopped { .. } | .Attach { .. } | .Pasted { .. } => ()
+    }
+    publish(mut e)
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Look => {
+            e.screens.agent.looking = false
+            match move answer {
+                .AgentList(all) => {
+                    let now = picked(e)
+                    e.screens.agent.agents = .Some(all)
+                    e.screens.agent.agents_error = .None
+                    if !(now is .ChatGpt) && !is_installed(e, now) {
+                        let other: nz.agent.AgentId = .ChatGpt
+                        if e.screens.agent.agents is .Some(list) { for a in list { if other is .ChatGpt && a.path is .Some(_) { other = a.id } } }
+                        e.screens.agent.picked = .Some(other)
+                    }
+                }
+                .Failed { message } => e.screens.agent.agents_error = .Some(nz.ui.plain.text(message))
+                _ => ()
+            }
+            follow(mut e)
+            if std.mem.take(mut e.screens.agent.asked) is .Some(text) { ask(mut e, text) }
+        }
+        .Chats { epoch, reopen } => match move answer {
+            .AgentChats(all) => {
+                if e.epoch() != epoch { return }
+                let last: Option<str> = if all.len() > 0 { .Some(all[0].id.clone()) } else { .None }
+                e.screens.agent.chats = .Some(all)
+                if reopen && e.screens.agent.chat is .None && e.screens.agent.items.is_empty() && !is_busy(e) { if last is .Some(id) { open_chat(mut e, id) } }
+            }
+            .Failed { message } => { e.screens.agent.chats = .Some([]); e.say_error("Your past chats didn't load. ${nz.ui.plain.text(message)}") }
+            _ => ()
+        }
+        .OpenChat { epoch, .. } => match move answer {
+            .AgentChatOpen(o) => if !is_busy(e) && e.epoch() == epoch { chat_opened(mut e, o) }
+            .Failed { message } => { e.say_error("That chat didn't open. ${nz.ui.plain.text(message)}"); load_chats(mut e) }
+            _ => ()
+        }
+        .Saved => if answer is .Failed { message } { e.say_error("This chat wasn't saved. ${nz.ui.plain.text(message)}") } else { load_chats(mut e) }
+        .Started { chat, turn } => {
+            if answer is .Failed { message } {
+                if e.screens.agent.turn != .Some(turn) || !is_busy(e) { return }
+                let code: nz.ui.agent_steps.Code = if message.starts_with("NOT_INSTALLED") { .NotInstalled } else if message.starts_with("SESSION_GONE") { .SessionGone } else { .AgentFailed }
+                fall(mut e, code, nz.ui.plain.text(message))
+                watch(mut e)
+            } else if e.screens.agent.chat == .Some(chat.clone()) { save(mut e, chat) }
+        }
+        .Steered { sent } => { let s = sent.take(); steered(mut e, s, move answer) }
+        .Stopped { between, quiet } => if answer is .Failed { message } { if !between && !quiet && e.screens.agent.status is .Stopping { e.screens.agent.status = .Working }; e.error(message) }
+        .StopMember { .. } => if answer is .Failed { message } { e.error(message) }
+        .Watch { chat, .. } => watched(mut e, chat, move answer)
+        .AttachFiles => attach(mut e, nz.ui.assets.picked(mut e, move answer))
+        .Attach { chat, .. } | .Pasted { chat } => attached(mut e, chat, move answer)
+        .Paste => pasted(mut e, move answer)
+        .StopUsing { name } => if !(answer is .Failed { .. }) { e.news_undo("The AI no longer cuts this project like $name") }
+        _ => ()
+    }
+    publish(mut e)
+}
+
+/// Pasting holds the whole file in memory on its way; + reads a larger one from its place instead.
+priv const MOST_PASTED: u64 = 100 * 1024 * 1024
+
+/// A screenshot, or a file copied in Finder; text pastes as usual.
+priv fn pasted(mut e: nz.ui.Editor, move answer: nz.app.api.Answer) {
+    let .ClipboardMedia(found) = answer else { e.cmds.paste("ai-field"); return }
+    if found.paths.is_empty() && found.picture is .None { e.cmds.paste("ai-field"); return }
+    if !found.paths.is_empty() { attach(mut e, found.paths); return }
+    let agent = picked(e)
+    if !sees_pictures(agent) { e.news("${name(e, agent)} can't see pictures here."); return }
+    let called = "Pasted ${nz.ui.time.clock_time(e.now_ms, e.zone)}.png"
+    if found.picture is .Some(bytes) {
+        if bytes.len() > MOST_PASTED { e.say_error("$called is too big to paste. Attach it with + instead."); return }
+        e.screens.agent.attaching += 1
+        e.ask_app(.AgentAttachPasted { name: .Some(called), bytes }, me(.Pasted { chat: e.screens.agent.chat.clone() }))
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Started => look(mut e)
+        .Opened => opened(mut e)
+        .Revised => follow_undo(mut e)
+        .RunBegan => ()
+        .RunTold { told: t } => told(mut e, t)
+        .RunEnded { label, .. } => { if run_ended(mut e, label) { e.tell_itself(nz.ui.RUN) }; end_waiting(mut e) }
+        .AskAi { text } => open_with(mut e, .Some(text.clone()))
+        .TranslateWithAi { language } => translate(mut e, language)
+        .SendAi { text } => ask(mut e, text)
+        .SendToAi { text } => ask_for_work(mut e, text, .Some(.Plugin))
+        .FindChapters => if !find_with_ai(mut e, nz.ui.chapters.FIND, .Chapters) { e.screens.chapters.finding = false }
+        .StopAi => stop(mut e)
+        .Job(j) => if j.status is "failed" | "cancelled" && nz.ui.vision_models.brings_cover(j) { e.screens.agent.cover_waits = .None }
+        .Event(what) => match what {
+            .Agent { chat, event } => hear(mut e, chat, event)
+            .Team { chat, event } => if e.screens.agent.chat == .Some(chat.clone()) { nz.ui.agent_team.with_team(mut e.screens.agent.items, event, e.now_ms) }
+            _ => return
+        }
+        _ => return
+    }
+    publish(mut e)
+}

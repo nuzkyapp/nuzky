@@ -1,0 +1,139 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show, Default)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct MixSound {
+    pub run_id: Option<str>
+    pub voice: Option<Vec<VoiceFix>>
+    pub music: Option<str>
+    pub music_under_db: Option<f64>
+    pub duck_db: Option<f32>
+    pub music_range_us: Option<Pair<i64>>
+    @nz.serde.Serde(default: true)
+    pub effects: Vec<EffectAt>
+    pub auto_effects: Option<f64>
+    @nz.serde.Serde(default: true)
+    pub effect_kinds: Vec<str>
+    pub effects_db: Option<f64>
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum VoiceFix {
+    CleanVoice
+    Dereverb
+    Normalize
+    Leveler
+    Mono
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct EffectAt {
+    pub at_us: i64
+    pub sound: str
+}
+
+namespace nz.mcp.tools.mix_sound
+
+const ABOUT: str = "The sound of the whole video in one call, measured by Nuzky since you cannot hear it (topic music). Without run_id it only listens: voice names each recording's problems with the settings that fix them in set, or says it is clean; speech says whether every word is clear over music and effects, or lists the hard_to_understand ranges, their words and what covers them. With run_id it does it, as one edit: fixes the voice, lays the music, looped on its beat, up where nobody speaks, down under speech and faded at the end, and puts each effect's hit, not its file's start, on the picture's change within 0.25 s of at_us. Every argument is one choice of the user's; what you leave out Nuzky chooses, and only that it turns down to keep the words clear. Only when the user wants the sound worked on, not for a cut with captions; then last, and again after a later cut: levels and fades already there stay. needs_credit: the description must credit it. A long recording that needs work first gives AUDIO_NOT_READY and a job: wait for it, then call again."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "auto_effects": {
+   "description": "Also at most this many a minute on what already moves (transitions, hits, graphics, pictures and titles coming in): 4 sparse, 10 usual, 25 many.",
+   "type": [
+    "number",
+    "null"
+   ]
+  },
+  "duck_db": {
+   "description": "How much further it goes down under speech: 0 stays, 10 usual.",
+   "type": [
+    "number",
+    "null"
+   ]
+  },
+  "effect_kinds": {
+   "default": [],
+   "description": "Only these kinds of auto_effects.",
+   "items": {
+    "type": "string"
+   },
+   "type": "array"
+  },
+  "effects": {
+   "items": {
+    "$ref": "#/$defs/EffectAt"
+   },
+   "type": "array"
+  },
+  "effects_db": {
+   "description": "Louder or quieter than usual.",
+   "type": [
+    "number",
+    "null"
+   ]
+  },
+  "music": {
+   "description": "\"calm\", \"inspiring\", \"playful\", \"tense\" or \"upbeat\", or a sound or asset id. Left out, only music already there is mixed.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "music_range_us": {
+   "description": "Where it starts and ends; left out, the whole video.",
+   "items": {
+    "type": "integer"
+   },
+   "maxItems": 2,
+   "minItems": 2,
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "music_under_db": {
+   "description": "How far under the voice it plays where nobody speaks: 2 prominent, 8 usual, 15 barely heard.",
+   "type": [
+    "number",
+    "null"
+   ]
+  },
+  "run_id": {
+   "description": "Your run; left out, it only listens.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "voice": {
+   "description": "The only voice settings it may use; [] keeps the voice raw. Left out, all it needs.",
+   "items": {
+    "$ref": "#/$defs/VoiceFix"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+/// Listens to the whole video, and with a run also mixes it, as one edit of the run.
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.MixSound, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if args.run_id is .Some(run) { nz.mcp.owns_run(state, run)? }
+    let project = b.media_project(state.project)
+    let words = nz.mcp.transcript.derive(project, b.host.transcripts).words.clone()
+    let going = nz.mcp.mix.Going { b, run: args.run_id.clone(), touched: std.sys.Clock.now() }
+    let mixed = nz.mcp.mix.plan(project, words, args, mut going, state, mut turn)?
+    let answer = mixed.answer.clone()
+    if args.run_id is .Some(run) && !mixed.edits.is_empty() {
+        let result = b.host.session.apply_edits(run, nz.model.edit.Ids.new_id(), mixed.edits.clone(), state.unchanged())?
+        nz.mcp.json.set(mut answer, "revision", nz.mcp.json.count(result.stamp.revision))
+    }
+    answer
+}

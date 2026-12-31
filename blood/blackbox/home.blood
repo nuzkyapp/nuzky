@@ -1,0 +1,318 @@
+/// The program under test in a home of its own. Everything it can write is inside [[Home.dir]], and a small shell
+/// beside the test kills what the test started and deletes the folder as soon as the test is gone, also when it ended
+/// by a failed `assert`, a trap or a kill, none of which run a `defer`. It knows a process of the test by its command
+/// line, which names the folder or the program under test.
+namespace nz.blackbox
+
+/// What starting and watching programs takes. A test provides `std.sys.Host`.
+pub bundle Machine = { std.sys.SystemProcess, std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live }
+
+priv const SECOND: u64 = 1_000_000_000
+
+/// How long a command may run before the test fails.
+priv const COMMAND_S: u64 = 300
+
+priv const KEEPER: str = r#"dir=$1; bin=$2
+cat > /dev/null
+for pid in $(cat "$dir/.pids" 2>/dev/null); do
+  case $(ps -o command= -p "$pid" 2>/dev/null) in *"$dir"*|"$bin"*) kill -KILL -- "-$pid" "$pid" 2>/dev/null;; esac
+done
+rm -rf "$dir""#
+
+pub linear struct Home {
+    /// The folder of this home, without symbolic links in its path.
+    pub dir: str,
+    priv keeper: std.sys.IoChild,
+    priv program: str,
+}
+
+/// Starts a home. The program comes from `NUZKY_BIN`. The folder is in `/tmp`, as the path of a socket has to be short
+/// and the temporary folder `blood test` gives a test is not.
+pub fn Home.new() -> Home needs { Machine, std.test.Asserts } {
+    let program = std.sys.Env.var("NUZKY_BIN") ?? ""
+    if !std.path.is_abs(program) {
+        die<()>("NUZKY_BIN has to name the nuzky to test by an absolute path, not \"$program\"")
+    }
+    let dir = "${std.sys.Fs.resolve("/tmp") ?? "/tmp"}/nz-${std.sys.Process.pid()}-${std.sys.Clock.now()}"
+    try {
+        std.sys.Fs.create_dir_mode(dir, 0o700)?
+        std.sys.Fs.create_dir_mode("$dir/run", 0o700)?
+        for folder in ["home/Library/Application Support", "home/Library/Caches", "home/Movies", "home/Videos", "data/nuzky", "cache"] {
+            std.sys.Fs.make_dir_all("$dir/$folder")?
+        }
+    } catch { std.sys.IoError { path, .. } => die<()>("cannot make $path") }
+    let command = std.sys.command("/bin/sh")
+    command.args = ["-c", KEEPER, "keeper", dir.clone(), program.clone()]
+    let keeper = spawn(command, .Pipe, .Null, .Null)
+    Home { dir, keeper: move keeper, program }
+}
+
+/// Ends what still runs and deletes the folder.
+pub fn Home.close(move h: Home) needs { Machine, std.test.Asserts } {
+    let Home { dir, keeper, .. } = move h
+    keeper.close_stdin()
+    let ended = try { keeper.close_exit()? } catch { std.sys.IoError { .. } => std.sys.Exit.Unknown }
+    check(ended is .Code(0) && !(std.sys.Fs.exists(dir) ?? false), "$dir was not deleted")
+}
+
+/// The path of `rel` inside the home.
+pub fn Home.path(h: Home, rel: str) -> str { "${h.dir}/$rel" }
+
+pub fn Home.write(h: Home, rel: str, text: str) -> str needs { Machine, std.test.Asserts } {
+    h.write_bytes(rel, std.bytes.of_str(text))
+}
+
+/// Writes a file of the home and answers its path. Folders on the way are made.
+pub fn Home.write_bytes(h: Home, rel: str, bytes: Vec<u8>) -> str needs { Machine, std.test.Asserts } {
+    let path = h.path(rel)
+    h.folder(std.path.parent(rel) ?? "")
+    try { std.sys.Fs.write(path, bytes)? } catch { std.sys.IoError { .. } => die<()>("cannot write $path") }
+    path
+}
+
+/// Writes a file whose permissions are `mode`, less what the umask takes away.
+pub fn write_with_mode(path: str, text: str, mode: u32) needs { Machine, std.test.Asserts } {
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, mode)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, text)?
+    } catch { std.sys.IoError { .. } => die<()>("cannot write $path") }
+}
+
+/// Writes a program of the home, such as a stand-in for yt-dlp that starts with `#!/bin/sh`, and answers its path.
+pub fn Home.script(h: Home, rel: str, text: str) -> str needs { Machine, std.test.Asserts } {
+    let path = h.path(rel)
+    write_with_mode(path, text, 0o755)
+    path
+}
+
+/// Makes a folder of the home and answers its path.
+pub fn Home.folder(h: Home, rel: str) -> str needs { Machine, std.test.Asserts } {
+    let path = h.path(rel)
+    try { std.sys.Fs.make_dir_all(path)? } catch { std.sys.IoError { .. } => die<()>("cannot make $path") }
+    path
+}
+
+pub fn Home.exists(h: Home, rel: str) -> bool needs { Machine } { std.sys.Fs.exists(h.path(rel)) ?? false }
+
+pub fn read_text(path: str) -> str needs { Machine, std.test.Asserts } {
+    std.sys.Fs.read_text(path) ?? die<str>("cannot read $path as text")
+}
+
+pub fn read_bytes(path: str) -> Vec<u8> needs { Machine, std.test.Asserts } {
+    std.sys.Fs.read(path) ?? die<Vec<u8>>("cannot read $path")
+}
+
+pub fn read_json(path: str) -> Json needs { Machine, std.test.Asserts } {
+    let text = read_text(path)
+    try { Json { value: std.json.Value.parse(text)? } } catch { std.json.Bad { .. } => die<Json>("$path is not JSON: $text") }
+}
+
+/// The names in a folder; none when there is no such folder.
+pub fn names_in(folder: str) -> Vec<str> needs { Machine } {
+    let entries = std.sys.Fs.list(folder) ?? []
+    [entry.name.clone() for entry in entries]
+}
+
+/// Makes `link` a symbolic link that says `target`.
+pub fn symlink(target: str, link: str) needs { Machine, std.test.Asserts } {
+    try { std.sys.Fs.symlink(target, link)? } catch { std.sys.IoError { .. } => die<()>("cannot link $link to $target") }
+}
+
+/// Makes `link` another name of the file at `path`.
+pub fn hard_link(path: str, link: str) needs { Machine, std.test.Asserts } {
+    try { std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str(link))? } catch {
+        std.sys.IoError { .. } => die<()>("cannot give $path the name $link"),
+    }
+}
+
+/// Deletes a file or a link, which has to be there.
+pub fn remove(path: str) needs { Machine, std.test.Asserts } {
+    try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => die<()>("cannot delete $path") }
+}
+
+/// Deletes a folder with all it holds.
+pub fn remove_folder(path: str) needs { Machine, std.test.Asserts } {
+    try { std.sys.Fs.remove_tree(path)? } catch { std.sys.IoError { .. } => die<()>("cannot delete $path") }
+}
+
+pub fn is_symlink(path: str) -> bool needs { Machine, std.test.Asserts } {
+    let stat = std.sys.Fs.lstat(path) ?? die<std.sys.Stat>("there is no $path")
+    stat.kind is .Symlink
+}
+
+/// How a command ended.
+pub struct Ran {
+    pub code: i32,
+    pub stdout: str,
+    pub stderr: str,
+}
+
+pub fn Ran.ok(r: Ran) -> bool { r.code == 0 }
+
+/// Runs the program under test to its end.
+pub fn Home.nuzky(h: Home, args: [str]) -> Ran needs { Machine, std.test.Asserts } { h.nuzky_with(args, []) }
+
+/// [[Home.nuzky]] with more variables in its environment.
+pub fn Home.nuzky_with(h: Home, args: [str], env: [(str, str)]) -> Ran needs { Machine, std.test.Asserts } {
+    let run = h.start(h.program, args, env)
+    run.finish_within(COMMAND_S)
+}
+
+/// Runs the program, which has to succeed.
+pub fn Home.must(h: Home, args: [str]) -> Ran needs { Machine, std.test.Asserts } {
+    let ran = h.nuzky(args)
+    check(ran.ok(), "nuzky ${quoted_list(args)} ended with ${ran.code}: ${ran.stderr}")
+    ran
+}
+
+/// Runs another tool, such as ffmpeg, which has to succeed.
+pub fn Home.tool(h: Home, program: str, args: [str]) -> Ran needs { Machine, std.test.Asserts } {
+    let run = h.start(program, args, [])
+    let ran = run.finish_within(COMMAND_S)
+    check(ran.ok(), "$program ${quoted_list(args)} ended with ${ran.code}: ${ran.stderr}")
+    ran
+}
+
+/// A program that runs beside the test, its output captured and its input empty.
+pub linear struct Running {
+    priv child: std.sys.IoChild,
+    priv what: str,
+}
+
+/// Starts a program in this home without waiting for it.
+pub fn Home.start(h: Home, program: str, args: [str], env: [(str, str)]) -> Running needs { Machine, std.test.Asserts } {
+    let child = spawn_in(h, program, args, env, .Null, .Capture)
+    Running { child: move child, what: "$program ${quoted_list(args)}" }
+}
+
+/// Starts the program under test without waiting for it.
+pub fn Home.start_nuzky(h: Home, args: [str]) -> Running needs { Machine, std.test.Asserts } { h.start(h.program, args, []) }
+
+pub fn Running.pid(r: Running) -> u32 { r.child.pid() }
+
+pub fn Running.has_ended(mut r: Running) -> bool { (r.child.try_wait() ?? .None).is_some() }
+
+/// The next line of its output; the test fails when none comes within `seconds`.
+pub fn Running.line(mut r: Running, seconds: u64) -> str needs { Machine, std.test.Asserts } {
+    let line = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + seconds * SECOND
+    while newline_in(line).is_none() {
+        let left = std.num.max(until, std.sys.Clock.now()) - std.sys.Clock.now()
+        let read = r.child.read_stdout_within(mut line, left) ?? 0
+        if read == 0 { return die<str>("no line from ${r.what}") }
+    }
+    std.text.from_utf8_lossy(line).trim()
+}
+
+/// Serves the files of a folder on this computer over HTTP, whatever query an address has, and answers the server and
+/// its address, such as `http://127.0.0.1:50123`.
+pub fn Home.serve(h: Home, folder: str) -> (Running, str) needs { Machine, std.test.Asserts } {
+    let server = h.start("python3", ["-u", "-c", SERVER, "$folder"], [])
+    let port = server.line(20)
+    (move server, "http://127.0.0.1:$port")
+}
+
+priv const SERVER: str = r#"import functools, http.server, socket, sys
+handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=sys.argv[1])
+# Naming this computer takes half a minute in some networks, and the server asks for the name as it starts.
+socket.getfqdn = lambda name="": name
+server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+print(server.server_port)
+server.serve_forever()"#
+
+/// Waits for its end; the test fails when it still runs after `seconds`.
+pub fn Running.finish_within(move r: Running, seconds: u64) -> Ran needs { Machine, std.test.Asserts } {
+    let Running { child, what } = move r
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let until = std.sys.Clock.now() + seconds * SECOND
+    while (child.wait_within(20_000_000) ?? .None).is_none() {
+        if std.sys.Clock.now() > until { die<()>("$what still runs after $seconds s") }
+    }
+    while (child.read_stdout_within(mut out, SECOND) ?? 0) > 0 { }
+    while (child.read_stderr_within(mut err, SECOND) ?? 0) > 0 { }
+    let ended = try { child.close_exit()? } catch { std.sys.IoError { .. } => std.sys.Exit.Unknown }
+    Ran { code: code_of(ended), stdout: std.text.from_utf8_lossy(out), stderr: std.text.from_utf8_lossy(err) }
+}
+
+/// Kills it and what it started.
+pub fn Running.kill(move r: Running) needs { Machine } {
+    let Running { child, .. } = move r
+    child.abort()
+}
+
+/// The exit code, or the negative number of the signal that ended it.
+priv fn code_of(ended: std.sys.Exit) -> i32 {
+    match ended { .Code(code) => code.to_i32(), .Signal(number) => 0 - number.to_i32(), .Unknown => -1000 }
+}
+
+priv fn Home.environment(h: Home, more: [(str, str)]) -> Vec<str> needs { Machine } {
+    let env: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        let replaced = more.any({ given => given.0 == name })
+        if !replaced && !name.starts_with("NUZKY_") && !name.starts_with("XDG_") && name != "HOME" { env.push("$name=$value") }
+    }
+    let own: Vec<(str, str)> = [
+        ("HOME", h.path("home")),
+        ("NUZKY_DATA_DIR", h.path("data/nuzky")),
+        ("XDG_CONFIG_HOME", h.path("home/.config")),
+        ("XDG_DATA_HOME", h.path("data")),
+        ("XDG_CACHE_HOME", h.path("cache")),
+        ("XDG_RUNTIME_DIR", h.path("run")),
+    ]
+    for (name, value) in own {
+        if !more.any({ given => given.0 == name }) { env.push("$name=$value") }
+    }
+    for (name, value) in more { env.push("$name=$value") }
+    env
+}
+
+priv fn spawn(command: std.sys.Command, stdin: std.sys.StdinMode, stdout: std.sys.Stream, stderr: std.sys.Stream) -> std.sys.IoChild needs { Machine, std.test.Asserts } {
+    let options = std.sys.SpawnOptions { stdin, stdout: stdout.clone(), stderr: stderr.clone(), own_group: true, reset_sigpipe: true }
+    std.sys.spawn_io(command, options) ?? {
+        std.test.fail_msg("cannot start ${command.program}")
+        spawn(command, stdin, stdout, stderr)
+    }
+}
+
+priv fn spawn_in(h: Home, program: str, args: [str], env: [(str, str)], stdin: std.sys.StdinMode, stderr: std.sys.Stream) -> std.sys.IoChild needs { Machine, std.test.Asserts } {
+    let command = std.sys.command(program)
+    command.args = args.to_vec()
+    command.cwd = h.dir.clone()
+    command.env = .Some(h.environment(env))
+    let child = spawn(command, stdin, .Capture, stderr)
+    try {
+        let pids = std.sys.Fs.open(h.path(".pids"), .Append)?
+        defer std.sys.Fs.close_quiet(move pids)
+        std.sys.Fs.write_all(pids, "${child.pid()}\n")?
+    } catch { std.sys.IoError { .. } => die<()>("cannot note what ${h.dir} started") }
+    child
+}
+
+/// Where the first line of `bytes` ends.
+priv fn newline_in(bytes: [u8]) -> Option<u64> {
+    let at = std.bytes.find_byte(bytes, 0, bytes.len(), '\n')
+    if at == bytes.len() { .None } else { .Some(at) }
+}
+
+/// A file of this repository, whose tests run in it.
+pub fn in_repository(rel: str) -> str needs { Machine, std.test.Asserts } {
+    let path = "${std.sys.Fs.resolve(".") ?? "."}/$rel"
+    check(std.sys.Fs.exists(path) ?? false, "there is no $path; run `blood test` in the root of the repository")
+    path
+}
+
+/// The speech models of `scripts/fixtures.sh`, by their file names, put into this home. Without them the test is
+/// skipped, as it cannot hear anything.
+pub fn Home.speech_models(h: Home, files: [str]) needs { Machine, std.test.Asserts } {
+    let from = "${std.sys.Fs.resolve(".") ?? "."}/tmp-test/xdg/data/nuzky/models"
+    let _ = h.folder("data/nuzky/models")
+    for file in files {
+        if !(std.sys.Fs.exists("$from/$file") ?? false) { std.test.skip("there is no $from/$file; scripts/fixtures.sh gets it") }
+        hard_link("$from/$file", h.path("data/nuzky/models/$file"))
+    }
+}
+
+/// What recognising English with the small model takes.
+pub const ENGLISH: [str; 3] = ["ggml-small.bin", "ggml-silero-v5.1.2.bin", "wav2vec2-base-960h.gguf"]

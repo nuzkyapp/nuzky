@@ -1,0 +1,263 @@
+/// Reads written text aloud on this computer. The natural voices, English and Czech, come from one large model in a program
+/// of its own (`natural`), and are listened to for their words' times and mistakes. The light ones run here: English on
+/// Kokoro, one model with many voices, on ONNX Runtime from the phonemes of eSpeak NG's rules (`words`); it decides how long
+/// every phoneme takes before it makes its sound. Czech on two models that read letters, `zonos` and `supertonic`; when each
+/// word is said comes from where they look in the text (`follow`). Those that read letters get a text whose numbers are
+/// written out (`letters`).
+namespace nz.vision.speak
+
+/// Raised whenever the same text and voice sound different, so what was made before is made again.
+pub const VERSION: u32 = 3
+
+/// Speech made from text.
+@derive(Show)
+pub struct Spoken {
+    /// Mono, at most 1.0 loud.
+    pub samples: Vec<f32>
+    pub rate: u32
+    pub words: Vec<SpokenWord>
+}
+
+@derive(Eq, Show, nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+pub struct SpokenWord {
+    /// As it is written, with its punctuation.
+    pub text: str
+    pub start_us: i64
+    pub end_us: i64
+}
+
+/// Where a word was heard in a sound, by whoever listens to it (`speak`).
+@derive(Copy, Eq, Show)
+pub enum Heard {
+    /// From and to, in seconds.
+    At(f64, f64)
+    /// Not said, or not so that it can be understood.
+    Lost
+    /// The listener cannot spell it.
+    Unknown
+}
+
+/// The language of `text` when a voice that speaks `language` cannot read it, or "" when only that much is sure.
+pub fn unspoken(text: str, language: str) -> Option<str> { nz.vision.speak.language.unspoken(text, language) }
+
+priv const BETWEEN_SENTENCES: f64 = 0.22
+priv const BETWEEN_PARAGRAPHS: f64 = 0.6
+/// What stays of the quiet before the first word and after the last one of a piece.
+priv const BEFORE: f64 = 0.04
+priv const AFTER: f64 = 0.12
+/// The level of the speaking voice, about that of a voice recorded well, and the loudest a sample gets.
+const LEVEL: f32 = 0.125
+const PEAK: f32 = 0.84
+
+/// Reads `text` aloud with `voice`, whose models are in the folder `models`; `data` keeps the pronunciation rules. `progress`
+/// hears the share done after every sentence. `listen` listens to 16 kHz mono sound for the words that should be in it, in
+/// their order: a natural voice's model does not say when it says what, nor whether it said it all. The others never ask.
+pub fn speak(
+    text: str, voice: Voice, models: str, data: str, listen: ([str], [f32]) -> Result<Vec<Heard>, nz.engine.Error>,
+    cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) -> Spoken needs { nz.vision.Host, std.sys.Process } fails { nz.engine.Error } {
+    nz.vision.models.require(voice.models(), models)?
+    let breath: nz.vision.speak.words.Breath = match voice.engine {
+        // Kokoro's authors give it as much as it takes at once: cut shorter, its melody was flatter
+        // (docs/research/2026-12-23-natural-voices.md).
+        .Kokoro { .. } => .{ fill: 400, longest: 400 }
+        .Moss { .. } => .{ fill: 220, longest: 260 }
+        // Given more than a sentence at once, it hurries, leaves out the pauses and hums
+        // (docs/research/2026-12-24-voices-in-the-app.md).
+        .Ming(_) => .{ fill: 12, longest: 160 }
+        _ => .{ fill: 90, longest: 280 }
+    }
+    let pieces = nz.vision.speak.words.pieces(text, voice.language, breath)
+    let (rate, said): (u32, Vec<Option<Said>>) = match voice.engine {
+        .Kokoro { reads, style } => {
+            let reader = nz.vision.speak.words.Reader.new(reads, data)?
+            pieces = fitting(pieces, voice.language, reader, reads)?
+            (nz.vision.speak.kokoro.RATE, nz.vision.speak.kokoro.read(pieces, reader, reads, style.path(models), models, cancel, { p => progress(p) })?)
+        }
+        .Zonos => (nz.vision.speak.zonos.RATE.to_u32(), nz.vision.speak.zonos.read(pieces, voice.numbers(), models, cancel, { p => progress(p) })?)
+        .Supertonic { style } => (nz.vision.speak.supertonic.RATE, nz.vision.speak.supertonic.read(pieces, style.path(models), models, cancel, { p => progress(p) })?)
+        .Moss { .. } | .Ming(_) => nz.vision.speak.natural.read(pieces, voice, models, { words, sound => listen(words, sound) }, cancel, { p => progress(p) })?
+    }
+    let spoken = Spoken { samples: [], rate, words: [] }
+    let (pause, i): (f64, u64) = (0.0, 0)
+    for part in said {
+        if part is .Some(part) {
+            spoken.samples.append_move(std.Vec.filled<f32>((pause * rate.to_f64()).to_u64(), 0.0))
+            spoken.add(part)
+            pause = if pieces[i].ends_paragraph { BETWEEN_PARAGRAPHS } else { BETWEEN_SENTENCES }
+        }
+        i += 1
+    }
+    if spoken.words.is_empty() { fail nz.engine.Error.new("NOTHING_TO_SAY: There is nothing in this text to read aloud.") }
+    spoken.level()
+    spoken
+}
+
+/// A piece of the text as it was said: its words as they are written, with where each is in the sound; none for those said
+/// together with the word before them.
+struct Said {
+    samples: Vec<f32>
+    written: Vec<str>
+    spans: Vec<Option<nz.vision.speak.follow.Span>>
+}
+
+/// Tells the share of the whole text done, from what each piece reports of itself.
+struct Share { sizes: Vec<u64>, from_: f32, to: f32 }
+
+fn Share.new(pieces: [nz.vision.speak.words.Piece], from_: f32, to: f32) -> Share { Share { sizes: [piece.text.len() for piece in pieces], from_, to } }
+
+/// The share done when `part` of the piece `piece` is.
+fn Share.at(s: Share, piece: u64, part: f32) -> f32 {
+    let (before, whole): (u64, u64) = (0, 0)
+    for i in 0..s.sizes.len() {
+        if i < piece { before += s.sizes[i] }
+        whole += s.sizes[i]
+    }
+    s.from_ + (before.to_f32() + s.sizes[piece].to_f32() * part) / std.num.max(whole, 1).to_f32() * (s.to - s.from_)
+}
+
+/// `pieces`, those too long for Kokoro in shorter ones: a price or a year is a few letters written and dozens said, and what
+/// does not fit was once left out without a word.
+fn fitting(move pieces: Vec<nz.vision.speak.words.Piece>, language: str, reader: nz.vision.speak.words.Reader, reads: str) -> Vec<nz.vision.speak.words.Piece> needs { nz.vision.native.Espeak } fails { nz.engine.Error } {
+    let fit: Vec<nz.vision.speak.words.Piece> = []
+    let rest = pieces
+    rest.reverse()
+    while std.Vec.try_pop(mut rest) is .Some(piece) {
+        let halves = piece.halves(language)
+        if halves.len() < 2 || nz.vision.speak.kokoro.length(reader.read(piece.text)?.1, reads) <= nz.vision.speak.kokoro.LONGEST {
+            fit.push(piece)
+        } else {
+            for i in 0..halves.len() {
+                let half = halves.len() - 1 - i
+                rest.push(.{ text: halves[half].text, ends_paragraph: halves[half].ends_paragraph })
+            }
+        }
+    }
+    fit
+}
+
+/// The same text in the same voice sounds the same; another number is another way to say it.
+const SEED: u64 = 1
+
+/// Where each written word is, from where the spoken ones are.
+fn written_spans(text: nz.vision.speak.letters.Said, words: [nz.vision.speak.follow.Span]) -> Vec<Option<nz.vision.speak.follow.Span>> {
+    let spans: Vec<Option<nz.vision.speak.follow.Span>> = []
+    for own in text.words {
+        spans.push(if own.end > own.start && own.end <= words.len() { .Some(.{ start: words[own.start].start, end: words[own.end - 1].end }) } else { .None })
+    }
+    spans
+}
+
+/// How many characters each spoken word has.
+fn letters_at(text: str, places: [nz.vision.speak.letters.Range]) -> Vec<u64> { [nz.vision.speak.words.count_chars(text[place.start..place.end]) for place in places] }
+
+/// Puts a piece at the end, without the quiet around it, with the times of its words.
+priv fn Spoken.add(mut s: Spoken, said: Said) {
+    let spans = said.spans.clone()
+    share_out(mut spans, said.written)
+    let (first, last): (Option<u64>, u64) = (.None, 0)
+    for span in spans {
+        if span is .Some(span) {
+            first = .Some(std.num.min(first ?? span.start, span.start))
+            last = std.num.max(last, span.end)
+        }
+    }
+    let .Some(first) = first else { return }
+    let rate = s.rate.to_f64()
+    let sound = said.samples.view_of()
+    let quiet = (BEFORE * rate).to_u64()
+    let from_ = std.num.min(if first > quiet { first - quiet } else { 0 }, sound.len())
+    let to = std.num.clamp(last + (AFTER * rate).to_u64(), from_, sound.len())
+    let start = s.samples.len()
+    s.samples.append_copy(sound[from_..to].to_vec())
+    let end = s.samples.len()
+    let fade = std.num.min((0.01 * rate).to_u64(), (to - from_) / 2)
+    for i in 0..fade {
+        let share = i.to_f32() / fade.to_f32()
+        s.samples[start + i] *= share
+        s.samples[end - 1 - i] *= share
+    }
+    for i in 0..said.written.len() {
+        if spans[i] is .Some(span) {
+            let times: Vec<i64> = [(std.num.min(start + std.num.max(at, from_) - from_, end).to_f64() / rate * 1_000_000.0).round().to_i64() for at in [span.start, span.end]]
+            s.words.push(SpokenWord { text: said.written[i].clone(), start_us: times[0], end_us: times[1] })
+        }
+    }
+}
+
+/// Brings the voice to `LEVEL`, as the voices differ by several decibels, without a sample over `PEAK`.
+priv fn Spoken.level(mut s: Spoken) {
+    let peak: f32 = 0.0
+    for x in s.samples { peak = std.f32.max(peak, x.abs()) }
+    let (sum, count): (f64, u64) = (0.0, 0)
+    for x in s.samples {
+        if x.abs() > peak / 50.0 {
+            sum += (x * x).to_f64()
+            count += 1
+        }
+    }
+    if count == 0 { return }
+    let gain = std.f32.min(LEVEL / (sum / count.to_f64()).sqrt().to_f32(), PEAK / peak)
+    for x in mut s.samples { x *= gain }
+}
+
+/// Words said as one, such as "of the", have the sound with the first of them; they share its span by their letters.
+priv fn share_out(mut spans: Vec<Option<nz.vision.speak.follow.Span>>, written: [str]) {
+    let from_: u64 = 0
+    while true {
+        let owner = from_
+        while owner < spans.len() && spans[owner].is_none() { owner += 1 }
+        if owner == spans.len() { return }
+        let to = owner + 1
+        while to < spans.len() && spans[to].is_none() { to += 1 }
+        let .Some(whole) = spans[owner] else { return }
+        let letters: Vec<u64> = [std.num.max(nz.vision.speak.words.count_chars(word), 1) for word in written[from_..to]]
+        let (total, said): (u64, u64) = (0, 0)
+        for count in letters { total += count }
+        for i in 0..letters.len() {
+            let length = whole.end - whole.start
+            spans[from_ + i] = .Some(.{ start: whole.start + length * said / total, end: whole.start + length * (said + letters[i]) / total })
+            said += letters[i]
+        }
+        from_ = to
+    }
+}
+
+/// The file at `path`.
+fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { nz.engine.Error } {
+    std.sys.Fs.read(path) catch { e => fail nz.engine.Error.from_io(e).within("Reading $path") }
+}
+
+/// The numbers of 32 bits in `bytes`.
+fn floats(bytes: [u8]) -> Vec<f32> { [std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4)) for i in 0..bytes.len() / 4] }
+
+/// What asking whether a voice can speak here takes.
+pub bundle Asking = { std.sys.Fs, std.Log, nz.sys.Vars, nz.sys.Machine, nz.vision.native.Data }
+
+/// Why the natural voices, or a person's `own`, do not run on this computer; nothing is downloaded for them then.
+pub fn unavailable(own: bool) -> Option<str> needs { Asking } { nz.vision.speak.natural.unavailable(own) }
+
+/// `sound` of the rate `from_` at the rate `to`, through a windowed sinc that takes out what a slower rate cannot hold.
+pub fn resampled(sound: [f32], from_: u32, to: u32) -> Vec<f32> needs { nz.vision.native.Maths } { nz.vision.speak.natural.resampled_by(sound, from_, to) }
+
+/// A person reading the text of their consent and more, mono at `rate`.
+pub struct Recording {
+    pub sound: view [f32]
+    pub rate: u32
+    /// Where they agree: the first sample and the one after the last.
+    pub agrees: (u64, u64)
+    /// Where they read `text`.
+    pub reads: (u64, u64)
+    pub text: str
+    /// How alike the two must sound to be one person.
+    pub same: f32
+}
+
+/// What is kept of it, a `Person` once the clip is in a file.
+pub struct Made { pub numbers: Vec<f32>, pub clip: Vec<f32> }
+
+/// Makes the voice of whoever is heard in `recording`; `models` is the folder with `MING`.
+pub fn make_person(recording: Recording, models: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) -> Made needs { nz.vision.Host, std.sys.Process } fails { nz.engine.Error } {
+    nz.vision.speak.person.make(recording, models, cancel, { p => progress(p) })?
+}

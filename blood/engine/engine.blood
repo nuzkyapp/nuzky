@@ -1,0 +1,93 @@
+/// Nuzky's engine: decoding, sound, compositing and export. `nz.model` holds the project and its edits.
+namespace nz.engine
+
+/// What a caller asks an error for before it decides what to do.
+@derive(Copy, Eq, Show) pub enum Kind { Other, FramePending, DecodeStalled, GpuTimeout, GpuLost, GpuRefused, GpuStopped, VideoEncoder }
+
+/// Why something could not be done. `message` is the outermost sentence and `causes` what led to it, nearest first.
+@derive(Eq, Show) pub struct Error { pub kind: Kind = .Other, pub message: str, pub causes: Vec<str> = [] }
+
+pub fn Error.new(message: str) -> Error { Error { message: message.clone() } }
+
+/// The sentence and its causes, joined by `: `.
+pub fn Error.full(e: Error) -> str {
+    let out = e.message.clone()
+    for cause in e.causes { out.push(": $cause") }
+    out
+}
+
+/// The same error of the same kind under another sentence.
+pub fn Error.within(move e: Error, text: str) -> Error {
+    let causes: Vec<str> = [e.message.clone()]
+    for cause in e.causes { causes.push(cause.clone()) }
+    Error { kind: e.kind, message: text.clone(), causes }
+}
+
+/// The error as the packages above have it, which do not ask for its kind.
+pub fn Error.to_model(move e: Error) -> nz.model.Error { nz.model.Error { message: e.message, causes: e.causes } }
+
+fn Error.from_ff(e: nz.ff.Error) -> Error { Error.new(e.text) }
+
+fn Error.from_gpu(e: nz.gpu.Error) -> Error {
+    let kind: Kind = match e { .Timeout { .. } => .GpuTimeout, .Lost { .. } => .GpuLost, .Refused { .. } => .GpuRefused, .Stopped => .GpuStopped, .NoDevice { .. } => .Other }
+    Error { kind, message: e.message() }
+}
+
+fn Error.from_io(e: std.sys.IoError) -> Error { Error.new(nz.engine.files.system_text(e.kind)) }
+
+/// All that the engine asks of the computer. Every member is `shareable`, so the entry of a thread may need it too; the
+/// thread provides `Kept` again with `Kept.Over`.
+pub bundle Host = {
+    std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Threads, std.Log, nz.sys.Vars, nz.sys.Machine, nz.ff.Ff, nz.gpu.Wgpu,
+    nz.foreign.Native, Kept,
+}
+
+/// What `main` and tests provide for `Host`, beside a layer of `std.Log`.
+pub bundle Live = {
+    std.sys.SystemFs, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Threads.Live, nz.sys.Sys, nz.sys.Vars.Live,
+    nz.sys.Machine.Live, nz.ff.Ff, nz.gpu.Wgpu, nz.foreign.Native, Kept.Live,
+}
+
+/// Nuzky's own data folder: projects, models, transcripts, styles and sounds. `NUZKY_DATA_DIR` moves it, also on
+/// Windows, where no variable moves the system's application data.
+pub fn data_dir() -> Option<str> needs { nz.sys.Vars } {
+    if set("NUZKY_DATA_DIR") is .Some(dir) { return .Some(dir.clone()) }
+    let base = match std.os.target() {
+        .Windows => set("APPDATA")?,
+        .MacOs => nz.engine.files.join(set("HOME")?, "Library/Application Support"),
+        _ => match set("XDG_DATA_HOME") {
+            .Some(dir) if dir.starts_with("/") => dir.clone(),
+            _ => nz.engine.files.join(set("HOME")?, ".local/share"),
+        },
+    }
+    .Some(nz.engine.files.join(base, "nuzky"))
+}
+
+priv fn set(name: str) -> Option<str> needs { nz.sys.Vars } {
+    let value = nz.sys.Vars.var(name)?
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+/// Keeps a number that is not one, as Rust's `clamp` does.
+fn clamped(x: f32, low: f32, high: f32) -> f32 { if x < low { low } else if x > high { high } else { x } }
+
+/// `text` with storage of its own.
+fn owned(text: str) -> str from {} {
+    let out: str = ""
+    out.push(text)
+    out
+}
+
+/// A number with zeros before it up to `width` digits.
+fn padded(n: u64, width: u64) -> str {
+    let digits = "$n"
+    if digits.len() < width { "${"0".repeat(width - digits.len())}$digits" } else { digits }
+}
+
+/// 12 hex digits for the name of a file nothing else has.
+fn new_id() -> str needs { std.sys.Random } fails { Error } {
+    let bytes = std.sys.Random.bytes(6) catch { _ => fail Error.new("The system gives no random numbers") }
+    let out: str = ""
+    for byte in bytes { std.text.push_hex_u64(mut out, byte.to_u64(), 2) }
+    out
+}

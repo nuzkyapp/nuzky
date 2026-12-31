@@ -1,0 +1,226 @@
+/// Taking a green or blue screen out of clips: finding its colour, picking it in the preview, and its amounts.
+namespace nz.ui.chroma_key
+
+/// The clip shown with its screen while its colour is picked for `ids`; `said` is why the last point gave none and `hidden`
+/// that nothing of it shows at the playhead.
+@derive(Eq) pub struct Picking { pub clip_id: str, pub ids: Vec<str>, pub said: Option<str> = .None, pub hidden: bool = false }
+
+struct Kept { clip_id: str, asset_id: str, key: nz.ui.screen_key.ScreenKey }
+
+pub struct State {
+    /// Clips whose screen colour is being looked for.
+    pub finding: Vec<str> = []
+    /// Clips where no screen was found and no colour was picked since.
+    pub not_found: Vec<str> = []
+    pub picking: Option<Picking> = .None
+    /// Where the ring with the colour stands, in shares of the frame.
+    pub ring: nz.ui.hit.Pt = nz.ui.hit.Pt { x: 0.1, y: 0.1 }
+    /// The key each clip had when it was turned off, and for which file, so turning it on again to compare brings it back.
+    last: Vec<Kept> = []
+    /// Counts the points taken, so only the last one's answer counts, and none after picking ended.
+    pick: u64 = 0
+}
+
+/// What changes of a key; None stays.
+@derive(Eq, Show) pub struct KeyChange { pub color: Option<str> = .None, pub strength: Option<f32> = .None, pub softness: Option<f32> = .None, pub spill: Option<f32> = .None }
+
+pub enum Msg {
+    TurnOn { ids: Vec<str> }
+    TurnOff { ids: Vec<str> }
+    /// Shows the clip under the playhead, else the first of `ids`, with its screen in the preview, to pick the colour from.
+    Pick { ids: Vec<str> }
+    /// Changes the key of the clips that have one, or with a colour also of those that don't, as one undo step.
+    Set { ids: Vec<str>, to: KeyChange, coalesce: str }
+    /// The same from a slider, which shows `at` until the project has it.
+    Slide { ids: Vec<str>, to: KeyChange, coalesce: str, at: f64 }
+    Open { ids: Vec<str> }
+    Cancel
+    Ring { x: f64, y: f64 }
+    Click { x: f64, y: f64 }
+    Nudge { x: f64, y: f64 }
+    /// Takes the colour under the ring.
+    Take
+    Taken { pick: u64 }
+    Look { ids: Vec<str> }
+    Give { ids: Vec<str>, keys: Vec<(str, nz.ui.screen_key.ScreenKey)> }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.ChromaKey(m)) }
+
+priv fn without(mut all: Vec<str>, ids: Vec<str>) { all.retain { id => !ids.contains(id) } }
+
+priv fn clip_of(e: nz.ui.Editor, id: str) -> Option<nz.model.Clip> { if e.snap is .Some(s) { if s.project.clip(id) is .Some(c) { return .Some(c.to_owned()) } }; .None }
+
+priv fn held(e: nz.ui.Editor, id: str) -> Option<nz.ui.screen_key.ScreenKey> {
+    let clip = clip_of(e, id)?
+    let .Media(m) = clip.content else { return .None }
+    for k in e.screens.chroma_key.last { if k.clip_id == id && k.asset_id == m.asset_id { return .Some(k.key.clone()) } }
+    .None
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Set { ids: about, to, coalesce } => {
+            let ids = nz.ui.inspector.chosen(e, about)
+            if to.color is .Some(_) { without(mut e.screens.chroma_key.not_found, ids) }
+            let key = coalesce.clone()
+            e.edit_from(me(.Set { ids, to, coalesce }), nz.ui.Edit { coalesce: key })
+        }
+        .Slide { ids, to, coalesce, at } => { e.drag_to(coalesce, at); update(mut e, .Set { ids, to, coalesce }) }
+        .TurnOff { ids: about } => {
+            let ids = nz.ui.inspector.chosen(e, about)
+            if e.locked() { return }
+            stop(mut e)
+            for id in ids {
+                let .Some(clip) = clip_of(e, id) else { continue }
+                let .Media(media) = clip.content else { continue }
+                if nz.ui.screen_key.of(clip) is .Some(key) {
+                    if e.screens.chroma_key.not_found.contains(id) { continue }
+                    e.screens.chroma_key.last.retain { k => k.clip_id != id }
+                    e.screens.chroma_key.last.push(Kept { clip_id: id.clone(), asset_id: media.asset_id.clone(), key })
+                }
+            }
+            without(mut e.screens.chroma_key.finding, ids)
+            without(mut e.screens.chroma_key.not_found, ids)
+            e.edit_from(me(.TurnOff { ids }), nz.ui.Edit {})
+        }
+        .TurnOn { ids: about } => {
+            let ids = nz.ui.inspector.chosen(e, about)
+            if e.locked() { return }
+            let fresh: Vec<str> = []
+            for id in ids { if clip_of(e, id) is .Some(c) { if nz.ui.screen_key.of(c) is .None { fresh.push(id.clone()) } } }
+            if fresh.is_empty() { return }
+            without(mut e.screens.chroma_key.finding, fresh)
+            for id in fresh { e.screens.chroma_key.finding.push(id.clone()) }
+            e.when_idle(me(.Look { ids: fresh }))
+        }
+        .Look { ids } => {
+            let unknown: Vec<str> = []
+            for id in ids { if held(e, id) is .None { unknown.push(id.clone()) } }
+            if unknown.is_empty() { give(mut e, ids, []) } else { e.ask_for(.FindScreens { clip_ids: unknown, expected_epoch: e.epoch() }, me(.Look { ids })) }
+        }
+        .Pick { ids } => if !e.locked() { e.when_paused(me(.Open { ids: nz.ui.inspector.chosen(e, ids) })) }
+        .Open { ids } => {
+            let found: Option<str> = .None
+            for id in ids { if clip_of(e, id) is .Some(c) { if found is .None || c.contains(e.time_us) && e.not_over(found ?? "") is .Some(_) { found = .Some(id.clone()) } } }
+            let .Some(clip_id) = found else { return }
+            let _ = e.go_over(clip_id)
+            e.choose_only(.ScreenColor)
+            e.screens.chroma_key.ring = nz.ui.hit.pt(0.1, 0.1)
+            e.screens.chroma_key.picking = .Some(Picking { clip_id, ids })
+            e.cmds.unfocus()
+            nz.ui.preview.look(mut e)
+        }
+        .Cancel => { stop(mut e); e.hand_keyboard("pick-screen") }
+        .Ring { x, y } => ring(mut e, x, y)
+        .Click { x, y } => { ring(mut e, x, y); take(mut e) }
+        .Nudge { x, y } => { let at = e.screens.chroma_key.ring; ring(mut e, at.x + x, at.y + y) }
+        .Take => take(mut e)
+        .Taken { .. } | .Give { .. } => ()
+    }
+}
+
+priv fn ring(mut e: nz.ui.Editor, x: f64, y: f64) { e.screens.chroma_key.ring = nz.ui.hit.pt(std.num.clamp<f64>(x, 0.0, 1.0), std.num.clamp<f64>(y, 0.0, 1.0)) }
+
+/// Ends picking without a colour.
+pub fn stop(mut e: nz.ui.Editor) { e.screens.chroma_key.pick += 1; e.screens.chroma_key.picking = .None }
+
+priv fn say(mut e: nz.ui.Editor, text: str) {
+    let .Some(p) = std.mem.take(mut e.screens.chroma_key.picking) else { return }
+    p.said = .Some(text.clone())
+    e.screens.chroma_key.picking = .Some(move p)
+}
+
+/// Takes the clip's colour under the ring, a point of its whole upright picture as recorded.
+priv fn take(mut e: nz.ui.Editor) {
+    let .Some(p) = e.screens.chroma_key.picking.clone() else { return }
+    let .Some(s) = e.snap else { return }
+    let .Some(clip) = s.project.clip(p.clip_id) else { return }
+    let .Some(l) = nz.ui.preview.layer(e, p.clip_id) else { return }
+    let ring = e.screens.chroma_key.ring
+    let on = nz.ui.hit.pt(ring.x * s.project.canvas.width.to_f64(), ring.y * s.project.canvas.height.to_f64())
+    let at = nz.ui.hit.along_quad(nz.ui.flip.recorded_frame(l.frame, clip.flips()), on)
+    if e.locked() { return }
+    e.screens.chroma_key.pick += 1
+    if at.x < 0.0 || at.x > 1.0 || at.y < 0.0 || at.y > 1.0 { say(mut e, "Click inside the clip"); return }
+    e.ask_for(.PickScreenColor { clip_id: p.clip_id, t_us: e.time_us, at: [at.x.to_f32(), at.y.to_f32()], expected_epoch: e.epoch() }, me(.Taken { pick: e.screens.chroma_key.pick }))
+}
+
+priv fn give(mut e: nz.ui.Editor, move ids: Vec<str>, move found: Vec<(str, Option<str>)>) {
+    for id in ids { if !e.screens.chroma_key.finding.contains(id) { return } }
+    without(mut e.screens.chroma_key.not_found, ids)
+    let keys: Vec<(str, nz.ui.screen_key.ScreenKey)> = []
+    for id in ids { if held(e, id) is .Some(k) { keys.push((id.clone(), k)) } }
+    for (id, color) in found {
+        if color is .None { e.screens.chroma_key.not_found.push(id.clone()) }
+        keys.push((id.clone(), nz.ui.screen_key.ScreenKey { color: if color is .Some(c) { c.clone() } else { nz.ui.screen_key.COMMON_GREEN.clone() } }))
+    }
+    let what = me(.Give { ids, keys })
+    e.edit_from(what.clone(), nz.ui.Edit { then: .Some(move what) })
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Look { ids } => {
+            if answer is .Failed { message } {
+                e.say_error("The screen's color could not be found: ${nz.ui.plain.text(message)}")
+                without(mut e.screens.chroma_key.finding, ids)
+                return
+            }
+            let .FindScreens(colors) = answer else { return }
+            let found: Vec<(str, Option<str>)> = []
+            for id in ids { if held(e, id) is .None { found.push((id.clone(), if found.len() < colors.len() { colors[found.len()].clone() } else { .None })) } }
+            give(mut e, ids, move found)
+        }
+        .Give { ids, .. } => without(mut e.screens.chroma_key.finding, ids)
+        .Taken { pick } => {
+            if pick != e.screens.chroma_key.pick { return }
+            let .Some(p) = e.screens.chroma_key.picking.clone() else { return }
+            match move answer {
+                .PickScreenColor(color) => {
+                    if !nz.ui.screen_key.has_hue(color) { say(mut e, "That is gray. Click the green or blue screen"); return }
+                    stop(mut e)
+                    e.cmds.focus("pick-screen")
+                    update(mut e, .Set { ids: p.ids, to: KeyChange { color: .Some(color) }, coalesce: "" })
+                }
+                .Failed { message } => say(mut e, nz.ui.plain.text(message))
+                _ => ()
+            }
+        }
+        _ => ()
+    }
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Some(s) = e.snap else { return .Nothing }
+    let out: Vec<nz.model.edit.EditCmd> = []
+    match m {
+        .Set { ids, to, .. } => {
+            for id in ids {
+                let .Some(clip) = s.project.clip(id) else { continue }
+                if !(clip.content is .Media(_)) { continue }
+                let now = nz.ui.screen_key.of(clip)
+                if now is .None && to.color is .None { continue }
+                let key = if now is .Some(k) { k.clone() } else { nz.ui.screen_key.ScreenKey { color: "" } }
+                if to.color is .Some(c) { key.color = c.clone() }
+                key.strength = to.strength ?? key.strength
+                key.softness = to.softness ?? key.softness
+                key.spill = to.spill ?? key.spill
+                out.push(nz.ui.changed.clip(id, chroma_key: .Some(key.key())))
+            }
+        }
+        .TurnOff { ids } => { for id in ids { if s.project.clip(id) is .Some(clip) { if nz.ui.screen_key.of(clip) is .Some(_) { out.push(nz.ui.changed.clip(id, chroma_key: .Some(.None))) } } } }
+        .Give { keys, .. } => { for (id, key) in keys { if s.project.clip(id) is .Some(clip) { if clip.content is .Media(_) { out.push(nz.ui.changed.clip(id, chroma_key: .Some(key.key()))) } } } }
+        _ => ()
+    }
+    .Edit(out)
+}
+
+/// Whether the clip shows at the playhead, once the preview knows.
+fn placed(mut e: nz.ui.Editor, layer: Option<nz.ui.preview.Layer>) {
+    let .Some(p) = std.mem.take(mut e.screens.chroma_key.picking) else { return }
+    p.hidden = layer is .None
+    e.screens.chroma_key.picking = .Some(move p)
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Opened { e.screens.chroma_key = State { pick: e.screens.chroma_key.pick + 1 } } }

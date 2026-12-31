@@ -1,0 +1,45 @@
+/// A sound that plays by itself, one at a time: from the library, a voice's sample, a text read aloud. The timeline pauses
+/// meanwhile, and playing it stops the sound.
+namespace nz.ui.sound_preview
+
+/// `playing`: what plays or is about to, by the id it was started with.
+pub struct State { pub playing: Option<str> = .None, pub loading: bool = false }
+
+pub enum Msg { Stop, Started { id: str } }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SoundPreview(m)) }
+
+pub fn plays(e: nz.ui.Editor, id: str) -> bool { e.screens.sound_preview.playing is .Some(now) && now == id }
+
+/// Plays what `request` starts under the name `id`, in the place of what plays now.
+pub fn play(mut e: nz.ui.Editor, id: str, move request: nz.app.api.Request) {
+    if e.playing { e.ask(.Pause) }
+    e.screens.sound_preview = State { playing: .Some(id.clone()), loading: true }
+    e.ask_app(move request, me(.Started { id: id.clone() }))
+}
+
+pub fn stop(mut e: nz.ui.Editor) {
+    if e.screens.sound_preview.playing is .None { return }
+    e.screens.sound_preview = State {}
+    e.ask(.SoundStop)
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) { if m is .Stop { stop(mut e) } }
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Started { id } = about else { return }
+    if !plays(e, id) { return }
+    if answer is .Failed { message } {
+        if message.starts_with("CANCELLED") { return }
+        e.screens.sound_preview = State {}
+        if !nz.ui.sounds.takes_failure(mut e, id, message) { e.error(message) }
+    } else { e.screens.sound_preview.loading = false }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Played => stop(mut e)
+        .Event(what) => if what is .SoundPreviewEnded { id } { if plays(e, id) { e.screens.sound_preview = State {} } }
+        _ => ()
+    }
+}

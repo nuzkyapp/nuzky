@@ -1,0 +1,44 @@
+/// Something asked of the shell about what a person changes, such as the size of a file: once the change rested, never at
+/// every step of a drag, and an answer for another project is dropped.
+namespace nz.ui.settled
+
+pub struct Settled<T> {
+    key: Option<str> = .None
+    again: str = ""
+    epoch: str = ""
+    due_ms: Option<i64> = .None
+    asked: Option<u64> = .None
+    pub found: Option<T> = .None
+}
+
+/// Says what is wanted now: the answer for `key`, asked again when `again` or the project changes, `rest_ms` after the
+/// change. Without a key there is none. Call it whenever the state changed; whether a wait began.
+pub fn Settled.want<T>(mut s: Settled<T>, key: Option<str>, again: str, epoch: str, now_ms: i64, rest_ms: i64) -> bool {
+    if s.key == key && s.again == again && s.epoch == epoch { return false }
+    if key is .None { s.found = .None }
+    s.due_ms = if key is .Some(_) { .Some(now_ms + rest_ms) } else { .None }
+    s.key = key.clone()
+    s.again = again.clone()
+    s.epoch = epoch.clone()
+    s.asked = .None
+    s.due_ms is .Some(_)
+}
+
+/// How long the wait still is, None when nothing waits: a timer that fired early has to be set again.
+pub fn Settled.left<T>(s: Settled<T>, now_ms: i64) -> Option<u64> { if s.due_ms is .Some(at) && at > now_ms { .Some((at - now_ms).to_u64()) } else { .None } }
+
+/// The key to ask for, once the wait is over; `id` names the request, for `answered`.
+pub fn Settled.due<T>(mut s: Settled<T>, now_ms: i64, id: u64) -> Option<str> {
+    let .Some(at) = s.due_ms else { return .None }
+    if now_ms < at { return .None }
+    s.due_ms = .None
+    s.asked = .Some(id)
+    s.key.clone()
+}
+
+/// The answer to request `id`, None when it failed; one to an older question is dropped.
+pub fn Settled.answered<T>(mut s: Settled<T>, id: u64, epoch: str, move answer: Option<T>) {
+    if s.asked != .Some(id) || s.epoch != epoch { return }
+    s.asked = .None
+    s.found = move answer
+}

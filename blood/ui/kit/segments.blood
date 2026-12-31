@@ -1,0 +1,278 @@
+namespace nz.ui.kit
+
+/// One segment, tab or tile of a choice: `opt("30", "30")`. `id` is also its key, under the control's: "fps/30".
+pub struct Opt {
+    pub id: str
+    pub label: str
+    pub icon: Option<Icon> = .None
+    pub tip: str = ""
+    /// Its accessible name when it shows an icon or a short word.
+    pub name: str = ""
+    /// Why this one cannot be chosen now; it keeps its place.
+    pub off: Option<str> = .None
+    /// A small `accent` dot after the label: something is set in there.
+    pub dot: bool = false
+}
+
+pub fn opt(id: str, label: str) -> Opt { Opt { id: id.clone(), label: label.clone() } }
+
+@derive(Copy, Eq, Show) pub enum Track {
+    /// Forms and the library: 32 px, or 28 px in the inspector (`Ui.small`).
+    Form
+    /// A capsule of its own in the top bar, its segments as wide as their words.
+    Bar
+    /// The inspector's tabs: 34 px, each segment as wide as its label asks.
+    Tabs
+    /// Tabs of a dialog or a panel: 32 px, as `Tabs`.
+    SmallTabs
+}
+
+pub struct SegmentSpec {
+    pub track: Track = .Form
+    /// Why nothing in it can be chosen now.
+    pub off: Option<str> = .None
+    /// 4 px at the sides of a segment instead of 8, for five that share a menu's width.
+    pub compact: bool = false
+    pub w: Len = .Auto
+}
+
+/// The segmented controls inside are 28 px tall, as in the inspector: `SmallSegments`.
+@inline
+pub fn Ui.small<M: std.Storable + std.Clone>(mut u: Ui<M>, body: |mut Ui<M>| -> ()) {
+    let ix = u.places.len() - 1
+    let before = u.places[ix].small
+    u.places[ix].small = true
+    body(mut u)
+    u.places[ix].small = before
+}
+
+/// A small exclusive choice: `Segmented`, and with `track: .Tabs` or `.SmallTabs` a `TabBar`. `value` is the chosen id, empty for
+/// none. A choice is a stop for Tab at every segment; tabs are one stop, where ← and →, Home and End go to another and choose it.
+pub fn Ui.segments<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: str, options: Vec<Opt>, spec: SegmentSpec = SegmentSpec {}, on: |str| -> M) {
+    let small = spec.track == .Form && u.place().small
+    let tabs = spec.track is .Tabs | .SmallTabs
+    let bar = spec.track == .Bar
+    let all_off = either(u.locked_by(), spec.off)
+    let h: f32 = match spec.track { .Bar | .Tabs => 30.0, .SmallTabs => 28.0, .Form => if small { 24.0 } else { 28.0 } }
+    let radius: f32 = if bar { ROUND } else if small { 8.0 } else { 9.0 }
+    let plate: f32 = if bar { ROUND } else if small { 6.0 } else { 7.0 }
+    let side: f32 = if bar { 14.0 } else if tabs || spec.compact { 4.0 } else { 8.0 }
+    let size: f32 = if spec.track is .Bar | .Tabs { 13.0 } else { 12.0 }
+    let group = u.child_id(key)
+    let lay = Lay { w: if bar { .Hug } else if spec.w == .Auto { .Fill } else { spec.w }, h: .Px(h + 4.0), radius, gap: 2.0, pad: Edges { top: 2.0, right: 2.0, bottom: 2.0 } }
+    lay = if bar { Lay { fill: white(0.043), line: white(0.07), ..lay } } else { lay.track() }
+    let ids: Vec<str> = []
+    for o in options { ids.push(o.id.clone()) }
+    let known = u.rect_of(group)
+    let needs: Vec<f32> = []
+    for o in options {
+        let chosen = o.id == value
+        let look = Type { size, weight: segment_weight(spec.track, chosen), tabular: !tabs }
+        let need = half((if o.label == "" { 0.0 } else { u.width_of(o.label, look) }) + (if o.icon is .Some(_) { if o.label == "" { 15.0 } else { 21.0 } } else { 0.0 }) + (if o.dot { 16.0 } else { 0.0 }) + side * 2.0)
+        needs.push(need)
+    }
+    let g = u.open(.Row, key, lay)
+    let n = options.len()
+    let room = if known is .Some(r) { r.w - 4.0 - 2.0 * (n.to_f32() - 1.0) } else { 0.0 }
+    let widths = segment_widths(needs, room, spec.track)
+    let (left, chosen_at): (f32, Option<u64>) = (2.0, .None)
+    let among: u64 = n
+    for i in 0..n {
+        among = among.rotate_left(7) ^ ids_hash(ids[i])
+        if options[i].id == value { chosen_at = .Some(i) } else if chosen_at is .None { left += (if bar { needs[i] } else if widths.len() == n { widths[i] } else { 0.0 }) + 2.0 }
+    }
+    // The gap before the first segment stands in for the track's padding.
+    let slot = u.open(.Stack, "plate", Lay { w: .Px(0.0), h: .Px(0.0) })
+    if chosen_at is .Some(i) { if bar || widths.len() == n {
+        let dead = either(all_off, options[i].off) is .Some(_)
+        let (x, w) = u.thumb_at(group, ids_hash(value), among, left, if bar { needs[i] } else { widths[i] })
+        let look = Lay { w: .Px(w), h: .Px(h), radius: plate, fill: white(0.15) }
+        if !bar { look.shine = white(0.1); look.shadow = Shadow { dy: 1.0, blur: 3.0, a: 0.4 } }
+        u.dimmed(dead)
+        u.put("thumb", Spot { x, y: 0.0, w, h }, look) { mut _u => }
+        u.undim(dead)
+    } }
+    u.shut(move slot)
+    for i in 0..n {
+        let o = options[i].clone()
+        let chosen = o.id == value
+        let off = either(all_off, o.off)
+        let dead = off is .Some(_)
+        let keys: Vec<Key<M>> = []
+        if tabs {
+            for (pressed, to) in [(ui.KeyIn.Right, (i + 1) % n), (.Left, (i + n - 1) % n), (.Home, 0), (.End, n - 1)] {
+                keys.push(Key<M> { key: pressed, act: .Both { own: .Focus { id: group.child(ids[to]).child("hit") }, msg: on(ids[to]) } })
+            }
+        }
+        let s = u.stand(o.id, dead)
+        let how = Hit<M> { role: if tabs { .Tab } else { .Button }, off: off.clone(), on: .Some(chosen), tip: if o.tip == "" { o.name.clone() } else { o.tip.clone() }, keys: move keys, group: if tabs { group } else { ui.Id.none() }, home: chosen }
+        let w: Len = if bar { .Px(needs[i]) } else if widths.len() == n { .Px(widths[i]) } else { .Fill }
+        if w is .Px(pt) { how.size = .Some((pt, h)) }
+        u.dimmed(dead)
+        let lit = Lay { w, h: .Px(h), radius: plate, gap: if o.dot { 10.0 } else { 6.0 }, align: .Center, justify: .Center }
+        let (box, row) = u.open_control(o.id, if o.name == "" { o.label } else { o.name }, lit, s, move how, .Say { msg: on(o.id) })
+        let ink = if chosen || s.over { FG } else { MUTED }
+        if o.icon is .Some(icon) { u.icon(icon, size: 15.0, ink: ink) }
+        if o.label != "" { u.words(o.label, Type { size, weight: segment_weight(spec.track, chosen), tabular: !tabs, ink, max_w: if widths.len() == n { widths[i] - side * 2.0 + 1.0 - (if o.dot { 16.0 } else { 0.0 }) } else { 0.0 } }) }
+        if o.dot { u.shape("dot", w: .Px(6.0), h: .Px(6.0), radius: ROUND, fill: ACCENT) }
+        u.shut_control(move box, move row)
+        u.undim(dead)
+    }
+    u.shut(move g)
+    if u.mem.recording && !u.v.is_probe { u.name_group(group, name) }
+}
+
+fn ids_hash(id: str) -> u64 { ui.Id.root().child(id).bits }
+
+fn segment_weight(t: Track, chosen: bool) -> Weight {
+    match t { .SmallTabs => .Medium, _ => if chosen { .Semibold } else { .Medium } }
+}
+
+fn segment_widths(needs: Vec<f32>, room: f32, t: Track) -> Vec<f32> {
+    let n = needs.len()
+    if room <= 0.0 || t == .Bar || n == 0 { return [] }
+    let total: f32 = 0.0
+    for w in needs { total += w }
+    let out: Vec<f32> = []
+    if t is .Tabs | .SmallTabs {
+        let extra = (room - total) / n.to_f32()
+        for w in needs { out.push(w + extra) }
+        return out
+    }
+    let left = room
+    let fixed: Vec<bool> = []
+    for _ in 0..n { fixed.push(false) }
+    let free = n
+    let again = true
+    while again && free > 0 {
+        again = false
+        let each = left / free.to_f32()
+        for i in 0..n { if !fixed[i] && needs[i] > each { fixed[i] = true; left -= needs[i]; free -= 1; again = true; break } }
+    }
+    let each = if free > 0 { left / free.to_f32() } else { 0.0 }
+    for i in 0..n { out.push(if fixed[i] { needs[i] } else { each }) }
+    out
+}
+
+fn Ui.name_group<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, name: str) {
+    for s in mut u.frame.seen { if s.id == id { s.name = name.clone() } }
+}
+
+pub struct CheckSpec {
+    /// Some of the selected clips have it on: a dash, and checking turns it on for all of them.
+    pub mixed: bool = false
+    /// A read-only value at the right end, such as the gain it gives.
+    pub detail: str = ""
+    /// A small sign before the value at the right end, such as a warning, and what the value says when pointed at. Both are
+    /// for a switch in a row.
+    pub detail_icon: Option<(Icon, Ink)> = .None
+    pub detail_tip: str = ""
+    pub off: Option<str> = .None
+    pub tip: str = ""
+    /// Only a screen reader hears the label, where the row around it says what it is.
+    pub bare: bool = false
+    pub weight: Weight = .Regular
+}
+
+/// A checkbox with its label, for a choice that belongs to a form: `Checkbox`.
+pub fn Ui.checkbox<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, on: bool, move msg: M, spec: CheckSpec = CheckSpec {}) {
+    let off = either(u.locked_by(), spec.off)
+    let dead = off is .Some(_)
+    let s = u.stand(key, dead)
+    let how = Hit<M> { role: .Checkbox, skip: true, off, on: .Some(on && !spec.mixed), value: if spec.mixed { "mixed" } else { "" }, tip: spec.tip.clone(), space: true, ring: 1.0, ring_radius: .Some(4.0) }
+    let focused = s.focused
+    let quiet = Stand { focused: false, ..s }
+    u.dimmed(dead)
+    let (g, row) = u.open_control(key, label, Lay { w: if spec.detail == "" { .Auto } else { .Fill }, h: .Px(16.0), gap: 8.0, align: .Center, cursor: .Pointer }, quiet, move how, .Say { msg: move msg })
+    u.check_mark(on || spec.mixed, spec.mixed, focused)
+    if !spec.bare { u.words(label, Type { size: 12.0, weight: spec.weight }) }
+    if spec.detail != "" { u.space(); u.label(spec.detail, size: 12.0, ink: MUTED, tabular: true) }
+    u.shut_control(move g, move row)
+    u.undim(dead)
+}
+
+/// The 16 px box of a checkbox, for a row or a card that is pressed as a whole.
+pub fn Ui.check_mark<M: std.Storable + std.Clone>(mut u: Ui<M>, on: bool, mixed: bool = false, focused: bool = false) {
+    let lay = Lay { w: .Px(16.0), h: .Px(16.0), radius: 4.0, fill: if on { ACCENT_STRONG } else { white(0.07) }, line: if on { ACCENT_STRONG } else { white(0.25) } }
+    let g = u.open(.Stack, "", lay)
+    if focused { u.ring(16.0, 16.0, 4.0, 1.0) }
+    if on { u.strokes(2.0, 12.0, 3.0, white(1.0), if mixed { [(5.0, 12.0, 19.0, 12.0)] } else { [(20.0, 6.0, 9.0, 17.0), (9.0, 17.0, 4.0, 12.0)] }) }
+    u.shut(move g)
+}
+
+fn Ui.strokes<M: std.Storable + std.Clone>(mut u: Ui<M>, inset: f32, size: f32, width: f32, ink: Ink, lines: Vec<(f32, f32, f32, f32)>) {
+    let k = size / 24.0
+    let c = u.shown(ink, u.place().ground).color()
+    let st = ui.canvas.StrokeStyle { width: width * k, ink: c }
+    u.at("mark", inset, inset) { mut u =>
+        u.v.canvas("lines", ui.Size { w: size, h: size }) { mut p, _ =>
+            for (x0, y0, x1, y1) in lines { p.line(ui.canvas.Pt.new(x0 * k, y0 * k), ui.canvas.Pt.new(x1 * k, y1 * k), st) }
+        }
+        u.v.decorative()
+    }
+}
+
+/// A setting that takes effect at once, in a row with its label at the left, as in the inspector: `Checkbox toggle`.
+pub fn Ui.toggle_row<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, on: bool, move msg: M, spec: CheckSpec = CheckSpec {}) {
+    let lock = u.locked_by()
+    let locked = lock is .Some(_)
+    let off = either(lock, spec.off)
+    let dead = off is .Some(_)
+    let s = u.stand(key, dead)
+    let how = Hit<M> { role: .Switch, skip: true, off, on: .Some(on && !spec.mixed), value: if spec.mixed { "mixed" } else { "" }, tip: spec.tip.clone(), space: true }
+    u.dimmed(dead)
+    let (g, row) = u.open_control(key, label, Lay { w: .Fill, h: .Px(26.0), gap: 8.0, align: .Center, cursor: .Pointer }, Stand { focused: false, ..s }, move how, .Say { msg: move msg })
+    u.words(label, Type { line: 16.0, fit: .Cut, ink: if (on || spec.mixed) && !locked { FG } else { MUTED } })
+    if spec.detail != "" {
+        u.row("detail", gap: 4.0, align: .Center) { mut u =>
+            if spec.detail_icon is .Some(sign) { u.icon(sign.0, size: 12.0, ink: sign.1) }
+            u.label(spec.detail, size: 12.0, ink: MUTED, tabular: true)
+        }
+        if !dead { u.tip(spec.detail_tip) }
+    }
+    u.switch_track(on || spec.mixed, if spec.mixed { 7.0 } else if on { 14.0 } else { 0.0 }, s.focused)
+    u.shut_control(move g, move row)
+    u.undim(dead)
+}
+
+/// The switch alone, where the row beside it names it: `Switch`.
+pub fn Ui.toggle<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, on: bool, move msg: M, off: Option<str> = .None) {
+    let why = either(u.locked_by(), off)
+    let dead = why is .Some(_)
+    let s = u.stand(key, dead)
+    let how = Hit<M> { role: .Switch, off: why, on: .Some(on), tip: name.clone(), space: true, size: .Some((34.0, 20.0)) }
+    u.dimmed(dead)
+    let (g, row) = u.open_control(key, name, Lay { w: .Px(34.0), h: .Px(20.0), radius: ROUND }, Stand { focused: false, ..s }, move how, .Say { msg: move msg })
+    u.switch_track(on, if on { 14.0 } else { 0.0 }, s.focused, 1.0)
+    u.shut_control(move g, move row)
+    u.undim(dead)
+}
+
+fn Ui.switch_track<M: std.Storable + std.Clone>(mut u: Ui<M>, on: bool, knob: f32, focused: bool, off: f32 = 2.0) {
+    let g = u.open(.Stack, "", Lay { w: .Px(34.0), h: .Px(20.0), radius: ROUND, fill: if on { ACCENT_STRONG } else { white(0.16) } })
+    if focused { u.ring(34.0, 20.0, ROUND, off) }
+    let at = u.eased("k-moves", knob)
+    u.at("k", 2.0 + at, 2.0) { mut u => u.shape("knob", w: .Px(16.0), h: .Px(16.0), radius: ROUND, fill: white(1.0), shadow: Shadow { dy: 1.0, blur: 2.0, a: 0.28 }) }
+    u.shut(move g)
+}
+
+/// A colour as a swatch, its hex and a chevron in one control; `msg` opens the picker: `ColorInput`.
+pub fn Ui.color_row<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, value: str, move msg: M, mixed: bool = false, name: str = "") {
+    let off = u.locked_by()
+    let dead = off is .Some(_)
+    u.dimmed(dead)
+    u.row("$key-row", w: .Fill, min_h: 26.0, gap: 8.0, align: .Center) { mut u =>
+        u.row_label(label)
+        u.space()
+        let s = u.stand(key, dead)
+        let hex = if mixed || value.len() < 7 { "—" } else { std.text.upper(value[0..7]) }
+        let how = Hit<M> { off: off.clone(), value: hex.clone() }
+        let (g, row) = u.open_control(key, if name == "" { label } else { name }, Lay { w: .Hug, h: .Px(24.0), radius: 8.0, gap: 8.0, pad: pad(4.0, 0.0), align: .Center, cursor: .Pointer, fill: if s.over { white(0.05) } else { CLEAR } }, s, move how, .Say { msg: msg.clone() })
+        let ink = if mixed { CLEAR } else { Ink.from_hex(value) ?? CLEAR }
+        u.shape("", w: .Px(32.0), h: .Px(20.0), radius: 5.0, fill: ink, line: white(0.18))
+        u.words(hex, Type { size: 12.0, weight: .Medium, ink: MUTED, tabular: true })
+        u.icon(nz.ui.icons.CHEVRON_DOWN, size: 14.0, ink: MUTED)
+        u.shut_control(move g, move row)
+    }
+    u.undim(dead)
+}

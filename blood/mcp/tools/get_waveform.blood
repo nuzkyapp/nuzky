@@ -1,0 +1,95 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show, Copy)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct Waveform {
+    pub range_us: Option<Pair<i64>>
+    pub each_cut: Option<bool>
+    pub width: Option<u32>
+}
+
+namespace nz.mcp.tools.get_waveform
+
+const ABOUT: str = "Hear your cuts: draw range_us=[start,end) of the timeline (at most 60 s; a second or two around a cut reads best) as ONE PNG. The waveform is the speech as heard (the sound of the heard clips: videos and the user's own sound files such as a voice-over, sound library music left out), peaks from -60 dBFS so breaths and room noise show; under it the transcript's words at their times. At every cut an orange line with its time, and shaded beyond it up to 0.5 s of the source the cut threw away on each side: the rest of the clip that stops there, then the lead-in of the clip that starts there, the whole skipped part when it is under 1 s, a dashed line where more lies between or another file starts. Sound that runs on from a line into the shade was cut off, such as the end of a word; sound kept right beside a line with no word over it is usually a breath or noise the cut kept, though word times can miss a syllable. Words in the shade are cut out, red words are split by a cut. The text part lists cuts {t_us, split_words} and untranscribed asset_ids, whose words are missing. each_cut: true draws instead one picture of each cut in range_us (the whole timeline when left out), a second on each side of it, in the order of cuts, which then also give each picture's range_us; at most 16 a call, and next_from_us, when not null, is where to start range_us of the next call, just after the last cut shown. width: pixels, 400-2400, default 1200, or 600 with each_cut. AUDIO_NOT_READY names a job that prepares the sound of the files; wait with job action wait, then call again. Missing media is an error."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "each_cut": {
+   "description": "One picture of each cut in the range, a second on each side of it, at most 16 a call.",
+   "type": [
+    "boolean",
+    "null"
+   ]
+  },
+  "range_us": {
+   "description": "Half-open timeline range, at most 60 s; with each_cut the part whose cuts to draw, the whole timeline when\nleft out.",
+   "items": {
+    "type": "integer"
+   },
+   "maxItems": 2,
+   "minItems": 2,
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "width": {
+   "description": "Picture width in pixels, 400 to 2400, default 1200, or 600 for each cut.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.Waveform, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.mcp.ToolResult
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let each_cut = args.each_cut ?? false
+    let width = args.width ?? if each_cut { nz.mcp.waveform.CUT_WIDTH } else { nz.mcp.waveform.DEFAULT_WIDTH }
+    if width < 400 || width > 2400 { fail nz.mcp.failed("INVALID_ARGUMENTS: width must be 400..=2400") }
+    if !each_cut && args.range_us is .None { fail nz.mcp.failed("INVALID_ARGUMENTS: give range_us, or each_cut: true") }
+    let project = b.media_project(state.project)
+    let range = nz.mcp.activity.timeline_range(project, args.range_us)?
+    if !each_cut && range.1 - range.0 > nz.mcp.waveform.MAX_RANGE_US {
+        fail nz.mcp.failed("INVALID_RANGE: range_us spans at most 60 s; look at a second or two around a cut, or at each cut with each_cut")
+    }
+    nz.mcp.media.check_media(project)?
+    let derived = nz.mcp.transcript.derive(project, b.host.transcripts)
+    b.prepare_sound(project, state, "get_waveform", mut turn)?
+    let info = nz.mcp.json.object([
+        ("revision", nz.mcp.json.count(state.stamp.revision)), ("range_us", .List([nz.mcp.json.int(range.0), nz.mcp.json.int(range.1)])),
+        ("untranscribed", nz.mcp.json.texts(derived.untranscribed)),
+    ])
+    let fonts = nz.engine.render.text_renderer()
+    defer nz.text.TextRenderer.close(move fonts)
+    let (cuts, pictures): (Vec<nz.serde.Value>, Vec<nz.mcp.Content>) = ([], [])
+    if each_cut {
+        let all = nz.mcp.waveform.cuts(project, range.0, range.1)
+        for i in 0..std.num.min(all.len(), nz.mcp.waveform.MAX_CUTS) {
+            let t = all[i]
+            let from = std.num.max(t - nz.mcp.waveform.AROUND_CUT_US, 0)
+            let to = std.num.min(t + nz.mcp.waveform.AROUND_CUT_US, project.duration_us())
+            let (png, near) = nz.mcp.waveform.draw(project, derived.sources, b.host.cache_dir, (from, to), width, mut fonts)?
+            let split: Vec<str> = []
+            if near.find_index({ cut => cut.t_us == t }) is .Some(k) { split = near[k].split_words.clone() }
+            cuts.push(nz.mcp.json.object([
+                ("t_us", nz.mcp.json.int(t)), ("range_us", .List([nz.mcp.json.int(from), nz.mcp.json.int(to)])), ("split_words", nz.mcp.json.texts(split)),
+            ]))
+            pictures.push(nz.mcp.png_content(png))
+        }
+        let next = if all.len() > nz.mcp.waveform.MAX_CUTS { nz.mcp.json.int(all[nz.mcp.waveform.MAX_CUTS - 1] + 1) } else { nz.serde.Value.Null }
+        nz.mcp.json.set(mut info, "next_from_us", next)
+    } else {
+        let (png, shown) = nz.mcp.waveform.draw(project, derived.sources, b.host.cache_dir, range, width, mut fonts)?
+        for cut in shown { cuts.push(cut.told()) }
+        pictures.push(nz.mcp.png_content(png))
+    }
+    nz.mcp.json.set(mut info, "cuts", .List(cuts))
+    let content: Vec<nz.mcp.Content> = [.Text(nz.mcp.json.encode(info))]
+    for picture in pictures { content.push(picture.clone()) }
+    nz.mcp.ToolResult.success(content)
+}

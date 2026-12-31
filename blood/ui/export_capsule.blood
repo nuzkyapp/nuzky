@@ -1,0 +1,63 @@
+/// A running export in Export's place: "Exporting 64% · 8 s left". It opens a popover with the export, its Cancel, and the
+/// export that finished last. Export starts no second export meanwhile.
+namespace nz.ui.export_capsule
+
+pub const PLACE: nz.ui.Place = .Export
+
+pub struct State {
+    /// When exports that others started were first seen, by job.
+    seen: Vec<(str, i64)> = []
+}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.exports.popover || !e.running_exports().is_empty() }
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    let .Job(j) = news else { return }
+    if j.kind != "export" && !j.id.starts_with("cover-export:") { return }
+    let known = e.screens.export_capsule.seen.any({ s => s.0 == j.id })
+    if j.status != "running" { e.screens.export_capsule.seen.retain { s => s.0 != j.id } } else if !known { e.screens.export_capsule.seen.push((j.id.clone(), e.now_ms)) }
+}
+
+/// What the export of a job writes, as it was asked for, or what its report says of one that others started.
+pub fn started_of(e: nz.ui.Editor, j: nz.app.api.JobEvent) -> nz.ui.Export {
+    for (id, x) in e.exports.started { if id == j.id { return x.clone() } }
+    let since = e.now_ms
+    for (id, at) in e.screens.export_capsule.seen { if id == j.id { since = at } }
+    let path = (j.output ?? "").clone()
+    let label = if j.label.starts_with("Exporting ") { "${j.label[10..j.label.len()]}" } else { j.label.clone() }
+    nz.ui.Export { path: path.clone(), name: if path == "" { label } else { nz.ui.export_folder.file_name(path) }, folder: if path == "" { "" } else { nz.ui.export_folder.folder_of(path) }, started_ms: since }
+}
+
+priv fn toggle(e: nz.ui.Editor) -> nz.ui.Msg { nz.ui.export_popover.me(.Open { open: !e.exports.popover }) }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let compact = u.size().0 < 1280.0
+    let running = e.running_exports()
+    let look = nz.ui.kit.Type { weight: .Semibold, tabular: true }
+    let quiet = nz.ui.kit.Type { ink: nz.ui.kit.MUTED, tabular: true }
+    let over = u.is_over("export-capsule")
+    let open = e.exports.popover
+    let lay = nz.ui.kit.Lay { h: .Px(34.0), radius: nz.ui.kit.ROUND, gap: 6.0, align: .Center, pad: nz.ui.kit.pad(14.0, 0.0), fill: nz.ui.kit.ACCENT.fade(if over { 0.22 } else { 0.16 }), line: nz.ui.kit.ACCENT.fade(0.45) }
+    let value = if open { "expanded" } else { "collapsed" }
+    if running.is_empty() {
+        u.press("export-capsule", "Exported", lay, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Show the export", value }, toggle(e)) { mut u =>
+            u.icon(nz.ui.icons.CHECK_CIRCLE_2, size: 15.0, ink: nz.ui.kit.OK)
+            u.label("Exported", look)
+        }
+        return
+    }
+    let j = running[0].clone()
+    let x = started_of(e, j)
+    let percent = "${nz.ui.time.round(j.progress.to_f64() * 100.0)}%"
+    let eta = nz.ui.export_eta(j.progress.to_f64(), x.started_ms, e.now_ms)
+    let status = "Exporting $percent${if eta is .Some(left) { " · $left" } else { "" }}"
+    u.press("export-capsule", status, lay, nz.ui.kit.Hit<nz.ui.Msg> { tip: "$status. Show the export", value }, toggle(e)) { mut u =>
+        u.spinner(15.0)
+        u.row("words", w: .Hug, h: .Px(17.0), align: .Center) { mut u =>
+            if !compact { u.label("Exporting ", look) }
+            u.row("percent", w: .Px(std.num.max<f32>(std.f32.ceil(u.width_of("000", look)), std.f32.ceil(u.width_of(percent, look)))), justify: .End) { mut u => u.label(percent, look) }
+            if !compact { if eta is .Some(left) { u.label(" · $left", quiet) } }
+            if running.len() > 1 { u.label(" +${running.len() - 1}", quiet) }
+        }
+    }
+}

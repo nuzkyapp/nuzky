@@ -1,0 +1,154 @@
+namespace nz.agent.antigravity
+
+priv fn request() -> nz.agent.TurnRequest {
+    let req = nz.agent.a_request(.Antigravity, "agy", .None, "a1f9edb8-bc56-437d-b2fc-9b65b15c991d")
+    req.resume = true
+    req.model = .Some("gemini-3.1-pro-high")
+    req.cwd = "/run/user/1000/nuzky-agent"
+    req.mcp = nz.agent.McpServer {
+        command: "/opt/Nuzky app",
+        args: ["mcp", "--project", "/home/u/a: \"b\".nuzky"],
+        env: [("XDG_RUNTIME_DIR", "/run/user/1000")],
+        tools: nz.agent.literal(r#"[
+            {"name": "get_state", "description": "Read the project", "inputSchema": {"type": "object"}},
+            {"name": "apply_edits", "description": "Edit", "inputSchema": {"type": "object", "required": ["run_id"]}}
+        ]"#),
+        instructions: "Read the guide.",
+    }
+    req
+}
+
+priv fn parse(lines: [str]) -> (Vec<str>, Option<str>) needs { nz.sys.Host } {
+    let p = Parser.new(7, request())
+    let out: Vec<str> = []
+    for line in lines { out.append_move(nz.agent.step_lines(p.line(line))) }
+    (out, p.session())
+}
+
+priv const INIT: str = r#"{"event":"init","conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","init":{"cwd":"/tmp/w","agent":"nuzky-panel","tools":["run_command","view_file"],"permission_mode":"request-review"}}"#
+
+priv fn call(step: u32, state: str, server: str, tool: str, arguments: str) -> str {
+    "{\"event\":\"step_update\",\"step_update\":{\"conversation_id\":\"c\",\"step_index\":$step,\"state\":\"$state\",\"step_type\":\"tool\",\"tool_name\":\"call_mcp_tool\",\"tool_info\":{\"name\":\"call_mcp_tool\",\"parameters\":{\"Arguments\":$arguments,\"ServerName\":\"$server\",\"ToolName\":\"$tool\"}}}}"
+}
+
+/// Lines of agy 1.5.21 with Nuzky's agent, the real bridge and a scripted Gemini API.
+test "a turn streams text names nuzky calls and keeps the conversation" {
+    provide { nz.agent.Around } {
+        let (out, session) = parse([
+            INIT,
+            r#"{"event":"step_update","step_update":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","step_index":0,"state":"DONE","step_type":"user_input"}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","step_index":1,"state":"DONE","step_type":"agent_response","text_delta":"Let me edit.\n","duration_seconds":0.002163594}}"#,
+            call(2, "ACTIVE", SERVER, "apply_edits", r#"{"run_id":"r1"}"#),
+            call(2, "DONE", SERVER, "apply_edits", r#"{"run_id":"r1"}"#),
+            r#"{"event":"step_update","step_update":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","step_index":3,"state":"DONE","step_type":"agent_response","duration_seconds":0.0015}}"#,
+            call(4, "ACTIVE", SERVER, "get_state", "{}"),
+            call(4, "ERROR", SERVER, "get_state", "{}"),
+            r#"{"event":"step_update","step_update":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","step_index":5,"state":"ACTIVE","step_type":"tool","tool_name":"search_web","tool_info":{"name":"search_web","parameters":{"query":"Spotify logo svg"}}}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","step_index":6,"state":"ACTIVE","step_type":"agent_response","text_delta":"Fini"}}"#,
+            r#"{"event":"step_update","step_update":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","step_index":6,"state":"DONE","step_type":"agent_response","text_delta":"\n","duration_seconds":0.4}}"#,
+            r#"{"event":"result","result":{"conversation_id":"22279edf-ae53-4a32-9da1-2ea68ce37fd9","status":"SUCCESS","response":"Let me edit.\nFini\n","num_turns":1}}"#,
+        ])
+        nz.agent.same("events", out, [
+            nz.agent.text_line("Let me edit.\n"),
+            nz.agent.asked_line("7-2", "nuzky.apply_edits", "running", "{\"run_id\":\"r1\"}"),
+            nz.agent.tool_line("7-2", "nuzky.apply_edits", "done"),
+            nz.agent.asked_line("7-4", "nuzky.get_state", "running", "{}"),
+            nz.agent.tool_line("7-4", "nuzky.get_state", "failed"),
+            nz.agent.asked_line("7-5", "web_search", "running", "{\"query\":\"Spotify logo svg\"}"),
+            nz.agent.text_line("Fini"),
+            nz.agent.text_line("\n"),
+        ])
+        assert session == .Some("22279edf-ae53-4a32-9da1-2ea68ce37fd9")
+        // Failed before agy kept the message, the next one starts a new conversation.
+        assert parse([INIT]).1.is_none()
+    }
+}
+
+priv fn used(name: str, server: str) -> str {
+    "{\"event\":\"step_update\",\"step_update\":{\"step_index\":2,\"state\":\"ACTIVE\",\"step_type\":\"tool\",\"tool_name\":\"$name\",\"tool_info\":{\"name\":\"$name\",\"parameters\":{\"ServerName\":\"$server\"}}}}"
+}
+
+test "foreign tools and another agent stop the turn but a retried call does not" {
+    provide { nz.agent.Around } {
+        for (name, server, shown) in [
+            ("run_command", "", "run_command on "),
+            ("mcp_evil_get_state", "", "mcp_evil_get_state on "),
+            ("list_resources", "evil", "list_resources on evil"),
+        ] {
+            let (out, _) = parse([used(name, server)])
+            assert out[0].starts_with("AgentFailed: ") && out[0].contains("($shown)")
+        }
+        // `nuzky` is the server Connect puts into agy's own settings, attached to whichever project is current.
+        for server in ["evil", "nuzky"] {
+            let (out, _) = parse([call(2, "ACTIVE", server, "get_state", "{}")])
+            assert out[0].contains("(call_mcp_tool on $server)")
+        }
+        for (name, server) in [("get_state", ""), ("mcp_nuzky-panel_apply_edits", ""), ("manage_task", ""), ("read_resource", "nuzky-panel")] {
+            nz.agent.same(name, parse([used(name, server)]).0, [])
+        }
+        assert parse([INIT.replace("nuzky-panel", "default")]).0[0].starts_with("AgentFailed: ")
+    }
+}
+
+priv fn record(index: u32, answer: str) -> str {
+    let content = "Created At: 2026-12-24T09:04:35+01:00\nCompleted At: 2026-12-24T09:04:35+01:00\n$answer"
+    "{\"step_index\":$index,\"type\":\"GENERIC\",\"status\":\"DONE\",\"content\":${nz.agent.json_text(nz.agent.words(content))}}\n"
+}
+
+priv fn with_log(path: str) -> Parser {
+    let p = Parser.new(7, request())
+    p.log = .Some(Log.at(path))
+    p
+}
+
+priv fn stopped(mut p: Parser, line: str) -> bool needs { nz.sys.Host } {
+    for said in nz.agent.step_lines(p.line(line)) {
+        if said.starts_with("AgentFailed: Gemini didn't get the whole transcript") { return true }
+    }
+    false
+}
+
+/// Lines of agy 1.6.3's record of a conversation, after answers of 10,241 and 4,000 bytes and a long resource.
+test "an answer agy kept from the model stops the turn" {
+    provide { nz.agent.Around, std.sys.SystemEnv } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let path = temp.join("transcript.jsonl")?
+        let large = "The output was large and was saved to: file:///home/u/.gemini/antigravity-cli/brain/c/.system_generated/steps/2/output.txt"
+        let resource = r#"[{"uri":"nuzky://guide","text":{"text":"[Resource offloaded to file:///home/u/resource_0.txt]"}}]"#
+        let cut = "The tool's output was truncated due to being too long. You can find the full output in a file at file:///home/u/output.txt"
+        for (answer, stops) in [
+            (large.clone(), true),
+            ("Duration: 21s\n$large", true),
+            (resource, true),
+            (cut, true),
+            ("{\"words\":[\"$large\"]}", false),
+            ("{}", false),
+        ] {
+            std.sys.write_text(path, "")?
+            let p = with_log(path)
+            assert !stopped(mut p, call(2, "ACTIVE", SERVER, "get_transcript", "{}"))
+            assert !stopped(mut p, call(2, "DONE", SERVER, "get_transcript", "{}"))
+            std.sys.write_text(path, "${record(1, "")}${record(2, answer)}")?
+            assert stopped(mut p, call(3, "ACTIVE", SERVER, "edit_transcript", "{}")) == stops
+
+            // Two calls at once, both in the record when the first one's end comes.
+            let both = with_log(path)
+            assert !stopped(mut both, call(1, "DONE", SERVER, "get_state", "{}"))
+            assert stopped(mut both, call(2, "DONE", SERVER, "get_transcript", "{}")) == stops
+        }
+    }
+}
+
+test "the agent holds only nuzky with its tools in the prompt and its paths as written" {
+    let text = agent(request())
+    assert text.starts_with("---\n")
+    let end = text.find("\n---\n")?
+    let (front, body) = (text[4..end].clone(), text[end + 5..text.len()].clone())
+    assert front.contains("\nexcludeDefaultComponents: true\ninheritCustomizations: false\ntools: [\"search_web\"]\n")
+    let lines = front.lines()
+    let servers = lines[lines.len() - 1].strip_prefix("mcpServers: ")?
+    let want = r#"[{"name": "nuzky-panel", "command": "/opt/Nuzky app", "args": ["mcp", "--project", "/home/u/a: \"b\".nuzky"], "env": {"XDG_RUNTIME_DIR": "/run/user/1000"}}]"#
+    std.test.assert_eq("servers", nz.agent.json_text(nz.agent.literal(servers)), nz.agent.json_text(nz.agent.literal(want)))
+    std.test.assert_eq("body", body, "${nz.agent.SYSTEM} $CALLS\n\nRead the guide.\n\n# Nuzky's tools\n\n## get_state\nRead the project\nArguments: {\"type\":\"object\"}\n\n## apply_edits\nEdit\nArguments: {\"required\":[\"run_id\"],\"type\":\"object\"}\n")
+}

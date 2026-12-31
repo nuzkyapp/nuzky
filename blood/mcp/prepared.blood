@@ -1,0 +1,78 @@
+/// What the tools that bring media into the project share.
+namespace nz.mcp
+
+/// What a call prepared under its `request_id`. A retry after a failed save reuses it, so it never adds anything twice.
+struct Prepared {
+    tool: str
+    run_id: str
+    request_id: str
+    /// What the call asked for, which a retry has to ask for too.
+    asked: nz.serde.Value
+    asset_id: str
+    edits: Vec<nz.model.edit.EditCmd>
+    expect: nz.session.Expect
+}
+
+/// Another client's run, or none, may not be changed.
+fn owns_run(state: nz.session.SessionState, id: str) fails { nz.model.Error } {
+    if state.read_only { fail failed("READ_ONLY: restart with --allow-write") }
+    if !(state.open_run is .Some(run) && run.run_id == id) { fail failed("INVALID_RUN: begin a run first") }
+}
+
+/// What an earlier call of `tool` prepared under this `request_id` in the open run; `conflict` says that it asked for something
+/// else then.
+fn Backend.prepared(b: Backend, tool: str, run_id: str, request_id: str, asked: nz.serde.Value, conflict: str) -> Option<Prepared> fails { nz.model.Error } {
+    let known = b.held.with_mutex({ mut held =>
+        held.prepared.retain({ p => p.tool != tool || p.run_id == run_id })
+        held.prepared.find({ p => p.tool == tool && p.request_id == request_id })
+    })
+    if known is .Some(p) && p.asked != asked { fail failed("REQUEST_CONFLICT: request_id was used with $conflict") }
+    known
+}
+
+fn Backend.keep_prepared(b: Backend, prepared: Prepared) { b.held.with_mutex({ mut held => held.prepared.push(prepared.clone()) }) }
+
+fn Backend.apply_prepared_call(b: Backend, p: Prepared) -> nz.session.EditResult needs { Host } fails { nz.model.Error } {
+    b.host.session.apply_edits(p.run_id, p.request_id, p.edits.clone(), p.expect)?
+}
+
+/// Whether the run a tool works in is over or its client gone: Stop in the app ends the run, and with it what the tool waits
+/// for.
+fn Backend.is_stopped(b: Backend, run_id: str) -> bool { b.is_closed() || (try b.host.session.check_run(run_id)).is_err() }
+
+/// `path` as an agent gives it, from the project's folder.
+fn Backend.resolve(b: Backend, path: str) -> str { if path.is_empty() { "${b.project_dir}/" } else { join(b.project_dir, path) } }
+
+fn ensure_file(path: str) needs { nz.sys.Vars, std.sys.Fs, std.sys.Process, nz.agent.Kept } fails { nz.model.Error } {
+    if is_file(path) { return }
+    if nz.agent.hidden(path) is .Some(hidden) { fail failed(hidden) }
+    fail failed("MEDIA_MISSING: $path")
+}
+
+/// The clip a call added that shows `asset_id`.
+fn added(result: nz.session.EditResult, asset_id: str) -> Option<nz.session.ClipChange> {
+    result.clips.find({ c => if c.clip.content is .Media(m) { m.asset_id == asset_id } else { false } })
+}
+
+priv const ANSWER_WAIT: std.time.Duration = std.time.Duration { ns: 10_000_000_000 }
+
+/// The job's result when it finishes within a few seconds, else the job to wait for.
+fn Backend.answer_job(b: Backend, job: nz.serde.Value, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value needs { std.sys.Clock } fails { nz.model.Error } {
+    let id = (job.text("job_id") ?? "").to_owned()
+    let waited = b.closed.with({ closed => try b.host.jobs.wait_for(mut turn, b.client.id, id, ANSWER_WAIT, closed) })
+    let now = waited?
+    if nz.mcp.json.says(now, "status", "done") { return nz.mcp.json.copy(now, "result") }
+    if nz.mcp.json.says(now, "status", "failed") { fail failed((now.text("error") ?? "JOB_FAILED").to_owned()) }
+    now
+}
+
+/// Where a call put its clip, with nulls when it added none.
+fn placed(result: nz.session.EditResult, clip: Option<nz.session.ClipChange>) -> nz.serde.Value {
+    let null = nz.serde.Value.Null
+    let (id, track, start, duration) = if clip is .Some(c) {
+        (nz.mcp.json.text(c.clip.id), nz.mcp.json.text(c.track_id), nz.mcp.json.int(c.clip.start_us), nz.mcp.json.int(c.clip.duration_us))
+    } else { (null.clone(), null.clone(), null.clone(), null) }
+    nz.mcp.json.object([
+        ("revision", nz.mcp.json.count(result.stamp.revision)), ("clip_id", id), ("track_id", track), ("start_us", start), ("duration_us", duration),
+    ])
+}

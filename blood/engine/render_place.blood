@@ -1,0 +1,367 @@
+namespace nz.engine.render
+
+const MAX_TEXT_SCALE: f32 = 8.0
+/// Blur of a layer's shadow, as a share of the canvas's shorter side.
+priv const SHADOW_BLUR: f32 = 0.025
+const WHOLE: [f32; 4] = [0.0, 0.0, 1.0, 1.0]
+
+/// What finding a layer's place needs: the fonts of texts and the layouts of graphics.
+pub bundle Placing = { nz.graphics.Libraries, nz.graphics.Kept }
+
+/// Where a clip lies at a moment. Its transform's crop is what shows, the pose's `window` included; `size` is in canvas
+/// pixels before the transform's scale.
+struct Placement { pose: nz.model.effects.Pose, size: (f32, f32), text: Option<nz.text.Drawn> }
+
+fn is_whole(rect: [f32; 4]) -> bool { rect[0] == 0.0 && rect[1] == 0.0 && rect[2] == 1.0 && rect[3] == 1.0 }
+
+/// `framing_at` with the crop and the masks where the clip's box shows them once its picture is flipped.
+fn shown_at(clip: nz.model.Clip, t_us: i64) -> nz.model.Transform { nz.model.effects.framing_at(clip, t_us).flipped(clip.flips()) }
+
+/// The smallest power of two that is no less than `scale` between `least` and `MAX_TEXT_SCALE`.
+fn raster_scale(scale: f32) -> f32 { std.f32.pow(2.0, std.f32.ceil(std.f32.log2(nz.engine.clamped(scale, 1.0 / 64.0, MAX_TEXT_SCALE)))) }
+
+@overflow(wrap)
+fn placement(project: nz.model.Project, visible: VisibleClip, t_us: i64, k: f32, mut texts: nz.text.TextRenderer) -> Option<Placement> needs { Placing } {
+    let clip = visible.clip
+    let pose = nz.model.effects.pose_at(clip, t_us)
+    if pose.hidden() { return .None }
+    pose.transform = pose.transform.flipped(clip.flips())
+    let canvas = project.canvas
+    let (cw, ch) = (std.num.max(canvas.width, 1).to_f32(), std.num.max(canvas.height, 1).to_f32())
+    let enlarged: f32 = 1.0
+    let size: (f32, f32) = (0.0, 0.0)
+    let text: Option<nz.text.Drawn> = .None
+    match clip.content {
+        .Media(m) => {
+            let asset = project.asset(m.asset_id)?
+            if asset.kind is .Audio || asset.width == 0 || asset.height == 0 { return .None }
+            enlarged = nz.model.render.headroom(project, clip, asset)
+            pose.transform.scale *= enlarged
+            size = nz.model.render.fitted(project, asset)
+            push(project, clip, t_us, mut pose.transform, size)
+        }
+        .Text(t) => {
+            let room: Option<f32> = .None
+            if nz.graphics.caption_aside(project, clip, t_us) is .Some(beside) {
+                pose.transform.x += beside.0 / cw
+                room = .Some(beside.1 * 0.9 / std.f32.max(pose.transform.scale, 0.01))
+            }
+            let drawn = text_at(project, visible, t, pose, room, t_us, k, mut texts)
+            size = (drawn.width.to_f32() / drawn.scale, drawn.height.to_f32() / drawn.scale)
+            text = .Some(drawn)
+        }
+        .Shape(s) => { size = s.style.bounded(s.kind, canvas).size(s.kind, pose.transform.scale) }
+        .Graphic(_) => {
+            let frame = nz.graphics.frame(project, clip)?
+            pose.transform.x += frame.centre[0] / cw - 0.5
+            pose.transform.y += frame.centre[1] / ch - 0.5
+            size = frame.size
+        }
+        .Adjustment(_) => return .None
+    }
+    if clip.anim_loop is .Some(_) {
+        let (rest, looped) = (shown_at(clip, t_us), nz.model.effects.looped_at(clip, t_us))
+        let grown = looped.transform.scale / std.f32.max(rest.scale, 1e-6) * enlarged
+        let turned = looped.transform.rotation - rest.rotation
+        let moved = nz.model.render.hold_middle(rest, size, turned, [looped.stretch.x * grown, looped.stretch.y * grown])
+        pose.transform.x += moved[0] / cw
+        pose.transform.y += moved[1] / ch
+    }
+    let w = pose.window
+    if !is_whole([w.x1, w.y1, w.x2, w.y2]) {
+        let edges = nz.model.Crop.visible(pose.transform.crop)
+        let (left, top) = (edges[0], edges[1])
+        let (width, height) = (edges[2] - left, edges[3] - top)
+        pose.shift = nz.model.XY { x: pose.shift.x * width, y: pose.shift.y * height }
+        pose.transform.crop = .Some(nz.model.Crop {
+            left: left + w.x1 * width, top: top + w.y1 * height, right: 1.0 - (left + w.x2 * width), bottom: 1.0 - (top + w.y2 * height),
+        })
+    }
+    .Some(Placement { pose, size, text })
+}
+
+/// The picture of a text as far as a typewriter has written it, with the word being said and its key words in their
+/// colours. A raster a power of two large is kept through a scale animation, and a small preview gets a small one:
+/// shrinking text more than twice skips pixels and leaves jagged edges. `room` is the most a line may take beside colour
+/// fields.
+@overflow(wrap)
+priv fn text_at(
+    project: nz.model.Project, visible: VisibleClip, t: nz.model.TextClip, pose: nz.model.effects.Pose, room: Option<f32>, t_us: i64, k: f32, mut texts: nz.text.TextRenderer,
+) -> nz.text.Drawn needs { nz.text.Type } {
+    let style = t.style.bounded(project.canvas)
+    let chars: u64 = 0
+    for _ in t.text.chars() { chars += 1 }
+    let count = std.f32.ceil(chars.to_f32() * pose.reveal).to_u64()
+    let end = t.text.len()
+    let nth: u64 = 0
+    for (at, _) in t.text.char_indices() {
+        if nth == count {
+            end = at
+            break
+        }
+        nth += 1
+    }
+    let zoom = if visible.transition is .Some(role) { transition_zoom(role) } else { 1.0 }
+    let scale = raster_scale(k * pose.transform.scale * zoom)
+    let wrap = style.max_width ?? project.canvas.width.to_f32() * 0.9
+    if room is .Some(most) { wrap = std.f32.min(wrap, most) }
+    let spoken: Option<nz.text.Range> = .None
+    if style.highlight is .Some(_) && nz.model.spoken_word(t.text, t.words, t_us - visible.clip.start_us) is .Some(word) {
+        spoken = .Some(nz.text.Range { start: word.from, end: word.to })
+    }
+    let pick: Option<nz.model.KeywordPick> = if style.keywords is .Some(keywords) { keywords.pick } else { .None }
+    let keys = [nz.text.Range { start: word.from, end: word.to } for word in nz.model.key_words(t.text, t.words, pick)]
+    let in_clip = t_us - visible.clip.start_us
+    let ages: Option<Vec<f32>> = if style.arrive_from is .Some(_) { nz.text.letter_ages(t.text, t.words, in_clip) } else { .None }
+    // A typewriter shows more and more of the text as it is laid out whole: key words on a line of their own would change
+    // places as the words around them come.
+    if end < t.text.len() && (style.arrive_from is .Some(_) || style.key_line() is .Some(_)) {
+        let known = std.mem.take(mut ages) ?? Vec.filled<f32>(t.text.len(), std.f32.MAX)
+        for i in end..known.len() { known[i] = -1.0 }
+        ages = .Some(known)
+    }
+    if ages is .Some(now) { return texts.render_arriving(t.text, style, scale, wrap * scale, spoken, keys, now) }
+    texts.render_spoken(t.text[0..end], style, scale, wrap * scale, spoken, keys)
+}
+
+/// The corners of a video or picture of `size` canvas pixels as it stands, unturned: the first and the last of the whole of
+/// it, and of the part its crop leaves.
+priv fn unturned(project: nz.model.Project, t: nz.model.Transform, size: (f32, f32)) -> ([f32; 4], [f32; 4]) {
+    let place = t.clone()
+    place.rotation = 0.0
+    let (w, h) = (std.num.max(project.canvas.width, 1).to_f32(), std.num.max(project.canvas.height, 1).to_f32())
+    let own = nz.model.render.quad(place, (size.0 * place.scale, size.1 * place.scale), w, h, 1.0)
+    let left = nz.model.render.sub_quad(own, nz.model.Crop.visible(place.crop))
+    ([own[0][0], own[0][1], own[2][0], own[2][1]], [left[0][0], left[0][1], left[2][0], left[2][1]])
+}
+
+/// Moves a video or picture of `size` canvas pixels to where the colour fields above it leave it room. Footage smaller than
+/// the canvas grows into its field, unless it is blurred behind itself.
+priv fn push(project: nz.model.Project, clip: nz.model.Clip, t_us: i64, mut transform: nz.model.Transform, size: (f32, f32)) needs { Placing } {
+    let on_main = if main_track(project) is .Some(track) { track.clips.find_index({ c => c.id == clip.id }) is .Some(_) } else { false }
+    if !on_main && !stands_in(project, transform, size) { return }
+    let (w, h) = (std.num.max(project.canvas.width, 1).to_f32(), std.num.max(project.canvas.height, 1).to_f32())
+    let (whole, shown) = unturned(project, transform, size)
+    if project.canvas.background_blur > 0.0 {
+        shown = [std.f32.min(shown[0], 0.0), std.f32.min(shown[1], 0.0), std.f32.max(shown[2], w), std.f32.max(shown[3], h)]
+    }
+    let .Some(by) = nz.graphics.pushed(project, clip, t_us, whole, shown) else { return }
+    transform.scale *= by[2]
+    transform.x = ((0.5 + transform.x) * w * by[2] + by[0]) / w - 0.5
+    transform.y = ((0.5 + transform.y) * h * by[2] + by[1]) / h - 0.5
+}
+
+/// Whether a video or picture over the footage is as large as it, so it is seen in its place, unlike a logo in a corner.
+priv fn stands_in(project: nz.model.Project, transform: nz.model.Transform, size: (f32, f32)) -> bool {
+    let (_, shown) = unturned(project, transform, size)
+    let across = (shown[2] - shown[0]) / std.num.max(project.canvas.width, 1).to_f32()
+    let down = (shown[3] - shown[1]) / std.num.max(project.canvas.height, 1).to_f32()
+    std.f32.max(across, down) > 0.98 && std.f32.min(across, down) > 0.2
+}
+
+/// Whether another video or picture is seen in place of the main footage under the graphic `over` at `t_us`.
+fn footage_hidden(project: nz.model.Project, over: nz.model.Clip, t_us: i64) -> bool {
+    for track in project.tracks {
+        if track.clips.find_index({ c => c.id == over.id }) is .Some(_) { return false }
+        if track.id == nz.model.edit.MAIN_TRACK { continue }
+        for clip in visible_clips(track, t_us) {
+            let .Some(asset) = project.clip_asset(clip) else { continue }
+            if stands_in(project, shown_at(clip, t_us), nz.model.render.fitted(project, asset)) { return true }
+        }
+    }
+    false
+}
+
+/// How near `t_us` is to a transition of the footage, 1 all through it: nobody is cut out of a mix of two shots, so what the
+/// head stands over goes away before it and comes back after it.
+@overflow(wrap)
+fn near_transition(project: nz.model.Project, t_us: i64) -> f32 {
+    let nearest: f32 = 0.0
+    let .Some(main) = main_track(project) else { return nearest }
+    for i in 1..std.num.max(main.clips.len(), 1) {
+        let .Some(window) = nz.model.effects.transition_window(main.clips[i]) else { continue }
+        let away = std.num.max(std.num.max(window.0 - t_us, t_us - window.1), 0).to_f32()
+        let near = std.f32.max(1.0 - away / 300_000.0, 0.0)
+        nearest = std.f32.max(nearest, near * near * (3.0 - 2.0 * near))
+    }
+    nearest
+}
+
+/// The part of a clip of `size` canvas pixels that the canvas shows where the clip rests, its animations apart, so a lens
+/// or a frame an effect draws stays on the screen while they move the clip: left, top, width and height, 0..1. It keeps
+/// its size while keyframes bring the clip in over the canvas's edge.
+fn frame_on(project: nz.model.Project, clip: nz.model.Clip, size: (f32, f32), t_us: i64) -> [f32; 4] {
+    let t = shown_at(clip, t_us)
+    let (w, h) = (project.canvas.width.to_f32(), project.canvas.height.to_f32())
+    let q = nz.model.render.quad(t, (size.0 * t.scale, size.1 * t.scale), w, h, 1.0)
+    let crop = nz.model.Crop.visible(t.crop)
+    let (left, width) = side_on(q[0], q[1], w, h, crop[0], crop[2])
+    let (top, height) = side_on(q[0], q[3], w, h, crop[1], crop[3])
+    [left, top, width, height]
+}
+
+/// Where the canvas of `w` × `h` starts along the side of a layer from `origin` to `to`, and how much of it lies there.
+priv fn side_on(origin: [f32; 2], to: [f32; 2], w: f32, h: f32, low: f32, high: f32) -> (f32, f32) {
+    let axis: [f32; 2] = [to[0] - origin[0], to[1] - origin[1]]
+    let long = std.f32.max(axis[0] * axis[0] + axis[1] * axis[1], 1e-6)
+    let (first, last) = (std.f32.INFINITY, std.f32.MIN)
+    let corners: [[f32; 2]; 4] = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]
+    for corner in corners {
+        let along = (axis[0] * (corner[0] - origin[0]) + axis[1] * (corner[1] - origin[1])) / long
+        first = std.f32.min(first, along)
+        last = std.f32.max(last, along)
+    }
+    let length = std.f32.min(last - first, high - low)
+    (std.f32.max(std.f32.min(first, high - length), low), length)
+}
+
+/// A layer that shows, in canvas pixels: the corners of its visible part, and those of the whole of it before the crop.
+@derive(Eq) pub struct Bounds { pub clip_id: str, pub shown: [[f32; 2]; 4], pub whole: [[f32; 2]; 4] }
+
+/// Layers visible at `t_us`, bottom to top. Colour fields are the frame itself and not among them: there is nothing to take
+/// hold of and move.
+pub fn layer_bounds(project: nz.model.Project, t_us: i64, mut texts: nz.text.TextRenderer) -> Vec<Bounds> needs { Placing } {
+    let out: Vec<Bounds> = []
+    let (cw, ch) = (project.canvas.width, project.canvas.height)
+    for track in project.tracks {
+        for visible in shown_clips(track, t_us) {
+            if nz.model.scene.has_fields(visible.clip) { continue }
+            let .Some(place) = placement(project, visible, t_us, 1.0, mut texts) else { continue }
+            let corners = placement_quad(project, place, 1.0)
+            if visible.clip.content is .Graphic(_) && nz.graphics.frame(project, visible.clip) is .Some(frame) {
+                let (x, y) = (frame.margin / frame.size.0, frame.margin / frame.size.1)
+                corners = nz.model.render.sub_quad(corners, [x, y, 1.0 - x, 1.0 - y])
+            }
+            let opacity = place.pose.transform.opacity
+            let rect: [f32; 4] = [0.0, 0.0, cw.to_f32(), ch.to_f32()]
+            if visible.transition is .Some(role) {
+                let turned = transition_geometry(corners, opacity, role, cw, ch)
+                corners = turned.corners
+                opacity = turned.opacity
+                rect = turned.clip ?? rect
+            }
+            let shown = nz.model.render.sub_quad(corners, nz.model.Crop.visible(place.pose.transform.crop))
+            if opacity > 0.0 && intersects_rect(shown, rect) { out.push(Bounds { clip_id: visible.clip.id.clone(), shown, whole: corners }) }
+        }
+    }
+    out
+}
+
+/// The crop and edge of a layer, or `.None` when it shows whole with plain edges. A shape always has one, so its quad
+/// reaches a pixel past its edge, which is smoothed there.
+fn layer_mask(project: nz.model.Project, clip: nz.model.Clip, transform: nz.model.Transform, k: f32) -> Option<nz.engine.gpu.Mask> {
+    let shape = nz.model.Shape {}
+    if clip.content is .Media(m) && m.shape is .Some(own) { shape = own.clone() }
+    let rect = nz.model.Crop.visible(transform.crop)
+    let drawn = clip.content is .Shape(_)
+    if is_whole(rect) && !drawn && !(shape.radius > 0.0 || shape.border_width > 0.0 || shape.shadow > 0.0) { return .None }
+    let canvas = project.canvas
+    .Some(nz.engine.gpu.Mask {
+        rect,
+        radius: bounded(shape.radius, 1.0),
+        border: bounded(shape.border_width, nz.model.MAX_BORDER_WIDTH * std.f32.max(canvas.unit(), 1.0)) * k,
+        border_color: nz.model.parse_color(shape.border_color),
+        shadow: bounded(shape.shadow, 1.0),
+        shadow_blur: SHADOW_BLUR * std.num.min(canvas.width, canvas.height).to_f32() * k,
+    })
+}
+
+priv fn bounded(v: f32, most: f32) -> f32 { if v.is_finite() { nz.engine.clamped(v, 0.0, most) } else { 0.0 } }
+
+/// Whether a quad shows inside `rect`: left, top, right and bottom. Separating axes also reject rotated quads whose
+/// bounding box touches it.
+fn intersects_rect(corners: [[f32; 2]; 4], rect: [f32; 4]) -> bool {
+    if rect[0] >= rect[2] || rect[1] >= rect[3] { return false }
+    let rectangle: [[f32; 2]; 4] = [[rect[0], rect[1]], [rect[2], rect[1]], [rect[2], rect[3]], [rect[0], rect[3]]]
+    let axes: [[f32; 2]; 4] = [[1.0, 0.0], [0.0, 1.0], normal(corners[0], corners[1]), normal(corners[1], corners[2])]
+    for axis in axes {
+        let (a, b) = (range(corners, axis), range(rectangle, axis))
+        if !(a.0 < b.1 && b.0 < a.1) { return false }
+    }
+    true
+}
+
+priv fn normal(a: [f32; 2], b: [f32; 2]) -> [f32; 2] { [a[1] - b[1], b[0] - a[0]] }
+
+priv fn range(points: [[f32; 2]; 4], axis: [f32; 2]) -> (f32, f32) {
+    let (low, high) = (std.f32.INFINITY, std.f32.NEG_INFINITY)
+    for p in points {
+        let at = p[0] * axis[0] + p[1] * axis[1]
+        low = std.f32.min(low, at)
+        high = std.f32.max(high, at)
+    }
+    (low, high)
+}
+
+/// From a layer's middle to the middle of its top edge.
+priv fn arm(degrees: f32, height: f32) -> (f32, f32) {
+    let (sin, cos) = nz.model.to_radians(degrees).sin_cos()
+    (sin * height / 2.0, -cos * height / 2.0)
+}
+
+/// The corners of a placed layer in output pixels. The middle of its top edge stays where it is while it turns about it.
+fn placement_quad(project: nz.model.Project, place: Placement, k: f32) -> [[f32; 2]; 4] {
+    let pose = place.pose
+    let t = pose.transform.clone()
+    let scale = t.scale * k
+    let size = (place.size.0 * scale * pose.stretch.x, place.size.1 * scale * pose.stretch.y)
+    let (cw, ch) = (project.canvas.width.to_f32(), project.canvas.height.to_f32())
+    let (before, after) = (arm(t.rotation, size.1), arm(t.rotation + pose.hinge, size.1))
+    let (sin, cos) = nz.model.to_radians(t.rotation).sin_cos()
+    let (x, y) = (pose.shift.x * size.0, pose.shift.y * size.1)
+    t.x += (x * cos - y * sin + before.0 - after.0) / (cw * k)
+    t.y += (x * sin + y * cos + before.1 - after.1) / (ch * k)
+    t.rotation += pose.hinge
+    nz.model.render.quad(t, size, cw, ch, k)
+}
+
+/// The longer side of the texture a Full HD export draws `layer`, the picture of `clip` at `k` output pixels per canvas
+/// pixel, from, so a blur stays the same share of the picture in the preview and in an export of any size.
+fn full_hd_side(project: nz.model.Project, clip: nz.model.Clip, layer: nz.engine.gpu.Layer, k: f32, max_side: u32) -> f32 {
+    let full = 1.0 / project.canvas.unit()
+    if !layer.effects.is_empty() {
+        let effect = layer.effects[0]
+        let across = std.f32.min(effect.shown[0].to_f32() * full / k, effect.whole_grid[0].to_f32())
+        let down = std.f32.min(effect.shown[1].to_f32() * full / k, effect.whole_grid[1].to_f32())
+        return std.f32.max(across, down)
+    }
+    let .Some(asset) = project.clip_asset(clip) else { return nz.model.REFERENCE_SIDE.to_f32() }
+    let (w, h) = decode_resolution(project, clip, asset, full, max_side, 1.0, false)
+    std.num.max(w, h).to_f32()
+}
+
+/// The size a clip's file is decoded at, the same through all of its animations, so none of them flushes the decoder's
+/// queue. `steadied` is how much stabilizing enlarges the clip's picture and `enhanced` whether it plays from its enlarged
+/// copy. An overshoot of a curve and the strength of a steady camera count in steps, so dragging them does not start the
+/// decoder over each time.
+fn decode_resolution(
+    project: nz.model.Project, clip: nz.model.Clip, asset: nz.model.Asset, k: f32, max_side: u32, steadied: f32, enhanced: bool,
+) -> (u32, u32) {
+    let keyed: Option<f32> = .None
+    for key in clip.keyframes { keyed = .Some(if keyed is .Some(most) { std.f32.max(most, key.transform.scale) } else { key.transform.scale }) }
+    let past: Option<f32> = .None
+    for t in nz.model.effects.extremes(clip) { past = .Some(if past is .Some(most) { std.f32.max(most, t.scale) } else { t.scale }) }
+    let base: f32 = if clip.own_transform() is .Some(t) { t.scale } else { 1.0 }
+    let scale = keyed ?? base
+    if past is .Some(most) && (keyed is .None || most > (keyed ?? 0.0)) { scale = std.f32.ceil(most * 4.0 - 1e-3) / 4.0 }
+    scale *= nz.model.effects.max_animation_scale(clip) * nz.model.render.headroom(project, clip, asset)
+    scale *= std.f32.ceil(steadied * 10.0 - 1e-3) / 10.0
+    if zooms_in_transition(project, clip) { scale *= 2.0 }
+    let (aw, ah) = (asset.width.to_f32(), asset.height.to_f32())
+    let fit = std.f32.min(project.canvas.width.to_f32() / aw, project.canvas.height.to_f32() / ah)
+    let src = if asset.rotation % 180 == 90 { (asset.height, asset.width) } else { (asset.width, asset.height) }
+    if enhanced { src = nz.engine.enhance.enlarged(src) }
+    nz.engine.media.decode_size(src, asset.rotation, (aw * fit * scale * k, ah * fit * scale * k), max_side)
+}
+
+priv fn zooms_in_transition(project: nz.model.Project, clip: nz.model.Clip) -> bool {
+    for track in project.tracks {
+        if track.id != nz.model.edit.MAIN_TRACK { continue }
+        for i in 1..std.num.max(track.clips.len(), 1) {
+            let .Some(t) = track.clips[i].transition_in else { continue }
+            if track.clips[i - 1].id == clip.id && transition_zoom(Role { kind: t.kind, progress: 1.0, incoming: false }) > 1.0 { return true }
+            if track.clips[i].id == clip.id && transition_zoom(Role { kind: t.kind, progress: 0.0, incoming: true }) > 1.0 { return true }
+        }
+    }
+    false
+}

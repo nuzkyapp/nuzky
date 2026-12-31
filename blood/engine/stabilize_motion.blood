@@ -1,0 +1,547 @@
+/// How the camera moved between the frames of a video, from the picture alone: corners spread over the picture are found in
+/// a key frame and looked for in the frames after it to a fraction of a pixel (pyramidal Lucas-Kanade), and the turn, zoom
+/// and shift most of them agree on is the camera's. Corners that disagree, on people and cars passing by, count less the
+/// longer they do. A key frame lasts while its corners are found, so errors do not add up from frame to frame.
+namespace nz.engine.stabilize.motion
+
+/// The longer side of the picture looked at.
+const LONG_SIDE: u32 = 640
+priv const LEVELS: u64 = 4
+/// Half the side of the patch around a corner.
+priv const REACH: i64 = 7
+priv const SIDE: u64 = 15
+priv const PATCH: u64 = 225
+/// The side of the patch with a pixel more all round, for its slopes, and its pixels.
+priv const WIDE: u64 = 17
+priv const WIDE_PATCH: u64 = 289
+priv const STEPS: u64 = 12
+/// The side of the squares of the picture that each give up to `PER_CELL` corners.
+priv const CELL: u64 = 40
+priv const PER_CELL: u64 = 2
+/// The least a corner's brightness changes in every direction: per pixel, on average over its patch, squared.
+priv const TEXTURE: f32 = 6e-5
+/// The brightness by which a found patch may differ from the corner's on average.
+priv const UNLIKE: f32 = 0.06
+/// How far from where the camera's motion puts it a corner that moved with the picture may be, in pixels.
+priv const AGREE: f32 = 0.8
+priv const TRIES: u64 = 160
+/// The least corners, and share of the key frame's corners, that agree on a motion.
+priv const FEWEST: u64 = 10
+priv const FEWEST_SHARE: f32 = 0.2
+/// The share of the key frame's corners still agreeing below which the next frame starts from a new key frame: while the
+/// camera walks, near and far things move apart, and which of them most corners are on would change.
+priv const RENEW_SHARE: f32 = 0.9
+/// How far the picture may move from its key frame, in shares of its longer side, turn and zoom.
+priv const RENEW_SHIFT: f32 = 0.12
+priv const RENEW_TURN: f32 = 0.05
+/// Frames looked for in the same key frame after one it was not found in, as after a flash.
+priv const PATIENCE: u64 = 4
+/// The difference of brightness between two frames that share nothing from which on they are two shots.
+priv const OTHER_SHOT: f32 = 0.08
+
+/// A turn, zoom and shift: a point `z` goes to `a z + b`, both as complex numbers, about the middle of the picture with its
+/// longer side as 1.
+@derive(Copy, Eq, Show) struct Similar { a: [f64; 2] = [1.0, 0.0], b: [f64; 2] = [0.0, 0.0] }
+
+fn times(p: [f64; 2], q: [f64; 2]) -> [f64; 2] { [p[0] * q[0] - p[1] * q[1], p[0] * q[1] + p[1] * q[0]] }
+
+fn over(z: [f64; 2], by: [f64; 2]) -> [f64; 2] {
+    let n = by[0] * by[0] + by[1] * by[1]
+    let p = times(z, [by[0], -by[1]])
+    [p[0] / n, p[1] / n]
+}
+
+fn Similar.still() -> Similar { Similar {} }
+
+fn Similar.apply(s: Similar, z: [f64; 2]) -> [f64; 2] {
+    let p = times(s.a, z)
+    [p[0] + s.b[0], p[1] + s.b[1]]
+}
+
+/// `s` after `first`.
+fn Similar.after(s: Similar, first: Similar) -> Similar { Similar { a: times(s.a, first.a), b: s.apply(first.b) } }
+
+/// The motion that, made `n` times, is this one.
+fn Similar.part(s: Similar, n: u64) -> Similar {
+    let count = n.to_f64()
+    let (x, y) = (s.a[0], s.a[1])
+    let size = std.f64.pow(std.f64.hypot(x, y), 1.0 / count)
+    let turn = std.f64.atan2(y, x) / count
+    let a: [f64; 2] = [size * std.f64.cos(turn), size * std.f64.sin(turn)]
+    let whole: [f64; 2] = [1.0 - x, -y]
+    let b = if std.f64.hypot(whole[0], whole[1]) > 1e-9 { times(s.b, over([1.0 - a[0], -a[1]], whole)) } else { [s.b[0] / count, s.b[1] / count] }
+    Similar { a, b }
+}
+
+fn Similar.inverse(s: Similar) -> Similar {
+    let p = over(s.b, s.a)
+    Similar { a: over([1.0, 0.0], s.a), b: [-p[0], -p[1]] }
+}
+
+/// How the picture moved since the frame before. With `cut` another shot starts here, so it did not move from that one.
+@derive(Copy, Eq, Show) struct Moved { by: Similar = Similar {}, cut: bool = false }
+
+/// Brightness, row by row, 0 to 1.
+priv struct Plane { width: u64, height: u64, px: Vec<f32> }
+
+priv fn Plane.halved(p: Plane) -> Plane {
+    let (width, height) = (std.num.max(p.width / 2, 1), std.num.max(p.height / 2, 1))
+    let px = Vec.with_capacity<f32>(width * height)
+    for y in 0..height {
+        let above = p.px.view_of()[2 * y * p.width..(2 * y + 1) * p.width]
+        let low = std.num.min(2 * y + 1, p.height - 1)
+        let below = p.px.view_of()[low * p.width..(low + 1) * p.width]
+        for x in 0..width {
+            let (left, right) = (2 * x, std.num.min(2 * x + 1, p.width - 1))
+            px.push(((above[left] + above[right]) + (below[left] + below[right])) / 4.0)
+        }
+    }
+    Plane { width, height, px }
+}
+
+priv const LANES: u64 = 8
+
+/// The patch of `2 * reach + 1` pixels a side around a point, bilinear; `false` where it leaves the picture.
+priv fn Plane.patch(p: Plane, x: f32, y: f32, reach: i64, mut out: [f32]) -> bool {
+    if !x.is_finite() || !y.is_finite() { return false }
+    let (x0, y0) = (x.floor(), y.floor())
+    let (left, top) = (x0.to_i64() - reach, y0.to_i64() - reach)
+    let wide = 2 * reach + 1
+    if left < 0 || top < 0 || left + wide >= p.width.to_i64() || top + wide >= p.height.to_i64() { return false }
+    let (fx, fy) = (x - x0, y - y0)
+    let (a, b, c, d) = ((1.0 - fx) * (1.0 - fy), fx * (1.0 - fy), (1.0 - fx) * fy, fx * fy)
+    let (wa, wb) = (std.simd.f32x8.splat(a), std.simd.f32x8.splat(b))
+    let (wc, wd) = (std.simd.f32x8.splat(c), std.simd.f32x8.splat(d))
+    let side = wide.to_u64()
+    let px = p.px.view_of()
+    for row in 0..side {
+        let at = (top.to_u64() + row) * p.width + left.to_u64()
+        let (upper, lower) = (px[at..at + side + 1], px[at + p.width..at + p.width + side + 1])
+        let line = row * side
+        let i: u64 = 0
+        while i + LANES <= side {
+            let above = wa * std.simd.f32x8.load_slice(upper, i) + wb * std.simd.f32x8.load_slice(upper, i + 1)
+            let sum = above + wc * std.simd.f32x8.load_slice(lower, i) + wd * std.simd.f32x8.load_slice(lower, i + 1)
+            std.simd.f32x8.store_slice(sum, mut out, line + i)
+            i += LANES
+        }
+        while i < side {
+            out[line + i] = a * upper[i] + b * upper[i + 1] + c * lower[i] + d * lower[i + 1]
+            i += 1
+        }
+    }
+    true
+}
+
+/// One frame's brightness at falling sizes.
+struct Picture { priv levels: Vec<Plane> }
+
+/// The picture of `size` whose upright pixels are those of `rgba` that `shown` names.
+fn Picture.new(rgba: [u8], shown: [u32], size: (u32, u32)) -> Picture {
+    let px = Vec.with_capacity<f32>(shown.len())
+    for i in shown {
+        let at = i.to_u64() * 4
+        px.push((0.299 * rgba[at].to_f32() + 0.587 * rgba[at + 1].to_f32() + 0.114 * rgba[at + 2].to_f32()) / 255.0)
+    }
+    let levels: Vec<Plane> = [Plane { width: size.0.to_u64(), height: size.1.to_u64(), px }]
+    while levels.len() < LEVELS && std.num.min(levels[levels.len() - 1].width, levels[levels.len() - 1].height) > 4 * SIDE {
+        let half = levels[levels.len() - 1].halved()
+        levels.push(half)
+    }
+    Picture { levels }
+}
+
+priv fn unlike(a: Picture, b: Picture) -> f32 {
+    let (one, other) = (a.levels[a.levels.len() - 1].px.view_of(), b.levels[b.levels.len() - 1].px.view_of())
+    let sum: f32 = 0.0
+    for i in 0..std.num.min(one.len(), other.len()) { sum += (one[i] - other[i]).abs() }
+    sum / std.num.max(one.len(), 1).to_f32()
+}
+
+/// The sums of the products of a picture's slopes over all pixels above and to the left of each: across with itself, across
+/// with down, down with itself.
+priv struct Slopes { width: u64, xx: Vec<f64>, xy: Vec<f64>, yy: Vec<f64> }
+
+priv fn Slopes.of(plane: Plane) -> Slopes {
+    let (w, h) = (plane.width, plane.height)
+    let (xx, xy) = (std.Vec.filled<f64>((w + 1) * (h + 1), 0.0), std.Vec.filled<f64>((w + 1) * (h + 1), 0.0))
+    let yy = std.Vec.filled<f64>((w + 1) * (h + 1), 0.0)
+    let px = plane.px.view_of()
+    for y in 0..h {
+        let (a, b, c): (f64, f64, f64) = (0.0, 0.0, 0.0)
+        let (above, below) = (y * (w + 1), (y + 1) * (w + 1))
+        let inside = y > 0 && y + 1 < h
+        for x in 0..w {
+            if inside && x > 0 && x + 1 < w {
+                let i = y * w + x
+                let (gx, gy) = ((px[i + 1] - px[i - 1]) / 2.0, (px[i + w] - px[i - w]) / 2.0)
+                a += (gx * gx).to_f64()
+                b += (gx * gy).to_f64()
+                c += (gy * gy).to_f64()
+            }
+            xx[below + x + 1] = xx[above + x + 1] + a
+            xy[below + x + 1] = xy[above + x + 1] + b
+            yy[below + x + 1] = yy[above + x + 1] + c
+        }
+    }
+    Slopes { width: w + 1, xx, xy, yy }
+}
+
+priv const AROUND: u64 = 3
+
+/// How much the brightness changes in the direction it changes least, around a pixel.
+priv fn Slopes.texture(s: Slopes, x: u64, y: u64) -> f32 {
+    let (x0, x1) = (x - AROUND, x + AROUND + 1)
+    let (top, bottom) = ((y - AROUND) * s.width, (y + AROUND + 1) * s.width)
+    let xx = s.xx[bottom + x1] - s.xx[top + x1] - s.xx[bottom + x0] + s.xx[top + x0]
+    let xy = s.xy[bottom + x1] - s.xy[top + x1] - s.xy[bottom + x0] + s.xy[top + x0]
+    let yy = s.yy[bottom + x1] - s.yy[top + x1] - s.yy[bottom + x0] + s.yy[top + x0]
+    let apart = (xx - yy) / 2.0
+    let least = (xx + yy) / 2.0 - (apart * apart + xy * xy).sqrt()
+    (least / ((2 * AROUND + 1) * (2 * AROUND + 1)).to_f64()).to_f32()
+}
+
+/// The strongest corners of every square of the picture.
+priv fn Picture.corners(p: Picture) -> Vec<[f32; 2]> {
+    let corners: Vec<[f32; 2]> = []
+    let (w, h) = (p.levels[0].width, p.levels[0].height)
+    let edge = REACH.to_u64() + 2
+    if w <= 2 * edge || h <= 2 * edge { return corners }
+    let slopes = Slopes.of(p.levels[0])
+    let top = edge
+    while top < h - edge {
+        let left = edge
+        while left < w - edge {
+            strongest(slopes, (left, top), (std.num.min(left + CELL, w - edge), std.num.min(top + CELL, h - edge)), mut corners)
+            left += CELL
+        }
+        top += CELL
+    }
+    corners
+}
+
+priv fn strongest(slopes: Slopes, from_: (u64, u64), to: (u64, u64), mut corners: Vec<[f32; 2]>) {
+    let found: Vec<(f32, u64, u64)> = []
+    let y = from_.1
+    while y < to.1 {
+        let x = from_.0
+        while x < to.0 {
+            let strength = slopes.texture(x, y)
+            if strength > TEXTURE { found.push((strength, x, y)) }
+            x += 2
+        }
+        y += 2
+    }
+    found.sort_by({ (a: (f32, u64, u64), b: (f32, u64, u64)) -> std.Ordering => if a.0 > b.0 { .Less } else if a.0 < b.0 { .Greater } else { .Equal } })
+    let taken: Vec<(u64, u64)> = []
+    for one in found {
+        let (_, x, y) = one
+        let near = false
+        for t in taken { if distance(t.0, x) + distance(t.1, y) <= CELL / 2 { near = true } }
+        if !near {
+            taken.push((x, y))
+            corners.push([x.to_f32(), y.to_f32()])
+        }
+        if taken.len() == PER_CELL { break }
+    }
+}
+
+priv fn distance(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// Room for the patches `follow` compares, used again for every corner.
+priv struct Desk { wide: Vec<f32>, look: Vec<f32>, dx: Vec<f32>, dy: Vec<f32>, seen: Vec<f32> }
+
+priv fn Desk.new() -> Desk {
+    Desk {
+        wide: std.Vec.filled<f32>(WIDE_PATCH, 0.0), look: std.Vec.filled<f32>(PATCH, 0.0), dx: std.Vec.filled<f32>(PATCH, 0.0),
+        dy: std.Vec.filled<f32>(PATCH, 0.0), seen: std.Vec.filled<f32>(PATCH, 0.0),
+    }
+}
+
+/// Takes the patch out of `wide` with its slopes, and gives the sums of their products: across with itself, across with
+/// down, down with itself.
+priv fn Desk.slopes(mut d: Desk) -> [f32; 3] {
+    let (xx, xy, yy): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    let wide = d.wide.view_of()
+    let (look, dx, dy) = (d.look.view_of_mut(), d.dx.view_of_mut(), d.dy.view_of_mut())
+    for row in 0..SIDE {
+        for column in 0..SIDE {
+            let i = (row + 1) * WIDE + column + 1
+            let (gx, gy) = ((wide[i + 1] - wide[i - 1]) / 2.0, (wide[i + WIDE] - wide[i - WIDE]) / 2.0)
+            let j = row * SIDE + column
+            look[j] = wide[i]
+            dx[j] = gx
+            dy[j] = gy
+            xx += gx * gx
+            xy += gx * gy
+            yy += gy * gy
+        }
+    }
+    [xx, xy, yy]
+}
+
+/// How the patch seen differs from the one looked for: along its slopes across and down, and on average.
+priv fn Desk.difference(d: Desk) -> [f32; 3] {
+    let (seen, look) = (d.seen.view_of(), d.look.view_of())
+    let (dx, dy) = (d.dx.view_of(), d.dy.view_of())
+    let sum: f32 = 0.0
+    for i in 0..PATCH { sum += seen[i] - look[i] }
+    let offset = sum / PATCH.to_f32()
+    let (bx, by, apart): (f32, f32, f32) = (0.0, 0.0, 0.0)
+    for i in 0..PATCH {
+        let e = seen[i] - look[i] - offset
+        bx += e * dx[i]
+        by += e * dy[i]
+        apart += e.abs()
+    }
+    [bx, by, apart / PATCH.to_f32()]
+}
+
+/// Where the patch of `p` around `from_` is in `next`, looked for from `guess` on.
+priv fn Picture.follow(p: Picture, next: Picture, from_: [f32; 2], guess: [f32; 2], mut desk: Desk) -> Option<[f32; 2]> {
+    let shift: [f32; 2] = [guess[0] - from_[0], guess[1] - from_[1]]
+    let apart = std.f32.MAX
+    let below = p.levels.len()
+    while below > 0 {
+        below -= 1
+        let k = 1.0 / (1u64 << below).to_f32()
+        let (x, y) = ((from_[0] + 0.5) * k - 0.5, (from_[1] + 0.5) * k - 0.5)
+        if !p.levels[below].patch(x, y, REACH + 1, mut desk.wide.view_of_mut()) { continue }
+        let g = desk.slopes()
+        let det = g[0] * g[2] - g[1] * g[1]
+        if det < 1e-7 { continue }
+        let moved: [f32; 2] = [shift[0] * k, shift[1] * k]
+        for _ in 0..STEPS {
+            if !next.levels[below].patch(x + moved[0], y + moved[1], REACH, mut desk.seen.view_of_mut()) {
+                if below == 0 { return .None }
+                break
+            }
+            let b = desk.difference()
+            apart = b[2]
+            let step: [f32; 2] = [(g[2] * b[0] - g[1] * b[1]) / det, (g[0] * b[1] - g[1] * b[0]) / det]
+            moved = [moved[0] - step[0], moved[1] - step[1]]
+            if std.f32.hypot(step[0], step[1]) < 0.005 { break }
+        }
+        shift = [moved[0] / k, moved[1] / k]
+    }
+    let at: [f32; 2] = [from_[0] + shift[0], from_[1] + shift[1]]
+    if apart < UNLIKE && at[0].is_finite() && at[1].is_finite() { .Some(at) } else { .None }
+}
+
+/// The pictures the cameras of a file still look at, by their numbers. Several cameras share one without a copy.
+struct Pool { priv pictures: Vec<(u64, Picture)> = [], priv next: u64 = 0 }
+
+fn Pool.new() -> Pool { Pool {} }
+
+fn Pool.add(mut p: Pool, move picture: Picture) -> u64 {
+    p.next += 1
+    p.pictures.push((p.next, picture))
+    p.next
+}
+
+priv fn Pool.at(p: Pool, id: u64) -> view Picture from { p } {
+    let i = p.pictures.find_index({ one => one.0 == id }) ?? p.pictures.len()
+    p.pictures[i].1
+}
+
+/// Lets go of the pictures that none of `cameras` looks at any more, but `waiting`.
+fn Pool.keep(mut p: Pool, cameras: [Camera], waiting: Option<u64>) {
+    let used: Vec<u64> = []
+    if waiting is .Some(id) { used.push(id) }
+    for camera in cameras {
+        if camera.key is .Some(key) { used.push(key.picture) }
+        if camera.last is .Some(id) { used.push(id) }
+    }
+    p.pictures.retain { one => used.contains(one.0) }
+}
+
+/// A corner of the key frame, in pixels: where it was there and where it was last, and how reliably it moved with the
+/// picture so far, 0 to 1.
+@derive(Copy) priv struct Corner { home: [f32; 2], last: [f32; 2], trust: f32 }
+
+/// `to_last` goes from the key frame to the last frame it was found in, in pixels.
+priv struct Key { picture: u64, corners: Vec<Corner>, to_last: Similar }
+
+/// Follows the camera through the frames of one shot after another, in order.
+struct Camera { priv size: (u32, u32), priv key: Option<Key> = .None, priv last: Option<u64> = .None, priv lost: u64 = 0 }
+
+fn Camera.new(size: (u32, u32)) -> Camera { Camera { size } }
+
+/// Adds the next frame, `picture` at `t_us`, to `frames`: how it moved since the frame before. When that cannot be told, as
+/// of a wall without a mark or a blurred picture, it did not; once the picture is found again, those frames share the way
+/// it went.
+fn Camera.add(mut c: Camera, t_us: i64, pool: Pool, picture: u64, mut frames: Vec<(i64, Moved)>) {
+    let lost = c.lost
+    let moved = next(mut c, pool, picture)
+    frames.push((t_us, moved))
+    if lost > 0 && c.lost == 0 && moved.by != Similar.still() {
+        let from_ = if frames.len() > lost + 1 { frames.len() - lost - 1 } else { 0 }
+        let part = Moved { by: moved.by.part(frames.len() - from_) }
+        for i in from_..frames.len() { frames[i].1 = part }
+    }
+}
+
+priv fn next(mut c: Camera, pool: Pool, picture: u64) -> Moved {
+    let .Some(key) = std.mem.take(mut c.key) else {
+        start(mut c, pool, picture)
+        return Moved {}
+    }
+    if key.find(pool, picture) is .Some(found) {
+        let (pose, share) = found
+        let by = pose.after(key.to_last.inverse())
+        key.to_last = pose
+        c.lost = 0
+        let far = std.f64.hypot(pose.b[0], pose.b[1]).to_f32() > RENEW_SHIFT * std.num.max(c.size.0, c.size.1).to_f32()
+        let turned = std.f64.hypot(pose.a[0] - 1.0, pose.a[1]).to_f32() > RENEW_TURN
+        if share < RENEW_SHARE || far || turned {
+            start(mut c, pool, picture)
+        } else {
+            c.key = .Some(key)
+            c.last = .Some(picture)
+        }
+        return Moved { by: c.scaled(by) }
+    }
+    if c.lost == 0 {
+        let last = std.mem.take(mut c.last) ?? key.picture
+        let fresh = Key.new(pool, last)
+        if fresh.find(pool, picture) is .Some(found) {
+            start(mut c, pool, picture)
+            return Moved { by: c.scaled(found.0) }
+        }
+        if unlike(pool.at(last), pool.at(picture)) > OTHER_SHOT && fresh.corners.len() >= 2 * FEWEST {
+            start(mut c, pool, picture)
+            return Moved { cut: true }
+        }
+    }
+    c.key = .Some(key)
+    c.lost += 1
+    if c.lost > PATIENCE { start(mut c, pool, picture) }
+    Moved {}
+}
+
+priv fn start(mut c: Camera, pool: Pool, picture: u64) {
+    c.key = .Some(Key.new(pool, picture))
+    c.last = .None
+    c.lost = 0
+}
+
+/// A motion in pixels about the picture's middle with its longer side as 1.
+priv fn Camera.scaled(c: Camera, by: Similar) -> Similar {
+    let long = std.num.max(c.size.0, c.size.1).to_f64()
+    let middle: [f64; 2] = [(c.size.0.to_f64() - 1.0) / 2.0, (c.size.1.to_f64() - 1.0) / 2.0]
+    let at = by.apply(middle)
+    Similar { a: by.a, b: [(at[0] - middle[0]) / long, (at[1] - middle[1]) / long] }
+}
+
+priv fn Key.new(pool: Pool, picture: u64) -> Key {
+    let corners: Vec<Corner> = [Corner { home: at, last: at, trust: 1.0 } for at in pool.at(picture).corners()]
+    Key { picture, corners, to_last: Similar {} }
+}
+
+/// How the key frame moved to be the picture `next`, and the share of its corners that agree.
+priv fn Key.find(mut k: Key, pool: Pool, next: u64) -> Option<(Similar, f32)> {
+    let (own, other) = (pool.at(k.picture), pool.at(next))
+    let desk = Desk.new()
+    let found: Vec<Option<[f32; 2]>> = []
+    let pairs: Vec<Pair> = []
+    for corner in k.corners {
+        let at = own.follow(other, corner.home, corner.last, mut desk)
+        found.push(at)
+        if at is .Some(to) { pairs.push(Pair { from: wide(corner.home), to: wide(to), trust: corner.trust.to_f64() }) }
+    }
+    let pose = agreed(pairs)?
+    let agreeing: u64 = 0
+    for i in 0..found.len() {
+        let expected = pose.apply(wide(k.corners[i].home))
+        let agrees = false
+        if found[i] is .Some(at) { agrees = std.f64.hypot(at[0].to_f64() - expected[0], at[1].to_f64() - expected[1]) < AGREE.to_f64() }
+        k.corners[i].trust = k.corners[i].trust * 0.9 + if agrees { 0.1 } else { 0.0 }
+        k.corners[i].last = if agrees { found[i] ?? [0.0, 0.0] } else { [expected[0].to_f32(), expected[1].to_f32()] }
+        if agrees { agreeing += 1 }
+    }
+    let share = agreeing.to_f32() / std.num.max(k.corners.len(), 1).to_f32()
+    if agreeing >= FEWEST && share >= FEWEST_SHARE { .Some((pose, share)) } else { .None }
+}
+
+priv fn wide(p: [f32; 2]) -> [f64; 2] { [p[0].to_f64(), p[1].to_f64()] }
+
+@derive(Copy) priv struct Pair { from: [f64; 2], to: [f64; 2], trust: f64 }
+
+priv fn Pair.off(p: Pair, pose: Similar) -> f64 {
+    let at = pose.apply(p.from)
+    let (x, y) = (at[0] - p.to[0], at[1] - p.to[1])
+    x * x + y * y
+}
+
+priv fn cost(pairs: [Pair], pose: Similar, limit: f64) -> f64 {
+    let sum: f64 = 0.0
+    for p in pairs { sum += p.trust * std.f64.min(p.off(pose), limit) }
+    sum
+}
+
+/// The motion most of the pairs agree on, by trying the motions of two of them at a time, then the weighted best fit.
+priv fn agreed(pairs: [Pair]) -> Option<Similar> {
+    if pairs.len() < FEWEST { return .None }
+    let limit = (AGREE * AGREE).to_f64()
+    let pose = Similar {}
+    let least = cost(pairs, pose, limit)
+    let seed: u64 = 0x2545_f491_4f6c_dd1d
+    for _ in 0..TRIES {
+        let p = pairs[pick(mut seed, pairs.len())]
+        let q = pairs[pick(mut seed, pairs.len())]
+        let (from_, to): ([f64; 2], [f64; 2]) = ([q.from[0] - p.from[0], q.from[1] - p.from[1]], [q.to[0] - p.to[0], q.to[1] - p.to[1]])
+        if std.f64.hypot(from_[0], from_[1]) < CELL.to_f64() { continue }
+        let a = over(to, from_)
+        let at = times(a, p.from)
+        let tried = Similar { a, b: [p.to[0] - at[0], p.to[1] - at[1]] }
+        let of = cost(pairs, tried, limit)
+        if of < least {
+            least = of
+            pose = tried
+        }
+    }
+    for _ in 0..6u64 {
+        let weights: Vec<f64> = []
+        for p in pairs {
+            let near = std.f64.max(1.0 - p.off(pose) / (4.0 * limit), 0.0)
+            weights.push(p.trust * (near * near))
+        }
+        pose = fitted(pairs, weights)?
+    }
+    .Some(pose)
+}
+
+/// The same choices on every run.
+priv fn pick(mut seed: u64, len: u64) -> u64 {
+    seed = seed ^ (seed << 13)
+    seed = seed ^ (seed >> 7)
+    seed = seed ^ (seed << 17)
+    (seed >> 16) % len
+}
+
+priv fn fitted(pairs: [Pair], weights: [f64]) -> Option<Similar> {
+    let total: f64 = 0.0
+    for w in weights { total += w }
+    if total <= 1e-9 { return .None }
+    let (from_, to): ([f64; 2], [f64; 2]) = ([0.0, 0.0], [0.0, 0.0])
+    for i in 0..pairs.len() {
+        let (p, w) = (pairs[i], weights[i])
+        from_ = [from_[0] + w * p.from[0], from_[1] + w * p.from[1]]
+        to = [to[0] + w * p.to[0], to[1] + w * p.to[1]]
+    }
+    from_ = [from_[0] / total, from_[1] / total]
+    to = [to[0] / total, to[1] / total]
+    let (dot, cross, size): (f64, f64, f64) = (0.0, 0.0, 0.0)
+    for i in 0..pairs.len() {
+        let (p, w) = (pairs[i], weights[i])
+        let (fx, fy) = (p.from[0] - from_[0], p.from[1] - from_[1])
+        let (tx, ty) = (p.to[0] - to[0], p.to[1] - to[1])
+        dot += w * (fx * tx + fy * ty)
+        cross += w * (fx * ty - fy * tx)
+        size += w * (fx * fx + fy * fy)
+    }
+    if size <= 1e-9 { return .None }
+    let a: [f64; 2] = [dot / size, cross / size]
+    let at = times(a, from_)
+    .Some(Similar { a, b: [to[0] - at[0], to[1] - at[1]] })
+}

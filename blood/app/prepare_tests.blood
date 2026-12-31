@@ -1,0 +1,36 @@
+namespace nz.app.prepare
+
+/// Cleaning the voice or enhancing the picture of an hour of video takes long, which another timeline opened meanwhile must not
+/// throw away.
+test "looking at another timeline stops no preparation" {
+    provide { nz.app.Bench } {
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        let project = nz.model.Project.new("Trip")
+        let asset: nz.model.Asset = std.json.decode(r#"{"id": "v", "name": "v", "path": "/tmp/v.mp4", "kind": "video", "durationUs": 4000000, "width": 1080, "height": 1920, "fps": 30.0, "hasAudio": true}"#)?
+        let _ = project.apply(.AddAssets { assets: [asset] })?
+        let _ = project.apply(.AddClip { asset_id: "v", start_us: .None, track_id: .None })?
+        let clip = project.tracks[0].clips[0].id.clone()
+        let better: nz.model.edit.EditCmd = std.json.decode("{\"type\": \"updateClip\", \"clipId\": \"$clip\", \"cleanVoice\": true, \"enhance\": true}")?
+        let _ = project.apply(better)?
+        let cache = "/nonexistent"
+        let missing = nz.engine.enhance.missing(cache, project)
+        let (of, parts) = (missing[0].asset.clone(), Parts.Chunks(missing[0].chunks.clone()))
+        let _ = project.apply(.AddTimeline { name: .None, width: .None, height: .None })?
+
+        let jobs = nz.app.jobs.Jobs.new()
+        defer nz.app.jobs.Jobs.release(move jobs)
+        let .Some(voice) = move jobs.register("voice:v") else { assert false; return }
+        defer std.sync.Shared.release_atomic(move voice)
+        let .Some(enhancing) = move jobs.register("enhance:/tmp/v.mp4") else { assert false; return }
+        defer std.sync.Shared.release_atomic(move enhancing)
+        let none = std.Set.new<str>()
+        let _ = Sound.to_prepare(.Voice, project, cache, jobs, none)
+        let _ = People.to_prepare(.Copies, state, project, cache, jobs, none)
+        std.test.assert_msg(!voice.with({ v => v.load(.Relaxed) }) && !People.outdated(.Copies, state, of, parts, cache), "the timeline it is for is only closed")
+        let _ = project.apply(.DeleteTimeline { timeline_id: nz.model.timelines.FIRST_TIMELINE })?
+        let _ = Sound.to_prepare(.Voice, project, cache, jobs, none)
+        let _ = People.to_prepare(.Copies, state, project, cache, jobs, none)
+        assert voice.with({ v => v.load(.Relaxed) }) && People.outdated(.Copies, state, of, parts, cache)
+    }
+}

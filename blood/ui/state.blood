@@ -1,0 +1,366 @@
+/// How a message changes the editor, and what follows from a change.
+namespace nz.ui
+
+/// Handles one message of the window: the `update` of its loop.
+pub fn update(mut e: Editor, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {
+    e.gesture = c.gesture
+    e.by_keyboard = c.keyboard
+    e.held = c.held
+    e.still = c.still
+    e.covered = c.covered
+    e.touches = c.hands
+    if e.takes_once(c) { return }
+    e.toasts = c.toasts.clone()
+    if c.by_hand { nz.ui.move_sweep.before(mut e, m) }
+    if c.by_hand && nz.ui.agent_cursor.by_hand(mut e, m) { c.append(std.mem.replace(mut e.cmds, nz.ui.kit.Cmds<Msg> {})); return }
+    e.handle(move m)
+    e.run()
+    c.append(std.mem.replace(mut e.cmds, nz.ui.kit.Cmds<Msg> {}))
+}
+
+/// Whether a held key says again what counts once: Space on a button or playing the video, and every key but a scrolling one
+/// while a voice is recorded.
+priv fn Editor.takes_once(e: Editor, c: nz.ui.kit.Cmds<Msg>) -> bool {
+    if !c.by_hand || c.typed { return false }
+    c.held is .Space || !(c.held is .No) && (e.recording() || e.screens.own_voice.recording)
+}
+
+/// Handles `m` once all that follows from the present message is done.
+pub fn Editor.say_next(mut e: Editor, move m: Msg) { e.inbox.push_back(.Say(move m)) }
+
+/// Takes one event of the shell, as `Stage.give(.Heard(..))` does in the window: for a test without one.
+pub fn Editor.receive(mut e: Editor, move event: nz.app.api.Event) {
+    e.handle(.Heard(Box.new(move event)))
+    e.run()
+}
+
+/// Handles a message and all that follows from it, without a window.
+pub fn Editor.say(mut e: Editor, move m: Msg) {
+    e.handle(move m)
+    e.run()
+}
+
+priv fn Editor.run(mut e: Editor) {
+    while true {
+        e.follow()
+        if e.inbox.pop_front() is .Some(d) {
+            match move d {
+                .Say(m) => e.handle(move m)
+                .Answer { about, answer } => e.answered(move about, move answer)
+            }
+            continue
+        }
+        nz.ui.preview.keep(mut e)
+        nz.ui.cover.keep(mut e)
+        nz.ui.inspector.plugin.keep(mut e)
+        nz.ui.inspector.gallery.keep(mut e)
+        if !e.pump() { break }
+    }
+    e.settle_drafts()
+}
+
+priv fn Editor.handle(mut e: Editor, move m: Msg) {
+    match move m {
+        .Do(act) => e.act(move act)
+        .Key { action, held } => e.key(action, held || !(e.held is .No))
+        .Escape => e.escape()
+        .Heard(event) => e.hear(event.take())
+        .To(s) => nz.ui.screens.update(mut e, move s)
+        .Inner(i) => e.inner(move i)
+        .Shell(_) => ()
+    }
+}
+
+priv fn Editor.answered(mut e: Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .To(s) => nz.ui.screens.answered(mut e, move s, move answer)
+        .Inner(i) => e.inner_answered(move i, move answer)
+        _ => ()
+    }
+}
+
+fn Editor.tell(mut e: Editor, news: News) { nz.ui.screens.heard(mut e, news) }
+
+priv fn Editor.now(e: Editor) -> Was {
+    let (epoch, revision, read_only, recovery) = if e.snap is .Some(s) { (s.session_epoch.clone(), s.revision, s.read_only, s.recovery) } else { ("", 0u64, false, false) }
+    Was { epoch, revision, run: e.ai_run.clone(), read_only, playing: e.playing, time_us: e.time_us, zoom: e.zoom, page: e.page, selection: e.selection.clone(), recovery, showing: e.showing(), tab: e.shown_tab(), exporting: e.exports.open, pane: if e.settings.open { .Some(e.settings.pane) } else { .None }, target: e.settings.target.clone() }
+}
+
+/// What other parts do once something changed, in the order the stores of the React app told theirs.
+priv fn Editor.follow(mut e: Editor) {
+    let now = e.now()
+    if now == e.was { return }
+    let was = std.mem.replace(mut e.was, now.clone())
+    let began = now.run is .Some(_) && was.run is .None
+    let opened = now.epoch != was.epoch
+    let revised = now.revision != was.revision || opened
+    if now.run is .None && was.run is .Some(_) { e.cmds.retract(RUN_TAG) }
+    if was.read_only && !now.read_only { e.cmds.retract(READ_ONLY_TAG) }
+    if (now.run is .Some(_)) != (was.run is .Some(_)) { e.show_lock() }
+    if began { let _ = e.run_was_discarded() }
+    if began || now.playing && !was.playing && e.screens.sound_effects.now is .None { e.end_preview(true) }
+    if began || revised || now.selection != was.selection && now.selection.len() > 0 || now.page is .Home && was.page is .Editor { e.close_item() }
+    if now.run is .Some(label) { e.last_run = .Some(label.clone()) }
+    if revised { e.retract_offers() }
+    if was.playing && !now.playing && !opened { e.play_on() }
+    if now.time_us != was.time_us || now.selection != was.selection || opened { e.tell_context() }
+    if (now.time_us != was.time_us || now.zoom != was.zoom) && !now.playing { e.rest_view() }
+    if opened { e.come_back_to_view() }
+    if now.page != was.page {
+        e.ask(.SetEditorShown { shown: now.page is .Editor })
+        if now.page is .Editor { e.ask(.MaximizeWindow); e.refresh_missing() }
+    }
+    if now.page is .Editor && now.epoch != "" && (was.page is .Home || opened) { e.cmds.send(.Inner(.AskKeys)) }
+    if opened { e.tell(.Opened) }
+    if now.tab != was.tab { e.tell(.Library) }
+    if now.pane != was.pane || now.target != was.target { e.tell(.Settings) }
+    if revised { e.tell(.Revised) }
+    if now.selection != was.selection { e.tell(.Selected) }
+    if now.time_us != was.time_us { e.tell(.Moved) }
+    if now.playing != was.playing { e.tell(if now.playing { .Played } else { .Paused }) }
+    if now.showing != was.showing { e.tell(.Shows(now.showing)) }
+    if now.exporting != was.exporting { e.tell(.ExportDialog { open: now.exporting }) }
+    if !now.playing && !e.paused_then.is_empty() { for m in std.mem.take(mut e.paused_then) { e.inbox.push_back(.Say(m.clone())) } }
+    if began { e.tell(.RunBegan) }
+    if now.page != was.page { e.tell(if now.page is .Editor { .EnteredEditor } else { .WentHome }) }
+}
+
+/// A new snapshot of the project; one older than the present, or late from the project open before, is dropped.
+pub fn Editor.set_snap(mut e: Editor, move snap: nz.session.Snapshot, kind: nz.ui.snapshots.Kind) {
+    let (switched, changed, moved) = (true, false, false)
+    let prev = std.mem.take(mut e.snap)
+    if prev is .Some(p) {
+        let same = p.session_epoch == snap.session_epoch
+        if same && snap.revision < p.revision || !same && !(kind is .Opened) { e.snap = move prev; return }
+        switched = !same
+        changed = same && snap.revision > p.revision
+        moved = same && !nz.ui.timeline_views.same_timeline(snap, p)
+    }
+    let rebound: Vec<str> = []
+    if prev is .Some(p) {
+        if !switched { for a in p.project.assets { if snap.project.asset(a.id) is .Some(b) && b.path != a.path { rebound.push(a.id.clone()) } } }
+        if moved { nz.ui.timeline_views.leave(mut e.stored, p, nz.ui.timeline_views.View { time_us: e.time_us.to_f64(), zoom: e.zoom, left: e.scrolled.0, top: e.scrolled.1 }) }
+    }
+    if switched {
+        let kept: Vec<nz.app.api.JobEvent> = []
+        let jobs = std.mem.take(mut e.jobs)
+        for j in move jobs {
+            let stops = nz.ui.snapshots.stops_for(j.id, snap.project)
+            if stops && j.status == "running" { e.stopping.push(j.id.clone()) }
+            if j.kind != "agent" && !stops { kept.push(move j) }
+        }
+        e.jobs = move kept
+        e.clipboard = []
+        e.strips = []
+        e.pictures.forget_project()
+        e.waves.clear()
+        e.opened_to = 0
+    }
+    let duration = snap.project.duration_us()
+    let ids: Set<str> = Set.new()
+    for t in snap.project.tracks { if !t.locked { for c in t.clips { let _ = ids.insert(c.id.clone()) } } }
+    let chosen: Vec<str> = if snap.select.len() > 0 { snap.select.clone() } else if kind is .Opened { [] } else { std.mem.take(mut e.selection) }
+    chosen.retain { id => ids.contains(id) }
+    e.selection = move chosen
+    let cut_stays = snap.select.is_empty() && !(kind is .Opened) && e.cut is .Some(id) && nz.ui.transitions.cut_of(snap.project, id) is .Some(_)
+    if !cut_stays { e.cut = .None }
+    if switched { e.saving = .Saved } else if changed { e.saving = .Saving }
+    e.time_us = std.num.min(e.time_us, duration)
+    e.ai_run = snap.open_run_label.clone()
+    if moved {
+        let there = nz.ui.timeline_views.view_of(e.stored, snap.path, nz.ui.timeline_views.open_id(snap))
+        e.time_us = if there is .Some(v) { std.num.max(0, std.num.min(v.time_us.to_i64(), duration)) } else { 0 }
+        if there is .Some(v) { e.zoom = v.zoom }
+        e.generation = .None
+        e.seeks += 1
+    }
+    let old: Map<str, u64> = std.mem.replace(mut e.changed, Map.new())
+    e.changed = nz.ui.snapshots.all_new(snap.project, snap.revision)
+    if !switched { if prev is .Some(p) { e.changed = nz.ui.snapshots.changed_at(old, p.project, snap.project, snap.revision) } }
+    let said: Option<str> = if changed && snap.shown is .Some(shown) { nz.ui.timeline_views.shown_text(shown) } else { .None }
+    let alone = switched && snap.agent_bridge_error is .Some(_)
+    e.snap = .Some(move snap)
+    for id in rebound { e.pictures.forget_asset(id); e.strips.retain { s => s.0 != id }; e.reload_wave(id) }
+    if moved {
+        if e.playing { e.ask(.Pause) }
+        e.close_item()
+        e.ask(.Seek { t_us: e.time_us })
+    }
+    if said is .Some(text) { e.news(text) }
+    if alone { e.news("AI agents can't connect to this project while it is open here. Your own editing works normally.") }
+}
+
+/// Opens another project once the changes made to this one are in it: its snapshot, once `NewProject`, `OpenProject` and the
+/// like answered.
+pub fn Editor.open_project(mut e: Editor, move snap: nz.session.Snapshot) { e.set_snap(move snap, .Opened) }
+
+/// The step that made the open snapshot, for a button that undoes it.
+pub fn Editor.step(e: Editor) -> Step { if e.snap is .Some(s) { Step { revision: s.revision, epoch: s.session_epoch.clone() } } else { Step { revision: 0, epoch: "" } } }
+
+/// The revision of the last change to the project, as opening another timeline makes a revision but changes nothing.
+pub fn Editor.edited_at(e: Editor) -> u64 {
+    let .Some(s) = e.snap else { return 0 }
+    if e.opened_to == s.revision && e.opened_to > 0 { e.opened_from } else { s.revision }
+}
+
+/// Whether the step is still the newest one and can be undone.
+pub fn Editor.is_newest(e: Editor, step: Step) -> bool {
+    let .Some(s) = e.snap else { return false }
+    s.can_undo && s.session_epoch == step.epoch && (if step.any_timeline { e.edited_at() } else { s.revision }) == step.revision
+}
+
+priv fn Step.tag(s: Step) -> str { "undo:${s.epoch}:${s.revision}:${s.any_timeline}" }
+
+priv fn Editor.retract_offers(mut e: Editor) {
+    let kept: Vec<Step> = []
+    let offers = std.mem.take(mut e.offers)
+    for s in move offers { if e.is_newest(s) { kept.push(move s) } else { e.cmds.retract(s.tag()) } }
+    e.offers = move kept
+}
+
+/// Says something in a toast that goes by itself.
+pub fn Editor.news(mut e: Editor, text: str) { e.cmds.toast(text, nz.ui.kit.ToastSpec<Msg> {}) }
+
+/// The same with Undo for the step just made, as long as it is the newest one.
+pub fn Editor.news_undo(mut e: Editor, text: str) { e.toast_undo(text, .Info, e.step()) }
+
+/// `second` is another button beside Undo, such as Save as a name.
+pub fn Editor.toast_undo(mut e: Editor, text: str, kind: nz.ui.kit.ToastKind, move step: Step, move second: Option<(str, Msg)> = .None) {
+    e.cmds.toast(text, nz.ui.kit.ToastSpec<Msg> { kind, action: .Some(("Undo", .Do(.UndoStep { step: step.clone() }))), secondary: second, tag: step.tag() })
+    e.offers.push(move step)
+}
+
+/// Says what went wrong, in plain words, until it is dismissed.
+pub fn Editor.error(mut e: Editor, message: str) { e.cmds.toast(nz.ui.plain.text(message), nz.ui.kit.ToastSpec<Msg> { kind: .Error }) }
+
+/// The same with a button.
+pub fn Editor.error_with(mut e: Editor, message: str, label: str, move act: Msg) { e.cmds.toast(nz.ui.plain.text(message), nz.ui.kit.ToastSpec<Msg> { kind: .Error, action: .Some((label.clone(), move act)) }) }
+
+/// Says what went wrong in these very words, for a sentence that already holds the plain words of a message.
+pub fn Editor.say_error(mut e: Editor, text: str) { e.cmds.toast(text, nz.ui.kit.ToastSpec<Msg> { kind: .Error }) }
+
+/// Gives the keyboard to the control `key` in place of one that goes, when keys were used last; the pointer needs none.
+pub fn Editor.hand_keyboard(mut e: Editor, key: str) { if e.by_keyboard { e.cmds.focus(key) } }
+
+/// Takes the keyboard off a control that was only clicked, so that Enter and Space go to what is chosen in the preview.
+pub fn Editor.free_keyboard(mut e: Editor) { if !e.by_keyboard { e.cmds.unfocus() } }
+
+/// Notes that the person picked the open project's format.
+pub fn Editor.format_picked(mut e: Editor) { if e.snap is .Some(s) { if !e.formats_picked.contains(s.path) { e.formats_picked.push(s.path.clone()) } } }
+
+/// What the preview shows now.
+pub fn Editor.showing(e: Editor) -> Showing {
+    if e.deliverable is .Cover { .Cover } else if e.deliverable is .Reels { .Reels } else if e.item is .Some(_) { .Item } else if e.comparing is .Some(_) { .Version } else if e.play.compare is .Some(_) { .Compared } else { .Timeline }
+}
+
+/// The label of the run a plugin started from the Plugins tab.
+pub const PLUGIN_RUN: str = "Plugin: "
+/// Why a project a newer Nuzky saved, open to look at, takes no edits.
+pub const READ_ONLY: str = "This project is open to look at only. Edit a copy to change it."
+const RUN_TAG: str = "ai-run"
+const READ_ONLY_TAG: str = "read-only"
+const COMPARING_TAG: str = "comparing"
+
+/// Why the controls that change the project rest now, for `Ui.locked`; None when they work.
+pub fn Editor.lock(e: Editor) -> Option<str> {
+    if e.comparing is .Some(_) { return .Some(nz.ui.kit.COMPARING) }
+    if e.ai_run is .Some(_) && e.lock_shown { .Some(nz.ui.kit.AI_EDITING) } else { .None }
+}
+
+/// Whether an edit is refused now, because an agent's run is open or the project is open to look at; a toast says so.
+pub fn Editor.locked(mut e: Editor) -> bool {
+    if e.snap is .Some(s) && s.read_only { e.cmds.toast(READ_ONLY, nz.ui.kit.ToastSpec<Msg> { tag: READ_ONLY_TAG }); return true }
+    if e.comparing is .Some(_) { e.cmds.toast(nz.ui.kit.COMPARING, nz.ui.kit.ToastSpec<Msg> { tag: COMPARING_TAG }); return true }
+    let .Some(run) = e.ai_run.clone() else { return false }
+    if run.starts_with(PLUGIN_RUN) { e.news("${run[PLUGIN_RUN.len()..run.len()]} is still running. Edit when it's done.") } else { e.notice_run() }
+    true
+}
+
+/// Says that the AI is editing, with a way to take over. It stays until the run ends; dismissed, it comes back with the next
+/// refused edit, so an edit never goes unanswered.
+fn Editor.notice_run(mut e: Editor) {
+    e.cmds.toast(nz.ui.kit.AI_EDITING, nz.ui.kit.ToastSpec<Msg> { sticky: true, action: .Some(("Stop and edit", .Do(.StopRun { discard: false }))), tag: RUN_TAG })
+}
+
+/// Most plugins finish in a few milliseconds; a lock shown for them would only flash.
+priv const PLUGIN_LOCK_DELAY_MS: u64 = 400
+
+priv fn Editor.show_lock(mut e: Editor) {
+    e.lock_serial += 1
+    let plugin = e.ai_run is .Some(run) && run.starts_with(PLUGIN_RUN)
+    if plugin { e.cmds.after(PLUGIN_LOCK_DELAY_MS, .Inner(.ShowLock { serial: e.lock_serial })) } else { e.lock_shown = e.ai_run is .Some(_) }
+}
+
+/// Ends the agent's run so the user can edit: kept, Undo then removes the whole run; with `discard` its changes are taken
+/// back. That stays asked for until the run ends: one whose taking back could not be saved is still taken back later.
+fn Editor.stop_run(mut e: Editor, discard: bool) {
+    e.discarding = e.discarding || discard
+    e.ask_for(.StopRun { expected_epoch: e.epoch(), discard: .Some(discard) }, .Inner(.Stopped))
+}
+
+/// The same for a screen that goes on once the run ended: its answer comes to `then`.
+pub fn Editor.stop_run_then(mut e: Editor, discard: bool, move then: Msg) {
+    e.discarding = e.discarding || discard
+    e.ask_for(.StopRun { expected_epoch: e.epoch(), discard: .Some(discard) }, move then)
+}
+
+/// Whether the user took back the run that just ended, asked once per run.
+fn Editor.run_was_discarded(mut e: Editor) -> bool { std.mem.replace(mut e.discarding, false) }
+
+/// Reads again which media files are gone, as a folder renamed while the project was open leaves them.
+pub fn Editor.refresh_missing(mut e: Editor) { if e.snap is .Some(s) { e.ask_for(.MissingMedia { expected_epoch: .Some(s.session_epoch.clone()) }, .Inner(.Missing { revision: s.revision })) } }
+
+/// How often agents hear what is selected and where the playhead is.
+priv const CONTEXT_MS: i64 = 250
+
+priv fn Editor.tell_context(mut e: Editor) {
+    if e.context_waits || e.snap is .None { return }
+    e.context_waits = true
+    e.cmds.after(std.num.clamp(CONTEXT_MS - (e.now_ms - e.context_at_ms), 0, CONTEXT_MS).to_u64(), .Inner(.TellContext))
+}
+
+priv fn Editor.inner(mut e: Editor, move i: Inner) {
+    match move i {
+        .Boot => e.boot()
+        .StartWith { path } => e.start_with(path)
+        .ShowLock { serial } => if serial == e.lock_serial { e.lock_shown = e.ai_run is .Some(_) }
+        .TellContext => {
+            e.context_waits = false
+            e.context_at_ms = e.now_ms
+            if e.snap is .Some(_) { e.ask(.SetUiContext { selection: e.selection.clone(), playhead_us: e.time_us }) }
+        }
+        .DrawPreview { serial } => e.draw_preview(serial)
+        .EndPreview { serial } => if serial == e.peek.serial { e.end_preview(true) }
+        .KeepView { serial } => e.keep_view(serial)
+        .BackTo { epoch } => e.back_to_view(epoch)
+        .AskKeys => if e.keys_due && !e.keys_question && e.settled() { e.keys_question = true }
+        .WaveAgain { key } => e.wave_again(key)
+        .Window { w, h } => { e.window = (w, h); nz.ui.dock.sync(mut e); nz.ui.agent_cursor.resized(mut e) }
+        _ => ()
+    }
+}
+
+priv fn Editor.inner_answered(mut e: Editor, move i: Inner, move answer: nz.app.api.Answer) {
+    match move i {
+        .Boot => e.booted(move answer)
+        .StartWith { .. } => e.started(move answer)
+        .Projects => if e.start is .Failed { error, busy, .. } { if move answer is .ListProjects(all) { e.start = .Failed { error: error.clone(), busy, projects: move all } } }
+        .Stopped => match move answer { .StopRun(s) => { e.set_snap(move s, .Kept); e.page = .Editor; e.launcher_open = false }, .Failed { message } => e.error(message), _ => () }
+        .Thumb { asset_id, path } => e.took_thumb(asset_id, path, move answer)
+        .Strip { asset_id, path } => e.took_strip(asset_id, path, move answer)
+        .Sample { name } => e.pictures.give(name, if move answer is .StyleSample(p) { move p } else { .None })
+        .Wave { key, first, last, generation } => e.took_wave(key, first, last, generation, move answer)
+        .Bytes { path } => if answer is .ExportDestination(.Some(at)) { if e.exports.last is .Some(x) && x.export.path == path { e.exports.last = .Some(Exported { bytes: .Some(at.bytes), ..x.clone() }) } }
+        .SetAside => if move answer is .SettingsSetAside(said) { for text in said { e.cmds.toast(text, nz.ui.kit.ToastSpec<Msg> { kind: .Warning }) } }
+        .CardFailed => if answer is .SpeechCardNotice(true) {
+            e.cmds.toast("Your graphics card closed Nuzky while it recognised speech, so the processor recognises it now, which takes longer. After you update the graphics driver, you can use the card again.",
+                nz.ui.kit.ToastSpec<Msg> { kind: .Warning, action: .Some(("Open Settings", .Do(.OpenSettings { pane: .Some(.Models), target: .Some("speech") }))) })
+        }
+        .Source { opening } => e.item_opened(opening, move answer)
+        .Missing { revision } => if move answer is .MissingMedia(missing) { if std.mem.take(mut e.snap) is .Some(s) { if s.revision == revision { s.missing = move missing }; e.snap = .Some(move s) } }
+        .ReportSent => if answer is .Failed { message } { e.error_with(message, "Report a bug…", .Do(.ReportBug)) } else { e.cmds.toast("Crash report sent. Thank you!", nz.ui.kit.ToastSpec<Msg> { kind: .Success }) }
+        .Shown => if answer is .Failed { message } { e.error("Couldn't show the file: $message") }
+        .Quiet => if answer is .Failed { message } { e.error(message) }
+        _ => ()
+    }
+}

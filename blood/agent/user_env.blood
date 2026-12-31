@@ -1,0 +1,95 @@
+/// The user's environment for programs Nuzky starts that are not its own. An AppImage's start scripts point Python, Perl,
+/// GTK, the loader and more into the AppImage's mount for the app itself; with those a Python program finds no standard
+/// library and others load the wrong libraries.
+namespace nz.agent
+
+/// `program`, to run with the environment as it was before the AppImage's start scripts changed it; without an AppImage,
+/// with the environment as it is. Every program that is not Nuzky itself starts from here.
+pub fn user_command(program: str) -> Command needs { nz.sys.Vars, std.sys.Fs } {
+    let command = Command.new(program)
+    let .Some(mount) = mount() else { return command }
+    for entry in nz.sys.Vars.all() {
+        let (Option.Some(name), Option.Some(value)) = (utf8(entry.key), utf8(entry.value)) else { continue }
+        match users(name, value, mount) {
+            .Some(kept) => if kept != value { command.set(name, kept) }
+            .None => command.unset(name)
+        }
+    }
+    command
+}
+
+priv fn utf8(bytes: std.bytes.Bytes) -> Option<str> { (try std.text.from_utf8_slice(bytes.view_of())).ok() }
+
+/// The user's value of the variable `name`, as `user_command` gives it to programs.
+pub fn user_var(name: str) -> Option<str> needs { nz.sys.Vars, std.sys.Fs } {
+    let value = nz.sys.Vars.var(name)?
+    let .Some(mount) = mount() else { return .Some(value) }
+    users(name, value, mount)
+}
+
+/// Whether this process is the app of an AppImage.
+pub fn in_appimage() -> bool needs { nz.sys.Vars, std.sys.Fs } { mount().is_some() }
+
+/// Where the AppImage this process runs from is mounted. Children inherit APPDIR, so only a process inside it is that
+/// AppImage's own.
+priv fn mount() -> Option<str> needs { nz.sys.Vars, std.sys.Fs } {
+    if !(std.os.target() is .Linux) { return .None }
+    let mount = nz.sys.Vars.var("APPDIR")?
+    while mount.ends_with("/") { mount = mount[0..mount.len() - 1].clone() }
+    if mount.is_empty() { return .None }
+    let exe = std.sys.Fs.read_link("/proc/self/exe") catch { std.sys.IoError { .. } => return .None }
+    if exe == mount || exe.starts_with("$mount/") { .Some(mount) } else { .None }
+}
+
+/// Set by the AppImage's runtime and start scripts whatever the user had, and of no use outside it.
+priv const APPIMAGES_OWN: [str; 6] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "GTK_THEME", "PYTHONDONTWRITEBYTECODE"]
+
+/// What the user had in a variable: its paths without those in `mount`, none when none is left.
+priv fn users(name: str, value: str, mount: str) -> Option<str> {
+    for own in APPIMAGES_OWN { if name == own { return .None } }
+    if !value.contains(mount) { return .Some(value.clone()) }
+    let text = value.clone()
+    // The start script puts the system's folder between its own and the user's.
+    if name == "XDG_DATA_DIRS" {
+        let own = "$mount/usr/share:/usr/share:"
+        if (try text.find(own)) is .Ok(from) { text = "${text[0..from]}${text[from + own.len()..text.len()]}" }
+    }
+    let kept: Vec<str> = []
+    for path in text.split(":") {
+        let inside = path == mount || path.starts_with("$mount/")
+        if !path.is_empty() && !inside { kept.push(path.clone()) }
+    }
+    if kept.is_empty() { .None } else { .Some(std.text.join(kept, ":")) }
+}
+
+priv const MOUNT: str = "/tmp/.mount_NuzkyAB"
+
+/// The variables as the AppRun and GTK hook of Nuzky 0.1.21's AppImage set them.
+test "programs get the users environment back" {
+    for (name, value) in [
+        ("APPDIR", MOUNT),
+        ("APPIMAGE", "/home/me/Nuzky.AppImage"),
+        ("GTK_THEME", "Adwaita:light"),
+        ("GTK_PATH", "/tmp/.mount_NuzkyAB//usr/lib/gtk-3.0"),
+        ("PYTHONHOME", "/tmp/.mount_NuzkyAB/usr/"),
+        ("PYTHONPATH", "/tmp/.mount_NuzkyAB/usr/share/pyshared/:"),
+        ("PYTHONDONTWRITEBYTECODE", "1"),
+        ("PERLLIB", "/tmp/.mount_NuzkyAB/usr/share/perl5/:/tmp/.mount_NuzkyAB/usr/lib/perl5/:"),
+        ("LD_LIBRARY_PATH", "/tmp/.mount_NuzkyAB/usr/lib/:/tmp/.mount_NuzkyAB/lib64/:"),
+        ("XDG_DATA_DIRS", "/tmp/.mount_NuzkyAB/usr/share/:/tmp/.mount_NuzkyAB/usr/share:/usr/share:"),
+    ] {
+        std.test.assert_eq(name, users(name, value, MOUNT) ?? "none", "none")
+    }
+    let dirs = "/tmp/.mount_NuzkyAB/usr/share/:/tmp/.mount_NuzkyAB/usr/share:/usr/share:/home/me/share:/usr/share"
+    for (name, value, left) in [
+        ("PATH", "/tmp/.mount_NuzkyAB/usr/bin/:/home/me/bin:/usr/bin", "/home/me/bin:/usr/bin"),
+        ("PYTHONPATH", "/tmp/.mount_NuzkyAB/usr/share/pyshared/:/home/me/py", "/home/me/py"),
+        ("LD_LIBRARY_PATH", "/tmp/.mount_NuzkyAB/usr/lib/:/opt/cuda", "/opt/cuda"),
+        ("XDG_DATA_DIRS", dirs, "/home/me/share:/usr/share"),
+    ] {
+        std.test.assert_eq(name, users(name, value, MOUNT) ?? "none", left)
+    }
+    for (name, value) in [("HOME", "/home/me"), ("PATH", "/tmp/.mount_NuzkyABC/usr/bin"), ("LESSOPEN", "| lesspipe %s:")] {
+        std.test.assert_eq(name, users(name, value, MOUNT) ?? "none", value)
+    }
+}

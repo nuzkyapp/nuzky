@@ -1,0 +1,173 @@
+/// Fills paths with whole pixels.
+namespace nz.skia.scan.path
+
+priv const CONSERVATIVE_ROUND_BIAS: f64 = 0.5234375
+
+fn fill_path<B: nz.skia.SpanBlitter>(
+    path: nz.skia.Path, fill_rule: nz.skia.FillRule, clip: nz.skia.ScreenIntRect, from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    let .Some(bounds) = conservative_round_to_int(path.bounds()) else { return }
+    fill_path_impl(path, fill_rule, clip, bounds, 0, from, mut blitter)
+}
+
+priv fn conservative_round_to_int(src: nz.skia.Rect) -> Option<nz.skia.IntRect> {
+    nz.skia.IntRect.from_ltrb(
+        round_down_to_int(src.left()),
+        round_down_to_int(src.top()),
+        round_up_to_int(src.right()),
+        round_up_to_int(src.bottom()),
+    )
+}
+
+priv fn round_down_to_int(x: f32) -> i32 {
+    nz.skia.scalar.saturate_from_f64(std.f64.ceil(x.to_f64() - CONSERVATIVE_ROUND_BIAS))
+}
+
+priv fn round_up_to_int(x: f32) -> i32 {
+    nz.skia.scalar.saturate_from_f64(std.f64.floor(x.to_f64() + CONSERVATIVE_ROUND_BIAS))
+}
+
+/// `bounds` are those of the path in pixels. With `shift` 2 the blitter gets coordinates four times finer.
+fn fill_path_impl<B: nz.skia.SpanBlitter>(
+    path: nz.skia.Path, fill_rule: nz.skia.FillRule, clip: nz.skia.ScreenIntRect, bounds: nz.skia.IntRect, shift: i32,
+    from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    let contained = if bounds.to_screen_int_rect() is .Some(b) { clip.contains(b) } else { false }
+    let up = shift.to_u32()
+    let .Some(shifted_clip) = nz.skia.ScreenIntRect.from_xywh(
+        clip.x << up, clip.y << up, clip.width << up, clip.height << up,
+    ) else { return }
+    let .Some(found) = nz.skia.build_edges(path, if contained { .None } else { .Some(clip) }, shift) else { return }
+    let start_y = bounds.top() << shift
+    let stop_y = bounds.bottom() << shift
+    if !contained {
+        start_y = std.num.max(start_y, shifted_clip.y.to_i32())
+        stop_y = std.num.min(stop_y, shifted_clip.bottom().to_i32())
+    }
+    if start_y < 0 || stop_y < 0 || start_y >= shifted_clip.bottom().to_i32() { return }
+    let edges = linked(move found)
+    walk_edges(fill_rule, start_y, stop_y, shifted_clip, mut edges, from, mut blitter)
+}
+
+/// The edges from the top down and from the left, between a head at 0 and a tail that no scanline reaches.
+priv fn linked(move found: Vec<nz.skia.Edge>) -> Vec<nz.skia.Edge> {
+    found.sort_by { a, b => if a.first_y == b.first_y { a.x.cmp(b.x) } else { a.first_y.cmp(b.first_y) } }
+    let edges = Vec.with_capacity<nz.skia.Edge>(found.len() + 2)
+    edges.push(nz.skia.Edge { next: 1, x: std.i32.MIN, first_y: std.i32.MIN })
+    for e in move found {
+        let at = edges.len().to_u32()
+        e.prev = at - 1
+        e.next = at + 1
+        edges.push(move e)
+    }
+    edges.push(nz.skia.Edge { prev: edges.len().to_u32() - 1, first_y: std.i32.MAX })
+    edges
+}
+
+/// Gives the blitter the part of a span inside the clip. Coordinates far outside overflow the 16.16 numbers of the edges,
+/// which then end up anywhere.
+priv fn blit_span<B: nz.skia.SpanBlitter>(
+    left: i32, right: i32, y: i32, clip: nz.skia.ScreenIntRect, from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    let start = std.num.max(left, clip.x.to_i32())
+    let stop = std.num.min(right, clip.right().to_i32())
+    if start < stop { blitter.blit_h(from, start.to_u32(), y.to_u32(), (stop - start).to_u32()) }
+}
+
+@overflow(wrap)
+priv fn walk_edges<B: nz.skia.SpanBlitter>(
+    fill_rule: nz.skia.FillRule, start_y: i32, stop_y: i32, clip: nz.skia.ScreenIntRect, mut edges: Vec<nz.skia.Edge>,
+    from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    let curr_y = start_y
+    let winding_mask: i32 = if fill_rule == .EvenOdd { 1 } else { -1 }
+    while true {
+        let w: i32 = 0
+        let left: i32 = 0
+        let prev_x = edges[0].x
+        let curr = edges[0].next.to_u64()
+        while edges[curr].first_y <= curr_y {
+            let x = nz.skia.fdot16.round_to_i32(edges[curr].x)
+            if w & winding_mask == 0 { left = x }
+            w = w + edges[curr].winding
+            if w & winding_mask == 0 { blit_span(left, x, curr_y, clip, from, mut blitter) }
+            let next = edges[curr].next.to_u64()
+            let goes_on = if edges[curr].last_y == curr_y {
+                edges[curr].update()
+            } else {
+                edges[curr].x = edges[curr].x + edges[curr].dx
+                true
+            }
+            if !goes_on {
+                remove_edge(curr, mut edges)
+            } else if edges[curr].x < prev_x {
+                backward_insert_edge_based_on_x(curr, mut edges)
+            } else {
+                prev_x = edges[curr].x
+            }
+            curr = next
+        }
+        if w & winding_mask != 0 { blit_span(left, clip.right().to_i32(), curr_y, clip, from, mut blitter) }
+        curr_y = curr_y + 1
+        if curr_y >= stop_y { return }
+        insert_new_edges(curr, curr_y, mut edges)
+    }
+}
+
+priv fn remove_edge(curr: u64, mut edges: Vec<nz.skia.Edge>) {
+    let (prev, next) = (edges[curr].prev, edges[curr].next)
+    edges[prev.to_u64()].next = next
+    edges[next.to_u64()].prev = prev
+}
+
+priv fn backward_insert_edge_based_on_x(curr: u64, mut edges: Vec<nz.skia.Edge>) {
+    let x = edges[curr].x
+    let prev = edges[curr].prev.to_u64()
+    while prev != 0 && edges[prev].x > x { prev = edges[prev].prev.to_u64() }
+    if edges[prev].next.to_u64() != curr {
+        remove_edge(curr, mut edges)
+        insert_edge_after(curr, prev, mut edges)
+    }
+}
+
+priv fn insert_edge_after(curr: u64, after: u64, mut edges: Vec<nz.skia.Edge>) {
+    let next = edges[after].next
+    edges[curr].prev = after.to_u32()
+    edges[curr].next = next
+    edges[next.to_u64()].prev = curr.to_u32()
+    edges[after].next = curr.to_u32()
+}
+
+priv fn backward_insert_start(start: u64, x: i32, edges: Vec<nz.skia.Edge>) -> u64 {
+    let at = start
+    while edges[at].prev != nz.skia.NO_EDGE {
+        at = edges[at].prev.to_u64()
+        if edges[at].x <= x { break }
+    }
+    at
+}
+
+/// Puts the edges that start on `curr_y`, from `first` on, among those above them.
+priv fn insert_new_edges(first: u64, curr_y: i32, mut edges: Vec<nz.skia.Edge>) {
+    if edges[first].first_y != curr_y { return }
+    let prev = edges[first].prev.to_u64()
+    if edges[prev].x <= edges[first].x { return }
+    let start = backward_insert_start(prev, edges[first].x, edges)
+    let new = first
+    while true {
+        let next = edges[new].next.to_u64()
+        while true {
+            let after = edges[start].next.to_u64()
+            if after == new { break }
+            if edges[after].x >= edges[new].x {
+                remove_edge(new, mut edges)
+                insert_edge_after(new, start, mut edges)
+                break
+            }
+            start = after
+        }
+        start = new
+        new = next
+        if edges[new].first_y != curr_y { return }
+    }
+}

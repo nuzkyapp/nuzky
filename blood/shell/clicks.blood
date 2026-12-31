@@ -1,0 +1,57 @@
+/// Zoom on clicks: clips of a screen recording zoom in where the person clicked while recording, as one user edit planned as for
+/// agents. Clips placed on the timeline get it at once; the inspector does it again.
+namespace nz.shell
+
+fn App.recorded_clicks(a: App) -> Vec<nz.app.api.RecordedClicks> needs { Working } fails { nz.model.Error } {
+    let out: Vec<nz.app.api.RecordedClicks> = []
+    for asset in a.project()?.assets {
+        if !(asset.kind is .Video) { continue }
+        if nz.engine.pointer.Pointer.of(asset) is .Some(pointer) { out.push(.{ asset_id: asset.id.clone(), clicks: nz.vision.clicks.count(asset, pointer) }) }
+    }
+    out
+}
+
+/// What zooming `clip_ids` in on their clicks changes, and the zooms the clips have then and the clicks these show.
+struct ZoomPlan { edits: Vec<nz.model.edit.EditCmd> = [], zooms: u64 = 0, clicks: u64 = 0 }
+
+fn clip_of(project: nz.model.Project, id: str) -> Option<nz.model.Clip> {
+    for track in project.tracks { for clip in track.clips { if clip.id == id { return .Some(clip.clone()) } } }
+    .None
+}
+
+/// With `fresh`, clips just placed on the timeline: only recordings with clicks and no keyframes zoom, any other clip, or one gone
+/// meanwhile, is left alone. Otherwise each clip must be a recording with clicks, and its keyframes are replaced.
+fn zoom_plan(project: nz.model.Project, clip_ids: Vec<str>, fresh: bool) -> ZoomPlan needs { std.sys.Fs } fails { nz.model.Error } {
+    let recordings = nz.vision.clicks.recorded(project)
+    let out = ZoomPlan {}
+    for id in clip_ids {
+        let found = clip_of(project, id)
+        if fresh {
+            let bare = if found is .Some(clip) { clip.keyframes.is_empty() } else { false }
+            if !bare || !recordings.contains(id) { continue }
+        }
+        let planned = try nz.vision.clicks.plan(project, id, .None, .None)
+        if fresh && planned is .Err(_) { continue }
+        let plan = match planned { .Ok(p) => p, .Err(why) => fail why.to_model() }
+        if plan.keyframes.is_empty() { continue }
+        out.zooms += plan.zooms.len()
+        for z in plan.zooms { out.clicks += z.clicks }
+        let same = if found is .Some(clip) && clip.content is .Media(m) { clip.keyframes == plan.keyframes && m.transform == plan.transform } else { false }
+        if !same { out.edits.append_move(plan.commands.clone()) }
+    }
+    out
+}
+
+fn App.zoom_on_clicks(a: App, clip_ids: Vec<str>, fresh: bool, epoch: Option<str>) -> nz.app.api.ZoomedOnClicks needs { Working } fails { nz.model.Error } {
+    a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        let state = p.host.session.state()?
+        let plan = zoom_plan(state.project, clip_ids, fresh)?
+        let after: Option<nz.session.Snapshot> = .None
+        if !plan.edits.is_empty() {
+            let edited = p.host.session.edit(plan.edits.clone(), .None, nz.session.Expect {})?
+            if edited.stamp.revision != state.stamp.revision { after = .Some(snapshot(p, [])?) }
+        }
+        nz.app.api.ZoomedOnClicks { snapshot: after, zooms: plan.zooms, clicks: plan.clicks }
+    })
+}

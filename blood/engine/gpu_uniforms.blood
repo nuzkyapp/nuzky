@@ -1,0 +1,275 @@
+namespace nz.engine.gpu
+
+/// The corners each mask has room for: a heart's, more than a path takes.
+priv const CORNERS_EACH: u64 = 128
+/// The bands across a mask that know which of its sides are near.
+priv const BANDS: u64 = 64
+/// How far a shadow falls below the layer, as a share of its blur.
+priv const SHADOW_OFFSET: f32 = 0.4
+
+/// Where `cuts`, `cut_points` and `cut_bands` start among the floats of the shader's `Layer`, and how many it has.
+priv const CUTS_AT: u64 = 128
+priv const POINTS_AT: u64 = CUTS_AT + nz.model.MAX_MASKS * 16
+priv const BANDS_AT: u64 = POINTS_AT + nz.model.MAX_MASKS * CORNERS_EACH * 2
+priv const LAYER_FLOATS: u64 = BANDS_AT + nz.model.MAX_MASKS * BANDS * 2
+
+priv fn put(mut out: Vec<f32>, v: [f32; 4]) { for x in v { out.push(x) } }
+
+priv fn on(yes: bool) -> f32 { if yes { 1.0 } else { 0.0 } }
+
+priv fn premultiplied(c: [f32; 4]) -> [f32; 4] { [c[0] * c[3], c[1] * c[3], c[2] * c[3], c[3]] }
+
+/// The number of a transfer in the shaders.
+priv fn transfer_number(t: nz.gpu.Transfer) -> f32 { match t { .Sdr => 0.0, .Pq => 1.0, .Hlg => 2.0 } }
+
+/// An SDR colour, straight, in the frames' colour.
+priv fn output_color(c: [f32; 4], hdr: bool) -> [f32; 4] {
+    if !hdr { return c }
+    let rgb = nz.gpu.hdr.sdr_to_hlg([c[0], c[1], c[2]])
+    [rgb[0], rgb[1], rgb[2], c[3]]
+}
+
+/// How far the border and shadow reach past the visible part, plus a pixel of edge smoothing.
+priv fn mask_reach(m: Mask) -> f32 {
+    let shadow = if m.shadow > 0.0 { m.shadow_blur * SHADOW_OFFSET + m.shadow_blur } else { 0.0 }
+    m.border + shadow + 1.0
+}
+
+/// How a frame is drawn, as far as its shaders ask.
+@derive(Copy) priv struct Look { w: u32, h: u32, premultiplied: bool, hdr: bool, compare: f32 }
+
+/// What `fs` and `vs` of the compositor get for a layer.
+priv fn layer_uniform(l: Layer, log: Option<[[f32; 3]; 3]>, look: Look) -> Vec<f32> {
+    let hdr = look.hdr
+    let out = Vec.with_capacity<f32>(LAYER_FLOATS)
+    let (tl, tr, bl) = (l.corners[0], l.corners[1], l.corners[3])
+    let across: [f32; 2] = [tr[0] - tl[0], tr[1] - tl[1]]
+    let down: [f32; 2] = [bl[0] - tl[0], bl[1] - tl[1]]
+    let size: [f32; 2] = [std.f32.max(std.f32.hypot(across[0], across[1]), 1e-3), std.f32.max(std.f32.hypot(down[0], down[1]), 1e-3)]
+    let edges = place(l, size, look, mut out)
+
+    let transfer = transfer_number(picture_transfer(l, hdr))
+    let as_recorded = l.effects.is_empty() || keeps_light(l, hdr)
+    put(mut out, [nz.engine.clamped(l.opacity, 0.0, 1.0), if as_recorded { transfer } else { 0.0 }, look.compare, on(hdr)])
+    let a = l.adjust
+    put(mut out, [a.brightness, a.contrast, a.saturation, a.temperature])
+    put(mut out, [a.vignette, l.blur, on(look.premultiplied), a.fade])
+    put(mut out, [a.exposure, a.tint, a.highlights, a.shadows])
+    put(mut out, l.clip ?? [0.0, 0.0, look.w.to_f32(), look.h.to_f32()])
+    for v in edges { put(mut out, v) }
+    put_matte(mut out, l, if as_recorded { 0.0 } else { transfer }, hdr)
+    let strength = if l.color.lut is .Some(lut) { nz.engine.clamped(lut.1, 0.0, 1.0) } else { 0.0 }
+    put(mut out, [on(log is .Some(_)), strength, on(l.color.lut is .Some(_)), if l.matte is .Some(m) { m.falloff } else { 0.0 }])
+    let rows: [[f32; 3]; 3] = log ?? [[0.0; 3]; 3]
+    for row in rows { put(mut out, [row[0], row[1], row[2], 0.0]) }
+    put(mut out, [std.num.min(l.shape_masks.list.len(), nz.model.MAX_MASKS).to_f32(), size[0], size[1], 0.0])
+    put_vector(mut out, l.vector, size)
+    put(mut out, if l.reveal is .Some(r) {
+        [r.centre[0], r.centre[1], r.radius, 1.0 + 2.0 * on(r.band) + on(r.outside)]
+    } else {
+        [0.0, 0.0, 0.0, 0.0]
+    })
+    for _ in out.len()..LAYER_FLOATS { out.push(0.0) }
+    cut(mut out, l.shape_masks, size)
+    out
+}
+
+/// Puts the four corners the layer is drawn from, with what each shows, and answers the edge of its visible part: the
+/// shader's `mask`, `border` and `shadow`.
+priv fn place(l: Layer, size: [f32; 2], look: Look, mut out: Vec<f32>) -> [[f32; 4]; 3] {
+    let base: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]
+    let strip: [u64; 4] = [0, 1, 3, 2]
+    let (w, h) = (look.w.to_f32(), look.h.to_f32())
+    let (tl, tr, bl) = (l.corners[0], l.corners[1], l.corners[3])
+    let across: [f32; 2] = [tr[0] - tl[0], tr[1] - tl[1]]
+    let down: [f32; 2] = [bl[0] - tl[0], bl[1] - tl[1]]
+    let steady = l.effects.is_empty()
+    let corners: [[f32; 4]; 4] = [[0.0; 4]; 4]
+    let local: [[f32; 4]; 4] = [[0.0; 4]; 4]
+    let taken: [[f32; 4]; 4] = [[0.0; 4]; 4]
+    let edges: [[f32; 4]; 3] = [[0.0; 4]; 3]
+    if l.mask is .Some(mask) {
+        let (left, top, right, bottom) = (mask.rect[0], mask.rect[1], mask.rect[2], mask.rect[3])
+        let centre: [f32; 2] = [(left + right) / 2.0, (top + bottom) / 2.0]
+        let beyond = mask_reach(mask)
+        let more: [f32; 2] = [beyond / size[0], beyond / size[1]]
+        let drawn: [[f32; 2]; 4] = [
+            [left - more[0], top - more[1]], [right + more[0], top - more[1]], [right + more[0], bottom + more[1]], [left - more[0], bottom + more[1]],
+        ]
+        for slot in 0..4u64 {
+            let (u, v) = (drawn[strip[slot]][0], drawn[strip[slot]][1])
+            let p: [f32; 2] = [tl[0] + u * across[0] + v * down[0], tl[1] + u * across[1] + v * down[1]]
+            let plain = texture_uv(u, v, l.uv_rotation, l.mirror)
+            let from_ = recorded(l, [u, v]) ?? plain
+            let uv = if steady { from_ } else { plain }
+            taken[slot] = [from_[0], from_[1], 0.0, 0.0]
+            corners[slot] = [p[0] / w * 2.0 - 1.0, 1.0 - p[1] / h * 2.0, uv[0], uv[1]]
+            local[slot] = [(u - centre[0]) * size[0], (v - centre[1]) * size[1], u, v]
+        }
+        let half: [f32; 2] = [std.f32.max((right - left) * size[0] / 2.0, 1e-3), std.f32.max((bottom - top) * size[1] / 2.0, 1e-3)]
+        edges = [
+            [half[0], half[1], nz.engine.clamped(mask.radius, 0.0, 1.0) * std.f32.min(half[0], half[1]), mask.border],
+            premultiplied(output_color(mask.border_color, look.hdr)),
+            [mask.shadow, std.f32.max(mask.shadow_blur, 1e-3), mask.shadow_blur * SHADOW_OFFSET, 0.0],
+        ]
+    } else {
+        let shift = (l.uv_rotation / 90).to_u64() % 4
+        let mirrored: [u64; 4] = [1, 0, 3, 2]
+        for slot in 0..4u64 {
+            let cyclic = strip[slot]
+            let p = l.corners[cyclic]
+            let plain = base[((if l.mirror { mirrored[cyclic] } else { cyclic }) + 4 - shift) % 4]
+            let from_ = recorded(l, base[cyclic]) ?? plain
+            let uv = if steady { from_ } else { plain }
+            taken[slot] = [from_[0], from_[1], 0.0, 0.0]
+            corners[slot] = [p[0] / w * 2.0 - 1.0, 1.0 - p[1] / h * 2.0, uv[0], uv[1]]
+            local[slot] = [0.0, 0.0, base[cyclic][0], base[cyclic][1]]
+        }
+    }
+    for v in corners { put(mut out, v) }
+    for v in local { put(mut out, v) }
+    for v in taken { put(mut out, v) }
+    edges
+}
+
+/// Puts the shader's `matte` and `fill`. `footage` is the transfer of HDR footage behind a picture its effects made SDR.
+priv fn put_matte(mut out: Vec<f32>, l: Layer, footage: f32, hdr: bool) {
+    let (matte, fill): ([f32; 4], [f32; 4]) = ([0.0; 4], [0.0; 4])
+    if l.matte is .Some(m) {
+        match m.fill {
+            .Footage(_) => { matte = [1.0, footage, 0.0, 0.0] }
+            .Color(color) => {
+                matte = [2.0, 0.0, 0.0, 0.0]
+                fill = premultiplied(output_color(color, hdr))
+            }
+            .Picture { scale, .. } => { matte = [3.0, scale[0], scale[1], 0.0] }
+        }
+        matte[3] = if m.alpha is .None { 1.0 } else if l.key is .Some(_) { 2.0 } else { 0.0 }
+    }
+    put(mut out, matte)
+    put(mut out, fill)
+}
+
+/// Puts the shader's `vector`, `vector_half`, `vector_fill` and `vector_stroke`.
+priv fn put_vector(mut out: Vec<f32>, vector: Option<Vector>, size: [f32; 2]) {
+    let .Some(v) = vector else {
+        for _ in 0..4u64 { put(mut out, [0.0, 0.0, 0.0, 0.0]) }
+        return
+    }
+    let kind: f32 = match v.kind { .Rectangle => 1.0, .RoundedRectangle => 2.0, .Ellipse => 3.0, .Arrow => 4.0, .Line => 5.0 }
+    let (head, spread) = nz.model.ShapeStyle.arrow_head(size[0], v.stroke_width)
+    put(mut out, [kind, v.stroke_width, v.radius, 0.0])
+    put(mut out, [size[0] / 2.0, size[1] / 2.0, head, spread])
+    put(mut out, premultiplied(v.fill))
+    put(mut out, premultiplied(v.stroke))
+}
+
+/// `v` within its bounds; 0 for what is no number, as from a project that skipped validation.
+priv fn bounded(v: f32, low: f32, high: f32) -> f32 { if v.is_finite() { nz.engine.clamped(v, low, high) } else { 0.0 } }
+
+/// Writes the masks of a layer `size` output pixels wide and high to the shader's `cuts`, `cut_points` and `cut_bands`.
+priv fn cut(mut out: Vec<f32>, masks: nz.model.Masks, size: [f32; 2]) {
+    let (offset, side) = (nz.model.MAX_MASK_OFFSET, nz.model.MAX_MASK_SIZE)
+    for i in 0..std.num.min(masks.list.len(), nz.model.MAX_MASKS) {
+        let mask = masks.list[i]
+        let kind: f32 = match mask.kind { .Circle => 1.0, .Rectangle => 2.0, .Linear => 3.0, .Mirror => 4.0, .Path => 5.0, .Heart | .Star => 6.0 }
+        let corners: Vec<[f32; 2]> = []
+        for p in mask.outline() {
+            if corners.len() == CORNERS_EACH { break }
+            let corner: [f32; 2] = [bounded(p.x, 0.0, 1.0), bounded(p.y, 0.0, 1.0)]
+            let to = POINTS_AT + (i * CORNERS_EACH + corners.len()) * 2
+            out[to] = corner[0]
+            out[to + 1] = corner[1]
+            corners.push(corner)
+        }
+        let feather = bounded(mask.feather, 0.0, 1.0) * std.f32.min(size[0], size[1])
+        let half_height = bounded(mask.height, 0.0, side) * size[1] / 2.0
+        let values: [f32; 12] = [
+            kind, on(mask.invert), feather, nz.model.to_radians(bounded(mask.rotation, -1e6, 1e6)),
+            0.5 + bounded(mask.x, -offset, offset), 0.5 + bounded(mask.y, -offset, offset), bounded(mask.width, 0.0, side) * size[0] / 2.0, half_height,
+            on(!(mask.mode is .Add)), (i * CORNERS_EACH).to_f32(), corners.len().to_f32(), (i * BANDS).to_f32(),
+        ]
+        for k in 0..12u64 { out[CUTS_AT + i * 16 + k] = values[k] }
+        if corners.is_empty() { continue }
+        let (start, per_pixel) = bands(corners, std.f32.max(half_height, 1e-3), std.f32.max(feather, 1.0), kind > 5.5, mut out, BANDS_AT + i * BANDS * 2)
+        out[CUTS_AT + i * 16 + 12] = start
+        out[CUTS_AT + i * 16 + 13] = per_pixel
+    }
+}
+
+/// Where the bands across a mask start and how many go into a pixel. Writes to `out`, from `to` on, the sides each band is
+/// near, bit by bit: those that a point in it could be within half of `fade` of, or level with. `half` is half the mask's
+/// height in output pixels, `even` a shape the same on both sides, which needs only the right one.
+priv fn bands(corners: Vec<[f32; 2]>, half: f32, fade: f32, even: bool, mut out: Vec<f32>, to: u64) -> (f32, f32) {
+    let n = corners.len()
+    let beyond = half + fade
+    let height = 2.0 * beyond / BANDS.to_f32()
+    let rounding = height * 0.05 + 0.01
+    let margin = fade / 2.0 + rounding
+    let near = Vec.filled<u32>(BANDS * 2, 0)
+    for side in 0..std.num.min(if even { n / 2 } else { n }, 64) {
+        let a = (corners[side % n][1] * 2.0 - 1.0) * half
+        let b = (corners[(side + 1) % n][1] * 2.0 - 1.0) * half
+        let (top, bottom) = (std.f32.min(a, b) - margin, std.f32.max(a, b) + margin)
+        let bit = 1u32 << (side % 32).to_u32()
+        for band in 0..BANDS {
+            let start = band.to_f32() * height - beyond
+            if top <= start + height && bottom >= start { near[band * 2 + side / 32] = near[band * 2 + side / 32] | bit }
+        }
+    }
+    for k in 0..BANDS * 2 { out[to + k] = std.f32.from_bits(near[k]) }
+    (-beyond, 1.0 / height)
+}
+
+/// How the picture the layer draws from encodes light: a key draws HDR footage as the frame does.
+priv fn picture_transfer(l: Layer, hdr: bool) -> nz.gpu.Transfer {
+    if l.transfer == .Sdr || l.key is .None { return l.transfer }
+    if hdr { .Hlg } else { .Sdr }
+}
+
+/// Whether all that the layer's picture goes through is a built-in transition's effect in an HDR export. An effect of the
+/// clip's own makes the picture SDR first.
+priv fn keeps_light(l: Layer, hdr: bool) -> bool {
+    if !hdr || picture_transfer(l, hdr) == .Sdr { return false }
+    for effect in l.effects { if !effect.transition { return false } }
+    true
+}
+
+/// Two columns and an offset that map a point.
+@derive(Copy) priv struct Mapping { columns: [f32; 4], offset: [f32; 2] }
+
+/// The map from the layer's upright (u, v) to its texture, through `warp` when the picture is to stand steady.
+priv fn to_texture(l: Layer, warp: Option<[f32; 6]>) -> Mapping {
+    let at: [[f32; 2]; 3] = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]
+    for i in 0..3u64 {
+        let p = if warp is .Some(m) { warped(m, at[i]) } else { at[i] }
+        at[i] = texture_uv(p[0], p[1], l.uv_rotation, l.mirror)
+    }
+    let (o, x, y) = (at[0], at[1], at[2])
+    Mapping { columns: [x[0] - o[0], x[1] - o[1], y[0] - o[0], y[1] - o[1]], offset: o }
+}
+
+/// Back from the texture. A rotation with a mirror is orthonormal: its inverse is its transpose.
+priv fn to_upright(m: Mapping) -> Mapping {
+    let (c, o) = (m.columns, m.offset)
+    Mapping { columns: [c[0], c[2], c[1], c[3]], offset: [-(c[0] * o[0] + c[1] * o[1]), -(c[2] * o[0] + c[3] * o[1])] }
+}
+
+/// What an effect or a plugin's transition gets.
+priv struct Given {
+    texture: Mapping, upright: Mapping, size: [f32; 2], time: f32, transfer: f32, duration: f32, progress: f32, keep: bool, seed: u32, frame: [f32; 4],
+    params: [f32; 16],
+}
+
+priv fn effect_uniform(g: Given) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(48)
+    put(mut out, g.texture.columns)
+    put(mut out, g.upright.columns)
+    put(mut out, [g.texture.offset[0], g.texture.offset[1], g.upright.offset[0], g.upright.offset[1]])
+    put(mut out, [g.size[0], g.size[1], g.time, g.transfer])
+    put(mut out, [g.duration, g.progress, on(g.keep), 0.0])
+    put(mut out, [std.f32.from_bits(g.seed), 0.0, 0.0, 0.0])
+    put(mut out, g.frame)
+    for p in g.params { out.push(p) }
+    out
+}

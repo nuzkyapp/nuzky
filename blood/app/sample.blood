@@ -1,0 +1,186 @@
+/// The sample video of the tour for new users: its file with its transcript, and the tour's AI edit of it. That edit is Nuzky's own,
+/// with no agent, network or model: a real run of the project's session, live on the timeline, that the user can stop and undo in one
+/// step like any agent's.
+namespace nz.app.sample
+
+/// What the tour's edit did, counted as the run's card counts it.
+@derive(nz.serde.Serde, Copy, Eq) pub struct SampleRun {
+    pub before_us: i64
+    pub after_us: i64
+    /// Words cut out, those of retakes included.
+    pub words: u64
+    /// Earlier attempts at a sentence that were cut out.
+    pub retakes: u64
+    /// Cuts without a word: pauses shortened or removed.
+    pub pauses: u64
+    /// Captions on the timeline once it is done.
+    pub captions: u64
+}
+
+/// In a numbered folder of Nuzky's data folder, the first one free or holding this video, so a file that changed there, and projects
+/// using it, are left as they are.
+priv const FILE: str = "The spotlight effect.mp4"
+/// What a project of the sample is called.
+pub const PROJECT: str = "Sample video"
+/// She speaks without retakes, so the cut finds none and only shortens pauses.
+priv const LABEL: str = "Cut long pauses"
+/// An agent's pause length; the Transcript tab's 0.5 s would cut 1.3 s of this minute, too little to see.
+priv const PAUSE_US: i64 = 300_000
+/// Between the cut and the captions, so the timeline is seen changing twice.
+pub const BREATH: std.time.Duration = std.time.Duration { ns: 800_000_000 }
+
+priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+/// Whether `path` is a tour's own project, `<id>.nuzky` in the tour folder; reels made of it sit beside it as
+/// `<id>-reel-<n>.nuzky` and are the person's.
+pub fn is_tour_project(path: str) -> bool {
+    let .Some(folder) = nz.session.files.parent(path) else { return false }
+    if !(nz.session.files.file_name(folder) is .Some(name) && name == "tour") { return false }
+    let .Some(file) = nz.session.files.file_name(path) else { return false }
+    let id: Option<str> = try file.strip_suffix(".${nz.session.store.EXTENSION}")
+    let .Some(id) = id else { return false }
+    if id.is_empty() { return false }
+    for i in 0..id.len() { if !std.text.is_ascii_hexdigit(id.byte(i)) { return false } }
+    true
+}
+
+priv fn drop_file(path: str) needs { std.sys.Fs } { nz.session.files.remove_file(path) ?? () }
+
+/// A new project file in `dir`, after removing the earlier tours' projects there that nothing has open.
+pub fn tour_project(dir: str) -> str needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine, nz.model.edit.Ids } {
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        let path = nz.session.files.join(dir, entry.name)
+        if !is_tour_project(path) { continue }
+        let held = try nz.session.lock_project(path, true)
+        let .Ok(lock) = move held else { continue }
+        std.sys.Fs.remove_tree(nz.app.agent_panel.chats_dir(path)) ?? ()
+        for suffix in [nz.session.HISTORY_SUFFIX.clone(), ".checkpoint.json"] { drop_file(nz.session.store.sidecar(path, suffix)) }
+        drop_file(path)
+        std.sys.Fs.close_quiet(move lock)
+        drop_file(nz.session.store.sidecar(path, ".lock"))
+    }
+    nz.session.files.join(dir, "${nz.model.edit.Ids.new_id()}.${nz.session.store.EXTENSION}")
+}
+
+/// The sample video, which the program carries.
+priv fn video() -> Vec<u8> needs { nz.app.Native } {
+    let none: Vec<u8> = []
+    let bytes = Vec.filled<u8>(nz.app.Native.sample_video(mut none.view_of_mut()), 0)
+    let _ = nz.app.Native.sample_video(mut bytes.view_of_mut())
+    bytes
+}
+
+/// What putting the sample in place takes.
+pub bundle Installing = { nz.engine.media.Probing, std.sys.Clock, nz.model.edit.Ids, nz.app.Native, nz.mcp.Native }
+
+/// The sample's file in `data`, written when it is not there yet, with its transcript stored unless the file has one, which the
+/// user may have made again.
+pub fn install(data: str, transcripts: nz.session.transcripts.TranscriptStore) -> nz.model.Asset needs { Installing } fails { nz.model.Error } {
+    let video = video()
+    let path = loop (n: u64 = 1) {
+        let path = "$data/samples/$n/$FILE"
+        match try std.sys.Fs.read(path) {
+            .Ok(bytes) => if bytes == video { break path }
+            .Err(_) => {
+                if !nz.session.files.exists(path) { nz.mcp.sounds.publish_bytes(path, video)? }
+                break path
+            }
+        }
+        continue(n + 1)
+    }
+    let asset = nz.engine.media.probe(path, nz.model.edit.Ids.new_id()) catch { why => fail why.clone().to_model() }
+    asset.credit = .Some(nz.mcp.sample.manifest()?.credit.clone())
+    if transcripts.get(asset)? is .None { transcripts.put(asset, nz.mcp.sample.transcript()?)? }
+    asset
+}
+
+/// What the tour's edit takes.
+pub bundle Touring = {
+    nz.session.Editing, nz.engine.audio.Caching, nz.mcp.foresight.Listening, nz.mcp.Native, nz.mcp.fonts.Installed, nz.text.Type,
+}
+
+/// Opens the tour's run on the sample project of `host`, with the transcript of each of its files stored; the shell calls it while
+/// the project is still the one the caller saw, so opening another project ends the run and with it the edit. Answers the run and
+/// the sample's files.
+pub fn begin(host: nz.session.host.Host) -> (str, Vec<nz.model.Asset>) needs { Touring } fails { nz.model.Error } {
+    let state = host.session.state()?
+    if state.open_run is .Some(_) { fail failed("RUN_ACTIVE: stop the open run before editing") }
+    let samples = main_samples(state.project)?
+    for asset in samples { if host.transcripts.get(asset)? is .None { host.transcripts.put(asset, nz.mcp.sample.transcript()?)? } }
+    (host.session.begin_run(LABEL)?.run_id.clone(), samples)
+}
+
+/// What "Remove retakes and pauses" in the Transcript tab cuts with pauses of `PAUSE_US`, then after `breath` captions of what
+/// is left, in the run `begin` opened. The session lock is held only while each edit is applied, so the timeline shows both.
+/// Stop, or another project opening, ends the run and keeps what it had done.
+pub fn run(host: nz.session.host.Host, run_id: str, samples: Vec<nz.model.Asset>, breath: std.time.Duration) -> SampleRun needs { Touring } fails { nz.model.Error } {
+    let before = host.session.state()?.project.clone()
+    if (try edited(host, run_id, samples, breath)) is .Err(why) {
+        if (try host.session.check_run(run_id)) is .Err(_) { fail failed("CANCELLED: the edit was stopped") }
+        let _ = host.session.end_run(run_id, .Discard)?
+        fail why.clone()
+    }
+    let after = host.session.state()?.project.clone()
+    let captions: u64 = 0
+    for track in after.tracks { if track.is_captions() { captions += track.clips.len() } }
+    let totals = nz.mcp.recap.recap(before, after, host.transcripts).0.totals()
+    SampleRun {
+        before_us: totals.before_us, after_us: totals.after_us, words: totals.words ?? 0, retakes: totals.retakes ?? 0, pauses: totals.pauses ?? 0, captions,
+    }
+}
+
+/// Edits and keeps the run.
+priv fn edited(host: nz.session.host.Host, run_id: str, samples: Vec<nz.model.Asset>, breath: std.time.Duration) needs { Touring } fails { nz.model.Error } {
+    edit(host, run_id, samples, breath)?
+    let _ = host.session.end_run(run_id, .Keep)?
+}
+
+/// The assets of the main track's clips, when every one of them is the sample.
+priv fn main_samples(project: nz.model.Project) -> Vec<nz.model.Asset> needs { nz.mcp.Native, std.sys.Fs, nz.sys.Machine } fails { nz.model.Error } {
+    let assets: Vec<nz.model.Asset> = []
+    for track in project.tracks {
+        if track.id != nz.model.edit.MAIN_TRACK { continue }
+        for clip in track.clips {
+            let .Some(asset) = project.clip_asset(clip) else { continue }
+            if !assets.any({ a => a.id == asset.id }) { assets.push(asset.to_owned()) }
+        }
+    }
+    if assets.is_empty() || !assets.all({ a => nz.mcp.sample.is_sample(a) }) {
+        fail failed("NOT_SAMPLE: this edit is only for the sample video. Open it again from the tour.")
+    }
+    assets
+}
+
+/// Hesitations and key words are heard in the sound, so it is prepared first and the edit is the same however soon it starts.
+priv fn hear(host: nz.session.host.Host, run_id: str, asset: nz.model.Asset) needs { nz.engine.audio.Caching } fails { nz.model.Error } {
+    let _ = nz.engine.audio.ensure_pcm(host.cache_dir, asset, { _ => host.session.check_run(run_id)? }) catch {
+        nz.engine.Error { message, causes } => fail nz.model.Error { message: message.clone(), causes: causes.clone() }
+        nz.model.Error { message, causes } => fail nz.model.Error { message: message.clone(), causes: causes.clone() }
+    }
+}
+
+priv fn edit(host: nz.session.host.Host, run_id: str, samples: Vec<nz.model.Asset>, breath: std.time.Duration) needs { Touring } fails { nz.model.Error } {
+    for asset in samples { hear(host, run_id, asset)? }
+    let first = host.session.state()?
+    let heard = nz.mcp.transcript.derive(first.project, host.transcripts)
+    let hesitations = nz.mcp.transcript.hesitations(first.project, heard, host.cache_dir)
+    let tightness = nz.mcp.transcript.Tightness.pauses(PAUSE_US)
+    let ranges = nz.app.transcript.retake_ranges(first.project, heard, tightness, hesitations, host.cache_dir)?
+    if !ranges.is_empty() {
+        let cut = nz.mcp.transcript.plan_cut(first.project, heard, ranges)?
+        let expect = nz.session.Expect { speech_layout_key: .Some(first.speech_layout_key.clone()), ..first.unchanged() }
+        let _ = host.session.apply_edits(run_id, nz.model.edit.Ids.new_id(), [cut.edit.clone()], expect)?
+    }
+    let until = std.sys.Clock.now() + breath.ns.to_u64()
+    while std.sys.Clock.now() < until {
+        host.session.check_run(run_id)?
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let state = host.session.state()?
+    let derived = nz.mcp.transcript.derive(state.project, host.transcripts)
+    let energy = nz.analysis.prepared_word_energy(state.project, derived.words, derived.sources, host.cache_dir) catch { why => fail why.clone().to_model() }
+    let of = nz.mcp.transcript.Captioned { words: derived.caption_words(), keys: nz.analysis.key_words(derived.words, energy) }
+    let making = nz.mcp.transcript.Making { look: nz.model.edit.caption_presets()[0].clone(), grouping: nz.app.speech.grouping(state.project, .None) }
+    let (captions, _) = nz.mcp.transcript.caption_edit(of, state.project, making)?
+    let _ = host.session.apply_edits(run_id, nz.model.edit.Ids.new_id(), [captions], state.unchanged())?
+}

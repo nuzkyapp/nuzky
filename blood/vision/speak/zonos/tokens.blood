@@ -1,0 +1,133 @@
+/// Text as the voice model reads it: pieces of up to several words from its vocabulary (byte-pair encoding).
+namespace nz.vision.speak.zonos.tokens
+
+/// Around every text.
+const BEFORE: u64 = 2
+const AFTER: u64 = 3
+/// The model's own numbers come before those of the vocabulary.
+priv const OWN: u64 = 4
+
+/// Two pieces that make a larger one: how early that is done, and its number.
+@derive(Copy) priv struct Merge { rank: u64, both: u64 }
+
+struct Tokens {
+    /// The number of each single byte.
+    priv bytes: Vec<u64>
+    /// By the numbers of the two pieces, the first in the upper half.
+    priv merges: Map<u64, Merge>
+}
+
+/// A piece of a text: its number and where it lies.
+@derive(Copy, Eq, Show)
+struct Token { number: u64, at: nz.vision.speak.letters.Range }
+
+priv fn pair(a: u64, b: u64) -> u64 { a << 32 | b }
+
+/// From the tokenizer the model's file holds, as Hugging Face keeps them.
+fn Tokens.read(json: str) -> Tokens fails { nz.engine.Error } {
+    let bytes = std.bytes.of_str(json)
+    let whole = nz.serde.parse(bytes) catch { e => fail nz.engine.Error.new(nz.serde.syntax_error(bytes) ?? nz.serde.explained(e, bytes)).within("Reading the voice model's vocabulary") }
+    let numbers = std.Map.new<str, u64>()
+    let lacks = nz.engine.Error.new("The voice model has no vocabulary")
+    let .Some(model) = whole.get("model") else { fail lacks }
+    let .Some(vocabulary) = model.get("vocab") else { fail lacks }
+    let .Some(vocabulary) = vocabulary.as_object() else { fail lacks }
+    for i in 0..vocabulary.len() { if vocabulary.values[i].as_u64() is .Some(number) { numbers.insert(vocabulary.keys[i].clone(), OWN + number) } }
+    let known: Vec<u64> = []
+    for letter in letters() {
+        known.push(numbers.get(std.text.from_scalar(letter)) catch { std.NotFound => fail nz.engine.Error.new("The voice model's vocabulary lacks a byte") })
+    }
+    let merges = std.Map.new<u64, Merge>()
+    if model.get("merges") is .Some(list) {
+        if list.as_list() is .Some(list) {
+            for rank in 0..list.len() {
+                let .Some(parts) = list[rank].as_list() else { continue }
+                if parts.len() < 2 { continue }
+                let .Some(a) = parts[0].as_str() else { continue }
+                let .Some(b) = parts[1].as_str() else { continue }
+                if (try merge_of(numbers, a, b)) is .Ok((first, second, both)) {
+                    if !merges.contains(pair(first, second)) { merges.insert(pair(first, second), Merge { rank, both }) }
+                }
+            }
+        }
+    }
+    Tokens { bytes: known, merges }
+}
+
+/// The numbers of two pieces and of the one they make.
+priv fn merge_of(numbers: Map<str, u64>, a: str, b: str) -> (u64, u64, u64) fails { std.NotFound } { (numbers.get(a)?, numbers.get(b)?, numbers.get("$a$b")?) }
+
+/// The pieces of `text`, whose words are parted by single spaces, each with where it lies in it.
+fn Tokens.of(t: Tokens, text: str) -> Vec<Token> {
+    let tokens: Vec<Token> = []
+    let bytes = std.bytes.of_str(text)
+    for part in parts(text) {
+        let pieces: Vec<Token> = [Token { number: t.bytes[bytes[at].to_u64()], at: .{ start: at, end: at + 1 } } for at in part.start..part.end]
+        while true {
+            let best: Option<(u64, Merge)> = .None
+            for i in 1..std.num.max(pieces.len(), 1) {
+                if t.merges.get_view(pair(pieces[i - 1].number, pieces[i].number)) is .Some(merge) {
+                    let better = if best is .Some((_, known)) { merge.rank < known.rank } else { true }
+                    if better { best = .Some((i - 1, Merge { rank: merge.rank, both: merge.both })) }
+                }
+            }
+            let .Some((i, merge)) = best else { break }
+            pieces[i] = Token { number: merge.both, at: .{ start: pieces[i].at.start, end: pieces[i + 1].at.end } }
+            let _ = pieces.try_remove(i + 1)
+        }
+        tokens.append_copy(pieces)
+    }
+    tokens
+}
+
+priv fn is_mark(c: u32) -> bool { !nz.unicode.char.is_whitespace(c) && !nz.unicode.char.is_alphanumeric(c) }
+
+/// The bytes of the characters from `at` on that are `of`, at most so many, and how many characters they are.
+priv fn run(text: str, at: u64, most: u64, of: (u32) -> bool) -> (u64, u64) {
+    let (count, end): (u64, u64) = (0, at)
+    while count < most && end < text.len() {
+        let next = text.decode_char(end)
+        if !of(next.c) { break }
+        count += 1
+        end += next.len
+    }
+    (count, end - at)
+}
+
+/// Up to three digits, and two or more marks with the space before them, are read apart from the rest.
+priv fn parts(text: str) -> Vec<nz.vision.speak.letters.Range> {
+    let parts: Vec<nz.vision.speak.letters.Range> = []
+    let (from_, at): (u64, u64) = (0, 0)
+    while at < text.len() {
+        let next = text.decode_char(at)
+        let (_, digits) = run(text, at, 3, { c => nz.unicode.char.is_numeric(c) })
+        let space: u64 = if next.c == ' ' { 1 } else { 0 }
+        let (marks, bytes) = run(text, at + space, text.len(), { c => is_mark(c) })
+        let apart = if digits > 0 { digits } else if marks > 1 { space + bytes } else { 0 }
+        if apart > 0 {
+            if at > from_ { parts.push(.{ start: from_, end: at }) }
+            parts.push(.{ start: at, end: at + apart })
+            at += apart
+            from_ = at
+        } else {
+            at += next.len
+        }
+    }
+    if text.len() > from_ { parts.push(.{ start: from_, end: text.len() }) }
+    parts
+}
+
+/// The letter that stands for each byte: itself when it can be seen, else one from U+0100 on.
+priv fn letters() -> Vec<u32> {
+    let next: u32 = 0x100
+    let letters: Vec<u32> = []
+    for byte in 0..256u32 {
+        if byte >= 0x21 && byte <= 0x7e || byte >= 0xa1 && byte <= 0xac || byte >= 0xae {
+            letters.push(byte)
+        } else {
+            letters.push(next)
+            next += 1
+        }
+    }
+    letters
+}

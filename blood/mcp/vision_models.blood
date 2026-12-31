@@ -1,0 +1,151 @@
+/// The face, person and other local models agents' tools need, and how the open app gets them: it asks the user while the tool's
+/// job waits. Without the app, as in a headless bridge where nobody can be asked, the tools answer MODEL_MISSING.
+namespace nz.mcp.vision_models
+
+/// Which models a user said no to. One is declined apart from the others, so declining one keeps the rest.
+@derive(Copy, Eq, Show)
+enum Sort {
+    /// The face, person and background models.
+    Vision
+    Scene
+    /// The model that splits sound.
+    Separation
+    Enhance
+    Object
+    /// The voices that read text aloud.
+    Voice
+}
+
+/// Asks the app to have the person agree to the models a tool needs and download them. `reply` gets how it ended, a failure with
+/// what the agent should do; one let go of without a word is a refusal.
+pub linear struct ModelsAsk {
+    pub needed: Vec<nz.vision.models.Model>
+    pub cancel: std.sync.Shared<std.sync.Atomic<bool>>
+    pub progress: nz.session.jobs.Progress
+    pub reply: std.sync.Sink<Result<(), nz.model.Error>>
+}
+
+pub fn ModelsAsk.release(move a: ModelsAsk) {
+    let ModelsAsk { cancel, progress, reply, .. } = move a
+    std.sync.Shared.release_atomic(move cancel)
+    nz.session.jobs.Progress.release(move progress)
+    std.sync.Sink.close(reply)
+    std.sync.Sink.release(move reply)
+}
+
+/// How the app gets the models a tool needs: it hears every ask, has the user agree and downloads them.
+pub fn ask_for_models_with(move ask: std.sync.Sink<ModelsAsk>) needs { nz.mcp.Kept } {
+    let memory = nz.mcp.Kept.memory()
+    memory.ask_for_models_with(move ask)
+    nz.mcp.Memory.release(move memory)
+}
+
+priv fn can_ask() -> bool needs { nz.mcp.Kept } { nz.mcp.remembered({ mut m => m.ask_for_models is .Some(_) }) }
+
+/// Why this agent cannot have the models: the user said not now, stopped the download or it failed.
+priv fn refused(held: std.sync.Shared<std.sync.Mutex<nz.mcp.Held>>, sort: Sort) -> Option<str> {
+    held.with_mutex({ mut held => if held.refused.find_index({ r => r.0 == sort }) is .Some(i) { .Some(held.refused[i].1.clone()) } else { .None } })
+}
+
+/// Before a tool starts its job: with the app, missing models are asked for inside the job, unless the user already refused them
+/// to this agent.
+fn check(held: std.sync.Shared<std.sync.Mutex<nz.mcp.Held>>, needed: Vec<nz.vision.models.Model>, sort: Sort) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let dir = nz.analysis.models_dir()
+    if !can_ask() {
+        nz.vision.models.require(needed, dir) catch { why => fail why.to_model() }
+        return
+    }
+    nz.vision.runtime.require() catch { why => fail why.to_model() }
+    if !nz.vision.models.missing(needed, dir).is_empty() && refused(held, sort) is .Some(reason) { fail nz.mcp.failed(reason) }
+}
+
+/// Inside the job: waits while the app asks the user for the missing models and downloads them.
+fn ensure(at: nz.mcp.works.At, needed: Vec<nz.vision.models.Model>, sort: Sort) needs { nz.mcp.Host } fails { nz.model.Error } {
+    if !can_ask() || nz.vision.models.missing(needed, nz.analysis.models_dir()).is_empty() { return }
+    if refused(at.held, sort) is .Some(reason) { fail nz.mcp.failed(reason) }
+    let .Err(why) = try ask(at, needed) else { return }
+    if !why.message.starts_with("CANCELLED") {
+        at.held.with_mutex({ mut held =>
+            held.refused.retain({ r => r.0 != sort })
+            held.refused.push((sort, why.full()))
+        })
+    }
+    fail why.clone()
+}
+
+priv const LOOK_NS: u64 = 100_000_000
+
+priv fn ask(at: nz.mcp.works.At, needed: Vec<nz.vision.models.Model>) needs { nz.mcp.Kept } fails { nz.model.Error } {
+    let sink: Option<std.sync.Sink<ModelsAsk>> = nz.mcp.remembered({ mut m => if m.ask_for_models is .Some(ask) { .Some(ask.share()) } else { .None } })
+    let .Some(sink) = move sink else { return }
+    let answers = std.sync.Channel.new<Result<(), nz.model.Error>>(1)
+    let sent = sink.send(ModelsAsk { needed: needed.clone(), cancel: at.cancel.share(), progress: at.progress.share(), reply: answers.sink() })
+    std.sync.Sink.release(move sink)
+    match move sent {
+        .Ok(_) => {}
+        .Err(.Full { item }) => ModelsAsk.release(move item)
+        .Err(.Closed { item }) => ModelsAsk.release(move item)
+    }
+    let answer: Option<Result<(), nz.model.Error>> = loop {
+        match answers.recv_timeout(LOOK_NS) {
+            .Ok(answer) => break .Some(answer.clone())
+            .Err(.Closed) => break .None
+            .Err(.Timeout) => if nz.mcp.transcript.is_set(at.cancel) { break .None }
+        }
+    }
+    std.sync.Channel.close(answers)
+    std.sync.Channel.release(move answers)
+    nz.mcp.transcript.check_cancel(at.cancel)?
+    match answer {
+        .Some(.Ok(_)) => {}
+        .Some(.Err(why)) => fail why.clone()
+        .None => fail nz.mcp.failed("MODEL_DECLINED: the app did not get the models")
+    }
+}
+
+/// Finds the person in the frames the project's clip backgrounds show, follows the objects cut out of clips, measures the eyes its
+/// clips with eye contact show and copies its enhanced clips, getting the models first; a person in a 3D scene does without the
+/// subject model.
+fn prepare_mattes(at: nz.mcp.works.At, project: nz.model.Project, cancel: std.sync.Atomic<bool>) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let cache = at.cache.clone()
+    if nz.engine.matte.prepared(cache, project) { return }
+    let models = nz.analysis.models_dir()
+    if !nz.engine.matte.missing(cache, project).is_empty() {
+        let needed = if nz.engine.matte.held_unseen(cache, project) { nz.vision.models.person() } else { nz.vision.models.background() }
+        let asked = try ensure(at, needed, .Vision)
+        if asked is .Err(why) && !nz.vision.models.missing(nz.vision.models.background(), models).is_empty() { fail why.clone() }
+    }
+    let objects = !nz.engine.object.missing(cache, project).is_empty()
+    if objects { ensure(at, nz.vision.models.object(), .Vision)? }
+    if !nz.engine.eyes.missing(cache, project).is_empty() { ensure(at, nz.vision.models.eyes(), .Vision)? }
+    let phase = if objects { "following_the_object" } else { "finding_the_person" }
+    nz.vision.matte.prepare(nz.engine.enhance.off(project), cache, models, cancel, { p => at.progress.set(phase, .Some(p)) }) catch { why => fail why.to_model() }
+    if !nz.engine.enhance.missing(cache, project).is_empty() { ensure(at, nz.vision.models.enhance(), .Vision)? }
+    nz.vision.matte.prepare(project, cache, models, cancel, { p => at.progress.set("enhancing", .Some(p)) }) catch { why => fail why.to_model() }
+}
+
+/// Downloads the models that are missing, each checked against its pinned SHA-256. `repair` checks the installed ones too and
+/// downloads again any whose contents are damaged.
+pub fn download_models(list: [nz.vision.models.Model], repair: bool, phase: str, cancel: std.sync.Atomic<bool>, progress: (f32, str) -> ())
+    needs { nz.mcp.model_download.Downloading, nz.sys.Vars, nz.engine.Kept } fails { nz.model.Error } {
+    let dir = nz.analysis.models_dir()
+    let missing = if repair { list.to_vec() } else { nz.vision.models.missing(list, dir) }
+    let (total, before): (u64, u64) = (0, 0)
+    for model in missing { total += model.size }
+    let all = std.num.max(total, 1).to_f32()
+    for model in missing {
+        let path = model.path(dir)
+        if repair { nz.mcp.model_download.doubt(path) }
+        let url = nz.mcp.model_download.huggingface(nz.mcp.model_download.github(model.url))
+        let integrity = nz.mcp.model_download.Integrity { size: model.size, sha256: model.sha256.clone() }
+        let _ = nz.mcp.model_download.download(url, path, integrity, cancel, { part => progress((before.to_f32() + part * model.size.to_f32()) / all, phase) })?
+        before += model.size
+    }
+    nz.engine.matte.look_again()
+}
+
+/// Gets the models that see faces, for a tool that goes on without them.
+fn face_models(at: nz.mcp.works.At) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    ensure(at, nz.vision.models.eyes(), .Vision)?
+    nz.mcp.json.object([])
+}

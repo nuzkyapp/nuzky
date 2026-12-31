@@ -1,0 +1,53 @@
+namespace nz.model.edit
+
+priv const LEGIBLE: f32 = 0.45
+priv const COLOURFUL: f32 = 0.2
+
+priv fn match_captions_to_graphics(mut p: nz.model.Project) {
+    let first: Option<(i64, str)> = .None
+    for t in p.tracks {
+        for c in t.clips {
+            let .Graphic(g) = c.content else { continue }
+            let .Some(theme) = g.scene.get("theme") else { continue }
+            let .Some(accent) = theme.text("accent") else { continue }
+            let .Some(color) = readable(accent) else { continue }
+            if first is .None || (first is .Some(known) && c.start_us < known.0) { first = .Some((c.start_us, color)) }
+        }
+    }
+    let .Some((_, accent)) = first else { return }
+    let .Some(keywords) = caption_presets()[0].style.keywords else { return }
+    let usual = keywords.color.clone()
+    let locked = locked_ids(p)
+    for t in mut p.tracks { if !t.locked { colour_words(mut t, usual, accent) } }
+    for cut in mut p.speech_cuts {
+        for kept in mut cut.tracks { if !locked.contains(kept.track.id) { colour_words(mut kept.track, usual, accent) } }
+    }
+}
+
+priv fn colour_words(mut track: nz.model.Track, usual: str, accent: str) {
+    if !track.is_speech_captions() { return }
+    for clip in mut track.clips {
+        let _ = clip.edit_text { mut t => {
+            if t.style.keywords is .Some(k) && k.color == usual {
+                t.style.keywords = .Some(nz.model.Keywords { color: accent.clone(), ..k.clone() })
+            }
+        } }
+    }
+}
+
+priv fn readable(accent: str) -> Option<str> {
+    if !accent.starts_with("#") || !(accent.len() == 4 || accent.len() == 7 || accent.len() == 9) { return .None }
+    for i in 1..accent.len() { if !std.text.is_ascii_hexdigit(accent.byte(i)) { return .None } }
+    let c = nz.model.parse_color(accent)
+    let light = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
+    let white = std.f32.max((LEGIBLE - light) / (1.0 - light), 0.0)
+    let (low, high) = (1.0f32, 0.0f32)
+    let out: str = "#"
+    for i in 0u64..3 {
+        let v = c[i] + (1.0 - c[i]) * white
+        low = std.f32.min(low, v)
+        high = std.f32.max(high, v)
+        std.text.push_hex_u64(mut out, (v * 255.0).round().to_u8().to_u64(), 2)
+    }
+    if high - low >= COLOURFUL { .Some(out) } else { .None }
+}

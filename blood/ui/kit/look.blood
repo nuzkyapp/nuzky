@@ -1,0 +1,184 @@
+/// The kit every screen is built from. A drawing function takes the state and a `Ui`, and calls it from top to bottom:
+///
+///     fn header(s: Editor, mut u: nz.ui.kit.Ui<Msg>) {
+///         u.row("header", h: .Px(34.0), gap: 8.0, align: .Center) { mut u =>
+///             u.label(s.name, size: 15.0, weight: .Semibold, fit: .Cut)
+///             u.button("export", "Export", .Export, look: .Primary, pill: true, off: s.export_blocked())
+///         }
+///     }
+///
+/// Options are named after the others in the call and may be left out. The first text of a container or control is its
+/// key: unique among its siblings and the same in every frame, since focus, drafts and scrolling belong to it. Name
+/// controls that code or a flow looks for once in the whole window, such as "export".
+namespace nz.ui.kit
+
+/// A colour as CSS writes it: `rgb` in hex and how much of it covers what is under it.
+@derive(Copy, Eq, Show) pub struct Ink { pub rgb: u32, pub a: f32 = 1.0 }
+
+pub const BG: Ink = Ink { rgb: 0x060607 }
+pub const STAGE: Ink = Ink { rgb: 0x000000 }
+pub const PANEL: Ink = Ink { rgb: 0x18181b }
+pub const WELL: Ink = Ink { rgb: 0x111113 }
+pub const RAISED: Ink = Ink { rgb: 0x2c2c30 }
+pub const LINE: Ink = Ink { rgb: 0x36363b }
+pub const FG: Ink = Ink { rgb: 0xf2f2f5 }
+pub const SECONDARY: Ink = Ink { rgb: 0xd4d4da }
+pub const MUTED: Ink = Ink { rgb: 0xa1a1a9 }
+pub const TERTIARY: Ink = Ink { rgb: 0x8e8e96 }
+pub const FAINT: Ink = Ink { rgb: 0x7c7c84 }
+pub const SUBTLE: Ink = Ink { rgb: 0x6e6e75 }
+pub const ACCENT: Ink = Ink { rgb: 0x2997ff }
+pub const ACCENT_STRONG: Ink = Ink { rgb: 0x0071e3 }
+pub const ACCENT_LIGHT: Ink = Ink { rgb: 0x64b5ff }
+pub const DANGER: Ink = Ink { rgb: 0xff453a }
+pub const WARN: Ink = Ink { rgb: 0xff9f0a }
+pub const WARN_FG: Ink = Ink { rgb: 0xffd9a0 }
+pub const OK: Ink = Ink { rgb: 0x30d158 }
+pub const PLAYHEAD: Ink = Ink { rgb: 0xff5837 }
+pub const AVATAR: Ink = Ink { rgb: 0x3a4a63 }
+pub const CLIP_VIDEO: Ink = Ink { rgb: 0x17243c }
+pub const CLIP_IMAGE: Ink = Ink { rgb: 0x43468e }
+pub const CLIP_AUDIO: Ink = Ink { rgb: 0x12302a }
+pub const CLIP_AUDIO_FG: Ink = Ink { rgb: 0xd6efe3 }
+pub const CLIP_AUDIO_ICON: Ink = Ink { rgb: 0x8fd9b4 }
+pub const CLIP_TITLE: Ink = Ink { rgb: 0x2b3448 }
+pub const CLIP_TITLE_SELECTED: Ink = Ink { rgb: 0x36445f }
+pub const CLIP_TITLE_FG: Ink = Ink { rgb: 0xdce2ee }
+pub const CLIP_TITLE_ICON: Ink = Ink { rgb: 0xa9b4ca }
+pub const CLIP_CAPTIONS: Ink = Ink { rgb: 0x4b3a80 }
+pub const CLIP_ADJUSTMENT: Ink = Ink { rgb: 0x7a3566 }
+pub const CLIP_SHAPE: Ink = Ink { rgb: 0x1d6670 }
+pub const CLIP_GRAPHIC: Ink = Ink { rgb: 0x8a2e2a }
+
+/// `white(0.07)` is Tailwind's `white/[.07]`.
+pub fn white(a: f32) -> Ink { Ink { rgb: 0xffffff, a } }
+pub fn black(a: f32) -> Ink { Ink { rgb: 0x000000, a } }
+/// The colour at a part of its strength: `FG.fade(0.8)` is `fg/80`.
+pub fn Ink.fade(i: Ink, a: f32) -> Ink { Ink { a: i.a * a, ..i } }
+
+/// `#rrggbb`, with or without the two digits of an alpha, as projects keep colours. None for anything else.
+pub fn Ink.from_hex(text: str) -> Option<Ink> {
+    let n = text.len()
+    if (n != 7 && n != 9) || text.byte(0) != 35u8 { return .None }
+    let value: u32 = 0
+    for i in 1..n {
+        let b = text.byte(i)
+        let digit: u8 = if b >= 48 && b <= 57 { b - 48 } else if b >= 97 && b <= 102 { b - 87 } else if b >= 65 && b <= 70 { b - 55 } else { return .None }
+        if i < 7 { value = value * 16 + digit.to_u32() }
+    }
+    .Some(Ink { rgb: value })
+}
+
+priv fn channel(rgb: u32, shift: u32) -> f32 { ((rgb >> shift) & 255u32).to_f32() }
+
+/// `top` over an opaque `under`, mixed as a browser mixes: in sRGB. Blood's renderer mixes in linear light, where white
+/// at 5 % over graphite comes out far too bright, so the kit hands it finished colours.
+pub fn Ink.over(top: Ink, under: Ink) -> Ink {
+    if top.a >= 1.0 { return top }
+    let out: u32 = 0
+    for shift in [16u32, 8u32, 0u32] {
+        let mixed = channel(under.rgb, shift) * (1.0 - top.a) + channel(top.rgb, shift) * top.a
+        out = out | (std.f32.round(mixed).to_u32() << shift)
+    }
+    Ink { rgb: out }
+}
+
+/// CSS's `brightness()` filter.
+pub fn Ink.brightness(i: Ink, by: f32) -> Ink {
+    let out: u32 = 0
+    for shift in [16u32, 8u32, 0u32] {
+        out = out | (std.f32.round(std.num.min<f32>(channel(i.rgb, shift) * by, 255.0)).to_u32() << shift)
+    }
+    Ink { rgb: out, a: i.a }
+}
+
+fn Ink.color(i: Ink) -> ui.Color { ui.Color.from_rgb(i.rgb, i.a) }
+
+/// A lucide icon, from `nz.ui.icons`.
+@derive(Copy, Eq, Show) pub struct Icon { pub place: u32 }
+
+fn Icon.text(i: Icon) -> str {
+    let out = ""
+    out.push_char(std.text.Char(i.place))
+    out
+}
+
+@derive(Copy, Eq, Show) pub enum Weight { Regular, Medium, Semibold, Bold }
+
+/// What happens to a text wider than its place: it takes the room it needs, it is cut with an ellipsis in the room
+/// left (`truncate`, with `flex-1`), or it wraps in the width of its container.
+@derive(Copy, Eq, Show) pub enum Fit { Hug, Cut, Wrap }
+
+@derive(Copy, Eq, Show) pub enum Side { Left, Center, Right }
+
+/// How a text looks. `line` is the height of a line, 1.25 times the size when left out, as the app's CSS has it.
+@derive(Copy) pub struct Type {
+    pub size: f32 = 13.0
+    pub weight: Weight = .Regular
+    pub ink: Ink = FG
+    /// The colour while the control it is in is under the pointer.
+    pub hover: Option<Ink> = .None
+    /// Geist Mono, for timecodes and lengths.
+    pub mono: bool = false
+    /// Digits of one width, for a number that changes.
+    pub tabular: bool = false
+    pub fit: Fit = .Hug
+    pub side: Side = .Left
+    pub line: f32 = 0.0
+    /// The most a hugging text takes before it is cut.
+    pub max_w: f32 = 0.0
+    /// A heading for a screen reader.
+    pub heading: bool = false
+    /// How much wider or closer its letters stand, in parts of its size: `tracking-[-0.025em]`.
+    pub track: f32 = 0.0
+}
+
+/// How close the letters of a dialog's title stand.
+pub const TIGHT: f32 = -0.025
+
+priv const SANS: u8 = 16
+priv const SANS_TABULAR: u8 = 20
+priv const MONO: u8 = 24
+priv const ICONS: u8 = 28
+
+@derive(Copy) pub struct Face { pub slot: u8, pub family: view str, pub weight: u8, pub features: view str }
+
+/// Every face the kit draws with, for whoever opens a window: `Stage` sets them.
+pub fn faces() -> Vec<Face> {
+    let out: Vec<Face> = []
+    for w in 0..4u8 {
+        out.push(Face { slot: SANS + w, family: "Inter", weight: w, features: "" })
+        out.push(Face { slot: SANS_TABULAR + w, family: "Inter", weight: w, features: "tnum=1" })
+        out.push(Face { slot: MONO + w, family: "Geist Mono", weight: w, features: "tnum=1,zero=1" })
+    }
+    out.push(Face { slot: ICONS, family: "lucide", weight: 0, features: "" })
+    out
+}
+
+fn Weight.index(w: Weight) -> u8 { match w { .Regular => 0, .Medium => 1, .Semibold => 2, .Bold => 3 } }
+
+fn Type.height(t: Type) -> f32 { if t.line > 0.0 { t.line } else { t.size * 1.25 } }
+
+/// What the letter spacing adds to its width.
+fn Type.spread(t: Type, text: str) -> f32 {
+    if t.track == 0.0 { return 0.0 }
+    let (n, at): (f32, u64) = (0.0, 0)
+    while at < text.len() { at = text.next_grapheme(at); n += 1.0 }
+    n * t.track * t.size
+}
+
+fn Type.font(t: Type) -> ui.Font {
+    let first = if t.mono { MONO } else if t.tabular { SANS_TABULAR } else { SANS }
+    ui.Font {
+        face: first + t.weight.index()
+        size_pt: t.size
+        explicit_face: true
+        line_height: t.height()
+        trim_line_height: false
+        align: match t.side { .Left => ui.TextAlign.Left, .Center => ui.TextAlign.Center, .Right => ui.TextAlign.Right }
+    }
+}
+
+fn icon_font(size: f32) -> ui.Font {
+    ui.Font { face: ICONS, size_pt: size, explicit_face: true, align: ui.TextAlign.Center }
+}

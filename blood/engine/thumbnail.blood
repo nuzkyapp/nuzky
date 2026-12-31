@@ -1,0 +1,521 @@
+/// Covers and thumbnails: one frame of the video with the person cut out of it by a mask, an outline around them and text,
+/// some of it behind them. The compositor of preview and export draws them, so the app, an agent's look and the saved file
+/// show the same picture.
+namespace nz.engine.thumbnail
+
+/// YouTube takes thumbnails up to 2 MB.
+pub const MAX_JPEG_BYTES: u64 = 2_097_152
+
+/// The size and modification time of a file, which change when it is saved anew; empty when it cannot be read.
+pub fn file_version(path: str) -> str needs { std.sys.Fs } {
+    if (try nz.engine.files.metadata(path)) is .Ok(stat) { "${stat.len}-${std.num.max(stat.modified.ns, 0)}" } else { "" }
+}
+
+/// The project as a thumbnail's frame is taken from it: the picture as exported, without text tracks and graphics.
+pub fn picture(project: nz.model.Project) -> nz.model.Project {
+    let picture = project.clone()
+    picture.tracks.retain({ track => !(track.kind is .Text) })
+    for track in mut picture.tracks { track.clips.retain({ clip => !(clip.content is .Graphic(_)) }) }
+    picture
+}
+
+/// What a saved cover says it was drawn without, if anything: the effects `names`, and the LUTs of the frame it shows.
+pub fn left_out(project: nz.model.Project, thumbnail: nz.model.Thumbnail, names: [str]) -> Option<str> needs { nz.engine.plugin_effects.Judge } {
+    let shown = picture(project)
+    let at = nz.engine.render.settled(shown, thumbnail.time_us)
+    for track in mut shown.tracks {
+        let ids: Vec<str> = if thumbnail.image is .None { [clip.id.clone() for clip in nz.engine.render.visible_clips(track, at)] } else { [] }
+        track.clips.retain({ clip => ids.contains(clip.id) })
+    }
+    nz.engine.plugin_effects.left_out(project, shown, names)
+}
+
+pub struct RenderedThumbnail {
+    pub width: u32
+    pub height: u32
+    /// Straight RGBA.
+    pub rgba: Vec<u8>
+    /// For each text, the share of it the person covers, 0..1; always 0 for text in front of them.
+    pub hidden: Vec<f32>
+    /// For each text, its corners in thumbnail pixels (top-left, top-right, bottom-right, bottom-left), so the app can select
+    /// and drag it; none for a text that is not drawn.
+    pub bounds: Vec<Option<[[f32; 2]; 4]>>
+    /// Where the frame is drawn in thumbnail pixels: its visible part, and the whole frame before its crop.
+    pub frame_bounds: [[[f32; 2]; 4]; 2]
+    /// The same for each overlay; none for one that is not drawn.
+    pub overlay_bounds: Vec<Option<[[[f32; 2]; 4]; 2]>>
+}
+
+@derive(Copy, Eq, Show) pub enum ImageKind { Png, Jpeg }
+
+/// By the file's extension: `.png`, or `.jpg` and `.jpeg`.
+pub fn ImageKind.of(path: str) -> Option<ImageKind> {
+    let .Some(extension) = nz.engine.files.extension(path) else { return .None }
+    match std.text.ascii_lower_str(extension.to_owned()) { "png" => .Some(.Png), "jpg" | "jpeg" => .Some(.Jpeg), _ => .None }
+}
+
+/// The thumbnail's frame at canvas resolution, as exported without text, or its image: what its mask is made from. It stops
+/// soon after `stop`, even while its video is still decoding.
+pub fn thumbnail_frame(mut r: nz.engine.render.Renderer, project: nz.model.Project, thumbnail: nz.model.Thumbnail, stop: std.sync.Atomic<bool>) -> nz.engine.pictures.Held needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    if thumbnail.image is .Some(id) { return still(mut r, project, id)? }
+    if thumbnail.time_us >= project.duration_us() {
+        fail nz.engine.Error.new("INVALID_RANGE: the thumbnail's frame at ${nz.engine.render.seconds(thumbnail.time_us)} s is past the end of the video; choose its frame again")
+    }
+    let (width, height) = (project.canvas.width, project.canvas.height)
+    held(r.render_until(picture(project), thumbnail.time_us, width, height, .Exact, false, stop)?, width, height)
+}
+
+priv fn held(move data: Vec<u8>, width: u32, height: u32) -> nz.engine.pictures.Held { nz.engine.pictures.Held.new(nz.gpu.Image { width, height, data }, .Sdr) }
+
+/// An image of the project on its own, as it is turned, at its size or the largest the GPU takes.
+pub fn still(mut r: nz.engine.render.Renderer, project: nz.model.Project, asset_id: str) -> nz.engine.pictures.Held needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let most = r.max_texture_dimension()
+    still_within(mut r, project, asset_id, most)?
+}
+
+/// The image no longer on its long side than `max_side` pixels. A file saved anew under the same path gets a new decoder, so
+/// the picture is never an old one.
+pub fn still_within(mut r: nz.engine.render.Renderer, project: nz.model.Project, asset_id: str, max_side: u32) -> nz.engine.pictures.Held needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let .Some(asset) = image_of(project, asset_id) else { fail nz.engine.Error.new("INVALID_ARGUMENTS: $asset_id is not an image of this project") }
+    let (w, h) = (asset.width, asset.height)
+    let most = std.num.min(max_side, r.max_texture_dimension())
+    let k = std.f32.min(most.to_f32() / std.num.max(std.num.max(w, h), 1).to_f32(), 1.0)
+    let (width, height) = (std.num.max((w.to_f32() * k).to_u32(), 1), std.num.max((h.to_f32() * k).to_u32(), 1))
+    let alone = nz.model.Project.new(asset.name)
+    alone.canvas.width = width
+    alone.canvas.height = height
+    alone.assets.push(asset.to_owned())
+    let content = nz.model.edit.media(asset, std.Default.default(), .None)
+    alone.tracks[0].clips.push(nz.model.Clip.new("still:$asset_id:${file_version(asset.path)}", 0, 1_000_000, content))
+    held(r.render(alone, 0, width, height, .Exact, false)?, width, height)
+}
+
+priv fn image_of(project: nz.model.Project, id: str) -> Option<view nz.model.Asset> from { project } {
+    let asset = project.asset(id)?
+    if asset.kind is .Image { .Some(asset) } else { .None }
+}
+
+/// Draws the thumbnail of `project` `width` pixels wide from its frame and, when it needs one, the person's mask: 8-bit alpha
+/// over the frame's pixels.
+pub fn render_thumbnail(
+    mut r: nz.engine.render.Renderer, project: nz.model.Project, thumbnail: nz.model.Thumbnail, frame: nz.engine.pictures.Held, mask: Option<[u8]>, width: u32,
+) -> RenderedThumbnail needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let drawn = try drawn(mut r, project, thumbnail, frame, mask, width)
+    r.forget_footage()
+    drawn?
+}
+
+/// A picture placed as media on the canvas: its size and corners in output pixels.
+@derive(Copy) priv struct Placed { size: (f32, f32), corners: [[f32; 2]; 4] }
+
+/// Scale 1 fits the picture inside the `tw` × `th` thumbnail, drawn `k` output pixels per thumbnail pixel.
+priv fn placed(image: nz.engine.pictures.Shown, t: nz.model.Transform, tw: u32, th: u32, k: f32) -> Placed {
+    let (wide, high) = (tw.to_f32(), th.to_f32())
+    let fit = std.f32.min(wide / image.width.to_f32(), high / image.height.to_f32())
+    let size = (image.width.to_f32() * fit * t.scale * k, image.height.to_f32() * fit * t.scale * k)
+    Placed { size, corners: nz.model.render.quad(t, size, wide, high, k) }
+}
+
+/// How many pixels of the picture the CPU averages into one before it reaches the GPU drawn `size` output pixels large, so
+/// one drawn much smaller than it is does not alias.
+priv fn step_of(image: nz.engine.pictures.Shown, size: (f32, f32)) -> u64 { std.f32.max(std.f32.floor(image.width.to_f32() / size.0), 1.0).to_u64() }
+
+/// A picture drawn on `corners`, showing the part `rect` (left, top, right and bottom in 0..1) of it.
+priv fn layer(image: nz.engine.pictures.Shown, corners: [[f32; 2]; 4], opacity: f32, rect: [f32; 4]) -> nz.engine.gpu.Layer {
+    let layer = nz.engine.render.solid(.Some(image), 0, 0)
+    layer.corners = corners
+    layer.opacity = opacity
+    if !nz.engine.render.is_whole(rect) { layer.mask = .Some(nz.engine.gpu.Mask.plain(rect, 0.0)) }
+    layer
+}
+
+priv fn unscaled(q: [[f32; 2]; 4], k: f32) -> [[f32; 2]; 4] {
+    [[q[0][0] / k, q[0][1] / k], [q[1][0] / k, q[1][1] / k], [q[2][0] / k, q[2][1] / k], [q[3][0] / k, q[3][1] / k]]
+}
+
+/// A picture made from the pixels of another, kept until the thumbnail is drawn.
+priv fn made(mut r: nz.engine.render.Renderer, from_: nz.engine.pictures.Shown, make: (nz.gpu.Image) -> nz.gpu.Image) -> nz.engine.pictures.Shown fails { nz.engine.Error } {
+    let .Some(image) = r.pictures.with(from_, make) else { fail nz.engine.Error.new("A picture was let go before its thumbnail was drawn") }
+    r.pictures.keep(nz.engine.pictures.Held.new(image, .Sdr))
+}
+
+priv fn shrunk(mut r: nz.engine.render.Renderer, image: nz.engine.pictures.Shown, step: u64) -> nz.engine.pictures.Shown fails { nz.engine.Error } {
+    if step <= 1 { image } else { made(mut r, image, { pixels => shrink(pixels, step) })? }
+}
+
+priv fn drawn(
+    mut r: nz.engine.render.Renderer, project: nz.model.Project, thumbnail: nz.model.Thumbnail, given: nz.engine.pictures.Held, mask: Option<[u8]>, width: u32,
+) -> RenderedThumbnail needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let (tw, th) = thumbnail.format.size()
+    let frame = given.shown
+    if width < 16 || width > tw { fail nz.engine.Error.new("A thumbnail is 16 to $tw pixels wide") }
+    if mask is .Some(alpha) {
+        if alpha.len != frame.width.to_u64() * frame.height.to_u64() { fail nz.engine.Error.new("The mask does not fit the frame") }
+    } else if thumbnail.needs_mask() {
+        fail nz.engine.Error.new("This thumbnail needs the person's mask")
+    }
+    let height = ((width.to_u64() * th.to_u64() + tw.to_u64() / 2) / tw.to_u64()).to_u32()
+    let k = width.to_f32() / tw.to_f32()
+    let background = thumbnail.background
+    let canvas = nz.model.Canvas { width: tw, height: th, fps: 30, background: background.color.clone() }
+
+    let _ = r.pictures.keep(given.share())
+    let t = thumbnail.frame
+    let Placed { size: frame_size, corners } = placed(frame, t, tw, th, k)
+    let rect = nz.model.Crop.visible(t.crop)
+    let frame_step = step_of(frame, frame_size)
+    let picture = shrunk(mut r, frame, frame_step)?
+
+    let texts: Vec<Option<nz.engine.gpu.Layer>> = []
+    let bounds: Vec<Option<[[f32; 2]; 4]>> = []
+    for text in thumbnail.texts {
+        let t = text.transform
+        if t.opacity <= 0.0 || t.scale <= 0.0 {
+            texts.push(.None)
+            bounds.push(.None)
+            continue
+        }
+        let style = text.style.bounded(canvas)
+        let raster = nz.engine.clamped(k * t.scale, 0.01, nz.engine.render.MAX_TEXT_SCALE)
+        let wrap = style.max_width ?? tw.to_f32() * 0.9
+        let drawn = r.texts.render(text.text, style, raster, wrap * raster)
+        let size = (drawn.width.to_f32() / drawn.scale * t.scale * k, drawn.height.to_f32() / drawn.scale * t.scale * k)
+        let corners = nz.model.render.quad(t, size, tw.to_f32(), th.to_f32(), k)
+        bounds.push(.Some(unscaled(corners, k)))
+        let .Some(image) = r.lettering(drawn) else { fail nz.engine.Error.new("Cannot draw a text of the thumbnail") }
+        texts.push(.Some(layer(image, corners, t.opacity, nz.model.Crop.visible(t.crop))))
+    }
+
+    r.lettered.retain({ _, kept => texts.find_index({ one => one is .Some(text) && text.image is .Some(image) && image.id == kept.id }) is .Some(_) })
+    r.keep_pictures(project)
+    let overlays: Vec<nz.engine.gpu.Layer> = []
+    let overlay_bounds: Vec<Option<[[[f32; 2]; 4]; 2]>> = []
+    for overlay in thumbnail.overlays {
+        let t = overlay.transform
+        if t.opacity <= 0.0 || t.scale <= 0.0 {
+            overlay_bounds.push(.None)
+            continue
+        }
+        let .Some(asset) = image_of(project, overlay.asset_id) else {
+            fail nz.engine.Error.new("INVALID_PROJECT: an image on the thumbnail is not an image of this project")
+        }
+        let .Some(image) = r.picture(asset) else { fail nz.engine.Error.new("Cannot decode ${asset.name}, an image on the cover") }
+        let own = placed(image, t, tw, th, k)
+        let rect = nz.model.Crop.visible(t.crop)
+        overlay_bounds.push(.Some([unscaled(nz.model.render.sub_quad(own.corners, rect), k), unscaled(own.corners, k)]))
+        overlays.push(layer(shrunk(mut r, image, step_of(image, own.size))?, own.corners, t.opacity, rect))
+    }
+
+    let draws: Vec<nz.engine.gpu.Draw> = []
+    if background.picture {
+        // The frame as placed, enlarged about the middle of its visible part until it covers the thumbnail.
+        let shown = nz.model.render.sub_quad(corners, rect)
+        let centre: [f32; 2] = [(shown[0][0] + shown[2][0]) / 2.0, (shown[0][1] + shown[2][1]) / 2.0]
+        let enlarge = cover_scale(centre, (frame_size.0 * (rect[2] - rect[0]), frame_size.1 * (rect[3] - rect[1])), t.rotation, width.to_f32(), height.to_f32())
+        let enlarged = corners
+        for i in 0..4u64 { enlarged[i] = [centre[0] + (corners[i][0] - centre[0]) * enlarge, centre[1] + (corners[i][1] - centre[1]) * enlarge] }
+        let image = picture
+        if background.blur > 0.0 {
+            let radius = std.f32.round(1.0 + nz.engine.clamped(background.blur, 0.0, 1.0) * (nz.engine.render.BACKGROUND_MAX_RADIUS - 1.0)).to_u64()
+            image = made(mut r, picture, { pixels => nz.engine.render.small_image(pixels, radius) })?
+        }
+        draws.push(.Layer(layer(image, enlarged, 1.0, rect)))
+    }
+    if background.dim > 0.0 {
+        let dim = nz.engine.render.solid(.Some(r.solids[1]), width, height)
+        dim.opacity = nz.engine.clamped(background.dim, 0.0, 1.0)
+        draws.push(.Layer(dim))
+    }
+    for i in 0..texts.len() { if thumbnail.texts[i].behind && texts[i] is .Some(text) { draws.push(.Layer(text.clone())) } }
+    let hidden = Vec.filled<f32>(texts.len(), 0.0)
+    if mask is .Some(alpha) {
+        let small = shrink_alpha(alpha, frame.width.to_u64(), frame.height.to_u64(), frame_step)
+        let person = made(mut r, picture, { pixels => cut_out(pixels, small) })?
+        draws.push(.Layer(layer(person, corners, t.opacity, rect)))
+        if thumbnail.outline is .Some(_) || thumbnail.texts.find_index({ text => text.behind }) is .Some(_) {
+            let covered = coverage(alpha, (frame.width.to_u64(), frame.height.to_u64()), corners, rect, width.to_u64(), height.to_u64())
+            if thumbnail.outline is .Some(outline) {
+                let ring = ring(covered, width, height, outline.width * k, nz.model.parse_color(outline.color))
+                draws.push(.Layer(nz.engine.render.solid(.Some(r.pictures.keep(nz.engine.pictures.Held.new(ring, .Sdr))), width, height)))
+            }
+            for i in 0..texts.len() {
+                if thumbnail.texts[i].behind && texts[i] is .Some(text) && text.image is .Some(image) {
+                    let share = r.pictures.with(image, { pixels => hidden_share(text, pixels, covered, width.to_u64(), height.to_u64()) }) ?? 0.0
+                    hidden[i] = share * t.opacity
+                }
+            }
+        }
+    } else {
+        draws.push(.Layer(layer(picture, corners, t.opacity, rect)))
+    }
+    for overlay in overlays { draws.push(.Layer(overlay.clone())) }
+    for i in 0..texts.len() { if !thumbnail.texts[i].behind && texts[i] is .Some(text) { draws.push(.Layer(text.clone())) } }
+    let rgba = r.gpu.render(width, height, nz.model.parse_color(background.color), draws, r.pictures)?
+    let frame_bounds = [unscaled(nz.model.render.sub_quad(corners, rect), k), unscaled(corners, k)]
+    RenderedThumbnail { width, height, rgba, hidden, bounds, frame_bounds, overlay_bounds }
+}
+
+/// How much the visible part of the frame, `size` output pixels around `centre` and turned by `rotation` degrees clockwise,
+/// must grow about its centre to cover a `w` × `h` picture: at least 1.
+priv fn cover_scale(centre: [f32; 2], size: (f32, f32), rotation: f32, w: f32, h: f32) -> f32 {
+    let (sin, cos) = nz.model.to_radians(rotation).sin_cos()
+    let need: f32 = 1.0
+    let corners: [[f32; 2]; 4] = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]
+    for corner in corners {
+        // Each corner of the picture in the frame's own, unturned directions.
+        let (dx, dy) = (corner[0] - centre[0], corner[1] - centre[1])
+        need = std.f32.max(need, std.f32.max(2.0 * (dx * cos + dy * sin).abs() / size.0, 2.0 * (dy * cos - dx * sin).abs() / size.1))
+    }
+    if need.is_finite() { std.f32.min(need, 1e4) } else { 1.0 }
+}
+
+/// Averages `step` × `step` blocks; the GPU's bilinear filter then only has to shrink by less than two. Colour is weighted by
+/// alpha, so the transparent pixels around a logo do not darken its edge; opaque blocks average as plainly.
+fn shrink(image: nz.gpu.Image, step: u64) -> nz.gpu.Image {
+    if step <= 1 { return image.clone() }
+    let (sw, sh) = (image.width.to_u64(), image.height.to_u64())
+    let (w, h) = ((sw + step - 1) / step, (sh + step - 1) / step)
+    let pixels = image.data.view_of()
+    let data = std.Vec.zeroed_u8(w * h * 4)
+    for y in 0..h {
+        for x in 0..w {
+            let (red, green, blue, alpha): (u64, u64, u64, u64) = (0, 0, 0, 0)
+            let count: u64 = 0
+            for sy in y * step..std.num.min((y + 1) * step, sh) {
+                for sx in x * step..std.num.min((x + 1) * step, sw) {
+                    let i = (sy * sw + sx) * 4
+                    let a = pixels[i + 3].to_u64()
+                    red += pixels[i].to_u64() * a
+                    green += pixels[i + 1].to_u64() * a
+                    blue += pixels[i + 2].to_u64() * a
+                    alpha += a
+                    count += 1
+                }
+            }
+            let to = (y * w + x) * 4
+            if alpha > 0 {
+                data[to] = ((red + alpha / 2) / alpha).to_u8()
+                data[to + 1] = ((green + alpha / 2) / alpha).to_u8()
+                data[to + 2] = ((blue + alpha / 2) / alpha).to_u8()
+            }
+            data[to + 3] = ((alpha + count / 2) / count).to_u8()
+        }
+    }
+    nz.gpu.Image { width: w.to_u32(), height: h.to_u32(), data }
+}
+
+/// The mask shrunk like the frame by `shrink`.
+priv fn shrink_alpha(mask: [u8], width: u64, height: u64, step: u64) -> Vec<u8> {
+    if step <= 1 { return mask.to_vec() }
+    let (w, h) = ((width + step - 1) / step, (height + step - 1) / step)
+    let out = std.Vec.zeroed_u8(w * h)
+    for y in 0..h {
+        for x in 0..w {
+            let (sum, count): (u64, u64) = (0, 0)
+            for sy in y * step..std.num.min((y + 1) * step, height) {
+                for sx in x * step..std.num.min((x + 1) * step, width) {
+                    sum += mask[sy * width + sx].to_u64()
+                    count += 1
+                }
+            }
+            out[y * w + x] = ((sum + count / 2) / count).to_u8()
+        }
+    }
+    out
+}
+
+/// The frame with the mask as its alpha.
+priv fn cut_out(frame: nz.gpu.Image, alpha: [u8]) -> nz.gpu.Image {
+    let out = frame.clone()
+    for i in 0..std.num.min(alpha.len, out.data.len() / 4) { out.data[i * 4 + 3] = alpha[i] }
+    out
+}
+
+priv fn alpha_at(mask: [u8], w: i64, h: i64, x: i64, y: i64) -> f32 {
+    if x < 0 || y < 0 || x >= w || y >= h { 0.0 } else { mask[(y * w + x).to_u64()].to_f32() / 255.0 }
+}
+
+/// How much of each output pixel the person covers, 0..1: the mask through the frame's placement and crop. Pixels outside the
+/// visible part of the frame are -1.
+priv fn coverage(mask: [u8], size: (u64, u64), corners: [[f32; 2]; 4], rect: [f32; 4], w: u64, h: u64) -> Vec<f32> {
+    let (tl, tr, bl) = (corners[0], corners[1], corners[3])
+    let (ax, ay, bx, by) = (tr[0] - tl[0], tr[1] - tl[1], bl[0] - tl[0], bl[1] - tl[1])
+    let det = ax * by - ay * bx
+    let out = Vec.filled<f32>(w * h, -1.0)
+    if det.abs() < 1e-6 { return out }
+    let (mw, mh) = (size.0.to_i64(), size.1.to_i64())
+    for y in 0..h {
+        for x in 0..w {
+            let (px, py) = (x.to_f32() + 0.5 - tl[0], y.to_f32() + 0.5 - tl[1])
+            let (u, v) = ((px * by - py * bx) / det, (ax * py - ay * px) / det)
+            if u < rect[0] || u >= rect[2] || v < rect[1] || v >= rect[3] { continue }
+            let (fx, fy) = (u * mw.to_f32() - 0.5, v * mh.to_f32() - 0.5)
+            let (left, top) = (std.f32.floor(fx), std.f32.floor(fy))
+            let (dx, dy) = (fx - left, fy - top)
+            let (x0, y0) = (left.to_i64(), top.to_i64())
+            let upper = alpha_at(mask, mw, mh, x0, y0) * (1.0 - dx) + alpha_at(mask, mw, mh, x0 + 1, y0) * dx
+            let lower = alpha_at(mask, mw, mh, x0, y0 + 1) * (1.0 - dx) + alpha_at(mask, mw, mh, x0 + 1, y0 + 1) * dx
+            out[y * w + x] = upper * (1.0 - dy) + lower * dy
+        }
+    }
+    out
+}
+
+/// The outline: a band `width` pixels wide around the person, with a smooth outer edge, left out where the person is, so it
+/// can go over them, and outside the frame, which cuts it like the person.
+priv fn ring(coverage: [f32], w: u32, h: u32, width: f32, color: [f32; 4]) -> nz.gpu.Image {
+    let distance = distance_to_person(coverage, w.to_u64(), h.to_u64())
+    let rgb: [u8; 3] = [level(color[0]), level(color[1]), level(color[2])]
+    let data = std.Vec.zeroed_u8(coverage.len * 4)
+    for i in 0..coverage.len {
+        let c = coverage[i]
+        let band = if c < 0.0 { 0.0 } else { nz.engine.clamped(width + 0.5 - distance[i], 0.0, 1.0) * (1.0 - c) }
+        data[i * 4] = rgb[0]
+        data[i * 4 + 1] = rgb[1]
+        data[i * 4 + 2] = rgb[2]
+        data[i * 4 + 3] = level(band * color[3])
+    }
+    nz.gpu.Image { width: w, height: h, data }
+}
+
+priv fn level(share: f32) -> u8 { std.f32.round(share * 255.0).to_u8() }
+
+priv const FAR: f32 = 1e12
+
+/// Euclidean distance in pixels from each pixel to the nearest one mostly covered by the person (Felzenszwalb and
+/// Huttenlocher's transform, a column pass then a row pass).
+priv fn distance_to_person(coverage: [f32], w: u64, h: u64) -> Vec<f32> {
+    let squared: Vec<f32> = [if c >= 0.5 { 0.0 } else { FAR } for c in coverage]
+    let long = std.num.max(w, h)
+    let line = Vec.filled<f32>(long, 0.0)
+    let out = Vec.filled<f32>(long, 0.0)
+    let parabolas = Parabolas { vertex: Vec.filled<u64>(long, 0), start: Vec.filled<f32>(long + 1, 0.0) }
+    for x in 0..w {
+        for y in 0..h { line[y] = squared[y * w + x] }
+        parabolas.transform(line, h, mut out)
+        for y in 0..h { squared[y * w + x] = out[y] }
+    }
+    for y in 0..h {
+        for x in 0..w { line[x] = squared[y * w + x] }
+        parabolas.transform(line, w, mut out)
+        for x in 0..w { squared[y * w + x] = std.f32.sqrt(out[x]) }
+    }
+    squared
+}
+
+/// Parabolas of the lower envelope of a line, by their vertex, and where each starts.
+priv struct Parabolas { vertex: Vec<u64>, start: Vec<f32> }
+
+/// Where the parabolas of `q` and `p` cross.
+priv fn cross(f: [f32], q: u64, p: u64) -> f32 {
+    ((f[q] + (q * q).to_f32()) - (f[p] + (p * p).to_f32())) / (2.0 * q.to_f32() - 2.0 * p.to_f32())
+}
+
+/// The squared distance transform of the first `n` of a line: for each point the least `f(q) + (p - q)²`.
+priv fn Parabolas.transform(mut s: Parabolas, f: [f32], n: u64, mut out: Vec<f32>) {
+    let k: u64 = 0
+    s.vertex[0] = 0
+    s.start[0] = std.f32.NEG_INFINITY
+    s.start[1] = std.f32.INFINITY
+    for q in 1..std.num.max(n, 1) {
+        let at = cross(f, q, s.vertex[k])
+        while at <= s.start[k] {
+            k -= 1
+            at = cross(f, q, s.vertex[k])
+        }
+        k += 1
+        s.vertex[k] = q
+        s.start[k] = at
+        s.start[k + 1] = std.f32.INFINITY
+    }
+    k = 0
+    for q in 0..n {
+        while s.start[k + 1] < q.to_f32() { k += 1 }
+        let d = q.to_f32() - s.vertex[k].to_f32()
+        out[q] = d * d + f[s.vertex[k]]
+    }
+}
+
+/// The share of a text layer's ink, by alpha, over pixels the person covers.
+priv fn hidden_share(layer: nz.engine.gpu.Layer, image: nz.gpu.Image, coverage: [f32], w: u64, h: u64) -> f32 {
+    let (tl, tr, bl) = (layer.corners[0], layer.corners[1], layer.corners[3])
+    let rect: [f32; 4] = if layer.mask is .Some(mask) { mask.rect } else { nz.engine.render.WHOLE }
+    let (ink, covered) = (0.0f64, 0.0f64)
+    let (iw, ih) = (image.width.to_u64(), image.height.to_u64())
+    for y in 0..ih {
+        let v = (y.to_f32() + 0.5) / ih.to_f32()
+        for x in 0..iw {
+            let a = image.data[(y * iw + x) * 4 + 3]
+            let u = (x.to_f32() + 0.5) / iw.to_f32()
+            if a == 0 || u < rect[0] || u >= rect[2] || v < rect[1] || v >= rect[3] { continue }
+            let own = a.to_f64() / 255.0
+            ink += own
+            let px = tl[0] + u * (tr[0] - tl[0]) + v * (bl[0] - tl[0])
+            let py = tl[1] + u * (tr[1] - tl[1]) + v * (bl[1] - tl[1])
+            if px >= 0.0 && py >= 0.0 && px.to_u64() < w && py.to_u64() < h { covered += own * std.f32.max(coverage[py.to_u64() * w + px.to_u64()], 0.0).to_f64() }
+        }
+    }
+    if ink > 0.0 { (covered / ink).to_f32() } else { 0.0 }
+}
+
+/// PNG, or JPEG at the best quality that stays under `MAX_JPEG_BYTES`.
+pub fn encode(rendered: RenderedThumbnail, kind: ImageKind) -> Vec<u8> needs { nz.ff.Ff } fails { nz.engine.Error } { encode_rgba(rendered.rgba, rendered.width, rendered.height, kind)? }
+
+/// `encode` for plain pixels.
+pub fn encode_rgba(rgba: [u8], w: u32, h: u32, kind: ImageKind) -> Vec<u8> needs { nz.ff.Ff } fails { nz.engine.Error } {
+    if kind is .Png { return nz.engine.enhance.png(rgba, w, h)? }
+    for quality in [2i32, 3, 4, 6, 9, 13, 20, 31] {
+        let bytes = jpeg(rgba, w, h, quality)?
+        if bytes.len() <= MAX_JPEG_BYTES { return bytes }
+    }
+    fail nz.engine.Error.new("The JPEG stays over 2 MB even at the lowest quality")
+}
+
+/// FFmpeg's own JPEG encoder at `quality` (2 best, 31 smallest), full-range BT.601 as JPEG files are read.
+pub fn jpeg(rgba: [u8], w: u32, h: u32, quality: i32) -> Vec<u8> needs { nz.ff.Ff } fails { nz.engine.Error } {
+    match try encoded(rgba, w, h, quality) { .Ok(bytes) => bytes, .Err(e) => fail nz.engine.Error.from_ff(e).within("Encoding the JPEG") }
+}
+
+priv fn encoded(rgba: [u8], w: u32, h: u32, quality: i32) -> Vec<u8> needs { nz.ff.Ff } fails { nz.ff.Error } {
+    let colors = nz.ff.Colors { matrix: nz.ff.color.BT470BG, primaries: nz.ff.color.UNSPECIFIED, transfer: nz.ff.color.UNSPECIFIED, range: nz.ff.color.FULL }
+    let encoder = nz.ff.Encoder.video(.{
+        name: "mjpeg", width: w, height: h, format: "yuv420p", time_base: .{ num: 1, den: 1 }, frame_rate: .{ num: 0, den: 1 }, colors, quality: .Some(quality),
+    })?
+    defer nz.ff.Encoder.close(move encoder)
+    let source = nz.ff.Frame.video("rgba", w, h)?
+    defer nz.ff.Frame.close(move source)
+    nz.ff.Frame.write_plane(mut source, 0, rgba)
+    let scaler = nz.ff.Scaler.new(.{
+        from_format: "rgba", from_size: (w, h), to_format: "yuv420p", to_size: (w, h), flags: nz.ff.scale.BICUBIC, threads: 1,
+        from_space: (nz.ff.space.DEFAULT, true), to_space: (nz.ff.space.ITU601, true),
+    })?
+    defer nz.ff.Scaler.close(move scaler)
+    let yuv = nz.ff.Frame.video("yuv420p", w, h)?
+    defer nz.ff.Frame.close(move yuv)
+    nz.ff.Scaler.run(mut scaler, source, mut yuv)?
+    nz.ff.Frame.set_colors(mut yuv, colors)
+    nz.ff.Frame.set_pts(mut yuv, 0)
+    nz.ff.Frame.set_quality(mut yuv, quality)
+    let _ = nz.ff.Encoder.send(mut encoder, .Some(yuv))?
+    let _ = nz.ff.Encoder.send(mut encoder, .None)?
+    let packet = nz.ff.Packet.new()?
+    defer nz.ff.Packet.close(move packet)
+    let _ = nz.ff.Encoder.receive(mut encoder, mut packet)?
+    packet.bytes()
+}
+
+/// Writes `bytes` beside `out` as a `.nuzky-part-*` file and moves it into place, refusing an existing file unless
+/// `replace_existing`.
+pub fn save(out: str, bytes: [u8], replace_existing: bool, cancel: std.sync.Atomic<bool>) needs { nz.engine.export.Writing } fails { nz.engine.Error } {
+    let part = nz.engine.files.beside(out, ".nuzky-part-${nz.engine.new_id()?}${nz.engine.new_id()?}.part")
+    errdefer nz.engine.files.discard(part)
+    write_new(part, bytes) catch { e => fail nz.engine.export.not_written(out, e, "Cannot write beside $out") }
+    nz.engine.export.publish(part, out, replace_existing, cancel)?
+}
+
+priv fn write_new(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file: std.os.Fd = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, bytes)?
+    std.sys.Fs.sync(file, .Stable)?
+}

@@ -1,0 +1,338 @@
+/// The Fourier transform of real sound, fastest for lengths made of 2, 3 and 5.
+namespace nz.engine.fft
+
+/// The lower half of a transform and its middle: `length / 2 + 1` values.
+struct Spectrum { re: Vec<f32>, im: Vec<f32> }
+
+fn Spectrum.new(bins: u64) -> Spectrum { Spectrum { re: std.Vec.filled<f32>(bins, 0.0), im: std.Vec.filled<f32>(bins, 0.0) } }
+
+fn Spectrum.clear(mut s: Spectrum) {
+    std.slice.fill(mut s.re.view_of_mut(), 0.0)
+    std.slice.fill(mut s.im.view_of_mut(), 0.0)
+}
+
+/// Every value times the level of its place.
+fn Spectrum.scale(mut s: Spectrum, levels: [f32]) {
+    times(mut s.re.view_of_mut(), levels)
+    times(mut s.im.view_of_mut(), levels)
+}
+
+/// `values` times `levels`, one by one.
+fn times(mut values: [f32], levels: [f32]) {
+    let n = std.num.min(values.len(), levels.len())
+    let i: u64 = 0
+    while i + 4 <= n {
+        std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(values, i) * std.simd.f32x4.load_slice(levels, i), mut values, i)
+        i += 4
+    }
+    while i < n {
+        values[i] *= levels[i]
+        i += 1
+    }
+}
+
+/// Adds the product of `a` and `b` to `s`.
+fn Spectrum.add_product(mut s: Spectrum, a: Spectrum, b: Spectrum) {
+    let n = s.re.len()
+    let (ar, ai, br, bi): ([f32], [f32], [f32], [f32]) = (a.re.view_of(), a.im.view_of(), b.re.view_of(), b.im.view_of())
+    let re = s.re.view_of_mut()
+    let im = s.im.view_of_mut()
+    let i: u64 = 0
+    while i + 4 <= n {
+        let (xr, xi) = (std.simd.f32x4.load_slice(ar, i), std.simd.f32x4.load_slice(ai, i))
+        let (yr, yi) = (std.simd.f32x4.load_slice(br, i), std.simd.f32x4.load_slice(bi, i))
+        std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(re, i) + (xr * yr - xi * yi), mut re, i)
+        std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(im, i) + (xr * yi + xi * yr), mut im, i)
+        i += 4
+    }
+    while i < n {
+        re[i] += ar[i] * br[i] - ai[i] * bi[i]
+        im[i] += ar[i] * bi[i] + ai[i] * br[i]
+        i += 1
+    }
+}
+
+/// One pass over the sound: `radix` parts of `length` values become one, for `stride` transforms side by side. `re` and
+/// `im` turn the parts after the first, one part after another; `roots` are the turns of a radix without a pass of its own.
+priv struct Stage { radix: u64, length: u64, stride: u64, re: Vec<f32>, im: Vec<f32>, roots: Vec<(f32, f32)> = [] }
+
+/// A transform of one length, both ways, with the room it works in.
+struct Fft {
+    length: u64,
+    priv stages: Vec<Stage>,
+    /// Turns the transform of half the length into the one of the real sound.
+    priv turn_re: Vec<f32>,
+    priv turn_im: Vec<f32>,
+    priv ar: Vec<f32>,
+    priv ai: Vec<f32>,
+    priv br: Vec<f32>,
+    priv bi: Vec<f32>,
+}
+
+/// `length` is a multiple of 8. A prime factor over 5 takes as many steps as its square.
+fn Fft.new(length: u64) -> Fft requires length > 0 && length % 8 == 0 {
+    let half = length / 2
+    let stages: Vec<Stage> = []
+    let (left, stride) = (half, 1u64)
+    while left > 1 {
+        let radix: u64 = if left % 4 == 0 { 4 } else if left % 2 == 0 { 2 } else { odd_factor(left) }
+        let part = left / radix
+        let (re, im) = (std.Vec.with_capacity<f32>(part * (radix - 1)), std.Vec.with_capacity<f32>(part * (radix - 1)))
+        for j in 1..radix {
+            for p in 0..part {
+                let (sin, cos) = std.f64.sin_cos(-std.f64.TAU * (p * j).to_f64() / left.to_f64())
+                re.push(cos.to_f32())
+                im.push(sin.to_f32())
+            }
+        }
+        let roots: Vec<(f32, f32)> = []
+        if radix > 5 {
+            for k in 0..radix {
+                let (sin, cos) = std.f64.sin_cos(-std.f64.TAU * k.to_f64() / radix.to_f64())
+                roots.push((cos.to_f32(), sin.to_f32()))
+            }
+        }
+        stages.push(Stage { radix, length: part, stride, re, im, roots })
+        left = part
+        stride *= radix
+    }
+    let (turn_re, turn_im) = (std.Vec.with_capacity<f32>(half + 1), std.Vec.with_capacity<f32>(half + 1))
+    for k in 0..=half {
+        let (sin, cos) = std.f64.sin_cos(-std.f64.TAU * k.to_f64() / length.to_f64())
+        turn_re.push(cos.to_f32())
+        turn_im.push(sin.to_f32())
+    }
+    let room = std.Vec.filled<f32>(half, 0.0)
+    Fft { length, stages, turn_re, turn_im, ar: room.clone(), ai: room.clone(), br: room.clone(), bi: room }
+}
+
+priv fn odd_factor(n: u64) -> u64 {
+    let factor: u64 = 3
+    while factor * factor <= n {
+        if n % factor == 0 { return factor }
+        factor += 2
+    }
+    n
+}
+
+fn Fft.bins(f: Fft) -> u64 { f.length / 2 + 1 }
+
+/// The transform of `signal`, which is as long as the plan, not scaled.
+fn Fft.forward(mut f: Fft, signal: [f32], mut out: Spectrum) requires signal.len() == f.length && out.re.len() == f.length / 2 + 1 {
+    let half = f.length / 2
+    for k in 0..half {
+        f.ar[k] = signal[2 * k]
+        f.ai[k] = signal[2 * k + 1]
+    }
+    f.run(false)
+    let (zr, zi): ([f32], [f32]) = (f.ar.view_of(), f.ai.view_of())
+    let (wr, wi): ([f32], [f32]) = (f.turn_re.view_of(), f.turn_im.view_of())
+    out.re[0] = zr[0] + zi[0]
+    out.im[0] = 0.0
+    out.re[half] = zr[0] - zi[0]
+    out.im[half] = 0.0
+    for k in 1..half / 2 + 1 {
+        let m = half - k
+        let (er, ei) = ((zr[k] + zr[m]) * 0.5, (zi[k] - zi[m]) * 0.5)
+        let (dr, di) = ((zi[k] + zi[m]) * 0.5, (zr[m] - zr[k]) * 0.5)
+        let (tr, ti) = (dr * wr[k] - di * wi[k], dr * wi[k] + di * wr[k])
+        out.re[k] = er + tr
+        out.im[k] = ei + ti
+        out.re[m] = er - tr
+        out.im[m] = ti - ei
+    }
+}
+
+/// The signal of `spectrum`, `length` times as loud as it was before `forward`. The parts of the first and the last value
+/// that no real sound has are passed over.
+fn Fft.inverse(mut f: Fft, spectrum: Spectrum, mut out: [f32]) requires out.len() == f.length && spectrum.re.len() == f.length / 2 + 1 {
+    let half = f.length / 2
+    let (xr, xi): ([f32], [f32]) = (spectrum.re.view_of(), spectrum.im.view_of())
+    f.ar[0] = xr[0] + xr[half]
+    f.ai[0] = xr[0] - xr[half]
+    for k in 1..half / 2 + 1 {
+        let m = half - k
+        let (wr, wi) = (f.turn_re[k], f.turn_im[k])
+        let (er, ei) = (xr[k] + xr[m], xi[k] - xi[m])
+        let (dr, di) = (xr[k] - xr[m], xi[k] + xi[m])
+        let (tr, ti) = (di * wr - dr * wi, dr * wr + di * wi)
+        f.ar[k] = er - tr
+        f.ai[k] = ei + ti
+        f.ar[m] = er + tr
+        f.ai[m] = ti - ei
+    }
+    f.run(true)
+    for k in 0..half {
+        out[2 * k] = f.ar[k]
+        out[2 * k + 1] = f.ai[k]
+    }
+}
+
+/// The complex transform of `ar` and `ai` in place; backwards it is the same with both swapped.
+priv fn Fft.run(mut f: Fft, back: bool) {
+    if back { std.mem.swap(mut f.ar, mut f.ai) }
+    for i in 0..f.stages.len() {
+        pass(f.stages[i], f.ar, f.ai, mut f.br.view_of_mut(), mut f.bi.view_of_mut())
+        std.mem.swap(mut f.ar, mut f.br)
+        std.mem.swap(mut f.ai, mut f.bi)
+    }
+    if back { std.mem.swap(mut f.ar, mut f.ai) }
+}
+
+priv fn pass(s: Stage, xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32]) {
+    match s.radix {
+        4 => if s.stride == 1 { first_four(s, xr, xi, mut yr, mut yi) } else { four(s, xr, xi, mut yr, mut yi) }
+        2 => two(s, xr, xi, mut yr, mut yi)
+        3 => three(s, xr, xi, mut yr, mut yi)
+        5 => five(s, xr, xi, mut yr, mut yi)
+        _ => other(s, xr, xi, mut yr, mut yi)
+    }
+}
+
+/// Four values side by side.
+@derive(Copy) priv struct Lanes { re: simd<f32, 4>, im: simd<f32, 4> }
+
+@inline(always) priv fn load(xr: [f32], xi: [f32], at: u64) -> Lanes { Lanes { re: std.simd.f32x4.load_slice(xr, at), im: std.simd.f32x4.load_slice(xi, at) } }
+@inline(always) priv fn store(v: Lanes, mut yr: [f32], mut yi: [f32], at: u64) {
+    std.simd.f32x4.store_slice(v.re, mut yr, at)
+    std.simd.f32x4.store_slice(v.im, mut yi, at)
+}
+@inline(always) priv fn plus(a: Lanes, b: Lanes) -> Lanes { Lanes { re: a.re + b.re, im: a.im + b.im } }
+@inline(always) priv fn minus(a: Lanes, b: Lanes) -> Lanes { Lanes { re: a.re - b.re, im: a.im - b.im } }
+@inline(always) priv fn turned(a: Lanes, w: Lanes) -> Lanes { Lanes { re: a.re * w.re - a.im * w.im, im: a.re * w.im + a.im * w.re } }
+@inline(always) priv fn scaled(a: Lanes, by: f32) -> Lanes {
+    let k = std.simd.f32x4.splat(by)
+    Lanes { re: a.re * k, im: a.im * k }
+}
+/// `a` minus i times `b`, and plus.
+@inline(always) priv fn aside(a: Lanes, b: Lanes) -> (Lanes, Lanes) {
+    (Lanes { re: a.re + b.im, im: a.im - b.re }, Lanes { re: a.re - b.im, im: a.im + b.re })
+}
+@inline(always) priv fn twiddle(s: Stage, at: u64) -> Lanes { Lanes { re: std.simd.f32x4.splat(s.re[at]), im: std.simd.f32x4.splat(s.im[at]) } }
+
+priv fn first_four(s: Stage, xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32]) {
+    let n = s.length
+    for p in 0..n {
+        let (ar, ai, br, bi) = (xr[p], xi[p], xr[p + n], xi[p + n])
+        let (cr, ci, dr, di) = (xr[p + 2 * n], xi[p + 2 * n], xr[p + 3 * n], xi[p + 3 * n])
+        let (sr, si, tr, ti) = (ar + cr, ai + ci, ar - cr, ai - ci)
+        let (ur, ui, vr, vi) = (br + dr, bi + di, br - dr, bi - di)
+        yr[4 * p] = sr + ur
+        yi[4 * p] = si + ui
+        let (pr, pi, qr, qi, rr, ri) = (tr + vi, ti - vr, sr - ur, si - ui, tr - vi, ti + vr)
+        let (ar1, ai1, ar2, ai2, ar3, ai3) = (s.re[p], s.im[p], s.re[p + n], s.im[p + n], s.re[p + 2 * n], s.im[p + 2 * n])
+        yr[4 * p + 1] = pr * ar1 - pi * ai1
+        yi[4 * p + 1] = pr * ai1 + pi * ar1
+        yr[4 * p + 2] = qr * ar2 - qi * ai2
+        yi[4 * p + 2] = qr * ai2 + qi * ar2
+        yr[4 * p + 3] = rr * ar3 - ri * ai3
+        yi[4 * p + 3] = rr * ai3 + ri * ar3
+    }
+}
+
+priv fn four(s: Stage, xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32]) {
+    let (n, stride) = (s.length, s.stride)
+    for p in 0..n {
+        let (w1, w2, w3) = (twiddle(s, p), twiddle(s, p + n), twiddle(s, p + 2 * n))
+        let (from_, to) = (p * stride, 4 * p * stride)
+        let q: u64 = 0
+        while q < stride {
+            let a = load(xr, xi, from_ + q)
+            let b = load(xr, xi, from_ + q + n * stride)
+            let c = load(xr, xi, from_ + q + 2 * n * stride)
+            let d = load(xr, xi, from_ + q + 3 * n * stride)
+            let (sum, apart, other) = (plus(a, c), minus(a, c), plus(b, d))
+            let (down, up) = aside(apart, minus(b, d))
+            store(plus(sum, other), mut yr, mut yi, to + q)
+            store(turned(down, w1), mut yr, mut yi, to + stride + q)
+            store(turned(minus(sum, other), w2), mut yr, mut yi, to + 2 * stride + q)
+            store(turned(up, w3), mut yr, mut yi, to + 3 * stride + q)
+            q += 4
+        }
+    }
+}
+
+priv fn two(s: Stage, xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32]) {
+    let (n, stride) = (s.length, s.stride)
+    for p in 0..n {
+        let w = twiddle(s, p)
+        let q: u64 = 0
+        while q < stride {
+            let (a, b) = (load(xr, xi, p * stride + q), load(xr, xi, (p + n) * stride + q))
+            store(plus(a, b), mut yr, mut yi, 2 * p * stride + q)
+            store(turned(minus(a, b), w), mut yr, mut yi, (2 * p + 1) * stride + q)
+            q += 4
+        }
+    }
+}
+
+priv const HALF_ROOT_3: f32 = 0.866_025_4
+
+priv fn three(s: Stage, xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32]) {
+    let (n, stride) = (s.length, s.stride)
+    for p in 0..n {
+        let (w1, w2) = (twiddle(s, p), twiddle(s, p + n))
+        let q: u64 = 0
+        while q < stride {
+            let a = load(xr, xi, p * stride + q)
+            let b = load(xr, xi, (p + n) * stride + q)
+            let c = load(xr, xi, (p + 2 * n) * stride + q)
+            let sum = plus(b, c)
+            let (down, up) = aside(minus(a, scaled(sum, 0.5)), scaled(minus(b, c), HALF_ROOT_3))
+            store(plus(a, sum), mut yr, mut yi, 3 * p * stride + q)
+            store(turned(down, w1), mut yr, mut yi, (3 * p + 1) * stride + q)
+            store(turned(up, w2), mut yr, mut yi, (3 * p + 2) * stride + q)
+            q += 4
+        }
+    }
+}
+
+/// The cosines and sines of a fifth and two fifths of a turn.
+priv const COS_1: f32 = 0.309_017
+priv const COS_2: f32 = -0.809_017
+priv const SIN_1: f32 = 0.951_056_5
+priv const SIN_2: f32 = 0.587_785_25
+
+priv fn five(s: Stage, xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32]) {
+    let (n, stride) = (s.length, s.stride)
+    for p in 0..n {
+        let (w1, w2, w3, w4) = (twiddle(s, p), twiddle(s, p + n), twiddle(s, p + 2 * n), twiddle(s, p + 3 * n))
+        let q: u64 = 0
+        while q < stride {
+            let a = load(xr, xi, p * stride + q)
+            let b = load(xr, xi, (p + n) * stride + q)
+            let c = load(xr, xi, (p + 2 * n) * stride + q)
+            let d = load(xr, xi, (p + 3 * n) * stride + q)
+            let e = load(xr, xi, (p + 4 * n) * stride + q)
+            let (near, far) = (plus(b, e), plus(c, d))
+            let (nearly, farther) = (minus(b, e), minus(c, d))
+            let (x1, x4) = aside(plus(a, plus(scaled(near, COS_1), scaled(far, COS_2))), plus(scaled(nearly, SIN_1), scaled(farther, SIN_2)))
+            let (x2, x3) = aside(plus(a, plus(scaled(near, COS_2), scaled(far, COS_1))), minus(scaled(nearly, SIN_2), scaled(farther, SIN_1)))
+            store(plus(a, plus(near, far)), mut yr, mut yi, 5 * p * stride + q)
+            store(turned(x1, w1), mut yr, mut yi, (5 * p + 1) * stride + q)
+            store(turned(x2, w2), mut yr, mut yi, (5 * p + 2) * stride + q)
+            store(turned(x3, w3), mut yr, mut yi, (5 * p + 3) * stride + q)
+            store(turned(x4, w4), mut yr, mut yi, (5 * p + 4) * stride + q)
+            q += 4
+        }
+    }
+}
+
+/// Any radix, each value of it from all parts.
+priv fn other(s: Stage, xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32]) {
+    let (n, stride, radix) = (s.length, s.stride, s.radix)
+    for p in 0..n {
+        for k in 0..radix {
+            let q: u64 = 0
+            while q < stride {
+                let sum = load(xr, xi, p * stride + q)
+                for j in 1..radix {
+                    let (re, im) = s.roots[j * k % radix]
+                    sum = plus(sum, turned(load(xr, xi, (p + j * n) * stride + q), Lanes { re: std.simd.f32x4.splat(re), im: std.simd.f32x4.splat(im) }))
+                }
+                store(if k == 0 { sum } else { turned(sum, twiddle(s, p + (k - 1) * n)) }, mut yr, mut yi, (radix * p + k) * stride + q)
+                q += 4
+            }
+        }
+    }
+}

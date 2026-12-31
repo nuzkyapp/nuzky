@@ -1,0 +1,524 @@
+/// Videos whose every frame carries its own number and whose sound has a short mark at known times, and the reader that
+/// compares an export with what the timeline should show and play: which source frame is missing, shown twice or out of
+/// order at which output frame, and how far each mark is from its place.
+///
+/// The number is 16 large black and white squares: two that say what white and black are, ten bits and a checksum. They
+/// fill the top or the bottom half of the picture and the other half stays grey, so two videos in a dissolve are read at
+/// once. What should show is worked out from exact times, never from the engine's rounded ones.
+namespace nz.engine.qa.coded
+
+const SIZE: (u32, u32) = (160, 96)
+/// How long a mark sounds, in µs.
+const CLICK: f64 = 8000.0
+priv const COLUMNS: u64 = 8
+priv const ROWS: u64 = 4
+priv const BITS: u64 = 10
+/// Less light than this between a half's white and black squares is no number, as where a dissolve has barely begun.
+priv const FAINT: f64 = 30.0
+/// The share of a clip in a mix from which its number has to be readable.
+priv const READABLE: f64 = 0.25
+/// Two times this close, in µs, are the same moment.
+priv const SAME: f64 = 0.01
+/// A frame that starts up to this long after a moment, in µs, already shows at it.
+priv const EARLY: f64 = 1000.0
+/// How far whole microseconds move a moment in the file.
+priv const ROUNDED: f64 = 5.0
+
+/// The half of the picture a video's numbers are in.
+@derive(Copy, Eq, Show) enum Half { Top, Bottom }
+
+/// When the frames of a video start.
+@derive(Copy, Eq, Show) enum Timing {
+    /// Frames per second as a fraction, such as 30000/1001.
+    Steady { num: u32, den: u32 },
+    /// A phone's: about 30 a second, each up to 13 ms off, and one pause of a tenth of a second.
+    Phone,
+}
+
+fn Timing.start(t: Timing, frame: u64) -> f64 {
+    let n = frame.to_f64()
+    match t {
+        .Steady { num, den } => n * 1e6 * den.to_f64() / num.to_f64()
+        .Phone => {
+            let ticks = n * 3003.0 + (frame * 7 % 5).to_f64() * 300.0 + (if frame >= 40 { 9000.0f64 } else { 0.0f64 })
+            ticks * 1e6 / 90_000.0
+        }
+    }
+}
+
+/// A video of numbered frames with marks in its sound.
+@derive(Eq) struct Coded {
+    path: str,
+    half: Half,
+    /// The number of its first frame.
+    first: u64,
+    timing: Timing,
+    frames: u64,
+    size: (u32, u32),
+    /// How long each mark sounds, in µs, loudest in its middle.
+    mark: f64,
+}
+
+/// `frames` numbered frames from `first` on, in a file named `path` once it is written.
+fn Coded.new(path: str, half: Half, first: u64, timing: Timing, frames: u64) -> Coded {
+    Coded { path: path.clone(), half, first, timing, frames, size: SIZE, mark: CLICK }
+}
+
+/// Writes the file, encoded by FFmpeg with `codec`.
+fn Coded.write(c: Coded, codec: [str]) needs { std.sys.Fs, std.sys.Process, std.test.Asserts } fails { std.sys.IoError } {
+    let pixels = Vec.with_capacity<u8>(c.frames * c.size.0.to_u64() * c.size.1.to_u64())
+    for n in c.first..c.first + c.frames { picture(mut pixels, c, n) }
+    let (gray, sound) = ("${c.path}.gray", "${c.path}.f32")
+    std.sys.Fs.write_atomic(gray, pixels)?
+    let bytes: Vec<u8> = []
+    for s in marked(c) { bytes.push_u32_le(std.f32.to_bits(s)) }
+    std.sys.Fs.write_atomic(sound, bytes)?
+    let rate = match c.timing { .Steady { num, den } => "$num/$den", .Phone => "30" }
+    let input: Vec<str> = [
+        "-f", "rawvideo", "-pixel_format", "gray", "-video_size", "${c.size.0}x${c.size.1}", "-framerate", rate, "-i", gray.clone(),
+        "-f", "f32le", "-ar", "48000", "-ac", "1", "-i", sound.clone(),
+    ]
+    let retimed: Vec<str> = if c.timing is .Phone {
+        ["-vf", "settb=1/90000,setpts='N*3003+mod(N*7,5)*300+gte(N,40)*9000'", "-fps_mode", "passthrough", "-enc_time_base", "1/90000"]
+    } else {
+        []
+    }
+    nz.engine.qa.ff(nz.engine.qa.joined([input, retimed, codec.to_vec()]), c.path)
+    std.sys.Fs.remove(gray)?
+    std.sys.Fs.remove(sound)?
+}
+
+fn Coded.duration(c: Coded) -> f64 { c.timing.start(c.frames) }
+
+/// When the sound has its marks: at gaps of 0.3 to 0.5 s that do not repeat soon, so a shift by one is seen.
+fn Coded.marks(c: Coded) -> Vec<f64> {
+    let gaps: [f64; 5] = [300_000.0, 400_000.0, 350_000.0, 500_000.0, 450_000.0]
+    let out: Vec<f64> = []
+    let (at, i) = (gaps[0] - 150_000.0, 0u64)
+    while at < c.duration() - 50_000.0 {
+        out.push(at)
+        i += 1
+        at += gaps[i % 5]
+    }
+    out
+}
+
+/// Each mark is 2 kHz, loudest at its time.
+priv fn marked(c: Coded) -> Vec<f32> {
+    let samples = std.Vec.filled<f32>(std.f64.round(c.duration() * 0.048).to_u64(), 0.0)
+    let (length, reach) = (c.mark / 1e6, (c.mark * 0.024).to_u64())
+    for mark in c.marks() {
+        let middle = mark * 0.048
+        for n in middle.to_u64() - reach..std.num.min(middle.to_u64() + reach + 1, samples.len()) {
+            let t = (n.to_f64() - middle) / 48_000.0
+            let edge = std.f64.cos(std.f64.PI * std.f64.clamp(t / length, -0.5, 0.5))
+            samples[n] = (0.7 * edge * edge * std.f64.cos(std.f64.TAU * 2000.0 * t)).to_f32()
+        }
+    }
+    samples
+}
+
+priv fn picture(mut out: Vec<u8>, c: Coded, number: u64) {
+    assert number < 1 << BITS
+    let (w, h) = (c.size.0.to_u64(), c.size.1.to_u64())
+    let squares = squares(number)
+    let first_row: u64 = if c.half == .Top { 0 } else { ROWS / 2 }
+    for y in 0..h {
+        let row = y * ROWS / h
+        for x in 0..w {
+            let inside = row >= first_row && row < first_row + ROWS / 2
+            out.push(if !inside { 128u8 } else if squares[(row - first_row) * COLUMNS + x * COLUMNS / w] { 255u8 } else { 0u8 })
+        }
+    }
+}
+
+/// The numbers that may show at `at` µs of the file, two alike unless rounding decides which.
+priv fn numbers(c: Coded, at: f64, backwards: bool) -> [u64; 2] { [number(c, at - ROUNDED, backwards), number(c, at + ROUNDED, backwards)] }
+
+/// The number shown at `at` µs of the file: of the last frame that has started, or played backwards, of the one just before
+/// that moment.
+priv fn number(c: Coded, at: f64, backwards: bool) -> u64 {
+    let n = c.frames
+    while n > 0 {
+        n -= 1
+        let start = c.timing.start(n)
+        if (if backwards { start < at - EARLY } else { start <= at + EARLY }) { return c.first + n }
+    }
+    c.first
+}
+
+priv fn checksum(number: u64) -> u64 {
+    let sum: u64 = 0b1010
+    for bit in 0..BITS { if (number >> bit) & 1 == 1 { sum = sum ^ ((bit * 3 + 5) % 16) } }
+    sum
+}
+
+/// The 16 squares of a number, true for white.
+priv fn squares(number: u64) -> [bool; 16] {
+    let code = number << 4 | checksum(number)
+    let out: [bool; 16] = [false; 16]
+    out[0] = true
+    for i in 2..16u64 { out[i] = (code >> (15 - i)) & 1 == 1 }
+    out
+}
+
+/// What one half of an exported picture shows.
+@derive(Copy, Eq, Show) enum Seen {
+    Nothing,
+    Number { n: u64 },
+    /// Squares that are no number: two frames mixed into one, a picture in another place or a broken one.
+    Garbled,
+}
+
+/// Both halves of an exported picture.
+@derive(Copy, Eq) struct Shot { halves: [Seen; 2] }
+
+fn Shot.text(s: Shot) -> str {
+    let names: Vec<str> = []
+    for seen in s.halves {
+        match seen {
+            .Nothing => {}
+            .Number { n } => names.push("frame $n")
+            .Garbled => names.push("an unreadable picture")
+        }
+    }
+    if names.is_empty() { "an empty picture" } else { std.text.join(names, " with ") }
+}
+
+priv fn seen(light: [f64]) -> Seen {
+    let (white, black) = (light[0], light[1])
+    if white - black < FAINT {
+        for v in light { if (v - light[0]).abs() >= FAINT { return .Garbled } }
+        return .Nothing
+    }
+    let code: u64 = 0
+    for v in light[2..light.len()] {
+        let share = (v - black) / (white - black)
+        if !(share >= -0.3 && share <= 0.3) && !(share >= 0.7 && share <= 1.3) { return .Garbled }
+        code = code << 1 | (if share > 0.5 { 1u64 } else { 0u64 })
+    }
+    let number = code >> 4
+    if checksum(number) == code & 15 { .Number { n: number } } else { .Garbled }
+}
+
+/// An exported file as a player shows and plays it, in its own time from 0: its pictures, when each shows and the middle of
+/// each mark, in µs.
+struct Played { shots: Vec<Shot>, times: Vec<f64>, marks: Vec<f64> }
+
+fn Played.read(path: str) -> Played needs { std.sys.Fs, std.sys.Process, std.test.Asserts } {
+    let probe = nz.engine.qa.probed(["-show_entries", "frame=media_type,best_effort_timestamp_time", "-select_streams", "v", path.clone()])
+    let times = [nz.engine.qa.seconds_at(f, ["best_effort_timestamp_time"]) * 1e6 for f in nz.engine.qa.list_at(probe, ["frames"])]
+    let shots: Vec<Shot> = if times.is_empty() { [] } else { shots_of(path) }
+    std.test.assert_msg(shots.len() == times.len(), "$path: ${shots.len()} pictures and ${times.len()} times")
+    Played { shots, times, marks: marks_of(path) }
+}
+
+priv fn shots_of(path: str) -> Vec<Shot> needs { std.sys.Fs, std.sys.Process, std.test.Asserts } {
+    let (w, h) = (COLUMNS * 8, ROWS * 8)
+    let pixels = nz.engine.qa.frames(path, ["-an", "-vf", "scale=$w:$h:flags=area,format=gray"])
+    let out: Vec<Shot> = []
+    for p in 0..pixels.len() / (w * h) {
+        let light: Vec<f64> = []
+        for square in 0..COLUMNS * ROWS {
+            let (x, y) = (square % COLUMNS * 8, square / COLUMNS * 8)
+            let sum: u64 = 0
+            for dy in 2..6u64 { for dx in 2..6u64 { sum += pixels[p * w * h + (y + dy) * w + x + dx].to_u64() } }
+            light.push(sum.to_f64() / 16.0)
+        }
+        out.push(Shot { halves: [seen(light.view_of()[0..16]), seen(light.view_of()[16..32])] })
+    }
+    out
+}
+
+/// The middle of each mark heard in a file, in µs.
+priv fn marks_of(path: str) -> Vec<f64> needs { std.sys.Fs, std.sys.Process, std.test.Asserts } {
+    let probe = nz.engine.qa.info(path)
+    let begins: Option<f64> = .None
+    for s in nz.engine.qa.list_at(probe, ["streams"]) {
+        if begins is .None && nz.engine.qa.text_at(s, ["codec_type"]) == "audio" { begins = .Some(nz.engine.qa.seconds_at(s, ["start_time"])) }
+    }
+    let .Some(first) = begins else { return [] }
+    let start = (first - nz.engine.qa.seconds_at(probe, ["format", "start_time"])) * 1e6
+    let sound = nz.engine.qa.sound(path, [], 1)
+    let out: Vec<f64> = []
+    let (from_, last): (Option<u64>, u64) = (.None, 0)
+    for i in 0..=sound.len() {
+        let loud = i < sound.len() && sound[i].to_f64().abs() > 0.05
+        if from_ is .Some(begun) {
+            if i == sound.len() || (loud && i - last >= 1000) {
+                out.push(start + middle(sound, begun, last) / 0.048)
+                from_ = .None
+            }
+        }
+        if loud {
+            if from_ is .None { from_ = .Some(i) }
+            last = i
+        }
+    }
+    out
+}
+
+/// Where the power of a mark that is loud from `first` to `last` lies.
+priv fn middle(sound: [f32], first: u64, last: u64) -> f64 {
+    let (weight, moment): (f64, f64) = (0.0, 0.0)
+    for i in first - std.num.min(first, 100)..std.num.min(last + 100, sound.len()) {
+        let power = sound[i].to_f64() * sound[i].to_f64()
+        weight += power
+        moment += power * i.to_f64()
+    }
+    moment / weight
+}
+
+/// A mix of a clip with its neighbour or with black, from the first time to the second. Through `black` it is gone by the
+/// middle.
+@derive(Copy) struct Fade { from_: f64, to: f64, black: bool }
+
+/// A clip of the timeline, in exact µs: `video` from `from_` on, or played backwards up to it, at a speed that moves evenly
+/// from the first to the second.
+struct Piece {
+    video: Coded,
+    start: f64,
+    length: f64,
+    from_: f64,
+    speeds: (f64, f64),
+    backwards: bool = false,
+    fade_in: Option<Fade> = .None,
+    fade_out: Option<Fade> = .None,
+}
+
+fn Piece.new(video: Coded, start: f64, length: f64, from_: f64) -> Piece { Piece { video: video.clone(), start, length, from_, speeds: (1.0, 1.0) } }
+
+priv fn travel(p: Piece, u: f64) -> f64 {
+    let (v0, v1) = p.speeds
+    if u >= p.length { return (v0 + v1) / 2.0 * p.length + (u - p.length) * v1 }
+    u * v0 + (if u > 0.0 { (v1 - v0) * u * u / (2.0 * p.length) } else { 0.0f64 })
+}
+
+priv fn source(p: Piece, u: f64) -> f64 { if p.backwards { p.from_ + travel(p, p.length) - travel(p, u) } else { p.from_ + travel(p, u) } }
+
+priv fn shown(p: Piece) -> (f64, f64) {
+    (if p.fade_in is .Some(f) { f.from_ } else { p.start }, if p.fade_out is .Some(f) { f.to } else { p.start + p.length })
+}
+
+priv fn through(fade: Option<Fade>, t: f64, out: bool) -> f64 {
+    let .Some(f) = fade else { return 1.0 }
+    if t < f.from_ || t >= f.to { return 1.0 }
+    let progress = (t - f.from_) / (f.to - f.from_)
+    let share = if out { 1.0 - progress } else { progress }
+    if f.black { std.f64.max(2.0 * share - 1.0, 0.0) } else { share }
+}
+
+priv fn share(p: Piece, t: f64) -> f64 { std.f64.min(through(p.fade_in, t, false), through(p.fade_out, t, true)) }
+
+/// When each mark of the video plays, and whether it has to be heard: one at an edge or in a mix may not be.
+priv fn played_marks(p: Piece) -> Vec<(f64, bool)> {
+    let (begin, end) = shown(p)
+    let (a, b) = (source(p, begin - p.start), source(p, end - p.start))
+    let out: Vec<(f64, bool)> = []
+    for mark in p.video.marks() {
+        if mark <= std.f64.min(a, b) - 5000.0 || mark >= std.f64.max(a, b) + 5000.0 { continue }
+        let (early, late) = (begin - p.start, end - p.start)
+        for _ in 0..60u64 {
+            let middle = (early + late) / 2.0
+            if (source(p, middle) < mark) != p.backwards { early = middle } else { late = middle }
+        }
+        let t = p.start + early
+        out.push((t, t - begin > 15_000.0 && end - t > 15_000.0 && share(p, t) > 0.99))
+    }
+    out
+}
+
+@derive(Copy) priv enum HalfWant {
+    Nothing,
+    Either { numbers: [u64; 2] },
+    /// Too faint to have to be readable.
+    Perhaps { numbers: [u64; 2] },
+}
+
+/// What a picture should show; one a transition moves or covers may show anything.
+@derive(Copy) priv struct Want { anything: bool, halves: [HalfWant; 2] }
+
+priv fn is_one(s: Seen, numbers: [u64; 2]) -> bool { s is .Number(n) && (n == numbers[0] || n == numbers[1]) }
+
+priv fn matches(w: Want, s: Shot) -> bool {
+    if w.anything { return true }
+    for i in 0..2u64 {
+        let there = s.halves[i]
+        let right = match w.halves[i] {
+            .Nothing => there == .Nothing,
+            .Either { numbers } => is_one(there, numbers),
+            .Perhaps { numbers } => there == .Nothing || is_one(there, numbers),
+        }
+        if !right { return false }
+    }
+    true
+}
+
+priv fn as_shot(w: Want) -> Shot {
+    let halves: [Seen; 2] = [.Nothing, .Nothing]
+    if w.anything { return Shot { halves } }
+    for i in 0..2u64 {
+        halves[i] = match w.halves[i] { .Nothing => Seen.Nothing, .Either { numbers } => .Number { n: numbers[0] }, .Perhaps { numbers } => .Number { n: numbers[0] } }
+    }
+    Shot { halves }
+}
+
+/// What a file should show and play.
+struct Expected {
+    pieces: Vec<Piece>,
+    fps: u32,
+    /// Its length in µs.
+    length: f64,
+    /// Where a transition moves the pictures, so their numbers are nowhere to be read.
+    moving: Option<(f64, f64)> = .None,
+    /// How far a mark may be from its place, in µs.
+    sound_within: f64,
+}
+
+/// What is wrong with a file. `at` counts its pictures from 0.
+@derive(Copy, Eq) enum Fault {
+    Missing { shot: Shot, at: u64 },
+    Repeated { shot: Shot, at: u64 },
+    /// Shown, but not in its turn, which was at `wanted`.
+    Swapped { shot: Shot, at: u64, wanted: u64 },
+    Foreign { shot: Shot, at: u64 },
+    /// The picture's time is off by so many µs.
+    Untimely { at: u64, by: i64 },
+    /// The mark that should play at `at` µs plays `by` µs later, or earlier below 0.
+    Sound { at: i64, by: i64 },
+    Unheard { at: i64 },
+    Unasked { at: i64 },
+}
+
+priv fn fixed(x: f64, decimals: u64) -> str { std.text.fmt_f64_fixed_ties_even(x, decimals) }
+
+priv fn off(by: i64) -> str { "${fixed(by.abs().to_f64() / 1000.0, 1)} ms too ${if by > 0 { "late" } else { "early" }}" }
+
+fn Fault.describe(f: Fault, fps: u32) -> str {
+    match f {
+        .Missing { shot, at } => "${shot.text()} is missing, it belongs at ${place(at, fps)}"
+        .Repeated { shot, at } => "${shot.text()} shows once more at ${place(at, fps)}"
+        .Swapped { shot, at, wanted } => "${shot.text()} is out of order: at ${place(at, fps)}, not at ${place(wanted, fps)}"
+        .Foreign { shot, at } => "${shot.text()} does not belong at ${place(at, fps)}"
+        .Untimely { at, by } => "${place(at, fps)} shows ${off(by)}"
+        .Sound { at, by } => "the sound of ${seconds(at)} s plays ${off(by)}"
+        .Unheard { at } => "the sound of ${seconds(at)} s is missing"
+        .Unasked { at } => "a sound that does not belong plays at ${seconds(at)} s"
+    }
+}
+
+priv fn place(at: u64, fps: u32) -> str { "picture $at (${fixed(at.to_f64() / fps.to_f64(), 3)} s)" }
+
+priv fn seconds(us: i64) -> str { fixed(us.to_f64() / 1e6, 3) }
+
+priv fn want(e: Expected, t: f64) -> Want {
+    let halves: [HalfWant; 2] = [.Nothing, .Nothing]
+    if e.moving is .Some(span) { if span.0 <= t && t < span.1 { return Want { anything: true, halves } } }
+    for piece in e.pieces {
+        let (begin, end) = shown(piece)
+        if t < begin - SAME || t >= end - SAME { continue }
+        let numbers = numbers(piece.video, source(piece, std.f64.max(t - piece.start, 0.0)), piece.backwards)
+        let share = share(piece, t)
+        if share == 0.0 { continue }
+        halves[if piece.video.half == .Top { 0u64 } else { 1u64 }] = if share < READABLE { .Perhaps { numbers } } else { .Either { numbers } }
+    }
+    Want { anything: false, halves }
+}
+
+/// Everything the file gets wrong, in the order it plays, the picture before the sound.
+fn Expected.faults(e: Expected, played: Played) -> Vec<Fault> {
+    let frame = 1e6 / e.fps.to_f64()
+    let faults: Vec<Fault> = []
+    if !played.shots.is_empty() {
+        let count = std.f64.ceil((e.length - SAME) / frame).to_u64()
+        faults = compared([want(e, i.to_f64() * frame) for i in 0..count], played.shots)
+    }
+    for at in 0..played.times.len() {
+        let by = played.times[at] - at.to_f64() * frame
+        if by.abs() > 100.0 { faults.push(.Untimely { at, by: std.f64.round(by).to_i64() }) }
+    }
+    sound_faults(e, played.marks, mut faults)
+    faults
+}
+
+priv fn sound_faults(e: Expected, heard: [f64], mut faults: Vec<Fault>) {
+    let wanted: Vec<(f64, bool)> = []
+    for piece in e.pieces { for mark in played_marks(piece) { wanted.push(mark) } }
+    wanted.sort_by_key({ w => (w.0 * 1000.0).to_i64() })
+    let in_order = wanted.len() == heard.len() && wanted.all({ w => w.1 })
+    let left = heard.to_vec()
+    for index in 0..wanted.len() {
+        let (at, sure) = wanted[index]
+        let found: Option<f64> = .None
+        if in_order {
+            found = .Some(heard[index])
+        } else {
+            for t in left {
+                if (t - at).abs() < 60_000.0 && !(found is .Some(best) && (best - at).abs() <= (t - at).abs()) { found = .Some(t) }
+            }
+        }
+        let time = std.f64.round(at).to_i64()
+        if found is .Some(t) {
+            left.retain { other => other != t }
+            if sure && (t - at).abs() > e.sound_within { faults.push(.Sound { at: time, by: std.f64.round(t - at).to_i64() }) }
+        } else if sure {
+            faults.push(.Unheard { at: time })
+        }
+    }
+    for t in left { faults.push(.Unasked { at: std.f64.round(t).to_i64() }) }
+}
+
+/// The faults of the file at `path` as sentences that begin with `name`.
+fn Expected.check(e: Expected, name: str, path: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process, std.test.Asserts } {
+    [ "$name: ${fault.describe(e.fps)}" for fault in e.faults(Played.read(path)) ]
+}
+
+/// The fewest pictures taken out and put in that turn what is wanted into what is shown.
+priv fn compared(wants: [Want], shots: [Shot]) -> Vec<Fault> {
+    let (rows, columns) = (wants.len(), shots.len())
+    let same: u64 = 0
+    while same < rows && same < columns && matches(wants[same], shots[same]) { same += 1 }
+    if same == rows && same == columns { return [] }
+    let across = columns + 1
+    let kept = std.Vec.filled<u32>((rows + 1) * across, 0)
+    for i in 1..=rows {
+        for j in 1..=columns {
+            let (row, column) = (rows - i, columns - j)
+            kept[row * across + column] = if matches(wants[row], shots[column]) {
+                kept[(row + 1) * across + column + 1] + 1
+            } else {
+                std.num.max(kept[(row + 1) * across + column], kept[row * across + column + 1])
+            }
+        }
+    }
+    let (missing, added): (Vec<u64>, Vec<u64>) = ([], [])
+    let (i, j): (u64, u64) = (0, 0)
+    while i < rows || j < columns {
+        if i < rows && j < columns && matches(wants[i], shots[j]) {
+            i += 1
+            j += 1
+        } else if j == columns || (i < rows && kept[(i + 1) * across + j] >= kept[i * across + j + 1]) {
+            missing.push(i)
+            i += 1
+        } else {
+            added.push(j)
+            j += 1
+        }
+    }
+    let faults: Vec<(u64, Fault)> = []
+    for at in added {
+        let shot = shots[at]
+        let beside = (at > 0 && shots[at - 1] == shot) || (at + 1 < columns && shots[at + 1] == shot)
+        if missing.find_index({ i => matches(wants[i], shot) }) is .Some(found) {
+            let wanted = std.Vec.try_remove(mut missing, found) ?? 0
+            faults.push((std.num.min(at, wanted), .Swapped { shot, at, wanted }))
+        } else if beside {
+            faults.push((at, .Repeated { shot, at }))
+        } else {
+            faults.push((at, .Foreign { shot, at }))
+        }
+    }
+    for at in missing { faults.push((at, .Missing { shot: as_shot(wants[at]), at })) }
+    faults.sort_by_key({ f => f.0 })
+    [f.1 for f in faults]
+}

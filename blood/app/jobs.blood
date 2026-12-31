@@ -1,0 +1,214 @@
+/// The slow work running beside the editor, by id (`kind:…`), each with the flag that stops it, and which work may not run
+/// beside which.
+namespace nz.app.jobs
+
+/// Speech recognition: captions, transcripts and learning the style.
+priv const RECOGNITION: [str; 4] = ["captions", "transcript", "transcribe", "style"]
+
+/// Work on the open project whose result only that project can take: recognition (files recognised by then keep their
+/// transcript), Reframe, following, the face check, picking the cover and finding its person, finding and making reels,
+/// splitting sound, reading text aloud and finding moments to zoom on.
+priv const PROJECT_WORK: [str; 13] = [
+    "captions", "transcript", "transcribe", "reframe", "follow", "faces", "reels", "reels-find", "cover-pick", "cover-mask",
+    "split-sound", "speech", "zooms",
+]
+
+/// Kinds that run one at a time. Of the last ones each decodes a whole video; the next file waits, so the preview keeps some
+/// of the machine.
+priv const ONE_AT_A_TIME: [str; 26] = [
+    "vision-models", "scene-model", "separation-model", "enhance-model", "object-model", "voice-model", "cover-pick", "cover-mask",
+    "cover-export", "reframe", "follow", "faces", "reels", "reels-find", "split-sound", "speech", "own-voice", "zooms", "signIn",
+    "proxy", "matte", "object", "eyes", "stabilize", "enhance", "enhance-look",
+]
+
+/// Files whose sound is decoded at the same time. Each holds four files open, and macOS lets an app started from the Finder
+/// open 256.
+priv const SOUNDS_AT_ONCE: u64 = 4
+
+priv fn one_of(kind: str, of: [str]) -> bool {
+    for k in of { if k == kind { return true } }
+    false
+}
+
+/// The kind of a job: its id up to the first `:`.
+pub fn kind(id: str) -> view str { id[0..id.find(":") ?? id.len()] }
+
+struct Running { id: str, stop: std.sync.Shared<std.sync.Atomic<bool>> }
+
+priv fn Running.stopping(r: Running) -> bool { r.stop.with({ s => s.load(.Relaxed) }) }
+priv fn Running.end(r: Running) { r.stop.with({ s => s.store(true, .Relaxed) }) }
+
+/// The jobs running now, by id with the flag that stops each. `share` gives another handle; each is released.
+pub struct Jobs { priv running: std.sync.Shared<std.sync.Mutex<Vec<Running>>> }
+
+pub fn Jobs.new() -> Jobs { Jobs { running: std.sync.Shared.new_mutex(Vec.new<Running>()) } }
+
+pub fn Jobs.share(j: Jobs) -> Jobs { Jobs { running: j.running.share() } }
+
+pub fn Jobs.release(move j: Jobs) {
+    let Jobs { running } = move j
+    std.sync.Shared.release_mutex_with(move running) { move all =>
+        for r in move all { let Running { stop, .. } = move r; std.sync.Shared.release_atomic(move stop) }
+    }
+}
+
+/// The flag that stops job `id`, which runs from now on until `unregister`; none when it may not run now.
+pub fn Jobs.register(j: Jobs, id: str) -> Option<std.sync.Shared<std.sync.Atomic<bool>>> {
+    j.running.with_mutex({ mut all =>
+        if busy(all.view_of(), id) { return .None }
+        let stop = std.sync.Shared.new_atomic(false)
+        all.push(Running { id: id.clone(), stop: stop.share() })
+        .Some(move stop)
+    })
+}
+
+pub fn Jobs.unregister(j: Jobs, id: str) {
+    let gone: Option<Running> = j.running.with_mutex({ mut all =>
+        if all.find_index({ r => r.id == id }) is .Some(i) { try all.remove(i) } else { .None }
+    })
+    if move gone is .Some(r) { let Running { stop, .. } = move r; std.sync.Shared.release_atomic(move stop) }
+}
+
+/// Stops job `id`; false when it is not running.
+pub fn Jobs.cancel(j: Jobs, id: str) -> bool {
+    j.running.with_mutex({ mut all =>
+        for r in all { if r.id == id { r.end(); return true } }
+        false
+    })
+}
+
+/// Whether job `id` runs now.
+pub fn Jobs.runs(j: Jobs, id: str) -> bool { j.running.with_mutex({ mut all => all.any({ r => r.id == id }) }) }
+
+/// Stops every job whose kind is not one of `keep`.
+pub fn Jobs.cancel_all_but(j: Jobs, keep: [str]) {
+    j.running.with_mutex({ mut all => for r in all { if !one_of(kind(r.id), keep) { r.end() } } })
+}
+
+/// Stops the jobs `prefix:<what>` whose `<what>` is not `wanted`, as a file no clip needs any more.
+pub fn Jobs.cancel_unwanted(j: Jobs, prefix: str, wanted: (str) -> bool) {
+    j.running.with_mutex({ mut all =>
+        for r in all { if kind(r.id) == prefix && r.id.len() > prefix.len() && !wanted("${r.id[prefix.len() + 1..r.id.len()]}") { r.end() } }
+    })
+}
+
+/// Opening `next` stops the project work of the one open before, so `next` shows none of it, and preparing the sound or
+/// finding the beat of files `next` does not have; `prepare_media` stops what else no clip of `next` needs. Exports,
+/// downloads and learning the style go on.
+pub fn Jobs.stop_project_work(j: Jobs, next: nz.model.Project) {
+    j.running.with_mutex({ mut all =>
+        for r in all {
+            let kind = kind(r.id)
+            let asset = if r.id.len() > kind.len() { r.id[kind.len() + 1..r.id.len()] } else { "" }
+            let gone = (kind == "audio" || kind == "beats") && next.asset(asset).is_none()
+            if gone || one_of(kind, PROJECT_WORK) { r.end() }
+        }
+    })
+}
+
+/// The kinds of the jobs running now, one per job.
+pub fn Jobs.kinds(j: Jobs) -> Vec<str> {
+    j.running.with_mutex({ mut all =>
+        let kinds: Vec<str> = []
+        for r in all { kinds.push(kind(r.id).to_owned()) }
+        kinds
+    })
+}
+
+/// Exports run one at a time; captions, transcripts and style learning share one recognition slot. Project work being
+/// stopped leaves its slot at once, so the project opened next can start its own: the lock beside the models makes
+/// recognition wait until the last one has let go. Sound is decoded a few files at a time.
+fn busy(jobs: [Running], id: str) -> bool {
+    let wants = kind(id)
+    let decoding: u64 = 0
+    for r in jobs {
+        if r.id == id { return true }
+        let running = kind(r.id)
+        let stopping = r.stopping()
+        if running == "audio" && !stopping { decoding += 1 }
+        let leaves = stopping && one_of(running, PROJECT_WORK)
+        if wants == "export" {
+            if running == "export" { return true }
+        } else if one_of(wants, RECOGNITION) {
+            if one_of(running, RECOGNITION) && !leaves { return true }
+        } else if running == wants && !leaves && one_of(wants, ONE_AT_A_TIME) {
+            return true
+        }
+    }
+    wants == "audio" && decoding >= SOUNDS_AT_ONCE
+}
+
+/// What `work` makes of the numbers below `count`, in their order, done on up to `at_once` threads.
+pub fn several<R: std.Portable>(count: u64, at_once: u64, work: (u64) -> R from {}) -> Vec<R> needs { std.tasks.Tasks } {
+    std.tasks.for_n_bounded(count, std.num.max(at_once, 1), work)
+}
+
+pub fn check_cancelled(cancel: std.sync.Shared<std.sync.Atomic<bool>>) fails { nz.model.Error } {
+    if cancel.with({ c => c.load(.Relaxed) }) { fail nz.model.Error.new("CANCELLED: job cancelled") }
+}
+
+pub fn count_label(count: u64, singular: str, plural: str) -> str { "$count ${if count == 1 { singular } else { plural }}" }
+
+/// The project open now, shared by the window and its jobs; locking it keeps another project from opening meanwhile.
+pub struct Project {
+    pub host: nz.session.host.Host
+    pub path: str
+    pub epoch: str
+    /// Why agents cannot reach the project, for its snapshots.
+    pub bridge_error: Option<str> = .None
+}
+
+pub fn Project.release(move p: Project) needs { nz.session.Saving } {
+    let Project { host, .. } = move p
+    nz.session.host.Host.release(move host)
+}
+
+/// How a job reaches the project it was started for once its result is ready: the project open now, if it is still that one.
+pub struct Open {
+    pub now: std.sync.Shared<std.sync.Mutex<Project>>
+    pub epoch: str
+    /// The timeline the job was started for, by id; the user may look at another one meanwhile.
+    pub timeline: str
+    pub events: nz.app.Events
+}
+
+pub fn Open.share(o: Open) -> Open {
+    Open { now: o.now.share(), epoch: o.epoch.clone(), timeline: o.timeline.clone(), events: o.events.share() }
+}
+
+pub fn Open.release(move o: Open) needs { nz.app.Native, nz.session.Saving } {
+    let Open { now, events, .. } = move o
+    std.sync.Shared.release_mutex_with(move now) { move p => Project.release(move p) }
+    nz.app.Events.release(move events)
+}
+
+/// The host of the job's project while it is still the open one, or a failure with `switched`. Called under the lock:
+/// `open.now.with_mutex({ mut p => p.still(open, "..")?.session.edit(..)? })`, so no other project opens meanwhile.
+pub fn Project.still(p: Project, o: Open, switched: str) -> view nz.session.host.Host from { p } fails { nz.model.Error } {
+    if p.epoch != o.epoch { fail nz.model.Error.new(switched) }
+    p.host
+}
+
+/// Shows the editor what a job changed, as for an agent's edits. Called under the same lock as the edit.
+pub fn Project.show_change(p: Project, o: Open) needs { std.sys.Fs, std.Log, nz.session.Migrations, nz.app.Native } {
+    if (try p.host.session.snapshot([], p.bridge_error)) is .Ok(snapshot) { o.events.emit(.ProjectChanged { snapshot: snapshot.clone() }) }
+}
+
+/// The job's project as it is now, on the job's timeline.
+pub fn Open.state(o: Open, switched: str) -> nz.session.SessionState
+    needs { std.sys.Fs, std.Log, nz.session.Migrations } fails { nz.model.Error } {
+    o.now.with_mutex({ mut p => p.still(o, switched)?.session.state_on(o.timeline)? })
+}
+
+/// What [[Open.edit]] takes.
+pub bundle Placing = { nz.session.Editing, nz.app.Native }
+
+/// Edits the job's project while it is still the open one, or fails with `switched`, and shows the editor what changed.
+pub fn Open.edit(o: Open, switched: str, move cmds: Vec<nz.model.edit.EditCmd>, expect: nz.session.Expect) -> nz.session.EditResult
+    needs { Placing } fails { nz.model.Error } {
+    o.now.with_mutex({ mut p =>
+        let edited = p.still(o, switched)?.session.edit(cmds.clone(), .None, expect)?
+        p.show_change(o)
+        edited
+    })
+}

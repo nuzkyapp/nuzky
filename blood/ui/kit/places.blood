@@ -1,0 +1,278 @@
+namespace nz.ui.kit
+
+/// A column that scrolls: `overflow-y-auto`. Its thumb shows while the pointer is over it, and always while there is more
+/// below with `shown`, as in the inspector and the library's lists. The thumb lies over the 10 px at the right edge.
+@inline
+pub fn Ui.scroll<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, shown: bool, body: |mut Ui<M>| -> ()) {
+    let outer = u.open(.Stack, key, Lay { w: lay.w, h: lay.h, min_h: lay.min_h, max_h: lay.max_h, fill: lay.fill, radius: lay.radius, line: lay.line })
+    u.takes_presses()
+    let g = u.open_scroll(lay)
+    if u.goes_in() { body(mut u) }
+    let id = u.place().id
+    if !u.v.is_probe { u.frame.named.push((key.clone(), id)) }
+    u.shut(move g)
+    u.thumb(id, shown)
+    u.shut(move outer)
+}
+
+/// Rows `h` tall that stay in view at the top of the scroller while `under`, `gap` below them, scrolls beneath them: `sticky top-0`. What the
+/// keyboard goes to under them stops below them.
+@inline
+pub fn Ui.pinned<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, h: f32, gap: f32, over: |mut Ui<M>| -> (), under: |mut Ui<M>| -> ()) {
+    let g = u.open(.Stack, key, Lay { w: .Fill })
+    let down = u.pinned_at(h)
+    if u.goes_in() {
+        let from = u.frame.held.len()
+        u.col("under", w: .Fill, pad: Edges { top: h + gap }) { mut u => under(mut u) }
+        u.pin(h, from)
+        u.col("over-at", w: .Fill, pad: Edges { top: down }) { mut u =>
+            u.stack("over", w: .Fill, h: .Px(h)) { mut u =>
+                let wide = u.room()
+                if down > 0.0 && wide > 0.0 { u.mark(-3.0, 0.0, wide + 6.0, h, 0.0, Ink { a: 1.0, ..u.place().ground }, u.place().ground) }
+                u.col("rows", w: .Fill) { mut u => over(mut u) }
+            }
+        }
+    }
+    u.shut(move g)
+}
+
+fn Ui.pinned_at<M: std.Storable + std.Clone>(mut u: Ui<M>, h: f32) -> f32 {
+    let (Option.Some(own), Option.Some(pane)) = (u.rect_of(u.place().id), u.rect_of(u.place().scroller)) else { return 0.0 }
+    std.num.max<f32>(0.0, std.num.min<f32>(pane.y - own.y, own.h - h))
+}
+
+fn Ui.pin<M: std.Storable + std.Clone>(mut u: Ui<M>, h: f32, from: u64) {
+    let by = u.place().scroller
+    if !by.is_none() && !u.v.is_probe { u.frame.pins.push(Pin { by, h, from, to: u.frame.held.len() }) }
+}
+
+fn Ui.open_scroll<M: std.Storable + std.Clone>(mut u: Ui<M>, lay: Lay) -> ui.Group {
+    let outside = u.place()
+    let id = u.child_id("in")
+    let b = Lay { w: .Fill, h: if lay.h is .Hug | .Auto { .Hug } else { .Fill }, max_h: lay.max_h, gap: lay.gap, pad: lay.pad, align: lay.align }.box(.Stack)
+    let g = u.v.open_scroll("in", b)
+    u.held_by(id)
+    u.places.push(Place { id, axis: .Col, count: 0, scroller: id, ..outside })
+    if !u.v.is_probe { u.frame.scrollers.push((id, outside.layer)) }
+    g
+}
+
+fn Ui.thumb<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, shown: bool) {
+    let .Some(r) = u.mem.reaches.lookup(id.bits) else { return }
+    if r.most <= 0.5 || r.view <= 0.0 { return }
+    let over = u.v.hover_within(u.v.scope_id()) || u.over(u.v.scope_id())
+    if !shown && !over { return }
+    let tall = std.num.max<f32>(20.0, r.view * r.view / (r.view + r.most))
+    let y = r.at / r.most * (r.view - tall)
+    let ratio = r.most / std.num.max<f32>(1.0, r.view - tall)
+    u.row("bar", w: .Fill, h: .Fill, justify: .End) { mut u =>
+        u.at("thumb-at", 0.0, y) { mut u =>
+            let hit = u.child_id("grip").child("thumb")
+            let on = u.v.is_hovered(hit)
+            let start = u.mem.drag_from ?? y
+            u.stack("grip", w: .Px(10.0), h: .Px(tall)) { mut u =>
+                u.v.rect("thumb", ui.Box.fill())
+                u.v.on_drag { ev => Option<Act<M>>.Some(.Own { own: match ev.kind {
+                    .Start => Own.DragFrom { at: .Some(y) }
+                    .Move => .ScrollTo { id, y: (start + ev.dy) * ratio }
+                    _ => .DragFrom { at: .None }
+                } }) }
+                u.v.decorative()
+                u.at("ink", 2.0, 2.0) { mut u => u.shape("ink", w: .Px(6.0), h: .Px(tall - 4.0), radius: 3.0, fill: if on { white(0.28) } else if over { white(0.16) } else { white(0.14) }) }
+            }
+        }
+    }
+}
+
+fn Ui.over<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id) -> bool {
+    let .Some(r) = u.rect_of(id) else { return false }
+    let .Some((x, y)) = u.mem.pointer else { return false }
+    x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
+}
+
+/// A pane with its hairline over all in it: DESIGN.md's `pane`.
+@inline
+pub fn Ui.pane<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, lay: Lay, body: |mut Ui<M>| -> ()) {
+    let g = u.open(.Stack, key, Lay { w: lay.w, h: lay.h, min_w: lay.min_w, max_w: lay.max_w, min_h: lay.min_h, max_h: lay.max_h, fill: if lay.fill.a > 0.0 { lay.fill } else { PANEL }, radius: 12.0, clip: true, cursor: .Default })
+    let inner = u.open(.Col, "in", Lay { w: .Fill, h: .Fill, gap: lay.gap, pad: lay.pad, align: lay.align, justify: lay.justify })
+    if u.goes_in() { body(mut u) }
+    u.shut(move inner)
+    if lay.fill != STAGE { u.shape("edge", w: .Fill, h: .Fill, radius: 12.0, line: if u.mem.contrast { CLEAR_EDGE } else { white(0.07) }) }
+    u.shut(move g)
+}
+
+/// The gap between two panes that resizes one of them: `Splitter`.
+pub struct Split {
+    /// The pane, as in "Resize the timeline".
+    pub what: str
+    /// The panes stand beside each other.
+    pub beside: bool
+    pub size: f32
+    pub min: f32
+    pub max: f32
+    /// Moving it left or up enlarges the pane.
+    pub back: bool = false
+}
+
+/// Drag it, double-click it to reset, or move it 24 px with the arrows. A short grip shows under the pointer, `accent` while
+/// dragged or with the keyboard on it. It is 10 px thick: lay it over the 6 px gap.
+pub fn Ui.splitter<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, s: Split, move reset: M, on: |f32| -> M) {
+    let at = u.stand(key, false)
+    let sign: f32 = if s.back { -1.0 } else { 1.0 }
+    let less = on(s.bounded(s.size - 24.0 * sign))
+    let more = on(s.bounded(s.size + 24.0 * sign))
+    let keys: Vec<Key<M>> = [Key<M> { key: if s.beside { .Left } else { .Up }, act: .Say { msg: move less } }, Key<M> { key: if s.beside { .Right } else { .Down }, act: .Say { msg: move more } }]
+    let how = Hit<M> { role: .Separator, value: "${std.f32.round(s.size).to_i64()}", tip: "Drag to resize the ${s.what}. Double-click to reset.", keys: move keys }
+    let lay = if s.beside { Lay { w: .Px(10.0), h: .Fill, align: .Center, justify: .Center, cursor: .ColResize } } else { Lay { w: .Fill, h: .Px(10.0), align: .Center, justify: .Center, cursor: .RowResize } }
+    let (g, ground) = u.open_hit(key, "Resize ${s.what}", lay, Stand { focused: false, ..at }, move how, .Own { own: .Nothing })
+    let start = u.mem.drag_from ?? s.size
+    let still = u.mem.drag_was == .Some(s.size)
+    u.v.on_drag { ev => Option<Act<M>>.Some(match ev.kind {
+        .Start => Act<M>.Own { own: .DragFrom { at: .Some(s.size) } }
+        .Move => .Say { msg: on(s.bounded(start + sign * (if s.beside { ev.dx } else { ev.dy }))) }
+        _ => .Own { own: .DragFrom { at: .None } }
+    }) }
+    u.v.on_input { move e => match e.kind {
+        .Down { clicks, .. } => if clicks >= 2 && still { ui.Reply<Act<M>>.Send(.Say { msg: reset.clone() }) } else { .Pass }
+        _ => .Pass
+    } }
+    let row = u.open_inside("Resize ${s.what}", lay, at, .Row, ground)
+    let ink = if at.down || at.focused { ACCENT } else if at.over { white(0.3) } else { CLEAR }
+    u.shape("grip", w: .Px(if s.beside { 4.0 } else { 40.0 }), h: .Px(if s.beside { 40.0 } else { 4.0 }), radius: ROUND, fill: ink)
+    u.shut_control(move g, move row)
+}
+
+fn Split.bounded(s: Split, v: f32) -> f32 { std.f32.round(std.num.max<f32>(s.min, std.num.min<f32>(s.max, v))) }
+
+/// Rows of `per_row` children of the same width: `grid`. `body` is called with each index.
+@inline
+pub fn Ui.grid<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, n: u64, per_row: u64, gap: f32, body: |mut Ui<M>, u64| -> ()) {
+    let tracks: Vec<ui.GridTrack> = []
+    for _ in 0..per_row { tracks.push(.Fr { n: 1.0 }) }
+    let outside = u.place()
+    let id = u.child_id(key)
+    let g = u.v.open_grid(key, ui.Box { w: .Fill, gap }, tracks)
+    u.places.push(Place { id, axis: .Col, count: 0, ..outside })
+    if u.goes_in() { for i in 0..n { body(mut u, i) } }
+    u.shut(move g)
+}
+
+/// A picture the app holds under a name (`Stage.picture`), filling a box of this size: cut or fit it before it is given. Until
+/// it is there a light passes over the place and the name is among `Stage.wanted_pictures`; after `Stage.no_picture` it
+/// shows that there is none. `says` is its name for a screen reader, empty for one that only decorates.
+pub fn Ui.picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, says: str = "") {
+    let held = u.mem.pictures.lookup(name)
+    if held is .Some(id) {
+        if !u.v.is_probe { u.frame.shown.push(name.clone()) }
+        let comes = u.comes_in(name)
+        u.v.image_styled(key, ui.Size { w, h }, id, u.v.style(ui.Style { opacity: u.picture_alpha() * comes }))
+    } else if u.mem.missing.contains(name) {
+        u.row(key, w: .Px(w), h: .Px(h), fill: Ink { rgb: 0x0f0f0f }, align: .Center, justify: .Center) { mut u => u.icon(nz.ui.icons.IMAGE_OFF, size: 16.0, ink: MUTED) }
+    } else {
+        if !u.v.is_probe { u.frame.pictures.push(name.clone()) }
+        if drawn_here(name) { u.shape(key, w: .Px(w), h: .Px(h)) } else { u.skeleton(key, .Px(w), .Px(h)) }
+    }
+    u.last = u.child_id(key)
+    if says != "" { u.named(u.last, says, .Image); let _ = u.see(Seen { id: u.last, key: key.clone(), role: .Image, name: says.clone() }) } else { u.v.decorative() }
+}
+
+/// The same filling a box of another shape, its middle showing: `object-cover`. `ratio` is the picture's own shape, width by
+/// height; until it is here `icon` stands on what is under it, as it does for good when there is none.
+pub fn Ui.cover<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, ratio: f32, icon: Icon) {
+    if u.mem.pictures.lookup(name) is .None { u.row(key, w: .Px(w), h: .Px(h), align: .Center, justify: .Center) { mut u => u.icon(icon, size: 16.0, ink: MUTED) } }
+    u.cover_at("$key-picture", name, w, h, ratio, 1.0, 0.5, 0.5)
+}
+
+/// The same enlarged by `scale` from the point at `x` and `y`, shares of the box, as a camera move shows it; nothing until the
+/// picture is here.
+pub fn Ui.cover_at<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, ratio: f32, scale: f32, x: f32, y: f32) {
+    let .Some(id) = u.mem.pictures.lookup(name) else {
+        if !u.mem.missing.contains(name) && !u.v.is_probe { u.frame.pictures.push(name.clone()) }
+        return
+    }
+    if !u.v.is_probe { u.frame.shown.push(name.clone()) }
+    let (pw, ph) = if ratio * h >= w { (w, w / ratio) } else { (h * ratio, h) }
+    let fills = std.num.max<f32>(w / pw, h / ph)
+    let k = fills * scale
+    let comes = u.comes_in(name)
+    u.stack(key, w: .Px(w), h: .Px(h), clip: true) { mut u =>
+        u.at("shown", (w - pw) * 0.5, (h - ph) * 0.5) { mut u =>
+            u.v.image_styled("whole", ui.Size { w: pw, h: ph }, id, u.v.style(ui.Style { opacity: u.dimming() * comes, scale: k, anchor_x: fixed(w, pw, fills, scale, x), anchor_y: fixed(h, ph, fills, scale, y) }))
+            u.v.decorative()
+        }
+    }
+    u.last = u.child_id(key)
+}
+
+/// Where along a picture `inner` long, in the middle of a box `side` long, one scaling by `fills * scale` keeps still what
+/// first filling the box from its middle and then scaling from `at` of the box would.
+fn fixed(side: f32, inner: f32, fills: f32, scale: f32, at: f32) -> f32 {
+    let k = fills * scale
+    if std.f32.abs(k - 1.0) < 1.0e-4 { return 0.5 }
+    let p = (side * at * (1.0 - scale) + scale * side * 0.5 * (1.0 - fills)) / (1.0 - k)
+    (p - (side - inner) * 0.5) / inner
+}
+
+fn Ui.moved_picture<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, alpha: f32, scale: f32, down: f32, shown: f32) {
+    let .Some(id) = u.mem.pictures.lookup(name) else { u.picture(key, name, w, h); return }
+    u.stack(key, w: .Px(w), h: .Px(h), clip: true) { mut u =>
+        u.stack("shown", w: .Px(std.num.max<f32>(0.0, w * shown)), h: .Px(h), clip: true) { mut u =>
+            u.at("moved", 0.0, down) { mut u =>
+                u.v.image_styled("words", ui.Size { w, h }, id, u.v.style(ui.Style { opacity: u.picture_alpha() * alpha, scale: std.num.max<f32>(0.001, scale) }))
+                u.v.decorative()
+            }
+        }
+    }
+}
+
+fn drawn_here(name: str) -> bool { name.starts_with("mark:") || name.starts_with("mask-") || name.starts_with("pointer:") || name.starts_with("swatch:") }
+
+/// How much of a picture shows when it fades with what is around it: the renderer mixes it in linear light, where the same
+/// share of it over a dark ground looks much brighter.
+fn Ui.picture_alpha<M: std.Storable + std.Clone>(u: Ui<M>) -> f32 { let a = u.dimming(); if a >= 1.0 { 1.0 } else { std.f32.pow(a, 1.7) } }
+
+fn Ui.dimming<M: std.Storable + std.Clone>(u: Ui<M>) -> f32 {
+    let a: f32 = 1.0
+    for i in 0..u.place().dims { a = a * u.dims[i].a }
+    a
+}
+
+/// A picture that plays while `on` holds, such as while its tile is pointed at (`Ui.pointed`): `TilePicture`. At rest, and
+/// until its frames are here (`Stage.film`; till then the name is among `Stage.wanted_films`), it shows the still picture.
+pub fn Ui.film<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, on: bool) {
+    let shown = name.clone()
+    if u.played(key, on) is .Some(t) {
+        if u.mem.films.lookup(name) is .Some((n, fps)) { shown = nth(name, (t * fps).to_u64() % std.num.max<u64>(n, 1)) } else if !u.v.is_probe { u.frame.films.push(name.clone()) }
+    }
+    u.picture(key, shown, w, h)
+}
+
+fn nth(name: str, i: u64) -> str { "$name#$i" }
+
+/// For how many seconds a preview in this container has played, None while `on` does not hold. What plays is drawn anew at
+/// every frame of the screen.
+pub fn Ui.played<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, on: bool) -> Option<f32> {
+    if !on { return .None }
+    let id = u.child_id(key).bits
+    if !u.v.is_probe { u.frame.plays.push(id); u.frame.moving = true }
+    let since = u.mem.plays.lookup(id) ?? u.mem.at_ns
+    .Some(if u.mem.at_ns > since { ((u.mem.at_ns - since) / 1_000_000).to_f32() / 1000.0 } else { 0.0 })
+}
+
+/// Lines and shapes drawn by hand: a curve, a waveform, a guide. `paint` gets the canvas in points from the box's top left;
+/// `Ui.paint_ink` makes its colours. At most 256 strokes and 128 triangles: `Ui.triangles` has no such limit.
+@inline
+pub fn Ui.canvas<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: f32, h: f32, paint: |mut ui.canvas.Ctx| -> ()) {
+    u.v.canvas(key, ui.Size { w, h }) { mut c, _ => paint(mut c) }
+    u.v.decorative()
+    u.last = u.child_id(key)
+}
+
+/// A colour for `Ui.canvas`, finished over what is under it here.
+pub fn Ui.paint_ink<M: std.Storable + std.Clone>(u: Ui<M>, ink: Ink) -> ui.Color { u.shown(ink, u.place().ground).color() }
+
+/// Flat triangles over the box drawn last or being drawn, in points from its top left, such as the bars of a waveform.
+pub fn Ui.triangles<M: std.Storable + std.Clone>(mut u: Ui<M>, points: Vec<(f32, f32, f32, f32, f32, f32)>, ink: Ink) {
+    let c = u.paint_ink(ink)
+    for (ax, ay, bx, by, cx, cy) in points { u.v.tri(ui.engine.tri_solid(ax, ay, bx, by, cx, cy, c, 1.0, ui.engine.NO_CLIP, 0u32)) }
+}

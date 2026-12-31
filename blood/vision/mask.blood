@@ -1,0 +1,233 @@
+namespace nz.vision
+
+@derive(Eq, Show, nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+pub struct Mask {
+    /// Grayscale PNG, the alpha of the subject, in the cache.
+    pub path: str
+    pub width: u32
+    pub height: u32
+    /// The subject in canvas pixels; none when nothing stands out.
+    pub subject_box: Option<nz.vision.frame.Whole>
+    /// Share of the canvas the subject covers, 0..1.
+    pub subject_share: f32
+    /// A face is in the frame, so the subject is a person.
+    pub person: bool
+    /// The mask came from the cache.
+    pub cached: bool
+}
+
+/// Masks the subject at `t_us` of the timeline as exported without text.
+pub fn segment_subject(
+    project: nz.model.Project, t_us: i64, models_dir: str, cache_dir: str, cancel: std.sync.Atomic<bool>, progress: (nz.vision.mask.Phase) -> (),
+) -> Mask needs { Host } fails { nz.engine.Error } {
+    nz.vision.models.require(nz.vision.models.mask(), models_dir)?
+    let picture = nz.engine.thumbnail.picture(project)
+    progress(.Rendering)
+    nz.vision.mask.segment(nz.vision.mask.rendered(picture, t_us, cache_dir, cancel)?, models_dir, cache_dir, cancel, { p => progress(p) })?
+}
+
+/// Masks the subject of a picture rendered already (straight RGBA), such as a cover's image.
+pub fn segment_picture(
+    move rgba: Vec<u8>, size: (u32, u32), models_dir: str, cache_dir: str, cancel: std.sync.Atomic<bool>, progress: (nz.vision.mask.Phase) -> (),
+) -> Mask needs { Host } fails { nz.engine.Error } {
+    nz.vision.models.require(nz.vision.models.mask(), models_dir)?
+    nz.vision.mask.segment(.{ width: size.0, height: size.1, rgba }, models_dir, cache_dir, cancel, { p => progress(p) })?
+}
+
+/// The subject's alpha over a frame of the timeline rendered as `segment_subject` renders it (straight RGBA), when it was
+/// masked before.
+pub fn cached_alpha(rgba: [u8], size: (u32, u32), cache_dir: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    nz.vision.mask.read_png(mask_path(rgba, size, cache_dir), size)
+}
+
+/// The subject's alpha over such a frame, from the cache or made now; true when it came from the cache.
+pub fn subject_alpha(
+    rgba: [u8], size: (u32, u32), models_dir: str, cache_dir: str, cancel: std.sync.Atomic<bool>, progress: (nz.vision.mask.Phase) -> (),
+) -> (Vec<u8>, bool) needs { Host } fails { nz.engine.Error } {
+    nz.vision.models.require(nz.vision.models.mask(), models_dir)?
+    let cutter = nz.vision.mask.Cutter.new()
+    defer nz.vision.mask.Cutter.close(move cutter)
+    let frame = nz.vision.frame.Frame { width: size.0, height: size.1, rgba: rgba.to_vec() }
+    cutter.alpha_of(frame, mask_path(rgba, size, cache_dir), models_dir, cancel, { p => progress(p) })?
+}
+
+/// The file the subject's alpha over such a frame is cached in, made yet or not. The cache key is the rendered frame itself
+/// with the model, so a change of file, time or edit gives a new mask.
+pub fn mask_path(rgba: [u8], size: (u32, u32), cache_dir: str) -> str {
+    let version = nz.vision.mask.MASK_VERSION
+    let hash = std.crypto.Sha256.new()
+    hash.update(std.bytes.of_str("$version:${nz.vision.models.BIREFNET.sha256}:${size.0}x${size.1}:"))
+    hash.update(rgba)
+    let digest = hash.finish()
+    nz.engine.files.join(nz.engine.files.join(cache_dir, "masks"), "mask-v$version-${nz.vision.mask.hex(digest[0..16])}.png")
+}
+
+/// The subject of one timeline frame cut out as an 8-bit alpha mask at canvas resolution, for putting text behind a person.
+/// BiRefNet takes the main subject: the person when there is one, otherwise the most prominent object.
+namespace nz.vision.mask
+
+/// Bumped when the mask a frame gives changes, so older cached masks are not read as new ones.
+const MASK_VERSION: u32 = 1
+/// Alpha from which a pixel counts as subject in the box and share.
+priv const SUBJECT_ALPHA: u8 = 128
+priv const TURN_NS: u64 = 50_000_000
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    Rendering
+    /// Another mask is being made; one at a time, since each takes a lot of memory.
+    Waiting
+    Loading
+    /// The model is running.
+    Segmenting
+}
+
+fn hex(bytes: [u8]) -> str {
+    let out: Vec<u8> = []
+    let digits: [u8] = b"0123456789abcdef"
+    for b in bytes {
+        out.push(digits[(b >> 4).to_u64()])
+        out.push(digits[(b & 15).to_u64()])
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+fn rendered(picture: nz.model.Project, t_us: i64, cache_dir: str, cancel: std.sync.Atomic<bool>) -> nz.vision.frame.Frame needs { nz.vision.Host } fails { nz.engine.Error } {
+    let renderer = nz.vision.timeline.renderer()?
+    defer nz.engine.render.Renderer.close(move renderer)
+    renderer.use_mattes(cache_dir, .Fail)
+    nz.vision.timeline.render(mut renderer, picture, t_us, (picture.canvas.width, picture.canvas.height), cancel)?
+}
+
+fn segment(move frame: nz.vision.frame.Frame, models_dir: str, cache_dir: str, cancel: std.sync.Atomic<bool>, progress: (Phase) -> ()) -> nz.vision.Mask needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.net.check_cancel(cancel)?
+    let size = (frame.width, frame.height)
+    let person = shows_face(frame, models_dir, cancel)?
+    let path = nz.vision.mask_path(frame.rgba, size, cache_dir)
+    let cutter = Cutter.new()
+    defer Cutter.close(move cutter)
+    let (alpha, cached) = cutter.alpha_of(frame, path, models_dir, cancel, { p => progress(p) })?
+    let (subject_box, subject_share) = measure(alpha, size)
+    .{ path, width: size.0, height: size.1, subject_box, subject_share, person, cached }
+}
+
+priv fn shows_face(frame: nz.vision.frame.Frame, models_dir: str, cancel: std.sync.Atomic<bool>) -> bool needs { nz.vision.Host } fails { nz.engine.Error } {
+    let yunet = nz.vision.nets.Yunet.load(models_dir)?
+    defer nz.vision.nets.Yunet.close(move yunet)
+    !yunet.detect(frame.fit(640), cancel)?.is_empty()
+}
+
+/// Cuts the subject out of several pictures in turn, for which the model loads once.
+pub linear struct Cutter {
+    /// Empty until a picture needs the model, then one.
+    priv model: Vec<nz.vision.nets.BiRefNet>
+}
+
+pub fn Cutter.new() -> Cutter { Cutter { model: std.Vec.new_linear<nz.vision.nets.BiRefNet>() } }
+
+pub fn Cutter.close(move c: Cutter) needs { nz.vision.native.Onnx } {
+    let Cutter { model } = move c
+    std.Vec.drain_with(move model) { move m => nz.vision.nets.BiRefNet.close(move m) }
+}
+
+fn Cutter.loaded(c: Cutter) -> bool { c.model.len_linear() > 0 }
+
+/// The subject's alpha over a picture, from the cache or made now.
+fn Cutter.alpha(mut c: Cutter, rgba: [u8], size: (u32, u32), models_dir: str, cache_dir: str, cancel: std.sync.Atomic<bool>) -> Vec<u8> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let frame = nz.vision.frame.Frame { width: size.0, height: size.1, rgba: rgba.to_vec() }
+    c.alpha_of(frame, nz.vision.mask_path(rgba, size, cache_dir), models_dir, cancel, { _ => () })?.0
+}
+
+fn Cutter.alpha_of(
+    mut c: Cutter, frame: nz.vision.frame.Frame, path: str, models_dir: str, cancel: std.sync.Atomic<bool>, progress: (Phase) -> (),
+) -> (Vec<u8>, bool) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let size = (frame.width, frame.height)
+    if read_png(path, size) is .Some(alpha) { return (alpha.clone(), true) }
+    while !take_turn() {
+        progress(.Waiting)
+        nz.vision.net.check_cancel(cancel)?
+        std.sys.Clock.sleep(std.time.nanos(TURN_NS))
+    }
+    defer end_turn()
+    // Made while this one waited.
+    if read_png(path, size) is .Some(alpha) { return (alpha.clone(), true) }
+    progress(.Loading)
+    if c.model.len_linear() == 0 { c.model.push_linear(nz.vision.nets.BiRefNet.load(models_dir)?) }
+    progress(.Segmenting)
+    let grid = c.model.view_linear()[0].segment(frame, cancel)?
+    let alpha = upsampled(grid, size)
+    write_png(path, size, alpha)?
+    (alpha, false)
+}
+
+priv fn take_turn() -> bool needs { nz.vision.Kept } {
+    nz.vision.kept { mut s =>
+        let free = !s.segmenting
+        s.segmenting = true
+        free
+    }
+}
+
+priv fn end_turn() needs { nz.vision.Kept } { nz.vision.kept { mut s => s.segmenting = false } }
+
+/// Where a pixel lies between two cells of the grid: the first, the second and how far along.
+@derive(Copy) priv struct Between { a: u64, b: u64, part: f32 }
+
+priv fn between(count: u32) -> Vec<Between> {
+    let n = nz.vision.nets.BIREFNET_SIDE
+    let step = n.to_f32() / count.to_f32()
+    let out: Vec<Between> = []
+    for i in 0..count {
+        let at = std.f32.max((i.to_f32() + 0.5) * step - 0.5, 0.0)
+        let first = at.to_u64()
+        out.push(Between { a: std.num.min(first, n - 1), b: std.num.min(first + 1, n - 1), part: at - std.f32.trunc(at) })
+    }
+    out
+}
+
+/// Bilinear from the model's square grid to the canvas, as 8-bit alpha.
+fn upsampled(grid: [f32], size: (u32, u32)) -> Vec<u8> {
+    let n = nz.vision.nets.BIREFNET_SIDE
+    let (across, down) = (between(size.0), between(size.1))
+    let alpha = Vec.with_capacity<u8>(size.0.to_u64() * size.1.to_u64())
+    for y in down {
+        let (above, below): ([f32], [f32]) = (grid[y.a * n..(y.a + 1) * n], grid[y.b * n..(y.b + 1) * n])
+        for x in across {
+            let top = above[x.a] * (1.0 - x.part) + above[x.b] * x.part
+            let bottom = below[x.a] * (1.0 - x.part) + below[x.b] * x.part
+            alpha.push(std.f32.round((top * (1.0 - y.part) + bottom * y.part) * 255.0).to_u8())
+        }
+    }
+    alpha
+}
+
+priv fn measure(alpha: [u8], size: (u32, u32)) -> (Option<nz.vision.frame.Whole>, f32) {
+    let width = size.0.to_u64()
+    let (x0, y0, x1, y1, count) = (std.u64.MAX, std.u64.MAX, 0u64, 0u64, 0u64)
+    for i in 0..alpha.len() {
+        if alpha[i] >= SUBJECT_ALPHA {
+            let (x, y) = (i % width, i / width)
+            x0 = std.num.min(x0, x)
+            y0 = std.num.min(y0, y)
+            x1 = std.num.max(x1, x)
+            y1 = std.num.max(y1, y)
+            count += 1
+        }
+    }
+    let share = count.to_f32() / (size.0.to_f32() * size.1.to_f32())
+    if count == 0 { return (.None, share) }
+    (.Some(.{ x: x0.to_i64(), y: y0.to_i64(), w: (x1 - x0 + 1).to_i64(), h: (y1 - y0 + 1).to_i64() }), share)
+}
+
+fn read_png(path: str, size: (u32, u32)) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { return .None }
+    let (width, height, alpha) = nz.engine.png.grey(bytes, std.num.max(size.0, size.1))?
+    if (width, height) == size { .Some(alpha) } else { .None }
+}
+
+/// Written beside its final name and renamed into place, so a reader never sees half a mask.
+priv fn write_png(path: str, size: (u32, u32), alpha: [u8]) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    std.sys.Fs.make_dir_all(nz.engine.files.parent(path)) catch { e => fail nz.engine.Error.from_io(e).within("CACHE_UNAVAILABLE: creating the mask cache") }
+    nz.engine.replace.write_whole(path, nz.engine.png.encoded(alpha, size.0, size.1, .Grey, true)) catch { e => fail e.clone().within("Writing the mask") }
+}

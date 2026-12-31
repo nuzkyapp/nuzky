@@ -1,0 +1,80 @@
+namespace nz.ui.kit
+
+/// Something that is pressed, dragged, right-clicked and has keys of its own as `hold`, for a list where Shift and Cmd or Ctrl
+/// add to a selection: `on` gets each step of the pointer with the keys held (`Touch.add`, `Touch.shift`), from the press until
+/// it is let go, wherever it goes. `msg` is for a screen reader; Enter goes to `heard` like every key.
+@inline
+pub fn Ui.card<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, move how: Hit<M>, move msg: M, on: |Touch| -> Option<M>, heard: |nz.ui.keys.Press| -> Option<M>, menu: |f32, f32| -> M, body: |mut Ui<M>| -> ()) {
+    let quiet = u.mem.captured
+    let axis = how.axis
+    let s = u.stand(key, false)
+    let (g, ground) = u.open_hit(key, name, lay, s, move how, .Say { msg: move msg })
+    u.v.on_input { move e =>
+        let kind: Option<TouchKind> = match e.kind {
+            .Down { button, clicks } => if button == .Left { .Some(.Down { clicks }) } else { .None }
+            .Move => .Some(.Move)
+            .Up { button } => if button == .Left { .Some(.Up) } else { .None }
+            .Cancel => .Some(.Cancel)
+            _ => .None
+        }
+        let asks = match e.kind { .Down { button, .. } => button == .Right, _ => false }
+        let means: Option<M> = if kind is .Some(k) { on(touch_of(e, k)) } else if asks { .Some(menu(e.rect.x + e.x, e.rect.y + e.y)) } else { match e.kind { .Key { key: pressed, .. } => if quiet { .None } else { heard(nz.ui.keys.Press { key: pressed, mods: e.mods }) }, _ => .None } }
+        match move means { .Some(m) => ui.Reply<Act<M>>.Send(.Say { msg: move m }), .None => if kind is .Some(.Down { .. }) { .Take } else { .Pass } }
+    }
+    let inner = u.open_inside(name, lay, s, axis, ground)
+    if u.goes_in() { body(mut u) }
+    u.shut_control(move g, move inner)
+}
+
+/// The outline of the focus or of a selection around a box of `w` by `h`, `off` outside its edge, or None while it has none: call
+/// it in every frame on a container as large as the box, before its first child, so that the outline fades in and out.
+pub fn Ui.around<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32, radius: f32, off: Option<f32>) {
+    let shows = u.eased("around", if off is .Some(_) { 1.0 } else { 0.0 })
+    if shows > 0.0 { u.ring(w, h, radius, off ?? 2.0, shows) }
+}
+
+/// `Ui.progress` in white over a picture.
+pub fn Ui.progress_over<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: f64, w: f32, h: f32) {
+    let known = value > 0.0
+    let id = u.child_id(key)
+    u.stack(key, w: .Px(w), h: .Px(h), radius: ROUND, clip: true, glass: true, fill: white(0.2)) { mut u =>
+        if known { let share = u.filled(value); u.shape("done", w: .Px(w * share), h: .Px(h), radius: ROUND, fill: white(1.0)) }
+        else if u.mem.still { u.striped(w, h) }
+        else {
+            let x = (u.sweep() * 4.0 - 1.0) * w / 3.0
+            let (from, to) = (std.num.max<f32>(x, 0.0), std.num.min<f32>(x + w / 3.0, w))
+            if to > from { u.at("runs", from, 0.0) { mut u => u.shape("run", w: .Px(to - from), h: .Px(h), radius: ROUND, fill: white(1.0)) } }
+        }
+    }
+    let percent = if known { "${std.f64.round(value * 100.0).to_i64()}%" } else { "working" }
+    if u.mem.recording && !u.v.is_probe { for s in mut u.frame.seen { if s.id == id { s.role = .Progress; s.name = name.clone(); s.value = percent.clone() } } }
+}
+
+/// Typing where nothing takes text: each letter, digit or sign sends what `on` makes of it, unless a text is typed or a dialog
+/// or a menu is open over what declares it. Letters of the Latin alphabet with their accents.
+pub fn Ui.type_ahead<M: std.Storable + std.Clone>(mut u: Ui<M>, on: |str| -> M) {
+    if u.mem.typing || u.mem.captured || u.v.is_probe { return }
+    for code in 33u32..383 {
+        if code > 126 && code < 192 { continue }
+        let text = ""
+        text.push_char(std.text.Char(code))
+        let msg = on(text)
+        u.v.key(.Char { ch: code }, ui.Mods {}, .Both { own: .Keyed, msg: msg.clone() })
+        u.v.key(.Char { ch: code }, ui.Mods { shift: true }, .Both { own: .Keyed, msg: move msg })
+    }
+}
+
+/// A right click on what was drawn last sends what `on` makes of its place in the window, to open a menu there.
+pub fn Ui.on_right_click<M: std.Storable + std.Clone>(mut u: Ui<M>, on: |f32, f32| -> M) {
+    u.v.on_input { move e => match e.kind { .Down { button, .. } => if button == .Right { ui.Reply<Act<M>>.Send(.Say { msg: on(e.rect.x + e.x, e.rect.y + e.y) }) } else { .Pass }, _ => .Pass } }
+}
+
+/// Lets `Ui.where_is` and `Ui.room_of` find the open container by this name, as they find a control by its key.
+pub fn Ui.known_as<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str) { if !u.v.is_probe { u.frame.keys.push((key.clone(), u.place().id)) } }
+
+/// The width the control `key`, or the container that is `known_as` it, had in the last frame, and `usual` before that: for a
+/// row that divides its room.
+pub fn Ui.room_of<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, usual: f32) -> f32 { if u.where_is(key) is .Some(s) { if s.w > 0.0 { return s.w } }; usual }
+
+/// The room left between two children of a column, as `space` in a row.
+pub fn Ui.space_down<M: std.Storable + std.Clone>(mut u: Ui<M>) { u.shape("space-down", w: .Px(1.0), h: .Fill) }

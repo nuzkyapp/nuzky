@@ -1,0 +1,287 @@
+namespace nz.engine.media
+
+test "a network drive's path is one other programs open" {
+    for (long, plain) in [
+        ("\\\\?\\UNC\\nas\\footage\\a.mov", "\\\\nas\\footage\\a.mov"),
+        ("\\\\?\\C:\\Users\\me\\a.mov", "C:\\Users\\me\\a.mov"),
+        ("C:\\Users\\me\\a.mov", "C:\\Users\\me\\a.mov"),
+        ("/home/me/a.mov", "/home/me/a.mov"),
+    ] { std.test.assert_eq_str(long, plain_path(long), plain) }
+}
+
+/// A source, its size and colours, the size converted to, and the matrix and range it must be read with.
+priv struct Case { format: str, size: (u32, u32), matrix: i32, range: i32, to: (u32, u32), space: i32, full: bool }
+
+priv fn case(format: str, size: (u32, u32), matrix: i32, range: i32, to: (u32, u32), space: i32, full: bool) -> Case {
+    Case { format: format.clone(), size, matrix, range, to, space, full }
+}
+
+priv fn cases() -> Vec<Case> {
+    let hd: (u32, u32) = (1920, 1080)
+    let (unsaid, limited, all) = (nz.ff.color.UNSPECIFIED, nz.ff.color.LIMITED, nz.ff.color.FULL)
+    let (bt709, bt2020, bt601, plain) = (nz.ff.space.ITU709, nz.ff.space.BT2020, nz.ff.space.ITU601, nz.ff.space.DEFAULT)
+    [
+        case("yuv420p", (3840, 2160), unsaid, limited, hd, bt709, false),
+        case("yuv420p", hd, nz.ff.color.BT709, limited, hd, bt709, false),
+        case("yuv420p", (1080, 1920), nz.ff.color.BT470BG, limited, (608, 1080), bt601, false),
+        case("yuv420p", (640, 360), unsaid, 0, (640, 360), bt601, false),
+        case("yuv420p", hd, nz.ff.color.BT709, limited, (64, 36), bt709, false),
+        case("yuv420p", (1888, 1062), nz.ff.color.SMPTE170M, all, (1888, 1062), bt601, true),
+        case("yuvj420p", (1001, 667), unsaid, 0, (1001, 667), bt601, true),
+        case("yuv420p10le", (3840, 2160), nz.ff.color.BT2020_NCL, limited, hd, bt2020, false),
+        case("yuv420p10le", hd, nz.ff.color.BT2020_NCL, limited, hd, bt2020, false),
+        case("yuv422p", hd, nz.ff.color.BT709, all, hd, bt709, true),
+        case("yuv422p10le", (3840, 2160), nz.ff.color.BT709, limited, (1024, 576), bt709, false),
+        case("yuv444p", (1280, 720), nz.ff.color.SMPTE170M, all, (1280, 720), bt601, true),
+        case("yuv444p10le", hd, nz.ff.color.BT2020_NCL, all, (960, 540), bt2020, true),
+        case("nv12", hd, nz.ff.color.BT709, limited, (1024, 576), bt709, false),
+        case("nv12", (3840, 2160), nz.ff.color.BT709, limited, hd, bt709, false),
+        case("p010le", (3840, 2160), nz.ff.color.BT2020_NCL, limited, (3840, 2160), bt2020, false),
+        case("yuva420p", hd, unsaid, limited, hd, bt709, false),
+        case("gray", (800, 600), unsaid, all, (800, 600), bt601, true),
+        case("rgb24", (1000, 750), unsaid, 0, (1000, 750), plain, false),
+        case("rgba", (2000, 1500), unsaid, all, (1000, 750), plain, true),
+        case("bgra", hd, unsaid, 0, hd, plain, false),
+        case("rgb48be", (640, 480), unsaid, 0, (640, 480), plain, false),
+        case("pal8", (500, 300), unsaid, 0, (250, 150), plain, false),
+    ]
+}
+
+/// A frame filled with noise within each sample's bit depth, so a band edge that filtered or rounded differently would
+/// show.
+priv fn noise(c: Case) -> nz.ff.Frame needs { nz.ff.Ff } fails { nz.ff.Error } {
+    let f = nz.ff.Frame.video(c.format, c.size.0, c.size.1)?
+    nz.ff.Frame.set_colors(mut f, .{ matrix: c.matrix, primaries: nz.ff.color.UNSPECIFIED, transfer: nz.ff.color.UNSPECIFIED, range: c.range })
+    let high: u32 = if c.format == "p010le" { 0xff } else if c.format.ends_with("10le") { 0x03 } else { 0xff }
+    let low: u32 = if c.format == "p010le" { 0xc0 } else { 0xff }
+    let seed: u32 = 1
+    for plane in 0..4u32 {
+        let (row, rows) = f.plane(plane)
+        if row == 0 { break }
+        let bytes = std.Vec.zeroed_u8(row * rows)
+        for i in 0..bytes.len() {
+            seed = seed ^ (seed << 13)
+            seed = seed ^ (seed >> 17)
+            seed = seed ^ (seed << 5)
+            bytes[i] = (seed & (if i % 2 == 0 { low } else { high })).to_u8()
+        }
+        nz.ff.Frame.write_plane(mut f, plane, bytes)
+    }
+    f
+}
+
+/// A decoded picture with a palette of its own, which cannot be written into a frame.
+priv fn paletted(c: Case, path: str) -> nz.ff.Frame needs { nz.engine.qa.Tools, std.Log, nz.ff.Ff } fails { nz.engine.Error } {
+    nz.engine.qa.ff(["-f", "lavfi", "-i", "testsrc2=s=${c.size.0}x${c.size.1},noise=alls=60", "-frames:v", "1", "-pix_fmt", "pal8"], path)
+    let decoder = VideoDecoder.open(path)?
+    defer VideoDecoder.close(move decoder)
+    let .Some(picture) = decoder.next_frame()? else { fail nz.engine.Error.new("no picture") }
+    let Picture { frame, .. } = move picture
+    frame
+}
+
+test "rgba on several threads is the one pass conversion" {
+    provide { std.sys.Host, nz.ff.Ff, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-rgba")?
+        defer dir.close_quiet()
+        for c in cases() {
+            let f = if c.format == "pal8" { paletted(c, dir.join("pal8.png")?)? } else { noise(c)? }
+            defer nz.ff.Frame.close(move f)
+            for to in [c.to, (1920u32, 1080u32)] {
+                let label = "${c.format} ${c.size.0}x${c.size.1} matrix ${c.matrix} range ${c.range} to ${to.0}x${to.1}"
+                let same = c.size == to
+                let one = nz.ff.Scaler.new(.{
+                    from_format: c.format.clone(), from_size: c.size, to_format: "rgba", to_size: to, flags: rgba_flags(same, false), threads: 1,
+                    from_space: (c.space, c.full), to_space: (nz.ff.space.DEFAULT, true),
+                })?
+                defer nz.ff.Scaler.close(move one)
+                let expected = nz.ff.Frame.video("rgba", to.0, to.1)?
+                defer nz.ff.Frame.close(move expected)
+                nz.ff.Scaler.run(mut one, f, mut expected)?
+                let want = nz.engine.card.plane(expected, 0)
+                let converter: Option<Converter> = .None
+                let got = try to_rgba(mut converter, f, 0, to, false)
+                if move converter is .Some(made) { Converter.close(move made) }
+                let threaded = to.0 * to.1 >= 1920 * 1080 && (!same || c.format == "rgba") && nz.ff.processors() > 1
+                std.test.assert_msg((scaler_threads(c.format, c.size, to) > 1) == threaded, "$label converts on ${scaler_threads(c.format, c.size, to)} threads")
+                let row = to.0.to_u64() * 4
+                let data = got?.image.data
+                let differ: u64 = 0
+                for y in 0..to.1.to_u64() { if data.view_of()[y * row..(y + 1) * row] != want.view_of()[y * row..(y + 1) * row] { differ += 1 } }
+                std.test.assert_msg(differ == 0, "$differ rows of $label differ")
+            }
+        }
+    }
+}
+
+@tag("slow")
+test "covering frames match sequential decode" {
+    provide { std.sys.Host, nz.ff.Ff, std.Log.Null } {
+        for name in ["wide.mp4", "phone_hevc_vfr.mov"] {
+            let path = "tmp-test/$name"
+            if !nz.engine.files.exists(path) { std.test.skip("there is no $path; scripts/fixtures.sh gets it") }
+            let reference = VideoDecoder.open(path)?
+            defer VideoDecoder.close(move reference)
+            let times: Vec<i64> = []
+            while move reference.next_frame()? is .Some(p) {
+                times.push(p.t_us)
+                Picture.close(move p)
+            }
+            let decoder = VideoDecoder.open(path)?
+            defer VideoDecoder.close(move decoder)
+            let (covering, next): (Option<Picture>, Option<Picture>) = (.None, .None)
+            defer drop_picture(move covering)
+            defer drop_picture(move next)
+            for target in [0i64, 1, 33_333, 500_001, 900_005, 1_000_000, 2_333_333, 10_000_000] {
+                let expected: i64 = -1
+                for t in times { if t <= target { expected = t } }
+                let (c, n) = decoder.frame_covering(target, std.mem.take(mut covering), std.mem.take(mut next))?
+                let got = shown_at(c)
+                drop_picture(move c)
+                drop_picture(move n)
+                std.test.assert_msg(got == expected, "$name at $target: $got, not $expected")
+                decoder.seek(target)?
+                let (c, n) = decoder.frame_covering(target, .None, .None)?
+                let got = shown_at(c)
+                drop_picture(std.mem.replace(mut covering, move c))
+                drop_picture(std.mem.replace(mut next, move n))
+                std.test.assert_msg(got == expected, "seek $name at $target: $got, not $expected")
+            }
+        }
+    }
+}
+
+priv fn shown_at(p: Option<Picture>) -> i64 { if p is .Some(some) { some.t_us } else { -1 } }
+
+/// FFmpeg 8 image2 returns no packets once seeked, so a .jpg never reached the preview.
+test "still jpeg decodes after every seek" {
+    provide { std.sys.Host, nz.ff.Ff, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-still")?
+        defer dir.close_quiet()
+        let path = dir.join("still.jpg")?
+        nz.engine.qa.ff(["-f", "lavfi", "-i", "testsrc2=s=96x64", "-frames:v", "1"], path)
+        let decoder = VideoDecoder.open(path)?
+        defer VideoDecoder.close(move decoder)
+        for _ in 0..3u64 {
+            decoder.seek(0)?
+            let (covering, next) = decoder.frame_covering(0, .None, .None)?
+            let size: (u32, u32) = if covering is .Some(p) { (p.frame.facts().width, p.frame.facts().height) } else { (0, 0) }
+            let (at, alone) = (shown_at(covering), next is .None)
+            drop_picture(move covering)
+            drop_picture(move next)
+            assert at == 0 && size == (96, 64) && alone
+        }
+    }
+}
+
+/// A JPEG whose first frame header says 1x1 still decodes to the 600x500 frame after it, plain or JPEG-LS.
+test "a picture measures as ffmpeg decodes it and never past the limit" {
+    provide { std.sys.Host, nz.ff.Ff } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-picture-size")?
+        defer dir.close_quiet()
+        let (limit, room): (u64, u64) = (250_000, 320_000)
+        let (small, big) = (dir.join("small.png")?, dir.join("big.png")?)
+        nz.engine.qa.ff(["-f", "lavfi", "-i", "color=c=red:s=64x48", "-frames:v", "1", "-c:v", "png"], small)
+        nz.engine.qa.ff(["-f", "lavfi", "-i", "color=c=red:s=600x500", "-frames:v", "1", "-c:v", "png"], big)
+        assert picture_size(small, limit, { => false })? == (64, 48)
+        assert (try picture_size(big, limit, { => false })) is .Err(_)
+        assert picture_size(big, room, { => false })? == (600, 500)
+        for (name, codec) in [("lying.jpg", "mjpeg"), ("lying-ls.jpg", "jpegls")] {
+            let (real, lying) = (dir.join("real-$name")?, dir.join(name)?)
+            nz.engine.qa.ff(["-f", "lavfi", "-i", "color=c=red:s=600x500", "-frames:v", "1", "-c:v", codec.clone()], real)
+            let bytes: Vec<u8> = [0xff, 0xd8, 0xff, 0xc0, 0, 17, 8, 0, 1, 0, 1, 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]
+            let whole = std.sys.Fs.read(real)?
+            bytes.push_bytes(whole.view_of()[2..whole.len()])
+            std.sys.Fs.write(lying, bytes)?
+            std.test.assert_msg((try picture_size(lying, limit, { => false })) is .Err(_), name)
+            if codec == "mjpeg" { assert picture_size(lying, room, { => false })? == (600, 500) }
+        }
+        assert (try picture_size(small, limit, { => true })) is .Err(e) && e.message.starts_with("CANCELLED")
+    }
+}
+
+/// The most either ear plays between two times in seconds.
+priv fn loudest(samples: [f32], from_: f64, to: f64) -> f32 {
+    let end = std.num.min((to * 96_000.0).to_u64(), samples.len())
+    let start = std.num.min((from_ * 96_000.0).to_u64(), end)
+    let most: f32 = 0.0
+    for s in samples[start..end] { most = std.f32.max(most, s.abs()) }
+    most
+}
+
+priv fn extracted(path: str) -> Vec<f32> needs { Extracting, std.test.Asserts } fails { nz.engine.Error } {
+    let (out, peaks) = (nz.engine.files.with_extension(path, "f32"), nz.engine.files.with_extension(path, "peaks"))
+    let _ = extract_pcm(path, out, peaks, { _ => () })?
+    let samples = nz.engine.qa.pcm(out)
+    std.test.assert_msg(nz.engine.qa.read(peaks) == nz.engine.audio.peaks(samples), "$path: peaks")
+    samples
+}
+
+/// Recorders that drop sound leave timestamp gaps; joined files can step back and overlap.
+test "pcm places samples by timestamp" {
+    provide { std.sys.Host, nz.ff.Ff, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-pcm-gap")?
+        defer dir.close_quiet()
+        let (gap, a, b) = (dir.join("gap.mkv")?, dir.join("a.ts")?, dir.join("b.ts")?)
+        let sources: Vec<(str, Vec<str>, str)> = [
+            ("sine=f=440:r=48000:d=2,asetpts='PTS+if(gte(T,1),1/TB,0)'", ["-t", "3"], gap.clone()),
+            ("sine=f=440:r=48000:d=1", ["-t", "1"], a.clone()),
+            ("sine=f=880:r=48000:d=1", ["-t", "1", "-output_ts_offset", "0.7"], b.clone()),
+        ]
+        for (tone, cut, out) in sources {
+            nz.engine.qa.ff(nz.engine.qa.joined([
+                ["-f", "lavfi", "-i", "color=red:s=64x64:r=25", "-f", "lavfi", "-i", tone.clone()], cut.clone(), ["-c:v", "libx264", "-c:a", "aac"],
+            ]), out)
+        }
+        let s = extracted(gap)?
+        assert loudest(s, 0.1, 0.9) > 0.05 && loudest(s, 2.1, 2.9) > 0.05
+        std.test.assert_msg(loudest(s, 1.1, 1.9) < 0.001, "the gap is silent")
+        std.test.assert_msg(loudest(s, 2.95, 1e9) > 0.05 && loudest(s, 3.05, 1e9) == 0.0, "the second tone ends at 3 s")
+        let both = dir.join("overlap.ts")?
+        let bytes = std.sys.Fs.read(a)?
+        bytes.push_bytes(std.sys.Fs.read(b)?)
+        std.sys.Fs.write(both, bytes)?
+        let s = extracted(both)?
+        let length: f64 = 0.0
+        while loudest(s, length, 1e9) > 0.0 { length += 0.05 }
+        std.test.assert_msg(length >= 1.55 && length < 1.75, "length $length s")
+        for i in 0..30u64 { std.test.assert_msg(loudest(s, i.to_f64() * 0.05, i.to_f64() * 0.05 + 0.05) > 0.05, "no hole at $i") }
+    }
+}
+
+/// Sound without video keeps a real pause late in a long recording.
+test "pcm keeps late pauses of long audio" {
+    provide { std.sys.Host, nz.ff.Ff, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-pcm-late")?
+        defer dir.close_quiet()
+        let late = dir.join("late.mka")?
+        nz.engine.qa.ff(["-f", "lavfi", "-i", "sine=f=440:r=48000:d=700,asetpts='PTS+if(gte(T,660),1/TB,0)'", "-c:a", "pcm_s16le"], late)
+        let out = dir.join("late.f32")?
+        let frames = extract_pcm(late, out, dir.join("late.peaks")?, { _ => () })?
+        std.test.assert_msg((frames.to_f64() / 48_000.0 - 701.0).abs() < 0.2, "the pause at 660 s is kept: $frames frames")
+        let fd: std.os.Fd = std.sys.Fs.open(out, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let bytes = std.bytes.Bytes.new()
+        let _ = std.sys.Fs.read_at(fd, 659 * 384_000, 3 * 384_000, mut bytes)?
+        let s = nz.engine.qa.floats(bytes.view_of())
+        std.test.assert_msg(loudest(s, 0.0, 0.9) > 0.05 && loudest(s, 1.1, 1.9) < 0.001 && loudest(s, 2.1, 3.0) > 0.05, "tone, pause, tone")
+    }
+}
+
+/// A jump of 200 million s overflowed the old bound, which then wrote silence until the disk was full. FFmpeg smooths such
+/// jumps when encoding, so the sink gets them directly.
+test "an absurd timestamp jump writes no silence" {
+    provide { std.sys.Host, nz.ff.Ff, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-pcm-jump")?
+        defer dir.close_quiet()
+        let sink = Sound.new(std.sys.Fs.open(dir.join("jump.f32")?, .CreateNew)?, dir.join("jump.peaks")?)?
+        defer Sound.close(move sink)
+        sink.place(0, .None)?
+        sink.written = 48_000
+        sink.sounded = 48_000
+        sink.place(200_000_000 * 1_000_000, .None)?
+        std.test.assert_msg(sink.written == 48_000, "no silence for the jump")
+        sink.place(200_000_000 * 1_000_000, .None)?
+        assert sink.written == 48_000
+    }
+}

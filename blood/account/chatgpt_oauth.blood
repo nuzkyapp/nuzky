@@ -1,0 +1,196 @@
+/// The OAuth and OpenID Connect requests of OpenAI's sign-in for open-source apps, and the checks on what comes back.
+namespace nz.account.chatgpt.oauth
+
+/// The client id of a first sign-in, which registers Nuzky with the account. Never saved.
+const DYNAMIC_CLIENT: str = "dynamic_agent_client"
+/// The name ChatGPT suggests for Nuzky's registration; the user can change it before agreeing.
+priv const AGENT_NAME: str = "Nuzky"
+priv const SCOPE: str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct"
+priv const RESOURCE: str = "https://api.openai.com/v1"
+/// Without it, the sign-in tells who the user is but does not let Nuzky use their plan.
+const PLAN_SCOPE: str = "chatgpt.tokens.use.direct"
+/// Refresh errors after which the refresh token is no use; the user has to sign in again.
+const UNUSABLE_REFRESH: [str; 6] = [
+    "invalid_grant",
+    "invalid_refresh_token",
+    "token_expired",
+    "refresh_token_expired",
+    "refresh_token_invalidated",
+    "refresh_token_reused",
+]
+/// Allowed difference between this computer's clock and OpenAI's when checking expiry.
+priv const CLOCK_SKEW: u64 = 60
+
+struct Authorize {
+    /// The client issued to Nuzky for this account; none registers Nuzky with a new one.
+    client_id: Option<str>
+    host_id: str
+    /// The account's last ID token, so ChatGPT skips choosing the account.
+    id_token_hint: Option<str>
+    login_hint: Option<str>
+    /// Asks the user again to let Nuzky use their plan.
+    consent: bool
+}
+
+/// The authorization page. It can hold the last ID token, so it is never logged.
+fn authorize_url(issuer: str, request: Authorize, attempt: nz.account.oauth.Attempt) -> str needs { nz.sys.Machine } {
+    let query: Vec<(str, str)> = [("client_id", request.client_id.clone() ?? DYNAMIC_CLIENT)]
+    if request.client_id.is_none() { query.push(("agent_name_hint", AGENT_NAME)) }
+    query.push(("ext_agent_host_id", request.host_id.clone()))
+    if request.id_token_hint is .Some(hint) { query.push(("id_token_hint", hint.clone())) }
+    if request.login_hint is .Some(hint) { query.push(("login_hint", hint.clone())) }
+    query.append_move([
+        ("response_type", "code"),
+        ("redirect_uri", attempt.redirect_uri.clone()),
+        ("scope", SCOPE),
+        ("resource", RESOURCE),
+        ("state", attempt.state.clone()),
+        ("nonce", attempt.nonce.clone()),
+        ("code_challenge_method", "S256"),
+        ("code_challenge", attempt.challenge()),
+    ])
+    if request.consent { query.push(("prompt", "consent")) }
+    nz.account.oauth.with_query("$issuer/api/accounts/authorize", query)
+}
+
+@derive(Eq, Show)
+enum Callback { Code { code: str, client_id: str }, Denied }
+
+/// The browser's return to /auth/callback. `saved_client` is the client this attempt signed in with; without one, ChatGPT
+/// names the client it issued.
+fn parse_callback(query: str, state: str, saved_client: Option<str>) -> Callback fails { nz.account.oauth.CallbackError } {
+    let code = match nz.account.oauth.parse_callback(query, state, "ChatGPT")? {
+        .Denied => return .Denied
+        .Code(code) => code.clone()
+    }
+    let issued = nz.account.oauth.param(query, "client_id") ?? ""
+    let client_id = saved_client.clone() ?? issued.clone()
+    if saved_client.is_some() && !issued.is_empty() && issued != client_id {
+        fail .Failed { why: "ChatGPT answered for another registration of Nuzky" }
+    }
+    if saved_client.is_none() && (issued.is_empty() || issued == DYNAMIC_CLIENT) {
+        fail .Failed { why: "ChatGPT did not finish registering Nuzky" }
+    }
+    .Code { code, client_id }
+}
+
+fn exchange(issuer: str, client_id: str, code: str, attempt: nz.account.oauth.Attempt) -> nz.account.oauth.TokenResponse needs { nz.sys.Http } fails { nz.account.oauth.TokenError } {
+    nz.account.oauth.token_request(nz.account.oauth.http(), "$issuer/api/accounts/oauth/token", [
+        ("grant_type", "authorization_code"),
+        ("client_id", client_id.clone()),
+        ("code", code.clone()),
+        ("code_verifier", attempt.verifier.clone()),
+        ("redirect_uri", attempt.redirect_uri.clone()),
+        ("resource", RESOURCE),
+    ])?
+}
+
+/// Without `scope`, so the grant stays as it was.
+fn refresh(issuer: str, client_id: str, refresh_token: str) -> nz.account.oauth.TokenResponse needs { nz.sys.Http } fails { nz.account.oauth.TokenError } {
+    nz.account.oauth.token_request(nz.account.oauth.http(), "$issuer/api/accounts/oauth/token", [
+        ("grant_type", "refresh_token"),
+        ("client_id", client_id.clone()),
+        ("refresh_token", refresh_token.clone()),
+        ("resource", RESOURCE),
+    ])?
+}
+
+/// Ends the renewable session. True once OpenAI confirmed it.
+fn revoke(issuer: str, client_id: str, refresh_token: str) -> bool needs { nz.account.oauth.Host } {
+    nz.account.oauth.revoke(nz.account.oauth.http(), "$issuer/api/accounts/oauth/revoke", client_id, refresh_token, "ChatGPT")
+}
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+struct Jwks { keys: Vec<Jwk> }
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+struct Jwk {
+    kty: str
+    kid: Option<str>
+    alg: Option<str>
+    @nz.serde.Serde(rename: "use") usage: Option<str>
+    n: Option<str>
+    e: Option<str>
+}
+
+/// OpenAI's signing keys, read fresh for every sign-in, so a new key is never missing.
+fn jwks(issuer: str) -> Jwks needs { nz.sys.Http } fails { nz.model.Error } {
+    let request = nz.sys.Request { url: "$issuer/.well-known/jwks.json" }
+    let answer = nz.sys.send(nz.account.oauth.http(), request, nz.account.oauth.MAX_BYTES) catch { e => fail e.error() }
+    if answer.head.status != 200 { fail nz.account.oauth.failed("the keys answered ${answer.head.status}") }
+    read<Jwks>(nz.account.oauth.text_of(answer)?, "Reading the keys")?
+}
+
+/// JSON as a value of `T`; `what` says what was read when it is none.
+priv fn read<T: std.Json>(text: str, what: str) -> T fails { nz.model.Error } {
+    match nz.account.oauth.read_json<T>(text) {
+        .Ok(value) => move value
+        .Err(why) => fail nz.account.oauth.failed(why).context(what)
+    }
+}
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+priv struct Header { alg: str, kid: Option<str> }
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+priv struct Claims {
+    iss: str
+    /// One app or a list of them.
+    aud: nz.serde.Value
+    azp: Option<str>
+    exp: u64
+    nonce: Option<str>
+    sub: str
+    email: Option<str>
+}
+
+@derive(Eq, Show)
+struct Identity { subject: str, email: Option<str> }
+
+/// Who signed in, once the ID token's RS256 signature matches one of OpenAI's keys and it was issued by `issuer` for
+/// `client_id`, has not expired and carries this attempt's nonce.
+fn verify_id_token(token: str, jwks: Jwks, issuer: str, client_id: str, nonce: str, now: u64) -> Identity needs { nz.sys.Machine } fails { nz.model.Error } {
+    let parts = token.split(".")
+    if parts.len() != 3 { fail nz.account.oauth.failed("The ID token is not a JWT") }
+    let header = read<Header>(text(decode(parts[0])?), "Reading the ID token's header")?
+    if header.alg != "RS256" { fail nz.account.oauth.failed("The ID token is signed with ${header.alg}, not RS256") }
+    let signed = std.bytes.of_str(token[0..token.len() - parts[2].len() - 1])
+    let signature = decode(parts[2])?
+    let verified = false
+    for key in jwks.keys {
+        if key.kty != "RSA" || (key.alg ?? "RS256") != "RS256" || (key.usage ?? "sig") != "sig" { continue }
+        if header.kid.is_some() && key.kid != header.kid { continue }
+        let n = decode(key.n ?? "") ?? []
+        let e = decode(key.e ?? "") ?? []
+        if nz.sys.Machine.verify_rs256(n.view_of(), e.view_of(), signed.view_of(), signature.view_of()) { verified = true }
+    }
+    if !verified { fail nz.account.oauth.failed("The ID token's signature matches none of OpenAI's keys") }
+    let claims = read<Claims>(text(decode(parts[1])?), "Reading the ID token")?
+    if claims.iss != issuer { fail nz.account.oauth.failed("The ID token comes from ${claims.iss}, not $issuer") }
+    if !is_for(claims.aud, client_id) || (claims.azp ?? client_id) != client_id { fail nz.account.oauth.failed("The ID token is for another app") }
+    if claims.exp <= now.saturating_sub(CLOCK_SKEW) { fail nz.account.oauth.failed("The ID token has expired") }
+    if claims.nonce != .Some(nonce.clone()) { fail nz.account.oauth.failed("The ID token is from another sign-in") }
+    if claims.sub.is_empty() { fail nz.account.oauth.failed("The ID token names no account") }
+    Identity { subject: claims.sub.clone(), email: claims.email.clone() }
+}
+
+priv fn is_for(audience: nz.serde.Value, client_id: str) -> bool {
+    match audience {
+        .Text(one) => one == client_id
+        .List(many) => {
+            for one in many { if one is .Text(name) && name == client_id { return true } }
+            false
+        }
+        _ => false
+    }
+}
+
+priv fn decode(part: str) -> Vec<u8> fails { nz.model.Error } {
+    std.enc.base64_decode_vec(part, .UrlNoPad) catch { std.Malformed { .. } => fail nz.account.oauth.failed("The ID token is not base64url") }
+}
+
+priv fn text(bytes: Vec<u8>) -> str { std.text.from_utf8_lossy(bytes.view_of()) }

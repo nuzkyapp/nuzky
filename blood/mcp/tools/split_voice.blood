@@ -1,0 +1,81 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct SplitVoice {
+    pub run_id: str
+    pub clip_ids: Vec<str>
+}
+
+namespace nz.mcp.tools.split_voice
+
+const ABOUT: str = "Split the sound of clips into the voice and the background (music, the street, the room: everything but the voice) inside run_id as a job; wait with job action wait. clip_ids are video clips with sound or clips of audio tracks. A video clip goes silent and its voice and background become two clips on audio tracks, as detachAudio makes one; a sound clip becomes the voice, with its background beside it. Both stay in step with the picture and together sound as before; captions and the transcript go on from the voice. Edit each as any audio clip (topic sound). It reads the whole file once, so tell the user before a long one. Applied as one edit, undone with the run. Result: clips [{clip_id, voice, background}], revision. When the model (219 MB) is missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without it."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "clip_ids": {
+   "description": "Video clips with sound, or clips of audio tracks.",
+   "items": {
+    "type": "string"
+   },
+   "type": "array"
+  },
+  "run_id": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "run_id",
+  "clip_ids"
+ ],
+ "type": "object"
+}"##
+
+/// What the job splits: the sound of `files`, then the clips.
+struct Work { files: Vec<nz.model.Asset>, args: nz.mcp.params.SplitVoice, there: nz.session.Expect }
+
+fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.vision_models.ensure(at, nz.vision.models.separation(), .Separation)?
+    for i in 0..w.files.len() { split(at, w.files[i], i, w.files.len())? }
+    nz.session.jobs.check_cancel(cancel)?
+    let applied = at.apply(w.args.run_id, splits(w.args.clip_ids), w.there)?
+    let (made, clips): (Vec<str>, Vec<nz.serde.Value>) = (applied.outcome.select.clone(), [])
+    for i in 0..std.num.min(w.args.clip_ids.len(), made.len() / 2) {
+        clips.push(nz.mcp.json.object([
+            ("clip_id", nz.mcp.json.text(w.args.clip_ids[i])), ("voice", nz.mcp.json.text(made[i * 2])), ("background", nz.mcp.json.text(made[i * 2 + 1])),
+        ]))
+    }
+    nz.mcp.json.object([("clips", .List(clips)), ("revision", nz.mcp.json.count(applied.stamp.revision))])
+}
+
+/// The sound of file `i` of `count`, without a service whose closures cannot fail.
+priv fn split(at: nz.mcp.works.At, asset: nz.model.Asset, i: u64, count: u64) needs { nz.engine.audio.Preparing } fails { nz.model.Error } {
+    try {
+        let _ = nz.engine.stems.ensure_stem(at.cache, asset, .Voice, { part =>
+            at.progress.set("splitting_the_sound", .Some((i.to_f32() + part) / count.to_f32()))
+            nz.mcp.transcript.check_cancel(at.cancel)?
+        })?
+    } catch {
+        nz.engine.Error { message, causes, .. } => fail nz.model.Error { message, causes }
+        nz.model.Error { message, causes } => fail nz.model.Error { message, causes }
+    }
+}
+
+priv fn splits(clip_ids: Vec<str>) -> Vec<nz.model.edit.EditCmd> { clip_ids.map({ id => nz.model.edit.EditCmd.SplitSound { clip_id: id.clone() } }) }
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.SplitVoice, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    nz.engine.stems.available() catch { why => fail why.to_model() }
+    if args.clip_ids.is_empty() { fail nz.mcp.failed("INVALID_ARGUMENTS: name the clips to split in clip_ids") }
+    let after = state.project.clone()
+    let commands = splits(args.clip_ids)
+    for i in 0..commands.len() { let _ = after.apply(commands[i].clone()) catch { why => fail why.context("INVALID_ARGUMENTS: clip ${args.clip_ids[i]}") } }
+    let project = b.media_project(state.project)
+    let files = project.assets.filter({ asset => args.clip_ids.any({ id =>
+        if project.clip(id) is .Some(clip) && clip.content is .Media(m) { m.asset_id == asset.id } else { false }
+    }) })
+    b.check_models(nz.vision.models.separation(), .Separation)?
+    b.start_work(state, "split-sound", .SplitVoice(Work { files, args: args.clone(), there: state.same_timeline() }))?
+}

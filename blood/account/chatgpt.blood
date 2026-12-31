@@ -1,0 +1,356 @@
+/// Sign in with ChatGPT, so Nuzky's AI can run on the user's ChatGPT plan without an API key or a terminal (OpenAI's flow
+/// for open-source apps, https://developers.openai.com/siwc/token-sharing-open-source). The system browser signs in, a
+/// listener on 127.0.0.1 takes the code back, and the tokens live only in the system keychain; the frontend gets the
+/// status, never a token. See docs/AI-ARCHITECTURE.md, "ChatGPT sign-in".
+namespace nz.account.chatgpt
+
+pub const ISSUER: str = "https://auth.openai.com"
+pub const API: str = "https://api.openai.com/v1"
+priv const SIGN_IN_TIMEOUT_NS: u64 = 300_000_000_000
+/// Tokens this close to expiring are renewed first; access tokens live an hour.
+priv const RENEW_BEFORE: u64 = 300
+
+priv const PAGE_DONE: str = "You're signed in to ChatGPT. Go back to Nuzky; you can close this tab."
+priv const PAGE_DENIED: str = "Signing in was cancelled. Go back to Nuzky; you can close this tab."
+priv const PAGE_FAILED: str = "Signing in didn't work. Go back to Nuzky to see why."
+priv const PAGE_STALE: str = "This sign-in page is out of date. Go back to Nuzky and choose Continue with ChatGPT again."
+
+/// What the ChatGPT dialog shows. It never carries a token.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(tag: "state")
+pub enum Status {
+    /// `email`: the account Continue with ChatGPT signs in to again, when there was one.
+    SignedOut { email: Option<str>, notice: Option<Notice> }
+    /// `plan`: ChatGPT allowed Nuzky to use the plan, not only to know who signed in.
+    SignedIn { email: Option<str>, plan: bool }
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Notice {
+    /// The sign-in could not be renewed: it expired, or Nuzky was disconnected in ChatGPT's settings.
+    Ended
+    /// Signed out on this computer, but ChatGPT did not confirm ending the session.
+    NotRevoked
+}
+
+/// The reasoning efforts the AI panel offers and agents take. A catalog's other levels are left out: `ultra` delegates to
+/// other agents, which Nuzky turns off, and an unknown one could not be sent.
+pub const EFFORTS: [str; 5] = ["low", "medium", "high", "xhigh", "max"]
+
+/// A model and the reasoning efforts the AI panel can offer for it.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Model {
+    pub slug: str
+    pub display_name: str
+    pub efforts: Vec<str>
+    pub default_effort: Option<str>
+}
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+priv struct Level { effort: str }
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+priv struct Listed {
+    slug: str
+    display_name: str
+    visibility: str
+    priority: Option<i64>
+    @nz.serde.Serde(default: true) supported_reasoning_levels: Vec<Level>
+    default_reasoning_level: Option<str>
+}
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+priv struct Catalog { models: Vec<Listed> }
+
+/// The models a `catalog` lists to choose from, in its order or, as Codex shows its own, `by_priority`.
+pub fn listed_models(catalog: str, by_priority: bool) -> Vec<Model> fails { nz.model.Error } {
+    let read = match nz.account.oauth.read_json<Catalog>(catalog) {
+        .Ok(read) => move read
+        .Err(why) => fail nz.account.oauth.failed(why)
+    }
+    let ranked: Vec<(Option<i64>, Model)> = []
+    for listed in read.models {
+        if listed.visibility != "list" { continue }
+        let efforts: Vec<str> = []
+        for level in listed.supported_reasoning_levels {
+            for known in EFFORTS { if level.effort == known { efforts.push(level.effort.clone()) } }
+        }
+        let usual = listed.default_reasoning_level.clone()
+        if usual is .Some(effort) && !efforts.contains(effort) { usual = .None }
+        let model = Model { slug: listed.slug.clone(), display_name: listed.display_name.clone(), efforts, default_effort: usual }
+        let at = ranked.len()
+        while by_priority && at > 0 && before(listed.priority, ranked[at - 1].0) { at -= 1 }
+        ranked.insert(at, (listed.priority, model)) ?? ()
+    }
+    let models: Vec<Model> = []
+    for (_, model) in move ranked { models.push(model) }
+    models
+}
+
+/// Whether `a` comes before `b`; one without a priority comes first.
+priv fn before(a: Option<i64>, b: Option<i64>) -> bool {
+    match (a, b) { (.Some(x), .Some(y)) => x < y, (.None, .Some(_)) => true, _ => false }
+}
+
+pub struct ChatGpt {
+    priv issuer: str
+    priv api: str
+    /// Holds `chatgpt.json` (this computer's host id and the account it signed in to) and the lock.
+    priv dir: str
+    priv vault: nz.account.oauth.Vault
+}
+
+/// OpenAI's sign-in, with the tokens in the system keychain.
+pub fn ChatGpt.new(dir: str) -> ChatGpt { ChatGpt { issuer: ISSUER, api: API, dir: dir.clone(), vault: .Keychain } }
+
+/// Another issuer and vault; a test server serves the API under /v1 too.
+pub fn ChatGpt.with(issuer: str, dir: str, vault: nz.account.oauth.Vault) -> ChatGpt {
+    ChatGpt { issuer: issuer.clone(), api: "$issuer/v1", dir: dir.clone(), vault: vault.clone() }
+}
+
+pub fn ChatGpt.api(c: ChatGpt) -> str { c.api.clone() }
+
+/// The account as stored; with `renew`, its tokens renewed first when they expire within five minutes. The AI panel looks
+/// without renewing, so opening it needs no network.
+pub fn ChatGpt.status(c: ChatGpt, renew: bool) -> Status needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let lock = lock(c.dir)?
+    defer std.sys.close_quiet(move lock)
+    let .Some(reg) = Registration.load(c.dir) else { return signed_out(.None, .None) }
+    let .Some(tokens) = c.tokens(reg)? else {
+        return signed_out(if reg.client_id.is_some() { reg.email.clone() } else { .None }, .None)
+    }
+    if !renew || tokens.expires_at > nz.account.oauth.now() + RENEW_BEFORE {
+        return Status.SignedIn { email: reg.email.clone(), plan: tokens.plan() }
+    }
+    match c.refresh(mut reg, tokens, .Some(std.u64.MAX))? {
+        .Some(fresh) => Status.SignedIn { email: reg.email.clone(), plan: fresh.plan() }
+        .None => signed_out(if reg.client_id.is_some() { reg.email.clone() } else { .None }, .Some(.Ended))
+    }
+}
+
+/// The stored tokens of the client this data folder is registered as.
+priv fn ChatGpt.tokens(c: ChatGpt, reg: Registration) -> Option<Tokens> needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let .Some(client) = reg.client_id else { return .None }
+    let .Some(tokens) = c.vault.load<Tokens>(reg.entry())? else { return .None }
+    if tokens.client_id == client { .Some(tokens) } else { .None }
+}
+
+priv const MISSING: str = "NOT_SIGNED_IN: Sign in with your ChatGPT account first."
+priv const NO_PLAN: str = "PLAN_UNAVAILABLE: ChatGPT hasn't allowed Nuzky to use your plan yet. Open ChatGPT account… and allow it."
+
+/// A token for a request; `renew` forces renewal after an API refusal.
+pub fn ChatGpt.access_token(c: ChatGpt, renew: bool) -> str needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let lock = lock(c.dir)?
+    defer std.sys.close_quiet(move lock)
+    let .Some(reg) = Registration.load(c.dir) else { fail nz.account.oauth.failed(MISSING) }
+    let .Some(tokens) = c.tokens(reg)? else { fail nz.account.oauth.failed(MISSING) }
+    if !tokens.plan() { fail nz.account.oauth.failed(NO_PLAN) }
+    if renew || tokens.expires_at <= nz.account.oauth.now() + RENEW_BEFORE {
+        let until = tokens.expires_at
+        let .Some(fresh) = c.refresh(mut reg, tokens, if renew { .None } else { .Some(until) })? else {
+            fail nz.account.oauth.failed("NOT_SIGNED_IN: Your ChatGPT sign-in ended. Sign in again.")
+        }
+        tokens = fresh
+    }
+    if !tokens.plan() { fail nz.account.oauth.failed(NO_PLAN) }
+    tokens.access_token.clone()
+}
+
+/// None once ChatGPT no longer takes the refresh token. Without an answer the tokens stay until `fallback_until`.
+priv fn ChatGpt.refresh(c: ChatGpt, mut reg: Registration, move tokens: Tokens, fallback_until: Option<u64>) -> Option<Tokens> needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let why = match try nz.account.chatgpt.oauth.refresh(c.issuer, tokens.client_id, tokens.refresh_token) {
+        .Ok(fresh) => {
+            let renewed = tokens.renewed(fresh, nz.account.oauth.now())
+            c.vault.save(reg.entry(), renewed)?
+            return .Some(renewed)
+        }
+        .Err(.Refused { code, .. }) => code.clone()
+        .Err(_) => ""
+    }
+    for unusable in nz.account.chatgpt.oauth.UNUSABLE_REFRESH {
+        if why == unusable {
+            c.vault.delete(reg.entry())?
+            return .None
+        }
+    }
+    // The registration itself is gone, so the next sign-in registers Nuzky again.
+    if why == "invalid_client" {
+        c.vault.delete(reg.entry())?
+        reg.client_id = .None
+        reg.subject = .None
+        reg.save(c.dir)?
+        return .None
+    }
+    if fallback_until is .Some(expiry) && expiry > nz.account.oauth.now() {
+        std.Log.warn("Renewing the ChatGPT sign-in failed; keeping the stored tokens")
+        return .Some(tokens)
+    }
+    fail nz.account.oauth.failed("OFFLINE: Couldn't reach ChatGPT. Check the internet connection and try again.")
+}
+
+/// The selected account's models, in ChatGPT's display order.
+pub fn ChatGpt.models(c: ChatGpt) -> Vec<Model> needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    for renew in [false, true] {
+        let request = nz.sys.Request {
+            url: "${c.api}/models",
+            headers: [("Authorization", "Bearer ${c.access_token(renew)?}"), ("Accept", "application/json")],
+        }
+        let answer = nz.sys.open(nz.account.oauth.http(), request) catch {
+            _ => fail nz.account.oauth.failed("MODELS_FAILED: Couldn't reach ChatGPT. Check the internet connection and try again.")
+        }
+        let status = nz.sys.Http.head(answer).status
+        let body = try nz.sys.read_all(mut answer, nz.account.oauth.MAX_BYTES)
+        nz.sys.Http.close(move answer)
+        if status == 401 {
+            if renew { break }
+            continue
+        }
+        if status != 200 { fail nz.account.oauth.failed("MODELS_FAILED: ChatGPT didn't list your models ($status).") }
+        let text = match body { .Ok(bytes) => std.text.from_utf8_slice(bytes.view_of()) ?? "", .Err(_) => "" }
+        return listed_models(text, false) catch { _ => fail nz.account.oauth.failed("MODELS_FAILED: Couldn't read ChatGPT's model list.") }
+    }
+    fail nz.account.oauth.failed("NOT_SIGNED_IN: ChatGPT didn't accept the sign-in. Sign in again.")
+}
+
+/// Signs in through the system browser, which `open` shows the authorization page in, and waits up to five minutes for it
+/// to come back. `another_account` registers anew instead of signing in to the account signed in to before.
+pub fn ChatGpt.sign_in(c: ChatGpt, another_account: bool, cancel: std.sync.Shared<std.sync.Atomic<bool>>, open: (str) -> Result<(), nz.model.Error>) -> Status needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let (reg, hint) = c.known(another_account)?
+    let listener = nz.account.oauth.Listener.bind()?
+    defer listener.close()
+    let attempt = nz.account.oauth.Attempt.new(listener.redirect_uri())?
+    let saved: Option<str> = if another_account { .None } else { reg.client_id.clone() }
+    let request = nz.account.chatgpt.oauth.Authorize {
+        client_id: saved.clone(),
+        host_id: reg.host_id.clone(),
+        id_token_hint: match hint { .Some(tokens) => .Some(tokens.id_token.clone()), .None => .None },
+        login_hint: if saved.is_some() { reg.email.clone() } else { .None },
+        // Asked again only when the user chose to allow the plan after an earlier sign-in did not.
+        consent: match hint { .Some(tokens) => !tokens.plan(), .None => false },
+    }
+    // The launcher's error quotes the address, which can hold the last ID token, so it goes nowhere.
+    if open(nz.account.chatgpt.oauth.authorize_url(c.issuer, request, attempt)).is_err() {
+        fail nz.account.oauth.failed("SIGN_IN_FAILED: Could not open the browser")
+    }
+    let deadline = std.sys.Clock.now() + SIGN_IN_TIMEOUT_NS
+    while true {
+        let back = listener.next(deadline, cancel)?
+        match try nz.account.chatgpt.oauth.parse_callback(back.query, attempt.state, saved) {
+            // Not this attempt's answer, such as a tab left from an earlier one: keep waiting.
+            .Err(.WrongState) => back.reply(400, PAGE_STALE)
+            .Err(.Failed { why }) => {
+                back.reply(400, PAGE_FAILED)
+                fail nz.account.oauth.failed("SIGN_IN_FAILED: $why")
+            }
+            .Ok(.Denied) => {
+                back.reply(200, PAGE_DENIED)
+                fail nz.account.oauth.failed("SIGN_IN_DENIED: Signing in to ChatGPT was cancelled in the browser.")
+            }
+            .Ok(.Code { code, client_id }) => {
+                let result = try c.finish(reg, another_account, attempt, client_id, code, cancel)
+                back.reply(200, if result.is_ok() { PAGE_DONE } else { PAGE_FAILED })
+                return result?
+            }
+        }
+    }
+    fail nz.account.oauth.failed("SIGN_IN_FAILED: Could not open the browser")
+}
+
+/// What is known before a sign-in: this computer's registration, and the tokens of the account it signs in to again.
+priv fn ChatGpt.known(c: ChatGpt, another_account: bool) -> (Registration, Option<Tokens>) needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    c.vault.check(NAME)?
+    let lock = lock(c.dir)?
+    defer std.sys.close_quiet(move lock)
+    let reg = Registration.load_or_create(c.dir)?
+    let tokens: Option<Tokens> = if another_account { .None } else { c.tokens(reg)? }
+    (reg, tokens)
+}
+
+/// Exchanges the code, checks who signed in and keeps the tokens, replacing those of the account signed in to before only
+/// once this one is valid.
+priv fn ChatGpt.finish(
+    c: ChatGpt,
+    saved: Registration,
+    another_account: bool,
+    attempt: nz.account.oauth.Attempt,
+    client_id: str,
+    code: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+) -> Status needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    if saved.client_id.is_none() { c.keep_client(client_id)? }
+    let response = match try nz.account.chatgpt.oauth.exchange(c.issuer, client_id, code, attempt) {
+        .Ok(response) => move response
+        .Err(.Refused { code: refusal, description }) => {
+            fail nz.account.oauth.failed("SIGN_IN_FAILED: ChatGPT did not accept the sign-in (${description ?? refusal}). Try again.")
+        }
+        .Err(.Other { error }) => fail nz.account.oauth.failed("SIGN_IN_FAILED: Could not reach ChatGPT: ${error.message}")
+    }
+    let .Some(id_token) = response.id_token.clone() else { fail nz.account.oauth.failed("SIGN_IN_FAILED: ChatGPT sent no ID token") }
+    let keys = nz.account.chatgpt.oauth.jwks(c.issuer) catch { e => fail e.context("SIGN_IN_FAILED: Could not read OpenAI's signing keys") }
+    let who = nz.account.chatgpt.oauth.verify_id_token(id_token, keys, c.issuer, client_id, attempt.nonce, nz.account.oauth.now()) catch {
+        e => fail e.context("SIGN_IN_FAILED: ChatGPT's answer could not be verified")
+    }
+    let returning = !another_account && saved.client_id == .Some(client_id.clone())
+    if returning && saved.subject is .Some(subject) && subject != who.subject {
+        fail nz.account.oauth.failed("WRONG_ACCOUNT: Sign in as ${saved.email ?? "the account you used before"} again, or choose Use another account.")
+    }
+    let tokens = Tokens.issued(client_id, id_token, response, nz.account.oauth.now()) catch {
+        e => fail e.context("SIGN_IN_FAILED: ChatGPT did not let Nuzky stay signed in")
+    }
+    // Another account's session ends on ChatGPT's side too, rather than staying open unused.
+    if c.keep(tokens, who, cancel)? is .Some(old) {
+        let _ = nz.account.chatgpt.oauth.revoke(c.issuer, old.client_id, old.refresh_token)
+    }
+    Status.SignedIn { email: who.email.clone(), plan: tokens.plan() }
+}
+
+/// A first registration keeps its client before the exchange, so a retry after a failed exchange signs in to it instead
+/// of registering Nuzky again.
+priv fn ChatGpt.keep_client(c: ChatGpt, client_id: str) needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let lock = lock(c.dir)?
+    defer std.sys.close_quiet(move lock)
+    let reg = Registration.load_or_create(c.dir)?
+    if reg.client_id.is_some() { return }
+    reg.client_id = .Some(client_id.clone())
+    reg.save(c.dir)?
+}
+
+/// Stores the tokens of `who`. Gives those of another client they replace.
+priv fn ChatGpt.keep(c: ChatGpt, tokens: Tokens, who: nz.account.chatgpt.oauth.Identity, cancel: std.sync.Shared<std.sync.Atomic<bool>>) -> Option<Tokens> needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let lock = lock(c.dir)?
+    defer std.sys.close_quiet(move lock)
+    // Cancel, or another sign-in started meanwhile, wins over this answer.
+    if nz.account.oauth.is_cancelled(cancel) { fail nz.account.oauth.failed("CANCELLED: Signing in was cancelled.") }
+    let reg = Registration.load_or_create(c.dir)?
+    let old: Option<Tokens> = c.vault.load<Tokens>(reg.entry()) ?? .None
+    c.vault.save(reg.entry(), tokens)?
+    reg.client_id = .Some(tokens.client_id.clone())
+    reg.subject = .Some(who.subject.clone())
+    reg.email = who.email.clone()
+    reg.save(c.dir)?
+    if old is .Some(before) && before.client_id == tokens.client_id { return .None }
+    old
+}
+
+/// Ends the session on ChatGPT's side and removes the tokens. The account stays known, so the next sign-in reuses Nuzky's
+/// registration with it.
+pub fn ChatGpt.sign_out(c: ChatGpt) -> Status needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let lock = lock(c.dir)?
+    defer std.sys.close_quiet(move lock)
+    let .Some(reg) = Registration.load(c.dir) else { return signed_out(.None, .None) }
+    let revoked = match try c.vault.load<Tokens>(reg.entry()) {
+        .Ok(.Some(tokens)) => nz.account.chatgpt.oauth.revoke(c.issuer, tokens.client_id, tokens.refresh_token)
+        .Ok(.None) => true
+        .Err(error) => {
+            std.Log.warn("Reading the ChatGPT sign-in to end it failed: ${error.full()}")
+            false
+        }
+    }
+    c.vault.delete(reg.entry())?
+    signed_out(reg.email.clone(), if revoked { .None } else { .Some(.NotRevoked) })
+}
+
+priv fn signed_out(email: Option<str>, notice: Option<Notice>) -> Status { Status.SignedOut { email: email.clone(), notice } }

@@ -1,0 +1,398 @@
+namespace nz.ui.kit
+
+/// A picture cut to fill a box, as `object-cover`: `from_top` is which part of its height stays in the middle of the box's,
+/// 0.5 for the centre. Otherwise `Ui.picture`.
+pub fn Ui.cropped<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32, from_top: f32 = 0.5, says: str = "") {
+    let (Option.Some(id), Option.Some((pw, ph))) = (u.mem.pictures.lookup(name), u.mem.sizes.lookup(name)) else { u.picture(key, name, w, h, says); return }
+    let comes = u.comes_in(name)
+    if !u.v.is_probe { u.frame.shown.push(name.clone()) }
+    let ratio = pw.to_f32() / std.num.max<u64>(ph, 1).to_f32()
+    let (iw, ih) = if ratio > w / h { (w, w / ratio) } else { (h * ratio, h) }
+    u.stack(key, w: .Px(w), h: .Px(h), clip: true) { mut u =>
+        u.at("cut", (w - iw) * 0.5, (h - ih) * from_top) { mut u =>
+            u.v.image_styled("picture", ui.Size { w: iw, h: ih }, id, u.v.style(ui.Style { opacity: u.picture_alpha() * comes, scale: std.num.max<f32>(w / iw, h / ih), anchor_x: 0.5, anchor_y: from_top }))
+            u.v.decorative()
+        }
+    }
+    u.last = u.child_id(key)
+    if says != "" { let _ = u.see(Seen { id: u.last, key: key.clone(), role: .Image, name: says.clone() }) }
+}
+
+/// A picture as large as fits in `w` by `h`, in its own shape: `object-contain`. Nothing shows until it is there.
+pub fn Ui.contained<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, w: f32, h: f32) {
+    let Option.Some((pw, ph)) = u.mem.sizes.lookup(name) else { u.want(name); return }
+    let k = std.num.min<f32>(w / std.num.max<u64>(pw, 1).to_f32(), h / std.num.max<u64>(ph, 1).to_f32())
+    u.picture(key, name, pw.to_f32() * k, ph.to_f32() * k)
+}
+
+/// Whether the window has the picture, so that what waits for it can show something else.
+pub fn Ui.has_picture<M: std.Storable + std.Clone>(u: Ui<M>, name: str) -> bool { u.mem.pictures.contains(name) }
+
+/// A text that is slow to make and drawn in every frame: made anew only when `of`, which names all it depends on, is another.
+/// `key` is unique among its siblings.
+pub fn Ui.noted<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, of: str, make: || -> str) -> str {
+    let id = u.child_id(key).bits
+    if u.mem.notes.get_view(id) is .Some(n) { if n.0 == of { return n.1.clone() } }
+    let made = make()
+    u.mem.notes.insert(id, (of.clone(), made.clone()))
+    made
+}
+
+/// Whether it was said that there is no such picture.
+pub fn Ui.has_none<M: std.Storable + std.Clone>(u: Ui<M>, name: str) -> bool { u.mem.missing.contains(name) }
+
+/// A check mark of `size` px drawn with lines `width` thick in lucide's 24 px box, where the icon would be too thin.
+pub fn Ui.tick<M: std.Storable + std.Clone>(mut u: Ui<M>, size: f32, width: f32, ink: Ink) { u.stack("", w: .Px(size), h: .Px(size)) { mut u => u.strokes(0.0, size, width, ink, [(20.0, 6.0, 9.0, 17.0), (9.0, 17.0, 4.0, 12.0)]) } }
+
+/// A place where a picture or words will be, with a light passing over it: `skeleton`.
+pub fn Ui.skeleton<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: Len, h: Len, radius: f32 = 0.0) {
+    let known = u.rect_of(u.child_id(key))
+    let size: Option<(f32, f32)> = if w is .Px(a) && h is .Px(b) { .Some((a, b)) } else if known is .Some(r) { .Some((r.w, r.h)) } else { .None }
+    u.stack(key, w: w, h: h, radius: radius, clip: true) { mut u => if size is .Some((a, b)) { let under = u.place().ground; u.light(a, b, 1.0, under) } }
+}
+
+/// Shade over the lower part of a picture, from nothing to black of strength `a`, under what stands on it.
+pub fn Ui.shade<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: f32, h: f32, a: f32) {
+    let to = black(a).through()
+    u.v.spacer_styled(key, .Fixed { pt: w }, .Fixed { pt: h }, u.v.style(ui.Style { gradient: .Some(ui.Gradient { from: to.fade(0.0).color(), to: to.color(), vertical: true }) }))
+}
+
+/// Why the controls here rest, None while they work: `useLockReason`.
+pub fn Ui.lock_reason<M: std.Storable + std.Clone>(u: Ui<M>) -> Option<str> { u.locked_by() }
+
+/// Whether the keyboard is on one of these controls of the container `within`, a child of this one, so that what shows under
+/// the pointer shows for it too.
+pub fn Ui.keyboard_in<M: std.Storable + std.Clone>(u: Ui<M>, within: str, keys: Vec<str>) -> bool {
+    if !u.mem.focus_seen { return false }
+    let place = u.child_id(within)
+    for k in keys { if u.mem.focus == place.child(k).child("hit") { return true } }
+    false
+}
+
+/// Whether the keyboard is on the control being drawn.
+pub fn Ui.has_keyboard<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.mem.focus_seen && u.mem.focus == u.place().id }
+
+/// 10 where the `Ui.scroll` with this key has more than it shows, for its bar, else 0: what a grid in it has less room by. It
+/// stays while the scroller does, so nothing jumps between the two.
+pub fn Ui.gutter<M: std.Storable + std.Clone>(u: Ui<M>, key: str) -> f32 { if u.mem.gutters.contains(u.child_id(key).child("in").bits) { 10.0 } else { 0.0 } }
+
+/// How far the scroller around this is scrolled and how tall the part in view is; the whole window before it was drawn.
+pub fn Ui.scrolled<M: std.Storable + std.Clone>(u: Ui<M>) -> (f32, f32) {
+    if u.mem.reaches.lookup(u.place().scroller.bits) is .Some(r) { if r.view > 0.0 { return (r.at, r.view) } }
+    (0.0, u.mem.h)
+}
+
+/// A long list in a `Ui.scroll` that draws only the rows near what is in view and leaves room for the others. `heights` has a
+/// row's height with the gap after it, `top` is how much stands over the list in the scroller. `body` draws row `i`, as tall
+/// as it said.
+@inline
+pub fn Ui.long_list<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, heights: Vec<f32>, top: f32, body: |mut Ui<M>, u64| -> ()) {
+    let (first, last, before, after) = u.near(heights, top)
+    let g = u.open(.Col, key, Lay { w: .Fill })
+    if u.goes_in() {
+        if before > 0.0 { u.shape("before", w: .Fill, h: .Px(before)) }
+        for i in first..last { body(mut u, i) }
+        if after > 0.0 { u.shape("after", w: .Fill, h: .Px(after)) }
+    }
+    u.shut(move g)
+}
+
+fn Ui.near<M: std.Storable + std.Clone>(u: Ui<M>, heights: Vec<f32>, top: f32) -> (u64, u64, f32, f32) {
+    let (at, view) = u.scrolled()
+    let n = heights.len()
+    let (first, last, before, after): (u64, u64, f32, f32) = (0, 0, 0.0, 0.0)
+    let y = top
+    let begun = false
+    for i in 0..n {
+        let h = heights[i]
+        if y + h < at - MARGIN_IN_VIEW { before += h; first = i + 1; last = i + 1 }
+        else if y > at + view + MARGIN_IN_VIEW { after += h }
+        else { if !begun { first = i; begun = true }; last = i + 1 }
+        y += h
+    }
+    (first, last, before, after)
+}
+
+/// Rows of one height in a `Ui.scroll`, as many as there are: only those near what is in view are drawn, wherever the list
+/// stands in it, and the others keep their room. `body` draws row `i`, `h` tall; `gap` follows each but the last.
+@inline
+pub fn Ui.even_rows<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, n: u64, h: f32, gap: f32, body: |mut Ui<M>, u64| -> ()) {
+    let (first, last) = u.near_rows(key, n, h + gap)
+    let g = u.open(.Col, key, Lay { w: .Fill, h: .Px(std.num.max<f32>(0.0, n.to_f32() * (h + gap) - gap)), gap })
+    if u.goes_in() {
+        if first > 0 { u.shape("before", w: .Fill, h: .Px(first.to_f32() * (h + gap) - gap)) }
+        for i in first..last { body(mut u, i) }
+    }
+    u.shut(move g)
+}
+
+fn Ui.near_rows<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, n: u64, step: f32) -> (u64, u64) {
+    let (own, by) = (u.child_id(key), u.place().scroller)
+    let (from, view) = if u.rect_of(own) is .Some(r) && u.rect_of(by) is .Some(s) { (s.y - r.y, s.h) } else { (0.0f32, u.mem.h) }
+    let first = std.f32.floor(std.num.max<f32>(0.0, from - MARGIN_IN_VIEW) / step).to_u64()
+    let last = std.f32.ceil(std.num.max<f32>(0.0, from + view + MARGIN_IN_VIEW) / step).to_u64()
+    (std.num.min<u64>(first, n), std.num.min<u64>(last, n))
+}
+
+/// Children of these widths beside each other, going on in the next line where one no longer fits in `room`: `flex-wrap`.
+@inline
+pub fn Ui.flow<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, widths: Vec<f32>, room: f32, gap: f32, body: |mut Ui<M>, u64| -> ()) {
+    let ends = lines_in(widths, room, gap)
+    let g = u.open(.Col, key, Lay { w: .Fill, gap })
+    if u.goes_in() {
+        let from: u64 = 0
+        for end in ends {
+            let row = u.open(.Row, "line-$from", Lay { w: .Fill, gap, align: .Center })
+            for i in from..end { body(mut u, i) }
+            u.shut(move row)
+            from = end
+        }
+    }
+    u.shut(move g)
+}
+
+/// Where each line of `flow` ends.
+fn lines_in(widths: Vec<f32>, room: f32, gap: f32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let (from, used): (u64, f32) = (0, 0.0)
+    for i in 0..widths.len() {
+        if i > from && used + gap + widths[i] > room + 0.01 { out.push(i); from = i; used = 0.0 }
+        used += widths[i] + (if i > from { gap } else { 0.0 })
+    }
+    if widths.len() > 0 { out.push(widths.len()) }
+    out
+}
+
+/// A wrapped text whose beginning, `first`, stands out in `fg` before the rest in the look's own colour.
+pub fn Ui.lead<M: std.Storable + std.Clone>(mut u: Ui<M>, first: str, rest: str, look: Type) {
+    u.col("", w: .Fill) { mut u =>
+        let room = u.room()
+        let strong = Type { ink: FG, fit: .Hug, ..look }
+        let plain = Type { fit: .Hug, ..look }
+        let space = u.width_of(" ", plain)
+        let lines: Vec<(str, str)> = [("", "")]
+        let used: f32 = 0.0
+        for (text, lit) in [(first.clone(), true), (rest.clone(), false)] {
+            for word in text.split_whitespace() {
+                let w = u.width_of(word, plain)
+                if used > 0.0 && room > 0.0 && used + space + w > room { lines.push(("", "")); used = 0.0 }
+                used += w + (if used > 0.0 { space } else { 0.0 })
+                let n = lines.len() - 1
+                if lit { if lines[n].0 != "" { lines[n].0.push(" ") }; lines[n].0.push(word) } else { if lines[n].1 != "" { lines[n].1.push(" ") }; lines[n].1.push(word) }
+            }
+        }
+        for i in 0..lines.len() {
+            u.row("line-$i", gap: space) { mut u =>
+                if lines[i].0 != "" { u.label(lines[i].0, strong) }
+                if lines[i].1 != "" { u.label(lines[i].1, plain) }
+            }
+        }
+    }
+}
+
+/// How wide `Ui.chip` with this label is, for `flow`.
+pub fn Ui.chip_w<M: std.Storable + std.Clone>(mut u: Ui<M>, label: str) -> f32 { half(u.width_of(label, size: 12.0, weight: .Medium) + 20.0) }
+
+/// Whether the keyboard is on the control at the end of this way of keys, for what shows under the pointer: a control drawn in
+/// `Ui.press` stands under "in" of that one.
+pub fn Ui.keyed_at<M: std.Storable + std.Clone>(u: Ui<M>, way: Vec<str>) -> bool { u.mem.focus_seen && u.mem.focus == u.id_in(way) }
+
+/// The same however the keyboard came there, by a press of the pointer too.
+pub fn Ui.has_way<M: std.Storable + std.Clone>(u: Ui<M>, way: Vec<str>) -> bool { u.mem.focus == u.id_in(way) }
+
+/// Rows this near to the part in view are drawn too, so the arrow keys find the next row and a turn of the wheel shows no gap.
+const MARGIN_IN_VIEW: f32 = 160.0
+
+/// A text of at most two lines in `w` px, the second cut with an ellipsis: `line-clamp-2 break-words`. How many it takes is
+/// `Ui.lines_of`.
+pub fn Ui.two_lines<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, w: f32, look: Type) {
+    let at = u.break_at(text, w, look)
+    u.col("", w: .Px(w)) { mut u =>
+        if at is .Some(i) {
+            u.label("${text[0..i]}", Type { fit: .Cut, ..look })
+            u.label(std.text.trim("${text[i..text.len()]}"), Type { fit: .Cut, ..look })
+            if u.mem.recording && !u.v.is_probe { let _ = u.frame.seen.try_pop(); let _ = u.frame.seen.try_pop(); let _ = u.see(Seen { id: u.last, key: "", role: .Text, name: text.clone() }) }
+        } else { u.label(text, Type { fit: .Cut, ..look }) }
+    }
+}
+
+/// A text of at most `most` lines in `w` px whose end, `tail`, has a colour of its own.
+pub fn Ui.two_inks<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, tail: str, most: u64, w: f32, look: Type, ink: Ink) {
+    let whole = "$text$tail"
+    let lines = u.wrapped(whole, look, w)
+    if lines.len() > most { lines.truncate(most); lines[most - 1].1 = whole.len() }
+    u.col("", w: .Px(w)) { mut u =>
+        for n in 0..lines.len() {
+            let (a, b) = lines[n]
+            let mid = std.num.clamp<u64>(text.len(), a, b)
+            u.row("line-$n", w: .Fill) { mut u =>
+                if mid > a { u.words("${whole[a..mid]}", Type { fit: if mid == b { .Cut } else { .Hug }, ..look }) }
+                if b > mid { u.words("${whole[mid..b]}", Type { fit: .Cut, ink, ..look }) }
+            }
+        }
+        if u.mem.recording && !u.v.is_probe { let _ = u.see(Seen { id: u.place().id, key: "", role: .Text, name: whole.clone() }) }
+    }
+}
+
+/// How many lines a text takes in `w` px, for `two_inks`.
+pub fn Ui.lines<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, look: Type, w: f32) -> u64 { u.wrapped(text, look, w).len() }
+
+/// `two_lines` of `text` after a `lead` in `muted` that fits the first line.
+pub fn Ui.two_lines_after<M: std.Storable + std.Clone>(mut u: Ui<M>, lead: str, text: str, w: f32, look: Type) {
+    let whole = "$lead$text"
+    let n = lead.len()
+    let i = std.num.max<u64>(u.break_at(whole, w, look) ?? whole.len(), n)
+    u.col("", w: .Px(w)) { mut u =>
+        u.row("", w: .Fill) { mut u =>
+            if n > 0 { u.label(lead, Type { ink: MUTED, ..look }) }
+            u.label("${whole[n..i]}", look)
+        }
+        if i < whole.len() { u.label(std.text.trim("${whole[i..whole.len()]}"), Type { fit: .Cut, ..look }) }
+    }
+}
+
+/// 1, or 2 for a text wider than `w`.
+pub fn Ui.lines_of<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, w: f32, look: Type) -> u64 { if u.width_of(text, look) > w { 2 } else { 1 } }
+
+fn Ui.break_at<M: std.Storable + std.Clone>(mut u: Ui<M>, text: str, w: f32, look: Type) -> Option<u64> {
+    if u.width_of(text, look) <= w { return .None }
+    let word: u64 = 0
+    let fits: u64 = 0
+    let at: u64 = 0
+    for c in text.chars() {
+        let code: u32 = c
+        let next = at + (if code < 128 { 1u64 } else if code < 2048 { 2 } else if code < 65536 { 3 } else { 4 })
+        if code == 32 && u.width_of("${text[0..at]}", look) <= w { word = at }
+        if u.width_of("${text[0..next]}", look) > w { break }
+        fits = next
+        if code == 45 { word = next }
+        at = next
+    }
+    .Some(if word > 0 { word } else { std.num.max<u64>(fits, 1) })
+}
+
+/// A field that opens a menu of choices, its value at the left and a chevron at the right, like a native select; whether it is
+/// open: `if u.chooser("language", "Spoken language", "Czech") { u.menu("Spoken language", [..]) }`.
+pub fn Ui.chooser<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: str, off: Option<str> = .None) -> bool {
+    let id = u.child_id(key).child("hit")
+    let open = u.menu_of(id)
+    let act = u.opens(id, false)
+    let how = u.under_lock(Hit<M> { off: off.clone(), value: value.clone() })
+    let dead = how.off is .Some(_)
+    let s = u.stand(key, dead)
+    u.dimmed(dead)
+    let (g, row) = u.open_control(key, name, Lay { w: .Fill, h: .Px(32.0), radius: 8.0, gap: 8.0, pad: pad(10.0, 0.0), align: .Center, fill: white(if s.over || open { 0.13 } else { 0.09 }), line: white(0.06) }, s, move how, move act)
+    u.words(value, Type { fit: .Cut })
+    u.icon(nz.ui.icons.CHEVRON_DOWN, size: 14.0, ink: MUTED)
+    u.shut_control(move g, move row)
+    u.undim(dead)
+    open
+}
+
+pub struct EmptySpec { pub weight: Weight = .Regular, pub hint_w: f32 = 0.0, pub hint_tip: str = "", pub top: f32 = 38.0 }
+
+/// The invitation of an empty place: an icon over what is not there yet and what to do about it.
+@inline
+pub fn Ui.empty<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, icon: Icon, title: str, hint: str, look: EmptySpec, body: |mut Ui<M>| -> ()) {
+    u.col(key, w: .Fill, h: .Fill, gap: 8.0, align: .Center, justify: .Center, pad: Edges { left: 38.0, right: 38.0, top: look.top, bottom: 38.0 }) { mut u =>
+        u.icon(icon, size: 28.0, ink: MUTED)
+        u.label(title, weight: look.weight, side: .Center)
+        u.col("hint", w: if look.hint_w > 0.0 { .Px(look.hint_w) } else { .Fill }) { mut u => u.label(hint, size: 12.0, ink: MUTED, fit: .Wrap, side: .Center) }
+        u.tip(look.hint_tip)
+        body(mut u)
+    }
+}
+
+/// Keys of the parts of a list that is one stop for Tab: the arrows along it go to the part before or after, Home and End to
+/// the ends. `ids` are the keys of the parts, children of this container; `choose` is what arriving at one sends, None when
+/// only the keyboard moves.
+pub fn Ui.list_keys<M: std.Storable + std.Clone>(u: Ui<M>, ids: Vec<str>, at: u64, vertical: bool, choose: |u64| -> Option<M>) -> Vec<Key<M>> {
+    let out: Vec<Key<M>> = []
+    let n = ids.len()
+    if n == 0 { return out }
+    let (back, on): (ui.KeyIn, ui.KeyIn) = if vertical { (.Up, .Down) } else { (.Left, .Right) }
+    for (key, to) in [(back, (at + n - 1) % n), (on, (at + 1) % n), (.Home, 0u64), (.End, n - 1)] {
+        let own = Own.Focus { id: u.child_id(ids[to]).child("hit") }
+        out.push(Key<M> { key, act: match choose(to) { .Some(m) => .Both { own, msg: move m }, .None => .Own { own } } })
+    }
+    out
+}
+
+/// Something of a drawing's own that opens a menu and says so with `msg`, for one whose items have to be asked for; whether
+/// it is open: `if u.press_opens(..) { .. }`, with `Ui.menu` after it once the items are there.
+@inline
+pub fn Ui.press_opens<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, lay: Lay, move how: Hit<M>, move msg: M, body: |mut Ui<M>| -> ()) -> bool {
+    let id = u.child_id(key).child("hit")
+    let open = u.menu_of(id)
+    let opens = match u.opens(id, false) { .Own { own } => if open { Act<M>.Own { own } } else { Act<M>.Both { own, msg: move msg } }, other => other }
+    let how_now = u.under_lock(move how)
+    let s = u.stand(key, how_now.off is .Some(_))
+    u.dim_as(lay.dim)
+    let (g, inner) = u.open_control(key, name, Lay { dim: 1.0, ..lay }, s, move how_now, move opens)
+    if u.goes_in() { body(mut u) }
+    u.shut_control(move g, move inner)
+    u.undim(lay.dim < 1.0)
+    open
+}
+
+/// Names the container being drawn for `Cmds.show`, which scrolls the whole of it into view.
+pub fn Ui.shown_as<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str) {
+    if u.v.is_probe { return }
+    let id = u.place().id
+    u.frame.keys.push((key.clone(), id))
+    u.held_by(id)
+}
+
+/// Names the container being drawn for `Cmds.enter`.
+pub fn Ui.called<M: std.Storable + std.Clone>(mut u: Ui<M>, name: str) {
+    if u.v.is_probe { return }
+    let id = u.place().id
+    u.frame.placed.push(id)
+    u.frame.named.push((name.clone(), id))
+    u.frame.starts.push((id, u.frame.stops.len()))
+}
+
+/// A dashed outline of `w` by `h` inside the box being drawn, for a place that waits for something: `border-dashed`.
+pub fn Ui.dashed<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, w: f32, h: f32, radius: f32, ink: Ink) {
+    let c = u.paint_ink(ink)
+    u.v.canvas(key, ui.Size { w, h }) { mut p, _ =>
+        let st = ui.canvas.StrokeStyle { width: 1.0, ink: c, caps: ui.CAP_DASH, dash_period: 6.0, dash_duty: 0.5 }
+        let whole = ui.canvas.StrokeStyle { width: 1.0, ink: c }
+        let (x1, y1, r) = (w - 0.5, h - 0.5, radius)
+        p.line(ui.canvas.Pt.new(r, 0.5), ui.canvas.Pt.new(w - r, 0.5), st)
+        p.line(ui.canvas.Pt.new(x1, r), ui.canvas.Pt.new(x1, h - r), st)
+        p.line(ui.canvas.Pt.new(w - r, y1), ui.canvas.Pt.new(r, y1), st)
+        p.line(ui.canvas.Pt.new(0.5, h - r), ui.canvas.Pt.new(0.5, r), st)
+        for (cx, cy, from) in [(w - r, r, -0.25f32), (w - r, h - r, 0.0f32), (r, h - r, 0.25f32), (r, r, 0.5f32)] {
+            for i in 0..3u64 {
+                let a = (from + (i.to_f32() * 2.0 + 0.5) / 24.0) * std.f32.TAU
+                let b = (from + (i.to_f32() * 2.0 + 1.5) / 24.0) * std.f32.TAU
+                p.line(ui.canvas.Pt.new(cx + (r - 0.5) * std.f32.cos(a), cy + (r - 0.5) * std.f32.sin(a)), ui.canvas.Pt.new(cx + (r - 0.5) * std.f32.cos(b), cy + (r - 0.5) * std.f32.sin(b)), whole)
+            }
+        }
+    }
+    u.v.decorative()
+}
+
+/// Whether the control being drawn plays its preview: the pointer is over it or the keyboard on it.
+pub fn Ui.plays<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.pointed() || u.has_keyboard() }
+
+/// The round … button over a tile's picture that opens the menu the right click opens; whether it is open. The keyboard has the
+/// menu key in its place. It fades in while `shows` holds, and out once it does not.
+pub fn Ui.more_dot<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, x: f32, y: f32, shows: bool) -> bool {
+    let open = false
+    let fade = u.eased("$key-shows", if shows { 1.0 } else { 0.0 })
+    if fade <= 0.0 { return open }
+    u.at("$key-at", x, y) { mut u =>
+        let id = u.child_id(key).child("hit")
+        open = u.menu_of(id)
+        if !shows && !open { return }
+        let act = u.opens(id, false)
+        let s = u.stand(key, false)
+        let how = Hit<M> { tip: "More", pass: true }
+        let (g, row) = u.open_control(key, "More", Lay { w: .Px(20.0), h: .Px(20.0), radius: ROUND, align: .Center, justify: .Center, glass: true, fade, fill: black(if s.over { 0.75 } else { 0.55 }) }, s, move how, move act)
+        u.icon(nz.ui.icons.ELLIPSIS, size: 12.0, ink: FG)
+        u.shut_control(move g, move row)
+    }
+    open
+}

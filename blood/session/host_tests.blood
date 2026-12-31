@@ -1,0 +1,256 @@
+namespace nz.session.host
+
+/// Nuzky's data folder away from the user's. Without state, so the threads of a session can ask it.
+priv layer Vars.Apart: nz.sys.Vars {
+    fn var(name: str) -> Option<str> { if name == "NUZKY_DATA_DIR" { .Some("/tmp/nuzky-host-tests") } else { .None } }
+    fn all() -> Vec<std.sys.EnvEntryBytes> { [] }
+}
+
+bundle Around = {
+    std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live, std.sys.SystemStdio,
+    std.sys.Threads.Live, nz.sys.Sys, nz.sys.Notices.Live, nz.sys.Machine.Live, nz.session.RandomIds, nz.session.Migrations.Own,
+    std.sys.SystemEnv, std.Log.Null, nz.model.edit.Drawing.None, Vars.Apart,
+}
+
+priv fn open(folder: str, move events: Option<std.sync.Sink<nz.session.SessionEvent>>) -> Host
+    needs { nz.session.Editing, std.sys.Threads } fails { nz.model.Error } {
+    let path = "$folder/p.nuzky"
+    nz.session.write_json_atomic(path, nz.model.Project.new("host")) ?? ()
+    Host.new(nz.session.ProjectSession.open(path, .Write, move events)?, "$folder/cache")?
+}
+
+/// A folder in place of the project, so it cannot be saved.
+priv fn block(folder: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove("$folder/p.nuzky")?
+    std.sys.Fs.create_dir("$folder/p.nuzky")?
+}
+
+priv fn message_of<T: ?Discard>(result: Result<T, nz.model.Error>) -> str { if result is .Err(why) { why.message.clone() } else { "" } }
+
+/// Why a job cannot start; none when it could, which then ends at once.
+priv fn refused(h: Host, client: str, run: Option<str>, kind: str, stamp: nz.session.Stamp) -> str
+    needs { std.sys.Clock, std.Log, nz.model.edit.Ids, nz.session.Kept } {
+    match move try h.reserve(client, run, kind, stamp) {
+        .Ok(started) => {
+            let (ticket, _) = move started
+            ticket.finish(nz.session.jobs.nothing())
+            ""
+        }
+        .Err(why) => why.message
+    }
+}
+
+test "transcript publication notifies host from cloned store" {
+    provide { Around, nz.session.Kept.Over(nz.session.Memory.new()) } {
+        let temp = std.r#test.TempDir.with_prefix("host-transcripts")?
+        defer temp.close_quiet()
+        let folder = temp.path().clone()
+        let events = std.sync.Channel.unbounded<nz.session.SessionEvent>()
+        defer std.sync.Channel.release(move events)
+        let host = open(folder, .Some(events.sink()))?
+        defer Host.release(move host)
+        std.sys.write_text("$folder/source", "source")?
+        let asset = nz.model.Asset {
+            id: "source", name: "source", path: "$folder/source", kind: .Audio, duration_us: 1_000_000, has_audio: true,
+            ..std.Default.default<nz.model.Asset>()
+        }
+        let own = std.mem.replace(mut host.transcripts, nz.session.transcripts.TranscriptStore.at("$folder/transcripts")?.with_events(host.session.events()))
+        nz.session.transcripts.TranscriptStore.release(move own)
+        let store = host.transcripts.share()
+        defer nz.session.transcripts.TranscriptStore.release(move store)
+        let record = nz.session.transcripts.Record {
+            version: nz.session.transcripts.VERSION, fingerprint: store.fingerprint(asset)?, duration_us: asset.duration_us, model: "test",
+            language: "en", words: [], segments: [], alignment: .None, heard: .None,
+        }
+        while events.recv_timeout(300_000_000) is .Ok(_) {}
+        for _ in 0u64..2 {
+            store.put(asset, record)?
+            assert events.recv_timeout(1_000_000_000) is .Ok(.TranscriptsChanged)
+            assert host.transcripts.get(asset)? == .Some(record.clone())
+        }
+        record.version = 0
+        assert (try store.put(asset, record)).is_err()
+        assert events.try_recv() is .Err(_)
+    }
+}
+
+test "stop cancels jobs even when saving fails" {
+    provide { Around, nz.session.Kept.Over(nz.session.Memory.new()) } {
+        let temp = std.r#test.TempDir.with_prefix("host-stop")?
+        defer temp.close_quiet()
+        let folder = temp.path().clone()
+        let host = open(folder, .None)?
+        defer Host.release(move host)
+        let gate = nz.session.jobs.Gate.new()
+        defer nz.session.jobs.Gate.release(move gate)
+        let run = host.session.begin_run("export")?
+        let (ticket, job) = host.reserve("client", .Some(run.run_id.clone()), "export", run.stamp)?
+        nz.session.jobs.start(host.jobs, move ticket, gate, false, nz.session.jobs.nothing())
+        block(folder)?
+        let error = message_of(try host.stop_run())
+        let cancelled = nz.session.jobs.wants(host.jobs, nz.session.jobs.id_of(job))
+        gate.let_one()
+        assert error.contains("SAVE_FAILED")
+        assert cancelled
+        assert refused(host, "client", .Some(run.run_id.clone()), "export", run.stamp).starts_with("RUN_STOPPED")
+    }
+}
+
+test "client disconnect and run stop cancel only owned jobs" {
+    provide { Around, nz.session.Kept.Over(nz.session.Memory.new()) } {
+        let temp = std.r#test.TempDir.with_prefix("host-jobs")?
+        defer temp.close_quiet()
+        let folder = temp.path().clone()
+        let host = open(folder, .None)?
+        defer Host.release(move host)
+        let gate = nz.session.jobs.Gate.new()
+        defer nz.session.jobs.Gate.release(move gate)
+        let run_a = host.session.begin_run("A")?
+        let (ticket, a) = host.reserve("client-a", .Some(run_a.run_id.clone()), "test", run_a.stamp)?
+        nz.session.jobs.start(host.jobs, move ticket, gate, false, nz.session.jobs.nothing())
+        let _ = host.session.end_run(run_a.run_id, .Keep)?
+        let run_b = host.session.begin_run("B")?
+        let (ticket, b) = host.reserve("client-b", .Some(run_b.run_id.clone()), "test", run_b.stamp)?
+        nz.session.jobs.start(host.jobs, move ticket, gate, false, nz.session.jobs.nothing())
+        let (ticket, idle) = host.reserve("client-b", .None, "test", run_b.stamp)?
+        nz.session.jobs.start(host.jobs, move ticket, gate, false, nz.session.jobs.nothing())
+        let (id_a, id_b, id_idle) = (nz.session.jobs.id_of(a), nz.session.jobs.id_of(b), nz.session.jobs.id_of(idle))
+        assert a.text("owner") == .Some("client-a")
+        assert a.text("run_id") is .Some(run) && run == run_a.run_id
+        assert (try host.jobs.get_for(.Some("client-b"), id_a, true)).is_err()
+        let _ = host.stop_run()?
+        assert !nz.session.jobs.wants(host.jobs, id_a)
+        assert nz.session.jobs.wants(host.jobs, id_b)
+        assert !nz.session.jobs.wants(host.jobs, id_idle)
+        assert refused(host, "client-b", .Some(run_b.run_id.clone()), "test", run_b.stamp).starts_with("RUN_STOPPED")
+        host.jobs.cancel_owner("client-a")
+        assert nz.session.jobs.wants(host.jobs, id_a)
+        host.jobs.cancel_owner("client-b")
+        assert nz.session.jobs.wants(host.jobs, id_idle)
+        assert refused(host, "client-b", .None, "test", run_b.stamp).starts_with("CLIENT_CLOSED")
+        for _ in 0u64..3 { gate.let_one() }
+    }
+}
+
+/// How many hold the computer awake, as `hook` tells it.
+priv struct Holds { hook: std.sync.Channel<bool>, count: i64 }
+
+priv fn Holds.now(mut h: Holds) -> i64 {
+    while h.hook.try_recv() is .Ok(on) { h.count += if on { 1 } else { -1 } }
+    h.count
+}
+
+priv fn Holds.settle(mut h: Holds, holders: i64) -> bool needs { std.sys.Clock } {
+    for _ in 0u64..1000 {
+        if h.now() == holders { return true }
+        std.sys.Clock.sleep(std.time.Duration { ns: 5_000_000 })
+    }
+    false
+}
+
+priv fn until_idle(jobs: nz.session.jobs.Jobs) needs { std.sys.Clock } {
+    while !jobs.running().is_empty() { std.sys.Clock.sleep(std.time.Duration { ns: 1_000_000 }) }
+}
+
+priv fn Holds.release(move h: Holds) {
+    let Holds { hook, .. } = move h
+    std.sync.Channel.release(move hook)
+}
+
+test "runs and agent exports and transcriptions keep the computer awake until they end" {
+    provide { Around, nz.session.Kept.Over(nz.session.Memory.new()) } {
+        let temp = std.r#test.TempDir.with_prefix("host-awake")?
+        defer temp.close_quiet()
+        let folder = temp.path().clone()
+        let holds = Holds { hook: std.sync.Channel.unbounded<bool>(), count: 0 }
+        defer Holds.release(move holds)
+        let host = open(folder, .None)?
+        defer Host.release(move host)
+        let gate = nz.session.jobs.Gate.new()
+        defer nz.session.jobs.Gate.release(move gate)
+        host.session.keep_awake_with(holds.hook.sink())
+        let cancelled: Result<nz.serde.Value, nz.model.Error> = .Err(nz.model.Error.new("CANCELLED: job cancelled"))
+        let missing: Result<nz.serde.Value, nz.model.Error> = .Err(nz.model.Error.new("MODEL_MISSING: the speech model could not be downloaded"))
+
+        let (ticket, _) = host.reserve("client", .None, "analysis", host.session.stamp())?
+        nz.session.jobs.start(host.jobs, move ticket, gate, false, nz.session.jobs.nothing())
+        std.test.assert_eq("an analysis is not worth staying awake for", holds.now(), 0)
+        gate.let_one()
+
+        let run = host.session.begin_run("AI")?.run_id
+        std.test.assert_eq("an open run holds", holds.now(), 1)
+        let (ticket, export) = host.reserve("client", .Some(run.clone()), "export", host.session.stamp())?
+        nz.session.jobs.start(host.jobs, move ticket, gate, true, cancelled)
+        std.test.assert_eq("so does an export beside it", holds.now(), 2)
+        let _ = host.jobs.get(nz.session.jobs.id_of(export), true)?
+        std.test.assert_msg(holds.settle(1), "a cancelled export lets go and the run keeps holding")
+
+        until_idle(host.jobs)
+        let (ticket, _) = host.reserve("client", .None, "transcription", host.session.stamp())?
+        nz.session.jobs.start(host.jobs, move ticket, gate, false, missing)
+        assert holds.now() == 2
+        gate.let_one()
+        std.test.assert_msg(holds.settle(1), "a failed transcription lets go")
+
+        let _ = host.session.end_run(run, .Keep)?
+        std.test.assert_eq("an ended run lets go", holds.now(), 0)
+        let _ = host.session.begin_run("AI")?
+        let _ = host.end_open_run(.Discard)?
+        std.test.assert_eq("a run the user stops lets go", holds.now(), 0)
+        let _ = host.session.begin_run("AI")?
+        block(folder)?
+        assert message_of(try host.stop_run()).contains("SAVE_FAILED")
+        std.test.assert_eq("so does one stopped while the project cannot be saved", holds.now(), 0)
+
+        host.jobs.cancel_owner("gone")
+        assert refused(host, "gone", .None, "export", host.session.stamp()) != ""
+        std.test.assert_eq("a refused job never holds", holds.now(), 0)
+    }
+}
+
+priv fn why_not_open(path: str) -> str needs { nz.session.Editing, std.sys.Threads } {
+    match move try nz.session.store.open(path, .None) {
+        .Ok(session) => {
+            session.release()
+            ""
+        }
+        .Err(why) => why.message
+    }
+}
+
+/// An unsaved edit and a job that ends only once it is cancelled.
+priv fn edit_and_analyse(h: Host, gate: nz.session.jobs.Gate)
+    needs { nz.session.Editing, std.sys.Threads, nz.session.Kept } fails { nz.model.Error } {
+    let _ = h.session.edit([.RenameProject { name: "Edited" }], .None, nz.session.Expect {})?
+    let (ticket, _) = h.reserve("client", .None, "analysis", h.session.stamp())?
+    nz.session.jobs.start(h.jobs, move ticket, gate, true, nz.session.jobs.nothing())
+}
+
+/// Draws with something only the thread that provides it can reach, as `nz.graphics.Draws` does.
+priv layer Held(move asked: std.sync.Mutex<Vec<str>>): nz.model.edit.Drawing {
+    fn text_height(text: str, _words: [nz.model.CaptionWord], style: nz.model.TextStyle, _max_width: f32) -> f32 {
+        asked.with({ mut all => all.push(text.clone()) })
+        style.font_size
+    }
+    fn check_graphic(_project: nz.model.Project, _clip: nz.model.Clip) -> Option<str> { .None }
+    fn findings(_project: nz.model.Project, _clip: nz.model.Clip) -> Vec<nz.model.edit.Finding> { [] }
+}
+
+test "a retired host saves what is open and lets go of the project" {
+    provide { Around, nz.session.Kept.Over(nz.session.Memory.new()) } { provide { Held(std.sync.Mutex.new<Vec<str>>([])) } {
+        let temp = std.r#test.TempDir.with_prefix("host-retire")?
+        defer temp.close_quiet()
+        let folder = temp.path().clone()
+        let host = open(folder, .None)?
+        let busy = why_not_open("$folder/p.nuzky")
+        let gate = nz.session.jobs.Gate.new()
+        defer nz.session.jobs.Gate.release(move gate)
+        let started = try edit_and_analyse(host, gate)
+        std.sys.Thread.join(host.retire()?)
+        assert started.is_ok()
+        assert busy == nz.session.store.BUSY
+        let session = nz.session.store.open("$folder/p.nuzky", .None)?
+        defer nz.session.ProjectSession.release(move session)
+        assert session.state()?.project.name == "Edited"
+    } }
+}

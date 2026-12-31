@@ -1,0 +1,149 @@
+/// What the interface asks about the open project: edits, history, timelines and what lies on the canvas.
+namespace nz.shell
+
+/// One undo step, all or nothing.
+pub fn App.edit(a: App, move cmds: Vec<nz.model.edit.EditCmd>, move coalesce: Option<str>, expect: nz.session.Expect, epoch: Option<str>) -> nz.session.Snapshot
+    needs { nz.session.Editing } fails { nz.model.Error } {
+    a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        let made = p.host.session.edit(move cmds, move coalesce, expect)?
+        snapshot(p, made.outcome.select.clone())?
+    })
+}
+
+/// For the edit at the end of longer work: the timeline open now, where it lands also when the person goes to another one
+/// meanwhile.
+pub fn App.here(a: App) -> nz.session.Expect needs { std.sys.Fs, std.Log, nz.session.Migrations } fails { nz.model.Error } {
+    a.open.with_mutex({ mut p => p.host.session.state()?.same_timeline() })
+}
+
+/// Shows the project with `cmds` applied in the preview, without changing it or its history, as a style tile under the pointer
+/// does; none shows the project again. Edits that would not apply show the project as it is.
+fn App.preview_edits(a: App, id: u64, move cmds: Option<Vec<nz.model.edit.EditCmd>>, epoch: Option<str>) needs { nz.session.Editing } fails { nz.model.Error } {
+    let newest = a.flags({ mut f => if id > f.edit_preview { f.edit_preview = id; true } else { false } })
+    let project = a.project(epoch)?
+    if !newest { return }
+    let shown: Option<nz.model.Project> = if move cmds is .Some(list) { try nz.app.timeline.with_edits(project, move list) } else { .None }
+    a.tell_player(.Show(if move shown is .Some(changed) { move changed } else { move project }))
+}
+
+/// Opens another timeline of the project with the playhead at `at_us`, paused, which is no undo step. The preview goes straight
+/// to the frame at the playhead.
+fn App.open_timeline(a: App, timeline_id: str, at_us: i64, epoch: Option<str>) -> nz.session.Snapshot needs { nz.session.Editing, nz.app.Native } fails { nz.model.Error } {
+    a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        let _ = p.host.session.open_timeline(timeline_id)?
+        let snap = snapshot(p, [])?
+        a.tell_player(.Pause)
+        a.show(snap.project)
+        a.tell_player(.Seek(at_us))
+        snap
+    })
+}
+
+fn App.undo(a: App, epoch: Option<str>, steps: u64) -> nz.session.Snapshot needs { nz.session.Editing } fails { nz.model.Error } {
+    a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        let _ = p.host.session.undo_steps(steps)?
+        snapshot(p, [])?
+    })
+}
+
+fn App.redo(a: App, epoch: Option<str>) -> nz.session.Snapshot needs { nz.session.Editing } fails { nz.model.Error } {
+    a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        let _ = p.host.session.redo()?
+        snapshot(p, [])?
+    })
+}
+
+fn App.restore_version(a: App, index: u64, epoch: Option<str>) -> nz.session.Snapshot needs { nz.session.Editing } fails { nz.model.Error } {
+    a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        let _ = p.host.session.undo_to(.Index(index))?
+        snapshot(p, [])?
+    })
+}
+
+fn App.resolve_recovery(a: App, action: str, epoch: Option<str>) -> nz.session.Snapshot needs { nz.session.Editing } fails { nz.model.Error } {
+    let chosen: nz.session.RecoveryAction = match action { "keep" => .Keep, "restore" => .Restore, _ => fail failed("Unknown recovery action") }
+    a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        let _ = p.host.session.resolve_recovery(chosen)?
+        snapshot(p, [])?
+    })
+}
+
+/// Stop in the bar "AI is editing": the run ends with its changes kept, as one undo step. With `discard`, before opening
+/// another project, its changes are taken back instead. Several agents end their run themselves, with what they made until now;
+/// their message takes several runs, of which only the last may be open.
+fn App.stop_run(a: App, epoch: Option<str>, discard: bool) -> nz.session.Snapshot needs { Working } fails { nz.model.Error } {
+    let several = a.panel.team_works()
+    a.panel.stop()
+    a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        if (try p.host.end_open_run(if discard { .Discard } else { .Keep })) is .Err(why) {
+            if !(several && why.message.starts_with("INVALID_RUN")) { fail why.clone() }
+        }
+        if several && discard { let _ = p.host.session.undo_message()? }
+        snapshot(p, [])?
+    })
+}
+
+fn App.layer_bounds(a: App, t_us: i64) -> Vec<nz.app.timeline.LayerBounds> needs { nz.engine.render.Lettering, nz.engine.render.Placing, std.Log, nz.session.Migrations } fails { nz.model.Error } {
+    let project = a.project()?
+    a.texts.with_mutex({ mut held =>
+        let texts = std.mem.replace(mut held, .None)
+        let renderer = if move texts is .Some(r) { move r } else { nz.engine.render.text_renderer() }
+        let layers = nz.app.timeline.layers(project, t_us, mut renderer)
+        let before = std.mem.replace(mut held, .Some(move renderer))
+        if move before is .Some(old) { nz.text.TextRenderer.close(move old) }
+        layers
+    })
+}
+
+/// The families texts can be drawn with: those that came with Nuzky, and those of this computer.
+fn App.fonts(a: App) -> nz.app.api.FontFamilies needs { nz.engine.render.Lettering } {
+    a.texts.with_mutex({ mut held =>
+        if held is .None {
+            let before = std.mem.replace(mut held, .Some(nz.engine.render.text_renderer()))
+            if move before is .Some(old) { nz.text.TextRenderer.close(move old) }
+        }
+        let out = nz.app.api.FontFamilies { bundled: [], system: [] }
+        if held is .Some(r) {
+            let ours = nz.text.bundled_families()
+            for name in r.font_families() { if ours.contains(name) { out.bundled.push(name.clone()) } else { out.system.push(name.clone()) } }
+        }
+        out
+    })
+}
+
+/// A sample of a text style, drawn as a video would show it; None when `name` says no style.
+fn App.style_sample(a: App, name: str) -> Option<nz.app.api.Picture> needs { nz.engine.render.Lettering } {
+    let .Some(ask) = nz.ui.swatch.asked(name) else { return .None }
+    a.texts.with_mutex({ mut held =>
+        let texts = std.mem.replace(mut held, .None)
+        let renderer = if move texts is .Some(r) { move r } else { nz.engine.render.text_renderer() }
+        let style = ask.fitted(renderer.line_width(ask.text, ask.style))
+        let lit: Option<nz.text.Range> = if ask.lit is .Some((start, end)) { .Some(nz.text.Range { start, end }) } else { .None }
+        let keys: Vec<nz.text.Range> = if ask.key is .Some((start, end)) { [nz.text.Range { start, end }] } else { [] }
+        let drawn = renderer.render_spoken(ask.text, style, 2.0, 8192.0, lit, keys)
+        let out: Option<nz.app.api.Picture> = .None
+        if renderer.picture(drawn) is .Some(t) { out = .Some(nz.app.api.Picture { width: ask.w.to_u32(), height: ask.h.to_u32(), rgba: ask.framed(t.data, t.width.to_u64(), t.height.to_u64()) }) }
+        let before = std.mem.replace(mut held, .Some(move renderer))
+        if move before is .Some(old) { nz.text.TextRenderer.close(move old) }
+        out
+    })
+}
+
+/// The weights a text in `family` can pick; a family this computer lacks gives those of the font drawn instead.
+fn App.font_weights(a: App, family: Option<str>) -> Vec<u16> needs { nz.engine.render.Lettering } {
+    a.texts.with_mutex({ mut held =>
+        let texts = std.mem.replace(mut held, .None)
+        let renderer = if move texts is .Some(r) { move r } else { nz.engine.render.text_renderer() }
+        let weights = renderer.font_weights(family)
+        let before = std.mem.replace(mut held, .Some(move renderer))
+        if move before is .Some(old) { nz.text.TextRenderer.close(move old) }
+        weights
+    })
+}

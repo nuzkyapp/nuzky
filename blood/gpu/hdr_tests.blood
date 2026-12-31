@@ -1,0 +1,62 @@
+namespace nz.gpu.hdr
+
+test "the shader is the one of the Rust engine" {
+    provide { std.sys.Host } {
+        let rust = std.sys.Fs.read_text("crates/engine/src/gpu.rs")?
+        let start = rust.find("const HDR_WGSL: &str = r#\"")? + "const HDR_WGSL: &str = r#\"".len()
+        assert rust[start..rust.find_from("\"#;", start)?] == WGSL
+    }
+}
+
+/// Converts the colours in a row, one for each pixel: SDR to HLG, PQ to SDR and HLG to SDR below each other.
+priv const CONVERTED: str = r#"
+@group(0) @binding(0) var<uniform> colors: array<vec4<f32>, 8>;
+@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    return vec4<f32>(f32(i & 1u) * 2.0 - 1.0, 1.0 - f32(i >> 1u) * 2.0, 0.5, 1.0);
+}
+@fragment fn fs(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+    let color = colors[u32(at.x)].rgb;
+    if at.y < 1.0 { return vec4<f32>(nuzky_sdr_to_hlg(color), 1.0); }
+    return vec4<f32>(nuzky_hdr_to_sdr(color, floor(at.y)), 1.0);
+}
+"#
+
+test "a colour converts as in the shader" {
+    provide { nz.gpu.Wgpu } {
+        let all = nz.gpu.adapters(.None)
+        if all.len() == 0 { std.test.skip("this computer has no GPU adapter") }
+        let colors: Vec<[f32; 3]> = [
+            [0.0, 0.0, 0.0], [1.0, 1.0, 1.0], [0.5, 0.5, 0.5], [0.8, 0.55, 0.45], [1.0, 0.0, 0.0], [0.05, 0.02, 0.9], [0.62, 0.55, 0.5], [1.4, -0.2, 0.3],
+        ]
+        let uniform: Vec<f32> = []
+        for c in colors { for v in [c[0], c[1], c[2], 1.0] { uniform.push(v) } }
+        let d = nz.gpu.Device.open(all[0])?
+        defer nz.gpu.Device.close(move d)
+        let layout = d.layout([.Uniform])
+        let line = d.pipeline([layout], "$CONVERTED$WGSL", .{ vs: "vs", fs: .Some("fs"), format: .Some(.Rgba32Float) })?
+        let group = d.bind(layout, [(0, .Uniform { buffer: d.uniform_f32(uniform) })])
+        let picture = d.texture(.{ size: (8, 3, 1), format: .Rgba32Float, drawn: true })
+        let back = d.readback(nz.gpu.readback_bytes(8, 3, 16))
+        let e = d.encoder()
+        let pass = nz.gpu.Encoder.pass(mut e, .{ color: .Some((d.view(picture, .None, .None), .None, .Some([0.0, 0.0, 0.0, 0.0]))) })
+        nz.gpu.Pass.draw(mut pass, line, group, 4)
+        nz.gpu.Pass.end(move pass)
+        nz.gpu.Encoder.read_back(mut e, picture, back)
+        d.submit(move e)?
+        let out: Vec<u8> = []
+        d.read(back, 8, 3, 16, .Some(20_000_000_000), std.sync.Atomic.new(false), mut out)?
+        for i in 0..8u64 {
+            let mine = [sdr_to_hlg(colors[i]), hdr_to_sdr(colors[i], .Pq), hdr_to_sdr(colors[i], .Hlg)]
+            for row in 0..3u64 {
+                for c in 0..3u64 {
+                    let at = (row * 8 + i) * 16 + c * 4
+                    let theirs = std.f32.from_bits(out[at].to_u32() | out[at + 1].to_u32() << 8 | out[at + 2].to_u32() << 16 | out[at + 3].to_u32() << 24)
+                    std.test.assert_msg(std.f32.abs(theirs - mine[row][c]) < 0.0005, "colour $i, row $row, channel $c: $theirs in the shader, ${mine[row][c]} here")
+                }
+            }
+        }
+        let white = sdr_to_hlg([1.0, 1.0, 1.0])
+        assert std.f32.abs(white[0] - 0.75) < 0.002
+        assert hdr_to_sdr([0.3, 0.2, 0.1], .Sdr) == [0.3, 0.2, 0.1]
+    }
+}

@@ -1,0 +1,116 @@
+/// Waveforms, thumbnails and filmstrips of the open project as the screens ask for them.
+namespace nz.ui
+
+/// Says which waveforms a part of the window shows now, all of them; they load, and those shown longest ago go.
+pub fn Editor.show_waves(mut e: Editor, move views: Vec<nz.ui.waves.View>, by: str = "timeline") { e.ask_waves(e.waves.show(move views, by)) }
+
+priv fn Editor.ask_waves(mut e: Editor, runs: Vec<nz.ui.waves.Run>) {
+    for r in runs {
+        let (asset_id, stem) = nz.ui.waves.stem_of(r.key)
+        e.ask_for(.Waveform { asset_id, stem, from: r.first * nz.ui.waves.PEAKS_PER_BLOCK, to: (r.last + 1) * nz.ui.waves.PEAKS_PER_BLOCK }, .Inner(.Wave { key: r.key.clone(), first: r.first, last: r.last, generation: r.generation }))
+    }
+}
+
+fn Editor.took_wave(mut e: Editor, key: str, first: u64, last: u64, generation: u64, move answer: nz.app.api.Answer) {
+    let got: Option<nz.app.api.WaveformPeaks> = if move answer is .Waveform(peaks) { move peaks } else { .None }
+    let wait = e.waves.take(nz.ui.waves.Run { key: key.clone(), first, last, generation }, got)
+    if wait is .Some(ms) { e.cmds.after(ms, .Inner(.WaveAgain { key: key.clone() })) }
+}
+
+fn Editor.wave_again(mut e: Editor, key: str) { e.ask_waves(e.waves.again(key)) }
+
+/// Loads the shown waveforms of a file again, those of its voice and background too: its sound is prepared, or its id names
+/// another file.
+pub fn Editor.reload_wave(mut e: Editor, asset_id: str) {
+    let stems: [nz.model.Stem; 3] = [.Voice, .Background, .Full]
+    for stem in stems { e.ask_waves(e.waves.reload(nz.ui.waves.key(asset_id, stem))) }
+}
+
+/// How the filmstrip of a media item is divided; None until it is here, and when there is none.
+pub fn Editor.strip(e: Editor, asset_id: str) -> Option<nz.ui.pictures.Strip> {
+    for s in e.strips { if s.0 == asset_id { return s.1 } }
+    .None
+}
+
+/// Asks for the pictures a frame showed and that are not there. A screen's own ones, by the name of its choosing, reach its
+/// `wanted`, which asks for them and answers with `e.pictures.give`.
+pub fn Editor.want_pictures(mut e: Editor, names: Vec<str>) {
+    e.ask_pictures(e.pictures.want(names))
+    nz.ui.screens.gathered(mut e)
+}
+
+priv fn Editor.path_of(e: Editor, asset_id: str) -> Option<str> { if e.snap is .Some(s) { if s.project.asset(asset_id) is .Some(a) { return .Some(a.path.clone()) } }; .None }
+
+priv fn Editor.ask_pictures(mut e: Editor, names: Vec<str>) {
+    for n in names {
+        if n.starts_with("thumb:") || n.starts_with("strip:") {
+            let id = "${n[6..n.len()]}"
+            let .Some(path) = e.path_of(id) else { e.pictures.give(n, .None); continue }
+            if n.starts_with("thumb:") { e.ask_for(.Thumbnail { asset_id: id.clone() }, .Inner(.Thumb { asset_id: id, path })) } else { e.ask_for(.Filmstrip { asset_id: id.clone() }, .Inner(.Strip { asset_id: id, path })) }
+            continue
+        }
+        if nz.ui.swatch.is_name(n) { e.ask_app(.StyleSample { name: n.clone() }, .Inner(.Sample { name: n.clone() })); continue }
+        nz.ui.screens.wanted(mut e, n)
+    }
+}
+
+fn Editor.took_thumb(mut e: Editor, asset_id: str, path: str, move answer: nz.app.api.Answer) {
+    if e.path_of(asset_id) == .Some(path.clone()) { e.pictures.give(nz.ui.pictures.thumb(asset_id), if move answer is .Thumbnail(p) { move p } else { .None }) }
+    e.ask_pictures(e.pictures.next())
+}
+
+fn Editor.took_strip(mut e: Editor, asset_id: str, path: str, move answer: nz.app.api.Answer) {
+    if e.path_of(asset_id) != .Some(path.clone()) { return }
+    let strip: Option<nz.ui.pictures.Strip> = .None
+    let picture: Option<nz.app.api.Picture> = .None
+    if move answer is .Filmstrip(.Some(f)) {
+        strip = .Some(nz.ui.pictures.Strip { frame_width: f.frame_width, frame_height: f.frame_height, interval_us: f.interval_us, count: f.count })
+        picture = .Some(f.picture)
+    }
+    e.strips.retain { s => s.0 != asset_id }
+    e.strips.push((asset_id.clone(), strip))
+    e.pictures.give(nz.ui.pictures.strip(asset_id), move picture)
+}
+
+/// Carries the pictures between the editor and a window after each turn of its loop: asks for those a frame wants, gives
+/// those that arrived and lets go of those no longer shown before the renderer is full.
+pub fn serve_pictures(mut e: Editor, mut g: nz.ui.kit.Stage<Msg>) needs { ui.WindowHost } {
+    let windows: [Win; 2] = [.Main, .Preview]
+    let wanted: Vec<str> = []
+    let shown: Vec<str> = []
+    let films: Vec<str> = []
+    for win in windows {
+        for n in g.wanted_films(win) { if !films.contains(n) { films.push(n.clone()) } }
+        for n in g.wanted_pictures(win) { if (nz.ui.swatch.is_name(n) || !nz.ui.kit.drawn_here(n)) && !wanted.contains(n) { wanted.push(n.clone()) } }
+        for n in g.shown_pictures(win) { if !shown.contains(n) { shown.push(n.clone()) } }
+    }
+    for n in std.mem.take(mut e.pictures.gone) {
+        for win in windows { g.drop_picture(win, n) }
+        e.pictures.held.retain { h => h != n }
+    }
+    for (name, picture) in std.mem.take(mut e.pictures.fresh) {
+        for win in windows {
+            if picture is .Some(p) { if g.is_open(win) { let _ = g.picture(win, name, p.rgba, p.width.to_u64(), p.height.to_u64()) } } else { g.no_picture(win, name) }
+        }
+        wanted.retain { w => w != name }
+        e.pictures.held.retain { h => h != name }
+        if picture is .Some(_) { e.pictures.held.push(name.clone()) }
+    }
+    for n in shown { if e.pictures.held.contains(n) { e.pictures.held.retain { h => h != n }; e.pictures.held.push(n.clone()) } }
+    while e.pictures.held.len() > nz.ui.pictures.MOST - (if e.pictures.playing is .Some(_) { nz.ui.pictures.FILM } else { 0 }) {
+        let .Some(oldest) = e.pictures.held.try_remove(0) else { break }
+        for win in windows { g.drop_picture(win, oldest) }
+    }
+    for (name, film) in std.mem.take(mut e.pictures.films) {
+        if e.pictures.playing is .Some(old) { for win in windows { g.drop_film(win, old) } }
+        e.pictures.playing = .Some(name.clone())
+        let w = film.picture.width / std.num.max<u32>(film.frames, 1)
+        for win in windows { if g.is_open(win) { let _ = g.film(win, name, film.picture.rgba, w.to_u64(), film.picture.height.to_u64(), film.frames.to_u64(), film.fps) } }
+        films.retain { f => f != name }
+    }
+    e.pictures.now = wanted.clone()
+    if !wanted.is_empty() { e.want_pictures(wanted) }
+    for n in films { if !e.pictures.films_now.contains(n) { nz.ui.screens.wanted_film(mut e, n) } }
+    e.pictures.films_now = move films
+    if e.cmds.any() { g.give(.Do(.Nothing)) }
+}

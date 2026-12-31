@@ -1,0 +1,223 @@
+/// Where a clip stands in the frame: its size, place, turn and opacity, its keyframes, and how a picture fills the frame.
+namespace nz.ui.inspector.transform
+
+pub struct State {}
+
+pub enum Msg {
+    /// Puts the clip back where a new one goes and takes its keyframes off.
+    Reset { clip_id: str }
+    /// Adds a keyframe at the playhead, or takes the one there off.
+    Diamond { clip_id: str }
+    /// One value of the row called `what` ("scale", "x", "y", "rotation", "opacity"), as the row shows it.
+    Place { clip_id: str, what: str, v: f64 }
+    /// Centred, at this scale.
+    Frame { clip_id: str, scale: f64 }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorTransform(m)) }
+
+/// What the section offers: `caption` says that this moves the one caption, since its style can go to every caption; `folds`
+/// as in the tab of a video or a picture, with other sections under it; `follow` for a video; `crops` where Crop can open.
+pub struct Look { pub caption: bool = false, pub folds: bool = false, pub follow: bool = false, pub crops: bool = false }
+
+/// What the playhead decides: the keyframe it is on, those beside it and the move whose curve it is nearest.
+@derive(Copy, Eq, Show) pub struct At { pub inside: bool, pub on: Option<u64>, pub curve: Option<u64>, pub before: Option<i64>, pub after: Option<i64> }
+
+pub fn at_playhead(c: nz.model.Clip, time_us: i64, fps: u32) -> At {
+    let offset = nz.ui.keyframes.clip_offset(c, time_us)
+    let tol = nz.ui.keyframes.tolerance(fps)
+    let inside = time_us >= c.start_us && time_us <= c.end_us()
+    let (before, after): (Option<i64>, Option<i64>) = (.None, .None)
+    for k in c.keyframes {
+        let t = k.t_us.to_f64()
+        if t < offset.to_f64() - tol { before = .Some(k.t_us) }
+        if after is .None && t > offset.to_f64() + tol { after = .Some(k.t_us) }
+    }
+    At { inside, on: if inside { nz.ui.keyframes.keyframe_index_at(c, offset, tol) } else { .None }, curve: nz.ui.keyframes.curve_index(c, offset, tol), before, after }
+}
+
+fn moved(v: f32) -> bool { std.f64.abs(v.to_f64()) > 1.0e-4 }
+
+/// What the folded section says is set: "Scale 116 % · moved · flipped · 2 keyframes".
+fn said(t: nz.model.Transform, keyframes: u64, flipped: bool) -> str {
+    let parts: Vec<str> = []
+    if moved(t.scale - 1.0) { parts.push("scale ${nz.ui.inspector.whole(t.scale.to_f64() * 100.0)} %") }
+    if moved(t.x) || moved(t.y) { parts.push("moved") }
+    if moved(t.rotation) { parts.push("rotated ${nz.ui.inspector.whole(t.rotation.to_f64())}°") }
+    if flipped { parts.push("flipped") }
+    if keyframes > 0 { parts.push("$keyframes keyframe${if keyframes == 1 { "" } else { "s" }}") }
+    nz.ui.inspector.summary_of(parts, " · ")
+}
+
+fn key_of(id: str, what: str) -> str { "$id:$what" }
+fn percent(least: f64, most: f64) -> nz.ui.kit.Range { nz.ui.kit.Range { min: least, max: most, unit: "%", format: .Some(nz.ui.inspector.whole) } }
+
+pub fn section(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, look: Look, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let t = nz.ui.keyframes.transform_at_playhead(c, e.readout_us())
+    let flips = c.flips()
+    let at = at_playhead(c, nz.ui.move_sweep.home(e, c.id) ?? e.readout_us(), p.canvas.fps)
+    let words = said(t, c.keyframes.len(), flips.horizontal || flips.vertical)
+    if look.folds {
+        let fold = nz.ui.inspector.fold(e, .Transform, words, words != "None")
+        u.fold_section("transform", "Transform", fold, "", { mut u => keyframe_controls(c, at, mut u) }) { mut u => rows(e, p, c, t, at, look, mut u) }
+    } else {
+        u.section_with("transform", "Transform", { mut u => keyframe_controls(c, at, mut u) }) { mut u => rows(e, p, c, t, at, look, mut u) }
+    }
+    let id = c.id.clone()
+    u.section("opacity-box", "") { mut u =>
+        u.slider("opacity", "Opacity", e.dragged(key_of(id, "opacity"), t.opacity.to_f64() * 100.0), percent(0.0, 100.0), nz.ui.kit.RowSpec { neutral: .Some(100.0) }) { v => me(.Place { clip_id: id.clone(), what: "opacity", v }) }
+    }
+}
+
+fn rows(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, t: nz.model.Transform, at: At, look: Look, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let id = c.id.clone()
+    let asset = p.clip_asset(c)
+    let pictured = asset is .Some(a) && !(a.kind is .Audio)
+    if look.caption { u.label("Moves this caption only. Position of all captions, in the Text tab, moves every caption.", size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+    if !c.keyframes.is_empty() {
+        u.row("keyed", w: .Fill, h: .Px(20.0), pad: nz.ui.kit.Edges { bottom: 4.0 }, gap: 8.0, align: .Center, justify: .Between) { mut u =>
+            u.label(if at.on is .Some(i) { "Edits change keyframe ${i + 1}" } else { "Edits add a keyframe" }, size: 12.0, ink: nz.ui.kit.MUTED, tabular: true)
+            if at.curve is .Some(i) { u.label("Move ${i + 1} → ${i + 2}", size: 12.0, ink: nz.ui.kit.MUTED, tabular: true) }
+        }
+    }
+    if at.curve is .Some(i) { nz.ui.inspector.curve.section(e, c, i, mut u) }
+    u.slider("scale", "Scale", e.dragged(key_of(id, "scale"), t.scale.to_f64() * 100.0), percent(10.0, 400.0), nz.ui.kit.RowSpec { neutral: .Some(100.0) }) { v => me(.Place { clip_id: id.clone(), what: "scale", v }) }
+    position_row(mut u, e.dragged(key_of(id, "x"), t.x.to_f64() * 100.0), e.dragged(key_of(id, "y"), t.y.to_f64() * 100.0), false, false) { what, v => me(.Place { clip_id: id.clone(), what: what.clone(), v }) }
+    let turn = e.dragged(key_of(id, "rotation"), t.rotation.to_f64())
+    u.row("rotate-row", w: .Fill, min_h: 26.0, gap: 8.0, align: .Center) { mut u =>
+        rotate_field(mut u, turn, false) { v => me(.Place { clip_id: id.clone(), what: "rotation", v }) }
+        if pictured { u.space(); flip_buttons(mut u, c) }
+    }
+    if asset is .Some(a) {
+        if !(a.kind is .Audio) {
+            let fill = nz.ui.framing.fill_scale(.Some(a.to_owned()), p.canvas)
+            let now = match nz.ui.framing.framing_of(t, fill) { .Some(.Fit) => "fit", .Some(.Fill) => "fill", .None => "" }
+            u.row("frame-row", w: .Fill, min_h: 26.0, gap: 8.0, align: .Center) { mut u =>
+                u.row_label("Frame")
+                let options: Vec<nz.ui.kit.Opt> = [
+                    nz.ui.kit.Opt { id: "fit", label: "Fit", tip: "Show the whole picture inside the frame" },
+                    nz.ui.kit.Opt { id: "fill", label: "Fill", tip: "Fill the frame, cutting off what spills over" },
+                ]
+                if look.crops { options.push(nz.ui.kit.Opt { id: "crop", label: "Crop…", tip: e.keys.with("Crop the picture in the preview", .Crop) }) }
+                u.segments("frame", "Frame", now, options) { to => if to == "crop" { .Key { action: .Crop, held: false } } else { me(.Frame { clip_id: id.clone(), scale: if to == "fit" { 1.0 } else { fill } }) } }
+            }
+            if look.follow { zoom_on_clicks(e, c, a, mut u); follow_button(e, p, c, a, t, mut u) }
+        }
+    }
+}
+
+/// Zooms in where the person clicked while recording their screen, as keyframes that edit like any others. A clip placed on the
+/// timeline gets it at once; this does it again.
+fn zoom_on_clicks(e: nz.ui.Editor, c: nz.model.Clip, a: nz.model.Asset, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Media(m) = c.content else { return }
+    if nz.ui.clicks.count(e, a.id) == 0 { return }
+    let turn = m.transform.rotation.to_f64() / 360.0
+    let placed = turn != std.f64.floor(turn) || m.transform.scale < 0.999 || m.flip_horizontal || m.flip_vertical
+    let off: Option<str> = if placed { .Some("Set the picture upright, unflip it and fit or fill the frame first") } else { .None }
+    u.button("zoom-clicks", "Zoom on clicks", nz.ui.clicks.me(.Zoom { clip_ids: [c.id.clone()], fresh: false }), w: .Fill, icon: .Some(nz.ui.icons.MOUSE_POINTER_CLICK), icon_size: 14.0, off: off, tip: "Zoom in where you clicked while recording${if c.keyframes.is_empty() { "" } else { ", replacing the clip's keyframes" }}")
+}
+
+/// Boxes a person or a thing in the preview, and the picture keeps it in the frame through the clip, as keyframes that edit
+/// like any others.
+fn follow_button(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, a: nz.model.Asset, t: nz.model.Transform, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let picking = e.screens.follow.picking is .Some(p) && p.clip_id == c.id
+    let off: Option<str> = if e.screens.follow.job is .Some(_) { .Some("Already following. Stop it in the preview.") }
+        else if e.screens.reframe.job is .Some(_) { .Some("Wait for the reframe to finish") }
+        else if !nz.ui.framing.room_to_follow(a, p.canvas, t) { .Some(nz.ui.framing.NO_ROOM) } else { .None }
+    let tip = if picking { "Stop choosing what to follow" } else { "Box a person or a thing in the preview, and the picture keeps it in the frame through the clip${if c.keyframes.is_empty() { "" } else { ", replacing the clip's keyframes" }}" }
+    u.button("follow", if picking { "Cancel choosing" } else { "Choose what to follow" }, nz.ui.follow.me(if picking { .Cancel } else { .Start { clip_id: c.id.clone() } }), w: .Fill, icon: .Some(nz.ui.icons.CROSSHAIR), icon_size: 14.0, off: off, tip: tip)
+}
+
+/// The diamond that adds or removes a keyframe, and with keyframes the arrows to those beside it.
+fn keyframe_controls(c: nz.model.Clip, at: At, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let keyed = !c.keyframes.is_empty()
+    let (back, on) = (if at.before is .Some(t) { c.start_us + t } else { 0 }, if at.after is .Some(t) { c.start_us + t } else { 0 })
+    if keyed { u.icon_button("previous-keyframe", "Previous keyframe", nz.ui.icons.CHEVRON_LEFT, .Do(.Seek { t_us: back }), box: 24.0, size: 14.0, radius: 6.0, off: at.before is .None) }
+    let has = at.on is .Some(_)
+    let name = if !at.inside { "Move the playhead over this clip to add a keyframe" } else if has { "Remove keyframe at playhead" } else { "Add keyframe at playhead" }
+    u.icon_button("keyframe", name, nz.ui.icons.DIAMOND, me(.Diamond { clip_id: c.id.clone() }), box: 24.0, size: 13.0, radius: 6.0, on: .Some(has), solid: has, off: !at.inside)
+    if keyed { u.icon_button("next-keyframe", "Next keyframe", nz.ui.icons.CHEVRON_RIGHT, .Do(.Seek { t_us: on }), box: 24.0, size: 14.0, radius: 6.0, off: at.after is .None) }
+}
+
+/// X and Y side by side, in percent of the frame. `on` gets "x" or "y" and the value.
+pub fn position_row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: f64, y: f64, mixed_x: bool, mixed_y: bool, on: |str, f64| -> nz.ui.Msg) {
+    u.row("position-row", w: .Fill, min_h: 26.0, gap: 8.0, align: .Center) { mut u =>
+        let set = !u.is_locked() && (mixed_x || mixed_y || std.f64.abs(x) > 0.01 || std.f64.abs(y) > 0.01)
+        u.row_label("Position", if set { nz.ui.kit.FG } else { nz.ui.kit.MUTED })
+        u.property("position-x", "Position X value", x, nz.ui.kit.Range { min: -100.0, max: 100.0, step: 0.5, format: .Some(half_step), mixed: mixed_x }, .Fill, "X") { v => on("x", v) }
+        u.property("position-y", "Position Y value", y, nz.ui.kit.Range { min: -100.0, max: 100.0, step: 0.5, format: .Some(half_step), mixed: mixed_y }, .Fill, "Y") { v => on("y", v) }
+    }
+}
+
+fn half_step(v: f64) -> str { nz.ui.numbers.short(v, 1) }
+
+/// The label and the field of the turn, in degrees.
+pub fn rotate_field(mut u: nz.ui.kit.Ui<nz.ui.Msg>, turn: f64, mixed: bool, on: |f64| -> nz.ui.Msg) {
+    let set = !u.is_locked() && (mixed || std.f64.abs(turn) > 1.0e-4)
+    u.row_label("Rotate", if set { nz.ui.kit.FG } else { nz.ui.kit.MUTED })
+    u.property("rotation", "Rotation value", turn, nz.ui.kit.Range { min: -180.0, max: 180.0, unit: "°", format: .Some(nz.ui.inspector.whole), mixed }, .Px(64.0), "") { v => on(v) }
+}
+
+/// Flip horizontally and Flip vertically of a video or image; each shows on while set.
+fn flip_buttons(mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: nz.model.Clip) {
+    let flips = c.flips()
+    let all: [(nz.ui.flip.Axis, str, str, nz.ui.kit.Icon, bool); 2] = [
+        (.Horizontal, "flip-horizontal", "Flip horizontally", nz.ui.icons.TRIANGLES_CENTERLINE_DASHED_VERTICAL, flips.horizontal),
+        (.Vertical, "flip-vertical", "Flip vertically", nz.ui.icons.TRIANGLES_CENTERLINE_DASHED_HORIZONTAL, flips.vertical),
+    ]
+    for (axis, key, name, icon, on) in all {
+        let how = nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(on), tip: name.clone(), ring_radius: .Some(6.0) }
+        u.press(key, name, nz.ui.kit.Lay { w: .Px(30.0), h: .Px(26.0), radius: 6.0 }, move how, .Do(.Flip { clip_ids: [c.id.clone()], axis })) { mut u =>
+            let over = u.pointed()
+            u.row("face", w: .Px(30.0), h: .Px(26.0), radius: 6.0, align: .Center, justify: .Center, fill: if on { nz.ui.kit.ACCENT.fade(0.18) } else { nz.ui.kit.white(if over { 0.08 } else { 0.043 }) }) { mut u =>
+                u.icon(icon, size: 14.0, ink: if on { nz.ui.kit.ACCENT } else if over { nz.ui.kit.FG } else { nz.ui.kit.SECONDARY })
+            }
+        }
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Reset { .. } | .Diamond { .. } => e.edit_from(me(move m), nz.ui.Edit {})
+        .Place { clip_id, what, v } => {
+            let key = key_of(clip_id, what)
+            e.drag_to(key, v)
+            let part: Option<f32> = .Some((v / 100.0).to_f32())
+            let to: nz.model.edit.TransformPatch = std.Default.default()
+            match what { "scale" => to.scale = part, "x" => to.x = part, "y" => to.y = part, "opacity" => to.opacity = part, _ => to.rotation = .Some(v.to_f32()) }
+            e.place_clip(clip_id, to, key)
+        }
+        .Frame { clip_id, scale } => {
+            let to: nz.model.edit.TransformPatch = std.Default.default()
+            to.x = .Some(0.0)
+            to.y = .Some(0.0)
+            to.scale = .Some(scale.to_f32())
+            e.place_clip(clip_id, to, key_of(clip_id, "frame"))
+        }
+    }
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Some(p) = e.project() else { return .Nothing }
+    match m {
+        .Reset { clip_id } => if nz.ui.project.find(p, clip_id) is .Some(f) { .Edit(nz.ui.project.reset_edits(f.clip, f.track, e.time_us, p.canvas)) } else { .Nothing }
+        .Diamond { clip_id } => if p.clip(clip_id) is .Some(c) { .Edit(diamond_edits(c, e.time_us, p.canvas.fps)) } else { .Nothing }
+        _ => .Nothing
+    }
+}
+
+/// From the keyframes as they are when the edit goes out, so one added a moment ago stays. Removing the last keyframe keeps
+/// its values as the clip's own transform.
+pub fn diamond_edits(c: nz.model.Clip, time_us: i64, fps: u32) -> Vec<nz.model.edit.EditCmd> {
+    let offset = nz.ui.keyframes.clip_offset(c, time_us)
+    let tol = nz.ui.keyframes.tolerance(fps)
+    let .Some(i) = nz.ui.keyframes.keyframe_index_at(c, offset, tol) else {
+        return [.SetKeyframes { clip_id: c.id.clone(), keyframes: nz.ui.keyframes.upsert_keyframe(c, offset, nz.ui.keyframes.transform_at(c, offset), tol) }]
+    }
+    let rest: Vec<nz.model.Keyframe> = []
+    for k in 0..c.keyframes.len() { if k != i { rest.push(c.keyframes[k].clone()) } }
+    let out: Vec<nz.model.edit.EditCmd> = []
+    if rest.is_empty() { out.push(nz.ui.changed.clip(c.id, transform: .Some(c.keyframes[i].transform.clone()))) }
+    out.push(.SetKeyframes { clip_id: c.id.clone(), keyframes: move rest })
+    out
+}

@@ -1,0 +1,91 @@
+/// Calls the tool a name stands for with its own arguments.
+namespace nz.mcp
+
+/// `turn` is the turn the call works in on a copy of the project; a tool that waits for a job gives it back meanwhile.
+fn Backend.dispatch(b: Backend, name: str, arguments: nz.serde.Value, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { Host } fails { nz.model.Error } {
+    match name {
+        "get_state" => nz.mcp.tools.get_state.run(b, nz.mcp.params.read<nz.mcp.params.State>(arguments)?, state, mut turn)?
+        "begin_run" => nz.mcp.tools.begin_run.run(b, nz.mcp.params.read<nz.mcp.params.Begin>(arguments)?, state, mut turn)?
+        "resolve_recovery" => nz.mcp.tools.resolve_recovery.run(b, nz.mcp.params.read<nz.mcp.params.Recovery>(arguments)?, state, mut turn)?
+        "apply_edits" => nz.mcp.tools.apply_edits.run(b, arguments, state, mut turn)?
+        "end_run" if b.nothing_to_end(arguments) => nz.mcp.tools.end_run.nothing()
+        "end_run" => nz.mcp.tools.end_run.run(b, nz.mcp.params.read<nz.mcp.params.End>(arguments)?, state, mut turn)?
+        "undo_run" => nz.mcp.tools.undo_run.run(b, nz.mcp.params.read<nz.mcp.params.Undo>(arguments)?, state, mut turn)?
+        "list_history" => nz.mcp.tools.list_history.run(b, nz.mcp.params.read<nz.mcp.params.ListHistory>(arguments)?, state, mut turn)?
+        "undo_to" => nz.mcp.tools.undo_to.run(b, nz.mcp.params.read<nz.mcp.params.UndoTo>(arguments)?, state, mut turn)?
+        "import_media" => nz.mcp.tools.import_media.run(b, nz.mcp.params.read<nz.mcp.params.Import>(arguments)?, state, mut turn)?
+        "relink_media" => nz.mcp.tools.relink_media.run(b, nz.mcp.params.read<nz.mcp.params.Relink>(arguments)?, state, mut turn)?
+        "search_sounds" => nz.mcp.tools.search_sounds.run(b, nz.mcp.params.read<nz.mcp.params.SearchSounds>(arguments)?, state, mut turn)?
+        "generate_sound" => nz.mcp.tools.generate_sound.run(b, nz.mcp.params.read<nz.mcp.params.GenerateSound>(arguments)?, state, mut turn)?
+        "add_sound" => nz.mcp.tools.add_sound.run(b, nz.mcp.params.read<nz.mcp.params.AddSound>(arguments)?, state, mut turn)?
+        "mix_sound" => nz.mcp.tools.mix_sound.run(b, nz.mcp.params.read<nz.mcp.params.MixSound>(arguments)?, state, mut turn)?
+        "add_youtube_video" => nz.mcp.tools.add_youtube_video.run(b, nz.mcp.params.read<nz.mcp.params.AddYoutubeVideo>(arguments)?, state, mut turn)?
+        "import_web_image" => nz.mcp.tools.import_web_image.run(b, nz.mcp.params.read<nz.mcp.params.ImportWebImage>(arguments)?, state, mut turn)?
+        "add_sticker" => nz.mcp.tools.add_sticker.run(b, nz.mcp.params.read<nz.mcp.params.AddSticker>(arguments)?, state, mut turn)?
+        "activity" => nz.mcp.tools.activity.run(b, nz.mcp.params.read<nz.mcp.params.Activity>(arguments)?, state, mut turn)?
+        "analyze" => nz.mcp.tools.analyze.run(b, nz.mcp.params.read<nz.mcp.params.Analyze>(arguments)?, state, mut turn)?
+        "segment_subject" => nz.mcp.tools.segment_subject.run(b, nz.mcp.params.read<nz.mcp.params.SegmentSubject>(arguments)?, state, mut turn)?
+        "reframe" => nz.mcp.tools.reframe.run(b, nz.mcp.params.read<nz.mcp.params.Reframe>(arguments)?, state, mut turn)?
+        "follow_object" => nz.mcp.tools.follow_object.run(b, nz.mcp.params.read<nz.mcp.params.FollowObject>(arguments)?, state, mut turn)?
+        "split_voice" => nz.mcp.tools.split_voice.run(b, nz.mcp.params.read<nz.mcp.params.SplitVoice>(arguments)?, state, mut turn)?
+        "enhance_clip" => nz.mcp.tools.enhance_clip.run(b, nz.mcp.params.read<nz.mcp.params.EnhanceClip>(arguments)?, state, mut turn)?
+        "mark_object" => nz.mcp.tools.mark_object.run(b, nz.mcp.params.read<nz.mcp.params.MarkObject>(arguments)?, state, mut turn)?
+        "add_speech" => nz.mcp.tools.add_speech.run(b, nz.mcp.params.read<nz.mcp.params.AddSpeech>(arguments)?, state, mut turn)?
+        "list_speech_models" => nz.mcp.tools.list_speech_models.run(b, nz.mcp.params.read<nz.mcp.params.ListSpeechModels>(arguments)?, state, mut turn)?
+        "transcribe" => nz.mcp.tools.transcribe.run(b, nz.mcp.params.read<nz.mcp.params.Transcribe>(arguments)?, state, mut turn)?
+        "get_transcript" => nz.mcp.tools.get_transcript.run(b, nz.mcp.params.read<nz.mcp.params.GetTranscript>(arguments)?, state, mut turn)?
+        "get_cuts" => nz.mcp.tools.get_cuts.run(b, nz.mcp.params.read<nz.mcp.params.GetCuts>(arguments)?, state, mut turn)?
+        "find_broll" => nz.mcp.tools.find_broll.run(b, nz.mcp.params.read<nz.mcp.params.FindBroll>(arguments)?, state, mut turn)?
+        "edit_transcript" => nz.mcp.tools.edit_transcript.run(b, nz.mcp.params.read<nz.mcp.params.EditTranscript>(arguments)?, state, mut turn)?
+        "choose_take" => nz.mcp.tools.choose_take.run(b, nz.mcp.params.read<nz.mcp.params.ChooseTake>(arguments)?, state, mut turn)?
+        "correct_words" => nz.mcp.tools.correct_words.run(b, nz.mcp.params.read<nz.mcp.params.CorrectWords>(arguments)?, state, mut turn)?
+        "job" => nz.mcp.tools.job.run(b, nz.mcp.params.read<nz.mcp.params.Job>(arguments)?, state, mut turn)?
+        "build_captions" => nz.mcp.tools.build_captions.run(b, nz.mcp.params.read<nz.mcp.params.Captions>(arguments)?, state, mut turn)?
+        "rough_cut" => nz.mcp.tools.rough_cut.run(b, nz.mcp.params.read<nz.mcp.params.RoughCut>(arguments)?, state, mut turn)?
+        "translate_captions" => nz.mcp.tools.translate_captions.run(b, nz.mcp.params.read<nz.mcp.params.TranslateCaptions>(arguments)?, state, mut turn)?
+        "apply_zooms" => nz.mcp.tools.apply_zooms.run(b, nz.mcp.params.read<nz.mcp.params.ApplyZooms>(arguments)?, state, mut turn)?
+        "cut_to_beats" => nz.mcp.tools.cut_to_beats.run(b, nz.mcp.params.read<nz.mcp.params.CutToBeats>(arguments)?, state, mut turn)?
+        "apply_motion" => nz.mcp.tools.apply_motion.run(b, nz.mcp.params.read<nz.mcp.params.ApplyMotion>(arguments)?, state, mut turn)?
+        "zoom_on_clicks" => nz.mcp.tools.zoom_on_clicks.run(b, nz.mcp.params.read<nz.mcp.params.ZoomOnClicks>(arguments)?, state, mut turn)?
+        "get_chapters" => nz.mcp.tools.get_chapters.run(b, nz.mcp.params.read<nz.mcp.params.GetChapters>(arguments)?, state, mut turn)?
+        "propose_chapters" => nz.mcp.tools.propose_chapters.run(b, nz.mcp.params.read<nz.mcp.params.ProposeChapters>(arguments)?, state, mut turn)?
+        "propose_reels" => nz.mcp.tools.propose_reels.run(b, nz.mcp.params.read<nz.mcp.params.ProposeReels>(arguments)?, state, mut turn)?
+        "make_reels" => nz.mcp.tools.make_reels.run(b, nz.mcp.params.read<nz.mcp.params.MakeReels>(arguments)?, state, mut turn)?
+        "export_video" => nz.mcp.tools.export_video.run(b, nz.mcp.params.read<nz.mcp.params.Export>(arguments)?, state, mut turn)?
+        "clip_metadata" => nz.mcp.tools.clip_metadata.run(b, nz.mcp.params.read<nz.mcp.params.ClipMetadata>(arguments)?, state, mut turn)?
+        "quiet_point" => nz.mcp.tools.quiet_point.run(b, nz.mcp.params.read<nz.mcp.params.QuietPoint>(arguments)?, state, mut turn)?
+        "describe_clip" => nz.mcp.tools.describe_clip.run(b, nz.mcp.params.read<nz.mcp.params.DescribeClip>(arguments)?, state, mut turn)?
+        "track_object" => nz.mcp.tools.track_object.run(b, nz.mcp.params.read<nz.mcp.params.TrackObject>(arguments)?, state, mut turn)?
+        "export_thumbnail" => nz.mcp.tools.export_thumbnail.run(b, nz.mcp.params.read<nz.mcp.params.ExportThumbnail>(arguments)?, state, mut turn)?
+        "export_timeline" => nz.mcp.tools.export_timeline.run(b, nz.mcp.params.read<nz.mcp.params.ExportTimeline>(arguments)?, state, mut turn)?
+        "get_style" => nz.mcp.tools.get_style.run(b, nz.mcp.params.read<nz.mcp.params.GetStyle>(arguments)?, state, mut turn)?
+        "text_styles" => nz.mcp.tools.text_styles.run(b, nz.mcp.params.read<nz.mcp.params.TextStyles>(arguments)?, state, mut turn)?
+        "change_style" => nz.mcp.tools.change_style.run(b, nz.mcp.params.read<nz.mcp.params.ChangeStyle>(arguments)?, state, mut turn)?
+        "measure_template" => nz.mcp.tools.measure_template.run(b, nz.mcp.params.read<nz.mcp.params.MeasureTemplate>(arguments)?, state, mut turn)?
+        "list_templates" => nz.mcp.tools.list_templates.run(b, nz.mcp.params.read<nz.mcp.params.ListTemplates>(arguments)?, state, mut turn)?
+        "save_template" => nz.mcp.tools.save_template.run(b, nz.mcp.params.read<nz.mcp.params.SaveTemplate>(arguments)?, state, mut turn)?
+        "use_template" => nz.mcp.tools.use_template.run(b, nz.mcp.params.read<nz.mcp.params.UseTemplate>(arguments)?, state, mut turn)?
+        "set_cut_level" => nz.mcp.tools.set_cut_level.run(b, nz.mcp.params.read<nz.mcp.params.SetCutLevel>(arguments)?, state, mut turn)?
+        "list_plugins" => nz.mcp.tools.list_plugins.run(b, nz.mcp.params.read<nz.mcp.params.ListPlugins>(arguments)?, state, mut turn)?
+        "plugin_gallery" => nz.mcp.tools.plugin_gallery.run(b, nz.mcp.params.read<nz.mcp.params.PluginGallery>(arguments)?, state, mut turn)?
+        "save_plugin" => nz.mcp.tools.save_plugin.run(b, nz.mcp.params.read<nz.mcp.params.SavePlugin>(arguments)?, state, mut turn)?
+        "run_plugin" => nz.mcp.tools.run_plugin.run(b, nz.mcp.params.read<nz.mcp.params.RunPlugin>(arguments)?, state, mut turn)?
+        "suggest_options" => nz.mcp.tools.suggest_options.run(b, nz.mcp.params.read<nz.mcp.params.SuggestOptions>(arguments)?, state, mut turn)?
+        _ => fail failed("UNKNOWN_TOOL: $name")
+    }
+}
+
+/// The answer of a tool that shows pictures; none for any other.
+fn Backend.pictures(b: Backend, name: str, arguments: nz.serde.Value, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> Option<ToolResult>
+    needs { Host } fails { nz.model.Error } {
+    let shown = match name {
+        "inspect_frames" => nz.mcp.tools.inspect_frames.run(b, nz.mcp.params.read<nz.mcp.params.Inspect>(arguments)?, state, mut turn)?
+        "inspect_thumbnail" => nz.mcp.tools.inspect_thumbnail.run(b, nz.mcp.params.read<nz.mcp.params.InspectThumbnail>(arguments)?, state, mut turn)?
+        "inspect_image" => nz.mcp.tools.inspect_image.run(b, nz.mcp.params.read<nz.mcp.params.InspectImage>(arguments)?, state, mut turn)?
+        "get_waveform" => nz.mcp.tools.get_waveform.run(b, nz.mcp.params.read<nz.mcp.params.Waveform>(arguments)?, state, mut turn)?
+        "frame_sheet" => nz.mcp.tools.frame_sheet.run(b, nz.mcp.params.read<nz.mcp.params.FrameSheet>(arguments)?, state, mut turn)?
+        _ => return .None
+    }
+    .Some(shown)
+}

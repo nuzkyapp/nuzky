@@ -1,0 +1,242 @@
+/// Claude Code as `claude -p` with stream-json output: the command and a parser of its lines.
+namespace nz.agent.claude
+
+/// Settings Nuzky needs; `outputStyle` doubles as a check that Claude applied them at all, since it silently ignores a
+/// settings value it does not accept.
+priv const SETTINGS: str = "{\"autoMemoryEnabled\":false,\"claudeMdExcludes\":[\"**\"],\"disableAllHooks\":true,\"outputStyle\":\"default\"}"
+
+/// More of Nuzky's instructions than fits a command line on Windows with the rest is left to get_style.
+priv const LONGEST_INSTRUCTIONS: u64 = 20_000
+
+/// The panel's prompt with Nuzky's instructions, which Claude Code cuts at 4,096 characters when they come from the MCP
+/// server, before most of the creator's style.
+priv fn system(prompt: str, instructions: str) -> str {
+    if instructions.is_empty() { return prompt.clone() }
+    if instructions.len() <= LONGEST_INSTRUCTIONS { return "$prompt\n\n$instructions" }
+    let end = instructions.floor_char_boundary(LONGEST_INSTRUCTIONS)
+    "$prompt\n\n${instructions[0..end]}\n[Cut short here: call get_style.]"
+}
+
+/// Whether `exe` is the script npm installs on Windows. cmd.exe runs it, which ends a command at its first line break and
+/// takes no more than 8,191 characters.
+fn by_cmd(exe: str) -> bool {
+    let extension = std.path.extension_view_in(std.path.host_flavor(), exe) ?? ""
+    std.text.eq_ignore_ascii_case(extension, "cmd") || std.text.eq_ignore_ascii_case(extension, "bat")
+}
+
+/// Whether Claude Code at `exe` gets all of `instructions`, rather than their start.
+fn whole(exe: str, instructions: str) -> bool { !by_cmd(exe) && instructions.len() <= LONGEST_INSTRUCTIONS }
+
+/// The first Claude Code that loads the tools Nuzky marks from the start and the rest when the model asks for them, and
+/// that sends a request again with every tool when a gateway refuses that. An older one gets every tool at once.
+priv const LOADS_TOOLS_ON_DEMAND: [u32; 3] = [2, 1, 305]
+
+priv fn loads_tools_on_demand(version: Option<str>) -> bool {
+    let .Some(known) = version else { return false }
+    let numbers: Vec<u32> = []
+    for part in known.split(".") {
+        let .Some(number) = nz.agent.whole_number(part) else { break }
+        numbers.push(number)
+    }
+    if numbers.len() != 3 { return false }
+    for i in 0..3u64 { if numbers[i] != LOADS_TOOLS_ON_DEMAND[i] { return numbers[i] > LOADS_TOOLS_ON_DEMAND[i] } }
+    true
+}
+
+/// What the model is told where it loads tools itself: every loaded tool goes with each later request, and a search on
+/// its own costs a request.
+priv const TOOL_SEARCH: str = "Some nuzky tools are listed by name only. The ones you have make a whole rough cut with its captions and export. Load another only when this request is sure to use it, never in case it might be needed; load all such tools with one ToolSearch call, such as select:mcp__nuzky__build_captions,mcp__nuzky__apply_edits, in the same step as other calls."
+
+fn command(req: nz.agent.TurnRequest) -> nz.agent.Command needs { nz.sys.Host, nz.agent.Kept } {
+    let on_demand = loads_tools_on_demand(req.version)
+    // There the instructions come from the MCP server alone, which start with the creator's own rules.
+    let instructions = if by_cmd(req.exe) { "" } else { req.mcp.instructions.clone() }
+    let prompt = "${nz.agent.SYSTEM} ${nz.agent.IN_ORDER}"
+    if on_demand { prompt.push(" $TOOL_SEARCH") }
+    let env = nz.serde.Value.new_object()
+    for (name, value) in req.mcp.patient_env() { nz.agent.set(mut env, name, nz.agent.words(value)) }
+    if !instructions.is_empty() { nz.agent.set(mut env, nz.agent.INSTRUCTED_VAR, nz.agent.words("1")) }
+    let server = nz.agent.object([
+        ("type", nz.agent.words("stdio")),
+        ("command", nz.agent.words(req.mcp.command)),
+        ("args", nz.agent.all_words(req.mcp.args)),
+        ("env", env),
+        // Over the limit the user set for the servers of their own.
+        ("timeout", nz.serde.Value.Unsigned(nz.agent.TOOL_LIMIT_S * 1000)),
+    ])
+    let tools = "WebSearch"
+    if on_demand {
+        // Claude Code waits for the server only with this, and the tools marked false still load on demand.
+        nz.agent.set(mut server, "alwaysLoad", nz.agent.yes(true))
+        tools.push(",ToolSearch")
+    }
+    let mcp = nz.agent.object([("mcpServers", nz.agent.object([("nuzky", server)]))])
+    let c = nz.agent.user_command(req.exe)
+    c.set("PATH", nz.agent.agent_path())
+    c.add(["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--include-partial-messages"])
+    // User settings keep the login, model and gateway; claudeMdExcludes skips user/project instructions and imports. The
+    // folder's settings, hooks and foreign MCP servers stay out.
+    c.add(["--setting-sources", "user", "--settings", SETTINGS])
+    c.add(["--strict-mcp-config", "--mcp-config", nz.agent.json_text(mcp)])
+    // No shell, files or page fetching: only Nuzky's tools and Claude's own web search, allowed without asking.
+    c.add(["--tools", tools, "--allowedTools", "mcp__nuzky,$tools", "--permission-mode", "dontAsk"])
+    c.add(["--disable-slash-commands", "--append-system-prompt", system(prompt, instructions)])
+    c.add([if req.resume { "--resume" } else { "--session-id" }, req.session.clone()])
+    if req.fork_of is .Some(from) { c.add(["--resume", from.clone(), "--fork-session"]) }
+    if req.model is .Some(model) { c.add(["--model", model.clone()]) }
+    if req.effort is .Some(effort) { c.add(["--effort", effort.clone()]) }
+    c
+}
+
+/// The command that answers one question on stdin without tools, settings of a project or a kept session, and what goes
+/// on its stdin for `text`.
+fn question(exe: str, model: Option<str>, system: str, text: str) -> (nz.agent.Command, str) needs { nz.sys.Host, nz.agent.Kept } {
+    let c = nz.agent.user_command(exe)
+    c.set("PATH", nz.agent.agent_path())
+    c.add(["-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence"])
+    c.add(["--setting-sources", "user", "--settings", SETTINGS])
+    c.add(["--strict-mcp-config", "--tools", "", "--disable-slash-commands"])
+    let input = text.clone()
+    if by_cmd(exe) { input = "$system\n\n$text" } else { c.add(["--system-prompt", system.clone()]) }
+    if model is .Some(name) { c.add(["--model", name.clone()]) }
+    (c, input)
+}
+
+/// Reads a line of the answer to a `question`, which has no tools to check.
+fn Parser.answer(mut p: Parser, line: str) -> Vec<nz.agent.Step> {
+    let v = nz.serde.parse(line) ?? nz.serde.Value.Null
+    if nz.agent.says(v, "type", "system") { [] } else { p.line(line) }
+}
+
+/// A message for Claude's stream-json input, one line.
+fn message(message: nz.agent.Message) -> str needs { std.sys.Fs } fails { nz.model.Error } {
+    // Without pictures, the plain text every Claude Code version takes.
+    let content = nz.agent.words(message.text)
+    if !message.images.is_empty() {
+        let blocks: Vec<nz.serde.Value> = [nz.agent.object([("type", nz.agent.words("text")), ("text", content)])]
+        for data in message.base64_images()? { blocks.push(picture(data)) }
+        content = nz.serde.Value.List(blocks)
+    }
+    let said = nz.agent.object([("role", nz.agent.words("user")), ("content", content)])
+    "${nz.agent.json_text(nz.agent.object([("type", nz.agent.words("user")), ("message", said)]))}\n"
+}
+
+/// A JPEG as Claude takes it.
+fn picture(data: str) -> nz.serde.Value {
+    let source = nz.agent.object([("type", nz.agent.words("base64")), ("media_type", nz.agent.words("image/jpeg")), ("data", nz.agent.words(data))])
+    nz.agent.object([("type", nz.agent.words("image")), ("source", source)])
+}
+
+struct Parser {
+    /// Text of the current message already streamed in pieces, so its full copy is skipped.
+    streamed: bool
+    /// Tool names by call id; results carry only the id.
+    tools: Map<str, str>
+    /// The tools Claude Code offered, each one `allowed`.
+    offered: Vec<str>
+}
+
+fn Parser.new() -> Parser { Parser { streamed: false, tools: Map.new<str, str>(), offered: [] } }
+
+/// The tools Nuzky gives Claude: its own, Claude's web search, which runs on Anthropic's servers, and its tool search,
+/// which only loads these.
+priv fn allowed(name: str) -> bool { name.starts_with("mcp__nuzky__") || name == "WebSearch" || name == "ToolSearch" }
+
+fn Parser.line(mut p: Parser, line: str) -> Vec<nz.agent.Step> {
+    let v = nz.serde.parse(line) ?? nz.serde.Value.Null
+    // Work of a subagent is not the panel's to show; none are available anyway.
+    if nz.agent.has(v, "parent_tool_use_id") { return [] }
+    let out: Vec<nz.agent.Step> = []
+    match nz.agent.str_at(v, "type") {
+        "system" => if nz.agent.says(v, "subtype", "init") {
+            p.offered = []
+            for tool in nz.agent.each(v, "tools") { if tool.as_str() is .Some(name) { p.offered.push(name.to_owned()) } }
+            if init(v) is .Some(step) { out.push(step) }
+        }
+        "stream_event" => match nz.agent.str_at(v, "event.type") {
+            "message_start" => p.streamed = false
+            "content_block_start" => if nz.agent.says(v, "event.content_block.type", "tool_use") {
+                if p.tool_use(nz.agent.copy_at(v, "event.content_block"), .None) is .Some(step) { out.push(step) }
+            }
+            "content_block_delta" => if nz.agent.says(v, "event.delta.type", "text_delta") {
+                p.streamed = true
+                out.push(.Event(nz.agent.says_text(nz.agent.str_at(v, "event.delta.text"))))
+            }
+            _ => {}
+        }
+        "assistant" => {
+            if nz.agent.text_at(v, "error") is .Some(error) {
+                let texts: Vec<str> = []
+                for c in nz.agent.each(v, "message.content") { if c.text("text") is .Some(text) { texts.push(text.to_owned()) } }
+                let text = std.text.join(texts, "\n")
+                return [match error.to_owned() {
+                    "authentication_failed" | "oauth_org_not_allowed" => nz.agent.Step.Fail { code: .NotSignedIn, message: text }
+                    "rate_limit" | "billing_error" => nz.agent.Step.Fail { code: .UsageLimit, message: text }
+                    other => nz.agent.Step.Fail { code: .AgentFailed, message: if text.is_empty() { other } else { text } }
+                }]
+            }
+            for c in nz.agent.each(v, "message.content") {
+                match nz.agent.str_at(c, "type") {
+                    "tool_use" => if p.tool_use(c, .Some(nz.agent.copy_at(c, "input"))) is .Some(step) { out.push(step) }
+                    "text" => if !p.streamed { out.push(.Event(nz.agent.says_text(nz.agent.str_at(c, "text")))) }
+                    _ => {}
+                }
+            }
+        }
+        "user" => for c in nz.agent.each(v, "message.content") {
+            if !nz.agent.says(c, "type", "tool_result") { continue }
+            let id = nz.agent.str_at(c, "tool_use_id")
+            let .Some(name) = p.tools.lookup(id) else { continue }
+            let status: nz.agent.ToolStatus = if nz.agent.is_true(c, "is_error") { .Failed } else { .Done }
+            out.push(.Event(nz.agent.tool_event(id, name, status, .None)))
+        }
+        "result" => {
+            if nz.agent.is_true(v, "is_error") {
+                let text = nz.agent.str_at(v, "result")
+                out.push(.ResultError { message: if text.is_empty() { "Claude Code stopped with an error." } else { text } })
+            }
+            out.push(.Answered)
+        }
+        _ => {}
+    }
+    out
+}
+
+fn Parser.tool_use(mut p: Parser, block: nz.serde.Value, move input: Option<nz.serde.Value>) -> Option<nz.agent.Step> {
+    let (id, name) = (nz.agent.str_at(block, "id"), nz.agent.str_at(block, "name"))
+    // The guide names Nuzky's tools without Claude's prefix, and the model now and then calls one so. Claude Code has no
+    // such tool and answers with an error, so the model calls it again by its full name.
+    if p.offered.contains("mcp__nuzky__$name") { return .None }
+    if !allowed(name) {
+        return .Some(nz.agent.foreign("Claude Code used a tool Nuzky did not give it ($name), so Nuzky stopped it. Update Claude Code and Nuzky."))
+    }
+    if name == "ToolSearch" { return .None }
+    if name == "WebSearch" {
+        name = "web_search"
+        if input is .Some(asked) { input = .Some(nz.agent.object([("query", nz.agent.copy_at(asked, "query"))])) }
+    }
+    p.tools.insert(id.clone(), name.clone())
+    .Some(.Event(nz.agent.tool_event(id, name, .Running, input)))
+}
+
+/// Fails closed unless Claude runs with Nuzky's settings and nothing but Nuzky's tools and its web search.
+priv fn init(v: nz.serde.Value) -> Option<nz.agent.Step> {
+    for tool in nz.agent.each(v, "tools") {
+        let .Some(name) = tool.as_str() else { continue }
+        if !allowed(name) {
+            return .Some(nz.agent.foreign("Claude Code offered a tool Nuzky did not give it ($name), so Nuzky stopped it. Update Claude Code and Nuzky."))
+        }
+    }
+    let connected = false
+    for server in nz.agent.each(v, "mcp_servers") {
+        if nz.agent.says(server, "name", "nuzky") {
+            connected = nz.agent.says(server, "status", "connected")
+            break
+        }
+    }
+    if !connected { return .Some(nz.agent.foreign("Claude Code could not reach Nuzky's tools. Try again; if it keeps failing, restart Nuzky.")) }
+    if v.get("output_style").is_some() && !nz.agent.says(v, "output_style", "default") {
+        return .Some(nz.agent.foreign("Claude Code ignored Nuzky's settings, so Nuzky stopped it. Update Claude Code and try again."))
+    }
+    .None
+}

@@ -1,0 +1,996 @@
+/// CapCut drafts: the folder CapCut keeps each project in, read from its timeline,
+/// draft_content.json on Windows and draft_info.json on macOS. Tracks hold segments that name their
+/// material by `material_id`, and every time is in microseconds. Read as CapCut 8.3 to 9.5 for macOS
+/// write them. JianYing, CapCut's Chinese edition, encrypts its drafts: such a draft is recognised and
+/// refused, never decrypted.
+namespace nz.interchange.capcut
+
+priv const TIMELINES: [str; 2] = ["draft_content.json", "draft_info.json"]
+
+priv const MAX_US: f64 = 1e12
+
+/// Pixels of text per unit of CapCut's text size, on a frame 1080 pixels across its shorter side:
+/// size 12 at 152% draws text 93 pixels high, measured on two reels CapCut exported.
+priv const PX_PER_SIZE: f32 = 5.1
+
+priv const COPY_DEPTH: u64 = 3
+priv const COPY_ENTRIES: u64 = 5_000
+
+priv const MAX_META: u64 = 1_048_576
+
+pub const ENCRYPTED: str = "JianYing encrypts its drafts, so Nuzky cannot read this one. Learn from the exported video and its recording instead."
+
+/// The same, said where a draft is being opened as a project.
+pub const ENCRYPTED_OPEN: str = "JianYing encrypts its drafts, so Nuzky cannot open this one. Export the video from JianYing and start a project from it instead."
+
+/// Where CapCut keeps its drafts on this computer: under the local app data on Windows, under Movies
+/// in the home folder elsewhere.
+pub fn default_folder() -> Option<str> needs { std.sys.Env } {
+    let base = if std.path.host_flavor() is .Windows { std.sys.Env.var("LOCALAPPDATA")? } else {
+        nz.interchange.path.join(std.sys.home_dir()?, "Movies")
+    }
+    .Some(folder_in(base))
+}
+
+/// The same in the folder CapCut puts its own in, the Movies of the user on a Mac.
+pub fn folder_in(base: str) -> str {
+    let folder = base.clone()
+    for part in ["CapCut", "User Data", "Projects", "com.lveditor.draft"] { folder = nz.interchange.path.join(folder, part) }
+    folder
+}
+
+priv fn modified(path: str) -> Option<i64> needs { std.sys.Fs } {
+    let meta: Option<std.sys.Stat> = try nz.interchange.path.metadata(path)
+    let stat = meta?
+    if stat.kind is .File { .Some(stat.modified.ns) } else { .None }
+}
+
+/// The timeline file of the draft in `folder`, the newer one when it has both.
+pub fn timeline_file(folder: str) -> Option<str> needs { std.sys.Fs } {
+    let newest: Option<(i64, str)> = .None
+    for name in TIMELINES {
+        let path = nz.interchange.path.join(folder, name)
+        let .Some(at) = modified(path) else { continue }
+        if newest is .Some(known) && at < known.0 { continue }
+        newest = .Some((at, path))
+    }
+    match newest { .Some((_, path)) => .Some(path), .None => .None }
+}
+
+/// A file CapCut writes its timeline to.
+pub fn is_timeline(path: str) -> bool {
+    let .Some(name) = nz.interchange.path.file_name(path) else { return false }
+    TIMELINES.any { t => std.text.eq_ignore_ascii_case(t, name) }
+}
+
+/// A draft as CapCut lists it.
+@derive(Eq, Show)
+pub struct Draft {
+    pub path: str
+    pub name: str
+    /// Milliseconds since 1970.
+    pub modified_ms: i64
+    /// None when the draft does not say.
+    pub duration_us: Option<i64>
+}
+
+priv struct Meta {
+    draft_name: str = ""
+    modified_us: Option<i64> = .None
+    duration_us: Option<i64> = .None
+}
+
+priv fn meta(folder: str) -> Meta needs { std.sys.Fs } {
+    let path = nz.interchange.path.join(folder, "draft_meta_info.json")
+    let found: Option<std.sys.Stat> = try nz.interchange.path.metadata(path)
+    if !(found is .Some(stat) && stat.kind is .File && stat.len <= MAX_META) { return Meta {} }
+    let read: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let .Some(bytes) = read else { return Meta {} }
+    let names: [str; 3] = ["draft_name", "tm_draft_modified", "tm_duration"]
+    let .Some(value) = nz.interchange.given.fields_of(bytes, names) else { return Meta {} }
+    try {
+        let g = nz.interchange.given.given(value, "Meta", names)?
+        Meta {
+            draft_name: nz.interchange.given.text_of(g.at("draft_name"))? ?? "",
+            modified_us: nz.interchange.given.i64_of(g.some("tm_draft_modified"))?,
+            duration_us: nz.interchange.given.i64_of(g.some("tm_duration"))?,
+        }
+    } catch { nz.model.Error { .. } => Meta {} }
+}
+
+priv fn draft(path: str) -> Option<Draft> needs { std.sys.Fs } {
+    let timeline = timeline_file(path)?
+    let meta = meta(path)
+    let modified_ms = if meta.modified_us is .Some(us) && us > 0 { us / 1000 } else {
+        std.num.max(modified(timeline) ?? 0, 0) / 1_000_000
+    }
+    let own = nz.interchange.trimmed(meta.draft_name)
+    let name = if own.is_empty() { nz.interchange.path.file_name(path)?.to_owned() } else { own.to_owned() }
+    .Some(Draft { path: path.clone(), name, modified_ms, duration_us: meta.duration_us })
+}
+
+/// The drafts in `folder`, newest first, or the draft `folder` is. Drafts with nothing on their
+/// timeline are left out.
+pub fn drafts(folder: str) -> Vec<Draft> needs { std.sys.Fs } {
+    if timeline_file(folder) is .Some(_) { return match draft(folder) { .Some(d) => [d], .None => [] } }
+    let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(folder)
+    let out: Vec<Draft> = []
+    for entry in listed ?? [] {
+        if !(entry.kind is .Dir) { continue }
+        if draft(nz.interchange.path.join(folder, entry.name)) is .Some(d) && d.duration_us != .Some(0) { out.push(d.clone()) }
+    }
+    out.sort_by { a, b => match b.modified_ms.cmp(a.modified_ms) { .Equal => a.name.cmp(b.name), other => other } }
+    out
+}
+
+priv struct Content {
+    name: str
+    fps: Option<f64>
+    canvas: Option<(u32, u32)>
+    tracks: view Vec<nz.serde.Value>
+    materials: view nz.serde.Sorted<nz.serde.Value>
+}
+
+priv fn Content.from_value(value: nz.serde.Value) -> Content from { value } fails { nz.model.Error } {
+    let g = nz.interchange.given.given(value, "Content", ["name", "fps", "canvas_config", "tracks", "materials"])?
+    let canvas: Option<(u32, u32)> = .None
+    if g.some("canvas_config") is .Some(held) {
+        let c = nz.interchange.given.given(held, "Canvas", ["width", "height"])?
+        let height = nz.interchange.given.u32_of(c.at("height"))?
+        let width = nz.interchange.given.u32_of(c.at("width"))?
+        let .Some(width) = width else { fail c.missing("width") }
+        let .Some(height) = height else { fail c.missing("height") }
+        if width > 0 && height > 0 { canvas = .Some((width, height)) }
+    }
+    let fps = nz.interchange.given.f64_of(g.some("fps"))?
+    let materials = nz.interchange.given.map_of(g.at("materials"))?
+    let name = nz.interchange.given.text_of(g.some("name"))? ?? ""
+    let tracks = nz.interchange.given.list_of(g.at("tracks"))?
+    let .Some(tracks) = tracks else { fail g.missing("tracks") }
+    let .Some(materials) = materials else { fail g.missing("materials") }
+    Content { name, fps: if fps is .Some(f) && f.is_finite() && f > 0.0 { fps } else { .None }, canvas, tracks, materials }
+}
+
+priv struct CapTrack {
+    kind: str
+    /// Bits: 1 muted, 2 hidden, 4 locked.
+    attribute: i64
+    segments: Option<view Vec<nz.serde.Value>>
+}
+
+priv fn CapTrack.from_value(value: nz.serde.Value) -> CapTrack from { value } fails { nz.model.Error } {
+    let g = nz.interchange.given.given(value, "CapTrack", ["type", "attribute", "segments"])?
+    CapTrack {
+        attribute: nz.interchange.given.i64_of(g.at("attribute"))? ?? 0,
+        segments: nz.interchange.given.list_of(g.at("segments"))?,
+        kind: nz.interchange.given.text_of(g.at("type"))? ?? "",
+    }
+}
+
+@derive(Copy)
+priv struct Range {
+    start: f64
+    duration: f64
+}
+
+priv fn Range.from_value(value: nz.serde.Value) -> Range fails { nz.model.Error } {
+    let g = nz.interchange.given.given(value, "Range", ["start", "duration"])?
+    let duration = nz.interchange.given.f64_of(g.at("duration"))?
+    let start = nz.interchange.given.f64_of(g.at("start"))?
+    let .Some(start) = start else { fail g.missing("start") }
+    let .Some(duration) = duration else { fail g.missing("duration") }
+    Range { start, duration }
+}
+
+priv fn Range.us(r: Range) -> (i64, i64) fails { nz.model.Error } {
+    let (start, duration) = (us(r.start)?, us(r.duration)?)
+    if duration < 0 { fail nz.model.Error.new("a part lasts $duration µs") }
+    (start, duration)
+}
+
+priv fn us(value: f64) -> i64 fails { nz.model.Error } {
+    if !(value.is_finite() && value.abs() <= MAX_US) {
+        fail nz.model.Error.new("the time ${nz.model.display_f64(value)} µs is out of range")
+    }
+    value.round().to_i64()
+}
+
+priv struct Segment {
+    material_id: str
+    target_timerange: Range
+    source_timerange: Option<Range>
+    speed: Option<f64>
+    volume: Option<f32>
+    reverse: bool
+    visible: Option<bool>
+    clip: Option<Clip>
+    common_keyframes: Option<view Vec<nz.serde.Value>>
+    extra_material_refs: Vec<str>
+    enable_adjust: Option<bool>
+    enable_smart_color_adjust: bool
+}
+
+priv fn Segment.from_value(value: nz.serde.Value) -> Segment from { value } fails { nz.model.Error } {
+    let g = nz.interchange.given.given(
+        value,
+        "Segment",
+        [
+            "material_id",
+            "target_timerange",
+            "source_timerange",
+            "speed",
+            "volume",
+            "reverse",
+            "visible",
+            "clip",
+            "common_keyframes",
+            "extra_material_refs",
+            "enable_adjust",
+            "enable_smart_color_adjust",
+        ],
+    )?
+    let clip: Option<Clip> = match g.some("clip") { .Some(held) => .Some(Clip.from_value(held)?), .None => .None }
+    let common_keyframes = nz.interchange.given.list_of(g.at("common_keyframes"))?
+    let enable_adjust = nz.interchange.given.bool_of(g.some("enable_adjust"))?
+    let enable_smart_color_adjust = nz.interchange.given.bool_of(g.at("enable_smart_color_adjust"))? ?? false
+    let extra_material_refs: Vec<str> = []
+    if nz.interchange.given.list_of(g.at("extra_material_refs"))? is .Some(refs) {
+        for id in refs { extra_material_refs.push(nz.interchange.given.text_of(.Some(id))? ?? "") }
+    }
+    let material_id = nz.interchange.given.text_of(g.at("material_id"))? ?? ""
+    let reverse = nz.interchange.given.bool_of(g.at("reverse"))? ?? false
+    let source_timerange: Option<Range> = match g.some("source_timerange") { .Some(held) => .Some(Range.from_value(held)?), .None => .None }
+    let speed = nz.interchange.given.f64_of(g.some("speed"))?
+    let target: Option<Range> = match g.at("target_timerange") { .Some(held) => .Some(Range.from_value(held)?), .None => .None }
+    let visible = nz.interchange.given.bool_of(g.some("visible"))?
+    let volume = nz.interchange.given.f32_of(g.some("volume"))?
+    let .Some(target_timerange) = target else { fail g.missing("target_timerange") }
+    Segment {
+        material_id,
+        target_timerange,
+        source_timerange,
+        speed,
+        volume,
+        reverse,
+        visible,
+        clip,
+        common_keyframes,
+        extra_material_refs,
+        enable_adjust,
+        enable_smart_color_adjust,
+    }
+}
+
+@derive(Copy)
+priv struct Clip {
+    scale: Option<(f32, f32)>
+    position: (f32, f32)
+    rotation: f32
+    alpha: Option<f32>
+    flipped: bool
+}
+
+priv fn xy_of(value: Option<view nz.serde.Value>) -> Option<(f32, f32)> fails { nz.model.Error } {
+    let .Some(held) = value else { return .None }
+    let g = nz.interchange.given.given(held, "Xy", ["x", "y"])?
+    .Some((nz.interchange.given.f32_of(g.at("x"))? ?? 0.0, nz.interchange.given.f32_of(g.at("y"))? ?? 0.0))
+}
+
+priv fn Clip.from_value(value: nz.serde.Value) -> Clip fails { nz.model.Error } {
+    let g = nz.interchange.given.given(value, "Clip", ["scale", "transform", "rotation", "alpha", "flip"])?
+    let alpha = nz.interchange.given.f32_of(g.some("alpha"))?
+    let flipped = false
+    if g.some("flip") is .Some(held) {
+        let f = nz.interchange.given.given(held, "Flip", ["horizontal", "vertical"])?
+        let horizontal = nz.interchange.given.bool_of(f.at("horizontal"))? ?? false
+        flipped = (nz.interchange.given.bool_of(f.at("vertical"))? ?? false) || horizontal
+    }
+    let rotation = nz.interchange.given.f32_of(g.some("rotation"))? ?? 0.0
+    let scale = xy_of(g.some("scale"))?
+    Clip { scale, position: xy_of(g.some("transform"))? ?? (0.0, 0.0), rotation, alpha, flipped }
+}
+
+/// CapCut moves by halves of the frame, with y up; Nuzky by whole frames, with y down.
+priv fn Clip.transform(c: Clip) -> nz.interchange.Transform {
+    nz.interchange.Transform {
+        scale: match c.scale { .Some((x, _)) => x, .None => 1.0 },
+        x: c.position.0 / 2.0,
+        y: -c.position.1 / 2.0,
+        rotation: c.rotation,
+    }
+}
+
+priv fn framed(clip: Option<Clip>) -> Option<nz.interchange.Transform> {
+    match clip { .Some(c) => .Some(c.transform()), .None => .None }
+}
+
+@derive(Copy)
+priv struct Canvas {
+    text_scale: f32
+    width: Option<f32>
+}
+
+/// Reads a draft's timeline from its bytes; `folder` is the draft's, where its own copies of media are.
+pub fn read(bytes: [u8], folder: str) -> nz.interchange.Read needs { std.sys.Fs } fails { nz.model.Error } {
+    let marked = bytes.len() >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF
+    let json: [u8] = if marked { bytes[3..bytes.len()] } else { bytes }
+    let root = try { nz.interchange.given.parsed(json, "Its timeline is broken")? } catch {
+        e => {
+            // An encrypted timeline is not JSON from its first byte on.
+            let at: u64 = 0
+            while at < json.len() && (json[at] == ' ' || json[at] >= 9 && json[at] <= 13 && json[at] != 11) { at += 1 }
+            if at < json.len() && json[at] != '{' && json[at] != '[' { fail nz.model.Error.new(ENCRYPTED) }
+            fail e
+        }
+    }
+    let content = try { Content.from_value(root)? } catch { e => fail e.context("It is not a CapCut draft") }
+    let materials = Materials.new(content.materials)
+    let own = meta(folder).draft_name
+    let name = if !nz.interchange.trimmed(own).is_empty() {
+        nz.interchange.trimmed(own).to_owned()
+    } else if !nz.interchange.trimmed(content.name).is_empty() {
+        content.name.clone()
+    } else {
+        match nz.interchange.path.file_name(folder) { .Some(leaf) => leaf.to_owned(), .None => "" }
+    }
+    let canvas = match content.canvas {
+        .Some((w, h)) => Canvas { text_scale: std.num.min(w, h).to_f32() / 1080.0, width: .Some(w.to_f32()) }
+        .None => Canvas { text_scale: 1.0, width: .None }
+    }
+    let out = nz.interchange.ImportedTimeline { name, fps: content.fps, size: content.canvas, tracks: [], media: [] }
+    let unread = nz.interchange.Tally.new()
+    let copies = Copies { folder: folder.clone(), found: nz.serde.Sorted.new<Option<str>>() }
+    for index in 0..content.tracks.len() {
+        let parsed: Option<CapTrack> = try CapTrack.from_value(content.tracks[index])
+        let .Some(track) = parsed else {
+            unread.add("A broken track")
+            continue
+        }
+        let kind = match track.kind {
+            "video" | "text" | "subtitle" => nz.interchange.TrackKind.Video
+            "audio" => nz.interchange.TrackKind.Audio
+            other => {
+                unread.add(match other {
+                    "effect" => "Effects"
+                    "filter" => "Filters"
+                    "adjust" => "Adjustment layers"
+                    "sticker" => "Stickers"
+                    "" => "A nameless track"
+                    other => "A $other track"
+                })
+                continue
+            }
+        }
+        let read = nz.interchange.Track {
+            name: "${track.kind} ${index + 1}",
+            kind,
+            hidden: (track.attribute & 2) != 0,
+            muted: (track.attribute & 1) != 0,
+            clips: [],
+            texts: [],
+        }
+        let segments: Vec<Segment> = []
+        if track.segments is .Some(values) {
+            for i in 0..values.len() {
+                try { segments.push(Segment.from_value(values[i])?) } catch {
+                    e => unread.add("A broken part of a ${track.kind} track: ${e.message}")
+                }
+            }
+        }
+        segments.sort_by { a, b => total_order(a.target_timerange.start).cmp(total_order(b.target_timerange.start)) }
+        let transition: Option<nz.interchange.Transition> = .None
+        for segment in segments {
+            let before = std.mem.replace(mut transition, .None)
+            try {
+                part(track.kind, segment, before, canvas, materials, mut copies, mut read, mut transition, mut unread)?
+            } catch { e => unread.add("A part of a ${track.kind} track: ${e.full()}") }
+        }
+        out.tracks.push(read)
+    }
+    nz.interchange.Read { timeline: out, unread: unread.lines() }
+}
+
+priv fn total_order(x: f64) -> i64 {
+    let bits = x.to_bits()
+    (if (bits >> 63) == 1 { bits ^ 0x7FFF_FFFF_FFFF_FFFF } else { bits }).to_i64()
+}
+
+priv fn part(
+    kind: str,
+    segment: Segment,
+    before: Option<nz.interchange.Transition>,
+    canvas: Canvas,
+    materials: Materials,
+    mut copies: Copies,
+    mut read: nz.interchange.Track,
+    mut transition: Option<nz.interchange.Transition>,
+    mut unread: nz.interchange.Tally,
+) needs { std.sys.Fs } fails { nz.model.Error } {
+    if segment.visible == .Some(false) { return }
+    let .Some((category, material)) = materials.get(segment.material_id) else {
+        unread.add("A part whose material is missing")
+        return
+    }
+    if (kind == "text" || kind == "subtitle") && category == "texts" {
+        if text_clip(segment, material, canvas, mut unread)? is .Some(text) {
+            settings(segment, materials, mut unread)
+            if segment.common_keyframes is .Some(keys) && !keys.is_empty() { unread.add("Keyframes on texts") }
+            read.texts.push(text.clone())
+        }
+    } else if kind == "video" && category == "videos" || kind == "audio" && category == "audios" {
+        if media_clip(segment, material, materials, mut copies, mut unread)? is .Some(found) {
+            let clip = found.clone()
+            let last = read.clips.len()
+            if last > 0 && (read.clips[last - 1].end_us() - clip.start_us).abs() < 1_000 { clip.transition_in = before.clone() }
+            settings(segment, materials, mut unread)
+            read.clips.push(clip)
+        }
+        for id in segment.extra_material_refs { if transition is .None { transition = materials.transition(id) } }
+    } else {
+        unread.add(match category {
+            "drafts" => "A compound clip"
+            "stickers" => "Stickers"
+            "text_templates" => "Text templates"
+            other => "A part Nuzky does not read on a $kind track ($other)"
+        })
+    }
+}
+
+@derive(Copy)
+priv struct Place {
+    id: view str
+    category: u64
+    index: u64
+}
+
+priv struct Materials {
+    all: view nz.serde.Sorted<nz.serde.Value>
+    places: Vec<Place>
+}
+
+priv fn Materials.new(all: nz.serde.Sorted<nz.serde.Value>) -> Materials from { all } {
+    let places: Vec<Place> = []
+    for category in 0..all.values.len() {
+        let .Some(list) = all.values[category].as_list() else { continue }
+        for index in 0..list.len() {
+            if list[index].text("id") is .Some(id) { places.push(Place { id, category, index }) }
+        }
+    }
+    places.sort_by { a, b => a.id.cmp(b.id) }
+    Materials { all, places }
+}
+
+priv fn Materials.get(m: Materials, id: str) -> Option<(view str, view nz.serde.Value)> from { m } {
+    let (low, high) = (0u64, m.places.len())
+    while low < high {
+        let mid = low + (high - low) / 2
+        if m.places[mid].id.cmp(id) is .Greater { high = mid } else { low = mid + 1 }
+    }
+    if low == 0 || m.places[low - 1].id != id { return .None }
+    let place: view Place = m.places[low - 1]
+    let list = m.all.values[place.category].as_list()?
+    .Some((m.all.keys[place.category], list[place.index]))
+}
+
+priv fn Materials.transition(m: Materials, id: str) -> Option<nz.interchange.Transition> {
+    let (category, material) = m.get(id)?
+    if category != "transitions" { return .None }
+    let name: str = match material.text("name") { .Some(name) => name.to_owned(), .None => "" }
+    let read: Option<i64> = try us(number(material, "duration") ?? 0.0)
+    let whole = std.num.max(read?, 0)
+    .Some(nz.interchange.Transition { kind: transition_kind(name), name, before_us: whole / 2, after_us: whole - whole / 2 })
+}
+
+priv fn Materials.refs(m: Materials, refs: Vec<str>, category: str) -> Vec<view nz.serde.Value> from { m } {
+    let out: Vec<view nz.serde.Value> = []
+    for i in 0..refs.len() {
+        let .Some((kind, material)) = m.get(refs[i]) else { continue }
+        if kind == category { out.push(move material) }
+    }
+    out
+}
+
+priv fn Materials.curved(m: Materials, refs: Vec<str>) -> bool {
+    m.refs(refs, "speeds").any { s =>
+        s.get("mode") is .Some(.Unsigned(1)) && s.get("curve_speed") is .Some(curve) && !curve.is_null()
+    }
+}
+
+priv fn number(v: nz.serde.Value, key: str) -> Option<f64> {
+    let held = v.get(key)?
+    held.as_f64()
+}
+
+priv fn flag(v: nz.serde.Value, key: str) -> bool { v.get(key) is .Some(.Bool(true)) }
+
+priv fn settings(segment: Segment, materials: Materials, mut unread: nz.interchange.Tally) {
+    let refs: view Vec<str> = segment.extra_material_refs
+    let (filtered, automatic, by_hand) = (false, false, false)
+    for m in materials.refs(refs, "effects") {
+        if (number(m, "value") ?? 0.0) == 0.0 { continue }
+        match m.text("type") {
+            .Some("filter") => { filtered = true }
+            .Some("smart_color_adjust") => { automatic = true }
+            _ => { by_hand = true }
+        }
+    }
+    if filtered { unread.add("Filters") }
+    if segment.enable_smart_color_adjust && automatic || segment.enable_adjust != .Some(false) && by_hand {
+        unread.add("Color adjustments")
+    }
+    if materials.refs(refs, "realtime_denoises").any({ m => flag(m, "is_denoise") }) { unread.add("Noise reduction") }
+    for (category, what) in [
+        ("video_effects", "Effects"),
+        ("filters", "Filters"),
+        ("audio_effects", "Voice effects"),
+        ("masks", "Masks"),
+        ("common_mask", "Masks"),
+        ("chromas", "Chroma key"),
+    ] { if !materials.refs(refs, category).is_empty() { unread.add(what) } }
+    if materials.refs(refs, "loudnesses").any({ m => flag(m, "enable") }) { unread.add("Normalize loudness") }
+    if materials.refs(refs, "vocal_beautifys").any({ m => flag(m, "enable") }) { unread.add("Enhance voice") }
+    if materials.refs(refs, "vocal_separations").any({ m => (number(m, "choice") ?? 0.0) != 0.0 }) { unread.add("Vocal isolation") }
+    if materials.refs(refs, "material_animations").any({ m => m.get("animations") is .Some(.List(a)) && !a.is_empty() }) {
+        unread.add("Animations")
+    }
+    if materials.refs(refs, "canvases").any({ m => custom(m) }) { unread.add("Canvas backgrounds") }
+    if segment.clip is .Some(clip) {
+        if clip.alpha is .Some(a) && a < 1.0 { unread.add("Opacity") }
+        if clip.flipped { unread.add("Flipped clips") }
+    }
+}
+
+priv fn custom(canvas: nz.serde.Value) -> bool {
+    if canvas.text("type") is .Some(kind) && kind != "canvas_color" { return true }
+    canvas.text("color") is .Some(color) && !color.is_empty() && !color.starts_with("#000000")
+}
+
+priv fn transition_kind(name: str) -> nz.interchange.TransitionKind {
+    let low = name.replace("İ", "i\u{307}").lower()
+    if low.contains("mix") || low.contains("dissolve") || low == "fade" {
+        .Dissolve
+    } else if low.contains("glitch") {
+        .Glitch
+    } else if low.contains("whip") {
+        if low.contains("right") { .WhipRight } else { .WhipLeft }
+    } else if low.contains("circle") {
+        .Circle
+    } else if low.contains("split") {
+        .Split
+    } else if low.contains("cross zoom") || low.contains("crosszoom") {
+        .CrossZoom
+    } else if low.contains("black") && low.contains("fade") {
+        .FadeBlack
+    } else if low.contains("zoom") || low.contains("pull in") || low.contains("pull out") {
+        .Zoom
+    } else if low.contains("slide") || low.contains("push") {
+        .Slide
+    } else {
+        .Other
+    }
+}
+
+priv struct Copies {
+    folder: str
+    found: nz.serde.Sorted<Option<str>>
+}
+
+priv fn Copies.resolve(mut c: Copies, raw: str) -> Option<str> needs { std.sys.Fs } {
+    let target = match placeheld(raw) { .Some(rest) => nz.interchange.path.join(c.folder, rest.to_owned()), .None => raw.clone() }
+    let named = nz.interchange.local_path(target, c.folder)
+    if named is .Some(path) && nz.interchange.path.exists(path) { return named }
+    let name = nz.interchange.path.after_slash(raw)
+    if name.is_empty() || name == "." || name == ".." { return named }
+    if c.found.find(name) is .None {
+        let copy = copy_in(c.folder, name)
+        c.found.insert(name.to_owned(), copy)
+    }
+    match c.found.get(name) { .Some(.Some(path)) => .Some(path.clone()), _ => named }
+}
+
+priv fn placeheld(raw: str) -> Option<view str> from { raw } {
+    let start = "##_draftpath_placeholder_"
+    if !raw.starts_with(start) { return .None }
+    let at = std.text.find_sub_in(raw, start.len(), raw.len(), "_##")? + 3
+    while at < raw.len() && (raw.byte(at) == '/' || raw.byte(at) == '\\') { at += 1 }
+    .Some(raw[at..raw.len()])
+}
+
+priv fn copy_in(folder: str, name: str) -> Option<str> needs { std.sys.Fs } {
+    let folders: Vec<(str, u64)> = [(folder.clone(), 0)]
+    let seen: u64 = 0
+    while (try folders.pop()) is .Ok((dir, depth)) {
+        let listed: Option<Vec<std.sys.DirEntry>> = try std.sys.Fs.list(dir)
+        for entry in listed ?? [] {
+            seen += 1
+            if seen > COPY_ENTRIES { return .None }
+            let path = nz.interchange.path.join(dir, entry.name)
+            if entry.kind is .File && entry.name == name { return .Some(path) }
+            if entry.kind is .Dir && depth < COPY_DEPTH { folders.push((path, depth + 1)) }
+        }
+    }
+    .None
+}
+
+@overflow(wrap)
+priv fn media_clip(
+    segment: Segment,
+    material: nz.serde.Value,
+    materials: Materials,
+    mut copies: Copies,
+    mut unread: nz.interchange.Tally,
+) -> Option<nz.interchange.MediaClip> needs { std.sys.Fs } fails { nz.model.Error } {
+    let (start_us, duration_us) = segment.target_timerange.us()?
+    let still = material.text("type") is .Some("photo")
+    let (source_in_us, source_us): (i64, i64) = (0, duration_us)
+    if !still {
+        let .Some(range) = segment.source_timerange else { fail nz.model.Error.new("it has no source range") }
+        let (from, length) = range.us()?
+        source_in_us = from
+        source_us = length
+    }
+    if source_in_us < 0 { fail nz.model.Error.new("it starts before its media") }
+    if segment.reverse {
+        unread.add("A clip played backwards")
+        return .None
+    }
+    let speed: f64 = if still { 1.0 } else { segment.speed ?? 1.0 }
+    if !(speed.is_finite() && speed > 0.0) { fail nz.model.Error.new("its speed is ${nz.model.display_f64(speed)}") }
+    if materials.curved(segment.extra_material_refs) && duration_us > 0 && !still {
+        unread.add("A speed ramp, read as its average speed")
+        speed = source_us.to_f64() / duration_us.to_f64()
+    }
+    let media: str = match material.text("path") { .Some(path) => path.to_owned(), .None => "" }
+    let path = copies.resolve(media)
+    let name = nz.interchange.path.after_slash(media).to_owned()
+    for key in ["name", "material_name"] {
+        if material.text(key) is .Some(own) && !own.is_empty() { name = own.to_owned() }
+    }
+    if path is .None {
+        unread.add("Media that is not a file on this computer: $name")
+        return .None
+    }
+    if cropped(material) { unread.add("Cropping") }
+    let media_size: Option<(u32, u32)> = match (pixels(material, "width"), pixels(material, "height")) {
+        (.Some(w), .Some(h)) => if w > 0 && h > 0 { .Some((w, h)) } else { .None }
+        _ => .None
+    }
+    let keyframes: Vec<nz.interchange.Keyframe> = match segment.clip {
+        .Some(clip) => keyframes(segment, clip, source_in_us, speed, mut unread)
+        .None => []
+    }
+    let fades = materials.refs(segment.extra_material_refs, "audio_fades")
+    .Some(nz.interchange.MediaClip {
+        name,
+        path,
+        source_in_us,
+        source_out_us: source_in_us + source_us,
+        start_us,
+        duration_us,
+        speed,
+        volume: .Some(segment.volume ?? 1.0),
+        transform: framed(segment.clip),
+        keyframes,
+        transition_in: .None,
+        still,
+        media_size,
+        fade_in_us: fade(fades, "fade_in_duration"),
+        fade_out_us: fade(fades, "fade_out_duration"),
+    })
+}
+
+priv fn pixels(material: nz.serde.Value, key: str) -> Option<u32> {
+    if material.get(key) is .Some(.Unsigned(n)) && n <= 4_294_967_295 { .Some(n.to_u32()) } else { .None }
+}
+
+priv fn fade(fades: [view nz.serde.Value], key: str) -> i64 {
+    for m in fades {
+        let .Some(length) = number(m, key) else { continue }
+        let whole: Option<i64> = try us(length)
+        if whole is .Some(n) { return std.num.max(n, 0) }
+    }
+    0
+}
+
+priv fn cropped(material: nz.serde.Value) -> bool {
+    let .Some(crop) = material.get("crop") else { return false }
+    let corners: [(str, f64); 4] = [("upper_left_x", 0.0), ("upper_left_y", 0.0), ("lower_right_x", 1.0), ("lower_right_y", 1.0)]
+    corners.any { corner => ((number(crop, corner.0) ?? corner.1) - corner.1).abs() > 1e-4 }
+}
+
+priv const PROPERTIES: u64 = 5
+priv const X: u64 = 0
+priv const Y: u64 = 1
+priv const SCALE: u64 = 2
+priv const SCALE_Y: u64 = 3
+priv const ROTATION: u64 = 4
+
+/// Keyframes of where the picture sits, at every time any of its properties has one. CapCut times
+/// them in the media's own time, from the start of the file; each property goes straight from one
+/// to the next.
+priv fn keyframes(
+    segment: Segment,
+    clip: Clip,
+    source_in_us: i64,
+    speed: f64,
+    mut unread: nz.interchange.Tally,
+) -> Vec<nz.interchange.Keyframe> {
+    let lists: Vec<Vec<(i64, f32)>> = [[] for _ in 0..PROPERTIES]
+    let .Some(all) = segment.common_keyframes else { return [] }
+    for value in all {
+        let read: Option<(str, Vec<(f64, Option<f32>)>)> = try keyframe_list(value)
+        let .Some((kind, points)) = read else {
+            unread.add("Broken keyframes")
+            continue
+        }
+        let property = match kind {
+            "KFTypePositionX" => X
+            "KFTypePositionY" => Y
+            "KFTypeScaleX" | "UNIFORM_SCALE" => SCALE
+            "KFTypeScaleY" => SCALE_Y
+            "KFTypeRotation" => ROTATION
+            other => {
+                let start: u64 = 0
+                while other.matches_at(start, "KFType") { start += 6 }
+                let what: str = match other[start..other.len()] {
+                    "Alpha" => "opacity"
+                    "Volume" => "volume"
+                    "Saturation" | "Contrast" | "Brightness" => "colour"
+                    rest => rest.clone()
+                }
+                unread.add("Keyframes on the $what")
+                continue
+            }
+        }
+        for point in points {
+            let .Some(value) = point.1 else { continue }
+            let at = ((point.0 - source_in_us.to_f64()) / speed).round()
+            if value.is_finite() && at.is_finite() && at.abs() <= MAX_US { lists[property].push((at.to_i64(), value)) }
+        }
+    }
+    // Scale is one number in Nuzky: the width's, or the height's when only that moves.
+    if lists[SCALE].is_empty() { lists[SCALE] = std.mem.take(mut lists[SCALE_Y]) } else { lists[SCALE_Y].clear() }
+    let times: Vec<i64> = []
+    for points in mut lists {
+        points.sort_by { a, b => a.0.cmp(b.0) }
+        for point in points { times.push(point.0) }
+    }
+    times.sort()
+    times.dedup()
+    let base = clip.transform()
+    let out: Vec<nz.interchange.Keyframe> = []
+    for at in times {
+        out.push(nz.interchange.Keyframe {
+            at_us: at,
+            transform: nz.interchange.Transform {
+                scale: value_at(lists[SCALE], at) ?? base.scale,
+                x: match value_at(lists[X], at) { .Some(x) => x / 2.0, .None => base.x },
+                y: match value_at(lists[Y], at) { .Some(y) => -y / 2.0, .None => base.y },
+                rotation: value_at(lists[ROTATION], at) ?? base.rotation,
+            },
+        })
+    }
+    out
+}
+
+priv fn keyframe_list(value: nz.serde.Value) -> (str, Vec<(f64, Option<f32>)>) fails { nz.model.Error } {
+    let g = nz.interchange.given.given(value, "CapKeyframes", ["property_type", "keyframe_list"])?
+    let points: Vec<(f64, Option<f32>)> = []
+    if nz.interchange.given.list_of(g.at("keyframe_list"))? is .Some(list) {
+        for one in list {
+            let k = nz.interchange.given.given(one, "CapKeyframe", ["time_offset", "values"])?
+            let .Some(time_offset) = nz.interchange.given.f64_of(k.at("time_offset"))? else { fail k.missing("time_offset") }
+            let first: Option<f32> = .None
+            if nz.interchange.given.list_of(k.at("values"))? is .Some(values) {
+                for i in 0..values.len() {
+                    let read = nz.interchange.given.f32_of(.Some(values[i]))?
+                    if i == 0 { first = read }
+                }
+            }
+            points.push((time_offset, first))
+        }
+    }
+    (nz.interchange.given.text_of(g.at("property_type"))? ?? "", points)
+}
+
+priv fn value_at(points: [(i64, f32)], at: i64) -> Option<f32> {
+    let (low, high) = (0u64, points.len())
+    if high == 0 { return .None }
+    while low < high {
+        let mid = low + (high - low) / 2
+        if points[mid].0 > at { high = mid } else { low = mid + 1 }
+    }
+    if low == 0 { return .Some(points[0].1) }
+    if low == points.len() { return .Some(points[low - 1].1) }
+    let ((t0, v0), (t1, v1)) = (points[low - 1], points[low])
+    .Some(v0 + (v1 - v0) * (at - t0).to_f32() / (t1 - t0).to_f32())
+}
+
+priv fn text_content(raw: str) -> Option<(str, Vec<nz.serde.Value>)> {
+    let names: [str; 2] = ["text", "styles"]
+    let value = nz.interchange.given.fields_of(raw, names)?
+    try {
+        let g = nz.interchange.given.given(value, "TextContent", names)?
+        let styles: Vec<nz.serde.Value> = match nz.interchange.given.list_of(g.at("styles"))? { .Some(list) => list.to_owned(), .None => [] }
+        .Some((nz.interchange.given.text_of(g.at("text"))? ?? "", styles))
+    } catch { nz.model.Error { .. } => .None }
+}
+
+priv fn first_of(style: Option<view nz.serde.Value>, key: str) -> Option<view nz.serde.Value> from { style } {
+    let list = held(style, key)?.as_list()?
+    list.get_view(0)
+}
+
+priv fn held(style: Option<view nz.serde.Value>, key: str) -> Option<view nz.serde.Value> from { style } {
+    let value = style?.get(key)?
+    if value.is_null() { .None } else { .Some(value) }
+}
+
+priv fn text_clip(
+    segment: Segment,
+    material: nz.serde.Value,
+    canvas: Canvas,
+    mut unread: nz.interchange.Tally,
+) -> Option<nz.interchange.TextClip> fails { nz.model.Error } {
+    let (start_us, duration_us) = segment.target_timerange.us()?
+    let raw: str = match material.text("content") { .Some(raw) => raw.to_owned(), .None => "" }
+    let .Some((said, styles)) = text_content(raw) else {
+        unread.add("A text in a format Nuzky does not read")
+        return .None
+    }
+    let first = styles.get_view(0)
+    let title: Option<str> = match material.text("font_title") {
+        .Some(t) => if t.is_empty() || t == "none" { .None } else { .Some(t.to_owned()) }
+        .None => .None
+    }
+    let font_path: str = match held(first, "font") {
+        .Some(f) => match f.text("path") { .Some(path) => path.to_owned(), .None => "" }
+        .None => ""
+    }
+    let (font, heavy) = font(title, font_path)
+    let own_size: Option<f64> = match held(first, "size") { .Some(v) => v.as_f64(), .None => .None }
+    let size: f32 = match if own_size is .Some(_) { own_size } else { number(material, "font_size") } {
+        .Some(s) => s.to_f32() * PX_PER_SIZE * canvas.text_scale
+        .None => 0.0
+    }
+    let filled: Option<str> = match held(first, "fill") { .Some(fill) => solid(fill), .None => .None }
+    let named: Option<str> = match material.text("text_color") { .Some(color) => hex(color), .None => .None }
+    let outline: Option<(str, f32)> = .None
+    if first_of(first, "strokes") is .Some(stroke) && solid(stroke) is .Some(color) && number(stroke, "width") is .Some(share) {
+        let width = share.to_f32() * size
+        if width > 0.0 { outline = .Some((color.clone(), width)) }
+    }
+    // CapCut wraps lines at a share of the frame's width, before the text's own scale.
+    let wrap: Option<f32> = match (number(material, "line_max_width"), canvas.width) {
+        (.Some(share), .Some(width)) => if share.is_finite() && share > 0.0 && share <= 4.0 { .Some(share.to_f32() * width) } else { .None }
+        _ => .None
+    }
+    let style: Option<nz.interchange.TextStyle> = if size > 0.0 {
+        .Some(nz.interchange.TextStyle {
+            font,
+            size,
+            color: filled ?? named ?? "#ffffff",
+            bold: heavy || held(first, "bold") is .Some(.Bool(true)),
+            outline,
+            wrap,
+            shadow: text_shadow(first_of(first, "shadows"), material),
+            letter_spacing: spacing(material, "letter_spacing", 0.0).clamp(-0.5, 2.0),
+            line_spacing: spacing(material, "line_spacing", 0.02).clamp(-0.6, 3.0),
+        })
+    } else { .None }
+    let colors: Vec<str> = []
+    for s in styles {
+        if s.get("fill") is .Some(fill) && solid(fill) is .Some(color) && !colors.contains(color) { colors.push(color.clone()) }
+    }
+    for (has, what) in [
+        (flag(material, "shadow_thickness_projection_enable"), "Text shadows with depth, drawn flat"),
+        ((number(material, "background_style") ?? 0.0) != 0.0, "Text backgrounds"),
+        ((number(material, "alignment") ?? 1.0) != 1.0, "Text aligned left or right"),
+        ((number(material, "typesetting") ?? 0.0) != 0.0, "Vertical text"),
+        ((number(material, "text_alpha") ?? 1.0) < 1.0, "Opacity"),
+        (colors.len() > 1, "Words in other colours"),
+    ] { if has { unread.add(what) } }
+    .Some(nz.interchange.TextClip {
+        text: said,
+        start_us,
+        duration_us,
+        transform: framed(segment.clip),
+        style,
+        caption: material.text("type") is .Some("subtitle"),
+    })
+}
+
+/// CapCut keeps both spacings as shares of the size; its usual line spacing is 0.02.
+priv fn spacing(material: nz.serde.Value, key: str, usual: f64) -> f32 {
+    match number(material, key) { .Some(v) => if v.is_finite() { (v - usual).to_f32() } else { 0.0 }, .None => 0.0 }
+}
+
+/// `#rrggbb` of a fill or a stroke of one colour, which CapCut gives as red, green and blue from 0 to 1.
+priv fn solid(paint: nz.serde.Value) -> Option<str> {
+    let rgb = paint.get("content")?.get("solid")?.get("color")?.as_list()?
+    let out: str = "#"
+    for i in 0u64..3 {
+        let part = rgb.get_view(i)?.as_f64()?
+        if !part.is_finite() { return .None }
+        out.push_hex_u64((part.clamp(0.0, 1.0) * 255.0).round().to_u64(), 2)
+    }
+    .Some(out)
+}
+
+/// The shadow of a text in the numbers CapCut shows, from its first style's shadow or else the material's.
+/// CapCut keeps Blur as `diffuse` × 600 % and `shadow_smoothing` / 3 × 100 %. Missing values are CapCut's
+/// own: black at 90 %, Blur 15 %, Distance 5, -45°.
+priv fn text_shadow(styled: Option<view nz.serde.Value>, material: nz.serde.Value) -> Option<nz.interchange.TextShadow> {
+    let from: view nz.serde.Value = match styled { .Some(s) => s, .None => material }
+    let own = styled is .Some(_)
+    if !own && !flag(material, "has_shadow") { return .None }
+    let color: Option<str> = if own { solid(from) } else {
+        match material.text("shadow_color") { .Some(color) => hex(color), .None => .None }
+    }
+    let soft = short(from, if own { "diffuse" } else { "shadow_smoothing" })
+    let blur: f32 = match soft { .Some(s) => if own { s * 600.0 } else { s / 3.0 * 100.0 }, .None => 15.0 }
+    let angle = short(from, if own { "angle" } else { "shadow_angle" }) ?? -45.0
+    .Some(nz.interchange.TextShadow {
+        color: color ?? "#000000",
+        opacity: (short(from, if own { "alpha" } else { "shadow_alpha" }) ?? 0.9).clamp(0.0, 1.0),
+        // CapCut's Blur moves in whole percents; the draft's fraction comes back as 22.98 or 23.0000004.
+        blur: blur.clamp(0.0, 100.0).round(),
+        distance: (short(from, if own { "distance" } else { "shadow_distance" }) ?? 5.0).clamp(0.0, 100.0),
+        angle: (angle + 180.0).rem_euclid(360.0) - 180.0,
+    })
+}
+
+priv fn short(v: nz.serde.Value, key: str) -> Option<f32> {
+    let x = number(v, key)?
+    if x.is_finite() { .Some(x.to_f32()) } else { .None }
+}
+
+priv fn hex(color: str) -> Option<str> {
+    if color.len() < 7 || color.byte(0) != '#' { return .None }
+    for i in 1u64..7 { if !std.text.is_ascii_hexdigit(color.byte(i)) { return .None } }
+    .Some(nz.interchange.path.lowered(color[0..7]))
+}
+
+priv const WEIGHTS: [str; 11] = [
+    "regular",
+    "medium",
+    "book",
+    "light",
+    "thin",
+    "italic",
+    "semibold",
+    "bold",
+    "extrabold",
+    "black",
+    "heavy",
+]
+
+priv fn font(title: Option<str>, path: str) -> (Option<str>, bool) {
+    let file = nz.interchange.path.after_slash(path)
+    let name: str = match title {
+        .Some(shown) => shown.clone()
+        .None => {
+            if path.contains("SystemFont") || file.is_empty() { return (.None, false) }
+            file.to_owned()
+        }
+    }
+    let dot = name.rfind(".") ?? name.len()
+    if dot < name.len() {
+        let kind = nz.interchange.path.lowered(name[dot + 1..name.len()])
+        if kind == "ttf" || kind == "otf" || kind == "ttc" { name = name[0..dot].clone() }
+    }
+    let weight: str = ""
+    let dash = name.rfind("-") ?? name.len()
+    if dash < name.len() {
+        let last = nz.interchange.path.lowered(name[dash + 1..name.len()])
+        let plain = last.replace(" ", "")
+        if WEIGHTS.any({ w => plain.starts_with(w) }) {
+            weight = last
+            name = name[0..dash].clone()
+        }
+    }
+    let family = nz.interchange.trimmed(name).to_owned()
+    // A downloaded font is a file named "font" in a folder named by its hash.
+    if family.is_empty() || std.text.eq_ignore_ascii_case(name, "font") { return (.None, false) }
+    (.Some(family), weight.contains("bold") || weight.contains("black") || weight.contains("heavy"))
+}

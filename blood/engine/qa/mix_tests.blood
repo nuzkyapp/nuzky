@@ -1,0 +1,270 @@
+namespace nz.engine.qa
+
+/// Level in dBFS of the `hz` tone in the left channel of 48 kHz stereo from `at` for `len` seconds, through a Hann window, so
+/// speech next to it in the spectrum does not count.
+fn tone_db(samples: [f32], hz: f64, at: f64, len: f64) -> f64 {
+    let (from_, n) = ((at * 48_000.0).to_u64(), (len * 48_000.0).to_u64())
+    let (re, im, weight) = (0.0f64, 0.0f64, 0.0f64)
+    for i in 0..n {
+        let w = 0.5 - 0.5 * std.f64.cos(std.f64.TAU * i.to_f64() / n.to_f64())
+        let x = samples[(from_ + i) * 2].to_f64() * w
+        let (sin, cos) = std.f64.sin_cos(std.f64.TAU * hz * (from_ + i).to_f64() / 48_000.0)
+        re += x * cos
+        im += x * sin
+        weight += w
+    }
+    20.0 * std.f64.log10(2.0 * (re * re + im * im).sqrt() / weight)
+}
+
+/// `clip` on an audio track of its own.
+priv fn music_track(clip: nz.model.Clip) -> nz.model.Track {
+    nz.model.Track { id: "music", kind: .Audio, name: "Music", muted: false, hidden: false, keep_in_place: true, locked: false, clips: [clip.clone()], translation: .None }
+}
+
+/// Lowers the music under speech by 12 dB.
+priv fn duck(mut p: nz.model.Project) { let _ = p.tracks[1].clips[0].edit_media { mut m => m.duck_db = 12.0 } }
+
+/// A clip of the main track with a change.
+priv fn set(p: nz.model.Project, change: (mut nz.model.MediaClip) -> ()) -> nz.model.Project {
+    let out = p.clone()
+    for clip in mut out.tracks[0].clips { let _ = clip.edit_media { mut m => change(mut m) } }
+    out
+}
+
+/// The music's own gain at frame `i`, where the tone is far enough from a zero crossing to read it.
+priv fn gain_of(tone: [f32], ducked: [f32], plain: [f32], i: u64) -> Option<f32> {
+    if tone[2 * i].abs() > 0.05 { .Some(1.0 + (ducked[2 * i] - plain[2 * i]) / tone[2 * i]) } else { .None }
+}
+
+/// Music on an audio track with ducking goes down by its `duck_db` while the talking head speaks and comes back in the pause,
+/// smoothly, the same in playback-sized buffers as in one go. Speech is a voice-like sound in 0.5 to 2.5 s and 5 to 7 s; the
+/// music is a 5 kHz tone.
+test "music ducks under speech and comes back in the pause" {
+    provide { Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-ducking")?
+        defer dir.close_quiet()
+        let (talk, music, cache) = (dir.join("talk.mkv")?, dir.join("music.wav")?, dir.join("cache")?)
+        let voice = "(sin(2*PI*130*t)+0.7*sin(2*PI*260*t)+0.5*sin(2*PI*390*t)+0.35*sin(2*PI*700*t))*pow(max(0\\,sin(2*PI*3.3*t))\\,4)*(between(t\\,0.5\\,2.5)+between(t\\,5\\,7))*0.15"
+        ff([
+            "-f", "lavfi", "-i", "color=c=0x2b3a4a:s=108x192:r=30:d=8", "-f", "lavfi", "-i", "aevalsrc=$voice|$voice:s=48000:d=8",
+            "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.004:seed=1:sample_rate=48000:duration=8", "-filter_complex", "[1:a][2:a]amix=inputs=2:normalize=0[a]",
+            "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_f32le",
+        ], talk)
+        ff(["-f", "lavfi", "-i", "sine=f=5000:r=48000:d=8", "-c:a", "pcm_f32le"], music)
+        let p = project(talk, 8_000_000)?
+        let song = nz.engine.media.probe(music, "qa-music")?
+        p.tracks.push(music_track(clip("qa-song", song.id, 0, 8_000_000)))
+        p.assets.push(song)
+        let _ = raw_sound(cache, p.assets[0])?
+        let tone = raw_sound(cache, p.assets[1])?
+        let plain = nz.engine.audio.mixed_by(cache, p, 0, 384_000)
+        duck(mut p)
+        let ducked = nz.engine.audio.mixed_by(cache, p, 0, 384_000)
+        std.test.assert_msg(nz.engine.audio.mixed_in_chunks(cache, p, 384_000, 1024) == ducked, "playback-sized buffers mix differently from one buffer")
+        let down = std.f32.pow(10.0, -0.6)
+        for (from_, to, want) in [(0.8f64, 2.3f64, down), (5.3, 6.8, down), (0.01, 0.3, 1.0), (3.4, 4.8, 1.0)] {
+            for i in (from_ * 48_000.0).to_u64()..(to * 48_000.0).to_u64() {
+                if gain_of(tone, ducked, plain, i) is .Some(g) { std.test.assert_msg((g - want).abs() < 1e-4, "the music is at $g instead of $want at frame $i") }
+            }
+        }
+        let before: Option<f32> = .None
+        let step: f32 = 0.0
+        for i in 480..383_520u64 {
+            let .Some(g) = gain_of(tone, ducked, plain, i) else { continue }
+            if before is .Some(b) { step = std.f32.max(step, (g - b).abs()) }
+            before = .Some(g)
+        }
+        std.test.assert_msg(step < 0.002, "the gain jumps by $step between two samples")
+        let out = dir.join("ducked.wav")?
+        let _ = exported(p, cache, out, .{ audio_only: true, audio_loudness: .Social })?
+        let decoded = sound(out, [], 2)
+        let pause = tone_db(decoded, 5000.0, 3.7, 0.2)
+        for t in [1.4f64, 5.9] {
+            let under = tone_db(decoded, 5000.0, t, 0.2) - pause
+            std.test.assert_msg((under + 12.0).abs() < 1.0, "the exported music is $under dB under speech")
+        }
+    }
+}
+
+/// How many dB the music is down from `from_` to `to` seconds.
+priv fn down_by(tone: [f32], ducked: [f32], plain: [f32], from_: f64, to: f64) -> f64 {
+    let (sum, count) = (0.0f64, 0.0f64)
+    for i in (from_ * 48_000.0).to_u64()..(to * 48_000.0).to_u64() {
+        if gain_of(tone, ducked, plain, i) is .Some(g) {
+            sum += g.to_f64()
+            count += 1.0
+        }
+    }
+    -20.0 * std.f64.log10(sum / count)
+}
+
+/// Beside a roar about as loud as the speaker, whose level tells no words apart, music still goes down while they speak and
+/// comes back in a gap. The sample's speech plays in 0 to 8 s and 11 to 19 s over steady low noise.
+@timeout(ms: 180000)
+test "music comes back between the words of somebody beside a loud roar" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-ducking-roar")?
+        defer dir.close_quiet()
+        let (talk, music, cache) = (dir.join("talk.mkv")?, dir.join("music.wav")?, dir.join("cache")?)
+        let layers = "[0:a]aresample=48000,aformat=channel_layouts=stereo,volume=-3.5dB,asplit[a][b];[a]atrim=0:8[first];[b]atrim=8:16,asetpts=PTS-STARTPTS,adelay=11000:all=1[second];[2:a]highpass=f=60,lowpass=f=900,volume=-2dB,aformat=channel_layouts=stereo[roar];[first][second][roar]amix=inputs=3:normalize=0:duration=longest[a]"
+        ff([
+            "-i", "assets/sample/spotlight-effect.mp4", "-f", "lavfi", "-i", "color=c=0x2b3a4a:s=108x192:r=30:d=19",
+            "-f", "lavfi", "-i", "anoisesrc=color=white:amplitude=0.5:seed=1:sample_rate=48000:duration=19", "-filter_complex", layers,
+            "-map", "1:v", "-map", "[a]", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_f32le",
+        ], talk)
+        ff(["-f", "lavfi", "-i", "sine=f=5000:r=48000:d=19", "-c:a", "pcm_f32le"], music)
+        let p = project(talk, 19_000_000)?
+        let song = nz.engine.media.probe(music, "qa-music")?
+        p.tracks.push(music_track(clip("qa-song", song.id, 0, 19_000_000)))
+        p.assets.push(song)
+        let _ = raw_sound(cache, p.assets[0])?
+        let tone = raw_sound(cache, p.assets[1])?
+        let plain = nz.engine.audio.mixed_by(cache, p, 0, 912_000)
+        duck(mut p)
+        let ducked = nz.engine.audio.mixed_by(cache, p, 0, 912_000)
+        std.test.assert_msg(nz.engine.audio.mixed_in_chunks(cache, p, 912_000, 1024) == ducked, "playback-sized buffers mix differently from one buffer")
+        let (first, gap, second) = (down_by(tone, ducked, plain, 1.0, 7.0), down_by(tone, ducked, plain, 9.0, 10.5), down_by(tone, ducked, plain, 12.0, 18.0))
+        std.test.assert_msg(first > 6.0 && second > 6.0, "the music stays up under speech: $first and $second dB down")
+        std.test.assert_msg(gap < 1.0, "the music does not come back in the gap: $gap dB down")
+    }
+}
+
+/// How far the left channel of 48 kHz stereo strays from the steadiest `hz` tone in each 20 ms from `at` to `to` seconds: the
+/// largest error left after fitting a sine, against the level of the sound.
+priv fn tone_error(samples: [f32], hz: f64, at: f64, to: f64) -> f64 {
+    let worst = 0.0f64
+    let from_ = (at * 48_000.0).to_u64()
+    while from_ + 960 < (to * 48_000.0).to_u64() {
+        let (ss, sc, cc, ys, yc, yy) = (0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64, 0.0f64)
+        for i in from_..from_ + 960 {
+            let (s, c) = std.f64.sin_cos(std.f64.TAU * hz * i.to_f64() / 48_000.0)
+            let y = samples[i * 2].to_f64()
+            ss += s * s
+            sc += s * c
+            cc += c * c
+            ys += y * s
+            yc += y * c
+            yy += y * y
+        }
+        let det = ss * cc - sc * sc
+        let fitted = (ys * cc - yc * sc) / det * ys + (yc * ss - ys * sc) / det * yc
+        worst = std.f64.max(worst, (std.f64.max(yy - fitted, 0.0) / std.f64.max(yy, 1e-12)).sqrt())
+        from_ += 960
+    }
+    worst
+}
+
+/// A 440 Hz tone at 1.25x with Keep pitch still sounds at 440 Hz, plays 4 s of source in 3.2 s, holds its level across the
+/// pieces of the stretch and across a split, and mixes the same in playback-sized buffers as in one go. Without Keep pitch it
+/// rises to 550 Hz as it always did.
+test "speed keeps the pitch and the length" {
+    provide { Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-keep-pitch")?
+        defer dir.close_quiet()
+        let (source, cache) = (dir.join("tone.mkv")?, dir.join("cache")?)
+        ff([
+            "-f", "lavfi", "-i", "color=c=0x2b3a4a:s=108x192:r=30:d=4", "-f", "lavfi", "-i", "aevalsrc=0.25*sin(2*PI*440*t)|0.25*sin(2*PI*440*t):s=48000:d=4",
+            "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "pcm_f32le",
+        ], source)
+        let p = project(source, 4_000_000)?
+        let _ = raw_sound(cache, p.assets[0])?
+        nz.engine.audio.change(mut p, 0, ", \"speed\": 1.25")?
+        assert p.tracks[0].clips[0].content is .Media(m) && m.keep_pitch
+        assert p.tracks[0].clips[0].duration_us == 3_200_000
+        let kept = nz.engine.audio.mixed_by(cache, p, 0, 192_000)
+        std.test.assert_msg(nz.engine.audio.mixed_in_chunks(cache, p, 192_000, 1024) == kept, "playback-sized buffers mix differently from one buffer")
+        let (at_440, at_550) = (tone_db(kept, 440.0, 1.0, 1.0), tone_db(kept, 550.0, 1.0, 1.0))
+        std.test.assert_msg((at_440 + 12.04).abs() < 0.3 && at_550 < -50.0, "the tone moved from 440 Hz: $at_440 and $at_550 dBFS")
+        let error = tone_error(kept, 440.0, 0.05, 3.15)
+        std.test.assert_msg(error < 0.03, "the stretched tone strays $error from a steady sine")
+        let (level, after) = (nz.engine.audio.level_of(kept, 2_400, 151_200), nz.engine.audio.level_of(kept, 154_080, 192_000))
+        std.test.assert_msg((level - 0.25 / std.f32.sqrt(2.0)).abs() < 0.004 && after < 1e-4, "the sound is not 3.2 s long at its level: $level, then $after")
+        let halves = p.clone()
+        nz.engine.audio.edit(mut halves, .SplitClip { clip_id: "qa-clip", at_us: 1_234_567 })?
+        let step = nz.engine.audio.apart(nz.engine.audio.mixed_in_chunks(cache, halves, 192_000, 1024), kept)
+        std.test.assert_msg(step < 1e-4, "a split changes the stretched sound by $step")
+        let out = dir.join("kept.mp4")?
+        let _ = exported(p, cache, out, .{})?
+        let decoded = sound(out, [], 2)
+        let (length, at_440, at_550) = (decoded.len().to_f64() / 96_000.0, tone_db(decoded, 440.0, 1.0, 1.0), tone_db(decoded, 550.0, 1.0, 1.0))
+        std.test.assert_msg((length - 3.2).abs() < 0.05, "the export is $length s long")
+        std.test.assert_msg((at_440 + 12.04).abs() < 0.5 && at_550 < -40.0, "the exported tone moved from 440 Hz")
+        let raised = nz.engine.audio.mixed_in_chunks(cache, set(p, { mut m => m.keep_pitch = false }), 192_000, 1024)
+        let (at_440, at_550) = (tone_db(raised, 440.0, 1.0, 1.0), tone_db(raised, 550.0, 1.0, 1.0))
+        std.test.assert_msg(at_440 < -50.0 && (at_550 + 12.04).abs() < 0.3, "without Keep pitch the tone is not at 550 Hz")
+    }
+}
+
+/// Keep pitch plays only the sound the clip keeps. A clip of the silent second between two tones, slowed to 0.1x or sped up,
+/// stays silent: its pieces reach past where speed puts them but not into the cut-away tones, also through a split right after
+/// its start.
+test "keep pitch does not bring back cut sound" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live, nz.ff.Ff, nz.sys.Sys, nz.sys.Machine.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-keep-pitch-cut")?
+        defer dir.close_quiet()
+        let (source, cache) = (dir.join("tones.wav")?, dir.join("cache")?)
+        let tone = "0.25*sin(2*PI*440*t)*(lt(t\\,1)+gte(t\\,2))"
+        ff(["-f", "lavfi", "-i", "aevalsrc=$tone|$tone:s=48000:d=3", "-c:a", "pcm_f32le"], source)
+        let asset = nz.engine.media.probe(source, "qa-tones")?
+        let _ = raw_sound(cache, asset)?
+        for speed in ["0.1", "1.25", "2.0"] {
+            let p = nz.model.Project.new("QA")
+            let gap = clip("qa-gap", asset.id, 0, 1_000_000)
+            let _ = gap.edit_media { mut m => m.source_in_us = 1_000_000 }
+            p.tracks[0].clips.push(gap)
+            p.assets.push(asset.clone())
+            nz.engine.audio.change(mut p, 0, ", \"speed\": $speed")?
+            nz.engine.audio.edit(mut p, .SplitClip { clip_id: "qa-gap", at_us: 50_000 })?
+            let frames = (p.duration_us() * 48 / 1000).to_u64()
+            let loudest: f32 = 0.0
+            for s in nz.engine.audio.mixed_in_chunks(cache, p, frames, 1024) { loudest = std.f32.max(loudest, s.abs()) }
+            std.test.assert_msg(loudest < 0.001, "${speed}x brings back cut-away sound at $loudest")
+        }
+    }
+}
+
+/// The level of 440 Hz in each ear of an export.
+priv fn sides_of(p: nz.model.Project, cache: str, out: str) -> (f64, f64) needs { nz.engine.export.Exporting, Tools } fails { nz.engine.Error } {
+    let _ = exported(p, cache, out, .{})?
+    let decoded = sound(out, [], 2)
+    (tone_db(decoded, 440.0, 1.0, 0.5), tone_db(decoded.view_of()[1..decoded.len()], 440.0, 1.0, 0.5))
+}
+
+/// A microphone recorded on one side: Nuzky finds the side in the prepared sound of an AAC phone video, and mono plays a
+/// file's sides as FFmpeg's `pan` of the same file does.
+test "mono plays one side in both ears" {
+    provide { Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-mono")?
+        defer dir.close_quiet()
+        let cache = dir.join("cache")?
+        let tone = "0.25*sin(2*PI*440*t)"
+        let wide = dir.join("wide.mkv")?
+        let files: Vec<(str, str, str, Option<nz.model.Mono>)> = [
+            (dir.join("lav.mp4")?, "$tone|0", "aac", .Some(.Left)), (dir.join("right.mp4")?, "0|$tone", "aac", .Some(.Right)),
+            (wide.clone(), "$tone|0.25*sin(2*PI*660*t)", "pcm_f32le", .None), (dir.join("single.mp4")?, tone.clone(), "aac", .None),
+        ]
+        for (path, expression, codec, side) in files {
+            ff([
+                "-f", "lavfi", "-i", "color=c=0x2b3a4a:s=108x192:r=30:d=4", "-f", "lavfi", "-i", "aevalsrc=$expression:s=48000:d=4",
+                "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", codec.clone(),
+            ], path)
+            let p = project(path, 4_000_000)?
+            let _ = raw_sound(cache, p.assets[0])?
+            std.test.assert_msg(nz.engine.audio.sound_only_in(cache, p.assets[0]) == side, "the side found in $path")
+        }
+        let p = project(wide, 4_000_000)?
+        let sides: Vec<(nz.model.Mono, str)> = [(.Both, "pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1"), (.Left, "pan=stereo|c0=c0|c1=c0"), (.Right, "pan=stereo|c0=c1|c1=c1")]
+        for (side, pan) in sides {
+            let mixed = nz.engine.audio.mixed_in_chunks(cache, set(p, { mut m => m.mono = side }), 192_000, 1024)
+            let reference = sound(wide, ["-af", pan.clone()], 2)
+            let error = nz.engine.audio.apart(mixed.view_of()[4_800..379_200], reference.view_of()[4_800..379_200])
+            std.test.assert_msg(error < 1e-4, "mono $side differs from FFmpeg's pan by $error")
+        }
+
+        let lav = project(dir.join("lav.mp4")?, 4_000_000)?
+        let (left, right) = sides_of(lav, cache, dir.join("stereo.mp4")?)?
+        std.test.assert_msg((left + 12.0).abs() < 0.5 && right < -60.0, "the recording is not on the left only: $left and $right dBFS")
+        let (left, right) = sides_of(set(lav, { mut m => m.mono = .Left }), cache, dir.join("mono.mp4")?)?
+        std.test.assert_msg((left + 12.0).abs() < 0.5 && (right - left).abs() < 0.1, "the left side does not play in both ears: $left and $right dBFS")
+    }
+}

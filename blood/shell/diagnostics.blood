@@ -1,0 +1,80 @@
+/// The desktop's side of `nz.app.diagnostics`: what ends the app without a crash, and the report a person sends or saves.
+namespace nz.shell
+
+/// This Nuzky's version with the commit it was built from.
+fn version() -> str needs { Native } {
+    let out = Vec.filled<u8>(64, 0)
+    let n = Native.commit(mut out.slice_mut(0, 64))
+    let commit = if n == 0 { "unknown" } else { std.text.from_utf8_lossy(out.view_of()[0..n]) }
+    "$VERSION ($commit)"
+}
+
+/// The computer's memory and the models downloaded, which a report and Help improve Nuzky tell.
+layer Computers: nz.app.diagnostics.AskComputer needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    fn computer() -> nz.app.diagnostics.Computer { this_computer() }
+}
+
+fn this_computer() -> nz.app.diagnostics.Computer needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    let memory = nz.sys.Machine.memory()
+    let speech: Vec<str> = []
+    for model in nz.app.speech.speech_models() { if model.downloaded { speech.push(model.id.clone()) } }
+    .{
+        memory_gb: if memory is .Some(bytes) { .Some((bytes + (1 << 30) - 1) >> 30) } else { .None },
+        speech_models: speech, face_models: nz.vision.models.missing(nz.vision.models.all(), nz.analysis.models_dir()).is_empty(),
+    }
+}
+
+/// The open project's shape and its files' formats, as a report has them. It opens each file.
+fn App.file_lines(a: App) -> Vec<str> needs { nz.ff.Ff, std.sys.Fs, std.Log, nz.session.Migrations } {
+    let state: Option<nz.session.SessionState> = a.open.with_mutex({ mut p => try p.host.session.state() })
+    if state is .Some(s) { nz.app.diagnostics.project_lines(s.project, s.open_run.is_some(), 0, { asset => nz.app.diagnostics.describe(asset) }) } else { [] }
+}
+
+fn App.bug_report(a: App) -> nz.app.diagnostics.Report needs { Working } {
+    let state: Option<nz.session.SessionState> = a.open.with_mutex({ mut p => try p.host.session.state() })
+    let project: Vec<str> = if state is .Some(s) {
+        nz.app.diagnostics.project_lines(s.project, s.open_run.is_some(), a.jobs.kinds().len(), { asset => nz.app.diagnostics.describe(asset) })
+    } else { ["No project is open."] }
+    nz.app.diagnostics.report(nz.app.diagnostics.about(a.state, version(), this_computer()), project, nz.app.diagnostics.logs_dir())
+}
+
+/// Saves the report in the logs folder, keeping the newest few, and opens the bug report form with the description and a summary
+/// filled in. Nothing is sent: the person attaches the file and submits the form.
+fn App.report_bug(a: App, description: str) -> nz.app.api.SavedReport needs { Working } fails { nz.model.Error } {
+    let report = a.bug_report()
+    let path = nz.app.diagnostics.save_report(nz.app.diagnostics.logs_dir(), nz.app.diagnostics.report_text(description, report.full))?
+    a.outside.report.with_mutex({ mut last => { last = .Some(path.clone()) } })
+    let opened = try a.open_outside(nz.app.feedback.bug_url(version(), description, report.summary))
+    .{ name: std.path.file_name(path) ?? "", open_error: if opened is .Err(why) { .Some(why.full()) } else { .None } }
+}
+
+/// Shows the saved report in the file manager, to drag into the issue.
+fn App.show_bug_report(a: App) needs { std.sys.Fs, Native } fails { nz.model.Error } {
+    let saved = a.outside.report.with_mutex({ mut last => last.clone() })
+    let .Some(path) = saved else { fail failed("No report was saved yet") }
+    a.show_in_folder(path)?
+}
+
+fn App.end_with_signals(a: App, marker: str) needs { Working } {
+    if Native.watch_signals(marker) { a.go("signals", .Signals) } else { std.Log.warn("Nuzky does not save when it is told to end") }
+}
+
+/// Saves the edits that still wait for the next one and ends the app as the signal would have, 2 s later at most: whoever holds the
+/// project may keep it, and the system ends by force what takes longer. Logging out, Ctrl+C in a terminal and `kill` are no crash, so
+/// the file that marks the app as running goes too.
+fn App.wait_for_signals(a: App) needs { Working } {
+    let number = Native.next_signal()
+    if number == 0 { return }
+    nz.app.diagnostics.quit(a.state)
+    a.go("last-save", .Save { signal: number })
+    std.sys.Clock.sleep(std.time.millis(2000))
+    std.Log.error("Saving before the end did not finish")
+    Native.end_by(number)
+}
+
+fn App.save_and_end(a: App, signal: i32) needs { Working } {
+    let host = a.open.with_mutex({ mut p => p.host.share() })
+    if (try host.session.flush()) is .Err(why) { std.Log.error("Saving before the end failed: ${why.full()}") }
+    nz.session.host.Host.release(move host)
+    Native.end_by(signal)
+}

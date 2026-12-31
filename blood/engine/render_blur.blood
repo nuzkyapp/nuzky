@@ -1,0 +1,194 @@
+/// Small blurred copies of a picture: behind a video that does not fill the canvas, behind a person, and in the texture of
+/// colour fields.
+namespace nz.engine.render
+
+const BACKGROUND_SIZE: f32 = 96.0
+const BACKGROUND_MAX_RADIUS: f32 = 9.0
+priv const BACKGROUND_BRIGHTNESS: f32 = 0.85
+/// Samples per block side when shrinking a frame for the background blur.
+priv const BLOCK_SAMPLES: u64 = 4
+priv const BLUR_PASSES: u64 = 3
+/// Long side of the blurred copy behind a person, and its strongest blur radius there.
+priv const BEHIND_SIZE: f32 = 256.0
+const BEHIND_MAX_RADIUS: f32 = 12.0
+/// Samples per block side for it: on a plate this large the blur hides that most pixels are skipped.
+priv const BEHIND_SAMPLES: u64 = 2
+
+/// How a picture is shrunk and blurred: `size` pixels on its longer side, from up to `samples` × `samples` pixels of each
+/// block.
+@derive(Copy) struct Blur { size: f32, radius: u64, brightness: f32 = 1.0, samples: u64 }
+
+/// The copy of a frame that shows behind it where it does not fill the canvas.
+fn small_image(image: nz.gpu.Image, radius: u64) -> nz.gpu.Image {
+    shrink_blur(image, .None, Blur { size: BACKGROUND_SIZE, radius, brightness: BACKGROUND_BRIGHTNESS, samples: BLOCK_SAMPLES })
+}
+
+/// The frame blurred with its person left out: each part of the blur averages only what is around the person, so the room
+/// fills in behind them instead of a halo of their colours. `matte` is RGBA over the whole frame with the person in alpha.
+fn person_left_out(image: nz.gpu.Image, matte: nz.gpu.Image, radius: u64) -> nz.gpu.Image {
+    shrink_blur(image, .Some(matte), Blur { size: BEHIND_SIZE, radius, samples: BEHIND_SAMPLES })
+}
+
+/// How much each value of a matte lets a pixel count: the person still counts a little, so a part of the blur they cover
+/// whole is not left empty.
+priv const WEIGHTS: [f32; 256] = weights()
+
+priv fn weights() -> [f32; 256] {
+    let out: [f32; 256] = [0.0; 256]
+    for a in 0..256u64 { out[a] = 1.0 - a.to_f32() / 255.0 * (1.0 - 1.0 / 64.0) }
+    out
+}
+
+/// The channels of a texel, 0 to 255.
+@inline priv fn texel(data: [u8], deep: bool, i: u64) -> [f32; 4] {
+    if !deep { return [data[i * 4].to_f32(), data[i * 4 + 1].to_f32(), data[i * 4 + 2].to_f32(), data[i * 4 + 3].to_f32()] }
+    [half(data, i * 8), half(data, i * 8 + 2), half(data, i * 8 + 4), half(data, i * 8 + 6)]
+}
+
+priv fn half(data: [u8], at: u64) -> f32 { std.f16.from_bits(data[at].to_u16() | data[at + 1].to_u16() << 8).to_f32() * 255.0 }
+
+/// The values kept for each pixel: premultiplied colour weighted away from the person, that weight, and the plain alpha.
+priv const PARTS: u64 = 5
+
+/// Shrinks and blurs the picture, weighting every pixel by how little of the person covers it when there is a `matte`. The
+/// result has 8-bit texels in the picture's own colour: it is blurred too much to show bands.
+fn shrink_blur(image: nz.gpu.Image, matte: Option<view nz.gpu.Image>, how: Blur) -> nz.gpu.Image {
+    let scale = std.f32.min(how.size / std.num.max(image.width, image.height).to_f32(), 1.0)
+    let w = std.f32.max(std.f32.round(image.width.to_f32() * scale), 1.0).to_u64()
+    let h = std.f32.max(std.f32.round(image.height.to_f32() * scale), 1.0).to_u64()
+    let pixels = shrunk(image, matte, w, h, how.samples)
+    let scratch = Vec.filled<f32>(w * h * PARTS, 0.0)
+    for _ in 0..BLUR_PASSES {
+        box_blur(pixels, mut scratch, w, h, how.radius, true)
+        box_blur(scratch, mut pixels, w, h, how.radius, false)
+    }
+    let data = std.Vec.zeroed_u8(w * h * 4)
+    for i in 0..w * h {
+        let weight = pixels[i * PARTS + 3]
+        for c in 0..3u64 {
+            let value: f32 = if weight > 0.0 { pixels[i * PARTS + c] * 255.0 / weight * how.brightness } else { 0.0 }
+            data[i * 4 + c] = std.f32.round(nz.engine.clamped(value, 0.0, 255.0)).to_u8()
+        }
+        data[i * 4 + 3] = std.f32.round(nz.engine.clamped(pixels[i * PARTS + 4], 0.0, 255.0)).to_u8()
+    }
+    nz.gpu.Image { width: w.to_u32(), height: h.to_u32(), data }
+}
+
+/// The picture averaged into `w` × `h` blocks, colour premultiplied, so transparent pixels cannot bleed into the blur. A grid
+/// of samples per block is enough: the result is blurred heavily anyway, and reading every pixel would cost milliseconds on
+/// each new playback frame.
+priv fn shrunk(image: nz.gpu.Image, matte: Option<view nz.gpu.Image>, w: u64, h: u64, samples: u64) -> Vec<f32> {
+    let (sw, sh) = (image.width.to_u64(), image.height.to_u64())
+    let (data, deep) = (image.data.view_of(), image.texels is .Rgba16Float)
+    let (mw, mh): (u64, u64) = if matte is .Some(m) { (m.width.to_u64(), m.height.to_u64()) } else { (1, 1) }
+    let none: [u8] = []
+    let covered = if matte is .Some(m) { m.data.view_of() } else { none }
+    let out = Vec.filled<f32>(w * h * PARTS, 0.0)
+    for y in 0..h {
+        let (y0, y1) = (y * sh / h, (y + 1) * sh / h)
+        let step_y = std.num.max((y1 - y0) / samples, 1)
+        for x in 0..w {
+            let (x0, x1) = (x * sw / w, (x + 1) * sw / w)
+            let step_x = std.num.max((x1 - x0) / samples, 1)
+            let (sum, alphas) = (std.simd.f32x4.splat(0.0), 0.0f32)
+            let count: u64 = 0
+            let sy = y0
+            while sy < std.num.max(y1, y0 + 1) {
+                let row = if covered.len > 0 { sy * mh / sh * mw } else { 0 }
+                let sx = x0
+                while sx < std.num.max(x1, x0 + 1) {
+                    let src = texel(data, deep, sy * sw + sx)
+                    let weight = if covered.len > 0 { WEIGHTS[covered[(row + sx * mw / sw) * 4 + 3].to_u64()] } else { 1.0 }
+                    let alpha = src[3]
+                    sum = sum + std.simd.f32x4.from_array([src[0], src[1], src[2], 1.0]) * std.simd.f32x4.splat(alpha) * std.simd.f32x4.splat(weight)
+                    alphas += alpha
+                    count += 1
+                    sx += step_x
+                }
+                sy += step_y
+            }
+            let n = count.to_f32()
+            let at = (y * w + x) * PARTS
+            let mean = sum.to_array()
+            for c in 0..3u64 { out[at + c] = mean[c] / n / 255.0 }
+            out[at + 3] = mean[3] / n
+            out[at + 4] = alphas / n
+        }
+    }
+    out
+}
+
+/// One pass of a box blur along the rows or the columns, whose ends repeat.
+priv fn box_blur(src: [f32], mut dst: Vec<f32>, w: u64, h: u64, radius: u64, horizontal: bool) {
+    let (lines, length, stride) = if horizontal { (h, w, PARTS) } else { (w, h, w * PARTS) }
+    let divisor = (2 * radius + 1).to_f32()
+    for line in 0..lines {
+        let base = if horizontal { line * w * PARTS } else { line * PARTS }
+        let sum = std.simd.f32x4.load_slice(src, base) * std.simd.f32x4.splat((radius + 1).to_f32())
+        let alphas = src[base + 4] * (radius + 1).to_f32()
+        for offset in 1..=radius {
+            let at = base + std.num.min(offset, length - 1) * stride
+            sum = sum + std.simd.f32x4.load_slice(src, at)
+            alphas += src[at + 4]
+        }
+        for pos in 0..length {
+            let to = base + pos * stride
+            let gone = base + pos.saturating_sub(radius) * stride
+            let next = base + std.num.min(pos + radius + 1, length - 1) * stride
+            (sum / std.simd.f32x4.splat(divisor)).store_slice(mut dst, to)
+            dst[to + 4] = alphas / divisor
+            sum = sum + (std.simd.f32x4.load_slice(src, next) - std.simd.f32x4.load_slice(src, gone))
+            alphas += src[next + 4] - src[gone + 4]
+        }
+    }
+}
+
+priv const ROOM: Blur = Blur { size: 40.0, radius: 6, samples: 4 }
+priv const PAST_SOFT_RIM: f32 = 4.0
+
+/// `small`, a small copy of `image`, with the room carried on over the person of `matte`: from close by the inside of their
+/// outline is all their own colour, and their shape would show.
+fn without_speaker(small: nz.gpu.Image, image: nz.gpu.Image, matte: nz.gpu.Image) -> nz.gpu.Image {
+    let room = shrink_blur(image, .Some(matte), ROOM)
+    let solid = std.Vec.zeroed_u8(matte.data.len())
+    for i in 0..matte.data.len() / 4 {
+        let a = matte.data[i * 4 + 3].to_u32()
+        std.bytes.store_u32_le(mut solid.items, i * 4, a | a << 8 | a << 16 | 0xff00_0000)
+    }
+    let person = nz.gpu.Image { width: matte.width, height: matte.height, data: solid }
+    let outline = shrink_blur(person, .None, Blur { size: std.num.max(small.width, small.height).to_f32(), radius: 3, samples: 2 })
+    let (w, h) = (small.width.to_u64(), small.height.to_u64())
+    let data = small.data.clone()
+    for y in 0..h {
+        for x in 0..w {
+            let theirs = std.f32.min(sampled(outline, x, y, w, h, 0) / 255.0 * PAST_SOFT_RIM, 1.0)
+            for c in 0..3u64 {
+                let at = (y * w + x) * 4 + c
+                let own = data[at].to_f32()
+                data[at] = std.f32.round(own + (sampled(room, x, y, w, h, c) - own) * theirs).to_u8()
+            }
+        }
+    }
+    nz.gpu.Image { width: small.width, height: small.height, data }
+}
+
+/// Where the middle of pixel `v` of `from_` lies among `to` of them.
+priv fn placed_at(v: u64, from_: u64, to: u64) -> f32 {
+    nz.engine.clamped((v.to_f32() + 0.5) * to.to_f32() / from_.to_f32() - 0.5, 0.0, to.to_f32() - 1.0)
+}
+
+/// Channel `c` of `image` under the pixel at `x`, `y` of a picture of `w` × `h`.
+priv fn sampled(image: nz.gpu.Image, x: u64, y: u64, w: u64, h: u64, c: u64) -> f32 {
+    let (iw, ih) = (image.width.to_u64(), image.height.to_u64())
+    let (fx, fy) = (placed_at(x, w, iw), placed_at(y, h, ih))
+    let (x0, y0) = (fx.to_u64(), fy.to_u64())
+    let (x1, y1) = (std.num.min(x0 + 1, iw - 1), std.num.min(y0 + 1, ih - 1))
+    let (across, down) = (fx - x0.to_f32(), fy - y0.to_f32())
+    let top = mixed(image, y0 * iw, x0, x1, c, across)
+    top + (mixed(image, y1 * iw, x0, x1, c, across) - top) * down
+}
+
+priv fn mixed(image: nz.gpu.Image, row: u64, x0: u64, x1: u64, c: u64, across: f32) -> f32 {
+    let first = image.data[(row + x0) * 4 + c].to_f32()
+    first + (image.data[(row + x1) * 4 + c].to_f32() - first) * across
+}

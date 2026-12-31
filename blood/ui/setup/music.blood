@@ -1,0 +1,54 @@
+/// Music from YouTube: yt-dlp, the free tool songs and videos from YouTube come through, which the Music tab downloads as well.
+namespace nz.ui.setup.music
+
+/// Whether the download that runs was started here, so its failure is told here or in a toast.
+pub struct State { mine: bool = false }
+
+pub enum Msg { Look, Download }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SetupMusic(m)) }
+
+priv const STOP: str = "Stop downloading yt-dlp"
+
+pub fn opened(mut e: nz.ui.Editor) { update(mut e, .Look) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Look => e.ask_app(.YtdlpDownloaded, me(.Look))
+        .Download => { e.screens.setup_music.mine = true; nz.ui.sounds.install(mut e, false); e.cmds.focus_next("step-stop") }
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move _about: Msg, move answer: nz.app.api.Answer) { if answer is .YtdlpDownloaded(true) { nz.ui.setup.finish(mut e, .Music) } }
+
+/// A download of yt-dlp ended, from wherever it was started: at once when it is here, so the step never offers it again.
+pub fn ended(mut e: nz.ui.Editor, error: Option<str>) {
+    let mine = std.mem.replace(mut e.screens.setup_music.mine, false)
+    let shown = nz.ui.setup.shows_step(e, .Music) || e.settings.shows(.Sounds)
+    if error is .None { nz.ui.setup.finish(mut e, .Music) } else { update(mut e, .Look) }
+    if shown { e.cmds.focus_next(if error is .None { "setup-next" } else { "step-way" }) }
+    if mine && !shown && error is .Some(why) && !why.starts_with("CANCELLED") && e.screens.sounds.link.error != error { e.error(why) }
+}
+
+priv fn stopped(e: nz.ui.Editor) -> bool { e.screens.sounds.install_error is .Some(why) && why.starts_with("CANCELLED") }
+
+pub fn way(e: nz.ui.Editor) -> Option<nz.ui.setup.Way> {
+    if nz.ui.setup.is_done(e, .Music) || e.screens.sounds.installing { return .None }
+    .Some(nz.ui.setup.Way { key: "step-way", label: if stopped(e) { "Resume download" } else if e.screens.sounds.install_error is .Some(_) { "Try again" } else { "Download yt-dlp" }, does: me(.Download), locked: true })
+}
+
+pub fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, quiet: bool) {
+    let s: view nz.ui.sounds.State = e.screens.sounds
+    let look = nz.ui.kit.Type { size: if quiet { 12.0 } else { 13.0 }, line: 18.0, fit: .Wrap }
+    let small = nz.ui.kit.Type { size: 12.0, fit: .Wrap }
+    u.col("music-in", w: .Fill, gap: 12.0, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u =>
+        u.col("says", w: .Fill) { mut u =>
+            u.label("Nuzky can add a song from a YouTube or YouTube Music link in Audio's Music tab.", nz.ui.kit.Type { ink: if quiet { nz.ui.kit.MUTED } else { nz.ui.kit.FG }, ..look })
+            u.label("It needs yt-dlp, a free tool. Nuzky keeps its own copy up to date, so YouTube doesn't refuse an old one.", nz.ui.kit.Type { ink: nz.ui.kit.MUTED, ..look })
+        }
+        if nz.ui.setup.is_done(e, .Music) { u.row("music-here", gap: 6.0, align: .Center) { mut u => u.tick(13.0, 3.0, nz.ui.kit.OK); u.label("yt-dlp is downloaded.", size: 12.0) } }
+        else if s.installing { nz.ui.setup.download(mut u, "Downloading yt-dlp", "Downloading yt-dlp", nz.ui.sounds.progress(e, "yt-dlp").to_f64(), STOP, nz.ui.sounds.me(.Cancel { id: "yt-dlp" })) }
+        else if stopped(e) { u.label("Stopped. Resume download goes on where it stopped.", nz.ui.kit.Type { ink: nz.ui.kit.MUTED, ..small }) }
+        else if s.install_error is .Some(why) { nz.ui.settings.parts.told(mut u, "step-problem", nz.ui.icons.ALERT_CIRCLE, nz.ui.kit.DANGER, nz.ui.plain.text(why.clone()), nz.ui.kit.Type { ink: nz.ui.kit.DANGER, ..small }) }
+    }
+}

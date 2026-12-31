@@ -1,0 +1,392 @@
+/// What a project holds and the edits the actions on its clips make, without the app around them.
+namespace nz.ui.project
+
+/// The widest zoom, in pixels per second: a two-hour video still fits the timeline.
+pub const MIN_ZOOM: f64 = 0.1
+/// Sound fades move in steps of 0.1 s, in the inspector and on the timeline alike.
+pub const FADE_STEP_US: i64 = 100_000
+
+/// A clip with its track.
+@derive(Copy) pub struct Found { pub clip: view nz.model.Clip, pub track: view nz.model.Track }
+
+pub fn find(p: nz.model.Project, id: str) -> Option<Found> from { p } {
+    let (ti, ci) = p.find_clip(id)?
+    .Some(Found { clip: p.tracks[ti].clips[ci], track: p.tracks[ti] })
+}
+
+/// The clips `ids` with their tracks, in the order of `ids`, without those that are gone. It reads the project once however many
+/// there are.
+pub fn found(p: nz.model.Project, ids: [str]) -> Vec<Found> from { p } {
+    let place: Map<str, u64> = Map.new()
+    for i in 0..ids.len { place.insert(ids[i].clone(), i) }
+    let at: Vec<Option<(u64, u64)>> = [Option<(u64, u64)>.None for _ in ids]
+    for ti in 0..p.tracks.len() { for ci in 0..p.tracks[ti].clips.len() { if place.get_view_str(p.tracks[ti].clips[ci].id) is .Some(i) { at[i] = .Some((ti, ci)) } } }
+    let out: Vec<Found> = []
+    for x in at { if x is .Some(o) { out.push(Found { clip: p.tracks[o.0].clips[o.1], track: p.tracks[o.0] }) } }
+    out
+}
+
+pub fn all_clips(p: nz.model.Project) -> Vec<view nz.model.Clip> from { p } {
+    let out: Vec<view nz.model.Clip> = []
+    for ti in 0..p.tracks.len() {
+        for ci in 0..p.tracks[ti].clips.len() {
+            let c: view nz.model.Clip = p.tracks[ti].clips[ci]
+            out.push(c)
+        }
+    }
+    out
+}
+
+/// The clips no edit may touch: those on locked tracks.
+pub fn locked_clips(p: nz.model.Project) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for t in p.tracks { if t.locked { for c in t.clips { let _ = out.insert(c.id.clone()) } } }
+    out
+}
+
+fn main_track(p: nz.model.Project) -> Option<view nz.model.Track> from { p } {
+    for i in 0..p.tracks.len() { if p.tracks[i].id == nz.model.edit.MAIN_TRACK { return .Some(p.tracks[i]) } }
+    .None
+}
+
+priv fn locked_main(p: nz.model.Project) -> Option<view nz.model.Track> from { p } {
+    let main = main_track(p)?
+    if main.locked { .Some(main) } else { .None }
+}
+
+pub fn main_clips(p: nz.model.Project) -> [nz.model.Clip] from { p } {
+    for i in 0..p.tracks.len() { if p.tracks[i].id == nz.model.edit.MAIN_TRACK { return p.tracks[i].clips } }
+    p.tracks[0..0][0].clips
+}
+
+/// Every start and end of a clip on any track, captions included, and the start of the video, in order. Music running past
+/// the video's end has no edge there, as the playhead cannot go past it.
+pub fn clip_edges(p: nz.model.Project) -> Vec<i64> {
+    let end = p.duration_us()
+    let out: Vec<i64> = [0]
+    for t in p.tracks { for c in t.clips { for e in [c.start_us, c.end_us()] { if e <= end { out.push(e) } } } }
+    out.sort()
+    out.dedup()
+    out
+}
+
+/// The edge of a clip before the playhead, or with `after` past it.
+pub fn edge_beside(p: nz.model.Project, time_us: i64, after: bool) -> Option<i64> {
+    let best: Option<i64> = .None
+    for e in clip_edges(p) {
+        if after && e > time_us { return .Some(e) }
+        if !after && e < time_us { best = .Some(e) }
+    }
+    best
+}
+
+/// The end of the last clip of any kind, so the timeline also shows music past the video's end.
+pub fn content_end(p: nz.model.Project) -> i64 {
+    let end: i64 = 0
+    for t in p.tracks { for c in t.clips { end = std.num.max(end, c.end_us()) } }
+    end
+}
+
+/// Display order: overlays and text above the main track, audio below.
+pub fn display_tracks(p: nz.model.Project) -> Vec<view nz.model.Track> from { p } {
+    let out: Vec<view nz.model.Track> = []
+    let n = p.tracks.len()
+    for i in 0..n {
+        let t: view nz.model.Track = p.tracks[n - 1 - i]
+        if !(t.kind is .Audio) { out.push(t) }
+    }
+    for i in 0..n {
+        let t: view nz.model.Track = p.tracks[i]
+        if t.kind is .Audio { out.push(t) }
+    }
+    out
+}
+
+/// The playhead is inside the clip with at least one frame left on each side.
+pub fn can_split_clip(c: nz.model.Clip, time_us: i64, fps: u32) -> bool {
+    let min = nz.ui.time.US.to_f64() / fps.to_f64()
+    let t = time_us.to_f64()
+    t > c.start_us.to_f64() + min && t < c.end_us().to_f64() - min
+}
+
+priv fn touches(c: nz.model.Clip, time_us: i64) -> bool { time_us >= c.start_us && time_us <= c.end_us() }
+
+/// Selected clips under the playhead, or the main-track clip under it when no selected clip is. A selected clip that the
+/// playhead only touches at its edge keeps the action on itself, so it does nothing rather than cutting the main track
+/// instead.
+pub fn split_targets(p: nz.model.Project, selection: [str], time_us: i64) -> Vec<str> {
+    let out: Vec<str> = []
+    let touched = false
+    for t in p.tracks {
+        for c in t.clips {
+            if !touches(c, time_us) || !has(selection, c.id) { continue }
+            touched = true
+            if can_split_clip(c, time_us, p.canvas.fps) { out.push(c.id.clone()) }
+        }
+    }
+    if touched || locked_main(p) is .Some(_) { return out }
+    if main_track(p) is .Some(main) { for c in main.clips { if can_split_clip(c, time_us, p.canvas.fps) { out.push(c.id.clone()) } } }
+    out
+}
+
+/// Whether the list names it.
+pub fn has(ids: [str], id: str) -> bool {
+    for i in ids { if i == id { return true } }
+    false
+}
+
+/// Why `S`, `Q` and `W` have no clip to act on, as what to do next; None when they have one.
+pub fn split_blocker(p: nz.model.Project, selection: [str], time_us: i64) -> Option<str> {
+    if split_targets(p, selection, time_us).len() > 0 { return .None }
+    let (touched, at_edge) = (false, false)
+    for t in p.tracks { for c in t.clips { if touches(c, time_us) && has(selection, c.id) { touched = true } } }
+    if !touched {
+        if locked_main(p) is .Some(main) {
+            for c in main.clips { if can_split_clip(c, time_us, p.canvas.fps) { return .Some("unlock the ${if main.name == "" { "Video" } else { main.name }} track") } }
+        }
+    }
+    at_edge = touched
+    if main_track(p) is .Some(main) { for c in main.clips { if touches(c, time_us) { at_edge = true } } }
+    .Some(if at_edge { "move the playhead at least a frame away from the clip's edge" } else { "move the playhead over a clip" })
+}
+
+pub fn on_video_track(p: nz.model.Project, id: str) -> bool { find(p, id) is .Some(f) && f.track.kind is .Video }
+
+/// The clips in `ids` as copied, with their tracks, earliest first.
+pub fn copies_of(p: nz.model.Project, ids: [str]) -> Vec<nz.model.edit.CopiedClip> {
+    let out: Vec<nz.model.edit.CopiedClip> = []
+    for t in p.tracks {
+        for c in t.clips {
+            if has(ids, c.id) { out.push(nz.model.edit.CopiedClip { clip: c.clone(), track_id: t.id.clone(), track_kind: t.kind, keep_in_place: t.keep_in_place }) }
+        }
+    }
+    out.sort_by { (a: nz.model.edit.CopiedClip, b: nz.model.edit.CopiedClip) -> Ordering => a.clip.start_us.cmp(b.clip.start_us) }
+    out
+}
+
+@derive(Copy, Eq, Show) pub enum Look { Text, Video, Audio, Shape, Adjustment, Graphic }
+
+/// Which clips share a look: those on a kind of track, but a shape, an adjustment layer or a graphic only with its own
+/// kind, as the engine pastes.
+pub fn look_of(kind: nz.model.TrackKind, content: nz.model.ClipContent) -> Look {
+    match content {
+        .Shape(_) => .Shape
+        .Adjustment(_) => .Adjustment
+        .Graphic(_) => .Graphic
+        _ => match kind { .Text => .Text, .Video => .Video, .Audio => .Audio }
+    }
+}
+
+pub struct Target { pub source: nz.model.edit.CopiedClip, pub clip_ids: Vec<str> }
+
+/// Each selected clip with the copied clip it takes its attributes from: the earliest copied clip of its kind.
+pub fn attribute_targets(p: nz.model.Project, selection: [str], clipboard: [nz.model.edit.CopiedClip]) -> Vec<Target> {
+    let out: Vec<Target> = []
+    let looks: Vec<Look> = []
+    for id in selection {
+        let .Some(f) = find(p, id) else { continue }
+        let look = look_of(f.track.kind, f.clip.content)
+        let known: Option<u64> = .None
+        for i in 0..looks.len() { if looks[i] == look { known = .Some(i) } }
+        if known is .Some(i) { out[i].clip_ids.push(id.clone()); continue }
+        for c in clipboard {
+            if look_of(c.track_kind, c.clip.content) != look { continue }
+            looks.push(look)
+            out.push(Target { source: c.clone(), clip_ids: [id.clone()] })
+            break
+        }
+    }
+    out
+}
+
+/// The kinds of clips a look copied goes onto: "a text clip or an audio clip".
+pub fn look_names(clipboard: [nz.model.edit.CopiedClip]) -> str {
+    let names: Vec<str> = []
+    for c in clipboard {
+        let name = match look_of(c.track_kind, c.clip.content) {
+            .Text => "a text clip", .Video => "a video or image clip", .Audio => "an audio clip", .Shape => "a shape", .Adjustment => "an adjustment layer", .Graphic => "a graphic"
+        }
+        if !names.contains(name) { names.push(move name) }
+    }
+    std.text.join(names, " or ")
+}
+
+/// Why a clip's sound cannot be detached, or None when it can.
+pub fn detach_blocker(p: nz.model.Project, clip: nz.model.Clip) -> Option<str> { detach_blocker_on(p, clip, on_audio_track(p, clip.id)) }
+
+/// The same for a clip whose track is known, so that asking for many clips does not look for each.
+pub fn detach_blocker_on(p: nz.model.Project, clip: nz.model.Clip, on_audio: bool) -> Option<str> {
+    let .Media(m) = clip.content else { return .Some("Text clips have no sound") }
+    let .Some(asset) = p.asset(m.asset_id) else { return .Some("Only video clips have sound to detach") }
+    if !(asset.kind is .Video) || on_audio { return .Some("Only video clips have sound to detach") }
+    if clip.is_freeze() { return .Some("A freeze frame has no sound") }
+    if !asset.has_audio { return .Some("This video has no sound") }
+    if m.volume <= 0.0 { return .Some("Sound is already detached or muted") }
+    .None
+}
+
+priv fn on_audio_track(p: nz.model.Project, id: str) -> bool { find(p, id) is .Some(f) && f.track.kind is .Audio }
+
+/// Why a clip's sound cannot be split into voice and background, or None when it can.
+pub fn split_sound_blocker(p: nz.model.Project, clip: nz.model.Clip) -> Option<str> {
+    let .Media(m) = clip.content else { return .Some("Only clips with sound split into voice and background") }
+    if clip.is_freeze() { return .Some("A freeze frame has no sound") }
+    let heard = p.asset(m.asset_id) is .Some(a) && a.has_audio
+    if !heard { return .Some("This clip has no sound") }
+    if !(m.stem is .Full) { return .Some("This sound is already split") }
+    if m.volume <= 0.0 { return .Some(if on_audio_track(p, clip.id) { "This clip is muted" } else { "Sound is already on its own track or muted" }) }
+    .None
+}
+
+/// What a clip that plays a part of its file's sound is called, None for the whole.
+pub fn stem_name(clip: nz.model.Clip) -> Option<str> {
+    let .Media(m) = clip.content else { return .None }
+    match m.stem { .Voice => .Some("Voice"), .Background => .Some("Background"), .Full => .None }
+}
+
+/// The longest sound fade at each end of a clip: half its length, at most 10 s, on a whole step.
+pub fn max_fade_us(duration_us: i64) -> i64 {
+    std.num.min(10 * nz.ui.time.US, std.i64.div_floor(duration_us, 2 * FADE_STEP_US) * FADE_STEP_US)
+}
+
+/// The longest entry or exit animation of a clip: its length, at most 5 s, in whole steps of 0.1 s.
+pub fn max_animation_us(duration_us: i64) -> i64 {
+    let step: i64 = nz.ui.time.US / 10
+    std.num.min(5 * nz.ui.time.US, std.num.max(1, std.i64.div_floor(duration_us, step)) * step)
+}
+
+/// The edits that copy the clips `ids`: main-track copies first, as each pushes what follows it on the other tracks along,
+/// which must not take a copy made before it.
+pub fn duplicate_edits(p: nz.model.Project, ids: [str]) -> Vec<nz.model.edit.EditCmd> {
+    let out: Vec<nz.model.edit.EditCmd> = []
+    for main in [true, false] {
+        for id in ids {
+            let on = false
+            for c in main_clips(p) { if c.id == id { on = true } }
+            if on == main { out.push(.DuplicateClip { clip_id: id.clone() }) }
+        }
+    }
+    out
+}
+
+/// The edits that split those of the clips `ids` that `at_us` can split.
+pub fn split_edits(p: nz.model.Project, ids: [str], at_us: i64) -> Vec<nz.model.edit.EditCmd> {
+    let out: Vec<nz.model.edit.EditCmd> = []
+    for id in ids { if find(p, id) is .Some(f) && can_split_clip(f.clip, at_us, p.canvas.fps) { out.push(.SplitClip { clip_id: id.clone(), at_us }) } }
+    out
+}
+
+@derive(Copy, Eq, Show) pub enum Side { Left, Right }
+
+/// The edits that delete the part of the clips `ids` left or right of `at_us`, and where the first part cut from the left
+/// of a main-track clip began: what was right of the playhead starts there now.
+pub fn side_edits(p: nz.model.Project, ids: [str], side: Side, at_us: i64) -> (Vec<nz.model.edit.EditCmd>, Option<i64>) {
+    let trims: Vec<nz.model.edit.EditCmd> = []
+    let ranges: Vec<nz.model.edit.TimeRange> = []
+    let cut_at: Option<i64> = .None
+    for id in ids {
+        let .Some(f) = find(p, id) else { continue }
+        if !can_split_clip(f.clip, at_us, p.canvas.fps) { continue }
+        let (start, end) = (f.clip.start_us, f.clip.end_us())
+        if f.track.id == nz.model.edit.MAIN_TRACK {
+            ranges.push(if side is .Left { nz.model.edit.TimeRange { start_us: start, end_us: at_us } } else { nz.model.edit.TimeRange { start_us: at_us, end_us: end } })
+            if side is .Left { cut_at = .Some(std.num.min(cut_at ?? start, start)) }
+        } else if side is .Right {
+            trims.push(.TrimClip { clip_id: id.clone(), start_us: start, duration_us: at_us - start, source_in_us: .None })
+        } else {
+            let source: Option<i64> = .None
+            if f.clip.content is .Media(m) { source = .Some(m.source_in_us + nz.ui.time.round((at_us - start).to_f64() * m.speed.to_f64())) }
+            trims.push(.TrimClip { clip_id: id.clone(), start_us: at_us, duration_us: end - at_us, source_in_us: source })
+        }
+    }
+    if ranges.len() > 0 {
+        let keep: Option<Vec<str>> = .None
+        if p.unlinked {
+            let kept: Vec<str> = []
+            for t in p.tracks { if t.id != nz.model.edit.MAIN_TRACK { kept.push(t.id.clone()) } }
+            keep = .Some(kept)
+        }
+        trims.push(.RippleDeleteRanges { ranges, keep_track_ids: keep })
+    }
+    (trims, cut_at)
+}
+
+/// The edits that turn a picture or text a quarter turn clockwise, its keyframes by the same angle; None for what cannot
+/// turn. Past 180° the clip's own angle goes the short way round, and the keyframes with it, so their sweep stays.
+pub fn rotate_edits(clip: nz.model.Clip, track: nz.model.Track) -> Option<Vec<nz.model.edit.EditCmd>> {
+    if track.kind is .Audio { return .None }
+    let own = clip.own_transform()?
+    let turn: f64 = if own.rotation.to_f64() + 90.0 > 180.0 { -270.0 } else { 90.0 }
+    .Some(nz.ui.keyframes.transform_edits(clip, .None, { move t => t.rotation = (t.rotation.to_f64() + turn).to_f32(); t }))
+}
+
+/// The edits that put a picture or text back where a new one goes and take its keyframes off. New text is centred; captions
+/// sit low in the frame, where the engine puts them. The crop and masks at `time_us` stay: they have sections and resets of
+/// their own. A flipped picture shows as recorded again.
+pub fn reset_edits(clip: nz.model.Clip, track: nz.model.Track, time_us: i64, canvas: nz.model.Canvas) -> Vec<nz.model.edit.EditCmd> {
+    let now = nz.ui.keyframes.transform_at_playhead(clip, time_us)
+    let to: nz.model.Transform = std.Default.default()
+    to.crop = now.crop
+    to.masks = now.masks.clone()
+    if track.is_captions() {
+        let at = nz.model.edit.caption_layout(canvas)
+        to.y = at.y
+        to.scale = at.scale
+    }
+    let flip: Option<bool> = if clip.content is .Media(_) { .Some(false) } else { .None }
+    [nz.ui.changed.clip(clip.id, transform: .Some(to), flip_horizontal: flip, flip_vertical: flip), .SetKeyframes { clip_id: clip.id.clone(), keyframes: [] }]
+}
+
+/// The edit that moves the clips `ids` of `track` a layer up or down: onto a new track right past the next video or text
+/// track. None for sound and the main track, and where there is no layer to go past; nothing goes below the main track.
+pub fn restack_edit(p: nz.model.Project, track: nz.model.Track, ids: [str], up: bool) -> Option<nz.model.edit.EditCmd> {
+    if track.kind is .Audio || track.id == nz.model.edit.MAIN_TRACK || ids.len() == 0 { return .None }
+    let visual: Vec<str> = []
+    for t in p.tracks { if !(t.kind is .Audio) { visual.push(t.id.clone()) } }
+    let at = visual.find_index { id => id == track.id }?
+    if !up && at == 0 || up && at + 1 >= visual.len() { return .None }
+    let past = visual[if up { at + 1 } else { at - 1 }].clone()
+    if !up && past == nz.model.edit.MAIN_TRACK { return .None }
+    let new_track: Option<nz.model.edit.TrackSide> = .Some(if up { .Above } else { .Below })
+    for c in track.clips {
+        if c.id != ids[0] { continue }
+        if ids.len() > 1 { return .Some(.MoveClips { clip_ids: ids.to_vec(), offset_us: 0, track_id: .Some(past), new_track }) }
+        return .Some(.MoveClip { clip_id: c.id.clone(), track_id: .Some(past), start_us: c.start_us, new_track })
+    }
+    .None
+}
+
+@derive(Copy, Eq, Show) pub enum Kind { Caption, Text, Adjustment, Shape, Graphic, Video, Audio, Image }
+
+/// What a clip offers to a shared edit.
+@derive(Copy, Eq, Show) pub struct Facts { pub transform: bool, pub adjust: bool, pub sound: bool, pub speed: bool, pub text: bool, pub kind: Kind }
+
+pub fn clip_facts(p: nz.model.Project, f: Found) -> Facts {
+    let on_audio = f.track.kind is .Audio
+    let facts = Facts { transform: !on_audio, adjust: false, sound: false, speed: false, text: false, kind: .Video }
+    match f.clip.content {
+        .Media(m) => {
+            let (kind, heard): (nz.model.AssetKind, bool) = (.Video, false)
+            if p.asset(m.asset_id) is .Some(a) { kind = a.kind; heard = a.has_audio }
+            facts.adjust = !on_audio && !(kind is .Audio)
+            facts.sound = m.speed != 0.0 && (on_audio || heard)
+            facts.speed = m.speed != 0.0 && m.ramp.is_empty() && !(kind is .Image)
+            facts.kind = if on_audio { .Audio } else { match kind { .Video => .Video, .Audio => .Audio, .Image => .Image } }
+        }
+        .Text(_) => { facts.text = true; facts.kind = if f.track.is_captions() { .Caption } else { .Text } }
+        .Adjustment(_) => { facts.transform = false; facts.kind = .Adjustment }
+        .Shape(_) => facts.kind = .Shape
+        .Graphic(_) => facts.kind = .Graphic
+    }
+    facts
+}
+
+/// The edit that writes a transform the way CapCut does: a clip with keyframes gets a keyframe at `time_us`, a clip without
+/// keyframes changes its single transform. `change` gets the transform there as it is when the edit is sent, so quick edits
+/// never undo each other.
+pub fn transform_edit(clip: nz.model.Clip, p: nz.model.Project, time_us: i64, change: (move nz.model.Transform) -> nz.model.Transform) -> nz.model.edit.EditCmd {
+    let offset = nz.ui.keyframes.clip_offset(clip, time_us)
+    let to = change(nz.ui.keyframes.transform_at(clip, offset))
+    if clip.keyframes.is_empty() { return nz.ui.changed.clip(clip.id, transform: .Some(to)) }
+    .SetKeyframes { clip_id: clip.id.clone(), keyframes: nz.ui.keyframes.upsert_keyframe(clip, offset, to, nz.ui.keyframes.tolerance(p.canvas.fps)) }
+}

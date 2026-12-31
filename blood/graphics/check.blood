@@ -1,0 +1,245 @@
+/// What a graphic does over time that a still does not show, read from its layout and motion without drawing it: findings
+/// at the scene's keyframes and every 250 ms, and per node when it moves, how far it overshoots and how fast.
+namespace nz.graphics.check
+
+/// How one node moves: when its first move starts and comes to rest, how far past rest it goes on the way (percent of the
+/// move), its peak speeds, and at each asked time how much of its stroke is drawn, how much of it shows and its number.
+@nz.serde.Serde(plain: true)
+@derive(nz.serde.Serde, Eq)
+pub struct NodeMotion {
+    pub node: str
+    pub enter: f64
+    pub settle: f64
+    pub overshoot: f64
+    pub peak_speed: f64
+    @nz.serde.Serde(skip: true)
+    pub peak_scale: Option<f64>
+    @nz.serde.Serde(skip: true)
+    pub peak_turn: Option<f64>
+    @nz.serde.Serde(skip: true)
+    pub peak_tilt: Option<f64>
+    @nz.serde.Serde(skip: true)
+    pub trim: Option<Vec<Vec<f64>>>
+    @nz.serde.Serde(skip: true)
+    pub reveal: Option<Vec<f64>>
+    @nz.serde.Serde(skip: true)
+    pub value: Option<Vec<f64>>
+}
+
+/// A text while it shows whole: when (scene seconds and timeline time), where on the canvas in pixels, and its colour.
+@derive(Eq) pub struct TextShown { pub node: str, pub at: f64, pub time_us: i64, pub rect: [f32; 4], pub color: [f32; 4] }
+
+/// What `inspect_frames` tells about a graphic besides its pictures.
+pub struct Inspection {
+    pub findings: Vec<nz.model.edit.Finding>
+    pub motion: Vec<NodeMotion>
+    pub texts: Vec<TextShown>
+    /// The graphic's scene with every text hidden, to see what is behind them.
+    pub without_texts: nz.serde.Value
+}
+
+/// A part of a graphic that hides the picture under it: its box on the canvas in pixels (x, y, width, height), and whether
+/// it is still moving a moment later.
+@derive(Copy, Eq, Show) pub struct Solid { pub rect: [f32; 4], pub moving: bool }
+
+/// A plate may show whole without its content this long, which bisection cannot tell from none.
+const MAX_EMPTY_S: f64 = 0.1
+/// A text blurred this much in u while it stands still does not read.
+priv const MAX_STILL_BLUR: f32 = 1.0
+/// How far past an edge counts, in u.
+priv const SLACK: f32 = 1.0
+
+/// A node at one moment: its transform from its box to canvas u, the tilts of it and its containers after that, its opacity
+/// (its first word's in a text revealed by word), the part of the canvas it may show in, whether its words have all come
+/// in, its size then and how blurred it is in canvas u.
+struct Seen {
+    world: nz.skia.Transform
+    warp: Option<nz.graphics.depth.Warp>
+    opacity: f32
+    within: Option<[f32; 4]>
+    words_done: bool
+    size: (f32, f32)
+    blur: f32
+}
+
+priv fn warp_rect(warp: Option<nz.graphics.depth.Warp>, r: [f32; 4]) -> [f32; 4] { if warp is .Some(w) { w.map_rect(r) ?? r } else { r } }
+
+/// The box around where the rectangle `r` of the node's u shows on the canvas, in u.
+fn Seen.rect(s: Seen, r: [f32; 4]) -> [f32; 4] { warp_rect(s.warp, nz.graphics.draw.map_rect(r, s.world)) }
+
+priv fn narrowed(a: Option<[f32; 4]>, b: [f32; 4]) -> Option<[f32; 4]> { .Some(if a is .Some(r) { nz.graphics.draw.intersect(r, b) } else { b }) }
+
+priv fn area(r: [f32; 4]) -> f32 { std.f32.max(r[2] - r[0], 0.0) * std.f32.max(r[3] - r[1], 0.0) }
+
+/// The box of everything the node holds that draws, laid out, in the node's u.
+priv fn held(n: nz.graphics.layout.LNode) -> Option<[f32; 4]> {
+    let out: Option<[f32; 4]> = .None
+    for c in n.children {
+        let own: Option<[f32; 4]> = if draws(c) { .Some(nz.graphics.draw.own_box(c)) } else { .None }
+        let inner = held(c)
+        let both: Option<[f32; 4]> = if own is .Some(a) && inner is .Some(b) { .Some(nz.graphics.draw.hull(a, b)) } else if own.is_some() { own } else { inner }
+        let .Some(b) = both else { continue }
+        let there: [f32; 4] = [b[0] + c.x, b[1] + c.y, b[2] + c.x, b[3] + c.y]
+        out = .Some(if out is .Some(all) { nz.graphics.draw.hull(all, there) } else { there })
+    }
+    out
+}
+
+/// The node's id, or else its path.
+priv fn label(n: nz.graphics.layout.LNode) -> str { if n.id is .Some(id) { id.clone() } else { n.path.clone() } }
+
+/// The node and all it holds, in the order they are drawn.
+priv fn nodes(n: nz.graphics.layout.LNode) -> Vec<view nz.graphics.layout.LNode> from { n } {
+    let out: Vec<view nz.graphics.layout.LNode> = [n]
+    for i in 0..n.children.len() { for inner in nodes(n.children[i]) { out.push(move inner) } }
+    out
+}
+
+priv fn is_text(n: nz.graphics.layout.LNode) -> bool { n.content is .Text { .. } | .Number(_) }
+
+priv fn is_image(n: nz.graphics.layout.LNode) -> bool { n.content is .Image(_) }
+
+priv fn is_plate(n: nz.graphics.layout.LNode) -> bool { n.content is .Container { bg: .Some(bg), .. } && bg.fill is .Some(f) && f[3] > 0.0 }
+
+priv fn draws(n: nz.graphics.layout.LNode) -> bool {
+    match n.content { .Container { bg, .. } => bg.is_some(), .Pending(_) => false, _ => true }
+}
+
+/// Whether a container shows its edge: a fill or stroke, or a clip that hides what runs past it.
+priv fn edged(n: nz.graphics.layout.LNode) -> bool { n.content is .Container { bg, clip } && (bg.is_some() || clip) }
+
+priv fn is_clip(n: nz.graphics.layout.LNode) -> bool { n.content is .Container { clip, .. } && clip }
+
+priv fn changes(tracks: Vec<nz.graphics.anim.Track>) -> bool {
+    for t in tracks { for i in 1..t.keys.len() { if (t.keys[i].value - t.keys[i - 1].value).abs() > 1e-6 { return true } } }
+    false
+}
+
+/// Whether something inside the node moves, as a strip through a clipped window does.
+priv fn slides(n: nz.graphics.layout.LNode) -> bool {
+    for c in n.children { if changes(c.motion.x) || changes(c.motion.y) || slides(c) { return true } }
+    false
+}
+
+/// A text that ends in an ellipsis.
+struct CutText { id: Option<str>, path: str }
+
+/// Those under `n`.
+fn cut_texts(n: nz.graphics.layout.LNode) -> Vec<CutText> {
+    let out: Vec<CutText> = []
+    for one in nodes(n) { if one.content is .Text { tl, .. } && tl.cut { out.push(CutText { id: one.id.clone(), path: one.path.clone() }) } }
+    out
+}
+
+/// A graphic laid out on its project, with where its clip puts it.
+@derive(Copy) struct Graphic {
+    laid: view nz.graphics.layout.Laid, clip: view nz.model.Clip, project: view nz.model.Project, scene_start_us: i64, count: u64
+}
+
+priv fn graphic(laid: nz.graphics.layout.Laid, a: nz.graphics.Asked, clip: nz.model.Clip) -> Graphic from { laid, a, clip } {
+    let most: u64 = 0
+    for n in nodes(laid.root) { most = std.num.max(most, n.index) }
+    Graphic { laid, clip, project: a.project, scene_start_us: clip.start_us.wrapping_sub(a.parts.offset_us), count: most + 1 }
+}
+
+@overflow(wrap)
+fn Graphic.time_us(g: Graphic, t: f64) -> i64 { g.scene_start_us + std.f64.round(t * 1e6).to_i64() }
+
+/// The clip's transform at scene time `t`, from the scene's canvas u to the canvas in u, and its opacity.
+fn Graphic.placed(g: Graphic, t: f64) -> (nz.skia.Transform, f32) {
+    let (tr, _) = nz.model.effects.transform_at(g.clip, g.time_us(t))
+    let a = g.laid.artboard
+    let (cx, cy) = ((a[0] + a[2]) / 2.0, (a[1] + a[3]) / 2.0)
+    let u = std.f32.max(g.laid.u_px, 1e-6)
+    let (dx, dy) = (tr.x * g.project.canvas.width.to_f32() / u, tr.y * g.project.canvas.height.to_f32() / u)
+    let tf = nz.skia.Transform.from_translate(cx + dx, cy + dy)
+        .pre_concat(nz.skia.Transform.from_rotate(tr.rotation))
+        .pre_scale(tr.scale, tr.scale)
+        .pre_translate(-cx, -cy)
+    (tf, std.f32.clamp(tr.opacity, 0.0, 1.0))
+}
+
+/// Every node at `t`, by its index.
+fn Graphic.walk(g: Graphic, t: f64) -> Vec<Option<Seen>> {
+    let out = Vec.filled<Option<Seen>>(g.count, .None)
+    let (tf, opacity) = g.placed(t)
+    let base = nz.graphics.draw.fitted(tf.pre_translate(g.laid.artboard[0], g.laid.artboard[1]), g.laid)
+    let from = Holder { world: base, warp: .None, blur: 0.0, opacity, within: .None }
+    walk(g.laid.root, t, from, nz.graphics.grow.root_shift(g.laid.root, t), mut out)
+    out
+}
+
+/// What a node takes over from its container.
+priv struct Holder { world: nz.skia.Transform, warp: Option<nz.graphics.depth.Warp>, blur: f32, opacity: f32, within: Option<[f32; 4]> }
+
+priv fn walk(n: nz.graphics.layout.LNode, t: f64, from: Holder, shift: nz.graphics.grow.Shift, mut out: Vec<Option<Seen>>) {
+    let .Some((ltf, own)) = nz.graphics.draw.local(n, t, shift) else { return }
+    let world = from.world.pre_concat(ltf)
+    let tilt = nz.graphics.depth.warp_of(n, t, world)
+    let warp: Option<nz.graphics.depth.Warp> = from.warp
+    if tilt is .Some(inner) { warp = .Some(if from.warp is .Some(outer) { outer.then(inner) } else { inner }) }
+    let blur = std.f32.hypot(from.blur, n.motion.blur(t) * nz.graphics.depth.scale_of(world))
+    let opacity = from.opacity * own
+    let size = nz.graphics.grow.size_at(n, t)
+    let within = from.within
+    if is_clip(n) { within = narrowed(within, warp_rect(warp, nz.graphics.draw.map_rect([0.0, 0.0, size.0, size.1], world))) }
+    if n.motion.wipe(t) is .Some(w) { within = narrowed(within, warp_rect(warp, nz.graphics.draw.map_rect(nz.graphics.draw.wipe_rect(size, w.0, w.1), world))) }
+    let (words_done, first): (bool, f32) = (true, 1.0)
+    if n.motion.words is .Some(w) && n.content is .Text { tl, .. } {
+        words_done = t >= w.end(tl.words.len())
+        first = w.word(0, t).1
+    }
+    if n.index < out.len() { out[n.index] = .Some(Seen { world, warp, opacity: opacity * first, within, words_done, size, blur }) }
+    let shifts = nz.graphics.grow.shifts(n, t)
+    for i in 0..n.children.len() {
+        walk(n.children[i], t, Holder { world, warp, blur, opacity, within }, nz.graphics.grow.nth(shifts, i), mut out)
+    }
+}
+
+/// The node's box on the canvas in u while `seen`, its stroke included, and the part of it that shows.
+priv fn boxes(n: nz.graphics.layout.LNode, s: Seen) -> ([f32; 4], [f32; 4]) {
+    let b: [f32; 4] = if n.grow.is_some() { [0.0, 0.0, s.size.0, s.size.1] } else { nz.graphics.draw.own_box(n) }
+    let pad: f32 = if n.content is .Shape(shape) && shape.stroke is .Some(line) { line.width / 2.0 } else { 0.0 }
+    let whole = s.rect([b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad])
+    (whole, if s.within is .Some(r) { nz.graphics.draw.intersect(whole, r) } else { whole })
+}
+
+/// `shown`, the part of the node that shows, with where its shadow darkens the picture.
+priv fn shadowed(n: nz.graphics.layout.LNode, s: Seen, shown: [f32; 4]) -> [f32; 4] {
+    let .Some(d) = n.shadow else { return shown }
+    let k = nz.graphics.depth.scale_of(s.world)
+    let (grow, dx, dy) = (d.blur * 0.5 * k, d.x * k, d.y * k)
+    nz.graphics.draw.hull(shown, [shown[0] + dx - grow, shown[1] + dy - grow, shown[2] + dx + grow, shown[3] + dy + grow])
+}
+
+/// Whether the node shows whole and as strongly as it ever does, `top`.
+priv fn stands_whole(n: nz.graphics.layout.LNode, s: Seen, top: f32) -> bool {
+    let (whole, shown) = boxes(n, s)
+    top > 0.0 && s.opacity >= 0.9 * top && area(shown) >= 0.98 * area(whole)
+}
+
+priv fn reads_whole(n: nz.graphics.layout.LNode, s: Seen, top: f32) -> bool { stands_whole(n, s, top) && s.words_done && s.blur < MAX_STILL_BLUR }
+
+priv fn shows(n: nz.graphics.layout.LNode, s: Seen, t: f64) -> bool { drawn(n, t) && s.opacity >= 0.05 && area(boxes(n, s).1) > 0.0 }
+
+priv fn paints(shape: nz.graphics.layout.ShapeData, trim: (f32, f32)) -> bool {
+    let whole = trim.0 <= 0.0001 && trim.1 >= 0.9999
+    let stroked = shape.stroke is .Some(line) && line.color[3] > 0.0
+    (shape.fill is .Some(f) && f[3] > 0.0) || (stroked && (whole || (trim.1 - trim.0) * shape.total >= 0.05))
+}
+
+/// Whether the renderer draws any of the node at `t`: a fill that is not clear, or a stroke that is not clear and whole or
+/// trimmed to at least 0.05 u, so a path that draws itself shows nothing before it starts.
+priv fn drawn(n: nz.graphics.layout.LNode, t: f64) -> bool {
+    match n.content { .Shape(shape) => paints(shape, n.motion.trim(t)), .Container { bg: .Some(bg), .. } => paints(bg, (0.0, 1.0)), _ => true }
+}
+
+/// The text's size in u and its role's smallest.
+priv fn text_size(n: nz.graphics.layout.LNode) -> Option<(f32, f32)> {
+    match n.content { .Text { tl, min, .. } => .Some((tl.size, min)), .Number(num) => .Some((num.style.size, num.min)), _ => .None }
+}
+
+priv fn hundredths(t: f64) -> f64 { std.f64.round(t * 100.0) / 100.0 }
+
+priv fn fixed(x: f64, decimals: u64) -> str { std.text.fmt_f64_fixed_ties_even(x, decimals) }
+priv fn whole(x: f32) -> str { std.text.fmt_f32_fixed_ties_even(x, 0) }

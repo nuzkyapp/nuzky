@@ -1,0 +1,68 @@
+/// The preview with the engine's renderer.
+namespace nz.preview
+
+/// Waits for a frame that `wanted` takes.
+priv fn frame(screen: Screen, wanted: (Frame) -> bool) -> Option<Frame> needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + 20_000_000_000
+    while std.sys.Clock.now() < until {
+        if screen.next(1_000_000_000) is .Some(f) && wanted(f) { return .Some(f) }
+    }
+    .None
+}
+
+@timeout(ms: 120000)
+test "paused and played frames are the ones of the engine at their moment" {
+    let ids = std.sync.Atomic.new(1u64)
+    provide { Quiet, std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemProcess, std.Log.Null, nz.graphics.Draws, nz.model.edit.Ids.Counting(move ids) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-preview")?
+        defer dir.close_quiet()
+        let path = dir.join("counter.mp4")?
+        nz.engine.qa.counter(path, "30", 4.0, 30)
+        let project = nz.engine.qa.project(path, 4_000_000)?
+        project.canvas.fps = 30
+        project.canvas.width = 192
+        project.canvas.height = 128
+        let scene = r##"{"artboard": {"anchor": "center"}, "root": {"type": "text", "text": "Hi", "y": [{"at": 1.0, "value": 0}, {"at": 3.0, "value": -40}]}}"##
+        let _ = nz.engine.qa.edit(mut project, "{\"type\": \"addGraphic\", \"startUs\": 0, \"durationUs\": 4000000, \"scene\": $scene}")?
+        let options = RendererOptions { cache_dir: dir.path().clone() }
+        let r = options.open()?
+        defer nz.engine.render.Renderer.close(move r)
+        let events = std.sync.Channel.unbounded<Event>()
+        defer std.sync.Channel.release(move events)
+        let screen = Screen.new()
+        defer Screen.release(move screen)
+        let engine = Engine.start(events.sink(), screen.share(), std.sync.Shared.new(project.clone()), options)?
+        defer Engine.finish(move engine)
+        engine.send(.Resize(192, 128))
+        for t in [0i64, 1_234_567, 3_999_999, 400_000, 4_000_000] {
+            engine.send(.Seek(t))
+            let .Some(f) = frame(screen, { f => f.width == 192 && f.t_us == t }) else { fail nz.model.Error.new("no frame at $t") }
+            std.test.assert_msg(f.rgba == r.render(project, last_frame_at_end(project, t), 192, 128, .Exact, false)?, "the frame at $t differs")
+        }
+
+        let bare = project.clone()
+        bare.tracks.truncate(1)
+        assert r.render(bare, 400_000, 192, 128, .Exact, false)? != r.render(project, 400_000, 192, 128, .Exact, false)?
+
+        for rate in [1.0f64, -1.0] {
+            engine.send(.Seek(2_000_000))
+            engine.send(.PlayAt(rate))
+            let (before, drawn, exact): (Option<i64>, u64, u64) = (.None, 0, 0)
+            while drawn < 24 {
+                let .Some(f) = frame(screen, { f => f.flags == FLAG_PLAYING }) else { fail nz.model.Error.new("no frame while playing") }
+                if before is .Some(t) {
+                    std.test.assert_msg((f.t_us > t) == (rate > 0.0), "${f.t_us} came after $t")
+                    // Only a late frame is not one an export draws.
+                    let index = nz.engine.audio.div_floor((2 * f.t_us + 1) * 30 - 1, 2_000_000)
+                    if frame_time_us(index, 30) == f.t_us && f.rgba == r.render(project, f.t_us, 192, 128, .Exact, true)? { exact += 1 }
+                }
+                before = .Some(f.t_us)
+                drawn += 1
+            }
+            std.test.assert_msg(exact >= 12, "only $exact of 24 frames played at $rate were exact")
+            engine.send(.Pause)
+            assert frame(screen, { f => f.flags == 0 }) is .Some(rest) && rest.t_us == engine.transport().t_us
+        }
+        assert engine.error() is .None
+    }
+}

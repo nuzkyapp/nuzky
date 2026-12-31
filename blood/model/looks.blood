@@ -1,0 +1,374 @@
+namespace nz.model
+
+pub const REFERENCE_SIDE: u32 = 1080
+pub const MAX_CANVAS_SIDE: u32 = 7680
+/// The highest canvas frame rate a project may have.
+pub const MAX_FPS: u32 = 240
+/// The largest side of a shape, in the canvas's shorter sides, which a new resolution scales shapes by.
+pub const MAX_SHAPE_SIDE: f32 = 4.0
+/// The widest outline of a shape, in pixels of a 1080p picture.
+pub const MAX_SHAPE_STROKE: f32 = 100.0
+/// The colour of a new shape, the dark-mode system red the stickers use.
+pub const SHAPE_COLOR: str = "#ff453a"
+/// Fill of key words marked by hand in a caption whose style has no `keywords`.
+pub const KEYWORD_COLOR: str = "#ffd400"
+/// The widest and tallest mask, as a fraction of the layer's width and height.
+pub const MAX_MASK_SIZE: f32 = 4.0
+/// How far a mask's centre may sit from the layer's.
+pub const MAX_MASK_OFFSET: f32 = 2.0
+/// The most masks a layer takes.
+pub const MAX_MASKS: u64 = 8
+/// The fewest and the most corners a path has.
+pub const MIN_MASK_POINTS: u64 = 3
+pub const MAX_MASK_POINTS: u64 = 64
+/// Widest border, in pixels of a 1080p picture.
+pub const MAX_BORDER_WIDTH: f32 = 100.0
+/// Most marked frames of one clip, and most points of either kind in one.
+pub const MAX_CUTOUT_MARKS: u64 = 200
+pub const MAX_CUTOUT_POINTS: u64 = 128
+pub const BOX_RADIUS: f32 = 0.25
+/// Oversized titles may extend beyond the canvas; these bounds still reject unbounded allocations.
+pub const MAX_FONT_HEIGHT_RATIO: f32 = 2.0
+pub const MAX_TEXT_WIDTH_RATIO: f32 = 4.0
+/// The most of a text shadow's Blur and Distance, as in CapCut.
+pub const MAX_SHADOW: f32 = 100.0
+/// Letter and line spacing, as shares of the font size.
+pub const MIN_LETTER_SPACING: f32 = -0.5
+pub const MAX_LETTER_SPACING: f32 = 2.0
+pub const MIN_LINE_SPACING: f32 = -0.6
+pub const MAX_LINE_SPACING: f32 = 3.0
+/// How much larger than the text a key word's own line may be.
+pub const MIN_KEY_LINE_SIZE: f32 = 1.0
+pub const MAX_KEY_LINE_SIZE: f32 = 4.0
+
+priv const VERTICAL_MIN_RATIO: f32 = 1.7
+priv const ARROW_HEAD: f32 = 4.0
+priv const ARROW_HEAD_SPREAD: f32 = 0.6
+priv const HEART_POINTS: u64 = 128
+priv const STAR_INNER: f32 = 0.381_966
+priv const MAX_CUTOUT_US: i64 = 172_800_000_000
+
+/// Where Instagram Reels and TikTok draw nothing over a vertical video, in canvas pixels: clear of
+/// the top bar, the like and comment rail on the right and the caption and buttons at the bottom.
+/// Conservative values that suit both apps, from 250 / 180 / 500 / 60 px of 1080×1920.
+@derive(Copy, Eq, Show, nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+pub struct SafeArea { pub left: f32, pub top: f32, pub right: f32, pub bottom: f32 }
+
+/// The widest text centred on the canvas that stays inside.
+pub fn SafeArea.centered_width(a: SafeArea, canvas_width: f32) -> f32 {
+    let center = canvas_width / 2.0
+    2.0 * std.f32.min(center - a.left, a.right - center)
+}
+
+/// Canvas pixels per pixel of a preset on a picture this big.
+pub fn unit_of(width: u32, height: u32) -> f32 { std.num.min(width, height).to_f32() / REFERENCE_SIDE.to_f32() }
+
+/// Canvas pixels per pixel of a preset: 1 on 1080p, 2 on 4K.
+pub fn Canvas.unit(c: Canvas) -> f32 { unit_of(c.width, c.height) }
+
+/// The app interface's free area on vertical videos; other formats have nothing over them.
+pub fn Canvas.safe_area(c: Canvas) -> Option<SafeArea> {
+    let (w, h) = (c.width.to_f32(), c.height.to_f32())
+    if !(h >= w * VERTICAL_MIN_RATIO) { return .None }
+    .Some(SafeArea {
+        left: w * 60.0 / 1080.0,
+        top: h * 250.0 / 1920.0,
+        right: w - w * 180.0 / 1080.0,
+        bottom: h - h * 500.0 / 1920.0,
+    })
+}
+
+/// Where a title belongs: the safe area on vertical videos, else 5% in from every edge.
+pub fn Canvas.title_safe(c: Canvas) -> SafeArea {
+    let (w, h) = (c.width.to_f32(), c.height.to_f32())
+    c.safe_area() ?? SafeArea { left: w * 0.05, top: h * 0.05, right: w * 0.95, bottom: h * 0.95 }
+}
+
+/// A line or an arrow, which is drawn in `stroke_color` only and has no height of its own.
+pub fn ShapeKind.is_line(k: ShapeKind) -> bool { k is .Arrow | .Line }
+
+/// "Rounded rectangle".
+pub fn ShapeKind.name(k: ShapeKind) -> str {
+    match k {
+        .Rectangle => "Rectangle"
+        .RoundedRectangle => "Rounded rectangle"
+        .Ellipse => "Ellipse"
+        .Arrow => "Arrow"
+        .Line => "Line"
+    }
+}
+
+priv fn finite(value: f32, fallback: f32) -> f32 { if value.is_finite() { value } else { fallback } }
+
+/// How a new shape of `kind` looks on `canvas`: red, outlined 12 px of a 1080p picture, without a fill.
+pub fn ShapeStyle.new(kind: ShapeKind, canvas: Canvas) -> ShapeStyle {
+    let unit = canvas.unit()
+    let (width, height): (f32, f32) = match kind {
+        .Rectangle | .RoundedRectangle => (540.0, 360.0)
+        .Ellipse => (480.0, 360.0)
+        .Arrow | .Line => (480.0, 0.0)
+    }
+    ShapeStyle {
+        width: width * unit,
+        height: height * unit,
+        fill: .None,
+        stroke_color: SHAPE_COLOR,
+        stroke_width: 12.0 * unit,
+        radius: if kind is .RoundedRectangle { 0.3 } else { 0.0 },
+    }
+}
+
+/// Values a project file may hold that no edit makes, as from a file that skipped validation, brought within
+/// what the renderer draws.
+pub fn ShapeStyle.bounded(s: ShapeStyle, kind: ShapeKind, canvas: Canvas) -> ShapeStyle {
+    let side = MAX_SHAPE_SIDE * std.num.max(std.num.min(canvas.width, canvas.height), 1).to_f32()
+    let line = kind.is_line()
+    let widest = MAX_SHAPE_STROKE * std.f32.max(canvas.unit(), 1.0)
+    ShapeStyle {
+        width: finite(s.width, 1.0).clamp(1.0, side),
+        height: if line { 0.0 } else { finite(s.height, 1.0).clamp(1.0, side) },
+        fill: if line { .None } else { s.fill.clone() },
+        stroke_color: s.stroke_color.clone(),
+        stroke_width: finite(s.stroke_width, 0.0).clamp(if line { 1.0 } else { 0.0 }, widest),
+        radius: if kind is .RoundedRectangle { finite(s.radius, 0.0).clamp(0.0, 1.0) } else { 0.0 },
+    }
+}
+
+/// The length of an arrow's head and half its width, in the pixels its `length` and `stroke` are in.
+pub fn ShapeStyle.arrow_head(length: f32, stroke: f32) -> (f32, f32) {
+    let head = std.f32.min(ARROW_HEAD * stroke, length * 0.5)
+    (head, head * ARROW_HEAD_SPREAD)
+}
+
+/// The size the shape takes on the canvas before the transform's scale `scale`: a line or an arrow keeps its
+/// thickness and head whatever the scale.
+pub fn ShapeStyle.size(s: ShapeStyle, kind: ShapeKind, scale: f32) -> (f32, f32) {
+    if !kind.is_line() { return (s.width, s.height) }
+    let extent = s.stroke_width
+    if kind is .Arrow { extent = std.f32.max(extent, 2.0 * ShapeStyle.arrow_head(s.width * scale, s.stroke_width).1) }
+    (s.width, extent / std.f32.max(scale, 1e-6))
+}
+
+/// Multiplies the sizes in canvas pixels by `k`, for a canvas `k` times bigger.
+pub fn ShapeStyle.scale_pixels(mut s: ShapeStyle, k: f32) {
+    s.width *= k
+    s.height *= k
+    s.stroke_width *= k
+}
+
+/// One mask alone.
+pub fn Masks.of(mask: Mask) -> Masks { Masks { list: [mask.clone()] } }
+
+/// The same shape doing the same, so only its place, size, turn and feather differ from `other`'s.
+pub fn Mask.same_shape(m: Mask, other: Mask) -> bool {
+    m.kind == other.kind && m.invert == other.invert && m.mode == other.mode && m.points == other.points
+}
+
+/// What a project of a format before 15 can hold.
+fn Mask.is_plain(m: Mask) -> bool { m.kind is .Circle | .Rectangle | .Linear && m.mode is .Add }
+
+/// The shape's corners in `width` × `height`, from (0, 0) to (1, 1), of a heart, star or path; empty for the others,
+/// which are drawn exactly.
+pub fn Mask.outline(m: Mask) -> Vec<XY> {
+    match m.kind {
+        .Heart => {
+            let points: Vec<XY> = []
+            for i in 0..HEART_POINTS {
+                let t = i.to_f32() / HEART_POINTS.to_f32() * std.f32.TAU
+                let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos()
+                let s = t.sin()
+                points.push(XY { x: 16.0 * (s * s * s), y: -y })
+            }
+            fill_box(points)
+        }
+        .Star => {
+            let points: Vec<XY> = []
+            for i in 0u64..10 {
+                let turn = i.to_f32() * std.f32.PI / 5.0
+                let reach: f32 = if i % 2 == 0 { 1.0 } else { STAR_INNER }
+                points.push(XY { x: turn.sin() * reach, y: -turn.cos() * reach })
+            }
+            fill_box(points)
+        }
+        .Path => m.points.clone()
+        .Circle | .Rectangle | .Linear | .Mirror => []
+    }
+}
+
+/// The points moved and stretched so they reach every side of a box from (0, 0) to (1, 1).
+priv fn fill_box(points: Vec<XY>) -> Vec<XY> {
+    let (left, right) = (std.f32.MAX, std.f32.MIN)
+    let (top, bottom) = (std.f32.MAX, std.f32.MIN)
+    for p in points {
+        left = std.f32.min(left, p.x)
+        right = std.f32.max(right, p.x)
+        top = std.f32.min(top, p.y)
+        bottom = std.f32.max(bottom, p.y)
+    }
+    [XY { x: (p.x - left) / (right - left), y: (p.y - top) / (bottom - top) } for p in points]
+}
+
+/// The same mask on the picture mirrored by `flips`: it stays on the same part of the picture and turns the other
+/// way. A top-bottom flip is a left-right one turned half round, and only a path has sides to swap left to right.
+/// Flipped twice, it shows as before.
+pub fn Mask.flipped(move m: Mask, flips: Flips) -> Mask {
+    let mirrored = flips.horizontal != flips.vertical
+    let rotation = if mirrored { -m.rotation } else { m.rotation }
+    let turns = m.kind is .Linear | .Heart | .Star | .Path
+    if flips.horizontal { m.x = -m.x }
+    if flips.vertical { m.y = -m.y }
+    m.rotation = if flips.vertical && turns { rotation + 180.0 } else { rotation }
+    if mirrored { for p in mut m.points { p.x = 1.0 - p.x } }
+    m
+}
+
+/// The part left visible as left, top, right and bottom edges in 0..1.
+pub fn Crop.visible(crop: Option<Crop>) -> [f32; 4] {
+    let c = crop ?? Crop { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
+    [c.left, c.top, 1.0 - c.right, 1.0 - c.bottom]
+}
+
+/// The same crop on the picture mirrored by `flips`; flipping twice gives it back.
+pub fn Crop.flipped(c: Crop, flips: Flips) -> Crop {
+    let (left, right) = if flips.horizontal { (c.right, c.left) } else { (c.left, c.right) }
+    let (top, bottom) = if flips.vertical { (c.bottom, c.top) } else { (c.top, c.bottom) }
+    Crop { left, top, right, bottom }
+}
+
+/// The same place with the crop and the masks on the picture mirrored by `flips`, as the clip's box shows them.
+pub fn Transform.flipped(move t: Transform, flips: Flips) -> Transform {
+    if !flips.horizontal && !flips.vertical { return t }
+    if t.crop is .Some(crop) { t.crop = .Some(crop.flipped(flips)) }
+    let masks = std.mem.take(mut t.masks.list)
+    for mask in move masks { t.masks.list.push(mask.flipped(flips)) }
+    t
+}
+
+/// Whether every mark lies in the picture and they are in order, with the object in one at least.
+pub fn Cutout.valid(c: Cutout) -> bool {
+    let .Object { marks, .. } = c else { return true }
+    if marks.is_empty() || marks.len() > MAX_CUTOUT_MARKS { return false }
+    let marked = false
+    for i in 0..marks.len() {
+        let m = marks[i]
+        if !m.add.is_empty() { marked = true }
+        if i > 0 && marks[i - 1].at_us >= m.at_us { return false }
+        if m.at_us < 0 || m.at_us > MAX_CUTOUT_US { return false }
+        if std.num.max(m.add.len(), m.remove.len()) > MAX_CUTOUT_POINTS { return false }
+        if m.add.is_empty() && m.remove.is_empty() { return false }
+        for p in m.add { if !inside(p) { return false } }
+        for p in m.remove { if !inside(p) { return false } }
+    }
+    marked
+}
+
+priv fn inside(p: XY) -> bool { p.x >= 0.0 && p.x <= 1.0 && p.y >= 0.0 && p.y <= 1.0 }
+
+/// How far right and down it falls and how far its edge softens, in the pixels of text `font_size` high.
+pub fn TextShadow.in_pixels(s: TextShadow, font_size: f32) -> ((f32, f32), f32) {
+    let (distance, blur) = (shadow_share(s.distance) * font_size, shadow_share(s.blur) * font_size / 2.0)
+    let angle = if s.angle.is_finite() { to_radians(s.angle) } else { 0.0 }
+    ((angle.cos() * distance, -angle.sin() * distance), blur)
+}
+
+priv fn shadow_share(value: f32) -> f32 { if value.is_finite() { value.clamp(0.0, MAX_SHADOW) / 100.0 } else { 0.0 } }
+
+fn to_radians(degrees: f32) -> f32 { degrees * (std.f32.PI / 180.0) }
+
+/// `degrees` as the same direction from -180 to 180.
+pub fn wrap_degrees(degrees: f32) -> f32 { (degrees + 180.0).rem_euclid(360.0) - 180.0 }
+
+/// Outlines may be as wide as the text is tall, and up to the inspector's 20 px of a 1080p picture on any size;
+/// `unit` is the picture's `unit_of`, never below 1 so a smaller picture keeps the 20 px.
+pub fn max_stroke_width(font_size: f32, unit: f32) -> f32 { std.f32.max(font_size, 20.0 * std.f32.max(unit, 1.0)) }
+
+fn TextStyle.needs_format_18(s: TextStyle) -> bool {
+    s.arrive_from is .Some(_) || (s.keywords is .Some(k) && k.line is .Some(_))
+}
+
+/// The style of a key word on a line of its own.
+pub fn TextStyle.key_line(s: TextStyle) -> Option<TextStyle> {
+    let .Some(keywords) = s.keywords else { return .None }
+    let .Some(line) = keywords.line else { return .None }
+    let size = finite(line.size, 1.0).clamp(MIN_KEY_LINE_SIZE, MAX_KEY_LINE_SIZE)
+    .Some(TextStyle {
+        font_size: s.font_size * size, font_weight: if line.weight is .Some(_) { line.weight } else { s.font_weight }, max_lines: .Some(1),
+        letter_case: if line.upper { .Upper } else { s.letter_case },
+        ..s.clone()
+    })
+}
+
+/// How far the room's light is turned down.
+pub fn Background.dim(b: Background) -> f32 {
+    if b is .Blur { dim, .. } { finite(dim, 0.0).clamp(0.0, 1.0) } else { 0.0 }
+}
+
+pub fn TextStyle.weight(s: TextStyle) -> u16 { s.font_weight ?? if s.bold { 700 } else { 400 } }
+
+/// Multiplies the sizes in canvas pixels by `k`, for a canvas `k` times bigger.
+pub fn TextStyle.scale_pixels(mut s: TextStyle, k: f32) {
+    s.font_size *= k
+    s.stroke_width *= k
+    if s.max_width is .Some(width) { s.max_width = .Some(width * k) }
+}
+
+/// Older project files can bypass session validation when rendered by the CLI.
+pub fn TextStyle.bounded(s: TextStyle, canvas: Canvas) -> TextStyle {
+    let style = s.clone()
+    let tallest = MAX_FONT_HEIGHT_RATIO * std.num.max(canvas.height, 1).to_f32()
+    style.font_size = finite(style.font_size, 1.0).clamp(1.0, tallest)
+    style.stroke_width = finite(style.stroke_width, 0.0).clamp(0.0, max_stroke_width(style.font_size, canvas.unit()))
+    if style.max_width is .Some(width) {
+        let widest = MAX_TEXT_WIDTH_RATIO * std.num.max(canvas.width, 1).to_f32()
+        style.max_width = .Some(finite(width, canvas.width.to_f32() * 0.9).clamp(1.0, widest))
+    }
+    style.letter_spacing = finite(style.letter_spacing, 0.0).clamp(MIN_LETTER_SPACING, MAX_LETTER_SPACING)
+    style.line_spacing = finite(style.line_spacing, 0.0).clamp(MIN_LINE_SPACING, MAX_LINE_SPACING)
+    style.box_radius = finite(style.box_radius, BOX_RADIUS).clamp(0.0, 1.0)
+    if style.shadow is .Some(shadow) {
+        style.shadow = .Some(TextShadow {
+            color: shadow.color.clone(),
+            opacity: finite(shadow.opacity, 0.0).clamp(0.0, 1.0),
+            blur: finite(shadow.blur, 0.0).clamp(0.0, MAX_SHADOW),
+            distance: finite(shadow.distance, 0.0).clamp(0.0, MAX_SHADOW),
+            angle: wrap_degrees(finite(shadow.angle, 0.0)),
+        })
+    }
+    style
+}
+
+/// Parses `#rgb`, `#rrggbb` or `#rrggbbaa` into straight RGBA in 0..1. Anything else,
+/// including text with non-hex characters, is opaque white.
+pub fn parse_color(s: str) -> [f32; 4] {
+    let white: [f32; 4] = [1.0, 1.0, 1.0, 1.0]
+    let hex = trimmed(s)
+    let at: u64 = 0
+    while at < hex.len() && hex.byte(at) == '#' { at += 1 }
+    let digits: Vec<u8> = []
+    for i in at..hex.len() {
+        let .Some(digit) = hex_digit(hex.byte(i)) else { return white }
+        digits.push(digit)
+    }
+    let channels: [u8; 4] = match digits.len() {
+        3 => [digits[0] * 17, digits[1] * 17, digits[2] * 17, 255]
+        6 => [pair(digits, 0), pair(digits, 2), pair(digits, 4), 255]
+        8 => [pair(digits, 0), pair(digits, 2), pair(digits, 4), pair(digits, 6)]
+        _ => return white
+    }
+    [
+        channels[0].to_f32() / 255.0,
+        channels[1].to_f32() / 255.0,
+        channels[2].to_f32() / 255.0,
+        channels[3].to_f32() / 255.0,
+    ]
+}
+
+priv fn pair(digits: Vec<u8>, i: u64) -> u8 { digits[i] * 16 + digits[i + 1] }
+
+priv fn hex_digit(c: u8) -> Option<u8> {
+    if c >= '0' && c <= '9' { return .Some(c - '0') }
+    if c >= 'a' && c <= 'f' { return .Some(c - 'a' + 10) }
+    if c >= 'A' && c <= 'F' { return .Some(c - 'A' + 10) }
+    .None
+}

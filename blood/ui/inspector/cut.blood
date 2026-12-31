@@ -1,0 +1,26 @@
+/// The cut selected on the timeline: the transition on it, its length and taking it off.
+namespace nz.ui.inspector.cut
+
+pub fn section(e: nz.ui.Editor, p: nz.model.Project, clip_id: str, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(cut) = nz.ui.transitions.cut_of(p, clip_id) else { return }
+    let on = nz.ui.transitions.on_cut(p, clip_id)
+    let title = if on is .Some(t) { nz.ui.transitions.label(t) } else { "Cut" }
+    let at = nz.ui.time.format_time(cut.at_us)
+    nz.ui.inspector.header.draw_header(mut u, nz.ui.inspector.header.Facts { icon: nz.ui.icons.BLEND, title, detail: "${if on is .Some(_) { "Transition · " } else { "" }}cut at $at" }) { mut _u => }
+    u.col("under", w: .Fill, h: .Fill, dim: if e.lock() is .Some(_) { 0.4 } else { 1.0 }) { mut u =>
+        u.scroll("cut", nz.ui.inspector.BODY, true) { mut u =>
+            u.locked("settings", e.lock(), nz.ui.kit.Lay { w: .Fill }) { mut u =>
+                u.section("transition", "") { mut u =>
+                    if on is .Some(t) {
+                        if t.look is .Some(_) { for i in e.screens.effect_issues.issues { if i.transition && i.clip_ids.contains(clip_id) { nz.ui.inspector.issue.row(mut u, i, nz.ui.inspector.issue.ways(e, i)) } } }
+                        nz.ui.panel.transitions.length(e, mut u, clip_id, t.duration_us, nz.ui.panel.transitions.most_us(p, clip_id))
+                        u.button("remove-transition", "Remove transition", .Do(.Delete), w: .Fill, look: .Danger, icon: .Some(nz.ui.icons.TRASH_2), icon_size: 14.0, tip: e.keys.with("Remove transition", .Delete))
+                    } else {
+                        u.label("This cut has no transition.", size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+                        u.button("choose-transition", "Choose a transition", .Do(.OpenLibrary { tab: .Transitions }), w: .Fill, icon: .Some(nz.ui.icons.BLEND), icon_size: 14.0)
+                    }
+                }
+            }
+        }
+    }
+}

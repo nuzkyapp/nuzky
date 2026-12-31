@@ -1,0 +1,239 @@
+/// Fonts, line layout and glyphs, and the pictures of titles and captions.
+namespace nz.text
+
+/// Text without a chosen font, or with one this computer lacks, is drawn in this family.
+pub const DEFAULT_FAMILY: str = "Inter"
+
+/// A family and one of its files, as `assets/fonts/manifest.json` has them.
+@derive(Eq, Show) pub struct FontFace { pub family: str, pub file: str, pub weight: str }
+
+/// The bundled fonts for text, in the order of `native/fonts.c`.
+pub fn manifest() -> Vec<FontFace> {
+    [
+        FontFace { family: "Anton", file: "anton/Anton-Regular.ttf", weight: "400" }
+        FontFace { family: "Bebas Neue", file: "bebasneue/BebasNeue-Regular.ttf", weight: "400" }
+        FontFace { family: "Inter", file: "inter/Inter[opsz,wght].ttf", weight: "100 900" }
+        FontFace { family: "Lexend", file: "lexend/Lexend[wght].ttf", weight: "100 900" }
+        FontFace { family: "Literata", file: "literata/Literata[wght].ttf", weight: "200 900" }
+        FontFace { family: "Literata Display", file: "literata/LiterataDisplay[wght].ttf", weight: "200 900" }
+        FontFace { family: "Montserrat", file: "montserrat/Montserrat[wght].ttf", weight: "100 900" }
+        FontFace { family: "Oswald", file: "oswald/Oswald[wght].ttf", weight: "200 700" }
+        FontFace { family: "Poppins", file: "poppins/Poppins-Regular.ttf", weight: "400" }
+        FontFace { family: "Poppins", file: "poppins/Poppins-Bold.ttf", weight: "700" }
+        FontFace { family: "Roboto", file: "roboto/Roboto[wdth,wght].ttf", weight: "100 900" }
+    ]
+}
+
+/// Sorted, each once.
+pub fn bundled_families() -> Vec<str> { sorted([f.family.clone() for f in manifest()]) }
+
+priv fn sorted(move names: Vec<str>) -> Vec<str> {
+    names.sort()
+    names.dedup()
+    names
+}
+
+/// The families a font file holds; none when it is no font that can be drawn.
+pub fn families_in(data: [u8]) -> Vec<str> {
+    let out: Vec<str> = []
+    for index in 0..face_count({ (at: u64, len: u64) -> Option<Vec<u8>> => slice(data, at, len) }) {
+        let tables = records({ (at: u64, len: u64) -> Option<Vec<u8>> => slice(data, at, len) }, index) ?? break
+        let face = face_of(table(data, tables, "name"), table(data, tables, "OS/2"), .None, .None, 0, index) ?? continue
+        for family in face.families { out.push(family.clone()) }
+    }
+    out
+}
+
+priv fn slice(data: [u8], at: u64, len: u64) -> Option<Vec<u8>> {
+    if at > data.len || len > data.len - at { return .None }
+    .Some(data[at..at + len].to_vec())
+}
+
+priv fn table(data: [u8], tables: [Record], name: str) -> Option<Vec<u8>> {
+    let r = record(tables, tag(name))?
+    slice(data, r.offset.to_u64(), r.len.to_u64())
+}
+
+/// The weight in `ranges` nearest `wanted`, the heavier of two as near.
+pub fn nearest_weight(ranges: [(u16, u16)], wanted: u16) -> u16 {
+    let best: Option<u16> = .None
+    for r in ranges {
+        let weight = std.num.clamp(wanted, r.0, r.1)
+        if best is .Some(b) {
+            let (now, before) = (apart(weight, wanted), apart(b, wanted))
+            if now > before || (now == before && weight <= b) { continue }
+        }
+        best = .Some(weight)
+    }
+    best ?? wanted
+}
+
+priv fn apart(a: u16, b: u16) -> u16 { if a > b { a - b } else { b - a } }
+
+/// Which picture of a glyph: its font and number, the bits of its size, how far into a pixel it starts in quarters, and
+/// its weight.
+@derive(Copy, Eq, Hash, Show) pub struct GlyphKey { pub font: u32, pub id: u16, pub size_bits: u32, pub x_quarter: u8, pub weight: u16 }
+
+/// The key of a glyph with its pen at `x`, and the whole pixel its picture goes to. The borders of the quarters are at
+/// an eighth.
+pub fn GlyphKey.at(font: u32, id: u16, weight: u16, size: f32, x: f32) -> (GlyphKey, i32) {
+    let whole = std.num.clamp(x.to_i32(), std.i32.MIN + 1, std.i32.MAX - 1)
+    let rest = x - whole.to_f32()
+    if x < 0.0 && rest <= -0.125 {
+        whole = whole - 1
+        rest = if rest > -0.375 { 0.75 } else if rest > -0.625 { 0.5 } else if rest > -0.875 { 0.25 } else { 0.0 }
+    }
+    let quarter: u8 = if rest < 0.125 { 0 } else if rest < 0.375 { 1 } else if rest < 0.625 { 2 } else if rest < 0.875 { 3 } else { 4 }
+    let key = GlyphKey { font, id, size_bits: size.to_bits(), x_quarter: quarter & 3, weight }
+    (key, if quarter == 4 { whole + 1 } else { whole })
+}
+
+priv const MAX_GLYPH_CACHE_BYTES: u64 = 32 * 1024 * 1024
+priv const MAX_MATCHES: u64 = 256
+
+/// A font database with its shapers, scalers and drawn glyphs. One thread at a time.
+pub linear struct Fonts {
+    priv library: Library
+    priv db: Database
+    priv locale: str
+    /// Faces opened at a weight, by the number of the face and the weight; `None` for one that cannot be.
+    priv opened: Map<(u32, u16), Option<u64>> = Map.new()
+    priv open: Vec<Open> = []
+    priv matches: Map<(str, u16), Vec<Match>> = Map.new()
+    priv ranges: Map<str, Vec<(u16, u16)>> = Map.new()
+    priv glyphs: Map<GlyphKey, Option<GlyphImage>> = Map.new()
+    priv glyph_bytes: u64 = 0
+}
+
+/// Only the bundled fonts, so text lays out the same on every computer.
+pub fn Fonts.bundled() -> Fonts needs { Type } { fonts(Database {}, "en-US") }
+
+/// The installed fonts, those in the folder `added`, and the bundled ones in place of any installed copy. `locale` is
+/// the person's language, such as `zh-TW`.
+pub fn Fonts.installed(added: Option<str>, locale: str) -> Fonts needs { Type, std.sys.Fs, nz.sys.Vars } {
+    let db = Database {}
+    db.load_installed()
+    if added is .Some(dir) {
+        let seen: Set<str> = Set.new()
+        db.load_dir(dir, mut seen)
+    }
+    fonts(move db, locale)
+}
+
+priv fn fonts(move db: Database, locale: str) -> Fonts needs { Type } {
+    let bundled = bundled_families()
+    for id in db.ids() {
+        if db.has_family(id, EMOJI_FAMILY) || bundled.find_index({ family => db.has_family(id, family) }).is_some() { db.remove(id) }
+    }
+    let emoji = manifest().len().to_u32()
+    for font in 0..emoji { let _ = db.load_bundled(font) }
+    for id in db.load_bundled(emoji) { db.repeat_at_every_weight(id) }
+    Fonts { library: Type.library_open(), db, locale: locale.clone() }
+}
+
+fn Database.load_bundled(mut db: Database, font: u32) -> Vec<u32> needs { Type } {
+    let blob = Type.blob_bundled(font)
+    let ids = db.load(.Bundled { font }, blob)
+    Type.blob_close(blob)
+    ids
+}
+
+fn Database.repeat_at_every_weight(mut db: Database, id: u32) {
+    let .Some(regular) = db.face(id) else { return }
+    let face = regular.to_owned()
+    for hundreds in 1..=9u32 {
+        if hundreds * 100 != face.weight { let _ = db.add(Face { weight: hundreds * 100, ..face.clone() }) }
+    }
+}
+
+pub fn Fonts.close(move f: Fonts) needs { Type } {
+    let Fonts { library, open, .. } = move f
+    for o in open { o.close() }
+    let _ = Type.library_close(library)
+}
+
+/// Every family there is, sorted, each once.
+pub fn Fonts.families(f: Fonts) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in f.db.ids() {
+        if f.db.face(id) is .Some(face) { for family in face.families { out.push(family.clone()) } }
+    }
+    sorted(move out)
+}
+
+/// Whether there is a font with exactly this name.
+pub fn Fonts.has_family(f: Fonts, family: str) -> bool { f.db.ids().find_index({ id => f.db.has_family(id, family) }).is_some() }
+
+/// The first name of a font, as the ones in [[Fonts.families]].
+pub fn Fonts.family_of(f: Fonts, font: u32) -> str {
+    if f.db.face(font) is .Some(face) { face.families[0].clone() } else { "" }
+}
+
+/// The weights the family has as ranges: one weight for a plain font, those of a variable one. Upright faces count when
+/// there are any.
+pub fn Fonts.weight_ranges(mut f: Fonts, family: str) -> Vec<(u16, u16)> {
+    if f.ranges.get_view_str(family) is .Some(known) { return known.to_owned() }
+    let ranges = f.db.weight_ranges(family)
+    f.ranges.insert(family.clone(), ranges.clone())
+    ranges
+}
+
+/// The height of capitals as a share of the size, when the font says.
+pub fn Fonts.cap_height(mut f: Fonts, font: u32, weight: u16) -> Option<f32> needs { Type } {
+    f.open[f.open_face(font, weight)?].cap_height
+}
+
+/// The ascent, and the descent below the baseline, as shares of the size.
+pub fn Fonts.line_metrics(mut f: Fonts, font: u32, weight: u16) -> Option<(f32, f32)> needs { Type } {
+    let at = f.open_face(font, weight)?
+    .Some((f.open[at].ascent, f.open[at].descent))
+}
+
+/// The picture of a glyph; `None` when its font has none. Pictures are kept, up to 32 MiB of them.
+pub fn Fonts.glyph(mut f: Fonts, key: GlyphKey) -> Option<view GlyphImage> from { f } needs { Type } {
+    if !f.glyphs.contains(key) {
+        let drawn = f.draw(key)
+        if f.glyph_bytes > MAX_GLYPH_CACHE_BYTES {
+            f.glyphs.clear()
+            f.glyph_bytes = 0
+        }
+        if drawn is .Some(image) { f.glyph_bytes = f.glyph_bytes + image.data.len() }
+        f.glyphs.insert(key, move drawn)
+    }
+    let .Some(kept) = f.glyphs.get_view(key) else { return .None }
+    if kept is .Some(image) { .Some(image) } else { .None }
+}
+
+/// The outline of a glyph in pixels with y up, the layers of a coloured one after each other; empty when it has none.
+pub fn Fonts.outline(mut f: Fonts, key: GlyphKey) -> Vec<Seg> needs { Type } {
+    let at = f.open_face(key.font, key.weight) ?? return []
+    let size = std.f32.from_bits(key.size_bits)
+    if f.open[at].outline(f.library, key.id.to_u32(), size) is .Some(path) { return path.clone() }
+    let out: Vec<Seg> = []
+    if f.open[at].layer_outlines(f.library, key.id.to_u32(), size) is .Some(layered) {
+        for path in layered.0 { for seg in path { out.push(seg) } }
+    }
+    out
+}
+
+priv fn Fonts.draw(mut f: Fonts, key: GlyphKey) -> Option<GlyphImage> needs { Type } {
+    let at = f.open_face(key.font, key.weight)?
+    let size = std.f32.from_bits(key.size_bits)
+    let (glyph, x) = (key.id.to_u32(), key.x_quarter.to_f32() / 4.0)
+    if f.open[at].layer_outlines(f.library, glyph, size) is .Some(layered) { return paint_layers(layered.0, layered.1, x) }
+    if f.open[at].strikes is .Some(strikes) {
+        if strikes.picture(f.open[at].blob, glyph, size) is .Some(picture) { return .Some(picture.clone()) }
+    }
+    fill(f.open[at].outline(f.library, glyph, size)?, x)
+}
+
+fn Fonts.open_face(mut f: Fonts, font: u32, weight: u16) -> Option<u64> needs { Type } {
+    if f.opened.lookup((font, weight)) is .Some(known) { return known }
+    let at: Option<u64> = .None
+    if f.db.open(font, weight.to_u32()) is .Some(o) {
+        at = .Some(f.open.len())
+        f.open.push(move o)
+    }
+    f.opened.insert((font, weight), at)
+    at
+}

@@ -1,0 +1,287 @@
+/// How fast a clip plays: one speed, or a ramp whose points are dragged on a curve, forwards or backwards.
+namespace nz.ui.inspector.speed
+
+/// `point`: the point of the ramp whose speed the slider under the curve sets.
+pub struct State {
+    point: u64 = 1
+    /// The key of the curve's edits still on their way.
+    key: str = ""
+}
+
+pub enum Msg {
+    Steady { clip_id: str }
+    /// Puts the shape on: the first when None, for a clip without a ramp.
+    Shape { clip_id: str, index: Option<u64> }
+    Preset { clip_id: str, speed: f32 }
+    Speed { clip_id: str, log: f64 }
+    /// The chosen point of the ramp.
+    PointSpeed { clip_id: str, log: f64 }
+    Choose { point: u64 }
+    /// The same by a press on it, which brings the curve the keyboard.
+    Take { point: u64 }
+    /// The curve's points, as a drag, a key or a click leaves them; `key` joins the steps of one drag.
+    Points { clip_id: str, points: Vec<nz.model.SpeedPoint>, chosen: u64, key: str }
+    Double { clip_id: str, x: f32, y: f32, w: f32 }
+}
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorSpeed(m)) }
+
+const LN10: f64 = 2.302585092994046
+fn log10(v: f64) -> f64 { std.f64.ln(v) / LN10 }
+fn from_log(v: f64) -> f64 { std.f64.pow(10.0, v) }
+fn said(v: f64) -> str { nz.ui.numbers.fixed(from_log(v), 2) }
+fn read(text: str) -> f64 {
+    let v = nz.ui.numbers.parse(text.replace("×", ""))
+    if std.f64.is_finite(v) && v > 0.0 { log10(v) } else { std.f64.NAN }
+}
+
+/// The range of a speed's slider, logarithmic so that 0.1× to 1× gets as much travel as 1× to 10×.
+pub fn range() -> nz.ui.kit.Range {
+    nz.ui.kit.Range { min: log10(nz.model.retime.MIN_SPEED.to_f64()), max: log10(nz.model.retime.MAX_SPEED.to_f64()), step: 0.01, unit: "×", format: .Some(said), parse: .Some(read) }
+}
+/// Where a speed stands on that slider, and the speed at a place on it, to hundredths.
+pub fn on_slider(speed: f64) -> f64 { log10(speed) }
+pub fn speed_at(log: f64) -> f32 { (nz.ui.time.round(from_log(log) * 100.0).to_f64() / 100.0).to_f32() }
+
+/// What the curve draws: the points still on their way to the project, or those of the clip.
+fn points_of(e: nz.ui.Editor, id: str, m: nz.model.MediaClip) -> Vec<nz.model.SpeedPoint> {
+    let kept = e.typed(e.screens.inspector_speed.key, "")
+    if kept == "" { return m.ramp.clone() }
+    let out: Vec<nz.model.SpeedPoint> = []
+    for part in kept.split(";") {
+        let two = part.split(",")
+        if two.len() == 2 { out.push(nz.model.SpeedPoint { at: number(two[0]), speed: number(two[1]) }) }
+    }
+    out
+}
+fn number(t: str) -> f32 { (std.num.parse_f64(t) catch { std.Malformed { .. } => 0.0 }).to_f32() }
+fn written(points: [nz.model.SpeedPoint]) -> str { std.text.join(["${nz.ui.numbers.short(p.at.to_f64(), 6)},${nz.ui.numbers.short(p.speed.to_f64(), 6)}" for p in points], ";") }
+
+pub fn section(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, m: nz.model.MediaClip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let id = c.id.clone()
+    let sound = p.clip_asset(c) is .Some(a) && a.has_audio
+    let ramp = points_of(e, id, m)
+    let ramped = !m.ramp.is_empty()
+    u.section("speed-section", "Speed") { mut u =>
+        u.segments("speed-mode", "Speed mode", if ramped { "ramp" } else { "steady" }, [
+            nz.ui.kit.Opt { id: "steady", label: "Steady", tip: "One speed for the whole clip" },
+            nz.ui.kit.Opt { id: "ramp", label: "Ramp", tip: "The speed changes smoothly along the clip" },
+        ]) { to => if to == "steady" { me(.Steady { clip_id: id.clone() }) } else if ramped { .Do(.Nothing) } else { me(.Shape { clip_id: id.clone(), index: .None }) } }
+        let back: Option<bool> = .Some(!m.reverse)
+        u.toggle_row("reverse", "Play backwards", m.reverse, nz.ui.inspector.set(id, nz.ui.changed.Changed { reverse: back }))
+        if ramped { ramp_controls(e, id, ramp, mut u) } else { steady(e, id, m, mut u) }
+        u.col("lengths", w: .Fill, gap: 8.0) { mut u =>
+            for (name, us) in [("Duration", c.duration_us), ("Source used", nz.ui.time.round(c.duration_us.to_f64() * m.speed.to_f64()))] {
+                u.row(name, w: .Fill, gap: 8.0, justify: .Between) { mut u =>
+                    u.label(name, line: 16.0, ink: nz.ui.kit.MUTED)
+                    u.label(nz.ui.time.format_duration(us), line: 16.0, tabular: true)
+                }
+            }
+        }
+        if sound && !ramped && m.speed != 1.0 {
+            let keep: Option<bool> = .Some(!m.keep_pitch)
+            let off: Option<str> = if m.reverse { .Some("Keep pitch works when the clip plays forwards.") } else { .None }
+            u.toggle_row("keep-pitch", "Keep pitch", m.keep_pitch && !m.reverse, nz.ui.inspector.set(id, nz.ui.changed.Changed { keep_pitch: keep }), nz.ui.kit.CheckSpec { off, tip: "The voice sounds as high as at 1×. Off, it gets higher when faster and lower when slower." })
+        }
+        if sound && (ramped || m.reverse) {
+            let lines: Vec<str> = []
+            if ramped { lines.push("On a ramp the pitch rises and falls with the speed.") }
+            if m.reverse { lines.push("Played backwards, the sound is reversed too.") }
+            u.label(std.text.join(lines, " "), size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+        }
+    }
+}
+
+fn steady(e: nz.ui.Editor, id: str, m: nz.model.MediaClip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let chosen = ""
+    for s in nz.ui.presets.SPEED_PRESETS { if std.f64.abs(s.to_f64() - m.speed.to_f64()) < 0.005 { chosen = nz.ui.numbers.short(s.to_f64(), 2) } }
+    let options: Vec<nz.ui.kit.Opt> = []
+    for s in nz.ui.presets.SPEED_PRESETS { let name = nz.ui.numbers.short(s.to_f64(), 2); options.push(nz.ui.kit.opt(name, "$name×")) }
+    u.segments("speed-presets", "Speed presets", chosen, options) { to => me(.Preset { clip_id: id.clone(), speed: number(to) }) }
+    u.slider("speed", "Speed", e.dragged("$id:speed", on_slider(m.speed.to_f64())), range(), nz.ui.kit.RowSpec {}) { v => me(.Speed { clip_id: id.clone(), log: v }) }
+}
+
+const SHAPE_H: f32 = 36.0
+
+fn ramp_controls(e: nz.ui.Editor, id: str, ramp: Vec<nz.model.SpeedPoint>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let presets = nz.ui.presets.ramp_presets()
+    u.col("ramp-shapes", w: .Fill, gap: 12.0) { mut u =>
+        let w = (u.room() - 16.0) / 3.0
+        if w > 0.0 {
+            for r in 0..2u64 {
+                u.row("row$r", gap: 8.0) { mut u =>
+                    for k in 0..3u64 {
+                        let i = r * 3 + k
+                        let (name, points) = (presets[i].0.clone(), presets[i].1.clone())
+                        u.tile("ramp-$i", name, nz.ui.ramp.same_points(ramp, points), w, me(.Shape { clip_id: id.clone(), index: .Some(i) }), nz.ui.kit.TileSpec<nz.ui.Msg> { short: true }) { mut u => shape(points, w, mut u) }
+                    }
+                }
+            }
+        }
+    }
+    let chosen = std.num.min(e.screens.inspector_speed.point, ramp.len() - 1)
+    curve(id, ramp, chosen, mut u)
+    let v = on_slider(ramp[chosen].speed.to_f64())
+    u.slider("point-speed", nz.ui.ramp.point_name(ramp, chosen), v, range(), nz.ui.kit.RowSpec { name: "Speed at the chosen point" }) { v => me(.PointSpeed { clip_id: id.clone(), log: v }) }
+}
+
+/// A preset's shape in its tile, clear of the chosen tile's check in the top right corner.
+fn shape(points: Vec<nz.model.SpeedPoint>, tile_w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let (w, h) = (tile_w - 2.0, SHAPE_H - 2.0)
+    let ink = u.paint_ink(nz.ui.kit.FG.fade(0.8))
+    let line = nz.ui.ramp.ramp_line(points, 40)
+    u.canvas("line", w, h) { mut p =>
+        let last: Option<ui.canvas.Pt> = .None
+        for (x, speed) in line {
+            let to = ui.canvas.Pt.new(8.0 + x.to_f32() * (w - 32.0), (4.0 + (1.0 - nz.ui.ramp.speed_share(speed).to_f32()) * 28.0) / 36.0 * h)
+            if last is .Some(from) { p.line(from, to, ui.canvas.StrokeStyle { width: 1.5, ink }) }
+            last = .Some(to)
+        }
+    }
+}
+
+const H: f32 = 112.0
+/// Room above 10× and below 0.1×, so a point there stays whole.
+const PAD: f32 = 8.0
+/// The scale has a column of its own at the left, so the first point never covers a label.
+const LEFT: f32 = 32.0
+const RIGHT: f32 = 8.0
+fn to_y(speed: f64) -> f32 { PAD + (1.0 - nz.ui.ramp.speed_share(speed).to_f32()) * (H - 2.0 * PAD) }
+fn from_y(y: f32) -> f64 { nz.ui.ramp.speed_of_share((1.0 - (y - PAD) / (H - 2.0 * PAD)).to_f64()) }
+fn times(speed: f64) -> str { "${nz.ui.numbers.short(speed, 2)}×" }
+
+fn sent(id: str, move points: Vec<nz.model.SpeedPoint>, chosen: u64, key: str) -> nz.ui.Msg { me(.Points { clip_id: id.clone(), points: move points, chosen, key: key.clone() }) }
+
+/// The speed along the clip on a logarithmic scale, its points draggable: a double click adds one, Delete removes the chosen
+/// one. By keyboard ← and → choose a point, ↑ and ↓ change its speed, Shift with ← or → moves it and Enter adds one after it.
+fn curve(id: str, points: Vec<nz.model.SpeedPoint>, chosen: u64, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let last = points.len() - 1
+    let at = points[chosen]
+    let place = if chosen == 0 { "start" } else if chosen == last { "end" } else { "${nz.ui.inspector.whole(at.at.to_f64() * 100.0)} %" }
+    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [
+        nz.ui.kit.on_key(.Left, me(.Choose { point: if chosen > 0 { chosen - 1 } else { 0 } })),
+        nz.ui.kit.on_key(.Right, me(.Choose { point: std.num.min(last, chosen + 1) })),
+        nz.ui.kit.on_shift(.Left, sent(id, nz.ui.ramp.move_point(points, chosen, at.at.to_f64() - 0.01, at.speed.to_f64()), chosen, "left:$chosen")),
+        nz.ui.kit.on_shift(.Right, sent(id, nz.ui.ramp.move_point(points, chosen, at.at.to_f64() + 0.01, at.speed.to_f64()), chosen, "right:$chosen")),
+        nz.ui.kit.on_key(.Up, sent(id, nz.ui.ramp.move_point(points, chosen, at.at.to_f64(), at.speed.to_f64() * 1.05), chosen, "up:$chosen")),
+        nz.ui.kit.on_key(.Down, sent(id, nz.ui.ramp.move_point(points, chosen, at.at.to_f64(), at.speed.to_f64() / 1.05), chosen, "down:$chosen")),
+    ]
+    let fewer: nz.ui.Msg = if nz.ui.ramp.remove_point(points, chosen) is .Some(left) { sent(id, left, chosen - 1, "") } else { .Do(.Nothing) }
+    keys.push(nz.ui.kit.on_key(.Delete, fewer.clone()))
+    keys.push(nz.ui.kit.on_key(.Backspace, move fewer))
+    keys.push(nz.ui.kit.on_key(.Enter, if nz.ui.ramp.add_point(points, nz.ui.ramp.beside_point(points, chosen)) is .Some(more) { sent(id, more.0.clone(), more.1, "") } else { .Do(.Nothing) }))
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { keys: move keys, tip: "Drag a point; double-click adds one, Delete removes it", ring_radius: .Some(8.0) }
+    u.locked_look("ramp-box", w: .Fill) { mut u =>
+        let w = u.room()
+        u.press("ramp-curve", "Speed ramp, ${points.len()} points; point ${chosen + 1} at $place, ${times(at.speed.to_f64())}", nz.ui.kit.Lay { w: .Fill, h: .Px(H), radius: 8.0, fill: nz.ui.kit.white(0.035) }, move how, .Do(.Nothing)) { mut u =>
+            u.stack("plot", w: .Fill, h: .Px(H)) { mut u => if w > 0.0 { plot(id, points, chosen, w, mut u) } }
+        }
+        u.on_double { x, y, _ => me(.Double { clip_id: id.clone(), x, y, w }) }
+    }
+}
+
+fn plot(id: str, points: Vec<nz.model.SpeedPoint>, chosen: u64, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let room = w - LEFT - RIGHT
+    let scale: [f64; 3] = [nz.model.retime.MAX_SPEED.to_f64(), 1.0, nz.model.retime.MIN_SPEED.to_f64()]
+    for s in scale { u.at("scale-${times(s)}", 6.0, to_y(s) - 7.0) { mut u => u.label(times(s), size: 11.0, line: 14.0, ink: nz.ui.kit.MUTED, tabular: true) } }
+    let (steady, faint, accent) = (u.paint_ink(nz.ui.kit.white(0.2)), u.paint_ink(nz.ui.kit.white(0.08)), nz.ui.kit.ACCENT.color())
+    let line = nz.ui.ramp.ramp_line(points, 96)
+    u.canvas("lines", w, H) { mut p =>
+        for s in scale {
+            let y = to_y(s)
+            if s == 1.0 { p.line(ui.canvas.Pt.new(LEFT, y), ui.canvas.Pt.new(LEFT + room, y), ui.canvas.StrokeStyle { width: 1.0, ink: steady }) }
+            else { p.line(ui.canvas.Pt.new(LEFT, y), ui.canvas.Pt.new(LEFT + room, y), ui.canvas.StrokeStyle { width: 1.0, ink: faint, caps: ui.CAP_DASH, dash_period: 5.0 }) }
+        }
+        let last: Option<ui.canvas.Pt> = .None
+        for (x, speed) in line {
+            let to = ui.canvas.Pt.new(LEFT + x.to_f32() * room, to_y(speed))
+            if last is .Some(from) { p.line(from, to, ui.canvas.StrokeStyle { width: 2.0, ink: accent }) }
+            last = .Some(to)
+        }
+    }
+    for k in 0..points.len() {
+        let i = if k < chosen { k } else if k + 1 < points.len() { k + 1 } else { chosen }
+        let q = points[i]
+        let (x, y) = (LEFT + q.at * room, to_y(q.speed.to_f64()))
+        u.at("point-at-$i", std.num.max<f32>(0.0, x - 12.0), std.num.max<f32>(0.0, y - 12.0)) { mut u =>
+            u.drag_area("ramp-point-$i", nz.ui.kit.Lay { w: .Px(24.0), h: .Px(24.0), cursor: if u.is_locked() { .Default } else { .Grab } }, { d => match d.kind {
+                .Start => Option<nz.ui.Msg>.Some(me(.Take { point: i }))
+                .Move => .Some(sent(id, nz.ui.ramp.move_point(points, i, ((x - LEFT + d.dx) / room).to_f64(), from_y(y + d.dy)), i, "drag"))
+                _ => .None
+            } }) { mut u =>
+                u.row("dot", w: .Px(24.0), h: .Px(24.0), align: .Center, justify: .Center) { mut u =>
+                    if i == chosen { u.shape("ink", w: .Px(12.0), h: .Px(12.0), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.ACCENT, line: nz.ui.kit.white(1.0), line_w: 2.0) }
+                    else { u.shape("ink", w: .Px(10.0), h: .Px(10.0), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.FG, line: nz.ui.kit.Ink { rgb: 0x595959 }, line_w: 1.5) }
+                }
+            }
+        }
+    }
+    let q = points[chosen]
+    let y = to_y(q.speed.to_f64())
+    let text = times(q.speed.to_f64())
+    let look = nz.ui.kit.Type { size: 11.0, weight: .Semibold, line: 17.0, ink: nz.ui.kit.white(1.0), tabular: true }
+    let wide = u.width_of(text, look) + 8.0
+    let middle = LEFT + std.num.max<f32>(22.0, std.num.min<f32>(room - 22.0, q.at * room))
+    u.at("said", middle - wide * 0.5, if y + 26.0 > H { y - 27.0 } else { y + 9.0 }) { mut u =>
+        u.row("said", w: .Px(wide), h: .Px(17.0), radius: 4.0, fill: nz.ui.kit.black(0.7), justify: .Center) { mut u => u.label(text, look) }
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Steady { clip_id } => e.change_clips([clip_id.clone()], ramp_change([]))
+        .Shape { clip_id, index } => {
+            e.screens.inspector_speed.point = 1
+            e.change_clips([clip_id.clone()], ramp_change(nz.ui.presets.ramp_presets()[index ?? 0].1.clone()))
+        }
+        .Preset { clip_id, speed } => e.change_clips([clip_id.clone()], speed_change(speed))
+        .Speed { clip_id, log } => {
+            let key = "$clip_id:speed"
+            e.drag_to(key, log)
+            e.change_clips([clip_id.clone()], speed_change(speed_at(log)), key)
+        }
+        .PointSpeed { clip_id, log } => {
+            let chosen = e.screens.inspector_speed.point
+            let points = now(e, clip_id)
+            if points.is_empty() { return }
+            let i = std.num.min(chosen, points.len() - 1)
+            let to = nz.ui.ramp.move_point(points, i, points[i].at.to_f64(), from_log(log))
+            put(mut e, clip_id, move to, "slider:$i")
+        }
+        .Choose { point } => e.screens.inspector_speed.point = point
+        .Take { point } => { e.screens.inspector_speed.point = point; e.cmds.focus("ramp-curve") }
+        .Points { clip_id, points, chosen, key } => {
+            e.screens.inspector_speed.point = chosen
+            put(mut e, clip_id, points.clone(), key)
+        }
+        .Double { clip_id, x, y, w } => {
+            let points = now(e, clip_id)
+            if points.is_empty() { return }
+            let room = w - LEFT - RIGHT
+            for q in points { if std.f32.abs(LEFT + q.at * room - x) <= 12.0 && std.f32.abs(to_y(q.speed.to_f64()) - y) <= 12.0 { return } }
+            let at = std.f64.max(0.0, std.f64.min(1.0, ((x - LEFT) / room).to_f64()))
+            if nz.ui.ramp.add_point(points, at) is .Some(more) {
+                e.screens.inspector_speed.point = more.1
+                put(mut e, clip_id, more.0.clone(), "")
+            }
+        }
+    }
+}
+
+fn speed_change(speed: f32) -> nz.ui.ClipChange { .Media(Box.new(nz.ui.changed.Changed { speed: .Some(speed) })) }
+fn ramp_change(move points: Vec<nz.model.SpeedPoint>) -> nz.ui.ClipChange { .Media(Box.new(nz.ui.changed.Changed { ramp: .Some(move points) })) }
+
+fn now(e: nz.ui.Editor, id: str) -> Vec<nz.model.SpeedPoint> {
+    if e.project() is .Some(p) { if p.clip(id) is .Some(c) { if c.content is .Media(m) { return points_of(e, id, m) } } }
+    []
+}
+
+/// The curve follows the hand: what it is dragged to shows until the project has it.
+fn put(mut e: nz.ui.Editor, id: str, move points: Vec<nz.model.SpeedPoint>, key: str) {
+    let on = if key == "" { "" } else { "$id:ramp:$key" }
+    e.screens.inspector_speed.key = on.clone()
+    if on != "" { e.type_into(on, written(points)) }
+    e.change_clips([id.clone()], ramp_change(move points), on)
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Selected | .Opened { e.screens.inspector_speed.point = 1 } }

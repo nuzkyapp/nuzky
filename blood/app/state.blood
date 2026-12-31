@@ -1,0 +1,198 @@
+/// What the Rust app keeps in statics, as one value that `main` makes and every thread shares.
+namespace nz.app
+
+/// Servers on this computer that a build for development and tests uses in place of Nuzky's own. A release has none, so
+/// nothing can point it at another server.
+@derive(Default, Eq, Show)
+pub struct Servers {
+    /// Where Help improve Nuzky sends to.
+    pub telemetry: Option<str>
+    /// How often it sends, in milliseconds.
+    pub telemetry_round_ms: Option<u64>
+    /// The Nuzky account's server, and a file for its tokens in place of the system's keychain.
+    pub account: Option<str>
+    pub account_tokens: Option<str>
+}
+
+fn Servers.none() -> Servers { std.Default.default<Servers>() }
+
+/// For the entry of a development build only: `NUZKY_TELEMETRY_URL`, `NUZKY_TELEMETRY_ROUND_MS`, `NUZKY_ACCOUNT_ISSUER` and
+/// `NUZKY_TEST_ACCOUNT_KEYCHAIN`.
+pub fn Servers.from_vars() -> Servers needs { nz.sys.Vars } {
+    let round: Option<u64> = try std.num.parse_u64(nz.sys.Vars.var("NUZKY_TELEMETRY_ROUND_MS") ?? "")
+    Servers {
+        telemetry: nz.sys.Vars.var("NUZKY_TELEMETRY_URL"),
+        telemetry_round_ms: round,
+        account: nz.sys.Vars.var("NUZKY_ACCOUNT_ISSUER"),
+        account_tokens: nz.sys.Vars.var("NUZKY_TEST_ACCOUNT_KEYCHAIN"),
+    }
+}
+
+/// A server is taken only on this computer.
+fn here(server: Option<str>) -> Option<str> {
+    if server is .Some(url) && url.starts_with("http://127.0.0.1:") { .Some(url.clone()) } else { .None }
+}
+
+/// `share` gives another handle, as for a thread; each is released. A module of this package that keeps something adds its
+/// field here. A lock is held for a moment only, and nothing under one logs, as the log takes them too.
+pub struct State {
+    priv servers: Servers
+    priv crashed: std.sync.Shared<std.sync.Atomic<bool>>
+    priv known: std.sync.Shared<std.sync.Mutex<nz.app.diagnostics.Known>>
+    priv sharing: std.sync.Shared<std.sync.Mutex<nz.app.telemetry.Sharing>>
+    /// The names of the projects opened since starting or drawn on Home and of their files, longest first, taken out of
+    /// everything sent and of the log.
+    priv names: std.sync.Shared<std.sync.Mutex<Vec<str>>>
+    /// The sign-in waiting for the browser, so Cancel and a new attempt can end it.
+    priv signing_in: std.sync.Shared<std.sync.Mutex<Option<std.sync.Shared<std.sync.Atomic<bool>>>>>
+    /// Set once Nuzky no longer rests; none while it does not.
+    priv resting: std.sync.Shared<std.sync.Mutex<Option<std.sync.Shared<std.sync.WaitFlag>>>>
+    /// Set once the account should sync soon.
+    priv nudged: std.sync.Shared<std.sync.Mutex<bool>>
+    priv syncing: std.sync.Shared<std.sync.Mutex<nz.app.sync.SyncStatus>>
+    /// When the window last came to the front and that looked for the account's changes.
+    priv front: std.sync.Shared<std.sync.Mutex<Option<u64>>>
+    priv restores: std.sync.Shared<std.sync.Mutex<nz.app.sync.Restores>>
+    /// This computer's name, once somebody asked for it.
+    priv computer: std.sync.Shared<std.sync.Mutex<Option<str>>>
+    /// An AI could not rewrite the style since Nuzky started, so it is not asked again before the next start.
+    priv style_failed: std.sync.Shared<std.sync.Atomic<bool>>
+    /// Held while the list of LUTs is read or changed.
+    priv lut_list: std.sync.Shared<std.sync.Mutex<()>>
+    /// The LUTs the tiles of the Filters tab showed, by id.
+    priv luts_read: std.sync.Shared<std.sync.Mutex<Map<str, nz.engine.color.Lut3d>>>
+    /// Held while the files Nuzky keeps are measured or cleared, so two clicks never walk the same folders at once.
+    priv walking: std.sync.Shared<std.sync.Mutex<()>>
+    /// The sample video, once tiles showed it.
+    priv sample: std.sync.Shared<std.sync.Mutex<Option<nz.model.Asset>>>
+    /// What each running job of an object follows.
+    priv following: std.sync.Shared<std.sync.Mutex<Vec<nz.app.prepare.Followed>>>
+    /// The parts of each file that clips of the open project show enhanced and that are not made yet; those of its closed
+    /// timelines only while a job makes some.
+    priv to_enhance: std.sync.Shared<std.sync.Mutex<Vec<nz.app.prepare.ToEnhance>>>
+    /// The questions about models open now, at most one of a kind.
+    priv rounds: std.sync.Shared<std.sync.Mutex<Vec<nz.app.model_question.Round>>>
+    /// How often what each run changed was counted, by run.
+    priv counts: std.sync.Shared<std.sync.Mutex<Map<str, u64>>>
+    /// Set once what Nuzky does by itself is to end.
+    priv ending: std.sync.Shared<std.sync.WaitFlag>
+}
+
+pub fn State.new() -> State { State.with(Servers.none()) }
+
+pub fn State.with(servers: Servers) -> State {
+    State {
+        servers: Servers { telemetry: here(servers.telemetry), account: here(servers.account), ..servers.clone() },
+        crashed: std.sync.Shared.new_atomic(false),
+        known: std.sync.Shared.new_mutex(nz.app.diagnostics.Known {}),
+        sharing: std.sync.Shared.new_mutex(std.Default.default<nz.app.telemetry.Sharing>()),
+        names: std.sync.Shared.new_mutex(Vec.new<str>()),
+        signing_in: std.sync.Shared.new_mutex(Option<std.sync.Shared<std.sync.Atomic<bool>>>.None),
+        resting: std.sync.Shared.new_mutex(Option<std.sync.Shared<std.sync.WaitFlag>>.None),
+        nudged: std.sync.Shared.new_mutex(false),
+        syncing: std.sync.Shared.new_mutex(std.Default.default<nz.app.sync.SyncStatus>()),
+        front: std.sync.Shared.new_mutex(Option<u64>.None),
+        restores: std.sync.Shared.new_mutex(std.Default.default<nz.app.sync.Restores>()),
+        computer: std.sync.Shared.new_mutex(Option<str>.None),
+        style_failed: std.sync.Shared.new_atomic(false),
+        lut_list: std.sync.Shared.new_mutex(()),
+        luts_read: std.sync.Shared.new_mutex(Map.new<str, nz.engine.color.Lut3d>()),
+        walking: std.sync.Shared.new_mutex(()),
+        sample: std.sync.Shared.new_mutex(Option<nz.model.Asset>.None),
+        following: std.sync.Shared.new_mutex(Vec.new<nz.app.prepare.Followed>()),
+        to_enhance: std.sync.Shared.new_mutex(Vec.new<nz.app.prepare.ToEnhance>()),
+        rounds: std.sync.Shared.new_mutex(Vec.new<nz.app.model_question.Round>()),
+        counts: std.sync.Shared.new_mutex(Map.new<str, u64>()),
+        ending: std.sync.Shared.new(std.sync.WaitFlag.new()),
+    }
+}
+
+pub fn State.share(s: State) -> State {
+    State {
+        servers: s.servers.clone(),
+        crashed: s.crashed.share(),
+        known: s.known.share(),
+        sharing: s.sharing.share(),
+        names: s.names.share(),
+        signing_in: s.signing_in.share(),
+        resting: s.resting.share(),
+        nudged: s.nudged.share(),
+        syncing: s.syncing.share(),
+        front: s.front.share(),
+        restores: s.restores.share(),
+        computer: s.computer.share(),
+        style_failed: s.style_failed.share(),
+        lut_list: s.lut_list.share(),
+        luts_read: s.luts_read.share(),
+        walking: s.walking.share(),
+        sample: s.sample.share(),
+        following: s.following.share(),
+        to_enhance: s.to_enhance.share(),
+        rounds: s.rounds.share(),
+        counts: s.counts.share(),
+        ending: s.ending.share(),
+    }
+}
+
+pub fn State.release(move s: State) needs { std.sys.Fs } {
+    let State { crashed, known, sharing, names, signing_in, resting, nudged, syncing, front, restores, computer, style_failed, rounds, counts, lut_list, luts_read, walking, sample, following, to_enhance, ending, .. } = move s
+    std.sync.Shared.release_atomic(move crashed)
+    std.sync.Shared.release_mutex_with(move known) { move k => nz.app.diagnostics.Known.release(move k) }
+    std.sync.Shared.release_mutex(move sharing)
+    std.sync.Shared.release_mutex(move names)
+    std.sync.Shared.release_mutex_with(move signing_in) { move stop => if move stop is .Some(flag) { std.sync.Shared.release_atomic(move flag) } }
+    std.sync.Shared.release_mutex_with(move resting) { move over => if move over is .Some(flag) { nz.app.rest.close(move flag) } }
+    std.sync.Shared.release_mutex(move nudged)
+    std.sync.Shared.release_mutex(move syncing)
+    std.sync.Shared.release_mutex(move front)
+    std.sync.Shared.release_mutex(move restores)
+    std.sync.Shared.release_mutex(move computer)
+    std.sync.Shared.release_atomic(move style_failed)
+    std.sync.Shared.release_mutex(move lut_list)
+    std.sync.Shared.release_mutex(move luts_read)
+    std.sync.Shared.release_mutex(move walking)
+    std.sync.Shared.release_mutex(move sample)
+    std.sync.Shared.release_mutex(move following)
+    std.sync.Shared.release_mutex(move to_enhance)
+    std.sync.Shared.release_mutex_with(move rounds) { move all => for r in move all { nz.app.model_question.Round.release(move r) } }
+    std.sync.Shared.release_mutex(move counts)
+    nz.app.rest.close(move ending)
+}
+
+/// Lets the threads end on which Nuzky works by itself, so whoever started them can join them.
+pub fn State.end(s: State) { s.ending.with({ e => e.notify_all() }) }
+
+/// Waits for `ns`; false at once when the thread that waits is to end.
+fn State.goes_on(s: State, ns: u64) -> bool { !s.ending.with({ e => e.wait_timeout(ns) }) }
+
+/// Lets the log find this state from any thread, for as long as the program runs: `nz.app.diagnostics.Log` holds none
+/// itself, as threads could not use it then. `let_go` ends it.
+pub fn State.keep(s: State) needs { Native, std.sys.Fs } {
+    State.let_go()
+    match move std.hot.try_box_new_shared(s.share()) {
+        .Ok(at) => Native.keep(at)
+        .Err(state) => State.release(move state)
+    }
+}
+
+pub fn State.let_go() needs { Native, std.sys.Fs } {
+    let at = Native.kept()
+    Native.kept_done()
+    if at == 0 { return }
+    Native.keep(0)
+    if move std.hot.try_box_into_inner<State>(at) is .Some(state) { State.release(move state) }
+}
+
+/// The state `keep` left, as another handle.
+fn State.kept() -> Option<State> needs { Native } {
+    let at = Native.kept()
+    let state: Option<State> = if at == 0 { .None } else { std.hot.try_with_box<State, State>(at, { s => s.share() }) }
+    Native.kept_done()
+    move state
+}
+
+/// Runs `use` on what `diagnostics` knows; none once a bug left it half changed.
+fn State.known<R>(s: State, use: (mut nz.app.diagnostics.Known) -> R) -> Option<R> {
+    if s.known.with({ m => m.is_poisoned() }) { return .None }
+    .Some(s.known.with_mutex(use))
+}

@@ -1,0 +1,122 @@
+/// Enhance for video and image clips: an enlarged, sharper copy of what they show plays in place of the original, made in the
+/// background while the clips show the original. Before it starts the section says how long it takes and compares one picture;
+/// after, whether it helped.
+namespace nz.ui.inspector.enhance
+
+fn unasked() -> nz.ui.settled.Settled<nz.app.vision.Enhancing> { nz.ui.settled.Settled<nz.app.vision.Enhancing> {} }
+
+/// What enhancing the clips shown takes and came to.
+pub struct State { found: nz.ui.settled.Settled<nz.app.vision.Enhancing> = unasked(), serial: u64 = 0 }
+
+pub enum Msg { Rested, Found { serial: u64 } }
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorEnhance(m)) }
+
+fn size(w: u32, h: u32) -> str { "$w × $h" }
+
+/// What the section says of its clips, worked out once for the fold and the rows.
+struct Known {
+    all: bool = false
+    some: bool = false
+    /// The clips that can be enhanced, and why none can.
+    fit: Vec<str> = []
+    unfit: Option<str> = .None
+    unavailable: Option<str> = .None
+    about: Vec<nz.app.vision.EnhancedClip> = []
+    seconds: f64 = 0.0
+    files: Vec<str> = []
+    needs: bool = false
+    waiting: bool = false
+}
+
+fn known(e: nz.ui.Editor, p: nz.model.Project, clips: Vec<view nz.model.Clip>) -> Known {
+    let k = Known {}
+    let on: u64 = 0
+    for c in clips { if nz.ui.enhance.is_on(c) { on += 1 } }
+    k.all = on == clips.len()
+    k.some = on > 0
+    k.files = nz.ui.inspector.paths_of(p, clips, { c => nz.ui.enhance.is_on(c) })
+    if e.screens.vision_models.enhance is .Some(m) {
+        if m.unavailable is .Some(why) { k.unavailable = .Some(nz.ui.plain.text(why)) }
+        k.needs = k.some && !m.downloaded && m.unavailable is .None
+    }
+    let idle = e.work("enhance", k.files) is .None && !k.needs && k.unavailable is .None
+    let found = e.screens.inspector_enhance.found.found is .Some(_)
+    if e.screens.inspector_enhance.found.found is .Some(f) {
+        for c in clips {
+            let .Some(a) = f.clips.get_view(c.id) else { k.fit.push(c.id.clone()); continue }
+            if a.unfit is .None { k.fit.push(c.id.clone()); k.seconds += a.seconds }
+            k.about.push(a.to_owned())
+        }
+        if k.fit.is_empty() && k.about.len() > 0 { k.unfit = k.about[0].unfit.clone() }
+        if k.some && idle { for x in k.files { if f.waiting.contains(x) { k.waiting = true } } }
+    }
+    if !found { k.fit = nz.ui.inspector.ids_of(clips) }
+    k
+}
+
+pub fn section(e: nz.ui.Editor, p: nz.model.Project, clips: Vec<view nz.model.Clip>, folds: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let k = known(e, p, clips)
+    if !folds { u.section("enhance", "Enhance") { mut u => rows(e, k, clips, mut u) }; return }
+    let more = match e.work("enhance", k.files) {
+        .Some(.Running { progress }) => "${nz.ui.inspector.whole(progress.to_f64() * 100.0)}%"
+        .Some(.Failed { .. }) => "not made"
+        .None => if k.some && k.unavailable is .Some(_) { "can't run here" } else if k.needs { "needs its model" } else if k.waiting { "waiting" } else { "" }
+    }
+    let said = nz.ui.inspector.told(if k.all { "On" } else if k.some { "Mixed" } else { "Off" }, more)
+    u.fold_section("enhance", "Enhance", nz.ui.inspector.fold(e, .Enhance, said, k.some), "", { mut _u => }) { mut u => rows(e, k, clips, mut u) }
+}
+
+fn rows(e: nz.ui.Editor, k: Known, clips: Vec<view nz.model.Clip>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let ids = nz.ui.inspector.ids_of(clips)
+    let why: Option<str> = if k.unfit is .Some(_) { k.unfit.clone() } else { k.unavailable.clone() }
+    let turn = if k.all { nz.ui.inspector.me(.Set { ids: ids.clone(), to: Box.new(nz.ui.changed.Changed { enhance: .Some(false) }), key: "", at: 0.0 }) } else { nz.ui.enhance.me(.Start { clip_ids: k.fit.clone(), seconds: k.seconds }) }
+    nz.ui.inspector.switch_row(mut u, "enhance-on", "Sharpen and enlarge", "Enhance", k.all, move turn, if k.some { .None } else { why.clone() })
+    if k.unfit is .Some(text) { nz.ui.inspector.note(mut u, text) } else if k.unavailable is .Some(text) { nz.ui.inspector.status(mut u, "enhance-unavailable", text) }
+    let work = e.work("enhance", k.files)
+    let one = k.about.len() == 1
+    if !k.all && why is .None && work is .None && k.about.len() > 0 {
+        let what = if one { "${size(k.about[0].width, k.about[0].height)} to ${size(k.about[0].to_width, k.about[0].to_height)}" } else { "${k.fit.len()} clips" }
+        nz.ui.inspector.note(mut u, "$what${if k.seconds > 0.0 { ", takes about ${nz.ui.enhance.about_time(k.seconds)}" } else { ", already made" }}", true)
+    }
+    if k.needs { if e.screens.vision_models.enhance is .Some(m) { nz.ui.inspector.models_row(e, mut u, .Enhance, "the enhancing model", "Enhancing here needs its model (${m.size_mb} MB)", nz.ui.vision_models.me(.Get { set: .Enhance })) } }
+    if work is .Some(.Running { progress }) {
+        nz.ui.inspector.stoppable(mut u, "stop-enhancing", "Enhancing", progress.to_f64(), nz.ui.enhance.seconds_left(e, ["enhance:$x" for x in k.files]), "Stop enhancing and show the original; what is done is kept", .Do(.StopPreparing { kind: "enhance", paths: k.files.clone() }))
+    }
+    if k.waiting { nz.ui.inspector.note(mut u, "Waiting to be enhanced") }
+    if k.some && work is .None && !k.waiting && !k.needs { came_to(k, mut u) }
+    if work is .Some(.Failed { message }) { nz.ui.inspector.status(mut u, "enhance-failed", "The clip could not be enhanced: ${nz.ui.inspector.reason(message)}. It shows the original; turn Enhance off to export it.", nz.ui.kit.DANGER) }
+    if clips.len() == 1 && e.screens.inspector_enhance.found.found is .Some(_) && why is .None { u.button("compare-enhanced", "Compare one frame", nz.ui.enhance.me(.Compare { clip_id: ids[0].clone() }), w: .Fill) }
+}
+
+fn came_to(k: Known, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let (made, helped): (u64, u64) = (0, 0)
+    for a in k.about { if a.helps is .Some(h) { made += 1; if h { helped += 1 } } }
+    if made == 0 { return }
+    if helped == 0 { nz.ui.inspector.status(mut u, "enhance-little", "Little difference here. The footage is blurred or already sharp."); return }
+    let a = k.about[0]
+    nz.ui.inspector.note(mut u, if k.about.len() == 1 { "${size(a.to_width, a.to_height)}, edges ${nz.ui.numbers.fixed((a.gain ?? 1.0).to_f64(), 1)}× sharper" } else { "$helped of $made clips are sharper" }, true)
+}
+
+/// Asks what enhancing these clips takes and came to, again when the project changes, a copy is made or the model comes; without
+/// any it asks nothing.
+pub fn follow(mut e: nz.ui.Editor, ids: Vec<str>) {
+    let key: Option<str> = if ids.is_empty() { .None } else { .Some(std.text.join(ids, "\n")) }
+    if !ids.is_empty() { nz.ui.vision_models.want(mut e, .Enhance) }
+    let again = "${nz.ui.inspector.ended(e, "enhance")} ${e.step().revision}"
+    if e.screens.inspector_enhance.found.want(key, again, e.epoch() ?? "", e.now_ms, 200) { e.cmds.after(200, me(.Rested)) }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    if !(m is .Rested) { return }
+    if e.screens.inspector_enhance.found.left(e.now_ms) is .Some(ms) { e.cmds.after(ms, me(.Rested)); return }
+    let serial = e.screens.inspector_enhance.serial + 1
+    let .Some(key) = e.screens.inspector_enhance.found.due(e.now_ms, serial) else { return }
+    e.screens.inspector_enhance.serial = serial
+    e.ask_for(.Enhancing { clip_ids: ["$id" for id in key.split("\n")], expected_epoch: e.epoch() }, me(.Found { serial }))
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Found { serial } = about else { return }
+    e.screens.inspector_enhance.found.answered(serial, e.epoch() ?? "", if move answer is .Enhancing(f) { .Some(move f) } else { .None })
+}

@@ -1,0 +1,60 @@
+/// Record voiceover: the microphone into a file in Nuzky's folder while the timeline plays, added there as one undo step
+/// (`nz.app.voiceover`). The microphone is open only while the person has the voiceover panel open, and agents never record.
+namespace nz.shell
+
+priv const UNANSWERED: str = "MIC_PERMISSION: macOS is still asking whether Nuzky may use the microphone. Answer it, then try again."
+priv const MICROPHONE_REFUSED: str = "MIC_PERMISSION: Allow Nuzky in System Settings › Privacy & Security › Microphone, then open the voiceover again."
+priv const MICROPHONE_SETTINGS: str = "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+
+/// How long the question of the system may stay open.
+priv const ANSWER_WITHIN_S: f64 = 120.0
+
+/// What AVFoundation says of the microphone.
+priv const UNDECIDED: i32 = 0
+priv const ALLOWED: i32 = 3
+
+/// Until the person answers, the system holds every call to the microphone, so Nuzky asks first and waits. Its settings open for a
+/// refusal made before, not for the one just given.
+priv fn App.may_listen(a: App) needs { Working } fails { nz.model.Error } {
+    if nz.preview.microphone.stand_in() is .Some(_) { return }
+    if a.driven { fail failed(MICROPHONE_REFUSED) }
+    let asks = Native.microphone() == UNDECIDED
+    if asks {
+        a.events.emit(.VoiceoverAsking)
+        Native.ask_for_microphone(ANSWER_WITHIN_S)
+        if Native.microphone() == UNDECIDED { fail failed(UNANSWERED) }
+    }
+    if Native.microphone() != ALLOWED {
+        if !asks { a.open_outside(MICROPHONE_SETTINGS) ?? () }
+        fail failed(MICROPHONE_REFUSED)
+    }
+}
+
+/// Opens the microphone for the meter; recording starts with `VoiceoverRecordStart`.
+fn App.open_microphone(a: App) -> str needs { Working } fails { nz.model.Error } {
+    if a.panels.voiceover.microphone() is .Some(name) { return name }
+    a.may_listen()?
+    let name = a.panels.voiceover.open(a.events, .None)?
+    did("voiceover microphone open")
+    name
+}
+
+/// Starts writing what the microphone hears, to go on the timeline at `start_us`.
+fn App.start_voiceover(a: App, start_us: i64) needs { Working } fails { nz.model.Error } {
+    let (project, timeline) = a.open.with_mutex({ mut p => (p.path.clone(), p.host.session.timeline().0) })
+    a.panels.voiceover.start(start_us, project, timeline)?
+    did("voiceover record")
+}
+
+/// Stops the take. `keep` puts it on the timeline where it started, with its file in Media, as one undo step; otherwise it is
+/// deleted. A take the project refuses, as while the AI edits, is kept for another stop.
+fn App.stop_voiceover(a: App, keep: bool, epoch: Option<str>) -> Option<nz.session.Snapshot> needs { Working } fails { nz.model.Error } {
+    let take = a.panels.voiceover.end()
+    a.panels.voiceover.settle(move take, keep, a.current_path(), { =>
+        match try a.project() { .Ok(open) => .Ok(open.assets.clone()), .Err(why) => .Err(why) }
+    }, { edits, there =>
+        let made = try a.edit(edits.clone(), .None, there, epoch)
+        if made is .Ok(snap) { a.prepare_media(snap.project) }
+        made
+    })?
+}

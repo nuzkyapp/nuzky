@@ -1,0 +1,95 @@
+namespace nz.model.chapters
+
+priv const S: i64 = 1_000_000
+
+priv fn take_file(id: str, duration_us: i64) -> nz.model.Asset {
+    nz.model.Asset {
+        id: id.clone(), name: "$id.mov", path: "/$id.mov", duration_us, width: 1080, height: 1920, fps: 30.0, has_audio: true,
+        ..std.Default.default<nz.model.Asset>()
+    }
+}
+
+priv fn takes(assets: Vec<nz.model.Asset>, order: Vec<str>) -> nz.model.Project fails { nz.model.Error } {
+    let p = nz.model.Project.new("talk")
+    let _ = p.changed(nz.model.edit.EditCmd.AddAssets { assets: assets.clone() })?
+    for id in order { let _ = p.changed(nz.model.edit.test_add(id, .None))? }
+    p
+}
+
+priv fn chapter(title: str, asset_id: str, source_us: i64) -> nz.model.Chapter {
+    nz.model.Chapter { title: title.clone(), asset_id: asset_id.clone(), source_us }
+}
+
+priv fn cut(mut p: nz.model.Project, ranges: Vec<(i64, i64)>) fails { nz.model.Error } {
+    let _ = p.changed(nz.model.edit.ripple([(r.0 * S, r.1 * S) for r in ranges], .None))?
+}
+
+/// A word every second of each file, starting `offset_us` into each.
+priv fn words_from(p: nz.model.Project, offset_us: i64) -> Vec<nz.model.speech.TimelineWord> {
+    let said: Map<str, Vec<nz.model.speech.Word>> = Map.new()
+    for a in p.assets {
+        let words: Vec<nz.model.speech.Word> = []
+        for s in 0..a.duration_us / S {
+            words.push(nz.model.speech.Word { start_us: s * S + offset_us, end_us: s * S + 800_000, text: "w$s", probability: 0.9 })
+        }
+        said.insert(a.id.clone(), words)
+    }
+    nz.model.speech.map_words(p, said)
+}
+
+priv fn words(p: nz.model.Project) -> Vec<nz.model.speech.TimelineWord> { words_from(p, 400_000) }
+
+test "chapters follow cuts and speed and lose only their own words" {
+    let chapters: Vec<nz.model.Chapter> = [chapter("A", "take", 0), chapter("B", "take", 20 * S + 400_000), chapter("C", "take", 40 * S + 400_000)]
+    let project = takes([take_file("take", 60 * S)], ["take"])?
+    project.chapters = chapters.clone()
+    cut(mut project, [(20, 30)])?
+    let rest = project.tracks[0].clips[1].id.clone()
+    let _ = project.changed(nz.model.edit.update(rest, "\"speed\":2.0")?)?
+    let list = place(project, words(project))
+    assert list.chapters[1].start_us == .Some(20 * S + 200_000)
+    assert list.chapters[2].start_us == .Some(25 * S + 200_000)
+    assert list.chapters[1].left_out == .Some(TOO_CLOSE)
+    assert list.chapters[2].left_out == .None
+    assert place(project, words_from(project, 300_000)).chapters[2].start_us == .Some(25 * S + 200_000)
+
+    let without = takes([take_file("take", 60 * S)], ["take"])?
+    without.chapters = chapters
+    cut(mut without, [(20, 40)])?
+    let list = place(without, words(without))
+    assert list.chapters[1].start_us == .None && list.chapters[1].left_out == .Some(WORDS_CUT)
+    assert list.chapters[2].start_us == .Some(20 * S + 400_000)
+}
+
+priv fn placed(p: nz.model.Project) -> Vec<(Option<i64>, Option<str>)> {
+    [(c.start_us, c.left_out.clone()) for c in place(p, words(p)).chapters]
+}
+
+test "a chapter whose words were cut never jumps past the next one in another file" {
+    let p = takes([take_file("a", 60 * S), take_file("b", 30 * S)], ["a", "b", "a"])?
+    cut(mut p, [(30, 60), (90, 130)])?
+    p.chapters = [chapter("a", "a", 400_000), chapter("a", "a", 20 * S + 400_000), chapter("b", "b", 5 * S + 400_000), chapter("a", "a", 50 * S + 400_000)]
+    cut(mut p, [(20, 30)])?
+    let gone: Option<str> = .Some(WORDS_CUT)
+    assert placed(p) == [
+        (.Some(0), .None), (.None, gone.clone()), (.Some(25 * S + 400_000), .None), (.Some(60 * S + 400_000), .None),
+    ]
+    cut(mut p, [(25, 26)])?
+    assert placed(p) == [
+        (.Some(0), .None), (.None, gone.clone()), (.Some(25 * S + 400_000), .None), (.Some(59 * S + 400_000), .None),
+    ]
+}
+
+test "a hook copied from later to the start keeps every chapter" {
+    let project = takes([take_file("take", 60 * S)], ["take"])?
+    project.chapters = [chapter("A", "take", 400_000), chapter("B", "take", 20 * S + 400_000), chapter("C", "take", 40 * S + 400_000)]
+    let _ = project.changed(nz.model.edit.test_add("take", .Some(0)))?
+    let hook = project.tracks[0].clips[0].id.clone()
+    let _ = project.changed(nz.model.edit.EditCmd.TrimClip { clip_id: hook, start_us: 0, duration_us: 6 * S, source_in_us: .Some(40 * S) })?
+    let list = place(project, words(project))
+    let starts: Vec<Option<i64>> = [c.start_us for c in list.chapters]
+    assert starts == [.Some(0), .Some(26 * S + 400_000), .Some(46 * S + 400_000)]
+    assert list.text == "00:00 A\n00:26 B\n00:46 C"
+    assert file_text(list) == .Some("00:00 A\n00:26 B\n00:46 C\n")
+    assert file_path("/videos/my.reel.mp4") == "/videos/my.reel.chapters.txt"
+}

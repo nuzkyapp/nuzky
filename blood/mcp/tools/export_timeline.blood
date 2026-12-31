@@ -1,0 +1,42 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct ExportTimeline {
+    pub path: str
+}
+
+namespace nz.mcp.tools.export_timeline
+
+const ABOUT: str = "Write the cut as a timeline another editor opens, to finish it there: a NEW .xml for Premiere Pro, .fcpxml for Final Cut Pro and DaVinci Resolve (FCPXML 1.10), or .otio for OpenTimelineIO (Resolve, Premiere Pro 26.5 and later, Kdenlive, and Nuzky itself with nuzky new --from). The extension picks the format. The clips name the original files where they are on this computer; nothing is copied or rendered, so the user opens it on this computer. It carries the main track, overlay and audio tracks with their cuts, speed, freeze frames, muted and hidden tracks, and in the XML formats volume and sound fades; captions go beside it as .srt files, one per language. Returns {path, editor, captions, left_out}: left_out lists, once per kind with how often, what the other editor does not get (titles, effects, colour, masks, framing and zooms, voice clean-up, transitions the format cannot hold) and media missing from this computer, which it shows offline; tell the user. A relative path is as in export_video; OUTPUT_EXISTS when the file or one of its .srt files is already there; NOTHING_TO_EXPORT without video, photo or sound clips."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "path": {
+   "description": "A new file; its extension picks the editor: .xml for Premiere Pro, .fcpxml for Final Cut Pro and DaVinci\nResolve, .otio for OpenTimelineIO. A relative path as in export_video.",
+   "type": "string"
+  }
+ },
+ "required": [
+  "path"
+ ],
+ "type": "object"
+}"##
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.ExportTimeline, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if state.read_only { fail nz.mcp.failed("READ_ONLY: --allow-write is required to write an export") }
+    let asked = b.export_path(args.path)
+    let .Some(format) = nz.interchange.Format.of(asked) else {
+        fail nz.mcp.failed("INVALID_ARGUMENTS: end path with .xml (Premiere Pro), .fcpxml (Final Cut Pro, DaVinci Resolve) or .otio (OpenTimelineIO)")
+    }
+    let out = nz.mcp.export_file(asked)?
+    if out == b.project_path || out.starts_with("${b.project_path}.") { fail nz.mcp.failed("Export cannot overwrite the project or its sidecars") }
+    let speech = nz.mcp.transcript.heard_language(state.project, b.host.transcripts)
+    let exported = nz.mcp.editors.export(state.project, b.project_dir, format, out, speech, nz.mcp.editors.Replacing {})?
+    nz.mcp.json.object([
+        ("path", nz.mcp.json.text(exported.path)), ("editor", nz.mcp.json.text(nz.mcp.editors.name(format))), ("captions", nz.mcp.json.texts(exported.captions)),
+        ("left_out", nz.mcp.json.texts(exported.left_out)),
+    ])
+}

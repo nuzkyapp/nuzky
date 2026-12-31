@@ -1,0 +1,80 @@
+namespace nz.unicode.whatlang
+
+priv const LATIN_ALPHABETS: [(Lang, str); 37] = [
+    (.Spa, "abcdefghijklmnopqrstuvwxyz¡¿áéíñóúü"),
+    (.Eng, "abcdefghijklmnopqrstuvwxyz"),
+    (.Por, "abcdefghijklmnopqrstuvwxyzàáâãçéêíóôõú"),
+    (.Ind, "abcdefghijklmnopqrstuvwxyz"),
+    (.Fra, "abcdefghijklmnopqrstuvwxyzàâçèéêëîïôùûüÿœ"),
+    (.Deu, "abcdefghijklmnopqrstuvwxyzßäöü"),
+    (.Jav, "abcdefghijklmnopqrstuvwxyzèé"),
+    (.Vie, "abcdefghijklmnopqrstuvwxyzàáâãèéêìíòóôõùúýăđĩũơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ"),
+    (.Ita, "abcdefghijklmnopqrstuvwxyzàèéìòù"),
+    (.Tur, "abcdefghijklmnopqrstuvwxyzçöüğış̇"),
+    (.Pol, "abcdefghijklmnopqrstuvwxyzóąćęłńśźż"),
+    (.Ron, "abcdefghijklmnopqrstuvwxyzâîăşţ"),
+    (.Hrv, "abcdefghijklmnopqrstuvwxyzćčđšž"),
+    (.Nld, "abcdefghijklmnopqrstuvwxyzàèéëïĳ"),
+    (.Uzb, "abcdefghijklmnopqrstuvxyzʻ"),
+    (.Hun, "abcdefghijklmnopqrstuvwxyzáéíóöúüőű"),
+    (.Aze, "abcdefghijklmnopqrstuvxyzçöüğışə̇"),
+    (.Ces, "abcdefghijklmnopqrstuvwxyzáéíóúýčďěňřšťůž"),
+    (.Zul, "abcdefghijklmnopqrstuvwxyz"),
+    (.Swe, "abcdefghijklmnopqrstuvwxyzäåö"),
+    (.Aka, "abdefghiklmnoprstuwyɔɛ"),
+    (.Sna, "abcdefghijklmnopqrstuvwxyz"),
+    (.Afr, "abcdefghijklmnopqrstuvwxyzáèéêëíîïóôúû"),
+    (.Fin, "abcdefghijklmnopqrstuvwxyzäöšž"),
+    (.Slk, "abcdefghijklmnopqrstuvwxyzáäéíóôúýčďĺľňŕšťž"),
+    (.Tgl, "abcdefghijklmnopqrstuvwxyzáéíñóú"),
+    (.Tuk, "abdefghijklmnoprstuwyzäçöüýňşž"),
+    (.Dan, "abcdefghijklmnopqrstuvwxyzåæø"),
+    (.Nob, "abcdefghijklmnopqrstuvwxyzåæø"),
+    (.Cat, "abcdefghijklmnopqrstuvwxyz·àçèéíïòóúü"),
+    (.Lit, "abcdefghijklmnopqrstuvwxyząčėęįšūųž"),
+    (.Slv, "abcdefghijklmnopqrstuvwxyzčšž"),
+    (.Epo, "abcdefghijklmnoprstuvzĉĝĥĵŝŭ"),
+    (.Lav, "abcdefghijklmnopqrstuvwxyzāčēģīķļņōŗšūž"),
+    (.Est, "abcdefghijklmnopqrstuvwxyzäõöü"),
+    (.Lat, "abcdefghijklmnopqrstuvwxyz"),
+    (.Cym, "abcdefghijklmnopqrstuvwxyzàáâäèéêëìíîïòóôöùúûüýÿŵŷẁẃẅỳ"),
+]
+
+priv const CYRILLIC_ALPHABETS: [(Lang, str); 6] = [
+    (.Rus, "абвгдежзийклмнопрстуфхцчшщъыьэюяё"),
+    (.Ukr, "абвгдежзийклмнопрстуфхцчшщьюяєіїґ"),
+    (.Srp, "абвгдежзиклмнопрстуфхцчшђјљњћџ"),
+    (.Bel, "абвгдежзйклмнопрстуфхцчшыьэюяёіў"),
+    (.Bul, "абвгдежзийклмнопрстуфхцчшщъьюя"),
+    (.Mkd, "абвгдежзиклмнопрстуфхцчшѓѕјљњќџ"),
+]
+
+priv struct Alphabets { count: u64, scores: Vec<Scored> }
+
+priv fn alphabet_scores(lowercase: str, alphabets: [(Lang, str)]) -> Alphabets {
+    let count: u64 = 0
+    let seen: Map<u32, u64> = Map.new()
+    for c: u32 in lowercase.chars() {
+        if is_stop_char(c) { continue }
+        count += 1
+        let at = seen.ensure(c, 0)
+        seen.with_value_mut(at) { mut times => times += 1 }
+    }
+    let scores: Vec<Scored> = Vec.with_capacity(alphabets.len)
+    for i in 0..alphabets.len {
+        let (lang, alphabet) = alphabets[i]
+        let points: u64 = 0
+        for c: u32 in alphabet.chars() {
+            if seen.get_view(c) is .Some(times) { points += times * 2 }
+        }
+        let score = if points > count { points - count } else { 0 }
+        scores.push(Scored { lang, score: score.to_f64() })
+    }
+    sort_unstable(mut scores)
+    for i in 0..scores.len() { scores[i].score = scores[i].score / count.to_f64() }
+    Alphabets { count, scores }
+}
+
+priv fn same_scores(profiles: [(Lang, str)]) -> Alphabets {
+    Alphabets { count: 1, scores: [Scored { lang: profiles[i].0, score: 1.0 } for i in 0..profiles.len] }
+}

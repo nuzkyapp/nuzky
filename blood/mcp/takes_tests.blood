@@ -1,0 +1,100 @@
+namespace nz.mcp.takes
+
+priv const NOWHERE: str = "/nonexistent-takes-cache"
+
+/// A talk said as "Kamera musí stát." "Kamera musí stát pevně na stativu." "Celé to zabere deset minut.": words of 0.3 s, 0.1 s
+/// apart, sentences 0.9 s apart.
+priv fn talk() -> (nz.model.Project, Map<str, Vec<nz.model.speech.Word>>) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let p = nz.model.Project.new("takes")
+    nz.mcp.put_recording(mut p, "talk", 12_000_000, .None)?
+    let words: Vec<nz.model.speech.Word> = []
+    let t: i64 = 500_000
+    for sentence in ["Kamera musí stát.", "Kamera musí stát pevně na stativu.", "Celé to zabere deset minut."] {
+        for text in sentence.split(" ") {
+            words.push(nz.mcp.heard(t, t + 300_000, text))
+            t += 400_000
+        }
+        t += 800_000
+    }
+    let sources = Map.new<str, Vec<nz.model.speech.Word>>()
+    sources.insert("talk", words)
+    (p, sources)
+}
+
+priv fn derive(p: nz.model.Project, sources: Map<str, Vec<nz.model.speech.Word>>) -> nz.mcp.transcript.Derived {
+    nz.mcp.transcript.Derived.new(p, sources.clone(), [])
+}
+
+priv fn texts(derived: nz.mcp.transcript.Derived) -> str { std.text.join(derived.words.map({ w => w.text.clone() }), " ") }
+
+/// Take `take` of the first group chosen, applied.
+priv fn chose(mut p: nz.model.Project, sources: Map<str, Vec<nz.model.speech.Word>>, take: u64) -> Choice needs { Choosing } fails { nz.model.Error } {
+    let derived = derive(p, sources)
+    let chosen = Chosen { key: takes_key(p, derived, takes(p, derived)), group: 0, take }
+    let choice = choose(p, derived, NOWHERE, chosen, nz.mcp.transcript.cut_level(3)?, true)?
+    for edit in choice.edits { let _ = p.apply(edit.clone())? }
+    choice
+}
+
+/// Deletes the words `from..=to` as Delete in the Transcript panel does.
+priv fn delete(mut p: nz.model.Project, sources: Map<str, Vec<nz.model.speech.Word>>, from: u64, to: u64) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let derived = derive(p, sources)
+    let ranges = nz.mcp.transcript.tight_ranges(p, derived, .Some([nz.analysis.Between { from, to }]), nz.mcp.transcript.cut_level(3)?, false, [])?
+    let plan = nz.mcp.transcript.plan_speech_cut(p, derived, nz.mcp.transcript.cut_kinds(derived, ranges, [], []))?
+    let _ = p.apply(plan.edit.clone())?
+}
+
+/// Two takes deleted one after the other at the start lie at one place: they read in the order they were said, and the later one
+/// can be kept, which brings both back and cuts the first again.
+test "takes deleted one after another at one place read in order and come back" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.model.edit.Drawing.None } {
+        let (p, sources) = talk()?
+        delete(mut p, sources, 3, 8)?
+        delete(mut p, sources, 0, 2)?
+        let derived = derive(p, sources)
+        assert texts(derived) == "Celé to zabere deset minut."
+        assert nz.mcp.transcript.cut_views(p, derived).map({ v => v.words.len() }) == [3, 6]
+        let found = takes(p, derived)
+        assert found.len() == 1 && found[0].kept is .None
+        let _ = chose(mut p, sources, 1)?
+        derived = derive(p, sources)
+        assert texts(derived) == "Kamera musí stát pevně na stativu. Celé to zabere deset minut."
+        assert takes(p, derived)[0].kept == .Some(1)
+    } }
+}
+
+/// Both takes show, the cut one too; choosing the take cut short cuts the whole one, choosing the whole one again brings it back
+/// and cuts the short one, each as one edit, and the take that stays cannot be chosen again.
+test "choosing a take keeps it and cuts the others before and after a cut" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.model.edit.Drawing.None } {
+        let (p, sources) = talk()?
+        let found = takes(p, derive(p, sources))
+        assert found.len() == 1 && found[0].best == 1 && found[0].why == "only whole take" && found[0].kept is .None
+        assert found[0].takes[0].parts == [Part.Live { from: 0, to: 2 }]
+        assert !found[0].takes[0].complete && found[0].takes[1].complete
+
+        // Nothing to bring back yet.
+        let choice = chose(mut p, sources, 0)?
+        assert choice.edits.len() == 1 && choice.edits[0] is .CutSpeech { .. }
+        let derived = derive(p, sources)
+        assert texts(derived) == "Kamera musí stát. Celé to zabere deset minut."
+        assert choice.start_us == derived.words[0].start_us
+        found = takes(p, derived)
+        assert found[0].kept == .Some(0)
+        assert found[0].takes[1].parts.len() == 1 && found[0].takes[1].parts[0] is .Cut { from: 0, to: 5, .. }
+        assert found[0].takes[1].at_us > derived.words[2].end_us
+        assert p.speech_cuts.len() == 1 && p.speech_cuts[0].kind == .Retake
+        assert nz.mcp.why_of(try chose(mut p, sources, 0)).starts_with("TAKE_KEPT")
+
+        // The whole take comes back and the short one goes, as one edit.
+        let short_us = p.duration_us()
+        choice = chose(mut p, sources, 1)?
+        assert choice.edits.len() == 2 && choice.edits[0] is .RestoreSpeechCuts { .. } && choice.edits[1] is .CutSpeech { .. }
+        derived = derive(p, sources)
+        assert texts(derived) == "Kamera musí stát pevně na stativu. Celé to zabere deset minut."
+        assert choice.start_us == derived.words[0].start_us && takes(p, derived)[0].kept == .Some(1)
+        // The pause that came back with the whole take, 0.9 s after it, is shortened as Remove retakes and pauses would.
+        assert derived.words[6].start_us - derived.words[5].end_us <= 501_000
+        assert choice.removed_us - choice.restored_us == short_us - p.duration_us()
+    } }
+}

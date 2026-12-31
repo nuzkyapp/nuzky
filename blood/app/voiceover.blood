@@ -1,0 +1,492 @@
+/// Recording a voiceover from the microphone (`nz.preview.microphone`): the meter and its warnings, the WAV file a take is written to,
+/// its name and the edits that put it on the timeline.
+namespace nz.app.voiceover
+
+/// The microphone as the meter shows it, 20 times a second.
+@derive(Copy, Eq) pub struct MicLevel {
+    /// The loudest sample of the last 50 ms in dBFS, -60 at the least.
+    pub peak_db: f32
+    pub warning: Option<MicWarning>
+    /// How long the take being recorded is, in microseconds; null while nothing records.
+    pub recorded_us: Option<i64>
+}
+
+/// What the creator should change before or while recording.
+@derive(Copy, Eq, Show) pub enum MicWarning {
+    /// The voice reached -1 dBFS in the last 2 s, so it may distort.
+    Loud
+    /// Something is said, but its loudest moments stay under -24 dBFS.
+    Quiet
+    /// Nothing at all comes from the microphone, as when the system does not let Nuzky use it.
+    Silent
+}
+
+@derive(nz.serde.Serde, Eq) pub struct VoiceoverState {
+    /// The microphone listened to, or null while it is closed.
+    pub microphone: Option<str>
+    /// A take the project refused, as while the AI edits, kept until it is added or deleted.
+    pub unsaved: bool
+}
+
+pub const BLOCKS_PER_SECOND: u64 = 20
+/// How far back the quiet check looks.
+priv const WINDOW_BLOCKS: u64 = 3 * BLOCKS_PER_SECOND
+/// -1 dBFS.
+priv const LOUD: f32 = 0.891
+priv const LOUD_HOLD_BLOCKS: u64 = 2 * BLOCKS_PER_SECOND
+priv const QUIET_DB: f32 = -24.0
+/// Speech rises and falls between syllables and pauses; steady room noise does not.
+priv const SPEECH_RANGE_DB: f32 = 12.0
+priv const SILENT_BLOCKS: u64 = 2 * BLOCKS_PER_SECOND
+priv const FLOOR_DB: f32 = -60.0
+
+priv fn db(v: f32) -> f32 { 20.0 * std.f32.log10(std.f32.max(v, 1e-7)) }
+
+/// Turns 50 ms blocks of the microphone's sound into the meter's level and warning.
+struct Meter {
+    /// Peak and RMS in dB of the last blocks, oldest first.
+    window: Vec<(f32, f32)> = []
+    loud_for: u64 = 0
+    silent_for: u64 = 0
+}
+
+fn Meter.push(mut m: Meter, block: [f32]) -> (f32, Option<MicWarning>) {
+    let (peak, squares): (f32, f32) = (0.0, 0.0)
+    for x in block {
+        peak = std.f32.max(peak, std.f32.abs(x))
+        squares += x * x
+    }
+    let rms = std.f32.sqrt(squares / std.num.max(block.len, 1).to_f32())
+    m.loud_for = if peak >= LOUD { LOUD_HOLD_BLOCKS } else { std.num.max(m.loud_for, 1) - 1 }
+    m.silent_for = if peak < 1e-6 { m.silent_for + 1 } else { 0 }
+    m.window.push((db(peak), db(rms)))
+    if m.window.len() > WINDOW_BLOCKS { let _: Option<(f32, f32)> = try m.window.remove(0) }
+    let (loudest, high, low) = (std.f32.MIN, std.f32.MIN, std.f32.MAX)
+    for b in m.window {
+        loudest = std.f32.max(loudest, b.0)
+        high = std.f32.max(high, b.1)
+        low = std.f32.min(low, b.1)
+    }
+    let quiet = m.window.len() >= BLOCKS_PER_SECOND && loudest < QUIET_DB && high - low >= SPEECH_RANGE_DB
+    let warning: Option<MicWarning> = if m.loud_for > 0 { .Some(.Loud) } else if m.silent_for >= SILENT_BLOCKS { .Some(.Silent) } else if quiet { .Some(.Quiet) } else { .None }
+    (std.f32.max(db(peak), FLOOR_DB), warning)
+}
+
+priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+/// A take being written: 16-bit mono PCM at the microphone's rate.
+pub struct Take {
+    priv file: std.os.Fd
+    pub path: str
+    priv rate: u32
+    priv frames: u64
+    pub start_us: i64
+    /// The project it was recorded in, the only one it is added to, and the timeline by id.
+    pub project: str
+    pub timeline: str
+    priv failure: Option<str>
+}
+
+/// A new take in Nuzky's recordings folder, to go on `timeline` of `project` at `start_us`.
+pub fn Take.create(start_us: i64, rate: u32, project: str, timeline: str) -> Take
+    needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine, nz.model.edit.Ids } fails { nz.model.Error } {
+    let dir = nz.session.files.join(nz.session.store.data_dir(), "recordings")
+    std.sys.Fs.make_dir_all(dir) catch { e => fail nz.session.files.io(e) }
+    Take.at(nz.session.files.join(dir, "voiceover-${nz.model.edit.Ids.new_id()}.wav"), start_us, rate, project, timeline)?
+}
+
+/// A new take in the file `path`, which is not there yet.
+fn Take.at(path: str, start_us: i64, rate: u32, project: str, timeline: str) -> Take needs { std.sys.Fs } fails { nz.model.Error } {
+    let file = std.sys.Fs.open(path, .CreateNew) catch { e => fail nz.session.files.io(e) }
+    if (try std.sys.Fs.write_all(file, nz.engine.audio.wav_header(rate, 0))) is .Err(e) {
+        std.sys.Fs.close_quiet(move file)
+        fail nz.session.files.io(e)
+    }
+    Take { file: move file, path: path.clone(), rate, frames: 0, start_us, project: project.clone(), timeline: timeline.clone(), failure: .None }
+}
+
+pub fn Take.write(mut t: Take, samples: [f32]) needs { std.sys.Fs } {
+    if t.failure is .Some(_) { return }
+    let bytes = std.bytes.Bytes.with_capacity(samples.len * 2)
+    for s in samples { bytes.push_u16_le(std.f32.round(std.f32.max(std.f32.min(s, 1.0), -1.0) * 32767.0).to_i16().to_u16()) }
+    match try std.sys.Fs.write_all(t.file, bytes.view_of()) {
+        .Ok(_) => { t.frames += samples.len }
+        .Err(e) => { t.failure = .Some("Nuzky could not write the voiceover (${nz.session.files.io(e).message}). Free some disk space and record again.") }
+    }
+}
+
+pub fn Take.recorded_us(t: Take) -> i64 { (t.frames * 1_000_000 / t.rate.to_u64()).to_i64() }
+
+/// Writes the sizes into the header, so the file is whole. Answers the file and its length.
+pub fn Take.finish(move t: Take) -> (str, i64) needs { std.sys.Fs } fails { nz.model.Error } {
+    let length = t.recorded_us()
+    let Take { file, path, rate, frames, failure, .. } = move t
+    defer std.sys.Fs.close_quiet(move file)
+    if failure is .Some(why) { fail failed(why) }
+    if (try sealed(file, rate, frames)) is .Err(e) { fail failed("Nuzky could not finish the voiceover (${nz.session.files.io(e).message}).") }
+    (path, length)
+}
+
+priv fn sealed(file: std.os.Fd, rate: u32, frames: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (header, at) = (nz.engine.audio.wav_header(rate, frames), 0u64)
+    while at < 44 { at += std.sys.Fs.write_at(file, at, header[at..44])? }
+    std.sys.Fs.sync(file, .Stable)?
+}
+
+/// Lets go of a take and its file.
+priv fn Take.discard(move t: Take) needs { std.sys.Fs } {
+    let Take { file, path, .. } = move t
+    std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.remove(path) ?? ()
+}
+
+/// "Voiceover", then "Voiceover 2" and on, after those the project has.
+fn take_name(assets: Vec<nz.model.Asset>) -> str {
+    let (name, n): (str, u64) = ("Voiceover", 1)
+    while assets.any({ a => a.name == name }) {
+        n += 1
+        name = "Voiceover $n"
+    }
+    name
+}
+
+/// The finished take at `path` as a file of the project, named after those it has; the file goes when it is not a sound Nuzky reads.
+priv fn take_asset(path: str, assets: Vec<nz.model.Asset>) -> nz.model.Asset needs { nz.engine.media.Probing, nz.model.edit.Ids } fails { nz.model.Error } {
+    let unread = "Nuzky could not read the voiceover it recorded"
+    match try nz.engine.media.probe(path, nz.model.edit.Ids.new_id()) {
+        .Ok(asset) => {
+            if asset.kind is .Audio { return nz.model.Asset { name: take_name(assets), ..asset.clone() } }
+            std.sys.Fs.remove(path) ?? ()
+            fail failed(unread)
+        }
+        .Err(why) => {
+            std.sys.Fs.remove(path) ?? ()
+            fail failed("$unread (${why.full()})")
+        }
+    }
+}
+
+/// The edits that put a take on the timeline where it started, with its file in Media, as one undo step.
+pub fn add_edits(asset: nz.model.Asset, start_us: i64) -> Vec<nz.model.edit.EditCmd> {
+    [.AddAssets { assets: [asset.clone()] }, .AddClip { asset_id: asset.id.clone(), start_us: .Some(start_us), track_id: .None }]
+}
+
+/// What a person said into the microphone to make a voice of their own (`own_voice`), only ever in memory. Nothing but `Recorder`
+/// makes one, so no file can take its place.
+pub struct Sample { priv sound: Vec<f32>, priv rate: u32 }
+
+/// More than anyone needs to read the text, in seconds.
+priv const LONGEST_S: u64 = 90
+
+priv fn Sample.write(mut s: Sample, samples: [f32]) {
+    let most = LONGEST_S * s.rate.to_u64()
+    let room = most - std.num.min(s.sound.len(), most)
+    for x in samples[0..std.num.min(samples.len, room)] { s.sound.push(x) }
+}
+
+priv fn Sample.recorded_us(s: Sample) -> i64 { (s.sound.len() * 1_000_000 / s.rate.to_u64()).to_i64() }
+
+/// The place of the sample at `us`.
+fn Sample.at(s: Sample, us: i64) -> u64 { std.num.min(std.num.max(us, 0).to_u64() * s.rate.to_u64() / 1_000_000, s.sound.len()) }
+
+/// What the microphone's sound goes into while it records: a take, else the sample of a person's voice.
+struct Into { take: std.sync.Shared<std.sync.Mutex<Option<Take>>>, sample: std.sync.Shared<std.sync.Mutex<Option<Sample>>> }
+
+fn Into.new() -> Into { Into { take: std.sync.Shared.new_mutex(Option<Take>.None), sample: std.sync.Shared.new_mutex(Option<Sample>.None) } }
+
+fn Into.share(i: Into) -> Into { Into { take: i.take.share(), sample: i.sample.share() } }
+
+fn Into.release(move i: Into) needs { std.sys.Fs } {
+    let Into { take, sample } = move i
+    std.sync.Shared.release_mutex_with(move take) { move take => if move take is .Some(t) { Take.discard(move t) } }
+    std.sync.Shared.release_mutex(move sample)
+}
+
+/// Writes `new` where it goes, and answers how long the recording is then; none while nothing records.
+priv fn Into.write(i: Into, new: [f32]) -> Option<i64> needs { std.sys.Fs } {
+    let of_take: Option<i64> = i.take.with_mutex({ mut take =>
+        if take is .None { return .None }
+        let .Some(t) = std.mem.replace(mut take, .None) else { return .None }
+        t.write(new)
+        let us = t.recorded_us()
+        let none = std.mem.replace(mut take, .Some(move t))
+        if move none is .Some(other) { Take.discard(move other) }
+        .Some(us)
+    })
+    if of_take is .Some(_) { return of_take }
+    i.sample.with_mutex({ mut sample =>
+        let .Some(s) = std.mem.replace(mut sample, .None) else { return .None }
+        s.write(new)
+        let us = s.recorded_us()
+        sample = .Some(s)
+        .Some(us)
+    })
+}
+
+/// The open microphone and the thread that meters it and writes the take.
+priv struct Mic { name: str, rate: u32, stop: std.sync.Shared<std.sync.Atomic<bool>>, into: Into, thread: std.sys.Thread<()> }
+
+/// Waits until the microphone is let go of; a take still recording is deleted.
+priv fn Mic.close(move m: Mic) needs { std.sys.Fs } {
+    let Mic { stop, into, thread, .. } = move m
+    stop.with({ s => s.store(true, .Release) })
+    std.sys.Thread.join(move thread)
+    std.sync.Shared.release_atomic(move stop)
+    Into.release(move into)
+}
+
+/// A finished take the project refused, kept until it is added or deleted.
+priv struct Unsaved { asset: nz.model.Asset, start_us: i64, project: str, timeline: str }
+
+/// Takes shorter than this are a slip of the finger.
+priv const SHORTEST_US: i64 = 200_000
+
+/// The microphone while the voiceover is open, the take it records and one the project refused. `share` gives another handle, as for
+/// a thread; each is released.
+pub struct Recorder { priv mic: std.sync.Shared<std.sync.Mutex<Option<Mic>>>, priv unsaved: std.sync.Shared<std.sync.Mutex<Option<Unsaved>>> }
+
+pub fn Recorder.new() -> Recorder { Recorder { mic: std.sync.Shared.new_mutex(Option<Mic>.None), unsaved: std.sync.Shared.new_mutex(Option<Unsaved>.None) } }
+
+pub fn Recorder.share(r: Recorder) -> Recorder { Recorder { mic: r.mic.share(), unsaved: r.unsaved.share() } }
+
+pub fn Recorder.release(move r: Recorder) needs { std.sys.Fs } {
+    let Recorder { mic, unsaved } = move r
+    std.sync.Shared.release_mutex_with(move mic) { move mic => if move mic is .Some(m) { Mic.close(move m) } }
+    std.sync.Shared.release_mutex(move unsaved)
+}
+
+/// Whether a take is not in a project yet.
+pub fn Recorder.recording(r: Recorder) -> bool {
+    r.mic.with_mutex({ mut mic => if mic is .Some(m) { m.into.take.with_mutex({ mut take => take is .Some(_) }) } else { false } }) || r.has_unsaved()
+}
+
+priv fn Recorder.has_unsaved(r: Recorder) -> bool { r.unsaved.with_mutex({ mut unsaved => unsaved is .Some(_) }) }
+
+/// Closes the microphone, as quitting does, and deletes a take that is not in the project.
+pub fn Recorder.quit(r: Recorder) needs { std.sys.Fs } {
+    r.close()
+    if r.unsaved.with_mutex({ mut unsaved => std.mem.replace(mut unsaved, .None) }) is .Some(left) { std.sys.Fs.remove(left.asset.path) ?? () }
+}
+
+/// The name of the open microphone.
+pub fn Recorder.microphone(r: Recorder) -> Option<str> { r.mic.with_mutex({ mut mic => if mic is .Some(m) { .Some(m.name.clone()) } else { .None } }) }
+
+/// What opening the microphone takes.
+pub bundle Opening = { nz.preview.microphone.Listening, nz.app.Native }
+
+/// What the thread of the meter gets.
+priv struct Metering {
+    source: nz.preview.microphone.Microphone
+    into: Into
+    stop: std.sync.Shared<std.sync.Atomic<bool>>
+    gone: std.sync.Channel<()>
+    events: nz.app.Events
+    silence: Option<std.time.Duration>
+}
+
+/// Opens the microphone for the meter, unless it is open, and answers its name; `start` records from it. The window hears its
+/// level 20 times a second, and that it went away, also once it gave nothing for `silence`, as when a call takes a phone's
+/// microphone without a word to the stream. The system may take a moment to start the microphone, so nothing is locked
+/// meanwhile.
+pub fn Recorder.open(r: Recorder, events: nz.app.Events, silence: Option<std.time.Duration>) -> str needs { Opening } fails { nz.model.Error } {
+    if r.microphone() is .Some(name) { return name }
+    let gone = std.sync.Channel.unbounded<()>()
+    let opened = try nz.preview.microphone.open(std.sync.Shared.new_atomic(false), gone.sink())
+    let source = match move opened {
+        .Ok(source) => move source
+        .Err(why) => {
+            std.sync.Channel.release(move gone)
+            fail move why
+        }
+    }
+    let (name, rate) = (source.name.clone(), source.rate)
+    let stop = std.sync.Shared.new_atomic(false)
+    let into = Into.new()
+    let work = Metering { source: move source, into: into.share(), stop: stop.share(), gone: move gone, events: events.share(), silence }
+    match move std.sys.Thread.spawn(move work, .{ name: .Some("mic-meter") }, { move w => meters(move w) }) {
+        .Ok(thread) => {
+            let mic = Mic { name: name.clone(), rate, stop: move stop, into: move into, thread: move thread }
+            r.keep(move mic) ?? name
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            Metering.release(move arg)
+            std.sync.Shared.release_atomic(move stop)
+            Into.release(move into)
+            fail nz.session.files.io(error)
+        }
+    }
+}
+
+/// Keeps the microphone opened, unless another was opened meanwhile, whose name it answers then.
+priv fn Recorder.keep(r: Recorder, move mic: Mic) -> Option<str> needs { std.sys.Fs } {
+    let waiting: Option<Mic> = .Some(move mic)
+    let other: Option<str> = r.mic.with_mutex({ mut now =>
+        if now is .Some(open) { return .Some(open.name.clone()) }
+        let none = std.mem.replace(mut now, std.mem.replace(mut waiting, .None))
+        if move none is .Some(m) { Mic.close(move m) }
+        .None
+    })
+    if move waiting is .Some(late) { Mic.close(move late) }
+    other
+}
+
+/// Closes the microphone. A take still recording is deleted; `end` it first to keep it.
+pub fn Recorder.close(r: Recorder) needs { std.sys.Fs } {
+    let mic = r.mic.with_mutex({ mut mic => std.mem.replace(mut mic, .None) })
+    if move mic is .Some(m) { Mic.close(move m) }
+}
+
+pub fn Recorder.state(r: Recorder) -> VoiceoverState { VoiceoverState { microphone: r.microphone(), unsaved: r.has_unsaved() } }
+
+priv const RECORDING: str = "VOICEOVER_BUSY: A voiceover is already being recorded."
+
+/// Starts writing what the microphone hears, to go on `timeline` of `project` at `start_us`.
+pub fn Recorder.start(r: Recorder, start_us: i64, project: str, timeline: str)
+    needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine, nz.model.edit.Ids } fails { nz.model.Error } {
+    if r.has_unsaved() { fail failed("VOICEOVER_BUSY: Add or discard the last voiceover first.") }
+    r.mic.with_mutex({ mut mic =>
+        let .Some(m) = mic else { fail failed("VOICEOVER_BUSY: Open the voiceover again; its microphone was closed.") }
+        m.begin(start_us, project, timeline)?
+    })
+}
+
+priv fn Mic.begin(m: Mic, start_us: i64, project: str, timeline: str)
+    needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine, nz.model.edit.Ids } fails { nz.model.Error } {
+    m.into.take.with_mutex({ mut take =>
+        if take is .Some(_) { fail failed(RECORDING) }
+        let none = std.mem.replace(mut take, .Some(Take.create(std.num.max(start_us, 0), m.rate, project, timeline)?))
+        if move none is .Some(t) { Take.discard(move t) }
+    })
+}
+
+/// Stops recording and answers the take, for `settle`.
+pub fn Recorder.end(r: Recorder) -> Option<Take> {
+    r.mic.with_mutex({ mut mic => if mic is .Some(m) { m.into.take.with_mutex({ mut take => std.mem.replace(mut take, .None) }) } else { .None } })
+}
+
+/// Starts keeping what the microphone hears as the sample of a person's voice.
+pub fn Recorder.start_sample(r: Recorder) fails { nz.model.Error } {
+    r.mic.with_mutex({ mut mic =>
+        let .Some(m) = mic else { fail failed("VOICEOVER_BUSY: The microphone was closed. Open your voice again.") }
+        if m.into.take.with_mutex({ mut take => take is .Some(_) }) { fail failed(RECORDING) }
+        m.into.sample.with_mutex({ mut sample => { sample = .Some(Sample { sound: [], rate: m.rate }) } })
+    })
+}
+
+/// Stops keeping it and answers the sample, which is gone once it is dropped.
+pub fn Recorder.end_sample(r: Recorder) -> Option<Sample> {
+    r.mic.with_mutex({ mut mic => if mic is .Some(m) { m.into.sample.with_mutex({ mut sample => std.mem.replace(mut sample, .None) }) } else { .None } })
+}
+
+/// `keep` puts the take, or without one the take a project refused before, on the timeline of the project it was recorded in where it
+/// started, with its file in Media, by the edits it gives `add`; otherwise it is deleted. A take that `open`, the project open now,
+/// cannot take or `add` refuses, as while the AI edits, is kept for another call.
+pub fn Recorder.settle<T>(
+    r: Recorder,
+    move take: Option<Take>,
+    keep: bool,
+    open: str,
+    assets: () -> Result<Vec<nz.model.Asset>, nz.model.Error>,
+    add: (Vec<nz.model.edit.EditCmd>, nz.session.Expect) -> Result<T, nz.model.Error>,
+) -> Option<T> needs { nz.engine.media.Probing, nz.model.edit.Ids } fails { nz.model.Error } {
+    let unsaved = match move take {
+        .Some(t) => recorded(move t, keep, { => assets() })?
+        .None => r.unsaved.with_mutex({ mut unsaved => std.mem.replace(mut unsaved, .None) })
+    }
+    let .Some(left) = unsaved else { return .None }
+    if !keep {
+        std.sys.Fs.remove(left.asset.path) ?? ()
+        return .None
+    }
+    if open != left.project {
+        let file = if nz.session.files.file_name(left.project) is .Some(name) { name.to_owned() } else { "" }
+        let name = file[0..file.rfind(".") ?? file.len()].clone()
+        r.put_back(left)
+        fail failed("VOICEOVER_BUSY: The last voiceover was recorded in another project, $name. Open it to add the voiceover, or discard it.")
+    }
+    match move add(add_edits(left.asset, left.start_us), nz.session.Expect { timeline: .Some(left.timeline.clone()), ..nz.session.Expect {} }) {
+        .Ok(done) => .Some(move done)
+        .Err(why) => {
+            r.put_back(left)
+            fail move why
+        }
+    }
+}
+
+priv fn Recorder.put_back(r: Recorder, left: Unsaved) { r.unsaved.with_mutex({ mut unsaved => { unsaved = .Some(left.clone()) } }) }
+
+/// The take as a file the project can have; none when it is not wanted.
+priv fn recorded(move take: Take, keep: bool, assets: () -> Result<Vec<nz.model.Asset>, nz.model.Error>) -> Option<Unsaved>
+    needs { nz.engine.media.Probing, nz.model.edit.Ids } fails { nz.model.Error } {
+    let (file, start_us, project, timeline) = (take.path.clone(), take.start_us, take.project.clone(), take.timeline.clone())
+    let (path, length) = Take.finish(move take) catch {
+        why => {
+            std.sys.Fs.remove(file) ?? ()
+            fail why.clone()
+        }
+    }
+    if !keep || length < SHORTEST_US {
+        std.sys.Fs.remove(path) ?? ()
+        if keep { fail failed("Nothing was recorded. Record a little longer.") }
+        return .None
+    }
+    let known = assets()?
+    .Some(Unsaved { asset: take_asset(path, known)?, start_us, project, timeline })
+}
+
+priv fn Metering.release(move m: Metering) needs { std.sys.Fs, nz.app.Native } {
+    let Metering { source, into, stop, gone, events, .. } = move m
+    nz.preview.microphone.Microphone.close(move source)
+    Into.release(move into)
+    std.sync.Shared.release_atomic(move stop)
+    std.sync.Channel.release(move gone)
+    nz.app.Events.release(move events)
+}
+
+/// Meters what the microphone hears until it is closed, then lets go of it.
+priv fn meters(move m: Metering) needs { std.sys.Fs, std.sys.Clock, nz.app.Native } {
+    meter(m.source.rate, m.into, m.stop, m.silence, { mut new => {
+        if m.gone.try_recv() is .Ok(_) { m.events.emit(.VoiceoverMicrophoneLost) }
+        m.source.read(mut new)
+    } }, { level => m.events.emit(.VoiceoverLevel { level }) }, { => m.events.emit(.VoiceoverMicrophoneLost) })
+    Metering.release(move m)
+}
+
+/// Meters what `read` adds to a list and writes it into the take while one records. `lost` hears that nothing came for
+/// `silence`. The wait counts from the first sound, as a Bluetooth microphone takes a moment to start.
+fn meter(
+    rate: u32,
+    into: Into,
+    stop: std.sync.Shared<std.sync.Atomic<bool>>,
+    silence: Option<std.time.Duration>,
+    read: (mut Vec<f32>) -> u64,
+    level: (MicLevel) -> (),
+    lost: () -> (),
+) needs { std.sys.Fs, std.sys.Clock } {
+    let block = std.num.max(rate.to_u64() / BLOCKS_PER_SECOND, 1)
+    let meter = Meter {}
+    let (pending, new): (Vec<f32>, Vec<f32>) = ([], [])
+    let heard: Option<u64> = .None
+    while !stop.with({ s => s.load(.Acquire) }) {
+        new.clear()
+        if read(mut new) == 0 {
+            if silence is .Some(longest) && heard is .Some(at) && std.sys.Clock.now() - at > longest.ns.to_u64() {
+                heard = .None
+                lost()
+            }
+            std.sys.Clock.sleep(std.time.millis(5))
+            continue
+        }
+        heard = .Some(std.sys.Clock.now())
+        let recorded_us = into.write(new)
+        pending.append_copy(new)
+        let at: u64 = 0
+        while pending.len() - at >= block {
+            let (peak_db, warning) = meter.push(pending.view_of()[at..at + block])
+            level(MicLevel { peak_db, warning, recorded_us })
+            at += block
+        }
+        pending = pending.slice(at, pending.len())
+    }
+}

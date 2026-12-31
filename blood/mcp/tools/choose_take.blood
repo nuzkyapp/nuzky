@@ -1,0 +1,77 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct ChooseTake {
+    pub run_id: str
+    pub request_id: Option<str>
+    pub takes_key: str
+    pub group: u64
+    pub take: u64
+}
+
+namespace nz.mcp.tools.choose_take
+
+const ABOUT: str = "Keep another take of a sentence said more than once, when the user prefers it or the best one reads worse than another: group and take index analyze retakes' takes, with its takes_key; after any edit, analyze again first, as a takes_key that no longer matches is refused (INVALID_TAKE). Brings back the transcript cuts holding that take and cuts the other takes, as Remove retakes and pauses in the Transcript panel cuts at its slider's level (get_transcript cut_level), as ONE edit of your run; what came back with the take, such as a pause or a filler word the same cut took, goes again as it went. Requires run_id. Optional request_id: reuse it with identical arguments to retry after a save failure. Returns restored_us and removed_us (how long what came back and what went are), start_us (where the chosen take starts now), duration_us before and after, and the new transcript_key. TAKE_KEPT when that take is the one that stays already."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "group": {
+   "description": "Index into analyze retakes' takes.",
+   "minimum": 0,
+   "type": "integer"
+  },
+  "request_id": {
+   "description": "Reuse this id with identical arguments to retry a failed save without choosing twice.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "run_id": {
+   "type": "string"
+  },
+  "take": {
+   "description": "Index into that group's takes.",
+   "minimum": 0,
+   "type": "integer"
+  },
+  "takes_key": {
+   "description": "takes_key of analyze retakes: refused once the takes changed.",
+   "type": "string"
+  }
+ },
+ "required": [
+  "run_id",
+  "takes_key",
+  "group",
+  "take"
+ ],
+ "type": "object"
+}"##
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.ChooseTake, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    let request = args.request_id.clone() ?? nz.model.edit.Ids.new_id()
+    let arguments = nz.mcp.json.object([("choose_take", nz.mcp.json.of(args))])
+    if b.apply_again(args.run_id, request, arguments, "transcript arguments")? is .Some(answer) { return answer.clone() }
+    let project = b.media_project(state.project)
+    let derived = nz.mcp.transcript.derive(project, b.host.transcripts)
+    let tightness = nz.mcp.cut_level.current()?.tightness
+    let chosen = nz.mcp.takes.Chosen { key: args.takes_key.clone(), group: args.group, take: args.take }
+    let choice = nz.mcp.takes.choose(project, derived, b.host.cache_dir, chosen, tightness, true)?
+    nz.session.validate(choice.preview)?
+    let after = nz.mcp.transcript.derive(choice.preview, b.host.transcripts)
+    let response = nz.mcp.json.object([
+        ("restored_us", nz.mcp.json.int(choice.restored_us)),
+        ("removed_us", nz.mcp.json.int(choice.removed_us)),
+        ("start_us", nz.mcp.json.int(choice.start_us)),
+        ("duration_us", nz.mcp.json.object([
+            ("before", nz.mcp.json.int(state.project.duration_us())), ("after", nz.mcp.json.int(choice.preview.duration_us())),
+        ])),
+        ("transcript_key", nz.mcp.json.text(nz.mcp.transcript.word_key(choice.preview, after.words))),
+    ])
+    b.apply_new(nz.mcp.PlannedEdit { run: args.run_id.clone(), request, arguments, edits: choice.edits, expect: nz.mcp.same_words(state), response })?
+}

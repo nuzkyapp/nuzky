@@ -1,0 +1,176 @@
+/// Which of Nuzky's tools the panel's own ChatGPT and Claude turns offer. A conversation starts with the ones every
+/// request needs (`_meta["nuzky/always"]`) and gets each other tool once it needs it: with a guide topic whose work uses
+/// it (`_meta["nuzky/topics"]`), when a message, a tool's answer or a call names it, or when the agent asks for it with
+/// `use_tools`. `nuzky mcp` lists tools to the panel's OpenCode as it needs them too, by their names alone. See
+/// docs/AI-ARCHITECTURE.md, Which tools a conversation gets.
+namespace nz.agent
+
+/// Set for `nuzky mcp`: the file with the tools the conversation got besides the ones every request needs, one name a
+/// line. Without it every tool is listed.
+pub const OFFERED_VAR: str = "NUZKY_OFFERED_TOOLS"
+
+/// The tools of `catalog`, MCP's `tools/list`, that `conversation` needs beyond the ones it starts with, in catalog
+/// order.
+pub fn needed_tools(catalog: nz.serde.Value, conversation: [nz.serde.Value]) -> Vec<str> {
+    let seen = nz.agent.offer.Seen.of(conversation)
+    let names: Vec<str> = []
+    for tool in items(catalog) {
+        let .Some(name) = text_at(tool, "name") else { continue }
+        if nz.agent.offer.always(tool) { continue }
+        let asks = seen.words.contains(name)
+        for topic in each(tool, "_meta.nuzky/topics") {
+            if topic.as_str() is .Some(topic) && seen.topics.contains(topic) { asks = true }
+        }
+        if asks { names.push(name.to_owned()) }
+    }
+    names
+}
+
+/// The tools of `names` that `answer`, a tool's result as JSON, names.
+pub fn tools_named(answer: nz.serde.Value, names: [str]) -> Vec<str> {
+    let seen = nz.agent.offer.Seen.new()
+    seen.read(answer)
+    let found: Vec<str> = []
+    for name in names { if seen.words.contains(name) { found.push(name.clone()) } }
+    found
+}
+
+namespace nz.agent.offer
+
+/// The turns' own function beside Nuzky's tools, with which the agent gets any tool it lacks.
+const MORE: str = "use_tools"
+/// The name the provider's own web search has in `use_tools`.
+const WEB: str = "web_search"
+
+fn always(tool: nz.serde.Value) -> bool { nz.agent.is_true(tool, "_meta.nuzky/always") }
+
+/// Whether the agent turned its web search on in `conversation`.
+fn searches(conversation: [nz.serde.Value]) -> bool { Seen.of(conversation).web }
+
+/// `use_tools` as MCP would list it.
+fn more(provider: str) -> nz.serde.Value {
+    let about = "Get tools you do not have yet: the ones a topic, a message or an answer names, all you need in one call. You can call them from your next step. \"$WEB\" is your web search, which runs on $provider's servers, for when the request needs something the project lacks that only the web has, such as a brand's logo or its colours."
+    let schema = nz.agent.literal("{\"type\":\"object\",\"properties\":{\"names\":{\"type\":\"array\",\"items\":{\"type\":\"string\"}}},\"required\":[\"names\"]}")
+    nz.agent.object([("name", nz.agent.words(MORE)), ("description", nz.agent.words(about)), ("inputSchema", schema)])
+}
+
+/// What `use_tools` answers.
+fn given(catalog: nz.serde.Value, arguments: nz.serde.Value) -> str {
+    let (known, unknown): (Vec<str>, Vec<str>) = ([], [])
+    for name in nz.agent.each(arguments, "names") {
+        let .Some(name) = name.as_str() else { continue }
+        let exists = name == WEB
+        for tool in nz.agent.items(catalog) { if nz.agent.says(tool, "name", name) { exists = true } }
+        if exists { known.push(name.to_owned()) } else { unknown.push(name.to_owned()) }
+    }
+    let answer: Vec<str> = []
+    if !known.is_empty() { answer.push("Yours from your next step: ${std.text.join(known, ", ")}.") }
+    if !unknown.is_empty() { answer.push("There is no tool named ${std.text.join(unknown, ", ")}.") }
+    if answer.is_empty() { "INVALID_ARGUMENTS: names lists the tools you need" } else { std.text.join(answer, " ") }
+}
+
+/// Where the list of the turn's conversation is kept, as each message has a `nuzky mcp` of its own. None for a
+/// conversation Nuzky lost track of, as after it was started again: it gets every tool, since it has read topics whose
+/// tools it would miss.
+fn list(req: nz.agent.TurnRequest) -> Option<str> needs { std.sys.Fs, nz.agent.Kept } {
+    if !req.resume { return .Some(nz.agent.join(nz.agent.join(req.cwd, "offered-tools"), req.session)) }
+    let held = nz.agent.Kept.memory()
+    defer nz.agent.let_go(move held)
+    let known = held.with_mutex({ mut m => m.lists.lookup(req.session) })?
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(known)) {
+        .Ok(stat) => if stat.kind is .File { .Some(known) } else { .None }
+        .Err(_) => .None
+    }
+}
+
+/// Starts the list of a new conversation and adds the tools the message names, which `nuzky mcp` does not see.
+fn start(req: nz.agent.TurnRequest, list: Option<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(file) = list else { return }
+    std.sys.Fs.make_dir_all(nz.agent.join(req.cwd, "offered-tools"))?
+    let names = if req.resume { std.text.from_utf8_lossy(std.sys.Fs.read(file)?) } else { "" }
+    let tools: Vec<str> = []
+    for tool in nz.agent.items(req.mcp.tools) {
+        if nz.agent.text_at(tool, "name") is .Some(name) { tools.push(name.to_owned()) }
+    }
+    for name in nz.agent.tools_named(nz.agent.words(req.prompt.text), tools) {
+        if !names.lines().contains(name) { names.push("$name\n") }
+    }
+    std.sys.write_text(file, names)?
+}
+
+/// What a conversation says about the tools it needs.
+struct Seen {
+    words: Set<str>
+    topics: Set<str>
+    /// The calls that read the guide: its text names many a tool only for a case that may never come.
+    guides: Set<str>
+    web: bool
+}
+
+fn Seen.new() -> Seen { Seen { words: Set.new<str>(), topics: Set.new<str>(), guides: Set.new<str>(), web: false } }
+
+fn Seen.of(conversation: [nz.serde.Value]) -> Seen {
+    let seen = Seen.new()
+    for item in conversation { seen.read(item) }
+    seen
+}
+
+priv fn word_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '_' }
+
+/// Reads the text of a part of the conversation, leaving out Nuzky's own instructions, reasoning, pictures and ids.
+fn Seen.read(mut seen: Seen, value: nz.serde.Value) {
+    match value {
+        .Text(text) => {
+            let from = 0u64
+            for i in 0..text.len() + 1 {
+                if i < text.len() && word_byte(text.byte(i)) { continue }
+                if i > from { let _ = seen.words.insert(text[from..i].clone()) }
+                from = i + 1
+            }
+        }
+        .List(values) => for held in values { seen.read(held) }
+        .Object(object) => seen.read_object(value, object)
+        _ => {}
+    }
+}
+
+fn Seen.read_object(mut seen: Seen, value: nz.serde.Value, object: nz.serde.Sorted<nz.serde.Value>) {
+    let role = nz.agent.str_at(value, "role")
+    if role == "developer" || role == "system" { return }
+    let (call_id, name) = (nz.agent.str_at(value, "call_id"), nz.agent.str_at(value, "name"))
+    match nz.agent.str_at(value, "type") {
+        "reasoning" | "thinking" | "redacted_thinking" | "image" | "input_image" => return
+        "function_call" | "tool_use" => {
+            let arguments = match nz.agent.text_at(value, "arguments") {
+                .Some(json) => nz.serde.parse(json) ?? nz.serde.Value.Null
+                .None => nz.agent.copy_at(value, "input")
+            }
+            if name == "get_guide" {
+                let _ = seen.guides.insert(if call_id.is_empty() { nz.agent.str_at(value, "id") } else { call_id })
+                seen.guide(arguments)
+                return
+            }
+            if name == MORE {
+                for asked in nz.agent.each(arguments, "names") { if asked is .Text(asked) && asked == WEB { seen.web = true } }
+            }
+        }
+        "function_call_output" | "tool_result" => {
+            if seen.guides.contains("$call_id${nz.agent.str_at(value, "tool_use_id")}") { return }
+        }
+        _ => {}
+    }
+    for i in 0..object.len() {
+        match object.keys[i] {
+            "encrypted_content" | "signature" | "data" | "image_url" | "id" | "call_id" | "tool_use_id" => {}
+            _ => seen.read(object.values[i])
+        }
+    }
+}
+
+fn Seen.guide(mut seen: Seen, arguments: nz.serde.Value) {
+    for topic in nz.agent.each(arguments, "topics") {
+        if topic.as_str() is .Some(topic) { let _ = seen.topics.insert(topic.to_owned()) }
+    }
+    // Asking what an edit's fields mean comes before making it.
+    if !nz.agent.each(arguments, "edits").is_empty() { let _ = seen.topics.insert("edits") }
+}

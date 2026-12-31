@@ -1,0 +1,104 @@
+namespace nz.session
+
+fn test_asset() -> nz.model.Asset {
+    nz.model.Asset {
+        id: "a", name: "a", path: "/tmp/missing.mov", duration_us: 10_000_000, width: 1080, height: 1920, fps: 30.0,
+        has_audio: true, ..std.Default.default<nz.model.Asset>()
+    }
+}
+
+fn test_clip() -> nz.model.Clip fails { std.json.Bad } {
+    std.json.decode<nz.model.Clip>("{\"id\":\"c\",\"startUs\":0,\"durationUs\":5000000,\"content\":{\"type\":\"media\",\"assetId\":\"a\",\"sourceInUs\":0,\"transform\":{\"x\":0,\"y\":0,\"scale\":1,\"rotation\":0,\"opacity\":1}}}")?
+}
+
+priv fn sound_project(p: nz.model.Project) -> bool { (try validate(p)).is_ok() }
+
+test "validates references overlaps source ranges and unique ids" {
+    let p = nz.model.Project.new("test")
+    p.assets.push(test_asset())
+    p.tracks[0].clips.push(test_clip()?)
+    validate(p)?
+    for what in ["no asset", "overlap", "past the end", "two of one id", "a gap", "speed"] {
+        let bad = p.clone()
+        match what {
+            "no asset" => bad.assets.clear()
+            "overlap" => bad.tracks[0].clips.push(nz.model.Clip { id: "other", ..test_clip()? })
+            "past the end" => { bad.tracks[0].clips[0].duration_us = 11_000_000 }
+            "two of one id" => bad.assets.push(test_asset())
+            "a gap" => { bad.tracks[0].clips[0].start_us = 10 }
+            _ => { assert bad.tracks[0].clips[0].edit_media { mut m => { m.speed = std.f32.NAN } } }
+        }
+        std.test.assert_msg(!sound_project(bad), what)
+    }
+}
+
+test "speed zero is valid only as a silent freeze frame of a video" {
+    let cases: Vec<(f32, i64, nz.model.AssetKind, nz.model.TrackKind, f32, bool)> = [
+        (0.0, 9_999_999, .Video, .Video, 0.0, true),
+        (1.0, 0, .Video, .Video, 0.0, false),
+        (0.0, 10_000_000, .Video, .Video, 0.0, false),
+        (0.0, 0, .Image, .Video, 0.0, false),
+        (0.0, 0, .Video, .Audio, 0.0, false),
+        (0.0, 0, .Video, .Video, 0.05, false),
+        (0.0, 0, .Video, .Video, -1.0, false),
+    ]
+    for (volume, source_in_us, kind, track, speed, fits) in cases {
+        let p = nz.model.Project.new("test")
+        p.assets.push(nz.model.Asset { kind, ..test_asset() })
+        p.tracks[0].kind = track
+        p.tracks[0].clips.push(test_clip()?)
+        assert p.tracks[0].clips[0].edit_media { mut m =>
+            m.speed = speed
+            m.volume = volume
+            m.source_in_us = source_in_us
+        }
+        std.test.assert_eq("$volume $source_in_us $kind $track $speed", sound_project(p), fits)
+    }
+    let p = nz.model.Project.new("test")
+    p.assets.push(test_asset())
+    p.tracks[0].clips.push(nz.model.Clip { anim_in: .Some(nz.model.Animation { kind: .Pop, duration_us: 400_000 }), ..test_clip()? })
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let _ = p.apply(nz.model.edit.EditCmd.FreezeFrame { clip_id: "c", at_us: 0, duration_us: .None })?
+    }
+    validate(p)?
+}
+
+test "add short video validates one frame source overrun" {
+    let project = nz.model.Project.new("Short video")
+    project.canvas.fps = 30
+    let editor = nz.model.edit.Editor.new(project)
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let _ = editor.apply_batch([
+            nz.model.edit.EditCmd.AddAssets { assets: [nz.model.Asset { duration_us: 10_000, ..test_asset() }] },
+            nz.model.edit.EditCmd.AddClip { asset_id: "a", start_us: .None, track_id: .None },
+        ], .None)?
+    }
+    let short = editor.project.clone()
+    std.test.assert_eq("a whole frame", short.tracks[0].clips[0].duration_us, 33_334)
+    validate(short)?
+    short.tracks[0].clips[0].duration_us = 43_335
+    assert !sound_project(short)
+}
+
+test "media in a data folder that moved is found and other media stays" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-moved")?
+        defer temp.close_quiet()
+        let root = temp.path().clone()
+        let data = "$root/new/Documents/nuzky"
+        std.sys.Fs.make_dir_all("$data/media")?
+        std.sys.write_text("$data/media/a.mov", "a")?
+        let before = "$root/old/Documents/nuzky/"
+        let cases: Vec<(str, Option<(str, str)>)> = [
+            ("${before}media/a.mov", .Some((before.clone(), "$data/"))),
+            ("${before}media/gone.mov", .None),
+            ("$data/media/a.mov", .None),
+            ("/elsewhere/a.mov", .None),
+        ]
+        for (path, moved) in cases {
+            let project = nz.model.Project.new("Trip")
+            project.assets.push(nz.model.Asset { path: path.clone(), ..test_asset() })
+            std.test.assert_eq(path, nz.session.store.moved_into(project, data), moved)
+        }
+    }
+}

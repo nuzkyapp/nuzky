@@ -1,0 +1,347 @@
+/// `nuzky style`: a spoken recording with retakes, a filler, a side remark and a call to action, and a "creator's" cut
+/// of it made with FFmpeg that drops those, shortens pauses, zooms every other piece, makes one piece quieter and burns
+/// in two-word captions. Ported from crates/cli/tests/style.rs.
+namespace nz.blackbox
+
+/// Sentences, whether the creator's cut keeps them, and the silence after them in seconds.
+priv const SCRIPT: [(str, bool, f64); 13] = [
+    ("So today I want to", false, 0.8),
+    ("So today I want to show you how I edit my videos.", true, 0.8),
+    ("First I record", false, 0.7),
+    ("First I record everything in one long take on my phone.", true, 0.9),
+    ("Um.", false, 0.6),
+    ("Then I remove the", false, 0.8),
+    ("Then I remove the pauses and every slip of the tongue.", true, 1.0),
+    ("By the way, my cat is sleeping next to me right now.", false, 1.2),
+    ("Captions go on top, two words at a time.", true, 0.8),
+    ("The zoom makes the important parts stand out.", true, 0.9),
+    ("Music is optional and stays quiet under the voice.", true, 0.8),
+    ("That is everything for today.", true, 1.0),
+    ("Follow me and leave a comment below.", false, 0.5),
+]
+priv const ZOOM: str = "1.25"
+priv const PAIRS: [str; 7] = ["Hello there", "big zoom", "two words", "short cut", "fast pace", "keep going", "nice edit"]
+
+/// A recording and the creator's cut of it.
+priv struct Pair {
+    recording: str,
+    cut: str,
+    /// Where each kept piece is in the recording, in seconds, in the order of the cut.
+    pieces: Vec<(f64, f64)>,
+}
+
+priv fn stamp(seconds: f64) -> str {
+    let ms = (seconds * 1000.0 + 0.5).to_u64()
+    "00:00:${padded(ms / 1000, 2)},${padded(ms % 1000, 3)}"
+}
+
+priv fn padded(n: u64, digits: u64) -> str {
+    let out = "$n"
+    while out.len() < digits { out = "0$out" }
+    out
+}
+
+/// The recording is as long as its speech, as `-shortest` ends a little differently each run.
+priv fn pair(h: Home) -> Pair needs { Machine, std.test.Asserts } {
+    if !h.tool("ffmpeg", ["-hide_banner", "-filters"]).stdout.contains(" subtitles ") {
+        std.test.skip("FFmpeg with libass is required to burn in captions")
+    }
+    let _ = h.folder("parts")
+    let list: str = ""
+    let pieces: Vec<(f64, f64)> = []
+    let t: f64 = 0.0
+    let i: u64 = 0
+    for (text, kept, pause) in SCRIPT {
+        let wav = h.path("parts/s$i.wav")
+        let _ = h.tool("espeak-ng", ["-v", "en-us", "-s", "160", "-w", "$wav", "$text"])
+        let silence = h.media("parts/p$i.wav", ["anullsrc=r=22050:cl=mono:d=$pause"], [])
+        let spoken = h.duration(wav)
+        if kept { pieces.push((std.num.max(t - 0.06, 0.0), t + spoken + 0.1)) }
+        t += spoken + pause
+        list.push("file '$wav'\nfile '$silence'\n")
+        i += 1
+    }
+    let parts = h.write("parts/list.txt", list)
+    let speech = h.path("speech.wav")
+    h.ffmpeg(["-f", "concat", "-safe", "0", "-i", "$parts", "$speech"])
+    let recording = h.path("talk.mp4")
+    h.ffmpeg([
+        "-f", "lavfi", "-i", "testsrc2=s=540x960:r=30", "-i", "$speech", "-t", "${h.duration(speech)}", "-c:v", "libx264",
+        "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "$recording",
+    ])
+
+    let graph: str = ""
+    let inputs: str = ""
+    let length: f64 = 0.0
+    for k in 0..pieces.len() {
+        let (from, to) = pieces[k]
+        let zoom = if k % 2 == 1 { ",crop=iw/$ZOOM:ih/$ZOOM,scale=540:960" } else { "" }
+        let volume = if k == 2 { ",volume=0.5" } else { "" }
+        graph.push("[0:v]trim=start=$from:end=$to,setpts=PTS-STARTPTS$zoom[v$k];[0:a]atrim=start=$from:end=$to,asetpts=PTS-STARTPTS$volume[a$k];")
+        inputs.push("[v$k][a$k]")
+        length += to - from
+    }
+    let srt: str = ""
+    for i in 0..(length / 0.5).to_u64() {
+        let at = i.to_f64() * 0.5
+        srt.push("${i + 1}\n${stamp(at)} --> ${stamp(at + 0.5)}\n${PAIRS[i % PAIRS.len()]}\n\n")
+    }
+    let captions = h.write("captions.srt", srt)
+    let look: str = "force_style='Fontsize=24,Outline=2,Shadow=0,Alignment=5'"
+    graph.push("${inputs}concat=n=${pieces.len()}:v=1:a=1[v][a];[v]subtitles=$captions:$look[out]")
+    let cut = h.path("reel.mp4")
+    h.ffmpeg([
+        "-i", "$recording", "-filter_complex", "$graph", "-map", "[out]", "-map", "[a]", "-c:v", "libx264",
+        "-preset", "veryfast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k", "$cut",
+    ])
+    Pair { recording, cut, pieces }
+}
+
+/// A project with the recording as one main-track clip per piece.
+priv fn cut_project(h: Home, name: str, pair: Pair) -> str needs { Machine, std.test.Asserts } {
+    let path = h.path(name)
+    let _ = h.must(["new", "$path", "${pair.recording}"])
+    let project = read_json(path)
+    let template = project.at("tracks/0/clips/0")
+    let clips: Vec<Json> = []
+    let start: i64 = 0
+    for (from, to) in pair.pieces {
+        let clip = template.clone()
+        let length = ((to - from) * 1e6).to_i64()
+        clip.set("id", Json.of_text("piece${clips.len()}"))
+        clip.set("startUs", json("$start"))
+        clip.set("durationUs", json("$length"))
+        clip.set("content/sourceInUs", json("${(from * 1e6).to_i64()}"))
+        clips.push(move clip)
+        start += length
+    }
+    project.set("tracks/0/clips", Json.of_list(move clips))
+    h.save(name, project)
+}
+
+/// The number that stands in `text` right after `mark`.
+priv fn number_after(text: str, mark: str) -> f64 needs { std.test.Asserts } {
+    let (_, rest) = cut(text, mark)
+    let digits: str = ""
+    for c in rest.chars() {
+        if !((c >= '0' && c <= '9') || c == '.' || c == '-') { break }
+        digits.push_byte(c.to_u8())
+    }
+    decimal(digits)
+}
+
+/// How well `project` does what the cut of the pair does. The same input always scores the same.
+priv fn score(h: Home, pair: Pair, project: str) -> Json needs { Machine, std.test.Asserts } {
+    let args: Vec<str> = ["style", "compare", "${pair.recording}", "${pair.cut}", "$project"]
+    let said = h.must(args).stdout
+    check(h.must(args).stdout == said, "the same cut scores differently")
+    json(said).at("score")
+}
+
+@tag("speech") @timeout(ms: 900000)
+test "learns the creator's style and scores cuts against it" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        h.speech_models(ENGLISH)
+        let pair = pair(h)
+        let (first, second) = (h.path("EDIT.md"), h.path("again.md"))
+        for out in [first.clone(), second.clone()] { let _ = h.must(["style", "learn", "--out", "$out", "${pair.recording}", "${pair.cut}"]) }
+        let style = read_text(first)
+        assert read_text(second) == style
+        let refused = h.nuzky(["style", "learn", "--out", "$first", "${pair.recording}", "${pair.cut}"])
+        std.test.assert_msg(!refused.ok(), "an existing EDIT.md may hold the creator's own changes")
+        assert read_text(first) == style
+
+        for c in style.chars() { std.test.assert_msg(!((c >= 0x2010 && c <= 0x2015) || c == 0x2212), "a dash in $style") }
+        for wanted in [
+            "### Evidence: Restarted sentences\n\nAn attempt at a sentence that the creator then said again: 3 cut",
+            "The creator kept the latest attempt 3 of 3 times.",
+            "${pair.pieces.len() - 1} cuts,",
+            "| build_captions max_words | 2 |",
+            "3 instant zoom ins to a median scale of $ZOOM, 100% of them at a cut",
+            "### Evidence: Closing calls to action\n\nAsking viewers to comment, follow or share near the end: the creator cut 1 of 1. Cut them unless the user asks for one.\n\n- 0:",
+        ] {
+            std.test.assert_msg(style.contains(wanted), "no \"$wanted\" in $style")
+        }
+        std.test.assert_msg(!style.contains("## Pace"), "the cut plays its speech as recorded, only its pauses are shorter: $style")
+        std.test.assert_msg(!style.contains("Closing calls to action, 1 seen"), style)
+        std.test.assert_msg(number_after(style, ", two: ") >= 90.0, style)
+        assert near(number_after(style, "Frame every clip of the recording at scale "), 1.0, 0.02)
+        let sections = style.split("\n### Evidence: ")
+        for i in 1..sections.len() {
+            if sections[i].starts_with("What gets cut") { continue }
+            let examples: u64 = 0
+            for line in sections[i].split("\n## ")[0].lines() { if line.starts_with("- ") { examples += 1 } }
+            let enough: u64 = if sections[i].starts_with("Closing calls to action") { 1 } else { 3 }
+            std.test.assert_msg(examples >= enough, "a rule needs three examples: ${sections[i]}")
+        }
+
+        let same = score(h, pair, cut_project(h, "same.nuzky", pair))
+        assert same.num("recall") == 1.0 && same.num("precision") == 1.0
+        let whole = h.path("all.nuzky")
+        let _ = h.must(["new", "$whole", "${pair.recording}"])
+        let all = score(h, pair, whole)
+        let expected = all.num("creator_kept") / all.num("words")
+        assert all.num("recall") == 1.0
+        assert near(all.num("precision"), expected, 1e-9) && expected < 0.85
+    }
+}
+
+priv fn learn(h: Home, more: [str], pair: Pair) -> Ran needs { Machine, std.test.Asserts } {
+    let args: Vec<str> = ["style", "learn"]
+    for arg in more { args.push(arg.clone()) }
+    args.push(pair.recording.clone())
+    args.push(pair.cut.clone())
+    h.nuzky(args)
+}
+
+/// The style as an agent reads it whole, which every video in `sources`, oldest first, has to back.
+priv fn backed_by(h: Home, mut c: Client, sources: [str]) -> Json needs { Machine, std.test.Asserts } {
+    let view = c.call("get_style", "{whole: true}")
+    let titles = view.strs("sources", "title")
+    titles.reverse()
+    check(quoted_list(titles) == quoted_list(sources), "learned from ${quoted_list(titles)}, not ${quoted_list(sources)}")
+    check(names_in(h.path("data/nuzky/style/evidence")).len() == sources.len(), "the evidence is not that of ${quoted_list(sources)}")
+    check(view.len("suggestions") == 0, "the style is not what its evidence teaches: ${view.at("suggestions")}")
+    check(view.len("rules") > 0, "no rule was learned: $view")
+    for rule in view.list("rules") {
+        check(rule.is_object("confidence"), "$rule is not seen lately")
+        check(rule.int("confidence/videos") >= 1 && rule.int("confidence/of") == sources.len().to_i64(), "$rule")
+        check(rule.int("confidence/moments") > 0, "$rule")
+    }
+    view
+}
+
+/// Learned into Nuzky's own data folder, the style keeps what it was learned from: Your style shows how well the videos
+/// back each rule, and the same pair or timeline learned again counts once.
+@tag("speech") @timeout(ms: 900000)
+test "learning into the style keeps what it learned from" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        h.speech_models(ENGLISH)
+        let pair = pair(h)
+        let otio = timeline(h, pair)
+        let learned = learn(h, [], pair)
+        std.test.assert_msg(learned.ok(), learned.stderr)
+        let c = h.connect(h.project("Style"), write: true)
+        let one: str = "talk.mp4 and reel.mp4"
+        let _ = backed_by(h, mut c, ["$one"])
+
+        let _ = c.call("change_style", "{action: {type: 'setOwn', text: 'Never cut the product name.'}}")
+        std.test.assert_msg(!learn(h, [], pair).ok(), "an existing EDIT.md may hold the creator's own changes")
+        for _ in 0..2u64 {
+            let again = learn(h, ["--replace", "--from", "$otio"], pair)
+            std.test.assert_msg(again.ok(), again.stderr)
+            let view = backed_by(h, mut c, ["$one", "talk.mp4 in Reel"])
+            assert view.at("own") == json("['Never cut the product name.']")
+        }
+
+        let (style, versions) = (h.path("data/nuzky/EDIT.md"), h.path("data/nuzky/style/versions.jsonl"))
+        let before = (read_bytes(style), read_bytes(versions))
+        let elsewhere = learn(h, ["--out", h.path("elsewhere.md")], pair)
+        std.test.assert_msg(elsewhere.ok(), elsewhere.stderr)
+        assert h.exists("elsewhere.md")
+        assert read_bytes(style) == before.0 && read_bytes(versions) == before.1
+        let _ = backed_by(h, mut c, ["$one", "talk.mp4 in Reel"])
+        c.finish()
+    }
+}
+
+priv const HOUR: i64 = 108_000
+
+priv fn frames(seconds: f64) -> i64 { (seconds * 30.0 + 0.5).to_i64() }
+
+/// A time in frames of 30 fps, for sound counted in samples.
+priv fn time(frames: i64, sound: bool) -> str {
+    let (value, rate): (i64, i64) = if sound { (frames * 1600, 48_000) } else { (frames, 30) }
+    "{OTIO_SCHEMA: 'RationalTime.1', value: $value, rate: $rate}"
+}
+
+priv fn range(start: i64, length: i64, sound: bool) -> str {
+    "{OTIO_SCHEMA: 'TimeRange.1', start_time: ${time(start, sound)}, duration: ${time(length, sound)}}"
+}
+
+priv fn otio_clip(path: str, length: i64, from: i64, duration: i64, sound: bool) -> str {
+    "{
+        OTIO_SCHEMA: 'Clip.2', name: ${quoted(std.path.file_name(path) ?? "?")}, source_range: ${range(HOUR + from, duration, sound)},
+        media_references: {DEFAULT_MEDIA: {
+            OTIO_SCHEMA: 'ExternalReference.1', target_url: ${quoted("file://${path.replace(" ", "%20")}")},
+            available_range: ${range(HOUR, length, sound)}}},
+        active_media_reference_key: 'DEFAULT_MEDIA',
+    }"
+}
+
+priv fn otio_gap(length: i64, sound: bool) -> str { "{OTIO_SCHEMA: 'Gap.1', source_range: ${range(0, length, sound)}}" }
+
+priv fn otio_track(kind: str, children: [str]) -> str {
+    "{OTIO_SCHEMA: 'Track.1', name: '$kind', kind: '$kind', children: [${std.text.join(children.to_vec(), ", ")}]}"
+}
+
+/// The creator's pieces as an editor exports them to OpenTimelineIO: the camera's picture on V1 and its sound on A1, cut
+/// on frames of 30 fps against the file's timecode of 01:00:00:00, the sound counted in samples, a gap after the third
+/// piece and a dissolve after the fourth, the finished video as B-roll above and a song that is not on this computer.
+priv fn timeline(h: Home, pair: Pair) -> str needs { Machine, std.test.Asserts } {
+    let length = (h.duration(pair.recording) * 30.0).to_i64()
+    let picture: Vec<str> = []
+    let sound: Vec<str> = []
+    for k in 0..pair.pieces.len() {
+        let (start, end) = pair.pieces[k]
+        picture.push(otio_clip(pair.recording, length, frames(start), frames(end - start), false))
+        sound.push(otio_clip(pair.recording, length, frames(start), frames(end - start), true))
+        if k == 2 {
+            picture.push(otio_gap(15, false))
+            sound.push(otio_gap(15, true))
+        }
+        if k == 3 {
+            picture.push("{OTIO_SCHEMA: 'Transition.1', transition_type: 'SMPTE_Dissolve', in_offset: ${time(6, false)}, out_offset: ${time(6, false)}}")
+        }
+    }
+    let broll = otio_clip(pair.cut, frames(h.duration(pair.cut)), 0, 60, false)
+    let song = otio_clip(h.path("not here/song.wav"), 3000, 0, 300, true)
+    h.save("Reel.otio", json("{
+        OTIO_SCHEMA: 'Timeline.1', name: 'Reel', global_start_time: ${time(HOUR, false)},
+        tracks: {OTIO_SCHEMA: 'Stack.1', children: [
+            ${otio_track("Video", picture)}, ${otio_track("Video", [otio_gap(30, false), broll])},
+            ${otio_track("Audio", sound)}, ${otio_track("Audio", [song])}]},
+    }"))
+}
+
+/// A timeline with one clip for each address.
+priv fn shared_timeline(urls: [str]) -> Json needs { std.test.Asserts } {
+    let clips: Vec<str> = ["{
+        OTIO_SCHEMA: 'Clip.2', name: 'talk', source_range: ${range(0, 90, false)},
+        media_references: {DEFAULT_MEDIA: {OTIO_SCHEMA: 'ExternalReference.1', target_url: ${quoted(url)}}},
+        active_media_reference_key: 'DEFAULT_MEDIA'}" for url in urls]
+    json("{OTIO_SCHEMA: 'Timeline.1', name: 'Shared', tracks: {OTIO_SCHEMA: 'Stack.1', children: [{
+        OTIO_SCHEMA: 'Track.1', kind: 'Video', children: [${std.text.join(clips, ", ")}]}]}}")
+}
+
+test "a timeline of nothing on this computer teaches nothing" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let out = h.path("EDIT.md")
+        let otio = h.save("shared.otio", shared_timeline(["https://example.com/talk.mov", "gone/talk.mov"]))
+        let ran = h.nuzky(["style", "learn", "--from", "$otio", "--out", "$out"])
+        assert !ran.ok()
+        for wanted in [
+            "Not read in", "Media that is not a file on this computer: https://example.com/talk.mov",
+            "Not learning from talk.mov", "Nothing to learn from",
+        ] {
+            std.test.assert_msg(ran.stderr.contains(wanted), ran.stderr)
+        }
+
+        let pipe = h.path("pipe.mov")
+        let _ = h.tool("mkfifo", ["$pipe"])
+        let otio = h.save("shared.otio", shared_timeline(["$pipe", "gone/talk.mov"]))
+        let ran = h.nuzky(["style", "learn", "--from", "$otio", "--out", "$out"])
+        std.test.assert_msg(ran.stderr.contains("Not learning from pipe.mov in"), ran.stderr)
+
+        let premiere = h.write("edit.prproj", "<xml/>")
+        let ran = h.nuzky(["style", "learn", "--from", "$premiere", "--out", "$out"])
+        std.test.assert_msg(ran.stderr.contains("is not a timeline Nuzky reads"), ran.stderr)
+        assert !h.exists("EDIT.md")
+    }
+}

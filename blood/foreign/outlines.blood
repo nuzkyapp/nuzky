@@ -1,0 +1,39 @@
+/// Outlines without overlaps, by i_overlay.
+namespace nz.foreign.outlines
+
+priv fn next(words: [u8], mut at: u64) -> u32 {
+    let word = std.bytes.load_u32_le(words, at)
+    at += 4
+    word
+}
+
+/// The solid shapes of a non-zero fill, each its outer outline and then its holes, as i_overlay's `simplify_shape` with
+/// `FillRule::NonZero` gives them: outlines over each other become one, and one that crosses itself comes apart.
+pub fn simplify_shape(contours: [Vec<[f32; 2]>]) -> Vec<Vec<Vec<[f32; 2]>>> needs { nz.foreign.Native } fails { nz.foreign.Error } {
+    let points: Vec<f32> = []
+    let counts: Vec<u32> = []
+    for contour in contours {
+        counts.push(contour.len().to_u32())
+        for p in contour {
+            points.push(p[0])
+            points.push(p[1])
+        }
+    }
+    let words = nz.foreign.taken(nz.foreign.Native.simplify_shape(points, counts))?
+    let at: u64 = 0
+    let shapes: Vec<Vec<Vec<[f32; 2]>>> = []
+    for _ in 0..next(words, mut at) {
+        let shape: Vec<Vec<[f32; 2]>> = []
+        for _ in 0..next(words, mut at) {
+            let contour: Vec<[f32; 2]> = []
+            for _ in 0..next(words, mut at) {
+                let x = std.f32.from_bits(next(words, mut at))
+                let y = std.f32.from_bits(next(words, mut at))
+                contour.push([x, y])
+            }
+            shape.push(move contour)
+        }
+        shapes.push(move shape)
+    }
+    shapes
+}

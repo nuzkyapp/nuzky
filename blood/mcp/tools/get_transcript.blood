@@ -1,0 +1,145 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show, Default)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct GetTranscript {
+    pub range_us: Option<Pair<i64>>
+    pub detail: Option<TranscriptDetail>
+    pub limit: Option<u64>
+    pub cursor: Option<str>
+}
+
+@derive(nz.serde.Serde, Eq, Show, Copy)
+pub enum TranscriptDetail {
+    Full
+    Sentences
+}
+
+namespace nz.mcp.tools.get_transcript
+
+const ABOUT: str = "Read what the video says and shows: transcript_key, revision, map, words: a string per sentence with a line per word, i start_us-end_us text (\"7 905000-1200000 laptop.\"), ?p after the times if recognition was unsure (under 0.6), (pause N) before N>=300000 us of silence, with its speed if sped up; untranscribed asset ids, and unavailable [{asset_id, kind, reason}] for those whose words cannot show: kind missing (the file is gone; relink_media brings its words and corrections back), unreadable (the file or its transcript cannot be read, reason says why) or changed (words of it were corrected, but no transcript matches the file now; transcribing it again recognises it anew). Tell the user the reason; never transcribe a missing file. map says what the timeline shows as it is now, and files not used yet: each view with its faces, free places for text, faults and writing, what changes or where a hand reaches and when, smiles and the loudest sentences. i/from/to are global zero-based INCLUSIVE word indices valid for this transcript_key. Sentences split at phrase punctuation or gaps >=600000 us. range_us=[start,end) gives the whole sentences in it, not renumbered. A page has at most about 45000 characters: while next_cursor is not null, pass it as cursor with the same range_us and detail, and read every page before choosing cuts. Read long videos cheaply with detail: \"sentences\" (sentences, each from-to start_us-end_us text, instead of words) and limit (1-500 a page), and words only to cut inside one. Use word indices with edit_transcript; never map source times by hand. names lists how the user spells names they say, such as tools or brands, saved in the app (Settings › Models › Names); recognition made after a name was saved reads it as a hint, which makes the spelling likelier, never certain. A word that sounds like one of them but reads otherwise was probably misheard: check its sentence and fix it with correct_words; leave an ordinary word that only looks alike. names_error says why the user's saved names could not be read. cuts lists what cuts made from the transcript (edit_transcript, the user's Transcript panel) took out and can still bring back: {id, kind (retake, filler, hesitation, pause or manual), at_us (where it lies now, between the words around it), duration_us, text (the words it took)}; on a page, a cut comes with the sentence after it. Bring one back with apply_edits {\"type\":\"restoreSpeechCuts\",\"ids\":[...]} in a run."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "cursor": {
+   "description": "next_cursor of the page before.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "detail": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/TranscriptDetail"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "sentences instead of words, to read a long video cheaply."
+  },
+  "limit": {
+   "description": "Sentences per page, 1-500 (100 with a cursor); a page also ends at about 45000 characters.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "range_us": {
+   "description": "Half-open timeline interval; word indices remain global.",
+   "items": {
+    "type": "integer"
+   },
+   "maxItems": 2,
+   "minItems": 2,
+   "type": [
+    "array",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+/// Claude Code keeps a text result over 50,000 characters in a file, which an agent with only Nuzky's tools cannot read, so a
+/// page of the transcript stays under it.
+priv const MAX_CHARS: u64 = 45_000
+
+/// The word a cursor goes on from.
+priv fn word_of(cursor: str, key: str) -> u64 fails { nz.model.Error } {
+    let dot: Option<u64> = try cursor.find(".")
+    if dot is .Some(at) && nz.mcp.json.whole_number(nz.engine.owned(cursor[0..at])) is .Some(word) {
+        if cursor[at + 1..cursor.len()] == key { return word }
+        fail nz.mcp.failed("SPEECH_CHANGED: the transcript changed since this cursor; start again without cursor")
+    }
+    fail nz.mcp.failed("INVALID_ARGUMENTS: cursor is not a next_cursor from get_transcript")
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.GetTranscript, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let limit = args.limit ?? 100
+    if limit < 1 || limit > 500 { fail nz.mcp.failed("INVALID_ARGUMENTS: limit is 1 to 500") }
+    let derived = b.said_in(state.project)
+    let key = nz.mcp.transcript.word_key(state.project, derived.words)
+    let every_word = !(args.detail is .Some(.Sentences))
+    let range: Option<nz.model.edit.TimeRange> = if args.range_us is .Some(r) { .Some(nz.model.edit.TimeRange { start_us: r.a, end_us: r.b }) } else { .None }
+    let sentences = nz.mcp.transcript.read_sentences(derived, nz.mcp.transcript.sped_pauses(state.project, derived), range, every_word)?
+    let map: Option<str> = if args.cursor is .None {
+        nz.mcp.video_map.answer(b, b.media_project(state.project), state, derived, if range is .Some(r) { .Some((r.start_us, r.end_us)) } else { .None })
+    } else { .None }
+    let room = MAX_CHARS - if map is .Some(said) { std.num.min(said.len(), MAX_CHARS / 2) } else { 0 }
+    if args.cursor is .Some(cursor) {
+        let from = word_of(cursor, key)?
+        sentences.retain({ s => s.from >= from })
+    }
+    let (count, size) = (0u64, 0u64)
+    let most = if args.limit is .Some(_) || args.cursor is .Some(_) { limit } else { std.u64.MAX }
+    while count < std.num.min(sentences.len(), most) {
+        size += std.json.encode(sentences[count].text).len() + 1
+        if count > 0 && size > room { break }
+        count += 1
+    }
+    let next: Option<str> = if count < sentences.len() { .Some("${sentences[count].from}.$key") } else { .None }
+    // A cut belongs to the page of the sentence after it.
+    let from_us = if args.cursor is .Some(_) && !sentences.is_empty() { sentences[0].start_us } else { std.i64.MIN }
+    let to_us = if count < sentences.len() { sentences[count].start_us } else { std.i64.MAX }
+    let said: Vec<nz.serde.Value> = []
+    for i in 0..count { said.push(nz.mcp.json.text(sentences[i].text)) }
+    let cuts: Vec<nz.serde.Value> = []
+    for c in nz.mcp.transcript.cut_views(state.project, derived) {
+        let asked = if range is .Some(r) { r.start_us <= c.at_us && c.at_us <= r.end_us } else { true }
+        if !asked || c.at_us < from_us || c.at_us >= to_us { continue }
+        cuts.push(nz.mcp.json.object([
+            ("id", nz.mcp.json.text(c.id)),
+            ("kind", nz.mcp.json.of(c.kind)),
+            ("at_us", nz.mcp.json.int(c.at_us)),
+            ("duration_us", nz.mcp.json.int(c.duration_us)),
+            ("text", nz.mcp.json.text(std.text.join(c.words, " "))),
+        ]))
+    }
+    let unavailable: Vec<nz.serde.Value> = []
+    for u in derived.unavailable {
+        unavailable.push(nz.mcp.json.object([("asset_id", nz.mcp.json.text(u.asset_id)), ("kind", nz.mcp.json.of(u.kind)), ("reason", nz.mcp.json.text(u.reason))]))
+    }
+    let result = nz.mcp.json.object([
+        ("untranscribed", nz.mcp.json.texts(derived.untranscribed)),
+        ("unavailable", .List(unavailable)),
+        ("next_cursor", nz.mcp.json.or_null(next)),
+        (if every_word { "words" } else { "sentences" }, .List(said)),
+        ("transcript_key", nz.mcp.json.text(key)),
+        ("cuts", .List(cuts)),
+        ("cut_level", nz.mcp.json.of(nz.mcp.cut_level.current()?)),
+    ])
+    match try nz.mcp.glossary.list() {
+        .Ok(names) => nz.mcp.json.set(mut result, "names", nz.mcp.json.texts(names))
+        .Err(why) => {
+            nz.mcp.json.set(mut result, "names", .List([]))
+            nz.mcp.json.set(mut result, "names_error", nz.mcp.json.text(why.full()))
+        }
+    }
+    if map is .Some(said) { nz.mcp.json.set(mut result, "map", nz.mcp.json.text(said)) }
+    result
+}

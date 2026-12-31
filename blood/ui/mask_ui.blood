@@ -1,0 +1,312 @@
+/// Which mask of a clip is chosen, its handles in the preview, and drawing one point by point.
+namespace nz.ui.mask_ui
+
+/// A mask being drawn.
+@derive(Eq) pub struct Drawing {
+    pub clip_id: str
+    /// The mask whose shape it replaces; None draws another one.
+    pub index: Option<u64> = .None
+    /// Where the points are, in shares of the clip's upright picture.
+    pub points: Vec<nz.ui.hit.Pt> = []
+}
+
+/// A handle of the chosen mask held by the pointer: the mask, its clip and the clip's whole picture as they were then.
+struct Held { grip: nz.ui.mask.Grip, base: nz.model.Mask, clip: Box<nz.model.Clip>, index: u64, frame: nz.ui.hit.Quad, from: nz.ui.hit.Pt, key: str, moved: bool = false }
+
+pub struct State {
+    /// The mask whose settings show, kept while its clip is selected.
+    pub chosen: Option<(str, u64)> = .None
+    /// The clip whose Mask section is open, which hands the preview's handles to its chosen mask.
+    pub open: Option<str> = .None
+    /// Esc gave the handles back to the clip.
+    pub released: bool = false
+    pub drawing: Option<Drawing> = .None
+    /// Where the pen stands, in shares of the frame.
+    pub pen: nz.ui.hit.Pt = nz.ui.hit.Pt { x: 0.5, y: 0.5 }
+    held: Option<Held> = .None
+    /// The mask as the pointer has it, until the project has it too.
+    pub live: Option<nz.model.Mask> = .None
+    serial: u64 = 0
+}
+
+/// A change of a clip's masks, worked out when its turn comes.
+pub enum Change {
+    Add { mask: nz.model.Mask }
+    Remove { index: u64 }
+    Move { from: u64, to: u64 }
+    Shape { index: u64, kind: nz.model.MaskKind }
+    Mode { index: u64, mode: nz.model.MaskMode }
+    Invert { index: u64, invert: bool }
+    /// At this time of the timeline, as the box shows them.
+    Values { index: u64, to: nz.ui.mask.Values, time_us: i64 }
+    /// A path's corners, from the clip as it was when they were taken hold of.
+    Reshape { index: u64, clip: Box<nz.model.Clip>, mask: nz.model.Mask, points: Vec<nz.ui.hit.Pt>, size: nz.ui.hit.Pt }
+    Redraw { index: u64, was: nz.model.Mask, drawn: nz.model.Mask }
+}
+
+pub enum Msg {
+    Edit { clip_id: str, change: Box<Change>, coalesce: str }
+    Choose { clip_id: str, index: u64 }
+    /// Gives the preview's handles back to the clip.
+    Release
+    /// Adds a mask of this shape and chooses it; a drawn one opens the pen.
+    AddShape { clip_id: str, kind: nz.model.MaskKind }
+    /// Another shape for the mask; drawing one opens the pen, and the mask stays as it is until that is done.
+    ChangeShape { clip_id: str, index: u64, kind: nz.model.MaskKind }
+    OpenPen { clip_id: str, index: Option<u64> }
+    /// The pen in shares of the frame, on a frame `w` by `h` points large.
+    Pen { x: f64, y: f64 }
+    /// A click there, which puts a point or closes the shape.
+    Click { x: f64, y: f64, w: f64, h: f64 }
+    NudgePen { x: f64, y: f64 }
+    Put { w: f64, h: f64 }
+    TakeBack
+    Finish
+    Cancel
+    /// The pointer on the canvas, `k` points to a pixel.
+    Down { grip: nz.ui.mask.Grip, at: nz.ui.hit.Pt }
+    Move { at: nz.ui.hit.Pt, k: f64, steps: bool }
+    Up
+    Settled { serial: u64 }
+    /// A point of a drawn shape by keyboard: moved by shares of the canvas's width, taken out, or another after it.
+    NudgePoint { index: u64, x: f64, y: f64 }
+    RemovePoint { index: u64 }
+    InsertPoint { index: u64 }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.MaskUi(m)) }
+
+/// Which of the clip's `count` masks is chosen: the first until another one is; None without any.
+pub fn chosen(e: nz.ui.Editor, clip_id: str, count: u64) -> Option<u64> {
+    if count == 0 { return .None }
+    let at: u64 = if e.screens.mask_ui.chosen is .Some((id, i)) && id == clip_id { i } else { 0 }
+    .Some(std.num.min(at, count - 1))
+}
+
+/// The mask the preview's handles change, None while they are the clip's.
+pub fn holds(e: nz.ui.Editor, clip_id: str, count: u64) -> Option<u64> {
+    if e.screens.mask_ui.open != .Some(clip_id.clone()) || e.screens.mask_ui.released { return .None }
+    chosen(e, clip_id, count)
+}
+
+/// Says whether the Mask section of a clip is open, which hands the preview's handles to its masks.
+pub fn section(mut e: nz.ui.Editor, clip_id: Option<str>) {
+    if e.screens.mask_ui.open == clip_id { return }
+    e.screens.mask_ui.open = clip_id.clone()
+    if clip_id is .Some(_) { e.screens.mask_ui.released = false }
+}
+
+/// The clip's masks at the playhead as its box shows them, whose indices the section and the preview go by.
+pub fn masks_now(e: nz.ui.Editor, clip_id: str) -> Vec<nz.model.Mask> {
+    if e.snap is .Some(s) { if s.project.clip(clip_id) is .Some(c) { return nz.ui.mask.shown(c, e.time_us) } }
+    []
+}
+
+/// How near the first point a click closes the shape, in points.
+pub const CLOSE: f64 = 12.0
+
+pub fn why_not_drawn(d: Drawing) -> Option<str> {
+    if d.points.len() < 3 { return .Some("A shape needs at least 3 points") }
+    if nz.ui.mask.drawn(d.points) is .Some(_) { .None } else { .Some("These points are on one line or too far from the clip") }
+}
+
+/// A point of the frame in points, for a point of the drawn shape.
+pub fn on_screen(p: nz.ui.hit.Pt, frame: nz.ui.hit.Quad, k: f64) -> nz.ui.hit.Pt { let at = nz.ui.layer_box.within(frame, p.x, p.y); nz.ui.hit.pt(at.x * k, at.y * k) }
+
+/// Whether the pen, on a frame this large, closes the shape.
+pub fn closes(e: nz.ui.Editor, w: f64, h: f64) -> bool {
+    let .Some(d) = e.screens.mask_ui.drawing else { return false }
+    if d.points.is_empty() || why_not_drawn(d) is .Some(_) { return false }
+    let .Some(l) = nz.ui.preview.layer(e, d.clip_id) else { return false }
+    let .Some(s) = e.snap else { return false }
+    let first = on_screen(d.points[0], l.frame, w / s.project.canvas.width.to_f64())
+    let pen = e.screens.mask_ui.pen
+    std.f64.hypot(pen.x * w - first.x, pen.y * h - first.y) <= CLOSE
+}
+
+priv fn edit(mut e: nz.ui.Editor, clip_id: str, move change: Change, coalesce: str) { e.edit_from(me(.Edit { clip_id: clip_id.clone(), change: Box.new(move change), coalesce: "" }), nz.ui.Edit { coalesce: coalesce.clone() }) }
+
+fn choose(mut e: nz.ui.Editor, clip_id: str, index: u64) {
+    e.screens.mask_ui.chosen = .Some((clip_id.clone(), index))
+    e.screens.mask_ui.released = false
+    e.screens.mask_ui.drawing = .None
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Edit { clip_id, change, coalesce } => e.edit_from(me(.Edit { clip_id, change, coalesce: "" }), nz.ui.Edit { coalesce })
+        .Choose { clip_id, index } => choose(mut e, clip_id, index)
+        .Release => e.screens.mask_ui.released = true
+        .AddShape { clip_id, kind } => {
+            if kind is .Path { update(mut e, .OpenPen { clip_id, index: .None }); return }
+            let made: Option<nz.model.Mask> = if nz.ui.crop_ui.croppable(e, clip_id) is .Some(a) { .Some(nz.ui.mask.new_mask(kind, a)) } else { .None }
+            let count = masks_now(e, clip_id).len()
+            if made is .Some(mask) { edit(mut e, clip_id, .Add { mask }, "") }
+            choose(mut e, clip_id, count)
+        }
+        .ChangeShape { clip_id, index, kind } => {
+            if kind is .Path { update(mut e, .OpenPen { clip_id, index: .Some(index) }); return }
+            edit(mut e, clip_id, .Shape { index, kind }, "")
+            choose(mut e, clip_id, index)
+        }
+        .OpenPen { clip_id, index } => {
+            if e.playing { if !e.locked() { e.when_paused(me(.OpenPen { clip_id, index })) }; return }
+            if e.locked() || e.go_over(clip_id) is .None { return }
+            e.choose_only(.Mask)
+            e.screens.mask_ui.pen = nz.ui.hit.pt(0.5, 0.5)
+            e.screens.mask_ui.drawing = .Some(Drawing { clip_id, index })
+            e.cmds.unfocus()
+            nz.ui.preview.look(mut e)
+        }
+        .Click { x, y, w, h } => { e.screens.mask_ui.pen = nz.ui.hit.pt(x, y); update(mut e, .Put { w, h }) }
+        .Pen { x, y } => e.screens.mask_ui.pen = nz.ui.hit.pt(x, y)
+        .NudgePen { x, y } => { let p = e.screens.mask_ui.pen; e.screens.mask_ui.pen = nz.ui.hit.pt(std.num.clamp<f64>(p.x + x, 0.0, 1.0), std.num.clamp<f64>(p.y + y, 0.0, 1.0)) }
+        .Put { w, h } => {
+            if closes(e, w, h) { finish(mut e); return }
+            let .Some(d) = e.screens.mask_ui.drawing.clone() else { return }
+            let .Some(l) = nz.ui.preview.layer(e, d.clip_id) else { return }
+            let .Some(s) = e.snap else { return }
+            let pen = e.screens.mask_ui.pen
+            let at = nz.ui.hit.along_quad(l.frame, nz.ui.hit.pt(pen.x * s.project.canvas.width.to_f64(), pen.y * s.project.canvas.height.to_f64()))
+            if d.points.len() < nz.model.edit.limits().max_mask_points { d.points.push(at) }
+            e.screens.mask_ui.drawing = .Some(move d)
+        }
+        .TakeBack => { e.free_keyboard(); take_back(mut e) }
+        .Finish => finish(mut e)
+        .Cancel => cancel(mut e)
+        .Down { grip, at } => hold(mut e, grip, at)
+        .Move { at, k, steps } => drag(mut e, at, k, steps)
+        .Up => {
+            let .Some(h) = std.mem.take(mut e.screens.mask_ui.held) else { return }
+            if !h.moved { e.screens.mask_ui.live = .None; return }
+            e.screens.mask_ui.serial += 1
+            e.when_idle(me(.Settled { serial: e.screens.mask_ui.serial }))
+        }
+        .Settled { serial } => if serial == e.screens.mask_ui.serial && e.screens.mask_ui.held is .None { e.screens.mask_ui.live = .None }
+        .NudgePoint { index, x, y } => {
+            let .Some((clip_id, at, mask, frame)) = on_hand(e) else { return }
+            let half = nz.ui.hit.mask_half(frame, mask)
+            let points = nz.ui.mask.corners_of(mask)
+            if index >= points.len() { return }
+            let was = nz.ui.mask.point(frame, mask, (2.0 * points[index].x - 1.0) * half.x, (2.0 * points[index].y - 1.0) * half.y)
+            let wide = if e.snap is .Some(s) { s.project.canvas.width.to_f64() } else { 1.0 }
+            let to = nz.ui.hit.along_mask(nz.ui.hit.pt(was.x + x * wide, was.y + y * wide), frame, mask)
+            points[index] = nz.ui.hit.pt(to.x / half.x / 2.0 + 0.5, to.y / half.y / 2.0 + 0.5)
+            reshape(mut e, clip_id, at, mask, move points, frame, "$clip_id:mask:$at:point:$index")
+        }
+        .RemovePoint { index } => {
+            let .Some((clip_id, at, mask, frame)) = on_hand(e) else { return }
+            let points = nz.ui.mask.corners_of(mask)
+            if points.len() <= 3 || index >= points.len() { return }
+            let _ = points.try_remove(index)
+            e.cmds.focus("mask-point-${std.num.min(index, points.len() - 1)}")
+            reshape(mut e, clip_id, at, mask, move points, frame, "")
+        }
+        .InsertPoint { index } => {
+            let .Some((clip_id, at, mask, frame)) = on_hand(e) else { return }
+            let points = nz.ui.mask.corners_of(mask)
+            if index >= points.len() { return }
+            let (a, b) = (points[index], points[(index + 1) % points.len()])
+            points.insert(index + 1, nz.ui.hit.pt((a.x + b.x) / 2.0, (a.y + b.y) / 2.0)) ?? ()
+            e.cmds.focus("mask-point-${index + 1}")
+            reshape(mut e, clip_id, at, mask, move points, frame, "")
+        }
+    }
+}
+
+/// The mask the handles change now: its clip, its place among the clip's masks, itself and the clip's whole picture.
+pub fn on_hand(e: nz.ui.Editor) -> Option<(str, u64, nz.model.Mask, nz.ui.hit.Quad)> {
+    if e.selection.len() != 1 { return .None }
+    let id = e.selection[0].clone()
+    let masks = masks_now(e, id)
+    let i = holds(e, id, masks.len())?
+    let .Some(l) = nz.ui.preview.layer(e, id) else { return .None }
+    let frame = l.frame
+    .Some((id, i, masks[i].clone(), frame))
+}
+
+priv fn reshape(mut e: nz.ui.Editor, clip_id: str, index: u64, mask: nz.model.Mask, move points: Vec<nz.ui.hit.Pt>, frame: nz.ui.hit.Quad, coalesce: str) {
+    let was: Option<nz.model.Clip> = if e.snap is .Some(s) { if s.project.clip(clip_id) is .Some(c) { .Some(c.to_owned()) } else { .None } } else { .None }
+    if was is .Some(clip) { edit(mut e, clip_id, .Reshape { index, clip: Box.new(clip.clone()), mask: mask.clone(), points: move points, size: nz.ui.hit.sides_of(frame) }, coalesce) }
+}
+
+priv fn hold(mut e: nz.ui.Editor, grip: nz.ui.mask.Grip, at: nz.ui.hit.Pt) {
+    if e.locked() { return }
+    let .Some((clip_id, index, base, frame)) = on_hand(e) else { return }
+    let was: Option<nz.model.Clip> = if e.snap is .Some(s) { if s.project.clip(clip_id) is .Some(c) { .Some(c.to_owned()) } else { .None } } else { .None }
+    let .Some(clip) = move was else { return }
+    e.screens.mask_ui.serial += 1
+    e.screens.mask_ui.live = .None
+    e.screens.mask_ui.held = .Some(Held { grip, base, clip: Box.new(move clip), index, frame, from: at, key: "$clip_id:mask:$index:${e.screens.mask_ui.serial}" })
+}
+
+priv fn drag(mut e: nz.ui.Editor, at: nz.ui.hit.Pt, k: f64, steps: bool) {
+    let .Some(h) = std.mem.take(mut e.screens.mask_ui.held) else { return }
+    let tol = if std.f64.hypot(at.x - h.from.x, at.y - h.from.y) * k < nz.ui.layer_box.SNAP_PX { 0.0 } else { nz.ui.layer_box.SNAP_PX / k }
+    let next = nz.ui.mask.drag(h.frame, h.base, h.grip, h.from, at, tol, steps)
+    e.screens.mask_ui.live = .Some(next.clone())
+    let id = h.clip.view().id.clone()
+    let change: Change = if h.grip is .Point(i) {
+        .Reshape { index: h.index, clip: h.clip.clone(), mask: h.base.clone(), points: nz.ui.mask.path_points(h.frame, h.base, i, h.from, at), size: nz.ui.hit.sides_of(h.frame) }
+    } else { .Values { index: h.index, to: nz.ui.mask.values_of(next), time_us: e.time_us } }
+    edit(mut e, id, move change, h.key)
+    h.moved = true
+    e.screens.mask_ui.held = .Some(move h)
+}
+
+/// Whether the pointer holds a handle.
+pub fn holding(e: nz.ui.Editor) -> bool { e.screens.mask_ui.held is .Some(_) }
+
+/// The grip the pointer holds, None without one: its value shows beside it.
+pub fn grip(e: nz.ui.Editor) -> Option<nz.ui.mask.Grip> { if e.screens.mask_ui.held is .Some(h) && h.moved { .Some(h.grip) } else { .None } }
+
+priv fn take_back(mut e: nz.ui.Editor) {
+    let .Some(d) = std.mem.take(mut e.screens.mask_ui.drawing) else { return }
+    let _ = d.points.try_pop()
+    e.screens.mask_ui.drawing = .Some(move d)
+}
+
+priv fn cancel(mut e: nz.ui.Editor) { e.screens.mask_ui.drawing = .None; e.hand_keyboard("mask-shape") }
+
+priv fn finish(mut e: nz.ui.Editor) {
+    let .Some(d) = e.screens.mask_ui.drawing.clone() else { return }
+    let .Some(drawn) = nz.ui.mask.drawn(d.points) else { return }
+    if e.locked() { return }
+    let masks = masks_now(e, d.clip_id)
+    let index = masks.len()
+    if d.index is .Some(i) && i < masks.len() { index = i; edit(mut e, d.clip_id, .Redraw { index: i, was: masks[i].clone(), drawn }, "") } else { edit(mut e, d.clip_id, .Add { mask: drawn }, "") }
+    choose(mut e, d.clip_id, index)
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Edit { clip_id, change, .. } = m else { return .Nothing }
+    let .Some(p) = e.project() else { return .Nothing }
+    let .Some(clip) = p.clip(clip_id) else { return .Nothing }
+    .Edit(match change.view() {
+        .Add { mask } => nz.ui.mask.add(clip, mask)
+        .Remove { index } => nz.ui.mask.remove(clip, index)
+        .Move { from, to } => nz.ui.mask.move_to(clip, from, to)
+        .Shape { index, kind } => nz.ui.mask.with_shape(clip, index, kind)
+        .Mode { index, mode } => nz.ui.mask.with_mode(clip, index, mode)
+        .Invert { index, invert } => nz.ui.mask.with_invert(clip, index, invert)
+        .Values { index, to, time_us } => { let flips = clip.flips(); [nz.ui.project.transform_edit(clip, p, time_us, { move t => nz.ui.mask.with_values(move t, index, to, flips) })] }
+        .Reshape { index, clip: was, mask, points, size } => nz.ui.mask.reshape(was.view(), index, mask, points, size) ?? []
+        .Redraw { index, was, drawn } => nz.ui.mask.redraw(clip, index, was, drawn)
+    })
+}
+
+pub fn key(mut e: nz.ui.Editor, a: nz.ui.keys.Action, _held: bool) -> bool {
+    if a is .Undo && e.screens.mask_ui.drawing is .Some(_) { take_back(mut e); return true }
+    false
+}
+
+pub fn escape(mut e: nz.ui.Editor) -> bool {
+    if e.screens.mask_ui.drawing is .Some(_) { cancel(mut e); return true }
+    if e.play.full || on_hand(e) is .None || e.lock() is .Some(_) { return false }
+    e.screens.mask_ui.released = true
+    e.screens.mask_ui.held = .None
+    e.screens.mask_ui.live = .None
+    true
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Opened { e.screens.mask_ui = State { open: e.screens.mask_ui.open.clone() } } }

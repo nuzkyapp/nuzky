@@ -1,0 +1,205 @@
+namespace nz.analysis.emphasis
+
+const CALM: f64 = -30.0
+
+struct Said { words: Vec<nz.model.speech.TimelineWord> = [], energy: Vec<nz.analysis.Energy> = [] }
+
+/// Sentences back to back in one file: the text, the loudness of its words in dBFS and the pause after it in
+/// microseconds. Words are 300 ms long with 100 ms between them.
+priv fn timeline(sentences: [(str, f64, i64)]) -> Said {
+    let said = Said {}
+    let t: i64 = 500000
+    for (text, db, pause) in sentences {
+        for word in std.text.split(text, " ") {
+            said.words.push(nz.model.speech.TimelineWord {
+                start_us: t,
+                end_us: t + 300000,
+                text: " $word",
+                probability: 0.9,
+                clip_id: "clip",
+                asset_id: "take",
+                source_start_us: t,
+            })
+            let samples: u64 = 28800
+            said.energy.push(nz.analysis.Energy { sum: std.f64.pow(10.0, db / 10.0) * samples.to_f64(), samples })
+            t += 400000
+        }
+        t += pause - 100000
+    }
+    said
+}
+
+test "louder_sentences_exclamations_and_the_hook_stand_out" {
+    let said = timeline([
+        ("Dneska vám ukážu jak natočit video.", CALM, 900000),
+        ("Mikrofon dejte co nejblíž k puse.", CALM, 900000),
+        ("Potom řešíte světlo z okna.", CALM - 1.0, 900000),
+        ("Kamera musí stát pevně na stativu.", CALM, 900000),
+        ("Tohle je ta nejdůležitější věc vůbec.", CALM + 6.0, 900000),
+        ("Hotové video nahrajte na Instagram.", CALM, 900000),
+        ("Napište mi co chcete vidět příště.", CALM, 900000),
+        ("Celé to zabere jen deset minut!", CALM, 900000),
+        ("Hodně štěstí s prvním videem.", CALM, 900000),
+        ("Ahoj u dalšího dílu.", CALM, 900000),
+    ])
+    let duration = said.words[said.words.len() - 1].end_us + 500000
+    let zooms = select_paced(said.words, said.energy, duration, .None)
+    assert zooms.map { z => z.text.clone() } == [
+        "Dneska vám ukážu jak natočit video.",
+        "Tohle je ta nejdůležitější věc vůbec.",
+        "Celé to zabere jen deset minut!",
+    ]
+    assert zooms.map { z => z.score } == [0.15, 0.6, 0.25]
+    assert zooms.map { z => z.scale } == [1.17, 1.24, 1.19]
+    assert zooms[1].from == 23 && zooms[1].to == 28
+    assert zooms[1].start_us == said.words[23].start_us && zooms[1].end_us == said.words[28].end_us
+}
+
+test "zooms_stay_apart_and_few" {
+    let loud: Vec<(str, f64, i64)> = []
+    for i in 0..12u64 { loud.push(("Tohle je opravdu důležité!", if i % 2 == 0 { CALM } else { CALM + 3.0 }, 1100000)) }
+    let said = timeline(loud)
+    let duration = said.words[said.words.len() - 1].end_us
+    assert duration / 1000000 == 30
+    let zooms = select_paced(said.words, said.energy, duration, .None)
+    assert zooms.len() == 3
+    for i in 1..zooms.len() { assert zooms[i].start_us - zooms[i - 1].end_us >= MIN_SPACING_US }
+    let short = timeline(loud.view_of()[0..2])
+    assert select_paced(short.words, short.energy, 4000000, .None).len() == 1
+}
+
+priv fn keys(said: Said) -> Vec<str> {
+    let out: Vec<str> = []
+    let key = nz.analysis.key_words(said.words, said.energy)
+    for i in 0..said.words.len() { if key[i] { out.push(nz.unicode.trim(said.words[i].text).to_owned()) } }
+    out
+}
+
+test "key_words_are_numbers_and_new_names_however_loud_the_others_are" {
+    let said = timeline([
+        ("Tohle stojí 450 korun a vydrží roky.", CALM, 900000),
+        ("Potom řešíte světlo z okna.", CALM, 900000),
+        ("Kamera musí stát pevně.", CALM, 900000),
+        ("Celé to zabere jen deset minut.", CALM, 900000),
+    ])
+    for i in 0..said.words.len() {
+        if said.words[i].text == " světlo" { said.energy[i].sum = said.energy[i].sum * 16.0 }
+        if said.words[i].text == " pevně." { said.words[i].text = " pevně!" }
+    }
+    assert keys(said) == ["450", "deset"]
+    for i in 0..said.energy.len() { said.energy[i] = nz.analysis.Energy {} }
+    assert keys(said) == ["450", "deset"]
+
+    assert keys(timeline([
+        ("Včera mi volala Jana z Ostravy a pak nic.", CALM, 900000),
+        ("Dneska jsem za Janou jel já a Jana nebyla doma.", CALM, 900000),
+    ])) == ["Jana", "Janou"]
+    assert keys(timeline([
+        ("Včera to řekl Elon Musk a pak zase Elon Musk.", CALM, 900000),
+        ("Potom řekl: Pojď sem na 21,5 °C nebo na 3,5 % z toho.", CALM, 900000),
+    ])) == ["Elon", "Musk", "21,5", "°C", "3,5", "%"]
+    assert keys(timeline([
+        ("People say that I moved to New York, just last year.", CALM, 900000),
+        ("New York is loud and they tell me that New York never sleeps.", CALM, 900000),
+    ])) == ["New", "York,"]
+    assert keys(timeline([
+        ("The point of my YouTube The whole point of it is that GPT-6 came.", CALM, 900000),
+        ("Then they said that with GPT-6 it is all over.", CALM, 900000),
+    ])) == ["YouTube", "GPT-6"]
+    assert keys(timeline([("Und dann kam der Hund mit dem Ball nach Hause", CALM, 900000)])).is_empty()
+}
+
+test "a_range_of_numbers_stands_out_whole" {
+    assert keys(timeline([
+        ("Tím ušetříte 10 až 15 procent nákladů.", CALM, 900000),
+        ("Pak to zabere dva nebo tři dny práce.", CALM, 900000),
+    ])) == ["10", "až", "15", "procent", "dva", "nebo", "tři", "dny"]
+    assert keys(timeline([
+        ("Medián byl 41 115 Kč hrubého a vyrostl.", CALM, 900000),
+        ("Zbylo mu z toho asi 1 250 000, tedy 20 % navíc.", CALM, 900000),
+    ])) == ["41", "115", "Kč", "1", "250", "000,", "20", "%"]
+}
+
+priv fn take(path: str) -> nz.model.Project {
+    let project = nz.model.Project.new("emphasis")
+    let asset = nz.model.Asset {
+        id: "take",
+        name: "take.mov",
+        path: "$path",
+        kind: .Video,
+        duration_us: 12000000,
+        width: 2,
+        height: 2,
+        fps: 30.0,
+        has_audio: true,
+        ..std.Default.default<nz.model.Asset>()
+    }
+    project.assets.push(asset)
+    project
+}
+
+priv fn no_words() -> Map<str, Vec<nz.model.speech.Word>> { Map.new<str, Vec<nz.model.speech.Word>>() }
+
+/// Without the file's sound cache there is nothing to measure, and nothing starts decoding the whole file behind the
+/// caller's back: it says to try again once the sound is ready.
+test "words_of_a_file_whose_sound_is_not_ready_ask_to_wait" {
+    provide { std.sys.Host, nz.ff.Ff, std.Log.Null } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-emphasis")?
+        defer temp.close_quiet()
+        let cache = temp.join("cache")?
+        let words = timeline([("Tohle je důležité!", -20.0, 900000)]).words
+        let found = try nz.analysis.word_energy(take("/nonexistent/take.mov"), words, no_words(), cache)
+        assert found is .Err(e) && e.message.starts_with("AUDIO_NOT_READY") && e.message.contains("take.mov")
+        assert !std.sys.Fs.exists(cache)?
+    }
+}
+
+test "suggesting_as_a_job_measures_the_same_reports_how_far_and_stops" {
+    provide { std.sys.Host, nz.ff.Ff, std.Log.Null } {
+        let words = timeline([
+            ("Dneska vám ukážu jak natočit video.", CALM, 900000),
+            ("Tohle je ta nejdůležitější věc vůbec.", CALM, 900000),
+            ("Hotové video nahrajte na Instagram.", CALM, 900000),
+        ]).words
+        let temp = std.r#test.TempDir.with_prefix("nuzky-emphasis-job")?
+        defer temp.close_quiet()
+        let media = temp.join("take.mov")?
+        std.sys.write_text(media, "take")?
+        let project = take(media)
+        let from = nz.engine.audio.us_to_samples(words[6].source_start_us).to_u64() * 2
+        let to = nz.engine.audio.us_to_samples(words[11].source_start_us + 300000).to_u64() * 2
+        let bytes = std.bytes.Bytes.new()
+        for i in 0..12 * 48000 * 2u64 {
+            let sample: f32 = if i >= from && i < to { 0.05 } else { 0.01 }
+            bytes.push_u32_le(sample.to_bits())
+        }
+        let cache = temp.join("cache")?
+        let pcm = nz.engine.audio.pcm_path(cache, project.assets[0])
+        std.sys.Fs.make_dir_all(std.path.parent(pcm)?)?
+        std.sys.Fs.write(pcm, std.bytes.Bytes.into_vec(move bytes))?
+        let sources = no_words()
+        sources.insert("take", words.map { w =>
+            nz.model.speech.Word {
+                start_us: w.source_start_us,
+                end_us: w.source_start_us + 300000,
+                text: w.text.clone(),
+                probability: w.probability,
+            }
+        })
+
+        let reached: Vec<f32> = []
+        let found = nz.analysis.emphasis_cancellable(project, words, sources, cache, { => false }, { p => reached.push(p) })?
+        assert found == nz.analysis.emphasis(project, words, sources, cache)?
+        assert found.map { z => z.text.clone() } == ["Tohle je ta nejdůležitější věc vůbec."]
+        for i in 1..reached.len() { assert reached[i - 1] <= reached[i] }
+        assert reached[reached.len() - 1] == 1.0
+
+        let stopped = try nz.analysis.emphasis_cancellable(project, words, sources, cache, { => true }, { _ => () })
+        assert stopped is .Err(e) && e.message.starts_with("CANCELLED")
+
+        std.sys.Fs.remove(pcm)?
+        std.sys.Fs.remove(media)?
+        let missing = try nz.analysis.emphasis_cancellable(project, words, sources, cache, { => false }, { _ => () })
+        assert missing is .Err(e) && e.message == "MEDIA_MISSING: $media"
+    }
+}

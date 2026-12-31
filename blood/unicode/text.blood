@@ -1,0 +1,133 @@
+/// What Rust's `str` does with the characters of a whole text.
+namespace nz.unicode
+
+priv const SIGMA: u32 = 0x3a3
+
+priv fn cased_before(text: str, at: u64) -> bool {
+    let end = at
+    while end > 0 {
+        let start = text.char_start_before(end)
+        let c: u32 = text.decode_char(start).c
+        if !nz.unicode.char.is_case_ignorable(c) { return nz.unicode.char.is_cased(c) }
+        end = start
+    }
+    false
+}
+
+priv fn cased_after(text: str, at: u64) -> bool {
+    for c: u32 in text[at..text.len].chars() {
+        if !nz.unicode.char.is_case_ignorable(c) { return nz.unicode.char.is_cased(c) }
+    }
+    false
+}
+
+/// The text in lower case. A sigma at the end of a word becomes `ς`.
+pub fn to_lowercase(text: str) -> str {
+    let out = std.text.with_capacity(text.len)
+    for (at, c) in text.char_indices() {
+        let c: u32 = c
+        if c != SIGMA {
+            nz.unicode.char.push_lowercase(mut out, c)
+        } else if cased_before(text, at) && !cased_after(text, at + 2) {
+            out.push("ς")
+        } else {
+            out.push("σ")
+        }
+    }
+    out
+}
+
+/// The text in upper case, which may be longer, such as "STRASSE" for "straße".
+pub fn to_uppercase(text: str) -> str {
+    let out = std.text.with_capacity(text.len)
+    for c: u32 in text.chars() { nz.unicode.char.push_uppercase(mut out, c) }
+    out
+}
+
+/// The text without the characters at its start that `cut` is true for.
+pub fn trim_start_matches(text: str, cut: u32 -> bool) -> view str from { text } {
+    for (at, c) in text.char_indices() {
+        if !cut(c) { return text[at..text.len] }
+    }
+    text[text.len..text.len]
+}
+
+/// The text without the characters at its end that `cut` is true for.
+pub fn trim_end_matches(text: str, cut: u32 -> bool) -> view str from { text } {
+    let end = text.len
+    while end > 0 {
+        let start = text.char_start_before(end)
+        if !cut(text.decode_char(start).c) { break }
+        end = start
+    }
+    text[0..end]
+}
+
+/// The text without the characters at both ends that `cut` is true for.
+pub fn trim_matches(text: str, cut: u32 -> bool) -> view str from { text } {
+    let end = trim_end_matches(text, cut).len
+    for (at, c) in text.char_indices() {
+        if at >= end || !cut(c) { return text[at..end] }
+    }
+    text[0..end]
+}
+
+/// `trim` for every white space of Unicode. `std.text.trim` knows only that of ASCII.
+pub fn trim(text: str) -> view str from { text } { trim_matches(text, nz.unicode.char.is_whitespace) }
+
+pub fn trim_start(text: str) -> view str from { text } { trim_start_matches(text, nz.unicode.char.is_whitespace) }
+
+pub fn trim_end(text: str) -> view str from { text } { trim_end_matches(text, nz.unicode.char.is_whitespace) }
+
+/// The words between white space of any kind, also between no-break spaces.
+pub fn split_whitespace(text: view str) -> Vec<view str> {
+    let words: Vec<view str> = []
+    let start = text.len
+    for (at, c) in text.char_indices() {
+        if !nz.unicode.char.is_whitespace(c) {
+            if start == text.len { start = at }
+        } else if start < at {
+            let word: view str = text[start..at]
+            words.push(word)
+            start = text.len
+        }
+    }
+    if start < text.len {
+        let word: view str = text[start..text.len]
+        words.push(word)
+    }
+    words
+}
+
+/// The first and last of characters that show nothing or have no shape of their own, such as a joiner.
+priv const UNSEEN: [(u32, u32); 22] = [
+    (0xad, 0xad), (0x600, 0x605), (0x61c, 0x61c), (0x6dd, 0x6dd), (0x70f, 0x70f), (0x890, 0x891), (0x8e2, 0x8e2), (0x180e, 0x180e), (0x200b, 0x200f),
+    (0x2028, 0x202e), (0x2060, 0x206f), (0xe000, 0xf8ff), (0xfeff, 0xfeff), (0xfff0, 0xfffb), (0xfffe, 0xffff), (0x110bd, 0x110bd), (0x110cd, 0x110cd),
+    (0x13430, 0x1343f), (0x1bca0, 0x1bca3), (0x1d173, 0x1d17a), (0xe0000, 0xe0fff), (0xf0000, 0x10ffff),
+]
+
+/// The text in quotes as Rust's `{:?}` prints it: quotes, line ends and what cannot be seen are written out. Marks that
+/// stand alone and characters no version of Unicode has yet can differ.
+pub fn quoted(text: str) -> str {
+    let out: str = "\""
+    for c in text.chars() {
+        match c {
+            0 => out.push("\\0")
+            9 => out.push("\\t")
+            10 => out.push("\\n")
+            13 => out.push("\\r")
+            34 => out.push("\\\"")
+            92 => out.push("\\\\")
+            _ => if is_unseen(c) { out.push("\\u{${std.text.fmt_hex_u64(c.to_u64(), 1)}}") } else { out.push_scalar(c) }
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn is_unseen(c: u32) -> bool {
+    if c >= 0x20 && c < 0x7f { return false }
+    if nz.unicode.char.is_control(c) || nz.unicode.char.is_combining_mark(c) || nz.unicode.char.is_whitespace(c) { return true }
+    for (first, last) in UNSEEN { if c >= first && c <= last { return true } }
+    false
+}

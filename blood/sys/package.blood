@@ -1,0 +1,17 @@
+/// What several packages of Nuzky ask of the system. macOS only so far: Linux needs its own keychain and signature
+/// check, Windows also a libcurl that comes with the app.
+Package {
+    name: "nz.sys"
+    version: "0.1.0"
+    deps: [Dep { name: "nz.model" }]
+    ffi: Ffi {
+        symbols: ["nz_bytes_*", "nz_vars_*", "nz_notices_*", "nz_http_*", "nz_lookup_*", "nz_keychain_*", "nz_machine_*", "nz_digest_*", "nz_fonts_*", "nz_traps_*", "nz_traps_join"]
+        macos: Link {
+            c_sources: ["native/nz_bytes.c", "native/nz_vars.c", "native/nz_notices.c", "native/nz_http.c", "native/nz_keychain.c", "native/nz_machine.c", "native/nz_fonts.c", "native/nz_traps.c"]
+            include_dirs: ["native"]
+            c_flags: ["-std=c23", "-Wall", "-Wextra"]
+            libs: ["curl"]
+            frameworks: ["CoreFoundation", "CoreText", "Security"]
+        }
+    }
+}

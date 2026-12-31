@@ -1,0 +1,208 @@
+/// The level of a file's sound, its loudness and its silences.
+namespace nz.analysis
+
+@derive(Copy, Eq, Show)
+pub struct SilenceParams {
+    /// None: 10th percentile of 10 ms RMS windows + 6 dB, capped at -35 dBFS.
+    pub threshold_db: Option<f32> = .None
+    pub min_silence_us: i64 = 400000
+    /// Silence returned for removal is shortened at both ends by this amount.
+    pub pad_us: i64 = 120000
+}
+
+/// Integrated loudness and true peak of a whole file after ITU-R BS.1770-4 (EBU R128), read by the meter the Reels export
+/// levels with.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct ProgramLoudness {
+    /// LUFS; `None` when nothing is louder than -70 LUFS, as in silence.
+    pub integrated_lufs: Option<f32>
+    /// dBTP of the 4x oversampled signal; digital silence is -120.
+    pub true_peak_dbtp: f32
+}
+
+/// Non-overlapping RMS windows in dBFS, NOT LUFS. Includes a final partial window. Digital silence is -120 dBFS, keeping
+/// JSON finite. Channels contribute equally.
+pub fn loudness_cancellable(
+    asset: nz.model.Asset, cache: str, window_us: i64, cancelled: () -> bool,
+) -> Vec<f32> needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let pcm = nz.analysis.audio.open_pcm(asset, cache, { => cancelled() })?
+    defer nz.engine.audio.Pcm.close(move pcm)
+    nz.analysis.audio.levels(pcm.samples(), window_us, { => cancelled() })?
+}
+
+pub fn program_loudness_cancellable(
+    asset: nz.model.Asset, cache: str, cancelled: () -> bool,
+) -> ProgramLoudness needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let pcm = nz.analysis.audio.open_pcm(asset, cache, { => cancelled() })?
+    defer nz.engine.audio.Pcm.close(move pcm)
+    nz.analysis.audio.measure_program(pcm, { => cancelled() })?
+}
+
+/// Quiet ranges safe to propose for removal, after breath padding. This is an energy detector, not a voice detector: a
+/// loud/varying music bed can hide pauses.
+pub fn silences_cancellable(
+    asset: nz.model.Asset, cache: str, params: SilenceParams, cancelled: () -> bool,
+) -> Vec<Range> needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let pcm = nz.analysis.audio.open_pcm(asset, cache, { => cancelled() })?
+    defer nz.engine.audio.Pcm.close(move pcm)
+    nz.analysis.audio.quiet_ranges(pcm.samples(), params, { => cancelled() })?
+}
+
+namespace nz.analysis.audio
+
+priv const WINDOW_US: i64 = 10000
+/// About ten seconds of audio between cancel checks.
+priv const CANCEL_CHECK_FRAMES: u64 = 480000
+
+fn cancelled_error() -> nz.engine.Error { nz.engine.Error.new("CANCELLED: analysis cancelled") }
+
+priv fn non_finite() -> nz.engine.Error { nz.engine.Error.new("PCM contains a non-finite sample") }
+
+/// 48 kHz stereo PCM as speech models hear it: three frames (six channel samples) averaged into one 16 kHz mono sample.
+fn speech_rate<S: nz.engine.audio.Sound>(sound: S) -> Vec<f32> {
+    let count = sound.count()
+    let out: Vec<f32> = Vec.with_capacity<f32>(count / 6 + 1)
+    let i: u64 = 0
+    while i + 6 <= count {
+        let sum = sound.at(i) + sound.at(i + 1) + sound.at(i + 2) + sound.at(i + 3) + sound.at(i + 4) + sound.at(i + 5)
+        out.push(sum / 6.0)
+        i += 6
+    }
+    if i < count {
+        let sum: f32 = 0.0
+        for k in i..count { sum += sound.at(k) }
+        out.push(sum / (count - i).to_f32())
+    }
+    out
+}
+
+fn open_pcm(
+    asset: nz.model.Asset, cache: str, cancelled: () -> bool,
+) -> nz.engine.audio.Pcm needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    open_prepared(pcm_file(asset, cache, { => cancelled() })?)?
+}
+
+/// The cache at `path`, which is there.
+priv fn open_prepared(path: str) -> nz.engine.audio.Pcm needs { std.sys.Fs } fails { nz.engine.Error } {
+    nz.engine.audio.Pcm.open(path) catch { e => fail e.within("Mapping PCM $path") }
+}
+
+/// The cache of the asset's sound once somebody prepared it.
+fn open_made(asset: nz.model.Asset, cache: str) -> nz.engine.audio.Pcm needs { std.sys.Fs } fails { nz.engine.Error } {
+    needs_audio(asset)?
+    let path = nz.engine.audio.pcm_path(cache, asset)
+    whole(path)?
+    open_prepared(path)?
+}
+
+priv fn needs_audio(asset: nz.model.Asset) fails { nz.engine.Error } {
+    if !nz.model.audio.has_audio(asset) { fail nz.engine.Error.new("Asset ${asset.name} has no audio") }
+}
+
+/// Fails unless the cache holds whole stereo frames.
+priv fn whole(path: str) needs { std.sys.Fs } fails { nz.engine.Error } {
+    let size = std.sys.Fs.stat(path) catch {
+        e => fail nz.engine.Error.new(nz.engine.files.system_text(e.kind)).within("Reading PCM metadata")
+    }
+    if size.len == 0 || size.len % 8 != 0 { fail nz.engine.Error.new("PCM must contain complete stereo f32 frames") }
+}
+
+/// The prepared cache of the asset's sound, made first when it is missing.
+fn pcm_file(
+    asset: nz.model.Asset, cache: str, cancelled: () -> bool,
+) -> str needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    needs_audio(asset)?
+    let path = nz.engine.audio.ensure_pcm(cache, asset, { _ => if cancelled() { fail cancelled_error() } }) catch {
+        e => fail e.within("Preparing analysis PCM")
+    }
+    whole(path)?
+    path
+}
+
+priv fn power<S: nz.engine.audio.Sound>(sound: S, from: u64, to: u64) -> f64 fails { nz.engine.Error } {
+    let sum = 0.0
+    for i in from..to {
+        let s = sound.at(i).to_f64()
+        sum += s * s
+    }
+    if !std.f64.is_finite(sum) { fail non_finite() }
+    sum / std.num.max(to - from, 1).to_f64()
+}
+
+/// `cancelled` is asked every few seconds of audio, so a long file stops soon after a request.
+fn levels<S: nz.engine.audio.Sound>(
+    sound: S, window_us: i64, cancelled: () -> bool,
+) -> Vec<f32> fails { nz.engine.Error } {
+    if window_us <= 0 { fail nz.engine.Error.new("Loudness window must be positive") }
+    let frames = std.num.max(nz.engine.audio.us_to_samples(window_us), 1).to_u64()
+    let size = frames * nz.model.CHANNELS
+    let every = std.num.max(CANCEL_CHECK_FRAMES / frames, 1)
+    let out: Vec<f32> = []
+    let from: u64 = 0
+    while from < sound.count() {
+        if out.len() % every == 0 && cancelled() { fail cancelled_error() }
+        let to = std.num.min(from + size, sound.count())
+        out.push((10.0 * std.f64.log10(std.f64.max(power(sound, from, to)?, 1e-12))).to_f32())
+        from = to
+    }
+    out
+}
+
+fn measure_program(
+    pcm: nz.engine.audio.Pcm, cancelled: () -> bool,
+) -> nz.analysis.ProgramLoudness fails { nz.engine.Error } {
+    let meter = nz.engine.loudness.Meter.new()
+    let chunk: Vec<f32> = Vec.filled<f32>(std.num.min(CANCEL_CHECK_FRAMES, pcm.frames()) * nz.model.CHANNELS, 0.0)
+    let at: u64 = 0
+    while at < pcm.frames() {
+        if cancelled() { fail cancelled_error() }
+        let read = pcm.read(at, mut chunk.view_of_mut())
+        for s in chunk.view_of()[0..read] { if !std.f32.is_finite(s) { fail non_finite() } }
+        meter.push(chunk.view_of()[0..read])
+        at += read / nz.model.CHANNELS
+    }
+    let loudness = nz.engine.loudness.Meter.finish(move meter)
+    nz.analysis.ProgramLoudness {
+        integrated_lufs: if loudness.integrated is .Some(lufs) { .Some(lufs.to_f32()) } else { .None },
+        true_peak_dbtp: std.f64.max(loudness.true_peak_db(), -120.0).to_f32(),
+    }
+}
+
+@overflow(wrap)
+fn quiet_ranges<S: nz.engine.audio.Sound>(
+    sound: S, params: nz.analysis.SilenceParams, cancelled: () -> bool,
+) -> Vec<nz.analysis.Range> fails { nz.engine.Error } {
+    if params.min_silence_us <= 0 || params.pad_us < 0 { fail nz.engine.Error.new("Invalid silence duration or padding") }
+    if params.threshold_db is .Some(t) && !std.f32.is_finite(t) {
+        fail nz.engine.Error.new("Silence threshold must be finite")
+    }
+    let rms = levels(sound, WINDOW_US, { => cancelled() })?
+    if rms.is_empty() { return [] }
+    let threshold = if params.threshold_db is .Some(t) {
+        t
+    } else {
+        let sorted = rms.clone()
+        sort_floats(mut sorted)
+        std.f32.min(sorted[(sorted.len() - 1) / 10] + 6.0, -35.0)
+    }
+    let duration = nz.engine.audio.samples_to_us((sound.count() / nz.model.CHANNELS).to_i64())
+    let ranges: Vec<nz.analysis.Range> = []
+    let start: Option<i64> = .None
+    for i in 0..=rms.len() {
+        let at = i.to_i64() * WINDOW_US
+        if i < rms.len() && rms[i] <= threshold {
+            if start.is_none() { start = .Some(at) }
+            continue
+        }
+        let .Some(from) = start else { continue }
+        start = .None
+        let end = std.num.min(at, duration)
+        let start_us = std.i64.saturating_add(from, params.pad_us)
+        let end_us = std.i64.saturating_sub(end, params.pad_us)
+        if end - from >= params.min_silence_us && start_us < end_us { ranges.push(nz.analysis.Range { start_us, end_us }) }
+    }
+    ranges
+}
+
+fn sort_floats(mut values: Vec<f32>) { std.slice.sort_f32(mut values.view_of_mut()) }

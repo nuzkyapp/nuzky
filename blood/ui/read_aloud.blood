@@ -1,0 +1,472 @@
+/// Read aloud in the voiceover: a voice reads the person's text on this computer. A new speech goes on the timeline at the
+/// playhead, and with a speech selected there its text and voice are changed and it is read again in its place.
+namespace nz.ui.read_aloud
+
+/// What is read, or a change to the speech of a clip that is not read again yet.
+@derive(Eq, Show) pub struct Draft { pub text: str, pub voice: str }
+
+struct Work { id: str, draft: Draft, adds: bool, selection: Vec<str> }
+
+pub struct State {
+    /// None until known.
+    pub voices: Option<Vec<nz.app.read_aloud.VoiceInfo>> = .None
+    /// Why no voice can speak on this computer.
+    pub unavailable: Option<str> = .None
+    /// The voice picked last, for new speech; empty until one is.
+    pub voice: str = ""
+    /// Also make captions of the words.
+    captions: bool = false
+    /// The text being read, to go on the timeline or to be played, with what was selected when it started.
+    work: Option<Work> = .None
+    /// Between a click and the job's id, when a second click would start another.
+    starting: bool = false
+    failed: Option<str> = .None
+    /// Changes to speech on the timeline that is not read again yet, by clip.
+    drafts: Vec<(str, Draft)> = []
+    /// Why the last download of voices failed, by the model they share.
+    not_downloaded: Vec<(str, str)> = []
+    /// Why a voice may not read the text, and which voice.
+    refused: Option<(str, nz.mcp.read_aloud.NoVoice)> = .None
+    /// The clip whose captions say what it says and change with it.
+    captioned: Option<str> = .None
+    /// What was asked about last: the clip, the text and the voice.
+    checked: Option<(str, str, str)> = .None
+    serial: u64 = 0
+}
+
+pub enum Msg {
+    Voices
+    Pick { voice: str }
+    Sample { voice: str }
+    Captions
+    /// The text of the selected speech.
+    Type { text: str }
+    New
+    Listen
+    Add
+    Begin { adds: bool, clip: Option<str>, text: Option<str>, voice: str, captions: bool }
+    Began { adds: bool, text: str, voice: str }
+    Stop
+    /// Asks before the voice is downloaded.
+    Get
+    Downloading { model: str }
+    Ask { serial: u64 }
+    Asked { serial: u64, voice: str }
+    Captioned { clip: str }
+    Ended { job: Box<nz.app.api.JobEvent>, shown: bool }
+    /// The licence of a voice's terms. `inside`: asked for in a dialog, which toasts lie under.
+    Licence { inside: bool }
+    CopyLicence { url: str }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.ReadAloud(m)) }
+
+priv const VOICE_KEY: str = "nuzky.readAloudVoice"
+priv const CAPTIONS_KEY: str = "nuzky.readAloudCaptions"
+
+/// The job that downloads a voice, also when an agent asked for it.
+pub fn voice_job(voice: str) -> str { "voice-model:$voice" }
+
+/// Reads the voices again, as a download makes one ready.
+pub fn load(mut e: nz.ui.Editor) { e.ask_app(.Voices, me(.Voices)) }
+
+pub fn take_voices(mut e: nz.ui.Editor, move all: Vec<nz.app.read_aloud.VoiceInfo>) {
+    let here = all.any({ v => v.id == e.screens.read_aloud.voice })
+    if !here { e.screens.read_aloud.voice = "" }
+    e.screens.read_aloud.unavailable = .None
+    e.screens.read_aloud.voices = .Some(move all)
+    nz.ui.voice_picker.follow(mut e)
+}
+
+/// What a clip says when it was read aloud from text.
+pub fn speech_of(p: nz.model.Project, c: nz.model.Clip) -> Option<nz.model.Speech> { if p.clip_asset(c) is .Some(a) { a.speech.clone() } else { .None } }
+
+/// The one selected clip when it was read aloud, whose text the panel then changes: its id, its start and what it says.
+fn selected(e: nz.ui.Editor) -> Option<(str, i64, nz.model.Speech)> {
+    if e.selection.len() != 1 { return .None }
+    let p = e.project()?
+    let f = nz.ui.project.find(p, e.selection[0])?
+    let s = speech_of(p, f.clip)?
+    .Some((f.clip.id.clone(), f.clip.start_us, s))
+}
+
+priv fn draft_of(e: nz.ui.Editor, clip: str) -> Option<Draft> { for d in e.screens.read_aloud.drafts { if d.0 == clip { return .Some(d.1.clone()) } }; .None }
+
+/// What there is to read and with which voice: the selected speech with its changes, else the project's script.
+fn wanted(e: nz.ui.Editor) -> Draft {
+    if selected(e) is .Some((id, _, s)) { return if draft_of(e, id) is .Some(d) { d } else { Draft { text: s.text.clone(), voice: s.voice.clone() } } }
+    Draft { text: if e.project() is .Some(p) { p.script.clone() } else { "" }, voice: e.screens.read_aloud.voice.clone() }
+}
+
+pub fn voice_info(e: nz.ui.Editor, id: str) -> Option<nz.app.read_aloud.VoiceInfo> { if e.screens.read_aloud.voices is .Some(all) { for v in all { if v.id == id { return .Some(v.clone()) } } }; .None }
+
+/// The voices with the same model as this one.
+priv fn sharing(e: nz.ui.Editor, v: nz.app.read_aloud.VoiceInfo) -> Vec<str> {
+    let out: Vec<str> = []
+    if e.screens.read_aloud.voices is .Some(all) { for o in all { if o.model == v.model { out.push(o.id.clone()) } } }
+    out
+}
+
+/// The job that downloads the voice, also when another one that shares its model was asked for.
+priv fn download_of(e: nz.ui.Editor, v: nz.app.read_aloud.VoiceInfo) -> Option<nz.app.api.JobEvent> {
+    for id in sharing(e, v) { if e.job(voice_job(id)) is .Some(j) { if j.status == "running" { return .Some(j.to_owned()) } } }
+    .None
+}
+
+/// Whether the voice waits for its download, which only the person starts.
+priv fn waits(v: nz.app.read_aloud.VoiceInfo) -> bool { v.optional && v.download_mb > 0 && v.not_here is .None }
+
+pub fn pick(mut e: nz.ui.Editor, voice: str) {
+    nz.ui.voice_terms.stop_sample(mut e)
+    e.stored.set(VOICE_KEY, voice)
+    e.screens.read_aloud.voice = voice.clone()
+    e.screens.read_aloud.failed = .None
+    nz.ui.voice_picker.follow(mut e)
+    check(mut e)
+}
+
+/// Keeps a change to the speech of a clip until it is read again; the same as it says drops it.
+priv fn change(mut e: nz.ui.Editor, clip: str, s: nz.model.Speech, text: Option<str>, voice: Option<str>) {
+    if voice is .Some(_) { nz.ui.voice_terms.stop_sample(mut e) }
+    let next = draft_of(e, clip) ?? Draft { text: s.text.clone(), voice: s.voice.clone() }
+    if text is .Some(t) { next.text = t.clone() }
+    if voice is .Some(v) { next.voice = v.clone() }
+    e.screens.read_aloud.failed = .None
+    e.screens.read_aloud.drafts.retain { d => d.0 != clip }
+    if next.text != s.text || next.voice != s.voice { e.screens.read_aloud.drafts.push((clip.clone(), next)) }
+    nz.ui.voice_picker.follow(mut e)
+    check(mut e)
+}
+
+/// Asks why the voice may not read the text, once the person stops typing for a moment.
+priv fn check(mut e: nz.ui.Editor) {
+    if e.voiceover != .Some(.Read) { return }
+    let now = wanted(e)
+    let clip: str = if selected(e) is .Some((id, _, _)) { id.clone() } else { "" }
+    if e.screens.read_aloud.checked is .Some((c, t, v)) {
+        if c == clip && t == now.text && v == now.voice { return }
+        if c != clip || t != now.text { e.screens.read_aloud.failed = .None }
+    }
+    e.screens.read_aloud.checked = .Some((clip, now.text.clone(), now.voice.clone()))
+    e.screens.read_aloud.serial += 1
+    if now.voice != "" { e.cmds.after(250, me(.Ask { serial: e.screens.read_aloud.serial })) }
+}
+
+priv fn ask_captioned(mut e: nz.ui.Editor) {
+    if e.voiceover != .Some(.Read) { return }
+    if selected(e) is .Some((clip, _, _)) { e.ask_for(.SpeechCaptioned { clip_id: clip.clone() }, me(.Captioned { clip })) }
+}
+
+/// Opens the panel at the text of a clip read aloud, ready to type.
+pub fn edit_speech(mut e: nz.ui.Editor, clip: str) {
+    e.select([clip.clone()])
+    e.open_voiceover(.Some(.Read))
+    e.cmds.focus("speech-text")
+}
+
+/// Asks before a voice is downloaded; one stopped partway was agreed to already, so it goes on at once.
+pub fn get(mut e: nz.ui.Editor, v: nz.app.read_aloud.VoiceInfo) {
+    let agreed = if v.terms is .Some(t) { t.agreed } else { true }
+    // Whoever made a voice of their own knows it; only its model is gone.
+    if v.own || agreed && v.started { download(mut e, v) } else { nz.ui.voice_question.ask(mut e, v) }
+}
+
+pub fn download(mut e: nz.ui.Editor, v: nz.app.read_aloud.VoiceInfo) {
+    e.screens.read_aloud.not_downloaded.retain { f => f.0 != v.model }
+    if v.terms is .Some(_) { e.ask_app(.AgreeToVoiceTerms { voice: v.id.clone() }, me(.Downloading { model: v.model.clone() })) }
+    e.ask_app(.StartVoiceDownload { voice: v.id.clone() }, me(.Downloading { model: v.model.clone() }))
+}
+
+/// Why the text cannot go on the timeline now, besides the AI lock.
+priv fn why_not(e: nz.ui.Editor) -> Option<str> {
+    let s: view State = e.screens.read_aloud
+    let now = wanted(e)
+    if voice_info(e, now.voice) is .Some(v) { if v.not_here is .Some(why) { return .Some(why.clone()) }; if refusal(e, now) is .Some(no) { return .Some(no.why.clone()) } } else { return .Some("Pick a voice first") }
+    if std.text.trim(now.text) == "" { return .Some("Write what the voice should say first") }
+    if selected(e) is .Some((id, _, _)) { return if draft_of(e, id) is .Some(_) || s.captions && s.captioned != .Some(id.clone()) { .None } else { .Some("Change the text or the voice first, or check Add captions") } }
+    if e.project() is .Some(p) { nz.ui.sound_place.video_end_reason(p, e.time_us) } else { .None }
+}
+
+/// Why the voice may not read this text, as it was last answered.
+priv fn refusal(e: nz.ui.Editor, now: Draft) -> Option<nz.mcp.read_aloud.NoVoice> { if std.text.trim(now.text) != "" { if e.screens.read_aloud.refused is .Some((voice, no)) { if voice == now.voice { return .Some(no.clone()) } } }; .None }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Pick { voice } => {
+            if selected(e) is .Some((clip, _, s)) { change(mut e, clip, s, .None, .Some(voice)) } else { pick(mut e, voice) }
+            nz.ui.voice_picker.close(mut e)
+        }
+        .Sample { voice } => nz.ui.voice_terms.toggle(mut e, voice)
+        .Captions => { e.screens.read_aloud.captions = !e.screens.read_aloud.captions; e.stored.set(CAPTIONS_KEY, "${e.screens.read_aloud.captions}") }
+        .Type { text } => if selected(e) is .Some((clip, _, s)) { change(mut e, clip, s, .Some(text), .None) }
+        .New => { e.select([]); e.cmds.focus_next("voiceover-script") }
+        .Listen => {
+            let now = wanted(e)
+            let edited = selected(e) is .Some(_)
+            e.when_idle(me(.Begin { adds: false, clip: .None, text: if edited { .Some(now.text.clone()) } else { .None }, voice: now.voice, captions: false }))
+        }
+        .Add => {
+            let now = wanted(e)
+            let busy = e.screens.read_aloud.work is .Some(_)
+            let missing = voice_info(e, now.voice) is .Some(v) && waits(v)
+            if busy || missing || why_not(e) is .Some(_) || e.locked() { return }
+            let clip: Option<str> = if selected(e) is .Some((id, _, _)) { .Some(id.clone()) } else { .None }
+            let captions = e.screens.read_aloud.captions && (clip is .None || e.screens.read_aloud.captioned != clip)
+            e.when_idle(me(.Begin { adds: true, text: if clip is .Some(_) { .Some(now.text.clone()) } else { .None }, clip, voice: now.voice, captions }))
+        }
+        // What there is to read once every edit is in the project: the text of a clip, else the project's script.
+        .Begin { adds, clip, text, voice, captions } => {
+            let .Some(p) = e.project() else { return }
+            let said = (text ?? p.script).clone()
+            if std.text.trim(said) == "" || e.screens.read_aloud.starting || e.screens.read_aloud.work is .Some(_) { return }
+            let at = nz.ui.sound_place.sound_start(p, e.time_us)
+            e.screens.read_aloud.starting = true
+            e.screens.read_aloud.failed = .None
+            nz.ui.sound_preview.stop(mut e)
+            let request: nz.app.api.Request = if adds { .StartSpeech { text: said.clone(), voice: voice.clone(), start_us: at, clip_id: clip, captions, expected_epoch: e.epoch() } } else { .StartSpeechPreview { text: said.clone(), voice: voice.clone() } }
+            e.ask_app(move request, me(.Began { adds, text: said, voice }))
+        }
+        .Stop => if e.screens.read_aloud.work is .Some(w) { let id = w.id.clone(); e.ask(.CancelJob { id }) }
+        .Get => if voice_info(e, wanted(e).voice) is .Some(v) { get(mut e, v) }
+        .Ask { serial } => if serial == e.screens.read_aloud.serial { let now = wanted(e); e.ask_app(.NoVoiceFor { text: now.text, voice: now.voice.clone() }, me(.Asked { serial, voice: now.voice })) }
+        .Licence { inside } => e.ask_app(.OpenWebPage { page: .SupertonicTerms }, me(.Licence { inside }))
+        .CopyLicence { url } => { e.cmds.copy_text(url); if e.screens.voice_question.asking is .Some(_) { e.screens.voice_question.copied = true } else { e.news(nz.ui.web_page.COPIED) } }
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Voices => match move answer {
+            .Voices(all) => { take_voices(mut e, all); check(mut e) }
+            .Failed { message } => e.screens.read_aloud.unavailable = .Some(nz.ui.plain.text(message))
+            _ => ()
+        }
+        .Began { adds, text, voice } => {
+            e.screens.read_aloud.starting = false
+            match move answer {
+                .StartSpeech(id) | .StartSpeechPreview(id) => {
+                    e.screens.read_aloud.work = .Some(Work { id: id.clone(), draft: Draft { text, voice }, adds, selection: e.selection.clone() })
+                    e.cmds.focus_next("speech-stop")
+                    if e.ended(id) is .Some(j) { ended(mut e, j) }
+                }
+                .Failed { message } => e.screens.read_aloud.failed = .Some(nz.ui.plain.text(message))
+                _ => ()
+            }
+        }
+        .Downloading { model } => if answer is .Failed { message } {
+            e.screens.read_aloud.not_downloaded.retain { f => f.0 != model }
+            e.screens.read_aloud.not_downloaded.push((model, nz.ui.plain.text(message)))
+        } else { e.cmds.focus_next("speech-stop") }
+        .Asked { serial, voice } => if serial == e.screens.read_aloud.serial { e.screens.read_aloud.refused = if move answer is .NoVoiceFor(.Some(no)) { .Some((voice, no)) } else { .None } }
+        .Captioned { clip } => e.screens.read_aloud.captioned = if answer is .SpeechCaptioned(yes) && yes { .Some(clip) } else { .None }
+        .Ended { job, shown } => { if move answer is .Voices(all) { take_voices(mut e, all) }; downloaded(mut e, job.view(), shown) }
+        .Licence { inside } => if answer is .Failed { message } {
+            // The failure is the address the browser did not open.
+            if inside && e.screens.voice_question.asking is .Some(_) { e.screens.voice_question.failed = .Some(message.clone()); e.screens.voice_question.copied = false }
+            else { nz.ui.web_page.toast(mut e.cmds, message, me(.CopyLicence { url: message.clone() })) }
+        }
+        _ => ()
+    }
+}
+
+/// Whether the panel shows how far the job that downloads a voice is: one the picked voice still waits for, while nothing is
+/// read.
+priv fn shows_download(e: nz.ui.Editor, job: str) -> bool {
+    if e.page is .Home || e.voiceover != .Some(.Read) || e.screens.read_aloud.work is .Some(_) { return false }
+    let .Some(v) = voice_info(e, wanted(e).voice) else { return false }
+    if !waits(v) { return false }
+    for id in sharing(e, v) { if job == voice_job(id) { return true } }
+    false
+}
+
+priv fn downloaded(mut e: nz.ui.Editor, j: nz.app.api.JobEvent, shown: bool) {
+    let voice = voice_info(e, "${j.id[voice_job("").len()..j.id.len()]}")
+    let natural = voice is .Some(v) && v.natural
+    let subject = if natural { "The natural voices" } else { "The voice ${if voice is .Some(v) { v.name.clone() } else { "" }}" }
+    if j.status == "failed" {
+        let why = nz.ui.plain.text(j.message ?? "")
+        if voice is .Some(v) { e.screens.read_aloud.not_downloaded.retain { f => f.0 != v.model }; e.screens.read_aloud.not_downloaded.push((v.model.clone(), why.clone())) }
+        if !shown { e.say_error("$subject ${if natural { "were" } else { "was" }} not downloaded: $why") }
+    }
+    if j.status == "done" && !shown { e.cmds.toast("$subject ${if natural { "are" } else { "is" }} downloaded and can read aloud", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+    if shown { e.cmds.focus_next(if j.status == "done" { "listen" } else { "get-voice" }) }
+}
+
+@derive(nz.serde.Serde, Eq) struct Played { sound: str }
+@derive(nz.serde.Serde, Eq) struct Added { revision: u64, session_epoch: str, clip_id: str, start_us: i64 }
+
+priv fn ended(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
+    let .Some(work) = std.mem.take(mut e.screens.read_aloud.work) else { return }
+    // A voice may have been downloaded, also by a job stopped right after.
+    load(mut e)
+    let here = e.voiceover == .Some(.Read)
+    if here { e.cmds.focus_next("listen") }
+    if j.status == "failed" {
+        let why = nz.ui.plain.text(j.message ?? "")
+        if here { e.screens.read_aloud.failed = .Some(why) } else { e.say_error("The text could not be read aloud: $why") }
+    }
+    if j.status != "done" { return }
+    let .Some(text) = j.output else { return }
+    if !work.adds {
+        let out = std.json.decode<Played>(text) catch { std.json.Bad { .. } => return }
+        if here { nz.ui.sound_preview.play(mut e, "speech", .SpeechPlay { sound: out.sound, id: "speech" }) }
+        return
+    }
+    let out = std.json.decode<Added>(text) catch { std.json.Bad { .. } => return }
+    if out.session_epoch == (e.epoch() ?? "") { added(mut e, work, out, here) }
+}
+
+priv fn added(mut e: nz.ui.Editor, work: Work, out: Added, here: bool) {
+    // What was typed while the voice read stays, and so does what was selected or written since.
+    if draft_of(e, out.clip_id) is .Some(left) { if left == work.draft { e.screens.read_aloud.drafts.retain { d => d.0 != out.clip_id } } }
+    let same = e.selection == work.selection
+    let .Some(p) = e.project() else { return }
+    let selects = here && same && p.script == ""
+    let at = nz.ui.time.format_time(out.start_us)
+    let (past, next): (i64, Option<i64>) = if nz.ui.project.find(p, out.clip_id) is .Some(f) {
+        // Its captions stop where the picture does, and neither counts as picture.
+        let picture: i64 = 0
+        for t in p.tracks { if !(t.kind is .Audio) && !t.is_captions() { for c in t.clips { picture = std.num.max(picture, c.end_us()) } } }
+        let beside: Option<i64> = .None
+        for t in p.tracks { for c in t.clips { if beside is .None && c.id != out.clip_id && c.start_us < f.clip.end_us() && f.clip.start_us < c.end_us() && speech_of(p, c) is .Some(_) { beside = .Some(c.start_us) } } }
+        (if picture > 0 { f.clip.end_us() - picture } else { 0 }, beside)
+    } else { (0, .None) }
+    let newest = e.snap is .Some(s) && s.revision == out.revision
+    let (text, kind): (str, nz.ui.kit.ToastKind) = if past > 50_000 { ("Speech added at $at. It goes on ${nz.ui.time.format_duration(past)} after the picture ends, and that part is not exported.", .Warning) }
+        else if next is .Some(other) { ("Speech at $at now sounds at the same time as the one at ${nz.ui.time.format_time(other)}. Move one of them or shorten the text.", .Warning) }
+        else { (if work.selection.contains(out.clip_id) { "Speech at $at changed" } else { "Speech added at $at" }, .Success) }
+    if newest { e.toast_undo(text, kind, e.step()) } else { e.cmds.toast(text, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind }) }
+    if selects { e.select([out.clip_id.clone()]) }
+    nz.ui.timeline.show_lane(mut e, out.clip_id)
+    check(mut e)
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Started => {
+            e.screens.read_aloud.voice = e.stored.text(VOICE_KEY) ?? ""
+            e.screens.read_aloud.captions = e.stored.text(CAPTIONS_KEY) == .Some("true")
+        }
+        // Another project opened: its speech stopped with it.
+        .Opened => { e.screens.read_aloud.work = .None; e.screens.read_aloud.starting = false; e.screens.read_aloud.failed = .None; e.screens.read_aloud.drafts = []; e.screens.read_aloud.captioned = .None }
+        .Voiceover => if e.voiceover == .Some(.Read) { load(mut e); nz.ui.own_voice.load_setup(mut e); e.screens.read_aloud.checked = .None; nz.ui.voice_picker.opened(mut e); check(mut e); ask_captioned(mut e) }
+        .Selected => { nz.ui.voice_picker.follow(mut e); check(mut e); ask_captioned(mut e) }
+        .Revised => { nz.ui.voice_picker.follow(mut e); check(mut e); ask_captioned(mut e) }
+        .Job(j) => {
+            if j.status == "running" { return }
+            if e.screens.read_aloud.work is .Some(w) { if w.id == j.id { e.tell_itself(j.id); ended(mut e, j); return } }
+            if j.kind == "voice-model" && j.id != nz.ui.own_voice.DOWNLOAD { e.tell_itself(j.id); e.ask_app(.Voices, me(.Ended { job: Box.new(j.clone()), shown: shows_download(e, j.id) || e.settings.shows(.Models) })) }
+        }
+        _ => ()
+    }
+}
+
+/// How far the work is, with Stop, in the place of the buttons.
+pub fn working(mut u: nz.ui.kit.Ui<nz.ui.Msg>, phase: str, note: str, progress: f32, stop: nz.ui.Msg) {
+    let small = nz.ui.kit.Type { size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED }
+    u.unlocked { mut u =>
+        u.col("speech-job", w: .Fill) { mut u =>
+            u.row("speech-phase", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { bottom: 8.0 }) { mut u =>
+                u.label("$phase…", nz.ui.kit.Type { fit: .Cut, ..small })
+                if progress > 0.0 { u.label("${std.f32.round(progress * 100.0).to_i64()}%", nz.ui.kit.Type { tabular: true, ..small }) }
+            }
+            u.progress("speech-progress", phase, progress.to_f64())
+            if note != "" { u.col("note", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u => u.label(note, nz.ui.kit.Type { fit: .Wrap, ..small }) } }
+            u.shape("gap", w: .Fill, h: .Px(12.0))
+            u.button("speech-stop", "Stop", stop.clone(), pill: true, w: .Fill, h: 36.0)
+        }
+    }
+}
+
+/// What an optional voice that is not on this computer needs: its size and Download, in the place of the buttons.
+priv fn get_voice(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.app.read_aloud.VoiceInfo) {
+    if download_of(e, v) is .Some(j) {
+        working(mut u, if v.natural { "Downloading the natural voices" } else { (j.phase ?? "Downloading the voice ${v.name}").clone() }, "You can go on editing meanwhile.", j.progress, .Do(.Ask { request: Box.new(nz.app.api.Request.CancelJob { id: j.id.clone() }) }))
+        return
+    }
+    let there = if v.started { "${nz.ui.numbers.megabytes((v.size_mb - v.download_mb).to_f64())} of ${nz.ui.numbers.megabytes(v.size_mb.to_f64())} downloaded." } else { "A one-time download of ${nz.ui.numbers.megabytes(v.download_mb.to_f64())}." }
+    u.unlocked { mut u =>
+        u.label(if v.natural { "$there ${nz.ui.voice_terms.needs_of(v)}" } else { there }, size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, tabular: true, fit: .Wrap)
+        u.shape("gap", w: .Fill, h: .Px(8.0))
+        u.button("get-voice", if v.started { "Continue download" } else if v.own { "Download the voice model" } else if v.natural { "Download natural voices…" } else { "Download ${v.name}…" }, me(.Get), look: .Primary, pill: true, w: .Fill, h: 36.0)
+    }
+}
+
+pub fn panel(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.read_aloud
+    if s.unavailable is .Some(why) { u.col("no-voices", w: .Fill, pad: nz.ui.kit.pad(nz.ui.voiceover.SIDE, 0.0)) { mut u => nz.ui.microphone.warning(mut u, "voices-unavailable", why, nz.ui.kit.DANGER) }; return }
+    let .Some(voices) = s.voices else { return }
+    let edited = selected(e)
+    let now = wanted(e)
+    let voice = voice_info(e, now.voice)
+    u.shortcut("Ctrl+Enter", me(.Add), true)
+    let tall: f32 = if u.place_of("read-scroll") is .Some(r) { r.h } else { 400.0 }
+    u.scroll("read-scroll", nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { left: nz.ui.voiceover.SIDE - 4.0, right: nz.ui.voiceover.SIDE } }, true) { mut u =>
+        let above: f32 = if u.place_of("picker") is .Some(r) { r.h } else { 60.0 }
+        u.col("picker", w: .Fill) { mut u => u.unlocked { mut u => nz.ui.voice_picker.picker(e, mut u, voices, now.voice) } }
+        u.col("what", w: .Fill, pad: nz.ui.kit.Edges { left: 4.0 }) { mut u => if edited is .Some((_, start_us, _)) {
+            u.row("speech-of", w: .Fill, h: .Px(40.0), gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { top: 12.0, bottom: 4.0 }) { mut u =>
+                u.label("Text of the speech at ${nz.ui.time.format_time(start_us)}", size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, tabular: true, fit: .Cut)
+                u.unlocked { mut u => u.button("new-speech", "New", me(.New), look: .Ghost, h: 24.0, size: 12.0, side: .Some(6.0), icon: .Some(nz.ui.icons.PLUS), icon_size: 13.0, tip: "Write another speech for the playhead") }
+            }
+            u.text_area("speech-text", "Text of the speech at ${nz.ui.time.format_time(start_us)}", now.text, nz.ui.voiceover.area(std.num.max<f32>(88.0, tall - above - 44.0), ""), []) { text => me(.Type { text: text.clone() }) }
+        } else {
+            let language = if voice is .Some(v) { nz.ui.voice_picker.language(v) } else { nz.ui.voice_picker.shown(e) }
+            nz.ui.voiceover.script(e, mut u, std.num.max<f32>(88.0, tall - above - 42.0), "Text", "Paste or write in $language what the voice should say")
+        } }
+        u.shape("under", w: .Fill, h: .Px(4.0))
+    }
+    nz.ui.voiceover.foot(e, mut u) { mut u => buttons(e, mut u, now, voice, edited) }
+}
+
+priv fn buttons(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, now: Draft, voice: Option<nz.app.read_aloud.VoiceInfo>, edited: Option<(str, i64, nz.model.Speech)>) {
+    let s: view State = e.screens.read_aloud
+    let lock = u.lock_reason()
+    let missing = voice is .Some(v) && waits(v)
+    let loading = voice is .Some(v) && download_of(e, v) is .Some(_)
+    let busy = s.work is .Some(_)
+    let error: Option<str> = .None
+    if missing { if voice is .Some(v) { for f in s.not_downloaded { if f.0 == v.model { error = .Some(f.1.clone()) } } } } else { error = s.failed.clone() }
+    if error is .Some(why) && !busy && !(missing && loading) { u.col("speech-error", w: .Fill, pad: nz.ui.kit.Edges { bottom: 8.0 }) { mut u => nz.ui.microphone.warning(mut u, "why", why, nz.ui.kit.DANGER) } }
+    let no = refusal(e, now)
+    if no is .Some(r) && error is .None && !busy { u.col("no-voice", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { bottom: 12.0 }) { mut u => instead(e, mut u, r) } }
+    if s.work is .Some(w) {
+        let (phase, part): (str, f32) = if e.job(w.id) is .Some(j) { ((j.phase ?? "Reading aloud").clone(), j.progress) } else { ("Reading aloud", 0.0) }
+        let seconds = std.num.max<i64>(1, std.f64.round(std.text.trim(now.text).char_count().to_f64() / 14.0).to_i64())
+        working(mut u, phase, if voice is .Some(v) && v.natural { "About $seconds s of speech, and a natural voice takes about as long to read it. You can go on editing meanwhile." } else { "" }, part, me(.Stop))
+        return
+    }
+    if missing { if voice is .Some(v) { get_voice(e, mut u, v) }; return }
+    let follows = edited is .Some((id, _, _)) && s.captioned == .Some(id.clone())
+    if !follows && voice is .Some(_) { u.checkbox("speech-captions", "Add captions", s.captions, me(.Captions)); u.shape("gap", w: .Fill, h: .Px(8.0)) }
+    let at = if edited is .Some((_, start_us, _)) { start_us } else { e.time_us }
+    let says = if voice is .None { "Pick a voice above to have your text read." } else if follows { "The captions of this speech change too." } else { "${if edited is .Some(_) { "The new speech starts" } else { "Starts" }} at ${nz.ui.time.format_time(at)}." }
+    let first = if voice is .Some(v) && no is .None && v.download_mb > 0 { " The first time, the voice is downloaded (${v.download_mb} MB)." } else { "" }
+    u.label("$says$first", size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+    u.row("speech-buttons", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u =>
+        let playing = nz.ui.sound_preview.plays(e, "speech")
+        let deaf: Option<str> = if voice is .None { .Some("Pick a voice first") } else if voice is .Some(v) && v.not_here is .Some(why) { .Some(why.clone()) } else if no is .Some(r) { .Some(r.why.clone()) } else if std.text.trim(now.text) == "" { .Some("Write what the voice should say first") } else { .None }
+        u.unlocked { mut u =>
+            u.drawn_button("listen", if playing { "Stop" } else { "Listen" }, if playing { nz.ui.sound_preview.me(.Stop) } else { me(.Listen) }, pill: true, h: 36.0, side: .Some(14.0), off: if playing { .None } else { deaf }) { mut u =>
+                if playing && e.screens.sound_preview.loading { u.spinner(13.0, nz.ui.kit.FG) } else if playing { u.solid_icon(nz.ui.icons.SQUARE, 11.0, nz.ui.kit.FG) } else { u.sign(.Play, 12.0, nz.ui.kit.FG) }
+                u.label(if playing { "Stop" } else { "Listen" }, weight: .Medium)
+            }
+        }
+        u.button("add-speech", if edited is .Some(_) { "Read again" } else { "Add to timeline" }, me(.Add), look: .Primary, pill: true, w: .Fill, h: 36.0, off: if lock is .Some(_) { lock } else { why_not(e) })
+    }
+}
+
+/// Why the voice does not read the text, and the voices that do.
+priv fn instead(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, r: nz.mcp.read_aloud.NoVoice) {
+    let others: Vec<nz.app.read_aloud.VoiceInfo> = []
+    if e.screens.read_aloud.voices is .Some(all) { for v in all { if r.instead.contains(v.id) { others.push(v.clone()) } } }
+    nz.ui.microphone.warning(mut u, "why", if r.instead.is_empty() { "${r.why} You can say it yourself with Record." } else { r.why }, nz.ui.kit.WARN)
+    if others.is_empty() { return }
+    u.unlocked { mut u =>
+        u.row("others", w: .Fill, gap: 6.0) { mut u =>
+            if others.len() > 2 { let language = nz.ui.voice_picker.language(others[0]); u.button("other-voices", "See the $language voices", nz.ui.voice_picker.me(.List { language: language.clone() }), h: 28.0, size: 12.0, side: .Some(10.0)) }
+            else { for v in others { u.button("use-${v.id}", "Use ${v.name}${if v.download_mb > 0 { " · ${nz.ui.numbers.megabytes(v.size_mb.to_f64())}" } else { "" }}", me(.Pick { voice: v.id.clone() }), h: 28.0, size: 12.0, side: .Some(10.0)) } }
+        }
+    }
+}

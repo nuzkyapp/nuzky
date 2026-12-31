@@ -1,0 +1,31 @@
+namespace nz.app
+
+test "events of several threads reach the loop in order and wake it" {
+    provide { std.sys.Host, std.sys.Threads.Live, Native } {
+        let inbox = Inbox.new()?
+        defer Inbox.release(move inbox)
+        let threads = Vec.new_linear<std.sys.Thread<()>>()
+        for id in 0..4u64 {
+            let events = inbox.events()
+            let started = std.sys.Thread.spawn((move events, id), .{}, { move given =>
+                let (events, id) = move given
+                for n in 0..50u64 { events.emit(.Progress { of: "job", id: "$id", progress: n.to_f32() }) }
+                Events.release(move events)
+            })
+            match move started {
+                .Ok(t) => threads.push_linear(move t)
+                .Err(e) => { let std.sys.Thread.SpawnError { arg: (events, _), .. } = move e; Events.release(move events); assert false }
+            }
+        }
+        Vec.drain_with(move threads) { move t => std.sys.Thread.join(move t) }
+        let last: Map<str, f32> = Map.new<str, f32>()
+        let all = inbox.take()
+        assert all.len() == 200
+        for event in all {
+            let .Progress { id, progress, .. } = event else { assert false; return }
+            assert progress == (last.get(id) ?? -1.0) + 1.0
+            last.insert(id.clone(), progress)
+        }
+        assert inbox.take().is_empty()
+    }
+}

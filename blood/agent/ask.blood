@@ -1,0 +1,165 @@
+/// One question to the user's AI outside any conversation: text in, text out, without a tool, a project or a chat to
+/// resume. The same agents as the AI panel's answer it, on the same sign-in.
+namespace nz.agent
+
+/// The AI that answers, with the model chosen for it.
+pub linear enum Asked {
+    /// An agent installed on this computer. `cwd` is an empty folder of Nuzky's own.
+    Installed { agent: AgentId, model: Option<str>, cwd: str }
+    ChatGpt { api: str, model: str, token: std.sync.Sink<TokenAsk> }
+    ClaudeApi { api: str, key: str, model: str }
+}
+
+/// Asks an agent installed on this computer. `cwd` is an empty folder of Nuzky's own.
+pub fn Asked.installed(agent: AgentId, move model: Option<str>, cwd: str) -> Asked { Asked.Installed { agent, model, cwd: cwd.clone() } }
+
+/// Asks ChatGPT on the user's sign-in; whoever reads `token` answers with an access token.
+pub fn Asked.chatgpt(api: str, model: str, move token: std.sync.Sink<TokenAsk>) -> Asked {
+    Asked.ChatGpt { api: api.clone(), model: model.clone(), token: move token }
+}
+
+/// Asks Claude with the user's API key.
+pub fn Asked.claude_api(api: str, key: str, model: str) -> Asked {
+    Asked.ClaudeApi { api: api.clone(), key: key.clone(), model: model.clone() }
+}
+
+pub fn Asked.name(who: Asked) -> str {
+    match who { .Installed { agent, .. } => agent.name(), .ChatGpt { .. } => "ChatGPT", .ClaudeApi { .. } => "Claude" }
+}
+
+pub fn Asked.release(move who: Asked) {
+    match move who { .ChatGpt { token, .. } => std.sync.Sink.release(move token), .Installed { .. } => {}, .ClaudeApi { .. } => {} }
+}
+
+/// What the AI answers to `text` with `system` as its instructions; an error says why it did not within `timeout`.
+pub fn ask(who: Asked, system: str, text: str, timeout: std.time.Duration) -> str needs { nz.sys.Host, std.Log, Kept } fails { nz.model.Error } {
+    let answer = match who {
+        .Installed { agent, model, cwd } => ask_installed(agent, model, cwd, system, text, timeout)?
+        .ChatGpt { api, model, token } => {
+            let (events, run) = (std.sync.Channel.new<AgentEvent>(0), std.sync.Channel.new<ToolAsk>(0))
+            let request = ChatGptRequest {
+                api: api.clone(),
+                model: model.clone(),
+                effort: .None,
+                guide: system.clone(),
+                tools: nz.serde.Value.Null,
+                prompt: Message.new(text),
+            }
+            heard(move (try Turn.chatgpt(request, std.sync.Shared.new_mutex<Vec<nz.serde.Value>>([]), token.share(), run.sink(), events.sink())), move events, move run, timeout)?
+        }
+        .ClaudeApi { api, key, model } => {
+            let (events, run) = (std.sync.Channel.new<AgentEvent>(0), std.sync.Channel.new<ToolAsk>(0))
+            let request = ClaudeRequest {
+                api: api.clone(),
+                key: key.clone(),
+                model: model.clone(),
+                effort: .None,
+                guide: system.clone(),
+                tools: nz.serde.Value.Null,
+                prompt: Message.new(text),
+            }
+            heard(move (try Turn.claude_api(request, std.sync.Shared.new_mutex<Vec<nz.serde.Value>>([]), run.sink(), events.sink())), move events, move run, timeout)?
+        }
+    }
+    if nz.unicode.trim(answer).is_empty() { fail failed("${who.name()} answered nothing") }
+    answer
+}
+
+/// Follows a turn that answers in Nuzky to its end and gives back its words.
+priv fn heard(move turn: Result<Turn, nz.model.Error>, move events: std.sync.Channel<AgentEvent>, move run: std.sync.Channel<ToolAsk>, timeout: std.time.Duration) -> str needs { nz.sys.Host } fails { nz.model.Error } {
+    let answer: Result<str, nz.model.Error> = match move turn {
+        .Ok(begun) => {
+            let answer = listen(begun, events, run, timeout)
+            begun.close()
+            answer
+        }
+        .Err(e) => .Err(e)
+    }
+    std.sync.Channel.release(move events)
+    std.sync.Channel.close_drain(move run, { move ask => ask.release() })
+    answer?
+}
+
+priv fn listen(turn: Turn, events: std.sync.Channel<AgentEvent>, run: std.sync.Channel<ToolAsk>, timeout: std.time.Duration) -> Result<str, nz.model.Error> needs { std.sys.Clock } {
+    let until = std.sys.Clock.now().saturating_add(timeout.ns.to_u64())
+    let answer: Result<str, nz.model.Error> = .Err(failed("the AI did not answer"))
+    let (said, late) = ("", false)
+    loop {
+        if !late && std.sys.Clock.now() >= until {
+            late = true
+            turn.stop()
+        }
+        if move run.try_recv() is .Ok(ask) { without_tools(move ask) }
+        match events.recv_timeout(10 * MS) {
+            .Ok(.Text { text }) => said.push(text)
+            .Ok(.Done { .. }) => answer = .Ok(said.clone())
+            .Ok(.Error { message, .. }) => answer = .Err(failed(message))
+            .Ok(_) => {}
+            .Err(.Timeout) => {}
+            .Err(.Closed) => break
+        }
+        continue()
+    }
+    if late { .Err(failed("the AI did not answer in ${timeout.ns / 1_000_000_000} s")) } else { answer }
+}
+
+priv fn without_tools(move ask: ToolAsk) {
+    match ask.call_of() {
+        .Some(call) => ask.answer(nz.agent.stream.tool_error("There is no tool ${call.0}."))
+        .None => ask.ended(.Ok(()))
+    }
+}
+
+priv fn ask_installed(agent: AgentId, model: Option<str>, cwd: str, system: str, text: str, timeout: std.time.Duration) -> str needs { nz.sys.Host, Kept } fails { nz.model.Error } {
+    let found = find(agent)
+    let .Some(exe) = found.path else { fail failed("NOT_INSTALLED: ${agent.name()} is not installed") }
+    std.sys.Fs.make_dir_all(cwd) catch { e => fail system_error(e, "Creating the AI's folder") }
+    let workspace: Option<str> = .None
+    let (command, input) = match agent {
+        .Claude => nz.agent.claude.question(exe, model, system, text)
+        .Codex => (nz.agent.codex.question(exe, model, system), text.clone())
+        .Opencode => (nz.agent.opencode.question(exe, found.version, cwd, model, system)?, text.clone())
+        .Antigravity => {
+            workspace = .Some(nz.agent.antigravity.question_workspace(cwd, system)?)
+            (nz.agent.antigravity.question(exe, model), nz.agent.antigravity.message(text))
+        }
+        .ChatGpt => fail failed("ChatGPT runs in Nuzky, not as a process")
+    }
+    command.in_dir(workspace ?? cwd)
+    drop_parent_session(mut command)
+    let ran = try finish(command, .Some(input), timeout)
+    if workspace is .Some(workspace) { let _ = nz.agent.antigravity.clean(workspace) }
+    let output = match ran {
+        .Ok(.Some(output)) => output.clone()
+        .Ok(.None) => fail failed("${agent.name()} did not answer in ${timeout.ns / 1_000_000_000} s")
+        .Err(e) => fail system_error(e, "NOT_INSTALLED: could not start $exe")
+    }
+    let answer = ""
+    let claude = nz.agent.claude.Parser.new()
+    let codex = nz.agent.codex.Parser.new(0)
+    let opencode = nz.agent.opencode.Parser.for_question()
+    let antigravity = nz.agent.antigravity.Parser.for_question()
+    for line in std.text.from_utf8_lossy(output.stdout.view_of()).lines() {
+        let steps = match agent {
+            .Claude => claude.answer(line)
+            .Codex => codex.line(line)
+            .Opencode => opencode.line(line)
+            _ => antigravity.line(line)
+        }
+        for step in steps {
+            match step {
+                .Event(.Text { text: said }) => answer.push(said)
+                .Event(.Tool { name, .. }) => fail failed("${agent.name()} used a tool ($name)")
+                .Fail { code, message } => fail failed("${agent.name()} failed (${code.name()}): $message")
+                .ResultError { message } => fail failed("${agent.name()} failed: $message")
+                _ => {}
+            }
+        }
+    }
+    if !succeeded(output.status) && answer.is_empty() {
+        let lines = plain(std.text.from_utf8_lossy(output.stderr.view_of())).lines()
+        let last = if lines.is_empty() { "it said nothing" } else { lines[lines.len() - 1].clone() }
+        fail failed("${agent.name()} failed: $last")
+    }
+    answer
+}

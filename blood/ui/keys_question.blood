@@ -1,0 +1,54 @@
+/// Which editor's keys to use: one press puts a set in place, Not now keeps the keys as they are. Asked by itself once, at the
+/// first project of a new profile; Settings asks again.
+namespace nz.ui.keys_question
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+pub struct State {}
+
+pub enum Msg { Step { at: i64 } }
+
+priv fn me(move m: Msg) -> nz.ui.Msg { .To(.KeysQuestion(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.keys_question }
+
+/// The editors in the order people asked for them; Nuzky's own keys first.
+priv const CHOICES: [nz.ui.keys.Preset; 5] = [.Nuzky, .Capcut, .FinalCut, .Resolve, .Premiere]
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) { let .Step { at } = m; e.cmds.focus("keys-${CHOICES[std.num.clamp<i64>(at, 0, CHOICES.len().to_i64() - 1).to_u64()].id()}") }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let not_now: nz.ui.Msg = .Do(.AnswerKeys { preset: .None })
+    let now: i64 = 0
+    for i in 0..CHOICES.len() { if CHOICES[i] == e.keys.preset { now = i.to_i64() } }
+    let last = CHOICES.len().to_i64() - 1
+    // It opens unasked, so the dialog takes the keyboard rather than a choice: a key typed meanwhile chooses nothing.
+    u.dialog("keys-question", "Which editor's keys do you know?", .Some(not_now.clone()), nz.ui.kit.DialogSpec { w: 440.0, focus: "keys-itself" }) { mut u =>
+        u.stop("keys-itself", "Which editor's keys do you know?", nz.ui.kit.Spot { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, nz.ui.kit.Hit<nz.ui.Msg> { value: "Nuzky can use the same keys. Settings › Keyboard changes them any time.", bare: true, ring: -20.0 }, 0.0, .Do(.Nothing)) { p => match p.key { .Down => .Some(me(.Step { at: now })), .Up | .End => .Some(me(.Step { at: last })), .Home => .Some(me(.Step { at: 0 })), _ => .None } }
+        u.label("Which editor's keys do you know?", size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT)
+        u.col("why", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0, bottom: 16.0 }) { mut u => u.label("Nuzky can use the same keys. Settings › Keyboard changes them any time.", ink: nz.ui.kit.FG.fade(0.85), fit: .Wrap) }
+        u.col("keys-like", w: .Fill, radius: 12.0, pad: nz.ui.kit.pad(4.0, 4.0), fill: nz.ui.kit.white(0.055), line: nz.ui.kit.white(0.06)) { mut u =>
+            for i in 0..CHOICES.len() {
+                let p = CHOICES[i]
+                let key = "keys-${p.id()}"
+                let at = i.to_i64()
+                let split = p.keys(.Split)
+                let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(.Down, me(.Step { at: at + 1 })), nz.ui.kit.on_key<nz.ui.Msg>(.Up, me(.Step { at: at - 1 })), nz.ui.kit.on_key<nz.ui.Msg>(.Home, me(.Step { at: 0 })), nz.ui.kit.on_key<nz.ui.Msg>(.End, me(.Step { at: last }))]
+                u.press(key, p.name(), nz.ui.kit.Lay { w: .Fill, h: .Px(40.0), radius: 8.0, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(10.0, 0.0), fill: if u.is_over(key) { nz.ui.kit.white(0.06) } else if u.has_focus(key) { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { on: if p == e.keys.preset { .Some(true) } else { .None }, keys }, .Do(.AnswerKeys { preset: .Some(p) })) { mut u =>
+                    u.row("sign", w: .Px(16.0), justify: .Center) { mut u => if p == e.keys.preset { u.tick(14.0, 2.5, nz.ui.kit.ACCENT) } }
+                    u.label(p.name(), weight: .Medium, fit: .Cut)
+                    if split.len() > 0 {
+                        for part in nz.ui.kit.chord_parts(nz.ui.keys.system_key(split[0])) {
+                            let look = nz.ui.kit.Type { size: if part is "`" | "'" | "," | "." | ";" { 15.0 } else { 12.0 }, weight: .Medium, ink: nz.ui.kit.FG.fade(0.9) }
+                            u.row("cap-$part", w: .Px(std.num.max<f32>(22.0, std.f32.ceil(u.width_of(part, look)) + 12.0)), h: .Px(22.0), radius: 5.0, align: .Center, justify: .Center, fill: nz.ui.kit.white(0.08)) { mut u => u.label(part, look) }
+                        }
+                        u.label("splits", size: 12.0, ink: nz.ui.kit.MUTED)
+                    }
+                }
+            }
+        }
+        let dropped = e.keys.changes()
+        if dropped > 0 { u.col("dropped", w: .Fill, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u => u.label("Choosing a set replaces ${if dropped == 1 { "your 1 changed key" } else { "your $dropped changed keys" }}.", size: 12.0, ink: nz.ui.kit.WARN) } }
+        u.footer { mut u => u.button("keys-not-now", "Not now", not_now.clone(), pill: true) }
+    }
+}

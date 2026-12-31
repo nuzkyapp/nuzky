@@ -1,0 +1,113 @@
+/// Paths and files as Rust's `std::path` sees them.
+namespace nz.mcp
+
+fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) { .Ok(about) => about.kind is .File, .Err(_) => false }
+}
+
+fn exists(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))).is_ok() }
+
+/// Whether anything stands there, also a link to nothing.
+fn stands(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)).is_ok() }
+
+fn file_name(path: str) -> Option<str> {
+    let name = std.path.file_name_view_in(std.path.host_flavor(), path)?
+    .Some(name.to_owned())
+}
+
+fn parent(path: str) -> Option<str> {
+    let folder = std.path.parent_view_in(std.path.host_flavor(), path)?
+    .Some(folder.to_owned())
+}
+
+fn join(folder: str, name: str) -> str from {} { std.path.join_in(std.path.host_flavor(), folder, name) }
+
+/// `path` with `extension` in place of its last one.
+fn with_extension(path: str, extension: str) -> str {
+    let name = file_name(path) ?? ""
+    let dot = name.rfind(".") ?? 0
+    let stem = if dot > 0 { name[0..dot].clone() } else { name.clone() }
+    "${path[0..path.len() - name.len()]}$stem.$extension"
+}
+
+/// What `std::io::Error` prints.
+fn io(e: std.sys.IoError) -> nz.model.Error {
+    let code: i32 = match e.kind {
+        .NotFound => std.os.ENOENT
+        .Denied => std.os.EACCES
+        .NotPermitted => std.os.EPERM
+        .Exists => std.os.EEXIST
+        .NotDir => std.os.ENOTDIR
+        .IsDir => std.os.EISDIR
+        .Invalid => std.os.EINVAL
+        .NotEmpty => std.os.ENOTEMPTY
+        .TimedOut => std.os.ETIMEDOUT
+        .BrokenPipe => std.os.EPIPE
+        .WouldBlock => std.os.EAGAIN
+        .Other { code } => code
+        .UnexpectedEof => return nz.model.Error.new("failed to fill whole buffer")
+    }
+    nz.model.Error.new("${e.kind.message()} (os error $code)")
+}
+
+/// The file `name` in Nuzky's data folder; `why` says what it is for where there is no such folder.
+fn data_file(name: str, why: str) -> str needs { nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    let .Some(dir) = nz.session.store.known_data_dir() else { fail failed(why) }
+    join(dir, name)
+}
+
+/// Makes the folder `path` lies in.
+fn make_folder_of(path: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    let folder = parent(path) ?? ""
+    // A name alone lies in the current folder.
+    if !folder.is_empty() { std.sys.Fs.make_dir_all(folder) catch { e => fail io(e) } }
+}
+
+/// Where a video, a picture or a timeline the agent exports goes: a name alone into the user's Videos folder, as from the app, when
+/// the project is in Nuzky's own folder, which systems hide, else beside the project.
+fn Backend.export_path(b: Backend, path: str) -> str needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    let own: Option<str> = try nz.sys.Machine.real_path(nz.session.store.data_dir())
+    let videos = nz.agent.videos()
+    let hidden = if own is .Some(folder) { std.path.is_under_in(std.path.host_flavor(), b.project_dir, folder) } else { false }
+    if hidden && !nz.session.files.is_absolute(path) && nz.session.files.is_absolute(videos) { join(videos, path) } else { b.resolve(path) }
+}
+
+/// The new file an agent asks for, in a folder that exists and where the user finds it.
+fn export_file(out: str) -> str needs { std.sys.Fs, std.sys.Process, nz.sys.Vars, nz.sys.Machine, nz.agent.Kept } fails { nz.model.Error } {
+    if nz.agent.hidden(out) is .Some(why) { fail failed(why) }
+    let .Some(folder) = parent(out) else { fail failed("Output has no parent") }
+    if folder == nz.agent.videos() { std.sys.Fs.make_dir_all(folder) catch { e => fail io(e).context("Creating the Videos folder") } }
+    let real = nz.sys.Machine.real_path(folder) catch { e => fail io(e).context("Export directory must exist") }
+    let .Some(name) = file_name(out) else { fail failed("Output needs a filename") }
+    join(real, name)
+}
+
+/// Writes `text` to a file that must not exist yet, so nothing of the user's is replaced, and leaves no half file behind when
+/// writing fails.
+fn write_new(out: str, text: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    let file = match move try std.sys.Fs.open(out, std.sys.OpenHow.CreateNew) {
+        .Ok(file) => (move file)
+        .Err(e) => {
+            if e.kind is .Exists { fail failed("OUTPUT_EXISTS: $out already exists; choose a new path") }
+            fail io(e).context("Writing $out")
+        }
+    }
+    let done = try written(file, text)
+    std.sys.Fs.close_quiet(move file)
+    if done is .Err(e) {
+        std.sys.Fs.remove(out) ?? ()
+        fail io(e).context("Writing $out")
+    }
+}
+
+priv fn written(file: std.os.Fd, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_all(file, text)?
+    std.sys.Fs.sync(file, std.os.SyncMode.Stable)?
+}
+
+/// Removes what may be there.
+fn discard(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) ?? () }
+
+fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) { .Ok(about) => about.kind is .Dir, .Err(_) => false }
+}

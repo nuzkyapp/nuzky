@@ -1,0 +1,670 @@
+namespace nz.session
+
+priv const MAX_CAPTION_WORDS: u64 = 1000
+priv const MAX_TEXT_LINES: u8 = 20
+priv const MAX_LUT_NAME: u64 = 255
+priv const MAX_THUMBNAIL_TEXTS: u64 = 20
+priv const MAX_THUMBNAIL_CHARS: u64 = 500
+priv const MAX_THUMBNAIL_OVERLAYS: u64 = 10
+priv const MAX_REEL_CANDIDATES: u64 = 200
+priv const MAX_WORD_CORRECTIONS: u64 = 50_000
+
+/// Structural validity of the project and all its timelines; missing media is reported by media tools, not by editing.
+pub fn validate(project: nz.model.Project) fails { nz.model.Error } {
+    timelines(project)?
+    for timeline in project.closed() { closed_timeline(project, timeline)? }
+    validate_open(project)?
+}
+
+fn validate_since(project: nz.model.Project, before: nz.model.Project) fails { nz.model.Error } {
+    timelines(project)?
+    for timeline in project.closed() { if !left_alone(timeline, before) { closed_timeline(project, timeline)? } }
+    validate_open(project)?
+}
+
+priv fn left_alone(timeline: nz.model.timelines.Timeline, before: nz.model.Project) -> bool {
+    let .Some(content) = timeline.content else { return true }
+    for old in before.closed() {
+        if old.content is .Some(was) && was.same(content) { return true }
+    }
+    false
+}
+
+priv fn closed_timeline(project: nz.model.Project, timeline: nz.model.timelines.Timeline) fails { nz.model.Error } {
+    let viewed = project.viewing(timeline.id)?
+    validate_open(viewed) catch { e => fail e.context("On the timeline “${timeline.name}”") }
+}
+
+priv fn wrong(what: str) -> nz.model.Error { nz.model.Error.new("INVALID_PROJECT: $what") }
+
+priv fn chars(text: str) -> u64 {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n
+}
+
+priv fn blank(text: str) -> bool { nz.unicode.trim(text).is_empty() }
+
+priv fn line(text: str, max: u64) -> bool {
+    let n: u64 = 0
+    for c in text.chars() {
+        if nz.unicode.char.is_control(c) { return false }
+        n += 1
+    }
+    n <= max
+}
+
+priv fn within(value: f32, least: f32, most: f32) -> bool { value >= least && value <= most }
+
+priv fn share(value: f32) -> bool { within(value, 0.0, 1.0) }
+
+priv fn quoted(text: str) -> str {
+    let out: str = "\""
+    for c in text.chars() {
+        if c == '"' {
+            out.push("\\\"")
+        } else if c == '\\' {
+            out.push("\\\\")
+        } else if c == '\n' {
+            out.push("\\n")
+        } else if c == '\r' {
+            out.push("\\r")
+        } else if c == '\t' {
+            out.push("\\t")
+        } else if c == 0 {
+            out.push("\\0")
+        } else if nz.unicode.char.is_control(c) || nz.unicode.char.is_combining_mark(c) || c != ' ' && nz.unicode.char.is_whitespace(c) {
+            out.push("\\u{${std.text.fmt_hex_u64(c.to_u64(), 1)}}")
+        } else {
+            out.push_scalar(c)
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn timelines(project: nz.model.Project) fails { nz.model.Error } {
+    let (most, longest) = (nz.model.timelines.MAX_TIMELINES, nz.model.timelines.MAX_TIMELINE_NAME_CHARS)
+    if project.timelines.len() > most { fail wrong("more than $most timelines") }
+    let open: u64 = 0
+    for t in project.timelines { if t.content is .None { open += 1 } }
+    if !project.timelines.is_empty() && open != 1 { fail wrong("one timeline is open, the others keep their content") }
+    unique([t.id.clone() for t in project.timelines], "timeline")?
+    for t in project.timelines {
+        if t.id.is_empty() || blank(t.name) || chars(t.name) > longest {
+            fail wrong("a timeline has an id and a name of at most $longest characters")
+        }
+    }
+}
+
+priv fn validate_open(project: nz.model.Project) fails { nz.model.Error } {
+    if project.version != project.format() { fail wrong("unsupported version") }
+    let canvas = project.canvas
+    let side = nz.model.MAX_CANVAS_SIDE
+    if canvas.width < 16 || canvas.width > side || canvas.height < 16 || canvas.height > side { fail wrong("canvas size") }
+    if canvas.fps < 1 || canvas.fps > nz.model.MAX_FPS { fail wrong("frame rate") }
+    if !canvas.background_blur.is_finite() { fail wrong("background blur") }
+    color(canvas.background, "canvas background")?
+    unique([a.id.clone() for a in project.assets], "asset")?
+    unique([t.id.clone() for t in project.tracks], "track")?
+    let clip_ids: Vec<str> = []
+    for t in project.tracks { for c in t.clips { clip_ids.push(c.id.clone()) } }
+    unique(clip_ids, "clip")?
+    if project.tracks.is_empty() || project.tracks[0].id != "main" || !(project.tracks[0].kind is .Video) {
+        fail wrong("first track must be main video")
+    }
+    for asset in project.assets { asset_facts(asset)? }
+    let translations = Set.new<str>()
+    for track in project.tracks {
+        let .Some(language) = track.translation else { continue }
+        if !track.is_captions() { fail wrong("only a captions track can be a translation") }
+        if nz.model.language_name(language) is .None { fail wrong("captions cannot be translated into ${quoted(language)}") }
+        if !translations.insert(language.clone()) { fail wrong("two captions tracks translate into $language") }
+    }
+    for track in project.tracks { clips_of(project, track)? }
+    let longest = nz.model.MAX_SCRIPT_CHARS
+    if chars(project.script) > longest { fail wrong("the voiceover script has more than $longest characters") }
+    for a in project.assets {
+        if a.empty_shot && !(a.kind is .Image && !a.has_audio && a.width > 0 && a.height > 0) {
+            fail wrong("the empty shot ${a.id} is a picture with a size")
+        }
+    }
+    for a in project.assets {
+        let .Some(speech) = a.speech else { continue }
+        if !(a.kind is .Audio) || speech.voice.is_empty() || speech.voice.len() > 64 {
+            fail wrong("${a.id} was read aloud, so it is a sound with a voice")
+        }
+        if chars(speech.text) > longest { fail wrong("the text of ${a.id} has more than $longest characters") }
+    }
+    if project.caption_look is .Some(look) {
+        text_style(look.style, (canvas.width, canvas.height)) catch { e => fail e.context("INVALID_PROJECT: caption look") }
+        transform(look.transform)?
+        if look.max_words == .Some(0) { fail wrong("captions of no words") }
+    }
+    if project.template is .Some(template) {
+        nz.model.edit.check_template(template) catch { e => fail e.context("INVALID_PROJECT: its template") }
+    }
+    word_corrections(project)?
+    thumbnails(project)?
+    imported(project)?
+    reel_candidates(project)?
+    speech_cuts(project)?
+    chapters(project)?
+}
+
+priv fn asset_facts(a: nz.model.Asset) fails { nz.model.Error } {
+    if a.duration_us < 0 || !a.fps.is_finite() || a.fps < 0.0 { fail wrong("asset ${a.id} timing") }
+    local_media_path(a.path)?
+    if a.part is .Some(part) {
+        if part.start_us < 0 || part.start_us >= part.end_us || part.end_us > a.duration_us {
+            fail wrong("the part of asset ${a.id} lies outside its file")
+        }
+    }
+    if a.credit is .Some(credit) {
+        sound_credit(credit) catch { e => fail e.context("INVALID_PROJECT: credit of asset ${a.id}") }
+    }
+}
+
+priv fn clips_of(project: nz.model.Project, track: nz.model.Track) fails { nz.model.Error } {
+    let order: Vec<(i64, u64)> = []
+    for i in 0..track.clips.len() { order.push((track.clips[i].start_us, i)) }
+    order.sort()
+    let end: i64 = 0
+    for (_, i) in order {
+        let clip: view nz.model.Clip = track.clips[i]
+        if clip.start_us < end { fail wrong("overlapping clips on ${track.id}") }
+        if track.id == "main" {
+            if clip.start_us != end { fail wrong("main track is magnetic and must have no gaps") }
+            if clip.content is .Adjustment(_) | .Shape(_) | .Graphic(_) {
+                fail wrong("an adjustment layer, a shape or a graphic goes on a track above the main track")
+            }
+        }
+        validate_clip(project, clip, track.kind)?
+        end = std.i64.checked_add(clip.start_us, clip.duration_us) catch { std.Overflow { .. } => fail wrong("clip time overflow") }
+    }
+}
+
+priv fn speech_cuts(project: nz.model.Project) fails { nz.model.Error } {
+    let most = nz.model.MAX_SPEECH_CUTS
+    if project.speech_cuts.len() > most { fail wrong("more than $most transcript cuts") }
+    unique([c.id.clone() for c in project.speech_cuts], "transcript cut")?
+    for cut in project.speech_cuts {
+        let before_its_file = cut.before is .Some(b) && b.source_us < 0 || cut.after is .Some(a) && a.source_us < 0
+        if cut.duration_us <= 0 || before_its_file {
+            fail wrong("transcript cut ${cut.id} has no length or lies before its file")
+        }
+        for taken in cut.tracks {
+            if taken.joins.len() != taken.track.clips.len() || taken.lead_us < 0 {
+                fail wrong("transcript cut ${cut.id} does not say what each clip it took joins")
+            }
+            for clip in taken.track.clips {
+                validate_clip(project, clip, taken.track.kind) catch {
+                    e => fail e.context("INVALID_PROJECT: in transcript cut ${cut.id}")
+                }
+            }
+        }
+    }
+}
+
+priv fn chapters(project: nz.model.Project) fails { nz.model.Error } {
+    let (most, longest) = (nz.model.MAX_CHAPTERS, nz.model.MAX_CHAPTER_TITLE_CHARS)
+    if project.chapters.len() > most { fail wrong("more than $most chapters") }
+    for chapter in project.chapters {
+        let title = nz.unicode.trim(chapter.title)
+        if title.is_empty() || !line(title, longest) {
+            fail wrong("a chapter's title is one line of 1 to $longest characters")
+        }
+        if chapter.asset_id.is_empty() || chapter.source_us < 0 {
+            fail wrong("a chapter without the file and time of its first word")
+        }
+    }
+}
+
+priv fn imported(project: nz.model.Project) fails { nz.model.Error } {
+    let .Some(from) = project.imported else { return }
+    if !line(from.editor, 40) || !line(from.path, 4096) || from.modified_ms < 0 {
+        fail wrong("the editor and the path an imported timeline came from are single lines")
+    }
+    let (most, longest) = (nz.model.MAX_LEFT_OUT, nz.model.MAX_LEFT_OUT_CHARS)
+    if from.left_out.len() > most || !from.left_out.all({ l => line(l, longest) }) {
+        fail wrong("at most $most lines of what did not come over, each one line of up to $longest characters")
+    }
+}
+
+priv fn word_corrections(project: nz.model.Project) fails { nz.model.Error } {
+    if project.word_corrections.len() > MAX_WORD_CORRECTIONS { fail wrong("more than $MAX_WORD_CORRECTIONS corrected words") }
+    let longest = nz.model.MAX_CORRECTION_CHARS
+    let seen = Set.new<(str, i64, str)>()
+    for c in project.word_corrections {
+        for original in [false, true] {
+            let text: view str = if original { c.original } else { c.text }
+            if blank(text) || !line(text, longest) {
+                fail wrong("a corrected word must be one line of 1 to $longest characters, not ${quoted(text)}")
+            }
+        }
+        if c.asset_id.is_empty() || c.source_start_us < 0 { fail wrong("corrected word without its media or start") }
+        if !seen.insert((c.asset_id.clone(), c.source_start_us, c.original.clone())) {
+            fail wrong("the word ${quoted(c.original)} is corrected twice")
+        }
+    }
+}
+
+/// FFmpeg reads prefixes such as `http:`, `concat:` or `pipe:` as protocols and relative paths
+/// depend on the working directory, so media paths must be absolute and local. Missing files
+/// stay valid so the project can be relinked.
+pub fn local_media_path(path: str) fails { nz.model.Error } {
+    let device = std.path.host_flavor() is .Windows && std.path.parse_win_prefix(path).kind is .Device
+    if path.contains("\0") || !nz.session.files.is_absolute(path) || device {
+        fail nz.model.Error.new("INVALID_ASSET_PATH: media must be an absolute local file path, not ${quoted(path)}")
+    }
+}
+
+priv fn link(value: str) -> bool {
+    if !line(value, 2048) || !value.starts_with("https://") { return false }
+    for c in value.chars() { if nz.unicode.char.is_whitespace(c) { return false } }
+    true
+}
+
+priv fn sound_credit(credit: nz.model.Credit) fails { nz.model.Error } {
+    let short = line(credit.source, 32)
+        && line(credit.id, 200)
+        && line(credit.title, 300)
+        && line(credit.author, 300)
+        && line(credit.license_version, 16)
+    if !short { fail nz.model.Error.new("text too long or with control characters") }
+    if !link(credit.license_url) { fail nz.model.Error.new("licence link must be an https address") }
+    if !credit.url.is_empty() && !link(credit.url) { fail nz.model.Error.new("source link must be an https address") }
+}
+
+priv fn is_hex(text: str, from: u64) -> bool {
+    for i in from..text.len() { if !std.text.is_ascii_hexdigit(text.byte(i)) { return false } }
+    true
+}
+
+priv fn color(value: str, field: str) fails { nz.model.Error } {
+    let sound = value.starts_with("#") && (value.len() == 4 || value.len() == 7 || value.len() == 9) && is_hex(value, 1)
+    if !sound { fail nz.model.Error.new("INVALID_COLOR: $field must be #rgb, #rrggbb or #rrggbbaa, not ${quoted(value)}") }
+}
+
+priv fn unique(ids: Vec<str>, kind: str) fails { nz.model.Error } {
+    let seen = Set.new<str>()
+    for id in ids {
+        if id.is_empty() || !seen.insert(id.clone()) { fail wrong("empty or duplicate $kind id $id") }
+    }
+}
+
+priv fn transform(t: nz.model.Transform) fails { nz.model.Error } {
+    let finite = t.x.is_finite() && t.y.is_finite() && t.scale.is_finite() && t.rotation.is_finite() && t.opacity.is_finite()
+    if !finite { fail wrong("non-finite transform") }
+    if !(t.scale > 0.0) || !share(t.opacity) { fail wrong("transform scale or opacity") }
+    if t.crop is .Some(c) {
+        let cut = [c.left, c.top, c.right, c.bottom].all({ v => v.is_finite() && v >= 0.0 })
+        if !cut || !(c.left + c.right < 1.0) || !(c.top + c.bottom < 1.0) {
+            fail wrong("a crop must leave part of the layer visible")
+        }
+    }
+    let masks = nz.model.MAX_MASKS
+    if t.masks.list.len() > masks { fail wrong("a clip takes up to $masks masks") }
+    for m in t.masks.list { mask(m)? }
+}
+
+priv fn mask(m: nz.model.Mask) fails { nz.model.Error } {
+    let (far, large) = (nz.model.MAX_MASK_OFFSET, nz.model.MAX_MASK_SIZE)
+    let sound = within(m.x, -far, far) && within(m.y, -far, far)
+        && m.width > 0.0 && m.width <= large
+        && m.height > 0.0 && m.height <= large
+        && m.rotation.is_finite()
+        && share(m.feather)
+    if !sound {
+        let (far, large) = (nz.model.display_f32(far), nz.model.display_f32(large))
+        fail wrong("a mask's centre goes from -$far to $far of the layer, its width and height above 0 up to $large times the layer's and its feather from 0 to 1")
+    }
+    if !(m.kind is .Path) {
+        if !m.points.is_empty() { fail wrong("only a path mask has points") }
+        return
+    }
+    let (least, most) = (nz.model.MIN_MASK_POINTS, nz.model.MAX_MASK_POINTS)
+    if m.points.len() < least || m.points.len() > most || !m.points.all({ p => share(p.x) && share(p.y) }) {
+        fail wrong("a path mask takes $least to $most points, each [x, y] from 0 to 1 of its width and height")
+    }
+}
+
+/// Sizes are bounded by the picture the text is drawn on: the canvas, or a thumbnail.
+pub fn text_style(style: nz.model.TextStyle, size: (u32, u32)) fails { nz.model.Error } {
+    let (width, height) = size
+    let sound = style.font_size > 0.0
+        && style.font_size <= nz.model.MAX_FONT_HEIGHT_RATIO * height.to_f32()
+        && style.stroke_width >= 0.0
+        && style.stroke_width <= nz.model.max_stroke_width(style.font_size, nz.model.unit_of(width, height))
+    let fits = match style.max_width { .Some(max) => max > 0.0 && max <= nz.model.MAX_TEXT_WIDTH_RATIO * width.to_f32(), .None => true }
+    if !sound || !fits { fail wrong("text style") }
+    if style.max_lines is .Some(lines) && (lines < 1 || lines > MAX_TEXT_LINES) {
+        fail wrong("a text keeps to 1 to $MAX_TEXT_LINES lines")
+    }
+    if style.font_weight is .Some(weight) && (weight < 100 || weight > 900 || weight % 100 != 0) {
+        fail wrong("a font weight goes from 100 to 900 in steps of 100")
+    }
+    color(style.color, "text color")?
+    color(style.stroke_color, "outline color")?
+    if style.background is .Some(background) { color(background, "text background")? }
+    if style.highlight is .Some(highlight) { color(highlight, "highlight color")? }
+    if style.keywords is .Some(keywords) {
+        color(keywords.color, "key word color")?
+        if keywords.line is .Some(line) {
+            let (least, most) = (nz.model.MIN_KEY_LINE_SIZE, nz.model.MAX_KEY_LINE_SIZE)
+            let heavy = line.weight is .Some(weight) && (weight < 100 || weight > 900 || weight % 100 != 0)
+            if !within(line.size, least, most) || heavy {
+                fail wrong("a key word's own line is ${nz.model.display_f32(least)} to ${nz.model.display_f32(most)} times the font size, its weight from 100 to 900 in steps of 100")
+            }
+        }
+    }
+    if style.arrive_from is .Some(from) { color(from, "color the letters come from")? }
+    let (narrow, wide) = (nz.model.MIN_LETTER_SPACING, nz.model.MAX_LETTER_SPACING)
+    let (tight, loose) = (nz.model.MIN_LINE_SPACING, nz.model.MAX_LINE_SPACING)
+    if !within(style.letter_spacing, narrow, wide) || !within(style.line_spacing, tight, loose) {
+        let letters = "${nz.model.display_f32(narrow)} to ${nz.model.display_f32(wide)}"
+        let lines = "${nz.model.display_f32(tight)} to ${nz.model.display_f32(loose)}"
+        fail wrong("letter spacing goes from $letters and line spacing from $lines of the font size")
+    }
+    if !share(style.box_radius) { fail wrong("a text box's corner radius goes from 0 to 1 of the font size") }
+    let .Some(shadow) = style.shadow else { return }
+    let most = nz.model.MAX_SHADOW
+    if !share(shadow.opacity) || !within(shadow.blur, 0.0, most) || !within(shadow.distance, 0.0, most) || !within(shadow.angle, -180.0, 180.0) {
+        fail wrong("a text shadow's opacity goes from 0 to 1, its blur and distance from 0 to ${nz.model.display_f32(most)} as in CapCut and its angle from -180 to 180 degrees")
+    }
+    color(shadow.color, "shadow color")?
+}
+
+priv fn is_picture(project: nz.model.Project, id: str) -> bool { project.asset(id) is .Some(a) && a.kind is .Image }
+
+priv fn thumbnails(project: nz.model.Project) fails { nz.model.Error } {
+    for i in 0..project.thumbnails.len() {
+        let t: view nz.model.Thumbnail = project.thumbnails[i]
+        for j in 0..i { if project.thumbnails[j].format == t.format { fail wrong("two thumbnails of one format") } }
+        if t.image is .Some(id) && !is_picture(project, id) {
+            fail wrong("a thumbnail's image must be an image of the project")
+        }
+        for overlay in t.overlays {
+            if !is_picture(project, overlay.asset_id) { fail wrong("an image on a thumbnail must be an image of the project") }
+        }
+        thumbnail(t)?
+    }
+}
+
+priv fn thumbnail(t: nz.model.Thumbnail) fails { nz.model.Error } {
+    if t.time_us < 0 { fail wrong("a thumbnail's frame time must not be negative") }
+    transform(t.frame)?
+    if !share(t.background.blur) || !share(t.background.dim) {
+        fail wrong("a thumbnail's background blur and dim go from 0 to 1")
+    }
+    color(t.background.color, "thumbnail background")?
+    if t.texts.len() > MAX_THUMBNAIL_TEXTS { fail wrong("a thumbnail has at most $MAX_THUMBNAIL_TEXTS texts") }
+    for text in t.texts {
+        if chars(text.text) > MAX_THUMBNAIL_CHARS { fail wrong("a thumbnail text has at most $MAX_THUMBNAIL_CHARS characters") }
+        text_style(text.style, t.format.size())?
+        transform(text.transform)?
+    }
+    if t.overlays.len() > MAX_THUMBNAIL_OVERLAYS { fail wrong("a thumbnail has at most $MAX_THUMBNAIL_OVERLAYS images") }
+    for overlay in t.overlays { transform(overlay.transform)? }
+    if t.outline is .Some(outline) {
+        let widest = nz.model.MAX_BORDER_WIDTH
+        if !(outline.width > 0.0 && outline.width <= widest) {
+            fail wrong("a thumbnail's outline is wider than 0 and at most ${nz.model.display_f32(widest)} px")
+        }
+        color(outline.color, "thumbnail outline")?
+    }
+}
+
+priv fn reel_candidates(project: nz.model.Project) fails { nz.model.Error } {
+    let candidates: view Vec<nz.model.ReelCandidate> = project.reel_candidates
+    if candidates.len() > MAX_REEL_CANDIDATES { fail wrong("more than $MAX_REEL_CANDIDATES reel candidates") }
+    unique([c.id.clone() for c in candidates], "reel candidate")?
+    for c in candidates { reel_candidate(c)? }
+    let open: Vec<(i64, u64)> = []
+    for i in 0..candidates.len() {
+        if candidates[i].status is .Proposed | .Picked { open.push((candidates[i].start_us, i)) }
+    }
+    open.sort()
+    for i in 1..std.num.max(open.len(), 1) {
+        let (a, b): (view nz.model.ReelCandidate, view nz.model.ReelCandidate) = (candidates[open[i - 1].1], candidates[open[i].1])
+        if a.to >= b.from || a.end_us > b.start_us { fail wrong("reel candidates ${a.id} and ${b.id} overlap") }
+    }
+}
+
+priv fn reel_candidate(c: nz.model.ReelCandidate) fails { nz.model.Error } {
+    let (title, why, hook) = (nz.model.MAX_REEL_TITLE_CHARS, nz.model.MAX_REEL_WHY_CHARS, nz.model.MAX_REEL_HOOK_CHARS)
+    if !line(c.id, 64) { fail wrong("a reel candidate's id is one line of up to 64 characters") }
+    if blank(c.title) || !line(c.title, title) { fail wrong("a reel's title is one line of 1 to $title characters") }
+    if !line(c.why, why) || !line(c.hook, hook) {
+        fail wrong("a reel's reason is one line of up to $why characters, its hook of up to $hook")
+    }
+    if c.from > c.to || c.start_us < 0 || c.start_us >= c.end_us || c.duration_us <= 0 {
+        fail wrong("reel candidate ${c.id} has no words or time")
+    }
+    if !share(c.score) { fail wrong("a reel's score goes from 0 to 1") }
+    if c.shorten_pauses_us is .Some(us) && us < 0 { fail wrong("a reel's pause length is not negative") }
+    if (c.status is .Made) != c.project_path.is_some() { fail wrong("a made reel names its project, and only a made one") }
+    if c.project_path is .Some(path) && (!line(path, 4096) || !nz.session.files.is_absolute(path)) {
+        fail wrong("a reel's project must be an absolute path")
+    }
+    if c.thumbnail is .Some(cover) { thumbnail(cover)? }
+}
+
+priv fn background_of(project: nz.model.Project, clip: nz.model.Clip, picture: bool, background: nz.model.Background) fails { nz.model.Error } {
+    if background is .None { return }
+    if !picture { fail wrong("only video and image clips have a background, not ${clip.id}") }
+    match background {
+        .None => ()
+        .Blur { strength, dim, tint } => {
+            if !(strength > 0.0 && strength <= 1.0) {
+                fail wrong("the background blur of ${clip.id} needs a strength above 0 and at most 1")
+            }
+            if !share(dim) { fail wrong("the room behind the person of ${clip.id} is dimmed from 0 to 1") }
+            if tint is .Some(light) { color(light, "background light color")? }
+        }
+        .Color { color: value } => color(value, "background color")?
+        .Image { asset_id } => {
+            if !is_picture(project, asset_id) { fail wrong("the background of ${clip.id} must be an image of the project") }
+        }
+    }
+}
+
+priv fn validate_clip(project: nz.model.Project, clip: nz.model.Clip, kind: nz.model.TrackKind) fails { nz.model.Error } {
+    let id: view str = clip.id
+    if clip.start_us < 0 || clip.duration_us <= 0 { fail wrong("clip $id timing") }
+    match clip.content {
+        .Media(m) => media_clip(project, clip, m, kind)?
+        .Adjustment(a) => {
+            if !(kind is .Video) { fail wrong("adjustment layer $id must be on a video track") }
+            lut_of(clip, a.lut)?
+            adjustments(a.adjust)?
+        }
+        .Shape(s) => {
+            if !(kind is .Video) { fail wrong("shape $id must be on a video track") }
+            if s.style != s.style.bounded(s.kind, project.canvas) {
+                let (sides, stroke) = (nz.model.display_f32(nz.model.MAX_SHAPE_SIDE), nz.model.display_f32(nz.model.MAX_SHAPE_STROKE))
+                fail wrong("shape $id needs a size from 1 px up to $sides times the canvas's shorter side, an outline up to $stroke px of a 1080p picture, at least 1 px on a line or an arrow, no fill on them, and corners from 0 to 1 on a rounded rectangle only")
+            }
+            if s.style.fill is .Some(fill) { color(fill, "shape fill")? }
+            color(s.style.stroke_color, "shape outline color")?
+            transform(s.transform)?
+        }
+        .Graphic(g) => {
+            if !(kind is .Video) { fail wrong("graphic $id must be on a video track") }
+            if g.offset_us < 0 || std.i64.saturating_add(g.offset_us, clip.duration_us) > g.scene_us {
+                fail wrong("graphic $id must show a part of its scene")
+            }
+            let (bytes, cues) = (nz.model.scene.MAX_SCENE_BYTES, nz.model.scene.MAX_CUES)
+            if std.json.encode(g.scene).len() > bytes || g.cues.len() > cues {
+                fail wrong("graphic $id has a scene over ${bytes / 1024} KB or more than $cues cues")
+            }
+            transform(g.transform)?
+        }
+        .Text(t) => {
+            text_style(t.style, (project.canvas.width, project.canvas.height))?
+            if t.words.len() > MAX_CAPTION_WORDS || !t.words.all({ w => w.start_us <= w.end_us }) {
+                fail wrong("caption words of $id must be at most $MAX_CAPTION_WORDS, each ending after it starts")
+            }
+            transform(t.transform)?
+        }
+    }
+    effects(clip)?
+    keyframes(clip)?
+    if clip.anim_in is .Some(a) && a.duration_us < 0 || clip.anim_out is .Some(b) && b.duration_us < 0 {
+        fail wrong("negative animation duration")
+    }
+    if clip.anim_loop is .Some(looped) {
+        let (least, most) = (nz.model.MIN_LOOP_ROUND_US, nz.model.MAX_LOOP_ROUND_US)
+        let round = looped.duration_us
+        if round < least || round > most || looped.offset_us < 0 || looped.offset_us >= round {
+            fail wrong("the loop of $id needs a round of $least to $most microseconds and an offset inside it")
+        }
+    }
+    if clip.transition_in is .Some(transition) && transition.duration_us < 0 { fail wrong("negative transition duration") }
+}
+
+priv fn keyframes(clip: nz.model.Clip) fails { nz.model.Error } {
+    let last: Option<i64> = .None
+    for key in clip.keyframes {
+        if last is .Some(before) {
+            let span = std.i64.checked_sub(key.t_us, before) ?? 0
+            if span <= 0 { fail wrong("keyframe order or time overflow") }
+        }
+        transform(key.transform)?
+        if key.ease is .Curve(h) {
+            let (low, high) = (nz.model.MIN_CURVE_REACH, nz.model.MAX_CURVE_REACH)
+            if !share(h.x1) || !share(h.x2) || !within(h.y1, low, high) || !within(h.y2, low, high) {
+                fail wrong("a keyframe's curve is [x1, y1, x2, y2] with x from 0 to 1 and y from ${nz.model.display_f32(low)} to ${nz.model.display_f32(high)}")
+            }
+        }
+        last = .Some(key.t_us)
+    }
+}
+
+priv fn media_clip(project: nz.model.Project, clip: nz.model.Clip, m: nz.model.MediaClip, kind: nz.model.TrackKind) fails { nz.model.Error } {
+    let id: view str = clip.id
+    let .Some(asset) = project.asset(m.asset_id) else { fail wrong("missing asset ${m.asset_id}") }
+    let picture = kind is .Video && !(asset.kind is .Audio)
+    let video = kind is .Video && asset.kind is .Video
+    if kind is .Text || kind is .Video && asset.kind is .Audio { fail wrong("media on incompatible track") }
+    let freeze = clip.is_freeze() && video && m.source_in_us < asset.duration_us && m.volume == 0.0
+    let speed = m.speed.is_finite() && (freeze || within(m.speed, 0.1, 10.0))
+    if !speed || !m.volume.is_finite() || !(m.volume >= 0.0) { fail wrong("clip $id speed/volume") }
+    if m.source_in_us < 0 { fail wrong("negative source range") }
+    if !nz.model.retime.valid_ramp(m.ramp) {
+        fail wrong("the speed ramp of $id needs 2 to ${nz.model.retime.MAX_RAMP_POINTS} points from 0 to 1 in order, at speeds from 0.1 to 10")
+    }
+    if (m.reverse || !m.ramp.is_empty()) && (freeze || asset.kind is .Image && !asset.empty_shot) {
+        fail wrong("clip $id plays backwards or on a ramp without a source time")
+    }
+    let source_end = m.source_in_us.to_f64() + clip.duration_us.to_f64() * m.speed.to_f64()
+    let tolerance = project.frame_duration_us().ceil() * m.speed.to_f64()
+    if !(asset.kind is .Image) && !(source_end <= asset.duration_us.to_f64() + tolerance) {
+        fail wrong("clip $id exceeds source duration")
+    }
+    if m.fade_in_us < 0 || m.fade_out_us < 0 { fail wrong("negative fade") }
+    if !within(m.duck_db, 0.0, nz.model.edit.MAX_DUCK_DB) { fail wrong("clip $id ducking") }
+    if !share(m.dereverb) { fail wrong("clip $id echo reduction") }
+    if !share(m.leveler) { fail wrong("clip $id volume levelling") }
+    if !share(m.voice_effect.strength) || !share(m.room.strength) || m.equalizer != m.equalizer.bounded() {
+        fail wrong("clip $id sound effects")
+    }
+    sound_of(clip, m, asset, kind)?
+    transform(m.transform)?
+    if m.shape is .Some(shape) {
+        let border = nz.model.MAX_BORDER_WIDTH * std.f32.max(project.canvas.unit(), 1.0)
+        if !share(shape.radius) || !within(shape.border_width, 0.0, border) || !share(shape.shadow) {
+            fail wrong("shape of $id needs a radius and shadow from 0 to 1 and a border up to ${nz.model.display_f32(border)} px")
+        }
+        color(shape.border_color, "border color")?
+    }
+    background_of(project, clip, picture, m.background)?
+    if m.eye_contact && !video { fail wrong("only video clips have eye contact, not $id") }
+    if !(m.stabilize is .None) && !video { fail wrong("only video clips can be stabilized, not $id") }
+    if m.stabilize is .Smooth { strength } && !share(strength) {
+        fail wrong("stabilizing $id needs a strength from 0 to 1")
+    }
+    if m.enhance && !picture { fail wrong("only video and image clips can be enhanced, not $id") }
+    if !picture && !(m.log is .None && m.lut is .None) {
+        fail wrong("clip $id converts the colour of media without a picture")
+    }
+    if !picture && (m.flip_horizontal || m.flip_vertical) { fail wrong("clip $id flips media without a picture") }
+    lut_of(clip, m.lut)?
+    if m.chroma_key is .Color { color: screen, strength, softness, spill } {
+        if !picture { fail wrong("clip $id keys media without a picture") }
+        color(screen, "screen color")?
+        if !share(strength) || !share(softness) || !share(spill) {
+            fail wrong("the chroma key of $id needs a strength, softness and spill from 0 to 1")
+        }
+    }
+    if !(m.cutout is .None) && !picture { fail wrong("clip $id cuts an object out of media without a picture") }
+    if !m.cutout.valid() {
+        fail wrong("the cutout of $id needs its marks in order of time, the object in at least one of them, and points from 0 to 1")
+    }
+    adjustments(m.adjust)?
+}
+
+priv fn sound_of(clip: nz.model.Clip, m: nz.model.MediaClip, asset: nz.model.Asset, kind: nz.model.TrackKind) fails { nz.model.Error } {
+    let flat = m.equalizer.bass_db == 0.0 && m.equalizer.mid_db == 0.0 && m.equalizer.treble_db == 0.0
+    let effects = !(m.voice_effect.kind is .None) || !flat || !(m.room.kind is .None)
+    let changed = m.clean_voice || m.dereverb > 0.0 || m.normalize || m.leveler > 0.0 || !(m.mono is .Off) || effects
+    let audible = nz.model.audio.has_audio(asset)
+    if changed && !audible && !asset.empty_shot { fail wrong("clip ${clip.id} changes media without sound") }
+    if !(m.stem is .Full) && !(kind is .Audio && audible) { fail wrong("clip ${clip.id} plays a part of a sound it has not") }
+}
+
+priv fn adjustments(a: nz.model.Adjust) fails { nz.model.Error } {
+    let values: [f32; 10] = [
+        a.exposure, a.tint, a.highlights, a.shadows, a.fade, a.brightness, a.contrast, a.saturation, a.temperature, a.vignette,
+    ]
+    for v in values { if !v.is_finite() { fail wrong("non-finite adjustment") } }
+}
+
+priv fn lut_of(clip: nz.model.Clip, lut: nz.model.Lut) fails { nz.model.Error } {
+    let .File { id, name, strength } = lut else { return }
+    if !nz.model.color.is_lut_id(id) || chars(name) > MAX_LUT_NAME || !share(strength) {
+        fail wrong("the LUT of ${clip.id} needs an id of 16 hex digits, a name of at most $MAX_LUT_NAME characters and a strength from 0 to 1")
+    }
+}
+
+priv fn is_plugin_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 40 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !std.text.is_ascii_lower(c) && !std.text.is_ascii_digit(c) && c != '-' { return false }
+    }
+    true
+}
+
+priv fn is_param_id(id: str) -> bool {
+    if id.is_empty() || id.len() > 40 { return false }
+    for i in 0..id.len() { if !std.text.is_ascii_alnum(id.byte(i)) && id.byte(i) != '_' { return false } }
+    true
+}
+
+priv fn effects(clip: nz.model.Clip) fails { nz.model.Error } {
+    let most = nz.model.MAX_CLIP_EFFECTS
+    if clip.effects.len() > most { fail wrong("clip ${clip.id} has more than $most effects") }
+    for one in clip.effects { effect(clip, one)? }
+    if clip.transition_in is .Some(transition) && transition.look is .Some(look) { effect(clip, look)? }
+}
+
+priv fn short(text: str, max: u64) -> bool { chars(text) <= max && !text.contains("\n") && !text.contains("\r") }
+
+priv fn effect(clip: nz.model.Clip, e: nz.model.Effect) fails { nz.model.Error } {
+    let sound = is_plugin_id(e.plugin) && is_plugin_id(e.effect) && !blank(e.name) && short(e.name, 40) && short(e.version, 20)
+    if !sound {
+        fail wrong("an effect of ${clip.id} needs a plugin and effect id of 1 to 40 lowercase letters, digits and dashes, a name of 1 to 40 characters and a version of at most 20")
+    }
+    if e.params.len() > 32 { fail wrong("effect ${e.name} of ${clip.id} has more than 32 params") }
+    for i in 0..e.params.len() {
+        let fits = match e.params.values[i] {
+            .Toggle(_) => true
+            .Number(n) => n.is_finite()
+            .Color(text) => text.len() == 7 && text.starts_with("#") && is_hex(text, 1)
+        }
+        if !fits || !is_param_id(e.params.keys[i]) {
+            fail wrong("param ${quoted(e.params.keys[i])} of effect ${e.name} on ${clip.id} must be a finite number, true or false, or a colour written #RRGGBB")
+        }
+    }
+}

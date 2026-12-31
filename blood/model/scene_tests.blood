@@ -1,0 +1,105 @@
+namespace nz.model.scene
+
+priv fn json(text: str) -> nz.serde.Value fails { std.json.Bad } { nz.serde.parse(text)? }
+
+test "a part of a scene changes by its path or id" {
+    let scene = json(r##"{"three":{"lights":[{"haze":1},{"haze":2}],"objects":[{"type":"group","children":[{"id":"lamp","color":"#fff"}]}]}}"##)?
+    set(mut scene, "three.lights[1].haze", json("0.2")?)?
+    set(mut scene, "#lamp.color", json("\"#000\"")?)?
+    set(mut scene, "three.lights[0]", nz.serde.Value.Null)?
+    set(mut scene, "three.objects[+]", json(r#"{"type":"box"}"#)?)?
+    set(mut scene, "three.camera.fov", json("40")?)?
+    assert scene == json(r##"{"three":{"lights":[{"haze":0.2}],"camera":{"fov":40},"objects":[{"type":"group","children":[{"id":"lamp","color":"#000"}]},{"type":"box"}]}}"##)?
+    let wrong: Vec<(str, str)> = [
+        ("three.lights[4].haze", "there is no 4"),
+        ("#sun.color", "nothing has the id \"sun\""),
+        ("", "give the part of the scene to change"),
+        ("three.camera.zoom.far[0]", ""),
+    ]
+    for case in wrong {
+        let done = try set(mut scene, case.0, nz.serde.Value.Unsigned(1))
+        if case.1.is_empty() { assert done is .Ok(_) } else { assert done is .Err(why) && why.message == case.1 }
+    }
+    set(mut scene, "#lamp", json(r#"{"type":"sphere"}"#)?)?
+    assert std.json.encode(scene).contains(r#"{"id":"lamp","type":"sphere"}"#)
+    set(mut scene, "#lamp", nz.serde.Value.Null)?
+    assert !std.json.encode(scene).contains("lamp")
+    assert (try set(mut scene, "#lamp", nz.serde.Value.Null)) is .Err(_)
+}
+
+test "a ripple edit moves the times in eases and leaves the rest" {
+    std.test.assert_eq("spring", shift_times("5 * spring(1.5, 0.8) + out(price, 2) + 3", 1.0, -0.5), "5 * spring(1, 0.8) + out(price, 2) + 3")
+    std.test.assert_eq("inOut", shift_times("sin(4) * inOut(2+i*0.1)", 1.0, -0.5), "sin(4) * inOut(1.5+i*0.1)")
+    let scene = json(r#"{"root":{"at":2,"children":[{"at":"start + 3"},{"at":"end-1"},{"at":0.5}]},"three":{"camera":"in(1.25)","title":{"text":"in(4)","at":"1.4"}}}"#)?
+    let cues: Vec<nz.model.Cue> = [std.json.decode<nz.model.Cue>(r#"{"name":"c","assetId":"","sourceUs":0,"atUs":1200000}"#)?]
+    shift_scene(mut scene, mut cues, 1_000_000, -500_000)
+    std.test.assert_eq("scene", std.json.encode(scene), r#"{"root":{"at":1.5,"children":[{"at":"2.5"},{"at":"end-1"},{"at":0.5}]},"three":{"camera":"in(1)","title":{"at":"1","text":"in(4)"}}}"#)
+    assert cues[0].at_us == 1_000_000
+}
+
+test "the user's words and numbers go into their beat" {
+    let fields = json(r#"{"beats":[{"title":"Old"},{"at":"two","cells":[{"value":5,"text":"a"}]}]}"#)?
+    let title = nz.model.GraphicValue.Text("New")
+    let number = nz.model.GraphicValue.Number(7.0)
+    let values = nz.serde.Sorted.new<nz.model.GraphicValue>()
+    values.insert("title 1", title.clone())
+    values.insert("number 2.1", number.clone())
+    for i in 0..values.len() { assert nz.model.fields.takes(fields, values.keys[i], values.values[i]) }
+    assert !nz.model.fields.takes(fields, "title 2", title) && !nz.model.fields.takes(fields, "title 1", number)
+    nz.model.fields.apply_values(mut fields, values)?
+    std.test.assert_eq("fields", std.json.encode(fields), r#"{"beats":[{"title":"New"},{"at":"two","cells":[{"text":"a","value":7.0}]}]}"#)
+}
+
+test "words typed into colour fields stay where what they replaced still is" {
+    let was = json(r#"{"fields":{"head":[1],"beats":[{"title":"One"},{"title":"Two","note":"n"}]}}"#)?
+    let scene = json(r#"{"fields":{"beats":[{"title":"Zero"},{"title":"One"},{"title":"Two"}]}}"#)?
+    let values = nz.serde.Sorted.new<nz.model.GraphicValue>()
+    values.insert("title 1", nz.model.GraphicValue.Text("First"))
+    values.insert("note 2", nz.model.GraphicValue.Text("gone"))
+    keep_head(was, mut scene)
+    settle_values(was, mut scene, mut values)
+    assert values.len() == 0
+    std.test.assert_eq("scene", std.json.encode(scene), r#"{"fields":{"beats":[{"title":"Zero"},{"title":"First"},{"title":"Two"}],"head":[1]}}"#)
+}
+
+test "a trim takes the entrance and the exit along where the scene has them" {
+    let cases: Vec<((i64, i64), (i64, i64), (i64, i64), (i64, i64))> = [
+        ((4, 0), (0, 4), (1, 4), (3, 0)),
+        ((4, 0), (0, 4), (0, 6), (6, 0)),
+        ((8, 4), (0, 4), (1, 4), (8, 5)),
+        ((8, 4), (0, 4), (0, 2), (6, 4)),
+        ((8, 2), (0, 2), (-4, 2), (10, 0)),
+    ]
+    for case in cases {
+        let (scene_us, offset_us) = case.0
+        retime_edges(mut scene_us, mut offset_us, case.1, case.2)
+        assert (scene_us, offset_us) == case.3
+    }
+}
+
+test "a scene says its pictures, its name, what it takes and an ease it does not know" {
+    let scene = json(r#"{"name":" Lower third ","inputs":{"who":"n","much":"m","deep":"d"},"root":{"type":"stack","children":[{"type":"text","id":"n"},{"type":"number","id":"m"},{"type":"image","assetId":"z"}]},"portrait":{"root":{"type":"image","assetId":"b","enter":{"ease":"jump"}}},"three":{"objects":[{"type":"group","children":[{"map":"a"},{"id":"d","type":"number","value":1}]}]}}"#)?
+    assert images(scene) == ["a", "b", "z"]
+    assert name(scene) == " Lower third " && name(json("{}")?) == "Graphic"
+    let text = nz.model.GraphicValue.Text("x")
+    let number = nz.model.GraphicValue.Number(1.0)
+    assert takes(scene, "who", text) && !takes(scene, "who", number) && takes(scene, "much", number)
+    assert takes(scene, "deep", number) && !takes(scene, "deep", text) && !takes(scene, "none", text)
+    assert (try check_eases(scene)) is .Err(why)
+        && why.message == "unknown ease \"jump\" (eases: linear, in, out, inOut, outQuint, outExpo, outBack, spring, hold)"
+}
+
+test "a cue follows its word through a cut and keeps its time once the word is gone" {
+    let project = nz.model.speech.talk()?
+    let graphic = std.json.decode<nz.model.Clip>(r#"{"id":"g","startUs":1000000,"durationUs":4000000,"content":{"type":"graphic","sceneUs":4000000,"scene":{},"cues":[{"name":"word","timeUs":3000000}]}}"#)?
+    settle_cues(project, mut graphic)
+    assert graphic.content is .Graphic(g) && g.cues[0].asset_id == "v" && g.cues[0].source_us == 3_000_000
+        && g.cues[0].at_us == 2_000_000 && g.cues[0].time_us == .None
+    let cut = project.clone()
+    let _ = cut.changed(nz.model.edit.ripple([(0, 1_000_000)], .Some([])))?
+    assert cue_times(cut, graphic).get("word") is .Some(at) && at == 1.0
+    let silent = project.clone()
+    let _ = silent.changed(nz.model.edit.EditCmd.UpdateTrack { track_id: "main", muted: .Some(true), hidden: .None, keep_in_place: .None, locked: .None })?
+    assert cue_times(silent, graphic).get("word") is .Some(at) && at == 2.0
+    assert graphic.content is .Graphic(g) && !cue_heard(silent, graphic, g.cues[0]) && cue_heard(cut, graphic, g.cues[0])
+}

@@ -1,0 +1,738 @@
+/// OpenTimelineIO's own JSON (.otio): Timeline.1, Stack.1, Track.1, Clip.1 and Clip.2, Gap.1, Transition.1,
+/// RationalTime.1, TimeRange.1, ExternalReference.1, and the time warps LinearTimeWarp.1 and FreezeFrame.1. OTIO has no
+/// standard for framing, volume or titles; a clip from a GeneratorReference with a `text` parameter is the only text read.
+/// Nuzky writes the same objects, and keeps what OTIO has no standard for under `metadata.nuzky`, which
+/// it reads back: the frame size, volume, sound fades, framing, its own transitions and muted tracks.
+namespace nz.interchange.otio
+
+priv const MAX_US: f64 = 1e12
+
+@derive(Copy)
+priv struct RationalTime {
+    value: f64
+    rate: f64
+}
+
+priv fn RationalTime.from_value(value: nz.serde.Value) -> RationalTime fails { nz.model.Error } {
+    let g = nz.interchange.given.given(value, "RationalTime", ["value", "rate"])?
+    let per_second = nz.interchange.given.f64_of(g.at("rate"))?
+    let count = nz.interchange.given.f64_of(g.at("value"))?
+    let .Some(count) = count else { fail g.missing("value") }
+    let .Some(per_second) = per_second else { fail g.missing("rate") }
+    RationalTime { value: count, rate: per_second }
+}
+
+priv fn time_in(value: Option<view nz.serde.Value>) -> Option<RationalTime> fails { nz.model.Error } {
+    match value { .Some(v) => .Some(RationalTime.from_value(v)?), .None => .None }
+}
+
+priv fn RationalTime.us(t: RationalTime) -> i64 fails { nz.model.Error } {
+    if !(t.rate.is_finite() && t.rate > 0.0) { fail nz.model.Error.new("a time has the rate ${nz.model.display_f64(t.rate)}") }
+    let us = (t.value / t.rate * 1e6).round()
+    if !(us.is_finite() && us.abs() <= MAX_US) {
+        fail nz.model.Error.new("the time ${nz.model.display_f64(t.value)} at ${nz.model.display_f64(t.rate)} per second is out of range")
+    }
+    us.to_i64()
+}
+
+@derive(Copy)
+priv struct TimeRange {
+    start_time: RationalTime
+    duration: RationalTime
+}
+
+priv fn TimeRange.from_value(value: nz.serde.Value) -> TimeRange fails { nz.model.Error } {
+    let g = nz.interchange.given.given(value, "TimeRange", ["start_time", "duration"])?
+    let duration = time_in(g.at("duration"))?
+    let start_time = time_in(g.at("start_time"))?
+    let .Some(start_time) = start_time else { fail g.missing("start_time") }
+    let .Some(duration) = duration else { fail g.missing("duration") }
+    TimeRange { start_time, duration }
+}
+
+priv fn range_in(value: Option<view nz.serde.Value>) -> Option<TimeRange> fails { nz.model.Error } {
+    match value { .Some(v) => .Some(TimeRange.from_value(v)?), .None => .None }
+}
+
+priv fn TimeRange.us(r: TimeRange) -> (i64, i64) fails { nz.model.Error } {
+    let duration = r.duration.us()?
+    if duration < 0 { fail nz.model.Error.new("a range lasts $duration µs") }
+    (r.start_time.us()?, duration)
+}
+
+priv struct Composition {
+    name: str
+    kind: Option<str>
+    children: Option<view Vec<nz.serde.Value>>
+    enabled: bool
+    source_range: Option<TimeRange>
+    markers: u64
+    effects: Option<view Vec<nz.serde.Value>>
+    muted: bool
+}
+
+priv fn count(items: Option<view Vec<nz.serde.Value>>) -> u64 { match items { .Some(xs) => xs.len(), .None => 0 } }
+
+priv fn Composition.from_value(value: nz.serde.Value) -> Composition from { value } fails { nz.model.Error } {
+    let g = nz.interchange.given.given(
+        value,
+        "Composition",
+        ["name", "kind", "children", "enabled", "source_range", "markers", "effects", "metadata"],
+    )?
+    let children = nz.interchange.given.list_of(g.at("children"))?
+    let effects = nz.interchange.given.list_of(g.at("effects"))?
+    let enabled = nz.interchange.given.bool_of(g.at("enabled"))? ?? true
+    let kind = nz.interchange.given.text_of(g.some("kind"))?
+    let markers = count(nz.interchange.given.list_of(g.at("markers"))?)
+    let name = nz.interchange.given.text_of(g.some("name"))? ?? ""
+    let source_range = range_in(g.some("source_range"))?
+    Composition { name, kind, children, enabled, source_range, markers, effects, muted: kept(g.at("metadata")).muted }
+}
+
+priv struct Kept {
+    width: Option<u32> = .None
+    height: Option<u32> = .None
+    muted: bool = false
+    volume: Option<f32> = .None
+    fade_in_us: i64 = 0
+    fade_out_us: i64 = 0
+    transform: Option<nz.interchange.Transform> = .None
+    keyframes: Vec<nz.interchange.Keyframe> = []
+    kind: Option<str> = .None
+}
+
+priv fn transform_of(value: nz.serde.Value) -> nz.interchange.Transform fails { nz.model.Error } {
+    let g = nz.interchange.given.given(value, "Transform", ["scale", "x", "y", "rotation"])?
+    let .Some(scale) = nz.interchange.given.f32_of(g.at("scale"))? else { fail g.missing("scale") }
+    let .Some(x) = nz.interchange.given.f32_of(g.at("x"))? else { fail g.missing("x") }
+    let .Some(y) = nz.interchange.given.f32_of(g.at("y"))? else { fail g.missing("y") }
+    let .Some(rotation) = nz.interchange.given.f32_of(g.at("rotation"))? else { fail g.missing("rotation") }
+    nz.interchange.Transform { scale, x, y, rotation }
+}
+
+priv fn keyframe_of(value: nz.serde.Value) -> nz.interchange.Keyframe fails { nz.model.Error } {
+    let _ = nz.interchange.given.map_of(.Some(value))?
+    let at = nz.interchange.given.i64_of(value.get("atUs"))?
+    let .Some(at_us) = at else { fail nz.model.Error.new("missing field `atUs`") }
+    nz.interchange.Keyframe { at_us, transform: transform_of(value)? }
+}
+
+priv fn Kept.from_value(value: nz.serde.Value) -> Kept fails { nz.model.Error } {
+    let g = nz.interchange.given.given(
+        value,
+        "Kept",
+        ["width", "height", "muted", "volume", "fadeInUs", "fadeOutUs", "transform", "keyframes", "kind"],
+    )?
+    let keyframes: Vec<nz.interchange.Keyframe> = []
+    if nz.interchange.given.list_of(g.at("keyframes"))? is .Some(items) {
+        for item in items { keyframes.push(keyframe_of(item)?) }
+    }
+    Kept {
+        width: nz.interchange.given.u32_of(g.some("width"))?,
+        height: nz.interchange.given.u32_of(g.some("height"))?,
+        muted: nz.interchange.given.bool_of(g.at("muted"))? ?? false,
+        volume: nz.interchange.given.f32_of(g.some("volume"))?,
+        fade_in_us: nz.interchange.given.i64_of(g.at("fadeInUs"))? ?? 0,
+        fade_out_us: nz.interchange.given.i64_of(g.at("fadeOutUs"))? ?? 0,
+        transform: match g.some("transform") { .Some(t) => .Some(transform_of(t)?), .None => .None },
+        keyframes,
+        kind: nz.interchange.given.text_of(g.some("kind"))?,
+    }
+}
+
+priv fn kept(metadata: Option<view nz.serde.Value>) -> Kept {
+    let .Some(held) = metadata else { return Kept {} }
+    let .Some(own) = held.get("nuzky") else { return Kept {} }
+    Kept.from_value(own) ?? Kept {}
+}
+
+priv fn text(s: str) -> nz.serde.Value { nz.serde.Value.Text(s.clone()) }
+priv fn number(x: f64) -> nz.serde.Value { nz.serde.Value.from_f64(x) }
+priv fn whole(n: i64) -> nz.serde.Value { if n < 0 { nz.serde.Value.Signed(n) } else { nz.serde.Value.Unsigned(n.to_u64()) } }
+priv fn none() -> nz.serde.Value { nz.serde.Value.List([]) }
+
+priv fn object(move fields: Vec<(str, nz.serde.Value)>) -> nz.serde.Value {
+    let m = nz.serde.Sorted.new<nz.serde.Value>()
+    for field in move fields {
+        let (key, value) = move field
+        m.insert(key, value)
+    }
+    nz.serde.Value.Object(m)
+}
+
+priv fn framing(t: nz.interchange.Transform) -> Vec<(str, nz.serde.Value)> {
+    [
+        ("scale", number(t.scale.to_f64())),
+        ("x", number(t.x.to_f64())),
+        ("y", number(t.y.to_f64())),
+        ("rotation", number(t.rotation.to_f64())),
+    ]
+}
+
+priv fn keep(kept: Kept) -> nz.serde.Value {
+    let own: Vec<(str, nz.serde.Value)> = []
+    if kept.width is .Some(n) { own.push(("width", nz.serde.Value.Unsigned(n.to_u64()))) }
+    if kept.height is .Some(n) { own.push(("height", nz.serde.Value.Unsigned(n.to_u64()))) }
+    if kept.muted { own.push(("muted", nz.serde.Value.Bool(true))) }
+    if kept.volume is .Some(v) { own.push(("volume", number(v.to_f64()))) }
+    if kept.fade_in_us != 0 { own.push(("fadeInUs", whole(kept.fade_in_us))) }
+    if kept.fade_out_us != 0 { own.push(("fadeOutUs", whole(kept.fade_out_us))) }
+    if kept.transform is .Some(t) { own.push(("transform", object(framing(t)))) }
+    if !kept.keyframes.is_empty() {
+        let keys: Vec<nz.serde.Value> = []
+        for k in kept.keyframes {
+            let fields = framing(k.transform)
+            fields.push(("atUs", whole(k.at_us)))
+            keys.push(object(fields))
+        }
+        own.push(("keyframes", nz.serde.Value.List(keys)))
+    }
+    if kept.kind is .Some(name) { own.push(("kind", text(name))) }
+    if own.is_empty() { nz.serde.Value.new_object() } else { object([("nuzky", object(own))]) }
+}
+
+priv fn schema(value: nz.serde.Value) -> view str {
+    let tag: view str = match value.text("OTIO_SCHEMA") { .Some(tag) => tag, .None => return "" }
+    tag[0..std.text.find_byte_in(tag, 0, tag.len(), '.')]
+}
+
+/// Reads an .otio file's bytes; relative media paths are from `folder`, the file's own.
+pub fn read(bytes: [u8], folder: str) -> nz.interchange.Read needs { std.sys.Fs } fails { nz.model.Error } {
+    let root = nz.interchange.given.parsed(bytes, "It is not an OpenTimelineIO file")?
+    if schema(root) != "Timeline" {
+        let found: str = match root.text("OTIO_SCHEMA") { .Some(tag) => tag.to_owned(), .None => "nothing" }
+        fail nz.model.Error.new("It holds $found instead of a timeline")
+    }
+    let timeline = try { Timeline.from_value(root)? } catch { e => fail e.context("Its timeline is broken") }
+    let stack = try { Composition.from_value(timeline.tracks)? } catch { e => fail e.context("Its tracks are broken") }
+    let unread = nz.interchange.Tally.new()
+    let out = nz.interchange.ImportedTimeline {
+        name: timeline.name.clone(),
+        fps: match timeline.global_start_time { .Some(t) => sound_rate(t.rate), .None => .None },
+        size: match (timeline.kept.width, timeline.kept.height) { (.Some(w), .Some(h)) => .Some((w, h)), _ => .None },
+        tracks: [],
+        media: [],
+    }
+    if stack.source_range is .Some(_) { unread.add("The timeline's own in and out points") }
+    effects(stack.effects, mut unread)
+    for _ in 0..stack.markers { unread.add("A marker") }
+    if stack.children is .Some(children) {
+        for child in children {
+            let kind = schema(child)
+            if kind == "Track" {
+                try { track(child, folder, mut out, mut unread)? } catch {
+                    e => {
+                        let name: str = match child.text("name") { .Some(name) => name.to_owned(), .None => "" }
+                        unread.add("Track $name: ${e.full()}")
+                    }
+                }
+            } else if kind == "Stack" {
+                unread.add("A sequence nested in the timeline")
+            } else {
+                let what: str = if kind.is_empty() { "Something unknown" } else { kind.to_owned() }
+                unread.add("$what in the timeline")
+            }
+        }
+        if out.fps is .None { out.fps = first_rate(children) }
+    }
+    nz.interchange.Read { timeline: out, unread: unread.lines() }
+}
+
+priv struct Timeline {
+    name: str
+    tracks: view nz.serde.Value
+    global_start_time: Option<RationalTime>
+    kept: Kept
+}
+
+priv fn Timeline.from_value(value: nz.serde.Value) -> Timeline from { value } fails { nz.model.Error } {
+    let g = nz.interchange.given.given(value, "Timeline", ["name", "tracks", "global_start_time", "metadata"])?
+    let global_start_time = time_in(g.some("global_start_time"))?
+    let name = nz.interchange.given.text_of(g.some("name"))? ?? ""
+    let .Some(tracks) = g.at("tracks") else { fail g.missing("tracks") }
+    Timeline { name, tracks, global_start_time, kept: kept(g.at("metadata")) }
+}
+
+priv fn sound_rate(rate: f64) -> Option<f64> { if rate.is_finite() && rate > 0.0 { .Some(rate) } else { .None } }
+
+priv fn rate_of(value: nz.serde.Value) -> Option<f64> {
+    try {
+        let clip = Clip.from_value(value)?
+        match clip.source_range { .Some(r) => .Some(r.duration.rate), .None => .None }
+    } catch { nz.model.Error { .. } => .None }
+}
+
+priv fn first_rate(tracks: Vec<nz.serde.Value>) -> Option<f64> {
+    for track in tracks {
+        let .Some(held) = track.get("children") else { continue }
+        let .Some(children) = held.as_list() else { continue }
+        for child in children {
+            if schema(child) == "Clip" && rate_of(child) is .Some(rate) { return sound_rate(rate) }
+        }
+    }
+    .None
+}
+
+priv fn track(
+    value: nz.serde.Value,
+    folder: str,
+    mut out: nz.interchange.ImportedTimeline,
+    mut unread: nz.interchange.Tally,
+) needs { std.sys.Fs } fails { nz.model.Error } {
+    let track = Composition.from_value(value)?
+    let kind = match track.kind ?? "none" {
+        "Video" => nz.interchange.TrackKind.Video
+        "Audio" => nz.interchange.TrackKind.Audio
+        other => {
+            unread.add("A track of kind $other")
+            return
+        }
+    }
+    if track.source_range is .Some(_) { unread.add("A track's own in and out points") }
+    effects(track.effects, mut unread)
+    for _ in 0..track.markers { unread.add("A marker") }
+    let off = !track.enabled
+    let read = nz.interchange.Track {
+        name: track.name.clone(),
+        kind,
+        hidden: off && kind is .Video,
+        muted: off && kind is .Audio || track.muted,
+        clips: [],
+        texts: [],
+    }
+    let start_us: i64 = 0
+    let transition: Option<nz.interchange.Transition> = .None
+    if track.children is .Some(children) {
+        for child in children { start_us += item(child, start_us, folder, mut read, mut transition, mut unread)? }
+    }
+    if transition is .Some(_) { unread.add("A transition at the end of a track") }
+    out.tracks.push(read)
+}
+
+priv fn item(
+    child: nz.serde.Value,
+    start_us: i64,
+    folder: str,
+    mut read: nz.interchange.Track,
+    mut transition: Option<nz.interchange.Transition>,
+    mut unread: nz.interchange.Tally,
+) -> i64 needs { std.sys.Fs } fails { nz.model.Error } {
+    let kind = schema(child)
+    if kind == "Clip" {
+        let clip = Clip.from_value(child)?
+        let duration = try { clip_item(clip, start_us, folder, mut read, mut unread)? } catch {
+            e => fail e.context("clip ${clip.name}")
+        }
+        if std.mem.replace(mut transition, .None) is .Some(t) {
+            let last = read.clips.len()
+            if last > 0 && read.clips[last - 1].start_us == start_us {
+                read.clips[last - 1].transition_in = .Some(t.clone())
+            } else {
+                unread.add("A transition into something other than a media clip")
+            }
+        }
+        return duration
+    }
+    if kind == "Gap" {
+        let g = nz.interchange.given.given(child, "Gap", ["source_range"])?
+        let .Some(range) = range_in(g.some("source_range"))? else { fail nz.model.Error.new("a gap has no length") }
+        let (_, duration) = range.us()?
+        if transition is .Some(_) { unread.add("A transition into a gap") }
+        transition = .None
+        return duration
+    }
+    if kind == "Transition" {
+        transition = .Some(transition_of(child)?)
+        return 0
+    }
+    let duration = try { length(child)? } catch { e => fail e.context("$kind has no length Nuzky can read") }
+    unread.add(if kind == "Stack" { "A nested sequence" } else if kind.is_empty() { "Something unknown on a track" } else { "$kind on a track" })
+    duration
+}
+
+priv fn transition_of(value: nz.serde.Value) -> nz.interchange.Transition fails { nz.model.Error } {
+    let g = nz.interchange.given.given(value, "OtioTransition", ["transition_type", "in_offset", "out_offset", "metadata"])?
+    let in_offset = time_in(g.at("in_offset"))?
+    let out_offset = time_in(g.at("out_offset"))?
+    let transition_type = nz.interchange.given.text_of(g.some("transition_type"))?
+    let .Some(in_offset) = in_offset else { fail g.missing("in_offset") }
+    let .Some(out_offset) = out_offset else { fail g.missing("out_offset") }
+    let name = kept(g.at("metadata")).kind ?? transition_type ?? ""
+    let kind = match name {
+        "SMPTE_Dissolve" | "dissolve" => nz.interchange.TransitionKind.Dissolve
+        "fadeBlack" => nz.interchange.TransitionKind.FadeBlack
+        _ => nz.interchange.TransitionKind.Other
+    }
+    nz.interchange.Transition { name, kind, before_us: in_offset.us()?, after_us: out_offset.us()? }
+}
+
+priv fn length(value: nz.serde.Value) -> i64 fails { nz.model.Error } {
+    if value.get("source_range") is .Some(range) && !range.is_null() {
+        let (_, duration) = TimeRange.from_value(range)?.us()?
+        return duration
+    }
+    let .Some(.List(children)) = value.get("children") else { fail nz.model.Error.new("it has no length") }
+    let one_after_another = schema(value) == "Track"
+    let total: i64 = 0
+    for child in children {
+        if schema(child) == "Transition" { continue }
+        let part = length(child)?
+        total = if one_after_another { total + part } else { std.num.max(total, part) }
+    }
+    total
+}
+
+priv struct Clip {
+    name: str
+    source_range: Option<TimeRange>
+    reference: Option<view nz.serde.Value>
+    effects: Option<view Vec<nz.serde.Value>>
+    markers: u64
+    enabled: bool
+    kept: Kept
+}
+
+priv fn Clip.from_value(value: nz.serde.Value) -> Clip from { value } fails { nz.model.Error } {
+    let g = nz.interchange.given.given(
+        value,
+        "Clip",
+        [
+            "name",
+            "source_range",
+            "media_reference",
+            "media_references",
+            "active_media_reference_key",
+            "effects",
+            "markers",
+            "enabled",
+            "metadata",
+        ],
+    )?
+    let key = nz.interchange.given.text_of(g.some("active_media_reference_key"))? ?? "DEFAULT_MEDIA"
+    let effects = nz.interchange.given.list_of(g.at("effects"))?
+    let enabled = nz.interchange.given.bool_of(g.at("enabled"))? ?? true
+    let markers = count(nz.interchange.given.list_of(g.at("markers"))?)
+    let references = nz.interchange.given.map_of(g.at("media_references"))?
+    let name = nz.interchange.given.text_of(g.some("name"))? ?? ""
+    let source_range = range_in(g.some("source_range"))?
+    let reference = g.some("media_reference")
+    if reference is .None && references is .Some(all) && all.get(key) is .Some(held) && !held.is_null() { reference = .Some(held) }
+    Clip { name, source_range, reference, effects, markers, enabled, kept: kept(g.at("metadata")) }
+}
+
+priv struct Reference {
+    name: Option<str>
+    target_url: str
+    available_range: Option<TimeRange>
+    generator_kind: Option<str>
+    text: Option<str>
+}
+
+priv fn Reference.from_value(value: nz.serde.Value) -> Reference fails { nz.model.Error } {
+    let g = nz.interchange.given.given(value, "Reference", ["name", "target_url", "available_range", "generator_kind", "parameters"])?
+    let available_range = range_in(g.some("available_range"))?
+    let generator_kind = nz.interchange.given.text_of(g.some("generator_kind"))?
+    let name = nz.interchange.given.text_of(g.some("name"))?
+    let target_url = nz.interchange.given.text_of(g.some("target_url"))? ?? ""
+    let text: Option<str> = match g.at("parameters") {
+        .Some(parameters) => match parameters.text("text") { .Some(t) => .Some(t.to_owned()), .None => .None }
+        .None => .None
+    }
+    Reference { name, target_url, available_range, generator_kind, text }
+}
+
+priv fn speed_of(clip: Clip, mut unread: nz.interchange.Tally) -> f64 {
+    let speed: f64 = 1.0
+    let .Some(list) = clip.effects else { return speed }
+    for effect in list {
+        let kind = schema(effect)
+        let scalar: Option<Option<f64>> = try warp(effect)
+        match scalar {
+            .Some(.None) => ()
+            .Some(.Some(scalar)) if kind == "LinearTimeWarp" => { speed *= scalar }
+            .Some(.Some(_)) if kind == "FreezeFrame" => { speed *= 0.0 }
+            _ => other_effect(effect, mut unread)
+        }
+    }
+    speed
+}
+
+priv fn warp(effect: nz.serde.Value) -> Option<f64> fails { nz.model.Error } {
+    let g = nz.interchange.given.given(effect, "Effect", ["time_scalar", "enabled"])?
+    let enabled = nz.interchange.given.bool_of(g.at("enabled"))? ?? true
+    let scalar = nz.interchange.given.f64_of(g.some("time_scalar"))? ?? 1.0
+    if enabled { .Some(scalar) } else { .None }
+}
+
+@overflow(wrap)
+priv fn clip_item(
+    clip: Clip,
+    start_us: i64,
+    folder: str,
+    mut track: nz.interchange.Track,
+    mut unread: nz.interchange.Tally,
+) -> i64 needs { std.sys.Fs } fails { nz.model.Error } {
+    let parsed: Option<Reference> = match clip.reference { .Some(r) => .Some(Reference.from_value(r)?), .None => .None }
+    let available: Option<TimeRange> = match parsed { .Some(r) => r.available_range, .None => .None }
+    let whole = if clip.source_range is .Some(_) { clip.source_range } else { available }
+    let .Some(range) = whole else { fail nz.model.Error.new("it has no length") }
+    let (source_start, duration_us) = range.us()?
+    if !clip.enabled { return duration_us }
+    let speed = speed_of(clip, mut unread)
+    if !speed.is_finite() { fail nz.model.Error.new("its speed is ${nz.model.display_f64(speed)}") }
+    for _ in 0..clip.markers { unread.add("A marker") }
+    if parsed is .Some(media) && clip.reference is .Some(held) {
+        if media.generator_kind is .Some(_) && media.text is .Some(text) {
+            track.texts.push(nz.interchange.TextClip {
+                text: text.clone(),
+                start_us,
+                duration_us,
+                transform: .None,
+                style: .None,
+                caption: false,
+            })
+            return duration_us
+        }
+        let kind = schema(held)
+        if kind != "ExternalReference" {
+            unread.add(match kind {
+                "MissingReference" | "" => "A clip without media"
+                "GeneratorReference" => "A generated clip (${media.generator_kind ?? ""})"
+                "ImageSequenceReference" => "An image sequence"
+                other => "Media of the kind $other"
+            })
+            return duration_us
+        }
+        let .Some(path) = nz.interchange.local_path(media.target_url, folder) else {
+            unread.add("Media that is not a file on this computer: ${media.name ?? media.target_url}")
+            return duration_us
+        }
+        if speed < 0.0 {
+            unread.add("A clip played backwards: ${clip.name}")
+            return duration_us
+        }
+        // Media with a timecode counts its time from there, as its available range starts; the file from 0.
+        let source_in_us = source_start - (match available { .Some(r) => r.start_time.us()?, .None => 0 })
+        if source_in_us < 0 { fail nz.model.Error.new("it starts before its media") }
+        let source_out_us = source_in_us + (duration_us.to_f64() * speed).round().to_i64()
+        // A clip landing on frames may end up to a frame past its media, as a project allows (`Rate.past_end_us`).
+        if available is .Some(r) {
+            let (_, length) = r.us()?
+            let rate: f64 = match clip.source_range { .Some(own) => own.duration.rate, .None => 0.0 }
+            let frame_us = if rate > 0.0 { (1e6 / rate).ceil() } else { 0.0 }
+            if !(source_out_us.to_f64() <= length.to_f64() + frame_us * std.f64.max(speed, 0.0) + 1_000.0) {
+                fail nz.model.Error.new("it plays past the end of its media")
+            }
+        }
+        track.clips.push(nz.interchange.MediaClip {
+            name: clip.name.clone(),
+            path: .Some(path),
+            source_in_us,
+            source_out_us,
+            start_us,
+            duration_us,
+            speed,
+            volume: clip.kept.volume,
+            transform: clip.kept.transform,
+            keyframes: clip.kept.keyframes.clone(),
+            transition_in: .None,
+            still: false,
+            media_size: .None,
+            fade_in_us: std.num.max(clip.kept.fade_in_us, 0),
+            fade_out_us: std.num.max(clip.kept.fade_out_us, 0),
+        })
+        return duration_us
+    }
+    unread.add("A clip without media")
+    duration_us
+}
+
+priv fn effects(effects: Option<view Vec<nz.serde.Value>>, mut unread: nz.interchange.Tally) {
+    if effects is .Some(list) { for effect in list { other_effect(effect, mut unread) } }
+}
+
+priv fn other_effect(effect: nz.serde.Value, mut unread: nz.interchange.Tally) {
+    let name: str = match effect.text("effect_name") { .Some(name) => name.to_owned(), .None => "" }
+    if name.is_empty() { name = schema(effect).to_owned() }
+    unread.add("The effect $name")
+}
+
+@derive(Copy)
+priv struct Writer { rate: nz.interchange.rate.Rate }
+
+priv fn at_rate(value: f64, fps: f64) -> nz.serde.Value {
+    object([("OTIO_SCHEMA", text("RationalTime.1")), ("rate", number(fps)), ("value", number(value))])
+}
+
+priv fn Writer.time(w: Writer, frames: i64) -> nz.serde.Value { at_rate(frames.to_f64(), w.rate.fps()) }
+
+priv fn ranged(move start: nz.serde.Value, move duration: nz.serde.Value) -> nz.serde.Value {
+    object([("OTIO_SCHEMA", text("TimeRange.1")), ("start_time", start), ("duration", duration)])
+}
+
+priv fn Writer.gap(w: Writer, frames: i64) -> nz.serde.Value {
+    object([
+        ("OTIO_SCHEMA", text("Gap.1")),
+        ("metadata", nz.serde.Value.new_object()),
+        ("name", text("")),
+        ("source_range", ranged(w.time(0), w.time(frames))),
+        ("effects", none()),
+        ("markers", none()),
+        ("enabled", nz.serde.Value.Bool(true)),
+    ])
+}
+
+priv fn warp_effect(kind: str, scalar: f64) -> nz.serde.Value {
+    object([
+        ("OTIO_SCHEMA", text("$kind.1")),
+        ("metadata", nz.serde.Value.new_object()),
+        ("name", text("")),
+        ("effect_name", text(kind)),
+        ("time_scalar", number(scalar)),
+    ])
+}
+
+priv fn Writer.clip(w: Writer, p: nz.interchange.Placed, move metadata: nz.serde.Value) -> nz.serde.Value {
+    let name = match p.media { .Some(m) => m.name.clone(), .None => p.clip.name.clone() }
+    let available = if p.media is .Some(_) && !p.still() {
+        ranged(w.time(p.timecode), w.time(std.num.max(p.media_frames, 1)))
+    } else {
+        nz.serde.Value.Null
+    }
+    let speed = p.clip.speed
+    let effects: Vec<nz.serde.Value> = []
+    if !p.still() && speed != 1.0 {
+        effects.push(if speed == 0.0 { warp_effect("FreezeFrame", 0.0) } else { warp_effect("LinearTimeWarp", speed) })
+    }
+    let fps = w.rate.fps()
+    let reference = object([
+        ("OTIO_SCHEMA", text("ExternalReference.1")),
+        ("metadata", nz.serde.Value.new_object()),
+        ("name", text(name)),
+        ("available_range", available),
+        ("available_image_bounds", nz.serde.Value.Null),
+        ("target_url", text(nz.interchange.xml.file_url(p.clip.path ?? ""))),
+    ])
+    let start = at_rate(p.timecode.to_f64() + p.source_in_us.to_f64() * fps / 1e6, fps)
+    object([
+        ("OTIO_SCHEMA", text("Clip.2")),
+        ("metadata", metadata),
+        ("name", text(p.name())),
+        ("source_range", ranged(start, w.time(p.duration()))),
+        ("effects", nz.serde.Value.List(effects)),
+        ("markers", none()),
+        ("enabled", nz.serde.Value.Bool(true)),
+        ("media_references", object([("DEFAULT_MEDIA", reference)])),
+        ("active_media_reference_key", text("DEFAULT_MEDIA")),
+    ])
+}
+
+priv fn track_object(name: str, kind: str, enabled: bool, move metadata: nz.serde.Value, move children: Vec<nz.serde.Value>) -> nz.serde.Value {
+    object([
+        ("OTIO_SCHEMA", text("Track.1")),
+        ("metadata", metadata),
+        ("name", text(name)),
+        ("source_range", nz.serde.Value.Null),
+        ("effects", none()),
+        ("markers", none()),
+        ("enabled", nz.serde.Value.Bool(enabled)),
+        ("children", nz.serde.Value.List(children)),
+        ("kind", text(kind)),
+    ])
+}
+
+@overflow(wrap)
+priv fn Writer.transition(w: Writer, into: nz.interchange.Transition, mut unwritten: nz.interchange.Tally) -> nz.serde.Value {
+    let (before_us, after_us) = (std.num.max(into.before_us, 0), std.num.max(into.after_us, 0))
+    let before = w.rate.frames(before_us)
+    let after = std.num.max(w.rate.frames(before_us + after_us) - before, 0)
+    let dissolve = into.kind is .Dissolve
+    if !dissolve { unwritten.add("Transitions other than a dissolve") }
+    let kind: Option<str> = if into.name.is_empty() { .None } else { .Some(into.name.clone()) }
+    object([
+        ("OTIO_SCHEMA", text("Transition.1")),
+        ("metadata", keep(Kept { kind })),
+        ("name", text(into.name)),
+        ("transition_type", text(if dissolve { "SMPTE_Dissolve" } else { "Custom_Transition" })),
+        ("in_offset", w.time(before)),
+        ("out_offset", w.time(after)),
+    ])
+}
+
+/// The timeline as OpenTimelineIO's JSON, on its frames. Picture and sound go on tracks of their own, as
+/// editors split them: the sound of a video track's clips is an audio track of the same clips, which a muted
+/// track turns off. Volume, sound fades and framing have no standard in OTIO, so only Nuzky reads them back;
+/// a transition other than a dissolve is a custom one, a dissolve to other editors.
+@overflow(wrap)
+pub fn write(timeline: nz.interchange.ImportedTimeline) -> nz.interchange.Written {
+    let w = Writer { rate: nz.interchange.rate.Rate.of(timeline.fps ?? 30.0) }
+    let unwritten = nz.interchange.Tally.new()
+    let video: Vec<nz.serde.Value> = []
+    let audio: Vec<nz.serde.Value> = []
+    let clips = nz.interchange.placed(timeline, w.rate)
+    for track in 0..timeline.tracks.len() {
+        let t: view nz.interchange.Track = timeline.tracks[track]
+        let sound_only = t.kind is .Audio
+        let picture: Vec<nz.serde.Value> = []
+        let sound: Vec<nz.serde.Value> = []
+        let end: i64 = 0
+        let (heard, after_clip) = (false, false)
+        for p in clips {
+            if p.track != track { continue }
+            if p.start > end {
+                picture.push(w.gap(p.start - end))
+                sound.push(w.gap(p.start - end))
+                after_clip = false
+            }
+            end = p.end
+            let fades = keep(Kept {
+                volume: .Some(p.clip.gain()),
+                fade_in_us: std.num.max(p.clip.fade_in_us, 0),
+                fade_out_us: std.num.max(p.clip.fade_out_us, 0),
+            })
+            if sound_only {
+                picture.push(w.clip(p, fades))
+                continue
+            }
+            if after_clip && p.clip.transition_in is .Some(into) { picture.push(w.transition(into, mut unwritten)) }
+            after_clip = true
+            let framing = Kept { volume: p.clip.volume, transform: p.clip.transform, keyframes: p.clip.keyframes.clone() }
+            picture.push(w.clip(p, keep(framing)))
+            if p.sounds() {
+                heard = true
+                sound.push(w.clip(p, fades))
+            } else {
+                sound.push(w.gap(p.duration()))
+            }
+        }
+        if picture.is_empty() { continue }
+        let muted = keep(Kept { muted: t.muted })
+        if sound_only {
+            audio.push(track_object(t.name, "Audio", !t.muted, muted, picture))
+            continue
+        }
+        video.push(track_object(t.name, "Video", !t.hidden, muted, picture))
+        if heard { audio.push(track_object(t.name, "Audio", !t.muted, nz.serde.Value.new_object(), sound)) }
+    }
+    video.append_move(audio)
+    let size = match timeline.size { .Some((width, height)) => Kept { width: .Some(width), height: .Some(height) }, .None => Kept {} }
+    let root = object([
+        ("OTIO_SCHEMA", text("Timeline.1")),
+        ("metadata", keep(size)),
+        ("name", text(timeline.name)),
+        ("global_start_time", w.time(0)),
+        ("tracks", object([
+            ("OTIO_SCHEMA", text("Stack.1")),
+            ("metadata", nz.serde.Value.new_object()),
+            ("name", text("")),
+            ("source_range", nz.serde.Value.Null),
+            ("effects", none()),
+            ("markers", none()),
+            ("enabled", nz.serde.Value.Bool(true)),
+            ("children", nz.serde.Value.List(video)),
+        ])),
+    ])
+    // Without a limit of its own, `std.json` writes more than 64 MB without line breaks.
+    let json = std.json.encode_pretty_with(root, std.json.PrettyOptions { max_output: std.u64.MAX })
+    nz.interchange.Written { text: "$json\n", unwritten: unwritten.lines() }
+}

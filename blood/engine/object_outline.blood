@@ -1,0 +1,271 @@
+namespace nz.engine.object
+
+/// The mean of `v` over a square of side `2 * r + 1` around each value, by running sums.
+priv fn box_mean(v: [f32], w: u64, h: u64, r: u64) -> Vec<f32> {
+    let across = std.Vec.filled<f32>(w * h, 0.0)
+    for y in 0..h { mean_along(v[y * w..(y + 1) * w], r, mut across.slice_mut(y * w, (y + 1) * w)) }
+    let out = std.Vec.filled<f32>(w * h, 0.0)
+    let sums = std.Vec.filled<f32>(w, 0.0)
+    let count = std.num.min(r + 1, h)
+    for y in 0..count { add_row(mut sums, across.view_of()[y * w..(y + 1) * w]) }
+    for y in 0..h {
+        divided(sums, count.to_f32(), mut out.slice_mut(y * w, (y + 1) * w))
+        if y + r + 1 < h {
+            add_row(mut sums, across.view_of()[(y + r + 1) * w..(y + r + 2) * w])
+            count += 1
+        }
+        if y >= r {
+            take_row(mut sums, across.view_of()[(y - r) * w..(y - r + 1) * w])
+            count -= 1
+        }
+    }
+    out
+}
+
+priv fn mean_along(row: [f32], r: u64, mut out: [f32]) {
+    let w = row.len()
+    let sum: f32 = 0.0
+    let count = std.num.min(r + 1, w)
+    for x in 0..count { sum += row[x] }
+    for x in 0..w {
+        out[x] = sum / count.to_f32()
+        if x + r + 1 < w {
+            sum += row[x + r + 1]
+            count += 1
+        }
+        if x >= r {
+            sum -= row[x - r]
+            count -= 1
+        }
+    }
+}
+
+priv const LANES: u64 = 8
+
+priv fn add_row(mut sums: [f32], row: [f32]) {
+    let x: u64 = 0
+    while x + LANES <= sums.len() {
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(sums, x) + std.simd.f32x8.load_slice(row, x), mut sums, x)
+        x += LANES
+    }
+    while x < sums.len() {
+        sums[x] += row[x]
+        x += 1
+    }
+}
+
+priv fn take_row(mut sums: [f32], row: [f32]) {
+    let x: u64 = 0
+    while x + LANES <= sums.len() {
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(sums, x) - std.simd.f32x8.load_slice(row, x), mut sums, x)
+        x += LANES
+    }
+    while x < sums.len() {
+        sums[x] -= row[x]
+        x += 1
+    }
+}
+
+priv fn divided(sums: [f32], count: f32, mut out: [f32]) {
+    let (x, by): (u64, simd<f32, 8>) = (0, std.simd.f32x8.splat(count))
+    while x + LANES <= sums.len() {
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(sums, x) / by, mut out, x)
+        x += LANES
+    }
+    while x < sums.len() {
+        out[x] = sums[x] / count
+        x += 1
+    }
+}
+
+priv fn product(a: [f32], b: [f32]) -> Vec<f32> { [a[i] * b[i] for i in 0..a.len()] }
+
+/// How far from the grid's edge the picture's is looked for, in pixels of a picture `LONG_SIDE` long.
+priv const REACH: f32 = 6.0
+/// How much the light must vary for an edge to count as one.
+priv const EVEN: f32 = 0.001
+/// How much steeper than the filter leaves it the edge gets.
+priv const CRISP: f32 = 1.8
+
+/// The two places of a grid of `side` values beside the middle of pixel `i` of `n`, and how far it is to the second.
+priv fn place(i: u64, n: u64, side: u64) -> (u64, u64, f32) {
+    let at = std.f32.clamp((i.to_f32() + 0.5) * side.to_f32() / n.to_f32() - 0.5, 0.0, side.to_f32() - 1.0)
+    (at.to_u64(), std.num.min(at.to_u64() + 1, side - 1), std.f32.fract(at))
+}
+
+/// The outline of an object over a picture of `size` (upright RGBA) from the model's coarse `grid` of `side` × `side`
+/// values over it, positive on the object. The grid tells which side of an edge a pixel is on; the edge itself is where
+/// the picture has it (a guided filter), so fur and corners the grid cannot hold come out.
+pub fn outline(grid: [f32], side: u64, picture: [u8], size: (u32, u32)) -> Vec<u8> {
+    let (w, h) = (size.0.to_u64(), size.1.to_u64())
+    let smooth = box_mean(grid, side, side, 1)
+    let columns: Vec<(u64, u64, f32)> = [place(x, w, side) for x in 0..w]
+    let inside = std.Vec.filled<f32>(w * h, 0.0)
+    let any = false
+    for y in 0..h {
+        let (y0, y1, fy) = place(y, h, side)
+        for x in 0..w {
+            let (x0, x1, fx) = columns[x]
+            let top = smooth[y0 * side + x0] * (1.0 - fx) + smooth[y0 * side + x1] * fx
+            let bottom = smooth[y1 * side + x0] * (1.0 - fx) + smooth[y1 * side + x1] * fx
+            if top * (1.0 - fy) + bottom * fy > 0.0 {
+                inside[y * w + x] = 1.0
+                any = true
+            }
+        }
+    }
+    if !any { return std.Vec.zeroed_u8(w * h) }
+    let reach = std.f32.max(std.f32.round(std.num.max(size.0, size.1).to_f32() / nz.engine.matte.LONG_SIDE.to_f32() * REACH), 1.0).to_u64()
+    let light: Vec<f32> = [
+        (picture[i * 4].to_f32() * 0.3 + picture[i * 4 + 1].to_f32() * 0.59 + picture[i * 4 + 2].to_f32() * 0.11) / 255.0 for i in 0..w * h
+    ]
+    let (of_light, of_inside) = (box_mean(light, w, h, reach), box_mean(inside, w, h, reach))
+    let (squares, together) = (box_mean(product(light, light), w, h, reach), box_mean(product(light, inside), w, h, reach))
+    let slope: Vec<f32> = [(together[i] - of_light[i] * of_inside[i]) / (squares[i] - of_light[i] * of_light[i] + EVEN) for i in 0..w * h]
+    let base: Vec<f32> = [of_inside[i] - slope[i] * of_light[i] for i in 0..w * h]
+    let (slopes, bases) = (box_mean(slope, w, h, reach), box_mean(base, w, h, reach))
+    [std.f32.round(std.f32.clamp((slopes[i] * light[i] + bases[i] - 0.5) * CRISP + 0.5, 0.0, 1.0) * 255.0).to_u8() for i in 0..w * h]
+}
+
+/// Frames decoded and kept at once on the way back.
+priv const BLOCK: f64 = 32.0
+
+/// Where a track starts: at the frame that shows at a time, which comes first, or past the frame at a time.
+@derive(Copy, Eq, Show) pub enum From { Mark { at_us: i64 }, After { at_us: i64 } }
+
+/// The frames of a file in the order a track goes through them, squeezed into upright squares as the model looks at them.
+pub linear struct Frames {
+    priv decoder: nz.engine.media.VideoDecoder,
+    /// For each pixel of an upright square the pixel of the frame as stored.
+    priv square: Vec<u32>,
+    /// The same for the outlines, and their upright size.
+    priv outline: Vec<u32>,
+    priv upright: (u32, u32),
+    priv size: (u32, u32),
+    priv side: u32,
+    /// Backwards the frames come in blocks, each decoded forwards: those before `end` are still to come.
+    priv block: Vec<(i64, Vec<u8>)> = [],
+    priv block_us: i64,
+    priv end: i64 = 0,
+    /// Forwards, the frames decoded and not given yet.
+    priv first: Option<nz.engine.media.Picture> = .None,
+    priv second: Option<nz.engine.media.Picture> = .None,
+    priv last: i64 = std.i64.MIN,
+    priv backward: bool = false,
+}
+
+pub fn Frames.open(asset: nz.model.Asset, side: u32) -> Frames needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let decoder = nz.engine.media.VideoDecoder.open(asset.path)?
+    let size = nz.engine.matte.matte_size(decoder.source_size())
+    let (upright, outline) = nz.engine.matte.upright_pixels(size, asset)
+    let (_, square) = nz.engine.matte.upright_pixels((side, side), asset)
+    Frames { decoder: move decoder, square, outline, upright, size, side, block_us: (BLOCK / nz.engine.matte.rate_of(asset) * 1e6).to_i64() }
+}
+
+pub fn Frames.close(move f: Frames) needs { nz.ff.Ff } {
+    let Frames { decoder, first, second, .. } = move f
+    nz.engine.media.drop_picture(move first)
+    nz.engine.media.drop_picture(move second)
+    nz.engine.media.VideoDecoder.close(move decoder)
+}
+
+/// The size of the outlines as stored, and upright.
+pub fn Frames.sizes(f: Frames) -> [(u32, u32); 2] { [f.size, f.upright] }
+
+/// For each pixel of an upright outline the pixel of the frame as stored.
+pub fn Frames.places(f: Frames) -> [u32] { f.outline.view_of() }
+
+/// An upright outline as the file stores its frames.
+pub fn Frames.stored(f: Frames, alpha: [u8]) -> Vec<u8> {
+    let stored = std.Vec.zeroed_u8(alpha.len())
+    for i in 0..std.num.min(alpha.len(), f.outline.len()) { stored[f.outline[i].to_u64()] = alpha[i] }
+    stored
+}
+
+/// A stored outline, white with it in alpha, turned upright.
+pub fn Frames.turned(f: Frames, stored: nz.gpu.Image) -> Option<Vec<u8>> {
+    if (stored.width, stored.height) != f.size { return .None }
+    .Some([stored.data[i.to_u64() * 4 + 3] for i in f.outline])
+}
+
+pub fn Frames.start(mut f: Frames, from_: From, backward: bool) needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    f.backward = backward
+    f.block.clear()
+    nz.engine.media.drop_picture(std.mem.take(mut f.first))
+    nz.engine.media.drop_picture(std.mem.take(mut f.second))
+    f.last = std.i64.MIN
+    if f.decoder.is_image() {
+        f.decoder.seek(0)?
+        return
+    }
+    match from_ {
+        .Mark { at_us } => {
+            f.decoder.seek(at_us)?
+            let (marked, next) = f.decoder.frame_covering(at_us, .None, .None)?
+            if !backward {
+                nz.engine.media.drop_picture(std.mem.replace(mut f.first, move marked))
+                nz.engine.media.drop_picture(std.mem.replace(mut f.second, move next))
+                return
+            }
+            f.end = 0
+            let first = match move marked {
+                .Some(picture) => {
+                    nz.engine.media.drop_picture(move next)
+                    Option.Some(move picture)
+                }
+                .None => move next
+            }
+            if move first is .Some(picture) {
+                defer nz.engine.media.Picture.close(move picture)
+                f.end = picture.t_us
+                let square = squeezed(mut f, picture)?
+                f.block.push((f.end, square))
+            }
+        }
+        .After { at_us } => {
+            f.end = at_us
+            f.last = at_us
+            if !backward { f.decoder.seek(at_us)? }
+        }
+    }
+}
+
+priv fn squeezed(mut f: Frames, picture: nz.engine.media.Picture) -> Vec<u8> needs { nz.ff.Ff } fails { nz.engine.Error } {
+    nz.engine.matte.gathered(f.decoder.convert(picture, f.side, f.side)?.image.data, f.square)
+}
+
+/// The next frame's time and its upright square of RGBA; `.None` past the last one of the file.
+pub fn Frames.next_frame(mut f: Frames) -> Option<(i64, Vec<u8>)> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    if f.backward && !f.decoder.is_image() { return previous(mut f)? }
+    while true {
+        if f.first is .None && f.second is .None && f.decoder.is_image() && f.last != std.i64.MIN { return .None }
+        let next = if f.first is .Some(_) { std.mem.take(mut f.first) } else if f.second is .Some(_) { std.mem.take(mut f.second) } else { f.decoder.next_frame()? }
+        let .Some(picture) = move next else { return .None }
+        defer nz.engine.media.Picture.close(move picture)
+        if picture.t_us <= f.last { continue }
+        f.last = picture.t_us
+        return .Some((picture.t_us, squeezed(mut f, picture)?))
+    }
+    .None
+}
+
+priv fn previous(mut f: Frames) -> Option<(i64, Vec<u8>)> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    while f.block.is_empty() && f.end > 0 {
+        let start = std.num.max(f.end - f.block_us, 0)
+        let from_ = if start == 0 { std.i64.MIN } else { start }
+        f.decoder.seek(start)?
+        let last = std.i64.MIN
+        while move f.decoder.next_frame()? is .Some(picture) {
+            defer nz.engine.media.Picture.close(move picture)
+            let t = picture.t_us
+            if t >= f.end { break }
+            if t >= from_ && t > last {
+                last = t
+                let square = squeezed(mut f, picture)?
+                f.block.push((t, square))
+            }
+        }
+        f.end = start
+    }
+    f.block.try_pop()
+}

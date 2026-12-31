@@ -1,0 +1,317 @@
+/// History: every version of Your style and My caption styles the account keeps, what restoring one would change, and Restore.
+namespace nz.ui.history
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+pub struct State {
+    of: Option<nz.ui.revisions.Kind> = .None
+    entries: Option<Vec<nz.ui.revisions.Entry>> = .None
+    /// What arrived of the lists, and how many are still on their way.
+    lists: Vec<nz.ui.revisions.Entry> = []
+    left: u64 = 0
+    error: Option<str> = .None
+    selected: Option<str> = .None
+    /// The version whose preview is here or on its way.
+    shown: str = ""
+    view: Option<nz.app.sync.RevisionView> = .None
+    view_error: Option<str> = .None
+    diff: Option<Vec<nz.ui.revisions.DiffLine>> = .None
+    restoring: bool = false
+    restore_error: Option<str> = .None
+    /// Grows with every opening and every try, so an earlier answer is dropped.
+    turn: u64 = 0
+}
+
+pub enum Msg {
+    Close
+    Tab { id: str }
+    Again
+    Listed { kind: nz.ui.revisions.Kind, turn: u64 }
+    Choose { key: str }
+    /// The version above or under the chosen one.
+    Step { by: i64 }
+    ViewAgain
+    Viewed { key: str, turn: u64 }
+    Restore
+    Restored { key: str }
+    UndoRestore { number: u64 }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.History(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.history is .Some(_) }
+
+priv fn State.shown_list(s: State) -> Vec<nz.ui.revisions.Entry> {
+    let .Some(all) = s.entries else { return [] }
+    [x.clone() for x in all if s.of is .None || s.of == .Some(x.kind)]
+}
+
+priv fn State.is_now(s: State, key: str) -> bool { if s.entries is .Some(all) { nz.ui.revisions.current(all).contains(key) } else { false } }
+
+/// The chosen version: the one picked, else the newest that is not how it is now.
+priv fn State.chosen(s: State) -> Option<nz.ui.revisions.Entry> {
+    let list = s.shown_list()
+    for x in list { if s.selected == .Some(x.key()) { return .Some(x.clone()) } }
+    for x in list { if !s.is_now(x.key()) { return .Some(x.clone()) } }
+    if list.is_empty() { .None } else { .Some(list[0].clone()) }
+}
+
+priv fn load(mut e: nz.ui.Editor) {
+    let turn = e.screens.history.turn + 1
+    e.screens.history = State { of: e.screens.history.of, turn, left: 2 }
+    for kind in nz.ui.revisions.KINDS { e.ask_app(.SyncHistory { kind: kind.id() }, me(.Listed { kind, turn })) }
+}
+
+/// Loads the preview of the chosen version, unless it is here.
+priv fn look(mut e: nz.ui.Editor, again: bool) {
+    let .Some(c) = e.screens.history.chosen() else { return }
+    let key = c.key()
+    if !again && e.screens.history.shown == key { return }
+    if e.screens.history.shown != key { e.screens.history.restore_error = .None }
+    e.screens.history.shown = key.clone()
+    e.screens.history.view = .None
+    e.screens.history.view_error = .None
+    e.screens.history.diff = .None
+    e.ask_app(.SyncRevision { kind: c.kind.id(), revision: c.rev.revision }, me(.Viewed { key, turn: e.screens.history.turn }))
+}
+
+priv fn choose(mut e: nz.ui.Editor, key: str) {
+    e.screens.history.selected = .Some(key.clone())
+    e.cmds.focus("version-$key")
+    look(mut e, false)
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Close => e.history = .None
+        .Tab { id } => { e.screens.history.of = if id == "style" { .Some(.Style) } else if id == "caption-styles" { .Some(.CaptionStyles) } else { .None }; look(mut e, false) }
+        .Again => load(mut e)
+        .Choose { key } => choose(mut e, key)
+        .Step { by } => {
+            let list = e.screens.history.shown_list()
+            let now = if e.screens.history.chosen() is .Some(c) { c.key() } else { "" }
+            let at = (list.find_index({ x => x.key() == now }) ?? 0).to_i64() + by
+            if list.len() > 0 { choose(mut e, list[std.num.clamp<i64>(at, 0, list.len().to_i64() - 1).to_u64()].key()) }
+        }
+        .ViewAgain => look(mut e, true)
+        .Restore => {
+            let (.Some(c), .Some(v)) = (e.screens.history.chosen(), e.screens.history.view.clone()) else { return }
+            e.screens.history.restoring = true
+            e.screens.history.restore_error = .None
+            e.ask_app(.SyncRestore { kind: c.kind.id(), revision: c.rev.revision, seen: v.seen }, me(.Restored { key: c.key() }))
+        }
+        .UndoRestore { number } => e.ask_app(.SyncUndoRestore { number }, me(.UndoRestore { number }))
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Listed { kind, turn } => {
+            if turn != e.screens.history.turn { return }
+            match move answer {
+                .SyncHistory(all) => for rev in all { e.screens.history.lists.push(nz.ui.revisions.Entry { kind, rev: rev.clone() }) }
+                .Failed { message } => e.screens.history.error = .Some(nz.ui.plain.text(message))
+                _ => ()
+            }
+            e.screens.history.left -= 1
+            if e.screens.history.left > 0 || e.screens.history.error is .Some(_) { return }
+            e.screens.history.entries = .Some(nz.ui.revisions.newest_first(std.mem.take(mut e.screens.history.lists)))
+            look(mut e, false)
+            if e.screens.history.chosen() is .Some(c) { e.cmds.focus("version-${c.key()}") }
+        }
+        .Viewed { key, turn } => {
+            if turn != e.screens.history.turn || key != e.screens.history.shown { return }
+            match move answer {
+                .SyncRevision(v) => {
+                    e.screens.history.diff = nz.ui.revisions.line_diff(v.text ?? "", v.now_text ?? "")
+                    if e.screens.history.diff is .Some(lines) { if lines.find_index({ l => !(l.kind is .Same) }) is .Some(i) { e.cmds.scroll("history-well", std.num.max<f32>(0.0, i.to_f32() * 20.0 - 200.0)) } }
+                    e.screens.history.view = .Some(v)
+                }
+                .Failed { message } => e.screens.history.view_error = .Some(nz.ui.plain.text(message))
+                _ => ()
+            }
+        }
+        .Restored { key } => {
+            e.screens.history.restoring = false
+            match move answer {
+                .SyncRestore(number) => {
+                    let said = if e.screens.history.chosen() is .Some(c) && c.key() == key { nz.ui.revisions.back_again(c.kind, c.rev.at_ms.to_i64(), e.now_ms, e.zone) } else { "Restored." }
+                    e.cmds.toast("$said Your other computers get it too.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success, action: .Some(("Undo", me(.UndoRestore { number }))) })
+                    e.history = .None
+                }
+                .Failed { message } => {
+                    e.screens.history.restore_error = .Some(nz.ui.plain.text(message))
+                    if message.starts_with("RESTORE_CHANGED") { look(mut e, true) }
+                }
+                _ => ()
+            }
+        }
+        .UndoRestore { .. } => if answer is .Failed { message } { e.error(message) }
+        _ => ()
+    }
+}
+
+/// The dialog was asked for: loads what the account keeps now.
+pub fn opened(mut e: nz.ui.Editor, of: nz.ui.History) {
+    e.screens.history.of = match of { .All => .None, .Style => .Some(.Style), .CaptionStyles => .Some(.CaptionStyles) }
+    load(mut e)
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let (w, h) = u.size()
+    let tall = std.num.min<f32>(700.0, h - 48.0)
+    u.dialog("history", "History", .Some(me(.Close)), nz.ui.kit.DialogSpec { w: std.num.min<f32>(1040.0, w - 48.0), h: .Px(tall), pad: nz.ui.kit.Edges {}, scrim: 0.55, focus: "history-tab/all" }) { mut u =>
+        u.row("history-head", w: .Fill, h: .Px(60.0), align: .Center, pad: nz.ui.kit.Edges { left: 22.0, right: 14.0 }) { mut u =>
+            u.label("History", size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT, fit: .Cut)
+            u.icon_button("history-close", "Close (Esc)", nz.ui.icons.X, me(.Close), round: true)
+        }
+        u.shape("under-head", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06))
+        u.row("history-body", w: .Fill, h: .Fill) { mut u =>
+            versions(e, mut u)
+            u.shape("beside", w: .Px(1.0), h: .Fill, fill: nz.ui.kit.white(0.06))
+            preview(e, mut u)
+        }
+    }
+}
+
+priv fn versions(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.history
+    u.col("versions-pane", w: .Px(359.0), h: .Fill, gap: 8.0, pad: nz.ui.kit.pad(12.0, 12.0)) { mut u =>
+        let on = if s.of is .Some(k) { k.id() } else { "all" }
+        u.segments("history-tab", "Show", on, [nz.ui.kit.opt("all", "All"), nz.ui.kit.opt("style", "Your style"), nz.ui.kit.opt("caption-styles", "Caption styles")]) { id => me(.Tab { id: id.clone() }) }
+        if s.error is .Some(why) {
+            u.col("history-error", w: .Fill, gap: 8.0, pad: nz.ui.kit.pad(12.0, 12.0)) { mut u =>
+                u.label(why, size: 12.0, line: 18.0, fit: .Wrap)
+                u.button("history-again", "Try again", me(.Again), pill: true)
+            }
+            return
+        }
+        let list = s.shown_list()
+        if s.entries is .None {
+            u.row("history-loading", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(12.0, 12.0)) { mut u => u.spinner(14.0, nz.ui.kit.MUTED); u.label("Loading the history…", size: 12.0, ink: nz.ui.kit.MUTED) }
+            return
+        }
+        if list.is_empty() {
+            u.row("history-empty", w: .Fill, pad: nz.ui.kit.pad(12.0, 12.0)) { mut u => u.label(if s.of is .Some(k) { if k is .Style { "Your style has not synced yet." } else { "No caption styles have synced yet." } } else { "Nothing has synced yet. Changes show here once they sync." }, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+            return
+        }
+        let chosen = if s.chosen() is .Some(c) { c.key() } else { "" }
+        u.scroll("history-list", nz.ui.kit.Lay { w: .Fill, h: .Fill }, true) { mut u =>
+            let day = ""
+            for x in list {
+                let d = nz.ui.revisions.day_label(x.rev.at_ms.to_i64(), e.now_ms, e.zone)
+                if d != day { u.row("", w: .Fill, pad: nz.ui.kit.Edges { left: 12.0, right: 12.0, top: 10.0, bottom: 4.0 }) { mut u => u.label(d, size: 12.0, weight: .Semibold, ink: nz.ui.kit.MUTED) } }
+                day = d.clone()
+                version(e, mut u, x, chosen, s.of is .None)
+                u.shape("", w: .Px(1.0), h: .Px(2.0))
+            }
+        }
+    }
+}
+
+priv fn version(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: nz.ui.revisions.Entry, chosen: str, all: bool) {
+    let key = x.key()
+    let on = key == chosen
+    let row = "version-$key"
+    let of = if all { "${x.kind.name()} · " } else { "" }
+    let label = nz.ui.revisions.change_label(x)
+    let where = "${x.rev.computer}${if x.rev.mine { ", this computer" } else { "" }} · ${nz.ui.revisions.clock_label(x.rev.at_ms.to_i64(), e.zone)}${if e.screens.history.is_now(key) { " · now" } else { "" }}"
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Option, on: .Some(on), group: u.child_group("versions"), home: on, value: where.clone(), ring: -2.0, keys: [nz.ui.kit.on_key<nz.ui.Msg>(.Up, me(.Step { by: -1 })), nz.ui.kit.on_key<nz.ui.Msg>(.Down, me(.Step { by: 1 }))] }
+    let look = nz.ui.kit.Type {}
+    let w: f32 = 311.0
+    let two = u.width_of("$of$label", look) > w
+    u.press(row, "$of$label", nz.ui.kit.Lay { w: .Fill, h: .Px(if two { 64.0 } else { 47.0 }), radius: 10.0, pad: nz.ui.kit.pad(12.0, 8.0), fill: if on { nz.ui.kit.ACCENT.fade(0.18) } else if u.is_over(row) { nz.ui.kit.white(0.05) } else { nz.ui.kit.CLEAR }, line: if on { nz.ui.kit.ACCENT.fade(0.5) } else { nz.ui.kit.CLEAR } }, how, me(.Choose { key })) { mut u =>
+        u.col("version-words", w: .Fill) { mut u =>
+            if two { u.two_lines_after(of, label, w, look) } else { u.row("version-name", w: .Fill) { mut u => if of != "" { u.label(of, ink: nz.ui.kit.MUTED) }; u.label(label, look) } }
+            u.label(where, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Cut)
+        }
+    }
+}
+
+priv fn preview(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.history
+    u.col("history-preview", w: .Fill, h: .Fill, pad: nz.ui.kit.pad(22.0, 18.0)) { mut u =>
+        let .Some(c) = s.chosen() else { return }
+        let now = s.is_now(c.key())
+        let same = s.view is .Some(v) && v.same
+        u.label("${c.kind.name()}, ${nz.ui.revisions.when_changed(c.rev.at_ms.to_i64(), e.now_ms, e.zone)}", weight: .Semibold)
+        let small = nz.ui.kit.Type { size: 12.0, line: 15.0, ink: nz.ui.kit.MUTED }
+        if now { u.label("This is how it is now.", small) }
+        else if same { u.label("Same as now: restoring it would change nothing.", small) }
+        else if c.kind is .Style {
+            u.row("legend", w: .Fill, h: .Px(15.0)) { mut u =>
+                u.label("Green", nz.ui.kit.Type { ink: nz.ui.kit.OK, ..small })
+                u.label(" comes back on Restore · ", small)
+                struck(mut u, "red", nz.ui.kit.Type { ink: nz.ui.kit.DANGER, ..small })
+                u.label(" is in your style now and goes away", small)
+            }
+        } else { u.label("What Restore does to each caption style", small) }
+        u.shape("", h: .Px(12.0), w: .Px(1.0))
+        u.scroll("history-well", nz.ui.kit.Lay { w: .Fill, h: .Fill, radius: 10.0, fill: nz.ui.kit.black(0.25), line: nz.ui.kit.white(0.06), pad: nz.ui.kit.pad(0.0, 12.0) }, true) { mut u =>
+            if s.view_error is .Some(why) {
+                u.col("view-error", w: .Fill, gap: 8.0, pad: nz.ui.kit.pad(14.0, 0.0)) { mut u => u.label(why, size: 12.0, line: 18.0, fit: .Wrap); u.button("view-again", "Try again", me(.ViewAgain), pill: true) }
+            } else if s.view is .Some(v) { if c.kind is .Style { style_diff(mut u, s.diff, v.text, v.now_text, u.room()) } else { changes(mut u, v.caption_styles) } }
+            else { u.row("view-loading", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(14.0, 0.0)) { mut u => u.spinner(14.0, nz.ui.kit.MUTED); u.label("Loading this version…", size: 12.0, ink: nz.ui.kit.MUTED) } }
+        }
+        if s.restore_error is .Some(why) {
+            u.row("restore-error", w: .Fill, gap: 6.0, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u => u.icon(nz.ui.icons.ALERT_CIRCLE, size: 14.0, ink: nz.ui.kit.DANGER); u.label(why, size: 12.0, line: 18.0, fit: .Wrap) }
+        }
+        let wait: Option<str> = if now || same { .Some("This is how it is now") } else if s.restoring { .Some("Restoring…") } else if s.view_error is .Some(_) { .Some("This version could not be loaded") } else if s.view is .None { .Some("Loading this version…") } else { .None }
+        u.row("history-foot", w: .Fill, gap: 8.0, justify: .End, pad: nz.ui.kit.Edges { top: 14.0 }) { mut u =>
+            u.button("history-done", "Close", me(.Close), pill: true)
+            u.button("restore-version", if s.restoring { "Restoring…" } else { "Restore this version" }, me(.Restore), look: .Primary, pill: true, off: wait)
+        }
+    }
+}
+
+/// A word with a line through it.
+priv fn struck(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str, look: nz.ui.kit.Type) {
+    let w = std.f32.ceil(u.width_of(text, look))
+    u.stack("", w: .Px(w), h: .Px(15.0)) { mut u => u.label(text, look); u.at("line-at", 0.0, 8.0) { mut u => u.shape("line", w: .Px(w), h: .Px(1.0), fill: look.ink) } }
+}
+
+/// EDIT.md as it was `then` over how it is `now`, line by line, `w` wide; `lines` is what `nz.ui.revisions.line_diff` made of
+/// them.
+pub fn style_diff(mut u: nz.ui.kit.Ui<nz.ui.Msg>, lines: Option<Vec<nz.ui.revisions.DiffLine>>, then: Option<str>, now: Option<str>, w: f32) {
+    let note = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap }
+    if then is .None && now is .None { u.row("no-style", w: .Fill, pad: nz.ui.kit.pad(14.0, 0.0)) { mut u => u.label("No style, then or now: the guide's defaults.", note) }; return }
+    if then is .None { u.row("no-style-then", w: .Fill, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0, bottom: 8.0 }) { mut u => u.label("No style then: Restore goes back to the guide's defaults.", note) } }
+    let mono = nz.ui.kit.Type { size: 12.5, line: 20.0, mono: true, fit: .Wrap }
+    let .Some(all) = lines else {
+        u.row("too-long", w: .Fill, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0, bottom: 8.0 }) { mut u => u.label("Too long to compare line by line. This is the version as it was.", note) }
+        u.row("whole", w: .Fill, pad: nz.ui.kit.pad(14.0, 0.0)) { mut u => u.label(then ?? "", nz.ui.kit.Type { ink: nz.ui.kit.FG.fade(0.8), ..mono }) }
+        return
+    }
+    let room = if w > 0.0 { w } else { 600.0 }
+    for part in 0..(all.len() + DIFF_PART - 1) / DIFF_PART {
+        u.when_near("part-$part") { mut u => for i in part * DIFF_PART..std.num.min<u64>(all.len(), part * DIFF_PART + DIFF_PART) { diff_line(mut u, i, all[i], room) } }
+    }
+}
+
+/// So many lines are drawn, or left out while they are far from what is in view, together.
+priv const DIFF_PART: u64 = 20
+
+priv fn diff_line(mut u: nz.ui.kit.Ui<nz.ui.Msg>, i: u64, l: nz.ui.revisions.DiffLine, w: f32) {
+    let fill = match l.kind { .Same => nz.ui.kit.CLEAR, .Back => nz.ui.kit.OK.fade(0.14), .Goes => nz.ui.kit.DANGER.fade(0.14) }
+    let run = nz.ui.kit.Stretch { text: if l.text == "" { " " } else { l.text.clone() }, ink: if l.kind is .Same { nz.ui.kit.FG.fade(0.8) } else { nz.ui.kit.FG }, struck: if l.kind is .Goes { .Some(nz.ui.kit.white(0.5)) } else { .None } }
+    u.row("line-$i", w: .Px(w), fill: fill, pad: nz.ui.kit.pad(14.0, 0.0)) { mut u =>
+        u.mixed("text", [run], std.num.max<f32>(w - 28.0, 60.0), size: 12.5, line: 20.0, mono: true)
+        if !(l.kind is .Same) { u.says(if l.kind is .Back { "Comes back: ${l.text}" } else { "Goes away: ${l.text}" }) }
+    }
+}
+
+/// The caption styles that change first, and how many stay as they are.
+priv fn changes(mut u: nz.ui.kit.Ui<nz.ui.Msg>, all: Vec<(str, nz.app.sync.CaptionChange)>) {
+    if all.is_empty() { u.row("no-styles", w: .Fill, pad: nz.ui.kit.pad(14.0, 0.0)) { mut u => u.label("No caption styles of your own, then or now.", size: 12.0, ink: nz.ui.kit.MUTED) }; return }
+    let kept: u64 = 0
+    for i in 0..all.len() {
+        let (name, change) = all[i].clone()
+        if change is .Same { kept += 1; continue }
+        let (says, ink) = match change { .Back => ("Comes back", nz.ui.kit.OK), .Goes => ("Goes away", nz.ui.kit.DANGER), .Changes => ("Changes", nz.ui.kit.FG), .Same => ("No change", nz.ui.kit.MUTED) }
+        u.row("style-$i", w: .Fill, gap: 12.0, align: .Center, pad: nz.ui.kit.pad(14.0, 6.0)) { mut u => u.label(name, fit: .Cut); u.label(says, size: 12.0, ink: ink) }
+    }
+    if kept == 0 { return }
+    let text = if kept < all.len() { "$kept more, no change" } else if kept == 1 { "1 style, no change" } else { "$kept styles, no change" }
+    u.row("kept", w: .Fill, pad: nz.ui.kit.pad(14.0, 6.0)) { mut u => u.label(text, size: 12.0, ink: nz.ui.kit.MUTED) }
+}

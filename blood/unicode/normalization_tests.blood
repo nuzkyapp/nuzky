@@ -1,0 +1,80 @@
+namespace nz.unicode
+
+priv fn all_forms(mut got: nz.unicode.answers.Fnv1a, text: str) {
+    got.text(nfd(text))
+    got.text(nfkd(text))
+    got.text(nfc(text))
+    got.text(nfkc(text))
+}
+
+test "every character has the normal forms it has in Rust" {
+    let differs = nz.unicode.answers.same_for_every_character(nz.unicode.answers.NORMAL_FORMS) { mut got, c =>
+        all_forms(mut got, std.text.from_scalar(c))
+    }
+    assert differs == .None
+}
+
+test "made up texts have the normal forms they have in Rust" {
+    let differs = nz.unicode.answers.same_for_made_up_texts(nz.unicode.answers.NORMAL_TEXTS, 200) { mut got, mut random =>
+        all_forms(mut got, random.text(nz.unicode.answers.NORMALIZED, 12))
+    }
+    assert differs == .None
+}
+
+test "nfd of the texts unicode-normalization tests" {
+    assert nfd("abc") == "abc"
+    assert nfd("\u{1e0b}\u{1c4}") == "d\u{307}\u{1c4}"
+    assert nfd("\u{2026}") == "\u{2026}"
+    assert nfd("\u{2126}") == "\u{3a9}"
+    assert nfd("\u{1e0b}\u{323}") == "d\u{323}\u{307}"
+    assert nfd("\u{1e0d}\u{307}") == "d\u{323}\u{307}"
+    assert nfd("a\u{301}") == "a\u{301}"
+    assert nfd("\u{301}a") == "\u{301}a"
+    assert nfd("\u{d4db}") == "\u{1111}\u{1171}\u{11b6}"
+    assert nfd("\u{ac1c}") == "\u{1100}\u{1162}"
+}
+
+test "nfkd of the texts unicode-normalization tests" {
+    assert nfkd("abc") == "abc"
+    assert nfkd("\u{1e0b}\u{1c4}") == "d\u{307}DZ\u{30c}"
+    assert nfkd("\u{2026}") == "..."
+    assert nfkd("\u{2126}") == "\u{3a9}"
+    assert nfkd("\u{1e0b}\u{323}") == "d\u{323}\u{307}"
+    assert nfkd("\u{1e0d}\u{307}") == "d\u{323}\u{307}"
+    assert nfkd("a\u{301}") == "a\u{301}"
+    assert nfkd("\u{301}a") == "\u{301}a"
+    assert nfkd("\u{d4db}") == "\u{1111}\u{1171}\u{11b6}"
+    assert nfkd("\u{ac1c}") == "\u{1100}\u{1162}"
+}
+
+test "nfc of the texts unicode-normalization tests" {
+    assert nfc("abc") == "abc"
+    assert nfc("\u{1e0b}\u{1c4}") == "\u{1e0b}\u{1c4}"
+    assert nfc("\u{2026}") == "\u{2026}"
+    assert nfc("\u{2126}") == "\u{3a9}"
+    assert nfc("\u{1e0b}\u{323}") == "\u{1e0d}\u{307}"
+    assert nfc("\u{1e0d}\u{307}") == "\u{1e0d}\u{307}"
+    assert nfc("a\u{301}") == "\u{e1}"
+    assert nfc("\u{301}a") == "\u{301}a"
+    assert nfc("\u{d4db}") == "\u{d4db}"
+    assert nfc("\u{ac1c}") == "\u{ac1c}"
+    assert nfc("a\u{300}\u{305}\u{315}\u{5ae}b") == "\u{e0}\u{5ae}\u{305}\u{315}b"
+}
+
+test "nfkc of the texts unicode-normalization tests" {
+    assert nfkc("abc") == "abc"
+    assert nfkc("\u{1e0b}\u{1c4}") == "\u{1e0b}D\u{17d}"
+    assert nfkc("\u{2026}") == "..."
+    assert nfkc("\u{2126}") == "\u{3a9}"
+    assert nfkc("\u{1e0b}\u{323}") == "\u{1e0d}\u{307}"
+    assert nfkc("\u{1e0d}\u{307}") == "\u{1e0d}\u{307}"
+    assert nfkc("a\u{301}") == "\u{e1}"
+    assert nfkc("\u{301}a") == "\u{301}a"
+    assert nfkc("\u{d4db}") == "\u{d4db}"
+    assert nfkc("\u{ac1c}") == "\u{ac1c}"
+    assert nfkc("a\u{300}\u{305}\u{315}\u{5ae}b") == "\u{e0}\u{5ae}\u{305}\u{315}b"
+}
+
+test "a syllable does not take a final consonant that is none" {
+    assert compose(0xc8e0, 0x11a7) == .None
+}

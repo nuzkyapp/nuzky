@@ -1,0 +1,21 @@
+namespace nz.mcp.speech_models
+
+test "removing a speech model frees it and the helpers only with the last one" {
+    provide { std.sys.MemFs } {
+        let (dir, voice) = ("/models", nz.vision.speak.MOSS.file.clone())
+        let timing = nz.analysis.align_models()[0].file.clone()
+        std.sys.Fs.make_dir_all(dir)?
+        for name in ["ggml-base.bin", "ggml-small.bin", "ggml-base.bin.part", nz.analysis.VAD_MODEL, timing.clone(), "person.onnx", voice.clone()] { std.sys.write_text("$dir/$name", "model")? }
+        // The other model still needs the helpers; the partial download goes with its model.
+        remove_files(dir, "base")?
+        for (name, there) in [("ggml-base.bin", false), ("ggml-small.bin", true), ("ggml-base.bin.part", false), (nz.analysis.VAD_MODEL, true), (timing.clone(), true)] {
+            std.test.assert_eq(name, nz.mcp.exists("$dir/$name"), there)
+        }
+        // Nothing needs the voice detector any more, but a natural voice still listens to itself with the timing model.
+        remove_files(dir, "small")?
+        for (name, there) in [("ggml-small.bin", false), (nz.analysis.VAD_MODEL, false), (timing.clone(), true)] { std.test.assert_eq(name, nz.mcp.exists("$dir/$name"), there) }
+        std.sys.Fs.remove("$dir/$voice")?
+        remove_unneeded_timing(dir)?
+        assert !nz.mcp.exists("$dir/$timing") && nz.mcp.exists("$dir/person.onnx")
+    }
+}

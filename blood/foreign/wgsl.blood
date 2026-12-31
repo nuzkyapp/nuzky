@@ -1,0 +1,71 @@
+/// What naga reads in a WGSL text.
+namespace nz.foreign.wgsl
+
+/// Bytes of the text.
+@derive(Copy, Eq, Show, std.Json) pub struct Span { pub start: u64, pub end: u64 }
+
+/// Why naga does not take a text: the error and what caused it, outermost first, and where.
+@derive(Eq, Show, std.Json) pub struct Refused { pub messages: Vec<str>, pub spans: Vec<Option<Span>> }
+
+@derive(Eq, Show, std.Json) pub struct Named { pub name: Option<str>, pub span: Option<Span> }
+
+/// `scalar` is naga's name of its kind, such as `Float`, and `width` its bytes.
+@derive(Eq, Show, std.Json) pub struct Vector { pub size: u8, pub scalar: str, pub width: u8 }
+
+/// `kind` is naga's name, such as `Struct`. `size` is `.None` when it is too large to count.
+@derive(Eq, Show, std.Json)
+pub struct Type { pub name: Option<str>, pub span: Option<Span>, pub kind: str, pub size: Option<u64>, pub vector: Option<Vector> }
+
+/// `space` is naga's name of its address space, such as `Private`, and `ty` its type's place in `Module.types`.
+@derive(Eq, Show, std.Json)
+pub struct Global { pub name: Option<str>, pub span: Option<Span>, pub space: str, pub ty: u64 }
+
+/// `global` is the place of the variable a `GlobalVariable` names, `size` the bytes of the value in a module that is
+/// valid.
+@derive(Eq, Show, std.Json)
+pub struct Expression { pub kind: str, pub span: Option<Span>, pub global: Option<u64>, pub size: Option<u64> }
+
+/// `calls` is the place of the function a `Call` calls.
+@derive(Eq, Show, std.Json)
+pub struct Statement { pub kind: str, pub span: Option<Span>, pub calls: Option<u64> }
+
+/// `arguments`, `result` and `locals` are the places of their types. `statements` hold each statement before those
+/// inside it.
+@derive(Eq, Show, std.Json)
+pub struct Function {
+    pub name: Option<str>
+    pub span: Option<Span>
+    pub arguments: Vec<u64>
+    pub result: Option<u64>
+    pub locals: Vec<u64>
+    pub expressions: Vec<Expression>
+    pub statements: Vec<Statement>
+}
+
+/// Everything a text declares but its entry points, of which only the names are here. A function comes after those it
+/// calls. `invalid` says why naga would not let it run.
+@derive(Eq, Show, std.Json)
+pub struct Module {
+    pub types: Vec<Type>
+    pub constants: Vec<Named>
+    pub overrides: Vec<Named>
+    pub globals: Vec<Global>
+    pub functions: Vec<Function>
+    pub entry_points: Vec<str>
+    pub invalid: Option<Refused>
+}
+
+@derive(std.Json) priv struct Read { refused: Option<Refused>, module: Option<Module> }
+
+/// What naga validates a module for: nothing beyond WGSL, or everything it knows.
+@derive(Copy, Eq, Show) pub enum Capabilities { None, All }
+
+/// Parses and validates `source`. It fails with `Refused` when it does not parse; a module that parses but is not valid
+/// comes back with `invalid`.
+pub fn read(source: str, capabilities: Capabilities) -> Module needs { nz.foreign.Native } fails { Refused, nz.foreign.Error } {
+    let bytes = nz.foreign.taken(nz.foreign.Native.wgsl(source, capabilities == .All))?
+    let Read { refused, module } = std.json.decode_bytes<Read>(bytes) catch { e => fail nz.foreign.Error { message: "naga's answer: $e" } }
+    if move refused is .Some(why) { fail move why }
+    let .Some(found) = move module else { fail nz.foreign.Error { message: "naga's answer is empty" } }
+    found
+}

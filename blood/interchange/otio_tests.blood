@@ -1,0 +1,114 @@
+namespace nz.interchange.otio_tests
+
+priv fn rt(value: f64, rate: f64) -> str {
+    "{\"OTIO_SCHEMA\":\"RationalTime.1\",\"value\":${std.json.encode(value)},\"rate\":${std.json.encode(rate)}}"
+}
+
+priv fn range(start: f64, duration: f64, rate: f64) -> str {
+    "{\"OTIO_SCHEMA\":\"TimeRange.1\",\"start_time\":${rt(start, rate)},\"duration\":${rt(duration, rate)}}"
+}
+
+priv fn clip_with(name: str, url: str, start: f64, duration: f64, rate: f64, effects: str, markers: str) -> str {
+    "{\"OTIO_SCHEMA\":\"Clip.2\",\"name\":\"$name\",\"source_range\":${range(start, duration, rate)},
+      \"media_references\":{\"DEFAULT_MEDIA\":{\"OTIO_SCHEMA\":\"ExternalReference.1\",\"target_url\":\"$url\"}},
+      \"active_media_reference_key\":\"DEFAULT_MEDIA\",\"effects\":[$effects],\"markers\":[$markers],\"enabled\":true}"
+}
+
+priv fn clip(name: str, url: str, start: f64, duration: f64, rate: f64) -> str { clip_with(name, url, start, duration, rate, "", "") }
+
+priv fn gap(duration: f64, rate: f64) -> str { "{\"OTIO_SCHEMA\":\"Gap.1\",\"source_range\":${range(0.0, duration, rate)}}" }
+
+priv fn timeline(tracks: Vec<str>) -> str {
+    "{\"OTIO_SCHEMA\":\"Timeline.1\",\"name\":\"Reel\",\"global_start_time\":${rt(86400.0, 24.0)},
+      \"tracks\":{\"OTIO_SCHEMA\":\"Stack.1\",\"children\":[${std.text.join(tracks, ",")}]}}"
+}
+
+priv fn track(kind: str, children: Vec<str>) -> str {
+    "{\"OTIO_SCHEMA\":\"Track.1\",\"name\":\"$kind\",\"kind\":\"$kind\",\"children\":[${std.text.join(children, ",")}]}"
+}
+
+priv fn read(text: [u8]) -> nz.interchange.Read needs { std.sys.Fs } fails { nz.model.Error } {
+    nz.interchange.otio.read(text, "/edits")?
+}
+
+test "reads a hand written cut with gaps and mixed rates" {
+    provide { std.sys.Host } {
+        let ntsc = 24000.0f64 / 1001.0
+        let dissolve = "{\"OTIO_SCHEMA\":\"Transition.1\",\"transition_type\":\"SMPTE_Dissolve\",\"in_offset\":${rt(6.0, 24.0)},\"out_offset\":${rt(6.0, 24.0)}}"
+        let read = read(timeline([
+            track("Video", [
+                clip("a", "file:///media/talk.mov", 24.0, 48.0, 24.0),
+                gap(12.0, 24.0),
+                clip("b", "talk.mov", 300.0, 45.0, 30.0),
+                dissolve,
+                clip("c", "/media/talk.mov", ntsc * 20.0, 24.0, ntsc),
+            ]),
+            track("Audio", [clip("music", "file:///media/song.mp3", 0.0, 96.0, 24.0)]),
+        ]))?
+        let t: view nz.interchange.ImportedTimeline = read.timeline
+        assert t.name == "Reel" && t.fps == .Some(24.0)
+        std.test.assert_msg(read.unread.is_empty(), "${read.unread}")
+        let video: view nz.interchange.Track = t.tracks[0]
+        assert video.kind is .Video
+        let times: Vec<(i64, i64, i64, i64)> = [(c.start_us, c.duration_us, c.source_in_us, c.source_out_us) for c in video.clips]
+        assert times == [
+            (0i64, 2_000_000i64, 1_000_000i64, 3_000_000i64),
+            (2_500_000, 1_500_000, 10_000_000, 11_500_000),
+            (4_000_000, 1_001_000, 20_000_000, 21_001_000),
+        ].to_vec()
+        assert video.clips[0].path == .Some("/media/talk.mov")
+        std.test.assert_msg(video.clips[1].path == .Some("/edits/talk.mov"), "relative to the .otio file")
+        assert video.clips[2].transition_in
+            == .Some(nz.interchange.Transition { name: "SMPTE_Dissolve", kind: .Dissolve, before_us: 250_000, after_us: 250_000 })
+        assert t.tracks[1].kind is .Audio
+        assert t.duration_us() == 5_001_000
+    }
+}
+
+test "speed changes how much media a clip plays not its length" {
+    provide { std.sys.Host } {
+        let fast = "{\"OTIO_SCHEMA\":\"LinearTimeWarp.1\",\"effect_name\":\"LinearTimeWarp\",\"time_scalar\":1.5}"
+        let marker = "{\"OTIO_SCHEMA\":\"Marker.2\",\"name\":\"Cut here\",\"marked_range\":${range(0.0, 1.0, 24.0)}}"
+        let held = "{\"OTIO_SCHEMA\":\"FreezeFrame.1\",\"effect_name\":\"FreezeFrame\",\"time_scalar\":0.0}"
+        let back = "{\"OTIO_SCHEMA\":\"LinearTimeWarp.1\",\"time_scalar\":-1.0}"
+        let read = read(timeline([track("Video", [
+            clip_with("fast", "/m/a.mov", 0.0, 48.0, 24.0, fast, marker),
+            clip_with("held", "/m/a.mov", 240.0, 24.0, 24.0, held, ""),
+            clip_with("back", "/m/a.mov", 0.0, 24.0, 24.0, back, ""),
+            clip("d", "/m/a.mov", 0.0, 24.0, 24.0),
+        ])]))?
+        let got: Vec<(str, (i64, i64, i64), f64)> = [
+            (c.name.clone(), (c.start_us, c.duration_us, c.source_out_us), c.speed) for c in read.timeline.tracks[0].clips
+        ]
+        let expected: Vec<(str, (i64, i64, i64), f64)> = [
+            ("fast", (0, 2_000_000, 3_000_000), 1.5),
+            ("held", (2_000_000, 1_000_000, 10_000_000), 0.0),
+            ("d", (4_000_000, 1_000_000, 1_000_000), 1.0),
+        ]
+        std.test.assert_msg(got == expected, "the clip played backwards is left out and still takes its time")
+        assert read.unread == ["A clip played backwards: back", "A marker"].to_vec()
+    }
+}
+
+test "a broken part ends its track and never the app" {
+    provide { std.sys.Host } {
+        let broken = "{\"OTIO_SCHEMA\":\"Clip.2\",\"name\":\"bad\",\"source_range\":${range(0.0, 24.0, 0.0)}}"
+        let ok = clip("ok", "/m/a.mov", 0.0, 24.0, 24.0)
+        let after = clip("after", "/m/a.mov", 0.0, 24.0, 24.0)
+        let read = read(timeline([
+            track("Video", [ok, broken, after]),
+            track("Audio", [clip("sound", "/m/a.mov", 0.0, 24.0, 24.0)]),
+        ]))?
+        assert read.unread == ["Track Video: clip bad: a time has the rate 0"].to_vec()
+        std.test.assert_msg(read.timeline.tracks.all { t => t.kind is .Audio }, "the broken track is left out whole")
+        for bad in [
+            "not json",
+            "{\"OTIO_SCHEMA\": \"SerializableCollection.1\", \"children\": []}",
+            "{\"OTIO_SCHEMA\": \"Timeline.1\"}",
+            "{\"OTIO_SCHEMA\": \"Timeline.1\", \"tracks\": 5}",
+            "[1, 2]",
+        ] { std.test.assert_msg((try nz.interchange.otio_tests.read(bad)).is_err(), bad) }
+        let deep = std.text.repeat("[", 100_000)
+        std.test.assert_msg((try nz.interchange.otio_tests.read(deep)).is_err(), "deep nesting is an error, not a stack overflow")
+    }
+}

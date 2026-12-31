@@ -1,0 +1,72 @@
+namespace nz.agent.anthropic
+
+priv fn block(index: u64, start: str, deltas: [str]) -> Vec<str> {
+    let out: Vec<str> = ["{\"type\":\"content_block_start\",\"index\":$index,\"content_block\":$start}"]
+    for delta in deltas { out.push("{\"type\":\"content_block_delta\",\"index\":$index,\"delta\":$delta}") }
+    out.push("{\"type\":\"content_block_stop\",\"index\":$index}")
+    out
+}
+
+priv fn says_why(reason: str) -> Vec<str> { ["{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"$reason\"}}", "{\"type\":\"message_stop\"}"] }
+
+test "claude runs a tool and gets its answer with the conversation" {
+    provide { nz.agent.Around } {
+        let first = block(0, r#"{"type":"text","text":""}"#, [r#"{"type":"text_delta","text":"Cutting"}"#])
+        first.append_move(block(1, r#"{"type":"tool_use","id":"t1","name":"cut","input":{}}"#, [r#"{"type":"input_json_delta","partial_json":"{\"at\""}"#, r#"{"type":"input_json_delta","partial_json":":2}"}"#]))
+        first.append_move(says_why("tool_use"))
+        let last = block(0, r#"{"type":"text","text":""}"#, [r#"{"type":"text_delta","text":"Done"}"#])
+        last.append_move(says_why("end_turn"))
+        let busy = "{\"status\":529,\"pieces\":[\"{}\"],\"headers\":{\"retry-after\":\"0\"}}"
+        let server = nz.agent.Server.new([busy, nz.agent.sse(first), nz.agent.sse(last)])?
+        defer server.close()
+        let f = nz.agent.Played.start(.Claude, server.api, "Our guide", [])?
+        defer f.close()
+        nz.agent.same("events", f.finish(), [
+            nz.agent.text_line("Cutting"),
+            nz.agent.asked_line("t1", "cut", "running", "{\"at\":2}"),
+            nz.agent.tool_line("t1", "cut", "done"),
+            nz.agent.text_line("Done"),
+            nz.agent.done_line(false),
+        ])
+        let seen = server.seen()
+        let requests = nz.agent.items(seen)
+        assert requests.len() == 3 && nz.agent.says(requests[2], "path", "/messages")
+        for (name, value) in [("x-api-key", "test-key"), ("anthropic-version", VERSION), ("anthropic-beta", BETAS)] {
+            std.test.assert_eq(name, nz.agent.str_at(requests[2], "headers.$name"), value)
+        }
+        let kept = r#"[{"content":[{"text":"Cut it","type":"text"}],"role":"user"},{"content":[{"text":"Cutting","type":"text"},{"id":"t1","input":{"at":2},"name":"cut","type":"tool_use"}],"role":"assistant"},{"content":[{"content":[{"text":"Edited","type":"text"}],"is_error":false,"tool_use_id":"t1","type":"tool_result"}],"role":"user"}]"#
+        std.test.assert_eq("messages", nz.agent.json_text(nz.agent.copy_at(requests[2], "body.messages")), kept)
+        assert f.kept().starts_with(kept[0..kept.len() - 1].clone()) && f.kept().contains("Done")
+    }
+}
+
+test "a refused key and a key that works" {
+    provide { nz.agent.Around } {
+        let server = nz.agent.Server.new([nz.agent.reply(401, "{}")])?
+        defer server.close()
+        nz.agent.check_claude_key(server.api, "good")?
+        assert nz.agent.says(nz.agent.items(server.seen())[0], "path", "/models?limit=1")
+        let f = nz.agent.Played.start(.Claude, server.api, "", [])?
+        defer f.close()
+        let events = f.finish()
+        std.test.assert_eq("refused", nz.agent.error_of(events[0], "NOT_SIGNED_IN"), KEY_REFUSED)
+        let why = (try nz.agent.check_claude_key("http://127.0.0.1:1", "good")).err()
+        assert why is .Some(why) && why.message.starts_with("Couldn't reach Anthropic. Check the internet connection.\n")
+    }
+}
+
+test "a question to claude gets words and no tools" {
+    provide { nz.agent.Around, nz.agent.Kept.Over(nz.agent.memory()) } {
+        let answer = block(0, r#"{"type":"text","text":""}"#, [r#"{"type":"text_delta","text":"Four"}"#])
+        answer.append_move(says_why("end_turn"))
+        let server = nz.agent.Server.new([nz.agent.sse(answer), "{\"status\":200,\"pieces\":[\": wait\",\"\"],\"between\":30}"])?
+        defer server.close()
+        let who = nz.agent.Asked.claude_api(server.api, "k", "m")
+        defer who.release()
+        std.test.assert_eq("answer", nz.agent.ask(who, "Be short", "2 + 2?", std.time.seconds(5))?, "Four")
+        let body = server.bodies()[0].clone()
+        assert nz.agent.says(body, "system", "Be short") && nz.agent.each(body, "tools").is_empty() && !nz.agent.has(body, "cache_control")
+        let late = (try nz.agent.ask(who, "", "Again?", std.time.seconds(1))).err()
+        assert late is .Some(late) && late.message == "the AI did not answer in 1 s"
+    }
+}

@@ -1,0 +1,68 @@
+namespace nz.serde
+
+/// Where `key` stands among the keys.
+pub fn Sorted.find<T>(m: Sorted<T>, key: str) -> Option<u64> {
+    let (i, there) = place(m.keys, key)
+    if there { .Some(i) } else { .None }
+}
+
+/// Changes the value of `key` in place; false when there is none.
+pub fn Sorted.edit<T>(mut m: Sorted<T>, key: str, change: (mut T) -> ()) -> bool {
+    let (i, there) = place(m.keys, key)
+    if there { change(mut m.values[i]) }
+    there
+}
+
+/// A number as `serde_json` takes one: null when it is not finite.
+pub fn Value.from_f64(x: f64) -> Value { if x.is_finite() { Value.Float(x) } else { Value.Null } }
+
+/// An object without any key.
+pub fn Value.new_object() -> Value { Value.Object(Sorted.new<Value>()) }
+
+pub fn Value.as_object(v: Value) -> Option<view Sorted<Value>> from { v } { if v is .Object(m) { .Some(m) } else { .None } }
+
+/// `value["key"]` as a text.
+pub fn Value.text(v: Value, key: str) -> Option<view str> from { v } {
+    let held = v.get(key)?
+    held.as_str()
+}
+
+/// Changes an object in place; false for another value.
+pub fn Value.edit_object(mut v: Value, change: (mut Sorted<Value>) -> ()) -> bool {
+    if !(v is .Object(_)) { return false }
+    v = match move v {
+        .Object(m) => {
+            change(mut m)
+            Value.Object(m)
+        }
+        other => other
+    }
+    true
+}
+
+/// Changes a list in place; false for another value.
+pub fn Value.edit_list(mut v: Value, change: (mut Vec<Value>) -> ()) -> bool {
+    if !(v is .List(_)) { return false }
+    v = match move v {
+        .List(items) => {
+            change(mut items)
+            Value.List(items)
+        }
+        other => other
+    }
+    true
+}
+
+/// Changes the value of `key` in an object in place; false when there is none.
+pub fn Value.edit(mut v: Value, key: str, change: (mut Value) -> ()) -> bool {
+    if v.get(key) is .None { return false }
+    v.edit_object { mut m => { let _ = m.edit(key, change) } }
+}
+
+/// Changes the value `path` leads to in place; false when there is none.
+pub fn Value.edit_at(mut v: Value, path: [Step], change: (mut Value) -> ()) -> bool {
+    let .Some(found) = v.at(path) else { return false }
+    let held = found.to_owned()
+    change(mut held)
+    v.put(path, held)
+}

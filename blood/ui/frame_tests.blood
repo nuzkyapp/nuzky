@@ -1,0 +1,106 @@
+/// The app's window over the stand-in backend: starting, the keys and a screen that hangs in the frame.
+namespace nz.ui.frame_tests
+
+bundle Window = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None }
+
+test "an AI edit that did not finish is asked about before anything else, and the older version can be undone" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        let _ = b.edit([nz.ui.changed.clip("a", volume: .Some(0.4))])?
+        b.recovery = true
+        b.on({ r => if r is .ResolveRecovery { .. } { .Some(.Fail("NOT_WRITABLE: /projects")) } else { .None } })
+        let t = nz.ui.rig.over(move b)
+        defer t.close()
+        assert t.d.text("recovery").contains("An AI edit didn't finish") && t.d.focused() == "keep"
+        t.say(.Do(.Page { page: .Editor }))
+        t.key("Delete")
+        t.key("Esc")
+        assert t.d.shows("recovery")
+
+        t.click("restore")?
+        assert t.d.text("recovery/error").starts_with("Nuzky isn't allowed to save in that folder.")
+        t.backend.off()
+        t.click("restore")?
+        assert !t.d.shows("recovery") && t.toasts() == ["Previous version restored"]
+        t.click("act")?
+        assert t.backend.count({ r => r is .Undo { .. } }) == 1 && t.toasts() == []
+    }
+}
+
+test "when the last project does not open, why it did not and the ways to go on show" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.on({ r => if r is .Boot { .Some(.Fail("PROJECT_BUSY: Talk is open in another window")) } else if r is .ListProjects { .Some(.Answer(.ListProjects([nz.session.store.ProjectSummary { path: "/projects/talk.nuzky", name: "Talk", modified_ms: 0, duration_us: 65_000_000 }]))) } else { .None } })
+        let t = nz.ui.rig.over(move b)
+        defer t.close()
+        assert t.d.text("failed").contains("Talk is open in another window") && t.d.text("list").contains("1:05")
+        t.backend.off()
+        t.d.click_named(.Button, "Talk")?
+        t.settle()
+        assert !t.d.shows("failed") && t.d.state.snap is .Some(_)
+        assert t.backend.count({ r => r is .OpenProject { path, .. } && path == "/projects/talk.nuzky" }) == 1
+    }
+}
+
+@timeout(ms: 120000) test "the editor's keys edit the project, rest in the projects and follow the keys the user chose" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = nz.ui.rig.open(nz.ui.rig.sample())
+        defer t.close()
+        t.key("S")
+        assert t.backend.count({ r => r is .ApplyEdits { .. } }) == 0 && t.d.state.launcher_open
+        t.key("Esc")
+        t.say(.Do(.Page { page: .Editor }))
+        t.say(.Do(.Seek { t_us: 5_000_000 }))
+        t.key("S")
+        assert t.backend.project.project.tracks[0].clips.len() == 3
+        t.key("Ctrl+Z")
+        assert t.backend.project.project.tracks[0].clips.len() == 2
+        t.key("Ctrl+Shift+Z")
+        assert t.backend.project.project.tracks[0].clips.len() == 3
+        t.say(.Do(.AnswerKeys { preset: .Some(.Premiere) }))
+        assert t.toasts() == ["Keys like Premiere Pro. ${t.d.state.keys.shown(.Split)} splits."]
+        t.key(t.d.state.keys.of(.Undo)[0])
+        assert t.backend.project.project.tracks[0].clips.len() == 2
+        t.key("Space")
+        t.d.hold("Space", 3)
+        assert t.d.state.playing
+        t.key("Space")
+        t.say(.Do(.Seek { t_us: 0 }))
+        t.d.hold("→", 5)
+        t.settle()
+        assert !t.d.state.playing && t.d.state.time_us == nz.ui.time.frame_time(5, 30.0)
+    }
+}
+
+fn covers(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(p) = e.project() else { return }
+    u.row("covers", gap: 4.0) { mut u => for a in p.assets { u.picture(a.id, nz.ui.pictures.thumb(a.id), 40.0, 40.0, a.name) } }
+}
+
+fn thumbnails(r: nz.app.api.Request) -> bool { r is .Thumbnail { .. } }
+
+test "each thumbnail is asked for once, a few at a time, and again when its media names another file" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let p = nz.ui.rig.sample()
+        for i in 0u64..6 { let a = p.assets[0].clone(); a.id = "more$i"; p.assets.push(a) }
+        let b = nz.ui.rig.Backend.new(p)
+        b.on({ r => if r is .Thumbnail { .. } { .Some(.Hold) } else { .None } })
+        let t = nz.ui.rig.alone(move b, covers, 600.0, 200.0)
+        defer t.close()
+        assert t.backend.count(thumbnails) == 4
+        t.backend.off()
+        t.backend.on({ r => if r is .Thumbnail { asset_id } { .Some(.Answer(.Thumbnail(.Some(nz.app.api.Picture { width: 1, height: 1, rgba: if asset_id == "photo" { [0, 0, 255, 255] } else { [255, 0, 0, 255] } })))) } else { .None } })
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert t.backend.count(thumbnails) == 9
+        let at = t.d.place("photo")?
+        t.d.wait(400)
+        assert t.d.color_at(at.x + 20.0, at.y + 20.0) & 0xffu32 > 200
+
+        let moved = t.backend.project.project.assets[1].clone()
+        moved.path = "/media/other.jpg"
+        t.backend.edit([.RelinkAssets { assets: [moved] }])?
+        t.settle()
+        assert t.backend.count(thumbnails) == 10
+    }
+}

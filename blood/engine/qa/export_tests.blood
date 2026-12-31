@@ -1,0 +1,506 @@
+/// Exports of small projects, read back with FFmpeg's own programs: which part of the timeline a file holds, how loud it is, the
+/// formats, and what stays on the disk when an export is stopped or fails.
+namespace nz.engine.qa.exports
+
+priv fn source(path: str) needs { std.sys.Process, std.test.Asserts } {
+    nz.engine.qa.ff(["-f", "lavfi", "-i", "color=red:s=64x64:r=25:d=0.4", "-c:v", "libx264", "-threads", "2"], path)
+}
+
+priv fn sine(path: str, hz: u32, seconds: str) needs { std.sys.Process, std.test.Asserts } {
+    nz.engine.qa.ff(["-f", "lavfi", "-i", "sine=f=$hz:r=48000:d=$seconds", "-c:a", "pcm_s16le"], path)
+}
+
+/// `from_` first and `to` after it, each for `seconds`.
+priv fn two_tones(path: str, from_: u32, to: u32, seconds: str) needs { std.sys.Process, std.test.Asserts } {
+    nz.engine.qa.ff([
+        "-f", "lavfi", "-i", "sine=f=$from_:r=48000:d=$seconds", "-f", "lavfi", "-i", "sine=f=$to:r=48000:d=$seconds",
+        "-filter_complex", "[0][1]concat=n=2:v=0:a=1", "-c:a", "pcm_s16le",
+    ], path)
+}
+
+/// A tone's amplitude over a quarter of a second of the file from `at` seconds, which holds whole periods of it.
+priv fn tone(sound: [f32], hz: f64, at: f64) -> f64 {
+    let from_ = (at * 48_000.0).to_u64() * 2
+    nz.engine.qa.amplitude(sound[from_..from_ + 24_000], hz)
+}
+
+/// The largest difference of a sound from what the preview plays from sample `start` on.
+priv fn off_playback(p: nz.model.Project, cache: str, start: i64, sound: [f32]) -> f32 needs { nz.engine.audio.Mixing } {
+    let mixer = nz.engine.audio.Mixer.new(cache)
+    defer nz.engine.audio.Mixer.close(move mixer)
+    let played = Vec.filled<f32>(sound.len(), 0.0)
+    mixer.mix(p, start, mut played.view_of_mut())
+    let worst: f32 = 0.0
+    for i in 0..sound.len() { worst = std.f32.max(worst, (sound[i] - played[i]).abs()) }
+    worst
+}
+
+/// Red, green and blue seconds at 440, 660 and 880 Hz over music that turns from 300 to 1000 Hz at 1.5 s, and a 3 kHz beep
+/// from 2.4 s on.
+priv fn three_seconds(dir: std.r#test.TempDir) -> nz.model.Project needs { nz.engine.qa.Drawing } fails { nz.engine.Error, std.sys.IoError } {
+    let p = nz.model.Project.new("Part QA")
+    p.canvas.width = 64
+    p.canvas.height = 64
+    p.canvas.fps = 25
+    let start: i64 = 0
+    for (id, colour, hz) in [("red", "red", 440u32), ("green", "lime", 660), ("blue", "blue", 880)] {
+        let path = dir.join("$id.mp4")?
+        nz.engine.qa.ff([
+            "-f", "lavfi", "-i", "color=$colour:s=64x64:r=25:d=1", "-f", "lavfi", "-i", "sine=f=$hz:r=48000:d=1", "-c:v", "libx264", "-threads", "2",
+            "-c:a", "pcm_s16le", "-f", "mov",
+        ], path)
+        p.assets.push(nz.engine.media.probe(path, id)?)
+        p.tracks[0].clips.push(nz.engine.qa.clip(id, id, start, 1_000_000))
+        start += 1_000_000
+    }
+    let (song, beep) = (dir.join("music.wav")?, dir.join("beep.wav")?)
+    two_tones(song, 300, 1000, "1.5")
+    sine(beep, 3000, "0.6")
+    p.assets.push(nz.engine.media.probe(song, "music")?)
+    p.assets.push(nz.engine.media.probe(beep, "beep")?)
+    p.tracks.push(nz.engine.qa.audio_track("music", [nz.engine.qa.clip("song", "music", 0, 3_000_000)]))
+    p.tracks.push(nz.engine.qa.audio_track("beep", [nz.engine.qa.clip("beep", "beep", 2_400_000, 600_000)]))
+    p
+}
+
+/// A part from 1.21 s to 2.4 s holds only what the timeline shows and plays there: it starts on the next frame, 1.24 s, so it is
+/// 1.16 s of green, then blue from 2.0 s, the music as it plays at those times, and the sound alone is its very samples. The
+/// check reads it in the file's own time.
+@timeout(ms: 120000)
+test "export of a part holds only that part of the timeline" {
+    provide { nz.engine.qa.Painting, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-export-part")?
+        defer dir.close_quiet()
+        let p = three_seconds(dir)?
+        let (cache, out) = (dir.join("cache")?, dir.join("part.mp4")?)
+        let part = nz.engine.export.ExportOptions { range: .Some(.{ start_us: 1_210_000, end_us: 2_400_000 }), ..nz.engine.qa.quick() }
+        let measured = nz.engine.qa.exported(p, cache, out, part)?
+
+        let info = nz.engine.qa.info(out)
+        let (video, audio) = (nz.engine.qa.stream(info, "video"), nz.engine.qa.stream(info, "audio"))
+        assert nz.engine.qa.text_at(video, ["nb_frames"]) == "29"
+        assert (nz.engine.qa.seconds_at(video, ["duration"]) - 1.16).abs() < 0.001
+        assert (nz.engine.qa.seconds_at(audio, ["duration"]) - 1.16).abs() < 1024.0 / 48_000.0 + 0.001
+        let pixels = nz.engine.qa.raw(out, [])
+        let size: u64 = 64 * 64 * 4
+        assert pixels.len() == 29 * size
+        for i in 0..29u64 {
+            let at = i * size + 2080
+            let (r, g, b) = (pixels[at] > 150, pixels[at + 1] > 150, pixels[at + 2] > 150)
+            std.test.assert_msg((r, g, b) == (if i < 19 { (false, true, false) } else { (false, false, true) }), "frame $i: 1.24 s to 2.0 s are green, 2.0 s to 2.4 s blue")
+        }
+
+        let sound = nz.engine.qa.sound(out, [], 2)
+        for (at, want) in [(0.0f64, [false, true, false, true, false]), (0.8, [false, false, true, false, true])] {
+            let tones: [f64; 5] = [440.0, 660.0, 880.0, 300.0, 1000.0]
+            for i in 0..5u64 { std.test.assert_msg((tone(sound, tones[i], at) > 0.03) == want[i], "${tones[i]} Hz from $at s") }
+        }
+        // The last AAC frame runs past the part; the beep the timeline plays from 2.4 s stays out of it. The file's last 512
+        // samples lie past the part whether or not the decoder trims the encoder's delay.
+        let beep = nz.engine.qa.amplitude(sound.view_of()[sound.len() - 1024..sound.len()], 3000.0)
+        std.test.assert_msg(beep < 0.01, "the beep after the part is heard at $beep")
+
+        // The check finds stretches in the file's own time and looks at the frames on each side of the cut at 2.0 s.
+        assert measured.start_us == 1_240_000 && measured.duration_us == 1_160_000 && measured.frames == 29
+        let review = nz.engine.check.review(p, measured, { => false }, { _ => {} })?
+        let looks: Vec<i64> = []
+        for page in review.frame_time_us { for t in page { looks.push(t) } }
+        assert looks.contains(720_000) && looks.contains(760_000) && looks.all({ t => t >= 0 && t < 1_160_000 })
+        for f in review.findings { assert f.start_us >= 0 && f.end_us <= 1_160_000 }
+
+        // The sound alone of the same part starts at 1.21 s itself: the samples the timeline plays from there.
+        let wav = dir.join("part.wav")?
+        let alone = nz.engine.export.ExportOptions { audio_only: true, ..part.clone() }
+        let _ = nz.engine.qa.exported(p, cache, wav, alone)?
+        let got = nz.engine.qa.sound(wav, [], 2)
+        std.test.assert_msg(got.len() == (115_200 - 58_080) * 2, "1.21 s to 2.4 s of stereo samples")
+        let worst = off_playback(p, cache, 58_080, got)
+        std.test.assert_msg(worst < 1e-6, "the part differs from playback by $worst")
+        // Levelled, the gain is measured on the part and the limiter starts on its first sample.
+        let social = dir.join("social.wav")?
+        let _ = nz.engine.qa.exported(p, cache, social, .{ audio_loudness: .Social, ..alone.clone() })?
+        assert nz.engine.qa.sound(social, [], 2).len() == got.len()
+
+        let none = dir.join("refused.mp4")?
+        for (from_, to) in [(0i64, 0i64), (2_000_000, 1_000_000), (-1, 1_000_000), (0, 3_000_001), (2_390_000, 2_400_000)] {
+            let why = nz.engine.qa.export_refusal(p, cache, none, .{ range: .Some(.{ start_us: from_, end_us: to }), ..nz.engine.qa.quick() })
+            std.test.assert_msg(!why.is_empty(), "$from_ to $to")
+        }
+        assert !std.sys.Fs.exists(none)?
+    }
+}
+
+test "export cancellation is prompt and preserves destination" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-export-cancel")?
+        defer dir.close_quiet()
+        let (input, out) = (dir.join("source.mp4")?, dir.join("destination.mp4")?)
+        source(input)
+        let p = nz.engine.qa.project(input, 2_000_000)?
+        std.sys.write_text(out, "existing destination")?
+        let cancel = std.sync.Atomic.new(false)
+        let (since, last): (u64, u64) = (0, 0)
+        let done = try nz.engine.export.export(p, dir.join("cache")?, out, nz.engine.qa.quick(), cancel, { progress =>
+            last = progress.frame
+            if progress.frame == 2 {
+                cancel.store(true, .Relaxed)
+                since = std.sys.Clock.now()
+            }
+        })
+        let took = (std.sys.Clock.now() - since) / 1_000_000
+        assert done is .Err(e) && e.full().contains("cancel")
+        std.test.assert_msg(last == 2 && took < 5000, "cancellation took $took ms at frame $last")
+        assert std.sys.Fs.read_text(out)? == "existing destination"
+        assert nz.engine.qa.parts_in(dir.path())?.is_empty()
+    }
+}
+
+test "export refuses to overwrite source" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-export-source")?
+        defer dir.close_quiet()
+        let input = dir.join("source.mp4")?
+        source(input)
+        let before = nz.engine.qa.read(input)
+        assert !nz.engine.qa.export_refusal(nz.engine.qa.project(input, 200_000)?, dir.join("cache")?, input, nz.engine.qa.quick()).is_empty()
+        assert nz.engine.qa.read(input) == before
+    }
+}
+
+test "failed final rename leaves no temporary export" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-export-rename")?
+        defer dir.close_quiet()
+        let (input, out) = (dir.join("source.mp4")?, dir.join("existing-directory.mp4")?)
+        source(input)
+        std.sys.Fs.create_dir(out)?
+        assert !nz.engine.qa.export_refusal(nz.engine.qa.project(input, 200_000)?, dir.join("cache")?, out, nz.engine.qa.quick()).is_empty()
+        assert nz.engine.qa.parts_in(dir.path())?.is_empty()
+    }
+}
+
+priv fn small_picture(path: str) needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.write_text(path, "P6\n2 2\n255\nabcdefghijkl")? }
+
+test "missing image fails exact render and export but preview survives" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-missing-image")?
+        defer dir.close_quiet()
+        let path = dir.join("deleted-image.ppm")?
+        small_picture(path)?
+        let p = nz.engine.qa.project(path, 100_000)?
+        p.canvas.width = 64
+        p.canvas.height = 64
+        std.sys.Fs.remove(path)?
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        assert (try r.render(p, 0, 64, 64, .Exact, false)) is .Err(e) && e.message.contains("deleted-image.ppm")
+        let _ = r.render(p, 0, 64, 64, .Ready, false)?
+        let failed = try nz.engine.qa.exported(p, dir.join("cache")?, dir.join("export.mp4")?, nz.engine.qa.quick())
+        assert failed is .Err(e) && e.message.contains("deleted-image.ppm")
+        assert std.sys.Fs.list(dir.path())?.is_empty()
+    }
+}
+
+test "export ignores missing unused muted and zero volume audio" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-unused-audio")?
+        defer dir.close_quiet()
+        let image = dir.join("image.ppm")?
+        small_picture(image)?
+        let p = nz.engine.qa.project(image, 100_000)?
+        p.canvas.width = 64
+        p.canvas.height = 64
+        for id in ["unused", "muted", "zero"] {
+            p.assets.push(nz.model.Asset { id: id.clone(), name: id.clone(), path: dir.join("$id.wav")?, kind: .Audio, duration_us: 100_000, has_audio: true, ..std.Default.default<nz.model.Asset>() })
+        }
+        let muted = nz.engine.qa.audio_track("muted", [nz.engine.qa.clip("muted", "muted", 0, 100_000)])
+        muted.muted = true
+        let zero = nz.engine.qa.audio_track("zero", [nz.engine.qa.clip("zero", "zero", 0, 100_000)])
+        zero.clips[0].edit_media { mut m => m.volume = 0.0 }
+        p.tracks.push(muted)
+        p.tracks.push(zero)
+        let (cache, out) = (dir.join("cache")?, dir.join("out.mp4")?)
+        let _ = nz.engine.qa.exported(p, cache, out, nz.engine.qa.quick())?
+        assert nz.engine.qa.read(out).len() > 0
+        assert !std.sys.Fs.exists("$cache/pcm")?
+        p.tracks[1].muted = false
+        p.tracks[1].hidden = true
+        assert nz.engine.qa.export_refusal(p, cache, out, nz.engine.qa.quick()).contains("muted.wav")
+    }
+}
+
+priv fn near(got: f64, want: f64) -> bool { (got - want).abs() < want * 0.05 + 1e-4 }
+
+/// The sound alone is the timeline as it plays: a WAV of 24-bit PCM at 48 kHz stereo exactly as long as the timeline, with the
+/// cut, each clip's volume and Match loudness, the music under it and nothing of a muted track.
+test "audio only export is the timeline sound with its edits" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-audio-only")?
+        defer dir.close_quiet()
+        let p = nz.model.Project.new("audio only")
+        p.canvas.width = 64
+        p.canvas.height = 64
+        // A voice whose first second is 440 Hz and second 660 Hz, so the cut shows in what plays after it.
+        two_tones(dir.join("voice.wav")?, 440, 660, "1")
+        sine(dir.join("music.wav")?, 880, "2")
+        sine(dir.join("muted.wav")?, 220, "2")
+        for id in ["voice", "music", "muted"] { p.assets.push(nz.engine.media.probe(dir.join("$id.wav")?, id)?) }
+        let voice = nz.engine.qa.audio_track("voice", [nz.engine.qa.clip("first", "voice", 0, 600_000), nz.engine.qa.clip("second", "voice", 600_000, 400_000)])
+        voice.clips[0].edit_media { mut m => m.volume = 0.5 }
+        // 0.6 s to 1.2 s of the voice is cut out; the rest plays at -16 LUFS.
+        voice.clips[1].edit_media { mut m =>
+            m.source_in_us = 1_200_000
+            m.normalize = true
+        }
+        let music = nz.engine.qa.audio_track("music", [nz.engine.qa.clip("under", "music", 0, 1_000_000)])
+        music.clips[0].edit_media { mut m => m.volume = 0.25 }
+        let silent = nz.engine.qa.audio_track("muted", [nz.engine.qa.clip("unheard", "muted", 0, 1_000_000)])
+        silent.muted = true
+        p.tracks = [voice, music, silent]
+        assert p.duration_us() == 1_000_000
+
+        let (out, cache) = (dir.join("sound.wav")?, dir.join("cache")?)
+        let _ = nz.engine.qa.exported(p, cache, out, .{ audio_only: true, ..nz.engine.qa.quick() })?
+        let info = nz.engine.qa.info(out)
+        let stream = nz.engine.qa.stream(info, "audio")
+        assert nz.engine.qa.text_at(info, ["format", "format_name"]) == "wav"
+        assert nz.engine.qa.text_at(stream, ["codec_name"]) == "pcm_s24le" && nz.engine.qa.text_at(stream, ["sample_rate"]) == "48000"
+        assert nz.engine.qa.at(stream, ["channels"]).as_u64() == .Some(2)
+        let sound = nz.engine.qa.sound(out, [], 2)
+        std.test.assert_msg(sound.len() == 96_000, "exactly the timeline's second of stereo samples")
+        // Sample for sample what the preview plays, to 24 bits.
+        let worst = off_playback(p, cache, 0, sound)
+        std.test.assert_msg(worst < 1e-6, "the file differs from playback by $worst")
+        // FFmpeg's sine is 1/8 of full scale.
+        std.test.assert_msg(near(tone(sound, 440.0, 0.1), 0.0625) && near(tone(sound, 880.0, 0.1), 0.03125), "volumes 0.5 and 0.25")
+        std.test.assert_msg(tone(sound, 660.0, 0.1) < 1e-3 && tone(sound, 220.0, 0.1) < 1e-3, "no 660 Hz before the cut, no muted track")
+        std.test.assert_msg(tone(sound, 660.0, 0.7) > 0.125 * 1.2, "Match loudness raises the voice towards -16 LUFS")
+        std.test.assert_msg(near(tone(sound, 880.0, 0.7), 0.03125), "the music plays on under the cut")
+        std.test.assert_msg(tone(sound, 440.0, 0.7) < 1e-3 && tone(sound, 220.0, 0.7) < 1e-3, "the cut 440 Hz and the muted track stay out")
+        assert nz.engine.qa.parts_in(dir.path())?.is_empty()
+    }
+}
+
+/// Voiced syllables at 3.3 per second in phrases of 2.2 s, each phrase opening with a plosive burst: speech's 19 dB between
+/// true peak and loudness, without needing a voice synthesiser.
+priv const SPEECH: str = r"(sin(2*PI*130*t)+0.7*sin(2*PI*260*t)+0.5*sin(2*PI*390*t)+0.35*sin(2*PI*700*t)+0.25*sin(2*PI*1100*t)+0.15*sin(2*PI*2500*t))*pow(max(0\,sin(2*PI*3.3*t))\,4)*between(mod(t\,3)\,0\,2.2)+4.5*exp(-150*mod(t\,3))*sin(2*PI*2200*t)"
+
+/// A talking head of `seconds`: a still picture, the speech-like sound through `level` (an FFmpeg audio filter) and quiet pink
+/// room tone. Sound stays float PCM, so only the export changes it.
+priv fn talking_head(path: str, seconds: u32, level: str) needs { std.sys.Process, std.test.Asserts } {
+    nz.engine.qa.ff([
+        "-f", "lavfi", "-i", "color=c=0x2b3a4a:s=108x192:r=30:d=$seconds", "-f", "lavfi", "-i", "aevalsrc=$SPEECH|$SPEECH:s=48000:d=$seconds",
+        "-f", "lavfi", "-i", "anoisesrc=color=pink:amplitude=0.004:seed=1:sample_rate=48000:duration=$seconds",
+        "-filter_complex", "[1:a]$level[s];[s][2:a]amix=inputs=2:normalize=0[a]", "-map", "0:v", "-map", "[a]", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+        "-c:a", "pcm_f32le",
+    ], path)
+}
+
+/// Integrated loudness (LUFS) and true peak (dBTP) as FFmpeg's EBU R128 meter reads the file.
+priv fn ebur128(path: str) -> (f64, f64) needs { std.sys.Process, std.test.Asserts } {
+    let log = nz.engine.qa.run("ffmpeg", ["-nostdin", "-hide_banner", "-i", path.clone(), "-vn", "-af", "ebur128=peak=true", "-f", "null", "-"]).stderr
+    let parts = std.text.split(log, "Summary:")
+    let summary = parts[parts.len() - 1].clone()
+    (reading(summary, "I:", "LUFS"), reading(summary, "Peak:", "dBFS"))
+}
+
+priv fn reading(summary: str, key: str, unit: str) -> f64 {
+    let after = std.text.split(summary, key)
+    if after.len() < 2 { return std.f64.MAX }
+    std.num.parse_f64(std.text.split(after[1], unit)[0].trim().clone()) ?? std.f64.MAX
+}
+
+/// Top-level MP4 boxes in file order.
+priv fn boxes(bytes: [u8]) -> Vec<str> {
+    let found: Vec<str> = []
+    let at: u64 = 0
+    while at + 8 <= bytes.len() {
+        let size = std.bytes.load_u32_be(bytes, at).to_u64()
+        let name: str = ""
+        for i in 4..8u64 { name.push_byte(bytes[at + i] & 127) }
+        found.push(name)
+        if size == 1 { size = std.bytes.load_u64_be(bytes, at + 8) } else if size == 0 { break }
+        at += std.num.max(size, 8)
+    }
+    found
+}
+
+/// x264 writes its settings into the stream; these are medium's, which veryfast (ref=1 subme=2 trellis=0) was not, and which
+/// keep the detail the platforms' own encode starts from.
+priv fn check_settings(bytes: [u8]) needs { std.test.Asserts } {
+    let mark = std.bytes.of_str("options: ")
+    let at: u64 = 0
+    while at + mark.len() < bytes.len() && bytes[at..at + mark.len()] != mark.view_of() { at += 1 }
+    let settings: str = ""
+    while at < bytes.len() && bytes[at] != 0 {
+        settings.push_byte(bytes[at] & 127)
+        at += 1
+    }
+    let all = std.text.split(settings, " ")
+    for option in ["ref=3", "subme=7", "trellis=1"] { std.test.assert_msg(all.contains(option), "$option missing from x264 settings: $settings") }
+}
+
+@timeout(ms: 180000)
+test "reels preset writes the platform format at minus 14 lufs" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-reels")?
+        defer dir.close_quiet()
+        // Quiet speech near -26 LUFS whose plosives peak 19 dB above it, and a loud, clipped mix near -6 LUFS with peaks over 0
+        // dBTP that must come down.
+        for (name, level, source_lufs) in [("quiet", "volume=0.1", -26.0f64), ("loud", "volume=3,asoftclip=type=tanh", -6.0)] {
+            let (input, out) = (dir.join("$name.mkv")?, dir.join("$name-reel.mp4")?)
+            talking_head(input, 6, level)
+            std.test.assert_msg((ebur128(input).0 - source_lufs).abs() < 1.0, "$name source")
+            let phases: Vec<nz.engine.export.ExportPhase> = []
+            let options = nz.engine.export.ExportOptions { delivery: .Some(.Reels), replace_existing: true }
+            let _ = nz.engine.export.export(nz.engine.qa.project(input, 6_000_000)?, dir.join("cache")?, out, options, std.sync.Atomic.new(false), { p =>
+                if phases.is_empty() || phases[phases.len() - 1] != p.phase { phases.push(p.phase) }
+            })?
+            assert phases == [.Loudness, .Rendering]
+            let info = nz.engine.qa.info(out)
+            let (video, audio) = (nz.engine.qa.stream(info, "video"), nz.engine.qa.stream(info, "audio"))
+            for (key, want) in [
+                ("codec_name", "h264"), ("profile", "High"), ("r_frame_rate", "30/1"), ("avg_frame_rate", "30/1"), ("pix_fmt", "yuv420p"), ("color_space", "bt709"),
+                ("color_transfer", "bt709"), ("color_primaries", "bt709"), ("color_range", "tv"),
+            ] { std.test.assert_eq_str("$name $key", nz.engine.qa.text_at(video, [key.clone()]), want) }
+            assert nz.engine.qa.at(video, ["width"]).as_u64() == .Some(1080) && nz.engine.qa.at(video, ["height"]).as_u64() == .Some(1920)
+            assert nz.engine.qa.text_at(audio, ["codec_name"]) == "aac" && nz.engine.qa.text_at(audio, ["sample_rate"]) == "48000" && nz.engine.qa.at(audio, ["channels"]).as_u64() == .Some(2)
+            let bytes = nz.engine.qa.read(out)
+            check_settings(bytes)
+            let order = boxes(bytes)
+            std.test.assert_msg((order.find_index({ b => b == "moov" }) ?? 99) < (order.find_index({ b => b == "mdat" }) ?? 0), "moov must come first so playback starts at once")
+            for stream in [video, audio] { assert (nz.engine.qa.seconds_at(stream, ["duration"]) - 6.0).abs() <= 1024.0 / 48000.0 + 0.001 }
+            let (lufs, peak) = ebur128(out)
+            std.test.assert_msg((lufs + 14.0).abs() <= 1.0 && peak <= -1.0, "$name: $lufs LUFS, $peak dBTP")
+        }
+    }
+}
+
+/// Without a preset the levels stay the project's, but an overdriven recording or a mix over full scale does not leave the file
+/// over it.
+@timeout(ms: 120000)
+test "an export without a preset keeps the levels and holds the peaks" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-plain-peaks")?
+        defer dir.close_quiet()
+        for (name, level, most_lower) in [("quiet", "volume=0.1", 0.2f64), ("loud", "volume=3,asoftclip=type=tanh", 2.0)] {
+            let (input, out) = (dir.join("$name.mkv")?, dir.join("$name.mp4")?)
+            talking_head(input, 4, level)
+            let _ = nz.engine.qa.exported(nz.engine.qa.project(input, 4_000_000)?, dir.join("cache")?, out, nz.engine.qa.quick())?
+            let ((was, _), (lufs, peak)) = (ebur128(input), ebur128(out))
+            std.test.assert_msg(was - lufs >= -0.2 && was - lufs <= most_lower && peak < 0.0, "$name: $was LUFS became $lufs LUFS, $peak dBTP")
+        }
+    }
+}
+
+@timeout(ms: 180000)
+test "reels loudness passes stop within a second of cancel" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-reels-cancel")?
+        defer dir.close_quiet()
+        let (input, out) = (dir.join("long.mkv")?, dir.join("destination.mp4")?)
+        // A minute of speech, which needs the limiter and so several levelling passes.
+        talking_head(input, 60, "volume=0.1")
+        std.sys.write_text(out, "existing destination")?
+        let cancel = std.sync.Atomic.new(false)
+        let asked: u64 = 0
+        let seen: Vec<f32> = []
+        let rendering = false
+        let options = nz.engine.export.ExportOptions { delivery: .Some(.Reels), replace_existing: true }
+        let done = try nz.engine.export.export(nz.engine.qa.project(input, 60_000_000)?, dir.join("cache")?, out, options, cancel, { p =>
+            seen.push(p.fraction)
+            rendering = rendering || !(p.phase is .Loudness)
+            // A pass reports every second of sound: stop in the middle of the second pass, the first one through the limiter.
+            if seen.len() == 90 {
+                cancel.store(true, .Relaxed)
+                asked = std.sys.Clock.now()
+            }
+        })
+        let took = (std.sys.Clock.now() - asked) / 1_000_000
+        assert done is .Err(e) && e.full().starts_with("CANCELLED")
+        std.test.assert_msg(seen.len() == 90, "the pass went on after the request: ${seen.len()} reports")
+        std.test.assert_msg(took < 1000, "stopping took $took ms")
+        std.test.assert_msg(!rendering, "rendering started")
+        for i in 1..seen.len() { std.test.assert_msg(seen[i - 1] <= seen[i], "progress went back") }
+        assert std.sys.Fs.read_text(out)? == "existing destination"
+        assert nz.engine.qa.parts_in(dir.path())?.is_empty()
+    }
+}
+
+/// The loudness meter reads what FFmpeg's EBU R128 meter reads: K-weighting, gating and the oversampled true peak on noise,
+/// speech-like sound, clipped sound and low and high tones.
+@timeout(ms: 120000)
+test "meter agrees with ffmpeg ebur128" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-reels-meter")?
+        defer dir.close_quiet()
+        for (name, graph) in [
+            ("pink", "anoisesrc=color=pink:amplitude=0.3:seed=7:sample_rate=48000:duration=10"),
+            ("speech", "aevalsrc=0.1*($SPEECH)|0.1*($SPEECH):s=48000:d=10"),
+            ("clipped", "aevalsrc=3*($SPEECH):s=48000:d=10,asoftclip=type=tanh"),
+            ("tones", r"aevalsrc=0.3*sin(2*PI*40*t)+0.1*sin(2*PI*4000*t)*lt(t\,5)|0.2*sin(2*PI*15000*t+1):s=48000:d=10"),
+        ] {
+            let path = dir.join("$name.wav")?
+            nz.engine.qa.ff(["-f", "lavfi", "-i", graph.clone(), "-ac", "2", "-c:a", "pcm_f32le"], path)
+            let (lufs, peak) = ebur128(path)
+            let meter = nz.engine.loudness.Meter.new()
+            meter.push(nz.engine.qa.sound(path, [], 2))
+            let ours = nz.engine.loudness.Meter.finish(move meter)
+            // FFmpeg prints one decimal.
+            std.test.assert_msg(((ours.integrated ?? 0.0) - lufs).abs() <= 0.1, "$name: ${ours.integrated ?? 0.0} LUFS, FFmpeg $lufs")
+            std.test.assert_msg((ours.true_peak_db() - peak).abs() <= 0.3, "$name: ${ours.true_peak_db()} dBTP, FFmpeg $peak")
+        }
+    }
+}
+
+@timeout(ms: 120000)
+test "hevc export is tagged hvc1 and its bit rate follows the quality" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-export-hevc")?
+        defer dir.close_quiet()
+        let src = dir.join("src.mp4")?
+        nz.engine.qa.ff(["-f", "lavfi", "-i", "testsrc2=s=640x360:r=30:d=2", "-c:v", "libx264", "-crf", "8", "-pix_fmt", "yuv420p"], src)
+        let p = nz.engine.qa.project(src, 2_000_000)?
+        let (w, h) = nz.engine.export.export_size(p, .{})?
+        if !nz.engine.export.hardware_hevc((w, h, p.canvas.fps)) { return }
+        let last: u64 = 0
+        for quality in [nz.engine.export.Quality.Small, .Recommended, .High] {
+            let out = dir.join("${quality.crf()}.mp4")?
+            let _ = nz.engine.qa.exported(p, dir.join("cache")?, out, .{ crf: quality.crf(), codec: .Hevc, encoder: .Hardware, ..nz.engine.qa.quick() })?
+            let video = nz.engine.qa.stream(nz.engine.qa.info(out), "video")
+            assert nz.engine.qa.text_at(video, ["codec_name"]) == "hevc" && nz.engine.qa.text_at(video, ["codec_tag_string"]) == "hvc1"
+            let rate = std.text.parse_u64(nz.engine.qa.text_at(video, ["bit_rate"]))?
+            std.test.assert_msg(rate > last, "$quality is $rate b/s after $last")
+            last = rate
+        }
+    }
+}
+
+/// A file for another editor to lay over its own video: see-through where no clip covers the canvas, and the colour of a half
+/// see-through clip as it is, not darkened by what is behind it.
+@timeout(ms: 120000)
+test "prores 4444 leaves the canvas background out" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-export-transparent")?
+        defer dir.close_quiet()
+        let src = dir.join("src.mp4")?
+        nz.engine.qa.ff(["-f", "lavfi", "-i", "color=0xc86432:s=320x320:r=30:d=0.5", "-c:v", "libx264", "-crf", "4"], src)
+        let p = nz.engine.qa.project(src, 500_000)?
+        p.canvas.background = "#ff0000"
+        p.canvas.background_blur = 0.5
+        p.tracks[0].clips[0].edit_media { mut m =>
+            m.transform.scale = 0.5
+            m.transform.opacity = 0.5
+        }
+        for encoder in [nz.engine.encoder.EncoderChoice.Software, .Auto] {
+            let out = dir.join("$encoder.mov")?
+            let _ = nz.engine.qa.exported(p, dir.join("cache")?, out, .{ codec: .Prores4444, encoder, ..nz.engine.qa.quick() })?
+            let frame = nz.engine.qa.raw(out, ["-frames:v", "1"])
+            for c in 0..4u64 {
+                std.test.assert_msg(frame[(20 * 320 + 20) * 4 + c] == 0, "$encoder: nothing covers the corner")
+                let (got, want) = (frame[(160 * 320 + 160) * 4 + c].to_i32(), [200i32, 100, 50, 128][c])
+                std.test.assert_msg((got - want).abs() <= 5, "$encoder: the clip's own colour at half opacity has $want, not $got")
+            }
+        }
+    }
+}

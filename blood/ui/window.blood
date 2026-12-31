@@ -1,0 +1,7 @@
+namespace nz.ui.window
+
+/// The window names the open project, as the window switcher shows it; the home screen names the app.
+pub fn title(project: Option<str>) -> str { if project is .Some(name) { "$name — Nuzky" } else { "Nuzky" } }
+
+/// Where the top bar's content starts: after the system's window buttons, which sit in it on macOS and hide in full screen.
+pub fn bar_start(full_screen: bool, edge: f32) -> f32 { if nz.ui.system.mac() && !full_screen { 92.0 } else { edge } }

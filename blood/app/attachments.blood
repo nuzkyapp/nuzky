@@ -1,0 +1,117 @@
+/// Files a person gives the agent.
+namespace nz.app.attachments
+
+/// What an attachment shows.
+@derive(nz.serde.Serde, Copy, Eq, Show) pub enum AttachmentKind { Image, Video }
+
+/// A picture or video attached to a message, by its file.
+@derive(nz.serde.Serde, Eq, Show) pub struct Attachment {
+    pub path: str
+    pub kind: AttachmentKind
+    pub name: str
+    /// A small PNG data URL the panel shows.
+    pub preview: Option<str>
+}
+
+/// About what the models look at closely; a larger picture only costs more of the user's plan.
+priv const MODEL_SIDE: u32 = 1568
+
+/// What reading an attached picture takes.
+pub bundle Preparing = { nz.engine.media.Probing, nz.engine.media.Reading, std.sys.Clock, std.sys.Random }
+
+priv const PREVIEW_HEIGHT: f32 = 128.0
+/// The longest extension a pasted file keeps.
+priv const LONGEST_EXTENSION: u64 = 8
+
+priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+/// The file at `path` as an attachment called `name`, once Nuzky can read its picture.
+priv fn attach(cache: str, path: str, move name: str) -> Attachment needs { Preparing } fails { nz.model.Error } {
+    let asset = nz.engine.media.probe(path, "") catch { _ => fail failed("$name isn't a picture or video Nuzky can read.") }
+    let kind = match asset.kind {
+        .Image => AttachmentKind.Image
+        .Video => AttachmentKind.Video
+        .Audio => fail failed("$name has no picture. Attach a picture or a video.")
+    }
+    let preview = match try nz.app.thumbs.picture(cache, asset, PREVIEW_HEIGHT) {
+        .Ok(preview) => preview
+        .Err(e) => {
+            std.Log.warn("No preview of the attachment $path: ${e.full()}")
+            Option<str>.None
+        }
+    }
+    Attachment { path: path.clone(), kind, name, preview }
+}
+
+/// A file the user chose, named by its file name.
+pub fn attach_file(cache: str, path: str) -> Attachment needs { Preparing } fails { nz.model.Error } {
+    attach(cache, path, (nz.engine.files.file_name(path) ?? path).to_owned())?
+}
+
+/// What the user pasted, kept in Nuzky's data under `data_dir` since the clipboard has no file to point at, and removed again
+/// when it is not a picture or video Nuzky can read. `name` is its file name, if it has one.
+pub fn attach_pasted(data_dir: str, cache: str, name: Option<str>, bytes: [u8]) -> Attachment needs { Preparing } fails { nz.model.Error } {
+    let name = if name is .Some(given) && !nz.unicode.trim(given).is_empty() { given.clone() } else { "Pasted image.png" }
+    let folder = nz.engine.files.join(data_dir, "attachments")
+    std.sys.Fs.make_dir_all(folder) catch { e => fail nz.session.files.io(e) }
+    let path = nz.engine.files.join(folder, "${uuid()}.${extension_of(name)}")
+    nz.engine.files.write(path, bytes) catch {
+        e => {
+            nz.engine.files.discard(path)
+            fail nz.session.files.io(e)
+        }
+    }
+    match try attach(cache, path, name) {
+        .Ok(attached) => attached
+        .Err(e) => {
+            nz.engine.files.discard(path)
+            fail e
+        }
+    }
+}
+
+priv fn uuid() -> str needs { std.sys.Random } {
+    let made: Option<std.Uuid> = try std.Uuid.v4()
+    assert made.is_some()
+    (made ?? std.Uuid.nil()).text()
+}
+
+/// FFmpeg tells the format by the content; the extension only names the file.
+priv fn extension_of(name: str) -> str {
+    let .Some(extension) = nz.engine.files.extension(name) else { return "png" }
+    if extension.len() > LONGEST_EXTENSION { return "png" }
+    for i in 0..extension.len() { if !std.text.is_ascii_alnum(extension.byte(i)) { return "png" } }
+    std.text.lower(extension)
+}
+
+/// The picture as the agent gets it: a JPEG no larger than the models look at, turned the way Nuzky shows it, in the cache
+/// under the file it was made from, so sending it again reuses it.
+pub fn model_image(cache: str, path: str) -> str needs { Preparing } fails { nz.model.Error } {
+    try { made(cache, path)? } catch {
+        nz.engine.Error { message, causes, .. } => fail nz.model.Error { message, causes }
+        std.sys.IoError { path: at, kind } => fail nz.session.files.io(.{ path: at, kind })
+    }
+}
+
+priv fn made(cache: str, path: str) -> str needs { Preparing } fails { nz.engine.Error, std.sys.IoError } {
+    let meta = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+    let hash = nz.session.hash.FNV_OFFSET
+    nz.session.hash.hash_bytes(mut hash, path)
+    let numbers: Vec<u8> = []
+    numbers.push_u64_le(meta.len)
+    numbers.push_u64_le(meta.modified.ns.to_u64())
+    numbers.push_u64_le(0)
+    nz.session.hash.hash_bytes(mut hash, numbers)
+    let folder = nz.engine.files.join(cache, "attachments")
+    let out = nz.engine.files.join(folder, "${std.text.fmt_hex_u64(hash, 16)}.jpg")
+    let kept: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(out))
+    if kept is .Some(file) && file.kind is .File { return out }
+    let asset = nz.engine.media.probe(path, "")?
+    let .Some((rgba, width, height)) = nz.app.thumbs.frame(cache, asset, std.num.max(asset.height, 1).to_f32(), MODEL_SIDE)? else {
+        fail nz.engine.Error.new("No picture")
+    }
+    let bytes = nz.engine.thumbnail.encode_rgba(rgba, width, height, .Jpeg)?
+    std.sys.Fs.make_dir_all(folder)?
+    nz.engine.replace.write_whole(out, bytes)?
+    out
+}

@@ -1,0 +1,25 @@
+/// FFmpeg, from 7.1 on, behind a small C layer. The headers and libraries are in `vendor/`, outside git, which
+/// `scripts/blood-deps.sh ff` fetches.
+Package {
+    name: "nz.ff"
+    version: "0.1.0"
+    caps: []
+    test_caps: [.Env, .Fs, .Process, .Scheduler, .Stdio]
+    ffi: Ffi {
+        symbols: [
+            "nz_ff_*",
+            "av_cpu_count", "av_frame_alloc", "av_frame_copy_props", "av_frame_is_writable", "av_frame_ref", "av_get_pix_fmt", "av_get_pix_fmt_name",
+            "av_get_sample_fmt", "av_get_sample_fmt_name", "av_hwframe_transfer_data", "av_image_get_linesize", "av_packet_alloc", "av_packet_unref", "av_read_frame",
+            "av_write_trailer", "avcodec_flush_buffers", "avcodec_get_name", "avcodec_profile_name", "avcodec_receive_frame",
+            "avcodec_receive_packet", "avcodec_send_frame", "avcodec_send_packet", "avformat_seek_file", "swr_get_delay",
+            "sws_alloc_context", "sws_freeContext", "sws_scale_frame",
+        ]
+        common: Link {
+            c_sources: ["native/ff.c"]
+            include_dirs: ["vendor/include"]
+            c_flags: ["-std=c23"]
+            libs: ["avformat", "avcodec", "swscale", "swresample", "avutil"]
+            lib_dirs: ["vendor/lib"]
+        }
+    }
+}

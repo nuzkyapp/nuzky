@@ -1,0 +1,110 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct Import {
+    pub run_id: str
+    pub paths: Vec<str>
+    pub request_id: Option<str>
+}
+
+namespace nz.mcp.tools.import_media
+
+const ABOUT: str = "Probe existing local file paths and add assets through the owning run. Relative paths resolve beside the project. Optional request_id: reuse it with the same paths after a save failure to finish the original import without adding the assets twice. Returns asset_ids, and without_sound [{asset_id, reason}] for videos added without sound because Nuzky cannot play theirs; tell the user the reason. Follow with addClip edits to place them in the video, or put an image such as a logo on a cover with setThumbnail overlays, which leaves the video as it is. No uploads, downloads or automatic insertion. For a picture on the web, use import_web_image."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "paths": {
+   "items": {
+    "type": "string"
+   },
+   "type": "array"
+  },
+  "request_id": {
+   "description": "Reuse this id with the same paths to retry a failed save without importing twice.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "run_id": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "run_id",
+  "paths"
+ ],
+ "type": "object"
+}"##
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.Import, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    if args.paths.is_empty() { fail nz.mcp.failed("INVALID_ARGUMENTS: no paths to import") }
+    let request_id = args.request_id.clone() ?? nz.model.edit.Ids.new_id()
+    let asked = nz.mcp.json.texts(args.paths)
+    let known = b.prepared("import_media", args.run_id, request_id, asked, "different paths")?
+    let prepared = if known is .Some(known) { known.clone() } else {
+        let assets = read(b, args.paths)?
+        let made = nz.mcp.Prepared {
+            tool: "import_media",
+            run_id: args.run_id.clone(),
+            request_id,
+            asked,
+            asset_id: "",
+            edits: [.AddAssets { assets }],
+            expect: state.unchanged(),
+        }
+        b.keep_prepared(made)
+        made
+    }
+    let (ids, silent): (Vec<str>, Vec<nz.serde.Value>) = ([], [])
+    if prepared.edits[0] is .AddAssets { assets } {
+        for a in assets {
+            ids.push(a.id.clone())
+            if a.kind is .Video && !a.has_audio && (nz.engine.media.unplayable_sound(a.path) ?? .None) is .Some(reason) {
+                silent.push(nz.mcp.json.object([("asset_id", nz.mcp.json.text(a.id)), ("reason", nz.mcp.json.text(reason))]))
+            }
+        }
+    }
+    let result = b.apply_prepared_call(prepared)?
+    nz.mcp.json.object([
+        ("revision", nz.mcp.json.count(result.stamp.revision)),
+        ("asset_ids", nz.mcp.json.texts(ids)),
+        ("without_sound", nz.serde.Value.List(silent)),
+    ])
+}
+
+priv fn read(b: nz.mcp.Backend, paths: [str]) -> Vec<nz.model.Asset> needs { nz.mcp.Host } fails { nz.model.Error } {
+    let assets: Vec<nz.model.Asset> = []
+    for given in paths {
+        let path = b.resolve(given)
+        nz.mcp.ensure_file(path)?
+        let real = nz.sys.Machine.real_path(path) catch { e => fail resolving(e) }
+        let file = kept(real)?
+        assets.push(nz.engine.media.probe(file, nz.model.edit.Ids.new_id()) catch { e => fail nz.mcp.videos.of_engine(e) })
+    }
+    nz.session.network.allow_picked(assets)?
+    assets
+}
+
+priv fn resolving(e: std.sys.IoError) -> nz.model.Error { nz.mcp.io(e).context("Resolving media path") }
+
+/// An image Codex generated, copied into Nuzky's own folder, since a project should not depend on Codex's home; any other
+/// file as it is. Codex saves them as `<its home>/generated_images/<thread>/<call>.png`, and the agent that imports one may
+/// use another home than this process knows, so the path's shape tells.
+priv fn kept(path: str) -> str needs { nz.mcp.Host } fails { nz.model.Error } {
+    let folder = nz.mcp.parent(path) ?? ""
+    let above = nz.mcp.parent(folder) ?? ""
+    if nz.mcp.file_name(above) != .Some("generated_images") || !path.ends_with(".png") { return path.clone() }
+    let (.Some(file), .Some(thread)) = (nz.mcp.file_name(path), nz.mcp.file_name(folder)) else { return path.clone() }
+    let bytes = std.sys.Fs.read(path) catch { e => fail nz.mcp.io(e).context("Reading the generated image") }
+    let home = nz.mcp.join(nz.mcp.join(nz.mcp.sounds.data_dir(), "generated-images"), thread)
+    let copy = nz.mcp.join(home, file)
+    // Another image under the same names keeps the copy a project may already use.
+    if nz.mcp.is_file(copy) && !nz.mcp.sounds.holds(copy, bytes) { copy = nz.mcp.join(home, "${nz.model.edit.Ids.new_id()}-$file") }
+    if !nz.mcp.is_file(copy) { nz.mcp.sounds.publish_bytes(copy, bytes)? }
+    nz.sys.Machine.real_path(copy) catch { e => fail resolving(e) }
+}

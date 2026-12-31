@@ -1,0 +1,442 @@
+/// The flows `plugins.py`, `plugins_gallery.py` and `gallery_looks.py` of `tests/e2e` over the stand-in backend, as far as the
+/// Plugins tab, the gallery, its looks in the tabs and the runs of plugins go. What the inspector shows of a plugin belongs to
+/// its own screens.
+namespace nz.ui.plugins_tests
+
+bundle Seen = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None }
+
+fn ids() -> std.sync.Atomic<u64> { std.sync.Atomic.new(1u64) }
+
+fn open(move b: nz.ui.rig.Backend, tab: nz.ui.Tab) -> nz.ui.rig.Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let t = nz.ui.rig.over(move b)
+    t.say(.Do(.Page { page: .Editor }))
+    t.say(.Do(.OpenLibrary { tab }))
+    t
+}
+
+fn plugin(id: str, name: str, description: str) -> nz.mcp.plugins.Plugin { nz.ui.rig.plugin(id, name, description, []) }
+
+fn broken(id: str, why: str) -> nz.mcp.plugins.Plugin { nz.mcp.plugins.Plugin { status: "broken", error: .Some(why.clone()), manifest: .None, runs: false, ..plugin(id, "", "") } }
+
+fn entry(id: str, name: str, state: nz.mcp.plugin_gallery.State, looks: Vec<nz.mcp.plugin_gallery.Look>) -> nz.mcp.plugin_gallery.Entry {
+    nz.mcp.plugin_gallery.Entry { id: id.clone(), key: "key-$id", name: name.clone(), description: "What $name does", version: "1.0.0", author: "Ann Example", license: "GPL-3.0-or-later", only_looks: !looks.is_empty(), looks: looks.clone(), summary: [], files: [], size: 3000, state, installed_version: .None }
+}
+
+fn look(id: str, name: str, kind: nz.engine.plugin_effects.EffectKind) -> nz.mcp.plugin_gallery.Look { nz.mcp.plugin_gallery.Look { id: id.clone(), name: name.clone(), kind, preview: true } }
+
+fn looks() -> Vec<nz.mcp.plugin_gallery.Entry> {
+    [entry("rain", "Rain on glass", .Available, [look("rain", "Rain on glass", .Effect)]), entry("tear", "Paper tear", .Available, [look("tear", "Paper tear", .Transition)]), entry("dusk", "Dusk", .Available, [look("dusk", "Dusk", .Color)])]
+}
+
+/// Two frames of 320 by 180, one under the other: red, then blue.
+fn sheet() -> nz.app.api.Picture {
+    let rgba: Vec<u8> = []
+    for i in 0..320u64 * 360 { rgba.push(if i < 320 * 180 { 220 } else { 20 }); rgba.push(20); rgba.push(if i < 320 * 180 { 20 } else { 220 }); rgba.push(255) }
+    nz.app.api.Picture { width: 320, height: 360, rgba }
+}
+
+fn said(t: nz.ui.rig.Test, start: str) -> bool { for x in t.toasts() { if x.starts_with(start) { return true } }; false }
+fn asked(t: nz.ui.rig.Test) -> u64 { t.backend.count({ r => r is .GalleryPlugins { refresh: true } }) }
+fn effects(t: nz.ui.rig.Test, id: str) -> Vec<str> { if t.backend.project.project.clip(id) is .Some(c) { [x.effect.clone() for x in c.effects] } else { [] } }
+fn cards(t: nz.ui.rig.Test) -> u64 { let n: u64 = 0; for k in t.backend.project.project.tracks { for c in k.clips { if c.content is .Text(x) && x.text == "Title card" { n += 1 } } }; n }
+fn runs(t: nz.ui.rig.Test) -> Vec<str> { let out: Vec<str> = []; for r in t.backend.requests() { if r is .RunPlugin { id, .. } { out.push(id.clone()) } }; out }
+
+@timeout(ms: 300000)
+test "plugins: the list says which cannot load and why, changes with the folder, and Move to Trash takes one out" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        let half = nz.ui.rig.plugin("half", "Half broken", "Two looks", [nz.engine.plugin_effects.EffectDef { id: "odd", name: "Odd", kind: .Effect, params: [] }])
+        half.effects[0].error = .Some("PLUGIN_EFFECT: odd.wgsl:3: unknown name")
+        b.plugins = [broken("broken", "PLUGIN_BROKEN: plugin.json: expected a key"), half, broken("newer", "PLUGIN_API_NEWER: needs a newer Nuzky"), plugin("remove-short-clips", "Remove short clips", "Removes clips shorter than you say")]
+        let t = open(move b, .Media)
+        defer t.close()
+        t.click("tab-plugins")?
+        let bad = t.d.text("plugin-row-broken")
+        assert bad.contains("Broken") && bad.contains("Can’t load: plugin.json: expected a key") && !bad.contains("PLUGIN_") && t.d.shows("fix-broken")
+        assert t.d.text("plugin-row-half").contains("Can’t draw Odd") && t.d.shows("fix-half") && !t.d.shows("fix-newer")
+        t.click("fix-broken")?
+        assert t.d.shows("ai-field")
+        t.say(.Do(.OpenLibrary { tab: .Plugins }))
+        t.click("plugin-remove-short-clips")?
+        assert t.d.state.screens.plugins.open == .Some("remove-short-clips") && t.d.on("plugin-list/plugin-remove-short-clips")?.on == .Some(true)
+
+        t.backend.plugins[3] = plugin("remove-short-clips", "Updated short clips", "")
+        t.backend.send(.PluginsChanged)
+        t.settle()
+        assert t.d.text("plugin-row-remove-short-clips").contains("Updated short clips") && t.d.state.screens.plugins.open is .Some(_)
+        t.d.hover("plugin-row-broken")?
+        t.click("more-broken")?
+        assert t.d.names(.MenuItem) == ["Change with AI", "Show in folder", "Move to Trash"]
+        t.d.click_named(.MenuItem, "Move to Trash")?
+        t.settle()
+        assert !t.d.shows("plugin-broken") && said(t, "Moved “Broken” to the Trash.")
+        t.click("more-remove-short-clips")?
+        t.d.click_named(.MenuItem, "Show in folder")?
+        t.settle()
+        assert t.backend.last({ r => r is .ShowPluginFolder { .. } }) is .Some(r) && r is .ShowPluginFolder { id } && id == .Some("remove-short-clips")
+        t.click("tab-media")?
+        assert t.d.state.screens.plugins.open is .None && t.backend.count({ r => r is .CancelPluginPreview }) == 1
+    }
+}
+
+fn panel() -> nz.mcp.plugins.Plugin {
+    let p = plugin("title-tools", "Title tools", "Names the project after one of its texts, or marks it.")
+    let text = r#"{"nuzkyPlugin":2,"id":"title-tools","name":"Title tools","version":"1.0.0","description":"Names","actions":[{"id":"name","label":"Name after text"},{"id":"mark","label":"Mark project"}],"needs":[],"inputs":[{"type":"choice","id":"text","label":"Text","options":"dynamic"},{"type":"toggle","id":"custom","label":"Own ending","default":false},{"type":"text","id":"ending","label":"Ending","default":"!","when":{"input":"custom","equals":true}},{"type":"multi","id":"marks","label":"Marks","default":["star"],"options":[{"value":"star","label":"Star"},{"value":"dot","label":"Dot"}]},{"type":"number","id":"long","label":"Long","min":1,"max":9,"step":1,"default":3}]}"#
+    p.manifest = .Some(std.json.decode<nz.mcp.plugins.Manifest>(text) catch { bad => { let _ = dbg(nz.serde.message(bad, text)); return p } })
+    p
+}
+
+fn previews(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    match r {
+        .PreviewPlugin { .. } => .Some(.Answer(.PreviewPlugin(nz.serde.parse(r#"{"project":null,"error":null,"items":{"text":[{"value":"w1","label":"<img src=x>"}]},"tools":["build_captions","apply_zooms"]}"#) catch { std.json.Bad { .. } => return .None })))
+        .RunPlugin { .. } => .Some(.Fail("PLUGIN_FAILED: plugin.js:3:1: Error: the upload failed"))
+        _ => .None
+    }
+}
+
+fn values(t: nz.ui.rig.Test) -> str { std.json.encode(nz.ui.plugins.values_of(t.d.state, t.backend.plugins[0])) }
+fn number(n: f64) -> Box<nz.serde.Value> { Box.new(nz.serde.Value.Float(n)) }
+fn text(s: str) -> Box<nz.serde.Value> { Box.new(nz.serde.Value.Text(s.clone())) }
+
+@timeout(ms: 300000)
+test "plugin_panel: values fit what the plugin takes, its rows belong to the project, and a run says what it did or why not" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.plugins = [panel()]
+        b.on(previews)
+        b.on({ r => if r is .PreviewPlugin { .. } { .Some(.Hold) } else { .None } })
+        let t = open(move b, .Plugins)
+        defer t.close()
+        t.click("plugin-title-tools")?
+        assert values(t) == r#"{"custom":false,"ending":"!","long":3.0,"marks":["star"],"text":""}"#
+        assert nz.ui.plugins.shown_inputs(t.backend.plugins[0], nz.ui.plugins.values_of(t.d.state, t.backend.plugins[0])) == ["text", "custom", "marks", "long"]
+        t.say(nz.ui.plugins.me(.SetValue { id: "title-tools", input: "text", value: text("w1") }))
+        t.say(nz.ui.plugins.me(.SetValue { id: "title-tools", input: "long", value: number(12.0) }))
+        t.say(nz.ui.plugins.me(.SetValue { id: "title-tools", input: "custom", value: Box.new(nz.serde.Value.Bool(true)) }))
+        assert values(t).contains("\"text\":\"\"") && values(t).contains("\"long\":3.0")
+        assert nz.ui.plugins.shown_inputs(t.backend.plugins[0], nz.ui.plugins.values_of(t.d.state, t.backend.plugins[0])).contains("ending")
+        t.backend.off()
+        t.say(nz.ui.plugins.me(.Preview { id: "title-tools", key: "one" }))
+        assert nz.ui.plugins.rows_of(t.d.state, "title-tools", "text") is .Some(rows) && rows.len() == 1 && rows[0].label == "<img src=x>"
+        assert values(t).contains("\"text\":\"w1\"") && t.d.state.screens.plugins.preview is .Some(p) && nz.ui.plugins.tools_line(p.tools, false) == .Some("Adds captions and zooms")
+
+        t.say(nz.ui.plugins.me(.Press { id: "title-tools", action: .Some("mark") }))
+        assert t.backend.last({ r => r is .RunPlugin { .. } }) is .Some(r) && r is .RunPlugin { action, values: given, .. } && action == .Some("mark") && given.text("text") == .Some("w1")
+        assert said(t, "Title tools failed: the upload failed. Nothing changed.") && t.d.state.screens.plugins.running is .None
+        t.d.click_named(.Button, "Copy error")?
+        assert t.d.copied() == "PLUGIN_FAILED: plugin.js:3:1: Error: the upload failed"
+
+        t.backend.run = .Some("Agent")
+        t.backend.send(.RunChanged { label: .Some("Agent") })
+        t.settle()
+        let before = runs(t).len()
+        t.say(nz.ui.plugins.me(.Press { id: "title-tools", action: .None }))
+        assert runs(t).len() == before
+        t.backend.run = .None
+        t.backend.send(.RunChanged { label: .None })
+        t.settle()
+
+        t.backend.epoch = "epoch-2"
+        let snap = t.backend.snapshot([], .None)
+        t.d.state.open_project(snap)
+        t.settle()
+        assert values(t).contains("\"text\":\"\"") && t.d.state.screens.plugins.open is .None && nz.ui.plugins.rows_of(t.d.state, "title-tools", "text") is .None
+    }
+}
+
+fn full() -> nz.mcp.plugins.Plugin {
+    let p = plugin("export-xml", "Export XML", "Writes the timeline")
+    if p.manifest is .Some(m) { let own = m.clone(); own.full_access = true; own.actions = [nz.mcp.plugins.Action { id: "save", label: "Export XML", ask: .Some(nz.mcp.plugins.Ask { kind: .Save, extensions: ["xml"], name: .Some("{project}.xml") }) }]; p.manifest = .Some(own) }
+    p.access_key = .Some("k1")
+    p
+}
+
+fn saves(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    match r {
+        .PickSavePath { .. } => .Some(.Answer(.PickSavePath(.Some("/films/timeline"))))
+        .RunPlugin { .. } => .Some(.Answer(.RunPlugin(nz.mcp.json.object([("snapshot", nz.serde.Value.Null), ("message", nz.serde.Value.Text("Saved timeline.xml."))]))))
+        _ => .None
+    }
+}
+
+@timeout(ms: 300000)
+test "plugin_full_access: allowing sends the version shown, a button asks for its file, and a failure says only the project is unchanged" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.plugins = [full()]
+        b.on(saves)
+        let t = open(move b, .Plugins)
+        defer t.close()
+        t.say(nz.ui.plugins.me(.Allow { id: "export-xml" }))
+        assert t.backend.last({ r => r is .AllowPluginAccess { .. } }) is .Some(r) && r is .AllowPluginAccess { key, .. } && key == "k1"
+        let revision = t.backend.revision
+        t.say(nz.ui.plugins.me(.Press { id: "export-xml", action: .Some("save") }))
+        assert t.backend.last({ r => r is .PickSavePath { .. } }) is .Some(r) && r is .PickSavePath { name, .. } && name == "talk.xml"
+        assert t.backend.last({ r => r is .RunPlugin { .. } }) is .Some(x) && x is .RunPlugin { file, .. } && file == .Some("/films/timeline.xml")
+        assert said(t, "Saved timeline.xml.") && t.backend.revision == revision
+        t.backend.on({ r => if r is .RunPlugin { .. } { .Some(.Fail("PLUGIN_FAILED: plugin.js: Error: the upload failed")) } else { .None } })
+        t.say(nz.ui.plugins.me(.Press { id: "export-xml", action: .Some("save") }))
+        assert said(t, "Export XML failed: the upload failed. The project didn't change.")
+        let ran = runs(t).len()
+        t.backend.on({ r => if r is .PickSavePath { .. } { .Some(.Answer(.PickSavePath(.None))) } else { .None } })
+        t.say(nz.ui.plugins.me(.Press { id: "export-xml", action: .Some("save") }))
+        assert runs(t).len() == ran
+    }
+}
+
+fn automatic(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> {
+    if r is .RunPlugin { id, .. } { return if id == "add-logo" { .Some(.Fail("PLUGIN_FAILED: plugin.js:1:27: Error: the logo file is missing")) } else if id == "slow-check" { .Some(.Hold) } else { .None } }
+    .None
+}
+fn was_stopped(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .RunPlugin { id, .. } { if id == "slow-check" { return .Some(.Fail("RUN_STOPPED: stopped")) } }; .None }
+
+fn turn(mut t: nz.ui.rig.Test, id: str, trigger: nz.ui.plugins.Trigger, on: bool) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } { t.say(nz.ui.plugins.me(.SetAuto { id: id.clone(), trigger, on })) }
+
+const YES: str = "the export starts"
+const NO: str = "the export was refused"
+
+fn export(mut t: nz.ui.rig.Test, timelines: Option<Vec<str>>) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    nz.ui.plugin_runs.before_export(mut t.d.state, timelines, nz.ui.plugins.me(.CopyError { error: YES.clone() }), nz.ui.plugins.me(.CopyError { error: NO.clone() }))
+    t.settle()
+}
+
+@timeout(ms: 300000)
+test "plugin_autorun: a pass after an import has one Undo, and an export waits for its plugins, is cancelled, goes on or says why they did not run" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.plugins = [plugin("title-card", "Title card", "Puts a title at the start."), plugin("slow-check", "Slow check", "Checks every frame."), plugin("add-logo", "Add logo", "Puts your logo in the corner."), plugin("mark", "Mark", "Marks it.")]
+        b.on(automatic)
+        let t = open(move b, .Plugins)
+        defer t.close()
+        t.say(.Do(.Nothing))
+        t.d.state.tell(.Imported { asset_ids: ["x"] })
+        t.settle()
+        assert runs(t).is_empty()
+        for id in ["title-card", "add-logo", "mark"] { turn(mut t, id, .Import, true) }
+        turn(mut t, "title-card", .Export, true)
+        assert t.d.text("plugin-row-title-card").contains("After import · Before export · Puts a title") && t.d.text("plugin-row-add-logo").contains("After import · Puts your logo") && !t.d.text("plugin-row-slow-check").contains("import")
+        assert t.d.state.stored.text("nuzky.plugins") is .Some(kept) && kept.contains("\"auto\":{\"export\":[\"title-card\"],\"import\":[\"title-card\",\"add-logo\",\"mark\"]}")
+
+        t.d.state.importing.push(nz.ui.Importing { key: 7, name: "slow.mov", kind: .Video })
+        t.d.state.tell(.Imported { asset_ids: ["x"] })
+        t.d.state.tell(.Imported { asset_ids: ["y"] })
+        t.wait(200)
+        assert runs(t).is_empty()
+        t.d.state.importing = []
+        t.wait(300)
+        assert runs(t) == ["add-logo", "mark", "title-card"] && cards(t) == 1
+        assert said(t, "Plugins ran after import. Mark: changed the project. Title card: added a title.") && said(t, "Add logo failed after import: the logo file is missing. Nothing changed.")
+        assert t.toasts().len() == 2
+        t.d.click_named(.Button, "Undo")?
+        t.settle()
+        assert cards(t) == 0 && t.backend.project.project.name == "Talk"
+
+        for id in ["add-logo", "slow-check"] { turn(mut t, id, .Export, true) }
+        t.d.state.exports.open = true
+        t.settle()
+        export(mut t, .None)
+        assert t.d.state.screens.plugin_runs.step == .Some((2u64, 3u64)) && nz.ui.plugin_runs.export_waits(t.d.state) && nz.ui.plugin_runs.pass(t.d.state) == .Some(.Export)
+        assert t.d.state.screens.plugin_runs.report is .Some(r) && r.results.len() == 1 && nz.ui.plugin_runs.ran_text(r.results[0], "") == "Add logo failed: the logo file is missing. Nothing changed."
+        t.say(nz.ui.plugin_runs.me(.CancelExport))
+        assert t.d.copied() == NO && t.backend.count({ r => r is .StopRun { .. } }) == 1
+        t.backend.on(was_stopped)
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert t.d.state.screens.plugin_runs.report is .Some(r) && r.cancelled && r.done && nz.ui.plugin_runs.ran_text(r.results[1], "") == "Slow check was stopped. Nothing changed."
+        assert cards(t) == 0
+
+        export(mut t, .None)
+        assert t.d.copied() == YES && cards(t) == 1 && t.d.state.screens.plugin_runs.report is .Some(r) && r.results.len() == 3 && !r.cancelled
+        assert !said(t, "Plugins ran before export")
+        let ran = runs(t).len()
+        export(mut t, .None)
+        assert runs(t).len() == ran
+        t.d.state.exports.open = false
+        t.say(.Do(.Nothing))
+        assert said(t, "Plugins ran before export. Slow check: stopped, nothing changed. Title card: added a title.") && said(t, "Add logo failed before export: the logo file is missing.")
+
+        t.backend.run = .Some("Tighten the intro")
+        t.backend.send(.RunChanged { label: .Some("Tighten the intro") })
+        t.settle()
+        turn(mut t, "mark", .Export, true)
+        export(mut t, .None)
+        assert t.d.copied() == YES && said(t, "Plugins didn't run before export: the AI is editing.")
+        t.backend.run = .None
+        t.backend.send(.RunChanged { label: .None })
+        t.settle()
+
+        t.backend.off()
+        for id in ["mark", "add-logo", "slow-check"] { turn(mut t, id, .Export, false) }
+        turn(mut t, "slow-check", .Import, true)
+        t.d.state.tell(.Imported { asset_ids: ["x"] })
+        t.settle()
+        assert t.d.state.screens.plugins.running == .Some("slow-check") && nz.ui.plugin_runs.pass(t.d.state) == .Some(.Import)
+        export(mut t, .None)
+        assert nz.ui.plugin_runs.export_waits(t.d.state)
+        t.say(nz.ui.plugin_runs.me(.CancelExport))
+        assert !nz.ui.plugin_runs.export_waits(t.d.state) && t.d.state.screens.plugins.running == .Some("slow-check") && t.d.copied() == NO
+        t.backend.on(was_stopped)
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert nz.ui.plugin_runs.pass(t.d.state) is .None && t.d.copied() == NO
+    }
+}
+
+@timeout(ms: 300000)
+test "plugin_autorun: every timeline an export writes gets the plugins, and the one open before is open again" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.plugins = [plugin("title-card", "Title card", "Puts a title at the start.")]
+        let t = open(move b, .Plugins)
+        defer t.close()
+        let first = t.d.state.timeline()
+        t.say(.Do(.DuplicateTimeline { id: first.clone(), size: .None }))
+        let second = t.d.state.timeline()
+        assert second != first
+        turn(mut t, "title-card", .Export, true)
+        export(mut t, .Some([first.clone(), second.clone()]))
+        assert t.d.copied() == YES && runs(t).len() == 2 && t.d.state.timeline() == second && cards(t) == 1
+        t.say(.Do(.OpenTimeline { id: first }))
+        assert cards(t) == 1
+    }
+}
+
+fn gallery_offline(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .GalleryPlugins { .. } { .Some(.Fail("OFFLINE: no connection")) } else { .None } }
+fn gallery_newer(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .GalleryPlugins { .. } { .Some(.Fail("GALLERY_NEWER: version 2")) } else { .None } }
+fn tampered(r: nz.app.api.Request) -> Option<nz.ui.rig.Reply> { if r is .InstallGalleryPlugin { .. } { .Some(.Fail("GALLERY_CORRUPT: plugin.js")) } else { .None } }
+
+@timeout(ms: 300000)
+test "plugins_gallery: read only once it opens, each row says how it stands here, and an install turns its own runs off" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.gallery = [entry("beat-flash", "Beat flash", .Available, []), entry("remove-short-clips", "Remove short clips", .Clash, []), entry("odd-files", "Odd files", .Refused, []), entry("newer", "Newer", .Newer, []), entry("vhs", "VHS", .Update, []), entry("edited", "Edited one", .Changed, [])]
+        b.on({ r => if r is .GalleryPlugins { .. } { .Some(.Hold) } else { .None } })
+        let t = open(move b, .Plugins)
+        defer t.close()
+        assert t.d.text("no-plugins").contains("No plugins yet") && asked(t) == 0
+        t.d.click_named(.Button, "removes clips shorter than half a second")?
+        assert t.d.shows("ai-field")
+        t.say(.Do(.OpenLibrary { tab: .Plugins }))
+        t.click("browse-plugins")?
+        assert asked(t) == 1 && t.d.shows("gallery-loading") && t.d.text("shared-by").contains("Nuzky’s maintainer checks each one before it’s listed.")
+        t.backend.off()
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert t.d.text("gallery-row-remove-short-clips").contains("Same name as yours") && t.d.text("gallery-row-odd-files").contains("Can’t be installed") && t.d.text("gallery-row-newer").contains("Needs a newer Nuzky") && t.d.text("gallery-row-vhs").contains("Update") && t.d.text("gallery-row-edited").contains("Edited")
+        t.click("gallery-beat-flash")?
+        assert t.d.state.screens.gallery.open == .Some("beat-flash")
+
+        t.backend.on(tampered)
+        t.say(nz.ui.gallery.me(.Install { id: "beat-flash", replacing: .None }))
+        assert t.d.state.screens.gallery.failed is .Some(f) && nz.ui.gallery.problem(f.1, true).detail == "A file didn’t download correctly. Try again."
+        t.backend.off()
+        t.backend.on({ r => if r is .InstallGalleryPlugin { .. } { .Some(.Hold) } else { .None } })
+        t.say(nz.ui.gallery.me(.Install { id: "beat-flash", replacing: .None }))
+        t.backend.send(.Progress { of: nz.app.api.GALLERY_PROGRESS, id: "beat-flash", progress: 0.4 })
+        t.settle()
+        assert t.d.state.screens.gallery.installing is .Some(i) && i.1 == 40.0
+        t.backend.off()
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert t.d.text("gallery-row-beat-flash").contains("Installed") && said(t, "Installed “Beat flash”.") && t.d.state.screens.plugins.open is .None && runs(t).is_empty()
+        t.d.click_named(.Button, "Open")?
+        t.settle()
+        assert t.d.state.screens.plugins.open == .Some("beat-flash") && t.d.state.screens.gallery.tab is .Installed && t.d.shows("plugin-beat-flash")
+
+        for x in [nz.ui.plugins.Trigger.Import, .Export] { turn(mut t, "beat-flash", x, true) }
+        t.click("plugin-tabs/gallery")?
+        assert asked(t) == 2
+        t.backend.on(tampered)
+        t.say(nz.ui.gallery.me(.Install { id: "beat-flash", replacing: .Some(.Update) }))
+        assert nz.ui.plugins.runs_by_itself(t.d.state, "beat-flash", .Import) && nz.ui.plugins.runs_by_itself(t.d.state, "beat-flash", .Export)
+        t.backend.off()
+        t.say(nz.ui.gallery.me(.Install { id: "beat-flash", replacing: .Some(.Update) }))
+        assert !nz.ui.plugins.runs_by_itself(t.d.state, "beat-flash", .Import) && !nz.ui.plugins.runs_by_itself(t.d.state, "beat-flash", .Export)
+
+        t.backend.on(gallery_offline)
+        t.click("plugin-tabs/installed")?
+        t.click("plugin-tabs/gallery")?
+        assert t.d.text("gallery-problem").contains("Can’t reach the gallery")
+        t.backend.off()
+        t.click("gallery-again")?
+        assert t.d.shows("gallery-vhs")
+        t.backend.on(gallery_newer)
+        t.click("plugin-tabs/installed")?
+        t.click("plugin-tabs/gallery")?
+        assert t.d.text("gallery-problem").contains("This gallery needs a newer Nuzky") && !t.d.shows("gallery-again") && !t.d.shows("update-nuzky")
+        t.d.state.updates.checks = true
+        t.d.state.screens.updates.latest = .Some("99.0.0")
+        t.d.state.screens.updates.can_install = true
+        t.d.redraw()
+        assert t.d.on("update-nuzky")?.name == "Update to Nuzky 99.0.0"
+    }
+}
+
+fn issue(id: str, name: str, transition: bool, clip: str) -> nz.engine.plugin_effects.EffectIssue {
+    nz.engine.plugin_effects.EffectIssue { plugin: id.clone(), effect: id.clone(), name: name.clone(), version: "1.0.0", transition, newer: false, broken: .None, slow: .None, installed: .None, clip_ids: [clip.clone()], message: "$name is not installed" }
+}
+
+@timeout(ms: 300000)
+test "gallery-looks: nothing is read before it is asked for, one click puts a look on the clip or the cut, and what is missing comes back" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.gallery = looks()
+        b.on({ r => if r is .GalleryPreview { .. } { .Some(.Answer(.GalleryPreview(sheet()))) } else { .None } })
+        let t = open(move b, .Effects)
+        defer t.close()
+        t.say(.Do(.Select { ids: ["a"] }))
+        for tab in [nz.ui.Tab.Effects, .Transitions, .Filters] { t.say(.Do(.OpenLibrary { tab })); assert t.d.shows("browse-shared") && asked(t) == 0 }
+        t.say(.Do(.OpenLibrary { tab: .Effects }))
+        t.click("browse-shared")?
+        t.d.hover("shared-rain-rain")?
+        t.settle()
+        let text = t.d.text("shared-rain-rain-tile")
+        assert asked(t) == 1 && text.contains("Rain on glass") && text.contains("Ann Example") && text.contains("GPL-3.0-or-later") && text.contains("3 KB")
+        assert t.backend.count({ r => r is .GalleryPreview { .. } }) == 1
+        t.click("shared-rain-rain")?
+        assert effects(t, "a") == ["rain"] && !t.d.shows("shared-rain-rain") && t.d.shows("effect-rain/rain") || t.d.named(.Button, "Rain on glass") is .Some(_)
+        t.say(.Do(.OpenLibrary { tab: .Filters }))
+        t.click("shared-dusk-dusk")?
+        assert effects(t, "a") == ["rain", "dusk"] && asked(t) == 1
+        t.say(.Do(.SelectCut { clip_id: "b" }))
+        t.say(.Do(.OpenLibrary { tab: .Transitions }))
+        t.click("shared-tear-tear")?
+        let on = nz.ui.transitions.on_cut(t.backend.project.project, "b")
+        assert on is .Some(x) && x.kind is .Dissolve && x.look is .Some(l) && l.effect == "tear" && l.version == "1.0.0"
+
+        t.backend.plugins = []
+        t.backend.gallery = looks()
+        t.backend.on({ r => if r is .EffectIssues { .Some(.Answer(.EffectIssues([issue("tear", "Paper tear", true, "b")]))) } else { .None } })
+        t.backend.send(.PluginsChanged)
+        t.settle()
+        assert t.d.text("issue-tear-tear").contains("isn't installed") && t.d.text("issue-tear-tear").contains("plain transition") && t.d.shows("issue-get") && asked(t) == 1
+        t.backend.off()
+        t.click("issue-get")?
+        assert asked(t) == 2 && t.backend.plugins.len() == 1 && said(t, "Added Paper tear.") && !t.d.shows("issue-tear-tear") && !said(t, "Getting")
+    }
+}
+
+@timeout(ms: 300000)
+test "effects that do not draw are said once a project, and the toast goes once they are back" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+        b.on({ r => if r is .EffectIssues { .Some(.Answer(.EffectIssues([issue("rain", "Rain", false, "a"), issue("dusk", "Dusk", false, "a")]))) } else { .None } })
+        let t = open(move b, .Media)
+        defer t.close()
+        t.settle()
+        assert said(t, "Rain and Dusk aren't installed on this computer, so the video plays and exports without them.") && nz.ui.effect_issues.told(t.d.state)
+        t.backend.send(.EffectsSkipped { names: ["Rain"] })
+        t.settle()
+        assert t.toasts().len() == 1
+        t.backend.job("export:2", "done", nz.ui.rig.Said { kind: "export", message: .Some("The video was exported without Rain and Dusk.") })
+        t.settle()
+        assert t.toasts().len() == 1
+        t.backend.on({ r => if r is .EffectIssues { .Some(.Answer(.EffectIssues([issue("dusk", "Dusk", false, "a")]))) } else { .None } })
+        t.backend.send(.PluginsChanged)
+        t.settle()
+        assert t.toasts() == ["Dusk isn't installed on this computer, so the video plays and exports without it."]
+        t.d.click_named(.Button, "Get from gallery")?
+        t.settle()
+        assert said(t, "The gallery doesn't have Dusk. Ask whoever made this project for the plugin.")
+    }
+}

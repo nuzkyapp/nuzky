@@ -1,0 +1,142 @@
+/// Letters that come in one after another as their words are said.
+namespace nz.text
+
+/// How long a letter takes to sharpen and to take its own colour, and how long after the one before it comes.
+priv const LETTER_SHARP_S: f32 = 0.3
+priv const LETTER_COLOUR_S: f32 = 0.32
+priv const LETTER_APART_S: f32 = 0.016
+/// How long after it came a letter starts to take its own colour.
+priv const COLOUR_AFTER_S: f32 = 0.04
+
+/// How many seconds ago each byte of `text` came in, `t_us` into its clip, negative for one still to come: the letters of
+/// a word one after another from when it is said, those of a text without word times from its start. `None` once all
+/// have settled.
+pub fn letter_ages(text: str, words: [nz.model.CaptionWord], t_us: i64) -> Option<Vec<f32>> {
+    let now = t_us.to_f32() / 1e6
+    let ages = Vec.filled<f32>(text.len(), std.f32.MAX)
+    let ranges = nz.model.word_ranges(text, words) ?? []
+    if ranges.is_empty() { age_letters(mut ages, text, nz.model.ByteRange { from: 0, to: text.len() }, now, 0.0) }
+    for i in 0..ranges.len() { age_letters(mut ages, text, ranges[i], now, words[i].start_us.to_f32() / 1e6) }
+    if ages.find_index({ age => age < LETTER_COLOUR_S + COLOUR_AFTER_S }) is .None { return .None }
+    .Some(ages)
+}
+
+priv fn age_letters(mut ages: Vec<f32>, text: str, range: nz.model.ByteRange, now: f32, start: f32) {
+    let (at, n) = (range.from, 0u64)
+    while at < range.to {
+        ages[at] = now - start - n.to_f32() * LETTER_APART_S
+        at += std.text.decode_char(text, at).len
+        n += 1
+    }
+}
+
+/// Paints `layout` while its letters come in: each sharpens out of a blur, rises into place and turns from
+/// `style.arrive_from` into its own colour.
+fn paint_arriving(mut f: Fonts, layout: Layout, style: nz.model.TextStyle, keys: [u8], lit: [u8], ages: [f32]) -> TextImage needs { Type } {
+    let (w, h) = (layout.w, layout.h)
+    let fill = Vec.filled<u8>(w * h, 0)
+    let new = Vec.filled<u8>(w * h, 0)
+    let colour: Vec<u8> = []
+    for glyph in layout.glyphs {
+        let age = if glyph.start < ages.len { ages[glyph.start] } else { std.f32.MAX }
+        if age < 0.0 { continue }
+        let left = 1.0 - std.f32.min(age / LETTER_SHARP_S, 1.0)
+        let blurred = left * left * left
+        let grey = 1.0 - ((age - COLOUR_AFTER_S) / LETTER_COLOUR_S).clamp(0.0, 1.0)
+        let fresh = grey * grey
+        let reach = blurred * 0.16 * glyph.size
+        let around: Option<GlyphBox> = if blurred <= 0.0 && fresh <= 0.0 { .None } else { glyph_box(mut f, glyph, std.f32.ceil(reach).to_i32() + 1) }
+        let .Some(place) = around else {
+            stamp(mut f, glyph, mut fill, mut colour, true, w, h)
+            continue
+        }
+        let own = Vec.filled<u8>(place.w * place.h, 0)
+        let here = PlacedGlyph { x: glyph.x - place.x, y: glyph.y - place.y, ..glyph }
+        stamp(mut f, here, mut own, mut colour, false, place.w, place.h)
+        box_blur(mut own, place.w, place.h, reach)
+        lay_new(mut fill, mut new, (w, h), own, GlyphBox { y: place.y + std.f32.round(reach).to_i32(), ..place }, 1.0 - blurred, std.f32.round(fresh * 255.0).to_u8())
+    }
+    let outline: Option<Vec<u8>> = if layout.outline is .Some(_) { .Some(dilate(fill, w, h, layout.stroke)) } else { .None }
+    let shadow: Option<Vec<u8>> = .None
+    if layout.cast is .Some(falls) { shadow = .Some(if outline is .Some(o) { moving_shadow(o, w, h, falls) } else { moving_shadow(fill, w, h, falls) }) }
+    let (key_mask, lit_mask) = (settled(keys, layout.fill, fill), settled(lit, layout.fill, fill))
+    let now = Layout {
+        w, h, scale: layout.scale, radius: layout.radius, inset: layout.inset, fill, colour, outline, shadow, glyphs: [], stroke: layout.stroke, cast: layout.cast,
+    }
+    paint(now, style, key_mask, lit_mask, new)
+}
+
+/// Pixels `x`, `y` and `w` by `h` of a picture.
+@derive(Copy) priv struct GlyphBox { x: i32, y: i32, w: u64, h: u64 }
+
+/// The pixels `glyph` covers with `room` around them; `None` for one without any, such as a space, and for one drawn in
+/// colours of its own.
+priv fn glyph_box(mut f: Fonts, glyph: PlacedGlyph, room: i32) -> Option<GlyphBox> needs { Type } {
+    let image = f.glyph(glyph.key)?
+    if image.colour || image.width == 0 || image.height == 0 { return .None }
+    let around = 2 * room.to_u64()
+    .Some(GlyphBox { x: glyph.x + image.left - room, y: glyph.y - image.top - room, w: image.width.to_u64() + around, h: image.height.to_u64() + around })
+}
+
+/// Lays the letter `own` at `place` over what came before it, `cover` of it, and marks its pixels in `new` with how fresh
+/// it is.
+priv fn lay_new(mut fill: Vec<u8>, mut new: Vec<u8>, size: (u64, u64), own: [u8], place: GlyphBox, cover: f32, fresh: u8) {
+    let (w, h) = (size.0.to_i64(), size.1.to_i64())
+    let (x0, y0) = (place.x.to_i64(), place.y.to_i64())
+    let (from, to) = (std.num.max(-x0, 0), std.num.min(place.w.to_i64(), w - x0))
+    if from >= to { return }
+    for y in std.num.max(-y0, 0)..std.num.max(std.num.min(place.h.to_i64(), h - y0), 0) {
+        let (source, target) = ((y * place.w.to_i64() + from).to_u64(), ((y + y0) * w + x0 + from).to_u64())
+        for x in 0..(to - from).to_u64() {
+            if own[source + x] == 0 { continue }
+            let value = own[source + x].to_f32() * cover
+            if value > fill[target + x].to_f32() {
+                fill[target + x] = std.f32.round(value).to_u8()
+                new[target + x] = fresh
+            }
+        }
+    }
+}
+
+/// `mask`, a share of the letters `whole` once they stand, as the same share of the letters `now`.
+priv fn settled(mask: [u8], whole: [u8], now: [u8]) -> Vec<u8> {
+    if mask.len == 0 { return [] }
+    let out = Vec.filled<u8>(now.len, 0)
+    for i in 0..now.len {
+        if now[i] == 0 || mask[i] == 0 { continue }
+        let share = std.f32.min(mask[i].to_f32() / std.num.max(whole[i], 1).to_f32(), 1.0)
+        out[i] = std.f32.round(share * now[i].to_f32()).to_u8()
+    }
+    out
+}
+
+/// `cast_shadow` for a frame of letters that come in: a wide one is softened at half the size, which nobody sees and which
+/// takes a quarter of the time.
+priv fn moving_shadow(mask: [u8], w: u64, h: u64, falls: (f32, f32, f32)) -> Vec<u8> {
+    if falls.2 < 8.0 || w < 4 || h < 4 { return cast_shadow(mask, w, h, falls) }
+    let (sw, sh) = ((w + 1) / 2, (h + 1) / 2)
+    let small = Vec.filled<u8>(sw * sh, 0)
+    for y in 0..sh {
+        let (first, second) = (2 * y * w, std.num.min(2 * y + 1, h - 1) * w)
+        for x in 0..sw {
+            let (left, right) = (2 * x, std.num.min(2 * x + 1, w - 1))
+            let sum = mask[first + left].to_u32() + mask[first + right].to_u32() + mask[second + left].to_u32() + mask[second + right].to_u32()
+            small[y * sw + x] = (sum / 4).to_u8()
+        }
+    }
+    let soft = cast_shadow(small, sw, sh, (std.f32.round(falls.0 / 2.0), std.f32.round(falls.1 / 2.0), falls.2 / 2.0))
+    let out = Vec.filled<u8>(w * h, 0)
+    for y in 0..h {
+        // Between the middles of the small pixels, which lie half a pixel past the even ones.
+        let (near, far) = (y / 2 * sw, beside(y, sh) * sw)
+        for x in 0..w {
+            let (left, right) = (x / 2, beside(x, sw))
+            let sum = 9 * soft[near + left].to_u32() + 3 * (soft[near + right].to_u32() + soft[far + left].to_u32()) + soft[far + right].to_u32() + 8
+            out[y * w + x] = (sum / 16).to_u8()
+        }
+    }
+    out
+}
+
+/// The small pixel on the other side of pixel `at`, among `count` of them.
+@inline priv fn beside(at: u64, count: u64) -> u64 { if at % 2 == 0 { (at / 2).saturating_sub(1) } else { std.num.min(at / 2 + 1, count - 1) } }

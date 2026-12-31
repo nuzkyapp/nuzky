@@ -1,0 +1,130 @@
+/// The user's LUT library: `.cube` files copied into Nuzky's own folder (`nz.engine.color.luts_dir`), each named by the hash of
+/// its bytes, so a project names a LUT by an id that is never a path. `index.json` keeps the names they were imported under, in
+/// the order they were imported.
+namespace nz.app.luts
+
+/// A LUT of the library and the name it was imported under.
+@derive(nz.serde.Serde, Eq, Show) pub struct LutInfo { pub id: str, pub name: str }
+
+/// A look a Filters tile shows: a log profile, then a LUT of the library at a strength.
+@derive(Eq) pub struct Look { pub log: nz.model.LogProfile, pub lut: Option<str>, pub strength: f32 }
+
+/// What reading and changing the library takes.
+pub bundle Keeping = { std.sys.Fs, std.sys.Random, std.Log, nz.sys.Notices, nz.sys.Machine, nz.model.edit.Ids }
+
+/// How much of a file's hash names it.
+priv const ID_DIGITS: u64 = 16
+priv const PREVIEW_HEIGHT: f32 = 120.0
+priv const PREVIEW_SIDE: u32 = 240
+priv const LONGEST_NAME: u64 = 255
+
+priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+/// What `{}` prints of a failed step with a file in Rust.
+priv fn why(e: std.sys.IoError) -> str { nz.session.files.io(e).message }
+
+/// The library's folder.
+pub fn dir() -> str needs { nz.sys.Vars } fails { nz.model.Error } {
+    let .Some(dir) = nz.engine.color.luts_dir() else { fail failed("Nuzky can't find its data folder to keep LUTs in.") }
+    dir
+}
+
+/// The LUTs listed whose file is there. A list that is not valid is kept aside; one that cannot be read is an error.
+fn read_index(dir: str) -> Vec<LutInfo> needs { Keeping } fails { nz.model.Error } {
+    let listed = nz.session.read_settings<Vec<LutInfo>>(nz.engine.files.join(dir, "index.json"), "Your list of LUTs") catch {
+        e => fail failed("Couldn't read the list of LUTs: ${e.full()}.")
+    }
+    let there: Vec<LutInfo> = []
+    for lut in move listed { if nz.engine.color.lut_file(dir, lut.id) is .Some(file) && nz.engine.files.is_file(file) { there.push(lut) } }
+    there
+}
+
+/// Through a file beside it, which a failure takes away again.
+priv fn write_index(dir: str, list: Vec<LutInfo>) needs { std.sys.Fs, std.sys.Random } fails { nz.model.Error } {
+    let text = std.json.encode_pretty_with(list, std.json.PrettyOptions { max_output: std.u64.MAX })
+    nz.engine.replace.write_whole(nz.engine.files.join(dir, "index.json"), text) catch {
+        e => fail failed("Couldn't save the list of LUTs: ${e.full()}.")
+    }
+}
+
+/// Copies the `.cube` file at `path` into the library, once its LUT reads; the same file imported again keeps the name it came
+/// with first.
+pub fn import(state: nz.app.State, dir: str, path: str) -> LutInfo needs { Keeping } fails { nz.model.Error } {
+    let text = match nz.engine.color.read_cube_text(path) { .Ok(text) => text, .Err(e) => fail failed(e) }
+    if nz.engine.color.parse_cube(text) is .Err(e) { fail failed(e) }
+    let id = nz.sys.sha256(text)[0..ID_DIGITS].clone()
+    let stem = nz.unicode.trim(nz.engine.files.file_stem(path) ?? "").to_owned()
+    let name = if stem.is_empty() { "LUT" } else { first(stem, LONGEST_NAME) }
+    state.lut_list.with_mutex({ mut _ =>
+        let list = read_index(dir)?
+        std.sys.Fs.make_dir_all(dir) catch { e => fail failed("Couldn't make Nuzky's LUT folder: ${why(e)}.") }
+        let .Some(file) = nz.engine.color.lut_file(dir, id) else { fail failed("That isn't one of Nuzky's LUTs.") }
+        if !nz.engine.files.is_file(file) {
+            nz.engine.replace.write_whole(file, text) catch { e => fail failed("Couldn't copy the LUT into Nuzky's folder: ${e.full()}.") }
+        }
+        for known in list { if known.id == id { return known.clone() } }
+        let info = LutInfo { id: id.clone(), name: name.clone() }
+        list.push(info.clone())
+        write_index(dir, list)?
+        info
+    })
+}
+
+priv fn first(text: str, letters: u64) -> str {
+    let out = ""
+    let count: u64 = 0
+    for c in text.chars() {
+        if count == letters { break }
+        out.push_char(c)
+        count += 1
+    }
+    out
+}
+
+/// The LUTs of the library, in the order they were imported.
+pub fn list(state: nz.app.State, dir: str) -> Vec<LutInfo> needs { Keeping } fails { nz.model.Error } {
+    state.lut_list.with_mutex({ mut _ => read_index(dir)? })
+}
+
+/// Takes the LUT off the list, `delete` doing away with its file first; clips that use it draw without it.
+pub fn remove(state: nz.app.State, dir: str, id: str, delete: (str) -> Result<(), nz.model.Error>) needs { Keeping } fails { nz.model.Error } {
+    state.lut_list.with_mutex({ mut _ =>
+        let .Some(file) = nz.engine.color.lut_file(dir, id) else { fail failed("That isn't one of Nuzky's LUTs.") }
+        let list = read_index(dir)?
+        list.retain({ l => l.id != id })
+        if nz.engine.files.is_file(file) { delete(file)? }
+        write_index(dir, list)?
+    })
+}
+
+/// Each LUT read once: an id names the bytes of its file.
+priv fn cached(state: nz.app.State, dir: str, id: str) -> Option<nz.engine.color.Lut3d> needs { std.sys.Fs } {
+    let known: Option<nz.engine.color.Lut3d> = state.luts_read.with_mutex({ mut read => try read.get(id) })
+    if known is .Some(_) { return known }
+    let read = nz.engine.color.read_cube(nz.engine.color.lut_file(dir, id)?)
+    let .Ok(lut) = read else { return .None }
+    state.luts_read.with_mutex({ mut read => let _ = read.insert(id.clone(), lut.clone()) })
+    .Some(lut)
+}
+
+/// The asset's thumbnail picture in each look, as PNG data URLs, none for a look whose LUT is not in the library; the tiles of
+/// the Filters tab show them beside the picture as recorded.
+pub fn previews(state: nz.app.State, cache: str, asset: nz.model.Asset, looks: [Look]) -> Option<Vec<Option<str>>>
+    needs { nz.app.thumbs.Decoding, nz.sys.Vars } fails { nz.model.Error } {
+    let dir = nz.engine.color.luts_dir()
+    let picture = nz.app.thumbs.frame(cache, asset, PREVIEW_HEIGHT, PREVIEW_SIDE) catch { e => fail e.to_model() }
+    let .Some((rgba, w, h)) = picture else { return .None }
+    let drawn: Vec<Option<str>> = []
+    for look in looks { drawn.push(in_look(state, dir, rgba.clone(), (w, h), look)) }
+    .Some(drawn)
+}
+
+priv fn in_look(state: nz.app.State, dir: Option<str>, move picture: Vec<u8>, size: (u32, u32), look: Look) -> Option<str> needs { std.sys.Fs } {
+    let lut: Option<(nz.engine.color.Lut3d, f32)> = .None
+    if look.lut is .Some(id) {
+        let .Some(dir) = dir else { return .None }
+        lut = .Some((cached(state, dir, id)?, std.num.clamp(look.strength, 0.0, 1.0)))
+    }
+    nz.engine.color.apply_to_rgba(mut picture, look.log, lut)
+    try nz.app.thumbs.png_url(picture, size.0, size.1)
+}

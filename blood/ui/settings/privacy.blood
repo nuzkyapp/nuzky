@@ -1,0 +1,162 @@
+/// Settings › Privacy: Help improve Nuzky with its two switches, then everything that leaves this computer, in one list, and
+/// whether it is on now. Each row leads to the pane where it is turned on or off.
+namespace nz.ui.settings.privacy
+
+pub struct State {
+    access: Option<nz.app.api.AgentAccess> = .None
+    /// Why the last change of what is sent was refused.
+    error: Option<str> = .None
+    /// Delete what was sent… waits for its answer.
+    asking: bool = false
+    deleting: bool = false
+    /// It was deleted since Settings shows this pane.
+    deleted: bool = false
+}
+
+pub enum Msg {
+    Access
+    Status
+    Share { problems: bool, conversations: bool }
+    Show
+    Ask
+    Keep
+    Delete
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SettingsPrivacy(m)) }
+
+/// What was sent meanwhile counts too.
+pub fn opened(mut e: nz.ui.Editor) {
+    e.screens.settings_privacy = State {}
+    e.ask_app(.AgentAccess, me(.Access))
+    e.ask_app(.TelemetryStatus, me(.Status))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Share { problems, conversations } => { e.screens.settings_privacy.error = .None; e.ask_app(.SetTelemetry { problems, conversations }, me(.Share { problems, conversations })) }
+        .Show => e.ask(.ShowTelemetry)
+        .Ask => { e.screens.settings_privacy.asking = true; e.cmds.focus("keep-sent") }
+        .Keep => { e.screens.settings_privacy.asking = false; e.cmds.focus("delete-sent") }
+        .Delete => { e.screens.settings_privacy.deleting = true; e.screens.settings_privacy.error = .None; e.ask_app(.DeleteTelemetry, me(.Delete)) }
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    if about is .Delete { e.screens.settings_privacy.deleting = false }
+    match move answer {
+        .AgentAccess(now) => e.screens.settings_privacy.access = .Some(now)
+        .TelemetryStatus(now) => e.telemetry = .Some(now)
+        .SetTelemetry(now) => { e.telemetry = .Some(now); e.screens.settings_privacy.deleted = false }
+        .DeleteTelemetry(now) => {
+            e.telemetry = .Some(now)
+            e.screens.settings_privacy.deleted = true
+            e.screens.settings_privacy.asking = false
+            e.cmds.focus("delete-sent")
+        }
+        .Failed { message } => match about {
+            .Access | .Status => ()
+            .Share { .. } => { e.screens.settings_privacy.error = .Some(nz.ui.plain.text(message)); e.screens.settings_privacy.deleted = false }
+            _ => e.screens.settings_privacy.error = .Some(nz.ui.plain.text(message))
+        }
+        _ => ()
+    }
+}
+
+pub fn pane(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    nz.ui.settings.parts.part(e, mut u, "privacy-part", "privacy", "") { mut u =>
+        u.col("in", w: .Fill, gap: 16.0) { mut u =>
+            u.label(if nz.ui.account.is_signed_in(e) { "Captions, faces and every edit stay on this computer. Your style and caption styles sync with your Nuzky account." } else { "Captions, faces, Your style and every edit stay on this computer." }, nz.ui.settings.parts.QUIET)
+            improve(e, mut u)
+            nz.ui.settings.parts.part(e, mut u, "online", "", "Goes online") { mut u => rows(mut u, "online-rows", online(e)) }
+            nz.ui.settings.parts.part(e, mut u, "local", "", "On this computer") { mut u => rows(mut u, "local-rows", local(e)) }
+        }
+    }
+}
+
+/// Help improve Nuzky: the two switches, what was sent, and deleting it from the server.
+priv fn improve(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(t) = e.telemetry else { return }
+    let s: view State = e.screens.settings_privacy
+    let nothing: Option<str> = if t.sent == 0 { .Some("Nothing was sent yet") } else { .None }
+    nz.ui.settings.parts.part(e, mut u, "improve", "improve", "Help improve Nuzky") { mut u =>
+        nz.ui.settings.parts.box(mut u, "choices") { mut u =>
+            nz.ui.settings.parts.item(e, mut u, "problems", nz.ui.settings.parts.Item { title: "Problems and usage", detail: "Crashes, errors, which features you use and how fast Nuzky runs. Never your videos, sound, captions or file names.", first: true, gap: 2.0 }) { mut u =>
+                u.toggle("share-problems", "Problems and usage", t.problems, me(.Share { problems: !t.problems, conversations: t.conversations }))
+            }
+            nz.ui.settings.parts.item(e, mut u, "conversations", nz.ui.settings.parts.Item { title: "AI conversations", detail: "What you write in the AI panel, what the AI answers, the tools it calls with their inputs and why an answer failed. These can quote what is said in your videos, caption and thumbnail text and web addresses.", gap: 2.0 }) { mut u =>
+                u.toggle("share-conversations", "AI conversations", t.conversations, me(.Share { problems: t.problems, conversations: !t.conversations }))
+            }
+        }
+        u.label(if s.deleted { "Deleted everything this computer sent." } else { "Sent to account.nuzky.app without your name, email or account." }, nz.ui.settings.parts.QUIET)
+        if s.asking {
+            u.row("sure", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+                u.label("Delete everything this computer sent and turn both off?", size: 12.0, fit: .Cut)
+                u.button("keep-sent", "Cancel", me(.Keep), pill: true)
+                u.button("delete-all", if s.deleting { "Deleting…" } else { "Delete" }, me(.Delete), pill: true, look: .Danger, off: if s.deleting { .Some("Deleting…") } else { .None })
+            }
+        } else {
+            u.row("sent", w: .Fill, gap: 8.0, justify: .End) { mut u =>
+                u.button("show-sent", "Show what was sent…", me(.Show), pill: true, off: nothing.clone())
+                u.button("delete-sent", "Delete what was sent…", me(.Ask), pill: true, off: nothing)
+            }
+        }
+        if s.error is .Some(why) { nz.ui.settings.parts.problem(mut u, "improve-problem", why) }
+    }
+}
+
+/// `leads`: the pane and the row where it is turned on or off.
+struct Row { title: str, detail: str, state: str, on: bool = false, leads: Option<(nz.ui.settings.Pane, str)> = .None }
+
+priv fn signed(on: bool) -> str { if on { "Signed in" } else { "Signed out" } }
+
+fn online(e: nz.ui.Editor) -> Vec<Row> {
+    let auto = nz.ui.settings.general.checks_by_itself(e)
+    let (chatgpt, account) = (nz.ui.chatgpt.is_signed_in(e), nz.ui.account.is_signed_in(e))
+    let sharing = e.screens.share.sharing is .Some(_)
+    let updates = if e.updates.checks { Row { title: "Update check", detail: "GitHub, once a day. Nuzky reads only the newest version number.", state: if auto { "On" } else { "Off" }, on: auto, leads: .Some((.General, "auto-update")) } }
+        else { Row { title: "Update check", detail: if e.updates.way is .Flathub { "Flathub updates this copy, so Nuzky doesn't look for updates." } else { "This copy doesn't look for updates." }, state: "Not in this copy" } }
+    [
+        updates
+        Row { title: "Model downloads", detail: "Only when you click Download. Every file is checked before Nuzky uses it.", state: "When you ask", leads: .Some((.Models, "speech")) }
+        Row { title: "Sound library", detail: "Openverse, or Freesound with your key, gets only the words you search for.", state: "When you search", leads: .Some((.Sounds, "freesound")) }
+        Row { title: "YouTube", detail: "yt-dlp reaches YouTube only for a link you paste. Nuzky looks for a newer yt-dlp on GitHub once a week.", state: "When you paste a link", leads: .Some((.Sounds, "ytdlp")) }
+        Row { title: "Sounds made by ChatGPT", detail: "Nuzky gives your own Codex only the words that describe the sound and its length. Codex sends them to OpenAI with your global instructions (AGENTS.md), as it always does.", state: "When you ask" }
+        Row { title: "ChatGPT", detail: "OpenAI gets the conversation, Nuzky's guide and what its tools found, while ChatGPT answers in the AI panel.", state: signed(chatgpt), on: chatgpt, leads: .Some((.Ai, "chatgpt")) }
+        Row { title: "Nuzky account", detail: "account.nuzky.app, while you sign in or out, when the sign-in is renewed and to sync Your style and your caption styles.", state: signed(account), on: account, leads: .Some((.Account, "account")) }
+        Row { title: "Claude Code, Codex, OpenCode and Gemini", detail: "In the AI panel they send the conversation to their own provider, as they do in a terminal. After an update that changes how your style is written, the one you edit with rewrites it once.", state: "When you send" }
+        Row { title: "Plugin gallery", detail: "GitHub, only while the Gallery in the Plugins tab is open or once you or your AI agent look for effects, transitions or colours in it.", state: "When open" }
+        Row { title: "Edit from your phone", detail: "Only your local network, while sharing is on. Turn it on or off with the QR code button in the top bar.", state: if sharing { "On" } else { "Off" }, on: sharing }
+    ]
+}
+
+fn local(e: nz.ui.Editor) -> Vec<Row> {
+    let full: u64 = 0
+    if e.screens.plugins.list is .Some(all) { for p in all { if nz.ui.plugins.full_access(p) && p.allowed { full += 1 } } }
+    let access = e.screens.settings_privacy.access
+    let on = access is .Some(a) && a.on
+    [
+        Row { title: "Agent access", detail: "Agents outside Nuzky, such as Claude Code or Codex in a terminal, can edit the open project.", state: if access is .None { "" } else if on { "On" } else { "Off" }, on, leads: .Some((.Ai, "agent-access")) }
+        Row { title: "Plugins with full access", detail: "They can read your files, use the internet and run other apps.", state: if full > 0 { "$full allowed" } else { "None" }, on: full > 0, leads: .Some((.Plugins, "plugins-access")) }
+    ]
+}
+
+priv fn rows(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, all: Vec<Row>) {
+    nz.ui.settings.parts.box(mut u, key) { mut u => u.col("clipped", w: .Fill, radius: 9.0, clip: true) { mut u => for i in 0..all.len() {
+        if i > 0 { nz.ui.settings.parts.rule(mut u) }
+        let r: view Row = all[i]
+        let id = "privacy-${std.text.lower(r.title).replace(" ", "-").replace(",", "")}"
+        let lay = nz.ui.kit.Lay { w: .Fill, min_h: 60.0, gap: 12.0, align: .Center, pad: nz.ui.kit.pad(14.0, 10.0) }
+        if r.leads is .Some((pane, target)) {
+            let over = u.is_over(id)
+            u.press(id, "${r.title}: ${r.state}. Show in ${pane.title()}", nz.ui.kit.Lay { fill: if over { nz.ui.kit.white(0.04) } else { nz.ui.kit.CLEAR }, ..lay }, nz.ui.kit.Hit<nz.ui.Msg> { ring: -2.0 }, nz.ui.settings.window.me(.To { pane, target: target.clone() })) { mut u => said(mut u, r) }
+        } else { u.row(id, lay) { mut u => said(mut u, r) } }
+    } } }
+}
+
+priv fn said(mut u: nz.ui.kit.Ui<nz.ui.Msg>, r: Row) {
+    u.col("words", w: .Fill, gap: 2.0) { mut u => u.label(r.title, weight: .Semibold, fit: .Wrap); u.label(r.detail, nz.ui.settings.parts.QUIET) }
+    u.label(r.state, size: 12.0, ink: if r.on { nz.ui.kit.FG } else { nz.ui.kit.MUTED })
+    u.row("leads", w: .Px(16.0), justify: .Center) { mut u => if r.leads is .Some(_) { u.icon(nz.ui.icons.CHEVRON_RIGHT, size: 15.0, ink: nz.ui.kit.MUTED) } }
+}

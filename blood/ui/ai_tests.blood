@@ -1,0 +1,714 @@
+/// The flows of `tests/e2e` that go through the AI panel, over the stand-in backend, which plays the agent: `ai_panel.py`,
+/// `ai_attachments.py`, `ai_team.py`, and the panel's part of `chatgpt.py`, `person_question.py`, `bilingual.py`,
+/// `thumbnail.py`, `tour.py` and `plugins.py`.
+namespace nz.ui.ai_tests
+
+bundle Seen = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None }
+
+fn ids() -> std.sync.Atomic<u64> { std.sync.Atomic.new(1u64) }
+
+const NOW: i64 = 1_766_906_400_000
+
+fn info(id: nz.agent.AgentId, name: str, there: bool) -> nz.agent.AgentInfo { nz.agent.AgentInfo { id, name: name.clone(), path: if there { .Some("/bin/agent") } else { .None }, version: if there { .Some("2.1.357") } else { .None } } }
+
+fn agents(claude: bool, codex: bool) -> Vec<nz.agent.AgentInfo> { [info(.Claude, "Claude Code", claude), info(.Codex, "Codex", codex), info(.Opencode, "OpenCode", false), info(.Antigravity, "Antigravity CLI", false)] }
+
+fn model(slug: str, name: str, efforts: Vec<str>, usual: Option<str>) -> nz.account.chatgpt.Model { nz.account.chatgpt.Model { slug: slug.clone(), display_name: name.clone(), efforts: efforts.clone(), default_effort: usual.clone() } }
+
+fn claude() -> nz.ui.rig.Backend {
+    let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+    b.agents = agents(true, false)
+    let all: Vec<str> = ["low", "medium", "high", "xhigh", "max"]
+    b.models = [model("opus", "Opus 5.5", all, .None), model("fable", "Fable 5.1", all, .None), model("sonnet", "Sonnet 5.5", all, .None)]
+    b
+}
+
+/// The editor with the panel open, as Ctrl+J opens it.
+fn open(move b: nz.ui.rig.Backend, w: f32 = 1440.0, h: f32 = 900.0) -> nz.ui.rig.Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let t = nz.ui.rig.over(move b, w, h)
+    t.d.state.now_ms = NOW
+    t.say(.Do(.Page { page: .Editor }))
+    t.key("Ctrl+J")
+    t
+}
+
+fn panel(t: nz.ui.rig.Test) -> str { t.d.text("ai") }
+fn field(t: nz.ui.rig.Test) -> str { t.d.state.screens.agent.draft.clone() }
+fn busy(t: nz.ui.rig.Test) -> bool { nz.ui.agent.is_busy(t.d.state) }
+fn sends(t: nz.ui.rig.Test) -> u64 { t.backend.count({ r => r is .AgentSend { .. } }) }
+
+struct Sent { chat: str, text: str, model: Option<str>, effort: Option<str>, context: nz.app.agent_panel.PromptContext, team: Option<nz.app.team.plan.Ask>, agent: nz.agent.AgentId }
+
+fn last(t: nz.ui.rig.Test) -> Sent {
+    if t.backend.last({ r => r is .AgentSend { .. } }) is .Some(r) { if r is .AgentSend { agent, chat, text, model, effort, context, team, .. } { return Sent { chat: chat.clone(), text: text.clone(), model: model.clone(), effort: effort.clone(), context: context.clone(), team, agent } } }
+    Sent { chat: "", text: "(nothing sent)", model: .None, effort: .None, context: nz.app.agent_panel.PromptContext { selection: .None, playhead_us: .None, frame: false, style: false, thumbnail: false, task: .None, attachments: [] }, team: .None, agent: .Claude }
+}
+
+/// Has the window take the waits that news of the shell asked for, as the app does, and is no press or key of a person.
+fn nothing_by_hand() -> nz.ui.Msg { nz.ui.agent_cursor.me(.Gone { serial: 0 }) }
+
+/// Lets time pass until it holds of the editor, without waiting for what moves by itself to end; whether it came to that.
+fn until(mut t: nz.ui.rig.Test, ms: u64, ready: fn(nz.ui.Editor) -> bool) -> bool needs { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    while std.sys.Clock.now() < end {
+        t.d.state.now_ms = (std.sys.Clock.now() / 1_000_000).to_i64()
+        let news = !t.backend.events.is_empty() || t.d.state.is_asking()
+        t.backend.serve(mut t.d.state)
+        if news { t.d.stage.give(nothing_by_hand()) }
+        t.d.turn()
+        if ready(t.d.state) { return true }
+        std.sys.Clock.sleep(std.time.millis(4))
+    }
+    false
+}
+
+/// Types a message and sends it with Enter.
+fn send(mut t: nz.ui.rig.Test, text: str) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    t.d.focus("ai-field")
+    t.d.type_text(text)
+    t.settle()
+    t.key("Enter")
+}
+
+fn input(text: str) -> Option<nz.serde.Value> { .Some(nz.serde.parse(text) catch { std.json.Bad { .. } => nz.serde.Value.Null }) }
+fn tool(mut t: nz.ui.rig.Test, id: str, name: str, status: nz.agent.ToolStatus, given: str = "{}") { t.backend.agent(.Tool { id: id.clone(), name: "mcp__nuzky__$name", status, input: input(given) }) }
+fn says(mut t: nz.ui.rig.Test, text: str) { t.backend.agent(.Text { text: text.clone() }) }
+fn done(mut t: nz.ui.rig.Test, stopped: bool = false) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } { t.backend.agent(.Done { stopped }); t.settle() }
+fn line(text: str, clips: Vec<str>, at: Option<i64>) -> nz.session.summary.RunChange { nz.session.summary.RunChange { text: text.clone(), clip_ids: clips.clone(), at_us: at, timeline_id: .None } }
+fn toasted(t: nz.ui.rig.Test, start: str) -> bool { for x in t.toasts() { if x.starts_with(start) { return true } }; false }
+/// The keys of everything that shows whose key starts so.
+fn keys(t: nz.ui.rig.Test, start: str) -> Vec<str> { let out: Vec<str> = []; for s in t.d.seen() { if s.key.starts_with(start) { out.push(s.key.clone()) } }; out }
+
+@timeout(ms: 120000)
+test "The panel opens as a column, sends with the selection and the frame, locks the editor, says what changed and takes it back" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(claude())
+        defer t.close()
+        let at = t.d.place("ai")?
+        assert at.w == 336.0 && at.x + at.w == 1432.0 && at.y == 60.0 && at.y + at.h == 892.0
+        assert t.d.state.library_folded && !t.d.shows("library-pane") && t.d.focused() == "ai-field"
+        t.d.click_named(.Button, "Add captions")?
+        t.settle()
+        assert field(t) == "Add captions" && sends(t) == 0
+        t.d.state.screens.agent.draft = ""
+        t.d.state.select(["a"])
+        t.settle()
+        assert t.d.named(.Button, "Don't send the selected clips") is .Some(_)
+        t.d.click_named(.Button, "Don't send the playhead")?
+        t.settle()
+        assert t.d.named(.Button, "Don't send the playhead") is .None
+        t.click("ai-frame")?
+        assert panel(t).contains("Frame 00:00") && t.d.named(.Button, "Don't send the frame") is .Some(_)
+        t.d.click_named(.Button, "Don't send the frame")?
+        t.settle()
+        assert !t.d.state.screens.agent.frame && t.d.named(.Button, "Don't send the playhead") is .Some(_)
+        t.click("ai-frame")?
+        assert t.d.focused() == "ai-field"
+        t.d.focus("new-chat")
+        let row = t.d.place("ai-tools")?
+        t.d.move_to(row.x + row.w - 60.0, row.y + row.h + 4.0)
+        t.d.press_here()
+        t.settle()
+        assert t.d.focused() == "ai-field"
+        t.d.type_text("Cut the pause at the start and add captions")
+        t.settle()
+        t.key("Ctrl+Enter")
+        assert last(t).text == "Cut the pause at the start and add captions" && last(t).model is .None && last(t).effort is .None
+        assert last(t).context.selection == .Some(["a"]) && last(t).context.playhead_us == .Some(0) && last(t).context.frame
+
+        t.backend.begin_run("Tighten the start")
+        says(mut t, "I cut the pause at the start and add captions.")
+        tool(mut t, "0", "begin_run", .Done)
+        says(mut t, "Starting.")
+        tool(mut t, "1", "get_state", .Running)
+        t.settle()
+        assert t.d.state.lock() is .Some(_) && panel(t).contains("Read the project") && t.d.text("ai-working").contains("Working") && t.d.shows("ai-stop")
+        assert t.d.text("run-label") == "Claude is editing"
+        assert keys(t, "copy-reply").is_empty()
+        for i in 1u64..4 { tool(mut t, "$i", "get_state", .Done) }
+        tool(mut t, "4", "inspect_frames", .Done, "{\"times_us\":[0,1000000]}")
+        says(mut t, "Done. Two captions.")
+        t.backend.end_run("run-1", [line("Shortened the video from 20.0 s to 18.0 s", [], .None), line("Cut out 1 passage, 2.0 s in total", ["a"], .Some(1_000_000)), line("Added 2 captions", ["w1", "w2"], .Some(0))])
+        done(mut t)
+        assert !busy(t) && t.d.state.lock() is .None && !t.d.shows("ai-working")
+        let text = panel(t)
+        assert text.contains("Tighten the start") && text.contains("Shortened the video from 20.0") && text.contains("Added 2 captions") && text.contains("Done. Two captions.")
+        assert !toasted(t, "AI edit done")
+        t.click("steps-fold")?
+        assert panel(t).contains("Read the project") && panel(t).contains("3 times") && panel(t).contains("00:00 · 00:01")
+        t.d.click_named(.Button, "Copy message")?
+        t.settle()
+        assert t.d.copied() == "Cut the pause at the start and add captions" && t.d.named(.Button, "Copied") is .Some(_)
+        t.d.click_named(.Button, "Copy reply")?
+        t.settle()
+        assert t.d.copied() == "I cut the pause at the start and add captions.\n\nStarting.\n\nDone. Two captions."
+        t.d.click_named(.Button, "Added 2 captions")?
+        t.settle()
+        assert t.d.state.selection == ["w1", "w2"]
+        let undo = keys(t, "run-undo-")
+        assert undo.len() == 1
+        t.click(undo[0])?
+        assert t.backend.count({ r => r is .Undo { .. } }) == 1
+    }
+}
+
+@timeout(ms: 120000)
+test "Model and effort stay Claude Code's own until picked, and go with the next message; a choice is the next message" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(claude())
+        defer t.close()
+        t.click("ai-model")?
+        assert t.d.names(.MenuItem) == ["Claude", "ChatGPT", "Default", "Opus 5.5", "Fable 5.1", "Sonnet 5.5"] || t.d.names(.MenuItem) == ["Default", "Opus 5.5", "Fable 5.1", "Sonnet 5.5"]
+        assert t.d.text("model-menu").contains("Uses your Claude Code setting.") && t.d.text("effort-of") == "Effort Low Med High X-High Max"
+        t.click("effort-of/high")?
+        assert t.d.shows("model-menu") && t.d.text("ai-model").contains("High")
+        t.click("model-opus")?
+        assert t.d.text("ai-model").contains("Opus 5.5") && t.d.text("ai-model").contains("High")
+        t.key("Esc")
+        assert !t.d.shows("model-menu")
+        send(mut t, "What options do I have?")
+        assert last(t).model == .Some("opus") && last(t).effort == .Some("high")
+        let chat = last(t).chat
+        says(mut t, "There are two takes.")
+        tool(mut t, "o1", "suggest_options", .Done, "{\"question\":\"Which take?\",\"options\":[{\"label\":\"The first take\"},{\"label\":\"The last take\",\"detail\":\"Clean, 2 s longer\"}]}")
+        done(mut t)
+        assert panel(t).contains("Which take?") && panel(t).contains("Clean, 2 s longer")
+        t.d.click_named(.Button, "The last take")?
+        t.settle()
+        assert sends(t) == 2 && last(t).text == "The last take" && last(t).chat == chat
+        assert t.d.named(.Button, "The first take") is .Some(o) && o.off is .Some(_)
+        says(mut t, "Right.")
+        done(mut t)
+        for i in 0u64..12 { send(mut t, "Message $i"); says(mut t, "Answer $i\n\nwith a second paragraph"); done(mut t) }
+        assert !t.d.shows("ai-latest")
+        send(mut t, "And now?")
+        for i in 0u64..20 { says(mut t, "A line\n\n"); if i % 5 == 0 { tool(mut t, "g$i", "get_state", .Done) }; t.backend.serve(mut t.d.state); t.d.turn() }
+        t.settle()
+        done(mut t)
+        assert !t.d.shows("ai-latest")
+        t.d.hover("ai-conversation")?
+        t.d.wheel(-900.0)
+        t.settle()
+        assert t.d.shows("ai-latest")
+        t.click("ai-latest")?
+        t.wait(400)
+        assert !t.d.shows("ai-latest")
+        assert panel(t).contains("Answer 11")
+    }
+}
+
+@timeout(ms: 120000)
+test "A message sent while the agent works joins the same turn, Stop keeps what it did, and problems never lose the message" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(claude())
+        defer t.close()
+        t.backend.on({ r => if r is .AgentSteer { .. } { .Some(.Answer(.AgentSteer("taken"))) } else { .None } })
+        send(mut t, "steer me please")
+        t.backend.begin_run("Steerable edit")
+        says(mut t, "Working. Write to me.")
+        t.settle()
+        t.d.type_text("Also split it at 4 s")
+        t.settle()
+        assert t.d.named(.Button, "Send now") is .Some(_) && t.d.shows("ai-stop")
+        t.key("Enter")
+        assert t.backend.count({ r => r is .AgentSteer { text, .. } && text == "Also split it at 4 s" }) == 1 && sends(t) == 1 && field(t) == ""
+        says(mut t, "Taking it in: also split.")
+        t.backend.end_run("run-1", [line("Split talk.mp4", ["a"], .Some(2_000_000))])
+        done(mut t)
+        assert !busy(t) && sends(t) == 1 && keys(t, "run-undo-").len() == 1
+
+        send(mut t, "slow edit please")
+        t.backend.begin_run("Slow edit")
+        t.settle()
+        t.click("ai-stop")?
+        assert t.backend.count({ r => r is .AgentStop { .. } }) == 1 && t.d.on("ai-stop")?.off is .Some(_)
+        t.backend.end_run("run-2", [line("Split talk.mp4", ["a"], .Some(2_000_000))])
+        done(mut t, true)
+        assert panel(t).contains("Stopped: Slow edit")
+        send(mut t, "nothing yet")
+        t.click("ai-stop")?
+        done(mut t, true)
+        assert panel(t).contains("Nothing changed")
+
+        send(mut t, "signin please")
+        t.backend.agent(.Error { code: .NotSignedIn, message: "Not logged in" })
+        t.settle()
+        assert panel(t).contains("Claude Code isn't signed in.") && field(t) == "signin please"
+        t.d.state.screens.agent.draft = ""
+        send(mut t, "limit please")
+        assert !panel(t).contains("isn't signed in.")
+        t.backend.agent(.Error { code: .UsageLimit, message: "You've hit your session limit · resets 9pm" })
+        t.settle()
+        assert panel(t).contains("Claude Code usage limit reached.") && panel(t).contains("resets 9pm") && t.toasts().is_empty()
+    }
+}
+
+@timeout(ms: 120000)
+test "Codex: a message that stops it goes next in the same chat, one that must wait goes after the answer, and Stop gives it back" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = claude()
+        b.agents = agents(false, true)
+        b.models = [model("test-first", "Test First", ["medium", "max"], .Some("medium")), model("test-second", "Test Second", ["low", "high"], .Some("high"))]
+        let t = open(move b)
+        defer t.close()
+        assert t.d.text("ai-agent") == "Codex" && t.d.text("ai-model").contains("Test First") && t.d.text("ai-model").contains("Med")
+        t.click("ai-model")?
+        t.click("model-test-second")?
+        assert t.d.text("ai-model").contains("High")
+        t.key("Esc")
+        t.backend.on({ r => if r is .AgentSteer { .. } { .Some(.Answer(.AgentSteer("stopped"))) } else { .None } })
+        send(mut t, "steer me please")
+        assert last(t).agent is .Codex && last(t).model == .Some("test-second") && last(t).effort == .Some("high")
+        t.backend.begin_run("Slow edit")
+        t.settle()
+        let chat = last(t).chat
+        send(mut t, "Do this instead")
+        assert sends(t) == 1
+        t.backend.end_run("run-1", [line("Split talk.mp4", ["a"], .Some(2_000_000))])
+        done(mut t, true)
+        assert sends(t) == 2 && last(t).text == "Do this instead" && last(t).chat == chat && busy(t)
+        assert panel(t).contains("Slow edit") && !panel(t).contains("Stopped: Slow edit")
+        says(mut t, "Right.")
+        done(mut t)
+
+        t.backend.off()
+        t.backend.on({ r => if r is .AgentSteer { .. } { .Some(.Answer(.AgentSteer("waits"))) } else { .None } })
+        send(mut t, "think first")
+        send(mut t, "Then this")
+        says(mut t, "Thought.")
+        done(mut t)
+        assert sends(t) == 4 && last(t).text == "Then this"
+        done(mut t)
+
+        send(mut t, "think first, then a slow edit")
+        send(mut t, "Then that")
+        send(mut t, "And this")
+        assert panel(t).contains("Codex answers your last message first") && field(t) == "And this"
+        t.d.state.screens.agent.draft = ""
+        t.backend.begin_run("Slow edit")
+        t.settle()
+        t.say(.Do(.StopRun { discard: false }))
+        t.backend.send(.RunSummary { run_id: "run-3", changes: [], changed: false, cut: false })
+        done(mut t, true)
+        assert !busy(t) && field(t) == "Then that" && sends(t) == 5
+    }
+}
+
+fn running() -> Vec<nz.serde.Value> { [nz.serde.parse("{\"job_id\":\"export:1\",\"kind\":\"export\",\"status\":\"running\",\"progress\":0.42}") catch { std.json.Bad { .. } => nz.serde.Value.Null }] }
+
+@timeout(ms: 120000)
+test "A job outlasts the turn it ends to ask, with Stop beside it, and shows on after an answer that fails to start" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(claude())
+        defer t.close()
+        t.backend.on({ r => if r is .AgentJobs { .Some(.Answer(.AgentJobs(running()))) } else { .None } })
+        send(mut t, "Export it, a long job")
+        says(mut t, "It takes a while.")
+        done(mut t)
+        assert panel(t).contains("Exporting") && panel(t).contains("42%") && t.d.shows("stop-jobs") && !busy(t)
+        t.backend.on({ r => match r { .AgentSend { .. } => .Some(.Fail("NOT_INSTALLED: Claude Code is not installed")), .AgentJobs => .Some(.Answer(.AgentJobs(running()))), _ => .None } })
+        send(mut t, "Wait and continue")
+        assert panel(t).contains("isn't installed.") && field(t) == "Wait and continue"
+        assert until(mut t, 5000, { e => nz.ui.agent.left_running(e) })
+        t.settle()
+        assert t.d.shows("stop-jobs")
+        t.backend.off()
+        t.click("stop-jobs")?
+        assert t.backend.count({ r => r is .AgentStop { .. } }) == 1 && t.d.on("stop-jobs")?.off is .Some(_)
+        t.backend.on({ r => if r is .AgentJobs { .Some(.Answer(.AgentJobs([]))) } else { .None } })
+        assert until(mut t, 5000, { e => !nz.ui.agent.left_running(e) })
+        t.settle()
+        assert !t.d.shows("stop-jobs")
+    }
+}
+
+@timeout(ms: 120000)
+test "Past chats list newest first, reopen by keyboard without Undo, and a chat the agent lost goes on in a new one" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(claude())
+        defer t.close()
+        assert t.d.on("past-chats")?.off is .Some(_)
+        send(mut t, "Hello there")
+        says(mut t, "Hi.")
+        t.backend.chats = [chat("c2", "Hello there", 60_000), chat("c1", "Cut the pause", 86_400_000)]
+        done(mut t)
+        let open = last(t).chat
+        t.backend.chats[0].id = open.clone()
+        t.say(nz.ui.agent.me(.Chats { epoch: .None, reopen: false }))
+        assert t.backend.count({ r => r is .AgentChatSave { .. } }) >= 1
+        t.click("past-chats")?
+        let rows = t.d.text("ai")
+        assert rows.contains("Chats in Talk") && rows.contains("Hello there") && rows.contains("Open now") && rows.contains("Cut the pause")
+        t.key("Esc")
+        assert !t.d.state.screens.ai.listing
+        t.backend.on({ r => if r is .AgentChatOpen { .. } { .Some(.Answer(.AgentChatOpen(nz.app.agent_panel.OpenedChat { id: "c1", agent: .Claude, remembered: true, items: nz.serde.parse("[{\"kind\":\"user\",\"text\":\"Cut the pause\",\"context\":null},{\"kind\":\"agent\",\"text\":\"Done.\"},{\"kind\":\"run\",\"label\":\"Tighten the start\",\"changed\":true,\"stopped\":false,\"changes\":[],\"runId\":\"run-1\",\"cut\":false}]") catch { std.json.Bad { .. } => nz.serde.Value.Null } }))) } else { .None } })
+        t.click("past-chats")?
+        t.key("↓")
+        t.key("Enter")
+        assert !t.d.state.screens.ai.listing && t.d.state.screens.agent.chat == .Some("c1")
+        assert panel(t).contains("Tighten the start") && !panel(t).contains("Hello there") && keys(t, "run-undo-").is_empty()
+        send(mut t, "Still there?")
+        assert last(t).chat == "c1"
+        t.backend.agent(.Error { code: .SessionGone, message: "No conversation found" })
+        t.settle()
+        assert panel(t).contains("Claude Code no longer has this chat") && field(t) == "Still there?" && t.d.focused() == "new-chat-with-this"
+        t.d.focus("ai-field")
+        t.key("Enter")
+        assert panel(t).contains("Start a new chat to send this") && sends(t) == 2
+        t.click("new-chat-with-this")?
+        assert t.d.state.screens.agent.items.is_empty() && field(t) == "Still there?" && sends(t) == 2
+        t.key("Enter")
+        assert last(t).chat != "c1" && last(t).text == "Still there?"
+    }
+}
+
+fn chat(id: str, title: str, ago: i64) -> nz.app.agent_panel.ChatSummary { nz.app.agent_panel.ChatSummary { id: id.clone(), agent: .Claude, title: title.clone(), updated_ms: (NOW - ago).to_u64() } }
+
+@timeout(ms: 120000)
+test "ChatGPT on the plan names it and its usage, says why it refused, and signs in again in Settings" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = claude()
+        b.agents = agents(false, false)
+        b.models = [model("sol", "GPT E2E Sol", ["low", "medium"], .Some("medium")), model("luna", "GPT E2E Luna", ["low", "high"], .Some("low"))]
+        b.chatgpt = .SignedIn { email: .Some("me@example.com"), plan: true }
+        let t = open(move b, 1024.0, 640.0)
+        defer t.close()
+        let text = panel(t)
+        assert t.d.state.screens.agent.picked is .Some(.ChatGpt) && text.contains("Using ChatGPT plan") && text.contains("GPT E2E Sol")
+        t.click("manage-usage")?
+        assert t.backend.count({ r => r is .OpenWebPage { page } && page is .ChatGptUsage }) == 1
+        t.click("ai-model")?
+        let (menu, column) = (t.d.place("model-menu")?, t.d.place("ai")?)
+        assert menu.x >= column.x && menu.x + menu.w <= column.x + column.w
+        t.click("model-luna")?
+        assert t.d.text("ai-model").contains("GPT E2E Luna")
+        t.key("Esc")
+        send(mut t, "limit please")
+        says(mut t, "Checking your plan now.")
+        t.backend.agent(.Error { code: .UsageLimit, message: "You reached the limit." })
+        t.settle()
+        assert panel(t).contains("Checking your plan now.") && panel(t).contains("ChatGPT can't run on your plan right now.") && t.d.shows("problem-usage")
+        t.d.state.screens.agent.draft = ""
+        send(mut t, "Please refuse this")
+        t.backend.agent(.Error { code: .AgentFailed, message: "The prompt is not valid.\nCode: invalid_prompt" })
+        t.settle()
+        assert panel(t).contains("ChatGPT stopped with an error.") && panel(t).contains("The prompt is not valid.") && !panel(t).contains("invalid_prompt") && field(t) == "Please refuse this"
+        t.d.click_named(.Button, "Details")?
+        t.settle()
+        assert panel(t).contains("Code: invalid_prompt")
+        t.d.state.screens.agent.draft = ""
+        t.backend.chatgpt = .SignedOut { email: .None, notice: .None }
+        send(mut t, "Hello after sign-out")
+        t.backend.agent(.Error { code: .NotSignedIn, message: "Sign in to ChatGPT again." })
+        t.settle()
+        assert panel(t).contains("ChatGPT isn't signed in.") && !panel(t).contains("Using ChatGPT plan") && field(t) == "Hello after sign-out"
+        t.backend.on({ r => if r is .ChatgptSignIn { .. } { .Some(.Hold) } else { .None } })
+        t.click("chatgpt-sign-in")?
+        assert t.backend.count({ r => r is .ChatgptSignIn { .. } }) == 1 && t.d.state.settings.open
+        t.d.state.settings.open = false
+        t.d.state.screens.agent.draft = ""
+        t.click("new-chat")?
+        assert panel(t).contains("Use your ChatGPT plan") && panel(t).contains("Or use Claude Code, Codex, OpenCode or Gemini")
+        t.click("column-ai")?
+        let items = t.d.text("agent-menu")
+        assert items.contains("Claude Code Not installed") && items.contains("ChatGPT Not signed in")
+    }
+}
+
+@timeout(ms: 120000)
+test "A run the agent takes back itself offers no Undo and says so, and only the newest card can be undone" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(claude())
+        defer t.close()
+        send(mut t, "Try something and discard it")
+        t.backend.begin_run("Try")
+        t.settle()
+        t.backend.end_run("run-0", [])
+        done(mut t)
+        assert panel(t).contains("Nothing in the project changed.") && keys(t, "run-undo-").is_empty()
+        send(mut t, "Now keep one")
+        t.backend.begin_run("Add a caption")
+        t.settle()
+        t.backend.end_run("run-1", [line("Added 1 caption", ["w1"], .Some(0))])
+        done(mut t)
+        let undo = keys(t, "run-undo-")
+        assert undo.len() == 1 && t.d.on(undo[0])?.off is .None
+        send(mut t, "Cut, fix, then take it back")
+        t.backend.begin_run("Cut")
+        t.settle()
+        t.backend.end_run("run-2", [line("Cut out 1 passage, 2.0 s in total", ["a"], .Some(0)), line("Added 1 caption", ["w1"], .Some(0))])
+        t.backend.send(.RunSummary { run_id: "run-2", changes: [line("Cut out 1 passage, 2.0 s in total", ["a"], .Some(0))], changed: true, cut: false })
+        done(mut t)
+        let both = keys(t, "run-undo-")
+        assert both.len() == 2 && t.d.on(both[0])?.off is .Some(_) && t.d.on(both[1])?.off is .None
+        t.backend.undo_run = .Some("run-1")
+        t.backend.redo_run = .Some("run-2")
+        t.backend.edit([.RenameProject { name: "Talk" }])?
+        t.settle()
+        assert panel(t).contains("Undone: Cut") && keys(t, "run-undo-").len() == 1
+        t.backend.undo_run = .Some("run-2")
+        t.backend.redo_run = .None
+        t.backend.edit([.RenameProject { name: "Talk" }])?
+        t.settle()
+        assert !panel(t).contains("Undone: Cut") && keys(t, "run-undo-").len() == 2
+    }
+}
+
+@timeout(ms: 120000)
+test "Pictures and videos go with a message as chips with ×, show in what was sent, and stay with their own chat" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(claude())
+        defer t.close()
+        t.backend.on({ r => match r {
+            .PickFiles { .. } => .Some(.Answer(.PickFiles(["/x/portrait-photo.jpg", "/x/talk.mp4", "/x/beep.wav"])))
+            .AgentAttachFile { path } => if path.ends_with(".wav") { .Some(.Fail("beep.wav has no picture")) } else { .Some(.Answer(.AgentAttachFile(attachment(path)))) }
+            .ClipboardMedia => .Some(.Answer(.ClipboardMedia(nz.app.api.ClipboardMedia { paths: [], picture: .Some([1, 2, 3]) })))
+            .AgentAttachPasted { .. } => .Some(.Answer(.AgentAttachPasted(attachment("/data/Screenshot.png"))))
+            _ => .None
+        } })
+        t.click("ai-attach")?
+        assert t.d.named(.Button, "Don't send portrait-photo.jpg") is .Some(_) && t.d.named(.Button, "Don't send talk.mp4") is .Some(_)
+        assert toasted(t, "beep.wav has no picture")
+        t.d.focus("ai-field")
+        t.key("Ctrl+V")
+        assert t.d.named(.Button, "Don't send Screenshot.png") is .Some(_) && field(t) == ""
+        t.d.click_named(.Button, "Don't send talk.mp4")?
+        t.settle()
+        assert t.d.named(.Button, "Don't send talk.mp4") is .None
+        send(mut t, "What is in what I attached?")
+        assert [a.name.clone() for a in last(t).context.attachments] == ["portrait-photo.jpg", "Screenshot.png"]
+        assert t.d.state.screens.agent.attachments.is_empty() && t.d.named(.Button, "Don't send Screenshot.png") is .None
+        says(mut t, "I see 2 pictures.")
+        done(mut t)
+        let first = last(t).chat
+        t.click("new-chat")?
+        send(mut t, "Hello there")
+        done(mut t)
+        let second = last(t).chat
+        t.key("Ctrl+V")
+        assert t.d.state.screens.agent.attachments.len() == 1
+        t.backend.on({ r => if r is .AgentChatOpen { chat } { .Some(.Answer(.AgentChatOpen(nz.app.agent_panel.OpenedChat { id: chat.clone(), agent: .Claude, remembered: true, items: .List([]) }))) } else { .None } })
+        t.say(nz.ui.agent.me(.OpenChat { id: first, epoch: .None }))
+        assert t.d.state.screens.agent.attachments.is_empty()
+        t.say(nz.ui.agent.me(.OpenChat { id: second, epoch: .None }))
+        assert t.d.state.screens.agent.attachments.len() == 1
+    }
+}
+
+fn attachment(path: str) -> nz.app.attachments.Attachment { nz.app.attachments.Attachment { path: path.clone(), kind: if path.ends_with(".mp4") { .Video } else { .Image }, name: nz.ui.agent_steps.base_name(path), preview: .None } }
+
+fn member(name: str) -> nz.app.team.MemberInfo { nz.app.team.MemberInfo { name: name.clone(), task: "Its own look" } }
+fn look(i: u64, name: str, finished: bool) -> nz.app.team.Look { nz.app.team.Look { member: i, name: name.clone(), about: "with a title", version: i + 3, session: "s$i", finished } }
+
+@timeout(ms: 120000)
+test "Three agents make three versions: the price first, a tab for each, one runs out, and the versions wait to be compared" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(claude())
+        defer t.close()
+        t.click("ai-team")?
+        assert t.d.on("team-split")?.off == .Some("Choose two or more agents first")
+        t.click("team-count/3")?
+        t.click("team-looks")?
+        assert t.d.text("team-menu").contains("about 3 to 6× as much of your Claude plan as one agent")
+        t.key("Esc")
+        assert t.d.text("ai-team") == "Agents: 3, Different looks"
+        send(mut t, "Make it nice")
+        assert last(t).team is .Some(a) && a.agents == 3 && a.mode is .Looks
+        t.backend.begin_run("Making 3 versions")
+        says(mut t, "I cut the pauses.")
+        t.backend.team(.Team { mode: .Looks, members: [member("Spotlight"), member("Magazine"), member("Brick wall")] })
+        t.settle()
+        assert [t.d.on("team-tab-$i")?.name.clone() for i in 0u64..3] == ["Spotlight: Waiting to start", "Magazine: Waiting to start", "Brick wall: Waiting to start"]
+        t.backend.team(.MemberState { member: 0, state: .Working, message: .None })
+        t.backend.team(.Member { member: 1, event: .Text { text: "Serif titles." } })
+        t.settle()
+        t.click("team-tab-1")?
+        assert panel(t).contains("Serif titles.")
+        t.click("stop-member")?
+        assert t.backend.count({ r => r is .AgentStopMember { member } && member == 1 }) == 1
+        t.backend.team(.MemberState { member: 2, state: .Limit, message: .Some("You've hit your limit") })
+        t.backend.team(.Looks { looks: [look(0, "Spotlight", true), look(1, "Magazine", true), look(2, "Brick wall", false)] })
+        t.settle()
+        t.backend.end_run("lock", [])
+        done(mut t)
+        let text = panel(t)
+        assert text.contains("3 versions are ready") && text.contains("not finished") && !text.contains("Making 3") && !toasted(t, "AI edit done")
+        assert t.d.state.screens.agent.count == 1
+        t.backend.on({ r => if r is .AgentShowLook { .. } { .Some(.Answer(.AgentShowLook(12_000_000))) } else { .None } })
+        let compare = keys(t, "looks-compare-")
+        t.click(compare[0])?
+        assert t.d.shows("versions") && t.d.state.screens.versions.versions.len() == 3
+    }
+}
+
+@timeout(ms: 120000)
+test "Agents that split the work end with one card, and only Claude Code takes several" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let b = claude()
+        b.agents = agents(true, true)
+        let t = open(move b)
+        defer t.close()
+        t.click("ai-team")?
+        t.click("team-count/4")?
+        t.click("team-split")?
+        t.key("Esc")
+        send(mut t, "Make it nice")
+        assert last(t).team is .Some(a) && a.agents == 4 && a.mode is .Split
+        t.backend.begin_run("Titles")
+        t.backend.team(.Team { mode: .Split, members: [member("Part 1"), member("Part 2"), member("Part 3"), member("Part 4")] })
+        t.settle()
+        assert t.d.text("ai-stop") == "Stop all"
+        t.backend.team(.Together)
+        t.backend.end_run("run-1", [line("Added 4 texts", ["w1"], .Some(0))])
+        says(mut t, "The video has 4 titles.")
+        done(mut t)
+        assert panel(t).contains("4 agents") && keys(t, "run-undo-").len() == 1
+        t.say(nz.ui.agent.me(.Pick { agent: .Codex }))
+        assert t.d.on("ai-team")?.off is .Some(why) && why.contains("only with Claude Code")
+    }
+}
+
+@timeout(ms: 120000)
+test "The panel moves: docked left, over the editor, beside the inspector in one column, and comes back where it was" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(claude())
+        defer t.close()
+        t.say(nz.ui.ai.menus.me(.Toggle { which: .Place }))
+        t.click("dock-left")?
+        assert t.d.place("ai")?.x == 8.0
+        t.say(nz.ui.ai.menus.me(.Toggle { which: .Place }))
+        t.click("dock-float")?
+        let at = t.d.place("ai")?
+        assert !t.d.state.library_folded && at.w > 300.0
+        t.d.drag("ai-grip", -120.0, 40.0)?
+        t.settle()
+        let moved = t.d.place("ai")?
+        assert std.f32.abs(moved.x - at.x + 120.0) < 2.0 && std.f32.abs(moved.y - at.y - 40.0) < 2.0
+        t.say(nz.ui.ai.menus.me(.Toggle { which: .Place }))
+        t.click("dock-inspector")?
+        assert t.d.shows("column-ai") && t.d.shows("column-inspector")
+        t.click("column-inspector")?
+        assert t.d.text("ai").contains("Project") && !t.d.shows("ai-field")
+        t.click("column-ai")?
+        assert t.d.focused() == "ai-field"
+        t.click("column-inspector")?
+        t.key("Ctrl+J")
+        assert t.d.shows("ai-field")
+        t.key("Ctrl+J")
+        assert !t.d.shows("ai")
+        t.d.resize(1024.0, 640.0)
+        t.settle()
+        t.key("Ctrl+J")
+        t.say(nz.ui.ai.menus.me(.Toggle { which: .Place }))
+        assert t.d.on("dock-left")?.off is .Some(_) && t.d.on("dock-right")?.off is .Some(_)
+    }
+}
+
+@timeout(ms: 120000)
+test "Other screens hand work to the AI: a translation, a plugin to fix, a thumbnail, a question for the models, a request that waits" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(claude())
+        defer t.close()
+        t.key("Ctrl+J")
+        t.d.state.tell(.TranslateWithAi { language: "en" })
+        t.settle()
+        assert t.d.shows("ai-field") && last(t).text == "Translate the captions into English." && last(t).context.task is .Some(.Translate { language }) && language == "en"
+        assert t.d.state.translating == .Some("en") && t.d.state.translate_blocked is .Some(_)
+        t.d.state.tell(.StopAi)
+        t.settle()
+        assert t.backend.count({ r => r is .AgentStop { .. } }) == 1
+        done(mut t, true)
+        assert t.d.state.translating is .None && t.d.state.translate_blocked is .None
+        t.say(nz.ui.plugins.me(.Fix { id: "beat-cuts", error: "line 3: boom" }))
+        assert last(t).text == "Fix the Nuzky plugin “beat-cuts” (beat-cuts). Nuzky says: line 3: boom" && last(t).context.task is .Some(.Plugin)
+        t.d.state.tell(.AskAi { text: "Find chapters" })
+        t.settle()
+        assert field(t) == "Find chapters" && sends(t) == 2
+        done(mut t)
+        t.d.state.screens.agent.draft = ""
+        t.d.click_named(.Button, "New chat") ?? t.click("new-chat")?
+        t.settle()
+        t.d.click_named(.Button, "Make a thumbnail")?
+        t.settle()
+        assert t.d.state.screens.agent.thumbnail
+        t.d.focus("ai-field")
+        t.key("Enter")
+        assert last(t).context.thumbnail
+        t.backend.send(.ModelQuestion { kind: .Vision, question: .Some(nz.app.model_question.ModelQuestion { kind: .Vision, id: "7", size_mb: .Some(40), voice: .None }) })
+        t.settle()
+        assert t.d.shows("model-download") && nz.ui.ai.asks_here(t.d.state, t.d.state.questions[0])
+        t.click("model-not-now")?
+        assert !t.d.shows("model-download")
+    }
+}
+
+@timeout(ms: 120000)
+test "The tour's demo plays one run: its steps follow the edit, the reply counts it, Stop stops it, and a failure gives the request back" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(claude())
+        defer t.close()
+        t.d.state.screens.agent.demo = true
+        t.d.state.screens.agent.draft = nz.ui.demo.REQUEST.clone()
+        t.backend.on({ r => if r is .SampleRun { .. } { .Some(.Hold) } else { .None } })
+        t.d.redraw()
+        assert panel(t).contains("AI demo") && !t.d.shows("ai-model")
+        t.click("ai-send")?
+        assert busy(t) && panel(t).contains("Read the transcript") && sends(t) == 0
+        t.wait(800)
+        assert panel(t).contains("Cutting long pauses") && t.backend.count({ r => r is .SampleRun { .. } }) == 1
+        t.backend.begin_run("Cut long pauses")
+        t.settle()
+        t.backend.edit([.DeleteClips { clip_ids: ["b"] }])?
+        t.settle()
+        assert panel(t).contains("Adding captions")
+        t.backend.end_run("run-1", [line("Cut out 3 pauses", ["a"], .Some(0))])
+        t.settle()
+        t.backend.off()
+        t.backend.on({ r => if r is .SampleRun { .. } { .Some(.Answer(.SampleRun(nz.app.sample.SampleRun { before_us: 20_000_000, after_us: 17_500_000, words: 0, retakes: 0, pauses: 3, captions: 2 }))) } else { .None } })
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert !busy(t) && panel(t).contains("Done. I cut 3 long pauses, so the video is 2.5\u{a0}s shorter, and added 2 captions.") && t.d.state.screens.demo.outcome == .Some(.Done)
+        t.backend.off()
+        t.backend.on({ r => if r is .SampleRun { .. } { .Some(.Fail("the sample is gone")) } else { .None } })
+        // Without a tour the demo ends with its turn.
+        assert !t.d.state.screens.agent.demo
+        t.d.state.screens.agent.demo = true
+        t.d.state.screens.agent.draft = nz.ui.demo.REQUEST.clone()
+        t.d.redraw()
+        t.click("ai-send")?
+        t.wait(800)
+        assert t.d.state.screens.demo.outcome == .Some(.Failed) && field(t) == nz.ui.demo.REQUEST && toasted(t, "The sample edit didn't run.")
+    }
+}
+
+@timeout(ms: 120000)
+test "The agent's pointer acts out a cut on the timeline it holds back, looks where the agent reads, and goes with the run" {
+    provide { Seen, nz.model.edit.Ids.Counting(ids()) } {
+        let t = open(claude())
+        defer t.close()
+        t.d.motion = true
+        assert until(mut t, 10000, { e => nz.ui.agent_cursor.lanes(e) is .Some(_) })
+        t.backend.begin_run("Tighten the start")
+        assert until(mut t, 10000, { e => e.screens.agent_cursor.shown })
+        t.wait(900)
+        assert t.d.state.screens.agent_cursor.name == "AI agent"
+        t.backend.edit([.SplitClip { clip_id: "a", at_us: 3_000_000 }])?
+        assert until(mut t, 5000, { e => e.screens.timeline.held is .Some(_) })
+        assert t.d.state.screens.timeline.held is .Some(p) && p.clip("a") is .Some(whole) && whole.duration_us == 10_000_000
+        assert t.d.state.project() is .Some(p) && p.clip("a") is .Some(cut) && cut.duration_us == 3_000_000 && t.d.state.screens.timeline.touched is .Some(_)
+        assert until(mut t, 5000, { e => e.screens.timeline.held is .None })
+        t.backend.end_run("run-1", [])
+        assert until(mut t, 10000, { e => !e.screens.agent_cursor.shown && e.screens.timeline.touched is .None })
+        t.backend.begin_run("Again")
+        assert until(mut t, 10000, { e => e.screens.agent_cursor.shown })
+        t.d.state.tell(.Played)
+        t.settle()
+        assert !t.d.state.screens.agent_cursor.shown
+        t.say(nz.ui.agent_cursor.me(.Enable { on: false }))
+        t.backend.end_run("run-2", [])
+        t.settle()
+        t.backend.begin_run("Once more")
+        t.wait(600)
+        assert !t.d.state.screens.agent_cursor.shown
+    }
+}

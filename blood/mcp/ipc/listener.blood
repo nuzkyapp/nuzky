@@ -1,0 +1,497 @@
+/// The app's side: it lets agents in and runs their calls.
+namespace nz.mcp.ipc
+
+priv const MAX_CONNECTIONS: u64 = 8
+priv const LOOK: std.time.Duration = std.time.Duration { ns: 20_000_000 }
+
+/// Each connection, with whether it attached with `--current`.
+struct Linked { socket: Socket, current: std.sync.Shared<std.sync.Atomic<bool>> }
+
+priv fn release_linked(move l: Linked) needs { std.sys.Net } {
+    let Linked { socket, current } = move l
+    Socket.release(move socket)
+    std.sync.Shared.release_atomic(move current)
+}
+
+priv struct Connections { all: Vec<(str, Linked)> }
+
+priv fn release_connections(move c: Connections) needs { std.sys.Net } {
+    let Connections { all } = move c
+    std.Vec.drain_with(move all, { move one =>
+        let (_, linked) = move one
+        release_linked(move linked)
+    })
+}
+
+fn hang_up_all(c: std.sync.Shared<std.sync.Mutex<Connections>>) needs { std.os.Libc } {
+    c.with_mutex({ mut c => for i in 0..c.all.len_linear() { c.all.view_linear()[i].1.socket.hang_up() } })
+}
+
+/// The app's endpoint for one open project. Its thread holds the project's host until all clients are gone.
+pub struct Listener {
+    priv path: str
+    priv project: str
+    priv stop: std.sync.Shared<std.sync.Atomic<bool>>
+    priv connections: std.sync.Shared<std.sync.Mutex<Connections>>
+    priv thread: std.sys.Thread<()>
+}
+
+/// `agent_access`: whether clients attached with `--current` may connect; turning it off drops them.
+pub fn Listener.start(move host: nz.session.host.Host, move agent_access: std.sync.Shared<std.sync.Atomic<bool>>) -> Listener
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    Listener.on_its_path(move host, move agent_access, true)?
+}
+
+/// For a copy only the app's own agent works on: `--current` keeps naming the project the user has open.
+pub fn Listener.for_copy(move host: nz.session.host.Host) -> Listener needs { nz.mcp.Host } fails { nz.model.Error } {
+    Listener.on_its_path(move host, std.sync.Shared.new_atomic(false), false)?
+}
+
+pub fn Listener.at(move host: nz.session.host.Host, path: str, move agent_access: std.sync.Shared<std.sync.Atomic<bool>>) -> Listener
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    Listener.listen(move host, path, move agent_access, true)?
+}
+
+priv fn Listener.on_its_path(move host: nz.session.host.Host, move agent_access: std.sync.Shared<std.sync.Atomic<bool>>, current: bool) -> Listener
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    match try path_of(host) {
+        .Ok(path) => Listener.listen(move host, path, move agent_access, current)?
+        .Err(why) => {
+            nz.session.host.Host.release(move host)
+            std.sync.Shared.release_atomic(move agent_access)
+            fail why.clone()
+        }
+    }
+}
+
+priv fn path_of(host: nz.session.host.Host) -> str needs { Finding } fails { nz.model.Error } { socket_path(host.session.locked_path()?)? }
+
+priv struct Serving {
+    listener: std.os.Fd
+    host: nz.session.host.Host
+    project: str
+    token: str
+    access: std.sync.Shared<std.sync.Atomic<bool>>
+    stop: std.sync.Shared<std.sync.Atomic<bool>>
+    connections: std.sync.Shared<std.sync.Mutex<Connections>>
+    memories: nz.mcp.Memories
+}
+
+priv fn release_serving(move s: Serving) needs { nz.mcp.Around, nz.mcp.Remembering } {
+    let Serving { listener, host, access, stop, connections, memories, .. } = move s
+    std.sys.Net.close_quiet(move listener)
+    nz.session.host.Host.release(move host)
+    std.sync.Shared.release_atomic(move access)
+    std.sync.Shared.release_atomic(move stop)
+    std.sync.Shared.release_mutex_with(move connections, { move c => release_connections(move c) })
+    nz.mcp.Memories.release(move memories)
+}
+
+priv fn Listener.listen(move host: nz.session.host.Host, path: str, move access: std.sync.Shared<std.sync.Atomic<bool>>, current: bool) -> Listener
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    match move try endpoint(host, path, current) {
+        .Ok(made) => {
+            let (listener, project, token) = move made
+            let stop = std.sync.Shared.new_atomic(false)
+            let connections = std.sync.Shared.new_mutex(Connections { all: std.Vec.new_linear<(str, Linked)>() })
+            let serving = Serving {
+                listener: move listener,
+                host: move host,
+                project: project.clone(),
+                token,
+                access: move access,
+                stop: stop.share(),
+                connections: connections.share(),
+                memories: nz.mcp.Memories.take(),
+            }
+            match move std.sys.Thread.spawn(move serving, .{ name: .Some("nuzky-ipc") }, { move s => serve(move s) }) {
+                .Ok(thread) => Listener { path: path.clone(), project, stop: move stop, connections: move connections, thread: move thread }
+                .Err(e) => {
+                    let std.sys.Thread.SpawnError { arg, error } = move e
+                    release_serving(move arg)
+                    std.sync.Shared.release_atomic(move stop)
+                    std.sync.Shared.release_mutex_with(move connections, { move c => release_connections(move c) })
+                    forget(path, project)
+                    fail nz.mcp.io(error).context("IPC_UNAVAILABLE: starting listener")
+                }
+            }
+        }
+        .Err(why) => {
+            nz.session.host.Host.release(move host)
+            std.sync.Shared.release_atomic(move access)
+            fail move why
+        }
+    }
+}
+
+/// Listens at `path`, with a token beside it that is there before the socket, since a client that finds the socket must also
+/// find its token. Leaves nothing behind when it fails.
+priv fn endpoint(host: nz.session.host.Host, path: str, current: bool) -> (std.os.Fd, str, str) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let locked = host.session.locked_path()?
+    let .Some(directory) = nz.mcp.parent(path) else { fail nz.mcp.failed("IPC_UNAVAILABLE: no socket directory") }
+    private_directory(directory)?
+    remove(path)?
+    remove(token_path(path))?
+    let project = nz.sys.Machine.real_path(locked) catch { e => fail nz.mcp.io(e).context("PROJECT_MISSING: resolving IPC path") }
+    match move try bound(path) {
+        .Ok(made) => {
+            let (listener, token) = move made
+            if current && (try write_current(directory, project)) is .Err(why) { std.sys.Stdio.eprintln(why.full()) }
+            (move listener, project, token)
+        }
+        .Err(why) => {
+            forget(path, project)
+            fail move why
+        }
+    }
+}
+
+priv fn bound(path: str) -> (std.os.Fd, str) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let random = std.sys.Random.bytes(32) catch { std.os.Errno { code } => fail nz.mcp.io(std.sys.io_of(code, "")).context("IPC_UNAVAILABLE: making a token") }
+    let token = std.text.to_hex(random)
+    nz.mcp.ipc.security.create_private(token_path(path), token)?
+    let made = try std.os.unix_listen_with_mode(path, 128, 0o600)
+    match move made {
+        .Ok(listener) => (move listener, token)
+        .Err(e) => fail nz.mcp.io(std.sys.io_of(e.code, path)).context("IPC_UNAVAILABLE: binding socket")
+    }
+}
+
+priv fn private_directory(path: str) needs { std.sys.Fs, std.os.Libc } fails { nz.model.Error } {
+    if (try std.sys.Fs.create_dir_mode(path, 0o700)) is .Err(e) && !(e.kind is .Exists) {
+        fail nz.mcp.io(e).context("IPC_UNAVAILABLE: creating private directory")
+    }
+    nz.mcp.ipc.security.directory(path)?
+}
+
+priv fn remove(path: str) needs { std.sys.Fs } fails { nz.model.Error } {
+    if (try nz.session.files.remove_file(path)) is .Err(e) && !(e.kind is .NotFound) { fail nz.mcp.io(e).context("IPC_UNAVAILABLE: removing endpoint") }
+}
+
+/// Agents still attach by the project's path when its name cannot be written.
+priv fn write_current(directory: str, project: str) needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error } {
+    let part = nz.mcp.join(directory, ".$CURRENT-${nz.model.edit.Ids.new_id()}")
+    nz.mcp.ipc.security.create_private(part, project)?
+    if (try std.sys.Fs.rename(part, nz.mcp.join(directory, CURRENT))) is .Err(e) {
+        std.sys.Fs.remove(part) ?? ()
+        fail nz.mcp.io(e).context("IPC_UNAVAILABLE: naming project")
+    }
+}
+
+/// Takes the endpoint's files away. Another window may have opened a project since; its name stays.
+priv fn forget(path: str, project: str) needs { std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    for file in [path.clone(), token_path(path)] {
+        if (try remove(file)) is .Err(why) { std.sys.Stdio.eprintln(why.full()) }
+    }
+    let current = nz.mcp.join(nz.mcp.parent(path) ?? "", CURRENT)
+    let named: Option<str> = nz.mcp.ipc.security.read_private(current, MAX_CURRENT_BYTES) ?? .None
+    if named is .Some(open) && open == project { std.sys.Fs.remove(current) ?? () }
+}
+
+pub fn Listener.path(l: Listener) -> str { l.path.clone() }
+
+/// Hangs up on every client and takes the endpoint away at once. The thread ends once the calls in flight have; it is joined
+/// where waiting is fine, such as before the program ends.
+pub fn Listener.close(move l: Listener) -> std.sys.Thread<()> needs { std.sys.Fs, std.sys.Stdio, std.sys.Net, std.os.Libc } {
+    let Listener { path, project, stop, connections, thread } = move l
+    stop.with({ stop => stop.store(true, .Release) })
+    hang_up_all(connections)
+    forget(path, project)
+    std.sync.Shared.release_atomic(move stop)
+    std.sync.Shared.release_mutex_with(move connections, { move c => release_connections(move c) })
+    thread
+}
+
+fn Listener.connected(l: Listener) -> u64 { l.connections.with_mutex({ mut c => c.all.len_linear() }) }
+
+fn up(flag: std.sync.Shared<std.sync.Atomic<bool>>) -> bool { flag.with({ flag => flag.load(.Acquire) }) }
+
+priv fn serve(move s: Serving) needs { nz.mcp.Around } {
+    let Serving { listener, host, project, token, access, stop, connections, memories } = move s
+    let nz.mcp.Memories { session, agent, engine, graphics, vision, mcp, fonts } = move memories
+    provide { nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics), nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Over(move vision), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts) } {
+        let running = std.Vec.new_linear<std.sys.Thread<()>>()
+        std.sys.Net.set_nonblocking(listener, true) ?? ()
+        while !up(stop) {
+            join_finished(mut running)
+            if !up(access) {
+                connections.with_mutex({ mut c =>
+                    for i in 0..c.all.len_linear() { if up(c.all.view_linear()[i].1.current) { c.all.view_linear()[i].1.socket.hang_up() } }
+                })
+            }
+            match move try std.sys.Net.accept(listener) {
+                .Ok(fd) => let_in(mut running, Socket.of(move fd), host, project, token, access, connections)
+                .Err(e) => {
+                    if e.kind is .WouldBlock {
+                        std.sys.Clock.sleep(LOOK)
+                    } else {
+                        std.sys.Stdio.eprintln("IPC_UNAVAILABLE: ${nz.mcp.io(e).message}")
+                        break
+                    }
+                }
+            }
+        }
+        std.sys.Net.close_quiet(move listener)
+        hang_up_all(connections)
+        std.Vec.drain_with(move running, { move t => std.sys.Thread.join(move t) })
+        nz.session.host.Host.release(move host)
+        std.sync.Shared.release_atomic(move access)
+        std.sync.Shared.release_atomic(move stop)
+        std.sync.Shared.release_mutex_with(move connections, { move c => release_connections(move c) })
+    }
+}
+
+fn join_finished(mut threads: Vec<std.sys.Thread<()>>) {
+    let i = 0u64
+    while i < threads.len_linear() {
+        if !std.sys.Thread.is_finished(threads.view_linear()[i]) {
+            i += 1
+            continue
+        }
+        if move std.Vec.try_remove(mut threads, i) is .Some(done) { std.sys.Thread.join(move done) }
+    }
+}
+
+priv struct Connection {
+    id: str
+    socket: Socket
+    host: nz.session.host.Host
+    project: str
+    token: str
+    access: std.sync.Shared<std.sync.Atomic<bool>>
+    current: std.sync.Shared<std.sync.Atomic<bool>>
+    connections: std.sync.Shared<std.sync.Mutex<Connections>>
+    memories: nz.mcp.Memories
+}
+
+priv fn let_in(
+    mut running: Vec<std.sys.Thread<()>>,
+    move socket: Socket,
+    host: nz.session.host.Host,
+    project: str,
+    token: str,
+    access: std.sync.Shared<std.sync.Atomic<bool>>,
+    connections: std.sync.Shared<std.sync.Mutex<Connections>>,
+) needs { nz.mcp.Host } {
+    if connections.with_mutex({ mut c => c.all.len_linear() }) >= MAX_CONNECTIONS {
+        let refusal = "{\"error\":\"IPC_BUSY: connection limit reached\",\"ok\":false}\n"
+        socket.write(refusal, LOOK.ns.to_u64()) ?? ()
+        Socket.release(move socket)
+        return
+    }
+    let id = nz.model.edit.Ids.new_id()
+    let current = std.sync.Shared.new_atomic(false)
+    let linked = Linked { socket: socket.share(), current: current.share() }
+    connections.with_mutex({ mut c => c.all.push_linear((id.clone(), move linked)) })
+    let connection = Connection {
+        id,
+        socket: move socket,
+        host: host.share(),
+        project: project.clone(),
+        token: token.clone(),
+        access: access.share(),
+        current: move current,
+        connections: connections.share(),
+        memories: nz.mcp.Memories.take(),
+    }
+    match move std.sys.Thread.spawn(move connection, .{ name: .Some("nuzky-ipc-client") }, { move c => attend(move c) }) {
+        .Ok(thread) => running.push_linear(move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            std.sys.Stdio.eprintln("IPC_UNAVAILABLE: starting connection: ${nz.mcp.io(error).message}")
+            attend(move arg)
+        }
+    }
+}
+
+priv fn attend(move c: Connection) needs { nz.mcp.Around } {
+    let Connection { id, socket, host, project, token, access, current, connections, memories } = move c
+    let nz.mcp.Memories { session, agent, engine, graphics, vision, mcp, fonts } = move memories
+    provide { nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics), nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Over(move vision), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts) } {
+        let reader = nz.mcp.ipc.wire.Reader.new(socket.share())
+        if (try converse(mut reader, socket, move host, project, token, access, current)) is .Err(why) {
+            std.sys.Stdio.eprintln("IPC_CLIENT: ${why.full()}")
+        }
+        socket.hang_up()
+        nz.mcp.ipc.wire.Reader.release(move reader)
+        Socket.release(move socket)
+        connections.with_mutex({ mut c =>
+            for i in 0..c.all.len_linear() {
+                if c.all.view_linear()[i].0 != id { continue }
+                if move std.Vec.try_remove(mut c.all, i) is .Some(gone) {
+                    let (_, linked) = move gone
+                    release_linked(move linked)
+                }
+                break
+            }
+        })
+        std.sync.Shared.release_mutex_with(move connections, { move c => release_connections(move c) })
+        std.sync.Shared.release_atomic(move access)
+        std.sync.Shared.release_atomic(move current)
+    }
+}
+
+priv fn converse(
+    mut reader: nz.mcp.ipc.wire.Reader,
+    socket: Socket,
+    move host: nz.session.host.Host,
+    project: str,
+    token: str,
+    access: std.sync.Shared<std.sync.Atomic<bool>>,
+    current: std.sync.Shared<std.sync.Atomic<bool>>,
+) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let backend = match move try greeted(mut reader, socket, host, project, token, access, current) {
+        .Ok(greeted) => greeted
+        .Err(why) => {
+            nz.session.host.Host.release(move host)
+            fail move why
+        }
+    }
+    nz.session.host.Host.release(move host)
+    let .Some(backend) = move backend else { return }
+    let served = try serve_requests(mut reader, socket, backend)
+    nz.mcp.Backend.release(move backend)
+    served?
+}
+
+/// Lets the client in and gives it a backend of its own; none when there is nothing more to say to it.
+priv fn greeted(
+    mut reader: nz.mcp.ipc.wire.Reader,
+    socket: Socket,
+    host: nz.session.host.Host,
+    project: str,
+    token: str,
+    access: std.sync.Shared<std.sync.Atomic<bool>>,
+    current: std.sync.Shared<std.sync.Atomic<bool>>,
+) -> Option<nz.mcp.Backend> needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.ipc.security.peer(socket)?
+    let hello = match try trusted(mut reader, token, access) {
+        .Ok(hello) => hello
+        .Err(why) => {
+            nz.mcp.ipc.wire.send(socket, "{\"error\":${std.json.encode(why.full())},\"ok\":false}")?
+            return .None
+        }
+    }
+    current.with({ current => current.store(hello.current, .Release) })
+    if hello.verify is .Some(nonce) {
+        note_verified(nonce)
+        nz.mcp.ipc.wire.send(socket, "{\"ok\":true}")?
+        return .None
+    }
+    let conversation: Option<str> = if hello.conversation is .Some(id) && host.jobs.in_conversation(id) { .Some(id.clone()) } else { .None }
+    let of_the_panel = conversation.is_some()
+    let client = nz.mcp.Client {
+        id: conversation ?? nz.model.edit.Ids.new_id(),
+        access: if hello.access is .Write { .Write } else { .ReadOnly },
+    }
+    let backend = nz.mcp.Backend.shared(host.share(), project, client)?
+    if of_the_panel { backend = nz.mcp.Backend.waiting(nz.mcp.Backend.answering_jobs(move backend), hello.wait_s) }
+    let epoch = backend.host.session.stamp().session_epoch
+    if (try nz.mcp.ipc.wire.send(socket, "{\"ok\":true,\"session_epoch\":${std.json.encode(epoch)}}")) is .Err(why) {
+        nz.mcp.Backend.release(move backend)
+        fail why.clone()
+    }
+    .Some(move backend)
+}
+
+/// The client's hello when it may come in.
+priv fn trusted(mut reader: nz.mcp.ipc.wire.Reader, token: str, access: std.sync.Shared<std.sync.Atomic<bool>>) -> Hello
+    needs { Talking } fails { nz.model.Error } {
+    let hello = reader.receive<Hello>(MAX_HELLO_BYTES, .Some(std.sys.Clock.now() + HELLO_WITHIN_NS))?
+    if hello.nuzky != PROTOCOL { fail nz.mcp.failed("PROTOCOL_MISMATCH: expected nuzky $PROTOCOL") }
+    if !nz.mcp.ipc.security.equal_token(hello.token, token) { fail nz.mcp.failed("UNAUTHORIZED: invalid token") }
+    if hello.current && !up(access) { fail nz.mcp.failed(ACCESS_OFF) }
+    hello
+}
+
+/// What the workers of a connection share.
+priv struct Desk {
+    backend: nz.mcp.Backend
+    queue: std.sync.Shared<std.sync.Mutex<nz.mcp.ipc.workers.Queue<Request>>>
+    /// Held while an answer goes out, so two never mix.
+    out: std.sync.Shared<std.sync.Mutex<Socket>>
+}
+
+priv fn Desk.share(d: Desk) -> Desk { Desk { backend: d.backend.share(), queue: d.queue.share(), out: d.out.share() } }
+
+priv fn Desk.release(move d: Desk) needs { nz.mcp.Host } {
+    let Desk { backend, queue, out } = move d
+    nz.mcp.Backend.release(move backend)
+    std.sync.Shared.release_mutex(move queue)
+    std.sync.Shared.release_mutex_with(move out, { move socket => Socket.release(move socket) })
+}
+
+priv fn Desk.send(d: Desk, id: Option<u64>, result: nz.mcp.ToolResult) -> bool needs { nz.mcp.Host } {
+    let line = response_line(id, result)
+    d.out.with_mutex({ mut socket =>
+        let sent = (try nz.mcp.ipc.wire.send(socket, line)).is_ok()
+        if !sent { socket.hang_up() }
+        sent
+    })
+}
+
+priv struct Work { desk: Desk, first: Request, memories: nz.mcp.Memories }
+
+priv fn work(move w: Work) needs { nz.mcp.Around } {
+    let Work { desk, first, memories } = move w
+    let nz.mcp.Memories { session, agent, engine, graphics, vision, mcp, fonts } = move memories
+    provide { nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics), nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Over(move vision), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts) } {
+        let next: Option<Request> = .Some(first)
+        while next is .Some(request) {
+            let _ = desk.send(.Some(request.id), desk.backend.answer(request.tool, request.args.clone()))
+            next = desk.queue.with_mutex({ mut queue => queue.next() })
+        }
+        Desk.release(move desk)
+    }
+}
+
+priv fn serve_requests(mut reader: nz.mcp.ipc.wire.Reader, socket: Socket, backend: nz.mcp.Backend) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let desk = Desk {
+        backend: backend.share(),
+        queue: std.sync.Shared.new_mutex(nz.mcp.ipc.workers.Queue.new<Request>()),
+        out: std.sync.Shared.new_mutex(socket.share()),
+    }
+    let running = std.Vec.new_linear<std.sys.Thread<()>>()
+    while (try reader.line(nz.mcp.limits.MAX_LINE_BYTES, .None)) is .Ok(line) {
+        join_finished(mut running)
+        match try nz.mcp.ipc.wire.decoded<Request>(line) {
+            .Ok(request) => if !start(mut running, desk, request) { break }
+            .Err(why) => {
+                let known = (try nz.mcp.ipc.wire.decoded<nz.serde.Value>(line)).ok() ?? nz.serde.Value.Null
+                let id: Option<u64> = if known.get("id") is .Some(id) { id.as_u64() } else { .None }
+                let _ = desk.send(id, backend.tool_error("PROTOCOL_MISMATCH: ${why.full().replace("PROTOCOL_MISMATCH: invalid message: ", "")}"))
+            }
+        }
+    }
+    backend.close()
+    desk.queue.with_mutex({ mut queue => queue.waiting.clear() })
+    std.Vec.drain_with(move running, { move t => std.sys.Thread.join(move t) })
+    Desk.release(move desk)
+    backend.disconnect()?
+}
+
+/// False when the client can no longer be answered.
+priv fn start(mut running: Vec<std.sys.Thread<()>>, desk: Desk, request: Request) -> bool needs { nz.mcp.Host } {
+    let id = request.id
+    match desk.queue.with_mutex({ mut queue => try queue.add(request.clone()) }) {
+        .Ok(.Waits) => true
+        .Ok(.Start(first)) => {
+            let job = Work { desk: desk.share(), first: first.clone(), memories: nz.mcp.Memories.take() }
+            match move std.sys.Thread.spawn(move job, .{ name: .Some("nuzky-ipc-request") }, { move w => work(move w) }) {
+                .Ok(thread) => {
+                    running.push_linear(move thread)
+                    true
+                }
+                .Err(e) => {
+                    let std.sys.Thread.SpawnError { arg, .. } = move e
+                    let Work { desk: unused, memories, .. } = move arg
+                    Desk.release(move unused)
+                    nz.mcp.Memories.release(move memories)
+                    let _ = desk.queue.with_mutex({ mut queue => queue.next() })
+                    desk.send(.Some(id), desk.backend.tool_error("IPC_UNAVAILABLE: starting request worker"))
+                }
+            }
+        }
+        .Err(why) => desk.send(.Some(id), desk.backend.tool_error(why.message))
+    }
+}

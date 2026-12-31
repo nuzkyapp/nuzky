@@ -1,0 +1,131 @@
+namespace nz.engine.worker
+
+/// What an export keeps of the pictures decoded on the way to a piece played backwards, for the pieces before it. Enough
+/// that a long keyframe interval is decoded a few times instead of once for every piece.
+priv const KEPT_BYTES: u64 = 262_144_000
+
+/// A picture as it was decoded or converted, whichever takes less memory.
+priv linear struct PassedPicture { t_us: i64, bytes: u64, decoded: Option<nz.engine.media.Picture>, converted: Option<Frame> }
+
+priv fn PassedPicture.close(move p: PassedPicture) needs { nz.ff.Ff } {
+    let PassedPicture { decoded, converted, .. } = move p
+    nz.engine.media.drop_picture(move decoded)
+    if move converted is .Some(f) { Frame.close(move f) }
+}
+
+/// The last pictures decoded before a piece played backwards, ascending by time.
+linear struct Passed {
+    priv pictures: Vec<PassedPicture>,
+    priv size: (u32, u32),
+    /// The file has no frames after `pictures`.
+    priv eof: bool,
+}
+
+fn Passed.new(size: (u32, u32)) -> Passed { Passed { pictures: std.Vec.new_linear<PassedPicture>(), size, eof: false } }
+
+fn Passed.close(move p: Passed) needs { nz.ff.Ff } {
+    let Passed { pictures, .. } = move p
+    std.Vec.drain_with(move pictures) { move one => PassedPicture.close(move one) }
+}
+
+priv fn time(p: Passed, i: u64) -> i64 { p.pictures.view_linear()[i].t_us }
+
+/// What `decode_piece` gives, decoding only when the pictures kept do not reach back to `from_`.
+fn Passed.piece(mut p: Passed, mut decoder: nz.engine.media.VideoDecoder, from_: i64, until: i64, size: (u32, u32)) -> Step needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let n = p.pictures.len_linear()
+    let reaches = p.size == size && n > 0 && time(p, 0) <= from_ && (p.eof || time(p, n - 1) > until)
+    if !reaches { fill_passed(mut p, mut decoder, from_, until, size)? }
+    if p.pictures.find_index({ one => one.t_us > until }) is .Some(after) {
+        while p.pictures.len_linear() > after + 1 {
+            if move std.Vec.try_pop(mut p.pictures) is .Some(one) { PassedPicture.close(move one) }
+            p.eof = false
+        }
+    }
+    let count = p.pictures.len_linear()
+    let started: u64 = 0
+    for one in p.pictures.view_linear() { if one.t_us <= from_ { started += 1 } }
+    let first = std.num.max(if started > 0 { started - 1 } else { 0 }, count - std.num.min(count, 64))
+    let base = if count == 0 { from_ } else { std.num.min(time(p, first), from_) }
+    let frames = std.Vec.new_linear<Frame>()
+    for i in first..count {
+        let one = p.pictures.view_linear()[i]
+        if one.converted is .Some(frame) { frames.push_linear(frame.share()) }
+        if one.decoded is .Some(picture) {
+            match move (try converted(mut decoder, picture, size)) {
+                .Ok(frame) => frames.push_linear(move frame)
+                .Err(e) => {
+                    drop_frames(move frames)
+                    fail e
+                }
+            }
+        }
+    }
+    Step { kind: .Piece, frames: move frames, base, eof: p.eof, detached: reaches && !p.eof }
+}
+
+priv fn decoded_bytes(p: nz.engine.media.Picture) -> u64 needs { nz.ff.Ff } {
+    let bytes: u64 = 0
+    for at in 0..4u32 {
+        let (row, rows) = p.frame.plane(at)
+        bytes += row * rows
+    }
+    bytes
+}
+
+/// Decodes from the keyframe before `from_` to the frame after `until`, keeping the last pictures that fit.
+priv fn fill_passed(mut p: Passed, mut decoder: nz.engine.media.VideoDecoder, from_: i64, until: i64, size: (u32, u32)) needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    Passed.close(std.mem.replace(mut p, Passed.new(size)))
+    decoder.seek(from_)?
+    let converted_bytes = std.num.max(size.0.to_u64() * size.1.to_u64() * (if decoder.deep { 8u64 } else { 4u64 }), 1)
+    let fit = (KEPT_BYTES / converted_bytes).to_i64() * std.num.max(decoder.frame_duration_us, 1)
+    let bytes: u64 = 0
+    let skipped: Option<nz.engine.media.Picture> = .None
+    while p.pictures.len_linear() == 0 || time(p, p.pictures.len_linear() - 1) <= until {
+        let next = match move (try decoder.next_frame()) {
+            .Ok(next) => next
+            .Err(e) => {
+                nz.engine.media.drop_picture(move skipped)
+                fail e
+            }
+        }
+        let ended = next is .None
+        let passes = next is .Some(picture) && converted_bytes < decoded_bytes(picture) && picture.t_us < std.num.min(from_, until - fit)
+        if passes {
+            nz.engine.media.drop_picture(std.mem.replace(mut skipped, move next))
+            continue
+        }
+        let two = both(std.mem.take(mut skipped), move next)
+        for i in 0..two.len_linear() {
+            match move (try passed_picture(mut decoder, two.view_linear()[i], size, converted_bytes)) {
+                .Ok(one) => {
+                    bytes += one.bytes
+                    p.pictures.push_linear(move one)
+                }
+                .Err(e) => {
+                    drop_pictures(move two)
+                    nz.engine.media.drop_picture(move skipped)
+                    fail e
+                }
+            }
+        }
+        drop_pictures(move two)
+        while bytes > KEPT_BYTES && ((p.pictures.len_linear() > 1 && time(p, 1) <= from_) || p.pictures.len_linear() > 64) {
+            if move std.Vec.try_remove(mut p.pictures, 0) is .Some(one) {
+                bytes -= one.bytes
+                PassedPicture.close(move one)
+            }
+        }
+        if ended { break }
+    }
+    nz.engine.media.drop_picture(move skipped)
+    p.eof = decoder.is_eof()
+}
+
+priv fn passed_picture(mut decoder: nz.engine.media.VideoDecoder, picture: nz.engine.media.Picture, size: (u32, u32), converted_bytes: u64) -> PassedPicture needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let decoded = decoded_bytes(picture)
+    if converted_bytes < decoded {
+        PassedPicture { t_us: picture.t_us, bytes: converted_bytes, decoded: .None, converted: .Some(converted(mut decoder, picture, size)?) }
+    } else {
+        PassedPicture { t_us: picture.t_us, bytes: decoded, decoded: .Some(nz.engine.media.again(picture)?), converted: .None }
+    }
+}

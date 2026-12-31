@@ -1,0 +1,8 @@
+namespace nz.engine.key
+
+/// Whether a chroma key takes anything out: not without one, nor for a colour without a hue.
+fn takes_out(key: nz.model.ChromaKey) -> bool {
+    let .Color { color, .. } = key else { return false }
+    let c = nz.model.parse_color(color)
+    has_hue([c[0], c[1], c[2]])
+}

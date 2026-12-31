@@ -1,0 +1,75 @@
+namespace nz.ui.numbers
+
+/// A number of megabytes as people read a size: "115 MB", "7.5 GB".
+pub fn megabytes(mb: f64) -> str { if mb >= 1000.0 { "${fixed(mb / 1000.0, 1)} GB" } else { "${std.f64.round(mb).to_i64()} MB" } }
+
+/// Accepts "12,5", "50 %" and "-3" alike; NaN for what is no number.
+pub fn parse(s: str) -> f64 {
+    let out = ""
+    let comma = false
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b == 44u8 && !comma { comma = true; out.push("."); continue }
+        if (b >= 48 && b <= 57) || b == 46u8 || b == 43u8 || b == 45u8 { out.push_byte(b) }
+    }
+    if out.len() > 0 && out.byte(0) == 43u8 {
+        out = out[1..out.len()].clone()
+        if out.len() > 0 && (out.byte(0) == 43u8 || out.byte(0) == 45u8) { return std.f64.NAN }
+    }
+    number(out)
+}
+
+priv fn number(s: str) -> f64 {
+    let at: u64 = 0
+    let sign: f64 = 1.0
+    if s.len() > 0 && s.byte(0) == 45u8 { sign = -1.0; at = 1 }
+    let digits = ""
+    let points: u64 = 0
+    let count: u64 = 0
+    for i in at..s.len() {
+        let b = s.byte(i)
+        if b == 46u8 { points += 1; if digits == "" { digits.push("0") }; digits.push("."); continue }
+        if b < 48 || b > 57 { return std.f64.NAN }
+        count += 1
+        digits.push_byte(b)
+    }
+    if count == 0 || points > 1 { return std.f64.NAN }
+    if digits.byte(digits.len() - 1) == 46u8 { digits.push("0") }
+    sign * (std.num.parse_f64(digits) ?? std.f64.NAN)
+}
+
+/// Without the dust of adding steps: 0.30000000000000004 is 0.3.
+pub fn clean(v: f64) -> f64 { std.f64.round(v * 1.0e9) / 1.0e9 }
+
+/// JavaScript's `toFixed`: rounds the exact value, half away from zero.
+pub fn fixed(v: f64, places: u64) -> str {
+    if !std.f64.is_finite(v) { return "NaN" }
+    let per: f64 = 1.0
+    for _ in 0..places { per *= 10.0 }
+    let size = std.f64.abs(v)
+    let scaled = size * per
+    let low = std.f64.floor(scaled)
+    let lost = std.f64.fma(size, per, -scaled)
+    let n = (if scaled - low + lost >= 0.5 { low + 1.0 } else { low }).to_u64()
+    let whole = n / per.to_u64()
+    let rest = n % per.to_u64()
+    let out = if v < 0.0 { "-$whole" } else { "$whole" }
+    if places > 0 {
+        let tail = "$rest"
+        out.push(".")
+        for _ in tail.len()..places { out.push("0") }
+        out.push(tail)
+    }
+    out
+}
+
+/// Rounded to at most `places` decimals, without zeros at the end, as `String(Math.round(v * 100) / 100)`.
+pub fn short(v: f64, places: u64) -> str {
+    let out = fixed(v, places)
+    if places == 0 { return if out == "-0" { "0" } else { out } }
+    let n = out.len()
+    while n > 0 && out.byte(n - 1) == 48u8 { n -= 1 }
+    if n > 0 && out.byte(n - 1) == 46u8 { n -= 1 }
+    let cut = out[0..n].clone()
+    if cut == "-0" { "0" } else { cut }
+}

@@ -1,0 +1,270 @@
+/// The editor's top bar: the projects, feedback, the phone, the project's name and whether it is saved, work in the background,
+/// Ask AI, the versions, Settings, the quality, what is delivered and Export.
+namespace nz.ui.top
+
+pub const PLACE: nz.ui.Place = .Top
+
+pub struct State {
+    /// The project's name while it is typed.
+    name: Option<str> = .None
+    /// The kept versions of the project, newest first, once they were asked for.
+    versions: Vec<nz.app.timeline.ProjectVersion> = []
+    keyboard: bool = false
+    x: f32 = 0.0
+    y: f32 = 0.0
+}
+
+pub enum Msg {
+    StartName
+    Name { text: str }
+    EndName { keep: bool }
+    Versions { keyboard: bool }
+    /// The edits made before are in the project, so the list holds them.
+    ListVersions
+    /// Where the Versions button stands, for its menu.
+    At { x: f32, y: f32 }
+    Feedback(nz.ui.feedback.Msg)
+    Diagnosed
+    ExportCover
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Top(m)) }
+
+/// Versions listed in the menu, so it fits the smallest window.
+priv const VERSIONS_SHOWN: u64 = 20
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .StartName => { if e.locked() { return }; e.screens.top.name = .Some(if e.snap is .Some(s) { s.project.name.clone() } else { "" }); e.cmds.focus("project-name-field") }
+        .Name { text } => e.screens.top.name = .Some(text)
+        .EndName { keep } => if std.mem.take(mut e.screens.top.name) is .Some(name) {
+            let was = if e.snap is .Some(s) { s.project.name.clone() } else { "" }
+            if keep && std.text.trim(name) != "" && name != was { e.edit([.RenameProject { name }], nz.ui.Edit {}) }
+            e.hand_keyboard("project-name")
+        }
+        .Versions { keyboard } => { e.screens.top.keyboard = keyboard || e.by_keyboard; e.when_idle(me(.ListVersions)) }
+        .ListVersions => e.ask_for(.ListVersions { limit: VERSIONS_SHOWN }, me(.ListVersions))
+        .At { x, y } => { e.screens.top.x = x; e.screens.top.y = y }
+        .Feedback(what) => match what {
+            .Report => e.reporting = true
+            .Idea => e.ask_app(.OpenFeedback { kind: .Idea }, me(.Feedback(.Idea)))
+            .Message => e.ask_app(.OpenFeedback { kind: .Message }, me(.Feedback(.Message)))
+            .OpenLogs => e.ask_app(.OpenLogs, me(.Feedback(.OpenLogs)))
+            .CopyDiagnostics => e.ask_app(.Diagnostics, me(.Diagnosed))
+        }
+        .ExportCover => e.tell(.Command { id: "exportCover" })
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .ListVersions => match move answer {
+            .ListVersions(all) => { e.screens.top.versions = all; e.cmds.open_menu("versions", nz.ui.kit.MenuPlace { x: e.screens.top.x, y: e.screens.top.y, end: true, keyboard: e.screens.top.keyboard }) }
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+        .Feedback(what) => if answer is .Failed { message } { if what is .OpenLogs { e.say_error("Couldn't open the logs folder: ${nz.ui.plain.text(message)}") } else { e.say_error("Couldn't open the browser: ${nz.ui.plain.text(message)}") } }
+        .Diagnosed => match move answer {
+            .Diagnostics(text) => { e.cmds.copy_text(text); e.cmds.toast("Diagnostics copied. Paste them into your bug report.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+            .Failed { message } => e.say_error("Couldn't copy the diagnostics: ${nz.ui.plain.text(message)}")
+            _ => ()
+        }
+        _ => ()
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Opened | .RunBegan | .WentHome { e.screens.top.name = .None } }
+
+/// A capsule of the top bar drawn by hand; `held`: what it opens is open.
+@inline
+pub fn capsule(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, gap: f32, pad: nz.ui.kit.Edges, move how: nz.ui.kit.Hit<nz.ui.Msg>, held: bool, move msg: nz.ui.Msg, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    let off = how.off is .Some(_)
+    let lay = nz.ui.kit.Lay { h: .Px(34.0), radius: nz.ui.kit.ROUND, gap, align: .Center, justify: .Center, pad, dim: if off { 0.4 } else { 1.0 } }.top_bar()
+    if held || !off && u.is_over(key) { lay.fill = nz.ui.kit.white(0.13) }
+    u.press(key, name, lay, move how, move msg) { mut u => body(mut u) }
+}
+
+/// Send feedback, in both top bars.
+pub fn feedback(mut u: nz.ui.kit.Ui<nz.ui.Msg>) { u.part("feedback-part", { move m => me(.Feedback(move m)) }) { mut u => nz.ui.feedback.button(mut u) } }
+
+/// How wide the parts of the bar's middle are: the name, and beside it whether it is saved in words or, where the bar is
+/// crowded, by its sign alone.
+struct Middle { name_w: f32, state_w: f32, sign_w: f32 }
+
+/// Less of the name than this says nothing.
+priv const NAME_LEAST: f32 = 20.0
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let (w, _) = u.size()
+    let start = nz.ui.window.bar_start(e.window_full, 8.0)
+    let left = u.room_of("top-left", 260.0) + start + 20.0
+    let right = u.room_of("top-right", 620.0) + 8.0 + 20.0
+    let m = middle_width(e, mut u)
+    let tight = w - left - right < m.state_w + std.num.min<f32>(m.name_w, 2.0 * NAME_LEAST)
+    if tight { left -= 12.0; right -= 12.0 }
+    let side = std.num.max<f32>(left, right)
+    let room = w - left - right
+    let state_w = if tight { m.sign_w } else { m.state_w }
+    let wide = std.num.min<f32>(m.name_w + state_w, std.num.max<f32>(room, 0.0))
+    let x = if (w - wide) * 0.5 >= side { (w - wide) * 0.5 } else { std.num.max<f32>(left, std.num.min<f32>((w - wide) * 0.5, w - right - wide)) }
+    u.stack("top-bar", w: .Fill, h: .Px(nz.ui.layout.TOP_BAR)) { mut u =>
+        u.row("top-left-at", h: .Fill, w: .Hug, align: .Center, pad: nz.ui.kit.Edges { left: start }) { mut u => u.row("top-left", w: .Hug, h: .Px(34.0), gap: 6.0, align: .Center) { mut u => u.known_as("top-left"); ways(e, mut u) } }
+        u.row("top-middle-at", h: .Fill, w: .Hug, align: .Center, pad: nz.ui.kit.Edges { left: x }) { mut u => u.row("top-middle", w: .Px(wide), h: .Px(34.0), gap: 8.0, align: .Center) { mut u => if wide >= state_w { middle(e, mut u, std.num.min<f32>(m.name_w, wide - state_w), tight) } } }
+        u.row("top-right-at", w: .Fill, h: .Fill, align: .Center, justify: .End, pad: nz.ui.kit.Edges { right: 8.0 }) { mut u => u.row("top-right", w: .Hug, h: .Px(34.0), gap: 8.0, align: .Center) { mut u => u.known_as("top-right"); tools(e, mut u) } }
+    }
+    u.on_empty(.Shell(.BarPressed))
+    if u.has_menu("versions") {
+        let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+        for v in e.screens.top.versions {
+            let spec = nz.ui.kit.ItemSpec { hint: nz.ui.time.when(v.at_ms.to_i64(), e.now_ms, e.zone), icon: if v.run_id is .Some(_) { .Some(nz.ui.icons.SPARKLES) } else { .None } }
+            items.push(nz.ui.kit.choice<nz.ui.Msg>(v.label, v.current, if v.current { nz.ui.Msg.Do(.Nothing) } else { .Do(.RestoreVersion { index: v.index, label: v.label.clone() }) }, spec))
+        }
+        u.menu("Versions", move items, 280.0)
+    }
+}
+
+priv fn ways(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let open = e.launcher_open
+    capsule(mut u, "projects", "Projects", 7.0, nz.ui.kit.pad(12.5, 0.0), nz.ui.kit.Hit<nz.ui.Msg> { tip: e.keys.with("Projects", .Projects), value: if open { "expanded" } else { "" } }, open, nz.ui.home.me(.Launch { text: "" })) { mut u =>
+        u.icon(nz.ui.icons.LAYOUT_GRID, size: 15.0)
+        u.label("Projects", weight: .Medium)
+    }
+    u.row("top-ways", w: .Hug, h: .Px(34.0), gap: 4.0, align: .Center) { mut u =>
+        feedback(mut u)
+        nz.ui.share.button(e, mut u)
+    }
+    nz.ui.screens.hang(.TopStart, e, mut u)
+}
+
+priv const NAME: nz.ui.kit.Type = nz.ui.kit.Type { weight: .Semibold }
+priv const SMALL: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED }
+
+/// The middle at its widest: the name is at most 260 and the room of "Saved" stands beside it, so "Saving…" never moves it.
+priv fn middle_width(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) -> Middle {
+    let .Some(s) = e.snap else { return Middle { name_w: 0.0, state_w: 0.0, sign_w: 0.0 } }
+    let saved = 12.0 + std.f32.ceil(u.width_of("Saved", SMALL))
+    let (state_w, sign_w): (f32, f32) = if s.read_only { (8.0 + 13.0 + 6.0 + 60.0 + 8.0 + 86.0, 8.0 + 20.0 + std.f32.ceil(u.width_of("Edit a copy", size: 12.0, weight: .Medium))) } else { (8.0 + saved, 8.0 + 13.0) }
+    if !s.read_only && e.saving is .Error { state_w = 8.0 + 17.0 + std.f32.ceil(u.width_of("Not saved, trying again", SMALL)) }
+    if e.deliverable is .Cover { let n = std.f32.ceil(u.width_of("Cover", NAME)) + 6.0 + std.f32.ceil(u.width_of("· ${s.project.name}")); return Middle { name_w: std.num.min<f32>(n, 320.0), state_w, sign_w } }
+    let n = if e.screens.top.name is .Some(_) { 260.0 } else { std.num.min<f32>(260.0, std.f32.ceil(u.width_of(s.project.name, NAME)) + 12.5) }
+    Middle { name_w: n, state_w, sign_w }
+}
+
+priv fn middle(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32, tight: bool) {
+    let .Some(s) = e.snap else { return }
+    if room < NAME_LEAST { () } else if e.deliverable is .Cover {
+        u.row("cover-name", w: .Px(room), h: .Px(20.0), gap: 6.0, align: .Center) { mut u => u.label("Cover", NAME); u.label("· ${s.project.name}", ink: nz.ui.kit.MUTED, fit: .Cut) }
+    } else if e.screens.top.name is .Some(text) {
+        let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, me(.EndName { keep: true })), nz.ui.kit.on_key<nz.ui.Msg>(.Escape, me(.EndName { keep: false }))]
+        u.field("project-name-field", "Project name", text, nz.ui.kit.FieldLook { weight: .Semibold, h: 28.0, w: .Px(room), radius: 6.0, side: .Center, whole: true, alarm: .Some(nz.ui.kit.ACCENT), pad: nz.ui.kit.Edges { left: 6.0, right: 6.0 } }, move keys) { t => me(.Name { text: t.clone() }) }
+        u.on_leave("project-name-field", me(.EndName { keep: true }))
+    } else {
+        let off: Option<str> = if s.read_only { .Some(nz.ui.READ_ONLY) } else { e.lock() }
+        let over = off is .None && u.is_over("project-name")
+        u.press("project-name", s.project.name, nz.ui.kit.Lay { w: .Px(room), h: .Px(20.0), radius: 6.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0), fill: if over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { off, tip: "Rename project" }, me(.StartName)) { mut u => u.label(s.project.name, nz.ui.kit.Type { max_w: room - 12.0, ..NAME }) }
+    }
+    if s.read_only { read_only(mut u, s, tight) } else { saving(mut u, e.saving, tight) }
+}
+
+priv fn saving(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: nz.ui.Saving, tight: bool) {
+    u.row("save-state", w: .Hug, h: .Px(15.0), gap: if s is .Saved { 6.0 } else { 4.0 }, align: .Center) { mut u =>
+        let (says, ink) = match s { .Saved => ("Saved", nz.ui.kit.MUTED), .Saving => ("Saving…", nz.ui.kit.MUTED), .Error => ("Not saved, trying again", nz.ui.kit.DANGER) }
+        match s {
+            .Saved => u.shape("dot", w: .Px(6.0), h: .Px(6.0), radius: 3.0, fill: nz.ui.kit.OK)
+            .Saving => u.spinner(12.0, nz.ui.kit.MUTED)
+            .Error => u.icon(nz.ui.icons.ALERT_CIRCLE, size: 13.0, ink: nz.ui.kit.DANGER)
+        }
+        if tight { u.says(says) } else { u.label(says, nz.ui.kit.Type { ink, ..SMALL }) }
+    }
+}
+
+/// A project a newer Nuzky saved, open to look at: it saves nothing, and a copy is the way to edit it.
+priv fn read_only(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: nz.session.Snapshot, tight: bool) {
+    u.row("read-only", w: .Hug, h: .Px(24.0), gap: 8.0, align: .Center) { mut u =>
+        if tight { u.says("Read-only") } else {
+            u.icon(nz.ui.icons.EYE, size: 13.0, ink: nz.ui.kit.MUTED)
+            u.label("Read-only", SMALL)
+        }
+        u.button("edit-copy", "Edit a copy", nz.ui.opening.me(.EditCopy { path: s.path.clone(), name: s.project.name.clone() }), pill: true, h: 24.0, size: 12.0, side: .Some(10.0))
+    }
+}
+
+priv const ICON: nz.ui.kit.IconSpec = nz.ui.kit.IconSpec { round: true, quiet: true, box: 34.0 }
+
+priv fn tools(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let running = e.ai_run is .Some(_)
+    let (cover, reels) = (e.deliverable is .Cover, e.deliverable is .Reels)
+    let comparing = e.comparing is .Some(_)
+    if (reels || comparing) && e.lock_shown && running { nz.ui.run_capsule.draw(e, 32.0, false, mut u) }
+    recording(e, mut u)
+    nz.ui.work_capsule.show(e, mut u)
+    ai(e, mut u)
+    u.row("top-icons", w: .Hug, h: .Px(34.0), align: .Center) { mut u =>
+        if cover || reels {
+            let (undo, redo) = if e.snap is .Some(s) { (s.can_undo, s.can_redo) } else { (false, false) }
+            u.icon_button("top-undo", if running { "Undo is available when the AI is done" } else { e.keys.with("Undo", .Undo) }, nz.ui.icons.UNDO_2, .Do(.Undo), nz.ui.kit.IconSpec { off: !undo || running, ..ICON })
+            u.icon_button("top-redo", if running { "Redo is available when the AI is done" } else { e.keys.with("Redo", .Redo) }, nz.ui.icons.REDO_2, .Do(.Redo), nz.ui.kit.IconSpec { off: !redo || running, ..ICON })
+        }
+        if u.where_is("versions") is .Some(s) { let (x, y) = (s.x + s.w, s.y + s.h + 6.0); if x != e.screens.top.x || y != e.screens.top.y { u.tell(me(.At { x, y })) } }
+        u.icon_button("versions", if running { "Versions are available when the AI is done" } else { "Versions" }, nz.ui.icons.HISTORY, me(.Versions { keyboard: false }), nz.ui.kit.IconSpec { off: running, held: u.has_menu("versions"), ..ICON })
+        u.icon_button("settings", "Settings (${nz.ui.keys.system_key("Ctrl+,")})", nz.ui.icons.SETTINGS, .Do(.OpenSettings { pane: .None, target: .None }), ICON)
+    }
+    if !cover && !reels && !comparing { nz.ui.quality.chip(e, mut u) }
+    if !comparing { deliver(e, mut u) }
+    if nz.ui.screens.any(.Export, e) { nz.ui.screens.hang(.Export, e, mut u); return }
+    if comparing { return }
+    let off: Option<str> = if reels { .Some("Each reel exports on its own: open it from its card") } else if e.duration_us() == 0 { .Some("Add a clip to the timeline to export") } else { .None }
+    u.button("export", "Export", if cover { me(.ExportCover) } else { .Do(.OpenExport) }, look: .Primary, pill: true, w: .Px(106.0), h: 34.0, gap: 7.0, icon: .Some(nz.ui.icons.ARROW_UP_FROM_LINE), icon_size: 16.0, off: off, tip: e.keys.with(if cover { "Export cover" } else { "Export video" }, .Export), name: if cover { "Export cover" } else { "Export" })
+}
+
+/// Video, Reels or Cover: what the person delivers, beside Export. Navigation, not an edit, so the AI lock leaves it alone.
+priv fn deliver(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let narrow = u.size().0 < 1280.0
+    let all: [(nz.ui.Deliverable, str, str, nz.ui.kit.Icon); 3] = [(.Video, "video", "Video", nz.ui.icons.CLAPPERBOARD), (.Reels, "reels", "Reels", nz.ui.icons.GALLERY_VERTICAL_END), (.Cover, "cover", "Cover", nz.ui.icons.IMAGE)]
+    let options: Vec<nz.ui.kit.Opt> = []
+    let on = "video"
+    for (what, id, name, icon) in all {
+        if e.deliverable == what { on = id.clone() }
+        let o = nz.ui.kit.opt(id, if narrow { "" } else { name })
+        o.name = name.clone()
+        if narrow { o.icon = .Some(icon) }
+        if e.deliverable != what { o.off = e.deliverable_blocker(what) }
+        options.push(move o)
+    }
+    u.segments("deliver", "Deliver", on, options, track: .Bar) { id => .Do(.Deliver { what: if id == "reels" { .Reels } else if id == "cover" { .Cover } else { .Video } }) }
+}
+
+/// Opens and closes the AI panel: "Ask AI" while closed, "AI" in `accent` while open.
+priv fn ai(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let (open, working) = (nz.ui.dock.saved(e).open, nz.ui.agent.is_busy(e))
+    let tip = if open { e.keys.with("Close AI", .AiPanel) } else { "${e.keys.with("Open AI", .AiPanel)}${if working { ". It is still working." } else { "" }}" }
+    ask_ai(mut u, open, working, tip, .Key { action: .AiPanel, held: false })
+}
+
+/// The button of the AI panel, here and beside Your style.
+pub fn ask_ai(mut u: nz.ui.kit.Ui<nz.ui.Msg>, open: bool, working: bool, tip: str, move msg: nz.ui.Msg) {
+    let over = u.is_over("ask-ai")
+    let lay = if open { nz.ui.kit.Lay { h: .Px(34.0), radius: nz.ui.kit.ROUND, gap: 7.0, align: .Center, justify: .Center, pad: nz.ui.kit.pad(14.0, 0.0), fill: nz.ui.kit.ACCENT.fade(if over { 0.22 } else { 0.16 }), line: nz.ui.kit.ACCENT.fade(0.45) } } else { nz.ui.kit.Lay { w: .Px(94.0), h: .Px(34.0), radius: nz.ui.kit.ROUND, gap: 7.0, align: .Center, justify: .Center, fill: if over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }, line: nz.ui.kit.white(0.08) } }
+    u.press("ask-ai", if open { "AI" } else { "Ask AI" }, lay, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(open), tip: tip.clone() }, move msg) { mut u =>
+        if working && !open { u.spinner(16.0) } else { u.icon(nz.ui.icons.SPARKLES, size: 16.0, ink: if open { nz.ui.kit.ACCENT } else { nz.ui.kit.MUTED }) }
+        u.label(if open { "AI" } else { "Ask AI" }, weight: .Medium, ink: if open || over { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.87) })
+    }
+}
+
+/// The screen recording running: how long, Stop that adds it to Media and Discard. It is the one place to end it, and stays here
+/// while the person works in other apps.
+priv fn recording(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(r) = e.screens.screen.recording else { return }
+    let stopping = e.screens.screen.stopping
+    let what = if r.window is .Some(w) { w.app.clone() } else { "screen" }
+    u.row("recording", nz.ui.kit.Lay { w: .Hug, h: .Px(34.0), radius: nz.ui.kit.ROUND, gap: 6.0, align: .Center, pad: nz.ui.kit.Edges { left: 12.0, right: 4.0 } }.top_bar()) { mut u =>
+        let look = nz.ui.kit.Type { size: 12.0, weight: .Medium, tabular: true }
+        if !r.ended { u.pulse("recording-dot", 8.0, nz.ui.kit.DANGER) }
+        u.label(if r.ended { "Recording not added" } else { "Recording $what" }, nz.ui.kit.Type { max_w: 160.0, ..look })
+        if !r.ended { u.label(nz.ui.time.format_length(std.num.max<i64>(0, e.now_ms - r.started_ms.to_i64()) * 1000), nz.ui.kit.Type { ink: nz.ui.kit.MUTED, ..look }); u.keep_moving() }
+        let wait: Option<str> = if stopping { .Some("Stopping the recording…") } else { .None }
+        u.button("keep-recording", if r.ended { "Add" } else { "Stop" }, nz.ui.screen.me(.Stop { keep: true }), pill: true, h: 24.0, size: 12.0, side: .Some(10.0), off: wait.clone(), tip: if r.ended { "Add the recording to Media" } else { "Stop recording and add it to Media" })
+        u.button("drop-recording", "Discard", nz.ui.screen.me(.Stop { keep: false }), look: .Ghost, pill: true, h: 24.0, size: 12.0, side: .Some(10.0), weight: .Some(.Regular), off: wait, tip: if r.ended { "Delete the recording" } else { "Stop recording and delete it" })
+    }
+}

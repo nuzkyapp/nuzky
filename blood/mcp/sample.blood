@@ -1,0 +1,33 @@
+/// The sample video of the tour for new users, assets/sample: its credit, the words Nuzky's transcribe tool recognised in it,
+/// so the tour cuts and captions it without a speech model, and how to tell it apart. The video itself is in the app, which
+/// writes it into Nuzky's data folder.
+namespace nz.mcp.sample
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Manifest {
+    /// As the project's asset keeps it, so Copy credits and the export's credits name the author.
+    pub credit: nz.model.Credit
+    pub bytes: u64
+    pub sha256: str
+}
+
+/// A file of the program itself, which a test reads.
+priv fn carried<T: std.Json>(name: str) -> T needs { nz.mcp.Native } fails { nz.model.Error } {
+    let text = nz.mcp.embedded.text(name)
+    std.json.decode<T>(text) catch { bad => fail nz.model.Error.new(nz.serde.message(bad, text)) }
+}
+
+pub fn manifest() -> Manifest needs { nz.mcp.Native } fails { nz.model.Error } { carried<Manifest>("sample")? }
+
+pub fn transcript() -> nz.session.transcripts.Record needs { nz.mcp.Native } fails { nz.model.Error } {
+    carried<nz.session.transcripts.Record>("sample-transcript")?
+}
+
+/// The asset's file is the sample, byte for byte. Only a file of the sample's size is read.
+pub fn is_sample(asset: nz.model.Asset) -> bool needs { nz.mcp.Native, std.sys.Fs, nz.sys.Machine } {
+    let known = manifest() ?? return false
+    let about = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(asset.path)) ?? return false
+    if !(about.kind is .File) || about.len != known.bytes { return false }
+    let bytes = std.sys.Fs.read(asset.path) ?? return false
+    nz.sys.sha256(bytes) == known.sha256
+}

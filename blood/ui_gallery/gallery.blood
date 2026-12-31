@@ -1,0 +1,359 @@
+namespace nz.ui_gallery
+
+const FONTS: [str; 10] = ["anton/Anton-Regular.ttf", "bebasneue/BebasNeue-Regular.ttf", "lexend/Lexend[wght].ttf", "literata/Literata[wght].ttf", "literata/LiterataDisplay[wght].ttf", "montserrat/Montserrat[wght].ttf", "oswald/Oswald[wght].ttf", "poppins/Poppins-Regular.ttf", "poppins/Poppins-Bold.ttf", "roboto/Roboto[wdth,wght].ttf"]
+
+pub enum Msg { Nothing }
+
+@derive(nz.serde.Serde)
+pub struct Preset { name: str, text: str, style: nz.model.TextStyle }
+
+pub struct Shown { page: str, texts: Vec<Preset> = [], picker: nz.ui.font_picker.Picker = nz.ui.font_picker.Picker { open: true } }
+
+fn update(mut s: Shown, move m: Msg, mut c: nz.ui.kit.Cmds<Msg>) {}
+
+fn draw(s: Shown, mut u: nz.ui.kit.Ui<Msg>) {
+    u.stack("page", w: .Fill, h: .Fill, fill: nz.ui.kit.PANEL) { mut u =>
+        match s.page {
+            "buttons" => buttons(mut u)
+            "fields" => fields(mut u)
+            "sliders" => sliders(mut u)
+            "segments" => segments(mut u)
+            "sections" => sections(mut u)
+            "tiles" => tiles(mut u)
+            "marks" => marks(mut u)
+            "fonts" => u.part("picker", { move _m => Msg.Nothing }) { mut u => u.at("place", 16.0, 16.0) { mut u => u.col("w", w: .Px(240.0)) { mut u => nz.ui.font_picker.button(mut u, s.picker, inter_black(), some_fonts()) } } }
+            "menu" => { if u.icon_opener("opener", "Clip", nz.ui.icons.SCISSORS, nz.ui.kit.IconSpec {}) { u.menu("Clip", clip_menu()) } }
+            "places" => places(mut u)
+            "popover" => u.at("place", 16.0, 16.0) { mut u => u.button("anchor", "Speed", .Nothing) }
+            "pictures" => pictures(mut u)
+            "swatches" => swatches(s, mut u)
+            _ => {}
+        }
+    }
+    if s.page == "popover" {
+        u.popover("speed", "Speed", "anchor", .Nothing, nz.ui.kit.PopoverSpec {}) { mut u =>
+            u.label("Speed", weight: .Semibold, heading: true)
+            u.shape("", h: .Px(8.0))
+            scale_row(mut u)
+        }
+    }
+    if s.page == "toasts" { u.toasts(16.0, 16.0) }
+    if s.page == "dialog" { dialog(mut u) }
+    if s.page == "fonts" { u.part("fonts", { move _m => Msg.Nothing }) { mut u => nz.ui.font_picker.list(mut u, s.picker, inter_black(), some_fonts(), 240.0) } }
+}
+
+fn inter_black() -> nz.ui.font_picker.Value { nz.ui.font_picker.Value { family: "Inter", weight: 900 } }
+
+fn some_fonts() -> nz.ui.fonts.Fonts {
+    let f = nz.ui.fonts.Fonts {}
+    f.listed(["Anton", "Bebas Neue", "Inter", "Lexend", "Literata", "Montserrat", "Oswald", "Poppins", "Roboto"], ["Avenir Next", "Helvetica"])
+    f.weights_are("Inter", .Some(nz.ui.fonts.weights()))
+    f
+}
+
+fn marks(mut u: nz.ui.kit.Ui<Msg>) {
+    let brands: Vec<nz.ui.marks.Brand> = [.Claude, .Opencode, .Gemini, .Youtube, .YoutubeShorts, .Tiktok, .Instagram, .Openverse, .Cursor, .ChatGpt, .Google]
+    for i in 0..brands.len() { u.at("b$i", 16.0 + i.to_f32() * 48.0, 16.0) { mut u => nz.ui.marks.mark(mut u, brands[i], 32.0, nz.ui.kit.FG) } }
+    let kinds: Vec<nz.model.MaskKind> = [.Circle, .Rectangle, .Linear, .Mirror, .Heart, .Star, .Path]
+    for i in 0..kinds.len() {
+        u.at("m$i", 16.0 + i.to_f32() * 48.0, 72.0) { mut u => nz.ui.marks.mask(mut u, kinds[i], 32.0, nz.ui.kit.FG) }
+        u.at("o$i", 16.0 + i.to_f32() * 48.0, 120.0) { mut u => nz.ui.marks.mask(mut u, kinds[i], 32.0, nz.ui.kit.FG, true) }
+    }
+}
+
+fn dialog(mut u: nz.ui.kit.Ui<Msg>) {
+    u.dialog("dialog", "Something went wrong in this window", .Some(.Nothing), nz.ui.kit.DialogSpec {}) { mut u =>
+        u.label("Something went wrong in this window", size: 17.0, weight: .Semibold, heading: true)
+        u.shape("", h: .Px(12.0))
+        u.label("Your project is saved. Reload the window to keep editing.", ink: nz.ui.kit.MUTED, fit: .Wrap)
+        u.footer() { mut u =>
+            u.button("report", "Report a bug…", .Nothing, pill: true, tip: "Opens the form on GitHub")
+            u.button("reload", "Reload", .Nothing, pill: true, look: .Primary)
+        }
+    }
+}
+
+fn clip_menu() -> Vec<nz.ui.kit.MenuItem<Msg>> {
+    [
+        nz.ui.kit.item<Msg>("Split at playhead", .Nothing, icon: .Some(nz.ui.icons.SCISSORS), keys: "S"),
+        nz.ui.kit.item<Msg>("Duplicate", .Nothing, icon: .Some(nz.ui.icons.COPY), hint: "Ctrl+D"),
+        nz.ui.kit.line<Msg>(),
+        nz.ui.kit.choice<Msg>("Normal", true, .Nothing),
+        nz.ui.kit.choice<Msg>("Slow", false, .Nothing),
+        nz.ui.kit.line<Msg>(),
+        nz.ui.kit.submenu<Msg>("More", [nz.ui.kit.item<Msg>("Rotate 90°", .Nothing), nz.ui.kit.item<Msg>("Flip", .Nothing)]),
+        nz.ui.kit.item<Msg>("Paste", .Nothing, off: .Some("Nothing copied")),
+        nz.ui.kit.item<Msg>("Delete", .Nothing, icon: .Some(nz.ui.icons.TRASH_2), danger: true, keys: "Delete"),
+    ]
+}
+
+const NAMES: [str; 7] = ["primary", "secondary", "ghost", "plain", "danger", "bar", "accent"]
+const LOOKS: [nz.ui.kit.Look; 7] = [.Primary, .Secondary, .Ghost, .Plain, .Danger, .Bar, .Accent]
+
+fn buttons(mut u: nz.ui.kit.Ui<Msg>) {
+    for i in 0..LOOKS.len() {
+        let y = 16.0 + i.to_f32() * 48.0
+        u.at("a$i", 16.0, y) { mut u => u.button("button-${NAMES[i]}", "Split clip", .Nothing, look: LOOKS[i]) }
+        u.at("b$i", 192.0, y) { mut u => u.button("pill-${NAMES[i]}", "Split clip", .Nothing, look: LOOKS[i], pill: true, icon: .Some(nz.ui.icons.SCISSORS)) }
+        u.at("c$i", 368.0, y) { mut u => u.button("off-${NAMES[i]}", "Split clip", .Nothing, look: LOOKS[i], off: .Some("Select a clip first")) }
+    }
+    u.at("i0", 544.0, 16.0) { mut u => u.icon_button("icon", "Split at playhead (S)", nz.ui.icons.SCISSORS, .Nothing) }
+    u.at("i1", 544.0, 64.0) { mut u => u.icon_button("icon-quiet", "Copy", nz.ui.icons.COPY, .Nothing, quiet: true) }
+    u.at("i2", 544.0, 112.0) { mut u => u.icon_button("icon-active", "Snap", nz.ui.icons.COPY, .Nothing, on: .Some(true)) }
+    u.at("i3", 544.0, 160.0) { mut u => u.icon_button("icon-round", "Add", nz.ui.icons.PLUS, .Nothing, round: true) }
+    u.at("i4", 544.0, 208.0) { mut u => u.icon_button("icon-off", "Delete: nothing is selected", nz.ui.icons.TRASH_2, .Nothing, off: true) }
+    u.at("c0", 608.0, 16.0) { mut u => u.chip("chip", "Whoosh", false, .Nothing) }
+    u.at("c1", 608.0, 64.0) { mut u => u.chip("chip-on", "Whoosh", true, .Nothing) }
+    u.at("k0", 608.0, 112.0) { mut u => u.key_caps("Shift+R") }
+    u.at("k1", 608.0, 160.0) { mut u => u.key_caps("<") }
+    u.at("b0", 608.0, 208.0) { mut u => u.bars(2) }
+}
+
+fn typed(_t: str) -> Msg { .Nothing }
+
+@inline
+fn cell(mut u: nz.ui.kit.Ui<Msg>, key: str, x: f32, y: f32, w: f32, body: |mut nz.ui.kit.Ui<Msg>| -> ()) {
+    u.at("at-$key", x, y) { mut u => u.col("cell-$key", w: .Px(w)) { mut u => body(mut u) } }
+}
+
+fn one_place(v: f64) -> str { nz.ui.numbers.fixed(v, 1) }
+
+fn fields(mut u: nz.ui.kit.Ui<Msg>) {
+    cell(mut u, "a", 16.0, 16.0, 240.0) { mut u => u.search("search", "Search sounds", "", []) { t => typed(t) } }
+    cell(mut u, "b", 16.0, 64.0, 240.0) { mut u => u.search("search-typed", "Search sounds", "whoosh", []) { t => typed(t) } }
+    let hundred = nz.ui.kit.Range { min: 0.0, max: 100.0 }
+    cell(mut u, "c", 16.0, 112.0, 80.0) { mut u => u.number("number", "Number", 50.0, hundred, nz.ui.kit.number_look()) { _v => .Nothing } }
+    cell(mut u, "d", 16.0, 160.0, 80.0) { mut u => u.number("number-mixed", "Mixed", 50.0, nz.ui.kit.Range { min: 0.0, max: 100.0, mixed: true }, nz.ui.kit.number_look()) { _v => .Nothing } }
+    cell(mut u, "e", 16.0, 208.0, 80.0) { mut u => u.number("number-off", "Off", 50.0, nz.ui.kit.Range { min: 0.0, max: 100.0, off: .Some("No clip") }, nz.ui.kit.number_look()) { _v => .Nothing } }
+    cell(mut u, "f", 112.0, 112.0, 80.0) { mut u => u.property("property", "Scale value", 100.0, nz.ui.kit.Range { min: 0.0, max: 400.0, unit: "%" }, .Px(64.0), "") { _v => .Nothing } }
+    cell(mut u, "g", 112.0, 160.0, 80.0) { mut u => u.property("property-word", "Fade value", 0.5, nz.ui.kit.Range { min: 0.0, max: 4.0, step: 0.1, unit: "s", format: .Some(one_place) }, .Px(64.0), "") { _v => .Nothing } }
+    cell(mut u, "h", 288.0, 16.0, 292.0) { mut u => u.color_row("color", "Color", "#2997ff", .Nothing) }
+    cell(mut u, "i", 288.0, 64.0, 292.0) { mut u => u.color_row("color-mixed", "Color", "#2997ff", .Nothing, true) }
+    let words = "Keep the videos' own sound"
+    cell(mut u, "j", 288.0, 112.0, 200.0) { mut u => u.checkbox("checkbox", words, false, .Nothing) }
+    cell(mut u, "k", 288.0, 144.0, 200.0) { mut u => u.checkbox("checkbox-on", words, true, .Nothing) }
+    cell(mut u, "l", 288.0, 176.0, 200.0) { mut u => u.checkbox("checkbox-mixed", words, true, .Nothing, mixed: true) }
+    cell(mut u, "m", 288.0, 208.0, 200.0) { mut u => u.checkbox("checkbox-off", words, true, .Nothing, off: .Some("Nothing to keep")) }
+    cell(mut u, "n", 16.0, 256.0, 292.0) { mut u => u.toggle_row("toggle", "Keep pitch", false, .Nothing) }
+    cell(mut u, "o", 16.0, 288.0, 292.0) { mut u => u.toggle_row("toggle-on", "Keep pitch", true, .Nothing, detail: "+6.2 dB") }
+    cell(mut u, "p", 16.0, 320.0, 292.0) { mut u => u.toggle_row("toggle-mixed", "Keep pitch", true, .Nothing, mixed: true) }
+    cell(mut u, "q", 324.0, 256.0, 60.0) { mut u => u.toggle("switch", "Agent access", false, .Nothing) }
+    cell(mut u, "r", 324.0, 288.0, 60.0) { mut u => u.toggle("switch-on", "Agent access", true, .Nothing) }
+    cell(mut u, "s", 324.0, 320.0, 60.0) { mut u => u.toggle("switch-off", "Agent access", true, .Nothing, .Some("No agent is connected")) }
+    cell(mut u, "t", 420.0, 256.0, 240.0) { mut u =>
+        u.labelled("Name", "Shown on Home") { mut u => u.field("field", "Name", "Morning run", nz.ui.kit.FieldLook { pad: nz.ui.kit.pad(11.0, 0.0) }, []) { t => typed(t) } }
+    }
+}
+
+fn sliders(mut u: nz.ui.kit.Ui<Msg>) {
+    let hundred = nz.ui.kit.Range { min: 0.0, max: 100.0 }
+    let both = nz.ui.kit.Range { min: -100.0, max: 100.0 }
+    cell(mut u, "a", 16.0, 16.0, 200.0) { mut u => u.range("range", "Scale", 40.0, hundred, nz.ui.kit.RangeLook {}) { _v => .Nothing } }
+    cell(mut u, "b", 16.0, 48.0, 200.0) { mut u => u.range("range-two", "Rotate", 45.0, nz.ui.kit.Range { min: -180.0, max: 180.0 }, nz.ui.kit.RangeLook {}) { _v => .Nothing } }
+    cell(mut u, "c", 16.0, 80.0, 200.0) { mut u => u.range("range-off", "Off", 40.0, nz.ui.kit.Range { min: -100.0, max: 100.0, off: .Some("No sound") }, nz.ui.kit.RangeLook {}) { _v => .Nothing } }
+    cell(mut u, "d", 16.0, 112.0, 200.0) { mut u => u.locked("lock", .Some(nz.ui.kit.AI_EDITING), nz.ui.kit.Lay {}) { mut u => u.range("range-lock", "Lock", 40.0, both, nz.ui.kit.RangeLook {}) { _v => .Nothing } } }
+    let cold: Vec<nz.ui.kit.Ink> = [nz.ui.kit.Ink { rgb: 0x3b82f6 }, nz.ui.kit.MUTED, nz.ui.kit.Ink { rgb: 0xf59e0b }]
+    cell(mut u, "e", 16.0, 144.0, 200.0) { mut u => u.range("range-tint", "Temp", 30.0, both, nz.ui.kit.RangeLook { tint: cold.clone() }) { _v => .Nothing } }
+    let percent = nz.ui.kit.Range { min: 0.0, max: 400.0, unit: "%" }
+    cell(mut u, "f", 240.0, 16.0, 292.0) { mut u => u.slider("slider", "Scale", 100.0, percent, nz.ui.kit.RowSpec {}) { _v => .Nothing } }
+    cell(mut u, "g", 240.0, 56.0, 292.0) { mut u => u.slider("slider-set", "Opacity", 60.0, nz.ui.kit.Range { min: 0.0, max: 100.0, unit: "%" }, nz.ui.kit.RowSpec { neutral: .Some(100.0) }) { _v => .Nothing } }
+    cell(mut u, "h", 240.0, 96.0, 292.0) { mut u => u.slider("slider-stack", "Letter spacing", 0.0, nz.ui.kit.Range { min: -10.0, max: 50.0, unit: "%" }, nz.ui.kit.RowSpec { stacked: true }) { _v => .Nothing } }
+    cell(mut u, "i", 240.0, 152.0, 292.0) { mut u => u.slider("slider-off", "Blur", 10.0, nz.ui.kit.Range { min: 0.0, max: 100.0, unit: "px", off: .Some("Turn Shadow on") }, nz.ui.kit.RowSpec {}) { _v => .Nothing } }
+    cell(mut u, "j", 16.0, 192.0, 200.0) { mut u => u.progress("progress", "Export", 0.4) }
+}
+
+fn opts(names: Vec<str>) -> Vec<nz.ui.kit.Opt> { names.map { n => nz.ui.kit.opt(n, n) } }
+
+fn segments(mut u: nz.ui.kit.Ui<Msg>) {
+    cell(mut u, "a", 16.0, 16.0, 292.0) { mut u => u.segments("tabs", "Inspector", "Video", opts(["Video", "Audio", "Speed", "Color"]), nz.ui.kit.SegmentSpec { track: .Tabs }) { t => typed(t) } }
+    cell(mut u, "b", 16.0, 64.0, 292.0) { mut u => u.segments("tabs-small", "Small", "Out", opts(["In", "Out", "Loop"]), nz.ui.kit.SegmentSpec { track: .SmallTabs }) { t => typed(t) } }
+    cell(mut u, "c", 16.0, 112.0, 292.0) { mut u => u.segments("segmented", "Quality", "Recommended", opts(["Smaller", "Recommended", "Higher"]), nz.ui.kit.SegmentSpec {}) { t => typed(t) } }
+    cell(mut u, "d", 16.0, 160.0, 292.0) { mut u => u.small() { mut u => u.segments("segmented-small", "Fps", "30", opts(["24", "25", "30", "50", "60"]), nz.ui.kit.SegmentSpec {}) { t => typed(t) } } }
+    let some = opts(["Video", "Reels", "Cover"])
+    some[1].off = .Some("Add a long video first")
+    cell(mut u, "e", 16.0, 208.0, 292.0) { mut u => u.segments("segmented-one-off", "What", "Video", some.clone(), nz.ui.kit.SegmentSpec {}) { t => typed(t) } }
+    cell(mut u, "f", 16.0, 256.0, 292.0) { mut u => u.segments("segmented-off", "What", "Video", opts(["Video", "Reels", "Cover"]), nz.ui.kit.SegmentSpec { off: .Some("Exporting") }) { t => typed(t) } }
+    u.at("g", 340.0, 16.0) { mut u => u.segments("segmented-bar", "Deliver", "Video", opts(["Video", "Reels", "Cover"]), nz.ui.kit.SegmentSpec { track: .Bar }) { t => typed(t) } }
+}
+
+fn fold(open: bool, summary: str, set: bool) -> nz.ui.kit.Fold<Msg> { nz.ui.kit.Fold<Msg> { open, toggle: .Nothing, summary: [summary.clone()], set } }
+
+fn scale_row(mut u: nz.ui.kit.Ui<Msg>) { u.slider("scale", "Scale", 100.0, nz.ui.kit.Range { min: 0.0, max: 400.0, unit: "%" }, nz.ui.kit.RowSpec {}) { _v => .Nothing } }
+
+fn sections(mut u: nz.ui.kit.Ui<Msg>) {
+    cell(mut u, "a", 16.0, 16.0, 304.0) { mut u => u.section("section", "Transform") { mut u =>
+        scale_row(mut u)
+        u.slider("rotate", "Rotate", 0.0, nz.ui.kit.Range { min: -180.0, max: 180.0, unit: "°" }, nz.ui.kit.RowSpec {}) { _v => .Nothing }
+    } }
+    cell(mut u, "b", 16.0, 152.0, 304.0) { mut u => u.fold_section("section-fold", "Mask", fold(false, "None", false), "", { mut _u => }) { mut _u => } }
+    cell(mut u, "c", 16.0, 200.0, 304.0) { mut u => u.fold_section("section-set", "Motion", fold(false, "Ken Burns", true), "Experimental", { mut _u => }) { mut _u => } }
+    cell(mut u, "d", 16.0, 248.0, 304.0) { mut u => u.fold_section("section-open", "Mask", fold(true, "None", false), "", { mut u => u.icon_button("reset", "Reset", nz.ui.icons.ROTATE_CCW, .Nothing, box: 24.0, size: 13.0) }) { mut u =>
+        u.slider("feather", "Feather", 0.0, nz.ui.kit.Range { min: 0.0, max: 100.0 }, nz.ui.kit.RowSpec {}) { _v => .Nothing }
+    } }
+    cell(mut u, "e", 340.0, 248.0, 304.0) { mut u => u.locked("lock", .Some(nz.ui.kit.AI_EDITING), nz.ui.kit.Lay { dim: 0.4 }) { mut u => u.section("section-lock", "Transform") { mut u => scale_row(mut u) } } }
+    cell(mut u, "f", 340.0, 16.0, 304.0) { mut u => u.disclosure("disclosure", "Advanced", fold(false, "Bit rate, encoder", false)) { mut _u => } }
+    cell(mut u, "g", 340.0, 72.0, 304.0) { mut u => u.notice("notice", "First.mp4 is already in Movies. Exporting replaces it.") { mut _u => } }
+}
+
+fn tiles(mut u: nz.ui.kit.Ui<Msg>) {
+    u.at("a", 16.0, 16.0) { mut u => u.tile("tile", "Fade", false, 96.0, .Nothing, nz.ui.kit.TileSpec<Msg> {}) { mut _u => } }
+    u.at("b", 128.0, 16.0) { mut u => u.tile("tile-on", "Pop", true, 96.0, .Nothing, nz.ui.kit.TileSpec<Msg> {}) { mut _u => } }
+    u.at("c", 240.0, 16.0) { mut u => u.tile("tile-off", "Wipe", false, 96.0, .Nothing, nz.ui.kit.TileSpec<Msg> { off: .Some("Add a clip first") }) { mut _u => } }
+    u.at("d", 352.0, 16.0) { mut u => u.tile("tile-short", "Ramp", true, 96.0, .Nothing, nz.ui.kit.TileSpec<Msg> { short: true }) { mut _u => } }
+}
+
+fn places(mut u: nz.ui.kit.Ui<Msg>) {
+    let look = nz.ui.kit.AreaLook { hint: "What you want to say", most: 4 }
+    cell(mut u, "a", 16.0, 16.0, 240.0) { mut u => u.text_area("area-empty", "Script", "", look, []) { t => typed(t) } }
+    cell(mut u, "b", 16.0, 80.0, 240.0) { mut u => u.text_area("area", "Script", "First we cut the pauses.\nThen the captions go on, one line at a time, never two.", look, []) { t => typed(t) } }
+    cell(mut u, "c", 16.0, 200.0, 240.0) { mut u => u.text_area("area-off", "Script", "Locked", nz.ui.kit.AreaLook { off: .Some("AI is editing") }, []) { t => typed(t) } }
+    cell(mut u, "d", 280.0, 16.0, 160.0) { mut u =>
+        u.scroll("list", nz.ui.kit.Lay { w: .Fill, h: .Px(160.0), gap: 4.0 }, true) { mut u => for i in 0..20u64 { u.button("row-$i", "Row $i", .Nothing) } }
+    }
+    u.at("e", 470.0, 16.0) { mut u =>
+        u.row("panes", w: .Px(230.0), h: .Px(160.0)) { mut u =>
+            u.pane("left", nz.ui.kit.Lay { w: .Px(110.0), h: .Fill, fill: nz.ui.kit.RAISED }) { mut _u => }
+            u.splitter("gap", nz.ui.kit.Split { what: "library", beside: true, size: 110.0, min: 80.0, max: 200.0 }, .Nothing) { _v => .Nothing }
+            u.pane("right", nz.ui.kit.Lay { w: .Px(110.0), h: .Fill, fill: nz.ui.kit.RAISED }) { mut _u => }
+        }
+    }
+}
+
+fn pictures(mut u: nz.ui.kit.Ui<Msg>) {
+    for (i, name) in [("0", "still"), ("1", "halves"), ("2", "later"), ("3", "none")] {
+        u.at("at-$i", 16.0 + nz.ui.numbers.parse(i).to_f32() * 120.0, 16.0) { mut u => u.tile(name, name, false, 104.0, .Nothing, nz.ui.kit.TileSpec<Msg> { ratio: .Some(16.0 / 9.0) }) { mut u => u.picture("picture", name, 102.0, 57.5) } }
+    }
+    u.at("film-at", 496.0, 16.0) { mut u => u.tile("film", "film", false, 104.0, .Nothing, nz.ui.kit.TileSpec<Msg> { ratio: .Some(16.0 / 9.0) }) { mut u => u.film("picture", "still", 102.0, 57.5, true) } }
+}
+
+fn swatches(s: Shown, mut u: nz.ui.kit.Ui<Msg>) {
+    for i in 0..s.texts.len() {
+        let p = s.texts[i]
+        u.at("at-$i", 16.0 + (i % 6).to_f32() * 112.0, 16.0 + (i / 6).to_f32() * 104.0) { mut u =>
+            u.tile("tile-$i", p.name, false, 104.0, .Nothing, nz.ui.kit.TileSpec<Msg> {}) { mut u =>
+                u.shape("ground", w: .Fill, h: .Fill, fill: nz.ui.kit.RAISED)
+                nz.ui.swatch.swatch(mut u, "swatch", p.style, p.text, 19.0, 102.0, 76.0, .Some(.Pop), false)
+            }
+        }
+    }
+}
+
+fn plain(w: u64, h: u64, top: u32, bottom: u32) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for y in 0..h { for _ in 0..w {
+        for shift in [16u32, 8u32, 0u32] { out.push((((top >> shift) & 255) * (h - y).to_u32() / h.to_u32() + ((bottom >> shift) & 255) * y.to_u32() / h.to_u32()).to_u8()) }
+        out.push(255u8)
+    } }
+    out
+}
+
+fn give_pictures(mut d: nz.ui.driver.Driver<Shown, Msg>) needs { ui.WindowHost } {
+    let day = plain(208, 120, 0x4a90d9, 0xf0b26a)
+    let night = plain(208, 120, 0x1b2a49, 0x7a3e2e)
+    let _ = d.stage.picture(.Main, "still", day, 208, 120)
+    let _ = d.stage.picture(.Main, "halves", nz.ui.before_after.halves(day, night, 208, 120), 208, 120)
+    d.stage.no_picture(.Main, "none")
+    d.settle()
+    if d.stage.wanted_films(.Main).contains("still") {
+        let strip = plain(416, 120, 0x1b2a49, 0xf0b26a)
+        let _ = d.stage.film(.Main, "still", strip, 208, 120, 2, 8.0)
+        d.settle()
+    }
+}
+
+fn give_swatches(mut d: nz.ui.driver.Driver<Shown, Msg>, mut texts: nz.text.TextRenderer) needs { ui.WindowHost, nz.text.Type } {
+    for name in d.stage.wanted_pictures(.Main) {
+        let .Some(a) = nz.ui.swatch.asked(name) else { continue }
+        let style = a.fitted(texts.line_width(a.text, a.style))
+        let lit: Option<nz.text.Range> = if a.lit is .Some((start, end)) { .Some(nz.text.Range { start, end }) } else { .None }
+        let keys: Vec<nz.text.Range> = if a.key is .Some((start, end)) { [nz.text.Range { start, end }] } else { [] }
+        let drawn = texts.render_spoken(a.text, style, 2.0, 8192.0, lit, keys)
+        if texts.picture(drawn) is .Some(t) { let _ = d.stage.picture(.Main, name, a.framed(t.data, t.width.to_u64(), t.height.to_u64()), a.w, a.h) }
+    }
+    d.settle()
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.text.Type } {
+        let args = std.os.args()
+        let folder = args[0].clone()
+        if args.len() > 1 && args[1] == "motion" { nz.ui_gallery.motion.films(folder) catch { nz.ui.driver.Missing { what, .. } => { std.sys.Stdio.eprintln("nothing is called $what"); return 1 } }; return 0 }
+        for page in ["buttons", "fields", "sliders", "segments", "sections", "tiles", "menu", "dialog", "toasts", "marks", "fonts", "places", "popover", "pictures", "swatches"] {
+            if args.len() > 1 && args[1] != page { continue }
+            for f in FONTS { let _ = nz.sys.Fonts.register("assets/fonts/$f") }
+            let d = nz.ui.driver.open<Shown, Msg>(720.0, 440.0, Shown { page: page.clone() }, draw, update)
+            if page == "pictures" { give_pictures(mut d) }
+            if page == "swatches" {
+                let texts = nz.text.TextRenderer.bundled()
+                let all = std.json.decode<Vec<Preset>>(std.sys.Fs.read_text("assets/presets/texts.json") ?? "[]") ?? []
+                for i in 0..std.num.min<u64>(all.len(), 23) { d.state.texts.push(all[i].clone()) }
+                d.redraw()
+                give_swatches(mut d, mut texts)
+                texts.close()
+            }
+            if page == "menu" { d.move_to(1.0, 1.0); d.click("opener") catch { nz.ui.driver.Missing { .. } => {} }; d.key("↓") ; d.key("↓"); d.key("↓") }
+            if page == "toasts" {
+                d.stage.show_toast("Saved to /Movies/First.mp4", nz.ui.kit.ToastSpec<Msg> { kind: .Success, action: .Some(("Show in folder", .Nothing)) })
+                d.stage.show_toast("Couldn't open your browser. Go to nuzky.app in it.", nz.ui.kit.ToastSpec<Msg> { kind: .Error, action: .Some(("Copy link", .Nothing)) })
+                d.stage.show_toast("Your graphics card closed Nuzky while it recognised speech, so the processor recognises it now, which takes longer.", nz.ui.kit.ToastSpec<Msg> { kind: .Warning, action: .Some(("Open Settings", .Nothing)) })
+                d.stage.show_toast("Keys like CapCut. Ctrl+B splits.", nz.ui.kit.ToastSpec<Msg> {})
+                d.settle()
+            }
+            let _ = d.shot("$folder/$page.png")
+            std.sys.Stdio.eprintln("$page: ${d.seen().len()} things")
+            if args.len() > 2 && args[2] == "outline" { std.sys.Stdio.eprintln(d.outline()) }
+            if args.len() > 2 && args[2] == "states" { states(mut d, folder, page) }
+            if args.len() > 2 && args[2] == "time" { times(mut d) }
+            d.close()
+        }
+        0
+    }
+}
+
+fn times(mut d: nz.ui.driver.Driver<Shown, Msg>) needs { ui.WindowHost, std.sys.Clock, std.sys.Stdio } {
+    for (what, all) in [("draws all", true), ("rests", false)] {
+        let took: Vec<u64> = []
+        for _ in 0..200u64 {
+            if all { d.stage.runner.invalidate_all() }
+            let from = std.sys.Clock.now()
+            d.turn()
+            took.push((std.sys.Clock.now() - from) / 1000)
+        }
+        took.sort()
+        std.sys.Stdio.eprintln("a turn that $what: ${took[100]} us in the middle, ${took[190]} us at the 95th percentile")
+    }
+}
+
+fn states(mut d: nz.ui.driver.Driver<Shown, Msg>, folder: str, page: str) needs { ui.WindowHost } {
+    let all = d.seen()
+    let done: Vec<str> = []
+    for s in all {
+        if s.role is .Group | .Text | .Heading | .Toast | .Dialog | .Menu { continue }
+        let top = s.key.clone()
+        let up = s.parent
+        while up is .Some(p) {
+            if all[p].key.starts_with("cell-") { break }
+            if all[p].key != "" { top = all[p].key.clone() }
+            up = all[p].parent
+        }
+        let path = if top == s.key || up is .None { s.key.clone() } else { "$top/${s.key}" }
+        let names: Vec<str> = [s.key.clone()]
+        if up is .Some(_) && top != s.key { names.push(move top) }
+        names.retain { n => !done.contains(n) }
+        if names.len() == 0 { continue }
+        let r = d.place_of(s)
+        d.move_to(r.x + r.w * 0.5, r.y + r.h * 0.5)
+        d.settle()
+        for n in names { let _ = d.shot("$folder/$page.$n.hover.png") }
+        d.down()
+        d.settle()
+        for n in names { let _ = d.shot("$folder/$page.$n.press.png") }
+        d.move_to(715.0, 435.0)
+        d.up()
+        d.settle()
+        d.focus(path)
+        for n in names { let _ = d.shot("$folder/$page.$n.focus.png") }
+        d.focus("")
+        done.append_move(move names)
+    }
+}

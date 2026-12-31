@@ -1,0 +1,769 @@
+/// One editing authority for user edits and agent runs, with ordered background saves.
+namespace nz.session
+
+/// What the file beside a project that holds its versions ends with.
+pub const HISTORY_SUFFIX: str = ".history.jsonl"
+
+pub const IDLE_TIMEOUT: std.time.Duration = std.time.Duration { ns: 300_000_000_000 }
+/// Save user edits after 800 ms without another edit; explicit flushes and agent edits save immediately.
+pub const SAVE_DEBOUNCE: std.time.Duration = std.time.Duration { ns: 800_000_000 }
+/// Continuous editing still saves this long after the oldest unsaved edit.
+pub const SAVE_MAX_WAIT: std.time.Duration = std.time.Duration { ns: 3_000_000_000 }
+/// A save that failed is tried again this often, also without another edit.
+pub const SAVE_RETRY: std.time.Duration = std.time.Duration { ns: 5_000_000_000 }
+
+/// What Rust keeps in statics: the locks one process has once, whatever projects it has open. `main` and each test make
+/// one.
+pub struct Memory {
+    priv servers: std.sync.Shared<std.sync.Mutex<()>>
+    /// The line of the jobs that look at a project's files.
+    priv looking: nz.session.turns.Queue
+}
+
+pub fn Memory.new() -> Memory { Memory { servers: std.sync.Shared.new_mutex(()), looking: nz.session.turns.Queue.new(1) } }
+
+/// Another handle on the same locks.
+pub fn Memory.share(m: Memory) -> Memory { Memory { servers: m.servers.share(), looking: m.looking.share() } }
+
+pub fn Memory.release(move m: Memory) {
+    let Memory { servers, looking } = move m
+    std.sync.Shared.release_mutex(move servers)
+    nz.session.turns.Queue.release(move looking)
+}
+
+/// How deep code reaches `Memory`. A thread gets it from `Kept.memory()`, moved in with the spawn argument, and provides
+/// `Kept.Over(move memory)` in the function it runs: `Thread.spawn` refuses a layer with state from outside.
+pub shareable service Kept {
+    fn memory() -> Memory from {}
+}
+
+pub layer Kept.Over(move given: Memory): Kept {
+    let held: Memory = move given
+    defer Memory.release(move held)
+    fn memory() -> Memory { held.share() }
+}
+
+/// Ids as `new_id` of the Rust engine makes them: the first 12 digits of a random UUID.
+pub layer RandomIds: nz.model.edit.Ids needs { std.sys.Random } {
+    fn new_id() -> str {
+        let made: Option<std.Uuid> = try std.Uuid.v4()
+        assert made.is_some()
+        let id = made ?? std.Uuid.nil()
+        id.text().replace("-", "")[0..12].clone()
+    }
+}
+
+/// What a session needs. Ids and Drawing because an edit makes ids and measures text.
+pub bundle Host = { nz.sys.Host, std.Log, nz.model.edit.Ids, nz.model.edit.Drawing, Kept, Migrations }
+
+/// The steps that bring an older project, version or checkpoint up to this format. A service, because a function in a
+/// value cannot go to another thread.
+pub shareable service Migrations default Migrations.Own {
+    fn steps() -> Vec<nz.model.format.Migration> from {}
+}
+
+pub layer Migrations.Own: Migrations {
+    fn steps() -> Vec<nz.model.format.Migration> { [] }
+}
+
+/// What saving and closing a session needs. Its own threads get no more, as they cannot reach the state of a layer of
+/// `nz.model.edit.Drawing`.
+pub bundle Saving = { nz.session.network.Reading, std.sys.Clock, std.sys.Stdio, Migrations }
+
+/// What reading, editing and saving a session needs.
+pub bundle Editing = { Saving, nz.model.edit.Drawing }
+
+/// What `main` and tests provide for `Host` besides `std.Log`, `nz.model.edit.Drawing` and `Kept`.
+pub bundle Live = { nz.sys.Live, RandomIds, Migrations.Own }
+
+struct Request {
+    content: nz.serde.Value
+    expect: Expect
+    result: EditResult
+}
+
+@derive(Default)
+struct UiContext {
+    selection: Vec<str>
+    playhead_us: i64 = 0
+}
+
+struct Inner {
+    /// Closed before the lock is let go of.
+    writer: Option<nz.session.writer.Writer>
+    lock: Option<std.os.Fd>
+    path: str
+    mode: Mode
+    editor: nz.model.edit.Editor
+    epoch: str
+    run: Option<nz.session.run.Run>
+    /// Counts the messages the user sent to the AI panel's agent.
+    message: u64
+    /// The message each version kept beside the project was made for.
+    beside: Map<u64, nz.session.run.Message>
+    answer: Option<nz.session.run.Answer>
+    history: nz.session.history.History
+    stopped_runs: Set<str>
+    /// By run and request.
+    requests: Map<(str, str), Request>
+    recovery: Option<str>
+    ui: UiContext
+    /// The timelines the newest undo, redo or restore went to or changed, at the revision it made.
+    shown: Option<(u64, nz.model.timelines.Shown)>
+    /// The first and the last of the newest revisions that differ only in which timeline is open.
+    only_opened: (u64, u64)
+    /// The timeline opened to look at in a read-only project, whose file says another.
+    looking_at: Option<str>
+    timeout_ns: u64
+    events: Option<std.sync.Sink<SessionEvent>>
+    awake: Option<std.sync.Sink<bool>>
+}
+
+/// The project an undo or redo step would restore and what the step was called.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct HistoryPeek {
+    pub label: str
+    /// The step is a whole AI run.
+    pub ai: bool
+    /// The revision the step was read at; it describes undo or redo only while the project is still there.
+    pub revision: u64
+    /// With the timeline open that the step would show.
+    pub project: nz.model.Project
+    /// The timelines it would go to or change besides the open one.
+    pub shown: nz.model.timelines.Shown
+}
+
+priv struct Idle {
+    stop: std.sync.Channel<()>
+    worker: Option<std.sys.Thread<()>>
+    /// A bug ended a thread with a handle, so no release is the last one.
+    lost: bool = false
+}
+
+/// One open project. `share` gives another handle, as for a thread; each is released, and the last one ends an open run
+/// with what it changed, saves and lets go of the project's lock.
+pub struct ProjectSession {
+    priv inner: std.sync.Shared<std.sync.Mutex<Inner>>
+    priv idle: std.sync.Shared<std.sync.Mutex<Idle>>
+}
+
+/// `events` must be unbounded, or what does not fit is lost.
+pub fn ProjectSession.open(path: str, mode: Mode, move events: Option<std.sync.Sink<SessionEvent>>) -> ProjectSession
+    needs { Editing, std.sys.Threads } fails { nz.model.Error } {
+    ProjectSession.open_with_idle_timeout(path, mode, IDLE_TIMEOUT, move events)?
+}
+
+pub fn ProjectSession.open_with_idle_timeout(
+    path: str,
+    mode: Mode,
+    timeout: std.time.Duration,
+    move events: Option<std.sync.Sink<SessionEvent>>,
+) -> ProjectSession needs { Editing, std.sys.Threads } fails { nz.model.Error } {
+    ProjectSession.start(path, mode, timeout, move events)?
+}
+
+/// Opening for writing refuses a project a newer Nuzky saved with what this one does not know, and keeps the
+/// file of one in an older format beside it before anything saves it in this one.
+priv fn ProjectSession.start(
+    path: str,
+    mode: Mode,
+    timeout: std.time.Duration,
+    move events: Option<std.sync.Sink<SessionEvent>>,
+) -> ProjectSession needs { Editing, std.sys.Threads } fails { nz.model.Error } {
+    let inner = match move try open_inner(path, mode, timeout, events) {
+        .Ok(inner) => move inner
+        .Err(why) => {
+            if move events is .Some(sink) { std.sync.Sink.release(move sink) }
+            fail move why
+        }
+    }
+    let none = std.mem.replace(mut inner.events, move events)
+    if move none is .Some(sink) { std.sync.Sink.release(move sink) }
+    inner.record()
+    let shared = std.sync.Shared.new_mutex(move inner)
+    let stop = std.sync.Channel.new<()>(1)
+    let worker: Option<std.sys.Thread<()>> = .None
+    if mode is .Write {
+        let look = std.num.min(timeout.ns, IDLE_LOOK_NS).to_u64()
+        let arg = Watch { inner: shared.share(), stop: stop.with_receiver({ r => std.sync.Receiver.share(r) }), look }
+        match move std.sys.Thread.spawn(move arg, .{ name: .Some("nuzky-session-idle") }, { move w => watch(move w) }) {
+            .Ok(started) => {
+                let before = std.mem.replace(mut worker, .Some(move started))
+                if move before is .Some(other) { std.sys.Thread.join(move other) }
+            }
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, error } = move e
+                release_watch(move arg)
+                if move worker is .Some(other) { std.sys.Thread.join(move other) }
+                std.sync.Channel.release(move stop)
+                shared.with_mutex({ mut inner => inner.close() })
+                release_inner(move shared)
+                fail nz.session.files.io(error).context("Starting session idle timer")
+            }
+        }
+    }
+    ProjectSession { inner: move shared, idle: std.sync.Shared.new_mutex(Idle { stop: move stop, worker: move worker }) }
+}
+
+priv const IDLE_LOOK_NS: i64 = 1_000_000_000
+
+priv struct Watch {
+    inner: std.sync.Shared<std.sync.Mutex<Inner>>
+    stop: std.sync.Receiver<()>
+    look: u64
+}
+
+priv fn release_watch(move w: Watch) needs { std.sys.Fs } {
+    let Watch { inner, stop, .. } = move w
+    release_inner(move inner)
+    std.sync.Receiver.release(move stop)
+}
+
+/// Ends an open run once its agent went quiet.
+priv fn watch(move w: Watch) needs { Saving } {
+    while w.stop.recv_timeout(w.look) is .Err(.Timeout) {
+        let ended = w.inner.with_mutex({ mut inner => try inner.expire() })
+        if ended is .Err(why) { std.sys.Stdio.eprintln("Cannot end idle run: ${why.full()}") }
+    }
+    release_watch(move w)
+}
+
+priv fn open_inner(
+    path: str,
+    mode: Mode,
+    timeout: std.time.Duration,
+    events: Option<std.sync.Sink<SessionEvent>>,
+) -> Inner needs { Editing, std.sys.Threads } fails { nz.model.Error } {
+    if timeout.ns <= 0 { fail nz.model.Error.new("Idle timeout must be positive") }
+    let real = nz.sys.Machine.real_path(path) catch { e => fail nz.session.files.io(e).context("Resolving project path") }
+    if mode is .ReadOnly {
+        let project = open_file(real, mode)?
+        return Inner.new(real, mode, timeout, project, nz.session.history.History.new())
+    }
+    let lock = lock_project(real, true)?
+    match move try open_to_write(real, timeout, events) {
+        .Ok(inner) => {
+            let none = std.mem.replace(mut inner.lock, .Some(move lock))
+            if move none is .Some(other) { std.sys.Fs.close_quiet(move other) }
+            move inner
+        }
+        .Err(why) => {
+            std.sys.Fs.close_quiet(move lock)
+            fail move why
+        }
+    }
+}
+
+/// The project as it opens is a version, unless it already is the newest one. A run that ended with the app before it
+/// changed anything leaves nothing to ask about.
+priv fn open_to_write(
+    path: str,
+    timeout: std.time.Duration,
+    events: Option<std.sync.Sink<SessionEvent>>,
+) -> Inner needs { Editing, std.sys.Threads } fails { nz.model.Error } {
+    let project = open_file(path, .Write)?
+    let checkpoint = nz.session.store.sidecar(path, ".checkpoint.json")
+    if nz.session.files.exists(checkpoint) && nz.session.recovery.is_unchanged(checkpoint, project) {
+        nz.session.files.remove_file(checkpoint) catch { e => fail nz.session.files.io(e).context("Removing run checkpoint") }
+    }
+    let inner = Inner.new(path, .Write, timeout, project, nz.session.history.History.load(nz.session.store.sidecar(path, HISTORY_SUFFIX)))
+    inner.history.tip = .Some(nz.session.history.Tip.user("Opened"))
+    if nz.session.files.exists(checkpoint) { inner.recovery = .Some(checkpoint) }
+    let sink: Option<std.sync.Sink<SessionEvent>> = if events is .Some(sink) { .Some(sink.share()) } else { .None }
+    match move try nz.session.writer.Writer.start(path, inner.editor.revision, move sink, inner.history.broken.share()) {
+        .Ok(writer) => {
+            let none = std.mem.replace(mut inner.writer, .Some(move writer))
+            if move none is .Some(other) { nz.session.writer.Writer.close(move other) }
+            move inner
+        }
+        .Err(why) => {
+            Inner.release(move inner)
+            fail move why
+        }
+    }
+}
+
+priv fn open_file(path: str, mode: Mode) -> nz.model.Project
+    needs { Editing } fails { nz.model.Error } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail nz.session.files.io(e).context("Reading project") }
+    let opened = read(bytes)?
+    nz.session.network.check(opened.project)?
+    if mode is .Write {
+        if opened.refusal() is .Some(why) { fail nz.model.Error.new("NEWER_PROJECT: $why") }
+        if opened.migrated() {
+            let backup = back_up(path, bytes, opened.saved_by)?
+            std.Log.info("Kept the project as it was before format ${nz.model.PROJECT_VERSION}: $backup")
+        }
+    }
+    opened.project
+}
+
+/// The project in `bytes` in this Nuzky's format, valid.
+fn read(bytes: [u8]) -> nz.model.format.Opened needs { std.Log, Migrations } fails { nz.model.Error } {
+    nz.model.format.read_with(bytes, Migrations.steps())?.checked({ project => try validate(project) })?
+}
+
+priv fn Inner.new(
+    path: str,
+    mode: Mode,
+    timeout: std.time.Duration,
+    move project: nz.model.Project,
+    move history: nz.session.history.History,
+) -> Inner needs { nz.model.edit.Ids } {
+    Inner {
+        writer: .None, lock: .None, path: path.clone(), mode, editor: nz.model.edit.Editor.new(project),
+        epoch: "${nz.model.edit.Ids.new_id()}${nz.model.edit.Ids.new_id()}", run: .None, message: 0, beside: Map.new(),
+        answer: .None, history: move history, stopped_runs: Set.new(), requests: Map.new(), recovery: .None,
+        ui: UiContext { selection: [] }, shown: .None, only_opened: (0, 0), looking_at: .None, timeout_ns: timeout.ns.to_u64(),
+        events: .None, awake: .None,
+    }
+}
+
+/// Ends an open run, saves and lets go of the lock.
+priv fn Inner.close(mut inner: Inner) needs { Saving } {
+    if (try inner.disconnect()) is .Err(why) { std.sys.Stdio.eprintln("Cannot finish disconnected run: ${why.full()}") }
+    if move inner.writer.take() is .Some(writer) { nz.session.writer.Writer.close(move writer) }
+    if move inner.lock.take() is .Some(lock) { std.sys.Fs.close_quiet(move lock) }
+}
+
+priv fn Inner.release(move inner: Inner) needs { std.sys.Fs } {
+    let Inner { writer, lock, history, events, awake, .. } = move inner
+    if move writer is .Some(writer) { nz.session.writer.Writer.close(move writer) }
+    if move lock is .Some(lock) { std.sys.Fs.close_quiet(move lock) }
+    if move events is .Some(sink) { std.sync.Sink.release(move sink) }
+    if move awake is .Some(sink) { std.sync.Sink.release(move sink) }
+    nz.session.history.History.release(move history)
+}
+
+/// Another handle on the same session.
+pub fn ProjectSession.share(s: ProjectSession) -> ProjectSession { ProjectSession { inner: s.inner.share(), idle: s.idle.share() } }
+
+pub fn ProjectSession.release(move s: ProjectSession) needs { Saving } {
+    let ProjectSession { inner, idle } = move s
+    std.sync.Shared.release_mutex_with(move idle, { move last =>
+        let Idle { stop, worker, .. } = move last
+        let _ = stop.try_send(())
+        if move worker is .Some(thread) { std.sys.Thread.join(move thread) }
+        std.sync.Channel.release(move stop)
+        inner.with_mutex({ mut open => open.close() })
+    })
+    release_inner(move inner)
+}
+
+/// Notes that a bug ended a thread that had a handle, which is never released.
+pub fn ProjectSession.lost_a_handle(s: ProjectSession) { s.idle.with_mutex({ mut idle => { idle.lost = true } }) }
+
+/// Closes the project when no release will be the last one. Handles still in use then find it without its writer and lock.
+fn ProjectSession.close_if_lost(s: ProjectSession) needs { Saving } {
+    let lost = s.idle.with_mutex({ mut idle =>
+        if idle.lost { let _ = idle.stop.try_send(()) }
+        idle.lost
+    })
+    if lost { s.inner.with_mutex({ mut open => open.close() }) }
+}
+
+fn release_inner(move inner: std.sync.Shared<std.sync.Mutex<Inner>>) needs { std.sys.Fs } {
+    std.sync.Shared.release_mutex_with(move inner, { move last => Inner.release(move last) })
+}
+
+/// Reading never postpones an open run's idle auto-keep; only its owner does, with `touch_run`.
+pub fn ProjectSession.state(s: ProjectSession) -> SessionState needs { std.sys.Fs, std.Log, Migrations } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.state()? })
+}
+
+/// `state` with the timeline `timeline_id` open, whichever the user looks at now.
+pub fn ProjectSession.state_on(s: ProjectSession, timeline_id: str) -> SessionState needs { std.sys.Fs, std.Log, Migrations } fails { nz.model.Error } {
+    let state = s.state()?
+    if state.project.open_timeline().0 != timeline_id {
+        state.project.open(timeline_id) catch { e => fail e.context("This timeline was deleted") }
+        state.speech_layout_key = nz.model.speech.speech_layout_key(state.project)
+        state.selection = []
+        state.playhead_us = 0
+    }
+    state
+}
+
+/// Records from now on in `cache` which media the project uses (`used`), as long as it is open.
+pub fn ProjectSession.record_media(s: ProjectSession, cache: str)
+    needs { std.sys.Fs, std.sys.Clock, std.Log, nz.sys.Machine, nz.model.edit.Ids } {
+    s.inner.with_mutex({ mut inner =>
+        if inner.writer is .Some(writer) { writer.record_media(cache, inner.editor.project) }
+        else { nz.session.used.record(cache, inner.path, inner.editor.project) }
+    })
+}
+
+/// `hook` gets `true` when something starts to keep the computer awake and `false` when it lets go: an open AI run, or
+/// a job the person may leave the computer to (`nz.session.host.Host.reserve`).
+pub fn ProjectSession.keep_awake_with(s: ProjectSession, move hook: std.sync.Sink<bool>) {
+    s.inner.with_mutex({ mut inner =>
+        let held = inner.run is .Some(run) && run.awake
+        if held { let _ = hook.try_send(true) }
+        let before = std.mem.replace(mut inner.awake, .Some(move hook))
+        if move before is .Some(old) {
+            if held { let _ = old.try_send(false) }
+            std.sync.Sink.release(move old)
+        }
+    })
+}
+
+/// The id and name of the open timeline.
+pub fn ProjectSession.timeline(s: ProjectSession) -> (str, str) { s.inner.with_mutex({ mut inner => inner.editor.project.open_timeline() }) }
+
+/// Revision and session epoch without copying the project.
+pub fn ProjectSession.stamp(s: ProjectSession) -> Stamp { s.inner.with_mutex({ mut inner => inner.stamp() }) }
+
+/// A consistent project view with the availability of undo and redo.
+pub fn ProjectSession.view(s: ProjectSession) -> (SessionState, bool, bool) needs { std.sys.Fs, std.Log, Migrations } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => (inner.state()?, inner.editor.can_undo(), inner.editor.can_redo()) })
+}
+
+/// What undo (or with `redo`, redo) would restore, at the revision it was read at; None when there is nothing to.
+pub fn ProjectSession.peek(s: ProjectSession, redo: bool) -> Option<HistoryPeek> {
+    s.inner.with_mutex({ mut inner =>
+        match inner.editor.peek(redo) {
+            .None => .None
+            .Some(peek) => {
+                let project = peek.project.to_owned()
+                let shown = project.show_change(inner.editor.project)
+                .Some(HistoryPeek {
+                    label: peek.label.to_owned(), ai: peek.key is .Some(key) && key.starts_with("run:"),
+                    revision: inner.editor.revision, project, shown,
+                })
+            }
+        }
+    })
+}
+
+/// The AI run undo (or with `redo`, redo) would take back or make again; None when that step is not one.
+pub fn ProjectSession.next_run(s: ProjectSession, redo: bool) -> Option<str> { s.inner.with_mutex({ mut inner => inner.next_run(redo) }) }
+
+pub fn ProjectSession.set_ui_context(s: ProjectSession, move selection: Vec<str>, playhead_us: i64) {
+    s.inner.with_mutex({ mut inner => { inner.ui = UiContext { selection, playhead_us } } })
+}
+
+/// Opens a timeline for the user, which is no undo step and no version. An agent's run opens one with
+/// `EditCmd.OpenTimeline`; a project open to look at shows it without saving which one is open.
+pub fn ProjectSession.open_timeline(s: ProjectSession, timeline_id: str) -> Stamp needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.open_timeline(timeline_id)? })
+}
+
+pub fn ProjectSession.edit(s: ProjectSession, move cmds: Vec<nz.model.edit.EditCmd>, move coalesce: Option<str>, expect: Expect) -> EditResult
+    needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.edit(cmds, coalesce, expect)? })
+}
+
+/// Applies `cmds` in place of the newest undo step, as one user step that undoes to `before`. Refuses as a whole,
+/// changing nothing, while a run is open, when the project moved past `expect`, or when the newest step is not a
+/// user step that undoes to `before`.
+pub fn ProjectSession.replace_newest(s: ProjectSession, before: nz.model.Project, move cmds: Vec<nz.model.edit.EditCmd>, expect: Expect) -> EditResult
+    needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.replace_newest(before, cmds, expect)? })
+}
+
+pub fn ProjectSession.undo(s: ProjectSession) -> Stamp needs { Editing } fails { nz.model.Error } { s.undo_steps(1)? }
+
+/// Takes back the newest `steps` at once.
+pub fn ProjectSession.undo_steps(s: ProjectSession, steps: u64) -> Stamp needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.go_back(false, steps)? })
+}
+
+pub fn ProjectSession.redo(s: ProjectSession) -> Stamp needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.go_back(true, 1)? })
+}
+
+pub fn ProjectSession.path(s: ProjectSession) -> str { s.inner.with_mutex({ mut inner => inner.path.clone() }) }
+
+/// Opened to read only: it never saves.
+pub fn ProjectSession.read_only(s: ProjectSession) -> bool { s.inner.with_mutex({ mut inner => inner.mode is .ReadOnly }) }
+
+/// IPC listeners may remove stale endpoints only while this session owns the project lock.
+pub fn ProjectSession.locked_path(s: ProjectSession) -> str fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner =>
+        if inner.lock is .None { fail nz.model.Error.new("READ_ONLY: IPC listener requires project ownership") }
+        inner.path.clone()
+    })
+}
+
+/// Moves the project's modification time to now, which the home screen lists it by, without writing it.
+pub fn ProjectSession.mark_opened(s: ProjectSession) fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner =>
+        if inner.writer is .Some(writer) { writer.mark_opened()? } else { fail no_writer() }
+    })
+}
+
+/// Saves the project now, keeping an open AI run and the undo step being made as they are.
+pub fn ProjectSession.flush(s: ProjectSession) fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => if inner.mode is .Write { inner.flush()? } })
+}
+
+/// A clean transport disconnect keeps edits as one undoable run and drains autosave.
+pub fn ProjectSession.disconnect(s: ProjectSession) needs { Saving } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.disconnect()? })
+}
+
+/// Another handle on where the session tells what happens.
+fn ProjectSession.events(s: ProjectSession) -> Option<std.sync.Sink<SessionEvent>> {
+    s.inner.with_mutex({ mut inner => inner.shared_events() })
+}
+
+priv fn no_writer() -> nz.model.Error { nz.model.Error.new("READ_ONLY: no writer") }
+
+priv fn Inner.shared_events(inner: Inner) -> Option<std.sync.Sink<SessionEvent>> {
+    if inner.events is .Some(sink) { .Some(sink.share()) } else { .None }
+}
+
+fn Inner.stamp(inner: Inner) -> Stamp { Stamp { revision: inner.editor.revision, session_epoch: inner.epoch.clone() } }
+
+fn Inner.emit(inner: Inner, move event: SessionEvent) { if inner.events is .Some(sink) { let _ = sink.try_send(event) } }
+
+fn log_action(text: str) needs { std.Log } { std.Log.log(.Info, "action", text) }
+
+fn Inner.changed(inner: Inner, move origin: Origin) needs { std.Log } {
+    match origin {
+        .Undo => log_action("undo")
+        .Redo => log_action("redo")
+        .Restore => log_action("restore version")
+        _ => ()
+    }
+    inner.emit(.Changed { revision: inner.editor.revision, origin })
+}
+
+priv fn Inner.state(mut inner: Inner) -> SessionState needs { std.sys.Fs, std.Log, Migrations } fails { nz.model.Error } {
+    inner.refresh()?
+    let shown: Option<nz.model.timelines.Shown> = match inner.shown {
+        .Some(last) if last.0 == inner.editor.revision => .Some(last.1.clone())
+        _ => .None
+    }
+    SessionState {
+        project: inner.editor.project.clone(),
+        speech_layout_key: nz.model.speech.speech_layout_key(inner.editor.project),
+        stamp: inner.stamp(),
+        open_run: if inner.run is .Some(run) { .Some(run.info.clone()) } else { .None },
+        recovery_checkpoint: inner.recovery.clone(),
+        selection: inner.ui.selection.clone(),
+        playhead_us: inner.ui.playhead_us,
+        shown,
+        undo_run_id: inner.newest_run(),
+        read_only: inner.mode is .ReadOnly,
+    }
+}
+
+priv fn Inner.next_run(inner: Inner, redo: bool) -> Option<str> {
+    if inner.editor.peek(redo) is .Some(peek) && peek.key is .Some(key) && key.starts_with("run:") { return .Some(key[4..key.len()].clone()) }
+    .None
+}
+
+priv fn Inner.open_timeline(mut inner: Inner, timeline_id: str) -> Stamp needs { Editing } fails { nz.model.Error } {
+    if inner.mode is .ReadOnly {
+        let _ = inner.editor.open(timeline_id)?
+        inner.looking_at = .Some(timeline_id.clone())
+        return inner.stamp()
+    }
+    inner.user_editable()?
+    inner.record()
+    let revision = inner.editor.revision
+    if inner.editor.open(timeline_id)? {
+        inner.only_opened_since(revision)
+        inner.ui = UiContext { selection: [] }
+        inner.changed(.Opened)
+        inner.schedule()?
+    }
+    inner.stamp()
+}
+
+priv fn Inner.edit(mut inner: Inner, move cmds: Vec<nz.model.edit.EditCmd>, move coalesce: Option<str>, expect: Expect) -> EditResult
+    needs { Editing } fails { nz.model.Error } {
+    inner.user_editable()?
+    if coalesce is .Some(key) && key.starts_with("run:") { fail nz.model.Error.new("INVALID_REQUEST: run: coalesce keys are reserved") }
+    inner.check_expect(expect)?
+    let there = inner.on_timeline(cmds, expect)
+    let result = inner.apply(there, coalesce, .User) { _, _, _ => .None }?
+    inner.schedule()?
+    result
+}
+
+priv fn Inner.replace_newest(mut inner: Inner, before: nz.model.Project, move cmds: Vec<nz.model.edit.EditCmd>, expect: Expect) -> EditResult
+    needs { Editing } fails { nz.model.Error } {
+    inner.user_editable()?
+    inner.check_expect(expect)?
+    let replaceable = inner.editor.peek(false) is .Some(peek) && peek.key is .None && peek.project == before
+    if !replaceable { fail nz.model.Error.new("STALE_REVISION: the newest step is no longer the one to replace") }
+    let revision = inner.editor.revision
+    let open = inner.editor.project.open_timeline().0
+    inner.record()
+    let _ = inner.editor.undo()
+    match try inner.apply(cmds, .None, .User, { _, _, _ => .None }) {
+        .Ok(result) => {
+            inner.schedule()?
+            result.clone()
+        }
+        .Err(error) => {
+            let _ = inner.editor.redo()
+            inner.editor.project.open(open)?
+            inner.editor.revision = revision
+            fail error.clone()
+        }
+    }
+}
+
+priv fn Inner.go_back(mut inner: Inner, redo: bool, steps: u64) -> Stamp needs { Editing } fails { nz.model.Error } {
+    inner.user_editable()?
+    inner.record()
+    let went = if redo { inner.editor.redo() } else { inner.editor.undo_steps(steps) }
+    if went is .Some(shown) {
+        inner.shown = .Some((inner.editor.revision, shown.clone()))
+        inner.changed(if redo { .Redo } else { .Undo })
+        inner.history.tip = .Some(nz.session.history.Tip.user(if redo { "Redo" } else { "Undo" }))
+        inner.record()
+        inner.schedule()?
+    }
+    inner.stamp()
+}
+
+priv fn Inner.disconnect(mut inner: Inner) needs { Saving } fails { nz.model.Error } {
+    if inner.run is .Some(_) {
+        inner.finish(.Keep)?
+    } else if inner.mode is .Write {
+        inner.record()
+        inner.flush()?
+    }
+}
+
+/// A read-only session follows the project file another session writes.
+fn Inner.refresh(mut inner: Inner) needs { std.sys.Fs, std.Log, Migrations } fails { nz.model.Error } {
+    if inner.mode is .Write { return }
+    let bytes = std.sys.Fs.read(inner.path) catch { e => fail nz.session.files.io(e).context("Reading project") }
+    let project = read(bytes)?.project
+    if inner.looking_at is .Some(id) {
+        if (try project.open(id)) is .Err(_) { inner.looking_at = .None }
+    }
+    if inner.editor.project != project {
+        inner.editor.project = project
+        inner.editor.revision += 1
+    }
+    let checkpoint = nz.session.store.sidecar(inner.path, ".checkpoint.json")
+    inner.recovery = if nz.session.files.exists(checkpoint) { .Some(checkpoint) } else { .None }
+}
+
+fn Inner.writable(inner: Inner) fails { nz.model.Error } {
+    if inner.mode is .ReadOnly { fail nz.model.Error.new("READ_ONLY: restart with --allow-write to edit") }
+}
+
+fn Inner.recovered(inner: Inner) fails { nz.model.Error } {
+    if inner.recovery is .Some(_) {
+        fail nz.model.Error.new("RECOVERY_PENDING: inspect and resolve the leftover checkpoint before editing")
+    }
+}
+
+/// The project differs from what it was at `revision` only in which timeline is open.
+priv fn Inner.only_opened_since(mut inner: Inner, revision: u64) {
+    let first = if inner.only_opened.1 == revision { inner.only_opened.0 } else { revision }
+    inner.only_opened = (first, inner.editor.revision)
+}
+
+fn Inner.user_editable(mut inner: Inner) needs { Editing } fails { nz.model.Error } {
+    inner.expire()?
+    inner.writable()?
+    if inner.run is .Some(_) { fail nz.model.Error.new("RUN_ACTIVE: stop the open run before editing") }
+    inner.recovered()?
+}
+
+fn Inner.check_expect(inner: Inner, expect: Expect) fails { nz.model.Error } {
+    let now = inner.editor.revision
+    if expect.revision is .Some(expected) {
+        let (first, last) = inner.only_opened
+        let only_opened = expect.timeline is .Some(_) && last == now && expected >= first && expected <= last
+        if expected != now && !only_opened { fail nz.model.Error.new("STALE_REVISION: expected $expected, current $now") }
+    }
+    if expect.speech_layout_key is .None && expect.timeline is .None { return }
+    let project = if expect.timeline is .Some(id) { inner.editor.project.viewing(id)? } else { inner.editor.project.clone() }
+    if expect.speech_layout_key is .Some(expected) && expected != nz.model.speech.speech_layout_key(project) {
+        fail nz.model.Error.new("SPEECH_CHANGED: timeline speech changed")
+    }
+}
+
+/// `cmds` for the timeline they were made for, which the user may have left since; the open one stays open.
+fn Inner.on_timeline(inner: Inner, move cmds: Vec<nz.model.edit.EditCmd>, expect: Expect) -> Vec<nz.model.edit.EditCmd> {
+    let open = inner.editor.project.open_timeline().0
+    let .Some(id) = expect.timeline else { return cmds }
+    if id == open { return cmds }
+    let out: Vec<nz.model.edit.EditCmd> = [.OpenTimeline { timeline_id: id.clone() }]
+    for cmd in move cmds { out.push(cmd) }
+    out.push(.OpenTimeline { timeline_id: open })
+    out
+}
+
+/// An edit that starts a new undo step ends the one before, which becomes a version. Without a key a step cannot grow,
+/// so it is a version at once.
+fn Inner.apply(
+    mut inner: Inner,
+    move cmds: Vec<nz.model.edit.EditCmd>,
+    move coalesce: Option<str>,
+    move origin: Origin,
+    tell: (nz.model.Project, nz.model.Project, nz.model.edit.EditOutcome) -> Option<nz.serde.Value>,
+) -> EditResult needs { Editing } fails { nz.model.Error } {
+    let keyed = coalesce is .Some(_)
+    let continues = keyed && inner.editor.coalescing() is .Some(open) && coalesce is .Some(key) && key == open
+    if !continues { inner.record() }
+    let by_run = origin is .Run { .. }
+    let tip = match origin {
+        .Run { run_id, label } => nz.session.history.Tip.new(label, .Some(run_id.clone()))
+        _ => nz.session.history.Tip.user(nz.session.history.label(cmds))
+    }
+    let action = if continues { "" } else { nz.session.history.action(cmds) }
+    let before = inner.editor.project.clone()
+    let revision = inner.editor.revision
+    let outcome = inner.editor.apply_batch_checked(cmds, coalesce) { project => try validate_since(project, before) } catch {
+        e => fail nz.model.Error.new("EDIT_REJECTED: ${e.full()}")
+    }
+    let there: Set<str> = Set.new()
+    for t in inner.editor.project.all_tracks() { for c in t.clips { let _ = there.insert(c.id.clone()) } }
+    outcome.select.retain({ id => there.contains(id) })
+    let (changed, clips) = changes(before, inner.editor.project, outcome)
+    let told = tell(before, inner.editor.project, outcome)
+    if inner.editor.project.same_as(before) {
+        if inner.editor.project.open_timeline() != before.open_timeline() {
+            inner.only_opened_since(revision)
+            inner.changed(origin)
+        }
+    } else {
+        if !continues {
+            inner.editor.name_step(tip.label)
+            log_action("${if by_run { "ai" } else { "user" }} $action")
+        }
+        inner.changed(origin)
+        inner.history.tip = .Some(match inner.history.tip.take() {
+            .Some(open) if continues => nz.session.history.Tip { at_ms: tip.at_ms, ..open.clone() }
+            _ => tip
+        })
+        if !keyed { inner.record() }
+    }
+    EditResult { stamp: inner.stamp(), outcome, changed, clips, graphics: [], told }
+}
+
+fn Inner.schedule(inner: Inner) fails { nz.model.Error } {
+    if inner.writer is .Some(writer) { writer.schedule(inner.editor.project, inner.editor.revision)? } else { fail no_writer() }
+}
+
+fn Inner.flush(inner: Inner) fails { nz.model.Error } {
+    if inner.writer is .Some(writer) { writer.flush(inner.editor.project, inner.editor.revision)? } else { fail no_writer() }
+}
+
+/// Keeps the step that made the project as it is now as a version.
+fn Inner.record(mut inner: Inner) needs { nz.sys.Machine } {
+    let .Some(tip) = inner.history.tip.take() else { return }
+    if inner.writer is .None { return }
+    if inner.history.push(inner.editor.project, tip) is .Some(write) { inner.write_versions(write) }
+}
+
+fn Inner.write_versions(inner: Inner, write: nz.session.writer.Write) {
+    if inner.writer is .Some(writer) { writer.history(write.clone()) }
+}
+
+fn Inner.undo_label(inner: Inner, run_id: str) -> str { "Undo: ${inner.history.run_label(run_id) ?? "AI edit"}" }
+
+/// A value as `serde_json::Value` writes it: the keys of every object sorted.
+fn as_value<T: std.Json>(value: T) -> nz.serde.Value fails { nz.model.Error } {
+    let text = std.json.encode(value)
+    nz.serde.parse(text) catch { bad => fail nz.model.Error.new(nz.serde.syntax_error(text) ?? nz.serde.message(bad, text)) }
+}

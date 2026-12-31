@@ -1,0 +1,117 @@
+/// Where Nuzky ended when it crashed. A crash in FFmpeg, whisper.cpp, a graphics driver or the system writes into the file
+/// that marks this Nuzky as running (`diagnostics`), from C, and so does a bug in Nuzky's own code that ends the app. The
+/// next start says where the last one ended.
+///
+/// The file names no file or folder of the person: a library's file name, a thread's name, numbers, and why whisper.cpp
+/// stopped, as its code words it.
+namespace nz.app.crash
+
+/// The record a crashed Nuzky left, as a report and Help improve Nuzky tell it.
+@derive(nz.serde.Serde, Default, Eq, Show)
+pub struct Crash {
+    pub kind: str = ""
+    pub library: Option<str>
+    pub offset: Option<str>
+    pub thread: Option<str>
+    pub after_seconds: Option<u64>
+    /// Why whisper.cpp stopped the app.
+    pub note: Option<str>
+    /// Bytes of an allocation that failed before it ended. Only a Nuzky written in Rust notes one.
+    pub failed_allocation: Option<u64>
+}
+
+/// Writes how this Nuzky crashes into `marker`, which stays open until it quits.
+pub fn install(marker: std.os.Fd) needs { nz.app.Native, nz.analysis.native.Speech } {
+    nz.app.Native.crash_install(marker.borrow().raw_fd())
+    nz.analysis.on_abort(nz.app.Native.crash_note())
+}
+
+/// Notes a bug that ends the app: `kind` is short, such as `bounds_check at blood/app/a.blood:7`.
+pub fn trapped(kind: str) needs { nz.app.Native } {
+    provide { std.mem.Arena } {
+        let text = std.ffi.CStr.from_str(kind) catch { std.Malformed { .. } => return }
+        nz.app.Native.crash_trap(text)
+    }
+}
+
+/// What a trap says, without the mark the runtime puts in front.
+pub fn bug(said: str) -> str { (said.strip_prefix("trap: ") ?? said).clone() }
+
+/// What a marker holds; none when the crash wrote nothing, as when the process was killed or the power went.
+pub fn Crash.read(text: str) -> Option<Crash> {
+    let crash = std.Default.default<Crash>()
+    for line in nz.app.diagnostics.lines(text) {
+        let .Some((key, value)) = nz.app.diagnostics.cut(line, ": ") else { continue }
+        if key == "crash" && crash.kind.is_empty() {
+            crash.kind = clean(value, 80)
+        } else if key == "in" && crash.library.is_none() {
+            let at: Option<u64> = try value.rfind(" +0x")
+            let library = if at is .Some(i) { value[0..i].clone() } else { value.clone() }
+            let offset = if at is .Some(i) { value[i + 4..value.len()].clone() } else { "" }
+            crash.library = .Some(clean(library, 80))
+            crash.offset = if std.bytes.of_str(offset).all({ b => std.text.is_ascii_hexdigit(b) }) { .Some("0x$offset") } else { .None }
+        } else if key == "thread" && crash.thread.is_none() {
+            let thread = clean(value, 80)
+            crash.thread = if thread.is_empty() { .None } else { .Some(thread) }
+        } else if key == "after" {
+            crash.after_seconds = whole(value)
+        } else if key == "note" && crash.note.is_none() {
+            crash.note = .Some(clean(said_by(value), 400))
+        } else if key == "memory" && crash.failed_allocation.is_none() {
+            crash.failed_allocation = whole(value)
+        }
+    }
+    if crash.kind.is_empty() && crash.failed_allocation.is_none() { .None } else { .Some(crash) }
+}
+
+/// ggml names the source file by the folders of the computer that built it.
+priv fn said_by(value: str) -> str {
+    let .Some((place, why)) = nz.app.diagnostics.cut(value, ": ") else { return value.clone() }
+    let from = std.num.max(after_last(place, "/"), after_last(place, "\\"))
+    "${place[from..place.len()]}: $why"
+}
+
+priv fn after_last(text: str, mark: str) -> u64 {
+    let at: Option<u64> = try text.rfind(mark)
+    if at is .Some(i) { i + mark.len() } else { 0 }
+}
+
+priv fn whole(value: str) -> Option<u64> {
+    let digits = nz.unicode.trim(value)
+    try std.num.parse_u64(digits.strip_prefix("+") ?? digits)
+}
+
+priv fn clean(value: str, chars: u64) -> str {
+    let kept: Vec<u32> = []
+    for c in nz.app.diagnostics.chars_of(value) { if !nz.app.diagnostics.is_control(c) && kept.len() < chars { kept.push(c) } }
+    nz.app.diagnostics.scrub(nz.unicode.trim(nz.app.diagnostics.text_of(kept)))
+}
+
+/// One line for the report, such as "It crashed in igvk64.dll at +0x64ea72 on the preview-engine thread, 5 s after
+/// starting: access violation writing memory."
+pub fn Crash.sentence(c: Crash) -> str {
+    if c.kind.is_empty() {
+        return "No crash was noted, but before it ended ${size(c.failed_allocation ?? 0)} of memory could not be had."
+    }
+    let text = "It crashed"
+    if c.library is .Some(library) {
+        text.push(" in $library")
+        if c.offset is .Some(offset) { text.push(" at +$offset") }
+    }
+    if c.thread is .Some(thread) { text.push(" on the $thread thread") }
+    if c.after_seconds is .Some(seconds) { text.push(", ${duration(seconds)} after starting") }
+    text.push(": ${c.kind}.")
+    if c.note is .Some(note) { text.push(" whisper.cpp said: $note") }
+    if c.failed_allocation is .Some(bytes) { text.push(" Before that, ${size(bytes)} of memory could not be had.") }
+    text
+}
+
+priv fn duration(seconds: u64) -> str {
+    if seconds < 120 { "$seconds s" } else if seconds < 7200 { "${seconds / 60} min" } else { "${seconds / 3600} h" }
+}
+
+priv fn size(bytes: u64) -> str {
+    if bytes < 0x100000 { return "${(bytes + 1023) / 1024} KB" }
+    if bytes < 0x40000000 { return "${bytes >> 20u64} MB" }
+    "${std.text.fmt_f64_fixed_ties_even(bytes.to_f64() / 1073741824.0, 1)} GB"
+}

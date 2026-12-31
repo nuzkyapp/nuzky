@@ -1,0 +1,32 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct ChangeStyle {
+    pub action: nz.mcp.style.StyleAction
+}
+
+namespace nz.mcp.tools.change_style
+
+const ABOUT: str = "Change the creator's editing style, which every agent follows in all their videos, once the creator agreed to that exact change. Read the guide's topic style and get_style first. action.type: setValue {name, value} for a wish a value of Settings covers, since Nuzky's tools then keep it every time; setOwn {text, topic?, onlyFor?} for any other, in the creator's words, and with index and was it changes a rule they have, the way when one is about the same thing (SIMILAR_RULE names it); empty text removes it. accept {titles} or reject {title} a suggestion; remove, revert or learnAgain {title} a learned rule; setText {text, baseVersion} replaces the whole EDIT.md from get_style whole: true, so keep everything you do not mean to change (STYLE_CHANGED when it changed since); restore {index} brings back a version. The app shows each change at once and the creator can undo it there; going back to the default style is theirs to do. Needs --allow-write; no run, and no project changes. Returns the style as get_style does."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "action": {
+   "$ref": "#/$defs/StyleAction",
+   "description": "The change, by its type."
+  }
+ },
+ "required": [
+  "action"
+ ],
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, args: nz.mcp.params.ChangeStyle, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let store = nz.mcp.style.Store.usual()
+    let view = store.act_for_agent(args.action)?
+    nz.mcp.style.for_agent(view, store.for_agent(), false)
+}

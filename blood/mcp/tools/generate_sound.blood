@@ -1,0 +1,93 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct GenerateSound {
+    pub description: str
+    pub kind: nz.mcp.sounds.Kind
+    pub seconds: f64
+}
+
+namespace nz.mcp.tools.generate_sound
+
+const ABOUT: str = "Have ChatGPT make an effect, ambience or instrumental music, never singing, speech or a named artist's style, through the user's Codex. It uses up some of their paid plan, so call it when they ask for a made sound or search_sounds has nothing that fits, once per sound. Nuzky gives Codex only description and seconds. Runs as a job (15 s for an effect, 30 s for a minute of music): the result or the job to wait for with job action wait. Result: sound, whose id goes to add_sound or mix_sound; it stays in the library and needs no credit. Ask the user to listen. SOUND_REFUSED: never ask for it in other words. SOUND_SILENT: ask once more. CODEX_MISSING, CODEX_SIGNED_OUT, SOUND_NOT_OFFERED or USAGE_LIMIT: tell the user and take one from search_sounds."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "description": {
+   "description": "What to hear, best in English: for an effect the source, how it moves and how near it is; for music the tempo, mood, instruments and how it goes on. At most 1000 characters.",
+   "type": "string"
+  },
+  "kind": {
+   "$ref": "#/$defs/Kind"
+  },
+  "seconds": {
+   "description": "0.5 to 180.",
+   "type": "number"
+  }
+ },
+ "required": [
+  "description",
+  "kind",
+  "seconds"
+ ],
+ "type": "object"
+}"##
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.GenerateSound, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let run: Option<str> = if state.open_run is .Some(run) { .Some(run.run_id.clone()) } else { .None }
+    let (ticket, job) = b.host.reserve(b.client.id, run, "sound", state.stamp)?
+    let work = Making { ticket: move ticket, args: args.clone(), agent: nz.agent.Kept.memory(), mcp: nz.mcp.Kept.memory() }
+    match move std.sys.Thread.spawn(move work, .{ name: .Some("nuzky-sound") }, { move w => make(move w) }) {
+        .Ok(worker) => b.host.jobs.adopt(move worker)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Making { ticket, agent, mcp, .. } = move arg
+            std.sync.Shared.release_mutex(move agent)
+            nz.mcp.Memory.release(move mcp)
+            ticket.finish(.Err(nz.mcp.io(error).context("JOB_FAILED: starting thread")))
+        }
+    }
+    b.answer_job(job, mut turn)?
+}
+
+priv struct Making {
+    ticket: nz.session.jobs.Ticket
+    args: nz.mcp.params.GenerateSound
+    agent: std.sync.Shared<std.sync.Mutex<nz.agent.Memory>>
+    mcp: nz.mcp.Memory
+}
+
+priv fn make(move m: Making) needs { nz.sys.Host, std.Log, nz.model.edit.Ids, nz.mcp.Native, nz.ff.Ff } {
+    let Making { ticket, args, agent, mcp } = move m
+    let begun = try ticket.begin()
+    let given = Inside { begun, progress: ticket.progress(), cancel: ticket.cancel(), args, agent: move agent, mcp: move mcp }
+    nz.session.jobs.Ticket.finish(move ticket, nz.mcp.works.guarded("sound", move given, { move w => w.answer({ move i => inside(move i) }) }))
+}
+
+priv struct Inside {
+    begun: Result<(), nz.model.Error>
+    progress: nz.session.jobs.Progress
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>
+    args: nz.mcp.params.GenerateSound
+    agent: std.sync.Shared<std.sync.Mutex<nz.agent.Memory>>
+    mcp: nz.mcp.Memory
+}
+
+priv fn inside(move i: Inside) -> Result<nz.serde.Value, nz.model.Error> needs { nz.sys.Host, std.Log, nz.model.edit.Ids, nz.mcp.Native, nz.ff.Ff } {
+    let Inside { begun, progress, cancel, args, agent, mcp } = move i
+    progress.set("making_sound", .None)
+    let made: Result<nz.mcp.sounds.Sound, nz.model.Error> = provide { nz.agent.Kept.Over(move agent), nz.mcp.Kept.Over(move mcp) } {
+        if begun is .Err(why) { .Err(why.clone()) } else {
+            try nz.mcp.sounds.make(args.description, args.kind, args.seconds, { => cancel.with({ c => c.load(.SeqCst) }) })
+        }
+    }
+    nz.session.jobs.Progress.release(move progress)
+    std.sync.Shared.release_atomic(move cancel)
+    match made {
+        .Ok(sound) => .Ok(nz.mcp.json.object([("sound", nz.mcp.json.of(sound))]))
+        .Err(why) => .Err(why.clone())
+    }
+}

@@ -1,0 +1,228 @@
+/// When a voice says each word, from what its network looks at while it speaks and from the pauses in its sound. The network
+/// turns to the next word as soon as one is said, so where there is a pause, only the sound tells how long.
+namespace nz.vision.speak.follow
+
+/// How much the network looks at each word in every frame, and after them at the end of the text: `width` values a frame.
+struct Reading { width: u64, looks: Vec<f32> }
+
+fn Reading.new(width: u64) -> Reading { Reading { width, looks: [] } }
+fn Reading.frames(r: Reading) -> u64 { r.looks.len() / r.width }
+fn Reading.frame(r: Reading, i: u64) -> [f32] from { r } { r.looks.view_of()[i * r.width..(i + 1) * r.width] }
+
+/// The first sample of a word and the one after its last.
+@derive(Copy, Eq, Show)
+struct Span { start: u64, end: u64 }
+
+/// The network looks at a word this long before it is done being heard, in seconds.
+priv const AHEAD: f64 = 0.1
+/// Loudness is measured this often, over twice that.
+priv const HOP: f64 = 0.01
+/// Quieter than this share of the loud parts is a pause, when it lasts for so many measures.
+priv const QUIET: f32 = 0.1
+priv const PAUSE: u64 = 3
+/// How far from where the reading changes words a pause may start.
+priv const NEAR: f64 = 0.06
+/// The least time a letter takes: a pause inside the end of a word is part of it, such as before the t of "první test".
+priv const LETTER: f64 = 0.06
+
+priv fn less(a: u64, b: u64) -> u64 { if a > b { a - b } else { 0 } }
+
+/// Where each word starts and ends in `sound`, in samples. `frame` is the time of one frame of `reading`, in seconds, and
+/// `letters` how many each word has.
+fn spans(reading: Reading, frame: f64, letters: [u64], sound: [f32], rate: u64) -> Vec<Span> needs { nz.vision.native.Maths } {
+    let words = letters.len()
+    if words == 0 || reading.frames() == 0 { return [] }
+    let loud = loudness(sound, rate)
+    let sorted = loud.clone()
+    sorted.sort_unstable()
+    let limit: f32 = if sorted.is_empty() { 0.0 } else { sorted[sorted.len() * 9 / 10] * QUIET }
+    let quiet: Vec<bool> = [l < limit for l in loud]
+    let measure = quiet.len()
+    let heard = next_loud(quiet, 0) ?? 0
+    let silent = if last_loud(quiet, quiet.len()) is .Some(last) { last + 1 } else { quiet.len() }
+    let ends = ends(reading, words)
+    for i in 0..ends.len() { ends[i] = std.f64.min(ends[i] * frame + AHEAD, silent.to_f64() * HOP) }
+    let (starts, stops) = (std.Vec.filled<u64>(words, heard), std.Vec.filled<u64>(words, silent))
+    for word in 0..words - 1 {
+        let next = letters[word + 1].to_f64()
+        let from_ = std.num.max(measured(ends[word] - NEAR, measure), starts[word] + 2)
+        let to = measured(std.f64.max(ends[word + 1] - LETTER * next, ends[word] + NEAR), measure)
+        let near = measured(ends[word], measure)
+        // The longest pause between the two words, the sooner the better.
+        let best: Option<(i64, u64, u64)> = .None
+        let at = from_
+        while at <= to && at < quiet.len() {
+            if !quiet[at] {
+                at += 1
+                continue
+            }
+            let start = if last_loud(quiet, at) is .Some(last) { last + 1 } else { 0 }
+            let end = next_loud(quiet, at) ?? quiet.len()
+            let worth = (end - start).to_i64() - less(start, near).to_i64()
+            // The next word is said between the pause and where the reading leaves it.
+            let fits = end.to_f64() * HOP + 0.5 * LETTER * next <= ends[word + 1] + NEAR
+            let better = if best is .Some((most, _, _)) { worth > most } else { true }
+            if end - start >= PAUSE && fits && end < silent && better { best = .Some((worth, start, end)) }
+            at = end
+        }
+        let (end, start) = if best is .Some((_, start, end)) { (start, end) } else {
+            // Said without a pause: where it is quietest.
+            let least = near
+            let first = std.num.max(less(near, 6), std.num.min(from_, near))
+            for i in first..std.num.max(std.num.min(near + 7, loud.len()), first) { if i == first || loud[i] < loud[least] { least = i } }
+            (least, least)
+        }
+        stops[word] = std.num.max(end, starts[word])
+        starts[word + 1] = std.num.max(std.num.min(start, silent), stops[word])
+    }
+    let sample = [std.num.min((at.to_f64() * HOP * rate.to_f64()).to_u64(), sound.len()) for at in 0..quiet.len() + 1]
+    [Span { start: sample[starts[i]], end: sample[std.num.max(stops[i], starts[i])] } for i in 0..words]
+}
+
+priv fn measured(seconds: f64, count: u64) -> u64 { std.num.min(std.f64.max(seconds / HOP, 0.0).to_u64(), less(count, 1)) }
+
+/// The first loud measure from `at` on, and the last one before it.
+priv fn next_loud(quiet: [bool], at: u64) -> Option<u64> {
+    for i in at..quiet.len() { if !quiet[i] { return .Some(i) } }
+    .None
+}
+priv fn last_loud(quiet: [bool], at: u64) -> Option<u64> {
+    let i = at
+    while i > 0 {
+        i -= 1
+        if !quiet[i] { return .Some(i) }
+    }
+    .None
+}
+
+/// Where in `span` of the sound the last quiet before what follows ends: a word may start as quietly as an s, so where the
+/// network starts to look at it can be too late to cut before it.
+fn quietest(sound: [f32], span: Span, rate: u64) -> u64 {
+    let measure = rate / 50
+    let end = std.num.min(span.end, sound.len())
+    let least = std.f32.INFINITY
+    let places: Vec<(u64, f32)> = []
+    let at = std.num.min(span.start, end)
+    while at < end {
+        let most: f32 = 0.0
+        for s in sound[at..std.num.min(at + measure, sound.len())] { most = std.f32.max(most, s.abs()) }
+        places.push((at, most))
+        least = std.f32.min(least, most)
+        at += measure / 2
+    }
+    let found = end
+    for (at, loud) in places { if loud <= least * 2.0 + 0.001 { found = at + measure / 2 } }
+    found
+}
+
+/// How long a word may take for each of its letters at the most.
+priv const SLOW_LETTER: f64 = 0.15
+
+/// How long the last word may take, which no pause follows: what comes later is the network going on in no language.
+fn longest_last(letters: u64) -> f64 { 0.6 + SLOW_LETTER * letters.to_f64() }
+
+/// A word of four letters or more is never this short, and none takes longer than this and so much for each of its letters, a
+/// pause after it included.
+priv const TOO_SHORT: f64 = 0.08
+priv const TOO_LONG: f64 = 1.2
+
+/// How many words the network ran past or got stuck at, so it may have left some out or said some twice.
+fn lost(reading: Reading, letters: [u64], frame: f64) -> u64 needs { nz.vision.native.Maths } {
+    if reading.frames() == 0 || letters.is_empty() { return letters.len() }
+    let (lost, start): (u64, f64) = (0, 0.0)
+    let ends = ends(reading, letters.len())
+    for i in 0..ends.len() {
+        let time = (ends[i] - start) * frame
+        let most = if i + 1 == ends.len() { longest_last(letters[i]) } else { TOO_LONG + SLOW_LETTER * letters[i].to_f64() }
+        if letters[i] > 3 && time < TOO_SHORT || time > most { lost += 1 }
+        start = ends[i]
+    }
+    lost
+}
+
+/// The frame each word ends in, with the part of it: the likeliest way through the words one after another.
+priv fn ends(reading: Reading, words: u64) -> Vec<f64> needs { nz.vision.native.Maths } {
+    let frames = reading.frames()
+    let sums = std.Vec.filled<f32>(words + 1, std.f32.NEG_INFINITY)
+    sums[0] = score(reading.frame(0)[0])
+    sums[1] = score(reading.frame(0)[1])
+    // Whether a frame came to a word from the one before it.
+    let moved = std.Vec.filled<bool>(frames * (words + 1), false)
+    for i in 1..frames {
+        let frame = reading.frame(i)
+        for back in 0..=words {
+            let word = words - back
+            if word > 0 && sums[word - 1] > sums[word] {
+                sums[word] = sums[word - 1]
+                moved[i * (words + 1) + word] = true
+            }
+            sums[word] += score(frame[word])
+        }
+    }
+    let word = if sums[words] > sums[words - 1] - 8.0 { words } else { words - 1 }
+    let ends = std.Vec.filled<f64>(words, frames.to_f64())
+    let i = frames
+    while i > 1 {
+        i -= 1
+        if !moved[i * (words + 1) + word] { continue }
+        word -= 1
+        // Where within the frame before it, by how fast the reading moves on.
+        let (was, now) = (before(reading.frame(i - 1), word), before(reading.frame(i), word))
+        ends[word] = if was > 0.5 && now < 0.5 { (i - 1).to_f64() + ((was - 0.5) / (was - now)).to_f64() } else { i.to_f64() }
+    }
+    // The network may start at the second word when the first is a letter, such as "A desk".
+    for w in 0..word { ends[w] = 0.0 }
+    ends
+}
+
+priv fn score(look: f32) -> f32 needs { nz.vision.native.Maths } { nz.vision.native.Maths.ln(look + 0.0001) }
+
+/// The share of a frame's looks that goes to the words up to `word`.
+priv fn before(frame: [f32], word: u64) -> f32 { sum(frame[0..word + 1]) / (sum(frame) + 0.000_000_001) }
+
+fn sum(values: [f32]) -> f32 {
+    let sum: f32 = 0.0
+    for v in values { sum += v }
+    sum
+}
+
+priv fn loudness(sound: [f32], rate: u64) -> Vec<f32> {
+    let hop = (rate.to_f64() * HOP).to_u64()
+    let loud: Vec<f32> = []
+    for i in 0..sound.len() / std.num.max(hop, 1) {
+        let window = sound[less(i * hop, hop)..std.num.min(i * hop + hop, sound.len())]
+        let sum: f32 = 0.0
+        for s in window { sum += s * s }
+        loud.push((sum / std.num.max(window.len(), 1).to_f32()).sqrt())
+    }
+    loud
+}
+
+/// `reading` of the pieces of a text, which lie in it at `pieces`, by the words at `words`: a piece of two words counts for
+/// both by its letters, and one of none, such as a comma, for the word before it.
+fn by_word(reading: Reading, pieces: [nz.vision.speak.letters.Range], words: [nz.vision.speak.letters.Range]) -> Reading {
+    let shares: Vec<Vec<(u64, f32)>> = []
+    for piece in pieces {
+        let own: Vec<(u64, f32)> = []
+        let (sum, last): (f32, u64) = (0.0, 0)
+        for i in 0..words.len() {
+            let common = less(std.num.min(piece.end, words[i].end), std.num.max(piece.start, words[i].start)).to_f32()
+            if common > 0.0 {
+                own.push((i, common))
+                sum += common
+            }
+            if words[i].end <= piece.start { last = i }
+        }
+        shares.push(if own.is_empty() { [(last, 1.0f32)] } else { [(i, common / sum) for (i, common) in own] })
+    }
+    let out = Reading.new(words.len() + 1)
+    for i in 0..reading.frames() {
+        let looks = reading.frame(i)
+        let mine = std.Vec.filled<f32>(words.len() + 1, 0.0)
+        for k in 0..std.num.min(looks.len(), shares.len()) { for (word, share) in shares[k] { mine[word] += looks[k] * share } }
+        // What a network looks at after the text.
+        mine[words.len()] = if pieces.len() < looks.len() { looks[pieces.len()] } else { 0.0 }
+        out.looks.append_copy(mine)
+    }
+    out
+}

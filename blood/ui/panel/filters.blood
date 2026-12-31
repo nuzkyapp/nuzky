@@ -1,0 +1,239 @@
+/// Filters: ready looks, colour looks of plugins, the user's LUTs and camera log profiles for the one clip selected.
+namespace nz.ui.panel.filters
+
+pub const PLACE: nz.ui.Place = .Tab
+
+/// `all_logs`: every log profile shows, not only the usual ones.
+pub struct State { all_logs: bool = false }
+
+pub enum Msg { AllLogs { on: bool }, AddLayer, Filter { clip_id: str, id: str }, Log { clip_id: str, log: nz.model.LogProfile }, NoLut { clip_id: str } }
+
+priv fn me(move m: Msg) -> nz.ui.Msg { .To(.PanelFilters(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.tab is .Filters }
+
+priv const NO_CLIP: str = "Select a video, image or adjustment clip first"
+priv const NO_LOG: str = "An adjustment layer has no camera footage; convert the clip itself"
+/// The profiles Log footage shows until Show all: the phones and the cameras creators use most.
+priv const COMMON: [nz.model.LogProfile; 6] = [.AppleLog, .AppleLog2, .XiaomiLog, .SLog3Cine, .CanonLog3, .VLog]
+
+/// The single selected video, image or adjustment clip; the tiles of an adjustment layer show the main track's picture under
+/// its start.
+struct Target { clip_id: Option<str> = .None, asset_id: Option<str> = .None, adjust: nz.model.Adjust = nz.model.Adjust {}, log: nz.model.LogProfile = .None, lut: Option<(str, str, f32)> = .None, layer: bool = false }
+
+fn Target.id(t: Target) -> str { if t.clip_id is .Some(id) { id.clone() } else { "" } }
+
+priv fn target(e: nz.ui.Editor) -> Target {
+    let .Some(id) = nz.ui.luts.picture_clip(e) else { return Target {} }
+    let .Some(s) = e.snap else { return Target {} }
+    let .Some(c) = s.project.clip(id) else { return Target {} }
+    match c.content {
+        .Adjustment(a) => {
+            let under: Option<str> = .None
+            for m in nz.ui.project.main_clips(s.project) { if m.contains(c.start_us) { if s.project.clip_asset(m) is .Some(x) { if !(x.kind is .Audio) { under = .Some(x.id.clone()) } } } }
+            Target { clip_id: .Some(id), asset_id: under, adjust: a.adjust, lut: nz.ui.luts.lut_of(a.lut), layer: true }
+        }
+        .Media(m) => Target { clip_id: .Some(id), asset_id: .Some(m.asset_id.clone()), adjust: m.adjust, log: m.log, lut: nz.ui.luts.lut_of(m.lut) }
+        _ => Target {}
+    }
+}
+
+priv fn heading(mut u: nz.ui.kit.Ui<nz.ui.Msg>, title: str) { u.row("title", w: .Fill, h: .Px(24.0), align: .Center) { mut u => u.label(title, weight: .Semibold, heading: true) } }
+
+/// A small accent button at the right end of a heading.
+priv fn link(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, icon: Option<nz.ui.kit.Icon>, move msg: nz.ui.Msg) {
+    let off = u.lock_reason() is .Some(_)
+    let look = nz.ui.kit.Type { size: 12.0, weight: .Medium, ink: nz.ui.kit.ACCENT }
+    let w = u.width_of(label, look) + 4.0 + (if icon is .Some(_) { 17.0 } else { 0.0 })
+    u.press(key, label, nz.ui.kit.Lay { w: .Px(w), h: .Px(24.0), radius: 8.0, gap: 4.0, align: .Center, justify: .End, fill: if u.is_over(key) && !off { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }, dim: if off { 0.4 } else { 1.0 } }, nz.ui.kit.Hit<nz.ui.Msg> {}, move msg) { mut u =>
+        if icon is .Some(i) { u.icon(i, size: 13.0, ink: nz.ui.kit.ACCENT) }
+        u.label(label, look)
+    }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let t = target(e)
+    let room = if u.place_of("filters") is .Some(r) { r.w } else { 315.0 }
+    u.col("filters", w: .Fill, h: .Fill) { mut u =>
+        let gutter = u.gutter("filter-list")
+        let (cols, w) = nz.ui.kit.columns(room - 28.0 - gutter, 75.0, 8.0)
+        u.scroll("filter-list", nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 16.0, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0 + gutter, top: 14.0, bottom: 14.0 } }, true) { mut u =>
+            u.row("layer-row", w: .Fill) { mut u => nz.ui.panel.media.import_tile(mut u, "add-adjustment", "Adjustment layer", "", me(.AddLayer), "Add a layer from the playhead whose LUT, filter and adjustments change every clip below it") }
+            if t.clip_id is .None {
+                u.row("select-one", w: .Fill, gap: 6.0, align: .Center) { mut u =>
+                    u.icon(nz.ui.icons.PALETTE, size: 14.0, ink: nz.ui.kit.MUTED)
+                    u.label("Select one video, image or adjustment clip to add a LUT or filter.", size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+                }
+            }
+            u.col("filter-section", w: .Fill, gap: 8.0) { mut u =>
+                u.row("filters-head", w: .Fill, h: .Px(24.0), align: .Center) { mut u =>
+                    u.label("Filters", weight: .Semibold, heading: true)
+                    u.space()
+                    nz.ui.shared_looks.gallery_link(mut u)
+                }
+                ready(e, mut u, t, cols, w)
+            }
+            plugin_looks(e, mut u, t, room - gutter)
+            luts(e, mut u, t, cols, w)
+            logs(e, mut u, t, cols, w)
+            shared(e, mut u, t, room - 28.0 - gutter)
+        }
+    }
+}
+
+/// Colour looks of the gallery that are not here yet.
+priv fn shared(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, t: Target, room: f32) {
+    let full = false
+    if t.clip_id is .Some(id) { if e.project() is .Some(p) { if p.clip(id) is .Some(c) { full = c.effects.len() >= nz.ui.effects.MOST } } }
+    nz.ui.shared_looks.section(e, mut u, .Color, if t.clip_id is .None { .Some(NO_CLIP.clone()) } else if full { .Some(nz.ui.effects.FULL.clone()) } else { .None }, t.id(), room)
+}
+
+priv fn has_lut(e: nz.ui.Editor, id: str) -> bool { if e.screens.luts.list is .Some(all) { for l in all { if l.id == id { return true } } }; false }
+
+/// Filters go over the colour the clip's log profile and LUT give, so their tiles start from it, without a LUT this computer
+/// lacks, as the clip draws; the strength in tenths, so dragging it makes a handful of pictures.
+priv fn ready(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, t: Target, cols: u64, w: f32) {
+    let base = nz.ui.luts.Look { log: t.log }
+    if t.lut is .Some((id, _, strength)) { if has_lut(e, id) { base = nz.ui.luts.Look { log: t.log, lut: .Some(id.clone()), strength: std.f32.round(strength * 10.0) / 10.0 } } }
+    let all = nz.ui.presets.filters()
+    let custom = t.clip_id is .Some(_)
+    for f in all { if nz.ui.presets.same_adjust(t.adjust, f.adjust) { custom = false } }
+    u.grid("filter-grid", all.len(), cols, 8.0) { mut u, i =>
+        let f: view nz.ui.presets.Filter = all[i]
+        let on = t.clip_id is .Some(_) && nz.ui.presets.same_adjust(t.adjust, f.adjust)
+        u.tile("filter-${f.id}", f.label, on, w, me(.Filter { clip_id: t.id(), id: f.id.clone() }), nz.ui.kit.TileSpec<nz.ui.Msg> { off: if t.clip_id is .None { .Some(NO_CLIP.clone()) } else { .None }, tip: "Apply ${f.label}" }) { mut u =>
+            nz.ui.luts.tile(mut u, "look", t.asset_id, nz.ui.luts.Tile { before: base.clone(), filter: if f.id == "none" { "" } else { f.id.clone() } }, w - 2.0, picture_h(w))
+        }
+    }
+    if custom { u.label("This clip uses custom adjustments. Picking a filter replaces them.", size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+}
+
+/// How tall a 4:3 tile's drawing is, inside its line.
+priv fn picture_h(w: f32) -> f32 { std.f32.round(w * 0.75 * 2.0) / 2.0 - 2.0 }
+
+/// Colour looks from plugins, which go on the clip as effects, so Adjust and a LUT stay as they are.
+priv fn plugin_looks(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, t: Target, room: f32) {
+    let looks = nz.ui.plugins.looks(e, .Color)
+    if looks.is_empty() { return }
+    let clip: Option<view nz.model.Clip> = if t.clip_id is .Some(id) { if e.snap is .Some(s) { s.project.clip(id) } else { .None } } else { .None }
+    let on: Vec<nz.model.Effect> = if clip is .Some(c) { c.effects.clone() } else { [] }
+    let (cols, w) = nz.ui.kit.columns(room - 28.0, nz.ui.tiles.least(e, true), 8.0)
+    u.col("colour-looks", w: .Fill, gap: 8.0) { mut u =>
+        heading(mut u, "Colour looks")
+        u.grid("colour-grid", looks.len(), cols, 8.0) { mut u, i =>
+            let l: view nz.ui.effects.Look = looks[i]
+            let key = "${l.plugin}/${l.id}"
+            let chosen = nz.ui.effects.has(on, l)
+            let why: Option<str> = if clip is .None { .Some(NO_CLIP.clone()) } else if l.error is .Some(_) { nz.ui.plugins.broken(l) } else if !chosen && on.len() >= nz.ui.effects.MOST { .Some(nz.ui.effects.FULL.clone()) } else { .None }
+            u.tile("colour-$key", l.name, chosen, w, nz.ui.panel.effects.me(.Put { clip_id: t.id(), look: key.clone(), off: true }), nz.ui.kit.TileSpec<nz.ui.Msg> { ratio: .Some(nz.ui.tiles.ratio(e)), off: why, tip: "${if chosen { "Remove" } else { "Add" }} ${l.name}" }) { mut u =>
+                if l.error is .None { if clip is .Some(c) {
+                    let at = nz.ui.panel.effects.shown_at(c, e.screens.tiles.at_us)
+                    nz.ui.tiles.picture(e, mut u, "colour/$key", nz.ui.tiles.edits([.SetEffects { clip_id: c.id.clone(), effects: nz.ui.panel.effects.with_look(on, l) }], at, at, at), w - 2.0, false)
+                } }
+            }
+        }
+    }
+}
+
+/// The user's LUTs, over the colour the clip's log profile gives.
+priv fn luts(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, t: Target, cols: u64, w: f32) {
+    let list: Vec<nz.app.luts.LutInfo> = e.screens.luts.list.clone() ?? []
+    let lock = u.lock_reason()
+    u.col("luts", w: .Fill, gap: 8.0) { mut u =>
+        u.row("lut-head", w: .Fill, h: .Px(24.0), align: .Center) { mut u =>
+            u.label("LUTs", weight: .Semibold, heading: true)
+            u.space()
+            link(mut u, "import-lut", "Import", .Some(nz.ui.icons.PLUS), nz.ui.luts.me(.Pick))
+        }
+        if e.screens.luts.error is .Some(why) { note(mut u, "lut-error", nz.ui.icons.ALERT_CIRCLE, nz.ui.kit.DANGER, why, nz.ui.kit.FG) }
+        if t.lut is .Some((id, name, _)) { if e.screens.luts.list is .Some(_) && !has_lut(e, id) { note(mut u, "lut-elsewhere", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.WARN, "This clip's $name LUT isn't on this computer.", nz.ui.kit.MUTED) } }
+        if e.screens.luts.list is .Some(_) && list.is_empty() {
+            u.press("import-cube", "Import .cube", nz.ui.kit.Lay { w: .Px(w), h: .Px(w * 0.75), radius: 10.0, dim: if lock is .Some(_) { 0.4 } else { 1.0 } }, nz.ui.kit.Hit<nz.ui.Msg> {}, nz.ui.luts.me(.Pick)) { mut u =>
+                u.stack("in", w: .Fill, h: .Fill) { mut u =>
+                    u.dashed("edge", w, w * 0.75, 10.0, nz.ui.kit.white(if u.pointed() { 0.3 } else { 0.15 }))
+                    u.col("words", w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center) { mut u =>
+                        let ink = if u.pointed() { nz.ui.kit.FG } else { nz.ui.kit.MUTED }
+                        u.icon(nz.ui.icons.PLUS, size: 12.0, ink: ink)
+                        u.label("Import .cube", size: 11.0, ink: ink)
+                    }
+                }
+            }
+            return
+        }
+        u.grid("lut-grid", list.len(), cols, 8.0) { mut u, i =>
+            let l: view nz.app.luts.LutInfo = list[i]
+            let on = t.lut is .Some(x) && x.0 == l.id
+            let key = "lut-${l.id}"
+            let over = u.is_over("cell-${l.id}")
+            u.stack("cell-${l.id}", w: .Px(w), h: .Px(w * 0.75 + 19.75)) { mut u =>
+                let msg = if on { me(.NoLut { clip_id: t.id() }) } else { nz.ui.luts.me(.Apply { clip_id: t.id(), id: l.id.clone(), name: l.name.clone() }) }
+                u.tile(key, l.name, on, w, move msg, nz.ui.kit.TileSpec<nz.ui.Msg> { off: if t.clip_id is .None { .Some(NO_CLIP.clone()) } else { .None }, tip: if on { "Remove ${l.name} from the clip" } else { "Apply ${l.name}" } }) { mut u =>
+                    nz.ui.luts.tile(mut u, "look", t.asset_id, nz.ui.luts.Tile { before: nz.ui.luts.Look { log: t.log }, after: .Some(nz.ui.luts.Look { log: t.log, lut: .Some(l.id.clone()) }) }, w - 2.0, picture_h(w))
+                }
+                let menu = lock is .None && u.context()
+                if u.more_dot("more-${l.id}", w - 24.0, w * 0.75 - 24.0, lock is .None && over) { menu = true }
+                if menu { u.menu("${l.name} LUT", [nz.ui.kit.item<nz.ui.Msg>("Move to ${nz.ui.system.trash()}", nz.ui.luts.me(.Remove { id: l.id.clone(), name: l.name.clone() }), danger: true)]) }
+            }
+        }
+    }
+}
+
+priv fn note(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, icon: nz.ui.kit.Icon, tone: nz.ui.kit.Ink, text: str, ink: nz.ui.kit.Ink) {
+    u.row(key, w: .Fill, gap: 6.0) { mut u =>
+        u.col("sign", w: .Hug, pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(icon, size: 14.0, ink: tone) }
+        u.label(text, size: 12.0, ink: ink, fit: .Wrap)
+    }
+}
+
+/// Camera log profiles: each tile splits the clip's picture as recorded and converted, and one click converts it.
+priv fn logs(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, t: Target, cols: u64, w: f32) {
+    let all = e.screens.panel_filters.all_logs
+    let groups = nz.ui.looks.log_groups()
+    let n: u64 = 0
+    for g in groups { n += g.profiles.len() }
+    u.col("logs", w: .Fill, gap: 8.0) { mut u =>
+        u.row("log-head", w: .Fill, h: .Px(24.0), align: .Center) { mut u =>
+            u.label("Log footage", weight: .Semibold, heading: true)
+            u.space()
+            u.unlocked { mut u => link(mut u, "all-logs", if all { "Show fewer" } else { "Show all $n" }, .None, me(.AllLogs { on: !all })) }
+        }
+        if !all {
+            let shown: Vec<nz.ui.looks.Profile> = []
+            for g in groups { for p in g.profiles { let usual = p.log == t.log; for c in COMMON { if c == p.log { usual = true } }; if usual { shown.push(p.clone()) } } }
+            profiles(mut u, "log-grid", shown, t, cols, w)
+            return
+        }
+        u.col("log-groups", w: .Fill, gap: 16.0) { mut u =>
+            for g in groups {
+                u.col("log-${g.name}", w: .Fill, gap: 6.0) { mut u =>
+                    u.label(g.name, size: 12.0, ink: nz.ui.kit.MUTED)
+                    profiles(mut u, "log-grid", g.profiles, t, cols, w)
+                }
+            }
+        }
+    }
+}
+
+priv fn profiles(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, all: Vec<nz.ui.looks.Profile>, t: Target, cols: u64, w: f32) {
+    let why: Option<str> = if t.clip_id is .None { .Some(NO_CLIP.clone()) } else if t.layer { .Some(NO_LOG.clone()) } else { .None }
+    u.grid(key, all.len(), cols, 8.0) { mut u, i =>
+        let p: view nz.ui.looks.Profile = all[i]
+        let on = t.log == p.log
+        let tip = if on { "Show ${p.name} as recorded" } else { "Convert from ${p.name}${if p.recorded_on == "" { "" } else { ", ${p.recorded_on}" }}" }
+        u.tile("log-${p.label}", p.label, on, w, me(.Log { clip_id: t.id(), log: if on { .None } else { p.log } }), nz.ui.kit.TileSpec<nz.ui.Msg> { off: why.clone(), tip }) { mut u =>
+            nz.ui.luts.tile(mut u, "look", t.asset_id, nz.ui.luts.Tile { after: if t.asset_id is .None { .None } else { .Some(nz.ui.luts.Look { log: p.log }) } }, w - 2.0, picture_h(w))
+        }
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .AllLogs { on } => e.screens.panel_filters.all_logs = on
+        .AddLayer => e.act(.AddAdjustment)
+        .Filter { clip_id, id } => for f in nz.ui.presets.filters() { if f.id == id { e.edit([nz.ui.changed.clip(clip_id, adjust: .Some(f.adjust))], nz.ui.Edit {}) } }
+        .Log { clip_id, log } => e.edit([nz.ui.changed.clip(clip_id, log: .Some(log))], nz.ui.Edit {})
+        .NoLut { clip_id } => e.edit([nz.ui.changed.clip(clip_id, lut: .Some(.None))], nz.ui.Edit {})
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Library { if e.shows_tab(.Filters) && e.screens.luts.list is .None { nz.ui.luts.update(mut e, .Load) } } }

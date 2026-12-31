@@ -1,0 +1,100 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct FrameSheet {
+    pub clip_id: Option<str>
+    pub asset_id: Option<str>
+    pub range_us: Option<Pair<i64>>
+    pub count: Option<u64>
+    pub times_us: Option<Vec<i64>>
+    pub width: Option<u32>
+}
+
+namespace nz.mcp.tools.frame_sheet
+
+const ABOUT: str = "Look at one file's own picture as PNG contact sheets: count frames (1-16, default 12) spread evenly over range_us, or exactly times_us, each labelled with its time in the file. clip_id shows the part of the file that clip plays, and gives timeline_us for each frame (null where the clip does not show it); asset_id shows a file of the project, also one not on the timeline, such as B-roll. range_us is in the file's own microseconds and may reach past the clip's edges, to see footage a trim hides. The picture is upright and mirrored as the file says, without the clip's framing, colour, effects or captions: inspect_frames shows the timeline as exported. width is each frame's width in pixels (96-1280, default 240). An image gives one frame. NO_PICTURE for a sound file, MEDIA_MISSING when the file is gone. Only reads."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "asset_id": {
+   "description": "Instead of clip_id: a file of get_state assets, also one not on the timeline.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "clip_id": {
+   "description": "A video or image clip of the timeline; its file is shown, with each frame's timeline time.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "count": {
+   "description": "Frames spread evenly over the range, 1 to 16, default 12.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "range_us": {
+   "description": "Half-open range in the file's own microseconds; the part the clip shows, or the file's chosen part or all of it.",
+   "items": {
+    "type": "integer"
+   },
+   "maxItems": 2,
+   "minItems": 2,
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "times_us": {
+   "description": "Instead of count: 1 to 16 times of the file.",
+   "items": {
+    "type": "integer"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "width": {
+   "description": "Pixels of each frame's width, 96 to 1280, default 240.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.FrameSheet, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.mcp.ToolResult
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let part = b.picture_part(state.project, args.clip_id, args.asset_id, args.range_us)?
+    let width = args.width ?? 240
+    if width < 96 || width > 1280 { fail nz.mcp.failed("INVALID_ARGUMENTS: width must be 96..=1280") }
+    let times: Vec<i64> = []
+    if args.times_us is .Some(given) {
+        if args.count is .Some(_) { fail nz.mcp.failed("INVALID_ARGUMENTS: give times_us or count, not both") }
+        if given.is_empty() || given.len() > nz.mcp.media.MAX_FRAMES { fail nz.mcp.failed("INVALID_ARGUMENTS: times_us holds 1 to 16 times") }
+        let end = if part.is_image() { 1i64 } else { part.asset.duration_us }
+        if given.any({ t => t < 0 || t >= end }) { fail nz.mcp.failed("INVALID_RANGE: times_us must be inside the file, 0..$end microseconds") }
+        times = given.clone()
+    } else {
+        let count = args.count ?? 12
+        if count < 1 || count > nz.mcp.media.MAX_FRAMES { fail nz.mcp.failed("INVALID_ARGUMENTS: count must be 1..=16") }
+        times = nz.mcp.inputs.spread(part.range, if part.is_image() { 1 } else { count })
+    }
+    let sheets = nz.mcp.inputs.frame_sheet(part, times, width)?
+    let info = part.describe()
+    nz.mcp.json.set(mut info, "times_us", nz.mcp.json.of(times))
+    nz.mcp.json.set(mut info, "timeline_us", .List(times.map({ t => part.timeline(t) })))
+    nz.mcp.json.set(mut info, "labels", nz.mcp.json.text("file seconds.microseconds"))
+    nz.mcp.with_sheets(info, sheets)
+}

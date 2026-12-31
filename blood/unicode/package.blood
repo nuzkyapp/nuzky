@@ -1,0 +1,10 @@
+/// Unicode as the Rust crates of `Cargo.lock` have it: normalisation, case, properties of characters, line breaking,
+/// text direction, scripts and the detection of a language. `reference/` writes `tables/` and the answers of the tests.
+///
+/// The tables and algorithms come from the Unicode Character Database (Unicode License v3), unicode-normalization,
+/// unicode-linebreak, unicode-bidi and unicode-script (MIT or Apache-2.0) and whatlang (MIT).
+Package {
+    name: "nz.unicode"
+    version: "0.1.0"
+    caps: []
+}

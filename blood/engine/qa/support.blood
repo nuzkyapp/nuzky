@@ -1,0 +1,282 @@
+/// What the tests of the engine share: footage made with the `ffmpeg` program, and what a picture or sound is compared
+/// with.
+namespace nz.engine.qa
+
+/// What a test that runs FFmpeg's own programs needs.
+bundle Tools = { std.sys.Fs, std.sys.Env, std.sys.Process, std.test.Asserts }
+
+/// Runs `program` and answers what it wrote.
+fn run(program: str, args: [str]) -> std.sys.Output needs { std.sys.Process, std.test.Asserts } {
+    let command = std.sys.command(program)
+    for arg in args { command.args.push(arg.clone()) }
+    try { std.sys.Process.run(command)? } catch {
+        std.sys.IoError { kind, .. } => {
+            std.test.fail_msg("$program does not start: $kind")
+            .{ status: .Code { code: 1 }, stdout: "", stderr: "" }
+        }
+        std.sys.Nonzero { output, .. } => {
+            std.test.fail_msg("$program ${std.text.join(args.to_vec(), " ")}\n${output.stderr}")
+            output
+        }
+    }
+}
+
+fn has_encoder(name: str) -> bool needs { std.sys.Process, std.test.Asserts } { run("ffmpeg", ["-hide_banner", "-encoders"]).stdout.contains(" $name ") }
+
+/// Makes the file `out` with FFmpeg.
+fn ff(args: [str], out: str) needs { std.sys.Process, std.test.Asserts } {
+    let all: Vec<str> = ["-hide_banner", "-loglevel", "error", "-nostdin", "-y", "-threads", "2", "-filter_threads", "1"]
+    for arg in args { all.push(arg.clone()) }
+    all.push(out.clone())
+    let _ = run("ffmpeg", all)
+}
+
+/// The arguments of several lists after each other.
+fn joined(lists: [Vec<str>]) -> Vec<str> {
+    let all: Vec<str> = []
+    for list in lists { for arg in list { all.push(arg.clone()) } }
+    all
+}
+
+fn read(path: str) -> Vec<u8> needs { std.sys.Fs, std.test.Asserts } {
+    std.sys.Fs.read(path) catch {
+        e => {
+            std.test.fail_msg("$path: ${e.kind}")
+            []
+        }
+    }
+}
+
+/// The swscale flags `raw` converts to RGBA with, as the engine does at a file's own size. Without full_chroma_int FFmpeg
+/// draws scaled and 10-bit SDR about 2 levels darker than BT.709. An explicit `scale` filter ignores `-sws_flags`; give it
+/// these as its `flags`.
+const SWS_FLAGS: str = "bilinear+full_chroma_int"
+/// The filter that takes a picture through what an export writes: BT.709 4:2:0 in limited range.
+const THROUGH_YUV: str = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,scale=in_color_matrix=bt709:in_range=tv:flags=bilinear+full_chroma_int"
+/// The H.264 and HEVC decoders say that chroma samples lie on the left. From FFmpeg 9.1 on, `scale` shifts them for it on
+/// the way to RGBA; earlier versions and the engine do not.
+priv const CHROMA_UNPLACED: str = "setparams=chroma_location=unspecified"
+
+priv fn ffmpeg_places_chroma() -> bool needs { std.sys.Process, std.test.Asserts } {
+    run("ffmpeg", ["-hide_banner", "-h", "filter=setparams"]).stdout.contains("chroma_location")
+}
+
+/// Every frame of a file as FFmpeg decodes it, in RGBA. `extra` are more options for the output.
+fn raw(path: str, extra: [str]) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.test.Asserts } {
+    let options = extra.to_vec()
+    if ffmpeg_places_chroma() && !options.contains("-filter_complex") {
+        if options.find_index({ arg => arg == "-vf" }) is .Some(at) {
+            options[at + 1] = "$CHROMA_UNPLACED,${options[at + 1]}"
+        } else {
+            options.push("-vf")
+            options.push(CHROMA_UNPLACED.clone())
+        }
+    }
+    frames(path, joined([options, ["-sws_flags", SWS_FLAGS, "-pix_fmt", "rgba"]]))
+}
+
+/// The bytes of every frame FFmpeg writes with the options `output`.
+fn frames(path: str, output: [str]) -> Vec<u8> needs { std.sys.Fs, std.sys.Process, std.test.Asserts } {
+    let out = "$path.frames"
+    ff(joined([["-i", path.clone()], output.to_vec(), ["-f", "rawvideo", "-fps_mode", "passthrough"]]), out)
+    let bytes = read(out)
+    std.sys.Fs.remove(out) ?? ()
+    bytes
+}
+
+/// What ffprobe prints as JSON.
+fn probed(args: [str]) -> nz.serde.Value needs { std.sys.Process, std.test.Asserts } {
+    let text = run("ffprobe", joined([["-v", "error", "-of", "json"], args.to_vec()])).stdout
+    nz.serde.parse(text) catch {
+        _ => {
+            std.test.fail_msg("ffprobe printed no JSON")
+            nz.serde.Value.Null
+        }
+    }
+}
+
+/// The streams and the container of a file.
+fn info(path: str) -> nz.serde.Value needs { std.sys.Process, std.test.Asserts } { probed(["-show_streams", "-show_format", path.clone()]) }
+
+/// The value at the end of `keys`, a number standing for a place in a list; null when there is none.
+fn at(v: nz.serde.Value, keys: [str]) -> nz.serde.Value {
+    let here = v.clone()
+    for key in keys {
+        let next: nz.serde.Value = .Null
+        if here is .List(items) {
+            let i = std.text.parse_u64(key) ?? std.u64.MAX
+            if i < items.len() { next = items[i].clone() }
+        } else if here.get(key) is .Some(value) {
+            next = value.to_owned()
+        }
+        here = next
+    }
+    here
+}
+
+fn text_at(v: nz.serde.Value, keys: [str]) -> str { if at(v, keys) is .Text(s) { s.clone() } else { "" } }
+
+fn seconds_at(v: nz.serde.Value, keys: [str]) -> f64 { std.num.parse_f64(text_at(v, keys)) ?? 0.0 }
+
+fn list_at(v: nz.serde.Value, keys: [str]) -> Vec<nz.serde.Value> { if at(v, keys) is .List(items) { items.clone() } else { [] } }
+
+/// The time of every frame of a video from the start of its container, as ffprobe reads them.
+fn pts(path: str) -> Vec<i64> needs { std.sys.Process, std.test.Asserts } {
+    let all = probed(["-select_streams", "v:0", "-show_frames", "-show_entries", "frame=best_effort_timestamp_time", path.clone()])
+    let origin = seconds_at(info(path), ["format", "start_time"])
+    [std.f64.round((seconds_at(f, ["best_effort_timestamp_time"]) - origin) * 1e6).to_i64() for f in list_at(all, ["frames"])]
+}
+
+fn clip(id: str, asset: str, start: i64, duration: i64) -> nz.model.Clip {
+    nz.model.Clip.new(id.clone(), start, duration, .Media(blank(asset)))
+}
+
+priv fn blank(asset: str) -> nz.model.MediaClip {
+    nz.model.MediaClip {
+        asset_id: asset.clone(), source_in_us: 0, transform: std.Default.default(), ramp: [], adjust: std.Default.default(), shape: .None,
+        mono: std.Default.default(), voice_effect: std.Default.default(), equalizer: std.Default.default(), room: std.Default.default(),
+        background: std.Default.default(), stabilize: std.Default.default(), log: std.Default.default(), lut: std.Default.default(),
+        chroma_key: std.Default.default(), cutout: std.Default.default(), stem: std.Default.default(),
+    }
+}
+
+/// A project that shows the file at `path` for `duration`, on a canvas of its size.
+fn project(path: str, duration: i64) -> nz.model.Project needs { nz.engine.media.Probing } fails { nz.engine.Error } {
+    let p = nz.model.Project.new("QA")
+    let asset = nz.engine.media.probe(path, "qa-source")?
+    p.canvas.width = std.num.max(asset.width, 2)
+    p.canvas.height = std.num.max(asset.height, 2)
+    p.tracks[0].clips.push(clip("qa-clip", asset.id, 0, duration))
+    p.assets.push(asset)
+    p
+}
+
+/// What a test that edits a project and draws it needs.
+bundle Drawing = { nz.engine.render.Rendering, nz.model.edit.Ids, nz.model.edit.Drawing, Tools }
+
+/// What a test that draws provides, beside `nz.model.edit.Ids.Counting` for one that edits.
+bundle Painting = { nz.engine.render.Live, nz.engine.stems.Separator.Missing, std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemProcess, std.Log.Null, nz.graphics.Draws }
+
+/// Applies an edit written as JSON and answers the clips it selects.
+fn edit(mut p: nz.model.Project, command: str) -> Vec<str> needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let cmd = std.json.decode<nz.model.edit.EditCmd>(command) catch { e => fail nz.model.Error.new("$command: $e") }
+    p.apply(cmd)?.select
+}
+
+/// Changes a clip by the fields of an `updateClip` edit, written as JSON.
+fn update(mut p: nz.model.Project, clip_id: str, change: str) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let _ = edit(mut p, "{\"type\": \"updateClip\", \"clipId\": \"$clip_id\", $change}")?
+}
+
+/// Small and quick to make, over a file that may be there.
+fn quick() -> nz.engine.export.ExportOptions { .{ preset: "ultrafast", replace_existing: true } }
+
+/// Exports the project and answers what was measured.
+fn exported(p: nz.model.Project, cache: str, out: str, options: nz.engine.export.ExportOptions) -> nz.engine.check.Measured needs { nz.engine.export.Exporting } fails { nz.engine.Error } {
+    nz.engine.export.export(p, cache, out, options, std.sync.Atomic.new(false), { _ => {} })?
+}
+
+/// The frame of an export that shows at `t_us`, as FFmpeg decodes it.
+fn exported_at(p: nz.model.Project, dir: std.r#test.TempDir, t_us: i64) -> Vec<u8> needs { nz.engine.export.Exporting, Tools } fails { nz.engine.Error, std.sys.IoError } {
+    let out = dir.join("export.mp4")?
+    let measured = exported(p, dir.join("cache")?, out, .{ crf: 4, ..quick() })?
+    assert measured.drawn_without.is_empty()
+    nth(raw(out, []), (t_us * p.canvas.fps.to_i64() / 1_000_000).to_u64(), p.canvas.width.to_u64() * p.canvas.height.to_u64() * 4).to_vec()
+}
+
+/// Why the project cannot be exported so.
+fn export_refusal(p: nz.model.Project, cache: str, out: str, options: nz.engine.export.ExportOptions) -> str needs { nz.engine.export.Exporting } {
+    if (try exported(p, cache, out, options)) is .Err(e) { e.full() } else { "" }
+}
+
+/// The stream of a kind, `video` or `audio`, in what `info` tells.
+fn stream(info: nz.serde.Value, kind: str) -> nz.serde.Value {
+    for one in list_at(info, ["streams"]) { if text_at(one, ["codec_type"]) == kind { return one.clone() } }
+    .Null
+}
+
+/// The files of a folder that an export left unfinished.
+fn parts_in(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } { [e.name.clone() for e in std.sys.Fs.list(dir)? if e.name.starts_with(".nuzky-part")] }
+
+/// An audio track of these clips.
+fn audio_track(id: str, move clips: Vec<nz.model.Clip>) -> nz.model.Track { nz.model.Track { id: id.clone(), kind: .Audio, clips, translation: .None } }
+
+/// The frame at `t_us` as a saved one is drawn, at the size of the canvas.
+fn drawn(mut r: nz.engine.render.Renderer, p: nz.model.Project, t_us: i64) -> Vec<u8> needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    r.render(p, t_us, p.canvas.width, p.canvas.height, .Exact, false)?
+}
+
+/// Writes a picture of `w` × `h` whose colour at each place `one` answers, as a PPM.
+fn write_ppm(path: str, w: u64, h: u64, one: (u64, u64) -> [u8; 3]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.bytes.of_str("P6\n$w $h\n255\n")
+    for y in 0..h { for x in 0..w { for v in one(x, y) { out.push(v) } } }
+    std.sys.Fs.write(path, out)?
+}
+
+/// The frame `i` of raw pictures of `size` bytes each.
+fn nth(frames: [u8], i: u64, size: u64) -> [u8] from { frames } { frames[i * size..(i + 1) * size] }
+
+/// The mean difference of two pictures in levels of 255.
+fn mae(a: [u8], b: [u8]) -> f64 {
+    assert a.len() == b.len()
+    let sum: u64 = 0
+    for i in 0..a.len() { sum += (if a[i] > b[i] { a[i] - b[i] } else { b[i] - a[i] }).to_u64() }
+    sum.to_f64() / std.num.max(a.len(), 1).to_f64()
+}
+
+/// 32-bit floats from their bytes.
+fn floats(bytes: [u8]) -> Vec<f32> {
+    let out = Vec.with_capacity<f32>(bytes.len() / 4)
+    for i in 0..bytes.len() / 4 {
+        let at = i * 4
+        out.push(std.f32.from_bits(bytes[at].to_u32() | bytes[at + 1].to_u32() << 8 | bytes[at + 2].to_u32() << 16 | bytes[at + 3].to_u32() << 24))
+    }
+    out
+}
+
+fn pcm(path: str) -> Vec<f32> needs { std.sys.Fs, std.test.Asserts } { floats(read(path)) }
+
+/// The sound of a file as FFmpeg decodes it: 48 kHz in `channels` of 32-bit floats.
+fn sound(path: str, extra: [str], channels: u32) -> Vec<f32> needs { std.sys.Fs, std.sys.Process, std.test.Asserts } {
+    let out = "$path.sound"
+    ff(joined([["-i", path.clone(), "-vn"], extra.to_vec(), ["-f", "f32le", "-ac", "$channels", "-ar", "48000"]]), out)
+    let samples = pcm(out)
+    std.sys.Fs.remove(out) ?? ()
+    samples
+}
+
+/// Amplitude of a tone in the left channel of 48 kHz stereo sound that holds whole periods of it.
+fn amplitude(stereo: [f32], hz: f64) -> f64 {
+    let (re, im): (f64, f64) = (0.0, 0.0)
+    let n = stereo.len() / 2
+    for i in 0..n {
+        let a = std.f64.TAU * hz * i.to_f64() / 48_000.0
+        re += stereo[i * 2].to_f64() * std.f64.cos(a)
+        im += stereo[i * 2].to_f64() * std.f64.sin(a)
+    }
+    2.0 * std.f64.hypot(re, im) / n.to_f64()
+}
+
+/// RGBA `w`×`h` shrunk to half by averaging each 2×2 block.
+fn half(rgba: [u8], w: u64, h: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(w * h)
+    for y in 0..h / 2 {
+        for x in 0..w / 2 {
+            for c in 0..4u64 {
+                let at = (y * 2 * w + x * 2) * 4 + c
+                out.push(((rgba[at].to_u32() + rgba[at + 4].to_u32() + rgba[at + w * 4].to_u32() + rgba[at + w * 4 + 4].to_u32() + 2) / 4).to_u8())
+            }
+        }
+    }
+    out
+}
+
+/// The same numbers on every run.
+@derive(Copy) struct Rng { at: u64 }
+
+fn Rng.next(mut r: Rng) -> u64 {
+    r.at = r.at ^ (r.at << 13)
+    r.at = r.at ^ (r.at >> 7)
+    r.at = r.at ^ (r.at << 17)
+    r.at
+}

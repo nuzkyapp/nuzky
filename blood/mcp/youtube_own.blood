@@ -1,0 +1,231 @@
+/// Nuzky's own yt-dlp, downloaded from yt-dlp's releases when the user asks and kept up to date.
+namespace nz.mcp.youtube
+
+priv const LATEST: str = "https://api.github.com/repos/yt-dlp/yt-dlp/releases/latest"
+/// Every file Nuzky downloads comes from here.
+priv const DOWNLOADS: str = "https://github.com/yt-dlp/yt-dlp/releases/download/"
+priv const UNSUPPORTED: str = "YTDLP_UNSUPPORTED: Nuzky gets music from YouTube with yt-dlp, which is not installed and which Nuzky can't download for this computer. Install it from github.com/yt-dlp/yt-dlp, then try again."
+/// YouTube changes often enough to break an old yt-dlp.
+priv const REFRESH_NS: i64 = 604_800_000_000_000
+priv const RETRY_NS: u64 = 600_000_000_000
+
+/// The file of yt-dlp's release that runs on this computer, as yt-dlp names it. On macOS it is the unpacked build: the
+/// single file unpacks itself into a new folder on every run, and macOS scans all of it each time, which took 10 to 45 s
+/// before yt-dlp started (github.com/yt-dlp/yt-dlp/issues/10425).
+priv fn release_file() -> Option<str> {
+    match (std.os.target(), std.os.host_cpu()) {
+        (.MacOs, _) => .Some("yt-dlp_macos.zip")
+        (.Linux, .X86_64) => .Some("yt-dlp_linux")
+        (.Linux, .Aarch64) => .Some("yt-dlp_linux_aarch64")
+        (.Windows, .X86_64) => .Some("yt-dlp.exe")
+        (.Windows, .Aarch64) => .Some("yt-dlp_arm64.exe")
+        _ => .None
+    }
+}
+
+/// Whether Nuzky has its own yt-dlp.
+pub fn downloaded() -> bool needs { nz.sys.Vars, std.sys.Fs } { own().is_some() }
+
+priv fn tools_dir() -> str needs { nz.sys.Vars } { nz.mcp.join(nz.mcp.sounds.data_dir(), "tools") }
+
+priv fn own_copy_in(tools: str) -> str {
+    if std.os.target() is .MacOs { nz.mcp.join(nz.mcp.join(tools, "yt-dlp_macos"), "yt-dlp_macos") } else { nz.mcp.join(tools, program_name()) }
+}
+
+/// Nuzky's own yt-dlp, which on macOS may still be the single file older versions downloaded, until the next update replaces
+/// it.
+priv fn own() -> Option<str> needs { nz.sys.Vars, std.sys.Fs } {
+    let tools = tools_dir()
+    let copy = own_copy_in(tools)
+    if nz.agent.executable(copy) { return .Some(copy) }
+    let single = nz.mcp.join(tools, "yt-dlp")
+    if std.os.target() is .MacOs && nz.agent.executable(single) { .Some(single) } else { .None }
+}
+
+/// When Nuzky last checked its yt-dlp against the newest release.
+priv fn checked_stamp() -> str needs { nz.sys.Vars } { nz.mcp.join(tools_dir(), "yt-dlp.checked") }
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+priv struct Release { assets: Vec<ReleaseFile> }
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+priv struct ReleaseFile {
+    name: str
+    size: u64
+    /// "sha256:<hex>", as GitHub computed it when the file was published.
+    digest: Option<str>
+    browser_download_url: str
+}
+
+/// Where the newest release's `file` downloads from, with its size and SHA-256.
+priv fn newest(file: str, stopped: () -> bool) -> (str, nz.mcp.model_download.Integrity) needs { nz.sys.Http } fails { nz.model.Error } {
+    let options = nz.sys.HttpOptions { max_redirects: 5, user_agent: nz.mcp.sounds.AGENT, total_ms: 30_000 }
+    let opened = nz.sys.open_unless(options, nz.sys.Request { url: LATEST }, { => stopped() }) catch { e => fail unreached(e) }
+    let .Some(answer) = move opened else { fail nz.mcp.failed("CANCELLED: job cancelled") }
+    defer nz.sys.Http.close(move answer)
+    let status = nz.sys.Http.head(answer).status
+    if status == 403 || status == 429 { fail nz.mcp.failed("RATE_LIMITED: GitHub gets too many requests from this network. Try again in an hour.") }
+    if status >= 400 { fail nz.mcp.failed("SOURCE_FAILED: GitHub answered with an error ($status). Try again later.") }
+    let body = nz.sys.read_unless(mut answer, 4_194_304, { => stopped() }) catch { e => fail unreached(e) }
+    let .Some(bytes) = body else { fail nz.mcp.failed("CANCELLED: job cancelled") }
+    newest_in(bytes, file)?
+}
+
+priv fn unreached(e: nz.sys.HttpError) -> nz.model.Error {
+    nz.mcp.failed("OFFLINE: Can't reach GitHub to download yt-dlp. Check your internet connection. ($e)")
+}
+
+priv fn newest_in(json: [u8], file: str) -> (str, nz.mcp.model_download.Integrity) fails { nz.model.Error } {
+    let release = match nz.session.decoded<Release>(json) {
+        .Ok(release) => release
+        .Err(why) => fail nz.mcp.failed(why).context("SOURCE_FAILED: GitHub sent something unexpected")
+    }
+    let found = release.assets.find({ a => a.name == file }) ?? fail nz.mcp.failed("SOURCE_FAILED: yt-dlp's newest release has no file for this computer yet. Try again later.")
+    let sum = std.text.ascii_lower_str(std.text.strip_prefix(found.digest ?? "", "sha256:") ?? "")
+    if sum.len() != 64 || !std.enc.is_lower_hex(sum) { fail nz.mcp.failed("SOURCE_FAILED: GitHub gave no checksum for yt-dlp") }
+    if !found.browser_download_url.starts_with(DOWNLOADS) { fail nz.mcp.failed("SOURCE_FAILED: GitHub pointed yt-dlp somewhere else") }
+    (found.browser_download_url.clone(), nz.mcp.model_download.Integrity { size: found.size, sha256: sum })
+}
+
+/// Downloads the newest yt-dlp for this computer from yt-dlp's GitHub releases to `path`, checked against the size and
+/// SHA-256 GitHub gives for it, unless `path` already is that file. Returns its SHA-256.
+priv fn install_to(path: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) -> str needs { nz.mcp.model_download.Downloading } fails { nz.model.Error } {
+    let file = release_file() ?? fail nz.mcp.failed(UNSUPPORTED)
+    let (url, integrity) = newest(file, { => cancel.load(.SeqCst) })?
+    if (try nz.mcp.model_download.download(url, path, integrity, cancel, { p => progress(p) })) is .Err(why) {
+        let text = why.full()
+        if text.starts_with("CANCELLED") { fail why.clone() }
+        if text.starts_with("MODEL_INVALID") { fail nz.mcp.failed("YTDLP_CORRUPT: yt-dlp did not download correctly. Try again.") }
+        fail nz.mcp.failed("YTDLP_DOWNLOAD_FAILED: yt-dlp didn't download. Check your internet connection and free disk space, then try again. ($text)")
+    }
+    integrity.sha256
+}
+
+/// Downloads yt-dlp for Nuzky's own use; `cancel` stops it within 100 ms.
+pub fn install(cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) needs { Running } fails { nz.model.Error } {
+    install_in(tools_dir(), cancel, progress)?
+    std.sys.write_text(checked_stamp(), "") catch { e => fail nz.mcp.io(e) }
+}
+
+priv fn install_in(tools: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) needs { Running } fails { nz.model.Error } {
+    let program = own_copy_in(tools)
+    if std.os.target() is .MacOs {
+        let zip = nz.mcp.join(tools, "yt-dlp_macos.zip")
+        let sha256 = install_to(zip, cancel, progress)?
+        unpack(zip, sha256, nz.mcp.parent(program) ?? tools, cancel)?
+        nz.mcp.discard(nz.mcp.join(tools, "yt-dlp"))
+        return
+    }
+    let _ = install_to(program, cancel, progress)?
+    if !(std.os.target() is .Windows) {
+        let file = std.sys.Fs.open(program, .Read) catch { e => fail nz.mcp.io(e) }
+        let set = try std.sys.set_file_mode(file, 0o755)
+        std.sys.Fs.close_quiet(move file)
+        if set is .Err(e) { fail nz.mcp.io(e) }
+    }
+}
+
+/// Unpacks yt-dlp's macOS build from `zip` into `dir`, unless `dir` came from that zip already.
+priv fn unpack(zip: str, sha256: str, dir: str, cancel: std.sync.Atomic<bool>) needs { Running } fails { nz.model.Error } {
+    let same = if (try std.sys.Fs.read(nz.mcp.join(dir, ".sha256"))) is .Ok(sum) { std.bytes.eq(sum, sha256) } else { false }
+    if same && nz.agent.executable(nz.mcp.join(dir, "yt-dlp_macos")) { return }
+    let tools = nz.mcp.parent(dir) ?? fail nz.mcp.failed("yt-dlp needs a folder")
+    let part = nz.mcp.join(tools, ".nuzky-part-${nz.model.edit.Ids.new_id()}")
+    if (try unpack_in(zip, sha256, part, dir, cancel)) is .Err(why) {
+        std.sys.Fs.remove_tree(part) ?? ()
+        fail why.clone()
+    }
+}
+
+priv fn unpack_in(zip: str, sha256: str, part: str, dir: str, cancel: std.sync.Atomic<bool>) needs { Running } fails { nz.model.Error } {
+    // ditto ships with macOS and keeps the files' permissions.
+    let ditto = std.sys.command("/usr/bin/ditto")
+    ditto.args = ["-x", "-k", zip.clone(), part.clone()]
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: true, reset_sigpipe: true }
+    let child = std.sys.spawn_io(ditto, options) catch { e => fail nz.mcp.io(e) }
+    let exit: Option<std.sys.Exit> = .None
+    loop {
+        exit = child.try_wait() ?? Option.Some(std.sys.Exit.Unknown)
+        if exit.is_some() || cancel.load(.SeqCst) { break }
+        std.sys.Clock.sleep(std.time.millis(50))
+        continue()
+    }
+    child.abort()
+    let .Some(status) = exit else { fail nz.mcp.sounds.stopped_download() }
+    if !nz.agent.succeeded(status) || !nz.agent.executable(nz.mcp.join(part, "yt-dlp_macos")) {
+        fail nz.mcp.failed("YTDLP_CORRUPT: yt-dlp did not unpack. Try again.")
+    }
+    std.sys.write_text(nz.mcp.join(part, ".sha256"), sha256) catch { e => fail nz.mcp.io(e) }
+    let runs = runs()
+    defer std.sync.Shared.release_mutex(move runs)
+    while !runs.with_mutex({ mut r => { if r.running == 0 && !r.swapping { r.swapping = true; true } else { false } } }) {
+        nz.session.jobs.check_cancel(cancel)?
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    let old = nz.mcp.join(nz.mcp.parent(dir) ?? "", ".nuzky-old-${nz.model.edit.Ids.new_id()}")
+    std.sys.Fs.rename(dir, old) ?? ()
+    let moved = try std.sys.Fs.rename(part, dir)
+    runs.with_mutex { mut r => r.swapping = false }
+    if moved is .Err(e) { fail nz.mcp.io(e) }
+    std.sys.Fs.remove_tree(old) ?? ()
+}
+
+/// The thread that brings Nuzky's own yt-dlp up to date, and what stops it.
+struct Updating { stop: std.sync.Shared<std.sync.Atomic<bool>>, thread: std.sys.Thread<()> }
+
+/// Stops the update and waits for its thread.
+fn Updating.end(move u: Updating) {
+    let Updating { stop, thread } = move u
+    stop.with({ s => s.store(true, .SeqCst) })
+    std.sync.Shared.release_atomic(move stop)
+    std.sys.Thread.join(move thread)
+}
+
+priv struct Update { stop: std.sync.Shared<std.sync.Atomic<bool>>, runs: std.sync.Shared<std.sync.Mutex<Runs>> }
+
+/// Once a week, after yt-dlp has run, Nuzky's own copy is brought up to date in the background, so nothing waits for it and
+/// Windows lets it replace the file. A failed try, such as offline, is repeated after ten minutes of use; a finished download
+/// is then only moved into place.
+priv fn refresh() needs { Running } {
+    let .Some(own) = own() else { return }
+    let checked = try std.sys.Fs.stat(checked_stamp())
+    let fresh = if checked is .Ok(about) { std.sys.Clock.wall().ns - about.modified.ns <= REFRESH_NS } else { false }
+    if fresh && own == own_copy_in(tools_dir()) { return }
+    let runs = runs()
+    defer std.sync.Shared.release_mutex(move runs)
+    let now = std.sys.Clock.now()
+    let due = runs.with_mutex({ mut r => {
+        let due = if r.tried is .Some(at) { now.saturating_sub(at) >= RETRY_NS } else { true }
+        if due { r.tried = .Some(now) }
+        due
+    } })
+    if !due { return }
+    let stop = std.sync.Shared.new_atomic(false)
+    let update = Update { stop: stop.share(), runs: runs.share() }
+    match move std.sys.Thread.spawn(move update, .{ name: .Some("nuzky-ytdlp-update") }, { move u => bring_up_to_date(move u) }) {
+        .Ok(thread) => {
+            let memory = nz.mcp.Kept.memory()
+            defer nz.mcp.Memory.release(move memory)
+            let next: Option<Updating> = .Some(Updating { stop: move stop, thread: move thread })
+            let before = memory.held.with_mutex({ mut m => std.mem.replace(mut m.updating, move next) })
+            if move before is .Some(old) { Updating.end(move old) }
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let Update { stop: held, runs: line } = move arg
+            std.sync.Shared.release_atomic(move held)
+            std.sync.Shared.release_atomic(move stop)
+            std.sync.Shared.release_mutex(move line)
+        }
+    }
+}
+
+priv fn bring_up_to_date(move u: Update) needs { nz.sys.Host, std.Log, nz.model.edit.Ids } {
+    let Update { stop, runs } = move u
+    provide { nz.mcp.Kept.Over(nz.mcp.Memory.beside(move runs)) } {
+        stop.with({ stop => if (try install(stop, { _ => })) is .Err(why) { std.Log.warn("Updating yt-dlp failed: ${why.full()}") } })
+    }
+    std.sync.Shared.release_atomic(move stop)
+}

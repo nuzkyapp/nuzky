@@ -1,0 +1,292 @@
+/// Turns recordings, their finished cuts and what was measured in them into EDIT.md: rules in numbers, each shown on
+/// moments of the recordings. The same input always gives the same text.
+namespace nz.analysis.style
+
+/// One recording, its finished cut and what was measured between them.
+pub struct Source {
+    pub recording: str
+    pub cut: str
+    pub language: str
+    pub recording_us: i64
+    /// Words recognised in the recording, in its own time, and in the cut, in the cut's time.
+    pub words: [nz.model.speech.Word]
+    pub cut_words: [nz.model.speech.Word]
+    pub alignment: view Alignment
+    pub picture: view Picture
+    /// Where each recording word plays in the cut, when that is known exactly, as in a project; otherwise the alignment
+    /// finds it.
+    pub places: view Option<Vec<Option<Place>>>
+    /// Words the creator corrected after recognition.
+    pub corrections: [Correction]
+}
+
+/// A recognised word the creator corrected, where it is heard in the cut.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Correction {
+    pub time_us: i64
+    pub heard: str
+    pub text: str
+}
+
+pub fn learned(sources: [Source]) -> Learned { nz.analysis.style.learn.learned(sources) }
+
+namespace nz.analysis.style.learn
+
+/// Rules need at least this many moments from the recordings to be written down, except those about what a video has once
+/// (`Kind.min_examples`).
+const MIN_EXAMPLES: u64 = 3
+/// Examples shown for one rule.
+const SHOWN: u64 = 4
+/// A pause this long ends a sentence even without punctuation.
+const SENTENCE_GAP_US: i64 = 700000
+/// Calls to action are looked for in the last part of a recording, and of a cut for those it kept.
+const ENDING_SHARE: f64 = 0.7
+
+/// What a recording's words became in its cut.
+struct Edit {
+    index: u64
+    tokens: Vec<str>
+    /// Piece and cut time of each word the cut kept.
+    cut: Vec<Option<nz.analysis.style.Place>>
+}
+
+priv fn edit_of(index: u64, source: nz.analysis.style.Source) -> Edit {
+    let tokens: Vec<str> = []
+    for w in source.words { tokens.push(nz.analysis.style.token(w.text)) }
+    let cut = if source.places is .Some(places) {
+        places.clone()
+    } else {
+        source.alignment.places(source.words, source.cut_words)
+    }
+    Edit { index, tokens, cut }
+}
+
+fn Edit.len(e: Edit) -> u64 { e.tokens.len() }
+
+fn Edit.kept(e: Edit, i: u64) -> bool { e.cut[i] is .Some(_) }
+
+/// How many of the words from `first` to `last` the cut kept.
+fn Edit.kept_in(e: Edit, first: u64, last: u64) -> u64 {
+    let n: u64 = 0
+    for i in first..=last { if e.kept(i) { n += 1 } }
+    n
+}
+
+/// A kept word: its times in the cut and its number in the recording.
+@derive(Copy) struct Kept { start_us: i64, end_us: i64, word: u64 }
+
+/// Kept words in cut order with their cut times.
+fn Edit.cut_words(e: Edit) -> Vec<Kept> {
+    let out: Vec<Kept> = []
+    for i in 0..e.cut.len() {
+        if e.cut[i] is .Some(p) { out.push(Kept { start_us: p.start_us, end_us: p.end_us, word: i }) }
+    }
+    out.sort_by_key { k => (k.start_us, k.end_us) }
+    out
+}
+
+fn quoted(source: nz.analysis.style.Source, first: u64, last: u64) -> str {
+    nz.analysis.style.joined(source.words, first, last + 1)
+}
+
+/// The last three words of `kept` that end by `at` and the first three that start from it, when there are some of both.
+fn around(source: nz.analysis.style.Source, kept: [Kept], at: i64) -> Option<(str, str)> {
+    let (before, after) = (std.Vec.new<str>(), std.Vec.new<str>())
+    let i = kept.len
+    while i > 0 && before.len() < 3 {
+        i -= 1
+        if kept[i].end_us <= at { before.push("${nz.analysis.style.trimmed(source.words[kept[i].word])}") }
+    }
+    before.reverse()
+    for k in kept {
+        if after.len() == 3 { break }
+        if k.start_us >= at { after.push("${nz.analysis.style.trimmed(source.words[k.word])}") }
+    }
+    if before.is_empty() || after.is_empty() { return .None }
+    .Some((std.text.join(before, " "), std.text.join(after, " ")))
+}
+
+/// Inclusive word ranges of sentences within `start..=end`.
+@overflow(wrap)
+fn sentences(words: [nz.model.speech.Word], start: u64, end: u64) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    if end >= words.len || start > end { return out }
+    let first = start
+    for k in start..=end {
+        let gap = if k + 1 < words.len { words[k + 1].start_us - words[k].end_us } else { 0 }
+        if k == end || ends_sentence(words[k].text) || gap >= SENTENCE_GAP_US {
+            out.push((first, k))
+            first = k + 1
+        }
+    }
+    out
+}
+
+fn all_sentences(source: nz.analysis.style.Source) -> Vec<(u64, u64)> {
+    if source.words.len == 0 { return [] }
+    sentences(source.words, 0, source.words.len - 1)
+}
+
+fn ends_sentence(text: str) -> bool {
+    let bare = nz.unicode.trim_end(text)
+    bare.ends_with(".") || bare.ends_with("!") || bare.ends_with("?") || bare.ends_with("…")
+}
+
+/// Up to SHOWN examples spread evenly over all of them, by their numbers.
+fn spread(examples: [nz.analysis.style.Moment]) -> Vec<u64> {
+    let sorted: Vec<u64> = Vec.from_fn<u64>(examples.len, { i => i })
+    sorted.sort_by_key { i => (examples[i].source, examples[i].time_us) }
+    if sorted.len() <= SHOWN { return sorted }
+    let out: Vec<u64> = []
+    for i in 0..SHOWN { out.push(sorted[i * (sorted.len() - 1) / (SHOWN - 1)]) }
+    out
+}
+
+/// A list of some of the examples. `names` are those of the recordings, none when there is only one.
+fn say(names: [str], examples: [nz.analysis.style.Moment]) -> str {
+    let out = ""
+    for i in spread(examples) {
+        let e = examples[i]
+        out.push("- ")
+        if names.len > 0 { out.push("${names[e.source]} ") }
+        out.push("${clock(e.time_us)} ${e.line}\n")
+    }
+    out
+}
+
+/// The value below which `share` of the values lie, by the nearest rank.
+fn percentile(values: [i64], share: f64) -> i64 {
+    if values.len == 0 { return 0 }
+    let sorted = values.to_vec()
+    sorted.sort_unstable()
+    sorted[std.f64.round((sorted.len() - 1).to_f64() * share).to_u64()]
+}
+
+fn round_to(value: i64, step: i64) -> i64 { (value + step / 2) / step * step }
+
+fn percent(part: u64, whole: u64) -> str {
+    if whole == 0 { "0%" } else { "${nz.analysis.style.fixed(part.to_f64() * 100.0 / whole.to_f64(), 0)}%" }
+}
+
+fn clock(us: i64) -> str {
+    let tenths = std.num.max(us, 0) / 100000
+    let second = tenths / 10 % 60
+    "${tenths / 600}:${if second < 10 { "0" } else { "" }}$second.${tenths % 10}"
+}
+
+fn seconds(us: i64) -> str { "${nz.analysis.style.fixed(us.to_f64() / 1e6, 1)} s" }
+
+fn millis(us: i64) -> str { "${(us + 500) / 1000} ms" }
+
+fn minutes(us: i64) -> f64 { us.to_f64() / 60e6 }
+
+/// EDIT.md uses plain hyphens: dashes from recognised speech become hyphens too.
+priv fn plain(text: str) -> str {
+    let out = ""
+    for c in text.chars() { if c >= 0x2010 && c <= 0x2015 || c == 0x2212 { out.push("-") } else { out.push_scalar(c) } }
+    out
+}
+
+/// How many of `values` are `n`.
+fn counted(values: [i64], n: i64) -> u64 {
+    let out: u64 = 0
+    for v in values { if v == n { out += 1 } }
+    out
+}
+
+/// The fewest that hold for nine of ten `values`, at most the largest.
+fn for_most(values: [i64]) -> i64 {
+    let largest: Option<i64> = .None
+    for v in values { largest = .Some(std.num.max(largest ?? v, v)) }
+    let most = largest ?? 1
+    let n: i64 = 1
+    while n <= most {
+        let held: u64 = 0
+        for v in values { if v <= n { held += 1 } }
+        if held * 10 >= values.len * 9 { return n }
+        n += 1
+    }
+    most
+}
+
+@overflow(wrap)
+priv fn overview(sources: [nz.analysis.style.Source], edits: [Edit]) -> str {
+    let (words, kept) = (0u64, 0u64)
+    let (recorded, cut_us) = (0i64, 0i64)
+    for e in edits {
+        words += e.len()
+        if e.len() > 0 { kept += e.kept_in(0, e.len() - 1) }
+    }
+    for s in sources {
+        recorded += s.recording_us
+        cut_us += s.alignment.cut_duration_us
+    }
+    "The finished cuts kept $kept of $words recognised words (${percent(kept, words)}) and ${clock(cut_us)} of ${clock(recorded)} recorded (${percent(cut_us.to_u64(), recorded.to_u64())})."
+}
+
+priv fn table(sources: [nz.analysis.style.Source]) -> str {
+    let out = "| Recording | Language | Length | Finished cut | Length |\n|---|---|---|---|---|\n"
+    for s in sources {
+        out.push("| ${s.recording} | ${s.language} | ${clock(s.recording_us)} | ${s.cut} | ${clock(s.alignment.cut_duration_us)} |\n")
+    }
+    out
+}
+
+fn learned(sources: [nz.analysis.style.Source]) -> nz.analysis.style.Learned {
+    let edits: Vec<Edit> = []
+    for i in 0..sources.len { edits.push(edit_of(i, sources[i])) }
+    let names: Vec<str> = []
+    if sources.len > 1 { for s in sources { names.push(s.recording.clone()) } }
+    let rules: Vec<nz.analysis.style.Rule> = []
+    let rare: Vec<str> = []
+    let removals = removals(sources, edits)
+    if said_once(sources, edits, removals, names) is .Some(rule) { rules.push(rule) }
+    cut_rules(sources, edits, removals, names, mut rules, mut rare)
+    if fillers(sources, edits, names) is .Some(rule) { rules.push(rule) }
+    if pauses(sources, names) is .Some(rule) { rules.push(rule) }
+    if pace(sources, edits, names) is .Some(rule) { rules.push(rule) }
+    if cuts(sources, edits, names) is .Some(rule) { rules.push(rule) }
+    let unseen: Vec<str> = []
+    for s in sources { if s.picture.skipped is .Some(why) { unseen.push("${s.cut} ($why)") } }
+    let seen = unseen.len() < sources.len
+    if !unseen.is_empty() { rare.push("Captions and zoom not measured in ${std.text.join(unseen, ", ")}") }
+    if captions(sources, names) is .Some(rule) {
+        rules.push(rule)
+    } else if seen {
+        rare.push("Burned-in captions: none found")
+    }
+    if zoom(sources, edits, names) is .Some(rule) {
+        rules.push(rule)
+    } else if seen {
+        rare.push("Zoom: no framing could be measured")
+    }
+    if spelling(sources, names) is .Some(rule) { rules.push(rule) }
+    for i in 0..rules.len() { apart(mut rules[i]) }
+    nz.analysis.style.Learned {
+        recordings: plain(table(sources)), overview: overview(sources, edits), rules, rare: rarely(rare),
+    }
+}
+
+priv fn rarely(rare: [str]) -> Option<str> {
+    if rare.len == 0 { return .None }
+    let out = "## Seen too rarely for a rule\n\nFewer than $MIN_EXAMPLES times, so these are not rules and the guide's defaults apply. They only show what else happened.\n\n"
+    for line in rare { out.push("- $line\n") }
+    .Some(plain(out))
+}
+
+/// Sets what the rule tells the agent to do apart from what it was learned from.
+priv fn apart(mut rule: nz.analysis.style.Rule) {
+    let text = plain(rule.text)
+    let end = nz.analysis.style.form.place(text, "\n", 0) ?? text.len()
+    let split = nz.analysis.style.form.split(rule.title, nz.engine.owned(text[end..text.len()]), rule.settings)
+    if split is .Some(apart) && apart.does is .Some(does) {
+        rule.text = "${text[0..end]}\n\n$does\n\n"
+        rule.evidence = .Some(apart.evidence.clone())
+        rule.settings = apart.settings.clone()
+    } else {
+        rule.text = text
+    }
+    rule.summary = plain(rule.summary)
+    for i in 0..rule.moments.len() { rule.moments[i].line = plain(rule.moments[i].line) }
+}

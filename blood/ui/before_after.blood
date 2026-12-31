@@ -1,0 +1,23 @@
+/// Two pictures of the same size in one, for a tile that shows what a filter does: the first in the top left half, the
+/// second in the bottom right one, with a thin line between.
+namespace nz.ui.before_after
+
+/// RGBA rows of `w` by `h`; `line` is the line's width in pixels, 2 for a picture of two pixels for a point.
+pub fn halves(before: [u8], after: [u8], w: u64, h: u64, line: f32 = 2.0) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let (fw, fh) = (w.to_f32(), h.to_f32())
+    let long = std.f32.sqrt(fw * fw + fh * fh)
+    for y in 0..h {
+        for x in 0..w {
+            let past = ((x.to_f32() + 0.5) * fh + (y.to_f32() + 0.5) * fw - fw * fh) / long
+            let second = std.num.clamp<f32>(past + 0.5, 0.0, 1.0)
+            let white = 0.45 * std.num.clamp<f32>(line * 0.5 + 0.5 - std.f32.abs(past), 0.0, 1.0)
+            let i = (y * w + x) * 4
+            for k in 0..4u64 {
+                let v = before[i + k].to_f32() * (1.0 - second) + after[i + k].to_f32() * second
+                out.push(std.f32.round(v * (1.0 - white) + 255.0 * white).to_u8())
+            }
+        }
+    }
+    out
+}

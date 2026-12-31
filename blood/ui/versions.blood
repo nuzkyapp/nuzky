@@ -1,0 +1,228 @@
+/// The versions the agents made, in the timeline's place: the preview plays one of them instead of the project, and
+/// switching goes on at the same moment, playing or not. The project stays as it is, and locked, until one is used or the
+/// comparison ends.
+namespace nz.ui.versions
+
+pub const PLACE: nz.ui.Place = .Timeline
+
+/// A version an agent made: what sets it apart in a few words, and the session its chat goes on with.
+@derive(Eq, Show) pub struct Version { pub name: str, pub about: str, pub version: u64, pub session: str, pub finished: bool }
+
+pub struct State {
+    pub versions: Vec<Version> = []
+    /// The chat they were made in.
+    chat: str = ""
+    using: bool = false
+    /// Grows with every version asked for, so an earlier answer does not take the place of a later one.
+    asked: u64 = 0
+    project: Option<str> = .None
+    stills: Vec<u64> = []
+}
+
+pub enum Msg { Show { version: u64, asked: u64 }, Step { by: i64 }, Use, Close, Still { version: u64, project: Option<str> }, Hidden }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Versions(m)) }
+
+fn still(version: u64) -> str { "version:$version" }
+
+/// Why the versions cannot be compared now, for the AI panel, which knows besides whether its own agent is at work.
+pub fn blocked(e: nz.ui.Editor) -> Option<str> {
+    if e.comparing is .Some(_) { return .Some("The versions are open under the preview") }
+    if e.ai_run is .Some(_) { return .Some("Another agent is editing. Wait for it, or stop it in the top bar") }
+    .None
+}
+
+/// Opens the versions of a chat under the preview, at `first` or the first of them.
+pub fn open(mut e: nz.ui.Editor, chat: str, move versions: Vec<Version>, first: Option<u64> = .None) {
+    if blocked(e) is .Some(_) || versions.is_empty() { return }
+    let at = first ?? versions[0].version
+    for v in versions { e.pictures.forget(still(v.version)) }
+    e.screens.versions = State { versions: move versions, chat: chat.clone(), asked: e.screens.versions.asked, project: e.epoch() }
+    e.select([])
+    show(mut e, at)
+}
+
+priv fn show(mut e: nz.ui.Editor, version: u64) {
+    e.screens.versions.asked += 1
+    let asked = e.screens.versions.asked
+    e.ask_app(.AgentShowLook { version: .Some(version), expected_epoch: e.epoch() ?? "" }, me(.Show { version, asked }))
+}
+
+priv fn place(e: nz.ui.Editor) -> Option<u64> {
+    let now = e.comparing?
+    for i in 0..e.screens.versions.versions.len() { if e.screens.versions.versions[i].version == now.version { return .Some(i) } }
+    .None
+}
+
+/// Switches to the version `by` places away, at the same moment.
+priv fn step(mut e: nz.ui.Editor, by: i64) {
+    let n = e.screens.versions.versions.len().to_i64()
+    if n == 0 { return }
+    let at: i64 = if place(e) is .Some(i) { i.to_i64() } else { -1 }
+    let to = std.num.max(0, std.num.min(n - 1, at + by))
+    if to != at { show(mut e, e.screens.versions.versions[to.to_u64()].version) }
+}
+
+/// Back to the project as it is.
+pub fn close(mut e: nz.ui.Editor) {
+    if e.comparing is .None { return }
+    if e.playing { e.ask(.Pause) }
+    e.comparing = .None
+    e.screens.versions = State { asked: e.screens.versions.asked + 1 }
+    e.cmds.retract(nz.ui.COMPARING_TAG)
+    e.ask_app(.AgentShowLook { version: .None, expected_epoch: e.epoch() ?? "" }, me(.Hidden))
+}
+
+priv fn take(mut e: nz.ui.Editor) {
+    let Option.Some(i) = place(e) else { return }
+    if e.screens.versions.using { return }
+    e.screens.versions.using = true
+    let v = e.screens.versions.versions[i].clone()
+    nz.ui.agent.puts_in(mut e, .Some(v.version))
+    e.ask_app(.AgentUseLook { chat: e.screens.versions.chat.clone(), version: v.version, session: .Some(v.session), expected_epoch: e.epoch() ?? "" }, me(.Use))
+}
+
+/// The next picture still missing: one after another, as each starts a renderer.
+priv fn next_still(mut e: nz.ui.Editor) {
+    let next: Option<u64> = .None
+    for v in e.screens.versions.versions { if next is .None && !e.screens.versions.stills.contains(v.version) { next = .Some(v.version) } }
+    let .Some(version) = next else { return }
+    e.screens.versions.stills.push(version)
+    e.ask_app(.AgentLookStill { version, expected_epoch: e.epoch() ?? "" }, me(.Still { version, project: e.epoch() }))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Show { version, .. } => show(mut e, version)
+        .Step { by } => step(mut e, by)
+        .Use => take(mut e)
+        .Close => close(mut e)
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match about {
+        .Show { version, asked } => match move answer {
+            .AgentShowLook(duration_us) => {
+                if asked != e.screens.versions.asked || e.screens.versions.project != e.epoch() { return }
+                let began = e.comparing is .None
+                e.comparing = .Some(nz.ui.Compared { version, duration_us })
+                e.cmds.show("version-$version")
+                if !began && e.by_keyboard { e.cmds.focus("version-$version") }
+                if began { next_still(mut e) }
+            }
+            .Failed { message } => e.error("That version didn't open. ${nz.ui.plain.text(message)}")
+            _ => ()
+        }
+        .Still { version, project } => {
+            if project != e.epoch() { return }
+            e.pictures.give(still(version), if move answer is .AgentLookStill(p) { .Some(p) } else { .None })
+            next_still(mut e)
+        }
+        .Use => match move answer {
+            .AgentUseLook(snap) => { e.set_snap(snap, .Kept); close(mut e) }
+            .Failed { message } => { e.screens.versions.using = false; nz.ui.agent.puts_in(mut e, .None); e.error(nz.ui.plain.text(message)) }
+            _ => e.screens.versions.using = false
+        }
+        _ => ()
+    }
+}
+
+/// Another project, the projects or an agent at work show the project again.
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened => { e.comparing = .None; e.screens.versions = State { asked: e.screens.versions.asked + 1 } }
+        .WentHome => close(mut e)
+        .RunBegan => if !e.screens.versions.using { close(mut e) }
+        _ => ()
+    }
+}
+
+/// The arrows switch the versions wherever the keyboard is; playback keys work as ever.
+pub fn key(mut e: nz.ui.Editor, a: nz.ui.keys.Action, _held: bool) -> bool {
+    if e.comparing is .None || !(a is .FramePrev | .FrameNext) { return false }
+    step(mut e, if a is .FramePrev { -1 } else { 1 })
+    true
+}
+
+pub fn escape(mut e: nz.ui.Editor) -> bool {
+    if e.comparing is .None || e.play.full { return false }
+    close(mut e)
+    true
+}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.comparing is .Some(_) && !(e.deliverable is .Reels) }
+
+/// The words cut with an ellipsis where they pass `w`.
+priv fn fitted(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str, w: f32) -> str {
+    if u.width_of(text, weight: .Medium) <= w { return text.clone() }
+    let out = ""
+    for ch in text.chars() {
+        let more = out.clone()
+        more.push_char(ch)
+        if u.width_of("$more…", weight: .Medium) > w { break }
+        out = move more
+    }
+    "$out…"
+}
+
+priv const GAP: f32 = 8.0
+priv const LEAST: f32 = 204.0
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let q: view State = e.screens.versions
+    let n = q.versions.len()
+    let at = place(e)
+    u.unlocked { mut u =>
+        u.pane("versions", nz.ui.kit.Lay { w: .Fill, h: .Fill, clip: true }) { mut u =>
+            u.row("head", w: .Fill, h: .Px(44.0), gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { left: 14.0, right: 10.0 }) { mut u =>
+                u.row("title", w: .Fill, clip: true) { mut u =>
+                    u.label(if n == 1 { "1 version" } else { "$n versions" }, weight: .Semibold, heading: true)
+                    if n > 1 { u.label(" · ← → switch and stay at the same moment", ink: nz.ui.kit.MUTED, fit: .Cut) }
+                }
+                u.button("keep-project", "Keep the project as it is", me(.Close), look: .Ghost, h: 28.0, size: 12.0, side: .Some(10.0), tip: "Close without using a version (Esc). They stay in the chat.")
+                let name: str = if at is .Some(i) { q.versions[i].name.clone() } else { "this version" }
+                u.button("use-version", fitted(mut u, "Use $name", 212.0), me(.Use), look: .Primary, pill: true, name: "Use $name", off: if q.using || at is .None { .Some("") } else { .None }, tip: "Put this version in the project. Undo takes it back, and the others stay in the chat.")
+            }
+            let room = if u.place_of("cards") is .Some(r) { r.w - 20.0 } else { 0.0 }
+            u.stack("cards", w: .Fill, h: .Fill, clip: true) { mut u => cards(e, mut u, at, room) }
+        }
+    }
+}
+
+priv fn cards(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, at: Option<u64>, room: f32) {
+    let q: view State = e.screens.versions
+    let n = q.versions.len()
+    if n == 0 || room <= 0.0 { return }
+    let w = std.num.max<f32>(LEAST, (room - GAP * (n - 1).to_f32()) / n.to_f32())
+    let right = (at ?? 0).to_f32() * (w + GAP) + w
+    let all = n.to_f32() * (w + GAP) - GAP
+    let off = std.num.max<f32>(0.0, std.num.min<f32>(right - room + (if (at ?? 0) + 1 < n { w * 0.5 } else { 0.0 }), all - room))
+    let ratio: f32 = if e.project() is .Some(p) { p.canvas.width.to_f32() / p.canvas.height.to_f32() } else { 0.5625 }
+    let (fw, fh): (f32, f32) = if ratio < 1.0 { (120.0 * ratio, 120.0) } else { (112.0, 112.0 / ratio) }
+    u.at("cards-at", 10.0 - off, 4.0) { mut u =>
+        u.row("cards-in", w: .Px(all), h: .Hug, gap: GAP, align: .Start) { mut u =>
+            for i in 0..n { card(mut u, q.versions[i], at == .Some(i), w, fw, fh, n.to_i64()) }
+        }
+    }
+}
+
+priv fn card(mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: Version, on: bool, w: f32, fw: f32, fh: f32, n: i64) {
+    let key = "version-${v.version}"
+    let line = if on { nz.ui.kit.ACCENT } else { nz.ui.kit.white(if u.is_over(key) { 0.16 } else { 0.06 }) }
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Option, on: .Some(on), group: u.child_group("versions"), home: on, ring: 2.0, keys: [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, me(.Use)), nz.ui.kit.on_key<nz.ui.Msg>(.Home, me(.Step { by: -n })), nz.ui.kit.on_key<nz.ui.Msg>(.End, me(.Step { by: n }))] }
+    let lay = nz.ui.kit.Lay { w: .Px(w), gap: 12.0, align: .Start, radius: 12.0, pad: nz.ui.kit.pad(10.0, 10.0), fill: if on { nz.ui.kit.RAISED } else { nz.ui.kit.white(0.055) }, line, line_w: if on { 2.0 } else { 1.0 }, cursor: .Pointer }
+    u.press(key, v.name, lay, move how, me(.Show { version: v.version, asked: 0 })) { mut u =>
+        let name = still(v.version)
+        u.stack("still", w: .Px(fw), h: .Px(fh), fill: nz.ui.kit.STAGE) { mut u =>
+            if u.has_picture(name) { u.picture("picture", name, fw, fh) }
+            else if !u.has_none(name) { u.skeleton("wait", .Px(fw), .Px(fh)) }
+        }
+        u.col("about-${v.version}", w: .Fill, gap: 4.0, pad: nz.ui.kit.Edges { top: 2.0 }) { mut u =>
+            u.label(v.name, weight: .Semibold, fit: .Cut)
+            u.col("about", w: .Fill, max_h: 68.0, clip: true) { mut u => u.label(v.about, size: 12.0, line: 17.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+            if !v.finished { u.label("Not finished", size: 12.0, line: 17.0, ink: nz.ui.kit.FG.fade(0.85)) }
+        }
+    }
+}

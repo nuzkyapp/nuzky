@@ -1,0 +1,61 @@
+namespace nz.app.zooms
+
+priv const S: i64 = 1_000_000
+
+/// A 30 s talk of six sentences, the fourth said 6 dB louder, with its sound prepared.
+priv fn fixture(dir: str) -> nz.session.host.Host needs { nz.session.Host } fails { nz.model.Error, std.sys.IoError } {
+    let asset = nz.model.Asset { duration_us: 30 * S, ..nz.app.transcript.file(dir, "talk", .Video)? }
+    let words: Vec<nz.model.speech.Word> = []
+    let samples = Vec.filled<f32>(30 * 48_000 * nz.model.CHANNELS, 0.0)
+    for sentence in 0i64..6 {
+        for i in 0i64..4 {
+            let at = S + sentence * 5 * S + i * 500_000
+            words.push(nz.app.transcript.word(at, at + 400_000, "w$sentence$i${if i == 3 { "." } else { "" }}"))
+            let from = (at * 48 / 1000).to_u64() * nz.model.CHANNELS
+            for k in from..from + 19_200 * nz.model.CHANNELS { samples[k] = if sentence == 3 { 0.2 } else { 0.1 } }
+        }
+    }
+    let project = nz.model.Project.new("zooms")
+    let _ = project.apply(.AddAssets { assets: [asset.clone()] })?
+    let _ = project.apply(.AddClip { asset_id: "talk", start_us: .None, track_id: .None })?
+    let store = nz.session.transcripts.TranscriptStore.at("$dir/transcripts")?
+    defer nz.session.transcripts.TranscriptStore.release(move store)
+    nz.app.transcript.store_said(store, asset, words)?
+    nz.app.transcript.write_f32(nz.engine.audio.pcm_path("$dir/cache", asset), samples)?
+    nz.app.transcript.opened(dir, project)?
+}
+
+/// The hook and the loud fourth sentence are picked; 30 s allows three, but the rest says nothing louder. Each zoom starts 150
+/// ms before its first word and ends 150 ms after its last; the hook takes the silence before it too, so no piece of the take
+/// is left without words.
+@timeout(ms: 60000)
+test "suggested zooms apply as one undo step and refuse stale words" {
+    provide { nz.app.Bench } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let host = fixture(dir)?
+        defer nz.session.host.Host.release(move host)
+        let before = host.session.state()?.project.clone()
+        let epoch = host.session.stamp().session_epoch
+        let stopped = nz.app.why_of(try suggest_cancellable(before, host.transcripts, host.cache_dir, epoch, { => true }, { _ => () }))
+        assert stopped.starts_with("CANCELLED")
+        let reached: f32 = 0.0
+        let found = suggest_cancellable(before, host.transcripts, host.cache_dir, epoch, { => false }, { p => reached = p })?
+        assert reached == 1.0 && found.session_epoch == epoch
+        assert found.zooms.map({ z => (z.from, z.to, z.scale) }) == [(0, 3, 1.17), (12, 15, 1.24)]
+        let zooms = found.zooms.map({ z => nz.mcp.zooms.WordZoom { from: z.from, to: z.to, scale: z.scale } })
+        assert apply(host, found.key, zooms)? == (true, 0)
+        let scales: Vec<(i64, f32)> = []
+        for clip in host.session.state()?.project.tracks[0].clips { if clip.content is .Media(m) { scales.push((clip.start_us, m.transform.scale)) } }
+        assert scales == [(0, 1.17f32), (3_050_000, 1.0), (15_850_000, 1.24), (18_050_000, 1.0)]
+        let stale = try apply(host, found.key, zooms)
+        assert stale is .Err(why) && explain(why).starts_with("The transcript changed")
+        let _ = host.session.undo()?
+        assert host.session.state()?.project == before
+        assert suggest(host)?.key == found.key
+        std.sys.Fs.remove_tree("${host.cache_dir}/pcm")?
+        assert nz.app.why_of(try suggest(host)).starts_with("AUDIO_NOT_READY")
+    } }
+}

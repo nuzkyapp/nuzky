@@ -1,0 +1,559 @@
+/// Reduce echo in two steps, both on a short-time Fourier transform of the sound. First weighted prediction error (WPE,
+/// Nakatani et al. 2010, as the nara_wpe package (MIT) implements it): in each frequency band the late reverb of a room is
+/// what can be predicted from the sound a few frames before, and WPE takes that prediction away, weighting quiet frames up,
+/// where reverb tails are all there is. It hardly changes the voice and works best with two microphones; a phone's mono sound
+/// keeps much of its reverb. Then late reverb suppression (Lebart 2001, Habets 2009) turns each band down where its level is
+/// what the room's decay leaves of the sound 50 ms before, by the reverb time measured from the file's own decays. The direct
+/// sound and early reflections stay, so the voice keeps its body. No model, nothing to download.
+///
+/// The result is another PCM cache per file, made once in the background like Clean voice, with the raw cache's length and
+/// every sound on the same sample. Clips mix it with the original by their Reduce echo share.
+namespace nz.engine.dereverb
+
+/// Raised whenever the processing changes its output, so sound made before is made again.
+pub const VERSION: str = "echo1"
+
+/// 43 ms frames every 11 ms.
+priv const FFT: u64 = 2048
+priv const HOP: u64 = FFT / 4
+priv const BINS: u64 = FFT / 2 + 1
+/// The prediction reads `TAPS` frames, starting 3 frames back: reverb from 32 ms to 350 ms. nara_wpe's 10 taps took 0.2 dB of
+/// a 0.8 s reverb tail in mono, 30 took 1.6 dB, in stereo 13 dB.
+priv const TAPS: u64 = 30
+priv const HISTORY: u64 = TAPS + 2
+priv const ITERATIONS: u64 = 3
+/// Frames whose prediction is found together, 20 s, with 1 s more on each side so the filters of neighbouring blocks agree
+/// where they meet.
+priv const BLOCK: u64 = 1875
+priv const CONTEXT: u64 = 94
+/// Bands processed between two looks at a stop request, so stopping takes a fraction of a block.
+priv const BANDS_PER_STEP: u64 = 128
+/// Floor of a frame's power relative to the loudest frame's, so silence does not divide by zero.
+priv const POWER_FLOOR: f64 = 1e-10
+/// Added to the diagonal of each band's correlation, relative to its mean, against bands without sound.
+priv const LOADING: f64 = 1e-9
+/// Late reverb suppression: reverb counts as late 50 ms after the sound, levels are smoothed over 40 ms (shorter smoothing
+/// left less of the tails out and made room tone flutter), a band goes down by at most 12 dB, and the reverb time is between
+/// 0.2 and 1.5 s, 0.5 s when the file has no clear decays.
+priv const LATE_FRAMES: u64 = 5
+priv const SMOOTHING_S: f64 = 0.04
+priv const DIRECTED: f64 = 0.9
+priv const FLOOR_DB: f64 = -12.0
+priv const T60_LEAST: f64 = 0.2
+priv const T60_MOST: f64 = 1.5
+priv const T60_DEFAULT: f64 = 0.5
+/// Part of the progress bar the cache it reads takes when that is made first.
+priv const SOURCE_SHARE: f32 = 0.1
+/// Files up to this long take turns among themselves, so none waits for an hour of talk.
+priv const SHORT_US: i64 = 120_000_000
+
+/// Where the sound of the raw cache at `raw` is cached without its reverb.
+pub fn path_for(cache_dir: str, raw: str) -> str {
+    nz.engine.files.join(nz.engine.files.join(cache_dir, "dereverb"), "${nz.engine.audio.stem_of(raw)}.$VERSION.f32")
+}
+
+/// Takes the reverb out of the sound of `stem` of `asset` unless that is done already, making the cache it is in first when
+/// needed. Concurrent callers wait for one of them; a failure of `progress` stops the work. One file takes every core, so one
+/// short and one long file are worked on at a time and the others wait.
+pub fn ensure_dereverb_pcm(cache_dir: str, asset: nz.model.Asset, stem: nz.model.Stem, progress: (f32) -> () fails E) -> str needs { nz.engine.audio.Preparing } fails { nz.engine.Error, E } {
+    let share: f32 = if nz.engine.files.exists(nz.engine.stems.stem_path(cache_dir, asset, stem)) { 0.0 } else { SOURCE_SHARE }
+    let source = nz.engine.stems.ensure_stem(cache_dir, asset, stem, { p => progress(p * share)? })?
+    let path = path_for(cache_dir, source)
+    if nz.engine.files.exists(path) { return path }
+    let turn = if asset.duration_us > SHORT_US { "dereverb/turn-long" } else { "dereverb/turn-short" }
+    let turn = nz.engine.audio.lock_cache(nz.engine.files.join(cache_dir, turn), { _p => progress(share)? })?
+    defer std.sys.Fs.close_quiet(move turn)
+    let lock = nz.engine.audio.lock_cache(path, { _p => progress(share)? })?
+    defer std.sys.Fs.close_quiet(move lock)
+    if !nz.engine.files.exists(path) {
+        let pcm = nz.engine.audio.reading(source)?
+        defer nz.engine.audio.Pcm.close(move pcm)
+        let made = nz.engine.audio.Making.new(path)?
+        defer nz.engine.audio.Making.close(move made)
+        dereverb(pcm.samples(), { frames => made.write(frames)? }, { p => progress(share + p * (1.0 - share))? })?
+        made.finish()?
+        let kinds: Vec<str> = []
+        for source in nz.engine.stems.sources() { for kind in nz.engine.audio.with_blocks("$source.$VERSION") { kinds.push(kind.clone()) } }
+        nz.engine.audio.remove_older_versions(path, asset, kinds)
+    }
+    path
+}
+
+@derive(Copy) priv struct Complex { re: f32, im: f32 }
+
+@inline(always) priv fn power(v: Complex) -> f64 { (v.re * v.re + v.im * v.im).to_f64() }
+
+/// Where frame `t` starts, so that every sample lies in four frames.
+priv fn start(t: u64) -> i64 { (t * HOP).to_i64() - (FFT - HOP).to_i64() }
+
+/// Takes the reverb out of interleaved stereo `input`, handing the result to `out` in order. The output has exactly the
+/// input's length and every sound on the same sample. `progress` gets the share done several times a block; a failure of it
+/// stops the work.
+pub fn dereverb<S: nz.engine.audio.Sound>(input: S, out: ([f32]) -> () fails E, progress: (f32) -> () fails E) needs { std.sys.Threads, nz.ff.Ff } fails E {
+    let work = Removal.new(input)
+    while work.next(input) {
+        for step in 0..(BINS + BANDS_PER_STEP - 1) / BANDS_PER_STEP { progress(work.step(step))? }
+        out(work.sound())?
+    }
+}
+
+/// A sound on its way through, a block of frames at a time.
+priv struct Removal {
+    plan: Plan,
+    /// Frames of the sound, and of the transform.
+    len: u64,
+    frames: u64,
+    decay: f64,
+    /// The block's first frame and how many it has; the frames whose filter is found together are `found` from `skip` before.
+    first: u64,
+    count: u64,
+    skip: u64,
+    found: u64,
+    /// The power no frame counts as less than.
+    floor: f64,
+    y: Vec<Complex>,
+    x: Vec<Complex>,
+    written: u64,
+}
+
+priv fn Removal.new<S: nz.engine.audio.Sound>(input: S) -> Removal {
+    let len = input.count() / nz.model.CHANNELS
+    Removal {
+        plan: Plan.new(if nz.engine.audio.is_mono(input) { 1 } else { 2 }), len, frames: (len + FFT - HOP + HOP - 1) / HOP,
+        decay: late_decay(middle_decay(decays(input)) ?? T60_DEFAULT),
+        first: 0, count: 0, skip: 0, found: 0, floor: 0.0, y: [], x: [], written: 0,
+    }
+}
+
+/// Takes the next block in; false when there is none.
+priv fn Removal.next<S: nz.engine.audio.Sound>(mut r: Removal, input: S) -> bool {
+    r.first += r.count
+    if r.first >= r.frames { return false }
+    r.count = std.num.min(BLOCK, r.frames - r.first)
+    r.skip = std.num.min(CONTEXT, r.first)
+    let from_ = r.first - r.skip
+    r.found = std.num.min(r.first + r.count + CONTEXT, r.frames) - from_
+    r.plan.analyse(input, r.len, from_, r.found + HISTORY, mut r.y)
+    let most = 0.0f64
+    for v in r.y { most = std.f64.max(most, power(v)) }
+    r.floor = most * POWER_FLOOR
+    blank(mut r.x, BINS * r.found * r.plan.channels)
+    true
+}
+
+/// Takes the reverb out of some of the block's bands, on every core, and answers the share of the sound done.
+priv fn Removal.step(mut r: Removal, step: u64) -> f32 needs { std.sys.Threads, nz.ff.Ff } {
+    let (from_, to) = (step * BANDS_PER_STEP, std.num.min((step + 1) * BANDS_PER_STEP, BINS))
+    let y = std.sync.Shared.new(std.mem.take(mut r.y))
+    let cores = nz.ff.processors().to_u64()
+    let each = (to - from_ + cores - 1) / cores
+    let threads = std.Vec.new_linear<std.sys.Thread<Dry>>()
+    let at = from_
+    while at < to {
+        let end = std.num.min(at + each, to)
+        let bands = Bands { y: y.share(), from_: at, to: end, channels: r.plan.channels, decay: r.decay, floor: r.floor }
+        match move std.sys.Thread.spawn(move bands, .{ name: .Some("dereverb") }, { move bands => suppressed(move bands) }) {
+            .Ok(thread) => threads.push_linear(move thread)
+            .Err(refused) => {
+                let std.sys.Thread.SpawnError { arg, .. } = move refused
+                r.put(suppressed(move arg))
+            }
+        }
+        at = end
+    }
+    std.Vec.drain_with(move threads) { move thread => r.put(std.sys.Thread.join(move thread)) }
+    std.sync.Shared.release_with(move y) { move y => r.y = move y }
+    (r.first.to_f32() + r.count.to_f32() * to.to_f32() / BINS.to_f32()) / r.frames.to_f32()
+}
+
+priv fn Removal.put(mut r: Removal, bands: Dry) {
+    let _ = std.slice.copy_from(mut r.x.slice_mut(bands.at, bands.at + bands.x.len()), bands.x)
+}
+
+/// Some bands of a block for one thread, `from_` to `to` of those in `y`.
+priv linear struct Bands { y: std.sync.Shared<Vec<Complex>>, from_: u64, to: u64, channels: u64, decay: f64, floor: f64 }
+
+/// Bands without their reverb and where they go.
+priv struct Dry { at: u64, x: Vec<Complex> }
+
+priv fn suppressed(move bands: Bands) -> Dry {
+    let Bands { y, from_, to, channels, decay, floor } = move bands
+    let dry = std.sync.Shared.with(y) { y =>
+        let one = y.len() / BINS
+        let found = one - HISTORY * channels
+        let x: Vec<Complex> = []
+        blank(mut x, (to - from_) * found)
+        for i in 0..to - from_ {
+            band(y.view_of()[(from_ + i) * one..(from_ + i + 1) * one], mut x.slice_mut(i * found, (i + 1) * found), channels, decay, floor)
+        }
+        Dry { at: from_ * found, x }
+    }
+    std.sync.Shared.release(move y)
+    dry
+}
+
+/// The sound that has all its frames now.
+priv fn Removal.sound(mut r: Removal) -> [f32] from { r } {
+    let ready = std.num.min(std.num.max(start(r.first + r.count), 0).to_u64(), r.len)
+    let from_ = r.written
+    r.written = ready
+    r.plan.synthesise(r.x, r.found, r.skip, r.count, from_.to_i64() - start(r.first), ready - from_)
+}
+
+priv fn blank(mut v: Vec<Complex>, n: u64) {
+    v.clear()
+    v.reserve(n)
+    for _ in 0..n { v.push(Complex { re: 0.0, im: 0.0 }) }
+}
+
+/// The windows and the transform, and what they work in.
+priv struct Plan {
+    channels: u64,
+    fft: nz.engine.fft.Fft,
+    window: Vec<f32>,
+    synthesis: Vec<f32>,
+    buffer: Vec<f32>,
+    spectrum: nz.engine.fft.Spectrum,
+    /// Each channel's overlap-add from the first sample not yet written.
+    overlap: [Vec<f32>; 2],
+    sound: Vec<f32>,
+    interleaved: Vec<f32>,
+}
+
+/// A periodic Blackman window, as nara_wpe's, keeps bands apart better than Hann. The synthesis window divides by the squared
+/// windows overlapping each sample, so the output is the input exactly.
+priv fn Plan.new(channels: u64) -> Plan {
+    let window: Vec<f32> = []
+    for n in 0..FFT {
+        let phase = std.f64.TAU * n.to_f64() / FFT.to_f64()
+        window.push((0.42 - 0.5 * std.f64.cos(phase) + 0.08 * std.f64.cos(2.0 * phase)).to_f32())
+    }
+    let synthesis: Vec<f32> = []
+    for n in 0..FFT {
+        let sum: f32 = 0.0
+        for k in 0..4u64 { sum += window[n % HOP + k * HOP] * window[n % HOP + k * HOP] }
+        synthesis.push(window[n] / sum / FFT.to_f32())
+    }
+    let none = std.Vec.filled<f32>(FFT - HOP, 0.0)
+    Plan {
+        channels, fft: nz.engine.fft.Fft.new(FFT), window, synthesis, buffer: std.Vec.filled<f32>(FFT, 0.0),
+        spectrum: nz.engine.fft.Spectrum.new(BINS), overlap: [none.clone(), none], sound: [], interleaved: [],
+    }
+}
+
+/// The bands of the frames from `from_ - HISTORY` on, `span` of them: bands in order, each its frames in order and each frame
+/// its channels.
+priv fn Plan.analyse<S: nz.engine.audio.Sound>(mut p: Plan, input: S, len: u64, from_: u64, span: u64, mut y: Vec<Complex>) {
+    blank(mut y, BINS * span * p.channels)
+    for j in 0..span {
+        if from_ + j < HISTORY { continue }
+        let at = start(from_ + j - HISTORY)
+        for c in 0..p.channels {
+            for n in 0..FFT {
+                let i = at + n.to_i64()
+                let v: f32 = if i >= 0 && i < len.to_i64() { input.at(i.to_u64() * 2 + c) * p.window[n] } else { 0.0 }
+                p.buffer[n] = if v.is_finite() { v } else { 0.0 }
+            }
+            p.fft.forward(p.buffer, mut p.spectrum)
+            for bin in 0..BINS { y[(bin * span + j) * p.channels + c] = Complex { re: p.spectrum.re[bin], im: p.spectrum.im[bin] } }
+        }
+    }
+}
+
+/// Back to sound: the spectra of `count` frames of `x` from its frame `skip` on through the inverse transform, overlapped and
+/// added; of the samples that have all their frames `ready` ones from place `from_` on, interleaved.
+priv fn Plan.synthesise(mut p: Plan, x: [Complex], found: u64, skip: u64, count: u64, from_: i64, ready: u64) -> [f32] {
+    p.interleaved.clear()
+    p.interleaved.append_move(std.Vec.filled<f32>(ready * 2, 0.0))
+    for c in 0..p.channels {
+        p.sound.clear()
+        p.sound.append_copy(p.overlap[c])
+        p.sound.append_move(std.Vec.filled<f32>(count * HOP, 0.0))
+        for j in 0..count {
+            for bin in 0..BINS {
+                let v = x[(bin * found + skip + j) * p.channels + c]
+                p.spectrum.re[bin] = v.re
+                p.spectrum.im[bin] = v.im
+            }
+            p.fft.inverse(p.spectrum, mut p.buffer.view_of_mut())
+            for n in 0..FFT { p.sound[j * HOP + n] += p.buffer[n] * p.synthesis[n] }
+        }
+        for n in 0..FFT - HOP { p.overlap[c][n] = p.sound[count * HOP + n] }
+        for i in 0..ready {
+            let s = p.sound[(from_ + i.to_i64()).to_u64()]
+            p.interleaved[2 * i + c] = s
+            if p.channels == 1 { p.interleaved[2 * i + 1] = s }
+        }
+    }
+    p.interleaved.view_of()
+}
+
+/// How much of a band's level is left `LATE_FRAMES` later in a room with reverb time `t60`, as power.
+priv fn late_decay(t60: f64) -> f64 {
+    let seconds = (LATE_FRAMES * HOP).to_f64() / nz.model.SAMPLE_RATE.to_f64()
+    std.f64.exp(-6.0 * std.f64.ln(10.0) / t60 * seconds)
+}
+
+/// The reverb time in the middle of those of `decays`, within what a room can have.
+pub fn middle_decay(move times: Vec<f64>) -> Option<f64> {
+    if times.is_empty() { return .None }
+    std.slice.sort_f64(mut times.view_of_mut())
+    .Some(std.f64.clamp(times[times.len() / 2], T60_LEAST, T60_MOST))
+}
+
+/// The reverb time each phrase end in `input` gives, from how fast its sound dies away where a phrase stops: a line fitted to
+/// the 10 ms level between 5 and 25 dB under where it stopped. A phrase stops where the level has a peak within 20 dB of the
+/// speech and is 3 dB lower or more 100 to 300 ms later; its decay lasts while no 10 ms is 1 dB louder than the one before. On
+/// recordings with a reverb time of 0.4 and 0.8 s the median over phrase ends read 0.42 and 0.82 s, and 0.3 s on dry speech.
+pub fn decays<S: nz.engine.audio.Sound>(input: S) -> Vec<f64> {
+    let step: u64 = 960
+    let powers: Vec<f64> = []
+    let at: u64 = 0
+    while at < input.count() {
+        let sum = 0.0f64
+        for i in at..std.num.min(at + step, input.count()) {
+            let s = input.at(i).to_f64()
+            sum += s * s
+        }
+        powers.push(sum)
+        at += step
+    }
+    let level: Vec<f64> = []
+    for i in 1..std.num.max(powers.len(), 1) {
+        level.push(10.0 * std.f64.log10((powers[i - 1] + powers[i]) / (2 * step).to_f64() + 1e-12))
+    }
+    let sorted = level.clone()
+    std.slice.sort_f64(mut sorted.view_of_mut())
+    let speech = if sorted.is_empty() { 0.0 } else { sorted[sorted.len() * 95 / 100] }
+    let times: Vec<f64> = []
+    let e: u64 = 1
+    while e + 30 < level.len() {
+        if !stops(level, e, speech) {
+            e += 1
+            continue
+        }
+        let (lowest, j) = (e, e)
+        while j + 1 < level.len() && level[j + 1] < level[j] + 1.0 {
+            j += 1
+            if level[j] < level[lowest] { lowest = j }
+        }
+        if level[e] - level[lowest] >= 20.0 && slope(level, e, lowest) is .Some(fall) && fall < 0.0 { times.push(-60.0 / (fall * 100.0)) }
+        e = std.num.max(lowest, e + 1)
+    }
+    times
+}
+
+/// Whether a phrase stops at `e`.
+priv fn stops(level: [f64], e: u64, speech: f64) -> bool {
+    if !(level[e] >= speech - 20.0 && level[e] >= level[e - 1] && level[e] > level[e + 1]) { return false }
+    for l in level[e + 10..e + 31] { if !(l < level[e] - 3.0) { return false } }
+    true
+}
+
+/// How many dB the level goes in 10 ms on the line through the levels 5 to 25 dB under the one at `e`; none for too few.
+priv fn slope(level: [f64], e: u64, lowest: u64) -> Option<f64> {
+    let points: Vec<(f64, f64)> = []
+    for k in e..=lowest { if level[k] < level[e] - 5.0 && level[k] > level[e] - 25.0 { points.push((k.to_f64(), level[k])) } }
+    if points.len() < 5 { return .None }
+    let n = points.len().to_f64()
+    let (mx, my) = (0.0f64, 0.0f64)
+    for (x, y) in points {
+        mx += x / n
+        my += y / n
+    }
+    let (sxy, sxx) = (0.0f64, 0.0f64)
+    for (x, y) in points {
+        sxy += (x - mx) * (y - my)
+        sxx += (x - mx) * (x - mx)
+    }
+    .Some(sxy / sxx)
+}
+
+/// One band: `y` holds `HISTORY` frames before the ones to process and then them, `x` gets those without reverb. WPE weights
+/// every frame by the inverse of its power without reverb as the pass before found it, finds the filter that best predicts
+/// the frame from `TAPS` frames `HISTORY` frames earlier on, and takes the prediction away. Then each frame is turned down by
+/// how much of it is the room's decay of the frames before (`decay`), as a Wiener gain with decision-directed smoothing.
+priv fn band(y: [Complex], mut x: [Complex], channels: u64, decay: f64, power_floor: f64) {
+    let frames = x.len() / channels
+    for i in 0..x.len() { x[i] = y[HISTORY * channels + i] }
+    let w = Work.new(TAPS * channels, channels)
+    for _ in 0..ITERATIONS {
+        w.clear()
+        for t in 0..frames {
+            let weight = 1.0 / std.f64.max(std.f64.max(frame_power(x, t, channels), power_floor), std.f64.MIN_POSITIVE)
+            w.look(y, t)
+            w.correlate(y[(t + HISTORY) * channels..(t + HISTORY + 1) * channels], weight)
+        }
+        w.solve()
+        for t in 0..frames {
+            w.look(y, t)
+            for c in 0..channels {
+                let (pr, pi) = w.predicted(c)
+                let now = y[(t + HISTORY) * channels + c]
+                x[t * channels + c] = Complex { re: now.re - pr.to_f32(), im: now.im - pi.to_f32() }
+            }
+        }
+    }
+    let smoothing = std.f64.exp(-HOP.to_f64() / (nz.model.SAMPLE_RATE.to_f64() * SMOOTHING_S))
+    let floor = std.f64.pow(10.0, FLOOR_DB / 20.0)
+    let smoothed = std.Vec.with_capacity<f64>(frames)
+    let clean = 0.0f64
+    for t in 0..frames {
+        let power = frame_power(x, t, channels)
+        smoothed.push(if t > 0 { smoothing * smoothed[t - 1] + (1.0 - smoothing) * power } else { power })
+        let late = std.f64.max(std.f64.max(if t >= LATE_FRAMES { decay * smoothed[t - LATE_FRAMES] } else { 0.0 }, power_floor), std.f64.MIN_POSITIVE)
+        let ratio = DIRECTED * clean / late + (1.0 - DIRECTED) * std.f64.max(smoothed[t] / late - 1.0, 0.0)
+        let gain = std.f64.max(ratio / (1.0 + ratio), floor)
+        clean = gain * gain * smoothed[t]
+        for c in 0..channels {
+            let v = x[t * channels + c]
+            x[t * channels + c] = Complex { re: v.re * gain.to_f32(), im: v.im * gain.to_f32() }
+        }
+    }
+}
+
+priv fn frame_power(x: [Complex], t: u64, channels: u64) -> f64 {
+    if channels == 1 { return power(x[t]) }
+    (power(x[2 * t]) + power(x[2 * t + 1])) / 2.0
+}
+
+/// The sums a band's filter is found from, in real and imaginary parts: the correlations `n` by `n` of the taps, `m` columns
+/// of them with the frame itself, which `solve` turns into the filter, and the taps of one frame.
+priv struct Work { n: u64, m: u64, are: Vec<f64>, aim: Vec<f64>, bre: Vec<f64>, bim: Vec<f64>, tre: Vec<f64>, tim: Vec<f64> }
+
+priv fn Work.new(n: u64, m: u64) -> Work {
+    let (square, columns, taps) = (std.Vec.filled<f64>(n * n, 0.0), std.Vec.filled<f64>(n * m, 0.0), std.Vec.filled<f64>(n, 0.0))
+    Work { n, m, are: square.clone(), aim: square, bre: columns.clone(), bim: columns, tre: taps.clone(), tim: taps }
+}
+
+priv fn Work.clear(mut w: Work) {
+    std.slice.fill(mut w.are.view_of_mut(), 0.0)
+    std.slice.fill(mut w.aim.view_of_mut(), 0.0)
+    std.slice.fill(mut w.bre.view_of_mut(), 0.0)
+    std.slice.fill(mut w.bim.view_of_mut(), 0.0)
+}
+
+/// Takes the frames a prediction of frame `t` reads, oldest first.
+priv fn Work.look(mut w: Work, y: [Complex], t: u64) {
+    let past = y[t * w.m..t * w.m + w.n]
+    for k in 0..w.n {
+        w.tre[k] = past[k].re.to_f64()
+        w.tim[k] = past[k].im.to_f64()
+    }
+}
+
+/// Adds the taps times their conjugates and the conjugate of the frame `now`, by `weight`; of the first only the upper half.
+priv fn Work.correlate(mut w: Work, now: [Complex], weight: f64) {
+    let n = w.n
+    let (tre, tim): ([f64], [f64]) = (w.tre.view_of(), w.tim.view_of())
+    for i in 0..n {
+        let (ar, ai) = (tre[i] * weight, tim[i] * weight)
+        let (vr, vi, less) = (std.simd.f64x4.splat(ar), std.simd.f64x4.splat(ai), std.simd.f64x4.splat(-ar))
+        let re = w.are.slice_mut(i * n, (i + 1) * n)
+        let im = w.aim.slice_mut(i * n, (i + 1) * n)
+        let j = i
+        while j + 4 <= n {
+            let (tr, ti) = (std.simd.f64x4.load_slice(tre, j), std.simd.f64x4.load_slice(tim, j))
+            std.simd.f64x4.store_slice(std.simd.f64x4.fma(vi, ti, std.simd.f64x4.fma(vr, tr, std.simd.f64x4.load_slice(re, j))), mut re, j)
+            std.simd.f64x4.store_slice(std.simd.f64x4.fma(less, ti, std.simd.f64x4.fma(vi, tr, std.simd.f64x4.load_slice(im, j))), mut im, j)
+            j += 4
+        }
+        while j < n {
+            re[j] += ar * tre[j] + ai * tim[j]
+            im[j] += ai * tre[j] - ar * tim[j]
+            j += 1
+        }
+        for c in 0..w.m {
+            let (r, k) = (now[c].re.to_f64(), now[c].im.to_f64())
+            w.bre[i * w.m + c] += ar * r + ai * k
+            w.bim[i * w.m + c] += ai * r - ar * k
+        }
+    }
+}
+
+/// The conjugate of the filter of channel `c` times the taps.
+priv fn Work.predicted(w: Work, c: u64) -> (f64, f64) {
+    let (pr, pi) = (0.0f64, 0.0f64)
+    for i in 0..w.n {
+        let (gr, gi) = (w.bre[i * w.m + c], -w.bim[i * w.m + c])
+        pr += gr * w.tre[i] - gi * w.tim[i]
+        pi += gr * w.tim[i] + gi * w.tre[i]
+    }
+    (pr, pi)
+}
+
+/// The sum of `a` times the conjugate of `b`, both of the same length, in real and imaginary parts.
+priv fn against(ar: [f64], ai: [f64], br: [f64], bi: [f64]) -> (f64, f64) {
+    let n = ar.len()
+    let (sr, si) = (std.simd.f64x4.splat(0.0), std.simd.f64x4.splat(0.0))
+    let k: u64 = 0
+    while k + 4 <= n {
+        let (xr, xi) = (std.simd.f64x4.load_slice(ar, k), std.simd.f64x4.load_slice(ai, k))
+        let (yr, yi) = (std.simd.f64x4.load_slice(br, k), std.simd.f64x4.load_slice(bi, k))
+        sr = std.simd.f64x4.fma(xi, yi, std.simd.f64x4.fma(xr, yr, sr))
+        si = std.simd.f64x4.fma(std.simd.f64x4.neg(xr), yi, std.simd.f64x4.fma(xi, yr, si))
+        k += 4
+    }
+    let (re, im) = (std.simd.f64x4.reduce_add(sr), std.simd.f64x4.reduce_add(si))
+    while k < n {
+        re += ar[k] * br[k] + ai[k] * bi[k]
+        im += ai[k] * br[k] - ar[k] * bi[k]
+        k += 1
+    }
+    (re, im)
+}
+
+/// Solves `a g = b` in place for the Hermitian positive definite `a` and `b` by Cholesky; `b` becomes `g`.
+priv fn Work.solve(mut w: Work) {
+    let (n, m) = (w.n, w.m)
+    let mean = 0.0f64
+    for i in 0..n { mean += w.are[i * n + i] }
+    mean /= n.to_f64()
+    for i in 0..n {
+        w.are[i * n + i] += mean * LOADING + std.f64.MIN_POSITIVE
+        for j in 0..i {
+            w.are[i * n + j] = w.are[j * n + i]
+            w.aim[i * n + j] = -w.aim[j * n + i]
+        }
+    }
+    for j in 0..n {
+        let (own, _) = w.rows(j, j, j)
+        let l = std.f64.max(w.are[j * n + j] - own, std.f64.MIN_POSITIVE).sqrt()
+        w.are[j * n + j] = l
+        w.aim[j * n + j] = 0.0
+        for i in j + 1..n {
+            let (sr, si) = w.rows(i, j, j)
+            w.are[i * n + j] = (w.are[i * n + j] - sr) / l
+            w.aim[i * n + j] = (w.aim[i * n + j] - si) / l
+        }
+    }
+    for c in 0..m {
+        for i in 0..n {
+            let (sr, si) = (0.0f64, 0.0f64)
+            for k in 0..i {
+                let (a, b, gr, gi) = (w.are[i * n + k], w.aim[i * n + k], w.bre[k * m + c], w.bim[k * m + c])
+                sr += a * gr - b * gi
+                si += a * gi + b * gr
+            }
+            w.bre[i * m + c] = (w.bre[i * m + c] - sr) / w.are[i * n + i]
+            w.bim[i * m + c] = (w.bim[i * m + c] - si) / w.are[i * n + i]
+        }
+        for back in 0..n {
+            let i = n - 1 - back
+            let (sr, si) = (0.0f64, 0.0f64)
+            for k in i + 1..n {
+                let (a, b, gr, gi) = (w.are[k * n + i], -w.aim[k * n + i], w.bre[k * m + c], w.bim[k * m + c])
+                sr += a * gr - b * gi
+                si += a * gi + b * gr
+            }
+            w.bre[i * m + c] = (w.bre[i * m + c] - sr) / w.are[i * n + i]
+            w.bim[i * m + c] = (w.bim[i * m + c] - si) / w.are[i * n + i]
+        }
+    }
+}
+
+/// The first `k` values of row `i` of `a` times the conjugates of those of row `j`.
+priv fn Work.rows(w: Work, i: u64, j: u64, k: u64) -> (f64, f64) {
+    let (re, im): ([f64], [f64]) = (w.are.view_of(), w.aim.view_of())
+    against(re[i * w.n..i * w.n + k], im[i * w.n..i * w.n + k], re[j * w.n..j * w.n + k], im[j * w.n..j * w.n + k])
+}

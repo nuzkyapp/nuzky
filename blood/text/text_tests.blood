@@ -1,0 +1,400 @@
+namespace nz.text
+
+priv fn styled(family: str) -> nz.model.TextStyle {
+    nz.model.TextStyle {
+        font_family: .Some(family.clone()), font_size: 95.0, color: "#ffffff", font_weight: .None, stroke_width: 7.5
+        background: .None, max_width: .None, highlight: .None, keywords: .None, shadow: .None, letter_case: .None
+        align: .Center, box_radius: nz.model.BOX_RADIUS, max_lines: .None
+    }
+}
+
+priv fn drawn(mut r: TextRenderer, text: str, style: nz.model.TextStyle, scale: f32, max_width: f32) -> TextImage needs { Type } {
+    let d = r.render(text, style, scale, max_width)
+    let .Some(image) = r.picture(d) else { return TextImage { width: 0, height: 0, data: [], scale: 0.0 } }
+    image.to_owned()
+}
+
+priv fn spoken(mut r: TextRenderer, text: str, style: nz.model.TextStyle, max_width: f32, word: (u64, u64)) -> TextImage needs { Type } {
+    let d = r.render_spoken(text, style, 1.0, max_width, .Some(Range { start: word.0, end: word.1 }), [])
+    let .Some(image) = r.picture(d) else { return TextImage { width: 0, height: 0, data: [], scale: 0.0 } }
+    image.to_owned()
+}
+
+priv fn canvas_size(image: TextImage) -> (f32, f32) { (image.width.to_f32() / image.scale, image.height.to_f32() / image.scale) }
+
+priv fn repeated(text: str, times: u64) -> str {
+    let out = ""
+    for _ in 0..times { out.push(text) }
+    out
+}
+
+test "large text gets a coarser raster instead of a crop" {
+    provide { Type } {
+        let r = TextRenderer.bundled()
+        defer r.close()
+        let title = styled("Inter")
+        title.font_size = 300.0
+        title.stroke_width = 0.0
+        title.background = .Some("#ffffffff")
+        let exact = canvas_size(drawn(mut r, "BIG\nTITLE", title, 1.0, 972.0))
+        let export = drawn(mut r, "BIG\nTITLE", title, 8.0, 972.0 * 8.0)
+        assert export.scale < 8.0
+        let coarse = canvas_size(export)
+        assert coarse.0 >= exact.0 && coarse.1 >= exact.1
+        assert coarse.0 - exact.0 < 1.0 && coarse.1 - exact.1 < 1.0
+        title.font_size = 15360.0
+        title.background = .None
+        assert canvas_size(drawn(mut r, "A\nA\nA", title, 1.0, 6912.0)).1 > 3.0 * 15360.0 * 1.2
+        title.font_size = 5.0
+        assert canvas_size(drawn(mut r, repeated("A\n", 1100), title, 1.0, 6912.0)).1 > 1100.0 * 5.0 * 1.2
+    }
+}
+
+test "legacy text styles render with bounded allocations" {
+    provide { Type } {
+        let r = TextRenderer.bundled()
+        defer r.close()
+        let canvas = nz.model.Project.new("old project").canvas
+        canvas.width = 64
+        canvas.height = 64
+        for value in [std.f32.MAX, std.f32.INFINITY, std.f32.NAN, -1.0] {
+            let old = styled("Inter")
+            old.font_size = value
+            old.stroke_width = value
+            old.max_width = .Some(value)
+            old.letter_spacing = value
+            old.line_spacing = value
+            old.shadow = .Some(nz.model.TextShadow { color: "#€", opacity: value, blur: value, distance: value, angle: value })
+            let bounded = old.bounded(canvas)
+            let image = drawn(mut r, "Old title", bounded, 1.0, bounded.max_width ?? 0.0)
+            assert image.width > 0 && image.height > 0
+            assert image.data.len() == image.width.to_u64() * image.height.to_u64() * 4
+            assert image.data.len() <= MAX_RASTER_PIXELS * 4
+        }
+        let old = styled("Inter")
+        old.font_size = std.f32.MAX
+        old.stroke_width = std.f32.MAX
+        assert drawn(mut r, "A", old, 1.0, std.f32.MAX).data.len() <= MAX_RASTER_PIXELS * 4
+        let lines = repeated("line\n", 1000)
+        assert drawn(mut r, lines, styled("Inter"), std.f32.NAN, std.f32.INFINITY).data.len() <= MAX_RASTER_PIXELS * 4
+        old.shadow = .Some(nz.model.TextShadow { color: "#000", opacity: 1.0, blur: std.f32.MAX, distance: std.f32.MAX, angle: 1e30 })
+        old.letter_spacing = std.f32.MAX
+        old.line_spacing = std.f32.MIN
+        assert drawn(mut r, lines, old, 8.0, std.f32.MAX).data.len() <= MAX_RASTER_PIXELS * 4
+    }
+}
+
+priv fn line_edges(image: TextImage) -> Vec<(u64, u64)> {
+    let w = image.width.to_u64()
+    let lines: Vec<(u64, u64)> = []
+    let inside = false
+    for y in 0..image.height.to_u64() {
+        let (left, right): (u64, u64) = (std.u64.MAX, 0)
+        for x in 0..w {
+            if image.data[(y * w + x) * 4 + 3] > 128 {
+                left = std.num.min(left, x)
+                right = x
+            }
+        }
+        let ink = left <= right
+        if ink && inside {
+            let last = lines.len() - 1
+            lines[last] = (std.num.min(lines[last].0, left), std.num.max(lines[last].1, right))
+        } else if ink {
+            lines.push((left, right))
+        }
+        inside = ink
+    }
+    lines
+}
+
+test "text keeps to its lines and its width says whether it fits one" {
+    provide { Type } {
+        let r = TextRenderer.bundled()
+        defer r.close()
+        let text = "one two three four five six"
+        let style = styled("Inter")
+        style.bold = true
+        style.stroke_width = 5.0
+        let width = r.line_width(text, style)
+        assert line_edges(drawn(mut r, text, style, 1.0, width + 8.0)).len() == 1
+        assert line_edges(drawn(mut r, text, style, 1.0, width - 8.0)).len() == 2
+        assert line_edges(drawn(mut r, text, style, 1.0, width / 3.0)).len() > 2
+        style.max_lines = .Some(1)
+        assert line_edges(drawn(mut r, text, style, 1.0, width / 2.0)).len() == 1
+        style.max_lines = .Some(2)
+        assert line_edges(drawn(mut r, text, style, 1.0, width / 3.0)).len() == 2
+    }
+}
+
+priv fn shortest(lines: [(u64, u64)]) -> f32 {
+    let (least, most): (u64, u64) = (std.u64.MAX, 0)
+    for line in lines {
+        least = std.num.min(least, line.1 - line.0)
+        most = std.num.max(most, line.1 - line.0)
+    }
+    least.to_f32() / most.to_f32()
+}
+
+test "even lines leave no short rest and take no more lines" {
+    provide { Type } {
+        let r = TextRenderer.bundled()
+        defer r.close()
+        let cases: Vec<(str, f32)> = [
+            ("I have nothing to lose.", 720.0), ("to upload 100 videos", 720.0), ("So I don't have anything to lose at all", 900.0)
+        ]
+        let style = styled("Inter")
+        style.bold = true
+        style.stroke_width = 5.0
+        let evened = style.clone()
+        evened.even_lines = true
+        for c in cases {
+            let full = line_edges(drawn(mut r, c.0, style, 1.0, c.1))
+            let even = line_edges(drawn(mut r, c.0, evened, 1.0, c.1))
+            assert full.len() == even.len()
+            std.test.assert_msg(shortest(even) >= shortest(full) && shortest(even) > 0.5, c.0)
+        }
+        let one = styled("Inter")
+        one.even_lines = true
+        assert drawn(mut r, "Ahoj", one, 1.0, 900.0).width == drawn(mut r, "Ahoj", styled("Inter"), 1.0, 900.0).width
+    }
+}
+
+test "letter case changes what is drawn and karaoke still finds its words" {
+    provide { Type } {
+        let r = TextRenderer.bundled()
+        defer r.close()
+        let style = styled("Inter")
+        let typed = drawn(mut r, "Ahoj světe, (ahoj)", style, 1.0, 4000.0)
+        let cases: Vec<(nz.model.LetterCase, str)> = [
+            (.Upper, "AHOJ SVĚTE, (AHOJ)"), (.Lower, "ahoj světe, (ahoj)"), (.Title, "Ahoj Světe, (Ahoj)")
+        ]
+        for c in cases {
+            style.letter_case = c.0
+            let shown = drawn(mut r, "Ahoj světe, (ahoj)", style, 1.0, 4000.0)
+            style.letter_case = .None
+            std.test.assert_msg(shown == drawn(mut r, c.1, style, 1.0, 4000.0), c.1)
+            std.test.assert_msg(shown != typed, c.1)
+        }
+        style.highlight = .Some("#00ff00")
+        for between in [" ", "\n"] {
+            style.letter_case = .Upper
+            let lit = spoken(mut r, "ﬁx${between}it", style, 4000.0, (5, 7))
+            style.letter_case = .None
+            assert lit == spoken(mut r, "FIX${between}IT", style, 4000.0, (4, 6))
+        }
+    }
+}
+
+test "bundled fonts cover and render Czech without fallback" {
+    provide { Type } {
+        let r = TextRenderer.bundled()
+        defer r.close()
+        for id in r.fonts.db.ids() {
+            let family = r.fonts.family_of(id)
+            if family == EMOJI_FAMILY { continue }
+            for c in CZECH.chars() { std.test.assert_msg(r.fonts.nominal(id, 400, c) != 0, "Missing Czech glyphs in $family") }
+        }
+        for family in bundled_families() {
+            let image = drawn(mut r, "Příliš žluťoučký kůň", styled(family), 1.0, 1080.0)
+            std.test.assert_msg(alphas(image).find_index({ a => a != 0 }).is_some(), "Empty $family")
+            let setting = Setting { size: 95.0, line_height: 114.0, wrap: .Some(4000.0) }
+            for line in r.fonts.lay_out([Span { text: CZECH.clone(), family: family.clone(), weight: 400 }], setting) {
+                for glyph in line.glyphs {
+                    std.test.assert_msg(glyph.id != 0, "Missing glyph in $family")
+                    std.test.assert_msg(r.fonts.family_of(glyph.font) == family, "Fallback in $family")
+                }
+            }
+        }
+    }
+}
+
+priv fn alphas(image: TextImage) -> Vec<u8> { [image.data[i * 4 + 3] for i in 0..image.data.len() / 4] }
+
+priv fn opaque(image: TextImage) -> (u64, Vec<u8>) {
+    let (w, h) = (image.width.to_u64(), image.height.to_u64())
+    let alpha = alphas(image)
+    let (left, right): (u64, u64) = (w, 0)
+    for i in 0..w * h {
+        if alpha[i] > 0 {
+            left = std.num.min(left, i % w)
+            right = std.num.max(right, i % w + 1)
+        }
+    }
+    let out: Vec<u8> = []
+    if left >= right { return (0, out) }
+    for y in 0..h {
+        if alpha.view_of()[y * w..y * w + w].to_vec().find_index({ a => a > 0 }).is_none() { continue }
+        for b in image.data.view_of()[(y * w + left) * 4..(y * w + right) * 4] { out.push(b) }
+    }
+    (right - left, out)
+}
+
+priv fn has_colour(image: TextImage) -> bool {
+    for i in 0..image.data.len() / 4 {
+        let (red, blue) = (image.data[i * 4].to_i32(), image.data[i * 4 + 2].to_i32())
+        if image.data[i * 4 + 3] == 255 && std.num.max(red - blue, blue - red) > 80 { return true }
+    }
+    false
+}
+
+test "emoji keep their own colours on every machine" {
+    provide { std.sys.Host, Type, nz.sys.Vars.Live, nz.sys.Sys } {
+        let bundled = TextRenderer.bundled()
+        defer bundled.close()
+        let installed = TextRenderer.new(.None, "en-US")
+        defer installed.close()
+        let style = styled("Inter")
+        let other = styled("Inter")
+        other.color = "#00ff00"
+        other.stroke_color = "#ff0000"
+        other.highlight = .Some("#0000ff")
+        other.bold = true
+        other.shadow = .Some(nz.model.TextShadow { color: "#ff00ff", opacity: 1.0, distance: 10.0, angle: 45.0, blur: 0.0 })
+        let cases: Vec<(str, bool)> = [("😀", true), ("💀", false), ("👍🏽", true), ("🇨🇿", true), ("❤️", true)]
+        for c in cases {
+            let image = drawn(mut bundled, c.0, style, 1.0, 2000.0)
+            std.test.assert_msg(has_colour(image) == c.1, c.0)
+            let whole: (u64, u64) = (0, c.0.len())
+            let restyled = spoken(mut bundled, c.0, other, 2000.0, whole)
+            std.test.assert_msg(opaque(restyled) == opaque(image), "${c.0} takes no colour, outline or shadow from the style")
+            for s in [style.clone(), other.clone()] {
+                let same = opaque(spoken(mut installed, c.0, s, 2000.0, whole)) == opaque(image)
+                std.test.assert_msg(same, "${c.0} ignores installed fonts, bold ${s.bold}")
+            }
+        }
+        assert drawn(mut bundled, "Ahoj\r\nsvěte ❤️", style, 1.0, 2000.0).height == drawn(mut bundled, "Ahoj\nsvěte ❤️", style, 1.0, 2000.0).height
+    }
+}
+
+test "the spoken word repaints a kept layout and equal texts share a picture" {
+    provide { Type } {
+        let r = TextRenderer.bundled()
+        defer r.close()
+        let style = styled("Inter")
+        style.highlight = .Some("#00ff00")
+        let first = r.render_spoken("Ahoj světe", style, 1.0, 900.0, .Some(Range { start: 0, end: 4 }), [])
+        let second = r.render_spoken("Ahoj světe", style, 1.0, 900.0, .Some(Range { start: 5, end: 11 }), [])
+        assert r.stats() == TextStats { layouts: 1, paints: 2 }
+        assert first.id != second.id && first.width == second.width
+        assert r.render_spoken("Ahoj světe", style, 1.0, 900.0, .Some(Range { start: 0, end: 4 }), []) == first
+        assert r.stats().paints == 2
+        for i in 0..MAX_TEXT_CACHE { let _ = r.render("$i", styled("Inter"), 0.1, 100.0) }
+        assert r.picture(first).is_none()
+        assert r.render_spoken("Ahoj světe", style, 1.0, 900.0, .Some(Range { start: 0, end: 4 }), []).id > second.id
+    }
+}
+
+priv fn ink(image: TextImage) -> u64 {
+    let sum: u64 = 0
+    for i in 0..image.data.len() / 4 { sum += image.data[i * 4 + 3].to_u64() }
+    sum
+}
+
+priv fn drawn_at(mut r: TextRenderer, text: str, words: [nz.model.CaptionWord], look: nz.model.TextStyle, t_us: i64) -> TextImage needs { Type } {
+    let keys = [Range { start: 4, end: 7 }]
+    let d = if letter_ages(text, words, t_us) is .Some(ages) {
+        r.render_arriving(text, look, 1.0, 900.0, .None, keys, ages)
+    } else {
+        r.render_spoken(text, look, 1.0, 900.0, .None, keys)
+    }
+    let .Some(image) = r.picture(d) else { return TextImage { width: 0, height: 0, data: [], scale: 0.0 } }
+    image.to_owned()
+}
+
+test "letters come in with their word and end as the settled caption" {
+    provide { Type } {
+        let r = TextRenderer.bundled()
+        defer r.close()
+        let look = styled("Inter")
+        look.arrive_from = .Some("#e8152e")
+        look.keywords = .Some(nz.model.Keywords { color: "#ffffff", pick: .None, line: .Some(nz.model.KeyLine { size: 2.0, weight: .Some(900), upper: true }) })
+        let text = "the big one"
+        let words = [nz.model.CaptionWord { text: w.0.clone(), start_us: w.1, end_us: w.1 + 400_000, key: false, marked: .None } for w in [("the", 0i64), ("big", 1_000_000), ("one", 2_000_000)]]
+        let (first, second, whole) = (drawn_at(mut r, text, words, look, 900_000), drawn_at(mut r, text, words, look, 1_900_000), drawn_at(mut r, text, words, look, 3_000_000))
+        assert (first.width, first.height) == (whole.width, whole.height)
+        assert ink(first) * 3 < ink(second)
+        assert ink(second) < ink(whole)
+        assert letter_ages(text, words, 3_000_000) is .None
+        let d = r.render_arriving(text, look, 1.0, 900.0, .None, [Range { start: 4, end: 7 }], Vec.filled<f32>(11, 10.0))
+        assert r.take(d) == .Some(whole.data.clone())
+        assert r.take(d) is .None
+    }
+}
+
+@derive(std.Json) priv struct CaptionCase {
+    expected: str, text: str, style: nz.model.TextStyle, scale: f32, width: f32, spoken: Vec<u64>, keys: Vec<Vec<u64>>
+}
+
+@derive(std.Json) priv struct SpanCase { text: str, weight: u16 }
+
+@derive(std.Json) priv struct LayoutCase {
+    expected: str, spans: Vec<SpanCase>, family: str, size: f32, lineHeight: f32, wrap: f32, tracking: f32, tnum: bool, align: u64
+}
+
+priv const DIGEST: u64 = 0xcbf29ce484222325
+
+@overflow(wrap) priv fn digest_bytes(mut digest: u64, bytes: [u8]) { for b in bytes { digest = (digest ^ b.to_u64()) * 0x100000001b3 } }
+
+priv fn digest_numbers(mut digest: u64, numbers: [u32]) {
+    for x in numbers { digest_bytes(mut digest, [(x & 0xFF).to_u8(), (x >> 8 & 0xFF).to_u8(), (x >> 16 & 0xFF).to_u8(), (x >> 24).to_u8()]) }
+}
+
+priv fn hex(x: u64) -> str { std.text.fmt_hex_u64(x, 16) }
+
+test "captions look as the Rust renderer draws them" {
+    provide { std.sys.Host, Type } {
+        let r = TextRenderer.bundled()
+        defer r.close()
+        let count: u64 = 0
+        for line in std.sys.Fs.read_text("blood/text/reference/captions.jsonl")?.split("\n") {
+            if line.is_empty() { continue }
+            let c = std.json.decode<CaptionCase>(line)?
+            let word: Option<Range> = if c.spoken.is_empty() { .None } else { .Some(Range { start: c.spoken[0], end: c.spoken[1] }) }
+            let d = r.render_spoken(c.text, c.style, c.scale, c.width, word, [Range { start: k[0], end: k[1] } for k in c.keys])
+            let digest = DIGEST
+            if r.picture(d) is .Some(image) { digest_bytes(mut digest, image.data) }
+            let got = "${d.width}x${d.height} ${d.scale.to_bits()} ${r.line_width(c.text, c.style).to_bits()} ${hex(digest)}"
+            std.test.assert_msg(got == c.expected, "${c.text}: $got, not ${c.expected}")
+            count += 1
+        }
+        assert count > 0
+    }
+}
+
+test "text of graphics is laid out as in Rust" {
+    provide { std.sys.Host, Type } {
+        let f = Fonts.bundled()
+        defer f.close()
+        let count: u64 = 0
+        for line in std.sys.Fs.read_text("blood/text/reference/layouts.jsonl")?.split("\n") {
+            if line.is_empty() { continue }
+            let c = std.json.decode<LayoutCase>(line)?
+            let spans: Vec<Span> = []
+            for i in 0..c.spans.len() {
+                spans.push(Span { text: c.spans[i].text.clone(), family: c.family.clone(), weight: c.spans[i].weight, metadata: i })
+            }
+            let wrap: Option<f32> = if c.wrap > 0.0 { .Some(c.wrap) } else { .None }
+            let features: Vec<(str, u32)> = if c.tnum { [("tnum", 1)] } else { [] }
+            let align: Align = match c.align { 0 => .Left, 1 => .Center, _ => .Right }
+            let digest = DIGEST
+            let glyphs: u64 = 0
+            for l in f.lay_out(spans, Setting { size: c.size, line_height: c.lineHeight, wrap, align, letter_spacing: c.tracking, features }) {
+                digest_numbers(mut digest, [l.line.to_u32(), l.y.to_bits(), l.top.to_bits(), l.w.to_bits()])
+                for g in l.glyphs {
+                    let (_, x, y) = g.physical((3.25, 7.5), 1.5)
+                    digest_bytes(mut digest, std.bytes.of_str(f.family_of(g.font)))
+                    digest_numbers(mut digest, [
+                        g.start.to_u32(), g.end.to_u32(), g.weight.to_u32(), g.id.to_u32(), g.x.to_bits(), g.w.to_bits(), g.metadata.to_u32()
+                        x.to_u32(), y.to_u32()
+                    ])
+                    glyphs += 1
+                }
+            }
+            let got = "$glyphs ${hex(digest)}"
+            std.test.assert_msg(got == c.expected, "${c.spans[0].text}: $got, not ${c.expected}")
+            count += 1
+        }
+        assert count > 0
+    }
+}

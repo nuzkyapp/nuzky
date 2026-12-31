@@ -1,0 +1,79 @@
+namespace nz.unicode.whatlang
+
+@derive(Copy, Eq, Show)
+priv struct ScriptCount { script: Script, count: u64 }
+
+/// The order in which the crate looks at the scripts, which decides between equally common ones.
+priv const COUNTED: [Script; 25] = [
+    .Latin, .Cyrillic, .Arabic, .Mandarin, .Devanagari, .Hebrew, .Ethiopic, .Georgian, .Bengali, .Hangul, .Hiragana,
+    .Katakana, .Greek, .Kannada, .Tamil, .Thai, .Gujarati, .Gurmukhi, .Telugu, .Malayalam, .Oriya, .Myanmar, .Sinhala,
+    .Khmer, .Armenian,
+]
+
+priv fn count_scripts(text: str) -> Vec<ScriptCount> {
+    let counted = [ScriptCount { script: COUNTED[i], count: 0 } for i in 0..COUNTED.len]
+    for c: u32 in text.chars() {
+        if is_stop_char(c) { continue }
+        for i in 0..counted.len() {
+            if !is_in_script(c, counted[i].script) { continue }
+            counted[i].count += 1
+            if i > 0 { counted.swap(i - 1, i) }
+            break
+        }
+    }
+    counted.sort_by { a, b => b.count.cmp(a.count) }
+    counted
+}
+
+priv fn main_script(counted: Vec<ScriptCount>) -> Option<Script> {
+    if counted[0].count > 0 { .Some(counted[0].script) } else { .None }
+}
+
+priv fn count_of(counted: Vec<ScriptCount>, script: Script) -> u64 {
+    for one in counted {
+        if one.script == script { return one.count }
+    }
+    0
+}
+
+@inline
+priv fn within(c: u32, from: u32, to: u32) -> bool { c >= from && c <= to }
+
+priv fn is_in_script(c: u32, script: Script) -> bool {
+    match script {
+        .Latin => within(c, 0x61, 0x7a) || within(c, 0x41, 0x5a) || within(c, 0x80, 0x2af) || within(c, 0x1d00, 0x1dbf)
+            || within(c, 0x1e00, 0x1eff) || within(c, 0x2100, 0x214f) || within(c, 0x2c60, 0x2c7f)
+            || within(c, 0xa720, 0xa7ff) || within(c, 0xab30, 0xab6f),
+        .Cyrillic => within(c, 0x400, 0x484) || within(c, 0x487, 0x52f) || within(c, 0x2de0, 0x2dff)
+            || within(c, 0xa640, 0xa69d) || c == 0x1d2b || c == 0x1d78 || c == 0xa69f,
+        .Arabic => within(c, 0x600, 0x6ff) || within(c, 0x750, 0x7ff) || within(c, 0x8a0, 0x8ff)
+            || within(c, 0xfb50, 0xfdff) || within(c, 0xfe70, 0xfeff) || within(c, 0x10e60, 0x10e7f)
+            || within(c, 0x1ee00, 0x1eeff),
+        .Devanagari => within(c, 0x900, 0x97f) || within(c, 0xa8e0, 0xa8ff) || within(c, 0x1cd0, 0x1cff),
+        .Ethiopic => within(c, 0x1200, 0x139f) || within(c, 0x2d80, 0x2ddf) || within(c, 0xab00, 0xab2f),
+        .Hebrew => within(c, 0x590, 0x5ff),
+        .Georgian => within(c, 0x10a0, 0x10ff),
+        .Mandarin => within(c, 0x2e80, 0x2e99) || within(c, 0x2e9b, 0x2ef3) || within(c, 0x2f00, 0x2fd5) || c == 0x3005
+            || c == 0x3007 || within(c, 0x3021, 0x3029) || within(c, 0x3038, 0x303b) || within(c, 0x3400, 0x4db5)
+            || within(c, 0x4e00, 0x9fcc) || within(c, 0xf900, 0xfa6d) || within(c, 0xfa70, 0xfad9),
+        .Bengali => within(c, 0x980, 0x9ff),
+        .Hiragana => within(c, 0x3040, 0x309f),
+        .Katakana => within(c, 0x30a0, 0x30ff),
+        .Hangul => within(c, 0xac00, 0xd7af) || within(c, 0x1100, 0x11ff) || within(c, 0x3130, 0x318f)
+            || within(c, 0x3200, 0x32ff) || within(c, 0xa960, 0xa97f) || within(c, 0xd7b0, 0xd7ff)
+            || within(c, 0xff00, 0xffef),
+        .Greek => within(c, 0x370, 0x3ff),
+        .Kannada => within(c, 0xc80, 0xcff),
+        .Tamil => within(c, 0xb80, 0xbff),
+        .Thai => within(c, 0xe00, 0xe7f),
+        .Gujarati => within(c, 0xa80, 0xaff),
+        .Gurmukhi => within(c, 0xa00, 0xa7f),
+        .Telugu => within(c, 0xc00, 0xc7f),
+        .Malayalam => within(c, 0xd00, 0xd7f),
+        .Oriya => within(c, 0xb00, 0xb7f),
+        .Myanmar => within(c, 0x1000, 0x109f),
+        .Sinhala => within(c, 0xd80, 0xdff),
+        .Khmer => within(c, 0x1780, 0x17ff) || within(c, 0x19e0, 0x19ff),
+        .Armenian => within(c, 0x530, 0x58f) || within(c, 0xfb13, 0xfb17),
+    }
+}

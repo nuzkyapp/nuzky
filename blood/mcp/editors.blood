@@ -1,0 +1,303 @@
+/// The project as a timeline other editors open, to finish the cut there: OpenTimelineIO, Final Cut Pro XML for Final Cut Pro
+/// and DaVinci Resolve, or Final Cut Pro 7 XML for Premiere Pro (`nz.interchange.Format`). The clips name their files where they
+/// are on this computer; nothing is copied or rendered. For a computer that does not reach them, they name copies in a folder
+/// beside the timeline (`export_to_carry`). The captions go beside it as `.srt` files. What the other editor will not get is
+/// said in plain words, once per kind.
+namespace nz.mcp.editors
+
+/// What a timeline export wrote, or would write.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Exported {
+    pub path: str
+    /// The captions beside it, one file per language.
+    pub captions: Vec<str>
+    /// What the other editor does not get, once per kind with how often; missing media first.
+    pub left_out: Vec<str>
+}
+
+/// What reading the files of a timeline takes.
+pub bundle Reading = { std.sys.Fs, std.Log, nz.ff.Ff }
+
+/// What writing one takes.
+pub bundle Writing = { Reading, nz.engine.export.Writing, nz.agent.Kept }
+
+/// What a timeline is written from.
+@derive(Copy) priv struct Wanted { format: nz.interchange.Format, probe: bool, carry: bool }
+
+/// What exporting the project as `format` to `path` would write, without writing anything. Only for Premiere's XML does it read
+/// each file, for the channels of its sound, as that leaves channels after the first two out. `folder` is the project's, which
+/// relative media paths start from; `speech` the language the captions' speech is in, which names their file when there are
+/// several.
+pub fn plan(project: nz.model.Project, folder: str, format: nz.interchange.Format, path: str, speech: Option<str>) -> Exported
+    needs { Reading } fails { nz.model.Error } {
+    prepare(project, folder, path, speech, Wanted { format, probe: format is .Xmeml, carry: false })?.exported.clone()
+}
+
+/// The folder beside a timeline to carry, which holds its media.
+pub const MEDIA_DIR: str = "Media"
+
+/// A media file of a timeline to carry: where it is now, and its name in `MEDIA_DIR`.
+@derive(Eq, Show)
+pub struct Carried { pub from: str, pub name: str }
+
+/// Writes the project as `export` does, to open on another computer: the clips name their files in `MEDIA_DIR` beside the
+/// timeline, where the caller copies the media this answers. Missing media is named there too and not answered.
+pub fn export_to_carry(project: nz.model.Project, folder: str, format: nz.interchange.Format, path: str, speech: Option<str>) -> (Exported, Vec<Carried>)
+    needs { Writing } fails { nz.model.Error } {
+    let ready = prepare(project, folder, path, speech, Wanted { format, probe: true, carry: true })?
+    write(ready, path, false, false)?
+    (ready.exported.clone(), ready.media.clone())
+}
+
+priv fn write(ready: Prepared, path: str, replace_timeline: bool, replace_captions: bool) needs { nz.engine.export.Writing } fails { nz.model.Error } {
+    nz.engine.export.write_text(ready.text, path, replace_timeline) catch { why => fail why.to_model().context("Cannot write $path") }
+    nz.engine.subtitles.write(ready.captions, replace_captions) catch { why => fail why.to_model() }
+}
+
+/// Which files that are there already an export may replace, as the user agreed to each.
+@derive(Copy, Eq, Show) pub struct Replacing { pub timeline: bool = false, pub captions: bool = false }
+
+/// Writes the project as `format` to `path`, which must end in its extension, and its captions beside it. A file that is there
+/// is replaced only as `replacing` says; otherwise OUTPUT_EXISTS names those that are there.
+pub fn export(project: nz.model.Project, folder: str, format: nz.interchange.Format, path: str, speech: Option<str>, replacing: Replacing) -> Exported
+    needs { Writing } fails { nz.model.Error } {
+    let ready = prepare(project, folder, path, speech, Wanted { format, probe: true, carry: false })?
+    if !ready.captions.is_empty() && nz.agent.one_file_only(path) {
+        fail nz.mcp.failed("FLATPAK_FOLDER: Flatpak lets Nuzky save only the file you named there, not the captions beside it. Save it in your Videos folder instead.")
+    }
+    let there: Vec<str> = []
+    if !replacing.timeline && nz.mcp.stands(path) { there.push(nz.mcp.file_name(path) ?? "") }
+    if !replacing.captions { for (captions, _) in ready.captions { if nz.mcp.stands(captions) { there.push(nz.mcp.file_name(captions) ?? "") } } }
+    if there.len() == 1 { fail nz.mcp.failed("OUTPUT_EXISTS: ${there[0]} already exists") }
+    if !there.is_empty() { fail nz.mcp.failed("OUTPUT_EXISTS: ${std.text.join(there, " and ")} already exist") }
+    write(ready, path, replacing.timeline, replacing.captions)?
+    ready.exported
+}
+
+priv struct Prepared {
+    exported: Exported
+    text: str
+    captions: Vec<(str, str)>
+    /// The files to copy into `MEDIA_DIR`, when the clips name them there.
+    media: Vec<Carried>
+}
+
+/// `probe` reads each file's sound channels and timecode, which only writing needs; `carry` names the media in `MEDIA_DIR`
+/// beside the timeline.
+priv fn prepare(project: nz.model.Project, folder: str, path: str, speech: Option<str>, wanted: Wanted) -> Prepared
+    needs { Reading } fails { nz.model.Error } {
+    let format = wanted.format
+    if nz.interchange.Format.of(path) != .Some(format) {
+        fail nz.mcp.failed("INVALID_ARGUMENTS: a ${name(format)} timeline is a .${format.extension()} file")
+    }
+    let left = Left { missing: nz.interchange.Tally.new(), kinds: nz.interchange.Tally.new() }
+    let neutral = neutral(project, folder, wanted, mut left)
+    let media = if wanted.carry { put_beside(mut neutral) } else { std.Vec.new<Carried>() }
+    if !neutral.tracks.any({ t => !t.clips.is_empty() }) {
+        fail nz.mcp.failed("NOTHING_TO_EXPORT: the timeline has no video, photo or sound clips; an editor gets only those")
+    }
+    let written = nz.interchange.write(neutral, format)?
+    let captions = nz.engine.subtitles.files(project, speech, path)
+    let Left { missing, kinds } = left
+    let left_out = missing.lines()
+    let rest = kinds.lines()
+    for line in written.unwritten { rest.push(line.clone()) }
+    rest.sort()
+    for line in rest { left_out.push(line.clone()) }
+    if project.has_timelines() { left_out.push(nz.mcp.templates.other_timelines(project)) }
+    let exported = Exported { path: path.clone(), captions: captions.map({ c => c.0.clone() }), left_out }
+    Prepared { exported, text: written.text, captions, media }
+}
+
+/// Has the clips of `timeline` name their files in `MEDIA_DIR`, each under a name of its own that is the same as an address and as
+/// a path, and answers the files that are there to copy.
+priv fn put_beside(mut timeline: nz.interchange.ImportedTimeline) -> Vec<Carried> needs { std.sys.Fs } {
+    let (names, taken) = (Map.new<str, str>(), Set.new<str>())
+    let carried: Vec<Carried> = []
+    for media in mut timeline.media {
+        let whole = nz.mcp.file_name(media.path) ?? ""
+        let dot = whole.rfind(".") ?? 0
+        let at = if dot > 0 { dot } else { whole.len() }
+        let (stem, ending) = (plain(whole[0..at].clone()), if dot > 0 { ".${plain(whole[at + 1..whole.len()].clone())}" } else { "" })
+        let (name, n) = ("$stem$ending", 1u64)
+        while !taken.insert(nz.unicode.to_lowercase(name)) {
+            n += 1
+            name = "$stem-$n$ending"
+        }
+        let (from, beside) = (media.path.clone(), "$MEDIA_DIR/$name")
+        if nz.mcp.is_file(from) { carried.push(Carried { from: from.clone(), name }) }
+        media.path = beside.clone()
+        names.insert(from, beside)
+    }
+    for track in mut timeline.tracks {
+        for clip in mut track.clips { if clip.path is .Some(path) && names.lookup(path) is .Some(beside) { clip.path = .Some(beside.clone()) } }
+    }
+    carried
+}
+
+priv fn plain(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let letter: u32 = c
+        if nz.unicode.char.is_alphanumeric(letter) || letter == '.' || letter == '_' || letter == '-' { out.push_char(c) } else { out.push("_") }
+    }
+    out
+}
+
+/// How the format is named to the person choosing it.
+pub fn name(format: nz.interchange.Format) -> str { match format { .Otio => "OpenTimelineIO", .Fcpxml => "Final Cut Pro XML", .Xmeml => "Premiere Pro XML" } }
+
+/// What does not come over: media missing from this computer, which the editor shows offline, apart.
+priv struct Left { missing: nz.interchange.Tally, kinds: nz.interchange.Tally }
+
+/// Where a voice is heard, by file and time: it is written as the whole sound of its file, so the background under it is not.
+priv struct Voice { asset_id: str, start_us: i64, end_us: i64 }
+
+priv fn voices(project: nz.model.Project) -> Vec<Voice> {
+    let all: Vec<Voice> = []
+    for track in project.tracks {
+        if track.muted { continue }
+        for clip in track.clips {
+            if clip.content is .Media(m) && m.stem is .Voice && m.volume > 0.0 {
+                all.push(Voice { asset_id: m.asset_id.clone(), start_us: clip.start_us, end_us: clip.end_us() })
+            }
+        }
+    }
+    all
+}
+
+/// The project as the neutral timeline the formats are written from.
+priv fn neutral(project: nz.model.Project, folder: str, wanted: Wanted, mut left: Left) -> nz.interchange.ImportedTimeline needs { Reading } {
+    let out = nz.interchange.ImportedTimeline {
+        name: project.name.clone(), fps: .Some(std.num.max(project.canvas.fps, 1).to_f64()), size: .Some((project.canvas.width, project.canvas.height)), tracks: [], media: [],
+    }
+    let used: Vec<nz.model.Asset> = []
+    let voices = voices(project)
+    for index in 0..project.tracks.len() {
+        let track = project.tracks[index]
+        if track.kind is .Text {
+            if !track.is_captions() { for _ in track.clips { left.kinds.add("Titles and texts") } }
+            continue
+        }
+        let clips: Vec<nz.interchange.MediaClip> = []
+        for clip in track.clips {
+            if !clip.effects.is_empty() { left.kinds.add("Effects") }
+            if clip.anim_in is .Some(_) || clip.anim_out is .Some(_) || clip.anim_loop is .Some(_) { left.kinds.add("Animations") }
+            let .Media(m) = clip.content else {
+                left.kinds.add(match clip.content { .Text(_) => "Titles and texts", .Adjustment(_) => "Adjustment layers", .Shape(_) => "Shapes", _ => "Motion graphics" })
+                continue
+            }
+            let .Some(asset) = project.asset(m.asset_id) else { continue }
+            if !(m.stem is .Full) {
+                left.kinds.add("The split of sound into voice and background, whole there")
+                let under = voices.any({ v => v.asset_id == m.asset_id && clip.start_us < v.end_us && v.start_us < clip.end_us() })
+                if m.stem is .Background && under { continue }
+            }
+            for what in unread(clip, m) { left.kinds.add(what) }
+            let framed = framing(m.transform) is .Some(_) || !clip.keyframes.is_empty()
+            if framed && !(asset.kind is .Audio) && track.kind is .Video { left.kinds.add("Framing, zooms and moves") }
+            let freeze = clip.is_freeze()
+            let sound = !freeze && (m.volume != 1.0 || m.fade_in_us > 0 || m.fade_out_us > 0)
+            if wanted.format is .Otio && sound && asset.has_audio { left.kinds.add("Volume and sound fades") }
+            clips.push(neutral_clip(clip, m, asset, nz.mcp.join(folder, asset.path), index == 0))
+            if !used.any({ a => a.id == asset.id }) { used.push(asset.to_owned()) }
+        }
+        out.tracks.push(nz.interchange.Track {
+            name: track.name.clone(), kind: if track.kind is .Audio { .Audio } else { .Video }, hidden: track.hidden, muted: track.muted, clips, texts: [],
+        })
+    }
+    for asset in used { out.media.push(neutral_media(asset, nz.mcp.join(folder, asset.path), wanted.probe, mut left)) }
+    out
+}
+
+/// What of the clip no other editor gets.
+priv fn unread(clip: nz.model.Clip, m: nz.model.MediaClip) -> Vec<str> {
+    let all: Vec<str> = []
+    let usual = std.Default.default<nz.model.Adjust>()
+    for (on, what) in [
+        (m.reverse, "Clips played backwards, played forwards there"), (!m.ramp.is_empty(), "Speed ramps, at their average speed"),
+        (m.adjust != usual || !(m.lut is .None) || !(m.log is .None), "Colour adjustments and LUTs"), (m.clean_voice, "Clean voice"),
+        (m.dereverb > 0.0, "Reduce echo"), (m.normalize, "Match loudness"), (m.leveler > 0.0, "Even out volume"),
+        (!(m.voice_effect.kind is .None), "Voice changer"), (m.equalizer != nz.model.Equalizer {}, "Equalizer"), (!(m.room.kind is .None), "Echo and rooms"),
+        (m.duck_db > 0.0, "Ducking under speech"), (!(m.mono is .Off), "Mono sound"), (!(m.background is .None), "Backgrounds behind the person"),
+        (m.eye_contact, "Eye contact"), (!(m.stabilize is .None), "Stabilization"), (m.enhance, "Enhance"), (!(m.chroma_key is .None), "Chroma key"),
+        (!(m.cutout is .None), "Cut out objects"), (m.shape is .Some(_), "Rounded corners, borders and shadows"),
+        (m.flip_horizontal || m.flip_vertical, "Flips"),
+    ] { if on { all.push(what.clone()) } }
+    all_shown(m.transform, mut all)
+    for key in clip.keyframes { all_shown(key.transform, mut all) }
+    all
+}
+
+priv fn all_shown(t: nz.model.Transform, mut all: Vec<str>) {
+    if !t.masks.list.is_empty() { all.push("Masks") }
+    if t.crop is .Some(_) { all.push("Cropping") }
+    if t.opacity < 1.0 { all.push("Opacity") }
+}
+
+@overflow(wrap)
+priv fn neutral_clip(clip: nz.model.Clip, m: nz.model.MediaClip, asset: nz.model.Asset, move path: str, main: bool) -> nz.interchange.MediaClip {
+    let freeze = clip.is_freeze()
+    let speed = if freeze { 0.0 } else { m.speed.to_f64() }
+    let keyframes: Vec<nz.interchange.Keyframe> = []
+    for k in clip.keyframes { keyframes.push(nz.interchange.Keyframe { at_us: k.t_us, transform: neutral_transform(k.transform) }) }
+    nz.interchange.MediaClip {
+        name: asset.name.clone(),
+        path: .Some(path),
+        source_in_us: m.source_in_us,
+        source_out_us: m.source_in_us + std.f64.round(clip.duration_us.to_f64() * speed).to_i64(),
+        start_us: clip.start_us,
+        duration_us: clip.duration_us,
+        speed,
+        volume: .Some(if freeze { 0.0 } else { m.volume }),
+        transform: framing(m.transform),
+        keyframes,
+        transition_in: if main && clip.transition_in is .Some(t) { .Some(neutral_transition(t)) } else { .None },
+        still: asset.kind is .Image,
+        media_size: if asset.kind is .Audio { .None } else { .Some((asset.width, asset.height)) },
+        fade_in_us: if freeze { 0 } else { m.fade_in_us },
+        fade_out_us: if freeze { 0 } else { m.fade_out_us },
+    }
+}
+
+/// A plugin's transition is told by its name; of Nuzky's own only two are the same everywhere.
+priv fn neutral_transition(t: nz.model.Transition) -> nz.interchange.Transition {
+    let own = nz.mcp.json.of(t.kind)
+    let name = if t.look is .Some(look) { look.name.clone() } else if own is .Text(said) { said.clone() } else { "" }
+    let kind: nz.interchange.TransitionKind = if t.look is .Some(_) { .Other } else {
+        match t.kind { .Dissolve => .Dissolve, .FadeBlack => .FadeBlack, _ => .Other }
+    }
+    nz.interchange.Transition { name, kind, before_us: t.duration_us / 2, after_us: t.duration_us - t.duration_us / 2 }
+}
+
+priv fn neutral_media(asset: nz.model.Asset, move path: str, probe: bool, mut left: Left) -> nz.interchange.Media needs { Reading } {
+    let here = nz.mcp.is_file(path)
+    if !here { left.missing.add("Missing media: ${asset.name}") }
+    let (channels, timecode_us): (u16, i64) = (if asset.has_audio && !(asset.kind is .Image) { 2 } else { 0 }, 0)
+    if probe && here {
+        match try nz.engine.media.editor_facts(path) {
+            .Ok(facts) => {
+                channels = facts.0
+                timecode_us = facts.1
+            }
+            .Err(why) => std.Log.warn("Reading $path for another editor: ${why.full()}")
+        }
+    }
+    nz.interchange.Media {
+        path,
+        name: asset.name.clone(),
+        duration_us: asset.duration_us,
+        fps: if asset.kind is .Video && asset.fps > 0.0 { .Some(asset.fps) } else { .None },
+        size: if asset.kind is .Audio { .None } else { .Some((asset.width, asset.height)) },
+        still: asset.kind is .Image,
+        channels: if asset.has_audio { channels } else { 0 },
+        timecode_us,
+    }
+}
+
+priv fn neutral_transform(t: nz.model.Transform) -> nz.interchange.Transform { nz.interchange.Transform { scale: t.scale, x: t.x, y: t.y, rotation: t.rotation } }
+
+/// Where the picture sits, unless it fills the frame as it does by default.
+priv fn framing(t: nz.model.Transform) -> Option<nz.interchange.Transform> {
+    if t.scale != 1.0 || t.x != 0.0 || t.y != 0.0 || t.rotation != 0.0 { .Some(neutral_transform(t)) } else { .None }
+}

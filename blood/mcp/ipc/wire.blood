@@ -1,0 +1,68 @@
+/// One JSON message a line.
+namespace nz.mcp.ipc.wire
+
+/// What a side has read and not yet used, so nothing after a line is lost.
+struct Reader {
+    socket: nz.mcp.ipc.Socket
+    unread: std.bytes.Bytes
+    at: u64
+}
+
+fn Reader.new(move socket: nz.mcp.ipc.Socket) -> Reader { Reader { socket: move socket, unread: std.bytes.Bytes.new(), at: 0 } }
+
+fn Reader.release(move r: Reader) needs { std.sys.Net } {
+    let Reader { socket, .. } = move r
+    nz.mcp.ipc.Socket.release(move socket)
+}
+
+/// How long a peer may take nothing of a message.
+const TAKES_WITHIN_NS: u64 = 3_000_000_000
+/// The agent's side waits for the app as long as it takes.
+const TAKES_WHENEVER_NS: u64 = 1_000_000_000_000_000
+
+fn send(socket: nz.mcp.ipc.Socket, message: str) needs { nz.mcp.ipc.Talking } fails { nz.model.Error } {
+    let line = encode(message)?
+    socket.write(line, TAKES_WITHIN_NS) catch { e => fail nz.mcp.io(e).context("IPC_CLOSED: writing message") }
+}
+
+/// The message as a line.
+fn encode(message: str) -> str fails { nz.model.Error } {
+    if message.len() + 1 > nz.mcp.limits.MAX_LINE_BYTES { fail nz.mcp.failed("RESULT_TOO_LARGE: IPC message exceeds transport limit") }
+    "$message\n"
+}
+
+/// The next line, with its end, of at most `limit` bytes; `deadline` is on the clock of `std.sys.Clock.now`.
+fn Reader.line(mut r: Reader, limit: u64, deadline: Option<u64>) -> Vec<u8> needs { nz.mcp.ipc.Talking } fails { nz.model.Error } {
+    let looked = r.at
+    loop {
+        if end_of_line(r.unread.view_of(), looked) is .Some(end) && end - r.at <= limit {
+            let line = r.unread.view_of()[r.at..end].to_vec()
+            r.at = end
+            if r.at == r.unread.len() {
+                r.unread.clear()
+                r.at = 0
+            }
+            break line
+        }
+        if r.unread.len() - r.at >= limit { fail nz.mcp.failed("PROTOCOL_MISMATCH: message exceeds line limit") }
+        looked = r.unread.len()
+        if deadline is .Some(end) && std.sys.Clock.now() >= end { fail nz.mcp.failed("IPC_UNTRUSTED: hello deadline exceeded") }
+        let read = r.socket.read(mut r.unread, deadline) catch { e => fail nz.mcp.io(e).context("IPC_UNTRUSTED: reading IPC message") }
+        if read == 0 { fail nz.mcp.failed("IPC_CLOSED: peer disconnected") }
+    }
+}
+
+priv fn end_of_line(bytes: [u8], from: u64) -> Option<u64> {
+    for i in from..bytes.len() { if bytes[i] == '\n' { return .Some(i + 1) } }
+    .None
+}
+
+fn Reader.receive<T: std.Json>(mut r: Reader, limit: u64, deadline: Option<u64>) -> T needs { nz.mcp.ipc.Talking } fails { nz.model.Error } {
+    decoded<T>(r.line(limit, deadline)?)?
+}
+
+/// The message in `line`, whose JSON has to be well formed also where the type does not look.
+fn decoded<T: std.Json>(line: [u8]) -> T fails { nz.model.Error } {
+    if nz.serde.syntax_error(line) is .Some(why) { fail nz.mcp.failed(why).context("PROTOCOL_MISMATCH: invalid message") }
+    std.json.decode_bytes<T>(line) catch { bad => fail nz.mcp.failed(nz.serde.explained(bad, line)).context("PROTOCOL_MISMATCH: invalid message") }
+}

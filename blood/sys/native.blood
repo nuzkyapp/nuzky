@@ -1,0 +1,110 @@
+namespace nz.sys
+
+/// The C functions the `Live` layers stand on. Only provided, beside a `Live` layer; nothing outside calls them.
+pub shareable extern service Sys {
+    fn bytes_len(held: Held) -> u64 = "nz_bytes_len"
+    fn bytes_take(held: Held, mut out: [u8]) = "nz_bytes_take"
+
+    fn vars_get(name: std.ffi.CStr) -> Option<Held> = "nz_vars_get"
+    fn vars_all() -> Option<Held> = "nz_vars_all"
+
+    fn notices_push(bytes: [u8]) -> i32 = "nz_notices_push"
+    fn notices_take() -> Option<Held> = "nz_notices_take"
+    fn notices_shown() -> i32 = "nz_notices_shown"
+    fn notices_show() = "nz_notices_show"
+
+    fn http_open(
+        method: std.ffi.CStr,
+        url: std.ffi.CStr,
+        headers: std.ffi.CStr,
+        pins: std.ffi.CStr,
+        proxy: std.ffi.CStr,
+        body: [u8],
+        form: i32,
+    ) -> Option<CallHandle> = "nz_http_open"
+    fn http_step(call: CallHandle, wait_ms: i32, mut state: CallState) = "nz_http_step"
+    fn http_take(call: CallHandle, mut out: [u8]) -> u64 = "nz_http_take"
+    fn http_head(call: CallHandle) -> Option<Held> = "nz_http_head"
+    fn http_error(call: CallHandle) -> Option<Held> = "nz_http_error"
+    fn http_close(call: CallHandle) -> i32 = "nz_http_close"
+    fn http_os_message(os_error: i32) -> Option<Held> = "nz_http_os_message"
+    fn http_url(base: std.ffi.CStr, relative: std.ffi.CStr, which: i32) -> Option<Held> = "nz_http_url"
+    fn lookup_start(host: std.ffi.CStr) -> Option<LookupHandle> = "nz_lookup_start"
+    fn lookup_wait(lookup: LookupHandle, wait_ms: i32) -> i32 = "nz_lookup_wait"
+    fn lookup_close(lookup: LookupHandle) -> Option<Held> = "nz_lookup_close"
+
+    fn keychain_add(service: [u8], account: [u8], secret: [u8]) -> i32 = "nz_keychain_add"
+    fn keychain_update(service: [u8], account: [u8], secret: [u8]) -> i32 = "nz_keychain_update"
+    fn keychain_get(service: [u8], account: [u8], mut status: i32) -> Option<Held> = "nz_keychain_get"
+    fn keychain_delete(service: [u8], account: [u8]) -> i32 = "nz_keychain_delete"
+    fn keychain_message(status: i32) -> Option<Held> = "nz_keychain_message"
+
+    fn machine_locale() -> Option<Held> = "nz_machine_locale"
+    fn machine_memory() -> u64 = "nz_machine_memory"
+    fn machine_threads() -> i32 = "nz_machine_threads"
+    fn machine_footprint(pid: i32) -> i64 = "nz_machine_footprint"
+    fn machine_free_bytes(path: std.ffi.CStr) -> i64 = "nz_machine_free_bytes"
+    fn machine_read_only(path: std.ffi.CStr) -> i32 = "nz_machine_read_only"
+    fn machine_real_path(path: std.ffi.CStr, mut error: i32) -> Option<Held> = "nz_machine_real_path"
+    fn machine_home() -> Option<Held> = "nz_machine_home"
+    fn machine_group(pid: i32) -> i32 = "nz_machine_group"
+    fn machine_parent() -> i32 = "nz_machine_parent"
+    fn machine_kill(pid: i32, signal: i32) -> i32 = "nz_machine_kill"
+    fn machine_ignore(signal: i32) = "nz_machine_ignore"
+    fn machine_verify_rs256(key: [u8], text: [u8], signature: [u8]) -> i32 = "nz_machine_verify_rs256"
+    fn digest_new() -> DigestHandle = "nz_digest_new"
+    fn digest_update(d: DigestHandle, bytes: [u8]) = "nz_digest_update"
+    fn digest_finish(d: DigestHandle, @ptr mut out: [u8]) = "nz_digest_finish"
+
+    fn traps_number() -> u64 = "nz_traps_number"
+    fn traps_watch(thread: u64) = "nz_traps_watch"
+    fn traps_said(thread: u64, mut out: [u8]) -> u64 = "nz_traps_said"
+    fn traps_joined(thread: u64) -> i32 = "nz_traps_joined"
+    fn traps_provoke(file: std.ffi.CStr) = "nz_traps_provoke"
+    fn traps_provoked() -> Option<Held> = "nz_traps_provoked"
+
+    fn fonts_register(path: [u8]) -> i32 = "nz_fonts_register"
+}
+
+/// Bytes the C layer made, until `bytes_of` takes them.
+@repr(transparent)
+@derive(Copy)
+struct Held { priv raw: u64 }
+
+@repr(transparent)
+@derive(Copy)
+struct CallHandle { priv raw: u64 }
+
+@repr(transparent)
+@derive(Copy)
+struct LookupHandle { priv raw: u64 }
+
+@repr(transparent)
+@derive(Copy)
+struct DigestHandle { priv raw: u64 }
+
+@repr(C)
+@derive(Copy)
+struct CallState {
+    sent: u64
+    held: u64
+    connected: i32
+    headed: i32
+    done: i32
+    result: i32
+    os_error: i32
+    status: i32
+}
+
+fn bytes_of(held: Option<Held>) -> Option<Vec<u8>> needs { Sys } {
+    let .Some(h) = held else { return .None }
+    let n = Sys.bytes_len(h)
+    let out = Vec.filled<u8>(n, 0)
+    Sys.bytes_take(h, mut out.slice_mut(0, n))
+    .Some(out)
+}
+
+fn text_of(held: Option<Held>) -> Option<str> needs { Sys } {
+    let .Some(bytes) = bytes_of(held) else { return .None }
+    .Some(std.text.from_utf8_lossy(bytes.view_of()))
+}

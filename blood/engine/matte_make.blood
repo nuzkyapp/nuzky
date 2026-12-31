@@ -1,0 +1,216 @@
+namespace nz.engine.matte
+
+/// Decoded before a run of chunks, so the model has seen the person before the first frame it keeps.
+priv const CONTEXT_US: i64 = 300_000
+/// The share of a frame a person covers at least: one an eighth as tall as the frame covers 1.3 %, and the specks the
+/// model sees in pictures without people came to 0.2 % at most.
+priv const PERSON_SHARE: f32 = 0.005
+
+/// The size of the mattes of a frame stored at `size`.
+fn matte_size(size: (u32, u32)) -> (u32, u32) { shrunk(size, LONG_SIDE) }
+
+/// `size` with its longer side at most `long`, and none under 2.
+fn shrunk(size: (u32, u32), long: u32) -> (u32, u32) {
+    let scale = std.f32.min(long.to_f32() / std.num.max(std.num.max(size.0, size.1), 1).to_f32(), 1.0)
+    (std.f32.max(std.f32.round(size.0.to_f32() * scale), 2.0).to_u32(), std.f32.max(std.f32.round(size.1.to_f32() * scale), 2.0).to_u32())
+}
+
+/// The upright size of a frame stored at `size`, and for each of its pixels the stored pixel it shows: the way the asset
+/// is shown, its rotation and then its mirroring, as `texture_uv` samples it.
+fn upright_pixels(size: (u32, u32), asset: nz.model.Asset) -> ((u32, u32), Vec<u32>) {
+    let (uw, uh) = if asset.rotation % 180 == 90 { (size.1, size.0) } else { size }
+    let shown = Vec.with_capacity<u32>(uw.to_u64() * uh.to_u64())
+    for y in 0..uh {
+        for x in 0..uw {
+            let at = nz.engine.gpu.texture_uv((x.to_f32() + 0.5) / uw.to_f32(), (y.to_f32() + 0.5) / uh.to_f32(), asset.rotation, asset.mirror)
+            let column = std.num.min((at[0] * size.0.to_f32()).to_u32(), size.0 - 1)
+            let row = std.num.min((at[1] * size.1.to_f32()).to_u32(), size.1 - 1)
+            shown.push(row * size.0 + column)
+        }
+    }
+    ((uw, uh), shown)
+}
+
+/// The pixels of an RGBA picture that `shown` names, one after another.
+fn gathered(rgba: [u8], shown: [u32]) -> Vec<u8> {
+    let out = std.Vec.zeroed_u8(shown.len() * 4)
+    for i in 0..shown.len() { std.bytes.store_u32_le(mut out.items, i * 4, std.bytes.load_u32_le(rgba, shown[i].to_u64() * 4)) }
+    out
+}
+
+/// The frame rate to expect a file's pictures at.
+fn rate_of(asset: nz.model.Asset) -> f64 { if asset.fps > 0.0 { std.f64.min(asset.fps, 240.0) } else { 30.0 } }
+
+/// Makes the `chunks` of `asset`'s matte that are not made yet, from the file itself, whose frames export shows. Other
+/// callers for the same file wait for this one. A failure of `progress` stops it and leaves no unfinished chunk. `segment`
+/// is the person model: the upright RGBA frames of a stretch of the file in order, with their size and whether the frame
+/// starts the stretch; the person's alpha, 0 to 1, in each pixel out.
+pub fn prepare(
+    cache_dir: str, asset: nz.model.Asset, chunks: [i64], segment: ([u8], (u32, u32), bool) -> Vec<f32> fails E, progress: (f32) -> () fails E,
+) needs { Making } fails { nz.engine.Error, E } {
+    let key = nz.engine.media.file_key(asset.path)
+    let lock = nz.engine.audio.lock_cache(nz.engine.files.join(folder(cache_dir), key), { p => progress(p)? })?
+    defer std.sys.Fs.close_quiet(move lock)
+    let todo: Vec<i64> = []
+    for chunk in chunks { if chunk >= 0 && !nz.engine.files.exists(chunk_path(cache_dir, key, chunk)) { todo.push(chunk) } }
+    if todo.is_empty() { return }
+    let decoder = nz.engine.media.VideoDecoder.open(asset.path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let mark = Nobody.until_seen(cache_dir, key)?
+    let runs = runs_of(todo)
+    let total: f64 = 0.0
+    for run in runs { total += (run.1 - run.0 + 1).to_f64() * CHUNK_US.to_f64() / 1e6 * rate_of(asset) }
+    total = if decoder.is_image() { 1.0 } else { std.f64.max(total, 1.0) }
+    let size = matte_size(decoder.source_size())
+    let done: f64 = 0.0
+    for run in runs {
+        let (first, last) = run
+        let writer = ChunkWriter { dir: cache_dir.clone(), key: key.clone(), size, current: first }
+        let stretch = Stretch.new(mut decoder, asset, size, first * CHUNK_US, (last + 1) * CHUNK_US)?
+        defer Stretch.close(move stretch)
+        while next_picture(mut stretch, mut decoder)? is .Some(picture) {
+            let person = segment(picture, stretch.upright, stretch.fresh)?
+            let alpha = stretch.alpha_of(person, mut mark)?
+            writer.add(stretch.t_us, alpha, last)?
+            done += 1.0
+            progress(std.f64.min(done / total, 1.0).to_f32())?
+            mark.unmark()
+        }
+        while writer.current <= last { writer.flush()? }
+        mark.unmark()
+    }
+}
+
+/// Makes the matte of the one frame `asset` shows at `at_us`, as the start of a run of chunks would, for a picture that
+/// cannot wait for them. A failure of `check`, asked at every frame, stops it.
+pub fn glance(
+    cache_dir: str, asset: nz.model.Asset, at_us: i64, segment: ([u8], (u32, u32), bool) -> Vec<f32> fails E, check: () -> () fails E,
+) needs { Making } fails { nz.engine.Error, E } {
+    let key = nz.engine.media.file_key(asset.path)
+    let path = glance_path(cache_dir, key, at_us)
+    std.sys.Fs.make_dir_all(folder(cache_dir)) catch { e => fail nz.engine.Error.from_io(e).within("CACHE_UNAVAILABLE: writing the person's outline") }
+    if nz.engine.files.exists(path) || nz.engine.files.exists(chunk_path(cache_dir, key, chunk_of(at_us))) { return }
+    let decoder = nz.engine.media.VideoDecoder.open(asset.path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let mark = Nobody.until_seen(cache_dir, key)?
+    let size = matte_size(decoder.source_size())
+    let last: Option<(i64, Vec<u8>)> = .None
+    let stretch = Stretch.new(mut decoder, asset, size, at_us, at_us + 1)?
+    defer Stretch.close(move stretch)
+    while next_picture(mut stretch, mut decoder)? is .Some(picture) {
+        let person = segment(picture, stretch.upright, stretch.fresh)?
+        last = .Some((stretch.t_us, stretch.alpha_of(person, mut mark)?))
+        check()?
+        mark.unmark()
+    }
+    let frames: Vec<Kept> = []
+    if last is .Some(seen) { frames.push(Kept { t_us: seen.0, png: encoded(seen.1, size) }) }
+    write_chunk(path, MAGIC, size, frames, []) catch { e => fail e.within("Writing the person's outline") }
+    mark.unmark()
+}
+
+/// The mark that nobody is in a file, which stands until a person is seen.
+priv struct Nobody { path: str, seen: bool = false }
+
+/// Runs `change` while no other thread writes or takes away such a mark: a glance and the work on a file's chunks do so at
+/// once.
+priv fn marking(change: () -> () fails E) needs { nz.engine.Kept } fails E {
+    let gate = nz.engine.kept { mut s => s.marking.share() }
+    defer std.sync.Shared.release_mutex(move gate)
+    std.sync.Shared.with_mutex(gate) { mut _ => change()? }
+}
+
+priv fn Nobody.until_seen(cache_dir: str, key: str) -> Nobody needs { Making } fails { nz.engine.Error } {
+    let path = nobody_path(cache_dir, key)
+    marking() {
+        if !looked_at(cache_dir, key) {
+            nz.engine.files.write(path, []) catch { e => fail nz.engine.Error.from_io(e).within("CACHE_UNAVAILABLE: writing the person's outline") }
+            remove_others(path)
+        }
+    }?
+    Nobody { path }
+}
+
+priv fn Nobody.look(mut n: Nobody, person: [f32]) needs { Making } {
+    if n.seen { return }
+    let count: u64 = 0
+    for p in person { if p > 0.5 { count += 1 } }
+    if count.to_f32() >= PERSON_SHARE * person.len().to_f32() {
+        n.seen = true
+        n.unmark()
+    }
+}
+
+/// Takes the mark away once a person was seen, also after a matte is written: until then other work on the file finds
+/// nothing made and marks it anew.
+priv fn Nobody.unmark(n: Nobody) needs { Making } { if n.seen { marking() { nz.engine.files.discard(n.path) } } }
+
+/// The frames of a file shown from `start` to `end` in turn, after those just before, which only show the model the
+/// person.
+priv linear struct Stretch {
+    start: i64,
+    end: i64,
+    size: (u32, u32),
+    upright: (u32, u32),
+    /// The stored pixel of each upright one.
+    shown: Vec<u32>,
+    /// The frame waiting to be looked at. A decoder shows the last of frames at one time, and the last frame before the
+    /// start is the one shown at it, so a later frame at the same time, or before the context, takes its place.
+    pending: Option<nz.engine.media.Picture> = .None,
+    /// Of the frame given last, and whether it was the first.
+    t_us: i64 = 0,
+    fresh: bool = true,
+    given: bool = false,
+    ended: bool = false,
+}
+
+priv fn Stretch.new(mut decoder: nz.engine.media.VideoDecoder, asset: nz.model.Asset, size: (u32, u32), start: i64, end: i64) -> Stretch needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let (upright, shown) = upright_pixels(size, asset)
+    if !decoder.is_image() { decoder.seek(std.num.max(start - CONTEXT_US, 0))? }
+    Stretch { start, end, size, upright, shown }
+}
+
+priv fn Stretch.close(move s: Stretch) needs { nz.ff.Ff } {
+    let Stretch { pending, .. } = move s
+    nz.engine.media.drop_picture(move pending)
+}
+
+/// The next upright picture, whose time is `t_us`; none past the end.
+/// A frame stamped before the one waiting is never shown.
+priv fn next_picture(mut s: Stretch, mut decoder: nz.engine.media.VideoDecoder) -> Option<Vec<u8>> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    if s.given && s.pending is .Some(p) && p.t_us >= s.end { s.ended = true }
+    while !s.ended {
+        let next: Option<nz.engine.media.Picture> = if decoder.is_image() && s.pending is .Some(_) { .None } else { decoder.next_frame()? }
+        let waiting: Option<i64> = if s.pending is .Some(p) { .Some(p.t_us) } else { .None }
+        let coming: Option<i64> = if next is .Some(p) { .Some(p.t_us) } else { .None }
+        if waiting is .Some(w) && coming is .Some(t) {
+            if t < w {
+                nz.engine.media.drop_picture(move next)
+                continue
+            }
+            if t == w || t < s.start - CONTEXT_US {
+                nz.engine.media.drop_picture(std.mem.replace(mut s.pending, move next))
+                continue
+            }
+        }
+        if waiting is .None && coming is .None { s.ended = true }
+        if move std.mem.replace(mut s.pending, move next) is .Some(picture) {
+            defer nz.engine.media.Picture.close(move picture)
+            let small = decoder.convert(picture, s.size.0, s.size.1)?
+            s.t_us = picture.t_us
+            s.fresh = !s.given
+            s.given = true
+            return .Some(gathered(small.image.data, s.shown))
+        }
+    }
+    .None
+}
+
+/// The person of the picture given last as the file stores it, told to `mark`.
+priv fn Stretch.alpha_of(s: Stretch, person: [f32], mut mark: Nobody) -> Vec<u8> needs { Making } fails { nz.engine.Error } {
+    if person.len() != s.shown.len() { fail nz.engine.Error.new("The person model gave ${person.len()} pixels") }
+    mark.look(person)
+    let alpha = std.Vec.zeroed_u8(person.len())
+    for i in 0..person.len() { alpha[s.shown[i].to_u64()] = std.f32.clamp(std.f32.round(person[i] * 255.0), 0.0, 255.0).to_u8() }
+    alpha
+}

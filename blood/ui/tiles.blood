@@ -1,0 +1,171 @@
+/// Pictures of tiles drawn by the renderer the export uses: a transition, an effect or a caption style as clicking the tile
+/// would leave the project, still, and playing while the tile is pointed at. A screen says what a tile shows:
+///
+///     let shows = nz.ui.tiles.edits([cmd], at_us, from_us, until_us)
+///     nz.ui.tiles.picture(e, mut u, "transition/spin", shows, w, u.pointed())
+///
+/// The name of a picture names everything it shows, the project's revision included, so an edit asks for new ones. While they
+/// are drawn a tile keeps the one it had.
+namespace nz.ui.tiles
+
+pub struct State {
+    /// The last picture each tile got, by the tile.
+    ready: Map<str, str> = Map.new()
+    waiting: Vec<str> = []
+    drawing: bool = false
+    /// Edits still come: pictures that only replace others wait until they rest.
+    restless: bool = false
+    rests: u64 = 0
+    /// Where the playhead rests, so tiles that show the picture there are not drawn again on every frame it passes.
+    pub at_us: i64 = 0
+    still: u64 = 0
+    playing: bool = false
+    next: Option<str> = .None
+    /// Jobs that ended and plugins that changed can change a picture without an edit.
+    changes: u64 = 0
+}
+
+pub enum Msg { Rested { serial: u64 }, Still { serial: u64 }, Drawn { names: Vec<str> }, Play { name: str }, Played { name: str } }
+
+priv fn me(move m: Msg) -> nz.ui.Msg { .To(.Tiles(m)) }
+
+priv const REST_MS: u64 = 300
+/// How long a tile is pointed at before its motion is drawn, so sweeping over tiles draws none of them.
+priv const MOTION_DELAY_MS: u64 = 150
+
+/// The canvas's width over its height, the shape of every tile's picture.
+pub fn ratio(e: nz.ui.Editor) -> f32 { if e.snap is .Some(s) { s.project.canvas.width.to_f32() / std.num.max<u32>(s.project.canvas.height, 1).to_f32() } else { 9.0 / 16.0 } }
+
+/// The least width of a tile that shows the project: one column more for `dense` ones, whose whole frame changes.
+pub fn least(e: nz.ui.Editor, dense: bool = false) -> f32 { (if ratio(e) > 1.25 { 180.0 } else { 112.0 }) * (if dense { 0.66 } else { 1.0 }) }
+
+/// The project with `cmds` applied at `at_us`, playing from `from_us` to `until_us`.
+pub fn edits(move cmds: Vec<nz.model.edit.EditCmd>, at_us: i64, from_us: i64, until_us: i64) -> nz.app.tiles.TileScene { .Edits { cmds, at_us, from_us, until_us } }
+
+/// The width in pixels a tile `w` points wide is drawn at: twice as fine as it shows, in steps of 16, so a small resize does
+/// not draw it again.
+priv fn pixels(w: f32) -> u32 { std.num.max<u32>(64, std.f32.ceil(w * 2.0 / 16.0).to_u32() * 16) }
+
+/// Draws what a tile shows, `w` wide in the canvas's shape. `tile` names it among all tiles of the window.
+pub fn picture(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, tile: str, shows: nz.app.tiles.TileScene, w: f32, plays: bool) {
+    show(e, mut u, tile, name_of(e, tile, shows, w), w, plays)
+}
+
+/// The same by the picture's name (`name_of`), for a tile whose scene is slow to say.
+pub fn show(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, tile: str, name: str, w: f32, plays: bool) {
+    let h = w / ratio(e)
+    let old = e.screens.tiles.ready.lookup(tile)
+    if u.has_picture(name) || old is .None { u.film("shown", name, w, h, plays); return }
+    u.want(name)
+    u.picture("shown", old ?? name, w, h)
+}
+
+/// The name of the picture of what a tile shows, `w` wide.
+pub fn name_of(e: nz.ui.Editor, tile: str, shows: nz.app.tiles.TileScene, w: f32) -> str { "tile:$tile|${state(e)}|${std.json.encode(nz.app.tiles.TileRequest { scene: shows.clone(), width: pixels(w) })}" }
+
+/// Names the state of the project and of all else that can change a tile's picture.
+pub fn state(e: nz.ui.Editor) -> str {
+    let (epoch, revision) = if e.snap is .Some(s) { (s.session_epoch.clone(), s.revision) } else { ("", 0u64) }
+    "$epoch ${revision} ${e.screens.tiles.changes}"
+}
+
+/// The tile a picture is of, and its request.
+priv fn parts(name: str) -> (str, str) {
+    let bar = name.find("|") catch { std.NotFound { .. } => return ("", "") }
+    let rest = "${name[bar + 1..name.len()]}"
+    let second = rest.find("|") catch { std.NotFound { .. } => return ("", "") }
+    ("${name[5..bar]}", "${rest[second + 1..rest.len()]}")
+}
+
+pub fn wanted(mut e: nz.ui.Editor, picture: str) { if picture.starts_with("tile:") { e.screens.tiles.waiting.push(picture.clone()) } }
+
+pub fn gathered(mut e: nz.ui.Editor) { pump(mut e) }
+
+/// Asks for every still a tile wants in one request, one request at a time, so of edits made meanwhile only the latest state is
+/// drawn.
+priv fn pump(mut e: nz.ui.Editor) {
+    if e.screens.tiles.drawing || e.screens.tiles.waiting.is_empty() { return }
+    let names: Vec<str> = []
+    let requests: Vec<nz.serde.Value> = []
+    let later: Vec<str> = []
+    for n in std.mem.take(mut e.screens.tiles.waiting) {
+        if !e.pictures.is_wanted(n) { e.pictures.unask(n); continue }
+        let (tile, request) = parts(n)
+        if e.screens.tiles.restless && e.screens.tiles.ready.contains(tile) { later.push(n.clone()); continue }
+        names.push(n.clone())
+        requests.push(nz.serde.parse(std.bytes.of_str(request)) catch { std.json.Bad { .. } => nz.serde.Value.Null })
+    }
+    e.screens.tiles.waiting = move later
+    if names.is_empty() { return }
+    e.screens.tiles.drawing = true
+    e.ask_for(.TileFrames { requests, expected_epoch: e.epoch() }, me(.Drawn { names }))
+}
+
+/// A film is drawn once a tile stayed under the pointer for a moment, one at a time; those passed over are not.
+pub fn wanted_film(mut e: nz.ui.Editor, film: str) { if film.starts_with("tile:") { e.cmds.after(MOTION_DELAY_MS, me(.Play { name: film.clone() })) } }
+
+priv fn play(mut e: nz.ui.Editor, name: str) {
+    if !e.pictures.is_played(name) { return }
+    if e.screens.tiles.playing { e.screens.tiles.next = .Some(name.clone()); return }
+    let (_, asked) = parts(name)
+    let request = std.json.decode<nz.app.tiles.TileRequest>(asked) catch { std.json.Bad { .. } => return }
+    e.screens.tiles.playing = true
+    e.ask_for(.TileMotion { request, expected_epoch: e.epoch() }, me(.Played { name: name.clone() }))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Rested { serial } => if serial == e.screens.tiles.rests { e.screens.tiles.restless = false; pump(mut e) }
+        .Still { serial } => if serial == e.screens.tiles.still && !e.playing { e.screens.tiles.at_us = e.time_us }
+        .Play { name } => play(mut e, name)
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Drawn { names } => {
+            let frames: Vec<Option<nz.app.api.TilePicture>> = if move answer is .TileFrames(all) { all } else { [] }
+            let i: u64 = 0
+            for f in move frames {
+                if i >= names.len() { break }
+                match move f {
+                    .Some(tile) => {
+                        let (tile_of, _) = parts(names[i])
+                        e.screens.tiles.ready.insert(tile_of, names[i].clone())
+                        e.pictures.give(names[i], .Some(tile.picture))
+                    }
+                    .None => { let _ = e.screens.tiles.ready.remove(parts(names[i]).0); e.pictures.give(names[i], .None) }
+                }
+                i += 1
+            }
+            for k in i..names.len() { e.pictures.give(names[k], .None) }
+            e.screens.tiles.drawing = false
+            pump(mut e)
+        }
+        .Played { name } => {
+            if move answer is .TileMotion(.Some(film)) { if film.frames > 1 { e.pictures.give_film(name, move film) } }
+            e.screens.tiles.playing = false
+            if std.mem.take(mut e.screens.tiles.next) is .Some(then) { play(mut e, then) }
+        }
+        _ => ()
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened => { let changes = e.screens.tiles.changes; e.screens.tiles = State { changes, at_us: e.time_us, rests: e.screens.tiles.rests + 1, still: e.screens.tiles.still + 1 } }
+        .Revised => {
+            e.screens.tiles.restless = true
+            e.screens.tiles.rests += 1
+            e.cmds.after(REST_MS, me(.Rested { serial: e.screens.tiles.rests }))
+        }
+        .Moved | .Played | .Paused => {
+            e.screens.tiles.still += 1
+            if !e.playing { e.cmds.after(REST_MS, me(.Still { serial: e.screens.tiles.still })) }
+        }
+        .Job(j) => if j.status != "running" { e.screens.tiles.changes += 1 }
+        .Event(what) => if what is .PluginsChanged { e.screens.tiles.changes += 1 }
+        _ => ()
+    }
+}

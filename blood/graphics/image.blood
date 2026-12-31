@@ -1,0 +1,209 @@
+/// The pictures image nodes show, decoded once per file version, upright and at the file's own resolution up to a bound,
+/// with halved copies for drawing them small without shimmer.
+namespace nz.graphics.image
+
+/// The most pixels the pictures of one scene are decoded with together; more are scaled down by one factor, the same
+/// in the preview and the export. With the halved copies, whose sides round up, that is under 82 MiB a scene, so three
+/// scenes drawn together fit the cache.
+priv const SCENE_PIXELS: f64 = 15728640.0
+/// The decoded pictures kept at once, their halved copies included: the ones drawn longest ago go first.
+priv const MAX_CACHE_BYTES: u64 = 256 * 1024 * 1024
+/// The pictures one scene shows at most.
+pub const MAX_PICTURES: u64 = 8
+priv const MAX_FAILED: u64 = 1024
+/// Halved copies stop at this long side.
+priv const MIN_LEVEL_SIDE: u32 = 32
+
+/// A decoded picture in premultiplied alpha, then each half the size of the one before. `id` names no other one.
+pub struct Picture { pub id: u64, pub levels: Vec<nz.skia.Pixmap> }
+
+priv fn Picture.bytes(p: Picture) -> u64 {
+    let out: u64 = 0
+    for level in p.levels { out += level.data.len() }
+    out
+}
+
+/// A picture under the id of its asset.
+pub linear struct Loaded { pub id: str, pub picture: std.sync.Shared<Picture> }
+
+fn Loaded.close(move l: Loaded) {
+    let Loaded { picture, .. } = move l
+    std.sync.Shared.release(move picture)
+}
+
+priv linear struct Held { version: str, side: u32, used: u64, bytes: u64, picture: std.sync.Shared<Picture> }
+
+/// The pictures decoded so far, by file version and decoded long side.
+linear struct Cache {
+    held: Vec<Held>
+    bytes: u64
+    clock: u64
+    /// The file versions that cannot be decoded, so such a file is not read every frame and its graphic can say so.
+    failed: Set<str>
+}
+
+fn Cache.new() -> Cache { Cache { held: std.Vec.new_linear<Held>(), bytes: 0, clock: 0, failed: Set.new() } }
+
+fn Cache.close(move c: Cache) {
+    let Cache { held, .. } = move c
+    std.Vec.drain_with(move held) { move h => release(move h) }
+}
+
+priv fn release(move h: Held) {
+    let Held { picture, .. } = move h
+    std.sync.Shared.release(move picture)
+}
+
+@derive(Copy) priv enum Known { Decoded(u64), Failed, Unknown }
+
+priv fn Cache.look(mut c: Cache, version: str, side: u32) -> Known {
+    c.clock += 1
+    let now = c.clock
+    if c.held.find_index({ h => h.side == side && h.version == version }) is .Some(i) {
+        c.held[i].used = now
+        return .Decoded(i)
+    }
+    if c.failed.contains(version) { .Failed } else { .Unknown }
+}
+
+priv fn Cache.keep(mut c: Cache, version: str, side: u32, move picture: std.sync.Shared<Picture>, bytes: u64) {
+    if move c.take({ h => h.side == side && h.version == version }) is .Some(before) { release(move before) }
+    let used = c.clock
+    c.bytes += bytes
+    c.held.push_linear(move Held { version: version.clone(), side, used, bytes, picture: move picture })
+    while c.bytes > MAX_CACHE_BYTES && c.held.len_linear() > 1 {
+        let oldest: u64 = std.u64.MAX
+        for i in 0..c.held.len_linear() - 1 { oldest = std.num.min(oldest, c.held.view_linear()[i].used) }
+        let last = c.held.len_linear() - 1
+        let at: u64 = 0
+        while at < last && c.held.view_linear()[at].used != oldest { at += 1 }
+        if move c.take_at(at) is .Some(gone) { release(move gone) }
+    }
+}
+
+priv fn Cache.take(mut c: Cache, which: Held -> bool) -> Option<Held> {
+    let at = c.held.find_index(which)?
+    c.take_at(at)
+}
+
+priv fn Cache.take_at(mut c: Cache, at: u64) -> Option<Held> {
+    let taken = std.Vec.try_remove(mut c.held, at)
+    if taken is .Some(h) { c.bytes -= h.bytes }
+    move taken
+}
+
+/// The upright size of each picture `scene` shows, or why it cannot show it.
+pub fn sizes(project: nz.model.Project, scene: nz.serde.Value) -> nz.serde.Sorted<nz.graphics.layout.ImageSize> {
+    let out = nz.serde.Sorted.new<nz.graphics.layout.ImageSize>()
+    for id in nz.model.scene.images(scene) { out.insert(id.clone(), size_of(project, id)) }
+    out
+}
+
+priv fn size_of(project: nz.model.Project, id: str) -> nz.graphics.layout.ImageSize {
+    let .Some(a) = project.asset(id) else { return .Fault("assetId \"$id\" names no media of the project") }
+    if !(a.kind is .Image) {
+        let kind = if a.kind is .Audio { "sound" } else { "video" }
+        return .Fault("assetId \"$id\" is a $kind; an image node shows a picture, and a video goes over the footage with addPictureInPicture or addOverlay")
+    }
+    if a.width == 0 || a.height == 0 { return .Fault("the size of picture \"$id\" is unknown") }
+    .Pixels(a.width, a.height)
+}
+
+/// The file version of each picture `scene` shows, by asset id: what its drawn frames depend on.
+pub fn versions(project: nz.model.Project, scene: nz.serde.Value) -> nz.serde.Sorted<str> needs { nz.graphics.Pictures } {
+    let out = nz.serde.Sorted.new<str>()
+    for id in nz.model.scene.images(scene) {
+        let .Some(a) = project.asset(id) else { continue }
+        if a.kind is .Image { out.insert(id.clone(), nz.graphics.Pictures.file_key(a.path)) }
+    }
+    out
+}
+
+/// The pictures of `versions` that can be drawn now; a missing or broken file is left out.
+fn load_all(cache: std.sync.Shared<std.sync.Mutex<Cache>>, project: nz.model.Project, versions: nz.serde.Sorted<str>) -> Vec<Loaded> needs { nz.graphics.Pictures } {
+    let out = std.Vec.new_linear<Loaded>()
+    let pixels = 0.0
+    for id in versions.keys { if project.asset(id) is .Some(a) { pixels += a.width.to_f64() * a.height.to_f64() } }
+    let k = std.f64.min(std.f64.sqrt(SCENE_PIXELS / std.f64.max(pixels, 1.0)), 1.0)
+    for i in 0..versions.len() {
+        let .Some(asset) = project.asset(versions.keys[i]) else { continue }
+        let side = std.num.max(std.f64.floor(std.num.max(asset.width, asset.height).to_f64() * k).to_u32(), 1)
+        if move load(cache, asset, versions.values[i], side) is .Some(picture) {
+            out.push_linear(move Loaded { id: versions.keys[i].clone(), picture: move picture })
+        }
+    }
+    move out
+}
+
+/// Whether the file version `key` could not be decoded when a graphic last drew it.
+fn Cache.unreadable(c: Cache, key: str) -> bool { c.failed.contains(key) }
+
+priv fn load(cache: std.sync.Shared<std.sync.Mutex<Cache>>, asset: nz.model.Asset, version: str, side: u32) -> Option<std.sync.Shared<Picture>> needs { nz.graphics.Pictures } {
+    let broken = false
+    let found: Option<std.sync.Shared<Picture>> = cache.with_mutex() { mut c =>
+        match c.look(version, side) {
+            .Decoded(i) => .Some(c.held.view_linear()[i].picture.share())
+            .Failed => { broken = true; .None }
+            .Unknown => .None
+        }
+    }
+    if move found is .Some(picture) { return .Some(move picture) }
+    if broken { return .None }
+    let .Some(picture) = decode(asset, side) else {
+        cache.with_mutex() { mut c => c.fail_on(version) }
+        return .None
+    }
+    let bytes = picture.bytes()
+    let shared = std.sync.Shared.new(move picture)
+    cache.with_mutex() { mut c => c.keep(version, side, shared.share(), bytes) }
+    .Some(move shared)
+}
+
+priv fn Cache.fail_on(mut c: Cache, version: str) {
+    if c.failed.len() >= MAX_FAILED { c.failed.clear() }
+    let _ = c.failed.insert(version.clone())
+}
+
+priv fn decode(asset: nz.model.Asset, side: u32) -> Option<Picture> needs { nz.graphics.Pictures } {
+    let image = nz.graphics.Pictures.decode(asset, side)?
+    let nz.gpu.Image { width, height, data, .. } = move image
+    premultiply(mut data)
+    let levels: Vec<nz.skia.Pixmap> = [nz.skia.Pixmap.from_vec(move data, nz.skia.IntSize.from_wh(width, height)?)?]
+    while true {
+        let last = levels[levels.len() - 1]
+        if std.num.max(last.width, last.height) / 2 < MIN_LEVEL_SIDE { break }
+        let half = halve(last)
+        levels.push(half)
+    }
+    .Some(Picture { id: std.sync.next_unique_id(), levels })
+}
+
+priv fn premultiply(mut data: Vec<u8>) {
+    for i in 0..data.len() / 4 {
+        let a = data[i * 4 + 3].to_u32()
+        if a == 255 { continue }
+        for c in 0..3u64 { data[i * 4 + c] = ((data[i * 4 + c].to_u32() * a + 127) / 255).to_u8() }
+    }
+}
+
+/// `p` at half its size, each pixel the average of the four under it, as premultiplied colour averages without dark
+/// edges.
+priv fn halve(p: nz.skia.Pixmap) -> nz.skia.Pixmap {
+    let (sw, sh) = (p.width.to_u64(), p.height.to_u64())
+    let (w, h) = ((sw + 1) / 2, (sh + 1) / 2)
+    let out = Vec.filled<u8>(w * h * 4, 0)
+    for y in 0..h {
+        let rows = std.num.min(2 * y + 2, sh) - 2 * y
+        for x in 0..w {
+            let columns = std.num.min(2 * x + 2, sw) - 2 * x
+            let n = (rows * columns).to_u32()
+            let from = (2 * y * sw + 2 * x) * 4
+            for c in 0..4u64 {
+                let sum: u32 = 0
+                for sy in 0..rows { for sx in 0..columns { sum += p.data[from + (sy * sw + sx) * 4 + c].to_u32() } }
+                out[(y * w + x) * 4 + c] = ((sum + n / 2) / n).to_u8()
+            }
+        }
+    }
+    nz.skia.Pixmap { width: w.to_u32(), height: h.to_u32(), data: out }
+}

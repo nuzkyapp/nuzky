@@ -1,0 +1,63 @@
+namespace nz.session
+
+priv fn wav(path: str, seconds: u32) needs { std.sys.Fs } fails { std.sys.IoError, nz.model.Error } {
+    let data = seconds * 96_000
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("RIFF")
+    bytes.push_u32_le(36 + data)
+    bytes.push_str("WAVEfmt ")
+    bytes.push_u32_le(16)
+    for v in [1u16, 1] { bytes.push_u16_le(v) }
+    for v in [48_000u32, 96_000] { bytes.push_u32_le(v) }
+    for v in [2u16, 16] { bytes.push_u16_le(v) }
+    bytes.push_str("data")
+    bytes.push_u32_le(data)
+    bytes.resize(bytes.len() + data.to_u64(), 0)
+    nz.session.files.make_folder_of(path)?
+    std.sys.Fs.write(path, std.bytes.Bytes.into_vec(move bytes))?
+}
+
+priv fn sound(id: str, path: str, duration_us: i64) -> nz.model.Asset {
+    nz.model.Asset {
+        id: id.clone(), name: (nz.session.files.file_name(path) ?? "").to_owned(), path: path.clone(), kind: .Audio, duration_us,
+        has_audio: true, ..std.Default.default<nz.model.Asset>()
+    }
+}
+
+priv fn heard(path: str, id: str) -> Result<nz.model.Asset, nz.model.Error> needs { std.sys.Fs, nz.sys.Machine } {
+    let bytes = std.sys.Fs.read(path) ?? []
+    if bytes.len() < 44 || std.text.from_utf8_lossy(bytes.view_of()[0..4]) != "RIFF" { return .Err(nz.model.Error.new("no media")) }
+    .Ok(sound(id, nz.sys.Machine.real_path(path) ?? path.clone(), (bytes.len() - 44).to_i64() * 1_000_000 / 96_000))
+}
+
+test "a renamed folder is found for the other missing media that fit" {
+    provide {
+        nz.sys.Live, std.sys.SystemEnv, std.Log.Null, RandomIds, nz.model.edit.Drawing.None, Kept.Over(Memory.new())
+    } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-relink")?
+        defer temp.close_quiet()
+        let dir = nz.sys.Machine.real_path(temp.path())?
+        let (old, new) = ("$dir/Trip", "$dir/Trip 2024")
+        let project = nz.model.Project.new("trip")
+        let files = ["day 1/a.wav", "day 2/b.wav", "day 2/short.wav", "elsewhere.wav", "day 3/a.wav"]
+        let _ = project.apply(nz.model.edit.EditCmd.AddAssets { assets: [sound(f, "$old/$f", 2_000_000) for f in files] })?
+        for f in files { let _ = project.apply(nz.model.edit.EditCmd.AddClip { asset_id: f.clone(), start_us: .Some(0), track_id: .None })? }
+        std.test.assert_eq("missing", missing(project), files.to_vec())
+        wav("$new/day 1/a.wav", 2)?
+        wav("$new/day 2/b.wav", 3)?
+        wav("$new/day 2/short.wav", 1)?
+        wav("$new/day 1/elsewhere.wav", 2)?
+
+        let found = relink(project, "day 1/a.wav", "$new/day 1/a.wav", { path, id => heard(path, id) })?
+        std.test.assert_eq("found", [a.id.clone() for a in found], ["day 1/a.wav", "day 2/b.wav", "elsewhere.wav"])
+        std.test.assert_eq("under the renamed folder", (found[1].path.clone(), found[1].duration_us), ("$new/day 2/b.wav", 3_000_000))
+        std.test.assert_eq("beside the picked file", found[2].path, "$new/day 1/elsewhere.wav")
+        let _ = project.apply(nz.model.edit.EditCmd.RelinkAssets { assets: found })?
+        validate(project)?
+
+        let short = try relink(project, "day 2/short.wav", "$new/day 2/short.wav", { path, id => heard(path, id) })
+        std.test.assert_eq("too short", short.err(), .Some(nz.model.Error.new("short.wav is 1.0 s and the clips of short.wav need 2.0 s of it")))
+        let linked = try relink(project, "day 2/b.wav", "$new/day 2/b.wav", { path, id => heard(path, id) })
+        std.test.assert_eq("there already", linked.err(), .Some(nz.model.Error.new("b.wav is not missing")))
+    }
+}

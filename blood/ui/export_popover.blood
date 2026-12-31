@@ -1,0 +1,102 @@
+/// What the capsule of an export opens: each export that runs, with its Cancel, and the one that finished last, with Show in
+/// folder and Open.
+namespace nz.ui.export_popover
+
+pub const PLACE: nz.ui.Place = .Over
+
+pub struct State { keyboard: bool = false }
+
+pub enum Msg { Open { open: bool }, Play { path: str } }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.ExportPopover(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.exports.popover && e.start is .Ready }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Open { open } => { e.exports.popover = open; e.screens.export_popover.keyboard = e.by_keyboard; if !open { e.hand_keyboard("export-capsule") } }
+        .Play { path } => e.ask_app(.OpenExport { path: path.clone() }, me(.Play { path }))
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Play { .. } = about else { return }
+    if answer is .Failed { message } { e.error(message) }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let running = e.running_exports()
+    u.popover("export-popover", "Export", "export-capsule", me(.Open { open: false }), nz.ui.kit.PopoverSpec { w: 400.0, radius: 14.0, pad: nz.ui.kit.Edges {}, end: true, gap: 8.0, solid: true, focus: if e.screens.export_popover.keyboard { "export-itself" } else { "" } }) { mut u =>
+        u.stop("export-itself", "Export", nz.ui.kit.Spot { x: 0.0, y: 0.0, w: 1.0, h: 1.0 }, nz.ui.kit.Hit<nz.ui.Msg> { bare: true, ring: -20.0 }, 0.0, .Do(.Nothing)) { _ => .None }
+        for j in running { going(e, mut u, j) }
+        if e.exports.last is .Some(x) {
+            if !running.is_empty() { u.shape("between", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07)) }
+            finished(e, mut u, x)
+        }
+    }
+}
+
+priv fn thumb(mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: Option<str>) { nz.ui.export_picture.draw_in(mut u, name, 64.0, 36.0, 6.0) { mut u => u.icon(nz.ui.icons.FILM, size: 15.0, ink: nz.ui.kit.MUTED) } }
+
+/// "1080p · 30 fps · Exports".
+priv fn facts(e: nz.ui.Editor, x: nz.ui.Export) -> str {
+    let out: Vec<str> = []
+    if x.w > 0 {
+        if x.fps > 0.0 { out.push("${std.num.min(x.w, x.h)}p"); out.push("${nz.ui.numbers.short(x.fps, 2)} fps") } else { out.push("${x.w} × ${x.h}") }
+    } else {
+        let dot = x.name.rfind(".") catch { std.NotFound { .. } => x.name.len() }
+        out.push(std.text.upper(if dot < x.name.len() { "${x.name[dot + 1..x.name.len()]}" } else { x.name.clone() }))
+    }
+    if x.folder != "" { let (name, _) = nz.ui.export_folder.label(e, x.folder); out.push(name) }
+    std.text.join(out, " · ")
+}
+
+priv fn going(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, j: nz.app.api.JobEvent) {
+    let x = nz.ui.export_capsule.started_of(e, j)
+    let percent = "${nz.ui.time.round(j.progress.to_f64() * 100.0)}%"
+    u.col("going-${j.id}", w: .Fill, gap: 10.0, pad: nz.ui.kit.pad(16.0, 16.0)) { mut u =>
+        u.row("head", w: .Fill, gap: 12.0, align: .Center) { mut u =>
+            thumb(mut u, x.image)
+            u.col("named", w: .Fill, gap: 2.0) { mut u =>
+                u.label(x.name, weight: .Semibold, fit: .Cut)
+                u.tip(x.path)
+                u.label(facts(e, x), size: 12.0, tabular: true, ink: nz.ui.kit.MUTED, fit: .Cut)
+            }
+            u.button("cancel-${j.id}", "Cancel", .Do(.Ask { request: Box.new(nz.app.api.Request.CancelJob { id: j.id.clone() }) }), pill: true, h: 28.0, size: 12.0, side: .Some(12.0), tip: "Stop exporting ${x.name}. The partial file is removed.")
+        }
+        u.progress("bar", j.label, j.progress.to_f64(), 4.0)
+        u.row("phase", w: .Fill, gap: 12.0, justify: .Between) { mut u =>
+            let look = nz.ui.kit.Type { size: 11.0, weight: .Medium, mono: true, ink: nz.ui.kit.MUTED }
+            u.label(j.phase ?? "Rendering", nz.ui.kit.Type { fit: .Cut, ..look })
+            u.label("$percent${if nz.ui.export_eta(j.progress.to_f64(), x.started_ms, e.now_ms) is .Some(left) { " · $left" } else { "" }}", nz.ui.kit.Type { ink: nz.ui.kit.FG.fade(0.8), ..look })
+        }
+    }
+}
+
+priv fn ago(e: nz.ui.Editor, ms: i64) -> str {
+    let minutes = std.i64.div_floor(e.now_ms - ms, 60_000)
+    if minutes < 1 { "just now" } else if minutes < 60 { "$minutes min ago" } else { nz.ui.time.when(ms, e.now_ms, e.zone) }
+}
+
+priv fn finished(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, last: nz.ui.Exported) {
+    let x = last.export.clone()
+    let parts: Vec<str> = ["Exported ${ago(e, last.finished_ms)}"]
+    if x.w > 0 { parts.push("${x.w} × ${x.h}") }
+    if last.bytes is .Some(b) { parts.push(nz.ui.export_options.format_bytes(b.to_f64())) }
+    if x.duration_us > 0 { parts.push(nz.ui.time.format_time(x.duration_us, false)) }
+    u.col("finished", w: .Fill, gap: 12.0, pad: nz.ui.kit.pad(16.0, 16.0)) { mut u =>
+        u.row("head", w: .Fill, gap: 12.0, align: .Center) { mut u =>
+            thumb(mut u, x.image)
+            u.col("named", w: .Fill, gap: 2.0) { mut u =>
+                u.row("name", w: .Fill, gap: 6.0, align: .Center) { mut u => u.icon(nz.ui.icons.CHECK_CIRCLE_2, size: 14.0, ink: nz.ui.kit.OK); u.label(x.name, weight: .Semibold, fit: .Cut) }
+                u.tip(x.path)
+                u.label(std.text.join(parts, " · "), size: 12.0, tabular: true, ink: nz.ui.kit.MUTED, fit: .Cut)
+            }
+        }
+        u.row("last-ways", w: .Fill, gap: 8.0) { mut u =>
+            let edge = nz.ui.kit.white(0.07)
+            u.button("last-folder", "Show in folder", .Do(.ShowInFolder { path: x.path.clone() }), look: .Plain, line: .Some(edge), size: 12.0, w: .Px(180.0), icon: .Some(nz.ui.icons.FOLDER_OPEN), icon_size: 14.0, icon_ink: .Some(nz.ui.kit.FG.fade(0.87)))
+            u.button("last-open", "Open", me(.Play { path: x.path.clone() }), look: .Plain, line: .Some(edge), size: 12.0, w: .Px(180.0), icon: .Some(nz.ui.icons.PLAY), icon_size: 14.0, icon_ink: .Some(nz.ui.kit.FG.fade(0.87)), tip: "Open ${x.name} in the app your system plays it with")
+        }
+    }
+}

@@ -1,0 +1,34 @@
+namespace nz.analysis.style.doc
+
+priv const STYLE: str = "# Editing style\n\nIntro.\n\n## Settings\n\n| Setting | Value |\n|---|---|\n| edit_transcript shorten_pauses_us | 420000 |\n| Cuts per minute | 6.0 |\n\n## What gets cut\n\nKept 80%.\n\n### Restarted sentences\n\nCut them.\n\n- 0:01.0 cut \"a\"\n\n## My notes\n\nMine.\n\n## Pauses\n\nShorten.\n\n## Cuts\n\nSix.\n\n## Zoom\n\nBase.\n\n### Zoom ins\n\nIns.\n\n"
+
+test "blocks_give_back_the_text_and_keep_foreign_headings_with_the_block_above" {
+    let doc = Doc.parse(STYLE)
+    assert doc.text() == STYLE
+    assert doc.rules() == ["Restarted sentences", "Pauses", "Cuts", "Zoom"]
+    assert (doc.get("### Restarted sentences") ?? "").ends_with("## My notes\n\nMine.\n\n")
+    assert (doc.get("## Zoom") ?? "").contains("### Zoom ins")
+    assert doc.settings()[1] == nz.analysis.style.Setting.new("Cuts per minute", "6.0")
+}
+
+test "the_creators_own_sections_outlive_rules_written_again_or_removed" {
+    let doc = Doc.parse(STYLE.replace(
+        "| Cuts per minute | 6.0 |\n",
+        "| Cuts per minute | 6.0 |\n\nKeep the brand name.\n\n## Brand\n\nAlways say Nuzky.\n",
+    ))
+    doc.set("### Restarted sentences", "### Restarted sentences\n\nCut them all.\n\n")
+    doc.set("## Zoom", "## Zoom\n\nNone.\n\n")
+    doc.rebuild_settings(.Some("Cuts"), [nz.analysis.style.Setting.new("Cuts per minute", "7.0")])
+    let text = doc.text()
+    std.test.assert_msg(text.contains("### Restarted sentences\n\nCut them all.\n\n## My notes\n\nMine.\n\n"), text)
+    std.test.assert_msg(text.contains("## Zoom\n\nNone.\n\n") && !text.contains("### Zoom ins"), text)
+    std.test.assert_msg(
+        text.contains("| Cuts per minute | 7.0 |\n\nKeep the brand name.\n\n## Brand\n\nAlways say Nuzky.\n"), text,
+    )
+    for title in ["Restarted sentences", "Pauses", "Cuts"] { doc.remove_rule(title, { _ => true }) }
+    let left = doc.text()
+    std.test.assert_msg(left.contains("Kept 80%.\n\n## My notes\n\nMine.\n\n## Zoom"), left)
+    std.test.assert_msg(
+        left.contains("## Settings\n\n\nKeep the brand name.\n\n## Brand") && !left.contains("| Setting"), left,
+    )
+}

@@ -1,0 +1,74 @@
+/// Full access for a plugin whose manifest asks for it: `nuzky.fs`, `nuzky.fetch` and `nuzky.exec` in its script, which reach
+/// the user's files, the internet and other programs as the user could. They work only in a run the user started from the app
+/// after allowing this version of the plugin; in a preview, or when Nuzky checks the script on saving, they throw, so changing
+/// a setting never writes, sends or starts anything. The user's consent belongs to Nuzky's data, outside the plugins folder, so
+/// neither the plugin nor an agent's `save_plugin` can give it.
+namespace nz.mcp.plugin_system
+
+/// What the script's `nuzky.fs`, `nuzky.fetch` and `nuzky.exec` do.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+enum Reach {
+    /// A plugin without full access has none of them.
+    None
+    /// They throw: a preview, or the check when the plugin is saved.
+    Preview
+    Live
+}
+
+/// Which version of the plugin the user allowed: its manifest and script, so any change asks again.
+fn key(manifest: str, script: str) -> str needs { nz.sys.Machine } {
+    let digest = nz.sys.Machine.digest()
+    for part in ["plugin.json", manifest.clone(), "plugin.js", script.clone()] {
+        let length = std.bytes.Bytes.new()
+        length.push_u64_le(part.len())
+        nz.sys.Machine.update(mut digest, length.view_of())
+        nz.sys.Machine.update(mut digest, part)
+    }
+    std.enc.hex_str(nz.sys.Machine.finish(move digest))
+}
+
+/// What the store of allowed plugins needs.
+pub bundle Store = { std.sys.Fs, nz.sys.Vars, nz.sys.Machine, nz.sys.Notices, std.Log, nz.model.edit.Ids }
+
+priv const ALLOWED: str = "The plugins you allowed full access"
+
+priv fn store() -> str needs { nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    let .Some(data) = nz.session.store.known_data_dir() else { fail nz.mcp.failed("STORE_UNAVAILABLE: no data directory") }
+    nz.mcp.join(data, "plugin-access.json")
+}
+
+/// A file that is not valid is kept aside, so the plugins it named ask again; one that cannot be read is an error.
+priv fn read_store() -> nz.serde.Sorted<str> needs { Store } fails { nz.model.Error } { nz.session.read_settings<nz.serde.Sorted<str>>(store()?, ALLOWED)? }
+
+priv fn write_store(allowed: nz.serde.Sorted<str>) needs { Store } fails { nz.model.Error } {
+    nz.mcp.sounds.publish_bytes(store()?, nz.mcp.plugins.pretty(allowed)) catch { e => fail e.context("STORE_UNWRITABLE: cannot save the plugin's access") }
+}
+
+fn allowed(id: str, key: str) -> bool needs { Store } {
+    let all = read_store() ?? nz.serde.Sorted.new<str>()
+    if all.get(id) is .Some(allowed) { allowed == key } else { false }
+}
+
+/// Records that the user allowed plugin `id` as it is now, which `key` must still name.
+pub fn allow(id: str, key: str) needs { nz.mcp.plugins.Listing, nz.mcp.Kept } fails { nz.model.Error } {
+    let all = nz.mcp.plugins.list()?
+    let .Some(at) = all.find_index({ p => p.id == id }) else { fail nz.mcp.failed("PLUGIN_NOT_FOUND: the plugin is gone") }
+    if all[at].access_key != .Some(key.clone()) {
+        fail nz.mcp.failed("PLUGIN_CHANGED: The plugin changed since you looked at it. Check it again, then allow it.")
+    }
+    record(id, .Some(key.clone()))?
+}
+
+pub fn forget(id: str) needs { Store, nz.mcp.Kept } fails { nz.model.Error } { record(id, .None)? }
+
+/// Holds what the process remembers from reading the store to writing it, so two changes at once both stay.
+priv fn record(id: str, key: Option<str>) needs { Store, nz.mcp.Kept } fails { nz.model.Error } {
+    let done = nz.mcp.remembered({ mut _ => try recorded(id, key) })
+    done?
+}
+
+priv fn recorded(id: str, key: Option<str>) needs { Store } fails { nz.model.Error } {
+    let allowed = read_store()?
+    if key is .Some(given) { allowed.insert(id.clone(), given.clone()) } else if allowed.remove(id) is .None { return }
+    write_store(allowed)?
+}

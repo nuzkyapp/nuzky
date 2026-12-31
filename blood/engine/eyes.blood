@@ -1,0 +1,196 @@
+/// Eye contact, experimental: a speaker who reads a script from a line just below the lens, head towards it, gets their
+/// eyes turned back to the lens. Viewers are far less sensitive to a gaze a little below their eyes than to one beside or
+/// above them (Chen, CHI 2002), so only the sideways part is corrected: each iris slides along its eye under lids that
+/// stay put, to a quarter of how far it is from where the eyes look most of the take as the project shows it, which for a
+/// column of text centred under the lens is the lens, so reading still moves the eyes a little. Glances further away,
+/// blinks and turns of the head fade the correction out, both eyes together. Research and measurements:
+/// docs/research/2026-12-14-eye-contact.md.
+///
+/// The eyes are measured once per file in the background and kept per file like person mattes (`nz.engine.matte`), in the
+/// same 2 s chunks of source time. Each chunk is measured from its own stretch of the file with half a second more on each
+/// side, so it comes out the same whichever chunks were measured with it. Measuring needs a face model, which the caller
+/// passes in. The renderer moves the pixels of the decoded frame before anything else draws it, so the preview, export,
+/// effects and HDR all show the same eyes.
+namespace nz.engine.eyes
+
+/// Raised whenever the eyes are measured differently, so measurements made before are made again.
+pub const EYES_VERSION: str = "e1"
+/// Measured on each side of a chunk, so its filters see the same frames whichever chunks ran with it.
+priv const CONTEXT_US: i64 = 500_000
+/// The longer side of the picture the face model looks at: the eyes of a 4K take keep their detail.
+priv const ANALYSIS_LONG_SIDE: u32 = 1920
+priv const MAGIC: [u8; 4] = [0x4e, 0x5a, 0x45, 0x31]
+
+/// One eye as measured, in the upright picture with its width as 1.
+@derive(Copy, Eq, Show) pub struct Eye {
+    /// Its corners, the one on the left of the picture first.
+    pub corners: [[f32; 2]; 2] = [[0.0, 0.0], [0.0, 0.0]]
+    /// The iris's centre from the middle of the corners, along them, in iris diameters.
+    pub offset: f32 = 0.0
+    /// The same across them, towards the chin.
+    pub across: f32 = 0.0
+    pub radius: f32 = 0.0
+    /// The lids as `t = a s² + b s + c`: `s` along the corners from their middle and `t` across towards the chin, both in
+    /// halves of the corners' distance.
+    pub upper: [f32; 3] = [0.0, 0.0, 0.0]
+    pub lower: [f32; 3] = [0.0, 0.0, 0.0]
+}
+
+/// The eyes of one frame, filtered over the frames around it.
+@derive(Eq, Show) pub struct EyeFrame {
+    /// The person's right eye, then their left.
+    pub eyes: [Eye; 2] = [Eye {}, Eye {}]
+    /// The head's turn, in degrees.
+    pub yaw: f32 = 0.0
+    /// How much of the correction may apply, 0 to 1: none while an eye blinks or is measured badly, easing in and out over
+    /// a few frames.
+    pub weight: f32 = 0.0
+}
+
+priv const FLOATS: u64 = 28
+
+priv fn EyeFrame.to_floats(f: EyeFrame) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for eye in f.eyes {
+        for corner in eye.corners { for v in corner { out.push(v) } }
+        for v in [eye.offset, eye.across, eye.radius] { out.push(v) }
+        for v in eye.upper { out.push(v) }
+        for v in eye.lower { out.push(v) }
+    }
+    out.push(f.yaw)
+    out.push(f.weight)
+    out
+}
+
+priv fn EyeFrame.from_floats(f: [f32]) -> EyeFrame { EyeFrame { eyes: [eye_from(f[0..13]), eye_from(f[13..26])], yaw: f[26], weight: f[27] } }
+
+priv fn eye_from(f: [f32]) -> Eye {
+    Eye {
+        corners: [[f[0], f[1]], [f[2], f[3]]], offset: f[4], across: f[5], radius: f[6], upper: [f[7], f[8], f[9]], lower: [f[10], f[11], f[12]],
+    }
+}
+
+priv fn folder(dir: str) -> str { nz.engine.files.join(dir, "eyes") }
+
+fn chunk_path(dir: str, key: str, chunk: i64) -> str { nz.engine.files.join(folder(dir), "$key.$chunk.$EYES_VERSION.bin") }
+
+/// Each video file a drawn clip with eye contact shows, with the chunks of it that clips show.
+pub fn needed(project: nz.model.Project) -> Vec<nz.engine.matte.Wanted> {
+    nz.engine.matte.shown_chunks(project, { clip, asset =>
+        if asset.kind is .Video && clip.content is .Media(m) && m.eye_contact { nz.engine.matte.whole_clip() } else { [] }
+    })
+}
+
+/// The chunks of `asset`'s file that the project's clips with eye contact show, whose eyes give the reference, so the
+/// clips cut from one take turn the eyes the same way and a split shows no jump.
+fn shown_of(project: nz.model.Project, asset: nz.model.Asset) -> Vec<i64> {
+    for file in needed(project) { if file.asset.path == asset.path { return file.chunks.clone() } }
+    []
+}
+
+/// What `needed` asks for that is not measured yet.
+pub fn missing(cache_dir: str, project: nz.model.Project) -> Vec<nz.engine.matte.Wanted> needs { std.sys.Fs } {
+    nz.engine.matte.unmade(needed(project), { _, key, chunk => chunk_path(cache_dir, key, chunk) })
+}
+
+/// Measures the `chunks` of `asset`'s eyes that are not measured yet, from the file itself. Other callers for the same file
+/// wait for this one. A failure of `progress` stops it and leaves no unfinished chunk. `measure` is the face model: an
+/// upright RGBA frame with its size in, the 478 Face Mesh landmarks of its face in its pixels out (x, y and depth on the
+/// scale of x), or `.None` when it shows no face.
+pub fn prepare(
+    cache_dir: str, asset: nz.model.Asset, chunks: [i64], measure: ([u8], (u32, u32)) -> Option<Vec<[f32; 3]>> fails E, progress: (f32) -> () fails E,
+) needs { nz.engine.matte.Making } fails { nz.engine.Error, E } {
+    let key = nz.engine.media.file_key(asset.path)
+    let lock = nz.engine.audio.lock_cache(nz.engine.files.join(folder(cache_dir), key), { p => progress(p)? })?
+    defer std.sys.Fs.close_quiet(move lock)
+    let todo: Vec<i64> = []
+    for chunk in chunks { if !nz.engine.files.exists(chunk_path(cache_dir, key, chunk)) { todo.push(chunk) } }
+    if todo.is_empty() { return }
+    let decoder = nz.engine.media.VideoDecoder.open(asset.path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let runs = nz.engine.matte.runs_of(todo)
+    let chunk_us = nz.engine.matte.CHUNK_US
+    let (total, done): (f64, f64) = (0.0, 0.0)
+    for run in runs { total += ((run.1 - run.0 + 1) * chunk_us + 2 * CONTEXT_US).to_f64() / 1e6 * nz.engine.matte.rate_of(asset) }
+    total = std.f64.max(total, 1.0)
+    let size = nz.engine.matte.shrunk(decoder.source_size(), ANALYSIS_LONG_SIDE)
+    let (upright, shown) = nz.engine.matte.upright_pixels(size, asset)
+    for run in runs {
+        let (next, last) = run
+        let (start, end) = (next * chunk_us - CONTEXT_US, (last + 1) * chunk_us + CONTEXT_US)
+        decoder.seek(std.num.max(start, 0))?
+        let frames: Vec<(i64, Option<Raw>)> = []
+        while move decoder.next_frame()? is .Some(frame) {
+            defer nz.engine.media.Picture.close(move frame)
+            let t = frame.t_us
+            if t >= end { break }
+            if t < start { continue }
+            let picture = nz.engine.matte.gathered(decoder.convert(frame, size.0, size.1)?.image.data, shown)
+            let raw: Option<Raw> = .None
+            if measure(picture, upright)? is .Some(points) { raw = raw_eyes(points, upright.0.to_f32()) }
+            let n = frames.len()
+            if n > 0 && frames[n - 1].0 == t { frames[n - 1].1 = raw } else { frames.push((t, raw)) }
+            while next <= last && t >= (next + 1) * chunk_us + CONTEXT_US {
+                write_measured(cache_dir, key, next, frames)?
+                next += 1
+                frames.retain { f => f.0 >= next * chunk_us - CONTEXT_US }
+            }
+            done += 1.0
+            progress(std.f64.min(done / total, 1.0).to_f32())?
+        }
+        while next <= last {
+            write_measured(cache_dir, key, next, frames)?
+            next += 1
+        }
+    }
+}
+
+/// Writes chunk `c` from the measured `frames` around it.
+/// Its own frames start with the one shown at its start.
+priv fn write_measured(cache_dir: str, key: str, c: i64, frames: [(i64, Option<Raw>)]) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    let (from_, to) = (c * nz.engine.matte.CHUNK_US, (c + 1) * nz.engine.matte.CHUNK_US)
+    let window: Vec<(i64, Option<Raw>)> = []
+    for f in frames { if f.0 >= from_ - CONTEXT_US && f.0 < to + CONTEXT_US { window.push(f.clone()) } }
+    let first = std.num.max(window.view_of().partition_point({ f => f.0 < from_ }), 1) - 1
+    let end = window.view_of().partition_point({ f => f.0 < to })
+    write_chunk(chunk_path(cache_dir, key, c), filtered(window, first, end))?
+}
+
+priv fn write_chunk(path: str, frames: [(i64, EyeFrame)]) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    if frames.len() > nz.engine.matte.MAX_FRAMES { fail nz.engine.Error.new("Too many frames in 2 s: ${frames.len()}") }
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(MAGIC)
+    bytes.push_u32_le(frames.len().to_u32())
+    for f in frames {
+        bytes.push_u64_le(f.0.to_u64())
+        for v in f.1.to_floats() { bytes.push_u32_le(v.to_bits()) }
+    }
+    nz.engine.replace.write_whole(path, bytes) catch { e => fail e.within("CACHE_UNAVAILABLE: writing the measured eyes") }
+    nz.engine.matte.remove_others(path)
+}
+
+/// A chunk as read back; a damaged file reads as missing and is removed, so it is measured again.
+fn read_chunk(path: str) -> Option<Vec<(i64, EyeFrame)>> needs { std.sys.Fs } {
+    let .Ok(bytes) = (try std.sys.Fs.read(path)) else { return .None }
+    let frames = parsed(bytes)
+    if frames is .None { nz.engine.files.discard(path) }
+    frames
+}
+
+priv fn parsed(bytes: [u8]) -> Option<Vec<(i64, EyeFrame)>> {
+    if bytes.len() < 8 || !bytes[0..4].eq(MAGIC) { return .None }
+    let count = std.bytes.load_u32_le(bytes, 4).to_u64()
+    let stride = 8 + FLOATS * 4
+    if count > nz.engine.matte.MAX_FRAMES || bytes.len() != 8 + count * stride { return .None }
+    let frames: Vec<(i64, EyeFrame)> = []
+    let floats = std.Vec.filled<f32>(FLOATS, 0.0)
+    for i in 0..count {
+        let at = 8 + i * stride
+        for k in 0..FLOATS {
+            floats[k] = std.f32.from_bits(std.bytes.load_u32_le(bytes, at + 8 + k * 4))
+            if !floats[k].is_finite() { return .None }
+        }
+        frames.push((std.bytes.load_u64_le(bytes, at).to_i64(), EyeFrame.from_floats(floats)))
+    }
+    .Some(frames)
+}

@@ -1,0 +1,226 @@
+/// One picture of a clip before and after Enhance, under a line to drag between them, with what enhancing the clip takes.
+namespace nz.ui.compare_enhanced
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+/// Both pictures, one under the other, and what Nuzky found of them.
+struct Look { look: nz.app.vision.EnhanceLook, before: str, after: str }
+
+pub struct State {
+    /// What the look is of: the clip and its moment.
+    of: str = ""
+    job: str = ""
+    serial: u64 = 0
+    pictures: Option<Look> = .None
+    seconds: Option<f64> = .None
+    error: Option<str> = .None
+    /// Every pixel of the enhanced picture, instead of the whole of it.
+    whole: bool = false
+    split: f64 = 0.5
+    /// The point of the picture in the middle of the frame, from 0 to 1, and where a drag began.
+    x: f64 = 0.5
+    y: f64 = 0.5
+    held: Option<(f32, f32)> = .None
+    kept: Vec<(str, nz.app.api.Picture)> = []
+}
+
+pub enum Msg {
+    Look
+    Seen { job: str }
+    Takes { job: str }
+    Again
+    Download
+    Zoom { whole: bool }
+    Split { to: f64 }
+    Hold { x: f32, y: f32 }
+    /// The pointer moved: the picture's left top corner goes with it, in a frame of this size.
+    Pan { x: f32, y: f32, w: f32, h: f32 }
+    Nudge { dx: f32, dy: f32, w: f32, h: f32 }
+    Let
+    Start
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.CompareEnhanced(m)) }
+
+priv const PAN_STEP: f32 = 60.0
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.enhance.comparing is .Some(_) }
+
+priv fn model(e: nz.ui.Editor) -> Option<nz.app.vision.VisionModels> { e.screens.vision_models.enhance.clone() }
+
+/// Draws the pictures once the model is here, and stops when the dialog closes or shows another picture.
+fn follow(mut e: nz.ui.Editor) {
+    let of = if e.screens.enhance.comparing is .Some(c) { "${c.clip_id}@${c.at_us}" } else { "" }
+    if of != e.screens.compare_enhanced.of {
+        leave(mut e)
+        e.screens.compare_enhanced = State { of: of.clone(), whole: true, serial: e.screens.compare_enhanced.serial }
+        if of != "" { nz.ui.vision_models.want(mut e, .Enhance) }
+    }
+    let s: view State = e.screens.compare_enhanced
+    if of == "" || s.job != "" || s.error is .Some(_) { return }
+    let ready = model(e) is .Some(m) && m.downloaded
+    if !ready { return }
+    let .Some(c) = e.screens.enhance.comparing.clone() else { return }
+    let serial = e.screens.compare_enhanced.serial + 1
+    let job = "look-${e.now_ms}-$serial"
+    e.screens.compare_enhanced.serial = serial
+    e.screens.compare_enhanced.job = job.clone()
+    e.ask_for(.LookAtEnhanced { job: job.clone(), clip_id: c.clip_id, at_us: c.at_us, expected_epoch: e.epoch() }, me(.Seen { job }))
+}
+
+priv fn leave(mut e: nz.ui.Editor) {
+    let job = e.screens.compare_enhanced.job.clone()
+    if job != "" { e.ask(.CancelJob { id: "enhance-look:$job" }) }
+    for (name, _) in e.screens.compare_enhanced.kept.clone() { e.pictures.forget(name) }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Again => { e.screens.compare_enhanced.error = .None; e.screens.compare_enhanced.job = "" }
+        .Download => nz.ui.vision_models.update(mut e, .Get { set: .Enhance })
+        .Zoom { whole } => { e.screens.compare_enhanced.whole = whole; e.screens.compare_enhanced.x = 0.5; e.screens.compare_enhanced.y = 0.5 }
+        .Split { to } => e.screens.compare_enhanced.split = to
+        .Hold { x, y } => e.screens.compare_enhanced.held = .Some((x, y))
+        .Pan { x, y, w, h } => if e.screens.compare_enhanced.held is .Some(from) { pan(mut e, x - from.0, y - from.1, w, h); e.screens.compare_enhanced.held = .Some((x, y)) }
+        .Nudge { dx, dy, w, h } => pan(mut e, dx, dy, w, h)
+        .Let => e.screens.compare_enhanced.held = .None
+        .Start => if e.screens.enhance.comparing.clone() is .Some(c) {
+            let seconds = e.screens.compare_enhanced.seconds ?? 0.0
+            e.screens.enhance.comparing = .None
+            nz.ui.enhance.update(mut e, .Start { clip_ids: [c.clip_id], seconds })
+        }
+        _ => ()
+    }
+    follow(mut e)
+}
+
+/// Moves the picture in its frame, not past its edges.
+priv fn pan(mut e: nz.ui.Editor, dx: f32, dy: f32, w: f32, h: f32) {
+    let s: view State = e.screens.compare_enhanced
+    let .Some(p) = s.pictures else { return }
+    let k = scale(p.look, s.whole, w, h)
+    let (pw, ph) = (p.look.width.to_f32() * k, p.look.height.to_f32() * k)
+    let (x, y) = (moved(s.x, dx, pw, w), moved(s.y, dy, ph, h))
+    e.screens.compare_enhanced.x = x
+    e.screens.compare_enhanced.y = y
+}
+
+priv fn moved(at: f64, by: f32, size: f32, room: f32) -> f64 {
+    if size <= room { return 0.5 }
+    let half = (room * 0.5 / size).to_f64()
+    std.num.clamp<f64>(std.num.clamp<f64>(at, half, 1.0 - half) - (by / size).to_f64(), half, 1.0 - half)
+}
+
+priv fn scale(p: nz.app.vision.EnhanceLook, whole: bool, w: f32, h: f32) -> f32 {
+    let fit = std.num.min<f32>(w / p.width.to_f32(), h / p.height.to_f32())
+    if whole { std.num.max<f32>(1.0, fit) } else { fit }
+}
+
+/// Where a side of the picture starts in its frame.
+priv fn start_of(size: f32, room: f32, at: f64) -> f32 { std.f32.round(if size <= room { (room - size) * 0.5 } else { std.num.min<f32>(0.0, std.num.max<f32>(room - size, room * 0.5 - at.to_f32() * size)) }) }
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match about {
+        .Seen { job } => {
+            if job != e.screens.compare_enhanced.job { return }
+            match move answer {
+                .LookAtEnhanced(found) => {
+                    let (look, both) = move found
+                    let half = both.rgba.len() / 2
+                    let (before, after) = ("enhanced-before:$job", "enhanced-after:$job")
+                    let (w, h) = (both.width, both.height / 2)
+                    e.screens.compare_enhanced.kept = [(before.clone(), nz.app.api.Picture { width: w, height: h, rgba: both.rgba.view_of()[0..half].to_vec() }), (after.clone(), nz.app.api.Picture { width: w, height: h, rgba: both.rgba.view_of()[half..both.rgba.len()].to_vec() })]
+                    e.screens.compare_enhanced.pictures = .Some(Look { look, before, after })
+                    if e.screens.enhance.comparing.clone() is .Some(c) { e.ask_for(.Enhancing { clip_ids: [c.clip_id], expected_epoch: e.epoch() }, me(.Takes { job: job.clone() })) }
+                }
+                .Failed { message } => e.screens.compare_enhanced.error = .Some(nz.ui.plain.text(message))
+                _ => ()
+            }
+        }
+        .Takes { job } => if job == e.screens.compare_enhanced.job { if answer is .Enhancing(found) && e.screens.enhance.comparing is .Some(c) { if found.clips.get_view(c.clip_id) is .Some(x) { e.screens.compare_enhanced.seconds = .Some(x.seconds) } } }
+        _ => ()
+    }
+}
+
+pub fn wanted(mut e: nz.ui.Editor, picture: str) {
+    if !picture.starts_with("enhanced-") { return }
+    let found: Option<nz.app.api.Picture> = .None
+    for (name, p) in e.screens.compare_enhanced.kept { if name == picture { found = .Some(p.clone()) } }
+    e.pictures.give(picture, found)
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Job(_) | .Revised | .Opened { if e.screens.enhance.comparing is .Some(_) || e.screens.compare_enhanced.of != "" { follow(mut e) } } }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(c) = e.screens.enhance.comparing else { return }
+    let s: view State = e.screens.compare_enhanced
+    let m = model(e)
+    let ready = m is .Some(x) && x.downloaded
+    if s.of != "${c.clip_id}@${c.at_us}" || ready && s.job == "" && s.error is .None { u.tell(me(.Look)) }
+    let (ww, wh) = u.size()
+    let (w, h) = (std.num.min<f32>(1040.0, ww - 48.0) - 40.0, std.num.min<f32>(540.0, wh - 230.0))
+    let on = e.project() is .Some(p) && p.clip(c.clip_id) is .Some(clip) && nz.ui.enhance.is_on(clip.to_owned())
+    let there = e.project() is .Some(p) && p.clip(c.clip_id) is .Some(_)
+    let away = nz.ui.enhance.me(.CloseCompare)
+    u.dialog("enhance-dialog", "Compare one frame", .Some(away.clone()), nz.ui.kit.DialogSpec { w: w + 40.0, pad: nz.ui.kit.pad(20.0, 20.0) }) { mut u =>
+        u.col("enhance-in", w: .Fill, gap: 16.0) { mut u =>
+            u.row("enhance-head", w: .Fill, h: .Px(32.0), gap: 16.0, align: .Center, justify: .Between) { mut u =>
+                u.label("Compare one frame", size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT)
+                if s.pictures is .Some(_) { u.row("zoom-at", w: .Px(150.0)) { mut u => u.segments("enhance-zoom", "Zoom", if s.whole { "full" } else { "fit" }, [nz.ui.kit.opt("fit", "Fit"), nz.ui.kit.Opt { tip: "Every pixel of the enhanced picture; drag it to look around", ..nz.ui.kit.opt("full", "100%") }]) { id => me(.Zoom { whole: id == "full" }) } } }
+            }
+            if s.pictures is .Some(p) { wipe(mut u, s, p, w, h) } else { waits(e, mut u, s, m.clone(), h) }
+            u.row("enhance-foot", w: .Fill, min_h: 32.0, gap: 16.0, align: .Center) { mut u =>
+                u.row("enhance-says", w: .Fill, gap: 6.0) { mut u => if s.pictures is .Some(p) {
+                    if !p.look.helps { u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 15.0, ink: nz.ui.kit.WARN) } }
+                    let takes = if !on && s.seconds is .Some(sec) && sec > 0.0 { " The whole clip takes about ${nz.ui.enhance.about_time(sec)}." } else { "" }
+                    u.label("${if p.look.helps { "Edges are ${nz.ui.numbers.fixed(p.look.gain.to_f64(), 1)}× sharper." } else { "Little difference here. The footage is blurred or already sharp." }}$takes", tabular: true, ink: nz.ui.kit.FG.fade(0.85), fit: .Wrap)
+                } }
+                u.button("enhance-close", "Close", away.clone(), pill: true)
+                if !on && s.pictures is .Some(p) { let off: Option<str> = if e.lock() is .Some(_) { e.lock() } else if there { .None } else { .Some("The clip is no longer there") }; u.button("enhance-start", "Enhance clip", me(.Start), look: if p.look.helps { .Primary } else { .Secondary }, pill: true, off: off) }
+            }
+        }
+    }
+}
+
+priv fn waits(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: State, m: Option<nz.app.vision.VisionModels>, h: f32) {
+    let quiet = nz.ui.kit.Type { ink: nz.ui.kit.MUTED, tabular: true }
+    let why: Option<str> = if m is .Some(x) && x.unavailable is .Some(text) { .Some(nz.ui.plain.text(text)) } else if s.error is .Some(text) { .Some("The frame could not be enhanced: $text") } else { .None }
+    u.col("enhance-waits", w: .Fill, h: .Px(h), radius: 12.0, gap: 12.0, align: .Center, justify: .Center, fill: nz.ui.kit.STAGE) { mut u =>
+        if why is .Some(text) {
+            u.row("why", w: .Hug, max_w: 480.0, gap: 6.0) { mut u => u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 15.0, ink: nz.ui.kit.DANGER); u.label(text, nz.ui.kit.Type { max_w: 460.0, ..quiet }) }
+            if s.error is .Some(_) { u.button("enhance-again", "Try again", me(.Again)) }
+            return
+        }
+        if m is .Some(x) && !x.downloaded {
+            if nz.ui.vision_models.download(e, .Enhance) is .Some(j) {
+                let far = j.progress.to_f64()
+                u.col("loads", w: .Px(260.0), gap: 8.0) { mut u => u.label("Downloading the enhancing model${if far > 0.0 { " · ${nz.ui.time.round(far * 100.0)}%" } else { "" }}", quiet); u.progress("bar", "Downloading the enhancing model", far) }
+            } else {
+                u.label("Enhancing runs on this computer with a model, a one-time download of ${x.size_mb} MB.", quiet)
+                u.button("enhance-download", "Download", me(.Download))
+            }
+            return
+        }
+        u.row("goes", w: .Hug, gap: 8.0, align: .Center) { mut u => u.spinner(15.0, nz.ui.kit.MUTED); u.label("Enhancing one frame…", quiet) }
+    }
+}
+
+/// Both pictures on the same spot, the one before left of the line.
+priv fn wipe(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: State, p: Look, w: f32, h: f32) {
+    let k = scale(p.look, s.whole, w, h)
+    let (pw, ph) = (p.look.width.to_f32() * k, p.look.height.to_f32() * k)
+    let (left, top) = (start_of(pw, w, s.x), start_of(ph, h, s.y))
+    let held = s.held is .Some(_)
+    let loose = pw > w + 1.0 || ph > h + 1.0
+    let cut = std.f32.round(w * s.split.to_f32())
+    u.stack("wipe", w: .Px(w), h: .Px(h), radius: 12.0, clip: true, fill: nz.ui.kit.STAGE) { mut u =>
+        let _ = u.piece("after", p.after, nz.ui.kit.Spot { x: 0.0, y: 0.0, w, h }, (left, top), (pw, ph))
+        if cut > 0.0 { let _ = u.piece("before", p.before, nz.ui.kit.Spot { x: 0.0, y: 0.0, w: cut, h }, (left, top), (pw, ph)) }
+        let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = []
+        if loose { for (key, dx, dy) in [(ui.KeyIn.Left, PAN_STEP, 0.0f32), (.Right, -PAN_STEP, 0.0), (.Up, 0.0, PAN_STEP), (.Down, 0.0, -PAN_STEP)] { keys.push(nz.ui.kit.on_key<nz.ui.Msg>(key, me(.Nudge { dx, dy, w, h }))) } }
+        u.grip("wipe-hold", if loose { "The frame before and after; the arrow keys move it" } else { "The frame before and after" }, nz.ui.kit.Lay { w: .Px(w), h: .Px(h), cursor: if loose { .Grab } else { .Default } }, nz.ui.kit.Hit<nz.ui.Msg> { bare: true, pass: !loose, keys }, .Do(.Nothing)) { t =>
+            if !loose { .None } else { match t.kind { .Down { .. } => .Some(me(.Hold { x: t.x.to_f32(), y: t.y.to_f32() })), .Move => if held { .Some(me(.Pan { x: t.x.to_f32(), y: t.y.to_f32(), w, h })) } else { .None }, .Up | .Cancel => .Some(me(.Let)), _ => .None } }
+        }
+        nz.ui.preview.compare.line(mut u, w, h, s.split, "Drag to compare the frame before and after") { to => me(.Split { to }) }
+    }
+}

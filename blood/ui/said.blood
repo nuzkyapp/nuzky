@@ -1,0 +1,72 @@
+/// Searching for words through what was said in the projects' videos, for the home screen and the launcher.
+namespace nz.ui.said
+
+@derive(Copy, Eq, Show) pub enum Of { Home, Launcher }
+
+/// A search as it stands. `result` belongs to `query` only once it arrived; until then `searching` holds and the last result
+/// stays.
+pub struct Search { pub query: str = "", pub result: Option<nz.app.library.Said> = .None, pub searching: bool = false, wanted: str = "", within: Option<str> = .None, turn: u64 = 0 }
+
+pub struct State { pub home: Search = Search {}, pub launcher: Search = Search {} }
+
+pub enum Msg { Ask { of: Of, turn: u64 }, Found { of: Of, turn: u64 } }
+
+priv fn me(move m: Msg) -> nz.ui.Msg { .To(.Said(m)) }
+
+/// Typing stops for this long before the search starts.
+priv const PAUSE_MS: u64 = 160
+
+/// Whether a query is long enough to look for in speech: two letters.
+pub fn enough(query: str) -> bool {
+    let n: u64 = 0
+    for w in nz.ui.settings.fold(query).split(" ") { n += w.trim().char_count() }
+    n >= 2
+}
+
+pub fn of(e: nz.ui.Editor, who: Of) -> view Search from { e } { if who is .Home { e.screens.said.home } else { e.screens.said.launcher } }
+
+/// Searches the projects of `collection`, all of them with None, for `query`, unless this is what was asked for last.
+pub fn search(mut e: nz.ui.Editor, who: Of, query: str, collection: Option<str>) {
+    let s = take(mut e, who)
+    if s.wanted == query && s.within == collection { put(mut e, who, move s); return }
+    s.wanted = query.clone()
+    s.within = collection.clone()
+    s.turn += 1
+    if enough(query) { s.searching = true; e.cmds.after(PAUSE_MS, me(.Ask { of: who, turn: s.turn })) } else { s.query = query.clone(); s.result = .None; s.searching = false }
+    put(mut e, who, move s)
+}
+
+/// Forgets a search, as when the launcher closes.
+pub fn clear(mut e: nz.ui.Editor, who: Of) { let turn = of(e, who).turn; put(mut e, who, Search { turn: turn + 1 }) }
+
+priv fn take(mut e: nz.ui.Editor, who: Of) -> Search { if who is .Home { std.mem.replace(mut e.screens.said.home, Search {}) } else { std.mem.replace(mut e.screens.said.launcher, Search {}) } }
+priv fn put(mut e: nz.ui.Editor, who: Of, move s: Search) { if who is .Home { e.screens.said.home = move s } else { e.screens.said.launcher = move s } }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    if m is .Ask { of: who, turn } {
+        let s: view Search = of(e, who)
+        if s.turn != turn { return }
+        let (query, collection) = (s.wanted.clone(), s.within.clone())
+        e.ask_app(.SearchSaid { query, collection }, me(.Found { of: who, turn }))
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Found { of: who, turn } = about else { return }
+    let s = take(mut e, who)
+    if s.turn != turn { put(mut e, who, move s); return }
+    s.query = s.wanted.clone()
+    s.searching = false
+    s.result = .None
+    match move answer {
+        .SearchSaid(found) => { s.result = .Some(found); put(mut e, who, move s) }
+        .Failed { message } => { put(mut e, who, move s); e.error(message) }
+        _ => put(mut e, who, move s)
+    }
+}
+
+/// The result when it is that of `query`.
+pub fn result(e: nz.ui.Editor, who: Of, query: str) -> Option<nz.app.library.Said> {
+    let s: view Search = of(e, who)
+    if s.query == query { s.result.clone() } else { .None }
+}

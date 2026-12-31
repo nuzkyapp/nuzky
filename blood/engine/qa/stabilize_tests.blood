@@ -1,0 +1,201 @@
+/// The camera of a shaking phone, measured from its video and checked against the path the video was made with, and the
+/// steady picture.
+namespace nz.engine.qa.stabilize
+
+priv const W: f64 = 360.0
+priv const H: f64 = 640.0
+
+/// A still pattern without a dark spot filmed by a shaking hand, as a phone records it: HEVC on its side, with every seventh
+/// frame missing. `pan` is how far the hand also turns to the right, in pixels a second.
+priv fn handheld(sideways: str, out: str, pan: u32) needs { std.sys.Process, std.test.Asserts } {
+    nz.engine.qa.ff([
+        "-f", "lavfi", "-i", "nullsrc=s=1200x900:r=30:d=0.03,geq=lum='150+45*sin(X/11)*cos(Y/17)+45*sin((X+2*Y)/29)*sin((X-Y)/7)':cb=128:cr=128,loop=loop=119:size=1:start=0,setpts=N/30/TB",
+        "-vf", "crop=360:640:x='300+$pan*t+9*sin(11*t)+5*sin(31*t)':y='130+10*sin(9*t+1)+5*cos(37*t)':exact=1,select='mod(n\\,7)',transpose=2",
+        "-fps_mode", "vfr", "-c:v", "libx265", "-preset", "ultrafast", "-tag:v", "hvc1", "-pix_fmt", "yuv420p", "-x265-params", "log-level=error:crf=10",
+    ], sideways)
+    nz.engine.qa.ff(["-display_rotation:v:0", "-90", "-i", sideways.clone(), "-c", "copy"], out)
+}
+
+/// Where the hand held the camera at `t` seconds. FFmpeg cuts off the fraction of a pixel.
+priv fn hand(t: f64, pan: f64) -> (f64, f64) {
+    let x = 300.0 + pan * t + 9.0 * std.f64.sin(11.0 * t) + 5.0 * std.f64.sin(31.0 * t)
+    (x.floor(), (130.0 + 10.0 * std.f64.sin(9.0 * t + 1.0) + 5.0 * std.f64.cos(37.0 * t)).floor())
+}
+
+/// The point of the pattern that a point of the steady picture shows in the frame at `t_us`.
+priv fn pattern_at(warp: nz.engine.stabilize.Warp, at: [f32; 2], t_us: i64, start_us: i64, pan: f64) -> (f64, f64) {
+    let from_ = warp.recorded(at)
+    let (x, y) = hand((t_us - start_us).to_f64() / 1e6 + 1.0 / 30.0, pan)
+    (x + from_[0].to_f64() * W, y + from_[1].to_f64() * H)
+}
+
+priv fn stabilized(path: str, how: nz.model.Stabilize) -> nz.model.Project needs { nz.engine.media.Probing } fails { nz.engine.Error } {
+    let project = nz.engine.qa.project(path, 3_600_000)?
+    project.tracks[0].clips[0].edit_media { mut m => m.stabilize = how }
+    project
+}
+
+priv fn prepare(cache: str, project: nz.model.Project) needs { nz.engine.matte.Making } fails { nz.engine.Error } {
+    for file in nz.engine.stabilize.missing(cache, project) { nz.engine.stabilize.prepare(cache, file.asset, file.chunks, { _ => () })? }
+}
+
+/// The darkest pixel of the picture's edges: the pattern has none under 40, an empty edge shows the black canvas.
+priv fn darkest_edge(frame: [u8]) -> u8 {
+    let least: u8 = 255
+    for y in 0..640u64 {
+        for x in 0..360u64 {
+            if x == 0 || y == 0 || x == 359 || y == 639 { least = std.num.min(least, frame[(y * 360 + x) * 4 + 1]) }
+        }
+    }
+    least
+}
+
+test "a shaky phone video stands still across a split and a speed change in the preview and the export" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-stabilize")?
+        defer dir.close_quiet()
+        let (path, cache) = (dir.join("shaky.mov")?, dir.join("cache")?)
+        handheld(dir.join("sideways.mov")?, path, 0)
+        let project = stabilized(path, .Tripod)?
+        assert (project.assets[0].width, project.assets[0].height, project.assets[0].rotation) == (360, 640, 90)
+        let cameras = nz.engine.stabilize.Cameras.new(cache)
+        assert cameras.find(project, project.tracks[0].clips[0]) == .Some(.Missing)
+        assert (try nz.engine.matte.check(cache, project)) is .Err(e) && e.message.starts_with("MOTION_MISSING")
+        // Until it is measured the preview shows the clip as recorded, and a saved frame refuses.
+        let recorded = project.clone()
+        recorded.tracks[0].clips[0].edit_media { mut m => m.stabilize = .None }
+        let preview = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move preview)
+        preview.use_mattes(cache, .Original)
+        assert nz.engine.qa.drawn(mut preview, project, 500_000)? == nz.engine.qa.drawn(mut preview, recorded, 500_000)?
+        let strict = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move strict)
+        strict.use_mattes(cache, .Fail)
+        assert (try nz.engine.qa.drawn(mut strict, project, 0)) is .Err(e) && e.message.starts_with("MOTION_MISSING")
+        let out = dir.join("out.mp4")?
+        assert nz.engine.qa.export_refusal(project, cache, out, .{}).starts_with("MOTION_MISSING")
+        prepare(cache, project)?
+        let second = project.tracks[0].clips[0].clone()
+        second.id = "second"
+        second.start_us = 1_800_000
+        second.duration_us = 900_000
+        second.edit_media { mut m => {
+            m.source_in_us = 1_800_000
+            m.speed = 2.0
+        } }
+        project.tracks[0].clips[0].duration_us = 1_800_000
+        project.tracks[0].clips.push(second)
+        assert nz.engine.stabilize.missing(cache, project).is_empty()
+        let times = nz.engine.qa.pts(path)
+        let first: Option<(f64, f64)> = .None
+        for i in 0..times.len() {
+            if times[i] >= 3_600_000 { break }
+            let clip = project.tracks[0].clips[if times[i] < 1_800_000 { 0 } else { 1 }]
+            let .Some(result) = cameras.result(project, clip) else {
+                std.test.fail_msg("not measured")
+                return
+            }
+            assert result.still && result.zoom > 1.0 && result.zoom < 1.2
+            let .Some(warp) = cameras.warp(project, clip, times[i]) else {
+                std.test.fail_msg("frame $i has no camera")
+                return
+            }
+            for corner in [[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]] {
+                let from_ = warp.recorded(corner)
+                std.test.assert_msg(std.f32.min(from_[0], from_[1]) > -1e-4 && std.f32.max(from_[0], from_[1]) < 1.0001, "an empty edge in frame $i")
+            }
+            let at = pattern_at(warp, [0.3, 0.6], times[i], times[0], 0.0)
+            let start = first ?? at
+            first = .Some(start)
+            std.test.assert_msg(std.f64.hypot(at.0 - start.0, at.1 - start.1) < 1.5, "frame $i moved by ${at.0 - start.0}, ${at.1 - start.1} px")
+        }
+
+        let start = nz.engine.qa.drawn(mut strict, project, 0)?
+        let shaken: f64 = 0.0
+        for i in 1..13i64 {
+            let steady = nz.engine.qa.drawn(mut strict, project, i * 200_000)?
+            std.test.assert_msg(nz.engine.qa.mae(start, steady) < 3.0, "the picture moved at ${i * 200_000}")
+            std.test.assert_msg(darkest_edge(steady) > 40, "an empty edge at ${i * 200_000}")
+            std.test.assert_msg(steady == nz.engine.qa.drawn(mut preview, project, i * 200_000)?, "the preview at ${i * 200_000}")
+            shaken += nz.engine.qa.mae(nz.engine.qa.drawn(mut preview, recorded, i * 200_000)?, start)
+        }
+        std.test.assert_msg(shaken / 12.0 > 15.0, "the recording shakes: $shaken")
+
+        // While a chroma key's colour is picked, a click takes the colour that shows under it.
+        let id = project.tracks[0].clips[0].id.clone()
+        preview.set_unkeyed(.Some(.{ clip_id: id.clone(), steady: false, turns: .None }))
+        let shown = nz.engine.qa.drawn(mut preview, project, 1_000_000)?
+        let off: f32 = 0.0
+        for spot in 0..64u32 {
+            let (x, y) = ((spot % 8 + 1) * 40, (spot / 8 + 1) * 640 / 9)
+            let picked = nz.engine.key.pick_color(cache, project, id, 1_000_000, [(x.to_f32() + 0.5) / 360.0, (y.to_f32() + 0.5) / 640.0])?
+            off += (nz.model.parse_color(picked)[1] * 255.0 - shown[(y * 360 + x).to_u64() * 4 + 1].to_f32()).abs()
+        }
+        std.test.assert_msg(off / 64.0 < 10.0, "a click takes another colour than it shows")
+
+        // A mask lies on the steady picture, so it is drawn over that one, without the masks there are.
+        let masked = project.clone()
+        masked.tracks[0].clips[0].edit_media { mut m => m.transform.masks = nz.model.Masks { list: [.{ kind: .Circle, width: 0.2, height: 0.2, mode: .Add, points: [] }] } }
+        preview.set_unkeyed(.Some(.{ clip_id: id, steady: true, turns: .None }))
+        assert nz.engine.qa.drawn(mut preview, masked, 1_000_000)? == nz.engine.qa.drawn(mut strict, project, 1_000_000)?
+
+        let _ = nz.engine.qa.exported(project, cache, out, .{})?
+        let written = nz.engine.qa.raw(out, [])
+        let n: u64 = 0
+        while (n + 1) * 360 * 640 * 4 <= written.len() {
+            let t = nz.engine.export.frame_time_us(n, project.canvas.fps)
+            std.test.assert_msg(nz.engine.qa.mae(nz.engine.qa.nth(written, n, 360 * 640 * 4), nz.engine.qa.drawn(mut strict, project, t)?) < 4.0, "exported frame $n")
+            n += 9
+        }
+    }
+}
+
+/// How far the picture `b` is from `a` moved `by` pixels to the left.
+priv fn apart(a: [u8], b: [u8], by: u64) -> f64 {
+    let sum: f64 = 0.0
+    let y: u64 = 100
+    while y < 540 {
+        let x: u64 = 60
+        while x < 240 {
+            sum += (a[(y * 360 + x + by) * 4 + 1].to_f64() - b[(y * 360 + x) * 4 + 1].to_f64()).abs()
+            x += 3
+        }
+        y += 3
+    }
+    sum
+}
+
+test "a pan goes on without the shake" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-pan")?
+        defer dir.close_quiet()
+        let (path, cache) = (dir.join("pan.mov")?, dir.join("cache")?)
+        handheld(dir.join("sideways.mov")?, path, 90)
+        let project = stabilized(path, .Smooth { strength: 0.5 })?
+        prepare(cache, project)?
+        let cameras = nz.engine.stabilize.Cameras.new(cache)
+        let clip = project.tracks[0].clips[0].clone()
+        let .Some(result) = cameras.result(project, clip) else {
+            std.test.fail_msg("not measured")
+            return
+        }
+        std.test.assert_msg(result.zoom > 1.01 && result.zoom <= 1.15, "$result")
+        std.test.assert_msg(result.shake_after < result.shake_before / 20.0, "$result")
+        let times = nz.engine.qa.pts(path)
+        let seen: Vec<f64> = []
+        for t in [1_500_000i64, 1_900_000] {
+            let frame = times[times.view_of().partition_point({ at => at <= t }) - 1]
+            if cameras.warp(project, clip, frame) is .Some(warp) { seen.push(pattern_at(warp, [0.5, 0.5], frame, times[0], 90.0).0 - (frame - t).to_f64() * 90.0 / 1e6) }
+        }
+        assert seen.len() == 2
+        std.test.assert_msg(seen[1] - seen[0] > 32.0 && seen[1] - seen[0] < 42.0, "moved ${seen[1] - seen[0]} px in 0.4 s")
+        // The picture moves on as the camera turned: 90 px a second, a little more for the zoom.
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        r.use_mattes(cache, .Fail)
+        let (a, b) = (nz.engine.qa.drawn(mut r, project, 1_500_000)?, nz.engine.qa.drawn(mut r, project, 1_900_000)?)
+        let best: u64 = 0
+        for by in 1..80u64 { if apart(a, b, by) < apart(a, b, best) { best = by } }
+        std.test.assert_msg(best >= 34 && best <= 44, "moved $best px in 0.4 s")
+    }
+}

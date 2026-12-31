@@ -1,0 +1,455 @@
+namespace nz.model.edit
+
+priv const TEXT_DURATION_US: i64 = 3_000_000
+priv const GRAPHIC_DURATION_US: i64 = 4_000_000
+priv const SHAPE_DURATION_US: i64 = 3_000_000
+priv const ADJUSTMENT_DURATION_US: i64 = 3_000_000
+
+priv fn picture_of(p: nz.model.Project, id: str, what: str) -> nz.model.Asset fails { nz.model.Error } {
+    let asset = asset_of(p, id)?
+    if asset.kind is .Audio || asset.width == 0 || asset.height == 0 { fail bad("Only a video or an image can $what") }
+    asset
+}
+
+@overflow(wrap)
+priv fn apply_media(
+    mut p: nz.model.Project,
+    move cmd: EditCmd,
+    mut out: EditOutcome,
+    mut moved: Option<(str, i64)>,
+) needs { Ids, Drawing } fails { nz.model.Error } {
+    let min = min_duration(p)
+    match move cmd {
+        .AddAssets { assets } => {
+            for a in move assets { if p.asset(a.id) is .None { p.assets.push(a) } }
+        }
+        .RemoveAsset { asset_id } => {
+            p.assets.retain { a => a.id != asset_id }
+            remove_media(mut p, asset_id)
+            remove_from_closed(mut p, asset_id)?
+        }
+        .AddClip { asset_id, start_us, track_id } => add_clip(mut p, asset_id, start_us, track_id, mut out, mut moved, min)?
+        .AddPictureInPicture { asset_id, start_us, duration_us, transform, anim_in, anim_out } => {
+            let asset = picture_of(p, asset_id, "be a picture in picture")?
+            let duration = overlay_duration(asset, duration_us, min)
+            let shape = nz.model.Shape { radius: PIP_RADIUS, border_width: 0.0, border_color: "#ffffff", shadow: PIP_SHADOW }
+            let content = media(asset, transform ?? picture_in_picture(p.canvas, asset), .Some(shape))
+            let clip = nz.model.Clip.new(Ids.new_id(), std.num.max(start_us, 0), duration, content)
+            add_overlay(mut p, moving(clip, anim_in, anim_out, min), mut out)
+        }
+        .AddOverlay { asset_id, start_us, duration_us, transform, anim_in, anim_out } => {
+            let asset = picture_of(p, asset_id, "go over the video")?
+            let duration = overlay_duration(asset, duration_us, min)
+            let content = media(asset, transform ?? overlay_transform(p.canvas, asset), .None)
+            let clip = nz.model.Clip.new(Ids.new_id(), std.num.max(start_us, 0), duration, content)
+            add_overlay(mut p, moving(clip, anim_in, anim_out, min), mut out)
+        }
+        .AddSticker { asset_id, start_us, duration_us, transform } => {
+            let asset = picture_of(p, asset_id, "be a sticker")?
+            let duration = overlay_duration(asset, duration_us, min)
+            let start = std.num.max(start_us, 0)
+            let content = media(asset, transform ?? sticker_transform(p.canvas, asset), .None)
+            let track = sticker_track(mut p, start, start + duration)
+            put(mut p, track, nz.model.Clip.new(Ids.new_id(), start, duration, content), mut out)
+        }
+        .AddText { start_us, duration_us, text, style, transform, anim_in, anim_out } => {
+            let start = std.num.max(start_us, 0)
+            let duration = std.num.max(duration_us ?? TEXT_DURATION_US, min)
+            let track = free_track(mut p, .Text, start, start + duration, false)
+            let content = nz.model.ClipContent.Text(nz.model.TextClip { text, style, transform: transform ?? std.Default.default(), words: [] })
+            let clip = nz.model.Clip.new(Ids.new_id(), start, duration, content)
+            put(mut p, track, moving(clip, anim_in, anim_out, min), mut out)
+        }
+        .AddGraphic { start_us, duration_us, scene, values, cues, transform } => {
+            if (try nz.model.scene.check_eases(scene)) is .Err(why) { fail bad("GRAPHIC_BROKEN: ${why.message}") }
+            let start = std.num.max(start_us, 0)
+            let duration = std.num.max(duration_us ?? GRAPHIC_DURATION_US, min)
+            let content = nz.model.ClipContent.Graphic(nz.model.GraphicClip {
+                scene,
+                values: values ?? nz.serde.Sorted.new<nz.model.GraphicValue>(),
+                cues: cues ?? [],
+                scene_us: duration,
+                transform: transform ?? std.Default.default(),
+            })
+            let clip = nz.model.Clip.new(Ids.new_id(), start, duration, content)
+            settle_graphic(p, mut clip)?
+            let track = free_track(mut p, .Video, start, start + duration, false)
+            put(mut p, track, clip, mut out)
+        }
+        .DetachAudio { clip_id } => out.select.push(detach_audio(mut p, clip_id)?)
+        .AddShape { start_us, duration_us, kind, style, transform } => {
+            let start = std.num.max(start_us, 0)
+            let duration = std.num.max(duration_us ?? SHAPE_DURATION_US, min)
+            let look = match style { .Some(given) => given.bounded(kind, p.canvas), .None => nz.model.ShapeStyle.new(kind, p.canvas) }
+            let shape = nz.model.ShapeClip { kind, style: look, transform: transform ?? std.Default.default() }
+            let clip = nz.model.Clip.new(Ids.new_id(), start, duration, nz.model.ClipContent.Shape(shape))
+            let track = free_track(mut p, .Video, start, start + duration, false)
+            put(mut p, track, clip, mut out)
+        }
+        .UpdateGraphic { clip_id, scene, set, values, cues } => update_graphic(mut p, clip_id, scene, set, values, cues)?
+        .AddAdjustment { start_us, duration_us, adjust, effects } => {
+            let (start, duration) = (std.num.max(start_us, 0), std.num.max(duration_us ?? ADJUSTMENT_DURATION_US, min))
+            add_adjustment(mut p, start, duration, adjust ?? std.Default.default(), effects ?? [], mut out)?
+        }
+        .SplitSound { clip_id } => split_sound(mut p, clip_id, mut out)?
+        .ReplaceSpeech { clip_id, asset } => {
+            replace_speech(mut p, clip_id, asset, min)?
+            out.select.push(clip_id)
+        }
+        .ReplaceClip { clip_id, asset_id, source_in_us } => {
+            replace_clip(mut p, clip_id, asset_id, source_in_us, min)?
+            out.select.push(clip_id)
+        }
+        _ => fail wrong_group()
+    }
+}
+
+priv fn wrong_group() -> nz.model.Error { bad("This edit was sent to the wrong part of the editor") }
+
+priv fn put(mut p: nz.model.Project, track: u64, move clip: nz.model.Clip, mut out: EditOutcome) {
+    out.select.push(clip.id.clone())
+    p.tracks[track].clips.push(clip)
+}
+
+priv fn sticker_transform(canvas: nz.model.Canvas, asset: nz.model.Asset) -> nz.model.Transform {
+    let (cw, ch) = (canvas.width.to_f32(), canvas.height.to_f32())
+    let fit = std.f32.min(cw / asset.width.to_f32(), ch / asset.height.to_f32())
+    let longer = std.num.max(asset.width, asset.height).to_f32()
+    nz.model.Transform { scale: STICKER_SIZE * std.f32.min(cw, ch) / (longer * fit), ..std.Default.default<nz.model.Transform>() }
+}
+
+@overflow(wrap)
+priv fn add_clip(
+    mut p: nz.model.Project,
+    asset_id: str,
+    start_us: Option<i64>,
+    track_id: Option<str>,
+    mut out: EditOutcome,
+    mut moved: Option<(str, i64)>,
+    min: i64,
+) needs { Ids } fails { nz.model.Error } {
+    let asset = asset_of(p, asset_id)?
+    if p.tracks.is_empty() { fail bad("No main track") }
+    let kind = track_kind_for(asset)
+    let keep = asset.kind is .Audio
+    let duration = if asset.kind is .Image { IMAGE_DURATION_US } else { std.num.max(source_span(asset).1, min) }
+    let clip = nz.model.Clip.new(Ids.new_id(), 0, duration, media(asset, std.Default.default(), .None))
+    if is_read_aloud(p, clip) { clip.reading = reading_for(p, [clip.clone()]) }
+    let asked = start_us ?? 0
+    let requested: Option<u64> = .None
+    if track_id is .Some(id) && track_index(p, id) is .Some(i) && p.tracks[i].kind == kind { requested = .Some(i) }
+    let target: u64 = 0
+    if requested is .Some(i) && !(i != 0 && p.tracks[i].locked) {
+        target = i
+    } else if requested is .Some(_) || !(kind is .Video) {
+        target = free_track(mut p, kind, asked, asked + duration, keep)
+    }
+    let start = std.num.max(start_us ?? if target == 0 { std.i64.MAX / 4 } else { 0 }, 0)
+    clip.start_us = start
+    if target != 0 && !is_free(p, target, start, start + duration) {
+        target = free_track(mut p, kind, start, start + duration, keep)
+    } else if target == 0 {
+        moved = .Some((clip.id.clone(), start))
+    }
+    put(mut p, target, clip, mut out)
+}
+
+priv fn shows_media(clip: nz.model.Clip, asset_id: str) -> bool {
+    match clip.content {
+        .Media(m) => m.asset_id == asset_id
+        .Graphic(g) => nz.model.scene.images(g.scene).contains(asset_id)
+        _ => false
+    }
+}
+
+priv fn is_behind(clip: nz.model.Clip, asset: str) -> bool {
+    clip.content is .Media(m) && m.background is .Image { asset_id } && asset_id == asset
+}
+
+priv fn remove_media(mut p: nz.model.Project, asset_id: str) needs { Ids } {
+    let gone: Set<str> = Set.new()
+    for t in p.tracks { for c in t.clips { if shows_media(c, asset_id) { let _ = gone.insert(c.id.clone()) } } }
+    let min = min_duration(p)
+    delete_clips(mut p, gone, min)
+    for t in mut p.tracks {
+        for c in mut t.clips { if is_behind(c, asset_id) { let _ = c.edit_media { mut m => m.background = .None } } }
+    }
+    for t in mut p.thumbnails {
+        if t.image == .Some(asset_id.clone()) { t.image = .None }
+        t.overlays.retain { o => o.asset_id != asset_id }
+    }
+    p.speech_cuts.retain { cut => !cut_needs(cut, asset_id) }
+    let _ = pack_main(mut p, .None)
+    tidy(mut p)
+    clamp_timing_windows(mut p)
+}
+
+priv fn cut_needs(cut: nz.model.SpeechCut, asset_id: str) -> bool {
+    if cut.before is .Some(edge) && edge.asset_id == asset_id { return true }
+    if cut.after is .Some(edge) && edge.asset_id == asset_id { return true }
+    for t in cut.tracks { for c in t.track.clips { if shows_media(c, asset_id) || is_behind(c, asset_id) { return true } } }
+    false
+}
+
+priv fn remove_from_closed(mut p: nz.model.Project, asset_id: str) needs { Ids } fails { nz.model.Error } {
+    let open = p.open_timeline().0
+    let ids: Vec<str> = []
+    for t in p.closed() { if t.content is .Some(closed) && closed.content.uses(asset_id) { ids.push(t.id.clone()) } }
+    for id in ids {
+        p.open(id)?
+        remove_media(mut p, asset_id)
+    }
+    p.open(open)?
+}
+
+priv fn kind_words(kind: nz.model.AssetKind) -> str {
+    match kind { .Video => "a video", .Audio => "a sound file", .Image => "a picture" }
+}
+
+priv fn needed_of(clip: nz.model.Clip, asset_id: str, fps: u32) -> f64 {
+    let .Media(m) = clip.content else { return 0.0 }
+    if m.asset_id != asset_id { return 0.0 }
+    if clip.is_freeze() { return m.source_in_us.to_f64() + 1.0 }
+    let frame = (1e6 / std.num.max(fps, 1).to_f64()).ceil()
+    m.source_in_us.to_f64() + (clip.duration_us.to_f64() - frame) * m.speed.to_f64()
+}
+
+priv fn seconds(us: f64) -> str { std.text.fmt_f64_fixed_ties_even(us / 1e6, 1) }
+
+priv fn relink(mut p: nz.model.Project, move file: nz.model.Asset) fails { nz.model.Error } {
+    let old = asset_of(p, file.id)?
+    if file.kind != old.kind {
+        fail bad("${file.name} is ${kind_words(file.kind)} and ${old.name} was ${kind_words(old.kind)}")
+    }
+    if !nz.model.audio.has_audio(file) && nz.model.audio.has_audio(old) { fail bad("${file.name} has no sound and ${old.name} had") }
+    if !(file.kind is .Image) {
+        let needed: f64 = match old.part { .Some(part) => std.f64.max(part.end_us.to_f64(), 0.0), .None => 0.0 }
+        for c in nz.model.timelines.every_clip(p.tracks, p.speech_cuts) {
+            needed = std.f64.max(needed, needed_of(c, file.id, p.canvas.fps))
+        }
+        for t in p.closed() {
+            let .Some(closed) = t.content else { continue }
+            for c in closed.content.clips() { needed = std.f64.max(needed, needed_of(c, file.id, closed.content.canvas.fps)) }
+        }
+        if !(file.duration_us.to_f64() >= needed) {
+            fail bad("${file.name} is ${seconds(file.duration_us.to_f64())} s and the clips of ${old.name} need ${seconds(needed)} s of it")
+        }
+    }
+    if !(std.path.file_name_view(old.path) is .Some(name) && name == old.name) { file.name = old.name.clone() }
+    file.credit = old.credit.clone()
+    file.part = old.part
+    file.speech = old.speech.clone()
+    for i in 0..p.assets.len() {
+        if p.assets[i].id == file.id {
+            p.assets[i] = file
+            return
+        }
+    }
+}
+
+priv fn update_graphic(
+    mut p: nz.model.Project,
+    clip_id: str,
+    scene: Option<nz.serde.Value>,
+    set: Option<nz.serde.Sorted<nz.serde.Value>>,
+    values: Option<nz.serde.Sorted<nz.model.GraphicValue>>,
+    cues: Option<Vec<nz.model.Cue>>,
+) needs { Drawing } fails { nz.model.Error } {
+    let (ti, ci) = place_of(p, clip_id)?
+    let clip = p.tracks[ti].clips[ci].clone()
+    let .Graphic(g) = clip.content else { fail bad("Only a graphic has a scene") }
+    let (was, kept) = (g.scene.clone(), g.values.clone())
+    let new = was.clone()
+    if scene is .Some(given) { new = given.clone() }
+    if set is .Some(changes) {
+        for i in 0..changes.len() {
+            if (try nz.model.scene.set(mut new, changes.keys[i], changes.values[i].clone())) is .Err(why) {
+                fail bad("GRAPHIC_BROKEN: set \"${changes.keys[i]}\": ${why.message}")
+            }
+        }
+    }
+    if scene is .Some(_) || set is .Some(_) {
+        if (try nz.model.scene.check_eases(was)) is .Ok(_) && (try nz.model.scene.check_eases(new)) is .Err(why) {
+            fail bad("GRAPHIC_BROKEN: ${why.message}")
+        }
+        nz.model.scene.keep_head(was, mut new)
+        nz.model.scene.settle_values(was, mut new, mut kept)
+        let taken = nz.serde.Sorted.new<nz.model.GraphicValue>()
+        for i in 0..kept.len() {
+            if nz.model.scene.takes(new, kept.keys[i], kept.values[i]) { taken.insert(kept.keys[i].clone(), kept.values[i].clone()) }
+        }
+        kept = taken
+    }
+    if values is .Some(given) { for i in 0..given.len() { kept.insert(given.keys[i].clone(), given.values[i].clone()) } }
+    let _ = clip.edit_graphic { mut g => {
+        g.scene = new.clone()
+        g.values = kept.clone()
+        if cues is .Some(tied) { g.cues = tied.clone() }
+    } }
+    settle_graphic(p, mut clip)?
+    p.tracks[ti].clips[ci] = clip
+}
+
+@overflow(wrap)
+priv fn add_adjustment(
+    mut p: nz.model.Project,
+    start: i64,
+    duration: i64,
+    adjust: nz.model.Adjust,
+    move effects: Vec<nz.model.Effect>,
+    mut out: EditOutcome,
+) needs { Ids } fails { nz.model.Error } {
+    if effects.len() > nz.model.MAX_CLIP_EFFECTS { fail bad("A clip has at most ${nz.model.MAX_CLIP_EFFECTS} effects") }
+    if p.tracks.is_empty() { fail bad("No main track") }
+    let track = top_video(p, p.tracks.len())
+    if track == 0 || p.tracks[track].hidden || p.tracks[track].locked || !is_free(p, track, start, start + duration) {
+        track = insert_track(mut p, track + 1, .Video, false)
+        p.tracks[track].name = "Adjustment"
+    }
+    let content = nz.model.ClipContent.Adjustment(nz.model.AdjustmentClip { adjust, lut: .None })
+    let clip = nz.model.Clip.new(Ids.new_id(), start, duration, content)
+    clip.effects = effects
+    put(mut p, track, clip, mut out)
+}
+
+priv fn split_sound(mut p: nz.model.Project, clip_id: str, mut out: EditOutcome) needs { Ids } fails { nz.model.Error } {
+    let (from, _) = place_of(p, clip_id)?
+    let voice_id = if p.tracks[from].kind is .Audio { clip_id.clone() } else { detach_audio(mut p, clip_id)? }
+    let (ti, ci) = place_of(p, voice_id)?
+    let voice = p.tracks[ti].clips[ci].clone()
+    let .Media(m) = voice.content else { fail bad("This clip has no sound to split") }
+    if !(m.stem is .Full) { fail bad("This sound is already split") }
+    if !(m.volume > 0.0) { fail bad("This clip is muted; turn its volume up to split its sound") }
+    let rest = nz.model.Clip.new(Ids.new_id(), voice.start_us, voice.duration_us, voice.content.clone())
+    rest.reading = voice.reading.clone()
+    let _ = rest.edit_media { mut m => {
+        m.stem = .Background
+        m.voice_effect = std.Default.default()
+        m.clean_voice = false
+        m.dereverb = 0.0
+        m.normalize = false
+        m.leveler = 0.0
+    } }
+    let _ = p.tracks[ti].clips[ci].edit_media { mut m => m.stem = .Voice }
+    let target = free_track(mut p, .Audio, voice.start_us, voice.end_us(), p.tracks[ti].keep_in_place)
+    out.select.push(voice_id)
+    put(mut p, target, rest, mut out)
+}
+
+priv fn plays_media(p: nz.model.Project, asset_id: str) -> bool {
+    for c in nz.model.timelines.every_clip(p.tracks, p.speech_cuts) {
+        if c.content is .Media(m) && m.asset_id == asset_id { return true }
+    }
+    p.used_on_closed(asset_id)
+}
+
+@overflow(wrap)
+priv fn replace_speech(mut p: nz.model.Project, clip_id: str, move asset: nz.model.Asset, min: i64)
+    needs { Ids } fails { nz.model.Error } {
+    if asset.speech is .None || !(asset.kind is .Audio) { fail bad("This file was not read aloud from text") }
+    let (ti, ci) = place_of(p, clip_id)?
+    if !is_read_aloud(p, p.tracks[ti].clips[ci]) { fail bad("Only a clip read aloud from text can be read again") }
+    let clip = p.tracks[ti].clips[ci].clone()
+    let .Media(m) = clip.content else { fail bad("Only a clip read aloud from text can be read again") }
+    let (old, speed) = (m.asset_id.clone(), m.speed)
+    let reading = (clip.reading_id() ?? "").to_owned()
+    let start = clip.start_us
+    let _ = p.tracks[ti].clips.try_remove(ci)
+    for i in 0..p.tracks.len() {
+        if !(p.tracks[i].kind is .Audio) { continue }
+        for piece in p.tracks[i].clips { if is_reading(piece, reading) { start = std.num.min(start, piece.start_us) } }
+        p.tracks[i].clips.retain { piece => !is_reading(piece, reading) }
+    }
+    clip.reading = .None
+    let _ = clip.edit_media { mut m => {
+        m.asset_id = asset.id.clone()
+        m.source_in_us = 0
+        m.reverse = false
+        m.stem = .Full
+        m.ramp = []
+    } }
+    clip.start_us = start
+    clip.duration_us = std.num.max((asset.duration_us.to_f64() / speed.to_f64()).floor().to_i64(), min)
+    let end = clip.end_us()
+    let track = if is_free(p, ti, start, end) { ti } else { free_track(mut p, .Audio, start, end, p.tracks[ti].keep_in_place) }
+    p.tracks[track].clips.push(clip)
+    p.assets.retain { a => a.id != asset.id }
+    p.assets.push(asset)
+    if !plays_media(p, old) { p.assets.retain { a => a.id != old } }
+}
+
+priv fn is_reading(clip: nz.model.Clip, reading: str) -> bool { clip.reading_id() is .Some(id) && id == reading }
+
+priv fn source_length(duration_us: i64, speed: f32) -> i64 { (duration_us.to_f64() * speed.to_f64()).round().to_i64() }
+
+@overflow(wrap)
+priv fn replace_clip(mut p: nz.model.Project, clip_id: str, asset_id: str, chosen: Option<i64>, min: i64) fails { nz.model.Error } {
+    let (ti, ci) = place_of(p, clip_id)?
+    let asset = asset_of(p, asset_id)?
+    if chosen is .Some(t) && t < 0 { fail bad("sourceInUs is a time in the file, 0 or more") }
+    let clip = p.tracks[ti].clips[ci].clone()
+    let .Media(m) = clip.content else { fail bad("Only video, image and sound clips take other media") }
+    let empty = p.asset(m.asset_id) is .Some(old) && old.empty_shot
+    if empty {
+        fill_shot(mut p, clip, asset, chosen)?
+        return
+    }
+    if clip.is_freeze() { fail bad("A freeze frame holds a frame of its video; freeze a frame of the other media instead") }
+    let (sound, picture) = (nz.model.audio.has_audio(asset), p.tracks[ti].kind is .Video)
+    if picture && asset.kind is .Audio { fail bad("Sound can't go in a video clip; drop it on an audio track") }
+    if !picture && !sound { fail bad("This media has no sound for an audio clip") }
+    let speed = m.speed
+    let available = asset.duration_us
+    let most = available.to_f64() + min.to_f64() * speed.to_f64()
+    let needed = source_length(clip.duration_us, speed)
+    let shorter = p.tracks[ti].kind is .Audio && !(needed.to_f64() <= most)
+    if shorter {
+        let heard = std.num.min(p.duration_us() - clip.start_us, clip.duration_us)
+        needed = source_length(std.num.max(heard, min), speed)
+    }
+    let source_in: i64 = 0
+    if !(asset.kind is .Image) {
+        if !(needed.to_f64() <= most) {
+            let at = if speed == 1.0 { "" } else { " at ${nz.model.display_f32(speed)}x" }
+            let (has, needs_s) = (seconds(available.to_f64()), seconds(needed.to_f64()))
+            fail bad("This media is $has s and the clip needs $needs_s s$at. Pick longer media or shorten the clip first.")
+        }
+        source_in = std.num.max(std.num.min(chosen ?? source_span(asset).0, available - needed), 0)
+    }
+    if shorter { clip.duration_us = std.num.max(((available - source_in).to_f64() / speed.to_f64()).floor().to_i64(), min) }
+    let other = m.asset_id != asset.id
+    let still = asset.kind is .Image
+    let _ = clip.edit_media { mut m => {
+        if other {
+            m.cutout = .None
+            m.enhance = false
+        }
+        m.asset_id = asset.id.clone()
+        m.source_in_us = source_in
+    } }
+    if other {
+        p.tracks[ti].clips[ci].duration_us = clip.duration_us
+        clip.reading = .None
+        if is_read_aloud(p, clip) { clip.reading = reading_for(p, [clip.clone()]) }
+    }
+    let _ = clip.edit_media { mut m => play_whole(mut m, still, sound) }
+    p.tracks[ti].clips[ci] = clip
+}
+
+priv fn play_whole(mut m: nz.model.MediaClip, still: bool, sound: bool) {
+    m.stem = .Full
+    if still {
+        m.stabilize = .None
+        m.reverse = false
+        m.ramp = []
+    }
+    if sound { return }
+    m.mono = .Off
+    m.clean_voice = false
+    m.dereverb = 0.0
+    m.normalize = false
+    m.leveler = 0.0
+    m.voice_effect = std.Default.default()
+    m.equalizer = std.Default.default()
+    m.room = std.Default.default()
+}

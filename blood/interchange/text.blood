@@ -1,0 +1,16 @@
+namespace nz.interchange
+
+fn trimmed(s: str) -> view str {
+    let (from, to) = (s.len(), 0u64)
+    let at: u64 = 0
+    while at < s.len() {
+        let next = std.text.decode_char(s, at)
+        let end = at + next.len
+        if !std.text.is_whitespace(next.c) {
+            if from == s.len() { from = at }
+            to = end
+        }
+        at = end
+    }
+    if to < from { s[0..0] } else { s[from..to] }
+}

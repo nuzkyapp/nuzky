@@ -1,0 +1,174 @@
+/// The life of the program.
+namespace nz.shell
+
+/// Where the fonts of the interface are, and those a text can have, whose names the pickers write in the fonts themselves.
+struct Fonts { inter: str, geist: str, lucide: str, texts: Vec<str> }
+
+/// The files that came with the program, beside it in the app's folder.
+priv fn bundled_fonts() -> Fonts needs { Native } {
+    let out = Vec.filled<u8>(4096, 0)
+    let n = Native.resources(mut out.slice_mut(0, 4096))
+    let folder = std.path.join(std.text.from_utf8_lossy(out.view_of()[0..n]), "fonts")
+    Fonts { inter: std.path.join(folder, "Inter.ttf"), geist: std.path.join(folder, "GeistMono.woff2"), lucide: std.path.join(folder, "lucide.woff2"), texts: [std.path.join(folder, "texts/${f.file}") for f in nz.text.manifest() if f.family != nz.text.DEFAULT_FAMILY] }
+}
+
+bundle Rooted = { Around, nz.engine.Kept, nz.graphics.Kept, nz.vision.Kept, nz.graphics.Stage, nz.model.edit.Drawing, ui.WindowHost, nz.sys.Fonts }
+
+/// Runs the program with the arguments it was started with and answers its exit code. `dev` is for the entry of a development
+/// build only: tests drive it, it starts for nobody else, and it takes the servers of `nz.app.Servers.from_vars`.
+pub fn run(dev: bool) -> i32 needs { Rooted } {
+    provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(std.sync.Shared.new_mutex(nz.agent.Memory.new())),
+        nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.fonts.Fonts.new()),
+    } {
+        started(dev)
+    }
+}
+
+/// A bug on the thread of the window ended the app: the log and the marker say so for the next start.
+pub fn trapped(said: std.ffi.CStr) needs { nz.app.diagnostics.Logging, std.Log } { nz.app.jobs.ended(said.to_str() ?? "") }
+
+priv fn started(dev: bool) -> i32 needs { Working, ui.WindowHost, nz.sys.Fonts } {
+    let args = arguments()
+    let first = if args.is_empty() { "" } else { args[0].clone() }
+    let done: Result<(), nz.model.Error> = match first {
+        "plugin-sandbox" => try nz.mcp.plugins.sandbox_main()
+        "mcp" => try nz.mcp.bridge.run_args(args.view_of()[1..args.len()], cache_dir())
+        "cli" => return command_line(args.view_of()[1..args.len()], if dev { Dev.from_vars().command_dirs } else { .None })
+        _ => try window(dev, args)
+    }
+    if done is .Err(why) {
+        std.sys.Stdio.eprintln(why.full())
+        return 1
+    }
+    0
+}
+
+priv fn command_line(args: [str], dirs: Option<str>) -> i32 needs { nz.mcp.Host } {
+    let .Err(why) = try nz.cli.run(args, dirs) else { return 0 }
+    std.sys.Stdio.eprintln(nz.cli.told(why))
+    1
+}
+
+/// The app with its windows.
+priv fn window(dev: bool, args: Vec<str>) needs { Working, ui.WindowHost, nz.sys.Fonts } fails { nz.model.Error } {
+    let token = if dev { take_token() } else { Option<str>.None }
+    if dev && token is .None { fail failed("The development build shows no window: tests start it with NUZKY_TEST_BRIDGE. Build nz.nuzky to look at the app.") }
+    let files: Vec<str> = []
+    for arg in args { if !arg.starts_with("-") { files.push(nz.app.library.key(arg)) } }
+    let mine = claim(files)?
+    let .Some(lock) = move mine else { return }
+    let state = nz.app.State.with(if dev { dev_servers() } else { std.Default.default<nz.app.Servers>() })
+    let logs = nz.app.diagnostics.logs_dir()
+    let watched = try nz.app.diagnostics.watch_for_crashes(state, logs)
+    nz.app.diagnostics.init(state, logs, dev)
+    state.keep()
+    if watched is .Err(why) { std.Log.warn("Cannot tell whether Nuzky crashed: ${why.full()}") }
+    nz.sys.Notices.show()
+    nz.app.telemetry.init(state, version())
+    let given = if dev { Dev.from_vars() } else { std.Default.default<Dev>() }
+    if given.bugs is .Some(file) { nz.sys.Machine.provoke_bugs(file) }
+    if nz.app.diagnostics.crashed_before(state) { nz.engine.media.avoid_graphics_card() }
+    let ended = try shown(state, token, files, given, if watched is .Ok(path) { .Some(path.clone()) } else { .None })
+    nz.app.diagnostics.quit(state)
+    nz.app.telemetry.quit(state)
+    nz.app.State.let_go()
+    nz.app.State.release(move state)
+    std.sys.Fs.Lock.release(move lock)
+    if ended? { start_again() }
+}
+
+/// What wakes the loop of the windows, and what waits for it.
+linear struct Wakes { inbox: nz.app.Inbox, bell: Bell, drawn: std.sync.Channel<Drawn> }
+
+fn Wakes.new() -> Wakes needs { nz.app.Native } fails { nz.model.Error } {
+    let inbox = nz.app.Inbox.new()?
+    match move try Bell.new() {
+        .Ok(bell) => Wakes { inbox: move inbox, bell: move bell, drawn: std.sync.Channel.unbounded<Drawn>() }
+        .Err(why) => {
+            nz.app.Inbox.release(move inbox)
+            fail move why
+        }
+    }
+}
+
+priv fn Wakes.release(move e: Wakes) needs { nz.app.Native } {
+    let Wakes { inbox, bell, drawn } = move e
+    nz.app.Inbox.release(move inbox)
+    Bell.release(move bell)
+    std.sync.Channel.release(move drawn)
+}
+
+/// Opens the project used last and shows it until the person quits; true when the app is to start again, as it was updated.
+priv fn shown(state: nz.app.State, token: Option<str>, files: Vec<str>, dev: Dev, marker: Option<str>) -> bool needs { Working, ui.WindowHost, nz.sys.Fonts } fails { nz.model.Error } {
+    let ends = Wakes.new()?
+    let (awake, keeper) = Awake.start()
+    if move keeper is .Some(t) { nz.engine.leave(move t) }
+    let with = Opening { closing: std.sync.Shared.new_mutex(std.Vec.new_linear<Closing>()), access: std.sync.Shared.new_atomic(access_at_launch()), awake: move awake, cache: cache_dir() }
+    let begun = try initial_project(with)
+    let Opening { closing, access, awake, cache } = move with
+    match move begun {
+        .Err(why) => {
+            Wakes.release(move ends)
+            Awake.release(move awake)
+            std.sync.Shared.release_atomic(move access)
+            release_closing(move closing)
+            fail move why
+        }
+        .Ok(first) => {
+            let (opened, notice) = move first
+            let Opened { project, held, events } = move opened
+            let app = App {
+                state: state.share(), open: std.sync.Shared.new_mutex(move project), held: std.sync.Shared.new_mutex(move held), closing: move closing,
+                jobs: nz.app.jobs.Jobs.new(), library: nz.app.library.Library.new(state, cache, true, true), tiles: nz.app.tiles.Tiles.new(state), events: ends.inbox.events(), awake: move awake, panel: nz.app.agent_panel.AgentPanel.new(), panels: Panels.new(),
+                player: std.sync.Shared.new_mutex(Player.new(ends.drawn.sink(), ends.bell.share())), flags: std.sync.Shared.new_mutex(Flags { startup_notice: notice }),
+                texts: std.sync.Shared.new_mutex(Option<nz.text.TextRenderer>.None), outside: Outside.new(dev, ends.bell.share()), access: move access, cache, driven: token is .Some(_),
+            }
+            if marker is .Some(path) { app.end_with_signals(path) }
+            live(move app, move ends, move events, token, files)
+        }
+    }
+}
+
+priv fn driven_by(token: Option<str>, bell: Bell) -> Option<Drive> needs { Working } {
+    let .Some(secret) = token else { return .None }
+    match move try Drive.start(secret, bell) {
+        .Ok(d) => .Some(move d)
+        .Err(why) => {
+            std.Log.error("Tests cannot drive the app: ${why.full()}")
+            .None
+        }
+    }
+}
+
+priv fn live(move app: App, move ends: Wakes, move events: std.sync.Channel<nz.session.SessionEvent>, token: Option<str>, files: Vec<str>) -> bool needs { Working, ui.WindowHost, nz.sys.Fonts } {
+    let stopped = app.held.with_mutex({ mut h => h.stopped.share() })
+    let epoch = app.open.with_mutex({ mut p => p.epoch.clone() })
+    nz.mcp.videos.forget(app.cache)
+    app.start_pump(move events, move stopped, epoch)
+    if (try app.project()) is .Ok(project) {
+        nz.app.telemetry.forget_names(app.state, project)
+        if (try app.start_player(project)) is .Err(why) { std.Log.error("The preview did not start: ${why.full()}") }
+        app.prepare_media(project)
+    }
+    app.ask_for_models()
+    if move nz.app.style.watch(app.state, app.events) is .Some(watching) { app.leave(move watching) }
+    app.send_quietly("plugins-watch", .WatchPlugins)
+    app.start_tidying()
+    app.start_accounts()
+    if !files.is_empty() { app.events.emit(.FilesOpened { paths: files.clone() }) }
+    let Wakes { inbox, bell, drawn } = move ends
+    let driver = driven_by(token, bell)
+    let l = Loop { app: move app, inbox: move inbox, bell: move bell, drawn: move drawn, driver: move driver }
+    l.run(bundled_fonts())
+    l.app.quit()
+    let again = l.app.flags({ mut f => f.starts_again })
+    Native.stop_signals()
+    let Loop { app, inbox, bell, drawn, driver, .. } = move l
+    if move driver is .Some(d) { Drive.release(move d) }
+    App.release(move app)
+    nz.app.Inbox.release(move inbox)
+    Bell.release(move bell)
+    std.sync.Channel.release(move drawn)
+    again
+}

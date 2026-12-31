@@ -1,0 +1,327 @@
+/// Sounds from Openverse and Freesound: only CC0 and CC BY, with someone to credit.
+namespace nz.mcp.sounds
+
+priv const OPENVERSE: str = "https://api.openverse.org/v1/"
+priv const FREESOUND: str = "https://freesound.org/apiv2/"
+/// Wikimedia asks for contact details in the User-Agent.
+const AGENT: str = "Nuzky/${nz.model.format.NUZKY_VERSION} (https://nuzky.app)"
+/// Tests serve both APIs and their files from this host through `NUZKY_OPENVERSE_URL` and `NUZKY_FREESOUND_URL`; nothing
+/// else replaces the real services.
+priv const TEST_SERVER: str = "http://127.0.0.1:"
+priv const PAGE_SIZE: u32 = 20
+priv const MAX_QUERY_CHARS: u64 = 200
+priv const MAX_JSON_BYTES: u64 = 4_194_304
+/// Longer music than anyone puts under a short video.
+const MAX_FILE_BYTES: u64 = 62_914_560
+/// A download that sends nothing for this long has stopped. One that keeps sending goes on for up to `MAX_DOWNLOAD_MS`:
+/// Freesound sends a long song for over a minute.
+priv const STALL_NS: u64 = 30_000_000_000
+priv const MAX_DOWNLOAD_MS: u64 = 1_800_000
+/// A stop is noticed this quickly even while the connection is silent.
+priv const POLL_MS: u64 = 100
+priv const CC_BY_VERSIONS: [str; 5] = ["1.0", "2.0", "2.5", "3.0", "4.0"]
+/// Jamendo sells commercial use of its catalogue apart from the tracks' own licences, so its music stays out until that is
+/// settled; nearly all of Openverse's CC0 and CC BY music is from there.
+priv const EXCLUDED_SOURCE: str = "jamendo"
+
+/// What a request to a catalogue needs.
+bundle Asking = { nz.sys.Http, nz.sys.Vars }
+
+priv fn test_base(name: str) -> Option<str> needs { nz.sys.Vars } {
+    let url = nz.sys.Vars.var(name)?
+    if url.starts_with(TEST_SERVER) { .Some(url) } else { .None }
+}
+
+fn testing() -> bool needs { nz.sys.Vars } { test_base("NUZKY_OPENVERSE_URL").is_some() || test_base("NUZKY_FREESOUND_URL").is_some() }
+
+/// Only web addresses are fetched, and plain http only from the local test server.
+fn fetchable(url: str, testing: bool) -> bool {
+    if !(url.starts_with("https://") || testing && url.starts_with(TEST_SERVER)) { return false }
+    for c in url.chars() { if nz.unicode.char.is_whitespace(c) { return false } }
+    true
+}
+
+priv fn options(body_ms: u64) -> nz.sys.HttpOptions needs { nz.sys.Vars } {
+    nz.sys.HttpOptions { https_only: !testing(), max_redirects: 5, user_agent: AGENT, connect_ms: 20_000, head_ms: 20_000, body_ms }
+}
+
+/// The coded, plain error the library shows for a failed request to `site`.
+priv fn request_error(site: str, e: nz.sys.HttpError) -> nz.model.Error {
+    if e.offline() { return nz.mcp.failed("OFFLINE: Can't reach $site. Check your internet connection.") }
+    nz.mcp.failed("SOURCE_FAILED: $site: $e")
+}
+
+/// What the library shows for an answer that is an error; none for any other.
+priv fn status_error(site: str, status: u32) -> Option<nz.model.Error> {
+    if status < 400 { return .None }
+    .Some(nz.mcp.failed(match status {
+        429 => "RATE_LIMITED: $site gets too many searches from this network. Try again in a minute."
+        401 => "KEY_REJECTED: $site did not accept your API key."
+        403 => "SOURCE_REFUSED: $site refused the request. Try again later."
+        404 => "SOUND_UNAVAILABLE: $site no longer has this sound."
+        _ => "SOURCE_FAILED: $site answered with an error ($status)."
+    }))
+}
+
+priv fn get_json<T: std.Json>(site: str, url: str, key: Option<str>) -> T needs { Asking } fails { nz.model.Error } {
+    let headers: Vec<(str, str)> = []
+    if key is .Some(secret) { headers.push(("Authorization", "Token $secret")) }
+    let answer = nz.sys.open(options(20_000), nz.sys.Request { url: url.clone(), headers }) catch { e => fail request_error(site, e) }
+    defer nz.sys.Http.close(move answer)
+    if status_error(site, nz.sys.Http.head(answer).status) is .Some(why) { fail why.clone() }
+    let body = nz.sys.read_all(mut answer, MAX_JSON_BYTES) catch {
+        e => fail nz.mcp.failed("OFFLINE: Can't reach $site. Check your internet connection. ($e)")
+    }
+    match nz.session.decoded<T>(body) {
+        .Ok(found) => found
+        .Err(why) => fail nz.mcp.failed(why).context("SOURCE_FAILED: $site sent something unexpected")
+    }
+}
+
+priv fn query(pairs: [(str, str)]) -> str {
+    let out = ""
+    for (name, value) in pairs {
+        if !out.is_empty() { out.push("&") }
+        out.push("$name=")
+        for i in 0..value.len() {
+            let b = value.byte(i)
+            if std.text.is_ascii_alnum(b) || b == '-' || b == '_' || b == '.' || b == '~' { out.push_byte(b) } else { out.push("%${std.text.fmt_hex_u64_upper(b.to_u64(), 2)}") }
+        }
+    }
+    out
+}
+
+/// The licence of a Creative Commons deed URL with its version and the deed, when it is CC0 1.0 or a known CC BY.
+priv fn license_of(url: str) -> Option<(nz.model.License, str, str)> {
+    let rest: Option<str> = try std.text.strip_prefix(url, "https://")
+    let rest = if rest is .Some(plain) { plain.clone() } else { std.text.strip_prefix(url, "http://") ?? return .None }
+    let path = std.text.strip_prefix(rest, "creativecommons.org/") ?? return .None
+    while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    if path == "publicdomain/zero/1.0" { return .Some((.Cc0, "1.0", "https://creativecommons.org/publicdomain/zero/1.0/")) }
+    // Ported CC BY licences end in a country, such as licenses/by/3.0/us; keep the exact deed.
+    let ported = std.text.strip_prefix(path, "licenses/by/") ?? return .None
+    let parts = ported.split("/")
+    let known = false
+    for version in CC_BY_VERSIONS { if version == parts[0] { known = true } }
+    if !known || parts.len() > 2 || !all_ascii(ported, { b => std.text.is_ascii_alnum(b) || b == '.' || b == '/' }) { return .None }
+    .Some((.CcBy, parts[0].clone(), "https://creativecommons.org/$path/"))
+}
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+struct OpenverseAudio {
+    id: str
+    title: Option<str>
+    creator: Option<str>
+    license: str
+    license_version: Option<str>
+    license_url: Option<str>
+    foreign_landing_url: Option<str>
+    url: Option<str>
+    /// Milliseconds.
+    duration: Option<i64>
+    source: Option<str>
+    filetype: Option<str>
+}
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+priv struct OpenversePage {
+    results: Vec<OpenverseAudio>
+    page_count: u32
+}
+
+priv fn openverse_base() -> str needs { nz.sys.Vars } { test_base("NUZKY_OPENVERSE_URL") ?? OPENVERSE }
+
+priv fn provider_name(source: str) -> str {
+    match source {
+        "jamendo" => "Jamendo"
+        "freesound" => "Freesound"
+        "wikimedia_audio" => "Wikimedia Commons"
+        other => line(.Some(other.clone()), 40)
+    }
+}
+
+/// A result the library may show: CC0 1.0 or CC BY, the licence's own deed, a web page to check it on and a file to
+/// download, and for CC BY an author to credit.
+fn from_openverse(audio: OpenverseAudio, kind: Kind, testing: bool) -> Option<Sound> {
+    let (license, version, license_url) = license_of(audio.license_url.clone()?)?
+    if audio.license != (if license is .Cc0 { "cc0" } else { "by" }) || audio.license_version != .Some(version.clone()) { return .None }
+    if audio.source == .Some(EXCLUDED_SOURCE) { return .None }
+    let (url, file) = (audio.foreign_landing_url.clone()?, audio.url.clone()?)
+    let author = line(audio.creator, 300)
+    if !url.starts_with("https://") || !fetchable(file, testing) || license is .CcBy && author.is_empty() { return .None }
+    let id = std.text.ascii_lower_str(audio.id)
+    if id.len() != 36 || !all_ascii(id, { b => std.text.is_ascii_hexdigit(b) || b == '-' }) { return .None }
+    .Some(Sound {
+        id: "openverse:$id",
+        kind,
+        title: text_or(line(audio.title, 300), "Untitled"),
+        author: text_or(author, "Unknown"),
+        duration_us: std.num.max(audio.duration ?? 0, 0).saturating_mul(1000),
+        license: .Some(license),
+        license_version: version,
+        license_url,
+        url: line(.Some(url), 2048),
+        provider: provider_name(audio.source ?? "Openverse"),
+        category: .None,
+        mood: .None,
+        file,
+        filetype: audio.filetype.clone(),
+    })
+}
+
+priv fn openverse(text: str, kind: Kind, license: Option<nz.model.License>, page: u32) -> Page needs { Asking, nz.mcp.Kept } fails { nz.model.Error } {
+    let licenses = match license { .Some(.Cc0) => "cc0", .Some(.CcBy) => "by", .None => "cc0,by" }
+    // Without Jamendo almost nothing is filed as music, so music is found by its words, mostly on Freesound.
+    let words = if kind is .Music && !nz.unicode.to_lowercase(text).contains("music") { "$text music" } else { text.clone() }
+    // Sound effects come from Freesound, where most have no category. Openverse refuses a source together with excluded
+    // sources.
+    let from_ = if kind is .Effect { ("source", "freesound") } else { ("excluded_source", EXCLUDED_SOURCE) }
+    let pairs: Vec<(str, str)> = [
+        ("q", words), ("license", licenses), ("page", "$page"), ("page_size", "$PAGE_SIZE"), ("mature", "false"), ("filter_dead", "true"), from_,
+    ]
+    let found = get_json<OpenversePage>("Openverse", "${openverse_base()}audio/?${query(pairs)}", .None)?
+    let (sounds, testing): (Vec<Sound>, bool) = ([], testing())
+    for audio in found.results { if from_openverse(audio, kind, testing) is .Some(sound) { sounds.push(sound.clone()) } }
+    remember(sounds)
+    Page { sounds, more: page < found.page_count, r#service: "Openverse" }
+}
+
+priv const UNLICENSED: str = "UNLICENSED: the sound library does not offer this sound; it offers only CC0 and CC BY"
+
+fn openverse_sound(id: str) -> Sound needs { Asking } fails { nz.model.Error } {
+    let audio = get_json<OpenverseAudio>("Openverse", "${openverse_base()}audio/$id/", .None)?
+    from_openverse(audio, .Effect, testing()) ?? fail nz.mcp.failed(UNLICENSED)
+}
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+priv struct FreesoundSound {
+    id: u64
+    name: Option<str>
+    username: Option<str>
+    /// Seconds.
+    duration: Option<f64>
+    url: Option<str>
+    license: str
+    previews: Option<nz.serde.Sorted<str>>
+}
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+priv struct FreesoundPage {
+    results: Vec<FreesoundSound>
+    next: Option<str>
+}
+
+priv fn freesound_base() -> str needs { nz.sys.Vars } { test_base("NUZKY_FREESOUND_URL") ?? FREESOUND }
+
+priv const FREESOUND_FIELDS: str = "id,name,username,duration,url,license,previews"
+
+/// Its previews need no account to download; originals would.
+priv fn from_freesound(sound: FreesoundSound, testing: bool) -> Option<Sound> {
+    let (license, license_version, license_url) = license_of(sound.license)?
+    let url = sound.url.clone()?
+    let previews = sound.previews.clone()?
+    let file = previews.get("preview-hq-ogg").map({ move file => file.to_owned() })?
+    let author = line(sound.username, 300)
+    if !url.starts_with("https://") || !fetchable(file, testing) || author.is_empty() { return .None }
+    .Some(Sound {
+        id: "freesound:${sound.id}",
+        kind: .Effect,
+        title: text_or(line(sound.name, 300), "Untitled"),
+        author,
+        duration_us: micros(sound.duration),
+        license: .Some(license),
+        license_version,
+        license_url,
+        url: line(.Some(url), 2048),
+        provider: "Freesound",
+        category: .None,
+        mood: .None,
+        file,
+        filetype: .None,
+    })
+}
+
+/// Seconds as microseconds, none and less than 0 as 0.
+fn micros(seconds: Option<f64>) -> i64 { (std.f64.max(seconds ?? 0.0, 0.0) * 1e6).to_i64() }
+
+priv fn freesound(key: str, text: str, license: Option<nz.model.License>, page: u32) -> Page needs { Asking, nz.mcp.Kept } fails { nz.model.Error } {
+    let filter = match license {
+        .Some(.Cc0) => "license:\"Creative Commons 0\""
+        .Some(.CcBy) => "license:\"Attribution\""
+        .None => "license:(\"Creative Commons 0\" OR \"Attribution\")"
+    }
+    let pairs: Vec<(str, str)> = [("query", text.clone()), ("filter", filter), ("fields", FREESOUND_FIELDS), ("page", "$page"), ("page_size", "$PAGE_SIZE")]
+    let found = get_json<FreesoundPage>("Freesound", "${freesound_base()}search/?${query(pairs)}", .Some(key.clone()))?
+    let (sounds, testing): (Vec<Sound>, bool) = ([], testing())
+    for sound in found.results { if from_freesound(sound, testing) is .Some(sound) { sounds.push(sound.clone()) } }
+    remember(sounds)
+    Page { sounds, more: found.next.is_some(), r#service: "Freesound" }
+}
+
+/// The key, when the user turned Freesound on and gave one.
+priv fn freesound_key() -> Option<str> needs { Settling } {
+    let settings = settings()
+    if settings.freesound && !settings.freesound_key.is_empty() { .Some(settings.freesound_key.clone()) } else { .None }
+}
+
+fn freesound_sound(id: str) -> Sound needs { Asking, Settling } fails { nz.model.Error } {
+    let key = freesound_key() ?? fail nz.mcp.failed("KEY_MISSING: turn on Freesound and add your API key in the sound library")
+    let sound = get_json<FreesoundSound>("Freesound", "${freesound_base()}sounds/$id/?fields=$FREESOUND_FIELDS", .Some(key))?
+    from_freesound(sound, testing()) ?? fail nz.mcp.failed(UNLICENSED)
+}
+
+/// One page of online results. Sound effects come from Freesound when the user turned it on with a key, otherwise everything
+/// comes from Openverse.
+pub fn search(words: str, kind: Kind, license: Option<nz.model.License>, page: u32) -> Page needs { Asking, Settling, nz.mcp.Kept } fails { nz.model.Error } {
+    let text = nz.unicode.trim(words).to_owned()
+    if text.is_empty() { fail nz.mcp.failed("INVALID_ARGUMENTS: type what to search for") }
+    if std.text.char_count(text) > MAX_QUERY_CHARS { fail nz.mcp.failed("INVALID_ARGUMENTS: the search text is too long") }
+    if page < 1 || page > 12 { fail nz.mcp.failed("INVALID_ARGUMENTS: page is 1 to 12") }
+    if kind is .Effect && freesound_key() is .Some(key) { return freesound(key, text, license, page)? }
+    openverse(text, kind, license, page)?
+}
+
+/// Downloads the sound's file to `path`, which is there only once it is whole.
+fn download(sound: Sound, path: str, cancelled: () -> bool, progress: (f32) -> ())
+    needs { Asking, std.sys.Fs, std.sys.Clock, nz.model.edit.Ids } fails { nz.model.Error } {
+    let site = sound.provider.clone()
+    if !fetchable(sound.file, testing()) { fail nz.mcp.failed("SOUND_UNAVAILABLE: $site gave no file to download") }
+    let opened = nz.sys.open_unless(options(MAX_DOWNLOAD_MS), nz.sys.Request { url: sound.file.clone() }, { => cancelled() }) catch { e => fail request_error(site, e) }
+    let .Some(answer) = move opened else { fail stopped_download() }
+    defer nz.sys.Http.close(move answer)
+    let head = nz.sys.Http.head(answer)
+    if status_error(site, head.status) is .Some(why) { fail why.clone() }
+    let total: Option<u64> = if head.header("content-length") is .Some(text) { nz.mcp.json.whole_number(text) } else { .None }
+    if total is .Some(t) && t > MAX_FILE_BYTES { fail too_big() }
+    publish(path, { file => receive(mut answer, file, site, total, cancelled, progress)? })?
+}
+
+priv fn too_big() -> nz.model.Error { nz.mcp.failed("SOUND_UNAVAILABLE: this file is too big for a sound") }
+
+priv fn receive(mut answer: nz.sys.Response, file: std.os.Fd, site: str, total: Option<u64>, cancelled: () -> bool, progress: (f32) -> ())
+    needs { nz.sys.Http, std.sys.Fs, std.sys.Clock } fails { nz.model.Error } {
+    let (bytes, done, heard) = (std.bytes.Bytes.new(), 0u64, std.sys.Clock.now())
+    loop {
+        if cancelled() { fail stopped_download() }
+        bytes.clear()
+        let came = nz.sys.Http.read(mut answer, mut bytes, POLL_MS) catch { e => fail nz.mcp.failed("OFFLINE: The download from $site stopped. ($e)") }
+        match came {
+            .None => if std.sys.Clock.now() - heard >= STALL_NS {
+                fail nz.mcp.failed("OFFLINE: $site stopped sending the sound. Check your internet connection and try again.")
+            }
+            .Some(n) => {
+                if n == 0 { break }
+                heard = std.sys.Clock.now()
+                done += n
+                if done > MAX_FILE_BYTES { fail too_big() }
+                std.sys.Fs.write_all(file, bytes.view_of()) catch { e => fail nz.mcp.io(e) }
+                if total is .Some(all) { progress(std.f32.min(done.to_f32() / std.num.max(all, 1).to_f32(), 1.0)) }
+            }
+        }
+        continue()
+    }
+}

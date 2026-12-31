@@ -1,0 +1,287 @@
+namespace nz.preview
+
+/// What the tests of the loop provide: a card of their own and sound that goes nowhere.
+bundle Acting = { nz.engine.Live, CoreAudio, Output.Quiet, std.Log.Null }
+
+/// What a card of the tests does.
+@derive(Copy, Eq, Show) enum Act {
+    /// Draws at once, but meets a bug in a project named "broken".
+    Quick
+    /// Takes 200 ms to draw a whole frame of 540 × 960, less with fewer pixels, as a weak graphics card does.
+    Slow
+    /// Fails to draw as many frames as `left` says.
+    Failing
+    /// Opens only once `left` is 0.
+    Closed
+}
+
+/// One frame a card drew.
+@derive(Copy, Eq, Show) struct Drew { height: u32, playing: bool, at_ns: u64, t_us: i64, due_ns: u64 }
+
+/// What the test and its card share.
+linear struct Card { left: std.sync.Shared<std.sync.Atomic<u64>>, opened: std.sync.Shared<std.sync.Atomic<u64>>, drew: std.sync.Shared<std.sync.Mutex<Vec<Drew>>> }
+
+fn Card.new() -> Card { Card { left: std.sync.Shared.new_atomic(0u64), opened: std.sync.Shared.new_atomic(0u64), drew: std.sync.Shared.new_mutex(Vec<Drew>.new()) } }
+
+fn Card.share(c: Card) -> Card { Card { left: c.left.share(), opened: c.opened.share(), drew: c.drew.share() } }
+
+fn Card.release(move c: Card) {
+    let Card { left, opened, drew } = move c
+    std.sync.Shared.release_atomic(move left)
+    std.sync.Shared.release_atomic(move opened)
+    std.sync.Shared.release_mutex(move drew)
+}
+
+fn Card.left(c: Card) -> u64 { c.left.with({ n => n.load(.SeqCst) }) }
+
+fn Card.set(c: Card, left: u64) { c.left.with({ n => n.store(left, .SeqCst) }) }
+
+/// The frames drawn since the last call.
+fn Card.taken(c: Card) -> Vec<Drew> { c.drew.with_mutex() { mut all => std.mem.replace(mut all, []) } }
+
+fn Card.seen(c: Card) -> Vec<Drew> { c.drew.with_mutex() { mut all => all.clone() } }
+
+linear struct Acted { job: Job, kept: nz.engine.Handle, act: Act, card: Card }
+
+priv fn acts(move a: Acted) needs { std.sys.Fs, std.sys.Clock, std.sys.Threads, std.Log, Output } {
+    let Acted { job, kept, act, card } = move a
+    provide { nz.engine.Kept.Over(move kept) } { run(move job) { move ask => acted(act, card, move ask) } }
+    Card.release(move card)
+}
+
+priv fn acted(act: Act, card: Card, move ask: Ask) -> Answer needs { std.sys.Clock } {
+    match move ask {
+        .Open => {
+            card.opened.with({ n => { let _ = n.fetch_add(1u64, .SeqCst) } })
+            if act is .Closed && card.left() > 0 { return Answer { made: .Err(nz.engine.Error.new("Update the graphics driver.")) } }
+            Answer { made: .Ok([]) }
+        }
+        .Fonts => Answer { made: .Ok([]) }
+        .Draw(shot) => {
+            let Shot { project, plan, .. } = move shot
+            let broken = project.with() { p => p.name == "broken" }
+            std.sync.Shared.release(move project)
+            if act is .Quick && broken { return Answer { made: .Ok([]), bug: .Some("bad project") } }
+            if act is .Failing && card.left() > 0 {
+                card.set(card.left() - 1)
+                return Answer { made: .Err(nz.engine.Error { kind: .GpuLost, message: "removed" }) }
+            }
+            let gpu_ns = if act is .Slow { 200_000_000 * (plan.width * plan.height).to_u64() / (540 * 960) } else { 0 }
+            std.sys.Clock.sleep(std.time.nanos(gpu_ns))
+            let drew = Drew { height: plan.height, playing: plan.playing, at_ns: std.sys.Clock.now(), t_us: plan.t_us, due_ns: plan.due_ns }
+            card.drew.with_mutex() { mut all => all.push(drew) }
+            Answer { made: .Ok([0u8; 4].to_vec()), gpu_ns }
+        }
+    }
+}
+
+/// A preview with a card of the tests.
+fn act(move project: nz.model.Project, act: Act, card: Card, events: std.sync.Channel<Event>, screen: Screen) -> Engine needs { nz.engine.Kept, std.sys.Threads, std.sys.Clock, std.sys.Fs, std.Log, Output } fails { nz.model.Error } {
+    let (wires, job) = wired(events.sink(), screen.share(), std.sync.Shared.new(project), "/nowhere")
+    match move std.sys.Thread.spawn(move Acted { job: move job, kept: nz.engine.Kept.share(), act, card: card.share() }, .{}, { move a => acts(move a) }) {
+        .Ok(thread) => Wires.engine(move wires, move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move refused
+            let Acted { job, kept, card: other, .. } = move arg
+            Job.release(move job)
+            nz.engine.Handle.release(move kept)
+            Card.release(move other)
+            Wires.release(move wires)
+            fail nz.model.Error.new("no thread")
+        }
+    }
+}
+
+/// Adds what the preview says about errors to `heard` until there are `count`, and for a moment longer, for one too many.
+priv fn said(events: std.sync.Channel<Event>, mut heard: Vec<Option<str>>, count: u64) needs { std.sys.Clock, std.test.Asserts } {
+    let until = std.sys.Clock.now() + 10_000_000_000
+    while true {
+        let wait: u64 = if heard.len() < count { until.saturating_sub(std.sys.Clock.now()) } else { 100_000_000 }
+        match events.recv_timeout(wait) {
+            .Ok(.Error(e)) => heard.push(e.clone())
+            .Ok(_) => {}
+            .Err(_) => break
+        }
+    }
+    std.test.assert_msg(heard.len() >= count, "${heard.len()} of $count")
+}
+
+/// A project of an adjustment over nothing for `long_us`, which plays without sound.
+fn empty(name: str, long_us: i64) -> nz.model.Project {
+    let p = nz.model.Project.new(name)
+    p.canvas.width = 1080
+    p.canvas.height = 1920
+    if long_us > 0 {
+        p.tracks[0].clips.push(nz.model.Clip.new("clip", 0, long_us, .Adjustment(nz.model.AdjustmentClip { adjust: std.Default.default(), lut: .None })))
+    }
+    p
+}
+
+priv fn starts_with(said: Option<str>, text: str) -> bool { said is .Some(s) && s.starts_with(text) }
+
+test "playing draws every frame at the time export draws it both ways" {
+    for fps in [24u32, 25, 30, 60] {
+        let index: i64 = 0
+        while frame_after(frame_time_us(index, fps), fps, true) is .Some(next) && next.0 < 10_000_000 {
+            index += 1
+            std.test.assert_msg(next.0 == frame_time_us(index, fps) && next.1 == next.0, "$fps fps forwards to frame $index")
+        }
+        assert index == 10 * fps.to_i64() - 1
+        while frame_after(frame_time_us(index, fps), fps, false) is .Some(next) {
+            std.test.assert_msg(next.0 == frame_time_us(index - 1, fps) && next.1 == frame_time_us(index, fps), "$fps fps back from $index")
+            index -= 1
+        }
+        assert index == 0
+    }
+}
+
+test "a preview that could not start starts again when the playhead moves" {
+    provide { Acting } {
+        let events = std.sync.Channel.unbounded<Event>()
+        defer std.sync.Channel.release(move events)
+        let screen = Screen.new()
+        defer Screen.release(move screen)
+        let card = Card.new()
+        defer Card.release(move card)
+        card.set(1)
+        let engine = act(empty("project", 0), .Closed, card, events, screen)?
+        defer Engine.finish(move engine)
+        let heard: Vec<Option<str>> = []
+        said(events, mut heard, 1)
+        assert starts_with(heard[0], "Update the graphics driver. Nuzky tries again")
+        engine.send(.Seek(0))
+        said(events, mut heard, 2)
+        // One try for each time the playhead moves.
+        assert heard.len() == 2
+        card.set(0)
+        engine.send(.Resize(64, 64))
+        said(events, mut heard, 2)
+        // A new size does not ask for a try.
+        assert heard.len() == 2
+        engine.send(.Seek(0))
+        said(events, mut heard, 3)
+        assert heard[2] is .None
+        assert engine.error() is .None
+    }
+}
+
+/// Waits until the card rests on a whole picture and answers every frame until then.
+priv fn rests(card: Card) -> Vec<Drew> needs { std.sys.Clock, std.test.Asserts } {
+    let until = std.sys.Clock.now() + 10_000_000_000
+    while std.sys.Clock.now() < until {
+        let all = card.seen()
+        if !all.is_empty() {
+            let last = all[all.len() - 1]
+            if last.height == 960 && !last.playing && std.sys.Clock.now() - last.at_ns > 400_000_000 { return card.taken() }
+        }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    std.test.fail_msg("the picture at rest is not whole: ${card.seen()}")
+    []
+}
+
+/// Counted in frames, not in time: a busy computer's sleeps last longer, and so does each frame.
+priv fn shows(card: Card, simpler: u64) needs { std.sys.Clock, std.test.Asserts } {
+    let until = std.sys.Clock.now() + 10_000_000_000
+    while std.sys.Clock.now() < until {
+        let n: u64 = 0
+        for one in card.seen() { if one.height < 960 { n += 1 } }
+        if n >= simpler { return }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    std.test.fail_msg("$simpler simpler frames did not come: ${card.seen()}")
+}
+
+@timeout(ms: 90000)
+test "a slow card plays simpler frames answers edits at once and shows the whole picture when it rests" {
+    provide { Acting } {
+        let events = std.sync.Channel.unbounded<Event>()
+        defer std.sync.Channel.release(move events)
+        let screen = Screen.new()
+        defer Screen.release(move screen)
+        let card = Card.new()
+        defer Card.release(move card)
+        let engine = act(empty("project", 60_000_000), .Slow, card, events, screen)?
+        defer Engine.finish(move engine)
+        engine.send(.Redraw)
+        let _ = rests(card)
+        engine.set_muted(true)
+        engine.send(.Play)
+        shows(card, 8)
+        engine.send(.Pause)
+        let last: u32 = 960
+        for one in rests(card) { if one.playing { last = one.height } }
+        // The last frame played is not a whole one.
+        assert last < 960
+        for answered in 1..=5u64 {
+            engine.send(.Project(std.sync.Shared.new(empty("project", 60_000_000))))
+            shows(card, answered)
+        }
+        // Nor does the first edit wait for a whole one.
+        assert rests(card)[0].height < 960
+        assert screen.take() is .Some(shown) && shown.height == 960 && shown.flags == 0
+    }
+}
+
+test "a picture that keeps failing is reported and one failure is not" {
+    provide { Acting } {
+        let events = std.sync.Channel.unbounded<Event>()
+        defer std.sync.Channel.release(move events)
+        let screen = Screen.new()
+        defer Screen.release(move screen)
+        let card = Card.new()
+        defer Card.release(move card)
+        card.set(1)
+        let engine = act(empty("project", 0), .Failing, card, events, screen)?
+        defer Engine.finish(move engine)
+        let heard: Vec<Option<str>> = []
+        engine.send(.Seek(0))
+        said(events, mut heard, 0)
+        // Drawn at the second try.
+        assert heard.is_empty()
+        card.set(1000)
+        engine.send(.Seek(0))
+        said(events, mut heard, 1)
+        assert heard.len() == 1
+        assert heard[0] is .Some(why) && why.contains("Update the graphics driver. Nuzky")
+        // A frame that fails is tried twice, not in a loop.
+        assert card.left() == 998
+        card.set(0)
+        engine.send(.Seek(0))
+        said(events, mut heard, 2)
+        assert heard[1] is .None
+    }
+}
+
+test "a broken frame is reported once and the preview renders the next project with a fresh renderer" {
+    provide { Acting } {
+        let events = std.sync.Channel.unbounded<Event>()
+        defer std.sync.Channel.release(move events)
+        let screen = Screen.new()
+        defer Screen.release(move screen)
+        let card = Card.new()
+        defer Card.release(move card)
+        let engine = act(empty("broken", 60_000_000), .Quick, card, events, screen)?
+        defer Engine.finish(move engine)
+        let heard: Vec<Option<str>> = []
+        engine.set_muted(true)
+        engine.send(.Play)
+        said(events, mut heard, 1)
+        // A broken frame is tried once, not in a loop, and playback stops.
+        assert heard.len() == 1
+        assert heard[0] == .Some("Rendering failed (bad project). Change the project or move the playhead to try again.")
+        assert engine.error() is .Some(_)
+        assert !engine.transport().playing
+        // Later commands are still handled: the same project fails again, a fixed one renders.
+        engine.send(.Seek(0))
+        said(events, mut heard, 2)
+        assert heard.len() == 2
+        engine.send(.Project(std.sync.Shared.new(empty("fixed", 0))))
+        said(events, mut heard, 3)
+        assert heard.len() == 3 && heard[2] is .None
+        assert engine.error() is .None
+        assert screen.take() is .Some(_)
+        // Each bug starts a fresh renderer.
+        assert card.opened.with({ n => n.load(.SeqCst) }) == 3
+    }
+}

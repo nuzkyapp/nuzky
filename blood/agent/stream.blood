@@ -1,0 +1,373 @@
+/// What the turns that run in Nuzky share: an answer that streams in as server-sent events, waits a stop ends, and the
+/// calls of Nuzky's tools.
+namespace nz.agent.stream
+
+/// Answers with tool calls one message may take. Counting its steps, the longest flow the guide describes, a rough cut of
+/// a few minutes of video with captions and an export, takes 30 to 60 (a waveform look at each cut, job waits of 25 s); a
+/// model that needs more is most likely going in circles, which would only use up the user's plan.
+const MAX_ROUNDS: u64 = 100
+/// How often a waiting turn looks whether it was stopped.
+priv const POLL_MS: u64 = 50
+/// A stream that sends nothing for this long has stalled.
+priv const IDLE_MS: u64 = 300_000
+/// Error answers are short; this keeps a broken one from filling memory.
+priv const MAX_ERROR_BYTES: u64 = 65_536
+priv const MS: u64 = 1_000_000
+/// What a call the turn stopped before it finished answers, as the model needs an answer to every call.
+const STOPPED: str = "RUN_STOPPED: the user stopped you before this call finished. Read get_state before changing anything."
+
+/// An answer that streams.
+linear struct Events {
+    response: nz.sys.Response
+    /// The service's own name of the request.
+    request: Option<str>
+    came: std.bytes.Bytes
+    /// Where in `came` the next line begins and how far it was looked through.
+    from: u64
+    scanned: u64
+    /// The `data:` lines of the event that is not whole yet.
+    data: str
+    ended: bool
+}
+
+/// Why a request brought no answer that streams.
+enum Unopened {
+    Refused { status: u32, body: str, request: Option<str>, retry_after: Option<u64> }
+    Broken { message: str }
+    Stopped
+}
+
+/// Sends one request and waits for the head of its answer.
+fn open(options: nz.sys.HttpOptions, request: nz.sys.Request, stopping: nz.agent.Flag) -> Result<Events, Unopened> needs { nz.sys.Http } {
+    match move (try nz.sys.open_unless(options, request, { => stopping.up() })) {
+        .Err(e) => .Err(Unopened.Broken { message: "$e" })
+        .Ok(.None) => .Err(Unopened.Stopped)
+        .Ok(.Some(response)) => {
+            let head = nz.sys.Http.head(response)
+            let id = head.header("x-request-id")
+            if head.status == 200 {
+                return .Ok(Events { response: move response, request: id, came: std.bytes.Bytes.new(), from: 0, scanned: 0, data: "", ended: false })
+            }
+            let body = read_error(mut response, stopping)
+            nz.sys.Http.close(move response)
+            let after = head.header("retry-after") ?? ""
+            let retry_after: Option<u64> = nz.agent.whole_number(after).map({ move s => s.to_u64() })
+            .Err(Unopened.Refused { status: head.status, body, request: id, retry_after })
+        }
+    }
+}
+
+/// The body of a refusal, empty when it is too long or no text.
+priv fn read_error(mut response: nz.sys.Response, stopping: nz.agent.Flag) -> str needs { nz.sys.Http } {
+    let body = (nz.sys.read_unless(mut response, MAX_ERROR_BYTES, { => stopping.up() }) ?? .None) ?? []
+    std.text.from_utf8_slice(body.view_of()) ?? ""
+}
+
+fn Events.close(move e: Events) needs { nz.sys.Http } {
+    let Events { response, .. } = move e
+    nz.sys.Http.close(move response)
+}
+
+enum Came {
+    Event(nz.serde.Value)
+    End
+    Broken { message: str }
+    /// Nothing came for five minutes.
+    Stalled
+    Stopped
+}
+
+/// The next event: `data:` lines, each event ended by an empty line. `who` names the service in what goes wrong.
+fn Events.next(mut e: Events, who: str, stopping: nz.agent.Flag) -> Came needs { nz.sys.Http, std.sys.Clock } {
+    let since = std.sys.Clock.now()
+    while true {
+        if stopping.up() { return .Stopped }
+        while e.line() is .Some(line) {
+            let .Ok(line) = line else { return .Broken { message: "stream did not contain valid UTF-8" } }
+            if line.starts_with("data:") {
+                let from = if line.starts_with("data: ") { 6u64 } else { 5u64 }
+                e.data.push(line[from..line.len()])
+            } else if line.is_empty() && !e.data.is_empty() {
+                let data = std.mem.take(mut e.data)
+                return match nz.agent.read_json(data) {
+                    .Ok(event) => .Event(event.clone())
+                    .Err(why) => .Broken { message: "Reading $who's answer: $why" }
+                }
+            }
+        }
+        if e.ended { return .End }
+        e.forget_read()
+        match try nz.sys.Http.read(mut e.response, mut e.came, POLL_MS) {
+            .Ok(.Some(n)) => if n == 0 { e.ended = true }
+            .Ok(.None) => if std.sys.Clock.now() - since >= IDLE_MS * MS { return .Stalled }
+            .Err(why) => return .Broken { message: broken(why) }
+        }
+    }
+    .End
+}
+
+/// What broke the stream, in the words `std::io::Error` had for it.
+priv fn broken(e: nz.sys.HttpError) -> str {
+    match e { .NotConnected { message } => message.clone(), .Tls { message } => message.clone(), _ => "$e" }
+}
+
+/// The next whole line that came, at the end also one without an end.
+priv fn Events.line(mut e: Events) -> Option<Result<str, std.Malformed>> {
+    let bytes = e.came.view_of()
+    let at = e.scanned
+    while at < bytes.len() && bytes[at] != '\n' { at += 1 }
+    if at == bytes.len() && (!e.ended || e.from == at) {
+        e.scanned = at
+        return .None
+    }
+    let end = if at > e.from && at < bytes.len() && bytes[at - 1] == '\r' { at - 1 } else { at }
+    let line = try std.text.from_utf8_slice(bytes[e.from..end])
+    e.from = std.num.min(at + 1, bytes.len())
+    e.scanned = e.from
+    .Some(line)
+}
+
+/// Drops the lines read so far.
+priv fn Events.forget_read(mut e: Events) {
+    if e.from == 0 { return }
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(e.came.view_of()[e.from..e.came.len()])
+    e.came = rest
+    e.scanned -= e.from
+    e.from = 0
+}
+
+/// Waits, false when the turn was stopped meanwhile.
+fn pause(ms: u64, stopping: nz.agent.Flag) -> bool needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + ms * MS
+    while std.sys.Clock.now() < until {
+        if stopping.up() { return false }
+        std.sys.Clock.sleep(std.time.millis(POLL_MS.to_i64()))
+    }
+    true
+}
+
+/// Runs one of Nuzky's tools, waiting only as long as the turn is not stopped; none when it was. The session refuses the
+/// call's late edits with RUN_STOPPED.
+fn call_tool(run: std.sync.Sink<nz.agent.ToolAsk>, name: str, arguments: nz.serde.Value, stopping: nz.agent.Flag) -> Option<nz.serde.Value> {
+    let answers = std.sync.Channel.new<nz.serde.Value>(1)
+    let ask = nz.agent.ToolAsk.call(name, arguments, answers.sink())
+    let result: Option<nz.serde.Value> = .None
+    if nz.agent.asked(run, move ask) {
+        loop {
+            if stopping.up() { break }
+            match answers.recv_timeout(POLL_MS * MS) {
+                .Ok(answer) => { result = .Some(answer.clone()); break }
+                .Err(.Timeout) => continue
+                .Err(.Closed) => { result = .Some(silent()); break }
+            }
+        }
+    } else {
+        result = .Some(silent())
+    }
+    std.sync.Channel.release(move answers)
+    result
+}
+
+priv fn silent() -> nz.serde.Value { tool_error("TOOL_FAILED: the tool did not answer") }
+
+fn tool_error(message: str) -> nz.serde.Value {
+    let part = nz.agent.object([("type", nz.agent.words("text")), ("text", nz.agent.words(message))])
+    nz.agent.object([("content", nz.serde.Value.List([part])), ("isError", nz.agent.yes(true))])
+}
+
+/// Tells Nuzky's tools that the turn is over and waits until they are.
+fn end_run(run: std.sync.Sink<nz.agent.ToolAsk>) fails { nz.model.Error } {
+    let answers = std.sync.Channel.new<Result<(), nz.model.Error>>(1)
+    let ended: Result<(), nz.model.Error> = if nz.agent.asked(run, nz.agent.ToolAsk.end(answers.sink())) {
+        answers.recv() ?? .Err(nz.agent.failed("TOOL_FAILED: Nuzky's tools did not answer"))
+    } else {
+        .Err(nz.agent.failed("TOOL_FAILED: Nuzky's tools did not answer"))
+    }
+    std.sync.Channel.release(move answers)
+    ended?
+}
+
+/// The parameters of an MCP tool, without what only MCP clients read.
+fn schema_of(tool: nz.serde.Value) -> nz.serde.Value {
+    match nz.agent.copy_at(tool, "inputSchema") {
+        .Object(schema) => {
+            let kept = schema.clone()
+            let _ = kept.remove("$$schema")
+            nz.serde.Value.Object(kept)
+        }
+        other => other.clone()
+    }
+}
+
+/// The messages the user sent since the last look.
+fn waiting(inbox: std.sync.Shared<std.sync.Mutex<Option<nz.agent.Waiting>>>) -> Vec<nz.agent.Message> {
+    inbox.with_mutex { mut w =>
+        let .Some(held) = std.mem.replace(mut w, .None) else { return [] }
+        let messages = std.mem.take(mut held.messages)
+        w = .Some(held)
+        messages
+    }
+}
+
+/// Takes no more messages, unless one came: then the turn goes on with it.
+fn close_if_empty(inbox: std.sync.Shared<std.sync.Mutex<Option<nz.agent.Waiting>>>) -> bool {
+    inbox.with_mutex { mut w =>
+        let .Some(held) = std.mem.replace(mut w, .None) else { return true }
+        if held.messages.is_empty() { return true }
+        w = .Some(held)
+        false
+    }
+}
+
+fn options(head_ms: u64) -> nz.sys.HttpOptions {
+    nz.sys.HttpOptions {
+        https_only: false,
+        user_agent: "Nuzky/${nz.model.format.NUZKY_VERSION}",
+        connect_ms: 15_000,
+        head_ms,
+    }
+}
+
+namespace nz.agent
+
+/// Nuzky's tools as a turn runs them, in the app: the turn sends a call and waits for `reply`. A closed `reply` is an
+/// answer that will not come.
+pub linear enum ToolAsk {
+    /// The answer is an MCP `CallToolResult` as JSON.
+    Call { name: str, arguments: nz.serde.Value, reply: std.sync.Sink<nz.serde.Value> }
+    /// The turn ended or was stopped: a call still running ends, and a run left open is kept.
+    End { reply: std.sync.Sink<Result<(), nz.model.Error>> }
+}
+
+fn ToolAsk.call(name: str, arguments: nz.serde.Value, move reply: std.sync.Sink<nz.serde.Value>) -> ToolAsk {
+    ToolAsk.Call { name: name.clone(), arguments: arguments.clone(), reply: move reply }
+}
+
+fn ToolAsk.end(move reply: std.sync.Sink<Result<(), nz.model.Error>>) -> ToolAsk { ToolAsk.End { reply: move reply } }
+
+/// The tool called and its arguments; none when the turn ended.
+pub fn ToolAsk.call_of(ask: ToolAsk) -> Option<(str, nz.serde.Value)> {
+    match ask { .Call { name, arguments, .. } => .Some((name.clone(), arguments.clone())), .End { .. } => .None }
+}
+
+/// Answers a call with an MCP `CallToolResult`.
+pub fn ToolAsk.answer(move ask: ToolAsk, move result: nz.serde.Value) {
+    match move ask {
+        .Call { reply, .. } => {
+            let _ = reply.send(result)
+            std.sync.Sink.release(move reply)
+        }
+        .End { reply } => std.sync.Sink.release(move reply)
+    }
+}
+
+/// Answers the end of a turn: whether what it left open was kept.
+pub fn ToolAsk.ended(move ask: ToolAsk, move result: Result<(), nz.model.Error>) {
+    match move ask {
+        .Call { reply, .. } => std.sync.Sink.release(move reply)
+        .End { reply } => {
+            let _ = reply.send(result)
+            std.sync.Sink.release(move reply)
+        }
+    }
+}
+
+/// Lets go of a question without an answer.
+pub fn ToolAsk.release(move ask: ToolAsk) {
+    match move ask {
+        .Call { reply, .. } => std.sync.Sink.release(move reply)
+        .End { reply } => std.sync.Sink.release(move reply)
+    }
+}
+
+/// Asks for a valid ChatGPT access token; `renew` although it has not expired, after ChatGPT refused it.
+pub linear struct TokenAsk { pub renew: bool, pub reply: std.sync.Sink<Result<str, nz.model.Error>> }
+
+pub fn TokenAsk.answer(move ask: TokenAsk, move token: Result<str, nz.model.Error>) {
+    let TokenAsk { reply, .. } = move ask
+    let _ = reply.send(token)
+    std.sync.Sink.release(move reply)
+}
+
+/// Lets go of a question without an answer.
+pub fn TokenAsk.release(move ask: TokenAsk) {
+    let TokenAsk { reply, .. } = move ask
+    std.sync.Sink.release(move reply)
+}
+
+/// Whether somebody is there to answer.
+fn asked(run: std.sync.Sink<ToolAsk>, move ask: ToolAsk) -> bool {
+    match move run.send(move ask) {
+        .Ok(_) => true
+        .Err(.Full { item }) => { item.release(); false }
+        .Err(.Closed { item }) => { item.release(); false }
+    }
+}
+
+fn emit(events: std.sync.Sink<AgentEvent>, move event: AgentEvent) { let _ = events.send(event) }
+
+/// A turn that Nuzky speaks to the model itself, on a thread of its own.
+priv linear struct Talk {
+    with: Speaks
+    stopping: Flag
+    finished: Flag
+    inbox: std.sync.Shared<std.sync.Mutex<Option<Waiting>>>
+    events: std.sync.Sink<AgentEvent>
+}
+
+linear enum Speaks { ChatGpt(ChatGptTalk), Claude(ClaudeTalk) }
+
+fn Turn.talk(move with: Speaks, agent: AgentId, move events: std.sync.Sink<AgentEvent>) -> Turn needs { nz.sys.Host, std.Log } fails { nz.model.Error } {
+    let (stopping, finished) = (Flag.new(), Flag.new())
+    let inbox = std.sync.Shared.new_mutex<Option<Waiting>>(.Some(Waiting.new()))
+    let talk = Talk { with: move with, stopping: stopping.share(), finished: finished.share(), inbox: inbox.share(), events: move events }
+    match move std.sys.Thread.spawn(move talk, .{ name: .Some("agent") }, { move talk => hold(move talk) }) {
+        .Ok(thread) => Turn {
+            pid: .None,
+            scope: .None,
+            agent,
+            stopping: move stopping,
+            finished: move finished,
+            inbox: move inbox,
+            kept: Flag.new(),
+            thread: move thread,
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Talk { with: its_talk, stopping: its_stop, finished: its_end, inbox: its_inbox, events: its_events } = move arg
+            match move its_talk { .ChatGpt(talk) => talk.release(), .Claude(talk) => talk.release() }
+            its_stop.release()
+            its_end.release()
+            std.sync.Shared.release_mutex(move its_inbox)
+            std.sync.Sink.release(move its_events)
+            stopping.release()
+            finished.release()
+            std.sync.Shared.release_mutex(move inbox)
+            fail system_error(error, "Starting the agent's thread")
+        }
+    }
+}
+
+priv fn hold(move talk: Talk) needs { nz.sys.Host, std.Log } {
+    let Talk { with, stopping, finished, inbox, events } = move talk
+    let end = match move with {
+        .ChatGpt(work) => {
+            let end = nz.agent.chatgpt.run(work, stopping, inbox, events)
+            work.release()
+            end
+        }
+        .Claude(work) => {
+            let end = nz.agent.anthropic.run(work, stopping, inbox, events)
+            work.release()
+            end
+        }
+    }
+    let _ = close_inbox(inbox)
+    let _ = finished.raise()
+    emit(events, end)
+    std.sync.Sink.release(move events)
+    stopping.release()
+    finished.release()
+    std.sync.Shared.release_mutex(move inbox)
+}

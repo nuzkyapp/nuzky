@@ -1,0 +1,223 @@
+/// The headers of the tracks: what each holds, its name, and its lock, hide and mute toggles. They stay at the left while
+/// the lanes scroll.
+namespace nz.ui.timeline
+
+const COVER_W: f32 = 36.0
+const COVER_H: f32 = 48.0
+/// How long the project rests before the cover's picture is drawn again.
+priv const COVER_REST_MS: u64 = 600
+
+/// The cover as it exports, on the tile that opens its editor.
+struct CoverTile { serial: u64 = 0, wants: str = "", shows: bool = false, wide: (u32, u32) = none_wide() }
+priv fn none_wide() -> (u32, u32) { (0, 0) }
+
+pub enum CoverMsg { Due { serial: u64 }, Press }
+
+priv fn cover_format(p: nz.model.Project) -> Option<nz.model.ThumbnailFormat> {
+    for f in [nz.model.ThumbnailFormat.Cover9x16, .Youtube16x9] { for t in p.thumbnails { if t.format == f { return .Some(f) } } }
+    .None
+}
+
+/// Whether the cover's frame was cut out of the video, so there is none to draw until another is chosen.
+priv fn frame_gone(p: nz.model.Project) -> bool {
+    let .Some(f) = cover_format(p) else { return false }
+    for t in p.thumbnails { if t.format == f { return t.image is .None && t.time_us >= p.duration_us() } }
+    false
+}
+
+priv const COVER_PICTURE: str = "timeline-cover"
+
+/// Asks for the cover once the project settled, drawn by the engine as in the export. While the cover's editor shows the other
+/// format it waits, so the two do not take turns decoding their frames.
+fn cover_sync(mut e: nz.ui.Editor) {
+    let wants = ""
+    if e.snap is .Some(s) { if cover_format(s.project) is .Some(f) {
+        if e.deliverable is .Cover && e.screens.cover.format != f { return }
+        // A finished cut-out changes the cover, and so does an effect that starts or stops drawing.
+        wants = "${s.session_epoch}:${s.revision}:$f:${e.screens.cover.masks}:${nz.ui.effect_issues.version(e)}"
+    } }
+    if wants == e.screens.timeline.cover.wants { return }
+    e.screens.timeline.cover.wants = wants.clone()
+    e.screens.timeline.cover.serial += 1
+    if wants == "" { e.screens.timeline.cover.shows = false; return }
+    e.cmds.after(COVER_REST_MS, me(.Cover(.Due { serial: e.screens.timeline.cover.serial })))
+}
+
+fn cover_update(mut e: nz.ui.Editor, move m: CoverMsg) {
+    match m {
+        .Due { serial } => {
+            if serial != e.screens.timeline.cover.serial { return }
+            let format: Option<nz.model.ThumbnailFormat> = if e.project() is .Some(p) { cover_format(p) } else { .None }
+            let .Some(f) = format else { return }
+            let width: u32 = if f is .Cover9x16 { 72 } else { 171 }
+            e.ask_for(.CoverView { format: f, width, refresh_mask: false, draft: .None }, me(.Cover(.Due { serial })))
+        }
+        .Press => { let to = if e.deliverable is .Cover { nz.ui.Deliverable.Video } else { nz.ui.Deliverable.Cover }; e.cmds.send(.Do(.Deliver { what: to })) }
+    }
+}
+
+fn cover_answered(mut e: nz.ui.Editor, move about: CoverMsg, move answer: nz.app.api.Answer) {
+    let .Due { serial } = about else { return }
+    if serial != e.screens.timeline.cover.serial { return }
+    match move answer {
+        .CoverView(found) => {
+            let (view, picture) = move found
+            e.screens.timeline.cover.wide = (view.width, view.height)
+            e.screens.timeline.cover.shows = true
+            e.pictures.give(COVER_PICTURE, .Some(move picture))
+        }
+        _ => e.screens.timeline.cover.shows = false
+    }
+}
+
+/// The Cover tile at the start of the main track, as in CapCut: the cover, an empty shape until there is one, or a warning
+/// once its frame was cut out of the video.
+priv fn cover_tile(e: nz.ui.Editor, p: nz.model.Project, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.timeline
+    let empty = p.duration_us() <= 0
+    let open = e.deliverable is .Cover
+    let has = cover_format(p) is .Some(_)
+    let gone = has && frame_gone(p)
+    let name = if empty { "Cover: add a clip to the timeline first" } else if open { "Close the cover editor" } else if gone { "Edit the cover: its frame was cut out of the video" } else if has { "Edit the cover" } else { "Make a cover" }
+    let over = !empty && u.v.hover_within(u.child_id("cover-tile"))
+    let shown = has && !gone
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { off: if empty { .Some(name.clone()) } else { .None }, tip: name.clone(), on: .Some(open), axis: .Stack }
+    u.dimmed(empty)
+    u.press("cover-tile", name, nz.ui.kit.Lay { w: .Px(COVER_W), h: .Px(COVER_H), radius: 6.0, clip: true, fill: nz.ui.kit.white(if shown { 0.04 } else if over { 0.08 } else { 0.05 }) }, move how, me(.Cover(.Press))) { mut u =>
+        if shown && s.cover.shows {
+            let (w, h) = s.cover.wide
+            let scale = larger(COVER_W / larger(1.0, w.to_f32()), COVER_H / larger(1.0, h.to_f32()))
+            let size = (w.to_f32() * scale, h.to_f32() * scale)
+            let _ = u.piece("cover", COVER_PICTURE, nz.ui.kit.Spot { x: 0.0, y: 0.0, w: COVER_W, h: COVER_H }, ((COVER_W - size.0) * 0.5, (COVER_H - size.1) * 0.5), size)
+        }
+        u.stack("face", w: .Fill, h: .Fill) { mut u =>
+            if !has { u.glyph(10.5, 11.0, nz.ui.icons.IMAGE_PLUS, nz.ui.kit.IconLook { size: 15.0, ink: nz.ui.kit.MUTED }) }
+            if gone { u.glyph(10.5, 11.0, nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.IconLook { size: 15.0, ink: nz.ui.kit.WARN }) }
+            u.paint(nz.ui.kit.Spot { x: 2.0, y: 33.0, w: 32.0, h: 13.0 }, nz.ui.kit.black(0.6), nz.ui.kit.Mark { radius: 4.0, glass: true })
+            u.write(nz.ui.kit.Spot { x: 2.0, y: 33.0, w: 32.0, h: 13.0 }, "Cover", nz.ui.kit.Type { size: 10.0, line: 13.0, weight: .Semibold, side: .Center })
+            u.paint(nz.ui.kit.Spot { x: 0.0, y: 0.0, w: COVER_W, h: COVER_H }, nz.ui.kit.CLEAR, nz.ui.kit.Mark { radius: 6.0, glass: true, line: if open { nz.ui.kit.CLEAR } else { nz.ui.kit.white(if over { 0.3 } else { 0.1 }) } })
+        }
+    }
+    u.undim(empty)
+}
+
+/// What a track holds, for its icon.
+fn track_icon(p: nz.model.Project, t: nz.model.Track) -> nz.ui.kit.Icon {
+    let (all_adjust, all_shapes, all_images, all_videos) = (true, true, true, true)
+    for c in t.clips {
+        if !(c.content is .Adjustment(_)) { all_adjust = false }
+        if !(c.content is .Shape(_)) { all_shapes = false }
+        let kind: Option<nz.model.AssetKind> = if p.clip_asset(c) is .Some(a) { .Some(a.kind) } else { .None }
+        if kind != .Some(.Image) { all_images = false }
+        if kind != .Some(.Video) { all_videos = false }
+    }
+    let any = !t.clips.is_empty()
+    match t.kind {
+        .Audio => if any && all_videos { nz.ui.icons.AUDIO_LINES } else { nz.ui.icons.MUSIC_2 }
+        .Text => if t.is_captions() { nz.ui.icons.CAPTIONS } else { nz.ui.icons.TYPE }
+        .Video => if any && all_adjust { nz.ui.icons.SLIDERS_HORIZONTAL } else if any && all_shapes { nz.ui.icons.SHAPES } else if any && all_images { nz.ui.icons.IMAGE } else { nz.ui.icons.LAYERS_2 }
+    }
+}
+
+/// What a track is called. Translated captions go by their language, so the two caption tracks read apart.
+fn track_name(t: nz.model.Track) -> str {
+    if t.translation is .Some(code) { return nz.model.language_name(code) ?? code.clone() }
+    if t.name != "" { return t.name.clone() }
+    match t.kind { .Video => "video", .Audio => "audio", .Text => "text" }
+}
+
+/// Off states swap the icon and brighten it; accent stays for selection.
+priv fn toggle_button(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, off: bool, icon: nz.ui.kit.Icon, size: f32, move msg: nz.ui.Msg) {
+    let locked = u.locked_by() is .Some(_)
+    let over = !locked && u.v.hover_within(u.child_id(key))
+    let says = if locked { "$name: the AI is editing" } else { name.clone() }
+    u.dimmed(locked)
+    u.press(key, says, nz.ui.kit.Lay { w: .Px(20.0), h: .Px(20.0), radius: 5.0, align: .Center, justify: .Center, fill: if off { nz.ui.kit.RAISED } else if over { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(off), tip: name.clone() }, move msg) { mut u =>
+        u.icon(icon, size: size, ink: if off || over { nz.ui.kit.FG } else { nz.ui.kit.SUBTLE })
+    }
+    u.undim(locked)
+}
+
+priv fn padlock(mut u: nz.ui.kit.Ui<nz.ui.Msg>, t: nz.model.Track, name: str) { toggle_button(mut u, "lock-${t.id}", if t.locked { "Unlock $name" } else { "Lock $name" }, t.locked, if t.locked { nz.ui.icons.LOCK } else { nz.ui.icons.LOCK_OPEN }, 14.0, me(.Track { id: t.id.clone(), change: .Lock(!t.locked) })) }
+priv fn eye(mut u: nz.ui.kit.Ui<nz.ui.Msg>, t: nz.model.Track, name: str) { toggle_button(mut u, "hide-${t.id}", if t.hidden { "Show $name" } else { "Hide $name" }, t.hidden, if t.hidden { nz.ui.icons.EYE_OFF } else { nz.ui.icons.EYE }, 16.0, me(.Track { id: t.id.clone(), change: .Hide(!t.hidden) })) }
+priv fn speaker(mut u: nz.ui.kit.Ui<nz.ui.Msg>, t: nz.model.Track) { toggle_button(mut u, "mute-${t.id}", if t.muted { "Unmute ${t.name}" } else { "Mute ${t.name}" }, t.muted, if t.muted { nz.ui.icons.VOLUME_X } else { nz.ui.icons.VOLUME_2 }, 16.0, me(.Track { id: t.id.clone(), change: .Mute(!t.muted) })) }
+
+/// One header, over the whole row with its gap.
+priv fn head(e: nz.ui.Editor, p: nz.model.Project, index: u64, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let t: view nz.model.Track = p.tracks[index]
+    let name = track_name(t)
+    let adjusts = t.kind is .Video && !t.clips.is_empty()
+    for c in t.clips { if !(c.content is .Adjustment(_)) { adjusts = false } }
+    let (hides, mutes) = (!(t.kind is .Audio), !(t.kind is .Text) && !adjusts)
+    let title = nz.ui.kit.Type { size: 13.0, weight: .Medium, ink: nz.ui.kit.FG.fade(0.95), hover: .Some(nz.ui.kit.FG), fit: .Cut }
+    if t.id == nz.model.edit.MAIN_TRACK {
+        u.row("main", w: .Fill, h: .Fill, gap: 6.0, pad: nz.ui.kit.Edges { left: 9.0, right: 7.0 }, align: .Center) { mut u =>
+            u.stack("cover-at", w: .Px(COVER_W), h: .Px(COVER_H)) { mut u =>
+                // The ring lies around the tile, not on it.
+                if e.deliverable is .Cover { u.put("cover-ring", nz.ui.kit.Spot { x: -2.0, y: -2.0, w: COVER_W + 4.0, h: COVER_H + 4.0 }, nz.ui.kit.Lay { radius: 8.0, fill: nz.ui.kit.ACCENT }) { mut _u => } }
+                cover_tile(e, p, mut u)
+            }
+            u.col("", w: .Fill, gap: 4.0) { mut u =>
+                u.label(if t.name == "" { "Video" } else { t.name.clone() }, nz.ui.kit.Type { hover: .None, ..title })
+                u.stack("", w: .Fill, h: .Px(20.0)) { mut u =>
+                    u.put("toggles", nz.ui.kit.Spot { x: -3.0, y: 0.0, w: 64.0, h: 20.0 }, nz.ui.kit.Lay {}) { mut u =>
+                        u.row("", gap: 2.0) { mut u => padlock(mut u, t, name); if hides { eye(mut u, t, name) }; if mutes { speaker(mut u, t) } }
+                    }
+                }
+            }
+        }
+        return
+    }
+    u.row("track", w: .Fill, h: .Fill, gap: 4.0, pad: nz.ui.kit.Edges { left: 9.0, right: 7.0 }, align: .Center) { mut u =>
+        let says = if t.locked { "Select all on $name: unlock the track first" } else { "Select all on $name" }
+        u.press("track-tile-${t.id}", says, nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 6.0, align: .Center }, nz.ui.kit.Hit<nz.ui.Msg> { tip: says.clone(), ring_radius: .Some(6.0) }, me(.SelectTrack { index })) { mut u =>
+            u.icon(track_icon(p, t), size: 16.0, ink: nz.ui.kit.FG.fade(0.75), hover: .Some(nz.ui.kit.FG))
+            u.label(name, title)
+        }
+        u.row("", gap: 2.0, align: .Center) { mut u =>
+            padlock(mut u, t, name)
+            u.col("", w: .Hug) { mut u => if hides { eye(mut u, t, name) }; if mutes { speaker(mut u, t) } }
+        }
+    }
+}
+
+/// Overlay in the header of the empty lane above the main track: a video or picture of the project, or one imported, goes
+/// over the video at the playhead.
+priv fn overlay_button(e: nz.ui.Editor, p: nz.model.Project, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    if u.opener("overlay-button", "Overlay", look: .Ghost, icon: .Some(nz.ui.icons.LAYERS_2), icon_size: 16.0, h: 20.0, side: .Some(4.0), radius: .Some(5.0), tip: "Put a video or picture over the video") {
+        let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = [nz.ui.kit.item("Import media…", me(.ImportOverlay), icon: .Some(nz.ui.icons.PLUS))]
+        let missing: Vec<str> = if e.snap is .Some(s) { s.missing.clone() } else { [] }
+        let first = true
+        for a in p.assets {
+            if a.kind is .Audio || a.empty_shot || missing.contains(a.id) { continue }
+            if first { items.push(nz.ui.kit.line<nz.ui.Msg>()); first = false }
+            items.push(nz.ui.kit.item(a.name, nz.ui.assets.me(.Overlay { asset_id: a.id.clone() }), icon: .Some(if a.kind is .Image { nz.ui.icons.IMAGE } else { nz.ui.icons.FILM })))
+        }
+        u.menu("Overlay", items)
+    }
+}
+
+/// The column of the headers, scrolled along with the lanes.
+fn heads(e: nz.ui.Editor, p: nz.model.Project, l: Places, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let lock = lock_of(e)
+    let empty = nz.ui.project.content_end(p) == 0
+    u.locked("heads-lock", lock, w: .Fill, h: .Fill) { mut u =>
+        u.stack("heads", w: .Fill, h: .Fill, clip: true) { mut u =>
+            for r in l.rows {
+                let y = l.y(r) - l.lanes_top - ROW_GAP * 0.5
+                if y + r.h + ROW_GAP < 0.0 || y > l.h - l.lanes_top { continue }
+                match r.lane {
+                    .Track { index } => u.put("head-${p.tracks[index].id}", nz.ui.kit.Spot { x: 0.0, y, w: HEADER_COL, h: r.h + ROW_GAP }, nz.ui.kit.Lay {}) { mut u => head(e, p, index, mut u) }
+                    .Overlay => if !empty { u.put("head-overlay", nz.ui.kit.Spot { x: 0.0, y, w: HEADER_COL, h: r.h + ROW_GAP }, nz.ui.kit.Lay {}) { mut u => u.row("", w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { left: 5.0 }, align: .Center) { mut u => overlay_button(e, p, mut u) } } }
+                    .Recording => u.put("head-recording", nz.ui.kit.Spot { x: 0.0, y, w: HEADER_COL, h: r.h + ROW_GAP }, nz.ui.kit.Lay {}) { mut u =>
+                        u.row("", w: .Fill, h: .Fill, gap: 6.0, pad: nz.ui.kit.Edges { left: 9.0, right: 8.0 }, align: .Center) { mut u =>
+                            u.icon(nz.ui.icons.MIC, size: 16.0, ink: nz.ui.kit.MUTED)
+                            u.label("Recording", size: 13.0, weight: .Medium, ink: nz.ui.kit.MUTED)
+                        }
+                    }
+                    .NewSound => ()
+                }
+            }
+        }
+    }
+}

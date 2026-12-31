@@ -1,0 +1,89 @@
+/// The right-click menu of a clip. Every action applies to the selection, which a right click outside it replaces with the
+/// clicked clip; with several clips selected the labels say how many.
+namespace nz.ui.timeline
+
+priv fn act(move a: nz.ui.Act) -> nz.ui.Msg { .Do(move a) }
+
+priv fn upper(text: str) -> str { if text == "" { "" } else { "${std.text.upper("${text[0..1]}")}${text[1..text.len()]}" } }
+
+priv fn first_of(lock: Option<str>, why: Option<str>) -> Option<str> { if lock is .Some(text) { .Some(text.clone()) } else { why.clone() } }
+priv fn many(word: str, n: u64) -> str { if n == 1 { word.clone() } else { "$word $n clips" } }
+priv fn spec(i: nz.ui.kit.Icon, keys: str, off: Option<str>) -> nz.ui.kit.ItemSpec { nz.ui.kit.ItemSpec { icon: .Some(i), keys: keys.clone(), off: off.clone() } }
+
+/// The request for media to put in a clip, or in the empty shot it is part of.
+fn replacing(p: nz.model.Project, id: str, fills: bool) -> nz.ui.Msg {
+    if fills { if nz.ui.shots.shot_of(p, id) is .Some(s) { return nz.ui.assets.me(.PickShots { from: s.clip.id.clone(), several: false }) } }
+    nz.ui.assets.me(.PickFor { clip_id: id.clone(), sound: nz.ui.project.find(p, id) is .Some(f) && f.track.kind is .Audio })
+}
+
+fn clip_menu(e: nz.ui.Editor, p: nz.model.Project, id: str, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let picked: Vec<str> = []
+    for s in e.selection { if p.clip(s) is .Some(_) { picked.push(s.clone()) } }
+    let .Some(f) = nz.ui.project.find(p, id) else { return }
+    if picked.is_empty() { return }
+    let n = picked.len()
+    let lock = lock_of(e)
+    let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+
+    let (splits, edge, layers) = (0u64, false, 0u64)
+    let (detach, sounds): (Vec<str>, Vec<str>) = ([], [])
+    let (no_sound, no_split) = ("None of the selected clips has sound to detach", "None of the selected clips has sound to split")
+    for s in picked {
+        let .Some(c) = p.clip(s) else { continue }
+        if nz.ui.project.can_split_clip(c, e.time_us, p.canvas.fps) { splits += 1 }
+        if e.time_us >= c.start_us && e.time_us <= c.end_us() { edge = true }
+        if nz.ui.project.on_video_track(p, s) { layers += 1 }
+        if nz.ui.project.detach_blocker(p, c) is .Some(why) { if n == 1 { no_sound = why } } else { detach.push(s.clone()) }
+        if nz.ui.project.split_sound_blocker(p, c) is .Some(why) { if n == 1 { no_split = why } } else { sounds.push(s.clone()) }
+    }
+    let why_split: Option<str> = if splits > 0 { .None } else if edge { .Some("Move the playhead at least a frame away from the clip's edge to split it") } else if n == 1 { .Some("Move the playhead over this clip to split it") } else { .Some("Move the playhead over the selected clips to split them") }
+    items.push(nz.ui.kit.item(if n == 1 || splits == 0 { "Split at playhead" } else if splits == n { "Split $n clips" } else { "Split $splits of $n clips at playhead" }, act(.Split), spec(nz.ui.icons.SCISSORS, e.keys.shown(.Split), first_of(lock, why_split))))
+
+    let freeze: Option<str> = if n > 1 { .Some("select one video clip to freeze its frame") } else { nz.ui.freeze_blocker(p, .Some(id.clone()), e.time_us) }
+    items.push(nz.ui.kit.item("Freeze frame", act(.Freeze { clip_id: .Some(id.clone()) }), spec(nz.ui.icons.SNOWFLAKE, e.keys.shown(.Freeze), first_of(lock, if freeze is .Some(why) { Option<str>.Some(upper(why)) } else { .None }))))
+
+    let cut = nz.ui.transitions.cut_of(p, id) is .Some(_)
+    let now = nz.ui.transitions.on_cut(p, id)
+    let why_cut: Option<str> = if n > 1 { .Some("Select one clip on the main track") } else if f.track.id != nz.model.edit.MAIN_TRACK { .Some("Transitions go between clips on the main track") } else if !cut { .Some("The first clip has no cut before it") } else { .None }
+    let offered: Vec<nz.model.Transition> = [nz.model.Transition { kind: .Dissolve, duration_us: nz.ui.presets.DEFAULT_TRANSITION_US, look: .None }]
+    for t in nz.ui.transitions.in_use(p) { if t.look is .Some(_) || !(t.kind is .Dissolve) { offered.push(t.clone()) } }
+    let looks: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+    for t in offered {
+        let plain = t.kind is .Dissolve && t.look is .None
+        let on = now is .Some(own) && nz.ui.transitions.same(own, t)
+        looks.push(nz.ui.kit.choice(nz.ui.transitions.label(t), on, me(.TransitionIn { clip_id: id.clone(), transition: t.clone() }), icon: .Some(if t.look is .Some(_) { nz.ui.icons.PUZZLE } else { transition_icon(t.kind) }), keys: if plain { e.keys.shown(.AddTransition) } else { "" }))
+    }
+    looks.push(nz.ui.kit.line<nz.ui.Msg>())
+    looks.push(nz.ui.kit.item("All transitions…", act(.OpenCut { clip_id: id.clone() }), icon: .Some(nz.ui.icons.LAYOUT_GRID)))
+    items.push(nz.ui.kit.submenu("Transition in", looks, icon: .Some(nz.ui.icons.BLEND), off: first_of(lock, why_cut)))
+
+    items.push(nz.ui.kit.item(many("Duplicate", n), act(.Duplicate), spec(nz.ui.icons.COPY, e.keys.shown(.Duplicate), first_of(lock, .None))))
+    items.push(nz.ui.kit.item(if n == 1 || layers == 0 { "Duplicate as layer" } else if layers == n { "Duplicate $n clips as layer" } else { "Duplicate $layers of $n clips as layer" }, act(.DuplicateAsLayer), spec(nz.ui.icons.LAYERS_2, "", first_of(lock, if layers > 0 { Option<str>.None } else if n == 1 { .Some("Only clips on video tracks duplicate as a layer") } else { .Some("None of the selected clips is on a video track") }))))
+    let d = detach.len()
+    items.push(nz.ui.kit.item(if n == 1 || d == 0 { "Detach audio" } else { "Detach audio of $d clip${if d == 1 { "" } else { "s" }}" }, act(.DetachAudio { clip_ids: detach.clone() }), spec(nz.ui.icons.UNLINK, "", first_of(lock, if d == 0 { Option<str>.Some(no_sound) } else { .None }))))
+    items.push(nz.ui.kit.item("Rotate 90°", act(.Rotate), spec(nz.ui.icons.ROTATE_CW_SQUARE, "", first_of(lock, nz.ui.rotate_blocker(p, e.selection)))))
+    items.push(nz.ui.kit.item("Flip horizontally", act(.Flip { clip_ids: [], axis: .Horizontal }), spec(nz.ui.icons.TRIANGLES_CENTERLINE_DASHED_VERTICAL, "", first_of(lock, nz.ui.flip_blocker(p, e.selection)))))
+    items.push(nz.ui.kit.item("Flip vertically", act(.Flip { clip_ids: [], axis: .Vertical }), spec(nz.ui.icons.TRIANGLES_CENTERLINE_DASHED_HORIZONTAL, "", first_of(lock, nz.ui.flip_blocker(p, e.selection)))))
+    if n == 1 && p.clip_asset(f.clip) is .Some(a) && a.speech is .Some(_) { items.push(nz.ui.kit.item("Change what it says…", me(.EditSpeech { clip_id: id.clone() }), spec(nz.ui.icons.SPEECH, "", first_of(lock, .None)))) }
+    let v = sounds.len()
+    let splitting: Option<str> = if e.screens.split_sound.job is .Some(_) { .Some(nz.ui.split_sound.SPLITTING) } else if v == 0 { .Some(no_split) } else { .None }
+    items.push(nz.ui.kit.item(if n == 1 || v == 0 { "Split voice and background" } else { "Split voice of $v clip${if v == 1 { "" } else { "s" }}" }, nz.ui.split_sound.me(.Split { clip_ids: sounds.clone() }), spec(nz.ui.icons.AUDIO_WAVEFORM, "", first_of(lock, splitting))))
+    if is_missing(e, f.clip) { if p.clip_asset(f.clip) is .Some(a) { items.push(nz.ui.kit.item("Relink media…", nz.ui.assets.me(.PickMissing { asset_id: a.id.clone() }), spec(nz.ui.icons.FOLDER_SEARCH, "", first_of(lock, .None)))) } }
+    let shot = nz.ui.shots.shot_of(p, id) is .Some(_)
+    items.push(nz.ui.kit.item(if shot { "Choose a video…" } else { "Replace media…" }, replacing(p, id, true), spec(nz.ui.icons.REPLACE, "", first_of(lock, nz.ui.replace_blocker(p, e.selection)))))
+    items.push(nz.ui.kit.item("Select all on track", act(.SelectTrack { clip_id: id.clone() }), icon: .Some(nz.ui.icons.LIST_CHECKS)))
+    items.push(nz.ui.kit.line<nz.ui.Msg>())
+    items.push(nz.ui.kit.item(many("Cut", n), act(.Cut), spec(nz.ui.icons.SCISSORS_LINE_DASHED, e.keys.shown(.Cut), first_of(lock, .None))))
+    items.push(nz.ui.kit.item(many("Copy", n), act(.Copy), spec(nz.ui.icons.CLIPBOARD_COPY, e.keys.shown(.Copy), .None)))
+    let others: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+    if e.snap is .Some(s) { for t in s.timelines { if !t.open { others.push(nz.ui.kit.item(t.name, act(.CopyToTimeline { id: t.id.clone() }), hint: nz.ui.time.format_time(t.duration_us), format: .Some((t.width, t.height)))) } } }
+    if !others.is_empty() { items.push(nz.ui.kit.submenu("Copy to timeline", others, icon: .Some(nz.ui.icons.ROWS_3), off: lock.clone())) }
+    let copies = e.clipboard.len()
+    items.push(nz.ui.kit.item(if copies > 1 { "Paste $copies clips at playhead" } else { "Paste at playhead" }, act(.Paste), spec(nz.ui.icons.CLIPBOARD_PASTE, e.keys.shown(.Paste), first_of(lock, if copies == 0 { Option<str>.Some(e.nothing_copied()) } else { .None }))))
+    let onto: u64 = 0
+    for t in nz.ui.project.attribute_targets(p, e.selection, e.clipboard) { onto += t.clip_ids.len() }
+    items.push(nz.ui.kit.item(if onto > 1 { "Paste attributes to $onto clips" } else { "Paste attributes" }, act(.PasteAttributes), spec(nz.ui.icons.PAINTBRUSH, e.keys.shown(.PasteAttributes), first_of(lock, e.paste_attributes_blocker(e.selection)))))
+    items.push(nz.ui.kit.line<nz.ui.Msg>())
+    items.push(nz.ui.kit.item(many("Delete", n), act(.Delete), spec(nz.ui.icons.TRASH_2, e.keys.shown(.Delete), first_of(lock, .None))))
+    u.menu(if n == 1 { "Clip actions" } else { "Actions for $n clips" }, items, 240.0, true)
+}

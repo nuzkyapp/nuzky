@@ -1,0 +1,235 @@
+/// Project files on disk. Every edit is saved automatically shortly after it happens.
+namespace nz.session.store
+
+pub const EXTENSION: str = "nuzky"
+/// The error of `open` for a project another window or an agent holds.
+pub const BUSY: str = "This project is open in another Nuzky window or an AI agent is editing it. Close it there first."
+
+/// The file next to `path` named like it with `suffix` added, such as `project.nuzky.lock`.
+pub fn sidecar(path: str, suffix: str) -> str { "$path$suffix" }
+
+/// Nuzky's own data folder, none where the computer has no place for it.
+pub fn known_data_dir() -> Option<str> needs { nz.sys.Vars, nz.sys.Machine } {
+    if set("NUZKY_DATA_DIR") is .Some(dir) { return .Some(dir) }
+    let system: str = match std.os.target() {
+        .Windows => set("APPDATA")?
+        .MacOs => nz.session.files.join(home()?, "Library/Application Support")
+        _ => match set("XDG_DATA_HOME") {
+            .Some(dir) if nz.session.files.is_absolute(dir) => dir
+            _ => nz.session.files.join(home()?, ".local/share")
+        }
+    }
+    .Some(nz.session.files.join(system, "nuzky"))
+}
+
+priv fn set(name: str) -> Option<str> needs { nz.sys.Vars } {
+    let value = nz.sys.Vars.var(name)?
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+priv fn home() -> Option<str> needs { nz.sys.Vars, nz.sys.Machine } {
+    if set("HOME") is .Some(dir) { .Some(dir) } else { nz.sys.Machine.home() }
+}
+
+/// Nuzky's own data folder, or one among the temporary files where there is none.
+pub fn data_dir() -> str needs { nz.sys.Vars, nz.sys.Machine } {
+    known_data_dir() ?? nz.session.files.join(std.path.temp_base_of_in(std.path.host_flavor(), nz.sys.Vars.var("TMPDIR") ?? ""), "nuzky")
+}
+
+pub fn projects_dir() -> str needs { nz.sys.Vars, nz.sys.Machine } { nz.session.files.join(data_dir(), "projects") }
+
+/// How the paths of `project`'s media in Nuzky's data folder start and how they have to start now, when the folder has
+/// moved since they were written: iOS moves an app's folder when the app is updated or installed again. `None` while
+/// the media is where the project says, or not in the folder either.
+pub fn moved_media(project: nz.model.Project) -> Option<(str, str)> needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    moved_into(project, data_dir())
+}
+
+fn moved_into(project: nz.model.Project, data: str) -> Option<(str, str)> needs { std.sys.Fs } {
+    for asset in project.assets { if moved_from(asset.path, data) is .Some(moved) { return .Some(moved) } }
+    .None
+}
+
+/// Where Nuzky's folder was when `path` in it was written, and where it is now (`data`), when it moved since and the
+/// file came along.
+pub fn moved_from(path: str, data: str) -> Option<(str, str)> needs { std.sys.Fs } {
+    let above = nz.session.files.file_name(nz.session.files.folder(data)?)?
+    let own = nz.session.files.file_name(data)?
+    let marker = "/$above/$own/"
+    let here = "$data/"
+    let found: Option<u64> = try path.find(marker)
+    let end = found? + marker.len()
+    let moved = path[0..end] != here
+        && !nz.session.files.exists(path)
+        && nz.session.files.exists(nz.session.files.join(data, path[end..path.len()].clone()))
+    if moved { .Some((path[0..end].clone(), here)) } else { .None }
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct ProjectSummary {
+    pub path: str
+    pub name: str
+    pub modified_ms: u64
+    pub duration_us: i64
+}
+
+/// The project at `path` as far as this Nuzky understands it, also one a newer Nuzky saved.
+pub fn load(path: str) -> nz.model.Project needs { std.sys.Fs, std.Log } fails { nz.model.Error } {
+    let nz.model.format.Opened { project, .. } = read(path)?
+    project
+}
+
+/// The project at `path`, sound enough to edit and draw here, with what its file says about it.
+pub fn read_valid(path: str) -> nz.model.format.Opened needs { std.sys.Fs, std.Log } fails { nz.model.Error } {
+    read(path)?.checked({ project => try nz.session.validate(project) })?
+}
+
+/// Whether `load` or `read_valid` failed because only a newer Nuzky reads the project.
+pub fn needs_newer(error: nz.model.Error) -> bool { error.message.starts_with("NEWER_FORMAT:") }
+
+/// The name the file at `path` gives its project, also one this Nuzky cannot read.
+pub fn name_in(path: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    let file: Option<nz.serde.Value> = try nz.serde.parse(bytes?)
+    match file?.get("name") { .Some(.Text(name)) => .Some(name.clone()), _ => .None }
+}
+
+priv fn read(path: str) -> nz.model.format.Opened needs { std.sys.Fs, std.Log } fails { nz.model.Error } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail nz.session.files.io(e).context("Cannot read $path") }
+    nz.model.format.read(bytes) catch { e => fail if needs_newer(e) { e } else { e.context("$path is not a Nuzky project") } }
+}
+
+/// The project at `path`, to edit; one that is open elsewhere fails with `BUSY`.
+pub fn open(path: str, move events: Option<std.sync.Sink<nz.session.SessionEvent>>) -> nz.session.ProjectSession
+    needs { nz.session.Editing, std.sys.Threads } fails { nz.model.Error } {
+    match move try nz.session.ProjectSession.open(path, .Write, move events) {
+        .Ok(session) => move session
+        .Err(why) => fail if why.message.starts_with("PROJECT_BUSY:") { nz.model.Error.new(BUSY) } else { why }
+    }
+}
+
+pub fn create(path: str, project: nz.model.Project)
+    needs { std.sys.Fs, std.sys.Clock, nz.sys.Machine, nz.model.edit.Ids } fails { nz.model.Error } {
+    nz.session.files.make_folder_of(path)?
+    let lock = nz.session.lock_project(path, true)?
+    defer std.sys.Fs.close_quiet(move lock)
+    save(path, project)?
+}
+
+/// Writes through a temporary file so a crash never leaves a half-written project.
+pub fn save(path: str, project: nz.model.Project)
+    needs { std.sys.Fs, std.sys.Clock, nz.model.edit.Ids } fails { nz.model.Error } {
+    nz.session.files.make_folder_of(path)?
+    nz.session.save_project(path, project)?
+}
+
+pub fn new_project_path() -> str needs { nz.sys.Vars, nz.sys.Machine, nz.model.edit.Ids } {
+    nz.session.files.join(projects_dir(), "${nz.model.edit.Ids.new_id()}.$EXTENSION")
+}
+
+pub fn list() -> Vec<ProjectSummary> needs { std.sys.Fs, std.Log, nz.sys.Vars, nz.sys.Machine } { list_in(projects_dir()) }
+
+pub fn recent() -> Recent needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } { recent_in(projects_dir()) }
+
+pub fn list_in(dir: str) -> Vec<ProjectSummary> needs { std.sys.Fs, std.Log } {
+    let all: Vec<ProjectSummary> = []
+    let recent = recent_in(dir)
+    while recent.next_project() is .Some(summary) { all.push(summary.clone()) }
+    all
+}
+
+/// The projects of a folder, the last changed first. Each file is read only once it is asked for, so taking the first
+/// costs the same however many there are.
+pub struct Recent {
+    priv files: Vec<(str, u64)>
+    priv next: u64
+}
+
+pub fn recent_in(dir: str) -> Recent needs { std.sys.Fs } {
+    let files: Vec<(str, u64)> = []
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        if std.path.extension_view(entry.name) != .Some(EXTENSION) { continue }
+        let path = nz.session.files.join(dir, entry.name)
+        let .Ok(about) = (try std.sys.Fs.stat(path)) else { continue }
+        if about.modified.ns >= 0 { files.push((path, about.modified.ns.to_u64() / 1_000_000)) }
+    }
+    files.sort_by({ (a: (str, u64), b: (str, u64)) -> Ordering => b.1.cmp(a.1) })
+    Recent { files, next: 0 }
+}
+
+/// The next project; none after the last.
+pub fn Recent.next_project(mut r: Recent) -> Option<ProjectSummary> needs { std.sys.Fs, std.Log } {
+    while r.next < r.files.len() {
+        let (path, modified_ms) = r.files[r.next].clone()
+        r.next += 1
+        if summary(path, modified_ms) is .Some(found) { return .Some(found) }
+    }
+    .None
+}
+
+priv fn summary(path: str, modified_ms: u64) -> Option<ProjectSummary> needs { std.sys.Fs, std.Log } {
+    match try load(path) {
+        .Ok(project) => .Some(ProjectSummary { path: path.clone(), name: project.name.clone(), modified_ms, duration_us: project.duration_us() })
+        .Err(error) if needs_newer(error) => {
+            let name = name_in(path) ?? stem(path)
+            .Some(ProjectSummary { path: path.clone(), name, modified_ms, duration_us: 0 })
+        }
+        .Err(_) => .None
+    }
+}
+
+priv fn stem(path: str) -> str {
+    let name = nz.session.files.file_name(path) ?? ""
+    name[0..name.len() - EXTENSION.len() - 1].clone()
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct SavedEvent {
+    pub revision: u64
+    pub error: Option<str>
+}
+
+/// A project with the media on its timeline in the given order, in the format of the first picture: the
+/// matching common format, or the picture's own shape.
+pub fn project_from_media(name: str, move assets: Vec<nz.model.Asset>) -> nz.model.Project
+    needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let project = nz.model.Project.new(name)
+    if assets.find_index({ a => !(a.kind is .Audio) && a.width > 0 }) is .Some(i) {
+        let (width, height) = canvas_for(assets[i].width, assets[i].height)
+        let _ = project.apply(canvas(width, height))?
+    }
+    let added: Vec<str> = [a.id.clone() for a in assets]
+    let _ = project.apply(nz.model.edit.EditCmd.AddAssets { assets })?
+    for id in move added {
+        let _ = project.apply(nz.model.edit.EditCmd.AddClip { asset_id: id, start_us: .None, track_id: .None })?
+    }
+    nz.session.validate(project)?
+    project
+}
+
+priv fn canvas(width: u32, height: u32) -> nz.model.edit.EditCmd {
+    nz.model.edit.EditCmd.SetCanvas { width, height, background: .None, background_blur: .None, fps: .None }
+}
+
+/// The canvas that a project still empty and in the format it was created with takes from its first recording.
+pub fn first_canvas(project: nz.model.Project, first: nz.model.Asset) -> Option<nz.model.edit.EditCmd> {
+    let created = nz.model.Project.new("").canvas
+    let untouched = project.assets.is_empty()
+        && project.tracks.all({ track => track.clips.is_empty() })
+        && project.canvas.width == created.width && project.canvas.height == created.height
+    let (width, height) = canvas_for(first.width, first.height)
+    if untouched && first.width > 0 && (width != created.width || height != created.height) { .Some(canvas(width, height)) } else { .None }
+}
+
+/// The canvas for a picture of this size: a common format of the same shape, or 1080 on its short side.
+pub fn canvas_for(width: u32, height: u32) -> (u32, u32) {
+    let formats: [(u32, u32); 4] = [(1080, 1920), (1920, 1080), (1080, 1080), (1080, 1350)]
+    let ratio = width.to_f64() / std.num.max(height, 1).to_f64()
+    for format in formats {
+        if (format.0.to_f64() / format.1.to_f64() / ratio - 1.0).abs() < 0.02 { return format }
+    }
+    let scale = 1080.0 / std.num.max(std.num.min(width, height), 1).to_f64()
+    (side(width, scale), side(height, scale))
+}
+
+priv fn side(length: u32, scale: f64) -> u32 { std.num.clamp((length.to_f64() * scale).round().to_u32(), 16, 7680) / 2 * 2 }

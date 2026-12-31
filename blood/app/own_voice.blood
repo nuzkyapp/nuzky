@@ -1,0 +1,295 @@
+/// A person's own voice for reading English text aloud, made at the microphone of the app and nowhere else: they read a text that
+/// starts with a sentence in which they agree, Nuzky checks that they said it, and Ming 3.0 makes a computer voice of the sound. The
+/// rest of the text is drawn anew, so an older recording of a reading seldom fits. The sound is never written to a file; once the
+/// voice is there, it is gone.
+namespace nz.app.own_voice
+
+/// The text a person reads to make their voice.
+@derive(nz.serde.Serde, Eq) pub struct OwnVoiceText {
+    /// The sentence in which they agree, which comes first.
+    pub agrees: str
+    pub reads: str
+}
+
+/// What making a voice and reading with it needs.
+@derive(nz.serde.Serde, Eq) pub struct OwnVoiceSetup {
+    pub size_mb: u32
+    pub download_mb: u32
+    /// What of its model alone is here, which Settings removes.
+    pub model_mb: u32
+    /// The memory it takes while it reads.
+    pub memory_mb: u32
+    /// Why it cannot be made on this computer.
+    pub not_here: Option<str>
+}
+
+/// What recognises speech takes sound of this rate.
+priv const RATE: u32 = 16_000
+/// The job that downloads what making a voice needs, beside those that download a voice.
+pub const DOWNLOAD_JOB: str = "voice-model:own"
+/// How alike the sentence that agrees and the rest must sound (docs/research/2026-12-24-voices-in-the-app.md).
+priv const SAME_PERSON: f32 = 0.6
+
+/// The only language Ming 3.0 speaks well that Nuzky reads.
+priv const LANGUAGE: str = "en"
+priv const AGREES: str = "I agree that this app makes a computer voice from my recording, and this is my own voice."
+/// The words of it that nothing else makes up for, and the letters that say the opposite.
+priv const MUST: [str; 2] = ["iagree", "myown"]
+priv const NEVER: [str; 7] = ["notagree", "ntagree", "disagree", "neveragree", "refus", "notmy", "ntmy"]
+priv const READS: [str; 8] = [
+    "Early this morning I walked along the river, before the city was awake.",
+    "A baker carried warm bread across the street, and somewhere above me a window opened.",
+    "What would you do with a quiet hour like that, and who would you call first?",
+    "The train was late again, so we shared an orange and talked about the summer.",
+    "My neighbour grows tomatoes on the roof, and every August she brings us a whole basket.",
+    "Have you ever tried to fold a paper boat while somebody was telling you a joke?",
+    "On Friday we painted the kitchen yellow, and by Sunday everybody had got used to it.",
+    "The old camera still works, although its strap is held together by a piece of string.",
+]
+/// How many sentences follow the one that agrees.
+priv const READ: u64 = 3
+
+priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+/// The text shown to the person now; only a recording of it becomes a voice. `share` gives another handle; each is released.
+pub struct OwnVoices { priv at: std.sync.Shared<std.sync.Mutex<Option<OwnVoiceText>>> }
+
+pub fn OwnVoices.new() -> OwnVoices { OwnVoices { at: std.sync.Shared.new_mutex(Option<OwnVoiceText>.None) } }
+
+pub fn OwnVoices.share(o: OwnVoices) -> OwnVoices { OwnVoices { at: o.at.share() } }
+
+pub fn OwnVoices.release(move o: OwnVoices) {
+    let OwnVoices { at } = move o
+    std.sync.Shared.release_mutex(move at)
+}
+
+/// Another text to read.
+pub fn OwnVoices.text(o: OwnVoices) -> OwnVoiceText needs { nz.model.edit.Ids } {
+    let text = drawn()
+    o.at.with_mutex({ mut at => { at = .Some(text.clone()) } })
+    text
+}
+
+fn drawn() -> OwnVoiceText needs { nz.model.edit.Ids } {
+    let order: Vec<(str, str)> = []
+    for sentence in READS { order.push((nz.model.edit.Ids.new_id(), sentence.clone())) }
+    order.sort()
+    order.truncate(READ)
+    OwnVoiceText { agrees: AGREES.clone(), reads: std.text.join(order.map({ o => o.1.clone() }), " ") }
+}
+
+pub fn OwnVoices.shown(o: OwnVoices) -> OwnVoiceText fails { nz.model.Error } {
+    o.at.with_mutex({ mut at => at.clone() }) ?? fail failed("TEXT_MISSING: Open your voice again to get a text to read.")
+}
+
+/// The files a voice speaks with: its model, and what hears whether it said every word and when.
+priv fn speaks() -> Vec<nz.vision.models.Model> {
+    let all: Vec<nz.vision.models.Model> = [nz.vision.speak.MING.clone()]
+    if nz.analysis.align_model(LANGUAGE) is .Some(m) {
+        all.push(nz.vision.models.Model { file: m.file.clone(), label: "word timing model", url: m.url.clone(), size: m.size, sha256: m.sha256.clone() })
+    }
+    all
+}
+
+/// The size of them and of what recognises the text that is read, and what of it is still to come, in bytes.
+priv fn sizes() -> (u64, u64) needs { std.sys.Fs, nz.sys.Vars } {
+    let dir = nz.analysis.models_dir()
+    let hears = nz.mcp.speech_models.trusted(LANGUAGE)
+    let files: Vec<(str, u64)> = [(std.path.join(dir, nz.analysis.VAD_MODEL), nz.mcp.transcript.VAD_INTEGRITY.size)]
+    for m in speaks() { files.push((m.path(dir), m.size)) }
+    for m in nz.mcp.transcript.MODELS { if m.id == hears { files.push((nz.mcp.transcript.model_path(hears), m.file.size)) } }
+    let (size, left): (u64, u64) = (0, 0)
+    for (path, bytes) in files {
+        size += bytes
+        left += nz.mcp.transcript.missing_model_bytes(path, bytes)
+    }
+    (size, left)
+}
+
+pub fn setup() -> OwnVoiceSetup needs { nz.vision.Host } {
+    let (size, left) = sizes()
+    let ming = nz.vision.speak.MING.clone()
+    OwnVoiceSetup {
+        size_mb: nz.app.read_aloud.mb(size),
+        download_mb: nz.app.read_aloud.mb(left),
+        model_mb: nz.app.read_aloud.mb(ming.size - nz.mcp.transcript.missing_model_bytes(ming.path(nz.analysis.models_dir()), ming.size)),
+        memory_mb: nz.vision.speak.OWN_MEMORY_MB,
+        not_here: nz.vision.speak.unavailable(true),
+    }
+}
+
+/// Downloads what a voice speaks with and, when none good in English is here, the model that recognises speech, going on where it
+/// stopped.
+pub fn download(cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32, Option<str>) -> ()) needs { nz.app.vision.Downloading } fails { nz.model.Error } {
+    nz.vision.runtime.require() catch { why => fail why.clone().to_model() }
+    if nz.vision.speak.unavailable(true) is .Some(why) { fail failed("VOICE_NOT_HERE: $why") }
+    let (size, left) = sizes()
+    nz.mcp.model_download.check_room(left)?
+    let (models, spoken) = (speaks(), 0u64)
+    for m in models { spoken += m.size }
+    let part = spoken.to_f32() / size.to_f32()
+    nz.app.vision.get(models, false, "Downloading what your voice needs", "voice", cancel, { at, phase => report(at * part, phase) })?
+    let hears = nz.mcp.speech_models.trusted(LANGUAGE)
+    let got = cancel.with({ c =>
+        try nz.mcp.transcript.download_speech(hears, c, { value, phase => report(part + value * (1.0 - part), .Some(phase.clone())) })
+    })
+    let _ = got?
+}
+
+/// What making a voice takes.
+pub bundle Making = { nz.mcp.read_aloud.Speaking }
+
+priv const CHECKING: str = "Checking what you said"
+priv const MAKING: str = "Making your voice"
+priv const OTHER_VOICE: str = "Waiting for another natural voice to finish"
+priv const TRYING: str = "Trying it out"
+priv const NOT_HEARD: str = "NOTHING_HEARD: Nuzky did not hear you read. Check the microphone and read the text again."
+
+/// Makes the voice of whoever said `text` in `sample` and answers it. Its sample is there at once, and a voice that cannot
+/// speak does not stay.
+pub fn make(
+    move sample: nz.app.voiceover.Sample,
+    text: OwnVoiceText,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+) -> nz.vision.speak.Voice needs { Making } fails { nz.model.Error } {
+    nz.vision.runtime.require() catch { why => fail why.clone().to_model() }
+    let made = recorded(sample, text, cancel, { at, phase => report(at, .Some(phase.clone())) })?
+    nz.app.jobs.check_cancelled(cancel)?
+    report(0.8, .Some(TRYING))
+    let id = "${nz.model.OWN_VOICE}${nz.model.edit.Ids.new_id()}"
+    match try tried(id, made, cache, cancel, { at, phase => report(at, .Some(phase.clone())) }) {
+        .Ok(voice) => voice
+        .Err(why) => {
+            nz.mcp.own_voices.remove(id, cache) ?? ()
+            fail why.clone()
+        }
+    }
+}
+
+/// What the model knows the voice by, once the recording holds the text.
+priv fn recorded(sample: nz.app.voiceover.Sample, text: OwnVoiceText, cancel: std.sync.Shared<std.sync.Atomic<bool>>, show: (f32, str) -> ()) -> nz.vision.speak.Made
+    needs { Making } fails { nz.model.Error } {
+    show(0.0, CHECKING)
+    let sound = nz.vision.speak.resampled(sample.sound, sample.rate, RATE)
+    if sound.len() <= 3 * RATE.to_u64() || !sound.any({ value => value.abs() > 0.01 }) { fail failed(NOT_HEARD) }
+    let words = nz.mcp.transcript.words_said(nz.mcp.speech_models.trusted(LANGUAGE), sound, LANGUAGE, cancel, { waiting =>
+        show(0.0, if waiting { "Waiting for another transcription" } else { CHECKING })
+    })?
+    sound.clear()
+    let (start, agreed) = said(text, words)?
+    nz.app.jobs.check_cancelled(cancel)?
+    show(0.2, MAKING)
+    let end = if words.is_empty() { 0 } else { words[words.len() - 1].end_us }
+    let (from, to) = (sample.at(start), sample.at(end + 200_000))
+    let middle = std.num.max(std.num.min(sample.at(agreed), to), from)
+    let all: view [f32] = sample.sound.view_of()
+    let recording = nz.vision.speak.Recording {
+        sound: all, rate: sample.rate, agrees: (from, middle), reads: (middle, to), text: text.reads.clone(), same: SAME_PERSON,
+    }
+    let turn = nz.mcp.transcript.recognition_slot(std.path.join(nz.analysis.models_dir(), nz.mcp.read_aloud.NATURAL_TURN), cancel, { waiting => if waiting { show(0.2, OTHER_VOICE) } })?
+    let made = cancel.with({ c => try nz.vision.speak.make_person(recording, nz.analysis.models_dir(), c, { part => show(0.2 + 0.6 * part, MAKING) }) })
+    if move turn is .Some(held) { std.sys.Fs.close_quiet(move held) }
+    match move made { .Ok(person) => person, .Err(why) => fail (move why).to_model() }
+}
+
+/// Keeps the voice and has it say its sample.
+priv fn tried(id: str, made: nz.vision.speak.Made, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, show: (f32, str) -> ()) -> nz.vision.speak.Voice
+    needs { Making } fails { nz.model.Error } {
+    let voice = nz.mcp.own_voices.keep(id, name(), made)?
+    let spoken = cancel.with({ c => try nz.mcp.read_aloud.make(voice.sample_text(), voice, cache, c, { now =>
+        match now {
+            .Waiting => show(0.8, OTHER_VOICE)
+            .At(part) => show(0.8 + 0.2 * part, TRYING)
+        }
+    }) })
+    let _ = spoken?
+    nz.app.jobs.check_cancelled(cancel)?
+    voice
+}
+
+/// My voice, then My voice 2 and on.
+priv fn name() -> str needs { nz.mcp.own_voices.Reading } {
+    let taken = nz.mcp.own_voices.all().map({ v => v.name.clone() })
+    let (name, n): (str, u64) = ("My voice", 1)
+    while taken.contains(name) {
+        n += 1
+        name = "My voice $n"
+    }
+    name
+}
+
+/// How much of the letters may be heard otherwise: of the sentence that agrees, and of the rest. Of 192 readings heard by the
+/// three models that recognise speech at most 0.21 were otherwise, and of texts without that sentence 0.66 at the least.
+priv const MISHEARD: [f32; 2] = [0.25, 0.35]
+/// The same of each word the sentence must have: 0.22 at the most in those readings, and "his own" for "my own" is 0.4.
+priv const MISHEARD_WORD: f32 = 0.34
+
+/// Checks that the words heard are the text, the sentence that agrees above all, and answers where that starts and ends. It
+/// compares letters, as a recogniser parts words otherwise than they are written. "Not" may come right before what is nearest
+/// to the sentence that agrees, so a few letters before it count too.
+fn said(text: OwnVoiceText, heard: Vec<nz.model.speech.Word>) -> (i64, i64) fails { nz.model.Error } {
+    let (spoken, of): (Vec<u32>, Vec<u64>) = ([], [])
+    for i in 0..heard.len() {
+        let letters = plain(heard[i].text)
+        for _ in 0..letters.len() { of.push(i) }
+        spoken.append_copy(letters)
+    }
+    if spoken.is_empty() { fail failed(NOT_HEARD) }
+    let agrees = nearest(plain(text.agrees), spoken)
+    let sentence = spoken.slice(agrees.from - std.num.min(agrees.from, 8), agrees.to)
+    let letters_said = ""
+    for c in sentence { letters_said.push_scalar(c) }
+    let agreed = agrees.otherwise <= MISHEARD[0]
+    for word in MUST { if nearest(plain(word), sentence).otherwise > MISHEARD_WORD { agreed = false } }
+    for never in NEVER { if letters_said.contains(never) { agreed = false } }
+    if !agreed {
+        fail failed("NOT_AGREED: Nuzky did not hear the first sentence, in which you agree. Read the whole text again as it is written.")
+    }
+    let (reads, rest) = (plain(text.reads), spoken.slice(agrees.to, spoken.len()))
+    if nearest(reads, rest).otherwise > MISHEARD[1] || rest.len() * 10 > reads.len() * 17 {
+        fail failed("OTHER_TEXT: What Nuzky heard is not the text on the screen. Read all of it again as it is written.")
+    }
+    (heard[of[agrees.from]].start_us, heard[of[agrees.to - 1]].end_us)
+}
+
+/// Letters and digits alone, without case and accents.
+priv fn plain(text: str) -> Vec<u32> {
+    let all: Vec<u32> = []
+    for c in nz.unicode.nfd(text).chars() {
+        if !nz.unicode.char.is_alphanumeric(c) { continue }
+        for small in nz.unicode.char.to_lowercase(c).chars() {
+            let letter: u32 = small
+            all.push(letter)
+        }
+    }
+    all
+}
+
+/// The part of a text nearest to another, and the share of letters that are other, missing or more in it.
+@derive(Copy) priv struct Nearest { from: u64, to: u64, otherwise: f32 }
+
+/// How many letters differ up to a place of the text, and where the part that ends there starts.
+@derive(Copy) priv struct End { differ: u64, from: u64 }
+
+priv fn less(a: End, b: End) -> End { if b.differ < a.differ || b.differ == a.differ && b.from < a.from { b } else { a } }
+
+priv fn nearest(wanted: Vec<u32>, text: Vec<u32>) -> Nearest {
+    let ends: Vec<End> = Vec.with_capacity(text.len() + 1)
+    for at in 0..=text.len() { ends.push(End { differ: 0, from: at }) }
+    for i in 0..wanted.len() {
+        let before = ends[0]
+        ends[0] = End { differ: i + 1, from: 0 }
+        for at in 0..text.len() {
+            let changed = End { differ: before.differ + (if wanted[i] == text[at] { 0 } else { 1 }), from: before.from }
+            let missing = End { differ: ends[at + 1].differ + 1, from: ends[at + 1].from }
+            let more = End { differ: ends[at].differ + 1, from: ends[at].from }
+            before = ends[at + 1]
+            ends[at + 1] = less(less(changed, missing), more)
+        }
+    }
+    let to: u64 = 0
+    for at in 1..ends.len() { if ends[at].differ < ends[to].differ { to = at } }
+    Nearest { from: ends[to].from, to, otherwise: ends[to].differ.to_f32() / std.num.max(wanted.len(), 1).to_f32() }
+}

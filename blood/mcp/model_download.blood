@@ -1,0 +1,258 @@
+/// Downloads publish only complete, verified files while holding the model's OS lock. An interrupted download stays in
+/// `<model>.part` and continues with an HTTP range request.
+namespace nz.mcp.model_download
+
+/// What downloading and checking a model needs.
+pub bundle Downloading = { std.sys.Fs, std.sys.Clock, nz.sys.Machine, nz.sys.Http, nz.mcp.Kept }
+
+/// Tests can replace Hugging Face with a loopback server without changing the pinned checksums.
+pub fn huggingface(url: str) -> str needs { nz.sys.Vars } {
+    let path = std.text.strip_prefix(url, "https://huggingface.co/") ?? return url.clone()
+    "${test_server() ?? "https://huggingface.co"}/$path"
+}
+
+/// GitHub, where the face and person models come from, likewise; the loopback server gets the host as the first part of the
+/// path.
+pub fn github(url: str) -> str needs { nz.sys.Vars } {
+    let rest = std.text.strip_prefix(url, "https://") ?? return url.clone()
+    let host = rest[0..rest.find("/") ?? rest.len()].clone()
+    if host != "github.com" && !host.ends_with(".githubusercontent.com") { return url.clone() }
+    if test_server() is .Some(server) { "$server/$rest" } else { url.clone() }
+}
+
+priv fn test_server() -> Option<str> needs { nz.sys.Vars } {
+    let url = nz.sys.Vars.var("NUZKY_MODEL_URL")?
+    if url.starts_with(LOOPBACK) { .Some(url) } else { .None }
+}
+
+priv const LOOPBACK: str = "http://127.0.0.1:"
+
+/// Looking up the host and connecting, 15 s each.
+priv const CONNECT_MS: u64 = 30_000
+priv const HEAD_MS: u64 = 30_000
+/// Bounds one request. Slower downloads continue with another range request.
+priv const BODY_MS: u64 = 300_000
+/// A connection that sends nothing for this long fails; the next attempt resumes the partial file.
+const STALL_NS: u64 = 30_000_000_000
+/// Cancellation is noticed this quickly even while the connection is silent.
+priv const POLL_MS: u64 = 100
+
+/// Where the models are kept.
+pub fn models_dir() -> str needs { nz.sys.Vars, nz.sys.Machine } { nz.mcp.join(nz.session.store.data_dir(), "models") }
+
+/// The space left for files in `path`, or in the nearest folder above it that exists. `NUZKY_TEST_FREE_MB` stands in for it
+/// in the tests of the app.
+pub fn free_bytes(path: str) -> Option<u64> needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    if nz.sys.Vars.var("NUZKY_TEST_FREE_MB") is .Some(text) && nz.mcp.json.whole_number(text) is .Some(mb) { return .Some(mb * MB) }
+    let existing = path.clone()
+    while !nz.mcp.exists(existing) { existing = nz.mcp.parent(existing)? }
+    nz.sys.Machine.free_bytes(existing)
+}
+
+priv const MB: u64 = 1_048_576
+
+/// Refuses a download of `bytes` into the models folder that does not fit, saying how much more space it needs.
+pub fn check_room(bytes: u64) needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    let free = free_bytes(models_dir()) ?? return
+    if bytes > free { fail nz.mcp.failed("NO_SPACE: ${(bytes - free + MB - 1) / MB} MB") }
+}
+
+@derive(Eq, Show)
+pub struct Integrity {
+    pub size: u64
+    pub sha256: str
+}
+
+/// A model whose checksum this process found right, with the size and time its file had then.
+@derive(Eq)
+struct Whole {
+    path: str
+    sha256: str
+    size: u64
+    modified: std.time.Timestamp
+}
+
+priv fn seen(path: str, expected: Integrity) -> Option<Whole> needs { std.sys.Fs } {
+    let about = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) ?? return .None
+    .Some(Whole { path: path.clone(), sha256: expected.sha256.clone(), size: about.len, modified: about.modified })
+}
+
+/// Whether the model at `path` is whole. Hundreds of megabytes are read for it once while Nuzky runs, and again when the file
+/// changed.
+fn installed(path: str, expected: Integrity, cancel: std.sync.Atomic<bool>) -> bool needs { std.sys.Fs, nz.sys.Machine, nz.mcp.Kept } fails { nz.model.Error } {
+    nz.session.jobs.check_cancel(cancel)?
+    let before = seen(path, expected)
+    if before is .Some(file) && nz.mcp.remembered({ mut m => m.models.contains(file) }) { return true }
+    if !matches(path, expected, cancel)? { return false }
+    if seen(path, expected) is .Some(file) && before == .Some(file.clone()) {
+        nz.mcp.remembered({ mut m =>
+            m.models.retain({ other => other.path != path })
+            m.models.push(file.clone())
+        })
+    }
+    true
+}
+
+/// Has the model at `path` read again the next time, as when someone asks for a repair.
+fn doubt(path: str) needs { nz.mcp.Kept } { nz.mcp.remembered({ mut m => m.models.retain({ other => other.path != path }) }) }
+
+priv fn matches(path: str, expected: Integrity, cancel: std.sync.Atomic<bool>) -> bool needs { std.sys.Fs, nz.sys.Machine } fails { nz.model.Error } {
+    let file = match move try std.sys.Fs.open(path, .Read) {
+        .Ok(file) => (move file)
+        .Err(e) => if e.kind is .NotFound { return false } else { fail nz.mcp.io(e).context("Opening installed model") }
+    }
+    defer std.sys.Fs.close_quiet(move file)
+    if (std.sys.Fs.size(file) catch { e => fail nz.mcp.io(e) }) != expected.size { return false }
+    let digest = nz.sys.Machine.digest()
+    let read = try hash_into(file, mut digest, cancel)
+    let sum = std.enc.hex_str(nz.sys.Machine.finish(move digest))
+    read?
+    sum == expected.sha256
+}
+
+priv fn hash_into(file: std.os.Fd, mut digest: nz.sys.Digest, cancel: std.sync.Atomic<bool>) needs { std.sys.Fs, nz.sys.Machine } fails { nz.model.Error } {
+    let buffer = std.bytes.Bytes.with_capacity(HASH_AT_ONCE)
+    loop {
+        nz.session.jobs.check_cancel(cancel)?
+        buffer.clear()
+        let read = std.sys.Fs.read_some_max(file, mut buffer, HASH_AT_ONCE) catch { e => fail nz.mcp.io(e).context("Verifying installed model") }
+        if read == 0 { break }
+        nz.sys.Machine.update(mut digest, buffer.view_of())
+    }
+}
+
+priv const HASH_AT_ONCE: u64 = 262_144
+
+priv fn open_to_write(path: str) -> std.os.Fd needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreate, 0o644)?
+}
+
+/// Downloads `url` to `path` unless the model is there already. What an earlier attempt left may be what is wrong, so one
+/// that went on from it starts once more from zero.
+pub fn download(url: str, path: str, expected: Integrity, cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) -> str
+    needs { Downloading } fails { nz.model.Error } {
+    nz.session.jobs.check_cancel(cancel)?
+    let .Some(folder) = nz.mcp.parent(path) else { fail nz.mcp.failed("Model needs a directory") }
+    std.sys.Fs.make_dir_all(folder) catch { e => fail nz.mcp.io(e).context("Creating model directory") }
+    let lock = open_to_write("$path.lock") catch { e => fail nz.mcp.io(e).context("Opening model download lock") }
+    defer std.sys.Fs.close_quiet(move lock)
+    loop {
+        nz.session.jobs.check_cancel(cancel)?
+        match try std.sys.Fs.lock(lock, .ExclusiveNonBlocking) {
+            .Ok(_) => break
+            .Err(e) => if !(e.kind is .WouldBlock) { fail nz.mcp.io(e).context("Locking model download") }
+        }
+        std.sys.Clock.sleep(std.time.millis(50))
+    }
+    if installed(path, expected, cancel)? { return path.clone() }
+    let part = "$path.part"
+    let resumed = if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(part))) is .Ok(about) { about.len > 0 } else { false }
+    loop {
+        let moved = try transfer(url, part, expected, cancel, progress)
+        let done: Result<bool, nz.model.Error> = match moved { .Ok(_) => try matches(part, expected, cancel), .Err(why) => .Err(why.clone()) }
+        let why = match done {
+            .Ok(whole) => if whole { break } else { nz.mcp.failed("MODEL_INVALID: checksum mismatch") }
+            .Err(why) => why.clone()
+        }
+        if !why.message.starts_with("MODEL_INVALID") { fail why }
+        std.sys.Fs.remove(part) ?? ()
+        if !resumed { fail why }
+        resumed = false
+    }
+    nz.session.jobs.check_cancel(cancel)?
+    std.sys.Fs.rename(part, path) catch { e => fail nz.mcp.io(e).context("Installing downloaded model") }
+    path.clone()
+}
+
+/// Completes `part` to the expected size, continuing from the bytes it already holds.
+priv fn transfer(url: str, part: str, expected: Integrity, cancel: std.sync.Atomic<bool>, progress: (f32) -> ())
+    needs { Downloading } fails { nz.model.Error } {
+    let file = open_to_write(part) catch { e => fail nz.mcp.io(e).context("Opening model download") }
+    defer std.sys.Fs.close_quiet(move file)
+    let done = std.sys.Fs.size(file) catch { e => fail nz.mcp.io(e).context("Reading partial model") }
+    if done > expected.size { done = 0 }
+    progress(share(done, expected))
+    while done < expected.size {
+        let from = done
+        let ended = one_request(url, file, mut done, expected, cancel, progress)?
+        if done <= from && done < expected.size {
+            if ended is .Some(why) { fail why.clone() }
+            fail nz.mcp.failed("Model download ended early")
+        }
+    }
+    std.sys.Fs.sync(file, .Stable) catch { e => fail nz.mcp.io(e).context("Syncing model download") }
+}
+
+priv fn share(done: u64, expected: Integrity) -> f32 { done.to_f32() / expected.size.to_f32() }
+
+/// One request for what is missing. Answers why the connection ended early, when it did: a dropped or time-limited one
+/// continues where it stopped.
+priv fn one_request(url: str, file: std.os.Fd, mut done: u64, expected: Integrity, cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) -> Option<nz.model.Error>
+    needs { Downloading } fails { nz.model.Error } {
+    let headers: Vec<(str, str)> = [("Accept-Encoding", "identity")]
+    if done > 0 { headers.push(("Range", "bytes=$done-")) }
+    let options = nz.sys.HttpOptions {
+        https_only: !url.starts_with(LOOPBACK),
+        max_redirects: 10,
+        connect_ms: CONNECT_MS,
+        head_ms: HEAD_MS,
+        body_ms: BODY_MS,
+    }
+    let opened = try nz.sys.open_unless(options, nz.sys.Request { url: url.clone(), headers }, { => cancel.load(.SeqCst) })
+    let answer = match move opened {
+        .Ok(answer) => (move answer)
+        .Err(why) => return .Some(why.error().context("Requesting model"))
+    }
+    let .Some(answer) = move answer else {
+        nz.session.jobs.check_cancel(cancel)?
+        return .None
+    }
+    defer nz.sys.Http.close(move answer)
+    begin(nz.sys.Http.head(answer), file, mut done, expected)?
+    let (heard, bytes) = (std.sys.Clock.now(), std.bytes.Bytes.new())
+    loop {
+        nz.session.jobs.check_cancel(cancel)?
+        bytes.clear()
+        match try nz.sys.Http.read(mut answer, mut bytes, POLL_MS) {
+            .Ok(.Some(n)) => {
+                if n == 0 { break .None }
+                if done + n > expected.size { fail nz.mcp.failed("MODEL_INVALID: download exceeds expected size") }
+                write_all_at(file, done, bytes.view_of())?
+                done += n
+                progress(share(done, expected))
+                heard = std.sys.Clock.now()
+            }
+            .Ok(.None) => if std.sys.Clock.now() - heard >= STALL_NS {
+                fail nz.mcp.failed("DOWNLOAD_STALLED: the server stopped sending the model; try again to continue")
+            }
+            .Err(why) => break .Some(why.error().context("Reading model download"))
+        }
+    }
+}
+
+/// Makes the file ready for what the answer brings: the rest, or all of it from a server that ignores ranges.
+priv fn begin(head: nz.sys.Head, file: std.os.Fd, mut done: u64, expected: Integrity) needs { std.sys.Fs } fails { nz.model.Error } {
+    if head.status == 416 { fail nz.mcp.failed("MODEL_INVALID: server refused to resume") }
+    if head.status >= 400 { fail nz.mcp.failed("http status: ${head.status}").context("Requesting model") }
+    if head.status == 200 {
+        done = 0
+    } else if head.status != 206 || range_start(head) != .Some(done) {
+        fail nz.mcp.failed("MODEL_INVALID: unexpected response ${head.status}")
+    }
+    if head.header("content-length") is .Some(text) && nz.mcp.json.whole_number(text) is .Some(length) && length != expected.size - done {
+        fail nz.mcp.failed("MODEL_INVALID: unexpected download size")
+    }
+    std.sys.Fs.truncate(file, done) catch { e => fail nz.mcp.io(e).context("Resuming model download") }
+}
+
+priv fn range_start(head: nz.sys.Head) -> Option<u64> {
+    let range = std.text.strip_prefix(head.header("content-range")?, "bytes ") ?? return .None
+    nz.mcp.json.whole_number(range[0..range.find("-") ?? range.len()])
+}
+
+priv fn write_all_at(file: std.os.Fd, at: u64, bytes: [u8]) needs { std.sys.Fs } fails { nz.model.Error } {
+    let written = 0u64
+    while written < bytes.len() {
+        written += std.sys.Fs.write_at(file, at + written, bytes[written..bytes.len()]) catch { e => fail nz.mcp.io(e).context("Writing model download") }
+    }
+}

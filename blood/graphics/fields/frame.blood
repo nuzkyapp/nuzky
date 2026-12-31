@@ -1,0 +1,503 @@
+namespace nz.graphics.fields
+
+priv const RISE_S: f64 = 0.75
+priv const LINE_S: f64 = 0.06
+priv const LEAVE_S: f64 = 0.34
+/// How many times larger footage with bars round it may be drawn to fill its field.
+priv const LARGEST: f32 = 2.5
+priv const MAX_RASTERS: u64 = 256
+priv const MAX_CACHE_BYTES: u64 = 64 * 1024 * 1024
+
+/// The pictures of words drawn so far, by their line and size, and the numbers laid out.
+struct Cache {
+    priv rasters: Map<(u64, u32), nz.graphics.text.TextRaster> = Map.new()
+    priv bytes: u64 = 0
+    priv numbers: Map<(str, u32, str), Line> = Map.new()
+}
+
+fn Cache.new() -> Cache { Cache {} }
+
+fn Cache.raster(mut c: Cache, mut fonts: nz.text.Fonts, line: Line, px: f32) needs { nz.text.Type } {
+    let key = (line.id, px.to_bits())
+    if c.rasters.contains(key) { return }
+    let made = nz.graphics.text.raster(mut fonts, line.layout, px, .None, false)
+    let bytes = made.pix.data.len()
+    if c.rasters.len() >= MAX_RASTERS || c.bytes + bytes > MAX_CACHE_BYTES {
+        c.rasters.clear()
+        c.bytes = 0
+    }
+    c.bytes += bytes
+    c.rasters.insert(key, made)
+}
+
+/// Lays out the number `key` names: its text, the bits of its size and its font.
+fn Cache.number(mut c: Cache, mut fonts: nz.text.Fonts, key: (str, u32, str)) needs { nz.text.Type } {
+    if c.numbers.contains(key) { return }
+    if c.numbers.len() >= MAX_RASTERS { c.numbers.clear() }
+    c.numbers.insert(key.clone(), Line.new(number_layout(mut fonts, key.2, key.0, std.f32.from_bits(key.1))))
+}
+
+/// The words of a frame as coverage; their colour is that of the field each pixel lies in.
+priv struct Ink {
+    w: u64
+    h: u64
+    px: f32
+    cover: Vec<u8>
+    /// What was drawn: left, top, right and bottom.
+    used: [u64; 4]
+}
+
+priv fn pixel_of(v: f32, px: f32, most: u64) -> i64 { std.f32.clamp(std.f32.round(v * px), 0.0, most.to_f32()).to_i64() }
+
+/// Draws the line with its left edge and baseline at `at` in canvas pixels, only inside `clip`, `shown` of it covering.
+fn Ink.line(mut ink: Ink, drawn: nz.graphics.text.TextRaster, baseline: f32, at: [f32; 2], clip: [f32; 4], shown: f32) {
+    let px = ink.px
+    let x0 = std.f32.round(at[0] * px - drawn.ox).to_i64()
+    let top = at[1] * px - drawn.oy - baseline * px
+    let whole = std.f32.floor(top)
+    let (part, y0) = (top - whole, whole.to_i64())
+    let (pw, ph) = (drawn.pix.width.to_i64(), drawn.pix.height.to_i64())
+    let (left, right) = (std.num.max(x0, pixel_of(clip[0], px, ink.w)), std.num.min(x0 + pw, pixel_of(clip[2], px, ink.w)))
+    for y in std.num.max(y0, pixel_of(clip[1], px, ink.h))..std.num.min(y0 + ph + 1, pixel_of(clip[3], px, ink.h)) {
+        let sy = y - y0
+        for x in left..right {
+            let sx = x - x0
+            let here: f32 = if sy < ph { drawn.pix.data[((sy * pw + sx) * 4 + 3).to_u64()].to_f32() } else { 0.0 }
+            let above: f32 = if sy > 0 { drawn.pix.data[(((sy - 1) * pw + sx) * 4 + 3).to_u64()].to_f32() } else { 0.0 }
+            let a = (here * (1.0 - part) + above * part) * shown
+            if !(a > 0.5) { continue }
+            let (ux, uy) = (x.to_u64(), y.to_u64())
+            let i = uy * ink.w + ux
+            ink.cover[i] = std.num.max(ink.cover[i], std.f32.round(a).to_u8())
+            let u = ink.used
+            ink.used = [std.num.min(u[0], ux), std.num.min(u[1], uy), std.num.max(u[2], ux + 1), std.num.max(u[3], uy + 1)]
+        }
+    }
+}
+
+/// A picture and where it is in canvas pixels.
+priv linear struct Placed { picture: Option<nz.graphics.Drawn>, at: [f32; 4] }
+
+priv fn nothing() -> Placed { Placed { picture: .None, at: [0.0, 0.0, 0.0, 0.0] } }
+
+fn Ink.image(ink: Ink) -> Placed {
+    let (l, t, r, b) = (ink.used[0], ink.used[1], ink.used[2], ink.used[3])
+    if l >= r || t >= b { return nothing() }
+    let data = Vec.filled<u8>((r - l) * (b - t) * 4, 255)
+    let at: u64 = 3
+    for y in t..b {
+        for x in l..r {
+            data[at] = ink.cover[y * ink.w + x]
+            at += 4
+        }
+    }
+    let image = nz.gpu.Image { width: (r - l).to_u32(), height: (b - t).to_u32(), data }
+    Placed { picture: .Some(nz.graphics.Drawn.new(move image)), at: [l.to_f32() / ink.px, t.to_f32() / ink.px, r.to_f32() / ink.px, b.to_f32() / ink.px] }
+}
+
+priv fn filled(data: [u8], w: u64, y: u64) -> bool {
+    let (at, end) = (y * w * 4, (y + 1) * w * 4)
+    while at + 8 <= end {
+        if std.bytes.load_u64_le(data, at) != 0 { return true }
+        at += 8
+    }
+    while at < end {
+        if data[at] != 0 { return true }
+        at += 1
+    }
+    false
+}
+
+/// The rows of `pix` anything is drawn in.
+priv fn cropped(pix: nz.skia.Pixmap, px: f32) -> Placed {
+    let (w, h) = (pix.width.to_u64(), pix.height.to_u64())
+    let top: u64 = 0
+    while top < h && !filled(pix.data, w, top) { top += 1 }
+    if top == h { return nothing() }
+    let bottom = h
+    while !filled(pix.data, w, bottom - 1) { bottom -= 1 }
+    let data = pix.data.view_of()[top * w * 4..bottom * w * 4].to_vec()
+    nz.graphics.straight_alpha(mut data)
+    let image = nz.gpu.Image { width: pix.width, height: (bottom - top).to_u32(), data }
+    Placed { picture: .Some(nz.graphics.Drawn.new(move image)), at: [0.0, top.to_f32() / px, w.to_f32() / px, bottom.to_f32() / px] }
+}
+
+fn Built.told(b: Built) -> view Vec<Told> from { b } { b.texts }
+
+/// When each beat has landed.
+fn Built.times(b: Built) -> Vec<f64> { [b.beats[k].at for k in 1..b.beats.len()] }
+
+/// How much of each beat the moment `t` is; the shares add up to 1.
+fn Built.shares(b: Built, t: f64) -> Vec<f32> {
+    let shares = Vec.filled<f32>(b.beats.len(), 0.0)
+    shares[0] = 1.0
+    for k in 1..b.beats.len() {
+        let on = moving(t, b.beats[k].start, MOVE_S)
+        for j in 0..k { shares[j] = shares[j] * (1.0 - on) }
+        shares[k] = on
+    }
+    shares
+}
+
+/// The first `n` numbers `pick` gives for each beat, mixed by `shares`.
+fn Built.mixed(b: Built, shares: [f32], n: u64, pick: (Beat) -> [f32; 8]) -> [f32; 8] {
+    let out: [f32; 8] = [0.0; 8]
+    for k in 0..shares.len {
+        if !(shares[k] > 0.0) { continue }
+        let own = pick(b.beats[k])
+        for i in 0..n { out[i] = out[i] + own[i] * shares[k] }
+    }
+    out
+}
+
+priv fn one(v: f32) -> [f32; 8] { [v, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0] }
+priv fn three(v: [f32; 3]) -> [f32; 8] { [v[0], v[1], v[2], 0.0, 0.0, 0.0, 0.0, 0.0] }
+
+fn Built.color(b: Built, shares: [f32], pick: (Beat) -> [f32; 3]) -> [f32; 3] {
+    let c = b.mixed(shares, 3) { beat => three(pick(beat)) }
+    [c[0], c[1], c[2]]
+}
+
+/// The corners of the video at `shares`. One that leaves the edge of the picture sets out from the edge itself, as the
+/// footage does, not from past it.
+fn Built.video(b: Built, shares: [f32]) -> [[f32; 2]; 4] {
+    let at = b.mixed(shares, 8) { beat =>
+        let own: [f32; 8] = [0.0; 8]
+        for k in 0..4u64 { for i in 0..2u64 { own[k * 2 + i] = from_edge(beat.video[k][i], b.canvas[i]) } }
+        own
+    }
+    let out: [[f32; 2]; 4] = [[0.0, 0.0]; 4]
+    for k in 0..4u64 { for i in 0..2u64 { out[k][i] = past_edge(at[k * 2 + i], b.canvas[i]) } }
+    out
+}
+
+/// Where the room for the video begins at `shares`, as `video` tells its corners.
+fn Built.room(b: Built, shares: [f32]) -> f32 { past_edge(b.mixed(shares, 1, { beat => one(from_edge(beat.room, b.canvas[1])) })[0], b.canvas[1]) }
+
+priv fn slide(head: f32, to: f32, scale: f32, from: [f32; 2], cover: [f32; 2]) -> f32 {
+    let (low, high) = (cover[1] - from[1] * scale, cover[0] - from[0] * scale)
+    std.f32.clamp(to - head * scale, std.f32.min(low, high), std.f32.max(high, low))
+}
+
+/// How far the video moves, in canvas pixels, and how large it is drawn, for footage that covers `shown` of the canvas on
+/// its own. `head` is the head of its shot in canvas pixels.
+fn Built.push(b: Built, t: f64, whole: [f32; 4], covered: [f32; 4], head: Seen) -> [f32; 3] {
+    let (w, h) = (b.canvas[0], b.canvas[1])
+    let faceless = head == .Nobody
+    let shown = covered
+    if faceless { shown = [std.f32.max(shown[0], 0.0), std.f32.max(shown[1], 0.0), std.f32.min(shown[2], w), std.f32.min(shown[3], h)] }
+    let at = match head { .Head(own) => own, .Unknown => b.head, .Nobody => [(shown[0] + shown[2]) / 2.0, shown[1], 0.0] }
+    let cut = head is .Head(own) && cut_off(own[1] - whole[1], whole[3] - whole[1])
+    let shares = b.shares(t)
+    let footage = Footage { shown, at, faceless, cut }
+    let out = b.mixed(shares, 3) { beat => three(if beat.aim is .Some(aim) { b.pushed(aim, beat.beam, footage) } else { [0.0, 0.0, 1.0] }) }
+    [out[0], out[1], out[2]]
+}
+
+/// The footage a field moves: the canvas it covers, the head in it, and whether there is none or the footage cuts it off.
+@derive(Copy) priv struct Footage { shown: [f32; 4], at: [f32; 3], faceless: bool, cut: bool }
+
+fn Built.pushed(b: Built, given: Aim, beam: bool, footage: Footage) -> [f32; 3] {
+    let (aim, shown, at, faceless) = (given, footage.shown, footage.at, footage.faceless)
+    if footage.cut { aim.head[1] = std.f32.max(aim.head[1], aim.cover[1]) }
+    let (w, h) = (shown[2] - shown[0], shown[3] - shown[1])
+    let need: [f32; 2] = [aim.cover[2] - aim.cover[0], aim.cover[3] - aim.cover[1]]
+    let reach = (aim.cover[3] - aim.head[1]) / std.f32.max(shown[3] - at[1], 1.0)
+    let filled = std.f32.min(std.f32.max(need[0] / w, need[1] / h), LARGEST)
+    let least = std.f32.max(filled, std.f32.min(reach, 1.0))
+    let wanted = if at[2] == 0.0 { std.f32.INFINITY } else { aim.height / at[2] }
+    let scale = if faceless { filled } else { std.f32.clamp(wanted, least, std.f32.max(least, 1.0)) }
+    if faceless {
+        aim.head = [(aim.cover[0] + aim.cover[2]) / 2.0, (aim.cover[1] + aim.cover[3] - h * scale) / 2.0]
+    } else if !beam {
+        let natural = (aim.cover[0] + aim.cover[2]) / 2.0 + (at[0] - b.canvas[0] / 2.0) * scale
+        aim.head[0] = std.f32.clamp(natural, aim.head[0] - 0.12 * need[0], aim.head[0] + 0.12 * need[0])
+    }
+    [
+        slide(at[0], aim.head[0], scale, [shown[0], shown[2]], [aim.cover[0], aim.cover[2]])
+        slide(at[1], aim.head[1], scale, [shown[1], shown[3]], [aim.cover[1], aim.cover[3]]), scale
+    ]
+}
+
+/// How far to the side the middle of the video is from the middle of the picture, and how wide the video is.
+fn Built.aside(b: Built, t: f64) -> (f32, f32) {
+    let w = b.canvas[0]
+    if b.canvas[1] >= w { return (0.0, w) }
+    let at = b.mixed(b.shares(t), 2) { beat =>
+        let own: [f32; 8] = [0.0, w, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        if beat.aim is .Some(aim) {
+            own[0] = if beat.beam { aim.head[0] - w * 0.27 } else { aim.cover[0] }
+            own[1] = if beat.beam { aim.head[0] + w * 0.27 } else { aim.cover[2] }
+        }
+        own
+    }
+    ((at[0] + at[1] - w) / 2.0, at[1] - at[0])
+}
+
+/// What a frame has so far, at `px` pixels per canvas pixel.
+priv struct Canvas { t: f64, px: f32, fields: Vec<Field> = [], ink: Ink, over: nz.skia.Pixmap }
+
+/// Clears the rows of `over` from `from` to `to`.
+priv fn wipe_rows(mut over: nz.skia.Pixmap, from: u64, to: u64) {
+    let row = over.width.to_u64() * 4
+    let (at, end) = (from * row, to * row)
+    while at + 16 <= end {
+        std.simd.u8x16.splat(0).store(mut over.data, at)
+        at += 16
+    }
+    while at < end {
+        over.data[at] = 0
+        at += 1
+    }
+}
+
+priv fn row_at(y: f32, px: f32, most: u64) -> u64 { std.num.min(std.f32.max(std.f32.round(y * px), 0.0).to_u64(), most) }
+
+/// The scene `t` seconds in, its pictures at `px` pixels per canvas pixel; `.None` while the video has the whole frame.
+fn Built.frame(b: Built, mut fonts: nz.text.Fonts, mut cache: Cache, t: f64, px: f32) -> Option<Frame> needs { nz.text.Type } {
+    if t < 0.0 || t >= b.end { return .None }
+    let shares = b.shares(t)
+    let (idle, apart): (bool, f32) = (true, 0.0)
+    for k in 0..b.beats.len() {
+        if b.beats[k].aim.is_none() { continue }
+        if !(shares[k] < 1e-4) { idle = false }
+        apart += shares[k]
+    }
+    if idle { return .None }
+    let (w, h) = (b.canvas[0], b.canvas[1])
+    let (video, room) = (b.video(shares), b.room(shares))
+    let overhang = b.mixed(shares, 1, { beat => one(if beat.aim is .Some(aim) { std.f32.max(beat.room - aim.head[1], 0.0) } else { 0.0 }) })[0]
+    let (iw, ih) = (std.f32.ceil(w * px).to_u64(), std.f32.ceil(h * px).to_u64())
+    let c = Canvas {
+        t, px, ink: Ink { w: iw, h: ih, px, cover: Vec.filled<u8>(iw * ih, 0), used: [iw, ih, 0, 0] }, over: nz.skia.Pixmap.new(iw.to_u32(), ih.to_u32())?
+    }
+    let base = b.color(shares, { beat => beat.base })
+    c.fields.push(Field { corners: quad([-PAST, -PAST, w + PAST, h + PAST]), color: base, on: b.color(shares, { beat => b.palette.on(beat.base) }), lit: false })
+    b.draw_things(mut c, shares, b.color(shares, { beat => beat.ground }), mut fonts)
+    let beaming = false
+    for k in 0..b.beats.len() { if !(shares[k] < 1e-3) && b.beats[k].beam { beaming = true } }
+    if !beaming {
+        let top = b.mixed(shares, 1, { beat => one(if beat.aim.is_some() { beat.stage[1] } else { 0.0 }) })[0]
+        wipe_rows(mut c.over, 0, row_at(top, px, ih))
+        if h >= w { wipe_rows(mut c.over, row_at(room, px, ih), ih) }
+    }
+    let now: u64 = 0
+    for k in 0..b.beats.len() { if b.beats[k].start <= t { now = k } }
+    let beat: view Beat = b.beats[now]
+    let before: view Beat = b.beats[if now > 0 { now - 1 } else { 0 }]
+    if before.beam && !beat.beam && room > 0.0 && t < beat.start + MOVE_S + 0.1 {
+        c.fields.push(b.light(video))
+        let foot = beat.room
+        for cell in beat.cells { foot = std.f32.min(foot, cell.rect[1]) }
+        foot = std.f32.max(foot, 0.0)
+        let down = moving(t, beat.start + 0.08, MOVE_S)
+        if foot * down > 0.5 {
+            c.fields.push(Field { corners: quad([-PAST, -PAST, w + PAST, foot * down]), color: beat.base, on: b.palette.on(beat.base), lit: false })
+        }
+    }
+    b.draw_cells(mut c, mut fonts, mut cache)
+    b.draw_words(mut c, mut fonts, mut cache)
+    if beat.beam && room > 0.0 {
+        let open = if before.beam || before.aim.is_none() { 1.0 } else { moving(t, beat.start, MOVE_S) }
+        let corners = video
+        if open < 1.0 {
+            for k in 0..4u64 {
+                let middle = (beat.video[0][0] + beat.video[1][0]) / 2.0
+                corners[k] = [middle + (beat.video[k][0] - middle) * open, beat.video[k][1]]
+            }
+        }
+        c.fields.push(b.light(corners))
+    }
+    if c.fields.len() > MAX_FIELDS { c.fields.truncate(MAX_FIELDS) }
+    let Placed { picture: over, at: over_at } = cropped(c.over, px)
+    let Placed { picture: ink, at: ink_at } = c.ink.image()
+    .Some(Frame {
+        canvas: b.canvas, seconds: t.to_f32(), fields: std.mem.take(mut c.fields), video, room, overhang, dim: b.dim(t)
+        shade: mix(b.palette.dark, [1.0, 1.0, 1.0], 0.12), texture: b.texture, close: b.head[2] / h, faceless: false, over: move over, over_at, ink: move ink
+        ink_at, ground: .None, apart, footage: .None
+    })
+}
+
+/// The light above the room, between the edges of the beam.
+fn Built.light(b: Built, corners: [[f32; 2]; 4]) -> Field { Field { corners, color: b.palette.light, on: b.palette.on(b.palette.light), lit: true } }
+
+/// How dark the footage is while a beam waits for its word, on which its light flickers on.
+fn Built.dim(b: Built, t: f64) -> f32 {
+    let dim: f32 = 0.0
+    for k in 1..b.beats.len() {
+        let before: view Beat = b.beats[k - 1]
+        let beat: view Beat = b.beats[k]
+        let on = beat.start + LEAD_S
+        if !beat.beam || before.beam || before.at > on || beat.start <= 0.0 { continue }
+        let lit: f32 = if t < on { 0.0 } else if t < on + 0.07 { 0.72 } else if t < on + 0.14 { 0.16 } else { 1.0 }
+        dim = std.f32.max(dim, 0.8 * moving(t, on - 0.42, 0.36) * (1.0 - lit))
+    }
+    dim
+}
+
+/// The title or the note of a beat.
+priv fn part_of_beat(b: Beat, title: bool) -> Option<view (Words, [f32; 2])> from { b } {
+    if title { if b.title is .Some(t) { return .Some(t) } } else if b.note is .Some(n) { return .Some(n) }
+    .None
+}
+
+/// Whether the beat has the same words at the same place, which then stand still.
+priv fn stays(b: Beat, beat: Beat, title: bool) -> bool {
+    let .Some(own) = part_of_beat(beat, title) else { return false }
+    let .Some(other) = part_of_beat(b, title) else { return false }
+    b.title_text == beat.title_text && (other.1[0] - own.1[0]).abs() + (other.1[1] - own.1[1]).abs() + (other.0.size - own.0.size).abs() < 3.0
+}
+
+fn Built.draw_words(b: Built, mut c: Canvas, mut fonts: nz.text.Fonts, mut cache: Cache) needs { nz.text.Type } {
+    for k in 0..b.beats.len() {
+        let beat: view Beat = b.beats[k]
+        for title in [true, false] {
+            let .Some(part) = part_of_beat(beat, title) else { continue }
+            if k > 0 && stays(b.beats[k - 1], beat, title) { continue }
+            let leaves = b.end
+            for later in k + 1..b.beats.len() {
+                if stays(b.beats[later], beat, title) { continue }
+                leaves = b.beats[later].start
+                break
+            }
+            let from = beat.start + std.f64.min(LEAD_S - 0.1, beat.start + LEAD_S) + (if title { 0.0 } else { 0.22 })
+            if c.t < from || c.t > leaves + LEAVE_S + 0.3 { continue }
+            for n in 0..part.0.lines.len() {
+                let on = rising(c.t, from + n.to_f64() * LINE_S, RISE_S)
+                let off = moving(c.t, leaves - 0.06 + n.to_f64() * 0.05, LEAVE_S)
+                let pose = Pose { size: part.0.size, n, at: part.1, on, off, clip: [0.0, 0.0, b.canvas[0], b.canvas[1]] }
+                draw_line(mut c, part.0.lines[n], pose, mut fonts, mut cache)
+            }
+        }
+    }
+}
+
+/// Where the line `n` of words of `size` at `at` is on its way in and out.
+@derive(Copy) priv struct Pose { size: f32, n: u64, at: [f32; 2], on: f32, off: f32, clip: [f32; 4] }
+
+priv fn draw_line(mut c: Canvas, line: Line, p: Pose, mut fonts: nz.text.Fonts, mut cache: Cache) needs { nz.text.Type } {
+    if p.on <= 0.0 || p.off >= 1.0 { return }
+    let y = p.at[1] + baseline(p.size, p.n) + ((1.0 - p.on) * 0.4 - p.off * 0.25) * p.size
+    cache.raster(mut fonts, line, c.px)
+    let .Some(drawn) = cache.rasters.get_view((line.id, c.px.to_bits())) else { return }
+    let stands = if line.layout.baselines.is_empty() { line.layout.h } else { line.layout.baselines[0] }
+    c.ink.line(drawn, stands, [p.at[0], y], p.clip, p.on * (1.0 - p.off))
+}
+
+/// Whether both beats have the same cells, perhaps with other numbers.
+priv fn alike(a: Beat, b: Beat) -> bool {
+    if a.cells.len() != b.cells.len() { return false }
+    for n in 0..a.cells.len() { if a.cells[n].text != b.cells[n].text || a.cells[n].color != b.cells[n].color { return false } }
+    true
+}
+
+fn Built.draw_cells(b: Built, mut c: Canvas, mut fonts: nz.text.Fonts, mut cache: Cache) needs { nz.text.Type } {
+    for k in 0..b.beats.len() {
+        let beat: view Beat = b.beats[k]
+        if beat.cells.is_empty() || (k > 0 && b.beats[k - 1].cell_key == beat.cell_key) { continue }
+        let next: Option<u64> = .None
+        for later in k + 1..b.beats.len() {
+            if b.beats[later].cell_key == beat.cell_key { continue }
+            next = .Some(later)
+            break
+        }
+        if next is .Some(n) && c.t >= b.beats[n].start && alike(b.beats[n], beat) { continue }
+        let goes_on = k > 0 && alike(b.beats[k - 1], beat)
+        if goes_on && c.t < beat.start { continue }
+        let leaves: Option<f64> = if next is .Some(n) { .Some(b.beats[n].start) } else { .None }
+        let columns: u64 = 0
+        for cell in beat.cells { if (cell.rect[1] - beat.cells[0].rect[1]).abs() < 1.0 { columns += 1 } }
+        for n in 0..beat.cells.len() {
+            let was: Option<view Cell> = if goes_on { .Some(b.beats[k - 1].cells[n]) } else { .None }
+            b.draw_cell(mut c, beat.cells[n], was, beat.start, n, std.num.max(columns, 1), leaves, mut fonts, mut cache)
+        }
+    }
+}
+
+fn Built.draw_cell(
+    b: Built, mut c: Canvas, cell: Cell, was: Option<view Cell>, start: f64, n: u64, columns: u64, leaves: Option<f64>, mut fonts: nz.text.Fonts
+    mut cache: Cache
+) needs { nz.text.Type } {
+    let (t, goes_on) = (c.t, was.is_some())
+    let late = (n / columns).to_f64() * 0.12 + (n % columns).to_f64() * 0.07
+    let from = start + 0.12 + late
+    if cell.at is .Some(own) && own - LEAD_S > start { from = own - LEAD_S }
+    let open = std.f32.min(moving(t, if goes_on { start } else { from }, MOVE_S) * 1.03, 1.0)
+    let (gone, off): (f32, f32) = if leaves is .Some(at) { (moving(t, at + late, MOVE_S), moving(t, at - 0.2, 0.32)) } else { (0.0, 0.0) }
+    if open <= 0.0 || gone >= 1.0 { return }
+    let rect = cell.rect
+    if was is .Some(w) {
+        for i in 0..4u64 { rect[i] = w.rect[i] + (cell.rect[i] - w.rect[i]) * open }
+        open = 1.0
+    }
+    let wide = rect[2] - rect[0]
+    let shown: [f32; 4] = [rect[0] + wide * gone, rect[1], rect[0] + wide * open, rect[3]]
+    if shown[2] - shown[0] < std.f32.max(0.02 * wide, 0.5) { return }
+    let tones = b.palette.tones(cell.color)
+    c.fields.push(Field { corners: quad([shown[0], shown[1], shown[2] + 1.0, shown[3] + 1.0]), color: cell.color, on: tones.text, lit: false })
+    let said = from + LEAD_S
+    let counted = rising(t, if goes_on { start } else { said - 0.1 }, 1.1)
+    if cell.share is .Some(share) {
+        let before: f32 = if was is .Some(w) { w.share ?? 0.0 } else { 0.0 }
+        let filled = rect[0] + wide * (before + (share - before) * counted)
+        let right = std.f32.min(filled, shown[2])
+        if right - shown[0] > 0.5 {
+            let color = if contrast(b.palette.accent, cell.color) < 1.2 { b.palette.dark } else { b.palette.accent }
+            c.fields.push(Field { corners: quad([shown[0], shown[1], right, shown[3] + 1.0]), color, on: b.palette.on(color), lit: false })
+        }
+    }
+    if cell.draw is .Some(draw) { b.in_cell(mut c, draw, cell.place, shown, tones, if goes_on { 1.0 } else { rising(t, said - 0.08, 0.9) }, mut fonts) }
+    if cell.value is .Some(to) {
+        let before: f64 = if was is .Some(w) && w.value is .Some(v) { v.value } else { 0.0 }
+        let key = (to.text(before + (to.value - before) * counted.to_f64()), to.size.to_bits(), b.family.clone())
+        cache.number(mut fonts, key)
+        let line: Option<Line> = cache.numbers.lookup(key)
+        let on = if goes_on { 1.0 } else { rising(t, said - 0.1, RISE_S) }
+        if line is .Some(l) { draw_line(mut c, l, Pose { size: to.size, n: 0, at: to.at, on, off, clip: rect }, mut fonts, mut cache) }
+    }
+    if cell.words is .Some(words) {
+        for i in 0..words.0.lines.len() {
+            let on = if goes_on { 1.0 } else { rising(t, said - 0.05 + i.to_f64() * LINE_S, RISE_S) }
+            draw_line(mut c, words.0.lines[i], Pose { size: words.0.size, n: i, at: words.1, on, off, clip: rect }, mut fonts, mut cache)
+        }
+    }
+}
+
+/// Draws a cell's drawing where its field shows, `up` of the way from below.
+fn Built.in_cell(b: Built, mut c: Canvas, draw: Drawing, place: [f32; 3], shown: [f32; 4], tones: Tones, up: f32, mut fonts: nz.text.Fonts) needs { nz.text.Type } {
+    let px = c.px
+    let (left, top) = (std.f32.round(shown[0] * px).to_i32(), std.f32.round(shown[1] * px).to_i32())
+    let (w, h) = (std.f32.round(shown[2] * px).to_i32() - left, std.f32.round(shown[3] * px).to_i32() - top)
+    if up <= 0.0 || w <= 0 || h <= 0 { return }
+    let .Some(part) = nz.skia.Pixmap.new(w.to_u32(), h.to_u32()) else { return }
+    let (x, side) = (place[0], place[2])
+    let y = place[1] + (1.0 - up) * side * 1.3
+    let world = nz.skia.Transform.from_translate(-left.to_f32(), -top.to_f32()).pre_scale(px, px)
+    match draw {
+        .Eye => b.eye([x, y], side, 1.0, [0.0, 0.0], c.t, 0.0, tones).draw(world, mut part)
+        .Parts(parts) => {
+            let at = world.pre_translate(x - side / 2.0, y - side / 2.0).pre_scale(side / 100.0, side / 100.0)
+            let vars = nz.graphics.three.expr.Vars { t: c.t, end: b.end, n: 1.0 }
+            Painter { family: b.family, tones }.draw([Version { parts, share: 1.0 }], vars, at, mut fonts, mut part)
+        }
+    }
+    c.over.draw_pixmap(left, top, part, nz.skia.PixmapPaint {}, nz.skia.Transform.identity(), .None)
+}
+
+/// The eye `i`, which blinks and never holds quite still; no two next to or under each other are alike.
+fn Built.eye(b: Built, at: [f32; 2], w: f32, opened: f32, look: [f32; 2], t: f64, i: f32, tones: Tones) -> Eye {
+    let blink = (t.to_f32() + random(i) * 3.0) % 2.3
+    let open = opened * (if blink < 0.16 { (blink - 0.08).abs() / 0.08 } else { 1.0 })
+    let off = 0.1 * (random(std.f32.floor(t.to_f32() * 1.7 + i * 0.37) + i * 7.0) - 0.5) * 2.0
+    let p: view Palette = b.palette
+    let deep: [f32; 3] = [std.f32.min(p.dark[0] * 1.95, 1.0), std.f32.min(p.dark[1] * 1.95, 1.0), std.f32.min(p.dark[2] * 1.95, 1.0)]
+    let (white, iris, lid) = match i.to_u64() % 6 {
+        0 => (p.light, p.main, deep)
+        1 => (tones.paper, p.accent, p.main)
+        2 => (p.light, deep, p.accent)
+        3 => (tones.paper, p.main, p.light)
+        4 => (tones.paper, p.accent, deep)
+        _ => (p.light, p.main, p.accent)
+    }
+    Eye { x: at[0], y: at[1], w, open, look: [look[0] + off, look[1] + off * 0.5], white, iris, lid, pupil: mix(p.dark, [0.0, 0.0, 0.0], 0.55) }
+}

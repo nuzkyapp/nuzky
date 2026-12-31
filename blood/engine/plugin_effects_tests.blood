@@ -1,0 +1,97 @@
+namespace nz.engine.plugin_effects
+
+test "the_built_in_effects_pass_the_checks_of_plugin_effects" {
+    provide { nz.engine.Live, std.Log.Null } {
+        let defs = std.json.decode<Vec<EffectDef>>(BUILT_IN_MANIFEST)?
+        assert check_defs(defs) is .Ok(_)
+        assert defs.len() == 17
+        for def in defs {
+            std.test.assert_msg(!source_of(def.id).is_empty(), "${def.id} has a shader")
+            if check(.Effect, source_of(def.id)) is .Err(why) { std.test.fail_msg("${def.id}.wgsl: $why") }
+            std.test.assert_msg(find(.None, BUILT_IN, def.id) is .Some(.Ready(_)), "${def.id} draws without a plugins folder")
+        }
+        assert built_in() == defs
+        assert find(.None, BUILT_IN, "from-a-newer-nuzky") is .Some(.Missing)
+        for id in TRANSITIONS {
+            if check(.Effect, source_of(id)) is .Err(why) { std.test.fail_msg("$id.wgsl: $why") }
+            assert find(.None, BUILT_IN, id) is .Some(.Ready(_))
+            assert defs.find_index({ def => def.id == id }) is .None
+        }
+        assert find(.None, "vhs", "vhs") is .None
+    }
+}
+
+priv fn issue(name: str, broken: Option<str>) -> EffectIssue {
+    let id = std.text.lower(name)
+    EffectIssue {
+        plugin: id.clone(), effect: id, name: name.clone(), version: "", transition: false, newer: name == "Hologram", slow: .None, broken: broken.clone(),
+        installed: .None, clip_ids: [], message: "",
+    }
+}
+
+test "an_export_says_which_effects_are_missing_and_which_have_errors" {
+    let issues: Vec<EffectIssue> = [issue("VHS", .None), issue("Hologram", .None), issue("Glitch", .Some("effects/glitch.wgsl: time-out"))]
+    assert exported_without(["VHS"], issues) == "Exported without VHS: it isn't installed on this computer."
+    assert exported_without(["Hologram"], issues) == "Exported without Hologram: it needs a newer Nuzky."
+    assert exported_without(["Glitch"], issues) == "Exported without Glitch: it has an error."
+}
+
+/// A project with an adjustment layer that has these effects.
+priv fn with_effects(effects: Vec<nz.model.Effect>) -> nz.model.Project {
+    let project = nz.model.Project.new("Trip")
+    let content = nz.model.ClipContent.Adjustment(nz.model.AdjustmentClip { adjust: std.Default.default(), lut: std.Default.default() })
+    let clip = nz.model.Clip.new("c", 0, 1_000_000, content)
+    clip.effects = effects.clone()
+    project.tracks[0].clips.push(clip)
+    project
+}
+
+priv fn effect(plugin: str, id: str, name: str, version: str) -> nz.model.Effect {
+    nz.model.Effect { plugin: plugin.clone(), effect: id.clone(), name: name.clone(), version: version.clone(), params: std.Default.default() }
+}
+
+/// Nobody can install one of Nuzky's own effects, so the project says which Nuzky has it instead.
+test "an_effect_of_a_newer_nuzky_asks_for_an_update_and_a_plugin_s_to_be_installed" {
+    provide { nz.engine.Live, std.Log.Null } {
+        let project = with_effects([effect(BUILT_IN, "hologram", "Hologram", ""), effect("tape", "vhs", "VHS", "")])
+        let said = [i.sentence() for i in issues_in(project, .None)]
+        assert said == [
+            "Hologram needs a newer Nuzky, so the clip is drawn without it. Update Nuzky to see it.",
+            "VHS is not installed on this computer, so the clip is drawn without it.",
+        ].to_vec()
+    }
+}
+
+priv fn install(dir: str, version: str, effects: str, source: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder = nz.engine.files.join(dir, "lines")
+    std.sys.Fs.make_dir_all(nz.engine.files.join(folder, "effects"))?
+    std.sys.write_text(nz.engine.files.join(folder, "plugin.json"), "{\"nuzkyPlugin\": 4, \"version\": \"$version\", \"effects\": $effects}")?
+    std.sys.write_text(effect_file(folder, "scanlines"), source)?
+}
+
+/// The parts of `tests/qa_effects.rs` that need no renderer: what a project says of a plugin that is there, changed, too slow
+/// or broken.
+test "a plugin is read again when it changes and says why it does not draw" {
+    provide { nz.engine.Live, std.sys.SystemEnv, std.Log.Null } {
+        let temp = std.r#test.TempDir.with_prefix("nuzky-effects")?
+        defer temp.close_quiet()
+        let dir: Option<str> = .Some(temp.path().clone())
+        let defs = "[{\"id\": \"scanlines\", \"name\": \"Scanlines\", \"params\": [{\"type\": \"number\", \"id\": \"dim\", \"label\": \"Dim\", \"min\": 0, \"max\": 1, \"step\": 0.05, \"default\": 0.25}]}]"
+        let good = "fn effect(p: Pixel) -> vec4<f32> { return p.color * p.params[0]; }"
+        let project = with_effects([effect("lines", "scanlines", "Scanlines", "1.0.0")])
+        assert [i.message.clone() for i in issues_in(project, dir)] == ["Scanlines is not installed on this computer, so the clip is drawn without it."].to_vec()
+        install(temp.path(), "1.0.0", defs, good)?
+        assert issues_in(project, dir).is_empty()
+        install(temp.path(), "1.10.0", defs, good)?
+        assert issues_in(project, dir)[0].installed == .Some("1.10.0")
+        let .Ready(loaded) = lookup(temp.path(), "lines", "scanlines") else { return std.test.fail_msg("the effect is ready") }
+        mark_slow(loaded.key, "effects/scanlines.wgsl: it took too long")
+        assert issues_in(project, dir)[0].message.starts_with("Scanlines is too slow for the preview")
+        mark_broken(loaded.key, "effects/scanlines.wgsl: the GPU stopped")
+        assert issues_in(project, dir)[0].message == "Scanlines has an error, so the clip is drawn without it: effects/scanlines.wgsl: the GPU stopped"
+        install(temp.path(), "1.10.0", defs, "fn effect(p: Pixel) -> vec4<f32> {\n    loop { break; }\n    return p.color;\n}")?
+        assert lookup(temp.path(), "lines", "scanlines") == .Broken("effects/scanlines.wgsl:2:5: an effect cannot use loops; write each step out, or call a function for it")
+        install(temp.path(), "1.10.0", defs.replace("\"step\"", "\"stop\""), good)?
+        assert lookup(temp.path(), "lines", "scanlines") == .Broken("plugin.json: effects: unknown field `stop`, expected one of `id`, `label`, `min`, `max`, `step`, `default`, `unit`")
+    }
+}

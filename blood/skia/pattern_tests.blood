@@ -1,0 +1,75 @@
+namespace nz.skia
+
+/// A picture with a triangle as wide and high as itself.
+priv fn triangle(side: u32) -> Pixmap fails { std.NotFound, std.Malformed } {
+    let pixmap = square(side)
+    pixmap.fill_path(path("M 0 $side L $side $side ${side / 2} 0 Z")?, blue(true), .Winding, Transform.identity(), .None)
+    pixmap
+}
+
+/// The digest of a square filled with a pattern of triangles.
+priv fn tiled(spread_mode: SpreadMode, quality: FilterQuality, transform: Transform) -> u64 fails { std.NotFound, std.Malformed } {
+    let picture = triangle(20)?
+    let pattern = Pattern.new(picture, spread_mode, quality, 1.0, transform)
+    let pixmap = square(200)
+    let area = PathBuilder.from_rect(xywh(10.0, 10.0, 180.0, 180.0)?)
+    pixmap.fill_path(area, Paint { pattern: .Some(pattern), anti_alias: false }, .Winding, Transform.identity(), .None)
+    digest(pixmap.data)
+}
+
+priv fn skewed() -> Transform { Transform.from_row(1.1, 0.3, 0.0, 1.4, 0.0, 0.0) }
+
+priv fn flipped() -> Transform { Transform.from_row(1.5, 0.0, -0.4, -0.8, 5.0, 1.0) }
+
+test "pad_nearest" { assert tiled(.Pad, .Nearest, Transform.identity())? == 0xbac881472ede76c8 }
+
+test "repeat_nearest" { assert tiled(.Repeat, .Nearest, Transform.identity())? == 0x2af6b3de4740e8cd }
+
+test "reflect_nearest" { assert tiled(.Reflect, .Nearest, Transform.identity())? == 0x711896e66cab9f55 }
+
+test "pad_bicubic" { assert tiled(.Pad, .Bicubic, skewed())? == 0xb543aa4139285c91 }
+
+test "repeat_bicubic" { assert tiled(.Repeat, .Bicubic, skewed())? == 0x78eac77b7c9eeb7c }
+
+test "reflect_bicubic" { assert tiled(.Reflect, .Bicubic, skewed())? == 0x57556c3b034569bc }
+
+test "filter_nearest_no_ts" { assert tiled(.Repeat, .Nearest, Transform.identity())? == 0x2af6b3de4740e8cd }
+
+test "filter_nearest" { assert tiled(.Repeat, .Nearest, flipped())? == 0x41057d7bee516b55 }
+
+test "filter_bilinear" { assert tiled(.Repeat, .Bilinear, flipped())? == 0x75dc065dc8cfbbad }
+
+test "filter_bicubic" { assert tiled(.Repeat, .Bicubic, flipped())? == 0x817f65fc43d8a810 }
+
+test "draw_pixmap" {
+    let part = square(100)
+    part.fill_rect(xywh(0.0, 50.0, 100.0, 50.0)?, blue(false), Transform.identity(), .None)
+    let pixmap = square(200)
+    pixmap.draw_pixmap(20, 20, part, PixmapPaint { quality: .Bicubic }, Transform.identity(), .None)
+    assert digest(pixmap.data) == 0x978352b7b063a205
+}
+
+/// The digest of a triangle drawn turned and enlarged.
+priv fn turned(opacity: f32) -> u64 fails { std.NotFound, std.Malformed } {
+    let pixmap = square(200)
+    let ts = Transform.from_row(1.2, 0.5, 0.5, 1.2, 0.0, 0.0)
+    pixmap.draw_pixmap(5, 10, triangle(100)?, PixmapPaint { quality: .Bicubic, opacity }, ts, .None)
+    digest(pixmap.data)
+}
+
+test "draw_pixmap_ts" { assert turned(1.0)? == 0x6ae6d841e17e250b }
+
+test "draw_pixmap_opacity" { assert turned(0.5)? == 0xf4a9f7dc64248608 }
+
+test "skip_dest" {
+    let pixmap = square(100)
+    let area = PathBuilder.from_rect(xywh(5.0, 5.0, 60.0, 60.0)?)
+    pixmap.fill_path(area, blue(false), .Winding, Transform.identity(), .None)
+    let other = square(200)
+    let area = PathBuilder.from_rect(xywh(35.0, 35.0, 60.0, 60.0)?)
+    other.fill_path(area, blue(false), .Winding, Transform.identity(), .None)
+    let mask = Mask.new(100, 100).get()?
+    mask.fill_path(PathBuilder.from_rect(xywh(40.0, 40.0, 40.0, 40.0)?), .Winding, true, Transform.identity())
+    pixmap.draw_pixmap(0, 0, other, PixmapPaint {}, Transform.identity(), .Some(mask))
+    assert digest(pixmap.data) == 0x47ccf49bc384c232
+}

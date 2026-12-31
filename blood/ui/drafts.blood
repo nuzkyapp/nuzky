@@ -1,0 +1,169 @@
+/// CapCut's drafts on this computer, which open as projects: where they are found, their pictures, and the list of what did not
+/// come over with one.
+namespace nz.ui.drafts
+
+pub struct State {
+    /// CapCut's drafts on this computer and in the folders added by hand, newest first; None until looked for.
+    pub drafts: Option<Vec<nz.app.api.CapCutDraft>> = .None
+    /// All of them show under the first start rather than one row.
+    pub show_all: bool = false
+    /// The draft being opened, by its folder.
+    pub opening: Option<str> = .None
+    /// The project just opened from a draft, whose list of what did not come over shows.
+    pub opened: Option<str> = .None
+    lists: Vec<nz.app.api.CapCutDraft> = []
+    left: u64 = 0
+    search: u64 = 0
+    covers: Vec<(str, i64)> = []
+}
+
+pub enum Msg {
+    Find
+    Listed { search: u64 }
+    ShowAll { on: bool }
+    /// Asks for a folder: one draft opens at once, a folder of drafts joins the list.
+    AddFolder
+    Folder { path: str }
+    /// Opens the project made of the draft before, or makes one; `again` makes another one of it.
+    Open { path: str, again: bool }
+    Entered { name: str }
+    Cover { path: str, version: i64 }
+    CloseOpened
+    Finish
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Drafts(m)) }
+
+/// Folders of drafts added by hand, besides the one CapCut keeps them in.
+priv const FOLDERS: str = "nuzky.capcutFolders"
+
+/// What Finish with AI asks the AI panel's agent about a project opened from a draft; the guide tells it how.
+pub const FINISH: str = "Finish this draft in my style. It came from CapCut: keep what I edited there, the captions, titles and zooms included, and carry on where I stopped. Tell me what did not come over and what you did about it."
+
+priv fn folders(e: nz.ui.Editor) -> Vec<str> {
+    let out: Vec<str> = []
+    if e.stored.json(FOLDERS) is .Some(kept) { if kept is .List(all) { for v in all { if v is .Text(s) { out.push(s.clone()) } } } }
+    out
+}
+
+/// A folder of drafts added by hand, here or in Learn my style, stays on later starts.
+pub fn remember_folder(mut e: nz.ui.Editor, folder: str) {
+    let all = folders(e)
+    if !all.contains(folder) { all.push(folder.clone()) }
+    e.stored.set(FOLDERS, std.json.encode(all))
+}
+
+/// Looks for the drafts where CapCut keeps them and in the folders added by hand.
+pub fn find(mut e: nz.ui.Editor) {
+    e.screens.drafts.search += 1
+    let search = e.screens.drafts.search
+    let where: Vec<Option<str>> = [.None]
+    for f in folders(e) { where.push(.Some(f.clone())) }
+    e.screens.drafts.lists = []
+    e.screens.drafts.left = where.len()
+    for folder in move where { e.ask_app(.StyleCapcutDrafts { folder: move folder }, me(.Listed { search })) }
+}
+
+priv fn listed(mut e: nz.ui.Editor, search: u64, move answer: nz.app.api.Answer) {
+    if search != e.screens.drafts.search { return }
+    if move answer is .StyleCapcutDrafts(found) { for d in found { if !(e.screens.drafts.lists.any { x => x.path == d.path }) { e.screens.drafts.lists.push(d.clone()) } } }
+    e.screens.drafts.left -= 1
+    if e.screens.drafts.left > 0 { return }
+    let all = std.mem.take(mut e.screens.drafts.lists)
+    all.sort_by { (a: nz.app.api.CapCutDraft, b: nz.app.api.CapCutDraft) -> Ordering => b.modified_ms.cmp(a.modified_ms) }
+    let old: Vec<str> = []
+    for c in e.screens.drafts.covers { for d in all { if d.path == c.0 && d.modified_ms != c.1 { old.push(d.path.clone()) } } }
+    e.screens.drafts.drafts = .Some(move all)
+    for path in old { ask_cover(mut e, path) }
+}
+
+priv fn draft(e: nz.ui.Editor, path: str) -> Option<nz.app.api.CapCutDraft> {
+    if e.screens.drafts.drafts is .Some(all) { for d in all { if d.path == path { return .Some(d.clone()) } } }
+    .None
+}
+
+pub fn name_of(e: nz.ui.Editor, path: str) -> str { if draft(e, path) is .Some(d) { d.name } else { "" } }
+
+/// The project opened from the draft before, if it is still among the projects.
+pub fn project_of(e: nz.ui.Editor, path: str) -> Option<nz.app.library.Entry> {
+    if e.screens.projects.projects is .Some(all) { for p in all { if p.imported_from == .Some(path.clone()) && !nz.ui.projects.broken(p) { return .Some(p.clone()) } } }
+    .None
+}
+
+/// The name the picture CapCut keeps of a draft is held under.
+pub fn cover(path: str) -> str { "draft:$path" }
+
+pub fn wanted(mut e: nz.ui.Editor, picture: str) { if picture.starts_with("draft:") { ask_cover(mut e, "${picture[6..picture.len()]}") } }
+
+priv fn ask_cover(mut e: nz.ui.Editor, path: str) {
+    let .Some(d) = draft(e, path) else { e.pictures.give(cover(path), .None); return }
+    e.ask_app(.CapcutDraftCover { path: path.clone() }, me(.Cover { path: path.clone(), version: d.modified_ms }))
+}
+
+/// Opens a draft as a project; what did not come over shows once it is open.
+pub fn open(mut e: nz.ui.Editor, d: nz.app.api.CapCutDraft, again: bool) {
+    if e.screens.drafts.opening is .Some(_) { return }
+    if !again && project_of(e, d.path) is .Some(made) { nz.ui.opening.open(mut e, made.path, made.name); return }
+    if e.ai_run is .None { e.screens.drafts.opening = .Some(d.path.clone()) }
+    nz.ui.opening.switch_to(mut e, nz.ui.opening.Ask { what: "open “${d.name}” from CapCut", starts: true, request: Box.new(.OpenCapcutDraft { path: d.path.clone() }), then: .Some(me(.Entered { name: d.name.clone() })) })
+}
+
+/// The draft being opened did not open.
+pub fn ended(mut e: nz.ui.Editor) { e.screens.drafts.opening = .None }
+
+priv fn entered(mut e: nz.ui.Editor, name: str) {
+    e.screens.drafts.opening = .None
+    let .Some(s) = e.snap else { return }
+    let some = s.project.imported is .Some(i) && !i.left_out.is_empty()
+    let path = s.path.clone()
+    if some { e.screens.drafts.opened = .Some(path) } else { e.cmds.toast("Opened “$name” from CapCut. Everything came over.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+    nz.ui.projects.refresh(mut e)
+}
+
+priv fn chosen_folder(mut e: nz.ui.Editor, folder: str, move answer: nz.app.api.Answer) {
+    let found: Vec<nz.app.api.CapCutDraft> = if move answer is .StyleCapcutDrafts(all) { all } else { [] }
+    if found.is_empty() { e.news("No CapCut drafts in this folder. Choose a draft's folder, or the folder that holds them."); return }
+    if found.len() == 1 { open(mut e, found[0], false); return }
+    remember_folder(mut e, folder)
+    e.screens.drafts.show_all = true
+    find(mut e)
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Find => find(mut e)
+        .ShowAll { on } => e.screens.drafts.show_all = on
+        .AddFolder => e.ask_app(.PickFolder { title: .Some("Choose a CapCut draft, or the folder that holds them"), folder: .None }, me(.AddFolder))
+        .Folder { path } => e.ask_app(.StyleCapcutDrafts { folder: .Some(path.clone()) }, me(.Folder { path }))
+        .Open { path, again } => if draft(e, path) is .Some(d) { open(mut e, d, again) }
+        .Entered { name } => entered(mut e, name)
+        .CloseOpened => e.screens.drafts.opened = .None
+        .Finish => { e.screens.drafts.opened = .None; e.tell(.SendAi { text: FINISH.clone() }) }
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Listed { search } => listed(mut e, search, move answer)
+        .AddFolder => { let paths = nz.ui.assets.picked(mut e, move answer); if !paths.is_empty() { update(mut e, .Folder { path: paths[0].clone() }) } }
+        .Folder { path } => chosen_folder(mut e, path, move answer)
+        .Cover { path, version } => {
+            e.screens.drafts.covers.retain { c => c.0 != path }
+            e.screens.drafts.covers.push((path.clone(), version))
+            e.pictures.give(cover(path), if move answer is .CapcutDraftCover(p) { p.clone() } else { .None })
+        }
+        _ => ()
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Started | .WentHome => find(mut e)
+        .Front => if e.page is .Home { find(mut e) }
+        .Opened => if e.snap is .Some(s) && e.screens.drafts.opened is .Some(p) && p != s.path { e.screens.drafts.opened = .None }
+        .Event(.CloseToHome) => e.screens.drafts.opened = .None
+        .Command { id } => if id == "fromDraft" { update(mut e, .AddFolder) }
+        _ => ()
+    }
+}

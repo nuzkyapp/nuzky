@@ -1,0 +1,130 @@
+/// Finding captions, texts, stickers and graphics that cover a face, and moving them off it.
+namespace nz.ui.faces
+
+/// What a check found, for the revision it looked at, and the one shown. `unseen` until its timeline is open.
+pub struct Found { pub check: nz.ui.covered.FaceCheck, pub at: u64 = 0, unseen: bool = false }
+
+pub struct State {
+    pub job: Option<str> = .None
+    /// The timeline the last check looks at or looked at.
+    on: str = ""
+    /// The revision that shows what the running check looks at: it stays with it while only other timelines are opened.
+    revision: u64 = 0
+    pub found: Option<Found> = .None
+    /// The step that moved them, offered for Undo while it is the newest.
+    pub moved: Option<nz.ui.Done> = .None
+    /// The timeline that was open, and its revision, to tell opening another from an edit.
+    open: str = ""
+    seen: u64 = 0
+}
+
+pub enum Msg { Check, Look, Show { at: u64 }, Move, Moved, Close }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Faces(m)) }
+
+priv fn open_id(e: nz.ui.Editor) -> str { if e.snap is .Some(s) { nz.ui.timeline_views.open_id(s) } else { "" } }
+
+/// Whether there are findings and the timeline they are of is open.
+pub fn shows_here(e: nz.ui.Editor) -> bool {
+    if e.screens.faces.found is .Some(f) { if e.epoch() == .Some(f.check.session_epoch.clone()) && open_id(e) == e.screens.faces.on && f.at < f.check.covered.len() { return true } }
+    false
+}
+
+/// Whether they still describe the project.
+pub fn describes(e: nz.ui.Editor) -> bool { if e.screens.faces.found is .Some(f) { if e.snap is .Some(s) { return f.check.describes(s) } }; false }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Check => if !e.locked() && e.screens.faces.job is .None { e.when_idle(me(.Look)) }
+        .Look => {
+            e.screens.faces.on = open_id(e)
+            e.screens.faces.revision = e.step().revision
+            e.screens.faces.found = .None
+            e.screens.faces.moved = .None
+            e.ask_for(.StartFaceCheck { expected_epoch: e.epoch() }, me(.Look))
+        }
+        .Show { at } => show(mut e, at)
+        .Move => {
+            if !describes(e) { return }
+            let cmds: Vec<nz.model.edit.EditCmd> = []
+            if e.screens.faces.found is .Some(f) { cmds = nz.ui.covered.move_off_faces(f.check.covered).0 }
+            e.edit(move cmds, nz.ui.Edit { then: .Some(me(.Moved)) })
+        }
+        .Close => { e.screens.faces.found = .None; e.screens.faces.moved = .None; e.hand_keyboard("check-faces") }
+        .Moved => ()
+    }
+}
+
+/// Selects a finding and puts the playhead where it was seen over the face, the time the chip shows.
+priv fn show(mut e: nz.ui.Editor, at: u64) {
+    let .Some(f) = std.mem.take(mut e.screens.faces.found) else { return }
+    if at < f.check.covered.len() {
+        f.at = at
+        f.unseen = false
+        e.select([f.check.covered[at].clip_id.clone()])
+        e.seek(f.check.covered[at].time_us)
+    }
+    e.screens.faces.found = .Some(move f)
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    if about is .Moved {
+        if answer is .Failed { .. } { return }
+        let text: str = if e.screens.faces.found is .Some(f) { nz.ui.covered.move_off_faces(f.check.covered).1 } else { "" }
+        e.screens.faces.found = .None
+        e.screens.faces.moved = .Some(nz.ui.Done { step: e.step(), text })
+        return
+    }
+    match move answer {
+        .StartFaceCheck(id) => {
+            e.screens.faces.job = .Some(id.clone())
+            if e.ended(id) is .Some(j) { ended(mut e, j) }
+        }
+        .Failed { message } => e.error(message)
+        _ => ()
+    }
+}
+
+priv fn ended(mut e: nz.ui.Editor, j: nz.app.api.JobEvent) {
+    e.screens.faces.job = .None
+    if j.status == "failed" {
+        let message = j.message ?? ""
+        e.say_error(if message.contains("VISION_UNAVAILABLE") { "Faces can't be found on this computer, so the check did not run." } else { "The face check failed: ${nz.ui.plain.text(message)}" })
+    }
+    if j.status != "done" { return }
+    let .Some(output) = j.output else { return }
+    let check = std.json.decode<nz.ui.covered.FaceCheck>(output) catch { std.json.Bad { .. } => return }
+    if e.epoch() != .Some(check.session_epoch.clone()) { return }
+    if check.covered.is_empty() { e.cmds.toast(nz.ui.covered.NOTHING_COVERED, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }); return }
+    check.revision = e.screens.faces.revision
+    let here = open_id(e) == e.screens.faces.on
+    e.screens.faces.found = .Some(Found { check, unseen: !here })
+    if here { show(mut e, 0); return }
+    let name: Option<str> = .None
+    if e.snap is .Some(s) { for t in s.timelines { if t.id == e.screens.faces.on { name = .Some(t.name.clone()) } } }
+    if name is .Some(n) { e.news("Something covers a face on “$n”. Open it to see where.") }
+}
+
+/// Going to another timeline makes a revision but changes nothing a check found.
+priv fn stay(mut e: nz.ui.Editor) {
+    let (was, now) = (e.screens.faces.seen, e.step().revision)
+    let other = e.screens.faces.open != open_id(e)
+    e.screens.faces.seen = now
+    e.screens.faces.open = open_id(e)
+    if !other { return }
+    if e.screens.faces.job is .Some(_) && e.screens.faces.revision == was { e.screens.faces.revision = now }
+    let .Some(f) = std.mem.take(mut e.screens.faces.found) else { return }
+    if f.check.revision == was { f.check.revision = now }
+    let first = f.unseen && open_id(e) == e.screens.faces.on
+    e.screens.faces.found = .Some(move f)
+    if first { show(mut e, 0) }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened => { e.screens.faces.job = .None; e.screens.faces.seen = e.step().revision; e.screens.faces.open = open_id(e) }
+        .Revised => stay(mut e)
+        .Job(j) => if j.status != "running" && e.screens.faces.job == .Some(j.id.clone()) { ended(mut e, j) }
+        _ => ()
+    }
+}

@@ -1,0 +1,246 @@
+namespace nz.engine.plugin_effects
+
+priv const MAX_MANIFEST_BYTES: u64 = 65536
+
+/// The plugin id of the effects built into Nuzky, which no plugin of the user's may take.
+pub const BUILT_IN: str = "nuzky"
+
+/// An installed effect ready to draw.
+@derive(Eq, Show)
+pub struct Loaded {
+    pub def: EffectDef
+    /// The hash of its shader: the key of its pipeline and of its place on the broken list.
+    pub key: u64
+    pub shader: str
+    /// The version of its plugin; `.None` for one built into Nuzky.
+    pub version: Option<str>
+}
+
+@derive(Eq, Show)
+pub enum Lookup {
+    Ready(Loaded)
+    /// The plugin, the effect in its manifest, or its file is not there.
+    Missing
+    /// It is there but does not load or draw; why, naming the file.
+    Broken(str)
+    /// The preview and other pictures nobody keeps go without it, as the GPU did not finish it in time or stopped; why. An
+    /// export still draws it.
+    Slow { loaded: Loaded, why: str }
+}
+
+/// When each file of an effect was changed and its length; `.None` for one that is not there.
+@derive(Eq) priv struct Stamp { files: [Option<(i64, u64)>; 4] }
+
+/// An effect as last read, with the times and sizes of its files, so a change to a plugin is read again.
+priv struct Known { dir: str, plugin: str, effect: str, stamp: Stamp, lookup: Lookup }
+
+/// What this process knows of effects.
+struct Shelf {
+    known: Vec<Known> = [],
+    /// Effects that do not build or that an export gave up on, by key, with why.
+    broken: Vec<(u64, str)> = [],
+    /// Effects that timed out or lost the GPU anywhere but in an export, by key, with why.
+    slow: Vec<(u64, str)> = [],
+    /// Those built into Nuzky, and after them what its transitions draw.
+    built_in: Vec<Loaded> = [],
+    /// The wrappers of an effect and of a transition.
+    hosts: [Option<nz.foreign.shaders.Host>; 2] = [.None, .None],
+}
+
+priv fn source_of(id: str) -> str {
+    match id {
+        "blur" => "$FADE$SOFT$BLUR"
+        "zoom-blur" => "$FADE$ZOOM_BLUR"
+        "shake" => "$FADE$SHAKE"
+        "glitch" | "glitch-cut" => "$FADE$GLITCH"
+        "rgb-split" => "$FADE$RGB_SPLIT"
+        "pixelate" => PIXELATE.clone()
+        "grain" => GRAIN.clone()
+        "flash" => FLASH.clone()
+        "punch" => PUNCH.clone()
+        "light-leak" => LIGHT_LEAK.clone()
+        "vhs" => VHS.clone()
+        "old-film" => OLD_FILM.clone()
+        "glow" => GLOW.clone()
+        "focus" => "$SOFT$FOCUS"
+        "fisheye" => FISHEYE.clone()
+        "mirror" => MIRROR.clone()
+        "halftone" => HALFTONE.clone()
+        "mosaic" => MOSAIC.clone()
+        "film-burn" => FILM_BURN.clone()
+        "whip" => WHIP.clone()
+        _ => ""
+    }
+}
+
+/// What transitions draw, by how far each has got and for a glitch how strong it is; not effects for a clip, so no list
+/// offers them.
+priv const TRANSITIONS: [str; 4] = ["mosaic", "film-burn", "whip", "glitch-cut"]
+
+/// The effects built into Nuzky, which every computer draws, with their settings.
+pub fn built_in_defs() -> Vec<EffectDef> { std.json.decode<Vec<EffectDef>>(BUILT_IN_MANIFEST) catch { std.json.Bad { .. } => [] } }
+
+priv fn made_built_in() -> Vec<Loaded> {
+    let defs = built_in_defs()
+    assert !defs.is_empty()
+    let all: Vec<Loaded> = []
+    for def in defs { all.push(loaded(BUILT_IN, def, shader(def.kind, source_of(def.id)), .None)) }
+    for id in TRANSITIONS {
+        let progress = EffectParam.Number { id: "progress", label: "Progress", min: 0.0, max: 1.0, step: 0.01, default: 0.0, unit: .None }
+        let def = EffectDef { id: id.clone(), name: id.clone(), kind: .Effect, params: [progress] }
+        all.push(loaded(BUILT_IN, def, transition_shader(source_of(id)), .None))
+    }
+    all
+}
+
+/// The key is what Rust's `DefaultHasher` gives, as posters keep a hash of `stamp`.
+priv fn loaded(plugin: str, def: EffectDef, shader: str, version: Option<str>) -> Loaded {
+    let bytes = std.bytes.Bytes.with_capacity(shader.len() + 128)
+    for part in [plugin.clone(), def.id.clone(), shader.clone()] {
+        bytes.push_str(part)
+        bytes.push_byte(255)
+    }
+    Loaded { def: def.clone(), key: std.crypto.siphash13(0, 0, bytes.view_of()), shader: shader.clone(), version: version.clone() }
+}
+
+/// Runs `use` on what is built in.
+priv fn with_built_in<R>(use: (Vec<Loaded>) -> R from { use }) -> R needs { nz.engine.Kept } {
+    nz.engine.kept { mut s =>
+        if s.effects.built_in.is_empty() { s.effects.built_in = made_built_in() }
+        use(s.effects.built_in)
+    }
+}
+
+/// The effects built into Nuzky, in the order the app lists them.
+pub fn built_in() -> Vec<EffectDef> needs { nz.engine.Kept } {
+    with_built_in { all => [all[i].def.clone() for i in 0..all.len() - TRANSITIONS.len()] }
+}
+
+/// The effect a clip names: one built into Nuzky, or one of the plugins under `dir`; `.None` when it names a plugin and
+/// there is no plugins folder.
+pub fn find(dir: Option<str>, plugin: str, effect: str) -> Option<Lookup> needs { Reader } {
+    if plugin != BUILT_IN { return .Some(lookup(dir?, plugin, effect)) }
+    let found = with_built_in { all => if all.find_index({ one => one.def.id == effect }) is .Some(at) { Option.Some(all[at].clone()) } else { Option<Loaded>.None } }
+    .Some(if found is .Some(one) { as_it_drew(one) } else { Lookup.Missing })
+}
+
+/// What reading the plugins needs.
+pub bundle Reader = { std.sys.Fs, nz.foreign.Native, nz.engine.Kept }
+
+priv fn as_it_drew(loaded: Loaded) -> Lookup needs { nz.engine.Kept } {
+    if broken(loaded.key) is .Some(why) { return .Broken(why) }
+    if slow(loaded.key) is .Some(why) { return .Slow { loaded: loaded.clone(), why } }
+    .Ready(loaded.clone())
+}
+
+/// `find` for a place that takes a transition, or one that takes anything but.
+pub fn find_for(dir: Option<str>, effect: nz.model.Effect, transition: bool) -> Option<Lookup> needs { Reader } {
+    let found = find(dir, effect.plugin, effect.effect)?
+    let kind: Option<EffectKind> = match found { .Ready(one) => .Some(one.def.kind), .Slow { loaded, .. } => .Some(loaded.def.kind), _ => .None }
+    if kind is .Some(is) && (is == .Transition) != transition {
+        let (is_, wanted) = if transition { ("not a transition", "a cut") } else { ("a transition", "a clip's effects") }
+        return .Some(.Broken("effects/${effect.effect}.wgsl: it is $is_, so it cannot be $wanted"))
+    }
+    .Some(found)
+}
+
+/// The folder of the user's plugins in Nuzky's data.
+pub fn plugins_dir() -> Option<str> needs { nz.sys.Vars } { .Some(nz.engine.files.join(nz.engine.data_dir()?, "plugins")) }
+
+priv fn effect_file(folder: str, effect: str) -> str { nz.engine.files.join(nz.engine.files.join(folder, "effects"), "$effect.wgsl") }
+
+/// The effect as installed under `dir` now, and whether it drew in this process.
+pub fn lookup(dir: str, plugin: str, effect: str) -> Lookup needs { Reader } {
+    if !is_id(plugin) || !is_id(effect) { return .Missing }
+    let folder = nz.engine.files.join(dir, plugin)
+    let files: [str; 4] = [folder.clone(), nz.engine.files.join(folder, "plugin.json"), nz.engine.files.join(folder, "effects"), effect_file(folder, effect)]
+    let stamp = Stamp { files: [.None, .None, .None, .None] }
+    for i in 0..4u64 { if (try std.sys.Fs.stat(files[i])) is .Ok(meta) { stamp.files[i] = .Some((meta.modified.ns, meta.len)) } }
+    let known = nz.engine.kept { mut s =>
+        let at = s.effects.known.find_index({ k => k.effect == effect && k.plugin == plugin && k.dir == dir && k.stamp == stamp })
+        if at is .Some(i) { Option.Some(s.effects.known[i].lookup.clone()) } else { Option<Lookup>.None }
+    }
+    let found = if known is .Some(cached) {
+        cached
+    } else {
+        let read = load(folder, plugin, effect)
+        nz.engine.kept { mut s =>
+            s.effects.known.retain({ k => k.effect != effect || k.plugin != plugin || k.dir != dir })
+            s.effects.known.push(Known { dir: dir.clone(), plugin: plugin.clone(), effect: effect.clone(), stamp: stamp.clone(), lookup: read.clone() })
+        }
+        read
+    }
+    if found is .Ready(one) { as_it_drew(one) } else { found }
+}
+
+/// A plugin's own file; a link is refused, as for its script.
+priv fn read(path: str, max: u64) -> Result<str, str> needs { std.sys.Fs } {
+    let .Ok(meta) = try std.sys.Fs.stat(path) else { return .Err("missing") }
+    if !(meta.kind is .File) { return .Err("not a plain file") }
+    if meta.len > max { return .Err("larger than ${max >> 10} KB") }
+    try { .Ok(std.sys.Fs.read_text(path)?) } catch { _ => .Err("unreadable") }
+}
+
+/// The plugin's version and the effects its manifest declares, checked.
+priv fn manifest_effects(folder: str) -> Result<(str, Vec<EffectDef>), str> needs { std.sys.Fs } {
+    let text = match read(nz.engine.files.join(folder, "plugin.json"), MAX_MANIFEST_BYTES) { .Ok(text) => text, .Err(why) => return .Err("plugin.json: $why") }
+    let value = nz.serde.parse(text) catch { e => return .Err("plugin.json: ${nz.serde.syntax_error(text) ?? nz.serde.message(e, text)}") }
+    let api = if value.get("nuzkyPlugin") is .Some(v) { v.as_u64() ?? 0 } else { 0 }
+    if api < 2 || api > API { return .Err("plugin.json: made for another version of Nuzky") }
+    let effects: Vec<EffectDef> = []
+    if value.get("effects") is .Some(listed) {
+        let json = std.json.encode(listed)
+        effects = std.json.decode<Vec<EffectDef>>(json) catch { e => return .Err("plugin.json: effects: ${nz.serde.message(e, json)}") }
+    }
+    if effects.len() > MAX_PLUGIN_EFFECTS { return .Err("plugin.json: at most $MAX_PLUGIN_EFFECTS effects") }
+    if check_defs(effects) is .Err(why) { return .Err("plugin.json: $why") }
+    .Ok((nz.engine.owned(value.text("version") ?? ""), effects))
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat(path)) is .Ok(meta) && meta.kind is .Dir }
+
+priv fn load(folder: str, plugin: str, effect: str) -> Lookup needs { Reader } {
+    if !is_folder(folder) { return .Missing }
+    let (version, defs) = match manifest_effects(folder) { .Ok(found) => found, .Err(why) => return .Broken(why) }
+    let .Some(at) = defs.find_index({ def => def.id == effect }) else { return .Missing }
+    let kind = defs[at].kind
+    let file = "effects/$effect.wgsl"
+    if !is_folder(nz.engine.files.join(folder, "effects")) { return .Broken("$file: missing") }
+    let source = match read(effect_file(folder, effect), MAX_SOURCE_BYTES) { .Ok(source) => source, .Err(why) => return .Broken("$file: $why") }
+    if check(kind, source) is .Err(why) {
+        let placed = !why.is_empty() && why.byte(0) >= '0' && why.byte(0) <= '9'
+        return .Broken("$file${if placed { ":" } else { ": " }}$why")
+    }
+    .Ready(loaded(plugin, defs[at], shader(kind, source), .Some(version)))
+}
+
+priv fn why_of(list: Vec<(u64, str)>, key: u64) -> Option<str> {
+    let at = list.find_index({ one => one.0 == key })?
+    .Some(list[at].1.clone())
+}
+
+/// Why an effect stopped drawing in this process, if it did.
+fn broken(key: u64) -> Option<str> needs { nz.engine.Kept } { nz.engine.kept { mut s => why_of(s.effects.broken, key) } }
+
+/// Why the preview goes without an effect in this process, if it does.
+fn slow(key: u64) -> Option<str> needs { nz.engine.Kept } { nz.engine.kept { mut s => why_of(s.effects.slow, key) } }
+
+/// Keeps an effect from drawing again in this process, in every renderer.
+pub fn mark_broken(key: u64, why: str) needs { nz.engine.Kept, std.Log } {
+    let new = nz.engine.kept { mut s =>
+        let new = why_of(s.effects.broken, key) is .None
+        if new { s.effects.broken.push((key, why.clone())) }
+        new
+    }
+    if new { std.Log.error("A plugin effect stopped drawing: $why") }
+}
+
+/// Keeps an effect from drawing again in this process anywhere but in an export.
+pub fn mark_slow(key: u64, why: str) needs { nz.engine.Kept, std.Log } {
+    let new = nz.engine.kept { mut s =>
+        let new = why_of(s.effects.slow, key) is .None
+        if new { s.effects.slow.push((key, why.clone())) }
+        new
+    }
+    if new { std.Log.warn("An effect is left to the export: $why") }
+}

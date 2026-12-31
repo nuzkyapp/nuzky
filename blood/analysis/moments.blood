@@ -1,0 +1,669 @@
+/// Moments of a long recording that may work as videos of their own, found from its words and sound alone, without an AI:
+/// whole sentences whose opening needs nothing said before it, that start where the topic turns, are said livelier than the
+/// speaker around them and end where a thought does. It does not know what the words mean.
+///
+/// Czech and English have lists of words that open a sentence well or badly. Any other language is judged by what needs
+/// none: question marks, digits, capitals, pauses, which words come back and how it is said. The same words and sound always
+/// give the same moments.
+namespace nz.analysis
+
+/// What speaks for a moment, the strongest first.
+@derive(Copy, Eq, Show) pub enum Reason { Question, Viewer, Number, NewTopic, Lively, Reaction, Pause }
+
+/// Inclusive word range of a moment and how likely it works on its own, 0 to 1.
+@derive(Eq, Show)
+pub struct Moment {
+    pub from: u64
+    pub to: u64
+    /// The last word of its first sentence.
+    pub opens_to: u64
+    pub score: f32
+    pub reasons: Vec<Reason>
+}
+
+/// The sound of each word and of the silence after it, as `speech_energy` measures them.
+@derive(Eq, Show)
+pub struct SpeechEnergy { pub words: Vec<Energy> = [], pub gaps: Vec<Energy> = [] }
+
+/// The best moments of `words`, best first, none over `max_us` long with pauses shortened to `pause_us`, none sharing words
+/// and none with an attempt that `found` would cut. `languages` are the recognised languages by file.
+pub fn moments(
+    words: [nz.model.speech.TimelineWord],
+    energy: SpeechEnergy,
+    languages: Map<str, str>,
+    found: Retakes,
+    max_us: i64,
+    pause_us: i64,
+) -> Vec<Moment> {
+    let written = nz.analysis.moments.pick(words, energy, languages, found, max_us, pause_us, true)
+    // Sentences too long to fit, as where recognition stopped writing full stops, still have pauses in them.
+    if written.is_empty() {
+        nz.analysis.moments.pick(words, energy, languages, found, max_us, pause_us, false)
+    } else {
+        written
+    }
+}
+
+namespace nz.analysis.moments
+
+/// A pause this long ends a sentence where recognition wrote no full stops.
+priv const SENTENCE_GAP_US: i64 = 600000
+/// Recognition that writes full stops writes one at least this often.
+priv const WORDS_PER_STOP: u64 = 60
+priv const MIN_US: i64 = 15000000
+/// The lengths that hold attention and still have room for a whole thought.
+priv const BEST_FROM_US: i64 = 22000000
+priv const BEST_TO_US: i64 = 50000000
+/// About one moment per this much of the recording.
+priv const RECORDING_PER_MOMENT_US: i64 = 180000000
+priv const MOST: u64 = 12
+priv const FEWEST: u64 = 3
+/// A moment that scores lower is not worth a look.
+priv const MIN_SCORE: f32 = 0.45
+/// An opening that scores lower leans on what was said before it.
+priv const MIN_OPENING: f32 = 0.3
+priv const MIN_ENDING: f32 = 0.35
+/// Silence around a moment this many times as long as the speech in it means something is shown, not said.
+priv const MOST_SILENCE: f64 = 0.45
+/// Words compared on each side of a sentence to hear the topic turn.
+priv const TOPIC_WORDS: u64 = 90
+/// The speaker's usual pace and loudness are those within this time of a sentence.
+priv const AROUND_US: i64 = 150000000
+/// Two sentences this long that say nearly the same are taken for attempts at one.
+priv const MEANT_WORDS: u64 = 6
+priv const BREATH_US: i64 = 450000
+/// A reaction right after a sentence, such as laughter, applause or a reply nobody wrote down, is this long and at most
+/// this far below the voice.
+priv const REACTION_US: i64 = 800000
+priv const REACTION_BELOW_DB: f64 = 12.0
+/// And this far above the pauses of the recording, so music or noise under all of it is none.
+priv const REACTION_ABOVE_PAUSES_DB: f64 = 9.0
+
+/// The words of a language that open or end a moment well or badly, as `core` writes them. Languages stay apart: the Czech
+/// "i" and "a" continue a sentence, the English ones open it.
+priv struct Lists {
+    /// Words that continue what was said before.
+    continues: str
+    /// Words that point at something said before.
+    points_back: str
+    /// People and things a first sentence speaks of as known already, wherever in it they stand.
+    known_already: str
+    /// Openings that only clear the throat.
+    throat: str
+    viewer: str
+    /// Phrases whose "you" speaks to nobody, between blanks.
+    to_nobody: Vec<str>
+    /// Last words of a question that only asks for a nod: "It costs more, right?"
+    nods: str
+    /// Phrases no moment needs, between blanks: greetings, thanks, requests to subscribe and what recognition makes up over
+    /// silence.
+    housekeeping: Vec<str>
+}
+
+priv fn english() -> Lists {
+    Lists {
+        continues: r#"and but or because which then also nor yet though although whereas while therefore thus hence however
+            otherwise plus anyway anyways besides either neither like"#,
+        points_back: r#"he she it they him them her his its their that this these those it's that's he's she's they're there's such
+            both"#,
+        known_already: "he she him her his they them their",
+        throat: "so well okay ok right yeah yes no um uh now alright",
+        viewer: "you your you're you've you'll yours yourself",
+        to_nobody: [
+            " you know ", " you see ", " thank you ",
+        ],
+        nods: "right okay ok yeah huh correct no",
+        housekeeping: [
+            " welcome to ", " welcome back ", " good morning ", " good afternoon ", " good evening ",
+            " hello everyone ", " hi everyone ", " thank you very much ", " thank you so much ", " thank you all ",
+            " thanks for watching ", " thank you for coming ", " thanks for listening ", " thank you for having ",
+            " see you next ", " next question ", " any questions ", " one more question ", " last question ",
+            " subscribe ", " sponsored ", " sponsor ", " patreon ", " newsletter ", " subtitles by ",
+        ],
+    }
+}
+
+priv fn czech() -> Lists {
+    Lists {
+        continues: r#"a ale nebo protože který která které kteří pak potom takže tudíž proto však jenže jenomže přitom navíc taky
+            také zároveň dále ani neboli čili což zatímco přestože ačkoli nicméně každopádně jinak i respektive totiž
+            aby že když"#,
+        points_back: r#"on ona ono oni ony ho jeho jejich ji ní něj něm nich jim mu to ten ta ti ty toto tohle tento tahle tenhle
+            tyhle tím tom toho tomu tam takový taková takové oba obě"#,
+        known_already: "jeho jejich ho mu ji jí jim jemu němu něho něm nich nimi",
+        throat: "no tak takže ano ne jo jasně dobře dobrý hm ehm prostě vlastně jako",
+        viewer: "ty tě tobě ti tvůj tvoje vy vás vám vámi váš vaše vaši",
+        to_nobody: [
+            " víte co ", " víš co ", " jak víte ", " jak vidíte ",
+        ],
+        nods: "že jo ne viď viďte není",
+        housekeeping: [
+            " dobrý den ", " dobré ráno ", " dobré odpoledne ", " dobrý večer ", " vítejte ", " vítám vás ",
+            " ahoj všichni ", " děkuji za pozornost ", " děkuju za pozornost ", " díky za pozornost ",
+            " děkuji vám ", " děkuju vám ", " moc děkuji ", " moc děkuju ", " děkuju moc ", " děkuji moc ",
+            " moc díky ", " díky moc ", " na shledanou ", " nashledanou ", " odběr ", " odebírejte ", " sponzor ",
+            " nějaké dotazy ", " nějaké otázky ", " nějaký dotaz ", " otázky prosím ", " máte někdo ",
+            " další dotaz ", " titulky vytvořil ",
+        ],
+    }
+}
+
+/// Czech words ending like a verb said to the viewer ("víte", "představte") that are none.
+priv const NOT_TO_VIEWER: str = "kte minute"
+/// Recognition this unsure of the words of a moment often wrote others than were said, unless it is no surer of the rest of
+/// the recording, as in a language it knows less.
+priv const MIN_SURE: f32 = 0.75
+
+@derive(Copy)
+priv struct Sentence {
+    from: u64
+    to: u64
+    opening: f32
+    asks: bool
+    number: bool
+    viewer: bool
+    /// How well a moment may end here.
+    ending: f32
+    reaction: bool
+    /// Livelier than the speech around it, from -1 to 1.
+    lively: f32
+    /// The mean probability of its words.
+    sure: f32
+    /// How much the topic turns where it starts, 0 to 1.
+    turn: f32
+    /// It may be in no moment: housekeeping or an attempt said again.
+    out: bool
+}
+
+@overflow(wrap)
+fn pick(
+    words: [nz.model.speech.TimelineWord],
+    energy: nz.analysis.SpeechEnergy,
+    languages: Map<str, str>,
+    found: nz.analysis.Retakes,
+    max_us: i64,
+    pause_us: i64,
+    written: bool,
+) -> Vec<nz.analysis.Moment> {
+    if words.len == 0 { return [] }
+    let language = spoken(words, languages)
+    let stopped: u64 = 0
+    for w in words { if stops(w.text, language) { stopped += 1 } }
+    let by_stops = written && stopped * WORDS_PER_STOP >= words.len
+    let sentences = judge(words, energy, found, language, by_stops)
+    // How long the words up to each one play once pauses are shortened, and how long the pauses were.
+    let played: Vec<i64> = [0]
+    let silent: Vec<i64> = [0]
+    for i in 0..words.len {
+        let gap = if i + 1 < words.len { std.num.max(words[i + 1].start_us - words[i].end_us, 0) } else { 0 }
+        played.push(played[i] + std.num.max(words[i].end_us - words[i].start_us, 0) + std.num.min(gap, pause_us))
+        silent.push(silent[i] + gap)
+    }
+    let usual = (nz.analysis.emphasis.median_of(sentences.map { s => s.sure.to_f64() }) ?? 0.0).to_f32()
+    let least_sure = std.f32.min(MIN_SURE, usual)
+    let all: Vec<nz.analysis.Moment> = []
+    for i in 0..sentences.len() {
+        let first = sentences[i]
+        if first.out || first.opening < MIN_OPENING { continue }
+        let (lively, turns, sure) = (0.0f32, 0.0f32, 0.0f32)
+        let scraps: u64 = 0
+        for k in i..sentences.len() {
+            let last = sentences[k]
+            let length = played[last.to + 1] - played[first.from]
+            if last.out || length > max_us || words[last.to].asset_id != words[first.from].asset_id { break }
+            lively += last.lively * std.num.max(words[last.to].end_us - words[last.from].start_us, 1).to_f32()
+            if last.to - last.from < 2 { scraps += 1 }
+            sure += last.sure * (last.to - last.from + 1).to_f32()
+            if k > i { turns = std.f32.max(turns, last.turn) }
+            let raw = std.num.max(words[last.to].end_us - words[first.from].start_us, 1)
+            let silence = (silent[last.to] - silent[first.from]).to_f64() / raw.to_f64()
+            if length < MIN_US || last.ending < MIN_ENDING || silence > MOST_SILENCE { continue }
+            let sureness = sure / (last.to - first.from + 1).to_f32()
+            if sureness < least_sure { continue }
+            let livelier = std.f32.clamp(lively / raw.to_f32(), -1.0, 1.0)
+            let next_turn: f32 = if k + 1 < sentences.len() { sentences[k + 1].turn } else { 1.0 }
+            // Talk in scraps is people cutting in on each other, or recognition that lost its way.
+            let score = 0.32 * first.opening + 0.15 * first.turn + 0.22 * last.ending + 0.08 * next_turn +
+                0.13 * (0.5 + 0.5 * livelier) + 0.10 * fit(length, max_us) - 0.10 * std.f32.max(turns - 0.5, 0.0) -
+                0.25 * scraps.to_f32() / (k - i + 1).to_f32() - 0.4 * std.f32.max(0.85 - sureness, 0.0)
+            let reasons: Vec<nz.analysis.Reason> = []
+            if first.asks { reasons.push(.Question) }
+            if first.viewer { reasons.push(.Viewer) }
+            if first.number { reasons.push(.Number) }
+            if first.turn >= 0.6 { reasons.push(.NewTopic) }
+            if livelier >= 0.25 { reasons.push(.Lively) }
+            if last.reaction { reasons.push(.Reaction) }
+            if !last.reaction && gap_after(words, last.to) >= BREATH_US { reasons.push(.Pause) }
+            all.push(nz.analysis.Moment {
+                from: first.from,
+                to: last.to,
+                opens_to: first.to,
+                score: std.f32.clamp(score, 0.0, 1.0),
+                reasons,
+            })
+        }
+    }
+    all.sort_by { (a: nz.analysis.Moment, b: nz.analysis.Moment) -> Ordering =>
+        if a.score != b.score {
+            if a.score > b.score { .Less } else { .Greater }
+        } else if a.from != b.from {
+            std.Ord.cmp(a.from, b.from)
+        } else {
+            std.Ord.cmp(a.to, b.to)
+        }
+    }
+    let length = words[words.len - 1].end_us - words[0].start_us
+    let most = std.num.clamp((length / RECORDING_PER_MOMENT_US).to_u64(), FEWEST, MOST)
+    let picked: Vec<nz.analysis.Moment> = []
+    for moment in move all {
+        if picked.len() == most || moment.score < MIN_SCORE { break }
+        // Two people talking over each other share a moment of time without sharing a word.
+        let free = true
+        for other in picked { if !before(words, moment, other) && !before(words, other, moment) { free = false } }
+        if free && says_once(words[moment.from..moment.to + 1], languages) { picked.push(moment) }
+    }
+    picked
+}
+
+priv fn before(words: [nz.model.speech.TimelineWord], a: nz.analysis.Moment, b: nz.analysis.Moment) -> bool {
+    a.to < b.from && words[a.to].end_us <= words[b.from].start_us
+}
+
+/// Whether no sentence of `words` is an attempt at another, also where only the meaning could tell for sure. Short ones,
+/// "Get to the core. Get to the lowest level.", are mostly said again on purpose.
+priv fn says_once(words: [nz.model.speech.TimelineWord], languages: Map<str, str>) -> bool {
+    let found = nz.analysis.retakes(words, languages)
+    if !found.groups.is_empty() { return false }
+    for review in found.review {
+        if review.reason == nz.analysis.retakes.TRAILS_OFF || review.reason == nz.analysis.retakes.STOPS_SHORT { continue }
+        if review.sentences.find_index({ said => said.to - said.from + 1 < MEANT_WORDS }).is_none() { return false }
+    }
+    true
+}
+
+priv fn text_of(word: nz.model.speech.TimelineWord) -> view str from { word } { word.text }
+
+/// The language whose lists of words fit all of `words`: the one recognised, else the one they look like. Slovak shares
+/// enough of them with Czech.
+priv fn spoken(words: [nz.model.speech.TimelineWord], languages: Map<str, str>) -> nz.analysis.Language {
+    let heard: Option<str> = languages.lookup(words[0].asset_id)
+    let one = heard.is_some()
+    for i in 1..words.len {
+        if one && words[i].asset_id != words[i - 1].asset_id && languages.lookup(words[i].asset_id) != heard { one = false }
+    }
+    if !one {
+        let texts: Vec<view str> = []
+        for i in 0..words.len { texts.push(text_of(words[i])) }
+        return nz.analysis.Language.of(texts)
+    }
+    let code = heard ?? ""
+    if code == "en" { .English } else if code == "cs" || code == "sk" { .Czech } else { .Other }
+}
+
+priv fn part(of: i64, whole: i64) -> f32 { std.f32.clamp(of.to_f32() / std.num.max(whole, 1).to_f32(), 0.0, 1.0) }
+
+/// 1 for the best lengths, less towards the shortest and the longest.
+priv fn fit(length: i64, max_us: i64) -> f32 {
+    if length < BEST_FROM_US {
+        0.4 + 0.6 * part(length - MIN_US, BEST_FROM_US - MIN_US)
+    } else if length > BEST_TO_US {
+        1.0 - 0.4 * part(length - BEST_TO_US, max_us - BEST_TO_US)
+    } else {
+        1.0
+    }
+}
+
+@overflow(wrap)
+priv fn gap_after(words: [nz.model.speech.TimelineWord], i: u64) -> i64 {
+    if i + 1 < words.len { words[i + 1].start_us - words[i].end_us } else { std.i64.MAX }
+}
+
+priv fn last_mark(text: str) -> u32 { nz.analysis.retakes.last_char(nz.analysis.phrasing.closed(text)) ?? 0 }
+
+/// Whether `text` ends a sentence, in scripts with their own full stops too.
+priv fn stops(text: str, language: nz.analysis.Language) -> bool {
+    nz.analysis.finishes(text, language) || last_mark(text) is '。' | '！' | '？' | '।' | '؟' | '…'
+}
+
+priv fn asks_with(text: str) -> bool { last_mark(text) is '?' | '？' | '؟' }
+
+priv fn is_in(list: str, word: str) -> bool { nz.analysis.phrasing.holds(list, word) }
+
+priv fn level(energy: [nz.analysis.Energy]) -> Option<f64> {
+    let sum = 0.0
+    let samples: u64 = 0
+    for e in energy {
+        sum += e.sum
+        samples += e.samples
+    }
+    nz.analysis.emphasis.level_of(sum, samples)
+}
+
+priv fn starts_small(text: str) -> bool {
+    for c in text.chars() { if nz.unicode.char.is_alphanumeric(c) { return nz.unicode.char.is_lowercase(c) } }
+    false
+}
+
+priv fn says(text: str, phrases: [str]) -> bool {
+    for p in phrases { if text.contains(p) { return true } }
+    false
+}
+
+/// Whether one of the first `n` words is in `list`.
+priv fn one_in(heard: [str], n: u64, list: str) -> bool {
+    for w in heard[0..std.num.min(n, heard.len)] { if is_in(list, w) { return true } }
+    false
+}
+
+@overflow(wrap)
+priv fn judge(
+    words: [nz.model.speech.TimelineWord],
+    energy: nz.analysis.SpeechEnergy,
+    found: nz.analysis.Retakes,
+    language: nz.analysis.Language,
+    by_stops: bool,
+) -> Vec<Sentence> {
+    let spans: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 0..words.len {
+        let moves_on = i + 1 == words.len || words[i + 1].asset_id != words[i].asset_id
+        let ends = if by_stops { stops(words[i].text, language) } else { gap_after(words, i) >= SENTENCE_GAP_US }
+        if moves_on || ends {
+            spans.push((from, i))
+            from = i + 1
+        }
+    }
+    let again: Vec<bool> = Vec.filled<bool>(words.len, false)
+    for g in found.groups { for d in g.delete { for i in d.from..=d.to { again[i] = true } } }
+    for u in found.unfinished { for i in u.from..=u.to { again[i] = true } }
+    let turns = topic_turns(words, spans, language)
+    let lively = liveliness(words, energy.words, spans)
+    let voice = level(energy.words)
+    let quiet: Vec<f64> = []
+    for gap in energy.gaps { if level([gap]) is .Some(l) { quiet.push(l) } }
+    let pauses = nz.analysis.emphasis.median_of(quiet)
+    let lists = match language {
+        .English => english(),
+        .Czech => czech(),
+        .Other => {
+            Lists {
+                continues: "", points_back: "", known_already: "", throat: "", viewer: "", to_nobody: [], nods: "",
+                housekeeping: [],
+            }
+        }
+    }
+    let said: Vec<Vec<str>> = []
+    let continues: Vec<bool> = []
+    for (a, b) in spans {
+        let heard: Vec<str> = []
+        for i in a..=b {
+            let word = nz.analysis.phrasing.core(words[i].text)
+            if !word.is_empty() { heard.push(word) }
+        }
+        continues.push(by_stops && starts_small(words[a].text) || one_in(heard, 1, lists.continues))
+        said.push(heard)
+    }
+    let out: Vec<Sentence> = []
+    for s in 0..spans.len() {
+        let (from, to) = spans[s]
+        let heard = said[s].view_of()
+        let text = " ${std.text.join(said[s], " ")} "
+        let ends_in: view str = if heard.len > 0 { heard[heard.len - 1] } else { "" }
+        let after_comma = false
+        for i in std.num.max(from + 1, if to > 2 { to - 2 } else { 0u64 })..=to {
+            if nz.unicode.trim_end(words[i - 1].text).ends_with(",") { after_comma = true }
+        }
+        let asks = asks_with(words[to].text) && !(is_in(lists.nods, ends_in) && after_comma)
+        let number = false
+        let to_viewer = one_in(heard, 12, lists.viewer)
+        for w in heard[0..std.num.min(12, heard.len)] {
+            if nz.analysis.phrasing.any_char(w, nz.unicode.char.is_numeric) || language.is_number(w) { number = true }
+            if language == .Czech && w.ends_with("te") && std.text.char_count(w) >= 4 && !is_in(NOT_TO_VIEWER, w) {
+                to_viewer = true
+            }
+        }
+        let viewer = to_viewer && !says(text, lists.to_nobody)
+        let length = words[to].end_us - words[from].start_us
+
+        let opening: f32 = 0.5
+        if asks { opening += 0.3 }
+        if number { opening += 0.15 }
+        if viewer { opening += 0.12 }
+        if s == 0 || gap_after(words, from - 1) >= BREATH_US { opening += 0.05 }
+        if one_in(heard, 1, lists.points_back) {
+            opening -= 0.35
+        } else if one_in(heard, 3, lists.points_back) {
+            opening -= 0.2
+        }
+        if one_in(heard, heard.len, lists.known_already) { opening -= 0.2 }
+        // "Would you change your mind on it?"
+        if is_in(lists.points_back, ends_in) { opening -= 0.2 }
+        if one_in(heard, 1, lists.throat) { opening -= 0.15 }
+        // An answer without its question.
+        if s > 0 && asks_with(words[spans[s - 1].1].text) { opening -= 0.25 }
+        if length < 1200000 || heard.len < 3 { opening -= 0.3 }
+        if length > 14000000 { opening -= 0.15 }
+        // Whatever else speaks for it, a sentence that goes on from the one before opens nothing.
+        if continues[s] { opening = 0.0 }
+
+        let gap = gap_after(words, to)
+        let reaction = gap >= REACTION_US && to < energy.gaps.len() && reacts(level([energy.gaps[to]]), voice, pauses)
+        let ending: f32 = 0.55
+        if gap >= 1000000 { ending += 0.25 } else if gap >= BREATH_US { ending += 0.15 }
+        if reaction { ending += 0.1 }
+        if asks { ending -= 0.3 }
+        if s + 1 < spans.len() && continues[s + 1] { ending -= 0.25 }
+        if heard.len < 3 { ending -= 0.1 }
+        if by_stops && !stops(words[to].text, language) || last_mark(words[to].text) == '…' { ending = 0.0 }
+
+        let sure: f32 = 0.0
+        let said_again = false
+        for i in from..=to {
+            sure += words[i].probability
+            if again[i] { said_again = true }
+        }
+        out.push(Sentence {
+            from,
+            to,
+            opening: std.f32.clamp(opening, 0.0, 1.0),
+            asks,
+            number,
+            viewer,
+            ending: std.f32.clamp(ending, 0.0, 1.0),
+            reaction,
+            lively: lively[s],
+            sure: sure / (to - from + 1).to_f32(),
+            turn: turns[s],
+            out: said_again || says(text, lists.housekeeping),
+        })
+    }
+    out
+}
+
+priv fn reacts(gap: Option<f64>, voice: Option<f64>, pauses: Option<f64>) -> bool {
+    match (gap, voice, pauses) {
+        (.Some(g), .Some(v), .Some(p)) => g >= v - REACTION_BELOW_DB && g >= p + REACTION_ABOVE_PAUSES_DB,
+        _ => false,
+    }
+}
+
+/// Its middle, or `None` for one too short to tell.
+priv fn above(value: Option<f64>, near: [Option<f64>]) -> Option<f64> {
+    let v = value?
+    let known: Vec<f64> = []
+    for n in near { if n is .Some(x) { known.push(x) } }
+    .Some(v - nz.analysis.emphasis.median_of(known)?)
+}
+
+/// How much livelier each sentence is than those around it: said faster, louder and with more swing between its words.
+@overflow(wrap)
+priv fn liveliness(
+    words: [nz.model.speech.TimelineWord], energy: [nz.analysis.Energy], spans: [(u64, u64)],
+) -> Vec<f32> {
+    let paces: Vec<Option<f64>> = []
+    let levels: Vec<Option<f64>> = []
+    let swings: Vec<Option<f64>> = []
+    for (a, b) in spans {
+        let time: i64 = 0
+        let letters: u64 = 0
+        for i in a..=b {
+            time += std.num.max(words[i].end_us - words[i].start_us, 0)
+            letters += std.text.char_count(nz.analysis.phrasing.core(words[i].text))
+        }
+        if time < 1200000 {
+            paces.push(.None)
+            levels.push(.None)
+            swings.push(.None)
+            continue
+        }
+        paces.push(.Some(letters.to_f64() / (time.to_f64() / 1000000.0)))
+        let known: Vec<f64> = []
+        if b < energy.len {
+            levels.push(level(energy[a..b + 1]))
+            for i in a..=b { if level(energy[i..i + 1]) is .Some(l) { known.push(l) } }
+        } else {
+            levels.push(.None)
+        }
+        swings.push(if known.len() >= 4 { .Some(spread_of(known).1) } else { .None })
+    }
+    let (first, end) = (0u64, 0u64)
+    let out: Vec<f32> = []
+    for s in 0..spans.len {
+        let at = words[spans[s].0].start_us
+        while words[spans[first].0].start_us < at - AROUND_US { first += 1 }
+        while end < spans.len && words[spans[end].0].start_us <= at + AROUND_US { end += 1 }
+        let from = std.num.min(first, end)
+        let pace = std.f64.clamp((above(paces[s], paces.view_of()[from..end]) ?? 0.0) / 3.0, -1.0, 1.0)
+        let loud = std.f64.clamp((above(levels[s], levels.view_of()[from..end]) ?? 0.0) / 3.0, -1.0, 1.0)
+        let swing = std.f64.clamp((above(swings[s], swings.view_of()[from..end]) ?? 0.0) / 2.0, -1.0, 1.0)
+        out.push((0.4 * pace + 0.4 * loud + 0.2 * swing).to_f32())
+    }
+    out
+}
+
+/// The mean of `values` and how far they lie from it.
+priv fn spread_of(values: [f64]) -> (f64, f64) {
+    let count = std.num.max(values.len, 1).to_f64()
+    let sum = 0.0
+    for v in values { sum += v }
+    let mean = sum / count
+    let squares = 0.0
+    for v in values { squares += (v - mean) * (v - mean) }
+    (mean, std.f64.sqrt(squares / count))
+}
+
+/// Adds in one order whatever a map holds the values in, so the last bits stay the same.
+priv fn sum_in_order(mut values: Vec<f64>) -> f64 {
+    values.sort_unstable_by { (a: f64, b: f64) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    let sum = 0.0
+    for v in values { sum += v }
+    sum
+}
+
+priv fn size_of(bag: Map<u64, f64>) -> f64 {
+    let squares: Vec<f64> = []
+    for v in bag.values_view() { squares.push(v * v) }
+    std.f64.sqrt(sum_in_order(mut squares))
+}
+
+/// The start of a word long enough to say something, its ending left out. Scripts written without spaces come as short
+/// pieces that each say something.
+priv fn stem(text: str, language: nz.analysis.Language) -> Option<str> {
+    let token = nz.analysis.retakes.token(text)
+    let long = std.text.char_count(token) >= 4 && !language.is_weak(text)
+    if !long && !nz.analysis.phrasing.any_char(token, { c => c >= 0x3040 && c <= 0x9fff }) { return .None }
+    let out = ""
+    let taken: u64 = 0
+    for c in token.chars() {
+        if taken == 5 { break }
+        out.push(std.text.from_scalar(c))
+        taken += 1
+    }
+    .Some(out)
+}
+
+/// Adds the stems of a sentence to `bag`, by how rare each is.
+priv fn gather(mut bag: Map<u64, f64>, stems: [u64], rare: [f64]) {
+    for stem in stems { bag.insert(stem, (bag.get_cloned(stem) ?? 0.0) + rare[stem]) }
+}
+
+/// How much the words change where each sentence starts, 0 to 1 against the rest of the recording: the words of about the
+/// last minute against those of the next, both with their endings left out, as Czech and others inflect them.
+priv fn topic_turns(
+    words: [nz.model.speech.TimelineWord], spans: [(u64, u64)], language: nz.analysis.Language,
+) -> Vec<f32> {
+    let numbers: Map<str, u64> = Map.new<str, u64>()
+    let held: Vec<u64> = []
+    let last_in: Vec<u64> = []
+    let stems: Vec<Vec<u64>> = []
+    for s in 0..spans.len {
+        let sentence: Vec<u64> = []
+        for i in spans[s].0..=spans[s].1 {
+            let .Some(text) = stem(words[i].text, language) else { continue }
+            let number = numbers.lookup(text) ?? held.len()
+            if number == held.len() {
+                numbers.insert(text, number)
+                held.push(0)
+                last_in.push(std.u64.MAX)
+            }
+            if last_in[number] != s {
+                last_in[number] = s
+                held[number] = held[number] + 1
+            }
+            sentence.push(number)
+        }
+        stems.push(sentence)
+    }
+    let rare = held.map { n => std.f64.ln((spans.len + 1).to_f64() / n.to_f64()) }
+    let alike: Vec<f64> = []
+    for s in 0..spans.len {
+        let before: Map<u64, f64> = Map.new<u64, f64>()
+        let counted: u64 = 0
+        for back in 1..=s {
+            gather(mut before, stems[s - back], rare)
+            counted += stems[s - back].len()
+            if counted * 2 >= TOPIC_WORDS { break }
+        }
+        let after: Map<u64, f64> = Map.new<u64, f64>()
+        counted = 0
+        for k in s..spans.len {
+            gather(mut after, stems[k], rare)
+            counted += stems[k].len()
+            if counted * 2 >= TOPIC_WORDS { break }
+        }
+        let shared: Vec<f64> = []
+        for stem in before.keys_view() {
+            if after.get_cloned(stem) is .Some(b) { shared.push((before.get_cloned(stem) ?? 0.0) * b) }
+        }
+        let sizes = size_of(before) * size_of(after)
+        alike.push(if sizes > 0.0 { sum_in_order(mut shared) / sizes } else { 0.0 })
+    }
+    // A turn is a dip between two peaks.
+    let depth: Vec<f64> = []
+    for s in 0..alike.len() {
+        let at = alike[s]
+        let left = at
+        for back in 1..=s {
+            if alike[s - back] < left { break }
+            left = alike[s - back]
+        }
+        let right = at
+        for k in s + 1..alike.len() {
+            if alike[k] < right { break }
+            right = alike[k]
+        }
+        depth.push(left - at + right - at)
+    }
+    let (mean, spread) = spread_of(depth)
+    let out: Vec<f32> = []
+    for s in 0..depth.len() {
+        out.push(if s == 0 {
+            1.0
+        } else if spread < 0.000000001 {
+            0.0
+        } else {
+            std.f64.clamp(0.3 + (depth[s] - mean) / (3.0 * spread), 0.0, 1.0).to_f32()
+        })
+    }
+    out
+}

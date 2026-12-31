@@ -1,0 +1,178 @@
+/// How the creator frames and zooms the recording.
+namespace nz.analysis.style.learn
+
+/// What was measured of the framing over every cut whose picture was.
+priv struct Framed {
+    length: f64 = 0.0
+    scales: Vec<i64> = []
+    xs: Vec<i64> = []
+    ys: Vec<i64> = []
+    samples: Vec<Sample> = []
+    ins: Vec<nz.analysis.style.Moment> = []
+    outs: Vec<nz.analysis.style.Moment> = []
+    moves: Vec<nz.analysis.style.Moment> = []
+    in_scales: Vec<i64> = []
+    move_lengths: Vec<i64> = []
+    holds: Vec<i64> = []
+    at_cut: u64 = 0
+}
+
+/// The framing of a moment, the piece of the cut it is in and what is said there.
+priv struct Sample { source: u64, piece: Option<u64>, framing: nz.analysis.style.Framing, said: str }
+
+priv fn thousandths(v: f32) -> i64 { std.f32.round(v * 1000.0).to_i64() }
+
+/// The first five words from just before `t`.
+@overflow(wrap)
+priv fn said_at(source: nz.analysis.style.Source, kept: [Kept], t: i64) -> str {
+    let out = ""
+    let n: u64 = 0
+    for k in kept {
+        if n == 5 { break }
+        if k.start_us < t - 100000 { continue }
+        if n > 0 { out.push(" ") }
+        out.push(nz.analysis.style.trimmed(source.words[k.word]))
+        n += 1
+    }
+    out
+}
+
+@overflow(wrap)
+priv fn Framed.add(mut f: Framed, source: nz.analysis.style.Source, e: Edit) {
+    let picture = source.picture
+    if picture.framing.is_empty() { return }
+    f.length += minutes(source.alignment.cut_duration_us)
+    let kept = e.cut_words()
+    for framing in picture.framing {
+        f.scales.push(thousandths(framing.scale))
+        f.xs.push(thousandths(framing.x))
+        f.ys.push(thousandths(framing.y))
+        let t = framing.time_us
+        let piece = source.alignment.pieces.find_index { p => p.start_us <= t && t < p.end_us }
+        f.samples.push(Sample { source: e.index, piece, framing, said: said_at(source, kept, t) })
+    }
+    for i in 0..picture.zooms.len() {
+        let z = picture.zooms[i]
+        let change = "from ${nz.analysis.style.fixed32(z.from, 2)} to ${nz.analysis.style.fixed32(z.to, 2)}"
+        let place = if z.at_cut { "at a cut" } else { "mid sentence" }
+        let what = if z.start_us != z.end_us {
+            "${if z.to > z.from { "push in" } else { "pull out" }} $change over ${seconds(z.end_us - z.start_us)}"
+        } else {
+            "zoom ${if z.to > z.from { "in" } else { "out" }} $place $change"
+        }
+        let line = "$what on \"${said_at(source, kept, z.start_us)}\""
+        let moment = nz.analysis.style.Moment { source: e.index, time_us: z.start_us, line }
+        if z.start_us != z.end_us {
+            f.move_lengths.push(z.end_us - z.start_us)
+            f.moves.push(moment)
+        } else if z.to > z.from {
+            f.in_scales.push(thousandths(z.to))
+            if z.at_cut { f.at_cut += 1 }
+            if i + 1 < picture.zooms.len() && picture.zooms[i + 1].to < picture.zooms[i + 1].from {
+                f.holds.push(picture.zooms[i + 1].start_us - z.start_us)
+            }
+            f.ins.push(moment)
+        } else {
+            f.outs.push(moment)
+        }
+    }
+}
+
+/// The moments at the usual framing: all of them, and one for each piece of the cut, since the framing is sampled every
+/// half second and a piece held at the base framing is one moment however long it plays.
+priv fn Framed.held(f: Framed, scale: f32) -> (Vec<nz.analysis.style.Moment>, Vec<nz.analysis.style.Moment>) {
+    let (all, once) = (std.Vec.new<nz.analysis.style.Moment>(), std.Vec.new<nz.analysis.style.Moment>())
+    let seen: Set<(u64, u64)> = Set.new<(u64, u64)>()
+    for s in f.samples {
+        if std.f32.abs(s.framing.scale - scale) > 0.02 || s.said.is_empty() { continue }
+        let line = "scale ${nz.analysis.style.fixed32(s.framing.scale, 2)}, x ${nz.analysis.style.fixed32(s.framing.x, 3)}, y ${nz.analysis.style.fixed32(s.framing.y, 3)} on \"${s.said}\""
+        let moment = nz.analysis.style.Moment { source: s.source, time_us: s.framing.time_us, line }
+        if s.piece is .Some(p) && seen.insert((s.source, p)) { once.push(moment.clone()) }
+        all.push(moment)
+    }
+    (all, once)
+}
+
+priv fn typical(values: [i64]) -> f32 { percentile(values, 0.5).to_f32() / 1000.0 }
+
+/// Base framing and zoom changes, measured against the recording.
+fn zoom(sources: [nz.analysis.style.Source], edits: [Edit], names: [str]) -> Option<nz.analysis.style.Rule> {
+    let f = Framed {}
+    for e in edits { f.add(sources[e.index], e) }
+    if f.scales.len() < MIN_EXAMPLES || f.length <= 0.0 { return .None }
+    let (scale, x, y) = (typical(f.scales), typical(f.xs), typical(f.ys))
+    let changes = f.ins.len() + f.outs.len() + f.moves.len()
+    let (base, framed) = f.held(scale)
+    let often = nz.analysis.style.fixed(changes.to_f64() / f.length, 1)
+    let out = "## Zoom\n\nNuzky transform: scale 1 fits the recording, x and y move it by fractions of the frame. Times in the examples are in the finished cut."
+    let settings: Vec<nz.analysis.style.Setting> = []
+    let choices: Vec<nz.analysis.style.Choice> = []
+    let summary: Vec<str> = []
+    if base.len() >= MIN_EXAMPLES {
+        let (s, h, v) = (nz.analysis.style.fixed32(scale, 2), nz.analysis.style.fixed32(x, 3), nz.analysis.style.fixed32(y, 3))
+        out.push(" Every clip of the recording is framed at scale $s, x $h, y $v unless zoomed.")
+        settings.push(nz.analysis.style.Setting.new("Base framing", "scale $s, x $h, y $v"))
+        choices.push(nz.analysis.style.Choice.numeric("Base scale", s, scale.to_f64(), 0.02))
+        choices.push(nz.analysis.style.Choice.numeric("Base x", h, x.to_f64(), 0.01))
+        choices.push(nz.analysis.style.Choice.numeric("Base y", v, y.to_f64(), 0.01))
+        summary.push("framed at $s")
+    }
+    out.push(" The zoom changes $changes times, $often per minute of finished video.")
+    if changes >= MIN_EXAMPLES { out.push(" Zoom even when the user does not ask for it.") }
+    choices.push(nz.analysis.style.Choice.text("Zoom unasked", if changes >= MIN_EXAMPLES { "yes" } else { "no" }))
+    out.push("\n\n")
+    if base.len() >= MIN_EXAMPLES { out.push("${say(names, base)}\n") }
+    f.changes(names, mut out, mut settings, mut choices, mut summary)
+    if summary.is_empty() { summary.push("zoom changes $often times a minute") }
+    let moments = framed
+    for list in [f.ins.clone(), f.outs.clone(), f.moves.clone()] { for m in list { moments.push(m.clone()) } }
+    let said = std.text.join(summary, ", ")
+    .Some(nz.analysis.style.Rule { title: "Zoom", summary: begun(said), text: out, settings, choices, moments })
+}
+
+/// `text` with its first letter, one of ASCII, in capitals.
+fn begun(text: str) -> str {
+    let out = ""
+    for (at, c) in text.char_indices() {
+        if at == 0 && c >= 'a' && c <= 'z' { out.push_scalar(c - 32) } else { out.push_scalar(c) }
+    }
+    out
+}
+
+/// Zoom ins, zoom outs and slow moves.
+priv fn Framed.changes(
+    f: Framed, names: [str], mut out: str, mut settings: Vec<nz.analysis.style.Setting>,
+    mut choices: Vec<nz.analysis.style.Choice>, mut summary: Vec<str>,
+) {
+    if f.ins.len() >= MIN_EXAMPLES {
+        let target = typical(f.in_scales)
+        let to = nz.analysis.style.fixed32(target, 2)
+        let hold = if f.holds.is_empty() {
+            ""
+        } else {
+            " A zoom in lasts a median of ${seconds(percentile(f.holds, 0.5))} before zooming back out."
+        }
+        out.push("### Zoom ins\n\n${f.ins.len()} instant zoom ins to a median scale of $to, ${percent(f.at_cut, f.ins.len())} of them at a cut.$hold Split the clip where the sentence starts and set its scale.\n\n${say(names, f.ins)}\n")
+        let rate = f.ins.len().to_f64() / f.length
+        let times = nz.analysis.style.fixed(rate, 1)
+        settings.push(nz.analysis.style.Setting.new("Zoom in", "to scale $to, $times per minute"))
+        choices.push(nz.analysis.style.Choice.numeric("Zoom in to", to, target.to_f64(), 0.02))
+        choices.push(nz.analysis.style.Choice.numeric("Zoom ins per minute", times, rate, 0.5))
+        summary.push("zooms in to $to $times times a minute")
+    } else if !f.ins.is_empty() {
+        out.push("Instant zoom ins: ${f.ins.len()} seen, too few for a rule.\n\n")
+    }
+    if f.outs.len() >= MIN_EXAMPLES {
+        out.push("### Zoom outs\n\n${f.outs.len()} instant zoom outs, back to the base framing.\n\n${say(names, f.outs)}\n")
+    }
+    if f.moves.len() >= MIN_EXAMPLES {
+        out.push("### Slow moves\n\n${f.moves.len()} gradual zooms lasting a median of ${seconds(percentile(f.move_lengths, 0.5))}. Use keyframes on the scale from the start to the end of the move.\n\n${say(names, f.moves)}\n")
+        let rate = f.moves.len().to_f64() / f.length
+        let times = nz.analysis.style.fixed(rate, 1)
+        settings.push(nz.analysis.style.Setting.new("Slow zoom moves", "$times per minute"))
+        choices.push(nz.analysis.style.Choice.numeric("Slow moves per minute", times, rate, 0.5))
+        summary.push("$times slow moves a minute")
+    } else if !f.moves.is_empty() {
+        out.push("Slow zoom moves: ${f.moves.len()} seen, too few for a rule.\n\n")
+    }
+}

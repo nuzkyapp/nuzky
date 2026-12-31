@@ -1,0 +1,94 @@
+/// ONNX Runtime is a shared library loaded the first time a model runs, not linked. Microsoft's official build picks its
+/// kernels at run time, so it works on any x86-64 processor, and when it cannot load only what runs models is unavailable:
+/// the app itself never depends on it to start.
+namespace nz.vision.runtime
+
+/// Keep in step with `build_onnxruntime` in scripts/blood-deps.sh.
+pub const RUNTIME_VERSION: str = "1.28.0"
+
+priv fn library() -> str {
+    match std.os.target() { .MacOs => "libonnxruntime.1.dylib", .Windows => "onnxruntime.dll", _ => "libonnxruntime.so.1" }
+}
+
+/// What finding ONNX Runtime asks of the computer.
+pub bundle Finding = { nz.vision.native.Onnx, nz.vision.native.Data, std.sys.Fs, nz.sys.Vars, nz.sys.Machine }
+
+/// As `require`, for a thread that has nothing the process keeps: it looks for the library again until it is loaded.
+fn find() needs { Finding } fails { nz.engine.Error } { load() catch { e => fail unavailable(e.message) } }
+
+priv fn unavailable(why: str) -> nz.engine.Error {
+    nz.engine.Error.new("VISION_UNAVAILABLE: $why. Cover frames and subject masks cannot run; editing and export still work.")
+}
+
+/// Loads ONNX Runtime once; every later call answers from that first attempt. Fails with `VISION_UNAVAILABLE` saying why, so
+/// nothing downloads models that could not run.
+pub fn require() needs { nz.vision.Host } fails { nz.engine.Error } {
+    let reason = nz.vision.kept { mut s => s.runtime.clone() }
+    if reason is .None {
+        // Two threads that ask at once both try, and the C layer opens the library for the first of them.
+        let tried: Option<str> = if (try load()) is .Err(e) { .Some(e.message.clone()) } else { .None }
+        reason = nz.vision.kept { mut s =>
+            if s.runtime is .None { s.runtime = .Some(tried.clone()) }
+            s.runtime.clone()
+        }
+    }
+    if reason is .Some(.Some(why)) { fail unavailable(why) }
+}
+
+priv fn load() needs { Finding } fails { nz.engine.Error } {
+    let program = program()?
+    let own = development_library()
+    let places = candidates(program, nz.sys.Vars.var("NUZKY_ONNXRUNTIME"), own)
+    for path in places {
+        if !nz.engine.files.is_file(path) { continue }
+        let why = std.Vec.zeroed_u8(4096)
+        let code: i32 = 0
+        provide { std.mem.Arena } {
+            code = nz.vision.native.Onnx.open(nz.vision.net.c_text(path)?, mut why.view_of_mut())
+        }
+        if code < 0 {
+            let text = std.text.from_utf8_lossy(why.view_of()[0..(0 - code.to_i64()).to_u64()])
+            fail nz.engine.Error.new("ONNX Runtime could not start on this computer: $text")
+        }
+        return
+    }
+    let hint = if own.is_some() { "run `bash scripts/blood-deps.sh vision`" } else { "reinstall Nuzky" }
+    fail nz.engine.Error.new("ONNX Runtime $RUNTIME_VERSION is missing (${places[0]}); $hint")
+}
+
+/// The running program, without links on the way to it.
+fn program() -> str needs { nz.sys.Machine, nz.vision.native.Data } fails { nz.engine.Error } {
+    match said(4096, { mut out => nz.vision.native.Data.program(mut out) }) {
+        .Some(path) => nz.engine.media.real_path(path) catch { e => fail nz.engine.Error.new("finding Nuzky: ${nz.engine.files.system_text(e.kind)}") }
+        .None => fail nz.engine.Error.new("finding Nuzky: the system does not say where it is")
+    }
+}
+
+/// Whether this was built without optimisation, for work on Nuzky itself.
+fn in_development() -> bool needs { nz.vision.native.Data } { development_library().is_some() }
+
+/// Where the library may be, in order: an explicit override (then only there), the installed app's own copy beside the
+/// program, and for a development build the copy `scripts/blood-deps.sh` keeps.
+fn candidates(program: str, own: Option<str>, development: Option<str>) -> Vec<str> {
+    if own is .Some(path) { return [path.clone()] }
+    let folder = nz.engine.files.parent(program)
+    let beside = match std.os.target() { .MacOs => nz.engine.files.join(folder, "../Frameworks"), .Windows => folder, _ => nz.engine.files.join(folder, "../lib/Nuzky") }
+    let out: Vec<str> = [nz.engine.files.join(beside, library())]
+    if development is .Some(path) { out.push(path.clone()) }
+    out
+}
+
+/// The library in `vendor` beside the source this was built from; none in an optimised build.
+priv fn development_library() -> Option<str> needs { nz.vision.native.Data } {
+    let source = said(4096, { mut out => nz.vision.native.Data.source(mut out) })?
+    if source.is_empty() { return .None }
+    let package = nz.engine.files.parent(nz.engine.files.parent(source))
+    .Some(nz.engine.files.join(nz.engine.files.join(package, "vendor/lib"), library()))
+}
+
+priv fn said(room: u64, write: (mut [u8]) -> i64) -> Option<str> {
+    let bytes = std.Vec.zeroed_u8(room)
+    let length = write(mut bytes.view_of_mut())
+    if length < 0 || length.to_u64() > room { return .None }
+    .Some(std.text.from_utf8_lossy(bytes.view_of()[0..length.to_u64()]))
+}

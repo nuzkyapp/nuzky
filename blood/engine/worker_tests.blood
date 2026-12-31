@@ -1,0 +1,171 @@
+namespace nz.engine.worker
+
+priv const WANT_US: i64 = 9_000_000
+priv const SIZE: (u32, u32) = (64, 64)
+
+/// Waits until `reached` holds.
+priv fn until(what: str, reached: () -> bool) needs { std.sys.Clock } {
+    let started = std.sys.Clock.now()
+    while !reached() {
+        if std.sys.Clock.now() - started > STALL_NS * 2 {
+            std.sys.Clock.sleep(std.time.millis(1))
+            assert what == "reached in time"
+        }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+}
+
+/// A video in two pieces, the second a pipe that gives nothing until the file `open` is there, so a seek into it is held
+/// inside the opening of a file. `reached` is there once the decoder waits.
+priv struct Gate { pieces: str, reached: str, open: str }
+
+priv linear struct Piping { gate: Gate, video: str }
+
+priv fn feed(move p: Piping) needs { std.sys.Process } {
+    let Piping { gate, video } = move p
+    let command = std.sys.command("/bin/sh")
+    command.args = ["-c", "exec 3>\"$$1\"; : > \"$$2\"; while [ ! -e \"$$3\" ]; do sleep 0.005; done; cat \"$$0\" >&3", video, "${gate.pieces}1.mkv", gate.reached.clone(), gate.open.clone()]
+    let _ = try std.sys.Process.run_status(command)
+}
+
+/// Runs in a thread beside a wait: once the caller waits and the decoder is held, stops the wait or opens the gate. Answers
+/// when it did.
+priv linear struct Beside { state: std.sync.Shared<std.sync.Mutex<State>>, gate: Gate, stop: Option<std.sync.Shared<std.sync.Atomic<bool>>> }
+
+priv fn nudge(move b: Beside) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+    let Beside { state, gate, stop } = move b
+    until("the caller waits", { => std.sync.Shared.with_mutex(state) { mut s => s.unhurried } })
+    until("the decoder seeks", { => nz.engine.files.exists(gate.reached) })
+    let now = std.sys.Clock.now()
+    if move stop is .Some(flag) {
+        flag.with { on => on.store(true, .Relaxed) }
+        std.sync.Shared.release_atomic(move flag)
+    } else {
+        std.sys.write_text(gate.open, "") ?? ()
+    }
+    release(move state)
+    now
+}
+
+/// Opens the gate once the decoder is told to stop.
+priv linear struct Opening { activity: nz.engine.media.Activity, open: str }
+
+priv fn open_when_abandoned(move o: Opening) needs { std.sys.Fs, std.sys.Clock } {
+    let Opening { activity, open } = move o
+    until("the decoder is told to stop", { => activity.abandoned() })
+    std.sys.write_text(open, "") ?? ()
+    nz.engine.media.Activity.close(move activity)
+}
+
+priv fn gate(dir: str, name: str, video: str) -> Gate needs { nz.engine.qa.Tools } fails { std.sys.IoError } {
+    let pieces = "$dir/$name-"
+    let _ = std.sys.Fs.copy_file(video, "${pieces}0.mkv")?
+    let _ = nz.engine.qa.run("mkfifo", ["${pieces}1.mkv"])
+    Gate { reached: "$dir/$name.reached", open: "$dir/$name.open", pieces }
+}
+
+priv fn time_of(move got: Result<Option<Frame>, Missed>) -> Result<i64, Missed> {
+    match move got {
+        .Ok(.Some(frame)) => {
+            let t = frame.t_us
+            Frame.close(move frame)
+            .Ok(t)
+        }
+        .Ok(.None) => .Ok(-1)
+        .Err(why) => .Err(why)
+    }
+}
+
+test "waiting through a long seek gives way to stop and to a caller that asks again" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.ff.Ff, nz.engine.Kept.Live, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-long-seek")?
+        defer dir.close_quiet()
+        let video = dir.join("video.mkv")?
+        nz.engine.qa.ff([
+            "-f", "lavfi", "-i", "testsrc2=s=64x64:r=25:d=1", "-c:v", "libx264", "-preset", "ultrafast", "-g", "250", "-output_ts_offset", "9",
+        ], video)
+
+        let held = gate(dir.path(), "first", video)?
+        let worker = VideoWorker.spawn_pieces("held", nz.engine.media.Pieces.new(WANT_US, held.pieces, ".mkv"), 0)?
+        let piping = std.sys.Thread.spawn(Piping { gate: held.clone(), video: video.clone() }, .{}, { move p => feed(move p) })
+        let stop = std.sync.Shared.new_atomic(false)
+        let beside = std.sys.Thread.spawn(Beside { state: worker.state.share(), gate: held.clone(), stop: .Some(stop.share()) }, .{}, { move b => nudge(move b) })
+        let stopped = time_of(stop.with { on => worker.get(WANT_US, SIZE, .{}, .Some(.{ stop: on, within_ns: .None })) })
+        let _ = finished(move beside)
+
+        let never = std.sync.Atomic.new(false)
+        let pending = time_of(worker.get(WANT_US, SIZE, .{}, .Some(.{ stop: never, within_ns: .Some(1_000_000) })))
+
+        let beside = std.sys.Thread.spawn(Beside { state: worker.state.share(), gate: held.clone(), stop: .None }, .{}, { move b => nudge(move b) })
+        let shown = time_of(worker.get(WANT_US, SIZE, .{}, .Some(.{ stop: never, within_ns: .None })))
+        let resumed = finished(move beside)
+        let (exact, last_used, error) = (worker.exact, worker.last_used_ns, worker.error())
+        VideoWorker.close(move worker)
+        std.sync.Shared.release_atomic(move stop)
+        let _ = finished_piping(move piping)
+        assert stopped == .Err(.Stopped)
+        assert pending == .Err(.Pending)
+        std.test.assert_msg(shown == .Ok(WANT_US) && exact, "$shown, ${error ?? "no error"}")
+        std.test.assert_msg(last_used >= resumed && resumed > 0, "a renderer would drop it as idle after a long wait")
+
+        let held = gate(dir.path(), "second", video)?
+        let worker = VideoWorker.spawn_pieces("held", nz.engine.media.Pieces.new(WANT_US, held.pieces, ".mkv"), 0)?
+        let piping = std.sys.Thread.spawn(Piping { gate: held.clone(), video: video.clone() }, .{}, { move p => feed(move p) })
+        std.sync.Shared.with_mutex(worker.state) { mut s =>
+            s.want_us = WANT_US
+            s.size = SIZE
+        }
+        let _ = worker.work.try_send(())
+        until("the decoder seeks", { => nz.engine.files.exists(held.reached) })
+        let activity = worker.activity.share()
+        let opening = std.sys.Thread.spawn(Opening { activity: activity.share(), open: held.open.clone() }, .{}, { move o => open_when_abandoned(move o) })
+        VideoWorker.close(move worker)
+        let _ = finished_opening(move opening)
+        let _ = finished_piping(move piping)
+        let steps = activity.steps()
+        nz.engine.media.Activity.close(move activity)
+        std.test.assert_msg(steps == 0, "the decoder went on with its seek after it was let go: $steps")
+    }
+}
+
+priv fn finished(move t: std.Result<std.sys.Thread<u64>, std.sys.Thread.SpawnError<Beside>>) -> u64 {
+    match move t {
+        .Ok(thread) => std.sys.Thread.join(move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let Beside { state, stop, .. } = move arg
+            release(move state)
+            if move stop is .Some(flag) { std.sync.Shared.release_atomic(move flag) }
+            0
+        }
+    }
+}
+
+priv fn finished_piping(move t: std.Result<std.sys.Thread<()>, std.sys.Thread.SpawnError<Piping>>) -> bool {
+    match move t {
+        .Ok(thread) => {
+            std.sys.Thread.join(move thread)
+            true
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let Piping { .. } = move arg
+            false
+        }
+    }
+}
+
+priv fn finished_opening(move t: std.Result<std.sys.Thread<()>, std.sys.Thread.SpawnError<Opening>>) -> bool {
+    match move t {
+        .Ok(thread) => {
+            std.sys.Thread.join(move thread)
+            true
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let Opening { activity, .. } = move arg
+            nz.engine.media.Activity.close(move activity)
+            false
+        }
+    }
+}

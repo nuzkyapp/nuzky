@@ -1,0 +1,81 @@
+namespace nz.engine.color
+
+/// Scene light colour-science 0.4.7 decodes from the 0 to 1 signals 0.05, 0.2, 0.4, 0.6 and 0.9: Apple Log Profile,
+/// Mi-Log, D-Log and Blackmagic Film Generation 5 from the signal, ARRI LogC3 (EI 800) and LogC4 from `full_to_legal` of
+/// it, the others with `in_normalised_code_value=False` (Canon Log v1.2).
+priv fn cases() -> Vec<(nz.model.LogProfile, [f64; 5])> {
+    [
+        (.AppleLog, [-0.023893645340279858, 0.00862358931944028, 0.08307602266464743, 0.4594768499747651, 5.329458082811693]),
+        (.XiaomiLog, [-0.03768617926171559, 0.014864931476568824, 0.11613596116389324, 0.5659120829598417, 5.44741724246513]),
+        (.SLog3, [0.0018895085051208397, 0.02866854290595098, 0.1708584010601357, 0.8359010548596323, 8.546396193613893]),
+        (.SLog2, [0.005366676672291775, 0.07030444130835939, 0.2945440263203573, 0.944564976711075, 4.84989065625535]),
+        (.CanonLog3, [-0.00899592155919824, 0.0607149699872551, 0.2933703251278973, 0.9741760185577133, 5.117047993735095]),
+        (.CanonLog2, [0.0013100527311745765, 0.029316779433863873, 0.1928116271014416, 1.0304728617701768, 12.059916820096552]),
+        (.VLog, [-0.0035042242703533003, 0.022262128584880497, 0.14989278275686924, 0.803127344377689, 9.39177019514155]),
+        (.FLog, [0.0014791116010589196, 0.026642639450967717, 0.12011143569942431, 0.41356674239934105, 2.3784578017934455]),
+        (.FLog2, [0.0014542179072420877, 0.03215511579750174, 0.20707621237417603, 1.0801799538800674, 12.164148465156645]),
+        (.NLog, [-0.002938410370505232, 0.042336031999999996, 0.25163088023304514, 0.8220122346781868, 4.739823980017223]),
+        (.LLog, [0.0019220430107526904, 0.025025950081749165, 0.13708303295232974, 0.6198519513850407, 5.6131705960570315]),
+        (.DLog, [-0.007120331950207467, 0.02117638538656266, 0.18212767982843486, 1.1502416202587098, 17.118393000420788]),
+        (.BlackmagicFilm5, [-0.005126481603687439, 0.016958156169356923, 0.21861310183789934, 2.2314342276716577, 70.5363031782989]),
+        (.LogC3, [0.002341309954909829, 0.034395083578948875, 0.20653726166860586, 1.0551678998532175, 11.643226001655659]),
+        (.LogC4, [0.004106995068396062, 0.10085966308918284, 0.7804999378852904, 5.026035923764938, 78.88941008001092]),
+    ]
+}
+
+test "curves decode as colour science does" {
+    let signals: [f64; 5] = [0.05, 0.2, 0.4, 0.6, 0.9]
+    for (log, expected) in cases() {
+        for i in 0..5u64 {
+            let got = decode(log, if legal(log) { (64.0 + 876.0 * signals[i]) / 1023.0 } else { signals[i] })
+            std.test.assert_msg((got - expected[i]).abs() <= 1e-6 * std.f64.max(expected[i].abs(), 1.0), "$log at ${signals[i]}: $got != ${expected[i]}")
+        }
+    }
+}
+
+priv fn cube(text: str) -> Lut3d fails { std.Malformed } { match parse_cube(text) { .Ok(lut) => lut, .Err(_) => fail std.Malformed { at: 0 } } }
+
+test "a domain and a fine grid are drawn on a unit grid" {
+    let text: str = "LUT_3D_SIZE 2\nDOMAIN_MIN 0 0 0\nDOMAIN_MAX 2 2 2\n"
+    for b in 0..2u64 { for g in 0..2u64 { for r in 0..2u64 { text.push("$r $g $b\n") } } }
+    let lut = cube(text)?
+    assert (lut.sample([1.0, 0.5, 0.0])[0] - 0.5).abs() < 1e-6
+    let half = cube(text.replace("DOMAIN_MAX 2 2 2", "DOMAIN_MAX 0.5 0.5 0.5"))?
+    let shown = half.sample([0.5, 0.25, 1.0])
+    assert (shown[0] - 1.0).abs() < 1e-6 && (shown[1] - 0.5).abs() < 1e-6 && (shown[2] - 1.0).abs() < 1e-6
+    let fine = Lut3d.from_fn(MAX_DRAWN_SIZE + 1, { rgb => rgb })
+    let text: str = "LUT_3D_SIZE ${fine.size}\n"
+    for rgb in fine.data { text.push("${rgb[0]} ${rgb[1]} ${rgb[2]}\n") }
+    let lut = cube(text)?
+    assert lut.size == MAX_DRAWN_SIZE
+    assert (lut.sample([0.3, 0.6, 0.9])[1] - 0.6).abs() < 1e-5
+}
+
+test "broken cube files say why" {
+    let cases = [
+        ("", "holds no LUT"),
+        ("0 0 0\n1 1 1\n", "doesn't say its size"),
+        ("LUT_1D_SIZE 4\n0 0 0\n", "1D LUT"),
+        ("LUT_1D_SIZE 2\nLUT_3D_SIZE 2\n", "1D shaper"),
+        ("LUT_3D_SIZE 1\n", "from 2 to 256"),
+        ("LUT_3D_SIZE 300\n", "from 2 to 256"),
+        ("LUT_3D_SIZE 2\n0 0 0\n1 1 1\n", "cut short"),
+        ("LUT_3D_SIZE 2\n0 0 nan\n", "Line 2"),
+        ("LUT_3D_SIZE 2\n0 0\n", "Line 2"),
+        ("LUT_3D_SIZE 2\n0 0 0\nLUT_3D_SIZE 2\n", "Line 3"),
+        ("LUT_3D_SIZE 2\nDOMAIN_MIN 1 0 0\nDOMAIN_MAX 1 1 1\n0 0 0\n0 0 0\n0 0 0\n0 0 0\n0 0 0\n0 0 0\n0 0 0\n0 0 0\n", "runs backwards"),
+        ("<html>not a lut</html>\n", "Line 1"),
+    ]
+    for (text, says) in cases {
+        let error = match parse_cube(text) { .Ok(_) => "none", .Err(e) => e.clone() }
+        std.test.assert_msg(error.contains(says), "$text: $error")
+    }
+}
+
+test "lut ids never name a path" {
+    assert nz.model.color.is_lut_id("0a".repeat(8))
+    for name in ["", "../../etc/passwd", "0A".repeat(8), "a".repeat(15), "a".repeat(17), "${"a".repeat(15)}/"] {
+        std.test.assert_msg(!nz.model.color.is_lut_id(name), name)
+        assert lut_file("/luts", name) is .None
+    }
+}

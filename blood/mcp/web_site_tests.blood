@@ -1,0 +1,65 @@
+/// A server on this computer for the tests that download.
+namespace nz.mcp
+
+/// It accepts and then says nothing, except to a request for /steady, which gets a little of a long file every 20 ms. It
+/// ends when its input does.
+priv const SITE: str = r#"
+import os, socket, sys, threading, time
+
+listener = socket.create_server(("127.0.0.1", 0))
+held = []
+
+def answer(peer):
+    if not peer.recv(1024).startswith(b"GET /steady"):
+        held.append(peer)
+        return
+    try:
+        peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 1024000\r\n\r\n")
+        while True:
+            time.sleep(0.02)
+            peer.sendall(bytes(1024))
+    except OSError:
+        pass
+
+def serve():
+    while True:
+        threading.Thread(target=answer, args=(listener.accept()[0],), daemon=True).start()
+
+threading.Thread(target=serve, daemon=True).start()
+print(listener.getsockname()[1], flush=True)
+sys.stdin.read()
+os._exit(0)
+"#
+
+linear struct Site { address: str, child: std.sys.IoChild }
+
+fn Site.new() -> Site needs { std.sys.Process } fails { std.sys.IoError } {
+    let command = std.sys.command("/usr/bin/env")
+    command.args = ["python3", "-I", "-c", SITE]
+    let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+    errdefer child.abort()
+    let said = std.bytes.Bytes.new()
+    while !(said.to_str() ?? "").contains("\n") {
+        if child.read_stdout_some(mut said)? == 0 { fail std.sys.io(.UnexpectedEof, "the server") }
+    }
+    Site { address: "http://127.0.0.1:${(said.to_str() ?? "").trim()}", child: move child }
+}
+
+fn Site.close(move s: Site) needs { std.sys.Process } {
+    let Site { child, .. } = move s
+    child.close_stdin()
+    let _ = try child.close_exit()
+}
+
+/// Nuzky's data in `folder`, and `address` as every service on the web.
+layer Vars.Of(move folder: str, move address: str): nz.sys.Vars {
+    fn var(name: str) -> Option<str> {
+        match name {
+            "NUZKY_DATA_DIR" => .Some(folder.clone())
+            "NUZKY_WEB_TEST_URL" => .Some(address.clone())
+            "NUZKY_OPENVERSE_URL" => .Some("$address/v1/")
+            _ => .None
+        }
+    }
+    fn all() -> Vec<std.sys.EnvEntryBytes> { [] }
+}

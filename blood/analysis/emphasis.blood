@@ -1,0 +1,598 @@
+/// Sentences said with emphasis, as moments for a punch-in.
+///
+/// A creator punches in (scales the picture up by 15–30 %) on a key claim or a punchline, never on every sentence. This
+/// proposes the sentences that stand out: louder than the median sentence of the timeline, an exclamation, or the opening
+/// hook. Only sentences a viewer can take in count (1.2–8 s, three words or more); they lie at least 5 s apart and there
+/// is about one per 12 s of timeline, so the result stays subtle. Loudness is measured in the sound of each word's own
+/// file, over the word's source time. The same words and sound always give the same result.
+namespace nz.analysis
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Zoom {
+    pub from: u64
+    pub to: u64
+    pub start_us: i64
+    pub end_us: i64
+    pub text: str
+    /// 0–1: how much the sentence stands out.
+    pub score: f64
+    pub scale: f64
+}
+
+/// The sound of one word: the sum of its squared samples and how many there are.
+@derive(Copy, Eq, Show) pub struct Energy { pub sum: f64 = 0.0, pub samples: u64 = 0 }
+
+/// How often and how far a style or template punches in: `per_minute` zooms a minute of timeline, each to `scale`. None
+/// per minute means no punch-ins.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Punch {
+    pub per_minute: f64
+    pub scale: f64
+}
+
+/// Which of the words are key words for captions: numbers, and names where they are first said, at least 2.5 s apart. How
+/// loud a word is says nothing of what it means, so it only decides between two numbers too close together. A range such
+/// as "10 to 15 percent" stands out whole.
+pub fn key_words(words: [nz.model.speech.TimelineWord], energy: [Energy]) -> Vec<bool> {
+    nz.analysis.emphasis.key_words(words, energy)
+}
+
+/// Punch-ins from the words of a timeline, as often and as far as proposed when nothing is asked for. Fails with
+/// `AUDIO_NOT_READY` when the sound of a file they are said in is not prepared yet.
+pub fn emphasis(
+    project: nz.model.Project,
+    words: [nz.model.speech.TimelineWord],
+    sources: Map<str, Vec<nz.model.speech.Word>>,
+    cache: str,
+) -> Vec<Zoom> needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    emphasis_paced(project, words, sources, cache, .None)?
+}
+
+/// `emphasis` as often and as far as a style or template punches in.
+pub fn emphasis_paced(
+    project: nz.model.Project,
+    words: [nz.model.speech.TimelineWord],
+    sources: Map<str, Vec<nz.model.speech.Word>>,
+    cache: str,
+    punch: Option<Punch>,
+) -> Vec<Zoom> needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    if punch is .Some(p) && p.per_minute <= 0.0 { return [] }
+    let energy = word_energy(project, words, sources, cache)?
+    nz.analysis.emphasis.select_paced(words, energy, project.duration_us(), punch)
+}
+
+/// `emphasis` as a job: it prepares the sound first where it is missing, says how far it is and can be stopped.
+pub fn emphasis_cancellable(
+    project: nz.model.Project,
+    words: [nz.model.speech.TimelineWord],
+    sources: Map<str, Vec<nz.model.speech.Word>>,
+    cache: str,
+    cancelled: () -> bool,
+    progress: (f32) -> (),
+) -> Vec<Zoom> needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let spans = nz.analysis.emphasis.word_spans(words, sources)
+    let energy = nz.analysis.emphasis.measure(project, spans, cache, .Prepare, { => cancelled() }, { p => progress(p) })?
+    nz.analysis.emphasis.select_paced(words, energy, project.duration_us(), .None)
+}
+
+/// The sound of every word. Fails with `AUDIO_NOT_READY` when the sound of a file is not prepared yet.
+pub fn word_energy(
+    project: nz.model.Project,
+    words: [nz.model.speech.TimelineWord],
+    sources: Map<str, Vec<nz.model.speech.Word>>,
+    cache: str,
+) -> Vec<Energy> needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let spans = nz.analysis.emphasis.word_spans(words, sources)
+    nz.analysis.emphasis.measure(project, spans, cache, .Refuse, { => false }, { _ => () })?
+}
+
+/// The same without the words of files whose sound is not prepared yet, which stay unmeasured.
+pub fn prepared_word_energy(
+    project: nz.model.Project,
+    words: [nz.model.speech.TimelineWord],
+    sources: Map<str, Vec<nz.model.speech.Word>>,
+    cache: str,
+) -> Vec<Energy> needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let spans = nz.analysis.emphasis.word_spans(words, sources)
+    nz.analysis.emphasis.measure(project, spans, cache, .Skip, { => false }, { _ => () })?
+}
+
+/// The sound of every word and of what follows it until the next one of the same clip, preparing it first where it is
+/// missing.
+pub fn speech_energy(
+    project: nz.model.Project,
+    words: [nz.model.speech.TimelineWord],
+    sources: Map<str, Vec<nz.model.speech.Word>>,
+    cache: str,
+    cancelled: () -> bool,
+    progress: (f32) -> (),
+) -> SpeechEnergy needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let spans = nz.analysis.emphasis.word_spans(words, sources)
+    spans.append_move(nz.analysis.emphasis.gap_spans(words, spans))
+    let energy = nz.analysis.emphasis.measure(project, spans, cache, .Prepare, { => cancelled() }, { p => progress(p) })?
+    SpeechEnergy {
+        words: energy.view_of()[0..words.len()].to_vec(),
+        gaps: energy.view_of()[words.len()..energy.len()].to_vec(),
+    }
+}
+
+namespace nz.analysis.emphasis
+
+/// A pause this long ends a sentence, as in get_transcript and the retake analysis.
+priv const SENTENCE_GAP_US: i64 = 600000
+priv const MIN_SENTENCE_US: i64 = 1200000
+priv const MAX_SENTENCE_US: i64 = 8000000
+priv const MIN_WORDS: u64 = 3
+/// Silence between two punch-ins.
+const MIN_SPACING_US: i64 = 5000000
+/// About one punch-in per this much timeline.
+priv const TIMELINE_PER_ZOOM_US: i64 = 12000000
+/// A sentence this much louder than the median one gets the whole loudness share of the score.
+priv const FULL_LOUDNESS_DB: f64 = 6.0
+/// Shares of the score; a sentence below `MIN_SCORE` is not proposed.
+priv const LOUDNESS_WEIGHT: f64 = 0.6
+priv const EXCLAMATION_WEIGHT: f64 = 0.25
+priv const HOOK_WEIGHT: f64 = 0.15
+/// In hundredths of the score.
+priv const MIN_SCORE: i64 = 10
+/// Scale of a punch-in from the lowest score to the highest, in ten-thousandths, so the scale of a score is exact.
+priv const MIN_SCALE: i64 = 11500
+priv const MAX_SCALE: i64 = 13000
+/// Which of two key words too close to each other stays: a number, which a viewer should not miss, and of two numbers the
+/// one said louder or in an exclamation.
+priv const NUMBER_WEIGHT: f64 = 1.0
+/// Time between the starts of two key words, so a caption never has a row of them.
+priv const MIN_KEY_SPACING_US: i64 = 2500000
+/// The same between two numbers, which are often compared: "I had zero, now I have three".
+priv const MIN_NUMBER_SPACING_US: i64 = 1200000
+/// A capital after a pause this long may start a sentence rather than a name.
+priv const MAX_NAME_GAP_US: i64 = 300000
+
+/// Samples a second of the sound caches.
+priv const SAMPLE_RATE: i64 = 48000
+
+/// A stretch of a file's sound.
+@derive(Eq, Show) struct Span { asset_id: str, from_us: i64, to_us: i64 }
+
+/// Where every word is said in its own file; one its file no longer has ends where it starts and is left unmeasured.
+fn word_spans(words: [nz.model.speech.TimelineWord], sources: Map<str, Vec<nz.model.speech.Word>>) -> Vec<Span> {
+    let ends: Map<str, Map<(i64, str), i64>> = Map.new<str, Map<(i64, str), i64>>()
+    let out: Vec<Span> = []
+    for w in words {
+        if !ends.contains(w.asset_id) {
+            let said: Map<(i64, str), i64> = Map.new<(i64, str), i64>()
+            if sources.get_view(w.asset_id) is .Some(source) {
+                for s in source { said.insert((s.start_us, s.text.clone()), s.end_us) }
+            }
+            ends.insert(w.asset_id.clone(), move said)
+        }
+        let end: Option<i64> = if ends.get_view(w.asset_id) is .Some(said) {
+            said.get_cloned((w.source_start_us, w.text.clone()))
+        } else {
+            .None
+        }
+        out.push(Span { asset_id: w.asset_id.clone(), from_us: w.source_start_us, to_us: end ?? w.source_start_us })
+    }
+    out
+}
+
+/// What follows every word until the next one of the same clip, given where the words are.
+fn gap_spans(words: [nz.model.speech.TimelineWord], spans: [Span]) -> Vec<Span> {
+    let out: Vec<Span> = []
+    for i in 0..words.len {
+        let from_us = spans[i].to_us
+        let follows = i + 1 < words.len && words[i + 1].clip_id == words[i].clip_id
+        let to_us = if follows { std.num.max(words[i + 1].source_start_us, from_us) } else { from_us }
+        out.push(Span { asset_id: words[i].asset_id.clone(), from_us, to_us })
+    }
+    out
+}
+
+priv fn frame_at(us: i64, frames: u64) -> u64 {
+    if us <= 0 { return 0 }
+    let whole = (us / 1000000).to_u64() * SAMPLE_RATE.to_u64()
+    std.num.min(whole + ((us % 1000000) * SAMPLE_RATE / 1000000).to_u64(), frames)
+}
+
+/// The sound of a stretch in the samples of its whole file.
+fn energy_of<S: nz.engine.audio.Sound>(sound: S, from_us: i64, to_us: i64) -> nz.analysis.Energy {
+    let frames = sound.count() / nz.model.CHANNELS
+    let from = frame_at(from_us, frames)
+    let to = std.num.max(frame_at(to_us, frames), from)
+    let sum = 0.0
+    for i in from * nz.model.CHANNELS..to * nz.model.CHANNELS {
+        let s = sound.at(i).to_f64()
+        sum += s * s
+    }
+    nz.analysis.Energy { sum, samples: (to - from) * nz.model.CHANNELS }
+}
+
+/// What to do for a file whose sound is not prepared.
+@derive(Copy, Eq) enum Unprepared { Refuse, Skip, Prepare }
+
+/// The share of the progress preparing a file's sound takes; measuring it takes the rest.
+priv const PREPARING_SHARE: f32 = 0.95
+priv const WORDS_BETWEEN_STOP_CHECKS: u64 = 256
+
+/// Makes the cache of a file's sound, which takes `share` of the work on top of what is `done`.
+priv fn prepare(
+    asset: nz.model.Asset, cache: str, done: f32, share: f32, cancelled: () -> bool, progress: (f32) -> (),
+) needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let _ = nz.engine.audio.ensure_pcm(cache, asset, { p =>
+        if cancelled() { fail nz.analysis.audio.cancelled_error() }
+        progress(done + share * p)
+    }) catch { e => fail e.within("Preparing the sound of ${asset.path}") }
+}
+
+/// The sound of every stretch, file by file.
+fn measure(
+    project: nz.model.Project,
+    spans: [Span],
+    cache: str,
+    unprepared: Unprepared,
+    cancelled: () -> bool,
+    progress: (f32) -> (),
+) -> Vec<nz.analysis.Energy> needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let out: Vec<nz.analysis.Energy> = Vec.filled<nz.analysis.Energy>(spans.len(), nz.analysis.Energy {})
+    let of_asset: std.BTreeMap<str, Vec<u64>> = std.BTreeMap.new<str, Vec<u64>>()
+    for i in 0..spans.len() {
+        let list = of_asset.remove(spans[i].asset_id) ?? []
+        list.push(i)
+        of_asset.insert(spans[i].asset_id.clone(), list)
+    }
+    let total = std.num.max(spans.len(), 1).to_f32()
+    let measured: u64 = 0
+    for (asset_id, own) in of_asset.entries_cloned() {
+        let count = own.len().to_f32()
+        let before = measured.to_f32()
+        measured += own.len()
+        let .Some(asset) = project.asset(asset_id) else { continue }
+        let measuring_from: f32 = 0.0
+        if !nz.engine.files.exists(nz.engine.audio.pcm_path(cache, asset)) {
+            if unprepared == .Skip { continue }
+            if unprepared == .Refuse {
+                fail nz.engine.Error.new(
+                    "AUDIO_NOT_READY: the sound of ${asset.name} is still being prepared; try again in a moment",
+                )
+            }
+            if !nz.engine.files.is_file(asset.path) { fail nz.engine.Error.new("MEDIA_MISSING: ${asset.path}") }
+            prepare(asset, cache, before / total, count * PREPARING_SHARE / total, { => cancelled() }, { p => progress(p) })?
+            measuring_from = PREPARING_SHARE
+        }
+        let pcm = nz.analysis.audio.open_made(asset, cache)?
+        defer nz.engine.audio.Pcm.close(move pcm)
+        for k in 0..own.len() {
+            if k % WORDS_BETWEEN_STOP_CHECKS == 0 {
+                if cancelled() { fail nz.analysis.audio.cancelled_error() }
+                progress((before + count * (measuring_from + (1.0 - measuring_from) * k.to_f32() / count)) / total)
+            }
+            out[own[k]] = energy_of(pcm.samples(), spans[own[k]].from_us, spans[own[k]].to_us)
+        }
+        progress((before + count) / total)
+    }
+    out
+}
+
+priv fn exclaims(word: nz.model.speech.TimelineWord) -> bool { nz.unicode.trim_end(word.text).ends_with("!") }
+
+fn level_of(sum: f64, samples: u64) -> Option<f64> {
+    if samples == 0 { return .None }
+    .Some(10.0 * std.f64.log10(std.f64.max(sum / samples.to_f64(), 1e-12)))
+}
+
+/// The lower one of the two in the middle.
+fn median_of(levels: [f64]) -> Option<f64> {
+    if levels.len == 0 { return .None }
+    let sorted = levels.to_vec()
+    sorted.sort_by { (a: f64, b: f64) -> Ordering => if a < b { .Less } else if a > b { .Greater } else { .Equal } }
+    .Some(sorted[(sorted.len() - 1) / 2])
+}
+
+/// How much louder than the median, from 0 to 1.
+priv fn louder(level: Option<f64>, median: Option<f64>) -> f64 {
+    match (level, median) {
+        (.Some(l), .Some(m)) => std.f64.clamp((l - m) / FULL_LOUDNESS_DB, 0.0, 1.0),
+        _ => 0.0,
+    }
+}
+
+/// In whole hundredths, so a result does not hang on the last bits of a float.
+priv fn hundredths(x: f64) -> i64 { std.f64.round(x * 100.0).to_i64() }
+
+@overflow(wrap)
+priv fn fits(words: [nz.model.speech.TimelineWord], from: u64, to: u64) -> bool {
+    let length = words[to].end_us - words[from].start_us
+    let said: u64 = 0
+    for w in words[from..to + 1] { if nz.analysis.phrasing.any_char(w.text, nz.unicode.char.is_alphanumeric) { said += 1 } }
+    length >= MIN_SENTENCE_US && length <= MAX_SENTENCE_US && said >= MIN_WORDS
+}
+
+@overflow(wrap)
+priv fn apart(a: nz.analysis.Zoom, b: nz.analysis.Zoom, spacing_us: i64) -> bool {
+    a.start_us - b.end_us >= spacing_us || b.start_us - a.end_us >= spacing_us
+}
+
+/// Picks the punch-ins from the words, the sound of each and the timeline's length, as often and as far as `punch` says
+/// when it is given. Asked for more punch-ins than stand out, it takes the louder sentences too.
+@overflow(wrap)
+fn select_paced(
+    words: [nz.model.speech.TimelineWord], energy: [nz.analysis.Energy], timeline_us: i64, punch: Option<nz.analysis.Punch>,
+) -> Vec<nz.analysis.Zoom> {
+    let per_zoom_us = TIMELINE_PER_ZOOM_US
+    let spacing_us = MIN_SPACING_US
+    let parts = sentences(words)
+    if punch is .Some(p) {
+        per_zoom_us = (60e6 / std.f64.max(p.per_minute, 0.1)).to_i64()
+        spacing_us = std.num.min(MIN_SPACING_US, per_zoom_us / 2)
+        let longest = std.num.clamp(per_zoom_us * 3 / 5, 2 * MIN_SENTENCE_US, MAX_SENTENCE_US)
+        let shorter: Vec<(u64, u64)> = []
+        for (first, last) in parts { push_phrases(words, first, last, longest, mut shorter) }
+        parts = move shorter
+    }
+    let min_score = if per_zoom_us < TIMELINE_PER_ZOOM_US { 0 } else { MIN_SCORE }
+    let levels: Vec<Option<f64>> = []
+    let known: Vec<f64> = []
+    for (from, to) in parts {
+        let sum = 0.0
+        let samples: u64 = 0
+        for e in energy[from..to + 1] {
+            sum += e.sum
+            samples += e.samples
+        }
+        let level = level_of(sum, samples)
+        if level is .Some(l) { known.push(l) }
+        levels.push(level)
+    }
+    let median = median_of(known)
+    let candidates: Vec<nz.analysis.Zoom> = []
+    let hook = true
+    for k in 0..parts.len() {
+        let (from, to) = parts[k]
+        if !fits(words, from, to) { continue }
+        let share = LOUDNESS_WEIGHT * louder(levels[k], median) + (if exclaims(words[to]) { EXCLAMATION_WEIGHT } else { 0.0 }) +
+            (if hook { HOOK_WEIGHT } else { 0.0 })
+        hook = false
+        let score = hundredths(share)
+        if score < min_score { continue }
+        let scale = if punch is .Some(p) {
+            hundredths(std.f64.clamp(p.scale, 1.05, 1.6))
+        } else {
+            (MIN_SCALE + (MAX_SCALE - MIN_SCALE) * score / 100 + 50) / 100
+        }
+        let text = ""
+        for i in from..=to {
+            if i > from { text.push(" ") }
+            text.push(nz.unicode.trim(words[i].text))
+        }
+        candidates.push(nz.analysis.Zoom {
+            from,
+            to,
+            start_us: words[from].start_us,
+            end_us: words[to].end_us,
+            text,
+            score: score.to_f64() / 100.0,
+            scale: scale.to_f64() / 100.0,
+        })
+    }
+    candidates.sort_by { (a: nz.analysis.Zoom, b: nz.analysis.Zoom) -> Ordering =>
+        if a.score != b.score {
+            if a.score > b.score { .Less } else { .Greater }
+        } else {
+            std.Ord.cmp(a.start_us, b.start_us)
+        }
+    }
+    let most = std.num.max((timeline_us + per_zoom_us / 2) / std.num.max(per_zoom_us, 1), 1).to_u64()
+    let picked: Vec<nz.analysis.Zoom> = []
+    for zoom in move candidates {
+        if picked.len() == most { break }
+        let free = true
+        for other in picked { if !apart(zoom, other, spacing_us) { free = false } }
+        if free { picked.push(zoom) }
+    }
+    picked.sort_by_key { zoom => zoom.start_us }
+    picked
+}
+
+/// Whether the word is a number. "GPT-6" is a name.
+priv fn is_number(language: nz.analysis.Language, text: str) -> bool {
+    let word = nz.unicode.trim_start_matches(text, nz.analysis.phrasing.is_mark)
+    nz.analysis.phrasing.first_char(word) is .Some(c) && nz.analysis.phrasing.is_digit(c) || language.is_number(text)
+}
+
+priv fn text_of(word: nz.model.speech.TimelineWord) -> view str from { word } { word.text }
+
+/// What `nz.analysis.key_words` answers.
+@overflow(wrap)
+fn key_words(words: [nz.model.speech.TimelineWord], energy: [nz.analysis.Energy]) -> Vec<bool> {
+    let texts: Vec<view str> = []
+    for i in 0..words.len { texts.push(text_of(words[i])) }
+    let language = nz.analysis.Language.of(texts)
+    let numbers: Vec<bool> = []
+    let known: Vec<f64> = []
+    for i in 0..words.len {
+        numbers.push(is_number(language, texts[i]))
+        if i < energy.len && !language.is_weak(texts[i]) && level_of(energy[i].sum, energy[i].samples) is .Some(l) {
+            known.push(l)
+        }
+    }
+    let median = median_of(known)
+    let whole: Vec<Option<(u64, u64)>> = Vec.filled<Option<(u64, u64)>>(words.len, .None)
+    let named = whole.clone()
+    for (first, last) in names(words, language) { named[first] = .Some((first, last)) }
+    for (first, last) in nz.analysis.phrasing.number_ranges(language, texts) {
+        for i in first..=last { whole[i] = .Some((first, last)) }
+    }
+    let exclaimed: Vec<bool> = Vec.filled<bool>(words.len, false)
+    for (from, to) in sentences(words) { if exclaims(words[to]) { for i in from..=to { exclaimed[i] = true } } }
+    let scored: Vec<(i64, u64)> = []
+    for i in 0..std.num.min(words.len, energy.len) {
+        if numbers[i] {
+            let loud = LOUDNESS_WEIGHT * louder(level_of(energy[i].sum, energy[i].samples), median)
+            scored.push((hundredths(NUMBER_WEIGHT + loud + (if exclaimed[i] { EXCLAMATION_WEIGHT } else { 0.0 })), i))
+        } else if named[i] is .Some(_) {
+            scored.push((0, i))
+        }
+    }
+    scored.sort_by_key { s => (0 - s.0, s.1) }
+    let key: Vec<bool> = Vec.filled<bool>(words.len, false)
+    let picked: Vec<u64> = []
+    let said: Set<str> = Set.new<str>()
+    for (_, i) in scored {
+        let free = true
+        for other in picked {
+            let spacing = if numbers[i] && numbers[other] { MIN_NUMBER_SPACING_US } else { MIN_KEY_SPACING_US }
+            if std.num.max(words[i].start_us - words[other].start_us, words[other].start_us - words[i].start_us) < spacing {
+                free = false
+            }
+        }
+        if !free { continue }
+        let (first, last) = whole[i] ?? (named[i] ?? whole_number(texts, i))
+        if numbers[i] || said.insert(written(language, texts[first..last + 1])) {
+            picked.push(i)
+            for k in first..=last { key[k] = true }
+        }
+    }
+    key
+}
+
+/// The words from the first that says something, so two mentions of a name are told to be the same.
+priv fn written(language: nz.analysis.Language, texts: [view str]) -> str {
+    let out = ""
+    let begun = false
+    for text in texts {
+        if !begun && language.is_weak(text) { continue }
+        begun = true
+        let word = nz.analysis.phrasing.core(text)
+        out.push("${word.len}:$word")
+    }
+    out
+}
+
+priv fn digits(text: str) -> bool {
+    !text.is_empty() && !nz.analysis.phrasing.any_char(text, { c => !nz.analysis.phrasing.is_digit(c) })
+}
+
+priv fn bare(text: str) -> view str from { text } {
+    nz.unicode.trim_end_matches(nz.unicode.trim(text), nz.analysis.phrasing.is_stop)
+}
+
+priv fn goes_on(text: str) -> bool {
+    let word = nz.unicode.trim(text)
+    digits(word) && word.len <= 3
+}
+
+priv fn thousands(texts: [view str], i: u64) -> bool {
+    if i >= texts.len { return false }
+    let word = bare(texts[i])
+    digits(word) && word.len == 3
+}
+
+priv fn is_decimal(text: str) -> bool {
+    let from: u64 = 0
+    while std.text.find_byte_from(text, from, { b => b == ',' || b == '.' }) is .Some(at) {
+        if !digits(text[from..at]) { return false }
+        from = at + 1
+    }
+    digits(text[from..])
+}
+
+priv fn is_unit(text: str) -> bool {
+    text == "%" || text == "Kč" || text == "€" || text == "$$" || text == "£" || text == "°C" || text == "°F"
+}
+
+/// The words around `i` that write one number with it, in thousands and with its unit's sign: "41 115 Kč", "20 %".
+priv fn whole_number(texts: [view str], i: u64) -> (u64, u64) {
+    let first = i
+    let last = i
+    while first > 0 && goes_on(texts[first - 1]) && thousands(texts, first) { first -= 1 }
+    while goes_on(texts[last]) && thousands(texts, last + 1) { last += 1 }
+    if last + 1 < texts.len && is_decimal(nz.unicode.trim(texts[last])) && is_unit(bare(texts[last + 1])) { last += 1 }
+    (first, last)
+}
+
+priv fn opens_quote(text: str) -> bool {
+    nz.analysis.phrasing.first_char(nz.unicode.trim_start(text)) is .Some(c) &&
+        c is '"' | '„' | '“' | '”' | '«' | '»'
+}
+
+/// The names in `words` as inclusive ranges, "New York" whole: runs of capitals inside a sentence, only in languages known
+/// not to give one to other words there. A run right behind the first word of a sentence or a quotation may begin with
+/// that word, and one with a pause in it may be two, so both are left out.
+@overflow(wrap)
+priv fn names(words: [nz.model.speech.TimelineWord], language: nz.analysis.Language) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for (from, to) in sentences(words) {
+        let unsure = true
+        for i in from + 1..=to {
+            let before: view str = words[i - 1].text
+            let word: view str = words[i].text
+            let n = out.len()
+            let capital = language.is_capital(word)
+            let goes_on = capital && !nz.unicode.trim_end(before).ends_with(",") && n > 0 && out[n - 1].1 + 1 == i &&
+                out[n - 1].0 > from
+            let parted = words[i].clip_id != words[i - 1].clip_id ||
+                words[i].start_us - words[i - 1].end_us >= MAX_NAME_GAP_US
+            let starts = nz.analysis.phrasing.ends_sentence(before) || nz.unicode.trim_end(before).ends_with(":") ||
+                opens_quote(word)
+            if parted || starts {
+                if goes_on { out.truncate(n - 1) }
+                unsure = true
+            } else if !capital {
+                unsure = false
+            } else if goes_on {
+                out[n - 1].1 = i
+            } else if !unsure {
+                out.push((i, i))
+            }
+        }
+    }
+    let kept: Vec<(u64, u64)> = []
+    for (first, last) in out {
+        let end = last + 1
+        while end > first && language.is_weak(words[end - 1].text) { end -= 1 }
+        if end > first { kept.push((first, end - 1)) }
+    }
+    kept
+}
+
+/// Inclusive word ranges of sentences. They end at . ! ? …, at a pause of `SENTENCE_GAP_US` and where the timeline moves
+/// to another file.
+@overflow(wrap)
+priv fn sentences(words: [nz.model.speech.TimelineWord]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    for i in 0..words.len {
+        let text = nz.unicode.trim_end(words[i].text)
+        if text.ends_with(".") || text.ends_with("!") || text.ends_with("?") || text.ends_with("…") || i + 1 == words.len ||
+            words[i + 1].start_us - words[i].end_us >= SENTENCE_GAP_US || words[i + 1].asset_id != words[i].asset_id
+        {
+            out.push((from, i))
+            from = i + 1
+        }
+    }
+    out
+}
+
+/// Adds a sentence in phrases no longer than `longest`, each ending at the widest gap between words in its second half.
+@overflow(wrap)
+priv fn push_phrases(
+    words: [nz.model.speech.TimelineWord], first: u64, last: u64, longest: i64, mut out: Vec<(u64, u64)>,
+) {
+    let from = first
+    while from <= last {
+        let to = from
+        while to < last && words[to + 1].end_us - words[from].start_us <= longest { to += 1 }
+        if to < last {
+            let widest = from + (to - from) / 2
+            for k in widest..=to {
+                let gap = words[k + 1].start_us - words[k].end_us
+                if gap >= words[widest + 1].start_us - words[widest].end_us { widest = k }
+            }
+            to = widest
+        }
+        out.push((from, to))
+        from = to + 1
+    }
+}

@@ -1,0 +1,282 @@
+namespace nz.ui.kit
+
+/// A section that folds to its title and what is set in it: the summary is `fg` while something is `set`, else muted.
+pub struct Fold<M> { pub open: bool, pub toggle: M, pub summary: Vec<str>, pub set: bool = false }
+
+fn Ui.summary<M: std.Storable + std.Clone>(mut u: Ui<M>, items: Vec<str>, look: Type, room: f32) {
+    if items.len() == 0 { return }
+    if items.len() == 1 { u.label(items[0], Type { fit: .Cut, ..look }); return }
+    let out = ""
+    for i in 0..items.len() {
+        let next = if i == 0 { items[i].clone() } else { "$out, ${items[i]}" }
+        if i > 0 && room > 0.0 && u.width_of(next, look) > room { break }
+        out = move next
+    }
+    u.label(out, look)
+}
+
+/// A quiet box with its title over the controls: `Section`. An empty title leaves the box alone.
+@inline
+pub fn Ui.section<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: str, body: |mut Ui<M>| -> ()) {
+    let g = u.open_section(key, title, "", .None)
+    if u.goes_in() { body(mut u) }
+    u.shut(move g)
+}
+
+/// The same with a muted word after its title, such as Experimental.
+@inline
+pub fn Ui.tagged_section<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: str, tag: str, body: |mut Ui<M>| -> ()) {
+    let g = u.open_section(key, "", "", .Some(true))
+    if u.goes_in() {
+        u.row("head", w: .Fill, h: .Px(16.25), gap: 6.0, align: .Center) { mut u =>
+            u.label(title, weight: .Semibold, heading: true)
+            u.label(tag, size: 11.0, ink: MUTED)
+        }
+        body(mut u)
+    }
+    u.shut(move g)
+}
+
+/// The same with small buttons or a short text at the right end of its title row, such as a reset.
+@inline
+pub fn Ui.section_with<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: str, actions: |mut Ui<M>| -> (), body: |mut Ui<M>| -> ()) {
+    let g = u.open_section(key, "", "", .Some(true), 4.0)
+    if u.goes_in() {
+        u.row("head", w: .Fill, h: .Px(16.25), gap: 8.0, align: .Center) { mut u =>
+            u.label(title, weight: .Semibold, heading: true, fit: .Cut)
+            u.row("actions", align: .Center, gap: 2.0) { mut u => actions(mut u) }
+        }
+        u.row("inside", w: .Fill, pad: Edges { right: 4.0 }) { mut u => u.col("body", w: .Fill, gap: 12.0) { mut u => body(mut u) } }
+    }
+    u.shut(move g)
+}
+
+/// A section that folds. `actions` stand before the chevron while it is open, such as a reset; `tag` is a muted word after
+/// the title, such as Experimental.
+@inline
+pub fn Ui.fold_section<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: str, fold: Fold<M>, tag: str, actions: |mut Ui<M>| -> (), body: |mut Ui<M>| -> ()) {
+    let g = u.open_section(key, "", "", .Some(fold.open))
+    if u.goes_in() {
+        u.row("head", w: .Fill, h: .Px(16.0), gap: 8.0, align: .Center) { mut u =>
+            u.fold_head("fold", title, tag, fold)
+            if fold.open {
+                u.row("actions", align: .Center, gap: 2.0) { mut u =>
+                    actions(mut u)
+                    u.row("fold-sign", w: .Px(20.0), h: .Px(16.0), justify: .End, align: .Center, cursor: .Pointer, pad: Edges { right: 1.0 }) { mut u =>
+                        u.v.on_click(.Say { msg: fold.toggle.clone() })
+                        u.icon(nz.ui.icons.CHEVRON_DOWN, size: 14.0, ink: MUTED)
+                    }
+                }
+            }
+        }
+        if fold.open { u.col("body", w: .Fill, gap: 12.0) { mut u => body(mut u) } }
+    }
+    u.shut(move g)
+}
+
+fn Ui.open_section<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: str, tag: str, folds: Option<bool>, over: f32 = 0.0) -> ui.Group {
+    let (top, bottom): (f32, f32) = if folds == .Some(false) { (11.0, 11.0) } else if title != "" || folds is .Some(_) { (11.0, 13.0) } else { (13.0, 13.0) }
+    let g = u.open(.Col, key, Lay { w: .Fill, gap: 12.0, radius: 10.0, fill: white(0.025), line: white(0.04), pad: Edges { top, right: 13.0 - over, bottom, left: 13.0 } })
+    let ix = u.places.len() - 1
+    u.places[ix].section = u.places[ix].id
+    if title != "" { u.label(title, weight: .Semibold, heading: true) }
+    g
+}
+
+fn Ui.fold_head<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: str, tag: str, fold: Fold<M>) {
+    let s = u.stand(key, false)
+    let how = Hit<M> { value: if fold.open { "expanded" } else { "collapsed" }, on: .None, ring: -4.0, ring_radius: .Some(0.0) }
+    let (g, row) = u.open_control(key, title, Lay { w: .Fill, h: .Px(16.0), gap: 6.0, align: .Center }, Stand { focused: false, ..s }, move how, .Say { msg: fold.toggle.clone() })
+    if s.over || s.focused { u.plate(6.0, 6.0, 6.0, if s.over { white(0.04) } else { CLEAR }, s.focused) }
+    u.words(title, Type { weight: .Semibold })
+    if tag != "" { u.label(tag, size: 11.0, ink: MUTED) }
+    if !fold.open {
+        let known = u.mem.rects.lookup(u.place().id.bits)
+        let room = if known is .Some(r) { r.w - u.width_of(title, Type { weight: .Semibold }) - 40.0 } else { 0.0 }
+        let _ = u.rect_of(u.place().id)
+        u.summary(fold.summary, Type { size: 12.0, tabular: true, ink: if fold.set { FG } else { MUTED } }, room)
+        if fold.summary.len() != 1 { u.space() }
+        u.icon(nz.ui.icons.CHEVRON_RIGHT, size: 14.0, ink: MUTED)
+    }
+    u.shut_control(move g, move row)
+}
+
+fn Ui.plate<M: std.Storable + std.Clone>(mut u: Ui<M>, x: f32, y: f32, radius: f32, ink: Ink, focused: bool) {
+    let .Some(r) = u.rect_of(u.place().id) else { return }
+    let p = u.place()
+    let at = ui.Rect.new(-x, -y, r.w + x * 2.0, r.h + y * 2.0)
+    if ink.a > 0.0 { let _ = u.v.paint_rect(ui.PaintRect { at, fill: u.shown(ink.over(p.ground), p.ground).color(), radius }) }
+    if focused { let _ = u.v.paint_rect(ui.PaintRect { at: at.inset(-3.0), fill: ui.Color.clear(), radius: radius + 3.0, border_w: 2.0, border_color: ACCENT.color() }) }
+}
+
+/// A fold inside a padded form or section, such as Export's Advanced: `Disclosure`.
+@inline
+pub fn Ui.disclosure<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: str, fold: Fold<M>, body: |mut Ui<M>| -> ()) {
+    u.col("$key-fold", w: .Fill, gap: 12.0) { mut u =>
+        u.disclosure_head(key, title, fold)
+        if fold.open { u.col("body", w: .Fill, gap: 12.0) { mut u => body(mut u) } }
+    }
+}
+
+fn Ui.disclosure_head<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, title: str, fold: Fold<M>) {
+    let s = u.stand(key, false)
+    let how = Hit<M> { value: if fold.open { "expanded" } else { "collapsed" } }
+    let (g, row) = u.open_control(key, title, Lay { w: .Fill, h: .Px(32.0), gap: 6.0, align: .Center }, Stand { focused: false, ..s }, move how, .Say { msg: fold.toggle.clone() })
+    if s.over || s.focused { u.plate(8.0, 0.0, 6.0, if s.over { white(0.05) } else { CLEAR }, s.focused) }
+    u.icon(if fold.open { nz.ui.icons.CHEVRON_DOWN } else { nz.ui.icons.CHEVRON_RIGHT }, size: 14.0, ink: MUTED)
+    u.words(title, Type { weight: .Semibold })
+    if !fold.open { u.summary(fold.summary, Type { size: 12.0, ink: if fold.set { FG } else { MUTED } }, 0.0) }
+    u.shut_control(move g, move row)
+}
+
+/// A warning across a form: `Notice`. `body` stands under its text, such as the checkbox that allows replacing a file.
+@inline
+pub fn Ui.notice<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, text: str, body: |mut Ui<M>| -> ()) {
+    u.row(key, w: .Fill, gap: 8.0, radius: 10.0, fill: WARN.fade(0.1), line: WARN.fade(0.28), pad: Edges { top: 12.0, right: 13.0, bottom: 13.0, left: 13.0 }) { mut u =>
+        u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 16.0, ink: WARN)
+        u.col("words", w: .Fill, gap: 10.0, pad: Edges { top: 1.0 }) { mut u =>
+            u.label(text, size: 12.0, weight: .Medium, line: 15.0, ink: WARN_FG, fit: .Wrap)
+            body(mut u)
+        }
+    }
+}
+
+/// How far work is, from 0 to 1: `ProgressBar`. At 0 a piece runs along it, for work that has not said yet.
+pub fn Ui.progress<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, name: str, value: f64, h: f32 = 6.0) {
+    let known = value > 0.0
+    let id = u.child_id(key)
+    let w = if u.rect_of(id) is .Some(r) { r.w } else { 0.0 }
+    let g = u.open(.Stack, key, Lay { w: .Fill, h: .Px(h), radius: ROUND, fill: white(0.1), clip: true })
+    let ground = u.place().ground
+    if w > 0.0 {
+        if known { let share = u.filled(value); u.mark(0.0, 0.0, w * share, h, h * 0.5, ACCENT, ground) }
+        else if u.mem.still { u.striped(w, h) }
+        else { u.mark((u.sweep() * 4.0 - 1.0) * w / 3.0, 0.0, w / 3.0, h, h * 0.5, ACCENT, ground) }
+    }
+    u.shut(move g)
+    let percent = if known { "${std.f64.round(value * 100.0).to_i64()}%" } else { "working" }
+    u.named(id, name, .Progress)
+    u.v.describe(0u8, percent)
+    if u.mem.recording && !u.v.is_probe {
+        for s in mut u.frame.seen { if s.id == id { s.role = .Progress; s.name = name.clone(); s.value = percent.clone() } }
+    }
+}
+
+/// How much of a bar is filled on its way to `value`.
+fn Ui.filled<M: std.Storable + std.Clone>(mut u: Ui<M>, value: f64) -> f32 { u.eased("filled", std.num.min<f64>(std.num.max<f64>(0.02, value), 1.0).to_f32(), FILL) }
+
+/// How far along the piece is that runs through a bar whose work has not said how far it is: `indeterminate`.
+fn Ui.sweep<M: std.Storable + std.Clone>(mut u: Ui<M>) -> f32 {
+    u.keep_moving()
+    bend((u.mem.at_ns % 1_200_000_000).to_f32() / 1_200_000_000.0, 0.42, 0.0, 0.58, 1.0)
+}
+
+/// The same with less motion, where a piece that stands still would read as a third done: a whole bar of stripes.
+fn Ui.striped<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32) {
+    let ground = u.place().ground
+    u.mark(0.0, 0.0, w, h, h * 0.5, ACCENT.fade(0.35), ground)
+    let step: f32 = 8.0 * 1.41421356
+    let stripes: Vec<(f32, f32, f32, f32, f32, f32)> = []
+    let x = -h
+    while x < w {
+        let (a, b, c, d) = ((x + h, 0.0f32), (x + h + step * 0.5, 0.0f32), (x + step * 0.5, h), (x, h))
+        stripes.push((a.0, a.1, b.0, b.1, c.0, c.1))
+        stripes.push((a.0, a.1, c.0, c.1, d.0, d.1))
+        x += step
+    }
+    u.triangles(stripes, ACCENT)
+}
+
+pub struct TileSpec<M> {
+    /// The canvas's shape, width by height, for a picture of the project; without it the whole box is 4:3.
+    pub ratio: Option<f32> = .None
+    /// A 36 px drawing over its label instead.
+    pub short: bool = false
+    pub off: Option<str> = .None
+    pub tip: str = ""
+    /// The selected check sits in the top left corner.
+    pub check_left: bool = false
+    /// An item of a menu rather than a toggle.
+    pub item: bool = false
+    /// Its label stands in the middle and its check is smaller, as a caption style's.
+    pub centred: bool = false
+    /// What the pointer or the keyboard on it sends, and what either sends as it leaves.
+    pub look: Option<M> = .None
+    pub left: Option<M> = .None
+    pub keys: Vec<Key<M>> = []
+}
+
+/// A preset: a preview on top, its label below, a check while it is the one: `PresetTile`. `w` is its width, from
+/// `Ui.columns`; `body` draws the preview in a box 2 px
+/// narrower, for the line around it, and as tall as the ratio says, and `Ui.pointed` says when to play it.
+@inline
+pub fn Ui.tile<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, label: str, on: bool, w: f32, move msg: M, move spec: TileSpec<M>, body: |mut Ui<M>| -> ()) {
+    let TileSpec { ratio, short, off, tip, check_left, item, centred, look, left, keys } = move spec
+    let why = either(u.locked_by(), off)
+    let dead = why is .Some(_)
+    let h = if short { 36.0 } else if ratio is .Some(r) { half((w - 2.0) / r) + 2.0 } else { half(w * 0.75) }
+    let s = u.stand(key, dead)
+    let how = Hit<M> { role: if item { .MenuItem } else { .Button }, off: why, on: .Some(on), tip: if tip == "" { label.clone() } else { move tip }, keys: move keys, size: .Some((w, h + 6.0 + 13.75)), axis: .Col, ring: if item { 3.0 } else { 1.0 }, ring_radius: .Some(10.0), focused: look.clone(), pointed: look, left }
+    u.dimmed(dead)
+    let (g, inner) = u.open_control(key, label, Lay { w: .Px(w), h: .Px(h + 6.0 + 13.75), gap: 6.0 }, s, move how, .Say { msg: move msg })
+    if on { let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(-1.0, -1.0, w + 2.0, h + 2.0), fill: ui.Color.clear(), radius: 11.0, border_w: 1.0, border_color: u.shown(ACCENT, u.place().ground).color() }) }
+    let edge = if on { ACCENT } else if s.over { white(0.3) } else { white(0.08) }
+    u.stack("picture", w: .Px(w), h: .Px(h), radius: 10.0, fill: if short { white(0.06) } else { BG }, clip: true) { mut u =>
+        u.shape("edge", w: .Fill, h: .Fill, radius: 10.0, line: edge)
+        u.at("in", 1.0, 1.0) { mut u => u.stack("in", w: .Px(w - 2.0), h: .Px(h - 2.0), radius: 9.0, clip: true) { mut u => body(mut u) } }
+        if on {
+            let d: f32 = if centred { 14.0 } else { 16.0 }
+            u.at("check", if check_left { 5.0 } else { w - 5.0 - d }, 5.0) { mut u =>
+                u.stack("badge", w: .Px(d), h: .Px(d), radius: ROUND, fill: ACCENT_STRONG, shadow: Shadow { dy: 1.0, blur: 2.0, a: 0.5 }) { mut u => u.strokes((d - d * 0.69) * 0.5, d * 0.69, 3.0, white(1.0), [(20.0, 6.0, 9.0, 17.0), (9.0, 17.0, 4.0, 12.0)]) }
+            }
+        }
+    }
+    u.words(label, Type { size: 11.0, weight: if on { .Medium } else { .Regular }, ink: if on { FG } else { MUTED }, fit: .Cut, side: if centred { .Center } else { .Left } })
+    u.shut_control(move g, move inner)
+    u.undim(dead)
+}
+
+/// How many columns of at least `least` px fit in `room` px with `gap` between, and how wide each is:
+/// `grid-cols-[repeat(auto-fill,minmax(least,1fr))]`.
+pub fn columns(room: f32, least: f32, gap: f32) -> (u64, f32) {
+    let n = std.num.max<u64>(1, ((room + gap) / (least + gap)).to_u64())
+    (n, (room - gap * (n.to_f32() - 1.0)) / n.to_f32())
+}
+
+/// The width a container had in the last frame, 0 in its first: for a grid of tiles or a row that gives way when narrow.
+/// The frame is drawn again when it changes.
+pub fn Ui.room<M: std.Storable + std.Clone>(mut u: Ui<M>) -> f32 { if u.rect_of(u.place().id) is .Some(r) { r.w } else { 0.0 } }
+
+/// The height a container had in the last frame, 0 in its first, for something in it that has to be told how tall it is.
+pub fn Ui.tall<M: std.Storable + std.Clone>(mut u: Ui<M>) -> f32 { if u.rect_of(u.place().id) is .Some(r) { r.h } else { 0.0 } }
+
+/// Keys of the tiles of a grid, so a long grid is one stop for Tab: arrows move, up and down by a row, Home and End to the ends.
+/// `ids` are the keys of all its tiles, which are children of this container; `chosen` or the first takes Tab.
+pub fn Ui.grid_keys<M: std.Storable + std.Clone>(u: Ui<M>, ids: Vec<str>, at: u64, per_row: u64) -> Vec<Key<M>> {
+    let out: Vec<Key<M>> = []
+    let n = ids.len()
+    if n == 0 { return out }
+    for (key, to) in [(ui.KeyIn.Left, if at > 0 { at - 1 } else { 0 }), (.Right, std.num.min<u64>(at + 1, n - 1)), (.Up, if at >= per_row { at - per_row } else { 0 }), (.Down, std.num.min<u64>(at + per_row, n - 1)), (.Home, 0), (.End, n - 1)] {
+        out.push(Key<M> { key, act: .Own { own: .Focus { id: u.child_id(ids[to]).child("hit") } } })
+    }
+    out
+}
+
+/// The place of a control some containers down from here, by their keys and its own, for `Ui.moves`.
+pub fn Ui.id_in<M: std.Storable + std.Clone>(u: Ui<M>, keys: Vec<str>) -> ui.Id {
+    let id = u.v.scope_id()
+    for k in keys { id = id.child(k) }
+    id.child("hit")
+}
+
+/// The arrow keys, Home and End of a grid whose tiles each hold several controls: `all` are the same control of every tile
+/// (`Ui.id_in`), this one the `at`th. Each stays a stop for Tab.
+pub fn Ui.moves<M: std.Storable + std.Clone>(u: Ui<M>, all: Vec<ui.Id>, at: u64, per_row: u64) -> Vec<Key<M>> {
+    let out: Vec<Key<M>> = []
+    let n = all.len()
+    if n == 0 { return out }
+    for (key, to) in [(ui.KeyIn.Left, if at > 0 { at - 1 } else { 0 }), (.Right, std.num.min<u64>(at + 1, n - 1)), (.Up, if at >= per_row { at - per_row } else { 0 }), (.Down, std.num.min<u64>(at + per_row, n - 1)), (.Home, 0), (.End, n - 1)] {
+        out.push(Key<M> { key, act: .Own { own: .Focus { id: all[to] } } })
+    }
+    out
+}

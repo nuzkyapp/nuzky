@@ -1,0 +1,31 @@
+namespace nz.preview
+
+@repr(transparent) @derive(Copy) struct SoundHandle { priv raw: u64 }
+@repr(transparent) @derive(Copy) struct MicHandle { priv raw: u64 }
+
+/// What a device plays or records at.
+@repr(C) @derive(Copy) struct DeviceFormat { rate: f64, channels: u32 }
+
+/// The C functions `Output.Live` and the microphone stand on. Only provided; nothing outside calls them.
+pub shareable extern service CoreAudio {
+    fn device(input: i32) -> u32 = "nz_sound_device"
+    fn name(device: u32, mut out: [u8]) -> u64 = "nz_sound_name"
+    fn format(device: u32, input: i32) -> DeviceFormat = "nz_sound_format"
+
+    fn sound_new(channels: u32, frames: u64, muted: bool) -> Option<SoundHandle> = "nz_sound_new"
+    fn sound_play(s: SoundHandle, rate: f64) -> i32 = "nz_sound_play"
+    fn sound_put(s: SoundHandle, samples: [f32]) -> u64 = "nz_sound_put"
+    fn sound_take(s: SoundHandle, mut out: [f32], at_ns: u64) = "nz_sound_take"
+    fn sound_mute(s: SoundHandle, muted: bool) = "nz_sound_mute"
+    fn sound_heard(s: SoundHandle) -> u64 = "nz_sound_heard"
+    fn sound_last(s: SoundHandle) -> u64 = "nz_sound_last"
+    fn sound_latency(s: SoundHandle) -> u64 = "nz_sound_latency"
+    fn sound_gone(s: SoundHandle) -> i32 = "nz_sound_gone"
+    fn sound_stop(s: SoundHandle) = "nz_sound_stop"
+    fn sound_close(s: SoundHandle) = "nz_sound_close"
+
+    fn mic_open(device: u32, rate: f64, channels: u32, frames: u64, mut status: i32) -> Option<MicHandle> = "nz_mic_open"
+    fn mic_take(m: MicHandle, mut out: [f32]) -> u64 = "nz_mic_take"
+    fn mic_lost(m: MicHandle) -> i32 = "nz_mic_lost"
+    fn mic_close(m: MicHandle) = "nz_mic_close"
+}

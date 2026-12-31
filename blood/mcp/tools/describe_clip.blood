@@ -1,0 +1,86 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct DescribeClip {
+    pub clip_id: Option<str>
+    pub asset_id: Option<str>
+    pub range_us: Option<Pair<i64>>
+    pub max_shots: Option<u64>
+}
+
+namespace nz.mcp.tools.describe_clip
+
+const ABOUT: str = "What one file shows, shot by shot in words, from Nuzky's scene model on this computer, when get_transcript's map says too little: the first frame of each shot is described, at most max_shots (1-16, default 6) spread over the range. clip_id describes the part of the file the clip plays, with each shot's timeline time; asset_id a file of the project, also one not on the timeline; range_us is in the file's own microseconds. Runs as a job (phases waiting_for_user, downloading_scene_model, looking, describing; a few seconds a shot): the result or the job to wait for with job action wait. Result: asset_id, clip_id, range_us, shots [{start_us, end_us, timeline_us, description}] in the file's own microseconds, timeline_us null without a clip. Descriptions are English, plain and sometimes wrong in detail (\"I can see a woman sitting on a chair holding a dog\"); look at frames with frame_sheet before relying on one. When the scene model is missing, the open Nuzky app asks the user while the job waits (phase waiting_for_user, then downloading_scene_model); keep waiting. MODEL_DECLINED means the user said not now or stopped it: do not call describe_clip or track_object again, look at frames yourself. Without the app MODEL_MISSING says what to tell the user. VISION_UNAVAILABLE as for segment_subject. Only reads."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "asset_id": {
+   "description": "Instead of clip_id: a file of get_state assets, also one not on the timeline.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "clip_id": {
+   "description": "A video or image clip of the timeline.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "max_shots": {
+   "description": "Most shots described, 1 to 16, default 6.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "range_us": {
+   "description": "Half-open range in the file's own microseconds; the part the clip shows by default.",
+   "items": {
+    "type": "integer"
+   },
+   "maxItems": 2,
+   "minItems": 2,
+   "type": [
+    "array",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+struct Work { part: nz.mcp.inputs.Part, max: u64 }
+
+fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.vision_models.ensure(at, nz.vision.models.scene(), .Scene)?
+    at.progress.set("looking", .None)
+    let times = nz.mcp.inputs.shots(w.part, w.max, { => cancel.load(.Relaxed) })?
+    let texts = nz.vision.scene.describe(w.part.asset, times, nz.analysis.models_dir(), cancel, { done => at.progress.set("describing", .Some(done)) }) catch {
+        why => fail why.to_model()
+    }
+    let shots: Vec<nz.serde.Value> = []
+    for i in 0..times.len() {
+        shots.push(nz.mcp.json.object([
+            ("start_us", nz.mcp.json.int(times[i])), ("end_us", nz.mcp.json.int(if i + 1 < times.len() { times[i + 1] } else { w.part.range.1 })),
+            ("timeline_us", w.part.timeline(times[i])), ("description", nz.mcp.json.text(texts[i])),
+        ]))
+    }
+    let result = w.part.describe()
+    nz.mcp.json.set(mut result, "shots", .List(shots))
+    result
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.DescribeClip, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let part = b.picture_part(state.project, args.clip_id, args.asset_id, args.range_us)?
+    let max = args.max_shots ?? 6
+    if max < 1 || max > 16 { fail nz.mcp.failed("INVALID_ARGUMENTS: max_shots must be 1..=16") }
+    b.check_models(nz.vision.models.scene(), .Scene)?
+    let job = b.start_work(state, "describe", .Describe(Work { part, max }))?
+    b.answer_job(job, mut turn)?
+}

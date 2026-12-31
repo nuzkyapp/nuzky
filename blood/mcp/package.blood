@@ -1,0 +1,36 @@
+/// Nuzky's tools for agents: an MCP server over standard input and output, which works on a project of its own or attaches
+/// to the open app over a local socket.
+///
+/// A tool is one file in `tools/`: `ABOUT` and `SCHEMA` are what a client is shown, `Args` what its arguments are read as
+/// and `run` what it does. `catalog.blood` lists it, `rules.blood` says what it may touch and `dispatch.blood` calls it.
+Package {
+    name: "nz.mcp"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "nz.agent", allow_ffi: true },
+        Dep { name: "nz.analysis", allow_ffi: true },
+        Dep { name: "nz.engine", allow_ffi: true },
+        Dep { name: "nz.ff", allow_ffi: true },
+        Dep { name: "nz.foreign", allow_ffi: true },
+        Dep { name: "nz.gpu", allow_ffi: true },
+        Dep { name: "nz.interchange" },
+        Dep { name: "nz.graphics", allow_ffi: true },
+        Dep { name: "nz.model", caps: [] },
+        Dep { name: "nz.serde", caps: [] },
+        Dep { name: "nz.session", allow_ffi: true },
+        Dep { name: "nz.sys", allow_ffi: true },
+        Dep { name: "nz.text", allow_ffi: true },
+        Dep { name: "nz.unicode", caps: [] },
+        Dep { name: "nz.vision", allow_ffi: true },
+    ]
+    ffi: Ffi {
+        symbols: ["nz_mcp_*"]
+        common: Link {
+            c_sources: ["native/embedded.c", "native/library.c", "native/script.c", "native/stickers.c"],
+            c_flags: ["-std=c23"],
+            include_dirs: ["vendor/include"],
+            lib_dirs: ["vendor/lib"],
+            libs: ["nzquickjs"],
+        }
+    }
+}

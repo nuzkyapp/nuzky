@@ -1,0 +1,106 @@
+/// Short forms for the JSON that tools read and answer, as `serde_json`'s `json!` and its indexing.
+namespace nz.mcp.json
+
+fn text(s: str) -> nz.serde.Value { nz.serde.Value.Text(s.clone()) }
+fn flag(b: bool) -> nz.serde.Value { nz.serde.Value.Bool(b) }
+fn count(n: u64) -> nz.serde.Value { nz.serde.Value.Unsigned(n) }
+fn int(n: i64) -> nz.serde.Value { if n >= 0 { nz.serde.Value.Unsigned(n.to_u64()) } else { nz.serde.Value.Signed(n) } }
+
+fn or_null(s: Option<str>) -> nz.serde.Value { if s is .Some(known) { text(known) } else { nz.serde.Value.Null } }
+
+fn texts(items: [str]) -> nz.serde.Value {
+    let all: Vec<nz.serde.Value> = []
+    for item in items { all.push(text(item)) }
+    nz.serde.Value.List(all)
+}
+
+fn object(move fields: Vec<(str, nz.serde.Value)>) -> nz.serde.Value {
+    let m = nz.serde.Sorted.new<nz.serde.Value>()
+    for field in move fields {
+        let (name, value) = move field
+        m.insert(name, value)
+    }
+    nz.serde.Value.Object(m)
+}
+
+/// `value[key] = held`, on an object.
+fn set(mut v: nz.serde.Value, key: str, move held: nz.serde.Value) {
+    v = match move v {
+        .Object(m) => {
+            m.insert(key.clone(), held)
+            nz.serde.Value.Object(m)
+        }
+        other => other
+    }
+}
+
+fn remove(mut v: nz.serde.Value, key: str) -> Option<nz.serde.Value> {
+    let gone: Option<nz.serde.Value> = .None
+    v = match move v {
+        .Object(m) => {
+            gone = m.remove(key)
+            nz.serde.Value.Object(m)
+        }
+        other => other
+    }
+    gone
+}
+
+/// Whether `value[key]` is there and not null.
+fn has(v: nz.serde.Value, key: str) -> bool { if v.get(key) is .Some(held) { !held.is_null() } else { false } }
+
+/// `value[key] == said`, a text.
+fn says(v: nz.serde.Value, key: str, said: str) -> bool { if v.text(key) is .Some(held) { held == said } else { false } }
+
+/// `value[key] == true`.
+fn yes(v: nz.serde.Value, key: str) -> bool { if v.get(key) is .Some(held) { held is .Bool(true) } else { false } }
+
+/// `value[key]`, null when it is not there.
+fn copy(v: nz.serde.Value, key: str) -> nz.serde.Value { if v.get(key) is .Some(held) { held.to_owned() } else { nz.serde.Value.Null } }
+
+/// What `serde_json::to_value` gives of `x`.
+fn of<T: std.Json>(x: T) -> nz.serde.Value { std.json.decode<nz.serde.Value>(std.json.encode(x)) ?? nz.serde.Value.Null }
+
+/// The JSON a file of the program holds, which is well formed.
+fn read(json: str) -> nz.serde.Value { std.json.decode<nz.serde.Value>(json) ?? nz.serde.Value.Null }
+
+/// As Rust's `{:?}` writes a text.
+fn quoted(text: str) -> str { std.text.fmt_quoted(text) }
+
+/// The words of `text` with one space between them.
+fn in_one_line(text: str) -> str {
+    let out = ""
+    for word in nz.unicode.split_whitespace(text) {
+        if !out.is_empty() { out.push(" ") }
+        out.push(word)
+    }
+    out
+}
+
+/// A whole number as `str::parse` reads it.
+fn whole_number(text: str) -> Option<u64> { try { .Some(std.num.parse_u64(text)?) } catch { std.Malformed { .. } => .None, std.Overflow { .. } => .None } }
+
+/// As serde_json writes it.
+fn encode(v: nz.serde.Value) -> str { plain_exponents(std.json.encode(v)) }
+
+/// JSON with the exponents of its large numbers as serde_json writes them, `1e38`, where Blood's own writes `1e+38`.
+fn plain_exponents(text: str) -> str {
+    if !text.contains("e+") { return text.clone() }
+    let out = ""
+    let (from, inside) = (0u64, false)
+    let i = 0u64
+    while i < text.len() {
+        let c = text.byte(i)
+        if inside {
+            if c == '\\' { i += 1 } else if c == '"' { inside = false }
+        } else if c == '"' {
+            inside = true
+        } else if c == '+' {
+            out.push(text[from..i])
+            from = i + 1
+        }
+        i += 1
+    }
+    out.push(text[from..text.len()])
+    out
+}

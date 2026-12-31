@@ -1,0 +1,91 @@
+namespace nz.interchange
+
+struct Placed {
+    track: u64
+    clip: view MediaClip
+    media: Option<view Media>
+    start: i64
+    end: i64
+    source_in_us: i64
+    timecode: i64
+    media_frames: i64
+}
+
+@overflow(wrap)
+fn Placed.duration(p: Placed) -> i64 { p.end - p.start }
+
+fn Placed.sounds(p: Placed) -> bool {
+    p.media is .Some(m) && m.channels > 0 && !m.still && p.clip.speed != 0.0 && !p.clip.still
+}
+
+fn Placed.still(p: Placed) -> bool { p.clip.still || (p.media is .Some(m) && m.still) }
+
+fn Placed.name(p: Placed) -> str {
+    if p.clip.name.is_empty() && p.media is .Some(m) { m.name.clone() } else { p.clip.name.clone() }
+}
+
+/// Where it starts in its file and how fast it plays it, as editors that hold no frame read it: a still from its
+/// start at its own pace, a frozen frame from just after the start of the frame it holds, so slowly that its whole
+/// length stays in the first half of that frame, which an editor showing the frame a time is in and one showing
+/// the nearest frame both show.
+fn Placed.timing(p: Placed, rate: nz.interchange.rate.Rate) -> (f64, f64) {
+    if p.still() { return (0.0, 1.0) }
+    if p.clip.speed > 0.0 { return (p.source_in_us.to_f64(), p.clip.speed) }
+    let own: f64 = match p.media { .Some(m) => m.fps ?? 0.0, .None => 0.0 }
+    let file = nz.interchange.rate.Rate.of(if own > 0.0 { own } else { rate.fps() })
+    let frame_us = 1e6 / file.fps()
+    let held = file.frame_at(p.source_in_us).to_f64() * frame_us
+    let length_us = p.duration().to_f64() * 1e6 / rate.fps()
+    (held + frame_us * 0.05, frame_us * 0.4 / length_us)
+}
+
+fn MediaClip.gain(c: MediaClip) -> f32 {
+    let volume = c.volume ?? 1.0
+    if volume.is_finite() { std.f32.max(volume, 0.0) } else { 1.0 }
+}
+
+fn placed(timeline: ImportedTimeline, rate: nz.interchange.rate.Rate) -> Vec<Placed> from { timeline } {
+    let out: Vec<Placed> = []
+    for track in 0..timeline.tracks.len() { place(timeline, track, rate, mut out) }
+    out
+}
+
+@overflow(wrap)
+priv fn place(timeline: ImportedTimeline, track: u64, rate: nz.interchange.rate.Rate, mut out: Vec<Placed>) {
+    let clips: Vec<view MediaClip> = []
+    for i in 0..timeline.tracks[track].clips.len() {
+        let clip: view MediaClip = timeline.tracks[track].clips[i]
+        if clip.path is .Some(_) { clips.push(clip) }
+    }
+    clips.sort_by { a, b => a.start_us.cmp(b.start_us) }
+    let free: i64 = 0
+    for i in 0..clips.len() {
+        let clip: view MediaClip = clips[i]
+        let start = std.num.max(rate.frames(clip.start_us), free)
+        let end = rate.frames(clip.end_us())
+        if end <= start { continue }
+        let media = timeline.media_of(clip)
+        let length = match media { .Some(m) => m.duration_us, .None => clip.source_out_us }
+        let still = clip.still || (media is .Some(m) && m.still)
+        let from: i64 = 0
+        if !still {
+            from = std.num.min(std.num.max(clip.source_in_us, 0), length - 1)
+            if clip.speed > 0.0 {
+                let played = (end - start).to_f64() * 1e6 / rate.fps() * clip.speed
+                let room = length.to_f64() + rate.past_end_us(clip.speed) - READ_BACK_US
+                from = std.num.min(from, (room - played).floor().to_i64())
+            }
+        }
+        free = end
+        out.push(Placed {
+            track,
+            clip,
+            media,
+            start,
+            end,
+            source_in_us: std.num.max(from, 0),
+            timecode: match media { .Some(m) => rate.frames(std.num.max(m.timecode_us, 0)), .None => 0 },
+            media_frames: std.f64.max((length.to_f64() * rate.fps() / 1e6 - 1e-6).ceil(), 0.0).to_i64(),
+        })
+    }
+}

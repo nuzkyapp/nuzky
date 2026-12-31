@@ -1,0 +1,389 @@
+/// Connect your AI: whether Claude Code, Codex and Gemini's Antigravity CLI are installed, signed in and reach Nuzky, and how to
+/// get each there. Skipped, it shows how to cut without an AI.
+namespace nz.ui.setup.ai
+
+@derive(Copy, Eq, Show) enum Phase { Writing, Checking, Connected, Failed }
+
+/// A Connect (`wrote` once Nuzky is in the agent's settings), or the check of an agent connected before.
+struct Run { phase: Phase, fresh: bool, wrote: bool = false, backups: Vec<str> = [], error: str = "", started_ms: i64, took_ms: i64 = 0 }
+
+pub struct State {
+    status: Vec<(nz.app.api.ConnectAgent, nz.app.api.AgentStatus)> = []
+    runs: Vec<(nz.app.api.ConnectAgent, Run)> = []
+    /// How many agents are still looked for.
+    looking: u64 = 0
+    error: Option<str> = .None
+    /// The agents show again although the step was skipped.
+    instead: bool = false
+    /// The guide the browser did not open, and whether its address was copied since.
+    failed: Option<(nz.app.api.ConnectAgent, str)> = .None
+    copied: bool = false
+    /// Counts the times the step showed: what was asked before is told to nobody.
+    turn: u64 = 0
+}
+
+pub enum Msg {
+    Look
+    Status { agent: nz.app.api.ConnectAgent, turn: u64 }
+    Connect { agent: nz.app.api.ConnectAgent }
+    Wrote { agent: nz.app.api.ConnectAgent, turn: u64 }
+    Verified { agent: nz.app.api.ConnectAgent, turn: u64 }
+    /// Another second passed while an agent is checked.
+    Tick
+    Guide { agent: nz.app.api.ConnectAgent }
+    CopyPage { url: str }
+    /// The command for a terminal is on the clipboard: it also lets the agent edit.
+    ByHand
+    Instead
+    OpenVideo
+    Picked
+    Opened
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SetupAi(m)) }
+
+priv const AGENTS: [nz.app.api.ConnectAgent; 3] = [.ClaudeCode, .Codex, .Antigravity]
+
+/// Gemini runs in Google's Antigravity CLI, `agy`, which is what gets installed and connected.
+priv fn name_of(a: nz.app.api.ConnectAgent) -> str { match a { .ClaudeCode => "Claude Code", .Codex => "Codex", .Antigravity => "Gemini" } }
+
+/// The official commands for macOS and Linux, and for PowerShell on Windows.
+priv fn install(a: nz.app.api.ConnectAgent) -> Vec<str> {
+    if nz.ui.system.windows() { return match a { .ClaudeCode => ["irm", "https://claude.ai/install.ps1", "| iex"], .Codex => ["npm install -g", "@openai/codex"], .Antigravity => ["irm", "https://antigravity.google", "/cli/install.ps1", "| iex"] } }
+    match a { .ClaudeCode => ["curl -fsSL", "https://claude.ai/install.sh", "| bash"], .Codex => ["curl -fsSL", "https://chatgpt.com/codex/install.sh | sh"], .Antigravity => ["curl -fsSL", "https://antigravity.google", "/cli/install.sh", "| bash"] }
+}
+
+/// Antigravity CLI cannot say whether it is signed in without going online, so it is never shown signed out.
+priv fn sign_in(a: nz.app.api.ConnectAgent) -> Vec<str> { match a { .ClaudeCode => ["claude"], .Codex => ["codex login"], .Antigravity => [] } }
+
+priv fn terminal() -> str { if nz.ui.system.mac() { "Terminal" } else if nz.ui.system.windows() { "PowerShell" } else { "a terminal" } }
+priv fn enter() -> str { if nz.ui.system.mac() { "Return" } else { "Enter" } }
+/// A terminal on Linux pastes with Ctrl+Shift+V, which someone new to it would not guess.
+priv fn paste() -> str { if nz.ui.system.mac() { "paste this" } else if nz.ui.system.windows() { "paste this (Ctrl+V)" } else { "paste this (Ctrl+Shift+V)" } }
+
+priv const EXAMPLE: str = "Cut the pauses and retakes in the video open in Nuzky, then add captions"
+
+priv fn status_of(e: nz.ui.Editor, a: nz.app.api.ConnectAgent) -> Option<view nz.app.api.AgentStatus> from { e } { for i in 0..e.screens.setup_ai.status.len() { if e.screens.setup_ai.status[i].0 == a { return .Some(e.screens.setup_ai.status[i].1) } }; .None }
+priv fn run_of(e: nz.ui.Editor, a: nz.app.api.ConnectAgent) -> Option<view Run> from { e } { for i in 0..e.screens.setup_ai.runs.len() { if e.screens.setup_ai.runs[i].0 == a { return .Some(e.screens.setup_ai.runs[i].1) } }; .None }
+priv fn phase_of(e: nz.ui.Editor, a: nz.app.api.ConnectAgent) -> Option<Phase> { if run_of(e, a) is .Some(r) { .Some(r.phase) } else { .None } }
+priv fn works(p: Option<Phase>) -> bool { p is .Some(x) && x is .Writing | .Checking }
+
+priv fn put(mut e: nz.ui.Editor, a: nz.app.api.ConnectAgent, move r: Run) { e.screens.setup_ai.runs.retain { o => o.0 != a }; e.screens.setup_ai.runs.push((a, move r)) }
+
+/// Skipped, and the agents were not asked for since.
+priv fn without(e: nz.ui.Editor) -> bool { nz.ui.setup.reached(e, .Ai) == .Some(.Skipped) && !e.screens.setup_ai.instead }
+
+/// A connected agent is checked again, also one checked before, so Connected always means it reaches Nuzky now.
+pub fn opened(mut e: nz.ui.Editor) {
+    e.screens.setup_ai = State { turn: e.screens.setup_ai.turn + 1 }
+    look(mut e)
+}
+
+priv fn look(mut e: nz.ui.Editor) {
+    e.screens.setup_ai.looking = AGENTS.len()
+    e.screens.setup_ai.error = .None
+    for agent in AGENTS { e.ask_app(.AgentStatus { agent }, me(.Status { agent, turn: e.screens.setup_ai.turn })) }
+}
+
+/// Writes Nuzky into the agent's settings, then checks that the agent reaches it.
+priv fn connect(mut e: nz.ui.Editor, agent: nz.app.api.ConnectAgent) {
+    put(mut e, agent, Run { phase: .Writing, fresh: true, started_ms: e.now_ms })
+    e.ask_app(.ConnectAgent { agent }, me(.Wrote { agent, turn: e.screens.setup_ai.turn }))
+}
+
+priv fn verify(mut e: nz.ui.Editor, agent: nz.app.api.ConnectAgent, fresh: bool, wrote: bool, backups: Vec<str>) {
+    put(mut e, agent, Run { phase: .Checking, fresh, wrote, backups: backups.clone(), started_ms: e.now_ms })
+    e.ask_app(.VerifyAgent { agent }, me(.Verified { agent, turn: e.screens.setup_ai.turn }))
+    e.cmds.after(1000, me(.Tick))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Look => look(mut e)
+        .Connect { agent } => connect(mut e, agent)
+        .Tick => { for a in AGENTS { if phase_of(e, a) is .Some(.Checking) { e.cmds.after(1000, me(.Tick)); return } } }
+        .Guide { agent } => { e.screens.setup_ai.failed = .None; e.ask_app(.OpenWebPage { page: match agent { .ClaudeCode => .ClaudeCodeSetup, .Codex => .CodexSetup, .Antigravity => .AntigravitySetup } }, me(.Guide { agent })) }
+        .CopyPage { url } => { e.cmds.copy_text(url); e.screens.setup_ai.copied = true }
+        .ByHand => e.ask_app(.SetAgentAccess { on: true, at_launch: true }, me(.ByHand))
+        .Instead => { e.screens.setup_ai.instead = true; look(mut e) }
+        .OpenVideo => e.ask_app(.PickFiles { title: .None, name: "Video", extensions: [x.clone() for x in nz.ui.assets.VIDEO], multiple: false, last: nz.ui.pick.last_folder(e.stored) }, me(.Picked))
+        .Opened => { e.open_library(.Transcript); nz.ui.setup.update(mut e, .Close) }
+        _ => ()
+    }
+}
+
+/// A run of an agent that ended with a failure.
+priv fn broke(mut e: nz.ui.Editor, agent: nz.app.api.ConnectAgent, message: str) {
+    let Option.Some(r) = run_of(e, agent) else { return }
+    put(mut e, agent, Run { phase: .Failed, error: message.clone(), fresh: r.fresh, wrote: r.wrote, backups: r.backups.clone(), started_ms: r.started_ms })
+    e.cmds.focus_next(key_of(agent))
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let turn = e.screens.setup_ai.turn
+    match move about {
+        .Status { agent, turn: of } => {
+            if of != turn { return }
+            if e.screens.setup_ai.looking > 0 { e.screens.setup_ai.looking -= 1 }
+            match move answer {
+                .AgentStatus(found) => {
+                    let ready = found.installed && found.signed_in != .Some(.SignedOut) && found.connection.state is .Connected
+                    e.screens.setup_ai.status.retain { s => s.0 != agent }
+                    e.screens.setup_ai.status.push((agent, found))
+                    if works(phase_of(e, agent)) { return }
+                    if ready { verify(mut e, agent, false, false, []) } else { e.screens.setup_ai.runs.retain { r => r.0 != agent } }
+                }
+                .Failed { message } => e.screens.setup_ai.error = .Some(message)
+                _ => ()
+            }
+        }
+        .Wrote { agent, turn: of } => match move answer {
+            .ConnectAgent(done) => if of == turn { verify(mut e, agent, true, true, done.backups) } else { e.ask_app(.VerifyAgent { agent }, me(.Verified { agent, turn: of })) }
+            .Failed { message } => if of == turn { broke(mut e, agent, message) }
+            _ => ()
+        }
+        .Verified { agent, turn: of } => {
+            if answer is .Failed { message } { if of == turn { broke(mut e, agent, message) }; return }
+            nz.ui.setup.finish(mut e, .Ai)
+            let Option.Some(r) = run_of(e, agent) else { return }
+            if of != turn { return }
+            let fresh = r.fresh
+            put(mut e, agent, Run { phase: .Connected, fresh, wrote: r.wrote, backups: r.backups.clone(), started_ms: r.started_ms, took_ms: e.now_ms - r.started_ms })
+            if agent is .Antigravity && fresh { e.cmds.show("ask-gemini"); e.cmds.focus_next("ask-agy-copy") } else { e.cmds.focus_next("setup-next") }
+        }
+        .Guide { agent } => if move answer is .Failed { message } { e.screens.setup_ai.failed = .Some((agent, message)); e.screens.setup_ai.copied = false }
+        .ByHand => if answer is .Failed { message } { e.say_error(message) } else { nz.ui.setup.finish(mut e, .Ai) }
+        .Picked => {
+            let paths = nz.ui.assets.picked(mut e, move answer)
+            if !paths.is_empty() { nz.ui.opening.from_media(mut e, [paths[0].clone()], .Some(me(.Opened))) }
+        }
+        _ => ()
+    }
+}
+
+priv fn connectable(e: nz.ui.Editor, a: nz.app.api.ConnectAgent) -> bool {
+    let Option.Some(s) = status_of(e, a) else { return false }
+    s.installed && s.signed_in != .Some(.SignedOut) && !(s.connection.state is .Unreadable) && phase_of(e, a) != .Some(.Connected)
+}
+
+/// One prominent button at a time: Try again, else the first Connect, else Check again; once done, Done.
+priv fn prominent(e: nz.ui.Editor) -> Option<nz.app.api.ConnectAgent> {
+    if nz.ui.setup.is_done(e, .Ai) { return .None }
+    for a in AGENTS { if phase_of(e, a) == .Some(.Failed) { return .Some(a) } }
+    for a in AGENTS { if connectable(e, a) && run_of(e, a) is .None { return .Some(a) } }
+    .None
+}
+
+/// Nuzky's Flatpak sees neither the agents nor their settings, so each is connected from a terminal.
+priv fn hidden(e: nz.ui.Editor) -> bool { for s in e.screens.setup_ai.status { if s.1.connection.state is .Hidden { return true } }; false }
+
+pub fn way(e: nz.ui.Editor) -> Option<nz.ui.setup.Way> {
+    if without(e) { return .Some(nz.ui.setup.Way { key: "step-way", label: "Open a video…", does: me(.OpenVideo) }) }
+    if hidden(e) { return .None }
+    let waits = false
+    for a in AGENTS { if status_of(e, a) is .Some(s) { if !s.installed || s.signed_in == .Some(.SignedOut) || s.connection.state is .Unreadable { waits = true } } else { waits = true } }
+    if !waits { return .None }
+    .Some(nz.ui.setup.Way { key: "step-way", label: "Check again", does: me(.Look), primary: prominent(e) is .None && !nz.ui.setup.is_done(e, .Ai), off: if e.screens.setup_ai.looking > 0 { .Some("Looking for your agents…") } else { .None } })
+}
+
+pub fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32) {
+    u.col("ai-in", w: .Fill, gap: 12.0, pad: nz.ui.kit.Edges { top: 12.0, bottom: 4.0 }) { mut u => if without(e) { by_hand(mut u, w) } else if hidden(e) { from_terminal(e, mut u, w) } else { agents(e, mut u, w) } }
+}
+
+priv const SMALL: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Wrap }
+
+priv fn lead(mut u: nz.ui.kit.Ui<nz.ui.Msg>, first: str, second: str) {
+    u.col("lead", w: .Fill) { mut u =>
+        u.label(first, line: 18.0, fit: .Wrap)
+        u.label(second, line: 18.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+    }
+}
+
+priv fn agents(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32) {
+    let s: view State = e.screens.setup_ai
+    let (first, busy) = (prominent(e), AGENTS.find_index({ a => works(phase_of(e, a)) }))
+    lead(mut u, "Claude Code, Codex or Gemini can cut your videos.", "Set up one of them.")
+    u.col("cards", w: .Fill, gap: 8.0) { mut u =>
+        for i in 0..AGENTS.len() {
+            let wait: Option<str> = if busy is .Some(b) && b != i { .Some("Wait for the check of ${name_of(AGENTS[b])}") } else { .None }
+            card(e, mut u, w, AGENTS[i], first == .Some(AGENTS[i]), wait)
+        }
+    }
+    let any = false
+    for a in AGENTS { if connectable(e, a) { any = true } }
+    if s.runs.is_empty() && any { u.label("Connect backs up the agent's settings and adds Nuzky to them, so it can edit your videos now and every time Nuzky starts. Gemini may then use Nuzky's tools without asking before each step.", SMALL) }
+    if s.error is .Some(why) { nz.ui.settings.parts.told(mut u, "agents-problem", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.DANGER, "Could not look for the agents: ${nz.ui.plain.text(why.clone())}", nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.DANGER, fit: .Wrap }) }
+}
+
+/// In a Flatpak: the command that connects each agent, which the person runs. Copying one also lets it edit.
+priv fn from_terminal(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32) {
+    lead(mut u, "Claude Code or Codex can cut your videos.", "Flatpak hides them from Nuzky, so connect the one you use from a terminal: ${paste()}, press ${enter()}, then restart the agent.")
+    for a in [nz.app.api.ConnectAgent.ClaudeCode, .Codex] {
+        u.col("agent-${nz.ui.settings.agents.key_of(a)}", w: .Fill, radius: 12.0, fill: nz.ui.kit.white(0.055), line: nz.ui.kit.white(0.06), pad: nz.ui.kit.pad(14.0, 12.0)) { mut u =>
+            u.label(name_of(a), line: 16.0, weight: .Medium)
+            let command: str = if status_of(e, a) is .Some(s) { (s.connection.by_hand ?? "").clone() } else { "" }
+            let parts: Vec<str> = [p.clone() for p in command.split(" ")]
+            nz.ui.setup.command.boxed(e, mut u, "hand-${nz.ui.settings.agents.key_of(a)}", parts, w - 28.0, "Copy the command", .Some(me(.ByHand)))
+        }
+    }
+    u.label("Gemini and other agents: Settings › AI has a setup to copy.", SMALL)
+}
+
+priv fn key_of(a: nz.app.api.ConnectAgent) -> str { "setup-connect-${nz.ui.settings.agents.key_of(a)}" }
+
+priv fn state_text(s: Option<view nz.app.api.AgentStatus>, phase: Option<Phase>) -> str {
+    let Option.Some(x) = s else { return "Looking for it…" }
+    if !x.installed { return "Not installed" }
+    if x.signed_in == .Some(.SignedOut) { return "Not signed in" }
+    if phase is .None && x.connection.state is .Unreadable { return "Its settings can't be read" }
+    if phase is .Some(p) { return match p { .Writing | .Checking => "Connecting…", .Connected => "Connected", .Failed => "Couldn't connect" } }
+    if x.signed_in == .Some(.SignedIn) { "Signed in" } else { "Installed" }
+}
+
+priv fn card(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32, a: nz.app.api.ConnectAgent, first: bool, wait: Option<str>) {
+    let s: view State = e.screens.setup_ai
+    let (name, gemini, id) = (name_of(a), a is .Antigravity, nz.ui.settings.agents.key_of(a))
+    let status = status_of(e, a)
+    let phase = phase_of(e, a)
+    let (installed, out, unreadable) = if status is .Some(x) { (x.installed, x.signed_in == .Some(.SignedOut), x.connection.state is .Unreadable && phase is .None) } else { (false, false, false) }
+    let missing = status is .Some(_) && !installed
+    let inner = w - 28.0
+    u.col("agent-$id", w: .Fill, radius: 12.0, fill: nz.ui.kit.white(0.055), line: nz.ui.kit.white(0.06), pad: nz.ui.kit.Edges { top: 12.0, bottom: 12.0, left: 14.0, right: 6.0 }) { mut u =>
+        u.row("head", w: .Fill, min_h: 32.0, gap: 12.0, align: .Center, pad: nz.ui.kit.Edges { right: if missing { 0.0 } else { 8.0 } }) { mut u =>
+            nz.ui.ai.mark(mut u, nz.ui.settings.agents.id_of(a), 20.0)
+            u.col("words", w: .Fill, gap: 3.0) { mut u =>
+                u.row("name", w: .Fill, gap: 6.0, align: .Center) { mut u =>
+                    u.label(name, line: 16.0, weight: .Medium)
+                    if status is .Some(x) && x.version is .Some(v) { u.label(if gemini { "Antigravity CLI $v" } else { v }, size: 12.0, ink: nz.ui.kit.MUTED, tabular: true, fit: .Cut) }
+                }
+                let strong = phase is .Some(p) && p is .Connected | .Failed
+                u.row("state", w: .Fill, gap: 5.0, align: .Center) { mut u =>
+                    if phase == .Some(.Connected) { u.tick(13.0, 2.5, nz.ui.kit.OK) }
+                    u.label(state_text(status, phase), size: 12.0, line: 15.0, ink: if strong { nz.ui.kit.FG } else { nz.ui.kit.MUTED }, fit: .Cut)
+                }
+            }
+            if missing { u.button("guide-$id", "Install guide", me(.Guide { agent: a }), look: .Words, h: 28.0, size: 12.0, side: .Some(8.0), gap: 4.0, after: .Some(nz.ui.icons.EXTERNAL_LINK), icon_size: 12.0) }
+            if installed && !out && !unreadable && phase != .Some(.Connected) {
+                let off: Option<str> = if wait is .Some(_) { wait.clone() } else if works(phase) { .Some("Connecting…") } else { .None }
+                u.button(key_of(a), if phase == .Some(.Failed) { "Try again" } else { "Connect" }, me(.Connect { agent: a }), pill: true, look: if first { .Primary } else { .Secondary }, off: off)
+            }
+        }
+        u.col("more", w: .Fill, pad: nz.ui.kit.Edges { right: 8.0 }) { mut u =>
+            if s.failed is .Some((of, url)) && of == a { u.col("guide-failed", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u => nz.ui.web_page.failed(mut u, url, s.copied, me(.CopyPage { url: url.clone() })) } }
+            if missing {
+                step(mut u, "how-install", if gemini && nz.ui.system.mac() { "To install Google's Antigravity CLI, open Terminal (press ⌘ Space, type Terminal and press Return), paste this and press Return." } else if gemini { "To install Google's Antigravity CLI, open ${terminal()}, ${paste()} and press Enter." } else { "To install, paste this into ${terminal()} and press ${enter()}." })
+                nz.ui.setup.command.boxed(e, mut u, "install-$id", install(a), inner)
+            }
+            if installed && out && !gemini {
+                step(mut u, "how-sign-in", "To sign in, run this in a new ${if nz.ui.system.mac() { "Terminal" } else { "terminal" }} window and follow its steps.")
+                nz.ui.setup.command.boxed(e, mut u, "sign-in-$id", sign_in(a), inner)
+            }
+            if unreadable { if status is .Some(x) { step(mut u, "how-fix", "${x.connection.path} can't be read, so Nuzky leaves it alone. Fix it, then press Check again."); u.tip((x.connection.problem ?? "").clone()) } }
+            if run_of(e, a) is .Some(r) {
+                rows(mut u, a, name, r, e.now_ms, inner)
+                if r.phase is .Connected {
+                    if gemini { ask_gemini(e, mut u, if status is .Some(x) { x.path ?? "agy" } else { "agy" }, r.fresh, inner) }
+                    else if r.fresh { u.col("restart", w: .Fill, pad: nz.ui.kit.Edges { top: 6.0 }) { mut u => u.label("If $name is open, restart it so it sees Nuzky.", size: 12.0, line: 16.0, fit: .Wrap) } }
+                }
+            }
+        }
+    }
+}
+
+priv fn step(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str) { u.col(key, w: .Fill, pad: nz.ui.kit.Edges { top: 10.0 }) { mut u => u.label(text, SMALL) } }
+
+priv fn seconds(ms: i64) -> str { "${std.num.max<i64>(1, std.f64.round(ms.to_f64() / 1000.0).to_i64())} s" }
+
+/// The file a backup is of: without ".nuzky-backup-1766".
+priv fn backed_up(path: str) -> str {
+    let at: Option<u64> = try path.rfind(".nuzky-backup-")
+    if at is .Some(i) { "${path[0..i]}" } else { path.clone() }
+}
+
+@derive(Copy, Eq) enum Mark { Works, Done, Failed }
+
+/// What a Connect did and what its check does, with the seconds.
+priv fn rows(mut u: nz.ui.kit.Ui<nz.ui.Msg>, a: nz.app.api.ConnectAgent, name: str, r: Run, now: i64, w: f32) {
+    let all: Vec<(Mark, str, str)> = []
+    if r.phase is .Writing { all.push((.Works, "Adding Nuzky to $name's settings", "")) }
+    if r.wrote {
+        for b in r.backups { all.push((.Done, "Backed up ${backed_up(b)}", "")) }
+        all.push((.Done, "Added Nuzky and turned on Agent access", ""))
+        if a is .Antigravity { all.push((.Done, "Let Gemini use Nuzky's tools without asking", "")) }
+    }
+    match r.phase {
+        .Checking => all.push((.Works, "Checking that $name sees Nuzky", seconds(now - r.started_ms)))
+        .Connected => all.push((.Done, "$name sees Nuzky", seconds(r.took_ms)))
+        .Failed => all.push((.Failed, r.error.clone(), ""))
+        _ => ()
+    }
+    u.col("connect-steps", w: .Px(w), pad: nz.ui.kit.Edges { top: 10.0 }) { mut u =>
+        u.shape("line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06))
+        u.shape("gap", w: .Fill, h: .Px(6.0))
+        for i in 0..all.len() {
+            let (mark, text, detail) = all[i].clone()
+            u.row("did-$i", w: .Fill, min_h: 26.0, gap: 6.0, align: if mark is .Failed { .Start } else { .Center }, pad: nz.ui.kit.Edges { top: if mark is .Failed { 5.0 } else { 0.0 }, bottom: if mark is .Failed { 5.0 } else { 0.0 } }) { mut u =>
+                u.row("sign", w: .Px(18.0)) { mut u => match mark { .Works => u.spinner(14.0), .Done => u.icon(nz.ui.icons.CHECK, size: 14.0, ink: nz.ui.kit.OK), .Failed => u.icon(nz.ui.icons.ALERT_CIRCLE, size: 14.0, ink: nz.ui.kit.DANGER) } }
+                u.label(text, size: 12.0, line: 16.0, ink: if mark is .Done { nz.ui.kit.FG.fade(0.8) } else { nz.ui.kit.FG }, fit: .Wrap)
+                if detail != "" { u.label(detail, size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, tabular: true) }
+            }
+        }
+    }
+}
+
+/// The path as one argument to paste into a shell; `~/` stays outside the quotes, where the shell expands it. PowerShell runs a
+/// path in quotes only after `&`.
+fn shell_path(path: str, windows: bool) -> str {
+    let plain = true
+    for i in 0..path.len() {
+        let b = path.byte(i)
+        let word = b >= 48u8 && b <= 57u8 || b >= 65u8 && b <= 90u8 || b >= 97u8 && b <= 122u8 || b == 95u8
+        let sign = if windows { b is 58u8 | 46u8 | 92u8 | 45u8 } else { b is 64u8 | 37u8 | 43u8 | 61u8 | 58u8 | 44u8 | 46u8 | 47u8 | 126u8 | 45u8 }
+        if !word && !sign { plain = false }
+    }
+    if plain && path != "" { return path.clone() }
+    if windows { return "& '${path.replace("'", "''")}'" }
+    let home = if path.starts_with("~/") { "~/" } else { "" }
+    let rest = "${path[home.len()..path.len()]}"
+    "$home'${rest.replace("'", "'\\''")}'"
+}
+
+/// Before every `/`, where the command may break.
+priv fn folders(path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 1..path.len() { if path.byte(i) == 47u8 { out.push("${path[from..i]}"); from = i } }
+    out.push("${path[from..path.len()]}")
+    out
+}
+
+/// How to ask Gemini once Nuzky is in its settings. `agy` is the path Nuzky found, which works also before a new terminal knows
+/// the command.
+priv fn ask_gemini(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, agy: str, fresh: bool, w: f32) {
+    let look = nz.ui.kit.Type { line: 18.0, ..SMALL }
+    u.col("ask-gemini", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u =>
+        u.shown_as("ask-gemini")
+        u.label("In ${terminal()}, ${paste()} and press ${enter()}. The first time, choose Google OAuth and sign in with the Google account that has your Gemini plan; a free account works too.", look)
+        nz.ui.setup.command.boxed(e, mut u, "ask-agy", folders(shell_path(agy, nz.ui.system.windows())), w)
+        u.shape("gap", w: .Fill, h: .Px(10.0))
+        u.label("With a video open in Nuzky, ask it, for example:", look)
+        nz.ui.setup.command.boxed(e, mut u, "ask-example", [p.clone() for p in EXAMPLE.split(" ")], w, "Copy the example")
+        if fresh { u.col("anew", w: .Fill, pad: nz.ui.kit.Edges { top: 10.0 }) { mut u => u.label("If Gemini was already running in a terminal, close that window and paste the command in a new one, so it sees Nuzky.", nz.ui.kit.Type { ink: nz.ui.kit.FG, ..look }) } }
+    }
+}
+
+/// Skipped: the way to cut by hand in the transcript, and the video to start with.
+priv fn by_hand(mut u: nz.ui.kit.Ui<nz.ui.Msg>, w: f32) {
+    u.col("why", w: .Fill, gap: 4.0) { mut u =>
+        u.label("Cut without AI", line: 16.0, weight: .Semibold)
+        u.label("Nuzky writes out what's said. Cutting words from the text cuts them from the video.", line: 18.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+    }
+    let lines: [(str, str); 4] = [("Open a talking head video", ""), ("In Transcript, press ", "Transcribe timeline"), ("Press ", "Remove retakes and pauses"), ("Select other words and press ", "Delete")]
+    u.col("by-hand", w: .Fill, gap: 10.0) { mut u => for i in 0..lines.len() {
+        u.row("line-$i", w: .Fill, gap: 10.0) { mut u =>
+            u.row("number", w: .Px(20.0), h: .Px(20.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: nz.ui.kit.white(0.09)) { mut u => u.label("${i + 1}", size: 11.0, weight: .Semibold, tabular: true) }
+            u.col("text", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.mixed("words", [nz.ui.kit.Stretch { text: lines[i].0.clone() }, nz.ui.kit.Stretch { text: lines[i].1.clone(), weight: .Medium }], w - 30.0, size: 13.0, line: 18.0) }
+        }
+    } }
+    u.text_link("agents-instead", "Set up Claude Code, Codex or Gemini instead", me(.Instead), weight: .Medium)
+}

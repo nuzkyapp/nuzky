@@ -1,0 +1,194 @@
+namespace nz.model
+
+/// The newest project format this Nuzky reads and writes.
+pub const PROJECT_VERSION: u32 = 18
+pub const MAX_TEMPLATE_CHARS: u64 = 20_000
+pub const MAX_TEMPLATE_NAME_CHARS: u64 = 255
+pub const MAX_TEMPLATE_SUMMARIES: u64 = 16
+/// The most transcript cuts a project keeps.
+pub const MAX_SPEECH_CUTS: u64 = 2000
+/// The longest voiceover script a project holds.
+pub const MAX_SCRIPT_CHARS: u64 = 60_000
+pub const MAX_CHAPTER_TITLE_CHARS: u64 = 100
+pub const MAX_CHAPTERS: u64 = 100
+pub const MAX_LEFT_OUT: u64 = 200
+pub const MAX_LEFT_OUT_CHARS: u64 = 300
+pub const MAX_REEL_TITLE_CHARS: u64 = 100
+pub const MAX_REEL_WHY_CHARS: u64 = 300
+pub const MAX_REEL_HOOK_CHARS: u64 = 1000
+pub const MAX_CORRECTION_CHARS: u64 = 100
+/// The name New project, the first start and new projects from media give, until someone names it.
+pub const UNTITLED_PROJECT: str = "Untitled project"
+
+/// Width and height in pixels.
+pub fn ThumbnailFormat.size(f: ThumbnailFormat) -> (u32, u32) {
+    match f { .Cover9x16 => (1080, 1920), .Youtube16x9 => (1280, 720) }
+}
+
+/// The person is cut out of the frame whenever something goes between them and the rest of the
+/// picture: text behind them, an outline, or a background that is not the frame as it is.
+pub fn Thumbnail.needs_mask(t: Thumbnail) -> bool {
+    for text in t.texts { if text.behind { return true } }
+    let b = t.background
+    t.outline is .Some(_) || !b.picture || b.blur > 0.0 || b.dim > 0.0
+}
+
+pub fn Project.new(name: str) -> Project {
+    Project {
+        version: 1,
+        name: name.clone(),
+        canvas: Canvas { width: 1080, height: 1920, fps: 30, background: "#000000", background_blur: 0.0, quality_chosen: false },
+        assets: [],
+        tracks: [Track { id: "main", kind: .Video, name: "Main", muted: false, hidden: false, keep_in_place: false, locked: false, clips: [], translation: .None }],
+        word_corrections: [], thumbnails: [], reel_candidates: [], chapters: [], imported: .None, script: "", unlinked: false,
+        speech_cuts: [], template: .None, caption_look: .None, timelines: [],
+    }
+}
+
+priv fn needs_15(t: Transform) -> bool {
+    if t.masks.list.len() > 1 { return true }
+    for m in t.masks.list { if !m.is_plain() { return true } }
+    false
+}
+
+/// The oldest format that holds the clip on the open timeline, layer copies aside.
+priv fn clip_format(c: Clip) -> u32 {
+    for t in c.transforms() { if needs_15(t) { return 15 } }
+    let need: u32 = 1
+    if !(nz.model.object.cutout_of(c) is .None | .Some(.None)) { need = 14 }
+    else if nz.model.sound_effects.Effects.of(c) is .Some(_) { need = 13 }
+    else if nz.model.enhance.is_on(c) { need = 10 }
+    else if c.content is .Media(m) {
+        if !(m.stabilize is .None) { need = 8 }
+        else if !(m.stem is .Full) { need = 7 }
+        else if !(m.chroma_key is .None) { need = 6 }
+    }
+    else if c.content is .Graphic(g) && nz.model.scene.needs_format_5(g.scene) { need = 5 }
+    for k in c.keyframes { if k.ease is .Curve(_) { need = std.num.max(need, 12) } }
+    if c.reading is .Some(_) { need = std.num.max(need, 11) }
+    if c.anim_loop is .Some(_) { need = std.num.max(need, 5) }
+    need
+}
+
+/// Whether it uses what only format 18 keeps.
+priv fn needs_18(c: Clip) -> bool {
+    match c.content {
+        .Media(m) => m.background is .Blur { dim, tint, .. } && (dim != 0.0 || tint is .Some(_))
+        .Text(t) => t.style.needs_format_18()
+        _ => false
+    }
+}
+
+/// The oldest format that holds the project: 18 while a room behind a person is dimmed, key words stand on a line of
+/// their own or letters sharpen out of a colour on any timeline, else 17 while a track is locked or a clip's picture is
+/// flipped on any timeline, else 16 while it keeps a list of timelines, else 15 while a clip has masks older Nuzky cannot
+/// draw, else 14 while an object is cut out of a clip, else 13 while a clip has a voice effect, an equalizer or a room, else 12
+/// while a keyframe has a curve of its own, else 11 while a file or a caption of it was read aloud from text, else 10
+/// while a clip is enhanced, else 9 while a shot of its template is empty or it keeps a caption look, else 8 while a
+/// clip is stabilized, else 7 while one plays the voice or the background alone, else 6 while one has a chroma key,
+/// else 5 while one loops an animation or is a graphic older Nuzky cannot draw (`nz.model.scene.needs_format_5`),
+/// else 4 while it keeps transcript cuts, else 3 while a clip is a layer copy, else 2 once its tracks are unlinked,
+/// else 1.
+pub fn Project.format(p: Project) -> u32 {
+    let clips = nz.model.timelines.every_clip(p.tracks, p.speech_cuts)
+    for c in clips { if needs_18(c) { return 18 } }
+    if p.caption_look is .Some(look) && look.style.needs_format_18() { return 18 }
+    for timeline in p.closed() {
+        let .Some(closed) = timeline.content else { continue }
+        for c in closed.content.clips() { if needs_18(c) { return 18 } }
+        if closed.content.caption_look is .Some(look) && look.style.needs_format_18() { return 18 }
+    }
+    for t in p.all_tracks() { if t.locked { return 17 } }
+    for c in clips { if c.is_flipped() { return 17 } }
+    for timeline in p.closed() {
+        let .Some(closed) = timeline.content else { continue }
+        for c in closed.content.clips() { if c.is_flipped() { return 17 } }
+    }
+    if !p.timelines.is_empty() { return 16 }
+    let need: u32 = if p.unlinked { 2 } else { 1 }
+    for t in p.tracks { for c in t.clips { if c.layer { need = 3 } } }
+    if !p.speech_cuts.is_empty() { need = 4 }
+    if p.caption_look is .Some(_) { need = 9 }
+    for a in p.assets {
+        if a.empty_shot { need = std.num.max(need, 9) }
+        if a.speech is .Some(_) { need = std.num.max(need, 11) }
+    }
+    for c in clips { need = std.num.max(need, clip_format(c)) }
+    need
+}
+
+pub fn Project.thumbnail(p: Project, format: ThumbnailFormat) -> Option<view Thumbnail> from { p } {
+    for i in 0..p.thumbnails.len() { if p.thumbnails[i].format == format { return .Some(p.thumbnails[i]) } }
+    .None
+}
+
+pub fn Project.asset(p: Project, id: str) -> Option<view Asset> from { p } {
+    for i in 0..p.assets.len() { if p.assets[i].id == id { return .Some(p.assets[i]) } }
+    .None
+}
+
+/// The file a media clip plays; none for the other kinds of clips.
+pub fn Project.clip_asset(p: Project, clip: Clip) -> Option<view Asset> from { p } {
+    if clip.content is .Media(m) { return p.asset(m.asset_id) }
+    .None
+}
+
+/// Track and clip index.
+pub fn Project.find_clip(p: Project, id: str) -> Option<(u64, u64)> {
+    for ti in 0..p.tracks.len() {
+        for ci in 0..p.tracks[ti].clips.len() { if p.tracks[ti].clips[ci].id == id { return .Some((ti, ci)) } }
+    }
+    .None
+}
+
+pub fn Project.clip(p: Project, id: str) -> Option<view Clip> from { p } {
+    let (ti, ci) = p.find_clip(id)?
+    .Some(p.tracks[ti].clips[ci])
+}
+
+/// The clips that wait for footage, one for each shot, in the order they play: the lowest of those on top of each
+/// other that share it.
+pub fn Project.empty_shots(p: Project) -> Vec<view Clip> from { p } {
+    let shots: Vec<view Clip> = []
+    for ti in 0..p.tracks.len() {
+        for ci in 0..p.tracks[ti].clips.len() {
+            let clip: view Clip = p.tracks[ti].clips[ci]
+            let .Some(asset) = p.clip_asset(clip) else { continue }
+            if !asset.empty_shot { continue }
+            let known = false
+            for shot in shots { if same_time(shot, clip) && same_file(shot, clip) { known = true } }
+            if !known { shots.push(clip) }
+        }
+    }
+    shots.sort_by { (a: view Clip, b: view Clip) -> Ordering => a.start_us.cmp(b.start_us) }
+    shots
+}
+
+priv fn same_file(a: Clip, b: Clip) -> bool { a.content is .Media(x) && b.content is .Media(y) && x.asset_id == y.asset_id }
+
+/// Where the video ends: at the last picture or text, or when there is no picture at the last sound with what its
+/// room rings on. Music running past the picture is cut, as in CapCut, so an export never ends
+/// on black.
+pub fn Project.duration_us(p: Project) -> i64 { duration_of(p.tracks) }
+
+pub fn Project.frame_duration_us(p: Project) -> f64 { 1_000_000.0 / std.num.max(p.canvas.fps, 1).to_f64() }
+
+/// `Project.duration_us` of a timeline with these tracks.
+@overflow(wrap)
+pub fn duration_of(tracks: [Track]) -> i64 {
+    let (picture, sound): (Option<i64>, Option<i64>) = (.None, .None)
+    for t in tracks {
+        for c in t.clips {
+            if t.kind is .Audio {
+                let end = c.end_us() + c.tail_us()
+                sound = .Some(std.num.max(sound ?? end, end))
+            } else {
+                picture = .Some(std.num.max(picture ?? c.end_us(), c.end_us()))
+            }
+        }
+    }
+    picture ?? sound ?? 0
+}
+
+/// Whether two clips play over exactly the same time, as a layer copy does over its original.
+pub fn same_time(a: Clip, b: Clip) -> bool { a.start_us == b.start_us && a.duration_us == b.duration_us }

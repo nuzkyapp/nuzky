@@ -1,0 +1,184 @@
+namespace nz.mcp
+
+test "every tool is classified once and reads by its arguments" {
+    provide { Native } {
+        let (catalog, table): (Vec<str>, Vec<str>) = ([], [])
+        for tool in nz.mcp.catalog.catalog() { catalog.push(tool.name.clone()) }
+        for rules in nz.mcp.rules.tools() { table.push(rules.name.clone()) }
+        catalog.sort()
+        table.sort()
+        assert catalog == table
+        for i in 1..table.len() { assert table[i] != table[i - 1] }
+    }
+    let reads: [(str, str, bool); 22] = [
+        ("job", "{\"action\":\"get\"}", true), ("job", "{\"action\":\"cancel\"}", true), ("job", "{\"action\":\"wait\"}", true),
+        ("edit_transcript", "{\"dry_run\":true}", true), ("edit_transcript", "{}", false),
+        ("get_cuts", "{\"cursor\":\"1.a\"}", true), ("get_cuts", "{\"path\":\"cuts.json\"}", false),
+        ("run_plugin", "{\"dry_run\":true,\"action\":\"remove\"}", true), ("run_plugin", "{\"run_id\":\"r\"}", false),
+        ("run_plugin", "{\"run_id\":\"r\",\"action\":\"remove\"}", false),
+        ("cut_to_beats", "{\"dry_run\":true}", true), ("cut_to_beats", "{\"dry_run\":false}", false), ("cut_to_beats", "{}", false),
+        ("analyze", "{\"kind\":\"beats\",\"asset_id\":\"a\"}", false), ("analyze", "{\"kind\":\"retakes\"}", true),
+        ("analyze", "{\"kind\":\"silences\"}", false), ("analyze", "{\"kind\":\"emphasis\"}", true),
+        ("analyze", "{\"kind\":\"thumbnail_frames\"}", true), ("analyze", "{\"kind\":\"still\"}", true),
+        ("analyze", "{\"kind\":\"fillers\"}", true), ("analyze", "{\"kind\":\"fillers\",\"asset_id\":\"a\"}", false),
+        ("analyze", "{}", false),
+    ]
+    for (name, given, want) in reads {
+        let rules = nz.mcp.rules.find(name)
+        assert rules is .Some(rules) && rules.reads_with(args(given)) == want
+    }
+    assert nz.mcp.rules.find("unknown") is .None
+}
+
+/// The names in "unknown field `?`, expected one of `a`, `b`", sorted.
+priv fn named(why: str) -> Vec<str> {
+    let names: Vec<str> = []
+    let parts = why.split("`")
+    for i in 0..parts.len() { if i % 2 == 1 && parts[i] != "?" { names.push(parts[i].clone()) } }
+    names.sort()
+    names
+}
+
+test "every tool reads the arguments its schema names, and no others" {
+    provide { Bench, Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(new_agent_memory()), Kept.Over(Memory.new()), nz.mcp.fonts.Installed.Over(bundled_fonts()) } {
+        let temp = std.r#test.TempDir.with_prefix("mcp-tools")?
+        defer temp.close_quiet()
+        let backend = Backend.shared(open_host(temp.path())?, "${temp.path()}/project.nuzky", Client { id: "test", access: .Write })?
+        defer Backend.release(move backend)
+        let state = backend.host.session.state()?
+        let turn: Option<nz.session.turns.Turn> = .None
+        for tool in nz.mcp.catalog.catalog() {
+            if tool.name == "get_guide" { continue }
+            let given = args("{\"?\":1}")
+            let shown = try backend.pictures(tool.name, given, state, mut turn)
+            let why = if shown is .Err(why) { why.full() } else { why_of(try backend.dispatch(tool.name, given, state, mut turn)) }
+            assert why.starts_with("INVALID_ARGUMENTS: unknown field `?`")
+            let known: Vec<str> = []
+            if tool.schema.get("properties") is .Some(.Object(m)) { for name in m.keys { if name != "timeline" { known.push(name.clone()) } } }
+            if tool.name == "begin_run" { known.push("agent") }
+            known.sort()
+            std.test.assert_eq(tool.name, named(why), known)
+        }
+        if move turn is .Some(held) { nz.session.turns.Turn.release(move held) }
+    } }
+}
+
+test "numbers are short and read as the same" {
+    let wide: Vec<f32> = [1.17, 0.1, -0.33333334, 1.0, 0.0, 1e-7, 16_777_216.0, 3.4e38, std.f32.MIN_POSITIVE]
+    let all: Vec<nz.serde.Value> = []
+    for x in wide { all.push(nz.serde.Value.Float(x.to_f64())) }
+    let value = nz.serde.Value.List(all)
+    nz.mcp.compact.numbers(mut value)
+    let written = nz.mcp.json.encode(value)
+    assert written.starts_with("[1.17,0.1,-0.33333334,1,0,1e-7,16777216,3.4e38,")
+    assert std.json.decode<Vec<f32>>(written)? == wide
+    let exact = args("[29.97002997002997,9007199254740993]")
+    let same = exact.clone()
+    nz.mcp.compact.numbers(mut same)
+    assert same == exact
+}
+
+test "parts put together are the answer and each fits" {
+    let spoken = std.text.repeat("Příliš žluťoučký kůň, úpěl ďábelské ódy.\n", 900)
+    for text in [spoken, std.text.repeat("ř", 20_001), std.text.repeat("{\"a\":1},", 4_000)] {
+        let (parts, whole) = (nz.mcp.parts.split(text, 1_001), "")
+        for part in parts {
+            assert !part.is_empty() && part.len() <= 1_001
+            whole.push(part)
+        }
+        assert whole == text
+    }
+}
+
+test "a refused picture says which outline it waits for" {
+    for done in [Option.Some(42u32), Option<u32>.None] {
+        let outline = nz.mcp.outline.Outline { job: "job-7", done }
+        assert nz.mcp.outline.of(ToolResult.error(outline.why())) == .Some(outline)
+    }
+    assert nz.mcp.outline.Outline.read("AUDIO_NOT_READY: preparing the sound as job job-7; wait") is .None
+}
+
+test "a wait ends before the limit the user set" {
+    assert nz.mcp.claude_code.longest(.None) == .Some(nz.mcp.claude_code.LONGEST_WAIT_MS)
+    assert nz.mcp.claude_code.longest(.Some("120000")) == .Some(110_000)
+    assert nz.mcp.claude_code.longest(.Some("30000")) is .None
+}
+
+test "only a call that changes the project gets a run" {
+    let runs: [(str, str, str); 5] = [
+        ("edit_transcript", "{\"delete\":[]}", "alone"), ("edit_transcript", "{\"dry_run\":true}", ""),
+        ("translate_captions", "{\"language\":\"cs\"}", ""), ("build_captions", "{\"run_id\":\"mine\"}", "mine"), ("export_video", "{}", ""),
+    ]
+    for (tool, given, want) in runs {
+        let sent = nz.mcp.claude_code.alone(tool, args(given))
+        assert (if sent.text("run_id") is .Some(run) { run.to_owned() } else { "" }) == want
+    }
+}
+
+test "what to load first names real tools and leaves room for the style" {
+    provide { Native } {
+        let names: Vec<str> = ["run_id"]
+        for tool in nz.mcp.catalog.catalog() { names.push(tool.name.clone()) }
+        let word = ""
+        for c in "${nz.mcp.claude_code.START} ".chars() {
+            if c >= 97 && c <= 122 || c == 95 {
+                word.push_scalar(c)
+                continue
+            }
+            assert !word.contains("_") || names.contains(word)
+            word = ""
+        }
+        assert nz.mcp.claude_code.instructions("").len() <= 1_000
+    }
+}
+
+test "the tour's sample is told apart by its bytes" {
+    provide { Native, std.sys.SystemFs, nz.sys.Sys, nz.sys.Machine.Live } {
+        assert nz.mcp.sample.transcript()?.words.len() > 0
+        let asset = nz.model.Asset { path: "assets/sample/spotlight-effect.mp4", ..std.Default.default<nz.model.Asset>() }
+        assert nz.mcp.sample.is_sample(asset)
+        assert !nz.mcp.sample.is_sample(nz.model.Asset { path: "assets/sample/manifest.json", ..asset })
+    }
+}
+
+test "an import that failed to save is finished under its request_id without adding its files twice" {
+    provide { Bench, Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(new_agent_memory()), Kept.Over(Memory.new()), nz.mcp.fonts.Installed.Over(bundled_fonts()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "import-retry")?
+        defer temp.close_quiet()
+        let (path, backup) = ("${temp.path()}/project.nuzky", "${temp.path()}/backup")
+        std.sys.write_text("${temp.path()}/still.ppm", "P6\n2 2\n255\nabcdefghijkl")?
+        nz.session.write_json_atomic(path, nz.model.Project.new("import"))?
+        let backend = Backend.open(path, true, "${temp.path()}/cache")?
+        defer Backend.release(move backend)
+        let run = backend.call("begin_run", args("{\"label\":\"import\"}"))?.structured ?? nz.serde.Value.Null
+        let given = args("{\"run_id\":\"${run.text("run_id") ?? ""}\",\"paths\":[\"still.ppm\"],\"request_id\":\"import-once\"}")
+        std.sys.Fs.rename(path, backup)?
+        std.sys.Fs.create_dir(path)?
+        assert why_of(try backend.call("import_media", given.clone())).contains("SAVE_FAILED")
+        std.sys.Fs.remove_tree(path)?
+        std.sys.Fs.rename(backup, path)?
+        let first = backend.call("import_media", given.clone())?.structured ?? nz.serde.Value.Null
+        let again = backend.call("import_media", given.clone())?.structured ?? nz.serde.Value.Null
+        assert nz.mcp.json.has(first, "asset_ids") && nz.mcp.json.copy(first, "asset_ids") == nz.mcp.json.copy(again, "asset_ids")
+        assert std.json.decode<nz.model.Project>(std.sys.Fs.read_text(path)?)?.assets.len() == 1
+        assert backend.host.session.state()?.project.assets.len() == 1
+        let other = given.clone()
+        nz.mcp.json.set(mut other, "paths", nz.mcp.json.texts(["still.ppm", "still.ppm"]))
+        assert why_of(try backend.call("import_media", other)).starts_with("REQUEST_CONFLICT")
+    } }
+}
+
+namespace nz.mcp.inputs
+
+test "a clip maps its file times to the timeline only where it shows them" {
+    let clip = OnTimeline {
+        id: "c", start_us: 10_000_000, duration_us: 2_000_000, source_in_us: 5_000_000, speed: 2.0, reverse: false, ramp: [],
+    }
+    assert clip.timeline(5_000_000) == .Some(10_000_000) && clip.timeline(7_000_000) == .Some(11_000_000)
+    assert clip.timeline(9_000_000) is .None && clip.timeline(4_999_999) is .None
+    let backwards = OnTimeline { reverse: true, ..clip.clone() }
+    assert backwards.timeline(8_000_000) == .Some(10_500_000) && backwards.timeline(6_000_000) == .Some(11_500_000)
+    assert backwards.timeline(9_000_000) is .None
+    let freeze = OnTimeline { speed: 0.0, ..clip }
+    assert freeze.timeline(5_000_000) == .Some(10_000_000) && freeze.timeline(5_000_001) is .None
+}

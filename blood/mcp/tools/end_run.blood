@@ -1,0 +1,50 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct End {
+    pub run_id: str
+    pub action: EndAction
+}
+
+@derive(nz.serde.Serde, Eq, Show, Copy)
+pub enum EndAction {
+    Keep
+    Discard
+}
+
+namespace nz.mcp.tools.end_run
+
+const ABOUT: str = "End the owning run: keep saves all its edits as ONE undo entry; discard drops the run entry and saves its previous state without a redo entry. The run id is then revoked. A clean disconnect keeps changes too. Keep leaves revision unchanged; discard increments it only if the project changes. Keep also lists cuts_through_words [{t_us, split_words, kept_words}] when a cut of the timeline takes part of a word: hear it with get_waveform and, in a new run before you export, move that edge with an apply_edits trimClip so each word of kept_words plays whole and the other split words not at all. kept_words keep their middle, so get_transcript and the captions already have them and stay as they are."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "action": {
+   "$ref": "#/$defs/EndAction"
+  },
+  "run_id": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "run_id",
+  "action"
+ ],
+ "type": "object"
+}"##
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.End, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if args.action is .Discard { return nz.mcp.json.of(b.host.session.end_run(args.run_id, .Discard)?) }
+    let result = nz.mcp.json.of(b.keep_run(args.run_id)?)
+    let through = b.cuts_through_words()
+    b.heard_of(through)
+    if !through.is_empty() { nz.mcp.json.set(mut result, "cuts_through_words", nz.mcp.json.of(through)) }
+    result
+}
+
+/// What the panel's agent hears that ends a run while none is open.
+fn nothing() -> nz.serde.Value {
+    nz.mcp.json.object([("ended", nz.mcp.json.flag(false)), ("why", nz.mcp.json.text("no run is open; what you changed is kept"))])
+}

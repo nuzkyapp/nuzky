@@ -1,0 +1,288 @@
+/// The project as an agent reads it: every value once, and nothing that says only what it starts as. It is written so on the
+/// way out of a tool; plugins, the app and the command line get the project whole.
+namespace nz.mcp.compact
+
+/// A 32-bit number read as a 64-bit one is written 1.1699999570846558. Its shortest form, 1.17, reads as the same 32-bit
+/// number, so that is what an agent gets and sends back.
+fn numbers(mut value: nz.serde.Value) {
+    value = match move value {
+        .Float(f) => shortest(f) ?? nz.serde.Value.Float(f)
+        .List(list) => {
+            for held in mut list { numbers(mut held) }
+            nz.serde.Value.List(list)
+        }
+        .Object(m) => {
+            for held in mut m.values { numbers(mut held) }
+            nz.serde.Value.Object(m)
+        }
+        other => other
+    }
+}
+
+priv const WHOLE: f64 = 9_007_199_254_740_992.0
+
+priv fn shortest(wide: f64) -> Option<nz.serde.Value> {
+    if std.f64.trunc(wide) == wide && std.f64.abs(wide) < WHOLE { return .Some(nz.mcp.json.int(wide.to_i64())) }
+    let narrow = wide.to_f32()
+    if narrow.to_f64() != wide { return .None }
+    let short = std.num.parse_f64("$narrow") ?? return .None
+    if short.to_f32() == narrow && short.is_finite() { .Some(nz.serde.Value.Float(short)) } else { .None }
+}
+
+fn says_nothing(value: nz.serde.Value) -> bool {
+    match value { .Null => true, .List(items) => items.is_empty(), _ => false }
+}
+
+/// Takes out of an answer what no agent uses: the epoch of the session, whose client a job is of, which only Nuzky asks, and
+/// what a job has nothing to say about yet or says with its status.
+fn spare(mut answer: nz.serde.Value) {
+    let _ = answer.edit_object({ mut m =>
+        let _ = m.remove("session_epoch")
+        if m.get("job_id") is .Some(_) && m.remove("owner") is .Some(_) {
+            let over = if m.get("status") is .Some(.Text(status)) { status != "running" } else { m.get("status") is .Some(_) }
+            keep(mut m, { field, value => match field {
+                "phase" => !over
+                "progress" => !over && !value.is_null()
+                "error" | "remaining_s" | "result" | "run_id" => !value.is_null()
+                "cancel_requested" => value is .Bool(true)
+                _ => true
+            } })
+        }
+    })
+    if nz.mcp.json.remove(mut answer, "export") is .Some(held) {
+        let export = held.clone()
+        spare(mut export)
+        nz.mcp.json.set(mut answer, "export", export)
+    }
+}
+
+/// Keeps the fields `wanted` says yes to.
+priv fn keep(mut m: nz.serde.Sorted<nz.serde.Value>, wanted: (str, nz.serde.Value) -> bool) {
+    let gone: Vec<str> = []
+    for i in 0..m.len() { if !wanted(m.keys[i], m.values[i]) { gone.push(m.keys[i].clone()) } }
+    for field in gone { let _ = m.remove(field) }
+}
+
+/// Whether the clip has in `field` what it has until something is set there.
+fn is_usual(field: str, value: nz.serde.Value) -> bool {
+    if says_nothing(value) { return true }
+    match field {
+        "transform" => value == nz.mcp.json.read("{\"opacity\":1.0,\"rotation\":0.0,\"scale\":1.0,\"x\":0.0,\"y\":0.0}")
+        "volume" | "speed" => value is .Float(f) && f == 1.0
+        "cleanVoice" => value is .Bool(false)
+        "fadeInUs" | "fadeOutUs" => value is .Unsigned(0)
+        "adjust" => {
+            let .Object(adjust) = value else { return false }
+            for held in adjust.values { if !(held.as_f64() is .Some(f) && f == 0.0) { return false } }
+            true
+        }
+        _ => false
+    }
+}
+
+/// The settings many clips of a track have in common; the track gives the most common value as `shared_<field>`.
+priv const SHARED: [str; 6] = ["adjust", "assetId", "cleanVoice", "style", "transform", "volume"]
+
+/// Turns the clips of every track into rows: `[id, startUs, durationUs, text or sourceInUs, the rest]`. The rest, left out
+/// when empty, holds the clip's other settings by the names updateClip gives them.
+fn rows(mut state: nz.serde.Value) {
+    let _ = state.edit("tracks", { mut tracks =>
+        let _ = tracks.edit_list({ mut tracks => for track in mut tracks { rows_of(mut track) } })
+    })
+}
+
+priv fn rows_of(mut track: nz.serde.Value) {
+    let _ = track.edit_object({ mut track =>
+        for flag in ["hidden", "muted", "keepInPlace"] {
+            if track.get(flag) is .Some(.Bool(false)) { let _ = track.remove(flag) }
+        }
+        let text = track.get("kind") is .Some(.Text(kind)) && kind == "text"
+        if track.remove("clips") is .Some(.List(held)) {
+            let clips: Vec<nz.serde.Sorted<nz.serde.Value>> = []
+            for clip in held { if clip is .Object(m) { clips.push(flat(m)) } }
+            for field in SHARED {
+                if share(mut clips, field) is .Some(shared) { track.insert("shared_$field", shared.clone()) }
+            }
+            if text { track.insert("words_omitted", nz.mcp.json.flag(true)) }
+            let all: Vec<nz.serde.Value> = []
+            for clip in move clips { all.push(row(move clip, text)) }
+            track.insert("clips", nz.serde.Value.List(all))
+        }
+    })
+}
+
+/// The clip with its content's fields beside its own.
+priv fn flat(clip: nz.serde.Sorted<nz.serde.Value>) -> nz.serde.Sorted<nz.serde.Value> {
+    let out = clip.clone()
+    if out.remove("content") is .Some(.Object(content)) {
+        for i in 0..content.len() { out.insert(content.keys[i].clone(), content.values[i].clone()) }
+    }
+    out
+}
+
+/// Takes the most common value of `field` out of the clips, where every clip has one: a shape beside pictures would
+/// otherwise seem to have their file. Where a value is shared, a clip that has the usual one keeps it, as that is what tells
+/// it apart.
+priv fn share(mut clips: Vec<nz.serde.Sorted<nz.serde.Value>>, field: str) -> Option<nz.serde.Value> {
+    let counts = nz.serde.Sorted.new<(u64, nz.serde.Value)>()
+    let all_have_one = true
+    for clip in clips {
+        let .Some(value) = clip.get(field) else {
+            all_have_one = false
+            continue
+        }
+        let written = nz.mcp.json.encode(value)
+        let known = counts.edit(written, { mut held => { held.0 += 1 } })
+        if !known { counts.insert(written, (1, value.to_owned())) }
+    }
+    let (most, shared) = (1u64, nz.serde.Value.Null)
+    for held in counts.values {
+        if held.0 >= most {
+            most = held.0
+            shared = held.1.clone()
+        }
+    }
+    let common = most > 1 && all_have_one && !is_usual(field, shared)
+    for clip in mut clips {
+        let gone = if clip.get(field) is .Some(value) { if common { value == shared } else { is_usual(field, value) } } else { false }
+        if gone { let _ = clip.remove(field) }
+    }
+    if common { .Some(shared) } else { .None }
+}
+
+priv fn row(move clip: nz.serde.Sorted<nz.serde.Value>, text: bool) -> nz.serde.Value {
+    let (kind, what) = if text { ("text", "text") } else { ("media", "sourceInUs") }
+    if clip.get("type") is .Some(.Text(given)) && given == kind { let _ = clip.remove("type") }
+    let _ = clip.remove("words")
+    let row: Vec<nz.serde.Value> = []
+    for column in ["id", "startUs", "durationUs", what] { row.push(clip.remove(column) ?? nz.serde.Value.Null) }
+    keep(mut clip, { field, value => nz.mcp.rules.is_in(SHARED, field) || !is_usual(field, value) })
+    if clip.len() > 0 { row.push(nz.serde.Value.Object(clip)) }
+    nz.serde.Value.List(row)
+}
+
+/// Media files that lie in one folder give it once, as `assets_folder`, and leave out a path that is that folder and their
+/// name.
+fn share_folder(mut state: nz.serde.Value) {
+    let counts = nz.serde.Sorted.new<u64>()
+    if state.get("assets") is .Some(.List(assets)) {
+        for asset in assets {
+            let .Some(folder) = folder_of(asset) else { continue }
+            let known = counts.edit(folder, { mut n => { n += 1 } })
+            if !known { counts.insert(folder.clone(), 1) }
+        }
+    }
+    let (most, shared) = (1u64, "")
+    for i in 0..counts.len() {
+        if counts.values[i] >= most {
+            most = counts.values[i]
+            shared = counts.keys[i].clone()
+        }
+    }
+    let common = most > 1
+    let _ = state.edit("assets", { mut assets =>
+        let _ = assets.edit_list({ mut assets =>
+            for asset in mut assets {
+                let same = if common && folder_of(asset) is .Some(folder) { folder == shared } else { false }
+                if same { let _ = nz.mcp.json.remove(mut asset, "path") }
+                if asset.get("rotation") is .Some(.Unsigned(0)) { let _ = nz.mcp.json.remove(mut asset, "rotation") }
+            }
+        })
+    })
+    if common { nz.mcp.json.set(mut state, "assets_folder", nz.mcp.json.text(shared)) }
+}
+
+/// The folder of a file whose asset is named as the file.
+priv fn folder_of(asset: nz.serde.Value) -> Option<str> {
+    let path = asset.text("path")?
+    let name = asset.text("name")?
+    let last = nz.mcp.file_name(path)?
+    let folder = nz.mcp.parent(path)?
+    if last == name && !folder.is_empty() { .Some(folder) } else { .None }
+}
+
+/// Every file a clip names: what it plays, the picture behind it and those in its graphic.
+priv fn files_of(clip: nz.serde.Value, mut out: Set<str>) {
+    match clip {
+        .Object(m) => {
+            if m.get("assetId") is .Some(.Text(id)) { let _ = out.insert(id.clone()) }
+            for value in m.values { files_of(value, mut out) }
+        }
+        .List(list) => for value in list { files_of(value, mut out) }
+        _ => {}
+    }
+}
+
+/// What a read of only some clips leaves out of the project, as it is there without a filter: the files none of the clips
+/// play and what is about no clip.
+fn keep_what_clips_need(mut state: nz.serde.Value) {
+    let used = Set.new<str>()
+    if state.get("tracks") is .Some(.List(tracks)) {
+        for track in tracks { if track.get("clips") is .Some(clips) { files_of(clips, mut used) } }
+    }
+    let omitted: Vec<str> = []
+    let _ = state.edit("assets", { mut assets =>
+        let _ = assets.edit_list({ mut assets =>
+            let all = assets.len()
+            assets.retain({ asset => if asset.text("id") is .Some(id) { used.contains(id.to_owned()) } else { false } })
+            if assets.len() < all { omitted.push("${all - assets.len()} other assets") }
+        })
+    })
+    for field in ["script", "template", "thumbnails", "reel_candidates", "imported"] {
+        if nz.mcp.json.remove(mut state, field) is .Some(value) && !says_nothing(value) { omitted.push(field.clone()) }
+    }
+    if !omitted.is_empty() {
+        nz.mcp.json.set(mut state, "omitted", nz.mcp.json.text("${std.text.join(omitted, ", ")}: read them without range and clip_ids"))
+    }
+}
+
+/// While the tracks take more than `tracks` characters or the whole state more than `whole`, the track with the longest
+/// clips, text tracks first, gives how many there are and from when to when instead of them.
+fn omit_clips_over(mut state: nz.serde.Value, tracks: u64, whole: u64) {
+    while longest(state, tracks, whole) is .Some(at) {
+        let done = state.edit("tracks", { mut held =>
+            let _ = held.edit_list({ mut held => omit_clips(mut held[at]) })
+        })
+        if !done { return }
+    }
+}
+
+/// The track that gives up its clips next; none when the state is short enough or no track has any left.
+priv fn longest(state: nz.serde.Value, tracks: u64, whole: u64) -> Option<u64> {
+    let .Some(.List(held)) = state.get("tracks") else { return .None }
+    if std.json.encode(held).len() <= tracks && std.json.encode(state).len() <= whole { return .None }
+    let (at, best): (Option<u64>, (bool, u64)) = (.None, (false, 0))
+    for i in 0..held.len() {
+        let .Some(clips) = held[i].get("clips") else { continue }
+        if !(clips is .List(_)) || says_nothing(clips) { continue }
+        let text = nz.mcp.json.says(held[i], "kind", "text")
+        let length = std.json.encode(clips).len()
+        if at is .None || (text && !best.0) || (text == best.0 && length >= best.1) {
+            at = .Some(i)
+            best = (text, length)
+        }
+    }
+    at
+}
+
+priv fn omit_clips(mut track: nz.serde.Value) {
+    let .Some(.List(clips)) = nz.mcp.json.remove(mut track, "clips") else { return }
+    let (from, to): (Option<i64>, Option<i64>) = (.None, .None)
+    for clip in clips {
+        let .Some(start) = time_at(clip, 1) else { continue }
+        from = .Some(std.num.min(from ?? start, start))
+        if time_at(clip, 2) is .Some(length) { to = .Some(std.num.max(to ?? (start + length), start + length)) }
+    }
+    nz.mcp.json.set(mut track, "clips_omitted", nz.mcp.json.count(clips.len()))
+    nz.mcp.json.set(mut track, "clips_between_us", nz.serde.Value.List([or_null(from), or_null(to)]))
+}
+
+priv fn or_null(at: Option<i64>) -> nz.serde.Value { if at is .Some(known) { nz.mcp.json.int(known) } else { nz.serde.Value.Null } }
+
+priv fn time_at(row: nz.serde.Value, column: u64) -> Option<i64> {
+    match row.at([.Item(column)]) ?? nz.serde.Value.Null {
+        .Unsigned(n) => .Some(n.to_i64())
+        .Signed(n) => .Some(n)
+        _ => .None
+    }
+}

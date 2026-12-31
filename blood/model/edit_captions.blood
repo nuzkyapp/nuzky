@@ -1,0 +1,70 @@
+namespace nz.model.edit
+
+priv fn apply_captions(mut p: nz.model.Project, move cmd: EditCmd, mut out: EditOutcome) needs { Ids } fails { nz.model.Error } {
+    let min = min_duration(p)
+    match move cmd {
+        .AddCaptions { segments, style, anim_in, anim_out, transform, translation } => {
+            let clips = caption_clips(segments, style, (anim_in, anim_out), transform, p.canvas, min)?
+            out.select = if clips.is_empty() { [] } else { [clips[0].id.clone()] }
+            p.tracks.push(nz.model.Track { id: Ids.new_id(), kind: .Text, name: nz.model.CAPTIONS_TRACK, clips, translation })
+        }
+        .ReplaceCaptions { track_id, segments, style, anim_in, anim_out, transform, ranges } => {
+            let ti = caption_track(p, track_id)?
+            let clips = caption_clips(segments, style, (anim_in, anim_out), transform, p.canvas, min)?
+            keep_marks(p.tracks[ti].clips, mut clips)
+            out.select = if clips.is_empty() { [] } else { [clips[0].id.clone()] }
+            if move ranges is .Some(given) { add_kept(p.tracks[ti].clips, merge_ranges(given.clone()), mut clips)? }
+            p.tracks[ti].clips = clips
+        }
+        .RippleDeleteRanges { ranges, keep_track_ids } => {
+            let kept = kept_tracks(p, keep_track_ids)?
+            ripple_delete_ranges(mut p, ranges, kept, min)
+        }
+        .CutSpeech { cuts, keep_track_ids } => {
+            let kept = kept_tracks(p, .Some(keep_track_ids))?
+            cut_speech(mut p, cuts, kept, min)?
+        }
+        _ => fail wrong_group()
+    }
+}
+
+priv fn add_kept(old: [nz.model.Clip], ranges: Vec<TimeRange>, mut clips: Vec<nz.model.Clip>) fails { nz.model.Error } {
+    for c in clips { if !starts_in(c, ranges) { fail bad("New captions must start in the ranges they replace") } }
+    let kept = [k.clone() for k in old if !starts_in(k, ranges)]
+    for c in clips {
+        for k in kept {
+            if k.end_us() > c.start_us && c.end_us() > k.start_us {
+                fail bad("New captions would overlap captions kept outside the ranges")
+            }
+        }
+    }
+    clips.append_cloned(kept)
+    clips.sort_by_key { c => c.start_us }
+}
+
+priv fn starts_in(clip: nz.model.Clip, ranges: Vec<TimeRange>) -> bool {
+    for r in ranges { if r.start_us <= clip.start_us && clip.start_us < r.end_us { return true } }
+    false
+}
+
+priv fn mark_key_word(mut p: nz.model.Project, clip_id: str, word: u64, marked: Option<bool>) fails { nz.model.Error } {
+    let (ti, ci) = place_of(p, clip_id)?
+    let .Text(t) = p.tracks[ti].clips[ci].content else { fail bad("Only a caption's words can be key words") }
+    let n = t.words.len()
+    if word >= n { fail bad("The caption has $n words, so it has no word $word") }
+    if nz.model.word_ranges(t.text, t.words) is .None {
+        fail bad("Words were added to or removed from this caption by hand, so it shows no key words; build the captions again first")
+    }
+    let _ = p.tracks[ti].clips[ci].edit_text { mut t => t.words[word].marked = marked }
+}
+
+priv fn correct_words(mut p: nz.model.Project, move corrections: Vec<nz.model.WordCorrection>) fails { nz.model.Error } {
+    for given in move corrections {
+        if p.asset(given.asset_id) is .None { fail bad("Unknown media ${given.asset_id}") }
+        p.word_corrections.retain { c =>
+            !(c.asset_id == given.asset_id && c.source_start_us == given.source_start_us && c.original == given.original)
+        }
+        let text = nz.model.trimmed(given.text).to_owned()
+        if text != given.original { p.word_corrections.push(nz.model.WordCorrection { text, ..given }) }
+    }
+}

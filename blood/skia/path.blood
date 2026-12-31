@@ -1,0 +1,184 @@
+namespace nz.skia
+
+@derive(Copy, Eq, Show) pub enum PathVerb { Move, Line, Quad, Cubic, Close }
+
+@derive(Copy, Eq, Show) pub enum PathSegment {
+    MoveTo(Point)
+    LineTo(Point)
+    QuadTo(Point, Point)
+    CubicTo(Point, Point, Point)
+    Close
+}
+
+/// A finished outline with at least two segments and finite bounds. `PathBuilder` makes one.
+@derive(Eq) pub struct Path { priv verbs: Vec<PathVerb>, priv points: Vec<Point>, priv bounds: Rect }
+
+/// The number of segments.
+pub fn Path.len(p: Path) -> u64 { p.verbs.len() }
+
+/// The bounds of all points, also of those that only steer a curve.
+pub fn Path.bounds(p: Path) -> Rect { p.bounds }
+
+pub fn Path.verbs(p: Path) -> [PathVerb] { p.verbs }
+
+pub fn Path.points(p: Path) -> [Point] { p.points }
+
+pub fn Path.segments(p: Path) -> Vec<PathSegment> {
+    let found = Vec.with_capacity<PathSegment>(p.verbs.len())
+    let iter = PathSegmentsIter {}
+    while true {
+        let .Some(segment) = iter.next(p) else { break }
+        found.push(segment)
+    }
+    found
+}
+
+/// The path with its points transformed; `None` when a point stops being finite.
+pub fn Path.transform(move p: Path, ts: Transform) -> Option<Path> {
+    if ts.is_identity() { return .Some(move p) }
+    for point in mut p.points { point = ts.map_point(point) }
+    p.bounds = Rect.from_points(p.points)?
+    .Some(move p)
+}
+
+/// The bounds of what the path draws, without the points that only steer a curve.
+pub fn Path.compute_tight_bounds(p: Path) -> Option<Rect> {
+    let min = p.points[0]
+    let max = min
+    let iter = PathSegmentsIter {}
+    let last_point = Point {}
+    while true {
+        let .Some(segment) = iter.next(p) else { break }
+        let extremas: Vec<Point> = match segment {
+            .MoveTo(a) => [a],
+            .LineTo(a) => [a],
+            .QuadTo(a, b) => quad_extremas([last_point, a, b]),
+            .CubicTo(a, b, c) => cubic_extremas([last_point, a, b, c]),
+            .Close => [],
+        }
+        last_point = iter.last_point
+        for at in extremas {
+            min = Point { x: std.f32.min(min.x, at.x), y: std.f32.min(min.y, at.y) }
+            max = Point { x: std.f32.max(max.x, at.x), y: std.f32.max(max.y, at.y) }
+        }
+    }
+    Rect.from_ltrb(min.x, min.y, max.x, max.y)
+}
+
+priv fn quad_extremas(src: [Point; 3]) -> Vec<Point> {
+    let found: Vec<Point> = []
+    if nz.skia.path_geometry.find_quad_extrema(src[0].x, src[1].x, src[2].x) is .Some(t) {
+        found.push(nz.skia.path_geometry.eval_quad_at(src, t))
+    }
+    if nz.skia.path_geometry.find_quad_extrema(src[0].y, src[1].y, src[2].y) is .Some(t) {
+        found.push(nz.skia.path_geometry.eval_quad_at(src, t))
+    }
+    found.push(src[2])
+    found
+}
+
+priv fn cubic_extremas(src: [Point; 4]) -> Vec<Point> {
+    let xs = nz.skia.path_geometry.find_cubic_extrema(src[0].x, src[1].x, src[2].x, src[3].x)
+    let ys = nz.skia.path_geometry.find_cubic_extrema(src[0].y, src[1].y, src[2].y, src[3].y)
+    let found: Vec<Point> = []
+    for i in 0..xs.count { found.push(nz.skia.path_geometry.eval_cubic_pos_at(src, xs.t[i])) }
+    for i in 0..ys.count { found.push(nz.skia.path_geometry.eval_cubic_pos_at(src, ys.t[i])) }
+    found.push(src[3])
+    found
+}
+
+impl Show for Path {
+    fn show(p: Path, mut out: str) {
+        out.push("Path { segments: \"")
+        let first = true
+        for segment in p.segments() {
+            if !first { out.push(" ") }
+            first = false
+            match segment {
+                .MoveTo(a) => show_segment(mut out, "M", [a]),
+                .LineTo(a) => show_segment(mut out, "L", [a]),
+                .QuadTo(a, b) => show_segment(mut out, "Q", [a, b]),
+                .CubicTo(a, b, c) => show_segment(mut out, "C", [a, b, c]),
+                .Close => out.push("Z"),
+            }
+        }
+        out.push("\", bounds: ${p.bounds} }")
+    }
+}
+
+priv fn show_segment(mut out: str, verb: str, points: [Point]) {
+    out.push(verb)
+    for p in points {
+        for n in [p.x, p.y] {
+            let text = "$n"
+            out.push(" ")
+            out.push(if text.ends_with(".0") { text[0..text.len() - 2] } else { text })
+        }
+    }
+}
+
+@derive(Copy) struct PathSegmentsIter {
+    verb_index: u64 = 0
+    points_index: u64 = 0
+    is_auto_close: bool = false
+    last_move_to: Point = Point {}
+    last_point: Point = Point {}
+}
+
+fn PathSegmentsIter.next(mut i: PathSegmentsIter, path: Path) -> Option<PathSegment> {
+    if i.verb_index >= path.verbs.len() { return .None }
+    let verb = path.verbs[i.verb_index]
+    i.verb_index += 1
+    match verb {
+        .Move => {
+            i.points_index += 1
+            i.last_move_to = path.points[i.points_index - 1]
+            i.last_point = i.last_move_to
+            .Some(.MoveTo(i.last_move_to))
+        }
+        .Line => {
+            i.points_index += 1
+            i.last_point = path.points[i.points_index - 1]
+            .Some(.LineTo(i.last_point))
+        }
+        .Quad => {
+            i.points_index += 2
+            i.last_point = path.points[i.points_index - 1]
+            .Some(.QuadTo(path.points[i.points_index - 2], i.last_point))
+        }
+        .Cubic => {
+            i.points_index += 3
+            i.last_point = path.points[i.points_index - 1]
+            .Some(.CubicTo(path.points[i.points_index - 3], path.points[i.points_index - 2], i.last_point))
+        }
+        .Close => {
+            let segment = if i.is_auto_close && i.last_point != i.last_move_to {
+                i.verb_index -= 1
+                PathSegment.LineTo(i.last_move_to)
+            } else {
+                PathSegment.Close
+            }
+            i.last_point = i.last_move_to
+            .Some(segment)
+        }
+    }
+}
+
+fn PathSegmentsIter.next_verb(i: PathSegmentsIter, path: Path) -> Option<PathVerb> {
+    if i.verb_index < path.verbs.len() { .Some(path.verbs[i.verb_index]) } else { .None }
+}
+
+fn PathSegmentsIter.has_valid_tangent(i: PathSegmentsIter, path: Path) -> bool {
+    let iter = i
+    while true {
+        let .Some(segment) = iter.next(path) else { return false }
+        let last = iter.last_point
+        match segment {
+            .MoveTo(_) | .Close => { return false }
+            .LineTo(p) => { if last != p { return true } }
+            .QuadTo(p1, p2) => { if last != p1 || last != p2 { return true } }
+            .CubicTo(p1, p2, p3) => { if last != p1 || last != p2 || last != p3 { return true } }
+        }
+    }
+    false
+}

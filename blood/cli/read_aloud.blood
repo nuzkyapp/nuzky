@@ -1,0 +1,95 @@
+/// Voices that read a text aloud into a project.
+namespace nz.cli
+
+/// Downloads a voice; one with terms of use only once whoever runs this agreed to them.
+fn download_voice(id: str, agree: bool) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let voice = nz.mcp.read_aloud.voice(id)?
+    nz.mcp.read_aloud.require_here(voice)?
+    if voice.caution is .Some(caution) { note(caution) }
+    if voice.terms is .Some(terms) {
+        note("\nThe voice ${voice.name} comes under the ${terms.name} licence:\n${terms.url}\n")
+        note("${terms.duty} What it says is your responsibility.\nNever use it for:")
+        for never in terms.forbidden { note("  - $never") }
+        if agree { nz.mcp.read_aloud.agree(voice)? }
+        if !nz.mcp.read_aloud.agreed(voice) { fail failed("Run it again with --agree-to-terms to agree to these terms and download the voice") }
+    }
+    nz.mcp.model_download.check_room(nz.mcp.read_aloud.left(voice)) catch {
+        why => fail failed("There is not enough free space for the voice; free up more: ${why.message}")
+    }
+    install_models(nz.mcp.read_aloud.files(voice))?
+}
+
+priv struct Reading { voice: Option<nz.vision.speak.Voice> = .None, at: Option<i64> = .None, clip: Option<str> = .None, captions: bool = false }
+
+priv fn reading_asked(rest: [str]) -> Reading needs { nz.mcp.read_aloud.Asking } fails { nz.model.Error } {
+    let asked = Reading {}
+    let args = Args.of(rest)
+    while args.next() is .Some(arg) {
+        match arg {
+            "--voice" => { asked.voice = .Some(nz.mcp.read_aloud.voice(args.need("$arg needs a value")?)?) }
+            "--at" => {
+                let given = args.need("$arg needs a value")?
+                asked.at = .Some(at_seconds(given) catch { why => fail why.context("--at takes seconds") })
+            }
+            "--clip" => { asked.clip = .Some(args.need("$arg needs a value")?) }
+            "--captions" => { asked.captions = true }
+            _ => fail misused()
+        }
+    }
+    if asked.at.is_some() && asked.clip.is_some() { fail failed("The speech keeps its place with --clip, so leave out --at") }
+    asked
+}
+
+/// Reads a text aloud into the project file, as one step, and prints the clip with the times of its words as JSON.
+fn Setup.read_aloud(s: Setup, path: str, given: str, rest: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let asked = reading_asked(rest)?
+    let text = given_text(given)?
+    let e = s.open_to_edit(path, .Write)?
+    let done = try s.read_into(e, text, asked)
+    Editing.close(move e)
+    done?
+}
+
+priv fn Setup.read_into(s: Setup, e: Editing, text: str, asked: Reading) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = e.project()?
+    let voice = asked.voice.clone()
+    let place = nz.mcp.read_aloud.Place.At(asked.at ?? 0)
+    if asked.clip is .Some(id) {
+        let .Some(speech) = nz.mcp.read_aloud.spoken(project, id) else { fail failed("Clip $id is not in the project or was not read aloud from text") }
+        if voice is .None { voice = .Some(nz.mcp.read_aloud.voice(speech.voice)?) }
+        place = .Instead(id.clone())
+    }
+    let .Some(reader) = voice else { fail failed("Name a voice with --voice; `nuzky voices` lists them") }
+    let _ = nz.mcp.read_aloud.check_text(text, reader)?
+    nz.mcp.read_aloud.require_here(reader)?
+    if reader.optional { nz.vision.models.require(nz.mcp.read_aloud.files(reader), nz.analysis.models_dir()) catch { why => fail why.to_model() } }
+    install_models(reader.models())?
+    let start = std.sys.Clock.now()
+    let cancel = std.sync.Atomic.new(false)
+    let shown: u32 = 0
+    let made = nz.mcp.read_aloud.make(text, reader, s.cache, cancel, { now => say_reading(mut shown, now) })?
+    let transcripts = nz.session.transcripts.TranscriptStore.open()?
+    defer nz.session.transcripts.TranscriptStore.release(move transcripts)
+    let asset = nz.mcp.read_aloud.keep(made, text, reader, transcripts)?
+    if (try s.place_speech(e, project, asset, place, asked.captions, transcripts)) is .Err(why) {
+        nz.mcp.discard(asset.path)
+        fail why.clone()
+    }
+    note("Read ${fixed(asset.duration_us.to_f64() / 1e6, 1)} s aloud in ${fixed(seconds_since(start), 1)} s")
+    say_json(nz.mcp.read_aloud.answer(e.project()?, asset, transcripts)?)?
+    e.session.disconnect()?
+}
+
+priv fn say_reading(mut shown: u32, now: nz.mcp.read_aloud.Reading) needs { std.sys.Stdio } {
+    match now {
+        .Waiting => note("Waiting for another natural voice to finish")
+        .At(done) => say_progress(mut shown, done, "  Reading aloud")
+    }
+}
+
+priv fn Setup.place_speech(
+    s: Setup, e: Editing, project: nz.model.Project, asset: nz.model.Asset, place: nz.mcp.read_aloud.Place, captions: bool, transcripts: nz.session.transcripts.TranscriptStore,
+) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let cancel = std.sync.Atomic.new(false)
+    let _ = e.edit(nz.mcp.read_aloud.plan(project, project, asset, place, captions, transcripts, s.cache, cancel)?)?
+}

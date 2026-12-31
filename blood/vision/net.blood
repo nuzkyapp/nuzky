@@ -1,0 +1,345 @@
+/// ONNX models loaded and run, without what each of them reads and says (`nz.vision.nets`).
+namespace nz.vision.net
+
+/// Room for a message of ONNX Runtime.
+priv const MESSAGE: u64 = 4096
+/// Room for the names of a model's inputs or outputs.
+priv const NAMES: u64 = 65536
+priv const FLOATS: i32 = 1
+priv const INTS: i32 = 6
+priv const BOOLS: i32 = 9
+/// How often the thread that waits for a model asks whether to stop.
+priv const ASK_EVERY_NS: u64 = 20_000_000
+
+/// What running a loaded model needs, which a thread of its own has too.
+bundle Running = { nz.vision.native.Onnx, std.sys.Threads }
+
+fn cancelled() -> nz.engine.Error { nz.engine.Error.new("CANCELLED: job cancelled") }
+
+fn check_cancel(cancel: std.sync.Atomic<bool>) fails { nz.engine.Error } { if cancel.load(.Relaxed) { fail cancelled() } }
+
+priv fn room() -> Vec<u8> { std.Vec.zeroed_u8(MESSAGE) }
+
+priv fn check(code: i32, why: [u8]) fails { nz.engine.Error } {
+    if code >= 0 { return }
+    let text = std.text.from_utf8_lossy(why[0..std.num.min((0 - code.to_i64()).to_u64(), why.len())])
+    fail nz.engine.Error.new("ONNX Runtime: $text")
+}
+
+/// How a model is loaded.
+struct How {
+    /// 0 lets ONNX Runtime use every core; the small models run one thread each, beside other workers.
+    threads: u64 = 0,
+    /// Without ONNX Runtime's memory arena and preplanned buffers, for a model whose memory counts more than its time.
+    lean: bool = false,
+    /// For a lean model: its threads do not wait for each other in a loop either.
+    calm: bool = false,
+    /// With all of ONNX Runtime's optimisations.
+    optimised: bool = false,
+    /// On the Mac's graphics chip through Core ML.
+    chip: bool = false,
+    /// Sizes of dimensions the model leaves open, by their names.
+    dimensions: Vec<(str, i64)> = [],
+}
+
+/// A loaded model.
+linear struct Net {
+    priv session: u64
+    /// The names, each ended by a zero byte.
+    priv inputs: Vec<u8>
+    priv outputs: Vec<u8>
+}
+
+/// The model in the file at `path`.
+fn Net.open(path: str, how: How) -> Net needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.runtime.require()?
+    Net.opened(path, how)?
+}
+
+/// As `open`, once ONNX Runtime is there.
+fn Net.opened(path: str, how: How) -> Net needs { nz.vision.native.Onnx } fails { nz.engine.Error } {
+    match try from_file(path, how) {
+        .Ok(net) => move net
+        .Err(e) => fail e.within("Loading $path")
+    }
+}
+
+/// The model whose file is in memory.
+fn Net.of(model: [u8], how: How) -> Net needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.runtime.require()?
+    let options = options()?
+    defer nz.vision.native.Onnx.options_free(options)
+    let why = room()
+    set(options, how)?
+    let session: [u64; 1] = [0]
+    check(nz.vision.native.Onnx.session_bytes(options, model, mut session, mut why.view_of_mut()), why)?
+    named(session[0])?
+}
+
+priv fn from_file(path: str, how: How) -> Net needs { nz.vision.native.Onnx } fails { nz.engine.Error } {
+    let options = options()?
+    defer nz.vision.native.Onnx.options_free(options)
+    let why = room()
+    set(options, how)?
+    let session: [u64; 1] = [0]
+    provide { std.mem.Arena } {
+        let at = c_text(path)?
+        check(nz.vision.native.Onnx.session_file(options, at, mut session, mut why.view_of_mut()), why)?
+    }
+    named(session[0])?
+}
+
+fn Net.close(move n: Net) needs { nz.vision.native.Onnx } {
+    let Net { session, .. } = move n
+    nz.vision.native.Onnx.session_free(session)
+}
+
+/// Lets go of a model without telling ONNX Runtime, at the end of the process.
+fn Net.forget(move n: Net) { let Net { .. } = move n }
+
+fn close_nets(move nets: Vec<Net>) needs { nz.vision.native.Onnx } { std.Vec.drain_with(move nets) { move n => Net.close(move n) } }
+
+fn c_text(text: str) -> std.ffi.CStr needs { std.mem.Arena } fails { nz.engine.Error } {
+    std.ffi.CStr.from_str(text) catch { _ => fail nz.engine.Error.new("a zero byte in \"${nz.unicode.quoted(text)}\"") }
+}
+
+priv fn options() -> nz.vision.native.Options needs { nz.vision.native.Onnx } fails { nz.engine.Error } {
+    let .Some(options) = nz.vision.native.Onnx.options() else { fail nz.engine.Error.new("ONNX Runtime: no session options") }
+    options
+}
+
+priv fn set(o: nz.vision.native.Options, how: How) needs { nz.vision.native.Onnx } fails { nz.engine.Error } {
+    let why = room()
+    provide { std.mem.Arena } {
+        for (name, size) in how.dimensions { check(nz.vision.native.Onnx.options_dimension(o, c_text(name)?, size, mut why.view_of_mut()), why)? }
+    }
+    if how.chip {
+        let entries: Vec<u8> = []
+        for text in ["ModelFormat", "MLProgram", "MLComputeUnits", "CPUAndGPU", "RequireStaticInputShapes", "1"] {
+            entries.push_bytes(std.bytes.of_str(text))
+            entries.push(0)
+        }
+        return check(nz.vision.native.Onnx.options_provider(o, c"CoreML", entries, 3, mut why.view_of_mut()), why)?
+    }
+    if how.lean {
+        check(nz.vision.native.Onnx.options_without_pattern(o, mut why.view_of_mut()), why)?
+        check(nz.vision.native.Onnx.options_without_arena(o, mut why.view_of_mut()), why)?
+        if !how.calm { return }
+    } else if !how.optimised {
+        check(nz.vision.native.Onnx.options_level(o, 3, mut why.view_of_mut()), why)?
+    }
+    if how.threads > 0 { check(nz.vision.native.Onnx.options_threads(o, how.threads.to_i32(), mut why.view_of_mut()), why)? }
+    // Threads that wait for each other in a loop take the processor from everything else, the most on a busy computer.
+    check(nz.vision.native.Onnx.options_entry(o, c"session.intra_op.allow_spinning", c"0", mut why.view_of_mut()), why)?
+}
+
+priv fn named(session: u64) -> Net needs { nz.vision.native.Onnx } fails { nz.engine.Error } {
+    errdefer nz.vision.native.Onnx.session_free(session)
+    let inputs = names(session, false)?
+    Net { session, inputs, outputs: names(session, true)? }
+}
+
+priv fn names(session: u64, outputs: bool) -> Vec<u8> needs { nz.vision.native.Onnx } fails { nz.engine.Error } {
+    let (names, why) = (std.Vec.zeroed_u8(NAMES), room())
+    let length = nz.vision.native.Onnx.session_names(session, outputs, mut names.view_of_mut(), mut why.view_of_mut())
+    check(length, why)?
+    names.truncate(length.to_u64())
+    names
+}
+
+/// The first of several names, each ended by a zero byte.
+priv fn first(names: [u8]) -> [u8] from { names } {
+    let end: u64 = 0
+    while end < names.len() && names[end] != 0 { end += 1 }
+    names[0..std.num.min(end + 1, names.len())]
+}
+
+priv fn count(names: [u8]) -> u64 {
+    let n: u64 = 0
+    for b in names { if b == 0 { n += 1 } }
+    n
+}
+
+/// Names as C reads them, each ended by a zero byte.
+priv fn listed(names: [str]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for name in names {
+        out.push_bytes(std.bytes.of_str(name))
+        out.push(0)
+    }
+    out
+}
+
+/// A tensor.
+linear struct Value { priv raw: u64 }
+
+/// `data` has to fill `shape`.
+fn Value.floats(shape: [i64], data: [f32]) -> Value needs { nz.vision.native.Onnx } fails { nz.engine.Error } {
+    let (value, why): ([u64; 1], Vec<u8>) = ([0], room())
+    check(nz.vision.native.Onnx.value_f32(shape, data, mut value, mut why.view_of_mut()), why)?
+    Value { raw: value[0] }
+}
+
+fn Value.whole(shape: [i64], data: [i64]) -> Value needs { nz.vision.native.Onnx } fails { nz.engine.Error } {
+    let (value, why): ([u64; 1], Vec<u8>) = ([0], room())
+    check(nz.vision.native.Onnx.value_i64(shape, data, mut value, mut why.view_of_mut()), why)?
+    Value { raw: value[0] }
+}
+
+fn Value.ints(shape: [i64], data: [i32]) -> Value needs { nz.vision.native.Onnx } fails { nz.engine.Error } {
+    let bytes = Vec.with_capacity<u8>(data.len() * 4)
+    for v in data { bytes.push_u32_le(v.to_u32()) }
+    raw_value(INTS, shape, bytes)?
+}
+
+fn Value.bools(shape: [i64], data: [bool]) -> Value needs { nz.vision.native.Onnx } fails { nz.engine.Error } {
+    let bytes: Vec<u8> = [if v { 1 } else { 0 } for v in data]
+    raw_value(BOOLS, shape, bytes)?
+}
+
+priv fn raw_value(kind: i32, shape: [i64], data: [u8]) -> Value needs { nz.vision.native.Onnx } fails { nz.engine.Error } {
+    let (value, why): ([u64; 1], Vec<u8>) = ([0], room())
+    check(nz.vision.native.Onnx.value_bytes(kind, shape, data, mut value, mut why.view_of_mut()), why)?
+    Value { raw: value[0] }
+}
+
+/// Stands for a tensor that lives elsewhere, for a run that reads tensors kept in several places.
+@derive(Copy) struct Place { priv raw: u64 }
+
+fn Value.place(v: Value) -> Place { Place { raw: v.raw } }
+
+fn Value.close(move v: Value) needs { nz.vision.native.Onnx } {
+    let Value { raw } = move v
+    nz.vision.native.Onnx.value_free(raw)
+}
+
+fn close_all(move values: Vec<Value>) needs { nz.vision.native.Onnx } { std.Vec.drain_with(move values) { move v => Value.close(move v) } }
+
+/// One float output, owned.
+struct Output { shape: Vec<i64>, data: Vec<f32> }
+
+/// A copy of a tensor of floats.
+fn Value.read(v: Value) -> Output needs { nz.vision.native.Onnx } fails { nz.engine.Error } {
+    let why = room()
+    let shape = std.Vec.filled<i64>(16, 0)
+    let kind: [i32; 1] = [0]
+    let rank = nz.vision.native.Onnx.value_shape(v.raw, mut shape.view_of_mut(), mut kind, mut why.view_of_mut())
+    check(rank, why)?
+    shape.truncate(rank.to_u64())
+    if kind[0] != FLOATS { fail nz.engine.Error.new("ONNX Runtime: Cannot extract Tensor<f32> from a tensor of the kind ${kind[0]}") }
+    let size: u64 = 1
+    for d in shape { size *= std.num.max(d, 0).to_u64() }
+    let data = std.Vec.filled<f32>(size, 0.0)
+    check(nz.vision.native.Onnx.value_floats(v.raw, mut data.view_of_mut(), mut why.view_of_mut()), why)?
+    Output { shape, data }
+}
+
+/// Runs a model on one float tensor and copies its float outputs, in the model's output order. It stops within a few tens
+/// of milliseconds of `cancel`, even in the middle.
+fn Net.run(n: Net, shape: [i64], input: [f32], cancel: std.sync.Atomic<bool>) -> Vec<Output> needs { Running } fails { nz.engine.Error } {
+    check_cancel(cancel)?
+    n.run_while(shape, input, ASK_EVERY_NS, { => !cancel.load(.Relaxed) })?
+}
+
+/// As `run`, for as long as `go_on`, asked every `every_ns`, says so.
+fn Net.run_while(n: Net, shape: [i64], input: [f32], every_ns: u64, go_on: () -> bool) -> Vec<Output> needs { Running } fails { nz.engine.Error } {
+    let value = Value.floats(shape, input)?
+    defer Value.close(move value)
+    let found = ran(n.session, first(n.inputs).to_vec(), [value.raw], n.outputs.clone(), every_ns, { => go_on() })?
+    defer close_all(move found)
+    let out: Vec<Output> = []
+    for v in found.view_linear() { out.push(v.read()?) }
+    out
+}
+
+/// Runs a model on tensors by the names of its inputs and gives the outputs called `wanted`, in that order. It stops as
+/// `run` does.
+fn Net.run_named(n: Net, names: [str], values: [Value], wanted: [str], cancel: std.sync.Atomic<bool>) -> Vec<Value> needs { Running } fails { nz.engine.Error } {
+    let places: Vec<Place> = []
+    for v in values { places.push(v.place()) }
+    n.run_placed(names, places, wanted, cancel)?
+}
+
+/// As `run_named`, on tensors that live in several places.
+fn Net.run_placed(n: Net, names: [str], places: [Place], wanted: [str], cancel: std.sync.Atomic<bool>) -> Vec<Value> needs { Running } fails { nz.engine.Error } {
+    check_cancel(cancel)?
+    assert names.len() == places.len()
+    ran(n.session, listed(names), [p.raw for p in places], listed(wanted), ASK_EVERY_NS, { => !cancel.load(.Relaxed) })?
+}
+
+/// The names of the model's outputs, in its order.
+fn Net.answers(n: Net) -> Vec<str> {
+    let (names, from_): (Vec<str>, u64) = ([], 0)
+    for i in 0..n.outputs.len() {
+        if n.outputs[i] != 0 { continue }
+        names.push(std.text.from_utf8_lossy(n.outputs.view_of()[from_..i]))
+        from_ = i + 1
+    }
+    names
+}
+
+priv struct Ran { code: i32, outputs: Vec<u64>, why: Vec<u8> }
+
+/// A run for a thread of its own.
+priv linear struct Job {
+    session: u64
+    options: nz.vision.native.RunOptions
+    input_names: Vec<u8>
+    inputs: Vec<u64>
+    output_names: Vec<u8>
+    done: std.sync.Sink<Ran>
+}
+
+priv fn work(move job: Job) needs { nz.vision.native.Onnx } {
+    let Job { session, options, input_names, inputs, output_names, done } = move job
+    let outputs = std.Vec.filled<u64>(count(output_names), 0)
+    let why = room()
+    let code = nz.vision.native.Onnx.run(session, options, input_names, inputs, output_names, mut outputs.view_of_mut(), mut why.view_of_mut())
+    let _ = done.send(Ran { code, outputs, why })
+    std.sync.Sink.release(move done)
+}
+
+/// Runs beside this thread, which asks `go_on` meanwhile.
+priv fn ran(
+    session: u64, move input_names: Vec<u8>, inputs: [u64], move output_names: Vec<u8>, every_ns: u64, go_on: () -> bool,
+) -> Vec<Value> needs { Running } fails { nz.engine.Error } {
+    let .Some(options) = nz.vision.native.Onnx.run_options() else { fail nz.engine.Error.new("ONNX Runtime: no run options") }
+    defer nz.vision.native.Onnx.run_options_free(options)
+    let results = std.sync.Channel.unbounded<Ran>()
+    defer std.sync.Channel.release(move results)
+    let job = Job { session, options, input_names, inputs: inputs.to_vec(), output_names, done: results.sink() }
+    let thread = match move std.sys.Thread.spawn(move job, .{ name: .Some("model") }, { move job => work(move job) }) {
+        .Ok(thread) => move thread
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move refused
+            let Job { done, .. } = move arg
+            std.sync.Sink.release(move done)
+            fail nz.engine.Error.new("The system starts no thread for a model")
+        }
+    }
+    defer std.sys.Thread.join(move thread)
+    let stopped = false
+    while true {
+        match move results.recv_timeout(every_ns) {
+            .Ok(ran) => return finished(ran, stopped || !go_on())?
+            .Err(.Timeout) => if !stopped && !go_on() {
+                stopped = true
+                nz.vision.native.Onnx.terminate(options)
+            }
+            .Err(.Closed) => fail nz.engine.Error.new("ONNX Runtime ended without an answer")
+        }
+    }
+    std.Vec.new_linear<Value>()
+}
+
+priv fn finished(r: Ran, stopped: bool) -> Vec<Value> needs { nz.vision.native.Onnx } fails { nz.engine.Error } {
+    let values = std.Vec.new_linear<Value>()
+    for raw in r.outputs { if raw != 0 { values.push_linear(Value { raw }) } }
+    // A terminated run fails; report it as the cancellation it was.
+    let failed: Option<nz.engine.Error> = if stopped { .Some(cancelled()) } else if (try check(r.code, r.why)) is .Err(e) { .Some(e) } else { .None }
+    if failed is .Some(e) {
+        close_all(move values)
+        fail e
+    }
+    values
+}

@@ -1,0 +1,175 @@
+/// What's new: every released version beside what it brought, opened on this one; those the person had not read yet say New.
+namespace nz.ui.whats_new
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+pub struct State {
+    /// The version before those whose notes the person has not opened yet; None when there is nothing new to read.
+    pub since: Option<str> = .None
+    open: bool = false
+    /// The versions that were new when it opened.
+    fresh: Vec<str> = []
+    chosen: str = ""
+    fixes: bool = false
+}
+
+pub enum Msg { Open, Close, Choose { version: str }, Step { by: i64 }, Fixes }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.WhatsNew(m)) }
+
+priv const KEY: str = "nuzky.whatsNew"
+
+/// Every version with notes, newest first.
+pub fn versions() -> Vec<str> {
+    let out: Vec<str> = []
+    for v in VERSIONS {
+        let at = out.len()
+        for i in 0..out.len() { if nz.ui.notes.compare_versions(v, out[i]) > 0 { at = i; break } }
+        let _ = try out.insert(at, v.clone())
+    }
+    out
+}
+
+pub fn has_notes(version: str) -> bool { VERSIONS.any({ v => v == version }) }
+
+/// The released versions before `version`, newest first.
+pub fn versions_before(version: str) -> Vec<str> { [v.clone() for v in versions() if nz.ui.notes.compare_versions(v, version) < 0] }
+
+/// The day `version` was released, as its notes say.
+pub fn released_on(version: str) -> Option<str> { nz.ui.notes.parse(version, text_of(version)).date }
+
+/// The versions with notes the person has not read yet, up to this one.
+pub fn unread(e: nz.ui.Editor) -> Vec<str> { nz.ui.notes.new_versions(versions(), e.screens.whats_new.since, e.version) }
+
+priv fn keep(mut e: nz.ui.Editor) { e.stored.set(KEY, "{\"ran\":\"${e.version}\",\"since\":${if e.screens.whats_new.since is .Some(v) { "\"$v\"" } else { "null" }}}") }
+
+/// Once a launch, before the update check saves its own state. A profile that ran an older Nuzky has its notes to read until
+/// What's new opens; a new profile has nothing to read, as everything in Nuzky is new to it.
+priv fn start(mut e: nz.ui.Editor) {
+    let version = e.version.clone()
+    let (ran, kept): (Option<str>, Option<str>) = if e.stored.json(KEY) is .Some(v) { (checked(v.text("ran")), checked(v.text("since"))) } else { (.None, .None) }
+    let before = ran
+    if before is .None { if e.stored.json("nuzky.updates") is .Some(v) { if v.text("by") is .Some(by) { if by != "" { before = .Some("$by") } } } }
+    if before is .None && e.used_before { let all = versions_before(version); if all.len() > 0 { before = .Some(all[0].clone()) } }
+    let since = kept
+    if since is .None { if before is .Some(old) { if nz.ui.notes.compare_versions(old, version) < 0 { since = .Some(old.clone()) } } }
+    e.screens.whats_new.since = since
+    if unread(e).is_empty() { e.screens.whats_new.since = .None }
+    keep(mut e)
+    tell_launcher(mut e)
+}
+
+priv fn checked(text: Option<view str>) -> Option<str> { if text is .Some(t) { let v = "$t"; if nz.ui.notes.is_version(v) { return .Some(v) } }; .None }
+
+/// The launcher offers What's new only where this version has notes, and Go back where there is a version to go back to.
+fn tell_launcher(mut e: nz.ui.Editor) { e.screens.commands.no_notes = if has_notes(e.version) { .None } else { .Some("This version has no notes.") }; e.screens.commands.no_earlier = if nz.ui.updates.earlier_versions(e).is_empty() { .Some("There is no earlier version.") } else { .None } }
+
+pub fn open(mut e: nz.ui.Editor) {
+    if !has_notes(e.version) { return }
+    let fresh = unread(e)
+    e.screens.whats_new = State { open: true, fresh, chosen: e.version.clone() }
+    keep(mut e)
+}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.whats_new.open }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Open => open(mut e)
+        .Close => { e.screens.whats_new.open = false; e.cmds.focus_next("version") }
+        .Choose { version } => choose(mut e, version)
+        .Step { by } => {
+            let all = versions()
+            let at = (all.find_index({ v => v == e.screens.whats_new.chosen }) ?? 0).to_i64()
+            choose(mut e, all[std.num.clamp<i64>(at + by, 0, all.len().to_i64() - 1).to_u64()].clone())
+        }
+        .Fixes => { let on = !e.screens.whats_new.fixes; e.screens.whats_new.fixes = on; if on { e.cmds.show("notes-fixes-list") } }
+    }
+}
+
+priv fn choose(mut e: nz.ui.Editor, move version: str) {
+    e.screens.whats_new.chosen = version.clone()
+    e.screens.whats_new.fixes = false
+    e.cmds.scroll("notes-body", 0.0)
+    e.cmds.focus("notes-$version")
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Started => start(mut e)
+        .Command { id } => if id == "whatsNew" { open(mut e) }
+        _ => ()
+    }
+}
+
+/// Markdown of one line, wrapped in `w`.
+priv fn prose(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str, w: f32) {
+    u.sheet(key, nz.ui.kit.sheet_id(text, w), w, { mut u, mut s => let (h, _) = u.set(mut s, nz.ui.ai.stretches(text, nz.ui.kit.MUTED), 0.0, 0.0, w); s.w = w; s.h = h }) { _ => nz.ui.Msg.Do(.Nothing) }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.whats_new
+    let (ww, wh) = u.size()
+    let (w, h) = (std.num.min<f32>(720.0, ww - 48.0), std.num.min<f32>(560.0, wh - 48.0))
+    let shown = nz.ui.notes.parse(s.chosen, text_of(s.chosen))
+    u.dialog("whats-new", "What's new in Nuzky ${shown.version}", .Some(me(.Close)), nz.ui.kit.DialogSpec { w, h: .Px(h), pad: nz.ui.kit.Edges {}, scrim: 0.55, focus: "notes-${s.chosen}" }) { mut u =>
+        u.row("notes", w: .Fill, h: .Px(h - 57.0)) { mut u =>
+            u.stack("list-at", w: .Px(184.0), h: .Fill) { mut u =>
+                u.scroll("notes-list", nz.ui.kit.Lay { w: .Fill, h: .Fill }, true) { mut u => u.col("versions", w: .Fill, gap: 2.0, pad: nz.ui.kit.pad(8.0, 8.0)) { mut u => for v in versions() { version_row(e, mut u, v) } } }
+                u.at("list-line", 183.0, 0.0) { mut u => u.shape("line", w: .Px(1.0), h: .Px(h - 57.0), fill: nz.ui.kit.white(0.06)) }
+            }
+            u.col("shown", w: .Fill, h: .Fill) { mut u =>
+                u.col("notes-head", w: .Fill, gap: 4.0, pad: nz.ui.kit.Edges { top: 20.0, right: 24.0, bottom: 12.0, left: 24.0 }) { mut u =>
+                    u.label("What's new in Nuzky ${shown.version}", size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT)
+                    if shown.date is .Some(d) { u.label(nz.ui.time.released(d, e.now_ms, e.zone, true), size: 12.0, ink: nz.ui.kit.MUTED) }
+                }
+                u.scroll("notes-body", nz.ui.kit.Lay { w: .Fill, h: .Fill }, true) { mut u => u.col("text", w: .Fill, pad: nz.ui.kit.Edges { right: 24.0, bottom: 20.0, left: 24.0 }) { mut u => told(mut u, shown, s.fixes, w - 184.0 - 48.0) } }
+            }
+        }
+        u.shape("notes-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06))
+        u.row("notes-foot", w: .Fill, h: .Px(56.0), align: .Center, justify: .End, pad: nz.ui.kit.pad(16.0, 0.0)) { mut u => u.button("notes-done", "Done", me(.Close), look: .Primary, pill: true) }
+    }
+}
+
+priv fn version_row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, version: str) {
+    let s: view State = e.screens.whats_new
+    let on = s.chosen == version
+    let key = "notes-$version"
+    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(.Down, me(.Step { by: 1 })), nz.ui.kit.on_key<nz.ui.Msg>(.Up, me(.Step { by: -1 })), nz.ui.kit.on_key<nz.ui.Msg>(.Home, me(.Step { by: -1000 })), nz.ui.kit.on_key<nz.ui.Msg>(.End, me(.Step { by: 1000 }))]
+    let fresh = s.fresh.contains(version)
+    let date = released_on(version)
+    let tall: f32 = if date is .Some(_) { 47.25 } else { 32.25 }
+    u.press(key, version, nz.ui.kit.Lay { w: .Fill, h: .Px(tall), radius: 10.0, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(12.0, 0.0), fill: if on { nz.ui.kit.ACCENT.fade(0.18) } else if u.is_over(key) { nz.ui.kit.white(0.05) } else { nz.ui.kit.CLEAR }, line: if on { nz.ui.kit.ACCENT.fade(0.5) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { role: .Option, on: .Some(on), value: if fresh { "New" } else { "" }, keys, group: u.child_group("versions"), home: on }, me(.Choose { version: version.clone() })) { mut u =>
+        u.col("which", w: .Fill) { mut u =>
+            u.label(version, fit: .Cut)
+            if date is .Some(d) { u.label(nz.ui.time.released(d, e.now_ms, e.zone), size: 12.0, ink: nz.ui.kit.MUTED) }
+        }
+        if fresh { u.label("New", size: 11.0, weight: .Medium, ink: if on { nz.ui.kit.FG } else { nz.ui.kit.ACCENT }) }
+    }
+}
+
+/// The features, and the fixes folded under them.
+priv fn told(mut u: nz.ui.kit.Ui<nz.ui.Msg>, n: nz.ui.notes.Notes, open: bool, w: f32) {
+    for i in 0..n.added.len() {
+        let (title, text) = nz.ui.notes.titled(n.added[i])
+        u.col("added-$i", w: .Fill, pad: nz.ui.kit.Edges { top: if i > 0 { 20.0 } else { 0.0 } }) { mut u =>
+            if title is .Some(t) { u.label(t, weight: .Semibold, line: 18.0, heading: true, fit: .Wrap); u.shape("", w: .Fill, h: .Px(4.0)) }
+            prose(mut u, "text", text, w)
+        }
+    }
+    if n.fixes.is_empty() { return }
+    u.col("fixes-at", w: .Fill, pad: nz.ui.kit.Edges { top: 16.0 }) { mut u =>
+        let over = u.is_over("notes-fixes")
+        u.press("notes-fixes", "Fixes", nz.ui.kit.Lay { w: .Hug, h: .Px(32.0), radius: 8.0, gap: 6.0, align: .Center, pad: nz.ui.kit.Edges { right: 6.0 }, fill: if over { nz.ui.kit.white(0.05) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { value: if open { "expanded" } else { "collapsed" } }, me(.Fixes)) { mut u =>
+            u.icon(if open { nz.ui.icons.CHEVRON_DOWN } else { nz.ui.icons.CHEVRON_RIGHT }, size: 14.0, ink: nz.ui.kit.MUTED)
+            u.label("Fixes", weight: .Semibold)
+            u.label("${n.fixes.len()}", ink: nz.ui.kit.MUTED)
+        }
+        if open {
+            u.col("fixes", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u =>
+                u.shown_as("notes-fixes-list")
+                for i in 0..n.fixes.len() { u.row("fix-$i", w: .Fill) { mut u => u.row("dot", w: .Px(20.0), pad: nz.ui.kit.Edges { left: 6.0 }) { mut u => u.label("•", line: 20.0, ink: nz.ui.kit.MUTED) }; prose(mut u, "text", n.fixes[i], w - 20.0) } }
+            }
+        }
+    }
+}

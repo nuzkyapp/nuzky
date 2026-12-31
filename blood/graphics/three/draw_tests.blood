@@ -1,0 +1,95 @@
+namespace nz.graphics.three
+
+priv const SIDE_PX: u32 = 64
+
+priv fn clock(cues: nz.serde.Sorted<f64>) -> nz.graphics.anim.Clock from { cues } { nz.graphics.anim.Clock { cues, duration: 4.0 } }
+
+/// A texture of one colour.
+priv fn plain(d: nz.gpu.Device, c: [u8; 4]) -> nz.gpu.View needs { nz.gpu.Wgpu } {
+    let t = d.texture(.{ size: (SIDE_PX, SIDE_PX, 1), format: .Rgba8 })
+    d.write_texture(t, 0, 0, Vec.from_fn<u8>((SIDE_PX * SIDE_PX * 4).to_u64(), { i => c[i % 4] }))
+    d.view(t, .None, .None)
+}
+
+/// The texel in the middle of the picture and the one in its top left corner.
+priv fn looked_at(d: nz.gpu.Device, move e: nz.gpu.Encoder, from: nz.gpu.Texture, texel: u32) -> (Vec<u8>, Vec<u8>) needs { nz.gpu.Wgpu } fails { nz.gpu.Error } {
+    let back = d.readback(nz.gpu.readback_bytes(SIDE_PX, SIDE_PX, texel))
+    nz.gpu.Encoder.read_back(mut e, from, back)
+    d.submit(move e)?
+    let data: Vec<u8> = []
+    d.read(back, SIDE_PX, SIDE_PX, texel, .Some(20_000_000_000), std.sync.Atomic.new(false), mut data)?
+    let middle = ((SIDE_PX / 2 * SIDE_PX + SIDE_PX / 2) * texel).to_u64()
+    (data.view_of()[middle..middle + texel.to_u64()].to_vec(), data.view_of()[0..texel.to_u64()].to_vec())
+}
+
+/// The bits of the 16-bit float at `at`, which order as the numbers do from 0 on.
+priv fn bits(texel: Vec<u8>, at: u64) -> u32 { texel[at * 2].to_u32() | texel[at * 2 + 1].to_u32() << 8 }
+
+/// A quarter as a 16-bit float.
+priv const QUARTER: u32 = 0x3400
+
+test "a scene is drawn over the footage in its own material and one the GPU refuses is told" {
+    provide { nz.gpu.Wgpu, nz.text.Type, nz.foreign.Native } {
+        let all = nz.gpu.adapters(.None)
+        if all.len() == 0 { std.test.skip("this computer has no GPU adapter") }
+        let d = nz.gpu.Device.open(all[0])?
+        defer nz.gpu.Device.close(move d)
+        let (fonts, kit) = (nz.text.Fonts.bundled(), Kit.new())
+        defer nz.text.Fonts.close(move fonts)
+        defer Kit.close(move kit)
+        let scene = json(r##"{"lights": [{"type": "spot", "haze": 0.2}], "camera": {"aperture": 0.2}, "objects": [
+            {"type": "sphere", "radius": 2, "color": "#ff2010", "emissive": 1, "shader": "fn surface(s: Surface) -> Surface { var o = s; o.color = o.color.rgr; return o; }"},
+            {"type": "box", "size": 1, "glass": 1, "position": [4, 0, 0]}, {"type": "person", "position": [0, 0, -3]}]}"##)?
+        let cues = nz.serde.Sorted.new<f64>()
+        let theme = nz.graphics.scene.Theme {}
+        let built = build(scene, theme, clock(cues), [1080.0, 1080.0], mut fonts, mut kit)?
+        let frame = built.frame(1.0, mut fonts, mut kit)
+        defer Frame.close(move frame)
+        let three = Three.new(d)?
+        three.prepare(d, frame.shaders)?
+        let on = Canvas {
+            below: .Some(plain(d, [0, 0, 255, 255])), hlg: false, person: .Some(plain(d, [0, 0, 0, 0])), corner: [0.0, 0.0], right: [1.0, 0.0], down: [0.0, 1.0]
+            size: (SIDE_PX, SIDE_PX), slot: 0
+        }
+        let e = d.encoder()
+        let drawn = try three.draw(d, mut e, on, frame)
+        match drawn {
+            .Ok(s) => {
+                let (middle, corner) = looked_at(d, move e, s.texture, 8)?
+                assert s.size == (SIDE_PX, SIDE_PX)
+                assert bits(middle, 0) > bits(middle, 1) && bits(middle, 2) > bits(middle, 1) && bits(middle, 3) > QUARTER
+                assert bits(corner, 3) < QUARTER
+            }
+            .Err(why) => {
+                nz.gpu.Encoder.abandon(move e)
+                std.test.fail_msg(why.message())
+            }
+        }
+        let broken = try { three.prepare(d, [Shader { key: 7, source: "fn surface(s: Surface) -> Surface { return nothing; }" }])?; "" } catch { nz.model.Error { message, .. } => message.clone() }
+        std.test.assert_msg(broken.starts_with("the GPU cannot draw 3D: ") && broken.contains("nothing"), broken)
+    }
+}
+
+test "fields leave the footage where the video is and cover it elsewhere" {
+    provide { nz.gpu.Wgpu, nz.text.Type } {
+        let all = nz.gpu.adapters(.None)
+        if all.len() == 0 { std.test.skip("this computer has no GPU adapter") }
+        let d = nz.gpu.Device.open(all[0])?
+        defer nz.gpu.Device.close(move d)
+        let fonts = nz.text.Fonts.bundled()
+        defer nz.text.Fonts.close(move fonts)
+        let cues = nz.serde.Sorted.new<f64>()
+        let scene = json(r##"{"colors": ["#101820", "#8E6BA8", "#C9783F"], "texture": 0, "beats": [{"color": "#ff0000", "video": [[0.3, 0.3], [1, 0.3], [1, 1], [0.3, 1]]}]}"##)?
+        let built = nz.graphics.fields.build(scene, clock(cues), [1080.0, 1080.0], mut fonts)?
+        let words = nz.graphics.fields.Cache.new()
+        let .Some(frame) = built.frame(mut fonts, mut words, 2.0, 0.1) else { return std.test.fail_msg("the fields are not there") }
+        defer nz.graphics.fields.Frame.close(move frame)
+        let to = d.texture(.{ size: (SIDE_PX, SIDE_PX, 1), format: .Rgba8, drawn: true })
+        let from = nz.graphics.fields.Inputs { below: plain(d, [0, 0, 255, 255]), person: .None, over: .None, ink: .None, ground: .None, blank: plain(d, [0, 0, 0, 0]) }
+        let fields = nz.graphics.fields.Fields.new(d, .Rgba8)?
+        let e = d.encoder()
+        fields.draw(d, mut e, frame, from, d.view(to, .None, .None), SIDE_PX, false)
+        let (middle, corner) = looked_at(d, move e, to, 4)?
+        assert middle == [0, 0, 255, 255] && corner == [255, 0, 0, 255]
+    }
+}

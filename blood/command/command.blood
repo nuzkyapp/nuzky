@@ -1,0 +1,21 @@
+/// The `nuzky` command without the app around it.
+namespace nz.command
+
+pub fn main() -> u8 {
+    provide { nz.mcp.Live, std.sys.SystemEnv, std.Log.Null } {
+        nz.analysis.keep_vulkan_fp32()
+        provide {
+            nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(std.sync.Shared.new_mutex(nz.agent.Memory.new())),
+            nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.engine.Kept.Live, nz.graphics.Kept.Live, nz.engine.render.Captions, nz.graphics.Draws,
+            nz.mcp.fonts.Installed.Over(nz.mcp.fonts.Fonts.new()),
+        } {
+            match try nz.cli.run(std.os.args(), nz.sys.Vars.var("NUZKY_COMMAND_DIRS")) {
+                .Ok(_) => 0
+                .Err(why) => {
+                    std.sys.Stdio.eprintln(nz.cli.told(why))
+                    1
+                }
+            }
+        }
+    }
+}

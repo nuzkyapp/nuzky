@@ -1,0 +1,153 @@
+namespace nz.model
+
+/// Bytes `from..to` of a text.
+@derive(Copy, Eq, Show)
+pub struct ByteRange { pub from: u64, pub to: u64 }
+
+/// `s` without the white space around it, Unicode's included.
+fn trimmed(s: str) -> view str {
+    let (from, to) = (s.len(), 0u64)
+    let at: u64 = 0
+    while at < s.len() {
+        let next = std.text.decode_char(s, at)
+        let end = at + next.len
+        if !std.text.is_whitespace(next.c) {
+            if from == s.len() { from = at }
+            to = end
+        }
+        at = end
+    }
+    if to < from { s[0..0] } else { s[from..to] }
+}
+
+priv fn apart(c: u8) -> bool { c == ' ' || c == '\n' }
+
+/// Byte ranges in `text` of the words, or none when `text` is not the words joined by single spaces or line breaks,
+/// with any around them.
+pub fn word_ranges(text: str, words: [CaptionWord]) -> Option<Vec<ByteRange>> {
+    let at: u64 = 0
+    while at < text.len() && apart(text.byte(at)) { at += 1 }
+    let ranges: Vec<ByteRange> = []
+    for i in 0..words.len() {
+        if i > 0 {
+            if at >= text.len() || !apart(text.byte(at)) { return .None }
+            at += 1
+        }
+        if !text.matches_at(at, words[i].text) { return .None }
+        let end = at + words[i].text.len()
+        ranges.push(ByteRange { from: at, to: end })
+        at = end
+    }
+    while at < text.len() { if !apart(text.byte(at)) { return .None }; at += 1 }
+    .Some(ranges)
+}
+
+/// Byte range in `text` of the word spoken at `t_us` (clip time), or none in a gap, outside the
+/// words, for zero-length words and when `text` is not the words joined as `word_ranges` takes them.
+pub fn spoken_word(text: str, words: [CaptionWord], t_us: i64) -> Option<ByteRange> {
+    let ranges = word_ranges(text, words)?
+    let i = words.len()
+    while i > 0 {
+        i -= 1
+        if words[i].start_us <= t_us && t_us < words[i].end_us { return .Some(ranges[i]) }
+    }
+    .None
+}
+
+/// Byte ranges in `text` of the key words: those `pick` marks (none without a pick) and those marked by
+/// hand, less those unmarked by hand. None when `text` is not the words joined as `word_ranges` takes them,
+/// so a caption edited by hand colours nothing.
+pub fn key_words(text: str, words: [CaptionWord], pick: Option<KeywordPick>) -> Vec<ByteRange> {
+    let .Some(ranges) = word_ranges(text, words) else { return [] }
+    let one = picked(words, pick)
+    let out: Vec<ByteRange> = []
+    for i in 0..words.len() {
+        let key = match pick { .Some(.Emphasis) => words[i].key, _ => one == .Some(i) }
+        if words[i].marked ?? key { out.push(ranges[i]) }
+    }
+    out
+}
+
+/// Bytes of a text, and whether they are key words.
+@derive(Copy, Eq, Show)
+pub struct KeyPart { pub key: bool, pub from: u64, pub to: u64 }
+
+/// `text` in runs of key words and of the words between them, without the spaces around each; key words with only spaces
+/// between them are one run.
+pub fn key_parts(text: str, keys: [ByteRange]) -> Vec<KeyPart> {
+    let out: Vec<KeyPart> = []
+    let at: u64 = 0
+    for key in keys {
+        push_between(mut out, text, at, std.num.max(key.from, at))
+        let last = out.len()
+        if last > 0 && out[last - 1].key { out[last - 1].to = key.to } else { out.push(KeyPart { key: true, from: key.from, to: key.to }) }
+        at = key.to
+    }
+    push_between(mut out, text, at, text.len())
+    out
+}
+
+priv fn push_between(mut out: Vec<KeyPart>, text: str, start: u64, end: u64) {
+    let (from, to) = (start, start)
+    let at = start
+    while at < end {
+        let next = std.text.decode_char(text, at)
+        at += next.len
+        if std.text.is_whitespace(next.c) { continue }
+        if from == to { from = at - next.len }
+        to = at
+    }
+    if from < to { out.push(KeyPart { key: false, from, to }) }
+}
+
+/// How many lines at least `text` takes when its key words stand on lines of their own.
+pub fn key_line_parts(text: str, words: [CaptionWord], style: TextStyle) -> u64 {
+    let .Some(keywords) = style.keywords else { return 1 }
+    if keywords.line is .None { return 1 }
+    key_parts(text, key_words(text, words, keywords.pick)).len()
+}
+
+priv fn letters(w: CaptionWord) -> u64 {
+    let n: u64 = 0
+    for c in w.text.chars() { if std.text.is_alphanumeric(c) { n += 1 } }
+    n
+}
+
+/// The one word a pick other than `Emphasis` marks.
+fn picked(words: [CaptionWord], pick: Option<KeywordPick>) -> Option<u64> {
+    let found: Option<u64> = .None
+    let most: u64 = 0
+    for i in 0..words.len() {
+        let said = letters(words[i])
+        if said == 0 { continue }
+        match pick {
+            .Some(.First) => return .Some(i)
+            .Some(.Last) => { found = .Some(i) }
+            .Some(.Longest) => {
+                if said > most {
+                    most = said
+                    found = .Some(i)
+                }
+            }
+            _ => ()
+        }
+    }
+    found
+}
+
+/// How many characters `s` has, as Rust's `chars().count()`.
+fn count_chars(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
+
+/// The first `n` characters of `s`, or all of it.
+fn first_chars(s: str, n: u64) -> str {
+    let (at, taken) = (0u64, 0u64)
+    while at < s.len() && taken < n {
+        at += std.text.decode_char(s, at).len
+        taken += 1
+    }
+    s[0..at].clone()
+}

@@ -1,0 +1,390 @@
+/// Running text with looks of its own in it, such as an answer of an agent: bold words, code, links, lists and tables, set line
+/// by line, whose words the pointer selects and Cmd+C copies.
+namespace nz.ui.kit
+
+/// A stretch of a paragraph in one look. `code`: on a light plate, a point smaller; `link`: its address, which `Ui.sheet` gives
+/// back when it is pressed, with `tip` as its tooltip. `gap`: room after it in `Ui.mixed`, in place of a space, and
+/// `struck`: with a line of this colour through it there. `mono`: in Geist Mono, half a point smaller, such as a path or a command's name.
+pub struct Stretch { pub text: str, pub mono: bool = false, pub gap: f32 = 0.0, pub struck: Option<Ink> = .None, pub weight: Weight = .Regular, pub ink: Ink = FG, pub code: bool = false, pub link: Option<str> = .None, pub tip: str = "" }
+
+/// A piece of one line in one look: `from` is where it starts in the text of the sheet.
+struct Bit { text: str, at: Spot, look: Type, code: bool, link: Option<u64>, from: u64 }
+
+/// What was set: `Ui.sheet` lays it out once and keeps it while it shows.
+pub struct Sheet {
+    /// Everything in it as plain text, in the order it reads.
+    text: str = ""
+    bits: Vec<Bit> = []
+    plates: Vec<(Spot, Ink, f32)> = []
+    links: Vec<(str, str, str)> = []
+    pub w: f32 = 0.0
+    pub h: f32 = 0.0
+    /// Set twice the same: a word measured for the first time has only a rough width.
+    settled: bool = false
+}
+
+/// Tells one laying out from another.
+priv fn Sheet.shape(s: Sheet) -> u64 {
+    let h = mix(s.bits.len(), (s.h * 16.0).to_u64())
+    for b in s.bits { h = mix(mix(h, (std.num.max<f32>(b.at.x, 0.0) * 64.0).to_u64()), (b.at.w * 64.0).to_u64()) }
+    h
+}
+
+/// What the pointer selected in a sheet: the places in its text where it began and where it is.
+@derive(Copy) struct Marked { id: ui.Id, from: u64, to: u64, down: bool }
+
+/// A box under the text, such as the plate of a block of code or a hairline.
+pub fn Sheet.plate(mut s: Sheet, at: Spot, ink: Ink, radius: f32 = 0.0) { s.plates.push((at, ink, radius)) }
+
+/// Starts another paragraph in what is copied.
+pub fn Sheet.next(mut s: Sheet, between: str = "\n") { if s.text != "" { s.text.push(between) } }
+
+/// How a paragraph is set: `line` its line's height, and `side` where its lines stand in `w`.
+@derive(Copy) pub struct Setting { pub size: f32 = 13.0, pub line: f32 = 20.0, pub side: Side = .Left, pub tabular: bool = false, pub mono: bool = false }
+
+priv fn looked(s: Stretch, how: Setting) -> Type { Type { size: if s.code { 12.0 } else if s.mono { how.size - 0.5 } else { how.size }, weight: s.weight, ink: s.ink, line: how.line, tabular: how.tabular, mono: s.code || s.mono || how.mono } }
+
+/// The room left and right of code in a line.
+priv const PLATE_PAD: f32 = 4.0
+
+/// Sets a paragraph at a place of the sheet in `w` points; how tall it came out and how wide its longest line is.
+pub fn Ui.set<M: std.Storable + std.Clone>(mut u: Ui<M>, mut s: Sheet, runs: [Stretch], x: f32, y: f32, w: f32, how: Setting = Setting {}) -> (f32, f32) {
+    let whole = ""
+    let ends: Vec<u64> = []
+    let links: Vec<Option<u64>> = []
+    for r in runs {
+        whole.push(r.text)
+        ends.push(whole.len())
+        if r.link is .Some(to) { s.links.push((r.text.clone(), to.clone(), r.tip.clone())); links.push(.Some(s.links.len() - 1)) } else { links.push(.None) }
+    }
+    let base = s.text.len()
+    s.text.push(whole)
+    let lines = u.lines_in(runs, ends, whole, w, how)
+    let widest: f32 = 0.0
+    for i in 0..lines.len() {
+        let (from, to, long) = lines[i]
+        widest = std.num.max<f32>(widest, long)
+        let at = x + (match how.side { .Left => 0.0, .Center => (w - long) * 0.5, .Right => w - long })
+        let begin: u64 = 0
+        for k in 0..runs.len() {
+            let (a, b) = (std.num.max<u64>(begin, from), std.num.min<u64>(ends[k], to))
+            begin = ends[k]
+            if a >= b { continue }
+            let look = looked(runs[k], how)
+            let part = whole[a..b].clone()
+            let wide = u.width_of(part, look)
+            let pad = if runs[k].code { PLATE_PAD } else { 0.0 }
+            s.bits.push(Bit { text: part, at: Spot { x: at + pad, y: y + i.to_f32() * how.line, w: wide, h: how.line }, look, code: runs[k].code, link: links[k], from: base + a })
+            at += wide + pad * 2.0
+        }
+    }
+    (lines.len().to_f32() * how.line, widest)
+}
+
+/// How wide a part of the stretches is.
+priv fn Ui.stretch_w<M: std.Storable + std.Clone>(mut u: Ui<M>, runs: [Stretch], ends: Vec<u64>, whole: str, from: u64, to: u64, how: Setting) -> f32 {
+    let sum: f32 = 0.0
+    let begin: u64 = 0
+    for k in 0..runs.len() {
+        let (a, b) = (std.num.max<u64>(begin, from), std.num.min<u64>(ends[k], to))
+        begin = ends[k]
+        if a < b { sum += u.width_of(whole[a..b], looked(runs[k], how)) + (if runs[k].code { PLATE_PAD * 2.0 } else { 0.0 }) }
+        if begin >= to { break }
+    }
+    sum
+}
+
+/// The lines the stretches break into, by the places of their first and past their last byte, with their widths.
+priv fn Ui.lines_in<M: std.Storable + std.Clone>(mut u: Ui<M>, runs: [Stretch], ends: Vec<u64>, whole: str, w: f32, how: Setting) -> Vec<(u64, u64, f32)> {
+    let out: Vec<(u64, u64, f32)> = []
+    let (start, last, x) = (0u64, 0u64, 0.0f32)
+    let room = w + 0.05
+    for (at, kind) in nz.unicode.linebreak.linebreaks(whole) {
+        let tight = past_spaces(whole, last, at)
+        let word = u.stretch_w(runs, ends, whole, last, tight, how)
+        if x + word > room && last > start {
+            let end = past_spaces(whole, start, last)
+            out.push((start, end, u.stretch_w(runs, ends, whole, start, end, how)))
+            start = last
+            x = 0.0
+        }
+        if word > room {
+            let from = start
+            let cut = whole.next_grapheme(from)
+            while from < tight {
+                cut = whole.next_grapheme(from)
+                while cut < tight && u.stretch_w(runs, ends, whole, from, whole.next_grapheme(cut), how) <= room { cut = whole.next_grapheme(cut) }
+                if cut >= tight { break }
+                out.push((from, cut, u.stretch_w(runs, ends, whole, from, cut, how)))
+                from = cut
+            }
+            start = from
+            x = 0.0
+            last = from
+        }
+        x += u.stretch_w(runs, ends, whole, last, at, how)
+        last = at
+        if kind is .Mandatory {
+            let end = past_spaces(whole, start, at)
+            out.push((start, end, u.stretch_w(runs, ends, whole, start, end, how)))
+            start = at
+            x = 0.0
+        }
+    }
+    out
+}
+
+/// A wrapped text `w` wide with words of different looks in it, such as a rule that starts with what it is about. Its words cannot
+/// be selected, so it can stand in a row that takes the pointer.
+pub fn Ui.mixed<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, runs: [Stretch], w: f32, how: Setting = Setting {}) {
+    let (whole, ends) = joined(runs)
+    let lines = u.lines_in(runs, ends, whole, w, how)
+    let g = u.open(.Col, key, Lay { w: .Px(w), h: .Px(lines.len().to_f32() * how.line) })
+    for (from, to, _) in lines {
+        let row = u.open(.Row, "", Lay { w: .Fill, h: .Px(how.line) })
+        let begin: u64 = 0
+        for k in 0..runs.len() {
+            let (a, b) = (std.num.max<u64>(begin, from), std.num.min<u64>(ends[k], to))
+            begin = ends[k]
+            if a >= b { continue }
+            if runs[k].struck is .Some(ink) {
+                let look = looked(runs[k], how)
+                let w = u.width_of(whole[a..b], look)
+                let box = u.open(.Stack, "struck-$k", Lay { w: .Px(w), h: .Px(how.line) })
+                u.words(whole[a..b], look)
+                u.at("line", 0.0, std.f32.round(how.line * 0.5)) { mut u => u.shape("through", w: .Px(w), h: .Px(1.0), fill: ink) }
+                u.shut(move box)
+            } else { u.words(whole[a..b], looked(runs[k], how)) }
+            if runs[k].gap > 0.0 && b == ends[k] { u.shape("gap-$k", w: .Px(runs[k].gap), h: .Px(1.0)) }
+        }
+        u.shut(move row)
+    }
+    let _ = u.see(Seen { id: u.place().id, key: "", role: .Text, name: whole })
+    u.shut(move g)
+}
+
+/// How tall `mixed` comes out.
+pub fn Ui.mixed_h<M: std.Storable + std.Clone>(mut u: Ui<M>, runs: [Stretch], w: f32, how: Setting = Setting {}) -> f32 {
+    let (whole, ends) = joined(runs)
+    u.lines_in(runs, ends, whole, w, how).len().to_f32() * how.line
+}
+
+priv fn joined(runs: [Stretch]) -> (str, Vec<u64>) {
+    let whole = ""
+    let ends: Vec<u64> = []
+    for r in runs { whole.push(r.text); ends.push(whole.len()) }
+    (whole, ends)
+}
+
+/// A number that tells a sheet from the others, from what it is made of and how wide it is.
+pub fn sheet_id(text: str, w: f32, salt: u64 = 0) -> u64 {
+    let h: u64 = 0xcbf29ce484222325
+    for i in 0..text.len() { h = mix(h, text.byte(i).to_u64()) }
+    mix(mix(h, (w * 16.0).to_u64()), salt)
+}
+
+@overflow(wrap) priv fn mix(h: u64, v: u64) -> u64 { (h ^ v) * 0x100000001b3u64 }
+
+/// Draws a sheet `w` wide, which `build` sets the first time and whenever `id` is another. `on` answers a press on a link with
+/// its address. Its words are one text for a screen reader, and each link a button.
+@inline
+pub fn Ui.sheet<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, id: u64, w: f32, build: |mut Ui<M>, mut Sheet| -> (), on: |str| -> M) {
+    let s = u.take_sheet(id) ?? Sheet { w }
+    if !s.settled {
+        let next = Sheet { w }
+        build(mut u, mut next)
+        u.settle_sheet(mut next, s)
+        s = move next
+    }
+    let g = u.open_sheet(key, s)
+    for i in 0..s.bits.len() {
+        let .Some(link) = s.bits[i].link else { continue }
+        let first = i == 0 || s.bits[i - 1].link != .Some(link)
+        u.sheet_link(s, i, first, on(s.links[link].1))
+    }
+    u.shut(move g)
+    u.keep_sheet(id, move s)
+}
+
+fn Ui.settle_sheet<M: std.Storable + std.Clone>(mut u: Ui<M>, mut s: Sheet, before: Sheet) {
+    s.settled = s.bits.len() == before.bits.len() && s.shape() == before.shape()
+    if !s.settled { u.keep_moving() }
+}
+
+fn Ui.take_sheet<M: std.Storable + std.Clone>(mut u: Ui<M>, id: u64) -> Option<Sheet> { if u.mem.sheets.contains(id) { u.mem.sheets.remove(id) } else { .None } }
+
+fn Ui.keep_sheet<M: std.Storable + std.Clone>(mut u: Ui<M>, id: u64, move s: Sheet) {
+    if !u.v.is_probe { u.frame.sheets.push(id) }
+    u.mem.sheets.insert(id, move s)
+}
+
+fn Ui.sheet_link<M: std.Storable + std.Clone>(mut u: Ui<M>, s: Sheet, i: u64, first: bool, move msg: M) {
+    let b: view Bit = s.bits[i]
+    let link = b.link ?? 0
+    let (called, _, tip) = s.links[link].clone()
+    let key = "link-$link${if first { "" } else { "-$i" }}"
+    let over = u.pointer_in(s, link)
+    u.put("$key-at", b.at, Lay {}) { mut u => u.press(key, called, Lay { w: .Fill, h: .Fill }, Hit<M> { tip: tip.clone(), pass: !first, ring: 0.0, ring_radius: .Some(3.0) }, msg.clone()) { mut u => if over { u.underline(b.at.w, b.at.h) } } }
+}
+
+fn Ui.underline<M: std.Storable + std.Clone>(mut u: Ui<M>, w: f32, h: f32) { u.at("line", 0.0, h * 0.5 + 6.0) { mut u => u.shape("", w: .Px(w), h: .Px(1.0), fill: ACCENT) } }
+
+/// A text over as many lines as it needs, whose words can be selected and copied, such as why something did not work.
+pub fn Ui.passage<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, runs: [Stretch], how: Setting = Setting {}) {
+    let g = u.open(.Col, key, Lay { w: .Fill })
+    let (whole, _) = joined(runs)
+    let w = u.room()
+    if w > 0.0 {
+        let id = sheet_id(whole, w, (how.size * 100.0 + how.line).to_u64())
+        for r in runs { id = mix(id, r.ink.rgb.to_u64() + (r.ink.a * 100.0).to_u64()) }
+        let s = u.take_sheet(id) ?? Sheet { w }
+        if !s.settled {
+            let next = Sheet { w }
+            let (h, _) = u.set(mut next, runs, 0.0, 0.0, w, how)
+            next.h = h
+            u.settle_sheet(mut next, s)
+            s = move next
+        }
+        let inside = u.open_sheet("words", s)
+        u.shut(move inside)
+        u.keep_sheet(id, move s)
+    } else { u.label(whole, size: how.size, line: how.line, fit: .Wrap) }
+    u.shut(move g)
+}
+
+/// Whether the pointer is over any piece of a link.
+priv fn Ui.pointer_in<M: std.Storable + std.Clone>(mut u: Ui<M>, s: Sheet, link: u64) -> bool {
+    for i in 0..s.bits.len() {
+        if s.bits[i].link != .Some(link) { continue }
+        let first = i == 0 || s.bits[i - 1].link != .Some(link)
+        let key = "link-$link${if first { "" } else { "-$i" }}"
+        if u.v.hover_within(u.child_id("put-$key-at").child("$key-at")) { return true }
+    }
+    false
+}
+
+fn Ui.open_sheet<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, s: Sheet) -> ui.Group {
+    let g = u.open(.Stack, key, Lay { w: .Px(s.w), h: .Px(s.h) })
+    let id = u.place().id
+    for (at, ink, radius) in s.plates { u.paint(at, ink, Mark { radius }) }
+    for b in s.bits { if b.code { u.paint(Spot { x: b.at.x - PLATE_PAD, y: b.at.y + (b.at.h - 16.0) * 0.5, w: b.at.w + PLATE_PAD * 2.0, h: 16.0 }, white(0.08), Mark { radius: 4.0 }) } }
+    let marked: Option<(u64, u64)> = if u.mem.marked is .Some(m) { if m.id == id && m.from != m.to { .Some((std.num.min(m.from, m.to), std.num.max(m.from, m.to))) } else { .None } } else { .None }
+    if marked is .Some((a, b)) {
+        for t in s.bits {
+            let (from, to) = (std.num.max<u64>(a, t.from), std.num.min<u64>(b, t.from + t.text.len()))
+            if from >= to { continue }
+            let left = u.width_of(t.text[0..from - t.from], t.look)
+            u.paint(Spot { x: t.at.x + left, y: t.at.y, w: u.width_of(t.text[from - t.from..to - t.from], t.look), h: t.at.h }, ACCENT.fade(0.4))
+        }
+        u.v.key(.Char { ch: 99 }, ui.Mods { cmd: true }, .Own { own: .CopyMarked { text: s.text[a..b].clone() } })
+        if u.rect_of(id) is .Some(r) { for t in s.bits { if b > t.from && b <= t.from + t.text.len() {
+            let at = OpenMenu { anchor: id, x: r.x + t.at.x + u.width_of(t.text[0..b - t.from], t.look), y: r.y + t.at.y + t.at.h + 2.0, keyboard: true }
+            u.v.key(.F { n: 10 }, ui.Mods { shift: true }, .Own { own: .WordsMenu { menu: at, from: a, to: b } })
+        } } }
+    }
+    if u.menu_of(id) { let (a, b) = marked ?? (0u64, 0u64); u.words_menu(id, s.text, a, b) }
+    for b in s.bits { u.cursor_at(b.at, .Text) }
+    if !u.v.is_probe { for b in s.bits { let _ = u.v.paint_text(b.text, ui.PaintText { at: ui.Rect.new(b.at.x, b.at.y, b.at.w + 200.0, b.at.h), color: u.finished(if b.link is .Some(_) { ACCENT } else { b.look.ink }, false), font: b.look.font() }) } }
+    if !u.v.is_probe && u.mem.recording { let _ = u.see(Seen { id, key: "", role: .Text, name: s.text.clone() }) }
+    u.named(id, s.text, .Text)
+    u.sheet_hits(id, s)
+    g
+}
+
+/// Lets the pointer select in the sheet: a drag its words, a second press one word, a third a paragraph. A right click opens the
+/// menu for what is selected under it, else for the word there.
+fn Ui.sheet_hits<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, s: Sheet) {
+    let held = if u.mem.marked is .Some(m) { m.id == id && m.down } else { false }
+    let start = if u.mem.marked is .Some(m) { if m.id == id { m.from } else { 0 } } else { 0u64 }
+    let (lo, hi) = if u.mem.marked is .Some(m) { if m.id == id { (std.num.min(m.from, m.to), std.num.max(m.from, m.to)) } else { (0u64, 0u64) } } else { (0u64, 0u64) }
+    let stops: Vec<(Spot, u64, Vec<f32>)> = []
+    if u.v.hover_within(id) || held { for b in s.bits { stops.push((b.at, b.from, u.stops_of(b))) } }
+    let text = if stops.is_empty() { "" } else { s.text.clone() }
+    let clear = u.v.style(ui.Style { bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), pressed_bg: .Some(ui.Color.clear()), font: ui.Font.sized(0.0, 0u8), pad: ui.Insets.zero() })
+    u.v.button_box("words", "", .Fill, .Fill, clear, .Own { own: .Nothing })
+    u.v.decorative()
+    u.v.on_input { move e => match e.kind {
+        .Down { button, clicks } => if button == .Left {
+            let at = place_at(stops, text, e.x, e.y)
+            let (a, b) = if clicks >= 3 { paragraph_at(text, at) } else if clicks == 2 { word_at(text, at) } else { (at, at) }
+            ui.Reply<Act<M>>.Send(.Own { own: .Mark { id, from: a, to: b, down: true } })
+        } else if button == .Right {
+            let at = place_at(stops, text, e.x, e.y)
+            let (a, b) = if at >= lo && at <= hi && lo < hi { (lo, hi) } else { word_at(text, at) }
+            if a == b { .Pass } else { .Send(.Own { own: .WordsMenu { menu: menu_at(id, e), from: a, to: b } }) }
+        } else { .Pass }
+        .Move => if held { .Send(.Own { own: .Mark { id, from: start, to: place_at(stops, text, e.x, e.y), down: true } }) } else { .Pass }
+        .Up { .. } | .Cancel => if held { .Send(.Own { own: .MarkDone { id } }) } else { .Pass }
+        _ => .Pass
+    } }
+}
+
+/// Where each letter of a piece ends, from its start.
+priv fn Ui.stops_of<M: std.Storable + std.Clone>(mut u: Ui<M>, b: Bit) -> Vec<f32> {
+    let out: Vec<f32> = [0.0]
+    let k: u64 = 0
+    while k < b.text.len() {
+        let next = b.text.next_grapheme(k)
+        out.push(u.width_of(b.text[0..next], b.look))
+        k = next
+    }
+    out
+}
+
+priv fn place_at(stops: Vec<(Spot, u64, Vec<f32>)>, text: str, x: f32, y: f32) -> u64 {
+    let best: Option<u64> = .None
+    let far: f32 = 1.0e9
+    for i in 0..stops.len() {
+        let at = stops[i].0
+        let dy = if y < at.y { at.y - y } else if y >= at.y + at.h { y - at.y - at.h + 0.01 } else { 0.0 }
+        let dx = if x < at.x { at.x - x } else if x > at.x + at.w { x - at.x - at.w } else { 0.0 }
+        let d = dy * 1000.0 + dx
+        if d < far { far = d; best = .Some(i) }
+    }
+    let .Some(i) = best else { return 0 }
+    let (at, from, ends) = (stops[i].0, stops[i].1, stops[i].2.clone())
+    let k: u64 = 0
+    while k + 1 < ends.len() && x - at.x > (ends[k] + ends[k + 1]) * 0.5 { k += 1 }
+    let place = from
+    for _ in 0..k { place = text.next_grapheme(place) }
+    place
+}
+
+priv fn word_at(text: str, at: u64) -> (u64, u64) {
+    let (a, b) = (at, at)
+    while a > 0 && !is_gap(text, text.prev_grapheme(a)) { a = text.prev_grapheme(a) }
+    while b < text.len() && !is_gap(text, b) { b = text.next_grapheme(b) }
+    (a, b)
+}
+
+priv fn paragraph_at(text: str, at: u64) -> (u64, u64) {
+    let (a, b) = (at, at)
+    while a > 0 && text.byte(a - 1) != 10u8 { a -= 1 }
+    while b < text.len() && text.byte(b) != 10u8 { b += 1 }
+    (a, b)
+}
+
+priv fn is_gap(text: str, at: u64) -> bool { let b = text.byte(at); b < 48 && b != 39u8 || b > 57 && b < 65 || b > 90 && b < 97 && b != 95u8 || b > 122 && b < 128 }
+
+/// A part of a long scrolled column that is drawn only near what is in view; farther away a gap keeps its place, as tall as it
+/// was.
+@inline
+pub fn Ui.when_near<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, body: |mut Ui<M>| -> ()) {
+    let far = u.is_far(key)
+    let g = u.open(.Col, key, Lay { w: .Fill, h: if far is .Some(h) { Len.Px(h) } else { .Hug } })
+    if far is .None && u.goes_in() { body(mut u) }
+    u.shut(move g)
+}
+
+fn Ui.is_far<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str) -> Option<f32> {
+    let id = u.child_id(key)
+    let by = u.place().scroller
+    let r = u.rect_of(id)?
+    let view = u.rect_of(by)?
+    if r.h > 0.0 && (r.y + r.h < view.y - FAR || r.y > view.y + view.h + FAR) { .Some(r.h) } else { .None }
+}
+
+priv const FAR: f32 = 500.0
+
+/// How much of the `Ui.scroll` with this key lies below what is in view.
+pub fn Ui.below<M: std.Storable + std.Clone>(u: Ui<M>, key: str) -> f32 { if u.mem.reaches.lookup(u.child_id(key).child("in").bits) is .Some(r) { r.most - r.at } else { 0.0 } }

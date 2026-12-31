@@ -1,0 +1,99 @@
+namespace nz.text
+
+/// A glyph of shaped text. `cluster` is the byte its characters start at; the rest are shares of the size.
+@derive(Copy, Eq, Show) pub struct Shaped {
+    pub id: u16, pub cluster: u64, pub x_advance: f32, pub y_advance: f32, pub x_offset: f32, pub y_offset: f32
+}
+
+/// The fonts a run of text is tried in, one after the other: its family, those for its scripts, the ones for any script,
+/// and then every font there is.
+pub struct Fallback {
+    priv family: str, priv weight: u16, priv families: Vec<str>
+    priv own_done: bool = false, priv next_family: u64 = 0, priv next_font: u64 = 0
+}
+
+/// Starts with `family`, which [[Fonts.next]] leaves out when it has no face of `weight`. `scripts` are those of the
+/// characters in the run in the order they come, as `nz.unicode.script.Script` names them, without `Common`,
+/// `Inherited`, `Latin` and `Unknown`.
+pub fn Fonts.fallback(f: Fonts, family: str, weight: u16, scripts: [str]) -> Fallback {
+    let os = std.os.target()
+    let families: Vec<str> = []
+    for script in scripts { families.append_move(script_fallback(os, script, f.locale)) }
+    families.append_move(common_fallback(os))
+    Fallback { family: family.clone(), weight, families }
+}
+
+/// The next font to try; `None` after the last. One may come more than once.
+pub fn Fonts.next(mut f: Fonts, mut run: Fallback) -> Option<u32> needs { Type } {
+    let key = (run.family.clone(), run.weight)
+    if !f.matches.contains(key) {
+        if f.matches.len() >= MAX_MATCHES { f.matches.clear() }
+        f.matches.insert(key.clone(), f.db.matches(run.family, run.weight.to_u32()))
+    }
+    if !run.own_done {
+        run.own_done = true
+        if f.first_of(key, run.family, 0) is .Some(found) {
+            if f.open_face(found.0, run.weight).is_some() { return .Some(found.0) }
+        }
+    }
+    while run.next_family < run.families.len() {
+        let family = run.families[run.next_family].clone()
+        run.next_family = run.next_family + 1
+        let from: u64 = 0
+        while f.first_of(key, family, from) is .Some(found) {
+            if f.open_face(found.0, run.weight).is_some() { return .Some(found.0) }
+            from = found.1 + 1
+        }
+    }
+    while true {
+        let .Some(matches) = f.matches.get_view(key) else { return .None }
+        if run.next_font >= matches.len() { return .None }
+        let id = matches[run.next_font].id
+        run.next_font = run.next_font + 1
+        if forbidden_fallback(std.os.target()) is .Some(family) { if f.db.has_family(id, family) { continue } }
+        if f.open_face(id, run.weight).is_some() { return .Some(id) }
+    }
+    .None
+}
+
+priv fn Fonts.first_of(f: Fonts, key: (str, u16), family: str, from: u64) -> Option<(u32, u64)> {
+    let matches = f.matches.get_view(key)?
+    for i in from..matches.len() {
+        if matches[i].fits && f.db.has_family(matches[i].id, family) { return .Some((matches[i].id, i)) }
+    }
+    .None
+}
+
+/// The glyph the font has for a character before anything joins or replaces it; 0 when it has none.
+fn Fonts.nominal(mut f: Fonts, font: u32, weight: u16, character: u32) -> u32 needs { Type } {
+    let at = f.open_face(font, weight) ?? return 0
+    Type.shaper_glyph(f.open[at].shaper, character)
+}
+
+/// The glyphs of `text` in one font, in the order they are drawn. `features` are OpenType features and their values, such
+/// as `("liga", 0)`. A glyph with the id 0 is one the font does not have.
+pub fn Fonts.shape(mut f: Fonts, font: u32, weight: u16, text: view str, rtl: bool, features: [(str, u32)]) -> Vec<Shaped> needs { Type } {
+    let at = f.open_face(font, weight) ?? return []
+    let (shaper, upem) = (f.open[at].shaper, f.open[at].upem)
+    let wanted: Vec<u32> = []
+    for feature in features {
+        for part in [tag(feature.0), feature.1, 0, std.u32.MAX] { wanted.push(part) }
+    }
+    let bytes = [if b == 9 { 32u8 } else { b } for b in std.bytes.of_str(text)]
+    let room = bytes.len() + 16
+    let raw = Vec.filled<i32>(room * 6, 0)
+    let count = Type.shape(shaper, bytes, if rtl { 1 } else { 0 }, wanted, mut raw.slice_mut(0, raw.len())).to_u64()
+    if count > room {
+        raw = Vec.filled<i32>(count * 6, 0)
+        let _ = Type.shape(shaper, bytes, if rtl { 1 } else { 0 }, wanted, mut raw.slice_mut(0, raw.len()))
+    }
+    let out: Vec<Shaped> = []
+    for i in 0..count {
+        let g = raw[i * 6..i * 6 + 6]
+        out.push(Shaped {
+            id: if g[0] > 0xFFFF { 0 } else { g[0].to_u16() }, cluster: g[1].to_u64()
+            x_advance: g[2].to_f32() / upem, y_advance: g[3].to_f32() / upem, x_offset: g[4].to_f32() / upem, y_offset: g[5].to_f32() / upem
+        })
+    }
+    out
+}

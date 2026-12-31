@@ -1,0 +1,517 @@
+/// What the Export dialog draws.
+namespace nz.ui.exporting
+
+priv const W: f32 = 600.0
+const NOTE: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, fit: .Wrap }
+const QUIET: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap }
+const GAP: f32 = nz.ui.export_file.GAP
+
+priv fn What.id(w: What) -> str { match w { .Video => "video", .Audio => "audio", .Timeline => "timeline", .Cover => "cover", .Recap => "recap" } }
+
+/// Parts of a line with dots between them.
+fn dotted(parts: Vec<str>) -> str { let out: Vec<str> = [p.clone() for p in parts if p != ""]; std.text.join(out, "\u{2002}·\u{2002}") }
+
+fn facts(mut u: nz.ui.kit.Ui<nz.ui.Msg>, parts: Vec<str>) { u.label(dotted(parts), size: 12.0, ink: nz.ui.kit.MUTED, tabular: true, fit: .Cut) }
+
+/// A sign and what it says, under a row of the form.
+priv fn note(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, icon: nz.ui.kit.Icon, ink: nz.ui.kit.Ink, text: str, look: nz.ui.kit.Type) {
+    nz.ui.export_file.under(mut u, key, GAP - 4.0) { mut u =>
+        u.row("said", w: .Fill, gap: 6.0) { mut u => u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(icon, size: 14.0, ink: ink) }; u.label(text, look) }
+    }
+}
+priv fn quiet(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, text: str) { nz.ui.export_file.under(mut u, key, GAP - 4.0) { mut u => u.label(text, QUIET) } }
+
+/// The red box of a failure, with the logs under it.
+pub fn failure(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str, more: str, logs: bool) {
+    u.row("failure", w: .Fill, gap: 8.0, radius: 10.0, fill: nz.ui.kit.DANGER.fade(0.1), line: nz.ui.kit.DANGER.fade(0.3), pad: nz.ui.kit.pad(13.0, 13.0)) { mut u =>
+        u.icon(nz.ui.icons.ALERT_CIRCLE, size: 16.0, ink: nz.ui.kit.DANGER)
+        u.col("words", w: .Fill, gap: 4.0) { mut u =>
+            let look = nz.ui.kit.Type { size: 12.0, weight: .Medium, ink: nz.ui.kit.DANGER, fit: .Wrap }
+            u.label(text, look)
+            if more != "" { u.label(more, look) }
+            if logs { nz.ui.feedback.logs_link(mut u, me(.Logs)) }
+        }
+    }
+}
+
+priv fn number(id: str) -> u32 { (std.num.parse_f64(id) catch { std.Malformed { .. } => 0.0 }).to_u32() }
+
+priv fn top(h: f32) -> f32 { std.num.clamp<f32>(h * 0.5 - 290.0, 16.0, 160.0) }
+
+fn dialog(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.exporting
+    let (_, h) = u.size()
+    let waits = nz.ui.plugin_runs.export_waits(e)
+    let own_ways = s.what is .Cover | .Timeline
+    let title = match s.what { .Video => "Export video", .Audio => "Export audio", .Timeline => "Export timeline", .Recap => "Export recap", .Cover => "Export cover" }
+    u.dialog("export-dialog", title, .Some(me(.Close)), nz.ui.kit.DialogSpec { w: std.num.min<f32>(W, u.size().0 - 32.0), radius: 16.0, pad: nz.ui.kit.Edges {}, top: .Some(top(h)), line: nz.ui.kit.white(0.12), scrim: 0.65, stays: waits && !own_ways, focus: focus_of(e) }) { mut u =>
+        head(e, mut u, title, waits)
+        u.shape("head-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+        let most = h - top(h) - 16.0 - 183.0 - 2.0 - 62.0
+        u.scroll("export-body", nz.ui.kit.Lay { w: .Fill, h: .Hug, max_h: most }, true) { mut u =>
+            u.col("form", w: .Fill, gap: 14.0, pad: nz.ui.kit.pad(20.0, 20.0)) { mut u =>
+                match s.what { .Cover => nz.ui.export_cover.body(e, mut u), .Timeline => nz.ui.export_timeline.body(e, mut u), _ => { form(e, mut u, waits); told(e, mut u, waits) } }
+            }
+        }
+        u.shape("foot-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+        u.row("foot", w: .Fill, h: .Px(62.0), gap: 12.0, align: .Center, pad: nz.ui.kit.pad(20.0, 0.0)) { mut u =>
+            if own_ways { u.space() } else { size(e, mut u, waits) }
+            u.row("ways", w: .Hug, gap: 8.0, align: .Center) { mut u => match s.what { .Cover => nz.ui.export_cover.foot(e, mut u), .Timeline => nz.ui.export_timeline.foot(e, mut u), _ => ways(e, mut u, waits) } }
+        }
+    }
+}
+
+/// The control that has the keyboard as the dialog opens.
+priv fn focus_of(e: nz.ui.Editor) -> str { match e.screens.exporting.what { .Timeline => "cut-export", .Cover => if nz.ui.export_cover.has_cover(e) { "export-file-name" } else { "cover-make" }, _ => if failed(e) is .Some(_) { "export-start" } else { "export-file-name" } } }
+
+priv fn head(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, title: str, waits: bool) {
+    let s: view State = e.screens.exporting
+    let .Some(p) = e.project() else { return }
+    let all = chosen(e)
+    let elsewhere_first: Option<nz.model.timelines.TimelineInfo> = if several(e) && !all.any({ t => t.id == e.timeline() }) && all.len() > 0 { .Some(all[0].clone()) } else { .None }
+    let (id, w, h): (Option<str>, u32, u32) = if elsewhere_first is .Some(t) { (.Some(t.id.clone()), t.width, t.height) } else { (.None, p.canvas.width, p.canvas.height) }
+    u.row("title", w: .Fill, h: .Px(56.0), gap: 12.0, align: .Center, pad: nz.ui.kit.Edges { top: 4.0, right: 16.0, left: 20.0 }) { mut u =>
+        u.label(title, size: 15.0, line: 20.0, weight: .Semibold, heading: true)
+        u.space()
+        u.icon_button("export-close", if waits { "Hide (export keeps running)" } else { "Close" }, nz.ui.icons.X, me(.Close), round: true, box: 28.0, quiet: true)
+    }
+    u.row("project", w: .Fill, h: .Px(63.0), gap: 14.0, align: .Center, pad: nz.ui.kit.pad(20.0, 0.0)) { mut u =>
+        nz.ui.export_picture.draw_in(mut u, nz.ui.export_picture.name_of(e, id), 112.0, 63.0, 8.0) { mut u => u.format_shape(w, h, 26.0, nz.ui.kit.MUTED) }
+        u.col("named", w: .Fill, gap: 4.0) { mut u =>
+            u.label(p.name, size: 14.0, line: 17.0, weight: .Semibold, fit: .Cut)
+            facts(mut u, line_of(e))
+        }
+    }
+    u.col("what-at", w: .Fill, pad: nz.ui.kit.Edges { top: 16.0, right: 20.0, bottom: 16.0, left: 20.0 }) { mut u =>
+        let options: Vec<nz.ui.kit.Opt> = []
+        let sides: [(What, str, str); 5] = [(.Video, "Video", ""), (.Audio, "Audio", "The sound alone, as WAV, FLAC, M4A or MP3"), (.Timeline, "Timeline", "The cut for Premiere Pro, Final Cut Pro or DaVinci Resolve, to finish it there"), (.Cover, "Cover", ""), (.Recap, "Recap", "A short vertical video of how the video was cut")]
+        for (w, label, tip) in sides { options.push(nz.ui.kit.Opt { tip: tip.clone(), ..nz.ui.kit.opt(w.id(), label) }) }
+        u.segments("what", "What to export", s.what.id(), options) { id => me(.What { to: match id { "audio" => .Audio, "timeline" => .Timeline, "cover" => .Cover, "recap" => .Recap, _ => .Video } }) }
+    }
+}
+
+priv fn going(e: nz.ui.Editor) -> str { let all = chosen(e); if all.len() == 1 { "“${all[0].name}”" } else { "${all.len()} timelines" } }
+
+/// "3 clips, 1 title, captions, audio".
+priv fn holds(p: nz.model.Project) -> str {
+    let (clips, titles, captions, audio): (u64, u64, bool, bool) = (0, 0, false, false)
+    for t in p.tracks {
+        if t.kind is .Video { clips += t.clips.len() }
+        if t.is_captions() { captions = captions || !t.clips.is_empty() } else if t.kind is .Text { titles += t.clips.len() }
+        if t.kind is .Audio && !t.clips.is_empty() { audio = true }
+    }
+    let out: Vec<str> = []
+    if clips > 0 { out.push(nz.ui.usage.counted(clips, "clip")) }
+    if titles > 0 { out.push(nz.ui.usage.counted(titles, "title")) }
+    if captions { out.push("captions") }
+    if audio { out.push("audio") }
+    std.text.join(out, ", ")
+}
+
+/// The line under the project's name: what goes out.
+priv fn line_of(e: nz.ui.Editor) -> Vec<str> {
+    let s: view State = e.screens.exporting
+    let .Some(p) = e.project() else { return [] }
+    let many = several(e)
+    match s.what {
+        .Video => if many { [going(e), nz.ui.time.format_time(total(e))] } else { [nz.ui.time.format_time(e.duration_us()), nz.ui.presets.format_label(p.canvas.width, p.canvas.height), holds(p)] }
+        .Audio => { let out = s.audio.format.facts(); if many { out.push(going(e)) }; out.push(nz.ui.time.format_time(total(e))); out }
+        .Timeline => nz.ui.export_timeline.facts(e)
+        .Recap => ["MP4", "H.264", "AAC", "9:16"]
+        .Cover => nz.ui.export_cover.facts(e)
+    }
+}
+
+/// Which timelines go out, each to a file of its own; only the open one until others are picked.
+priv fn timelines(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(snap) = e.snap else { return }
+    if snap.timelines.len() < 2 { return }
+    let picked = e.screens.exporting.picked.clone()
+    let full: Vec<str> = [t.id.clone() for t in snap.timelines if t.clips > 0]
+    let all = full.all({ id => picked.contains(id) })
+    u.row("timelines-row", w: .Fill, gap: 16.0, pad: nz.ui.kit.Edges { top: GAP }) { mut u =>
+        u.row("timelines-label", w: .Px(96.0), pad: nz.ui.kit.Edges { top: 4.0 }) { mut u => u.label("Timelines", size: 12.0, weight: .Medium, ink: nz.ui.kit.MUTED) }
+        u.col("timelines", w: .Fill, gap: 6.0) { mut u =>
+            u.scroll("timelines-list", nz.ui.kit.Lay { w: .Fill, h: .Hug, max_h: 132.0 }, true) { mut u =>
+                u.col("rows", w: .Fill, gap: 6.0, pad: nz.ui.kit.pad(0.0, 4.0)) { mut u =>
+                    for t in snap.timelines {
+                        let none = t.clips == 0
+                        u.checkbox("timeline-${t.id}", t.name, picked.contains(t.id), me(.Pick { id: t.id.clone() }), detail: "${nz.ui.presets.format_label(t.width, t.height)} · ${if none { "Empty" } else { nz.ui.time.format_time(t.duration_us) }}", off: if none { .Some("Nothing is on this timeline yet") } else { .None })
+                    }
+                }
+            }
+            if full.len() > 2 { u.stack("all-at", w: .Fill, h: .Px(24.0)) { mut u => u.put("beside", nz.ui.kit.Spot { x: -6.0, y: 0.0, w: 160.0, h: 24.0 }, nz.ui.kit.Lay {}) { mut u => u.button("timelines-all", if all { "Only the open one" } else { "Select all" }, me(.PickAll), look: .Ghost, h: 24.0, size: 12.0, side: .Some(6.0)) } } }
+            if several(e) && !picked.is_empty() { u.label(if picked.len() == 1 { "Saves 1 file, named after its timeline" } else { "Saves ${picked.len()} files, each named after its timeline" }, QUIET) }
+        }
+    }
+}
+
+priv fn clock(us: f64) -> str { nz.ui.time.clock(us.to_i64(), 2) }
+priv fn read_clock(text: str) -> f64 { if nz.ui.time.parse_clock(text) is .Some(us) { us.to_f64() } else { std.f64.NAN } }
+
+priv fn time_field(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, name: str, value: i64, min: i64, max: i64, to: |i64| -> Msg) {
+    u.row("$key-at", w: .Hug, gap: 6.0, align: .Center) { mut u =>
+        u.label(label, size: 12.0, ink: nz.ui.kit.MUTED)
+        u.number(key, name, value.to_f64(), nz.ui.kit.Range { min: min.to_f64(), max: max.to_f64(), step: 100_000.0, format: .Some(clock), parse: .Some(read_clock) }, nz.ui.kit.FieldLook { w: .Px(84.0), ..nz.ui.kit.number_look() }) { v => me(to(v.to_i64())) }
+    }
+}
+
+/// Which timelines, and how much of the open one.
+priv fn range(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    timelines(e, mut u)
+    let many = several(e)
+    let part = span(e)
+    nz.ui.export_file.row(mut u, "range", "Range", GAP) { mut u =>
+        u.segments("export-range", "Range", if part is .Some(_) { "part" } else { "whole" }, [nz.ui.kit.opt("whole", "Whole video"), nz.ui.kit.Opt { tip: "Only the part between Start and End", ..nz.ui.kit.opt("part", "Part") }], off: if many { .Some("A part can be exported from the open timeline alone.") } else { .None }) { id => me(.Part { on: id == "part" }) }
+    }
+    if part is .Some(r) {
+        nz.ui.export_file.under(mut u, "part", GAP - 4.0) { mut u =>
+            u.row("ends", w: .Fill, gap: 10.0, align: .Center) { mut u =>
+                time_field(mut u, "part-start", "Start", "Start of the part", r.start_us, 0, r.end_us - nz.ui.export_options.LEAST_PART_US, { us => Msg.PartFrom { us } })
+                time_field(mut u, "part-end", "End", "End of the part", r.end_us, r.start_us + nz.ui.export_options.LEAST_PART_US, e.duration_us(), { us => Msg.PartTo { us } })
+                u.label(nz.ui.time.length_text(r.end_us - r.start_us), size: 12.0, tabular: true)
+            }
+        }
+    }
+}
+
+/// A field of the form that opens a menu as wide as itself; whether it is open.
+priv fn opens(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, value: str) -> bool {
+    let over = u.is_over(key)
+    let off = u.lock_reason()
+    u.press_menu(key, "$name: $value", nz.ui.kit.Lay { w: .Fill, h: .Px(32.0), radius: 8.0, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(11.0, 0.0), fill: nz.ui.kit.white(if over && off is .None { 0.08 } else { 0.05 }), line: nz.ui.kit.white(0.08) }, nz.ui.kit.Hit<nz.ui.Msg> { off }) { mut u =>
+        u.label(value, weight: .Medium, fit: .Cut)
+        u.icon(nz.ui.icons.CHEVRON_DOWN, size: 14.0, ink: nz.ui.kit.MUTED)
+    }
+}
+priv const MENU_W: f32 = 448.0
+
+priv fn form(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, waits: bool) {
+    let s: view State = e.screens.exporting
+    let rests: Option<str> = if waits { .Some("The export starts when it's done.") } else if s.saved is .Some(_) { .Some("The captions are saved") } else { .None }
+    u.locked("export-form", rests.clone(), nz.ui.kit.Lay { w: .Fill }) { mut u => u.col("form-in", w: .Fill, dim: if rests is .Some(_) { 0.5 } else { 1.0 }) { mut u =>
+        nz.ui.export_file.rows(e, mut u, me(.Start), !several(e))
+        match s.what { .Audio => sound(e, mut u, rests is .None), .Recap => recap(e, mut u), _ => video(e, mut u) }
+    } }
+}
+
+priv fn sound(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, free: bool) {
+    let a = e.screens.exporting.audio
+    range(e, mut u)
+    nz.ui.export_file.row(mut u, "audio-format", "Format", GAP) { mut u =>
+        u.segments("export-audio-format", "Format", a.format.id(), [nz.ui.kit.opt(f.id(), f.label()) for f in nz.ui.export_options.AUDIO_FORMATS]) { id =>
+            let to = a
+            for f in nz.ui.export_options.AUDIO_FORMATS { if f.id() == id { to.format = f } }
+            me(.Audio { to })
+        }
+    }
+    nz.ui.export_file.row(mut u, "loudness", "Loudness", GAP) { mut u =>
+        let all: Vec<nz.ui.kit.Opt> = []
+        for (l, label, tip) in nz.ui.export_options.LOUDNESS { all.push(nz.ui.kit.Opt { tip: tip.clone(), ..nz.ui.kit.opt(nz.ui.export_options.name_of(l), label) }) }
+        u.segments("export-loudness", "Loudness", nz.ui.export_options.name_of(a.loudness), all) { id =>
+            let to = a
+            for (l, _, _) in nz.ui.export_options.LOUDNESS { if nz.ui.export_options.name_of(l) == id { to.loudness = l } }
+            me(.Audio { to })
+        }
+    }
+    if free { if nothing(e) is .Some(why) { note(mut u, "no-sound", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.WARN, why, NOTE) } }
+}
+
+priv fn run_label(e: nz.ui.Editor, r: Run) -> str { "${r.label} · ${nz.ui.time.when(r.at_ms, r.at_ms, e.zone)}" }
+
+priv fn recap(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.exporting
+    let since = "Everything cut since import"
+    let shows = if s.recap_run is .Some(_) { "An AI run" } else { since.clone() }
+    for r in s.runs { if s.recap_run == .Some(r.id.clone()) { shows = run_label(e, r) } }
+    nz.ui.export_file.row(mut u, "shows", "Shows", GAP) { mut u =>
+        if opens(mut u, "recap-shows", "Shows", shows) {
+            let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = [nz.ui.kit.choice<nz.ui.Msg>(since, s.recap_run is .None, me(.Shows { run: .None }))]
+            if !s.runs.is_empty() { items.push(nz.ui.kit.line<nz.ui.Msg>()) }
+            for r in s.runs { items.push(nz.ui.kit.choice<nz.ui.Msg>(run_label(e, r), s.recap_run == .Some(r.id.clone()), me(.Shows { run: .Some(r.id.clone()) }))) }
+            u.menu("Shows", move items, MENU_W, true)
+        }
+    }
+    nz.ui.export_file.row(mut u, "result", "Result", GAP) { mut u =>
+        u.row("recap-result", w: .Fill, align: .Center) { mut u =>
+            let (plain, muted) = (nz.ui.kit.Type { tabular: true }, nz.ui.kit.Type { tabular: true, ink: nz.ui.kit.MUTED })
+            if s.recap is .Some(r) {
+                if r.cuts == 0 { u.label(if s.recap_run is .Some(_) { "Nothing was cut in this run" } else { "Nothing was cut since the import" }, muted) }
+                else { u.label("${r.before} → ", muted); u.label(r.after, plain); if r.removed is .Some(x) { u.label(" · $x", muted) } }
+            } else { u.label(if s.recap_error is .Some(_) { "Unavailable" } else { "Counting…" }, muted) }
+        }
+    }
+    if s.recap_error.clone() is .Some(why) { note(mut u, "recap-error", nz.ui.icons.ALERT_CIRCLE, nz.ui.kit.DANGER, nz.ui.plain.text(why), NOTE) }
+    if s.recap is .Some(r) { if r.untranscribed.len() > 0 {
+        let one = r.untranscribed.len() == 1
+        note(mut u, "untranscribed", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.WARN, "${std.text.join(r.untranscribed, ", ")} ${if one { "has" } else { "have" }} no transcript, so the recap shows no words. Transcribe ${if one { "it" } else { "them" }} in the Transcript panel first to include them.", NOTE)
+    } }
+    nz.ui.export_file.row(mut u, "end-card", "End card", GAP) { mut u => u.checkbox("recap-end-card", "“Cut in Nuzky · nuzky.app”", s.end_card, me(.EndCard)) }
+}
+
+priv fn set(what: nz.ui.export_options.Change) -> nz.ui.Msg { me(.Set { what }) }
+
+priv fn preset_item(p: nz.ui.export_options.Preset, c: nz.model.Canvas, now: Option<nz.engine.export.Delivery>) -> nz.ui.kit.MenuItem<nz.ui.Msg> {
+    let why = preset_blocked(.Some(p.id), c)
+    let hint = if why is .Some(_) { "Needs ${p.ratio.0}:${p.ratio.1}" } else { nz.ui.export_options.preset_size(p) }
+    nz.ui.kit.choice<nz.ui.Msg>(p.label, now == .Some(p.id), if now == .Some(p.id) { nz.ui.Msg.Do(.Nothing) } else { set(.Preset(.Some(p.id))) }, hint: hint, off: why, format: .Some(p.ratio))
+}
+
+priv fn presets(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, now: Option<nz.engine.export.Delivery>) {
+    let .Some(p) = e.project() else { return }
+    let all = nz.ui.export_options.presets()
+    let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = [nz.ui.kit.choice<nz.ui.Msg>("Custom", now is .None, set(.Preset(.None)))]
+    for fitting in [true, false] {
+        let group: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = [preset_item(x, p.canvas, now) for x in all if nz.ui.export_options.fits(x.id, p.canvas) == fitting]
+        if !group.is_empty() { items.push(nz.ui.kit.line<nz.ui.Msg>()); items.append_move(move group) }
+    }
+    u.menu("Preset", move items, MENU_W, true)
+}
+
+priv fn formats(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, m: Made) {
+    let s: view State = e.screens.exporting
+    let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+    let current = if s.options is .Some(o) { (o.codec, o.hdr) } else { (m.o.codec, m.o.hdr) }
+    let all = nz.ui.export_options.formats()
+    for one in all {
+        let f = one.clone()
+        let off: Option<str> = .None
+        if !m.o.hdr { for x in s.offers { if x.codec == f.codec { off = x.unavailable.clone() } } }
+        let same = current.0 == f.codec && !current.1
+        items.push(nz.ui.kit.choice<nz.ui.Msg>(f.label, !m.o.hdr && m.o.codec == f.codec, if same { nz.ui.Msg.Do(.Nothing) } else { set(.Codec(f.codec)) }, hint: f.about, off: off))
+    }
+    items.push(nz.ui.kit.line<nz.ui.Msg>())
+    let looking = "Looking at the clips…"
+    let why: Option<str> = match s.hdr { .Looking => .Some(looking.clone()), .Can => .None, .Cannot(text) => .Some(text.clone()) }
+    items.push(nz.ui.kit.choice<nz.ui.Msg>("HEVC HDR", m.o.hdr, set(.Hdr), hint: if s.hdr == Hdr.Looking { looking } else { "MP4 · HDR screens" }, off: why))
+    u.menu("Format", move items, MENU_W, true)
+}
+
+/// Which of several timelines have it, when not all do.
+priv fn only_on(e: nz.ui.Editor, captions: bool) -> Option<str> {
+    if !several(e) { return .None }
+    let all = chosen(e)
+    let those: Vec<str> = ["“${t.name}”" for t in all if (if captions { t.captions } else { t.chapters })]
+    if those.is_empty() || those.len() == all.len() { return .None }
+    .Some("Only ${std.text.join(those, ", ")} ${if those.len() == 1 { "has" } else { "have" }} them.")
+}
+
+priv fn video(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.exporting
+    let .Some(p) = e.project() else { return }
+    let .Some(o) = s.options else { return }
+    let m = made(e)
+    let many = several(e)
+    range(e, mut u)
+    nz.ui.export_file.row(mut u, "preset", "Preset", GAP) { mut u => if opens(mut u, "export-preset", "Preset", if o.preset is .Some(id) { nz.ui.export_options.preset_of(id).label } else { "Custom" }) { presets(e, mut u, o.preset) } }
+    let wrong = misfits(e)
+    if o.preset is .Some(id) {
+        let ratio = nz.ui.export_options.preset_of(id).ratio
+        if wrong.len() > 0 {
+            let one = wrong.len() == 1
+            let names: Vec<str> = ["“${t.name}”" for t in wrong]
+            note(mut u, "misfits", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.WARN, "${std.text.join(names, ", ")} ${if one { "isn't" } else { "aren't" }} ${ratio.0}:${ratio.1}, so ${if one { "it goes" } else { "they go" }} out at this size without the preset.", NOTE)
+        }
+        if wrong.len() < s.picked.len() {
+            let why: Option<str> = if many { .None } else { preset_blocked(o.preset, p.canvas) }
+            if why is .Some(text) { note(mut u, "preset-blocked", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.WARN, text, NOTE) } else { note(mut u, "loudness-note", nz.ui.icons.AUDIO_LINES, nz.ui.kit.MUTED, "Loudness up to −14 LUFS; music stays as far under speech", QUIET) }
+        }
+    }
+    nz.ui.export_file.row(mut u, "resolution", "Resolution", GAP) { mut u =>
+        let all: Vec<nz.ui.kit.Opt> = []
+        for (short, label) in nz.ui.export_options.RESOLUTIONS { all.push(nz.ui.kit.opt("$short", label)) }
+        u.segments("export-resolution", "Resolution", "${o.resolution}", all) { id => set(.Resolution(number(id))) }
+    }
+    nz.ui.export_file.row(mut u, "rate", "Frame rate", GAP) { mut u =>
+        let all: Vec<nz.ui.kit.Opt> = []
+        for f in nz.ui.export_options.FRAME_RATES { all.push(nz.ui.kit.Opt { tip: if f == p.canvas.fps { "Project frame rate" } else { "" }, ..nz.ui.kit.opt("$f", "$f") }) }
+        u.segments("export-rate", "Frame rate", "${o.fps}", all) { id => set(.Rate(number(id))) }
+    }
+    let format = nz.ui.export_options.format_of(m.o.codec)
+    let prores = nz.ui.export_options.is_prores(m.o.codec)
+    let flavour = if m.o.hdr { "HEVC HDR" } else if m.o.codec is .Prores422 { nz.ui.export_options.prores_flavour(m.o.quality) } else { format.label.clone() }
+    nz.ui.export_file.row(mut u, "format", "Format", GAP) { mut u => if opens(mut u, "export-format", "Format", dotted([std.text.upper(format.ext), flavour, if prores { "PCM" } else { "AAC" }])) { formats(e, mut u, m) } }
+    if m.o.hdr { note(mut u, "hdr-note", nz.ui.icons.SUN, nz.ui.kit.MUTED, "HLG, as iPhones record. Flatter on non-HDR screens.", QUIET) }
+    if o.hdr { if s.hdr is .Cannot(why) { quiet(mut u, "no-hdr", "$why It exports in SDR.") } }
+    if m.cannot is .Some(why) { quiet(mut u, "no-format", "$why It exports in H.264.") }
+    if m.o.codec is .Prores4444 { quiet(mut u, "see-through", "See-through wherever no clip covers the canvas.") }
+    nz.ui.export_file.row(mut u, "quality", "Quality", GAP) { mut u =>
+        let all: Vec<nz.ui.kit.Opt> = []
+        for (q, label) in nz.ui.export_options.QUALITIES { all.push(nz.ui.kit.Opt { tip: if m.o.codec is .Prores422 { nz.ui.export_options.prores_flavour(q) } else { "" }, ..nz.ui.kit.opt(nz.ui.export_options.name_of(q), label) }) }
+        u.segments("export-quality", "Quality", if m.o.bitrate is .Some(_) { "" } else { nz.ui.export_options.name_of(o.quality) }, all, off: if m.o.codec is .Prores4444 { .Some("ProRes 4444 has one quality.") } else { .None }) { id => set(.Quality(if id == "small" { .Small } else if id == "high" { .High } else { .Recommended })) }
+    }
+    beside(e, mut u, o, many)
+    u.shape("advanced-gap", w: .Fill, h: .Px(14.0))
+    u.shape("advanced-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06))
+    u.col("advanced-at", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u => u.called("export-advanced-all"); advanced(e, mut u, m) }
+}
+
+/// The captions and chapters files that go beside the video.
+priv fn beside(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, o: nz.app.export.ExportRequest, many: bool) {
+    let s: view State = e.screens.exporting
+    let part = span(e) is .Some(_)
+    let asks = asking(e) is .Some(_)
+    let captions = has_captions(e)
+    let none: Option<str> = if captions { .None } else { .Some(NO_CAPTIONS) }
+    let waits: Option<str> = if asks { .Some("Answer the question below first") } else { .None }
+    nz.ui.export_file.row(mut u, "srt", "Captions", GAP) { mut u =>
+        u.row("srt-in", w: .Fill, h: .Px(28.0), gap: 12.0, align: .Center, justify: .Between) { mut u =>
+            u.checkbox("export-srt", "Also save as .srt", o.srt && captions && !part, set(.Srt(!o.srt)), off: if part { .Some(WHOLE_ONLY) } else if none is .Some(_) { none.clone() } else { waits.clone() })
+            u.button("export-srt-only", "Export .srt only…", me(.Captions), h: 28.0, size: 12.0, side: .Some(10.0), off: if many { .Some("Choose only the open timeline to save its captions alone.") } else { none })
+        }
+    }
+    if only_on(e, true) is .Some(text) { quiet(mut u, "srt-only-on", text) }
+    if o.srt && !part && !many && s.caption_files.len() > 1 {
+        let named = project_file(e)
+        let names: Vec<str> = ["${nz.ui.export_file.stem(e)}${if f.starts_with(named) { "${f[named.len()..f.len()]}" } else { f.clone() }}" for f in s.caption_files]
+        quiet(mut u, "srt-files", std.text.join(names, " · "))
+    }
+    let missing = no_chapters(e)
+    nz.ui.export_file.row(mut u, "chapters", "Chapters", GAP) { mut u => u.checkbox("export-chapters", "Also save as .chapters.txt", o.chapters && missing is .None && !part, set(.Chapters(!o.chapters)), off: if part { .Some(WHOLE_ONLY) } else if missing is .Some(_) { missing } else { waits }) }
+    if only_on(e, false) is .Some(text) { quiet(mut u, "chapters-only-on", text) }
+}
+
+priv fn tenth(v: f64) -> str { nz.ui.numbers.short(nz.ui.time.round(v * 10.0).to_f64() / 10.0, 1) }
+
+/// The bit rate and the encoder, for who knows what they are.
+priv fn advanced(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, m: Made) {
+    let format = nz.ui.export_options.format_of(m.o.codec)
+    let hardware = nz.ui.export_options.in_hardware(m.o, m.offer)
+    let prores = nz.ui.export_options.is_prores(m.o.codec)
+    let one: Option<str> = if m.offer is .Some(x) { if !x.hardware { .Some("This computer has no hardware ${format.label} encoder for this size.") } else if !x.software { .Some("This copy of FFmpeg has no software ${format.label} encoder.") } else { .None } } else { .Some("Looking at this computer's encoders…") }
+    let set_aside: Vec<str> = []
+    if m.o.bitrate is .Some(b) { set_aside.push("${nz.ui.numbers.short(b.to_f64() / 1.0e6, 2)} Mbps") }
+    if !(m.o.encoder is .Auto) && one is .None { set_aside.push(if hardware { "Hardware" } else { "Software" }) }
+    let is_set = !set_aside.is_empty()
+    let words = if is_set { std.text.join(set_aside, " · ") } else { "Bit rate, encoder" }
+    u.disclosure("export-advanced", "Advanced", nz.ui.kit.Fold<nz.ui.Msg> { open: e.screens.exporting.advanced, toggle: me(.Advanced), summary: [words], set: is_set }) { mut u =>
+        u.col("advanced-form", w: .Fill) { mut u =>
+            nz.ui.export_file.row(mut u, "bitrate", "Bit rate", 0.0) { mut u =>
+                u.segments("export-bitrate", "Bit rate", if m.o.bitrate is .Some(_) { "hand" } else { "auto" }, [nz.ui.kit.opt("auto", "By quality"), nz.ui.kit.opt("hand", "Custom")], off: if prores { .Some("ProRes sets its own bit rate.") } else { .None }) { id => me(.ByHand { on: id == "hand" }) }
+            }
+            if m.o.bitrate is .Some(b) {
+                nz.ui.export_file.under(mut u, "mbps", GAP - 4.0) { mut u =>
+                    u.row("mbps-in", w: .Fill, gap: 6.0, align: .Center) { mut u =>
+                        u.number("export-mbps", "Bit rate in megabits per second", b.to_f64() / 1.0e6, nz.ui.kit.Range { min: nz.ui.export_options.LEAST_MBPS, max: nz.ui.export_options.most_mbps(m.o.codec).to_f64(), step: 1.0, format: .Some(tenth) }, nz.ui.kit.FieldLook { w: .Px(64.0), ..nz.ui.kit.number_look() }) { v => set(.Bitrate(.Some((nz.ui.time.round(v * 10.0) * 100_000).to_u32()))) }
+                        u.label("Mbps on average", size: 12.0, ink: nz.ui.kit.MUTED)
+                    }
+                }
+            }
+            nz.ui.export_file.row(mut u, "encoder", "Encoder", GAP) { mut u =>
+                let same = prores || m.o.bitrate is .Some(_)
+                let h264 = m.o.codec is .H264
+                let hard = "${if h264 { "Spares the processor" } else { "Faster" }}${if same { "" } else { ", in a larger file" }}"
+                let soft = "${if h264 { "Uses the processor" } else { "Slower" }}${if same { "" } else { ", in a smaller file" }}"
+                u.segments("export-encoder", "Encoder", if hardware { "hardware" } else { "software" }, [nz.ui.kit.Opt { tip: hard, ..nz.ui.kit.opt("hardware", "Hardware") }, nz.ui.kit.Opt { tip: soft, ..nz.ui.kit.opt("software", "Software") }], off: one) { id => set(.Encoder(if id == "hardware" { .Hardware } else { .Software })) }
+            }
+        }
+    }
+}
+
+/// The name of the plugin that runs before the export, empty while an earlier pass is waited for, and how far it is.
+priv fn running_plugin(e: nz.ui.Editor) -> (str, f64) {
+    let own = nz.ui.plugin_runs.pass(e) is .Some(.Export)
+    let .Some(id) = e.screens.plugins.running else { return ("", 0.0) }
+    if !own { return ("", 0.0) }
+    let far: f64 = 0.0
+    for j in e.jobs { if j.kind == "agent" && j.status == "running" && j.label == "Running a plugin" { far = j.progress.to_f64() } }
+    (if nz.ui.plugins.find(e, id) is .Some(p) { nz.ui.plugins.name_of(p) } else { "" }, far)
+}
+
+/// What stands under the form: what is downloaded first, the plugins before the export, what was saved, the questions and the
+/// failure.
+priv fn told(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, waits: bool) {
+    let s: view State = e.screens.exporting
+    let asks = asking(e)
+    let with_plugins = s.what is .Video | .Audio
+    if s.models is .Some(m) { if !waits && s.saved is .None && asks is .None { if nz.ui.export_options.download_note(m) is .Some(text) { u.label(text, QUIET) } } }
+    if with_plugins { if e.screens.plugin_runs.report is .Some(r) { passes(mut u, r) } }
+    if waits { waiting(e, mut u) }
+    if with_plugins && !waits && e.screens.plugin_runs.report is .Some(r) && r.cancelled && e.exports.job is .None { u.label("Export cancelled. No file was written.", QUIET) }
+    if s.saved is .Some(files) {
+        if files.len() == 1 { nz.ui.export_timeline.told_saved(mut u, nz.ui.folder.saved_to(files[0]), "") }
+        else if files.len() > 1 { let names: Vec<str> = [nz.ui.export_folder.file_name(f.clone()) for f in files]; nz.ui.export_timeline.told_saved(mut u, "Saved to ${nz.ui.export_folder.folder_of(files[0])}", std.text.join(names, " · ")) }
+    }
+    if !several(e) && !(s.what is .Audio) && !waits { if unfilled(e) is .Some(why) { u.notice("unfilled", why) { mut u => u.row("show-at", w: .Hug) { mut u => u.button("show-empty", "Show the first", me(.ShowEmpty), h: 28.0, size: 12.0, side: .Some(10.0)) } } } }
+    if asks is .Some((names, many)) { u.notice("in-the-way", "$names ${if many { "already exist. Replace them?" } else { "already exists. Replace it?" }}") { mut _u => () } }
+    if failed(e) is .Some(why) { failure(mut u, "Export failed: ${nz.ui.plain.text(why)}", elsewhere(e) ?? "", true) }
+}
+
+/// How the plugins before the export went.
+priv fn passes(mut u: nz.ui.kit.Ui<nz.ui.Msg>, r: nz.ui.plugin_runs.Report) {
+    if r.results.is_empty() && r.skipped is .None { return }
+    u.col("passes", w: .Fill, gap: 6.0) { mut u =>
+        for i in 0..r.results.len() {
+            let x: view nz.ui.plugin_runs.Ran = r.results[i]
+            let text = nz.ui.plugin_runs.ran_text(x, "")
+            if x.did is .Failed { error, .. } {
+                u.row("pass-$i", w: .Fill, gap: 6.0) { mut u =>
+                    u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 14.0, ink: nz.ui.kit.WARN) }
+                    u.label(text, NOTE)
+                    u.link("copy-error-$i", "Copy error", me(.CopyError { error: error.clone() }))
+                }
+            } else { u.col("pass-$i", w: .Fill, pad: nz.ui.kit.Edges { left: 20.0 }) { mut u => u.label(text, QUIET) } }
+        }
+        if r.skipped is .Some(k) { u.row("skipped", w: .Fill, gap: 6.0) { mut u => u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 14.0, ink: nz.ui.kit.WARN) }; u.label(nz.ui.plugin_runs.skipped_text(k, ""), NOTE) } }
+    }
+}
+
+priv fn waiting(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let (name, far) = running_plugin(e)
+    u.col("export-waits", w: .Fill, gap: 8.0) { mut u =>
+        u.row("line", w: .Fill, gap: 12.0, justify: .Between) { mut u =>
+            u.label("${if name == "" { "Waiting for plugins…" } else { "Waiting for $name…" }}${if far > 0.0 { " ${nz.ui.time.round(far * 100.0)}%" } else { "" }}", size: 12.0, tabular: true, fit: .Cut)
+            if e.screens.plugin_runs.step is .Some((at, of)) { if of > 1 { u.label("$at of $of", size: 12.0, tabular: true, ink: nz.ui.kit.MUTED) } }
+        }
+        u.progress("export-wait", "${if name == "" { "Plugins" } else { name }} before export", far)
+        u.label("The export starts when it's done.", QUIET)
+    }
+}
+
+/// How large the file comes out, at the foot.
+priv fn size(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, waits: bool) {
+    let s: view State = e.screens.exporting
+    let .Some(p) = e.project() else { return }
+    let m = made(e)
+    let many = several(e)
+    let length = total(e)
+    u.col("export-size", w: .Fill, gap: 2.0, dim: if s.saved is .Some(_) { 0.5 } else { 1.0 }) { mut u =>
+        let bold = nz.ui.kit.Type { weight: .Semibold, tabular: true }
+        if s.what is .Recap { if s.recap is .Some(r) { u.label("${nz.ui.numbers.fixed(r.duration_us.to_f64() / 1.0e6, 1)} s", bold); facts(mut u, ["1080 × 1920"]) }; return }
+        if waits { return }
+        if s.what is .Audio {
+            u.label("${if s.audio.format is .Wav { "" } else { "About " }}${nz.ui.export_options.format_bytes(s.audio.format.bytes_per_second() * length.to_f64() / 1.0e6)}", bold)
+            facts(mut u, [s.audio.format.label(), nz.ui.time.length_text(length)])
+            return
+        }
+        let (w, h) = nz.ui.export_options.output_size(p.canvas, m.o.resolution)
+        let bytes: f64 = if many { 0.0 } else { nz.ui.export_options.estimate_bytes(w, h, m.o, length, m.offer) }
+        if many { for t in chosen(e) { let (tw, th) = nz.ui.export_options.size_of(t.width, t.height, m.o.resolution); bytes += nz.ui.export_options.estimate_bytes(tw, th, m.o, t.duration_us, m.offer) } }
+        u.label("About ${nz.ui.export_options.format_bytes(bytes)}", bold)
+        u.tip(if m.o.bitrate is .Some(_) { "Estimate at this bit rate; a simple picture comes out smaller" } else { "Estimate; scenes with a lot of motion come out larger" })
+        facts(mut u, if many { [going(e), "${nz.ui.time.length_text(length)} of video"] } else { ["$w × $h", "${nz.ui.time.length_text(length)} video"] })
+    }
+}
+
+priv fn ways(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, waits: bool) {
+    let s: view State = e.screens.exporting
+    let own_srt = own(e) is .Some(l) && l.srt
+    if waits {
+        let (name, _) = running_plugin(e)
+        u.button("export-cancel", "Cancel export", nz.ui.plugin_runs.me(.CancelExport), pill: true, h: 34.0, side: .Some(16.0))
+        let skip = std.num.min<f32>(170.0, std.f32.ceil(u.width_of("Skip $name", weight: .Medium)) + 32.0)
+        if name != "" { u.button("export-skip", "Skip $name", .Do(.StopRun { discard: false }), pill: true, w: .Px(skip), h: 34.0, side: .Some(16.0), tip: "The export goes on without its changes.") }
+        u.button("export-hide", "Hide", me(.Close), look: .Primary, pill: true, h: 34.0, side: .Some(18.0))
+    } else if s.saved is .Some(files) {
+        u.button("export-folder", "Show in folder", .Do(.ShowInFolder { path: if files.len() > 0 { files[0].clone() } else { "" } }), pill: true, h: 34.0, side: .Some(16.0))
+        u.button("export-done", "Done", me(.Close), look: .Primary, pill: true, h: 34.0, side: .Some(18.0))
+    } else if asking(e) is .Some(_) {
+        u.button("export-other-name", "Choose another name", me(.OtherName), pill: true, h: 34.0, side: .Some(16.0))
+        u.button("export-replace", "Replace", me(.Replace), look: .Danger, pill: true, h: 34.0, side: .Some(16.0))
+    } else {
+        let again = failed(e) is .Some(_) && own(e) is .Some(_)
+        u.button("export-cancel", "Cancel", me(.Close), pill: true, h: 34.0, side: .Some(16.0))
+        if again && own_srt { u.button("export-start", "Retry", me(.RetryCaptions), look: .Primary, pill: true, h: 34.0, side: .Some(18.0)) }
+        else { u.button("export-start", if again { "Retry" } else { "Export" }, me(.Start), look: .Primary, pill: true, h: 34.0, side: .Some(18.0), gap: 7.0, icon: .Some(nz.ui.icons.ARROW_UP_FROM_LINE), icon_size: 16.0, off: blocked(e)) }
+    }
+}

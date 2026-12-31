@@ -1,0 +1,339 @@
+/// Video from YouTube: a link is looked up and its video downloaded, then the person chooses the part to import in the dialog's
+/// own preview. The dialog only ever shows the part; footage kept hidden around it is the backend's business.
+namespace nz.ui.youtube
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+pub enum Step {
+    Link
+    Rights
+    LookUp
+    Download { progress: f32 }
+    Stopped
+    Ready(Chooser)
+    Failed { error: str }
+}
+
+/// The downloaded video with its own preview, where the person chooses the part.
+@derive(Copy) pub struct Chooser {
+    pub width: u32
+    pub height: u32
+    pub duration_us: i64
+    pub frame_us: i64
+    pub start_us: i64
+    pub end_us: i64
+    pub time_us: i64 = 0
+    pub playing: bool = false
+    /// Playback that starts inside a chosen part stops at its end, so the person hears exactly the cut.
+    stop_at: Option<i64> = .None
+    /// The engine's `Transport.generation`; None from a seek here until the engine reports its own.
+    generation: Option<u32>
+}
+
+pub struct State {
+    pub open: bool = false
+    /// What stands in the link field, and the link the present step is about.
+    text: str = ""
+    url: str = ""
+    step: Step = .Link
+    video: Option<nz.mcp.videos.Video> = .None
+    /// How far yt-dlp's own download is, None while there is none.
+    installing: Option<f32> = .None
+    /// Counts what was asked, so a newer link or closing drops what an older one was doing.
+    run: u64 = 0
+    adds: u64 = 0
+    /// Why the preview shows nothing.
+    preview_error: Option<str> = .None
+    /// The size of the preview in points, and how often it changed.
+    wide: f32 = 0.0
+    tall: f32 = 0.0
+    sizes: u64 = 0
+    strip: Strip = Strip {}
+    stream: nz.ui.frame_stream.Stream = nz.ui.frame_stream.Stream {}
+    /// Whether a frame of this video was shown.
+    shown: bool = false
+}
+
+pub enum Msg {
+    Open { url: str }
+    Close
+    Type { text: str, pasted: bool }
+    Clear
+    /// Looks the link in the field up; `Again` the one the step is about.
+    Go
+    Again
+    RightsKnown { run: u64 }
+    Linked { run: u64 }
+    Fetched { run: u64 }
+    Stop
+    Answer { agree: bool }
+    Agreed { url: str }
+    Install
+    Installed { run: u64 }
+    PreviewError
+    Sized { w: f32, h: f32 }
+    Resize { serial: u64 }
+    Play
+    Seek { us: i64 }
+    /// I and O, and typed times: past the other edge they begin a new part there.
+    MarkStart
+    MarkEnd
+    TypeStart { us: i64 }
+    TypeEnd { us: i64 }
+    Whole
+    Import
+    Added { key: u64, title: str, url: str }
+    OnStrip(Touch)
+    Films { whole: bool, serial: u64 }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Youtube(m)) }
+
+/// The picture of the dialog's preview.
+pub const FRAME: str = "frame:youtube"
+const US: i64 = 1_000_000
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.youtube.open }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) { draw_dialog(e, mut u) }
+
+fn State.chooser(s: State) -> Option<Chooser> { if s.step is .Ready(c) { .Some(c) } else { .None } }
+
+/// Where a link's t= points, as YouTube's Share writes it (83, 83s, 1m23s); 0 without one.
+pub fn link_time(url: str) -> i64 {
+    for i in 1..url.len() {
+        let before = url.byte(i - 1)
+        if !(before == 63u8 || before == 38u8 || before == 35u8) || !"${url[i..url.len()]}".starts_with("t=") { continue }
+        let total: i64 = 0
+        let n: i64 = 0
+        let ok = true
+        for k in i + 2..url.len() {
+            let b = url.byte(k)
+            if b == 38u8 || b == 35u8 { break }
+            if b >= 48u8 && b <= 57u8 { n = std.num.min<i64>(n * 10 + (b - 48u8).to_i64(), 1_000_000) }
+            else if b == 104u8 { total += n * 3600; n = 0 } else if b == 109u8 { total += n * 60; n = 0 } else if b == 115u8 { total += n; n = 0 }
+            else { ok = false; break }
+        }
+        return if ok { (total + n) * US } else { 0 }
+    }
+    0
+}
+
+/// What a failed lookup or download means here, where the link is to a video rather than a song.
+pub fn problem(error: str) -> str {
+    if error.starts_with("INVALID_LINK") { return "That isn't a link to a YouTube video. Copy the link from the video's Share button." }
+    if error.starts_with("PLAYLIST") { return "That's a link to a playlist. Open one video and copy its link instead." }
+    nz.ui.error_words.sentence(nz.ui.plain.text(error))
+}
+
+priv fn open(mut e: nz.ui.Editor, url: str) {
+    if e.playing { e.ask(.Pause) }
+    let (run, adds) = (e.screens.youtube.run + 1, e.screens.youtube.adds)
+    e.screens.youtube = State { open: true, text: url.clone(), run, adds }
+    if url != "" { go(mut e, url) }
+}
+
+priv fn close(mut e: nz.ui.Editor) {
+    if !e.screens.youtube.open { return }
+    e.ask(.YoutubeVideoCancel)
+    e.ask(.YoutubePreviewClose)
+    let (run, adds) = (e.screens.youtube.run + 1, e.screens.youtube.adds)
+    forget_strip(mut e)
+    e.screens.youtube = State { run, adds }
+}
+
+/// Looks the link up and downloads the video; a newer link or Stop drops what this one was doing.
+priv fn go(mut e: nz.ui.Editor, link: str) {
+    let url = std.text.trim(link).clone()
+    e.screens.youtube.run += 1
+    e.ask(.YoutubeVideoCancel)
+    e.ask(.YoutubePreviewClose)
+    forget_strip(mut e)
+    e.screens.youtube.video = .None
+    e.screens.youtube.preview_error = .None
+    e.screens.youtube.stream.clear()
+    e.screens.youtube.shown = false
+    e.screens.youtube.url = url.clone()
+    if url == "" { e.screens.youtube.step = .Link; return }
+    e.screens.youtube.step = .LookUp
+    e.ask_app(.SoundSettings, me(.RightsKnown { run: e.screens.youtube.run }))
+}
+
+priv fn failed(mut e: nz.ui.Editor, message: str) { e.screens.youtube.step = .Failed { error: message.clone() } }
+
+fn put(mut e: nz.ui.Editor, c: Chooser) { e.screens.youtube.step = .Ready(c) }
+
+fn seek(mut e: nz.ui.Editor, us: i64) {
+    let .Some(c) = e.screens.youtube.chooser() else { return }
+    let t = std.num.clamp<i64>(us, 0, c.duration_us)
+    put(mut e, Chooser { time_us: t, stop_at: .None, generation: .None, ..c })
+    e.ask(.YoutubePreviewSeek { t_us: t })
+}
+
+priv fn play(mut e: nz.ui.Editor) {
+    let .Some(first) = e.screens.youtube.chooser() else { return }
+    if first.playing { e.ask(.YoutubePreviewPause); return }
+    let from = first.time_us
+    let whole = first.whole()
+    if !whole && from >= first.end_us - first.frame_us && from <= first.end_us + first.frame_us { from = first.start_us; seek(mut e, from) }
+    let .Some(c) = e.screens.youtube.chooser() else { return }
+    put(mut e, Chooser { playing: true, stop_at: if !whole && from >= c.start_us && from < c.end_us { .Some(c.end_us) } else { .None }, ..c })
+    e.ask(.YoutubePreviewPlay)
+}
+
+/// The whole video is chosen.
+pub fn Chooser.whole(c: Chooser) -> bool { c.start_us == 0 && c.end_us == c.duration_us }
+
+/// Moves an edge as far as the other lets it.
+fn Chooser.with_start(c: Chooser, t: i64) -> Chooser { Chooser { start_us: std.num.max<i64>(0, std.num.min<i64>(c.end_us - c.frame_us, t)), ..c } }
+fn Chooser.with_end(c: Chooser, t: i64) -> Chooser { Chooser { end_us: std.num.min<i64>(c.duration_us, std.num.max<i64>(c.start_us + c.frame_us, t)), ..c } }
+
+/// The same, where an edge past the other begins a new part there, as in Final Cut, rather than squeezing it to a frame.
+fn Chooser.marked_start(c: Chooser, t: i64) -> Chooser {
+    if t <= c.end_us - c.frame_us { Chooser { start_us: std.num.max<i64>(0, t), ..c } } else { Chooser { start_us: std.num.min<i64>(c.duration_us - c.frame_us, t), end_us: c.duration_us, ..c } }
+}
+fn Chooser.marked_end(c: Chooser, t: i64) -> Chooser {
+    if t >= c.start_us + c.frame_us { Chooser { end_us: std.num.min<i64>(c.duration_us, t), ..c } } else { Chooser { start_us: 0, end_us: std.num.max<i64>(c.frame_us, t), ..c } }
+}
+
+/// Adds the downloaded video, or its part, to the media while a skeleton tile stands in for it.
+priv fn import(mut e: nz.ui.Editor) {
+    let .Some(c) = e.screens.youtube.chooser() else { return }
+    let .Some(v) = e.screens.youtube.video.clone() else { return }
+    if e.locked() { return }
+    let url = e.screens.youtube.url.clone()
+    let title = v.title.clone()
+    e.screens.youtube.adds += 1
+    let n = e.screens.youtube.adds
+    let (key, add_id) = (KEYS + n, "youtube-$n")
+    e.importing.push(nz.ui.Importing { key, name: title.clone(), kind: .Video, stop: .Some(.Do(.Ask { request: Box.new(.YoutubeVideoStopAdd { add_id: add_id.clone() }) })) })
+    let part: Option<nz.model.Part> = if c.whole() { .None } else { .Some(nz.model.Part { start_us: c.start_us, end_us: c.end_us }) }
+    e.ask_app(.YoutubeVideoAdd { video: v, part, add_id, expected_epoch: e.epoch() }, me(.Added { key, title, url }))
+    close(mut e)
+}
+
+/// Apart from the keys of the files being imported.
+priv const KEYS: u64 = 1_000_000_000_000
+
+priv fn added(mut e: nz.ui.Editor, key: u64, title: str, url: str, move answer: nz.app.api.Answer) {
+    e.importing.retain { i => i.key != key }
+    match move answer {
+        .YoutubeVideoAdd(s) => {
+            let had: Vec<str> = if e.project() is .Some(p) { [a.id.clone() for a in p.assets] } else { [] }
+            let ids: Vec<str> = [a.id.clone() for a in s.project.assets if !had.contains(a.id)]
+            let same = e.epoch() == .Some(s.session_epoch.clone())
+            e.set_snap(move s, .Kept)
+            if same { e.tell(.Imported { asset_ids: ids }) }
+        }
+        .Failed { message } => if !message.starts_with("CANCELLED") {
+            e.cmds.toast("Couldn't add $title. ${nz.ui.plain.text(message)}", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Error, action: .Some(("Open again", me(.Open { url: url.clone() }))) })
+        }
+        _ => ()
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Open { url } => open(mut e, url)
+        .Close => close(mut e)
+        .Type { text, pasted } => { e.screens.youtube.text = text.clone(); if pasted { go(mut e, text) } }
+        .Clear => { e.screens.youtube.text = ""; go(mut e, ""); e.cmds.focus(FIELD) }
+        .Go => go(mut e, e.screens.youtube.text.clone())
+        .Again => { e.cmds.focus_next(FIELD); go(mut e, e.screens.youtube.url.clone()) }
+        .Stop => { e.cmds.focus_next(FIELD); e.ask(.YoutubeVideoCancel) }
+        .Answer { agree } => {
+            e.cmds.focus_next(FIELD)
+            if agree { e.ask_app(.ConfirmYoutubeRights, me(.Agreed { url: e.screens.youtube.url.clone() })) } else { e.screens.youtube.step = .Link }
+        }
+        .Install => { e.screens.youtube.installing = .Some(0.0); e.ask_app(.InstallYtdlp, me(.Installed { run: e.screens.youtube.run })) }
+        .Sized { w, h } => { e.screens.youtube.wide = w; e.screens.youtube.tall = h; e.screens.youtube.sizes += 1; e.cmds.after(60, me(.Resize { serial: e.screens.youtube.sizes })) }
+        .Resize { serial } => if serial == e.screens.youtube.sizes {
+            let (w, h) = (e.screens.youtube.wide, e.screens.youtube.tall)
+            e.ask(.YoutubePreviewResize { width: std.f32.round(w * e.pixels).to_u32(), height: std.f32.round(h * e.pixels).to_u32() })
+        }
+        .Play => play(mut e)
+        .Seek { us } => seek(mut e, us)
+        .MarkStart => if e.screens.youtube.chooser() is .Some(c) { put(mut e, c.marked_start(c.time_us)) }
+        .MarkEnd => if e.screens.youtube.chooser() is .Some(c) { put(mut e, c.marked_end(c.time_us)) }
+        .TypeStart { us } => if e.screens.youtube.chooser() is .Some(c) { put(mut e, c.marked_start(us)); seek(mut e, us) }
+        .TypeEnd { us } => if e.screens.youtube.chooser() is .Some(c) { put(mut e, c.marked_end(us)); seek(mut e, us) }
+        .Whole => if e.screens.youtube.chooser() is .Some(c) { put(mut e, Chooser { start_us: 0, end_us: c.duration_us, ..c }); e.cmds.unfocus() }
+        .Import => import(mut e)
+        .OnStrip(t) => touched(mut e, t)
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let run = e.screens.youtube.run
+    match move about {
+        .RightsKnown { run: n } => if n == run { match move answer {
+            .SoundSettings(s) => if s.youtube_rights { e.ask_app(.YoutubeVideoLink { url: e.screens.youtube.url.clone() }, me(.Linked { run })) } else { e.screens.youtube.step = .Rights; e.cmds.focus("video-agree") }
+            .Failed { message } => failed(mut e, message)
+            _ => ()
+        } }
+        .Linked { run: n } => if n == run { match move answer {
+            .YoutubeVideoLink(v) => {
+                let id = v.id.clone()
+                e.screens.youtube.video = .Some(move v)
+                e.screens.youtube.step = .Download { progress: 0.0 }
+                e.ask_app(.YoutubeVideoFetch { id }, me(.Fetched { run }))
+            }
+            .Failed { message } => failed(mut e, message)
+            _ => ()
+        } }
+        .Fetched { run: n } => if n == run { match move answer {
+            .YoutubeVideoFetch(p) => ready(mut e, p)
+            .Failed { message } => if message.starts_with("CANCELLED") { e.screens.youtube.step = .Stopped } else { failed(mut e, message) }
+            _ => ()
+        } }
+        .Agreed { url } => if answer is .Failed { message } { failed(mut e, message) } else { go(mut e, url) }
+        .Installed { run: n } => {
+            e.screens.youtube.installing = .None
+            if n != run { return }
+            if answer is .Failed { message } { if !message.starts_with("CANCELLED") { failed(mut e, message) } } else { e.cmds.focus_next(FIELD); go(mut e, e.screens.youtube.url.clone()) }
+        }
+        .PreviewError => if move answer is .YoutubePreviewError(.Some(why)) { e.screens.youtube.preview_error = .Some(why) }
+        .Films { whole, serial } => took_film(mut e, whole, serial, move answer)
+        .Added { key, title, url } => added(mut e, key, title, url, move answer)
+        _ => ()
+    }
+}
+
+/// Space, I, O and Enter work from the start, rather than typing into the link field, and a link's t= opens where it points, as
+/// on YouTube.
+priv fn ready(mut e: nz.ui.Editor, p: nz.app.api.VideoPreview) {
+    let frame_us = std.f64.round(US.to_f64() / (if p.fps > 0.0 { p.fps } else { 30.0 })).to_i64()
+    put(mut e, Chooser { width: std.num.max<u32>(1, p.width), height: std.num.max<u32>(1, p.height), duration_us: p.duration_us, frame_us, start_us: 0, end_us: p.duration_us, generation: .Some(0) })
+    e.cmds.unfocus()
+    e.ask_app(.YoutubePreviewError, me(.PreviewError))
+    let at = std.num.min(p.duration_us, link_time(e.screens.youtube.url))
+    if at > 0 { seek(mut e, at) }
+    ask_whole(mut e)
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .OpenYoutube => open(mut e, "")
+        .Event(what) => match what {
+            .CloseToHome => close(mut e)
+            .Progress { of, id, progress } => {
+                if of == nz.app.api.VIDEO_PROGRESS { if e.screens.youtube.step is .Download { .. } { if e.screens.youtube.video is .Some(v) && v.id == id { e.screens.youtube.step = .Download { progress } } } }
+                else if id == "yt-dlp" && e.screens.youtube.installing is .Some(_) { e.screens.youtube.installing = .Some(progress) }
+            }
+            .Transport { of, transport } => if of is .Youtube { if e.screens.youtube.chooser() is .Some(c) { put(mut e, Chooser { generation: .Some(transport.generation), playing: transport.playing, time_us: if !transport.playing && c.stop_at is .None { transport.t_us } else { c.time_us }, ..c }) } }
+            .EngineError { of, message } => if of is .Youtube { e.screens.youtube.preview_error = message.clone() }
+            _ => ()
+        }
+        _ => ()
+    }
+}
+
+/// Takes a frame that is due; whether it shows. One drawn before a seek or a pause can arrive after it.
+fn frame_shown(mut e: nz.ui.Editor, f: nz.preview.Frame) {
+    e.screens.youtube.shown = true
+    let .Some(c) = e.screens.youtube.chooser() else { return }
+    if f.flags & nz.preview.FLAG_PLAYING == 0 || !(c.generation is .Some(n) && f.generation >= n) { return }
+    if c.stop_at is .Some(end) && f.t_us >= end { e.ask(.YoutubePreviewPause); seek(mut e, end); return }
+    put(mut e, Chooser { time_us: f.t_us, ..c })
+}

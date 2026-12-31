@@ -1,0 +1,57 @@
+/// The commands of the launcher over the stand-in backend.
+namespace nz.ui.commands_tests
+
+bundle Window = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None }
+
+fn first(t: nz.ui.rig.Test, query: str) -> str {
+    let found = nz.ui.commands.find(query, nz.ui.commands.offered(t.d.state, false))
+    if found.is_empty() { "" } else { found[0].command.id.clone() }
+}
+
+fn why(t: nz.ui.rig.Test, id: str) -> str {
+    for c in nz.ui.commands.offered(t.d.state, false) { if c.id == id { return nz.ui.commands.why(t.d.state, c) ?? "" } }
+    "no such command"
+}
+
+fn run(mut t: nz.ui.rig.Test, id: str) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } { t.say(nz.ui.commands.me(.Run { id: id.clone() })) }
+
+@timeout(ms: 120000)
+test "a command is found by its name, in Czech, without accents and with a typo, says why it cannot run, and runs" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = nz.ui.rig.open(nz.ui.rig.sample())
+        defer t.close()
+        t.say(.Do(.Page { page: .Editor }))
+        assert nz.ui.commands.distance("exprot", "export") == 1 && nz.ui.commands.distance("kitten", "sitting") == 3
+        assert first(t, "rozdelit") == "split" && first(t, "exprot") == "export" && first(t, "fade to") == "transition:fadeBlack" && first(t, "xyzzy") == ""
+
+        assert why(t, "split") == "Move the playhead at least a frame away from the clip's edge." && why(t, "rotate") == "Select a clip first." && why(t, "undo") == "Nothing to undo."
+        run(mut t, "rotate")
+        assert t.toasts() == ["Select a clip first."]
+        t.say(.Do(.Select { ids: ["a"] }))
+        t.say(.Do(.Seek { t_us: 4_000_000 }))
+        run(mut t, "animation:pop")
+        assert t.backend.project.project.clip("a") is .Some(c) && c.anim_in is .Some(x) && x.kind is .Pop && x.duration_us == 500_000
+        assert why(t, "animation:typewriter") == "Typewriter is for text. Select a text first."
+        run(mut t, "split")
+        assert nz.ui.project.main_clips(t.backend.project.project).len() == 3
+        run(mut t, "transition:whipUp")
+        assert nz.ui.transitions.in_use(t.backend.project.project).len() == 1
+
+        t.say(.Do(.Select { ids: ["a"] }))
+        run(mut t, "cut-out-object")
+        assert t.d.on("object/fold")?.off is .None && t.d.state.screens.inspector.page_of(.Video) == .Some(.Video)
+        t.say(.Do(.Select { ids: ["a", "p"] }))
+        run(mut t, "splitScreen")
+        assert t.d.focused() == "split-Side by side"
+
+        run(mut t, "shapes")
+        assert t.d.focused() == "shape-0" && t.d.state.tab is .Text
+        run(mut t, "transitions")
+        assert t.d.focused() == "tab-transitions"
+        run(mut t, "newTimeline")
+        assert t.d.names(.MenuItem).contains("Empty timeline")
+        t.key("Esc")
+        run(mut t, "voiceover")
+        assert t.d.state.voiceover == .Some(.Record) && why(t, "voiceover") == "The voiceover is open." && why(t, "text") == "Close the voiceover first."
+    }
+}

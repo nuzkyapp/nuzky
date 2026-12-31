@@ -1,0 +1,233 @@
+/// What the tools over the transcript share: the words of the timeline as it is now, the edits planned for a request, and which
+/// cuts take part of a word.
+namespace nz.mcp
+
+/// Edits planned for a request of a run, with what they answer once applied.
+struct PlannedEdit {
+    run: str
+    request: str
+    arguments: nz.serde.Value
+    edits: Vec<nz.model.edit.EditCmd>
+    expect: nz.session.Expect
+    response: nz.serde.Value
+}
+
+/// The words of `project` as stored on this computer.
+fn Backend.said_in(b: Backend, project: nz.model.Project) -> nz.mcp.transcript.Derived needs { std.sys.Fs } {
+    nz.mcp.transcript.derive(b.media_project(project), b.host.transcripts)
+}
+
+/// What was planned for the request before, applied again. A retry after a failed save applies what was planned then, though the
+/// key of the words no longer matches.
+fn Backend.apply_again(b: Backend, run: str, request: str, arguments: nz.serde.Value, what: str) -> Option<nz.serde.Value> needs { Host } fails { nz.model.Error } {
+    let known = b.held.with_mutex({ mut held =>
+        held.planned.retain({ p => p.run == run })
+        held.planned.find({ p => p.request == request })
+    })
+    let .Some(planned) = known else { return .None }
+    if planned.arguments != arguments { fail failed("REQUEST_CONFLICT: request_id was used with different $what") }
+    .Some(b.apply_planned(planned)?)
+}
+
+/// Applies the plan and keeps it for a retry, also when the live edit's save fails.
+fn Backend.apply_new(b: Backend, move planned: PlannedEdit) -> nz.serde.Value needs { Host } fails { nz.model.Error } {
+    let kept = planned.clone()
+    b.held.with_mutex({ mut held => held.planned.push(kept.clone()) })
+    b.apply_planned(planned)?
+}
+
+/// Forgets the plan of a request, so asking again plans anew.
+fn Backend.forget_planned(b: Backend, run: str, request: str) {
+    b.held.with_mutex({ mut held => held.planned.retain({ p => p.run != run || p.request != request }) })
+}
+
+priv fn Backend.apply_planned(b: Backend, planned: PlannedEdit) -> nz.serde.Value needs { Host } fails { nz.model.Error } {
+    let applied = b.host.session.apply_edits(planned.run, planned.request, planned.edits.clone(), planned.expect)?
+    let response = planned.response.clone()
+    nz.mcp.json.set(mut response, "revision", nz.mcp.json.count(applied.stamp.revision))
+    response
+}
+
+/// Edits timed by the speech of `state` that apply while nothing changed since.
+fn same_words(state: nz.session.SessionState) -> nz.session.Expect {
+    nz.session.Expect { speech_layout_key: .Some(state.speech_layout_key.clone()), ..state.unchanged() }
+}
+
+/// A tool's answer with `warnings` when there are any.
+fn with_warnings(move value: nz.serde.Value, warnings: Vec<str>) -> nz.serde.Value {
+    if !warnings.is_empty() { nz.mcp.json.set(mut value, "warnings", nz.mcp.json.texts(warnings)) }
+    value
+}
+
+/// Fails once the client went away.
+fn Backend.going(b: Backend) fails { nz.model.Error } { if b.is_closed() { fail failed("CANCELLED: the client went away") } }
+
+/// The timeline as it is now and its words.
+priv struct NowSaid { project: nz.model.Project, derived: nz.mcp.transcript.Derived }
+
+priv fn Backend.now_said(b: Backend) -> Option<NowSaid> needs { Host } {
+    let state: Option<nz.session.SessionState> = try b.host.session.state()
+    let project = b.media_project(state?.project)
+    let derived = nz.mcp.transcript.derive(project, b.host.transcripts)
+    .Some(NowSaid { project, derived })
+}
+
+/// The cuts of the timeline that take part of a word, with those words, as get_waveform(each_cut) gives them.
+fn Backend.cuts_through_words(b: Backend) -> Vec<nz.mcp.waveform.CutThrough> needs { Host } {
+    let .Some(now) = b.now_said() else { return [] }
+    let cuts = nz.mcp.waveform.split_words(now.project, now.derived.sources, now.derived.words)
+    cuts.retain({ cut => !cut.split_words.is_empty() })
+    cuts
+}
+
+/// The trims after which none of `through` takes part of a word.
+fn Backend.mends(b: Backend, through: Vec<nz.mcp.waveform.CutThrough>) -> Vec<nz.model.edit.EditCmd> needs { Host } {
+    if through.is_empty() { return [] }
+    let .Some(now) = b.now_said() else { return [] }
+    nz.mcp.foresight.mend(now.project, now.derived.sources, now.derived.words, through.map({ cut => cut.t_us }))
+}
+
+/// Whether both cuts go through the same words, wherever other changes moved them.
+priv fn is_same_cut(a: nz.mcp.waveform.CutThrough, b: nz.mcp.waveform.CutThrough) -> bool { a.split_words == b.split_words && a.kept_words == b.kept_words }
+
+/// Notes the cuts end_run told the agent of.
+fn Backend.heard_of(b: Backend, through: Vec<nz.mcp.waveform.CutThrough>) {
+    b.kept.with_mutex({ mut kept =>
+        kept.heard = true
+        for cut in through { if !kept.told.contains(cut) { kept.told.push(cut.clone()) } }
+    })
+    let _ = b.cut_since(through)
+}
+
+/// Notes the cuts through words there are before a change of Claude Code in a terminal: those are the user's own.
+fn Backend.before_a_change(b: Backend) needs { Host } {
+    if b.of_the_panel() { return }
+    let before = b.cuts_through_words()
+    b.kept.with_mutex({ mut kept => { kept.before = .Some(before.clone()) } })
+}
+
+/// Those of `through` that its change made, which an export is then held for once.
+fn Backend.cut_since(b: Backend, through: Vec<nz.mcp.waveform.CutThrough>) -> Vec<nz.mcp.waveform.CutThrough> {
+    b.kept.with_mutex({ mut kept =>
+        let made: Vec<nz.mcp.waveform.CutThrough> = []
+        if std.mem.replace(mut kept.before, .None) is .Some(known) {
+            let before = known.clone()
+            for cut in through {
+                if before.find_index({ old => is_same_cut(old, cut) }) is .Some(i) { let _ = before.try_remove(i) } else { made.push(cut.clone()) }
+            }
+            for cut in made { kept.made.push(cut.clone()) }
+        }
+        made
+    })
+}
+
+/// The cuts through words the agent was not told of yet, which it then was.
+fn Backend.unheard_cuts_through_words(b: Backend) -> Vec<nz.mcp.waveform.CutThrough> needs { Host } {
+    let through = b.cuts_through_words()
+    b.kept.with_mutex({ mut kept =>
+        let new: Vec<nz.mcp.waveform.CutThrough> = []
+        for cut in through {
+            if kept.told.contains(cut) { continue }
+            kept.told.push(cut.clone())
+            new.push(cut.clone())
+        }
+        new
+    })
+}
+
+/// The cuts through words that changes of Claude Code in a terminal made since its last export and that are still there.
+fn Backend.made_and_left(b: Backend) -> Vec<nz.mcp.waveform.CutThrough> needs { Host } {
+    let made = b.kept.with_mutex({ mut kept => std.mem.replace(mut kept.made, []) })
+    if made.is_empty() { return [] }
+    let through = b.cuts_through_words()
+    through.retain({ cut => made.any({ m => is_same_cut(m, cut) }) })
+    through
+}
+
+/// The answer in place of an export that would hand on the cuts `through` words, if any.
+fn Backend.not_exported(b: Backend, through: Vec<nz.mcp.waveform.CutThrough>) -> Option<nz.serde.Value> needs { Host } {
+    if through.is_empty() { return .None }
+    let mend = b.mends(through)
+    let fix = if mend.is_empty() {
+        "Hear each with get_waveform and move its edge with an apply_edits trimClip so that each word of kept_words plays whole and any other split word not at all"
+    } else {
+        "Apply mend as the edits of an apply_edits, which leaves every word as the captions have it"
+    }
+    let answer = nz.mcp.json.object([
+        ("cuts_through_words", nz.mcp.json.of(through)),
+        ("not_exported", nz.mcp.json.text("these cuts take part of a word, and a viewer hears it broken. $fix, then export; call this again at once only to export them as they are")),
+    ])
+    if !mend.is_empty() { nz.mcp.json.set(mut answer, "mend", nz.mcp.json.of(mend)) }
+    .Some(answer)
+}
+
+/// How close a punch-in hides a jump: the creator's own zoom, or none when their style never zooms.
+fn punch(project: nz.model.Project) -> Option<f64> needs { nz.sys.Vars, nz.sys.Machine, std.sys.Fs } {
+    let from = nz.mcp.style.Defaults.read(project.template)
+    let .Some(style) = from.punch_in() else { return .Some(nz.mcp.foresight.PUNCH) }
+    if style.scale <= 1.0 { .None } else { .Some(std.f64.max(std.f64.min(style.scale, 1.3), 1.1)) }
+}
+
+/// The cuts whose sound an agent has to know of. A pause Nuzky shortened was heard as it was planned
+/// (`nz.mcp.foresight.clear_of_voice`), so nobody is asked to hear it again.
+fn Backend.heard_wrong(
+    b: Backend, before: nz.model.Project, project: nz.model.Project, derived: nz.mcp.transcript.Derived, words: Vec<nz.model.speech.TimelineWord>,
+) -> Vec<nz.mcp.foresight.Heard> needs { Host } {
+    let sound = nz.mcp.foresight.sound(project, derived.sources, words, b.host.cache_dir, derived.estimated)
+    if sound.is_empty() { return sound }
+    let (places, pauses): (Vec<Option<i64>>, Vec<i64>) = (project.speech_cut_places(), [])
+    for i in 0..places.len() { if project.speech_cuts[i].kind is .Pause && places[i] is .Some(at) { pauses.push(at) } }
+    let (new, picture) = (nz.mcp.foresight.new_cuts(before, project), nz.mcp.foresight.picture_cuts(project))
+    sound.retain({ h => (h.wrong is .Split(_) || !pauses.contains(h.t_us)) && (new.contains(h.t_us) || !picture.contains(h.t_us)) })
+    sound
+}
+
+/// How often a long look at the picture keeps the run it is for open.
+priv const TOUCH_NS: u64 = 20_000_000_000
+
+/// How the cuts of `project` look. Drawing them can take longer than an idle run stays open, so it keeps `run`, this client's own,
+/// going.
+fn Backend.picture(b: Backend, project: nz.model.Project, run: Option<str>) -> Vec<nz.vision.joins.Join> needs { Host } fails { nz.model.Error } {
+    let touched = std.sys.Clock.now()
+    let looked = b.closed.with({ closed => try nz.mcp.foresight.picture(project, closed, { _ =>
+        if run is .Some(own) && std.sys.Clock.now() - touched >= TOUCH_NS {
+            touched = std.sys.Clock.now()
+            if (try b.host.session.touch_run(.None, { open => open == own })) is .Err(why) {
+                std.Log.warn("Keeping the run open while its cuts are drawn: ${why.full()}")
+            }
+        }
+    }) })
+    looked?
+}
+
+/// Whether to look at the picture of the cuts, and the run the look keeps open.
+enum Look { Skip, At { run: Option<str> } }
+
+/// How the cuts of `project`, made from `before`, will sound and, when asked, look. Its sound is that of `derived`'s files and its
+/// words are `words`.
+fn Backend.foresee(
+    b: Backend, before: nz.model.Project, project: nz.model.Project, derived: nz.mcp.transcript.Derived, words: Vec<nz.model.speech.TimelineWord>,
+    look: Look,
+) -> nz.serde.Value needs { Host } fails { nz.model.Error } {
+    let sound = b.heard_wrong(before, project, derived, words)
+    let (joins, skipped): (Vec<nz.vision.joins.Join>, Option<str>) = ([], .None)
+    if look is .At { run } {
+        match try b.picture(project, run) {
+            .Ok(seen) => { joins = seen.clone() }
+            .Err(why) => { skipped = .Some(why.full()) }
+        }
+    }
+    b.going()?
+    let answer = nz.mcp.foresight.forecast(project, sound, joins, nz.mcp.foresight.new_cuts(before, project), words, punch(project))
+    if skipped is .Some(why) { nz.mcp.json.set(mut answer, "picture_skipped", nz.mcp.json.text(why)) }
+    answer
+}
+
+/// The project's new name when it has none of its own yet.
+fn untitled_name(project: nz.model.Project, asked: Option<str>) -> Option<str> fails { nz.model.Error } {
+    let .Some(given) = asked else { return .None }
+    let name = nz.unicode.trim(given).to_owned()
+    if name.is_empty() || project.name != nz.model.UNTITLED_PROJECT { return .None }
+    if std.text.char_count(name) > 80 { fail failed("INVALID_ARGUMENTS: project_name is at most 80 characters") }
+    .Some(name)
+}

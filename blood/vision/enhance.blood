@@ -1,0 +1,339 @@
+/// Enlarges small or old footage and brings its edges out (`nz.engine.enhance`), with two small networks run as one: one
+/// that stays with the picture and one that also takes blur and compression out, but paints what it takes for detail. Four
+/// things keep the picture true: faces come from the first one alone, as the second redraws them; broad colours stay the
+/// original's; no pixel gets darker or lighter than the original is right around it, so no line appears where there was
+/// none; and where the original stands still the added detail stays with it instead of flickering.
+namespace nz.vision.enhance
+
+/// How much of the second network goes into the picture outside faces.
+priv const RESTORED: f32 = 0.5
+/// How far past the darkest and lightest pixel around it a pixel may go.
+priv const BEYOND: f32 = 4.0
+priv const FACE_SIDE: u32 = 640
+/// How much of the detail stays from the picture before where nothing moves, and the change that counts as moving.
+priv const STEADY: f32 = 0.7
+priv const MOVES: f32 = 4.0
+/// Pictures between two looks at how much steeper the edges became.
+priv const LOOK_EVERY: u32 = 15
+
+/// What the next picture takes over; `detail` was added to the plain enlargement.
+priv struct Before { source: Plane, detail: Plane, faces: Plane }
+
+/// `asset` tells how the file's pictures are turned to show upright.
+priv linear struct Enhancer { net: Networks, faces: nz.vision.nets.Yunet, asset: nz.model.Asset, before: Option<Before> = .None, count: u32 = 0, gain: f32 = 1.0 }
+
+priv fn Enhancer.load(models_dir: str, asset: nz.model.Asset, size: (u32, u32)) -> Enhancer needs { nz.vision.Host } fails { nz.engine.Error } {
+    let faces = nz.vision.nets.Yunet.load(models_dir)?
+    match move (try Networks.load(models_dir, size)) {
+        .Ok(net) => Enhancer { net: move net, faces: move faces, asset: asset.clone() }
+        .Err(e) => {
+            nz.vision.nets.Yunet.close(move faces)
+            fail e
+        }
+    }
+}
+
+priv fn Enhancer.close(move e: Enhancer) needs { nz.vision.native.Onnx } {
+    let Enhancer { net, faces, .. } = move e
+    Networks.close(move net)
+    nz.vision.nets.Yunet.close(move faces)
+}
+
+priv fn Enhancer.picture(mut e: Enhancer, rgba: [u8], size: (u32, u32), first: bool, cancel: std.sync.Atomic<bool>) -> nz.engine.enhance.Made needs { nz.vision.Host } fails { nz.engine.Error } {
+    if first {
+        e.before = .None
+        e.count = 0
+    }
+    let source = colours(rgba, size)
+    let faces = e.find_faces(rgba, size, cancel)?
+    if e.before is .Some(before) { for i in 0..faces.data.len() { faces.data[i] = 0.5 * faces.data[i] + 0.5 * before.faces.data[i] } }
+    let drawn = both_drawn(e.net.run(source, cancel)?, faces.enlarge(NET))
+    // The networks' own shift of broad colours, taken back out.
+    let shift = less(source, drawn.shrink(NET)).blur(2.0).enlarge(NET)
+    let (darkest, lightest) = (source.spread(1, false).enlarge(NET), source.spread(1, true).enlarge(NET))
+    let kept = match e.before { .Some(before) => still(source, before.source), .None => Plane.new(source.w, source.h, 1) }
+    let plain = source.enlarge(NET)
+    let detail = detailed(drawn, shift, darkest, lightest, plain, kept.enlarge(NET), e.before)
+    let after = more(plain, detail)
+    if e.count % LOOK_EVERY == 0 { e.gain = gain(plain, after) }
+    e.count += 1
+    let made = nz.engine.enhance.Made { rgba: pixels(after, transparency(rgba, size, NET)), gain: e.gain }
+    e.before = .Some(Before { source, detail, faces })
+    made
+}
+
+/// The first network's picture with a part of the second's, less of it towards faces.
+priv fn both_drawn(both: Plane, faces: Plane) -> Plane needs { nz.vision.Host } {
+    let out = Plane.new(both.w, both.h, 3)
+    let (w, rows) = (both.w, turn(both.h * 3))
+    std.tasks.par_for_chunks_mut<f32>(mut out.data.view_of_mut(), rows * w, { index, mut part =>
+        for i in 0..part.len() / w {
+            let r = index * rows + i
+            let (c, y) = (r / both.h, r % both.h)
+            blend(both.row(c, y), both.row(c + 3, y), faces.row(0, y), mut part[i * w..(i + 1) * w])
+        }
+    })
+    out
+}
+
+priv fn blend(a: [f32], b: [f32], face: [f32], mut out: [f32]) {
+    for x in 0..out.len() {
+        let share = RESTORED * (1.0 - std.f32.min(std.f32.max(face[x], 0.0), 1.0))
+        out[x] = a[x] + (b[x] - a[x]) * share
+    }
+}
+
+priv fn less(a: Plane, b: Plane) -> Plane { Plane { w: a.w, h: a.h, layers: a.layers, data: [a.data[i] - b.data[i] for i in 0..a.data.len()] } }
+
+priv fn more(a: Plane, b: Plane) -> Plane needs { nz.vision.Host } {
+    let out = Plane.new(a.w, a.h, a.layers)
+    let rows = turn(a.h * a.layers) * a.w
+    std.tasks.par_for_chunks_mut<f32>(mut out.data.view_of_mut(), rows, { index, mut part =>
+        let (at, n) = (index * rows, part.len())
+        let (from_, added): ([f32], [f32]) = (a.data.view_of()[at..at + n], b.data.view_of()[at..at + n])
+        for i in 0..n { part[i] = from_[i] + added[i] }
+    })
+    out
+}
+
+/// How much of the detail before stays in each pixel: most of it where the picture is as it was.
+priv fn still(now: Plane, then: Plane) -> Plane needs { nz.vision.Host } {
+    let n = now.w * now.h
+    let change = Plane.new(now.w, now.h, 1)
+    for c in 0..3u64 {
+        let (a, b): ([f32], [f32]) = (now.data.view_of()[c * n..(c + 1) * n], then.data.view_of()[c * n..(c + 1) * n])
+        for i in 0..n {
+            let far = (a[i] - b[i]).abs()
+            if far > change.data[i] { change.data[i] = far }
+        }
+    }
+    let near = change.blur(1.2).spread(1, true)
+    let out = Plane.new(now.w, now.h, 1)
+    let rows = turn(now.h) * now.w
+    std.tasks.par_for_chunks_mut<f32>(mut out.data.view_of_mut(), rows, { index, mut part =>
+        for i in 0..part.len() {
+            let m = near.data[index * rows + i] / MOVES
+            part[i] = STEADY * nz.vision.native.Maths.exp(-(m * m))
+        }
+    })
+    out
+}
+
+/// What goes on top of the plain enlargement.
+priv fn detailed(
+    drawn: Plane, shift: Plane, darkest: Plane, lightest: Plane, plain: Plane, kept: Plane, before: Option<Before>,
+) -> Plane needs { nz.vision.Host } {
+    let out = Plane.new(drawn.w, drawn.h, 3)
+    let (w, rows) = (drawn.w, turn(drawn.h * 3))
+    let nothing = std.Vec.filled<f32>(w, 0.0)
+    std.tasks.par_for_chunks_mut<f32>(mut out.data.view_of_mut(), rows * w, { index, mut part =>
+        for i in 0..part.len() / w {
+            let r = index * rows + i
+            let (c, y) = (r / drawn.h, r % drawn.h)
+            let then: [f32] = match before { .Some(b) => b.detail.row(c, y), .None => nothing.view_of() }
+            detail_row(
+                drawn.row(c, y), shift.row(c, y), darkest.row(c, y), lightest.row(c, y), plain.row(c, y), kept.row(0, y), then,
+                mut part[i * w..(i + 1) * w],
+            )
+        }
+    })
+    out
+}
+
+priv fn detail_row(drawn: [f32], shift: [f32], darkest: [f32], lightest: [f32], plain: [f32], kept: [f32], then: [f32], mut out: [f32]) {
+    for x in 0..out.len() {
+        let share = std.f32.min(std.f32.max(kept[x], 0.0), STEADY)
+        let own = std.f32.max(std.f32.min(drawn[x] + shift[x], lightest[x] + BEYOND), darkest[x] - BEYOND) - plain[x]
+        out[x] = own * (1.0 - share) + then[x] * share
+    }
+}
+
+/// Where faces are, softly bounded, from 0 to 1. A phone stores portrait video on its side, where the model misses faces, so
+/// it looks at the picture upright.
+priv fn Enhancer.find_faces(e: Enhancer, rgba: [u8], size: (u32, u32), cancel: std.sync.Atomic<bool>) -> Plane needs { nz.vision.Host } fails { nz.engine.Error } {
+    let (turned, width, height) = nz.engine.media.orient(rgba, size.0, size.1, e.asset)
+    let small = nz.vision.frame.Frame { width, height, rgba: turned }.fit(FACE_SIDE)
+    let back = width.to_f32() / small.width.to_f32()
+    let found: Vec<nz.vision.frame.Box> = [f.scaled(back).rect for f in e.faces.detect(small, cancel)?]
+    let out = Plane.new(size.0.to_u64(), size.1.to_u64(), 1)
+    if found.is_empty() { return out }
+    let (w, rows, turned_by, mirror) = (out.w, turn(out.h), e.asset.rotation, e.asset.mirror)
+    std.tasks.par_for_chunks_mut<f32>(mut out.data.view_of_mut(), rows * w, { index, mut part =>
+        for i in 0..part.len() { part[i] = faced(found, upright(turned_by, mirror, size, ((i % w).to_f32(), (index * rows + i / w).to_f32()))) }
+    })
+    out
+}
+
+priv fn faced(found: [nz.vision.frame.Box], at: (f32, f32)) -> f32 needs { nz.vision.native.Maths } {
+    let most: f32 = 0.0
+    for f in found {
+        let (dx, dy) = ((at.0 - f.x - f.w / 2.0) / f.w, (at.1 - f.y - f.h / 2.0) / f.h)
+        // Whole within 0.55 of its box from the middle, gone at 0.85.
+        most = std.f32.max(most, std.f32.min(std.f32.max((0.85 - nz.vision.native.Maths.hypot(dx, dy)) / 0.3, 0.0), 1.0))
+    }
+    most
+}
+
+/// Where a pixel of the picture as stored, of the size `size`, is once `nz.engine.media.orient` turned it.
+fn upright(rotation: u32, mirror: bool, size: (u32, u32), at: (f32, f32)) -> (f32, f32) {
+    let (right, bottom) = (size.0.to_f32() - 1.0, size.1.to_f32() - 1.0)
+    let (x, y, last) = match rotation {
+        90 => (bottom - at.1, at.0, bottom)
+        180 => (right - at.0, bottom - at.1, right)
+        270 => (at.1, right - at.0, bottom)
+        _ => (at.0, at.1, right)
+    }
+    (if mirror { last - x } else { x }, y)
+}
+
+/// The enhanced copies that whoever got `id` waits for: chunks of files, by path.
+struct Awaited { id: u64, files: Vec<(str, Vec<i64>)> }
+
+/// Until `stop_awaiting` gets what this answers, enhancing that would hold up these copies waits (`gives_way`).
+fn await_copies(copies: Vec<nz.engine.matte.Wanted>) -> u64 needs { nz.vision.Kept } {
+    let files: Vec<(str, Vec<i64>)> = [(c.asset.path.clone(), c.chunks.clone()) for c in copies]
+    nz.vision.kept { mut s =>
+        s.asked += 1
+        s.awaited.push(Awaited { id: s.asked, files: files.clone() })
+        s.asked
+    }
+}
+
+fn stop_awaiting(id: u64) needs { nz.vision.Kept } { nz.vision.kept { mut s => s.awaited.retain({ a => a.id != id }) } }
+
+/// Whether someone waits for copies while `chunks` of `asset` still hold one nobody waits for.
+fn gives_way(asset: nz.model.Asset, chunks: [i64], cache_dir: str) -> bool needs { nz.vision.Kept, std.sys.Fs } {
+    let first: Option<Vec<i64>> = nz.vision.kept { mut s => if s.awaited.is_empty() { .None } else { .Some(awaited_of(s.awaited, asset.path)) } }
+    let .Some(wanted) = first else { return false }
+    let later: Vec<i64> = [c for c in chunks if !wanted.contains(c)]
+    nz.engine.enhance.next_chunk(cache_dir, asset, later).is_some()
+}
+
+priv fn awaited_of(all: Vec<Awaited>, path: str) -> Vec<i64> {
+    let out: Vec<i64> = []
+    for a in all { for file in a.files { if file.0 == path { for chunk in file.1 { out.push(chunk) } } } }
+    out
+}
+
+/// Makes the `chunks` of one file's enhanced copy, as `nz.engine.enhance.missing` names them, for later: it lets the file go
+/// to an export that waits for only a part of them, and goes on after it.
+pub fn prepare_file(
+    asset: nz.model.Asset, chunks: [i64], cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    let (done, waits): (f32, bool) = (0.0, true)
+    while waits {
+        while gives_way(asset, chunks, cache_dir) {
+            nz.vision.net.check_cancel(cancel)?
+            std.sys.Clock.sleep(std.time.millis(100))
+        }
+        waits = false
+        let from_ = done
+        let made = try make_file(asset, chunks, cache_dir, models_dir, cancel, { p =>
+            done = from_ + (1.0 - from_) * p
+            progress(done)
+            waits = gives_way(asset, chunks, cache_dir)
+            !waits
+        })
+        if !waits { made? }
+    }
+}
+
+/// When the first picture was done and how many followed. Those before wait for the network to get ready, so they do not
+/// count.
+@derive(Copy) priv struct Timed { since: u64, count: u32 }
+
+/// Makes the `chunks` of one file's enhanced copy at once; it stops when `go_on`, which hears how far it is, says no.
+fn make_file(
+    asset: nz.model.Asset, chunks: [i64], cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>, go_on: (f32) -> bool,
+) needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.models.require(nz.vision.models.enhance(), models_dir)?
+    let enhancer = std.Vec.new_linear<Enhancer>()
+    defer std.Vec.drain_with(move enhancer) { move e => Enhancer.close(move e) }
+    let timed: Option<Timed> = .None
+    nz.engine.enhance.prepare(
+        cache_dir, asset, chunks,
+        { rgba, size, first =>
+            if enhancer.len_linear() == 0 { enhancer.push_linear(Enhancer.load(models_dir, asset, size)?) }
+            let made = enhancer[0].picture(rgba, size, first, cancel)?
+            count(mut timed, size, cache_dir)
+            made
+        },
+        { p =>
+            nz.vision.matte.give_way(cancel)?
+            if !go_on(p) { fail nz.engine.Error.new("Someone waits for the file") }
+        },
+    )?
+}
+
+priv fn count(mut timed: Option<Timed>, size: (u32, u32), cache_dir: str) needs { std.sys.Fs, std.sys.Clock, std.Log } {
+    let next = match timed { .None => Timed { since: std.sys.Clock.now(), count: 0 }, .Some(t) => Timed { since: t.since, count: t.count + 1 } }
+    if next.count > 0 && next.count % 30 == 0 {
+        keep_speed(cache_dir, size.0.to_f64() * size.1.to_f64() * next.count.to_f64() / seconds_since(next.since))
+    }
+    timed = .Some(next)
+}
+
+priv fn seconds_since(start: u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - start).to_f64() / 1e9 }
+
+/// One picture of a file before and after, upright, the one before enlarged to the same size without a model.
+pub struct Compared {
+    pub before: Vec<u8>
+    pub after: Vec<u8>
+    pub size: (u32, u32)
+    /// How many times steeper the edges are (`nz.engine.enhance.HELPS`).
+    pub gain: f32
+}
+
+/// Enhances only the picture that `asset` shows at `at_us`, without keeping it.
+pub fn compare(asset: nz.model.Asset, at_us: i64, cache_dir: str, models_dir: str, cancel: std.sync.Atomic<bool>) -> Compared needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.models.require(nz.vision.models.enhance(), models_dir)?
+    let (picture, size) = nz.engine.enhance.picture_at(asset, at_us)?
+    nz.vision.net.check_cancel(cancel)?
+    let enhancer = Enhancer.load(models_dir, asset, size)?
+    defer Enhancer.close(move enhancer)
+    let since = std.sys.Clock.now()
+    let made = enhancer.picture(picture, size, true, cancel)?
+    if kept_speed(cache_dir) is .None {
+        let took = seconds_since(since)
+        // The graphics chip gets ready during its first picture, so a quick one is timed again.
+        if took < 1.0 {
+            let again = std.sys.Clock.now()
+            let _ = enhancer.picture(picture, size, true, cancel)?
+            took = seconds_since(again)
+        }
+        keep_speed(cache_dir, size.0.to_f64() * size.1.to_f64() / took)
+    }
+    let (w, h) = nz.engine.enhance.enlarged(size)
+    let plain = pixels(colours(picture, size).enlarge(NET), transparency(picture, size, NET))
+    let (before, _, _) = nz.engine.media.orient(plain, w, h, asset)
+    let (after, width, height) = nz.engine.media.orient(made.rgba, w, h, asset)
+    Compared { before, after, size: (width, height), gain: made.gain }
+}
+
+priv fn speed_path(cache_dir: str) -> str { nz.engine.files.join(nz.engine.files.join(cache_dir, "enhanced"), "speed") }
+
+/// Pixels of the original this computer enhances in a second, kept beside the copies for the next estimate.
+priv fn keep_speed(cache_dir: str, speed: f64) needs { std.sys.Fs, std.Log } {
+    if !speed.is_finite() || speed <= 0.0 { return }
+    let path = speed_path(cache_dir)
+    try {
+        std.sys.Fs.make_dir_all(nz.engine.files.parent(path))?
+        nz.engine.files.write(path, std.bytes.of_str(std.text.fmt_f64_fixed_ties_even(speed, 0)))?
+    } catch { e => std.Log.warn("How fast this computer enhances was not kept: $e") }
+}
+
+priv fn kept_speed(cache_dir: str) -> Option<f64> needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read(speed_path(cache_dir)) else { return .None }
+    let .Ok(speed) = try std.num.parse_f64(nz.unicode.trim(std.text.from_utf8_lossy(bytes))) else { return .None }
+    if speed > 0.0 { .Some(speed) } else { .None }
+}
+
+/// About how long enhancing the chunks of `files` takes here, in seconds: by how fast it went the last time, or before the
+/// first time by what computers of this kind do.
+pub fn seconds(cache_dir: str, files: [nz.engine.matte.Wanted]) -> f64 needs { std.sys.Fs, nz.ff.Ff } {
+    let usual = if std.os.target() is .MacOs { 1_600_000.0 } else { 25_000.0 * nz.ff.processors().to_f64() }
+    let speed = kept_speed(cache_dir) ?? usual
+    let sum: f64 = 0.0
+    for f in files { sum += f.asset.width.to_f64() * f.asset.height.to_f64() * nz.engine.enhance.pictures(f.asset, f.chunks) }
+    sum / speed
+}

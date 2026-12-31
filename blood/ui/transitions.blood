@@ -1,0 +1,100 @@
+/// Cuts between main-track clips and the transitions on them.
+namespace nz.ui.transitions
+
+/// A cut belongs to the clip after it, `main_clips(p)[index]`.
+@derive(Copy, Eq, Show) pub struct Cut { pub index: u64, pub at_us: i64 }
+
+pub fn main_cuts(p: nz.model.Project) -> Vec<Cut> {
+    let clips = nz.ui.project.main_clips(p)
+    let out: Vec<Cut> = []
+    for i in 0..clips.len() { if i > 0 { out.push(Cut { index: i, at_us: clips[i].start_us }) } }
+    out
+}
+
+/// The cut before a clip, None for the first main-track clip and those of other tracks.
+pub fn cut_of(p: nz.model.Project, clip_id: str) -> Option<Cut> {
+    let clips = nz.ui.project.main_clips(p)
+    for c in main_cuts(p) { if clips[c.index].id == clip_id { return .Some(c) } }
+    .None
+}
+
+/// The transition of the cut before `clip_id`, None without a cut or a transition.
+pub fn on_cut(p: nz.model.Project, clip_id: str) -> Option<nz.model.Transition> {
+    let cut = cut_of(p, clip_id)?
+    nz.ui.project.main_clips(p)[cut.index].transition_in.clone()
+}
+
+pub fn name(kind: nz.model.TransitionKind) -> str {
+    for (k, label) in nz.ui.presets.TRANSITIONS { if k == kind { return label.clone() } }
+    ""
+}
+
+/// What a cut's transition is called: a plugin's by its own name, not by the plain one that stands in for it.
+pub fn label(t: nz.model.Transition) -> str { if t.look is .Some(look) { look.name.clone() } else { name(t.kind) } }
+
+pub fn same(a: nz.model.Transition, b: nz.model.Transition) -> bool {
+    if a.look is .Some(x) { if b.look is .Some(y) { return x.plugin == y.plugin && x.effect == y.effect }; return false }
+    b.look is .None && a.kind == b.kind
+}
+
+priv fn same_params(a: nz.model.Transition, b: nz.model.Transition) -> bool {
+    if a.look is .Some(x) { if b.look is .Some(y) { return x.params == y.params }; return x.params.len() == 0 }
+    if b.look is .Some(y) { y.params.len() == 0 } else { true }
+}
+
+/// The transition of the cut before `clip_id`, and the cuts that "Apply to all cuts" would change: every cut without this
+/// kind at this length, capped as the engine caps it.
+pub fn cuts_to_match(p: nz.model.Project, clip_id: str) -> (Option<nz.model.Transition>, Vec<str>) {
+    let .Some(t) = on_cut(p, clip_id) else { return (.None, []) }
+    let clips = nz.ui.project.main_clips(p)
+    let fps = p.canvas.fps.to_i64()
+    let frame = (nz.ui.time.US + fps - 1) / std.num.max(fps, 1)
+    let out: Vec<str> = []
+    for i in 1..clips.len() {
+        let shortest = std.num.min(clips[i - 1].duration_us, clips[i].duration_us)
+        let as_set = std.num.max(frame, std.num.min(t.duration_us, std.num.min(nz.model.edit.MAX_TRANSITION_US, shortest)))
+        let after_timing_pass = std.num.min(as_set, shortest)
+        let there = clips[i].transition_in is .Some(own) && same(own, t) && same_params(own, t) && own.duration_us == after_timing_pass
+        if !there { out.push(clips[i].id.clone()) }
+    }
+    (.Some(t), out)
+}
+
+/// Why "Apply to all cuts" cannot change anything for the cut before `clip_id`, or None.
+pub fn apply_to_all_blocker(p: nz.model.Project, clip_id: str) -> Option<str> {
+    if main_cuts(p).len() < 2 { return .Some("There is only one cut on the main track") }
+    let (transition, cuts) = cuts_to_match(p, clip_id)
+    let .Some(t) = transition else { return .Some("Pick a transition for this cut first") }
+    if cuts.len() > 0 { .None } else { .Some("Every cut already has ${label(t)}") }
+}
+
+/// What Apply to all cuts says it did: "Dissolve on all 5 cuts".
+pub fn on_all_cuts(p: nz.model.Project, t: nz.model.Transition) -> str {
+    let n = main_cuts(p).len()
+    "${label(t)} on ${if n == 2 { "both" } else { "all $n" }} cuts"
+}
+
+/// The transitions on the project's cuts, each once, in the order of the cuts.
+pub fn in_use(p: nz.model.Project) -> Vec<nz.model.Transition> {
+    let used: Vec<nz.model.Transition> = []
+    let clips = nz.ui.project.main_clips(p)
+    for c in main_cuts(p) {
+        let .Some(t) = clips[c.index].transition_in else { continue }
+        let known = false
+        for u in used { if same(t, u) { known = true } }
+        if !known { used.push(t.clone()) }
+    }
+    used
+}
+
+/// The cut that transition presets apply to: the selected cut, else the cut before the selected main-track clip, else the
+/// cut nearest the playhead. Its clip.
+pub fn target(p: nz.model.Project, selection: [str], cut: Option<str>, time_us: i64) -> Option<str> {
+    let cuts = main_cuts(p)
+    if cuts.len() == 0 { return .None }
+    let picked: Option<str> = if cut is .Some(id) { .Some(id.clone()) } else if selection.len() == 1 { .Some(selection[0].clone()) } else { .None }
+    if picked is .Some(id) { if cut_of(p, id) is .Some(_) { return .Some(id.clone()) } }
+    let best: u64 = 0
+    for i in 0..cuts.len() { if (cuts[i].at_us - time_us).abs() < (cuts[best].at_us - time_us).abs() { best = i } }
+    .Some(nz.ui.project.main_clips(p)[cuts[best].index].id.clone())
+}

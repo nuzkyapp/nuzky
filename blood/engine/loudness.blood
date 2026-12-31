@@ -1,0 +1,314 @@
+/// Loudness and true peak after ITU-R BS.1770-4 (EBU R128), and the true-peak limiter the Reels & TikTok export levels its
+/// sound with. Everything runs on the 48 kHz stereo of the PCM cache and the mixer.
+namespace nz.engine.loudness
+
+/// 400 ms gating blocks that start every 100 ms (75 % overlap).
+priv const STEP: u64 = 4_800
+priv const BLOCK: u64 = STEP * 4
+priv const ABSOLUTE_GATE_LUFS: f64 = -70.0
+priv const RELATIVE_GATE_LU: f64 = -10.0
+
+/// Loudness of a mean square summed over channels (all weights 1.0 for left and right).
+pub fn lufs(power: f64) -> f64 { -0.691 + 10.0 * std.f64.log10(power) }
+
+pub fn db_to_gain(db: f64) -> f32 { std.f64.pow(10.0, db / 20.0).to_f32() }
+
+pub fn gain_to_db(gain: f32) -> f64 { 20.0 * std.f64.log10(gain.to_f64()) }
+
+/// Transposed direct form II in f64, which an 80 Hz corner at 48 kHz needs for precision.
+@derive(Copy) struct Biquad { b0: f64, b1: f64, b2: f64, a1: f64, a2: f64, z0: f64 = 0.0, z1: f64 = 0.0 }
+
+@inline(always)
+fn Biquad.run(mut f: Biquad, x: f64) -> f64 {
+    let y = f.b0 * x + f.z0
+    f.z0 = f.b1 * x - f.a1 * y + f.z1
+    f.z1 = f.b2 * x - f.a2 * y
+    y
+}
+
+/// K-weighting at 48 kHz, BS.1770-4 Tables 1 and 2: the head's high shelf, then the RLB high-pass.
+const SHELF: Biquad = Biquad { b0: 1.53512485958697, b1: -2.69169618940638, b2: 1.19839281085285, a1: -1.69065929318241, a2: 0.73248077421585 }
+const HIGH_PASS: Biquad = Biquad { b0: 1.0, b1: -2.0, b2: 1.0, a1: -1.99004745483398, a2: 0.99007225036621 }
+
+/// Integrated loudness of 400 ms block powers with the absolute and the relative gate, or none when no block is louder than
+/// -70 LUFS.
+fn gated(blocks: [f64]) -> Option<f64> {
+    let relative = lufs(mean_above(blocks, ABSOLUTE_GATE_LUFS)?) + RELATIVE_GATE_LU
+    .Some(lufs(mean_above(blocks, std.f64.max(relative, ABSOLUTE_GATE_LUFS))?))
+}
+
+priv fn mean_above(blocks: [f64], gate: f64) -> Option<f64> {
+    let (sum, count) = (0.0f64, 0u64)
+    for z in blocks {
+        if z > 0.0 && lufs(z) > gate {
+            sum += z
+            count += 1
+        }
+    }
+    if count > 0 { .Some(sum / count.to_f64()) } else { .None }
+}
+
+/// What a meter read from a whole programme.
+@derive(Copy, Eq, Show)
+pub struct Loudness {
+    /// Integrated loudness in LUFS; none when nothing is louder than -70 LUFS, as in silence.
+    pub integrated: Option<f64>
+    /// Largest magnitude of the 4x oversampled signal; 1.0 is 0 dBTP.
+    pub true_peak: f32
+}
+
+/// True peak in dBTP, -120 for digital silence so it stays a finite number.
+pub fn Loudness.true_peak_db(l: Loudness) -> f64 { std.f64.max(gain_to_db(l.true_peak), -120.0) }
+
+/// Integrated loudness (BS.1770-4) and true peak (Annex 2) of interleaved stereo pushed in any chunks. Only complete 400 ms
+/// blocks count, as in the standard.
+pub struct Meter {
+    priv left: (Biquad, Biquad),
+    priv right: (Biquad, Biquad),
+    priv step_power: f64,
+    priv step_frames: u64,
+    priv recent: [f64; 4],
+    priv steps: u64,
+    priv blocks: Vec<f64>,
+    priv peak: TruePeak,
+    priv true_peak: f32,
+}
+
+pub fn Meter.new() -> Meter {
+    Meter {
+        left: (SHELF, HIGH_PASS), right: (SHELF, HIGH_PASS), step_power: 0.0, step_frames: 0, recent: [0.0, 0.0, 0.0, 0.0],
+        steps: 0, blocks: [], peak: TruePeak.new(), true_peak: 0.0,
+    }
+}
+
+pub fn Meter.push(mut m: Meter, samples: [f32]) {
+    for i in 0..samples.len() / nz.model.CHANNELS {
+        let (l, r) = (samples[2 * i], samples[2 * i + 1])
+        let y = m.left.1.run(m.left.0.run(l.to_f64()))
+        m.step_power += y * y
+        y = m.right.1.run(m.right.0.run(r.to_f64()))
+        m.step_power += y * y
+        m.true_peak = std.f32.max(m.true_peak, m.peak.push(l, r))
+        m.step_frames += 1
+        if m.step_frames == STEP {
+            m.recent[m.steps % 4] = m.step_power
+            m.steps += 1
+            m.step_power = 0.0
+            m.step_frames = 0
+            if m.steps >= 4 { m.blocks.push((m.recent[0] + m.recent[1] + m.recent[2] + m.recent[3]) / BLOCK.to_f64()) }
+        }
+    }
+}
+
+pub fn Meter.finish(move m: Meter) -> Loudness { Meter.finish_with_blocks(move m).0 }
+
+/// Also the powers of the 400 ms blocks, one every 100 ms.
+fn Meter.finish_with_blocks(move m: Meter) -> (Loudness, Vec<f64>) {
+    let Meter { peak, true_peak, blocks, .. } = move m
+    for _ in 0..DELAY { true_peak = std.f32.max(true_peak, peak.push(0.0, 0.0)) }
+    (Loudness { integrated: gated(blocks), true_peak }, blocks)
+}
+
+/// Blocks a track leads the mix for in a row, about a second of sound, before they count: a few words do, a sound effect
+/// does not.
+priv const LINE: u64 = 10
+/// Blocks a track leads in all, 3 s, before its level does.
+priv const HEARD: u64 = 30
+/// Tracks this far under the loudest are background, as the passages EBU Tech 3342 leaves out.
+priv const TRACK_GATE_LU: f64 = -20.0
+
+/// How many blocks a track leads, and their power before and after.
+@derive(Copy) priv struct Led { count: u64, was: f64, is_now: f64 }
+
+/// How much more a limiter took from one track than from another, in LU: how far it moved them, such as speech and the
+/// music between it, against each other. Each track counts where it is the loudest. `before` and `after` are the blocks of
+/// the mix, with `gain_db` put on in between, and `tracks` those of each track by itself.
+fn balance_change(before: [f64], after: [f64], gain_db: f64, tracks: [Vec<f64>]) -> f64 {
+    if tracks.len() == 0 { return 0.0 }
+    let led = std.Vec.filled<Led>(tracks.len(), Led { count: 0, was: 0.0, is_now: 0.0 })
+    let at: u64 = 0
+    while at < before.len() {
+        let track = leader(tracks, at)
+        let end = at + 1
+        while end < before.len() && leader(tracks, end) == track { end += 1 }
+        if end - at >= LINE {
+            led[track].count += end - at
+            led[track].was += sum(before[at..end])
+            led[track].is_now += sum(after[at..end])
+        }
+        at = end
+    }
+    led.retain { t => t.count >= HEARD && t.was > 0.0 && t.is_now > 0.0 }
+    let gate = ABSOLUTE_GATE_LUFS - TRACK_GATE_LU
+    for t in led { gate = std.f64.max(gate, lufs(t.was / t.count.to_f64())) }
+    gate += TRACK_GATE_LU
+    let (least, most) = (std.f64.INFINITY, std.f64.NEG_INFINITY)
+    for t in led {
+        if !(lufs(t.was / t.count.to_f64()) > gate) { continue }
+        let taken = lufs(t.was) + gain_db - lufs(t.is_now)
+        least = std.f64.min(least, taken)
+        most = std.f64.max(most, taken)
+    }
+    std.f64.max(most - least, 0.0)
+}
+
+/// The track that is loudest in `block`, the last of those that are.
+priv fn leader(tracks: [Vec<f64>], block: u64) -> u64 {
+    let best: u64 = 0
+    for i in 1..tracks.len() { if tracks[i][block] >= tracks[best][block] { best = i } }
+    best
+}
+
+priv fn sum(xs: [f64]) -> f64 {
+    let out = 0.0f64
+    for x in xs { out += x }
+    out
+}
+
+/// Taps per oversampling phase; the interpolation reads 8 samples either side.
+priv const TAPS: u64 = 16
+priv const HALF: u64 = 8
+/// Frames between a sample entering `TruePeak` and the peak reported for it.
+pub const DELAY: u64 = 8
+priv const KAISER_BETA: f64 = 7.0
+
+priv fn bessel_i0(x: f64) -> f64 {
+    let (sum, term, q) = (1.0f64, 1.0f64, x * x / 4.0)
+    for k in 1..64u64 {
+        term *= q / (k * k).to_f64()
+        sum += term
+        if term < sum * 1e-15 { break }
+    }
+    sum
+}
+
+/// The three in-between phases of 4x oversampling: a Kaiser-windowed sinc cut off at the 24 kHz Nyquist frequency, each phase
+/// scaled to unity gain at DC. Phase 0 is the sample itself. Every tap has its phases side by side and a zero, so one vector
+/// instruction multiplies them all.
+priv fn interpolation_taps() -> [f32; 64] {
+    let taps: [f32; 64] = [0.0; 64]
+    for p in 0..3u64 {
+        let fraction = (p + 1).to_f64() / 4.0
+        let row: [f64; 16] = [0.0; 16]
+        let total = 0.0f64
+        for k in 0..TAPS {
+            let d = k.to_f64() - 7.0 - fraction
+            let inside = d / 8.0
+            let window = bessel_i0(KAISER_BETA * std.f64.max(1.0 - inside * inside, 0.0).sqrt()) / bessel_i0(KAISER_BETA)
+            row[k] = std.f64.sin(std.f64.PI * d) / (std.f64.PI * d) * window
+            total += row[k]
+        }
+        for k in 0..TAPS { taps[k * 4 + p] = (row[k] / total).to_f32() }
+    }
+    taps
+}
+
+/// 4x oversampled peak detector, BS.1770-4 Annex 2. Every `push` takes one frame and returns the largest magnitude of both
+/// channels from the frame `DELAY` frames earlier up to the next one.
+priv struct TruePeak {
+    taps: [f32; 64],
+    /// Each channel's last `TAPS` samples, written twice so they always read as one slice.
+    left: [f32; 32],
+    right: [f32; 32],
+    next: u64,
+}
+
+priv fn TruePeak.new() -> TruePeak { TruePeak { taps: interpolation_taps(), left: [0.0; 32], right: [0.0; 32], next: 0 } }
+
+priv fn TruePeak.push(mut t: TruePeak, left: f32, right: f32) -> f32 {
+    t.left[t.next] = left
+    t.left[t.next + TAPS] = left
+    t.right[t.next] = right
+    t.right[t.next + TAPS] = right
+    t.next = (t.next + 1) % TAPS
+    let most = between(t.taps, t.left, t.next, 0.0)
+    between(t.taps, t.right, t.next, most)
+}
+
+@inline(always)
+priv fn between(taps: [f32], history: [f32], at: u64, least: f32) -> f32 {
+    let y = std.simd.f32x4.splat(0.0)
+    for k in 0..TAPS { y = y + std.simd.f32x4.splat(history[at + k]) * std.simd.f32x4.load_slice(taps, k * 4) }
+    let most = std.f32.max(least, history[at + HALF - 1].abs())
+    let phases = std.simd.f32x4.to_array(std.simd.f32x4.abs(y))
+    std.f32.max(std.f32.max(std.f32.max(most, phases[0]), phases[1]), phases[2])
+}
+
+/// Look-ahead of the limiter: gain reduction ramps in over 5 ms before a peak.
+priv const LOOKAHEAD: u64 = 240
+/// Time constant for the gain to come back up after a peak.
+priv const RELEASE_S: f64 = 0.08
+
+/// A deterministic look-ahead limiter that keeps the true peak at or under a ceiling. It never raises the level (no make-up
+/// gain) and delays the sound by `Limiter.LATENCY` frames, which the caller reads ahead so nothing moves against the
+/// picture.
+///
+/// The gain is the moving average over `LOOKAHEAD + 1` frames of a curve that is never above the gain any frame within the
+/// next `LOOKAHEAD` frames needs, so at every peak the average is at most what that peak needs: the ramp is finished when the
+/// peak arrives. `LOOKAHEAD` frames of silence run through first, so a peak in the very first frame is ramped into as well.
+pub struct Limiter {
+    priv ceiling: f32,
+    priv release: f32,
+    priv peaks: TruePeak,
+    priv pushed: u64,
+    /// Frames waiting for their gain, oldest first.
+    priv waiting: std.VecDeque<[f32; 2]>,
+    /// Increasing gains needed by the frames in the look-ahead window, with their index.
+    priv needed: std.VecDeque<(u64, f32)>,
+    priv held: f32,
+    priv averaged: std.VecDeque<f32>,
+    priv sum: f64,
+    /// Frames of the leading silence still to drop from the output.
+    priv lead_in: u64,
+}
+
+/// Frames between a frame going into a limiter and the same frame coming out.
+pub const Limiter.LATENCY: u64 = DELAY + LOOKAHEAD
+
+/// `ceiling` is the highest true peak let through, linear.
+pub fn Limiter.new(ceiling: f32) -> Limiter {
+    let averaged = std.VecDeque.with_capacity<f32>(LOOKAHEAD + 1)
+    for _ in 0..LOOKAHEAD { averaged.push_back(1.0) }
+    let limiter = Limiter {
+        ceiling,
+        release: (1.0 - std.f64.exp(-1.0 / (RELEASE_S * nz.model.SAMPLE_RATE.to_f64()))).to_f32(),
+        peaks: TruePeak.new(),
+        pushed: 0,
+        waiting: std.VecDeque.with_capacity<[f32; 2]>(Limiter.LATENCY + 1),
+        needed: std.VecDeque.new<(u64, f32)>(),
+        held: 1.0,
+        averaged,
+        sum: LOOKAHEAD.to_f64(),
+        lead_in: 0,
+    }
+    for _ in 0..LOOKAHEAD { let _ = limiter.push([0.0, 0.0]) }
+    limiter.lead_in = LOOKAHEAD
+    limiter
+}
+
+/// Takes one frame and returns the frame `Limiter.LATENCY` frames earlier, once there is one.
+pub fn Limiter.push(mut l: Limiter, frame: [f32; 2]) -> Option<[f32; 2]> {
+    l.waiting.push_back(frame)
+    let peak = l.peaks.push(frame[0], frame[1])
+    l.pushed += 1
+    if l.pushed < 1 + DELAY { return .None }
+    let detected = l.pushed - 1 - DELAY
+    let need = if peak > l.ceiling { l.ceiling / peak } else { 1.0 }
+    while l.needed.back() is .Some(last) && last.1 >= need { let _ = l.needed.pop_back() }
+    l.needed.push_back((detected, need))
+    if detected < LOOKAHEAD { return .None }
+    let index = detected - LOOKAHEAD
+    while l.needed.front() is .Some(first) && first.0 < index { let _ = l.needed.pop_front() }
+    let target: f32 = if l.needed.front() is .Some(first) { first.1 } else { 1.0 }
+    l.held = std.f32.min(target, l.held + (1.0 - l.held) * l.release)
+    l.averaged.push_back(l.held)
+    l.sum += l.held.to_f64()
+    let gain = (l.sum / (LOOKAHEAD + 1).to_f64()).to_f32()
+    l.sum -= (l.averaged.pop_front() ?? 1.0).to_f64()
+    let ready = l.waiting.pop_front()?
+    if l.lead_in > 0 {
+        l.lead_in -= 1
+        return .None
+    }
+    .Some([ready[0] * gain, ready[1] * gain])
+}

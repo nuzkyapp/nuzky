@@ -1,0 +1,246 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct UseTemplate {
+    pub template: Option<str>
+    pub shots: Option<Vec<ShotFill>>
+    pub on_beat: Option<bool>
+    pub job_id: Option<str>
+    @nz.serde.Serde(default: true)
+    pub leave_out: Vec<str>
+    pub target: Option<TemplateTarget>
+    pub run_id: Option<str>
+    pub request_id: Option<str>
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum TemplateTarget {
+    Project
+    Style
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct ShotFill {
+    pub asset_id: str
+    pub source_in_us: Option<i64>
+    pub shot: Option<u64>
+}
+
+namespace nz.mcp.tools.use_template
+
+const ABOUT: str = "Use a template; read the guide's template topic first. SAVED: template, its name in list_templates, and shots, the user's footage for its empty shots in order, as one edit of run_id. Its timeline replaces this one, its cuts go to the beat of its song and each shot is filled: longer video trimmed from source_in_us, shorter played slower down to half speed or refused. Without template, shots fill the empty shots here now. Returns every shot, how many are still empty, music and missing. MEASURED: job_id of measure_template with target. project: this project only (run_id); edit_transcript, build_captions and analyze(kind: \"emphasis\") take its Settings before the creator's style (from_template), and you follow its other rules, never taking anything of that video; {\"type\":\"setTemplate\",\"template\":null} removes it. style: into the creator's style for every video, once they agreed to exactly that."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "job_id": {
+   "description": "The measure_template job.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "leave_out": {
+   "default": [],
+   "description": "With job_id: titles of its rules not to use, as measure_template names them.",
+   "items": {
+    "type": "string"
+   },
+   "type": "array"
+  },
+  "on_beat": {
+   "description": "Move each cut to the nearest beat of the song, less than half a beat; true by default.",
+   "type": [
+    "boolean",
+    "null"
+   ]
+  },
+  "request_id": {
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "run_id": {
+   "description": "Needed for everything but target style.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "shots": {
+   "description": "Footage for the empty shots.",
+   "items": {
+    "$ref": "#/$defs/ShotFill"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "target": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/TemplateTarget"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "Needed with job_id."
+  },
+  "template": {
+   "description": "A saved template's name or id.",
+   "type": [
+    "string",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+/// Uses a template: a saved one, or what `measure_template` learned from a finished video.
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.UseTemplate, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if args.job_id is .Some(job) { measured(b, args, job, state)? } else { saved(b, args, state)? }
+}
+
+/// What the job `job_id` learned, but the rules left out.
+priv fn learned(b: nz.mcp.Backend, job_id: str, leave_out: Vec<str>) -> nz.analysis.style.Template needs { std.sys.Clock } fails { nz.model.Error } {
+    let job = b.host.jobs.get(job_id, false)?
+    if !nz.mcp.json.says(job, "kind", "template") { fail nz.mcp.failed("INVALID_ARGUMENTS: job $job_id did not measure a template") }
+    if !nz.mcp.json.says(job, "status", "done") {
+        fail nz.mcp.failed("TEMPLATE_NOT_READY: the template is ${(job.text("status") ?? "not measured").to_owned()}; wait for the job with job action wait")
+    }
+    let json = nz.mcp.json.encode(nz.mcp.json.copy(nz.mcp.json.copy(job, "result"), "template"))
+    let template = std.json.decode<nz.analysis.style.Template>(json) catch {
+        bad => fail nz.mcp.failed(nz.serde.message(bad, json)).context("TEMPLATE_NOT_READY: the job holds no template")
+    }
+    let unknown = leave_out.filter({ title => !template.rules.any({ r => r.title == title }) })
+    if !unknown.is_empty() { fail nz.mcp.failed("INVALID_ARGUMENTS: the template has no rule ${std.text.join(unknown, ", ")}") }
+    template
+}
+
+priv fn measured(b: nz.mcp.Backend, args: nz.mcp.params.UseTemplate, job: str, state: nz.session.SessionState) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if args.template is .Some(_) || args.shots is .Some(_) || args.on_beat is .Some(_) {
+        fail nz.mcp.failed("INVALID_ARGUMENTS: job_id goes with target and leave_out; template, shots and on_beat are for a saved template")
+    }
+    let .Some(target) = args.target else { fail nz.mcp.failed("INVALID_ARGUMENTS: job_id needs target, project or style") }
+    let template = learned(b, job, args.leave_out)?
+    if target is .Style {
+        if args.run_id is .Some(_) { fail nz.mcp.failed("INVALID_ARGUMENTS: the style needs no run_id") }
+        let store = nz.mcp.style.Store.usual()
+        let view = store.add_template(template, args.leave_out, "AI: ", .None)?
+        return nz.mcp.style.for_agent(view, store.for_agent(), false)
+    }
+    let .Some(run) = args.run_id else { fail nz.mcp.failed("INVALID_ARGUMENTS: target project needs run_id") }
+    nz.mcp.owns_run(state, run)?
+    let kept = nz.mcp.style.project_template(template, args.leave_out)?
+    let rules = nz.mcp.json.texts(kept.summaries)
+    let applied = b.host.session.apply_edits(run, args.request_id.clone() ?? nz.model.edit.Ids.new_id(), [.SetTemplate { template: .Some(kept) }], nz.session.Expect {})?
+    let result = nz.mcp.json.of(applied)
+    nz.mcp.json.set(mut result, "template", nz.mcp.json.object([("name", nz.mcp.json.text(template.name)), ("rules", rules)]))
+    result
+}
+
+/// The project as it becomes, and the edits that make it so.
+priv struct Filling { project: nz.model.Project, edits: Vec<nz.model.edit.EditCmd> }
+
+priv fn Filling.apply(mut f: Filling, edit: nz.model.edit.EditCmd) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let _ = f.project.apply(edit.clone()) catch { why => fail nz.mcp.failed("EDIT_REJECTED: ${why.full()}") }
+    f.edits.push(edit.clone())
+}
+
+/// Puts a saved template in place of the timeline, moves its cuts to the beat of its song and puts footage in its empty shots, all
+/// as one edit of the run. Without a template, the empty shots the project has now.
+priv fn saved(b: nz.mcp.Backend, args: nz.mcp.params.UseTemplate, state: nz.session.SessionState) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if !args.leave_out.is_empty() || args.target is .Some(_) { fail nz.mcp.failed("INVALID_ARGUMENTS: leave_out and target go with job_id") }
+    let .Some(run) = args.run_id else { fail nz.mcp.failed("INVALID_ARGUMENTS: run_id is required") }
+    nz.mcp.owns_run(state, run)?
+    let shots = args.shots.clone() ?? []
+    if args.template is .None && shots.is_empty() {
+        fail nz.mcp.failed("INVALID_ARGUMENTS: give template, a saved one's name, or shots for the empty shots of this project, or job_id")
+    }
+    let request = args.request_id.clone() ?? nz.model.edit.Ids.new_id()
+    let arguments = nz.mcp.json.object([("use_template", nz.mcp.json.object([
+        ("template", nz.mcp.json.or_null(args.template)), ("shots", nz.mcp.json.of(shots)), ("on_beat", nz.mcp.json.of(args.on_beat)),
+    ]))])
+    if b.apply_again(run, request, arguments, "arguments")? is .Some(answer) { return answer.clone() }
+    let now = Filling { project: state.project.clone(), edits: [] }
+    let answer = nz.serde.Value.new_object()
+    if args.template is .Some(which) {
+        let info = nz.mcp.templates.find(which)?
+        let (name, timeline) = nz.mcp.templates.timeline(info.id)?
+        now.apply(.UseTemplate { timeline })?
+        nz.mcp.json.set(mut answer, "template", nz.mcp.json.text(name))
+        nz.mcp.json.set(mut answer, "missing", nz.mcp.json.texts(info.missing))
+    }
+    let empty: Vec<str> = []
+    for clip in now.project.empty_shots() { empty.push(clip.id.clone()) }
+    if empty.is_empty() { fail nz.mcp.failed("NO_SHOTS: this project has no empty shots; give template") }
+    if args.on_beat != .Some(false) {
+        let resolved = b.media_project(now.project)
+        let (cuts, song) = nz.mcp.templates.to_beat(mut resolved, b.host.cache_dir, { => b.is_stopped(run) })?
+        for edit in cuts { now.apply(edit)? }
+        nz.mcp.json.set(mut answer, "music", nz.mcp.json.of(song))
+    }
+    let left = fill(mut now, empty, shots)?
+    nz.session.validate(now.project)?
+    nz.mcp.json.set(mut answer, "shots", .List(filled(now.project, empty)))
+    nz.mcp.json.set(mut answer, "empty_shots", nz.mcp.json.count(left))
+    if left > 0 { nz.mcp.json.set(mut answer, "next", nz.mcp.json.text(FILL_THE_REST)) }
+    b.apply_new(nz.mcp.PlannedEdit { run: run.clone(), request, arguments, edits: now.edits, expect: state.unchanged(), response: answer })?
+}
+
+priv const FILL_THE_REST: str = "Fill the rest with use_template(shots) without template, or tell the user which shots are still empty; a video with empty shots does not export."
+
+/// Puts the footage of `shots` in the empty shots, each in the one it names or the first one left, and answers how many stay
+/// empty.
+priv fn fill(mut now: Filling, empty: Vec<str>, shots: Vec<nz.mcp.params.ShotFill>) -> u64
+    needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let open = Vec.filled<bool>(empty.len(), true)
+    for fill in shots {
+        let at: u64 = if fill.shot is .Some(n) {
+            if n == 0 || n > empty.len() {
+                fail nz.mcp.failed("INVALID_ARGUMENTS: shot $n is not one of the ${empty.len()} empty shots, counted from 1")
+            }
+            n - 1
+        } else {
+            open.find_index({ free => free }) ?? fail nz.mcp.failed("TOO_MANY_SHOTS: there are ${empty.len()} empty shots and ${shots.len()} were given")
+        }
+        if !open[at] { fail nz.mcp.failed("INVALID_ARGUMENTS: shot ${at + 1} is given twice") }
+        open[at] = false
+        now.apply(.ReplaceClip { clip_id: empty[at].clone(), asset_id: fill.asset_id.clone(), source_in_us: fill.source_in_us }) catch {
+            why => fail why.context("shot ${at + 1}")
+        }
+    }
+    open.filter({ free => free }).len()
+}
+
+/// Every shot as it is now.
+priv fn filled(project: nz.model.Project, empty: Vec<str>) -> Vec<nz.serde.Value> {
+    let clips: Vec<nz.serde.Value> = []
+    for i in 0..empty.len() {
+        let .Some(clip) = project.clip(empty[i]) else { continue }
+        let .Media(m) = clip.content else { continue }
+        let .Some(asset) = project.asset(m.asset_id) else { continue }
+        let shot = nz.mcp.json.object([
+            ("shot", nz.mcp.json.count(i + 1)), ("clip_id", nz.mcp.json.text(clip.id)), ("start_us", nz.mcp.json.int(clip.start_us)),
+            ("duration_us", nz.mcp.json.int(clip.duration_us)),
+        ])
+        if asset.empty_shot {
+            nz.mcp.json.set(mut shot, "empty", nz.mcp.json.text(asset.name))
+        } else {
+            nz.mcp.json.set(mut shot, "asset_id", nz.mcp.json.text(m.asset_id))
+            nz.mcp.json.set(mut shot, "source_in_us", nz.mcp.json.int(m.source_in_us))
+            nz.mcp.json.set(mut shot, "speed", nz.mcp.json.of(m.speed))
+        }
+        clips.push(shot)
+    }
+    clips
+}

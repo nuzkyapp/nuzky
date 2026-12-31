@@ -1,0 +1,293 @@
+namespace nz.vision
+
+/// A face in canvas pixels.
+@derive(Copy, Eq, Show, nz.serde.Serde)
+pub struct FaceBox {
+    @nz.serde.Serde(rename: "box")
+    pub rect: nz.vision.frame.Whole
+    pub confidence: f32
+}
+
+/// One frame worth a cover, in canvas pixels and timeline microseconds.
+@derive(Eq, Show, nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+pub struct Candidate {
+    pub time_us: i64
+    pub score: f32
+    /// Each 0..1, higher is better; face parts are missing when no face was found.
+    pub parts: nz.serde.Sorted<f32>
+    pub faces: Vec<FaceBox>
+    /// The person's outline box, when there is a person.
+    pub subject_box: Option<nz.vision.frame.Whole>
+    /// Where a 9:16 cover and a 16:9 thumbnail would be cut from the canvas.
+    pub crops: nz.serde.Sorted<nz.vision.frame.Whole>
+}
+
+/// Up to 8 frames for a cover, best first, at least 2 s apart. `format` decides which framing counts in the score; by default
+/// the canvas's own.
+pub fn thumbnail_frames(
+    project: nz.model.Project, models_dir: str, format: Option<Format>, cancel: std.sync.Atomic<bool>, progress: (nz.vision.thumbnails.Phase, f32) -> (),
+) -> Vec<Candidate> needs { Host } fails { nz.engine.Error } {
+    nz.vision.thumbnails.candidates(project, models_dir, format, cancel, { phase, share => progress(phase, share) })?
+}
+
+/// Picking frames for a cover or thumbnail in two rounds. A cheap look at the whole timeline (sharpness, exposure, a face)
+/// shortlists the best moments; a closer look at those (eyes, smile, mouth, gaze, face sharpness, framing) scores them, and
+/// the best few far enough apart win.
+namespace nz.vision.thumbnails
+
+/// Long side of the cheap look; YuNet finds faces down to about 10 px there.
+priv const LOOK_SIDE: u32 = 384
+priv const LOOK_EVERY_US: i64 = 250_000
+/// Looks per timeline; a longer timeline is looked at more sparsely instead of for longer.
+priv const MAX_LOOKS: i64 = 1_200
+priv const SHORTLIST: u64 = 40
+priv const SHORTLIST_GAP_US: i64 = 500_000
+/// Long side of the close look, where the face crop and its sharpness come from.
+priv const DETAIL_SIDE: u32 = 1280
+/// The detector's view of the close look.
+priv const DETECT_SIDE: u32 = 640
+priv const CANDIDATES: u64 = 8
+priv const CANDIDATE_GAP_US: i64 = 2_000_000
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    /// The cheap look over the whole timeline.
+    Looking
+    /// The close look at the shortlist.
+    Scoring
+}
+
+/// `face` is the largest, in canvas pixels.
+priv struct Look { t: i64, sharp: f32, exposure: f32, face: Option<nz.vision.nets.Detection> }
+
+/// `faces` are in canvas pixels, the largest first.
+priv struct Close {
+    t: i64
+    exposure: f32
+    sharp: f32
+    faces: Vec<nz.vision.nets.Detection>
+    expression: Option<nz.vision.nets.Expression>
+    person: Option<nz.vision.frame.Box>
+}
+
+priv fn whole_sharpness(frame: nz.vision.frame.Frame, luma: [f32]) -> f32 {
+    nz.vision.frame.sharpness(luma, frame.width, frame.height, .{ x: 0.0, y: 0.0, w: frame.width.to_f32(), h: frame.height.to_f32() })
+}
+
+priv fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Greedy best-first picks of moments, by score and time, at least `gap` apart; ties go to the earlier time. Answers their
+/// places.
+priv fn spaced(moments: Vec<(f32, i64)>, count: u64, gap: i64) -> Vec<u64> {
+    let order: Vec<u64> = [i for i in 0..moments.len()]
+    order.sort_by({ (a: u64, b: u64) -> Ordering => match moments[b].0.cmp(moments[a].0) { .Equal => moments[a].1.cmp(moments[b].1), other => other } })
+    let kept: Vec<u64> = []
+    for i in order {
+        if kept.len() == count { break }
+        let apart = true
+        for k in kept { if std.i64.abs(moments[k].1 - moments[i].1) < gap { apart = false } }
+        if apart { kept.push(i) }
+    }
+    kept
+}
+
+fn candidates(
+    project: nz.model.Project, models_dir: str, format: Option<nz.vision.Format>, cancel: std.sync.Atomic<bool>, progress: (Phase, f32) -> (),
+) -> Vec<nz.vision.Candidate> needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.models.require(nz.vision.models.frames(), models_dir)?
+    let picture = nz.engine.thumbnail.picture(project)
+    if picture.duration_us() <= 0 { fail nz.engine.Error.new("INVALID_RANGE: the timeline is empty") }
+    let canvas = picture.canvas.clone()
+    let shape = format ?? nz.vision.Format.of(canvas)
+    let unsettled = nz.vision.timeline.unsettled(picture)
+    let every = nz.vision.timeline.times(picture, LOOK_EVERY_US, MAX_LOOKS)
+    let settled: Vec<i64> = [t for t in every if nz.vision.timeline.settled(unsettled, t)]
+    let times = if settled.is_empty() { every } else { settled }
+
+    let looks = look_at_all(picture, times, models_dir, cancel, { phase, share => progress(phase, share) })?
+    let shortlist = shortlisted(looks, canvas, shape)
+    let close = look_closely(picture, shortlist, models_dir, cancel, { phase, share => progress(phase, share) })?
+    progress(.Scoring, 1.0)
+    let scored = score(close, canvas, shape)
+    [scored[i].clone() for i in spaced([(c.score, c.time_us) for c in scored], CANDIDATES, CANDIDATE_GAP_US)]
+}
+
+priv fn look_at_all(
+    picture: nz.model.Project, times: [i64], models_dir: str, cancel: std.sync.Atomic<bool>, progress: (Phase, f32) -> (),
+) -> Vec<Look> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let size = nz.vision.timeline.size(picture, LOOK_SIDE)
+    let w = nz.vision.parallel.Workers.new(times.len())
+    let parts = scope {
+        let working = fork {
+            w.finish(std.tasks.run_workers<Result<Vec<Look>, nz.engine.Error>>(w.parts, { k => w.note(try cheap_looks(w, k, picture, times, size, models_dir, cancel)) }))
+        }
+        w.watch({ share => progress(.Looking, share) })
+        working.join_ok()
+    }
+    nz.vision.parallel.Workers.close(move w)
+    nz.vision.parallel.joined(move parts)?
+}
+
+priv fn look_closely(
+    picture: nz.model.Project, shortlist: [Look], models_dir: str, cancel: std.sync.Atomic<bool>, progress: (Phase, f32) -> (),
+) -> Vec<Close> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let size = nz.vision.timeline.size(picture, std.num.min(DETAIL_SIDE, std.num.max(picture.canvas.width, picture.canvas.height)))
+    let w = nz.vision.parallel.Workers.new(shortlist.len())
+    let parts = scope {
+        let working = fork {
+            w.finish(std.tasks.run_workers<Result<Vec<Close>, nz.engine.Error>>(w.parts, { k => w.note(try close_looks(w, k, picture, shortlist, size, models_dir, cancel)) }))
+        }
+        w.watch({ share => progress(.Scoring, share) })
+        working.join_ok()
+    }
+    nz.vision.parallel.Workers.close(move w)
+    nz.vision.parallel.joined(move parts)?
+}
+
+priv fn cheap_looks(
+    w: nz.vision.parallel.Workers, k: u64, picture: nz.model.Project, times: [i64], size: (u32, u32), models_dir: str, cancel: std.sync.Atomic<bool>,
+) -> Vec<Look> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let renderer = nz.vision.timeline.renderer()?
+    defer nz.engine.render.Renderer.close(move renderer)
+    let yunet = nz.vision.nets.Yunet.load(models_dir)?
+    defer nz.vision.nets.Yunet.close(move yunet)
+    let to_canvas = picture.canvas.width.to_f32() / size.0.to_f32()
+    let out: Vec<Look> = []
+    let (from_, to) = w.range(k)
+    for t in times[from_..to] {
+        w.go_on(cancel)?
+        let frame = nz.vision.timeline.render(mut renderer, picture, t, size, cancel)?
+        let luma = frame.luma()
+        let faces = yunet.detect(frame, cancel)?
+        nz.vision.nets.largest_first(mut faces)
+        let face: Option<nz.vision.nets.Detection> = if faces.is_empty() { .None } else { .Some(faces[0].scaled(to_canvas)) }
+        out.push(Look { t, sharp: whole_sharpness(frame, luma), exposure: nz.vision.frame.exposure(luma), face })
+        w.did_one()
+    }
+    out
+}
+
+/// The best of the cheap looks, in time order, so each worker's decoders read forward instead of seeking back and forth.
+priv fn shortlisted(looks: Vec<Look>, canvas: nz.model.Canvas, format: nz.vision.Format) -> Vec<Look> {
+    let sharps: Vec<f32> = [l.sharp for l in looks]
+    sharps.sort()
+    let p90 = std.f32.max(if sharps.is_empty() { 1.0 } else { sharps[sharps.len() * 9 / 10] }, 1e-3)
+    let moments: Vec<(f32, i64)> = []
+    for look in looks {
+        let face: f32 = 0.0
+        if look.face is .Some(f) { face = f.score * nz.vision.framing.score(format, nz.vision.framing.crop(canvas, format, f.rect.centre()), f.rect) }
+        moments.push((0.45 * std.f32.min(look.sharp / p90, 1.0) + 0.2 * look.exposure + 0.35 * face, look.t))
+    }
+    let kept: Vec<Look> = [looks[i].clone() for i in spaced(moments, SHORTLIST, SHORTLIST_GAP_US)]
+    kept.sort_by({ (a: Look, b: Look) -> Ordering => a.t.cmp(b.t) })
+    kept
+}
+
+priv fn close_looks(
+    w: nz.vision.parallel.Workers, k: u64, picture: nz.model.Project, shortlist: [Look], size: (u32, u32), models_dir: str, cancel: std.sync.Atomic<bool>,
+) -> Vec<Close> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let renderer = nz.vision.timeline.renderer()?
+    defer nz.engine.render.Renderer.close(move renderer)
+    let yunet = nz.vision.nets.Yunet.load(models_dir)?
+    defer nz.vision.nets.Yunet.close(move yunet)
+    let mesh = nz.vision.nets.FaceMesh.load(models_dir)?
+    defer nz.vision.nets.FaceMesh.close(move mesh)
+    let blend = nz.vision.nets.Blendshapes.load(models_dir)?
+    defer nz.vision.nets.Blendshapes.close(move blend)
+    let selfie = nz.vision.nets.Selfie.load(models_dir)?
+    defer nz.vision.nets.Selfie.close(move selfie)
+    let to_canvas = picture.canvas.width.to_f32() / size.0.to_f32()
+    let out: Vec<Close> = []
+    let (from_, to) = w.range(k)
+    for look in shortlist[from_..to] {
+        w.go_on(cancel)?
+        let frame = nz.vision.timeline.render(mut renderer, picture, look.t, size, cancel)?
+        let small = frame.fit(DETECT_SIDE)
+        let scale = frame.width.to_f32() / small.width.to_f32()
+        let faces: Vec<nz.vision.nets.Detection> = [f.scaled(scale) for f in yunet.detect(small, cancel)?]
+        nz.vision.nets.largest_first(mut faces)
+        let expression: Option<nz.vision.nets.Expression> = .None
+        let sharp: Option<f32> = .None
+        if !faces.is_empty() && mesh.landmarks(frame, faces[0], cancel)? is .Some(landmarks) {
+            sharp = .Some(whole_sharpness(landmarks.crop, landmarks.crop.luma()))
+            expression = .Some(blend.expression(landmarks, cancel)?)
+        }
+        let person: Option<nz.vision.frame.Box> = if selfie.person(frame, cancel)? is .Some(r) { .Some(r.scaled(to_canvas)) } else { .None }
+        out.push(Close {
+            t: look.t, exposure: look.exposure, sharp: sharp ?? whole_sharpness(frame, frame.luma()), faces: [f.scaled(to_canvas) for f in faces],
+            expression, person,
+        })
+        w.did_one()
+    }
+    out
+}
+
+/// The parts of a frame's score by their names.
+priv fn part(mut parts: nz.serde.Sorted<f32>, name: str, value: f32) { parts.insert(name.clone(), value) }
+
+/// Sharpness counts relative to the sharpest of the shortlist: the same measure on a face crop and on a whole frame are not
+/// comparable, so each is compared with its own kind.
+priv fn score(close: Vec<Close>, canvas: nz.model.Canvas, format: nz.vision.Format) -> Vec<nz.vision.Candidate> {
+    // This face's usual smile, so a mouth that looks smiling at rest does not count as a smile.
+    let smiles: Vec<f32> = []
+    let (face_sharp, frame_sharp): (f32, f32) = (1e-3, 1e-3)
+    for c in close {
+        if c.expression is .Some(e) {
+            smiles.push(e.smile)
+            face_sharp = std.f32.max(face_sharp, c.sharp)
+        } else {
+            frame_sharp = std.f32.max(frame_sharp, c.sharp)
+        }
+    }
+    smiles.sort()
+    let usual_smile = if smiles.is_empty() { 0.0 } else { smiles[smiles.len() / 2] }
+    [scored(c, canvas, format, usual_smile, if c.expression is .Some(_) { face_sharp } else { frame_sharp }, !smiles.is_empty()) for c in close]
+}
+
+priv fn scored(c: Close, canvas: nz.model.Canvas, format: nz.vision.Format, usual_smile: f32, sharpest: f32, with_faces: bool) -> nz.vision.Candidate {
+    let parts = nz.serde.Sorted.new<f32>()
+    part(mut parts, "exposure", c.exposure)
+    let focus = nz.vision.frame.Point { x: canvas.width.to_f32() / 2.0, y: canvas.height.to_f32() / 2.0 }
+    if !c.faces.is_empty() { focus = c.faces[0].rect.centre() } else if c.person is .Some(p) { focus = p.centre() }
+    let tall = nz.vision.framing.crop(canvas, .Vertical, focus)
+    let wide = nz.vision.framing.crop(canvas, .Wide, focus)
+    let crops = nz.serde.Sorted.new<nz.vision.frame.Whole>()
+    crops.insert("9:16", tall.whole())
+    crops.insert("16:9", wide.whole())
+    let sharp = std.f32.min(c.sharp / sharpest, 1.0)
+    part(mut parts, "sharpness", sharp)
+    let score: f32 = 0.0
+    if c.expression is .Some(e) && !c.faces.is_empty() {
+        let face = c.faces[0].rect
+        let eyes_open = 1.0 - smoothstep(0.35, 0.65, e.blink)
+        let pleased = 1.0 - smoothstep(0.2, 0.5, e.frown)
+        let smile = smoothstep(0.0, 0.3, e.smile - usual_smile) * pleased
+        // Lips apart or pursed are a word being said; a broad smile may show teeth.
+        let laugh = 0.7 * smoothstep(0.1, 0.3, e.smile - usual_smile) * pleased
+        let closed = 1.0 - smoothstep(0.03, 0.12, e.lips_apart)
+        let mouth = std.f32.max(closed, laugh) * (1.0 - smoothstep(0.15, 0.4, e.purse))
+        let facing = (1.0 - smoothstep(0.35, 0.75, e.look_away)) * (1.0 - smoothstep(0.1, 0.35, e.yaw.abs()))
+        let (in_tall, in_wide) = (nz.vision.framing.score(.Vertical, tall, face), nz.vision.framing.score(.Wide, wide, face))
+        part(mut parts, "framing_9x16", in_tall)
+        part(mut parts, "framing_16x9", in_wide)
+        part(mut parts, "eyes_open", eyes_open)
+        part(mut parts, "mouth", mouth)
+        part(mut parts, "facing", facing)
+        part(mut parts, "smile", smile)
+        let framed = if format is .Vertical { in_tall } else { in_wide }
+        let quality = 0.30 * sharp + 0.10 * c.exposure + 0.25 * framed + 0.15 * smile + 0.20 * facing
+        // Closed eyes or a mouth caught mid-word spoil a cover whatever else is right.
+        score = quality * (0.25 + 0.75 * eyes_open) * (0.6 + 0.4 * mouth)
+    } else {
+        // In a video with faces, a frame without one makes a weak cover.
+        score = (0.7 * sharp + 0.3 * c.exposure) * (if with_faces { 0.5 } else { 1.0 })
+    }
+    let subject_box: Option<nz.vision.frame.Whole> = if c.person is .Some(p) { .Some(p.whole()) } else { .None }
+    nz.vision.Candidate {
+        time_us: c.t, score, parts, faces: [nz.vision.FaceBox { rect: f.rect.whole(), confidence: f.score } for f in c.faces], subject_box, crops,
+    }
+}

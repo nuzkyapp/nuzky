@@ -1,0 +1,62 @@
+namespace nz.preview
+
+/// One drawn frame: straight RGBA, `width` × `height`.
+@derive(Eq)
+pub struct Frame {
+    pub width: u32
+    pub height: u32
+    /// `FLAG_PLAYING`.
+    pub flags: u32
+    pub t_us: i64
+    /// When to show it, on the clock of `std.sys.Clock.now`; a frame played ahead of time comes up to 40 ms before.
+    pub due_ns: u64
+    /// `Transport.generation` it was drawn in.
+    pub generation: u32
+    pub rgba: Vec<u8>
+}
+
+/// Where the preview's frames come out. It holds the newest frame only, so someone slow skips the ones between, and no
+/// picture is copied. `share` gives another handle; each is released.
+pub linear struct Screen {
+    priv newest: std.sync.Shared<std.sync.Mutex<Option<Frame>>>
+    /// Has a permit while a frame waits.
+    priv waiting: std.sync.Shared<std.sync.Semaphore>
+}
+
+pub fn Screen.new() -> Screen { Screen { newest: std.sync.Shared.new_mutex(Option<Frame>.None), waiting: std.sync.Shared.new(std.sync.Semaphore.new(0)) } }
+
+pub fn Screen.share(s: Screen) -> Screen { Screen { newest: s.newest.share(), waiting: s.waiting.share() } }
+
+pub fn Screen.release(move s: Screen) {
+    let Screen { newest, waiting } = move s
+    std.sync.Shared.release_mutex(move newest)
+    std.sync.Shared.release(move waiting)
+}
+
+/// Puts a frame in place of the one nobody took.
+pub fn Screen.publish(s: Screen, move frame: Frame) {
+    let before = s.newest.with_mutex() { mut held => std.mem.replace(mut held, .Some(move frame)) }
+    if before is .None { s.waiting.with({ w => w.release(1) }) }
+}
+
+/// The newest frame, once.
+pub fn Screen.take(s: Screen) -> Option<Frame> {
+    let frame = s.newest.with_mutex() { mut held => std.mem.take(mut held) }
+    if frame is .Some(_) { let _ = s.waiting.with({ w => w.try_acquire_one() }) }
+    frame
+}
+
+/// Waits up to `wait_ns` for a frame nobody took yet.
+pub fn Screen.next(s: Screen, wait_ns: u64) -> Option<Frame> needs { std.sys.Clock } {
+    let until = std.sys.Clock.now() + wait_ns
+    while true {
+        if s.take() is .Some(frame) { return .Some(frame) }
+        let now = std.sys.Clock.now()
+        if now >= until { return .None }
+        if s.waiting.with({ w => w.acquire_timeout(1, std.time.nanos(until - now)) }) {
+            let frame = s.newest.with_mutex() { mut held => std.mem.take(mut held) }
+            if frame is .Some(_) { return frame }
+        }
+    }
+    .None
+}

@@ -1,0 +1,129 @@
+namespace nz.model.edit
+
+/// The slowest a shot shorter than its place plays to fill it; slower than this looks like a mistake.
+pub const MIN_FILL_SPEED: f32 = 0.5
+
+priv fn use_template(mut p: nz.model.Project, move timeline: TemplateTimeline) needs { Ids } {
+    let elsewhere: Set<str> = Set.new()
+    for a in p.assets { if p.used_on_closed(a.id) { let _ = elsewhere.insert(a.id.clone()) } }
+    p.assets.retain { a => !a.empty_shot || elsewhere.contains(a.id) }
+    let TemplateTimeline { canvas, assets, tracks, thumbnails, template, caption_look, unlinked } = timeline
+    for asset in move assets { if p.asset(asset.id) is .None { p.assets.push(asset) } }
+    p.canvas = canvas
+    p.tracks = tracks
+    p.thumbnails = thumbnails
+    if template is .Some(_) { p.template = template }
+    p.caption_look = caption_look
+    p.unlinked = unlinked
+    p.reel_candidates.clear()
+    p.chapters.clear()
+    p.speech_cuts.clear()
+    p.imported = .None
+    p.tell_clips_apart()
+}
+
+@derive(Copy)
+priv struct Filling { source_in_us: i64, speed: f32 }
+
+priv fn fill_shot(mut p: nz.model.Project, shot: nz.model.Clip, asset: nz.model.Asset, chosen: Option<i64>) fails { nz.model.Error } {
+    let .Media(m) = shot.content else { fail bad("An empty shot is a picture") }
+    let place = asset_of(p, m.asset_id)?
+    if asset.kind is .Audio { fail bad("${asset.name} is a sound; an empty shot takes a video or a picture") }
+    if asset.empty_shot { fail bad("Choose a video or a picture for ${place.name}") }
+    let plays = Filling { source_in_us: 0, speed: 1.0 }
+    if asset.kind is .Video { plays = filling(shot, m.speed, asset, place.name, chosen, min_duration(p))? }
+    let (still, sound) = (asset.kind is .Image, nz.model.audio.has_audio(asset))
+    let canvas = p.canvas.clone()
+    for track in mut p.tracks {
+        if !(track.kind is .Video) { continue }
+        for clip in mut track.clips {
+            if !nz.model.same_time(clip, shot) || !(clip.content is .Media(m) && m.asset_id == place.id) { continue }
+            frame_as(canvas, (place.width, place.height), (asset.width, asset.height), mut clip)
+            let _ = clip.edit_media { mut m => {
+                m.asset_id = asset.id.clone()
+                m.enhance = false
+                m.cutout = .None
+                if plays.speed != 1.0 { m.keep_pitch = true }
+                for point in mut m.ramp {
+                    point.speed = (point.speed * plays.speed / m.speed).clamp(nz.model.retime.MIN_SPEED, nz.model.retime.MAX_SPEED)
+                }
+                m.source_in_us = plays.source_in_us
+                m.speed = plays.speed
+                play_whole(mut m, still, sound)
+            } }
+        }
+    }
+    if !plays_media(p, place.id) { p.assets.retain { a => a.id != place.id } }
+}
+
+@overflow(wrap)
+priv fn filling(shot: nz.model.Clip, speed: f32, asset: nz.model.Asset, place: str, chosen: Option<i64>, min: i64) -> Filling
+    fails { nz.model.Error } {
+    let (length, lasts) = (asset.duration_us.to_f64(), shot.duration_us.to_f64())
+    let needed = lasts * speed.to_f64()
+    let slower = if needed <= length + min.to_f64() * speed.to_f64() { speed } else { (length / lasts).to_f32() }
+    if !(slower == speed || slower >= std.f32.max(std.f32.min(MIN_FILL_SPEED, speed), nz.model.retime.MIN_SPEED)) {
+        fail bad("${asset.name} is ${seconds(length)} s and $place needs ${seconds(needed)} s. Pick a longer shot.")
+    }
+    let covered = (lasts * slower.to_f64()).ceil().to_i64()
+    let from = chosen ?? source_span(asset).0
+    Filling { source_in_us: std.num.max(std.num.min(from, asset.duration_us - covered), 0), speed: slower }
+}
+
+priv fn frame_share(canvas: nz.model.Canvas, size: (u32, u32)) -> (f32, f32) {
+    let (cw, ch) = (canvas.width.to_f32(), canvas.height.to_f32())
+    let (w, h) = (std.num.max(size.0, 1).to_f32(), std.num.max(size.1, 1).to_f32())
+    let fit = std.f32.min(cw / w, ch / h)
+    (w * fit / cw, h * fit / ch)
+}
+
+priv fn cover_scale(share: (f32, f32)) -> f32 { std.f32.max(1.0 / share.0, 1.0 / share.1) }
+
+priv fn covers_frame(t: nz.model.Transform, share: (f32, f32)) -> bool {
+    let (w, h) = (share.0 * t.scale, share.1 * t.scale)
+    t.crop is .None && t.rotation.abs() < 0.01 && t.x.abs() <= (w - 1.0) / 2.0 + 0.002 && t.y.abs() <= (h - 1.0) / 2.0 + 0.002
+}
+
+priv fn slack(shown: f32) -> f32 { std.f32.max((shown - 1.0) / 2.0, 0.0) }
+
+priv fn cut_evenly(shown: f32, kept: f32) -> f32 {
+    let cut = (1.0 - kept / shown) / 2.0
+    if cut > 1e-4 { cut } else { 0.0 }
+}
+
+priv fn frame_as(canvas: nz.model.Canvas, from: (u32, u32), to: (u32, u32), mut clip: nz.model.Clip) {
+    let flips = clip.flips()
+    let places: Vec<nz.model.Transform> = [t.to_owned() for t in clip.transforms()]
+    let (old, new) = (frame_share(canvas, from), frame_share(canvas, to))
+    let whole = true
+    for t in places { if !covers_frame(t, old) { whole = false } }
+    for t in mut places {
+        if whole {
+            t.scale *= cover_scale(new) / cover_scale(old)
+            let (x, y) = (slack(new.0 * t.scale), slack(new.1 * t.scale))
+            t.x = t.x.clamp(-x, x)
+            t.y = t.y.clamp(-y, y)
+        } else {
+            keep_box(canvas, old, new, flips, mut t)
+        }
+    }
+    let own = places[0].clone()
+    let _ = clip.edit_media { mut m => m.transform = own.clone() }
+    for i in 0..clip.keyframes.len() { clip.keyframes[i].transform = places[i + 1].clone() }
+}
+
+priv fn keep_box(canvas: nz.model.Canvas, old: (f32, f32), new: (f32, f32), flips: nz.model.Flips, mut t: nz.model.Transform) {
+    let (cw, ch) = (canvas.width.to_f32(), canvas.height.to_f32())
+    let crop: Option<nz.model.Crop> = if t.crop is .Some(own) { .Some(own.flipped(flips)) } else { .None }
+    let shown = nz.model.Crop.visible(crop)
+    let (left, top, right, bottom) = (shown[0], shown[1], shown[2], shown[3])
+    let (w, h) = (old.0 * t.scale * (right - left), old.1 * t.scale * (bottom - top))
+    let across = old.0 * t.scale * (left + right - 1.0) / 2.0 * cw
+    let down = old.1 * t.scale * (top + bottom - 1.0) / 2.0 * ch
+    let (sin, cos) = nz.model.to_radians(t.rotation).sin_cos()
+    t.x += (across * cos - down * sin) / cw
+    t.y += (across * sin + down * cos) / ch
+    t.scale = std.f32.max(w / new.0, h / new.1)
+    let (x, y) = (cut_evenly(new.0 * t.scale, w), cut_evenly(new.1 * t.scale, h))
+    t.crop = if x > 0.0 || y > 0.0 { .Some(nz.model.Crop { left: x, top: y, right: x, bottom: y }) } else { .None }
+}

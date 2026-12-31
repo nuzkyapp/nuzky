@@ -1,0 +1,74 @@
+namespace nz.engine.credits
+
+priv fn sound(id: str, license: nz.model.License, source: str) -> nz.model.Asset {
+    let cc0 = license is .Cc0
+    nz.model.Asset {
+        id: id.clone(),
+        name: "$id.mp3",
+        path: "/sounds/$id.mp3",
+        kind: .Audio,
+        duration_us: 10_000_000,
+        has_audio: true,
+        credit: .Some(.{
+            source: source.clone(),
+            id: id.clone(),
+            title: "Song $id",
+            author: "Ann Author",
+            license,
+            license_version: if cc0 { "1.0" } else { "4.0" },
+            license_url: if cc0 { "https://creativecommons.org/publicdomain/zero/1.0/" } else { "https://creativecommons.org/licenses/by/4.0/" },
+            url: "https://example.org/$id",
+        }),
+        ..std.Default.default<nz.model.Asset>()
+    }
+}
+
+priv fn project(assets: [nz.model.Asset]) -> nz.model.Project fails { nz.model.Error } {
+    let p = nz.model.Project.new("Credits")
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)), nz.model.edit.Drawing.None } {
+        let _ = p.apply(.AddAssets { assets: assets.to_vec() })?
+        for i in 0..assets.len() { let _ = p.apply(.AddClip { asset_id: assets[i].id.clone(), start_us: .Some(i.to_i64() * 20_000_000), track_id: .None })? }
+    }
+    p
+}
+
+/// Changes the media clips that play the asset "by".
+priv fn change(mut p: nz.model.Project, change: (mut nz.model.MediaClip) -> ()) {
+    for track in mut p.tracks {
+        for clip in mut track.clips { let _ = clip.edit_media { mut m => if m.asset_id == "by" { change(mut m) } } }
+    }
+}
+
+test "a voice that has to be named a computers is" {
+    for (voice, said) in [("cs-marek", true), ("own-1f0c", true), ("cs-klara", false), ("en-heart", false)] {
+        let read = nz.model.Asset { credit: .None, speech: .Some(.{ text: "Ahoj", voice: voice.clone() }), ..sound("read", .Cc0, "nuzky") }
+        let text = credits(project([read])?)
+        std.test.assert_msg(text == (if said { Option<str>.Some(COMPUTER_VOICE) } else { Option<str>.None }), voice)
+    }
+}
+
+test "cc by sounds are credited with their changes and cc0 ones as a courtesy" {
+    let p = project([sound("by", .CcBy, "openverse"), sound("zero", .Cc0, "openverse"), sound("builtin", .Cc0, "nuzky")])?
+    let want = "Music and sound effects:\n\"Song by\" by Ann Author (https://example.org/by), licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Synced to video.\n\nAlso used, no credit required:\n\"Song zero\" by Ann Author (https://example.org/zero), licensed under CC0 1.0 (https://creativecommons.org/publicdomain/zero/1.0/).\n"
+    std.test.assert_eq_str("credits", credits(p) ?? "", want)
+    for (match_loudness, even_volume) in [(true, 0.0f32), (false, 0.5f32)] {
+        let changed = p.clone()
+        change(mut changed, { mut m =>
+            m.normalize = match_loudness
+            m.leveler = even_volume
+        })
+        assert (credits(changed) ?? "").contains("Synced to video; volume changed.")
+    }
+    change(mut p, { mut m => m.fade_in_us = 500_000 })
+    for track in mut p.tracks { for clip in mut track.clips { if clip.content is .Media(m) && m.asset_id == "by" { clip.duration_us = 4_000_000 } } }
+    assert (credits(p) ?? "").contains("Synced to video; trimmed, faded.")
+}
+
+test "only heard sounds need credit" {
+    let p = project([sound("by", .CcBy, "openverse"), sound("zero", .Cc0, "openverse")])?
+    for track in mut p.tracks { track.clips.retain { c => !(c.content is .Media(m) && m.asset_id == "by") } }
+    assert credits(p) is .None
+    let muted = project([sound("by", .CcBy, "openverse")])?
+    for track in mut muted.tracks { if !track.clips.is_empty() { track.muted = true } }
+    assert credits(muted) is .None
+}

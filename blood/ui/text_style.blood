@@ -1,0 +1,218 @@
+/// How texts and captions are styled, and the edits that do it.
+namespace nz.ui.text_style
+
+/// The letter cases with their short sign and title; the first has an icon instead of a sign.
+pub const CASES: [(nz.model.LetterCase, str, str); 4] = [(.None, "", "As typed"), (.Upper, "AB", "All caps"), (.Lower, "ab", "All small letters"), (.Title, "Ab", "Each word capitalised")]
+
+/// CapCut's own shadow, as it starts when turned on.
+pub fn shadow() -> nz.model.TextShadow { nz.model.TextShadow { color: "#000000", opacity: 0.9, blur: 15.0, distance: 5.0, angle: -45.0 } }
+/// A box as it starts when turned on: black at 70 %.
+pub const BOX: str = "#000000b3"
+/// The word being said, as it is coloured when that is turned on.
+pub const HIGHLIGHT: str = "#ffe14d"
+/// What letters sharpen out of when that is turned on.
+pub const ARRIVE_FROM: str = "#e8152e"
+/// A key word's own line as it starts when turned on.
+pub const KEY_LINE: nz.model.KeyLine = nz.model.KeyLine { size: 2.0, weight: .Some(900), upper: true }
+
+/// The line of its own a key word of the style has.
+pub fn key_line(s: nz.model.TextStyle) -> Option<nz.model.KeyLine> { if s.keywords is .Some(k) { k.line } else { .None } }
+
+priv fn keywords_of(s: nz.model.TextStyle) -> nz.model.Keywords {
+    if s.keywords is .Some(own) { own.clone() } else { nz.model.Keywords { color: nz.model.KEYWORD_COLOR.clone(), pick: .None } }
+}
+
+/// The opacity of a `#rrggbbaa` box, 1 for `#rrggbb`.
+pub fn box_opacity(color: str) -> f64 {
+    if color.len() < 9 { return 1.0 }
+    (nz.ui.keywords.hex(color, 7) * 16 + nz.ui.keywords.hex(color, 8)).to_f64() / 255.0
+}
+
+priv fn rgb_of(color: str) -> str { "${color[0..std.num.min(color.len(), 7)]}" }
+
+priv fn with_opacity(color: str, opacity: f64) -> str {
+    let n = std.num.clamp(nz.ui.time.round(opacity * 255.0), 0, 255).to_u64()
+    let digits = "0123456789abcdef"
+    "${rgb_of(color)}${digits[n / 16..n / 16 + 1]}${digits[n % 16..n % 16 + 1]}"
+}
+
+/// Part of a shadow, the rest as it is.
+pub struct ShadowPart { pub color: Option<str> = .None, pub opacity: Option<f32> = .None, pub blur: Option<f32> = .None, pub distance: Option<f32> = .None, pub angle: Option<f32> = .None }
+
+/// Parts of a style that are there or not.
+@derive(Copy, Eq, Show) pub enum Extra { Highlight, Box, Shadow, KeyLine, Arrive }
+
+pub fn has(s: nz.model.TextStyle, what: Extra) -> bool { match what { .Highlight => s.highlight is .Some(h) && h != "", .Box => s.background is .Some(_), .Shadow => s.shadow is .Some(_), .KeyLine => key_line(s) is .Some(_), .Arrive => s.arrive_from is .Some(_) } }
+
+/// A change to a style, worked out from the style as it is when the edit goes out, so quick changes to two settings both
+/// stick.
+pub enum Change {
+    Set(nz.model.edit.TextStylePatch)
+    /// Turned on as it starts, where a text has none yet, or off.
+    Turn { what: Extra, on: bool }
+    /// The size the text is drawn at, whatever scale its clip has.
+    Drawn { size: f64 }
+    Shadow(ShadowPart)
+    /// The box in another colour at the opacity it has, or turned on in it.
+    BoxColor { color: str }
+    BoxOpacity { opacity: f64 }
+    /// Which words are key words. None keeps a colour other than the default, so words marked by hand keep it.
+    KeyPick { pick: Option<nz.model.KeywordPick> }
+    KeyColor { color: str }
+    /// How large key words are on a line of their own.
+    KeyLineSize { size: f64 }
+}
+
+/// `style` with the change, for a text drawn `scale` times its font size.
+pub fn changed(style: nz.model.TextStyle, change: Change, scale: f64 = 1.0) -> nz.model.TextStyle {
+    let s = style.clone()
+    match change {
+        .Set(patch) => patch.apply(mut s)
+        .Turn { what, on } => match what {
+            .Highlight => s.highlight = if on { if style.highlight is .Some(own) { .Some(own.clone()) } else { .Some(HIGHLIGHT.clone()) } } else { .None }
+            .Box => s.background = if on { if style.background is .Some(own) { .Some(own.clone()) } else { .Some(BOX.clone()) } } else { .None }
+            .Shadow => s.shadow = if on { if style.shadow is .Some(own) { .Some(own.clone()) } else { .Some(shadow()) } } else { .None }
+            .KeyLine => {
+                let line: Option<nz.model.KeyLine> = if on { .Some(key_line(style) ?? KEY_LINE) } else { .None }
+                s.keywords = .Some(nz.model.Keywords { line, ..keywords_of(style) })
+            }
+            .Arrive => s.arrive_from = if on { if style.arrive_from is .Some(own) { .Some(own.clone()) } else { .Some(ARRIVE_FROM.clone()) } } else { .None }
+        }
+        .Drawn { size } => s.font_size = (size / scale).to_f32()
+        .Shadow(p) => if style.shadow is .Some(old) {
+            s.shadow = .Some(nz.model.TextShadow { color: (p.color ?? old.color).clone(), opacity: p.opacity ?? old.opacity, blur: p.blur ?? old.blur, distance: p.distance ?? old.distance, angle: p.angle ?? old.angle })
+        }
+        .BoxColor { color } => {
+            let old = (style.background ?? BOX).clone()
+            s.background = .Some("${rgb_of(color)}${if old.len() > 7 { old[7..old.len()] } else { "" }}")
+        }
+        .BoxOpacity { opacity } => if style.background is .Some(old) { s.background = .Some(with_opacity(old, opacity)) }
+        .KeyPick { pick } => {
+            let color = nz.ui.keywords.key_color(style)
+            let default = std.text.lower(color) == nz.model.KEYWORD_COLOR
+            s.keywords = if pick is .None && (style.keywords is .None || (default && key_line(style) is .None)) { .None } else { .Some(nz.model.Keywords { color, pick, line: key_line(style) }) }
+        }
+        .KeyColor { color } => {
+            let pick: Option<nz.model.KeywordPick> = if style.keywords is .Some(k) { k.pick } else { .None }
+            s.keywords = .Some(nz.model.Keywords { color: color.clone(), pick, line: key_line(style) })
+        }
+        .KeyLineSize { size } => s.keywords = .Some(nz.model.Keywords { line: .Some(nz.model.KeyLine { size: size.to_f32(), ..key_line(style) ?? KEY_LINE }), ..keywords_of(style) })
+    }
+    s
+}
+
+/// How many times larger than its font size the renderer draws a text at the playhead.
+pub fn text_scale(clip: nz.model.Clip, time_us: i64) -> f64 { nz.ui.keyframes.transform_at_playhead(clip, time_us).scale.to_f64() }
+
+/// The least and largest size at which texts drawn at `scales` times their font size can be drawn together while every font
+/// size stays in the range it always had. `unit` is the canvas's.
+pub fn size_range(scales: [f64], unit: f64, max_size: f64 = 300.0) -> (f64, f64) {
+    let (least, most) = (std.f64.INFINITY, 0.0f64)
+    for k in scales { least = std.f64.min(least, k); most = std.f64.max(most, k) }
+    let max = max_size * unit * least
+    (std.f64.min(12.0 * unit * most, max), max)
+}
+
+/// Whether a word of the captions was made key or plain by hand.
+pub fn marked_by_hand(clip: nz.model.Clip) -> bool {
+    if clip.content is .Text(t) { for w in t.words { if w.marked is .Some(true) { return true } } }
+    false
+}
+
+/// Why no word of a karaoke caption lights up, or None when they do.
+pub fn unlit_reason(clip: nz.model.Clip, text: str) -> Option<str> {
+    if clip.content is .Text(t) && !t.words.is_empty() {
+        return if nz.ui.keywords.words_shown(text, t.words) { .None } else { .Some("Words were added or removed, so none lights up. Regenerate captions to bring it back.") }
+    }
+    .Some("This caption has no word timing. Regenerate captions to add it.")
+}
+
+/// `preset` over `style`: a preset brings a whole look, but one without its own font or case keeps the text's, so a font,
+/// capitals or a number of lines picked separately survive it. The text keeps where it wraps. `unit` is the canvas's.
+pub fn preset_over(preset: nz.model.TextStyle, style: nz.model.TextStyle, unit: f64) -> nz.model.TextStyle {
+    let out = nz.ui.presets.scale_style(preset, unit)
+    if preset.font_family is .None { out.font_family = style.font_family.clone() }
+    if preset.letter_case is .None { out.letter_case = style.letter_case }
+    out.max_width = style.max_width
+    if preset.max_lines is .None { out.max_lines = style.max_lines }
+    out.even_lines = style.even_lines
+    out
+}
+
+/// A text's style: its look, with the animations the style brings; the text keeps its own font when the style has none.
+pub fn title_cmds(p: nz.model.edit.TextPreset, clip: nz.model.Clip, style: nz.model.TextStyle, unit: f64) -> Vec<nz.model.edit.EditCmd> {
+    let out: Vec<nz.model.edit.EditCmd> = [nz.ui.changed.clip(clip.id, style: .Some(preset_over(p.style, style, unit)))]
+    if p.anim_in is .Some(a) { out.push(.SetAnimation { clip_id: clip.id.clone(), slot: .In, animation: .Some(a) }) }
+    if p.anim_out is .Some(a) { out.push(.SetAnimation { clip_id: clip.id.clone(), slot: .Out, animation: .Some(a) }) }
+    out
+}
+
+/// A caption's whole look, which Generate gives every caption: its text style and its animations.
+pub struct CaptionLook { pub style: nz.model.TextStyle, pub anim_in: Option<nz.model.Animation>, pub anim_out: Option<nz.model.Animation> }
+
+/// Whether a built-in style goes on a captions track: a translation has no spoken words, so none of the styles that light or
+/// colour them do.
+pub fn goes_on(style: nz.model.TextStyle, translation: bool) -> bool { !translation || style.highlight is .None && style.keywords is .None }
+
+/// `preset` as it goes on a captions track: a translation's stays smaller than the speech over it and has no highlight or
+/// key words; a style of the user's own (`own`) keeps its size, saved as it was.
+pub fn for_track(preset: nz.model.edit.CaptionPreset, translation: bool, own: bool) -> nz.model.edit.CaptionPreset {
+    let out = preset.clone()
+    if !translation { return out }
+    if !own { out.style = nz.ui.presets.scale_style(preset.style, 0.7) }
+    out.style.highlight = .None
+    out.style.keywords = .None
+    out
+}
+
+/// The edits that give one caption the look, made for 1080p.
+pub fn caption_look_edits(clip: nz.model.Clip, look: CaptionLook, unit: f64) -> Vec<nz.model.edit.EditCmd> {
+    let .Text(t) = clip.content else { return [] }
+    [
+        nz.ui.changed.clip(clip.id, style: .Some(preset_over(look.style, t.style, unit))),
+        .SetAnimation { clip_id: clip.id.clone(), slot: .In, animation: look.anim_in },
+        .SetAnimation { clip_id: clip.id.clone(), slot: .Out, animation: look.anim_out },
+    ]
+}
+
+/// `caption_look_edits` for the captions of the track that show between `from_us` and `until_us` alone.
+pub fn caption_look_within(p: nz.model.Project, look: CaptionLook, track_id: Option<str>, from_us: i64, until_us: i64) -> Vec<nz.model.edit.EditCmd> {
+    let out: Vec<nz.model.edit.EditCmd> = []
+    let .Some(track) = caption_track(p, track_id) else { return out }
+    let unit = p.canvas.unit().to_f64()
+    for c in track.clips { if c.start_us < until_us && c.end_us() > from_us { out.append_move(caption_look_edits(c, look, unit)) } }
+    out
+}
+
+/// The captions track `track_id`, or the captions of the speech.
+pub fn caption_track(p: nz.model.Project, track_id: Option<str>) -> Option<view nz.model.Track> from { p } {
+    for i in 0..p.tracks.len() {
+        let wanted = if track_id is .Some(id) { p.tracks[i].id == id } else { p.tracks[i].is_speech_captions() }
+        if wanted { return .Some(p.tracks[i]) }
+    }
+    .None
+}
+
+/// `caption_look_edits` for every caption of the track; None without one.
+pub fn caption_look_cmds(p: nz.model.Project, look: CaptionLook, track_id: Option<str>) -> Option<Vec<nz.model.edit.EditCmd>> {
+    let track = caption_track(p, track_id)?
+    let unit = p.canvas.unit().to_f64()
+    let out: Vec<nz.model.edit.EditCmd> = []
+    for c in track.clips { out.append_move(caption_look_edits(c, look, unit)) }
+    .Some(out)
+}
+
+/// The edit that changes part of one text's style, keeping the rest.
+pub fn restyle_clip(clip: nz.model.Clip, change: Change, time_us: i64) -> Vec<nz.model.edit.EditCmd> {
+    let .Text(t) = clip.content else { return [] }
+    [nz.ui.changed.clip(clip.id, style: .Some(changed(t.style, change, text_scale(clip, time_us))))]
+}
+
+/// The edits that change part of every caption's style, keeping the rest of each. A change worked out from the style is
+/// worked out for each caption, so one shadow setting leaves the rest of each caption's shadow.
+pub fn restyle_caption_edits(track: nz.model.Track, change: Change, time_us: i64) -> Vec<nz.model.edit.EditCmd> {
+    if change is .Set(patch) { return [.RestyleTrack { track_id: track.id.clone(), style: .Some(patch.clone()), transform: .None }] }
+    let out: Vec<nz.model.edit.EditCmd> = []
+    for c in track.clips { out.append_move(restyle_clip(c, change, time_us)) }
+    out
+}

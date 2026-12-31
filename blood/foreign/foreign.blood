@@ -1,0 +1,42 @@
+/// The Rust libraries Nuzky keeps: naga in `nz.foreign.wgsl`, usvg and resvg in `nz.foreign.svg`, zyphra-textnorm in
+/// `nz.foreign.textnorm` and i_overlay in `nz.foreign.outlines`, and what Nuzky allows a shader somebody else wrote in
+/// `nz.foreign.shaders`. Everything here may be called from any thread.
+namespace nz.foreign
+
+/// Why a library refused or failed.
+@derive(Eq, Show) pub struct Error { pub message: str }
+
+@repr(transparent) @derive(Copy) pub struct Answer { priv raw: u64 }
+@repr(transparent) @derive(Copy) pub struct Picture { priv raw: u64 }
+@repr(transparent) @derive(Copy) pub struct Rules { priv raw: u64 }
+
+/// The libraries themselves, by the C interface of `native/`.
+pub shareable extern service Native {
+    fn answer_len(a: Answer) -> std.ffi.CSize = "nzf_bytes_len"
+    fn answer_panicked(a: Answer) -> bool = "nzf_bytes_panicked"
+    fn answer_copy(a: Answer, mut out: [u8]) = "nzf_bytes_copy"
+    fn answer_free(a: Answer) = "nzf_bytes_free"
+    fn wgsl(source: [u8], everything: bool) -> Answer = "nzf_wgsl"
+    fn svg_open(svg: [u8]) -> Picture = "nzf_svg_open"
+    fn svg_error(p: Picture) -> Option<Answer> = "nzf_svg_error"
+    fn svg_width(p: Picture) -> f32 = "nzf_svg_width"
+    fn svg_height(p: Picture) -> f32 = "nzf_svg_height"
+    fn svg_draw(p: Picture, scale: f32, width: u32, height: u32, mut out: [u8]) -> i32 = "nzf_svg_draw"
+    fn svg_free(p: Picture) = "nzf_svg_free"
+    fn textnorm_new() -> Rules = "nzf_textnorm_new"
+    fn textnorm_normalize(r: Rules, text: [u8], language: [u8]) -> Answer = "nzf_textnorm_normalize"
+    fn textnorm_free(r: Rules) = "nzf_textnorm_free"
+    fn simplify_shape(points: [f32], counts: [u32]) -> Answer = "nzf_simplify_shape"
+}
+
+fn copied(a: Answer) -> Vec<u8> needs { Native } fails { Error } {
+    let bytes = Vec.filled<u8>(Native.answer_len(a).to_u64(), 0)
+    Native.answer_copy(a, mut bytes)
+    if Native.answer_panicked(a) { fail Error { message: std.text.from_utf8_lossy(bytes) } }
+    bytes
+}
+
+fn taken(a: Answer) -> Vec<u8> needs { Native } fails { Error } {
+    defer Native.answer_free(a)
+    copied(a)?
+}

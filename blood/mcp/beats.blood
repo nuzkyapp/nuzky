@@ -1,0 +1,67 @@
+/// Cutting the main track to the beat of a song (`cut_to_beats`): what an agent asks for.
+namespace nz.mcp.beats
+
+/// How often the picture changes.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Every {
+    Beat
+    @nz.serde.Serde(rename: "2_beats")
+    TwoBeats
+    Bar
+    @nz.serde.Serde(rename: "2_bars")
+    TwoBars
+    @nz.serde.Serde(rename: "4_bars")
+    FourBars
+    /// One piece until the next change.
+    None
+}
+
+/// Where a change of rhythm starts: "drop", the song's first drop, or a beat index of analyze(kind: "beats").
+@derive(Copy, Eq, Show)
+pub enum ChangeAt { Beat(u64), Drop }
+
+impl std.Json for ChangeAt {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Beat(i) => std.Json.to_json(i, mut out, mut at)
+            .Drop => std.json.put_str(mut out, mut at, "drop")
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = at
+        match std.Json.from_json_at<nz.serde.Value>(bytes, mut at, depth)? {
+            .Unsigned(i) => .Beat(i)
+            .Text(name) if name == "drop" => .Drop
+            _ => fail std.json.Bad { at: start, field: .None, expected: "data did not match any variant of untagged enum ChangeAt", found: .Null }
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail std.json.Bad { at: 0, field: .None, expected: "value", found: .Null } }
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct Change {
+    pub from: ChangeAt
+    pub every: Every
+}
+
+/// Footage to cut from: a span of a video, in source microseconds, or a picture.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct Shot {
+    pub asset_id: str
+    pub source_in_us: i64
+    /// The end of the span; the end of the file, or of the part the user chose, when left out.
+    pub source_out_us: Option<i64>
+}
+
+@derive(Default, Eq, Show)
+pub struct Options {
+    pub music_clip_id: Option<str>
+    pub every: Option<Every>
+    pub changes: Vec<Change>
+    pub shots: Option<Vec<Shot>>
+    pub end_us: Option<i64>
+    pub keep_video_sound: bool
+}

@@ -1,0 +1,67 @@
+namespace nz.app.style_form
+
+priv const GOOD: str = r##"{"rules":[
+            {"from":[0,2],"topic":"covers","only_for":"Northwind","text":"Put the logo from northwind.example/logo.webp at the top in #2FA36B and the title \"DAY ONE\" 159 px high."},
+            {"from":[1],"topic":"captions","only_for":null,"text":"Keep captions on one line, except in podcasts."}]}"##
+
+priv fn own() -> Vec<str> {
+    [
+        "Covers for Northwind: logo from northwind.example/logo.webp at the top, colour #2FA36B.",
+        "Captions always on one line, except in podcasts.",
+        "Covers for Northwind: the title \"DAY ONE\" 159 px high.",
+    ]
+}
+
+test "rewritten rules are kept only when nothing is lost or made up" {
+    provide { std.Log.Null } {
+        let rules = tidy(own(), { _ => .Ok("```json\n$GOOD\n```") })?
+        assert rules[0].starts_with("**Covers, only for Northwind:** Put the logo")
+        std.test.assert_eq("captions", rules[1], "**Captions:** Keep captions on one line, except in podcasts.")
+
+        for (from_, to, why) in [
+            ("159 px", "160 px", "159"),
+            ("#2FA36B", "green", "#2fa36b"),
+            ("DAY ONE", "DAY TWO", "day one"),
+            ("\"from\":[1]", "\"from\":[2]", "rule 1 is in no from"),
+            ("on one line", "on one line of 20 letters", "20"),
+            ("\"only_for\":null", "\"only_for\":\"Northwind\"", "only_for \"Northwind\" of new rule 1"),
+            ("159 px high", "1590 px high", "159"),
+        ] {
+            let wrong = std.text.join(read(own(), GOOD.replace(from_, to)).wrong, "\n")
+            assert wrong.contains(why)
+        }
+
+        let asked: Vec<str> = []
+        let bad = GOOD.replace("159 px", "160 px")
+        let second = tidy(own(), { text =>
+            asked.push(text.clone())
+            .Ok(if asked.len() == 1 { bad.clone() } else { GOOD.clone() })
+        })?
+        assert second.len() == 2 && asked.len() == 2 && asked[1].contains("\"159\" of rule 2 is gone")
+        assert read(own(), GOOD).doubts.is_empty()
+        let client: Vec<str> = ["Northwind: logo at the top right."]
+        let lost = r#"{"rules":[{"from":[0],"topic":"covers","only_for":null,"text":"Put the logo at the top right."}]}"#
+        let found = lost.replace("null", "\"Northwind\"")
+        assert read(client, lost).doubts[0].contains("starts with \"Northwind\"")
+        assert read(client, found).doubts.is_empty()
+        asked.clear()
+        let broken = lost.replace("top right", "top 40 px right")
+        let third = tidy(client, { text =>
+            asked.push(text.clone())
+            .Ok(if asked.len() == 1 { broken.clone() } else { found.clone() })
+        })?
+        assert third.len() == 1 && asked[1].contains("\"40\"") && asked[1].contains("starts with")
+        let times = 0u64
+        let still = try tidy(client, { _ =>
+            times += 1
+            .Ok(if times == 1 { "no JSON" } else { lost.clone() })
+        })
+        assert still.is_err()
+        let clients: Vec<str> = ["Captions for Northwind and Contoso are always yellow and large."]
+        let one = r#"{"rules":[{"from":[0],"topic":"captions","only_for":"Northwind","text":"Always yellow and large."}]}"#
+        assert read(clients, one).wrong[0].contains("cont")
+
+        let refused = try tidy(own(), { _ => .Ok(bad.clone()) })
+        assert refused is .Err(why) && why.message.starts_with("REWRITE_REFUSED") && !why.message.contains("Northwind")
+    }
+}

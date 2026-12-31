@@ -1,0 +1,632 @@
+namespace nz.sys
+
+/// How a request is made. Zero means no limit.
+@derive(Eq, Show)
+pub struct HttpOptions {
+    pub https_only: bool = true
+    /// With none, a redirect is an answer like any other. Past the last one the request fails.
+    pub max_redirects: u32 = 0
+    /// Nothing is said when it is empty.
+    pub user_agent: str = ""
+    /// Whether the proxy that `ALL_PROXY`, `HTTPS_PROXY` or `HTTP_PROXY` names is used.
+    pub proxy: bool = true
+    /// Looking up the host and connecting, with the start of TLS, for every redirect anew.
+    pub connect_ms: u64 = 0
+    /// From the request sent until the head of the answer, for every redirect anew.
+    pub head_ms: u64 = 0
+    /// From the head of the answer to its end.
+    pub body_ms: u64 = 0
+    pub total_ms: u64 = 0
+    /// `host:port:address[,address]`, connected to in place of what a lookup would give.
+    pub pins: Vec<str> = []
+    /// Connects only to hosts whose every address is on the public internet, over https and without a proxy. Checked
+    /// again for every redirect.
+    pub public_only: bool = false
+    /// `host:port` of a server that `public_only` lets through, also over http. For tests.
+    pub allowed: str = ""
+}
+
+@derive(Eq, Show)
+pub enum Method { Get, Head, Post, Put, Patch, Delete, Other { name: str } }
+
+pub fn Method.name(m: Method) -> str {
+    match m {
+        .Get => "GET",
+        .Head => "HEAD",
+        .Post => "POST",
+        .Put => "PUT",
+        .Patch => "PATCH",
+        .Delete => "DELETE",
+        .Other { name } => name.clone(),
+    }
+}
+
+/// The method of a name as it is, such as `GET`.
+pub fn Method.from_name(name: str) -> Method {
+    match name {
+        "GET" => .Get,
+        "HEAD" => .Head,
+        "POST" => .Post,
+        "PUT" => .Put,
+        "PATCH" => .Patch,
+        "DELETE" => .Delete,
+        _ => .Other { name: name.clone() },
+    }
+}
+
+fn Method.sends_body(m: Method) -> bool { m is .Post | .Put | .Patch }
+
+@derive(Eq, Show)
+pub struct Request {
+    pub method: Method = .Get
+    pub url: str
+    pub headers: Vec<(str, str)> = []
+    pub body: Vec<u8> = []
+}
+
+/// A form as a browser sends it.
+pub fn Request.form(url: str, fields: [(str, str)]) -> Request {
+    let body = std.bytes.Bytes.new()
+    for (name, value) in fields {
+        if !body.is_empty() { body.push_str("&") }
+        push_form(mut body, name)
+        body.push_str("=")
+        push_form(mut body, value)
+    }
+    Request {
+        method: .Post,
+        url: url.clone(),
+        headers: [("Content-Type", "application/x-www-form-urlencoded")],
+        body: body.into_vec(),
+    }
+}
+
+priv fn push_form(mut out: std.bytes.Bytes, text: str) {
+    for byte in std.bytes.of_str(text) {
+        if byte == 0x20 {
+            out.push_byte(0x2b)
+        } else if byte < 0x20 || byte >= 0x7f || in_bytes("\"#$$%&'+,/:;<=>?@[\\]^`{|}", byte) {
+            out.push_byte(0x25)
+            out.push_byte(std.enc.hex_digit_upper((byte >> 4).to_u64()))
+            out.push_byte(std.enc.hex_digit_upper((byte & 15).to_u64()))
+        } else {
+            out.push_byte(byte)
+        }
+    }
+}
+
+/// The status and headers of an answer.
+@derive(Eq, Show)
+pub struct Head {
+    pub status: u32
+    /// Names in lower case. A value that is not ASCII is empty. An unpacked body has no `content-length`.
+    pub headers: Vec<(str, str)>
+    /// Where it came from after redirects.
+    pub url: str
+}
+
+/// The first header of a name in lower case.
+pub fn Head.header(h: Head, name: str) -> Option<str> {
+    for (key, value) in h.headers { if key == name { return .Some(value.clone()) } }
+    .None
+}
+
+/// What took too long.
+@derive(Copy, Eq)
+pub enum Phase { Total, Connect, Head, Body }
+
+impl Show for Phase {
+    fn show(p: Self, mut s: str) {
+        s.push(match p { .Total => "global", .Connect => "connect", .Head => "receive response", .Body => "receive body" })
+    }
+}
+
+/// Why there is no answer. It prints what `ureq` would say.
+@derive(Eq)
+pub enum HttpError {
+    /// The host has no address.
+    NotFound
+    /// The connection did not come about or broke.
+    NotConnected { message: str }
+    TimedOut { phase: Phase }
+    TooManyRedirects
+    /// A redirect that would have sent the body again.
+    RedirectFailed
+    NotHttps { url: str }
+    /// Refused by `public_only`.
+    Blocked { host: str }
+    BadUrl { message: str }
+    /// The certificate or the start of TLS.
+    Tls { message: str }
+    /// The body is longer than the caller takes.
+    TooLarge { limit: u64 }
+    Other { message: str }
+}
+
+impl Show for HttpError {
+    fn show(e: Self, mut s: str) {
+        match e {
+            .NotFound => s.push("host not found"),
+            .NotConnected { message } => s.push("io: $message"),
+            .TimedOut { phase } => s.push("timeout: $phase"),
+            .TooManyRedirects => s.push("too many redirects"),
+            .RedirectFailed => s.push("redirect failed"),
+            .NotHttps { url } => s.push("configured for https only: $url"),
+            .Blocked { host } => s.push("other: $host is not on the public internet"),
+            .BadUrl { message } => s.push(message),
+            .Tls { message } => s.push("io: $message"),
+            .TooLarge { limit } => s.push("the response body is larger than request limit: $limit"),
+            .Other { message } => s.push(message),
+        }
+    }
+}
+
+/// Whether the network is to blame, not what was asked: `HostNotFound`, `ConnectionFailed`, `Io` and `Timeout` of
+/// `ureq`, where a bad certificate is `Io` too.
+pub fn HttpError.offline(e: HttpError) -> bool { e is .NotFound | .NotConnected { .. } | .TimedOut { .. } | .Tls { .. } }
+
+pub fn HttpError.error(e: HttpError) -> nz.model.Error { nz.model.Error.new("$e") }
+
+/// One answer whose body comes as it is read. Not for two threads at once.
+pub linear struct Response {
+    priv options: HttpOptions
+    priv request: Request
+    priv url: str
+    priv redirects: u32
+    priv lookup: Option<LookupHandle>
+    priv call: Option<CallHandle>
+    priv began: u64
+    priv hop_began: u64
+    priv connected: bool
+    priv sent: Option<u64>
+    priv answered: Option<u64>
+    priv head: Option<Head>
+    priv held: u64
+    priv ended: bool
+    priv error: Option<HttpError>
+}
+
+pub shareable service Http {
+    /// Starts a request without waiting for anything.
+    fn start(options: HttpOptions, request: Request) -> Response from {} fails { HttpError }
+    /// Waits at most `wait_ms` for the head of the answer. False when it is not here yet.
+    fn wait(mut r: Response, wait_ms: u64) -> bool fails { HttpError }
+    /// Once `wait` said it is here.
+    fn head(r: Response) -> Head
+    /// Adds what came of the body, waiting at most `wait_ms`: `.None` when nothing did, `.Some(0)` at the end.
+    fn read(mut r: Response, mut into: std.bytes.Bytes, wait_ms: u64) -> Option<u64> fails { HttpError }
+    /// At any time. The connection ends at once.
+    fn close(move r: Response)
+}
+
+/// Over the system's libcurl and its TLS.
+pub layer Http.Live: Http needs { Sys, Vars, std.sys.Clock } {
+    fn start(options: HttpOptions, request: Request) -> Response fails { HttpError } {
+        check_request(request)?
+        let now = std.sys.Clock.now()
+        let r = Response {
+            options: options.clone(),
+            request: request.clone(),
+            url: "",
+            redirects: 0,
+            lookup: .None,
+            call: .None,
+            began: now,
+            hop_began: now,
+            connected: false,
+            sent: .None,
+            answered: .None,
+            head: .None,
+            held: 0,
+            ended: false,
+            error: .None,
+        }
+        errdefer let_go(move r)
+        go_to(mut r, request.url)?
+        r
+    }
+    fn wait(mut r: Response, wait_ms: u64) -> bool fails { HttpError } {
+        let until = std.sys.Clock.now().saturating_add(wait_ms.saturating_mul(MS))
+        while r.head.is_none() {
+            step(mut r, until)?
+            if r.head.is_none() && std.sys.Clock.now() >= until { return false }
+        }
+        true
+    }
+    fn head(r: Response) -> Head { r.head.clone() ?? Head { status: 0, headers: [], url: r.url.clone() } }
+    fn read(mut r: Response, mut into: std.bytes.Bytes, wait_ms: u64) -> Option<u64> fails { HttpError } {
+        let until = std.sys.Clock.now().saturating_add(wait_ms.saturating_mul(MS))
+        while r.head.is_none() || (r.held == 0 && !r.ended) {
+            step(mut r, until)?
+            if (r.head.is_none() || (r.held == 0 && !r.ended)) && std.sys.Clock.now() >= until { return .None }
+        }
+        if r.held > 0 { return .Some(take(mut r, mut into)) }
+        if r.error is .Some(e) { fail e.clone() }
+        .Some(0)
+    }
+    fn close(move r: Response) { let_go(move r) }
+}
+
+priv const MS: u64 = 1_000_000
+
+/// How often what may stop a request is asked.
+priv const STOP_MS: u64 = 100
+
+/// The answer once its head is here, whatever its status, or `.None` as soon as `stopped` says so.
+pub fn open_unless(options: HttpOptions, request: Request, stopped: () -> bool) -> Option<Response> from {} needs { Http } fails { HttpError } {
+    if stopped() { return .None }
+    let r = Http.start(options, request)?
+    errdefer Http.close(move r)
+    while !Http.wait(mut r, STOP_MS)? {
+        if stopped() {
+            Http.close(move r)
+            return .None
+        }
+    }
+    .Some(move r)
+}
+
+/// The answer once its head is here, whatever its status.
+pub fn open(options: HttpOptions, request: Request) -> Response from {} needs { Http } fails { HttpError } {
+    let r = Http.start(options, request)?
+    errdefer Http.close(move r)
+    while !Http.wait(mut r, WAIT_MS)? { }
+    r
+}
+
+priv const WAIT_MS: u64 = 60_000
+
+/// The rest of the body, at most `limit` bytes, or `.None` as soon as `stopped` says so.
+pub fn read_unless(mut r: Response, limit: u64, stopped: () -> bool) -> Option<Vec<u8>> needs { Http } fails { HttpError } {
+    let body = std.bytes.Bytes.new()
+    loop {
+        if stopped() { break .None }
+        let came = Http.read(mut r, mut body, STOP_MS)?
+        if body.len() > limit { fail .TooLarge { limit } }
+        if came is .Some(0) { break .Some(body.into_vec()) }
+        continue()
+    }
+}
+
+/// The rest of the body, at most `limit` bytes.
+pub fn read_all(mut r: Response, limit: u64) -> Vec<u8> needs { Http } fails { HttpError } {
+    read_unless(mut r, limit, { => false })? ?? []
+}
+
+/// An answer with its whole body.
+@derive(Eq, Show)
+pub struct Answer {
+    pub head: Head
+    pub body: Vec<u8>
+}
+
+/// Makes a request and reads the whole answer, whatever its status, with a body of at most `limit` bytes.
+pub fn send(options: HttpOptions, request: Request, limit: u64) -> Answer needs { Http } fails { HttpError } {
+    let r = open(options, request)?
+    defer Http.close(move r)
+    let body = read_all(mut r, limit)?
+    Answer { head: Http.head(r), body }
+}
+
+priv fn let_go(move r: Response) needs { Sys } {
+    let Response { lookup, call, .. } = move r
+    if lookup is .Some(l) { let _ = bytes_of(Sys.lookup_close(l)) }
+    if call is .Some(c) { let _ = Sys.http_close(c) }
+}
+
+/// Goes on by one step, waiting until `until` or the end of a limit for the network.
+priv fn step(mut r: Response, until: u64) needs { Sys, Vars, std.sys.Clock } fails { HttpError } {
+    let now = std.sys.Clock.now()
+    let end = until
+    for (limit_ms, from, phase) in limits(r) {
+        if limit_ms == 0 { continue }
+        let at = from.saturating_add(limit_ms.saturating_mul(MS))
+        if now >= at { fail .TimedOut { phase } }
+        end = std.num.min(end, at)
+    }
+    let wait_ms = std.num.min(end.saturating_sub(now).saturating_add(MS - 1) / MS, WAIT_MS).to_i32()
+    if r.lookup is .Some(l) {
+        let result = Sys.lookup_wait(l, wait_ms)
+        if result == std.i32.MIN { return }
+        r.lookup = .None
+        let found = text_of(Sys.lookup_close(l)) ?? ""
+        if result != 0 || found.is_empty() { fail .NotFound }
+        connect_public(mut r, found.lines())?
+        return
+    }
+    let .Some(call) = r.call else { return }
+    let state = CallState { sent: 0, held: 0, connected: 0, headed: 0, done: 0, result: 0, os_error: 0, status: 0 }
+    Sys.http_step(call, wait_ms, mut state)
+    let now = std.sys.Clock.now()
+    r.connected = state.connected != 0
+    if r.sent.is_none() && r.connected && state.sent >= r.request.body.len() { r.sent = .Some(now) }
+    r.held = state.held
+    if state.done != 0 {
+        r.ended = true
+        if state.result != 0 { r.error = .Some(call_error(call, state)) }
+    }
+    if r.head.is_some() { return }
+    if state.headed != 0 {
+        r.answered = .Some(now)
+        let head = head_of(text_of(Sys.http_head(call)) ?? "", state.status.to_u32(), r.url)
+        if r.options.max_redirects > 0 && head.status / 100 == 3 && head.status != 304 {
+            follow(mut r, head)?
+        } else {
+            r.head = .Some(move head)
+        }
+    } else if r.ended {
+        fail r.error.clone() ?? .NotConnected { message: "Peer disconnected" }
+    }
+}
+
+/// The limits that count now, from when.
+priv fn limits(r: Response) -> [(u64, u64, Phase); 2] {
+    let current = if r.answered is .Some(at) {
+        (r.options.body_ms, at, Phase.Body)
+    } else if r.sent is .Some(at) {
+        (r.options.head_ms, at, Phase.Head)
+    } else {
+        (if r.lookup.is_none() && r.connected { 0 } else { r.options.connect_ms }, r.hop_began, Phase.Connect)
+    }
+    [(r.options.total_ms, r.began, Phase.Total), current]
+}
+
+priv fn take(mut r: Response, mut into: std.bytes.Bytes) -> u64 needs { Sys } {
+    let .Some(call) = r.call else { return 0 }
+    let part = Vec.filled<u8>(std.num.min(r.held, 1 << 20), 0)
+    let len = part.len()
+    let n = Sys.http_take(call, mut part.slice_mut(0, len))
+    into.push_bytes(part.view_of()[0..n])
+    r.held = r.held - n
+    n
+}
+
+/// Turns to `url`, the first address or that of a redirect.
+priv fn go_to(mut r: Response, url: str) needs { Sys, Vars, std.sys.Clock } fails { HttpError } {
+    r.url = url[0..url.find("#") ?? url.len()].clone()
+    r.hop_began = std.sys.Clock.now()
+    r.connected = false
+    r.sent = .None
+    r.answered = .None
+    r.held = 0
+    r.ended = false
+    r.error = .None
+    if !visible(r.url) { fail .BadUrl { message: "http: invalid uri character" } }
+    let .Some(scheme) = url_part("", r.url, 1) else { fail .BadUrl { message: "bad uri: ${r.url} is not a full address" } }
+    if r.options.https_only && scheme != "https" { fail .NotHttps { url: r.url.clone() } }
+    if scheme != "https" && scheme != "http" { fail .BadUrl { message: "bad uri: unknown scheme: $scheme" } }
+    let host = url_part("", r.url, 2) ?? ""
+    if host.is_empty() { fail .BadUrl { message: "bad uri: ${r.url} is missing host" } }
+    if !r.options.public_only || "$host:${url_part("", r.url, 3) ?? ""}" == r.options.allowed {
+        let pins = std.text.join(r.options.pins, "\n")
+        let proxy = if r.options.proxy && !r.options.public_only { proxy_for(host, { name => Vars.var(name) }) } else { "" }
+        connect(mut r, pins, proxy)?
+        return
+    }
+    let bare = host.replace("[", "").replace("]", "")
+    let literal = try std.sys.IpAddr.parse(bare)
+    if literal.is_ok() {
+        connect_public(mut r, [bare])?
+        return
+    }
+    let lookup = provide { std.mem.Arena } { Sys.lookup_start(c_str(host)?) }
+    if lookup.is_none() { fail .Other { message: "the host could not be looked up" } }
+    r.lookup = lookup
+}
+
+/// Connects to a host once all its addresses turn out to be on the public internet, and only to these.
+priv fn connect_public(mut r: Response, addresses: Vec<str>) needs { Sys } fails { HttpError } {
+    let host = (url_part("", r.url, 2) ?? "").replace("[", "").replace("]", "")
+    for address in addresses {
+        let ip = try std.sys.IpAddr.parse(address)
+        if !(ip is .Ok(a) && public(a)) { fail .Blocked { host } }
+    }
+    if url_part("", r.url, 1) != .Some("https") { fail .NotHttps { url: r.url.clone() } }
+    let literal = addresses.len() == 1 && addresses[0] == host
+    let pin = if literal { "" } else { "$host:${url_part("", r.url, 3) ?? "443"}:${std.text.join(addresses, ",")}" }
+    connect(mut r, pin, "")?
+}
+
+priv fn connect(mut r: Response, pins: str, proxy: str) needs { Sys } fails { HttpError } {
+    let form = if r.request.method is .Head {
+        0i32
+    } else if r.request.method.sends_body() || !r.request.body.is_empty() {
+        2
+    } else {
+        1
+    }
+    let headers = header_lines(r.request.headers, r.options.user_agent, form == 2)
+    let call = provide { std.mem.Arena } {
+        Sys.http_open(
+            c_str(r.request.method.name())?,
+            c_str(r.url)?,
+            c_str(headers)?,
+            c_str(pins)?,
+            c_str(proxy)?,
+            r.request.body.view_of(),
+            form,
+        )
+    }
+    if call.is_none() { fail .Other { message: "libcurl could not start" } }
+    r.call = call
+}
+
+/// Leaves what sent `head` for where it points, as a browser and `ureq` do.
+priv fn follow(mut r: Response, head: Head) needs { Sys, Vars, std.sys.Clock } fails { HttpError } {
+    if r.redirects >= r.options.max_redirects { fail .TooManyRedirects }
+    r.redirects = r.redirects + 1
+    let .Some(location) = head.header("location") else { fail .Other { message: "protocol: missing a location header" } }
+    if head.status == 307 || head.status == 308 {
+        if r.request.method.sends_body() || r.request.method is .Delete { fail .RedirectFailed }
+    } else if !(r.request.method is .Get | .Head) {
+        r.request.method = .Get
+    }
+    if !r.request.method.sends_body() { r.request.body = [] }
+    r.request.headers.retain { h => !(h.0.lower() is "authorization" | "cookie" | "content-length") }
+    let url = url_part(r.url, location, 0) ?? ""
+    if !visible(location) || url.is_empty() { fail .Other { message: "protocol: location header is malformed: $location" } }
+    if r.call is .Some(c) { let _ = Sys.http_close(c) }
+    r.call = .None
+    go_to(mut r, url)?
+}
+
+priv fn c_str(text: str) -> std.ffi.CStr needs { std.mem.Arena } fails { HttpError } {
+    std.ffi.CStr.from_str(text) catch { std.Malformed { .. } => fail .Other { message: "http: a NUL in the request" } }
+}
+
+/// A part of where `relative` leads from `base`: 0 all of it, 1 the scheme, 2 the host, 3 the port. By the parser that
+/// also makes the connection, so a check and the connection never read an address differently.
+fn url_part(base: str, relative: str, which: i32) -> Option<str> needs { Sys } {
+    provide { std.mem.Arena } {
+        let from = std.ffi.CStr.from_str(base) catch { std.Malformed { .. } => return .None }
+        let to = std.ffi.CStr.from_str(relative) catch { std.Malformed { .. } => return .None }
+        text_of(Sys.http_url(from, to, which))
+    }
+}
+
+/// Whether text is printable ASCII without spaces.
+priv fn visible(text: str) -> bool {
+    for byte in std.bytes.of_str(text) { if byte <= 0x20 || byte >= 0x7f { return false } }
+    true
+}
+
+priv fn in_bytes(set: str, byte: u8) -> bool {
+    for one in std.bytes.of_str(set) { if one == byte { return true } }
+    false
+}
+
+priv fn token(text: str) -> bool {
+    if text.is_empty() { return false }
+    for byte in std.bytes.of_str(text) {
+        if byte <= 0x20 || byte >= 0x7f || in_bytes("\"(),/:;<=>?@[\\]{}", byte) { return false }
+    }
+    true
+}
+
+/// Nothing in a request may end a line of its head early.
+priv fn check_request(request: Request) fails { HttpError } {
+    if !token(request.method.name()) || request.method.name() == "CONNECT" { fail .Other { message: "http: invalid HTTP method" } }
+    if request.method is .Head && !request.body.is_empty() { fail .Other { message: "protocol: body not allowed by method" } }
+    for (name, value) in request.headers {
+        if !token(name) { fail .Other { message: "http: invalid HTTP header name" } }
+        for byte in std.bytes.of_str(value) {
+            if (byte < 0x20 && byte != 9) || byte == 0x7f { fail .Other { message: "http: failed to parse header value" } }
+        }
+    }
+}
+
+/// The headers as libcurl takes them: `name:` leaves out one it would add by itself, `name;` sends an empty one.
+priv fn header_lines(headers: Vec<(str, str)>, user_agent: str, body: bool) -> str {
+    let lines: Vec<str> = []
+    let given: Vec<str> = []
+    for (name, value) in headers {
+        given.push(name.lower())
+        lines.push(if value.trim().is_empty() { "$name;" } else { "$name: $value" })
+    }
+    if !given.contains("expect") { lines.push("Expect:") }
+    if body && !given.contains("content-type") { lines.push("Content-Type:") }
+    if !user_agent.is_empty() && !given.contains("user-agent") { lines.push("User-Agent: $user_agent") }
+    std.text.join(lines, "\n")
+}
+
+priv fn head_of(text: str, status: u32, url: str) -> Head {
+    let headers: Vec<(str, str)> = []
+    let packed = false
+    let first = true
+    for line in text.lines() {
+        if first { first = false; continue }
+        let colon = line.find(":") ?? 0
+        if colon == 0 { continue }
+        let (name, value) = (line[0..colon].trim().lower(), line[colon + 1..line.len()].trim())
+        if name == "content-encoding" && value.lower() is "gzip" | "x-gzip" { packed = true }
+        headers.push((name, if ascii(value) { value } else { "" }))
+    }
+    if packed { headers.retain { h => h.0 != "content-encoding" && h.0 != "content-length" } }
+    Head { status, headers, url: url.clone() }
+}
+
+priv fn ascii(text: str) -> bool {
+    for byte in std.bytes.of_str(text) { if (byte < 0x20 && byte != 9) || byte >= 0x7f { return false } }
+    true
+}
+
+/// What went wrong in the words of the system, or of libcurl where the system said nothing.
+priv fn call_error(call: CallHandle, state: CallState) -> HttpError needs { Sys } {
+    let said = text_of(Sys.http_error(call)) ?? "error ${state.result}"
+    let os = if state.os_error == 0 { "" } else { text_of(Sys.http_os_message(state.os_error)) ?? "" }
+    let broken = if os.is_empty() { said.clone() } else { "$os (os error ${state.os_error})" }
+    match state.result {
+        3 => .BadUrl { message: "bad uri: $said" },
+        6 => .NotFound,
+        5 | 7 | 55 | 56 => .NotConnected { message: broken },
+        18 | 52 => .NotConnected { message: "Peer disconnected" },
+        28 => .TimedOut { phase: .Connect },
+        35 | 51 | 53 | 54 | 58 | 59 | 60 | 66 | 77 | 80 | 82 | 83 | 90 | 91 => .Tls { message: said },
+        61 => .Other { message: "gzip decompression failed: $said" },
+        _ => .Other { message: "protocol: $said" },
+    }
+}
+
+/// The proxy for a host as `ureq` picks it from the environment, or nothing.
+fn proxy_for(host: str, var: str -> Option<str>) -> str {
+    for name in ["NO_PROXY", "no_proxy"] {
+        if var(name) is .Some(list) {
+            for entry in list.split(",") { if spared(entry.trim().lower(), host.lower()) { return "" } }
+            break
+        }
+    }
+    for name in ["ALL_PROXY", "all_proxy", "HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"] {
+        let value = var(name) ?? ""
+        if !visible(value) || value.is_empty() { continue }
+        let at = value.find("://") ?? 0
+        let (scheme, rest) = if at == 0 {
+            ("http", value.clone())
+        } else {
+            (value[0..at].lower(), value[at + 3..value.len()].clone())
+        }
+        if rest.is_empty() || rest.starts_with("/") { continue }
+        match scheme {
+            "http" | "https" | "socks4" | "socks4a" | "socks5" | "socks5h" => return "$scheme://$rest",
+            "socks" => return "socks5://$rest",
+            _ => { }
+        }
+    }
+    ""
+}
+
+/// Whether an entry of `NO_PROXY` names the host.
+priv fn spared(entry: str, host: str) -> bool {
+    if entry == "*" { return true }
+    if entry.starts_with("*") { return host.ends_with(entry[1..entry.len()]) }
+    if entry.starts_with(".") { return host.ends_with(entry) }
+    if entry.ends_with("*") { return host.starts_with(entry[0..entry.len() - 1]) }
+    if entry.ends_with(".") { return host.starts_with(entry) }
+    entry == host
+}
+
+/// Whether an address is on the public internet, and not this computer, a private network or one kept for documentation
+/// and tests, also inside an address of IPv6.
+pub fn public(ip: std.sys.IpAddr) -> bool {
+    match ip {
+        .V4(v4) => public_v4(v4.bits()),
+        .V6(v6) => {
+            let o = v6.octets()
+            let s: [u32; 8] = [0; 8]
+            for i in 0..8 { s[i] = (o[i * 2].to_u32() << 8) | o[i * 2 + 1].to_u32() }
+            let start = s[0] | s[1] | s[2] | s[3] | s[4]
+            if start == 0 && s[5] == 0xffff { return public_v4((s[6] << 16) | s[7]) }
+            if s[0] == 0x64 && s[1] == 0xff9b && (s[2] | s[3] | s[4] | s[5]) == 0 { return public_v4((s[6] << 16) | s[7]) }
+            if s[0] == 0x2002 { return public_v4((s[1] << 16) | s[2]) }
+            s[0] & 0xe000 == 0x2000 && !(s[0] == 0x2001 && (s[1] == 0xdb8 || s[1] == 0))
+        }
+    }
+}
+
+priv fn public_v4(ip: u32) -> bool {
+    let (a, b, c) = (ip >> 24, (ip >> 16) & 0xff, (ip >> 8) & 0xff)
+    let private = a == 10 || (a == 172 && b & 0xf0 == 16) || (a == 192 && b == 168)
+    let documentation = (a == 192 && b == 0 && c == 2) || (a == 198 && b == 51 && c == 100) || (a == 203 && b == 0 && c == 113)
+    let shared = a == 100 && b & 0xc0 == 64
+    let kept = (a == 192 && b == 0 && c == 0) || (a == 198 && b & 0xfe == 18)
+    !(a == 0 || a == 127 || a >= 224 || (a == 169 && b == 254) || private || documentation || shared || kept)
+}

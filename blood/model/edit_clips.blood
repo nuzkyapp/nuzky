@@ -1,0 +1,219 @@
+namespace nz.model.edit
+
+priv const IMAGE_DURATION_US: i64 = 3_000_000
+priv const PIP_SIZE: f32 = 0.45
+priv const STICKER_SIZE: f32 = 0.3
+priv const PIP_MARGIN: f32 = 0.04
+priv const PIP_RADIUS: f32 = 0.15
+priv const PIP_SHADOW: f32 = 0.5
+
+priv fn bad(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+priv fn track_kind_for(asset: nz.model.Asset) -> nz.model.TrackKind { if asset.kind is .Audio { .Audio } else { .Video } }
+
+priv fn min_duration(p: nz.model.Project) -> i64 { p.frame_duration_us().ceil().to_i64() }
+
+/// Music and sound files keep playing across cuts of the main track; everything else follows them.
+pub fn stays_in_place(track: nz.model.Track) -> bool { track.keep_in_place && track.kind is .Audio }
+
+/// A new clip's media: the whole file, or the part the user chose, at full volume and speed.
+pub fn media(asset: nz.model.Asset, move transform: nz.model.Transform, move shape: Option<nz.model.Shape>) -> nz.model.ClipContent {
+    nz.model.ClipContent.Media(nz.model.MediaClip {
+        asset_id: asset.id.clone(),
+        source_in_us: source_span(asset).0,
+        transform,
+        ramp: [],
+        adjust: std.Default.default(),
+        shape,
+        mono: .Off,
+        voice_effect: std.Default.default(),
+        equalizer: std.Default.default(),
+        room: std.Default.default(),
+        background: .None,
+        stabilize: .None,
+        log: .None,
+        lut: .None,
+        chroma_key: .None,
+        cutout: .None,
+        stem: .Full,
+    })
+}
+
+priv fn picture_in_picture(canvas: nz.model.Canvas, asset: nz.model.Asset) -> nz.model.Transform {
+    let (cw, ch) = (canvas.width.to_f32(), canvas.height.to_f32())
+    let fit = std.f32.min(cw / asset.width.to_f32(), ch / asset.height.to_f32())
+    let (w, h) = (asset.width.to_f32() * fit, asset.height.to_f32() * fit)
+    let scale = PIP_SIZE * std.f32.min(cw, ch) / std.f32.max(w, h)
+    let margin = PIP_MARGIN * std.f32.min(cw, ch)
+    let (right, top) = match canvas.safe_area() { .Some(area) => (area.right, area.top), .None => (cw - margin, margin) }
+    nz.model.Transform {
+        x: (right - w * scale / 2.0) / cw - 0.5,
+        y: (top + h * scale / 2.0) / ch - 0.5,
+        scale,
+        ..std.Default.default<nz.model.Transform>()
+    }
+}
+
+priv fn is_pip_window(shape: Option<nz.model.Shape>) -> bool {
+    shape is .Some(s) && s.radius == PIP_RADIUS && s.shadow == PIP_SHADOW
+}
+
+priv fn pip_shape(move shape: Option<nz.model.Shape>, window: bool) -> Option<nz.model.Shape> {
+    let plain = nz.model.Shape { radius: 0.0, border_width: 0.0, border_color: "#ffffff", shadow: 0.0 }
+    let shaped = shape ?? plain.clone()
+    shaped.radius = if window { PIP_RADIUS } else { 0.0 }
+    shaped.shadow = if window { PIP_SHADOW } else { 0.0 }
+    if shaped == plain { .None } else { .Some(shaped) }
+}
+
+priv fn overlay_transform(canvas: nz.model.Canvas, asset: nz.model.Asset) -> nz.model.Transform {
+    let transform: nz.model.Transform = std.Default.default()
+    if asset.width < canvas.width || asset.height < canvas.height { return transform }
+    let sx = canvas.width.to_f32() / asset.width.to_f32()
+    let sy = canvas.height.to_f32() / asset.height.to_f32()
+    transform.scale = (std.f32.max(sx, sy) / std.f32.min(sx, sy) * 1000.0).round() / 1000.0
+    transform
+}
+
+@overflow(wrap)
+priv fn source_span(asset: nz.model.Asset) -> (i64, i64) {
+    if asset.part is .Some(part) && !(asset.kind is .Image) { return (part.start_us, part.end_us - part.start_us) }
+    (0, asset.duration_us)
+}
+
+priv fn fitted(clip: nz.model.Clip, animation: nz.model.Animation, min: i64) -> nz.model.Animation {
+    let shortest = std.num.min(min, clip.duration_us)
+    nz.model.Animation { duration_us: std.num.clamp(animation.duration_us, shortest, clip.duration_us), ..animation }
+}
+
+priv fn moving(
+    move clip: nz.model.Clip,
+    anim_in: Option<nz.model.Animation>,
+    anim_out: Option<nz.model.Animation>,
+    min: i64,
+) -> nz.model.Clip {
+    let entry: Option<nz.model.Animation> = if anim_in is .Some(a) { .Some(fitted(clip, a, min)) } else { .None }
+    let exit: Option<nz.model.Animation> = if anim_out is .Some(a) { .Some(fitted(clip, a, min)) } else { .None }
+    clip.anim_in = entry
+    clip.anim_out = exit
+    clip
+}
+
+@overflow(wrap)
+priv fn overlay_duration(asset: nz.model.Asset, duration_us: Option<i64>, min: i64) -> i64 {
+    if asset.kind is .Image { return std.num.max(duration_us ?? IMAGE_DURATION_US, min) }
+    let (source_in, length) = source_span(asset)
+    std.num.clamp(duration_us ?? length, min, std.num.max(asset.duration_us - source_in, min))
+}
+
+priv fn clamp_timing(mut track: nz.model.Track) {
+    let previous: Option<i64> = .None
+    let main = track.id == MAIN_TRACK
+    for clip in mut track.clips {
+        let half = std.num.max(clip.duration_us, 0) / 2
+        if clip.content is .Media(m) && (m.fade_in_us != 0 || m.fade_out_us != 0) {
+            let _ = clip.edit_media { mut m => {
+                m.fade_in_us = std.num.clamp(m.fade_in_us, 0, half)
+                m.fade_out_us = std.num.clamp(m.fade_out_us, 0, half)
+            } }
+        }
+        if main && previous is .Some(before) && clip.transition_in is .Some(transition) {
+            let most = std.num.min(std.num.min(MAX_TRANSITION_US, before), clip.duration_us)
+            clip.transition_in = .Some(nz.model.Transition { duration_us: std.num.min(transition.duration_us, most), ..transition.clone() })
+        }
+        previous = .Some(clip.duration_us)
+    }
+}
+
+priv fn follow(base: nz.model.Transform, key: nz.model.Transform, to: nz.model.Transform) -> nz.model.Transform {
+    let zoom: f32 = if base.scale > 0.0 { key.scale / base.scale } else { 1.0 }
+    nz.model.Transform {
+        x: to.x + key.x - base.x + (zoom - 1.0) * (to.x - base.x),
+        y: to.y + key.y - base.y + (zoom - 1.0) * (to.y - base.y),
+        scale: to.scale * zoom,
+        rotation: to.rotation + key.rotation - base.rotation,
+        opacity: std.f32.clamp(to.opacity + key.opacity - base.opacity, 0.0, 1.0),
+        crop: key.crop,
+        masks: key.masks.clone(),
+    }
+}
+
+priv fn scale_pixels(mut clip: nz.model.Clip, k: f32, canvas: nz.model.Canvas) {
+    if k == 1.0 { return }
+    let _ = clip.edit_text { mut t => t.style.scale_pixels(k) }
+    let _ = clip.edit_shape { mut s => {
+        s.style.scale_pixels(k)
+        s.style = s.style.bounded(s.kind, canvas)
+    } }
+    if clip.content is .Media(m) && m.shape is .Some(_) {
+        let _ = clip.edit_media { mut m => {
+            if m.shape is .Some(shape) { m.shape = .Some(nz.model.Shape { border_width: shape.border_width * k, ..shape.clone() }) }
+        } }
+    }
+}
+
+priv fn scale_from(mut clip: nz.model.Clip, unit: Option<f32>, canvas: nz.model.Canvas) fails { nz.model.Error } {
+    let .Some(from) = unit else { return }
+    if !(from.is_finite() && from > 0.0) { fail bad("The unit of the copied clips' canvas is above 0") }
+    scale_pixels(mut clip, canvas.unit() / from, canvas)
+}
+
+priv fn canvas_size(width: Option<u32>, height: Option<u32>) -> Option<(u32, u32)> fails { nz.model.Error } {
+    match (width, height) {
+        (.Some(w), .Some(h)) => .Some((w, h))
+        (.None, .None) => .None
+        _ => fail bad("Give both the width and the height of the timeline, or neither")
+    }
+}
+
+priv fn share(value: f32) -> f32 { if value.is_finite() { value.clamp(0.0, 1.0) } else { 0.5 } }
+
+priv fn bounded_key(key: nz.model.ChromaKey) -> nz.model.ChromaKey {
+    match key {
+        .None => .None
+        .Color { color, strength, softness, spill } => nz.model.ChromaKey.Color {
+            color: color.clone(), strength: share(strength), softness: share(softness), spill: share(spill),
+        }
+    }
+}
+
+priv fn bounded_lut(lut: nz.model.Lut) -> nz.model.Lut {
+    match lut {
+        .File { id, name, strength } => nz.model.Lut.File { id: id.clone(), name: name.clone(), strength: strength.clamp(0.0, 1.0) }
+        .None => .None
+    }
+}
+
+@overflow(wrap)
+priv fn shift_content(mut clip: nz.model.Clip, by: i64) {
+    for k in mut clip.keyframes { k.t_us -= by }
+    let _ = clip.edit_text { mut t => {
+        for word in mut t.words {
+            word.start_us = less(word.start_us, by)
+            word.end_us = less(word.end_us, by)
+        }
+    } }
+}
+
+priv fn one_keyframe_a_moment(mut clip: nz.model.Clip) {
+    clip.keyframes.dedup_by { (a: nz.model.Keyframe, b: nz.model.Keyframe) -> bool => a.t_us == b.t_us }
+}
+
+@overflow(wrap)
+priv fn less(a: i64, b: i64) -> i64 {
+    let d = a - b
+    if b > 0 && d > a { return std.i64.MIN }
+    if b < 0 && d < a { return std.i64.MAX }
+    d
+}
+
+@overflow(wrap)
+priv fn says_the_same(x: nz.model.Clip, y: nz.model.Clip) -> bool {
+    let .Media(m) = x.content else { return false }
+    let .Media(n) = y.content else { return false }
+    let (a, c) = (m.source_in_us, n.source_in_us)
+    let b = a + (x.duration_us.to_f64() * m.speed.to_f64()).to_i64()
+    let d = c + (y.duration_us.to_f64() * n.speed.to_f64()).to_i64()
+    let (inner, outer) = ((c + d) / 2, (a + b) / 2)
+    m.stem == n.stem && ((a <= inner && inner < b) || (c <= outer && outer < d))
+}

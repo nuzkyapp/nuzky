@@ -1,0 +1,578 @@
+/// What the project says of the stretches an export was measured to be black, frozen or silent in.
+namespace nz.engine.check
+
+/// A source frame counts as black with this share of black cells. Less than the export needs, since a clip can be cropped
+/// or zoomed into the dark part of its frame.
+priv const SOURCE_BLACK_SHARE: f32 = 0.9
+/// A source still shows one picture with its frames this close to the first: a moving picture held in the export differs by
+/// more, while camera noise and the encoding of a still scene stay under it.
+priv const SOURCE_STILL_DIFFERENCE: f32 = 0.006
+/// Sound in a source this quiet or quieter, after the clip's volume, is a pause or room tone that Clean voice, Reduce echo
+/// or a low volume can bring under the silence: speech and music are louder.
+priv const QUIET_SOURCE_DB: f64 = -45.0
+/// How often a source's picture is compared while it is decoded.
+priv const LOOK_EVERY_US: i64 = 100_000
+/// Ranges of source files decoded to explain the findings of one export, so a long video with many still shots keeps the
+/// check short. Sound decodes far faster than pictures, and a recording with its pauses edited to digital silence has many.
+priv const MAX_PICTURE_LOOKUPS: u64 = 8
+priv const MAX_SOUND_LOOKUPS: u64 = 32
+/// Findings listed; the count of the rest is given.
+priv const MAX_FINDINGS: u64 = 20
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Kind { Black, Frozen, Silent }
+
+priv fn Kind.order(k: Kind) -> u8 { match k { .Black => 0, .Frozen => 1, .Silent => 2 } }
+
+/// A stretch of the export the project does not explain as intended.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Finding {
+    pub kind: Kind
+    pub start_us: i64
+    pub end_us: i64
+    /// What the project shows or plays there, or `.None` when nothing in it explains the stretch.
+    pub cause: Option<str>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Review {
+    /// In timeline order, at most 20.
+    pub findings: Vec<Finding>
+    pub more_findings: u64
+    /// Stretches left out because the project makes them so on purpose, by reason.
+    pub explained: nz.serde.Sorted<u64>
+    /// Frames to look at in the file, at most `LOOK_PAGE` a page: the first and last frame of each finding and the last frame
+    /// before and the first after the cuts of video tracks, all of them up to 16. Of more cuts, first the findings with the
+    /// cuts most likely to look wrong, then some of the rest.
+    pub frame_time_us: Vec<Vec<i64>>
+    @nz.serde.Serde(skip: true)
+    pub left_out: Option<LeftOut>
+}
+
+/// Why a time of a stretch looks the way it does.
+@derive(Eq)
+priv enum Why {
+    /// The project makes it so on purpose.
+    Intended(str)
+    /// The project shows or plays this there.
+    Shows(str)
+    /// Clips play there as usual; their files tell whether they look or sound the same.
+    Plays(Vec<str>)
+}
+
+priv fn stopped() -> nz.engine.Error { nz.engine.Error.new("CANCELLED: the check was stopped") }
+
+/// A stretch of the timeline and what the project says of it.
+priv struct Piece { kind: Kind, start: i64, end: i64, why: Why }
+
+/// Explains the stretches `measured` found in an export of `project`. Decodes a limited number of ranges of the project's
+/// original files, never its caches, so a broken cache comes out as a finding without a cause. `cancelled` is checked on
+/// every decoded frame.
+pub fn review(project: nz.model.Project, measured: Measured, cancelled: () -> bool, progress: (f32) -> ()) -> Review needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let (fps, start) = (measured.fps, measured.start_us)
+    let pieces = explained(project, measured, cancelled)?
+    let looked_up = longest(pieces)
+    let intended = nz.serde.Sorted.new<u64>()
+    let found: Vec<Finding> = []
+    let looked: u64 = 0
+    let last: Option<(Kind, str, i64)> = .None
+    for index in 0..pieces.len() {
+        if cancelled() { fail stopped() }
+        let piece = pieces[index]
+        let why = match piece.why {
+            .Plays(clips) => if looked_up.contains(index) {
+                looked += 1
+                let seen = look(project, piece.kind, (piece.start, piece.end), fps, clips, cancelled)?
+                progress(looked.to_f32() / std.num.max(looked_up.len(), 1).to_f32())
+                seen
+            } else {
+                Why.Shows("unchecked")
+            }
+            .Shows(cause) => if measured.transparent && (cause == "uncovered" || cause == "transparent") { Why.Intended("transparent_background") } else { Why.Shows(cause.clone()) }
+            .Intended(reason) => Why.Intended(reason.clone())
+        }
+        match why {
+            .Intended(reason) => {
+                // A transition or animation split at a cut is still one.
+                let goes_on = last is .Some(before) && before.0 == piece.kind && before.1 == reason && before.2 == piece.start
+                if !goes_on {
+                    let before = if intended.get(reason) is .Some(n) { n } else { 0u64 }
+                    intended.insert(reason.clone(), before + 1)
+                }
+                last = .Some((piece.kind, reason.clone(), piece.end))
+            }
+            .Shows(cause) => found.push(Finding { kind: piece.kind, start_us: piece.start, end_us: piece.end, cause: .Some(cause.clone()) })
+            .Plays(_) => found.push(Finding { kind: piece.kind, start_us: piece.start, end_us: piece.end, cause: .None })
+        }
+    }
+    found.sort_by() { a, b => if a.start_us == b.start_us { a.kind.order().cmp(b.kind.order()) } else { a.start_us.cmp(b.start_us) } }
+    let more_findings = found.len().saturating_sub(MAX_FINDINGS)
+    found.truncate(MAX_FINDINGS)
+    let (frame_time_us, left_out) = look_times(project, measured, found)
+    for finding in mut found {
+        finding.start_us = std.num.max(finding.start_us - start, 0)
+        finding.end_us -= start
+    }
+    progress(1.0)
+    Review { findings: found, more_findings, explained: intended, frame_time_us, left_out }
+}
+
+/// Every measured stretch in timeline time, split where the reason for it changes.
+priv fn explained(project: nz.model.Project, measured: Measured, cancelled: () -> bool) -> Vec<Piece> fails { nz.engine.Error } {
+    let (fps, start, end) = (measured.fps, measured.start_us, measured.start_us + measured.duration_us)
+    let (first_frame, first_sample) = (nz.engine.export.frame_count(start, fps), nz.engine.audio.us_to_samples(start))
+    let cuts = cut_times(project)
+    let pieces: Vec<Piece> = []
+    for run in measured.black { split_frames(mut pieces, .Black, run, first_frame, fps, end, cuts, cancelled, { t => black_at(project, nz.engine.render.settled(project, t)) })? }
+    let block_us = nz.engine.audio.samples_to_us(BLOCK.to_i64())
+    for run in measured.silent {
+        let from_ = nz.engine.audio.samples_to_us(first_sample + run.0)
+        let to = std.num.min(nz.engine.audio.samples_to_us(first_sample + run.1), end)
+        let times: Vec<i64> = []
+        let t = from_
+        while t < to {
+            times.push(t)
+            t += block_us
+        }
+        split(mut pieces, .Silent, (from_, to), times, cuts, cancelled, { t => silent_at(project, t) })?
+    }
+    for run in without(measured.frozen, measured.black) {
+        split_frames(mut pieces, .Frozen, run, first_frame, fps, end, cuts, cancelled, { t => frozen_at(project, nz.engine.render.settled(project, t)) })?
+    }
+    pieces
+}
+
+priv fn split_frames(
+    mut pieces: Vec<Piece>, kind: Kind, run: (u64, u64), first_frame: u64, fps: u32, end: i64, cuts: [i64], cancelled: () -> bool, why: (i64) -> Why,
+) fails { nz.engine.Error } {
+    let times = [nz.engine.export.frame_time_us(first_frame + i, fps) for i in run.0..run.1]
+    let range = (std.num.min(nz.engine.export.frame_time_us(first_frame + run.0, fps), end), std.num.min(nz.engine.export.frame_time_us(first_frame + run.1, fps), end))
+    split(mut pieces, kind, range, times, cuts, cancelled, why)?
+}
+
+/// Splits `range` where a cut passes or the reason changes; `times` are the times measured in it. A piece that goes on where
+/// the last of its kind ended for the same reason joins it: runs of one picture can follow each other within a clip, and a
+/// file is looked at once for them.
+priv fn split(mut pieces: Vec<Piece>, kind: Kind, range: (i64, i64), times: [i64], cuts: [i64], cancelled: () -> bool, why: (i64) -> Why) fails { nz.engine.Error } {
+    let made: Vec<Piece> = []
+    let segment: u64 = 0
+    for t in times {
+        if cancelled() { fail stopped() }
+        let (here, now) = (cuts_before(cuts, t), why(t))
+        let n = made.len()
+        if n > 0 {
+            made[n - 1].end = t
+            if segment == here && made[n - 1].why == now { continue }
+        }
+        made.push(Piece { kind, start: if n == 0 { range.0 } else { t }, end: t, why: now })
+        segment = here
+    }
+    if made.len() > 0 { made[made.len() - 1].end = range.1 }
+    for piece in move made {
+        if piece.start >= piece.end { continue }
+        let n = pieces.len()
+        if n > 0 && pieces[n - 1].kind == kind && pieces[n - 1].end == piece.start && pieces[n - 1].why == piece.why {
+            pieces[n - 1].end = piece.end
+        } else {
+            pieces.push(piece)
+        }
+    }
+}
+
+/// How many of the cuts are at `t` or before it.
+priv fn cuts_before(cuts: [i64], t: i64) -> u64 {
+    let (low, high): (u64, u64) = (0, cuts.len())
+    while low < high {
+        let middle = low + (high - low) / 2
+        if cuts[middle] <= t { low = middle + 1 } else { high = middle }
+    }
+    low
+}
+
+/// The pieces whose files are looked at, the longest ones: a short pause matters less than minutes without sound.
+priv fn longest(pieces: [Piece]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for sound in [false, true] {
+        let these: Vec<u64> = []
+        for i in 0..pieces.len() { if pieces[i].why is .Plays(_) && (pieces[i].kind is .Silent) == sound { these.push(i) } }
+        these.sort_by() { a, b =>
+            let (x, y) = (pieces[a].end - pieces[a].start, pieces[b].end - pieces[b].start)
+            if x == y { a.cmp(b) } else { y.cmp(x) }
+        }
+        these.truncate(if sound { MAX_SOUND_LOOKUPS } else { MAX_PICTURE_LOOKUPS })
+        for i in these { out.push(i) }
+    }
+    out
+}
+
+/// `ranges` without the frames in `minus`, both sorted.
+priv fn without(ranges: [(u64, u64)], minus: [(u64, u64)]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for range in ranges {
+        let start = range.0
+        for cut in minus {
+            if cut.0 >= range.1 || cut.1 <= range.0 { continue }
+            if cut.0 > start { out.push((start, cut.0)) }
+            start = std.num.max(start, cut.1)
+        }
+        if start < range.1 { out.push((start, range.1)) }
+    }
+    out
+}
+
+/// Every edge of a clip or a transition, where what the timeline shows changes.
+priv fn cut_times(project: nz.model.Project) -> Vec<i64> {
+    let cuts: Vec<i64> = []
+    for track in project.tracks {
+        for clip in track.clips {
+            cuts.push(clip.start_us)
+            cuts.push(clip.end_us())
+            if nz.model.effects.transition_window(clip) is .Some(window) {
+                cuts.push(window.0)
+                cuts.push(window.1)
+            }
+        }
+    }
+    cuts.sort_unstable()
+    cuts.dedup()
+    cuts
+}
+
+/// A picture of a clip visible at a time.
+priv struct Layer { clip_id: str, kind: nz.model.AssetKind, freeze: bool, opacity: f32, animating: bool, covers: bool }
+
+/// Below this opacity a layer over black looks black.
+priv const SHOWN_OPACITY: f32 = 0.1
+
+priv fn layers(project: nz.model.Project, t: i64) -> Vec<Layer> {
+    let out: Vec<Layer> = []
+    for track in project.tracks {
+        for clip in nz.engine.render.visible_clips(track, t) {
+            let .Some(asset) = project.clip_asset(clip) else { continue }
+            if asset.kind is .Audio || asset.width == 0 || asset.height == 0 { continue }
+            let (transform, _) = nz.model.effects.transform_at(clip, t)
+            out.push(Layer {
+                clip_id: clip.id.clone(), kind: asset.kind, freeze: clip.is_freeze(), animating: is_animating(clip, t - clip.start_us),
+                opacity: if transform.scale > 0.0 { transform.opacity } else { 0.0 }, covers: covers(project.canvas, asset, transform),
+            })
+        }
+    }
+    out
+}
+
+/// Whether an animation moves the clip `u` after its start.
+priv fn is_animating(clip: nz.model.Clip, u: i64) -> bool {
+    if clip.anim_loop is .Some(looped) && looped.kind is .Blink { return true }
+    if clip.anim_in is .Some(a) && u < std.num.min(a.duration_us, clip.duration_us) && std.num.min(a.duration_us, clip.duration_us) > 0 { return true }
+    clip.anim_out is .Some(a) && std.num.min(a.duration_us, clip.duration_us) > 0 && u >= clip.duration_us - std.num.min(a.duration_us, clip.duration_us)
+}
+
+/// Whether the picture hides all that lies under it.
+priv fn covers(canvas: nz.model.Canvas, asset: nz.model.Asset, t: nz.model.Transform) -> bool {
+    let (cw, ch) = (canvas.width.to_f32(), canvas.height.to_f32())
+    let (w, h) = (asset.width.to_f32(), asset.height.to_f32())
+    let fit = std.f32.min(cw / w, ch / h) * t.scale
+    t.scale > 0.0 && t.opacity >= 0.99 && t.rotation.rem_euclid(360.0) < 0.01 && nz.model.Crop.visible(t.crop) == [0.0, 0.0, 1.0, 1.0] && t.masks.list.is_empty()
+        && spans(w * fit, cw, t.x) && spans(h * fit, ch, t.y)
+}
+
+priv fn spans(drawn: f32, side: f32, offset: f32) -> bool { drawn >= side - 1.0 && offset.abs() * side <= (drawn - side) / 2.0 + 0.5 }
+
+/// The transition the main track shows at `t`.
+priv fn transition(project: nz.model.Project, t: i64) -> Option<nz.model.TransitionKind> {
+    let main = nz.engine.render.main_track(project)?
+    let playing = nz.model.effects.transition_at(main, t)?
+    if main.clips[playing.0].transition_in is .Some(it) { .Some(it.kind) } else { .None }
+}
+
+priv fn black_at(project: nz.model.Project, t: i64) -> Why {
+    if transition(project, t) is .Some(kind) && kind is .FadeBlack | .FadeWhite { return .Intended("fade_transition") }
+    let layers = layers(project, t)
+    if layers.is_empty() { return .Shows("uncovered") }
+    if layers.find_index({ l => l.animating }) is .Some(_) { return .Intended("animation") }
+    let shown = [l.clip_id.clone() for l in layers if l.opacity > SHOWN_OPACITY]
+    if shown.is_empty() { .Shows("transparent") } else { .Plays(shown) }
+}
+
+priv fn frozen_at(project: nz.model.Project, t: i64) -> Why {
+    if transition(project, t) is .Some(_) { return .Intended("transition") }
+    let layers = layers(project, t)
+    let videos: Vec<str> = []
+    let frozen = true
+    let top: Option<u64> = .None
+    for i in 0..layers.len() {
+        if layers[i].opacity <= SHOWN_OPACITY { continue }
+        top = .Some(i)
+        if !(layers[i].kind is .Video) { continue }
+        videos.push(layers[i].clip_id.clone())
+        frozen = frozen && layers[i].freeze
+    }
+    let .Some(over) = top else { return .Shows(if layers.is_empty() { "uncovered" } else { "transparent" }) }
+    if videos.is_empty() { return .Intended("image") }
+    if frozen { return .Intended("freeze_frame") }
+    // A full-frame picture may hide the video under it, or only frame it if it is partly transparent.
+    if !(layers[over].kind is .Video) && layers[over].covers { return .Shows("image_over_video") }
+    .Plays(videos)
+}
+
+priv fn silent_at(project: nz.model.Project, t: i64) -> Why {
+    let heard: Vec<str> = []
+    for track in project.tracks {
+        if track.muted || track.kind is .Text { continue }
+        let main = track.id == nz.model.edit.MAIN_TRACK
+        for i in 0..track.clips.len() {
+            let clip = track.clips[i]
+            // A transition plays the clips on either side over the whole of it.
+            let (from_, to) = (clip.start_us, clip.end_us())
+            if main && i > 0 && nz.model.effects.transition_window(clip) is .Some(window) { from_ = std.num.min(from_, window.0) }
+            if main && i + 1 < track.clips.len() { if nz.model.effects.transition_window(track.clips[i + 1]) is .Some(window) { to = std.num.max(to, window.1) } }
+            if t < from_ || t >= to || !(clip.content is .Media(m) && m.volume > 0.0) { continue }
+            if project.clip_asset(clip) is .Some(asset) { if nz.model.audio.has_audio(asset) { heard.push(clip.id.clone()) } }
+        }
+    }
+    if heard.is_empty() { .Shows("nothing_heard") } else { .Plays(heard) }
+}
+
+/// Decodes the files of `clips` over the source of `range` and says whether they explain the stretch.
+priv fn look(project: nz.model.Project, kind: Kind, range: (i64, i64), fps: u32, clips: [str], cancelled: () -> bool) -> Why needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let (held, ended, faded) = (false, false, false)
+    let loudest: Option<f64> = .None
+    for id in clips {
+        let .Some(clip) = project.clip(id) else { fail nz.engine.Error.new("The clip is gone") }
+        let .Media(m) = clip.content else { continue }
+        let .Some(asset) = project.asset(m.asset_id) else { fail nz.engine.Error.new("The clip's file is gone") }
+        let (first, after) = (nz.model.retime.source_time(clip, range.0), nz.model.retime.source_time(clip, range.1))
+        // The first frame after the stretch starts there, or a little before.
+        let (from_, to) = if after < first {
+            (nz.model.retime.source_time(clip, std.num.max(range.1 - nz.engine.export.frame_time_us(1, fps), range.0)), first)
+        } else {
+            (first, after - 2 * nz.model.retime.NEAR_US)
+        }
+        let until = std.num.max(to, from_ + 1)
+        match kind {
+            .Black => if !look_at_picture(asset.path, from_, until, .Dark, cancelled)?.matches { return .Plays(clips.to_vec()) }
+            .Frozen => {
+                // A hold shorter than a frozen picture on the timeline is the file's own end, in the file's time.
+                let seen = look_at_picture(asset.path, from_, until, .Still { min_hold: (FREEZE_MIN_US.to_f64() * m.speed.to_f64()).to_i64() }, cancelled)?
+                if !seen.matches { return .Plays(clips.to_vec()) }
+                held = held || seen.ended
+            }
+            .Silent => {
+                let heard = hear(asset.path, from_, until, cancelled)?
+                ended = ended || heard.ended
+                if heard.loudest_db is .Some(db) {
+                    let mixed = db + 20.0 * std.f64.log10(m.volume.to_f64() * fade_peak(clip, m.fade_in_us, m.fade_out_us, range))
+                    faded = faded || (db > QUIET_SOURCE_DB && mixed <= QUIET_SOURCE_DB)
+                    loudest = .Some(std.f64.max(loudest ?? mixed, mixed))
+                }
+            }
+        }
+    }
+    match kind {
+        .Black => .Intended("dark_source")
+        .Frozen => if held { .Shows("held_last_frame") } else { .Intended("still_source") }
+        .Silent => if loudest is .Some(db) && db > QUIET_SOURCE_DB {
+            .Plays(clips.to_vec())
+        } else if faded {
+            .Intended("audio_fade")
+        } else if ended {
+            .Shows("past_source_end")
+        } else {
+            .Intended("quiet_source")
+        }
+    }
+}
+
+/// The loudest gain a clip's fades leave over `range` of the timeline; the mixer fades linearly.
+priv fn fade_peak(clip: nz.model.Clip, fade_in_us: i64, fade_out_us: i64, range: (i64, i64)) -> f64 {
+    let last = std.num.max(range.1 - 1, range.0)
+    let peak: f64 = 0.0
+    for k in 0..=8i64 {
+        let u = range.0 + (last - range.0) * k / 8 - clip.start_us
+        peak = std.f64.max(peak, ramp(u, fade_in_us) * ramp(clip.duration_us - 1 - u, fade_out_us))
+    }
+    peak
+}
+
+priv fn ramp(n: i64, d: i64) -> f64 { if d > 0 { std.f64.clamp(n.to_f64() / d.to_f64(), 0.0, 1.0) } else { 1.0 } }
+
+@derive(Copy)
+priv enum Need {
+    Dark
+    /// Held is when the picture ends at least this long before the range does.
+    Still { min_hold: i64 }
+}
+
+/// How the picture of a file looked: as dark or as still as asked, and whether the video ends before the range, so a clip
+/// holds its last frame.
+priv struct Seen { matches: bool = true, ended: bool = false, anchor: Option<Vec<u8>> = .None }
+
+/// Compares a picture; false once the file does not look as asked.
+priv fn Seen.see(mut s: Seen, mut decoder: nz.engine.media.VideoDecoder, picture: nz.engine.media.Picture, need: Need) -> bool needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let facts = picture.frame.facts()
+    let (gw, gh) = grid_size(facts.width, facts.height)
+    let shown = decoder.convert(picture, (gw * CELL_SAMPLES).to_u32(), (gh * CELL_SAMPLES).to_u32())?
+    let cells = grid_of(shown.image.data, shown.image.width, shown.image.height, false)
+    if need is .Dark {
+        s.matches = s.matches && dark_share(cells) >= SOURCE_BLACK_SHARE
+    } else if s.anchor is .Some(anchor) {
+        s.matches = s.matches && picture_difference(anchor, cells) <= SOURCE_STILL_DIFFERENCE
+    } else {
+        s.anchor = .Some(cells)
+    }
+    s.matches
+}
+
+/// How the picture of the file at `path` looks from `from_` to `to` in its own time.
+priv fn look_at_picture(path: str, from_: i64, to: i64, need: Need, cancelled: () -> bool) -> Seen needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let decoder = nz.engine.media.VideoDecoder.open_for_seeking(path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    decoder.seek(from_)?
+    let covering: Option<nz.engine.media.Picture> = .None
+    defer nz.engine.media.drop_picture(move covering)
+    let seen = Seen {}
+    let (seen_at, last): (Option<i64>, Option<i64>) = (.None, .None)
+    while true {
+        if cancelled() { fail stopped() }
+        let .Some(picture) = decoder.next_frame()? else { break }
+        let t = picture.t_us
+        if !decoder.is_image() && t <= from_ {
+            nz.engine.media.drop_picture(std.mem.replace(mut covering, .Some(move picture)))
+            continue
+        }
+        defer nz.engine.media.Picture.close(move picture)
+        if decoder.is_image() {
+            let _ = seen.see(mut decoder, picture, need)?
+            return seen
+        }
+        if covering is .Some(first) {
+            seen_at = .Some(first.t_us)
+            if !seen.see(mut decoder, first, need)? { return seen }
+        }
+        nz.engine.media.drop_picture(std.mem.replace(mut covering, .None))
+        if t >= to { return seen }
+        last = .Some(t)
+        // Every frame is decoded, a few a second are compared: a moving picture keeps moving between them.
+        if seen_at is .Some(at) && t - at < LOOK_EVERY_US { continue }
+        seen_at = .Some(t)
+        if !seen.see(mut decoder, picture, need)? { return seen }
+    }
+    if covering is .Some(only) {
+        last = .Some(only.t_us)
+        let _ = seen.see(mut decoder, only, need)?
+    }
+    // The last frame shows until the next would start. A clip runs a little past its picture when its sound is longer; held
+    // that briefly, the frozen picture is the file's own.
+    let min_hold = if need is .Still { min_hold } { min_hold } else { FREEZE_MIN_US }
+    seen.ended = if last is .Some(t) { to - (t + decoder.frame_duration_us) >= min_hold } else { true }
+    seen
+}
+
+/// `loudest_db` is the loudest block of about 21 ms in dBFS, `.None` without any sound in the range. `ended` says that the
+/// sound ends at least `SILENCE_MIN_US` before the range does.
+@derive(Copy) priv struct Heard { loudest_db: Option<f64>, ended: bool }
+
+/// The loudness of the blocks of a range while it is decoded.
+priv struct Listening {
+    from_: i64
+    to: i64
+    time_base: f64
+    origin: i64
+    energy: f64 = 0.0
+    count: u64 = 0
+    channels: u64 = 1
+    last: Option<i64> = .None
+    loudest: Option<f64> = .None
+}
+
+priv fn Listening.end_block(mut l: Listening) {
+    let db = 10.0 * std.f64.log10(std.f64.max(l.energy / (l.count * l.channels).to_f64(), 1e-20))
+    l.loudest = .Some(std.f64.max(l.loudest ?? db, db))
+    l.energy = 0.0
+    l.count = 0
+}
+
+/// Takes a decoded frame; true once the range is over.
+priv fn Listening.take(mut l: Listening, frame: nz.ff.Frame) -> bool needs { nz.ff.Ff } {
+    let facts = frame.facts()
+    let rate = std.num.max(facts.sample_rate, 1).to_i64()
+    let .Some(pts) = facts.time else { return false }
+    let start = std.f64.round(pts.to_f64() * l.time_base * 1e6).to_i64() - l.origin
+    let block = std.num.max(rate.to_u64() * BLOCK / 48_000, 1)
+    l.channels = std.num.max(facts.channels, 1).to_u64()
+    let powers = powers(frame, facts)
+    for k in 0..powers.len() {
+        let t = start + k.to_i64() * 1_000_000 / rate
+        if t < l.from_ { continue }
+        if t >= l.to { return true }
+        l.last = .Some(t)
+        l.energy += powers[k]
+        l.count += 1
+        if l.count == block { l.end_block() }
+    }
+    false
+}
+
+/// The sound of the file at `path` from `from_` to `to` in its own time.
+priv fn hear(path: str, from_: i64, to: i64, cancelled: () -> bool) -> Heard needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let input = nz.engine.media.open_input(path)?
+    defer nz.ff.Input.close(move input)
+    let .Some(stream) = nz.engine.media.audio_stream(input) else { return Heard { loudest_db: .None, ended: true } }
+    let decoder = nz.ff.Decoder.open(input, stream.index, .{ threading: .Frame { count: 1 } }) catch { e => fail nz.engine.Error.from_ff(e) }
+    defer nz.ff.Decoder.close(move decoder)
+    let packet = nz.ff.Packet.new() catch { e => fail nz.engine.Error.from_ff(e) }
+    defer nz.ff.Packet.close(move packet)
+    let frame = nz.ff.Frame.new() catch { e => fail nz.engine.Error.from_ff(e) }
+    defer nz.ff.Frame.close(move frame)
+    let l = Listening { from_, to, time_base: stream.time_base.to_f64(), origin: input.start_us() }
+    // A little early, since a seek in sound can land on the packet after.
+    let at = nz.ff.rescale(nz.engine.media.saturating_add(std.num.max(from_ - 100_000, 0), l.origin), .{ num: 1, den: 1_000_000 }, stream.time_base, true)
+    if (try nz.ff.Input.seek(mut input, .Some(stream.index), std.i64.MIN, at, at)) is .Err(_) { nz.ff.Input.seek(mut input, .None, std.i64.MIN, 0, std.i64.MAX) ?? () }
+    let done = false
+    while !done && nz.ff.Input.next(mut input, mut packet) {
+        if cancelled() { fail stopped() }
+        if packet.stream() != stream.index || (try nz.ff.Decoder.send(mut decoder, .Some(packet))) is .Err(_) { continue }
+        while (try nz.ff.Decoder.receive(mut decoder, mut frame)) == .Ok(.Done) { if l.take(frame) { done = true } }
+    }
+    if !done {
+        let _ = nz.ff.Decoder.send(mut decoder, .None) ?? .Done
+        while (try nz.ff.Decoder.receive(mut decoder, mut frame)) == .Ok(.Done) { let _ = l.take(frame) }
+    }
+    if l.count > 0 { l.end_block() }
+    Heard { loudest_db: l.loudest, ended: if l.last is .Some(t) { to - t >= SILENCE_MIN_US } else { true } }
+}
+
+/// The sum over channels of each sample's square, for every sample of the frame, in -1..1 full scale.
+priv fn powers(frame: nz.ff.Frame, facts: nz.ff.FrameFacts) -> Vec<f64> needs { nz.ff.Ff } {
+    let (n, channels) = (facts.samples.to_u64(), std.num.max(facts.channels, 1).to_u64())
+    let planar = facts.format.ends_with("p")
+    let kind = if planar { nz.engine.owned(facts.format[0..facts.format.len() - 1]) } else { facts.format.clone() }
+    let width: u64 = match kind { "u8" => 1, "s16" => 2, "s32" | "flt" => 4, "s64" | "dbl" => 8, _ => 0 }
+    let out = std.Vec.filled<f64>(n, 0.0)
+    if width == 0 { return out }
+    for plane in 0..(if planar { channels } else { 1 }) {
+        let (row, rows) = frame.plane(plane.to_u32())
+        let bytes = std.Vec.zeroed_u8(row * rows)
+        if bytes.is_empty() { continue }
+        frame.read_plane(plane.to_u32(), mut bytes.slice_mut(0, row * rows))
+        let each: u64 = if planar { 1 } else { channels }
+        for i in 0..std.num.min(n * each, bytes.len() / width) {
+            let v = sample_of(bytes, i * width, kind)
+            out[i / each] += v * v
+        }
+    }
+    out
+}
+
+priv fn sample_of(bytes: [u8], at: u64, kind: str) -> f64 {
+    match kind {
+        "u8" => (bytes[at].to_f64() - 128.0) / 128.0,
+        "s16" => std.bytes.load_u16_le(bytes, at).to_i16().to_f64() / 32_768.0,
+        "s32" => std.bytes.load_u32_le(bytes, at).to_i32().to_f64() / 2_147_483_648.0,
+        "s64" => std.bytes.load_u64_le(bytes, at).to_i64().to_f64() / 9_223_372_036_854_775_808.0,
+        "flt" => std.f32.from_bits(std.bytes.load_u32_le(bytes, at)).to_f64(),
+        _ => std.f64.from_bits(std.bytes.load_u64_le(bytes, at)),
+    }
+}

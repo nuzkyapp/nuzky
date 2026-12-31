@@ -1,0 +1,97 @@
+/// The page of a phone against a whole app.
+namespace nz.shell
+
+priv struct Phone { host: str, cookie: str }
+
+priv fn Phone.send(p: Phone, method: nz.sys.Method, path: str, more: Vec<(str, str)>, body: Vec<u8>) -> nz.sys.Answer needs { nz.sys.Http } fails { nz.model.Error } {
+    let headers: Vec<(str, str)> = more.clone()
+    if !p.cookie.is_empty() { headers.push(("Cookie", p.cookie.clone())) }
+    nz.sys.send(.{ https_only: false }, .{ method: method.clone(), url: "http://${p.host}$path", headers, body: body.clone() }, 1 << 24) catch { e => fail e.error() }
+}
+
+priv fn Phone.get(p: Phone, path: str) -> nz.sys.Answer needs { nz.sys.Http } fails { nz.model.Error } { p.send(.Get, path, [], [])? }
+priv fn Phone.act(p: Phone, json: str) -> u32 needs { nz.sys.Http } fails { nz.model.Error } { p.send(.Post, "/action", [("X-Nuzky", "1")], std.bytes.of_str(json))?.head.status }
+priv fn said(a: nz.sys.Answer) -> str { std.text.from_utf8_lossy(a.body.view_of()) }
+
+/// What the window was asked to do by the page.
+priv fn actions(w: Whole) -> Vec<str> needs { nz.app.Native } {
+    let all: Vec<str> = []
+    for event in w.inbox.take() { if event is .RemoteAction { action } { all.push(action.clone()) } }
+    all
+}
+
+@timeout(ms: 60000)
+test "a phone with the code works on the project and nobody else does" {
+    provide { Shop } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(plain_fonts()) } {
+        let own = make_folder()?
+        defer remove_folder()
+        let w = Whole.new(own, std.Default.default<Dev>(), std.Default.default<nz.app.Servers>())?
+        defer Whole.close(move w)
+        assert w.why(.RemoteExportPath { name: "x" }) == "Sharing is off"
+        let .RemoteStart(sharing) = w.ask(.RemoteStart) else { fail failed("not shared") }
+        let .RemoteStart(again) = w.ask(.RemoteStart) else { fail failed("not shared") }
+        assert again == sharing && sharing.qr.starts_with("<?xml")
+        let host = sharing.url["http://".len()..sharing.url.find("/?k=")?].clone()
+        let key = sharing.url[sharing.url.find("?k=")? + 3..sharing.url.len()].clone()
+        assert host.starts_with("127.0.0.1:") && key.len() == 64
+
+        let stranger = Phone { host: host.clone(), cookie: "" }
+        assert stranger.get("/")?.head.status == 403 && stranger.get("/?k=0123")?.head.status == 403 && stranger.get("/events")?.head.status == 403
+        assert (Phone { host: host.clone(), cookie: "nuzky_share=0123" }).get("/app.js")?.head.status == 403
+        let entered = stranger.get("/?k=$key")?
+        assert entered.head.status == 303 && entered.head.header("location") == .Some("/")
+        let cookie = entered.head.header("set-cookie") ?? ""
+        assert cookie.ends_with("; Path=/; HttpOnly; SameSite=Lax")
+        let phone = Phone { host: host.clone(), cookie: cookie.split(";")[0].clone() }
+        assert phone.send(.Get, "/", [("Host", "nuzky.example")], [])?.head.status == 403
+
+        let page = phone.get("/")?
+        assert page.head.status == 200 && said(page) == std.sys.Fs.read_text("src-tauri/remote/index.html")?
+        assert page.head.header("content-security-policy").is_some() && page.head.header("cache-control") == .Some("no-store")
+        assert said(phone.get("/app.js")?) == std.sys.Fs.read_text("src-tauri/remote/app.js")? && said(phone.get("/app.css")?) == std.sys.Fs.read_text("src-tauri/remote/app.css")?
+        assert phone.get("/other")?.head.status == 404 && phone.get("/frame.jpg")?.head.status == 404 && phone.get("/thumb/a..b")?.head.status == 404
+
+        let _ = actions(w)
+        assert phone.send(.Post, "/action", [], std.bytes.of_str("{\"action\":\"undo\"}"))?.head.status == 403
+        assert phone.send(.Post, "/action", [("X-Nuzky", "1"), ("Origin", "http://evil.example")], std.bytes.of_str("{\"action\":\"undo\"}"))?.head.status == 403
+        for refused in ["{\"action\":\"add\",\"path\":\"/etc/passwd\"}", "{\"action\":\"send\",\"text\":\"  \"}", "{\"action\":\"seek\",\"us\":-1}", "{\"action\":\"dance\"}", "nothing"] { assert phone.act(refused)? == 400 }
+        assert actions(w).is_empty()
+        for fine in ["{\"action\":\"undo\"}", "{\"clipId\":\"c1\",\"action\":\"split\"}", "{\"action\":\"model\",\"slug\":null}", "{\"action\":\"send\",\"text\":\"kratší, prosím\"}"] { assert phone.act(fine)? == 200 }
+        assert actions(w) == ["{\"action\":\"undo\"}", "{\"action\":\"split\",\"clipId\":\"c1\"}", "{\"action\":\"model\",\"slug\":null}", "{\"action\":\"send\",\"text\":\"kratší, prosím\"}"]
+
+        let photo = Vec.filled<u8>(700_000, 7)
+        assert phone.send(.Post, "/upload?name=a.exe", [("X-Nuzky", "1")], photo.slice(0, 1000))?.head.status == 400
+        assert phone.send(.Post, "/upload?name=..%2F..%2FM%C5%AFj%20v%C3%BDlet.MOV", [("X-Nuzky", "1")], photo)?.head.status == 200
+        let added = actions(w)
+        assert added.len() == 1
+        let .Text(path) = nz.mcp.json.copy(nz.mcp.json.read(added[0]), "path") else { fail failed("no path") }
+        assert path.starts_with("$own/data/shared/") && path.ends_with("/Můj výlet.MOV") && std.sys.Fs.read(path)? == photo
+
+        assert phone.get("/video")?.head.status == 404
+        let share = w.app.outside.remote.with_mutex({ mut held => if held is .Some(s) { s.export_path(own, "Můj/film?") } else { "" } })
+        assert share == "$own/film.mp4"
+        std.sys.write_text(share, "0123456789")?
+        w.app.remote_publish("{\"exported\":{\"name\":\"film\"},\"b\":1}")?
+        let part = phone.send(.Get, "/video?download=1", [("Range", "bytes=2-4")], [])?
+        assert part.head.status == 206 && said(part) == "234" && part.head.header("content-range") == .Some("bytes 2-4/10")
+        assert part.head.header("content-disposition") == .Some("attachment; filename=\"film.mp4\"; filename*=UTF-8''film%2Emp4")
+        assert said(phone.get("/video")?) == "0123456789" && phone.send(.Get, "/video", [("Range", "bytes=10-")], [])?.head.status == 416
+
+        w.app.outside.picture.see(nz.preview.Frame { width: 4, height: 2, flags: 0, t_us: 0, due_ns: 0, generation: 0, rgba: Vec.filled<u8>(32, 200) }, std.sys.Clock.now())
+        let jpeg = phone.get("/frame.jpg")?
+        assert jpeg.head.header("content-type") == .Some("image/jpeg") && jpeg.body[0] == 0xff && jpeg.body[1] == 0xd8
+
+        let events = nz.sys.open(.{ https_only: false }, .{ url: "http://$host/events", headers: [("Cookie", phone.cookie.clone()), ("User-Agent", "Mozilla/5.0 (iPhone; CPU iPhone OS 19_0)")] }) catch { e => fail e.error() }
+        defer nz.sys.Http.close(move events)
+        let heard = std.bytes.Bytes.new()
+        assert within(5000, { => let _ = nz.sys.Http.read(mut events, mut heard, 50) ?? .None; (heard.to_str() ?? "").contains("event: frame\ndata: 1\n\n") })
+        assert (heard.to_str() ?? "").contains("event: state\ndata: {\"b\":1,\"exported\":{\"bytes\":10,\"name\":\"film\"}}\n\n")
+        let pages: Vec<str> = []
+        for event in w.inbox.take() { if event is .RemotePages { pages: now } { pages = now.clone() } }
+        assert pages == ["iPhone"]
+        let _ = w.ask(.RemoteStop)
+        assert within(5000, { => let _ = nz.sys.Http.read(mut events, mut heard, 50) ?? .None; (heard.to_str() ?? "").ends_with("event: end\ndata: {}\n\n") })
+        assert (try phone.get("/")).is_err()
+        assert w.why(.RemoteExportPath { name: "x" }) == "Sharing is off"
+    } }
+}

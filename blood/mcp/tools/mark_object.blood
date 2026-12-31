@@ -1,0 +1,157 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct MarkObject {
+    pub run_id: Option<str>
+    pub clip_id: str
+    pub at_us: i64
+    @nz.serde.Serde(default: true)
+    pub object: Vec<Pair<f32>>
+    @nz.serde.Serde(default: true)
+    pub not_object: Vec<Pair<f32>>
+    pub mode: Option<CutoutMode>
+    pub dry_run: bool = false
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum CutoutMode {
+    Keep
+    Remove
+}
+
+namespace nz.mcp.tools.mark_object
+
+const ABOUT: str = "Cut an object such as a car, a dog or a product out of a video or image clip, as a job (topic object). Points on it in one frame select it and Nuzky follows it through the clip. First with dry_run: selection_path shows the selection in green. Then with run_id; the result says where to mark it again."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "at_us": {
+   "description": "Timeline microseconds inside the clip.",
+   "type": "integer"
+  },
+  "clip_id": {
+   "type": "string"
+  },
+  "dry_run": {
+   "default": false,
+   "type": "boolean"
+  },
+  "mode": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/CutoutMode"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "Keep the object, or remove it and keep the rest."
+  },
+  "not_object": {
+   "default": [],
+   "description": "Points that are not the object.",
+   "items": {
+    "items": {
+     "type": "number"
+    },
+    "maxItems": 2,
+    "minItems": 2,
+    "type": "array"
+   },
+   "type": "array"
+  },
+  "object": {
+   "default": [],
+   "description": "Points on the object, [x, y] from the left and top of the clip's whole upright picture, 0 to 1.",
+   "items": {
+    "items": {
+     "type": "number"
+    },
+    "maxItems": 2,
+    "minItems": 2,
+    "type": "array"
+   },
+   "type": "array"
+  },
+  "run_id": {
+   "type": [
+    "string",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "clip_id",
+  "at_us"
+ ],
+ "type": "object"
+}"##
+
+/// What the job marks; `on` is the timeline it is on.
+struct Work { project: nz.model.Project, args: nz.mcp.params.MarkObject, there: nz.session.Expect, on: str }
+
+priv fn points(given: Vec<nz.mcp.params.Pair<f32>>) -> Vec<nz.vision.frame.Point> { given.map({ p => nz.vision.frame.Point { x: p.a, y: p.b } }) }
+
+priv fn spans(all: Vec<(i64, i64)>) -> nz.serde.Value {
+    let out: Vec<nz.serde.Value> = []
+    for (from, to) in all { out.push(.List([nz.mcp.json.int(from), nz.mcp.json.int(to)])) }
+    .List(out)
+}
+
+fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.vision_models.ensure(at, nz.vision.models.object(), .Object)?
+    let models = nz.analysis.models_dir()
+    let (clip, asset) = nz.vision.object.clip_of(w.project, w.args.clip_id) catch { why => fail why.to_model() }
+    at.progress.set("selecting", .None)
+    let mark = nz.vision.object.mark_at(clip, asset, w.args.at_us, points(w.args.object), points(w.args.not_object), at.cache) catch { why => fail why.to_model() }
+    let result = nz.mcp.json.object([("clip_id", nz.mcp.json.text(w.args.clip_id)), ("at_us", nz.mcp.json.int(w.args.at_us))])
+    if !mark.add.is_empty() {
+        let looked = try nz.vision.object.look(asset, mark, models, cancel)
+        // Following it, or nobody, keeps the model.
+        nz.vision.object.stop_looking()
+        let seen = match looked { .Ok(seen) => seen, .Err(why) => fail why.to_model() }
+        nz.mcp.json.set(mut result, "selection_path", nz.mcp.json.text(nz.mcp.media.selection(asset, seen, mark.at_us, at.cache)?))
+        nz.mcp.json.set(mut result, "share", nz.mcp.enhance.hundredths(seen.share))
+        nz.mcp.json.set(mut result, "sure", nz.mcp.json.flag(seen.sure))
+    }
+    if w.args.dry_run { return result }
+    nz.session.jobs.check_cancel(cancel)?
+    // Marked meanwhile elsewhere, as by the user, the clip keeps those marks.
+    let now = at.session.state_on(w.on)?.project
+    let (marked, _) = nz.vision.object.clip_of(now, w.args.clip_id) catch { why => fail why.to_model() }
+    let before: nz.model.Cutout = if nz.engine.object.cutout_of(marked) is .Some(own) { own.to_owned() } else { .None }
+    let cutout = nz.engine.object.with_mark(before, mark, nz.engine.object.near_us(asset))
+    if w.args.mode is .Some(mode) && cutout is .Object { marks, .. } { cutout = .Object { marks: marks.clone(), remove: mode is .Remove } }
+    if !cutout.valid() { fail nz.mcp.failed("NO_OBJECT: mark the object in one frame before saying where it is gone") }
+    let edit = nz.mcp.json.object([
+        ("type", nz.mcp.json.text("updateClip")), ("clipId", nz.mcp.json.text(w.args.clip_id)), ("cutout", nz.mcp.json.of(cutout)),
+    ])
+    let applied = at.apply(w.args.run_id.clone() ?? "", [nz.mcp.edit_of(edit)?], w.there)?
+    nz.mcp.json.set(mut result, "revision", nz.mcp.json.count(applied.stamp.revision))
+    let after = at.session.state_on(w.on)?.project
+    for (file, tracks) in nz.engine.object.missing(at.cache, nz.engine.object.only(after, w.args.clip_id)) {
+        nz.vision.object.prepare_file(file, tracks, at.cache, models, cancel, { p => at.progress.set("following", .Some(p)) }) catch { why => fail why.to_model() }
+    }
+    let (followed, _) = nz.vision.object.clip_of(after, w.args.clip_id) catch { why => fail why.to_model() }
+    let report = nz.engine.object.report(at.cache, after, followed) ?? nz.engine.object.Report { unsure: [], gone: [] }
+    nz.mcp.json.set(mut result, "unsure_us", spans(report.unsure))
+    nz.mcp.json.set(mut result, "not_seen_us", spans(report.gone))
+    result
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.MarkObject, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = b.media_project(state.project)
+    let (clip, asset) = nz.vision.object.clip_of(project, args.clip_id) catch { why => fail why.to_model().context("INVALID_ARGUMENTS") }
+    if !nz.mcp.is_file(asset.path) { fail nz.mcp.failed("MEDIA_MISSING: ${asset.path}") }
+    if !clip.contains(args.at_us) { fail nz.mcp.failed("INVALID_RANGE: the clip shows from ${clip.start_us} to ${clip.end_us()} us") }
+    if !args.dry_run {
+        let .Some(run) = args.run_id else { fail nz.mcp.failed("INVALID_ARGUMENTS: pass run_id, or dry_run to only see the selection") }
+        nz.mcp.owns_run(state, run)?
+    }
+    b.check_models(nz.vision.models.object(), .Object)?
+    let on = state.project.open_timeline().0
+    b.start_work(state, "object", .Mark(Work { project, args: args.clone(), there: state.same_timeline(), on }))?
+}

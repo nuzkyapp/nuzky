@@ -1,0 +1,91 @@
+/// The pointer of a screen recording: where it was and where it clicked. Record screen keeps it in a file beside the
+/// recording (`screen-….mov.pointer.json`), so zooms can go where the user clicked and a vertical frame can follow the
+/// pointer. Other media has none.
+namespace nz.engine.pointer
+
+pub const VERSION: u32 = 1
+
+/// Times are microseconds from the recording's first frame. x and y are fractions of its picture, from the left and from
+/// the top, outside 0 to 1 where the pointer was off it, as on another screen or outside the window recorded.
+@derive(Eq, Show, Default) pub struct Pointer {
+    pub version: u32,
+    /// Where the pointer was, in time order: time, x, y.
+    pub moves: Vec<(i64, f32, f32)>,
+    /// Where a mouse button went down, in time order: time, x, y.
+    pub clicks: Vec<(i64, f32, f32)>,
+}
+
+/// The file beside `media` that keeps its pointer.
+pub fn sidecar(media: str) -> str { nz.engine.files.beside(media, "${nz.engine.files.file_name(media) ?? ""}.pointer.json") }
+
+/// The pointer recorded with the asset's file, or none for media recorded without one.
+pub fn Pointer.of(asset: nz.model.Asset) -> Option<Pointer> needs { std.sys.Fs } {
+    let bytes = (try std.sys.Fs.read(sidecar(asset.path))).ok()?
+    let pointer = read(bytes)?
+    if pointer.version == VERSION { .Some(pointer) } else { .None }
+}
+
+fn read(bytes: [u8]) -> Option<Pointer> {
+    let value = (try nz.serde.parse(bytes)).ok()?
+    let version = field(value, "version", 0)?.as_u64()?
+    if version > std.u32.MAX.to_u64() { return .None }
+    .Some(Pointer { version: version.to_u32(), moves: places(field(value, "moves", 1)?)?, clicks: places(field(value, "clicks", 2)?)? })
+}
+
+/// A field by its name, or by its place when the whole is written as a list.
+priv fn field(value: nz.serde.Value, name: str, at: u64) -> Option<view nz.serde.Value> from { value } {
+    if value.as_list() is .Some(all) { return if all.len() == 3 { .Some(all[at]) } else { .None } }
+    value.get(name)
+}
+
+priv fn places(value: nz.serde.Value) -> Option<Vec<(i64, f32, f32)>> {
+    let out: Vec<(i64, f32, f32)> = []
+    for item in value.as_list()? {
+        let parts = item.as_list()?
+        if parts.len() != 3 { return .None }
+        let time: i64 = match parts[0] {
+            .Unsigned(n) => if n <= std.i64.MAX.to_u64() { n.to_i64() } else { return .None },
+            .Signed(n) => n,
+            _ => return .None,
+        }
+        out.push((time, parts[1].as_f64()?.to_f32(), parts[2].as_f64()?.to_f32()))
+    }
+    .Some(out)
+}
+
+fn write(p: Pointer) -> str { "{\"version\":${p.version},\"moves\":${listed(p.moves)},\"clicks\":${listed(p.clicks)}}" }
+
+priv fn listed(places: [(i64, f32, f32)]) -> str {
+    let out: str = "["
+    for i in 0..places.len() {
+        let (t, x, y) = places[i]
+        if i > 0 { out.push(",") }
+        out.push("[$t,${std.json.encode(x)},${std.json.encode(y)}]")
+    }
+    out.push("]")
+    out
+}
+
+pub fn Pointer.save(p: Pointer, media: str) needs { std.sys.Fs } fails { nz.engine.Error } {
+    let path = sidecar(media)
+    nz.engine.files.write(path, write(p)) catch { e => fail nz.engine.Error.from_io(e).within("Writing $path") }
+}
+
+/// Where the pointer was at `t_us`, on the line between the samples around it. Before the first sample and after the last
+/// it holds; none without any.
+pub fn Pointer.at(p: Pointer, t_us: i64) -> Option<[f32; 2]> {
+    let after: u64 = 0
+    let end = p.moves.len()
+    while after < end {
+        let middle = (after + end) / 2
+        if p.moves[middle].0 <= t_us { after = middle + 1 } else { end = middle }
+    }
+    if p.moves.is_empty() { return .None }
+    if after == 0 || after == p.moves.len() {
+        let hold = p.moves[if after == 0 { 0 } else { after - 1 }]
+        return .Some([hold.1, hold.2])
+    }
+    let (a, b) = (p.moves[after - 1], p.moves[after])
+    let part = (t_us - a.0).to_f32() / std.num.max(b.0 - a.0, 1).to_f32()
+    .Some([a.1 + (b.1 - a.1) * part, a.2 + (b.2 - a.2) * part])
+}

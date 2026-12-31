@@ -1,0 +1,84 @@
+namespace nz.model.edit
+
+priv fn lay_captions_out(mut p: nz.model.Project, before: nz.model.Canvas, beside: Vec<str>) needs { Drawing } {
+    if before.width.to_u64() * p.canvas.height.to_u64() != p.canvas.width.to_u64() * before.height.to_u64() {
+        move_captions(mut p, before, beside)
+        let apart = false
+        for t in p.tracks { if t.is_captions() && t.translation is .Some(language) && !beside.contains(language) { apart = true } }
+        if apart {
+            let crossing = translations_over_speech(p)
+            crossing.retain { language => !beside.contains(language) }
+            place_translations(mut p, crossing)
+        }
+    }
+    place_translations(mut p, beside)
+}
+
+priv struct Laying {
+    was: CaptionLayout
+    now: CaptionLayout
+    rows_before: [f32; 5]
+    rows: [f32; 5]
+    old_width: Option<f32>
+    width: Option<f32>
+}
+
+priv fn usual_width(l: Laying, style: nz.model.TextStyle) -> bool {
+    match (style.max_width, l.old_width) {
+        (.Some(width), .Some(old)) => (width - old).abs() <= old * 0.01
+        (.None, .None) => true
+        _ => false
+    }
+}
+
+priv fn is_laid_out(l: Laying, clip: nz.model.Clip) -> bool {
+    let .Text(t) = clip.content else { return false }
+    clip.keyframes.is_empty() && (t.transform.scale - l.was.scale).abs() < 1e-3 && (l.old_width is .None || usual_width(l, t.style))
+}
+
+priv fn is_low(clip: nz.model.Clip) -> bool { clip.content is .Text(t) && t.transform.y > 0.0 }
+
+priv fn move_captions(mut p: nz.model.Project, before: nz.model.Canvas, beside: Vec<str>) {
+    let (was, now) = (caption_layout(before), caption_layout(p.canvas))
+    let old_width: Option<f32> = .None
+    if safe_caption_width(before, was.scale) is .Some(width) { old_width = .Some(width * p.canvas.unit() / before.unit()) }
+    let l = Laying {
+        was,
+        now,
+        rows_before: caption_rows(before),
+        rows: caption_rows(p.canvas),
+        old_width,
+        width: safe_caption_width(p.canvas, now.scale),
+    }
+    let speech_moves = false
+    for t in p.tracks {
+        if !t.is_speech_captions() || t.locked { continue }
+        for c in t.clips { if is_laid_out(l, c) && is_low(c) { speech_moves = true } }
+    }
+    let locked = locked_ids(p)
+    for t in mut p.tracks { if !t.locked { move_track(mut t, l, beside, speech_moves) } }
+    for cut in mut p.speech_cuts {
+        for kept in mut cut.tracks { if !locked.contains(kept.track.id) { move_track(mut kept.track, l, beside, speech_moves) } }
+    }
+}
+
+priv fn move_track(mut track: nz.model.Track, l: Laying, beside: Vec<str>, speech_moves: bool) {
+    if !track.is_captions() { return }
+    let follows = track.translation is .Some(language) && beside.contains(language)
+    for clip in mut track.clips {
+        if !is_laid_out(l, clip) || !(if follows { speech_moves } else { is_low(clip) }) { continue }
+        let _ = clip.edit_text { mut t => {
+            t.transform.y = row_for(l, t.transform.y)
+            t.transform.scale = l.now.scale
+            if l.width is .Some(_) || usual_width(l, t.style) { t.style.max_width = l.width }
+        } }
+    }
+}
+
+priv fn row_for(l: Laying, y: f32) -> f32 {
+    for row in 0u64..4 {
+        let (from, to) = (l.rows_before[row], l.rows_before[row + 1])
+        if y >= from && y <= to { return l.rows[row] + (y - from) / (to - from) * (l.rows[row + 1] - l.rows[row]) }
+    }
+    y
+}

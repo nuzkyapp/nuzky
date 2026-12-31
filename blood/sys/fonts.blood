@@ -1,0 +1,9 @@
+namespace nz.sys
+
+pub shareable service Fonts {
+    fn register(path: str) -> bool
+}
+
+pub layer Fonts.Live: Fonts needs { Sys } {
+    fn register(path: str) -> bool { Sys.fonts_register(path) == 0 }
+}

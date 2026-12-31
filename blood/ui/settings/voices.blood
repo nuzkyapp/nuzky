@@ -1,0 +1,167 @@
+/// Settings › Models › Voices: the voices of Read aloud, what each takes on the disk, and removing it.
+namespace nz.ui.settings.voices
+
+pub struct State {
+    /// The voice of the person's own whose deletion waits for a second click.
+    asking: Option<str> = .None
+    /// Why a voice, by its id, or the model of one's own was not removed.
+    kept: Vec<(str, str)> = []
+}
+
+pub enum Msg {
+    Get { voice: str }
+    Stop { job: str }
+    Remove { voice: str }
+    RemoveModel
+    /// A voice of one's own cannot come back once it is deleted.
+    Ask { voice: str }
+    Keep
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SettingsVoices(m)) }
+
+priv const MODEL: str = "own-model"
+
+pub fn opened(mut e: nz.ui.Editor) {
+    e.screens.settings_voices = State {}
+    nz.ui.read_aloud.load(mut e)
+    nz.ui.own_voice.load_setup(mut e)
+}
+
+priv fn forget(mut e: nz.ui.Editor, id: str) { e.screens.settings_voices.kept.retain { k => k.0 != id } }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Get { voice } => { forget(mut e, voice); if nz.ui.read_aloud.voice_info(e, voice) is .Some(v) { nz.ui.read_aloud.get(mut e, v) } }
+        .Stop { job } => e.ask(.CancelJob { id: job })
+        .Remove { voice } => { forget(mut e, voice); e.ask_app(.RemoveVoice { voice: voice.clone() }, me(.Remove { voice })) }
+        .RemoveModel => { forget(mut e, MODEL); e.ask_app(.RemoveOwnVoiceModel, me(.RemoveModel)) }
+        .Ask { voice } => { e.screens.settings_voices.asking = .Some(voice); e.cmds.focus("keep-voice") }
+        .Keep => if std.mem.take(mut e.screens.settings_voices.asking) is .Some(voice) { e.cmds.focus("delete-$voice") }
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let id = match about { .Remove { voice } => voice.clone(), _ => MODEL.clone() }
+    let asked = e.screens.settings_voices.asking == .Some(id.clone())
+    match move answer {
+        .Failed { message } => {
+            e.screens.settings_voices.kept.push((id.clone(), nz.ui.plain.text(message)))
+            if asked { e.screens.settings_voices.asking = .None; e.cmds.focus("delete-$id") }
+        }
+        .RemoveVoice(all) => {
+            if asked { e.screens.settings_voices.asking = .None }
+            nz.ui.read_aloud.take_voices(mut e, all)
+            if asked { nz.ui.read_aloud.load(mut e) }
+        }
+        _ => if about is .RemoveModel { nz.ui.own_voice.load_setup(mut e); nz.ui.read_aloud.load(mut e) }
+    }
+}
+
+priv fn button(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, name: str, move does: nz.ui.Msg, danger: bool = false) {
+    u.button(key, label, move does, look: if danger { .Danger } else { .Flat }, h: 28.0, size: 12.0, name: name.clone(), weight: .Some(.Semibold), line: .Some(nz.ui.kit.CLEAR))
+}
+
+priv fn problem(mut u: nz.ui.kit.Ui<nz.ui.Msg>, why: str) { nz.ui.settings.parts.told(mut u, "kept", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.WARN, why, nz.ui.kit.Type { size: 12.0, fit: .Wrap }) }
+
+priv fn why_kept(e: nz.ui.Editor, id: str) -> Option<str> { for k in e.screens.settings_voices.kept { if k.0 == id { return .Some(k.1.clone()) } }; .None }
+
+pub fn section(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view nz.ui.read_aloud.State = e.screens.read_aloud
+    if s.voices is .None && s.unavailable is .None { return }
+    let all = s.voices.clone() ?? []
+    let models: Vec<str> = []
+    for v in all { if !v.own && !models.contains(v.model) { models.push(v.model.clone()) } }
+    nz.ui.settings.parts.group(e, mut u, "voices", "voices", "Voices", "They read your text aloud in Voiceover. Speech already on a timeline stays when its voice is removed.") { mut u =>
+        let first = true
+        if s.unavailable is .Some(why) { u.col("voices-unavailable", w: .Fill, pad: nz.ui.kit.pad(14.0, 10.0)) { mut u => u.label(why, size: 12.0, fit: .Wrap) }; first = false }
+        for model in models {
+            if !first { nz.ui.settings.parts.rule(mut u) }
+            first = false
+            shared(e, mut u, model, all.filter({ v => !v.own && v.model == model }))
+        }
+        for v in all { if v.own {
+            if !first { nz.ui.settings.parts.rule(mut u) }
+            first = false
+            own(e, mut u, v)
+        } }
+        if e.screens.own_voice.setup is .Some(x) && x.model_mb > 0 {
+            if !first { nz.ui.settings.parts.rule(mut u) }
+            own_model(e, mut u, x.model_mb)
+        }
+    }
+}
+
+@inline
+priv fn row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, detail: str, ways: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    u.row(key, w: .Fill, min_h: 24.0, gap: 8.0, align: .Center) { mut u =>
+        u.col("words", w: .Fill, gap: 2.0) { mut u =>
+            u.label(name, weight: .Medium, fit: .Cut)
+            u.label(detail, size: 12.0, ink: nz.ui.kit.MUTED, tabular: true, fit: .Wrap)
+        }
+        ways(mut u)
+    }
+}
+
+priv const PAD: nz.ui.kit.Edges = nz.ui.kit.Edges { top: 10.0, bottom: 10.0, left: 14.0, right: 14.0 }
+
+priv fn size(mb: u32) -> str { nz.ui.settings.parts.format_bytes(mb.to_u64() * 1_000_000) }
+
+/// One model with the voices that share it.
+priv fn shared(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, model: str, voices: Vec<nz.app.read_aloud.VoiceInfo>) {
+    let v: view nz.app.read_aloud.VoiceInfo = voices[0]
+    let names = nz.ui.setup.listed([x.name.clone() for x in voices])
+    let job: Option<nz.app.api.JobEvent> = .None
+    for x in voices { if job is .None { if e.job(nz.ui.read_aloud.voice_job(x.id)) is .Some(j) { if j.status == "running" { job = .Some(j.to_owned()) } } } }
+    let here = voices.any({ x => x.download_mb == 0 })
+    let started = !here && v.started
+    let whole = size(v.size_mb)
+    let spoken: Vec<str> = []
+    for x in voices { let of = "${x.speaks.split(" (")[0]}"; if !spoken.contains(of) { spoken.push(of) } }
+    let state = if here { "" } else if started { ", ${size(v.size_mb - v.download_mb)} downloaded" } else if v.optional { ", not downloaded" } else { ", downloaded when one first reads" }
+    u.col("voice-$model", w: .Fill, gap: 8.0, pad: PAD) { mut u =>
+        row(mut u, "voice-row", names, "${if v.natural { "Natural, " } else { "" }}${nz.ui.setup.listed(spoken)} · $whole$state") { mut u =>
+            if voices.len() == 1 { nz.ui.voice_terms.sample(e, mut u, "sample", v) }
+            if job is .Some(j) { button(mut u, "stop-${v.id}", "Stop", "Stop downloading $names", me(.Stop { job: j.id.clone() })) }
+            else {
+                if !here && v.optional && v.not_here is .None { button(mut u, "get-${v.id}", if started { "Continue" } else { "Download…" }, "${if started { "Continue downloading" } else { "Download" }} $names", me(.Get { voice: v.id.clone() })) }
+                if here || started { button(mut u, "remove-${v.id}", "Remove", "Remove $names, $whole", me(.Remove { voice: v.id.clone() })) }
+            }
+        }
+        if !here && !started && v.not_here is .Some(why) { u.label(why, size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+        if job is .Some(j) { u.progress("voice-progress", "Downloading $names", j.progress.to_f64()); return }
+        let why = why_kept(e, v.id)
+        if why is .None && !here { for f in e.screens.read_aloud.not_downloaded { if f.0 == v.model { why = .Some(f.1.clone()) } } }
+        if why is .Some(text) { problem(mut u, text) }
+    }
+}
+
+/// A voice the person made of their own.
+priv fn own(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, v: nz.app.read_aloud.VoiceInfo) {
+    let asking = e.screens.settings_voices.asking == .Some(v.id.clone())
+    u.col("voice-${v.id}", w: .Fill, gap: 8.0, pad: PAD) { mut u =>
+        row(mut u, "voice-row", v.name, if asking { "Delete it for good? Speech already in your projects stays." } else { "Your own voice · ${v.speaks}" }) { mut u =>
+            if asking {
+                button(mut u, "keep-voice", "Keep", "Keep", me(.Keep))
+                button(mut u, "delete-for-good", "Delete", "Delete ${v.name} for good", me(.Remove { voice: v.id.clone() }), true)
+            } else {
+                if v.download_mb == 0 { nz.ui.voice_terms.sample(e, mut u, "sample", v) }
+                button(mut u, "delete-${v.id}", "Delete…", "Delete ${v.name}", me(.Ask { voice: v.id.clone() }))
+            }
+        }
+        if why_kept(e, v.id) is .Some(why) { problem(mut u, why) }
+    }
+}
+
+/// The model people's own voices speak with, once any of it is here.
+priv fn own_model(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, mb: u32) {
+    let whole = size(mb)
+    let loading = e.job(nz.ui.own_voice.DOWNLOAD) is .Some(j) && j.status == "running"
+    u.col("voice-own-model", w: .Fill, gap: 8.0, pad: PAD) { mut u =>
+        row(mut u, "voice-row", "Model for your own voice", "English · $whole. Without it, voices you made stay but cannot read.") { mut u =>
+            if loading { button(mut u, "stop-own-model", "Stop", "Stop downloading the model for your own voice", me(.Stop { job: nz.ui.own_voice.DOWNLOAD })) }
+            else { button(mut u, "remove-own-model", "Remove", "Remove the model for your own voice, $whole", me(.RemoveModel)) }
+        }
+        if why_kept(e, MODEL) is .Some(why) { problem(mut u, why) }
+    }
+}

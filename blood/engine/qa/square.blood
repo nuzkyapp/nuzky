@@ -1,0 +1,87 @@
+/// A white square that jumps 30 px every frame, which stands for a person or an object, and what finds it in a picture.
+namespace nz.engine.qa.square
+
+const W: i64 = 360
+const H: i64 = 640
+const SQUARE: i64 = 120
+const TOP: i64 = 260
+/// The outline is a few pixels soft and the matte grid coarser than the picture. A matte one frame off misses by 30 px.
+const EDGE: i64 = 8
+
+/// `seconds` of the square over `color`, upright 360×640 at 30 fps with every fourth and fifth frame left out, stored
+/// sideways in HEVC with a display rotation, as phones record portrait video.
+fn phone_video(sideways: str, out: str, seconds: u32, color: str) needs { std.sys.Process, std.test.Asserts } {
+    nz.engine.qa.ff([
+        "-f", "lavfi", "-i", "color=$color:s=${W}x$H:r=30:d=$seconds", "-f", "lavfi", "-i", "color=white:s=${SQUARE}x$SQUARE:r=30:d=$seconds",
+        "-filter_complex", "[0:v][1:v]overlay=x='20+30*mod(n\\,8)':y=$TOP,transpose=2,select='lt(mod(n\\,5)\\,3)'", "-fps_mode", "vfr",
+        "-c:v", "libx265", "-preset", "veryfast", "-x265-params", "log-level=error:crf=10", "-tag:v", "hvc1", "-pix_fmt", "yuv420p",
+    ], sideways)
+    nz.engine.qa.ff(["-display_rotation:v:0", "-90", "-i", sideways.clone(), "-c", "copy"], out)
+}
+
+/// No frames from `gap` s to 7.6 s, as in a screen recording of a still screen: the last one before shows until then,
+/// across chunk 2 into chunk 3.
+fn gap_video(out: str, gap: str) needs { std.sys.Process, std.test.Asserts } {
+    nz.engine.qa.ff([
+        "-f", "lavfi", "-i", "color=black:s=${W}x$H:r=30:d=9", "-f", "lavfi", "-i", "color=white:s=${SQUARE}x$SQUARE:r=30:d=9",
+        "-filter_complex", "[0:v][1:v]overlay=x='20+30*mod(n\\,8)':y=$TOP,select='not(between(t\\,$gap\\,7.6))'", "-fps_mode", "vfr",
+        "-c:v", "libx264", "-preset", "veryfast", "-crf", "10", "-pix_fmt", "yuv420p",
+    ], out)
+}
+
+/// Where the square starts in each frame as FFmpeg decodes and turns the file.
+fn starts(path: str) -> Vec<i64> needs { std.sys.Fs, std.sys.Process, std.test.Asserts } {
+    let frames = nz.engine.qa.raw(path, [])
+    let size = (W * H * 4).to_u64()
+    let row = ((TOP + SQUARE / 2) * W).to_u64()
+    let out: Vec<i64> = []
+    for f in 0..frames.len() / size {
+        let x: u64 = 0
+        while x < W.to_u64() && frames[f * size + (row + x) * 4] <= 168 { x += 1 }
+        std.test.assert_msg(x < W.to_u64(), "a square in every frame")
+        out.push(x.to_i64())
+    }
+    out
+}
+
+/// The upright alpha of a stored outline of `asset`.
+fn upright(held: nz.engine.pictures.Held, asset: nz.model.Asset) -> Vec<u8> {
+    let (_, shown) = nz.engine.matte.upright_pixels((held.shown.width, held.shown.height), asset)
+    held.with { image => [image.data[i.to_u64() * 4 + 3] for i in shown] }
+}
+
+/// Pixels of an upright `alpha` that are clear inside the square starting at `x0`, up to `right`, or not clear away from
+/// it, but for its edge.
+fn wrong(alpha: [u8], x0: i64, right: i64) -> u64 {
+    let x1 = std.num.min(x0 + SQUARE, right)
+    let count: u64 = 0
+    for i in 0..alpha.len() {
+        let (x, y) = (i.to_i64() % W, i.to_i64() / W)
+        if x >= x0 + EDGE && x < x1 - EDGE && y >= TOP + EDGE && y < TOP + SQUARE - EDGE {
+            if alpha[i] < 200 { count += 1 }
+        } else if !(x >= x0 - EDGE && x < x1 + EDGE && y >= TOP - EDGE && y < TOP + SQUARE + EDGE) {
+            if alpha[i] > 55 { count += 1 }
+        }
+    }
+    count
+}
+
+/// Pixels of a frame that are far from `inside` in the square starting at `x0`, up to `right`, or from `outside` away from
+/// it, but for its edge.
+fn miscoloured(frame: [u8], x0: i64, right: i64, inside: [u8; 3], outside: [u8; 3]) -> u64 {
+    let x1 = std.num.min(x0 + SQUARE, right)
+    let count: u64 = 0
+    for i in 0..frame.len / 4 {
+        let (x, y) = (i.to_i64() % W, i.to_i64() / W)
+        let own = x >= x0 + EDGE && x < x1 - EDGE && y >= TOP + EDGE && y < TOP + SQUARE - EDGE
+        if !own && x >= x0 - EDGE && x < x1 + EDGE && y >= TOP - EDGE && y < TOP + SQUARE + EDGE { continue }
+        let want = if own { inside } else { outside }
+        for c in 0..3u64 {
+            if (frame[i * 4 + c].to_i32() - want[c].to_i32()).abs() > 60 {
+                count += 1
+                break
+            }
+        }
+    }
+    count
+}

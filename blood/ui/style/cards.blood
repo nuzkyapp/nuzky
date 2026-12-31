@@ -1,0 +1,80 @@
+/// The cards at the top of Your style: that Nuzky rewrote the style by itself after an update, and the offer of the Nuzky account,
+/// where keeping the style on every computer means something.
+namespace nz.ui.style.cards
+
+pub struct State {}
+
+pub enum Msg {
+    /// Closes the news of the version Nuzky rewrote.
+    CloseNews { version: u64 }
+    /// Puts back the style as it was before.
+    PutBack { before: u64 }
+    /// Closes the offer of the account for good.
+    CloseSignIn
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.StyleCards(m)) }
+
+priv const REWRITTEN_KEY: str = "nuzky.styleRewritten"
+priv const SIGN_IN_KEY: str = "nuzky.styleSignIn"
+
+priv fn closed(e: nz.ui.Editor) -> u64 { std.num.parse_u64(e.stored.text(REWRITTEN_KEY) ?? "0") catch { std.Malformed { .. } => 0, std.Overflow { .. } => 0 } }
+
+pub fn news(e: nz.ui.Editor) -> Option<nz.mcp.style.Rewritten> { if e.screens.style.view is .Some(v) { nz.ui.style_text.rewritten_news(v, closed(e)) } else { .None } }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .CloseNews { version } => e.stored.set(REWRITTEN_KEY, "$version")
+        .PutBack { before } => {
+            let now = if e.screens.style.view is .Some(v) { v.version } else { 0u64 }
+            nz.ui.style.change(mut e, .Restore { index: before }, .Undo { text: "Your style is as it was before", version: now }, .Some(nz.ui.style.compare.me(.Close)))
+        }
+        .CloseSignIn => e.stored.set(SIGN_IN_KEY, "closed")
+    }
+}
+
+/// A quiet card with a title over a line, × at its corner and its ways under them.
+@inline
+priv fn card(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, title: str, detail: str, close: str, move msg: nz.ui.Msg, ways: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    u.col(key, w: .Fill, radius: 12.0, gap: 12.0, pad: nz.ui.kit.pad(14.0, 12.0), fill: nz.ui.kit.white(0.055), line: nz.ui.kit.white(0.06)) { mut u =>
+        u.row("told", w: .Fill, gap: 12.0) { mut u =>
+            u.col("words", w: .Fill, gap: 2.0) { mut u =>
+                u.label(title, weight: .Medium, heading: true, fit: .Wrap)
+                u.label(detail, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+            }
+            u.icon_button("close", close, nz.ui.icons.X, move msg, size: 14.0)
+        }
+        ways(mut u)
+    }
+}
+
+/// It stays until the creator closes it or puts the style back.
+pub fn rewritten(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, _v: nz.mcp.style.StyleView) {
+    let .Some(r) = news(e) else { return }
+    card(mut u, "style-rewritten", nz.ui.style_text.REWRITTEN, nz.ui.style_text.REWRITTEN_DETAIL, "Close", me(.CloseNews { version: r.version })) { mut u =>
+        u.row("ways", gap: 8.0) { mut u =>
+            u.button("compare", "See what changed", nz.ui.style.compare.me(.Open { before: r.before }), pill: true)
+            u.button("put-back", "Put it back", me(.PutBack { before: r.before }), pill: true)
+        }
+    }
+}
+
+/// While nobody is signed in, until the creator closes it for good.
+pub fn sign_in(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view nz.ui.account.State = e.screens.account
+    if !(s.status is .Some(status) && status is .SignedOut { .. }) || e.stored.text(SIGN_IN_KEY) == .Some("closed") { return }
+    card(mut u, "style-sign-in", "Keep your style on every computer", "Sign in and Your style and your caption styles come along to every computer you edit on.", "Don't show again", me(.CloseSignIn)) { mut u =>
+        if s.doing == .Some(.SigningIn) { nz.ui.account.waiting(mut u, "waiting", 32.0) } else {
+            u.row("ways", gap: 8.0) { mut u =>
+                nz.ui.account.google_button(mut u, "google", 32.0, 13.0)
+                u.button("email", "Continue with email", nz.ui.account.sign_in(.Email), pill: true, icon: .Some(nz.ui.icons.MAIL), icon_size: 14.0)
+            }
+        }
+        if s.error is .Some(why) {
+            u.row("problem", w: .Fill, gap: 6.0) { mut u =>
+                u.col("sign", h: .Px(18.0), pad: nz.ui.kit.Edges { top: 2.0 }) { mut u => u.icon(nz.ui.icons.ALERT_CIRCLE, size: 14.0, ink: nz.ui.kit.DANGER) }
+                u.label(why, size: 12.0, line: 18.0, fit: .Wrap)
+            }
+        }
+    }
+}

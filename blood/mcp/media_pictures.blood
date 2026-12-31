@@ -1,0 +1,195 @@
+/// Pictures of the project for agents: files with what a tool found, what an image is made of, and which files are there to draw.
+namespace nz.mcp.media
+
+/// Fails when a file the timeline shows is not there.
+fn check_media(project: nz.model.Project) needs { std.sys.Fs } fails { nz.model.Error } {
+    for track in project.tracks {
+        for clip in track.clips {
+            let .Media(m) = clip.content else { continue }
+            let .Some(asset) = project.asset(m.asset_id) else { fail nz.mcp.failed("UNKNOWN_ASSET: clip references absent asset") }
+            if !nz.mcp.is_file(asset.path) { fail nz.mcp.failed("MEDIA_MISSING: ${asset.path}") }
+            if m.background is .Image { asset_id } {
+                let .Some(image) = project.asset(asset_id) else { fail nz.mcp.failed("UNKNOWN_ASSET: a background references an absent image") }
+                if !nz.mcp.is_file(image.path) { fail nz.mcp.failed("MEDIA_MISSING: ${image.path}") }
+            }
+        }
+    }
+}
+
+/// Writes a PNG named `name` with an id into the cache and answers its path.
+priv fn keep_png(rgba: [u8], w: u32, h: u32, name: str, cache_dir: str) -> str needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error } {
+    let folder = nz.mcp.join(cache_dir, "masks")
+    std.sys.Fs.make_dir_all(folder) catch { e => fail nz.mcp.io(e) }
+    let path = nz.mcp.join(folder, "$name-${nz.model.edit.Ids.new_id()}.png")
+    let png = nz.engine.enhance.png(rgba, w, h) catch { why => fail why.to_model() }
+    nz.engine.files.write(path, png) catch { e => fail nz.mcp.io(e) }
+    path
+}
+
+/// One picture before and after enhancing side by side, as a PNG in the cache.
+fn before_after(made: nz.vision.enhance.Compared, cache_dir: str) -> str needs { std.sys.Fs, nz.model.edit.Ids } fails { nz.model.Error } {
+    let row = made.size.0.to_u64() * 4
+    let both = std.Vec.zeroed_u8(made.before.len() * 2)
+    for y in 0..made.size.1.to_u64() {
+        std.Vec.copy_from_slice(mut both, y * row * 2, made.before, y * row, row)
+        std.Vec.copy_from_slice(mut both, y * row * 2 + row, made.after, y * row, row)
+    }
+    keep_png(both, made.size.0 * 2, made.size.1, "enhanced", cache_dir)?
+}
+
+/// The picture an object was marked in with what is selected in green, as a PNG in the cache.
+fn selection(asset: nz.model.Asset, look: nz.vision.object.Look, at_us: i64, cache_dir: str) -> str needs { nz.engine.media.Reading, nz.model.edit.Ids } fails { nz.model.Error } {
+    let picture = nz.vision.object.picture_at(asset, at_us, (look.width, look.height)) catch { why => fail why.to_model() }
+    let green: [f32; 3] = [40.0, 220.0, 90.0]
+    for i in 0..std.num.min(look.alpha.len(), picture.len() / 4) {
+        let share = look.alpha[i].to_f32() / 255.0 * 0.55
+        for c in 0..3u64 { picture[i * 4 + c] = (picture[i * 4 + c].to_f32() * (1.0 - share) + green[c] * share).to_u8() }
+    }
+    keep_png(picture, look.width, look.height, "selection", cache_dir)?
+}
+
+/// What stabilizing came to for the clips of `project` whose camera motion is measured.
+fn stabilized(project: nz.model.Project, cache_dir: str) -> nz.serde.Value needs { std.sys.Fs } {
+    let (cameras, found): (nz.engine.stabilize.Cameras, Vec<nz.serde.Value>) = (nz.engine.stabilize.Cameras.new(cache_dir), [])
+    for track in project.tracks {
+        for clip in track.clips {
+            let .Some(result) = cameras.result(project, clip) else { continue }
+            found.push(nz.mcp.json.object([
+                ("clip_id", nz.mcp.json.text(clip.id)), ("zoom", thousandths(result.zoom)), ("still", nz.mcp.json.flag(result.still)),
+                ("shake_before", thousandths(result.shake_before)), ("shake_after", thousandths(result.shake_after)),
+            ]))
+        }
+    }
+    .List(found)
+}
+
+priv fn thousandths(v: f32) -> nz.serde.Value { .Float(std.f64.round(v.to_f64() * 1000.0) / 1000.0) }
+
+/// Three quarters of the pixel and a quarter of `tint`.
+priv fn tint(mut pixels: [u8], at: u64, tint: [u16; 3]) { for c in 0..3u64 { pixels[at + c] = ((pixels[at + c].to_u16() * 3 + tint[c]) / 4).to_u8() } }
+
+/// What the apps draw over a thumbnail, tinted: on a cover red where Reels puts its interface and blue outside the 3:4 middle the
+/// profile grid shows; on a YouTube thumbnail red under the duration badge in the bottom right corner.
+fn shade_thumbnail_zones(mut pixels: [u8], width: u32, height: u32, format: nz.model.ThumbnailFormat) {
+    let size = format.size()
+    let (tw, th) = (size.0.to_f32(), size.1.to_f32())
+    let cover = format is .Cover9x16
+    let area = nz.model.Canvas { width: size.0, height: size.1, fps: 30, background: "", background_blur: 0.0, quality_chosen: false }.safe_area()
+    let grid = (th - tw * 4.0 / 3.0) / 2.0
+    for y in 0..height {
+        for x in 0..width {
+            let (cx, cy) = ((x.to_f32() + 0.5) * tw / width.to_f32(), (y.to_f32() + 0.5) * th / height.to_f32())
+            let covered = if !cover { cx >= 0.8 * tw && cy >= 0.8 * th } else if area is .Some(a) { cx < a.left || cx >= a.right || cy < a.top || cy >= a.bottom } else { false }
+            let at = (y.to_u64() * width.to_u64() + x.to_u64()) * 4
+            if covered { tint(mut pixels, at, [240, 80, 60]) }
+            if cover && (cy < grid || cy >= th - grid) { tint(mut pixels, at, [60, 120, 240]) }
+        }
+    }
+}
+
+/// The colours of the image file itself with its transparency, every few pixels of it: see [[colors]]. It is converted at its own
+/// size, since scaling blends edges with the transparent black around them and moves the colours of a palette PNG by one.
+fn image_colors(path: str) -> (f64, Vec<nz.serde.Value>) needs { nz.engine.media.Reading } fails { nz.model.Error } {
+    let image = whole_image(path) catch { why => fail why.to_model() }
+    let (w, h) = (image.width.to_u64(), image.height.to_u64())
+    let step = std.num.max(std.num.max(w, h) / 256, 1)
+    let (sw, sh) = ((w + step - 1) / step, (h + step - 1) / step)
+    let sample = std.Vec.zeroed_u8(sw * sh * 4)
+    for y in 0..sh {
+        for x in 0..sw {
+            std.Vec.copy_from_slice(mut sample, (y * sw + x) * 4, image.data, (y * step * w + x * step) * 4, 4)
+        }
+    }
+    colors(sample, sw, sh)
+}
+
+priv fn whole_image(path: str) -> nz.gpu.Image needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    let decoder = nz.engine.media.VideoDecoder.open(path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let .Some(picture) = decoder.next_frame()? else { fail nz.engine.Error.new("The image has no picture") }
+    defer nz.engine.media.Picture.close(move picture)
+    let facts = picture.frame.facts()
+    decoder.convert(picture, facts.width, facts.height)?.image
+}
+
+/// How far apart two colours of one group are, squared.
+priv const NEAR: u32 = 576
+
+priv fn apart(a: [u8; 3], b: [u8; 3]) -> u32 {
+    let sum: u32 = 0
+    for c in 0..3u64 {
+        let d = (std.num.max(a[c], b[c]) - std.num.min(a[c], b[c])).to_u32()
+        sum += d * d
+    }
+    sum
+}
+
+/// Alike colours: the most common exact one, how many pixels all of them have and how many on the image's border.
+@derive(Copy) priv struct Group { rgb: [u8; 3], count: u32, on_edge: u32 }
+
+/// The share of pixels that show (at least half as opaque as the image's most opaque one, so a faint watermark still has colours)
+/// and up to six groups of alike colours among them, largest first. Each group is named by its most common exact colour, so a flat
+/// colour comes out exactly even with JPEG noise or blended edges around it. The group most of a mostly opaque border falls in is
+/// the backdrop.
+fn colors(rgba: [u8], w: u64, h: u64) -> (f64, Vec<nz.serde.Value>) {
+    let count = rgba.len / 4
+    let most: u8 = 0
+    for i in 0..count { most = std.num.max(most, rgba[i * 4 + 3]) }
+    let half = std.num.max(most / 2 + most % 2, 1)
+    let counts = std.Map.new<u32, u32>()
+    let visible: u32 = 0
+    for i in 0..count {
+        if rgba[i * 4 + 3] < half { continue }
+        let key = key_of(rgba, i)
+        counts.insert(key, (counts.get(key) ?? 0) + 1)
+        visible += 1
+    }
+    let exact: Vec<(u32, u32)> = []
+    counts.for_each({ key, n => exact.push((key, n)) })
+    exact.sort_by_key({ e => (std.u32.MAX - e.1).to_u64() << 24 | e.0.to_u64() })
+    let (groups, group_of): (Vec<Group>, std.Map<u32, u64>) = ([], std.Map.new<u32, u64>())
+    for (key, n) in exact {
+        let rgb = parted(key)
+        let at = groups.find_index({ g => apart(g.rgb, rgb) <= NEAR }) ?? groups.len()
+        if at == groups.len() { groups.push(Group { rgb, count: 0, on_edge: 0 }) }
+        groups[at].count += n
+        group_of.insert(key, at)
+    }
+    let (edge, shown): (u32, u32) = (0, 0)
+    for i in 0..std.num.min(w * h, count) {
+        let (x, y) = (i % w, i / w)
+        if x != 0 && x != w - 1 && y != 0 && y != h - 1 { continue }
+        edge += 1
+        if rgba[i * 4 + 3] < half { continue }
+        shown += 1
+        let own = group_of.get(key_of(rgba, i)) ?? groups.len()
+        if own < groups.len() { groups[own].on_edge += 1 }
+    }
+    let backdrop: Option<u64> = .None
+    if shown * 4 >= edge * 3 {
+        for g in 0..groups.len() { if backdrop is .Some(b) && groups[b].on_edge > groups[g].on_edge { continue } else { backdrop = .Some(g) } }
+        if backdrop is .Some(b) && groups[b].on_edge * 4 < shown * 3 { backdrop = .None }
+    }
+    let order: Vec<u64> = [g for g in 0..groups.len()]
+    order.sort_by_key({ g => (std.u32.MAX - groups[g].count).to_u64() << 24 | packed(groups[g].rgb).to_u64() })
+    let list: Vec<nz.serde.Value> = []
+    for g in order {
+        if groups[g].count.to_f64() < 0.01 * visible.to_f64() || list.len() == 6 { continue }
+        let color = nz.mcp.json.object([
+            ("hex", nz.mcp.json.text(hex(groups[g].rgb))), ("share", .Float(hundredths(groups[g].count.to_f64() / visible.to_f64()))),
+        ])
+        if backdrop is .Some(b) && b == g { nz.mcp.json.set(mut color, "background", nz.mcp.json.flag(true)) }
+        list.push(color)
+    }
+    (hundredths(visible.to_f64() / std.num.max(w * h, 1).to_f64()), list)
+}
+
+priv fn hundredths(share: f64) -> f64 { std.f64.round(share * 100.0) / 100.0 }
+
+priv fn key_of(rgba: [u8], i: u64) -> u32 { packed([rgba[i * 4], rgba[i * 4 + 1], rgba[i * 4 + 2]]) }
+
+priv fn packed(rgb: [u8; 3]) -> u32 { rgb[0].to_u32() << 16 | rgb[1].to_u32() << 8 | rgb[2].to_u32() }
+
+priv fn parted(key: u32) -> [u8; 3] { [(key >> 16).to_u8(), (key >> 8 & 255).to_u8(), (key & 255).to_u8()] }
+
+priv fn hex(rgb: [u8; 3]) -> str { "#${std.text.fmt_hex_u64(packed(rgb).to_u64(), 6)}" }

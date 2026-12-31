@@ -1,0 +1,305 @@
+/// The sound of a clip: how loud it is, its fades, what it makes room for, and the voice settings a recording gets. Lower
+/// under speech, Mono and Voice also serve several clips at once.
+namespace nz.ui.inspector.audio
+
+pub struct State {
+    /// What Match loudness gives the clip shown, in dB, for the settings `gain_of` names; and those it was asked for last.
+    gain: Option<f64> = .None
+    gain_of: str = ""
+    gain_asked: str = ""
+    /// The side of the shown clip's file that has all the sound, when a microphone recorded on one side only.
+    side: Option<nz.model.Mono> = .None
+    side_of: str = ""
+    side_asked: str = ""
+    /// Whether the shown clip's file has to be split again on this computer, and the size of the model that takes, 0 when it
+    /// is here.
+    split_missing: bool = false
+    model_mb: u64 = 0
+    needs_asked: str = ""
+}
+
+/// A setting that has a strength once it is on.
+@derive(Copy, Eq, Show) pub enum Setting { Dereverb, Leveler, Duck }
+
+pub enum Msg {
+    /// Turns a setting on at its usual strength, keeping that of clips that have it on, or off.
+    Turn { ids: Vec<str>, what: Setting, on: bool }
+    /// One sound in both ears, from `side` for the clips that have none chosen; None turns it off.
+    Mono { ids: Vec<str>, side: Option<nz.model.Mono> }
+    /// The settings stopped moving: asks what Match loudness gives now.
+    Gain { of: str }
+    Side { of: str }
+    Stems { asset_id: str }
+    Model
+    Download
+}
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorAudio(m)) }
+
+const DEREVERB: f32 = 0.8
+const LEVELER: f32 = 0.5
+/// How far a clip goes down under speech when that is turned on, in dB.
+const DUCK_DB: f32 = 12.0
+
+fn strength(c: nz.model.Clip, what: Setting) -> f32 {
+    let .Media(m) = c.content else { return 0.0 }
+    match what { .Dereverb => m.dereverb, .Leveler => m.leveler, .Duck => m.duck_db }
+}
+
+fn changed(what: Setting, v: f32) -> nz.ui.changed.Changed {
+    let to: Option<f32> = .Some(v)
+    match what { .Dereverb => nz.ui.changed.Changed { dereverb: to }, .Leveler => nz.ui.changed.Changed { leveler: to }, .Duck => nz.ui.changed.Changed { duck_db: to } }
+}
+
+pub fn section(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, m: nz.model.MediaClip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let id = c.id.clone()
+    let most = nz.ui.project.max_fade_us(c.duration_us).to_f64() / 1.0e6
+    let movie = nz.ui.project.find(p, id) is .Some(f) && !(f.track.kind is .Audio) && p.clip_asset(c) is .Some(a) && a.kind is .Video
+    u.section("audio-section", "Audio") { mut u =>
+        let key = "$id:volume"
+        u.slider("volume", "Volume", e.dragged(key, m.volume.to_f64() * 100.0), nz.ui.kit.Range { min: 0.0, max: 200.0, unit: "%", format: .Some(nz.ui.inspector.whole) }, nz.ui.kit.RowSpec {}) { v => nz.ui.inspector.slide([id.clone()], nz.ui.changed.Changed { volume: .Some((v / 100.0).to_f32()) }, key, v) }
+        let fades = nz.ui.kit.Range { min: 0.0, max: most, step: 0.1, unit: "s", format: .Some(nz.ui.inspector.tenth) }
+        let (in_key, out_key) = ("$id:fadeIn", "$id:fadeOut")
+        u.slider("fade-in", "Fade in", e.dragged(in_key, m.fade_in_us.to_f64() / 1.0e6), fades, nz.ui.kit.RowSpec {}) { v => nz.ui.inspector.slide([id.clone()], nz.ui.changed.Changed { fade_in_us: .Some(nz.ui.time.round(v * 1.0e6)) }, in_key, v) }
+        u.slider("fade-out", "Fade out", e.dragged(out_key, m.fade_out_us.to_f64() / 1.0e6), fades, nz.ui.kit.RowSpec {}) { v => nz.ui.inspector.slide([id.clone()], nz.ui.changed.Changed { fade_out_us: .Some(nz.ui.time.round(v * 1.0e6)) }, out_key, v) }
+        ducking(e, mut u, [c], id)
+        mono(e, mut u, [c])
+        if movie {
+            u.button("detach", "Detach audio", .Do(.DetachAudio { clip_ids: [id.clone()] }), w: .Fill, icon: .Some(nz.ui.icons.UNLINK), icon_size: 14.0, off: nz.ui.project.detach_blocker(p, c), tip: "Move the sound to its own audio track")
+        }
+        if m.stem is .Full { split_row(e, p, c, mut u) } else { stem_needs(e, m.asset_id, mut u) }
+    }
+}
+
+/// A switch for a setting with a strength, and the strength once all of the clips have it on.
+fn turned(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clips: Vec<view nz.model.Clip>, what: Setting, key: str, label: str, tip: str, by: str, move range: nz.ui.kit.Range, scale: f64, coalesce: str) {
+    let first: Option<f32> = .None
+    let (n, differ): (u64, bool) = (0, false)
+    for c in clips {
+        let v = strength(c, what)
+        if v <= 0.0 { continue }
+        n += 1
+        if first is .Some(was) { if was != v { differ = true } } else { first = .Some(v) }
+    }
+    let all = n == clips.len()
+    let ids = nz.ui.inspector.ids_of(clips)
+    u.toggle_row(key, label, all, me(.Turn { ids: ids.clone(), what, on: !all }), nz.ui.kit.CheckSpec { mixed: !all && n > 0, tip: tip.clone() })
+    if !all { return }
+    let on = "$coalesce:$key"
+    u.slider("$key-by", by, e.dragged(on, (first ?? 0.0).to_f64() * scale), nz.ui.kit.Range { mixed: differ, ..range }, nz.ui.kit.RowSpec {}) { v => nz.ui.inspector.slide(ids, changed(what, (v / scale).to_f32()), on, v) }
+}
+
+fn share() -> nz.ui.kit.Range { nz.ui.kit.Range { min: 1.0, max: 100.0, unit: "%", format: .Some(nz.ui.inspector.whole) } }
+
+/// Lower under speech (ducking): the clips go down while a video's own sound has speech and come back in the pauses.
+pub fn ducking(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clips: Vec<view nz.model.Clip>, coalesce: str) {
+    let range = nz.ui.kit.Range { min: 1.0, max: nz.model.edit.limits().max_duck_db.to_f64(), unit: "dB", format: .Some(nz.ui.inspector.whole) }
+    turned(e, mut u, clips, .Duck, "duck", "Lower under speech", "Turns this sound down while someone speaks in a video and back up in the pauses", "Lower by", move range, 1.0, coalesce)
+}
+
+fn side_name(s: nz.model.Mono) -> str { match s { .Left => "left", .Right => "right", .Both => "both", .Off => "" } }
+
+/// Mono: one sound in both ears, from both sides of the file or from one. With one clip whose file has sound on one side
+/// only, the row says which side, and turning it on plays that side in both ears.
+pub fn mono(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clips: Vec<view nz.model.Clip>) {
+    let (n, same): (u64, Option<nz.model.Mono>) = (0, .None)
+    let differ = false
+    for c in clips {
+        let .Media(m) = c.content else { continue }
+        if m.mono is .Off { continue }
+        n += 1
+        if same is .Some(was) { if was != m.mono { differ = true } } else { same = .Some(m.mono) }
+    }
+    let all = n == clips.len()
+    let ids = nz.ui.inspector.ids_of(clips)
+    let only: Option<nz.model.Mono> = if clips.len() == 1 && clips[0].content is .Media(m) { if e.screens.inspector_audio.side_of == m.asset_id { e.screens.inspector_audio.side } else { .None } } else { .None }
+    let one_ear = only is .Some(_) && n == 0
+    let to: Option<nz.model.Mono> = if all { .None } else { .Some(only ?? nz.model.Mono.Both) }
+    let spec = nz.ui.kit.CheckSpec { mixed: !all && n > 0, tip: "Plays one sound in both ears" }
+    if one_ear {
+        spec.detail = if only is .Some(.Left) { "Left side only" } else { "Right side only" }
+        spec.detail_icon = .Some((nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.WARN))
+        spec.tip = "Only the ${side_name(only ?? nz.model.Mono.Both)} side has sound, so it plays in one ear. Mono plays it in both."
+    }
+    u.toggle_row("mono", "Mono", all, me(.Mono { ids: ids.clone(), side: to }), spec)
+    if !all { return }
+    u.col("mono-from", w: .Fill, gap: 6.0) { mut u =>
+        u.label("From", size: 12.0, ink: nz.ui.kit.MUTED)
+        u.segments("mono-side", "Mono from", if differ { "" } else { side_name(same ?? nz.model.Mono.Both) }, [
+            nz.ui.kit.Opt { id: "both", label: "Both", tip: "Both sides mixed into one" },
+            nz.ui.kit.Opt { id: "left", label: "Left", tip: "Only the left side, in both ears" },
+            nz.ui.kit.Opt { id: "right", label: "Right", tip: "Only the right side, in both ears" },
+        ]) { to =>
+            let side: Option<nz.model.Mono> = .Some(match to { "left" => nz.model.Mono.Left, "right" => .Right, _ => .Both })
+            me_sides(ids, side)
+        }
+    }
+}
+
+fn me_sides(ids: Vec<str>, side: Option<nz.model.Mono>) -> nz.ui.Msg { nz.ui.inspector.me(.Set { ids: ids.clone(), to: Box.new(nz.ui.changed.Changed { mono: side }), key: "", at: 0.0 }) }
+
+/// "+6.2 dB".
+fn signed(db: f64) -> str { "${if db < -0.05 { "−" } else { "+" }}${nz.ui.numbers.fixed(std.f64.abs(db), 1)} dB" }
+
+/// The settings of a clip that Match loudness follows, and how far their preparation is; empty without Match loudness.
+fn gain_key(e: nz.ui.Editor, c: nz.model.Clip) -> str {
+    let .Media(m) = c.content else { return "" }
+    if !m.normalize { return "" }
+    let out = "${c.id}:${m.asset_id}:${m.clean_voice}:${m.dereverb}:${m.leveler}"
+    for kind in ["voice", "dereverb", "level"] { out.push(if e.job("$kind:${m.asset_id}") is .Some(j) { ":${j.status}" } else { ":" }) }
+    out
+}
+
+/// The Voice section, in the order the sound goes through it. Each file's sound for a setting is prepared once in the
+/// background; meanwhile playback keeps the sound it has and a row under the setting shows how far the work is.
+pub fn voice(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clips: Vec<view nz.model.Clip>, coalesce: str) {
+    let (clean, even): (u64, u64) = (0, 0)
+    let (cleaned, dry, levelled): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    for c in clips {
+        let .Media(m) = c.content else { continue }
+        let id = m.asset_id.clone()
+        if m.clean_voice { clean += 1; if !cleaned.contains(id) { cleaned.push(id.clone()) } }
+        if m.normalize { even += 1 }
+        if m.dereverb > 0.0 && !dry.contains(id) { dry.push(id.clone()) }
+        if (m.normalize || m.leveler > 0.0) && !levelled.contains(id) { levelled.push(id.clone()) }
+    }
+    let n = clips.len()
+    let ids = nz.ui.inspector.ids_of(clips)
+    u.section("voice", "Voice") { mut u =>
+        let to_clean: Option<bool> = .Some(clean < n)
+        u.toggle_row("clean-voice", "Clean voice", clean == n, nz.ui.inspector.me(.Set { ids: ids.clone(), to: Box.new(nz.ui.changed.Changed { clean_voice: to_clean }), key: "", at: 0.0 }), nz.ui.kit.CheckSpec { mixed: clean > 0 && clean < n, tip: "Less background noise, rumble and harsh s sounds in speech" })
+        job_row(e, mut u, "voice", cleaned, "Cleaning voice", "The voice could not be cleaned", "It plays as recorded; turn Clean voice off to export.")
+        turned(e, mut u, clips, .Dereverb, "dereverb", "Reduce echo", "Takes the ring of the room out of speech", "Reduce by", share(), 100.0, coalesce)
+        job_row(e, mut u, "dereverb", dry, "Reducing echo", "The echo could not be taken out", "It plays as recorded; turn Reduce echo off to export.")
+        turned(e, mut u, clips, .Leveler, "leveler", "Even out volume", "Brings quiet and loud passages of speech closer together", "Even out by", share(), 100.0, coalesce)
+        let to_even: Option<bool> = .Some(even < n)
+        let spec = nz.ui.kit.CheckSpec { mixed: even > 0 && even < n, tip: "Plays every recording equally loud, at −16 LUFS; Volume still applies on top" }
+        if n == 1 && clips[0].content is .Media(m) && m.volume > 0.0 {
+            let key = gain_key(e, clips[0])
+            if key != "" && key == e.screens.inspector_audio.gain_of && e.screens.inspector_audio.gain is .Some(matched) {
+                let own = 20.0 * std.f64.ln(m.volume.to_f64()) / std.f64.ln(10.0)
+                spec.detail = signed(matched + own)
+                spec.detail_tip = "Match loudness ${signed(matched)} with the volume ${signed(own)}"
+            }
+        }
+        u.toggle_row("match-loudness", "Match loudness", even == n, nz.ui.inspector.me(.Set { ids: ids.clone(), to: Box.new(nz.ui.changed.Changed { normalize: to_even }), key: "", at: 0.0 }), spec)
+        job_row(e, mut u, "level", levelled, "Measuring loudness", "The loudness could not be measured", "It plays at its own level; turn Even out volume and Match loudness off to export.")
+    }
+}
+
+/// The preparation of a setting's sound for these files, under the setting: how far it is, or why it failed and what that
+/// means.
+pub fn job_row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, kind: str, asset_ids: Vec<str>, doing: str, failed: str, meanwhile: str) {
+    match e.work(kind, asset_ids) {
+        .Some(.Failed { message }) => nz.ui.inspector.status(mut u, "$kind-failed", "$failed: ${nz.ui.inspector.reason(message)}. $meanwhile", nz.ui.kit.DANGER)
+        .Some(.Running { progress }) => nz.ui.inspector.working(mut u, "$kind-working", doing, progress.to_f64())
+        .None => ()
+    }
+}
+
+/// Split voice and background: the button, then how far the split of this clip is, with Stop.
+fn split_row(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view nz.ui.split_sound.State = e.screens.split_sound
+    if s.job is .Some(job) && s.clip_ids.contains(c.id) {
+        let (doing, progress) = if e.job(job) is .Some(j) { ((j.phase ?? "Splitting voice and background").clone(), j.progress.to_f64()) } else { ("Splitting voice and background", 0.0f64) }
+        u.col("splitting", w: .Fill, gap: 6.0) { mut u =>
+            u.row("line", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+                u.label("$doing${percent(progress)}", size: 12.0, ink: nz.ui.kit.MUTED, tabular: true, fit: .Cut)
+                u.unlocked { mut u => u.button("stop-split", "Stop", .Do(.Ask { request: Box.new(nz.app.api.Request.CancelJob { id: job.clone() }) }), h: 24.0, side: .Some(8.0), size: 12.0) }
+            }
+            u.progress("bar", doing, progress)
+        }
+        return
+    }
+    u.button("split-sound", "Split voice and background", nz.ui.split_sound.me(.Split { clip_ids: [c.id.clone()] }), w: .Fill, icon: .Some(nz.ui.icons.AUDIO_WAVEFORM), icon_size: 14.0, off: nz.ui.split_sound.blocker(e, p, c), tip: "Puts the voice and everything else, such as music or the street, on audio tracks of their own")
+}
+
+fn percent(progress: f64) -> str { if progress > 0.0 { " · ${nz.ui.inspector.whole(progress * 100.0)}%" } else { "…" } }
+
+/// Under a clip that plays the voice or the background alone, while its file is not split on this computer, as in a project
+/// from another one: how far that is, or the model it needs. Until then the voice plays the whole sound.
+fn stem_needs(e: nz.ui.Editor, asset_id: str, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.inspector_audio
+    let known = s.needs_asked.ends_with(":$asset_id")
+    let missing = known && s.split_missing
+    match e.work("split", [asset_id.clone()]) {
+        .Some(.Failed { message }) => { nz.ui.inspector.status(mut u, "stem-failed", "This sound could not be split: ${nz.ui.inspector.reason(message)}. The voice clip plays the whole sound meanwhile.", nz.ui.kit.DANGER); return }
+        .Some(.Running { progress }) => { nz.ui.inspector.working(mut u, "stem-working", "Splitting voice and background", progress.to_f64(), "…"); return }
+        .None => ()
+    }
+    if !missing || s.model_mb == 0 { return }
+    for j in e.jobs {
+        if j.kind == "vision-models" && j.label == "Voice separation model" && j.status == "running" { nz.ui.inspector.working(mut u, "stem-working", "Downloading the voice separation model", j.progress.to_f64(), "…"); return }
+    }
+    u.row("stem-needs", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+        u.label("Splitting this sound here needs the voice separation model (${s.model_mb} MB)", size: 12.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+        u.button("stem-download", "Download", me(.Download), h: 28.0, side: .Some(10.0), size: 12.0)
+    }
+}
+
+/// Asks what the shown clip needs to know: again when its settings change and when the preparation of its sound ends.
+pub fn follow(mut e: nz.ui.Editor, c: nz.model.Clip) {
+    let .Media(m) = c.content else { return }
+    let key = gain_key(e, c)
+    if key != "" && key != e.screens.inspector_audio.gain_asked { e.cmds.after(150, me(.Gain { of: key.clone() })) }
+    e.screens.inspector_audio.gain_asked = key
+    let side = "${m.asset_id}:${if e.job("audio:${m.asset_id}") is .Some(j) { j.status.clone() } else { "" }}"
+    if side != e.screens.inspector_audio.side_asked {
+        e.screens.inspector_audio.side_asked = side
+        e.ask_for(.SoundOnlyIn { asset_id: m.asset_id.clone() }, me(.Side { of: m.asset_id.clone() }))
+    }
+    if m.stem is .Full { return }
+    let ends: u64 = 0
+    for j in e.jobs { if j.status != "running" && (j.id.starts_with("split:") || j.kind == "vision-models" || j.kind == "export") { ends += 1 } }
+    let needs = "$ends:${m.asset_id}"
+    if needs == e.screens.inspector_audio.needs_asked { return }
+    e.screens.inspector_audio.needs_asked = needs
+    e.screens.inspector_audio.split_missing = false
+    e.ask_for(.StemsMissing, me(.Stems { asset_id: m.asset_id.clone() }))
+    e.ask_app(.VisionModels { set: .Some("separation") }, me(.Model))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Turn { ids, what, on } => e.edit_from(me(.Turn { ids: nz.ui.inspector.chosen(e, ids), what, on }), nz.ui.Edit {})
+        .Mono { ids, side } => e.edit_from(me(.Mono { ids: nz.ui.inspector.chosen(e, ids), side }), nz.ui.Edit {})
+        .Gain { of } => if e.screens.inspector_audio.gain_asked == of {
+            let id = "${of[0..of.find(":") catch { std.NotFound { .. } => 0 }]}"
+            e.ask_for(.MatchGain { clip_id: id }, me(.Gain { of: of.clone() }))
+        }
+        .Download => e.ask_app(.StartVisionModels { repair: .Some(false), set: .Some("separation") }, me(.Download))
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match about {
+        .Gain { of } => { e.screens.inspector_audio.gain_of = of.clone(); e.screens.inspector_audio.gain = if answer is .MatchGain(db) { db } else { .None } }
+        .Side { of } => { e.screens.inspector_audio.side_of = of.clone(); e.screens.inspector_audio.side = if answer is .SoundOnlyIn(side) { side } else { .None } }
+        .Stems { asset_id } => if answer is .StemsMissing(all) { e.screens.inspector_audio.split_missing = all.contains(asset_id) }
+        .Model => if answer is .VisionModels(models) { e.screens.inspector_audio.model_mb = if models.downloaded { 0 } else { models.size_mb } }
+        _ => if answer is .Failed { message } { e.error(message) }
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Opened { e.screens.inspector_audio = State {} } }
+
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Some(p) = e.project() else { return .Nothing }
+    let out: Vec<nz.model.edit.EditCmd> = []
+    match m {
+        .Turn { ids, what, on } => {
+            let start = match what { .Dereverb => DEREVERB, .Leveler => LEVELER, .Duck => DUCK_DB }
+            for id in ids { if p.clip(id) is .Some(c) { if c.content is .Media(_) && !(on && strength(c, what) > 0.0) { out.push(nz.ui.changed.clip(id, changed(what, if on { start } else { 0.0 }))) } } }
+        }
+        .Mono { ids, side } => for id in ids {
+            let .Some(c) = p.clip(id) else { continue }
+            let .Media(own) = c.content else { continue }
+            if side is .Some(_) && !(own.mono is .Off) { continue }
+            let to: Option<nz.model.Mono> = .Some(side ?? nz.model.Mono.Off)
+            out.push(nz.ui.changed.clip(id, mono: to))
+        }
+        _ => ()
+    }
+    if out.is_empty() { .Nothing } else { .Edit(out) }
+}

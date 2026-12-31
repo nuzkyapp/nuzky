@@ -1,0 +1,78 @@
+/// What came out of the preview, and when.
+namespace nz.preview_stacks
+
+@derive(Copy) struct Picture { at_ns: u64, due_ns: u64, playing: bool, height: u32, t_us: i64 }
+
+/// The preview's screen with a thread that writes down each picture as it comes.
+linear struct Shown {
+    screen: nz.preview.Screen
+    all: std.sync.Shared<std.sync.Mutex<Vec<Picture>>>
+    stop: std.sync.Shared<std.sync.Atomic<bool>>
+    thread: std.sys.Thread<()>
+}
+
+priv linear struct Watch { screen: nz.preview.Screen, all: std.sync.Shared<std.sync.Mutex<Vec<Picture>>>, stop: std.sync.Shared<std.sync.Atomic<bool>> }
+
+fn Shown.new() -> Shown needs { std.sys.Threads, std.sys.Clock } fails { nz.engine.Error } {
+    let (screen, all, stop) = (nz.preview.Screen.new(), std.sync.Shared.new_mutex(Vec<Picture>.new()), std.sync.Shared.new_atomic(false))
+    let watch = Watch { screen: screen.share(), all: all.share(), stop: stop.share() }
+    match move std.sys.Thread.spawn(move watch, .{ name: .Some("watch") }, { move w => watches(move w) }) {
+        .Ok(thread) => Shown { screen: move screen, all: move all, stop: move stop, thread: move thread }
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            Watch.release(move arg)
+            Watch.release(move Watch { screen: move screen, all: move all, stop: move stop })
+            fail nz.engine.Error.new("${error.kind}")
+        }
+    }
+}
+
+priv fn Watch.release(move w: Watch) {
+    let Watch { screen, all, stop } = move w
+    nz.preview.Screen.release(move screen)
+    std.sync.Shared.release_mutex(move all)
+    std.sync.Shared.release_atomic(move stop)
+}
+
+priv fn watches(move w: Watch) needs { std.sys.Clock } {
+    while !w.stop.with({ s => s.load(.Relaxed) }) {
+        if w.screen.next(20_000_000) is .Some(f) {
+            let one = Picture { at_ns: std.sys.Clock.now(), due_ns: f.due_ns, playing: f.flags == nz.preview.FLAG_PLAYING, height: f.height, t_us: f.t_us }
+            w.all.with_mutex() { mut all => all.push(one) }
+        }
+    }
+    Watch.release(move w)
+}
+
+fn Shown.close(move s: Shown) {
+    let Shown { screen, all, stop, thread } = move s
+    stop.with({ s => s.store(true, .Relaxed) })
+    std.sys.Thread.join(move thread)
+    Watch.release(move Watch { screen: move screen, all: move all, stop: move stop })
+}
+
+/// The pictures that came from `start` on; those before are forgotten.
+fn Shown.since(s: Shown, start: u64) -> Vec<Picture> {
+    let all = s.all.with_mutex() { mut all => std.mem.replace(mut all, []) }
+    all.filter({ f => f.at_ns >= start })
+}
+
+/// Waits for a paused picture that came after `start` and answers how many ms it took.
+fn Shown.paused(s: Shown, start: u64) -> f64 needs { std.sys.Clock } fails { nz.engine.Error } {
+    while std.sys.Clock.now() - start < 20_000_000_000 {
+        let at = s.all.with_mutex() { mut all => if all.find_index({ f => f.at_ns >= start && !f.playing }) is .Some(i) { all[i].at_ns } else { 0u64 } }
+        if at > 0 { return (at - start).to_f64() / 1e6 }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    fail nz.engine.Error.new("no paused frame came for 20 s")
+}
+
+/// How many ms after `start` the picture came that no other followed for a while, the one the preview rests on.
+fn Shown.rested(s: Shown, start: u64) -> f64 needs { std.sys.Clock } fails { nz.engine.Error } {
+    while std.sys.Clock.now() - start < 60_000_000_000 {
+        let last = s.all.with_mutex() { mut all => if all.is_empty() { 0u64 } else { all[all.len() - 1].at_ns } }
+        if last >= start && std.sys.Clock.now() - last > 900_000_000 { return (last - start).to_f64() / 1e6 }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    fail nz.engine.Error.new("the preview did not come to rest for 60 s")
+}

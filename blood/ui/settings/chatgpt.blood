@@ -1,0 +1,89 @@
+/// The ChatGPT account in Settings › AI: Continue with ChatGPT to sign in, or who is signed in, Manage usage and Sign out.
+namespace nz.ui.settings.chatgpt
+
+/// The page the browser did not open, and whether its address was copied since.
+pub struct State { failed: Option<str> = .None, copied: bool = false }
+
+pub enum Msg { Usage, Copy { url: str } }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SettingsChatgpt(m)) }
+
+/// Showing the account checks the sign-in, renewing it when it is about to expire.
+pub fn opened(mut e: nz.ui.Editor) {
+    e.screens.settings_chatgpt = State {}
+    if e.screens.chatgpt.doing is .None { nz.ui.chatgpt.check(mut e, true) }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Usage => e.ask_app(.OpenWebPage { page: .ChatGptUsage }, me(.Usage))
+        .Copy { url } => { e.cmds.copy_text(url); e.screens.settings_chatgpt.copied = true }
+    }
+}
+
+/// The failure is the address the browser did not open.
+pub fn answered(mut e: nz.ui.Editor, move _about: Msg, move answer: nz.app.api.Answer) { e.screens.settings_chatgpt = if move answer is .Failed { message } { State { failed: .Some(message) } } else { State {} } }
+
+priv const WAIT_H: f32 = 45.0
+
+priv fn waiting(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.row("chatgpt-waiting", w: .Fill, h: .Px(WAIT_H), gap: 10.0, align: .Center) { mut u =>
+        u.spinner(16.0)
+        u.label("Sign in to ChatGPT in your browser…", fit: .Cut)
+        u.button("chatgpt-cancel", "Cancel", nz.ui.chatgpt.me(.Cancel), pill: true)
+    }
+}
+
+pub fn section(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view nz.ui.chatgpt.State = e.screens.chatgpt
+    let own: view State = e.screens.settings_chatgpt
+    u.col("chatgpt-in", w: .Fill, gap: 12.0) { mut u =>
+        if s.status is .None && s.checking { nz.ui.settings.parts.waits(mut u, "chatgpt-checking", "Checking your ChatGPT sign-in…", WAIT_H) }
+        else if s.status is .Some(status) && status is .SignedIn { email, plan } { signed_in(e, mut u, email, plan) }
+        else {
+            let (email, notice): (Option<str>, Option<nz.account.chatgpt.Notice>) = if s.status is .Some(status) && status is .SignedOut { email, notice } { (email.clone(), notice) } else { (.None, .None) }
+            if notice is .Some(n) { if n is .Ended { nz.ui.settings.parts.told(mut u, "chatgpt-notice", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.WARN, "Your ChatGPT sign-in ended. Continue with ChatGPT to sign in again.") } else { unreachable(mut u) } }
+            let busy = s.doing == .Some(.SigningIn)
+            nz.ui.settings.account.card(mut u, "use-plan", "Use your ChatGPT plan", "Sign in with ChatGPT, and AI in Nuzky can run on your ChatGPT plan. What it uses counts toward your plan's usage limits.") { mut u =>
+                if busy { waiting(mut u) } else { nz.ui.ai.continue_button(mut u, nz.ui.chatgpt.sign_in()) }
+                if email is .Some(who) && !busy { nz.ui.settings.account.last_time(mut u, "chatgpt-last", who, 15.0, nz.ui.settings.parts.W - 34.0, nz.ui.chatgpt.sign_in(true)) }
+            }
+        }
+        if own.failed is .Some(url) { nz.ui.web_page.failed(mut u, url, own.copied, me(.Copy { url: url.clone() })) }
+        if s.error is .Some(why) { nz.ui.settings.parts.problem(mut u, "chatgpt-problem", why) }
+    }
+}
+
+/// Signed out here alone; the way to do it there stands in the sentence.
+priv fn unreachable(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.row("chatgpt-notice", w: .Fill, gap: 6.0) { mut u =>
+        u.col("sign", pad: nz.ui.kit.Edges { top: 2.0 }) { mut u => u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 14.0, ink: nz.ui.kit.WARN) }
+        let runs = [nz.ui.kit.Stretch { text: "Signed out here, but Nuzky couldn't reach ChatGPT to end the sign-in there. You can disconnect Nuzky in " }, nz.ui.kit.Stretch { text: "ChatGPT settings", link: .Some("usage"), ink: nz.ui.kit.ACCENT }, nz.ui.kit.Stretch { text: "." }]
+        let w = nz.ui.settings.parts.W - 20.0
+        u.sheet("told", nz.ui.kit.sheet_id("chatgpt-unreachable", w), w, { mut u, mut s => let (h, _) = u.set(mut s, runs, 0.0, 0.0, w, nz.ui.kit.Setting { size: 12.0, line: 18.0 }); s.h = h }) { _to => me(.Usage) }
+    }
+}
+
+priv fn signed_in(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, email: Option<str>, plan: bool) {
+    let doing = e.screens.chatgpt.doing
+    let who = email ?? "ChatGPT account"
+    u.row("chatgpt-account-row", w: .Fill, radius: 10.0, gap: 12.0, align: .Center, fill: nz.ui.kit.white(0.024), line: nz.ui.kit.white(0.05), pad: nz.ui.kit.pad(15.0, 13.0)) { mut u =>
+        u.row("mark-in", w: .Px(36.0), h: .Px(36.0), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.white(1.0), align: .Center, justify: .Center) { mut u => nz.ui.marks.mark(mut u, .ChatGpt, 20.0, nz.ui.kit.Ink { rgb: 0x000000 }) }
+        u.col("words", w: .Fill, gap: 2.0) { mut u =>
+            u.label(who, weight: .Semibold, fit: .Cut)
+            if email is .Some(_) { u.tip(who) }
+            u.row("uses", gap: 4.0, align: .Center) { mut u =>
+                if plan { u.icon(nz.ui.icons.CHECK, size: 13.0, ink: nz.ui.kit.OK); u.label("Using ChatGPT plan", size: 12.0, ink: nz.ui.kit.MUTED) }
+                else { u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 13.0, ink: nz.ui.kit.WARN); u.label("Nuzky can't use your ChatGPT plan yet", size: 12.0) }
+            }
+        }
+    }
+    let busy = doing == .Some(.SigningIn)
+    if !plan { u.label("Continue with ChatGPT and allow Nuzky to use your plan when the browser asks. If a work or school workspace blocks it, sign out and use a personal account.", size: 12.0, line: 18.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+    if busy { waiting(mut u); return }
+    u.row("chatgpt-ways", gap: 8.0, align: .Center) { mut u =>
+        if plan { u.button("manage-usage", "Manage usage", me(.Usage), pill: true, after: .Some(nz.ui.icons.EXTERNAL_LINK), icon_size: 12.0) } else { nz.ui.ai.continue_button(mut u, nz.ui.chatgpt.sign_in()) }
+        let leaving = doing == .Some(.SigningOut)
+        u.button("chatgpt-sign-out", if leaving { "Signing out…" } else { "Sign out" }, nz.ui.chatgpt.me(.SignOut), look: .Ghost, pill: true, off: if doing is .None { .None } else { .Some(if leaving { "Signing out…" } else { "Finish signing in first" }) })
+    }
+}

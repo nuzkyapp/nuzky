@@ -1,0 +1,258 @@
+/// The edits that cut speech and speed up its pauses, each checked to leave the words it should.
+namespace nz.mcp.transcript
+
+/// A pause that plays faster instead of being cut (`EditCmd.SpeedUpRanges`): a heard clip without words that plays on from a
+/// clip with words right before or after it on its track, the same file at a higher speed.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub struct SpedPause {
+    pub start_us: i64
+    pub end_us: i64
+    /// How many times faster it plays than the speech it plays on from.
+    pub speed: f32
+    /// How long it took before it was sped up.
+    pub was_us: i64
+}
+
+/// How many times faster `second` plays than `first` where they meet, when it plays on from it: the same file, from the
+/// moment `first` stops.
+priv fn ratio(first: nz.model.Clip, second: nz.model.Clip) -> Option<f64> {
+    let .Media(a) = first.content else { return .None }
+    let .Media(b) = second.content else { return .None }
+    if a.reverse || b.reverse || a.asset_id != b.asset_id || first.end_us() != second.start_us { return .None }
+    let (x, y) = (nz.model.retime.Retime.of(first)?, nz.model.retime.Retime.of(second)?)
+    let end = first.duration_us.to_f64()
+    if std.f64.abs(x.source_at(end) - y.source_at(0.0)) > 1_000.0 { return .None }
+    .Some(y.speed_at(0.0) / x.speed_at(end))
+}
+
+/// The pauses sped up on the timeline, in timeline order.
+pub fn sped_pauses(project: nz.model.Project, derived: Derived) -> Vec<SpedPause> {
+    let speaking = clips_of(derived.words)
+    let found: Vec<SpedPause> = []
+    for track in project.tracks {
+        let heard: Vec<view nz.model.Clip> = []
+        for i in 0..track.clips.len() {
+            let clip: view nz.model.Clip = track.clips[i]
+            if nz.model.speech.is_heard(project, track, clip) { heard.push(clip) }
+        }
+        for i in 0..heard.len() {
+            let clip = heard[i]
+            if speaking.contains(clip.id) { continue }
+            let faster: Option<f64> = .None
+            if i > 0 && speaking.contains(heard[i - 1].id) { faster = ratio(heard[i - 1], clip) }
+            if faster is .None && i + 1 < heard.len() && speaking.contains(heard[i + 1].id) && ratio(clip, heard[i + 1]) is .Some(r) { faster = .Some(1.0 / r) }
+            let .Some(times) = faster else { continue }
+            let speed = times.to_f32()
+            let pause = SpedPause {
+                start_us: clip.start_us,
+                end_us: clip.end_us(),
+                speed,
+                was_us: std.f64.round(clip.duration_us.to_f64() * speed.to_f64()).to_i64(),
+            }
+            if speed > 1.001 && !found.any({ f => f.start_us == pause.start_us && f.end_us == pause.end_us }) { found.push(pause) }
+        }
+    }
+    found.sort_by_key({ p => p.start_us })
+    joined(found)
+}
+
+/// A pause sped up across the join of two takes plays as one.
+priv fn joined(found: [SpedPause]) -> Vec<SpedPause> {
+    let all: Vec<SpedPause> = []
+    for pause in found {
+        let last = all.len()
+        if last > 0 && all[last - 1].end_us == pause.start_us {
+            let whole = all[last - 1]
+            whole.end_us = pause.end_us
+            whole.was_us += pause.was_us
+            whole.speed = (whole.was_us.to_f64() / (whole.end_us - whole.start_us).to_f64()).to_f32()
+            all[last - 1] = whole
+        } else {
+            all.push(pause)
+        }
+    }
+    all
+}
+
+/// Pauses sped up instead of cut: one edit, checked to leave every word as it is heard.
+pub struct SpeedUp {
+    pub edit: nz.model.edit.EditCmd
+    pub ranges: Vec<nz.model.edit.TimeRange>
+    pub preview: nz.model.Project
+    /// How much shorter the tracks it changes play.
+    pub saved_us: i64
+}
+
+/// Which words are heard, whatever their order.
+priv fn identities(words: [nz.model.speech.TimelineWord]) -> Vec<(str, i64, str)> {
+    let ids: Vec<(str, i64, str)> = []
+    for w in words { ids.push((w.asset_id.clone(), w.source_start_us, w.text.clone())) }
+    ids.sort()
+    ids
+}
+
+priv fn end_without(project: nz.model.Project, kept: Vec<str>) -> i64 {
+    let end: i64 = 0
+    for track in project.tracks { if !kept.contains(track.id) { for clip in track.clips { end = std.num.max(end, clip.end_us()) } } }
+    end
+}
+
+/// Plays `ranges`, pauses between words, `speed` times faster on every track a transcript cut would cut.
+pub fn plan_speed_up(project: nz.model.Project, derived: Derived, move ranges: Vec<nz.model.edit.TimeRange>, speed: f32) -> SpeedUp
+    needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    if ranges.is_empty() { fail nz.mcp.failed("Nothing to speed up") }
+    for w in derived.words {
+        for r in ranges { if holds(r, w.start_us, w.end_us) { fail nz.mcp.failed("OVERLAPPING_SPEECH: a word lies in a pause to speed up") } }
+    }
+    let kept = kept_tracks(project, derived)
+    let edit: nz.model.edit.EditCmd = .SpeedUpRanges { ranges: ranges.clone(), speed, keep_track_ids: .Some(kept.clone()) }
+    let preview = project.clone()
+    let _ = preview.apply(edit.clone()) catch { why => fail why.context("EDIT_REJECTED: preview failed") }
+    nz.session.validate(preview)?
+    if identities(nz.model.speech.map_words(preview, derived.sources)) != identities(derived.words) {
+        fail nz.mcp.failed("UNSAFE_CUT: speeding up would change the words heard")
+    }
+    let saved_us = end_without(project, kept) - end_without(preview, kept)
+    SpeedUp { edit, ranges, preview, saved_us }
+}
+
+/// Voice between two words of one clip that recognition did not write, such as an "eee": after word `after_word`, at
+/// `start_us..end_us` on the timeline (`nz.analysis.hesitations`).
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub struct Hesitation {
+    pub after_word: u64
+    pub start_us: i64
+    pub end_us: i64
+}
+
+/// A gap after word `after` of the clip `clip`.
+@derive(Copy)
+priv struct Gap { after: u64, track: u64, clip: u64 }
+
+/// The hesitations of the timeline, read from the waveform peaks of its files. A file whose sound is still being prepared has
+/// none yet.
+pub fn hesitations(project: nz.model.Project, derived: Derived, cache: str) -> Vec<Hesitation> needs { std.sys.Fs } {
+    let places = Map.new<str, (u64, u64)>()
+    for t in 0..project.tracks.len() { for c in 0..project.tracks[t].clips.len() { places.insert(project.tracks[t].clips[c].id.clone(), (t, c)) } }
+    let gaps = Map.new<str, Vec<Gap>>()
+    for i in 1..std.num.max(derived.words.len(), 1) {
+        let a = derived.words[i - 1]
+        let b = derived.words[i]
+        if b.start_us - a.end_us < nz.analysis.HESITATION_US { continue }
+        let (.Some(at), .Some(next)) = (places.lookup(a.clip_id), places.lookup(b.clip_id)) else { continue }
+        // A clip split where nothing was cut away plays on as one: its pieces follow in the file too.
+        let goes_on = at == next || nz.model.retime.plays_on(project.tracks[at.0].clips[at.1], project.tracks[next.0].clips[next.1], 1.0)
+        if goes_on { gaps.push_entry(a.asset_id.clone(), Gap { after: i - 1, track: at.0, clip: at.1 }) }
+    }
+    let found: Vec<Hesitation> = []
+    for asset_id in gaps.keys_view() {
+        let (.Some(asset), .Some(inside)) = (project.asset(asset_id), gaps.get_view(asset_id)) else { continue }
+        let .Some(peaks) = nz.engine.audio.prepared_peaks(cache, asset) else { continue }
+        let ranges: Vec<nz.analysis.Range> = []
+        for g in inside {
+            let clip = project.tracks[g.track].clips[g.clip]
+            ranges.push(nz.analysis.Range {
+                start_us: nz.model.retime.source_time(clip, derived.words[g.after].end_us),
+                end_us: nz.model.retime.source_time(clip, derived.words[g.after + 1].start_us),
+            })
+        }
+        let voices = nz.analysis.hesitations(peaks, ranges)
+        for k in 0..inside.len() {
+            let g = inside[k]
+            let clip = project.tracks[g.track].clips[g.clip]
+            let (.Some(voice), .Some(map)) = (voices[k], nz.model.retime.Retime.of(clip)) else { continue }
+            let (low, high) = (derived.words[g.after].end_us, derived.words[g.after + 1].start_us)
+            let start_us = std.num.clamp(clip.start_us + std.f64.round(map.offset_of(voice.start_us.to_f64())).to_i64(), low, high)
+            let end_us = std.num.clamp(clip.start_us + std.f64.round(map.offset_of(voice.end_us.to_f64())).to_i64(), low, high)
+            // Another speaker's words may play over the gap.
+            if derived.words.all({ w => w.end_us <= start_us || w.start_us >= end_us }) { found.push(Hesitation { after_word: g.after, start_us, end_us }) }
+        }
+    }
+    found.sort_by_key({ h => h.after_word })
+    found
+}
+
+/// The hesitations after words `after`, which must still be there.
+pub fn pick_hesitations(found: [Hesitation], after: [u64]) -> Vec<Hesitation> fails { nz.model.Error } {
+    let picked: Vec<Hesitation> = []
+    for i in after {
+        let known: Option<Hesitation> = .None
+        for h in found { if h.after_word == i { known = .Some(h) } }
+        let .Some(h) = known else { fail nz.mcp.failed("INVALID_HESITATION: no hesitation after that word") }
+        picked.push(h)
+    }
+    picked
+}
+
+/// A cut planned from `key` must still match what is heard, with every heard file recognised.
+pub fn check_key(project: nz.model.Project, derived: Derived, key: str) fails { nz.model.Error } {
+    if !derived.untranscribed.is_empty() { fail nz.mcp.failed("TRANSCRIPT_MISSING: transcribe all heard assets before cutting") }
+    check_word_key(project, derived, key)?
+}
+
+/// Word indices from `key` still number the same words with the same text.
+pub fn check_word_key(project: nz.model.Project, derived: Derived, key: str) fails { nz.model.Error } {
+    if key != word_key(project, derived.words) {
+        fail nz.mcp.failed("SPEECH_CHANGED: speech changed or wrong key; use get_transcript's transcript_key (get_state's key is for apply_edits)")
+    }
+}
+
+/// A cut of the transcript, the project once cut and where its words are then.
+pub struct Cut {
+    pub edit: nz.model.edit.EditCmd
+    pub ranges: Vec<nz.model.edit.TimeRange>
+    pub preview: nz.model.Project
+    pub words: Vec<nz.model.speech.TimelineWord>
+}
+
+/// One ripple edit removing `ranges`, checked to remove exactly the words they cover. A track kept in place that plays words,
+/// such as a voice-over, is cut too, so its words go and it stays with the picture.
+pub fn plan_cut(project: nz.model.Project, derived: Derived, move ranges: Vec<nz.model.edit.TimeRange>) -> Cut
+    needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let edit: nz.model.edit.EditCmd = .RippleDeleteRanges { ranges: ranges.clone(), keep_track_ids: .Some(kept_tracks(project, derived)) }
+    planned_cut(project, derived, ranges, edit)?
+}
+
+/// As `plan_cut`, keeping what each range takes out with its kind, so the transcript shows it struck through and it can come
+/// back (`EditCmd.CutSpeech`).
+pub fn plan_speech_cut(project: nz.model.Project, derived: Derived, move cuts: Vec<nz.model.edit.SpeechCutRange>) -> Cut
+    needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let ranges: Vec<nz.model.edit.TimeRange> = []
+    for c in cuts { ranges.push(nz.model.edit.TimeRange { start_us: c.start_us, end_us: c.end_us }) }
+    planned_cut(project, derived, ranges, .CutSpeech { cuts, keep_track_ids: kept_tracks(project, derived) })?
+}
+
+/// The tracks a cut leaves in place, as they say nothing.
+priv fn kept_tracks(project: nz.model.Project, derived: Derived) -> Vec<str> {
+    let speaking = clips_of(derived.words)
+    let kept: Vec<str> = []
+    for track in project.tracks {
+        if nz.model.edit.stays_in_place(track) && !track.clips.any({ c => speaking.contains(c.id) }) { kept.push(track.id.clone()) }
+    }
+    kept
+}
+
+priv fn planned_cut(project: nz.model.Project, derived: Derived, move ranges: Vec<nz.model.edit.TimeRange>, move edit: nz.model.edit.EditCmd) -> Cut
+    needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let cut_on = Set.new<str>()
+    let retained: Vec<nz.model.speech.TimelineWord> = []
+    for w in derived.words {
+        let gone = false
+        for r in ranges {
+            if holds(r, w.start_us, w.end_us) { let _ = cut_on.insert(w.clip_id.clone()) }
+            if r.start_us <= w.start_us && r.end_us >= w.end_us && w.start_us < r.end_us { gone = true }
+        }
+        if !gone { retained.push(w.clone()) }
+    }
+    for track in project.tracks {
+        if track.locked && track.clips.any({ c => cut_on.contains(c.id) }) { fail nz.mcp.failed("EDIT_REJECTED: ${nz.model.edit.refused(track).message}") }
+    }
+    let preview = project.clone()
+    let _ = preview.apply(edit.clone()) catch { why => fail why.context("EDIT_REJECTED: preview failed") }
+    nz.session.validate(preview)?
+    let words = nz.model.speech.map_words(preview, derived.sources)
+    if identities(words) != identities(retained) {
+        fail nz.mcp.failed("UNSAFE_CUT: kept tracks or sub-frame fragments would change the selected words")
+    }
+    Cut { edit, ranges, preview, words }
+}

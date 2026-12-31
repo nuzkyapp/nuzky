@@ -1,0 +1,121 @@
+/// Objects cut out of clips, with outlines written as following an object writes them, a white square moving fast over grey
+/// being the object: every frame of a phone's sideways video gets its own, both ways in time from the mark and however the
+/// clip plays, and what is taken out shows what is behind.
+namespace nz.engine.qa.object
+
+priv const SIDE: u32 = 256
+
+/// Follows the bright square along every track the project needs, in the order the model would see the frames.
+priv fn follow(cache: str, project: nz.model.Project) needs { nz.engine.matte.Making } fails { nz.engine.Error } {
+    for file in nz.engine.object.missing(cache, project) {
+        for track in file.1 { follow_track(cache, file.0, track)? }
+    }
+    assert nz.engine.object.missing(cache, project).is_empty()
+}
+
+priv fn follow_track(cache: str, asset: nz.model.Asset, track: nz.engine.object.Track) needs { nz.engine.matte.Making } fails { nz.engine.Error } {
+    let frames = nz.engine.object.Frames.open(asset, SIDE)?
+    defer nz.engine.object.Frames.close(move frames)
+    let sizes = frames.sizes()
+    let upright = sizes[1]
+    let places: Vec<u32> = [i / upright.0 * SIDE / upright.1 * SIDE + i % upright.0 * SIDE / upright.0 for i in 0..upright.0 * upright.1]
+    let writer = nz.engine.object.Writer.new(cache, asset, track, sizes[0], track.chunks()[0])?
+    frames.start(.Mark { at_us: track.mark.at_us }, track.backward)?
+    while frames.next_frame()? is .Some(frame) {
+        let (t_us, square) = frame
+        if nz.engine.object.past(track, t_us) && !track.backward { break }
+        let grid: Vec<f32> = [square[i * 4].to_f32() - 168.0 for i in 0..square.len() / 4]
+        let shape = nz.engine.object.outline(grid, SIDE.to_u64(), nz.engine.matte.gathered(square, places), upright)
+        let _ = writer.add(.{ t_us, alpha: frames.stored(shape), seen: .Sure })?
+        if nz.engine.object.past(track, t_us) { break }
+    }
+    writer.finish(track.to)?
+}
+
+priv const WHITE: [u8; 3] = [255, 255, 255]
+priv const GREY: [u8; 3] = [80, 80, 80]
+priv const GREEN: [u8; 3] = [0, 255, 0]
+
+/// Where the square starts in a frame of the clip as recorded.
+priv fn start_of(frame: [u8]) -> i64 {
+    let x: u64 = 0
+    while x < 360 && frame[(320 * 360 + x) * 4] <= 168 { x += 1 }
+    x.to_i64()
+}
+
+/// Pixels of `p` at `t` that do not show `inside` where the square is in `recorded`, or `outside` elsewhere.
+priv fn wrong(mut r: nz.engine.render.Renderer, p: nz.model.Project, recorded: nz.model.Project, t: i64, inside: [u8; 3], outside: [u8; 3]) -> u64 needs { nz.engine.render.Rendering } fails { nz.engine.Error } {
+    let x0 = start_of(nz.engine.qa.drawn(mut r, recorded, t)?)
+    nz.engine.qa.square.miscoloured(nz.engine.qa.drawn(mut r, p, t)?, x0, 360, inside, outside)
+}
+
+@timeout(ms: 120000)
+test "an object is cut out of every frame alike in the preview and the export" {
+    provide { nz.engine.qa.Painting } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-object")?
+        defer dir.close_quiet()
+        let (path, cache) = (dir.join("phone.mov")?, dir.join("cache")?)
+        nz.engine.qa.square.phone_video(dir.join("sideways.mov")?, path, 5, "0x505050")
+        let project = nz.engine.qa.project(path, 5_000_000)?
+        let asset = project.assets[0].clone()
+        assert (asset.width, asset.height, asset.rotation) == (360, 640, 90)
+        project.tracks[0].clips[0].duration_us = asset.duration_us
+        let marks: Vec<nz.model.CutoutMark> = [.{ at_us: 2_700_000, add: [.{ x: 0.5, y: 0.5 }], remove: [] }]
+        let cutouts: Vec<nz.model.Cutout> = [.Object { marks: marks.clone(), remove: false }, .Object { marks, remove: true }]
+        let recorded = project.clone()
+        project.tracks[0].clips[0].edit_media { mut m =>
+            m.cutout = cutouts[0].clone()
+            m.background = .Color { color: "#00ff00" }
+        }
+        let r = nz.engine.render.Renderer.new()?
+        defer nz.engine.render.Renderer.close(move r)
+        r.use_mattes(cache, .Original)
+        std.test.assert_msg(wrong(mut r, project, recorded, 0, WHITE, GREY)? == 0, "the clip shows as recorded until its object is followed")
+        assert (try nz.engine.matte.check(cache, project)) is .Err(e) && e.message.starts_with("OBJECT_MISSING")
+        let out = dir.join("out.mp4")?
+        assert nz.engine.qa.export_refusal(project, cache, out, .{}).starts_with("OBJECT_MISSING") && !std.sys.Fs.exists(out)?
+        follow(cache, project)?
+        assert nz.engine.object.report(cache, project, project.tracks[0].clips[0]) == .Some(.{ unsure: [], gone: [] })
+        project.tracks[0].clips[0].edit_media { mut m => m.cutout = cutouts[1].clone() }
+        assert nz.engine.object.missing(cache, project).is_empty()
+
+        let (times, xs) = (nz.engine.qa.pts(path), nz.engine.qa.square.starts(path))
+        let objects = nz.engine.object.Objects.new(cache)
+        defer nz.engine.object.Objects.close(move objects)
+        for i in 0..times.len() {
+            for n in 0..2u64 {
+                let found = nz.engine.object.Shown.kept(objects.shown(asset, cutouts[n], times[i], times[i]))
+                let .Some(held) = move found else {
+                    std.test.fail_msg("frame $i has no outline")
+                    break
+                }
+                defer nz.engine.pictures.Held.close(move held)
+                let alpha = nz.engine.qa.square.upright(held, asset)
+                if n == 1 { alpha = [255 - a for a in alpha] }
+                std.test.assert_msg(nz.engine.qa.square.wrong(alpha, xs[i], 360) == 0, "frame $i at ${times[i]} us")
+            }
+        }
+
+        let looks: Vec<i64> = [i * 166_667 for i in 0..29i64]
+        project.tracks[0].clips[0].edit_media { mut m => m.cutout = cutouts[0].clone() }
+        for t in looks { std.test.assert_msg(wrong(mut r, project, recorded, t, WHITE, GREEN)? == 0, "kept at $t") }
+        let _ = nz.engine.qa.exported(project, cache, out, .{})?
+        let written = nz.engine.qa.raw(out, [])
+        for i in [0u64, 40, 80, 82, 120] {
+            let x0 = start_of(nz.engine.qa.drawn(mut r, recorded, i.to_i64() * 33_334)?)
+            std.test.assert_msg(nz.engine.qa.square.miscoloured(nz.engine.qa.nth(written, i, 360 * 640 * 4), x0, 360, WHITE, GREEN) == 0, "exported frame $i")
+        }
+        // Taken out instead, the same outlines leave the rest of the picture, and nothing behind it shows the canvas.
+        project.canvas.background = "#00ff00"
+        project.tracks[0].clips[0].edit_media { mut m =>
+            m.cutout = cutouts[1].clone()
+            m.background = .None
+        }
+        for t in looks { std.test.assert_msg(wrong(mut r, project, recorded, t, GREEN, GREY)? == 0, "taken out at $t") }
+        // Played backwards the clip shows other frames at other times, each still with its own outline.
+        let backward = recorded.clone()
+        project.tracks[0].clips[0].edit_media { mut m => m.reverse = true }
+        backward.tracks[0].clips[0].edit_media { mut m => m.reverse = true }
+        for i in 0..20u64 { std.test.assert_msg(wrong(mut r, project, backward, looks[i], GREEN, GREY)? == 0, "backwards at ${looks[i]}") }
+    }
+}

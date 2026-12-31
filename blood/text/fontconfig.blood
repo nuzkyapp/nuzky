@@ -1,0 +1,118 @@
+namespace nz.text
+
+@derive(Eq, Show) enum ConfigPart { Dir { prefix: str, path: str }, Include { prefix: str, path: str }, ResetDirs }
+
+priv fn config_parts(text: str) -> (Vec<ConfigPart>, bool) {
+    let read = try read_config(text)
+    read.ok() ?? ([], false)
+}
+
+priv fn read_config(text: str) -> (Vec<ConfigPart>, bool) fails { xml.Error } {
+    let parts: Vec<ConfigPart> = []
+    let whole = true
+    let open: Vec<str> = []
+    let prefix = ""
+    let inside: Option<str> = .None
+    let s = xml.Scanner.new()
+    s.push(std.bytes.of_str(text))
+    s.finish()
+    while true {
+        let .Token { token } = s.next()? else { break }
+        let buf = s.buffer()
+        let name = std.text.from_utf8_lossy(token.qualified(buf))
+        if token.kind is .StartTag | .EmptyTag {
+            if open.is_empty() && name != "fontconfig" { return ([], false) }
+            if open.len() == 1 {
+                prefix = if token.attr(buf, "prefix") is .Some(a) { a.value(buf) } else { "default" }
+                inside = .None
+            }
+            open.push(move name)
+        }
+        if token.kind is .Text && open.len() == 2 && inside.is_none() { inside = .Some(xml.decode(token.content(buf))) }
+        if token.kind is .EndTag | .EmptyTag {
+            let closed = open.pop() ?? ""
+            if token.kind is .EndTag && closed != std.text.from_utf8_lossy(token.qualified(buf)) { return ([], false) }
+            if open.len() != 1 || !whole { continue }
+            if closed == "reset-dirs" { parts.push(.ResetDirs) }
+            if closed != "dir" && closed != "include" { continue }
+            let known = match prefix { "default" | "cwd" | "xdg" | "relative" => true, _ => false }
+            if inside is .Some(path) && known {
+                parts.push(if closed == "dir" { .Dir { prefix: prefix.clone(), path: path.clone() } } else { .Include { prefix: prefix.clone(), path: path.clone() } })
+            } else {
+                whole = false
+            }
+        }
+    }
+    if open.is_empty() { (parts, whole) } else { ([], false) }
+}
+
+priv fn fontconfig_dirs() -> Vec<str> needs { std.sys.Fs, nz.sys.Vars } {
+    let found = Config {}
+    if nz.sys.Vars.var("FONTCONFIG_FILE") is .Some(file) {
+        let _ = found.merge(file)
+        return found.dirs.clone()
+    }
+    let own: Option<str> = if nz.sys.Vars.var("XDG_CONFIG_HOME") is .Some(dir) {
+        .Some(dir.clone())
+    } else if nz.sys.Vars.var("HOME") is .Some(home) {
+        .Some("$home/.config")
+    } else {
+        .None
+    }
+    let read = if own is .Some(dir) { found.merge("$dir/fontconfig/fonts.conf") } else { false }
+    if !read { let _ = found.merge("/etc/fonts/local.conf") }
+    let _ = found.merge("/etc/fonts/fonts.conf")
+    found.dirs.clone()
+}
+
+priv struct Config { dirs: Vec<str> = [], seen: Set<str> = Set.new() }
+
+priv fn Config.merge(mut c: Config, path: str) -> bool needs { std.sys.Fs, nz.sys.Vars } {
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return false }
+    if !(std.sys.Fs.exists(real) ?? false) { return false }
+    if !c.seen.insert(move real) { return true }
+    let text = std.sys.Fs.read_text(path) catch { std.sys.IoError { .. } | std.Malformed { .. } => return false }
+    let (parts, whole) = config_parts(text)
+    for part in parts {
+        match part {
+            .ResetDirs => c.dirs.clear()
+            .Dir { prefix, path: dir } => c.dirs.push(config_path(path, prefix, dir, Base { usual: ".", variable: "XDG_DATA_HOME", without: "~/.local/share" }))
+            .Include { prefix, path: other } => c.include(config_path(path, prefix, other, Base { usual: "/etc/fonts", variable: "XDG_CONFIG_HOME", without: "~/.config" }))
+        }
+    }
+    whole
+}
+
+priv fn Config.include(mut c: Config, path: str) needs { std.sys.Fs, nz.sys.Vars } {
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return }
+    let kind = (std.sys.Fs.stat(real) catch { std.sys.IoError { .. } => return }).kind
+    if kind is .File {
+        let _ = c.merge(path)
+    } else if kind is .Dir {
+        let entries = std.sys.Fs.list(path) ?? []
+        entries.sort_by_key({ entry => entry.name.clone() })
+        for entry in entries {
+            if entry.kind is .File | .Symlink { let _ = c.merge("$path/${entry.name}") }
+        }
+    }
+}
+
+priv struct Base { usual: str, variable: str, without: str }
+
+priv fn config_path(file: str, prefix: str, path: str, base: Base) -> str needs { nz.sys.Vars } {
+    let whole = expand_tilde(path)
+    if whole.starts_with("/") { return whole }
+    let folder = match prefix {
+        "cwd" => "."
+        "xdg" => expand_tilde(nz.sys.Vars.var(base.variable) ?? base.without.clone())
+        "relative" => std.path.parent_in(.Posix, file) ?? "."
+        _ => base.usual.clone()
+    }
+    "$folder/$whole"
+}
+
+priv fn expand_tilde(path: str) -> str needs { nz.sys.Vars } {
+    if path != "~" && !path.starts_with("~/") { return path.clone() }
+    let home = nz.sys.Vars.var("HOME") ?? "/"
+    if path == "~" { home } else { "$home${path[1..path.len]}" }
+}

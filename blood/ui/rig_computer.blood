@@ -1,0 +1,149 @@
+/// The stand-in backend's computer: what Settings and Get set up read and change of it. `Backend.computer` is none until a test
+/// gives it `computer()`; then models, names, voices, agents, accounts and storage answer as the real ones do.
+namespace nz.ui.rig
+
+pub struct Computer {
+    pub access: nz.app.api.AgentAccess
+    pub connections: Vec<nz.app.api.Connection>
+    /// Whether each agent is installed and signed in, for Connect your AI.
+    pub agents: Vec<(nz.app.api.ConnectAgent, bool, Option<nz.agent.SignIn>)>
+    pub learns: bool = true
+    pub names: Vec<str>
+    pub models: Vec<nz.app.speech.SpeechModel>
+    /// What the speech setup says for Czech; the other languages have their own word timing models or none.
+    pub picked: Option<str> = .None
+    pub gpu: bool = true
+    pub card_failed: bool = false
+    /// What is here of the timing model of Czech and of the voice detector.
+    pub timing: bool = false
+    pub vision: bool = false
+    pub ytdlp: bool = false
+    pub voices: Vec<nz.app.read_aloud.VoiceInfo>
+    pub own_model_mb: u32 = 780
+    pub storage: Vec<nz.app.storage.StorageGroup>
+    pub telemetry: nz.app.telemetry.TelemetryStatus
+    pub account: nz.account.Status
+    /// Who signs in next with the browser; none leaves the sign-in waiting.
+    pub signs_in: Option<nz.account.Status> = .None
+    pub chatgpt_signs_in: Option<nz.account.chatgpt.Status> = .None
+    pub terminal: Option<nz.app.api.TerminalCommand>
+}
+
+priv fn connection(agent: nz.app.api.ConnectAgent, name: str, path: str) -> nz.app.api.Connection { nz.app.api.Connection { agent, name: name.clone(), path: path.clone(), state: .Missing, problem: .None, backups: [], by_hand: .None } }
+
+priv fn voice(id: str, name: str, speaks: str, model: str) -> nz.app.read_aloud.VoiceInfo { nz.app.read_aloud.VoiceInfo { id: id.clone(), name: name.clone(), speaks: speaks.clone(), sounds: "Woman", natural: false, memory_mb: 300, not_here: .None, optional: true, caution: .None, terms: .None, size_mb: 61, download_mb: 0, started: false, model: model.clone(), own: false } }
+
+priv fn group(id: nz.app.storage.StorageGroupId, bytes: u64, kept: u64) -> nz.app.storage.StorageGroup { nz.app.storage.StorageGroup { id, bytes, kept_bytes: kept, blocked: .None, path: if id is .Data { .Some("/data") } else { .None } } }
+
+/// A computer with nothing set up: three agents not connected, one model of three downloaded, nobody signed in.
+pub fn computer() -> Computer {
+    Computer {
+        access: nz.app.api.AgentAccess { on: false, at_launch: false }
+        connections: [connection(.ClaudeCode, "Claude Code", "~/.claude.json"), connection(.Codex, "Codex", "~/.codex/config.toml"), connection(.Antigravity, "Gemini", "~/.gemini/config/mcp_config.json")]
+        agents: [(.ClaudeCode, true, .Some(.SignedIn)), (.Codex, true, .Some(.SignedOut)), (.Antigravity, false, .None)]
+        names: ["Claude Code", "Nůžky"]
+        models: [nz.app.speech.SpeechModel { id: "base", label: "Fast", size_mb: 141, downloaded: false }, nz.app.speech.SpeechModel { id: "small", label: "Balanced", size_mb: 465, downloaded: false }, nz.app.speech.SpeechModel { id: "large-v3-turbo-q5_0", label: "Most accurate", size_mb: 547, downloaded: false }]
+        voices: [
+            nz.app.read_aloud.VoiceInfo { natural: true, memory_mb: 3000, size_mb: 1900, download_mb: 1900, ..voice("en-heart", "Heart", "English (American)", "natural") }
+            nz.app.read_aloud.VoiceInfo { natural: true, memory_mb: 3000, size_mb: 1900, download_mb: 1900, ..voice("en-puck", "Puck", "English (British)", "natural") }
+            voice("cs-klara", "Klára", "Czech", "klara")
+            nz.app.read_aloud.VoiceInfo { own: true, natural: true, optional: false, size_mb: 2, ..voice("own-1", "At the desk", "English", "own") }
+        ]
+        storage: [group(.Sound, 812_000_000, 64_000_000), group(.Pictures, 4_210_000_000, 0), group(.Youtube, 0, 0), group(.Enhanced, 93_000_000, 93_000_000), group(.Models, 1_640_000_000, 0), group(.Data, 38_000_000, 0)]
+        telemetry: nz.app.telemetry.TelemetryStatus { problems: true, conversations: false, asked: true, sent: 12 }
+        account: .SignedOut { email: .None, notice: .None }
+        terminal: .Some(nz.app.api.TerminalCommand { state: .Missing, path: .None, addable: true, removable: false, by_hand: .None })
+    }
+}
+
+priv fn facts(id: str) -> (f64, Option<u8>, Vec<str>) {
+    match id { "base" => (38.2, .Some(12u8), ["en", "es"]), "small" => (21.4, .Some(6u8), ["en", "es", "de", "fr"]), _ => (8.1, .None, ["cs", "sk", "en", "de", "pl", "es", "fr", "it", "uk"]) }
+}
+
+/// What the first transcript in a language needs, "auto" being Czech, the language of this computer.
+fn Computer.setup(c: Computer, language: str) -> nz.app.speech.SpeechSetup {
+    let of = if language == "auto" { "cs" } else { language.clone() }
+    let timed = of == "cs" || of == "en"
+    let recommended = if c.gpu && !c.card_failed { "large-v3-turbo-q5_0" } else if of == "en" { "base" } else { "small" }
+    let automatic = recommended.clone()
+    for m in c.models { if m.downloaded { automatic = m.id.clone() } }
+    let any = c.models.any({ m => m.downloaded })
+    let models: Vec<nz.app.speech.SpeechSetupModel> = []
+    for m in c.models { let (wrong, quicker, good) = facts(m.id); models.push(nz.app.speech.SpeechSetupModel { id: m.id.clone(), missing_mb: if m.downloaded { 0 } else { m.size_mb }, words_wrong: .Some(wrong), quicker, good_in: good }) }
+    nz.app.speech.SpeechSetup {
+        language: of.clone(), gpu: c.gpu && !c.card_failed, small_card: false, card_failed: c.card_failed, word_timing_mb: if timed { .Some(356) } else { .None }
+        word_timing_missing_mb: if timed && !(c.timing && of == "cs") { 356 } else { 0 }, voice_detector_missing_mb: if any { 0 } else { 1 }, models, recommended, automatic, picked: c.picked.clone()
+    }
+}
+
+/// A download of the speech models ended: the one asked for is here, with what goes with it.
+pub fn Computer.download(mut c: Computer, model: str) { for m in mut c.models { if m.id == model { m.downloaded = true } }; c.timing = true }
+
+fn Computer.status(c: Computer, agent: nz.app.api.ConnectAgent) -> nz.app.api.AgentStatus {
+    let own = c.connections[0].clone()
+    for k in c.connections { if k.agent == agent { own = k.clone() } }
+    for (a, installed, signed_in) in c.agents { if a == agent { return nz.app.api.AgentStatus { installed, path: if installed { .Some("~/.local/bin/agent") } else { .None }, version: if installed { .Some("2.1.80") } else { .None }, signed_in, connection: own } } }
+    nz.app.api.AgentStatus { installed: false, path: .None, version: .None, signed_in: .None, connection: own }
+}
+
+fn Computer.answer(mut c: Computer, r: nz.app.api.Request) -> Option<nz.app.api.Answer> {
+    let out: nz.app.api.Answer = match r {
+        .AgentConnections => .AgentConnections(c.connections.clone())
+        .AgentAccess => .AgentAccess(c.access)
+        .SetAgentAccess { on, at_launch } => { c.access = nz.app.api.AgentAccess { on, at_launch }; .SetAgentAccess(c.access) }
+        .AgentSetup { setup } => .AgentSetup(match setup { .Claude => "1. Add it to the Claude Desktop config", .Cursor => "1. Add it to ~/.cursor/mcp.json", .Opencode => "1. Add it to ~/.config/opencode/opencode.json", _ => "1. Add it to your agent's MCP settings" })
+        .AgentStatus { agent } => .AgentStatus(c.status(agent))
+        .ConnectAgent { agent } => {
+            c.access = nz.app.api.AgentAccess { on: true, at_launch: true }
+            let done = c.connections[0].clone()
+            for k in mut c.connections { if k.agent == agent { k.state = .Connected; done = nz.app.api.Connection { backups: ["${k.path}.nuzky-backup-1766900000"], ..k.clone() } } }
+            .ConnectAgent(done)
+        }
+        .StyleSettings => .StyleSettings(nz.mcp.style.StyleSettings { learn_from_edits: c.learns })
+        .SetStyleSettings { settings } => { c.learns = settings.learn_from_edits; .SetStyleSettings(settings) }
+        .SavedNames => .SavedNames(c.names.clone())
+        .SaveName { name } => { let kept = std.text.trim(name).clone(); c.names.retain { n => std.text.lower(n) != std.text.lower(kept) }; c.names.push(kept); .SaveName(c.names.clone()) }
+        .RenameName { from, to } => { for n in mut c.names { if n == from { n = std.text.trim(to).clone() } }; .RenameName(c.names.clone()) }
+        .DeleteName { name } => { c.names.retain { n => n != name }; .DeleteName(c.names.clone()) }
+        .SpeechModels => .SpeechModels(c.models.clone())
+        .SpeechSetup { language } => .SpeechSetup(c.setup(language))
+        .PickSpeechModel { model, language } => { c.picked = if c.setup(language).automatic == model { .None } else { .Some(model.clone()) }; .Done }
+        .RemoveSpeechModel { id } => { for m in mut c.models { if m.id == id { m.downloaded = false } }; if c.picked == .Some(id.clone()) { c.picked = .None }; .RemoveSpeechModel(c.models.clone()) }
+        .UseSpeechCard => { c.card_failed = false; .Done }
+        .StartSpeechSetup { .. } => .StartSpeechSetup("speech-model:setup")
+        .VisionModels { .. } => .VisionModels(nz.app.vision.VisionModels { size_mb: 212, downloaded: c.vision, unavailable: .None })
+        .StartVisionModels { .. } => .StartVisionModels("vision-models:1")
+        .YtdlpDownloaded => .YtdlpDownloaded(c.ytdlp)
+        .Voices => .Voices(c.voices.clone())
+        .RemoveVoice { voice } => {
+            let model = ""
+            for v in c.voices { if v.id == voice { model = v.model.clone() } }
+            c.voices.retain { v => !(v.own && v.id == voice) }
+            for v in mut c.voices { if v.model == model && !v.own { v.download_mb = v.size_mb } }
+            .RemoveVoice(c.voices.clone())
+        }
+        .OwnVoiceSetup => .OwnVoiceSetup(nz.app.own_voice.OwnVoiceSetup { size_mb: 900, download_mb: 0, model_mb: c.own_model_mb, memory_mb: 3000, not_here: .None })
+        .RemoveOwnVoiceModel => { c.own_model_mb = 0; .Done }
+        .StorageUsage => .StorageUsage(nz.app.storage.StorageUsage { groups: c.storage.clone() })
+        .ClearStorage { group } => { for g in mut c.storage { if g.id == group { g.bytes = g.kept_bytes } }; .ClearStorage(nz.app.storage.StorageUsage { groups: c.storage.clone() }) }
+        .TelemetryStatus => .TelemetryStatus(c.telemetry)
+        .SetTelemetry { problems, conversations } => { c.telemetry.problems = problems; c.telemetry.conversations = conversations; .SetTelemetry(c.telemetry) }
+        .DeleteTelemetry => { c.telemetry = nz.app.telemetry.TelemetryStatus { problems: false, conversations: false, asked: true, sent: 0 }; .DeleteTelemetry(c.telemetry) }
+        .AccountStatus { .. } => .AccountStatus(c.account.clone())
+        .AccountSignOut => { c.account = .SignedOut { email: if c.account is .SignedIn { email, .. } { .Some(email.clone()) } else { .None }, notice: .None }; .AccountSignOut(c.account.clone()) }
+        .SyncStatus => .SyncStatus(nz.app.sync.SyncStatus { syncing: false, synced_ms: .Some(NOW_MS.to_u64() - 720_000), error: .None })
+        .TerminalCommand => .TerminalCommand(c.terminal.clone())
+        .SetTerminalCommand { on } => { c.terminal = .Some(if on { nz.app.api.TerminalCommand { state: .Ready, path: .Some("/usr/local/bin/nuzky"), addable: false, removable: true, by_hand: .None } } else { nz.app.api.TerminalCommand { state: .Missing, path: .None, addable: true, removable: false, by_hand: .None } }); .SetTerminalCommand(c.terminal.clone()) }
+        _ => return .None
+    }
+    .Some(out)
+}
+
+/// A sign-in goes on in the browser until somebody signs in there.
+fn Computer.browser(mut c: Computer, r: nz.app.api.Request) -> Option<Reply> {
+    match r {
+        .AccountSignIn { .. } => { let .Some(who) = c.signs_in.clone() else { return .Some(.Hold) }; c.account = who.clone(); .Some(.Answer(.AccountSignIn(who))) }
+        .ChatgptSignIn { .. } => if c.chatgpt_signs_in is .Some(who) { .Some(.Answer(.ChatgptSignIn(who.clone()))) } else { .Some(.Hold) }
+        _ => .None
+    }
+}

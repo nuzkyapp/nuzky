@@ -1,0 +1,736 @@
+/// The text of a title or a caption and its style: the words, the font, size, colour and case, the style tiles, karaoke and key
+/// words of a caption, and under More style the rest. A caption's style goes to every caption of its track unless Apply style
+/// to says This caption; its words are always its own.
+namespace nz.ui.inspector.text
+
+pub const PLACE: nz.ui.Place = .Over
+
+/// Whose style the controls change: these clips, every caption of a track, or a text of the open cover.
+pub enum Target { Clips { ids: Vec<str> }, Captions { track_id: str }, Cover { format: str, at: u64 } }
+
+@derive(Copy, Eq, Show) pub enum Fold { Style, More, Position, AllStyles }
+
+/// Which colour of a style a row shows.
+@derive(Copy, Eq, Show) pub enum Paint { Letters, Highlight, KeyWords, Outline, Box, Shadow, Arrive }
+
+priv struct Picking { to: Target, value: nz.ui.font_picker.Value }
+
+/// The folds stay as they are for the session, wherever a text's style shows.
+pub struct State {
+    pub more: bool = false
+    position: bool = false
+    all_styles: bool = false
+    style_shut: bool = false
+    fonts: nz.ui.fonts.Fonts = nz.ui.fonts.Fonts {}
+    picker: nz.ui.font_picker.Picker = nz.ui.font_picker.Picker {}
+    /// The text whose font the open list changes.
+    picking: Option<Picking> = .None
+}
+
+pub enum Msg {
+    Type { clip_id: str, text: str }
+    /// Changes part of the style. `key` joins the steps of one drag, and `at` is what a slider of it shows.
+    Style { to: Target, change: nz.ui.text_style.Change, key: str, at: Option<f64> }
+    /// Opens the colour picker under the row of this colour.
+    Pick { to: Target, paint: Paint, name: str, now: str }
+    Color { to: Target, paint: Paint, hex: str }
+    Font { to: Target, value: nz.ui.font_picker.Value, what: nz.ui.font_picker.Msg }
+    /// Whether a caption's inspector changes every caption.
+    Scope { all: bool }
+    Fold { part: Fold }
+    /// Shows the caption of this track that is on screen with the one shown.
+    Track { track_id: str }
+    /// Gives a title the built-in style, or draws it so in the preview.
+    Title { clip_id: str, name: str }
+    LookAtTitle { clip_id: str, name: str }
+    /// The same for a caption, or for every caption of `track_id`; `own`: one of the user's own styles.
+    Caption { clip_id: str, track_id: Option<str>, name: str, own: bool }
+    LookAtCaption { clip_id: str, track_id: Option<str>, name: str, own: bool }
+    /// Where every caption of a track sits, as the row called `what` shows it.
+    Place { track_id: str, what: str, v: f64 }
+    PlaceBack { track_id: str }
+    Fonts
+    Weights { family: str }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorText(m)) }
+
+fn prefix(to: Target) -> str { match to { .Clips { ids } => "${nz.ui.inspector.name_of(ids)}:style", .Captions { track_id } => "captions:$track_id:style", .Cover { format, at } => "cover:$format:text:$at:style" } }
+fn key_of(to: Target, what: str) -> str { "${prefix(to)}:$what" }
+
+fn paint_id(p: Paint) -> str { match p { .Letters => "color", .Highlight => "highlightColor", .KeyWords => "keywordColor", .Outline => "strokeColor", .Box => "bgColor", .Shadow => "shadowColor", .Arrive => "arriveFrom" } }
+
+/// What the styles of the texts the controls change have in common with the one they show: where they differ a dash shows.
+@derive(Copy) pub struct Mixed {
+    size: bool = false, font: bool = false, weight: bool = false, color: bool = false, case: bool = false
+    highlight: bool = false, pick: bool = false, key_color: bool = false, key_size: bool = false, arrive_color: bool = false
+    letters: bool = false, lines: bool = false, align: bool = false, stroke: bool = false, stroke_color: bool = false
+    box_color: bool = false, box_alpha: bool = false, box_radius: bool = false
+    shadow_color: bool = false, shadow_alpha: bool = false, shadow_blur: bool = false, shadow_distance: bool = false, shadow_angle: bool = false
+    n: u64 = 0, lit: u64 = 0, picks: u64 = 0, outlined: u64 = 0, boxed: u64 = 0, shaded: u64 = 0, lined: u64 = 0, arriving: u64 = 0
+    /// The least and largest scale the texts are drawn at.
+    least: f64 = 1.0, most: f64 = 1.0
+}
+
+fn box_rgb(s: nz.model.TextStyle) -> str { let b = s.background ?? ""; "${b[0..std.num.min<u64>(b.len(), 7)]}" }
+fn box_share(s: nz.model.TextStyle) -> i64 { if s.background is .Some(b) { nz.ui.time.round(nz.ui.text_style.box_opacity(b) * 100.0) } else { -1 } }
+fn pick_of(s: nz.model.TextStyle) -> Option<nz.model.KeywordPick> { if s.keywords is .Some(k) { k.pick } else { .None } }
+
+fn key_size(s: nz.model.TextStyle) -> f64 { (nz.ui.text_style.key_line(s) ?? nz.ui.text_style.KEY_LINE).size.to_f64() }
+
+/// Compares the texts with `s`, drawn at `scale` times its font size at `time_us`.
+pub fn mixed_of(s: nz.model.TextStyle, scale: f64, clips: Vec<view nz.model.Clip>, time_us: i64) -> Mixed {
+    let m = Mixed { least: scale, most: scale }
+    let size = nz.ui.time.round(s.font_size.to_f64() * scale * 100.0)
+    let (rgb, share, own) = (box_rgb(s), box_share(s), s.shadow.clone())
+    for c in clips {
+        let .Text(t) = c.content else { continue }
+        let o: view nz.model.TextStyle = t.style
+        let k = nz.ui.text_style.text_scale(c, time_us)
+        m.n += 1
+        m.least = std.f64.min(m.least, k)
+        m.most = std.f64.max(m.most, k)
+        if nz.ui.time.round(o.font_size.to_f64() * k * 100.0) != size { m.size = true }
+        if o.font_family != s.font_family { m.font = true }
+        if o.weight() != s.weight() { m.weight = true }
+        if o.color != s.color { m.color = true }
+        if o.letter_case != s.letter_case { m.case = true }
+        if o.highlight != s.highlight { m.highlight = true }
+        if pick_of(o) != pick_of(s) { m.pick = true }
+        if nz.ui.keywords.key_color(o) != nz.ui.keywords.key_color(s) { m.key_color = true }
+        if key_size(o) != key_size(s) { m.key_size = true }
+        if o.arrive_from != s.arrive_from { m.arrive_color = true }
+        if o.letter_spacing != s.letter_spacing { m.letters = true }
+        if o.line_spacing != s.line_spacing { m.lines = true }
+        if o.align != s.align { m.align = true }
+        if o.stroke_width != s.stroke_width { m.stroke = true }
+        if o.stroke_color != s.stroke_color { m.stroke_color = true }
+        if box_rgb(o) != rgb { m.box_color = true }
+        if box_share(o) != share { m.box_alpha = true }
+        if o.box_radius != s.box_radius { m.box_radius = true }
+        if nz.ui.text_style.has(o, .Highlight) { m.lit += 1 }
+        if pick_of(o) is .Some(_) { m.picks += 1 }
+        if nz.ui.text_style.has(o, .KeyLine) { m.lined += 1 }
+        if nz.ui.text_style.has(o, .Arrive) { m.arriving += 1 }
+        if o.stroke_width > 0.0 { m.outlined += 1 }
+        if o.background is .Some(_) { m.boxed += 1 }
+        if o.shadow is .Some(x) {
+            m.shaded += 1
+            if own is .Some(y) {
+                if x.color != y.color { m.shadow_color = true }
+                if x.opacity != y.opacity { m.shadow_alpha = true }
+                if x.blur != y.blur { m.shadow_blur = true }
+                if x.distance != y.distance { m.shadow_distance = true }
+                if x.angle != y.angle { m.shadow_angle = true }
+            }
+        }
+    }
+    m
+}
+
+fn count(on: bool) -> u64 { if on { 1 } else { 0 } }
+
+/// The same for a text that stands alone, drawn at `scale` times its font size.
+pub fn alone(s: nz.model.TextStyle, scale: f64) -> Mixed {
+    Mixed { n: 1, lit: count(nz.ui.text_style.has(s, .Highlight)), picks: count(pick_of(s) is .Some(_)), outlined: count(s.stroke_width > 0.0), boxed: count(s.background is .Some(_)), shaded: count(s.shadow is .Some(_)), least: scale, most: scale }
+}
+
+fn change(to: Target, what: str, move by: nz.ui.text_style.Change) -> nz.ui.Msg { me(.Style { to: to.clone(), change: move by, key: key_of(to, what), at: .None }) }
+fn patch() -> nz.model.edit.TextStylePatch { std.Default.default() }
+fn set(move p: nz.model.edit.TextStylePatch) -> nz.ui.text_style.Change { .Set(move p) }
+
+fn whole() -> Option<fn(f64) -> str> { .Some(nz.ui.inspector.whole) }
+
+fn slider(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, to: Target, what: str, label: str, now: f64, range: nz.ui.kit.Range, spec: nz.ui.kit.RowSpec, by: |f64| -> nz.ui.text_style.Change) {
+    let key = key_of(to, what)
+    u.slider("text-$what", label, e.dragged(key, now), range, spec) { v => me(.Style { to: to.clone(), change: by(v), key: key.clone(), at: .Some(v) }) }
+}
+
+fn color(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, to: Target, paint: Paint, label: str, name: str, now: str, mixed: bool) {
+    let key = key_of(to, paint_id(paint))
+    let typed = e.typed(key, "")
+    u.color_row("text-${paint_id(paint)}", label, if typed == "" { now } else { typed }, me(.Pick { to: to.clone(), paint, name: name.clone(), now: now.clone() }), mixed && typed == "", name)
+}
+
+/// A label over a control as wide as the section, like the sliders'.
+@inline
+pub fn field_row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    u.col(key, w: .Fill, gap: 4.0) { mut u =>
+        u.label(label, size: 12.0, weight: .Medium, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Cut)
+        body(mut u)
+    }
+}
+
+/// The change to the size a text shown at `scale` is drawn at; `same` when every text has that scale.
+fn sized(size: f64, scale: f64, same: bool) -> nz.ui.text_style.Change {
+    if !same { return .Drawn { size } }
+    let p = patch()
+    p.font_size = .Some((size / scale).to_f32())
+    set(move p)
+}
+
+/// "Inter Black", as the folded section says.
+fn summary(s: nz.model.TextStyle) -> str { let family = s.font_family ?? ""; "${if family == "" { nz.ui.fonts.DEFAULT } else { family }} ${nz.ui.fonts.weight_name(s.weight())}" }
+
+fn font_row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, to: Target, value: nz.ui.font_picker.Value) {
+    let q: view State = e.screens.inspector_text
+    let open = q.picking is .Some(p) && prefix(p.to) == prefix(to)
+    let picker = nz.ui.font_picker.Picker { open }
+    u.col("font-row", w: .Fill, gap: 4.0) { mut u =>
+        u.label("Font", size: 12.0, weight: .Medium, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Cut)
+        u.part("font-part", { move what => me(.Font { to: to.clone(), value: value.clone(), what: move what }) }) { mut u => nz.ui.font_picker.button(mut u, picker, value, q.fonts) }
+    }
+}
+
+/// Font, size, colour and case: what a text needs most.
+pub fn main_style(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, to: Target, s: nz.model.TextStyle, m: Mixed, scale: f64, unit: f64, max_size: f64 = 300.0) {
+    font_row(e, mut u, to, nz.ui.font_picker.Value { family: (s.font_family ?? "").clone(), weight: s.weight(), mixed: m.font, mixed_weight: m.weight })
+    let (least, most) = nz.ui.text_style.size_range([scale, m.least, m.most], unit, max_size)
+    let same = m.least == scale && m.most == scale
+    slider(e, mut u, to, "size", "Size", s.font_size.to_f64() * scale, nz.ui.kit.Range { min: least, max: most, format: whole(), mixed: m.size }, nz.ui.kit.RowSpec { stacked: true }) { v => sized(v, scale, same) }
+    color(e, mut u, to, .Letters, "Color", "Color", s.color, m.color)
+    u.row("case-row", w: .Fill, min_h: 26.0, gap: 8.0, align: .Center) { mut u =>
+        u.row_label("Case")
+        let options: Vec<nz.ui.kit.Opt> = []
+        let now = ""
+        for (kind, sign, title) in nz.ui.text_style.CASES {
+            options.push(nz.ui.kit.Opt { id: title.clone(), label: sign.clone(), icon: if sign == "" { .Some(nz.ui.icons.CIRCLE_SLASH) } else { .None }, tip: title.clone(), name: if sign == "" { title.clone() } else { "" } })
+            if kind == s.letter_case && !m.case { now = title.clone() }
+        }
+        u.segments("text-case", "Case", now, options) { id =>
+            let p = patch()
+            for (kind, _, title) in nz.ui.text_style.CASES { if title == id { p.letter_case = .Some(kind) } }
+            change(to, "case", set(move p))
+        }
+    }
+}
+
+/// A caption's karaoke: the word being said in its own colour.
+pub fn highlight_rows(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, to: Target, s: nz.model.TextStyle, m: Mixed) {
+    extra(mut u, to, .Highlight, "highlight", "Highlight spoken word", m.lit, m.n)
+    if m.lit == m.n { color(e, mut u, to, .Highlight, "Highlight color", "Highlight color", s.highlight ?? nz.ui.text_style.HIGHLIGHT, m.highlight) }
+}
+
+fn extra(mut u: nz.ui.kit.Ui<nz.ui.Msg>, to: Target, what: nz.ui.text_style.Extra, key: str, label: str, n: u64, of: u64) {
+    let all = n == of
+    u.toggle_row("text-$key", label, all, change(to, key, .Turn { what, on: !all }), nz.ui.kit.CheckSpec { mixed: n > 0 && !all })
+}
+
+/// Which words of a caption are key, and their colour, which shows while a pick is on or a word is `marked` by hand.
+pub fn keyword_rows(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, to: Target, s: nz.model.TextStyle, m: Mixed, marked: bool) {
+    let options: Vec<nz.ui.kit.Opt> = []
+    let now = ""
+    for (pick, label, tip) in nz.ui.presets.KEYWORD_PICKS { options.push(nz.ui.kit.Opt { id: label.clone(), label: label.clone(), tip: tip.clone() }); if pick == pick_of(s) && !m.pick { now = label.clone() } }
+    u.segments("key-words", "Key words", now, options, compact: true) { id =>
+        let to_pick: Option<nz.model.KeywordPick> = .None
+        for (pick, label, _) in nz.ui.presets.KEYWORD_PICKS { if label == id { to_pick = pick } }
+        change(to, "keywords", .KeyPick { pick: to_pick })
+    }
+    if m.picks != m.n && !marked { return }
+    color(e, mut u, to, .KeyWords, "Key word color", "Key word color", nz.ui.keywords.key_color(s), m.key_color)
+    extra(mut u, to, .KeyLine, "keyLine", "On a line of their own", m.lined, m.n)
+    if m.lined == m.n { slider(e, mut u, to, "keyLineSize", "Key word size", key_size(s) * 100.0, nz.ui.kit.Range { min: 100.0, max: 400.0, step: 5.0, unit: "%", format: whole(), mixed: m.key_size }, nz.ui.kit.RowSpec {}) { v => .KeyLineSize { size: v / 100.0 } } }
+}
+
+const ALIGNS: [(nz.model.TextAlign, nz.ui.kit.Icon, str, str); 3] = [(.Left, nz.ui.icons.ALIGN_LEFT, "Left", "Align left"), (.Center, nz.ui.icons.ALIGN_CENTER, "Center", "Center"), (.Right, nz.ui.icons.ALIGN_RIGHT, "Right", "Align right")]
+
+/// Angles wrap: 225 is the same direction as -135.
+fn degrees(t: str) -> f64 { let v = nz.ui.numbers.parse(t) + 180.0; v - std.f64.floor(v / 360.0) * 360.0 - 180.0 }
+
+fn percent(least: f64, most: f64, mixed: bool) -> nz.ui.kit.Range { nz.ui.kit.Range { min: least, max: most, unit: "%", format: whole(), mixed } }
+
+/// Spacing, alignment, outline, box and shadow, in CapCut's order.
+pub fn more_style(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, to: Target, s: nz.model.TextStyle, m: Mixed, unit: f64) {
+    let plain = nz.ui.kit.RowSpec {}
+    slider(e, mut u, to, "letterSpacing", "Letter spacing", s.letter_spacing.to_f64() * 100.0, percent(-50.0, 200.0, m.letters), plain) { v => let p = patch(); p.letter_spacing = .Some((v / 100.0).to_f32()); set(move p) }
+    slider(e, mut u, to, "lineSpacing", "Line spacing", s.line_spacing.to_f64() * 100.0, percent(-60.0, 300.0, m.lines), plain) { v => let p = patch(); p.line_spacing = .Some((v / 100.0).to_f32()); set(move p) }
+    field_row(mut u, "align-row", "Alignment") { mut u =>
+        let options: Vec<nz.ui.kit.Opt> = []
+        let now = ""
+        for (kind, icon, name, tip) in ALIGNS { options.push(nz.ui.kit.Opt { id: name.clone(), label: "", icon: .Some(icon), tip: tip.clone(), name: name.clone() }); if kind == s.align && !m.align { now = name.clone() } }
+        u.segments("text-align", "Alignment", now, options) { id =>
+            let p = patch()
+            for (kind, _, name, _) in ALIGNS { if name == id { p.align = .Some(kind) } }
+            change(to, "align", set(move p))
+        }
+    }
+    slider(e, mut u, to, "stroke", "Outline", s.stroke_width.to_f64(), nz.ui.kit.Range { min: 0.0, max: 20.0 * unit, step: 0.5, format: .Some(nz.ui.inspector.tenth), mixed: m.stroke }, plain) { v => let p = patch(); p.stroke_width = .Some(v.to_f32()); set(move p) }
+    if m.outlined == m.n { color(e, mut u, to, .Outline, "Outline color", "Outline color", s.stroke_color, m.stroke_color) }
+    extra(mut u, to, .Box, "bg", "Background box", m.boxed, m.n)
+    if m.boxed == m.n {
+        let box: str = (s.background ?? nz.ui.text_style.BOX).clone()
+        color(e, mut u, to, .Box, "Box color", "Box color", box, m.box_color)
+        u.row("box-rows", w: .Fill, gap: 8.0) { mut u =>
+            u.col("a", w: .Fill) { mut u => slider(e, mut u, to, "bgOpacity", "Box opacity", nz.ui.text_style.box_opacity(box) * 100.0, percent(0.0, 100.0, m.box_alpha), nz.ui.kit.RowSpec { narrow: true }) { v => .BoxOpacity { opacity: v / 100.0 } } }
+            u.col("b", w: .Fill) { mut u => slider(e, mut u, to, "boxRadius", "Corners", s.box_radius.to_f64() * 100.0, percent(0.0, 100.0, m.box_radius), nz.ui.kit.RowSpec { narrow: true, name: "Box corners" }) { v => let p = patch(); p.box_radius = .Some((v / 100.0).to_f32()); set(move p) } }
+        }
+    }
+    extra(mut u, to, .Arrive, "arrive", "Letters sharpen one by one", m.arriving, m.n)
+    if m.arriving == m.n { color(e, mut u, to, .Arrive, "Out of color", "Out of color", s.arrive_from ?? nz.ui.text_style.ARRIVE_FROM, m.arrive_color) }
+    extra(mut u, to, .Shadow, "shadow", "Shadow", m.shaded, m.n)
+    if m.shaded == m.n { if s.shadow is .Some(own) { shadow_rows(e, mut u, to, own, m) } }
+}
+
+fn shadow_rows(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, to: Target, s: nz.model.TextShadow, m: Mixed) {
+    color(e, mut u, to, .Shadow, "Color", "Shadow color", s.color, m.shadow_color)
+    u.col("shadow-rows", w: .Fill, gap: 8.0) { mut u =>
+        u.row("first", w: .Fill, gap: 8.0) { mut u =>
+            u.col("a", w: .Fill) { mut u => slider(e, mut u, to, "shadowOpacity", "Opacity", s.opacity.to_f64() * 100.0, percent(0.0, 100.0, m.shadow_alpha), nz.ui.kit.RowSpec { narrow: true, name: "Shadow opacity" }) { v => .Shadow(nz.ui.text_style.ShadowPart { opacity: .Some((v / 100.0).to_f32()) }) } }
+            u.col("b", w: .Fill) { mut u => slider(e, mut u, to, "shadowBlur", "Blur", s.blur.to_f64(), percent(0.0, 100.0, m.shadow_blur), nz.ui.kit.RowSpec { narrow: true, name: "Shadow blur" }) { v => .Shadow(nz.ui.text_style.ShadowPart { blur: .Some(v.to_f32()) }) } }
+        }
+        u.row("second", w: .Fill, gap: 8.0) { mut u =>
+            u.col("a", w: .Fill) { mut u => slider(e, mut u, to, "shadowDistance", "Distance", s.distance.to_f64(), nz.ui.kit.Range { min: 0.0, max: 100.0, format: whole(), mixed: m.shadow_distance }, nz.ui.kit.RowSpec { narrow: true, name: "Shadow distance" }) { v => .Shadow(nz.ui.text_style.ShadowPart { distance: .Some(v.to_f32()) }) } }
+            u.col("b", w: .Fill) { mut u => slider(e, mut u, to, "shadowAngle", "Angle", s.angle.to_f64(), nz.ui.kit.Range { min: -180.0, max: 180.0, unit: "°", format: whole(), parse: .Some(degrees), mixed: m.shadow_angle }, nz.ui.kit.RowSpec { narrow: true, name: "Shadow angle" }) { v => .Shadow(nz.ui.text_style.ShadowPart { angle: .Some(v.to_f32()) }) } }
+        }
+    }
+}
+
+const MORE: [str; 5] = ["Outline", "box", "shadow", "spacing", "alignment"]
+
+/// What stands under More style, as its folded row says.
+pub fn more_says() -> Vec<str> { [w.clone() for w in MORE] }
+
+/// The style of texts that are not alone: Font, Size, Color and Case, then the rest folded.
+pub fn shared_style(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, to: Target, s: nz.model.TextStyle, m: Mixed, scale: f64) {
+    let unit = e.unit().to_f64()
+    u.section("text-style", "Style") { mut u => main_style(e, mut u, to, s, m, scale, unit) }
+    u.fold_section("more-style", "More style", nz.ui.kit.Fold<nz.ui.Msg> { open: e.screens.inspector_text.more, toggle: me(.Fold { part: .More }), summary: more_says() }, "", { mut _u => }) { mut u => more_style(e, mut u, to, s, m, unit) }
+}
+
+/// The track of a caption, None for a title.
+fn captions_of(p: nz.model.Project, id: str) -> Option<view nz.model.Track> from { p } {
+    for i in 0..p.tracks.len() { if p.tracks[i].is_captions() { for c in p.tracks[i].clips { if c.id == id { return .Some(p.tracks[i]) } } } }
+    .None
+}
+
+fn text_key(id: str) -> str { "$id:text" }
+
+/// What the controls of a shown text change: whose style, the clips compared with it, and the track they are of when that is
+/// every caption.
+struct Reached { to: Target, track_id: Option<str> }
+
+fn reached(e: nz.ui.Editor, track: Option<view nz.model.Track>, id: str) -> Reached {
+    if track is .Some(own) && e.all_captions { Reached { to: .Captions { track_id: own.id.clone() }, track_id: .Some(own.id.clone()) } } else { Reached { to: .Clips { ids: [id.clone()] }, track_id: .None } }
+}
+
+fn compared(p: nz.model.Project, c: nz.model.Clip, track_id: Option<str>) -> Vec<view nz.model.Clip> from { p, c } {
+    let out: Vec<view nz.model.Clip> = []
+    if track_id is .Some(id) { for ti in 0..p.tracks.len() { if p.tracks[ti].id == id { for ci in 0..p.tracks[ti].clips.len() { let own: view nz.model.Clip = p.tracks[ti].clips[ci]; out.push(own) } } } } else { let own: view nz.model.Clip = c; out.push(own) }
+    out
+}
+
+/// What More style opens for a shown text.
+pub fn more_of(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Text(t) = c.content else { return }
+    let s = reached(e, captions_of(p, c.id), c.id)
+    let time = e.readout_us()
+    more_style(e, mut u, s.to, t.style, mixed_of(t.style, nz.ui.text_style.text_scale(c, time), compared(p, c, s.track_id), time), e.unit().to_f64())
+}
+
+/// What stands in the Text tab but the row of More style at its foot.
+pub fn sections(e: nz.ui.Editor, p: nz.model.Project, c: nz.model.Clip, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Text(t) = c.content else { return }
+    let id = c.id.clone()
+    let q: view State = e.screens.inspector_text
+    let track = captions_of(p, id)
+    let caption = track is .Some(_)
+    let spoken = track is .Some(own) && own.translation is .None
+    let Reached { to, track_id } = reached(e, track, id)
+    let clips = compared(p, c, track_id)
+    let (unit, time) = (e.unit().to_f64(), e.readout_us())
+    let scale = nz.ui.text_style.text_scale(c, time)
+    let m = mixed_of(t.style, scale, clips, time)
+    let look = nz.ui.kit.AreaLook { size: 16.0, weight: .Bold, line: 20.0, pad: nz.ui.kit.Edges { top: 11.0, right: 12.0, bottom: 21.0, left: 13.0 }, fill: nz.ui.kit.WELL, line_ink: nz.ui.kit.white(0.07), track: 0.03 }
+    u.text_area("text", "Text", e.typed(text_key(id), t.text), look, []) { text => me(.Type { clip_id: id.clone(), text: text.clone() }) }
+    if track is .Some(own) {
+        u.section("text-scope", "") { mut u =>
+            language(e, mut u, p, own.id)
+            field_row(mut u, "scope-row", "Apply style to") { mut u =>
+                u.unlocked { mut u =>
+                    u.segments("apply-to", "Apply style to", if e.all_captions { "all" } else { "this" }, [nz.ui.kit.Opt { id: "all", label: "All captions", tip: "Style changes go to every caption" }, nz.ui.kit.Opt { id: "this", label: "This caption", tip: "Style changes go to this caption only" }]) { to => me(.Scope { all: to == "all" }) }
+                }
+            }
+        }
+    }
+    u.fold_section("text-style", "Style", nz.ui.kit.Fold<nz.ui.Msg> { open: !q.style_shut, toggle: me(.Fold { part: .Style }), summary: [summary(t.style)], set: true }, "", { mut _u => }) { mut u =>
+        main_style(e, mut u, to, t.style, m, scale, unit)
+        u.col("looks", w: .Fill, gap: 12.0) { mut u =>
+            let room = u.room()
+            if room > 0.0 { if caption { caption_looks(e, mut u, p, c, t.style, track_id, clips, !spoken, unit, room) } else { title_looks(e, mut u, c, t.style, unit, room) } }
+        }
+    }
+    let unlit = nz.ui.text_style.unlit_reason(c, t.text)
+    if spoken {
+        u.section("karaoke", "Karaoke") { mut u =>
+            highlight_rows(e, mut u, to, t.style, m)
+            if nz.ui.text_style.has(t.style, .Highlight) { if unlit is .Some(why) { nz.ui.inspector.note(mut u, why) } }
+        }
+        u.section("key-words-section", "Key words") { mut u =>
+            let marked = false
+            for x in clips { if nz.ui.text_style.marked_by_hand(x) { marked = true } }
+            keyword_rows(e, mut u, to, t.style, m, marked)
+            if unlit is .Some(why) { if t.words.len() > 0 || pick_of(t.style) is .Some(_) { nz.ui.inspector.note(mut u, why) } } else { word_marks(mut u, c, t) }
+        }
+    }
+    if track_id is .Some(own) { position(e, mut u, clips, own) }
+}
+
+/// The caption's words: clicking one makes it a key word or plain again, whatever the pick above says.
+fn word_marks(mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: nz.model.Clip, t: nz.model.TextClip) {
+    let .Some(refs) = nz.ui.keywords.caption_keys(c) else { return }
+    field_row(mut u, "mark-words", "Mark words") { mut u =>
+        u.col("words", w: .Fill, gap: 6.0) { mut u =>
+            let room = u.room()
+            let lines: Vec<(u64, u64)> = []
+            let (from, used): (u64, f32) = (0, 0.0)
+            for i in 0..refs.len() {
+                let w = std.num.min<f32>(room, u.width_of(t.words[i].text, size: 12.0, weight: .Medium) + 20.5)
+                if i > from && used + 6.0 + w > room { lines.push((from, i)); from = i; used = 0.0 }
+                used += w + (if i > from { 6.0 } else { 0.0 })
+            }
+            if room > 0.0 { lines.push((from, refs.len())) }
+            for (a, b) in lines {
+                u.row("line-$a", gap: 6.0) { mut u =>
+                    for i in a..b {
+                        let r: view nz.ui.keywords.WordRef = refs[i]
+                        let word = t.words[i].text.clone()
+                        let tint = nz.ui.kit.Ink.from_hex(r.color)
+                        u.chip("word-$i", word, r.key, .Do(.MarkWords { words: [r.to_owned()], key: !r.key }), nz.ui.kit.ChipSpec { tint, ink: if nz.ui.keywords.key_as_text(r.color) { tint } else { .None }, max_w: room, tip: if r.key { "Make “$word” plain" } else { "Make “$word” a key word" } })
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Which captions the inspector shows, while the project has more than one track of them, such as the speech's and its English
+/// translation. It only changes the selection, so it works while the AI edits.
+fn language(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.Project, now: str) {
+    let spoken: str = if e.screens.speech.spoken is .Some(code) { nz.ui.speech.language_name(code) } else { "Captions" }
+    let options: Vec<nz.ui.kit.Opt> = []
+    let speech: u64 = 0
+    for t in p.tracks {
+        if !t.is_captions() || t.clips.is_empty() { continue }
+        let name = spoken.clone()
+        if t.translation is .Some(code) { name = nz.ui.speech.language_name(code) } else { speech += 1; if speech > 1 { name = "$spoken $speech" } }
+        options.push(nz.ui.kit.Opt { id: t.id.clone(), label: name, tip: "Show the $name captions" })
+    }
+    if options.len() < 2 { return }
+    field_row(mut u, "language-row", "Language") { mut u => u.unlocked { mut u => u.segments("caption-language", "Language", now, options) { id => me(.Track { track_id: id.clone() }) } } }
+}
+
+const QUICK: [str; 4] = ["Title", "Yellow", "Tall", "Label"]
+
+/// The Text tab's styles for a text that is not a caption: four of them, its own in the last place when it is another, until
+/// Show all lists every group. Pointing at a tile draws the text in it in the preview.
+fn title_looks(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, c: nz.model.Clip, s: nz.model.TextStyle, unit: f64, room: f32) {
+    let all: view Vec<nz.model.edit.TextPreset> = e.screens.panel_text.presets
+    let now = all.len()
+    for i in 0..all.len() { if now == all.len() && nz.ui.presets.same_style(all[i].style, s, unit) { now = i } }
+    let w = (room - 24.0) / 4.0
+    let whole = e.screens.inspector_text.all_styles
+    if whole {
+        for group in nz.ui.presets.text_groups(e.screens.panel_text.presets) {
+            let of: Vec<u64> = []
+            for i in 0..all.len() { if all[i].group == group { of.push(i) } }
+            u.col("group-$group", w: .Fill, gap: 6.0) { mut u =>
+                u.label(group, size: 12.0, ink: nz.ui.kit.MUTED)
+                look_rows(mut u, all, of, now, c.id, w)
+            }
+        }
+    } else {
+        let of: Vec<u64> = []
+        for name in QUICK { for i in 0..all.len() { if all[i].name == name { of.push(i) } } }
+        if now < all.len() && of.len() > 0 && !of.contains(now) { let last = of.len() - 1; of[last] = now }
+        look_rows(mut u, all, of, now, c.id, w)
+    }
+    u.unlocked { mut u => u.button("all-styles", if whole { "Show fewer styles" } else { "Show all ${all.len()} styles" }, me(.Fold { part: .AllStyles }), look: .Ghost, w: .Fill, h: 28.0, size: 12.0, value: if whole { "expanded" } else { "collapsed" }) }
+}
+
+fn look_rows(mut u: nz.ui.kit.Ui<nz.ui.Msg>, all: Vec<nz.model.edit.TextPreset>, of: Vec<u64>, now: u64, id: str, w: f32) {
+    u.col("rows", w: .Fill, gap: 8.0) { mut u =>
+        for r in 0..(of.len() + 3) / 4 { u.row("row-$r", gap: 8.0) { mut u => for i in r * 4..std.num.min<u64>(r * 4 + 4, of.len()) { look_tile(mut u, all[of[i]], of[i] == now, id, w) } } }
+    }
+}
+
+fn look_tile(mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.edit.TextPreset, on: bool, id: str, w: f32) {
+    let look: Option<nz.ui.Msg> = if u.is_locked() { .None } else { .Some(me(.LookAtTitle { clip_id: id.clone(), name: p.name.clone() })) }
+    let key = "title-${p.name}"
+    let over = u.is_over(key) && !u.is_locked()
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(on), tip: "Apply ${p.name} style", ring_radius: .Some(8.0), focused: look.clone(), pointed: look, left: .Some(.Do(.EndLook)) }
+    let lay = nz.ui.kit.Lay { w: .Px(w), h: .Px(48.0), radius: 8.0, fill: nz.ui.kit.white(if on { 0.06 } else { 0.04 }), line: if on { nz.ui.kit.ACCENT } else { nz.ui.kit.white(if over { 0.25 } else { 0.06 }) }, line_w: if on { 1.5 } else { 1.0 }, clip: true }
+    let style = p.style.clone()
+    style.letter_case = .None
+    u.press(key, p.name, lay, move how, me(.Title { clip_id: id.clone(), name: p.name.clone() })) { mut u => nz.ui.swatch.swatch(mut u, "swatch", style, "Aa", 25.0, w, 48.0) }
+}
+
+fn look_of(p: nz.model.edit.CaptionPreset) -> nz.ui.text_style.CaptionLook { nz.ui.text_style.CaptionLook { style: p.style.clone(), anim_in: p.anim_in, anim_out: p.anim_out } }
+
+/// A caption's style tiles, the built-in ones and the user's own, as the Captions tab offers them for its track: with
+/// `track_id` a tile gives every caption of it the look, animations included, else the selected caption alone.
+fn caption_looks(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.Project, c: nz.model.Clip, s: nz.model.TextStyle, track_id: Option<str>, clips: Vec<view nz.model.Clip>, translation: bool, unit: f64, room: f32) {
+    let all = nz.ui.caption_styles.built_in(e, translation)
+    let (cols, w) = nz.ui.kit.columns(room, nz.ui.tiles.least(e), 8.0)
+    u.grid("caption-styles", all.len(), cols, 8.0) { mut u, i => caption_tile(e, mut u, p, c, all[i], false, track_id, clips, translation, unit, w) }
+    let kept = nz.ui.text_style.CaptionLook { style: nz.ui.presets.scale_style(s, 1.0 / unit), anim_in: c.anim_in, anim_out: c.anim_out }
+    nz.ui.caption_styles.mine(e, mut u, kept, room) { mut u, own, w => caption_tile(e, mut u, p, c, own, true, track_id, clips, translation, unit, w) }
+}
+
+fn caption_tile(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.model.Project, c: nz.model.Clip, preset: nz.model.edit.CaptionPreset, own: bool, track_id: Option<str>, clips: Vec<view nz.model.Clip>, translation: bool, unit: f64, w: f32) {
+    let put = nz.ui.text_style.for_track(preset, translation, own)
+    let on = true
+    for x in clips { if on { on = x.content is .Text(t) && nz.ui.presets.is_look(put, t.style, x.anim_in, x.anim_out, unit) } }
+    let name = preset.name.clone()
+    let key = nz.ui.caption_styles.key_of(name, own)
+    let of = "${nz.ui.tiles.state(e)} ${e.screens.caption_styles.reads} ${e.screens.tiles.at_us} $w $translation ${c.id} ${track_id ?? ""}"
+    let picture = u.noted("picture-$key", of) {
+        let look = look_of(put)
+        let (from, until) = nz.ui.tile_scenes.restyled_span(c)
+        let cmds = if track_id is .Some(_) { nz.ui.text_style.caption_look_within(p, look, track_id, from, until) } else { nz.ui.text_style.caption_look_edits(c, look, unit) }
+        nz.ui.tiles.name_of(e, key, nz.ui.tile_scenes.restyled(c, look, move cmds, e.screens.tiles.at_us, p.canvas.fps), nz.ui.caption_styles.inner(w))
+    }
+    let look_at: Option<nz.ui.Msg> = if u.is_locked() { .None } else { .Some(me(.LookAtCaption { clip_id: c.id.clone(), track_id: track_id.clone(), name: name.clone(), own })) }
+    let how = nz.ui.caption_styles.Tile { on, tip: if track_id is .Some(_) { "Apply $name to all captions" } else { "Apply $name style" }, look: look_at, own }
+    nz.ui.caption_styles.tile(e, mut u, name, picture, w, move how, me(.Caption { clip_id: c.id.clone(), track_id: track_id.clone(), name: name.clone(), own }))
+}
+
+const PLACES: [(str, str, f64, f64, f64, str); 5] = [("scale", "Scale", 10.0, 400.0, 1.0, "%"), ("x", "Position X", -100.0, 100.0, 0.5, "%"), ("y", "Position Y", -100.0, 100.0, 0.5, "%"), ("rotation", "Rotation", -180.0, 180.0, 1.0, "°"), ("opacity", "Opacity", 0.0, 100.0, 1.0, "%")]
+
+fn placed(t: nz.model.Transform, what: str) -> f64 { match what { "scale" => t.scale.to_f64() * 100.0, "x" => t.x.to_f64() * 100.0, "y" => t.y.to_f64() * 100.0, "rotation" => t.rotation.to_f64(), _ => t.opacity.to_f64() * 100.0 } }
+
+fn place_key(track_id: str, what: str) -> str { "captions:$track_id:place:$what" }
+
+/// Where every caption sits, folded until someone opens it. A caption with keyframes keeps its own motion, as the engine
+/// leaves it; the values shown are those of the captions without.
+fn position(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clips: Vec<view nz.model.Clip>, track_id: str) {
+    let fold = nz.ui.kit.Fold<nz.ui.Msg> { open: e.screens.inspector_text.position, toggle: me(.Fold { part: .Position }), summary: ["Scale, position, rotation, opacity"] }
+    u.fold_section("caption-position", "Position of all captions", fold, "", { mut _u => }) { mut u =>
+        let free: Vec<nz.model.Transform> = []
+        for c in clips { if c.keyframes.is_empty() { free.push(nz.ui.keyframes.own_transform(c)) } }
+        let (n, keyed) = (free.len(), clips.len() - free.len())
+        let why: Option<str> = if n == 0 { .Some("Every caption has keyframes, which decide where it is") } else { .None }
+        if keyed > 0 && n > 0 { nz.ui.inspector.note(mut u, "${nz.ui.usage.counted(keyed, "caption")} with keyframes keep their own position.") }
+        for (what, label, least, most, step, unit) in PLACES {
+            let now = if n > 0 { placed(free[0], what) } else { 0.0 }
+            let mixed = false
+            for t in free { if std.f64.abs(placed(t, what) - now) > (if what == "rotation" { 1.0e-4 } else { 1.0e-2 }) { mixed = true } }
+            let format: Option<fn(f64) -> str> = if step < 1.0 { .Some(nz.ui.inspector.tenth) } else { whole() }
+            u.slider("captions-$what", label, e.dragged(place_key(track_id, what), now), nz.ui.kit.Range { min: least, max: most, step, unit: unit.clone(), format, mixed, off: why.clone() }, nz.ui.kit.RowSpec { tip: (why ?? "").clone() }) { v => me(.Place { track_id: track_id.clone(), what: what.clone(), v }) }
+        }
+        u.button("captions-back", "Reset", me(.PlaceBack { track_id: track_id.clone() }), look: .Ghost, h: 28.0, side: .Some(8.0), size: 12.0, icon: .Some(nz.ui.icons.ROTATE_CCW), icon_size: 13.0, off: why)
+    }
+}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.inspector_text.picker.open && e.screens.inspector_text.picking is .Some(_) }
+
+/// The list of fonts, over the window.
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let q: view State = e.screens.inspector_text
+    let .Some(p) = q.picking else { return }
+    let wide = if u.spot_of("font") is .Some(r) { r.w } else { 0.0 }
+    u.part("font-list-part", { move what => me(.Font { to: p.to.clone(), value: p.value.clone(), what: move what }) }) { mut u => nz.ui.font_picker.list(mut u, q.picker, p.value, q.fonts, wide) }
+}
+
+fn shut_fonts(mut e: nz.ui.Editor) { e.screens.inspector_text.picker = nz.ui.font_picker.Picker {}; e.screens.inspector_text.picking = .None }
+
+fn painted(paint: Paint, hex: str) -> nz.ui.text_style.Change {
+    let p = patch()
+    match paint {
+        .Letters => p.color = .Some(hex.clone())
+        .Highlight => p.highlight = .Some(.Some(hex.clone()))
+        .Outline => p.stroke_color = .Some(hex.clone())
+        .Arrive => p.arrive_from = .Some(.Some(hex.clone()))
+        .KeyWords => return .KeyColor { color: hex.clone() }
+        .Box => return .BoxColor { color: hex.clone() }
+        .Shadow => return .Shadow(nz.ui.text_style.ShadowPart { color: .Some(hex.clone()) })
+    }
+    set(move p)
+}
+
+fn resolved(e: nz.ui.Editor, move to: Target) -> Target { match move to { .Clips { ids } => .Clips { ids: nz.ui.inspector.chosen(e, ids) }, .Captions { track_id } => .Captions { track_id }, other => other } }
+
+fn restyle(mut e: nz.ui.Editor, to: Target, move by: nz.ui.text_style.Change, key: str) {
+    match to {
+        .Captions { track_id } => e.restyle_captions(move by, .Some(track_id.clone()), key)
+        .Cover { at, .. } => nz.ui.cover.restyle(mut e, at, move by, key)
+        .Clips { .. } => e.edit_from(me(.Style { to: to.clone(), change: move by, key: key.clone(), at: .None }), nz.ui.Edit { coalesce: key.clone() })
+    }
+}
+
+fn title(e: nz.ui.Editor, name: str) -> Option<nz.model.edit.TextPreset> { for p in e.screens.panel_text.presets { if p.name == name { return .Some(p.clone()) } }; .None }
+
+fn caption_look(e: nz.ui.Editor, clip_id: str, name: str, own: bool) -> Option<nz.ui.text_style.CaptionLook> {
+    let p = e.project()?
+    let track = captions_of(p, clip_id)?
+    let list = if own { e.screens.caption_styles.own.clone() } else { e.screens.caption_styles.built_in.clone() }
+    for s in list { if s.name == name { return .Some(look_of(nz.ui.text_style.for_track(s, track.translation is .Some(_), own))) } }
+    .None
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Type { clip_id, text } => {
+            let key = text_key(clip_id)
+            e.type_into(key, text)
+            e.edit([nz.ui.changed.clip(clip_id, text: .Some(text))], nz.ui.Edit { coalesce: key })
+        }
+        .Style { to: about, change, key, at } => {
+            let to = resolved(e, about)
+            if at is .Some(v) { e.drag_to(key, v) }
+            restyle(mut e, to, move change, key)
+        }
+        .Pick { to: about, paint, name, now } => { let to = resolved(e, about); nz.ui.color_picker.open(mut e, "text-${paint_id(paint)}", name, now, me(.Pick { to, paint, name: name.clone(), now: now.clone() })) }
+        .Color { to, paint, hex } => {
+            let key = key_of(to, paint_id(paint))
+            e.type_into(key, hex)
+            restyle(mut e, to, painted(paint, hex), key)
+        }
+        .Font { to, value, what } => font(mut e, resolved(e, to), value, move what)
+        .Scope { all } => e.all_captions = all
+        .Fold { part } => match part {
+            .Style => e.screens.inspector_text.style_shut = !e.screens.inspector_text.style_shut
+            .More => e.screens.inspector_text.more = !e.screens.inspector_text.more
+            .Position => e.screens.inspector_text.position = !e.screens.inspector_text.position
+            .AllStyles => e.screens.inspector_text.all_styles = !e.screens.inspector_text.all_styles
+        }
+        .Track { track_id } => show_track(mut e, track_id)
+        .Title { clip_id, name } => { e.settle_preview(); e.edit_from(me(.Title { clip_id: clip_id.clone(), name: name.clone() }), nz.ui.Edit { then: .Some(me(.Title { clip_id, name })) }) }
+        .Caption { clip_id, track_id, name, own } => {
+            e.settle_preview()
+            if track_id is .None { e.edit_from(me(.Caption { clip_id, track_id: .None, name, own }), nz.ui.Edit {}); return }
+            if caption_look(e, clip_id, name, own) is .Some(look) { e.apply_caption_look(look.clone(), name, track_id) }
+        }
+        .LookAtTitle { clip_id, name } => e.preview(me(.LookAtTitle { clip_id, name }))
+        .LookAtCaption { clip_id, track_id, name, own } => e.preview(me(.LookAtCaption { clip_id, track_id, name, own }))
+        .Place { track_id, what, v } => {
+            let key = place_key(track_id, what)
+            e.drag_to(key, v)
+            let to: nz.model.edit.TransformPatch = std.Default.default()
+            let part: Option<f32> = .Some((v / 100.0).to_f32())
+            match what { "scale" => to.scale = part, "x" => to.x = part, "y" => to.y = part, "opacity" => to.opacity = part, _ => to.rotation = .Some(v.to_f32()) }
+            e.place_captions(to, .Some(track_id), key)
+        }
+        .PlaceBack { track_id } => {
+            let at: Option<(f32, f32)> = if e.project() is .Some(p) { let l = nz.model.edit.caption_layout(p.canvas); .Some((l.y, l.scale)) } else { .None }
+            let .Some((y, scale)) = at else { return }
+            let to: nz.model.edit.TransformPatch = std.Default.default()
+            to.x = .Some(0.0)
+            to.y = .Some(y)
+            to.scale = .Some(scale)
+            to.rotation = .Some(0.0)
+            to.opacity = .Some(1.0)
+            e.place_captions(to, .Some(track_id.clone()), place_key(track_id, "reset"))
+        }
+        .Fonts | .Weights { .. } => ()
+    }
+}
+
+fn font(mut e: nz.ui.Editor, to: Target, value: nz.ui.font_picker.Value, move what: nz.ui.font_picker.Msg) {
+    let opens = what is .Toggle
+    let own = e.screens.inspector_text.picking is .Some(p) && prefix(p.to) == prefix(to)
+    if opens && !own { e.screens.inspector_text.picker = nz.ui.font_picker.Picker {} }
+    let picker = std.mem.replace(mut e.screens.inspector_text.picker, nz.ui.font_picker.Picker {})
+    let own_cmds = nz.ui.kit.Cmds<nz.ui.font_picker.Msg> {}
+    let picked = nz.ui.font_picker.update(mut picker, move what, value, e.screens.inspector_text.fonts, mut own_cmds)
+    if picker.open { e.cmds.show("font-${picker.marked}") }
+    let open = picker.open
+    e.screens.inspector_text.picker = move picker
+    e.screens.inspector_text.picking = if open { .Some(Picking { to: to.clone(), value: value.clone() }) } else { .None }
+    if opens && open { load(mut e, value.family) }
+    let .Some(got) = picked else { return }
+    let p = patch()
+    match got {
+        .Family { name } => { p.font_family = .Some(.Some(name.clone())); load(mut e, name) }
+        .Weight { value: w } => { p.font_weight = .Some(.Some(w)); p.bold = .Some(w >= 600) }
+    }
+    restyle(mut e, to, set(move p), key_of(to, if got is .Family { .. } { "font" } else { "weight" }))
+}
+
+/// Asks for the families once, and for the weights of this one.
+fn load(mut e: nz.ui.Editor, family: str) {
+    if e.screens.inspector_text.fonts.need_list() { e.ask_app(.ListFonts, me(.Fonts)) }
+    let name = if family == "" { nz.ui.fonts.DEFAULT } else { family.clone() }
+    if e.screens.inspector_text.fonts.need_weights(name) { e.ask_app(.FontWeights { family: .Some(name.clone()) }, me(.Weights { family: name })) }
+}
+
+/// The caption of the track on screen when the selected one starts, else the one starting nearest it.
+fn show_track(mut e: nz.ui.Editor, track_id: str) {
+    let next: Option<str> = .None
+    if e.selection.len() == 1 { if e.project() is .Some(p) { if p.clip(e.selection[0]) is .Some(now) {
+        let near = std.i64.MAX
+        for t in p.tracks {
+            if t.id != track_id { continue }
+            for c in t.clips { if c.id == now.id { return } }
+            for c in t.clips {
+                let far = if c.contains(now.start_us) { -1i64 } else { (c.start_us - now.start_us).abs() }
+                if far < near { near = far; next = .Some(c.id.clone()) }
+            }
+        }
+    } } }
+    if next is .Some(id) { e.select([id.clone()]); e.cmds.focus(track_id) }
+}
+
+pub fn colored(mut e: nz.ui.Editor, about: Msg, hex: str) { if about is .Pick { to, paint, .. } { update(mut e, .Color { to: to.clone(), paint, hex: hex.clone() }) } }
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Title { clip_id, name } => {
+            if answer is .Failed { .. } { return }
+            let start: Option<i64> = if e.project() is .Some(p) && p.clip(clip_id) is .Some(c) { .Some(c.start_us) } else { .None }
+            if start is .Some(at) { if title(e, name) is .Some(p) { e.show_past_entry(at, p.anim_in) } }
+        }
+        .Fonts => match move answer {
+            .ListFonts(all) => { let nz.app.api.FontFamilies { bundled, system } = move all; e.screens.inspector_text.fonts.listed(move bundled, move system) }
+            .Failed { message } => e.screens.inspector_text.fonts.failed(nz.ui.plain.text(message))
+            _ => ()
+        }
+        .Weights { family } => e.screens.inspector_text.fonts.weights_are(family, if move answer is .FontWeights(all) { .Some(all) } else { .None })
+        _ => ()
+    }
+}
+
+/// Each from the texts as they are when the edit goes out, so two quick changes to different settings both stick.
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Some(p) = e.project() else { return .Nothing }
+    let unit = p.canvas.unit().to_f64()
+    match m {
+        .Style { to, change, .. } => {
+            let .Clips { ids } = to else { return .Nothing }
+            let out: Vec<nz.model.edit.EditCmd> = []
+            for id in ids { if p.clip(id) is .Some(c) { out.append_move(nz.ui.text_style.restyle_clip(c, change, e.time_us)) } }
+            .Edit(out)
+        }
+        .Title { clip_id, name } | .LookAtTitle { clip_id, name } => {
+            let .Some(c) = p.clip(clip_id) else { return .Nothing }
+            let .Text(t) = c.content else { return .Nothing }
+            if title(e, name) is .Some(preset) { .Edit(nz.ui.text_style.title_cmds(preset, c, t.style, unit)) } else { .Nothing }
+        }
+        .Caption { clip_id, track_id, name, own } | .LookAtCaption { clip_id, track_id, name, own } => {
+            let .Some(look) = caption_look(e, clip_id, name, own) else { return .Nothing }
+            if track_id is .Some(_) { return .Edit(nz.ui.text_style.caption_look_cmds(p, look, track_id) ?? []) }
+            if p.clip(clip_id) is .Some(c) { .Edit(nz.ui.text_style.caption_look_edits(c, look, unit)) } else { .Nothing }
+        }
+        _ => .Nothing
+    }
+}
+
+/// Reads what the shown text needs: its font, the user's own caption styles again, as an agent may have saved one meanwhile, and
+/// what the speech's captions are in.
+pub fn follow(mut e: nz.ui.Editor, id: str, fresh: bool) {
+    let (family, caption, tracks): (Option<str>, bool, u64) = (.None, false, 0)
+    if e.project() is .Some(p) {
+        if p.clip(id) is .Some(c) { if c.content is .Text(t) { family = .Some((t.style.font_family ?? "").clone()) } }
+        caption = captions_of(p, id) is .Some(_)
+        for t in p.tracks { if t.is_captions() && !t.clips.is_empty() { tracks += 1 } }
+    }
+    let .Some(name) = family else { return }
+    load(mut e, name)
+    if !caption || !fresh { return }
+    nz.ui.caption_styles.update(mut e, .Load)
+    if tracks > 1 { e.ask_for(.SpeechLanguage, nz.ui.speech.me(.Spoken)) }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    if news is .Selected | .Opened { shut_fonts(mut e); e.end_preview() }
+    if news is .Away { shut_fonts(mut e) }
+}

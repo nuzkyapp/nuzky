@@ -1,0 +1,174 @@
+/// Captions in another language. The agent reads the speech captions as sentences, translates each one itself, and Nuzky lays
+/// the translations out as a captions track of their own over the time of the sentences they translate. The translated track
+/// holds no spoken words, so nothing made from the transcript ever writes into it.
+namespace nz.mcp.translate
+
+/// A pause this long between captions ends a sentence, as get_transcript's sentences end.
+priv const SENTENCE_GAP_US: i64 = 600_000
+/// A sentence that runs on without punctuation is closed after this long, so its translation never sits on screen for half a
+/// minute.
+priv const MAX_SENTENCE_US: i64 = 12_000_000
+/// Translated captions are drawn at this share of the speech captions' size.
+priv const TRANSLATION_SIZE: f32 = 0.7
+/// A translated caption reads as a short line under the speech, not word by word.
+pub const TRANSLATION_GROUPING: nz.analysis.CaptionGrouping =
+    nz.analysis.CaptionGrouping { max_words: 5, max_chars: 30, break_gap_us: 300_000, hold_us: 400_000, max_lines: .None }
+
+@derive(Eq, Show)
+pub struct Sentence { pub start_us: i64, pub end_us: i64, pub text: str }
+
+/// The captions track of the speech that `track_id` names, or the project's only one.
+pub fn source_track(project: nz.model.Project, track_id: Option<str>) -> u64 fails { nz.model.Error } {
+    let speech: Vec<u64> = []
+    for t in 0..project.tracks.len() { if project.tracks[t].is_speech_captions() { speech.push(t) } }
+    if track_id is .Some(id) {
+        for t in speech { if project.tracks[t].id == id { return t } }
+        fail nz.mcp.failed("UNKNOWN_TRACK: $id is not a captions track of the speech")
+    }
+    if speech.len() > 1 { fail nz.mcp.failed("AMBIGUOUS_CAPTIONS: several captions tracks of the speech; give track_id") }
+    if speech.is_empty() { fail nz.mcp.failed("NO_CAPTIONS: make the captions of the speech first with build_captions") }
+    speech[0]
+}
+
+/// The track that holds the captions translated into `language`, if there is one.
+pub fn translation_track(project: nz.model.Project, language: str) -> Option<u64> {
+    project.tracks.find_index({ t => t.is_captions() && t.translation == .Some(language.clone()) })
+}
+
+/// The captions of `track` joined into sentences, in time order: a sentence ends after a caption ending in . ! ? or …, at a
+/// pause of 600 ms or more, and after 12 s.
+pub fn sentences(track: nz.model.Track) -> Vec<Sentence> {
+    let captions: Vec<Sentence> = []
+    for clip in track.clips {
+        let .Text(t) = clip.content else { continue }
+        let text = nz.unicode.trim(t.text)
+        if !text.is_empty() { captions.push(Sentence { start_us: clip.start_us, end_us: clip.end_us(), text: text.to_owned() }) }
+    }
+    captions.sort_by_key({ c => c.start_us })
+    let out: Vec<Sentence> = []
+    let open = false
+    for c in captions {
+        let last = out.len()
+        if open && c.start_us - out[last - 1].end_us < SENTENCE_GAP_US && c.end_us - out[last - 1].start_us <= MAX_SENTENCE_US {
+            out[last - 1].text.push(" ${c.text}")
+            out[last - 1].end_us = c.end_us
+        } else {
+            out.push(c.clone())
+        }
+        open = !ends_sentence(c.text)
+    }
+    out
+}
+
+priv fn ends_sentence(text: str) -> bool {
+    let closed = nz.unicode.trim_end_matches(text, { c => c == '"' || c == '\'' || c == '”' || c == '“' || c == '»' || c == '«' || c == ')' || c == ']' })
+    closed.ends_with(".") || closed.ends_with("!") || closed.ends_with("?") || closed.ends_with("…")
+}
+
+/// What the sentences say and when, so translations of captions that changed since are refused.
+pub fn key(sentences: [Sentence]) -> str needs { nz.sys.Machine } {
+    let said = ""
+    for s in sentences { said.push("${s.start_us}\t${s.end_us}\t${s.text}\n") }
+    nz.sys.sha256(std.bytes.of_str(said))[0..24].clone()
+}
+
+/// The captions of the translated sentences, each over the time of the sentence it translates: its words share that time by
+/// their length and go on screen in groups as `grouping` allows. Empty translations leave a sentence without a caption. No
+/// caption keeps words, as none of them is heard.
+pub fn translated_segments(sentences: [Sentence], translations: [str], grouping: nz.analysis.CaptionGrouping, frame_us: i64) -> Vec<nz.model.edit.CaptionSegment> {
+    let texts: Vec<view str> = []
+    for i in 0..translations.len { texts.push(text_at(translations, i)) }
+    let language = nz.analysis.Language.of(texts)
+    let segments: Vec<nz.model.edit.CaptionSegment> = []
+    for i in 0..std.num.min(sentences.len, translations.len) {
+        let words = nz.unicode.split_whitespace(translations[i])
+        if words.is_empty() { continue }
+        let (start_us, end_us) = (sentences[i].start_us, sentences[i].end_us)
+        let (total, said): (i64, i64) = (0, 0)
+        for w in words { total += std.text.char_count(w).to_i64() + 1 }
+        let timed: Vec<nz.model.speech.Word> = []
+        for w in words {
+            let from = start_us + (end_us - start_us) * said / total
+            said += std.text.char_count(w).to_i64() + 1
+            timed.push(nz.model.speech.Word { start_us: from, end_us: start_us + (end_us - start_us) * said / total, text: w.to_owned(), probability: 1.0 })
+        }
+        let next = if i + 1 < sentences.len { sentences[i + 1].start_us } else { std.i64.MAX }
+        for segment in nz.analysis.group_words(timed, [], grouping, language, frame_us, .None, { _ => 0.0 }) {
+            // Never past the sentence, so the translation of the last one never makes the video longer.
+            let end = std.num.max(std.num.min(std.num.min(segment.end_us, next), end_us), segment.start_us + 1)
+            segments.push(nz.model.edit.CaptionSegment { end_us: end, words: [], ..segment.clone() })
+        }
+    }
+    segments
+}
+
+priv fn text_at(texts: [str], i: u64) -> view str from { texts } { texts[i] }
+
+/// The look of the captions in `track`, by the first of them.
+priv fn look_of(track: nz.model.Track) -> Option<nz.model.edit.CaptionPreset> {
+    for clip in track.clips {
+        if clip.content is .Text(t) {
+            return .Some(nz.model.edit.CaptionPreset { name: "", style: t.style.clone(), anim_in: clip.anim_in, anim_out: clip.anim_out })
+        }
+    }
+    .None
+}
+
+/// The look of new translated captions: the speech captions' own at 70 % of their size, without a highlight or key words, which
+/// need the spoken words, and their place beside the speech captions.
+pub fn translated_look(source: nz.model.Track, segments: [nz.model.edit.CaptionSegment], canvas: nz.model.Canvas) -> (nz.model.edit.CaptionPreset, nz.model.edit.TransformPatch)
+    needs { nz.model.edit.Drawing } {
+    let preset = look_of(source) ?? nz.mcp.params.default_look()
+    let place = nz.mcp.transcript.placement(source) ?? nz.mcp.transcript.NOWHERE
+    let (x, scale) = (place.x ?? 0.0, place.scale ?? 1.0)
+    preset.style.font_size *= TRANSLATION_SIZE
+    preset.style.stroke_width *= TRANSLATION_SIZE
+    preset.style.highlight = .None
+    preset.style.keywords = .None
+    let texts: Vec<(str, nz.model.TextStyle, f32)> = []
+    for s in segments { texts.push((s.text.clone(), preset.style.clone(), scale)) }
+    let y = nz.model.edit.translation_y(source, texts, canvas)
+    (preset, nz.model.edit.TransformPatch { x: .Some(x), y: .Some(y), scale: .Some(scale), ..nz.mcp.transcript.NOWHERE })
+}
+
+/// The edit that puts the translations into `language`'s track: a new one, or the same track again, keeping its look and place
+/// unless `look` or `transform` say otherwise.
+pub fn translation_edit(
+    project: nz.model.Project, language: str, move segments: Vec<nz.model.edit.CaptionSegment>, look: Option<nz.model.edit.CaptionPreset>,
+    transform: Option<nz.model.edit.TransformPatch>, source: nz.model.Track,
+) -> nz.model.edit.EditCmd needs { nz.model.edit.Drawing } fails { nz.model.Error } {
+    check_language(language)?
+    if segments.is_empty() { fail nz.mcp.failed("NO_CAPTIONS: every translation is empty") }
+    if translation_track(project, language) is .Some(t) {
+        let track = project.tracks[t]
+        if look_of(track) is .Some(kept) && nz.mcp.transcript.placement(track) is .Some(place) {
+            let worn = if look is .Some(asked) { asked.clone() } else { kept.clone() }
+            return .ReplaceCaptions {
+                track_id: track.id.clone(), segments, style: worn.style, anim_in: worn.anim_in, anim_out: worn.anim_out,
+                transform: if transform is .Some(_) { transform } else { .Some(place) }, ranges: .None,
+            }
+        }
+    }
+    let (derived, place) = translated_look(source, segments, project.canvas)
+    let worn = if look is .Some(asked) { asked.clone() } else { derived }
+    .AddCaptions {
+        segments, style: worn.style, anim_in: worn.anim_in, anim_out: worn.anim_out,
+        transform: if transform is .Some(_) { transform } else { .Some(place) }, translation: .Some(language.clone()),
+    }
+}
+
+/// Fails for a language captions cannot be in.
+fn check_language(language: str) fails { nz.model.Error } {
+    if nz.model.language_name(language) is .None { fail nz.mcp.failed("INVALID_LANGUAGE: captions translate into cs, sk, en, de, pl, es, fr, it or uk") }
+}
+
+/// A full style asked for, a preset scaled to the canvas, or none for the translation's own look.
+pub fn asked_look(style: Option<nz.model.TextStyle>, preset: Option<str>, canvas: nz.model.Canvas) -> Option<nz.model.edit.CaptionPreset>
+    needs { nz.mcp.caption_styles.Reading } fails { nz.model.Error } {
+    if style is .Some(asked) {
+        if preset is .Some(_) { fail nz.mcp.failed("INVALID_ARGUMENTS: give style or style_preset, not both") }
+        return .Some(nz.model.edit.CaptionPreset { name: "", style: asked.clone(), anim_in: .None, anim_out: .None })
+    }
+    let .Some(name) = preset else { return .None }
+    .Some(nz.mcp.caption_styles.scaled(nz.mcp.caption_styles.find(name)?, canvas))
+}

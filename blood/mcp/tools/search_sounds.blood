@@ -1,0 +1,97 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct SearchSounds {
+    pub query: str
+    pub kind: nz.mcp.sounds.Kind
+    pub license: Option<nz.model.License>
+    pub page: Option<u32>
+}
+
+namespace nz.mcp.tools.search_sounds
+
+const ABOUT: str = "Find music (kind music) or sound effects (kind effect) that a monetized video may use, by short English words (\"whoosh\", \"cinematic\"). First the sounds built into Nuzky, which work offline, and the ones added from YouTube links or made by ChatGPT before; then, with a query, CC0 (no credit needed) and CC BY (must be credited) sounds from Openverse, or from Freesound with the user's key. Only the query leaves the computer. Each sound has id, title, author, durationUs, license (null for one ChatGPT made, which is free to use, and for a YouTube song: its rights are the user's to check, so use one only when they ask for it) and provider; more is true while page 2-12 has results. Offline, online_error says so beside the built-in ones; with nothing to show it fails with OFFLINE, RATE_LIMITED or SOURCE_FAILED. The query may be a link to one YouTube video the user gave (INVALID_LINK or PLAYLIST otherwise): it returns that song through yt-dlp, with rights_confirmed; YTDLP_MISSING, YTDLP_OUTDATED: topic music. settings_error says why the user's Freesound key could not be read."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "kind": {
+   "$ref": "#/$defs/Kind"
+  },
+  "license": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/License"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "Only this licence: \"cc0\" (no credit needed) or \"by\" (credit needed). Both by default, with music from YouTube links (no licence) too."
+  },
+  "page": {
+   "description": "1 to 12; online results only.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "query": {
+   "description": "What to look for, in English: \"whoosh\", \"upbeat\", \"cinematic piano\". Empty lists the built-in sounds of the kind, for music also the songs already added from YouTube links.",
+   "type": "string"
+  }
+ },
+ "required": [
+  "query",
+  "kind"
+ ],
+ "type": "object"
+}"##
+
+/// Built-in sounds of the kind, and those already added from YouTube or made by ChatGPT, first, then a page from online;
+/// offline those still come back.
+fn run(_b: nz.mcp.Backend, args: nz.mcp.params.SearchSounds, _state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    // Without the user's settings, effects come from Openverse and YouTube rights count as not confirmed.
+    let settings_error = nz.mcp.sounds.settings_error()
+    if nz.mcp.youtube.is_link(args.query) {
+        let sound = nz.mcp.sounds.link(args.query)?
+        let answer = listed([sound], false, .Some("YouTube"), settings_error)
+        nz.mcp.json.set(mut answer, "rights_confirmed", nz.mcp.json.flag(nz.mcp.sounds.settings().youtube_rights))
+        return answer
+    }
+    let page = args.page ?? 1
+    let sounds: Vec<nz.mcp.sounds.Sound> = []
+    if page == 1 && args.license != .Some(.CcBy) {
+        for sound in nz.mcp.sounds.built_in(args.query) { if sound.kind == args.kind { sounds.push(sound.clone()) } }
+    }
+    if page == 1 && args.license is .None {
+        let query = nz.unicode.to_lowercase(nz.unicode.trim(args.query))
+        for sound in nz.mcp.sounds.downloaded() {
+            let says = nz.unicode.to_lowercase(sound.title).contains(query) || nz.unicode.to_lowercase(sound.author).contains(query)
+            if sound.kind == args.kind && says { sounds.push(sound.clone()) }
+        }
+    }
+    if nz.unicode.trim(args.query).is_empty() { return listed(sounds, false, .None, .None) }
+    match try nz.mcp.sounds.search(args.query, args.kind, args.license, page) {
+        .Ok(found) => {
+            for sound in found.sounds { sounds.push(sound.clone()) }
+            listed(sounds, found.more, .Some(found.r#service.clone()), settings_error)
+        }
+        .Err(why) => {
+            if sounds.is_empty() { fail why.clone() }
+            let answer = listed(sounds, false, .None, settings_error)
+            nz.mcp.json.set(mut answer, "online_error", nz.mcp.json.text(why.full()))
+            answer
+        }
+    }
+}
+
+priv fn listed(sounds: Vec<nz.mcp.sounds.Sound>, more: bool, online: Option<str>, settings_error: Option<str>) -> nz.serde.Value {
+    let answer = nz.mcp.json.object([("sounds", nz.mcp.json.of(sounds)), ("more", nz.mcp.json.flag(more))])
+    if online is .Some(site) { nz.mcp.json.set(mut answer, "online", nz.mcp.json.text(site)) }
+    if settings_error is .Some(why) { nz.mcp.json.set(mut answer, "settings_error", nz.mcp.json.text(why)) }
+    answer
+}

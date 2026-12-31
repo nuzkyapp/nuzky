@@ -1,0 +1,21 @@
+/// Chance that comes out the same every time (SplitMix64), so the same text sounds the same.
+namespace nz.vision.speak.chance
+
+@derive(Copy)
+struct Chance { state: u64 }
+
+/// From 0 to 1, without 1.
+@overflow(wrap) fn Chance.next(mut c: Chance) -> f32 {
+    c.state += 0x9e37_79b9_7f4a_7c15
+    let z = c.state
+    z = (z ^ z >> 30) * 0xbf58_476d_1ce4_e5b9
+    z = (z ^ z >> 27) * 0x94d0_49bb_1331_11eb
+    ((z ^ z >> 31) >> 40).to_f32() / 16_777_216.0
+}
+
+/// Around 0, most often within 1 (Box and Muller).
+fn Chance.normal(mut c: Chance) -> f32 needs { nz.vision.native.Maths } {
+    let size = 1.0 - c.next()
+    let turn = c.next()
+    (-2.0 * nz.vision.native.Maths.ln(size)).sqrt() * nz.vision.native.Maths.cos(std.f32.TAU * turn)
+}

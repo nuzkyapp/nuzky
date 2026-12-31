@@ -1,0 +1,115 @@
+namespace nz.shell
+
+test "a destination says what is there" {
+    provide { Bench } {
+        let own = make_folder()?
+        defer remove_folder()
+        let file = "$own/Morning run.mp4"
+        assert destination(file) is .None
+        std.sys.Fs.write(file, Vec.filled<u8>(31, 0))?
+        assert destination(file) is .Some(found) && found.bytes == 31 && found.modified_ms is .Some(ms) && ms > 0
+    }
+}
+
+priv fn job(id: str, kind: str, status: str) -> nz.app.api.JobEvent {
+    .{ id: id.clone(), kind: kind.clone(), label: "", status: status.clone(), progress: 1.0, phase: .None, message: .None, output: .Some("/videos/run.mp4") }
+}
+
+test "only finished exports can be opened" {
+    assert exported(job("export:1", "export", "done")) == .Some("/videos/run.mp4")
+    assert exported(job("cover-export:1", "cover", "done")) == .Some("/videos/run.mp4")
+    assert exported(job("export:1", "export", "running")) is .None
+    assert exported(job("transcript:1", "transcript", "done")) is .None
+    assert exported(job("cover-pick:1", "cover", "done")) is .None
+}
+
+test "a file dialog starts where the last one ended, else in Videos, else at home" {
+    provide { Bench } {
+        let home = "${make_folder()?}/home"
+        defer remove_folder()
+        let (videos, last) = ("$home/Videos", "$home/Trip")
+        let places: Vec<Option<str>> = [.Some(last.clone()), .Some(videos.clone()), .Some(home.clone())]
+        assert first_folder(places) is .None
+        std.sys.Fs.create_dir(home)?
+        assert first_folder(places) == .Some(home.clone())
+        std.sys.Fs.create_dir(videos)?
+        assert first_folder(places) == .Some(videos.clone())
+        std.sys.Fs.create_dir(last)?
+        assert first_folder(places) == .Some(last.clone())
+    }
+}
+
+priv fn styles_say(result: Result<Vec<nz.model.edit.CaptionPreset>, nz.model.Error>, code: str) needs { std.test.Asserts } { std.test.assert_msg(why_of(result).starts_with(code), "expected $code, got ${why_of(result)}") }
+
+@timeout(ms: 30000)
+test "caption styles round trip" {
+    provide { Bench } {
+        let own = make_folder()?
+        defer remove_folder()
+        assert nz.mcp.caption_styles.list()?.is_empty()
+        let .Some(preset) = nz.model.edit.caption_preset("hormozi") else { fail failed("no preset") }
+        let style = preset.clone()
+        style.name = "  My style  "
+        let saved = nz.mcp.caption_styles.save(style.clone())?
+        style.name = "My style"
+        assert saved.len() == 1 && saved[0] == style
+        assert nz.mcp.caption_styles.list()? == saved
+        for name in ["MY STYLE", "my_style", "my-style", "REEL", "Green_Box", "Hormozi-green"] {
+            let twin = style.clone()
+            twin.name = name.clone()
+            styles_say(try nz.mcp.caption_styles.save(twin), "NAME_TAKEN")
+        }
+        let invalid = style.clone()
+        invalid.name = "Invalid"
+        let keywords = invalid.style.keywords.clone()
+        if move keywords is .Some(k) { k.color = "#€"; invalid.style.keywords = .Some(move k) }
+        styles_say(try nz.mcp.caption_styles.save(invalid), "INVALID_ARGUMENTS")
+        let renamed = nz.mcp.caption_styles.rename("MY_STYLE", " New style ")?
+        std.test.assert_eq("renamed", renamed[0].name, "New style")
+        assert nz.mcp.caption_styles.list()? == renamed
+        styles_say(try nz.mcp.caption_styles.rename("New style", "reel"), "NAME_TAKEN")
+        styles_say(try nz.mcp.caption_styles.delete("missing"), "UNKNOWN_STYLE")
+        styles_say(try nz.mcp.caption_styles.rename("missing", "Other"), "UNKNOWN_STYLE")
+        assert nz.mcp.caption_styles.delete("new-style")?.is_empty()
+        assert nz.mcp.caption_styles.list()?.is_empty()
+        let path = "$own/data/caption-styles.json"
+        nz.sys.Notices.show()
+        std.sys.write_text(path, "broken")?
+        assert nz.mcp.caption_styles.list()?.is_empty()
+        let aside: Vec<str> = []
+        for entry in std.sys.Fs.list("$own/data")? { if entry.name.starts_with("caption-styles.json.unreadable-") { aside.push(entry.name.clone()) } }
+        std.test.assert_eq("set aside", aside.len(), 1)
+        std.test.assert_eq("kept", std.sys.Fs.read_text("$own/data/${aside[0]}")?, "broken")
+        assert nz.model.edit.caption_preset("reel") is .Some(reel) && nz.mcp.caption_styles.find("reel")? == reel
+        let again = nz.mcp.caption_styles.save(style.clone())?
+        assert again.len() == 1 && again[0] == style
+        assert nz.mcp.caption_styles.started_anew()?
+        nz.mcp.caption_styles.synced()?
+        assert !nz.mcp.caption_styles.started_anew()?
+        std.sys.write_text(path, "broken again")?
+        let held = std.sys.Fs.open("$own/data/caption-styles.lock", .ReadWrite)?
+        if (try std.sys.Fs.lock(held, .Exclusive)) is .Err(_) { std.sys.Fs.close_quiet(move held); fail failed("the lock is taken") }
+        let reading = std.sys.Thread.spawn((), .{}, { move _ => try nz.mcp.caption_styles.list() })
+        match move reading {
+            .Ok(thread) => {
+                std.sys.Clock.sleep(std.time.millis(200))
+                let still = std.sys.Fs.read_text(path) ?? ""
+                std.sys.Fs.close_quiet(move held)
+                let read = std.sys.Thread.join(move thread)
+                std.test.assert_eq("untouched while a save holds the styles", still, "broken again")
+                assert read is .Ok(all) && all.is_empty()
+            }
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { .. } = move e
+                std.sys.Fs.close_quiet(move held)
+                fail failed("no thread")
+            }
+        }
+        assert !std.sys.Fs.exists(path)? && nz.mcp.caption_styles.started_anew()?
+        nz.mcp.caption_styles.synced()?
+        std.sys.Fs.create_dir(path)?
+        styles_say(try nz.mcp.caption_styles.list(), "STORE_UNREADABLE")
+        styles_say(try nz.mcp.caption_styles.save(style), "STORE_UNREADABLE")
+        assert std.sys.Fs.exists(path)?
+    }
+}

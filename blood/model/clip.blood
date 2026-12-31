@@ -1,0 +1,292 @@
+namespace nz.model
+
+/// Audio plays and mixes at this rate, in stereo.
+pub const SAMPLE_RATE: u32 = 48_000
+pub const CHANNELS: u64 = 2
+/// Generated captions live on text tracks with this name; other text tracks hold titles.
+pub const CAPTIONS_TRACK: str = "Captions"
+/// How the id of a voice made from a person's own recording starts.
+pub const OWN_VOICE: str = "own-"
+pub const MAX_CLIP_EFFECTS: u64 = 4
+/// The shortest and longest round of a loop.
+pub const MIN_LOOP_ROUND_US: i64 = 200_000
+pub const MAX_LOOP_ROUND_US: i64 = 10_000_000
+/// How far the handles of `Ease.Curve` reach before the first keyframe's values and past the next one's.
+pub const MIN_CURVE_REACH: f32 = -0.6
+pub const MAX_CURVE_REACH: f32 = 1.6
+pub const MAX_EQUALIZER_DB: f32 = 12.0
+
+/// "CC BY 4.0".
+pub fn Credit.license_name(c: Credit) -> str {
+    match c.license {
+        .Cc0 => "CC0 ${c.license_version}"
+        .CcBy => "CC BY ${c.license_version}"
+    }
+}
+
+/// Code and name of the languages captions can be translated into, in the order the app lists them.
+pub fn caption_languages() -> Vec<(str, str)> {
+    [
+        ("cs", "Czech"),
+        ("sk", "Slovak"),
+        ("en", "English"),
+        ("de", "German"),
+        ("pl", "Polish"),
+        ("es", "Spanish"),
+        ("fr", "French"),
+        ("it", "Italian"),
+        ("uk", "Ukrainian"),
+    ]
+}
+
+/// "English" for "en"; none for a language captions are not translated into.
+pub fn language_name(code: str) -> Option<str> {
+    for language in caption_languages() { if language.0 == code { return .Some(language.1.clone()) } }
+    .None
+}
+
+/// Captions of the speech or a translation of them.
+pub fn Track.is_captions(t: Track) -> bool { t.kind is .Text && t.name == CAPTIONS_TRACK }
+
+/// Captions made from the transcript, which recognition, word corrections and making captions again write.
+pub fn Track.is_speech_captions(t: Track) -> bool { t.is_captions() && t.translation is .None }
+
+pub fn AnimationKind.all() -> Vec<AnimationKind> {
+    [
+        .Fade, .ZoomIn, .ZoomOut, .SlideUp, .SlideDown, .SlideLeft, .SlideRight, .Pop, .Typewriter, .Blur, .Spin, .Swing,
+        .Bounce, .Flip, .Wipe, .Rise,
+    ]
+}
+
+pub fn LoopKind.all() -> Vec<LoopKind> { [.Pulse, .Bounce, .Float, .Sway, .Shake, .Spin, .Blink, .Jelly] }
+
+pub fn TransitionKind.all() -> Vec<TransitionKind> {
+    [
+        .Dissolve, .FadeBlack, .FadeWhite, .SlideLeft, .SlideUp, .ZoomIn, .WipeLeft, .Blur, .SlideRight, .SlideDown,
+        .WipeRight, .WipeUp, .WipeDown, .ZoomOut, .Spin, .Circle, .Split, .CrossZoom, .WhipLeft, .WhipRight, .Glitch,
+        .WhipUp, .WhipDown, .Mosaic, .FilmBurn,
+    ]
+}
+
+/// The remainder of `a` by `n`, from 0 up to `n`.
+fn remainder(a: i64, n: i64) -> i64 {
+    let r = a % n
+    if r < 0 { r + n } else { r }
+}
+
+/// The same movement for a piece of the clip that starts `by_us` later.
+@overflow(wrap)
+pub fn LoopAnimation.later(l: LoopAnimation, by_us: i64) -> LoopAnimation {
+    LoopAnimation { offset_us: remainder(l.offset_us + by_us, std.num.max(l.duration_us, 1)), ..l }
+}
+
+/// Within what the renderer draws and a project may hold.
+pub fn LoopAnimation.bounded(l: LoopAnimation) -> LoopAnimation {
+    let duration_us = std.num.clamp(l.duration_us, MIN_LOOP_ROUND_US, MAX_LOOP_ROUND_US)
+    LoopAnimation { duration_us, offset_us: remainder(l.offset_us, duration_us), ..l }
+}
+
+/// The share of the way to the next keyframe at `p` of the time between them, both 0 to 1.
+pub fn Ease.at(e: Ease, p: f32) -> f32 {
+    match e {
+        .Linear => p
+        .Smooth => p * p * (3.0 - 2.0 * p)
+        .EaseIn => p * p * p
+        .EaseOut => 1.0 - cube(1.0 - p)
+        .Curve(h) => {
+            let (from, to) = (0.0f64, 1.0f64)
+            for _ in 0u64..32 {
+                let middle = (from + to) / 2.0
+                if bezier(h.x1, h.x2, middle) < p.to_f64() { from = middle } else { to = middle }
+            }
+            bezier(h.y1, h.y2, (from + to) / 2.0).to_f32()
+        }
+    }
+}
+
+/// The least and the most of the way `at` gives over the whole time: 0 and 1 unless a curve overshoots.
+pub fn Ease.reach(e: Ease) -> (f32, f32) {
+    let .Curve(h) = e else { return (0.0, 1.0) }
+    let (y1, y2) = (h.y1.to_f64(), h.y2.to_f64())
+    let (a, b, c) = (3.0 * (1.0 + 3.0 * y1 - 3.0 * y2), 6.0 * (y2 - 2.0 * y1), 3.0 * y1)
+    let root = std.f64.max(b * b - 4.0 * a * c, 0.0).sqrt()
+    let turns: [f64; 2] = if a.abs() < 1e-6 { [-c / b, -c / b] } else { [(-b - root) / (2.0 * a), (-b + root) / (2.0 * a)] }
+    let (low, high) = (0.0f32, 1.0f32)
+    for t in turns {
+        if !(t >= 0.0 && t <= 1.0) { continue }
+        let way = bezier(h.y1, h.y2, t).to_f32()
+        low = std.f32.min(low, way)
+        high = std.f32.max(high, way)
+    }
+    (low, high)
+}
+
+/// One axis of a cubic Bézier curve from 0 to 1 with its handles at `a` and `b`, at `t`.
+priv fn bezier(a: f32, b: f32, t: f64) -> f64 {
+    let u = 1.0 - t
+    3.0 * u * u * t * a.to_f64() + 3.0 * u * t * t * b.to_f64() + t * t * t
+}
+
+fn cube(x: f32) -> f32 { x * x * x }
+
+pub fn Transition.new(kind: TransitionKind, duration_us: i64) -> Transition { Transition { kind, duration_us, look: .None } }
+
+pub fn Clip.new(move id: str, start_us: i64, duration_us: i64, move content: ClipContent) -> Clip {
+    Clip {
+        id, start_us, duration_us, content,
+        anim_in: .None, anim_out: .None, anim_loop: .None, keyframes: [], transition_in: .None,
+        effects: [], layer: false, reading: .None,
+    }
+}
+
+/// Its own transform and those of its keyframes.
+pub fn Clip.transforms(c: Clip) -> Vec<view Transform> from { c } {
+    let out: Vec<view Transform> = []
+    if c.own_transform() is .Some(own) { out.push(move own) }
+    for i in 0..c.keyframes.len() {
+        let framing: view Transform = c.keyframes[i].transform
+        out.push(framing)
+    }
+    out
+}
+
+pub fn Clip.own_transform(c: Clip) -> Option<view Transform> from { c } {
+    if c.content is .Media(m) { return .Some(m.transform) }
+    if c.content is .Text(t) { return .Some(t.transform) }
+    if c.content is .Shape(s) { return .Some(s.transform) }
+    if c.content is .Graphic(g) { return .Some(g.transform) }
+    .None
+}
+
+/// The reading aloud a clip of speech or a caption is of (`Clip.reading`).
+pub fn Clip.reading_id(c: Clip) -> Option<view str> from { c } {
+    if c.reading is .Some(id) { return .Some(id) }
+    if c.content is .Media(m) { return .Some(m.asset_id) }
+    .None
+}
+
+@overflow(wrap)
+pub fn Clip.end_us(c: Clip) -> i64 { c.start_us + c.duration_us }
+
+/// How long the room it sounds in rings on after it.
+pub fn Clip.tail_us(c: Clip) -> i64 { if c.content is .Media(m) && m.volume > 0.0 { m.room.tail_us() } else { 0 } }
+
+pub fn Clip.contains(c: Clip, t_us: i64) -> bool { t_us >= c.start_us && t_us < c.end_us() }
+
+/// A freeze frame: a video clip at speed 0, showing the frame at `source_in_us` for its whole length, silent.
+pub fn Clip.is_freeze(c: Clip) -> bool { c.content is .Media(m) && m.speed == 0.0 }
+
+/// Whether a clip's picture is mirrored left to right, then top to bottom, inside its box.
+@derive(Copy, Eq, Show, Default)
+pub struct Flips { pub horizontal: bool, pub vertical: bool }
+
+/// Whether the picture is mirrored left to right and top to bottom; only video and image clips can be.
+pub fn Clip.flips(c: Clip) -> Flips {
+    if c.content is .Media(m) { return Flips { horizontal: m.flip_horizontal, vertical: m.flip_vertical } }
+    Flips { horizontal: false, vertical: false }
+}
+
+fn Clip.is_flipped(c: Clip) -> bool { c.flips() != Flips { horizontal: false, vertical: false } }
+
+/// The clockwise quarter turns and mirroring an image is drawn with in its box once its picture is
+/// also flipped: a left-right mirror is one more mirror, a top-bottom one a mirror and a half turn.
+pub fn flipped_orientation(rotation: u32, mirror: bool, flips: Flips) -> (u32, bool) {
+    let turned = if flips.vertical { (rotation % 360 + 180) % 360 } else { rotation }
+    (turned, (mirror != flips.horizontal) != flips.vertical)
+}
+
+/// Changes the content of a video, image or sound clip in place; false for another kind of clip.
+pub fn Clip.edit_media(mut c: Clip, change: (mut MediaClip) -> ()) -> bool {
+    if !(c.content is .Media(_)) { return false }
+    c.content = match move c.content {
+        .Media(m) => {
+            change(mut m)
+            ClipContent.Media(m)
+        }
+        other => other
+    }
+    true
+}
+
+/// Changes the content of a text in place; false for another kind of clip.
+pub fn Clip.edit_text(mut c: Clip, change: (mut TextClip) -> ()) -> bool {
+    if !(c.content is .Text(_)) { return false }
+    c.content = match move c.content {
+        .Text(t) => {
+            change(mut t)
+            ClipContent.Text(t)
+        }
+        other => other
+    }
+    true
+}
+
+/// Changes the content of a shape in place; false for another kind of clip.
+pub fn Clip.edit_shape(mut c: Clip, change: (mut ShapeClip) -> ()) -> bool {
+    if !(c.content is .Shape(_)) { return false }
+    c.content = match move c.content {
+        .Shape(s) => {
+            change(mut s)
+            ClipContent.Shape(s)
+        }
+        other => other
+    }
+    true
+}
+
+/// Changes the content of a graphic in place; false for another kind of clip.
+pub fn Clip.edit_graphic(mut c: Clip, change: (mut GraphicClip) -> ()) -> bool {
+    if !(c.content is .Graphic(_)) { return false }
+    c.content = match move c.content {
+        .Graphic(g) => {
+            change(mut g)
+            ClipContent.Graphic(g)
+        }
+        other => other
+    }
+    true
+}
+
+/// Changes the content of an adjustment in place; false for another kind of clip.
+pub fn Clip.edit_adjustment(mut c: Clip, change: (mut AdjustmentClip) -> ()) -> bool {
+    if !(c.content is .Adjustment(_)) { return false }
+    c.content = match move c.content {
+        .Adjustment(a) => {
+            change(mut a)
+            ClipContent.Adjustment(a)
+        }
+        other => other
+    }
+    true
+}
+
+/// With a strength in its range; without a strength it is no effect.
+pub fn VoiceEffect.bounded(v: VoiceEffect) -> VoiceEffect {
+    let strength = if v.strength.is_finite() { v.strength.clamp(0.0, 1.0) } else { 0.7 }
+    if v.kind is .None || strength == 0.0 { std.Default.default() } else { VoiceEffect { kind: v.kind, strength } }
+}
+
+/// With a strength in its range; without a strength it is no room.
+pub fn Room.bounded(r: Room) -> Room {
+    let strength = if r.strength.is_finite() { r.strength.clamp(0.0, 1.0) } else { 0.5 }
+    if r.kind is .None || strength == 0.0 { std.Default.default() } else { Room { kind: r.kind, strength } }
+}
+
+/// How long it rings on after the clip.
+pub fn Room.tail_us(r: Room) -> i64 {
+    match r.kind {
+        .None => 0
+        .Echo => 2_000_000
+        .SmallRoom => 400_000
+        .LargeRoom => 1_000_000
+        .Hall => 2_300_000
+    }
+}
+
+pub fn Equalizer.bands(e: Equalizer) -> [f32; 3] { [e.bass_db, e.mid_db, e.treble_db] }
+
+pub fn Equalizer.bounded(e: Equalizer) -> Equalizer {
+    Equalizer { bass_db: within_db(e.bass_db), mid_db: within_db(e.mid_db), treble_db: within_db(e.treble_db) }
+}
+
+priv fn within_db(db: f32) -> f32 { if db.is_finite() { db.clamp(-MAX_EQUALIZER_DB, MAX_EQUALIZER_DB) } else { 0.0 } }

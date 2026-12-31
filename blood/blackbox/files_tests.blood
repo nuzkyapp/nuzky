@@ -1,0 +1,173 @@
+/// The files the CLI may write, and those it must leave alone. Ported from crates/cli/tests/cli/files.rs.
+namespace nz.blackbox
+
+priv const PENDING: str = "pending JSON save"
+
+/// `render` and `frame` take the same output checks; `frame` also needs a time.
+priv fn write_output(h: Home, command: str, project: str, out: str) -> Ran needs { Machine, std.test.Asserts } {
+    if command == "frame" { h.nuzky(["frame", "$project", "0", "$out"]) } else { h.nuzky(["$command", "$project", "$out"]) }
+}
+
+priv fn check_refused(h: Home, command: str, project: str, out: str) needs { Machine, std.test.Asserts } {
+    let ran = write_output(h, command, project, out)
+    check(ran.code == 1 && ran.stderr.contains("Output would overwrite"), "$command to $out: ${ran.code} ${ran.stderr}")
+}
+
+test "render and frame refuse the project and its sidecars, also through symbolic links" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("preserve me")
+        let bytes = read_bytes(project)
+        let alias = h.path("alias.mp4")
+        for command in ["render", "frame"] {
+            for suffix in ["", ".lock", ".checkpoint.json", ".history.jsonl", ".tmp"] {
+                check_refused(h, command, project, "$project$suffix")
+                symlink("$project$suffix", alias)
+                check_refused(h, command, project, alias)
+                remove(alias)
+            }
+        }
+        assert read_bytes(project) == bytes
+    }
+}
+
+test "frame refuses the media of the project and leaves hard links whole" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let source = h.write("source.mp4", "source media")
+        let used = empty_project("preserve me")
+        used.set("assets", json("[{
+            id: 'a', name: 'source.mp4', path: ${quoted(source)}, kind: 'video', durationUs: 1_000_000,
+            width: 64, height: 64, fps: 25.0, hasAudio: false,
+        }]"))
+        let project = h.save("project.nuzky", used)
+        let refused = write_output(h, "frame", project, source)
+        assert !refused.ok()
+        std.test.assert_msg(refused.stderr.contains("is used in this project"), refused.stderr)
+        let link = h.path("link.png")
+        hard_link(source, link)
+        let empty = h.save("empty.nuzky", empty_project("empty"))
+        let drawn = write_output(h, "frame", empty, link)
+        std.test.assert_msg(drawn.ok(), drawn.stderr)
+        assert read_text(source) == "source media"
+        assert std.bytes.starts_with(read_bytes(link), b"\x89PNG")
+    }
+}
+
+test "render refuses the temporary files of a save and older names, also through links" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("preserve me")
+        let bytes = read_bytes(project)
+        let input_alias = h.path("input-alias.nuzky")
+        let output_alias = h.path("output-alias.mp4")
+        for name in [
+            "project.nuzky.0123456789ab.tmp",
+            "project.nuzky.checkpoint.json.0123456789ab.tmp",
+            "project.nuzky.future-sidecar",
+            "project.tmp",
+        ] {
+            let output = h.path(name)
+            check_refused(h, "render", project, output)
+            assert !h.exists(name)
+            let _ = h.write(name, PENDING)
+            check_refused(h, "render", project, output)
+            assert read_text(output) == PENDING
+            symlink(project, input_alias)
+            symlink(name, output_alias)
+            check_refused(h, "render", input_alias, output_alias)
+            remove(output)
+            check_refused(h, "render", input_alias, output_alias)
+            remove(input_alias)
+            remove(output_alias)
+        }
+        let folder = h.path("directory-alias")
+        symlink(h.dir, folder)
+        check_refused(h, "render", "$folder/project.nuzky", "$folder/project.nuzky.some-id.tmp")
+        let alternate = h.path("alternate.nuzky")
+        symlink(project, alternate)
+        check_refused(h, "render", alternate, h.path("alternate.nuzky.some-id.tmp"))
+        check_refused(h, "render", alternate, h.path("alternate.tmp"))
+        let external = h.write("unrelated.mp4", "unrelated output")
+        let sidecar = h.path("project.nuzky.outward.tmp")
+        symlink(external, sidecar)
+        check_refused(h, "render", project, sidecar)
+        assert read_text(external) == "unrelated output"
+        let _ = h.folder("other")
+        for name in ["project.nuzky-movie.mp4", "other/project.nuzky.export.mp4"] {
+            let ran = write_output(h, "render", project, h.path(name))
+            std.test.assert_msg(ran.stderr.contains("The timeline is empty"), ran.stderr)
+        }
+        assert read_bytes(project) == bytes
+    }
+}
+
+test "new refuses a project that exists or is open, and saves a whole one" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("preserve me")
+        let bytes = read_bytes(project)
+        let image = h.write("image.ppm", "P6\n2 2\n255\nabcdefghijkl")
+        let agent = h.connect(project, write: true)
+        let busy = h.nuzky(["new", "$project", "$image"])
+        assert !busy.ok()
+        std.test.assert_msg(busy.stderr.contains("PROJECT_BUSY"), busy.stderr)
+        agent.finish()
+        let exists = h.nuzky(["new", "$project", "$image"])
+        assert !exists.ok()
+        std.test.assert_msg(exists.stderr.contains("already exists"), exists.stderr)
+        assert read_bytes(project) == bytes
+        let fresh = h.path("fresh.nuzky")
+        let _ = h.must(["new", "$fresh", "$image"])
+        let saved = read_json(fresh)
+        assert saved.len("assets") == 1
+        assert saved.len("tracks/0/clips") == 1
+        assert !names_in(h.dir).any({ name => name.ends_with(".tmp") })
+    }
+}
+
+test "frame and render refuse bad sizes and invalid projects without a panic" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("preserve me")
+        let out = h.path("frame.png")
+        for (width, message) in [("0", "Frame width"), ("8", "Frame width"), ("100000", "Frame width"), ("7000", "Frame height")] {
+            let ran = h.nuzky(["frame", "$project", "0", "$out", "$width"])
+            assert ran.code == 1
+            std.test.assert_msg(ran.stderr.contains(message), "width $width: ${ran.stderr}")
+        }
+        let invalid = empty_project("preserve me")
+        invalid.set("canvas/background", json("'#€'"))
+        let project = h.save("project.nuzky", invalid)
+        for command in ["frame", "render"] {
+            let ran = write_output(h, command, project, h.path("out-$command"))
+            assert ran.code == 1
+            std.test.assert_msg(ran.stderr.contains("INVALID_COLOR"), "$command: ${ran.stderr}")
+        }
+        assert !h.exists("frame.png")
+    }
+}
+
+@timeout(ms: 180000)
+test "render finishes in software when the hardware encoder fails" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let source = h.media("work/source.mp4", ["testsrc2=s=320x240:r=30:d=2"], ["-c:v", "libx264"])
+        let project = h.path("work/project.nuzky")
+        let out = h.path("work/out.mov")
+        let broken: [(str, str); 1] = [("NUZKY_BREAK_HARDWARE_ENCODER", "30")]
+        let made = h.nuzky_with(["new", "$project", "$source"], broken)
+        std.test.assert_msg(made.ok(), made.stderr)
+        let ran = h.nuzky_with(["render", "$project", "$out", "240", "30", "--codec", "prores_422", "--encoder", "hardware"], broken)
+        std.test.assert_msg(ran.ok(), ran.stderr)
+        std.test.assert_msg(ran.stderr.contains("software encoder") && ran.stderr.contains("Warning: "), ran.stderr)
+        assert h.shown(out, ["-count_packets", "-select_streams", "v", "-show_entries", "stream=codec_name,nb_read_packets"]) == "prores,60"
+        assert !names_in(h.path("work")).any({ name => name.starts_with(".nuzky-part-") })
+    }
+}

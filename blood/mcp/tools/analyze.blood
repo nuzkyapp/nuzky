@@ -1,0 +1,212 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct Analyze {
+    pub kind: AnalysisKind
+    pub asset_id: Option<str>
+    @nz.serde.Serde(default: true)
+    pub params: AnalysisParams
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum AnalysisKind {
+    Silences
+    Loudness
+    Scenes
+    Fillers
+    Retakes
+    Emphasis
+    @nz.serde.Serde(rename: "thumbnail_frames")
+    ThumbnailFrames
+    @nz.serde.Serde(rename: "covered_faces")
+    CoveredFaces
+    Beats
+    Still
+}
+
+@derive(nz.serde.Serde, Eq, Show, Default)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct AnalysisParams {
+    pub threshold_db: Option<f32>
+    pub min_silence_us: Option<i64>
+    pub pad_us: Option<i64>
+    pub window_us: Option<i64>
+    pub range_us: Option<Pair<i64>>
+    pub threshold: Option<f32>
+    pub min_gap_us: Option<i64>
+    pub format: Option<str>
+}
+
+namespace nz.mcp.tools.analyze
+
+const ABOUT: str = "Local analysis, by kind. The guide's topic named with a kind (get_guide) says what its result means and what to do with it.\n\nOf the whole timeline, without asset_id, answering at once with words numbered exactly as get_transcript (same transcript_key); TRANSCRIPT_MISSING while a heard clip is untranscribed:\n- retakes (topic cut; takes and takes_key: topic restore): groups of attempts at one sentence, also inside one sentence: sentences, keep (an index), why; fillers; unfinished, words said again right after; review, with a reason; suggested_delete: INCLUSIVE word ranges ready for edit_transcript delete. Sentences and fillers are from-to [what is wrong with it] text; get_transcript times the words.\n- fillers (topic cut): fillers as in retakes and hesitations {after_word,start_us,end_us}, voice of at least 0.15 s between two words of one clip.\n- emphasis (topic zoom): zooms {from,to,start_us,end_us,text,score,scale}, sentences of 1.2-8 s and three words or more, loudness against the median sentence; scale 1.15-1.3 by score.\nAUDIO_NOT_READY names a job that prepares the sound of the files; wait with job action wait, then analyze again.\n\nOf the whole timeline, without asset_id, as a job (wait with job action wait):\n- covered_faces (topic reframe; read-only): covered [{clip_id, kind (caption, text, sticker or graphic), label, start_us, end_us, time_us, face, layer, suggestion}] in timeline time; face and layer are [x,y,w,h] canvas pixels; suggestion {layer, edits}, null when no free place exists.\n- thumbnail_frames (topic cover): candidates {time_us, score, parts, faces, subject_box, crops}; parts are 0..1, higher is better; boxes are [x,y,w,h] canvas pixels. VISION_UNAVAILABLE where covers cannot run.\n- still (topic speed-through-waits): still [[start_us, end_us]], where the main track's videos do not change for 2 s or more, down to a line of small text.\n\nOf one file, with asset_id, as a job, in source microseconds:\n- silences: threshold_db, min_silence_us (400000), pad_us (120000).\n- loudness: dbfs, RMS per window_us from range_us[0] on (up to 600 values, or 3000 with window_us given), loudest [[at_us, dbfs]] in 0.1 s, integrated_lufs (null for silence) and true_peak_dbtp of the whole file.\n- scenes: threshold (0.18), min_gap_us (300000).\n- beats of a song (topic beats): bpm (folded into 78-160), confidence 0..1 (under 0.3 there is no steady beat to cut to), beats (how many), first_downbeat (index of the first beat that starts a 4/4 bar), steady_from_us (beats before it continue its grid back through an intro), beats_us from index first_listed on (past 64 beats only those in range_us), drops [{beat, at_us, rise_db}] and sections [{beat, at_us, level_db}].\n- fillers: dictionary fillers and stutters in the file's stored words (Czech and English) and hesitations; transcribe first."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "asset_id": {
+   "description": "The file, only for the kinds of one file.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "kind": {
+   "$ref": "#/$defs/AnalysisKind"
+  },
+  "params": {
+   "$ref": "#/$defs/AnalysisParams"
+  }
+ },
+ "required": [
+  "kind"
+ ],
+ "type": "object"
+}"##
+
+/// Pure computation over stored words, so it answers at once instead of as a job.
+priv fn retakes(b: nz.mcp.Backend, state: nz.session.SessionState) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    let derived = b.said_in(state.project)
+    nz.mcp.zooms.transcribed(derived)?
+    let result = nz.mcp.findings.retakes(derived.retakes())
+    let takes = nz.mcp.takes.takes(state.project, derived)
+    nz.mcp.json.set(mut result, "takes_key", nz.mcp.json.text(nz.mcp.takes.takes_key(state.project, derived, takes)))
+    // Before any cut the takes are the groups again, in the same order.
+    if !state.project.speech_cuts.is_empty() { nz.mcp.json.set(mut result, "takes", nz.mcp.findings.takes(takes)) }
+    nz.mcp.json.set(mut result, "transcript_key", nz.mcp.json.text(nz.mcp.transcript.word_key(state.project, derived.words)))
+    result
+}
+
+/// Stored words and the prepared sound of their files, so it answers at once too.
+priv fn fillers(b: nz.mcp.Backend, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = b.media_project(state.project)
+    let derived = nz.mcp.transcript.derive(project, b.host.transcripts)
+    nz.mcp.zooms.transcribed(derived)?
+    b.prepare_sound(project, state, "analyze", mut turn)?
+    let hesitations: Vec<nz.serde.Value> = []
+    for h in nz.mcp.transcript.hesitations(project, derived, b.host.cache_dir) {
+        hesitations.push(nz.mcp.json.object([
+            ("after_word", nz.mcp.json.count(h.after_word)), ("start_us", nz.mcp.json.int(h.start_us)), ("end_us", nz.mcp.json.int(h.end_us)),
+        ]))
+    }
+    nz.mcp.json.object([
+        ("fillers", nz.mcp.findings.fillers(derived.retakes().fillers)),
+        ("hesitations", .List(hesitations)),
+        ("time_basis", nz.mcp.json.text("timeline")),
+        ("transcript_key", nz.mcp.json.text(nz.mcp.transcript.word_key(state.project, derived.words))),
+    ])
+}
+
+/// Reads stored words and the prepared sound of their files, so it answers at once too.
+priv fn emphasis(b: nz.mcp.Backend, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = b.media_project(state.project)
+    let derived = nz.mcp.transcript.derive(project, b.host.transcripts)
+    if derived.untranscribed.is_empty() { b.prepare_sound(project, state, "analyze", mut turn)? }
+    let from = nz.mcp.style.Defaults.read(state.project.template)
+    let zooms = nz.mcp.zooms.suggest(project, derived, b.host.cache_dir, from.punch_in())?
+    nz.mcp.style.Defaults.note(from, nz.mcp.json.object([
+        ("zooms", nz.mcp.json.of(zooms)),
+        ("time_basis", nz.mcp.json.text("timeline")),
+        ("transcript_key", nz.mcp.json.text(nz.mcp.transcript.word_key(state.project, derived.words))),
+    ]))
+}
+
+/// The analysis of one file, which a job does.
+struct Work {
+    asset: nz.model.Asset
+    kind: nz.mcp.params.AnalysisKind
+    params: nz.mcp.params.AnalysisParams
+    /// The part of the file asked for.
+    part: (i64, i64)
+    windows: Option<nz.mcp.findings.Windows>
+    transcript: Option<nz.analysis.Transcript>
+}
+
+fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.transcript.check_cancel(at.cancel)?
+    at.progress.set("analyzing", .None)
+    let found = match w.kind {
+        .Silences => silences(at, w, cancel)?
+        .Loudness => loudness(at, w, cancel)?
+        .Scenes => scenes(w, cancel)?
+        .Fillers => fillers_of_file(at, w)?
+        .Beats => {
+            let beats = nz.analysis.beats_cancellable(w.asset, at.cache, { => cancel.load(.Relaxed) }) catch { why => fail why.to_model() }
+            nz.mcp.findings.beats(beats, if w.params.range_us is .Some(_) { .Some(w.part) } else { .None })
+        }
+        _ => fail nz.mcp.failed("This kind is not an asset analysis")
+    }
+    nz.mcp.transcript.check_cancel(at.cancel)?
+    nz.mcp.json.object([("asset_id", nz.mcp.json.text(w.asset.id)), ("time_basis", nz.mcp.json.text("source")), ("analysis", found)])
+}
+
+priv fn silences(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.engine.audio.Caching } fails { nz.model.Error } {
+    let params = nz.analysis.SilenceParams {
+        threshold_db: w.params.threshold_db, min_silence_us: w.params.min_silence_us ?? 400_000, pad_us: w.params.pad_us ?? 120_000,
+    }
+    let ranges = nz.analysis.silences_cancellable(w.asset, at.cache, params, { => cancel.load(.Relaxed) }) catch { why => fail why.to_model() }
+    nz.mcp.json.object([("ranges", nz.mcp.json.of(ranges))])
+}
+
+priv fn loudness(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.engine.audio.Caching } fails { nz.model.Error } {
+    let .Some(windows) = w.windows else { fail nz.mcp.failed("Missing loudness windows") }
+    let short: Option<Vec<f32>> = .None
+    if nz.mcp.findings.needs_short(windows) { short = .Some(levels(at, w.asset, nz.mcp.findings.SHORT_WINDOW_US, cancel)?) }
+    let program = nz.analysis.program_loudness_cancellable(w.asset, at.cache, { => cancel.load(.Relaxed) }) catch { why => fail why.to_model() }
+    nz.mcp.findings.loudness(windows, levels(at, w.asset, windows.us, cancel)?, short, program, w.asset.duration_us)
+}
+
+priv fn levels(at: nz.mcp.works.At, asset: nz.model.Asset, window_us: i64, cancel: std.sync.Atomic<bool>) -> Vec<f32> needs { nz.engine.audio.Caching }
+    fails { nz.model.Error } {
+    nz.analysis.loudness_cancellable(asset, at.cache, window_us, { => cancel.load(.Relaxed) }) catch { why => fail why.to_model() }
+}
+
+priv fn scenes(w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.engine.media.Reading } fails { nz.model.Error } {
+    let params = nz.analysis.SceneParams { threshold: w.params.threshold ?? 0.18, min_gap_us: w.params.min_gap_us ?? 300_000 }
+    let cuts = nz.analysis.scene_cuts_cancellable(w.asset, params, { => cancel.load(.Relaxed) }) catch { why => fail why.to_model() }
+    nz.mcp.json.object([("cuts", nz.mcp.json.of(cuts))])
+}
+
+priv fn fillers_of_file(at: nz.mcp.works.At, w: Work) -> nz.serde.Value needs { nz.engine.audio.Caching } fails { nz.model.Error } {
+    let .Some(t) = w.transcript else { fail nz.mcp.failed("Missing filler transcript") }
+    nz.mcp.make_pcm(at, w.asset)?
+    let peaks = nz.engine.audio.prepared_peaks(at.cache, w.asset) ?? []
+    let gaps: Vec<nz.analysis.Range> = []
+    for i in 1..std.num.max(t.words.len(), 1) {
+        let gap = nz.analysis.Range { start_us: t.words[i - 1].end_us, end_us: t.words[i].start_us }
+        if gap.end_us - gap.start_us >= nz.analysis.HESITATION_US { gaps.push(gap) }
+    }
+    let hesitations: Vec<nz.analysis.Range> = []
+    for one in nz.analysis.hesitations(peaks, gaps) { if one is .Some(range) { hesitations.push(range) } }
+    nz.mcp.json.object([("ranges", nz.mcp.json.of(nz.analysis.filler_words(t, t.language))), ("hesitations", nz.mcp.json.of(hesitations))])
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.Analyze, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let whole = args.asset_id is .None
+    match args.kind {
+        .Retakes => return if whole { retakes(b, state)? } else { fail nz.mcp.failed("INVALID_ARGUMENTS: retakes reads the whole timeline; omit asset_id") }
+        .Emphasis => return if whole { emphasis(b, state, mut turn)? } else { fail nz.mcp.failed("INVALID_ARGUMENTS: emphasis reads the whole timeline; omit asset_id") }
+        .Fillers if whole => return fillers(b, state, mut turn)?
+        .CoveredFaces => return b.covered_faces(args, state)?
+        .ThumbnailFrames => return b.thumbnail_frames(args, state)?
+        .Still => return b.still_parts(args, state)?
+        _ => {}
+    }
+    let .Some(asset_id) = args.asset_id else { fail nz.mcp.failed("INVALID_ARGUMENTS: asset_id is required for this kind") }
+    let asset = if state.project.asset(asset_id) is .Some(found) { found.to_owned() } else { fail nz.mcp.failed("UNKNOWN_ASSET: $asset_id") }
+    asset.path = b.resolve(asset.path)
+    if !nz.mcp.is_file(asset.path) { fail nz.mcp.failed("MEDIA_MISSING: ${asset.path}") }
+    if args.params.range_us is .Some(_) && !(args.kind is .Loudness | .Beats) { fail nz.mcp.failed("INVALID_ARGUMENTS: range_us goes with loudness and beats") }
+    let part = nz.mcp.findings.part(asset.duration_us, args.params.range_us)?
+    let windows: Option<nz.mcp.findings.Windows> = if args.kind is .Loudness { .Some(nz.mcp.findings.windows(part, args.params.window_us)?) } else { .None }
+    let transcript: Option<nz.analysis.Transcript> = .None
+    if args.kind is .Fillers {
+        let .Some(record) = b.host.transcripts.get(asset)? else { fail nz.mcp.failed("TRANSCRIPT_MISSING: transcribe this asset first") }
+        transcript = .Some(nz.analysis.Transcript { language: record.language.clone(), words: record.words.clone(), segments: [], heard: .None })
+    }
+    b.start_work(state, "analysis", .Analyze(Work { asset, kind: args.kind, params: args.params.clone(), part, windows, transcript }))?
+}

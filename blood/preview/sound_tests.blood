@@ -1,0 +1,201 @@
+namespace nz.preview
+
+/// Outputs that take sound only when a test does, of two channels and of one.
+layer Output.Held: Output needs { CoreAudio } {
+    fn channels() -> Option<u32> { .Some(2) }
+    fn create(channels: u32, frames: u64, muted: bool) -> Stream fails { nz.model.Error } { stream(channels, frames, muted)? }
+    fn play(_s: Stream) fails { nz.model.Error } {}
+    fn write(s: Stream, samples: [f32]) -> u64 { CoreAudio.sound_put(s.sound, samples) }
+    fn mute(s: Stream, muted: bool) { CoreAudio.sound_mute(s.sound, muted) }
+    fn heard(s: Stream) -> Heard { heard_of(s) }
+    fn lost(_s: Stream) -> bool { false }
+    fn stop(_s: Stream) {}
+    fn close(s: Stream) { CoreAudio.sound_close(s.sound) }
+}
+
+layer Output.One: Output needs { Output } {
+    fn channels() -> Option<u32> { .Some(1) }
+    ..
+}
+
+/// An output that is gone as soon as it plays.
+layer Output.Unplugged: Output needs { Output } {
+    fn lost(_s: Stream) -> bool { true }
+    ..
+}
+
+/// An output that does not open.
+layer Output.Broken: Output needs { Output } {
+    fn play(_s: Stream) fails { nz.model.Error } { fail nz.model.Error.new("busy") }
+    ..
+}
+
+/// A take of `seconds` with other sound in each channel, prepared in `cache`.
+priv fn take(cache: str, seconds: u64) -> nz.model.Project needs { std.sys.Fs } fails { nz.engine.Error } {
+    let asset = nz.model.Asset {
+        id: "take", name: "take", duration_us: seconds.to_i64() * 1_000_000, width: 2, height: 2, fps: 30.0, has_audio: true, ..std.Default.default<nz.model.Asset>()
+    }
+    let bytes = std.bytes.Bytes.with_capacity(seconds * 48_000 * 8)
+    for i in 0..seconds * 48_000 {
+        let t = i.to_f64() / 48_000.0
+        for hz in [220.0 + 40.0 * t, 330.0 - 30.0 * t] { bytes.push_u32_le((std.f64.sin(t * hz * std.f64.TAU) * 0.3).to_f32().to_bits()) }
+    }
+    let path = nz.engine.audio.pcm_path(cache, asset)
+    std.sys.Fs.make_dir_all(nz.engine.files.parent(path)) catch { e => fail nz.engine.Error.from_io(e) }
+    nz.engine.files.write(path, bytes.view_of()) catch { e => fail nz.engine.Error.from_io(e) }
+    let p = nz.model.Project.new("take")
+    p.assets.push(asset)
+    p.tracks[0].clips.push(nz.engine.qa.clip("clip", "take", 0, seconds.to_i64() * 1_000_000))
+    p
+}
+
+/// What the output is given next, `frames` of it, waiting while the mixer is behind.
+priv fn hears(out: AudioOut, frames: u64) -> Vec<f32> needs { CoreAudio, std.sys.Clock, std.test.Asserts } {
+    let sound: Vec<f32> = []
+    let .Some(stream) = out.stream else {
+        std.test.fail_msg("no stream")
+        return sound
+    }
+    let channels = stream.channels.to_u64()
+    let buffer = std.Vec.filled<f32>(480 * channels, 0.0)
+    let until = std.sys.Clock.now() + 20_000_000_000
+    while sound.len() < frames * channels && std.sys.Clock.now() < until {
+        let before = CoreAudio.sound_heard(stream.sound)
+        CoreAudio.sound_take(stream.sound, mut buffer.view_of_mut(), std.sys.Clock.now())
+        let got = CoreAudio.sound_heard(stream.sound) - before
+        for i in 0..got * channels { sound.push(buffer[i]) }
+        if got == 0 { std.sys.Clock.sleep(std.time.millis(1)) }
+    }
+    sound.truncate(frames * channels)
+    sound
+}
+
+/// The mix of `frames` frames of the timeline from frame `start` on.
+priv fn mixed(cache: str, p: nz.model.Project, start: i64, frames: u64) -> Vec<f32> needs { nz.engine.audio.Mixing } {
+    let mixer = nz.engine.audio.Mixer.new(cache)
+    defer nz.engine.audio.Mixer.close(move mixer)
+    let out = std.Vec.filled<f32>(frames * 2, 0.0)
+    mixer.mix(p, start, mut out.view_of_mut())
+    out
+}
+
+/// The sound of the output when it plays the take from 2 s on.
+priv fn played(p: nz.model.Project, cache: str, rate: f64, frames: u64) -> (Vec<f32>, i64) needs { Sounding, CoreAudio, std.test.Asserts } {
+    let playing = Playing.new(std.sync.Shared.new(p.clone()))
+    let out = AudioOut.start(move playing, 2_000_000, rate, cache, std.sync.Shared.new_atomic(false))
+    defer AudioOut.close(move out)
+    let sound = hears(out, frames)
+    (sound, out.now_us())
+}
+
+test "the output gets the mix of the timeline forwards backwards faster and in one channel" {
+    provide { nz.engine.Live, std.sys.SystemEnv, CoreAudio, Output.Held, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-playing")?
+        defer dir.close_quiet()
+        let cache = dir.path().clone()
+        let p = take(cache, 6)?
+        let whole = mixed(cache, p, 0, 6 * 48_000)
+
+        let (sound, now) = played(p, cache, 1.0, 48_000)
+        assert sound == whole.view_of()[96_000 * 2..144_000 * 2].to_vec()
+        std.test.assert_msg(now >= 3_000_000 && now <= 3_060_000, "forwards the playhead is at $now")
+
+        let (back, before) = played(p, cache, -1.0, 48_000)
+        let wrong: u64 = 0
+        for i in 0..48_000u64 { for c in 0..2u64 { if back[i * 2 + c] != whole[(95_999 - i) * 2 + c] { wrong += 1 } } }
+        std.test.assert_msg(wrong == 0, "$wrong samples differ backwards")
+        std.test.assert_msg(before <= 1_000_000 && before >= 940_000, "backwards the playhead is at $before")
+
+        let tempo = nz.engine.stretch.Tempo.new(2.0)
+        tempo.push(whole.view_of()[96_000 * 2..])
+        let quick: Vec<f32> = []
+        tempo.pull(mut quick)
+        let (fast, after) = played(p, cache, 2.0, 24_000)
+        assert fast == quick.view_of()[0..48_000].to_vec()
+        std.test.assert_msg(after >= 3_000_000 && after <= 3_120_000, "twice as fast the playhead is at $after")
+
+        provide { Output.One } {
+            let (one, _) = played(p, cache, 1.0, 4_800)
+            for i in 0..4_800u64 { assert one[i] == (whole[(96_000 + i) * 2] + whole[(96_000 + i) * 2 + 1]) * 0.5 }
+        }
+    }
+}
+
+test "muted sound is silence that keeps the clock and an edit is heard while playing" {
+    provide { nz.engine.Live, std.sys.SystemEnv, CoreAudio, Output.Held, std.Log.Null } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-muted")?
+        defer dir.close_quiet()
+        let cache = dir.path().clone()
+        let p = take(cache, 6)?
+        let muted = std.sync.Shared.new_atomic(true)
+        defer std.sync.Shared.release_atomic(move muted)
+        let playing = Playing.new(std.sync.Shared.new(p.clone()))
+        defer Playing.release(move playing)
+        let out = AudioOut.start(playing.share(), 0, 1.0, cache, muted.share())
+        defer AudioOut.close(move out)
+        assert hears(out, 24_000) == std.Vec.filled<f32>(48_000, 0.0)
+        assert out.now_us() >= 500_000
+        raise(muted, false)
+        // The thread that mixes passes it on within 4 ms.
+        let tries: u64 = 0
+        while hears(out, 480).find_index({ s => s.abs() > 0.2 }) is .None {
+            tries += 1
+            assert tries < 100
+        }
+        p.tracks[0].clips.clear()
+        playing.set(std.sync.Shared.new(p.clone()))
+        // What was mixed before the edit still plays: 200 ms wait in the stream and a buffer in the mixer.
+        let _ = hears(out, 12_000)
+        assert hears(out, 4_800) == std.Vec.filled<f32>(9_600, 0.0)
+    }
+}
+
+/// Waits for the next change of playing or position.
+priv fn transport(events: std.sync.Channel<Event>, mut failed: u64) -> Option<Transport> {
+    while true {
+        match events.recv_timeout(5_000_000_000) {
+            .Ok(.Transport(t)) => return .Some(t)
+            .Ok(.SoundFailed) => { failed += 1 }
+            .Ok(_) => {}
+            .Err(_) => return .None
+        }
+    }
+    .None
+}
+
+test "an output that is gone again at once pauses" {
+    provide { Acting, Output.Unplugged } {
+        let events = std.sync.Channel.unbounded<Event>()
+        defer std.sync.Channel.release(move events)
+        let screen = Screen.new()
+        defer Screen.release(move screen)
+        let card = Card.new()
+        defer Card.release(move card)
+        let engine = act(empty("project", 60_000_000), .Quick, card, events, screen)?
+        defer Engine.finish(move engine)
+        engine.send(.Play)
+        let failed: u64 = 0
+        assert transport(events, mut failed) is .Some(first) && first.playing
+        assert transport(events, mut failed) is .Some(second) && !second.playing
+        assert failed == 0
+    }
+}
+
+test "an output that does not open is reported and the picture plays on by the clock of the system" {
+    provide { Acting, Output.Broken } {
+        let events = std.sync.Channel.unbounded<Event>()
+        defer std.sync.Channel.release(move events)
+        let screen = Screen.new()
+        defer Screen.release(move screen)
+        let card = Card.new()
+        defer Card.release(move card)
+        let engine = act(empty("project", 700_000), .Quick, card, events, screen)?
+        defer Engine.finish(move engine)
+        engine.send(.PlayAt(2.0))
+        let failed: u64 = 0
+        assert transport(events, mut failed) is .Some(first) && first.playing && first.rate == 2.0
+        assert transport(events, mut failed) is .Some(end) && !end.playing && end.t_us == 700_000 && end.rate == 1.0
+        assert failed == 1
+        assert card.seen().len() > 5
+    }
+}

@@ -1,0 +1,305 @@
+namespace nz.ui.kit
+
+/// The message type of a window: what a screen asked for, or something the kit keeps for itself. `Stage` and `Ui` deal
+/// with it; screens only know their own messages.
+pub enum Act<M> {
+    Say { msg: M }
+    Own { own: Own }
+    Both { own: Own, msg: M }
+}
+
+pub enum Own {
+    Nothing
+    /// The message beside it comes from a wait that ended.
+    Later
+    /// Keys were used last, so what takes the focus shows it.
+    Keyed
+    /// How far a text area is scrolled.
+    Rolled { id: ui.Id, to: Rolled }
+    /// The caret moved up or down in a text area, along `x`.
+    Climbed { id: ui.Id, field: ui.TextField, x: f32 }
+    /// The pointer went on in a text that was being composed: what was composed stays, and the system starts afresh.
+    Parted { id: ui.Id, field: ui.TextField }
+    /// The menu of a field, for the selection `field` then has.
+    TextMenu { menu: OpenMenu, field: ui.TextField }
+    /// The menu of words that can only be read, which marks from `from` to `to`.
+    WordsMenu { menu: OpenMenu, from: u64, to: u64 }
+    /// An item of such a menu was chosen.
+    Chosen { deed: Deed }
+    /// Cmd+C, X and V in a field, whose text the clipboard then changes.
+    Clip { id: ui.Id, what: Clip, field: ui.TextField }
+    /// The pointer selects words of a sheet.
+    Mark { id: ui.Id, from: u64, to: u64, down: bool }
+    MarkDone { id: ui.Id }
+    CopyMarked { text: str }
+    ScrollTo { id: ui.Id, y: f32 }
+    /// What a drag started from, such as the size of a pane.
+    DragFrom { at: Option<f32> }
+    /// What was typed into a field, with its selection and undo.
+    Typed { id: ui.Id, field: ui.TextField }
+    /// A caret or a selection moved, nothing was typed.
+    Selected { id: ui.Id, field: ui.TextField }
+    /// Esc in a field that keeps a draft: what was typed goes.
+    Drop { id: ui.Id }
+    /// The keyboard leaves the control.
+    Leave
+    Focus { id: ui.Id }
+    /// The keyboard goes to a place of a grid.
+    Cell { grid: ui.Id, to: u64 }
+    /// The pointer pressed the empty room of a scroller.
+    PressedIn { id: ui.Id }
+    /// A key that scrolls.
+    Roll { by: Roll }
+    /// Tab, to the next stop of the layer on top.
+    Step { back: bool }
+    OpenMenu { menu: OpenMenu }
+    Menu { step: MenuStep }
+    /// `chosen`: the item that was chosen, which blinks.
+    CloseMenu { back: bool, chosen: ui.Id = ui.Id.none() }
+    CloseSub
+    Dismiss { id: u64 }
+    NewestToast
+    ToastAct { id: u64, second: bool }
+    /// A number field stepped with the arrow keys shows its new value, selected.
+    Stepped { id: ui.Id, text: str }
+    Wake
+}
+
+/// What an item of the menu of a field or of selected words does.
+enum Deed {
+    Clip { id: ui.Id, what: Clip, field: ui.TextField }
+    All { id: ui.Id, field: ui.TextField }
+    CopyWords { text: str }
+    AllWords { id: ui.Id, to: u64 }
+}
+
+@derive(Copy, Eq) pub enum MenuStep { Mark(u64), Sub { index: u64, keyboard: bool } }
+
+fn Act.map<C, M>(move a: Act<C>, wrap: |move C| -> M) -> Act<M> {
+    let (own, msg): (Option<Own>, Option<C>) = match move a {
+        .Say { msg } => (.None, .Some(move msg))
+        .Own { own } => (.Some(move own), .None)
+        .Both { own, msg } => (.Some(move own), .Some(move msg))
+    }
+    match move msg {
+        .Some(m) => {
+            let out = wrap(move m)
+            match move own {
+                .Some(o) => .Both { own: move o, msg: move out }
+                .None => .Say { msg: move out }
+            }
+        }
+        .None => .Own { own: (move own) ?? .Nothing }
+    }
+}
+
+/// The menu that shows: under or beside what opened it, or at the pointer.
+@derive(Copy) pub struct OpenMenu {
+    pub anchor: ui.Id
+    pub x: f32
+    pub y: f32
+    /// `x` is the right edge.
+    pub end: bool = false
+    /// Opens upwards from `y`.
+    pub above: bool = false
+    pub keyboard: bool = false
+    /// Of a field, which keeps its selection and gets the keyboard back however the menu closes.
+    text: bool = false
+    marked: Option<u64> = .None
+    sub: Option<u64> = .None
+    sub_marked: Option<u64> = .None
+    fresh: bool = true
+}
+
+/// What a control is to a screen reader and to a flow.
+@derive(Copy, Eq, Show, std.Name) pub enum Role {
+    Group, Text, Heading, Button, Checkbox, Switch, Radio, Slider, Field, Tab, Menu, MenuItem, Dialog, Option, Separator, Progress, Image, Toast, Tooltip
+}
+
+/// One thing a frame shows, for `nz.ui.driver`: in the order drawn, each under its container.
+pub struct Seen {
+    pub id: ui.Id
+    pub key: str
+    pub role: Role
+    pub name: str = ""
+    pub value: str = ""
+    /// Why it cannot be used now.
+    pub off: Option<str> = .None
+    pub on: Option<bool> = .None
+    pub parent: Option<u64> = .None
+    pub layer: u32 = 0
+}
+
+struct Tip { id: ui.Id, text: str, off: bool, layer: u32, end: ui.Id }
+@derive(Copy) struct Stop { id: ui.Id, group: ui.Id, home: bool, layer: u32 }
+struct FieldSeen { id: ui.Id, text: str, whole: bool, area: bool = false }
+struct Typing {
+    field: ui.TextField
+    touched: bool
+    /// The clipboard changed it, so the next frame tells the app; `pasted` is what was put in.
+    owed: bool = false
+    pasted: str = ""
+    /// Where ↑ and ↓ go on along.
+    along: Option<f32> = .None
+}
+struct Leaving<M> { id: ui.Id, msg: M }
+
+/// What a draw leaves for the turn after it.
+pub struct Frame<M> {
+    seen: Vec<Seen> = []
+    tips: Vec<Tip> = []
+    stops: Vec<Stop> = []
+    leaving: Vec<Leaving<M>> = []
+    arrives: Vec<(ui.Id, M)> = []
+    cells: Vec<(ui.Id, u64, ui.Id)> = []
+    points: Vec<(ui.Id, M, Option<M>)> = []
+    says: Vec<M> = []
+    told: Vec<u64> = []
+    rolled: Vec<(u64, Rolled)> = []
+    /// Where the text being written stands, for the window of an input method.
+    writes: Option<Writes> = .None
+    placed: Vec<ui.Id> = []
+    keys: Vec<(str, ui.Id)> = []
+    fields: Vec<FieldSeen> = []
+    asked: Vec<str> = []
+    opens: Vec<str> = []
+    first_mark: Option<u64> = .None
+    submenus: Vec<u64> = []
+    seen_toasts: Vec<(u64, ui.Id)> = []
+    layers: Vec<ui.Id> = []
+    /// Where Tab stays while a `Ui.spotlight` is drawn: the card over the dim, the part in the light, and how many stops were
+    /// drawn before the dim; everywhere without one.
+    fence: Option<(Spot, Option<Spot>, u64)> = .None
+    pictures: Vec<str> = []
+    shown: Vec<str> = []
+    films: Vec<str> = []
+    plays: Vec<u64> = []
+    labels: Vec<(ui.Id, f32)> = []
+    toasts: Option<ui.Id> = .None
+    moving: bool = false
+    /// Something is on its way to a new state, until it is there.
+    easing: bool = false
+    /// Whether the toasts are others than in the frame before, and which they are.
+    restacked: Option<(bool, Vec<u64>)> = .None
+    scrollers: Vec<(ui.Id, u32)> = []
+    reads: Vec<(ui.Id, str)> = []
+    sticks: Vec<ui.Id> = []
+    captures: bool = false
+    named: Vec<(str, ui.Id)> = []
+    /// How many stops were drawn before each container of `Ui.called`: its own come after them.
+    starts: Vec<(ui.Id, u64)> = []
+    held: Vec<(ui.Id, ui.Id)> = []
+    pins: Vec<Pin> = []
+    faces: Vec<str> = []
+    sheets: Vec<u64> = []
+    cursors: Vec<Pointing> = []
+    voices: Vec<Voice> = []
+}
+
+/// Rows `h` tall pinned at the top of the scroller `by`, over what `held` lists from `from` to `to`.
+@derive(Copy) struct Pin { by: ui.Id, h: f32, from: u64, to: u64 }
+
+/// What the kit remembers between draws. `Stage` keeps it.
+pub struct Memory {
+    /// Something was open over the window in the last frame.
+    covered: bool = false
+    now_ns: u64 = 0
+    /// The time of the frame that is drawn.
+    at_ns: u64 = 0
+    /// Counts the frames.
+    beat: u64 = 0
+    /// Movements that end are left out.
+    snaps: bool = false
+    eases: Map<u64, Ease> = Map.new()
+    coats: Map<u64, Coat> = Map.new()
+    thumbs: Map<u64, Thumb> = Map.new()
+    casts: Vec<Cast> = []
+    /// When pictures came whose places were drawn before.
+    came: Map<str, u64> = Map.new()
+    /// The toasts of the last frame.
+    stacked: Vec<u64> = []
+    w: f32 = 0.0
+    h: f32 = 0.0
+    pointer: Option<(f32, f32)> = .None
+    focus: ui.Id = ui.Id.none()
+    focus_seen: bool = false
+    pressed: ui.Id = ui.Id.none()
+    /// What the pointer pressed last, and when it let go of it.
+    let_go: ui.Id = ui.Id.none()
+    let_go_ns: u64 = 0
+    rects: Map<u64, ui.Rect> = Map.new()
+    labels: Map<u64, f32> = Map.new()
+    typed: Map<u64, Typing> = Map.new()
+    menu: Option<OpenMenu> = .None
+    tip: Option<ShownTip> = .None
+    toasts: Vec<Toast> = []
+    pictures: Map<str, ui.ImageId> = Map.new()
+    sizes: Map<str, (u64, u64)> = Map.new()
+    missing: Vec<str> = []
+    films: Map<str, (u64, f32)> = Map.new()
+    plays: Map<u64, u64> = Map.new()
+    anchors: Map<str, ui.Id> = Map.new()
+    reaches: Map<u64, Reach> = Map.new()
+    gutters: Set<u64> = Set.new()
+    rolled: Map<u64, Rolled> = Map.new()
+    /// The selection of the one-line field with the keyboard, which Blood keeps to itself until something is typed.
+    picked: Option<Picked> = .None
+    faces: Map<str, u8> = Map.new()
+    still: bool = false
+    recording: bool = false
+    drag_from: Option<f32> = .None
+    drag_was: Option<f32> = .None
+    typing: bool = false
+    /// The window's keys are taken by `Ui.only_keys`, so nothing else hears one.
+    captured: bool = false
+    on_stop: bool = false
+    /// That stop is a text that is only read (`Ui.rolls`).
+    reads: bool = false
+    sheets: Map<u64, Sheet> = Map.new()
+    /// The text of a text area as it is broken into lines, by the area.
+    laid: Map<u64, Laid> = Map.new()
+    /// What `Ui.noted` made and for what, by its place.
+    notes: Map<u64, (str, str)> = Map.new()
+    marked: Option<Marked> = .None
+    cursor: Cursor = .Default
+    /// A screen reader listens.
+    heard: bool = false
+    contrast: bool = false
+    types: nz.ui.keys.Keyboard = nz.ui.keys.Keyboard {}
+}
+
+/// How far a text area is scrolled, for which caret and which text it was, and when the wheel moved it.
+@derive(Copy, Eq) struct Rolled { y: f32 = 0.0, caret: u64 = std.u64.MAX, len: u64 = 0, rows: u64 = 0, at_ns: u64 = 0 }
+
+/// The caret of a text area in its box, and its selection in UTF-16 as the system counts it.
+@derive(Copy, Eq) struct Writes { id: ui.Id, at: ui.Rect, from: u32, to: u32 }
+
+@derive(Copy, Eq) struct Picked { id: ui.Id, anchor: u64, caret: u64 }
+
+/// Takes in what a field, an area or a number was given.
+fn Memory.take_in(mut m: Memory, own: Own) {
+    match own {
+        .Typed { id, field } | .Parted { id, field } => m.typed.insert(id.bits, Typing { field: field.clone(), touched: true })
+        .Selected { id, field } => { let touched = m.is_touched(id); m.typed.insert(id.bits, Typing { field: field.clone(), touched }) }
+        .Climbed { id, field, x } => { let touched = m.is_touched(id); m.typed.insert(id.bits, Typing { field: field.clone(), touched, along: .Some(x) }) }
+        .Stepped { id, text } => {
+            let field = ui.TextField {}
+            field.set(text)
+            field.select_all()
+            m.typed.insert(id.bits, Typing { field: move field, touched: false })
+        }
+        .Drop { id } => { let _ = m.typed.remove(id.bits) }
+        .Rolled { id, to } => m.rolled.insert(id.bits, to)
+        _ => {}
+    }
+}
+
+fn Memory.is_touched(m: Memory, id: ui.Id) -> bool { if m.typed.get_view(id.bits) is .Some(t) { t.touched } else { false } }
+
+/// Whether an event of the same turn has to see it already.
+fn Own.is_of_field(o: Own) -> bool { o is .Typed { .. } | .Parted { .. } | .Selected { .. } | .Climbed { .. } | .Stepped { .. } | .Drop { .. } | .Rolled { .. } }
+
+@derive(Copy, Eq) struct Reach { at: f32, view: f32, most: f32 }
+
+/// `at_once`: it shows without a movement.
+struct ShownTip { id: ui.Id, text: str, key: str, rect: ui.Rect, end: Option<ui.Rect>, lock: bool, hint: bool, at_once: bool }

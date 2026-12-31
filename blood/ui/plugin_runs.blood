@@ -1,0 +1,416 @@
+/// The plugins that run by themselves: after an import, or before an export, which waits for them. They run one after another
+/// by name, each its own undo step, on the whole project from its start with the values last set. None of them blocks the
+/// import or the export; one pass at a time, so an export starts from what the plugins after an import finished.
+namespace nz.ui.plugin_runs
+
+/// How one plugin's run went. `from` is the revision of the last change before it, so a pass knows its steps follow one
+/// another.
+pub enum Did {
+    Changed { message: Option<str>, step: nz.ui.Step, from: u64 }
+    Nothing { message: Option<str> }
+    Failed { error: str, loaded: bool }
+    Stopped
+}
+
+pub struct Ran { pub plugin: nz.mcp.plugins.Plugin, pub did: Did }
+
+/// The plugins that did not get to run, and why; `all` when none of the pass did.
+@derive(Eq, Show) pub struct Skipped { pub names: Vec<str>, pub all: bool, pub reason: str }
+
+/// One pass of the plugins turned on for a trigger: how each run went, and those that did not get to run.
+pub struct Report {
+    pub trigger: nz.ui.plugins.Trigger
+    pub results: Vec<Ran> = []
+    pub skipped: Option<Skipped> = .None
+    /// Cancel export ended it; the export does not start.
+    pub cancelled: bool = false
+    pub done: bool = false
+}
+
+@derive(Copy, Eq, Show) enum Stage { Waiting, Listing, Going }
+
+struct Pass {
+    trigger: nz.ui.plugins.Trigger
+    /// The project the pass is for; it ends when another opens.
+    epoch: Option<str>
+    stage: Stage = .Waiting
+    cancelled: bool = false
+    /// What it did on the timelines before this one, and whether another follows, so one report tells of them all.
+    results: Vec<Ran> = []
+    skipped: Option<Skipped> = .None
+    more: bool = false
+    /// The timeline its plugins are for; one that could not be opened gets none.
+    on: Option<str> = .None
+    /// The plugins chosen, by id and name, and how many of them had their turn.
+    chosen: Vec<(str, str)> = []
+    next: u64 = 0
+}
+
+/// An export that waits for plugins, on each of the timelines it writes.
+struct Export {
+    epoch: Option<str>
+    /// The timeline open at first, which is open again when the export starts.
+    from: str
+    on: Vec<str>
+    at: u64 = 0
+    /// Its turn came: no pass runs before it any more.
+    begun: bool = false
+    config: str = ""
+    skipped: bool = false
+    start: Box<nz.ui.Msg>
+    refused: Box<nz.ui.Msg>
+}
+
+/// Where an export goes on once the timeline it asked for is open.
+@derive(Copy, Eq, Show) pub enum Then { Config, Pass, Start, Nothing }
+
+pub struct State {
+    now: Option<Pass> = .None
+    /// Passes after imports that have not started; imports finishing meanwhile join the one of their project.
+    waiting: Vec<Pass> = []
+    export: Option<Export> = .None
+    /// Which of the pass's plugins runs now, from 1, and of how many.
+    pub step: Option<(u64, u64)> = .None
+    /// The pass before the export, which the export dialog shows until it closes.
+    pub report: Option<Report> = .None
+    /// The project as the plugins for export last left it, with which plugins were on and their settings; exporting it again
+    /// unchanged, as Replace and Retry do, runs none.
+    ready: str = ""
+}
+
+pub enum Msg {
+    GoOn
+    Listed
+    /// Opens a timeline once the plugin that ran before has let go of the project, then goes on.
+    GoTo { id: str, epoch: Option<str>, tries: u64, then: Then }
+    There { then: Then }
+    CancelExport
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.PluginRuns(m)) }
+
+/// The automatic runs going on now; an export waits for its own.
+pub fn pass(e: nz.ui.Editor) -> Option<nz.ui.plugins.Trigger> { if e.screens.plugin_runs.now is .Some(p) && p.stage != .Waiting { .Some(p.trigger) } else { .None } }
+
+/// Whether an export waits for plugins: its own, or a pass still running before it.
+pub fn export_waits(e: nz.ui.Editor) -> bool { e.screens.plugin_runs.export is .Some(_) }
+
+priv fn when(t: nz.ui.plugins.Trigger) -> str { if t is .Import { "after import" } else { "before export" } }
+
+priv fn sentence(text: str) -> str { if text.ends_with(".") || text.ends_with("!") || text.ends_with("?") { text.clone() } else { "$text." } }
+
+/// "Removed 6 pauses." read on after "ran after import: ".
+priv fn continued(text: str) -> str {
+    if text.len() < 2 { return text.clone() }
+    let (a, b) = (text.byte(0), text.byte(1))
+    if a >= 65u8 && a <= 90u8 && b >= 97u8 && b <= 122u8 { "${std.text.lower("${text[0..1]}")}${text[1..text.len()]}" } else { text.clone() }
+}
+
+/// What a run did, in a sentence: `at` is "after import" or "before export", or empty inside the export dialog. Failures are
+/// told by `failed_text`.
+pub fn ran_text(r: Ran, at: str) -> str {
+    let when = if at == "" { "" } else { " $at" }
+    let name = nz.ui.plugins.name_of(r.plugin)
+    match r.did {
+        .Stopped => "$name was stopped$when. ${nz.ui.plugins.unchanged(r.plugin)}"
+        .Changed { message, .. } => if message is .Some(m) { "$name ran$when: ${continued(sentence(m))}" } else { "$name ran$when." }
+        .Nothing { message } => if message is .Some(m) { "$name ran$when: ${continued(sentence(m))}" } else { "$name ran$when and found nothing to change." }
+        .Failed { error, loaded } => failed_text(r.plugin, error, loaded, at)
+    }
+}
+
+/// Why it failed, in a sentence, without the place in its script, which Copy error and Fix with AI keep.
+pub fn failed_text(p: nz.mcp.plugins.Plugin, error: str, loaded: bool, at: str) -> str {
+    let when = if at == "" { "" } else { " $at" }
+    let name = nz.ui.plugins.name_of(p)
+    if !loaded { return "$name didn't run$when: it can't load. ${sentence(nz.ui.plugins.plain_detail(error))}" }
+    if is_busy(error) { return "$name didn't run$when: ${continued(sentence(nz.ui.plain.text(error)))}" }
+    "$name failed$when: ${sentence(nz.ui.plugins.readable_error(error))} ${nz.ui.plugins.unchanged(p)}"
+}
+
+pub fn skipped_text(s: Skipped, at: str) -> str { "${if s.all && s.names.len() > 1 { "Plugins" } else { nz.ui.usage.listed(s.names) }} didn't run${if at == "" { "" } else { " $at" }}: ${s.reason}." }
+
+priv fn is_busy(error: str) -> bool { error.starts_with("RUN_ACTIVE") || error.starts_with("EPOCH_CHANGED") }
+
+/// `at` is empty for a run the person started.
+priv fn tell_failure(mut e: nz.ui.Editor, p: nz.mcp.plugins.Plugin, error: str, loaded: bool, at: str) {
+    if is_busy(error) { e.say_error(if at == "" { nz.ui.plain.text(error) } else { failed_text(p, error, loaded, at) }); return }
+    let fix: Option<(str, nz.ui.Msg)> = if nz.ui.plugins.fixable(error) { .Some(("Fix with AI", nz.ui.plugins.me(.Fix { id: p.id.clone(), error: error.clone() }))) } else { .None }
+    e.cmds.toast(failed_text(p, error, loaded, at), nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Warning, action: move fix, secondary: .Some(("Copy error", nz.ui.plugins.me(.CopyError { error: error.clone() }))) })
+}
+
+/// One toast for what the pass's plugins did, with one Undo for all their steps; one per plugin that failed.
+priv fn announce(mut e: nz.ui.Editor, r: Report) {
+    let at = when(r.trigger)
+    let told: Vec<str> = []
+    let one = ""
+    let (steps, last, end, together): (u64, Option<nz.ui.Step>, u64, bool) = (0, .None, 0, true)
+    for x in r.results {
+        let name = nz.ui.plugins.name_of(x.plugin)
+        match x.did {
+            .Failed { .. } => continue
+            .Stopped => told.push("$name: stopped, ${std.text.lower(nz.ui.plugins.unchanged(x.plugin))}")
+            .Nothing { message } => told.push("$name: ${if message is .Some(m) { continued(sentence(m)) } else { "nothing to change." }}")
+            .Changed { message, step, from } => {
+                told.push("$name: ${if message is .Some(m) { continued(sentence(m)) } else { "changed the project." }}")
+                if last is .Some(before) { if from != end || before.epoch != step.epoch { together = false } }
+                steps += 1
+                end = step.revision
+                last = .Some(step.clone())
+            }
+        }
+        one = ran_text(x, at)
+    }
+    if told.len() > 0 {
+        let text = if told.len() == 1 { one } else { "Plugins ran $at. ${std.text.join(told, " ")}" }
+        if last is .Some(s) {
+            if together { e.toast_undo(text, .Success, nz.ui.Step { revision: s.revision, epoch: s.epoch.clone(), steps, any_timeline: true }) } else { e.cmds.toast(text, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+        } else { e.news(text) }
+    }
+    for x in r.results { if x.did is .Failed { error, loaded } { tell_failure(mut e, x.plugin, error, loaded, at) } }
+    if r.skipped is .Some(s) { e.news(skipped_text(s, at)) }
+}
+
+/// What an answer of the backend says a run did; None for one whose switch was turned off before its turn.
+priv fn did(e: nz.ui.Editor, answer: nz.app.api.Answer) -> Option<Did> {
+    if answer is .Failed { message } {
+        if message == "" { return .None }
+        return .Some(if message.starts_with("CANCELLED") || message.starts_with("RUN_STOPPED") { Did.Stopped } else { .Failed { error: message.clone(), loaded: true } })
+    }
+    let .RunPlugin(v) = answer else { return .Some(.Nothing { message: .None }) }
+    let message: Option<str> = if v.text("message") is .Some(m) { .Some("$m") } else { .None }
+    let changed = v.get("snapshot") is .Some(s) && !s.is_null()
+    .Some(if changed { Did.Changed { message, step: e.step(), from: e.changed_before } } else { .Nothing { message } })
+}
+
+/// A run ended: one the person started says what it did in a toast, one of a pass makes room for the next.
+fn ran(mut e: nz.ui.Editor, move run: nz.ui.plugins.Run, move answer: nz.app.api.Answer) {
+    let done = did(e, answer)
+    let own = nz.ui.plugins.find(e, run.id)
+    if run.by is .None {
+        let .Some(p) = own else { return }
+        let .Some(what) = done else { return }
+        let name = nz.ui.plugins.name_of(p)
+        match what {
+            .Stopped => e.news("$name stopped. ${nz.ui.plugins.unchanged(p)}")
+            .Failed { error, loaded } => tell_failure(mut e, p, error, loaded, "")
+            .Changed { message, step, .. } => e.toast_undo(message.clone() ?? "$name is done.", .Success, step.clone())
+            .Nothing { message } => e.news(message.clone() ?? "$name found nothing to change.")
+        }
+        return
+    }
+    let .Some(now) = std.mem.take(mut e.screens.plugin_runs.now) else { return }
+    if own is .Some(p) { if move done is .Some(what) { now.results.push(Ran { plugin: p, did: move what }) } }
+    e.screens.plugin_runs.now = .Some(move now)
+    publish(mut e, false)
+    next_plugin(mut e)
+}
+
+/// Shows how far the pass before an export is.
+priv fn publish(mut e: nz.ui.Editor, done: bool) {
+    let .Some(now) = e.screens.plugin_runs.now else { return }
+    if !(now.trigger is .Export) { return }
+    e.screens.plugin_runs.report = .Some(Report { trigger: now.trigger, results: [Ran { plugin: r.plugin.clone(), did: r.did.clone() } for r in now.results], skipped: now.skipped.clone(), cancelled: now.cancelled, done })
+    nz.ui.exporting.follow(mut e)
+}
+
+/// Runs the plugins the person turned on for after an import, once no import is adding media any more, as a plugin's run would
+/// keep one that is still reading from adding.
+pub fn after_import(mut e: nz.ui.Editor) {
+    if e.screens.plugins.after_import.is_empty() { return }
+    let epoch = e.epoch()
+    for w in e.screens.plugin_runs.waiting { if w.epoch == epoch { return } }
+    e.screens.plugin_runs.waiting.push(Pass { trigger: .Import, epoch })
+    begin(mut e)
+}
+
+/// Starts the pass whose turn it is.
+priv fn begin(mut e: nz.ui.Editor) {
+    if e.screens.plugin_runs.now is .Some(_) { return }
+    if !e.screens.plugin_runs.waiting.is_empty() {
+        if !e.importing.is_empty() { e.cmds.after(100, me(.GoOn)); return }
+        if e.screens.plugin_runs.waiting.try_remove(0) is .Some(p) { list(mut e, move p) }
+        return
+    }
+    export_turn(mut e)
+}
+
+priv fn list(mut e: nz.ui.Editor, move p: Pass) {
+    p.stage = .Listing
+    e.screens.plugin_runs.now = .Some(move p)
+    e.screens.plugin_runs.step = .None
+    publish(mut e, false)
+    nz.ui.plugins.load_then(mut e, me(.Listed))
+}
+
+priv fn listed(mut e: nz.ui.Editor) {
+    let .Some(now) = std.mem.take(mut e.screens.plugin_runs.now) else { return }
+    let on: Vec<(str, str)> = []
+    if e.screens.plugins.list is .Some(all) { for p in all { if nz.ui.plugins.runs_by_itself(e, p.id, now.trigger) { on.push((p.id.clone(), nz.ui.plugins.name_of(p))) } } }
+    on.sort_by { (a: (str, str), b: (str, str)) -> Ordering => match std.text.lower(a.1).cmp(std.text.lower(b.1)) { .Equal => a.0.cmp(b.0), other => other } }
+    now.chosen = move on
+    now.next = 0
+    now.stage = .Going
+    e.screens.plugin_runs.now = .Some(move now)
+    next_plugin(mut e)
+}
+
+/// Runs the next plugin of the pass, or ends it.
+priv fn next_plugin(mut e: nz.ui.Editor) {
+    let .Some(now) = std.mem.take(mut e.screens.plugin_runs.now) else { return }
+    while now.next < now.chosen.len() && !now.cancelled {
+        let i = now.next
+        now.next += 1
+        let id = now.chosen[i].0.clone()
+        if !nz.ui.plugins.runs_by_itself(e, id, now.trigger) { continue }
+        if why_not(e, now) is .Some(reason) {
+            now.skipped = .Some(Skipped { names: [c.1.clone() for c in now.chosen.slice(i, now.chosen.len())], all: i == 0, reason })
+            break
+        }
+        e.screens.plugin_runs.step = .Some((i + 1, now.chosen.len()))
+        let .Some(p) = nz.ui.plugins.find(e, id) else { continue }
+        if nz.ui.plugins.why_broken(p) is .Some(error) { now.results.push(Ran { plugin: p, did: .Failed { error, loaded: false } }); continue }
+        let run = nz.ui.plugins.Run { id, values: nz.ui.plugins.auto_values(e, p), by: .Some(now.trigger), epoch: now.epoch.clone() }
+        e.screens.plugin_runs.now = .Some(move now)
+        nz.ui.plugins.start(mut e, move run)
+        return
+    }
+    e.screens.plugin_runs.now = .Some(move now)
+    end_pass(mut e)
+}
+
+/// A plugin run that has ended may not have said so yet; the backend refuses a run while another is open.
+priv fn why_not(e: nz.ui.Editor, now: Pass) -> Option<str> {
+    if e.epoch() != now.epoch { return .Some("another project is open") }
+    if e.ai_run is .Some(run) && !run.starts_with(nz.ui.PLUGIN_RUN) { return .Some("the AI is editing") }
+    if now.on is .Some(id) && e.timeline() != id { return .Some("their timeline could not be opened") }
+    if e.screens.plugins.running is .Some(_) { .Some("another plugin is running") } else { .None }
+}
+
+priv fn end_pass(mut e: nz.ui.Editor) {
+    let (more, cancelled, export) = if e.screens.plugin_runs.now is .Some(p) { (p.more, p.cancelled, p.trigger is .Export) } else { return }
+    let done = !more || cancelled
+    publish(mut e, done)
+    e.screens.plugin_runs.step = .None
+    let .Some(now) = std.mem.take(mut e.screens.plugin_runs.now) else { return }
+    let Pass { trigger, results, skipped, .. } = move now
+    if !export { announce(mut e, Report { trigger, results: move results, skipped, done: true }) }
+    else {
+        if done && !e.exports.open { if std.mem.take(mut e.screens.plugin_runs.report) is .Some(r) { announce(mut e, r) } }
+        if !cancelled { passed(mut e, move results, skipped) }
+    }
+    begin(mut e)
+}
+
+/// Which plugins are on for export, with their settings.
+priv fn config(e: nz.ui.Editor, on: Vec<str>) -> str {
+    let out = std.text.join(on, ",")
+    for id in e.screens.plugins.before_export { out.push(";$id"); if nz.ui.plugins.find(e, id) is .Some(p) { out.push("=${std.json.encode(nz.ui.plugins.values_of(e, p))}") } }
+    out
+}
+
+priv fn key_of(e: nz.ui.Editor, config: str) -> str { if e.snap is .Some(s) { "${s.session_epoch} ${s.revision} $config" } else { "" } }
+
+/// Runs the plugins the person turned on for export on each of the `timelines` it writes, without them on the open one; then
+/// says `start`, or `refused` when Cancel export ended the wait. The timeline open at first is open again by then.
+pub fn before_export(mut e: nz.ui.Editor, timelines: Option<Vec<str>>, move start: nz.ui.Msg, move refused: nz.ui.Msg) {
+    let from = e.timeline()
+    e.screens.plugin_runs.export = .Some(Export { epoch: e.epoch(), on: timelines.clone() ?? [from.clone()], from, start: Box.new(move start), refused: Box.new(move refused) })
+    begin(mut e)
+}
+
+/// Its turn came: the passes after imports have finished, so the export has all their changes.
+priv fn export_turn(mut e: nz.ui.Editor) {
+    let .Some(x) = std.mem.take(mut e.screens.plugin_runs.export) else { return }
+    let (first, id, epoch) = (!x.begun, x.from.clone(), x.epoch.clone())
+    x.begun = true
+    e.screens.plugin_runs.export = .Some(move x)
+    if first { go_to(mut e, id, epoch, 0, .Config) }
+}
+
+priv fn go_to(mut e: nz.ui.Editor, id: str, epoch: Option<str>, tries: u64, then: Then) {
+    let held = e.ai_run is .Some(run) && run.starts_with(nz.ui.PLUGIN_RUN)
+    if held && tries < 100 { e.cmds.after(50, me(.GoTo { id: id.clone(), epoch: epoch.clone(), tries: tries + 1, then })); return }
+    if e.epoch() == epoch && id != "" && e.timeline() != id { e.open_timeline(id) }
+    e.when_idle(me(.There { then }))
+}
+
+priv fn there(mut e: nz.ui.Editor, then: Then) {
+    if then is .Nothing { return }
+    let .Some(x) = std.mem.take(mut e.screens.plugin_runs.export) else { return }
+    match then {
+        .Config => {
+            x.config = config(e, x.on)
+            let same = e.screens.plugin_runs.ready != "" && e.screens.plugin_runs.ready == key_of(e, x.config)
+            let none = e.screens.plugins.before_export.is_empty()
+            e.screens.plugin_runs.export = .Some(move x)
+            if same { begin_export(mut e, false) } else if none { begin_export(mut e, true) } else { next_timeline(mut e) }
+        }
+        .Pass => {
+            let p = Pass { trigger: .Export, epoch: x.epoch.clone(), on: .Some(x.on[x.at].clone()), more: x.at + 1 < x.on.len() }
+            if x.at > 0 { if std.mem.take(mut e.screens.plugin_runs.report) is .Some(r) { p.results = r.results; p.skipped = r.skipped } }
+            x.at += 1
+            e.screens.plugin_runs.export = .Some(move x)
+            list(mut e, move p)
+        }
+        .Start => { e.screens.plugin_runs.export = .Some(move x); begin_export(mut e, true) }
+        .Nothing => ()
+    }
+}
+
+/// Goes to the next timeline the export writes, or back to the one open at first.
+priv fn next_timeline(mut e: nz.ui.Editor) {
+    let (id, epoch, then) = if e.screens.plugin_runs.export is .Some(x) { if x.at < x.on.len() && !e.screens.plugins.before_export.is_empty() { (x.on[x.at].clone(), x.epoch.clone(), Then.Pass) } else { (x.from.clone(), x.epoch.clone(), Then.Start) } } else { return }
+    go_to(mut e, id, epoch, 0, then)
+}
+
+priv fn passed(mut e: nz.ui.Editor, move results: Vec<Ran>, skipped: Option<Skipped>) {
+    if e.screens.plugin_runs.export is .None { return }
+    if skipped is .Some(_) { if std.mem.take(mut e.screens.plugin_runs.export) is .Some(x) { x.skipped = true; e.screens.plugin_runs.export = .Some(move x) } }
+    let more = e.screens.plugin_runs.export is .Some(x) && x.at < x.on.len()
+    if more { e.screens.plugin_runs.report = .Some(Report { trigger: .Export, results: move results, skipped: skipped.clone() }) }
+    next_timeline(mut e)
+}
+
+/// Lets the export start. Plugins the AI kept from running get their turn at the next export; one turned on meanwhile, too.
+priv fn begin_export(mut e: nz.ui.Editor, worked: bool) {
+    let .Some(x) = std.mem.take(mut e.screens.plugin_runs.export) else { return }
+    if worked { e.screens.plugin_runs.ready = if x.skipped { "" } else { key_of(e, x.config) } }
+    let Export { start, .. } = move x
+    e.say_next(start.take())
+}
+
+/// Cancel export: stops the plugin running before the export, skips the rest, and the export never starts. A pass after an
+/// import goes on.
+pub fn cancel_export(mut e: nz.ui.Editor) {
+    let .Some(x) = std.mem.take(mut e.screens.plugin_runs.export) else { return }
+    let own = false
+    if std.mem.take(mut e.screens.plugin_runs.now) is .Some(p) {
+        if p.trigger is .Export { p.cancelled = true; own = true }
+        e.screens.plugin_runs.now = .Some(move p)
+    }
+    let running = e.screens.plugins.running is .Some(_)
+    if own { publish(mut e, true); if running { e.stop_run(false) } else { end_pass(mut e) } }
+    else { e.screens.plugin_runs.report = .Some(Report { trigger: .Export, cancelled: true, done: true }) }
+    let Export { refused, from, epoch, .. } = move x
+    if e.timeline() != from { go_to(mut e, from, epoch, 0, .Nothing) }
+    e.say_next(refused.take())
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .GoOn => begin(mut e)
+        .Listed => listed(mut e)
+        .GoTo { id, epoch, tries, then } => if then is .Nothing || e.screens.plugin_runs.export is .Some(_) { go_to(mut e, id, epoch, tries, then) }
+        .There { then } => there(mut e, then)
+        .CancelExport => cancel_export(mut e)
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Imported { .. } => after_import(mut e)
+        .ExportDialog { open } => if !open { if e.screens.plugin_runs.report is .Some(r) && r.done { if std.mem.take(mut e.screens.plugin_runs.report) is .Some(told) { announce(mut e, told) } } }
+        _ => ()
+    }
+}

@@ -1,0 +1,99 @@
+namespace nz.sys
+
+/// A key and the signature of `header.payload` by `openssl dgst -sha256 -sign`.
+priv const MODULUS: str = "b3e0ca6d8d645090830ba33b0211142d806f026e3437b74668cc79ee0ff5393794de58fe5f0468a4293958c6a58377473f2eabb7fdc1083710c5290deb0efc72f179b0838d8f1187e6830d3d86f983b83aa7934cdc54aeb89fdeda993b34372ca9f8cca705a5e78ab81addcd893594bbdec047687ba0235713955820208d8a52029f5be99783dd48d49ec51aa55c6534410d4fd50e521399cb343a4ed4c59023b87f99f60521a671a2dd7ea1887de1c7973cfd539d147458bb51aa1542a8e1bfb64ca41dd9b79807e2f01f7b2e2671d0ea61061cff37316b38a3ef7103acb635aacdbb9d4a16108ed91e76ee730f811c53fb8cba57da2a3923e81b42b56a4381"
+priv const SIGNATURE: str = "3f7bbd04c3d2be1e933f4ee16dd469531d12cde6956d0ae81cb4bedd9b29201627a7cf3d9470ea92105ebcaf305bf087e2fbbb989b882066ca621bf8f80151a7555e22b33d4b7d48e68345589527d95b053e0bf2e640ad50266c627607c1bbe6d934e0f2b151bb1974c4f09196b52c5c1920fa83b44be64426fd49bd536a642ed35868d921d36aa10680aae827c1e2bf9dceed874224ccefb427abaa13a5203b89dfd42f446e0485a3112af97f384065e3ef29611a8aef8092633572acf1c8908ce2c3030d5d52a7bd23b3d9fb2368bdc54853e95051eb475fc4966275ccdce6719b550922539efe0216476d2eb98b068e50210e51f24ca5e66ad5e924687cd8"
+/// The same with a key of 1024 bits.
+priv const SHORT_MODULUS: str = "aa55ade3bb36f9d87704711015a6ea811348d0fb1ba1fdb32c78032aa61a43290bbc82078383d5546fbe16f9ec53eb538c857bc4d86d55ba12749c6c4a668ac0cdc354962896141777217c9d5d84982197f5b346a87241f3bd48d4fca363ef3311149aad47a29687a5cb93558ce5bbe4b519f95bfa40d15deb3b9e121c7b44bf"
+priv const SHORT_SIGNATURE: str = "a1d8e234b485b0e3bdabe17d27de2330f03d0e6362f3d1a67a83af5868129e5ff11968ce74af9e178dd930edff3b0a7deea65e76b12d69dda628684f5c4f6b2fcba10c6b693fe855b49ab4bd0812eb94319a1cdf70c0f355adf4660ab94dcff83f094b88a434596fc5bcd3f2da5a12dd4dfa97e5d675b55e61c8179c3ef91c16"
+
+test "a signature counts only for its text, its key and a key that is long enough" {
+    provide { Sys, Machine.Live } {
+        let (n, e, sig) = (std.enc.hex_decode_vec(MODULUS)?, std.enc.hex_decode_vec("010001")?, std.enc.hex_decode_vec(SIGNATURE)?)
+        let text = "header.payload"
+        check(Machine.verify_rs256(n, e, text, sig), "the signature of openssl")
+        check(!Machine.verify_rs256(n, e, "header.payloae", sig), "another text")
+        check(!Machine.verify_rs256(n, std.enc.hex_decode_vec("03")?, text, sig), "another exponent")
+        let forged = sig.clone()
+        forged[200] = forged[200] ^ 1
+        check(!Machine.verify_rs256(n, e, text, forged), "another signature")
+        check(!Machine.verify_rs256(n, e, text, sig.view_of()[0..255]), "a signature cut short")
+        check(!Machine.verify_rs256(n, e, text, []), "no signature")
+        check(!Machine.verify_rs256([], [], text, sig), "no key")
+        let short = Machine.verify_rs256(std.enc.hex_decode_vec(SHORT_MODULUS)?, e, text, std.enc.hex_decode_vec(SHORT_SIGNATURE)?)
+        check(!short, "a key of 1024 bits")
+    }
+}
+
+test "a checksum of pieces is that of the whole" {
+    provide { Sys, Machine.Live } {
+        assert_same("nothing", sha256([]), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        assert_same("abc", sha256("abc"), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        let d = Machine.digest()
+        let piece = Vec.filled<u8>(1000, 0x61)
+        for _ in 0..1000 { Machine.update(mut d, piece) }
+        assert_same("a million", std.enc.hex_32(Machine.finish(move d)), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0")
+    }
+}
+
+test "the computer says what it has" {
+    provide { std.sys.SystemProcess, Sys, Machine.Live } {
+        assert_same("memory", "${Machine.memory() ?? 0}", asked("sysctl -n hw.memsize"))
+        assert_same("threads", "${Machine.threads()}", asked("sysctl -n hw.logicalcpu"))
+        check((Machine.locale() ?? "").len() >= 2, "locale")
+        let mine = Machine.footprint(std.sys.Process.pid()) ?? 0
+        check(mine > 1 << 20 && mine < 1 << 32, "$mine")
+        assert_same("no process", Machine.footprint(99_999_999), .None)
+        let (free, df) = (Machine.free_bytes("/tmp") ?? 0, std.num.parse_u64(asked("df -k /tmp | awk 'END { print $4 }'"))? * 1024)
+        check(std.num.max(free, df) - std.num.min(free, df) < 1 << 30, "$free, df $df")
+        assert_same("a link", Machine.real_path("/tmp/.")?, "/private/tmp")
+        assert_same("no path", (Machine.free_bytes("/no/such"), Machine.read_only("/no/such")), (.None, false))
+        assert_same("disks", (Machine.read_only("/"), Machine.read_only("/tmp")), (true, false))
+    }
+}
+
+test "a file has one path however it is written" {
+    provide { std.sys.Host, Sys, Machine.Live } {
+        let temp = std.r#test.TempDir.with_prefix("nz-path")?
+        defer temp.close_quiet()
+        std.sys.Fs.make_dir_all(temp.join("Příliš/Sub"))?
+        std.sys.write_text(temp.join("Příliš/Sub/File.nuzky"), "x")?
+        std.sys.Fs.symlink(temp.join("Příliš"), temp.join("link"))?
+        let real = Machine.real_path(temp.join("Příliš/Sub/File.nuzky")?)?
+        check(real.starts_with("/private/") && real.ends_with("/Příliš/Sub/File.nuzky"), real)
+        for path in ["link/Sub/File.nuzky", "příliš/sub/../SUB/file.nuzky", "Pr\u{30c}i\u{301}lis\u{30c}/Sub/File.nuzky"] {
+            assert_same(path, Machine.real_path("${temp.path()}/$path")?, real)
+        }
+        for path in ["Příliš/none", "Příliš/Sub/File.nuzky/x"] {
+            let kind = if (try Machine.real_path("${temp.path()}/$path")) is .Err(e) { e.kind } else { std.sys.IoKind.Invalid }
+            assert_same(path, kind, if path.ends_with("x") { std.sys.IoKind.NotDir } else { std.sys.IoKind.NotFound })
+        }
+        assert_same("home", Machine.home(), std.sys.Env.var("HOME"))
+    }
+}
+
+priv fn asked(line: str) -> str needs { std.sys.Process, std.test.Asserts } {
+    let command = std.sys.command("/bin/sh")
+    command.args = ["-c", line.clone()]
+    let out = std.sys.Process.run(command) ?? { std.test.fail_msg(line); return "" }
+    out.stdout.trim()
+}
+
+test "a group of processes ends as a whole" {
+    provide { std.sys.SystemProcess, Sys, Machine.Live } {
+        let command = std.sys.command("/bin/sh")
+        command.args = ["-c", "trap '' INT; (trap '' INT; sleep 61) & echo $!; wait"]
+        let child = std.sys.spawn_io(command, std.sys.SpawnOptions { stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true })?
+        let out = std.bytes.Bytes.new()
+        while !(out.to_str() ?? "").contains("\n") { if (child.read_stdout_some(mut out) ?? 0) == 0 { break } }
+        let (group, below) = (child.pid(), (std.num.parse_u64((out.to_str() ?? "").trim()) ?? 0).to_u32())
+        assert_same("group", (Machine.group_of(group), Machine.group_of(below)), (.Some(group), .Some(group)))
+        check(Machine.group_of(std.sys.Process.pid()) != .Some(group), "a group of its own")
+        check(Machine.signal_group(group, .Interrupt), "interrupt")
+        assert_same("it ignores that", child.wait_within(200_000_000) ?? .Some(.Unknown), .None)
+        check(Machine.signal_group(group, .Kill), "kill")
+        assert_same("killed", child.close_exit()?, .Signal(9))
+        assert_same("nobody", (Machine.signal_group(0, .Kill), Machine.signal_group(1, .Kill), Machine.signal_group(99_999_999, .Kill)), (false, false, false))
+        check(Machine.parent() > 0, "parent")
+    }
+}

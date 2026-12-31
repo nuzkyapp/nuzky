@@ -1,0 +1,428 @@
+/// Whether a newer Nuzky was released, and installing it. A check asks the backend, which reads only the version on the latest
+/// GitHub release. Automatic checks run 10 s after start and then at most once a day, also across launches, and say nothing when
+/// they fail; Check for updates always answers. Only Update downloads anything; Nuzky restarts into it once it is downloaded
+/// if the person left Nuzky alone meanwhile, otherwise when they choose Restart to update. Going back to an earlier version
+/// takes the same way. In the top bar it is a capsule while there is something to do.
+namespace nz.ui.updates
+
+pub const PLACE: nz.ui.Place = .TopStart
+
+@derive(Copy, Eq, Show) pub enum Checking { No, Auto, Manual }
+
+/// Installing `back ?? latest`: how far its download is, None until its size is known, downloaded and waiting for a restart,
+/// being installed, or installed and waiting for a restart.
+@derive(Copy, Eq, Show) pub enum Install { No, Downloading { percent: Option<u64> }, Ready, Installing, Installed }
+
+pub struct State {
+    /// Check by itself, as the person chose; on unless turned off.
+    pub auto: bool = true
+    /// A newer released version.
+    pub latest: Option<str> = .None
+    /// This copy can install `latest` itself; otherwise the release page has its installers.
+    pub can_install: bool = false
+    /// A check in flight; one the person asked for shows until it answers.
+    pub checking: Checking = .No
+    pub install: Install = .No
+    /// The earlier version `install` goes back to.
+    pub back: Option<str> = .None
+    checked_ms: i64 = 0
+    /// A toast already offered a newer version in this launch.
+    announced: bool = false
+    /// How much the person's hands had done when the download began.
+    touched_at: u64 = 0
+}
+
+pub enum Msg {
+    /// Time for the check that runs by itself, when one is due.
+    Due
+    Check { manual: bool }
+    /// Update, or the release page where this copy cannot install it.
+    Install
+    Restart
+    /// The field left takes what was typed along, then the edits go in.
+    Leaving
+    Saved
+    /// Stop downloading.
+    Stop
+    /// Drops the earlier version that waits for a restart.
+    Stay
+    Downloaded { version: str }
+    /// The package is here: whether to restart into it by itself is known once this message says what the hands did.
+    Here { version: str }
+    ReleasePage { version: Option<str> }
+    Menu { x: f32, y: f32, above: bool }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Updates(m)) }
+
+priv const KEY: str = "nuzky.updates"
+priv const FIRST_CHECK_MS: u64 = 10_000
+priv const HOUR_MS: u64 = 3_600_000
+priv const DAY_MS: i64 = 86_400_000
+priv const VERSIONS_BACK: u64 = 3
+/// The last release without an .rpm and without the `nuzky` command.
+priv const LAST_WITHOUT: str = "0.1.21-alpha"
+priv const TOAST: str = "update"
+
+/// While Nuzky goes back, the state is left as the earlier version's own check of this moment that found nothing newer: that
+/// version reads it at start, so its automatic check waits a day before it offers an update.
+priv fn save(mut e: nz.ui.Editor) {
+    let s: view State = e.screens.updates
+    let back = s.back is .Some(_)
+    let latest = if s.latest is .Some(v) && !back { "\"$v\"" } else { "null" }
+    e.stored.set(KEY, "{\"auto\":${s.auto},\"checkedAt\":${if back { e.now_ms } else { s.checked_ms }},\"latest\":$latest,\"canInstall\":${s.can_install},\"by\":\"${s.back ?? e.version}\"}")
+}
+
+/// Once a launch.
+priv fn start(mut e: nz.ui.Editor) {
+    if e.updates.note.clone() is .Some(text) { restarted(mut e, text) }
+    let s = State {}
+    if e.stored.json(KEY) is .Some(v) {
+        let same = v.text("by") is .Some(by) && by == e.version
+        if v.get("auto") is .Some(on) { if on is .Bool(b) { s.auto = b } }
+        if same {
+            if v.get("checkedAt") is .Some(n) { if n.as_f64() is .Some(ms) { s.checked_ms = ms.to_i64() } }
+            if v.text("latest") is .Some(t) { s.latest = .Some("$t") }
+            s.can_install = v.get("canInstall") is .Some(on) && on is .Bool(true)
+        }
+    }
+    e.screens.updates = move s
+    nz.ui.whats_new.tell_launcher(mut e)
+    if !e.updates.checks { return }
+    e.cmds.after(FIRST_CHECK_MS, me(.Due))
+    announce(mut e)
+}
+
+/// "0.1.22-alpha" that does not break at its dash.
+priv fn whole(version: str) -> str { version.replace("-", "\u{2011}") }
+
+/// Back where the update was installed from, with what was typed for the AI.
+priv fn restarted(mut e: nz.ui.Editor, text: str) {
+    let note = nz.serde.parse(text) catch { std.json.Bad { .. } => return }
+    let version = e.version.clone()
+    if note.get("wentBack") is .Some(on) && on is .Bool(true) { e.cmds.toast("Went back to Nuzky ${whole(version)}.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+    else if note.text("from") is .Some(from) { if from != "" && from != version {
+        let action: Option<(str, nz.ui.Msg)> = if nz.ui.whats_new.has_notes(version) { .Some(("What's new", nz.ui.whats_new.me(.Open))) } else { .None }
+        e.cmds.toast("Updated to Nuzky ${whole(version)}.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success, action })
+    } }
+    if note.text("view") is .Some(v) { if v == "editor" { nz.ui.opening.show_editor(mut e) } }
+    if note.text("draft") is .Some(d) { if d != "" && e.screens.agent.draft == "" { e.screens.agent.draft = "$d" } }
+}
+
+/// What to do with a newer version this copy cannot install itself.
+pub fn by_hand(e: nz.ui.Editor) -> Option<str> { if e.updates.way is .FlatpakFile { .Some("Download its .flatpak and install it over this one.") } else { .None } }
+
+priv fn offer(mut e: nz.ui.Editor) {
+    let .Some(latest) = e.screens.updates.latest.clone() else { return }
+    let can = e.screens.updates.can_install
+    let how = if can { "" } else if by_hand(e) is .Some(text) { " $text" } else { "" }
+    let action: (str, nz.ui.Msg) = if can { ("Update", me(.Install)) } else { ("Download from GitHub…", me(.ReleasePage { version: .None })) }
+    e.screens.updates.announced = true
+    e.cmds.retract(TOAST)
+    e.cmds.toast("Nuzky $latest is available.$how", nz.ui.kit.ToastSpec<nz.ui.Msg> { action: .Some(action), tag: TOAST })
+}
+
+/// Once a launch, the first time the editor shows while a newer version is out, a toast offers it. The home screen has the
+/// sidebar's row, and a check the person asked for answers with the same toast.
+priv fn announce(mut e: nz.ui.Editor) {
+    let s: view State = e.screens.updates
+    if !e.updates.checks || s.latest is .None || s.install != .No || s.checking is .Manual || s.announced || !(e.page is .Editor) { return }
+    offer(mut e)
+}
+
+/// Check for updates, also from Settings.
+pub fn check(mut e: nz.ui.Editor, manual: bool) {
+    if !e.updates.checks || e.screens.updates.install != .No { return }
+    if e.screens.updates.checking != .No { if manual { e.screens.updates.checking = .Manual }; return }
+    e.screens.updates.checking = if manual { .Manual } else { .Auto }
+    e.screens.updates.checked_ms = e.now_ms
+    e.ask_app(.CheckForUpdate, me(.Check { manual }))
+}
+
+/// Turns the check that runs by itself on or off.
+pub fn set_auto(mut e: nz.ui.Editor, on: bool) { e.screens.updates.auto = on; save(mut e); if on { check_if_due(mut e) } }
+
+priv fn check_if_due(mut e: nz.ui.Editor) { if e.screens.updates.auto && e.now_ms - e.screens.updates.checked_ms >= DAY_MS { check(mut e, false) } }
+
+/// What restarting now would cut short, in order, as the backend names it too. Preparing sound, a preview copy, a person
+/// outline, measured eyes, a camera's motion or what an agent reads of the picture starts again after the restart.
+pub fn restart_blocker(e: nz.ui.Editor) -> Option<str> {
+    if nz.ui.agent.is_busy(e) || e.ai_run is .Some(_) { return .Some("an AI edit") }
+    let best: Option<(u64, str)> = .None
+    for j in e.jobs {
+        if j.status != "running" { continue }
+        let agent = j.kind == "agent"
+        let (rank, name): (u64, str) = if j.kind == "export" || j.id.starts_with("cover-export:") || agent && j.label == "Exporting" { (0, "the export") }
+            else if j.kind is "captions" | "transcript" || agent && j.label == "Transcribing" { (1, "speech recognition") }
+            else if j.kind is "speech-model" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model" { (2, "the model download") }
+            else if j.kind == "style" { (3, "learning your style") }
+            else if j.kind is "audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "object" || agent && j.label == "Looking at your videos" { continue }
+            else { (4, "the analysis") }
+        if best is .Some(b) { if b.0 <= rank { continue } }
+        best = .Some((rank, name))
+    }
+    if best is .Some((_, name)) { .Some(name.clone()) } else { .None }
+}
+
+fn wait_for(work: str) -> str { "Restart when $work finishes" }
+
+/// Whether the terminal's `nuzky` works with a version.
+pub fn has_command(version: str) -> bool { !without(version) }
+priv fn without(version: str) -> bool { nz.ui.notes.compare_versions(version, LAST_WITHOUT) <= 0 }
+
+/// The versions Nuzky can go back to. The .rpm goes back only to releases that have one, and a Flatpak only from a terminal.
+pub fn earlier_versions(e: nz.ui.Editor) -> Vec<str> {
+    if e.updates.way is .Flathub | .FlatpakFile { return [] }
+    let out: Vec<str> = []
+    for v in nz.ui.whats_new.versions_before(e.version) { if out.len() < VERSIONS_BACK { out.push(v.clone()) } }
+    if e.updates.way is .Rpm { out.retain { v => !without(v) } }
+    out
+}
+
+/// Downloads a version and checks its signature: the newest, or `back`, an earlier one.
+pub fn download(mut e: nz.ui.Editor, version: str, back: Option<str>) {
+    if e.screens.updates.install != .No { return }
+    e.screens.updates.install = .Downloading { percent: .None }
+    e.screens.updates.back = back.clone()
+    e.screens.updates.touched_at = e.touches
+    e.cmds.retract(TOAST)
+    e.cmds.focus_next("update-stop")
+    if back is .Some(_) { save(mut e) }
+    e.ask_app(.DownloadUpdate { back_to: back.clone() }, me(.Downloaded { version: version.clone() }))
+}
+
+fn focus_button(mut e: nz.ui.Editor) { e.cmds.focus_next(if e.page is .Home { "version" } else { "update-button" }) }
+
+priv fn restart(mut e: nz.ui.Editor) {
+    if !(e.screens.updates.install is .Ready | .Installed) { return }
+    if restart_blocker(e) is .Some(work) { e.cmds.toast("${wait_for(work)}.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Warning }); return }
+    e.cmds.retract(TOAST)
+    e.cmds.unfocus()
+    e.cmds.after(30, me(.Leaving))
+}
+
+priv fn quoted(text: str) -> str { std.json.encode(text) }
+
+priv fn restart_now(mut e: nz.ui.Editor) {
+    let was = e.screens.updates.install
+    if !(was is .Ready | .Installed) { return }
+    let back = e.screens.updates.back.clone()
+    let from = back.clone() ?? e.version.clone()
+    let note = "{\"from\":${quoted(from)}${if back is .Some(_) { ",\"wentBack\":true" } else { "" }},\"view\":\"${if e.page is .Home { "home" } else { "editor" }}\",\"draft\":${quoted(e.screens.agent.draft)}}"
+    if back is .Some(_) { save(mut e) }
+    e.screens.updates.install = .Installing
+    e.ask_app(.RestartToUpdate { note }, if was is .Installed { me(.Restart) } else { me(.Saved) })
+}
+
+/// Says what went wrong and offers what can help: trying again, the installers on GitHub, or for a bad signature a bug report.
+priv fn failed(mut e: nz.ui.Editor, message: str, back: Option<str>, retry: nz.ui.Msg) {
+    focus_button(mut e)
+    let code = ""
+    let at = message.find(":") catch { std.NotFound { .. } => 0 }
+    if at > 0 { let ok = true; for i in 0..at { let b = message.byte(i); if !(b >= 65u8 && b <= 90u8 || b == 95u8) { ok = false } }; if ok { code = "${message[0..at]}" } }
+    if code == "CANCELLED" { return }
+    let text = if code == "" { e.ask(.LogUiError { message: "Update failed: $message" }); "Couldn't install the update. Try again." } else { "${std.text.trim("${message[at + 1..message.len()]}")}" }
+    if code == "UPDATE_LATEST" { e.screens.updates.latest = .None; save(mut e); e.news(text); return }
+    if code == "UPDATE_BUSY" { e.cmds.toast(text, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Warning }); return }
+    let page: (str, nz.ui.Msg) = ("Download from GitHub…", me(.ReleasePage { version: back.clone() }))
+    if !(code is "UPDATE_NO_PACKAGE" | "UPDATE_SIGNATURE" | "UPDATE_SOURCE" | "UPDATE_FOLDER") { e.cmds.toast(text, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Error, action: .Some(("Try again", retry.clone())), secondary: .Some(page) }); return }
+    // This copy cannot install this version; for an update the menus offer the release page instead.
+    e.screens.updates.install = .No
+    if back is .Some(_) { e.screens.updates.back = .None } else { e.screens.updates.can_install = false }
+    save(mut e)
+    e.cmds.toast(text, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Error, action: .Some(if code == "UPDATE_SIGNATURE" { ("Report a bug…", nz.ui.Msg.Do(.ReportBug)) } else { page }) })
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Due => { check_if_due(mut e); e.cmds.after(HOUR_MS, me(.Due)) }
+        .Check { manual } => check(mut e, manual)
+        .Install => if e.screens.updates.latest.clone() is .Some(v) { if !(e.screens.updates.install == .No) { return }; if e.screens.updates.can_install { download(mut e, v, .None) } else { update(mut e, .ReleasePage { version: .None }) } }
+        .Restart => restart(mut e)
+        .Leaving => e.when_idle(me(.Saved))
+        .Saved => restart_now(mut e)
+        .Stop => e.ask(.CancelUpdate)
+        .Stay => if e.screens.updates.back is .Some(_) && e.screens.updates.install is .Ready {
+            e.ask(.CancelUpdate)
+            e.screens.updates.install = .No
+            e.screens.updates.back = .None
+            e.cmds.retract(TOAST)
+            save(mut e)
+            focus_button(mut e)
+        }
+        .ReleasePage { version } => e.ask_app(.OpenReleasePage { version: version.clone() }, me(.ReleasePage { version }))
+        .Menu { x, y, above } => e.cmds.open_menu("updates", nz.ui.kit.MenuPlace { x, y, above, keyboard: e.by_keyboard })
+        .Downloaded { .. } => ()
+        .Here { version } => {
+            if !(e.screens.updates.install is .Ready) || restart_blocker(e) is .Some(_) { return }
+            if left_alone(e) { restart(mut e); return }
+            e.cmds.focus_next("update-button")
+            e.cmds.toast("Nuzky $version is ready.", nz.ui.kit.ToastSpec<nz.ui.Msg> { action: .Some(("Restart now", me(.Restart))), tag: TOAST })
+        }
+    }
+}
+
+/// Whether nothing is open or playing and the window is in front, untouched since the download began.
+priv fn left_alone(e: nz.ui.Editor) -> bool {
+    let s: view State = e.screens.updates
+    e.front && !e.playing && !e.covered && e.screens.sound_preview.playing is .None && e.touches == s.touched_at
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Check { .. } => {
+            let manual = e.screens.updates.checking is .Manual
+            e.screens.updates.checking = .No
+            match move answer {
+                .CheckForUpdate(found) => {
+                    e.screens.updates.can_install = found is .Some(f) && f.can_install
+                    e.screens.updates.latest = if found is .Some(f) { .Some(f.version.clone()) } else { .None }
+                    if manual { if found is .Some(_) { offer(mut e) } else { e.cmds.toast("Nuzky ${e.version} is the latest version.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) } } else { announce(mut e) }
+                }
+                .Failed { .. } => if manual { e.say_error("Couldn't check for updates. Check your internet connection or try again later.") }
+                _ => ()
+            }
+            save(mut e)
+        }
+        .Downloaded { version } => {
+            let back = e.screens.updates.back.clone()
+            if move answer is .Failed { message } {
+                e.screens.updates.install = .No
+                e.screens.updates.back = .None
+                if back is .Some(_) { save(mut e) }
+                failed(mut e, message, back, if back is .Some(v) { nz.ui.go_back.me(.Go { version: v.clone() }) } else { me(.Install) })
+                return
+            }
+            e.screens.updates.install = .Ready
+            e.cmds.after(1, me(.Here { version: version.clone() }))
+        }
+        .Saved => ended(mut e, .Ready, move answer)
+        .Restart => ended(mut e, .Installed, move answer)
+        .ReleasePage { .. } => if answer is .Failed { message } { e.say_error("Couldn't open the download page: $message") }
+        _ => ()
+    }
+}
+
+/// Nuzky restarts, unless work started while it installed: then it waits for the work and offers itself again.
+priv fn ended(mut e: nz.ui.Editor, was: Install, move answer: nz.app.api.Answer) {
+    let back = e.screens.updates.back.clone()
+    match move answer {
+        .RestartToUpdate(waits) => if waits {
+            e.screens.updates.install = .Installed
+            let latest = e.screens.updates.latest.clone() ?? ""
+            e.news("Nuzky ${back ?? latest} is installed and starts at the next restart.")
+        }
+        .Failed { message } => { e.screens.updates.install = was; failed(mut e, message, back, me(.Restart)) }
+        _ => ()
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Started => start(mut e)
+        .EnteredEditor => announce(mut e)
+        .Job(_) | .RunBegan => if e.screens.updates.install is .Ready && restart_blocker(e) is .Some(_) { e.cmds.retract(TOAST) }
+        .Event(event) => match event {
+            .Progress { of, progress, .. } => if of == "update" && e.screens.updates.install is .Downloading { .. } { e.screens.updates.install = .Downloading { percent: .Some(nz.ui.time.round(progress.to_f64() * 100.0).to_u64()) } }
+            .CloseWhileInstalling => e.news("Installing ${if e.screens.updates.back is .Some(v) { "Nuzky $v" } else { "the update" }}. Nuzky restarts in a moment.")
+            _ => ()
+        }
+        _ => ()
+    }
+}
+
+/// Updating when there is something newer, or its download where this copy cannot; stopping the download or restarting into
+/// it; what's new in it and in this version; a check now; going back to an earlier version; the automatic check in Settings.
+fn menu(e: nz.ui.Editor) -> Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> {
+    let s: view State = e.screens.updates
+    let out: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+    let work = restart_blocker(e)
+    let down = nz.ui.icons.CIRCLE_ARROW_DOWN
+    if s.install != .No {
+        if s.install is .Downloading { .. } { out.push(nz.ui.kit.item<nz.ui.Msg>("Stop downloading", me(.Stop))) } else {
+            let off: Option<str> = if work is .Some(w) { .Some("${wait_for(w)}.") } else { .None }
+            out.push(nz.ui.kit.item<nz.ui.Msg>(if work is .Some(w) { wait_for(w) } else { restart_label(e) }, me(.Restart), icon: .Some(nz.ui.icons.ROTATE_CW), off: off))
+        }
+        if s.back is .Some(_) && s.install is .Ready { out.push(nz.ui.kit.item<nz.ui.Msg>("Stay on Nuzky ${e.version}", me(.Stay))) }
+    } else if s.latest is .Some(v) { out.push(if s.can_install { nz.ui.kit.item<nz.ui.Msg>("Update to Nuzky $v", me(.Install), icon: .Some(down)) } else { nz.ui.kit.item<nz.ui.Msg>("Download Nuzky $v…", me(.ReleasePage { version: .None }), icon: .Some(down)) }) }
+    if s.latest is .Some(v) { if s.install != .No || s.can_install { out.push(nz.ui.kit.item<nz.ui.Msg>("What's new in Nuzky $v…", me(.ReleasePage { version: .None }))) } }
+    if !out.is_empty() { out.push(nz.ui.kit.line<nz.ui.Msg>()) }
+    let latest = s.latest ?? ""
+    let installing: Option<str> = match s.install {
+        .No => .None
+        .Downloading { .. } => .Some("${if s.back is .Some(v) { "Nuzky $v" } else { "The update" }} is downloading.")
+        _ => .Some("Nuzky ${s.back ?? latest} is ready to install.")
+    }
+    if nz.ui.whats_new.has_notes(e.version) { out.push(nz.ui.kit.item<nz.ui.Msg>("What's new in this version…", nz.ui.whats_new.me(.Open))) }
+    let busy: Option<str> = if s.checking != .No { .Some("Checking for updates…") } else { installing.clone() }
+    out.push(nz.ui.kit.item<nz.ui.Msg>("Check for updates", me(.Check { manual: true }), off: busy))
+    if !earlier_versions(e).is_empty() { out.push(nz.ui.kit.item<nz.ui.Msg>("Go back to an earlier version…", nz.ui.go_back.me(.Choose), off: installing)) }
+    out.push(nz.ui.kit.item<nz.ui.Msg>("Update settings…", .Do(.OpenSettings { pane: .Some(.General), target: .Some("auto-update") })))
+    out
+}
+
+fn restart_label(e: nz.ui.Editor) -> str { if e.screens.updates.back is .Some(_) { "Restart to go back" } else { "Restart to update" } }
+
+/// The version Update or Go back is about.
+fn target(e: nz.ui.Editor) -> Option<str> { if e.screens.updates.back is .Some(v) { .Some(v.clone()) } else { e.screens.updates.latest.clone() } }
+
+/// For a gallery or plugin made for a newer Nuzky, and Settings: the way to update while a newer version is out.
+pub fn update_button(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, h: f32 = 32.0, size: f32 = 13.0, side: f32 = 14.0, w: nz.ui.kit.Len = .Hug) {
+    let s: view State = e.screens.updates
+    let .Some(latest) = s.latest else { return }
+    if !e.updates.checks { return }
+    let look = nz.ui.kit.ButtonSpec { pill: true, h, size, side: .Some(side), w }
+    if s.back is .Some(v) { u.button("update-nuzky", "Update to Nuzky $latest", .Do(.Nothing), nz.ui.kit.ButtonSpec { off: .Some("Nuzky $v is on its way."), ..look }); return }
+    let way: Option<str> = .Some("The update is on its way.")
+    match s.install {
+        .Downloading { percent } => u.button("update-nuzky", "Downloading update…${if percent is .Some(p) { " $p%" } else { "" }}", .Do(.Nothing), nz.ui.kit.ButtonSpec { off: way, ..look })
+        .Installing => u.button("update-nuzky", "Installing update…", .Do(.Nothing), nz.ui.kit.ButtonSpec { off: way, ..look })
+        .No => u.button("update-nuzky", if s.can_install { "Update to Nuzky $latest" } else { "Download Nuzky $latest…" }, me(.Install), nz.ui.kit.ButtonSpec { look: .Primary, ..look })
+        _ => u.button("update-nuzky", "Restart to update", me(.Restart), nz.ui.kit.ButtonSpec { look: .Primary, ..look })
+    }
+}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.updates.checks && e.page is .Editor && target(e) is .Some(_) }
+
+/// In the editor's top bar, only while a newer version is out or Nuzky goes back to an earlier one: Update available, with the
+/// menu; while it downloads, the progress with Stop; then Restart to update, or why it waits. Below 1280 px the project's name
+/// needs the room, so they lose words.
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.updates
+    let to = target(e) ?? ""
+    let compact = u.size().0 < 1280.0
+    let small = nz.ui.kit.Type { size: 12.0, weight: .Medium }
+    let work = restart_blocker(e)
+    if s.install is .Downloading { .. } | .Installing {
+        let lay = nz.ui.kit.Lay { w: .Hug, h: .Px(34.0), radius: nz.ui.kit.ROUND, gap: 6.0, align: .Center, pad: nz.ui.kit.Edges { left: if compact { 10.0 } else { 12.0 }, right: 4.0 } }.top_bar()
+        u.row("update-progress", lay) { mut u =>
+            u.spinner(14.0)
+            if s.install is .Downloading { percent } {
+                let what = "Downloading ${s.back ?? "update"}"
+                if compact { u.says(what) } else { u.label(what, small) }
+                u.row("percent", w: .Px(34.0), justify: .End) { mut u => if percent is .Some(p) { u.label("$p%", size: 12.0, weight: .Medium, tabular: true, ink: nz.ui.kit.MUTED) } }
+                u.button("update-stop", "Stop", me(.Stop), pill: true, h: 24.0, size: 12.0, side: .Some(10.0), tip: if s.back is .Some(v) { "Stop downloading Nuzky $v" } else { "Stop downloading the update" })
+            } else { u.row("installing", w: .Hug, pad: nz.ui.kit.Edges { right: 8.0 }) { mut u => u.label("Installing ${s.back ?? "update"}…", small) } }
+        }
+        return
+    }
+    if s.install is .Ready | .Installed {
+        if work is .Some(w) {
+            u.row("update-waiting", nz.ui.kit.Lay { w: if compact { .Px(34.0) } else { .Hug }, h: .Px(34.0), radius: nz.ui.kit.ROUND, gap: 6.0, align: .Center, justify: .Center, pad: if compact { nz.ui.kit.Edges {} } else { nz.ui.kit.pad(14.0, 0.0) } }.top_bar()) { mut u =>
+                u.icon(nz.ui.icons.ROTATE_CW, size: 14.0, ink: nz.ui.kit.MUTED)
+                if compact { u.says(wait_for(w)) } else { u.label(wait_for(w), nz.ui.kit.Type { ink: nz.ui.kit.MUTED, ..small }) }
+            }
+            u.tip("Nuzky $to is ready. ${wait_for(w)}.")
+            return
+        }
+        let label = "${restart_label(e)} to Nuzky $to"
+        nz.ui.top.capsule(mut u, "update-button", label, 6.0, if compact { nz.ui.kit.pad(9.0, 0.0) } else { nz.ui.kit.pad(14.0, 0.0) }, nz.ui.kit.Hit<nz.ui.Msg> { tip: label.clone() }, false, me(.Restart)) { mut u =>
+            u.icon(nz.ui.icons.ROTATE_CW, size: if compact { 16.0 } else { 14.0 }, ink: nz.ui.kit.ACCENT)
+            if !compact { u.label(restart_label(e), small) }
+        }
+        return
+    }
+    let (x, y): (f32, f32) = if u.where_is("update-button") is .Some(at) { (at.x, at.y + at.h + 6.0) } else { (0.0, 0.0) }
+    u.button("update-button", if compact { "Update" } else { "Update available" }, me(.Menu { x, y, above: false }), look: .Accent, pill: true, h: 34.0, size: 12.0, side: .Some(if compact { 12.0 } else { 14.0 }), icon: .Some(nz.ui.icons.CIRCLE_ARROW_DOWN), icon_size: 14.0, icon_ink: .Some(nz.ui.kit.ACCENT), name: "Update available: Nuzky $to", tip: "Nuzky $to is available. You have ${e.version}.")
+    if u.has_menu("updates") { u.menu("Updates", menu(e)) }
+}

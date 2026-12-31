@@ -1,0 +1,95 @@
+namespace nz.serde_tests
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Kind { Plain, SLog3Cine, @nz.serde.Serde(rename: "9:16") Tall }
+
+@derive(nz.serde.Serde, Eq, Show)
+pub enum Curve { Linear, EaseIn, Curve(Vec<f32>) }
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(tag: "type")
+pub enum Lut {
+    None
+    File { id: str, strength: f32 = 0.5 }
+}
+impl std.Default for Lut { fn default() -> Self { Lut.None } }
+impl nz.serde.Skip for Lut { fn skip(x: Self) -> bool { x is .None } }
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Clip {
+    pub start_us: i64
+    @nz.serde.Serde(skip: true) pub locked: bool = false
+    @nz.serde.Serde(skip: true) pub radius: f32 = 0.25
+    @nz.serde.Serde(skip: true, default: true) pub lut: Lut
+    pub kind: Kind
+    pub note: Option<str>
+    @nz.serde.Serde(skip: true) pub part: Option<i64>
+    @nz.serde.Serde(skip: true, present: true) pub font: Option<Option<str>>
+    @nz.serde.Serde(skip: true, default: true) pub words: Vec<str>
+    pub ease: Curve
+}
+
+test "fields are left out, renamed, defaulted and told from null as serde does" {
+    let text = "{\"startUs\":5,\"kind\":\"sLog3Cine\",\"note\":null,\"ease\":{\"curve\":[0.1,1.0,0.25,-0.6]}}"
+    let clip = std.json.decode<Clip>(text)?
+    assert std.json.encode(clip) == text
+    assert clip.font == .None && clip.radius == 0.25
+    let more = "{\"startUs\":5,\"locked\":true,\"radius\":0.3,\"lut\":{\"type\":\"file\",\"id\":\"a\",\"strength\":0.5},\"kind\":\"9:16\",\"note\":\"n\",\"part\":4,\"font\":null,\"words\":[\"a\"],\"ease\":\"easeIn\"}"
+    let full = std.json.decode<Clip>(more)?
+    assert full.font == .Some(.None)
+    assert std.json.encode(full) == more
+}
+
+test "a value keeps serde's numbers, order and last of a repeated key" {
+    let text = "{\"b\":1.50,\"a\":[1e3,-2,12345678901234567890123,0.1234567890123456789,-0],\"b\":{\"é\":\"\\u00e9\\n\"}}"
+    let value = nz.serde.parse(text)?
+    std.test.assert_eq("value", std.json.encode(value), "{\"a\":[1000.0,-2,1.2345678901234568e+22,0.12345678901234568,-0.0],\"b\":{\"é\":\"é\\n\"}}")
+}
+
+test "a value changes in place by its path" {
+    let value = nz.serde.parse("{\"a\":[{\"b\":1},2]}")?
+    let path: Vec<nz.serde.Step> = [nz.serde.Step.Key("a"), nz.serde.Step.Item(0), nz.serde.Step.Key("b")]
+    assert value.edit_at(path) { mut b => { b = nz.serde.Value.from_f64(2.5) } }
+    assert !(value.edit("c") { mut c => { c = nz.serde.Value.Null } })
+    assert !value.put([nz.serde.Step.Item(0)], nz.serde.Value.Null)
+    std.test.assert_eq("value", std.json.encode(value), "{\"a\":[{\"b\":2.5},2]}")
+}
+
+test "damaged JSON says what serde_json says" {
+    let cases: Vec<(str, str)> = [
+        ("", "EOF while parsing a value at line 1 column 0"),
+        ("{\"a\":1,\n\"b\"", "EOF while parsing an object at line 2 column 3"),
+        ("[1,]", "trailing comma at line 1 column 4"),
+        ("{\"a\":1} x", "trailing characters at line 1 column 9"),
+        ("[\"\\ud800\"]", "unexpected end of hex escape at line 1 column 9"),
+    ]
+    for case in cases { std.test.assert_eq("error", nz.serde.syntax_error(case.0) ?? "", case.1) }
+    assert nz.serde.syntax_error("{\"a\":[1,-2.5e3,\"é\\n\",null,true]}") is .None
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub struct Span { pub start_us: i64, pub end_us: i64, pub loud: bool = false }
+
+test "a struct is read from a list of its fields as serde reads it" {
+    assert std.json.decode<Span>("[1, 2]")? == Span { start_us: 1, end_us: 2 }
+    assert std.json.decode<Vec<Span>>("[[1,2,true],{\"startUs\":3,\"endUs\":4}]")? == [Span { start_us: 1, end_us: 2, loud: true }, Span { start_us: 3, end_us: 4 }]
+    for (text, why) in [("[1]", "invalid length 1, expected struct Span with 3 elements"), ("[1,2,true,4]", "invalid length 4, expected fewer elements in array")] {
+        let .Err(bad) = try std.json.decode<Span>(text) else { fail std.Malformed { at: 0 } }
+        std.test.assert_eq("error", nz.serde.message(bad, text), why)
+    }
+}
+
+@derive(nz.serde.Serde, Eq, Show) enum Shape { Heart, Star }
+
+test "an unknown variant is told with the place where its name ends" {
+    let cases: [(str, str); 4] = [
+        ("[\"heart\",\"blob\"]", "unknown variant `blob`, expected `heart` or `star` at line 1 column 15"),
+        ("[\"heart\",\n{\"blob\":1}]", "unknown variant `blob`, expected `heart` or `star` at line 2 column 7"),
+        ("[3]", "expected value at line 1 column 2"),
+        ("[[1]]", "expected value at line 1 column 2"),
+    ]
+    for case in cases {
+        let read = try std.json.decode<Vec<Shape>>(case.0)
+        std.test.assert_eq(case.0, if read is .Err(bad) { nz.serde.explained(bad, std.bytes.of_str(case.0)) } else { "" }, case.1)
+    }
+}

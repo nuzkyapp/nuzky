@@ -1,0 +1,167 @@
+/// Pictures of media files for the app: thumbnails, filmstrips and what an agent is shown.
+namespace nz.app.thumbs
+
+/// What decoding one picture takes.
+pub bundle Decoding = { nz.engine.media.Reading, std.sys.Clock }
+
+priv const THUMB_HEIGHT: f32 = 120.0
+priv const STRIP_HEIGHT: u32 = 90
+priv const MAX_SPRITE_PIXELS: u64 = 4_000_000
+/// Raised when a filmstrip is drawn another way, so those kept from before are drawn again.
+priv const STRIP_VERSION: str = "v1"
+/// Frames this far apart are looked up one by one; closer ones are decoded on to.
+priv const SEEK_FROM_US: i64 = 2_000_000
+
+/// The width and height of a strip's frames and how many it has.
+@derive(Copy) priv struct StripSize { width: u32, height: u32, count: u32 }
+
+/// Filmstrip for timeline clips: one horizontal sprite of evenly spaced frames.
+@derive(nz.serde.Serde, Eq, Show) pub struct Filmstrip {
+    /// PNG or JPEG data URL of `count` frames side by side.
+    pub url: str
+    pub frame_width: u32
+    pub frame_height: u32
+    /// Source time between consecutive frames.
+    pub interval_us: i64
+    pub count: u32
+}
+
+/// The RGBA picture as a PNG data URL.
+fn png_url(rgba: [u8], width: u32, height: u32) -> str fails { nz.engine.Error } {
+    let png = nz.engine.enhance.png(rgba, width, height)?
+    data_url("png", png)
+}
+
+fn data_url(kind: str, bytes: [u8]) -> str { "data:image/$kind;base64,${std.enc.base64_str(bytes, .Standard)}" }
+
+/// A PNG of the asset's picture as the media panel and the timeline show it.
+pub fn thumbnail(cache: str, asset: nz.model.Asset) -> Option<str> needs { Decoding } fails { nz.engine.Error } { picture(cache, asset, THUMB_HEIGHT)? }
+
+/// A PNG of the asset's picture `height` pixels high, from a tenth of the way in for a video.
+pub fn picture(cache: str, asset: nz.model.Asset, height: f32) -> Option<str> needs { Decoding } fails { nz.engine.Error } {
+    let .Some((rgba, w, h)) = frame(cache, asset, height, std.u32.MAX)? else { return .None }
+    .Some(png_url(rgba, w, h)?)
+}
+
+/// The asset's picture as RGBA, `height` pixels high but no side over `max_side`, turned the way it is shown; none for a file
+/// without one.
+pub fn frame(cache: str, asset: nz.model.Asset, height: f32, max_side: u32) -> Option<(Vec<u8>, u32, u32)> needs { Decoding } fails { nz.engine.Error } {
+    if asset.kind is .Audio || asset.width == 0 { return .None }
+    let decoder = nz.engine.proxy.open_decoder(cache, asset.path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let (from_, length) = if asset.part is .Some(p) { (p.start_us, p.end_us - p.start_us) } else { (0i64, asset.duration_us) }
+    let target = if asset.kind is .Image { 0i64 } else { from_ + std.num.min(length / 10, 1_000_000) }
+    decoder.seek(target)?
+    let picked: Option<nz.engine.media.Picture> = .None
+    defer nz.engine.media.drop_picture(move picked)
+    loop {
+        let next = decoder.next_frame()?
+        let last = if next is .Some(picture) { picture.t_us >= target } else { true }
+        if next is .None {
+            nz.engine.media.drop_picture(move next)
+        } else {
+            nz.engine.media.drop_picture(move std.mem.replace(mut picked, move next))
+        }
+        if last { break }
+        continue()
+    }
+    let display = (asset.width.to_f32() * height / asset.height.to_f32(), height)
+    let (w, h) = nz.engine.media.decode_size(decoder.source_size(), asset.rotation, display, max_side)
+    if picked is .Some(picture) {
+        let shown = decoder.convert(picture, w, h)?
+        .Some(nz.engine.media.orient(shown.image.data, shown.image.width, shown.image.height, asset))
+    } else {
+        .None
+    }
+}
+
+/// The video's filmstrip from its start, or none for a file without a picture. It is kept in the cache, so opening the project
+/// again decodes nothing for it.
+pub fn filmstrip(cache: str, asset: nz.model.Asset) -> Option<Filmstrip> needs { Decoding, std.sys.Random } fails { nz.engine.Error } {
+    if asset.kind is .Audio || asset.width == 0 || asset.height == 0 { return .None }
+    let size = strip_size(asset)?
+    let interval_us = std.num.max(asset.duration_us / size.count.to_i64(), 500_000)
+    let kept = strip_path(cache, asset, size, interval_us)
+    if read_strip(kept) is .Some(strip) { return .Some(strip.clone()) }
+    let strip = strip(cache, asset, 0, interval_us, size)?
+    if kept == strip_path(cache, asset, size, interval_us) {
+        if (try keep_strip(kept, strip)) is .Err(e) { std.Log.warn("Cannot keep a filmstrip: ${e.full()}") }
+    }
+    .Some(strip)
+}
+
+priv fn read_strip(path: str) -> Option<Filmstrip> needs { std.sys.Fs } {
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    match nz.session.decoded<Filmstrip>(bytes?) { .Ok(strip) => .Some(strip), .Err(_) => .None }
+}
+
+/// Where the filmstrip of `asset` is kept: by the file's revision, as clearing the cache goes by it
+/// (`nz.app.storage.kept`), and by how the strip is drawn.
+priv fn strip_path(cache: str, asset: nz.model.Asset, size: StripSize, interval_us: i64) -> str needs { std.sys.Fs } {
+    let drawn = "$STRIP_VERSION-${size.width}x${size.height}x${size.count}-$interval_us-${asset.rotation}${if asset.mirror { "m" } else { "" }}"
+    nz.engine.files.join(nz.engine.files.join(cache, "strips"), "${nz.engine.media.file_key(asset.path)}.$drawn.json")
+}
+
+priv fn keep_strip(path: str, strip: Filmstrip) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    if nz.session.files.folder(path) is .Some(dir) { std.sys.Fs.make_dir_all(dir) catch { e => fail nz.engine.Error.from_io(e) } }
+    nz.engine.replace.write_whole(path, std.json.encode(strip))?
+}
+
+/// `count` frames of a video `interval_us` apart from `from_us`, for a strip that shows only a stretch of it.
+pub fn filmstrip_of(cache: str, asset: nz.model.Asset, from_us: i64, interval_us: i64, count: u32) -> Filmstrip needs { Decoding } fails { nz.engine.Error } {
+    let size = strip_size(asset)?
+    size.count = std.num.clamp(count, 1, std.num.max(size.count, 1))
+    strip(cache, asset, std.num.max(from_us, 0), std.num.max(interval_us, 1), size)?
+}
+
+priv fn strip(cache: str, asset: nz.model.Asset, from_us: i64, interval_us: i64, size: StripSize) -> Filmstrip needs { Decoding } fails { nz.engine.Error } {
+    let width = size.width * size.count
+    let sprite = Vec.filled<u8>(width.to_u64() * size.height.to_u64() * 4, 0)
+    let across = if asset.rotation % 180 == 90 { (size.height, size.width) } else { (size.width, size.height) }
+    let decoder = nz.engine.proxy.open_decoder(cache, asset.path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let covering: Option<nz.engine.media.Picture> = .None
+    defer nz.engine.media.drop_picture(move covering)
+    let next: Option<nz.engine.media.Picture> = .None
+    defer nz.engine.media.drop_picture(move next)
+    let last = std.num.max(asset.duration_us - 1, 0)
+    for i in 0..size.count {
+        let target = std.num.min(std.i64.saturating_add(from_us, std.i64.saturating_mul(i.to_i64(), interval_us)), last)
+        if i == 0 || interval_us >= SEEK_FROM_US {
+            decoder.seek(target)?
+            nz.engine.media.drop_picture(std.mem.take(mut covering))
+            nz.engine.media.drop_picture(std.mem.take(mut next))
+        }
+        let (before, after) = (std.mem.take(mut covering), std.mem.take(mut next))
+        let (shown, then) = decoder.frame_covering(target, move before, move after)?
+        nz.engine.media.drop_picture(std.mem.replace(mut covering, move shown))
+        nz.engine.media.drop_picture(std.mem.replace(mut next, move then))
+        let drawn = if covering is .Some(p) {
+            decoder.convert(p, across.0, across.1)?
+        } else if next is .Some(p) {
+            decoder.convert(p, across.0, across.1)?
+        } else {
+            fail nz.engine.Error.new("No filmstrip frame at $target us in ${asset.path}")
+        }
+        let (upright, _, _) = nz.engine.media.orient(drawn.image.data, across.0, across.1, asset)
+        put(mut sprite, upright, size, i)
+    }
+    Filmstrip { url: png_url(sprite, width, size.height)?, frame_width: size.width, frame_height: size.height, interval_us, count: size.count }
+}
+
+priv fn put(mut sprite: Vec<u8>, frame: [u8], size: StripSize, at: u32) {
+    let row = size.width.to_u64() * 4
+    let whole = row * size.count.to_u64()
+    for y in 0..size.height.to_u64() {
+        let from_ = y * whole + at.to_u64() * row
+        let _ = std.slice.copy_from(mut sprite.slice_mut(from_, from_ + row), frame[y * row..(y + 1) * row])
+    }
+}
+
+priv fn strip_size(asset: nz.model.Asset) -> StripSize fails { nz.engine.Error } {
+    let width = std.num.max((asset.width.to_f64() * STRIP_HEIGHT.to_f64() / asset.height.to_f64()).round(), 2.0).to_u64()
+    if width > MAX_SPRITE_PIXELS / STRIP_HEIGHT.to_u64() { fail nz.engine.Error.new("This aspect ratio is too wide for a filmstrip") }
+    let count = if asset.kind is .Image { 1u64 } else { std.num.clamp(asset.duration_us / 500_000, 1, 40).to_u64() }
+    let most = MAX_SPRITE_PIXELS / (width * STRIP_HEIGHT.to_u64())
+    StripSize { width: width.to_u32(), height: STRIP_HEIGHT, count: std.num.min(count, most).to_u32() }
+}

@@ -1,0 +1,18 @@
+namespace nz.app.split
+
+/// The clip is cut while its file is being split, and another clip of the file, not asked for, stays whole.
+test "a clip cut meanwhile is split piece by piece" {
+    provide { std.sys.Random.Live, nz.session.RandomIds, nz.model.edit.Drawing.None } {
+        let before = nz.model.Project.new("cut")
+        let asset = std.json.decode<nz.model.Asset>("{\"id\":\"v\",\"name\":\"v\",\"path\":\"/tmp/v.mp4\",\"kind\":\"video\",\"durationUs\":4000000,\"width\":1080,\"height\":1920,\"fps\":30.0,\"hasAudio\":true}")?
+        let _ = before.apply(.AddAssets { assets: [asset] })?
+        for _ in 0..2 { let _ = before.apply(.AddClip { asset_id: "v", start_us: .None, track_id: .None })? }
+        let asked: Vec<str> = [before.tracks[0].clips[0].id.clone()]
+        let now = before.clone()
+        let _ = now.apply(.SplitClip { clip_id: asked[0].clone(), at_us: 1_000_000 })?
+        let pieces: Vec<str> = [now.tracks[0].clips[0].id.clone(), now.tracks[0].clips[1].id.clone()]
+        assert to_split(before, asked, now) == pieces
+        let _ = now.apply(.DeleteClips { clip_ids: pieces })?
+        assert to_split(before, asked, now).is_empty()
+    }
+}

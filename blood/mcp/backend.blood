@@ -1,0 +1,469 @@
+/// The project a client's tools work on, with what this client may do and what it has begun.
+namespace nz.mcp
+
+@derive(Copy, Eq, Show)
+pub enum Access { ReadOnly, Write }
+
+pub struct Client {
+    pub id: str
+    pub access: Access
+}
+
+/// What a client's calls leave for later ones. A tool that keeps something adds a field with its start here.
+struct Held {
+    /// The edits of the last batch that was refused, so its `fix` need not send them again.
+    rejected: Option<nz.serde.Value> = .None
+    /// The edits of the transcript planned for the requests of a run, so a retry applies what was planned then.
+    planned: Vec<nz.mcp.PlannedEdit> = []
+    /// Why this agent cannot have a speech model: the user said not now, stopped the download or it failed.
+    model_refused: Option<str> = .None
+    /// Why this agent cannot have the other models, by what they are for.
+    refused: Vec<(nz.mcp.vision_models.Sort, str)> = []
+    /// The jobs that find the person only in the frames a picture shows.
+    glances: Vec<nz.mcp.mattes.Glance> = []
+    /// An export of this client is being written; the next one waits for it.
+    exporting: bool = false
+    /// The run whose wide footage could not be made to fill a tall frame, so its next batches do not wait for it again.
+    unfilled: Option<str> = .None
+    /// The edits a job found that make wide footage fill the frame, for the call that waits for it.
+    filling: Option<Vec<nz.model.edit.EditCmd>> = .None
+    /// What calls that bring media into the open run prepared.
+    prepared: Vec<Prepared> = []
+}
+
+/// `share` gives another handle, as for a thread; each is released.
+pub struct Backend {
+    pub host: nz.session.host.Host
+    client: Client
+    /// The runs this client began. A call that changes something holds them until it is done, so its changes come one by one.
+    runs: std.sync.Shared<std.sync.Mutex<Set<str>>>
+    closed: std.sync.Shared<std.sync.Atomic<bool>>
+    project_dir: str
+    project_path: str
+    held: std.sync.Shared<std.sync.Mutex<Held>>
+    kept: std.sync.Shared<std.sync.Mutex<nz.mcp.panel.Kept>>
+    alone: std.sync.Shared<std.sync.Mutex<nz.mcp.alone.Alone>>
+    /// How long a job this client's tool starts, or the sound it prepares, is waited for before the tool answers: the panel's
+    /// own agents, which have a Stop of their own; an MCP client gets the job at once, to cancel it if it wants, but the sound
+    /// a tool needs is waited for up to 10 s for it too.
+    answer_within: Option<std.time.Duration>
+    /// How long `job` waits for the panel's own agents whose tools may take that long.
+    wait_within: Option<std.time.Duration>
+    /// How wide the frames that come with a finished export are; inspect_frames' own width without it.
+    frame_width: Option<u32>
+    /// The line of the copies' heavy work, for one call, which `answer` gives back what a bug left of it.
+    turns: Option<nz.session.turns.Turns>
+}
+
+/// What a wait for an export lasts for the panel's agent that did not say how long it lets a tool take.
+priv const WHOLE_CALL: std.time.Duration = std.time.Duration { ns: 50_000_000_000 }
+
+/// The tools that write one timeline to a file and leave the project alone.
+priv const EXPORTS: [str; 3] = ["export_video", "export_timeline", "export_thumbnail"]
+/// The tools that work on a timeline that is not open when `timeline` names it.
+priv const LOOKS: [str; 6] = ["get_state", "get_transcript", "get_cuts", "get_chapters", "inspect_frames", "inspect_thumbnail"]
+
+fn takes_timeline(name: str) -> bool { nz.mcp.rules.is_in(LOOKS, name) || nz.mcp.rules.is_in(EXPORTS, name) }
+
+fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+pub fn Backend.open(project: str, allow_write: bool, cache: str) -> Backend needs { Host } fails { nz.model.Error } {
+    let mode: nz.session.Mode = if allow_write { .Write } else { .ReadOnly }
+    let session = match move try nz.session.ProjectSession.open(project, mode, .None) {
+        .Ok(session) => move session
+        .Err(why) => {
+            if why.message.starts_with("NEWER_PROJECT:") {
+                fail failed("${why.message} Without --allow-write it opens to read; in the Nuzky app the user can look at it or edit a copy.")
+            }
+            fail move why
+        }
+    }
+    let host = nz.session.host.Host.new(move session, cache)?
+    Backend.shared(move host, project, Client { id: nz.model.edit.Ids.new_id(), access: if allow_write { .Write } else { .ReadOnly } })?
+}
+
+pub fn Backend.shared(move host: nz.session.host.Host, project: str, move client: Client) -> Backend needs { Host } fails { nz.model.Error } {
+    match try places(host.cache_dir, project) {
+        .Ok(at) => Backend {
+            host: move host,
+            client,
+            runs: std.sync.Shared.new_mutex(Set.new<str>()),
+            closed: std.sync.Shared.new_atomic(false),
+            project_dir: at.0.clone(),
+            project_path: at.1.clone(),
+            held: std.sync.Shared.new_mutex(Held {}),
+            kept: std.sync.Shared.new_mutex(nz.mcp.panel.Kept {}),
+            alone: std.sync.Shared.new_mutex(nz.mcp.alone.Alone.new()),
+            answer_within: .None,
+            wait_within: .None,
+            frame_width: .None,
+            turns: .None,
+        }
+        .Err(why) => {
+            nz.session.host.Host.release(move host)
+            fail why.clone()
+        }
+    }
+}
+
+/// The project's folder and its real path. Makes the folder for the cache.
+priv fn places(cache: str, project: str) -> (str, str) needs { std.sys.Fs, nz.sys.Machine } fails { nz.model.Error } {
+    let path = nz.sys.Machine.real_path(project) catch { e => fail io(e).context("PROJECT_MISSING: resolving project") }
+    let .Some(dir) = parent(path) else { fail failed("INVALID_PROJECT: no directory") }
+    std.sys.Fs.make_dir_all(cache) catch { e => fail io(e).context("CACHE_UNAVAILABLE: creating media cache") }
+    (dir, path)
+}
+
+pub fn Backend.share(b: Backend) -> Backend {
+    Backend {
+        host: b.host.share(),
+        client: Client { id: b.client.id.clone(), access: b.client.access },
+        runs: b.runs.share(),
+        closed: b.closed.share(),
+        project_dir: b.project_dir.clone(),
+        project_path: b.project_path.clone(),
+        held: b.held.share(),
+        kept: b.kept.share(),
+        alone: b.alone.share(),
+        answer_within: b.answer_within,
+        wait_within: b.wait_within,
+        frame_width: b.frame_width,
+        turns: if b.turns is .Some(line) { .Some(line.share()) } else { .None },
+    }
+}
+
+pub fn Backend.release(move b: Backend) needs { nz.session.Editing } {
+    let Backend { host, runs, closed, held, kept, alone, turns, .. } = move b
+    if move turns is .Some(line) { nz.session.turns.Turns.release(move line) }
+    nz.session.host.Host.release(move host)
+    std.sync.Shared.release_mutex(move runs)
+    std.sync.Shared.release_atomic(move closed)
+    std.sync.Shared.release_mutex(move held)
+    std.sync.Shared.release_mutex(move kept)
+    std.sync.Shared.release_mutex(move alone)
+}
+
+/// Refuses calls from now on and stops the client's jobs.
+pub fn Backend.close(b: Backend) {
+    b.closed.with({ closed => closed.store(true, .Release) })
+    b.host.jobs.cancel_owner(b.client.id)
+}
+
+fn Backend.is_closed(b: Backend) -> bool { b.closed.with({ closed => closed.load(.Acquire) }) }
+
+pub fn Backend.disconnect(b: Backend) needs { Host } fails { nz.model.Error } {
+    b.close()
+    b.runs.with_mutex({ mut runs =>
+        let state = b.host.session.state()?
+        if state.open_run is .Some(run) && runs.contains(run.run_id) { b.keep_at_the_end(run.run_id)? }
+    })
+}
+
+/// Waits up to 20 s for a job one of this client's tools starts, so it answers with the job done when it finished by then:
+/// for the panel's own agents, which spend a request of the whole conversation on every wait.
+pub fn Backend.answering_jobs(move b: Backend) -> Backend {
+    b.answer_within = .Some(std.time.seconds(20))
+    b
+}
+
+pub fn Backend.call(b: Backend, name: str, move arguments: nz.serde.Value) -> ToolResult needs { Host } fails { nz.model.Error } {
+    let started = std.sys.Clock.now()
+    let alone = b.call_alone(name, arguments)?
+    let result = b.answered(name, if alone is .Some(done) { done.clone() } else { b.call_inner(name, arguments)? }, started)
+    if result.structured is .Some(answer) {
+        let pages = b.exported_frames(name, answer)
+        let spared = answer.clone()
+        nz.mcp.compact.spare(mut spared)
+        result = nz.mcp.exported_frames.beside(spared, pages, "")
+    }
+    nz.mcp.limits.tool_result(result)
+}
+
+priv struct Call { backend: Backend, name: str, arguments: nz.serde.Value, memories: Memories }
+
+/// The call as a client gets it: a failure, or a bug, is the tool's error result.
+pub fn Backend.answer(b: Backend, name: str, move arguments: nz.serde.Value) -> ToolResult needs { Host } {
+    let turns: Option<nz.session.turns.Turns> = if move b.host.jobs.turns() is .Some(line) { .Some(nz.session.turns.Turns.counted(move line)) } else { .None }
+    let backend = b.share()
+    if turns is .Some(line) {
+        let none = std.mem.replace(mut backend.turns, .Some(line.share()))
+        if move none is .Some(other) { nz.session.turns.Turns.release(move other) }
+    }
+    let call = Call { backend: move backend, name: name.clone(), arguments, memories: Memories.take() }
+    let answered = nz.sys.traps.caught<Call, ToolResult>("nuzky-tool", move call, { move w => w.answer({ move c => called(move c) }) })
+    if move turns is .Some(line) {
+        if answered.is_err() { line.give_back() }
+        nz.session.turns.Turns.release(move line)
+    }
+    match answered {
+        .Ok(result) => result.clone()
+        .Err(_) => {
+            b.host.session.lost_a_handle()
+            b.tool_error("TOOL_FAILED: worker panicked")
+        }
+    }
+}
+
+priv fn called(move c: Call) -> ToolResult needs { Around } {
+    let Call { backend, name, arguments, memories } = move c
+    let Memories { session, agent, engine, graphics, vision, mcp, fonts } = move memories
+    provide {
+        nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Over(move vision), Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
+    } {
+        nz.sys.traps.meet_a_bug("tool")
+        let result = match try backend.call(name, arguments) {
+            .Ok(result) => result.clone()
+            .Err(why) => backend.tool_error(why.full())
+        }
+        Backend.release(move backend)
+        result
+    }
+}
+
+/// A job a tool starts is waited for here up to `answer_within`, so a job that finishes by then comes back done with its
+/// result, as `job` gives it, and the agent spends no request of its own on waiting; a longer one comes back as it runs then.
+/// An export, which comes last and leaves nothing to do meanwhile, is waited for as long as `job` waits, counted from the
+/// start of the `call`, and as there a message of the user ends the wait. Not recognition, which takes minutes and shows its
+/// progress, nor a plugin, which waits 10 s itself.
+priv fn Backend.answered(b: Backend, name: str, move result: ToolResult, call: u64) -> ToolResult needs { Host } {
+    let .Some(within) = b.answer_within else { return result }
+    if result.structured is .None || name is "job" | "transcribe" | "run_plugin" { return result }
+    let answer = result.structured.clone() ?? nz.serde.Value.Null
+    let whole = name == "rough_cut"
+    let started = if whole { nz.mcp.json.copy(answer, "export") } else { answer.clone() }
+    if !nz.mcp.json.says(started, "status", "running") { return result }
+    let id = if started.text("job_id") is .Some(id) { id.to_owned() } else { return result }
+    let turn: Option<nz.session.turns.Turn> = .None
+    let waited = b.closed.with({ closed =>
+        if whole || name == "export_video" {
+            let most = (b.wait_within ?? if whole { WHOLE_CALL } else { within }).ns
+            let left = std.time.Duration { ns: std.num.max(most - (std.sys.Clock.now() - call).to_i64(), 0) }
+            let waited = try b.host.jobs.wait_or_message(mut turn, b.client.id, id, left, closed)
+            b.stay_open()
+            waited
+        } else {
+            try b.host.jobs.wait_for(mut turn, b.client.id, id, within, closed)
+        }
+    })
+    if move turn is .Some(held) { nz.session.turns.Turn.release(move held) }
+    let .Ok(job) = waited else { return result }
+    let done = job.clone()
+    if started is .Object(m) {
+        for i in 0..m.len() { if done.get(m.keys[i]) is .None { nz.mcp.json.set(mut done, m.keys[i], m.values[i].clone()) } }
+    }
+    nz.mcp.compact.numbers(mut done)
+    if !whole { return ToolResult.data(done) }
+    let all = answer.clone()
+    nz.mcp.json.set(mut all, "export", done)
+    ToolResult.data(all)
+}
+
+/// A run stays open for five minutes without calls, counted from the end of a long wait.
+fn Backend.stay_open(b: Backend) needs { Host } {
+    let runs = b.runs_now()
+    if (try b.host.session.touch_run(.None, { run => runs.contains(run) })) is .Err(why) {
+        std.Log.warn("Keeping the run open after a wait: ${why.full()}")
+    }
+}
+
+fn Backend.runs_now(b: Backend) -> Set<str> { b.runs.with_mutex({ mut runs => runs.clone() }) }
+
+fn Backend.call_inner(b: Backend, name: str, arguments: nz.serde.Value) -> ToolResult needs { Host } fails { nz.model.Error } {
+    if name == "get_guide" { return nz.mcp.tools.get_guide.run(nz.mcp.params.read<nz.mcp.params.GetGuide>(arguments)?)? }
+    let turn: Option<nz.session.turns.Turn> = b.turn_for(name)?
+    let rules = nz.mcp.rules.find(name)
+    let reads = if rules is .Some(rules) { rules.reads_with(arguments) } else { false }
+    let done = if reads {
+        let runs = b.runs_now()
+        try b.work(name, arguments, true, mut runs, mut turn)
+    } else {
+        b.runs.with_mutex({ mut runs => try b.work(name, arguments, false, mut runs, mut turn) })
+    }
+    if move turn is .Some(held) { nz.session.turns.Turn.release(move held) }
+    done?
+}
+
+priv fn Backend.line(b: Backend) -> Option<nz.session.turns.Turns> { if b.turns is .Some(line) { .Some(line.share()) } else { b.host.jobs.turns() } }
+
+/// On a copy of the project, a tool that renders or decodes while the agent waits first waits for its turn.
+priv fn Backend.turn_for(b: Backend, name: str) -> Option<nz.session.turns.Turn> needs { std.sys.Clock } fails { nz.model.Error } {
+    let .Some(turns) = b.line() else { return .None }
+    defer nz.session.turns.Turns.release(move turns)
+    if nz.mcp.rules.is_in(nz.mcp.rules.NOT_ON_A_COPY, name) {
+        fail failed("NOT_ON_A_COPY: you work on your own copy of the project, so $name is not for you; Nuzky puts your work together with the others' and the user exports it")
+    }
+    if !nz.mcp.rules.is_in(nz.mcp.rules.HEAVY, name) { return .None }
+    let turn = turns.take({ => b.is_closed() })
+    match move turn {
+        .Some(turn) => .Some(move turn)
+        .None => fail failed("CLIENT_CLOSED: client disconnected")
+    }
+}
+
+/// `runs` are this client's: those the call holds, or for one that only reads those there are now.
+priv fn Backend.work(
+    b: Backend,
+    name: str,
+    asked: nz.serde.Value,
+    reads: bool,
+    mut runs: Set<str>,
+    mut turn: Option<nz.session.turns.Turn>,
+) -> ToolResult needs { Host } fails { nz.model.Error } {
+    let arguments = asked.clone()
+    if b.is_closed() { fail failed("CLIENT_CLOSED: client disconnected") }
+    b.host.session.touch_run(.Some(name.clone()), { run => runs.contains(run) })?
+    let state = b.host.session.state()?
+    if b.leave_run(name, arguments, mut state)? is .Some(answer) {
+        let left = answer.clone()
+        nz.mcp.json.set(mut left, "revision", nz.mcp.json.count(state.stamp.revision))
+        return ToolResult.data(left)
+    }
+    if reads { runs = b.runs_now() } else { b.enter_run(name, mut arguments, mut state, mut runs)? }
+    if nz.mcp.rules.find(name) is .Some(rules) && rules.run_job {
+        let foreign = if state.open_run is .Some(run) { !runs.contains(run.run_id) } else { false }
+        if foreign { state.open_run = .None }
+    }
+    if !reads && b.client.access is .ReadOnly { fail failed("READ_ONLY: this client cannot mutate") }
+    if arguments.text("run_id") is .Some(run) { b.check_run(name, run.to_owned(), arguments, runs)? }
+    if b.client.access is .ReadOnly { state.read_only = true }
+    let open = state.project.open_timeline().0
+    look_at_timeline(name, mut arguments, mut state)?
+    if b.pictures(name, arguments, state, mut turn)? is .Some(pictures) {
+        return if nz.mcp.json.has(arguments, "export_job_id") { pictures.clone() } else { with_timeline(pictures, state.project) }
+    }
+    let value = b.dispatch(name, arguments, state, mut turn)?
+    if name == "begin_run" && value.text("run_id") is .Some(id) { let _ = runs.insert(id.to_owned()) }
+    if !(value is .Object(_)) { fail failed("Tool produced a non-object result") }
+    if value.get("revision") is .None { nz.mcp.json.set(mut value, "revision", nz.mcp.json.count(state.stamp.revision)) }
+    let after: Option<nz.session.SessionState> = if reads || nz.mcp.rules.is_in(EXPORTS, name) { .None } else { .Some(b.host.session.state()?) }
+    if b.timeline_of(name, value, state, after) is .Some(timeline) { nz.mcp.json.set(mut value, "timeline", timeline.clone()) }
+    let _ = value.edit("timelines", { mut listed =>
+        let _ = listed.edit_list({ mut listed =>
+            for one in mut listed {
+                let shown = nz.mcp.json.says(one, "id", open)
+                nz.mcp.json.set(mut one, "open", nz.mcp.json.flag(shown))
+            }
+        })
+    })
+    if name is "undo_run" | "undo_to" && after is .Some(after) && after.shown is .Some(shown) && shown != std.Default.default<nz.model.timelines.Shown>() {
+        nz.mcp.json.set(mut value, "timelines_changed", nz.mcp.json.object([
+            ("opened", nz.mcp.json.of(shown.opened)),
+            ("also", nz.mcp.json.of(shown.also)),
+            ("removed", nz.mcp.json.of(shown.gone)),
+        ]))
+    }
+    nz.mcp.compact.numbers(mut value)
+    ToolResult.data(value)
+}
+
+/// The run a call names has to be this client's and open. A batch that comes after its run ended is kept too, so a new run
+/// takes it without its edits sent again.
+priv fn Backend.check_run(b: Backend, name: str, run: str, arguments: nz.serde.Value, runs: Set<str>) needs { Host } fails { nz.model.Error } {
+    let late = name == "apply_edits" && nz.mcp.json.has(arguments, "edits")
+    if late {
+        let edits = nz.mcp.json.copy(arguments, "edits")
+        b.held.with_mutex({ mut held => { held.rejected = .Some(edits.clone()) } })
+    }
+    let open: Result<(), nz.model.Error> = if !runs.contains(run) {
+        .Err(failed("INVALID_RUN: run belongs to another client"))
+    } else if name != "undo_run" {
+        try b.host.session.check_run(run)
+    } else {
+        .Ok(())
+    }
+    if open is .Err(why) {
+        if late { fail failed("${why.full()}. The batch is kept: begin_run, then apply_edits with the new run_id and fix {}") }
+        fail why.clone()
+    }
+}
+
+/// The timeline a call looked at or wrote to a file, or the one open now after anything else, once there is more than one to
+/// mean. A job itself says which it was started on.
+priv fn Backend.timeline_of(
+    b: Backend,
+    name: str,
+    value: nz.serde.Value,
+    state: nz.session.SessionState,
+    after: Option<nz.session.SessionState>,
+) -> Option<nz.serde.Value> {
+    if name == "job" && nz.mcp.json.says(value, "status", "running") { return .None }
+    if value.text("job_id") is .Some(id) && nz.mcp.json.says(value, "status", "running") {
+        let timeline = timeline_meant(state.project)
+        b.host.jobs.started_on(id, timeline)
+        return timeline
+    }
+    if name == "job" { return .None }
+    if after is .Some(later) { timeline_meant(later.project) } else { timeline_meant(state.project) }
+}
+
+/// The timeline an answer about `project` is about, once there is more than one to mean.
+fn timeline_meant(project: nz.model.Project) -> Option<nz.serde.Value> {
+    if !project.has_timelines() { return .None }
+    let (id, name) = project.open_timeline()
+    .Some(nz.mcp.json.object([("id", nz.mcp.json.text(id)), ("name", nz.mcp.json.text(name))]))
+}
+
+/// Pictures with the timeline they show in the words before them.
+priv fn with_timeline(pictures: ToolResult, project: nz.model.Project) -> ToolResult {
+    let out = pictures.clone()
+    if timeline_meant(project) is .Some(timeline) && out.words() is .Some(words) {
+        let info = nz.mcp.json.read(words.to_owned())
+        nz.mcp.json.set(mut info, "timeline", timeline.clone())
+        out.content[0] = .Text(nz.mcp.json.encode(info))
+    }
+    out
+}
+
+/// Takes `timeline` out of the arguments and has a tool that only looks or exports work on it, while the app goes on showing
+/// the open one. Any other tool works on the open one, so another name is an error that says how to open it.
+priv fn look_at_timeline(name: str, mut arguments: nz.serde.Value, mut state: nz.session.SessionState) fails { nz.model.Error } {
+    let given = nz.mcp.json.remove(mut arguments, "timeline") ?? nz.serde.Value.Null
+    if given.is_null() { return }
+    let .Text(asked) = given else { fail failed("INVALID_ARGUMENTS: timeline is the id or the name of a timeline") }
+    let id = state.project.find_timeline(asked)?
+    let (open, open_name) = state.project.open_timeline()
+    if id == open { return }
+    if !takes_timeline(name) {
+        fail failed("TIMELINE_NOT_OPEN: $name works on the open timeline “$open_name”; open “$asked” first with apply_edits {\"type\":\"openTimeline\",\"timelineId\":\"$id\"} in your run")
+    }
+    state.project.open(id)?
+    state.speech_layout_key = nz.model.speech.speech_layout_key(state.project)
+    state.selection = []
+    state.playhead_us = 0
+}
+
+/// `message` with a code in front, as every error of a tool has one.
+fn error_message(message: str) -> str {
+    let end = message.find(": ") ?? 0
+    let coded = end > 0
+    for i in 0..end { if !(std.text.is_ascii_upper(message.byte(i)) || message.byte(i) == '_') { coded = false } }
+    if coded { message.clone() } else { "TOOL_FAILED: $message" }
+}
+
+fn Backend.tool_error(b: Backend, message: str) -> ToolResult {
+    ToolResult.data_error(nz.mcp.json.object([
+        ("error", nz.mcp.json.text(error_message(message))),
+        ("revision", nz.mcp.json.count(b.host.session.stamp().revision)),
+    ]))
+}
+
+/// The project with the paths of its media from the folder it lies in.
+fn Backend.media_project(b: Backend, project: nz.model.Project) -> nz.model.Project { with_full_paths(project, b.project_dir) }
+
+/// `project` with the paths of its media from `dir`, the folder it lies in.
+fn with_full_paths(project: nz.model.Project, dir: str) -> nz.model.Project {
+    let whole = project.clone()
+    for asset in mut whole.assets { asset.path = join(dir, asset.path) }
+    whole
+}
+
+/// All the runs the AI panel's agent makes for one message are one undo step; another client's run is one by itself.
+fn Backend.begin_run(b: Backend, label: str, agent: Option<str>) -> nz.session.RunResult needs { Host } fails { nz.model.Error } {
+    if agent == .Some("claude-code") { b.before_a_change() }
+    if b.host.jobs.in_conversation(b.client.id) {
+        b.host.session.begin_panel_run(label, agent, b.client.id)?
+    } else {
+        b.host.session.begin_run_as(label, agent)?
+    }
+}

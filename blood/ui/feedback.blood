@@ -1,0 +1,32 @@
+/// Ways to say something about Nuzky, and what goes under a failure.
+namespace nz.ui.feedback
+
+@derive(Copy, Eq, Show) pub enum Msg {
+    /// Asks what happened, then opens the GitHub issue form with it and saves the report to attach.
+    Report
+    Idea
+    CopyDiagnostics
+    OpenLogs
+    Message
+}
+
+/// Send feedback in a top bar.
+pub fn button(mut u: nz.ui.kit.Ui<Msg>) {
+    if u.icon_opener("feedback", "Send feedback", nz.ui.icons.MESSAGE_SQUARE_HEART, round: true, quiet: true, size: 17.0, box: 34.0) {
+        u.menu("Send feedback", [
+            nz.ui.kit.item<Msg>("Report a bug…", .Report, icon: .Some(nz.ui.icons.BUG)),
+            nz.ui.kit.item<Msg>("Share an idea…", .Idea, icon: .Some(nz.ui.icons.LIGHTBULB)),
+            nz.ui.kit.line<Msg>(),
+            nz.ui.kit.item<Msg>("Copy diagnostics", .CopyDiagnostics, icon: .Some(nz.ui.icons.CLIPBOARD_COPY)),
+            nz.ui.kit.item<Msg>("Open logs folder", .OpenLogs, icon: .Some(nz.ui.icons.FOLDER_OPEN)),
+            nz.ui.kit.line<Msg>(),
+            nz.ui.kit.item<Msg>("Message me on X…", .Message, icon: .Some(nz.ui.icons.AT_SIGN)),
+        ])
+    }
+}
+
+/// Under a failure: the log says what went wrong, for a bug report.
+pub fn logs_link<M: std.Storable + std.Clone>(mut u: nz.ui.kit.Ui<M>, move msg: M) {
+    let say = msg.clone()
+    u.stack("logs-at", w: .Fill, h: .Px(20.0)) { mut u => u.put("beside", nz.ui.kit.Spot { x: -6.0, y: 0.0, w: 140.0, h: 20.0 }, nz.ui.kit.Lay {}) { mut u => u.link("open-logs", "Open logs folder", say.clone()) } }
+}

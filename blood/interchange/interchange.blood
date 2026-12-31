@@ -1,0 +1,404 @@
+/// Timelines cut in other editors, read into one neutral model, whichever editor made them, and that
+/// model written for other editors to open. Each format reads its files into an `ImportedTimeline`
+/// and says in plain words what it did not read; writing says what the format has no place for.
+/// A timeline file comes from anyone: reading opens only that file and what lies beside it, never
+/// the media it names nor the network, and a broken file is an error, never a crash.
+namespace nz.interchange
+
+priv const MAX_FILE: u64 = 67_108_864
+
+priv const READ_BACK_US: f64 = 10.0
+
+/// The files other editors read a timeline from.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Format {
+    /// OpenTimelineIO's own JSON (.otio): DaVinci Resolve, Premiere Pro 26.5 and later, Kdenlive, and Nuzky.
+    Otio
+    /// Final Cut Pro XML 1.10 (.fcpxml): Final Cut Pro and DaVinci Resolve.
+    Fcpxml
+    /// Final Cut Pro 7 XML (.xml), which Premiere Pro reads in every version.
+    @nz.serde.Serde(rename: "xml") Xmeml
+}
+
+pub fn Format.extension(f: Format) -> str { match f { .Otio => "otio", .Fcpxml => "fcpxml", .Xmeml => "xml" } }
+
+/// The format a file of this name is written in.
+pub fn Format.of(path: str) -> Option<Format> {
+    let extension = nz.interchange.path.extension(path)?
+    let lower = nz.interchange.path.lowered(extension)
+    match lower { "otio" => .Some(.Otio), "fcpxml" => .Some(.Fcpxml), "xml" => .Some(.Xmeml), _ => .None }
+}
+
+/// A timeline written for another editor, and one line for each kind of thing in it the format has no place for.
+@derive(Eq, Show)
+pub struct Written {
+    pub text: str
+    pub unwritten: Vec<str>
+}
+
+/// `timeline` as `format` holds it. Its times land on its frames, as editors keep them.
+pub fn write(timeline: ImportedTimeline, format: Format) -> Written fails { nz.model.Error } {
+    if !(timeline.fps is .Some(f) && f.is_finite() && f > 0.0) { fail nz.model.Error.new("A timeline is written at a frame rate") }
+    match format {
+        .Otio => nz.interchange.otio.write(timeline)
+        .Fcpxml => nz.interchange.fcpxml.write(timeline)
+        .Xmeml => nz.interchange.xmeml.write(timeline)
+    }
+}
+
+/// A media file a timeline plays, as an editor needs to know it to find and place the file. Only written:
+/// reading a timeline leaves `ImportedTimeline.media` empty.
+@derive(Eq, Show)
+pub struct Media {
+    /// Absolute, or from the timeline file's folder, as clips name it in `MediaClip.path`.
+    pub path: str
+    pub name: str
+    /// 0 for a still picture.
+    pub duration_us: i64
+    /// Frames per second of its picture, when it moves.
+    pub fps: Option<f64>
+    /// Width and height of its picture as it shows, turned upright; none for sound alone.
+    pub size: Option<(u32, u32)>
+    pub still: bool
+    /// Channels of its sound; 0 for none.
+    pub channels: u16
+    /// Where its timecode starts, from which editors count its time; 0 without one.
+    pub timecode_us: i64
+}
+
+/// Lines of what was left out, counted by kind.
+@derive(Eq, Show)
+pub struct Tally { priv counts: nz.serde.Sorted<u64> }
+
+impl std.Default for Tally { fn default() -> Self { Tally.new() } }
+
+pub fn Tally.new() -> Tally { Tally { counts: nz.serde.Sorted.new<u64>() } }
+
+pub fn Tally.add(mut t: Tally, what: str) {
+    if !(t.counts.edit(what) { mut n => { n += 1 } }) { t.counts.insert(what.clone(), 1) }
+}
+
+pub fn Tally.lines(move t: Tally) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..t.counts.keys.len() { out.push(said(t.counts.keys[i], t.counts.values[i])) }
+    out
+}
+
+priv fn said(what: str, n: u64) -> str { if n == 1 { what.clone() } else { "$what ($n times)" } }
+
+/// A timeline as another editor cut it. Times are microseconds from the timeline's start.
+@derive(Eq, Show)
+pub struct ImportedTimeline {
+    pub name: str
+    /// Frames per second, when the file says.
+    pub fps: Option<f64>
+    /// Width and height in pixels, when the file says.
+    pub size: Option<(u32, u32)>
+    /// Bottom to top: the lowest video track is the main one, those above lie over it.
+    pub tracks: Vec<Track>
+    /// The files its clips play, for writing it; empty when read.
+    pub media: Vec<Media>
+}
+
+pub fn ImportedTimeline.media_of(t: ImportedTimeline, clip: MediaClip) -> Option<view Media> from { t } {
+    let .Some(path) = clip.path else { return .None }
+    let i = t.media.find_index { m => nz.interchange.path.same(m.path, path) }?
+    t.media.get_view(i)
+}
+
+@overflow(wrap)
+pub fn ImportedTimeline.duration_us(t: ImportedTimeline) -> i64 {
+    let last: Option<i64> = .None
+    for track in t.tracks {
+        for clip in track.clips { last = .Some(std.num.max(last ?? clip.end_us(), clip.end_us())) }
+        for text in track.texts {
+            let end = text.start_us + text.duration_us
+            last = .Some(std.num.max(last ?? end, end))
+        }
+    }
+    last ?? 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum TrackKind { Video, Audio }
+
+@derive(Eq, Show)
+pub struct Track {
+    pub name: str
+    pub kind: TrackKind
+    /// Left out of the finished video.
+    pub hidden: bool
+    /// Its clips play no sound, whatever their volume.
+    pub muted: bool
+    /// In timeline order.
+    pub clips: Vec<MediaClip>
+    pub texts: Vec<TextClip>
+}
+
+@derive(Eq, Show)
+pub struct MediaClip {
+    pub name: str
+    /// The local file the timeline names, a relative path from the timeline file's folder; none for anything
+    /// else, such as a web address.
+    pub path: Option<str>
+    /// From the start of the media file.
+    pub source_in_us: i64
+    pub source_out_us: i64
+    pub start_us: i64
+    pub duration_us: i64
+    /// Media time per timeline time: 2 plays twice as fast, 0 holds a frame.
+    pub speed: f64
+    /// Linear gain, when the file says.
+    pub volume: Option<f32>
+    /// Where the picture sits, when the file says.
+    pub transform: Option<Transform>
+    /// From the clip's start.
+    pub keyframes: Vec<Keyframe>
+    /// Into this clip from the one before it, or from nothing.
+    pub transition_in: Option<Transition>
+    /// A still picture, such as a photo, shown for the whole clip.
+    pub still: bool
+    /// Width and height of the media's picture, when the file says.
+    pub media_size: Option<(u32, u32)>
+    /// How long its sound fades in and out.
+    pub fade_in_us: i64
+    pub fade_out_us: i64
+}
+
+@overflow(wrap)
+pub fn MediaClip.end_us(c: MediaClip) -> i64 { c.start_us + c.duration_us }
+
+/// As Nuzky has it: scale 1 fits the frame, x and y move the picture by fractions of the frame,
+/// down for y, and rotation turns it clockwise in degrees.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub struct Transform {
+    pub scale: f32
+    pub x: f32
+    pub y: f32
+    pub rotation: f32
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub struct Keyframe {
+    pub at_us: i64
+    @nz.serde.Serde(flatten: true) pub transform: Transform
+}
+
+@derive(Eq, Show)
+pub struct Transition {
+    /// As the editor calls it, such as SMPTE_Dissolve.
+    pub name: str
+    pub kind: TransitionKind
+    /// How long it plays before the cut and after it.
+    pub before_us: i64
+    pub after_us: i64
+}
+
+/// The Nuzky transition one looks like, for the most common ones.
+@derive(Copy, Eq, Show)
+pub enum TransitionKind { Dissolve, FadeBlack, Zoom, Slide, Circle, Split, CrossZoom, WhipLeft, WhipRight, Glitch, Other }
+
+@derive(Eq, Show)
+pub struct TextClip {
+    pub text: str
+    pub start_us: i64
+    pub duration_us: i64
+    pub transform: Option<Transform>
+    /// How it is drawn, when the file says.
+    pub style: Option<TextStyle>
+    /// Words said in the video, as captions made from speech are.
+    pub caption: bool
+}
+
+/// As Nuzky draws text; sizes are pixels of the timeline's frame, before the clip's scale.
+@derive(Eq, Show)
+pub struct TextStyle {
+    /// None for the editor's default font.
+    pub font: Option<str>
+    pub size: f32
+    /// `#rrggbb`
+    pub color: str
+    pub bold: bool
+    /// Colour and width.
+    pub outline: Option<(str, f32)>
+    /// How wide its lines run before they wrap, when the file says.
+    pub wrap: Option<f32>
+    pub shadow: Option<TextShadow>
+    /// Extra space after every letter, as a share of the size.
+    pub letter_spacing: f32
+    /// Extra space between lines, as a share of the size, on top of a 1.2 line height.
+    pub line_spacing: f32
+}
+
+/// A text shadow in the numbers CapCut shows, as Nuzky keeps one; blur and distance follow the size.
+@derive(Eq, Show)
+pub struct TextShadow {
+    /// `#rrggbb`
+    pub color: str
+    /// 0 to 1.
+    pub opacity: f32
+    /// Blur, 0 to 100 %.
+    pub blur: f32
+    /// Distance, 0 to 100.
+    pub distance: f32
+    /// -180 to 180 degrees counterclockwise from the right: -45 falls down and to the right.
+    pub angle: f32
+}
+
+/// A timeline file as read: the timeline, and one line for each kind of thing in it that was not read.
+@derive(Eq, Show)
+pub struct Read {
+    pub timeline: ImportedTimeline
+    pub unread: Vec<str>
+}
+
+/// Only what the finished video plays sound and picture of from its media: hidden tracks and
+/// stills left out and muted tracks silent, each kind said among what was not read.
+pub fn Read.played(move r: Read) -> Read {
+    let before = r.timeline.tracks.len()
+    r.timeline.tracks.retain { t => !t.hidden }
+    let hidden = before - r.timeline.tracks.len()
+    let stills: u64 = 0
+    for track in mut r.timeline.tracks {
+        let all = track.clips.len()
+        track.clips.retain { c => !c.still }
+        stills += all - track.clips.len()
+        if track.muted { for clip in mut track.clips { clip.volume = .Some(0.0) } }
+    }
+    if hidden > 0 { r.unread.push(said("A hidden track", hidden)) }
+    if stills > 0 { r.unread.push(said("A photo", stills)) }
+    r.unread.sort()
+    r
+}
+
+priv const SAME_US: i64 = 1_000
+
+@overflow(wrap)
+priv fn same_part(a: MediaClip, b: MediaClip) -> bool {
+    let path = match (a.path, b.path) {
+        (.Some(x), .Some(y)) => nz.interchange.path.same(x, y)
+        (.None, .None) => true
+        _ => false
+    }
+    path && near(a.start_us - b.start_us) && near(a.duration_us - b.duration_us)
+        && near(a.source_in_us - b.source_in_us) && a.speed == b.speed
+}
+
+priv fn near(apart: i64) -> bool { apart > -SAME_US && apart < SAME_US }
+
+/// A video clip with its sound again, where the editor split them, as editors write picture and sound on tracks
+/// of their own: the clip on an audio track playing the same part of the same file at the same time is its sound.
+/// That clip goes, and its volume, fades and a muted track come to the video clip. A video clip whose sound has
+/// no clip of its own plays none, once the timeline has an audio track at all, unless the file says its volume.
+pub fn Read.sound_joined(move r: Read) -> Read {
+    let audio = [i for i in 0..r.timeline.tracks.len() if r.timeline.tracks[i].kind is .Audio]
+    for v in 0..r.timeline.tracks.len() {
+        if r.timeline.tracks[v].kind is .Audio { continue }
+        for c in 0..r.timeline.tracks[v].clips.len() {
+            let sound: Option<(bool, MediaClip)> = .None
+            for a in audio {
+                if sound is .None && found(r.timeline.tracks[a].clips, r.timeline.tracks[v].clips[c]) is .Some(at) {
+                    let muted = r.timeline.tracks[a].muted
+                    if (try r.timeline.tracks[a].clips.remove(at)) is .Ok(taken) { sound = .Some((muted, taken)) }
+                }
+            }
+            let track_muted = r.timeline.tracks[v].muted
+            match sound {
+                .Some((muted, taken)) => {
+                    r.timeline.tracks[v].clips[c].volume = if muted && !track_muted { .Some(0.0) } else { taken.volume }
+                    r.timeline.tracks[v].clips[c].fade_in_us = taken.fade_in_us
+                    r.timeline.tracks[v].clips[c].fade_out_us = taken.fade_out_us
+                }
+                .None => {
+                    if !audio.is_empty() && r.timeline.tracks[v].clips[c].volume is .None {
+                        r.timeline.tracks[v].clips[c].volume = .Some(0.0)
+                    }
+                }
+            }
+        }
+    }
+    r.timeline.tracks.retain { t => t.kind is .Video || !t.clips.is_empty() || !t.texts.is_empty() }
+    r
+}
+
+priv fn found(clips: [MediaClip], clip: MediaClip) -> Option<u64> { clips.find_index { other => same_part(other, clip) } }
+
+/// Reads the timeline file at `path`, by its extension, or the CapCut draft in the folder `path`.
+pub fn read(path: str) -> Read needs { std.sys.Fs } fails { nz.model.Error } {
+    let meta = try { nz.interchange.path.metadata(path)? } catch {
+        std.sys.IoError { kind, .. } => fail because("Cannot find $path", kind)
+    }
+    if meta.kind is .Dir {
+        let .Some(file) = nz.interchange.capcut.timeline_file(path) else {
+            fail nz.model.Error.new("$path is not a CapCut draft: it has no draft_info.json or draft_content.json")
+        }
+        return read(file)?
+    }
+    if !(meta.kind is .File) { fail nz.model.Error.new("$path is not a file") }
+    if meta.len > MAX_FILE { fail nz.model.Error.new("$path is too large for a timeline") }
+    let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { kind, .. } => fail because("Cannot read $path", kind) }
+    let folder = folder_of(path)?
+    if nz.interchange.path.extension(path) is .Some(extension) {
+        let lower = nz.interchange.path.lowered(extension)
+        if lower == "otio" { return nz.interchange.otio.read(bytes, folder)? }
+        if lower == "json" && nz.interchange.capcut.is_timeline(path) { return nz.interchange.capcut.read(bytes, folder)? }
+    }
+    fail nz.model.Error.new("$path is not a timeline Nuzky reads. Export the timeline from your editor as OpenTimelineIO (.otio), or choose a CapCut draft's folder.")
+}
+
+priv fn because(message: str, kind: std.sys.IoKind) -> nz.model.Error {
+    nz.model.Error { message: message.clone(), causes: [nz.interchange.path.system_text(kind)] }
+}
+
+priv fn folder_of(path: str) -> str needs { std.sys.Fs } fails { nz.model.Error } {
+    let whole = if nz.interchange.path.is_absolute(path) { path.clone() } else {
+        let here = try { std.sys.Fs.resolve(".")? } catch {
+            std.sys.IoError { kind, .. } => fail nz.model.Error.new(nz.interchange.path.system_text(kind))
+        }
+        nz.interchange.path.join(here, path)
+    }
+    let clean = nz.interchange.path.clean(whole)
+    match nz.interchange.path.parent(clean) { .Some(folder) => folder.to_owned(), .None => "" }
+}
+
+priv fn elsewhere(path: str) -> bool {
+    path.len() > 1 && (path.byte(0) == '/' || path.byte(0) == '\\') && (path.byte(1) == '/' || path.byte(1) == '\\')
+}
+
+priv fn scheme(target: str) -> Option<view str> from { target } {
+    let colon = std.text.find_byte_in(target, 0, target.len(), ':')
+    if colon == target.len() || colon < 2 { return .None }
+    for i in 0..colon {
+        let c = target.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '+' && c != '-' && c != '.' { return .None }
+    }
+    .Some(target[0..colon])
+}
+
+/// The local file a media reference names, a relative one from `folder`. Any other address, a
+/// web one or a share on another computer above all, names nothing Nuzky opens.
+pub fn local_path(target: str, folder: str) -> Option<str> needs { std.sys.Fs } {
+    if target.is_empty() { return .None }
+    let path = match scheme(target) {
+        .Some(s) => {
+            if !std.text.eq_ignore_ascii_case(s, "file") { return .None }
+            let at = s.len() + 1
+            if target.matches_at(at, "//") { at += if target.matches_at(at + 2, "localhost") { 11 } else { 2 } }
+            if !target.matches_at(at, "/") { return .None }
+            let decoded = nz.interchange.path.percent_decoded(target[at..target.len()])?
+            let drive = decoded.len() > 2 && std.text.is_ascii_alpha(decoded.byte(1)) && decoded.byte(2) == ':'
+            if drive && std.path.host_flavor() is .Windows { decoded[1..decoded.len()].clone() } else { decoded }
+        }
+        .None => target.clone()
+    }
+    if elsewhere(path) { return .None }
+    if nz.interchange.path.is_absolute(path) { return .Some(path) }
+    let beside = nz.interchange.path.join(folder, path)
+    if nz.interchange.path.percent_decoded(path) is .Some(decoded) {
+        if !elsewhere(decoded) && !nz.interchange.path.is_absolute(decoded) && !nz.interchange.path.exists(beside) {
+            let named = nz.interchange.path.join(folder, decoded)
+            if nz.interchange.path.exists(named) { return .Some(named) }
+        }
+    }
+    .Some(beside)
+}

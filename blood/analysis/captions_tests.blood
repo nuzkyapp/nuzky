@@ -1,0 +1,149 @@
+namespace nz.analysis.captions
+
+priv fn word(start_ms: i64, end_ms: i64, text: str) -> nz.model.speech.Word {
+    nz.model.speech.Word { start_us: start_ms * 1000, end_us: end_ms * 1000, text: "$text", probability: 1.0 }
+}
+
+/// `text` said at an ordinary pace, a word every 60 ms a letter, with a breath after a comma and a sentence.
+priv fn said(text: str) -> Vec<nz.model.speech.Word> {
+    let out: Vec<nz.model.speech.Word> = []
+    let at: i64 = 0
+    for w in nz.unicode.split_whitespace(text) {
+        let end = at + 60 + 60 * std.text.char_count(w).to_i64()
+        out.push(word(at, end, w.to_owned()))
+        at = end + (if w.ends_with(",") { 150 } else if w.ends_with(".") { 400 } else { 20 })
+    }
+    out
+}
+
+/// One frame at 30 fps.
+priv const FRAME_US: i64 = 33334
+
+priv fn two() -> nz.analysis.CaptionGrouping { nz.analysis.CaptionGrouping { max_words: 2, max_chars: 15 } }
+
+priv fn text_of(word: nz.model.speech.Word) -> view str from { word } { word.text }
+
+priv fn made(words: [nz.model.speech.Word], grouping: nz.analysis.CaptionGrouping) -> Vec<nz.model.edit.CaptionSegment> {
+    let texts: Vec<view str> = []
+    for i in 0..words.len { texts.push(text_of(words[i])) }
+    nz.analysis.group_words(words, [], grouping, nz.analysis.Language.of(texts), FRAME_US, .None, { _ => 0.0 })
+}
+
+priv fn texts(words: [nz.model.speech.Word], grouping: nz.analysis.CaptionGrouping) -> Vec<str> {
+    made(words, grouping).map { c => c.text.clone() }
+}
+
+priv fn usual() -> nz.analysis.CaptionGrouping { nz.analysis.CaptionGrouping {} }
+
+test "english_captions_keep_words_of_one_sense_together" {
+    let speech = "A few days ago I had zero subscribers and now I have three, like my best friend, my brother and my girlfriend. And I think they will probably stay my subscribers no matter what."
+    assert texts(said(speech), usual()) == [
+        "A few days ago",
+        "I had zero subscribers",
+        "and now I have three,",
+        "like my best friend,",
+        "my brother",
+        "and my girlfriend.",
+        "And I think",
+        "they will probably",
+        "stay my subscribers",
+        "no matter what.",
+    ]
+}
+
+priv fn holds_text(captions: [str], whole: str) -> bool {
+    for c in captions { if c.contains(whole) { return true } }
+    false
+}
+
+test "czech_captions_keep_words_of_one_sense_together" {
+    let speech = "Nejdřív potřebujete světlo z okna, protože bez světla to nikdy nebude vypadat dobře. V Praze jsem potkal Karla Nováka, který si koupil appku za 450 korun. Stáhlo si ji přes 13 000 lidí."
+    let captions = texts(said(speech), usual())
+    for whole in ["z okna,", "bez světla", "Karla Nováka,", "za 450 korun.", "13 000 lidí."] {
+        assert holds_text(captions, whole)
+    }
+    for caption in captions {
+        let words = std.text.split(caption, " ")
+        for leads in ["z", "bez", "V", "protože", "který", "za", "přes"] { assert words[words.len() - 1] != leads }
+        for leans in ["si", "jsem", "ji"] { assert words[0] != leans }
+    }
+}
+
+test "a_sentence_never_shares_a_caption_with_the_next_even_unmarked" {
+    assert texts(said("to YouTube The whole reason why. Basically yes."), usual()) ==
+        ["to YouTube", "The whole reason why.", "Basically yes."]
+}
+
+priv fn limits(max_words: Option<u64>, max_chars: Option<u64>) -> (u64, u64) {
+    let wide = nz.model.edit.CaptionLayout { y: 0.3, scale: 1.0, max_words: 9, max_chars: 42, max_lines: 1 }
+    let g = nz.analysis.CaptionGrouping.of(max_words, max_chars, wide)
+    (g.max_words, g.max_chars)
+}
+
+test "the_limits_given_are_never_passed" {
+    let words = said("Dneska vám ukážu, jak si doma natočit video, které vypadá jako od profíka za 13 000 korun.")
+    for (max_words, max_chars) in [(1u64, 15u64), (2, 15), (3, 18), (5, 26), (12, 42)] {
+        for caption in texts(words, nz.analysis.CaptionGrouping { max_words, max_chars }) {
+            let shown = std.text.split(caption, " ").len()
+            assert shown == 1 || caption == "13 000" || shown <= max_words
+            assert shown == 1 || std.text.char_count(caption) <= max_chars
+        }
+    }
+    assert limits(.None, .None) == (9, 42)
+    assert limits(.Some(2), .None) == (2, 15)
+    assert limits(.Some(3), .Some(30)) == (3, 30)
+    assert limits(.None, .Some(20)) == (9, 20)
+}
+
+test "a_range_of_numbers_stays_in_one_caption" {
+    for (speech, whole) in [
+        ("Podle mě tím ušetříte zhruba 10 až 15 procent všech nákladů.", "10 až 15 procent"),
+        ("Celé to trvá většinou od 5 do 10 minut denně.", "5 do 10 minut"),
+        ("It usually takes me something like 10 to 15 minutes every day.", "10 to 15 minutes"),
+    ] {
+        assert holds_text(texts(said(speech), usual()), whole)
+    }
+    for (speech, unit) in [
+        ("I came back two or three days later", "three days"),
+        ("We got between 5 and 10 people a week", "10 people"),
+    ] {
+        assert holds_text(texts(said(speech), nz.analysis.CaptionGrouping { max_words: 3, max_chars: 18 }), unit)
+    }
+}
+
+test "numbers_stay_whole_and_with_their_word" {
+    let grouping = nz.analysis.CaptionGrouping { max_words: 2, max_chars: 13 }
+    assert texts(said("mám 300 lidí"), grouping) == ["mám", "300 lidí"]
+    assert texts(said("přišel iPhone 17 včera"), grouping) == ["přišel", "iPhone 17", "včera"]
+    assert texts(said("2 000 000."), grouping) == ["2 000 000."]
+    assert texts([word(0, 300, "2"), word(300, 900, "000 000.")], grouping) == ["2 000 000."]
+}
+
+test "a_caption_comes_on_with_its_word_and_the_screen_never_flickers" {
+    let words: Vec<nz.model.speech.Word> =
+        [word(0, 400, "Ahoj"), word(420, 800, "světe."), word(1400, 1800, "Jdeme."), word(4000, 4400, "Konec")]
+    assert made(words, usual()).map { c => (c.start_us / 1000, c.end_us / 1000) } ==
+        [(0, 1400), (1400, 2200), (4000, 4800)]
+}
+
+test "captions_keep_each_word_with_its_time_for_karaoke" {
+    let words: Vec<nz.model.speech.Word> = [word(0, 400, " Ahoj"), word(420, 800, "světe. "), word(2000, 2400, "Konec")]
+    let captions = made(words, usual())
+    let spoken: Vec<Vec<(str, i64, i64)>> =
+        captions.map { c => c.words.map { w => (w.text.clone(), w.start_us / 1000, w.end_us / 1000) } }
+    assert spoken == [[("Ahoj", 0, 400), ("světe.", 420, 800)], [("Konec", 2000, 2400)]]
+    for caption in captions { assert caption.text == std.text.join(caption.words.map { w => w.text.clone() }, " ") }
+}
+
+test "a_correction_longer_than_a_caption_splits_over_consecutive_captions" {
+    let words: Vec<nz.model.speech.Word> = [word(0, 900, "Vzal bys ji?"), word(1000, 1300, "Jo.")]
+    let captions = made(words, two())
+    assert captions.map { c => c.text.clone() } == ["Vzal bys", "ji?", "Jo."]
+    for i in 1..captions.len() {
+        assert captions[i - 1].start_us < captions[i].start_us && captions[i - 1].end_us <= captions[i].start_us
+    }
+    // Each part highlights over its share of the word, by length: 8 of 11 characters, then 3.
+    assert captions[0].words[0].start_us == 0 && captions[0].words[0].end_us == 654545
+    assert captions[1].words[0].start_us == 654545 && captions[1].words[0].end_us == 900000
+    assert texts(words, nz.analysis.CaptionGrouping { max_words: 1, max_chars: 15 }) == ["Vzal", "bys", "ji?", "Jo."]
+}

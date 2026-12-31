@@ -1,0 +1,85 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct ExportThumbnail {
+    pub format: nz.model.ThumbnailFormat
+    pub path: str
+}
+
+namespace nz.mcp.tools.export_thumbnail
+
+const ABOUT: str = "Write the thumbnail of format at its full size to a NEW .png, .jpg or .jpeg file as a job (phases rendering, and while the mask of the person is made waiting_for_other_mask, loading_model, segmenting); wait with job action wait. JPEG stays under 2 MB, YouTube's limit, so use .jpg for youtube_16x9. A relative path is as in export_video; OUTPUT_EXISTS when the file is there. Result: path, width, height, bytes, texts with hidden as inspect_thumbnail, and any warning to tell the user. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. Requires --allow-write."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "format": {
+   "$ref": "#/$defs/ThumbnailFormat"
+  },
+  "path": {
+   "description": "A new .png, .jpg or .jpeg file; a relative path as in export_video.",
+   "type": "string"
+  }
+ },
+ "required": [
+  "format",
+  "path"
+ ],
+ "type": "object"
+}"##
+
+/// The cover the job writes to `out`.
+struct Work { project: nz.model.Project, thumbnail: nz.model.Thumbnail, format: nz.model.ThumbnailFormat, out: str, kind: nz.engine.thumbnail.ImageKind }
+
+fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    if w.thumbnail.needs_mask() { nz.mcp.vision_models.ensure(at, nz.vision.models.mask(), .Vision)? }
+    if w.thumbnail.image is .None { nz.mcp.vision_models.prepare_mattes(at, nz.engine.enhance.around(w.project, w.thumbnail.time_us), cancel)? }
+    at.progress.set("rendering", .None)
+    let r = nz.mcp.thumbnails.renderer(at.cache)?
+    defer nz.engine.render.Renderer.close(move r)
+    r.wait_for_effects()
+    let rendered = drawn(at, w, mut r, cancel)?
+    let bytes = nz.engine.thumbnail.encode(rendered, w.kind) catch { why => fail why.to_model() }
+    nz.engine.thumbnail.save(w.out, bytes, false, cancel) catch { why => fail why.to_model() }
+    let done = nz.mcp.json.object([
+        ("path", nz.mcp.json.text(w.out)), ("format", nz.mcp.json.of(w.format)), ("width", nz.mcp.json.count(rendered.width.to_u64())),
+        ("height", nz.mcp.json.count(rendered.height.to_u64())), ("bytes", nz.mcp.json.count(bytes.len())),
+        ("texts", nz.mcp.thumbnails.texts(w.thumbnail, rendered.hidden)),
+    ])
+    if nz.engine.thumbnail.left_out(w.project, w.thumbnail, r.effects_drawn_without()) is .Some(note) { nz.mcp.json.set(mut done, "warning", nz.mcp.json.text(note)) }
+    done
+}
+
+priv fn drawn(at: nz.mcp.works.At, w: Work, mut r: nz.engine.render.Renderer, cancel: std.sync.Atomic<bool>) -> nz.engine.thumbnail.RenderedThumbnail
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let frame = nz.engine.thumbnail.thumbnail_frame(mut r, w.project, w.thumbnail, cancel) catch { why => fail why.to_model() }
+    defer nz.engine.pictures.Held.close(move frame)
+    let mask: Option<Vec<u8>> = if w.thumbnail.needs_mask() { .Some(person_in(at, frame, cancel)?) } else { .None }
+    nz.session.jobs.check_cancel(cancel)?
+    at.progress.set("rendering", .None)
+    nz.engine.thumbnail.render_thumbnail(mut r, w.project, w.thumbnail, frame, nz.mcp.thumbnails.alpha_of(mask), w.format.size().0) catch { why => fail why.to_model() }
+}
+
+priv fn person_in(at: nz.mcp.works.At, frame: nz.engine.pictures.Held, cancel: std.sync.Atomic<bool>) -> Vec<u8> needs { nz.mcp.Host } fails { nz.model.Error } {
+    let (size, rgba) = ((frame.shown.width, frame.shown.height), frame.with({ picture => picture.data.clone() }))
+    let (alpha, _) = nz.vision.subject_alpha(rgba, size, nz.analysis.models_dir(), at.cache, cancel, { p =>
+        at.progress.set(nz.mcp.tools.segment_subject.phase(p), .None)
+    }) catch { why => fail why.to_model() }
+    alpha
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.ExportThumbnail, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if state.read_only { fail nz.mcp.failed("READ_ONLY: --allow-write is required to write an export") }
+    let asked = b.export_path(args.path)
+    let .Some(kind) = nz.engine.thumbnail.ImageKind.of(asked) else { fail nz.mcp.failed("INVALID_ARGUMENTS: the path must end in .png, .jpg or .jpeg") }
+    if nz.mcp.exists(asked) { fail nz.mcp.failed("OUTPUT_EXISTS: choose a new export path") }
+    let out = nz.mcp.export_file(asked)?
+    let project = b.media_project(state.project)
+    nz.engine.export.check_source_path(project, out) catch { why => fail why.to_model() }
+    let thumbnail = nz.mcp.thumbnails.of(project, args.format)?
+    nz.mcp.thumbnails.check_files(project, thumbnail)?
+    if thumbnail.needs_mask() { b.check_models(nz.vision.models.mask(), .Vision)? }
+    b.start_work(state, "export", .Cover(Work { project, thumbnail, format: args.format, out, kind }))?
+}

@@ -1,0 +1,134 @@
+namespace nz.app.model_question
+
+/// How the next job ended; "" when none does.
+priv fn ended(ends: std.sync.Channel<str>) -> str { match ends.recv_timeout(20_000_000_000) { .Ok(said) => said.clone(), .Err(_) => "" } }
+
+/// An agent's job that needs the speech model, on a thread of its own.
+priv struct Needing {
+    state: nz.app.State
+    events: nz.app.Events
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>
+    progress: nz.session.jobs.Progress
+    /// Hears how it went.
+    ended: std.sync.Sink<str>
+}
+
+priv fn waits(move n: Needing) needs { Asking, nz.mcp.speech_models.Choosing } {
+    let Needing { state, events, cancel, progress, ended } = move n
+    let went = try ask_speech(state, events, cancel, progress)
+    let _ = ended.send(if went is .Err(why) { why.full() } else { "installed" })
+    std.sync.Sink.release(move ended)
+    nz.app.State.release(move state)
+    nz.app.Events.release(move events)
+    std.sync.Shared.release_atomic(move cancel)
+    nz.session.jobs.Progress.release(move progress)
+}
+
+priv fn need(mut threads: Vec<std.sys.Thread<()>>, move job: Needing) needs { Asking, nz.mcp.speech_models.Choosing, std.sys.Threads } {
+    match move std.sys.Thread.spawn(move job, .{}, { move n => waits(move n) }) {
+        .Ok(thread) => threads.push_linear(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move refused
+            waits(move arg)
+        }
+    }
+}
+
+priv fn join_all(move threads: Vec<std.sys.Thread<()>>, cancel: std.sync.Shared<std.sync.Atomic<bool>>) {
+    cancel.with({ c => c.store(true, .Relaxed) })
+    std.Vec.drain_with(move threads) { move t => std.sys.Thread.join(move t) }
+}
+
+/// Whether the answer started a download.
+priv fn starts(state: nz.app.State, move answered: Option<Download>) -> bool {
+    if move answered is .Some(d) {
+        Download.finish(move d, state, .None)
+        true
+    } else { false }
+}
+
+/// The question the window shows next: its id, or "" when one closes.
+priv fn shown(inbox: nz.app.Inbox) -> str needs { std.sys.Clock, nz.app.Native, std.test.Asserts } {
+    let all: Vec<str> = []
+    let _ = nz.app.within(5_000, { =>
+        for event in inbox.take() { if event is .ModelQuestion { question, .. } { all.push(if question is .Some(q) { q.id.clone() } else { "" }) } }
+        !all.is_empty()
+    })
+    std.test.assert_eq("questions", all.len(), 1)
+    all[0].clone()
+}
+
+/// In turn: not now for two jobs at once, a download that fails, a model that comes another way, and the only job that waits
+/// stops.
+@timeout(ms: 60000)
+test "jobs that need one model wait for one answer and hear how its download ended" {
+    provide { nz.app.Bench } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+        let own = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        let inbox = nz.app.Inbox.new()?
+        defer nz.app.Inbox.release(move inbox)
+        let events = inbox.events()
+        defer nz.app.Events.release(move events)
+        let jobs = nz.app.jobs.Jobs.new()
+        defer nz.app.jobs.Jobs.release(move jobs)
+        let board = nz.session.jobs.Jobs.new(.None, .None)
+        defer nz.session.jobs.Jobs.release(move board)
+        let (ticket, _) = board.reserve("agent", .None, "transcription", nz.session.Stamp { revision: 0, session_epoch: "e" })?
+        defer nz.session.jobs.Ticket.finish(move ticket, .Ok(nz.serde.Value.Null))
+        let cancel = std.sync.Shared.new_atomic(false)
+        defer std.sync.Shared.release_atomic(move cancel)
+
+        let ends = std.sync.Channel.unbounded<str>()
+        defer std.sync.Channel.release(move ends)
+        let open = ends.sink()
+        defer std.sync.Sink.release(move open)
+        let threads = std.Vec.new_linear<std.sys.Thread<()>>()
+        defer join_all(move threads, cancel)
+
+        for _ in 0..2 { need(mut threads, Needing { state: state.share(), events: inbox.events(), cancel: cancel.share(), progress: ticket.progress(), ended: ends.sink() }) }
+        let id = shown(inbox)
+        assert nz.app.within(5_000, { => state.rounds.with_mutex({ mut rounds => rounds.len() == 1 && rounds[0].waiting == 2 }) })
+        assert !starts(state, answer(state, events, jobs, "another", true, .None)?)
+        assert !starts(state, answer(state, events, jobs, id, false, .None)?)
+        for _ in 0..2 {
+            assert ended(ends).starts_with("MODEL_DECLINED: the user chose not to download the speech model now. Do not call transcribe again")
+        }
+        std.test.assert_eq("closed", shown(inbox), "")
+
+        need(mut threads, Needing { state: state.share(), events: inbox.events(), cancel: cancel.share(), progress: ticket.progress(), ended: ends.sink() })
+        let again = shown(inbox)
+        let started = answer(state, events, jobs, again, true, .Some("large-v3-turbo-q5_0"))?
+        let .Some(download) = move started else { fail failed("no download") }
+        let why = nz.app.why_of(try download.run({ _, _ => () }))
+        let (job, runs) = (download.job_id.clone(), jobs.runs(download.job_id))
+        Download.finish(move download, state, .Some(why.clone()))
+        assert job == "speech-model:$again" && runs
+        std.test.assert_eq("why", why[0..std.num.min(why.len(), 30)].clone(), "DOWNLOAD_FAILED: speech model:")
+        std.test.assert_eq("closed for the download", shown(inbox), "")
+        std.test.assert_eq("told", ended(ends).split(" Do not call")[0].clone(), "MODEL_MISSING: the speech model could not be downloaded ($why).")
+
+        need(mut threads, Needing { state: state.share(), events: inbox.events(), cancel: cancel.share(), progress: ticket.progress(), ended: ends.sink() })
+        assert shown(inbox) != ""
+        std.sys.Fs.make_dir_all("$own/data/models")?
+        std.sys.write_text("$own/data/models/${nz.analysis.VAD_MODEL}", "v")?
+        std.sys.write_text(nz.mcp.transcript.model_path(nz.mcp.transcript.best_model()), "m")?
+        std.test.assert_eq("came another way", ended(ends), "installed")
+        std.test.assert_eq("closed by itself", shown(inbox), "")
+
+        std.sys.Fs.remove("$own/data/models/${nz.analysis.VAD_MODEL}")?
+        need(mut threads, Needing { state: state.share(), events: inbox.events(), cancel: cancel.share(), progress: ticket.progress(), ended: ends.sink() })
+        assert shown(inbox) != ""
+        cancel.with({ c => c.store(true, .Relaxed) })
+        std.test.assert_eq("stopped", ended(ends), "CANCELLED: job cancelled")
+        std.test.assert_eq("closed as nobody waits", shown(inbox), "")
+        assert state.rounds.with_mutex({ mut rounds => rounds.is_empty() })
+    } }
+}
+
+test "each set of models asks its own question" {
+    assert kind_of(nz.vision.models.scene(), false) == .Scene && kind_of(nz.vision.models.separation(), false) == .Separation
+    assert kind_of(nz.vision.models.enhance(), false) == .Enhance && kind_of(nz.vision.models.object(), false) == .Object
+    assert kind_of(nz.vision.models.reframe(), false) == .Vision && kind_of([nz.vision.speak.MING.clone()], true) == .Voice
+}

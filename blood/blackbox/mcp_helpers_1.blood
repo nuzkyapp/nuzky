@@ -1,0 +1,223 @@
+/// What the tests in mcp_stdio_1_tests.blood share: transcripts and captions read from a project, and a small web with
+/// pictures an agent may and may not take.
+namespace nz.blackbox
+
+/// JSON exactly as a program writes it, without what [[json]] forgives.
+pub fn exact_json(text: str) -> Json needs { std.test.Asserts } {
+    try { Json { value: std.json.Value.parse(text)? } } catch { std.json.Bad { .. } => die<Json>("not JSON: $text") }
+}
+
+/// The text an agent reads of a call, whether it failed or not.
+pub fn Client.read_text_of(mut c: Client, tool: str, args: str) -> str needs { Machine, std.test.Asserts } {
+    c.result(tool, args).str("content/0/text")
+}
+
+/// The one item of the list at `list` whose `field` is `value`.
+pub fn Json.item_with(j: Json, list: str, field: str, value: str) -> Json needs { std.test.Asserts } {
+    for item in j.list(list) { if item.at(field) == Json.of_text(value) { return item.clone() } }
+    die<Json>("nothing in $list has $field $value: $j")
+}
+
+/// The tracks of the project with every clip whole.
+pub fn Client.whole_tracks(mut c: Client) -> Vec<Json> needs { Machine, std.test.Asserts } {
+    let rows = c.call("get_state", "{}")
+    c.call("get_state", every_clip(rows)).list("tracks")
+}
+
+/// The texts of the clips of a track, in their order.
+pub fn texts_on(track: Json) -> Vec<str> needs { std.test.Asserts } { track.strs("clips", "content/text") }
+
+/// The captions of the speech, which is the first track called Captions.
+pub fn Client.speech_captions(mut c: Client) -> Vec<str> needs { Machine, std.test.Asserts } {
+    for track in c.whole_tracks() { if track.at("name") == Json.of_text("Captions") { return texts_on(track) } }
+    die<Vec<str>>("there is no track of captions")
+}
+
+pub fn is_plain_file(path: str) -> bool needs { Machine, std.test.Asserts } {
+    let stat = std.sys.Fs.lstat(path) ?? die<std.sys.Stat>("there is no $path")
+    stat.kind is .File
+}
+
+/// A tone in a recording that stands for a word or a sound between words.
+@derive(Copy) pub struct Tone {
+    pub from_us: i64,
+    pub to_us: i64,
+    pub hz: u64 = 440,
+}
+
+/// A video `talk.mp4` of `length_s`, silent but for `tones`.
+pub fn Home.talk_of_tones(h: Home, size: str, length_s: u64, tones: [Tone]) -> str needs { Machine, std.test.Asserts } {
+    let sound: Vec<str> = []
+    for tone in tones {
+        sound.push("0.4*between(t\\,${seconds(tone.from_us)}\\,${seconds(tone.to_us)})*sin(2*PI*${tone.hz}*t)")
+    }
+    h.media("talk.mp4", ["testsrc2=s=$size:r=30:d=$length_s", "aevalsrc=${std.text.join(sound, "+")}:s=48000:d=$length_s"], [
+        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-shortest",
+    ])
+}
+
+/// One second of a square wave in 16-bit stereo at 48 kHz, as a WAV file.
+pub fn square_wave() -> Vec<u8> {
+    let frames: u32 = 48_000
+    let size = frames * 4
+    let wav = std.bytes.Bytes.new()
+    wav.push_str("RIFF")
+    wav.push_u32_le(36 + size)
+    wav.push_str("WAVEfmt ")
+    wav.push_u32_le(16)
+    wav.push_u16_le(1)
+    wav.push_u16_le(2)
+    wav.push_u32_le(48_000)
+    wav.push_u32_le(192_000)
+    wav.push_u16_le(4)
+    wav.push_u16_le(16)
+    wav.push_str("data")
+    wav.push_u32_le(size)
+    for i in 0..frames {
+        let level: u16 = if i / 50 % 2 == 1 { 8000 } else { 0 }
+        wav.push_u16_le(level)
+        wav.push_u16_le(level)
+    }
+    std.bytes.Bytes.into_vec(move wav)
+}
+
+/// The pictures of [[Home.picture_web]] that are not text: a logo and a mark that are whole, a PNG of 60000 by 60000
+/// pixels by its header alone, one of 6000 by 5000 whose pHYs stands where its IHDR belongs, so that a hasty reader
+/// takes it for 1 by 1, an animated WebP, which the FFmpeg Nuzky links does not decode, and a GIF.
+priv const WEB_PICTURES: str = r#"import struct, sys, zlib
+folder = sys.argv[1]
+def save(name, data):
+    with open(f"{folder}/{name}", "wb") as out:
+        out.write(data)
+def part(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+def png(width, height, depth, color, row, before=b""):
+    head = part(b"IHDR", struct.pack(">IIBBBBB", width, height, depth, color, 0, 0, 0))
+    return b"\x89PNG\r\n\x1a\n" + before + head + part(b"IDAT", zlib.compress((b"\0" + row) * height)) + part(b"IEND", b"")
+save("logo.png", png(40, 20, 8, 6, bytes([255, 0, 0, 255]) * 40))
+save("mark.png", png(30, 30, 8, 6, bytes([0, 255, 0, 255]) * 30))
+save("giant.png", b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR" + struct.pack(">II", 60000, 60000) + bytes([8, 6, 0, 0, 0, 0, 0, 0, 0]))
+save("lying.png", png(6000, 5000, 1, 0, bytes(750), part(b"pHYs", struct.pack(">IIB", 1, 1, 0))))
+def chunk(kind, data):
+    return kind + struct.pack("<I", len(data)) + data + bytes(len(data) % 2)
+frame = chunk(b"VP8L", bytes([0x2f, 0, 0, 0, 0x10, 0x07, 0x10, 0x11, 0x11, 0x88, 0x88, 0xfe, 0x07]))
+webp = chunk(b"VP8X", bytes([0x12, 0, 0, 0, 0, 0, 0, 0, 0, 0])) + chunk(b"ANIM", bytes([255, 255, 255, 255, 0, 0]))
+webp += chunk(b"ANMF", bytes(12) + bytes([100, 0, 0, 0]) + frame)
+save("animated.webp", b"RIFF" + struct.pack("<I", 4 + len(webp)) + b"WEBP" + webp)
+save("logo.gif", b"GIF89a\x01\0\x01\0\0\0\0;")
+"#
+
+/// Serves a folder and prints its port. `/redirect` points to another server on this computer, which notes in the file
+/// `reached` that somebody came, `/huge.png` claims 30 MiB, `/endless.png` never ends, and the first line of every
+/// request goes to the file `requests`.
+priv const PICTURE_WEB: str = r#"import os, socket, sys, threading
+folder, notes = sys.argv[1:]
+KINDS = {"/brand.svg": "image/svg+xml", "/text.svg": "image/svg+xml", "/prefixed-text.svg": "image/svg+xml",
+         "/page.html": "text/html; charset=utf-8", "/animated.webp": "image/webp"}
+inside, web = (socket.create_server(("127.0.0.1", 0)) for _ in range(2))
+def note(name, text):
+    with open(f"{notes}/{name}", "a") as out:
+        out.write(text + "\n")
+def count():
+    while True:
+        inside.accept()
+        note("reached", "somebody")
+def head(status, kind, length):
+    size = "" if length is None else f"Content-Length: {length}\r\n"
+    return f"HTTP/1.1 {status}\r\nContent-Type: {kind}\r\n{size}Connection: close\r\n".encode()
+def answer(stream):
+    with stream:
+        reader = stream.makefile("rb")
+        first = reader.readline().decode().strip()
+        while len(reader.readline()) > 2:
+            pass
+        note("requests", first)
+        path = (first.split(" ") + [""])[1]
+        file = folder + path
+        try:
+            if path == "/redirect":
+                target = f"Location: http://127.0.0.1:{inside.getsockname()[1]}/logo.png\r\n\r\n"
+                stream.sendall(head("302 Found", "text/plain", 0) + target.encode())
+            elif path == "/huge.png":
+                stream.sendall(head("200 OK", "image/png", 30 << 20) + b"\r\n")
+            elif path == "/endless.png":
+                stream.sendall(head("200 OK", "image/png", None) + b"\r\n")
+                while True:
+                    stream.sendall(bytes(1 << 16))
+            elif os.path.isfile(file):
+                with open(file, "rb") as body:
+                    data = body.read()
+                stream.sendall(head("200 OK", KINDS.get(path, "image/png"), len(data)) + b"\r\n" + data)
+            else:
+                stream.sendall(head("404 Not Found", "text/plain", 0) + b"\r\n")
+        except OSError:
+            pass
+threading.Thread(target=count, daemon=True).start()
+print(web.getsockname()[1], flush=True)
+while True:
+    threading.Thread(target=answer, args=(web.accept()[0],), daemon=True).start()
+"#
+
+/// Serves the folder `web` of the home, which it fills with pictures, a page and drawings, one of which names the file
+/// at `secret`. What the server notes goes to the home itself. Answers the server and its address.
+pub fn Home.picture_web(h: Home, secret: str) -> (Running, str) needs { Machine, std.test.Asserts } {
+    let folder = h.folder("web")
+    let _ = h.tool("python3", ["-I", "-c", WEB_PICTURES, "$folder"])
+    let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\""
+    let _ = h.write("web/brand.svg", "$svg width=\"200\" height=\"100\"><rect width=\"100\" height=\"100\" fill=\"#0000ff\"/><image x=\"100\" width=\"100\" height=\"100\" href=\"$secret\"/></svg>")
+    let _ = h.write("web/text.svg", "$svg><text y=\"20\">Spotify</text></svg>")
+    let _ = h.write("web/prefixed-text.svg", "$svg xmlns:s=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"><rect width=\"10\" height=\"10\" fill=\"#0000ff\"/><s:text y=\"8\">Spotify</s:text></svg>")
+    let _ = h.write("web/page.html", r#"<!DOCTYPE html><html><head><meta property='og:image' content='https://cdn.example.com/share.jpg'><link rel="apple-touch-icon" href="https://cdn.example.com/touch.png"><link rel=icon href=/favicon.ico></head><body><img src="https://cdn.example.com/hero.jpg"><img class=site-logo src="https://cdn.example.com/brand.svg?v=1&amp;s=2"><img src="data:image/png;base64,AAAA"></body></html>"#)
+    let server = h.start("python3", ["-I", "-u", "-c", PICTURE_WEB, "$folder", "${h.dir}"], [])
+    let port = server.line(20)
+    (move server, "http://127.0.0.1:$port")
+}
+
+/// A stand-in yt-dlp that knows the video ytVideo0001, copies the files its environment names in place of downloading
+/// and writes down how it was called.
+pub const ONE_VIDEO_YTDLP: str = r#"#!/usr/bin/env python3
+import json, os, shutil, sys
+from pathlib import Path
+args = sys.argv[1:]
+with open(os.environ['NUZKY_FAKE_YTDLP_LOG'], 'a') as out:
+    out.write(json.dumps(args) + '\n')
+if '--skip-download' in args:
+    assert args[args.index('--') + 1:] == ['https://www.youtube.com/watch?v=ytVideo0001']
+else:
+    assert args[-2:] == ['--load-info-json', '-'] and json.loads(sys.stdin.read())['id'] == 'ytVideo0001'
+fmt = args[args.index('-f') + 1]
+assert fmt in ('bestvideo[height<=1080][vcodec^=avc1]/bestvideo[height<=1080]', 'bestaudio[ext=m4a]/bestaudio'), fmt
+source = os.environ['NUZKY_FAKE_YTDLP_PICTURE' if fmt.startswith('bestvideo') else 'NUZKY_FAKE_YTDLP_AUDIO']
+if '--skip-download' in args:
+    print(json.dumps({'id': 'ytVideo0001', 'webpage_url': 'https://www.youtube.com/watch?v=ytVideo0001',
+                      'title': 'Test video', 'duration': 10,
+                      'filesize': Path(source).stat().st_size, 'live_status': 'not_live'}))
+else:
+    shutil.copyfile(source, args[args.index('-o') + 1])
+"#
+
+/// The strings between quotes in Rust code without escaped ones.
+priv fn strings_in(code: str) -> Vec<str> {
+    let parts = code.split("\"")
+    let out: Vec<str> = []
+    for i in 0..parts.len() { if i % 2 == 1 { out.push(parts[i].clone()) } }
+    out
+}
+
+/// The topics of the guide with the tools their work uses, which only the app's own turns are told, from
+/// crates/mcp/src/guide.rs.
+pub fn topics_with_tools() -> Vec<(str, Vec<str>)> needs { Machine, std.test.Asserts } {
+    let (_, code) = cut(read_text(in_repository("crates/mcp/src/guide.rs")), "pub(crate) const TOPICS: &[Topic] = &[")
+    let (topics, rest) = cut(code, "\n];")
+    let (skills, _) = cut(cut(rest, "pub(crate) const SKILLS: &[Skill] = &[").1, "\n];")
+    let out: Vec<(str, Vec<str>)> = []
+    for (code, start) in [(topics.clone(), "    topic("), (skills.clone(), "    skill!(")] {
+        for entry in "\n$code".split("\n$start") {
+            if !entry.contains("&[") { continue }
+            let (about, tools) = cut(entry, "&[")
+            out.push((strings_in(about)[0].clone(), strings_in(cut(tools, "]").0)))
+        }
+    }
+    check(out.len() > 40, "crates/mcp/src/guide.rs lists its topics in another way")
+    out
+}

@@ -1,0 +1,335 @@
+/// The user's own caption styles (My styles), kept beside the projects for the app and agents, and the list of every text and
+/// caption style an agent can apply.
+namespace nz.mcp.caption_styles
+
+/// What reading My styles needs; a file that is not valid is kept aside.
+pub bundle Reading = { std.sys.Fs, std.sys.Clock, std.Log, nz.sys.Vars, nz.sys.Machine, nz.sys.Notices, nz.model.edit.Ids }
+
+/// Where My styles are kept.
+pub fn path() -> str needs { nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    nz.mcp.data_file("caption-styles.json", "STORE_UNAVAILABLE: no data directory for caption styles")?
+}
+
+/// A style's name as two names that are the same compare: "My_Style" and "my style".
+pub fn normalized(name: str) -> str { nz.unicode.to_lowercase(nz.unicode.trim(name).to_owned().replace("_", " ").replace("-", " ")) }
+
+priv fn name_available(name: str, styles: [nz.model.edit.CaptionPreset]) fails { nz.model.Error } {
+    if nz.model.edit.caption_preset(name) is .Some(_) { fail nz.mcp.failed("NAME_TAKEN: a caption style named ${nz.unicode.quoted(name)} already exists") }
+    free_among(name, styles)?
+}
+
+priv fn free_among(name: str, styles: [nz.model.edit.CaptionPreset]) fails { nz.model.Error } {
+    let length = std.text.char_count(name)
+    if length < 1 || length > 40 { fail nz.mcp.failed("INVALID_ARGUMENTS: a style name needs 1 to 40 characters") }
+    if at(name, styles) is .Some(_) { fail nz.mcp.failed("NAME_TAKEN: a caption style named ${nz.unicode.quoted(name)} already exists") }
+}
+
+/// Where the style called `name` stands.
+priv fn at(name: str, styles: [nz.model.edit.CaptionPreset]) -> Option<u64> {
+    let wanted = normalized(name)
+    for i in 0..styles.len { if normalized(styles[i].name) == wanted { return .Some(i) } }
+    .None
+}
+
+priv fn validate(style: nz.model.edit.CaptionPreset) fails { nz.model.Error } {
+    // Packages work across canvases; edits enforce the bounds of the actual canvas when applied.
+    if (try nz.session.text_style(style.style, (7680, 7680))) is .Err(why) {
+        let said = why.message.clone()
+        while said.starts_with("INVALID_PROJECT: ") { said = nz.engine.owned(said["INVALID_PROJECT: ".len()..said.len()]) }
+        fail nz.mcp.failed("INVALID_ARGUMENTS: $said")
+    }
+    for animation in [style.anim_in, style.anim_out] {
+        if animation is .Some(a) && (a.duration_us < 0 || a.duration_us > 10_000_000) {
+            fail nz.mcp.failed("INVALID_ARGUMENTS: caption animations last from 0 to 10 seconds")
+        }
+    }
+}
+
+/// There while My styles have started anew since they last synced.
+priv fn anew_path() -> str needs { nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    nz.mcp.data_file("caption-styles.anew", "STORE_UNAVAILABLE: no data directory for caption styles")?
+}
+
+/// My styles. A file that is not valid is kept aside, and they start anew.
+pub fn list() -> Vec<nz.model.edit.CaptionPreset> needs { Reading } fails { nz.model.Error } {
+    match try std.sys.Fs.read(path()?) {
+        .Ok(bytes) => {
+            let text = std.text.from_utf8_lossy(bytes.view_of())
+            let styles: Option<Vec<nz.model.edit.CaptionPreset>> = try std.json.decode<Vec<nz.model.edit.CaptionPreset>>(text)
+            if styles is .Some(styles) { return styles.clone() }
+        }
+        .Err(e) => if e.kind is .NotFound { return [] }
+    }
+    // Only keeping a file aside takes the lock, so no save comes between it and the note that they started anew.
+    let lock = lock()?
+    defer std.sys.Fs.close_quiet(move lock)
+    read()?
+}
+
+/// As `list`, while the lock is held.
+priv fn read() -> Vec<nz.model.edit.CaptionPreset> needs { Reading } fails { nz.model.Error } {
+    let path = path()?
+    let existed = nz.mcp.exists(path)
+    let styles = nz.session.read_settings<Vec<nz.model.edit.CaptionPreset>>(path, "Your caption styles") catch {
+        why => fail why.context("STORE_UNREADABLE: cannot read your caption styles")
+    }
+    let note = anew_path()?
+    if existed && !nz.mcp.exists(path) { std.sys.write_text(note, "") catch { e => fail unsaved(nz.mcp.io(e)) } }
+    styles
+}
+
+priv fn unsaved(move why: nz.model.Error) -> nz.model.Error { why.context("STORE_WRITE_FAILED: cannot save your caption styles") }
+
+/// My styles started anew since they last synced, or were never saved here, so syncing takes none of the account's as deleted
+/// here, even after a style was saved since.
+pub fn started_anew() -> bool needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    nz.mcp.exists(anew_path()?) || !nz.mcp.exists(path()?)
+}
+
+/// Syncing merged the account's styles in.
+pub fn synced() needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    if (try std.sys.Fs.remove(anew_path()?)) is .Err(e) && !(e.kind is .NotFound) { fail unsaved(nz.mcp.io(e)) }
+}
+
+/// Held while My styles are read and written again, so the app, agents and syncing never write over each other's change.
+priv fn lock() -> std.os.Fd needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } fails { nz.model.Error } {
+    let file = nz.mcp.data_file("caption-styles.lock", "STORE_UNAVAILABLE: no data directory for caption styles")?
+    nz.mcp.make_folder_of(file) catch { why => fail unsaved(why) }
+    let lock = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(file), .ReadWriteCreate, 0o644) catch { e => fail unsaved(nz.mcp.io(e)) }
+    if (try std.sys.Fs.lock(lock, .Exclusive)) is .Err(e) {
+        std.sys.Fs.close_quiet(move lock)
+        fail unsaved(nz.mcp.io(e))
+    }
+    move lock
+}
+
+priv fn write(move styles: Vec<nz.model.edit.CaptionPreset>) -> Vec<nz.model.edit.CaptionPreset> needs { Reading } fails { nz.model.Error } {
+    let path = path()?
+    nz.mcp.make_folder_of(path) catch { why => fail unsaved(why) }
+    nz.session.write_json_atomic(path, styles) catch { why => fail unsaved(why) }
+    styles
+}
+
+pub fn save(move style: nz.model.edit.CaptionPreset) -> Vec<nz.model.edit.CaptionPreset> needs { Reading } fails { nz.model.Error } {
+    let lock = lock()?
+    defer std.sys.Fs.close_quiet(move lock)
+    let styles = read()?
+    style.name = nz.unicode.trim(style.name).to_owned()
+    name_available(style.name, styles)?
+    validate(style)?
+    styles.push(style)
+    write(styles)?
+}
+
+pub fn rename(from: str, to: str) -> Vec<nz.model.edit.CaptionPreset> needs { Reading } fails { nz.model.Error } {
+    let lock = lock()?
+    defer std.sys.Fs.close_quiet(move lock)
+    let styles = read()?
+    let index = known(from, styles)?
+    let others = styles.clone()
+    let _ = others.try_remove(index)
+    let name = nz.unicode.trim(to).to_owned()
+    name_available(name, others)?
+    styles[index].name = name
+    write(styles)?
+}
+
+priv fn known(name: str, styles: [nz.model.edit.CaptionPreset]) -> u64 fails { nz.model.Error } {
+    let .Some(index) = at(name, styles) else { fail nz.mcp.failed("UNKNOWN_STYLE: no caption style named ${nz.unicode.quoted(name)}") }
+    index
+}
+
+pub fn delete(name: str) -> Vec<nz.model.edit.CaptionPreset> needs { Reading } fails { nz.model.Error } {
+    let lock = lock()?
+    defer std.sys.Fs.close_quiet(move lock)
+    let styles = read()?
+    let index = known(name, styles)?
+    let _ = styles.try_remove(index)
+    write(styles)?
+}
+
+/// Whether `style`, saved here or on another computer, may join `styles` as it is: valid looks and a name of 1 to 40 characters
+/// none of them has. A built-in style may have it, one added since the user saved theirs.
+pub fn check(style: nz.model.edit.CaptionPreset, styles: [nz.model.edit.CaptionPreset]) fails { nz.model.Error } {
+    if nz.unicode.trim(style.name) != style.name { fail nz.mcp.failed("INVALID_ARGUMENTS: a style name has no spaces around it") }
+    free_among(style.name, styles)?
+    validate(style)?
+}
+
+/// Replaces My styles with `styles`, which `check` let in, but only while they are still `over`; false when they changed
+/// meanwhile.
+pub fn replace(over: Vec<nz.model.edit.CaptionPreset>, move styles: Vec<nz.model.edit.CaptionPreset>) -> bool needs { Reading } fails { nz.model.Error } {
+    let lock = lock()?
+    defer std.sys.Fs.close_quiet(move lock)
+    if read()? != over { return false }
+    let _ = write(styles)?
+    true
+}
+
+/// The user's saved style named `name`, else the built-in one: a style saved before a built-in one took its name stays the
+/// user's. A damaged My styles file leaves the built-in styles usable.
+pub fn find(name: str) -> nz.model.edit.CaptionPreset needs { Reading } fails { nz.model.Error } {
+    let mine = try list()
+    if mine is .Ok(styles) && at(name, styles) is .Some(i) { return styles[i].clone() }
+    if nz.model.edit.caption_preset(name) is .Some(preset) { return preset.clone() }
+    let names: Vec<str> = []
+    for preset in nz.model.edit.caption_presets() { names.push(nz.unicode.to_lowercase(preset.name).replace(" ", "_")) }
+    for style in mine? { names.push(style.name.clone()) }
+    fail nz.mcp.failed("INVALID_ARGUMENTS: unknown style_preset ${nz.unicode.quoted(name)}; use one of ${std.text.join(names, ", ")}")
+}
+
+/// The style a title named `name` takes: the user's saved one, else the Text tab's, else a caption style.
+priv fn find_for_text(name: str) -> nz.model.edit.CaptionPreset needs { Reading } fails { nz.model.Error } {
+    let mine = list() ?? std.Vec.new<nz.model.edit.CaptionPreset>()
+    if at(name, mine) is .None && nz.model.edit.text_preset(name) is .Some(t) {
+        return nz.model.edit.CaptionPreset { name: t.name.clone(), style: t.style.clone(), anim_in: t.anim_in, anim_out: t.anim_out }
+    }
+    match try find(name) {
+        .Ok(style) => style
+        .Err(why) => {
+            let titles: Vec<str> = []
+            for preset in nz.model.edit.text_presets() { titles.push(preset.name.clone()) }
+            fail nz.mcp.failed("${why.full()}, ${std.text.join(titles, ", ")}")
+        }
+    }
+}
+
+/// `preset` with its sizes for `canvas`.
+fn scaled(move preset: nz.model.edit.CaptionPreset, canvas: nz.model.Canvas) -> nz.model.edit.CaptionPreset {
+    preset.style.scale_pixels(canvas.unit())
+    preset
+}
+
+/// Writes out the style each addText and updateClip of apply_edits' `edits` names in `stylePreset`, sized for the canvas, with
+/// what its own `style` changes of it. A new text also takes the animations it does not name itself. A `style` with only some
+/// fields and no name changes those of the text as the edits before it leave it.
+fn write_out(mut edits: nz.serde.Value, project: nz.model.Project) needs { Reading, nz.model.edit.Drawing } fails { nz.model.Error } {
+    if edits is .Text(sent) && (sent.contains("stylePreset") || sent.contains("\"style\"")) {
+        edits = match try std.json.decode<nz.serde.Value>(sent) {
+            .Ok(read) => read
+            .Err(bad) => fail nz.mcp.failed(nz.serde.message(bad, sent)).context("INVALID_ARGUMENTS: edits must be a JSON array of edits")
+        }
+    }
+    let .List(all) = edits.clone() else { return }
+    let now = nz.model.edit.Editor.new(project.clone())
+    let applied: u64 = 0
+    for i in 0..all.len() {
+        let new = nz.mcp.json.says(all[i], "type", "addText")
+        let takes_one = new || nz.mcp.json.says(all[i], "type", "updateClip")
+        if !(all[i] is .Object(_)) { continue }
+        let name = nz.mcp.json.remove(mut all[i], "stylePreset") ?? nz.serde.Value.Null
+        if !name.is_null() {
+            if !takes_one { fail nz.mcp.failed("INVALID_ARGUMENTS: edits[$i]: only addText and updateClip take a stylePreset") }
+            let .Text(called) = name else { fail nz.mcp.failed("INVALID_ARGUMENTS: edits[$i].stylePreset is a style's name") }
+            all[i] = named(all[i].clone(), i, new, scaled(find_for_text(called)?, project.canvas))?
+            continue
+        }
+        let part = nz.mcp.json.copy(all[i], "style")
+        if !takes_one || !(part is .Object(_)) || part.get("fontSize") is .Some(_) && part.get("color") is .Some(_) { continue }
+        if new {
+            fail nz.mcp.failed("INVALID_ARGUMENTS: edits[$i].style of a new text needs fontSize and color; or name a stylePreset of text_styles and give in style only what to change of it")
+        }
+        // One that fails here fails the whole call when it is applied.
+        for k in applied..i {
+            let earlier: Option<nz.model.edit.EditCmd> = try std.json.decode<nz.model.edit.EditCmd>(std.json.encode(all[k]))
+            if earlier is .Some(earlier) { let _ = try now.apply(earlier.clone(), .None) }
+        }
+        applied = i
+        let clip_id = nz.mcp.json.copy(all[i], "clipId")
+        let .Some(look) = look_of(now.project, clip_id) else {
+            fail nz.mcp.failed("INVALID_ARGUMENTS: edits[$i].style is the look of a text, and there is no text ${nz.mcp.json.encode(clip_id)}")
+        }
+        patch_of(part, "INVALID_ARGUMENTS: edits[$i].style")?.apply(mut look)
+        nz.mcp.json.set(mut all[i], "style", nz.mcp.json.of(look))
+    }
+    edits = .List(all)
+}
+
+priv fn patch_of(given: nz.serde.Value, whose: str) -> nz.model.edit.TextStylePatch fails { nz.model.Error } {
+    let text = std.json.encode(given)
+    std.json.decode<nz.model.edit.TextStylePatch>(text) catch { bad => fail nz.mcp.failed(nz.serde.message(bad, text)).context(whose) }
+}
+
+/// `edit` with the whole of the style it named.
+priv fn named(move edit: nz.serde.Value, i: u64, new: bool, move preset: nz.model.edit.CaptionPreset) -> nz.serde.Value fails { nz.model.Error } {
+    let changes = nz.mcp.json.remove(mut edit, "style") ?? nz.serde.Value.Null
+    if !changes.is_null() { patch_of(changes, "INVALID_ARGUMENTS: edits[$i].style beside a stylePreset")?.apply(mut preset.style) }
+    nz.mcp.json.set(mut edit, "style", nz.mcp.json.of(preset.style))
+    if new {
+        if edit.get("animIn") is .None { nz.mcp.json.set(mut edit, "animIn", nz.mcp.json.of(preset.anim_in)) }
+        if edit.get("animOut") is .None { nz.mcp.json.set(mut edit, "animOut", nz.mcp.json.of(preset.anim_out)) }
+    }
+    edit
+}
+
+priv fn look_of(project: nz.model.Project, clip_id: nz.serde.Value) -> Option<nz.model.TextStyle> {
+    let .Text(id) = clip_id else { return .None }
+    let clip = project.clip(id)?
+    if clip.content is .Text(t) { .Some(t.style.clone()) } else { .None }
+}
+
+/// A style in a few words, which is all it takes to choose one by name.
+priv fn in_words(p: nz.model.edit.CaptionPreset) -> str {
+    let style = p.style.clone()
+    let words = style.font_family.clone() ?? "Inter"
+    if style.font_weight is .Some(weight) { words.push(" $weight") } else if style.bold { words.push(" bold") }
+    words.push(" ${std.text.fmt_f32_fixed_ties_even(style.font_size, 0)} ${style.color}")
+    match style.letter_case {
+        .None => {}
+        .Upper => words.push(", capitals")
+        .Lower => words.push(", small letters")
+        .Title => words.push(", each word capitalised")
+    }
+    if style.letter_spacing >= 0.1 { words.push(", spaced out") }
+    if style.stroke_width > 0.0 { words.push(", outline ${style.stroke_color}") }
+    if style.shadow is .Some(shadow) {
+        let kind = if !(shadow.distance > 0.0) { "glow" } else if shadow.blur > 0.0 { "soft shadow" } else { "hard shadow" }
+        words.push(", $kind ${shadow.color}")
+    }
+    if style.background is .Some(background) { words.push(", ${if style.box_radius >= 0.5 { "pill" } else { "box" }} $background") }
+    if style.highlight is .Some(highlight) { words.push(", spoken word $highlight") }
+    if style.keywords is .Some(keywords) { words.push(", key words ${keywords.color}${if keywords.line is .Some(_) { " large on a line of their own" } else { "" }}") }
+    if style.arrive_from is .Some(from) { words.push(", letters sharpen out of $from as they are said") }
+    if p.anim_in is .Some(a) { words.push(", in ${kind_of(a)}") }
+    if p.anim_out is .Some(a) { words.push(", out ${kind_of(a)}") }
+    words
+}
+
+priv fn kind_of(a: nz.model.Animation) -> str { if nz.mcp.json.of(a.kind) is .Text(name) { name.clone() } else { "" } }
+
+priv fn listed(presets: [nz.model.edit.CaptionPreset], canvas: nz.model.Canvas) -> nz.serde.Value {
+    let out = nz.serde.Value.new_object()
+    for p in presets { nz.mcp.json.set(mut out, p.name, nz.mcp.json.text(in_words(scaled(p.clone(), canvas)))) }
+    out
+}
+
+/// The looks to choose from by name, each in a few words with its sizes for `canvas`, for `text_styles`: those of one kind or
+/// all, and always My styles. With `names`, those styles whole instead.
+fn text_styles(args: nz.mcp.params.TextStyles, canvas: nz.model.Canvas) -> nz.serde.Value needs { Reading } fails { nz.model.Error } {
+    let (captions_only, titles_only) = (args.kind == .Some(.Captions), args.kind == .Some(.Titles))
+    let result = nz.serde.Value.new_object()
+    if args.names is .Some(names) {
+        let styles: Vec<nz.serde.Value> = []
+        for name in names { styles.push(nz.mcp.json.of(scaled(if captions_only { find(name)? } else { find_for_text(name)? }, canvas))) }
+        nz.mcp.json.set(mut result, "styles", .List(styles))
+        return result
+    }
+    if !captions_only {
+        let titles = nz.serde.Value.new_object()
+        for t in nz.model.edit.text_presets() {
+            let preset = nz.model.edit.CaptionPreset { name: t.name.clone(), style: t.style.clone(), anim_in: t.anim_in, anim_out: t.anim_out }
+            let group = nz.mcp.json.copy(titles, t.group)
+            if group.is_null() { group = nz.serde.Value.new_object() }
+            nz.mcp.json.set(mut group, t.name, nz.mcp.json.text(in_words(scaled(preset, canvas))))
+            nz.mcp.json.set(mut titles, t.group, group)
+        }
+        nz.mcp.json.set(mut result, "titles", titles)
+    }
+    if !titles_only { nz.mcp.json.set(mut result, "captions", listed(nz.model.edit.caption_presets(), canvas)) }
+    // A damaged My styles file leaves the built-in styles usable and says why.
+    match try list() {
+        .Ok(mine) => if !mine.is_empty() { nz.mcp.json.set(mut result, "my_styles", listed(mine, canvas)) }
+        .Err(why) => nz.mcp.json.set(mut result, "my_styles_error", nz.mcp.json.text(why.full()))
+    }
+    result
+}

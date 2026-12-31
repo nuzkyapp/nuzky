@@ -1,0 +1,341 @@
+/// JSON for the tests: written loosely, read by path, compared as serde_json compares it.
+namespace nz.blackbox
+
+/// A JSON value. `"$j"` is its JSON text, so one goes into the text of another as it is.
+pub struct Json { value: std.json.Value }
+
+impl Show for Json {
+    fn show(x: Self, mut s: str) { s.push(std.json.encode(x.value)) }
+}
+
+/// Equal whatever the order of an object's fields. An integer and a fraction are never equal, as in serde_json.
+impl Eq for Json {
+    fn eq(a: Self, b: Self) -> bool { same(a.value, b.value) }
+}
+
+/// Reads JSON as one writes it in JavaScript: `{run_id: ${run}, edits: [{type: 'addClip', atUs: 1_500_000}]}`. Names
+/// need no quotes, text may stand in single ones, numbers may hold `_` and a comma may end a list. Put a `str` that is
+/// not known to be plain in with [[quoted]].
+pub fn json(text: str) -> Json needs { std.test.Asserts } {
+    try { Json { value: std.json.Value.parse(strict(text))? } } catch {
+        std.json.Bad { at, .. } => die<Json>("not JSON at byte $at once strict: ${strict(text)}"),
+    }
+}
+
+/// `text` as a JSON string, quotes included.
+pub fn quoted(text: str) -> str { std.json.encode(text) }
+
+/// The names of files, clips and the like as a JSON list.
+pub fn quoted_list(texts: [str]) -> str {
+    let out: str = "["
+    for i in 0..texts.len() {
+        if i > 0 { out.push(", ") }
+        out.push(quoted(texts[i]))
+    }
+    out.push("]")
+    out
+}
+
+pub fn Json.null() -> Json { Json { value: .Null } }
+
+pub fn Json.of_text(text: str) -> Json { Json { value: .Str { value: text.clone() } } }
+
+pub fn Json.of_list(move items: Vec<Json>) -> Json {
+    let values: buf<std.json.Value> = std.buf.new<std.json.Value>()
+    for item in move items {
+        let Json { value } = move item
+        values.push(move value)
+    }
+    Json { value: .List { items: move values } }
+}
+
+/// The value at `path`, such as `tracks/0/clips/1/id`, or null when there is none.
+pub fn Json.at(j: Json, path: str) -> Json {
+    match find(j.value, path) {
+        .Some(v) => Json { value: v.to_owned() },
+        .None => Json.null(),
+    }
+}
+
+/// The field called `name`, which may hold any character, or null when there is none.
+pub fn Json.field(j: Json, name: str) -> Json {
+    match j.value.get_view(name) { .Some(v) => Json { value: v.to_owned() }, .None => Json.null() }
+}
+
+pub fn Json.has(j: Json, path: str) -> bool { find(j.value, path).is_some() }
+
+pub fn Json.is_null(j: Json, path: str) -> bool {
+    match find(j.value, path) { .Some(v) => v.is_null(), .None => true }
+}
+
+pub fn Json.is_object(j: Json, path: str) -> bool {
+    match find(j.value, path) { .Some(v) => v.is_object(), .None => false }
+}
+
+/// The text at `path`; the test fails when there is something else.
+pub fn Json.str(j: Json, path: str) -> str needs { std.test.Asserts } {
+    match find(j.value, path) {
+        .Some(v) => match v.as_str() { .Some(s) => s, .None => die<str>("$path is no text in $j") },
+        .None => die<str>("there is no $path in $j"),
+    }
+}
+
+/// The whole number at `path`; the test fails when there is something else.
+pub fn Json.int(j: Json, path: str) -> i64 needs { std.test.Asserts } {
+    match find(j.value, path) {
+        .Some(v) => match v.as_i64() { .Some(n) => n, .None => die<i64>("$path is no whole number in $j") },
+        .None => die<i64>("there is no $path in $j"),
+    }
+}
+
+/// The number at `path`, whole or not; the test fails when there is something else.
+pub fn Json.num(j: Json, path: str) -> f64 needs { std.test.Asserts } {
+    match find(j.value, path) {
+        .Some(v) => match v.as_f64() { .Some(n) => n, .None => die<f64>("$path is no number in $j") },
+        .None => die<f64>("there is no $path in $j"),
+    }
+}
+
+pub fn Json.bool(j: Json, path: str) -> bool needs { std.test.Asserts } {
+    match find(j.value, path) {
+        .Some(v) => match v.as_bool() { .Some(b) => b, .None => die<bool>("$path is neither true nor false in $j") },
+        .None => die<bool>("there is no $path in $j"),
+    }
+}
+
+/// The items of the list at `path`, `""` being the value itself; the test fails when there is no list.
+pub fn Json.list(j: Json, path: str) -> Vec<Json> needs { std.test.Asserts } {
+    match find(j.value, path) {
+        .Some(v) => {
+            let out: Vec<Json> = []
+            if !v.is_array() { return die<Vec<Json>>("$path is no list in $j") }
+            for i in 0..v.len() {
+                if v.at_view(i) is .Some(item) { out.push(Json { value: item.to_owned() }) }
+            }
+            out
+        },
+        .None => die<Vec<Json>>("there is no $path in $j"),
+    }
+}
+
+/// `path` of each item of the list at `list`, as text.
+pub fn Json.strs(j: Json, list: str, path: str) -> Vec<str> needs { std.test.Asserts } {
+    [item.str(path) for item in j.list(list)]
+}
+
+/// `path` of each item of the list at `list`, as whole numbers.
+pub fn Json.ints(j: Json, list: str, path: str) -> Vec<i64> needs { std.test.Asserts } {
+    [item.int(path) for item in j.list(list)]
+}
+
+/// The names of the fields of the object at `path`, in their order.
+pub fn Json.names(j: Json, path: str) -> Vec<str> {
+    let out: Vec<str> = []
+    if find(j.value, path) is .Some(v) {
+        match v {
+            .Object { keys, .. } => for i in 0..keys.len() { out.push(keys.get(i).clone()) },
+            _ => (),
+        }
+    }
+    out
+}
+
+/// How many items the list, fields the object or bytes the text at `path` has.
+pub fn Json.len(j: Json, path: str) -> u64 {
+    match find(j.value, path) { .Some(v) => v.len(), .None => 0 }
+}
+
+/// Puts `value` at `path`, whose parent has to be there; a list takes one more item at its length.
+pub fn Json.set(mut j: Json, path: str, value: Json) needs { std.test.Asserts } {
+    let whole = std.mem.replace(mut j.value, .Null)
+    j.value = put(move whole, path, value.value.clone())
+}
+
+/// Takes the field at `path` away, if there is one.
+pub fn Json.remove(mut j: Json, path: str) {
+    let whole = std.mem.replace(mut j.value, .Null)
+    j.value = drop_at(move whole, path)
+}
+
+/// Adds `value` at the end of the list at `path`.
+pub fn Json.push(mut j: Json, path: str, value: Json) needs { std.test.Asserts } {
+    let end = j.len(path)
+    j.set(if path.is_empty() { "$end" } else { "$path/$end" }, value)
+}
+
+priv fn find(v: std.json.Value, path: str) -> Option<view std.json.Value> {
+    if path.is_empty() { return .Some(v) }
+    let cut = split_at(path)
+    let head: view str = path[0..cut]
+    let next: Option<view std.json.Value> = match v {
+        .List { .. } => match index_of(head) { .Some(i) => v.at_view(i), .None => .None },
+        _ => v.get_view(head),
+    }
+    let .Some(inner) = next else { return .None }
+    if cut == path.len() { .Some(inner) } else { find(inner, path[cut + 1..]) }
+}
+
+priv fn split_at(path: str) -> u64 { path.find("/") ?? path.len() }
+
+priv fn index_of(text: str) -> Option<u64> {
+    try { .Some(std.num.parse_u64(text)?) } catch { std.Malformed { .. } => .None, std.Overflow => .None }
+}
+
+priv fn put(move v: std.json.Value, path: str, move x: std.json.Value) -> std.json.Value needs { std.test.Asserts } {
+    if path.is_empty() { return move x }
+    let cut = split_at(path)
+    let head = path[0..cut].clone()
+    let rest = if cut == path.len() { "" } else { path[cut + 1..].clone() }
+    match move v {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys.get(i) == head {
+                    let old = std.mem.replace(mut values[i], .Null)
+                    values[i] = put(move old, rest, move x)
+                    return .Object { keys: move keys, values: move values }
+                }
+            }
+            if !rest.is_empty() { return die<std.json.Value>("there is no $head to put $rest into") }
+            keys.push(move head)
+            values.push(move x)
+            .Object { keys: move keys, values: move values }
+        },
+        .List { items } => {
+            let i = index_of(head) ?? items.len() + 1
+            if i > items.len() { return die<std.json.Value>("$head is no place in a list of ${items.len()}") }
+            if i == items.len() {
+                items.push(put(.Null, rest, move x))
+            } else {
+                let old = std.mem.replace(mut items[i], .Null)
+                items[i] = put(move old, rest, move x)
+            }
+            .List { items: move items }
+        },
+        _ => die<std.json.Value>("$path is inside a value that holds none"),
+    }
+}
+
+priv fn drop_at(move v: std.json.Value, path: str) -> std.json.Value {
+    let cut = split_at(path)
+    let head = path[0..cut].clone()
+    let rest = if cut == path.len() { "" } else { path[cut + 1..].clone() }
+    match move v {
+        .Object { keys, values } => {
+            let kept_keys: buf<str> = std.buf.new<str>()
+            let kept: buf<std.json.Value> = std.buf.new<std.json.Value>()
+            for i in 0..keys.len() {
+                let old = std.mem.replace(mut values[i], .Null)
+                if keys.get(i) != head {
+                    kept_keys.push(keys.get(i).clone())
+                    kept.push(move old)
+                } else if !rest.is_empty() {
+                    kept_keys.push(keys.get(i).clone())
+                    kept.push(drop_at(move old, rest))
+                }
+            }
+            .Object { keys: move kept_keys, values: move kept }
+        },
+        .List { items } => {
+            let i = index_of(head) ?? items.len()
+            if i < items.len() && !rest.is_empty() {
+                let old = std.mem.replace(mut items[i], .Null)
+                items[i] = drop_at(move old, rest)
+            }
+            .List { items: move items }
+        },
+        other => other,
+    }
+}
+
+priv fn same(a: std.json.Value, b: std.json.Value) -> bool {
+    match (a, b) {
+        (.Null, .Null) => true,
+        (.Bool { value: x }, .Bool { value: y }) => x == y,
+        (.Str { value: x }, .Str { value: y }) => x == y,
+        (.Number { value: x }, .Number { value: y }) => same_number(x.text, y.text),
+        (.List { items: x }, .List { items: y }) => {
+            if x.len() != y.len() { return false }
+            for i in 0..x.len() { if !same(x.get(i), y.get(i)) { return false } }
+            true
+        },
+        (.Object { .. }, .Object { keys, values }) => {
+            if a.len() != b.len() { return false }
+            for i in 0..keys.len() {
+                let .Some(other) = a.get_view(keys.get(i)) else { return false }
+                if !same(other, values.get(i)) { return false }
+            }
+            true
+        },
+        _ => false,
+    }
+}
+
+priv fn is_whole(number: str) -> bool { !(number.contains(".") || number.contains("e") || number.contains("E")) }
+
+priv fn same_number(a: str, b: str) -> bool {
+    if a == b { return true }
+    if is_whole(a) || is_whole(b) { return false }
+    try { std.num.parse_f64(a)? == std.num.parse_f64(b)? } catch { std.Malformed { .. } => false }
+}
+
+priv fn is_name(c: u8, first: bool) -> bool {
+    (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c == '$' || (!first && c >= '0' && c <= '9')
+}
+
+priv fn after_space(text: [u8], from: u64) -> u8 {
+    let at = from
+    while at < text.len() {
+        let c = text[at]
+        if c != ' ' && c != '\n' && c != '\t' && c != '\r' { return c }
+        at += 1
+    }
+    0
+}
+
+priv fn strict(text: str) -> str {
+    let d = std.bytes.of_str(text)
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    while at < d.len() {
+        let c = d[at]
+        if c == '"' || c == '\'' {
+            out.push_byte('"')
+            at += 1
+            while at < d.len() && d[at] != c {
+                if d[at] == '\\' && at + 1 < d.len() {
+                    if d[at + 1] != '\'' { out.push_byte('\\') }
+                    out.push_bytes(d.view_of()[at + 1..at + 2])
+                    at += 2
+                } else if d[at] == '"' {
+                    out.push_str("\\\"")
+                    at += 1
+                } else if d[at] == '\n' {
+                    out.push_str("\\n")
+                    at += 1
+                } else {
+                    out.push_bytes(d.view_of()[at..at + 1])
+                    at += 1
+                }
+            }
+            out.push_byte('"')
+            at += 1
+        } else if is_name(c, true) {
+            let from = at
+            while at < d.len() && is_name(d[at], false) { at += 1 }
+            let named = after_space(d, at) == ':'
+            if named { out.push_byte('"') }
+            out.push_bytes(d.view_of()[from..at])
+            if named { out.push_byte('"') }
+        } else if c >= '0' && c <= '9' {
+            while at < d.len() && ((d[at] >= '0' && d[at] <= '9') || d[at] == '_' || d[at] == '.' || d[at] == 'e') {
+                if d[at] != '_' { out.push_bytes(d.view_of()[at..at + 1]) }
+                at += 1
+            }
+        } else {
+            let next = after_space(d, at + 1)
+            if !(c == ',' && (next == ']' || next == '}')) { out.push_bytes(d.view_of()[at..at + 1]) }
+            at += 1
+        }
+    }
+    out.to_str() ?? text.clone()
+}

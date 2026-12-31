@@ -1,0 +1,95 @@
+/// Settings › General, Terminal: whether `nuzky` in a terminal runs this copy, and one click that makes it so.
+namespace nz.ui.settings.terminal
+
+pub struct State {
+    /// None until read; a build from source has no such command.
+    command: Option<Option<nz.app.api.TerminalCommand>> = .None
+    busy: bool = false
+    error: Option<str> = .None
+}
+
+pub enum Msg { Look, Change { on: bool } }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SettingsTerminal(m)) }
+
+pub fn opened(mut e: nz.ui.Editor) { e.screens.settings_terminal = State {}; e.ask_app(.TerminalCommand, me(.Look)) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Look => e.ask_app(.TerminalCommand, me(.Look))
+        .Change { on } => { e.screens.settings_terminal.busy = true; e.screens.settings_terminal.error = .None; e.ask_app(.SetTerminalCommand { on }, me(.Change { on })) }
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    if about is .Change { .. } { e.screens.settings_terminal.busy = false }
+    match move answer {
+        .TerminalCommand(now) => e.screens.settings_terminal.command = .Some(now)
+        .SetTerminalCommand(now) => {
+            if now is .Some(c) && c.state is .Ready { e.cmds.toast("Added. Open a new terminal and type nuzky.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+            e.screens.settings_terminal.command = .Some(now)
+        }
+        .Failed { message } => {
+            if about is .Look { e.screens.settings_terminal.command = .Some(.None) }
+            e.screens.settings_terminal.error = .Some(message)
+        }
+        _ => ()
+    }
+}
+
+priv fn mono(text: str) -> nz.ui.kit.Stretch { nz.ui.kit.Stretch { text: text.clone(), mono: true, ink: nz.ui.kit.MUTED } }
+priv fn plain(text: str) -> nz.ui.kit.Stretch { nz.ui.kit.Stretch { text: text.clone(), ink: nz.ui.kit.MUTED } }
+
+/// What there is to know of the command, the path in it in Geist Mono.
+priv fn says(c: nz.app.api.TerminalCommand) -> Vec<nz.ui.kit.Stretch> {
+    let path = c.path ?? ""
+    match c.state {
+        .Ready => [plain("Runs this Nuzky, from "), mono(path)]
+        .Missing => [plain("Edit and export from a terminal or a script")]
+        .NotOnPath => [plain("Added as "), mono(path), plain(", where your terminal doesn't look yet. Log out and back in, or add that folder to your PATH.")]
+        .AnotherNuzky => [plain("Runs another copy of Nuzky, from "), mono(path)]
+        .AnotherProgram => [plain("Another program has this name: "), mono(path), plain(". Nuzky leaves it as it is.")]
+        .ByHand => [plain("Flatpak keeps Nuzky from adding it. Run this once in a terminal:")]
+        .InDiskImage => [plain("Move Nuzky to Applications and open it from there to add it")]
+    }
+}
+
+pub fn section(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.settings_terminal
+    let command: Option<nz.app.api.TerminalCommand> = if s.command is .Some(known) { known.clone() } else { .None }
+    if s.command is .Some(_) && command is .None && s.error is .None { return }
+    nz.ui.settings.parts.group(e, mut u, "terminal", "terminal", "Terminal", "") { mut u =>
+        u.row("terminal-row", w: .Fill, min_h: 60.0, gap: 12.0, align: .Center, pad: nz.ui.kit.pad(14.0, 10.0)) { mut u =>
+            let button: Option<(str, bool, Option<str>)> = if command is .Some(c) && (c.addable || c.removable || c.state is .InDiskImage) {
+                let off: Option<str> = if s.busy { .Some(if nz.ui.system.mac() { "Waiting for macOS, which may ask for your password…" } else { "One moment…" }) } else if c.state is .InDiskImage { .Some("Nuzky runs from its disk image") } else { .None }
+                .Some((if c.removable { "Remove" } else if c.state is .AnotherNuzky { "Use this Nuzky" } else { "Add" }, !c.removable, off))
+            } else { .None }
+            u.col("words", w: .Fill, gap: 3.0) { mut u =>
+                let room = std.num.max<f32>(u.room(), 200.0)
+                let strong = nz.ui.kit.Stretch { text: "The ", weight: .Semibold }
+                u.mixed("title", [strong, nz.ui.kit.Stretch { text: "nuzky", mono: true, weight: .Semibold }, nz.ui.kit.Stretch { text: " command", weight: .Semibold }], room, size: 13.0, line: 16.0)
+                if s.command is .None { u.label("Looking for it…", nz.ui.settings.parts.QUIET) }
+                if command is .Some(c) {
+                    let ready = c.state is .Ready
+                    let warns = c.state is .AnotherProgram | .NotOnPath
+                    let sign: f32 = if ready || warns { 16.0 } else { 0.0 }
+                    u.row("detail", w: .Fill, gap: 4.0) { mut u =>
+                        if sign > 0.0 { u.col("sign", pad: nz.ui.kit.Edges { top: 2.0 }) { mut u => if ready { u.tick(12.0, 3.0, nz.ui.kit.OK) } else { u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 12.0, ink: nz.ui.kit.WARN) } } }
+                        u.mixed("says", says(c), room - sign, size: 12.0, line: 15.0)
+                    }
+                }
+            }
+            if button is .Some((label, on, off)) {
+                u.drawn_button("terminal-command", label, me(.Change { on }), nz.ui.settings.parts.small_off(off)) { mut u =>
+                    if s.busy { u.spinner(12.0, nz.ui.kit.FG) }
+                    u.label(label, size: 12.0, weight: .Semibold)
+                }
+            }
+        }
+        if command is .Some(c) && c.by_hand is .Some(parts) { u.col("by-hand", w: .Fill, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0, bottom: 12.0 }) { mut u => nz.ui.setup.command.boxed(e, mut u, "terminal-by-hand", parts, nz.ui.settings.parts.W - 30.0) } }
+        if s.error is .Some(why) {
+            nz.ui.settings.parts.rule(mut u)
+            u.col("terminal-problem", w: .Fill, pad: nz.ui.kit.pad(14.0, 10.0)) { mut u => nz.ui.settings.parts.told(mut u, "why", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.DANGER, why, nz.ui.kit.Type { size: 12.0, fit: .Wrap }) }
+        }
+    }
+}

@@ -1,0 +1,29 @@
+/// The chats this project keeps, newest first: one opens to read and continue.
+namespace nz.ui.ai
+
+fn chats(e: nz.ui.Editor, r: Room, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view nz.ui.agent.State = e.screens.agent
+    u.scroll("chats", nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.pad(8.0, 8.0), gap: 2.0 }, false) { mut u =>
+        if nz.ui.agent.left_running(e) { u.col("left", w: .Fill, pad: nz.ui.kit.Edges { left: 8.0, right: 8.0, bottom: 4.0 }) { mut u => u.label("Opening another chat stops what the agent is still doing.", size: 12.0, line: 17.0, ink: nz.ui.kit.MUTED, fit: .Wrap) } }
+        let .Some(all) = s.chats else { u.row("loading", pad: nz.ui.kit.pad(8.0, 6.0)) { mut u => u.label("Loading your chats…", size: 12.0, ink: nz.ui.kit.MUTED) }; return }
+        let group = u.child_group("chats-list")
+        let n = all.len()
+        for i in 0..n {
+            let c: view nz.app.agent_panel.ChatSummary = all[i]
+            let open = s.chat == .Some(c.id.clone())
+            let title = if c.title == "" { "Untitled chat" } else { c.title.clone() }
+            let key = "chat-$i"
+            let how = nz.ui.kit.Hit<nz.ui.Msg> { group, home: open || i == 0 && !all.any({ x => s.chat == .Some(x.id.clone()) }), on: if open { .Some(true) } else { .None }, cell: .Some(nz.ui.kit.Cell { at: i, per_row: 1, of: n }), tip: c.title.clone(), keys: [nz.ui.kit.on_key(.Escape, me(.List { on: false }))], ring: -2.0 }
+            u.press(key, title, nz.ui.kit.Lay { w: .Fill, radius: 8.0, pad: nz.ui.kit.pad(10.0, 8.0), fill: if u.is_over(key) { nz.ui.kit.white(0.06) } else { nz.ui.kit.CLEAR } }, move how, me(.Open { id: c.id.clone() })) { mut u =>
+                u.col("lines", w: .Fill, gap: 2.0) { mut u =>
+                    u.row("first", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+                        let now = if open { u.width_of("Open now", size: 12.0) + 8.0 } else { 0.0 }
+                        u.label(title, weight: .Medium, max_w: r.w - 36.0 - now)
+                        if open { u.label("Open now", size: 12.0, ink: nz.ui.kit.ACCENT) }
+                    }
+                    u.label("${nz.ui.agent.name(e, c.agent)} · ${nz.ui.time.day_and_time(c.updated_ms.to_i64(), e.now_ms, e.zone)}", size: 12.0, ink: nz.ui.kit.MUTED, tabular: true)
+                }
+            }
+        }
+    }
+}

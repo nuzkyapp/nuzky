@@ -1,0 +1,86 @@
+/// Draws a laid-out scene at a scene time into one picture of its artboard, so a fading plate does not show through
+/// its own text and the clip's crop, mask and opacity act on the whole graphic.
+namespace nz.graphics.draw
+
+/// Room around the artboard that moves, shadows and overshoot may reach, in u.
+pub const MARGIN: f32 = 48.0
+
+/// The node's transform into its container at `t`, moved and stretched by `shift` as a growing container makes
+/// room, and its opacity.
+pub fn local(n: nz.graphics.layout.LNode, t: f64, shift: nz.graphics.grow.Shift) -> Option<(nz.skia.Transform, f32)> {
+    let (sx, sy) = (n.motion.sx(t), n.motion.sy(t))
+    if sx.abs() < 1e-4 || sy.abs() < 1e-4 { return .None }
+    let (px, py) = pivot_at(n, t)
+    let (x, y) = (n.x + shift.dx, n.y + shift.dy)
+    let tf = nz.skia.Transform.from_translate(x + n.motion.x(t) + px, y + n.motion.y(t) + py)
+        .pre_concat(nz.skia.Transform.from_rotate(n.motion.rot(t)))
+        .pre_concat(nz.skia.Transform.from_scale(sx, sy))
+        .pre_translate(-px, -py)
+    if shift.sx != 1.0 || shift.sy != 1.0 {
+        tf = nz.skia.Transform.from_translate(x, y).pre_scale(shift.sx, shift.sy).pre_translate(-x, -y).pre_concat(tf)
+    }
+    .Some((tf, n.motion.opacity(t)))
+}
+
+/// The node's pivot at `t` in its own u, where a growing container has it at the size it has then.
+pub fn pivot_at(n: nz.graphics.layout.LNode, t: f64) -> (f32, f32) { grown_pivot(n, t, n.pivot) }
+
+/// The point the node tilts about at `t`: a flip out turns about its own edge, while the node still scales and turns
+/// about its pivot, so nothing moves when the edge changes.
+pub fn tilt_pivot_at(n: nz.graphics.layout.LNode, t: f64) -> (f32, f32) {
+    if n.exit_pivot is .Some(out) && t >= out.0 { grown_pivot(n, t, out.1) } else { pivot_at(n, t) }
+}
+
+priv fn grown_pivot(n: nz.graphics.layout.LNode, t: f64, pivot: (f32, f32)) -> (f32, f32) {
+    if n.grow.is_none() || !(n.w > 0.0) || !(n.h > 0.0) { return pivot }
+    let (w, h) = nz.graphics.grow.size_at(n, t)
+    (pivot.0 / n.w * w, pivot.1 / n.h * h)
+}
+
+/// The box around where the rectangle `r` goes.
+fn map_rect(r: [f32; 4], tf: nz.skia.Transform) -> [f32; 4] {
+    let o: [f32; 4] = [std.f32.MAX, std.f32.MAX, std.f32.MIN, std.f32.MIN]
+    for i in 0..4u64 {
+        let p = tf.map_point(nz.skia.Point { x: r[(i & 1) * 2], y: r[(i & 2) + 1] })
+        o = [std.f32.min(o[0], p.x), std.f32.min(o[1], p.y), std.f32.max(o[2], p.x), std.f32.max(o[3], p.y)]
+    }
+    o
+}
+
+/// The box around both.
+fn hull(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [std.f32.min(a[0], b[0]), std.f32.min(a[1], b[1]), std.f32.max(a[2], b[2]), std.f32.max(a[3], b[3])]
+}
+
+/// What both boxes hold; its sides are the wrong way round when that is nothing.
+fn intersect(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
+    [std.f32.max(a[0], b[0]), std.f32.max(a[1], b[1]), std.f32.min(a[2], b[2]), std.f32.min(a[3], b[3])]
+}
+
+/// The part of a node of size `size` a wipe shows `p` of the way.
+fn wipe_rect(size: (f32, f32), p: f32, d: nz.graphics.anim.Dir) -> [f32; 4] {
+    let (w, h) = size
+    let along: f32 = 4.0
+    let across_y = 0.4 * h + 12.0
+    let across_x = 0.4 * std.f32.min(w, h) + 12.0
+    match d {
+        .Left => [-along, -across_y, -along + (w + 2.0 * along) * p, h + across_y]
+        .Right => [w + along - (w + 2.0 * along) * p, -across_y, w + along, h + across_y]
+        .Top => [-across_x, -along, w + across_x, -along + (h + 2.0 * along) * p]
+        .Bottom => [-across_x, h + along - (h + 2.0 * along) * p, w + across_x, h + along]
+    }
+}
+
+/// `artboard`, the transform from the artboard to the picture or the canvas, made to draw the root at its fit.
+fn fitted(artboard: nz.skia.Transform, laid: nz.graphics.layout.Laid) -> nz.skia.Transform {
+    if laid.fit < 1.0 { artboard.pre_scale(laid.fit, laid.fit) } else { artboard }
+}
+
+/// The box of what the node itself draws, in its own u.
+fn own_box(n: nz.graphics.layout.LNode) -> [f32; 4] {
+    if n.content is .Shape(s) {
+        let b = s.path.bounding_box()
+        return [b.x0.to_f32(), b.y0.to_f32(), b.x1.to_f32(), b.y1.to_f32()]
+    }
+    [0.0, 0.0, n.w, n.h]
+}

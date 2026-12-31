@@ -1,0 +1,153 @@
+/// The scene an agent writes, as the guide's motion-graphics topic describes it. Unknown fields are errors, so a typo fails
+/// when the graphic is added instead of being drawn wrong. Values are read as serde reads them, with its error texts.
+namespace nz.graphics.scene
+
+/// A time in seconds, or an expression such as `cue+0.5` or `end-1`.
+@derive(Eq) pub enum At { Secs(f64), Expr(str) }
+
+@derive(Eq) pub struct Key { pub at: At, pub value: f64, pub ease: Option<str> = .None }
+
+@derive(Eq) pub enum AnimSpec { Const(f64), Keys(Vec<Key>) }
+
+pub fn AnimSpec.keys(a: AnimSpec) -> u64 { match a { .Const(_) => 1, .Keys(keys) => keys.len() } }
+
+/// An entrance or an exit; the name alone is a preset with nothing else set.
+@derive(Eq) pub struct Preset {
+    pub preset: str
+    pub at: Option<At> = .None
+    pub dur: Option<f64> = .None
+    pub stagger: Option<f64> = .None
+    pub from: Option<str> = .None
+    pub distance: Option<f32> = .None
+    pub ease: Option<str> = .None
+    pub from_value: Option<f64> = .None
+}
+
+/// A size in u, `"fill"`, or a share of the largest of some numbers, so a bar keeps true proportions after one of
+/// them changes: `{"value": "p2", "of": ["p1", "p2", "p3"], "max": 600}`.
+@derive(Eq) pub enum Dim { U(f32), Word(str), Share(Share) }
+
+@derive(Eq) pub struct Share { pub value: str, pub of: Vec<str>, pub max: f32 }
+
+@derive(Eq) pub enum Pad { All(f32), List(Vec<f32>), Word(str) }
+
+@derive(Eq) pub enum Pivot { Name(str), Frac([f32; 2]) }
+
+@derive(Eq) pub enum SpanSpec { Plain(str), Styled(StyledSpan) }
+
+@derive(Eq) pub struct StyledSpan { pub text: str, pub color: Option<str> = .None, pub weight: Option<u16> = .None }
+
+/// A node's shadow: `true` for the theme's, or its colour, blur and offset in u.
+@derive(Eq) pub enum ShadowSpec { On(bool), Drop(DropSpec) }
+
+@derive(Eq) pub struct DropSpec {
+    pub color: Option<str> = .None, pub blur: Option<f32> = .None, pub x: Option<f32> = .None, pub y: Option<f32> = .None
+}
+
+/// A node without its children, which stay in the scene's JSON.
+pub struct NodeSpec {
+    pub kind: str = ""
+    pub id: Option<str> = .None
+    pub text: Option<str> = .None
+    pub spans: Option<Vec<SpanSpec>> = .None
+    pub role: Option<str> = .None
+    pub size: Option<f32> = .None
+    pub weight: Option<u16> = .None
+    pub color: Option<str> = .None
+    pub font: Option<str> = .None
+    pub letter_case: Option<str> = .None
+    pub tracking: Option<f32> = .None
+    pub line_height: Option<f32> = .None
+    pub text_align: Option<str> = .None
+    pub max_lines: Option<u64> = .None
+    pub shadow: Option<ShadowSpec> = .None
+    pub value: Option<AnimSpec> = .None
+    pub decimals: Option<u32> = .None
+    pub separator: Option<str> = .None
+    pub prefix: Option<str> = .None
+    pub suffix: Option<str> = .None
+    pub w: Option<Dim> = .None
+    pub h: Option<Dim> = .None
+    pub fill: Option<str> = .None
+    pub stroke: Option<str> = .None
+    pub stroke_width: Option<f32> = .None
+    pub dash: Option<[f32; 2]> = .None
+    pub radius: Option<f32> = .None
+    pub d: Option<str> = .None
+    pub trim: Option<AnimSpec> = .None
+    pub trim_start: Option<AnimSpec> = .None
+    pub cap: Option<str> = .None
+    pub on: Option<str> = .None
+    pub pad: Option<f32> = .None
+    pub gap: Option<f32> = .None
+    pub align: Option<str> = .None
+    pub justify: Option<str> = .None
+    pub padding: Option<Pad> = .None
+    pub clip: Option<bool> = .None
+    pub grow: Option<bool> = .None
+    pub place: Option<str> = .None
+    pub x: Option<AnimSpec> = .None
+    pub y: Option<AnimSpec> = .None
+    pub scale: Option<AnimSpec> = .None
+    pub scale_x: Option<AnimSpec> = .None
+    pub scale_y: Option<AnimSpec> = .None
+    pub rotation: Option<AnimSpec> = .None
+    pub opacity: Option<AnimSpec> = .None
+    pub tilt_x: Option<AnimSpec> = .None
+    pub tilt_y: Option<AnimSpec> = .None
+    pub blur: Option<AnimSpec> = .None
+    pub pivot: Option<Pivot> = .None
+    pub enter: Option<Preset> = .None
+    pub exit: Option<Preset> = .None
+    pub note: Option<str> = .None
+    pub asset_id: Option<str> = .None
+    pub crop: Option<[f32; 4]> = .None
+    pub parts: Option<Vec<[f32; 4]>> = .None
+    pub mark: Option<MarkSpec> = .None
+    pub blend: Option<str> = .None
+}
+
+/// A marker drawn over some `parts` of an image, one after another; over all of them unless it names them.
+@derive(Eq) pub struct MarkSpec {
+    pub parts: Option<Vec<u64>> = .None, pub at: Option<At> = .None, pub dur: Option<f64> = .None, pub color: Option<str> = .None
+}
+
+@derive(Eq) pub struct Theme {
+    pub font: str = "Inter"
+    pub text: str = "#FFFFFF"
+    pub muted: str = "#FFFFFFB8"
+    pub accent: str = "#FFD400"
+    pub plate: str = "#0C0C0EE0"
+    pub ink: str = "#0C0C0E"
+    pub radius: f32 = 14.0
+    pub shadow: bool = true
+    pub separator: str = ","
+}
+
+@derive(Eq) pub struct ArtboardSpec {
+    pub anchor: str = "center", pub w: Option<f32> = .None, pub h: Option<f32> = .None, pub offset: Option<[f32; 2]> = .None
+}
+
+/// What a scene changes on vertical canvases.
+pub struct Portrait {
+    pub artboard: Option<ArtboardSpec> = .None
+    pub root: Option<nz.serde.Value> = .None
+    /// Keys of `three` a vertical canvas replaces, such as its camera.
+    pub three: Option<nz.serde.Sorted<nz.serde.Value>> = .None
+}
+
+pub struct SceneSpec {
+    pub name: str = ""
+    pub api: Option<u32> = .None
+    pub theme: Theme = Theme {}
+    /// Input name to the id of the text or number node it changes.
+    pub inputs: nz.serde.Sorted<str>
+    pub artboard: ArtboardSpec = ArtboardSpec {}
+    pub portrait: Option<Portrait> = .None
+    /// The flat part; a scene without one has a `three`.
+    pub root: nz.serde.Value
+    /// Its 3D part, under the flat one.
+    pub three: Option<nz.serde.Value> = .None
+    /// The picture divided into colour fields and the video, in place of both.
+    pub fields: Option<nz.serde.Value> = .None
+}

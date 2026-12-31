@@ -1,0 +1,87 @@
+/// The tools `nuzky mcp` lists to an agent of the panel that takes a changed list in the middle of a message: the ones every
+/// request needs, and each other one once an answer names it, as `nz.agent`'s own turns offer them. A client sends the list
+/// with every request. See docs/AI-ARCHITECTURE.md, What a request costs.
+namespace nz.mcp.offered
+
+/// How long an answer that brings new tools waits for the agent to read the list again.
+priv const READ_AGAIN_NS: u64 = 2_000_000_000
+/// For the list to reach the agent before the answer.
+priv const LIST_FIRST: std.time.Duration = std.time.Duration { ns: 100_000_000 }
+
+priv struct Names {
+    names: Set<str>
+    /// How often the list was read.
+    listed: u64
+}
+
+/// `share` gives another handle, as for a thread; each is released.
+struct Offered {
+    /// Where the conversation's list is kept, as each of its messages is served by a process of its own.
+    file: str
+    names: std.sync.Shared<std.sync.Mutex<Names>>
+}
+
+/// The list the panel keeps for this conversation; none when it keeps none, and every tool is listed.
+fn Offered.of_the_conversation() -> Option<Offered> needs { nz.sys.Vars, std.sys.Fs } {
+    let file = nz.sys.Vars.var(nz.agent.OFFERED_VAR)?
+    let kept: Option<str> = try { .Some(std.sys.Fs.read_text(file)?) } catch { std.sys.IoError { .. } => .None, std.Malformed { .. } => .None }
+    let text = kept?
+    let names = Set.new<str>()
+    for name in text.lines() { let _ = names.insert(name.clone()) }
+    .Some(Offered { file, names: std.sync.Shared.new_mutex(Names { names, listed: 0 }) })
+}
+
+fn Offered.share(o: Offered) -> Offered { Offered { file: o.file.clone(), names: o.names.share() } }
+
+fn Offered.release(move o: Offered) {
+    let Offered { names, .. } = move o
+    std.sync.Shared.release_mutex(move names)
+}
+
+fn Offered.list(o: Offered, tools: [nz.mcp.catalog.Tool]) -> Vec<nz.mcp.catalog.Tool> {
+    o.names.with_mutex({ mut held =>
+        held.listed += 1
+        let listed: Vec<nz.mcp.catalog.Tool> = []
+        for tool in tools {
+            if nz.mcp.rules.is_in(nz.mcp.catalog.ALWAYS, tool.name) || held.names.contains(tool.name) { listed.push(tool.clone()) }
+        }
+        listed
+    })
+}
+
+/// Adds the tools the call and its answer name, and has the agent read the list before it gets the answer; `changed` tells
+/// it that the list changed, false when that cannot be said.
+fn Offered.add(o: Offered, tools: [nz.mcp.catalog.Tool], called: str, answer: nz.serde.Value, changed: () -> bool) needs { std.sys.Fs, std.sys.Clock } {
+    let known: Vec<str> = []
+    for tool in tools { if !nz.mcp.rules.is_in(nz.mcp.catalog.ALWAYS, tool.name) { known.push(tool.name.clone()) } }
+    let found = nz.agent.tools_named(answer, known)
+    if known.contains(called) { found.push(called.clone()) }
+    let before: Option<u64> = o.names.with_mutex({ mut held =>
+        let more = false
+        for name in found { if held.names.insert(name.clone()) { more = true } }
+        if more {
+            o.keep(held.names)
+            .Some(held.listed)
+        } else {
+            .None
+        }
+    })
+    let .Some(listed) = before else { return }
+    if !changed() { return }
+    let until = std.sys.Clock.now() + READ_AGAIN_NS
+    while o.names.with_mutex({ mut held => held.listed }) == listed {
+        if std.sys.Clock.now() >= until { return }
+        std.sys.Clock.sleep(std.time.millis(2))
+    }
+    std.sys.Clock.sleep(LIST_FIRST)
+}
+
+/// Without the file the next message lists every tool.
+priv fn Offered.keep(o: Offered, names: Set<str>) needs { std.sys.Fs } {
+    let sorted: Vec<str> = []
+    for name in names.items_view() { sorted.push(name.clone()) }
+    sorted.sort()
+    let kept = ""
+    for name in sorted { kept.push("$name\n") }
+    if (try std.sys.write_text(o.file, kept)) is .Err(_) { std.sys.Fs.remove(o.file) ?? () }
+}

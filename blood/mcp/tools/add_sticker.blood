@@ -1,0 +1,91 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct AddSticker {
+    pub run_id: str
+    pub sticker: str
+    pub at_us: i64
+    pub duration_us: Option<i64>
+    pub transform: Option<nz.model.Transform>
+    pub request_id: Option<str>
+}
+
+namespace nz.mcp.tools.add_sticker
+
+const ABOUT: str = "Put any single emoji (including skin tones, such as 🔥 or 👍🏽), or a Nuzky sticker (arrow, curved-arrow, circle, underline, check, cross, heart, star, sparkles, emphasis, highlight, speech-bubble) on a free overlay video track at at_us, as one edit of your run. Requires run_id. Pass the emoji itself when possible; CLDR English names and :shortcodes: also work. Works offline. Defaults to 3 seconds, centred, with its longer side 30% of the canvas's shorter side; optional duration_us and transform override this. Returns revision, asset_id, clip_id, track_id, start_us, duration_us, transform and sticker {key, emoji, name}. Reuse request_id with the same arguments to retry without another clip; changed arguments fail REQUEST_CONFLICT. STICKER_UNKNOWN offers close matches. No export credit needed."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "at_us": {
+   "type": "integer"
+  },
+  "duration_us": {
+   "description": "Defaults to 3 seconds for an image.",
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "request_id": {
+   "description": "Reuse with the same arguments to retry without adding a second clip.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "run_id": {
+   "type": "string"
+  },
+  "sticker": {
+   "description": "One emoji, an English emoji name, :shortcode: or Nuzky sticker id.",
+   "type": "string"
+  },
+  "transform": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Transform"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "Defaults to centred, longer side 30% of the canvas's shorter side."
+  }
+ },
+ "required": [
+  "run_id",
+  "sticker",
+  "at_us"
+ ],
+ "type": "object"
+}"##
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.AddSticker, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    if args.at_us < 0 { fail nz.mcp.failed("INVALID_ARGUMENTS: at_us must not be negative") }
+    if args.duration_us is .Some(d) && d <= 0 { fail nz.mcp.failed("INVALID_ARGUMENTS: duration_us must be positive") }
+    let pick = nz.mcp.stickers.find(args.sticker)?
+    let request_id = args.request_id.clone() ?? nz.model.edit.Ids.new_id()
+    let asked = nz.serde.Value.List([nz.mcp.json.text(pick.key), nz.mcp.json.int(args.at_us), nz.mcp.json.of(args.duration_us), nz.mcp.json.of(args.transform)])
+    let known = b.prepared("add_sticker", args.run_id, request_id, asked, "other sticker arguments")?
+    let prepared = if known is .Some(known) { known.clone() } else {
+        let nz.mcp.stickers.Prepared { asset_id, edits } = nz.mcp.stickers.prepare(pick, state.project.assets, args.at_us, args.duration_us, args.transform)?
+        let made = nz.mcp.Prepared { tool: "add_sticker", run_id: args.run_id.clone(), request_id, asked, asset_id, edits, expect: state.unchanged() }
+        b.keep_prepared(made)
+        made
+    }
+    let result = b.apply_prepared_call(prepared)?
+    let .Some(change) = nz.mcp.added(result, prepared.asset_id) else { fail nz.mcp.failed("Added sticker is missing") }
+    let answer = nz.mcp.placed(result, .Some(change.clone()))
+    nz.mcp.json.set(mut answer, "asset_id", nz.mcp.json.text(prepared.asset_id))
+    if change.clip.content is .Media(m) { nz.mcp.json.set(mut answer, "transform", nz.mcp.json.of(m.transform)) }
+    nz.mcp.json.set(mut answer, "sticker", nz.mcp.json.object([
+        ("key", nz.mcp.json.text(pick.key)), ("emoji", nz.mcp.json.or_null(pick.emoji)), ("name", nz.mcp.json.text(pick.name)),
+    ]))
+    let lies_over = b.lies_over([change.clip.id.clone()])
+    if !lies_over.is_empty() { nz.mcp.json.set(mut answer, "lies_over", nz.mcp.json.texts(lies_over)) }
+    answer
+}

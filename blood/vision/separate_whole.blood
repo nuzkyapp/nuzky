@@ -1,0 +1,186 @@
+namespace nz.vision.separate
+
+/// Both channels of a sound, transformed at once as the real and the imaginary part of one.
+struct Pair { a: Vec<f32>, b: Vec<f32> }
+
+fn Pair.parted(interleaved: [f32]) -> Pair {
+    let n = interleaved.len() / 2
+    Pair { a: [interleaved[i * 2] for i in 0..n], b: [interleaved[i * 2 + 1] for i in 0..n] }
+}
+
+/// The same sound with as many samples as `to` makes, by the bands both rates hold.
+fn resample(mut sound: Pair, mut from_: Whole, mut to: Whole) {
+    let (n, m) = (from_.length, to.length)
+    from_.forward(mut sound.a, mut sound.b)
+    let scale = 1.0 / n.to_f32()
+    let (re, im) = (std.Vec.filled<f32>(m, 0.0), std.Vec.filled<f32>(m, 0.0))
+    let last = std.num.min(n / 2, m / 2)
+    re[0] = sound.a[0] * scale
+    im[0] = sound.b[0] * scale
+    for k in 1..=last {
+        re[k] = sound.a[k] * scale
+        im[k] = sound.b[k] * scale
+        re[m - k] = sound.a[n - k] * scale
+        im[m - k] = sound.b[n - k] * scale
+    }
+    // The last band of each channel is taken as real.
+    if m / 2 == last {
+        let (a, b) = ((re[last] + re[m - last]) * 0.5, (im[last] + im[m - last]) * 0.5)
+        re[last] = a
+        re[m - last] = a
+        im[last] = b
+        im[m - last] = b
+    }
+    sound.a = re
+    sound.b = im
+    // Backwards it is the same with both parts swapped.
+    to.forward(mut sound.b, mut sound.a)
+}
+
+/// One pass over the sound: `radix` parts of `length` values become one, for `stride` transforms side by side.
+struct Pass { radix: u64, length: u64, stride: u64, turn_re: Vec<f32>, turn_im: Vec<f32>, cos: Vec<f32>, sin: Vec<f32> }
+
+/// The Fourier transform of complex sound of any length made of small primes, the largest last, where it goes through memory in
+/// long runs.
+struct Whole { length: u64, passes: Vec<Pass>, re: Vec<f32>, im: Vec<f32>, parts: Vec<f32>, sums: Vec<f32> }
+
+/// Values taken at a time of the transforms side by side.
+priv const RUN: u64 = 256
+
+fn Whole.new(length: u64) -> Whole {
+    let (passes, left, stride, radix, most): (Vec<Pass>, u64, u64, u64, u64) = ([], length, 1, 2, 2)
+    while left > 1 {
+        while left % radix != 0 { radix += 1 }
+        most = radix
+        let part = left / radix
+        let pass = Pass { radix, length: part, stride, turn_re: [], turn_im: [], cos: [], sin: [] }
+        for p in 0..part {
+            for j in 0..radix {
+                let (sin, cos) = std.f64.sin_cos(0.0 - std.f64.TAU * (p * j).to_f64() / left.to_f64())
+                pass.turn_re.push(cos.to_f32())
+                pass.turn_im.push(sin.to_f32())
+            }
+        }
+        for j in 0..radix {
+            let (sin, cos) = std.f64.sin_cos(std.f64.TAU * j.to_f64() / radix.to_f64())
+            pass.cos.push(cos.to_f32())
+            pass.sin.push(sin.to_f32())
+        }
+        passes.push(pass)
+        left = part
+        stride *= radix
+    }
+    Whole {
+        length, passes, re: std.Vec.filled<f32>(length, 0.0), im: std.Vec.filled<f32>(length, 0.0),
+        parts: std.Vec.filled<f32>(most / 2 * 4 * RUN, 0.0), sums: std.Vec.filled<f32>(4 * RUN, 0.0),
+    }
+}
+
+/// The transform of `re` and `im` in place, not scaled.
+fn Whole.forward(mut w: Whole, mut re: Vec<f32>, mut im: Vec<f32>) {
+    for i in 0..w.passes.len() {
+        run_pass(w.passes[i], re, im, mut w.re.view_of_mut(), mut w.im.view_of_mut(), mut w.parts.view_of_mut(), mut w.sums.view_of_mut())
+        std.mem.swap(mut re, mut w.re)
+        std.mem.swap(mut im, mut w.im)
+    }
+}
+
+priv fn run_pass(pass: Pass, xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32], mut parts: [f32], mut sums: [f32]) {
+    let s = pass.stride
+    for p in 0..pass.length {
+        let q: u64 = 0
+        while q < s {
+            let n = std.num.min(RUN, s - q)
+            if pass.radix == 2 { two(pass, p, q, n, xr, xi, mut yr, mut yi) } else { odd(pass, p, q, n, xr, xi, mut yr, mut yi, mut parts, mut sums) }
+            q += n
+        }
+    }
+}
+
+priv fn two(pass: Pass, p: u64, q: u64, n: u64, xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32]) {
+    let (s, a, b) = (pass.stride, pass.stride * p + q, pass.stride * (p + pass.length) + q)
+    let (to, other) = (s * 2 * p + q, s * (2 * p + 1) + q)
+    let (wr, wi) = (pass.turn_re[p * 2 + 1], pass.turn_im[p * 2 + 1])
+    let (vr, vi): (simd<f32, 8>, simd<f32, 8>) = (std.simd.f32x8.splat(wr), std.simd.f32x8.splat(wi))
+    let i: u64 = 0
+    while i + 8 <= n {
+        let (ar, ai) = (std.simd.f32x8.load_slice(xr, a + i), std.simd.f32x8.load_slice(xi, a + i))
+        let (br, bi) = (std.simd.f32x8.load_slice(xr, b + i), std.simd.f32x8.load_slice(xi, b + i))
+        let (dr, di) = (ar - br, ai - bi)
+        std.simd.f32x8.store_slice(ar + br, mut yr, to + i)
+        std.simd.f32x8.store_slice(ai + bi, mut yi, to + i)
+        std.simd.f32x8.store_slice(dr * vr - di * vi, mut yr, other + i)
+        std.simd.f32x8.store_slice(dr * vi + di * vr, mut yi, other + i)
+        i += 8
+    }
+    while i < n {
+        let (dr, di) = (xr[a + i] - xr[b + i], xi[a + i] - xi[b + i])
+        yr[to + i] = xr[a + i] + xr[b + i]
+        yi[to + i] = xi[a + i] + xi[b + i]
+        yr[other + i] = dr * wr - di * wi
+        yi[other + i] = dr * wi + di * wr
+        i += 1
+    }
+}
+
+/// Adds `from_`, times `by`, to `to`, `n` values each from their places on.
+priv fn add(mut to: [f32], at: u64, from_: [f32], start: u64, n: u64, by: f32) {
+    let k: simd<f32, 8> = std.simd.f32x8.splat(by)
+    let i: u64 = 0
+    while i + 8 <= n {
+        std.simd.f32x8.store_slice(std.simd.f32x8.load_slice(to, at + i) + std.simd.f32x8.load_slice(from_, start + i) * k, mut to, at + i)
+        i += 8
+    }
+    while i < n {
+        to[at + i] += from_[start + i] * by
+        i += 1
+    }
+}
+
+/// An odd number of parts: each pair of them as its sum and its difference, which halves the work.
+priv fn odd(pass: Pass, p: u64, q: u64, n: u64, xr: [f32], xi: [f32], mut yr: [f32], mut yi: [f32], mut parts: [f32], mut sums: [f32]) {
+    let (radix, s, half) = (pass.radix, pass.stride, pass.radix / 2)
+    let (middle, base) = (s * p + q, s * radix * p + q)
+    for i in 0..n {
+        yr[base + i] = xr[middle + i]
+        yi[base + i] = xi[middle + i]
+    }
+    for k in 1..=half {
+        let (a, b, at) = (s * (p + pass.length * k) + q, s * (p + pass.length * (radix - k)) + q, (k - 1) * 4 * RUN)
+        for i in 0..n {
+            let (sr, si) = (xr[a + i] + xr[b + i], xi[a + i] + xi[b + i])
+            parts[at + i] = sr
+            parts[at + RUN + i] = si
+            parts[at + 2 * RUN + i] = xr[a + i] - xr[b + i]
+            parts[at + 3 * RUN + i] = xi[a + i] - xi[b + i]
+            yr[base + i] += sr
+            yi[base + i] += si
+        }
+    }
+    for j in 1..=half {
+        for i in 0..n {
+            sums[i] = xr[middle + i]
+            sums[RUN + i] = xi[middle + i]
+            sums[2 * RUN + i] = 0.0
+            sums[3 * RUN + i] = 0.0
+        }
+        for k in 1..=half {
+            let (cos, sin, at) = (pass.cos[j * k % radix], pass.sin[j * k % radix], (k - 1) * 4 * RUN)
+            add(mut sums, 0, parts, at, n, cos)
+            add(mut sums, RUN, parts, at + RUN, n, cos)
+            add(mut sums, 2 * RUN, parts, at + 2 * RUN, n, sin)
+            add(mut sums, 3 * RUN, parts, at + 3 * RUN, n, sin)
+        }
+        let (wr, wi) = (pass.turn_re[p * radix + j], pass.turn_im[p * radix + j])
+        let (vr, vi) = (pass.turn_re[p * radix + radix - j], pass.turn_im[p * radix + radix - j])
+        let (to, back) = (base + s * j, base + s * (radix - j))
+        for i in 0..n {
+            let (ar, ai) = (sums[i] + sums[3 * RUN + i], sums[RUN + i] - sums[2 * RUN + i])
+            let (br, bi) = (sums[i] - sums[3 * RUN + i], sums[RUN + i] + sums[2 * RUN + i])
+            yr[to + i] = ar * wr - ai * wi
+            yi[to + i] = ar * wi + ai * wr
+            yr[back + i] = br * vr - bi * vi
+            yi[back + i] = br * vi + bi * vr
+        }
+    }
+}

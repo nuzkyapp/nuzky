@@ -1,0 +1,71 @@
+/// The crop of a clip over its whole picture, in place of the selection box: what it cuts off is darkened, a drag inside it
+/// moves it and its corners and bars size it, keeping the chosen ratio, or with Shift the shape it has. Arrow keys move it
+/// (Shift ten times as far), + and − size it, Ctrl+Z takes the last change back, Enter crops and Esc cancels.
+namespace nz.ui.preview.cropping
+
+/// What a handle catches around itself, in points.
+priv const GRAB: f32 = 24.0
+priv const HANDLE: f32 = 9.0
+priv const BAR: f32 = 18.0
+
+priv const GRIPS: [(i8, i8, str); 8] = [(0, -1, "top"), (1, 0, "right"), (0, 1, "bottom"), (-1, 0, "left"), (-1, -1, "top-left"), (1, -1, "top-right"), (1, 1, "bottom-right"), (-1, 1, "bottom-left")]
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.preview.stage.Fit) {
+    let .Some(c) = nz.ui.crop_ui.seen(e) else { return }
+    let (w, h) = (f.w.to_f64(), f.h.to_f64())
+    nz.ui.preview.nudges(mut u, 2.0, 20.0) { x, y => nz.ui.crop_ui.me(.Nudge { x: x / w, y: y / h }) }
+    for key in ["+", "="] { u.shortcut(key, nz.ui.crop_ui.me(.Grow { by: 1.05 })) }
+    u.shortcut("-", nz.ui.crop_ui.me(.Grow { by: 1.0 / 1.05 }))
+    if !u.on_control() { u.shortcut("Enter", nz.ui.crop_ui.me(.Finish)) }
+    let (left, top, right, bottom) = ((c.left * w).to_f32(), (c.top * h).to_f32(), ((1.0 - c.right) * w).to_f32(), ((1.0 - c.bottom) * h).to_f32())
+    let held = nz.ui.crop_ui.held(e)
+    let dark = nz.ui.kit.black(0.62)
+    u.at("crop-at", f.x, f.y) { mut u =>
+        u.stack("crop-overlay", w: .Px(f.w), h: .Px(f.h)) { mut u =>
+            u.says("Crop: arrow keys move what is kept, plus and minus size it, Enter crops, Escape cancels")
+            u.tint(0.0, 0.0, f.w, top, dark)
+            u.tint(0.0, bottom, f.w, f.h - bottom, dark)
+            u.tint(0.0, top, left, bottom - top, dark)
+            u.tint(right, top, f.w - right, bottom - top, dark)
+            if held {
+                for at in [1.0f32 / 3.0, 2.0 / 3.0] {
+                    u.tint(left + (right - left) * at - 0.5, top, 1.0, bottom - top, nz.ui.kit.FG.fade(0.4))
+                    u.tint(left, top + (bottom - top) * at - 0.5, right - left, 1.0, nz.ui.kit.FG.fade(0.4))
+                }
+            }
+            u.outline(left - 0.5, top - 0.5, right - left + 1.0, bottom - top + 1.0, nz.ui.kit.FG.fade(0.9))
+        }
+    }
+    u.at("crop-body-at", f.x + left, f.y + top) { mut u =>
+        u.hand("crop-body", "", nz.ui.kit.Lay { w: .Px(right - left), h: .Px(bottom - top), cursor: .Move }, { a => said(a, nz.ui.crop.Grip { x: 0, y: 0 }, left, top, f, held) }) { mut _u => }
+    }
+    let bars = BAR + 2.0 * HANDLE + 8.0
+    for (gx, gy, name) in GRIPS {
+        let corner = gx != 0 && gy != 0
+        // On a short side the bar would cover the corners, which size it too.
+        if !corner && (if gx == 0 { right - left } else { bottom - top }) < bars { continue }
+        let x = if gx < 0 { left } else if gx > 0 { right } else { (left + right) / 2.0 }
+        let y = if gy < 0 { top } else if gy > 0 { bottom } else { (top + bottom) / 2.0 }
+        let (ax, ay) = (std.num.max<f32>(0.0, f.x + x - GRAB / 2.0), std.num.max<f32>(0.0, f.y + y - GRAB / 2.0))
+        let (hw, hh): (f32, f32) = if corner { (HANDLE, HANDLE) } else if gx == 0 { (BAR, 5.0) } else { (5.0, BAR) }
+        u.at("grip-at-$name", ax, ay) { mut u =>
+            u.hand("crop-grip-$name", "", nz.ui.kit.Lay { w: .Px(GRAB), h: .Px(GRAB), cursor: if !corner { if gx == 0 { .NsResize } else { .EwResize } } else if gx == gy { .NwseResize } else { .NeswResize } }, { a => said(a, nz.ui.crop.Grip { x: gx, y: gy }, ax - f.x, ay - f.y, f, held) }) { mut u =>
+                u.row("", w: .Px(GRAB), h: .Px(GRAB), align: .Center, justify: .Center) { mut u =>
+                    u.shape("knob", w: .Px(hw), h: .Px(hh), radius: if corner { 2.0 } else { nz.ui.kit.ROUND }, fill: nz.ui.kit.FG, line: nz.ui.kit.black(if corner { 0.67 } else { 0.6 }))
+                }
+            }
+            u.tip("Drag the ${name.replace("-", " ")} ${if corner { "corner" } else { "edge" }} (Shift keeps the shape)")
+        }
+    }
+}
+
+/// `x` and `y` are where the pressed part stands on the frame.
+priv fn said(a: nz.ui.kit.Hand, grip: nz.ui.crop.Grip, x: f32, y: f32, f: nz.ui.preview.stage.Fit, held: bool) -> Option<nz.ui.Msg> {
+    let (px, py) = (x.to_f64() + a.x, y.to_f64() + a.y)
+    match a.kind {
+        .Down { .. } => .Some(nz.ui.crop_ui.me(.Down { grip, x: px, y: py }))
+        .Move => if held { .Some(nz.ui.crop_ui.me(.Move { x: px, y: py, w: f.w.to_f64(), h: f.h.to_f64(), hold: a.shift })) } else { .None }
+        .Up | .Cancel => .Some(nz.ui.crop_ui.me(.Up))
+        .Leave => .None
+    }
+}

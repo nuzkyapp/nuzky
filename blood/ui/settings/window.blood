@@ -1,0 +1,191 @@
+/// Settings: what Nuzky keeps for itself and no project carries. The panes stand at the left, the one shown beside them; it
+/// opens over the editor and the projects, on the pane shown last or on a row that was asked for, which lights up.
+namespace nz.ui.settings.window
+
+pub const PLACE: nz.ui.Place = .Dialog
+/// Under the dialogs that its rows open.
+pub const ORDER: i64 = -5
+
+/// How long a row that was asked for stays lit.
+pub const LIT_MS: i64 = 2400
+/// Some rows show only once what they read has come: how often to look again and how long after each look.
+priv const LOOKS: u64 = 20
+priv const LOOK_MS: u64 = 50
+
+pub struct State {
+    /// The row that was asked for, and since when it is lit.
+    pub lit: str = ""
+    pub lit_ms: i64 = 0
+    shown: Option<nz.ui.settings.Pane> = .None
+    /// How often the keyboard came to the list of panes: opening Settings brings it there and shows no outline yet.
+    visits: u64 = 0
+    asks: u64 = 0
+}
+
+pub enum Msg {
+    Close
+    Show { pane: nz.ui.settings.Pane }
+    /// The arrows, Home and End in the list of panes.
+    Go { pane: nz.ui.settings.Pane }
+    /// A row of another pane.
+    To { pane: nz.ui.settings.Pane, target: str }
+    Arrived
+    /// The row asked for is drawn now.
+    Found { target: str }
+    /// Gives up on the row asked for after `left` more looks.
+    Look { ask: u64, left: u64 }
+    /// The palette finds settings, so its key leaves Settings for it.
+    Palette
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SettingsWindow(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.settings.open }
+
+fn tab_key(p: nz.ui.settings.Pane) -> str { "settings-tab-${p.id()}" }
+
+priv fn go(mut e: nz.ui.Editor, pane: nz.ui.settings.Pane, target: Option<str>) {
+    e.settings.choose(mut e.stored, pane)
+    e.settings.target = target.clone()
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Close => e.settings.close()
+        .Show { pane } => go(mut e, pane, .None)
+        .Go { pane } => { go(mut e, pane, .None); e.cmds.focus(tab_key(pane)) }
+        .To { pane, target } => go(mut e, pane, .Some(target))
+        .Arrived => e.screens.settings_window.visits += 1
+        .Found { target } => if e.settings.target == .Some(target.clone()) {
+            e.settings.target = .None
+            e.screens.settings_window.lit = target.clone()
+            e.screens.settings_window.lit_ms = e.now_ms
+            e.cmds.show(target)
+            e.cmds.enter(target)
+        }
+        .Look { ask, left } => look(mut e, ask, left)
+        .Palette => { e.settings.close(); nz.ui.launcher.open(mut e) }
+    }
+}
+
+priv fn look(mut e: nz.ui.Editor, ask: u64, left: u64) {
+    if ask != e.screens.settings_window.asks || e.settings.target is .None { return }
+    if left == 0 { e.settings.target = .None; e.cmds.focus(tab_key(e.settings.pane)); return }
+    e.cmds.after(LOOK_MS, me(.Look { ask, left: left - 1 }))
+}
+
+priv fn opened(mut e: nz.ui.Editor, pane: nz.ui.settings.Pane) {
+    match pane {
+        .Account => nz.ui.settings.account.opened(mut e)
+        .General => nz.ui.settings.general.opened(mut e)
+        .Ai => nz.ui.settings.ai.opened(mut e)
+        .Models => nz.ui.settings.models.opened(mut e)
+        .Sounds => nz.ui.settings.sounds.opened(mut e)
+        .Plugins => nz.ui.settings.plugins.opened(mut e)
+        .Keyboard => nz.ui.settings.keyboard.opened(mut e)
+        .Storage => nz.ui.settings.storage.opened(mut e)
+        .Privacy => nz.ui.settings.privacy.opened(mut e)
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    if !(news is .Settings) { return }
+    let now: Option<nz.ui.settings.Pane> = if e.settings.open { .Some(e.settings.pane) } else { .None }
+    let was = std.mem.replace(mut e.screens.settings_window.shown, now)
+    if now is .None { nz.ui.voice_terms.stop_sample(mut e); e.screens.settings_window = State {}; return }
+    if now != was { e.cmds.scroll("settings-body", 0.0); if now is .Some(pane) { opened(mut e, pane) } }
+    if e.settings.target is .Some(_) {
+        e.screens.settings_window.asks += 1
+        e.cmds.after(LOOK_MS, me(.Look { ask: e.screens.settings_window.asks, left: LOOKS }))
+    }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let tall = u.size().1
+    let h = std.num.min<f32>(600.0, tall - 48.0)
+    let below = std.num.clamp<f32>(tall - 648.0, 0.0, 40.0)
+    let pane = e.settings.pane
+    let title = pane.title()
+    u.dialog("settings-window", title, .Some(me(.Close)), nz.ui.kit.DialogSpec { w: 880.0, h: .Px(h), radius: 14.0, pad: nz.ui.kit.Edges {}, top: .Some((tall - h - below) * 0.5), fill: .Some(nz.ui.kit.PANEL), scrim: 0.6, focus: if e.settings.target is .Some(_) { nz.ui.kit.NOWHERE } else { tab_key(pane) } }) { mut u =>
+        if !nz.ui.settings.keyboard.is_recording(e) {
+            u.shortcut("Ctrl+K", me(.Palette), true)
+            for chord in e.keys.of(.Projects) { if chord != "Ctrl+K" { u.shortcut(chord, me(.Palette), chord.contains("Ctrl+") || chord.contains("Alt+")) } }
+        }
+        u.stack("all", w: .Fill, h: .Fill) { mut u =>
+            u.row("beside", w: .Fill, h: .Fill) { mut u =>
+                rail(e, mut u, pane)
+                u.shape("line", w: .Px(1.0), h: .Fill, fill: nz.ui.kit.white(0.05).over(nz.ui.kit.WELL))
+                u.col("panel", w: .Fill, h: .Fill) { mut u =>
+                    u.row("settings-head", w: .Fill, h: .Px(64.0), gap: 12.0, align: .Center, pad: nz.ui.kit.Edges { left: 28.0, right: 28.0, top: 20.0, bottom: 16.0 }) { mut u =>
+                        u.label(title, size: 20.0, line: 24.0, weight: .Semibold, heading: true, track: -0.015)
+                        u.space()
+                        close(mut u)
+                    }
+                    u.scroll("settings-body", nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { left: 28.0, right: 28.0, bottom: 24.0 } }, true) { mut u =>
+                        u.col("pane-${pane.id()}", w: .Fill, gap: 16.0) { mut u => body(e, mut u, pane) }
+                    }
+                }
+            }
+            u.shape("edge", w: .Fill, h: .Fill, radius: 14.0, line: nz.ui.kit.white(0.12))
+        }
+    }
+}
+
+priv fn close(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let over = u.is_over("settings-close")
+    u.press("settings-close", "Close", nz.ui.kit.Lay { w: .Px(28.0), h: .Px(28.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: nz.ui.kit.white(if over { 0.1 } else { 0.05 }) }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Close (Esc)", ring: 0.0 }, me(.Close)) { mut u =>
+        u.icon(nz.ui.icons.X, size: 14.0, ink: nz.ui.kit.MUTED, hover: .Some(nz.ui.kit.FG))
+    }
+}
+
+priv fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, pane: nz.ui.settings.Pane) {
+    match pane {
+        .Account => nz.ui.settings.account.pane(e, mut u)
+        .General => nz.ui.settings.general.pane(e, mut u)
+        .Ai => nz.ui.settings.ai.pane(e, mut u)
+        .Models => nz.ui.settings.models.pane(e, mut u)
+        .Sounds => nz.ui.settings.sounds.pane(e, mut u)
+        .Plugins => nz.ui.settings.plugins.pane(e, mut u)
+        .Keyboard => nz.ui.settings.keyboard.pane(e, mut u)
+        .Storage => nz.ui.settings.storage.pane(e, mut u)
+        .Privacy => nz.ui.settings.privacy.pane(e, mut u)
+    }
+}
+
+priv fn rail(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, pane: nz.ui.settings.Pane) {
+    u.col("settings-rail", w: .Px(213.0), h: .Fill, gap: 2.0, fill: nz.ui.kit.WELL, pad: nz.ui.kit.pad(8.0, 14.0)) { mut u =>
+        for i in 0..nz.ui.settings.PANES.len() {
+            tab(e, mut u, i, nz.ui.settings.PANES[i] == pane)
+            if nz.ui.settings.PANES[i] is .Account { u.shape("under-account", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06)) }
+        }
+    }
+}
+
+priv fn tab(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, i: u64, on: bool) {
+    let all = nz.ui.settings.PANES
+    let (p, last) = (all[i], all.len() - 1)
+    let key = tab_key(p)
+    let fill = if on { nz.ui.kit.white(0.1) } else if u.is_over(key) { nz.ui.kit.white(0.05) } else { nz.ui.kit.CLEAR }
+    let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = [nz.ui.kit.on_key<nz.ui.Msg>(k, me(.Go { pane: all[to] })) for (k, to) in [(ui.KeyIn.Up, if i > 0 { i - 1 } else { 0u64 }), (.Down, std.num.min<u64>(i + 1, last)), (.Home, 0u64), (.End, last)]]
+    let signed: Option<(Option<str>, str)> = if e.screens.account.status is .Some(s) { if s is .SignedIn { email, name } { .Some((name.clone(), email.clone())) } else { .None } } else { .None }
+    let account = p is .Account
+    let name = if !account { p.title() } else if signed is .Some(_) { "Account" } else { "Sign in" }
+    let tip: str = if account { if signed is .Some((who, email)) { if who is .Some(n) { "$n\n$email" } else { email.clone() } } else { "" } } else { "" }
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Tab, on: .Some(on), group: u.child_group("panes"), home: on, ring: 0.0, tip, bare: e.screens.settings_window.visits < 2, focused: .Some(me(.Arrived)), keys }
+    let says = if !account { name.clone() } else { "$name ${if signed is .Some((_, email)) { email.clone() } else { "Nuzky account" }}" }
+    u.press(key, says, nz.ui.kit.Lay { w: .Fill, h: .Px(if account { 44.0 } else { 32.0 }), radius: 8.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(if account { 8.0 } else { 10.0 }, 0.0), fill }, move how, me(.Show { pane: p })) { mut u =>
+        let ink = if on { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.87) }
+        if !account {
+            u.icon(p.icon(), size: 15.0, ink: if on { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.8) })
+            u.label(name, weight: if on { .Semibold } else { .Medium }, ink: ink)
+            return
+        }
+        u.row("who", w: .Px(28.0), h: .Px(28.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: if signed is .Some(_) { nz.ui.kit.AVATAR } else { nz.ui.kit.white(0.1) }) { mut u =>
+            if signed is .Some((who, email)) { u.label(nz.ui.account.initial(who, email), weight: .Semibold, ink: nz.ui.kit.white(1.0)) } else { u.icon(nz.ui.icons.USER_ROUND, size: 15.0, ink: if on { nz.ui.kit.FG } else { nz.ui.kit.MUTED }) }
+        }
+        u.col("names", w: .Fill, gap: 1.0) { mut u =>
+            u.label(name, weight: .Semibold, line: 16.0, ink: ink, fit: .Cut)
+            u.label(if signed is .Some((_, email)) { email.clone() } else { "Nuzky account" }, size: 11.0, line: 13.0, ink: nz.ui.kit.MUTED, fit: .Cut)
+        }
+    }
+}

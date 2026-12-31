@@ -188,7 +188,7 @@ def serve_releases(r):
     (keys / 'package').write_bytes(r.updates.package)
     r.signature = sign(r, keys / 'package', '99.0.0')
     # A valid signature from the same key, of other bytes: what a swapped download would carry.
-    (keys / 'other').write_bytes(r.updates.package[:-1] + b'x')
+    (keys / 'other').write_bytes(r.updates.package[:-1] + bytes([r.updates.package[-1] ^ 1]))
     r.other_signature = sign(r, keys / 'other', '99.0.0')
     r.opened = r.work / 'opened.txt'
     r.env['NUZKY_OPENED_URLS'] = str(r.opened)

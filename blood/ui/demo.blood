@@ -1,0 +1,208 @@
+/// The AI turn of the tour, on the sample video: no agent runs, Nuzky itself makes the edit as one real run.
+namespace nz.ui.demo
+
+/// How a turn ended.
+@derive(Copy, Eq, Show) pub enum Outcome { Done, Stopped, Failed }
+
+/// What the edit answered, which waits for the news that its run ended.
+enum Answered { Made(nz.app.sample.SampleRun), Stopped, Refused(str) }
+
+struct Turn { on: bool = false, epoch: Option<str> = .None, text: str = "", cancelled: bool = false, length: i64 = 0, captions: u64 = 0, answered: Option<Answered> = .None }
+
+pub struct State {
+    turn: Turn = Turn {}
+    /// How the last turn ended, for the tour; None from the moment one is sent.
+    pub outcome: Option<Outcome> = .None
+    serial: u64 = 0
+}
+
+pub enum Msg {
+    Send
+    Stop
+    /// Reading the transcript took long enough to be seen.
+    Read { serial: u64 }
+    Made { serial: u64 }
+    /// The news of the run's end took too long.
+    Late { serial: u64 }
+}
+
+pub const REQUEST: str = "Cut the long pauses, then add captions."
+
+/// The reply, from what the edit really did; it names only what it cut.
+pub fn reply(r: nz.app.sample.SampleRun) -> str {
+    let cut: Vec<str> = []
+    if r.retakes > 0 { cut.push(nz.ui.usage.counted(r.retakes, "retake")) }
+    if r.pauses > 0 { cut.push(nz.ui.usage.counted(r.pauses, "long pause")) }
+    let captions = if r.captions > 0 { "added ${nz.ui.usage.counted(r.captions, "caption")}" } else { "" }
+    if cut.is_empty() { return if captions == "" { "Done. I found nothing to cut." } else { "Done. I found nothing to cut and $captions." } }
+    let shorter = nz.ui.numbers.fixed((r.before_us - r.after_us).to_f64() / 1_000_000.0, 1)
+    "Done. I cut ${std.text.join(cut, " and ")}, so the video is $shorter\u{a0}s shorter${if captions == "" { "" } else { ", and $captions" }}."
+}
+
+/// How long reading the transcript seems to take: long enough to see the step, short enough not to wait for it.
+const READING_MS: u64 = 700
+const END_MS: u64 = 3000
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Demo(m)) }
+
+/// Why the request cannot be sent now.
+pub fn blocked(e: nz.ui.Editor) -> Option<str> {
+    if nz.ui.agent.is_busy(e) { return .Some("Wait for the answer, or stop it") }
+    if e.ai_run is .Some(_) { return .Some("Another agent is editing. Wait for it, or stop it in the timeline") }
+    .None
+}
+
+fn captions_of(p: nz.model.Project) -> u64 { let n: u64 = 0; for t in p.tracks { if t.is_captions() { n += t.clips.len() } }; n }
+
+/// Sets a step of the turn, adding it after the others when it is new.
+fn step(mut e: nz.ui.Editor, id: str, title: str, status: nz.ui.agent_steps.Status) {
+    let made = nz.ui.agent_steps.Step { id: id.clone(), title: title.clone(), status, detail: .None }
+    let n = e.screens.agent.items.len()
+    let steps: Vec<nz.ui.agent_steps.Step> = []
+    let grows = false
+    if n > 0 { if e.screens.agent.items[n - 1] is .Steps(s) { steps = s.steps.clone(); grows = true } }
+    if steps.find_index({ s => s.id == id }) is .Some(at) { steps[at] = move made } else { steps.push(move made) }
+    let next: nz.ui.agent_steps.Item = .Steps(nz.ui.agent_steps.Steps { steps })
+    if grows { e.screens.agent.items[n - 1] = move next } else { e.screens.agent.items.push(move next) }
+}
+
+fn status_of(e: nz.ui.Editor, id: str) -> Option<nz.ui.agent_steps.Status> {
+    let n = e.screens.agent.items.len()
+    for i in 0..n { if e.screens.agent.items[n - 1 - i] is .Steps(s) { for x in s.steps { if x.id == id { return .Some(x.status) } }; return .None } }
+    .None
+}
+
+fn is_live(e: nz.ui.Editor, serial: u64) -> bool { e.screens.demo.serial == serial && e.screens.demo.turn.on && e.screens.demo.turn.epoch == e.epoch() }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Send => send(mut e)
+        .Stop => {
+            if !(e.screens.agent.status is .Working) { return }
+            if !e.screens.demo.turn.on { return }
+            e.screens.demo.turn.cancelled = true
+            e.screens.agent.status = .Stopping
+            if e.ai_run is .Some(_) { e.act(.StopRun { discard: false }) }
+        }
+        .Read { serial } => {
+            if !is_live(e, serial) { return }
+            step(mut e, "demo-read", "Read the transcript", .Done)
+            if e.screens.demo.turn.cancelled { finish(mut e, .None); return }
+            step(mut e, "demo-cut", "Cutting long pauses", .Running)
+            let (length, captions): (i64, u64) = if e.snap is .Some(s) { (s.project.duration_us(), captions_of(s.project)) } else { (0, 0) }
+            e.screens.demo.turn.length = length
+            e.screens.demo.turn.captions = captions
+            e.ask_app(.SampleRun { expected_epoch: e.epoch() }, me(.Made { serial }))
+        }
+        .Late { serial } => if is_live(e, serial) { end(mut e, true) }
+        .Made { .. } => ()
+    }
+}
+
+/// Sends the request in the field and plays the turn: the steps appear as the edit happens, then the reply and the run's card.
+fn send(mut e: nz.ui.Editor) {
+    let text = "${e.screens.agent.draft.trim()}"
+    if text == "" || blocked(e) is .Some(_) { return }
+    e.screens.demo.serial += 1
+    e.screens.demo.outcome = .None
+    e.screens.demo.turn = Turn { on: true, epoch: e.epoch(), text: text.clone() }
+    e.screens.agent.items.retain { it => !(it is .Error(_)) }
+    e.screens.agent.items.push(.User(nz.ui.agent_steps.Sent { text, context: .None, attachments: [], task: .None, at: .Some(e.now_ms) }))
+    e.screens.agent.draft = ""
+    e.screens.agent.status = .Working
+    e.screens.agent.started_ms = .Some(e.now_ms)
+    e.screens.agent.demo_items = true
+    step(mut e, "demo-read", "Read the transcript", .Running)
+    nz.ui.tour.sent(mut e)
+    e.cmds.after(READING_MS, me(.Read { serial: e.screens.demo.serial }))
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Made { serial } = about else { return }
+    if !is_live(e, serial) { return }
+    let how: Answered = match move answer {
+        .SampleRun(r) => .Made(r)
+        .Failed { message } => if message.starts_with("EPOCH_CHANGED") { return } else if message.starts_with("CANCELLED") { .Stopped } else { .Refused(message) }
+        _ => return
+    }
+    e.screens.demo.turn.answered = .Some(move how)
+    e.cmds.after(END_MS, me(.Late { serial }))
+    end(mut e, false)
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened => e.screens.demo.turn = Turn {}
+        .Revised => follow(mut e)
+        .RunBegan => if e.screens.demo.turn.on && e.screens.demo.turn.cancelled && e.screens.demo.turn.epoch == e.epoch() { e.act(.StopRun { discard: false }) }
+        .RunEnded { .. } => end(mut e, false)
+        _ => ()
+    }
+}
+
+/// The steps follow the project: the cut shortens it, then the captions arrive.
+fn follow(mut e: nz.ui.Editor) {
+    let t = e.screens.demo.turn.clone()
+    if !t.on { return }
+    let .Some(s) = e.snap else { return }
+    if t.epoch != e.epoch() { return }
+    let (shorter, captioned) = (s.project.duration_us() < t.length, captions_of(s.project) > t.captions)
+    if status_of(e, "demo-cut") is .Some(.Running) && shorter {
+        step(mut e, "demo-cut", "Cutting long pauses", .Done)
+        step(mut e, "demo-captions", "Adding captions", .Running)
+    }
+    if status_of(e, "demo-captions") is .Some(.Running) && captioned { step(mut e, "demo-captions", "Adding captions", .Done) }
+}
+
+/// Ends the turn once both the edit answered and its run's card came.
+fn end(mut e: nz.ui.Editor, late: bool) {
+    let t = e.screens.demo.turn.clone()
+    if !t.on { return }
+    if t.answered is .None || !late && (e.ai_run is .Some(_) || e.last_run is .Some(_)) { return }
+    let cancelled = t.cancelled
+    let text = t.text.clone()
+    let .Some(how) = t.answered.clone() else { return }
+    match move how {
+        .Made(r) => finish(mut e, .Some(r))
+        .Stopped => finish(mut e, .None)
+        .Refused(why) => if cancelled { finish(mut e, .None) } else { broke(mut e, text, why) }
+    }
+}
+
+/// Ends the turn: stopped without a result, else with the reply. The run's card comes last, as after an agent's turn.
+fn finish(mut e: nz.ui.Editor, result: Option<nz.app.sample.SampleRun>) {
+    e.screens.demo.turn = Turn {}
+    let stopped = result is .None
+    let items = std.mem.take(mut e.screens.agent.items)
+    let from = nz.ui.agent_steps.turn_start(items.view_of())
+    nz.ui.agent_steps.settle(mut items, if stopped { .Stopped } else { .Done })
+    let runs: Vec<nz.ui.agent_steps.Item> = []
+    let kept: Vec<nz.ui.agent_steps.Item> = []
+    for i in 0..items.len() {
+        if i >= from { if items[i] is .Run(r) { runs.push(.Run(nz.ui.agent_steps.Run { stopped: r.stopped || stopped, ..r.clone() })); continue } }
+        kept.push(items[i].clone())
+    }
+    if result is .Some(r) { kept.push(.Agent(nz.ui.agent_steps.Said { text: reply(r), ended: false })) }
+    if stopped && runs.is_empty() { kept.push(.Stopped) }
+    kept.append_move(move runs)
+    e.screens.agent.items = move kept
+    e.screens.demo.outcome = .Some(if stopped { .Stopped } else { .Done })
+    e.screens.agent.status = .Idle
+    e.tell(.AgentDone)
+}
+
+/// The edit could not run: the request goes back into the field, and a toast says why.
+fn broke(mut e: nz.ui.Editor, text: str, why: str) {
+    e.screens.demo.turn = Turn {}
+    let items = std.mem.take(mut e.screens.agent.items)
+    let from = nz.ui.agent_steps.turn_start(items.view_of())
+    let changed = false
+    for i in from..items.len() { if items[i] is .Run(_) { changed = true } }
+    if changed { nz.ui.agent_steps.settle(mut items, .Failed) } else { items.truncate(from); if from > 0 && items[from - 1] is .User(_) { items.truncate(from - 1) } }
+    e.screens.agent.items = move items
+    e.screens.agent.draft = if changed { "" } else { text.clone() }
+    e.screens.demo.outcome = .Some(if changed { .Done } else { .Failed })
+    e.screens.agent.status = .Idle
+    e.say_error("The sample edit didn't run. ${nz.ui.plain.text(why)}")
+    e.tell(.AgentDone)
+}

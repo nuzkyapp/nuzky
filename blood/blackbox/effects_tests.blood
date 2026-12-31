@@ -1,0 +1,58 @@
+/// A project whose clip has a plugin effect, through `nuzky frame` and `nuzky render`: on a computer without the
+/// plugin it still saves frames and exports, says what it drew without, and looks as the project without the effect.
+/// Ported from crates/cli/tests/cli/effects.rs.
+namespace nz.blackbox
+
+priv const SCANLINES: str = r#"fn effect(p: Pixel) -> vec4<f32> {
+    let band = u32(floor(p.uv.y * p.size.y / 8.0)) % 2u;
+    return vec4<f32>(p.color.rgb * select(1.0, p.params[0], band == 1u), p.color.a);
+}
+"#
+
+/// What `nuzky frame` or `nuzky render` drew, and what it said.
+priv fn drawn(h: Home, project: str, name: str) -> (Vec<u8>, str) needs { Machine, std.test.Asserts } {
+    let out = h.path(name)
+    let ran = if name.ends_with(".png") { h.must(["frame", "$project", "0.2", "$out"]) } else { h.must(["render", "$project", "$out"]) }
+    (h.decoded(out, "rgba"), ran.stderr.clone())
+}
+
+@timeout(ms: 180000)
+test "a project whose plugin is missing saves frames and exports without the effect" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let video = h.media("take.mp4", ["testsrc2=size=64x96:rate=25:duration=0.4"], ["-c:v", "libx264"])
+        let empty = empty_project("effects")
+        empty.set("canvas/width", json("64"))
+        empty.set("canvas/height", json("96"))
+        empty.set("canvas/fps", json("25"))
+        let plain = h.save("plain.nuzky", empty)
+        h.edit(plain, "[{type: 'addAssets', assets: [${h.probe(video, "take")}]}, {type: 'addClip', assetId: 'take'}]")
+        let with = h.save("with.nuzky", read_json(plain))
+        h.edit(with, "[{type: 'setEffects', clipId: ${read_json(plain).at("tracks/0/clips/0/id")}, effects: [{
+            plugin: 'lines', effect: 'scanlines', name: 'Scanlines', version: '1.0.0', params: {dim: 0.25},
+        }]}]")
+        assert read_json(with).at("tracks/0/clips/0/effects/0/params") == json("{dim: 0.25}")
+
+        let (expected, quiet) = drawn(h, plain, "plain.png")
+        std.test.assert_msg(!quiet.contains("Warning"), quiet)
+        let (missing, said) = drawn(h, with, "missing.png")
+        std.test.assert_msg(said.contains("Warning: Scanlines is not installed on this computer, so the clip is drawn without it."), said)
+        std.test.assert_msg(missing == expected, "the frame without the plugin is not the frame without the effect")
+
+        let (exported_plain, _) = drawn(h, plain, "plain.mp4")
+        let (exported, told) = drawn(h, with, "missing.mp4")
+        std.test.assert_msg(told.contains("Warning: Exported without Scanlines: it isn't installed on this computer."), told)
+        assert mean_error(exported, exported_plain) < 0.5
+
+        let _ = h.save("data/nuzky/plugins/lines/plugin.json", json("{
+            nuzkyPlugin: 4, id: 'lines', name: 'Lines', description: 'Scanlines.', version: '1.0.0',
+            effects: [{id: 'scanlines', name: 'Scanlines', params: [
+                {type: 'number', id: 'dim', label: 'Dim', min: 0, max: 1, step: 0.05, default: 0.5}]}],
+        }"))
+        let _ = h.write("data/nuzky/plugins/lines/effects/scanlines.wgsl", SCANLINES)
+        let (changed, silent) = drawn(h, with, "drawn.png")
+        std.test.assert_msg(!silent.contains("Warning"), silent)
+        assert mean_error(changed, expected) > 10.0
+    }
+}

@@ -1,0 +1,229 @@
+namespace nz.model.format
+
+priv const OLD: str = "{\"version\":1,\"name\":\"Trip\",\"canvas\":{\"width\":1080,\"height\":1920,\"fps\":30,\"background\":\"#000000\",\"backgroundBlur\":0.0},\"assets\":[],\"tracks\":[{\"id\":\"main\",\"kind\":\"video\",\"name\":\"Main\",\"muted\":false,\"hidden\":false,\"clips\":[]},{\"id\":\"t\",\"kind\":\"text\",\"name\":\"Text\",\"muted\":false,\"hidden\":false,\"keepInPlace\":false,\"clips\":[{\"id\":\"c\",\"startUs\":0,\"durationUs\":1000000,\"content\":{\"type\":\"text\",\"text\":\"Hi\",\"style\":{\"fontFamily\":null,\"fontSize\":95.0,\"color\":\"#ffffff\",\"bold\":false,\"strokeWidth\":7.5,\"strokeColor\":\"#000000\",\"background\":null,\"align\":\"center\",\"letterCase\":\"none\",\"boxRadius\":0.25},\"transform\":{\"x\":0.0,\"y\":0.15,\"scale\":1.0,\"rotation\":0.0,\"opacity\":1.0}}}]}],\"wordCorrections\":[],\"script\":\"\"}"
+
+test "a save names the version of the build" {
+    provide { std.sys.Host } {
+        let manifest = std.sys.Fs.read_text("Cargo.toml")?
+        assert manifest.contains("\nversion = \"$NUZKY_VERSION\"\n")
+    }
+}
+
+test "a project of 0.1.15 reads whole and saves as it was with the Nuzky that saved it" {
+    let opened = opened_from(OLD)?
+    assert opened.unknown.is_empty() && !opened.migrated() && !opened.newer() && opened.refusal() is .None
+    assert opened.version == 1 && opened.saved_by == .None
+    let again = opened_from(write(opened.project))?
+    assert again.project == opened.project
+    assert again.version == 1 && again.saved_by == .Some(NUZKY_VERSION)
+}
+
+/// The project in `bytes`, with nobody to read the log.
+priv fn opened_from(bytes: [u8]) -> Opened fails { nz.model.Error } { provide { std.Log.Null } { read(bytes)? } }
+
+priv fn refusing(move opened: Opened) -> Opened fails { nz.model.Error } {
+    provide { std.Log.Null } { opened.checked { _ => .Err(nz.model.Error.new("INVALID_PROJECT: no")) }? }
+}
+
+/// `OLD` as this Nuzky saves it.
+priv fn today() -> nz.serde.Value fails { nz.model.Error, std.json.Bad } { nz.serde.parse(write(opened_from(OLD)?.project))? }
+
+priv fn put(mut file: nz.serde.Value, path: str, json: str) fails { nz.model.Error, std.json.Bad } {
+    nz.model.scene.set(mut file, path, nz.serde.parse(json)?)?
+}
+
+priv fn reopened(project: nz.model.Project) -> Opened fails { nz.model.Error } {
+    let opened = opened_from(write(project))?
+    if !opened.unknown.is_empty() || opened.migrated() || opened.newer() || opened.project != project {
+        fail nz.model.Error.new("it does not read back whole")
+    }
+    opened
+}
+
+priv fn with_video() -> nz.model.Project fails { nz.model.Error } {
+    let p = opened_from(OLD)?.project.clone()
+    let _ = p.changed(nz.model.edit.EditCmd.AddAssets { assets: [nz.model.edit.test_asset("v", .Video, 4)] })?
+    let _ = p.changed(nz.model.edit.test_add("v", .None))?
+    p
+}
+
+test "unlinked tracks save in format 2 which opens as this Nuzky's own and linked ones in format 1 again" {
+    let project = opened_from(OLD)?.project.clone()
+    let _ = project.changed(nz.model.edit.EditCmd.LinkTracks { linked: false })?
+    let opened = reopened(project)?
+    assert opened.version == 2 && opened.project.unlinked
+    let _ = project.changed(nz.model.edit.EditCmd.LinkTracks { linked: true })?
+    assert nz.serde.parse(write(project))? == today()?
+}
+
+test "transcript cuts save in format 4 and older files open without them" {
+    let project = with_video()?
+    let before = project.clone()
+    let _ = project.changed(nz.model.edit.read_cmd(r#"{"type":"cutSpeech","cuts":[{"startUs":1000000,"endUs":1500000,"kind":"filler"}],"keepTrackIds":[]}"#)?)?
+    let opened = reopened(project)?
+    assert opened.version == 4 && opened.project.speech_cuts.len() == 1
+    let id = project.speech_cuts[0].id.clone()
+    let _ = project.changed(nz.model.edit.EditCmd.RestoreSpeechCuts { ids: [id] })?
+    assert project.version == 1 && project == before
+    for version in 1u64..=3 {
+        let file = today()?
+        put(mut file, "version", "$version")?
+        let older = opened_from(std.json.encode(file))?
+        assert !older.newer() && !older.migrated() && older.project.speech_cuts.is_empty()
+    }
+}
+
+test "split sound and stabilization save in formats of their own and read back whole together" {
+    let project = with_video()?
+    let id = project.tracks[0].clips[0].id.clone()
+    let _ = project.changed(nz.model.edit.update(id, r#""stabilize":{"type":"smooth","strength":0.7}"#)?)?
+    let _ = project.changed(nz.model.edit.EditCmd.SplitSound { clip_id: id.clone() })?
+    let opened = reopened(project)?
+    assert opened.version == 8
+    let found: Vec<(nz.model.Stem, nz.model.Stabilize)> = []
+    for t in opened.project.tracks { for c in t.clips { if c.content is .Media(m) { found.push((m.stem, m.stabilize)) } } }
+    assert found.len() == 3
+    assert found.contains((nz.model.Stem.Full, nz.model.Stabilize.Smooth { strength: 0.7 }))
+    assert found.contains((nz.model.Stem.Voice, nz.model.Stabilize.None))
+    assert found.contains((nz.model.Stem.Background, nz.model.Stabilize.None))
+    let _ = project.changed(nz.model.edit.update(id, "\"enhance\":true")?)?
+    assert project.version == 10 && reopened(project)?.version == 10
+    let _ = project.changed(nz.model.edit.update(id, "\"enhance\":false")?)?
+    assert project.version == 8
+    let _ = project.changed(nz.model.edit.update(id, r#""stabilize":{"type":"none"}"#)?)?
+    assert project.version == 7 && reopened(project)?.version == 7
+}
+
+test "a keyframe curve of its own saves in format 12 and the presets as before" {
+    let project = opened_from(OLD)?.project.clone()
+    let place = r#""transform":{"x":0.0,"y":0.0,"scale":1.0,"rotation":0.0,"opacity":1.0}"#
+    let eases: Vec<(str, u64)> = [
+        ("\"linear\"", 1), ("\"smooth\"", 1), ("\"easeIn\"", 1), ("\"easeOut\"", 1), ("{\"curve\":[0.25,1.5,0.5,1.0]}", 12),
+    ]
+    for ease in eases {
+        let keyframes = "[{\"tUs\":0,$place,\"ease\":${ease.0}},{\"tUs\":500000,$place}]"
+        let _ = project.changed(nz.model.edit.read_cmd("{\"type\":\"setKeyframes\",\"clipId\":\"c\",\"keyframes\":$keyframes}")?)?
+        let opened = reopened(project)?
+        assert opened.version.to_u64() == ease.1
+        assert std.json.encode(opened.project.tracks[1].clips[0].keyframes[0].ease) == ease.0
+    }
+}
+
+test "one plain mask saves as before and new ones in format 15" {
+    let place = "tracks[1].clips[0].content.transform"
+    let circle = r#"{"kind":"circle","x":0.1,"y":0.0,"width":0.5,"height":0.25,"rotation":0.0,"feather":0.5}"#
+    let old = today()?
+    put(mut old, "$place.mask", circle)?
+    let opened = opened_from(std.json.encode(old))?
+    assert opened.unknown.is_empty() && !opened.newer() && opened.project.version == 1
+    let kept = write(opened.project)
+    assert kept.contains("\"mask\": {") && kept.contains("\"kind\": \"circle\"") && !kept.contains("\"masks\"")
+    let heart = circle.replace("circle", "heart")
+    let taken = circle.replace("\"feather\":0.5", "\"feather\":0.5,\"mode\":\"subtract\"")
+    let lists: Vec<(str, u64)> = [("[$circle,$circle]", 2), ("[$heart]", 1), ("[$taken]", 1)]
+    for masks in lists {
+        let file = today()?
+        put(mut file, "$place.masks", masks.0)?
+        let opened = opened_from(std.json.encode(file))?
+        assert opened.unknown.is_empty() && !opened.newer() && opened.project.version == 15
+        let again = reopened(opened.project)?
+        assert again.project.tracks[1].clips[0].own_transform() is .Some(t) && t.masks.list.len() == masks.1
+    }
+    put(mut old, "$place.masks", "[$circle]")?
+    let both = try opened_from(std.json.encode(old))
+    assert both is .Err(why) && why.full().contains("not both")
+}
+
+test "graphics older Nuzky leaves out save in format 5" {
+    let scenes: Vec<(str, u32)> = [
+        (r#"{"artboard":{"anchor":"center"},"root":{"type":"text","text":"Hi"}}"#, 1),
+        (r#"{"three":{"objects":[{"type":"box"}]}}"#, 5),
+        (r#"{"artboard":{"anchor":"center"},"root":{"type":"stack","children":[{"type":"image","assetId":"a","parts":[[0.0,0.0,0.5,0.5]],"mark":{}}]}}"#, 5),
+    ]
+    for scene in scenes {
+        let file = today()?
+        put(mut file, "tracks[0].clips", "[{\"id\":\"g\",\"startUs\":0,\"durationUs\":1000000,\"content\":{\"type\":\"graphic\",\"sceneUs\":1000000,\"scene\":${scene.0}}}]")?
+        assert opened_from(std.json.encode(file))?.project.version == scene.1
+    }
+}
+
+test "locked tracks save in format 17 and letters that sharpen in 18 and neither as before" {
+    let project = opened_from(OLD)?.project.clone()
+    for t in project.tracks { assert !t.locked }
+    let _ = project.changed(nz.model.edit.lock("t", true))?
+    let opened = reopened(project)?
+    assert opened.version == 17 && opened.project.tracks[1].locked
+    let _ = project.changed(nz.model.edit.lock("t", false))?
+    assert nz.serde.parse(write(project))? == today()?
+    // Nuzky before format 18 would save such a text without its look.
+    let _ = project.changed(std.json.decode<nz.model.edit.EditCmd>(r##"{"type":"restyleTrack","trackId":"t","style":{"arriveFrom":"#e8152e"}}"##)?)?
+    let newest = reopened(project)?
+    assert newest.version == 18 && newest.project.format() == 18 && !newest.migrated() && !newest.newer()
+}
+
+test "what a newer Nuzky added is found wherever it is" {
+    let text = OLD.replace("\"boxRadius\":0.25", "\"boxRadius\":0.25,\"glow\":0.5,\"outline\":false,\"letterSpacing\":0.0")
+        .replace("\"script\":\"\"", "\"script\":\"\",\"savedBy\":\"0.3.0\",\"grade\":{\"look\":\"warm\"},\"thumbnails\":[]")
+        .replace("\"hidden\":false,\"clips\":[]", "\"hidden\":false,\"clips\":[{\"id\":\"m\",\"startUs\":0,\"durationUs\":1000000,\"content\":{\"type\":\"media\",\"assetId\":\"a\",\"sourceInUs\":0,\"background\":{\"type\":\"none\",\"edge\":0.2}}}]")
+    let opened = opened_from(text)?
+    assert opened.unknown == [
+        "grade",
+        "tracks[1].clips[0].content.style.glow",
+        "tracks[1].clips[0].content.style.outline",
+        "tracks[0].clips[0].content.background.edge",
+    ]
+    assert opened.newer() && !opened.migrated()
+    let refusal = opened.refusal() ?? ""
+    assert refusal.starts_with("“Trip” was saved by Nuzky 0.3.0 with things this Nuzky")
+
+    let file = today()?
+    put(mut file, "version", "19")?
+    put(mut file, "savedBy", "null")?
+    let newer = opened_from(std.json.encode(file))?
+    assert newer.newer() && newer.unknown.is_empty() && newer.version == 19 && newer.project.version == 1
+    assert (newer.refusal() ?? "").contains("a newer Nuzky")
+
+    put(mut file, "tracks[1].clips[0].content.type", "\"hologram\"")?
+    put(mut file, "savedBy", "\"0.3.0\"")?
+    put(mut file, "version", "1")?
+    let unreadable = try opened_from(std.json.encode(file))
+    assert unreadable is .Err(why) && why.message.starts_with("NEWER_FORMAT: “Trip” was saved by Nuzky 0.3.0, and this Nuzky")
+    put(mut file, "savedBy", "\"0.1.0\"")?
+    let damaged = try opened_from(std.json.encode(file))
+    assert damaged is .Err(why) && why.message.starts_with("Parsing project")
+    assert newer_than_this("99.0.0-alpha") && newer_than_this("next") && !newer_than_this(NUZKY_VERSION)
+}
+
+test "a project that fails its check says when a newer Nuzky saved it" {
+    let older = try refusing(opened_from(OLD)?)
+    assert older is .Err(why) && why.message == "INVALID_PROJECT: no"
+    let file = today()?
+    put(mut file, "savedBy", "\"0.3.0\"")?
+    let newer = try refusing(opened_from(std.json.encode(file))?)
+    assert newer is .Err(why) && why.message.starts_with("NEWER_FORMAT: “Trip”")
+    provide { std.Log.Null } { assert (opened_from(OLD)?.checked { _ => .Ok(()) }?).project.name == "Trip" }
+}
+
+priv fn title_to_name(mut file: nz.serde.Sorted<nz.serde.Value>) -> Result<(), nz.model.Error> {
+    let .Some(title) = file.remove("title") else { return .Err(nz.model.Error.new("no title")) }
+    file.insert("name", title)
+    .Ok(())
+}
+
+test "an older format is brought up step by step" {
+    let old = OLD.replace("\"version\":1,\"name\"", "\"version\":0,\"title\"")
+    let opened = provide { std.Log.Null } { read_with(old, [Migration { from: 0, run: title_to_name }])? }
+    assert opened.version == 0 && opened.project.version == 1 && opened.project.name == "Trip"
+    assert opened.migrated() && !opened.newer()
+    try {
+        let _ = opened_from(old)?
+        assert false
+    } catch { nz.model.Error { message, .. } => { assert message.contains("unsupported version") } }
+}
+
+test "a clip changes in place" {
+    let text = "{\"id\":\"m\",\"startUs\":0,\"durationUs\":1000000,\"content\":{\"type\":\"media\",\"assetId\":\"a\",\"sourceInUs\":0}}"
+    let clips: Vec<nz.model.Clip> = [std.json.decode<nz.model.Clip>(text)?]
+    assert clips[0].edit_media { mut m => { m.speed = 2.0; m.asset_id = "b" } }
+    assert clips[0].content is .Media(m) && m.speed == 2.0 && m.asset_id == "b" && m.volume == 1.0
+}

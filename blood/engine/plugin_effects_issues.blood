@@ -1,0 +1,178 @@
+namespace nz.engine.plugin_effects
+
+/// An effect on the project's clips or a transition between them that this computer draws without, and why, or one it draws
+/// in another version than the project was made with.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct EffectIssue {
+    pub plugin: str
+    pub effect: str
+    pub name: str
+    /// The version of its plugin the project was made with; empty when the project does not say.
+    pub version: str
+    /// It stands between two clips; without it their cut has the plain transition the project names beside it.
+    pub transition: bool
+    /// It is one of Nuzky's own that this Nuzky does not have, so only a newer one draws it.
+    pub newer: bool
+    /// What is wrong with an installed effect; `.None` when it is not installed.
+    pub broken: Option<str>
+    /// Why the preview goes without an effect that an export still draws.
+    pub slow: Option<str>
+    /// The version installed here, when it is another one. The effect draws, but may look different.
+    pub installed: Option<str>
+    pub clip_ids: Vec<str>
+    /// `sentence`, for the app.
+    pub message: str
+}
+
+/// One sentence for the user.
+pub fn EffectIssue.sentence(i: EffectIssue) -> str {
+    let name = i.name
+    if i.installed is .Some(installed) {
+        return "$name may look different here: the project was made with version ${i.version}, and $installed is installed."
+    }
+    if i.slow is .Some(why) {
+        return "$name is too slow for the preview on this computer, so the preview goes without it; an export still draws it: $why"
+    }
+    let without = if i.transition { "its cut has a plain transition instead" } else { "the clip is drawn without it" }
+    if i.broken is .Some(why) { return "$name has an error, so $without: $why" }
+    if i.newer { return "$name needs a newer Nuzky, so $without. Update Nuzky to see it." }
+    "$name is not installed on this computer, so $without."
+}
+
+/// An effect of the project as it is drawn, with its clip and whether it is the transition into it.
+priv struct Used { clip_id: str, effect: nz.model.Effect, transition: bool }
+
+priv fn used(project: nz.model.Project) -> Vec<Used> {
+    let out: Vec<Used> = []
+    for track in project.tracks {
+        for clip in track.clips {
+            for i in 0..std.num.min(clip.effects.len(), nz.model.MAX_CLIP_EFFECTS) { out.push(Used { clip_id: clip.id.clone(), effect: clip.effects[i].clone(), transition: false }) }
+            if clip.transition_in is .Some(t) && t.look is .Some(look) { out.push(Used { clip_id: clip.id.clone(), effect: look.clone(), transition: true }) }
+        }
+    }
+    out
+}
+
+/// What `issues` needs.
+pub bundle Judge = { std.sys.Fs, nz.foreign.Native, nz.engine.Kept, nz.sys.Vars }
+
+/// Every effect and transition of the project that is not installed, does not draw or is installed in another version, in
+/// the order the clips come.
+pub fn issues(project: nz.model.Project) -> Vec<EffectIssue> needs { Judge } { issues_in(project, plugins_dir()) }
+
+pub fn issues_in(project: nz.model.Project, dir: Option<str>) -> Vec<EffectIssue> needs { Reader } {
+    let out: Vec<EffectIssue> = []
+    for one in used(project) {
+        let effect = one.effect
+        let transition = one.transition
+        let (broken, slow, installed): (Option<str>, Option<str>, Option<str>) = (.None, .None, .None)
+        match find_for(dir, effect, transition) {
+            .Some(.Ready(loaded)) => {
+                let .Some(version) = loaded.version else { continue }
+                if effect.version.is_empty() || version == effect.version { continue }
+                installed = .Some(version.clone())
+            }
+            .None | .Some(.Missing) => {}
+            .Some(.Broken(why)) => { broken = .Some(why.clone()) }
+            .Some(.Slow { why, .. }) => { slow = .Some(why.clone()) }
+        }
+        let same = out.find_index({ i =>
+            i.plugin == effect.plugin && i.effect == effect.effect && i.transition == transition && (installed is .None || i.version == effect.version)
+        })
+        if same is .Some(at) {
+            if !out[at].clip_ids.contains(one.clip_id) { out[at].clip_ids.push(one.clip_id.clone()) }
+            continue
+        }
+        let newer = broken is .None && slow is .None && installed is .None && effect.plugin == BUILT_IN
+        let issue = EffectIssue {
+            plugin: effect.plugin.clone(), effect: effect.effect.clone(), name: display_name(effect), version: effect.version.clone(), transition, newer,
+            broken, slow, installed, clip_ids: [one.clip_id.clone()], message: "",
+        }
+        issue.message = issue.sentence()
+        out.push(issue)
+    }
+    out
+}
+
+/// How the project's effects draw on this computer now: the shader and settings of each one installed, and why each other
+/// one is left out. A picture of the project kept for later, such as a poster, is stale when it changes.
+pub fn stamp(project: nz.model.Project) -> str needs { Judge } {
+    let dir = plugins_dir()
+    let out: str = ""
+    for one in used(project) {
+        let effect = one.effect
+        out.push("${effect.plugin}/${effect.effect}: ")
+        match find_for(dir, effect, one.transition) {
+            .Some(.Ready(loaded)) => {
+                std.text.push_hex_u64(mut out, loaded.key, 16)
+                out.push(std.json.encode(loaded.def))
+            }
+            .Some(.Broken(why)) => out.push("broken $why")
+            .Some(.Slow { why, .. }) => out.push("slow $why")
+            .None | .Some(.Missing) => out.push("missing")
+        }
+        out.push("\n")
+    }
+    out
+}
+
+/// "Exported without VHS: it isn't installed on this computer.", from the names an export was drawn without and the
+/// project's `issues`; a name they no longer list failed while it drew.
+pub fn exported_without(names: [str], issues: [EffectIssue]) -> str {
+    if names.len() == 0 { return "" }
+    let (missing, newer, broken): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+    for name in names {
+        let absent = issues.find_index({ i => i.name == name && i.broken is .None && i.slow is .None && i.installed is .None })
+        if absent is .Some(at) {
+            if issues[at].newer { newer.push(name.clone()) } else { missing.push(name.clone()) }
+        } else {
+            broken.push(name.clone())
+        }
+    }
+    let reasons: Vec<(Vec<str>, str)> = []
+    for (who, one, more) in [
+        (missing, "isn't installed on this computer", "aren't installed on this computer"), (newer, "needs a newer Nuzky", "need a newer Nuzky"),
+        (broken, "has an error", "have errors"),
+    ] {
+        if !who.is_empty() { reasons.push((who.clone(), if who.len() == 1 { one.clone() } else { more.clone() })) }
+    }
+    let why = if reasons.len() == 1 {
+        "${if reasons[0].0.len() == 1 { "it" } else { "they" }} ${reasons[0].1}"
+    } else {
+        std.text.join(["${listed(r.0)} ${r.1}" for r in reasons], ", and ")
+    }
+    "Exported without ${listed(names)}: $why."
+}
+
+/// What an export of `project` says it was drawn without, if anything: the effects `names` and the LUTs of what it has
+/// `shown` that are not here.
+pub fn left_out(project: nz.model.Project, shown: nz.model.Project, names: [str]) -> Option<str> needs { Judge } {
+    let said: Vec<str> = []
+    if names.len() > 0 { said.push(exported_without(names, issues(project))) }
+    let luts = nz.engine.color.missing_luts(shown, nz.engine.color.luts_dir())
+    if !luts.is_empty() { said.push(nz.engine.color.exported_without_luts(luts)) }
+    if said.is_empty() { .None } else { .Some(std.text.join(said, " ")) }
+}
+
+/// "VHS, Glitch and Grain".
+pub fn listed(names: [str]) -> str {
+    let n = names.len()
+    let out: str = ""
+    for i in 0..n {
+        if i > 0 { out.push(if i + 1 == n { " and " } else { ", " }) }
+        out.push(names[i])
+    }
+    out
+}
+
+/// What to call an effect in a message.
+pub fn display_name(effect: nz.model.Effect) -> str { if short(effect.name, 40) { effect.name.clone() } else { effect.effect.clone() } }
+
+/// A clip's seed: the same for the clip wherever it is drawn, different for another clip. FNV-1a, fixed so a seed never
+/// changes between versions or computers.
+@overflow(wrap)
+pub fn seed(clip_id: str) -> u32 {
+    let hash: u32 = 0x811c9dc5
+    for i in 0..clip_id.len() { hash = (hash ^ clip_id.byte(i).to_u32()) * 0x01000193 }
+    hash
+}

@@ -1,0 +1,363 @@
+namespace nz.model.effects
+
+priv const ZOOM_MAX_SCALE: f32 = 1.5
+priv const POP_MAX_SCALE: f32 = 1.1
+/// How far a slide and a bounce travel, as a share of the canvas.
+priv const SLIDE: f32 = 0.3
+/// How far a swing hangs to the side when it starts, in degrees.
+priv const SWING: f32 = 35.0
+/// The strongest blur of an entry or exit, as a share of the picture's longer side.
+priv const ANIMATION_BLUR: f32 = 0.02
+priv const PULSE: f32 = 0.08
+priv const JELLY: f32 = 0.1
+/// The least size an overshoot leaves of a layer, its crop and its masks.
+priv const LEAST: f32 = 0.01
+
+/// How a clip is drawn at a moment: its own transform with its animations, and what they do that a transform cannot.
+@derive(Eq, Show)
+pub struct Pose {
+    pub transform: nz.model.Transform
+    /// The share of a text a typewriter has written.
+    pub reveal: f32
+    /// Width and height, times the transform's scale.
+    pub stretch: nz.model.XY
+    /// Offset in shares of the layer's own width and height, along its own axes.
+    pub shift: nz.model.XY
+    /// Degrees clockwise about the middle of the layer's top edge.
+    pub hinge: f32
+    /// The part of what the crop leaves that shows: left, top, right and bottom, 0..1.
+    pub window: nz.model.Handles
+    /// A share of the picture's longer side.
+    pub blur: f32
+}
+
+/// The transform alone, without an animation.
+pub fn Pose.still(move transform: nz.model.Transform) -> Pose {
+    Pose {
+        transform,
+        reveal: 1.0,
+        stretch: nz.model.XY { x: 1.0, y: 1.0 },
+        shift: nz.model.XY { x: 0.0, y: 0.0 },
+        hinge: 0.0,
+        window: window(0.0, 0.0, 1.0, 1.0),
+        blur: 0.0,
+    }
+}
+
+priv fn window(left: f32, top: f32, right: f32, bottom: f32) -> nz.model.Handles {
+    nz.model.Handles { x1: left, y1: top, x2: right, y2: bottom }
+}
+
+/// Nothing of the layer shows.
+pub fn Pose.hidden(p: Pose) -> bool {
+    p.transform.opacity <= 0.0
+        || p.transform.scale <= 0.0
+        || p.reveal <= 0.0
+        || p.stretch.x < 1e-3
+        || p.stretch.y < 1e-3
+        || p.window.x2 - p.window.x1 < 1e-3
+        || p.window.y2 - p.window.y1 < 1e-3
+}
+
+/// The most the clip's animations enlarge it, so its frames are decoded large enough for the largest.
+pub fn max_animation_scale(clip: nz.model.Clip) -> f32 {
+    let scale: f32 = 1.0
+    if clip.anim_in is .Some(a) && a.duration_us > 0 {
+        if a.kind is .ZoomOut { scale *= ZOOM_MAX_SCALE } else if a.kind is .Pop { scale *= POP_MAX_SCALE }
+    }
+    if clip.anim_out is .Some(a) && a.duration_us > 0 {
+        if a.kind is .ZoomIn { scale *= ZOOM_MAX_SCALE } else if a.kind is .Pop { scale *= POP_MAX_SCALE }
+    }
+    if clip.anim_loop is .Some(l) {
+        if l.kind is .Pulse { scale *= 1.0 + PULSE } else if l.kind is .Jelly { scale *= 1.0 + JELLY }
+    }
+    scale
+}
+
+/// How far a loop moves a layer from where it rests: across and down in shares of the canvas, in degrees either way,
+/// and the share it is squashed by.
+@derive(Copy)
+priv struct Reach { x: f32 = 0.0, y: f32 = 0.0, turn: f32 = 0.0, squash: f32 = 0.0 }
+
+priv fn reach(kind: nz.model.LoopKind) -> Reach {
+    match kind {
+        .Bounce => Reach { y: 0.05 }
+        .Float => Reach { x: 0.006, y: 0.02 }
+        .Sway => Reach { turn: 4.0 }
+        .Shake => Reach { x: 0.02, y: 0.02, turn: 2.0 }
+        .Jelly => Reach { squash: JELLY }
+        .Pulse | .Spin | .Blink => Reach {}
+    }
+}
+
+/// How much larger a layer is drawn while it loops, so that its edges stay outside the canvas wherever the loop takes
+/// it. `canvas` is the canvas around the middle of what shows of the layer, as left, top, right and bottom, `half` half
+/// the width and height of what shows, which covers the canvas, and `size` the canvas's.
+pub fn loop_headroom(kind: nz.model.LoopKind, canvas: [f32; 4], half: [f32; 2], size: [f32; 2]) -> f32 {
+    let r = reach(kind)
+    let needed: f32 = 1.0
+    let degrees: [f32; 3] = [-r.turn, 0.0, r.turn]
+    let corners: [(u64, u64); 4] = [(0, 1), (2, 1), (2, 3), (0, 3)]
+    for d in degrees {
+        let (sin, cos) = nz.model.to_radians(d).sin_cos()
+        let across = r.x * size[0] + r.y * size[1] * sin.abs()
+        let down = r.y * size[1] + r.x * size[0] * sin.abs()
+        for corner in corners {
+            let (cx, cy) = (canvas[corner.0], canvas[corner.1])
+            needed = std.f32.max(needed, ((cx * cos + cy * sin).abs() + across) / half[0])
+            needed = std.f32.max(needed, ((cy * cos - cx * sin).abs() + down) / half[1])
+        }
+    }
+    needed / (1.0 - r.squash)
+}
+
+/// When the transition into the clip starts and ends on the timeline.
+@overflow(wrap)
+@overflow(wrap)
+pub fn transition_window(clip: nz.model.Clip) -> Option<(i64, i64)> {
+    let .Some(transition) = clip.transition_in else { return .None }
+    let d = transition.duration_us
+    if d <= 0 { return .None }
+    .Some((clip.start_us - d / 2, clip.start_us - d / 2 + d))
+}
+
+/// The index of the incoming clip of the transition playing at `t_us`, and how far it is; the outgoing one is before it.
+@overflow(wrap)
+pub fn transition_at(track: nz.model.Track, t_us: i64) -> Option<(u64, f32)> {
+    if track.id != nz.model.edit.MAIN_TRACK { return .None }
+    for i in 1..std.num.max(track.clips.len(), 1) {
+        let .Some(window) = transition_window(track.clips[i]) else { continue }
+        let (start, end) = window
+        if t_us >= start && t_us < end { return .Some((i, (t_us - start).to_f32() / (end - start).to_f32())) }
+    }
+    .None
+}
+
+/// The clip's own transform at a timeline time: its keyframes followed, without its animations.
+@overflow(wrap)
+pub fn framing_at(clip: nz.model.Clip, t_us: i64) -> nz.model.Transform {
+    if keyframed(clip, t_us - clip.start_us) is .Some(t) { return t.clone() }
+    match clip.own_transform() { .Some(own) => own.to_owned(), .None => std.Default.default() }
+}
+
+/// The clip's transform at a timeline time with its animations, and the share of its text a typewriter has written.
+pub fn transform_at(clip: nz.model.Clip, t_us: i64) -> (nz.model.Transform, f32) {
+    let Pose { transform, reveal, .. } = pose_at(clip, t_us)
+    (transform, reveal)
+}
+
+/// The clip's pose with its loop alone, without its entry and exit.
+@overflow(wrap)
+pub fn looped_at(clip: nz.model.Clip, t_us: i64) -> Pose {
+    let pose = Pose.still(framing_at(clip, t_us))
+    if clip.anim_loop is .Some(looped) {
+        let bounded = looped.bounded()
+        let phase = bounded.later(t_us - clip.start_us).offset_us.to_f32() / bounded.duration_us.to_f32()
+        repeat(mut pose, bounded.kind, phase)
+    }
+    pose
+}
+
+pub fn pose_at(clip: nz.model.Clip, t_us: i64) -> Pose {
+    let pose = looped_at(clip, t_us)
+    if clip.anim_in is .Some(a) { enter_or_leave(mut pose, clip, a, t_us, false) }
+    if clip.anim_out is .Some(a) { enter_or_leave(mut pose, clip, a, t_us, true) }
+    pose
+}
+
+@overflow(wrap)
+priv fn enter_or_leave(mut pose: Pose, clip: nz.model.Clip, animation: nz.model.Animation, t_us: i64, exiting: bool) {
+    if animation.duration_us <= 0 { return }
+    let u = t_us - clip.start_us
+    let duration = std.num.max(std.num.min(animation.duration_us, clip.duration_us), 1)
+    let elapsed = if exiting { u - (clip.duration_us - duration) } else { u }
+    let progress = (elapsed.to_f32() / duration.to_f32()).clamp(0.0, 1.0)
+    let eased = if exiting { nz.model.cube(progress) } else { 1.0 - nz.model.cube(1.0 - progress) }
+    let visible = if exiting { 1.0 - eased } else { eased }
+    if animation.kind is .Typewriter && clip.content is .Text(_) {
+        pose.reveal *= visible
+    } else {
+        animate(mut pose, animation.kind, progress, eased, exiting)
+    }
+}
+
+@overflow(wrap)
+priv fn keyframed(clip: nz.model.Clip, u: i64) -> Option<nz.model.Transform> {
+    let keys = clip.keyframes
+    if keys.is_empty() { return .None }
+    if u <= keys[0].t_us { return .Some(keys[0].transform.clone()) }
+    for i in 1..keys.len() {
+        if u < keys[i].t_us {
+            let (from, to) = (keys[i - 1].t_us, keys[i].t_us)
+            let p = (u - from).to_f32() / std.num.max(to - from, 1).to_f32()
+            return .Some(between(keys[i - 1], keys[i], keys[i - 1].ease.at(p)))
+        }
+    }
+    .Some(keys[keys.len() - 1].transform.clone())
+}
+
+priv fn mix(a: f32, b: f32, p: f32) -> f32 { a + (b - a) * p }
+
+/// The values `p` of the way from `a` to `b`; past either of them they stop where a layer could not be drawn.
+priv fn between(a: nz.model.Keyframe, b: nz.model.Keyframe, p: f32) -> nz.model.Transform {
+    let s: view nz.model.Transform = a.transform
+    let t: view nz.model.Transform = b.transform
+    let crop: Option<nz.model.Crop> = .None
+    if s.crop is .Some(_) || t.crop is .Some(_) {
+        let whole = nz.model.Crop { left: 0.0, top: 0.0, right: 0.0, bottom: 0.0 }
+        let (c, d) = (s.crop ?? whole, t.crop ?? whole)
+        crop = .Some(nz.model.Crop {
+            left: mix(c.left, d.left, p),
+            top: mix(c.top, d.top, p),
+            right: mix(c.right, d.right, p),
+            bottom: mix(c.bottom, d.bottom, p),
+        })
+    }
+    let masks = s.masks.clone()
+    if masks.list.len() == t.masks.list.len() {
+        for i in 0..masks.list.len() {
+            let to = t.masks.list[i]
+            if !masks.list[i].same_shape(to) { continue }
+            masks.list[i].x = mix(masks.list[i].x, to.x, p)
+            masks.list[i].y = mix(masks.list[i].y, to.y, p)
+            masks.list[i].width = mix(masks.list[i].width, to.width, p)
+            masks.list[i].height = mix(masks.list[i].height, to.height, p)
+            masks.list[i].rotation = mix(masks.list[i].rotation, to.rotation, p)
+            masks.list[i].feather = mix(masks.list[i].feather, to.feather, p)
+        }
+    }
+    let moved = nz.model.Transform {
+        x: mix(s.x, t.x, p),
+        y: mix(s.y, t.y, p),
+        scale: mix(s.scale, t.scale, p),
+        rotation: mix(s.rotation, t.rotation, p),
+        opacity: mix(s.opacity, t.opacity, p),
+        crop,
+        masks,
+    }
+    if p >= 0.0 && p <= 1.0 { moved } else { drawable(moved) }
+}
+
+priv fn sides(from: f32, to: f32) -> (f32, f32) {
+    let (a, b) = (std.f32.max(from, 0.0), std.f32.max(to, 0.0))
+    let fits = std.f32.min((1.0 - LEAST) / std.f32.max(a + b, LEAST), 1.0)
+    (a * fits, b * fits)
+}
+
+priv fn drawable(move t: nz.model.Transform) -> nz.model.Transform {
+    t.scale = std.f32.max(t.scale, LEAST)
+    t.opacity = t.opacity.clamp(0.0, 1.0)
+    if t.crop is .Some(c) {
+        let ((left, right), (top, bottom)) = (sides(c.left, c.right), sides(c.top, c.bottom))
+        t.crop = .Some(nz.model.Crop { left, top, right, bottom })
+    }
+    for m in mut t.masks.list {
+        m.width = std.f32.max(m.width, LEAST)
+        m.height = std.f32.max(m.height, LEAST)
+        m.feather = m.feather.clamp(0.0, 1.0)
+    }
+    t
+}
+
+/// Every transform a clip's keyframes lead through at its furthest: their own, and where a curve overshoots them.
+pub fn extremes(clip: nz.model.Clip) -> Vec<nz.model.Transform> {
+    let keys = clip.keyframes
+    let out: Vec<nz.model.Transform> = [k.transform.clone() for k in keys]
+    for i in 1..std.num.max(keys.len(), 1) {
+        let (low, high) = keys[i - 1].ease.reach()
+        if !(low >= 0.0 && low <= 1.0) { out.push(between(keys[i - 1], keys[i], low)) }
+        if !(high >= 0.0 && high <= 1.0) { out.push(between(keys[i - 1], keys[i], high)) }
+    }
+    out
+}
+
+/// Puts `kind` on the pose at `progress` of its time and `p` of its way, both 0 to 1.
+priv fn animate(mut pose: Pose, kind: nz.model.AnimationKind, progress: f32, p: f32, exiting: bool) {
+    let visible = if exiting { 1.0 - p } else { p }
+    let away = 1.0 - visible
+    let left = if exiting { progress } else { 1.0 - progress }
+    if left <= 0.0 { return }
+    pose.transform.opacity *= match kind {
+        .Wipe | .Rise => 1.0
+        .Flip | .Swing | .Bounce | .Spin => ((1.0 - left) / 0.3).clamp(0.0, 1.0)
+        _ => visible
+    }
+    let side: f32 = if exiting { -1.0 } else { 1.0 }
+    match kind {
+        .Fade | .Typewriter => ()
+        .ZoomIn => { pose.transform.scale *= if exiting { 1.0 + (ZOOM_MAX_SCALE - 1.0) * p } else { 0.5 + 0.5 * p } }
+        .ZoomOut => { pose.transform.scale *= if exiting { 1.0 - 0.5 * p } else { ZOOM_MAX_SCALE - (ZOOM_MAX_SCALE - 1.0) * p } }
+        .Pop => {
+            let (start, end): (f32, f32) = if exiting { (1.0, 0.0) } else { (0.0, 1.0) }
+            pose.transform.scale *= if p < 0.7 {
+                start + (POP_MAX_SCALE - start) * p / 0.7
+            } else {
+                POP_MAX_SCALE + (end - POP_MAX_SCALE) * (p - 0.7) / 0.3
+            }
+        }
+        .SlideUp => { pose.transform.y += side * SLIDE * away }
+        .SlideDown => { pose.transform.y -= side * SLIDE * away }
+        .SlideLeft => { pose.transform.x += side * SLIDE * away }
+        .SlideRight => { pose.transform.x -= side * SLIDE * away }
+        .Blur => { pose.blur += ANIMATION_BLUR * away }
+        .Spin => {
+            pose.transform.rotation -= side * 180.0 * away
+            pose.transform.scale *= visible
+        }
+        .Swing => { pose.hinge += SWING * left * left * (2.5 * std.f32.TAU * (1.0 - left)).cos() }
+        .Bounce => { pose.transform.y -= SLIDE * drop_height(left) }
+        .Flip => { pose.stretch.x *= (std.f32.HALF_PI * visible).sin() }
+        .Wipe => { pose.window = if exiting { window(away, 0.0, 1.0, 1.0) } else { window(0.0, 0.0, visible, 1.0) } }
+        .Rise => {
+            pose.window = if exiting { window(0.0, away, 1.0, 1.0) } else { window(0.0, 0.0, 1.0, visible) }
+            pose.shift.y += side * away
+        }
+    }
+}
+
+/// How high above the ground something dropped from 1 is with `left` of its time to go: it lands three times, each
+/// bounce lower.
+priv fn drop_height(left: f32) -> f32 {
+    let fall: f32 = 7.5625
+    let t = 1.0 - left
+    if t < 1.0 / 2.75 { return 1.0 - fall * t * t }
+    let (middle, top): (f32, f32) = if t < 2.0 / 2.75 {
+        (1.5 / 2.75, 0.25)
+    } else if t < 2.5 / 2.75 {
+        (2.25 / 2.75, 0.0625)
+    } else {
+        (2.625 / 2.75, 0.015625)
+    }
+    top - fall * ((t - middle) * (t - middle))
+}
+
+priv fn wave(n: f32, phase: f32) -> f32 { (n * std.f32.TAU * phase).sin() }
+
+/// Puts a loop on the pose at `phase` of its round, 0..1. Every loop is at rest at 0, so a clip starts as it is.
+priv fn repeat(mut pose: Pose, kind: nz.model.LoopKind, phase: f32) {
+    let once = (std.f32.TAU * phase).sin()
+    let r = reach(kind)
+    match kind {
+        .Pulse => { pose.transform.scale *= 1.0 + PULSE * ((1.0 - (std.f32.TAU * phase).cos()) / 2.0) }
+        .Bounce => { pose.transform.y -= r.y * 4.0 * phase * (1.0 - phase) }
+        .Float => {
+            pose.transform.y -= r.y * once
+            pose.transform.x += r.x * (2.0 * std.f32.TAU * phase).sin()
+        }
+        .Sway => { pose.transform.rotation += r.turn * once }
+        .Shake => {
+            pose.transform.x += r.x * (wave(3.0, phase) + wave(5.0, phase)) / 2.0
+            pose.transform.y += r.y * (wave(4.0, phase) - wave(7.0, phase)) / 2.0
+            pose.transform.rotation += r.turn * wave(2.0, phase)
+        }
+        .Spin => { pose.transform.rotation += 360.0 * phase }
+        .Blink => {
+            let off = std.f32.min((phase - 0.55) / 0.05, (1.0 - phase) / 0.05).clamp(0.0, 1.0)
+            pose.transform.opacity *= 1.0 - off
+        }
+        .Jelly => {
+            pose.stretch.x *= 1.0 + r.squash * once
+            pose.stretch.y *= 1.0 - r.squash * once
+        }
+    }
+}

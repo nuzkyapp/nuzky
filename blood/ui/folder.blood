@@ -1,0 +1,19 @@
+namespace nz.ui.folder
+
+/// Whether it is the folder a Flatpak gets for one file picked outside the folders it sees, which means nothing to a person.
+pub fn one_file_folder(path: str) -> bool {
+    let parts = path.split("/")
+    let n = parts.len()
+    if n > 0 && parts[0] != "" || n < 5 || parts[1] != "run" || parts[n - 1] == "" { return false }
+    if parts[2] == "flatpak" { return n == 5 && parts[3] == "doc" }
+    if parts[2] != "user" || n != 6 || parts[4] != "doc" || parts[3] == "" { return false }
+    for i in 0..parts[3].len() { let b = parts[3].byte(i); if b < 48 || b > 57 { return false } }
+    true
+}
+
+/// Where an export went, for a person.
+pub fn saved_to(path: str) -> str {
+    let at: Option<u64> = .None
+    for i in 0..path.len() { if path.byte(i) == 47u8 { at = .Some(i) } }
+    if at is .Some(i) && i > 0 && one_file_folder(path[0..i]) { "Saved as ${path[i + 1..path.len()]}" } else { "Saved to $path" }
+}

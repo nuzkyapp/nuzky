@@ -1,0 +1,120 @@
+/// Whether speech stays understandable over what plays with it: the speech intelligibility index of ANSI S3.5-1997 in
+/// one-third octave bands, against the music and effects of each moment as Rhebergen and Versfeld (2005) extend it to sounds
+/// that change. 1 is speech with nothing over it; the standard calls 0.75 and more good and under 0.45 poor.
+namespace nz.analysis
+
+/// How much of a sound is in each band every 20 ms, pushed in chunks of interleaved stereo at 48 kHz.
+pub struct BandLevels {
+    priv fft: nz.engine.fft.Fft
+    priv spectrum: nz.engine.fft.Spectrum
+    priv window: Vec<f32>
+    priv input: Vec<f32>
+    priv held: Vec<f32>
+    priv levels: Vec<[f64; 18]>
+}
+
+pub fn BandLevels.new() -> BandLevels {
+    let fft = nz.engine.fft.Fft.new(nz.analysis.clarity.SIZE)
+    BandLevels {
+        spectrum: nz.engine.fft.Spectrum.new(fft.bins()),
+        fft,
+        window: nz.analysis.spectrum.hann(nz.analysis.clarity.SIZE),
+        input: Vec.filled<f32>(nz.analysis.clarity.SIZE, 0.0),
+        held: Vec.filled<f32>(nz.analysis.clarity.SIZE / 2, 0.0),
+        levels: [],
+    }
+}
+
+pub fn BandLevels.push(mut b: BandLevels, samples: [f32]) {
+    for i in 0..samples.len() / 2 { b.held.push((samples[2 * i] + samples[2 * i + 1]) / 2.0) }
+    let from: u64 = 0
+    while from + nz.analysis.clarity.SIZE <= b.held.len() {
+        for n in 0..nz.analysis.clarity.SIZE { b.input[n] = b.held[from + n] * b.window[n] }
+        b.fft.forward(b.input, mut b.spectrum)
+        b.levels.push(nz.analysis.clarity.bands(b.spectrum))
+        from += nz.analysis.clarity.HOP
+    }
+    b.held.drop_front(from)
+}
+
+/// How well the speech from `start_us` to `end_us` is understood over `rest`, 0 to 1; None where nobody speaks.
+pub fn clarity(speech: BandLevels, rest: BandLevels, start_us: i64, end_us: i64) -> Option<f64> {
+    nz.analysis.clarity.index(speech.levels, rest.levels, start_us, end_us)
+}
+
+namespace nz.analysis.clarity
+
+/// Centre and importance for understanding of each band (ANSI S3.5-1997, Table 3).
+priv const BANDS: [(f64, f64); 18] = [
+    (160.0, 0.0083), (200.0, 0.0095), (250.0, 0.0150), (315.0, 0.0289), (400.0, 0.0440), (500.0, 0.0578),
+    (630.0, 0.0653), (800.0, 0.0711), (1000.0, 0.0818), (1250.0, 0.0844), (1600.0, 0.0882), (2000.0, 0.0898),
+    (2500.0, 0.0868), (3150.0, 0.0844), (4000.0, 0.0771), (5000.0, 0.0527), (6300.0, 0.0364), (8000.0, 0.0185),
+]
+const HOP: u64 = 960
+const SIZE: u64 = 2048
+/// Frames 20 ms apart whose speech counts as the voice at a word: a second either side.
+priv const NEAR: u64 = 50
+/// Speech this far under the loudest of its surroundings is a gap between words.
+priv const GAP_DB: f64 = 25.0
+/// How much of a band's masking reaches the next band up, in dB per band.
+priv const SPREAD_DB: f64 = 13.0
+
+priv fn bin(hz: f64) -> u64 { std.f64.round(hz * SIZE.to_f64() / 48000.0).to_u64() }
+
+fn bands(s: nz.engine.fft.Spectrum) -> [f64; 18] {
+    let levels: [f64; 18] = [0.0; 18]
+    let edge = std.f64.pow(2.0, 1.0 / 6.0)
+    for band in 0..18u64 {
+        let hz = BANDS[band].0
+        let from = bin(hz / edge)
+        for k in from..std.num.max(bin(hz * edge), from + 1) { levels[band] += (s.re[k] * s.re[k] + s.im[k] * s.im[k]).to_f64() }
+    }
+    levels
+}
+
+priv fn total(levels: [f64; 18]) -> f64 {
+    let sum = 0.0
+    for l in levels { sum += l }
+    sum
+}
+
+priv fn frame_at(us: i64, frames: u64) -> u64 { std.num.min(std.num.max(us, 0).to_u64() * 50 / 1000000, frames) }
+
+fn index(speech: [[f64; 18]], rest: [[f64; 18]], start_us: i64, end_us: i64) -> Option<f64> {
+    let frames = std.num.min(speech.len(), rest.len())
+    let from = frame_at(start_us, frames)
+    let to = std.num.min(std.num.max(frame_at(end_us, frames), from + 1), frames)
+    let near = speech[(if from > NEAR { from - NEAR } else { 0u64 })..std.num.min(to + NEAR, frames)]
+    let loudest = 0.0
+    for l in near { loudest = std.f64.max(loudest, total(l)) }
+    if loudest <= 1e-6 || from >= to { return .None }
+    let gate = loudest * std.f64.pow(10.0, -GAP_DB / 10.0)
+    let voice: [f64; 18] = [0.0; 18]
+    let voiced: u64 = 0
+    for l in near {
+        if total(l) <= gate { continue }
+        voiced += 1
+        for band in 0..18u64 { voice[band] += l[band] }
+    }
+    for band in 0..18u64 { voice[band] /= voiced.to_f64() }
+    let (sum, heard) = (0.0f64, 0u64)
+    for i in from..to {
+        if total(speech[i]) <= gate { continue }
+        heard += 1
+        sum += understood(voice, rest[i])
+    }
+    if heard == 0 { .None } else { .Some(sum / heard.to_f64()) }
+}
+
+/// The index of `voice` against the sound of one frame.
+priv fn understood(voice: [f64; 18], rest: [f64; 18]) -> f64 {
+    let (sum, spread) = (0.0f64, 0.0f64)
+    let reach = std.f64.pow(10.0, -SPREAD_DB / 10.0)
+    for band in 0..18u64 {
+        let masker = std.f64.max(rest[band], spread)
+        spread = masker * reach
+        let over = 10.0 * std.f64.log10(std.f64.max(voice[band], 1e-12) / std.f64.max(masker, 1e-12))
+        sum += BANDS[band].1 * std.f64.clamp((over + 15.0) / 30.0, 0.0, 1.0)
+    }
+    sum
+}

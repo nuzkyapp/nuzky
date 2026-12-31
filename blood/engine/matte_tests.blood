@@ -1,0 +1,46 @@
+namespace nz.engine.matte
+
+priv const SIZE: (u32, u32) = (200, 320)
+
+/// The mask of the pixels `inside` takes.
+priv fn mask(inside: (i32, i32) -> bool) -> Vec<u8> { [if inside(k % 200, k / 200) { 255 } else { 0 } for k in 0..64_000i32] }
+
+priv fn head(x: i32, y: i32, r: i32) -> bool { (x - 100) * (x - 100) + (y - 80) * (y - 80) < r * r }
+
+test "a lap dog stays with the person and the rim of their hair does not" {
+    let person = mask({ x, y => head(x, y, 50) })
+    let dog = mask({ x, y => x >= 60 && x < 150 && y >= 220 && y < 280 })
+    let all = mask({ x, y => head(x, y, 54) || (x >= 60 && x < 150 && y >= 220 && y < 280) })
+    let kept = solid_beside(all, person, SIZE)
+    let (rim, shown): (u64, u64) = (0, 0)
+    for k in 0..kept.len() {
+        if kept[k] <= 127 { continue }
+        if k / 200 < 150 { rim += 1 }
+        if dog[k] > 0 { shown += 1 }
+    }
+    std.test.assert_msg(rim == 0, "the rim round the head is gone")
+    std.test.assert_msg(shown > 90 * 60 * 95 / 100, "$shown")
+}
+
+priv fn body(x: i32, y: i32) -> bool { x >= 40 && x < 160 && y > 60 }
+
+priv fn fur(x: i32, y: i32) -> bool { x >= 60 && x < 150 && y >= 200 && y < 290 }
+
+priv fn hand(x: i32, y: i32) -> bool { x >= 90 && x < 110 && y >= 240 && y < 252 }
+
+priv fn beside_arm(x: i32, y: i32) -> bool { x >= 50 && x < 60 && y >= 120 && y < 150 }
+
+test "a hand lost in the fur is filled and a gap beside the arm is not" {
+    let half_seen = mask({ x, y => body(x, y) && !fur(x, y) && !beside_arm(x, y) })
+    let (hands, gaps) = (mask({ x, y => hand(x, y) }), mask({ x, y => beside_arm(x, y) }))
+    for k in 0..half_seen.len() { if hands[k] > 0 { half_seen[k] = 200 } }
+    let all = mask({ x, y => body(x, y) && !beside_arm(x, y) })
+    let kept = solid_beside(all, half_seen, SIZE)
+    let (least, most): (u8, u8) = (255, 0)
+    for k in 0..kept.len() {
+        if hands[k] > 0 { least = std.num.min(least, kept[k]) }
+        if gaps[k] > 0 { most = std.num.max(most, kept[k]) }
+    }
+    std.test.assert_msg(least > 230, "$least")
+    assert most == 0
+}

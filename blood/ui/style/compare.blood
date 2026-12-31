@@ -1,0 +1,63 @@
+/// What Nuzky changed when it rewrote the style by itself: EDIT.md as it was before beside how it is now, line by line.
+namespace nz.ui.style.compare
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+pub struct State {
+    /// The version from before, while the dialog is open.
+    pub before: Option<u64> = .None
+    /// Its text, once read; None inside for no style.
+    was: Option<Option<str>> = .None
+    now: Option<str> = .None
+    diff: Option<Vec<nz.ui.revisions.DiffLine>> = .None
+    error: Option<str> = .None
+}
+
+pub enum Msg { Open { before: u64 }, Read { before: u64 }, Close }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.StyleCompare(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.style_compare.before is .Some(_) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Open { before } => { e.screens.style_compare = State { before: .Some(before) }; e.ask_app(.StyleVersion { index: before }, me(.Read { before })) }
+        .Close => e.screens.style_compare = State {}
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    if !(about is .Read { before } && e.screens.style_compare.before == .Some(before)) { return }
+    match move answer {
+        .StyleVersion(text) => {
+            let now: Option<str> = if e.screens.style.view is .Some(v) { v.text.clone() } else { .None }
+            e.screens.style_compare.diff = nz.ui.revisions.line_diff(now ?? "", text ?? "")
+            e.screens.style_compare.now = move now
+            e.screens.style_compare.was = .Some(text)
+        }
+        .Failed { message } => e.screens.style_compare.error = .Some(nz.ui.plain.text(message))
+        _ => ()
+    }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.style_compare
+    let .Some(before) = s.before else { return }
+    let (w, h) = u.size()
+    let wide = std.num.min<f32>(860.0, w - 64.0)
+    let title = "What changed in your style"
+    u.dialog("style-compare", title, .Some(me(.Close)), nz.ui.kit.DialogSpec { w: wide, h: .Px(std.num.min<f32>(720.0, h - 64.0)), scrim: 0.55 }) { mut u =>
+        u.label(title, size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT)
+        u.col("legend", w: .Fill, pad: nz.ui.kit.Edges { top: 4.0, bottom: 16.0 }) { mut u => u.label("Red lines are gone, green lines are new.", size: 12.0, ink: nz.ui.kit.MUTED) }
+        let room = wide - 48.0 - u.gutter("compare-well")
+        u.scroll("compare-well", nz.ui.kit.Lay { w: .Fill, h: .Fill, radius: 12.0, fill: nz.ui.kit.black(0.25), pad: nz.ui.kit.pad(0.0, 12.0) }, true) { mut u =>
+            if s.error is .Some(why) { u.row("unread", w: .Fill, pad: nz.ui.kit.pad(14.0, 0.0)) { mut u => u.label("The version from before couldn't be read: $why", size: 12.0, fit: .Wrap) } }
+            else if s.was is .Some(was) { nz.ui.history.style_diff(mut u, s.diff, s.now, was, room) }
+        }
+        u.row("compare-foot", w: .Fill, gap: 8.0, justify: .End, pad: nz.ui.kit.Edges { top: 20.0 }) { mut u =>
+            u.button("compare-back", "Put it back", nz.ui.style.cards.me(.PutBack { before }), pill: true)
+            u.button("keep-new", "Keep it", me(.Close), look: .Primary, pill: true)
+        }
+    }
+}

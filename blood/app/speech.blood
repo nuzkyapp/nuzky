@@ -1,0 +1,416 @@
+/// Speech recognition: its models (which are there, removing one, what setting it up downloads and whether it fits), and the job
+/// that recognises the heard files and makes captions from their words.
+namespace nz.app.speech
+
+@derive(nz.serde.Serde, Eq) pub struct SpeechModel { pub id: str, pub label: str, pub size_mb: u32, pub downloaded: bool }
+
+@derive(nz.serde.Serde, Eq) pub struct SpeechSetupModel {
+    pub id: str
+    /// What is left of the model's own file.
+    pub missing_mb: u32
+    /// Words out of 100 it gets wrong in the language, as Nuzky measured; None for a language not measured.
+    pub words_wrong: Option<f64>
+    /// How many times quicker than the most accurate model it is on this kind of computer; None for that model.
+    pub quicker: Option<u8>
+    /// Codes of the languages it is good in, as `speech_models::good_in`.
+    pub good_in: Vec<str>
+}
+
+/// What `start_speech_setup` would still download in a language, part by part, so Get set up can say what its Download size
+/// is made of: the model picked, the voice detector and the language's word timing model.
+@derive(nz.serde.Serde, Eq) pub struct SpeechSetup {
+    /// The language all of this is for: the one asked about, and for "auto" the computer's when the app offers it.
+    pub language: str
+    /// Recognition runs on the GPU: Metal on macOS, Vulkan on Linux and Windows.
+    pub gpu: bool
+    /// That card has little memory, so a smaller model is recommended, as on the processor.
+    pub small_card: bool
+    /// The graphics card crashed Nuzky while it recognised speech, so the processor does until the person asks for the card
+    /// again.
+    pub card_failed: bool
+    /// None when the language has no word timing model, so its word times are estimates.
+    pub word_timing_mb: Option<u32>
+    pub word_timing_missing_mb: u32
+    pub voice_detector_missing_mb: u32
+    pub models: Vec<SpeechSetupModel>
+    /// The model for this computer and the language.
+    pub recommended: str
+    /// The model captions use until the user picks one.
+    pub automatic: str
+    /// The model the user picked; None while Nuzky chooses.
+    pub picked: Option<str>
+}
+
+@derive(nz.serde.Serde, Eq) pub struct CaptionRequest {
+    pub model: str
+    /// ISO code such as "cs", or "auto".
+    pub language: str
+    pub style: nz.model.TextStyle
+    /// Entry and exit animations of every caption, from the caption style.
+    pub anim_in: Option<nz.model.Animation>
+    pub anim_out: Option<nz.model.Animation>
+    /// Most words on screen at once, PHRASE_MAX_WORDS for whole phrases; `None` keeps what the captions there hold, else
+    /// what suits the shape of the video.
+    pub max_words: Option<u8>
+    /// Makes captions only over these clips, keeping the other captions; `None` captions the whole video.
+    pub clip_ids: Option<Vec<str>>
+}
+
+/// Words the running job has just recognised, where the timeline plays them now, for the shell to show before the
+/// transcript is ready. Their times are estimates until then.
+@derive(nz.serde.Serde, Eq) pub struct HeardWords { pub session_epoch: str, pub timeline_id: str, pub words: Vec<HeardWord> }
+
+@derive(nz.serde.Serde, Eq) pub struct HeardWord { pub start_us: i64, pub end_us: i64, pub text: str }
+
+priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+pub fn speech_models() -> Vec<SpeechModel> needs { std.sys.Fs, nz.sys.Vars } {
+    let all: Vec<SpeechModel> = []
+    for m in nz.mcp.transcript.MODELS {
+        all.push(SpeechModel {
+            id: m.id.clone(), label: m.name.clone(), size_mb: nz.mcp.speech_models.mb(m.file.size), downloaded: nz.mcp.speech_models.missing(m.id) == 0,
+        })
+    }
+    all
+}
+
+/// Why a model may not go while work of this kind runs.
+priv fn in_use(kind: str) -> Option<str> {
+    match kind {
+        "speech-model" | "models" => .Some("MODEL_IN_USE: Wait for the speech model download to finish, then remove the model.")
+        "captions" | "transcript" | "transcribe" | "transcription" | "style" | "own-voice" =>
+            .Some("MODEL_IN_USE: Wait for speech recognition to finish, then remove the model.")
+        _ => .None
+    }
+}
+
+/// Deletes a downloaded speech model as `nz.mcp.speech_models.remove` does. Refused while speech is recognised, by a job of
+/// `jobs`, one of the kinds `others` (the agents' jobs) or another Nuzky process, or while a model downloads. The jobs are held
+/// while the files go, so no recognition or download in this app starts in between.
+pub fn remove_speech_model(jobs: nz.app.jobs.Jobs, others: [str], id: str) -> Vec<SpeechModel> needs { nz.mcp.speech_models.Choosing } fails { nz.model.Error } {
+    jobs.running.with_mutex({ mut running =>
+        for r in running { if in_use(nz.app.jobs.kind(r.id)) is .Some(why) { fail failed(why) } }
+        for kind in others { if in_use(kind) is .Some(why) { fail failed(why) } }
+        nz.mcp.speech_models.remove(id)?
+    })
+    speech_models()
+}
+
+pub fn speech_setup(asked: str) -> SpeechSetup needs { nz.mcp.speech_models.Choosing } {
+    let language = nz.mcp.speech_models.likely(asked)
+    let align = nz.analysis.align_model(language)
+    let folder = nz.analysis.models_dir()
+    let models: Vec<SpeechSetupModel> = []
+    for m in nz.mcp.transcript.MODELS {
+        models.push(SpeechSetupModel {
+            id: m.id.clone(),
+            missing_mb: nz.mcp.speech_models.mb(nz.mcp.speech_models.missing(m.id)),
+            words_wrong: nz.mcp.speech_models.words_wrong(m.id, language),
+            quicker: nz.mcp.speech_models.quicker(m.id),
+            good_in: nz.mcp.speech_models.good_in(m.id),
+        })
+    }
+    let (word_timing_mb, word_timing_missing_mb): (Option<u32>, u32) = if align is .Some(m) {
+        (.Some(nz.mcp.speech_models.mb(m.size)), nz.mcp.speech_models.mb(nz.mcp.transcript.missing_model_bytes(std.path.join(folder, m.file), m.size)))
+    } else { (.None, 0) }
+    let detector = nz.mcp.transcript.missing_model_bytes(std.path.join(folder, nz.analysis.VAD_MODEL), nz.mcp.transcript.VAD_INTEGRITY.size)
+    SpeechSetup {
+        language,
+        gpu: nz.mcp.speech_models.on_gpu(),
+        small_card: nz.analysis.small_card(),
+        card_failed: nz.analysis.card_failed(),
+        word_timing_mb,
+        word_timing_missing_mb,
+        voice_detector_missing_mb: nz.mcp.speech_models.mb(detector),
+        models,
+        recommended: nz.mcp.speech_models.recommended(language),
+        automatic: nz.mcp.speech_models.automatic(language),
+        picked: nz.mcp.speech_models.picked(),
+    }
+}
+
+pub const PHRASE_MAX_WORDS: u8 = 12
+priv const GONE: str = "A selected clip was removed. Select the clips again."
+
+/// What Generate captions: the timeline ranges of the clips `clip_ids`, or the whole video, and the heard files there, which it
+/// transcribes first when they have no transcript. Caption style tiles show what it would make from the same.
+pub struct CaptionScope { pub ranges: Option<Vec<nz.model.edit.TimeRange>>, pub heard: Set<str> }
+
+pub fn caption_scope(project: nz.model.Project, clip_ids: Option<Vec<str>>) -> CaptionScope fails { nz.model.Error } {
+    let .Some(ids) = clip_ids else { return CaptionScope { ranges: .None, heard: nz.mcp.transcript.heard_assets(project) } }
+    let ranges = nz.mcp.transcript.clip_ranges(project, ids) catch { why => fail why.context(GONE) }
+    CaptionScope { heard: nz.mcp.transcript.heard_assets_in(project, ranges), ranges: .Some(ranges) }
+}
+
+/// Every heard file it captions has a transcript.
+pub fn CaptionScope.ready(s: CaptionScope, derived: nz.mcp.transcript.Derived) -> bool { !derived.untranscribed.any({ id => s.heard.contains(id) }) }
+
+/// How Generate groups words into captions of `project`: at most `max_words`, else as `CaptionRequest` says.
+pub fn grouping(project: nz.model.Project, max_words: Option<u8>) -> nz.analysis.CaptionGrouping {
+    nz.mcp.caption_choices.grouping(project, if max_words is .Some(n) { .Some(n.to_u64()) } else { .None })
+}
+
+/// What a recognition job does; captions are built from the words once they are all there.
+pub struct SpeechRequest {
+    pub model: str
+    pub language: str
+    /// Recognise every heard file again, not only those without a transcript.
+    pub refresh: bool
+    /// Go on with the model also where it writes nonsense in the language heard.
+    pub any_model: bool
+    pub timing: nz.mcp.transcript.Timing
+    pub captions: Option<CaptionRequest>
+}
+
+/// The job's kind: `captions` or `transcript`.
+pub fn SpeechRequest.kind(r: SpeechRequest) -> str { if r.captions is .Some(_) { "captions" } else { "transcript" } }
+
+priv fn SpeechRequest.clip_ids(r: SpeechRequest) -> Option<Vec<str>> { if r.captions is .Some(c) { c.clip_ids.clone() } else { .None } }
+
+/// What the job is called.
+pub fn SpeechRequest.label(r: SpeechRequest) -> str {
+    if r.captions is .None { return "Transcript" }
+    if r.clip_ids() is .Some(ids) { "Captions for ${nz.app.jobs.count_label(ids.len(), "clip", "clips")}" } else { "Auto captions" }
+}
+
+/// Checks the request against `project` before the job starts, and answers the heard files it recognises.
+pub fn SpeechRequest.assets(r: SpeechRequest, project: nz.model.Project) -> Vec<nz.model.Asset> fails { nz.model.Error } {
+    let heard = (caption_scope(project, r.clip_ids()) catch { _ => fail failed(GONE) }).heard.clone()
+    if heard.is_empty() {
+        fail failed(if r.clip_ids() is .Some(_) { "None of the selected clips has sound to caption." } else { "No video clip with sound on the timeline to transcribe." })
+    }
+    project.assets.filter({ a => heard.contains(a.id) })
+}
+
+/// The files of `assets` the job recognises: every one with `refresh` but those read aloud from text, whose words are known, else
+/// those without a transcript and those recognised in a language they are not spoken in, once theirs is asked for. One that cannot
+/// be read is left out, and the transcript says why.
+fn SpeechRequest.unheard(r: SpeechRequest, store: nz.session.transcripts.TranscriptStore, assets: Vec<nz.model.Asset>) -> Vec<nz.model.Asset> needs { std.sys.Fs } {
+    let all: Vec<nz.model.Asset> = []
+    for asset in assets {
+        let wanted = match try store.get(asset) {
+            .Err(_) => false
+            .Ok(.None) => true
+            .Ok(.Some(stored)) => {
+                let mistaken = if stored.mistaken_for() is .Some(spoken) { r.language == "auto" || r.language == spoken } else { false }
+                asset.speech is .None && (r.refresh || mistaken)
+            }
+        }
+        if wanted { all.push(asset.clone()) }
+    }
+    all
+}
+
+priv struct Recognised { file: str, stored: nz.session.transcripts.Record }
+
+/// What to do when the words of `assets` are not in the language asked for or clearly not in that of their speech, about the first
+/// such file; empty when all are fine.
+fn SpeechRequest.advice(r: SpeechRequest, store: nz.session.transcripts.TranscriptStore, assets: [nz.model.Asset]) -> str needs { std.sys.Fs } {
+    let recognised: Vec<Recognised> = []
+    for asset in assets {
+        if !(asset.speech is .None) { continue }
+        if (try store.get(asset)) is .Ok(.Some(stored)) && !stored.words.is_empty() { recognised.push(Recognised { file: asset.name.clone(), stored: stored.clone() }) }
+    }
+    if nz.model.language_name(r.language) is .Some(asked) && !recognised.is_empty() && recognised.all({ one => one.stored.language != r.language }) {
+        let was = nz.model.language_name(recognised[0].stored.language) ?? "another language"
+        return ". ${recognised[0].file} was recognised as $was. If it is spoken in $asked, choose Transcribe again in Transcript"
+    }
+    for one in recognised {
+        if one.stored.mistaken_for() is .Some(spoken) && nz.model.language_name(spoken) is .Some(name) {
+            return ". ${one.file} sounds like $name: choose it under Spoken language, then make this again"
+        }
+    }
+    ""
+}
+
+/// What to do about a transcript whose model writes nonsense in its language.
+priv fn weak_advice(stored: nz.session.transcripts.Record) -> str needs { std.sys.Fs, nz.sys.Vars } {
+    let wrong = std.f64.round(nz.mcp.speech_models.words_wrong(stored.model, stored.language) ?? 0.0).to_i64()
+    let language = nz.model.language_name(stored.language) ?? "these"
+    let better = nz.mcp.speech_models.name(nz.mcp.speech_models.trusted(stored.language))
+    ". ${nz.mcp.speech_models.name(stored.model)} gets about $wrong% of $language words wrong: choose $better under Accuracy, then Transcribe again in Transcript"
+}
+
+/// `words` of `asset` on the job's timeline as it is now; none once another project is open.
+priv fn heard_words(open: nz.app.jobs.Open, asset: nz.model.Asset, words: Vec<nz.model.speech.Word>) -> Option<HeardWords>
+    needs { std.sys.Fs, std.Log, nz.session.Migrations } {
+    let found: Option<nz.session.SessionState> = try open.state("")
+    let .Some(state) = found else { return .None }
+    let sources = Map.new<str, Vec<nz.model.speech.Word>>()
+    sources.insert(asset.id.clone(), words.clone())
+    let heard = nz.model.speech.map_words(state.project, sources).map({ w => HeardWord { start_us: w.start_us, end_us: w.end_us, text: w.text.clone() } })
+    if heard.is_empty() { return .None }
+    .Some(HeardWords { session_epoch: state.stamp.session_epoch.clone(), timeline_id: open.timeline.clone(), words: heard })
+}
+
+/// Checks the model and the language of a recognition job before anything else.
+pub fn check_request(request: SpeechRequest) needs { nz.analysis.native.Speech } fails { nz.model.Error } {
+    let known = false
+    for m in nz.mcp.transcript.MODELS { if m.id == request.model { known = true } }
+    if !known { fail failed("Unknown speech model") }
+    nz.analysis.check_language(request.language) catch { why => fail why.clone().to_model() }
+}
+
+/// What a recognition job takes. `nz.mcp.Host` has all but the models that find a clear place for captions.
+pub bundle Recognising = { nz.mcp.Host, nz.vision.Host, nz.app.Native }
+
+priv const SWITCHED: str = "Another project was opened, so the speech recognition result was not applied."
+
+/// Recognises `assets` of the project `open` reaches, storing each transcript in `store`, and then, for captions, makes them
+/// from the words as one undo step. `heard` gets the words as they are recognised. Answers what the job ends with. Recognition
+/// goes on without the word timing model, for example offline, and says so. Edits made meanwhile that move the speech refuse
+/// the captions.
+pub fn run_speech(
+    open: nz.app.jobs.Open,
+    store: nz.session.transcripts.TranscriptStore,
+    cache: str,
+    assets: Vec<nz.model.Asset>,
+    request: SpeechRequest,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+    heard: (HeardWords) -> (),
+) -> str needs { Recognising } fails { nz.model.Error } {
+    let unheard = request.unheard(store, assets)
+    let estimated = recognise(open, store, cache, unheard, request, cancel, { at, phase => report(at, phase) }, { words => heard(words) })?
+    nz.app.jobs.check_cancelled(cancel)?
+    let advice = request.advice(store, assets)
+    if advice.is_empty() && !request.any_model {
+        for asset in unheard {
+            if (try store.get(asset)) is .Ok(.Some(stored)) && !stored.words.is_empty() && nz.mcp.speech_models.poor(stored.model, stored.language) {
+                advice = weak_advice(stored)
+                break
+            }
+        }
+    }
+    let note = if !estimated { "" } else if request.timing is .Installed {
+        ". Word times are estimated: the word timing model is not downloaded"
+    } else {
+        ". Word times are estimated: the word timing model could not be loaded"
+    }
+    let state = open.state(SWITCHED)?
+    let derived = nz.mcp.transcript.derive(state.project, store)
+    if derived.words.is_empty() { fail failed(if derived.unavailable.is_empty() { "No speech was recognised." } else { derived.unavailable[0].reason.clone() }) }
+    let .Some(captions) = request.captions else {
+        let reasons = derived.unavailable.map({ u => u.reason.clone() })
+        let unavailable = if reasons.is_empty() { "" } else { ". ${std.text.join(reasons, " ")}" }
+        return "${nz.app.jobs.count_label(derived.words.len(), "word", "words")}$note$advice$unavailable"
+    }
+    let scope = caption_scope(state.project, captions.clip_ids)?
+    for u in derived.unavailable { if scope.heard.contains(u.asset_id) { fail failed(u.reason) } }
+    if !scope.ready(derived) { fail failed("A clip was added during recognition. Generate the captions again.") }
+    report(1.0, .Some("Grouping captions"))
+    let (edit, count) = prepared_captions(state.project, derived, captions, scope.ranges, cache, cancel)?
+    nz.app.jobs.check_cancelled(cancel)?
+    let _ = open.edit(SWITCHED, [edit], state.same_speech()) catch { why => fail if why.message == SWITCHED { why.clone() } else { why.clone().context("Applying captions") } }
+    let clips = if captions.clip_ids is .Some(ids) { " to ${nz.app.jobs.count_label(ids.len(), "clip", "clips")}" } else { "" }
+    "${nz.app.jobs.count_label(count, "caption", "captions")}$clips$note$advice"
+}
+
+/// How long looking for a clear place for captions may take.
+priv const PLACE_WITHIN_MS: u64 = 6_000
+
+/// The edit that makes the captions asked for from the words, over `ranges` or the whole video, and how many it makes. Those
+/// without a height of their own go where they hide no face, no text in the picture and none of the project's titles. Looking
+/// is a help, not a condition: when it fails or takes too long, they go to the usual place.
+priv fn prepared_captions(
+    project: nz.model.Project,
+    derived: nz.mcp.transcript.Derived,
+    asked: CaptionRequest,
+    ranges: Option<Vec<nz.model.edit.TimeRange>>,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+) -> (nz.model.edit.EditCmd, u64) needs { Recognising } fails { nz.model.Error } {
+    let energy = nz.analysis.prepared_word_energy(project, derived.words, derived.sources, cache) catch { why => fail why.clone().to_model() }
+    let of = nz.mcp.transcript.Captioned { words: derived.caption_words(), keys: nz.analysis.key_words(derived.words, energy), scope: ranges.clone() }
+    let look = nz.model.edit.CaptionPreset { name: "", style: asked.style.clone(), anim_in: asked.anim_in, anim_out: asked.anim_out }
+    let (edit, count) = nz.mcp.transcript.caption_edit(of, project, nz.mcp.transcript.Making { look, grouping: grouping(project, asked.max_words) })?
+    let has_height = placed(edit) is .Some(place) && !(place.y is .None)
+    if has_height { return (edit, count) }
+    match cancel.with({ c => try nz.vision.caption_place.caption_height(project, edit, nz.analysis.models_dir(), PLACE_WITHIN_MS, c) }) {
+        .Ok(.Some(y)) => (at_height(edit, y), count)
+        .Ok(.None) => (edit, count)
+        .Err(why) => {
+            std.Log.warn("captions go to the usual place: ${why.full()}")
+            (edit, count)
+        }
+    }
+}
+
+priv fn placed(edit: nz.model.edit.EditCmd) -> Option<nz.model.edit.TransformPatch> {
+    match edit {
+        .AddCaptions { transform, .. } => transform
+        .ReplaceCaptions { transform, .. } => transform
+        _ => .None
+    }
+}
+
+priv fn at_height(move edit: nz.model.edit.EditCmd, y: f32) -> nz.model.edit.EditCmd {
+    let nowhere = nz.model.edit.TransformPatch { x: .None, y: .None, scale: .None, rotation: .None, opacity: .None }
+    let place: Option<nz.model.edit.TransformPatch> = .Some(nz.model.edit.TransformPatch { y: .Some(y), ..placed(edit) ?? nowhere })
+    match move edit {
+        .AddCaptions { segments, style, anim_in, anim_out, translation, .. } => .AddCaptions { segments, style, anim_in, anim_out, transform: place, translation }
+        .ReplaceCaptions { track_id, segments, style, anim_in, anim_out, ranges, .. } =>
+            .ReplaceCaptions { track_id, segments, style, anim_in, anim_out, transform: place, ranges }
+        other => other
+    }
+}
+
+priv fn length(asset: nz.model.Asset) -> f64 { std.num.max(asset.duration_us, 1).to_f64() }
+
+/// Recognises each file once, in its own time, storing every transcript as soon as it is ready. True when a file's words were
+/// to be measured but kept Whisper's estimates. The same file imported twice is recognised once.
+priv fn recognise(
+    open: nz.app.jobs.Open,
+    store: nz.session.transcripts.TranscriptStore,
+    cache: str,
+    assets: Vec<nz.model.Asset>,
+    request: SpeechRequest,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+    show: (HeardWords) -> (),
+) -> bool needs { Recognising } fails { nz.model.Error } {
+    if assets.is_empty() {
+        report(1.0, .Some("Using stored transcripts"))
+        return false
+    }
+    let got = cancel.with({ c => try nz.mcp.transcript.download_speech(request.model, c, { value, phase => report(value, .Some(phase.clone())) }) })
+    let (model, vad) = got?
+    let asking = nz.mcp.transcript.Asking {
+        model: request.model.clone(), files: nz.mcp.transcript.Installed { model, vad }, language: request.language.clone(), any_model: request.any_model,
+        timing: request.timing,
+    }
+    let recognised = Set.new<str>()
+    let (total, done, estimated): (f64, f64, bool) = (0.0, 0.0, false)
+    for asset in assets { total += length(asset) }
+    for asset in assets {
+        nz.app.jobs.check_cancelled(cancel)?
+        if recognised.insert(store.fingerprint(asset)?) {
+            let part = Part { done, weight: length(asset), total, heard: if request.timing is .Off { 1.0 } else { 0.5 } }
+            report(part.at(0.0), .Some("Recognising speech"))
+            let record = nz.mcp.transcript.recognise(store, asset, cache, asking, cancel, { stage =>
+                let (at, phase) = part.of(stage)
+                report(at, .Some(phase))
+            }, { words => if heard_words(open, asset, words) is .Some(now) { show(now) } }) catch { why => fail why.clone().context("Transcribing ${asset.name}") }
+            if !(request.timing is .Off) && record.alignment is .None && !record.words.is_empty() && nz.analysis.align_model(record.language) is .Some(_) {
+                estimated = true
+            }
+        }
+        done += length(asset)
+    }
+    estimated
+}
+
+/// The share of a job one file takes, of which hearing its words is `heard`.
+@derive(Copy) priv struct Part { done: f64, weight: f64, total: f64, heard: f32 }
+
+priv fn Part.at(p: Part, part: f32) -> f32 { ((p.done + p.weight * part.to_f64()) / p.total).to_f32() }
+
+/// How far the job is while the file is at `stage`, and what it does then.
+priv fn Part.of(p: Part, stage: nz.mcp.transcript.Stage) -> (f32, str) {
+    match stage {
+        .Waiting => (p.at(0.0), "Waiting for another transcription")
+        .Recognising(part) => (p.at(part * p.heard), "Recognising speech")
+        .DownloadingAligner(_) => (p.at(0.5), "Downloading word timing model")
+        .Aligning(part) => (p.at(p.heard + part * (1.0 - p.heard)), "Measuring word times")
+    }
+}

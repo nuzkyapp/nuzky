@@ -1,0 +1,233 @@
+namespace nz.model.edit
+
+priv const UNDO_LIMIT: u64 = 200
+
+priv struct Step {
+    project: nz.model.Project
+    key: Option<str>
+    label: str
+}
+
+/// Where undo or redo would take the project, without going there.
+@derive(Copy)
+pub struct Peek { pub project: view nz.model.Project, pub key: Option<view str>, pub label: view str }
+
+/// Owns the current project and its undo history.
+pub struct Editor {
+    pub project: nz.model.Project
+    undo: Vec<Step> = []
+    redo: Vec<Step> = []
+    coalesce: Option<str> = .None
+    pub revision: u64 = 0
+}
+
+pub fn Editor.new(move project: nz.model.Project) -> Editor { Editor { project } }
+
+/// Applies `cmd`. Consecutive edits with the same `coalesce` key form one undo step, so
+/// callers scope keys to a gesture (one slider drag, one typing burst) or to an AI run.
+pub fn Editor.apply(mut e: Editor, move cmd: EditCmd, move coalesce: Option<str>) -> EditOutcome
+    needs { Ids, Drawing } fails { nz.model.Error } {
+    e.apply_batch([cmd], coalesce)?
+}
+
+/// Applies every command or none of them, as one undo step. The outcome selects
+/// everything the commands selected, e.g. every second half of a multi-clip split.
+pub fn Editor.apply_batch(mut e: Editor, move cmds: Vec<EditCmd>, move coalesce: Option<str>) -> EditOutcome
+    needs { Ids, Drawing } fails { nz.model.Error } {
+    e.apply_batch_checked(cmds, coalesce) { _ => .Ok(()) }?
+}
+
+/// Validates the result before committing history. Rejection restores the project while
+/// preserving the current coalesce key and both history stacks.
+pub fn Editor.apply_batch_checked(
+    mut e: Editor,
+    move cmds: Vec<EditCmd>,
+    move coalesce: Option<str>,
+    check: nz.model.Project -> Result<(), nz.model.Error>,
+) -> EditOutcome needs { Ids, Drawing } fails { nz.model.Error } {
+    let before = e.project.clone()
+    let outcome: EditOutcome = std.Default.default()
+    try {
+        run_batch(mut e.project, cmds, mut outcome)?
+        check(e.project)?
+    } catch {
+        error => {
+            e.project = before
+            fail error
+        }
+    }
+    outcome.created = ids_without(e.project, before)
+    outcome.removed = ids_without(before, e.project)
+    e.commit_project(before, coalesce)
+    outcome
+}
+
+priv fn run_batch(mut p: nz.model.Project, move cmds: Vec<EditCmd>, mut outcome: EditOutcome)
+    needs { Ids, Drawing } fails { nz.model.Error } {
+    let skipped: Set<str> = Set.new()
+    let seen: Set<str> = Set.new()
+    for t in p.all_tracks() { for c in t.clips { let _ = seen.insert(c.id.clone()) } }
+    let k: u64 = 0
+    for cmd in move cmds {
+        let step = match try p.apply(cmd) {
+            .Ok(made) => made
+            .Err(error) => {
+                if error.message.starts_with("GRAPHIC_BROKEN") { fail error.context("edits[$k]") }
+                fail error
+            }
+        }
+        for id in step.select { outcome.select.push(id.clone()) }
+        for id in step.skipped { if skipped.insert(id.clone()) { outcome.skipped.push(id.clone()) } }
+        for t in p.all_tracks() {
+            for c in t.clips { if seen.insert(c.id.clone()) { outcome.made_by.insert(c.id.clone(), k) } }
+        }
+        k += 1
+    }
+}
+
+priv fn ids_without(of: nz.model.Project, other: nz.model.Project) -> Vec<str> {
+    let there: Set<str> = Set.new()
+    for t in other.tracks_beside(of) { for c in t.clips { let _ = there.insert(c.id.clone()) } }
+    let out: Vec<str> = []
+    for t in of.tracks_beside(other) { for c in t.clips { if !there.contains(c.id) { out.push(c.id.clone()) } } }
+    out
+}
+
+/// Replaces a validated project as one undo step, using the same grouping as batches.
+pub fn Editor.replace_project_checked(
+    mut e: Editor,
+    move project: nz.model.Project,
+    move coalesce: Option<str>,
+    check: nz.model.Project -> Result<(), nz.model.Error>,
+) fails { nz.model.Error } {
+    check(project)?
+    let before = std.mem.replace(mut e.project, project)
+    e.commit_project(before, coalesce)
+}
+
+priv fn Editor.commit_project(mut e: Editor, move before: nz.model.Project, move coalesce: Option<str>) {
+    if e.project == before { return }
+    let same_key = coalesce is .Some(_) && coalesce == e.coalesce
+    e.revision += 1
+    if e.project.same_as(before) {
+        if !same_key { e.coalesce = .None }
+        return
+    }
+    if !same_key {
+        e.undo.push(Step { project: before, key: coalesce.clone(), label: "" })
+        if e.undo.len() > UNDO_LIMIT { let _ = e.undo.try_remove(0) }
+    }
+    e.coalesce = coalesce
+    e.redo.clear()
+}
+
+/// Opens a timeline to look at or edit, which is no step to undo and keeps what redo offers.
+pub fn Editor.open(mut e: Editor, timeline_id: str) -> bool fails { nz.model.Error } {
+    if e.project.open_timeline().0 == timeline_id { return false }
+    e.project.open(timeline_id)?
+    e.moved_on()
+    true
+}
+
+priv fn Editor.moved_on(mut e: Editor) {
+    e.coalesce = .None
+    e.revision += 1
+}
+
+/// Takes back the newest step and opens the timeline it changed, unless that is the open one; none when there is no
+/// step.
+pub fn Editor.undo(mut e: Editor) -> Option<nz.model.timelines.Shown> { e.undo_steps(1) }
+
+/// Takes back the newest `steps`, or as many as there are, and opens a timeline as `undo` does, seen from where the
+/// user was before all of them.
+pub fn Editor.undo_steps(mut e: Editor, steps: u64) -> Option<nz.model.timelines.Shown> {
+    if steps == 0 || e.undo.is_empty() { return .None }
+    let before = e.project.clone()
+    for _ in 0..std.num.min(steps, e.undo.len()) {
+        let .Some(step) = e.undo.try_pop() else { break }
+        let Step { project, key, label } = step
+        let left = std.mem.replace(mut e.project, project)
+        e.redo.push(Step { project: left, key, label })
+    }
+    e.moved_on()
+    .Some(e.project.show_change(before))
+}
+
+pub fn Editor.redo(mut e: Editor) -> Option<nz.model.timelines.Shown> {
+    let .Some(step) = e.redo.try_pop() else { return .None }
+    let Step { project, key, label } = step
+    let current = std.mem.replace(mut e.project, project)
+    let shown = e.project.show_change(current)
+    e.undo.push(Step { project: current, key, label })
+    e.moved_on()
+    .Some(shown)
+}
+
+/// Ends the current undo step, so the next edit starts a new one even with the same key.
+pub fn Editor.seal(mut e: Editor) { e.coalesce = .None }
+
+/// The key an edit needs to merge into the newest undo step; none after a seal, undo or redo.
+pub fn Editor.coalescing(e: Editor) -> Option<view str> from { e } {
+    if e.coalesce is .Some(key) { return .Some(key) }
+    .None
+}
+
+/// The coalesce key of the newest undo step.
+pub fn Editor.last_key(e: Editor) -> Option<view str> from { e } {
+    if e.undo.is_empty() { return .None }
+    if e.undo[e.undo.len() - 1].key is .Some(key) { return .Some(key) }
+    .None
+}
+
+/// Reverts the newest undo step if `key` made it, leaving nothing to redo: discarding an
+/// AI run must not offer it back, and redo steps were made on top of it. False when the
+/// newest step belongs to something else.
+pub fn Editor.drop_last(mut e: Editor, key: str) -> bool {
+    if !(e.last_key() is .Some(last) && last == key) { return false }
+    let .Some(step) = e.undo.try_pop() else { return false }
+    e.project = step.project
+    e.redo.clear()
+    e.moved_on()
+    true
+}
+
+/// Makes the newest undo step, made with `key`, part of the one before it, made with `onto`, so one undo takes
+/// both back. Gives the project between the two; none when they are not the newest two.
+pub fn Editor.join_last(mut e: Editor, onto: str, key: str) -> Option<nz.model.Project> {
+    let n = e.undo.len()
+    if n < 2 || !(e.undo[n - 2].key is .Some(before) && before == onto) || !(e.undo[n - 1].key is .Some(last) && last == key) {
+        return .None
+    }
+    e.coalesce = .None
+    let .Some(step) = e.undo.try_pop() else { return .None }
+    .Some(step.project)
+}
+
+/// Takes apart what `join_last` joined: the changes since `between` are a step of their own again, made with `key`.
+pub fn Editor.split_last(mut e: Editor, move between: nz.model.Project, key: str, label: str) {
+    e.undo.push(Step { project: between, key: .Some(key.clone()), label: label.clone() })
+    e.coalesce = .None
+}
+
+/// Names the newest undo step; the label stays with it through undo and redo.
+pub fn Editor.name_step(mut e: Editor, label: str) {
+    let n = e.undo.len()
+    if n > 0 { e.undo[n - 1].label = label.clone() }
+}
+
+/// The project undo (or with `redo`, redo) would restore, and the step's key and name.
+pub fn Editor.peek(e: Editor, redo: bool) -> Option<Peek> from { e } {
+    if redo { newest(e.redo) } else { newest(e.undo) }
+}
+
+priv fn newest(steps: [Step]) -> Option<Peek> from { steps } {
+    if steps.len() == 0 { return .None }
+    let i = steps.len() - 1
+    let key: Option<view str> = .None
+    if steps[i].key is .Some(known) { key = .Some(known) }
+    .Some(Peek { project: steps[i].project, key, label: steps[i].label })
+}
+
+pub fn Editor.can_undo(e: Editor) -> bool { !e.undo.is_empty() }
+
+pub fn Editor.can_redo(e: Editor) -> bool { !e.redo.is_empty() }

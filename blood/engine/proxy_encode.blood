@@ -1,0 +1,401 @@
+namespace nz.engine.proxy
+
+/// A keyframe every 15 frames, so a jump decodes at most 14 frames before the one it shows.
+priv const GOP: u32 = 15
+/// Frame times in microseconds, the unit the decoder reports them in.
+priv const TIME_BASE: nz.ff.Rational = nz.ff.Rational { num: 1, den: 1_000_000 }
+/// A decoder starts a part at most this many parts after the one being written, so however slow one part is, no more than
+/// this many later parts wait for it in memory.
+priv const PARTS_AHEAD: u64 = 4
+
+/// Encoded frames of one part, in order, or why no more come.
+priv linear struct Batch {
+    part: u64 = 0,
+    /// The encoder's, with the first frame of the part.
+    parameters: Option<nz.ff.Parameters> = .None,
+    packets: Vec<nz.ff.Packet>,
+    last: bool = false,
+    failed: Option<nz.engine.Error> = .None,
+}
+
+priv fn Batch.close(move b: Batch) needs { nz.ff.Ff } {
+    let Batch { parameters, packets, .. } = move b
+    if move parameters is .Some(p) { nz.ff.Parameters.close(move p) }
+    std.Vec.drain_with(move packets) { move p => nz.ff.Packet.close(move p) }
+}
+
+/// What a decoder thread hands its encoder thread: a frame, or the end of a part, or why it stopped.
+priv linear struct Decoded { part: u64, picture: Option<nz.engine.media.Picture> = .None, failed: Option<nz.engine.Error> = .None }
+
+priv fn Decoded.close(move d: Decoded) needs { nz.ff.Ff } {
+    let Decoded { picture, .. } = move d
+    nz.engine.media.drop_picture(move picture)
+}
+
+/// What the threads tell each other: the next part no decoder took, how many are written, how much of the video is
+/// decoded, and whether to stop.
+priv linear struct Shares {
+    next: std.sync.Shared<std.sync.Atomic<u64>>,
+    written: std.sync.Shared<std.sync.Atomic<u64>>,
+    done: std.sync.Shared<std.sync.Atomic<i64>>,
+    stop: std.sync.Shared<std.sync.Atomic<bool>>,
+}
+
+priv fn Shares.new() -> Shares {
+    Shares { next: std.sync.Shared.new_atomic(0u64), written: std.sync.Shared.new_atomic(0u64), done: std.sync.Shared.new_atomic(0i64), stop: std.sync.Shared.new_atomic(false) }
+}
+
+priv fn Shares.share(s: Shares) -> Shares { Shares { next: s.next.share(), written: s.written.share(), done: s.done.share(), stop: s.stop.share() } }
+
+priv fn Shares.close(move s: Shares) {
+    let Shares { next, written, done, stop } = move s
+    std.sync.Shared.release_atomic(move next)
+    std.sync.Shared.release_atomic(move written)
+    std.sync.Shared.release_atomic(move done)
+    std.sync.Shared.release_atomic(move stop)
+}
+
+priv fn stopped(s: Shares) -> bool { s.stop.with { on => on.load(.Relaxed) } }
+
+priv fn decoded_more(s: Shares, by: i64) { s.done.with { n => { let _ = n.fetch_add(by, .Relaxed) } } }
+
+priv linear struct DecodeJob { decoder: nz.engine.media.VideoDecoder, starts: Vec<i64>, duration: i64, shares: Shares, frames: std.sync.Sink<Decoded> }
+
+priv linear struct EncodeJob { name: str, frame_us: i64, frames: std.sync.Channel<Decoded>, batches: std.sync.Sink<Batch> }
+
+/// The threads that decode and encode, and the frames they hand over.
+priv linear struct Crew { threads: Vec<std.sys.Thread<()>>, batches: std.sync.Channel<Batch>, shares: Shares }
+
+/// Tells the threads to stop, if they still work, and waits for them.
+priv fn Crew.close(move c: Crew) needs { nz.ff.Ff } {
+    let Crew { threads, batches, shares } = move c
+    shares.stop.with { on => on.store(true, .Relaxed) }
+    batches.close()
+    std.sync.Channel.close_drain(move batches) { move b => Batch.close(move b) }
+    std.Vec.drain_with(move threads) { move t => std.sys.Thread.join(move t) }
+    Shares.close(move shares)
+}
+
+/// Decodes, scales and encodes the parts of the video that start at `starts`, each decoder with its own encoder, and
+/// writes their frames in order. A part encoded separately starts with a keyframe and needs the same stream headers.
+fn encode(move decoders: Vec<nz.engine.media.VideoDecoder>, starts: Vec<i64>, out: str, progress: (f32) -> () fails E) needs { Making } fails { nz.engine.Error, E } {
+    let .Some(name) = encoder() else {
+        close_decoders(move decoders)
+        fail nz.engine.Error.new("Preview proxies need an H.264 encoder")
+    }
+    let (duration, frame_us) = (std.num.max(decoders[0].duration_us(), 1), decoders[0].frame_duration_us)
+    let crew = Crew { threads: std.Vec.new_linear<std.sys.Thread<()>>(), batches: std.sync.Channel.new<Batch>(8), shares: Shares.new() }
+    defer Crew.close(move crew)
+    let sink = crew.batches.sink()
+    let started = try staffed(mut crew.threads, move decoders, starts, name, duration, frame_us, crew.shares, sink)
+    std.sync.Sink.release(move sink)
+    if started is .Err(e) { fail e.clone() }
+    let file = File { to: .Some(nz.ff.Output.create(out, "mp4") catch { e => fail nz.engine.Error.from_ff(e).within("Cannot create $out") }) }
+    defer File.close(move file)
+    write_parts(mut file, crew.batches, crew.shares, starts.len(), frame_us, duration, progress)?
+    let .Some(to) = std.mem.take(mut file.to) else { return }
+    nz.ff.Output.finish(move to) catch { e => fail nz.engine.Error.from_ff(e) }
+}
+
+/// Starts two threads for each decoder: decoding waits for the decoder, scaling and encoding for the processor, so on
+/// threads of their own they overlap.
+priv fn staffed(
+    mut threads: Vec<std.sys.Thread<()>>, move decoders: Vec<nz.engine.media.VideoDecoder>, starts: Vec<i64>, name: str, duration: i64, frame_us: i64,
+    shares: Shares, batches: std.sync.Sink<Batch>,
+) needs { std.sys.Fs, std.sys.Clock, std.sys.Threads, std.Log, nz.ff.Ff } fails { nz.engine.Error } {
+    let failed: Option<std.sys.IoError> = .None
+    let waiting = move decoders
+    while move std.Vec.try_pop(mut waiting) is .Some(decoder) {
+        if failed is .Some(_) {
+            nz.engine.media.VideoDecoder.close(move decoder)
+            continue
+        }
+        let frames = std.sync.Channel.new<Decoded>(2)
+        let decode = DecodeJob { decoder: move decoder, starts: starts.clone(), duration, shares: shares.share(), frames: frames.sink() }
+        let encode = EncodeJob { name: name.clone(), frame_us, frames: move frames, batches: batches.share() }
+        match move std.sys.Thread.spawn(move decode, .{ name: .Some("proxy-decode") }, { move job => decode_parts(move job) }) {
+            .Ok(t) => threads.push_linear(move t)
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, error } = move e
+                failed = .Some(error)
+                DecodeJob.close(move arg)
+            }
+        }
+        match move std.sys.Thread.spawn(move encode, .{ name: .Some("proxy-encode") }, { move job => encode_parts(move job) }) {
+            .Ok(t) => threads.push_linear(move t)
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, error } = move e
+                failed = .Some(error)
+                EncodeJob.close(move arg)
+            }
+        }
+    }
+    close_decoders(move waiting)
+    if failed is .Some(e) { fail nz.engine.Error.from_io(e) }
+}
+
+priv fn DecodeJob.close(move j: DecodeJob) needs { nz.ff.Ff } {
+    let DecodeJob { decoder, shares, frames, .. } = move j
+    nz.engine.media.VideoDecoder.close(move decoder)
+    std.sync.Sink.release(move frames)
+    Shares.close(move shares)
+}
+
+priv fn EncodeJob.close(move j: EncodeJob) needs { nz.ff.Ff } {
+    let EncodeJob { frames, batches, .. } = move j
+    frames.close()
+    std.sync.Channel.close_drain(move frames) { move d => Decoded.close(move d) }
+    std.sync.Sink.release(move batches)
+}
+
+/// Hands over `d`; false when nobody takes it any more.
+priv fn handed(to: std.sync.Sink<Decoded>, move d: Decoded) -> bool needs { nz.ff.Ff } {
+    match move to.send(move d) {
+        .Ok(_) => true
+        .Err(.Closed { item }) => {
+            Decoded.close(move item)
+            false
+        }
+        .Err(.Full { item }) => {
+            Decoded.close(move item)
+            false
+        }
+    }
+}
+
+priv fn delivered(to: std.sync.Sink<Batch>, move b: Batch) -> bool needs { nz.ff.Ff } {
+    match move to.send(move b) {
+        .Ok(_) => true
+        .Err(.Closed { item }) => {
+            Batch.close(move item)
+            false
+        }
+        .Err(.Full { item }) => {
+            Batch.close(move item)
+            false
+        }
+    }
+}
+
+priv fn decode_parts(move given: DecodeJob) needs { std.sys.Fs, std.sys.Clock, std.Log, nz.ff.Ff } {
+    let job = move given
+    if (try decode_all(mut job)) is .Err(e) { let _ = handed(job.frames, Decoded { part: 0, failed: .Some(e) }) }
+    DecodeJob.close(move job)
+}
+
+/// Decodes the next part no other decoder took, until none is left: its frames from its start up to the next part's, the
+/// first part's from the start of the file.
+priv fn decode_all(mut job: DecodeJob) needs { std.sys.Fs, std.sys.Clock, std.Log, nz.ff.Ff } fails { nz.engine.Error } {
+    while true {
+        let part = job.shares.next.with { n => n.fetch_add(1, .Relaxed) }
+        if part >= job.starts.len() { return }
+        while part > job.shares.written.with({ n => n.load(.Relaxed) }) + PARTS_AHEAD {
+            if stopped(job.shares) { fail nz.engine.Error.new("Stopped") }
+            std.sys.Clock.sleep(std.time.millis(10))
+        }
+        let start = job.starts[part]
+        let end = if part + 1 < job.starts.len() { job.starts[part + 1] } else { std.i64.MAX }
+        if start != std.i64.MIN { job.decoder.seek(start)? }
+        let (last, reached) = (std.i64.MIN, std.num.max(start, 0))
+        while move job.decoder.next_frame()? is .Some(picture) {
+            let t = picture.t_us
+            let passed = t < start || t <= last
+            if stopped(job.shares) || t >= end || passed {
+                nz.engine.media.Picture.close(move picture)
+                if stopped(job.shares) { fail nz.engine.Error.new("Stopped") }
+                if passed { continue }
+                break
+            }
+            last = t
+            decoded_more(job.shares, std.num.max(t, reached) - reached)
+            reached = std.num.max(t, reached)
+            if !handed(job.frames, Decoded { part, picture: .Some(move picture) }) { return }
+        }
+        decoded_more(job.shares, std.num.max(std.num.min(end, job.duration), reached) - reached)
+        if !handed(job.frames, Decoded { part }) { return }
+    }
+}
+
+/// An encoder with the colours of the original's first frame, the scaler to the proxy's size and the picture between
+/// them.
+priv linear struct Copier { encoder: nz.ff.Encoder, scaler: nz.ff.Scaler, yuv: nz.ff.Frame }
+
+priv fn Copier.close(move c: Copier) needs { nz.ff.Ff } {
+    let Copier { encoder, scaler, yuv } = move c
+    nz.ff.Encoder.close(move encoder)
+    nz.ff.Scaler.close(move scaler)
+    nz.ff.Frame.close(move yuv)
+}
+
+priv fn encode_parts(move given: EncodeJob) needs { nz.ff.Ff } {
+    let job = move given
+    let copier: Option<Copier> = .None
+    while move (try job.frames.recv()) is .Ok(message) {
+        let batch = match move (try encoded(mut copier, message, job.name, job.frame_us)) {
+            .Ok(batch) => batch
+            .Err(e) => Batch { packets: std.Vec.new_linear<nz.ff.Packet>(), failed: .Some(e) }
+        }
+        Decoded.close(move message)
+        let goes_on = batch.failed is .None
+        if !delivered(job.batches, move batch) || !goes_on { break }
+    }
+    if move copier is .Some(c) { Copier.close(move c) }
+    EncodeJob.close(move job)
+}
+
+/// Scales and encodes a decoded frame, each part with an encoder of its own.
+priv fn encoded(mut copier: Option<Copier>, message: Decoded, name: str, frame_us: i64) -> Batch needs { nz.ff.Ff } fails { nz.engine.Error } {
+    if message.failed is .Some(e) { fail e.clone() }
+    let part = message.part
+    let ready = std.mem.take(mut copier)
+    let .Some(picture) = message.picture else {
+        let packets = std.Vec.new_linear<nz.ff.Packet>()
+        if move ready is .Some(c) {
+            let sent = try nz.ff.Encoder.send(mut c.encoder, .None)
+            received(mut c.encoder, mut packets)
+            Copier.close(move c)
+            if sent is .Err(e) {
+                std.Vec.drain_with(move packets) { move p => nz.ff.Packet.close(move p) }
+                fail nz.engine.Error.from_ff(e)
+            }
+        }
+        return Batch { part, packets: move packets, last: true }
+    }
+    let first = ready is .None
+    let c = if move ready is .Some(open) { open } else { open_encoder(name, picture.frame, frame_us)? }
+    let made = try copied(mut c, picture, part, first)
+    if move std.mem.replace(mut copier, .Some(move c)) is .Some(old) { Copier.close(move old) }
+    match move made { .Ok(batch) => batch, .Err(e) => fail nz.engine.Error.from_ff(e) }
+}
+
+priv fn copied(mut c: Copier, picture: nz.engine.media.Picture, part: u64, first: bool) -> Batch needs { nz.ff.Ff } fails { nz.ff.Error } {
+    if !c.yuv.is_writable() {
+        let facts = c.yuv.facts()
+        nz.ff.Frame.close(std.mem.replace(mut c.yuv, nz.ff.Frame.video("yuv420p", facts.width, facts.height)?))
+    }
+    nz.ff.Scaler.run(mut c.scaler, picture.frame, mut c.yuv)?
+    nz.ff.Frame.set_pts(mut c.yuv, picture.t_us)
+    let _ = nz.ff.Encoder.send(mut c.encoder, .Some(c.yuv))?
+    let parameters: Option<nz.ff.Parameters> = if first { .Some(c.encoder.parameters()?) } else { .None }
+    let packets = std.Vec.new_linear<nz.ff.Packet>()
+    received(mut c.encoder, mut packets)
+    Batch { part, parameters: move parameters, packets: move packets }
+}
+
+priv fn received(mut encoder: nz.ff.Encoder, mut packets: Vec<nz.ff.Packet>) needs { nz.ff.Ff } {
+    while true {
+        let .Ok(packet) = (try nz.ff.Packet.new()) else { return }
+        if (try nz.ff.Encoder.receive(mut encoder, mut packet)) != .Ok(.Done) {
+            nz.ff.Packet.close(move packet)
+            return
+        }
+        packets.push_linear(move packet)
+    }
+}
+
+/// libx264 gets four threads, eight cores for the two parts at once: 10 minutes of 1080p phone HEVC on an M4 Pro take 40 s
+/// instead of 58 s with two (docs/PERFORMANCE.md). A processor of fewer than eight cores keeps half of them for the
+/// preview. A hardware encoder takes a bit rate in place of a quality.
+priv fn open_encoder(name: str, f: nz.ff.Frame, frame_us: i64) -> Copier needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let facts = f.facts()
+    let scale = std.f64.min(SHORT_SIDE.to_f64() / std.num.min(facts.width, facts.height).to_f64(), 1.0)
+    let (w, h) = (halved(facts.width, scale) * 2, halved(facts.height, scale) * 2)
+    let (space, full) = (nz.engine.media.matrix(facts), nz.engine.media.is_full_range(facts))
+    let threads = std.num.clamp(nz.ff.processors() / 2, 1, 4)
+    let own = name == "libx264"
+    let pixels = w.to_f64() * h.to_f64() * 1e6 / std.num.max(frame_us, 1).to_f64()
+    let encoder = nz.ff.Encoder.video(.{
+        name: name.clone(),
+        width: w,
+        height: h,
+        format: "yuv420p",
+        time_base: TIME_BASE,
+        frame_rate: .{ num: 1_000_000, den: std.num.clamp(frame_us, 1, std.i32.MAX.to_i64()).to_i32() },
+        gop: .Some(GOP),
+        max_b_frames: .Some(0),
+        colors: .{ matrix: space, primaries: facts.colors.primaries, transfer: facts.colors.transfer, range: if full { nz.ff.color.FULL } else { nz.ff.color.LIMITED } },
+        global_header: true,
+        bit_rate: if own { .None } else { .Some((pixels * nz.engine.encoder.hardware_bits_per_pixel(20, false)).to_i64()) },
+        private: if own { [("preset", "veryfast"), ("tune", "fastdecode"), ("crf", "20"), ("threads", "$threads")] } else { [] },
+    }) catch { e => fail nz.engine.Error.from_ff(e).within("Opening the H.264 encoder for the preview proxy failed") }
+    errdefer nz.ff.Encoder.close(move encoder)
+    let same = (nz.engine.media.sws_colorspace(space), full)
+    let scaler = nz.ff.Scaler.new(.{
+        from_format: facts.format.clone(), from_size: (facts.width, facts.height), to_format: "yuv420p", to_size: (w, h),
+        flags: nz.ff.scale.BICUBIC, threads: 1, from_space: same, to_space: same,
+    }) catch { e => fail nz.engine.Error.from_ff(e) }
+    errdefer nz.ff.Scaler.close(move scaler)
+    let yuv = nz.ff.Frame.video("yuv420p", w, h) catch { e => fail nz.engine.Error.from_ff(e) }
+    Copier { encoder: move encoder, scaler: move scaler, yuv: move yuv }
+}
+
+priv fn halved(side: u32, scale: f64) -> u32 { std.num.max(std.f64.round(side.to_f64() * scale / 2.0).to_u32(), 1) }
+
+/// The file being written: gone without a trailer unless it was finished.
+priv linear struct File { to: Option<nz.ff.Output> }
+
+priv fn File.close(move f: File) needs { nz.ff.Ff } {
+    let File { to } = move f
+    if move to is .Some(output) { nz.ff.Output.abandon(move output) }
+}
+
+/// Writes the parts' frames in order as they come, and reports progress while it waits.
+priv fn write_parts(mut file: File, batches: std.sync.Channel<Batch>, shares: Shares, parts: u64, frame_us: i64, duration: i64, progress: (f32) -> () fails E) needs { nz.ff.Ff } fails { nz.engine.Error, E } {
+    let waiting = std.Vec.new_linear<Batch>()
+    defer close_batches(move waiting)
+    let part: u64 = 0
+    let header: Option<Vec<u8>> = .None
+    while part < parts {
+        match move batches.recv_timeout(100_000_000) {
+            .Ok(batch) => waiting.push_linear(move batch)
+            .Err(.Timeout) => {}
+            .Err(.Closed) => fail nz.engine.Error.new("A part of the preview proxy was not made")
+        }
+        part = written(mut file, mut waiting, mut header, part, frame_us)?
+        shares.written.with { n => n.store(part, .Relaxed) }
+        progress(shares.done.with({ n => n.load(.Relaxed) }).to_f32() / duration.to_f32())?
+    }
+    if header is .None { fail nz.engine.Error.new("The video has no frames") }
+}
+
+priv fn close_batches(move batches: Vec<Batch>) needs { nz.ff.Ff } { std.Vec.drain_with(move batches) { move b => Batch.close(move b) } }
+
+/// Writes what has come of the part it is at, and of those after it once one is whole; answers the part it is at then.
+priv fn written(mut file: File, mut waiting: Vec<Batch>, mut header: Option<Vec<u8>>, from_: u64, frame_us: i64) -> u64 needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let part = from_
+    if waiting.find_index({ b => b.failed is .Some(_) }) is .Some(i) { if waiting[i].failed is .Some(e) { fail e.clone() } }
+    while waiting.find_index({ b => b.part == part }) is .Some(i) {
+        let .Some(batch) = std.Vec.try_remove(mut waiting, i) else { break }
+        let wrote = try written_batch(mut file, mut batch, mut header, frame_us)
+        if batch.last { part += 1 }
+        Batch.close(move batch)
+        if wrote is .Err(e) { fail e.clone() }
+    }
+    part
+}
+
+priv fn written_batch(mut file: File, mut batch: Batch, mut header: Option<Vec<u8>>, frame_us: i64) needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let .Some(to) = std.mem.take(mut file.to) else { return }
+    let wrote = try write_batch(mut to, mut batch, mut header, frame_us)
+    if move std.mem.replace(mut file.to, .Some(move to)) is .Some(old) { nz.ff.Output.abandon(move old) }
+    if wrote is .Err(e) { fail e.clone() }
+}
+
+/// The edit list that starts the picture after the sound is in the movie's units, by default milliseconds.
+priv fn write_batch(mut to: nz.ff.Output, mut batch: Batch, mut header: Option<Vec<u8>>, frame_us: i64) needs { nz.ff.Ff } fails { nz.engine.Error } {
+    if batch.parameters is .Some(parameters) {
+        let own = parameters.extradata()
+        if header is .Some(first) {
+            if first != own { fail nz.engine.Error.new("The parts of the preview proxy need different stream headers") }
+        } else {
+            let _ = nz.ff.Output.add(mut to, parameters, TIME_BASE, .None) catch { e => fail nz.engine.Error.from_ff(e) }
+            nz.ff.Output.header(mut to, [("movie_timescale", "1000000")]) catch { e => fail nz.engine.Error.from_ff(e) }
+            header = .Some(own)
+        }
+    }
+    for i in 0..batch.packets.len_linear() {
+        let (pts, dts, _) = batch.packets[i].times()
+        nz.ff.Packet.set_times(mut batch.packets[i], pts, dts, frame_us)
+        nz.ff.Output.write(mut to, mut batch.packets[i], 0, TIME_BASE, false) catch { e => fail nz.engine.Error.from_ff(e) }
+    }
+}

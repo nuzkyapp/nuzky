@@ -1,0 +1,52 @@
+namespace nz.app.crash
+
+/// A small program that crashes in C on a thread called `preview-engine`, with `native/crash.c` linked in. The handler there
+/// before ends it with code 77, so the crash leaves no report with the system.
+priv const CHILD: str = r#"
+#include <fcntl.h>
+#include <pthread.h>
+#include <signal.h>
+#include <stdint.h>
+#include <string.h>
+#include <unistd.h>
+void nz_app_crash_install(int32_t file);
+void nz_traps_signal_stack(void) {}
+static void quit(int number) { (void)number; _exit(77); }
+static void *work(void *nothing) {
+  pthread_setname_np("preview-engine");
+  size_t (*volatile length)(const char *) = strlen;
+  return (void *)length(nothing);
+}
+int main(int argc, char **argv) {
+  signal(SIGSEGV, quit);
+  nz_app_crash_install(open(argv[argc - 1], O_WRONLY | O_CREAT | O_TRUNC, 0600));
+  pthread_t thread;
+  pthread_create(&thread, NULL, work, NULL);
+  pthread_join(thread, NULL);
+  return 1;
+}
+"#
+
+@target(os: "macos")
+test "a native crash names its library and thread" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer temp.close_quiet()
+        let (source, program, marker) = ("${temp.path()}/child.c", "${temp.path()}/child", "${temp.path()}/running-1")
+        std.sys.write_text(source, CHILD)?
+        let cc = std.sys.command("/usr/bin/cc")
+        cc.args = ["-std=c23", source, "blood/app/native/crash.c", "-o", program.clone()]
+        assert std.sys.run_bytes(cc, 1 << 20)?.status is .Code(0)
+        let child = std.sys.command(program)
+        child.args = [marker.clone()]
+        assert std.sys.run_bytes(child, 1 << 20)?.status is .Code(77)
+        let text = std.sys.Fs.read_text(marker)?
+        let .Some(crash) = Crash.read(text) else { std.test.fail_msg("nothing recorded: $text"); return }
+        assert crash.kind == "SIGSEGV"
+        let library = crash.library ?? ""
+        assert !library.is_empty() && library != "Nuzky" && library != "child" && !library.contains("/")
+        assert crash.offset.is_some()
+        assert crash.thread == .Some("preview-engine")
+        assert crash.after_seconds == .Some(0)
+    }
+}

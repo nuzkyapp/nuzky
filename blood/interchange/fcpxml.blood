@@ -1,0 +1,232 @@
+/// Final Cut Pro XML 1.10 (.fcpxml), which Final Cut Pro 10.6 and later and DaVinci Resolve 18 and later read.
+/// The lowest video track is the primary storyline, its holes gaps; every other clip is connected to the part of
+/// the storyline playing where it starts, video above it and sound alone below it. A clip plays its file's
+/// picture and sound together; a photo is a clip of its picture. Speed is a time map, which both editors read; a
+/// frozen frame plays so slowly that it stays on its frame, as Resolve reads no hold from a time map. Transitions
+/// are not written.
+namespace nz.interchange.fcpxml
+
+/// The quietest volume both editors take, where a clip is silent.
+priv const SILENT_DB: f32 = -96.0
+
+priv const LOUDEST_DB: f32 = 12.0
+
+@derive(Copy)
+priv struct Spot {
+    at: u64
+    lane: Option<i64>
+}
+
+priv struct Item {
+    clip: Option<Spot>
+    offset: i64
+    duration: i64
+    connected: Vec<Spot>
+}
+
+priv struct Sheet {
+    rate: nz.interchange.rate.Rate
+    assets: Map<str, str>
+    shown: Vec<bool>
+    muted: Vec<bool>
+}
+
+pub fn write(timeline: nz.interchange.ImportedTimeline) -> nz.interchange.Written {
+    let rate = nz.interchange.rate.Rate.of(timeline.fps ?? 30.0)
+    let unwritten = nz.interchange.Tally.new()
+    let clips = nz.interchange.placed(timeline, rate)
+    for p in clips { if p.clip.transition_in is .Some(_) { unwritten.add("Transitions") } }
+    let spine = storyline(timeline, clips)
+
+    let (width, height) = timeline.size ?? (1920, 1080)
+    let xml = nz.interchange.xml.Xml.new("fcpxml")
+    xml.open("fcpxml", [("version", "1.10")])
+    xml.open("resources", [])
+    xml.empty("format", [("id", "r1"), ("frameDuration", rate.time(1)), ("width", "$width"), ("height", "$height")])
+    let assets: Map<str, str> = Map.new()
+    for p in clips {
+        let .Some(m) = p.media else { continue }
+        let path = nz.interchange.path.clean(m.path)
+        if assets.contains(path) { continue }
+        let i = assets.len()
+        asset(mut xml, rate, m, "r${2 * i + 2}", "r${2 * i + 3}")
+        assets.insert(path, "r${2 * i + 3}")
+    }
+    xml.close()
+
+    xml.open("library", [])
+    xml.open("event", [("name", "Nuzky")])
+    xml.open("project", [("name", if nz.interchange.trimmed(timeline.name).is_empty() { "Nuzky" } else { timeline.name.clone() })])
+    let last = spine.len() - 1
+    xml.open("sequence", [
+        ("format", "r1"),
+        ("duration", rate.time(spine[last].offset + spine[last].duration)),
+        ("tcStart", "0s"),
+        ("tcFormat", "NDF"),
+        ("audioLayout", "stereo"),
+        ("audioRate", "48k"),
+    ])
+    xml.open("spine", [])
+    let sheet = Sheet {
+        rate,
+        assets,
+        shown: [t.kind is .Video && !t.hidden for t in timeline.tracks],
+        muted: [t.muted for t in timeline.tracks],
+    }
+    for item in spine {
+        match item.clip {
+            .Some(spot) => {
+                let p: view nz.interchange.Placed = clips[spot.at]
+                if open_clip(mut xml, sheet, clips, spot, rate.at(p.start)) {
+                    connected(mut xml, sheet, clips, item, local_start(p, rate))
+                    xml.close()
+                }
+            }
+            .None => {
+                let attrs: Vec<(str, str)> = [("offset", rate.time(item.offset)), ("duration", rate.time(item.duration))]
+                xml.open("gap", attrs)
+                connected(mut xml, sheet, clips, item, rate.at(0))
+                xml.close()
+            }
+        }
+    }
+    for _ in 0..6 { xml.close() }
+    nz.interchange.Written { text: xml.finish(), unwritten: unwritten.lines() }
+}
+
+priv fn storyline(timeline: nz.interchange.ImportedTimeline, clips: Vec<nz.interchange.Placed>) -> Vec<Item> {
+    let end: i64 = 0
+    let main: Option<u64> = .None
+    for p in clips {
+        end = std.num.max(end, p.end)
+        if main is .None && timeline.tracks[p.track].kind is .Video { main = .Some(p.track) }
+    }
+    let spine: Vec<Item> = []
+    let at: i64 = 0
+    for i in 0..clips.len() {
+        let p: view nz.interchange.Placed = clips[i]
+        if main != .Some(p.track) { continue }
+        if p.start > at { spine.push(Item { clip: .None, offset: at, duration: p.start - at, connected: [] }) }
+        spine.push(Item { clip: .Some(Spot { at: i, lane: .None }), offset: p.start, duration: p.duration(), connected: [] })
+        at = p.end
+    }
+    if end > at || spine.is_empty() {
+        spine.push(Item { clip: .None, offset: at, duration: std.num.max(end - at, 1), connected: [] })
+    }
+    let (above, below) = (0i64, 0i64)
+    let last: Option<u64> = .None
+    for i in 0..clips.len() {
+        let p: view nz.interchange.Placed = clips[i]
+        if main == .Some(p.track) { continue }
+        let sound = timeline.tracks[p.track].kind is .Audio
+        if last != .Some(p.track) { if sound { below -= 1 } else { above += 1 } }
+        last = .Some(p.track)
+        let under = spine.len() - 1
+        while under > 0 && spine[under].offset > p.start { under -= 1 }
+        spine[under].connected.push(Spot { at: i, lane: .Some(if sound { below } else { above }) })
+    }
+    spine
+}
+
+priv fn asset(mut xml: nz.interchange.xml.Xml, rate: nz.interchange.rate.Rate, m: nz.interchange.Media, format: str, id: str) {
+    if m.size is .Some((w, h)) {
+        // A still has no frame rate of its own; the timeline's stands in, as readers want one.
+        let fps = if m.still { rate.fps() } else { m.fps ?? rate.fps() }
+        let frame = nz.interchange.rate.Rate.of(fps).time(1)
+        xml.empty("format", [("id", format.clone()), ("frameDuration", frame), ("width", "$w"), ("height", "$h")])
+    }
+    let (start, duration): (str, str) = if m.still { ("0s", "0s") } else {
+        let frames = std.f64.max((m.duration_us.to_f64() * rate.fps() / 1e6 - 1e-6).ceil(), 1.0).to_i64()
+        ("${timecode(.Some(m), rate)}", rate.time(frames))
+    }
+    let attrs: Vec<(str, str)> = [("id", id.clone()), ("name", m.name.clone()), ("start", start), ("duration", duration)]
+    if m.size is .Some(_) { attrs.append_move([("hasVideo", "1"), ("format", format.clone()), ("videoSources", "1")]) }
+    if m.channels > 0 && !m.still {
+        attrs.append_move([("hasAudio", "1"), ("audioSources", "1"), ("audioChannels", "${m.channels}")])
+    }
+    xml.open("asset", attrs)
+    xml.empty("media-rep", [("kind", "original-media"), ("src", nz.interchange.xml.file_url(m.path))])
+    xml.close()
+}
+
+priv fn timecode(media: Option<view nz.interchange.Media>, rate: nz.interchange.rate.Rate) -> nz.interchange.rate.Time {
+    let .Some(m) = media else { return rate.at(0) }
+    if m.timecode_us <= 0 || m.still { return rate.at(0) }
+    let own = match m.fps { .Some(fps) => nz.interchange.rate.Rate.of(fps), .None => rate }
+    own.at(own.frames(m.timecode_us))
+}
+
+priv fn local_start(p: nz.interchange.Placed, rate: nz.interchange.rate.Rate) -> nz.interchange.rate.Time {
+    if p.still() { return rate.at(0) }
+    let (source_in_us, speed) = p.timing(rate)
+    timecode(p.media, rate).add(nz.interchange.rate.Time.exact(source_in_us / speed))
+}
+
+priv fn connected(mut xml: nz.interchange.xml.Xml, sheet: Sheet, clips: Vec<nz.interchange.Placed>, item: Item, local: nz.interchange.rate.Time) {
+    for spot in item.connected {
+        let p: view nz.interchange.Placed = clips[spot.at]
+        if open_clip(mut xml, sheet, clips, spot, local.add(sheet.rate.at(p.start - item.offset))) { xml.close() }
+    }
+}
+
+priv fn open_clip(
+    mut xml: nz.interchange.xml.Xml,
+    sheet: Sheet,
+    clips: Vec<nz.interchange.Placed>,
+    spot: Spot,
+    offset: nz.interchange.rate.Time,
+) -> bool {
+    let rate = sheet.rate
+    let p: view nz.interchange.Placed = clips[spot.at]
+    let .Some(id) = sheet.assets.get_view(nz.interchange.path.clean(p.clip.path ?? "")) else { return false }
+    let attrs: Vec<(str, str)> = [("ref", id.to_owned()), ("name", p.name())]
+    if spot.lane is .Some(lane) { attrs.push(("lane", "$lane")) }
+    attrs.append_move([("offset", "$offset"), ("start", "${local_start(p, rate)}"), ("duration", rate.time(p.duration()))])
+    let sized = p.media is .Some(m) && m.size is .Some(_)
+    let picture = (p.media is .None || sized) && sheet.shown[p.track]
+    // A frozen frame is silent, as is a clip on a muted track.
+    let has_sound = p.media is .Some(m) && m.channels > 0 && !p.still()
+    if !picture {
+        if !p.sounds() { attrs.push(("enabled", "0")) } else if sized { attrs.push(("srcEnable", "audio")) }
+    }
+    xml.open("asset-clip", attrs)
+    let (_, s) = p.timing(rate)
+    if s != 1.0 && !p.still() {
+        let t = std.num.max((p.media_frames.to_f64() / s).round().to_i64(), 1)
+        let tc = timecode(p.media, rate)
+        xml.open("timeMap", [])
+        for (time, value) in [(0i64, 0.0f64), (t, t.to_f64() * s)] {
+            xml.empty("timept", [
+                ("time", "${tc.add(rate.at(time))}"),
+                ("value", "${tc.add(rate.between(value))}"),
+                ("interp", "smooth2"),
+            ])
+        }
+        xml.close()
+    }
+    if has_sound { volume(mut xml, rate, p, if p.sounds() && !sheet.muted[p.track] { p.clip.gain() } else { 0.0 }) }
+    true
+}
+
+priv fn volume(mut xml: nz.interchange.xml.Xml, rate: nz.interchange.rate.Rate, p: nz.interchange.Placed, gain: f32) {
+    let half = p.duration() / 2
+    let fade_in = if gain > 0.0 { std.num.min(rate.frames(std.num.max(p.clip.fade_in_us, 0)), half) } else { 0 }
+    let fade_out = if gain > 0.0 { std.num.min(rate.frames(std.num.max(p.clip.fade_out_us, 0)), half) } else { 0 }
+    if gain == 1.0 && fade_in == 0 && fade_out == 0 { return }
+    let amount = decibels(gain)
+    if fade_in == 0 && fade_out == 0 {
+        xml.empty("adjust-volume", [("amount", amount)])
+        return
+    }
+    xml.open("adjust-volume", [("amount", amount)])
+    xml.open("param", [("name", "amount")])
+    if fade_in > 0 { xml.empty("fadeIn", [("type", "linear"), ("duration", rate.time(fade_in))]) }
+    if fade_out > 0 { xml.empty("fadeOut", [("type", "linear"), ("duration", rate.time(fade_out))]) }
+    xml.close()
+    xml.close()
+}
+
+priv fn decibels(gain: f32) -> str {
+    let db = if gain > 0.0 { (20.0f32 * gain.log10()).clamp(SILENT_DB, LOUDEST_DB) } else { SILENT_DB }
+    "${nz.model.display_f32((db * 100.0).round() / 100.0)}dB"
+}

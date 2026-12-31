@@ -1,0 +1,21 @@
+namespace nz.sys
+
+test "the keychain keeps a sign-in until it is deleted" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, Sys, Keychain.Live } {
+        let (service, account) = ("Nuzky port test", "test ${std.sys.Process.pid()} ${std.sys.Clock.now()} č")
+        defer cleaned(service, account)
+        assert_same("nothing yet", Keychain.get(service, account)?, .None)
+        let long = "{\"tokens\":\"${"x".repeat(6000)}ž\"}"
+        Keychain.set(service, account, long)?
+        assert_same("kept", Keychain.get(service, account)?, .Some(long))
+        assert_same("another account", Keychain.get(service, "$account 2")?, .None)
+        Keychain.set(service, account, "short")?
+        assert_same("replaced", Keychain.get(service, account)?, .Some("short"))
+        Keychain.delete(service, account)?
+        assert_same("deleted", Keychain.get(service, account)?, .None)
+        Keychain.delete(service, account)?
+        assert_same("words", keychain_error(-25293).message, "The user name or passphrase you entered is not correct.")
+    }
+}
+
+priv fn cleaned(service: str, account: str) needs { Keychain } { let _ = try Keychain.delete(service, account) }

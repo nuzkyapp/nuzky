@@ -1,0 +1,296 @@
+/// Templates: a finished project kept as its format. Its shots become empty places for new footage, and its texts, caption look,
+/// animations, transitions, music and layout stay. The rules of a video the project was cut like (`Project.template`,
+/// `use_template` with a job) go along, so an agent that fills the shots cuts by them too.
+///
+/// A template is one `.nuzkytemplate` file: a zip, stored without compression, of `template.json` and the media the template
+/// keeps under `media/`. It carries no footage of the empty shots, nothing said in them and no path of the computer it was made
+/// on. A file from elsewhere is read as data only: its media is copied out under names Nuzky chooses, probed as any import is,
+/// and its project goes through the same checks as a project file.
+namespace nz.mcp.templates
+
+pub const EXTENSION: str = "nuzkytemplate"
+priv const MAX_NAME: u64 = 80
+
+/// A template as the app, the agents and the CLI list it.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct TemplateInfo {
+    pub id: str
+    pub name: str
+    /// Made by Nuzky, so it cannot be renamed or removed.
+    pub built_in: bool
+    /// The empty shots in the order they play.
+    pub shots: Vec<TemplateShot>
+    pub duration_us: i64
+    pub width: u32
+    pub height: u32
+    /// The song it plays, by name.
+    pub music: Option<str>
+    /// What this computer lacks, one line each, and what happens without it.
+    pub missing: Vec<str>
+    /// Why it cannot be used, for a file that does not open.
+    pub error: Option<str>
+    pub modified_ms: u64
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct TemplateShot { pub name: str, pub start_us: i64, pub duration_us: i64 }
+
+/// What saving a project as a template would keep, for the user to change before it is saved.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct TemplatePlan {
+    pub clips: Vec<PlannedClip>
+    /// What stays, in words: "3 texts", "Dancing".
+    pub stays: Vec<str>
+    /// What does not go into the template, in words.
+    pub left_out: Vec<str>
+}
+
+/// A video or picture of the project: an empty shot of the template, or part of it.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct PlannedClip {
+    /// The clip, and the pieces of the same take and copies over it that go with it.
+    pub clip_ids: Vec<str>
+    pub asset_id: str
+    pub name: str
+    pub start_us: i64
+    pub duration_us: i64
+    /// What belongs there, for a shot that is still empty.
+    pub shot_name: Option<str>
+    /// Suggested as an empty shot: footage is, a picture laid over the video, such as a logo, stays.
+    pub empty: bool
+}
+
+/// A clip that becomes an empty shot.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct EmptyClip {
+    pub clip_id: str
+    /// What belongs there, such as "You: the hook"; "Shot 1" and so on without one.
+    pub name: Option<str>
+}
+
+/// What making a template of a project takes.
+pub bundle Making = { std.sys.Fs, nz.sys.Vars, nz.model.edit.Ids }
+
+/// What opening one takes, those of Nuzky with their sounds included.
+pub bundle Opening = { nz.mcp.sounds.Library, nz.ff.Ff, nz.session.Migrations }
+
+/// What telling about one takes: also what of its look this computer lacks.
+pub bundle Listing = { Opening, nz.engine.plugin_effects.Judge, nz.mcp.fonts.Installed, nz.text.Type }
+
+pub fn dir() -> str needs { nz.sys.Vars } { nz.mcp.join(nz.mcp.sounds.data_dir(), "templates") }
+
+fn path_of(id: str) -> str needs { nz.sys.Vars } { nz.mcp.join(dir(), "$id.$EXTENSION") }
+
+/// Where a saved template keeps the picture of its card. It shows the video the template was made from, so it never goes into
+/// the template's file.
+pub fn poster_path(id: str) -> str needs { nz.sys.Vars } { nz.mcp.join(dir(), "$id.png") }
+
+/// The picture of a template made by Nuzky, a JPEG.
+pub fn built_in_poster(id: str) -> Option<Vec<u8>> needs { nz.mcp.Native } {
+    if is_built_in(id) { nz.mcp.embedded.whole("${std.text.replace(id, "nuzky-", "")}.jpg") } else { .None }
+}
+
+fn is_built_in(id: str) -> bool { std.slice.any(nz.mcp.templates.builtin.IDS, { known => known == id }) }
+
+/// Every template: the user's own, newest first, then those made by Nuzky.
+pub fn list() -> Vec<TemplateInfo> needs { Listing } {
+    let mine = own_templates()
+    for id in nz.mcp.templates.builtin.IDS {
+        match try info(id) {
+            .Ok(made) => mine.push(made.clone())
+            .Err(why) => std.Log.error("The template $id does not open: ${why.full()}")
+        }
+    }
+    mine
+}
+
+priv fn own_templates() -> Vec<TemplateInfo> needs { Listing } {
+    let there: Vec<std.sys.DirEntry> = std.sys.Fs.list(dir()) ?? []
+    let mine: Vec<TemplateInfo> = []
+    for entry in there {
+        let end = ".$EXTENSION"
+        if !entry.name.ends_with(end) || entry.name.len() == end.len() { continue }
+        let id = entry.name[0..entry.name.len() - end.len()].clone()
+        mine.push(match try info(id) {
+            .Ok(found) => found.clone()
+            .Err(why) => TemplateInfo {
+                id: id.clone(), name: id.clone(), built_in: false, shots: [], duration_us: 0, width: 0, height: 0, music: .None, missing: [], error: .Some(why.full()),
+                modified_ms: modified_ms(path_of(id)),
+            }
+        })
+    }
+    mine.sort_by({ a, b => b.modified_ms.cmp(a.modified_ms) })
+    mine
+}
+
+/// The template named or with the id `which`, the user's own before Nuzky's; case does not matter.
+pub fn find(which: str) -> TemplateInfo needs { Listing } fails { nz.model.Error } {
+    let all = list()
+    let asked = nz.unicode.to_lowercase(nz.unicode.trim(which).to_owned())
+    let at = all.find_index({ t => t.id == which })
+    if at is .None { at = all.find_index({ t => nz.unicode.to_lowercase(t.name) == asked }) }
+    let .Some(i) = at else {
+        fail nz.mcp.failed("UNKNOWN_TEMPLATE: no template is called ${nz.unicode.quoted(which)}; there are: ${std.text.join(all.map({ t => t.name.clone() }), ", ")}")
+    }
+    if all[i].error is .Some(why) { fail nz.mcp.failed(why) }
+    all[i].clone()
+}
+
+pub fn info(id: str) -> TemplateInfo needs { Listing } fails { nz.model.Error } {
+    let (name, project) = read(id)?
+    let shots: Vec<TemplateShot> = []
+    for clip in project.empty_shots() {
+        shots.push(TemplateShot {
+            name: if project.clip_asset(clip) is .Some(asset) { asset.name.clone() } else { "" }, start_us: clip.start_us, duration_us: clip.duration_us,
+        })
+    }
+    TemplateInfo {
+        id: id.clone(),
+        name,
+        built_in: is_built_in(id),
+        shots,
+        duration_us: project.duration_us(),
+        width: project.canvas.width,
+        height: project.canvas.height,
+        music: music(project),
+        missing: missing(project),
+        error: .None,
+        modified_ms: if is_built_in(id) { 0 } else { modified_ms(path_of(id)) },
+    }
+}
+
+priv fn modified_ms(path: str) -> u64 needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) {
+        .Ok(about) => std.num.max(about.modified.ns, 0).to_u64() / 1_000_000
+        .Err(_) => 0
+    }
+}
+
+/// The song the project plays longest, by name; the last one of several as long.
+fn music(project: nz.model.Project) -> Option<str> {
+    let (longest, name): (i64, Option<str>) = (std.i64.MIN, .None)
+    for track in project.tracks {
+        if !nz.model.edit.stays_in_place(track) { continue }
+        for clip in track.clips {
+            if clip.duration_us < longest { continue }
+            longest = clip.duration_us
+            name = if project.clip_asset(clip) is .Some(asset) { .Some(asset.name.clone()) } else { .None }
+        }
+    }
+    name
+}
+
+/// What the look of `project` needs and this computer lacks, one line each.
+pub fn missing(project: nz.model.Project) -> Vec<str> needs { nz.engine.plugin_effects.Judge, nz.mcp.fonts.Installed, nz.text.Type } {
+    let out: Vec<str> = []
+    for font in nz.mcp.fonts.missing(nz.mcp.fonts.families(project)) { out.push("The font $font is not on this computer, so its texts show in Inter.") }
+    for lut in nz.engine.color.missing_luts(project, nz.engine.color.luts_dir()) {
+        out.push("The LUT $lut is not on this computer, so clips show without it. Import its .cube file in Filters.")
+    }
+    let effects: Vec<str> = []
+    for issue in nz.engine.plugin_effects.issues(project) { effects.push(issue.sentence()) }
+    effects.sort()
+    effects.dedup()
+    for effect in effects { out.push(effect.clone()) }
+    out
+}
+
+fn checked_name(name: str) -> str fails { nz.model.Error } {
+    let bare = nz.unicode.trim(name).to_owned()
+    let count = std.text.char_count(bare)
+    for c in bare.chars() { if nz.unicode.char.is_control(c) { count = 0 } }
+    if count == 0 || count > MAX_NAME { fail nz.mcp.failed("INVALID_NAME: the name of a template or a shot is one line of 1 to $MAX_NAME characters") }
+    bare
+}
+
+/// The id of the user's own template called `name`, whatever its case.
+priv fn named(name: str) -> Option<str> needs { Listing } {
+    let asked = nz.unicode.to_lowercase(name)
+    for t in own_templates() { if nz.unicode.to_lowercase(t.name) == asked { return .Some(t.id.clone()) } }
+    .None
+}
+
+priv fn taken(name: str) -> nz.model.Error { nz.mcp.failed("TEMPLATE_EXISTS: there is already a template called “$name”") }
+
+/// Keeps `project` as the template `name` with the clips `empty` as its empty shots, those the plan suggests when none are
+/// given. `replace` puts it in place of the user's template of that name.
+pub fn save(project: nz.model.Project, name: str, empty: Option<Vec<EmptyClip>>, replace: bool) -> TemplateInfo needs { Listing } fails { nz.model.Error } {
+    let called = checked_name(name)?
+    let was = named(called)
+    if !replace && was is .Some(_) { fail taken(called) }
+    let (template, _) = make(project, if empty is .Some(chosen) { chosen.clone() } else { suggested(clips(project)) })?
+    let id = was ?? nz.model.edit.Ids.new_id()
+    write(path_of(id), called, template)?
+    nz.mcp.discard(poster_path(id))
+    info(id)?
+}
+
+/// Adds the template in `file`, which someone else may have made. A name taken gets a number. It is read whole before it joins
+/// the others, so a damaged file says so now.
+pub fn import(file: str) -> TemplateInfo needs { Listing } fails { nz.model.Error } {
+    let (name, project) = read_whole(file)?
+    let names = own_templates().map({ t => nz.unicode.to_lowercase(t.name) })
+    let (free, n) = (name.clone(), 1u64)
+    while names.contains(nz.unicode.to_lowercase(free)) {
+        n += 1
+        free = "$name $n"
+    }
+    let id = nz.model.edit.Ids.new_id()
+    if free == name { nz.mcp.sounds.publish_copy(path_of(id), file)? } else { write(path_of(id), free, project)? }
+    info(id)?
+}
+
+/// Writes the template to `to` for another computer, over a file there, as the user chose the place.
+pub fn export(id: str, to: str) needs { Opening } fails { nz.model.Error } {
+    if is_built_in(id) {
+        let (name, template) = nz.mcp.templates.builtin.template(id)?
+        write(to, name, template)?
+    } else {
+        nz.mcp.sounds.publish_copy(to, path_of(id))?
+    }
+}
+
+pub fn rename(id: str, name: str) -> TemplateInfo needs { Listing } fails { nz.model.Error } {
+    let called = checked_name(name)?
+    if is_built_in(id) { fail nz.mcp.failed("A template made by Nuzky keeps its name") }
+    if named(called) is .Some(other) && other != id { fail taken(called) }
+    let (_, project) = read_whole(path_of(id))?
+    write(path_of(id), called, project)?
+    info(id)?
+}
+
+/// The template's files, for the app to move to the Trash. Projects made from it keep their media.
+pub fn files(id: str) -> Vec<str> needs { std.sys.Fs, nz.sys.Vars } fails { nz.model.Error } {
+    if is_built_in(id) { fail nz.mcp.failed("A template made by Nuzky stays") }
+    let all: Vec<str> = [path_of(id), poster_path(id)]
+    if !nz.mcp.is_file(all[0]) { fail nz.mcp.failed("UNKNOWN_TEMPLATE: this template is not there any more") }
+    all.retain({ path => nz.mcp.is_file(path) })
+    all
+}
+
+/// The template's name and what it puts in place of a timeline, its media ready to play.
+pub fn timeline(id: str) -> (str, nz.model.edit.TemplateTimeline) needs { Opening } fails { nz.model.Error } {
+    if !is_built_in(id) { return timeline_in(path_of(id))? }
+    let (name, project) = nz.mcp.templates.builtin.template(id)?
+    (name, timeline_of(project))
+}
+
+/// As `timeline`, of a template file anywhere.
+pub fn timeline_in(file: str) -> (str, nz.model.edit.TemplateTimeline) needs { Opening } fails { nz.model.Error } {
+    let (name, project) = read_whole(file)?
+    (name, timeline_of(project))
+}
+
+priv fn timeline_of(move project: nz.model.Project) -> nz.model.edit.TemplateTimeline {
+    let nz.model.Project { canvas, assets, tracks, thumbnails, template, caption_look, unlinked, .. } = project
+    nz.model.edit.TemplateTimeline { canvas, assets, tracks, thumbnails, template, caption_look, unlinked }
+}
+
+/// A new project of the template `timeline` gave, named after it, its shots empty.
+pub fn project(name: str, move timeline: nz.model.edit.TemplateTimeline) -> nz.model.Project
+    needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let project = nz.model.Project.new(name)
+    let _ = project.apply(.UseTemplate { timeline })?
+    nz.session.validate(project)?
+    project
+}

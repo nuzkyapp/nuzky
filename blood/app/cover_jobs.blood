@@ -1,0 +1,249 @@
+/// The work of the jobs that pick a cover's frame, mask the person and export it.
+namespace nz.app.cover
+
+/// One frame worth a cover, for the filmstrip of the cover editor.
+@derive(nz.serde.Serde, Eq, Show) pub struct CoverCandidate {
+    pub time_us: i64
+    pub score: f32
+    /// Each 0..1, higher is better: sharpness and exposure, and with a face eyes_open, mouth, facing, smile, framing_9x16
+    /// and framing_16x9.
+    pub parts: nz.serde.Sorted<f32>
+    pub face: bool
+    /// A JPEG data URL of the frame, about 240 pixels on its long side.
+    pub still: str
+}
+
+/// What Pick for me found, as the `output` of its job: candidates best first.
+@derive(nz.serde.Serde, Eq, Show) pub struct CoverPick { pub format: nz.model.ThumbnailFormat, pub candidates: Vec<CoverCandidate> }
+
+/// What finding and masking the person takes.
+pub bundle Finding = { nz.app.vision.Downloading }
+
+/// Whether a job can work on `project`: something is on its timeline and the face and person models can run here.
+pub fn check_project(project: nz.model.Project) needs { nz.vision.Host } fails { nz.model.Error } {
+    if project.duration_us() <= 0 { fail failed("Add a video to the timeline first.") }
+    nz.vision.runtime.require() catch { e => fail e.to_model() }
+}
+
+/// What finding the person is doing, as each cover job shows it.
+priv fn mask_label(phase: nz.vision.mask.Phase) -> str { if phase is .Waiting { "Waiting for another mask" } else { "Finding the person" } }
+
+/// The best frames of the whole timeline for a cover of `format`, best first, each with the small picture `still` makes of its
+/// pixels (about 240 pixels on the long side). With `mattes` the person behind the project's clip backgrounds is found first,
+/// downloading the models it needs, and the pictures show them as the export does; without, a clip whose person is not found yet
+/// shows as recorded, as in the preview. The models of the frames must be installed. Which frame suits a cover depends neither on
+/// how sharp it is, and copies take minutes, nor on what is behind the person.
+pub fn pick(
+    project: nz.model.Project,
+    format: nz.model.ThumbnailFormat,
+    cache: str,
+    mattes: bool,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+    still: (u32, u32, [u8]) -> Result<str, nz.model.Error>,
+) -> CoverPick needs { Finding } fails { nz.model.Error } {
+    let plain = nz.engine.enhance.off(project)
+    if mattes { nz.app.vision.prepare_mattes(plain, cache, cancel, { at, phase => report(at, phase) })? }
+    let found = best_frames(plain, format, cancel, { at, phase => report(at, phase) })?
+    let r = renderer(cache, if mattes { .Fail } else { .Original })?
+    defer nz.engine.render.Renderer.close(move r)
+    let shown = nz.engine.thumbnail.picture(plain)
+    let (w, h) = still_size(project)
+    let candidates: Vec<CoverCandidate> = []
+    for candidate in found {
+        nz.app.jobs.check_cancelled(cancel)?
+        let rgba = still_at(mut r, shown, candidate.time_us, (w, h), cancel)?
+        candidates.push(CoverCandidate {
+            time_us: candidate.time_us,
+            score: candidate.score,
+            parts: candidate.parts.clone(),
+            face: !candidate.faces.is_empty(),
+            still: still(w, h, rgba)?,
+        })
+    }
+    CoverPick { format, candidates }
+}
+
+priv fn best_frames(
+    project: nz.model.Project,
+    format: nz.model.ThumbnailFormat,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+) -> Vec<nz.vision.Candidate> needs { nz.vision.Host } fails { nz.model.Error } {
+    let shape: nz.vision.Format = if format is .Cover9x16 { .Vertical } else { .Wide }
+    let found = cancel.with({ c =>
+        try nz.vision.thumbnail_frames(nz.engine.matte.without_backgrounds(project), nz.analysis.models_dir(), .Some(shape), c, { phase, done =>
+            report(done, .Some(if phase is .Looking { "Looking through the video" } else { "Scoring frames" }))
+        })
+    })
+    match found { .Ok(frames) => frames, .Err(e) => fail e.to_model() }
+}
+
+priv fn still_at(
+    mut r: nz.engine.render.Renderer,
+    shown: nz.model.Project,
+    t_us: i64,
+    size: (u32, u32),
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+) -> Vec<u8> needs { Drawing } fails { nz.model.Error } {
+    let drawn = cancel.with({ c => try nz.engine.render.Renderer.render_until(mut r, shown, t_us, size.0, size.1, .Exact, false, c) })
+    match drawn { .Ok(rgba) => rgba, .Err(e) => fail e.to_model() }
+}
+
+/// About 240 pixels on the long side, in the canvas's shape.
+fn still_size(project: nz.model.Project) -> (u32, u32) {
+    let (w, h) = (std.num.max(project.canvas.width, 1).to_f32(), std.num.max(project.canvas.height, 1).to_f32())
+    let k = 240.0 / std.num.max(w, h)
+    (std.num.max((w * k).round().to_u32(), 16) / 2 * 2, std.num.max((h * k).round().to_u32(), 16) / 2 * 2)
+}
+
+/// What a cover's person is masked in: the timeline's frame at a time, or a project image the cover is made from.
+@derive(Eq, Show) pub enum MaskOf { Frame(i64), Image(str) }
+
+/// Checks that the picture `of` can be masked in `project`, with each of its files there.
+pub fn check_mask(project: nz.model.Project, of: MaskOf) needs { std.sys.Fs } fails { nz.model.Error } {
+    match of {
+        .Image(id) => {
+            let .Some(asset) = project.asset(id) else { fail failed("The cover's image is no longer in the project.") }
+            if is_gone(asset) { fail failed("MEDIA_MISSING: ${asset.name}") }
+        }
+        .Frame(time_us) => {
+            if time_us < 0 || time_us >= project.duration_us() { fail failed("The cover's frame is past the end of the video. Choose its frame again.") }
+            let gone = missing(project, .Some(time_us))
+            if !gone.is_empty() { fail failed("MEDIA_MISSING: ${gone[0]}") }
+        }
+    }
+}
+
+/// What masking found, as the `output` of its job.
+@derive(nz.serde.Serde, Copy, Eq, Show) pub struct MaskFound { pub found: bool, pub person: bool }
+
+/// Masks the person in the picture `of` into the cache, where `Covers.view` finds the mask, once the mask models are installed; for
+/// a frame with `mattes`, once the person behind the project's clip backgrounds is found, downloading the models it needs.
+pub fn mask(
+    project: nz.model.Project,
+    of: MaskOf,
+    cache: str,
+    mattes: bool,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+) -> MaskFound needs { Finding } fails { nz.model.Error } {
+    if of is .Frame(time_us) && mattes {
+        nz.app.vision.prepare_mattes(nz.engine.enhance.around(project, time_us), cache, cancel, { at, phase => report(at, phase) })?
+    }
+    let made = match of {
+        .Image(id) => masked_image(project, id, cache, cancel, { phase => report(0.0, .Some(mask_label(phase))) })?
+        .Frame(time_us) => masked_frame(project, time_us, cache, cancel, { phase => report(0.0, .Some(mask_label(phase))) })?
+    }
+    MaskFound { found: made.subject_box is .Some(_), person: made.person }
+}
+
+priv fn masked_frame(
+    project: nz.model.Project,
+    time_us: i64,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    progress: (nz.vision.mask.Phase) -> (),
+) -> nz.vision.Mask needs { nz.vision.Host } fails { nz.model.Error } {
+    let made = cancel.with({ c => try nz.vision.segment_subject(project, time_us, nz.analysis.models_dir(), cache, c, { phase => progress(phase) }) })
+    match made { .Ok(mask) => mask, .Err(e) => fail e.to_model() }
+}
+
+priv fn masked_image(
+    project: nz.model.Project,
+    id: str,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    progress: (nz.vision.mask.Phase) -> (),
+) -> nz.vision.Mask needs { nz.vision.Host } fails { nz.model.Error } {
+    let r = nz.engine.render.Renderer.new() catch { e => fail e.to_model().context("Starting the cover renderer") }
+    let drawn = move try nz.engine.thumbnail.still(mut r, project, id)
+    nz.engine.render.Renderer.close(move r)
+    let still = match move drawn { .Ok(held) => move held, .Err(e) => fail e.to_model() }
+    let size = (still.shown.width, still.shown.height)
+    let rgba = still.with({ picture => picture.data.clone() })
+    nz.engine.pictures.Held.close(move still)
+    let made = cancel.with({ c => try nz.vision.segment_picture(rgba.clone(), size, nz.analysis.models_dir(), cache, c, { phase => progress(phase) }) })
+    match made { .Ok(mask) => mask, .Err(e) => fail e.to_model() }
+}
+
+/// A cover export checked before its job starts: the project as it is, its cover and the file it goes to.
+@derive(Eq) pub struct CoverExport {
+    pub project: nz.model.Project
+    pub thumbnail: nz.model.Thumbnail
+    pub format: nz.model.ThumbnailFormat
+    pub out: str
+    pub kind: nz.engine.thumbnail.ImageKind
+    pub replace_existing: bool
+}
+
+/// A cover as it was written.
+pub struct WrittenCover {
+    pub rendered: nz.engine.thumbnail.RenderedThumbnail
+    pub bytes: u64
+    /// What it was drawn without, as the finished export says it.
+    pub note: Option<str>
+}
+
+/// Checks the export of the cover of `format` to `out`: a `.png` or `.jpg` file that does not replace an existing one without
+/// `replace_existing`, nor one of the project's files, and every file the cover is drawn from there.
+pub fn CoverExport.prepare(move project: nz.model.Project, format: nz.model.ThumbnailFormat, out: str, replace_existing: bool) -> CoverExport
+    needs { nz.engine.export.Writing, nz.sys.Machine } fails { nz.model.Error } {
+    let .Some(kind) = nz.engine.thumbnail.ImageKind.of(out) else { fail failed("Save the cover as a .png or .jpg file.") }
+    nz.app.export.check_destination(out, replace_existing)?
+    let cover: Option<nz.model.Thumbnail> = if project.thumbnail(format) is .Some(t) { .Some(t.to_owned()) } else { .None }
+    let .Some(thumbnail) = cover else { fail failed("Make the cover first.") }
+    nz.engine.export.check_source_path(project, out) catch { e => fail e.to_model() }
+    let gone = cover_missing(project, thumbnail)
+    if !gone.is_empty() { fail failed("MEDIA_MISSING: ${gone[0]}") }
+    CoverExport { project, thumbnail, format, out: out.clone(), kind, replace_existing }
+}
+
+/// Writes the cover at its full size, downloading the mask models first when it cuts the person out.
+pub fn CoverExport.run(e: CoverExport, cache: str, cancel: std.sync.Shared<std.sync.Atomic<bool>>, report: (f32, Option<str>) -> ()) -> WrittenCover
+    needs { Finding } fails { nz.model.Error } {
+    if e.thumbnail.image is .None {
+        nz.app.vision.prepare_mattes(nz.engine.enhance.around(e.project, e.thumbnail.time_us), cache, cancel, { at, phase => report(at, phase) })?
+    }
+    report(0.0, .Some("Rendering"))
+    let r = renderer(cache, .Fail)?
+    defer nz.engine.render.Renderer.close(move r)
+    r.wait_for_effects()
+    let rendered = e.rendered(mut r, cache, cancel, { at, phase => report(at, phase) })?
+    let bytes = nz.engine.thumbnail.encode(rendered, e.kind) catch { why => fail why.to_model() }
+    if cancel.with({ c => try nz.engine.thumbnail.save(e.out, bytes, e.replace_existing, c) }) is .Err(why) { fail why.clone().to_model() }
+    WrittenCover { rendered, bytes: bytes.len(), note: nz.engine.thumbnail.left_out(e.project, e.thumbnail, r.effects_drawn_without()) }
+}
+
+priv fn CoverExport.rendered(
+    e: CoverExport,
+    mut r: nz.engine.render.Renderer,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+) -> nz.engine.thumbnail.RenderedThumbnail needs { Finding } fails { nz.model.Error } {
+    let frame = match move cancel.with({ c => try nz.engine.thumbnail.thumbnail_frame(mut r, e.project, e.thumbnail, c) }) {
+        .Ok(frame) => move frame
+        .Err(why) => fail why.to_model()
+    }
+    defer nz.engine.pictures.Held.close(move frame)
+    let mask: Option<Vec<u8>> = if e.thumbnail.needs_mask() { .Some(person_in(frame, cache, cancel, { at, phase => report(at, phase) })?) } else { .None }
+    nz.app.jobs.check_cancelled(cancel)?
+    report(0.9, .Some("Rendering"))
+    drawn(mut r, e.project, e.thumbnail, frame, alpha_of(mask), e.format.size().0)?
+}
+
+priv fn person_in(
+    frame: nz.engine.pictures.Held,
+    cache: str,
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>,
+    report: (f32, Option<str>) -> (),
+) -> Vec<u8> needs { Finding } fails { nz.model.Error } {
+    nz.app.vision.download(.Some("mask"), false, cancel, { at, phase => report(at, phase) })?
+    let size = (frame.shown.width, frame.shown.height)
+    let rgba = frame.with({ picture => picture.data.clone() })
+    let made = cancel.with({ c =>
+        try nz.vision.subject_alpha(rgba, size, nz.analysis.models_dir(), cache, c, { phase => report(0.0, .Some(mask_label(phase))) })
+    })
+    match made { .Ok((alpha, _)) => alpha, .Err(e) => fail e.to_model() }
+}

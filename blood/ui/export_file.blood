@@ -1,0 +1,204 @@
+/// The file an export writes, in the Export dialog: its name, typed without its extension, the folder it goes to and what is
+/// already there. The videos, the sound alone, the recap and the cover share it.
+namespace nz.ui.export_file
+
+/// What was found at a path; None for nothing there.
+struct Found { path: str, at: Option<nz.app.api.Destination> }
+
+/// The project and the side of the dialog the form was last filled for; `restored`: with the file of an export before.
+@derive(Eq) struct Filled { project: str, side: str, restored: bool }
+
+pub struct State {
+    typed: Option<str> = .None
+    pub folder: Option<str> = .None
+    found: Option<Found> = .None
+    /// The path whose file may be replaced.
+    replace_for: Option<str> = .None
+    filled: Option<Filled> = .None
+    /// The name until someone types one, and the extension.
+    usual: str = ""
+    ext: str = ""
+    /// The path last looked at, or about to be.
+    watched: str = ""
+}
+
+pub enum Msg {
+    Type { text: str }
+    /// Change…
+    Choose
+    Chosen
+    Replace { on: bool }
+    /// The name stopped changing for a moment.
+    Look { path: str }
+    Recheck { path: str }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.ExportFile(m)) }
+
+pub const REPLACE_FIRST: str = "Rename the file or allow replacing"
+priv const REST_MS: u64 = 200
+
+/// The file the form is for: `usual` names it, `restore` is the file an export asked for, which the form shows again so that
+/// Retry writes it again, over one already there when `agreed`. The form keeps that file while the export starts again, until
+/// another `side` of the dialog or another project is another file. Call it after every change while the form shows.
+pub fn hold(mut e: nz.ui.Editor, side: str, usual: str, ext: str, restore: Option<str>, agreed: bool) {
+    e.screens.export_file.usual = usual.clone()
+    e.screens.export_file.ext = ext.clone()
+    let now = Filled { project: if e.snap is .Some(s) { s.path.clone() } else { "" }, side: side.clone(), restored: restore is .Some(_) }
+    let keeps = if e.screens.export_file.filled is .Some(before) { if now.restored { before == now && e.screens.export_file.replace_for == (if agreed { restore.clone() } else { .None }) } else { before.project == now.project && (!before.restored || before.side == now.side) } } else { false }
+    if !keeps {
+        let same = e.screens.export_file.filled == .Some(Filled { ..now.clone() })
+        e.screens.export_file.filled = .Some(now)
+        e.screens.export_file.replace_for = if agreed { restore.clone() } else { .None }
+        if !same {
+            e.screens.export_file.typed = if restore is .Some(p) { .Some(nz.ui.export_folder.stem(p)) } else { .None }
+            e.screens.export_file.folder = if restore is .Some(p) { .Some(nz.ui.export_folder.folder_of(p)) } else { nz.ui.export_folder.start(e) }
+        }
+    }
+    watch(mut e)
+}
+
+/// The form closed: the next one starts anew.
+pub fn let_go(mut e: nz.ui.Editor) { e.screens.export_file = State {} }
+
+priv fn watch(mut e: nz.ui.Editor) {
+    let now = path(e) ?? ""
+    if now == e.screens.export_file.watched { return }
+    e.screens.export_file.watched = now.clone()
+    if now != "" { e.cmds.after(REST_MS, me(.Look { path: now })) }
+}
+
+/// `name` without the extension typed after it, as the field shows the extension itself.
+priv fn bare(name: str, ext: str) -> str {
+    let text: str = "${std.text.trim(name)}"
+    if text.len() > ext.len() && std.text.lower(text).ends_with(".$ext") { "${std.text.trim("${text[0..text.len() - ext.len() - 1]}")}" } else { text }
+}
+
+pub fn stem(e: nz.ui.Editor) -> str { e.screens.export_file.typed.clone() ?? e.screens.export_file.usual }
+
+/// Why `name` cannot name a file. Only a name, never a path: the folder is chosen apart.
+pub fn name_problem(name: str) -> Option<str> {
+    let text = std.text.trim(name)
+    let dots = true
+    for c in text.chars() {
+        let code: u32 = c
+        if code < 32 || code == 47 || code == 92 || code == 58 || code == 42 || code == 63 || code == 34 || code == 60 || code == 62 || code == 124 { return .Some("A file name cannot hold / \\ : * ? \" < > |") }
+        if code != 46 { dots = false }
+    }
+    if dots { .Some("Type a name for the file.") } else { .None }
+}
+
+/// What is wrong with the name or the folder.
+pub fn problem(e: nz.ui.Editor) -> Option<str> {
+    let named = name_problem(bare(stem(e), e.screens.export_file.ext))
+    if named is .Some(_) { return named }
+    if e.screens.export_file.folder is .None { .Some("Choose a folder to save it in.") } else { .None }
+}
+
+/// The file it writes: only the folder, the name and the extension, so a typed name never leaves the folder.
+pub fn path(e: nz.ui.Editor) -> Option<str> {
+    let s: view State = e.screens.export_file
+    if problem(e) is .Some(_) { return .None }
+    let .Some(folder) = s.folder else { return .None }
+    let to = folder.clone()
+    let apart = if folder.contains("\\") && !folder.contains("/") { "\\" } else { "/" }
+    while to.ends_with("/") || to.ends_with("\\") { to = "${to[0..to.len() - 1]}" }
+    .Some("$to$apart${bare(stem(e), s.ext)}.${s.ext}")
+}
+
+/// What is already there under the name.
+pub fn existing(e: nz.ui.Editor) -> Option<nz.app.api.Destination> { let p = path(e)?; if e.screens.export_file.found is .Some(f) { if f.path == p { return f.at } }; .None }
+
+/// Whether the file there may be replaced.
+pub fn replaces(e: nz.ui.Editor) -> bool { path(e) is .Some(p) && e.screens.export_file.replace_for == .Some(p.clone()) }
+
+/// Why nothing can be written to the file now: a wrong name, no folder, or a file in the way.
+pub fn blocked(e: nz.ui.Editor) -> Option<str> { let p = problem(e); if p is .Some(_) { p } else if existing(e) is .Some(_) && !replaces(e) { .Some(REPLACE_FIRST) } else { .None } }
+
+/// The export found a file in the way after all.
+pub fn recheck(mut e: nz.ui.Editor, path: str) {
+    e.screens.export_file.found = .Some(Found { path: path.clone(), at: .Some(nz.app.api.Destination { bytes: 0, modified_ms: .None }) })
+    e.ask_app(.ExportDestination { path: path.clone() }, me(.Recheck { path: path.clone() }))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Type { text } => { e.screens.export_file.typed = .Some(text); watch(mut e) }
+        .Choose => e.ask_app(.PickFolder { title: .Some("Save exports to"), folder: e.screens.export_file.folder.clone() }, me(.Chosen))
+        .Replace { on } => e.screens.export_file.replace_for = if on { path(e) } else { .None }
+        .Look { path: asked } => if path(e) == .Some(asked.clone()) { e.ask_app(.ExportDestination { path: asked.clone() }, me(.Look { path: asked })) }
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Chosen => match move answer {
+            .PickFiles(picked) => if picked.len() > 0 { nz.ui.export_folder.remember(mut e, picked[0]); e.screens.export_file.folder = .Some(picked[0].clone()); watch(mut e) }
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+        .Look { path } => e.screens.export_file.found = .Some(Found { path, at: if answer is .ExportDestination(at) { at } else { .None } })
+        .Recheck { path } => if answer is .ExportDestination(.Some(at)) { if e.screens.export_file.found is .Some(f) { if f.path == path { e.screens.export_file.found = .Some(Found { path, at: .Some(at) }) } } }
+        _ => ()
+    }
+}
+
+/// A row of a form in the Export dialog: its label in a column of its own, `top` under the row before.
+@inline
+pub fn row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, top: f32, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    u.row("$key-row", w: .Fill, gap: 16.0, align: .Center, pad: nz.ui.kit.Edges { top }) { mut u =>
+        u.row("$key-label", w: .Px(96.0)) { mut u => u.label(label, size: 12.0, weight: .Medium, ink: nz.ui.kit.MUTED) }
+        u.col("$key-in", w: .Fill) { mut u => body(mut u) }
+    }
+}
+
+/// The same under its label, for what belongs to the row over it.
+@inline
+pub fn under(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, top: f32, body: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    u.row("$key-row", w: .Fill, pad: nz.ui.kit.Edges { left: 112.0, top }) { mut u => u.col("$key-in", w: .Fill) { mut u => body(mut u) } }
+}
+
+pub const GAP: f32 = 14.0
+
+/// The File name and Save to rows, and the notice when the file is already there. `enter` is what Enter in the name does; the
+/// notice stays away while several files go out, each under a name of its own.
+pub fn rows(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, enter: nz.ui.Msg, alone: bool) {
+    let s: view State = e.screens.export_file
+    let folder: Option<str> = s.folder.clone()
+    let named: Option<str> = if folder is .Some(_) { problem(e) } else { .None }
+    let there: Option<nz.app.api.Destination> = if alone { existing(e) } else { .None }
+    row(mut u, "file-name", "File name", 0.0) { mut u =>
+        let alarm: Option<nz.ui.kit.Ink> = if named is .Some(_) { .Some(nz.ui.kit.DANGER) } else if there is .Some(_) && !replaces(e) { .Some(nz.ui.kit.WARN) } else { .None }
+        u.field("export-file-name", "File name", stem(e), nz.ui.kit.FieldLook { weight: .Medium, whole: true, alarm, after: ".${s.ext}" }, [nz.ui.kit.on_key<nz.ui.Msg>(.Enter, enter.clone())]) { t => me(.Type { text: t.clone() }) }
+    }
+    if named is .Some(why) { under(mut u, "name-problem", GAP - 6.0) { mut u => u.label(why, size: 12.0, ink: nz.ui.kit.DANGER, fit: .Wrap) } }
+    row(mut u, "save-to", "Save to", GAP) { mut u =>
+        u.row("folder", w: .Fill, gap: 16.0, align: .Center) { mut u =>
+            u.row("folder-shown", w: .Fill, h: .Px(32.0), radius: 8.0, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(11.0, 0.0), fill: nz.ui.kit.white(0.05), line: nz.ui.kit.white(0.08)) { mut u =>
+                u.icon(nz.ui.icons.FOLDER, size: 15.0, ink: nz.ui.kit.MUTED)
+                if folder is .Some(to) {
+                    let (name, where_) = nz.ui.export_folder.label(e, to)
+                    u.label(name, weight: .Medium, max_w: 200.0)
+                    u.label(where_, size: 12.0, weight: .Medium, ink: nz.ui.kit.MUTED, mono: true, fit: .Cut)
+                } else { u.label("No folder chosen", weight: .Medium, ink: nz.ui.kit.MUTED) }
+            }
+            if folder is .Some(to) { u.tip(to) }
+            u.button("change-folder", "Change…", me(.Choose), look: .Plain, line: .Some(nz.ui.kit.white(0.08)))
+        }
+    }
+    if there is .Some(at) {
+        let place = if folder is .Some(to) { nz.ui.export_folder.label(e, to).0 } else { "" }
+        u.col("exists-at", w: .Fill, pad: nz.ui.kit.Edges { top: GAP }) { mut u =>
+            u.notice("exists", "${bare(stem(e), s.ext)}.${s.ext} is already in $place. Rename it, or allow replacing.") { mut u => u.checkbox("replace-existing", "Replace the existing file${about(e, at)}", replaces(e), me(.Replace { on: !replaces(e) }), weight: .Medium) }
+        }
+    }
+}
+
+/// " (saved 3 Oct, 12 MB)".
+priv fn about(e: nz.ui.Editor, at: nz.app.api.Destination) -> str {
+    let out: Vec<str> = []
+    if at.modified_ms is .Some(ms) { if ms > 0 { let d = e.zone.local(ms.to_i64()).date; out.push("saved ${d.day.to_u64()} ${nz.ui.time.month_name(d.month)}") } }
+    if at.bytes > 0 { out.push(nz.ui.export_options.format_bytes(at.bytes.to_f64())) }
+    if out.is_empty() { "" } else { " (${std.text.join(out, ", ")})" }
+}

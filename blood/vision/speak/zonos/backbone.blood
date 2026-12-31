@@ -1,0 +1,431 @@
+/// The language model of ZONOS3 Mini: from a voice and a text to ten streams of sound codes, one frame of 1/15 s after
+/// another. Eleven layers, each a memory of what came before (a gated delta net, in two layers attention) and a feed-forward
+/// part, in all but the first two of 64 experts. Every part reads a mix of all results before it.
+namespace nz.vision.speak.zonos.backbone
+
+priv const WIDTH: u64 = 1024
+priv const LAYERS: u64 = 11
+const STREAMS: u64 = 10
+/// The sound codes, then the one that ends the speech and the one of a stream that has not started.
+const CODES: u64 = 4096
+const VOCABULARY: u64 = 4098
+const END: u64 = 4096
+const NO_CODE: u64 = 4097
+/// The text column of a row that holds no text.
+priv const NO_TEXT: u64 = 8196
+/// How loud, wide and fast the speech is; each has a last row for not saying.
+priv const CONDITIONS: [u64; 3] = [10, 10, 30]
+
+/// The gated delta nets: heads, their width, and the frames their convolution looks back.
+priv const MEMORIES: u64 = 4
+priv const MEMORY: u64 = 128
+priv const INNER: u64 = 512
+priv const BACK: u64 = 3
+/// The attention layers: heads, their width, and how many share keys and values.
+priv const HEADS: u64 = 16
+priv const HEAD: u64 = 32
+priv const SHARED: u64 = 4
+
+priv const EXPERTS: u64 = 64
+priv const LATENT: u64 = 256
+priv const EXPERT: u64 = 1536
+
+priv const EPS: f32 = 0.000_01
+priv const SOFT_CAP: f32 = 15.0
+
+/// The attention head that looks at the word being said: of the four the model's authors name for Czech
+/// (web/laci/zonos3_mini_heads_cs.json) the one that is at the right word most often.
+priv const READING_LAYER: u64 = 7
+priv const READING: u64 = 12
+
+/// The model takes thousands of small steps one after another; with more cores they wait for each other longer than they
+/// work.
+priv const CORES: u64 = 3
+
+linear struct Backbone {
+    priv file: nz.vision.speak.zonos.weights.Gguf
+    priv cores: u64
+    priv codes: Vec<nz.vision.speak.zonos.weights.Weights>
+    priv text: nz.vision.speak.zonos.weights.Weights
+    priv voice: nz.vision.speak.zonos.weights.Weights
+    priv voice_bias: Vec<f32>
+    priv conditions: Vec<nz.vision.speak.zonos.weights.Weights>
+    /// One query for every part and one for the output, over the results so far.
+    priv queries: Vec<f32>
+    priv layers: Vec<Layer>
+    priv norm: Vec<f32>
+    priv output: nz.vision.speak.zonos.weights.Weights
+    /// How fast each pair of a query turns with its place.
+    priv turns: Vec<f32>
+}
+
+priv struct Layer { norm: Vec<f32>, mixer: Mixer, out: nz.vision.speak.zonos.weights.Weights, forward_norm: Vec<f32>, forward: Forward }
+
+priv enum Mixer {
+    Memory { into: nz.vision.speak.zonos.weights.Weights, look_back: Vec<f32>, norm: Vec<f32>, decay: Vec<f32>, bias: Vec<f32> }
+    Attention {
+        q: nz.vision.speak.zonos.weights.Weights
+        k: nz.vision.speak.zonos.weights.Weights
+        v: nz.vision.speak.zonos.weights.Weights
+        gate: nz.vision.speak.zonos.weights.Weights
+        scale: Vec<f32>
+    }
+}
+
+priv enum Forward {
+    Dense { up: nz.vision.speak.zonos.weights.Weights, gate: nz.vision.speak.zonos.weights.Weights, down: nz.vision.speak.zonos.weights.Weights }
+    Experts {
+        norm: Vec<f32>
+        router: nz.vision.speak.zonos.weights.Weights
+        bias: Vec<f32>
+        into: nz.vision.speak.zonos.weights.Weights
+        up: nz.vision.speak.zonos.weights.Weights
+        gate: nz.vision.speak.zonos.weights.Weights
+        down: nz.vision.speak.zonos.weights.Weights
+        out: nz.vision.speak.zonos.weights.Weights
+    }
+}
+
+/// What a layer remembers of the frames before: a delta net its `window` and `state`, attention the keys and values of every
+/// group of heads, frames after another.
+priv struct Past { window: Vec<f32> = [], state: Vec<f32> = [], keys: Vec<f32> = [], values: Vec<f32> = [] }
+
+struct State { priv past: Vec<Past>, priv rows: u64 }
+
+/// A row of input.
+enum Row {
+    /// The 192 numbers of a voice.
+    Voice(Vec<f32>)
+    /// The condition of this number, not said.
+    Condition(u64)
+    Text(u64)
+    /// A code of every stream.
+    Sound([u64; 10])
+}
+
+/// The model in `file`, which it keeps.
+fn Backbone.load(move file: nz.vision.speak.zonos.weights.Gguf) -> Backbone needs { nz.vision.Host } fails { nz.engine.Error } {
+    errdefer nz.vision.speak.zonos.weights.Gguf.close(move file)
+    let layers: Vec<Layer> = []
+    for i in 0..LAYERS { layers.push(layer_of(file, i)?) }
+    let codes: Vec<nz.vision.speak.zonos.weights.Weights> = []
+    for i in 0..STREAMS { codes.push(file.weights("audio_embd.$i.weight")?) }
+    let conditions: Vec<nz.vision.speak.zonos.weights.Weights> = []
+    for i in 0..CONDITIONS.len() { conditions.push(file.weights("cond_embd.$i.weight")?) }
+    let text = file.weights("text_embd.weight")?
+    let voice = file.weights("speaker_proj.weight")?
+    let voice_bias = file.values("speaker_proj.bias")?
+    let queries = file.values("attnres_q.weight")?
+    let norm = file.values("output_norm.weight")?
+    let output = file.expanded("output.weight")?
+    let cores = std.num.min(nz.sys.Machine.threads(), CORES)
+    Backbone { file: move file, cores, codes, text, voice, voice_bias, conditions, queries, layers, norm, output, turns: turns(HEAD) }
+}
+
+fn Backbone.close(move b: Backbone) {
+    let Backbone { file, .. } = move b
+    nz.vision.speak.zonos.weights.Gguf.close(move file)
+}
+
+priv fn layer_of(file: nz.vision.speak.zonos.weights.Gguf, i: u64) -> Layer needs { std.tasks.Tasks, nz.vision.native.Maths } fails { nz.engine.Error } {
+    let mixer: Mixer = if i == 3 || i == READING_LAYER {
+        .Attention {
+            q: file.weights("blk.$i.attn_q.weight")?, k: file.weights("blk.$i.attn_k.weight")?, v: file.weights("blk.$i.attn_v.weight")?,
+            gate: file.weights("blk.$i.attn_gate.weight")?, scale: file.values("blk.$i.attn_temp")?,
+        }
+    } else {
+        let decay = file.values("blk.$i.gdn_A_log")?
+        for x in mut decay { x = nz.vision.native.Maths.exp(x) }
+        .Memory {
+            into: file.weights("blk.$i.gdn_in.weight")?, look_back: file.values("blk.$i.gdn_conv.weight")?, norm: file.values("blk.$i.gdn_norm.weight")?, decay,
+            bias: file.values("blk.$i.gdn_dt_bias")?,
+        }
+    }
+    let forward: Forward = if i == 0 {
+        .Dense { up: file.expanded("blk.$i.ffn_up.weight")?, gate: file.expanded("blk.$i.ffn_gate.weight")?, down: file.expanded("blk.$i.ffn_down.weight")? }
+    } else {
+        .Experts {
+            norm: file.values("blk.$i.router_norm.weight")?, router: file.expanded("blk.$i.router.weight")?, bias: file.values("blk.$i.router_bias")?,
+            into: file.expanded("blk.$i.ffn_latent_down.weight")?, up: file.weights("blk.$i.ffn_up_exps.weight")?, gate: file.weights("blk.$i.ffn_gate_exps.weight")?,
+            down: file.weights("blk.$i.ffn_down_exps.weight")?, out: file.expanded("blk.$i.ffn_latent_up.weight")?,
+        }
+    }
+    Layer { norm: file.values("blk.$i.attn_norm.weight")?, mixer, out: file.weights("blk.$i.attn_output.weight")?, forward_norm: file.values("blk.$i.ffn_norm.weight")?, forward }
+}
+
+fn Backbone.start(b: Backbone) -> State {
+    let past: Vec<Past> = []
+    for layer in b.layers {
+        past.push(if layer.mixer is .Memory { .. } {
+            Past { window: std.Vec.filled<f32>(BACK * 3 * INNER, 0.0), state: std.Vec.filled<f32>(MEMORIES * MEMORY * MEMORY, 0.0) }
+        } else { Past {} })
+    }
+    State { past, rows: 0 }
+}
+
+/// All results of a row so far, and what every query makes of each.
+priv struct Results { all: Vec<Vec<f32>>, scores: Vec<Vec<f32>> }
+
+/// The mix of all results so far that query `part` asks for, after `x` joins them.
+priv fn Results.mix(mut r: Results, queries: [f32], move x: Vec<f32>, part: u64) -> Vec<f32> needs { nz.vision.native.Maths } {
+    let normal = x.clone()
+    rms_norm(mut normal.view_of_mut(), EPS)
+    r.scores.push([nz.vision.speak.zonos.weights.dot(queries[i * WIDTH..(i + 1) * WIDTH], normal) for i in 0..queries.len() / WIDTH])
+    r.all.push(move x)
+    let shares: Vec<f32> = [scores[part] for scores in r.scores]
+    softmax(mut shares.view_of_mut())
+    let mixed = std.Vec.filled<f32>(WIDTH, 0.0)
+    for i in 0..shares.len() { nz.vision.speak.zonos.weights.add_scaled(mut mixed.view_of_mut(), r.all[i], shares[i]) }
+    mixed
+}
+
+/// Takes in one row and answers what the model makes of it, for `next`. `reading` gets how much the row looks at each of the
+/// rows from `first` on, as many as it has room for.
+fn Backbone.step(b: Backbone, mut state: State, row: Row, first: u64, mut reading: [f32]) -> Vec<f32> needs { nz.vision.Host } {
+    let x = b.embed(row)
+    rms_norm(mut x.view_of_mut(), EPS)
+    let results = Results { all: [], scores: [] }
+    let none: Vec<f32> = []
+    for i in 0..b.layers.len() {
+        let layer: view Layer = b.layers[i]
+        let input = results.mix(b.queries, move x, 2 * i)
+        weighted_norm(mut input.view_of_mut(), layer.norm, EPS)
+        let mixed = if layer.mixer is .Attention { .. } {
+            if i == READING_LAYER {
+                b.attend(layer, input, mut state.past[i], state.rows, first, mut reading)
+            } else {
+                b.attend(layer, input, mut state.past[i], state.rows, 0, mut none.view_of_mut())
+            }
+        } else { b.remember(layer, input, mut state.past[i]) }
+        input = results.mix(b.queries, layer.out.product(b.file.bytes(), mixed, b.cores), 2 * i + 1)
+        weighted_norm(mut input.view_of_mut(), layer.forward_norm, EPS)
+        x = b.forward(layer.forward, input)
+    }
+    state.rows += 1
+    results.mix(b.queries, move x, 2 * LAYERS)
+}
+
+/// How likely each code comes next in every stream, `VOCABULARY` values a stream.
+fn Backbone.next(b: Backbone, move x: Vec<f32>) -> Vec<f32> needs { nz.vision.Host } {
+    weighted_norm(mut x.view_of_mut(), b.norm, EPS)
+    let scores = b.output.product(b.file.bytes(), x, b.cores)
+    for s in mut scores { s = nz.vision.native.Maths.tanh(s / SOFT_CAP) * SOFT_CAP }
+    scores
+}
+
+priv fn Backbone.embed(b: Backbone, row: Row) -> Vec<f32> needs { nz.vision.Host } {
+    let file = b.file.bytes()
+    let x = std.Vec.filled<f32>(WIDTH, 0.0)
+    let (codes, text) = match row {
+        .Voice(voice) => {
+            b.voice.times(file, 0, voice, 1, mut x.view_of_mut())
+            for i in 0..WIDTH { x[i] += b.voice_bias[i] }
+            return x
+        }
+        .Condition(number) => {
+            b.conditions[number].read(file, CONDITIONS[number], mut x.view_of_mut())
+            return x
+        }
+        .Sound(codes) => (codes, NO_TEXT)
+        .Text(text) => ([NO_CODE, NO_CODE, NO_CODE, NO_CODE, NO_CODE, NO_CODE, NO_CODE, NO_CODE, NO_CODE, NO_CODE], text)
+    }
+    let one = std.Vec.filled<f32>(WIDTH, 0.0)
+    for s in 0..STREAMS {
+        b.codes[s].read(file, codes[s], mut one.view_of_mut())
+        nz.vision.speak.zonos.weights.add_scaled(mut x.view_of_mut(), one, 1.0)
+    }
+    b.text.read(file, text, mut one.view_of_mut())
+    nz.vision.speak.zonos.weights.add_scaled(mut x.view_of_mut(), one, 1.0)
+    x
+}
+
+/// A step of a layer with a delta net.
+priv fn Backbone.remember(b: Backbone, layer: Layer, x: [f32], mut past: Past) -> Vec<f32> needs { nz.vision.Host } {
+    let .Memory { into, look_back, norm, decay, bias } = layer.mixer else { return [] }
+    let read = into.product(b.file.bytes(), x, b.cores)
+    past.window.append_copy(read.slice(0, 3 * INNER))
+    let seen = std.Vec.filled<f32>(3 * INNER, 0.0)
+    for channel in 0..3 * INNER {
+        let sum: f32 = 0.0
+        for t in 0..=BACK { sum += look_back[channel * (BACK + 1) + t] * past.window[t * 3 * INNER + channel] }
+        seen[channel] = silu(sum)
+    }
+    past.window.drop_front(3 * INNER)
+    let out = std.Vec.filled<f32>(INNER, 0.0)
+    for head in 0..MEMORIES {
+        let at = head * MEMORY
+        unit(mut seen.slice_mut(at, at + MEMORY))
+        unit(mut seen.slice_mut(INNER + at, INNER + at + MEMORY))
+        let (fade, learn) = (read[4 * INNER + head], read[4 * INNER + MEMORIES + head])
+        let keep = nz.vision.native.Maths.exp(-softplus(fade + bias[head]) * decay[head])
+        let known = seen.view_of()
+        recall(
+            mut past.state.slice_mut(at * MEMORY, (at + MEMORY) * MEMORY), known[at..at + MEMORY], known[INNER + at..INNER + at + MEMORY],
+            known[2 * INNER + at..2 * INNER + at + MEMORY], keep, sigmoid(learn), mut out.slice_mut(at, at + MEMORY),
+        )
+        weighted_norm(mut out.slice_mut(at, at + MEMORY), norm, EPS)
+        for i in at..at + MEMORY { out[i] *= silu(read[3 * INNER + i]) }
+    }
+    out
+}
+
+/// A step of a layer with attention, the row `row`.
+priv fn Backbone.attend(b: Backbone, layer: Layer, x: [f32], mut past: Past, row: u64, first: u64, mut reading: [f32]) -> Vec<f32> needs { nz.vision.Host } {
+    let .Attention { q, k, v, gate, scale } = layer.mixer else { return [] }
+    let file = b.file.bytes()
+    let (q, k) = (q.product(file, x, b.cores), k.product(file, x, b.cores))
+    for head in 0..q.len() / HEAD {
+        let own = head * HEAD
+        rms_norm(mut q.slice_mut(own, own + HEAD), 0.000_001)
+        for i in own..own + HEAD { q[i] *= scale[head] }
+        turn(mut q.slice_mut(own, own + HEAD), row, b.turns)
+    }
+    for group in 0..k.len() / HEAD {
+        rms_norm(mut k.slice_mut(group * HEAD, (group + 1) * HEAD), 0.000_001)
+        turn(mut k.slice_mut(group * HEAD, (group + 1) * HEAD), row, b.turns)
+    }
+    past.keys.append_copy(k)
+    past.values.append_copy(v.product(file, x, b.cores))
+    if !reading.is_empty() {
+        let seen = sees(q, past.keys, READING, first)
+        seen.truncate(reading.len())
+        softmax(mut seen.view_of_mut())
+        for i in 0..reading.len() { reading[i] = seen[i] }
+    }
+    let open = gate.product(file, x, b.cores)
+    let step = HEAD * HEADS / SHARED
+    let out = std.Vec.filled<f32>(HEADS * HEAD, 0.0)
+    for head in 0..HEADS {
+        let seen = sees(q, past.keys, head, 0)
+        softmax(mut seen.view_of_mut())
+        let own = head * HEAD
+        for i in 0..seen.len() {
+            let at = i * step + head / SHARED * HEAD
+            nz.vision.speak.zonos.weights.add_scaled(mut out.slice_mut(own, own + HEAD), past.values.view_of()[at..at + HEAD], seen[i])
+        }
+        let by = sigmoid(open[head])
+        for i in own..own + HEAD { out[i] *= by }
+    }
+    out
+}
+
+/// How well the query of `head` fits the key of every row from `first` on.
+priv fn sees(q: [f32], keys: [f32], head: u64, first: u64) -> Vec<f32> {
+    let step = HEAD * HEADS / SHARED
+    let root = HEAD.to_f32().sqrt()
+    let seen: Vec<f32> = []
+    let at = first * step + head / SHARED * HEAD
+    while at < keys.len() {
+        seen.push(nz.vision.speak.zonos.weights.dot(q[head * HEAD..(head + 1) * HEAD], keys[at..at + HEAD]) / root)
+        at += step
+    }
+    seen
+}
+
+priv fn Backbone.forward(b: Backbone, forward: Forward, x: [f32]) -> Vec<f32> needs { nz.vision.Host } {
+    let file = b.file.bytes()
+    match forward {
+        .Dense { up, gate, down } => {
+            let y = up.product(file, x, b.cores)
+            let open = gate.product(file, x, b.cores)
+            for i in 0..y.len() { y[i] *= silu(open[i]) }
+            down.product(file, y, b.cores)
+        }
+        .Experts { norm, router, bias, into, up, gate, down, out } => {
+            let normal = x.to_vec()
+            weighted_norm(mut normal.view_of_mut(), norm, EPS)
+            let scores = router.product(file, normal, b.cores)
+            // The two experts are chosen with a balance for how often each is used, but weighed without it.
+            let (best, second): (u64, u64) = (0, EXPERTS)
+            for i in 1..EXPERTS {
+                if scores[i] - bias[i] > scores[best] - bias[best] {
+                    second = best
+                    best = i
+                } else if second == EXPERTS || scores[i] - bias[i] > scores[second] - bias[second] {
+                    second = i
+                }
+            }
+            let shares: Vec<f32> = [scores[best], scores[second]]
+            softmax(mut shares.view_of_mut())
+            let latent = into.product(file, x, b.cores)
+            let sum = std.Vec.filled<f32>(LATENT, 0.0)
+            for i in 0..2u64 {
+                let expert = if i == 0 { best } else { second }
+                let (y, open, said) = (std.Vec.filled<f32>(EXPERT, 0.0), std.Vec.filled<f32>(EXPERT, 0.0), std.Vec.filled<f32>(LATENT, 0.0))
+                up.times(file, expert * EXPERT, latent, b.cores, mut y.view_of_mut())
+                gate.times(file, expert * EXPERT, latent, b.cores, mut open.view_of_mut())
+                for k in 0..EXPERT { y[k] *= silu(open[k]) }
+                down.times(file, expert * LATENT, y, b.cores, mut said.view_of_mut())
+                nz.vision.speak.zonos.weights.add_scaled(mut sum.view_of_mut(), said, shares[i])
+            }
+            out.product(file, sum, b.cores)
+        }
+    }
+}
+
+/// One step of a delta net: the memory fades, learns that `k` means `v` as far as it did not know it, and says what `q`
+/// means.
+priv fn recall(mut state: [f32], q: [f32], k: [f32], v: [f32], keep: f32, learn: f32, mut out: [f32]) {
+    let root = MEMORY.to_f32().sqrt()
+    for i in 0..MEMORY {
+        let (from_, to) = (i * MEMORY, (i + 1) * MEMORY)
+        scale(mut state[from_..to], keep)
+        let missing = (v[i] - nz.vision.speak.zonos.weights.dot(state[from_..to], k)) * learn
+        nz.vision.speak.zonos.weights.add_scaled(mut state[from_..to], k, missing)
+        out[i] = nz.vision.speak.zonos.weights.dot(state[from_..to], q) / root
+    }
+}
+
+/// How fast each pair of `width` values turns with its place, for `turn`.
+fn turns(width: u64) -> Vec<f32> needs { nz.vision.native.Maths } {
+    [nz.vision.native.Maths.pow(10_000.0, -2.0 * i.to_f32() / width.to_f32()) for i in 0..width / 2]
+}
+
+/// Turns pairs of `x` by angles that grow with its place (rotary position embedding).
+fn turn(mut x: [f32], place: u64, turns: [f32]) needs { nz.vision.native.Maths } {
+    let both: [f32; 2] = [0.0, 0.0]
+    for i in 0..turns.len() {
+        nz.vision.native.Maths.sin_cos(place.to_f32() * turns[i], mut both)
+        let (sin, cos) = (both[0], both[1])
+        let (a, b) = (x[2 * i], x[2 * i + 1])
+        x[2 * i] = a * cos - b * sin
+        x[2 * i + 1] = a * sin + b * cos
+    }
+}
+
+priv fn scale(mut x: [f32], by: f32) {
+    let k = std.simd.f32x4.splat(by)
+    let i: u64 = 0
+    while i + 4 <= x.len() {
+        std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(x, i) * k, mut x, i)
+        i += 4
+    }
+    while i < x.len() {
+        x[i] *= by
+        i += 1
+    }
+}
+
+priv fn rms_norm(mut x: [f32], eps: f32) { scale(mut x, 1.0 / (nz.vision.speak.zonos.weights.dot(x, x) / x.len().to_f32() + eps).sqrt()) }
+
+priv fn weighted_norm(mut x: [f32], weight: [f32], eps: f32) {
+    rms_norm(mut x, eps)
+    for i in 0..std.num.min(x.len(), weight.len()) { x[i] *= weight[i] }
+}
+
+priv fn unit(mut x: [f32]) { scale(mut x, 1.0 / (nz.vision.speak.zonos.weights.dot(x, x) + 0.000_001).sqrt()) }
+
+fn softmax(mut x: [f32]) needs { nz.vision.native.Maths } {
+    let most = std.f32.NEG_INFINITY
+    for v in x { if v > most { most = v } }
+    let sum: f32 = 0.0
+    for i in 0..x.len() {
+        x[i] = nz.vision.native.Maths.exp(x[i] - most)
+        sum += x[i]
+    }
+    for i in 0..x.len() { x[i] /= sum }
+}
+
+priv fn sigmoid(x: f32) -> f32 needs { nz.vision.native.Maths } { 1.0 / (1.0 + nz.vision.native.Maths.exp(-x)) }
+priv fn silu(x: f32) -> f32 needs { nz.vision.native.Maths } { x * sigmoid(x) }
+priv fn softplus(x: f32) -> f32 needs { nz.vision.native.Maths } { std.f32.max(x, 0.0) + nz.vision.native.Maths.ln_1p(nz.vision.native.Maths.exp(-x.abs())) }

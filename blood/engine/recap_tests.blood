@@ -1,0 +1,46 @@
+namespace nz.engine.recap
+
+priv fn lasting(seconds: i64) -> nz.model.Project {
+    let p = nz.model.Project.new("p")
+    p.tracks[0].clips.push(nz.model.Clip.new("c", 0, seconds * 1_000_000, .Text(.{ text: "x", style: style(10.0, FG, false, 0.0), transform: std.Default.default(), words: [] })))
+    p
+}
+
+priv fn cut(from_: f64, to: f64) -> RecapCut { RecapCut { start_us: (from_ * 1e6).to_i64(), end_us: (to * 1e6).to_i64(), words: 1, retakes: 0 } }
+
+test "each cut stays on screen and the race still fits and never plays slower than recorded" {
+    let long = Recap { before: lasting(600), after: lasting(300), cuts: [cut(i.to_f64() * 10.0 + 2.0, i.to_f64() * 10.0 + 7.0) for i in 0..60u64] }
+    let short = Recap { before: lasting(20), after: lasting(15), cuts: [cut(2.0, 4.0), cut(10.0, 12.5), cut(12.6, 13.0)] }
+    let most = Recap { before: lasting(30), after: lasting(3), cuts: [cut(0.5, 14.0), cut(15.0, 29.5)] }
+    // Cuts a few pixels of the bar apart go as one piece with one chip.
+    let merged = race_of(short)
+    assert merged.pieces.len() == 2
+    assert merged.pieces[1].start_us == 10_000_000 && merged.pieces[1].end_us == 13_000_000 && merged.pieces[1].cuts == 2
+    let all: Vec<Recap> = [long, short, most]
+    for recap in all {
+        let race = race_of(recap)
+        assert duration_us(recap, true) <= 14_000_000
+        // The bar shrinks by what the cuts removed, not by the kept footage between cuts that go as one.
+        let (removed, shrunk): (i64, i64) = (0, 0)
+        for c in recap.cuts { removed += c.end_us - c.start_us }
+        for piece in race.pieces { shrunk += piece.removed_us }
+        assert shrunk == removed
+        std.test.assert_msg(race.kept_us >= race.kept_screen_us, "kept footage plays at least as fast as recorded")
+        let budget = race.length / 2 / race.pieces.len().to_i64()
+        for i in 0..race.pieces.len() {
+            let (piece, shown) = (race.pieces[i], race.shown[i])
+            std.test.assert_msg(shown.1 - shown.0 >= std.num.min(std.num.min(length(piece), CUT_SCREEN_US), budget) - 1, "$piece")
+            assert shown.1 - shown.0 <= length(piece)
+            // The recording runs on without a jump into and out of each piece.
+            assert (race_at(race, shown.0).0 - piece.start_us).abs() < 2_000
+            assert (race_at(race, shown.1).0 - piece.end_us).abs() < 2_000
+        }
+        let (t, last): (i64, i64) = (0, 0)
+        while t < race.length {
+            let at = race_at(race, t).0
+            assert at >= last
+            last = at
+            t += 33_333
+        }
+    }
+}

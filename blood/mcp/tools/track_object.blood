@@ -1,0 +1,141 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct TrackObject {
+    pub words: str
+    pub clip_id: Option<str>
+    pub asset_id: Option<str>
+    pub range_us: Option<Pair<i64>>
+    pub every_us: Option<i64>
+}
+
+namespace nz.mcp.tools.track_object
+
+const ABOUT: str = "Follow a thing named in words through one file's picture, such as \"dog\", \"red car\" or \"the man's face\" (English, a few words), with Nuzky's scene model on this computer. clip_id follows it through the part of the file the clip plays; asset_id a file of the project; range_us the file's own microseconds. It looks every every_us (default 500000, wider so there are at most 60 looks; 100000-10000000, at most 120 looks), finds the region the words name and asks the model what that region shows. Runs as a job (phases waiting_for_user, downloading_scene_model, looking; about a second a look): the result or the job to wait for with job action wait. Result: words, asset_id, clip_id, every_us, size [width, height] of the upright picture in pixels, found (share of looks where it matches), seen_as (what the model calls it where it matches) and track, a row [t_us, timeline_us, box, the rest] a look: box [x, y, w, h] is the region's left, top, width and height as fractions of the upright picture; the rest is there only for matches: false with seen, when the model names it as something else, as it finds a region even for what the picture lacks, and others, how many other regions the words named. Never trust matches: false; a synonym in seen (\"puppy\" for \"dog\") may still be it. Model errors as for describe_clip. Only reads."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "asset_id": {
+   "description": "Instead of clip_id: a file of get_state assets.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "clip_id": {
+   "description": "A video or image clip of the timeline.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "every_us": {
+   "description": "Microseconds between looks, 100000 to 10000000; by default 500000, or wider so a range takes at most 60.",
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "range_us": {
+   "description": "Half-open range in the file's own microseconds; the part the clip shows by default.",
+   "items": {
+    "type": "integer"
+   },
+   "maxItems": 2,
+   "minItems": 2,
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "words": {
+   "description": "What to follow in a few English words, such as \"dog\", \"red car\" or \"the man's face\".",
+   "type": "string"
+  }
+ },
+ "required": [
+  "words"
+ ],
+ "type": "object"
+}"##
+
+/// What the job follows.
+struct Work { part: nz.mcp.inputs.Part, times: Vec<i64>, words: str, every: i64 }
+
+fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.vision_models.ensure(at, nz.vision.models.scene(), .Scene)?
+    let seen = nz.vision.scene.track(w.part.asset, w.times, w.words, nz.analysis.models_dir(), cancel, { done => at.progress.set("looking", .Some(done)) }) catch {
+        why => fail why.to_model()
+    }
+    let found = 0u64
+    for look in seen { if look.matches { found += 1 } }
+    let share = found.to_f64() / std.num.max(seen.len(), 1).to_f64()
+    let result = w.part.describe()
+    nz.mcp.json.set(mut result, "words", nz.mcp.json.text(w.words))
+    nz.mcp.json.set(mut result, "every_us", nz.mcp.json.int(w.every))
+    nz.mcp.json.set(mut result, "size", .List([nz.mcp.json.count(w.part.asset.width.to_u64()), nz.mcp.json.count(w.part.asset.height.to_u64())]))
+    nz.mcp.json.set(mut result, "found", .Float(std.f64.round(share * 100.0) / 100.0))
+    let (seen_as, track) = rows(w.part, seen)
+    nz.mcp.json.set(mut result, "seen_as", nz.mcp.json.texts(seen_as))
+    nz.mcp.json.set(mut result, "track", .List(track))
+    result
+}
+
+/// Rows `[t_us, timeline_us, box]`, with what is not as asked last: a look that shows something else, or other regions. The first
+/// are the names of what the looks that match show.
+priv fn rows(part: nz.mcp.inputs.Part, seen: Vec<nz.vision.scene.Seen>) -> (Vec<str>, Vec<nz.serde.Value>) {
+    let (names, rows): (Vec<str>, Vec<nz.serde.Value>) = ([], [])
+    for look in seen {
+        let row: Vec<nz.serde.Value> = [nz.mcp.json.int(look.t_us), part.timeline(look.t_us), nz.mcp.json.of(look.at)]
+        let other = nz.serde.Value.new_object()
+        if !look.matches {
+            nz.mcp.json.set(mut other, "matches", nz.mcp.json.flag(false))
+            nz.mcp.json.set(mut other, "seen", nz.mcp.json.text(look.seen))
+        } else if !names.contains(look.seen) {
+            names.push(look.seen.clone())
+        }
+        if look.others > 0 { nz.mcp.json.set(mut other, "others", nz.mcp.json.count(look.others)) }
+        if !look.matches || look.others > 0 { row.push(other) }
+        rows.push(.List(row))
+    }
+    (names, rows)
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.TrackObject, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let words = nz.mcp.json.in_one_line(args.words)
+    if words.is_empty() { fail nz.mcp.failed("INVALID_ARGUMENTS: words names what to follow") }
+    if std.text.char_count(words) > nz.vision.florence.MAX_WORDS {
+        fail nz.mcp.failed("INVALID_ARGUMENTS: name what to follow in at most ${nz.vision.florence.MAX_WORDS} characters")
+    }
+    let part = b.picture_part(state.project, args.clip_id, args.asset_id, args.range_us)?
+    let (start, end) = part.range
+    if args.every_us is .Some(every) && (every < 100_000 || every > 10_000_000) { fail nz.mcp.failed("INVALID_ARGUMENTS: every_us must be 100000..=10000000") }
+    let every = args.every_us ?? std.num.max(500_000, (end - start + 59) / 60)
+    let times: Vec<i64> = []
+    if part.is_image() || end - start <= 1 { times.push(start) } else {
+        let t = start + std.num.min(every / 2, (end - start) / 2)
+        while t < end {
+            times.push(t)
+            t += every
+        }
+    }
+    if times.len() > 120 {
+        fail nz.mcp.failed("INVALID_ARGUMENTS: that is ${times.len()} looks, at most 120; give a larger every_us or a shorter range_us")
+    }
+    b.check_models(nz.vision.models.scene(), .Scene)?
+    let job = b.start_work(state, "track", .Track(Work { part, times, words, every }))?
+    b.answer_job(job, mut turn)?
+}
+
+namespace nz.mcp
+
+/// A video or image clip or file whose picture the scene model can look at.
+fn Backend.picture_part(b: Backend, project: nz.model.Project, clip_id: Option<str>, asset_id: Option<str>, range: Option<nz.mcp.params.Pair<i64>>)
+    -> nz.mcp.inputs.Part needs { std.sys.Fs } fails { nz.model.Error } {
+    let part = nz.mcp.inputs.part(b.media_project(project), clip_id, asset_id, range)?
+    if part.asset.kind is .Audio { fail failed("NO_PICTURE: ${part.asset.name} is a sound file; it has no picture") }
+    part
+}

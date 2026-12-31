@@ -1,0 +1,45 @@
+namespace nz.vision.speak.letters
+
+/// A long sentence is said in parts, and one that parted a date would say its day and month as two numbers.
+test "a date and an abbreviation stay in their sentence" {
+    let start = "Zveme vás na velké setkání všech, kdo s námi letos natáčeli krátká videa, které se koná ve čtvrtek"
+    for rest in ["24. 12. 2026 v Praze.", "s panem Ing. Dvořákem.", "ve firmě s. r. o. Alfa."] {
+        let text = "$start $rest"
+        std.test.assert_msg(nz.vision.speak.words.pieces(text, "cs", .{ fill: 90, longest: 280 }).len() == 1, text)
+    }
+}
+
+/// Each written word with the spoken ones that are its own.
+priv fn said(l: Letters, text: str) -> str needs { nz.foreign.Native, std.test.Asserts } fails { nz.engine.Error } {
+    let read = l.read(text)?
+    let spoken: Vec<str> = [read.text[word.start..word.end].clone() for word in words(read.text)]
+    assert read.places().len() == spoken.len()
+    let pairs: Vec<str> = []
+    for i in 0..read.written.len() { pairs.push("${read.written[i]}=${std.text.join(spoken.slice(read.words[i].start, read.words[i].end), " ")}") }
+    std.text.join(pairs, "|")
+}
+
+/// Captions show 24. 12. 2026 while the voice says it, so each written word must know which spoken ones are its own.
+test "numbers, dates and abbreviations are said in words and shown as written" {
+    provide { nz.foreign.Native } {
+        let czech = Letters.new("cs")
+        defer Letters.close(move czech)
+        std.test.assert_eq("date", said(czech, "Sraz je 24. 12. 2026 v 18:30 za 199 Kč – atd.")?,
+            "Sraz=Sraz|je=je|24.=dvacátého čtvrtého|12.=prosince|2026=dva tisíce dvacet šest|v=v|18:30=osmnáct třicet|za=za|199=sto devadesát devět|Kč=korun|–=|atd.=a tak dále.")
+        std.test.assert_eq("price", said(czech, "V ČR to stojí 1 299 Kč, tj. 90 s 2x denně.")?,
+            "V=V|ČR=čé er|to=to|stojí=stojí|1=tisíc|299=dvě stě devadesát devět|Kč,=korun,|tj.=to jest|90=devadesát|s=s|2x=dvakrát|denně.=denně.")
+        std.test.assert_eq("two prices", said(czech, "Stojí to 1 299 Kč, ale se slevou jen 899 Kč.")?,
+            "Stojí=Stojí|to=to|1=tisíc|299=dvě stě devadesát devět|Kč,=korun,|ale=ale|se=se|slevou=slevou|jen=jen|899=osm set devadesát devět|Kč.=korun.")
+        for (text, spoken) in [
+            ("Firma s.r.o. v ul. Dlouhá", "Firma es er ó v ulici Dlouhá."),
+            ("Počkejte 5 min. a vemte min. 3 lidi.", "Počkejte pět minut a vemte minimálně tři lidi."),
+            ("Tel. najdete na https://nuzky.cz 🎉", "Telefon najdete na nuzky tečka cz."),
+            ("Mám iPhone 17 Pro Max. Má skvělý displej.", "Mám iPhone sedmnáct Pro Max. Má skvělý displej."),
+            ("Max. 5 lidí (5 min. od metra), za pár min.", "Maximálně pět lidí (pět minut od metra), za pár minut."),
+            ("Trvá to 90 s.", "Trvá to devadesát sekund."),
+            ("Přišel ve 3 s kamarádem.", "Přišel ve tři s kamarádem."),
+        ] {
+            std.test.assert_eq(text, czech.read(text)?.text, spoken)
+        }
+    }
+}

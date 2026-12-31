@@ -1,0 +1,160 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct AddYoutubeVideo {
+    pub run_id: str
+    pub link: str
+    pub start_us: Option<i64>
+    pub end_us: Option<i64>
+    pub at_us: Option<i64>
+    pub rights_confirmed: Option<bool>
+    pub request_id: Option<str>
+}
+
+namespace nz.mcp.tools.add_youtube_video
+
+const ABOUT: str = "Add the video from a YouTube link the user gave to the project's media, as ONE edit of your run. Requires run_id. Optional start_us and end_us select a part in the video's own time: pass both or neither for the whole video. If the user described a moment without times, ask for its start and end first. Downloads the whole video once through yt-dlp (can take minutes for long videos), then keeps the chosen part plus up to 3 s hidden around it that dragging clip edges can reveal. Stop ends the download with the run. Optional at_us also places a clip at that timeline time, initially showing only the part. Returns asset_id, asset_duration_us (the saved file's duration), part (startUs/endUs inside that file, or null for the whole video), clip_id/track_id/start_us (null without a clip), and duration_us (the clip's duration when placed, otherwise the asset's). Optional request_id: reuse it with the same link, part and placement after a save failure to finish without adding it twice. Before the first YouTube video or song, RIGHTS_UNCONFIRMED: tell the user they are responsible for the rights to the video and for following YouTube's terms, ask with suggest_options, and only after they agree call again with rights_confirmed true; Nuzky remembers it. INVALID_LINK or PLAYLIST: supply one video link; INVALID_ARGUMENTS: fix the part or placement; YTDLP_MISSING or YTDLP_OUTDATED: ask the user to install or update yt-dlp through Nuzky's sound library. SOUND_UNAVAILABLE means private, removed, too large or unplayable video; OFFLINE, RATE_LIMITED or SOURCE_REFUSED mean try again later; YTDLP_FAILED or SOURCE_FAILED mean yt-dlp could not complete the request; CANCELLED means the run stopped; REQUEST_CONFLICT means request_id was reused with different arguments."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "at_us": {
+   "description": "When set, also place a clip at this timeline time.",
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "end_us": {
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "link": {
+   "description": "The YouTube link the user gave.",
+   "type": "string"
+  },
+  "request_id": {
+   "description": "Reuse with the same link, part and placement after a failed save to avoid adding it twice.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "rights_confirmed": {
+   "description": "true only after the user agreed that the rights to the video are theirs to check.",
+   "type": [
+    "boolean",
+    "null"
+   ]
+  },
+  "run_id": {
+   "type": "string"
+  },
+  "start_us": {
+   "description": "The part in the video's own microseconds. Set both start_us and end_us, or neither for the whole video.",
+   "type": [
+    "integer",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "run_id",
+  "link"
+ ],
+ "type": "object"
+}"##
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.AddYoutubeVideo, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    if args.at_us is .Some(at) && at < 0 { fail nz.mcp.failed("INVALID_ARGUMENTS: at_us must not be negative") }
+    let part: Option<nz.model.Part> = match (args.start_us, args.end_us) {
+        (.Some(start_us), .Some(end_us)) => .Some(nz.model.Part { start_us, end_us })
+        (.None, .None) => .None
+        _ => fail nz.mcp.failed("INVALID_ARGUMENTS: pass both start_us and end_us, or neither")
+    }
+    if args.rights_confirmed == .Some(true) { nz.mcp.sounds.confirm_youtube_rights()? }
+    let request_id = args.request_id.clone() ?? nz.model.edit.Ids.new_id()
+    let asked = nz.serde.Value.List([nz.mcp.json.text(args.link), nz.mcp.json.of(args.start_us), nz.mcp.json.of(args.end_us), nz.mcp.json.of(args.at_us)])
+    let known = b.prepared("add_youtube_video", args.run_id, request_id, asked, "other video arguments")?
+    let prepared = if known is .Some(known) { known.clone() } else {
+        let asset = download(b, args.run_id, args.link, part)?
+        let asset_id = asset.id.clone()
+        let edits: Vec<nz.model.edit.EditCmd> = [.AddAssets { assets: [asset] }]
+        if args.at_us is .Some(at) { edits.push(.AddClip { asset_id: asset_id.clone(), start_us: .Some(at), track_id: .None }) }
+        let made = nz.mcp.Prepared { tool: "add_youtube_video", run_id: args.run_id.clone(), request_id, asked, asset_id, edits, expect: state.unchanged() }
+        b.keep_prepared(made)
+        made
+    }
+    let result = b.apply_prepared_call(prepared)?
+    let project = b.host.session.state()?.project
+    let .Some(asset) = project.asset(prepared.asset_id) else { fail nz.mcp.failed("Added video is missing") }
+    let clip = nz.mcp.added(result, prepared.asset_id)
+    let answer = nz.mcp.placed(result, clip)
+    nz.mcp.json.set(mut answer, "asset_id", nz.mcp.json.text(prepared.asset_id))
+    nz.mcp.json.set(mut answer, "asset_duration_us", nz.mcp.json.int(asset.duration_us))
+    nz.mcp.json.set(mut answer, "part", nz.mcp.json.of(asset.part))
+    if clip is .None { nz.mcp.json.set(mut answer, "duration_us", nz.mcp.json.int(asset.duration_us)) }
+    answer
+}
+
+/// The lookup and the download on a thread of their own.
+priv struct Getting {
+    link: str
+    part: Option<nz.model.Part>
+    cache: str
+    stop: std.sync.Shared<std.sync.Atomic<bool>>
+    memory: nz.mcp.Memory
+}
+
+priv fn get(move g: Getting) -> Result<nz.model.Asset, nz.model.Error> needs { nz.sys.Host, std.Log, nz.model.edit.Ids, nz.ff.Ff } {
+    let Getting { link, part, cache, stop, memory } = move g
+    let got = provide { nz.mcp.Kept.Over(move memory) } { stop.with({ s => try asset_of(link, part, cache, s) }) }
+    std.sync.Shared.release_atomic(move stop)
+    got
+}
+
+priv fn asset_of(link: str, part: Option<nz.model.Part>, cache: str, stop: std.sync.Atomic<bool>) -> nz.model.Asset
+    needs { nz.mcp.youtube.Running, nz.ff.Ff } fails { nz.model.Error } {
+    let video = nz.mcp.videos.link(link, stop)?
+    // Stopped while looking up: nothing more to download.
+    if stop.load(.Relaxed) { fail nz.mcp.sounds.stopped_download() }
+    nz.mcp.videos.asset(video, part, cache, stop, { _ => })?
+}
+
+priv fn download(b: nz.mcp.Backend, run_id: str, link: str, part: Option<nz.model.Part>) -> nz.model.Asset needs { nz.mcp.Host } fails { nz.model.Error } {
+    let stop = std.sync.Shared.new_atomic(false)
+    defer std.sync.Shared.release_atomic(move stop)
+    let getting = Getting { link: link.clone(), part, cache: b.host.cache_dir.clone(), stop: stop.share(), memory: nz.mcp.Kept.memory() }
+    let thread = match move std.sys.Thread.spawn(move getting, .{ name: .Some("youtube-video-download") }, { move g => get(move g) }) {
+        .Ok(thread) => move thread
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            let Getting { stop: held, memory, .. } = move arg
+            std.sync.Shared.release_atomic(move held)
+            nz.mcp.Memory.release(move memory)
+            fail nz.mcp.io(error)
+        }
+    }
+    let lost: Option<nz.model.Error> = .None
+    let looks = 0u64
+    while !std.sys.Thread.is_finished(thread) {
+        std.sys.Clock.sleep(std.time.millis(20))
+        looks += 1
+        if looks % 5 != 0 || lost.is_some() { continue }
+        if b.is_stopped(run_id) {
+            lost = .Some(nz.mcp.sounds.stopped_download())
+        } else if (try b.host.session.touch_run(.None, { run => run == run_id })) is .Err(why) {
+            // A long download is work of the run, not idleness that ends it.
+            lost = .Some(why.clone())
+        }
+        if lost.is_some() { stop.with({ s => s.store(true, .Relaxed) }) }
+    }
+    let got = std.sys.Thread.join(move thread)
+    if lost is .Some(why) { fail why.clone() }
+    got?
+}

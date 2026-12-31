@@ -1,0 +1,509 @@
+/// Moving and trimming clips, dragging their sound fades, scrubbing the ruler, and clicking or drawing a box in empty lane
+/// space. All follow the pointer from the press until it is let go; Esc takes everything back.
+namespace nz.ui.timeline
+
+/// How near the line between two tracks the pointer drops a clip on a new track there.
+priv const GAP_PX: f32 = 6.0
+/// How far the pointer goes before a press is a drag.
+priv const DRAG_PX: f32 = 3.0
+/// How near the pointer has to come to a cut to bring up its "+".
+const NEAR_PX: f64 = 12.0
+/// The room a cut's marker needs on both sides.
+const MARKER_ROOM: f64 = 32.0
+const FADE_HANDLE: f64 = 16.0
+const WAVE_TOP: f32 = 18.0
+
+@derive(Copy, Eq, Show) enum Mode { Move, TrimL, TrimR, FadeIn, FadeOut }
+
+fn Mode.fades(m: Mode) -> bool { m is .FadeIn | .FadeOut }
+fn Mode.side(m: Mode) -> nz.ui.project.Side { if m is .TrimL { .Left } else { .Right } }
+
+/// Clips on their way.
+struct Drag {
+    mode: Mode
+    moving: nz.ui.moves.Moving
+    /// The clip as it was when the press began.
+    clip: nz.model.Clip
+    limits: nz.ui.moves.TrimLimits
+    /// It began on the marker of a cut, whose click it stays until the pointer moves.
+    at_cut: Option<str>
+    x: f32
+    y: f32
+    /// The lanes' scroll when the press began, so the timeline scrolling under a drag moves it with the pointer.
+    scroll: f64
+    most_left: f64
+    moved: bool = false
+    toggle: bool
+    /// Over the empty lane above the main track, which takes a video clip onto a new track right above it.
+    on_lane: bool = false
+    snap_us: Option<i64> = .None
+    candidates: Vec<i64>
+    /// Of a fade: the sound fade at that end when it started, and the longest it may get.
+    fade_us: i64
+    max_fade_us: i64
+    /// While the AI edits, pressing a clip only selects it.
+    locked: bool
+    /// The start and length the preview shows for a trimmed edge.
+    shown: Option<(i64, i64)> = .None
+    playhead_us: i64 = 0
+    epoch: str
+}
+
+/// The box a drag over empty lane space draws, in the pixels of what scrolls.
+@derive(Copy, Eq, Show) struct Boxed { x: f64, y: f64, w: f64, h: f64 }
+
+struct Selecting {
+    x: f32
+    y: f32
+    /// The same corner in what scrolls, so the box stays on the clips when the timeline scrolls.
+    from: (f64, f64)
+    add: bool
+    before: Vec<str>
+    cut: Option<str>
+    box: Option<Boxed> = .None
+}
+
+/// What is under the pointer in the lanes.
+@derive(Eq, Show) enum Under {
+    Nothing
+    /// A clip and which part of it, by its track and its place there.
+    Clip { id: str, mode: Mode, locked: bool }
+    /// The marker of the cut before this clip, and whether the pointer is on its left half.
+    Cut { id: str, left: bool }
+    Keyframe { clip_id: str, at_us: i64 }
+}
+
+fn min_us(p: nz.model.Project) -> i64 { std.f64.ceil(US / p.canvas.fps.to_f64()).to_i64() }
+
+/// Where the drag has its clip now.
+fn drag_result(d: Drag, min: i64) -> nz.ui.moves.Trimmed {
+    if d.mode is .Move { return nz.ui.moves.Trimmed { start_us: std.num.max(0, d.clip.start_us + d.moving.dx_us), duration_us: d.clip.duration_us, source_in_us: .None } }
+    nz.ui.moves.trim_result(d.clip, d.limits, d.mode.side(), d.moving.dx_us, min)
+}
+
+/// The fade a fade drag sets: the fade-in handle lengthens it to the right, the fade-out handle to the left.
+fn drag_fade(d: Drag) -> i64 {
+    let us = d.fade_us + (if d.mode is .FadeIn { d.moving.dx_us } else { -d.moving.dx_us })
+    let step = nz.ui.project.FADE_STEP_US
+    std.num.max(0, std.num.min(d.max_fade_us, whole(us.to_f64() / step.to_f64()) * step))
+}
+
+/// The track whose lower edge the pointer is at, so that a clip dropped there goes on a new track right below it. Not beside
+/// a track the dragged clips have to themselves, where they would stay on the same layer.
+priv fn above_gap(p: nz.model.Project, l: Places, y: f32, d: Drag) -> Option<str> {
+    let visual: Vec<(u64, f32, f32)> = []
+    for r in l.rows { if r.lane is .Track { index } { if !(p.tracks[index].kind is .Audio) { visual.push((index, l.y(r), l.y(r) + r.h)) } } }
+    let own = 0u64
+    let alone = true
+    for i in 0..p.tracks.len() { if p.tracks[i].id == d.moving.track_id { own = i } }
+    for c in p.tracks[own].clips {
+        let along = if own_alone(d) { c.id == d.clip.id } else { nz.ui.project.has(d.moving.block, c.id) }
+        if !along { alone = false }
+    }
+    if visual.is_empty() { return .None }
+    for i in 0..visual.len() - 1 {
+        let (upper, lower) = (visual[i], visual[i + 1])
+        if y < upper.2 - GAP_PX || y > lower.1 + GAP_PX { continue }
+        return if alone && (upper.0 == own || lower.0 == own) { .None } else { .Some(p.tracks[upper.0].id.clone()) }
+    }
+    .None
+}
+
+priv fn own_alone(d: Drag) -> bool { d.moving.track_id == nz.model.edit.MAIN_TRACK || d.moving.block.is_empty() }
+
+/// The drag after the pointer moved to `x`, `y`; whether it counts as one yet.
+priv fn step(mut d: Drag, p: nz.model.Project, l: Places, snapping: bool, x: f32, y: f32) -> bool {
+    if !d.moved && std.f32.hypot(x - d.x, y - d.y) <= DRAG_PX { return false }
+    d.moved = true
+    let dx = whole(((x - d.x).to_f64() + l.left - d.scroll) / l.zoom * US)
+    if d.mode.fades() { d.moving.dx_us = dx; return true }
+    let target: nz.ui.moves.Onto = .Same
+    d.on_lane = false
+    if d.mode is .Move {
+        let kind = kind_of(p, d.moving.track_id) ?? nz.model.TrackKind.Video
+        let (first, last): (Option<f32>, f32) = (.None, 0.0)
+        let hit: Option<u64> = .None
+        for r in l.rows {
+            if r.lane is .Track { index } {
+                let at = l.y(r)
+                if y >= at && y <= at + r.h && hit is .None { hit = .Some(index) }
+                first = .Some(smaller(first ?? at, at))
+                last = larger(last, at + r.h)
+            }
+            if r.lane is .Overlay && kind is .Video { let at = l.y(r); d.on_lane = y >= at && y <= at + r.h }
+        }
+        let above: Option<str> = if kind is .Audio { .None } else { above_gap(p, l, y, d) }
+        if d.on_lane {
+            target = .New
+            for r in l.rows { if r.lane is .Overlay { break }; if r.lane is .Track { index } { target = .Below { id: p.tracks[index].id.clone() } } }
+        } else if above is .Some(id) { target = .Below { id } }
+        else if hit is .Some(index) {
+            let t: view nz.model.Track = p.tracks[index]
+            if t.kind == kind && t.id != d.moving.track_id && !t.locked && !(!d.moving.block.is_empty() && t.id == nz.model.edit.MAIN_TRACK) { target = .Track { id: t.id.clone() } }
+        } else if first is .Some(top) {
+            if !(kind is .Audio) && y < top || kind is .Audio && y > last { target = .New }
+        }
+    }
+    let on_main = d.moving.track_id == nz.model.edit.MAIN_TRACK
+    let several = !d.moving.block.is_empty()
+    let lifted = several && !(target is .Same)
+    d.snap_us = .None
+    let near = l.snap_us()
+    if snapping {
+        if d.mode is .Move {
+            let (from, length): (i64, i64) = if !several || !lifted && !on_main { (d.clip.start_us, d.clip.duration_us) }
+                else if lifted { (if p.clip(d.moving.block[0]) is .Some(c) { c.start_us } else { d.clip.start_us }, nz.ui.moves.block_span(p, d.moving.block)) }
+                else { (nz.ui.moves.block_lead(p, d.moving.block, d.clip.id), nz.ui.moves.block_length(p, d.moving.block)) }
+            let s = from + dx
+            let a = nz.ui.moves.snap(s, d.candidates, near)
+            let b = nz.ui.moves.snap(s + length, d.candidates, near)
+            let da = if a is .Some(v) { (v - s).abs() } else { std.i64.MAX }
+            let db = if b is .Some(v) { (v - s - length).abs() } else { std.i64.MAX }
+            if a is .Some(v) && da <= db { dx = v - from; d.snap_us = a }
+            else if b is .Some(v) { dx = v - length - from; d.snap_us = b }
+        } else {
+            let edge = if d.mode is .TrimL { d.clip.start_us + dx } else { d.clip.end_us() + dx }
+            if nz.ui.moves.snap(edge, d.candidates, near) is .Some(v) { dx += v - edge; d.snap_us = .Some(v) }
+        }
+    }
+    if !d.moving.group.is_empty() || several {
+        let floor: i64 = 0
+        if several && !lifted && on_main { floor = -nz.ui.moves.block_lead(p, d.moving.block, d.clip.id) } else {
+            let first = if several { if p.clip(d.moving.block[0]) is .Some(c) { c.start_us } else { d.clip.start_us } } else { d.clip.start_us }
+            for id in d.moving.group { if p.clip(id) is .Some(c) { first = std.num.min(first, c.start_us) } }
+            floor = -first
+        }
+        if dx < floor { dx = floor; d.snap_us = .None }
+    }
+    d.moving.dx_us = dx
+    d.moving.target = move target
+    true
+}
+
+/// A press on a clip begins a drag of it, of the selected clips when it is one of several, or of one of its edges or fades.
+fn begin_drag(mut e: nz.ui.Editor, l: Places, clip_id: str, mode: Mode, at_cut: Option<str>, x: f32, y: f32, add: bool) {
+    let made: Option<Drag> = .None
+    if e.project() is .Some(p) { if nz.ui.project.find(p, clip_id) is .Some(f) {
+        let grouped = mode is .Move && e.selection.len() > 1 && nz.ui.project.has(e.selection, clip_id)
+        let (group, block): (Vec<str>, Vec<str>) = ([], [])
+        if grouped {
+            for t in p.tracks { if t.id != nz.model.edit.MAIN_TRACK && t.id != f.track.id { for c in t.clips { if nz.ui.project.has(e.selection, c.id) { group.push(c.id.clone()) } } } }
+            let own: Vec<(i64, str)> = []
+            for c in f.track.clips { if nz.ui.project.has(e.selection, c.id) { own.push((c.start_us, c.id.clone())) } }
+            own.sort_by { (a: (i64, str), b: (i64, str)) -> Ordering => a.0.cmp(b.0) }
+            for (_, id) in own { block.push(id.clone()) }
+        }
+        let candidates: Vec<i64> = [0, e.time_us]
+        let captions = f.track.is_captions()
+        for t in p.tracks {
+            if !captions && t.is_captions() { continue }
+            for c in t.clips {
+                if c.id == clip_id || nz.ui.project.has(group, c.id) || nz.ui.project.has(block, c.id) { continue }
+                candidates.push(c.start_us)
+                candidates.push(c.end_us())
+            }
+        }
+        let fade: i64 = 0
+        if f.clip.content is .Media(m) { fade = if mode is .FadeIn { m.fade_in_us } else { m.fade_out_us } }
+        made = .Some(Drag {
+            mode, moving: nz.ui.moves.Moving { clip_id: clip_id.clone(), track_id: f.track.id.clone(), dx_us: 0, group: move group, block: move block }
+            clip: f.clip.to_owned(), limits: nz.ui.moves.trim_limits(p, f.track, f.clip), at_cut: at_cut.clone(), x, y, scroll: l.left, most_left: most_left(l), toggle: add, candidates: move candidates
+            fade_us: fade, max_fade_us: nz.ui.project.max_fade_us(f.clip.duration_us), locked: e.ai_run is .Some(_), epoch: e.epoch() ?? ""
+        })
+    } }
+    e.screens.timeline.drag = move made
+}
+
+/// The pointer is at `x`, `y`: the drag, the box or the playhead follows it.
+fn follow(mut e: nz.ui.Editor, x: f32, y: f32) {
+    e.screens.timeline.pointer = Point { x, y }
+    if e.screens.timeline.scrubbing { scrub_to(mut e, x); return }
+    if e.screens.timeline.selecting is .Some(_) { box_to(mut e, x, y); return }
+    let .Some(d) = std.mem.take(mut e.screens.timeline.drag) else { return }
+    let moved = false
+    if !d.locked { if e.project() is .Some(p) { moved = step(mut d, p, places(e, p), e.screens.timeline.snapping, x, y) } }
+    if moved { show_edge(mut e, mut d) }
+    e.screens.timeline.drag = .Some(move d)
+}
+
+/// A trim shows its edge's frame in the preview, with the playhead on it; the playhead goes back when it ends.
+priv fn show_edge(mut e: nz.ui.Editor, mut d: Drag) {
+    if !(d.mode is .TrimL | .TrimR) || e.playing || e.ai_run is .Some(_) || e.epoch() != .Some(d.epoch.clone()) { return }
+    let (cmd, at): (Option<nz.model.edit.EditCmd>, i64) = (.None, 0)
+    if e.project() is .Some(p) {
+        let r = drag_result(d, min_us(p))
+        if d.shown == .Some((r.start_us, r.duration_us)) { return }
+        if d.shown is .None { d.playhead_us = e.time_us }
+        d.shown = .Some((r.start_us, r.duration_us))
+        cmd = .Some(nz.ui.moves.trim_edit(d.clip, r))
+        at = nz.ui.moves.trim_edge(d.clip, d.limits, d.mode.side(), d.moving.track_id == nz.model.edit.MAIN_TRACK, r, p.canvas.fps)
+    }
+    if move cmd is .Some(c) {
+        e.show_edit([move c])
+        e.close_item()
+        e.ask(.Seek { t_us: at })
+    }
+}
+
+/// Whether anything follows the pointer.
+fn State.follows(s: State) -> bool { s.drag is .Some(_) || s.selecting is .Some(_) || s.scrubbing || s.bar is .Some(_) }
+
+/// Scrolls the lanes on while the pointer is within 24 px of their edges, faster nearer the edge; whether they moved.
+fn edge_scroll(mut e: nz.ui.Editor) -> bool {
+    let s: view State = e.screens.timeline
+    let (vertical, limit): (bool, Option<f64>) = if s.drag is .Some(d) { if !d.moved || d.mode.fades() || d.locked { return false }; (d.mode is .Move, .Some(d.most_left)) } else if s.selecting is .Some(b) { if b.box is .None { return false }; (true, .None) } else { return false }
+    let (x, y) = (s.pointer.x, s.pointer.y)
+    let (was, left, top) = ((0.0f64, 0.0f64), 0.0f64, 0.0f64)
+    if e.project() is .Some(p) {
+        let l = places(e, p)
+        let dx = speed(l.w - x) - speed(x - HEADER_W)
+        was = (l.left, l.top)
+        left = l.left + dx
+        if limit is .Some(end) { if dx > 0.0 { left = most(l.left, least(left, end)) } }
+        left = most(0.0, least(left, most_left(l)))
+        top = if vertical { most(0.0, least(l.top + speed(l.h - y) - speed(y - l.lanes_top), (l.lanes_top + l.tall - l.h).to_f64())) } else { l.top }
+    }
+    if left == was.0 && top == was.1 { return false }
+    e.screens.timeline.left = left
+    e.screens.timeline.top = top
+    true
+}
+
+priv fn speed(d: f32) -> f64 { if d < 24.0 { std.f64.ceil((24.0 - most(0.0, d.to_f64())) / 2.0) } else { 0.0 } }
+
+/// Ends what follows the pointer; with `keep` its result stays, without it everything is as before the press.
+fn let_go(mut e: nz.ui.Editor, keep: bool) {
+    e.screens.timeline.scrubbing = false
+    e.screens.timeline.bar = .None
+    if std.mem.take(mut e.screens.timeline.selecting) is .Some(b) { end_box(mut e, move b, keep); return }
+    let .Some(d) = std.mem.take(mut e.screens.timeline.drag) else { return }
+    if d.moved { hush(mut e, 1500) }
+    let (shown, playhead_us, epoch) = (d.shown is .Some(_), d.playhead_us, d.epoch.clone())
+    if keep { finish(mut e, move d) }
+    if shown {
+        e.end_preview(true)
+        if !e.playing && e.epoch() == .Some(epoch) { e.seek(playhead_us) }
+    }
+}
+
+priv fn finish(mut e: nz.ui.Editor, move d: Drag) {
+    let id = d.clip.id.clone()
+    if !d.moved {
+        if d.at_cut is .Some(cut) { press_cut(mut e, cut); return }
+        if d.toggle { toggle(mut e, id) } else { e.select([id]) }
+        return
+    }
+    if d.mode.fades() {
+        let us = drag_fade(d)
+        if us != d.fade_us { e.edit([if d.mode is .FadeIn { nz.ui.changed.clip(id, fade_in_us: .Some(us)) } else { nz.ui.changed.clip(id, fade_out_us: .Some(us)) }], nz.ui.Edit {}) }
+        e.select([id])
+        return
+    }
+    let several = !d.moving.block.is_empty()
+    let cmds: Vec<nz.model.edit.EditCmd> = []
+    let pack: Option<Msg> = .None
+    if e.project() is .Some(p) {
+        let r = drag_result(d, min_us(p))
+        if several {
+            let from: Option<u64> = .None
+            for i in 0..p.tracks.len() { if p.tracks[i].id == d.moving.track_id { from = .Some(i) } }
+            if from is .Some(i) {
+                if !(d.moving.target is .Same) { cmds = nz.ui.moves.lift_block(p, p.tracks[i], d.moving.block, d.moving.group, d.moving.dx_us, d.moving.target) }
+                else if d.moving.packs() {
+                    let slot = nz.ui.moves.main_slot(p, d.moving.block, nz.ui.moves.block_start(p, d.moving), nz.ui.moves.block_floor(p, d.moving))
+                    pack = .Some(.Pack { ids: d.moving.block.clone(), before: if slot.at < slot.others.len() { .Some(slot.others[slot.at].clone()) } else { .None }, along: d.moving.group.clone() })
+                } else if r.start_us != d.clip.start_us {
+                    let ids = d.moving.block.clone()
+                    ids.append_cloned(d.moving.group)
+                    cmds = [.MoveClips { clip_ids: ids, offset_us: r.start_us - d.clip.start_us, track_id: .None, new_track: .None }]
+                }
+            }
+        } else if d.mode is .Move {
+            cmds = match d.moving.target {
+                .Below { id: below } => [.MoveClip { clip_id: id.clone(), track_id: .Some(below.clone()), start_us: r.start_us, new_track: .Some(.Below) }]
+                .New => [.MoveClip { clip_id: id.clone(), track_id: .None, start_us: r.start_us, new_track: .None }]
+                .Track { id: on } => [.MoveClip { clip_id: id.clone(), track_id: .Some(on.clone()), start_us: r.start_us, new_track: .None }]
+                .Same => if r.start_us == d.clip.start_us { return } else { [.MoveClip { clip_id: id.clone(), track_id: .Some(d.moving.track_id.clone()), start_us: r.start_us, new_track: .None }] }
+            }
+        } else { cmds = [nz.ui.moves.trim_edit(d.clip, r)] }
+    }
+    if several {
+        let kept = nz.ui.Edit { then: .Some(me(.Keep { ids: e.selection.clone() })) }
+        if move pack is .Some(m) { e.edit_from(me(move m), move kept) } else if !cmds.is_empty() { e.edit(move cmds, move kept) }
+        return
+    }
+    e.edit(move cmds, nz.ui.Edit {})
+    e.select([id])
+}
+
+/// Adds a clip to the selection, or takes it out.
+fn toggle(mut e: nz.ui.Editor, id: str) {
+    let ids = e.selection.clone()
+    if nz.ui.project.has(ids, id) { ids.retain { o => o != id } } else { ids.push(id.clone()) }
+    e.select(move ids)
+}
+
+/// Where the playhead lands for a pointer at `x`: on a frame, or on a clip edge within 8 px while snapping.
+fn playhead_at(e: nz.ui.Editor, x: f32) -> i64 {
+    let .Some(p) = e.project() else { return 0 }
+    let l = places(e, p)
+    let t = whole(l.time_at(x))
+    let fps = p.canvas.fps.to_f64()
+    if e.screens.timeline.snapping { if nz.ui.moves.snap(t, nz.ui.project.clip_edges(p), l.snap_us()) is .Some(at) { return at } }
+    std.num.min(nz.ui.time.nearest_frame(t, fps), nz.ui.time.last_frame(p.duration_us(), fps))
+}
+
+fn scrub_to(mut e: nz.ui.Editor, x: f32) { let at = playhead_at(e, x); e.seek(at) }
+
+/// A press on empty lane space: a click moves the playhead there and clears the selection; a drag draws a box and selects
+/// every clip it touches, added to the selection with Shift or Cmd or Ctrl.
+fn begin_box(mut e: nz.ui.Editor, l: Places, x: f32, y: f32, add: bool) {
+    e.screens.timeline.selecting = .Some(Selecting { x, y, from: (x.to_f64() + l.left, y.to_f64() + l.top), add, before: e.selection.clone(), cut: e.cut.clone() })
+}
+
+fn box_to(mut e: nz.ui.Editor, x: f32, y: f32) {
+    let .Some(b) = std.mem.take(mut e.screens.timeline.selecting) else { return }
+    if b.box is .None && std.f32.hypot(x - b.x, y - b.y) <= DRAG_PX { e.screens.timeline.selecting = .Some(move b); return }
+    let ids: Vec<str> = if b.add { b.before.clone() } else { [] }
+    if e.project() is .Some(p) {
+        let l = places(e, p)
+        let (px, py) = (x.to_f64() + l.left, y.to_f64() + l.top)
+        let box = Boxed { x: least(b.from.0, px), y: least(b.from.1, py), w: std.f64.abs(px - b.from.0), h: std.f64.abs(py - b.from.1) }
+        b.box = .Some(box)
+        let (x0, y0) = (box.x - l.left, (box.y - l.top).to_f32())
+        for r in l.rows {
+            if r.lane is .Track { index } {
+                let at = l.y(r)
+                if at + r.h - 4.0 <= y0 || at + 4.0 >= y0 + box.h.to_f32() { continue }
+                for c in p.tracks[index].clips {
+                    let from = l.x(c.start_us) + 1.0
+                    if from + most(2.0, l.px(c.duration_us) - 2.0) > x0 && from < x0 + box.w && !nz.ui.project.has(b.before, c.id) { ids.push(c.id.clone()) }
+                    else if !b.add && from + most(2.0, l.px(c.duration_us) - 2.0) > x0 && from < x0 + box.w { ids.push(c.id.clone()) }
+                }
+            }
+        }
+    }
+    if e.cut is .Some(_) || ids != e.selection { e.select(move ids) }
+    e.screens.timeline.selecting = .Some(move b)
+}
+
+priv fn end_box(mut e: nz.ui.Editor, move b: Selecting, keep: bool) {
+    let Selecting { x, before, cut, box, add, .. } = move b
+    if box is .Some(_) { hush(mut e, 1500) }
+    if !keep { if cut is .Some(id) { e.select_cut(.Some(id)) } else { e.select(move before) }; return }
+    if box is .None {
+        if !add { e.select([]) }
+        scrub_to(mut e, x)
+    }
+}
+
+/// What is under a point of the lanes, what lies on top first.
+fn under(e: nz.ui.Editor, p: nz.model.Project, l: Places, x: f32, y: f32) -> Under {
+    let locked = e.lock() is .Some(_)
+    for r in l.rows {
+        let .Track { index } = r.lane else { continue }
+        let top = l.y(r)
+        if y < top || y >= top + r.h { continue }
+        let t: view nz.model.Track = p.tracks[index]
+        if t.id == nz.model.edit.MAIN_TRACK { if cut_under(e, p, l, x, y - top - r.h * 0.5) is .Some(found) { return found } }
+        for i in 0..t.clips.len() {
+            let c: view nz.model.Clip = t.clips[i]
+            let from = l.x(c.start_us) + CLIP_INSET.to_f64()
+            let w = l.clip_w(c.duration_us)
+            let at = x.to_f64() - from
+            if at < 0.0 || at >= w { continue }
+            if nz.ui.project.has(e.selection, c.id) {
+                let mid = if t.id == nz.model.edit.MAIN_TRACK { r.h - 12.0 } else { r.h * 0.5 }
+                if (y - top - mid).abs() <= 7.0 { for k in c.keyframes { if std.f64.abs(key_x(l, w, k.t_us) - at) <= 7.0 { return .Keyframe { clip_id: c.id.clone(), at_us: c.start_us + k.t_us } } } }
+            }
+            if t.locked { return .Clip { id: c.id.clone(), mode: .Move, locked: true } }
+            if !locked { if fade_under(p, l, t, c, w, at, y - top) is .Some(mode) { return .Clip { id: c.id.clone(), mode, locked: false } } }
+            let edge = trim_zone(w)
+            return .Clip { id: c.id.clone(), mode: if locked { .Move } else if at <= edge { .TrimL } else if at >= w - edge { .TrimR } else { .Move }, locked: false }
+        }
+    }
+    .Nothing
+}
+
+/// Where a keyframe's diamond stands on its clip: clear of the trim handles, but never so far in that a short clip's first
+/// and last keys meet.
+fn key_x(l: Places, w: f64, t_us: i64) -> f64 {
+    let clear = least(EDGE.to_f64() + 7.0, w / 4.0)
+    most(clear, least(w - clear, l.px(t_us)))
+}
+
+/// Where the fade dots of a sound clip `w` wide stand, from its left edge, and whether the fade is set.
+fn fade_dots(l: Places, m: nz.model.MediaClip, w: f64) -> [(f64, bool); 2] {
+    let (a, b) = (least(w, l.px(m.fade_in_us)), least(w, l.px(m.fade_out_us)))
+    [(most(0.0, least(w / 2.0 - FADE_HANDLE, a - FADE_HANDLE / 2.0)), a > 0.0), (most(w / 2.0, least(w - FADE_HANDLE, w - b - FADE_HANDLE / 2.0)), b > 0.0)]
+}
+
+fn is_sound(p: nz.model.Project, t: nz.model.Track, c: nz.model.Clip) -> bool { t.kind is .Audio || p.clip_asset(c) is .Some(a) && a.kind is .Audio }
+
+priv fn fade_under(p: nz.model.Project, l: Places, t: nz.model.Track, c: nz.model.Clip, w: f64, x: f64, y: f32) -> Option<Mode> {
+    let .Media(m) = c.content else { return .None }
+    if w < 3.0 * FADE_HANDLE || !is_sound(p, t, c) { return .None }
+    let dots = fade_dots(l, m, w)
+    for i in 0..2u64 {
+        let top: f32 = if dots[i].1 { -3.0 } else { WAVE_TOP }
+        if x >= dots[i].0 && x < dots[i].0 + FADE_HANDLE && y >= top && y < top + FADE_HANDLE.to_f32() { return .Some(if i == 0 { .FadeIn } else { .FadeOut }) }
+    }
+    .None
+}
+
+/// A cut's marker as it stands now.
+@derive(Copy) struct CutMark {
+    index: u64
+    x: f64
+    /// It gives way to the trim handles of a selected clip, or has no room.
+    quiet: bool
+    /// The "+" that the pointer near it brings up.
+    adds: bool
+    on: bool
+    beside: bool
+}
+
+fn cut_mark(e: nz.ui.Editor, main: [nz.model.Clip], l: Places, i: u64, locked: bool) -> CutMark {
+    let c: view nz.model.Clip = main[i]
+    let set = c.transition_in is .Some(_)
+    let near = e.screens.timeline.near == .Some(c.id.clone())
+    let on = e.cut == .Some(c.id.clone())
+    let roomy = l.px(std.num.min(main[i - 1].duration_us, c.duration_us)) >= MARKER_ROOM
+    let beside = !on && (nz.ui.project.has(e.selection, main[i - 1].id) || nz.ui.project.has(e.selection, c.id))
+    CutMark { index: i, x: l.x(c.start_us), quiet: !set && !roomy || beside && !near, adds: near && !set && !locked, on, beside }
+}
+
+priv fn cut_under(e: nz.ui.Editor, p: nz.model.Project, l: Places, x: f32, dy: f32) -> Option<Under> {
+    if dy < -8.0 || dy >= 8.0 { return .None }
+    let main = nz.ui.project.main_clips(p)
+    let locked = e.lock() is .Some(_)
+    for i in 1..main.len() {
+        let at = x.to_f64() - l.x(main[i].start_us)
+        if at < -8.0 || at >= 8.0 { continue }
+        if cut_mark(e, main, l, i, locked).quiet { continue }
+        return .Some(.Cut { id: main[i].id.clone(), left: at < 0.0 })
+    }
+    .None
+}
+
+/// The cut whose "+" the pointer brings up: the nearest within 12 px of the middle of the main track.
+fn cut_near(p: nz.model.Project, l: Places, x: f32, y: f32) -> Option<str> {
+    let found: Option<str> = .None
+    let best = NEAR_PX
+    for r in l.rows {
+        let .Track { index } = r.lane else { continue }
+        if p.tracks[index].id != nz.model.edit.MAIN_TRACK || (y - l.y(r) - r.h * 0.5).abs().to_f64() > NEAR_PX { continue }
+        let main = nz.ui.project.main_clips(p)
+        for i in 1..main.len() {
+            let d = std.f64.abs(l.x(main[i].start_us) - x.to_f64())
+            if d <= best { best = d; found = .Some(main[i].id.clone()) }
+        }
+    }
+    found
+}
+
+/// A click on a cut's marker: opens its transition, or puts a Dissolve there.
+fn press_cut(mut e: nz.ui.Editor, id: str) {
+    let set = e.project() is .Some(p) && nz.ui.transitions.on_cut(p, id) is .Some(_)
+    if set { e.open_cut(id) } else if e.lock() is .None { e.add_transition(id, .Dissolve, .None) }
+}

@@ -1,0 +1,68 @@
+/// What an agent has from the start and the prompts a client offers.
+namespace nz.mcp
+
+priv const STYLE_FIRST: str = "This creator has their own editing style: their own rules and what Nuzky learned from their finished cuts. It follows here, and Nuzky's guide comes after it. Where the style gives a rule or a number, follow it instead of the guide's defaults: what to cut, pause length, captions, framing and zoom, including zoom the user did not ask for. Anything it does not cover keeps the guide's defaults. The creator's own rules win over everything else.\n\n"
+
+/// The whole way from raw takes to a reel, as the guide describes it, so one prompt starts it.
+priv const ROUGH_CUT: str = "Make a rough cut of this whole project for Instagram Reels and TikTok, then export it, as the guide's cut topic below says and the creator's style, when there is one; a template in get_state wins over the style in this project.\n\n1. In one step: get_state, get_transcript, analyze(kind: \"retakes\") and analyze(kind: \"fillers\"). When get_transcript lists untranscribed files, transcribe, wait with job action wait until done, and read and analyse again. In a screen recording, play its waits fast first, as the guide's speed-through-waits topic says, in a run you end with keep, and read get_transcript again.\n2. Read every sentence and decide what goes, as step 4 of the topic says. A closing call to action goes or stays as the creator's style says, else as the guide says.\n3. rough_cut once, with no run open: delete, delete_hesitations, corrections, format \"9:16\" for footage of another shape, project_name, preset \"reels\" and as path a new .mp4 in the user's Videos folder (an absolute path), named after the project. Only when the creator's style zooms, leave path and preset out, make the zooms in a run as the zoom topic says, end it with keep, and then export_video with that path and preset.\n4. When export_error says a cut has a problem, fix it as step 5 of the topic says and export_video. Wait for the export with job action wait while it runs, then check it and mend what is wrong as step 5 of the topic says, exporting again to a new path. Report the path, the duration, every finding the check kept except an unchecked one whose frames show still footage, and anything you were unsure about; when check is skipped, say the video is exported but its check did not complete."
+
+/// Both covers from the best frame, with a hook from the transcript, in one run, so one prompt makes them.
+priv const THUMBNAIL: str = "Make a 9:16 cover for Reels and TikTok (cover_9x16, 1080x1920) and a YouTube thumbnail (youtube_16x9, 1280x720) for this video, then export both, following the guide below.\n\n1. get_state. analyze(kind: \"thumbnail_frames\") and wait with job action wait; its parts score the framing for both formats. inspect_frames(times_us) the top 4-6 candidates in one call and choose a frame for each format, the same or two: eyes open, facing the camera, an expression that fits the hook, and for 16:9 room beside the person.\n2. The hook: get_transcript (transcribe first if needed) and write 2 to 5 words in the video's language that make someone want to watch: its main promise or surprise, from what is actually said, never invented. Uppercase reads best on a thumbnail.\n3. segment_subject(time_us) of each chosen frame and wait with job action wait: subject_box [x,y,w,h] in canvas pixels says where the person and their head are.\n4. In one run (begin_run), apply_edits with both setThumbnail edits in one batch. Text styles come from the presets below; when the creator's style names fonts or colours, use those instead. Sizes are thumbnail pixels for the cover; on youtube_16x9 use about two thirds. Text transform x and y are fractions of the thumbnail from its centre, like clips.\n   - cover_9x16: frame {x:0,y:0,scale:1,rotation:0,opacity:1} on a 9:16 video. The hook in Big with behind: true, its middle a little above the top of the head (subject_box y), so the head covers the lower part of the letters; or Yellow box or Outlined in front, inside the Reels safe area.\n   - youtube_16x9 from a vertical video: background {picture: true, blur: 1, dim: 0.2, color: \"#000000\"} or a solid colour (picture: false), the frame at scale 1.2-1.6 with the person on the left or right third: frame x = (1/3 or 2/3) - 0.5 - (person centre x / canvas width - 0.5) * frame width / 1280, where the frame is canvas width * min(1280 / canvas width, 720 / canvas height) * scale thumbnail pixels wide; y moves the face up when the person is small. outline {color: \"#ffffff\", width: 10}. The hook big over the other two thirds, Outlined or Yellow box, wrapped onto two lines with style.maxWidth. On a 16:9 video use the frame as it is.\n   - A cover keeps its overlays, images such as the user's logo: setThumbnail replaces the whole cover, so send them again unless the wishes say otherwise. A logo or picture the user wants on the covers goes in overlays [{assetId, transform}] after import_media of its file, never into the video or a generated picture: as large as a square a fifth of the thumbnail's shorter side, a wide logo at most two fifths of it long, in the top right corner, on cover_9x16 inside the Reels safe area (a square logo: scale 0.2, x 0.21, y -0.3), on youtube_16x9 32 px from the corner (scale 0.2, x 0.42, y -0.36).\n5. inspect_thumbnail(format, safe_zones: true) for both. Keep faces, the hook and any logo out of the tints (Reels interface, the 3:4 profile grid, YouTube's duration badge), the hook readable at a glance, nothing important cut by an edge, text behind the person with hidden about 0.05-0.3. MASK_NOT_READY names a job: wait with job action wait, then inspect again. Fix it with another setThumbnail in the same run until both look right.\n6. end_run keep. export_thumbnail cover_9x16 to a new .png and youtube_16x9 to a new .jpg in the user's Pictures folder (absolute paths), named after the project; wait with job action wait for both until done and report the paths, the hook and anything you were unsure about.\n\nThumbnail text presets (assets/presets/thumbnails.json):\n"
+
+/// What an agent has from the start: the creator's own rules, the rules that hold for every request and where the topics
+/// are, and then what Nuzky learned of the creator, so a client that cuts instructions short keeps what matters most and how
+/// to read the rest.
+pub fn instructions() -> str needs { Native, nz.mcp.style.Creator, std.sys.Fs, nz.sys.Vars, nz.agent.Kept } {
+    let instructions = nz.mcp.guide.instructions(nz.mcp.style.Creator.for_agent())
+    if nz.agent.sandbox() is .None { return instructions }
+    "Nuzky runs in a Flatpak here: of the user's folders its tools see ${nz.agent.videos()}. Copy a file there before you import it, and export there.\n\n$instructions"
+}
+
+/// `instructions` for Codex, which calls get_guide from a script without having read its description and the topics there.
+pub fn instructions_with_topics() -> str needs { Native, nz.mcp.style.Creator, std.sys.Fs, nz.sys.Vars, nz.agent.Kept } {
+    "${instructions()}\n\nThe guide's topics: ${std.text.join(nz.mcp.guide.ids(), ", ")}."
+}
+
+/// The creator's style in full with what the guide says after it.
+priv fn after_style(guide: str) -> str needs { nz.mcp.style.Creator } {
+    let .Some(style) = nz.mcp.style.Creator.for_agent() else { return guide.clone() }
+    let own = ""
+    if !style.own.is_empty() { own.push("# The creator's own rules\n\n${style.own}\n\n") }
+    if !style.covers.is_empty() { own.push("# The creator's rules for covers and thumbnails\n\n${style.covers}\n\n") }
+    "$STYLE_FIRST$own${style.learned}\n\n$guide"
+}
+
+/// The whole guide after the creator's style, as `nuzky://guide` serves it.
+pub fn guide() -> str needs { Native, nz.mcp.style.Creator } { after_style(nz.mcp.guide.whole()) }
+
+/// The creator's style and the guide's sections a prompt works by, so its agent starts without reading them.
+priv fn briefing(topics: Vec<str>) -> str needs { Native, nz.mcp.style.Creator } { after_style(nz.mcp.guide.sections(topics)) }
+
+/// The `thumbnail` prompt as an agent gets it, from MCP or from the app's AI panel. `styled` says it has `instructions`
+/// whole, so only the creator's rules for covers, which those leave to the guide's topic, come with it.
+pub fn thumbnail_prompt(wishes: str, styled: bool) -> str needs { Native, nz.mcp.style.Creator } {
+    let briefing = if styled {
+        nz.mcp.guide.with_covers(["cover"], nz.mcp.guide.sections(["cover"]), nz.mcp.style.Creator.for_agent())
+    } else {
+        briefing(["cover"])
+    }
+    "$THUMBNAIL${nz.mcp.embedded.text("thumbnail-presets")}\nThe user's wishes, which win over the steps: $wishes\n\n$briefing"
+}
+
+/// The prompt `name` as `prompts/get` answers it, or why there is none.
+fn prompt(name: str, arguments: nz.serde.Value) -> Result<str, str> needs { Native, nz.mcp.style.Creator } {
+    let wishes = "none"
+    if arguments.text("wishes") is .Some(said) && !nz.unicode.trim(said).is_empty() { wishes = said.to_owned() }
+    match name {
+        "rough_cut" => .Ok("$ROUGH_CUT\n\nThe user's wishes, which win over the steps: $wishes\n\n${briefing(["cut", "asides"])}")
+        "thumbnail" => .Ok(thumbnail_prompt(wishes, false))
+        "edit_selected" => {
+            let .Some(goal) = arguments.text("goal") else { return .Err("goal is required") }
+            .Ok("$goal\n\nRead get_state and use its selection. Headless selection is empty: use the whole timeline. Read the guide's topics for this goal with get_guide first.\n\n${briefing([])}")
+        }
+        _ => .Err("Unknown prompt")
+    }
+}
+
+/// What `prompts/list` answers.
+const PROMPTS: str = r##"[{"name":"edit_selected","description":"Edit the selected clips toward a goal","arguments":[{"name":"goal","required":true}]},{"name":"thumbnail","description":"Make a Reels and TikTok cover and a YouTube thumbnail from the best frame, with a hook, and export them","arguments":[{"name":"wishes","description":"Anything to do differently, e.g. the hook text or a colour","required":false}]},{"name":"rough_cut","description":"Rough-cut the whole project into a Reels and TikTok video with captions and export it","arguments":[{"name":"wishes","description":"Anything to do differently, e.g. keep the closing call to action","required":false}]}]"##

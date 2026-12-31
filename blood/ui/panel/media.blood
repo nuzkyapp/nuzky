@@ -1,0 +1,258 @@
+/// Media: the project's files, those being added, and the ways to add more.
+namespace nz.ui.panel.media
+
+pub const PLACE: nz.ui.Place = .Tab
+
+pub struct State {
+    /// A tile put on the timeline by a double click, whose second press is still to come up: it does not play then.
+    twice: Option<str> = .None
+}
+
+pub enum Msg { Open { asset_id: str }, Twice { asset_id: str } }
+
+priv fn me(move m: Msg) -> nz.ui.Msg { .To(.PanelMedia(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.tab is .Media }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(s) = e.snap else { return }
+    let room = if u.place_of("media") is .Some(r) { r.w } else { 315.0 }
+    let (footage, sounds): (Vec<u64>, Vec<u64>) = ([], [])
+    let filling = !nz.ui.shots.empty_shots(s.project).is_empty()
+    for i in 0..s.project.assets.len() {
+        let a: view nz.model.Asset = s.project.assets[i]
+        if a.empty_shot { continue }
+        if filling && a.kind is .Audio { sounds.push(i) } else { footage.push(i) }
+    }
+    footage.append_move(move sounds)
+    u.col("media", w: .Fill, h: .Fill, gap: 14.0, pad: nz.ui.kit.Edges { top: 14.0 }) { mut u =>
+        nz.ui.panel.shots.section(e, mut u, room)
+        if footage.is_empty() && e.importing.is_empty() { nothing(e, mut u); return }
+        u.row("ways", w: .Fill, gap: 8.0, pad: nz.ui.kit.pad(14.0, 0.0)) { mut u =>
+            import_tile(mut u, "import-media", "Import media", if room > 440.0 { e.keys.shown(.Import) } else { "" }, nz.ui.assets.me(.Pick { sound: false }))
+            youtube(mut u, room <= 380.0, .Hug)
+            record(e, mut u, true, .Px(36.0))
+        }
+        grid(e, mut u, s, footage, room)
+    }
+}
+
+priv fn nothing(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.empty("no-media", nz.ui.icons.FILM, "No media yet", "Import videos, music or images, or drop files anywhere on the window.", weight: .Medium, hint_w: 240.0, top: 24.0) { mut u =>
+        u.shape("", h: .Px(4.0), w: .Px(1.0))
+        u.row("import-row", w: .Px(240.0)) { mut u => import_tile(mut u, "import-media", "Import media", e.keys.shown(.Import), nz.ui.assets.me(.Pick { sound: false })) }
+        youtube(mut u, false, .Px(240.0))
+        record(e, mut u, false, .Px(240.0))
+    }
+}
+
+priv fn tile_lay(w: nz.ui.kit.Len, over: bool, off: bool) -> nz.ui.kit.Lay {
+    nz.ui.kit.Lay { w, h: .Px(36.0), radius: 10.0, gap: 8.0, align: .Center, justify: .Center, fill: nz.ui.kit.white(if over { 0.09 } else { 0.055 }), line: nz.ui.kit.white(0.07), dim: if off { 0.4 } else { 1.0 } }
+}
+
+/// The calm full-width tile on top of Media and Audio that opens the file dialog.
+pub fn import_tile(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, keys: str, move msg: nz.ui.Msg, tip: str = "") {
+    let off = u.lock_reason() is .Some(_)
+    u.press(key, label, tile_lay(.Fill, u.is_over(key), off), nz.ui.kit.Hit<nz.ui.Msg> { tip: tip.clone() }, move msg) { mut u =>
+        u.icon(nz.ui.icons.PLUS, size: 16.0, ink: nz.ui.kit.ACCENT)
+        u.label(label, weight: .Semibold)
+        if keys != "" { u.row("", radius: 5.0, fill: nz.ui.kit.white(0.055), pad: nz.ui.kit.pad(5.0, 2.0)) { mut u => u.label(keys, size: 11.0, line: 13.0, weight: .Medium, ink: nz.ui.kit.MUTED) } }
+    }
+}
+
+priv fn youtube(mut u: nz.ui.kit.Ui<nz.ui.Msg>, small: bool, w: nz.ui.kit.Len) {
+    let off = u.lock_reason() is .Some(_)
+    let lay = tile_lay(if small { .Px(36.0) } else { w }, u.is_over("youtube"), off)
+    if !small { lay.pad = nz.ui.kit.pad(16.0, 0.0) }
+    u.press("youtube", "Video from YouTube", lay, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Video from YouTube" }, .Do(.OpenYoutube)) { mut u =>
+        nz.ui.marks.mark(mut u, .Youtube, 16.0, nz.ui.marks.Brand.Youtube.color())
+        if !small { u.label("From YouTube", weight: .Semibold) }
+    }
+}
+
+/// Record screen: a menu of the whole screen and the other apps' windows; the recording then runs until Stop in the top bar,
+/// and lands in Media. On Linux the desktop's own question takes the menu's place; Windows has neither yet.
+priv fn record(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, small: bool, w: nz.ui.kit.Len) {
+    let why: Option<str> = if nz.ui.system.windows() { .Some("Nuzky records the screen on macOS and Linux for now") } else if u.lock_reason() is .Some(l) { .Some(l) } else { nz.ui.screen.blocker(e) }
+    let off = why is .Some(_)
+    let lay = tile_lay(w, u.is_over("record-screen"), off)
+    if !small { lay.pad = nz.ui.kit.pad(16.0, 0.0) }
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { off: why, tip: "Record the whole screen or one window, to show an app over what you say" }
+    let open = u.press_opens("record-screen", "Record screen", lay, move how, nz.ui.screen.me(.Choose)) { mut u =>
+        u.icon(nz.ui.icons.MONITOR_DOT, size: 16.0, ink: nz.ui.kit.MUTED)
+        if !small { u.label("Record screen", weight: .Semibold) }
+    }
+    if !open { return }
+    if e.screens.screen.windows is .Some(all) {
+        let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = [nz.ui.kit.item<nz.ui.Msg>("Whole screen", nz.ui.screen.me(.Record { window: .None }), icon: .Some(nz.ui.icons.MONITOR))]
+        if all.len() > 0 { items.push(nz.ui.kit.line<nz.ui.Msg>()) }
+        for x in all { items.push(nz.ui.kit.item<nz.ui.Msg>(nz.ui.screen.window_label(x), nz.ui.screen.me(.Record { window: .Some(x.clone()) }), icon: .Some(nz.ui.icons.APP_WINDOW))) }
+        u.menu("Record screen", move items, 240.0)
+    }
+}
+
+priv const NAME: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, line: 15.0, ink: nz.ui.kit.Ink { rgb: 0xf2f2f5, a: 0.85 } }
+
+priv fn grid(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: nz.session.Snapshot, order: Vec<u64>, room: f32) {
+    let gutter = u.gutter("media-list")
+    let (cols, w) = nz.ui.kit.columns(room - 28.0 - gutter, 106.0, 8.0)
+    let n = order.len() + e.importing.len()
+    let rows = (n + cols - 1) / cols
+    u.scroll("media-list", nz.ui.kit.Lay { w: .Fill, h: .Fill, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0 + gutter, bottom: 24.0 } }, true) { mut u =>
+        let heights: Vec<f32> = []
+        for r in 0..rows {
+            let lines: u64 = 1
+            for i in r * cols..std.num.min<u64>(r * cols + cols, order.len()) { if u.lines_of(s.project.assets[order[i]].name, w, NAME) == 2 { lines = 2 } }
+            heights.push(w + 6.0 + lines.to_f32() * 15.0 + 12.0)
+        }
+        let used = nz.ui.usage.used_assets(s.project)
+        u.long_list("media-rows", heights, 0.0) { mut u, r =>
+            u.row("media-$r", h: .Px(heights[r]), gap: 8.0) { mut u =>
+                for i in r * cols..std.num.min<u64>(r * cols + cols, n) {
+                    if i < order.len() { item(e, mut u, s, s.project.assets[order[i]], used.contains(s.project.assets[order[i]].id), w, heights[r] - 12.0) }
+                    else { arriving(mut u, e.importing[i - order.len()], w) }
+                }
+            }
+        }
+    }
+}
+
+/// A file being added: its name and a skeleton where its thumbnail will be.
+priv fn arriving(mut u: nz.ui.kit.Ui<nz.ui.Msg>, f: nz.ui.Importing, w: f32) {
+    u.col("importing-${f.key}", w: .Px(w), gap: 6.0) { mut u =>
+        u.stack("picture", w: .Px(w), h: .Px(w)) { mut u =>
+            u.skeleton("wait", .Px(w), .Px(w), 10.0)
+            if f.stop is .Some(stop) {
+                u.at("stop-at", w - 32.0, w - 32.0) { mut u => round(mut u, "stop", "Stop adding ${f.name}", "Stop", nz.ui.icons.X, 14.0, false, stop.clone()) }
+            }
+        }
+        u.label("${f.name}", size: 11.0, line: 13.0, ink: nz.ui.kit.MUTED, fit: .Cut)
+    }
+}
+
+/// A round action on a tile's picture.
+priv fn round(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, tip: str, icon: nz.ui.kit.Icon, size: f32, first: bool, move msg: nz.ui.Msg) {
+    let off = u.lock_reason() is .Some(_)
+    let over = !off && u.is_over(key)
+    let lay = nz.ui.kit.Lay { w: .Px(26.0), h: .Px(26.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, glass: true, fade: if off { 0.4 } else { 1.0 } }
+    if first { lay.fill = if over { nz.ui.kit.Ink { rgb: 0x0064c8 } } else { nz.ui.kit.ACCENT_STRONG } } else { lay.fill = nz.ui.kit.black(if over { 0.75 } else { 0.55 }); lay.line = nz.ui.kit.white(0.18) }
+    u.press(key, name, lay, nz.ui.kit.Hit<nz.ui.Msg> { tip: tip.clone() }, move msg) { mut u => u.icon(icon, size: size, ink: if over && icon == nz.ui.icons.TRASH_2 { nz.ui.kit.DANGER } else { nz.ui.kit.white(1.0) }) }
+}
+
+/// Who made a file Nuzky brought in, such as the sample video, as its own line.
+priv fn credit(a: nz.model.Asset) -> str {
+    let .Some(c) = a.credit else { return "" }
+    let what = match a.kind { .Video => "Video", .Image => "Picture", .Audio => "Sound" }
+    "\n$what: ${c.author} · ${if c.license is .CcBy { "CC BY ${c.license_version}" } else { "CC0" }}"
+}
+
+priv fn tip_of(s: nz.session.Snapshot, a: nz.model.Asset, used: bool, missing: bool) -> str {
+    if missing { return "${a.name}\nMissing from ${a.path}\nRelink shows Nuzky where the file is now" }
+    let elsewhere: Vec<str> = []
+    for t in s.timelines { if !t.open && t.asset_ids.contains(a.id) { elsewhere.push("“${t.name}”") } }
+    let on = if elsewhere.is_empty() { "" } else { "\n${if used { "Also on" } else { "On" }} ${std.text.join(elsewhere, ", ")}" }
+    let ways = if a.kind is .Audio { "Drag onto the timeline, or press + to add at the playhead" } else { "Drag onto the timeline, + adds it at the playhead, Overlay puts it over the video" }
+    "${a.name}${credit(a)}${if used { "\nIn the timeline" } else { "" }}$on\nClick to play it in the preview. $ways"
+}
+
+priv fn item(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: nz.session.Snapshot, a: nz.model.Asset, used: bool, w: f32, h: f32) {
+    let missing = s.missing.contains(a.id)
+    let shown = e.item is .Some(i) && i.asset.id == a.id
+    let visual = !(a.kind is .Audio)
+    let lock = u.lock_reason()
+    let preparing: Option<view nz.app.api.JobEvent> = if e.job("audio:${a.id}") is .Some(j) && j.status == "running" { .Some(j) } else { .None }
+    let id = a.id.clone()
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { free: true, menu: true, at_once: true, on: if shown { .Some(true) } else { .None }, tip: tip_of(s, a, used, missing), twice: if lock is .None { .Some(me(.Twice { asset_id: id.clone() })) } else { .None }, ring_radius: .Some(10.0) }
+    u.grab("media-${a.id}", a.name, nz.ui.kit.Lay { w: .Px(w), h: .Px(h), gap: 6.0, cursor: .Grab }, move how, me(.Open { asset_id: id.clone() }), { d => nz.ui.drop.dragged(id, d) }) { mut u =>
+        u.col("tile-${a.id}", w: .Fill, h: .Fill, gap: 6.0) { mut u =>
+            let over = u.pointed()
+            u.stack("picture", w: .Px(w), h: .Px(w), radius: 10.0, fill: nz.ui.kit.BG, clip: true) { mut u =>
+                face(e, mut u, a, missing, w)
+                let acts = over || u.keyboard_in("acts", ["add", "overlay"]) || u.keyboard_in("corner", ["remove"])
+                if preparing is .Some(j) { u.at("preparing", 6.0, 6.0) { mut u => u.col("bar", w: .Px(w - 12.0 - (if acts { 30.0 } else { 0.0 }))) { mut u => u.progress("progress", j.label, j.progress.to_f64()) } } }
+                if used && preparing is .None { in_use(mut u) }
+                if !missing && !acts {
+                    u.col("length", w: .Fill, h: .Fill, align: .End, justify: .End, pad: nz.ui.kit.pad(4.0, 4.0)) { mut u =>
+                        let long = if a.kind is .Image { "Image" } else { nz.ui.time.format_duration(if a.part is .Some(p) { p.end_us - p.start_us } else { a.duration_us }) }
+                        u.row("", w: .Hug, radius: 4.0, glass: true, fill: nz.ui.kit.black(0.6), pad: nz.ui.kit.pad(4.0, 0.0)) { mut u => u.label(long, size: 11.0, line: 15.0, weight: .Semibold, tabular: true, ink: nz.ui.kit.white(1.0)) }
+                    }
+                }
+                u.row("corner", w: .Fill, h: .Px(38.0), justify: .End, pad: nz.ui.kit.pad(6.0, 6.0), fade: if acts { 1.0 } else { 0.0 }) { mut u =>
+                    round(mut u, "remove", "Remove ${a.name}", "Remove from project, with its clips", nz.ui.icons.TRASH_2, 14.0, false, nz.ui.assets.me(.Remove { asset_id: id.clone() }))
+                }
+                if missing {
+                    u.col("relink-at", w: .Fill, h: .Fill, justify: .End, pad: nz.ui.kit.pad(6.0, 6.0)) { mut u =>
+                        u.button("relink", "Relink…", nz.ui.assets.me(.PickMissing { asset_id: id.clone() }), look: .Primary, pill: true, h: 26.0, size: 11.0, w: .Fill, side: .Some(6.0), icon: .Some(nz.ui.icons.FOLDER_SEARCH), icon_size: 13.0, name: "Relink ${a.name}", tip: "Show Nuzky where the file is now")
+                    }
+                } else {
+                    u.col("acts-at", w: .Fill, h: .Fill, justify: .End) { mut u =>
+                        u.stack("acts-in", w: .Px(w), h: .Px(56.0), fade: if acts { 1.0 } else { 0.0 }) { mut u => u.shade("shade", w, 56.0, 0.45) }
+                    }
+                    u.row("acts", w: .Fill, h: .Fill, align: .End, gap: 6.0, pad: nz.ui.kit.pad(6.0, 6.0), fade: if acts { 1.0 } else { 0.0 }) { mut u =>
+                        round(mut u, "add", "Add ${a.name} at playhead", "Add at playhead", nz.ui.icons.PLUS, 15.0, true, nz.ui.assets.me(.AddHere { asset_id: id.clone() }))
+                        if visual { overlay(mut u, a.name, id) }
+                    }
+                }
+                u.shape("edge", w: .Fill, h: .Fill, radius: 10.0, glass: true, line: if shown { nz.ui.kit.ACCENT } else { nz.ui.kit.white(if over { 0.22 } else { 0.08 }) }, line_w: if shown { 2.0 } else { 1.0 })
+            }
+            u.two_lines(a.name, w, NAME)
+        }
+    }
+    if u.context() {
+        let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = []
+        if missing { items.push(nz.ui.kit.item<nz.ui.Msg>("Relink…", nz.ui.assets.me(.PickMissing { asset_id: id.clone() }), icon: .Some(nz.ui.icons.FOLDER_SEARCH), off: lock.clone())); items.push(nz.ui.kit.line<nz.ui.Msg>()) }
+        items.push(nz.ui.kit.item<nz.ui.Msg>("Add at playhead", nz.ui.assets.me(.AddHere { asset_id: id.clone() }), icon: .Some(nz.ui.icons.PLUS), off: lock.clone()))
+        if visual {
+            items.push(nz.ui.kit.item<nz.ui.Msg>("Overlay", nz.ui.assets.me(.Overlay { asset_id: id.clone() }), icon: .Some(nz.ui.icons.LAYERS_2), off: lock.clone()))
+            items.push(nz.ui.kit.item<nz.ui.Msg>("Picture in picture", nz.ui.assets.me(.PictureInPicture { asset_id: id.clone() }), icon: .Some(nz.ui.icons.PICTURE_IN_PICTURE_2), off: lock.clone()))
+        }
+        items.push(nz.ui.kit.item<nz.ui.Msg>("Show in preview", me(.Open { asset_id: id.clone() }), icon: .Some(nz.ui.icons.EYE)))
+        items.push(nz.ui.kit.line<nz.ui.Msg>())
+        items.push(nz.ui.kit.item<nz.ui.Msg>("Remove", nz.ui.assets.me(.Remove { asset_id: id.clone() }), icon: .Some(nz.ui.icons.TRASH_2), off: lock.clone(), danger: true))
+        u.menu(a.name, move items)
+    }
+}
+
+priv fn overlay(mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: str, asset_id: str) {
+    let off = u.lock_reason() is .Some(_)
+    let over = !off && u.is_over("overlay")
+    let lay = nz.ui.kit.Lay { w: .Fill, h: .Px(26.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, glass: true, fill: nz.ui.kit.black(if over { 0.75 } else { 0.55 }), line: nz.ui.kit.white(0.18), fade: if off { 0.4 } else { 1.0 } }
+    u.press("overlay", "Put $name over the video", lay, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Over the video at the playhead" }, nz.ui.assets.me(.Overlay { asset_id: asset_id.clone() })) { mut u => u.label("Overlay", size: 11.0, weight: .Semibold, ink: nz.ui.kit.white(1.0)) }
+}
+
+priv fn face(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, a: nz.model.Asset, missing: bool, w: f32) {
+    if missing {
+        u.col("missing", w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 4.0, pad: nz.ui.kit.Edges { bottom: 24.0 }) { mut u =>
+            u.icon(nz.ui.icons.TRIANGLE_ALERT, size: 22.0, ink: nz.ui.kit.WARN)
+            u.label("Missing", size: 11.0, weight: .Semibold, ink: nz.ui.kit.WARN)
+        }
+        return
+    }
+    if a.kind is .Audio {
+        u.row("sound", w: .Fill, h: .Fill, align: .Center, justify: .Center, fill: nz.ui.kit.CLIP_AUDIO.fade(0.5)) { mut u => u.icon(nz.ui.icons.AUDIO_LINES, size: 26.0, ink: nz.ui.kit.MUTED) }
+        return
+    }
+    let name = nz.ui.pictures.thumb(a.id)
+    if u.has_none(name) { u.row("none", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u => u.icon(if a.kind is .Image { nz.ui.icons.IMAGE } else { nz.ui.icons.FILM }, size: 24.0, ink: nz.ui.kit.MUTED) } }
+    else { u.cropped("thumb", name, w, w) }
+}
+
+priv fn in_use(mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.at("used", 6.0, 6.0) { mut u =>
+        u.row("used-in", w: .Px(16.0), h: .Px(16.0), radius: nz.ui.kit.ROUND, glass: true, fill: nz.ui.kit.black(0.6), line: nz.ui.kit.white(0.2), align: .Center, justify: .Center) { mut u => u.tick(10.0, 3.0, nz.ui.kit.white(1.0)) }
+    }
+}
+
+/// Plays an item in the preview, but not with the second press of a double click, which adds it.
+pub fn play(mut e: nz.ui.Editor, asset_id: str) { if std.mem.take(mut e.screens.panel_media.twice) != .Some(asset_id.clone()) { e.open_item(asset_id) } }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Open { asset_id } => play(mut e, asset_id)
+        .Twice { asset_id } => {
+            e.screens.panel_media.twice = .Some(asset_id.clone())
+            e.close_item()
+            nz.ui.assets.update(mut e, .AddHere { asset_id })
+        }
+    }
+}

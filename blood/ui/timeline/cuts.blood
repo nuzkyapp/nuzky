@@ -1,0 +1,135 @@
+/// The markers of the cuts between main-track clips, the transitions on them, and the chapters under the ruler.
+namespace nz.ui.timeline
+
+/// The icon of a kind of transition.
+pub fn transition_icon(k: nz.model.TransitionKind) -> nz.ui.kit.Icon {
+    match k {
+        .Dissolve => nz.ui.icons.BLEND, .FadeBlack => nz.ui.icons.MOON, .FadeWhite => nz.ui.icons.SUN, .SlideLeft => nz.ui.icons.ARROW_LEFT, .SlideRight => nz.ui.icons.ARROW_RIGHT
+        .SlideUp => nz.ui.icons.ARROW_UP, .SlideDown => nz.ui.icons.ARROW_DOWN, .ZoomIn => nz.ui.icons.ZOOM_IN, .ZoomOut => nz.ui.icons.ZOOM_OUT, .WipeLeft => nz.ui.icons.CHEVRONS_LEFT
+        .WipeRight => nz.ui.icons.CHEVRONS_RIGHT, .WipeUp => nz.ui.icons.CHEVRONS_UP, .WipeDown => nz.ui.icons.CHEVRONS_DOWN, .Spin => nz.ui.icons.ROTATE_CW, .Blur => nz.ui.icons.DROPLET
+        .Circle => nz.ui.icons.CIRCLE, .Split => nz.ui.icons.UNFOLD_HORIZONTAL, .CrossZoom => nz.ui.icons.FOCUS, .WhipLeft => nz.ui.icons.REWIND, .WhipRight => nz.ui.icons.FAST_FORWARD
+        .WhipUp => nz.ui.icons.ARROW_UP_TO_LINE, .WhipDown => nz.ui.icons.ARROW_DOWN_TO_LINE, .Glitch => nz.ui.icons.ZAP, .Mosaic => nz.ui.icons.GRID_2_X_2, .FilmBurn => nz.ui.icons.FLAME
+    }
+}
+
+/// The cuts drawn: those in view, and those Tab goes to next, which are the first, the last and the neighbours of the one it
+/// was on last.
+fn cuts_drawn(e: nz.ui.Editor, main: [nz.model.Clip], l: Places) -> Vec<CutMark> {
+    let out: Vec<CutMark> = []
+    let n = main.len()
+    if n < 2 { return out }
+    let locked = held_back(e)
+    let stop: Option<u64> = .None
+    if e.screens.timeline.cut_stop is .Some(id) { for i in 1..n { if main[i].id == id { stop = .Some(i) } } }
+    for i in 1..n {
+        let long: i64 = if main[i].transition_in is .Some(t) { t.duration_us } else { 0 }
+        let reach = most(MARKER_ROOM, l.px(long) / 2.0)
+        let x = l.x(main[i].start_us)
+        let near = if stop is .Some(k) { i + 1 >= k && i <= k + 1 } else { false }
+        if i == 1 || i + 1 == n || near || x + reach >= HEADER_COL.to_f64() && x - reach <= l.w.to_f64() { out.push(cut_mark(e, main, l, i, locked)) }
+    }
+    out
+}
+
+/// Draws the markers over the main track's band, `h` tall, from the headers' right edge. The bands of transitions beside a
+/// selected clip lie under its trim handles, so they are drawn apart.
+fn cut_bands(main: [nz.model.Clip], l: Places, marks: Vec<CutMark>, h: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    for k in marks {
+        let .Some(t) = main[k.index].transition_in else { continue }
+        let w = l.px(t.duration_us)
+        let at = nz.ui.kit.Spot { x: (k.x - w / 2.0).to_f32() - HEADER_COL, y: 0.0, w: w.to_f32(), h }
+        u.paint(at, nz.ui.kit.black(0.45), nz.ui.kit.Mark { radius: 7.0, glass: true, line: if k.on { nz.ui.kit.ACCENT } else { nz.ui.kit.white(0.4) }, line_w: if k.on { 2.0 } else { 1.0 } })
+    }
+}
+
+fn cut_marks(e: nz.ui.Editor, main: [nz.model.Clip], l: Places, marks: Vec<CutMark>, h: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    for k in marks {
+        let c: view nz.model.Clip = main[k.index]
+        if k.quiet && e.screens.timeline.cut_focused != .Some(c.id.clone()) { continue }
+        let broken = e.screens.timeline.missing_looks.contains(c.id)
+        let (icon, fill, line, ink) = if c.transition_in is .Some(t) {
+            let icon = if broken { nz.ui.icons.ALERT_TRIANGLE } else if t.look is .Some(_) { nz.ui.icons.PUZZLE } else { transition_icon(t.kind) }
+            if k.on { (icon, nz.ui.kit.ACCENT, nz.ui.kit.ACCENT, nz.ui.kit.Ink { rgb: 0 }) } else { (icon, nz.ui.kit.FG, nz.ui.kit.black(0.4), nz.ui.kit.Ink { rgb: 0 }) }
+        } else { (if k.adds { nz.ui.icons.PLUS } else { nz.ui.icons.CHEVRONS_LEFT_RIGHT }, nz.ui.kit.PANEL, nz.ui.kit.white(if k.adds { 0.6 } else { 0.3 }), nz.ui.kit.FG) }
+        let x = k.x.to_f32() - HEADER_COL - 8.0
+        let y = (h - 16.0) * 0.5
+        fill = u.tinged("cut-${c.id}", fill)
+        line = u.tinged("cut-line-${c.id}", line)
+        u.paint(nz.ui.kit.Spot { x, y, w: 16.0, h: 16.0 }, fill, nz.ui.kit.Mark { radius: 5.0 })
+        u.paint(nz.ui.kit.Spot { x, y, w: 16.0, h: 16.0 }, nz.ui.kit.CLEAR, nz.ui.kit.Mark { radius: 5.0, line: if line.a < 1.0 { line.over(fill) } else { line } })
+        u.glyph(x + 3.0, y + 3.0, icon, nz.ui.kit.IconLook { size: 10.0, ink })
+    }
+}
+
+/// What a cut's marker says, and why it is off while the AI edits.
+fn cut_says(e: nz.ui.Editor, c: nz.model.Clip) -> (str, str) {
+    let .Some(t) = c.transition_in else { return ("Add transition", if held_back(e) { nz.ui.kit.AI_EDITING } else { e.keys.with("Add a Dissolve", .AddTransition) }) }
+    let (name, long) = (nz.ui.transitions.label(t), nz.ui.time.format_duration(t.duration_us))
+    ("$name transition, $long", "$name · $long${if e.screens.timeline.missing_looks.contains(c.id) { " · not drawn on this computer" } else { "" }}")
+}
+
+/// Whether the row of chapters shows: while the project has some or the AI is finding them, and never in the cover's editor.
+fn band_shown(e: nz.ui.Editor) -> bool { !(e.deliverable is .Cover) && (e.screens.chapters.finding || nz.ui.chapters.has_chapters(e)) }
+
+priv const PAD: f32 = 6.0
+priv const HALF_MARK: f32 = 7.0
+
+/// Where a segment `w` wide draws its title so that it runs under none of the marks: the widest stretch between them.
+priv fn title_room(marks: Vec<f32>, w: f32) -> (f32, f32) {
+    if marks.is_empty() { return (PAD, w - PAD * 2.0) }
+    let all = marks.clone()
+    all.sort()
+    let edges: Vec<f32> = [PAD]
+    for m in all { edges.push(m - HALF_MARK - PAD); edges.push(m + HALF_MARK + PAD) }
+    edges.push(w - PAD)
+    let best = (PAD, -1.0f32)
+    for i in 0..edges.len() / 2 {
+        let (from, to) = (larger(PAD, edges[i * 2]), smaller(w - PAD, edges[i * 2 + 1]))
+        if to - from > best.1 { best = (from, to - from) }
+    }
+    (best.0, larger(0.0, best.1))
+}
+
+/// The chapters as YouTube's player divides a video: a segment for each in the list, from its start to the next. A click goes
+/// to its start, a double click or F2 opens its title in the Transcript tab. One the list leaves out is a dashed mark.
+fn chapter_band(e: nz.ui.Editor, p: nz.model.Project, l: Places, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view nz.ui.chapters.State = e.screens.chapters
+    let end = p.duration_us()
+    let starts: Vec<i64> = []
+    let marks: Vec<f32> = []
+    if s.list is .Some(list) { for c in list.chapters { if c.start_us is .Some(at) { if c.left_out is .Some(_) { marks.push(l.at(at)) } else { starts.push(at) } } } }
+    let now = nz.ui.chapters.current(starts, head_us(e))
+    u.stack("chapter-band", w: .Fill, h: .Fill, clip: true) { mut u =>
+        if starts.is_empty() && s.finding { u.put("finding-chapters", nz.ui.kit.Spot { x: l.at(0), y: 4.0, w: larger(24.0, l.px(end).to_f32() - 2.0), h: 15.0 }, nz.ui.kit.Lay {}) { mut u => let w = larger(24.0, l.px(end).to_f32() - 2.0); u.skeleton("wait", .Px(w), .Px(15.0), 4.0) } }
+        let .Some(list) = s.list else { return }
+        let k: u64 = 0
+        for i in 0..list.chapters.len() {
+            let c: view nz.model.chapters.PlacedChapter = list.chapters[i]
+            let .Some(start) = c.start_us else { continue }
+            if c.left_out is .Some(why) {
+                u.put("chapter-left-out-$i", nz.ui.kit.Spot { x: l.at(start) - 7.0, y: 5.0, w: 14.0, h: 14.0 }, nz.ui.kit.Lay {}) { mut u =>
+                    u.dashes(nz.ui.kit.Spot { x: 0.0, y: 0.0, w: 14.0, h: 14.0 }, 4.0, nz.ui.kit.WARN.fade(0.7))
+                    u.press("chapter-$i", c.title, nz.ui.kit.Lay { w: .Fill, h: .Fill, align: .Center, justify: .Center }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "${c.title} · Not on YouTube: $why", ring_radius: .Some(4.0), keys: [nz.ui.kit.on_key(.F { n: 2 }, nz.ui.chapters.me(.Open { focus: .Some(i) }))] }, nz.ui.chapters.me(.Open { focus: .Some(i) })) { mut u =>
+                        u.words("!", nz.ui.kit.Type { size: 11.0, weight: .Semibold, line: 12.0, ink: nz.ui.kit.WARN })
+                    }
+                }
+                continue
+            }
+            let next = if k + 1 < starts.len() { starts[k + 1] } else { end }
+            let from = l.at(start)
+            let w = larger(4.0, l.at(next) - from - 2.0)
+            let here = now == .Some(k)
+            k += 1
+            if from + w < 0.0 || from > l.w - HEADER_COL { continue }
+            let inside: Vec<f32> = []
+            for m in marks { if m - from + HALF_MARK + PAD > 0.0 && m - from - HALF_MARK - PAD < w { inside.push(m - from) } }
+            let (at, room) = title_room(inside, w)
+            u.put("segment-$i", nz.ui.kit.Spot { x: from, y: 4.0, w, h: 15.0 }, nz.ui.kit.Lay { clip: true, radius: 4.0 }) { mut u =>
+                let over = u.v.hover_within(u.child_id("chapter-$i"))
+                u.press("chapter-$i", c.title, nz.ui.kit.Lay { w: .Fill, h: .Fill, radius: 4.0, fill: if here { nz.ui.kit.ACCENT.fade(0.22) } else { nz.ui.kit.white(if over { 0.14 } else { 0.08 }) } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "${c.time} · ${c.title} · ${nz.ui.time.format_duration(next - start)}", axis: .Stack, wheel: .Some(pane_wheel), twice: .Some(nz.ui.chapters.me(.Open { focus: .Some(i) })), keys: [nz.ui.kit.on_key(.F { n: 2 }, nz.ui.chapters.me(.Open { focus: .Some(i) }))] }, .Do(.Seek { t_us: start })) { mut u =>
+                    u.stack("", w: .Fill, h: .Fill) { mut u => u.write(nz.ui.kit.Spot { x: at, y: 0.6, w: room, h: 13.75 }, c.title, nz.ui.kit.Type { size: 11.0, ink: if here || over { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.8) } }) }
+                }
+            }
+        }
+    }
+}

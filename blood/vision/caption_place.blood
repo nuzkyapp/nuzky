@@ -1,0 +1,340 @@
+/// Where new captions go: the usual place for the format unless it hides the speaker's eyes or mouth, text that is already in
+/// the picture or anything put over it, such as a title, a graphic or an emoji, or lies half on the picture and half on the
+/// bar beside it; then the nearest height that stays clear. All the captions share one place, as captions that jump around
+/// are harder to read than ones slightly off.
+namespace nz.vision.caption_place
+
+/// Captions looked at, spread over the video.
+priv const LOOKS: u64 = 16
+priv const LOOK_SIDE: u32 = 640
+/// Text in the picture stands still between two frames this far apart, while most of what is behind it moves.
+priv const APART_US: i64 = 240_000
+/// Heights tried, as fractions of the canvas from its centre.
+priv const STEP: f32 = 0.02
+priv const HIGHEST: f32 = -0.4
+/// Room kept around a face, as a share of the canvas height.
+priv const GAP: f32 = 0.015
+
+/// What hiding something for the whole video costs beside moving the captions across the whole height.
+const FACE: f32 = 12.0
+const TEXT: f32 = 6.0
+/// Half on the picture and half on the bar under it, a caption reads worse than whole on either.
+const EDGE: f32 = 2.0
+/// A chin may stay under a caption, but one a little lower is better: less than a jump over the whole face costs.
+const CHIN: f32 = 0.5
+/// Above the middle, captions are where nobody looks for them.
+priv const ABOVE_MIDDLE: f32 = 0.35
+
+/// How much luma steps at the edge of a letter that is meant to be read.
+priv const LETTER_EDGE: f32 = 0.3
+/// How little a pixel changes when it stands still.
+priv const STILL: f32 = 0.05
+/// Edges along a row of letters, at least this many to a stretch as wide as three times the box is high.
+priv const EDGES_IN_TEXT: u64 = 10
+/// Captions measured to find how far all of them reach.
+priv const LONGEST: u64 = 40
+
+/// Something captions should not hide, and what that costs.
+@derive(Copy) struct Hidden { at: nz.vision.frame.Box, cost: f32 }
+
+struct Look { captions: Vec<nz.vision.frame.Box>, hidden: Vec<Hidden> }
+
+/// A moment at which a caption shows.
+@derive(Eq) priv struct Ask { id: str, t: i64 }
+
+/// What finding a place asks beside `nz.vision.Host`: the edit is made on a copy of the project first.
+pub bundle Editing = { nz.model.edit.Ids, nz.model.edit.Drawing }
+
+/// The clips of the speech captions, as the places of their track and in it.
+priv fn speech(project: nz.model.Project) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    for t in 0..project.tracks.len() { if project.tracks[t].is_speech_captions() { for c in 0..project.tracks[t].clips.len() { out.push((t, c)) } } }
+    out
+}
+
+/// The height for the captions `edit` makes in `project`, as `y` of a transform; `.None` when the usual one is the best or
+/// there was nothing to look at within `budget_ms`. Without the face model it still keeps off text.
+pub fn caption_height(
+    project: nz.model.Project, edit: nz.model.edit.EditCmd, models_dir: str, budget_ms: u64, cancel: std.sync.Atomic<bool>,
+) -> Option<f32> needs { nz.vision.Host, Editing } fails { nz.engine.Error } {
+    let until = std.sys.Clock.now() + budget_ms * 1_000_000
+    let captioned = project.clone()
+    let _ = captioned.apply(edit.clone()) catch { e => fail nz.vision.of_model(e) }
+    let (made, shadow): (Vec<Ask>, f32) = ([], 0.0)
+    for at in speech(captioned) {
+        let clip = captioned.tracks[at.0].clips[at.1]
+        if made.is_empty() && clip.content is .Text(t) { shadow = shadow_room(t.style, t.transform.scale) }
+        made.push(Ask { id: clip.id.clone(), t: clip.start_us + clip.duration_us / 2 })
+    }
+    let text = nz.engine.render.text_renderer()
+    defer nz.text.TextRenderer.close(move text)
+    let overlays = nz.vision.covered.Overlays.of(captioned, mut text)
+    let looks = asked(made, overlays.things())
+    let picture = nz.engine.matte.without_backgrounds(project)
+    picture.tracks.retain({ t => !(t.kind is .Text) })
+    let faces = (try nz.vision.models.require(nz.vision.models.reframe(), models_dir)).is_ok()
+    let job = Job { picture, speech: [m.id.clone() for m in made], looks, shadow, faces, models_dir: models_dir.clone(), until }
+    clearest(look_at_all(job, captioned, overlays, cancel)?, project)
+}
+
+/// The moments to look at: captions spread over the video, and one while each other thing over it shows, as a title or an
+/// emoji can come and go between two of them.
+priv fn asked(made: Vec<Ask>, things: Vec<view nz.model.Clip>) -> Vec<Ask> {
+    let every = std.num.max((made.len() + LOOKS - 1) / LOOKS, 1)
+    let out: Vec<Ask> = []
+    let i = every / 2
+    while i < made.len() {
+        out.push(made[i].clone())
+        i += every
+    }
+    let found: u64 = 0
+    for clip in things {
+        if found == LOOKS { break }
+        let middle = clip.start_us + clip.duration_us / 2
+        let best: Option<u64> = .None
+        for k in 0..made.len() {
+            let t = made[k].t
+            if !(clip.start_us <= t && t < clip.end_us()) { continue }
+            if best is .Some(b) && std.i64.abs(made[b].t - middle) <= std.i64.abs(t - middle) { continue }
+            best = .Some(k)
+        }
+        let .Some(k) = best else { continue }
+        found += 1
+        if !out.contains(made[k]) { out.push(made[k].clone()) }
+    }
+    out
+}
+
+priv struct Job {
+    /// What is under all texts.
+    picture: nz.model.Project
+    /// The ids of the speech captions.
+    speech: Vec<str>
+    looks: Vec<Ask>
+    shadow: f32
+    faces: bool
+    models_dir: str
+    /// When the time for looking is over.
+    until: u64
+}
+
+priv fn look_at_all(job: Job, captioned: nz.model.Project, overlays: nz.vision.covered.Overlays, cancel: std.sync.Atomic<bool>) -> Vec<Look> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let w = nz.vision.parallel.Workers.new(job.looks.len())
+    let parts = std.tasks.run_workers<Result<Vec<Look>, nz.engine.Error>>(w.parts, { k => w.note(try looked(w, k, job, captioned, overlays, cancel)) })
+    nz.vision.parallel.Workers.close(move w)
+    nz.vision.parallel.joined(move parts)?
+}
+
+priv fn looked(w: nz.vision.parallel.Workers, k: u64, job: Job, captioned: nz.model.Project, overlays: nz.vision.covered.Overlays, cancel: std.sync.Atomic<bool>) -> Vec<Look> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let renderer = nz.vision.timeline.renderer()?
+    defer nz.engine.render.Renderer.close(move renderer)
+    let text = nz.engine.render.text_renderer()
+    defer nz.text.TextRenderer.close(move text)
+    let yunet = std.Vec.new_linear<nz.vision.nets.Yunet>()
+    defer std.Vec.drain_with(move yunet) { move y => nz.vision.nets.Yunet.close(move y) }
+    if job.faces { yunet.push_linear(nz.vision.nets.Yunet.load(job.models_dir)?) }
+    let size = nz.vision.timeline.size(job.picture, LOOK_SIDE)
+    let to_canvas = job.picture.canvas.width.to_f32() / size.0.to_f32()
+    let out: Vec<Look> = []
+    let (from_, to) = w.range(k)
+    for i in from_..to {
+        w.go_on(cancel)?
+        if std.sys.Clock.now() > job.until { break }
+        let t = job.looks[i].t
+        let now = nz.vision.timeline.drawn(mut renderer, job.picture, t, size, cancel, "Rendering a frame")?
+        let before = nz.vision.timeline.drawn(mut renderer, job.picture, std.num.max(t - APART_US, 0), size, cancel, "Rendering a frame")?
+        let look = Look { captions: [], hidden: [] }
+        if yunet.len_linear() > 0 {
+            for found in yunet.view_linear()[0].detect(now, cancel)? {
+                let face = found.scaled(to_canvas)
+                look.hidden.push(Hidden { at: nz.vision.covered.eyes_to_mouth(face), cost: FACE })
+                look.hidden.push(Hidden { at: face.rect, cost: CHIN })
+            }
+            // Off its edge a caption goes further up the picture, where it could hide a mouth nobody looked for.
+            for r in picture_edges(job.picture, t, mut text) { look.hidden.push(Hidden { at: r, cost: EDGE }) }
+        }
+        for r in text_in(now, before) { look.hidden.push(Hidden { at: r.scaled(to_canvas), cost: TEXT }) }
+        let bounds = nz.engine.render.layer_bounds(captioned, t, mut text)
+        for b in bounds { if b.clip_id == job.looks[i].id { look.captions.push(within(nz.vision.covered.bbox(b.shown), job.shadow)) } }
+        for o in overlays.at(t, bounds) {
+            if job.speech.contains(o.clip) { continue }
+            for r in o.rects { look.hidden.push(Hidden { at: r, cost: TEXT }) }
+        }
+        out.push(look)
+        w.did_one()
+    }
+    out
+}
+
+/// The nearest place, as `x` and `y` of a transform, that keeps every caption `edit` makes inside the title safe area; `.None`
+/// when the one it has does. Captions larger than the area are centred in it.
+pub fn inside(project: nz.model.Project, edit: nz.model.edit.EditCmd) -> Option<nz.vision.frame.Point> needs { nz.vision.covered.Placing, Editing } fails { nz.engine.Error } {
+    let captioned = project.clone()
+    let _ = captioned.apply(edit.clone()) catch { e => fail nz.vision.of_model(e) }
+    let safe = project.canvas.title_safe()
+    // The captions the edit makes, the longest first.
+    let clips: Vec<(u64, u64, u64)> = []
+    for at in speech(captioned) {
+        let clip = captioned.tracks[at.0].clips[at.1]
+        if !makes(edit, clip.start_us) { continue }
+        clips.push((at.0, at.1, if clip.content is .Text(t) { letters_of(t.text) } else { 0 }))
+    }
+    if clips.is_empty() { return .None }
+    let .Text(first) = captioned.tracks[clips[0].0].clips[clips[0].1].content else { return .None }
+    let shadow = shadow_room(first.style, first.transform.scale)
+    clips.sort_by({ (a: (u64, u64, u64), b: (u64, u64, u64)) -> Ordering => b.2.cmp(a.2) })
+    let text = nz.engine.render.text_renderer()
+    defer nz.text.TextRenderer.close(move text)
+    let (left, top, right, bottom): (f32, f32, f32, f32) = (std.f32.MAX, std.f32.MAX, std.f32.MIN, std.f32.MIN)
+    for i in 0..std.num.min(clips.len(), LONGEST) {
+        let clip = captioned.tracks[clips[i].0].clips[clips[i].1]
+        let bounds = nz.engine.render.layer_bounds(captioned, clip.start_us + clip.duration_us / 2, mut text)
+        let .Some(k) = bounds.find_index({ b => b.clip_id == clip.id }) else { continue }
+        let r = within(nz.vision.covered.bbox(bounds[k].shown), shadow)
+        left = std.f32.min(left, r.x)
+        top = std.f32.min(top, r.y)
+        right = std.f32.max(right, r.x + r.w)
+        bottom = std.f32.max(bottom, r.y + r.h)
+    }
+    let (dx, dy) = (shift(left, right, safe.left, safe.right), shift(top, bottom, safe.top, safe.bottom))
+    if !(left <= right && std.f32.max(dx.abs(), dy.abs()) >= 1.0) { return .None }
+    .Some(.{ x: first.transform.x + dx / project.canvas.width.to_f32(), y: first.transform.y + dy / project.canvas.height.to_f32() })
+}
+
+/// Whether `edit` makes the caption that starts at `start_us`.
+priv fn makes(edit: nz.model.edit.EditCmd, start_us: i64) -> bool {
+    let .ReplaceCaptions { ranges: .Some(ranges), .. } = edit else { return true }
+    for r in ranges { if r.start_us <= start_us && start_us < r.end_us { return true } }
+    false
+}
+
+priv fn letters_of(text: str) -> u64 {
+    let n: u64 = 0
+    for _ in text.chars() { n += 1 }
+    n
+}
+
+/// How far a stretch from `low` to `high` has to move to lie between `from_` and `to`.
+priv fn shift(low: f32, high: f32, from_: f32, to: f32) -> f32 {
+    if high - low > to - from_ { (from_ + to - low - high) / 2.0 } else { std.f32.max(from_ - low, 0.0) + std.f32.min(to - high, 0.0) }
+}
+
+/// How far the shadow of a text drawn `scale` times as large reaches past it, which its layer makes room for on every side
+/// and which may fall outside a safe area.
+priv fn shadow_room(style: nz.model.TextStyle, scale: f32) -> f32 {
+    let .Some(shadow) = style.shadow else { return 0.0 }
+    let ((dx, dy), blur) = shadow.in_pixels(style.font_size)
+    (std.f32.max(dx.abs(), dy.abs()) + blur) * scale
+}
+
+priv fn within(r: nz.vision.frame.Box, room: f32) -> nz.vision.frame.Box { .{ x: r.x + room, y: r.y + room, w: r.w - 2.0 * room, h: r.h - 2.0 * room } }
+
+fn clearest(looks: Vec<Look>, project: nz.model.Project) -> Option<f32> {
+    if looks.is_empty() { return .None }
+    let usual = nz.model.edit.caption_layout(project.canvas).y
+    let (best, at): (f32, f32) = (std.f32.INFINITY, usual)
+    for i in 0..=((0.5 - HIGHEST) / STEP).to_i64() {
+        let y = HIGHEST + i.to_f32() * STEP
+        let cost = cost_of(looks, project, y, usual)
+        if cost < best {
+            best = cost
+            at = y
+        }
+    }
+    let as_usual = cost_of(looks, project, usual, usual)
+    if as_usual - best > 0.05 { .Some(at) } else { .None }
+}
+
+/// What the captions at the height `y` hide, how far they are from the `usual` one and whether they are above the middle.
+priv fn cost_of(looks: Vec<Look>, project: nz.model.Project, y: f32, usual: f32) -> f32 {
+    let height = project.canvas.height.to_f32()
+    let safe = project.canvas.title_safe()
+    let gap = GAP * height
+    let hidden: f32 = 0.0
+    for look in looks {
+        for caption in look.captions {
+            let r = nz.vision.covered.shifted(caption, [0.0, (y - usual) * height])
+            if y != usual && (r.y < safe.top || r.y + r.h > safe.bottom) { return std.f32.INFINITY }
+            let most: f32 = 0.0
+            for h in look.hidden { if nz.vision.covered.overlap(r, .{ x: h.at.x, y: h.at.y - gap, w: h.at.w, h: h.at.h + 2.0 * gap }) { most = std.f32.max(most, h.cost) } }
+            hidden += most
+        }
+    }
+    hidden / looks.len().to_f32() + (y - usual).abs() + (if y < 0.0 { ABOVE_MIDDLE } else { 0.0 })
+}
+
+/// How far beside an edge, in canvas pixels, the background shows; a thinner bar is not seen.
+priv const EDGE_BESIDE: f32 = 4.0
+
+/// The upper and lower edges at `t` where a picture meets the plain background of the canvas, as a wide video has them on a
+/// vertical one. An edge over another layer, such as one of a split screen, is none, and neither is one over the blurred copy
+/// that fills the canvas.
+fn picture_edges(picture: nz.model.Project, t: i64, mut text: nz.text.TextRenderer) -> Vec<nz.vision.frame.Box> needs { nz.engine.render.Placing } {
+    if picture.canvas.background_blur > 0.0 { return [] }
+    let height = picture.canvas.height.to_f32()
+    let layers: Vec<(bool, nz.vision.frame.Box)> = []
+    for b in nz.engine.render.layer_bounds(picture, t, mut text) {
+        let (p, q) = (b.shown[0], b.shown[1])
+        if !(std.f32.min((p[0] - q[0]).abs(), (p[1] - q[1]).abs()) < 1.0) { continue }
+        let media = picture.clip(b.clip_id) is .Some(clip) && clip.content is .Media(_)
+        layers.push((media, nz.vision.covered.bbox(b.shown)))
+    }
+    let out: Vec<nz.vision.frame.Box> = []
+    for (media, r) in layers {
+        if !media { continue }
+        for (y, beside) in [(r.y, r.y - EDGE_BESIDE), (r.y + r.h, r.y + r.h + EDGE_BESIDE)] {
+            if !(0.0 < beside && beside < height) { continue }
+            let covered = false
+            for (_, o) in layers { if o.x <= r.x + 1.0 && r.x + r.w <= o.x + o.w + 1.0 && o.y <= beside && beside <= o.y + o.h { covered = true } }
+            if !covered { out.push(.{ x: r.x, y, w: r.w, h: 0.0 }) }
+        }
+    }
+    out
+}
+
+/// Lines of text burnt into the picture: rows of strong edges, close together, that stand still between `now` and `before`. A
+/// picture that stands still as a whole says nothing about which of its edges are letters, so there only rows much busier
+/// than the rest count.
+fn text_in(now: nz.vision.frame.Frame, before: nz.vision.frame.Frame) -> Vec<nz.vision.frame.Box> {
+    let (w, h) = (now.width.to_u64(), now.height.to_u64())
+    let (a, b) = (now.luma(), before.luma())
+    let held: u64 = 0
+    for i in 0..a.len() { if (a[i] - b[i]).abs() < STILL { held += 1 } }
+    let still = held.to_f32() / std.num.max(a.len(), 1).to_f32()
+    let line = std.num.max(h / 48, 6)
+    let span = std.num.min(line * 6, w)
+    let needed = if still > 0.9 { line * 3 / 4 } else { line / 2 }
+    let found: Vec<nz.vision.frame.Box> = []
+    let top: u64 = 0
+    while top < h.saturating_sub(line) {
+        let (left, right): (Option<u64>, u64) = (.None, 0)
+        let x: u64 = 0
+        while x <= w - span {
+            let rows: u64 = 0
+            for y in top..top + line { if letters(a.view_of()[y * w + x..y * w + x + span], b.view_of()[y * w + x..y * w + x + span]) { rows += 1 } }
+            if rows >= needed {
+                if left is .None { left = .Some(x) }
+                right = x + span
+            }
+            x += span / 3
+        }
+        if left is .Some(from_) { found.push(.{ x: from_.to_f32(), y: top.to_f32(), w: (right - from_).to_f32(), h: line.to_f32() }) }
+        top += line / 2
+    }
+    if still > 0.9 && found.len() > h / line / 2 { [] } else { found }
+}
+
+/// Whether a stretch of a row alternates between light and dark as letters do, in both frames alike.
+priv fn letters(now: [f32], before: [f32]) -> bool {
+    let (edges, last): (u64, u8) = (0, 0)
+    for x in 2..now.len() {
+        let step = now[x] - now[x - 2]
+        if !(step.abs() > LETTER_EDGE) || (now[x] - before[x]).abs() >= STILL || (now[x - 2] - before[x - 2]).abs() >= STILL { continue }
+        let way: u8 = if step > 0.0 { 1 } else { 2 }
+        if way != last {
+            last = way
+            edges += 1
+        }
+    }
+    edges >= EDGES_IN_TEXT
+}

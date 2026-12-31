@@ -1,0 +1,121 @@
+/// What a file shows, in words, and where in its picture the thing some words name is over time, with the scene model
+/// (`nz.vision.florence`) on the file's own picture (`nz.vision.source`).
+namespace nz.vision.scene
+
+/// How much less likely, in nats a token, the words asked for may be than the model's own name for the region it found and
+/// still name it: "dog" for a dog it called "cat" is about 1 less likely, "elephant" about 7.
+priv const NAME_MARGIN: f32 = 2.0
+
+/// The long side the file is drawn at for the model, which squeezes every picture to 768 × 768.
+priv const LOOK_SIDE: u32 = 768
+
+/// A description of the picture at each of `times`, in the file's own microseconds.
+pub fn describe(
+    asset: nz.model.Asset, times: [i64], models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) -> Vec<str> needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.models.require(nz.vision.models.scene(), models_dir)?
+    let source = nz.vision.source.Source.new(asset, LOOK_SIDE)?
+    defer nz.vision.source.Source.close(move source)
+    let florence = nz.vision.florence.Florence.load(models_dir)?
+    defer nz.vision.florence.Florence.close(move florence)
+    let out: Vec<str> = []
+    for i in 0..times.len() {
+        progress(i.to_f32() / times.len().to_f32())
+        let look = florence.look(source.frame(times[i])?, cancel)?
+        out.push(florence.describe(look, cancel)?)
+    }
+    out
+}
+
+/// What the model saw at one time of a file when asked for the words.
+@derive(Show, nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+pub struct Seen {
+    pub t_us: i64
+    /// Fractions of the upright picture, rounded to 4 places.
+    @nz.serde.Serde(rename: "box")
+    pub at: nz.vision.frame.Box
+    /// What the model calls that region.
+    pub seen: str
+    /// Whether the words name that region about as well as `seen` does, or `seen` says each of them.
+    pub matches: bool
+    /// Other regions it found for the words at the same time.
+    pub others: u64
+}
+
+/// Where the thing `words` name is at each of `times` of the file. Of several regions the one nearest the region followed
+/// before is taken, so the track stays on one thing.
+pub fn track(
+    asset: nz.model.Asset, times: [i64], words: str, models_dir: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) -> Vec<Seen> needs { nz.vision.Host } fails { nz.engine.Error } {
+    nz.vision.models.require(nz.vision.models.scene(), models_dir)?
+    let source = nz.vision.source.Source.new(asset, LOOK_SIDE)?
+    defer nz.vision.source.Source.close(move source)
+    let florence = nz.vision.florence.Florence.load(models_dir)?
+    defer nz.vision.florence.Florence.close(move florence)
+    let out: Vec<Seen> = []
+    let followed: Option<nz.vision.frame.Box> = .None
+    for i in 0..times.len() {
+        progress(i.to_f32() / times.len().to_f32())
+        let look = florence.look(source.frame(times[i])?, cancel)?
+        let found = florence.locate(look, words, cancel)?
+        if found.is_empty() { continue }
+        let at = if followed is .Some(before) { nearest(found, before) } else { found[0] }
+        let (seen, close) = florence.name(look, at, words, NAME_MARGIN, cancel)?
+        let matches = close || names_the_same(words, seen)
+        if matches { followed = .Some(at) }
+        out.push(Seen { t_us: times[i], at: .{ x: rounded(at.x), y: rounded(at.y), w: rounded(at.w), h: rounded(at.h) }, seen, matches, others: found.len() - 1 })
+    }
+    progress(1.0)
+    out
+}
+
+priv fn rounded(v: f32) -> f32 { std.f32.round(v * 10_000.0) / 10_000.0 }
+
+/// The last of those closest to `before`.
+priv fn nearest(found: [nz.vision.frame.Box], before: nz.vision.frame.Box) -> nz.vision.frame.Box {
+    let best = found[0]
+    for one in found { if closeness(before, one) >= closeness(before, best) { best = one } }
+    best
+}
+
+/// Overlap first, then how near the centres are, so a region that moved off the last one still wins over one across the
+/// picture.
+priv fn closeness(a: nz.vision.frame.Box, b: nz.vision.frame.Box) -> f32 {
+    let (p, q) = (a.centre(), b.centre())
+    nz.vision.nets.iou(a, b) - std.f32.sqrt((p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y))
+}
+
+/// Words too common to tell what was asked for.
+priv const COMMON: [str; 13] = ["the", "a", "an", "of", "with", "and", "in", "on", "his", "her", "its", "their", "my"]
+
+/// Whether the model's name for a region says every word asked for, as a whole word or its plural: "dog" in "dogs", never
+/// "man" in "woman" or "red car" for a "blue car". Other names, such as "puppy" for "dog", count only when the model finds
+/// the words about as likely; the agent reads `seen`.
+pub fn names_the_same(words: str, seen: str) -> bool {
+    let (asked, named) = (telling(words), telling(seen))
+    if asked.is_empty() { return false }
+    for a in asked { if named.find_index({ n => a == n || plural(a, n) || plural(n, a) }) is .None { return false } }
+    true
+}
+
+/// The words of a text that tell something, in lower case.
+priv fn telling(text: str) -> Vec<str> {
+    let (out, word): (Vec<str>, str) = ([], "")
+    for c in text.chars() {
+        let code: u32 = c
+        if nz.unicode.char.is_alphanumeric(code) { word.push_char(c) } else { tell(mut out, mut word) }
+    }
+    tell(mut out, mut word)
+    out
+}
+
+priv fn tell(mut out: Vec<str>, mut word: str) {
+    let low = nz.unicode.to_lowercase(word)
+    word = ""
+    if low.is_empty() || low == "s" { return }
+    for common in COMMON { if common == low { return } }
+    out.push(low)
+}
+
+priv fn plural(one: str, other: str) -> bool { other.starts_with(one) && (other[one.len()..other.len()] == "s" || other[one.len()..other.len()] == "es") }

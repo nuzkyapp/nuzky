@@ -1,0 +1,65 @@
+/// Which media the timeline shows, and what needs credit.
+namespace nz.ui.usage
+
+/// The assets a clip shows: its media and the picture behind a person, or the pictures in a graphic.
+pub fn clip_assets(c: nz.model.Clip) -> Vec<str> {
+    match c.content {
+        .Media(m) => if m.background is .Image { asset_id } { [m.asset_id.clone(), asset_id.clone()] } else { [m.asset_id.clone()] }
+        .Graphic(g) => nz.model.scene.images(g.scene)
+        _ => []
+    }
+}
+
+/// Assets the timeline shows, as a clip, as the picture behind a person or in a graphic.
+pub fn used_assets(p: nz.model.Project) -> Set<str> {
+    let out: Set<str> = Set.new()
+    for t in p.tracks { for c in t.clips { for id in clip_assets(c) { let _ = out.insert(id.clone()) } } }
+    out
+}
+
+/// How many clips show or play the asset, which go with it when it is removed.
+pub fn clips_of(p: nz.model.Project, asset_id: str) -> u64 {
+    let n: u64 = 0
+    for t in p.tracks { for c in t.clips { if shows(c, asset_id) { n += 1 } } }
+    n
+}
+
+priv fn shows(c: nz.model.Clip, asset_id: str) -> bool {
+    match c.content { .Media(m) => m.asset_id == asset_id, .Graphic(g) => nz.model.scene.images(g.scene).contains(asset_id), _ => false }
+}
+
+/// What was removed, one item by its name or `several`, with how many clips went with it.
+pub fn removed_text(name: str, clips: u64, several: bool = false) -> str {
+    if clips == 0 { return "Removed $name" }
+    "Removed $name and ${if several { "their" } else { "its" }} ${if clips == 1 { "clip" } else { "$clips clips" }}"
+}
+
+/// "a", "a and b", "a, b and c".
+pub fn listed(parts: [str]) -> str {
+    let out = ""
+    for i in 0..parts.len() {
+        if i > 0 { out.push(if i + 1 == parts.len() { " and " } else { ", " }) }
+        out.push(parts[i])
+    }
+    out
+}
+
+/// "1 clip", "3 clips".
+pub fn counted(n: u64, what: str) -> str { "$n $what${if n == 1 { "" } else { "s" }}" }
+
+/// What on the timeline needs credit in the video's description, by kind: "1 video and 2 sounds need credit"; None when
+/// nothing does.
+pub fn credits_needed(p: nz.model.Project) -> Option<str> {
+    let (video, image, audio) = (0u64, 0u64, 0u64)
+    for a in p.assets {
+        let by = a.credit is .Some(c) && c.license is .CcBy
+        if !by || clips_of(p, a.id) == 0 { continue }
+        match a.kind { .Video => video += 1, .Image => image += 1, .Audio => audio += 1 }
+    }
+    let parts: Vec<str> = []
+    if video > 0 { parts.push(counted(video, "video")) }
+    if image > 0 { parts.push(counted(image, "picture")) }
+    if audio > 0 { parts.push(counted(audio, "sound")) }
+    if parts.len() == 0 { return .None }
+    .Some("${listed(parts)} ${if video + image + audio == 1 { "needs" } else { "need" }} credit")
+}

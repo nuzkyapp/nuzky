@@ -1,0 +1,111 @@
+/// Why an effect or a transition is not drawn as the project was made, and what helps.
+namespace nz.ui.inspector.issue
+
+pub struct State {}
+
+pub enum Msg {
+    /// Takes the installed version as the project's, on every clip and cut the issue names.
+    Accept { issue: Box<nz.engine.plugin_effects.EffectIssue> }
+}
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorIssue(m)) }
+
+/// What the row's buttons do that belongs to other screens: the agent, and the gallery with what it adds now.
+pub struct Ways {
+    pub fix: nz.ui.Msg
+    pub get: nz.ui.Msg
+    pub stop: nz.ui.Msg
+    /// The plugin the gallery adds now and how far that is, from 0 to 1.
+    pub adding: Option<(str, f64)> = .None
+}
+
+/// What an effect's row says about it.
+pub fn sentence(i: nz.engine.plugin_effects.EffectIssue) -> str {
+    if i.installed is .Some(here) { return "This project was made with version ${i.version}. Version $here is installed, so it may look different." }
+    if i.slow is .Some(_) { return "It's too slow for the preview on this computer, so the preview goes without it. An export still has it." }
+    let without = if i.transition { "this cut has a plain transition instead" } else { "the clip is drawn without it" }
+    if i.newer { return "It needs a newer Nuzky, so $without. Update Nuzky to see it." }
+    if i.broken is .Some(_) { "It has an error, so $without." } else { "It isn't installed on this computer, so $without." }
+}
+
+pub fn is_missing(i: nz.engine.plugin_effects.EffectIssue) -> bool { i.broken is .None && i.slow is .None && !i.newer && i.installed is .None }
+
+/// The installed version is older than the one the project was made with, so the gallery may have the newer one.
+pub fn is_older(i: nz.engine.plugin_effects.EffectIssue) -> bool { i.installed is .Some(here) && before(here, i.version) }
+
+fn before(a: str, b: str) -> bool {
+    let (x, y) = (a.split("."), b.split("."))
+    for k in 0..std.num.max(x.len(), y.len()) {
+        if k >= x.len() { return true }
+        if k >= y.len() { return false }
+        let (m, n) = (whole(x[k]), whole(y[k]))
+        if m != n { return m < n }
+    }
+    false
+}
+fn whole(t: str) -> f64 { std.num.parse_f64(t) catch { std.Malformed { .. } => 0.0 } }
+
+/// The ways of an effect's row, as every place that shows one has them.
+pub fn ways(e: nz.ui.Editor, i: nz.engine.plugin_effects.EffectIssue) -> Ways {
+    let adding: Option<(str, f64)> = if e.screens.gallery.installing is .Some((id, percent)) { .Some((id.clone(), percent.to_f64() / 100.0)) } else { .None }
+    Ways { fix: nz.ui.effect_issues.me(.Fix { keys: [nz.ui.effect_issues.issue_key(i)] }), get: nz.ui.shared_looks.me(.GetMissing { keys: [nz.ui.effect_issues.issue_key(i)] }), stop: nz.ui.gallery.me(.Stop), adding }
+}
+
+pub fn row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, i: nz.engine.plugin_effects.EffectIssue, ways: Ways) {
+    let busy = ways.adding is .Some(_)
+    let own = ways.adding is .Some(a) && a.0 == i.plugin
+    u.col("issue-${i.plugin}-${i.effect}", w: .Fill, gap: 6.0) { mut u =>
+        nz.ui.inspector.status(mut u, "issue-why", sentence(i))
+        if i.broken is .Some(_) { act(mut u, "issue-fix", "Fix with AI", .Some(nz.ui.icons.SPARKLES), ways.fix.clone(), .None) }
+        if own {
+            let share = if ways.adding is .Some(a) { a.1 } else { 0.0 }
+            u.row("adding", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { left: 20.0 }) { mut u =>
+                u.col("bar", w: .Fill) { mut u => u.progress("adding-bar", "Adding ${i.name}", share) }
+                u.unlocked { mut u => u.button("issue-stop", "Stop", ways.stop.clone(), look: .Ghost, h: 28.0, side: .Some(8.0), size: 12.0) }
+            }
+        } else if is_missing(i) || is_older(i) {
+            let off: Option<str> = if busy { .Some("Another one is being added") } else { .None }
+            act(mut u, "issue-get", "Get from gallery", .Some(nz.ui.icons.DOWNLOAD), ways.get.clone(), off)
+        }
+        if i.installed is .Some(here) { act(mut u, "issue-accept", "Use version $here", .None, me(.Accept { issue: Box.new(i.clone()) }), .None) }
+    }
+}
+
+fn act(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, label: str, icon: Option<nz.ui.kit.Icon>, move msg: nz.ui.Msg, move off: Option<str>) {
+    let dead = off is .Some(_) || u.is_locked()
+    u.row("$key-row", pad: nz.ui.kit.Edges { left: 12.0 }) { mut u =>
+        u.faded("$key-dim", dead, w: .Hug) { mut u =>
+            u.press(key, label, nz.ui.kit.Lay { h: .Px(28.0) }, nz.ui.kit.Hit<nz.ui.Msg> { off: off.clone(), ring_radius: .Some(8.0) }, msg.clone()) { mut u =>
+                u.row("face", h: .Px(28.0), radius: 8.0, gap: 4.0, align: .Center, pad: nz.ui.kit.pad(8.0, 0.0), fill: if u.pointed() { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }) { mut u =>
+                    if icon is .Some(sign) { u.icon(sign, size: 13.0, ink: nz.ui.kit.ACCENT) }
+                    u.label(label, size: 12.0, weight: .Medium, ink: nz.ui.kit.ACCENT)
+                }
+            }
+        }
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) { e.edit_from(me(move m), nz.ui.Edit {}) }
+
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Accept { issue } = m
+    let i = issue.view().to_owned()
+    let .Some(p) = e.project() else { return .Nothing }
+    let out: Vec<nz.model.edit.EditCmd> = []
+    for id in i.clip_ids {
+        let .Some(c) = p.clip(id) else { continue }
+        if !i.transition { out.push(.SetEffects { clip_id: id.clone(), effects: [taken(x, i) for x in c.effects] }); continue }
+        let .Some(t) = c.transition_in else { continue }
+        let .Some(look) = t.look else { continue }
+        let to = t.clone()
+        to.look = .Some(taken(look, i))
+        out.push(.SetTransition { clip_id: id.clone(), transition: .Some(move to) })
+    }
+    .Edit(out)
+}
+
+fn taken(x: nz.model.Effect, i: nz.engine.plugin_effects.EffectIssue) -> nz.model.Effect {
+    let out = x.clone()
+    if x.plugin == i.plugin && x.effect == i.effect && x.version == i.version { if i.installed is .Some(here) { out.version = here.clone() } }
+    out
+}

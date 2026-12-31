@@ -1,0 +1,173 @@
+/// The log file and the terminal.
+namespace nz.app.diagnostics
+
+priv const LOG: str = "nuzky.log"
+priv const OLDER_LOG: str = "nuzky.1.log"
+/// Made once the logs of a Nuzky that kept names are set aside.
+priv const NAMES_LEFT_OUT: str = "names-left-out"
+/// Each of the two files grows to this size; then the older one is replaced.
+priv const MAX_BYTES: u64 = 1 << 20
+
+/// Logs to the file in `dir` and, with `terminal`, to standard error, from the same records. Without a terminal it logs from
+/// info up. `RUST_LOG` says what the terminal hears, as `target=level,level`.
+pub fn init(state: nz.app.State, dir: str, terminal: bool) needs { std.sys.Fs, std.sys.Stdio, nz.sys.Vars } {
+    let log: Option<LogFile> = match try std.sys.Fs.make_dir_all(dir) {
+        .Ok(_) => .Some(LogFile { dir: dir.clone() })
+        .Err(e) => {
+            std.sys.Stdio.eprintln("Nuzky cannot write its log: ${nz.engine.files.system_text(e.kind)}")
+            .None
+        }
+    }
+    set_aside_named_logs(dir)
+    let filter: Option<Filter> = if terminal {
+        .Some(Filter.read(nz.sys.Vars.var("RUST_LOG") ?? "info,wgpu_core=warn,wgpu_hal=warn,naga=warn"))
+    } else { .None }
+    let _ = state.known({ mut k =>
+        k.log = log.clone()
+        k.terminal = filter.clone()
+    })
+}
+
+/// What `Log` needs. A thread uses the layer as it stands, so it holds no state and finds the app's by `Native`.
+pub bundle Logging = {
+    std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio, std.sys.Process, nz.app.Native
+}
+
+/// The app's log: every record goes to the terminal and, from info up and cleaned, to the log file and to what Help improve
+/// Nuzky counts. Without `State.keep` it says nothing. A record without a target counts as Nuzky's own.
+pub layer Log: std.Log needs { Logging } {
+    fn enabled(level: std.log.Level, target: str) -> bool {
+        let .Some(state) = nz.app.State.kept() else { return false }
+        let on = state.hears(level, target)
+        nz.app.State.release(move state)
+        on
+    }
+    fn emit(level: std.log.Level, target: str, _ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        let .Some(state) = nz.app.State.kept() else { return }
+        state.record(level, if target.is_empty() { "nuzky" } else { target.clone() }, msg)
+        if target == "panic" { nz.app.telemetry.panic(state, said_of(fields, "thread"), said_of(fields, "place"), said_of(fields, "message")) }
+        nz.app.State.release(move state)
+    }
+    fn begin_span(_level: std.log.Level, _target: str, _parent: Option<std.log.SpanContext>, _name: str, _fields: [std.log.Field]) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) {
+        let _ = std.log.SpanOpen.into_parts(move open)
+    }
+}
+
+priv fn said_of(fields: [std.log.Field], key: str) -> str {
+    for f in fields { if f is .Str(k, text) { if k == key { return text.to_owned() } } }
+    ""
+}
+
+fn nz.app.State.hears(state: nz.app.State, level: std.log.Level, target: str) -> bool {
+    state.known({ mut k => if k.terminal is .Some(filter) { filter.hears(level, target) } else { level >= std.log.Level.Info } }) ?? false
+}
+
+fn nz.app.State.record(state: nz.app.State, level: std.log.Level, target: str, text: str) needs { Logging } {
+    let (terminal, file) = state.known({ mut k => (k.terminal.clone(), k.log.clone()) }) ?? (.None, .None)
+    if terminal is .Some(filter) {
+        if !filter.hears(level, target) || !text.contains(filter.containing) { return }
+        std.sys.Stdio.eprintln("[${seconds_now()} ${padded(name_of(level))} $target] $text")
+    }
+    if level < std.log.Level.Info { return }
+    if file is .Some(log) { log.append(log_line(state, level, target, text)) }
+    nz.app.telemetry.log(state, level, target, text)
+}
+
+priv fn seconds_now() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall().ns
+    std.time.format_rfc3339(std.time.Timestamp { ns: now - now % 1_000_000_000 })
+}
+
+priv fn name_of(level: std.log.Level) -> str {
+    match level { .Trace => "TRACE", .Debug => "DEBUG", .Info => "INFO", .Warn => "WARN", .Error => "ERROR" }
+}
+
+priv fn padded(name: str) -> str { if name.len() < 5 { "$name " } else { name.clone() } }
+
+/// A record as the log file keeps it, cleaned of what it keeps of no one.
+fn log_line(state: nz.app.State, level: std.log.Level, target: str, text: str) -> str needs { std.sys.Clock } {
+    "${seconds_now()} ${name_of(level)} $target: ${nz.app.telemetry.forget(state, scrub(text))}\n"
+}
+
+/// Opened for each record, so a Nuzky in another window that moved the full log aside never leaves this one writing into the
+/// old file.
+struct LogFile { dir: str }
+
+fn LogFile.append(l: LogFile, record: str) needs { std.sys.Fs } {
+    let path = nz.session.files.join(l.dir, LOG)
+    if (try nz.session.files.metadata(path)) is .Ok(stat) && stat.len + record.len() > MAX_BYTES {
+        std.sys.Fs.rename(path, nz.session.files.join(l.dir, OLDER_LOG)) ?? ()
+    }
+    let file = std.sys.Fs.open(path, .Append) catch { std.sys.IoError { .. } => return }
+    std.sys.Fs.write_all(file, record) ?? ()
+    std.sys.Fs.close_quiet(move file)
+}
+
+/// Logs an older Nuzky wrote name files, as a path kept its file's name then, and a report would send those names.
+fn set_aside_named_logs(dir: str) needs { std.sys.Fs } {
+    let done = nz.session.files.join(dir, NAMES_LEFT_OUT)
+    if nz.engine.files.exists(done) { return }
+    for (log, aside) in [(LOG, "with-names.log"), (OLDER_LOG, "with-names.1.log")] {
+        if (try std.sys.Fs.rename(nz.session.files.join(dir, log), nz.session.files.join(dir, aside))) is .Err(e) && !(e.kind is .NotFound) { return }
+    }
+    nz.engine.files.write(done, "") ?? ()
+}
+
+/// The log, oldest line first. Logs an older Nuzky wrote name files; until they are set aside, a report holds no log.
+fn log_lines(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    if !nz.engine.files.exists(nz.session.files.join(dir, NAMES_LEFT_OUT)) { return [] }
+    let all: Vec<str> = []
+    for name in [OLDER_LOG, LOG] {
+        if (try std.sys.Fs.read(nz.session.files.join(dir, name))) is .Ok(bytes) {
+            for line in lines(std.text.from_utf8_lossy(bytes)) { all.push(line.clone()) }
+        }
+    }
+    all
+}
+
+/// What the terminal hears, read as `env_logger` reads `RUST_LOG`.
+struct Filter { rules: Vec<(str, Option<std.log.Level>)>, containing: str }
+
+fn Filter.read(spec: str) -> Filter {
+    let (rules, containing) = cut(spec, "/") ?? (spec.clone(), "")
+    let out: Vec<(str, Option<std.log.Level>)> = []
+    for part in rules.split(",") {
+        let rule = part.trim()
+        if rule.is_empty() { continue }
+        if cut(rule, "=") is .Some((target, level)) {
+            if level_of(level) is .Some(least) { out.push((target.clone(), least)) }
+        } else if level_of(rule) is .Some(least) {
+            out.push(("", least))
+        } else {
+            out.push((rule.clone(), .Some(.Trace)))
+        }
+    }
+    if out.is_empty() { out.push(("", .Some(.Error))) }
+    Filter { rules: out, containing }
+}
+
+/// The least level a word names, none inside for `off`.
+priv fn level_of(word: str) -> Option<Option<std.log.Level>> {
+    match std.text.ascii_lower_str(word) {
+        "off" => .Some(.None)
+        "error" => .Some(.Some(.Error))
+        "warn" => .Some(.Some(.Warn))
+        "info" => .Some(.Some(.Info))
+        "debug" => .Some(.Some(.Debug))
+        "trace" => .Some(.Some(.Trace))
+        _ => .None
+    }
+}
+
+/// The rule with the longest start of the target counts.
+fn Filter.hears(f: Filter, level: std.log.Level, target: str) -> bool {
+    let (longest, least): (Option<u64>, Option<std.log.Level>) = (.None, .None)
+    for (start, from_level) in f.rules {
+        if target.starts_with(start) && start.len() >= (longest ?? 0) {
+            longest = .Some(start.len())
+            least = from_level
+        }
+    }
+    if least is .Some(l) { level >= l } else { false }
+}

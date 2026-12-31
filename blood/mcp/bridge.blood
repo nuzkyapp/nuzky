@@ -1,0 +1,242 @@
+/// The same stdio server attaches to the open app or owns a headless session.
+namespace nz.mcp.bridge
+
+/// Set by the AI panel for its bridge: the conversation the app began, which owns the jobs its turns start and whose tools
+/// answer with a job once it is done (`Backend.answering_jobs`). Headless, any value only does the latter, so a measurement
+/// sees what the panel's agent does.
+pub const CONVERSATION_VAR: str = "NUZKY_CONVERSATION"
+
+/// Set by the app's check that an agent's own `--current` command reaches it: the server first hands the app this nonce, and
+/// without an app to take it, fails, so the agent's health check fails too.
+pub const VERIFY_VAR: str = "NUZKY_VERIFY"
+
+/// Why `--current` found nothing to attach to.
+const NOT_OPEN: str = "APP_NOT_RUNNING: no project is open in Nuzky. Ask the user to open one, then call again"
+const DETACHED: str = "APP_CLOSED: Nuzky closed the project, quit or turned Agent access off. The next call attaches to the project open in Nuzky then; read get_state before editing"
+
+/// How long the panel's agent said it lets a tool take.
+fn wait_s() -> Option<u64> needs { nz.sys.Vars } { nz.mcp.json.whole_number(nz.sys.Vars.var(nz.agent.WAIT_VAR)?) }
+
+fn is_of_the_panel() -> bool needs { nz.sys.Vars } { nz.sys.Vars.var(CONVERSATION_VAR).is_some() }
+
+/// Where a client's calls go. `share` gives another handle, as for a thread; each is released.
+enum Target {
+    Local(nz.mcp.Backend)
+    App(nz.mcp.ipc.Remote)
+    Current(Current)
+}
+
+/// `--current`: the project open in the app, attached at the first call and again whenever the app let go, so opening a
+/// project or turning on Agent access needs no restart. Never headless.
+struct Current {
+    allow_write: bool
+    remote: std.sync.Shared<std.sync.Mutex<Option<nz.mcp.ipc.Remote>>>
+}
+
+priv fn Current.new(allow_write: bool) -> Current {
+    let none: Option<nz.mcp.ipc.Remote> = .None
+    Current { allow_write, remote: std.sync.Shared.new_mutex(move none) }
+}
+
+fn Target.share(t: Target) -> Target {
+    match t {
+        .Local(backend) => .Local(backend.share())
+        .App(remote) => .App(remote.share())
+        .Current(current) => .Current(Current { allow_write: current.allow_write, remote: current.remote.share() })
+    }
+}
+
+fn Target.release(move t: Target) needs { nz.mcp.Host } {
+    match move t {
+        .Local(backend) => nz.mcp.Backend.release(move backend)
+        .App(remote) => nz.mcp.ipc.Remote.release(move remote)
+        .Current(current) => {
+            let Current { remote, .. } = move current
+            std.sync.Shared.release_mutex_with(move remote, { move held => release_remote(move held) })
+        }
+    }
+}
+
+priv fn release_remote(move held: Option<nz.mcp.ipc.Remote>) needs { std.sys.Net, std.os.Libc } {
+    if move held is .Some(remote) { nz.mcp.ipc.Remote.release(move remote) }
+}
+
+fn Target.call(t: Target, name: str, arguments: nz.serde.Value) -> nz.mcp.ToolResult needs { nz.mcp.Host } {
+    let answered = match t {
+        .Local(backend) => return backend.answer(name, arguments.clone())
+        .App(remote) => try remote.call(name, arguments)
+        .Current(current) => try current.call(name, arguments)
+    }
+    match answered {
+        .Ok(result) => result
+        .Err(why) => nz.mcp.ToolResult.error(nz.mcp.error_message(why.full()))
+    }
+}
+
+/// The client is gone: no call waits any longer.
+fn Target.close(t: Target) needs { nz.mcp.Host } {
+    match t {
+        .Local(backend) => backend.close()
+        .App(remote) => remote.close()
+        .Current(current) => current.remote.with_mutex({ mut held => if held is .Some(remote) { remote.close() } })
+    }
+}
+
+priv fn Current.call(c: Current, name: str, arguments: nz.serde.Value) -> nz.mcp.ToolResult needs { nz.mcp.Host } fails { nz.model.Error } {
+    let remote = c.attached()?
+    let answered = try remote.call(name, arguments)
+    let gone = answered.is_err() && remote.closed()
+    nz.mcp.ipc.Remote.release(move remote)
+    if gone {
+        c.forget_closed()
+        fail nz.mcp.failed(DETACHED)
+    }
+    answered?
+}
+
+/// The connection to the app, made now when there is none. One the app closed since the last call is only said to be gone, as
+/// the project the agent read may be gone with it.
+priv fn Current.attached(c: Current) -> nz.mcp.ipc.Remote needs { nz.mcp.Host } fails { nz.model.Error } {
+    if c.forget_closed() { fail nz.mcp.failed(DETACHED) }
+    c.remote.with_mutex({ mut held =>
+        if held is .Some(remote) {
+            remote.share()
+        } else {
+            let .Some(project) = nz.mcp.ipc.current_project()? else { fail nz.mcp.failed(NOT_OPEN) }
+            let remote = match move nz.mcp.ipc.Remote.connect(project, c.allow_write, true)? {
+                .Some(remote) => move remote
+                .None => fail nz.mcp.failed(NOT_OPEN)
+            }
+            let before = std.mem.replace(mut held, .Some(remote.share()))
+            release_remote(move before)
+            remote
+        }
+    })
+}
+
+/// Whether the app had closed the connection, which is then let go of.
+priv fn Current.forget_closed(c: Current) -> bool needs { std.sys.Net, std.os.Libc } {
+    c.remote.with_mutex({ mut held =>
+        let gone = if held is .Some(remote) { remote.closed() } else { false }
+        if gone {
+            let before = std.mem.replace(mut held, .None)
+            release_remote(move before)
+        }
+        gone
+    })
+}
+
+/// Attaches to the app when it has the project open, else edits it headless.
+pub fn run(project: str, allow_write: bool, cache: str) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let of_the_panel = is_of_the_panel()
+    match move nz.mcp.ipc.Remote.connect(project, allow_write, false)? {
+        .Some(remote) => {
+            let watch: Option<Watch> = if of_the_panel { end_with_app(remote) } else { .None }
+            let served = try nz.mcp.server.serve(.App(move remote))
+            if move watch is .Some(watch) { Watch.end(move watch) }
+            served?
+        }
+        .None => {
+            let backend = nz.mcp.Backend.open(project, allow_write, cache)?
+            if of_the_panel { backend = nz.mcp.Backend.waiting(nz.mcp.Backend.answering_jobs(move backend), wait_s()) }
+            nz.mcp.server.serve(.Local(move backend))?
+        }
+    }
+}
+
+priv const LOOK_NS: u64 = 500_000_000
+
+/// The thread that looks whether the app is still there.
+priv struct Watch { stop: std.sync.Channel<()>, thread: std.sys.Thread<()> }
+
+priv struct Watching { remote: nz.mcp.ipc.Remote, stop: std.sync.Receiver<()>, group: u32 }
+
+priv fn Watch.end(move w: Watch) {
+    let Watch { stop, thread } = move w
+    std.sync.Channel.close(stop)
+    std.sys.Thread.join(move thread)
+    std.sync.Channel.release(move stop)
+}
+
+/// Ends the AI panel's agent when Nuzky is gone without having stopped it, as after a crash: it could change nothing any more,
+/// and would go on using the user's plan. The panel starts the agent as the leader of a process group, which this bridge is
+/// in; anywhere else nothing is touched.
+priv fn end_with_app(remote: nz.mcp.ipc.Remote) -> Option<Watch> needs { nz.sys.Machine, std.sys.Threads, std.sys.Clock, std.sys.Net, std.sys.Stdio, std.os.Libc } {
+    let group = nz.sys.Machine.group_of(std.os.current_pid())?
+    if group != nz.sys.Machine.parent() { return .None }
+    let stop = std.sync.Channel.new<()>(1)
+    let watching = Watching { remote: remote.share(), stop: stop.with_receiver({ r => std.sync.Receiver.share(r) }), group }
+    match move std.sys.Thread.spawn(move watching, .{ name: .Some("nuzky-app-gone") }, { move w => watch(move w) }) {
+        .Ok(thread) => .Some(Watch { stop: move stop, thread: move thread })
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            std.sys.Stdio.eprintln("MCP_FAILED: watching the app: ${nz.mcp.io(error).message}")
+            release_watching(move arg)
+            std.sync.Channel.release(move stop)
+            .None
+        }
+    }
+}
+
+priv fn release_watching(move w: Watching) needs { std.sys.Net, std.os.Libc } {
+    let Watching { remote, stop, .. } = move w
+    nz.mcp.ipc.Remote.release(move remote)
+    std.sync.Receiver.release(move stop)
+}
+
+/// This process is in the group too, so it outlives the first signal to send the second.
+priv fn watch(move w: Watching) needs { nz.sys.Machine, std.sys.Clock, std.sys.Net, std.os.Libc } {
+    let served = false
+    while !served && !w.remote.closed() { served = w.stop.recv_timeout(LOOK_NS) is .Err(.Closed) }
+    if !served && !w.remote.hung_up() {
+        nz.sys.Machine.ignore_interrupts()
+        let _ = nz.sys.Machine.signal_group(w.group, .Interrupt)
+        std.sys.Clock.sleep(std.time.seconds(2))
+        let _ = nz.sys.Machine.signal_group(w.group, .Kill)
+    }
+    release_watching(move w)
+}
+
+/// `nuzky mcp` with these arguments; `cache` is where media is prepared unless they name another folder.
+pub fn run_args(args: [str], cache: str) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let (project, folder): (Option<str>, str) = (.None, cache.clone())
+    let (current, allow_write) = (false, false)
+    let i = 0u64
+    while i < args.len() {
+        match args[i] {
+            "--project" => {
+                i += 1
+                if i == args.len() { fail nz.mcp.failed("INVALID_ARGUMENTS: --project requires a path") }
+                project = .Some(args[i].clone())
+            }
+            "--current" => { current = true }
+            "--cache" => {
+                i += 1
+                if i == args.len() { fail nz.mcp.failed("INVALID_ARGUMENTS: --cache requires a directory") }
+                folder = args[i].clone()
+            }
+            "--allow-write" => { allow_write = true }
+            other => fail nz.mcp.failed("INVALID_ARGUMENTS: unknown MCP argument: $other")
+        }
+        i += 1
+    }
+    if project is .Some(project) {
+        if current { fail nz.mcp.failed("INVALID_ARGUMENTS: use --project <path> or --current, not both") }
+        return run(project, allow_write, folder)?
+    }
+    if !current { fail nz.mcp.failed("INVALID_ARGUMENTS: mcp requires --project <path> or --current") }
+    if nz.sys.Vars.var(VERIFY_VAR) is .Some(nonce) {
+        let .Some(project) = nz.mcp.ipc.current_project()? else { fail nz.mcp.failed(NOT_OPEN) }
+        if !nz.mcp.ipc.verify(project, nonce)? { fail nz.mcp.failed(NOT_OPEN) }
+    }
+    nz.mcp.server.serve(.Current(Current.new(allow_write)))?
+}
+
+/// Lets go of a project of its own once no call works on it any more: keeps the run left open and stops its jobs.
+fn Target.finish(t: Target) needs { nz.mcp.Host } fails { nz.model.Error } {
+    if t is .Local(backend) {
+        let finished = try backend.disconnect()
+        backend.host.jobs.shutdown()
+        finished?
+    }
+}

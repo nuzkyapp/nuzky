@@ -1,0 +1,336 @@
+/// Opens and starts projects: from the projects, the launcher, the Finder and files dropped on the projects. One switch goes
+/// at a time, in the order asked, so the project chosen last is the one left open, and the changes made to the open project are
+/// in it before another takes its place. While an agent edits it asks what happens to the agent's changes, and a project of a
+/// newer Nuzky or with media on a server asks before it opens.
+namespace nz.ui.opening
+
+/// A project to open or start.
+pub struct Ask {
+    /// "open “Croatia day 3”" or "start a new project", as the question about an agent's changes says it.
+    pub what: str
+    /// It starts a new project, which joins the collection shown.
+    pub starts: bool = false
+    /// What makes the project and answers its snapshot.
+    pub request: Box<nz.app.api.Request>
+    /// Where to put the playhead once it is open.
+    pub at_us: Option<i64> = .None
+    /// What follows once it is open, such as Reels from a long video.
+    pub then: Option<nz.ui.Msg> = .None
+    /// The file and the name of the project it opens, to ask about it when a newer Nuzky saved it or its media is on a server.
+    pub project: Option<(str, str)> = .None
+}
+
+/// A project a newer Nuzky saved, which this one does not open to edit, with why.
+pub struct Newer { pub path: str, pub name: str, pub why: str }
+
+/// Opening the project `name` would connect to these servers, which the person has to allow first.
+pub struct Servers { pub name: str, pub servers: Vec<str>, pub ask: Ask }
+
+@derive(Copy, Eq, Show) pub enum Choice { Keep, Undo, Cancel }
+@derive(Copy, Eq, Show) pub enum Look { Look, Copy, Cancel }
+/// What the video picked on its own is for.
+@derive(Copy, Eq, Show) pub enum Pick { Videos, Reels, File }
+
+pub struct State {
+    /// What waits for the answer about an agent's changes.
+    pub question: Option<Ask> = .None
+    pub newer: Option<Newer> = .None
+    pub servers: Option<Servers> = .None
+    /// Asked for, waiting for the ones before; the first is on its way.
+    queue: Vec<Ask> = []
+    /// Kept while the agent's run ends.
+    held: Option<Ask> = .None
+    asking: Option<Ask> = .None
+    going: bool = false
+    /// The projects that go to the Trash with the open one, and those that may take its place, the most recent first.
+    leaving: Option<Leaving> = .None
+}
+
+struct Leaving { next: Vec<str>, width: u32, height: u32, then: nz.ui.Msg }
+
+pub enum Msg {
+    Open { path: str, name: str, at_us: Option<i64> }
+    New { width: u32, height: u32 }
+    Make { paths: Vec<str> }
+    Sample
+    /// Asks for files: videos for a new project, one long video for reels, or a project file.
+    Pick { what: Pick }
+    /// An answer to the question about an agent's changes, to the one about a newer project and to the one about servers.
+    Switch { choice: Choice }
+    Newer { choice: Look }
+    Servers { connect: bool }
+    EditCopy { path: str, name: str }
+    /// The edits made before are in the project: now the other one may open.
+    Go
+    Opened
+    Asked
+    Stopped
+    Joined
+    Leave
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Opening(m)) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Open { path, name, at_us } => open(mut e, path, name, at_us)
+        .New { width, height } => new_project(mut e, width, height)
+        .Make { paths } => from_media(mut e, move paths)
+        .Sample => sample(mut e)
+        .Pick { what } => pick(mut e, what)
+        .Switch { choice } => answer_switch(mut e, choice)
+        .Newer { choice } => answer_newer(mut e, choice)
+        .Servers { connect } => if std.mem.take(mut e.screens.opening.servers) is .Some(s) { if connect { switch_to(mut e, allowing(s.ask, s.servers)) } }
+        .EditCopy { path, name } => edit_copy(mut e, path, name)
+        .Go => if e.screens.opening.queue.len() > 0 { e.ask_app(e.screens.opening.queue[0].request.view().to_owned(), me(.Opened)) }
+        .Leave => leave(mut e)
+        _ => ()
+    }
+}
+
+/// Back to the open project, at `at_us` when given; words found there show in the Transcript tab.
+pub fn show_editor(mut e: nz.ui.Editor, at_us: Option<i64> = .None) {
+    e.page = .Editor
+    e.launcher_open = false
+    if at_us is .Some(at) { e.seek(at); e.open_library(.Transcript) }
+}
+
+/// Opens a project; the one open now only shows.
+pub fn open(mut e: nz.ui.Editor, path: str, name: str, at_us: Option<i64> = .None, move then: Option<nz.ui.Msg> = .None) {
+    if e.snap is .Some(s) && s.path == path {
+        show_editor(mut e, at_us)
+        if move then is .Some(m) { e.cmds.send(move m) }
+        return
+    }
+    switch_to(mut e, Ask { what: "open “$name”", request: Box.new(.OpenProject { path: path.clone(), read_only: .Some(false), allow_servers: .None }), at_us, then: move then, project: .Some((path.clone(), name.clone())) })
+}
+
+/// Nothing in it yet: what New project and the first start make.
+pub fn pristine(p: nz.model.Project) -> bool {
+    if p.name != "Untitled project" || !p.assets.is_empty() { return false }
+    for t in p.tracks { if !t.clips.is_empty() { return false } }
+    true
+}
+
+/// An empty project; an untitled empty one open now takes the format instead of leaving a second empty file.
+pub fn new_project(mut e: nz.ui.Editor, width: u32, height: u32) {
+    let empty: Option<str> = if e.snap is .Some(s) && e.ai_run is .None && !s.read_only && pristine(s.project) { .Some(s.path.clone()) } else { .None }
+    if empty is .Some(path) {
+        e.edit([.SetCanvas { width, height, background: .None, background_blur: .None, fps: .None }], nz.ui.Edit {})
+        nz.ui.screen.picked_format(mut e)
+        e.format_picked()
+        join_shown(mut e, path)
+        show_editor(mut e)
+        return
+    }
+    switch_to(mut e, Ask { what: "start a new project", starts: true, request: Box.new(.NewProject { width, height }) })
+}
+
+/// A project of these videos, in this order, in the format of the first one, then `then`.
+pub fn from_media(mut e: nz.ui.Editor, move paths: Vec<str>, move then: Option<nz.ui.Msg> = .None) { switch_to(mut e, Ask { what: "start a new project", starts: true, request: Box.new(.NewProjectFromMedia { paths: move paths }), then: move then }) }
+
+/// A new project of the sample video Nuzky ships, then `then`; it joins no projects, so no collection either.
+pub fn sample(mut e: nz.ui.Editor, move then: Option<nz.ui.Msg> = .None) { switch_to(mut e, Ask { what: "open the sample video", request: Box.new(.OpenSample), then: move then }) }
+
+/// A copy of the project next to the other projects, opened to edit; the project itself stays as it is.
+pub fn edit_copy(mut e: nz.ui.Editor, path: str, name: str) { e.ask_app(.DuplicateProject { path: path.clone() }, me(.EditCopy { path: path.clone(), name: name.clone() })) }
+
+/// Opens what an `Ask` says. While an agent edits it asks first what happens to its changes.
+pub fn switch_to(mut e: nz.ui.Editor, move ask: Ask) { if e.ai_run is .Some(_) { e.screens.opening.question = .Some(move ask); if e.launcher_open { e.cmds.focus("switch-keep") } } else { finish(mut e, move ask) } }
+
+priv fn finish(mut e: nz.ui.Editor, move ask: Ask) {
+    e.screens.opening.queue.push(move ask)
+    go(mut e)
+}
+
+priv fn go(mut e: nz.ui.Editor) {
+    if e.screens.opening.going || e.screens.opening.queue.is_empty() { return }
+    e.screens.opening.going = true
+    e.when_idle(me(.Go))
+}
+
+priv fn allowing(ask: Ask, servers: Vec<str>) -> Ask {
+    let out = Ask { what: ask.what.clone(), starts: ask.starts, request: ask.request.clone(), at_us: ask.at_us, then: ask.then.clone(), project: ask.project.clone() }
+    if ask.request.view().to_owned() is .OpenProject { path, read_only, .. } { out.request = Box.new(.OpenProject { path: path.clone(), read_only, allow_servers: .Some(servers.clone()) }) }
+    out
+}
+
+priv fn answer_switch(mut e: nz.ui.Editor, choice: Choice) {
+    let .Some(ask) = std.mem.take(mut e.screens.opening.question) else { return }
+    if choice is .Cancel { return }
+    e.screens.opening.held = .Some(move ask)
+    e.stop_run_then(choice is .Undo, me(.Stopped))
+}
+
+priv fn answer_newer(mut e: nz.ui.Editor, choice: Look) {
+    let .Some(n) = std.mem.take(mut e.screens.opening.newer) else { return }
+    match choice {
+        .Cancel => ()
+        .Copy => edit_copy(mut e, n.path, n.name)
+        .Look => switch_to(mut e, Ask { what: "open “${n.name}”", request: Box.new(.OpenProject { path: n.path.clone(), read_only: .Some(true), allow_servers: .None }), project: .Some((n.path.clone(), n.name.clone())) })
+    }
+}
+
+/// Opens the system's dialog for the files something new starts from.
+pub fn pick(mut e: nz.ui.Editor, what: Pick) {
+    let last = nz.ui.pick.last_folder(e.stored)
+    let (name, extensions): (str, Vec<str>) = match what {
+        .Videos => ("Video, audio and images", nz.ui.assets.media())
+        .Reels => ("Video", [x.clone() for x in nz.ui.assets.VIDEO])
+        .File => ("Nuzky project", ["nuzky"])
+    }
+    e.ask_app(.PickFiles { title: .None, name, extensions, multiple: what is .Videos, last }, me(.Pick { what }))
+}
+
+priv fn picked(mut e: nz.ui.Editor, what: Pick, move answer: nz.app.api.Answer) {
+    let paths = nz.ui.assets.picked(mut e, move answer)
+    if paths.is_empty() { return }
+    match what {
+        .Videos => from_media(mut e, move paths)
+        .Reels => from_media(mut e, move paths, .Some(nz.ui.reels.me(.OpenToFind)))
+        .File => open(mut e, paths[0], project_name(paths[0]))
+    }
+}
+
+/// "talk" of "/projects/talk.nuzky".
+pub fn project_name(path: str) -> str {
+    let file = nz.ui.import_text.file_name(path)
+    if file.ends_with(".nuzky") { "${file[0..file.len() - 6]}" } else { file }
+}
+
+/// The open project is about to go to the Trash: the most recent other one that opens takes its place, or a new empty one,
+/// then comes `then`. `next` are the files of the others.
+pub fn leave_open(mut e: nz.ui.Editor, move next: Vec<str>, move then: nz.ui.Msg) {
+    let (width, height): (u32, u32) = if e.project() is .Some(p) { (p.canvas.width, p.canvas.height) } else { (1080, 1920) }
+    e.screens.opening.leaving = .Some(Leaving { next: move next, width, height, then: move then })
+    e.when_idle(me(.Leave))
+}
+
+/// Another project that a newer Nuzky saved does not open to edit, and one with media on a server asks first; the next one does.
+priv fn leave(mut e: nz.ui.Editor) {
+    let .Some(l) = std.mem.take(mut e.screens.opening.leaving) else { return }
+    let request: nz.app.api.Request = if l.next.is_empty() { .NewProject { width: l.width, height: l.height } } else { .OpenProject { path: l.next[0].clone(), read_only: .Some(false), allow_servers: .None } }
+    e.screens.opening.leaving = .Some(move l)
+    e.ask_app(move request, me(.Leave))
+}
+
+priv fn left(mut e: nz.ui.Editor, move answer: nz.app.api.Answer) {
+    let .Some(l) = std.mem.take(mut e.screens.opening.leaving) else { return }
+    match move answer {
+        .Failed { message } => {
+            if !l.next.is_empty() && asks_first(message) {
+                let _ = l.next.try_remove(0)
+                e.screens.opening.leaving = .Some(move l)
+                leave(mut e)
+            } else { e.error(message); nz.ui.projects.stay(mut e) }
+        }
+        .OpenProject(snap) => { e.open_project(snap); e.cmds.send(l.then.clone()) }
+        .NewProject(snap) => { e.open_project(snap); e.cmds.send(l.then.clone()) }
+        _ => ()
+    }
+}
+
+priv fn asks_first(message: str) -> bool { message.starts_with("NEWER_PROJECT:") || message.starts_with("NETWORK_MEDIA:") }
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Opened => opened(mut e, move answer)
+        .Asked => servers_known(mut e, move answer)
+        .Leave => left(mut e, move answer)
+        .Pick { what } => picked(mut e, what, move answer)
+        .EditCopy { name, .. } => match move answer {
+            .DuplicateProject(path) => open(mut e, path, "$name copy")
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+        .Joined => { if answer is .Failed { message } { e.error(message) }; nz.ui.projects.refresh(mut e) }
+        .Stopped => {
+            let ask = std.mem.take(mut e.screens.opening.held)
+            match move answer {
+                .StopRun(snap) => { e.set_snap(snap, .Kept); if move ask is .Some(a) { finish(mut e, move a) } }
+                .Failed { message } => e.error(message)
+                _ => ()
+            }
+        }
+        _ => ()
+    }
+}
+
+priv fn opened(mut e: nz.ui.Editor, move answer: nz.app.api.Answer) {
+    e.screens.opening.going = false
+    let .Some(ask) = e.screens.opening.queue.try_remove(0) else { return }
+    match move answer {
+        .Failed { message } => failed(mut e, move ask, message)
+        .NewProjectFromMedia(made) => {
+            let nz.app.api.ImportResult { snapshot, added, failed, silent } = move made
+            nz.ui.assets.say_import(mut e, failed, silent)
+            enter(mut e, move snapshot, move ask)
+            if !added.is_empty() { e.tell(.Imported { asset_ids: added }) }
+        }
+        .OpenSample(made) => {
+            let nz.app.api.ImportResult { snapshot, failed, silent, .. } = move made
+            nz.ui.assets.say_import(mut e, failed, silent)
+            enter(mut e, move snapshot, move ask)
+        }
+        .OpenProject(snap) => enter(mut e, snap, move ask)
+        .NewProject(snap) => { enter(mut e, snap, move ask); nz.ui.screen.picked_format(mut e); e.format_picked() }
+        .OpenCapcutDraft(snap) => enter(mut e, snap, move ask)
+        .NewProjectFromTemplate(snap) => enter(mut e, snap, move ask)
+        _ => ()
+    }
+    go(mut e)
+}
+
+priv fn failed(mut e: nz.ui.Editor, move ask: Ask, message: str) {
+    if ask.project.clone() is .Some((path, name)) {
+        if message.starts_with("NEWER_PROJECT:") { e.screens.opening.newer = .Some(Newer { path, name, why: nz.ui.plain.text(message) }); nz.ui.projects.refresh(mut e); return }
+        if message.starts_with("NETWORK_MEDIA:") { e.screens.opening.asking = .Some(move ask); e.ask_app(.ProjectServers { path }, me(.Asked)); return }
+    }
+    if ask.request.view().to_owned() is .OpenCapcutDraft { .. } { nz.ui.drafts.ended(mut e) }
+    if ask.request.view().to_owned() is .NewProjectFromTemplate { .. } { nz.ui.templates.ended(mut e) }
+    e.error(message)
+    nz.ui.projects.refresh(mut e)
+}
+
+priv fn servers_known(mut e: nz.ui.Editor, move answer: nz.app.api.Answer) {
+    let .Some(ask) = std.mem.take(mut e.screens.opening.asking) else { return }
+    match move answer {
+        .ProjectServers(servers) => { let name = if ask.project is .Some((_, n)) { n.clone() } else { "" }; e.screens.opening.servers = .Some(Servers { name, servers, ask: move ask }) }
+        .Failed { message } => e.error(message)
+        _ => ()
+    }
+    nz.ui.projects.refresh(mut e)
+}
+
+priv fn enter(mut e: nz.ui.Editor, move snap: nz.session.Snapshot, move ask: Ask) {
+    let path = snap.path.clone()
+    e.open_project(move snap)
+    e.time_us = 0
+    show_editor(mut e, ask.at_us)
+    if ask.starts { join_shown(mut e, path) } else { nz.ui.projects.refresh(mut e) }
+    if ask.then.clone() is .Some(m) { e.cmds.send(m.clone()) }
+}
+
+/// A project started while a collection is shown belongs to it.
+priv fn join_shown(mut e: nz.ui.Editor, path: str) {
+    let shown = e.screens.projects.filter.clone()
+    if shown is .Some(id) { e.ask_app(.SetCollection { paths: [path.clone()], collection: .Some(id.clone()) }, me(.Joined)) } else { nz.ui.projects.refresh(mut e) }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Dropped(dropped) => match dropped {
+            .Project { path } => open(mut e, path, project_name(path))
+            .NewProject { paths } => from_media(mut e, paths.clone())
+            _ => ()
+        }
+        .RunEnded { .. } => if e.launcher_open { e.cmds.focus("palette-search") }
+        .Command { id } => match id {
+            "fromVideos" => pick(mut e, .Videos)
+            "openFile" => pick(mut e, .File)
+            "reelsFromVideo" => pick(mut e, .Reels)
+            _ => if id.starts_with("new:") { for f in nz.ui.presets.FORMATS { if id == "new:${f.label}" { new_project(mut e, f.width, f.height) } } }
+        }
+        _ => ()
+    }
+}

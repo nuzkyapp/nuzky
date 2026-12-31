@@ -1,0 +1,71 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct FollowObject {
+    pub run_id: str
+    pub clip_id: str
+    pub at_us: i64
+    @nz.serde.Serde(rename: "box")
+    pub r#region: Region
+}
+
+namespace nz.mcp.tools.follow_object
+
+const ABOUT: str = "Keep one thing in the frame of a video clip inside run_id as a job; wait with job action wait (topic reframe). box is the thing at timeline time at_us: a look of track_object or what you see in a frame. The clip then fills the canvas with the thing where reframe puts a face, and holds still where it is lost. Replaces the clip's keyframes as one edit undone with the run. Result: clip_id, keyframes, found_us, lost_us, revision. NO_ROOM: the picture just fills the canvas, so zoom in first (updateClip transform scale). If the project changed meanwhile, call follow_object again."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "at_us": {
+   "description": "Timeline microseconds inside the clip at which `box` holds the thing.",
+   "type": "integer"
+  },
+  "box": {
+   "description": "[x, y, w, h]: the thing's left, top, width and height at at_us as fractions of the clip's upright picture, as\ntrack_object gives them.",
+   "items": {
+    "type": "number"
+   },
+   "maxItems": 4,
+   "minItems": 4,
+   "type": "array"
+  },
+  "clip_id": {
+   "description": "A video clip of the timeline.",
+   "type": "string"
+  },
+  "run_id": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "run_id",
+  "clip_id",
+  "at_us",
+  "box"
+ ],
+ "type": "object"
+}"##
+
+/// What the job follows.
+struct Work { project: nz.model.Project, args: nz.mcp.params.FollowObject, unchanged: nz.session.Expect }
+
+fn work(at: nz.mcp.works.At, w: Work, cancel: std.sync.Atomic<bool>) -> nz.serde.Value needs { nz.mcp.Host } fails { nz.model.Error } {
+    let box = w.args.r#region
+    let place = nz.vision.frame.Box { x: box.x, y: box.y, w: box.w, h: box.h }
+    let followed = nz.vision.follow.follow(w.project, w.args.clip_id, w.args.at_us, place, at.cache, cancel, { p => at.progress.set("following", .Some(p)) }) catch {
+        why => fail why.to_model()
+    }
+    nz.session.jobs.check_cancel(cancel)?
+    let applied = at.apply_unless_stale(w.args.run_id, followed.commands.clone(), w.unchanged, "The project changed while following. Call follow_object again.")?
+    nz.mcp.json.object([
+        ("clip_id", nz.mcp.json.text(w.args.clip_id)), ("keyframes", nz.mcp.json.count(followed.keyframes)), ("found_us", nz.mcp.json.int(followed.found_us)),
+        ("lost_us", nz.mcp.json.int(followed.lost_us)), ("revision", nz.mcp.json.count(applied.stamp.revision)),
+    ])
+}
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.FollowObject, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    b.start_work(state, "follow", .Follow(Work { project: b.media_project(state.project), args: args.clone(), unchanged: state.unchanged() }))?
+}

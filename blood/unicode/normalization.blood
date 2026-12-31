@@ -1,0 +1,156 @@
+/// The four normal forms of Unicode.
+namespace nz.unicode
+
+priv const HANGUL: u32 = 0xac00
+priv const HANGUL_END: u32 = 0xd7a4
+priv const LEADING: u32 = 0x1100
+priv const VOWEL: u32 = 0x1161
+priv const TRAILING: u32 = 0x11a7
+priv const LEADINGS: u32 = 19
+priv const VOWELS: u32 = 21
+priv const TRAILINGS: u32 = 28
+
+@derive(Copy) priv struct Piece { c: u32, class: u8 }
+
+@inline
+priv fn combining_class(c: u32) -> u8 {
+    if c >= COMBINING_CLASS_END { return 0 }
+    let block = COMBINING_CLASS_INDEX[(c >> COMBINING_CLASS_SHIFT).to_u64()].to_u32() << COMBINING_CLASS_SHIFT
+    COMBINING_CLASS_DATA[(block | (c & ((1 << COMBINING_CLASS_SHIFT) - 1))).to_u64()]
+}
+
+@inline
+priv fn canonical_at(c: u32) -> u64 {
+    if c >= CANONICAL_END { return 0 }
+    let block = CANONICAL_INDEX[(c >> CANONICAL_SHIFT).to_u64()].to_u32() << CANONICAL_SHIFT
+    CANONICAL_DATA[(block | (c & ((1 << CANONICAL_SHIFT) - 1))).to_u64()].to_u64()
+}
+
+@inline
+priv fn compatible_at(c: u32) -> u64 {
+    if c >= COMPATIBLE_END { return 0 }
+    let block = COMPATIBLE_INDEX[(c >> COMPATIBLE_SHIFT).to_u64()].to_u32() << COMPATIBLE_SHIFT
+    COMPATIBLE_DATA[(block | (c & ((1 << COMPATIBLE_SHIFT) - 1))).to_u64()].to_u64()
+}
+
+priv fn sort_marks(mut pieces: Vec<Piece>, from: u64) {
+    if pieces.len() - from < 2 { return }
+    let marks = [pieces[i] for i in from..pieces.len()]
+    marks.sort_by { a, b => a.class.cmp(b.class) }
+    for i in 0..marks.len() { pieces[from + i] = marks[i] }
+}
+
+priv fn push_piece(mut pieces: Vec<Piece>, mut marks_from: u64, c: u32) {
+    let class = combining_class(c)
+    if class == 0 {
+        sort_marks(mut pieces, marks_from)
+        marks_from = pieces.len() + 1
+    }
+    pieces.push(Piece { c, class })
+}
+
+priv fn decompose(text: str, compatible: bool) -> Vec<Piece> {
+    let pieces: Vec<Piece> = Vec.with_capacity(text.len)
+    let marks_from: u64 = 0
+    for c: u32 in text.chars() {
+        if c < 0x80 {
+            push_piece(mut pieces, mut marks_from, c)
+            continue
+        }
+        if c >= HANGUL && c < HANGUL_END {
+            let at = c - HANGUL
+            push_piece(mut pieces, mut marks_from, LEADING + at / (VOWELS * TRAILINGS))
+            push_piece(mut pieces, mut marks_from, VOWEL + at % (VOWELS * TRAILINGS) / TRAILINGS)
+            if at % TRAILINGS > 0 { push_piece(mut pieces, mut marks_from, TRAILING + at % TRAILINGS) }
+            continue
+        }
+        let at: u64 = if compatible { compatible_at(c) } else { 0 }
+        if at == 0 { at = canonical_at(c) }
+        if at == 0 {
+            push_piece(mut pieces, mut marks_from, c)
+        } else {
+            for i in 1..=DECOMPOSED[at].to_u64() { push_piece(mut pieces, mut marks_from, DECOMPOSED[at + i]) }
+        }
+    }
+    sort_marks(mut pieces, marks_from)
+    pieces
+}
+
+priv fn compose(a: u32, b: u32) -> Option<u32> {
+    if a >= LEADING && a < LEADING + LEADINGS && b >= VOWEL && b < VOWEL + VOWELS {
+        return .Some(HANGUL + ((a - LEADING) * VOWELS + (b - VOWEL)) * TRAILINGS)
+    }
+    if a >= HANGUL && a < HANGUL_END && b > TRAILING && b < TRAILING + TRAILINGS && (a - HANGUL) % TRAILINGS == 0 {
+        return .Some(a + (b - TRAILING))
+    }
+    let from: u64 = 0
+    let to = COMPOSED.len
+    while from < to {
+        let at = (from + to) / 2
+        let (first, second, whole) = COMPOSED[at]
+        if first == a && second == b { return .Some(whole) }
+        if first < a || (first == a && second < b) { from = at + 1 } else { to = at }
+    }
+    .None
+}
+
+priv fn joined(pieces: Vec<Piece>, capacity: u64) -> str {
+    let out = std.text.with_capacity(capacity)
+    for piece in pieces { out.push_scalar(piece.c) }
+    out
+}
+
+priv fn recompose(pieces: Vec<Piece>, capacity: u64) -> str {
+    let out = std.text.with_capacity(capacity)
+    let base: Option<u32> = .None
+    let marks = ""
+    let last: u8 = 0
+    for piece in pieces {
+        let .Some(before) = base else {
+            if piece.class == 0 { base = .Some(piece.c) } else { out.push_scalar(piece.c) }
+            continue
+        }
+        if last == 0 || last < piece.class {
+            if compose(before, piece.c) is .Some(whole) {
+                base = .Some(whole)
+                continue
+            }
+        }
+        if piece.class == 0 {
+            out.push_scalar(before)
+            out.push(marks)
+            marks.clear()
+            base = .Some(piece.c)
+        } else {
+            marks.push_scalar(piece.c)
+        }
+        last = piece.class
+    }
+    if base is .Some(c) { out.push_scalar(c) }
+    out.push(marks)
+    out
+}
+
+/// Letters apart from their accents.
+pub fn nfd(text: str) -> str {
+    if text.is_ascii() { return text.clone() }
+    joined(decompose(text, false), text.len)
+}
+
+/// Letters apart from their accents, and `…`, `ﬁ` or `①` as the plain characters they stand for.
+pub fn nfkd(text: str) -> str {
+    if text.is_ascii() { return text.clone() }
+    joined(decompose(text, true), text.len)
+}
+
+/// Letters together with their accents, which is how files and people mostly write them.
+pub fn nfc(text: str) -> str {
+    if text.is_ascii() { return text.clone() }
+    recompose(decompose(text, false), text.len)
+}
+
+/// Like `nfkd`, with letters together with their accents.
+pub fn nfkc(text: str) -> str {
+    if text.is_ascii() { return text.clone() }
+    recompose(decompose(text, true), text.len)
+}

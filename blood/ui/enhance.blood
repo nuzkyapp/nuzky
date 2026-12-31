@@ -1,0 +1,125 @@
+/// Enhancing clips, which shows an enlarged, sharper copy in place of the original: the questions before it starts, the
+/// comparison of one picture, and how long work in the background still takes.
+namespace nz.ui.enhance
+
+/// The model is missing: what its download adds up to, asked before the clips are enhanced.
+@derive(Eq, Show) pub struct Asking { pub clip_ids: Vec<str>, pub size_mb: u64, pub seconds: f64 }
+/// The clip whose picture is compared, and the moment of the timeline it shows.
+@derive(Eq, Show) pub struct Comparing { pub clip_id: str, pub at_us: i64 }
+
+priv struct Moving { job: str, at_ms: i64, from: f32, now_ms: i64, now: f32 }
+
+pub struct State {
+    pub asking: Option<Asking> = .None
+    pub comparing: Option<Comparing> = .None
+    /// The timeline they are about.
+    on: str = ""
+    /// When each job was first seen moving, and how far it was then and last.
+    moving: Vec<Moving> = []
+}
+
+pub enum Msg {
+    /// Shows the enhanced copies of these clips; the first time it asks before downloading the model.
+    Start { clip_ids: Vec<str>, seconds: f64 }
+    /// The model is known: which of the clips can be enhanced.
+    Fit { clip_ids: Vec<str>, seconds: f64, size_mb: u64, downloaded: bool }
+    /// The answer to the question about the model; the copies are made as soon as it is there.
+    Answer { download: bool }
+    /// Opens the comparison of one picture of the clip.
+    Compare { clip_id: str }
+    CloseCompare
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Enhance(m)) }
+
+pub fn is_on(c: nz.model.Clip) -> bool { c.content is .Media(m) && m.enhance }
+
+fn turn_on(mut e: nz.ui.Editor, ids: Vec<str>) { e.change_clips(ids, .Media(Box.new(nz.ui.changed.Changed { enhance: .Some(true) }))) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Start { clip_ids, seconds } => if !e.locked() && !clip_ids.is_empty() { e.ask_for(.VisionModels { set: .Some("enhance") }, me(.Start { clip_ids: nz.ui.inspector.chosen(e, clip_ids), seconds })) }
+        .Answer { download } => {
+            let .Some(asked) = std.mem.take(mut e.screens.enhance.asking) else { return }
+            if !download || e.locked() { return }
+            nz.ui.vision_models.update(mut e, .Get { set: .Enhance })
+            turn_on(mut e, asked.clip_ids)
+        }
+        .Compare { clip_id } => {
+            let at: Option<i64> = if e.project() is .Some(p) && p.clip(clip_id) is .Some(c) { .Some(if c.contains(e.time_us) { e.time_us } else { c.start_us + c.duration_us / 2 }) } else { .None }
+            if at is .Some(at_us) { e.screens.enhance.on = e.timeline(); e.screens.enhance.comparing = .Some(Comparing { clip_id, at_us }) }
+        }
+        .CloseCompare => { e.screens.enhance.comparing = .None; nz.ui.compare_enhanced.follow(mut e) }
+        .Fit { .. } => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    if answer is .Failed { message } { e.error(message); return }
+    match move about {
+        .Start { clip_ids, seconds } => {
+            let .VisionModels(m) = answer else { return }
+            if m.unavailable is .Some(why) { e.error(why); return }
+            e.ask_for(.Enhancing { clip_ids: clip_ids.clone(), expected_epoch: e.epoch() }, me(.Fit { clip_ids, seconds, size_mb: m.size_mb, downloaded: m.downloaded }))
+        }
+        .Fit { clip_ids, seconds, size_mb, downloaded } => {
+            let .Enhancing(found) = answer else { return }
+            let fit: Vec<str> = []
+            let why = "Only video and image clips can be enhanced"
+            let (sum, told) = (0.0f64, false)
+            for id in clip_ids {
+                let .Some(c) = found.clips.get_view(id) else { continue }
+                if c.unfit is .Some(text) { if !told { why = text.clone(); told = true }; continue }
+                fit.push(id.clone())
+                sum += c.seconds
+            }
+            if fit.is_empty() { e.error(why); return }
+            e.screens.enhance.on = e.timeline()
+            if downloaded { turn_on(mut e, fit) } else { e.screens.enhance.asking = .Some(Asking { clip_ids: fit, size_mb, seconds: if seconds > 0.0 { seconds } else { sum } }) }
+        }
+        _ => ()
+    }
+}
+
+/// "40 s", "4 min" or "1 h 20 min": as exact as an estimate is.
+pub fn about_time(seconds: f64) -> str {
+    if seconds < 55.0 { return "${std.num.max(5, std.f64.ceil(seconds / 5.0).to_i64() * 5)} s" }
+    let minutes = std.num.max(1, nz.ui.time.round(seconds / 60.0))
+    if minutes < 60 { return "$minutes min" }
+    let rest = nz.ui.time.round((minutes % 60).to_f64() / 10.0) * 10
+    if rest == 60 { return "${minutes / 60 + 1} h" }
+    "${minutes / 60} h${if rest > 0 { " $rest min" } else { "" }}"
+}
+
+/// About how many seconds a running job of these ids still takes, once it has gone on for a while.
+pub fn seconds_left(e: nz.ui.Editor, ids: Vec<str>) -> Option<f64> {
+    for id in ids {
+        let running = e.job(id) is .Some(j) && j.status == "running"
+        if !running { continue }
+        for m in e.screens.enhance.moving {
+            if m.job != id { continue }
+            let done = (m.now - m.from).to_f64()
+            let took = (m.now_ms - m.at_ms).to_f64() / 1000.0
+            if done > 0.01 && took > 2.0 { return .Some(took / done * (1.0 - m.now.to_f64())) }
+        }
+        return .None
+    }
+    .None
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Revised => if e.screens.enhance.on != e.timeline() { e.screens.enhance.asking = .None; e.screens.enhance.comparing = .None; nz.ui.compare_enhanced.follow(mut e) }
+        .Opened => { e.screens.enhance.asking = .None; e.screens.enhance.comparing = .None; nz.ui.compare_enhanced.follow(mut e) }
+        .Job(j) => {
+            if !(j.kind is "enhance" | "object") { return }
+            let was: Option<(i64, f32)> = .None
+            for m in e.screens.enhance.moving { if m.job == j.id && j.progress >= m.from { was = .Some((m.at_ms, m.from)) } }
+            e.screens.enhance.moving.retain { m => m.job != j.id }
+            if j.status != "running" || j.progress <= 0.0 { return }
+            let (at_ms, from) = was ?? (e.now_ms, j.progress)
+            e.screens.enhance.moving.push(Moving { job: j.id.clone(), at_ms, from, now_ms: e.now_ms, now: j.progress })
+        }
+        _ => ()
+    }
+}

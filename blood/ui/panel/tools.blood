@@ -1,0 +1,325 @@
+/// Tools: the one-click edits of the whole video, each with what it found or did, and one button.
+namespace nz.ui.panel.tools
+
+pub const PLACE: nz.ui.Place = .Tab
+
+/// `recap`: how the project was cut since the import, or why that is not known, and for which project.
+pub struct State { recap: Option<(str, Result<nz.app.recap.RecapInfo, str>)> = .None, serial: u64 = 0 }
+
+pub enum Msg {
+    /// Opens the place that does the work.
+    Place { tab: nz.ui.Tab, key: str }
+    /// Captions of the whole video in the style picked in Captions.
+    Captions
+    /// The song's Beats section in the inspector.
+    Beats { clip_id: str }
+    AskRecap { serial: u64 }
+    Recap { epoch: str }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.PanelTools(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.tab is .Tools }
+
+@derive(Copy, Eq, Show) pub enum Tool { Cleanup, Captions, Zooms, Beat, Reframe, Recap }
+
+/// The tools in the order the panel and the launcher list them: the key, the name, what it does and its icon.
+pub const TOOLS: [(Tool, str, str, str, nz.ui.kit.Icon); 6] = [
+    (.Cleanup, "cleanup", "Clean up speech", "Retakes, pauses and filler words.", nz.ui.icons.AUDIO_WAVEFORM),
+    (.Captions, "captions", "Captions", "Transcribed, in your caption style.", nz.ui.icons.CAPTIONS),
+    (.Zooms, "zooms", "Suggest zooms", "Punch in where you make a point.", nz.ui.icons.ZOOM_IN),
+    (.Beat, "beat", "Cut to beat", "Cuts land on the beat of the song.", nz.ui.icons.AUDIO_LINES),
+    (.Reframe, "reframe", "Reframe for vertical", "Keeps the face in frame at 9:16.", nz.ui.icons.SCAN_FACE),
+    (.Recap, "recap", "Recap", "What was cut, as a short video.", nz.ui.icons.CLAPPERBOARD),
+]
+
+@derive(Copy, Eq, Show) pub enum Tone { Muted, Ok, Warn, Danger }
+
+/// A line under a tool's description: what it found or did, or why it cannot run.
+@derive(Eq, Show) pub struct Line { pub text: str, pub tone: Tone = .Muted }
+
+/// Work running for a tool, with Stop when it can be stopped: what a screen reader calls it, and what it sends.
+pub struct Work { pub text: str, pub progress: f32, pub stop: Option<(str, nz.ui.Msg)> }
+
+/// The tool's one action. One `anytime` only opens the place that does the work or changes nothing in the video, so it works
+/// while the AI edits; the rest wait for it.
+pub struct Action { pub label: str, pub name: str, pub tip: str, pub why: Option<str> = .None, pub msg: nz.ui.Msg, pub anytime: bool = false }
+
+pub struct Shown { pub line: Option<Line> = .None, pub work: Option<Work> = .None, pub action: Option<Action> = .None }
+
+priv const NEEDS_SOUND: str = "Needs a video with sound"
+
+priv fn muted(text: str) -> Option<Line> { .Some(Line { text: text.clone() }) }
+
+priv fn stop(label: str, id: str) -> Option<(str, nz.ui.Msg)> { .Some((label.clone(), .Do(.Ask { request: Box.new(nz.app.api.Request.CancelJob { id: id.clone() }) }))) }
+
+priv fn work_of(j: nz.app.api.JobEvent, text: str, label: str) -> Option<Work> { .Some(Work { text: (j.phase ?? text).clone(), progress: j.progress, stop: stop(label, j.id) }) }
+
+priv fn place(tab: nz.ui.Tab, key: str) -> nz.ui.Msg { me(.Place { tab, key: key.clone() }) }
+
+/// How a tool stands now.
+pub fn state_of(e: nz.ui.Editor, tool: Tool) -> Shown {
+    let .Some(s) = e.snap else { return Shown {} }
+    match tool { .Cleanup => cleanup(e, s.project), .Captions => captions(e, s.project), .Zooms => zooms(e, s.project), .Beat => beat(e, s.project), .Reframe => reframe(e, s.project), .Recap => recap(e, s.project) }
+}
+
+/// Why a tool cannot act now, None when its button would, for the launcher.
+pub fn why(e: nz.ui.Editor, tool: Tool) -> Option<str> {
+    if e.snap is .None { return .Some("Open a project first") }
+    let now = state_of(e, tool)
+    if now.action is .Some(a) { if a.why is .Some(w) { return .Some(w.clone()) }; return if a.anytime { .None } else { e.lock() } }
+    if now.line is .Some(l) { return .Some(l.text.clone()) }
+    if now.work is .Some(w) { .Some("${w.text}…") } else { .None }
+}
+
+priv fn transcribe(move why: Option<str>, refresh: bool) -> Option<Action> { .Some(Action { label: "Transcribe", name: "Transcribe the timeline", tip: "Recognise what is said, so retakes and pauses can be found", why, msg: nz.ui.speech.me(.Start { what: Box.new(nz.ui.speech.Wanted { refresh }) }) }) }
+
+priv fn cleanup(e: nz.ui.Editor, p: nz.model.Project) -> Shown {
+    let q: view nz.ui.speech.State = e.screens.speech
+    let review = Action { label: "Review", name: "Review retakes and pauses", tip: "Open Transcript on Remove retakes and pauses", anytime: true, msg: place(.Transcript, "remove-retakes") }
+    let known = q.view is .Some(v) && v.untranscribed.is_empty()
+    let blocker = nz.ui.project_status.speech_blocker(p)
+    if blocker is .Some(_) { return Shown { line: muted(NEEDS_SOUND), action: transcribe(blocker, false) } }
+    if e.job("speech-model:setup") is .Some(j) { if j.status == "running" { return Shown { work: work_of(j, "Downloading the speech model", "Stop downloading the speech model"), action: transcribe(.Some("Wait for the speech model to download"), known) } } }
+    let busy: Option<str> = .None
+    if nz.ui.speech.running(e) is .Some(j) {
+        if j.kind == "transcript" { return Shown { work: work_of(j, "Recognising speech", "Stop recognising speech"), action: transcribe(.Some(nz.ui.speech.BUSY.clone()), known) } }
+        busy = .Some(nz.ui.speech.BUSY.clone())
+    }
+    if q.view_error is .Some(why) { return Shown { line: .Some(Line { text: why.clone(), tone: .Danger }), action: .Some(review) } }
+    let .Some(v) = q.view else { return Shown { line: muted("Checking…"), action: .Some(review) } }
+    if v.unavailable.len() > 0 { return Shown { line: muted(v.unavailable[0].reason), action: .Some(Action { label: "Open", name: "Open Transcript", tip: "Open Transcript", anytime: true, msg: place(.Transcript, "") }) } }
+    if v.untranscribed.len() > 0 {
+        let download = if q.missing_mb is .Some(mb) && mb > 0 { " · needs $mb\u{a0}MB" } else { "" }
+        return Shown { line: muted("${if v.words.len() > 0 { "Partly transcribed" } else { "Not transcribed" }}$download"), action: transcribe(busy, false) }
+    }
+    if v.words.is_empty() { return Shown { line: muted("No words recognised"), action: transcribe(busy, true) } }
+    if nz.ui.speech.cleanup_summary(v, v.pauses.len()) is .Some(found) { return Shown { line: muted("${nz.ui.error_words.sentence(found)} found"), action: .Some(review) } }
+    Shown { line: .Some(Line { text: "Nothing left to cut", tone: .Ok }), action: .Some(review) }
+}
+
+priv fn captions(e: nz.ui.Editor, p: nz.model.Project) -> Shown {
+    let (n, _) = nz.ui.project_status.captions(p, [])
+    let busy = false
+    if nz.ui.speech.running(e) is .Some(j) { if j.kind == "captions" { return Shown { work: work_of(j, "Making captions", "Stop making captions") } }; busy = true }
+    if n > 0 { return Shown { line: .Some(Line { text: "Done · ${nz.ui.usage.counted(n, "line")}", tone: .Ok }), action: .Some(Action { label: "Open", name: "Open captions", tip: "Open Captions", anytime: true, msg: place(.Captions, "") }) } }
+    let blocker = nz.ui.project_status.speech_blocker(p)
+    let why: Option<str> = if blocker is .Some(_) { blocker.clone() } else if busy { .Some(nz.ui.speech.BUSY.clone()) } else { .None }
+    Shown { line: muted(if blocker is .Some(_) { NEEDS_SOUND } else { "No captions yet" }), action: .Some(Action { label: "Generate", name: "Generate captions", tip: "Caption the whole video in the style picked in Captions", why, msg: me(.Captions) }) }
+}
+
+priv fn suggest(move why: Option<str>) -> Option<Action> { .Some(Action { label: "Suggest", name: "Suggest zooms", tip: "Mark the sentences said with emphasis for a subtle zoom", why, msg: nz.ui.zooms.me(.Suggest { lands: true }) }) }
+
+priv fn zooms(e: nz.ui.Editor, p: nz.model.Project) -> Shown {
+    let zoomed = nz.ui.project_status.zoomed_clips(p)
+    if zoomed > 0 { return Shown { line: .Some(Line { text: nz.ui.usage.counted(zoomed, "zoomed clip"), tone: .Ok }) } }
+    if nz.ui.zooms.progress(e) is .Some(done) { return Shown { work: .Some(Work { text: "Finding moments", progress: done, stop: .Some(("Stop finding moments", nz.ui.zooms.me(.Stop))) }), action: suggest(.Some("Finding moments to zoom on…")) } }
+    if nz.ui.zooms.marked(e) is .Some(n) { return Shown { line: muted("${nz.ui.usage.counted(n, "sentence")} marked"), action: .Some(Action { label: "Review", name: "Review suggested zooms", tip: "Open Transcript on the marked sentences", anytime: true, msg: place(.Transcript, "zoom-apply") }) } }
+    let blocker = nz.ui.project_status.speech_blocker(p)
+    if blocker is .Some(_) { return Shown { line: muted(NEEDS_SOUND), action: suggest(blocker) } }
+    if e.screens.speech.view is .Some(v) { if !nz.ui.project_status.transcribed(v) { return Shown { line: muted("Needs a transcript"), action: suggest(.Some("Transcribe in Clean up speech first")) } } }
+    Shown { line: muted("No zooms yet"), action: suggest(if nz.ui.speech.running(e) is .Some(_) { .Some(nz.ui.speech.BUSY.clone()) } else { .None }) }
+}
+
+/// The song on a music track with its file, for Cut to beat: its clip and its media.
+priv fn music_of(p: nz.model.Project) -> Option<(str, str)> {
+    let (_, clip_id, _) = nz.ui.project_status.music_clip(p)?
+    let c = p.clip(clip_id)?
+    if c.content is .Media(m) { .Some((clip_id, m.asset_id.clone())) } else { .None }
+}
+
+priv fn rhythm_name(r: nz.app.beats.Rhythm) -> str { match r { .Calm => "Calm", .Builds => "Builds to the drop", .Fast => "Fast" } }
+
+priv fn cut(move why: Option<str>, clip_id: str) -> Option<Action> { .Some(Action { label: "Run", name: "Cut to beat", tip: "Show what each rhythm would cut in the song's Beats section", anytime: true, why, msg: me(.Beats { clip_id: clip_id.clone() }) }) }
+
+priv fn beat(e: nz.ui.Editor, p: nz.model.Project) -> Shown {
+    let .Some((clip_id, asset_id)) = music_of(p) else { return Shown { line: muted("Add a song to a music track"), action: cut(.Some("Add a song to a music track first"), "") } }
+    let stopped = false
+    if e.job("beats:$asset_id") is .Some(j) {
+        if j.status == "running" {
+            let done = j.progress
+            if done == 0.0 { if e.job("audio:$asset_id") is .Some(a) { if a.status == "running" { done = a.progress * 0.95 } } }
+            return Shown { work: .Some(Work { text: "Finding the beat", progress: done, stop: stop("Stop finding the beat", j.id) }), action: cut(.None, clip_id) }
+        }
+        stopped = j.status == "cancelled"
+    }
+    let line: Option<Line> = if e.screens.beats.error_of(clip_id) is .Some(why) { .Some(Line { text: why, tone: .Danger }) }
+        else if e.screens.beats.plans_of(clip_id) is .Some(plans) {
+            let bpm = "${nz.ui.numbers.short(plans.bpm, 2)} BPM"
+            if plans.current is .Some(c) { .Some(Line { text: "Done · ${rhythm_name(c.rhythm)} · $bpm", tone: .Ok }) } else { muted(if plans.steady { bpm } else { "No steady beat" }) }
+        } else { muted(if stopped { "Stopped before the beat was found" } else { "Beat not found yet" }) }
+    Shown { line, action: cut(.None, clip_id) }
+}
+
+/// Reframes the whole video for 9:16, at the canvas's resolution.
+priv fn upright(p: nz.model.Project, move why: Option<str>) -> Option<Action> {
+    let (width, height) = nz.ui.presets.canvas_size(1080, 1920, std.num.min(p.canvas.width, p.canvas.height))
+    .Some(Action { label: "Run", name: "Reframe for vertical", tip: "Switch to 9:16 and place every clip to follow the face", why, msg: nz.ui.reframe.me(.Reframe { width, height, whole: true }) })
+}
+
+priv fn reframe(e: nz.ui.Editor, p: nz.model.Project) -> Shown {
+    let why = nz.ui.reframe.blocker(e)
+    let face = e.screens.vision_models.face.clone()
+    if face is .Some(m) { if m.unavailable is .Some(text) { let said = nz.ui.plain.text(text); return Shown { line: .Some(Line { text: said.clone(), tone: .Warn }), action: upright(p, .Some(said)) } } }
+    if e.screens.reframe.job is .Some(id) {
+        return Shown { work: if e.job(id) is .Some(j) { work_of(j, "Following the face", "Stop reframing") } else { .Some(Work { text: "Starting", progress: 0.0, stop: .None }) }, action: upright(p, why) }
+    }
+    if why is .Some(text) { return Shown { line: muted(text), action: upright(p, why) } }
+    if nz.ui.vision_models.download(e, .Face) is .Some(j) { return Shown { work: work_of(j, "Downloading the face model", "Stop the download"), action: upright(p, .Some("Wait for the download to finish")) } }
+    if face is .Some(m) { if !m.downloaded { return Shown { line: muted("Needs the face model"), action: .Some(Action { label: "Download", name: "Download the face model", tip: "Download the face model Reframe follows (${m.size_mb} MB)", anytime: true, msg: .Do(.DownloadModels { set: "face" }) }) } } }
+    if e.screens.reframe.done is .Some(d) { if e.is_newest(d.step) { return Shown { line: .Some(Line { text: d.text.clone(), tone: .Ok }), action: upright(p, .None) } } }
+    Shown { line: muted("Now ${nz.ui.presets.format_label(p.canvas.width, p.canvas.height)}"), action: upright(p, .None) }
+}
+
+priv fn make(move why: Option<str>) -> Option<Action> { .Some(Action { label: "Make", name: "Make a recap", tip: "Open Export on Recap", anytime: true, why, msg: .Do(.OpenRecap { run_id: "" }) }) }
+
+priv fn recap(e: nz.ui.Editor, p: nz.model.Project) -> Shown {
+    let empty = true
+    for t in p.tracks { if t.clips.len() > 0 { empty = false } }
+    if empty { return Shown { line: muted("Nothing cut yet"), action: make(.Some("Cut something first")) } }
+    let .Some((epoch, info)) = e.screens.panel_tools.recap else { return Shown { line: muted("Checking…"), action: make(.Some("Checking what was cut")) } }
+    if epoch != (e.epoch() ?? "") { return Shown { line: muted("Checking…"), action: make(.Some("Checking what was cut")) } }
+    match info {
+        .Err(why) => Shown { line: .Some(Line { text: why.clone(), tone: .Danger }), action: make(.None) }
+        .Ok(i) => if i.cuts == 0 { Shown { line: muted("Nothing cut yet"), action: make(.Some("Cut something first")) } } else { Shown { line: muted("${nz.ui.usage.counted(i.cuts, "change")} to show"), action: make(.None) } }
+    }
+}
+
+/// Where a tool's button stands: beside its lines while each of them fits whole there, beside the name alone, or under the
+/// lines.
+@derive(Copy, Eq) enum Fit { Side, Under, Stacked }
+
+priv const NAME: nz.ui.kit.Type = nz.ui.kit.Type { weight: .Semibold }
+priv const DOES: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, line: 16.8, ink: nz.ui.kit.MUTED }
+priv const LINE: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, line: 15.0, weight: .Medium }
+priv const DIGITS: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, line: 15.0, weight: .Medium, tabular: true, ink: nz.ui.kit.SECONDARY }
+priv const ACT: nz.ui.kit.Type = nz.ui.kit.Type { size: 12.0, weight: .Semibold }
+
+priv fn percent(w: Work) -> str { if w.progress > 0.0 { " · ${std.f32.round(w.progress * 100.0).to_i64()}%" } else { "" } }
+
+priv fn act_w(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: Shown) -> f32 {
+    if s.work is .Some(w) { if w.stop is .Some(_) { return u.width_of("Stop", ACT) + 22.0 } }
+    if s.action is .Some(a) { u.width_of(a.label, ACT) + 22.0 } else { 0.0 }
+}
+
+priv fn need(mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: str, does: str, s: Shown, room: f32) -> Fit {
+    let text = room - 16.0 - 32.0 - 24.0 - act_w(mut u, s)
+    let widest = u.width_of(does, DOES)
+    if s.work is .Some(w) { widest = std.num.max<f32>(widest, u.width_of(w.text, DIGITS) + u.width_of(percent(w), DIGITS) + 18.0) }
+    else if s.line is .Some(l) { widest = std.num.max<f32>(widest, u.width_of(l.text, LINE) + (if l.tone is .Muted { 0.0 } else { 18.0 })) }
+    let own = u.width_of(name, NAME)
+    if std.num.max<f32>(own, widest) <= text + 0.5 { .Side } else if own <= text + 0.5 { .Under } else { .Stacked }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let room = if u.place_of("tools") is .Some(r) { r.w } else { 315.0 }
+    let w = room - 18.0
+    u.col("tools", w: .Fill, h: .Fill) { mut u =>
+        u.scroll("tool-list", nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 2.0, pad: nz.ui.kit.Edges { left: 8.0, right: 10.0, top: 4.0, bottom: 4.0 } }, true) { mut u =>
+            let all: Vec<Shown> = []
+            let fits: Vec<Fit> = []
+            let list = Fit.Side
+            for i in 0..TOOLS.len() {
+                let s = state_of(e, TOOLS[i].0)
+                let f = need(mut u, TOOLS[i].2, TOOLS[i].3, s, w)
+                if !(f is .Side) { list = .Under }
+                fits.push(f)
+                all.push(move s)
+            }
+            for i in 0..TOOLS.len() { row(mut u, TOOLS[i].1, TOOLS[i].2, TOOLS[i].3, TOOLS[i].4, all[i], if fits[i] is .Stacked { .Stacked } else { list }) }
+        }
+    }
+}
+
+priv fn row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, id: str, name: str, does: str, icon: nz.ui.kit.Icon, s: Shown, fit: Fit) {
+    let over = u.is_over("tool-$id")
+    u.row("tool-$id", w: .Fill, gap: 12.0, radius: 9.0, pad: nz.ui.kit.pad(8.0, 7.0), fill: if over { nz.ui.kit.white(0.04) } else { nz.ui.kit.CLEAR }) { mut u =>
+        u.row("icon", w: .Px(32.0), h: .Px(32.0), radius: 8.0, align: .Center, justify: .Center, fill: nz.ui.kit.white(0.05)) { mut u => u.icon(icon, size: 16.0, ink: nz.ui.kit.FG.fade(0.94)) }
+        u.col("lines", w: .Fill, gap: 2.0) { mut u =>
+            if fit is .Under { u.row("name-row", w: .Fill, gap: 12.0, align: .Center) { mut u => u.label(name, nz.ui.kit.Type { fit: .Cut, ..NAME }); act(mut u, id, s) } } else { u.label(name, NAME) }
+            u.label(does, nz.ui.kit.Type { fit: .Wrap, ..DOES })
+            if s.work is .Some(w) { working(mut u, name, w, if fit is .Under { act_w(mut u, s) + 12.0 } else { 0.0 }) } else if s.line is .Some(l) { line(mut u, l) }
+            if fit is .Stacked { u.row("act-row", w: .Fill, justify: .End, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u => act(mut u, id, s) } }
+        }
+        if fit is .Side { u.col("act-at", w: .Hug, pad: nz.ui.kit.Edges { top: 3.0 }) { mut u => act(mut u, id, s) } }
+    }
+}
+
+priv fn line(mut u: nz.ui.kit.Ui<nz.ui.Msg>, l: Line) {
+    u.row("state", w: .Fill, gap: 6.0, pad: nz.ui.kit.Edges { top: 2.0 }) { mut u =>
+        let sign: Option<(nz.ui.kit.Icon, nz.ui.kit.Ink)> = match l.tone { .Ok => .Some((nz.ui.icons.CHECK, nz.ui.kit.OK)), .Warn => .Some((nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.WARN)), .Danger => .Some((nz.ui.icons.ALERT_CIRCLE, nz.ui.kit.DANGER)), .Muted => .None }
+        if sign is .Some(x) { u.row("sign", h: .Px(15.0), align: .Center) { mut u => u.icon(x.0, size: 12.0, ink: x.1) } }
+        u.label(l.text, nz.ui.kit.Type { ink: if l.tone is .Muted { nz.ui.kit.TERTIARY } else { nz.ui.kit.SECONDARY }, fit: .Wrap, ..LINE })
+    }
+}
+
+/// The phase is cut first, so the percentage stays whole. The bar never runs under the button.
+priv fn working(mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: str, w: Work, less: f32) {
+    u.row("state", w: .Fill, gap: 6.0, align: .Center, pad: nz.ui.kit.Edges { top: 2.0 }) { mut u =>
+        u.spinner(12.0)
+        if w.progress > 0.0 {
+            let room = u.room()
+            let end = percent(w)
+            u.row("phase", gap: 0.0) { mut u =>
+                u.label(w.text, nz.ui.kit.Type { max_w: if room > 0.0 { std.num.max<f32>(20.0, room - 18.0 - u.width_of(end, DIGITS)) } else { 0.0 }, ..DIGITS })
+                u.label(end, DIGITS)
+            }
+        } else { u.label("${w.text}…", nz.ui.kit.Type { fit: .Cut, ..DIGITS }) }
+    }
+    u.col("bar", w: .Fill, pad: nz.ui.kit.Edges { top: 4.0, right: less }) { mut u => u.progress("progress", "$name: ${w.text}", w.progress.to_f64(), 4.0) }
+}
+
+/// Stop stands in the button's place and is the same stop for the keyboard, so after it the keyboard is on the button that
+/// starts the work again.
+priv fn act(mut u: nz.ui.kit.Ui<nz.ui.Msg>, id: str, s: Shown) {
+    if s.work is .Some(w) { if w.stop is .Some(x) { u.unlocked { mut u => capsule(mut u, id, "Stop", x.0, x.0, .None, x.1.clone()) }; return } }
+    let .Some(a) = s.action else { return }
+    let why: Option<str> = if a.why is .Some(text) { .Some(with_period(text)) } else { .None }
+    if a.anytime { u.unlocked { mut u => capsule(mut u, id, a.label, a.name, a.tip, why, a.msg.clone()) } } else { capsule(mut u, id, a.label, a.name, a.tip, why, a.msg.clone()) }
+}
+
+priv fn with_period(why: str) -> str { if why.ends_with(".") || why.ends_with("!") || why.ends_with("?") || why.ends_with("…") { why.clone() } else { "$why." } }
+
+priv fn capsule(mut u: nz.ui.kit.Ui<nz.ui.Msg>, id: str, label: str, name: str, tip: str, off: Option<str>, move msg: nz.ui.Msg) {
+    let key = "act-$id"
+    let dead = off is .Some(_) || u.lock_reason() is .Some(_)
+    let w = std.f32.round((u.width_of(label, ACT) + 22.0) * 2.0) / 2.0
+    let lay = nz.ui.kit.Lay { w: .Px(w), h: .Px(26.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: nz.ui.kit.white(if u.is_over(key) && !dead { 0.13 } else { 0.08 }), dim: if dead { 0.4 } else { 1.0 } }
+    u.press(key, name, lay, nz.ui.kit.Hit<nz.ui.Msg> { off: off.clone(), tip: tip.clone() }, move msg) { mut u => u.label(label, nz.ui.kit.Type { ink: nz.ui.kit.white(1.0), ..ACT }) }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Place { tab, key } => e.open_place(tab, key)
+        .Captions => { let look = nz.ui.speech.caption_look(e, .None); nz.ui.speech.start(mut e, nz.ui.speech.Wanted { captions: .Some(look) }) }
+        .Beats { clip_id } => {
+            nz.ui.dock.show_inspector(mut e)
+            e.screens.beats.reveal = .Some(clip_id.clone())
+            e.cmds.unfocus()
+            e.select([clip_id.clone()])
+            nz.ui.beats.load(mut e, clip_id, false)
+        }
+        .AskRecap { serial } => if serial == e.screens.panel_tools.serial { e.ask_for(.RecapInfo { run_id: .None, expected_epoch: e.epoch() }, me(.Recap { epoch: e.epoch() ?? "" })) }
+        .Recap { .. } => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Recap { epoch } = about else { return }
+    match move answer {
+        .RecapInfo(info) => e.screens.panel_tools.recap = .Some((epoch.clone(), .Ok(info)))
+        .Failed { message } => if !message.starts_with("EPOCH_CHANGED") { e.screens.panel_tools.recap = .Some((epoch.clone(), .Err(nz.ui.plain.text(message)))) }
+        _ => ()
+    }
+}
+
+/// What the tools say comes from the project as it is, asked for a moment after each change while the panel shows.
+priv const REST_MS: u64 = 400
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    if !(news is .Opened | .Revised | .Library) || !e.shows_tab(.Tools) { return }
+    e.screens.panel_tools.serial += 1
+    e.cmds.after(REST_MS, me(.AskRecap { serial: e.screens.panel_tools.serial }))
+    let song: Option<(str, str)> = if e.snap is .Some(s) { music_of(s.project) } else { .None }
+    if song is .Some(x) { nz.ui.beats.load(mut e, x.0, false) }
+}

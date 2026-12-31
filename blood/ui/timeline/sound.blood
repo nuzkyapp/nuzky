@@ -1,0 +1,156 @@
+/// The bars of a clip's sound and the ticks of a song's beat, where the clip plays them.
+namespace nz.ui.timeline
+
+/// Bars are 2 px wide every 3 px of the clip, counted from its start, so they stay put while the timeline scrolls.
+priv const WAVE_BAR: f64 = 2.0
+priv const PITCH: f64 = 3.0
+/// The dB under full scale a bar spans; quieter sound draws the 1 px floor, so pauses read as pauses.
+priv const RANGE_DB: f64 = 42.0
+/// Closer than this the beats would blur into a band, so only bar starts show.
+priv const MIN_GAP: f64 = 4.0
+/// How far beyond what shows the sound is loaded, so that it is there when it scrolls in.
+priv const AHEAD: f64 = 200.0
+
+/// The way of a clip through its file, by its pixels.
+struct Way { map: nz.model.retime.Retime, plain: bool, from: f64, per_px: f64, us_per_px: f64 }
+
+priv fn way(m: nz.model.MediaClip, source_in_us: i64, duration_us: i64, w: f64) -> Way from { m } {
+    let map = nz.model.retime.Retime.new(source_in_us, duration_us, m.speed, m.reverse, m.ramp)
+    let us = duration_us.to_f64() / most(1.0, w)
+    Way { map, plain: !m.reverse && m.ramp.is_empty(), from: source_in_us.to_f64(), per_px: us * m.speed.to_f64(), us_per_px: us }
+}
+
+/// The peak under a pixel of the clip, as a place among the peaks of its file.
+priv fn Way.peak(w: Way, x: f64) -> f64 { (if w.plain { w.from + x * w.per_px } else { w.map.source_at(x * w.us_per_px) }) / US * nz.ui.waves.PEAKS_PER_SECOND.to_f64() }
+
+/// The blocks of peaks being read, the one read last kept at hand.
+priv struct Reader { waves: view nz.ui.waves.Waves, key: view str, at: u64, block: Option<view nz.ui.waves.Block> }
+
+/// A peak, None while it is not loaded. Past the end of a finished block the sound has ended.
+priv fn Reader.peak(mut r: Reader, i: f64) -> Option<f64> {
+    if i < 0.0 { return .None }
+    let n = i.to_u64()
+    let b = n / nz.ui.waves.PEAKS_PER_BLOCK
+    if b != r.at { r.at = b; r.block = r.waves.block(r.key, b) }
+    let .Some(block) = r.block else { return .None }
+    let j = n % nz.ui.waves.PEAKS_PER_BLOCK
+    if j < block.peaks.len() { .Some(block.peaks[j].to_f64()) } else if block.complete { .Some(0.0) } else { .None }
+}
+
+/// The peak a bar over the peaks `a` to `b` stands for. Zoomed in past a peak for each bar, the two around its middle blend.
+priv fn Reader.bar(mut r: Reader, a: f64, b: f64) -> Option<f64> {
+    if b - a < 1.0 {
+        let x = most(0.0, (a + b) / 2.0 - 0.5)
+        let i = std.f64.floor(x)
+        let p = r.peak(i)?
+        let q = r.peak(i + 1.0) ?? p
+        return .Some(p + (q - p) * (x - i))
+    }
+    let top = 0.0f64
+    let i = std.f64.floor(a)
+    let end = std.f64.floor(b)
+    while i < end { top = most(top, r.peak(i)?); i += 1.0 }
+    .Some(top)
+}
+
+/// Peak bars rising from the bottom of `top` to `top + tall`; the clip's volume raises or lowers them by as many dB as it
+/// changes the sound. Bars whose peaks are not loaded yet stay empty.
+fn wave(e: nz.ui.Editor, key: str, m: nz.model.MediaClip, s: Shown, f: Face, top: f32, tall: f32, ink: nz.ui.kit.Ink, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let w = f.w.to_f64()
+    let way = way(m, s.source_in_us ?? m.source_in_us, s.duration_us, w)
+    let r = Reader { waves: e.waves, key, at: std.u64.MAX, block: .None }
+    let (from, to) = (most(0.0, f.view.0), least(w, f.view.1))
+    let gain = m.volume.to_f64()
+    let x = std.f64.ceil(from / PITCH) * PITCH
+    let color = u.paint_ink(ink)
+    while x < to {
+        let (a, b) = (way.peak(x), way.peak(least(x + PITCH, w)))
+        if r.bar(least(a, b), most(a, b)) is .Some(peak) {
+            let level = if peak > 0.0 && gain > 0.0 { most(0.0, least(1.0, 1.0 + 20.0 * std.f64.log10(peak * gain / 255.0) / RANGE_DB)) } else { 0.0 }
+            let bar = larger(1.0, std.f32.round(level.to_f32() * tall * 2.0) * 0.5)
+            let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(x.to_f32() - f.off, top + tall - bar, WAVE_BAR.to_f32(), bar), fill: color })
+        }
+        x += PITCH
+    }
+}
+
+/// The whole sound of a file across a box, for a list of files. `whole_view` says what to load for it.
+pub fn whole_wave(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, asset_id: str, duration_us: i64, w: f32, tall: f32, ink: nz.ui.kit.Ink) {
+    let r = Reader { waves: e.waves, key: asset_id, at: std.u64.MAX, block: .None }
+    let (wide, all) = (w.to_f64(), duration_us.to_f64() / US * nz.ui.waves.PEAKS_PER_SECOND.to_f64())
+    let color = u.paint_ink(ink)
+    let x = 0.0f64
+    while x < wide {
+        if r.bar(x / wide * all, least(x + PITCH, wide) / wide * all) is .Some(peak) {
+            let level = if peak > 0.0 { most(0.0, least(1.0, 1.0 + 20.0 * std.f64.log10(peak / 255.0) / RANGE_DB)) } else { 0.0 }
+            let bar = larger(1.0, std.f32.round(level.to_f32() * tall * 2.0) * 0.5)
+            let _ = u.v.paint_rect(ui.PaintRect { at: ui.Rect.new(x.to_f32(), tall - bar, WAVE_BAR.to_f32(), bar), fill: color })
+        }
+        x += PITCH
+    }
+}
+
+/// What `whole_wave` of this file needs, for `Editor.show_waves`.
+pub fn whole_view(asset_id: str, duration_us: i64) -> nz.ui.waves.View {
+    nz.ui.waves.View { key: asset_id.clone(), first: 0, last: (std.num.max(0, duration_us).to_u64() * nz.ui.waves.PEAKS_PER_SECOND / 1_000_000) / nz.ui.waves.PEAKS_PER_BLOCK }
+}
+
+/// The blocks of sound the lanes show now, with a little more on both sides.
+fn waves_shown(e: nz.ui.Editor, p: nz.model.Project, l: Places) -> Vec<nz.ui.waves.View> {
+    let out: Vec<nz.ui.waves.View> = []
+    for r in l.rows {
+        let .Track { index } = r.lane else { continue }
+        let t: view nz.model.Track = p.tracks[index]
+        for c in t.clips {
+            let .Media(m) = c.content else { continue }
+            let .Some(a) = p.asset(m.asset_id) else { continue }
+            let sound = is_sound(p, t, c)
+            if a.empty_shot || !sound && !(a.kind is .Video && a.has_audio && m.volume > 0.0) { continue }
+            let (x, w) = (l.x(c.start_us) + CLIP_INSET.to_f64(), l.clip_w(c.duration_us))
+            let (from, to) = (most(0.0, HEADER_COL.to_f64() - AHEAD - x), least(w, l.w.to_f64() + AHEAD - x))
+            if to <= from { continue }
+            let way = way(m, m.source_in_us, c.duration_us, w)
+            let (a0, a1) = (way.peak(from), way.peak(to))
+            let per = nz.ui.waves.PEAKS_PER_BLOCK.to_f64()
+            let first = most(0.0, std.f64.floor(most(0.0, least(a0, a1)) / per) - 1.0)
+            let last = std.f64.floor(most(0.0, most(a0, a1)) / per) + 1.0
+            let v = nz.ui.waves.View { key: if sound { nz.ui.waves.key(m.asset_id, m.stem) } else { nz.ui.waves.key(m.asset_id) }, first: first.to_u64(), last: last.to_u64() }
+            if !out.contains(v) { out.push(move v) }
+        }
+    }
+    out
+}
+
+/// The song's beat over its clip, once found: a short tick for each beat, a taller one where a bar starts, and a flag at each
+/// drop.
+fn beat_ticks(e: nz.ui.Editor, l: Places, path: str, m: nz.model.MediaClip, s: Shown, f: Face, tall: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(song) = e.screens.beats.song(path) else { return }
+    if song.beats_us.len() < 2 { return }
+    let map = nz.model.retime.Retime.new(s.source_in_us ?? m.source_in_us, s.duration_us, m.speed, m.reverse, m.ramp)
+    let gap = std.f64.abs(map.offset_of((song.beats_us[1]).to_f64()) / US * l.zoom - map.offset_of((song.beats_us[0]).to_f64()) / US * l.zoom)
+    let beats = gap >= MIN_GAP
+    if beats || gap * 4.0 >= MIN_GAP {
+        let (from, to) = (most(0.0, f.view.0), least(f.w.to_f64(), f.view.1))
+        for i in 0..song.beats_us.len() {
+            let at = map.offset_of((song.beats_us[i]).to_f64()) / US * l.zoom
+            if at < from || at > to { continue }
+            let bar = i >= song.first_bar && (i - song.first_bar) % 4 == 0
+            if !bar && !beats { continue }
+            let px = std.f64.round(at).to_f32()
+            u.paint(if bar { f.spot(px - 0.25, WAVE_TOP, 1.5, 10.0) } else { f.spot(px, WAVE_TOP, 1.0, 5.0) }, nz.ui.kit.white(if bar { 0.9 } else { 0.6 }), nz.ui.kit.Mark { glass: true })
+        }
+    } else { return }
+    for d in song.drops {
+        let at = map.offset_of((d.at_us).to_f64()) / US * l.zoom
+        if at < 0.0 || at > f.w.to_f64() { continue }
+        let left = std.f64.round(at).to_f32()
+        u.paint(f.spot(left, WAVE_TOP, 1.0, tall), nz.ui.kit.white(0.9), nz.ui.kit.Mark { glass: true })
+        if at + 4.0 >= f.w.to_f64() { continue }
+        let look = nz.ui.kit.Type { size: 11.0, weight: .Medium }
+        let text = if d.beat_starts { "Drop · beat starts" } else { "Drop" }
+        let w = smaller(std.f32.ceil(u.width_of(text, look)) + 26.0, f.w - 8.0)
+        u.paint(f.spot(at.to_f32() + 3.0, WAVE_TOP + 3.0, w, 17.0), nz.ui.kit.black(0.8), nz.ui.kit.Mark { radius: 5.0, glass: true })
+        u.glyph(at.to_f32() + 8.0 - f.off, WAVE_TOP + 6.0, nz.ui.icons.FLAG, nz.ui.kit.IconLook { size: 11.0 })
+        u.write(f.spot(at.to_f32() + 23.0, WAVE_TOP + 4.6, w - 26.0, 13.75), text, look)
+    }
+}

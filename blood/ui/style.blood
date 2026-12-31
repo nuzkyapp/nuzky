@@ -1,0 +1,178 @@
+/// The creator's style as this computer keeps it: what the AI follows, the changes made to it here with their Undo, the news of
+/// those made elsewhere, and the rewriting of one an older Nuzky wrote. `nz.ui.style.page` draws it.
+namespace nz.ui.style
+
+pub struct State {
+    /// None until read.
+    pub view: Option<nz.mcp.style.StyleView> = .None
+    /// Why the style could not be read.
+    pub error: Option<str> = .None
+    /// The rules that changed a moment ago, as `nz.ui.style_text.changed_rules` names them, and since when.
+    pub lit: Vec<str> = []
+    pub lit_ms: i64 = 0
+    /// Accept all is on its way.
+    pub accepting: bool = false
+    lights: u64 = 0
+    rewriting: bool = false
+}
+
+/// What is said once a change of the style is made.
+@derive(Eq, Show) pub enum Said {
+    Nothing
+    Plain { text: str }
+    /// With Undo back to `version`.
+    Undo { text: str, version: u64 }
+    /// What reverting the rule did, which the style after it tells.
+    Reverted { title: str, version: u64 }
+}
+
+pub enum Msg {
+    Load
+    Unlight { turn: u64 }
+    /// Changes the style; `then` follows only when it happened.
+    Act { action: Box<nz.mcp.style.StyleAction>, said: Said, then: Option<Box<nz.ui.Msg>> }
+    /// Every suggestion as the page shows it.
+    AcceptAll
+    /// Shows the page.
+    Open
+    IsOld
+    Agents
+    Models
+    /// When this failed the style stays as it was and works as before; Nuzky tries again when it starts anew.
+    Rewritten
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Style(m)) }
+
+/// How long a rule that changed stays lit.
+pub const LIT_MS: i64 = 2400
+
+pub fn load(mut e: nz.ui.Editor) { e.ask_app(.StyleView, me(.Load)) }
+
+/// Changes the style. A failure is a toast and leaves the page as it was.
+pub fn change(mut e: nz.ui.Editor, move action: nz.mcp.style.StyleAction, move said: Said = .Nothing, move then: Option<nz.ui.Msg> = .None) {
+    let after: Option<Box<nz.ui.Msg>> = match move then { .Some(m) => .Some(Box.new(move m)), .None => .None }
+    e.ask_app(.StyleAct { action: action.clone() }, me(.Act { action: Box.new(move action), said, then: move after }))
+}
+
+/// A message that brings the style back as it was at `version`.
+pub fn restoring(version: u64) -> nz.ui.Msg { me(.Act { action: Box.new(.Restore { index: version }), said: .Nothing, then: .None }) }
+
+/// A toast for a change of the style, with Undo back to `version`.
+pub fn toast_undo(mut e: nz.ui.Editor, text: str, version: u64) { e.cmds.toast(text, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success, action: .Some(("Undo", restoring(version))) }) }
+
+/// Takes the style as it is now and lights up what changed in it.
+pub fn take(mut e: nz.ui.Editor, move view: nz.mcp.style.StyleView) {
+    e.screens.home.suggestions = view.suggestions.len()
+    e.screens.style.error = .None
+    if std.mem.take(mut e.screens.style.view) is .Some(was) && was.version != view.version {
+        e.screens.style.lit = nz.ui.style_text.changed_rules(was, view)
+        e.screens.style.lit_ms = e.now_ms
+        e.screens.style.lights += 1
+        e.cmds.after(LIT_MS.to_u64(), me(.Unlight { turn: e.screens.style.lights }))
+    }
+    e.screens.style.view = .Some(move view)
+}
+
+pub fn open(mut e: nz.ui.Editor) {
+    nz.ui.projects.update(mut e, .Show { page: .Style })
+    e.go_home()
+}
+
+/// Has a style from an older Nuzky rewritten into today's form, once. It asks again when the account has synced or the style
+/// changed, as another computer may bring one; without anything to rewrite the answer costs two small reads.
+priv fn rewrite_old(mut e: nz.ui.Editor) {
+    if e.screens.style.rewriting { return }
+    e.screens.style.rewriting = true
+    e.ask_app(.StyleIsOld, me(.IsOld))
+}
+
+/// Which agents are here decides who the panel's is, when the creator never chose one.
+priv fn with_agent(mut e: nz.ui.Editor) {
+    if e.screens.agent.agents is .None { e.ask_app(.AgentList, me(.Agents)); return }
+    let agent = nz.ui.agent.picked(e)
+    if !(agent is .ChatGpt) && nz.ui.models.of(e, agent) is .None { e.ask_app(.AgentModels { agent }, me(.Models)); return }
+    rewrite(mut e)
+}
+
+priv fn rewrite(mut e: nz.ui.Editor) {
+    let agent = nz.ui.agent.picked(e)
+    let model: Option<str> = if nz.ui.models.resolved(e, agent).model is .Some(m) { .Some(m.slug.clone()) } else { .None }
+    e.ask_app(.RewriteStyle { agent, model }, me(.Rewritten))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Load => load(mut e)
+        .Unlight { turn } => if turn == e.screens.style.lights { e.screens.style.lit = [] }
+        .Act { action, said, then } => e.ask_app(.StyleAct { action: action.view().to_owned() }, me(.Act { action, said, then }))
+        .AcceptAll => {
+            let .Some(v) = e.screens.style.view else { return }
+            let titles: Vec<str> = [s.title.clone() for s in v.suggestions]
+            let seen: Vec<str> = [s.text.clone() for s in v.suggestions]
+            e.screens.style.accepting = true
+            change(mut e, .Accept { titles, seen })
+        }
+        .Open => open(mut e)
+        _ => ()
+    }
+}
+
+priv fn news(mut e: nz.ui.Editor, move view: nz.mcp.style.StyleView) {
+    let learned = nz.ui.style_text.learned_news(e.screens.style.view, view)
+    let changed = nz.ui.style_text.ai_news(e.screens.style.view, view)
+    let before = if e.screens.style.view is .Some(v) { v.version } else { 0u64 }
+    take(mut e, move view)
+    if learned is .Some(text) { e.cmds.toast(text, nz.ui.kit.ToastSpec<nz.ui.Msg> { action: .Some(("Review", me(.Open))) }) }
+    if changed is .Some(text) { toast_undo(mut e, text, before) }
+}
+
+priv fn done(mut e: nz.ui.Editor, move view: nz.mcp.style.StyleView, said: Said, move then: Option<Box<nz.ui.Msg>>) {
+    let text = if said is .Reverted { title, .. } { nz.ui.style_text.reverted_text(title, view) } else { "" }
+    take(mut e, move view)
+    match said {
+        .Nothing => ()
+        .Plain { text } => e.cmds.toast(text, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success })
+        .Undo { text, version } => toast_undo(mut e, text, version)
+        .Reverted { version, .. } => toast_undo(mut e, text, version)
+    }
+    if move then is .Some(m) { e.say_next(m.take()) }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Load => match move answer {
+            .StyleView(view) => news(mut e, view)
+            .Failed { message } => e.screens.style.error = .Some(nz.ui.plain.text(message))
+            _ => ()
+        }
+        .Act { said, then, .. } => {
+            e.screens.style.accepting = false
+            match move answer {
+                .StyleAct(view) => done(mut e, view, said, then)
+                .Failed { message } => e.error(message)
+                _ => ()
+            }
+        }
+        .IsOld => if answer is .StyleIsOld(true) { with_agent(mut e) } else { e.screens.style.rewriting = false }
+        .Agents => if answer is .Failed { .. } { e.screens.style.rewriting = false } else { nz.ui.agent.answered(mut e, .Look, move answer); with_agent(mut e) }
+        .Models => {
+            nz.ui.models.answered(mut e, .Load { agent: nz.ui.agent.picked(e), account: .None }, move answer)
+            rewrite(mut e)
+        }
+        .Rewritten => e.screens.style.rewriting = false
+        _ => ()
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Started => { load(mut e); rewrite_old(mut e) }
+        .Event(what) => match what {
+            .StyleChanged => { load(mut e); rewrite_old(mut e) }
+            .SyncChanged { status } => if !status.syncing { rewrite_old(mut e) }
+            _ => ()
+        }
+        _ => ()
+    }
+}

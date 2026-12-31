@@ -1,0 +1,67 @@
+namespace nz.agent
+
+/// What the panel shows of a turn, in order. A turn ends with exactly one `Done` or `Error`.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(tag: "type")
+pub enum AgentEvent {
+    /// Words of the agent's answer, appended as they stream in.
+    Text { text: str }
+    /// A tool call, first as running (with its arguments once known), then done or failed.
+    Tool {
+        id: str
+        name: str
+        status: ToolStatus
+        @nz.serde.Serde(skip: true) input: Option<nz.serde.Value>
+    }
+    /// Comes just before `Done` or `Error` once the agent has kept the conversation: the next message resumes this id. It
+    /// is for Nuzky, not for the panel to show.
+    Session { id: str }
+    Done { stopped: bool }
+    Error { code: ErrorCode, message: str }
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum ToolStatus { Running, Done, Failed }
+
+/// Prefixes the panel reads to say what to do next.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum ErrorCode {
+    @nz.serde.Serde(rename: "NOT_SIGNED_IN") NotSignedIn
+    @nz.serde.Serde(rename: "USAGE_LIMIT") UsageLimit
+    /// Signed in to ChatGPT, but it does not let Nuzky use the account's plan.
+    @nz.serde.Serde(rename: "PLAN_UNAVAILABLE") PlanUnavailable
+    @nz.serde.Serde(rename: "AGENT_FAILED") AgentFailed
+    /// The chat can't go on: the agent no longer has it, or it grew longer than ChatGPT can read.
+    @nz.serde.Serde(rename: "SESSION_GONE") SessionGone
+}
+
+fn ErrorCode.name(code: ErrorCode) -> str {
+    match code {
+        .NotSignedIn => "NotSignedIn"
+        .UsageLimit => "UsageLimit"
+        .PlanUnavailable => "PlanUnavailable"
+        .AgentFailed => "AgentFailed"
+        .SessionGone => "SessionGone"
+    }
+}
+
+fn says_text(text: str) -> AgentEvent { AgentEvent.Text { text: text.clone() } }
+
+fn tool_event(id: str, name: str, status: ToolStatus, move input: Option<nz.serde.Value>) -> AgentEvent {
+    AgentEvent.Tool { id: id.clone(), name: name.clone(), status, input }
+}
+
+fn failure(code: ErrorCode, message: str) -> AgentEvent { AgentEvent.Error { code, message: message.clone() } }
+
+/// The step input of a web search action as OpenAI reports it to Codex and ChatGPT. A search can name several `queries`
+/// in place of one `query`; the step shows them all, so different searches keep their own rows.
+fn web_search_input(action: nz.serde.Value) -> Option<nz.serde.Value> {
+    let queries: Vec<str> = []
+    for query in each(action, "queries") {
+        if query.as_str() is .Some(text) { queries.push(text.to_owned()) }
+    }
+    if !queries.is_empty() { return .Some(object([("query", words(std.text.join(queries, " · ")))])) }
+    if text_at(action, "query") is .Some(query) { return .Some(object([("query", words(query.to_owned()))])) }
+    if text_at(action, "url") is .Some(url) { return .Some(object([("url", words(url.to_owned()))])) }
+    .None
+}

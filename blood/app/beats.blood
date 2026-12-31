@@ -1,0 +1,366 @@
+/// Beat cuts in the music clip's inspector: the song's beat found, the three rhythms planned as dry runs and the cut made exactly as for
+/// agents, as one undo step.
+namespace nz.app.beats
+
+@derive(nz.serde.Serde, Copy, Eq, Show) pub enum Rhythm {
+    /// A cut on every bar after the intro.
+    Calm
+    /// The planner's default: every bar, then every beat from the first drop.
+    Builds
+    /// A cut on every beat after the intro.
+    Fast
+}
+
+/// The beat of the song's file, for the ticks on its clip: source microseconds, mapped through the clip by the UI.
+@derive(nz.serde.Serde, Eq) pub struct SongBeats {
+    /// Every beat heard, from where the beat is steady.
+    pub beats_us: Vec<i64>
+    /// Index into `beats_us` of the first beat that starts a bar; every fourth after it does too.
+    pub first_bar: u64
+    pub drops: Vec<SongDrop>
+}
+
+@derive(nz.serde.Serde, Copy, Eq) pub struct SongDrop {
+    pub at_us: i64
+    /// The drop is where the beat comes in, so it only ends the intro.
+    pub beat_starts: bool
+}
+
+@derive(nz.serde.Serde, Eq) pub struct RhythmPlan {
+    pub rhythm: Rhythm
+    /// Main-track clips after the cut.
+    pub clips: u64
+    /// Where each new main-track clip starts on the timeline, the first at 0.
+    pub cut_us: Vec<i64>
+    /// Where the cut main track ends.
+    pub end_us: i64
+    /// Where the video ends after the cut: later than `end_us` while titles or overlays run past it.
+    pub project_end_us: i64
+    pub past_end: PastEnd
+    /// Clips that show footage shown before, because the videos ran out.
+    pub repeated: u64
+    /// Cuts that do not show, because no other video was long enough and the shot before goes on across them.
+    pub continued: u64
+    /// The beat comes in only after the cut ends, so nothing is cut to it.
+    pub beat_after_end: bool
+    pub captions_removed: u64
+    /// The intro before the beat is cut on bar lines, because no video is as long as it.
+    pub intro_cut: bool
+    /// An earlier rhythm whose cuts are the same.
+    pub same_as: Option<Rhythm>
+    /// Why this rhythm cannot cut, in words for the user.
+    pub error: Option<str>
+}
+
+/// Clips other than the song that still run after the cut main track ends, keeping the video going.
+@derive(nz.serde.Serde, Copy, Eq) pub struct PastEnd { pub titles: u64, pub captions: u64, pub overlays: u64 }
+
+@derive(nz.serde.Serde, Copy, Eq) pub struct CurrentCut {
+    pub rhythm: Rhythm
+    /// The cut is the newest step, so picking a rhythm replaces it.
+    pub newest: bool
+}
+
+/// What each rhythm would do to the project as it is, or as it was before the cut it would replace.
+@derive(nz.serde.Serde, Eq) pub struct BeatPlans {
+    pub clip_id: str
+    pub song: SongBeats
+    /// False when the song has no steady beat to cut to; then there are no rhythms.
+    pub steady: bool
+    /// On the timeline, at the clip's speed.
+    pub bpm: f64
+    /// Where the beat comes in on the timeline; null when that is before the clip starts in the song.
+    pub beat_from_us: Option<i64>
+    /// The drop Builds to the drop turns faster at, on the timeline; null when the song has none after its intro.
+    pub builds_drop_us: Option<i64>
+    /// Distinct videos and pictures on the main track.
+    pub videos: u64
+    pub pictures: u64
+    /// Where the main track ends now, before cutting.
+    pub footage_end_us: i64
+    pub song_end_us: i64
+    pub rhythms: Vec<RhythmPlan>
+    pub current: Option<CurrentCut>
+    /// The cover shows a frame of the timeline, which will show other footage.
+    pub cover_frame: bool
+}
+
+/// What a cut made: main-track clips after it, the ones that repeat footage and the captions it removed.
+@derive(Copy, Eq) pub struct BeatCut { pub clips: u64, pub repeated: u64, pub captions_removed: u64 }
+
+/// Each song's beat by its sound cache, which belongs to the file's path, size and time, kept until Nuzky quits: finding it again
+/// takes about 0.2 s once the sound is prepared. And the last cut made here, which picking another rhythm replaces while it is the
+/// newest step. `share` gives another handle, as for a thread; each is released.
+pub struct BeatCuts { priv kept: std.sync.Shared<std.sync.Mutex<KeptBeats>> }
+
+priv struct KeptBeats { found: Map<str, nz.analysis.Beats>, last: Option<LastCut> }
+
+priv struct LastCut {
+    epoch: str
+    clip_id: str
+    rhythm: Rhythm
+    before: nz.model.Project
+    after: nz.model.Project
+    /// The main-track clips it made, so it still counts as the video's cut after later edits.
+    made: Set<str>
+}
+
+pub fn BeatCuts.new() -> BeatCuts { BeatCuts { kept: std.sync.Shared.new_mutex(KeptBeats { found: Map.new<str, nz.analysis.Beats>(), last: .None }) } }
+
+pub fn BeatCuts.share(c: BeatCuts) -> BeatCuts { BeatCuts { kept: c.kept.share() } }
+
+pub fn BeatCuts.release(move c: BeatCuts) {
+    let BeatCuts { kept } = move c
+    std.sync.Shared.release_mutex(move kept)
+}
+
+priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+/// The beat heard from where it is steady, with its bars and drops.
+pub fn SongBeats.from_beats(beats: nz.analysis.Beats) -> SongBeats {
+    let steady = steady_index(beats)
+    let ahead = ((beats.first_downbeat % 4).to_i64() - (steady % 4).to_i64() + 4) % 4
+    SongBeats {
+        beats_us: beats.beats_us.slice(std.num.min(steady, beats.beats_us.len()), beats.beats_us.len()),
+        first_bar: ahead.to_u64(),
+        drops: beats.drops.map({ d => SongDrop { at_us: d.at_us, beat_starts: d.beat < steady + 4 } }),
+    }
+}
+
+/// The index of the beat from which it is steady.
+priv fn steady_index(beats: nz.analysis.Beats) -> u64 { beats.beats_us.find_index({ b => b == beats.steady_from_us }) ?? 0 }
+
+/// Whether the song has a steady beat to cut to.
+pub fn steady(beats: nz.analysis.Beats) -> bool { beats.confidence >= nz.mcp.beats.MIN_CONFIDENCE && !beats.beats_us.is_empty() }
+
+/// Finds the beat of the sound of `asset`: prepares its sound if needed, which is most of the wait and reports `progress` up to
+/// 0.95, then listens, which takes a fraction of a second.
+pub fn find(cache: str, asset: nz.model.Asset, progress: (f32) -> Result<(), nz.model.Error>, cancelled: () -> bool) -> nz.analysis.Beats
+    needs { nz.engine.audio.Caching } fails { nz.model.Error } {
+    let _ = nz.engine.audio.ensure_pcm(cache, asset, { p => progress(p * 0.95)? }) catch {
+        nz.engine.Error { message, causes } => fail nz.model.Error { message: message.clone(), causes: causes.clone() }
+        nz.model.Error { message, causes } => fail nz.model.Error { message: message.clone(), causes: causes.clone() }
+    }
+    progress(0.95)?
+    nz.analysis.beats_cancellable(asset, cache, { => cancelled() }) catch { why => fail why.clone().to_model() }
+}
+
+/// The clip that plays the music, checked to have a sound.
+priv fn music_of(project: nz.model.Project, clip_id: str) -> nz.model.Clip fails { nz.model.Error } {
+    let (track, clip) = nz.mcp.beats.music_clip(project, .Some(clip_id.clone()))?
+    project.tracks[track].clips[clip].clone()
+}
+
+/// The music clip's file, which must be on disk.
+pub fn song(project: nz.model.Project, clip_id: str) -> nz.model.Asset needs { std.sys.Fs } fails { nz.model.Error } {
+    let clip = music_of(project, clip_id)?
+    let .Media(m) = clip.content else { fail failed("INVALID_ARGUMENTS: the clip plays no file") }
+    let .Some(asset) = project.asset(m.asset_id) else { fail failed("UNKNOWN_ASSET: ${m.asset_id}") }
+    if !nz.mcp.is_file(asset.path) { fail failed("MEDIA_MISSING: ${asset.name}") }
+    asset.to_owned()
+}
+
+/// The song's beat, once found.
+pub fn BeatCuts.beats(c: BeatCuts, cache: str, asset: nz.model.Asset) -> Option<nz.analysis.Beats> needs { std.sys.Fs } {
+    let path = nz.engine.audio.pcm_path(cache, asset)
+    c.kept.with_mutex({ mut k => k.found.lookup_str(path) })
+}
+
+/// Keeps the song's beat found by `find`.
+pub fn BeatCuts.remember(c: BeatCuts, cache: str, asset: nz.model.Asset, beats: nz.analysis.Beats) needs { std.sys.Fs } {
+    let path = nz.engine.audio.pcm_path(cache, asset)
+    c.kept.with_mutex({ mut k => k.found.insert(path.clone(), beats.clone()) })
+}
+
+/// The last cut of this clip in this session, while it is still in the video, and whether it is the newest step.
+priv fn BeatCuts.last(c: BeatCuts, host: nz.session.host.Host, project: nz.model.Project, epoch: str, clip_id: str) -> Option<(LastCut, bool)> {
+    let .Some(last) = c.kept.with_mutex({ mut k => k.last.clone() }) else { return .None }
+    if last.epoch != epoch || last.clip_id != clip_id { return .None }
+    let newest = last.after == project && host.session.peek(false) is .Some(before) && before.project == last.before
+    for track in project.tracks {
+        if track.id == nz.model.edit.MAIN_TRACK && (newest || track.clips.any({ clip => last.made.contains(clip.id) })) { return .Some((last, newest)) }
+    }
+    .None
+}
+
+/// What planning and making a cut takes.
+pub bundle Planning = { nz.session.Editing }
+
+/// A rhythm's cut of `project` and the project it leaves, checked as the session would check it.
+priv fn dry_run(project: nz.model.Project, beats: nz.analysis.Beats, clip_id: str, rhythm: Rhythm, keep_sound: bool) -> (nz.mcp.beats.Plan, nz.model.Project)
+    needs { Planning } fails { nz.model.Error } {
+    let every: Option<nz.mcp.beats.Every> = match rhythm { .Calm => .Some(.Bar), .Builds => .None, .Fast => .Some(.Beat) }
+    let options = nz.mcp.beats.Options {
+        music_clip_id: .Some(clip_id.clone()), every, keep_video_sound: keep_sound, ..std.Default.default<nz.mcp.beats.Options>()
+    }
+    let plan = nz.mcp.beats.plan(project, beats, options)?
+    let after = project.clone()
+    for edit in plan.edits { let _ = after.apply(edit.clone()) catch { why => fail why.clone().context("EDIT_REJECTED") } }
+    nz.session.validate(after)?
+    nz.mcp.beats.check(after, plan)?
+    (plan, after)
+}
+
+priv fn captions_removed(before: nz.model.Project, after: nz.model.Project) -> u64 {
+    let kept = Set.new<str>()
+    for track in after.tracks { for clip in track.clips { let _ = kept.insert(clip.id.clone()) } }
+    let gone: u64 = 0
+    for track in before.tracks { if track.is_captions() { for clip in track.clips { if !kept.contains(clip.id) { gone += 1 } } } }
+    gone
+}
+
+/// Sound does not keep the video going, so only pictures and text count.
+priv fn past_end(after: nz.model.Project, end_us: i64) -> PastEnd {
+    let past = PastEnd { titles: 0, captions: 0, overlays: 0 }
+    for track in after.tracks {
+        if track.id == nz.model.edit.MAIN_TRACK || track.kind is .Audio { continue }
+        let n = track.clips.count({ clip => clip.end_us() > end_us })
+        if track.is_captions() { past.captions += n } else if track.kind is .Text { past.titles += n } else { past.overlays += n }
+    }
+    past
+}
+
+/// The file, and where in it the clip starts and stops; a picture is the same all through.
+priv fn source(after: nz.model.Project, clip: nz.model.Clip) -> Option<(str, i64, i64)> {
+    let .Media(m) = clip.content else { return .None }
+    let picture = after.asset(m.asset_id) is .Some(asset) && asset.kind is .Image
+    let used: i64 = if picture { 0 } else { std.f64.ceil(clip.duration_us.to_f64() * m.speed.to_f64()).to_i64() }
+    .Some((m.asset_id.clone(), m.source_in_us, m.source_in_us + used))
+}
+
+/// Main-track cuts after which the same footage goes on, so the cut does not show.
+priv fn continued(after: nz.model.Project) -> u64 {
+    let same: u64 = 0
+    for track in after.tracks {
+        if track.id != nz.model.edit.MAIN_TRACK { continue }
+        for i in 1..track.clips.len() {
+            if source(after, track.clips[i - 1]) is .Some(a) && source(after, track.clips[i]) is .Some(b) && a.0 == b.0 && (b.1 - a.2).abs() <= 1 { same += 1 }
+        }
+        break
+    }
+    same
+}
+
+/// What each rhythm would cut; none while the song's beat is not known yet. Picking a rhythm replaces the newest cut, so while
+/// the last cut is the newest step the counts are those of the video before it.
+pub fn plans(cuts: BeatCuts, host: nz.session.host.Host, clip_id: str) -> Option<BeatPlans> needs { Planning } fails { nz.model.Error } {
+    let state = host.session.state()?
+    let asset = song(state.project, clip_id)?
+    let .Some(beats) = cuts.beats(host.cache_dir, asset) else { return .None }
+    let last = cuts.last(host, state.project, state.stamp.session_epoch, clip_id)
+    let base = if last is .Some(l) && l.1 { l.0.before.clone() } else { state.project.clone() }
+    let music = music_of(base, clip_id)?
+    let .Media(m) = music.content else { fail failed("INVALID_PROJECT: the music plays no file") }
+    let .Some(retime) = nz.model.retime.Retime.of(music) else { fail failed("INVALID_PROJECT: the music has no speed") }
+    let (source_in, source_end) = (m.source_in_us, m.source_in_us + std.f64.round(music.duration_us.to_f64() * m.speed.to_f64()).to_i64())
+    let main = base.tracks.find_index({ t => t.id == nz.model.edit.MAIN_TRACK }) ?? fail failed("INVALID_PROJECT: no main track")
+    let (videos, pictures) = (Set.new<str>(), Set.new<str>())
+    let footage_end_us: i64 = 0
+    for clip in base.tracks[main].clips {
+        footage_end_us = std.num.max(footage_end_us, clip.end_us())
+        if base.clip_asset(clip) is .Some(file) {
+            if file.kind is .Video { let _ = videos.insert(file.id.clone()) } else if file.kind is .Image { let _ = pictures.insert(file.id.clone()) }
+        }
+    }
+    let beat_from = shown_at(music, retime, beats.steady_from_us)
+    let rhythms: Vec<RhythmPlan> = []
+    if steady(beats) {
+        for rhythm in [Rhythm.Calm, Rhythm.Builds, Rhythm.Fast] {
+            let plan = match try dry_run(base, beats, clip_id, rhythm, false) {
+                .Ok((plan, after)) => {
+                    let same_as: Option<Rhythm> = .None
+                    for r in rhythms { if same_as is .None && r.error is .None && r.cut_us == plan.cut_us && r.end_us == plan.end_us { same_as = .Some(r.rhythm) } }
+                    RhythmPlan {
+                        rhythm,
+                        clips: plan.cut_us.len(),
+                        cut_us: plan.cut_us.clone(),
+                        end_us: plan.end_us,
+                        project_end_us: after.duration_us(),
+                        past_end: past_end(after, plan.end_us),
+                        repeated: plan.repeated,
+                        continued: continued(after),
+                        beat_after_end: beat_from >= plan.end_us,
+                        captions_removed: captions_removed(base, after),
+                        intro_cut: plan.cut_us.any({ t => t > 0 && t < beat_from - 1 }),
+                        same_as,
+                        error: .None,
+                    }
+                }
+                .Err(why) => RhythmPlan {
+                    rhythm, clips: 0, cut_us: [], end_us: 0, project_end_us: 0, past_end: PastEnd { titles: 0, captions: 0, overlays: 0 }, repeated: 0, continued: 0,
+                    beat_after_end: false, captions_removed: 0, intro_cut: false, same_as: .None, error: .Some(explain(why)),
+                }
+            }
+            rhythms.push(plan)
+        }
+    }
+    let builds_drop_us: Option<i64> = .None
+    if beats.drops.find_index({ d => d.beat >= steady_index(beats) + 4 }) is .Some(i) {
+        let at = beats.drops[i].at_us
+        if source_in <= at && at < source_end { builds_drop_us = .Some(shown_at(music, retime, at)) }
+    }
+    .Some(BeatPlans {
+        clip_id: clip_id.clone(),
+        song: SongBeats.from_beats(beats),
+        steady: steady(beats),
+        bpm: std.f64.round(beats.bpm * m.speed.to_f64()),
+        beat_from_us: if source_in <= beats.steady_from_us && beats.steady_from_us < source_end { .Some(beat_from) } else { .None },
+        builds_drop_us,
+        videos: videos.len(),
+        pictures: pictures.len(),
+        footage_end_us,
+        song_end_us: music.end_us(),
+        rhythms,
+        current: if last is .Some(l) { .Some(CurrentCut { rhythm: l.0.rhythm, newest: l.1 }) } else { .None },
+        cover_frame: base.thumbnails.any({ t => t.image is .None }),
+    })
+}
+
+/// Where the timeline plays the time `s` of the song's file.
+priv fn shown_at(music: nz.model.Clip, retime: nz.model.retime.Retime, s: i64) -> i64 { music.start_us + std.f64.round(retime.offset_of(s.to_f64())).to_i64() }
+
+/// Cuts the main track to the song in `rhythm` as one undo step. While this clip's last cut is the newest step the new cut
+/// takes its place, so one undo still leads back to the video before both. The cut gives its clips new ids, so it is known by
+/// the project it made, unless an edit came in after it.
+pub fn cut(cuts: BeatCuts, host: nz.session.host.Host, clip_id: str, rhythm: Rhythm, keep_sound: bool) -> BeatCut needs { Planning } fails { nz.model.Error } {
+    let state = host.session.state()?
+    let asset = song(state.project, clip_id)?
+    let .Some(beats) = cuts.beats(host.cache_dir, asset) else { fail failed("BEATS_UNKNOWN: find the beat first") }
+    if beats.confidence < nz.mcp.beats.MIN_CONFIDENCE { fail failed("NO_STEADY_BEAT: this song has no steady beat") }
+    let epoch = state.stamp.session_epoch.clone()
+    let last = cuts.last(host, state.project, epoch, clip_id)
+    let replaces = last is .Some(l) && l.1
+    let base = if last is .Some(l) && l.1 { l.0.before.clone() } else { state.project.clone() }
+    let (plan, planned) = dry_run(base, beats, clip_id, rhythm, keep_sound)?
+    let done = if replaces { host.session.replace_newest(base, plan.edits.clone(), state.unchanged())? } else {
+        host.session.edit(plan.edits.clone(), .None, state.unchanged())?
+    }
+    let captions = captions_removed(base, planned)
+    let after = host.session.state()?
+    let kept: Option<LastCut> = .None
+    if after.stamp.revision == done.stamp.revision {
+        for track in after.project.tracks {
+            if track.id != nz.model.edit.MAIN_TRACK { continue }
+            let made = Set.new<str>()
+            for clip in track.clips { let _ = made.insert(clip.id.clone()) }
+            kept = .Some(LastCut { epoch: epoch.clone(), clip_id: clip_id.clone(), rhythm, before: base.clone(), after: after.project.clone(), made })
+            break
+        }
+    }
+    cuts.kept.with_mutex({ mut k => { k.last = kept.clone() } })
+    BeatCut { clips: plan.cut_us.len(), repeated: plan.repeated, captions_removed: captions }
+}
+
+/// The planner's codes, in words for the user.
+pub fn explain(error: nz.model.Error) -> str {
+    match nz.app.code_of(error) {
+        "NO_FOOTAGE" => "Put your videos on the main track first, then cut them to the beat."
+        "MUSIC_AFTER_END" => "The song starts after your videos end. Move it earlier to cut to it."
+        "SHOT_TOO_SHORT" => "Your videos are too short for this rhythm. Pick one that cuts more often, or add longer videos."
+        "NO_STEADY_BEAT" => "The part of the song on the timeline has no beat to cut to. Make the clip longer."
+        "STALE_REVISION" => "The project changed meanwhile. Pick the rhythm again."
+        "MEDIA_MISSING" => "The song's file is missing. Relink it, then try again."
+        "INVALID_ARGUMENTS" => "This clip has no sound to find a beat in."
+        _ => error.full()
+    }
+}

@@ -1,0 +1,12 @@
+namespace nz.foreign.textnorm
+
+test "numbers and dates are said in words in both languages" {
+    provide { nz.foreign.Native } {
+        let rules = Normalizer.new()
+        defer rules.close()
+        assert rules.normalize("Sraz je 24. 12. 2026 v 18:30 za 199 Kč.", "cs")? == "Sraz je dvacátého čtvrtého prosince dva tisíce dvacet šest v osmnáct třicet za sto devadesát devět korun."
+        assert rules.normalize("It costs $5.50 on 24 December.", "en")? == "It costs five dollars fifty cents on the twenty fourth of december."
+        assert rules.normalize("", "cs")? == ""
+        assert rules.normalize("12 Stück\nund", "de")? == "12 Stück und"
+    }
+}

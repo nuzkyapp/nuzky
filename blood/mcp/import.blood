@@ -1,0 +1,388 @@
+/// A timeline cut in another editor, such as a CapCut draft, as a new Nuzky project. Every clip lands where the editor put
+/// it, with its trim, speed, volume, framing and keyframes; texts stay editable text and the transitions Nuzky has keep their
+/// cuts. Media missing from this computer keeps its clips' place, without picture or sound, so nothing after them moves. What
+/// does not come over is said in plain words, once per kind. The timeline itself is only read, never changed.
+namespace nz.mcp.import
+
+/// Clips this close count as back to back, as editors round their times.
+priv const JOIN_US: i64 = 1_000
+
+/// What reading a timeline and its media needs.
+pub bundle Importing = { nz.session.Host, nz.ff.Ff }
+
+/// The CapCut draft in `draft`, its folder or its timeline file, as a project.
+pub fn capcut_draft(draft: str, fonts: [str]) -> nz.model.Project needs { Importing } fails { nz.model.Error } {
+    let is_folder = nz.mcp.is_folder(draft)
+    let folder = if is_folder { draft.clone() } else { nz.mcp.parent(draft) ?? draft.clone() }
+    let file: Option<str> = if is_folder { nz.interchange.capcut.timeline_file(draft) } else { .Some(draft.clone()) }
+    let none = "$draft is not a CapCut draft: it has no draft_info.json or draft_content.json"
+    let .Some(file) = file else { fail nz.mcp.failed(none) }
+    if !nz.interchange.capcut.is_timeline(file) { fail nz.mcp.failed(none) }
+    let read = nz.interchange.read(file) catch {
+        e => fail if e.message == nz.interchange.capcut.ENCRYPTED { nz.mcp.failed(nz.interchange.capcut.ENCRYPTED_OPEN) } else { e }
+    }
+    let drafts = nz.interchange.capcut.drafts(folder)
+    let modified_ms = if drafts.is_empty() { 0 } else { std.num.max(drafts[0].modified_ms, 0) }
+    project(read, "CapCut", folder, modified_ms, fonts)?
+}
+
+/// A timeline cut in another editor as a project: an OpenTimelineIO file, with each video's sound joined back to it, or a
+/// CapCut draft, its folder or its timeline file.
+pub fn timeline_file(path: str, fonts: [str]) -> nz.model.Project needs { Importing } fails { nz.model.Error } {
+    if nz.interchange.Format.of(path) != .Some(.Otio) { return capcut_draft(path, fonts)? }
+    let read = nz.interchange.Read.sound_joined(nz.interchange.read(path)?)
+    let about = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    let modified_ms = if about is .Ok(about) { std.num.max(about.modified.ns / 1_000_000, 0) } else { 0 }
+    project(read, "OpenTimelineIO", path, modified_ms, fonts)?
+}
+
+/// The clips of one of the timeline's tracks on their way into the project, and where they come from.
+@derive(Copy) priv struct Origin { muted: bool, hidden: bool, keep_in_place: bool }
+
+/// The project the timeline `read` from `from_` makes, not saved yet. `fonts` are the families this computer draws text in; a
+/// text in another one is drawn in Nuzky's own until it is installed.
+pub fn project(read: nz.interchange.Read, editor: str, from_: str, modified_ms: i64, fonts: [str]) -> nz.model.Project needs { Importing } fails { nz.model.Error } {
+    let timeline: view nz.interchange.ImportedTimeline = read.timeline
+    let left = nz.interchange.Tally.new()
+    let trimmed = nz.unicode.trim(timeline.name).to_owned()
+    let name = if trimmed.is_empty() { "$editor draft" } else { trimmed }
+    let project = nz.model.Project.new(name)
+    if timeline.size is .Some((width, height)) && width >= 16 && width <= 7680 && height >= 16 && height <= 7680 {
+        project.canvas.width = width - width % 2
+        project.canvas.height = height - height % 2
+    }
+    if timeline.fps is .Some(fps) {
+        let whole = std.f64.round(fps)
+        if whole >= 1.0 && whole <= 240.0 { project.canvas.fps = whole.to_u32() }
+    }
+    // Media that does not play leads the list: it is what a creator notices first.
+    let missing = nz.interchange.Tally.new()
+    let assets = assets(timeline, project, mut missing)
+    // A timeline's media on a server is never read, but a drive's letter may stand for one the user connected.
+    nz.session.network.allow_picked(assets.list)?
+    let tracks: Vec<nz.model.Track> = []
+    let (has_main, captions) = (false, false)
+    for track in timeline.tracks {
+        let origin = Origin { muted: track.muted, hidden: track.hidden, keep_in_place: false }
+        if !track.clips.is_empty() {
+            let kind: nz.model.TrackKind = if track.kind is .Audio { .Audio } else { .Video }
+            let clips: Vec<nz.model.Clip> = []
+            for clip in track.clips { if media(clip, kind, assets, project, mut left) is .Some(made) { clips.push(made.clone()) } }
+            // The lowest video track is the main one when it runs back to back from the start, as CapCut's does.
+            if kind is .Video && !has_main && !tracks.any({ t => t.kind is .Video }) {
+                if back_to_back(clips) is .Some(packed) {
+                    has_main = true
+                    project.tracks[0].clips = packed.clone()
+                    project.tracks[0].hidden = track.hidden
+                    project.tracks[0].muted = track.muted
+                    continue
+                }
+                left.add("The main track has gaps, so its clips are on an overlay track")
+            }
+            let sounds = kind is .Audio && clips.all({ c => if c.content is .Media(m) { assets.kind(m.asset_id) == .Some(.Audio) } else { false } })
+            lanes(mut tracks, clips, kind, if kind is .Audio { "Audio" } else { "Overlay" }, Origin { keep_in_place: sounds, ..origin }, mut left)
+        }
+        if !track.texts.is_empty() {
+            let clips: Vec<nz.model.Clip> = []
+            for t in track.texts { if text(t, project, fonts, mut left) is .Some(made) { clips.push(made.clone()) } }
+            // Captions made from the speech go where Nuzky makes its own, so regenerating them keeps their look.
+            let spoken = !captions && !track.hidden && track.texts.all({ t => t.caption })
+            captions = captions || spoken
+            lanes(mut tracks, clips, .Text, if spoken { nz.model.CAPTIONS_TRACK } else { "Text" }, origin, mut left)
+        }
+    }
+    project.tracks.append_move(tracks)
+    project.assets = assets.list.clone()
+    for i in 0..project.tracks.len() {
+        for j in 0..project.tracks[i].clips.len() {
+            if (i > 0 || j == 0) && project.tracks[i].clips[j].transition_in.is_some() {
+                project.tracks[i].clips[j].transition_in = .None
+                left.add(if i > 0 { "Transitions on overlay tracks" } else { "A transition into the first clip" })
+            }
+        }
+    }
+    let left_out = nz.interchange.Tally.lines(missing)
+    for line in read.unread { left_out.push(line.clone()) }
+    left_out.append_move(nz.interchange.Tally.lines(left))
+    left_out.truncate(nz.model.MAX_LEFT_OUT)
+    project.imported = .Some(nz.model.Imported { editor: editor.clone(), path: from_.clone(), modified_ms, left_out })
+    // The engine's own rules for fades and transitions that run longer than their clips, and no empty tracks.
+    let _ = project.apply(.RenameProject { name })?
+    nz.session.validate(project) catch { e => fail e.context("The timeline makes a project Nuzky cannot open") }
+    project
+}
+
+/// The project's media by the file each clip names, one asset per file.
+priv struct Assets { list: Vec<nz.model.Asset>, by_path: Map<str, str> }
+
+priv fn Assets.of(a: Assets, path: str) -> Option<nz.model.Asset> needs { nz.sys.Machine } {
+    let id = a.by_path.get(key(path)) ?? return .None
+    a.list.find({ asset => asset.id == id })
+}
+
+priv fn Assets.kind(a: Assets, id: str) -> Option<nz.model.AssetKind> {
+    for asset in a.list { if asset.id == id { return .Some(asset.kind) } }
+    .None
+}
+
+priv fn key(path: str) -> str needs { nz.sys.Machine } { nz.engine.media.real_path(path) ?? path.clone() }
+
+/// A stand-in for a file that does not open, with why and how many clips it holds.
+priv struct Missing { id: str, why: str, name: str, clips: u64 }
+
+/// Reads each local file the timeline plays. A file that is not on this computer, or that Nuzky cannot open, still gets an
+/// asset shaped as the timeline says, so its clips keep their place.
+priv fn assets(timeline: nz.interchange.ImportedTimeline, project: nz.model.Project, mut left: nz.interchange.Tally) -> Assets needs { Importing } {
+    let out = Assets { list: [], by_path: Map.new<str, str>() }
+    let missing: Vec<Missing> = []
+    for track in timeline.tracks {
+        for clip in track.clips {
+            let .Some(path) = clip.path else { continue }
+            let key = key(path)
+            if (try out.by_path.get(key)) is .Ok(id) {
+                for one in mut missing { if one.id == id { one.clips += 1 } }
+                if missing.any({ one => one.id == id }) {
+                    for asset in mut out.list { if asset.id == id { asset.duration_us = std.num.max(asset.duration_us, clip.source_out_us) } }
+                }
+                continue
+            }
+            // Only a file is read: a folder, a device or a pipe could hang or never end.
+            let there = nz.mcp.is_file(path)
+            let id = nz.model.edit.Ids.new_id()
+            let read: Option<nz.model.Asset> = if there { try nz.engine.media.probe(path, id) } else { .None }
+            let asset = if read is .Some(read) { read.clone() } else {
+                let own = nz.unicode.trim(clip.name).to_owned()
+                let name = if own.is_empty() { nz.mcp.file_name(path) ?? "" } else { own }
+                missing.push(Missing { id: id.clone(), why: if there { "Media Nuzky cannot open" } else { "Missing media" }, name: name.clone(), clips: 1 })
+                stand_in(id, name, path, there, clip, track.kind, project.canvas)
+            }
+            out.by_path.insert(key, asset.id.clone())
+            out.list.push(asset)
+        }
+    }
+    for one in missing { left.add(if one.clips == 1 { "${one.why}: ${one.name}" } else { "${one.why}: ${one.name} (${one.clips} clips)" }) }
+    out
+}
+
+priv fn stand_in(id: str, name: str, path: str, there: bool, clip: nz.interchange.MediaClip, track: nz.interchange.TrackKind, canvas: nz.model.Canvas) -> nz.model.Asset {
+    let kind: nz.model.AssetKind = if clip.still { .Image } else if track is .Audio { .Audio } else { .Video }
+    let (width, height) = if kind is .Audio { (0u32, 0u32) } else { clip.media_size ?? (canvas.width, canvas.height) }
+    nz.model.Asset {
+        id: id.clone(),
+        name: name.clone(),
+        path: path.clone(),
+        kind,
+        duration_us: if kind is .Image { 0 } else { std.num.max(clip.source_out_us, 0) },
+        width,
+        height,
+        fps: if kind is .Video { canvas.fps.to_f64() } else { 0.0 },
+        // A file put back later plays its sound; one that is there but does not open would only fail each time Nuzky
+        // prepares its sound.
+        has_audio: !(kind is .Image) && !there,
+        ..std.Default.default<nz.model.Asset>()
+    }
+}
+
+priv fn finite(v: f32, other: f32) -> f32 { if v.is_finite() { v } else { other } }
+
+priv fn transform(given: Option<nz.interchange.Transform>) -> nz.model.Transform {
+    let .Some(t) = given else { return std.Default.default<nz.model.Transform>() }
+    nz.model.Transform {
+        x: finite(t.x, 0.0),
+        y: finite(t.y, 0.0),
+        scale: std.f32.max(std.f32.abs(finite(t.scale, 1.0)), 0.001),
+        rotation: finite(t.rotation, 0.0),
+        ..std.Default.default<nz.model.Transform>()
+    }
+}
+
+@overflow(wrap)
+priv fn media(clip: nz.interchange.MediaClip, track: nz.model.TrackKind, assets: Assets, project: nz.model.Project, mut left: nz.interchange.Tally) -> Option<nz.model.Clip>
+    needs { nz.sys.Machine, nz.model.edit.Ids } {
+    let asset = assets.of(clip.path.clone()?)?
+    if clip.duration_us <= 0 { return .None }
+    if track is .Video && asset.kind is .Audio {
+        left.add("Sound files on video tracks")
+        return .None
+    }
+    // A picture FFmpeg reads as something else, such as an iPhone photo made of tiles, would show wrong.
+    if clip.still && !(asset.kind is .Image) {
+        left.add("A picture Nuzky cannot show: ${clip.name}")
+        return .None
+    }
+    let still = asset.kind is .Image
+    // A held frame of a video stays one, silent, as Nuzky's freeze frames are.
+    let freeze = clip.speed == 0.0 && track is .Video && asset.kind is .Video
+    let speed: f32 = if still { 1.0 } else { clip.speed.to_f32() }
+    if !freeze && !(speed >= nz.model.retime.MIN_SPEED && speed <= nz.model.retime.MAX_SPEED) {
+        left.add("Speeds outside ${nz.model.display_f32(nz.model.retime.MIN_SPEED)}× to ${nz.model.display_f32(nz.model.retime.MAX_SPEED)}×, set to the nearest")
+        speed = std.f32.clamp(speed, nz.model.retime.MIN_SPEED, nz.model.retime.MAX_SPEED)
+    }
+    let source_in_us = if still { 0 } else { std.num.max(clip.source_in_us, 0) }
+    if !still {
+        // A clip that names a little more than its file has plays its last part instead, at its place.
+        let most = asset.duration_us.to_f64() + project.frame_duration_us().ceil() * speed.to_f64()
+        let plays = clip.duration_us.to_f64() * speed.to_f64()
+        if source_in_us.to_f64() + plays > most { source_in_us = std.num.max(asset.duration_us - std.f64.ceil(plays).to_i64(), 0) }
+        if !(source_in_us.to_f64() + plays <= most) {
+            left.add("A clip longer than its media")
+            return .None
+        }
+    }
+    let half = clip.duration_us / 2
+    if clip.fade_in_us > half || clip.fade_out_us > half { left.add("Sound fades longer than half their clip, shortened to half") }
+    let transition: Option<nz.model.Transition> = if clip.transition_in is .Some(t) { transition(t, mut left) } else { .None }
+    let made = nz.model.Clip.new(nz.model.edit.Ids.new_id(), std.num.max(clip.start_us, 0), clip.duration_us, nz.model.edit.media(asset, transform(clip.transform), .None))
+    made.edit_media { mut m =>
+        m.source_in_us = source_in_us
+        m.volume = if freeze { 0.0 } else { gain(clip.volume) }
+        m.speed = speed
+        m.keep_pitch = speed != 1.0
+        m.fade_in_us = if freeze { 0 } else { std.num.clamp(clip.fade_in_us, 0, half) }
+        m.fade_out_us = if freeze { 0 } else { std.num.clamp(clip.fade_out_us, 0, half) }
+    }
+    made.keyframes = keyframes(clip)
+    made.transition_in = transition
+    .Some(made)
+}
+
+priv fn gain(volume: Option<f32>) -> f32 { if volume is .Some(v) && v.is_finite() { std.f32.max(v, 0.0) } else { 1.0 } }
+
+@overflow(wrap)
+priv fn transition(t: nz.interchange.Transition, mut left: nz.interchange.Tally) -> Option<nz.model.Transition> {
+    let kind: Option<nz.model.TransitionKind> = match t.kind {
+        .Dissolve => .Some(.Dissolve)
+        .FadeBlack => .Some(.FadeBlack)
+        .Zoom => .Some(.ZoomIn)
+        .Slide => .Some(.SlideLeft)
+        .Circle => .Some(.Circle)
+        .Split => .Some(.Split)
+        .CrossZoom => .Some(.CrossZoom)
+        .WhipLeft => .Some(.WhipLeft)
+        .WhipRight => .Some(.WhipRight)
+        .Glitch => .Some(.Glitch)
+        // Nuzky's own transitions come back by their name.
+        .Other => try std.json.decode<nz.model.TransitionKind>(std.json.encode(t.name))
+    }
+    let .Some(kind) = kind else {
+        left.add("Transition: ${if t.name.is_empty() { "without a name" } else { t.name.clone() }}")
+        return .None
+    }
+    .Some(nz.model.Transition.new(kind, std.num.clamp(t.before_us + t.after_us, 0, nz.model.edit.MAX_TRANSITION_US)))
+}
+
+priv fn keyframes(clip: nz.interchange.MediaClip) -> Vec<nz.model.Keyframe> {
+    let out: Vec<nz.model.Keyframe> = []
+    for key in clip.keyframes {
+        if out.is_empty() || key.at_us > out[out.len() - 1].t_us {
+            out.push(nz.model.Keyframe { t_us: key.at_us, transform: transform(.Some(key.transform)), ease: .Linear })
+        }
+    }
+    out
+}
+
+priv fn text(clip: nz.interchange.TextClip, project: nz.model.Project, fonts: [str], mut left: nz.interchange.Tally) -> Option<nz.model.Clip> needs { nz.model.edit.Ids } {
+    if clip.duration_us <= 0 { return .None }
+    let style = if clip.style is .Some(s) { style_of(s) } else {
+        let own = nz.mcp.params.default_look().style.clone()
+        own.scale_pixels(project.canvas.unit())
+        own
+    }
+    if style.font_family is .Some(font) && fonts.len() > 0 {
+        let there = false
+        for known in fonts { if known == font { there = true } }
+        if !there { left.add("Font not on this computer: $font") }
+    }
+    let content = nz.model.ClipContent.Text(nz.model.TextClip { text: clip.text.clone(), style: style.bounded(project.canvas), transform: transform(clip.transform), words: [] })
+    .Some(nz.model.Clip.new(nz.model.edit.Ids.new_id(), std.num.max(clip.start_us, 0), clip.duration_us, content))
+}
+
+priv fn style_of(s: nz.interchange.TextStyle) -> nz.model.TextStyle {
+    let (stroke_color, stroke_width) = s.outline.clone() ?? ("#000000", 0.0f32)
+    let shadow: Option<nz.model.TextShadow> = if s.shadow is .Some(cast) {
+        .Some(nz.model.TextShadow { color: cast.color.clone(), opacity: cast.opacity, blur: cast.blur, distance: cast.distance, angle: cast.angle })
+    } else { .None }
+    nz.model.TextStyle {
+        font_family: s.font.clone(),
+        font_size: s.size,
+        color: s.color.clone(),
+        bold: s.bold,
+        font_weight: .None,
+        stroke_width,
+        stroke_color,
+        background: .None,
+        max_width: s.wrap,
+        highlight: .None,
+        keywords: .None,
+        shadow,
+        letter_case: .None,
+        letter_spacing: s.letter_spacing,
+        line_spacing: s.line_spacing,
+        align: .Center,
+        box_radius: nz.model.BOX_RADIUS,
+        max_lines: .None,
+        even_lines: false,
+    }
+}
+
+priv fn in_order(clips: [nz.model.Clip]) -> Vec<nz.model.Clip> {
+    let all = clips.to_vec()
+    all.sort_by({ (a: nz.model.Clip, b: nz.model.Clip) -> Ordering => a.start_us.cmp(b.start_us) })
+    all
+}
+
+/// The clips as Nuzky's magnetic main track holds them, back to back from the start, or none when they leave a gap.
+@overflow(wrap)
+priv fn back_to_back(clips: [nz.model.Clip]) -> Option<Vec<nz.model.Clip>> {
+    let packed = in_order(clips)
+    let end = 0i64
+    for clip in mut packed {
+        let gap = clip.start_us - end
+        if gap >= JOIN_US || gap <= -JOIN_US { return .None }
+        clip.start_us = end
+        end += clip.duration_us
+    }
+    .Some(packed)
+}
+
+/// Adds the clips of one of the timeline's tracks as tracks of `kind`, as few as hold them without overlap: editors round
+/// their times, and a clip a hair over the one before it starts where it ends.
+@overflow(wrap)
+priv fn lanes(mut tracks: Vec<nz.model.Track>, clips: [nz.model.Clip], kind: nz.model.TrackKind, name: str, from_: Origin, mut left: nz.interchange.Tally) needs { nz.model.edit.Ids } {
+    let lanes: Vec<Vec<nz.model.Clip>> = []
+    for given in in_order(clips) {
+        let clip = given.clone()
+        let place: Option<u64> = .None
+        for i in 0..lanes.len() { if place.is_none() && end_of(lanes[i]) <= clip.start_us + JOIN_US { place = .Some(i) } }
+        if place is .Some(i) {
+            let over = end_of(lanes[i]) - clip.start_us
+            if over > 0 && clip.duration_us > over {
+                clip.start_us += over
+                clip.duration_us -= over
+                clip.edit_media { mut m => m.source_in_us += std.f64.round(over.to_f64() * m.speed.to_f64()).to_i64() }
+            }
+            if clip.start_us >= end_of(lanes[i]) {
+                lanes[i].push(clip)
+                continue
+            }
+        }
+        lanes.push([clip])
+    }
+    if lanes.len() > 1 { left.add("Overlapping clips, put on tracks of their own") }
+    for lane in lanes {
+        let taken = name == nz.model.CAPTIONS_TRACK && tracks.any({ t => t.is_captions() })
+        tracks.push(nz.model.Track {
+            id: nz.model.edit.Ids.new_id(),
+            kind,
+            name: if taken { "Text" } else { name.clone() },
+            muted: from_.muted,
+            hidden: from_.hidden,
+            keep_in_place: from_.keep_in_place,
+            locked: false,
+            clips: lane.clone(),
+            translation: .None,
+        })
+    }
+}
+
+priv fn end_of(lane: [nz.model.Clip]) -> i64 { if lane.len() == 0 { 0 } else { lane[lane.len() - 1].end_us() } }

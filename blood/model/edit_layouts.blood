@@ -1,0 +1,291 @@
+namespace nz.model.edit
+
+priv fn apply_layouts(mut p: nz.model.Project, move cmd: EditCmd, mut out: EditOutcome) needs { Ids, Drawing } fails { nz.model.Error } {
+    match move cmd {
+        .PasteClips { clips, at_us, unit } => paste_clips(mut p, clips, at_us, unit, mut out)?
+        .SplitScreen { clip_ids, layout } => split_screen(mut p, clip_ids, layout)?
+        .SetLayout { width, height, clip_ids, layout } => set_layout(mut p, width, height, clip_ids, layout)?
+        .ReplaceMainClips { clips } => replace_main_clips(mut p, clips)?
+        .PasteAttributes { source, clip_ids, unit } => {
+            scale_from(mut source.clip, unit, p.canvas)?
+            paste_attributes(mut p, source, clip_ids, mut out)?
+        }
+        .RestyleTrack { track_id, style, transform } => restyle_track(mut p, track_id, style, transform, mut out)?
+        .UseTemplate { timeline } => use_template(mut p, timeline)
+        _ => fail wrong_group()
+    }
+}
+
+@derive(Copy)
+priv struct Spot { track: u64, clip: u64 }
+
+priv fn split_screen(mut p: nz.model.Project, ids: [str], layout: SplitLayout) needs { Ids } fails { nz.model.Error } {
+    let cells = layout.cells()
+    let n = cells.len()
+    if ids.len() != n { fail bad("This split screen has $n parts; give $n clips, one for each") }
+    for i in 0..n { for j in 0..i { if ids[i] == ids[j] { fail bad("Give each clip once") } } }
+    let pip = layout is .PictureInPicture
+    let spots: Vec<Spot> = []
+    let places: Vec<nz.model.Transform> = []
+    for i in 0..n {
+        let (ti, ci) = place_of(p, ids[i])?
+        let clip = p.tracks[ti].clips[ci]
+        let .Some(asset) = p.clip_asset(clip) else { fail bad("Only video and image clips go in a split screen") }
+        if !(p.tracks[ti].kind is .Video) || asset.kind is .Audio || asset.width == 0 || asset.height == 0 {
+            fail bad("Only video and image clips go in a split screen")
+        }
+        let opacity = nz.model.effects.framing_at(clip, clip.start_us).opacity
+        if pip && i == 0 {
+            if p.tracks[ti].id == MAIN_TRACK {
+                fail bad("A main-track clip shows under every other track, so it cannot be the picture in picture; give it second")
+            }
+            places.push(nz.model.Transform { opacity, ..picture_in_picture(p.canvas, asset) })
+        } else {
+            places.push(cell_transform(p.canvas, asset, cells[i], opacity))
+        }
+        spots.push(Spot { track: ti, clip: ci })
+    }
+    for i in 0..n {
+        let window = pip && i == 0
+        let place = places[i].clone()
+        let _ = p.tracks[spots[i].track].clips[spots[i].clip].edit_media { mut m => {
+            m.transform = place.clone()
+            if pip || is_pip_window(m.shape) { m.shape = pip_shape(m.shape.clone(), window) }
+        } }
+        p.tracks[spots[i].track].clips[spots[i].clip].keyframes.clear()
+    }
+    if pip && spots[0].track < spots[1].track { raise_window(mut p, spots[0], spots[1].track)? }
+}
+
+priv fn raise_window(mut p: nz.model.Project, corner: Spot, full: u64) needs { Ids } fails { nz.model.Error } {
+    let .Some(clip) = p.tracks[corner.track].clips.try_remove(corner.clip) else { fail bad("Unknown clip") }
+    let from = p.tracks[corner.track]
+    let (keep, muted, hidden) = (from.keep_in_place, from.muted, from.hidden)
+    let track = full + 1
+    let fits = false
+    if track < p.tracks.len() {
+        let t = p.tracks[track]
+        fits = t.kind is .Video && !t.locked && t.keep_in_place == keep && t.muted == muted && t.hidden == hidden
+            && is_free(p, track, clip.start_us, clip.end_us())
+    }
+    if !fits {
+        track = insert_track(mut p, full + 1, .Video, keep)
+        p.tracks[track].muted = muted
+        p.tracks[track].hidden = hidden
+    }
+    p.tracks[track].clips.push(clip)
+}
+
+priv fn set_layout(mut p: nz.model.Project, width: u32, height: u32, clip_ids: Option<Vec<str>>, layout: Layout)
+    needs { Ids, Drawing } fails { nz.model.Error } {
+    let targets = nz.model.layout.placed(p, clip_ids, layout)?
+    let copies = nz.model.layout.stack_copies(p, targets)
+    for track in mut p.tracks { track.clips.retain { c => !copies.contains(c.id) } }
+    let blur: Option<f32> = .None
+    if layout is .Fade && p.canvas.background_blur == 0.0 { blur = .Some(nz.model.layout.DEFAULT_BACKGROUND_BLUR) }
+    set_canvas(mut p, width, height, blur, .None)?
+    let halves = SplitLayout.TopAndBottom.cells()
+    for id in targets {
+        let (ti, ci) = place_of(p, id)?
+        let clip = p.tracks[ti].clips[ci].clone()
+        let opacity = nz.model.effects.framing_at(clip, clip.start_us).opacity
+        let .Some(found) = p.clip_asset(clip) else { fail bad("Unknown media") }
+        let asset = found.to_owned()
+        let placed = match layout {
+            .Fade => nz.model.Transform { opacity, ..std.Default.default<nz.model.Transform>() }
+            .Stack => cell_transform(p.canvas, asset, halves[0], opacity)
+        }
+        let _ = clip.edit_media { mut m => m.transform = placed.clone() }
+        clip.keyframes.clear()
+        p.tracks[ti].clips[ci] = clip.clone()
+        if layout is .Stack {
+            clip.id = Ids.new_id()
+            clip.transition_in = .None
+            let below = cell_transform(p.canvas, asset, halves[1], opacity)
+            let _ = clip.edit_media { mut m => {
+                m.transform = below.clone()
+                m.volume = 0.0
+            } }
+            stack_over(mut p, ti, clip)
+        }
+    }
+}
+
+priv fn stack_over(mut p: nz.model.Project, ti: u64, move copy: nz.model.Clip) needs { Ids } {
+    let track = ti + 1
+    let fits = false
+    if track < p.tracks.len() {
+        let t = p.tracks[track]
+        fits = t.kind is .Video && !t.hidden && !t.keep_in_place && !t.locked && is_free(p, track, copy.start_us, copy.end_us())
+    }
+    if !fits { track = insert_track(mut p, ti + 1, .Video, false) }
+    p.tracks[track].clips.push(copy)
+}
+
+@overflow(wrap)
+priv fn replace_main_clips(mut p: nz.model.Project, move clips: Vec<nz.model.Clip>) needs { Ids } fails { nz.model.Error } {
+    if clips.is_empty() { fail bad("Give the main track at least one clip") }
+    let min = min_duration(p)
+    for clip in clips {
+        let .Media(m) = clip.content else { fail bad("The main track takes video and pictures only") }
+        let .Some(asset) = p.asset(m.asset_id) else { fail bad("The media is no longer in the project") }
+        if asset.kind is .Audio { fail bad("The main track takes video and pictures only") }
+        if clip.duration_us < min { fail bad("A main-track clip must be at least one frame long") }
+    }
+    let .Some(main) = track_index(p, MAIN_TRACK) else { fail bad("No main track") }
+    let t: i64 = 0
+    for i in 0..clips.len() {
+        if i == 0 { clips[i].transition_in = .None }
+        clips[i].id = Ids.new_id()
+        clips[i].start_us = t
+        t += clips[i].duration_us
+    }
+    p.tracks[main].clips = clips
+}
+
+priv fn paste_attributes(mut p: nz.model.Project, source: CopiedClip, clip_ids: Vec<str>, mut out: EditOutcome) fails { nz.model.Error } {
+    let min = min_duration(p)
+    let from = source.clip.clone()
+    let pasted = false
+    for id in clip_ids {
+        let (ti, ci) = place_of(p, id)?
+        let (kind, caption) = (p.tracks[ti].kind, p.tracks[ti].is_captions())
+        let clip = p.tracks[ti].clips[ci].clone()
+        let sound = p.clip_asset(clip) is .Some(asset) && nz.model.audio.has_audio(asset)
+        if kind != source.track_kind || !paste_look(from, mut clip, kind, caption, sound, p.canvas) {
+            out.skipped.push(id.clone())
+            continue
+        }
+        if !(kind is .Audio) && !(clip.content is .Adjustment(_)) {
+            clip = moving(clip, from.anim_in, from.anim_out, min)
+            clip.anim_loop = from.anim_loop
+            one_keyframe_a_moment(mut clip)
+        }
+        p.tracks[ti].clips[ci] = clip
+        pasted = true
+    }
+    if !pasted { fail bad("None of these clips is of the copied clip's kind") }
+}
+
+priv fn paste_look(
+    from: nz.model.Clip,
+    mut clip: nz.model.Clip,
+    kind: nz.model.TrackKind,
+    caption: bool,
+    sound: bool,
+    canvas: nz.model.Canvas,
+) -> bool {
+    match from.content {
+        .Text(look) => {
+            let _ = clip.edit_text { mut t => {
+                let style = look.style.clone()
+                if caption {
+                    style.max_width = t.style.max_width
+                    style.even_lines = t.style.even_lines
+                }
+                t.style = style
+                t.transform = look.transform.clone()
+            } }
+            if !(clip.content is .Text(_)) { return false }
+            clip.keyframes = stretched_keyframes(from, clip.duration_us)
+        }
+        .Graphic(look) => {
+            if !clip.edit_graphic({ mut g => g.transform = look.transform.clone() }) { return false }
+            clip.keyframes = stretched_keyframes(from, clip.duration_us)
+        }
+        .Shape(look) => {
+            let _ = clip.edit_shape { mut s => {
+                let style = nz.model.ShapeStyle { width: s.style.width, height: s.style.height, ..look.style.clone() }
+                s.style = style.bounded(s.kind, canvas)
+                s.transform = look.transform.clone()
+            } }
+            if !(clip.content is .Shape(_)) { return false }
+            clip.keyframes = stretched_keyframes(from, clip.duration_us)
+        }
+        .Adjustment(look) => {
+            let _ = clip.edit_adjustment { mut a => {
+                a.adjust = look.adjust
+                a.lut = look.lut.clone()
+            } }
+            if !(clip.content is .Adjustment(_)) { return false }
+            clip.effects = from.effects.clone()
+        }
+        .Media(look) => {
+            if !(clip.content is .Media(_)) { return false }
+            match kind {
+                .Video => paste_picture(from, look, mut clip)
+                .Audio => paste_sound(look, mut clip, sound)
+                .Text => return false
+            }
+        }
+    }
+    true
+}
+
+priv fn stretched_keyframes(from: nz.model.Clip, span: i64) -> Vec<nz.model.Keyframe> {
+    let length = std.num.max(from.duration_us, 1).to_f64()
+    [nz.model.Keyframe { t_us: (k.t_us.to_f64() * span.to_f64() / length).round().to_i64(), ..k.clone() } for k in from.keyframes]
+}
+
+priv fn paste_picture(from: nz.model.Clip, look: nz.model.MediaClip, mut clip: nz.model.Clip) {
+    let _ = clip.edit_media { mut m => {
+        m.adjust = look.adjust
+        m.flip_horizontal = look.flip_horizontal
+        m.flip_vertical = look.flip_vertical
+        m.chroma_key = look.chroma_key.clone()
+        m.log = look.log
+        m.lut = look.lut.clone()
+        m.background = look.background.clone()
+        m.shape = look.shape.clone()
+        m.transform.crop = look.transform.crop
+        m.transform.masks = look.transform.masks.clone()
+    } }
+    clip.effects = from.effects.clone()
+    let keyframes = stretched_keyframes(from, clip.duration_us)
+    if clip.own_transform() is .Some(own) {
+        for k in mut keyframes { k.transform = follow(look.transform, k.transform, own) }
+    }
+    clip.keyframes = keyframes
+}
+
+priv fn paste_sound(look: nz.model.MediaClip, mut clip: nz.model.Clip, sound: bool) {
+    let half = std.num.max(clip.duration_us, 0) / 2
+    let _ = clip.edit_media { mut m => {
+        m.volume = look.volume
+        m.fade_in_us = std.num.clamp(look.fade_in_us, 0, half)
+        m.fade_out_us = std.num.clamp(look.fade_out_us, 0, half)
+        m.duck_db = look.duck_db
+        if sound {
+            m.mono = look.mono
+            m.equalizer = look.equalizer
+            m.room = look.room
+            if !(m.stem is .Background) {
+                m.voice_effect = look.voice_effect
+                m.clean_voice = look.clean_voice
+                m.dereverb = look.dereverb
+                m.normalize = look.normalize
+                m.leveler = look.leveler
+            }
+        }
+    } }
+}
+
+priv fn restyle_track(
+    mut p: nz.model.Project,
+    track_id: str,
+    style: Option<TextStylePatch>,
+    transform: Option<TransformPatch>,
+    mut out: EditOutcome,
+) fails { nz.model.Error } {
+    if style is .None && transform is .None { fail bad("restyleTrack needs a style or a transform to change") }
+    let .Some(ti) = track_index(p, track_id) else { fail bad("Unknown track") }
+    if !(p.tracks[ti].kind is .Text) { fail bad("Only a text track can be restyled") }
+    for clip in mut p.tracks[ti].clips {
+        let keyed = !clip.keyframes.is_empty()
+        let text = clip.edit_text { mut t => {
+            if style is .Some(patch) { patch.apply(mut t.style) }
+            if transform is .Some(patch) && !keyed { patch.apply(mut t.transform) }
+        } }
+        if text && keyed && transform is .Some(_) { out.skipped.push(clip.id.clone()) }
+    }
+}

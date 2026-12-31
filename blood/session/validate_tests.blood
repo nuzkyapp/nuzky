@@ -1,0 +1,395 @@
+namespace nz.session
+
+priv fn media(id: str, kind: nz.model.AssetKind) -> nz.model.Asset {
+    let still = kind is .Image
+    nz.model.Asset {
+        id: id.clone(), name: id.clone(), path: "/tmp/$id", kind, duration_us: if still { 0 } else { 1_000_000 },
+        width: 16, height: 16, has_audio: !still, ..std.Default.default<nz.model.Asset>()
+    }
+}
+
+priv fn nz.model.Project.changed(mut p: nz.model.Project, move cmd: nz.model.edit.EditCmd) fails { nz.model.Error } {
+    let used: u64 = 1
+    for t in p.all_tracks() { used += t.clips.len() + 1 }
+    provide { nz.model.edit.Ids.Counting(std.sync.Atomic.new(used)), nz.model.edit.Drawing.None } { let _ = p.apply(cmd)? }
+}
+
+priv fn said(p: nz.model.Project) -> str { match try validate(p) { .Ok(_) => "", .Err(e) => e.full() } }
+
+priv fn valid(p: nz.model.Project) -> bool { said(p).is_empty() }
+
+priv fn style(json: str) -> nz.model.TextStyle fails { std.json.Bad } { std.json.decode<nz.model.TextStyle>(json)? }
+
+priv fn add_text(text: str, style: nz.model.TextStyle) -> nz.model.edit.EditCmd {
+    .AddText {
+        start_us: 0, text: text.clone(), style: style.clone(), duration_us: .None, transform: .None, anim_in: .None, anim_out: .None,
+    }
+}
+
+priv fn add_clip(id: str) -> nz.model.edit.EditCmd { .AddClip { asset_id: id.clone(), start_us: .None, track_id: .None } }
+
+priv fn set_canvas(width: u32, height: u32) -> nz.model.edit.EditCmd {
+    .SetCanvas { width, height, background: .None, background_blur: .None, fps: .None }
+}
+
+test "the largest shape stays valid on every canvas and a wrong one is refused" {
+    let project = nz.model.Project.new("shapes")
+    project.changed(set_canvas(1920, 1080))?
+    let huge = nz.model.ShapeStyle { width: 1e6, height: 1e6, ..nz.model.ShapeStyle.new(.Ellipse, project.canvas) }
+    project.changed(.AddShape { start_us: 0, duration_us: .None, kind: .Ellipse, style: .Some(huge), transform: .None })?
+    std.test.assert_eq("as added", said(project), "")
+    let canvases: Vec<(u32, u32)> = [(1080, 1080), (1080, 1920), (3840, 2160), (640, 360), (1920, 1080)]
+    for (width, height) in canvases {
+        project.changed(set_canvas(width, height))?
+        std.test.assert_eq("${width}x$height", said(project), "")
+    }
+    let red = project.clone()
+    assert red.tracks[1].clips[0].edit_shape { mut s => { s.style.fill = .Some("red") } }
+    assert said(red).contains("INVALID_COLOR")
+    let round = project.clone()
+    assert round.tracks[1].clips[0].edit_shape { mut s => { s.style.radius = 0.5 } }
+    assert said(round).contains("corners from 0 to 1 on a rounded rectangle only")
+}
+
+test "text styles require finite canvas relative bounds" {
+    let title = style("{\"fontSize\":95.0,\"color\":\"#ffffff\",\"strokeWidth\":7.5}")?
+    let project = nz.model.Project.new("text bounds")
+    project.changed(add_text("Title", title))?
+    for field in ["font", "stroke", "width"] {
+        let values: [f32; 5] = [std.f32.NAN, std.f32.INFINITY, -std.f32.INFINITY, -1.0, std.f32.MAX]
+        for value in values {
+            let bad = title.clone()
+            match field { "font" => { bad.font_size = value }, "stroke" => { bad.stroke_width = value }, _ => { bad.max_width = .Some(value) } }
+            assert project.tracks[1].clips[0].edit_text { mut t => { t.style = bad.clone() } }
+            std.test.assert_msg(!valid(project), "$field: $value")
+        }
+    }
+    let cases: Vec<(f32, f32, Option<f32>, bool)> = [
+        (3840.0, 3840.0, .Some(4320.0), true),
+        (3841.0, 0.0, .None, false),
+        (95.0, 96.0, .None, false),
+        (12.0, 20.0, .None, true),
+        (12.0, 20.5, .None, false),
+        (95.0, 0.0, .Some(4321.0), false),
+        (95.0, 0.0, .Some(0.0), false),
+        (0.0, 0.0, .None, false),
+    ]
+    for (font, stroke, width, fits) in cases {
+        assert project.tracks[1].clips[0].edit_text { mut t =>
+            t.style = nz.model.TextStyle { font_size: font, stroke_width: stroke, max_width: width, ..title.clone() }
+        }
+        std.test.assert_eq("font $font, stroke $stroke, width $width", valid(project), fits)
+    }
+}
+
+test "shape border bounds follow canvas short side" {
+    let project = nz.model.Project.new("border bounds")
+    project.changed(.AddAssets { assets: [media("image", .Image)] })?
+    project.changed(add_clip("image"))?
+    let cases: Vec<(u32, u32, f32, bool)> = [(2160, 3840, 200.0, true), (2160, 3840, 201.0, false), (1080, 1920, 101.0, false)]
+    for (width, height, border, fits) in cases {
+        project.changed(set_canvas(width, height))?
+        assert project.tracks[0].clips[0].edit_media { mut m =>
+            m.shape = .Some(nz.model.Shape { radius: 0.0, border_width: border, border_color: "#ffffff", shadow: 0.0 })
+        }
+        std.test.assert_eq("${width}x$height, border $border", valid(project), fits)
+    }
+}
+
+test "caption words need ordered times but may differ from the text" {
+    let project = nz.model.Project.new("words")
+    project.changed(add_text("Ahoj", style("{\"fontSize\":95.0,\"color\":\"#ffffff\",\"highlight\":\"#ffe14d\"}")?))?
+    let cases: Vec<(Vec<(i64, i64)>, bool)> = [
+        ([(0, 0), (-500, 100)], true),
+        ([(std.i64.MIN, std.i64.MAX)], true),
+        ([(100, 99)], false),
+        (Vec.filled<(i64, i64)>(MAX_CAPTION_WORDS + 1, (0, 1)), false),
+    ]
+    for (times, fits) in cases {
+        let words = [nz.model.CaptionWord { text: "Jinak", start_us: t.0, end_us: t.1, key: false, marked: .None } for t in times]
+        assert project.tracks[1].clips[0].edit_text { mut t => { t.words = words.clone() } }
+        std.test.assert_eq("${times.len()} words", valid(project), fits)
+    }
+}
+
+test "asset paths must be absolute and local but may be missing" {
+    let project = nz.model.Project.new("paths")
+    project.assets.push(media("clip", .Video))
+    std.test.assert_eq("missing", said(project), "")
+    let paths = [
+        "http://host/x.mp4", "https://host/x.mp4", "concat:/a.mp4|/b.mp4", "pipe:0", "file:/tmp/x.mp4", "clip.mp4", "./clip.mp4",
+        "", "/tmp/a\0http://host/x.mp4",
+    ]
+    for path in paths {
+        project.assets[0].path = path.clone()
+        std.test.assert_msg(said(project).starts_with("INVALID_ASSET_PATH:"), "$path: ${said(project)}")
+    }
+}
+
+test "sound credits link only to web pages" {
+    let credit = nz.model.Credit {
+        source: "openverse", id: "b386828e", title: "Lofy", author: "macouno", license: .CcBy, license_version: "3.0",
+        license_url: "https://creativecommons.org/licenses/by/3.0/", url: "https://www.jamendo.com/track/317391",
+    }
+    let project = nz.model.Project.new("credits")
+    project.assets.push(nz.model.Asset { credit: .Some(credit.clone()), ..media("song", .Audio) })
+    std.test.assert_eq("a web page", said(project), "")
+    for bad in ["javascript:alert(1)", "file:///etc/passwd", "http://example.org", "https://a b"] {
+        project.assets[0].credit = .Some(nz.model.Credit { url: bad.clone(), ..credit.clone() })
+        std.test.assert_msg(said(project).starts_with("INVALID_PROJECT: credit of asset song"), "$bad: ${said(project)}")
+    }
+    project.assets[0].credit = .Some(nz.model.Credit { url: "", title: "line\nbreak", ..credit.clone() })
+    assert !valid(project)
+}
+
+test "every color field requires ascii hex" {
+    let project = nz.model.Project.new("colors")
+    let title = style("{\"fontSize\":95.0,\"color\":\"#ffffff\",\"strokeWidth\":7.5,\"background\":\"#00000080\"}")?
+    project.changed(add_text("Title", title))?
+    std.test.assert_eq("as added", said(project), "")
+    let cases: Vec<(str, bool)> = [
+        ("#fff", true), ("#FFAA00", true), ("#00000080", true), ("#€", false), ("#ab€", false), ("white", false), ("#ggg", false),
+        ("#12345", false), ("fff", false), ("#fff ", false), ("", false),
+    ]
+    for field in 0u64..6 {
+        for (value, fits) in cases {
+            let candidate = project.clone()
+            if field == 0 { candidate.canvas.background = value.clone() }
+            assert candidate.tracks[1].clips[0].edit_text { mut t =>
+                match field {
+                    0 => ()
+                    1 => { t.style.color = value.clone() }
+                    2 => { t.style.stroke_color = value.clone() }
+                    3 => { t.style.background = .Some(value.clone()) }
+                    4 => { t.style.highlight = .Some(value.clone()) }
+                    _ => { t.style.keywords = .Some(nz.model.Keywords { color: value.clone(), pick: .None }) }
+                }
+            }
+            let why = said(candidate)
+            std.test.assert_msg(if fits { why.is_empty() } else { why.starts_with("INVALID_COLOR:") }, "field $field: $value: $why")
+        }
+    }
+}
+
+test "word corrections are one line of bounded text once per word" {
+    let fix = nz.model.WordCorrection { asset_id: "clip", source_start_us: 500_000, original: "oka", text: "okna" }
+    let project = nz.model.Project.new("corrections")
+    project.word_corrections = [fix.clone(), nz.model.WordCorrection { original: "to", text: "tu", ..fix.clone() }]
+    std.test.assert_eq("two", said(project), "")
+    let long: str = ""
+    for _ in 0..=nz.model.MAX_CORRECTION_CHARS { long.push("ž") }
+    let wrong: Vec<nz.model.WordCorrection> = [
+        nz.model.WordCorrection { text: "", ..fix.clone() },
+        nz.model.WordCorrection { text: "  ", ..fix.clone() },
+        nz.model.WordCorrection { text: "two\nlines", ..fix.clone() },
+        nz.model.WordCorrection { text: "a\u{7}", ..fix.clone() },
+        nz.model.WordCorrection { text: long, ..fix.clone() },
+        nz.model.WordCorrection { original: "", ..fix.clone() },
+        nz.model.WordCorrection { source_start_us: -1, original: "x", ..fix.clone() },
+        nz.model.WordCorrection { asset_id: "", original: "x", ..fix.clone() },
+        nz.model.WordCorrection { text: "okno", ..fix.clone() },
+    ]
+    for bad in wrong {
+        let candidate = project.clone()
+        candidate.word_corrections.push(bad.clone())
+        std.test.assert_msg(said(candidate).starts_with("INVALID_PROJECT:"), "$bad: ${said(candidate)}")
+    }
+}
+
+test "new color adjustments reject non finite values" {
+    let project = nz.model.Project.new("color validation")
+    project.assets.push(media("ramp", .Image))
+    project.changed(add_clip("ramp"))?
+    std.test.assert_eq("as added", said(project), "")
+    let values: [f32; 6] = [std.f32.NAN, std.f32.INFINITY, -std.f32.INFINITY, 0.0, 0.5, 1.0]
+    for value in values {
+        for field in 0u64..5 {
+            assert project.tracks[0].clips[0].edit_media { mut m =>
+                m.adjust = std.Default.default<nz.model.Adjust>()
+                match field {
+                    0 => { m.adjust.exposure = value }
+                    1 => { m.adjust.tint = value }
+                    2 => { m.adjust.highlights = value }
+                    3 => { m.adjust.shadows = value }
+                    _ => { m.adjust.fade = value }
+                }
+            }
+            std.test.assert_eq("field $field: $value", said(project).contains("non-finite adjustment"), !value.is_finite())
+        }
+    }
+}
+
+test "thumbnails are one per format with bounded text background and outline" {
+    provide { std.sys.Host } {
+        let presets = nz.serde.parse(std.sys.Fs.read("assets/presets/thumbnails.json")?)?
+        let texts: Vec<str> = []
+        let .List(all) = presets else { std.test.fail_msg("no presets"); return }
+        for p in all {
+            let behind = if p.get("behind") is .Some(b) { std.json.encode(b) } else { "false" }
+            let .Some(look) = p.get("style") else { std.test.fail_msg("a preset without a style"); return }
+            texts.push("{\"text\":\"HOOK\",\"style\":${std.json.encode(look)},\"behind\":$behind}")
+        }
+        assert texts.len() > 1
+        let cover = "{\"format\":\"cover_9x16\",\"timeUs\":0,\"texts\":[${std.text.join(texts, ",")}],\"outline\":{\"color\":\"#ffffff\",\"width\":10}}"
+        let project = nz.model.Project.new("covers")
+        project.thumbnails = [std.json.decode<nz.model.Thumbnail>(cover)?]
+        std.test.assert_eq("presets", said(project), "")
+        for (what, fits) in [
+            ("nothing", true), ("largest font", true), ("format", false), ("time", false), ("blur", false), ("dim", false),
+            ("colour", false), ("font", false), ("text colour", false), ("frame", false), ("outline", false),
+            ("outline colour", false), ("texts", false), ("characters", false),
+        ] {
+            let candidate = project.clone()
+            let t = candidate.thumbnails[0].clone()
+            t.format = .Youtube16x9
+            match what {
+                "largest font" => { t.texts[0].style.font_size = 1440.0 }
+                "format" => { t.format = .Cover9x16 }
+                "time" => { t.time_us = -1 }
+                "blur" => { t.background.blur = 1.5 }
+                "dim" => { t.background.dim = std.f32.NAN }
+                "colour" => { t.background.color = "black" }
+                "font" => { t.texts[0].style.font_size = 1441.0 }
+                "text colour" => { t.texts[1].style.background = .Some("#€") }
+                "frame" => { t.frame.scale = 0.0 }
+                "outline" => { t.outline = .Some(nz.model.ThumbnailOutline { color: "#ffffff", width: 101.0 }) }
+                "outline colour" => { t.outline = .Some(nz.model.ThumbnailOutline { color: "", width: 10.0 }) }
+                "texts" => { t.texts = [t.texts[0].clone() for _ in 0u64..21] }
+                "characters" => {
+                    t.texts[0].text = ""
+                    for _ in 0u64..501 { t.texts[0].text.push("x") }
+                }
+                _ => ()
+            }
+            candidate.thumbnails.push(t)
+            let why = said(candidate)
+            let refused = why.starts_with("INVALID_PROJECT") || why.starts_with("INVALID_COLOR")
+            std.test.assert_msg(if fits { why.is_empty() } else { refused }, "$what: $why")
+        }
+    }
+}
+
+test "a shared project cannot bring chapters the list cannot show" {
+    let intro = nz.model.Chapter { title: "Intro", asset_id: "a", source_us: 0 }
+    let project = nz.model.Project.new("chapters")
+    project.chapters = [intro.clone(), nz.model.Chapter { title: "Úvod a proč", source_us: 12_000_000, ..intro.clone() }]
+    std.test.assert_eq("two", said(project), "")
+    let long: str = ""
+    for _ in 0u64..101 { long.push("ž") }
+    for (title, source_us) in [(" ", 0i64), ("two\nlines", 0), (long, 0), ("Late", -1)] {
+        project.chapters = [nz.model.Chapter { title: title.clone(), source_us, ..intro.clone() }]
+        std.test.assert_msg(!valid(project), title)
+    }
+    project.chapters = [intro.clone() for _ in 0..=nz.model.MAX_CHAPTERS]
+    std.test.assert_msg(!valid(project), "a project file cannot grow without bound")
+}
+
+priv fn candidate(id: str, from: u64, to: u64) -> nz.model.ReelCandidate {
+    nz.model.ReelCandidate {
+        id: id.clone(), from, to, start_us: from.to_i64() * 1_000_000, end_us: to.to_i64() * 1_000_000 + 500_000,
+        title: "Why sleep wins", hook: "Sleep is a cheat code.", why: "One claim and its proof.", duration_us: 20_000_000,
+        score: 0.8, status: .Proposed, project_path: .None, thumbnail: .None, shorten_pauses_us: .None,
+    }
+}
+
+test "reel candidates stay apart with single line texts and a path only once made" {
+    let project = nz.model.Project.new("reels")
+    project.reel_candidates = [candidate("b", 40, 60), candidate("a", 0, 39)]
+    std.test.assert_eq("two", said(project), "")
+    for (what, fits) in [
+        ("made", true), ("rejected", true), ("shared words", false), ("shared time", false), ("same id", false), ("title", false),
+        ("two lines", false), ("score", false), ("negative pause", false), ("no time", false), ("path before made", false),
+        ("made without path", false), ("relative path", false),
+    ] {
+        let changed = project.clone()
+        let c = changed.reel_candidates[0].clone()
+        match what {
+            "made" => { c.status = .Made; c.project_path = .Some("/tmp/talk-reel-1.nuzky"); c.from = 30 }
+            "rejected" => { c.status = .Rejected; c.from = 30 }
+            "shared words" => { c.from = 39 }
+            "shared time" => { c.start_us = 39_000_000 }
+            "same id" => { c.id = "a" }
+            "title" => { c.title = " " }
+            "two lines" => { c.why = "One\nTwo" }
+            "score" => { c.score = std.f32.NAN }
+            "negative pause" => { c.shorten_pauses_us = .Some(-1) }
+            "no time" => { c.end_us = c.start_us }
+            "path before made" => { c.project_path = .Some("/tmp/x.nuzky") }
+            "made without path" => { c.status = .Made }
+            _ => { c.status = .Made; c.project_path = .Some("x.nuzky") }
+        }
+        changed.reel_candidates[0] = c
+        let why = said(changed)
+        std.test.assert_msg(if fits { why.is_empty() } else { why.starts_with("INVALID_PROJECT") }, "$what: $why")
+    }
+}
+
+test "clean voice needs a clip with sound" {
+    let project = nz.model.Project.new("clean voice")
+    for (id, kind) in [("photo", nz.model.AssetKind.Image), ("take", nz.model.AssetKind.Video)] {
+        project.assets.push(media(id, kind))
+        project.changed(add_clip(id))?
+    }
+    std.test.assert_eq("as added", said(project), "")
+    let fields = [
+        ("cleanVoice", "true"), ("dereverb", "0.5"), ("normalize", "true"), ("leveler", "0.5"), ("mono", "\"left\""),
+        ("voiceEffect", "{\"kind\":\"robot\"}"), ("equalizer", "{\"trebleDb\":6.0}"), ("room", "{\"kind\":\"hall\"}"),
+    ]
+    for (field, value) in fields {
+        for index in 0u64..2 {
+            let json = nz.serde.parse(std.json.encode(project))?
+            let content: Vec<nz.serde.Step> = [.Key("tracks"), .Item(0), .Key("clips"), .Item(index), .Key("content")]
+            let set = nz.serde.parse(value)?
+            assert json.edit_at(content) { mut c => { let _ = c.edit_object { mut m => { m.insert(field.clone(), set.clone()) } } } }
+            let changed = std.json.decode<nz.model.Project>(std.json.encode(json))?
+            changed.version = changed.format()
+            let why = said(changed)
+            let right = if index == 1 { why.is_empty() } else { why.starts_with("INVALID_PROJECT:") && why.contains("without sound") }
+            std.test.assert_msg(right, "$field on clip $index: $why")
+        }
+    }
+    let values: [f32; 4] = [std.f32.NAN, std.f32.INFINITY, -0.1, 1.1]
+    for value in values {
+        for echo in [true, false] {
+            let changed = project.clone()
+            assert changed.tracks[0].clips[1].edit_media { mut m => if echo { m.dereverb = value } else { m.leveler = value } }
+            std.test.assert_msg(said(changed).starts_with("INVALID_PROJECT: clip "), said(changed))
+        }
+    }
+}
+
+test "a loop takes a round the renderer draws" {
+    let project = nz.model.Project.new("loops")
+    project.changed(add_text("Hi", style("{\"fontSize\":80,\"color\":\"#ffffff\"}")?))?
+    let cases: Vec<(i64, i64, bool)> = [
+        (200_000, 0, true), (10_000_000, 9_999_999, true), (0, 0, false), (199_999, 0, false), (10_000_001, 0, false),
+        (1_000_000, 1_000_000, false), (1_000_000, -1, false),
+    ]
+    for (duration_us, offset_us, fits) in cases {
+        project.tracks[1].clips[0].anim_loop = .Some(nz.model.LoopAnimation { kind: .Pulse, duration_us, offset_us })
+        project.version = project.format()
+        std.test.assert_eq("$duration_us from $offset_us", valid(project), fits)
+    }
+}
+
+test "effects are checked for shape only" {
+    let project = nz.model.Project.new("effects")
+    project.assets.push(media("take", .Video))
+    project.changed(add_clip("take"))?
+    let sound = "{\"plugin\":\"not-installed\",\"effect\":\"vhs\",\"name\":\"VHS\",\"version\":\"1.0.0\",\"params\":{\"amount\":0.5,\"lines\":true,\"tint\":\"#FF8800\"}}"
+    let one = std.json.decode<nz.model.Effect>(sound)?
+    project.tracks[0].clips[0].effects = [one.clone()]
+    std.test.assert_eq("sound", said(project), "")
+    for what in ["five effects", "a path as plugin", "an empty name", "a colour that is not hex", "a param id with a space"] {
+        let e = one.clone()
+        match what {
+            "a path as plugin" => { e.plugin = "../x" }
+            "an empty name" => { e.name = " " }
+            "a colour that is not hex" => e.params.insert("tint", nz.model.EffectValue.Color("orange"))
+            "a param id with a space" => e.params.insert("a b", nz.model.EffectValue.Number(1.0))
+            _ => ()
+        }
+        project.tracks[0].clips[0].effects = if what == "five effects" { [one.clone() for _ in 0u64..5] } else { [e] }
+        std.test.assert_msg(said(project).starts_with("INVALID_PROJECT"), "$what: ${said(project)}")
+    }
+}

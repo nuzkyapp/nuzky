@@ -1,0 +1,238 @@
+namespace nz.model.edit
+
+@overflow(wrap)
+priv fn pack_main(mut p: nz.model.Project, moved: Option<(str, i64)>) -> Option<(i64, i64)> {
+    let main = track_index(p, MAIN_TRACK)?
+    let clips = std.mem.take(mut p.tracks[main].clips)
+    let taken: Option<nz.model.Clip> = .None
+    let start: i64 = 0
+    if moved is .Some(m) {
+        if clips.find_index({ c => c.id == m.0 }) is .Some(i) { taken = clips.try_remove(i) }
+        start = m.1
+    }
+    clips.sort_by_key { c => c.start_us }
+    let followed: Option<u64> = .None
+    if taken is .Some(clip) {
+        let at = clips.find_index { c => c.start_us + c.duration_us / 2 > start } ?? clips.len()
+        if at < clips.len() { followed = .Some(at) }
+        clips.insert(at, clip.clone()) ?? ()
+    }
+    let t: i64 = 0
+    for c in mut clips {
+        c.start_us = t
+        t += c.duration_us
+    }
+    let place: Option<(i64, i64)> = if followed is .Some(i) { .Some((clips[i].start_us, clips[i].duration_us)) } else { .None }
+    p.tracks[main].clips = clips
+    place
+}
+
+priv fn split_clip(mut p: nz.model.Project, ti: u64, ci: u64, at_us: i64) -> u64 needs { Ids } {
+    let copies: Vec<(u64, u64)> = []
+    for tj in ti + 1..p.tracks.len() {
+        if !(p.tracks[tj].kind is .Video) { continue }
+        for cj in 0..p.tracks[tj].clips.len() {
+            if nz.model.layout.is_copy(p.tracks[tj].clips[cj], p.tracks[ti].clips[ci]) {
+                copies.push((tj, cj))
+                break
+            }
+        }
+    }
+    for copy in copies { let _ = split_one(mut p, copy.0, copy.1, at_us) }
+    split_one(mut p, ti, ci, at_us)
+}
+
+priv struct Piece { source_in_us: i64, speed: f32, ramp: Vec<nz.model.SpeedPoint> }
+
+priv fn piece(move part: (i64, f32, Vec<nz.model.SpeedPoint>)) -> Piece {
+    let (source_in_us, speed, ramp) = part
+    Piece { source_in_us, speed, ramp }
+}
+
+priv fn play(mut m: nz.model.MediaClip, piece: Piece) {
+    m.source_in_us = piece.source_in_us
+    m.speed = piece.speed
+    m.ramp = piece.ramp.clone()
+}
+
+@overflow(wrap)
+priv fn split_one(mut p: nz.model.Project, ti: u64, ci: u64, at_us: i64) -> u64 needs { Ids } {
+    let clip = p.tracks[ti].clips[ci].clone()
+    let offset = at_us - clip.start_us
+    let halves: Option<(Piece, Piece)> = .None
+    if nz.model.retime.Retime.of(clip) is .Some(map) && map.is_retimed() {
+        halves = .Some((piece(map.part(0, offset)), piece(map.part(offset, clip.duration_us))))
+    }
+    let second = clip.clone()
+    second.id = Ids.new_id()
+    second.start_us = at_us
+    second.duration_us = clip.end_us() - at_us
+    let _ = second.edit_media { mut m => {
+        if halves is .Some(h) { play(mut m, h.1) } else { m.source_in_us += (offset.to_f64() * m.speed.to_f64()).round().to_i64() }
+        m.fade_in_us = 0
+    } }
+    let _ = clip.edit_media { mut m => {
+        if halves is .Some(h) { play(mut m, h.0) }
+        m.fade_out_us = 0
+    } }
+    clip.anim_out = .None
+    clip.duration_us = offset
+    second.anim_in = .None
+    if second.anim_loop is .Some(looped) { second.anim_loop = .Some(looped.later(offset)) }
+    second.transition_in = .None
+    shift_content(mut second, offset)
+    let _ = second.edit_graphic { mut g => g.offset_us += offset }
+    p.tracks[ti].clips[ci] = clip
+    p.tracks[ti].clips.insert(ci + 1, second) ?? ()
+    ci + 1
+}
+
+@overflow(wrap)
+priv fn cut_text(mut p: nz.model.Project, ti: u64, ci: u64, range: TimeRange) needs { Ids } {
+    let c = p.tracks[ti].clips[ci].clone()
+    if !(c.content is .Text(_)) || c.end_us() <= range.start_us || range.end_us <= c.start_us { return }
+    let (from, to) = (range.start_us - c.start_us, range.end_us - c.start_us)
+    let inside = 0 < from && to < c.duration_us
+    let .Some(sides) = heard_sides(c, from, to) else {
+        if inside { keep_side(mut p.tracks[ti].clips[ci], from >= c.duration_us - to, range) }
+        return
+    }
+    let (before, after) = sides
+    if before.is_empty() && after.is_empty() {
+        p.tracks[ti].clips[ci].duration_us = 0
+    } else if inside && !before.is_empty() && !after.is_empty() {
+        let _ = split_words(mut p, ti, ci, range.end_us, before)
+    } else {
+        let keep_before = !before.is_empty()
+        before.append_cloned(after)
+        set_words(mut p.tracks[ti].clips[ci], before)
+        if inside { keep_side(mut p.tracks[ti].clips[ci], keep_before, range) }
+    }
+}
+
+@overflow(wrap)
+priv fn ripple_delete_track(mut p: nz.model.Project, ti: u64, range: TimeRange, min: i64) needs { Ids } {
+    let ci = p.tracks[ti].clips.len()
+    while ci > 0 {
+        ci -= 1
+        cut_text(mut p, ti, ci, range)
+    }
+    for clip in mut p.tracks[ti].clips { cut_graphic(mut clip, range) }
+    for at in [range.start_us, range.end_us] {
+        for ci in 0..p.tracks[ti].clips.len() {
+            let c = p.tracks[ti].clips[ci]
+            if c.start_us < at && at < c.end_us() && !(c.content is .Graphic(_)) {
+                let _ = split_one(mut p, ti, ci, at)
+                break
+            }
+        }
+    }
+    let length = range.end_us - range.start_us
+    p.tracks[ti].clips.retain { c => !(c.start_us >= range.start_us && c.end_us() <= range.end_us) && c.duration_us >= min }
+    for c in mut p.tracks[ti].clips { if c.start_us >= range.end_us { c.start_us -= length } }
+}
+
+@overflow(wrap)
+priv fn delete_clips(mut p: nz.model.Project, gone: Set<str>, min: i64) needs { Ids } {
+    let cuts: Vec<(i64, i64)> = []
+    if track_index(p, MAIN_TRACK) is .Some(main) {
+        for c in p.tracks[main].clips { if gone.contains(c.id) { cuts.push((c.start_us, c.duration_us)) } }
+    }
+    for t in mut p.tracks { t.clips.retain { c => !gone.contains(c.id) } }
+    cuts.reverse()
+    for cut in cuts { ripple_others(mut p, cut.0, -cut.1, min) }
+}
+
+priv fn follows_main(p: nz.model.Project, ti: u64) -> bool {
+    let track = p.tracks[ti]
+    !p.unlinked && track.id != MAIN_TRACK && !track.locked && !stays_in_place(track)
+}
+
+@overflow(wrap)
+priv fn ripple_others(mut p: nz.model.Project, at: i64, delta: i64, min: i64) needs { Ids } {
+    if delta == 0 { return }
+    for t in mut p.thumbnails { if t.time_us >= at { t.time_us = std.num.max(t.time_us + delta, at) } }
+    for ti in 0..p.tracks.len() {
+        if !follows_main(p, ti) { continue }
+        if delta < 0 {
+            ripple_delete_track(mut p, ti, TimeRange { start_us: at, end_us: at - delta }, min)
+        } else {
+            open_track(mut p, ti, at, delta)
+        }
+    }
+}
+
+priv fn split_words(mut p: nz.model.Project, ti: u64, ci: u64, at: i64, before: Vec<nz.model.CaptionWord>) -> u64 needs { Ids } {
+    let second = split_clip(mut p, ti, ci, at)
+    if heard_sides(p.tracks[ti].clips[second], 0, 0) is .Some(sides) {
+        set_words(mut p.tracks[ti].clips[second], sides.1.clone())
+    }
+    set_words(mut p.tracks[ti].clips[ci], before.clone())
+    second
+}
+
+@overflow(wrap)
+priv fn open_track(mut p: nz.model.Project, ti: u64, at: i64, delta: i64) needs { Ids } {
+    let across = p.tracks[ti].clips.find_index { c => c.start_us < at && at < c.end_us() }
+    for c in mut p.tracks[ti].clips { if c.start_us >= at { c.start_us += delta } }
+    let .Some(ci) = across else { return }
+    let still = source_limit(p, p.tracks[ti].clips[ci]) is .None
+    let offset = at - p.tracks[ti].clips[ci].start_us
+    match heard_sides(p.tracks[ti].clips[ci], offset, offset) {
+        .Some(sides) => {
+            if sides.0.is_empty() {
+                p.tracks[ti].clips[ci].start_us += delta
+            } else if !sides.1.is_empty() {
+                let second = split_words(mut p, ti, ci, at, sides.0)
+                p.tracks[ti].clips[second].start_us += delta
+            }
+        }
+        .None => {
+            if still {
+                stretch(mut p.tracks[ti].clips[ci], offset, delta)
+            } else {
+                let second = split_clip(mut p, ti, ci, at)
+                p.tracks[ti].clips[second].start_us += delta
+            }
+        }
+    }
+}
+
+@overflow(wrap)
+priv fn stretch(mut clip: nz.model.Clip, offset: i64, delta: i64) {
+    for k in mut clip.keyframes { if k.t_us >= offset { k.t_us += delta } }
+    clip.duration_us += delta
+    let _ = clip.edit_graphic { mut g => {
+        nz.model.scene.shift_scene(mut g.scene, mut g.cues, g.offset_us + offset, delta)
+        g.scene_us += delta
+    } }
+}
+
+@overflow(wrap)
+priv fn cut_graphic(mut clip: nz.model.Clip, range: TimeRange) {
+    if !(clip.content is .Graphic(_)) { return }
+    let (from, to) = (range.start_us - clip.start_us, range.end_us - clip.start_us)
+    let old = (clip.start_us, clip.end_us())
+    if to <= 0 || from >= clip.duration_us || (from <= 0 && to >= clip.duration_us) { return }
+    if from > 0 && to < clip.duration_us {
+        let length = to - from
+        let _ = clip.edit_graphic { mut g => {
+            nz.model.scene.shift_scene(mut g.scene, mut g.cues, g.offset_us + from, -length)
+            g.scene_us -= length
+        } }
+        clip.duration_us -= length
+        clip.keyframes.retain { k => k.t_us <= from || k.t_us >= to }
+        for k in mut clip.keyframes { if k.t_us >= to { k.t_us -= length } }
+        one_keyframe_a_moment(mut clip)
+        return
+    }
+    let new = if from > 0 { (old.0, range.start_us) } else { (range.end_us, old.1) }
+    let _ = clip.edit_graphic { mut g => nz.model.scene.retime_edges(mut g.scene_us, mut g.offset_us, old, new) }
+    if from > 0 {
+        clip.duration_us = from
+    } else {
+        shift_content(mut clip, to)
+        clip.start_us = range.end_us
+        clip.duration_us = old.1 - range.end_us
+    }
+}

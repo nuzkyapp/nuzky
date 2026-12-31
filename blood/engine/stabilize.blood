@@ -1,0 +1,224 @@
+/// Stabilization: a shaky video plays as if the camera had moved smoothly, or stood on a tripod. How the camera moved is
+/// measured once per file from the picture (`nz.engine.stabilize.motion`) in the background and kept per file like person
+/// mattes (`nz.engine.matte`), in the same 2 s chunks of source time. Each chunk is measured from its own stretch of the
+/// file, so it comes out the same whichever chunks were measured with it. The steady camera (`nz.engine.stabilize.path`) is
+/// worked out from it when the clip is drawn, so its strength, a trim or a split measures nothing again.
+///
+/// The renderer moves the picture inside the clip's own frame, enlarged as little as covers it. Everything else about the
+/// clip works on that steady picture: its crop, mask, keyframes, Follow, effects and speed. Clips that play one stretch of
+/// a file on, as the parts of a split do, share one steady camera, so the picture does not jump between them.
+namespace nz.engine.stabilize
+
+/// Raised whenever the motion is measured differently, so measurements made before are made again.
+pub const MOTION_VERSION: str = "s1"
+/// Measured before a chunk, so its corners are known by its first frame whichever chunks ran with it.
+priv const CONTEXT_US: i64 = 500_000
+priv const MAGIC: [u8; 4] = [0x4e, 0x5a, 0x53, 0x31]
+priv const RECORD: u64 = 41
+
+priv fn folder(dir: str) -> str { nz.engine.files.join(dir, "motion") }
+
+fn chunk_path(dir: str, key: str, chunk: i64) -> str { nz.engine.files.join(folder(dir), "$key.$chunk.$MOTION_VERSION.bin") }
+
+priv fn of(clip: nz.model.Clip) -> nz.model.Stabilize { if clip.content is .Media(m) { m.stabilize } else { .None } }
+
+pub fn is_on(clip: nz.model.Clip) -> bool { !(of(clip) is .None) }
+
+/// Each video file a drawn stabilized clip shows, with the chunks of it that clips show.
+pub fn needed(project: nz.model.Project) -> Vec<nz.engine.matte.Wanted> {
+    nz.engine.matte.shown_chunks(project, { clip, asset => if asset.kind is .Video && is_on(clip) { nz.engine.matte.whole_clip() } else { [] } })
+}
+
+/// What `needed` asks for that is not measured yet.
+pub fn missing(cache_dir: str, project: nz.model.Project) -> Vec<nz.engine.matte.Wanted> needs { std.sys.Fs } {
+    nz.engine.matte.unmade(needed(project), { _, key, chunk => chunk_path(cache_dir, key, chunk) })
+}
+
+/// The chunks being measured: which each is, its camera and its frames, in lists of one order.
+priv struct Measuring { chunks: Vec<i64> = [], cameras: Vec<nz.engine.stabilize.motion.Camera> = [], frames: Vec<Vec<(i64, nz.engine.stabilize.motion.Moved)>> = [] }
+
+/// Measures the `chunks` of `asset`'s camera motion that are not measured yet, from the file itself. Other callers for the
+/// same file wait for this one. A failure of `progress` stops it and leaves no unfinished chunk.
+pub fn prepare(cache_dir: str, asset: nz.model.Asset, chunks: [i64], progress: (f32) -> () fails E) needs { nz.engine.matte.Making } fails { nz.engine.Error, E } {
+    let key = nz.engine.media.file_key(asset.path)
+    let lock = nz.engine.audio.lock_cache(nz.engine.files.join(folder(cache_dir), key), { p => progress(p)? })?
+    defer std.sys.Fs.close_quiet(move lock)
+    let todo: Vec<i64> = []
+    for chunk in chunks { if !nz.engine.files.exists(chunk_path(cache_dir, key, chunk)) { todo.push(chunk) } }
+    if todo.is_empty() { return }
+    let decoder = nz.engine.media.VideoDecoder.open(asset.path)?
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let runs = nz.engine.matte.runs_of(todo)
+    let size = nz.engine.matte.shrunk(decoder.source_size(), nz.engine.stabilize.motion.LONG_SIDE)
+    let (upright, shown) = nz.engine.matte.upright_pixels(size, asset)
+    let (total, before): (i64, i64) = (0, 0)
+    for run in runs { total += length(run) }
+    for run in runs {
+        let work = Work.new(cache_dir, key, upright, run)
+        decoder.seek(work.start)?
+        while true {
+            let coming: Option<(i64, nz.engine.stabilize.motion.Picture)> = .None
+            if move decoder.next_frame()? is .Some(frame) {
+                defer nz.engine.media.Picture.close(move frame)
+                if frame.t_us < work.start || (work.waiting is .Some(w) && frame.t_us < w.0) { continue }
+                let rgba = decoder.convert(frame, size.0, size.1)?
+                coming = .Some((frame.t_us, nz.engine.stabilize.motion.Picture.new(rgba.image.data, shown, upright)))
+            }
+            let (looked, ended) = work.take(coming)?
+            if looked is .Some(t) {
+                let along = std.num.clamp(t - work.start, 0, work.end - work.start)
+                progress(((before + along).to_f64() / std.num.max(total, 1).to_f64()).to_f32())?
+            }
+            if ended { break }
+        }
+        work.finish()?
+        before += length(run)
+    }
+}
+
+priv fn length(run: (i64, i64)) -> i64 { (run.1 - run.0 + 1) * nz.engine.matte.CHUNK_US + CONTEXT_US }
+
+/// The measuring of a run of chunks.
+priv struct Work {
+    dir: str,
+    key: str,
+    upright: (u32, u32),
+    start: i64,
+    end: i64,
+    /// The next chunk to begin and the last of the run.
+    next: i64,
+    last: i64,
+    open: Measuring = Measuring {},
+    pool: nz.engine.stabilize.motion.Pool = nz.engine.stabilize.motion.Pool.new(),
+    /// A decoder shows the last of frames at one time, so a frame counts once a later one is there.
+    waiting: Option<(i64, u64)> = .None,
+}
+
+priv fn Work.new(dir: str, key: str, upright: (u32, u32), run: (i64, i64)) -> Work {
+    let chunk_us = nz.engine.matte.CHUNK_US
+    Work { dir: dir.clone(), key: key.clone(), upright, start: std.num.max(run.0 * chunk_us - CONTEXT_US, 0), end: (run.1 + 1) * chunk_us, next: run.0, last: run.1 }
+}
+
+/// Takes the next frame, none at the end of the file: the time of the frame measured with it, and whether it was the last.
+priv fn Work.take(mut w: Work, move coming: Option<(i64, nz.engine.stabilize.motion.Picture)>) -> (Option<i64>, bool) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    let ended = true
+    let arrived: Option<(i64, u64)> = .None
+    if coming is .Some(frame) {
+        let (t, picture) = frame
+        ended = t >= w.end
+        arrived = .Some((t, w.pool.add(picture)))
+        if w.waiting is .Some(old) && old.0 == t {
+            w.waiting = arrived
+            return (.None, false)
+        }
+    }
+    let ready = w.waiting
+    w.waiting = arrived
+    let .Some(frame) = ready else { return (.None, ended) }
+    let (t, picture) = frame
+    let chunk_us = nz.engine.matte.CHUNK_US
+    while w.next <= w.last && t >= w.next * chunk_us - CONTEXT_US {
+        w.open.chunks.push(w.next)
+        w.open.cameras.push(nz.engine.stabilize.motion.Camera.new(w.upright))
+        w.open.frames.push([])
+        w.next += 1
+    }
+    while !w.open.chunks.is_empty() && t >= (w.open.chunks[0] + 1) * chunk_us { close_first(mut w)? }
+    for i in 0..w.open.chunks.len() {
+        if t < w.open.chunks[i] * chunk_us { w.open.frames[i].clear() }
+        w.open.cameras[i].add(t, w.pool, picture, mut w.open.frames[i])
+    }
+    let still: Option<u64> = if arrived is .Some(a) { .Some(a.1) } else { .None }
+    w.pool.keep(w.open.cameras, still)
+    (.Some(t), ended)
+}
+
+priv fn close_first(mut w: Work) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    write_chunk(chunk_path(w.dir, w.key, w.open.chunks[0]), w.open.frames[0])?
+    w.open.chunks.drop_front(1)
+    w.open.cameras.drop_front(1)
+    w.open.frames.drop_front(1)
+}
+
+/// Writes what is open, and the chunks past the last frame empty, so nothing waits for them again.
+priv fn Work.finish(mut w: Work) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    while !w.open.chunks.is_empty() { close_first(mut w)? }
+    for chunk in w.next..=w.last { write_chunk(chunk_path(w.dir, w.key, chunk), [])? }
+}
+
+priv fn write_chunk(path: str, frames: [(i64, nz.engine.stabilize.motion.Moved)]) needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    if frames.len() > nz.engine.matte.MAX_FRAMES { fail nz.engine.Error.new("Too many frames in 2 s: ${frames.len()}") }
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(MAGIC)
+    bytes.push_u32_le(frames.len().to_u32())
+    for f in frames {
+        let by = f.1.by
+        bytes.push_u64_le(f.0.to_u64())
+        for v in [by.a[0], by.a[1], by.b[0], by.b[1]] { bytes.push_u64_le(v.to_bits()) }
+        bytes.push(if f.1.cut { 1 } else { 0 })
+    }
+    nz.engine.replace.write_whole(path, bytes) catch { e => fail e.within("CACHE_UNAVAILABLE: writing the measured camera motion") }
+    nz.engine.matte.remove_others(path)
+}
+
+/// A chunk as read back; a damaged file reads as missing.
+fn read_chunk(path: str) -> Option<Vec<(i64, nz.engine.stabilize.motion.Moved)>> needs { std.sys.Fs } {
+    let .Ok(bytes) = (try std.sys.Fs.read(path)) else { return .None }
+    if bytes.len() < 8 || !bytes.view_of()[0..4].eq(MAGIC) { return .None }
+    let count = std.bytes.load_u32_le(bytes, 4).to_u64()
+    if count > nz.engine.matte.MAX_FRAMES || bytes.len() != 8 + count * RECORD { return .None }
+    let frames: Vec<(i64, nz.engine.stabilize.motion.Moved)> = []
+    for i in 0..count {
+        let at = 8 + i * RECORD
+        let t = std.bytes.load_u64_le(bytes, at).to_i64()
+        let by = nz.engine.stabilize.motion.Similar { a: [number(bytes, at + 8), number(bytes, at + 16)], b: [number(bytes, at + 24), number(bytes, at + 32)] }
+        let size = std.f64.hypot(by.a[0], by.a[1])
+        if !(size >= 0.2 && size < 5.0) || !(by.b[0].abs() < 10.0) || !(by.b[1].abs() < 10.0) { return .None }
+        if i > 0 && frames[i - 1].0 > t { return .None }
+        frames.push((t, nz.engine.stabilize.motion.Moved { by, cut: bytes[at + 40] != 0 }))
+    }
+    .Some(frames)
+}
+
+priv fn number(bytes: [u8], at: u64) -> f64 { std.f64.from_bits(std.bytes.load_u64_le(bytes, at)) }
+
+/// Where a point of the steady upright picture is taken from in the recorded one, both with sides from 0 to 1: `u` becomes
+/// `0 u + 1 v + 2`, `v` becomes `3 u + 4 v + 5`.
+@derive(Copy, Eq, Show) pub struct Warp { m: [f32; 6] }
+
+/// Where a point of the recorded picture shows in the steady one.
+pub fn Warp.shown(w: Warp, at: [f32; 2]) -> [f32; 2] {
+    let m = w.m
+    let (u, v) = (at[0] - m[2], at[1] - m[5])
+    let det = m[0] * m[4] - m[1] * m[3]
+    [(m[4] * u - m[1] * v) / det, (m[0] * v - m[3] * u) / det]
+}
+
+/// How much larger the steady picture shows things than the recorded one.
+pub fn Warp.zoom(w: Warp) -> f32 { 1.0 / std.f32.max((w.m[0] * w.m[4] - w.m[1] * w.m[3]).abs(), 1e-6).sqrt() }
+
+/// Where a point of the steady picture was in the recorded one.
+pub fn Warp.recorded(w: Warp, at: [f32; 2]) -> [f32; 2] {
+    let m = w.m
+    [m[0] * at[0] + m[1] * at[1] + m[2], m[3] * at[0] + m[4] * at[1] + m[5]]
+}
+
+/// The same camera on the picture mirrored by `flips`, both pictures mirrored alike.
+pub fn Warp.flipped(w: Warp, flips: nz.model.Flips) -> Warp {
+    let m = w.m
+    let (sx, tx): (f32, f32) = if flips.horizontal { (-1.0, 1.0) } else { (1.0, 0.0) }
+    let (sy, ty): (f32, f32) = if flips.vertical { (-1.0, 1.0) } else { (1.0, 0.0) }
+    Warp { m: [m[0], sx * sy * m[1], sx * (m[0] * tx + m[1] * ty + m[2]) + tx, sx * sy * m[3], m[4], sy * (m[3] * tx + m[4] * ty + m[5]) + ty] }
+}
+
+/// What stabilizing a clip came to.
+@derive(Copy, nz.serde.Serde, Eq, Show) pub struct Stabilized {
+    /// How much the picture is enlarged so no edge shows, 1 for not at all.
+    pub zoom: f32
+    /// Whether it stands still, as asked for with `Tripod`; `false` where the camera moved too far for it and moves smoothly
+    /// instead.
+    pub still: bool
+    /// How much the picture jerks from frame to frame as recorded and stabilized, in thousandths of its longer side.
+    pub shake_before: f32
+    pub shake_after: f32
+}

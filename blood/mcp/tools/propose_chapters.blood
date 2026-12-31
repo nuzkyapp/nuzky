@@ -1,0 +1,59 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct ProposeChapters {
+    pub run_id: str
+    pub request_id: Option<str>
+    pub transcript_key: str
+    pub chapters: Vec<nz.mcp.chapters.ChapterProposal>
+}
+
+namespace nz.mcp.tools.propose_chapters
+
+const ABOUT: str = "Suggest the video's chapters for YouTube from what is said, as one edit of your run, when the user asks for chapters or for a YouTube description. Read the video first with get_transcript(detail: \"sentences\") page by page and split it where the topic changes. chapters [{from, title}] in the order they play: from is the word of the current transcript_key the chapter starts with, a sentence's first word (SPEECH_CHANGED when stale; CHAPTER_OUTSIDE_TRANSCRIPT; CHAPTER_ORDER when not ascending); the first chapter starts at 0:00 whatever its from. title: short, in the language of the video, up to 100 characters on one line (CHAPTER_TITLE). Nuzky times them, never you: each starts at its first word as the video plays now, in whole seconds counted down. Refused with CHAPTERS_INVALID and the reason unless YouTube would show every chapter: 3 to 100 chapters, each lasting 10 s or more, in a video of 30 s or more; merge or move the ones it names. [] removes them. Replaces the chapters proposed before. Returns what get_chapters returns. The user edits the titles and copies the list in the Transcript tab's Chapters, and export_video chapters: true writes it beside the video. Requires run_id. Optional request_id: reuse it with identical arguments after a save failure."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "chapters": {
+   "description": "In the order they play; [] removes the chapters.",
+   "items": {
+    "$ref": "#/$defs/ChapterProposal"
+   },
+   "type": "array"
+  },
+  "request_id": {
+   "description": "Reuse this id with identical arguments to retry a failed save without proposing twice.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "run_id": {
+   "type": "string"
+  },
+  "transcript_key": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "run_id",
+  "transcript_key",
+  "chapters"
+ ],
+ "type": "object"
+}"##
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.ProposeChapters, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    let request = args.request_id.clone() ?? nz.model.edit.Ids.new_id()
+    let arguments = nz.mcp.json.object([("propose_chapters", nz.mcp.json.of(args))])
+    if b.apply_again(args.run_id, request, arguments, "arguments")? is .Some(answer) { return answer.clone() }
+    let derived = b.said_in(state.project)
+    nz.mcp.transcript.check_key(state.project, derived, args.transcript_key)?
+    let proposed = nz.mcp.chapters.plan(state.project, derived, args.chapters)?
+    let response = nz.mcp.json.of(nz.mcp.chapters.list(nz.model.Project { chapters: proposed.clone(), ..state.project.clone() }, derived))
+    b.apply_new(nz.mcp.PlannedEdit { run: args.run_id.clone(), request, arguments, edits: [.SetChapters { chapters: proposed }], expect: state.unchanged(), response })?
+}

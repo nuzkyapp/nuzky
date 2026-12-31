@@ -1,0 +1,142 @@
+/// How a finished file gets its name, and which clips an export plays.
+namespace nz.engine.export
+
+/// What writing a file beside its place needs.
+pub bundle Writing = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.Log }
+
+priv const PART: str = ".nuzky-part-"
+priv const PART_ABANDONED_NS: i64 = 604_800_000_000_000
+priv const HELD_PATIENCE_NS: u64 = 5_000_000_000
+
+/// Whether the sound of a media clip is in the export: on a heard track, above zero volume, inside the timeline.
+fn is_heard(track: nz.model.Track, clip: nz.model.Clip, duration_us: i64) -> bool {
+    !track.muted && !(track.kind is .Text) && clip.content is .Media(m) && m.volume > 0.0 && clip.end_us() > 0 && clip.start_us < duration_us
+}
+
+/// The clips whose sound is in the export.
+pub fn heard_clips(project: nz.model.Project) -> Vec<view nz.model.Clip> from { project } {
+    let duration = project.duration_us()
+    let out: Vec<view nz.model.Clip> = []
+    for t in 0..project.tracks.len() {
+        let track: view nz.model.Track = project.tracks[t]
+        for c in 0..track.clips.len() {
+            let clip: view nz.model.Clip = track.clips[c]
+            if is_heard(track, clip, duration) { out.push(clip) }
+        }
+    }
+    out
+}
+
+fn check_cancel(cancel: std.sync.Atomic<bool>) -> () fails { nz.engine.Error } {
+    if cancel.load(.Relaxed) { fail stopped() }
+}
+
+/// Writes `out` through a temporary `.nuzky-part-*` file beside it with the extension `ext`, so rename stays on the same
+/// filesystem and nothing half written ever has its name.
+fn write_beside<T>(out: str, ext: str, replace_existing: bool, cancel: std.sync.Atomic<bool>, write: (str) -> T fails E) -> T needs { Writing } fails { nz.engine.Error, E } {
+    let part = reserve(out, ext)?
+    errdefer remove_part(part)
+    let written = write(part)?
+    publish(part, out, replace_existing, cancel)?
+    written
+}
+
+priv fn remove_part(part: str) needs { std.sys.Fs, std.Log } {
+    if (try std.sys.Fs.remove(part)) is .Err(e) {
+        std.Log.warn("Cannot remove temporary export $part: ${nz.engine.files.system_text(e.kind)}")
+    }
+}
+
+/// An empty file beside `out` under a name of its own.
+priv fn reserve(out: str, ext: str) -> str needs { std.sys.Fs, std.sys.Random } fails { nz.engine.Error } {
+    while true {
+        let part = nz.engine.files.beside(out, "$PART${nz.engine.new_id()?}${nz.engine.new_id()?}.$ext")
+        match move (try std.sys.Fs.open(part, .CreateNew)) {
+            .Ok(fd) => {
+                std.sys.Fs.close_quiet(move fd)
+                return part
+            }
+            .Err(e) => {
+                if e.kind is .Exists { continue }
+                fail not_written(out, e, "Cannot reserve temporary export file")
+            }
+        }
+    }
+    ""
+}
+
+/// Why nothing could be written beside `out`: its folder takes no files, or `otherwise` with the system's reason.
+fn not_written(out: str, e: std.sys.IoError, otherwise: str) -> nz.engine.Error needs { std.sys.Fs } {
+    let hidden = std.os.target() is .Windows && e.kind is .NotFound && (try nz.engine.files.metadata(nz.engine.files.parent(out))) is .Ok(stat) && stat.kind is .Dir
+    let refused = hidden || e.kind is .Denied | .NotPermitted || (e.kind is .Other(code) && code == std.os.EROFS)
+    nz.engine.Error.from_io(e).within(if refused { "NOT_WRITABLE: cannot write to the export folder" } else { otherwise })
+}
+
+/// Fails when `out`'s folder does not take new files or a program holds the file to replace, so an export finds out
+/// before its work.
+pub fn check_writable(out: str, replace_existing: bool) needs { Writing } fails { nz.engine.Error } {
+    if replace_existing && nz.engine.replace.in_use(out) { fail destination_in_use(out) }
+    if (try nz.engine.replace.remove(reserve(out, "tmp")?, 200_000_000)) is .Err(e) {
+        std.Log.warn("Cannot remove the file that tried the export folder: ${nz.engine.files.system_text(e.kind)}")
+    }
+}
+
+/// Removes what exports that crashed or lost power left in `out`'s folder a week ago or longer.
+fn remove_abandoned_parts(out: str) needs { std.sys.Fs, std.sys.Clock, std.Log } {
+    let folder = nz.engine.files.parent(out)
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return }
+    for one in entries {
+        if !one.name.starts_with(PART) { continue }
+        let path = nz.engine.files.join(folder, one.name)
+        let .Ok(stat) = (try nz.engine.files.metadata(path)) else { continue }
+        if !(stat.kind is .File) || std.sys.Clock.wall().ns - stat.modified.ns <= PART_ABANDONED_NS { continue }
+        if (try std.sys.Fs.remove(path)) is .Err(e) { std.Log.warn("Cannot remove an abandoned export: ${nz.engine.files.system_text(e.kind)}") }
+    }
+}
+
+/// Writes `text` to `out` through a temporary file beside it, replacing a file there only with `replace_existing`.
+pub fn write_text(text: str, out: str, replace_existing: bool) needs { Writing } fails { nz.engine.Error } {
+    let never = std.sync.Atomic.new(false)
+    write_beside(out, "txt", replace_existing, never, { part =>
+        nz.engine.files.write(part, text) catch { e => fail nz.engine.Error.from_io(e).within("Cannot write $part") }
+    })?
+}
+
+priv fn destination_in_use(out: str) -> nz.engine.Error { nz.engine.Error.new("DESTINATION_IN_USE: $out") }
+
+/// Gives the finished file at `part` its name.
+fn publish(part: str, out: str, replace_existing: bool, cancel: std.sync.Atomic<bool>) needs { Writing } fails { nz.engine.Error } {
+    publish_with(part, out, replace_existing, cancel, { (from_: str, to: str) -> Result<(), std.sys.IoError> =>
+        try std.sys.Fs.link_os(std.path.OsPath.from_str(from_), std.path.OsPath.from_str(to))
+    })?
+}
+
+/// `link` makes a hard link, which refuses an existing destination; replaceable in tests by a filesystem without them. FAT32
+/// and exFAT, e.g. USB sticks, have none: claiming the name first still never replaces a file that was there.
+fn publish_with(part: str, out: str, replace_existing: bool, cancel: std.sync.Atomic<bool>, link: (str, str) -> Result<(), std.sys.IoError>) needs { Writing } fails { nz.engine.Error } {
+    check_cancel(cancel)?
+    if replace_existing {
+        if (try nz.engine.replace.replace(part, out, HELD_PATIENCE_NS)) is .Err(e) {
+            fail if nz.engine.replace.in_use(out) { destination_in_use(out) } else { cannot_write(out, e) }
+        }
+        return
+    }
+    let .Err(refused) = link(part, out) else {
+        std.sys.Fs.remove(part) catch { e => fail nz.engine.Error.from_io(e).within("Removing published export temporary file") }
+        return
+    }
+    if refused.kind is .Exists { fail nz.engine.Error.new("OUTPUT_EXISTS: choose a new export path") }
+    std.Log.debug("Cannot hard link $out (${nz.engine.files.system_text(refused.kind)}); publishing by rename")
+    let claimed: std.os.Fd = std.sys.Fs.open(out, .CreateNew) catch {
+        e => fail if e.kind is .Exists { nz.engine.Error.new("OUTPUT_EXISTS: choose a new export path") } else { cannot_write(out, e) }
+    }
+    std.sys.Fs.close_quiet(move claimed)
+    std.sys.Fs.rename(part, out) catch {
+        e => {
+            nz.engine.files.discard(out)
+            fail cannot_write(out, e)
+        }
+    }
+}
+
+priv fn cannot_write(out: str, e: std.sys.IoError) -> nz.engine.Error needs { std.sys.Fs } { not_written(out, e, "Cannot write $out") }

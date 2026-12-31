@@ -1,0 +1,57 @@
+/// What a screen reader hears beyond what Blood's ui tells the system: it knows buttons, switches, fields and texts, so the shell
+/// tells the rest by the ids of what a frame shows.
+namespace nz.ui.kit
+
+/// One thing of a frame that is no plain button or text, and whether it is on, chosen or checked.
+@derive(Copy, Eq, Show) pub struct Voice { pub id: u64, pub role: Role, pub on: Option<bool> = .None }
+
+/// The numbers the shell knows them by (`role_of` in native/voice.m): four for each role, by whether it can be on and is.
+pub fn Voice.code(v: Voice) -> u32 {
+    let role: u32 = match v.role {
+        .Group | .Toast | .Tooltip => 0, .Text => 1, .Heading => 2, .Button => 3, .Checkbox => 4, .Switch => 5, .Radio => 6, .Slider => 7, .Field => 8, .Tab => 9, .Menu => 10
+        .MenuItem => 11, .Dialog => 12, .Option => 13, .Separator => 14, .Progress => 15, .Image => 16
+    }
+    role * 4 + (match v.on { .None => 0u32, .Some(on) => if on { 2 } else { 1 } })
+}
+
+fn Ui.voice<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, role: Role, on: Option<bool> = .None) {
+    if !u.v.is_probe && (u.mem.heard || u.mem.recording) { u.frame.voices.push(Voice { id: id.bits, role, on }) }
+}
+
+/// Names the container that is open, or the one closed last, whose id is `id`. Blood's ui tells the system of a container only
+/// when it is a picture; `voice` says what it is.
+fn Ui.named<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, name: str, role: Role) {
+    u.v.describe_image(name)
+    u.voice(id, role)
+}
+
+/// What stands in the window for a screen reader, while one listens (`Stage.hears`).
+pub fn Stage.voices<M: std.Storable + std.Clone>(g: Stage<M>, win: nz.ui.Win) -> Vec<Voice> { g.frames[win.index()].voices.clone() }
+
+/// The toasts that came since the last call, to be read aloud, each with whether it is an error, which interrupts.
+pub fn Stage.take_told<M: std.Storable + std.Clone>(mut g: Stage<M>) -> Vec<(str, bool)> { std.mem.take(mut g.told) }
+
+/// Whether a screen reader listens.
+pub fn Stage.hears<M: std.Storable + std.Clone>(mut g: Stage<M>, on: bool) {
+    if g.minds[0].heard == on { return }
+    for m in mut g.minds { m.heard = on }
+    g.runner.invalidate_all()
+}
+
+/// The keyboard the person types on, so that keys named by their place are found on it.
+pub fn Stage.types_on<M: std.Storable + std.Clone>(mut g: Stage<M>, types: nz.ui.keys.Keyboard) {
+    for m in mut g.minds { m.types = types.clone() }
+    g.runner.invalidate_all()
+}
+
+/// What Blood says of a control, with what it really is in place of what Blood takes it for.
+fn told_as(said: str, role: Role) -> str {
+    for taken in ["button", "radio button", "image"] {
+        let word = ", $taken"
+        let at = said.find(word) catch { std.NotFound { .. } => continue }
+        let end = at + word.len()
+        if end < said.len() && said.byte(end) != 44u8 { continue }
+        return "${said[0..at]}, ${std.text.lower(role.name())}${said[end..said.len()]}"
+    }
+    "$said"
+}

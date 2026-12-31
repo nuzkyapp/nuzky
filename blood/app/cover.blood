@@ -1,0 +1,241 @@
+/// Covers and YouTube thumbnails: the cover the editor shows, drawn by the engine's `render_thumbnail` exactly as the export draws
+/// it, and the work of the jobs that pick its frame, mask the person and export it.
+namespace nz.app.cover
+
+priv const NARROWEST: u32 = 16
+
+/// The renderer of the covers the editor shows. It decodes the original files, as the export does; the preview's renderer decodes
+/// the lighter proxies, whose frames would differ from the export's. `close` ends it.
+pub linear struct Covers {
+    /// One, once a cover was drawn.
+    priv renderers: Vec<nz.engine.render.Renderer>
+    /// One, once a cover was shown.
+    priv frames: Vec<Frame>
+}
+
+/// The frame of the cover shown last, kept while the picture and time stay, so moving a text does not decode the video again.
+priv linear struct Frame {
+    of: Shot
+    image: nz.engine.pictures.Held
+    /// The person's mask, once it is in the cache.
+    mask: Option<Vec<u8>>
+}
+
+/// What a cover's frame is drawn from.
+@derive(Eq) priv enum Shot {
+    Video {
+        /// The timeline without the cover's own texts and settings, which do not change the frame.
+        picture: nz.model.Project
+        time_us: i64
+        /// How many chunks of person outlines the project's clip backgrounds still wait for; as they get made, it is drawn
+        /// again.
+        waiting: u64
+        /// How the plugin effects of its clips drew, so a changed or removed plugin draws it again.
+        effects: str
+    }
+    /// The image the cover is made from instead of a frame: its id, its file and the file's version.
+    Image { id: str, path: str, version: str }
+}
+
+/// What the cover canvas shows besides its pixels.
+@derive(Eq) pub struct CoverView {
+    pub width: u32
+    pub height: u32
+    pub time_us: i64
+    /// Each text's corners in thumbnail pixels (top-left, top-right, bottom-right, bottom-left); null for a text that is
+    /// not drawn.
+    pub bounds: Vec<Option<[[f32; 2]; 4]>>
+    /// The share of each text the person covers, 0..1.
+    pub hidden: Vec<f32>
+    /// Where the frame is drawn, as for a clip: the corners of its visible part and of the whole frame.
+    pub frame: [[[f32; 2]; 4]; 2]
+    /// The same for each image on the cover; null for one that is not drawn.
+    pub overlays: Vec<Option<[[[f32; 2]; 4]; 2]>>
+    /// The cover cuts the person out of the frame and their mask is not made yet, so it is drawn without: text behind the
+    /// person in front of them and no outline.
+    pub mask_missing: bool
+    /// What the picture is: the frame's time, or the image with its file's version, so the editor cuts the person out once
+    /// per picture.
+    pub source: str
+}
+
+/// What drawing a cover takes.
+pub bundle Drawing = { nz.engine.render.Rendering }
+
+priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+/// `project` with `draft` as its cover of `format` in place of the one it has, checked as an edit would be: the cover the editor
+/// offers before there is any, or one being changed before it is saved.
+pub fn with_draft(move project: nz.model.Project, format: nz.model.ThumbnailFormat, move draft: nz.model.Thumbnail) -> nz.model.Project fails { nz.model.Error } {
+    if draft.format != format { fail failed("The draft is a cover of another format") }
+    project.thumbnails.retain({ t => t.format != format })
+    project.thumbnails.push(draft)
+    nz.session.validate(project)?
+    project
+}
+
+pub fn Covers.new() -> Covers { Covers { renderers: std.Vec.new_linear<nz.engine.render.Renderer>(), frames: std.Vec.new_linear<Frame>() } }
+
+pub fn Covers.close(move c: Covers) needs { Drawing } {
+    let Covers { renderers, frames } = move c
+    std.Vec.drain_with(move frames) { move f => Frame.close(move f) }
+    std.Vec.drain_with(move renderers) { move r => nz.engine.render.Renderer.close(move r) }
+}
+
+priv fn Frame.close(move f: Frame) {
+    let Frame { image, .. } = move f
+    nz.engine.pictures.Held.close(move image)
+}
+
+/// A renderer in which a clip whose person is not found yet shows as recorded, as in the preview.
+fn renderer(cache: str, pending: nz.engine.render.Pending) -> nz.engine.render.Renderer needs { Drawing } fails { nz.model.Error } {
+    let made = nz.engine.render.Renderer.new() catch { e => fail e.to_model().context("Starting the cover renderer") }
+    made.use_mattes(cache, pending)
+    made
+}
+
+/// The cover of `format` `width` pixels wide, as the export draws it, and what the canvas shows besides its pixels: straight RGBA.
+/// `refresh_mask` looks for the mask in the cache again, once a job made it.
+pub fn Covers.view(
+    mut c: Covers,
+    project: nz.model.Project,
+    format: nz.model.ThumbnailFormat,
+    width: u32,
+    refresh_mask: bool,
+    cache: str,
+) -> (CoverView, Vec<u8>) needs { Drawing } fails { nz.model.Error } {
+    let .Some(thumbnail) = project.thumbnail(format) else { fail failed("THUMBNAIL_MISSING: this project has no cover in that format") }
+    let shown_width = std.num.clamp(width, NARROWEST, format.size().0)
+    let gone = cover_missing(project, thumbnail)
+    if !gone.is_empty() { fail failed("MEDIA_MISSING: ${gone[0]}") }
+    if c.renderers.len_linear() == 0 { c.renderers.push_linear(renderer(cache, .Original)?) }
+    let of = shot(project, thumbnail, cache)
+    if c.frames.len_linear() == 0 || c.frames[0].of != of {
+        std.Vec.drain_with(std.mem.replace(mut c.frames, std.Vec.new_linear<Frame>())) { move f => Frame.close(move f) }
+        let image = frame_of(mut c.renderers[0], project, thumbnail)?
+        let mask = mask_in(image, cache)
+        c.frames.push_linear(Frame { of, image: move image, mask })
+    } else if refresh_mask && c.frames[0].mask is .None {
+        let mask = mask_in(c.frames[0].image, cache)
+        c.frames[0].mask = mask
+    }
+    let frame: view Frame = c.frames[0]
+    let (rendered, mask_missing) = draw(mut c.renderers[0], project, thumbnail, frame.image, alpha_of(frame.mask), shown_width)?
+    let source = match frame.of { .Image { id, version, .. } => "$id:$version", .Video { time_us, .. } => "$time_us" }
+    let nz.engine.thumbnail.RenderedThumbnail { width, height, rgba, hidden, bounds, frame_bounds, overlay_bounds } = move rendered
+    let view_ = CoverView {
+        width,
+        height,
+        time_us: thumbnail.time_us,
+        bounds,
+        hidden: if mask_missing { Vec.filled<f32>(thumbnail.texts.len(), 0.0) } else { hidden },
+        frame: frame_bounds,
+        overlays: overlay_bounds,
+        mask_missing,
+        source,
+    }
+    (view_, rgba)
+}
+
+priv fn shot(project: nz.model.Project, thumbnail: nz.model.Thumbnail, cache: str) -> Shot needs { Drawing } {
+    if thumbnail.image is .Some(id) {
+        let path = if project.asset(id) is .Some(asset) { asset.path.clone() } else { "" }
+        return .Image { id: id.clone(), path: path.clone(), version: nz.engine.thumbnail.file_version(path) }
+    }
+    let picture = nz.engine.thumbnail.picture(project)
+    picture.thumbnails.clear()
+    .Video { picture, time_us: thumbnail.time_us, waiting: waiting_mattes(project, thumbnail, cache), effects: nz.engine.plugin_effects.stamp(project) }
+}
+
+/// The frame of a cover, which nothing stops.
+fn frame_of(mut r: nz.engine.render.Renderer, project: nz.model.Project, thumbnail: nz.model.Thumbnail) -> nz.engine.pictures.Held needs { Drawing } fails { nz.model.Error } {
+    let stop = std.sync.Atomic.new(false)
+    nz.engine.thumbnail.thumbnail_frame(mut r, project, thumbnail, stop) catch { e => fail e.to_model() }
+}
+
+/// The person's mask of the picture, once it is in the cache.
+fn mask_in(image: nz.engine.pictures.Held, cache: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    image.with({ picture => nz.vision.cached_alpha(picture.data, (picture.width, picture.height), cache) })
+}
+
+fn alpha_of(mask: Option<Vec<u8>>) -> Option<[u8]> from { mask } { if mask is .Some(alpha) { .Some(alpha.view_of()) } else { .None } }
+
+/// The cover `width` pixels wide from its frame, as the export draws it with the person's `mask`. When it needs a mask that is not
+/// made yet, the whole frame stands in for the person: its texts in front and no outline. True when it was drawn so.
+pub fn draw(
+    mut r: nz.engine.render.Renderer,
+    project: nz.model.Project,
+    thumbnail: nz.model.Thumbnail,
+    frame: nz.engine.pictures.Held,
+    mask: Option<[u8]>,
+    width: u32,
+) -> (nz.engine.thumbnail.RenderedThumbnail, bool) needs { Drawing } fails { nz.model.Error } {
+    if !thumbnail.needs_mask() { return (drawn(mut r, project, thumbnail, frame, .None, width)?, false) }
+    if mask is .Some(_) { return (drawn(mut r, project, thumbnail, frame, mask, width)?, false) }
+    let draft = thumbnail.clone()
+    for text in mut draft.texts { text.behind = false }
+    draft.outline = .None
+    let whole = Vec.filled<u8>(frame.shown.width.to_u64() * frame.shown.height.to_u64(), 255)
+    (drawn(mut r, project, draft, frame, .Some(whole.view_of()), width)?, true)
+}
+
+priv fn drawn(
+    mut r: nz.engine.render.Renderer,
+    project: nz.model.Project,
+    thumbnail: nz.model.Thumbnail,
+    frame: nz.engine.pictures.Held,
+    mask: Option<[u8]>,
+    width: u32,
+) -> nz.engine.thumbnail.RenderedThumbnail needs { Drawing } fails { nz.model.Error } {
+    nz.engine.thumbnail.render_thumbnail(mut r, project, thumbnail, frame, mask, width) catch { e => fail e.to_model() }
+}
+
+/// How many chunks of person and object outlines the project's clips still wait for, which a cover's frame shows as recorded until
+/// they are made; none for a cover made from an image.
+pub fn waiting_mattes(project: nz.model.Project, thumbnail: nz.model.Thumbnail, cache: str) -> u64 needs { nz.engine.matte.Looking } {
+    if thumbnail.image is .Some(_) { 0 } else { waiting(project, cache) }
+}
+
+/// The parts of the files of `project` that are not prepared yet.
+fn waiting(project: nz.model.Project, cache: str) -> u64 needs { nz.engine.matte.Looking } {
+    let count: u64 = 0
+    for file in nz.engine.matte.missing(cache, project) { count += file.chunks.len() }
+    for file in nz.engine.eyes.missing(cache, project) { count += file.chunks.len() }
+    for file in nz.engine.stabilize.missing(cache, project) { count += file.chunks.len() }
+    for file in nz.engine.enhance.missing(cache, project) { count += file.chunks.len() }
+    for file in nz.engine.object.missing(cache, project) { count += nz.engine.object.chunks_left(cache, file.0, file.1) }
+    count
+}
+
+priv fn is_gone(asset: nz.model.Asset) -> bool needs { std.sys.Fs } { !nz.engine.files.is_file(asset.path) }
+
+/// Names of the missing files a cover is drawn from: its image, or the pictures at its frame, and the images on it.
+pub fn cover_missing(project: nz.model.Project, thumbnail: nz.model.Thumbnail) -> Vec<str> needs { std.sys.Fs } {
+    let image: Option<view nz.model.Asset> = if thumbnail.image is .Some(id) { project.asset(id) } else { .None }
+    let names = if image is .Some(asset) {
+        let one: Vec<str> = []
+        if is_gone(asset) { one.push(asset.name.clone()) }
+        one
+    } else {
+        missing(project, .Some(thumbnail.time_us))
+    }
+    for over in thumbnail.overlays {
+        let .Some(asset) = project.asset(over.asset_id) else { continue }
+        if is_gone(asset) && !names.contains(asset.name) { names.push(asset.name.clone()) }
+    }
+    names
+}
+
+/// Names of the missing files of the pictures, at `at` or anywhere on the timeline.
+pub fn missing(project: nz.model.Project, at: Option<i64>) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for track in project.tracks {
+        if !(track.kind is .Video) || track.hidden { continue }
+        for clip in track.clips {
+            if at is .Some(t) && !(clip.start_us <= t && t < clip.end_us()) { continue }
+            let .Some(asset) = project.clip_asset(clip) else { continue }
+            if is_gone(asset) && !names.contains(asset.name) { names.push(asset.name.clone()) }
+        }
+    }
+    names
+}

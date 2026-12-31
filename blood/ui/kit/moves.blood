@@ -1,0 +1,196 @@
+/// How things go from one state to the next, as the transitions and keyframes of the original's CSS: colours under the pointer,
+/// the plate of a choice, a bar of progress. The kit's controls do it by themselves; a screen that draws something by hand asks
+/// `Ui.eased` or `Ui.tinged` where it stands now.
+///
+/// What is asked for counts at once everywhere else: only its look follows. A frame follows while something is on its way, and
+/// none once it is there. Where the system asks for less motion, and in tests, everything is there at once.
+namespace nz.ui.kit
+
+/// How long a movement takes and the curve of CSS it follows, `cubic-bezier(x1, y1, x2, y2)`, after `wait` ms at its start.
+@derive(Copy, Eq, Show) pub struct Pace { pub ms: f32, pub x1: f32, pub y1: f32, pub x2: f32, pub y2: f32, pub wait: f32 = 0.0 }
+
+/// Colours under the pointer, the knob of a switch, a round button that gives way: `duration-[120ms] ease-out`.
+pub const TOUCH: Pace = Pace { ms: 120.0, x1: 0.0, y1: 0.0, x2: 0.2, y2: 1.0 }
+/// The plate of a segmented control on its way to a new choice.
+pub const SLIDE: Pace = Pace { ms: 260.0, x1: 0.32, y1: 0.72, x2: 0.0, y2: 1.0 }
+/// A bar that has got further.
+pub const FILL: Pace = Pace { ms: 200.0, x1: 0.4, y1: 0.0, x2: 0.2, y2: 1.0 }
+/// A menu that opens.
+const MENU_IN: Pace = Pace { ms: 140.0, x1: 0.2, y1: 0.9, x2: 0.3, y2: 1.0 }
+/// A dialog and the dark behind it.
+pub const DIALOG_IN: Pace = Pace { ms: 200.0, x1: 0.0, y1: 0.0, x2: 0.58, y2: 1.0 }
+/// A toast, once those it pushes up have left its place.
+const TOAST_IN: Pace = Pace { ms: 143.0, x1: 0.32, y1: 0.72, x2: 0.0, y2: 1.0, wait: 77.0 }
+/// The other toasts on their way to a new place.
+const TOAST_MOVES: Pace = Pace { ms: 200.0, x1: 0.32, y1: 0.72, x2: 0.0, y2: 1.0 }
+const TIP_IN: Pace = Pace { ms: 120.0, x1: 0.0, y1: 0.0, x2: 0.58, y2: 1.0 }
+/// What fades once it was closed.
+const OUT: Pace = Pace { ms: 150.0, x1: 0.0, y1: 0.0, x2: 0.58, y2: 1.0 }
+/// How long the chosen item of a menu blinks, half of it dark, and how long the menu waits for that before it fades.
+const BLINK_MS: f32 = 100.0
+const BLINK_WAIT: f32 = 50.0
+/// A picture that comes after its place was drawn.
+const PICTURE_IN: Pace = Pace { ms: 180.0, x1: 0.0, y1: 0.0, x2: 0.58, y2: 1.0 }
+
+/// How far along a curve of CSS is after the part `t` of its time.
+pub fn bend(t: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
+    if t <= 0.0 { return 0.0 }
+    if t >= 1.0 { return 1.0 }
+    let (low, high): (f32, f32) = (0.0, 1.0)
+    let s = t
+    for _ in 0..20u64 {
+        let x = along(s, x1, x2) - t
+        if std.f32.abs(x) < 1.0e-5 { break }
+        if x > 0.0 { high = s } else { low = s }
+        let left = 1.0 - s
+        let slope = 3.0 * left * left * x1 + 6.0 * left * s * (x2 - x1) + 3.0 * s * s * (1.0 - x2)
+        let next = if slope > 1.0e-4 { s - x / slope } else { low }
+        s = if next > low && next < high { next } else { (low + high) * 0.5 }
+    }
+    along(s, y1, y2)
+}
+
+priv fn along(s: f32, a: f32, b: f32) -> f32 { let left = 1.0 - s; 3.0 * left * left * s * a + 3.0 * left * s * s * b + s * s * s }
+
+/// A number on its way from `from` to `to` since `start`.
+@derive(Copy) struct Ease { from: f32, to: f32, start: u64 = 0, pace: Pace = TOUCH, beat: u64 = 0 }
+
+fn Ease.rest(v: f32) -> Ease { Ease { from: v, to: v } }
+fn Ease.goes(e: Ease, now: u64) -> bool { e.from != e.to && since(e.start, now) < e.pace.wait + e.pace.ms }
+fn Ease.at(e: Ease, now: u64) -> f32 {
+    if !e.goes(now) { return e.to }
+    e.from + (e.to - e.from) * e.pace.part(since(e.start, now))
+}
+/// The same on its way to somewhere else from where it stands.
+fn Ease.turned(e: Ease, to: f32, pace: Pace, now: u64) -> Ease { Ease { from: e.at(now), to, start: now, pace, beat: e.beat } }
+
+fn Pace.part(p: Pace, ms: f32) -> f32 { bend((ms - p.wait) / p.ms, p.x1, p.y1, p.x2, p.y2) }
+
+fn since(start: u64, now: u64) -> f32 { if now > start { ((now - start) / 1000).to_f32() / 1000.0 } else { 0.0 } }
+
+/// The fill and the line of a control or the colour of a word in one, and in which `state` of the control they are.
+@derive(Copy) struct Coat { from: (Ink, Ink), to: (Ink, Ink), state: u8, start: u64 = 0, beat: u64 = 0 }
+
+/// A colour between two, as CSS has it: each counts by its alpha.
+fn between(a: Ink, b: Ink, part: f32) -> Ink {
+    if part >= 1.0 || a == b { return b }
+    if part <= 0.0 { return a }
+    let alpha = a.a + (b.a - a.a) * part
+    if alpha <= 0.0 { return CLEAR }
+    let out: u32 = 0
+    for shift in [16u32, 8u32, 0u32] {
+        let mixed = (((a.rgb >> shift) & 255u32).to_f32() * a.a * (1.0 - part) + ((b.rgb >> shift) & 255u32).to_f32() * b.a * part) / alpha
+        out = out | (std.f32.round(std.num.min<f32>(mixed, 255.0)).to_u32() << shift)
+    }
+    Ink { rgb: out, a: alpha }
+}
+
+/// What a control is in, as one number: what its colours follow slowly. Any other change of a colour counts at once, such as that
+/// of a swatch while its colour is dragged.
+fn state_of(over: bool, down: bool, on: Option<bool>, off: bool) -> u8 { (if over { 1u8 } else { 0 }) | (if down { 2u8 } else { 0 }) | (if on == .Some(true) { 4u8 } else { 0 }) | (if off { 8u8 } else { 0 }) }
+
+/// The time that movements count by.
+fn Ui.now<M: std.Storable + std.Clone>(u: Ui<M>) -> u64 { u.mem.at_ns }
+
+/// Whether movements are left out here.
+fn Ui.snaps<M: std.Storable + std.Clone>(u: Ui<M>) -> bool { u.mem.snaps || u.v.is_probe }
+
+/// The colours at this moment of what `id` names, which stands in a control in this state.
+fn Ui.coated<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, fill: Ink, line: Ink, state: u8) -> (Ink, Ink) {
+    if u.snaps() { return (fill, line) }
+    let (now, beat) = (u.mem.at_ns, u.mem.beat)
+    let out = (fill, line)
+    let goes = false
+    let known = u.mem.coats.modify(id.bits) { mut c =>
+        if c.beat + 1 < beat { c = Coat { from: out, to: out, state, beat }; return }
+        c.beat = beat
+        let part = if c.from == c.to { 1.0f32 } else { TOUCH.part(since(c.start, now)) }
+        if c.to != (fill, line) {
+            let from = if c.state == state { (fill, line) } else { (between(c.from.0, c.to.0, part), between(c.from.1, c.to.1, part)) }
+            c = Coat { from, to: (fill, line), state, start: now, beat }
+            part = 0.0
+        }
+        c.state = state
+        if part >= 1.0 { c.from = c.to; return }
+        goes = c.from != c.to
+        out = (between(c.from.0, c.to.0, part), between(c.from.1, c.to.1, part))
+    }
+    if !known { u.mem.coats.insert(id.bits, Coat { from: out, to: out, state, beat }) }
+    if goes { u.frame.easing = true }
+    out
+}
+
+/// Where `id` stands on its way to `to`; the first time it is there, or at `first`. With `jump` it goes there at once.
+fn Ui.glides<M: std.Storable + std.Clone>(mut u: Ui<M>, id: u64, to: f32, pace: Pace, first: Option<f32>, jump: bool = false) -> f32 {
+    if u.snaps() { return to }
+    let (now, beat) = (u.mem.at_ns, u.mem.beat)
+    let e = Ease { beat, ..Ease.rest(to) }
+    if u.mem.eases.lookup(id) is .Some(old) {
+        if old.beat + 1 >= beat && !jump { e = if old.to == to { old } else { old.turned(to, pace, now) } }
+        else if !jump { if first is .Some(v) { e = Ease.rest(v).turned(to, pace, now) } }
+    } else if first is .Some(v) { e = Ease.rest(v).turned(to, pace, now) }
+    e.beat = beat
+    u.mem.eases.insert(id, e)
+    if e.goes(now) { u.frame.easing = true }
+    e.at(now)
+}
+
+/// A number of a drawing on its way to `to` whenever that changes, such as the opacity of what shows under the pointer, a width
+/// or an angle. `key` is unique in the open container. It starts out at `to`.
+pub fn Ui.eased<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, to: f32, pace: Pace = TOUCH) -> f32 { let id = u.child_id(key).bits; u.glides(id, to, pace, .None) }
+
+/// The same from 0 to 1 as it comes to show.
+pub fn Ui.appears<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, pace: Pace) -> f32 { let id = u.child_id(key).bits; u.glides(id, 1.0, pace, .Some(0.0)) }
+
+/// A colour of a drawing on its way to `to` whenever that changes, for what is in no control of the kit.
+pub fn Ui.tinged<M: std.Storable + std.Clone>(mut u: Ui<M>, key: str, to: Ink, pace: Pace = TOUCH) -> Ink {
+    if u.snaps() { return to }
+    let id = u.child_id(key).child("ink")
+    let (now, beat) = (u.mem.at_ns, u.mem.beat)
+    let c = Coat { from: (to, to), to: (to, to), state: 0, beat }
+    if u.mem.coats.lookup(id.bits) is .Some(old) {
+        if old.beat + 1 >= beat {
+            let stands = between(old.from.0, old.to.0, if old.from == old.to { 1.0 } else { pace.part(since(old.start, now)) })
+            c = if old.to.0 == to { old } else { Coat { from: (stands, stands), to: (to, to), state: 0, start: now } }
+        }
+    }
+    c.beat = beat
+    let part = if c.from == c.to { 1.0 } else { pace.part(since(c.start, now)) }
+    if part >= 1.0 { c.from = c.to } else { u.frame.easing = true }
+    u.mem.coats.insert(id.bits, c)
+    between(c.from.0, c.to.0, part)
+}
+
+/// The plate of a segmented control: which choice of which it lies under and where.
+@derive(Copy) struct Thumb { value: u64, among: u64, x: f32, w: f32, from: (f32, f32), start: u64 = 0, beat: u64 = 0 }
+
+/// Where the plate of `id` lies on its way to `x` and `w`: only a new choice among the same slides there, a changed width or
+/// other choices put it there at once. On its way it follows its place, which a label that has just become bold shifts by a pixel
+/// or two once its width is known.
+fn Ui.thumb_at<M: std.Storable + std.Clone>(mut u: Ui<M>, id: ui.Id, value: u64, among: u64, x: f32, w: f32) -> (f32, f32) {
+    if u.snaps() { return (x, w) }
+    let (now, beat) = (u.mem.at_ns, u.mem.beat)
+    let t = Thumb { value, among, x, w, from: (x, w), beat }
+    if u.mem.thumbs.lookup(id.bits) is .Some(old) {
+        if old.beat + 1 >= beat && old.among == among {
+            let k = SLIDE.part(since(old.start, now))
+            if old.value != value { t.from = (old.from.0 + (old.x - old.from.0) * k, old.from.1 + (old.w - old.from.1) * k); t.start = now }
+            else if k < 1.0 { t.from = old.from; t.start = old.start }
+        }
+    }
+    u.mem.thumbs.insert(id.bits, t)
+    if t.from == (x, w) { return (x, w) }
+    u.frame.easing = true
+    let k = SLIDE.part(since(t.start, now))
+    (t.from.0 + (x - t.from.0) * k, t.from.1 + (w - t.from.1) * k)
+}
+
+/// Forgets what was drawn no more.
+fn Memory.tidy(mut m: Memory) {
+    if m.beat % 128 != 0 { return }
+    let least = m.beat - 1
+    if m.coats.len() > 0 { m.coats.retain { _, c => c.beat >= least } }
+    if m.eases.len() > 0 { m.eases.retain { _, e => e.beat >= least } }
+    if m.came.len() > 0 { let now = m.at_ns; m.came.retain { _, at => since(at, now) < PICTURE_IN.ms } }
+    if m.thumbs.len() > 0 { m.thumbs.retain { _, t => t.beat >= least } }
+}

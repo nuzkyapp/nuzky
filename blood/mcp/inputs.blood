@@ -1,0 +1,292 @@
+/// What an agent learns about one clip or file beyond the timeline: when and where it was recorded, and which times of it a
+/// tool reads.
+namespace nz.mcp.inputs
+
+/// A file of the project and the part of it a tool reads, in the file's own microseconds.
+pub struct Part {
+    pub asset: nz.model.Asset
+    pub range: (i64, i64)
+    pub clip: Option<OnTimeline>
+}
+
+/// Where a clip shows its file on the timeline.
+pub struct OnTimeline {
+    pub id: str
+    priv start_us: i64
+    priv duration_us: i64
+    priv source_in_us: i64
+    priv speed: f32
+    priv reverse: bool
+    priv ramp: Vec<nz.model.SpeedPoint>
+}
+
+/// The timeline time the clip shows file time `t` at, if it shows it at all, through its speed, ramp and direction.
+pub fn OnTimeline.timeline(c: OnTimeline, t: i64) -> Option<i64> {
+    if c.speed <= 0.0 { return if t == c.source_in_us { .Some(c.start_us) } else { .None } }
+    let map = nz.model.retime.Retime.new(c.source_in_us, c.duration_us, c.speed, c.reverse, c.ramp)
+    let at = c.start_us + std.f64.round(map.offset_of(t.to_f64())).to_i64()
+    let shown = at >= c.start_us && at < c.start_us + c.duration_us && t >= c.source_in_us && t < c.source_end()
+    if shown { .Some(at) } else { .None }
+}
+
+priv fn OnTimeline.source_end(c: OnTimeline) -> i64 {
+    c.source_in_us + std.f64.round(c.duration_us.to_f64() * c.speed.to_f64()).to_i64()
+}
+
+pub fn Part.is_image(p: Part) -> bool { p.asset.kind is .Image }
+
+/// The timeline time the clip shows file time `t` at, null when it does not or there is no clip.
+pub fn Part.timeline(p: Part, t: i64) -> nz.serde.Value {
+    if p.clip is .Some(clip) && clip.timeline(t) is .Some(at) { nz.mcp.json.int(at) } else { nz.serde.Value.Null }
+}
+
+pub fn Part.describe(p: Part) -> nz.serde.Value {
+    let clip: Option<str> = if p.clip is .Some(clip) { .Some(clip.id.clone()) } else { .None }
+    nz.mcp.json.object([
+        ("asset_id", nz.mcp.json.text(p.asset.id)),
+        ("clip_id", nz.mcp.json.or_null(clip)),
+        ("range_us", nz.serde.Value.List([nz.mcp.json.int(p.range.0), nz.mcp.json.int(p.range.1)])),
+        ("time_basis", nz.mcp.json.text("file")),
+    ])
+}
+
+priv fn failed(message: str) -> nz.model.Error { nz.model.Error.new(message) }
+
+/// The clip `clip_id` or the file `asset_id` of `project`, and `range` of its file, by default the part the clip shows, or
+/// the part of the file the user chose, or all of it.
+pub fn part(project: nz.model.Project, clip_id: Option<str>, asset_id: Option<str>, range: Option<nz.mcp.params.Pair<i64>>) -> Part
+    needs { std.sys.Fs } fails { nz.model.Error } {
+    let clip: Option<OnTimeline> = .None
+    let id = match (clip_id, asset_id) {
+        (.Some(id), .None) => {
+            let .Some(found) = project.clip(id) else { fail failed("UNKNOWN_CLIP: $id") }
+            let .Media(m) = found.content else { fail failed("INVALID_ARGUMENTS: $id is a text clip; give a video, image or sound clip") }
+            clip = .Some(OnTimeline {
+                id: found.id.clone(),
+                start_us: found.start_us,
+                duration_us: found.duration_us,
+                source_in_us: m.source_in_us,
+                speed: m.speed,
+                reverse: m.reverse,
+                ramp: m.ramp.clone(),
+            })
+            m.asset_id.clone()
+        }
+        (.None, .Some(id)) => id.clone()
+        _ => fail failed("INVALID_ARGUMENTS: give clip_id or asset_id")
+    }
+    let .Some(asset) = project.asset(id) else { fail failed("UNKNOWN_ASSET: $id") }
+    if !nz.mcp.is_file(asset.path) { fail failed("MEDIA_MISSING: ${asset.path}") }
+    let image = asset.kind is .Image
+    let length = if image { 1i64 } else { std.num.max(asset.duration_us, 1) }
+    let shown = if range is .Some(asked) {
+        let (start, end) = (asked.a, asked.b)
+        if start < 0 || start >= end || end > length {
+            fail failed("INVALID_RANGE: range_us is a half-open range of the file's own microseconds inside 0..$length")
+        }
+        (start, end)
+    } else if image {
+        (0i64, 1i64)
+    } else if clip is .Some(c) {
+        fit(c.source_in_us, if c.speed <= 0.0 { c.source_in_us + 1 } else { c.source_end() }, length)
+    } else if asset.part is .Some(p) {
+        fit(p.start_us, p.end_us, length)
+    } else {
+        (0i64, length)
+    }
+    Part { asset: asset.to_owned(), range: shown, clip }
+}
+
+/// `start..end` inside a file of `length`, at least a microsecond long.
+priv fn fit(start: i64, end: i64, length: i64) -> (i64, i64) {
+    let from = std.num.clamp(start, 0, length - 1)
+    (from, std.num.clamp(end, from + 1, length))
+}
+
+/// `count` times spread evenly over `range`, each in the middle of its share.
+pub fn spread(range: (i64, i64), count: u64) -> Vec<i64> {
+    let n = std.num.max(count, 1).to_i64()
+    let times: Vec<i64> = []
+    for i in 0i64..n { times.push(range.0 + (2 * i + 1) * (range.1 - range.0) / (2 * n)) }
+    times.dedup()
+    times
+}
+
+/// When, where and on what each file was recorded, as the file says.
+pub fn metadata(assets: [nz.model.Asset]) -> nz.serde.Value needs { nz.engine.media.Reading } {
+    let rows: Vec<nz.serde.Value> = []
+    for asset in assets {
+        let row = nz.mcp.json.object([
+            ("asset_id", nz.mcp.json.text(asset.id)),
+            ("name", nz.mcp.json.text(asset.name)),
+            ("kind", nz.mcp.json.of(asset.kind)),
+        ])
+        if !nz.mcp.is_file(asset.path) {
+            nz.mcp.json.set(mut row, "missing", nz.mcp.json.flag(true))
+            rows.push(row)
+            continue
+        }
+        if !(asset.kind is .Audio) { nz.mcp.json.set(mut row, "hdr", nz.mcp.json.flag(nz.engine.media.is_hdr(asset.path) ?? false)) }
+        match try nz.engine.capture.capture(asset.path) {
+            .Ok(capture) => if nz.mcp.json.of(capture) is .Object(m) {
+                for i in 0..m.len() { nz.mcp.json.set(mut row, m.keys[i], m.values[i].clone()) }
+            }
+            .Err(why) => nz.mcp.json.set(mut row, "error", nz.mcp.json.text(why.full()))
+        }
+        rows.push(row)
+    }
+    nz.mcp.json.object([("assets", nz.serde.Value.List(rows))])
+}
+
+pub const LEVEL_BLOCK_US: i64 = 5_000
+
+/// Blocks of sound each level is measured over: 20 ms.
+priv const SMOOTH: u64 = 4
+
+/// The loudness in dBFS around each block of `power`, the mean square of every 5 ms.
+pub fn levels(power: [f64]) -> Vec<f64> {
+    let all: Vec<f64> = []
+    for i in 0..power.len() {
+        let from = if i < SMOOTH / 2 { 0u64 } else { i - SMOOTH / 2 }
+        let to = std.num.min(i + SMOOTH / 2, power.len())
+        let sum = 0.0f64
+        for k in from..to { sum += power[k] }
+        all.push(std.f64.max(10.0 * std.f64.log10(std.f64.max(sum / (to - from).to_f64(), 1e-12)), -120.0))
+    }
+    all
+}
+
+/// Samples in each block of `speech_levels`: 5 ms.
+priv const LEVEL_BLOCK: i64 = 240
+/// Blocks mixed at a time, 10 s, so a long stretch takes little memory.
+priv const AT_ONCE: i64 = 2_000
+
+/// The speech of a project as heard, to be read at many places. Whoever makes one closes it.
+pub linear struct Speech {
+    priv project: nz.model.Project
+    priv mixer: nz.engine.audio.Mixer
+}
+
+pub fn Speech.of(project: nz.model.Project, cache: str) -> Speech {
+    Speech { project: nz.mcp.waveform.heard(project), mixer: nz.engine.audio.Mixer.new(cache) }
+}
+
+pub fn Speech.close(move s: Speech) {
+    let Speech { mixer, .. } = move s
+    nz.engine.audio.Mixer.close(move mixer)
+}
+
+/// The mean square of every 5 ms from `start` to `end` of the timeline.
+pub fn Speech.power(mut s: Speech, start: i64, end: i64) -> Vec<f64> needs { nz.engine.audio.Mixing } fails { nz.model.Error } {
+    let first = nz.engine.audio.us_to_samples(start)
+    let frames = nz.engine.audio.us_to_samples(end) - first
+    if frames < LEVEL_BLOCK * SMOOTH.to_i64() { fail failed("INVALID_RANGE: look at least 20 ms around time_us") }
+    let power: Vec<f64> = Vec.with_capacity<f64>((frames / LEVEL_BLOCK).to_u64())
+    let done: i64 = 0
+    while power.len().to_i64() < frames / LEVEL_BLOCK {
+        let mix = Vec.filled<f32>((std.num.min(frames - done, LEVEL_BLOCK * AT_ONCE) * 2).to_u64(), 0.0)
+        s.mixer.mix(s.project, first + done, mut mix.view_of_mut())
+        let samples = mix.view_of()
+        let whole = (LEVEL_BLOCK * 2).to_u64()
+        for block in 0..samples.len / whole {
+            let sum: f64 = 0.0
+            for i in block * whole..(block + 1) * whole { sum += samples[i].to_f64() * samples[i].to_f64() }
+            power.push(sum / whole.to_f64())
+        }
+        done = power.len().to_i64() * LEVEL_BLOCK
+    }
+    power
+}
+
+/// How loud the speech is as heard from `start` to `end` of the timeline, in dBFS: the 20 ms of sound around each 5 ms.
+pub fn speech_levels(project: nz.model.Project, cache: str, start: i64, end: i64) -> Vec<f64> needs { nz.engine.audio.Mixing } fails { nz.model.Error } {
+    let speech = Speech.of(project, cache)
+    let power = try speech.power(start, end)
+    Speech.close(move speech)
+    levels(power?)
+}
+
+/// The quietest place near `time_us`: the longest stretch within 3 dB of the quietest, then the one nearest.
+fn quiet_point(project: nz.model.Project, cache: str, time_us: i64, within_us: i64) -> nz.serde.Value needs { nz.engine.audio.Mixing } fails { nz.model.Error } {
+    let duration = project.duration_us()
+    if time_us < 0 || time_us >= duration { fail failed("INVALID_RANGE: time_us must be inside the timeline, 0..$duration") }
+    let (start, end) = (std.num.max(time_us - within_us, 0), std.num.min(time_us + within_us, duration))
+    let level = speech_levels(project, cache, start, end)?
+    let quietest = std.f64.INFINITY
+    for l in level { quietest = std.f64.min(quietest, l) }
+    let best: Option<(i64, i64)> = .None
+    let i: u64 = 0
+    while i < level.len() {
+        let first = i
+        while i < level.len() && level[i] <= quietest + 3.0 { i += 1 }
+        if i == first {
+            i += 1
+            continue
+        }
+        let run = (first.to_i64(), i.to_i64())
+        let away = off(block_us(start, run.0), block_us(start, run.1), time_us)
+        let better = if best is .Some(b) {
+            let (long, longest) = (run.1 - run.0, b.1 - b.0)
+            long > longest || long == longest && away <= off(block_us(start, b.0), block_us(start, b.1), time_us)
+        } else { true }
+        if better { best = .Some(run) }
+    }
+    let .Some(found) = best else { fail failed("INVALID_RANGE: nothing to listen to there") }
+    let (from, to) = (block_us(start, found.0), block_us(start, found.1))
+    let middle = (from + to) / 2
+    let fps = std.num.max(project.canvas.fps, 1).to_f64()
+    let on_frame = std.f64.round(std.f64.round(middle.to_f64() * fps / 1e6) * 1e6 / fps).to_i64()
+    let sorted = level.clone()
+    sorted.sort()
+    let loudest = sorted[(sorted.len() - 1) * 95 / 100]
+    let at = std.num.min(((time_us - start) * 48 / 1000 / LEVEL_BLOCK).to_u64(), level.len() - 1)
+    nz.mcp.json.object([
+        ("time_us", nz.mcp.json.int(time_us)),
+        ("quiet_us", nz.mcp.json.int(if from <= on_frame && on_frame < to { on_frame } else { middle })),
+        ("quiet_range_us", .List([nz.mcp.json.int(from), nz.mcp.json.int(to)])),
+        ("level_db", tenths(quietest)),
+        ("at_time_db", tenths(level[at])),
+        ("loudest_db", tenths(loudest)),
+        ("pause", nz.mcp.json.flag(loudest - quietest >= 20.0 && to - from >= 60_000)),
+    ])
+}
+
+/// Where block `i` of the levels from `start` on begins.
+priv fn block_us(start: i64, i: i64) -> i64 { start + nz.engine.audio.samples_to_us(i * LEVEL_BLOCK) }
+
+/// How far the middle of `from..to` is from `t`.
+priv fn off(from: i64, to: i64, t: i64) -> i64 {
+    let middle = (from + to) / 2
+    std.num.max(middle - t, t - middle)
+}
+
+priv fn tenths(level: f64) -> nz.serde.Value { nz.serde.Value.from_f64(std.f64.round(level * 10.0) / 10.0) }
+
+/// The frames of `part` at `times` of its file, as labelled sheets, each `width` pixels wide.
+fn frame_sheet(part: Part, times: Vec<i64>, width: u32) -> Vec<Vec<u8>> needs { nz.engine.render.Rendering } fails { nz.model.Error } {
+    let (w, h) = (std.num.max(part.asset.width, 1).to_u64(), part.asset.height.to_u64())
+    let long = std.num.max((width.to_u64() * std.num.max(part.asset.width.to_u64(), h) / w).to_u32(), 16)
+    let source = nz.vision.source.Source.new(part.asset, long) catch { why => fail why.to_model() }
+    defer nz.vision.source.Source.close(move source)
+    let (fw, fh) = source.size()
+    let sheets = nz.mcp.media.Sheets.new(times.len(), fw, fh)?
+    for time in times {
+        let frame = source.frame(time) catch { why => fail why.to_model() }
+        sheets.lay(frame.rgba, time)?
+    }
+    sheets.finish()
+}
+
+/// Up to `max` times of `part` that look unlike each other, the first of each shot, spread over the whole part.
+fn shots(part: Part, max: u64, cancelled: () -> bool) -> Vec<i64> needs { nz.engine.render.Rendering } fails { nz.model.Error } {
+    if part.is_image() || part.range.1 - part.range.0 <= 1 { return [part.range.0] }
+    let source = nz.vision.source.Source.new(part.asset, 64) catch { why => fail why.to_model() }
+    let cursor = nz.mcp.activity.Cursor.new("", 0, part.range, nz.mcp.activity.DEFAULT_MIN_CHANGE)
+    let found = try nz.mcp.activity.changes(source.project(), cursor, std.u64.MAX, cancelled)
+    nz.vision.source.Source.close(move source)
+    let times = found?.times.clone()
+    if times.len() <= max { return times }
+    let picked: Vec<i64> = [times[i * (times.len() - 1) / std.num.max(max - 1, 1)] for i in 0..max]
+    picked.dedup()
+    picked
+}

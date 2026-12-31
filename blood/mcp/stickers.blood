@@ -1,0 +1,324 @@
+/// The emoji and Nuzky's own stickers, whose drawings the program carries, as pictures for a project.
+namespace nz.mcp.stickers
+
+priv const MAX_FRAME: u64 = 4_194_304
+
+@derive(nz.serde.Serde, Eq)
+pub struct StickerCatalog {
+    pub groups: Vec<StickerGroup>
+    @nz.serde.Serde(default: true)
+    frames: Vec<nz.mcp.params.Pair<u64>>
+    @nz.serde.Serde(default: true)
+    pack_sha256: str
+}
+
+@derive(nz.serde.Serde, Eq)
+pub struct StickerGroup {
+    pub name: str
+    pub items: Vec<StickerItem>
+}
+
+@derive(nz.serde.Serde, Eq)
+pub struct StickerItem {
+    pub key: str
+    pub emoji: Option<str>
+    pub name: str
+    pub tones: Option<Vec<str>>
+    @nz.serde.Serde(default: true)
+    keywords: Vec<str>
+    @nz.serde.Serde(default: true)
+    shortcodes: Vec<str>
+    /// The frame of the pack its drawing is in, where it starts there and its length.
+    art: Vec<u64>
+    @nz.serde.Serde(default: true)
+    alternates: Vec<StickerItem>
+}
+
+/// The stickers as the app lists them, without what only finding and drawing one needs.
+pub fn StickerCatalog.shown(c: StickerCatalog) -> nz.serde.Value {
+    let groups: Vec<nz.serde.Value> = []
+    for group in c.groups {
+        let items: Vec<nz.serde.Value> = [item.shown() for item in group.items]
+        groups.push(nz.mcp.json.object([("name", nz.mcp.json.text(group.name)), ("items", nz.serde.Value.List(items))]))
+    }
+    nz.mcp.json.object([("groups", nz.serde.Value.List(groups))])
+}
+
+priv fn StickerItem.shown(i: StickerItem) -> nz.serde.Value {
+    let tones = if i.tones is .Some(tones) { nz.mcp.json.texts(tones) } else { nz.serde.Value.Null }
+    nz.mcp.json.object([
+        ("key", nz.mcp.json.text(i.key)), ("emoji", nz.mcp.json.or_null(i.emoji)), ("name", nz.mcp.json.text(i.name)), ("tones", tones),
+    ])
+}
+
+/// The stickers, read the first time they are asked for. The handle is released.
+pub fn catalog() -> std.sync.Shared<StickerCatalog> needs { nz.mcp.Kept, nz.mcp.Native } {
+    nz.mcp.remembered({ mut m => {
+        if m.stickers is .None {
+            let none = std.mem.replace(mut m.stickers, Option.Some(std.sync.Shared.new(read())))
+            if move none is .Some(old) { std.sync.Shared.release(move old) }
+        }
+        let known = if m.stickers is .Some(known) { known.share() } else { std.sync.Shared.new(read()) }
+        move known
+    } })
+}
+
+priv fn read() -> StickerCatalog needs { nz.mcp.Native } {
+    let json = std.text.from_utf8(nz.mcp.embedded.whole("stickers.json") ?? []) ?? ""
+    std.json.decode<StickerCatalog>(json) ?? StickerCatalog { groups: [], frames: [], pack_sha256: "" }
+}
+
+/// The first sticker, or tone of one, that `fits`.
+priv fn StickerCatalog.first(c: StickerCatalog, fits: (StickerItem) -> bool) -> Option<StickerItem> {
+    for group in c.groups {
+        for item in group.items {
+            if fits(item) { return .Some(item.clone()) }
+            for other in item.alternates { if fits(other) { return .Some(other.clone()) } }
+        }
+    }
+    .None
+}
+
+priv fn StickerCatalog.by_key(c: StickerCatalog, key: str) -> Option<StickerItem> { c.first({ i => i.key == key }) }
+
+/// The key of a pasted emoji: its code points without the marks that pick a drawing.
+priv fn key_of(text: str) -> Option<str> {
+    if text.is_ascii() { return .None }
+    let parts: Vec<str> = []
+    for c in text.chars() { if c != 0xfe0f && c != 0xfe0e { parts.push(std.text.fmt_hex_u64(c.to_u64(), 4)) } }
+    .Some(std.text.join(parts, "_"))
+}
+
+priv fn without_colons(text: str) -> str { nz.unicode.trim_matches(text, { c => c == ':' }).to_owned() }
+
+@derive(Copy) priv struct Rank { kind: u64, len: u64, group: u64, item: u64 }
+
+/// The keys of at most `limit` stickers that match `query`, best first.
+pub fn search(query: str, limit: u64) -> Vec<str> needs { nz.mcp.Kept, nz.mcp.Native } {
+    let all = catalog()
+    defer std.sync.Shared.release(move all)
+    all.with({ c => c.search(query, limit) })
+}
+
+priv fn StickerCatalog.search(c: StickerCatalog, words: str, limit: u64) -> Vec<str> {
+    let query = nz.unicode.to_lowercase(without_colons(nz.unicode.trim(words).to_owned()))
+    if query.is_empty() { return [] }
+    let pasted = key_of(query)
+    let found: Vec<Rank> = []
+    for g in 0..c.groups.len() {
+        for i in 0..c.groups[g].items.len() {
+            if rank(c.groups[g].items[i], query, pasted) is .Some(kind) { found.push(Rank { kind, len: c.groups[g].items[i].name.len(), group: g, item: i }) }
+        }
+    }
+    // Among equal matches the shortest name is the plainest emoji: "red heart" before "heart with arrow".
+    found.sort_by({ (a: Rank, b: Rank) -> Ordering => if a.kind != b.kind { a.kind.cmp(b.kind) } else { a.len.cmp(b.len) } })
+    let keys: Vec<str> = []
+    for at in found {
+        if keys.len() == limit { break }
+        keys.push(c.groups[at.group].items[at.item].key.clone())
+    }
+    keys
+}
+
+priv fn rank(i: StickerItem, query: str, pasted: Option<str>) -> Option<u64> {
+    let name = nz.unicode.to_lowercase(i.name)
+    if i.key == query || name == query { return .Some(0) }
+    if pasted is .Some(key) && (key == i.key || i.alternates.any({ a => a.key == key })) { return .Some(0) }
+    if i.shortcodes.any({ s => std.text.eq_ignore_ascii_case(s, query) }) { return .Some(1) }
+    let words = name.replace(":", " ").replace(",", " ").split(" ")
+    if words.contains(query) { return .Some(1) }
+    if name.contains(query) { return .Some(2) }
+    if i.keywords.any({ s => nz.unicode.to_lowercase(s).contains(query) }) || i.shortcodes.any({ s => nz.unicode.to_lowercase(s).contains(query) }) { return .Some(3) }
+    .None
+}
+
+/// The one sticker `text` means: an emoji, its name, a `:shortcode:` or a key.
+pub fn find(text: str) -> StickerItem needs { nz.mcp.Kept, nz.mcp.Native } fails { nz.model.Error } {
+    let all = catalog()
+    defer std.sync.Shared.release(move all)
+    let found: Result<StickerItem, nz.model.Error> = all.with({ c => try c.find(text) })
+    found?
+}
+
+priv fn StickerCatalog.find(c: StickerCatalog, asked: str) -> StickerItem fails { nz.model.Error } {
+    let text = nz.unicode.trim(asked).to_owned()
+    let key = key_of(text)
+    if c.by_key(text) is .Some(pick) { return pick.clone() }
+    if key is .Some(key) && c.by_key(key) is .Some(pick) { return pick.clone() }
+    let name = without_colons(text)
+    let named = c.first({ i => std.text.eq_ignore_ascii_case(i.name, name) || i.shortcodes.any({ s => std.text.eq_ignore_ascii_case(s, name) }) })
+    if named is .Some(pick) { return pick.clone() }
+    if key is .Some(key) && c.first({ i => goes_on(key, i.key) }).is_some() { fail nz.mcp.failed("STICKER_UNKNOWN: pass one emoji at a time") }
+    let close = c.search(text, 5)
+    if close.is_empty() { close = c.nearest(name) }
+    let said: Vec<str> = []
+    for key in close { if c.by_key(key) is .Some(i) { said.push("${i.name} ${i.emoji ?? i.key}") } }
+    fail nz.mcp.failed("STICKER_UNKNOWN: ${nz.unicode.quoted(text)} is not an emoji or a sticker Nuzky has. Close: ${std.text.join(said, ", ")}")
+}
+
+/// Whether `key` is the emoji `first` and another one after it.
+priv fn goes_on(key: str, first: str) -> bool {
+    let rest = std.text.strip_prefix(key, first) ?? return false
+    rest.starts_with("_") && !rest.starts_with("_200d") && !rest.starts_with("_1f3f")
+}
+
+priv fn letters(name: str) -> Vec<u32> {
+    let all: Vec<u32> = []
+    for c in nz.unicode.to_lowercase(name).chars() {
+        let letter: u32 = c
+        all.push(letter)
+    }
+    all
+}
+
+/// The keys of the five stickers whose names are the fewest changed letters away from `name`.
+priv fn StickerCatalog.nearest(c: StickerCatalog, name: str) -> Vec<str> {
+    let query = letters(name)
+    let found: Vec<(u64, str)> = []
+    for group in c.groups { for item in group.items { found.push((nz.analysis.distance<u32>(query, letters(item.name)), item.key.clone())) } }
+    found.sort_by({ (a: (u64, str), b: (u64, str)) -> Ordering => a.0.cmp(b.0) })
+    found.truncate(5)
+    [one.1.clone() for one in found]
+}
+
+/// A frame of the pack: the drawings of many stickers, one after another.
+fn StickerCatalog.frame(c: StickerCatalog, index: u64) -> Vec<u8> needs { nz.mcp.Native } fails { nz.model.Error } {
+    let at = c.frames.get(index) ?? fail nz.mcp.failed("Unknown sticker frame")
+    let packed = nz.mcp.embedded.part("stickers.pack", at.a, at.b) ?? fail nz.mcp.failed("Sticker range outside frame")
+    std.compress.zstd.decompress(packed, MAX_FRAME) catch { e => fail nz.mcp.failed("Sticker frame: $e") }
+}
+
+/// The drawing of `pick` in its frame.
+priv fn drawing(pick: StickerItem, frame: [u8]) -> [u8] from { frame } fails { nz.model.Error } {
+    let (from_, len) = (pick.art[1], pick.art[2])
+    if from_ > frame.len() || len > frame.len() - from_ { fail nz.mcp.failed("Sticker range outside frame") }
+    frame[from_..from_ + len]
+}
+
+/// A picture as straight RGBA.
+struct Drawn { rgba: Vec<u8>, width: u32, height: u32 }
+
+/// The SVG with its longer side `px` long. It draws nothing from the files and addresses it names.
+fn draw(svg: [u8], px: u32) -> Drawn needs { nz.foreign.Native } fails { nz.model.Error } {
+    let picture = nz.foreign.svg.Svg.open(svg) catch { e => fail nz.mcp.failed(e.message) }
+    defer nz.foreign.svg.Svg.close(move picture)
+    draw_opened(picture, px)?
+}
+
+fn draw_opened(picture: nz.foreign.svg.Svg, px: u32) -> Drawn needs { nz.foreign.Native } fails { nz.model.Error } {
+    let (w, h) = picture.size()
+    let scale = px.to_f32() / std.f32.max(w, h)
+    let (width, height) = (std.f32.round(w * scale).to_u32(), std.f32.round(h * scale).to_u32())
+    let rgba = picture.draw(scale, width, height) catch { e => fail nz.mcp.failed(e.message) }
+    Drawn { rgba, width, height }
+}
+
+fn Drawn.png(d: Drawn) -> Vec<u8> fails { nz.model.Error } { nz.engine.enhance.png(d.rgba, d.width, d.height) catch { e => fail nz.mcp.videos.of_engine(e) } }
+
+priv fn file_name(pick: StickerItem, svg: [u8]) -> str needs { nz.sys.Machine } { "${pick.key}-${nz.sys.sha256(svg)[0..12]}-1024.png" }
+
+/// The file of the sticker's picture in `dir`, drawn when it is not there yet and never written again.
+priv fn picture(pick: StickerItem, dir: str) -> str needs { nz.mcp.sounds.Library, nz.foreign.Native } fails { nz.model.Error } {
+    let all = catalog()
+    defer std.sync.Shared.release(move all)
+    let read: Result<Vec<u8>, nz.model.Error> = all.with({ c => try c.frame(pick.art[0]) })
+    let frame = read?
+    let svg = drawing(pick, frame)?
+    let path = nz.mcp.join(dir, file_name(pick, svg))
+    if !nz.mcp.exists(path) {
+        let png = draw(svg, 1024)?.png()?
+        std.sys.Fs.make_dir_all(dir) catch { e => fail nz.mcp.io(e).context("Could not create the sticker library $dir") }
+        nz.mcp.sounds.publish_bytes(path, png) catch { e => fail e.context("Could not save the sticker's picture in $dir") }
+    }
+    nz.sys.Machine.real_path(path) catch { e => fail nz.mcp.io(e).context("Resolving sticker PNG") }
+}
+
+@derive(Eq, Show)
+pub struct Prepared {
+    pub asset_id: str
+    pub edits: Vec<nz.model.edit.EditCmd>
+}
+
+/// The edits that put `pick` on the timeline, with its picture as a new asset unless `assets` has it.
+pub fn prepare(pick: StickerItem, assets: [nz.model.Asset], start_us: i64, duration_us: Option<i64>, transform: Option<nz.model.Transform>) -> Prepared
+    needs { nz.mcp.sounds.Library, nz.foreign.Native, nz.ff.Ff } fails { nz.model.Error } {
+    prepare_in(pick, assets, start_us, duration_us, transform, nz.mcp.join(nz.mcp.sounds.data_dir(), "stickers"))?
+}
+
+priv fn prepare_in(pick: StickerItem, assets: [nz.model.Asset], start_us: i64, duration_us: Option<i64>, transform: Option<nz.model.Transform>, dir: str) -> Prepared
+    needs { nz.mcp.sounds.Library, nz.foreign.Native, nz.ff.Ff } fails { nz.model.Error } {
+    let path = picture(pick, dir)?
+    let edits: Vec<nz.model.edit.EditCmd> = []
+    let known = ""
+    for a in assets { if known.is_empty() && a.path == path { known = a.id.clone() } }
+    if known.is_empty() {
+        let asset = nz.engine.media.probe(path, nz.model.edit.Ids.new_id()) catch { e => fail nz.mcp.videos.of_engine(e) }
+        asset.name = titled(pick.name)
+        known = asset.id.clone()
+        edits.push(.AddAssets { assets: [asset] })
+    }
+    edits.push(.AddSticker { asset_id: known.clone(), start_us, duration_us, transform: transform.clone() })
+    Prepared { asset_id: known, edits }
+}
+
+priv fn titled(name: str) -> str {
+    let (out, first) = ("", true)
+    for c in name.chars() {
+        if first { nz.unicode.char.push_uppercase(mut out, c) } else { out.push_char(c) }
+        first = false
+    }
+    out
+}
+
+/// The small pictures of the stickers `keys`, `side` pixels long, as addresses with the picture in them, empty for a key
+/// there is not.
+pub fn thumbnails(keys: [str], side: u32) -> Vec<str> needs { nz.mcp.Kept, nz.mcp.Native, nz.foreign.Native, std.sys.Threads, std.os.Libc } {
+    let px = std.num.clamp(side, 16, 256)
+    let threads = std.num.clamp(std.os.cpu_count(), 1, 4)
+    let each = std.num.max((keys.len() + threads - 1) / threads, 1)
+    let (out, workers) = (Vec.new<str>(), Vec.new_linear<std.sys.Thread<Vec<str>>>())
+    let all = catalog()
+    let from_ = 0u64
+    while from_ < keys.len() {
+        let to = std.num.min(from_ + each, keys.len())
+        let some = Some { catalog: all.share(), keys: keys[from_..to].to_vec(), px }
+        match move std.sys.Thread.spawn(move some, .{ name: .Some("nuzky-stickers") }, { move s => small(move s) }) {
+            .Ok(worker) => workers.push_linear(move worker)
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, .. } = move e
+                workers.drain_with({ move worker => out.append_move(std.sys.Thread.join(move worker)) })
+                workers = Vec.new_linear<std.sys.Thread<Vec<str>>>()
+                out.append_move(small(move arg))
+            }
+        }
+        from_ = to
+    }
+    workers.drain_with({ move worker => out.append_move(std.sys.Thread.join(move worker)) })
+    std.sync.Shared.release(move all)
+    out
+}
+
+priv struct Some { catalog: std.sync.Shared<StickerCatalog>, keys: Vec<str>, px: u32 }
+
+priv fn small(move s: Some) -> Vec<str> needs { nz.mcp.Native, nz.foreign.Native } {
+    let Some { catalog, keys, px } = move s
+    let out: Vec<str> = []
+    let (index, frame): (Option<u64>, Vec<u8>) = (.None, [])
+    for key in keys {
+        let .Some(pick) = catalog.with({ c => c.by_key(key) }) else {
+            out.push("")
+            continue
+        }
+        if index != .Some(pick.art[0]) {
+            frame = catalog.with({ c => c.frame(pick.art[0]) ?? [] })
+            index = .Some(pick.art[0])
+        }
+        out.push(address(pick, frame, px) ?? "")
+    }
+    std.sync.Shared.release(move catalog)
+    out
+}
+
+priv fn address(pick: StickerItem, frame: [u8], px: u32) -> str needs { nz.foreign.Native } fails { nz.model.Error } {
+    "data:image/png;base64,${std.enc.base64_str(draw(drawing(pick, frame)?, px)?.png()?, .Standard)}"
+}

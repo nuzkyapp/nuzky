@@ -1,0 +1,49 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct TextStyles {
+    pub kind: Option<StyleKind>
+    pub names: Option<Vec<str>>
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum StyleKind {
+    Titles
+    Captions
+}
+
+namespace nz.mcp.tools.text_styles
+
+const ABOUT: str = "The looks of the app's Text and Captions tabs by name, each in a few words with its size on this canvas. kind titles: for a title, hook or label, in the Text tab's groups; captions: for build_captions style_preset; my_styles, the user's own, come with both (my_styles_error says why they could not be read). Name one: apply_edits {\"type\":\"addText\",\"stylePreset\":\"Poster\",…} brings its font, sizes and animations. names gives those styles field by field instead, for an edit that takes a whole style, such as a text of setThumbnail."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "kind": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/StyleKind"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "What they are for; both when left out."
+  },
+  "names": {
+   "description": "Give these whole, field by field, instead of the list.",
+   "items": {
+    "type": "string"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+fn run(_b: nz.mcp.Backend, args: nz.mcp.params.TextStyles, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } { nz.mcp.caption_styles.text_styles(args, state.project.canvas)? }

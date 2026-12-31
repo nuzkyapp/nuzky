@@ -1,0 +1,97 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show, Default)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct GetCuts {
+    pub clip_ids: Option<Vec<str>>
+    pub cursor: Option<str>
+    pub path: Option<str>
+}
+
+namespace nz.mcp.tools.get_cuts
+
+const ABOUT: str = "List the cuts for answering about many of them at once: every clip of the main track in timeline order with what is heard and shown over it. A cut is a row [index (its place on the main track), clip_id, start_us, end_us, source_in_us (where its file starts playing), words (INCLUSIVE [from,to] of get_transcript's word numbers, same transcript_key; null when nothing is said), text (those words), the rest]: asset_id if not shared_asset_id, source_out_us if not at normal speed, overlays, the ids of the clips of the shown picture and text tracks over it. The answer's overlays has each once: [clip_id, track_id, type, start_us, end_us, text or, for media, asset_id, source_in_us, source_out_us]. Captions are left out as they repeat the words; sound is in get_state. A word belongs to the cut it starts in. Optional clip_ids lists only those cuts. The answer is a page of about 45000 characters at most: while next_cursor is not null, pass it as cursor, with the same clip_ids, for the next page; CUTS_CHANGED means the timeline or its words changed since, so start again without cursor. count is the number of cuts on all pages; untranscribed lists heard files without words, so transcribe them for their text. When the user wants the cuts as JSON or as a list longer than your reply can be, pass path, a NEW .json file (relative paths resolve beside the project; OUTPUT_EXISTS when it is there; requires --allow-write): Nuzky writes every cut to it at once, by name, with transcript_key, count and untranscribed, and answers path, bytes and count without the cuts, so tell the user where the file is instead of repeating it. Only reads without path."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "clip_ids": {
+   "description": "Only these clips of the main track; every one when left out.",
+   "items": {
+    "type": "string"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "cursor": {
+   "description": "next_cursor of the page before, with the same clip_ids.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "path": {
+   "description": "A NEW .json file to write every cut to at once instead of answering a page of them; relative paths resolve\nbeside the project. Requires --allow-write.",
+   "type": [
+    "string",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+/// A page of cuts takes about this many characters.
+priv const MAX_CHARS: u64 = 45_000
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.GetCuts, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if args.path is .Some(_) && args.cursor is .Some(_) { fail nz.mcp.failed("INVALID_ARGUMENTS: path writes every cut; leave out cursor") }
+    let derived = b.said_in(state.project)
+    let cuts = nz.mcp.cuts.list(state.project, derived.words, args.clip_ids)?
+    let result = nz.mcp.json.object([
+        ("transcript_key", nz.mcp.json.text(nz.mcp.transcript.word_key(state.project, derived.words))),
+        ("count", nz.mcp.json.count(cuts.len())),
+        ("untranscribed", nz.mcp.json.texts(derived.untranscribed)),
+    ])
+    if args.path is .Some(path) { return written(b, path, state, cuts, result)? }
+    let key = nz.mcp.cuts.fingerprint(cuts)
+    let from = if args.cursor is .Some(cursor) { cut_of(cursor, key, cuts.len())? } else { 0 }
+    let to = from + nz.mcp.cuts.page(cuts, from, MAX_CHARS, mut result)
+    let next: Option<str> = if to < cuts.len() { .Some("$to.$key") } else { .None }
+    nz.mcp.json.set(mut result, "next_cursor", nz.mcp.json.or_null(next))
+    result
+}
+
+/// The cut a cursor goes on from.
+priv fn cut_of(cursor: str, key: str, count: u64) -> u64 fails { nz.model.Error } {
+    let dot: Option<u64> = try cursor.find(".")
+    if dot is .Some(at) && nz.mcp.json.whole_number(nz.engine.owned(cursor[0..at])) is .Some(from) && from < count {
+        if cursor[at + 1..cursor.len()] == key { return from }
+        fail nz.mcp.failed("CUTS_CHANGED: the timeline or its words changed since this cursor; start again without cursor")
+    }
+    fail nz.mcp.failed("INVALID_ARGUMENTS: cursor is not a next_cursor from get_cuts")
+}
+
+/// Writes every cut, by name, to a new file of the user's.
+priv fn written(b: nz.mcp.Backend, path: str, state: nz.session.SessionState, cuts: Vec<nz.serde.Value>, about: nz.serde.Value) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if state.read_only { fail nz.mcp.failed("READ_ONLY: --allow-write is required to write a file") }
+    let asked = nz.mcp.join(b.project_dir, path)
+    if !is_json(nz.mcp.file_name(asked) ?? "") { fail nz.mcp.failed("INVALID_ARGUMENTS: the path must end in .json") }
+    let out = nz.mcp.export_file(asked) catch { why => fail why.context("INVALID_ARGUMENTS: nothing can be written at path") }
+    if out.starts_with("${b.project_path}.") { fail nz.mcp.failed("INVALID_ARGUMENTS: the project's own files keep that name; choose another path") }
+    let file = about.clone()
+    nz.mcp.json.set(mut file, "project", nz.mcp.json.text(state.project.name))
+    nz.mcp.json.set(mut file, "cuts", .List(cuts.clone()))
+    let bytes = std.json.encode_pretty_with(file, std.json.PrettyOptions { max_output: std.u64.MAX })
+    nz.mcp.write_new(out, bytes)?
+    let result = about.clone()
+    nz.mcp.json.set(mut result, "path", nz.mcp.json.text(out))
+    nz.mcp.json.set(mut result, "bytes", nz.mcp.json.count(bytes.len()))
+    result
+}
+
+priv fn is_json(name: str) -> bool { name.len() > 5 && nz.unicode.to_lowercase(name).ends_with(".json") }

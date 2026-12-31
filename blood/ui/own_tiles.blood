@@ -1,0 +1,169 @@
+/// Things of the user's own as tiles, such as My curves: + saves the current one under a name typed in place, a tile applies
+/// it, and its menu renames and deletes it. A screen keeps an `Own` in its state and sends the messages of `Msg` in its own.
+namespace nz.ui.own_tiles
+
+/// The name being typed: of a new one, or of the one called `from`.
+pub struct Naming { from: Option<str>, name: str, error: str = "" }
+pub struct Own { naming: Option<Naming> = .None }
+
+pub enum Msg {
+    /// Starts to name the current one, or the one called `from` anew.
+    Name { from: Option<str> }
+    Type { text: str }
+    Save
+    Cancel
+    Pick { name: str }
+    Remove { name: str }
+}
+
+/// What the screen has to do after a message.
+pub enum Then<T> {
+    Nothing
+    /// The list changed: keep it.
+    Keep
+    /// Save what there is now under this name with `saved`.
+    Save { name: str }
+    Pick { item: T }
+    Removed { name: str, item: T, at: u64 }
+}
+
+fn key_of(name: str) -> str { "own-${name.replace("/", "-")}" }
+
+fn unique<T>(l: nz.ui.saved_list.SavedList<T>) -> str {
+    let n: u64 = 1
+    while true {
+        let taken = false
+        for i in l.items { if std.text.lower(i.name) == "my ${l.what} $n" { taken = true } }
+        if !taken { return "My ${l.what} $n" }
+        n += 1
+    }
+    ""
+}
+
+/// Handles a message over the list; the focus goes back where it belongs through `cmds`.
+pub fn update<T: std.Clone>(mut o: Own, mut l: nz.ui.saved_list.SavedList<T>, m: Msg, mut cmds: nz.ui.kit.Cmds<nz.ui.Msg>) -> Then<T> {
+    match m {
+        .Name { from } => {
+            o.naming = .Some(Naming { from: from.clone(), name: if from is .Some(n) { n.clone() } else { unique(l) } })
+            cmds.focus("own-name")
+            .Nothing
+        }
+        .Type { text } => { if std.mem.take(mut o.naming) is .Some(n) { n.name = text.clone(); o.naming = .Some(move n) }; .Nothing }
+        .Cancel => { let back = if o.naming is .Some(n) { if n.from is .Some(f) { key_of(f) } else { "own-add" } } else { "own-add" }; o.naming = .None; cmds.focus(back); .Nothing }
+        .Save => {
+            let .Some(n) = std.mem.take(mut o.naming) else { return .Nothing }
+            let name = "${n.name.trim()}"
+            if name == "" || n.from == .Some(name.clone()) { cmds.focus(if n.from is .Some(f) { key_of(f) } else { "own-add" }); return .Nothing }
+            let .Some(from) = n.from else { o.naming = .Some(move n); return .Save { name } }
+            if l.rename(from, name) is .Some(why) { n.error = why; o.naming = .Some(move n); cmds.focus("own-name"); return .Nothing }
+            cmds.focus(key_of(name))
+            .Keep
+        }
+        .Pick { name } => { for i in l.items { if i.name == name { return .Pick { item: i.item.clone() } } }; .Nothing }
+        .Remove { name } => {
+            for k in 0..l.items.len() {
+                if l.items[k].name != name { continue }
+                let next = if k + 1 < l.items.len() { key_of(l.items[k + 1].name) } else if k > 0 { key_of(l.items[k - 1].name) } else { "own-add" }
+                let item = l.items[k].item.clone()
+                l.remove(name)
+                cmds.focus_or(next, "own-add")
+                return .Removed { name: name.clone(), item: move item, at: k }
+            }
+            .Nothing
+        }
+    }
+}
+
+/// After the screen saved what `Then.Save` asked for: `refused` is why the list did not take the name.
+pub fn saved(mut o: Own, name: str, refused: Option<str>, mut cmds: nz.ui.kit.Cmds<nz.ui.Msg>) {
+    if refused is .Some(why) { o.naming = .Some(Naming { from: .None, name: name.clone(), error: why.clone() }); cmds.focus("own-name") }
+    else { o.naming = .None; cmds.focus(key_of(name)) }
+}
+
+pub struct Look {
+    pub title: str
+    /// What + does, and why there is nothing to save now.
+    pub add: str
+    pub no_add: Option<str> = .None
+    pub short: bool = false
+}
+
+/// Three tiles to a row. `on` is the name of the item there is now, empty when it is none, `wrap` makes the screen's message from `about`, `body` draws an
+/// item in its tile as wide as it is told.
+pub fn section<T, A>(mut u: nz.ui.kit.Ui<nz.ui.Msg>, o: Own, l: nz.ui.saved_list.SavedList<T>, look: Look, about: A, on: str, wrap: fn(A, move Msg) -> nz.ui.Msg, body: fn(T, f32, mut nz.ui.kit.Ui<nz.ui.Msg>) -> ()) {
+    let g = u.open(.Col, "own-tiles", nz.ui.kit.Lay { w: .Fill, gap: 6.0 })
+    let room = u.room()
+    let w = (room - 16.0) / 3.0
+    let n = l.items.len()
+    let tall: f32 = if look.short { 36.0 } else { w * 0.75 }
+    let start = wrap(about, .Name { from: .None })
+    head(mut u, o, look, start.clone())
+    let label = "${std.text.upper(l.what[0..1])}${l.what[1..l.what.len()]} name"
+    if o.naming is .Some(name) { name_field(mut u, name, label, wrap(about, .Save), wrap(about, .Cancel)) { t => wrap(about, .Type { text: t.clone() }) } }
+    if n == 0 && o.naming is .None && room > 0.0 { save_tile(mut u, "Save ${l.what}", w, tall, look.no_add.clone(), move start) }
+    if room > 0.0 {
+        for r in 0..(n + 2) / 3 {
+            let row = u.open(.Row, "own-row$r", nz.ui.kit.Lay { gap: 8.0 })
+            for k in r * 3..std.num.min(n, r * 3 + 3) {
+                let i = l.items[k]
+                let spec = nz.ui.kit.TileSpec<nz.ui.Msg> { short: look.short, keys: [nz.ui.kit.on_key(.F { n: 2 }, wrap(about, .Name { from: .Some(i.name.clone()) }))] }
+                let key = key_of(i.name)
+                let over = u.is_over("cell-$key")
+                let cell = u.open(.Stack, "cell-$key", nz.ui.kit.Lay { w: .Px(w) })
+                u.tile(key, i.name, i.name == on, w, wrap(about, .Pick { name: i.name.clone() }), move spec) { mut u => body(i.item, w, mut u) }
+                if !u.is_locked() {
+                    let menu = u.context()
+                    if u.more_dot("more-${i.name}", 4.0, 4.0, over) { menu = true }
+                    if menu {
+                        u.menu("${i.name} ${l.what}", [
+                            nz.ui.kit.item<nz.ui.Msg>("Rename", wrap(about, .Name { from: .Some(i.name.clone()) }), keys: "F2"),
+                            nz.ui.kit.item<nz.ui.Msg>("Delete", wrap(about, .Remove { name: i.name.clone() }), danger: true),
+                        ])
+                    }
+                }
+                u.shut(move cell)
+            }
+            u.shut(move row)
+        }
+    }
+    u.shut(move g)
+}
+
+fn head(mut u: nz.ui.kit.Ui<nz.ui.Msg>, o: Own, look: Look, move start: nz.ui.Msg) {
+    u.row("own-head", w: .Fill, h: .Px(24.0), gap: 8.0, align: .Center, justify: .Between) { mut u =>
+        u.label(look.title, size: 12.0, ink: nz.ui.kit.MUTED)
+        u.icon_button("own-add", look.no_add ?? look.add, nz.ui.icons.PLUS, start.clone(), box: 24.0, size: 14.0, off: o.naming is .Some(_) || look.no_add is .Some(_))
+    }
+}
+
+/// A name typed in place, with Save and Cancel, and why it was refused.
+pub fn name_field(mut u: nz.ui.kit.Ui<nz.ui.Msg>, n: Naming, label: str, move save: nz.ui.Msg, move cancel: nz.ui.Msg, on: |str| -> nz.ui.Msg) {
+    u.col("own-naming", w: .Fill, gap: 4.0) { mut u =>
+        u.row("own-line", w: .Fill, gap: 6.0, align: .Center) { mut u =>
+            let alarm: Option<nz.ui.kit.Ink> = if n.error == "" { .None } else { .Some(nz.ui.kit.DANGER) }
+            u.field("own-name", label, n.name, nz.ui.kit.FieldLook { whole: true, alarm }, [nz.ui.kit.on_key(.Enter, save.clone()), nz.ui.kit.on_key(.Escape, cancel.clone())]) { t => let kept = if t.char_count() > 40 { "${t[0..end_of(t, 40)]}" } else { t.clone() }; on(kept) }
+            u.button("own-save", "Save", save.clone())
+            u.button("own-cancel", "Cancel", cancel.clone(), look: .Ghost)
+        }
+        if n.error != "" { u.label(n.error, size: 12.0, ink: nz.ui.kit.DANGER, fit: .Wrap) }
+    }
+}
+
+fn end_of(t: str, chars: u64) -> u64 {
+    let at: u64 = 0
+    for _ in 0..chars { at = t.next_grapheme(at) }
+    at
+}
+
+fn save_tile(mut u: nz.ui.kit.Ui<nz.ui.Msg>, label: str, w: f32, h: f32, move off: Option<str>, move msg: nz.ui.Msg) {
+    u.press("own-first", label, nz.ui.kit.Lay { w: .Px(w), h: .Px(h), radius: 10.0 }, nz.ui.kit.Hit<nz.ui.Msg> { off: move off, ring_radius: .Some(10.0) }, move msg) { mut u =>
+        let over = u.pointed()
+        u.stack("face", w: .Px(w), h: .Px(h)) { mut u =>
+            u.dashed("edge", w, h, 10.0, nz.ui.kit.white(if over { 0.3 } else { 0.15 }))
+            u.row("words", w: .Fill, h: .Fill, gap: 4.0, align: .Center, justify: .Center) { mut u =>
+                u.icon(nz.ui.icons.PLUS, size: 12.0, ink: if over { nz.ui.kit.FG } else { nz.ui.kit.MUTED })
+                u.label(label, size: 11.0, ink: if over { nz.ui.kit.FG } else { nz.ui.kit.MUTED })
+            }
+        }
+    }
+}

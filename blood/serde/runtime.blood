@@ -1,0 +1,243 @@
+namespace nz.serde
+
+/// The keys of one JSON object, each with where its value starts.
+pub struct Fields {
+    pub names: Vec<str>
+    pub starts: Vec<u64>
+    pub at: u64
+}
+
+priv fn bad(at: u64, text: str) -> std.json.Bad {
+    std.json.Bad { at, field: .None, expected: text.clone(), found: .Other }
+}
+
+pub fn missing(at: u64, name: str) -> std.json.Bad {
+    std.json.Bad { at, field: .None, expected: "missing field `$name`", found: .Missing }
+}
+
+priv fn one_of(names: Vec<str>) -> str {
+    if names.len() == 0 { return "there are no fields" }
+    if names.len() == 1 { return "expected `${names[0]}`" }
+    if names.len() == 2 { return "expected `${names[0]}` or `${names[1]}`" }
+    let out: str = "expected one of "
+    for i in 0..names.len() {
+        if i > 0 { out.push(", ") }
+        out.push("`${names[i]}`")
+    }
+    out
+}
+
+pub fn unknown_variant(at: u64, name: str, names: Vec<str>) -> std.json.Bad {
+    let known = if names.len() == 0 { "there are no variants" } else { one_of(names) }
+    bad(at, "unknown variant `$name`, $known")
+}
+
+/// Reads the object at `at` and leaves `at` after it. `what` says what stands there in an error.
+pub fn scan(bytes: [u8], mut at: u64, depth: u64, what: str) -> Fields fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    if start >= bytes.len() || bytes[start] != '{' {
+        let after = start
+        fail std.json.Bad { at: start, field: .None, expected: what.clone(), found: std.json.lex(bytes, mut after) }
+    }
+    if depth >= std.json.MAX_DEPTH { fail bad(start, "recursion limit exceeded") }
+    let f = Fields { names: [], starts: [], at: start }
+    let p = std.json.skip_ws(bytes, start + 1)
+    if p < bytes.len() && bytes[p] == '}' {
+        at = p + 1
+        return f
+    }
+    while true {
+        p = std.json.skip_ws(bytes, p)
+        let name = std.json.get_str(bytes, mut p)?
+        p = std.json.skip_ws(bytes, p)
+        if p >= bytes.len() || bytes[p] != ':' { fail bad(p, "expected `:`") }
+        p = std.json.skip_ws(bytes, p + 1)
+        f.names.push(move name)
+        f.starts.push(p)
+        std.json.skip_value_at(bytes, mut p, depth + 1)?
+        p = std.json.skip_ws(bytes, p)
+        if p < bytes.len() && bytes[p] == ',' {
+            p += 1
+        } else if p < bytes.len() && bytes[p] == '}' {
+            break
+        } else {
+            fail bad(p, "expected `,` or `}`")
+        }
+    }
+    at = p + 1
+    f
+}
+
+/// Whether a list stands at `at`.
+pub fn is_list(bytes: [u8], at: u64) -> bool {
+    let start = std.json.skip_ws(bytes, at)
+    start < bytes.len() && bytes[start] == '['
+}
+
+/// Reads a struct from a list of its fields `names` in their order, as serde does too, with at least those that are `needed`.
+pub fn scan_list(bytes: [u8], mut at: u64, depth: u64, what: str, names: Vec<str>, needed: Vec<str>) -> Fields fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    if depth >= std.json.MAX_DEPTH { fail bad(start, "recursion limit exceeded") }
+    let f = Fields { names: [], starts: [], at: start }
+    let p = std.json.skip_ws(bytes, start + 1)
+    let count: u64 = 0
+    while p < bytes.len() && bytes[p] != ']' {
+        if count < names.len() {
+            f.names.push(names[count].clone())
+            f.starts.push(p)
+        }
+        count += 1
+        std.json.skip_value_at(bytes, mut p, depth + 1)?
+        p = std.json.skip_ws(bytes, p)
+        if p < bytes.len() && bytes[p] == ',' {
+            p = std.json.skip_ws(bytes, p + 1)
+        } else if p >= bytes.len() || bytes[p] != ']' {
+            fail bad(p, "expected `,` or `]`")
+        }
+    }
+    if p >= bytes.len() { fail bad(p, "expected `]`") }
+    if count > names.len() { fail bad(start, "invalid length $count, expected fewer elements in array") }
+    if needed.any({ name => !f.names.contains(name) }) {
+        let s = if names.len() == 1 { "" } else { "s" }
+        fail bad(start, "invalid length $count, expected $what with ${names.len()} element$s")
+    }
+    at = p + 1
+    f
+}
+
+/// Where the value of `name` starts; a key given twice fails.
+priv fn find(f: Fields, name: str) -> Option<u64> fails { std.json.Bad } {
+    let found: Option<u64> = .None
+    for i in 0..f.names.len() {
+        if f.names[i] == name {
+            if found is .Some(_) { fail bad(f.starts[i], "duplicate field `$name`") }
+            found = .Some(f.starts[i])
+        }
+    }
+    found
+}
+
+/// Fails for a key that is none of `names` and not `tag`, which names the variant.
+pub fn deny(f: Fields, tag: str, names: Vec<str>) fails { std.json.Bad } {
+    for i in 0..f.names.len() {
+        if !names.contains(f.names[i]) && (tag == "" || f.names[i] != tag) { fail bad(f.starts[i], "unknown field `${f.names[i]}`, ${one_of(names)}") }
+    }
+}
+
+pub fn required<T: std.Json>(f: Fields, bytes: [u8], name: str, depth: u64) -> T fails { std.json.Bad } {
+    let .Some(start) = find(f, name)? else { fail missing(f.at, name) }
+    let at = start
+    std.Json.from_json_at<T>(bytes, mut at, depth + 1)?
+}
+
+pub fn optional<T: std.Json>(f: Fields, bytes: [u8], name: str, depth: u64) -> Option<T> fails { std.json.Bad } {
+    let .Some(start) = find(f, name)? else { return .None }
+    let at = start
+    .Some(std.Json.from_json_at<T>(bytes, mut at, depth + 1)?)
+}
+
+pub fn usual<T: std.Json>(f: Fields, bytes: [u8], name: str, depth: u64, move usual: T) -> T fails { std.json.Bad } {
+    match optional<T>(f, bytes, name, depth)? { .Some(x) => x, .None => usual }
+}
+
+pub fn or_default<T: std.Json + std.Default>(f: Fields, bytes: [u8], name: str, depth: u64) -> T fails { std.json.Bad } {
+    match optional<T>(f, bytes, name, depth)? { .Some(x) => x, .None => std.Default.default<T>() }
+}
+
+pub fn or_none<T: std.Json>(f: Fields, bytes: [u8], name: str, depth: u64) -> Option<T> fails { std.json.Bad } {
+    match optional<Option<T>>(f, bytes, name, depth)? { .Some(x) => x, .None => .None }
+}
+
+/// The whole object again as `T`, for the fields of a flattened struct.
+pub fn whole<T: std.Json>(f: Fields, bytes: [u8], depth: u64) -> T fails { std.json.Bad } {
+    let at = f.at
+    std.Json.from_json_at<T>(bytes, mut at, depth)?
+}
+
+pub fn tag_of(f: Fields, bytes: [u8], tag: str) -> str fails { std.json.Bad } {
+    let .Some(start) = find(f, tag)? else { fail missing(f.at, tag) }
+    let at = start
+    let end = start
+    let token = std.json.lex(bytes, mut end)
+    if !(token is .Str) { fail std.json.Bad { at: start, field: .None, expected: "variant identifier", found: token } }
+    std.json.get_str(bytes, mut at)?
+}
+
+/// The variant of an enum without a tag: `"name"`, or `{"name": ..}` whose value starts at the second.
+pub fn variant_of(bytes: [u8], mut at: u64, depth: u64, what: str) -> (str, Option<u64>) fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    if start < bytes.len() && bytes[start] == '"' {
+        return (std.json.get_str(bytes, mut at)?, .None)
+    }
+    let f = scan(bytes, mut at, depth, what)?
+    if f.names.len() != 1 { fail bad(start, "invalid value: map, expected map with a single key") }
+    (f.names[0].clone(), .Some(f.starts[0]))
+}
+
+pub fn payload<T: std.Json>(bytes: [u8], start: Option<u64>, depth: u64) -> T fails { std.json.Bad } {
+    let .Some(from) = start else { fail bad(0, "invalid type: unit variant, expected newtype variant") }
+    let at = from
+    std.Json.from_json_at<T>(bytes, mut at, depth + 1)?
+}
+
+/// `{`, and where the object's keys start.
+pub fn open(mut out: [u8], mut at: u64) -> u64 {
+    std.json.put(mut out, mut at, "{")
+    at
+}
+
+pub fn key(mut out: [u8], mut at: u64, opened: u64, name: str) {
+    if at > opened { std.json.put(mut out, mut at, ",") }
+    std.json.put_str(mut out, mut at, name)
+    std.json.put(mut out, mut at, ":")
+}
+
+/// The keys of `x` among those of the object it is flattened into.
+pub fn flat<T: std.Json>(x: T, mut out: [u8], mut at: u64, opened: u64) {
+    let text = std.json.encode(x)
+    if text.len() <= 2 { return }
+    if at > opened { std.json.put(mut out, mut at, ",") }
+    std.json.put(mut out, mut at, text[1..text.len() - 1])
+}
+
+/// What serde says about `failure` in `bytes`, without the line and the column.
+pub fn message(failure: std.json.Bad, bytes: [u8]) -> str {
+    let e = failure.expected
+    for own in ["missing field ", "unknown field ", "unknown variant ", "duplicate field ", "recursion ", "expected ", "invalid ", "a transform ", "data did not "] {
+        if e.starts_with(own) { return e.clone() }
+    }
+    let at = std.json.skip_ws(bytes, failure.at)
+    let end = at
+    let token = std.json.lex(bytes, mut end)
+    let found = match token {
+        .Str => {
+            let from = at
+            let text = std.json.get_str(bytes, mut from) ?? ""
+            "string ${std.json.encode(text)}"
+        }
+        .Number => {
+            let text = std.text.from_utf8_lossy(bytes[at..end])
+            if text.contains(".") || text.contains("e") || text.contains("E") {
+                "floating point `$text`"
+            } else {
+                "integer `$text`"
+            }
+        }
+        .True => "boolean `true`"
+        .False => "boolean `false`"
+        .Null => "null"
+        .Open => "map"
+        .OpenList => "sequence"
+        _ => return "expected value"
+    }
+    if token is .Number && found.starts_with("integer") && ["u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64"].to_vec().contains(e) {
+        return "invalid value: $found, expected $e"
+    }
+    let want = if e.starts_with("enum ") { "string or map" } else { match e {
+        "str" => "a string"
+        "bool" => "a boolean"
+        "Vec" | "list" | "a list" => "a sequence"
+        other => other
+    } }
+    "invalid type: $found, expected $want"
+}

@@ -1,0 +1,58 @@
+namespace nz.skia
+
+@derive(Copy, Eq, Show) pub enum MaskType { Alpha, Luminance }
+
+/// Coverage of a picture, 0 to 255, row after row without gaps.
+@derive(Eq) pub struct Mask { pub width: u32, pub height: u32, pub data: Vec<u8> }
+
+/// A mask that covers nothing; `None` when a side is 0.
+pub fn Mask.new(width: u32, height: u32) -> Option<Mask> {
+    if width == 0 || height == 0 { return .None }
+    .Some(Mask { width, height, data: Vec.filled<u8>(width.to_u64() * height.to_u64(), 0) })
+}
+
+/// `None` when `data` has another length than the size asks for.
+pub fn Mask.from_vec(move data: Vec<u8>, size: IntSize) -> Option<Mask> {
+    if data.len() != size.width.to_u64() * size.height.to_u64() { return .None }
+    .Some(Mask { width: size.width, height: size.height, data: move data })
+}
+
+pub fn Mask.from_pixmap(pixmap: Pixmap, mask_type: MaskType) -> Mask {
+    let n = pixmap.width.to_u64() * pixmap.height.to_u64()
+    let data = Vec.from_fn(n) { i =>
+        let a = pixmap.data[i * 4 + 3]
+        if mask_type == .Alpha { a } else { luminance(pixmap.data[i * 4], pixmap.data[i * 4 + 1], pixmap.data[i * 4 + 2], a) }
+    }
+    Mask { width: pixmap.width, height: pixmap.height, data }
+}
+
+priv fn luminance(red: u8, green: u8, blue: u8, alpha: u8) -> u8 {
+    let (r, g, b, a) = (red.to_f32() / 255.0, green.to_f32() / 255.0, blue.to_f32() / 255.0, alpha.to_f32() / 255.0)
+    if alpha != 0 {
+        r = r / a
+        g = g / a
+        b = b / a
+    }
+    let luma = r * 0.2126 + g * 0.7152 + b * 0.0722
+    std.f32.ceil(std.f32.clamp(luma * a * 255.0, 0.0, 255.0)).to_u8()
+}
+
+/// Adds the coverage of a filled path.
+pub fn Mask.fill_path(mut m: Mask, path: Path, fill_rule: FillRule, anti_alias: bool, transform: Transform) {
+    let none: Vec<u8> = []
+    let blitter = MaskBlitter { data: std.mem.take(mut m.data), area: Area { stride: m.width.to_u64() } }
+    fill_tiles(path, fill_rule, anti_alias, transform, m.width, m.height, BlitFrom { mask: none, source: none }, .None, mut blitter)
+    let MaskBlitter { data, .. } = move blitter
+    m.data = move data
+}
+
+/// Keeps only the coverage inside a filled path.
+pub fn Mask.intersect_path(mut m: Mask, path: Path, fill_rule: FillRule, anti_alias: bool, transform: Transform) {
+    let .Some(submask) = Mask.new(m.width, m.height) else { return }
+    submask.fill_path(path, fill_rule, anti_alias, transform)
+    for i in 0..m.data.len() { m.data[i] = premultiply_u8(m.data[i], submask.data[i]) }
+}
+
+pub fn Mask.invert(mut m: Mask) { for a in mut m.data { a = 255 - a } }
+
+pub fn Mask.clear(mut m: Mask) { for a in mut m.data { a = 0 } }

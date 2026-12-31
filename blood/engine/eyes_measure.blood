@@ -1,0 +1,205 @@
+namespace nz.engine.eyes
+
+/// Frames on each side of one that its measurements are filtered over.
+priv const FILTER: u64 = 2
+/// The iris's diameter over the eyeball's radius, 11.7 mm over 12 mm: an iris moved by `d` diameters turns the eye by
+/// `asin(IRIS_OVER_RADIUS * d)`.
+priv const IRIS_OVER_RADIUS: f32 = 0.97
+
+/// Face Mesh landmarks of one eye: its corners from the left of the picture to the right, the iris's centre and ring, and
+/// the lids from corner to corner.
+priv struct Landmarks { corners: [u64; 2], iris: u64, ring: [u64; 4], upper: [u64; 9], lower: [u64; 9] }
+
+/// The person's right eye, on the left of the picture.
+priv const RIGHT: Landmarks = Landmarks {
+    corners: [33, 133], iris: 468, ring: [469, 470, 471, 472],
+    upper: [33, 246, 161, 160, 159, 158, 157, 173, 133], lower: [33, 7, 163, 144, 145, 153, 154, 155, 133],
+}
+priv const LEFT: Landmarks = Landmarks {
+    corners: [362, 263], iris: 473, ring: [474, 475, 476, 477],
+    upper: [362, 398, 384, 385, 386, 387, 388, 466, 263], lower: [362, 382, 381, 380, 374, 373, 390, 249, 263],
+}
+/// Face Mesh landmarks the head's turn is read from: the cheeks, the forehead and the chin.
+priv const CHEEKS: [u64; 2] = [234, 454]
+priv const FOREHEAD: u64 = 10
+priv const CHIN: u64 = 152
+
+/// One frame as the model saw it, before filtering.
+@derive(Eq, Show) struct Raw { eyes: [Eye; 2], yaw: f32 }
+
+priv fn to_degrees(radians: f32) -> f32 { radians * 57.29578 }
+
+/// The eyes and the head's turn from the landmarks of one frame, with the picture `width` wide.
+fn raw_eyes(points: [[f32; 3]], width: f32) -> Option<Raw> {
+    if points.len() < 478 || width <= 0.0 { return .None }
+    let eyes: [Eye; 2] = [raw_eye(points, width, RIGHT)?, raw_eye(points, width, LEFT)?]
+    let (x, y) = (apart(points, CHEEKS[1], CHEEKS[0]), apart(points, CHIN, FOREHEAD))
+    let n: [f32; 3] = [x[1] * y[2] - x[2] * y[1], x[2] * y[0] - x[0] * y[2], x[0] * y[1] - x[1] * y[0]]
+    let length = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt()
+    if length <= 0.0 { return .None }
+    .Some(Raw { eyes, yaw: to_degrees(std.f32.asin(std.f32.clamp(n[0] / length, -1.0, 1.0))) })
+}
+
+priv fn apart(points: [[f32; 3]], a: u64, b: u64) -> [f32; 3] { [points[a][0] - points[b][0], points[a][1] - points[b][1], points[a][2] - points[b][2]] }
+
+/// Where the middle of an eye's corners is, the way from one to the other, and half their distance.
+@derive(Copy) priv struct Axis { mid: [f32; 2], along: [f32; 2], half: f32 }
+
+priv fn Axis.local(a: Axis, p: [f32; 2]) -> [f32; 2] {
+    let q: [f32; 2] = [p[0] - a.mid[0], p[1] - a.mid[1]]
+    [(q[0] * a.along[0] + q[1] * a.along[1]) / a.half, (-q[0] * a.along[1] + q[1] * a.along[0]) / a.half]
+}
+
+priv fn raw_eye(points: [[f32; 3]], width: f32, marks: Landmarks) -> Option<Eye> {
+    let (a, b) = (spot(points, marks.corners[0], width), spot(points, marks.corners[1], width))
+    let half = distance(a, b) / 2.0
+    if half <= 0.0 { return .None }
+    let axis = Axis {
+        mid: [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], along: [(b[0] - a[0]) / (2.0 * half), (b[1] - a[1]) / (2.0 * half)], half,
+    }
+    let centre = spot(points, marks.iris, width)
+    let ring: f32 = 0.0
+    for i in marks.ring { ring += distance(spot(points, i, width), centre) }
+    let radius = ring / 4.0
+    if radius <= 0.0 { return .None }
+    let iris = axis.local(centre)
+    let upper: Vec<[f32; 2]> = [axis.local(spot(points, i, width)) for i in marks.upper]
+    let lower: Vec<[f32; 2]> = [axis.local(spot(points, i, width)) for i in marks.lower]
+    .Some(Eye {
+        corners: [a, b], offset: iris[0] * half / (2.0 * radius), across: iris[1] * half / (2.0 * radius), radius,
+        upper: quadratic(upper)?, lower: quadratic(lower)?,
+    })
+}
+
+priv fn spot(points: [[f32; 3]], i: u64, width: f32) -> [f32; 2] { [points[i][0] / width, points[i][1] / width] }
+
+fn distance(a: [f32; 2], b: [f32; 2]) -> f32 { std.f32.hypot(a[0] - b[0], a[1] - b[1]) }
+
+/// The least-squares `t = a s² + b s + c` through `points` (`[s, t]`).
+fn quadratic(points: [[f32; 2]]) -> Option<[f32; 3]> {
+    let m: [[f64; 4]; 3] = [[0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0]]
+    for p in points {
+        let (s, t) = (p[0].to_f64(), p[1].to_f64())
+        let row: [f64; 3] = [s * s, s, 1.0]
+        for i in 0..3u64 {
+            for j in 0..3u64 { m[i][j] += row[i] * row[j] }
+            m[i][3] += row[i] * t
+        }
+    }
+    for col in 0..3u64 {
+        let best = col
+        for row in col + 1..3 { if m[row][col].abs() >= m[best][col].abs() { best = row } }
+        let pivot = m[best]
+        m[best] = m[col]
+        m[col] = pivot
+        if pivot[col].abs() < 1e-12 || pivot[col] != pivot[col] { return .None }
+        for row in 0..3u64 {
+            if row == col { continue }
+            let k = m[row][col] / pivot[col]
+            for j in col..4 { m[row][j] -= k * pivot[j] }
+        }
+    }
+    .Some([(m[0][3] / m[0][0]).to_f32(), (m[1][3] / m[1][1]).to_f32(), (m[2][3] / m[2][2]).to_f32()])
+}
+
+fn poly(c: [f32; 3], s: f32) -> f32 { (c[0] * s + c[1]) * s + c[2] }
+
+/// 0 at `from_` or before, 1 at `to` or after, smooth between.
+fn smoothstep(from_: f32, to: f32, x: f32) -> f32 {
+    let t = std.f32.clamp((x - from_) / (to - from_), 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Where a number stands among all others, -0 before 0.
+priv fn rank(x: f32) -> i32 {
+    let bits = x.to_bits()
+    (if bits >> 31 == 1 { bits ^ 0x7fff_ffff } else { bits }).to_i32()
+}
+
+priv fn median(mut values: Vec<f32>) -> f32 {
+    if values.is_empty() { return 0.0 }
+    values.sort_by({ (a: f32, b: f32) -> std.Ordering => rank(a).cmp(rank(b)) })
+    values[values.len() / 2]
+}
+
+/// The median of what `of` reads from each.
+priv fn typical(rows: [Raw], of: (Raw) -> f32) -> f32 {
+    let values: Vec<f32> = [of(r) for r in rows]
+    median(mut values)
+}
+
+/// How far an eye looks along its corners, in degrees, from its iris's offset.
+fn degrees(offset: f32) -> f32 { to_degrees(std.f32.asin(std.f32.clamp(IRIS_OVER_RADIUS * offset, -1.0, 1.0))) }
+
+/// How open an eye is: the lids' distance in its middle, in halves of the corners' distance.
+priv fn opening(eye: Eye) -> f32 { eye.lower[2] - eye.upper[2] }
+
+/// What the eyes of a stretch are like: how open, how large their irises and how far apart they look.
+@derive(Copy) priv struct Usual { open: [f32; 2], radius: [f32; 2], apart: f32 }
+
+/// How far a frame's measurement can be trusted, 0 to 1.
+priv fn trust(raw: Raw, usual: Usual) -> f32 {
+    let w = 1.0 - smoothstep(4.0, 6.0, (degrees(raw.eyes[0].offset) - degrees(raw.eyes[1].offset) - usual.apart).abs())
+    for e in 0..2u64 {
+        let eye = raw.eyes[e]
+        w *= smoothstep(0.5, 0.7, opening(eye) / std.f32.max(usual.open[e], 1e-6))
+        w *= 1.0 - smoothstep(0.15, 0.25, (eye.radius / std.f32.max(usual.radius[e], 1e-9) - 1.0).abs())
+        let half = std.f32.max(distance(eye.corners[0], eye.corners[1]) / 2.0, 1e-9)
+        let (s, t) = (eye.offset * 2.0 * eye.radius / half, eye.across * 2.0 * eye.radius / half)
+        if !(poly(eye.upper, s) < t && t < poly(eye.lower, s)) { w = 0.0 }
+    }
+    w
+}
+
+/// The frames `from_` to `to` of `window`, each the median of the frames around it, with the weight of the correction: none
+/// where a frame is missing, an eye is closing, an iris has the wrong size or lies outside its lids, or the eyes disagree,
+/// eased over a few frames so it never switches within one.
+fn filtered(window: [(i64, Option<Raw>)], from_: u64, to: u64) -> Vec<(i64, EyeFrame)> {
+    let present: Vec<Raw> = []
+    for f in window { if f.1 is .Some(raw) { present.push(raw.clone()) } }
+    let usual = Usual {
+        open: [typical(present, { r => opening(r.eyes[0]) }), typical(present, { r => opening(r.eyes[1]) })],
+        radius: [typical(present, { r => r.eyes[0].radius }), typical(present, { r => r.eyes[1].radius })],
+        apart: typical(present, { r => degrees(r.eyes[0].offset) - degrees(r.eyes[1].offset) }),
+    }
+    let trusted: Vec<f32> = [if f.1 is .Some(raw) { trust(raw, usual) } else { 0.0 } for f in window]
+    let lowest: Vec<f32> = []
+    for i in 0..window.len() {
+        let least: f32 = 1.0
+        for k in before(i)..after(i, window.len()) { least = std.f32.min(least, trusted[k]) }
+        lowest.push(least)
+    }
+    let out: Vec<(i64, EyeFrame)> = []
+    for i in from_..std.num.max(to, from_) {
+        let near: Vec<Raw> = []
+        let weight: f32 = 0.0
+        for k in before(i)..after(i, window.len()) {
+            if window[k].1 is .Some(raw) { near.push(raw.clone()) }
+            weight += lowest[k]
+        }
+        let there = window[i].1 is .Some(_)
+        out.push((window[i].0, if there { middle_of(near, weight / (2 * FILTER + 1).to_f32()) } else { EyeFrame {} }))
+    }
+    out
+}
+
+priv fn before(i: u64) -> u64 { if i > FILTER { i - FILTER } else { 0 } }
+
+priv fn after(i: u64, len: u64) -> u64 { std.num.min(i + FILTER + 1, len) }
+
+/// Each measurement's median among `near`.
+priv fn middle_of(near: [Raw], weight: f32) -> EyeFrame {
+    EyeFrame { eyes: [middle_eye(near, 0), middle_eye(near, 1)], yaw: typical(near, { r => r.yaw }), weight }
+}
+
+priv fn middle_eye(near: [Raw], e: u64) -> Eye {
+    let eye = Eye {
+        offset: typical(near, { r => r.eyes[e].offset }), across: typical(near, { r => r.eyes[e].across }), radius: typical(near, { r => r.eyes[e].radius }),
+    }
+    for c in 0..2u64 { for k in 0..2u64 { eye.corners[c][k] = typical(near, { r => r.eyes[e].corners[c][k] }) } }
+    for k in 0..3u64 {
+        eye.upper[k] = typical(near, { r => r.eyes[e].upper[k] })
+        eye.lower[k] = typical(near, { r => r.eyes[e].lower[k] })
+    }
+    eye
+}

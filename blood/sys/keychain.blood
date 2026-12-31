@@ -1,0 +1,39 @@
+namespace nz.sys
+
+/// The system keychain: generic passwords of the login keychain on macOS. Errors carry the system's words.
+pub shareable service Keychain {
+    fn get(service: str, account: str) -> Option<str> fails { nz.model.Error }
+    /// Replaces what the entry held.
+    fn set(service: str, account: str, secret: str) fails { nz.model.Error }
+    /// Also when there is nothing to delete.
+    fn delete(service: str, account: str) fails { nz.model.Error }
+}
+
+priv const NOT_FOUND: i32 = -25300
+
+fn keychain_error(status: i32) -> nz.model.Error needs { Sys } {
+    let said = text_of(Sys.keychain_message(status))
+    nz.model.Error.new(said ?? "the keychain answered $status")
+}
+
+pub layer Keychain.Live: Keychain needs { Sys } {
+    fn get(service: str, account: str) -> Option<str> fails { nz.model.Error } {
+        let status = 0i32
+        let secret = bytes_of(Sys.keychain_get(service, account, mut status))
+        if status == NOT_FOUND { return .None }
+        if status != 0 { fail keychain_error(status) }
+        let .Some(bytes) = secret else { fail nz.model.Error.new("out of memory") }
+        .Some(std.text.from_utf8_slice(bytes.view_of()) catch {
+            std.Malformed { .. } => fail nz.model.Error.new("the entry is not text")
+        })
+    }
+    fn set(service: str, account: str, secret: str) fails { nz.model.Error } {
+        let updated = Sys.keychain_update(service, account, secret)
+        let status = if updated == NOT_FOUND { Sys.keychain_add(service, account, secret) } else { updated }
+        if status != 0 { fail keychain_error(status) }
+    }
+    fn delete(service: str, account: str) fails { nz.model.Error } {
+        let status = Sys.keychain_delete(service, account)
+        if status != 0 && status != NOT_FOUND { fail keychain_error(status) }
+    }
+}

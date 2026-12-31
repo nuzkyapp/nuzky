@@ -1,0 +1,142 @@
+/// Keeps playback and edits quick on a graphics card too slow for the whole picture: frames that would come late are drawn
+/// with fewer pixels, and a paused picture is drawn whole once nothing changes for a moment.
+namespace nz.preview.pace
+
+/// A way to draw a frame.
+@derive(Copy) struct Level {
+    /// Texels of a clip's effects for each pixel they show at; `.None` draws them as an export does.
+    effects: Option<f32>
+    /// The share of the preview's width and height the frame is drawn at.
+    size: f32
+}
+
+/// About how much work a frame is, in proportion to its other levels: a texel of an effect costs about as much as a pixel
+/// of the picture.
+fn Level.work(l: Level, effects: nz.engine.render.EffectWork) -> f32 {
+    let texels = if l.effects is .Some(each) { std.f32.min(effects.passes * each * each, effects.texels) } else { effects.texels }
+    l.size * l.size * (1.0 + texels)
+}
+
+const COUNT: u64 = 6
+
+/// From the whole picture down. The effects go first: they cost the most and the picture stays as sharp without them.
+const LEVELS: [Level; 6] = [
+    Level { effects: .None, size: 1.0 },
+    Level { effects: .Some(1.0), size: 1.0 },
+    Level { effects: .Some(0.5), size: 1.0 },
+    Level { effects: .Some(0.5), size: 0.7 },
+    Level { effects: .Some(0.5), size: 0.5 },
+    Level { effects: .Some(0.5), size: 0.35 },
+]
+
+/// The share of the time between two frames that drawing one may take, so it is ready before it is due.
+priv const SHARE: f64 = 0.8
+/// How long a paused frame may take on the graphics card before a simpler one is drawn first.
+priv const AT_ONCE_NS: u64 = 50_000_000
+/// Frames drawn in time before more detail is tried, and the most it goes up to while trying keeps failing.
+priv const STEADY: u32 = 15
+priv const STEADY_MOST: u32 = 900
+
+/// What the frame just drawn took and was made of.
+@derive(Copy)
+struct Drawn {
+    whole_ns: u64
+    /// The part of `whole_ns` on the graphics card, which alone gets shorter with fewer pixels.
+    gpu_ns: u64
+    effects: nz.engine.render.EffectWork
+    /// It has a 3D scene, which the renderer draws more simply while playing by itself.
+    three: bool
+}
+
+@derive(Copy)
+struct Pace {
+    /// The level frames play at, and the one paused frames are first drawn at.
+    playing: u64 = 0
+    paused: u64 = 0
+    /// Frames in a row that took too long, and that were in time.
+    slow: u32 = 0
+    steady: u32 = 0
+    /// Whether more detail is being tried, the level where that came late with how many effects it drew, and how many frames
+    /// have to be in time before that one is tried again.
+    trying: bool = false
+    late: Option<(u64, f32)> = .None
+    patience: u32 = STEADY
+}
+
+/// The first level from `from_` down that brings a frame measured at `at` within `left_ns`; the last one if none does.
+priv fn fitting(drawn: Drawn, at: u64, from_: u64, left_ns: u64) -> u64 {
+    let each = drawn.gpu_ns.to_f32() / LEVELS[at].work(drawn.effects)
+    for level in from_..COUNT { if each * LEVELS[level].work(drawn.effects) <= left_ns.to_f32() { return level } }
+    COUNT - 1
+}
+
+/// How to draw a frame, the next one played or the first of a paused picture.
+fn Pace.level(p: Pace, playing: bool) -> u64 { if playing { p.playing } else { p.paused } }
+
+/// Learns from a frame played at `Pace.playing` with `interval_ns` from one frame to the next.
+fn Pace.played(mut p: Pace, drawn: Drawn, interval_ns: u64) {
+    let beside = drawn.whole_ns.saturating_sub(drawn.gpu_ns)
+    let left = std.num.max((interval_ns.to_f64() * SHARE).to_u64().saturating_sub(beside), interval_ns / 5)
+    let at = p.playing
+    if drawn.gpu_ns > left {
+        p.slow += 1
+        p.steady = 0
+        // One frame can be held up by other work on the computer; one far too late is not waited out twice.
+        if p.slow > 1 || drawn.gpu_ns > left * 2 {
+            if p.trying {
+                // The level before was in time.
+                p.playing = at + 1
+                p.late = .Some((at, drawn.effects.passes))
+                p.patience = std.num.min(p.patience * 2, STEADY_MOST)
+            } else {
+                p.playing = fitting(drawn, at, std.num.min(at + 1, COUNT - 1), left)
+            }
+            p.slow = 0
+            p.trying = false
+        }
+    } else {
+        p.slow = 0
+        p.steady += 1
+        p.trying = p.trying && p.steady < STEADY
+        // In time after all, or another picture, which says nothing about the one that was late.
+        if p.late is .Some(late) && ((!p.trying && at <= late.0) || late.1 != drawn.effects.passes) {
+            p.late = .None
+            p.patience = STEADY
+        }
+        let needed = if p.late is .Some(late) && late.0 + 1 == at { p.patience } else { STEADY }
+        if at > 0 && p.steady >= needed && fitting(drawn, at, at - 1, left) < at {
+            p.playing = at - 1
+            p.steady = 0
+            p.trying = true
+        }
+    }
+    // Paused, the picture is first drawn as simply as it needs to be to show at once.
+    p.paused = if drawn.three { 0 } else { fitting(drawn, at, 0, AT_ONCE_NS) }
+}
+
+/// Learns from a paused frame drawn at `level`.
+fn Pace.stood(mut p: Pace, drawn: Drawn, level: u64) {
+    if level == 0 {
+        p.paused = fitting(drawn, 0, 0, AT_ONCE_NS)
+    } else if drawn.gpu_ns > AT_ONCE_NS {
+        p.paused = fitting(drawn, level, level, AT_ONCE_NS)
+    }
+}
+
+/// Starts playing with what paused frames showed. A 3D scene stands still in far more detail than it plays in.
+fn Pace.plays(mut p: Pace, three: bool) {
+    if !three { p.playing = std.num.max(p.playing, p.paused) }
+    p.slow = 0
+    p.steady = 0
+    p.trying = false
+}
+
+/// How the renderer draws `level` of a frame of `whole` size, and at what size.
+fn drawn_at(level: u64, whole: (u32, u32)) -> ((u32, u32), Option<nz.engine.render.Simpler>) {
+    let (width, height) = whole
+    let size = LEVELS[level].size
+    let .Some(effects) = LEVELS[level].effects else { return (whole, .None) }
+    let across = std.num.max(std.f32.round(width.to_f32() * size).to_u32(), 16)
+    let down = std.num.max(std.f32.round(across.to_f32() * height.to_f32() / width.to_f32()).to_u32(), 16)
+    (if size < 1.0 { (across, down) } else { whole }, .Some(nz.engine.render.Simpler { effects, whole_width: width }))
+}

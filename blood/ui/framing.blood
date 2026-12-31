@@ -1,0 +1,105 @@
+/// How a picture fills the frame and is kept on something in it: Fit and Fill, Reframe and Follow.
+namespace nz.ui.framing
+
+/// The scale at which the picture covers the whole canvas instead of fitting inside it.
+pub fn fill_scale(asset: Option<nz.model.Asset>, canvas: nz.model.Canvas) -> f64 {
+    let .Some(a) = asset else { return 1.0 }
+    if a.width == 0 || a.height == 0 { return 1.0 }
+    let (x, y) = (canvas.width.to_f64() / a.width.to_f64(), canvas.height.to_f64() / a.height.to_f64())
+    nz.ui.time.round(std.num.max<f64>(x, y) / std.num.min<f64>(x, y) * 1000.0).to_f64() / 1000.0
+}
+
+@derive(Copy, Eq, Show) pub enum Framing { Fit, Fill }
+
+/// Whether the picture fits or fills the frame, centred; None for any other framing.
+pub fn framing_of(t: nz.model.Transform, fill: f64) -> Option<Framing> {
+    if std.f64.abs(t.x.to_f64()) >= 1.0e-4 || std.f64.abs(t.y.to_f64()) >= 1.0e-4 { return .None }
+    if std.f64.abs(t.scale.to_f64() - 1.0) < 1.0e-4 { .Some(.Fit) } else if std.f64.abs(t.scale.to_f64() - fill) < 1.0e-4 { .Some(.Fill) } else { .None }
+}
+
+/// The video and image clips among `ids` that a layout places: layer copies keep the framing they were given.
+pub fn pictured_clips(p: nz.model.Project, ids: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for t in p.tracks { if t.kind is .Video { for c in t.clips { if c.content is .Media(_) && !c.layer && nz.ui.project.has(ids, c.id) { out.push(c.id.clone()) } } } }
+    out
+}
+
+/// What a reframe did: how many clips it placed and in how many it saw no face, which it centred.
+pub fn reframed_text(followed: u64, centred: u64) -> str {
+    let clips = followed + centred
+    if clips == 1 { return if centred > 0 { "Reframed 1 clip, which has no face" } else { "Reframed 1 clip" } }
+    "Reframed $clips clips${if centred > 0 { ", $centred of them without a face" } else { "" }}"
+}
+
+/// Why Follow can't move a picture that just fills the frame.
+pub const NO_ROOM: str = "The picture just fills the frame, so it can't move. Change the Ratio or zoom in on the clip first."
+
+/// Whether the picture, filling the frame at its zoom beyond filling it, can move to keep something in the frame, as the
+/// engine places it.
+pub fn room_to_follow(asset: nz.model.Asset, canvas: nz.model.Canvas, t: nz.model.Transform) -> bool {
+    let c = nz.ui.crop.of(t.crop)
+    let (cw, ch) = (canvas.width.to_f64(), canvas.height.to_f64())
+    let (aw, ah) = (asset.width.to_f64(), asset.height.to_f64())
+    let fit = std.num.min<f64>(cw / std.num.max<f64>(1.0, aw), ch / std.num.max<f64>(1.0, ah))
+    let (w, h) = (aw * fit, ah * fit)
+    let filling = std.num.max<f64>(cw / std.num.max<f64>(w * c.width(), 1.0e-3), ch / std.num.max<f64>(h * c.height(), 1.0e-3))
+    let scale = filling * std.num.max<f64>(1.0, t.scale.to_f64() / filling)
+    w * scale * c.width() - cw > 1.0 || h * scale * c.height() - ch > 1.0
+}
+
+/// The top-most video clip at `time_us` that a layout places, which Follow can move; layer copies keep their framing.
+pub fn clip_to_follow(p: nz.model.Project, time_us: i64) -> Option<str> {
+    let found: Option<str> = .None
+    for t in p.tracks {
+        if !(t.kind is .Video) || t.hidden { continue }
+        for c in t.clips { if !c.layer && c.contains(time_us) { if p.clip_asset(c) is .Some(a) { if a.kind is .Video { found = .Some(c.id.clone()) } } } }
+    }
+    found
+}
+
+/// What a follow did, or that it changed nothing.
+pub fn followed_text(lost_us: i64, changed: bool) -> str {
+    if !changed { return "Nothing to change: the picture already keeps it in the frame." }
+    if lost_us >= 500_000 { "Followed it · lost it for ${nz.ui.numbers.fixed(lost_us.to_f64() / 1.0e6, 1)} s, held still there" } else { "Followed it through the clip" }
+}
+
+/// Left, top, width and height.
+@derive(Copy, Eq, Show) pub struct Box { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+
+/// The box in fractions of the clip's whole picture, whose quad on the canvas is `frame`, as the engine reads it.
+pub fn region_of(b: Box, frame: nz.ui.hit.Quad) -> [f32; 4] {
+    let (u0, v0, u1, v1) = (1.0e9f64, 1.0e9f64, -1.0e9f64, -1.0e9f64)
+    for (x, y) in [(b.x, b.y), (b.x + b.w, b.y), (b.x + b.w, b.y + b.h), (b.x, b.y + b.h)] {
+        let p = nz.ui.hit.along_quad(frame, nz.ui.hit.pt(x, y))
+        u0 = std.num.min<f64>(u0, p.x); v0 = std.num.min<f64>(v0, p.y); u1 = std.num.max<f64>(u1, p.x); v1 = std.num.max<f64>(v1, p.y)
+    }
+    u0 = std.num.max<f64>(0.0, u0); v0 = std.num.max<f64>(0.0, v0); u1 = std.num.min<f64>(1.0, u1); v1 = std.num.min<f64>(1.0, v1)
+    [u0.to_f32(), v0.to_f32(), (u1 - u0).to_f32(), (v1 - v0).to_f32()]
+}
+
+/// The box kept inside `area`, each side at least `min` (or the area's).
+pub fn inside_area(b: Box, area: Box, min: f64) -> Box {
+    let w = std.num.min<f64>(std.num.max<f64>(b.w, min), area.w)
+    let h = std.num.min<f64>(std.num.max<f64>(b.h, min), area.h)
+    Box { x: std.num.min<f64>(std.num.max<f64>(b.x, area.x), area.x + area.w - w), y: std.num.min<f64>(std.num.max<f64>(b.y, area.y), area.y + area.h - h), w, h }
+}
+
+/// The box between two points.
+pub fn spanning(a: nz.ui.hit.Pt, b: nz.ui.hit.Pt) -> Box { Box { x: std.num.min<f64>(a.x, b.x), y: std.num.min<f64>(a.y, b.y), w: std.f64.abs(a.x - b.x), h: std.f64.abs(a.y - b.y) } }
+
+/// The part of the canvas a layer shows, where a box to follow can go.
+pub fn shown_area(corners: nz.ui.hit.Quad, canvas: nz.model.Canvas) -> Box {
+    let (left, top, right, bottom) = (1.0e9f64, 1.0e9f64, -1.0e9f64, -1.0e9f64)
+    for p in [corners.a, corners.b, corners.c, corners.d] {
+        left = std.num.min<f64>(left, p.x); top = std.num.min<f64>(top, p.y); right = std.num.max<f64>(right, p.x); bottom = std.num.max<f64>(bottom, p.y)
+    }
+    left = std.num.max<f64>(0.0, left); top = std.num.max<f64>(0.0, top)
+    right = std.num.min<f64>(canvas.width.to_f64(), right); bottom = std.num.min<f64>(canvas.height.to_f64(), bottom)
+    Box { x: left, y: top, w: std.num.max<f64>(0.0, right - left), h: std.num.max<f64>(0.0, bottom - top) }
+}
+
+/// The box to start with: a third of the shown picture's shorter side, in its middle.
+pub fn first_box(area: Box) -> Box {
+    let side = std.num.min<f64>(area.w, area.h) / 3.0
+    Box { x: area.x + (area.w - side) / 2.0, y: area.y + (area.h - side) / 2.0, w: side, h: side }
+}

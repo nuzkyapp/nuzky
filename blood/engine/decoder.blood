@@ -1,0 +1,491 @@
+namespace nz.engine.media
+
+/// A decoded picture that stays in FFmpeg's memory until `VideoDecoder.convert`.
+pub linear struct Picture { pub t_us: i64, frame: nz.ff.Frame }
+
+pub fn Picture.close(move p: Picture) needs { nz.ff.Ff } {
+    let Picture { frame, .. } = move p
+    nz.ff.Frame.close(move frame)
+}
+
+/// Closes a picture there may be.
+pub fn drop_picture(move p: Option<Picture>) needs { nz.ff.Ff } { if move p is .Some(some) { Picture.close(move some) } }
+
+/// What a decoder has done so far and whether its owner still wants it, read and set from other threads: a waiter tells
+/// a slow decoder from a stuck one by `steps`, and `abandon` ends a long seek between two packets.
+pub linear struct Activity { priv done: std.sync.Shared<std.sync.Atomic<u64>>, priv unwanted: std.sync.Shared<std.sync.Atomic<bool>> }
+
+pub fn Activity.new() -> Activity { Activity { done: std.sync.Shared.new_atomic(0u64), unwanted: std.sync.Shared.new_atomic(false) } }
+
+pub fn Activity.share(a: Activity) -> Activity { Activity { done: a.done.share(), unwanted: a.unwanted.share() } }
+
+/// Packets read and pictures decoded so far.
+pub fn Activity.steps(a: Activity) -> u64 { a.done.with { n => n.load(.Relaxed) } }
+
+/// Makes the decoder's next packet fail, so a thread decoding through a long seek stops soon.
+pub fn Activity.abandon(a: Activity) { a.unwanted.with { on => on.store(true, .Relaxed) } }
+
+fn Activity.abandoned(a: Activity) -> bool { a.unwanted.with { on => on.load(.Relaxed) } }
+
+priv fn step(a: Activity) { a.done.with { n => { let _ = n.fetch_add(1, .Relaxed) } } }
+
+pub fn Activity.close(move a: Activity) {
+    let Activity { done, unwanted } = move a
+    std.sync.Shared.release_atomic(move done)
+    std.sync.Shared.release_atomic(move unwanted)
+}
+
+/// The frames of a video at a steady rate in a file that keeps whole milliseconds, as Matroska, WebM and FLV do. Its
+/// frames start up to half a millisecond off, which would show some twice and others never.
+@derive(Copy) priv struct Steady { start_us: f64, frame_us: f64 }
+
+priv const TICK_US: f64 = 1000.0
+
+priv fn Steady.of(stream: nz.ff.Stream) -> Option<Steady> {
+    let (rate, average) = (stream.rate.to_f64(), stream.average_rate.to_f64())
+    let start = stream.start_time?
+    if !(rate > 0.0) || !((average / rate - 1.0).abs() < 1e-3) || stream.time_base != (nz.ff.Rational { num: 1, den: 1000 }) { return .None }
+    .Some(Steady { start_us: start.to_f64() * TICK_US, frame_us: 1e6 / rate })
+}
+
+/// The time of the frame the file has at `at`, or `at` itself where no frame of the rate is that near.
+priv fn Steady.exact(s: Steady, at: f64) -> f64 {
+    let exact = s.start_us + std.f64.round((at - s.start_us) / s.frame_us) * s.frame_us
+    if (exact - at).abs() <= TICK_US { exact } else { at }
+}
+
+/// A video kept in files of `span_us` each by the time of its frames, as an enhanced copy is. Each file starts with the
+/// frame that still shows when its time begins, and is named by its number between `before` and `after`.
+struct Pieces {
+    span_us: i64,
+    before: str,
+    after: str,
+    priv at: i64 = 0,
+    /// The time of the frame given last, which the next file starts with again.
+    priv last_us: i64 = std.i64.MIN,
+}
+
+fn Pieces.new(span_us: i64, before: str, after: str) -> Pieces { Pieces { span_us, before: before.clone(), after: after.clone() } }
+
+fn Pieces.path(p: Pieces, at: i64) -> str { "${p.before}$at${p.after}" }
+
+/// Sequential decoder with exact seeking. Picks the last frame whose real timestamp is at or before the requested time,
+/// so variable frame rate footage stays exact.
+pub linear struct VideoDecoder {
+    priv input: nz.ff.Input,
+    priv stream: u32,
+    priv decoder: nz.ff.Decoder,
+    priv time_base: nz.ff.Rational,
+    priv steady: Option<Steady>,
+    priv origin_us: i64,
+    priv sent_eof: bool = false,
+    priv eof: bool = false,
+    priv is_image: bool,
+    /// The only frame of a still image, replayed after seeking: image2 loses it when seeked.
+    priv image: Option<Picture> = .None,
+    priv image_rewound: bool = false,
+    priv grid: Option<Grid>,
+    /// First frame after a seek, decoded to check where the seek landed.
+    priv pending: Option<Picture> = .None,
+    /// The time of the frame `next_frame` gave last since the last seek.
+    priv given_us: Option<i64> = .None,
+    /// The size the file says its pictures have, which those of a hardware decoder must have too.
+    priv hardware: Option<(u32, u32)> = .None,
+    priv packet: nz.ff.Packet,
+    /// `packet` holds one the hardware decoder had no room for yet.
+    priv unsent: bool = false,
+    priv converter: Option<Converter> = .None,
+    pub frame_duration_us: i64,
+    /// `convert` gives HDR frames in 16-bit floats, for an HDR export.
+    pub deep: bool = false,
+    pub activity: Activity,
+    /// A Windows graphics card's pictures, none or one.
+    priv card: Vec<nz.engine.card.Card>,
+    priv pieces: Option<Pieces> = .None,
+}
+
+/// Frame threading decodes one picture per thread, so the first picture after a seek, usually a large keyframe, decodes
+/// on one thread. For `seeking`, HEVC whose rows decode in parallel (Apple's encoder writes it so) decodes each picture on
+/// several threads instead: the first frame shows sooner and seeks land sooner. Reading straight through, as export and
+/// proxies do, stays with frame threading: slice threading was faster there on Apple's HEVC but slower on x265's, and
+/// fell further behind when other work took the cores. Rows wait for the row above them, so 4 threads stalled when other
+/// work took the cores; 8 stayed ahead.
+priv fn threading(stream: nz.ff.Stream, seeking: bool) -> nz.ff.Threading {
+    if seeking && stream.codec == "hevc" && nz.engine.hevc.parallel_rows(stream.extradata) { .Slice { count: 8 } } else { .Frame { count: 4 } }
+}
+
+pub fn VideoDecoder.open(path: str) -> VideoDecoder needs { nz.ff.Ff } fails { nz.engine.Error } { open_with(path, false, .None)? }
+
+/// For jumping around a file, as the preview and thumbnails do.
+pub fn VideoDecoder.open_for_seeking(path: str) -> VideoDecoder needs { nz.ff.Ff } fails { nz.engine.Error } { open_with(path, true, .None)? }
+
+/// Opens a preview proxy, whose frames are stored at the original's times.
+pub fn VideoDecoder.open_proxy(path: str) -> VideoDecoder needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let decoder = VideoDecoder.open(path)?
+    decoder.origin_us = 0
+    decoder
+}
+
+/// Opens the file `at` of `pieces`; reading and seeking go on into the others.
+fn VideoDecoder.open_pieces(move pieces: Pieces, at: i64) -> VideoDecoder needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let decoder = VideoDecoder.open_proxy(pieces.path(at))?
+    pieces.at = at
+    decoder.pieces = .Some(pieces)
+    decoder
+}
+
+/// Decodes on the hardware's video decoder (VideoToolbox, or Direct3D 11 on Windows), which gives the software decoder's
+/// frames for a fraction of its processor time. Fails where FFmpeg has no hardware decoder for the video, and
+/// `next_frame` fails on a frame the hardware does not decode, instead of skipping it or decoding it in software. On
+/// Windows it also fails on a picture unlike the software decoder's.
+fn VideoDecoder.open_hardware(path: str) -> VideoDecoder needs { nz.ff.Ff, nz.engine.Kept } fails { nz.engine.Error } {
+    let device: nz.ff.Hardware = match std.os.target() {
+        .MacOs => .VideoToolbox,
+        .Windows => .D3d11,
+        _ => fail nz.engine.Error.new("FFmpeg has no hardware video decoder here"),
+    }
+    if device is .D3d11 && nz.engine.kept({ mut s => s.card_avoided }) { fail nz.engine.Error.new("Nuzky crashed before, perhaps in the graphics driver") }
+    open_with(path, false, .Some(device))?
+}
+
+/// On Windows only what phones record is decoded on the graphics card, as their standards define every sample and
+/// `Card.compare` can compare them; without `explode` FFmpeg logs some failures of a card and gives the picture all the
+/// same. FFmpeg hands the hardware one frame at a time, so more threads would only hold more frames.
+priv fn open_with(path: str, seeking: bool, hardware: Option<nz.ff.Hardware>) -> VideoDecoder needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let input = open_input(path)?
+    errdefer nz.ff.Input.close(move input)
+    let .Some(stream) = picture_stream(input) else { fail nz.engine.Error.new("$path has no video") }
+    let packet = nz.ff.Packet.new() catch { e => fail nz.engine.Error.from_ff(e) }
+    errdefer nz.ff.Packet.close(move packet)
+    let options = nz.ff.DecoderOptions { threading: threading(stream, seeking) }
+    if hardware is .Some(device) {
+        let compared = !(device is .D3d11) || stream.codec == "h264" || stream.codec == "hevc"
+        if !compared || !input.decodes_on(stream.index, device) { fail nz.engine.Error.new("FFmpeg does not decode ${stream.codec} on the GPU") }
+        options = .{ threading: .Frame { count: 1 }, hardware, explode: device is .D3d11 }
+    }
+    let decoder = nz.ff.Decoder.open(input, stream.index, options) catch { e => fail nz.engine.Error.from_ff(e) }
+    let average = stream.average_rate
+    let fps = if average.num > 0 && average.den > 0 { average.to_f64() } else { 30.0 }
+    let facts = decoder.facts()
+    let card = std.Vec.new_linear<nz.engine.card.Card>()
+    if hardware == .Some(.D3d11) { card.push_linear(nz.engine.card.Card.new(path)) }
+    let origin_us = input.start_us()
+    let (is_image, grid) = (is_image_format(input), tile_grid(input))
+    VideoDecoder {
+        input: move input, stream: stream.index, decoder: move decoder, time_base: stream.time_base, steady: Steady.of(stream),
+        origin_us, is_image, grid, packet: move packet, hardware: if hardware is .Some(_) { .Some((facts.width, facts.height)) } else { .None },
+        frame_duration_us: (1_000_000.0 / std.f64.clamp(fps, 1.0, 240.0)).to_i64(), activity: Activity.new(), card: move card,
+    }
+}
+
+pub fn VideoDecoder.close(move d: VideoDecoder) needs { nz.ff.Ff } {
+    let VideoDecoder { input, decoder, image, pending, packet, converter, activity, card, .. } = move d
+    drop_picture(move image)
+    drop_picture(move pending)
+    if move converter is .Some(c) { Converter.close(move c) }
+    std.Vec.drain_with(move card) { move c => nz.engine.card.Card.close(move c) }
+    nz.ff.Packet.close(move packet)
+    nz.ff.Decoder.close(move decoder)
+    nz.ff.Input.close(move input)
+    Activity.close(move activity)
+}
+
+/// Opens another file of the same video and goes on with it.
+priv fn turn_to(mut d: VideoDecoder, at: i64) needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let .Some(pieces) = std.mem.take(mut d.pieces) else { return }
+    let next = VideoDecoder.open_pieces(move pieces, at)?
+    std.mem.swap(mut next.activity, mut d.activity)
+    next.deep = d.deep
+    VideoDecoder.close(std.mem.replace(mut d, move next))
+}
+
+/// Whether the pictures have transparency.
+fn VideoDecoder.has_alpha(d: VideoDecoder) -> bool needs { nz.ff.Ff } { nz.ff.pixel(d.decoder.facts().pixel) is .Some(pixel) && pixel.alpha }
+
+pub fn VideoDecoder.is_image(d: VideoDecoder) -> bool { d.is_image }
+
+pub fn VideoDecoder.duration_us(d: VideoDecoder) -> i64 needs { nz.ff.Ff } { std.num.max(d.input.duration_us(), 0) }
+
+pub fn VideoDecoder.source_size(d: VideoDecoder) -> (u32, u32) needs { nz.ff.Ff } {
+    if d.grid is .Some(grid) { return (grid.picture[2], grid.picture[3]) }
+    let facts = d.decoder.facts()
+    (facts.width, facts.height)
+}
+
+pub fn VideoDecoder.is_eof(d: VideoDecoder) -> bool { d.eof }
+
+/// First step back when a seek lands after the frame it was asked for; doubled on every retry.
+priv const SEEK_BACK_OFF_US: i64 = 1_000_000
+/// How far ahead `leads_to` goes. MPEG-TS, and MKV without cues, know only the keyframes read so far, so there a nearer
+/// one may lie on the way and a far jump had better seek.
+priv const LEADS_US: i64 = 2_000_000
+
+priv const MICROS: nz.ff.Rational = nz.ff.Rational { num: 1, den: 1_000_000 }
+
+/// Jumps to the keyframe at or before `t_us`. The next decoded frames start there. Demuxers without an index (MPEG-TS)
+/// search packet timestamps and can land after the keyframe, so it seeks further back until the first frame is not late.
+pub fn VideoDecoder.seek(mut d: VideoDecoder, t_us: i64) needs { Reading } fails { nz.engine.Error } {
+    if d.is_image {
+        d.image_rewound = d.image is .Some(_)
+        return
+    }
+    if d.pieces is .Some(pieces) {
+        let at = std.num.max(t_us, 0) / pieces.span_us
+        let elsewhere = at != pieces.at
+        d.pieces = .Some(Pieces { last_us: std.i64.MIN, ..pieces.clone() })
+        if elsewhere { turn_to(mut d, at)? }
+    }
+    let back: i64 = 0
+    while true {
+        let target = saturating_add(t_us, -back)
+        seek_from(mut d, target)
+        let first = next_in_file(mut d)?
+        let late = !(first is .Some(p) && p.t_us <= t_us)
+        if !late || target <= 0 {
+            drop_picture(std.mem.replace(mut d.pending, move first))
+            return
+        }
+        drop_picture(move first)
+        back = std.num.max(back * 2, SEEK_BACK_OFF_US)
+    }
+}
+
+fn saturating_add(a: i64, b: i64) -> i64 {
+    if b > 0 && a > std.i64.MAX - b { std.i64.MAX } else if b < 0 && a < std.i64.MIN - b { std.i64.MIN } else { a + b }
+}
+
+/// `t_us` in the units of the stream, rounded down.
+priv fn ticks(d: VideoDecoder, t_us: i64) -> i64 needs { nz.ff.Ff } { nz.ff.rescale(saturating_add(t_us, d.origin_us), MICROS, d.time_base, true) }
+
+/// Seeks the file and forgets what was decoded. For the start it aims before the first packet, whose timestamp itself can
+/// land past the keyframe, and elsewhere in the stream's own units, as FFmpeg rounds a global time to the nearest tick and
+/// can skip the covering GOP. Images and tiny files do not seek; decoding goes on from their start.
+priv fn seek_from(mut d: VideoDecoder, t_us: i64) needs { nz.ff.Ff } {
+    let sought = if t_us <= 0 {
+        try nz.ff.Input.seek(mut d.input, .None, std.i64.MIN, saturating_add(d.origin_us, -1_000_000), std.i64.MAX)
+    } else {
+        let ts = ticks(d, t_us)
+        try nz.ff.Input.seek(mut d.input, .Some(d.stream), std.i64.MIN, ts, ts)
+    }
+    if sought is .Err(_) { nz.ff.Input.seek(mut d.input, .None, std.i64.MIN, 0, std.i64.MAX) ?? () }
+    nz.ff.Decoder.flush(mut d.decoder)
+    drop_picture(std.mem.take(mut d.pending))
+    d.given_us = .None
+    d.unsent = false
+    d.sent_eof = false
+    d.eof = false
+}
+
+/// The time of the keyframe a seek to `t_us` lands on, read from the file without decoding: none when the file does not
+/// seek to keyframes. The next decoded frames start anywhere until the next `seek`.
+fn VideoDecoder.keyframe_at(mut d: VideoDecoder, t_us: i64) -> Option<i64> needs { nz.ff.Ff } {
+    seek_from(mut d, t_us)
+    while nz.ff.Input.next(mut d.input, mut d.packet) {
+        if d.packet.stream() != d.stream { continue }
+        if !d.packet.is_key() { return .None }
+        let pts = d.packet.times().0?
+        return .Some(micros(d, pts))
+    }
+    .None
+}
+
+priv fn micros(d: VideoDecoder, pts: i64) -> i64 {
+    let at = pts.to_f64() * d.time_base.to_f64() * 1e6
+    std.f64.round(if d.steady is .Some(steady) { steady.exact(at) } else { at }).to_i64() - d.origin_us
+}
+
+/// Decodes the next frame in display order. None at the end of the stream.
+pub fn VideoDecoder.next_frame(mut d: VideoDecoder) -> Option<Picture> needs { Reading } fails { nz.engine.Error } {
+    while true {
+        let decoded = next_in_file(mut d)?
+        let t: Option<i64> = if decoded is .Some(p) { .Some(p.t_us) } else { .None }
+        if t is .Some(_) { d.given_us = t }
+        let .Some(pieces) = d.pieces.clone() else { return decoded }
+        if t is .Some(at) {
+            if at > pieces.last_us {
+                d.pieces = .Some(Pieces { last_us: at, ..pieces })
+                return decoded
+            }
+            drop_picture(move decoded)
+            continue
+        }
+        if !nz.engine.files.exists(pieces.path(pieces.at + 1)) { return decoded }
+        drop_picture(move decoded)
+        turn_to(mut d, pieces.at + 1)?
+    }
+    .None
+}
+
+priv fn next_in_file(mut d: VideoDecoder) -> Option<Picture> needs { Reading } fails { nz.engine.Error } {
+    if std.mem.replace(mut d.image_rewound, false) { if d.image is .Some(p) { return .Some(again(p)?) } }
+    if d.pending is .Some(_) { return std.mem.take(mut d.pending) }
+    if d.eof { return .None }
+    let t_us: i64 = 0
+    let frame = if d.grid is .Some(grid) {
+        d.eof = true
+        join_tiles(mut d.input, mut d.decoder, grid.clone()) catch {
+            nz.ff.Error { code, text } => fail nz.engine.Error.from_ff(.{ code, text }),
+            _ => ?,
+        }
+    } else {
+        let f = nz.ff.Frame.new() catch { e => fail nz.engine.Error.from_ff(e) }
+        match move (try fill(mut d, mut f)) {
+            .Ok(.Some(t)) => t_us = t
+            .Ok(.None) => {
+                nz.ff.Frame.close(move f)
+                return .None
+            }
+            .Err(e) => {
+                nz.ff.Frame.close(move f)
+                fail e.clone()
+            }
+        }
+        f
+    }
+    let picture = Picture { t_us, frame: move frame }
+    if d.is_image {
+        match move (try again(picture)) {
+            .Ok(kept) => drop_picture(std.mem.replace(mut d.image, .Some(move kept)))
+            .Err(e) => {
+                Picture.close(move picture)
+                fail e
+            }
+        }
+    }
+    .Some(move picture)
+}
+
+/// Another hold on the same picture.
+fn again(p: Picture) -> Picture needs { nz.ff.Ff } fails { nz.engine.Error } {
+    Picture { t_us: p.t_us, frame: p.frame.share() catch { e => fail nz.engine.Error.from_ff(e) } }
+}
+
+/// Decodes the next frame of the file into `f` and answers its time, or none at the end.
+priv fn fill(mut d: VideoDecoder, mut f: nz.ff.Frame) -> Option<i64> needs { Reading } fails { nz.engine.Error } {
+    while true {
+        match nz.ff.Decoder.receive(mut d.decoder, mut f) catch { e => fail nz.engine.Error.from_ff(e) } {
+            .Done => {
+                step(d.activity)
+                if d.hardware is .Some(size) { nz.ff.Frame.close(std.mem.replace(mut f, from_hardware(mut d, f, size)?)) }
+                let t = micros(d, f.facts().time ?? 0)
+                if move (try std.Vec.pop_linear(mut d.card)) is .Ok(card) {
+                    let compared = try nz.engine.card.Card.compare(mut card, t, f)
+                    d.card.push_linear(move card)
+                    if compared is .Err(e) { fail e.clone() }
+                }
+                return .Some(t)
+            }
+            .End => {
+                d.eof = true
+                return .None
+            }
+            .Again => {}
+        }
+        if d.sent_eof {
+            d.eof = true
+            return .None
+        }
+        if d.activity.abandoned() { fail nz.engine.Error.new("Decoding was abandoned") }
+        feed(mut d)?
+    }
+    .None
+}
+
+/// Hands the decoder the next packet of the video, or the end.
+priv fn feed(mut d: VideoDecoder) needs { nz.ff.Ff, std.Log } fails { nz.engine.Error } {
+    while !d.unsent {
+        if !nz.ff.Input.next(mut d.input, mut d.packet) {
+            let _ = nz.ff.Decoder.send(mut d.decoder, .None) ?? .Done
+            d.sent_eof = true
+            return
+        }
+        if d.packet.stream() == d.stream { break }
+    }
+    d.unsent = false
+    step(d.activity)
+    match try nz.ff.Decoder.send(mut d.decoder, .Some(d.packet)) {
+        .Ok(.Again) => d.unsent = d.hardware is .Some(_)
+        .Ok(_) => {}
+        .Err(e) => {
+            if d.hardware is .Some(_) { fail nz.engine.Error.new("The hardware decoder failed: ${e.text}") }
+            std.Log.warn("Skipping corrupt packet: ${e.text}")
+        }
+    }
+}
+
+/// The picture of a frame the hardware decoded. VideoToolbox's is read in place from the GPU's memory, which Apple's chips
+/// share with the processor; a Windows graphics card's is copied out of it. FFmpeg decodes in software what either
+/// refuses; that and a frame of another size than the file's are errors, so a caller can decode the whole file in
+/// software instead.
+priv fn from_hardware(mut d: VideoDecoder, f: nz.ff.Frame, size: (u32, u32)) -> nz.ff.Frame needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let format = f.facts().format
+    if format != "videotoolbox_vld" && format != "d3d11" { fail nz.engine.Error.new("The hardware decoder does not decode this video") }
+    let picture = if move (try std.Vec.pop_linear(mut d.card)) is .Ok(card) {
+        let read = try nz.engine.card.Card.picture(mut card, f)
+        d.card.push_linear(move card)
+        match move read { .Ok(picture) => picture, .Err(e) => fail e }
+    } else {
+        nz.ff.Frame.from_hardware(f, false) catch { _ => fail nz.engine.Error.new("Cannot read the picture of the hardware decoder") }
+    }
+    let facts = picture.facts()
+    if (facts.width, facts.height) != size {
+        nz.ff.Frame.close(move picture)
+        fail nz.engine.Error.new("The hardware decoder gave a picture of ${facts.width}×${facts.height}")
+    }
+    picture
+}
+
+/// Whether a seek to `t_us` would only go back to a keyframe this decoder has passed on its way there.
+fn VideoDecoder.leads_to(d: VideoDecoder, t_us: i64) -> bool needs { nz.ff.Ff } {
+    let .Some(given) = d.given_us else { return false }
+    if given > t_us || d.eof || d.pieces is .Some(_) || t_us - given > LEADS_US { return false }
+    d.input.keyframe_before(d.stream, ticks(d, t_us)) is .Some(keyframe) && micros(d, keyframe) <= given
+}
+
+/// The frame covering `want` and the next frame, if decoded. Pass the previous pair when decoding forward; after seeking
+/// pass none.
+pub fn VideoDecoder.frame_covering(mut d: VideoDecoder, want: i64, move covering: Option<Picture>, move next: Option<Picture>) -> (Option<Picture>, Option<Picture>) needs { Reading } fails { nz.engine.Error } {
+    let (held, ahead) = (move covering, move next)
+    while true {
+        let decoded = if ahead is .Some(_) {
+            std.mem.take(mut ahead)
+        } else {
+            match move (try d.next_frame()) {
+                .Ok(p) => p
+                .Err(e) => {
+                    drop_picture(move held)
+                    drop_picture(move ahead)
+                    fail e
+                }
+            }
+        }
+        let t: Option<i64> = if decoded is .Some(p) { .Some(p.t_us) } else { .None }
+        let covers = t is .Some(at) && (at <= want || (held is .None && d.is_image))
+        if !covers {
+            drop_picture(move ahead)
+            return (move held, move decoded)
+        }
+        drop_picture(std.mem.replace(mut held, move decoded))
+        if t == .Some(want) {
+            drop_picture(move ahead)
+            return (move held, .None)
+        }
+    }
+    (move held, move ahead)
+}
+
+/// The picture that shows at `t_us`: the one covering it, or the first when the file starts later.
+fn VideoDecoder.picture_at(mut d: VideoDecoder, t_us: i64) -> Option<Picture> needs { Reading } fails { nz.engine.Error } {
+    let (covering, next) = d.frame_covering(t_us, .None, .None)?
+    match move covering {
+        .Some(picture) => {
+            drop_picture(move next)
+            .Some(move picture)
+        }
+        .None => move next
+    }
+}
+
+pub fn VideoDecoder.convert(mut d: VideoDecoder, p: Picture, w: u32, h: u32) -> RgbaFrame needs { nz.ff.Ff } fails { nz.engine.Error } {
+    to_rgba(mut d.converter, p.frame, p.t_us, (std.num.max(w, 2), std.num.max(h, 2)), d.deep)?
+}

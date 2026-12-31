@@ -1,0 +1,78 @@
+namespace nz.analysis.speech
+
+test "speech_clearly_in_another_language_than_the_computer_is_recognised_in_its_own" {
+    let clear: Vec<(str, f32)> = [("cs", 0.001), ("en", 0.97), ("pl", 0.01)]
+    assert decide(clear, .Some("cs")) == ("en", true)
+    let alike: Vec<(str, f32)> = [("cs", 0.03), ("pl", 0.93), ("en", 0.01)]
+    assert decide(alike, .Some("cs")) == ("cs", false)
+    let unclear: Vec<(str, f32)> = [("cs", 0.001), ("pl", 0.6), ("en", 0.3)]
+    assert decide(unclear, .Some("cs")) == ("cs", false)
+    assert decide(unclear, .None) == ("pl", false)
+}
+
+priv const MODELS: str = "tmp-test/xdg/data/nuzky/models"
+
+priv fn tone(seconds: u64) -> Vec<f32> {
+    Vec.from_fn<f32>(RATE * seconds, { i => std.f32.sin(i.to_f32() * 0.05) * 0.3 })
+}
+
+priv fn spin(done: std.sync.Atomic<bool>) { while !done.load(.Relaxed) { } }
+
+@tag("models") test "speech_is_found_within_a_moment_on_a_busy_computer" {
+    provide { std.sys.Host, nz.analysis.native.Speech, std.tasks.PoolTasks } {
+        let model = "$MODELS/${nz.analysis.VAD_MODEL}"
+        assert (try voice_regions(tone(1), model)).is_ok()
+        let sound = tone(20)
+        let done = std.sync.Atomic.new<bool>(false)
+        let took: u64 = scope {
+            let busy = fork { std.tasks.parallel_for(std.tasks.Tasks.width(), { _ => spin(done) }) }
+            let started = std.sys.Clock.now()
+            let found = try voice_regions(sound, model)
+            let took = std.sys.Clock.now() - started
+            done.store(true, .Relaxed)
+            busy.join_ok()
+            assert found.is_ok()
+            took
+        }
+        assert took < 2_000_000_000
+    }
+}
+
+@tag("models") test "a_stop_request_ends_recognition_inside_whisper" {
+    provide { nz.engine.Live, std.Log.Null, nz.analysis.native.Speech, std.tasks.PoolTasks } {
+        let r = Recogniser.load("$MODELS/ggml-small.bin")?
+        defer Recogniser.close(move r)
+        r.new_state()?
+        let pass = Pass { language: nz.analysis.ggml.language_id("en") }
+        let sound = std.sync.Shared.new(tone(5))
+        defer std.sync.Shared.release(move sound)
+        let recognised = try r.recognise(sound, .None, pass, "Recognising", { => true }, { _ => () })
+        assert recognised is .Err(why) && why.message == "CANCELLED: transcription cancelled"
+        // Whisper asked once, after the encoder, and stopped there instead of decoding.
+        assert nz.analysis.native.Speech.polls(r.native()?) == 1
+    }
+}
+
+priv fn at(start_us: i64, end_us: i64) -> nz.analysis.Range { nz.analysis.Range { start_us, end_us } }
+
+test "compaction_maps_boundaries_without_spanning_removed_pause" {
+    let audio: Vec<f32> = Vec.filled<f32>(160000, 0.5)
+    let (_, mapping) = compact_audio(audio, [(16000, 32000), (112000, 128000)])
+    assert original_range(mapping, 200000, 400000) == .Some(at(1200000, 1400000))
+    assert original_range(mapping, 1200000, 1500000) == .Some(at(7000000, 7300000))
+    assert original_range(mapping, 1000000, 1200000) == .None
+    assert original_range(mapping, 900000, 1250000) == .Some(at(1900000, 2000000))
+}
+
+test "joins_utf8_subwords_and_drops_annotations" {
+    let builder = WordBuilder {}
+    builder.push([' ', 'P', 0xc5], 0, 100000, 0.8)
+    builder.push([0x99, 0xc3, 0xad], 100000, 200000, 0.9)
+    builder.push(std.bytes.of_str("klad"), 200000, 300000, 1.0)
+    builder.push(std.bytes.of_str(". [Music playing] Ahoj"), 300000, 500000, 0.9)
+    let words = builder.finish()
+    assert words.len() == 2
+    assert words[0].text == "Příklad."
+    assert std.f32.abs(words[0].probability - 0.9) < 0.000001
+    assert words[1].text == "Ahoj"
+}

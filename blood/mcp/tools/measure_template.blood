@@ -1,0 +1,149 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct MeasureTemplate {
+    pub path: Option<str>
+    pub asset_id: Option<str>
+    pub link: Option<str>
+    pub rights_confirmed: Option<bool>
+}
+
+namespace nz.mcp.tools.measure_template
+
+const ABOUT: str = "Measure how a finished video is edited, when the user wants their video cut like another one (a reel they like, a video of their own without its recording): give path (absolute), asset_id (a video in the project, such as one add_youtube_video added) or link (YouTube; RIGHTS_UNCONFIRMED until the user agreed, then pass rights_confirmed). Everything runs on this computer as a job (wait with job action wait): Nuzky recognises its speech and reads its picture and sound, and keeps only numbers, never its picture, sound or words. Result template: name, numbers, rules [{title, summary, text, settings}] as EDIT.md would hold them (Cuts, Pauses, Opening, Captions, Zoom, Cutaways, Transitions between shots, Music under the voice, Format and length) and unmeasured [{title, why}]. Show the user the summaries and what was not measured, then use_template. The first five minutes of a longer video are measured."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "asset_id": {
+   "description": "A video already in the project, such as one add_youtube_video added.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "link": {
+   "description": "A YouTube or YouTube Music link: Nuzky downloads the video into its cache, measures it and deletes it.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "path": {
+   "description": "Absolute path of a finished video on this computer.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "rights_confirmed": {
+   "description": "The user agreed, after you asked them, that they have the rights to the linked video and follow YouTube's\nterms. Only when RIGHTS_UNCONFIRMED asked for it.",
+   "type": [
+    "boolean",
+    "null"
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+/// Measures a finished video as a template, as a job: only numbers about how it is edited are kept.
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.MeasureTemplate, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let given = [args.path is .Some(_), args.asset_id is .Some(_), args.link is .Some(_)].to_vec().filter({ there => there }).len()
+    if given != 1 { fail nz.mcp.failed("INVALID_ARGUMENTS: give one of path, asset_id or link") }
+    if args.rights_confirmed is .Some(_) && args.link is .None { fail nz.mcp.failed("INVALID_ARGUMENTS: rights_confirmed goes only with a link") }
+    if args.rights_confirmed == .Some(true) { nz.mcp.sounds.confirm_youtube_rights()? }
+    let source = source_of(b, args, state)?
+    let (ticket, job) = b.host.reserve(b.client.id, .None, "template", state.stamp)?
+    let work = Work { ticket: move ticket, memories: nz.mcp.Memories.take(), cache: b.host.cache_dir.clone(), source }
+    match move std.sys.Thread.spawn(move work, .{ name: .Some("nuzky-template") }, { move w => work_apart(move w) }) {
+        .Ok(thread) => b.host.jobs.adopt(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            let Work { ticket, memories, .. } = move arg
+            nz.mcp.Memories.release(move memories)
+            nz.session.jobs.Ticket.finish(move ticket, .Err(nz.mcp.io(error).context("Starting a job")))
+        }
+    }
+    let answer = b.answer_job(job, mut turn)?
+    if answer.get("template") is .Some(_) { nz.mcp.json.set(mut answer, "job_id", nz.mcp.json.copy(job, "job_id")) }
+    answer
+}
+
+/// The video to measure: a file with the name its template gets, or a link.
+@derive(Eq, Show)
+priv enum Measured {
+    File { path: str, name: Option<str> }
+    Link(str)
+}
+
+priv fn source_of(b: nz.mcp.Backend, args: nz.mcp.params.MeasureTemplate, state: nz.session.SessionState) -> Measured fails { nz.model.Error } {
+    if args.link is .Some(link) { return .Link(link.clone()) }
+    if args.path is .Some(path) {
+        if !nz.session.files.is_absolute(path) { fail nz.mcp.failed("INVALID_ARGUMENTS: path must be absolute") }
+        return .File { path: path.clone(), name: .None }
+    }
+    let id = args.asset_id.clone() ?? ""
+    let project = b.media_project(state.project)
+    let .Some(asset) = project.asset(id) else { fail nz.mcp.failed("UNKNOWN_ASSET: $id") }
+    .File { path: asset.path.clone(), name: .Some(asset.name.clone()) }
+}
+
+priv struct Work { ticket: nz.session.jobs.Ticket, memories: nz.mcp.Memories, cache: str, source: Measured }
+
+priv fn work_apart(move w: Work) needs { nz.mcp.Around } {
+    let Work { ticket, memories, cache, source } = move w
+    let begun = try ticket.begin()
+    let given = Inside { begun, progress: ticket.progress(), cancel: ticket.cancel(), memories: move memories, cache, source }
+    nz.session.jobs.Ticket.finish(move ticket, nz.mcp.works.guarded("template", move given, { move w => w.answer({ move i => inside(move i) }) }))
+}
+
+priv struct Inside {
+    begun: Result<(), nz.model.Error>
+    progress: nz.session.jobs.Progress
+    cancel: std.sync.Shared<std.sync.Atomic<bool>>
+    memories: nz.mcp.Memories
+    cache: str
+    source: Measured
+}
+
+priv fn inside(move i: Inside) -> Result<nz.serde.Value, nz.model.Error> needs { nz.mcp.Around } {
+    let Inside { begun, progress, cancel, memories, cache, source } = move i
+    let nz.mcp.Memories { session, agent, engine, graphics, vision, mcp, fonts } = move memories
+    let result: Result<nz.serde.Value, nz.model.Error> = provide {
+        nz.session.Kept.Over(move session), nz.agent.Kept.Over(move agent), nz.engine.Kept.Over(move engine), nz.graphics.Kept.Over(move graphics),
+        nz.engine.render.Captions, nz.graphics.Draws, nz.vision.Kept.Over(move vision), nz.mcp.Kept.Over(move mcp), nz.mcp.fonts.Installed.Over(move fonts),
+    } { if begun is .Err(why) { .Err(why.clone()) } else { try measure(progress, cancel, cache, source) } }
+    nz.session.jobs.Progress.release(move progress)
+    std.sync.Shared.release_atomic(move cancel)
+    result
+}
+
+priv const NEXT: str = "Show the user what it learned: each rule's summary and what was not measured. Then use_template with this job_id: target project to cut only this project like it, or target style to put it into the creator's style for every video once they agreed. leave_out names rules the user turned off."
+
+priv fn measure(progress: nz.session.jobs.Progress, cancel: std.sync.Shared<std.sync.Atomic<bool>>, cache: str, source: Measured) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let ready = try nz.mcp.transcript.models(nz.mcp.transcript.best_model())
+    if ready.is_err() && nz.mcp.transcript.can_ask() { nz.mcp.transcript.ask_for_model(cancel, progress)? }
+    let (path, name, fetched) = match source {
+        .File { path, name } => (path.clone(), name.clone(), false)
+        .Link(link) => {
+            progress.set("downloading", .Some(0.0))
+            let (path, title) = nz.mcp.style.fetch_link(link, cache, cancel, { part => progress.set("downloading", .Some(part)) })?
+            (path, Option.Some(title), true)
+        }
+    }
+    let measured = try nz.mcp.style.measure(path, name, nz.mcp.style.Hearing.usual(), cache, cancel, { now => tell(progress, now) })
+    if fetched { nz.mcp.discard(path) }
+    nz.mcp.json.object([("template", nz.mcp.json.of(measured?)), ("next", nz.mcp.json.text(NEXT))])
+}
+
+priv fn tell(progress: nz.session.jobs.Progress, now: nz.mcp.style.Measuring) needs { std.sys.Clock } {
+    match now {
+        .Words(.Waiting) => progress.set("waiting_for_other_transcription", .None)
+        .Words(_) => progress.set("recognising_speech", .None)
+        .Picture(part) => progress.set("reading_the_picture", .Some(part))
+    }
+}

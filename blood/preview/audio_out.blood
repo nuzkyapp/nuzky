@@ -1,0 +1,228 @@
+namespace nz.preview
+
+priv const CHUNK: u64 = 1024
+/// 200 ms.
+priv const RING_FRAMES: u64 = 9_600
+/// How long the clock goes on between two buffers of the output.
+priv const BETWEEN_NS: u64 = 60_000_000
+priv const FULL_NS: i64 = 4_000_000
+
+/// The project as it plays, which an edit replaces.
+pub linear struct Playing { priv at: std.sync.Shared<std.sync.Mutex<std.sync.Shared<nz.model.Project>>> }
+
+pub fn Playing.new(move project: std.sync.Shared<nz.model.Project>) -> Playing { Playing { at: std.sync.Shared.new_mutex(move project) } }
+
+pub fn Playing.share(p: Playing) -> Playing { Playing { at: p.at.share() } }
+
+pub fn Playing.set(p: Playing, move project: std.sync.Shared<nz.model.Project>) {
+    let old = p.at.with_mutex() { mut held => std.mem.replace(mut held, project.share()) }
+    std.sync.Shared.release(move project)
+    std.sync.Shared.release(move old)
+}
+
+pub fn Playing.now(p: Playing) -> std.sync.Shared<nz.model.Project> { p.at.with_mutex() { mut held => held.share() } }
+
+pub fn Playing.release(move p: Playing) {
+    let Playing { at } = move p
+    std.sync.Shared.release_mutex_with(move at) { move project => std.sync.Shared.release(move project) }
+}
+
+/// What playing sound needs of the computer.
+pub bundle Sounding = { nz.engine.audio.Mixing, std.sys.Clock, std.sys.Threads, std.Log, Output }
+
+/// Plays a project's sound from a place on. The output is the master clock: the playhead is derived from how much mixed
+/// sound it has taken. `AudioOut.close` ends it.
+pub linear struct AudioOut {
+    priv failed: bool
+    /// `.None` where nothing plays: the system's clock then runs on.
+    priv stream: Option<Stream>
+    priv stop: std.sync.Shared<std.sync.Atomic<bool>>
+    priv muted: std.sync.Shared<std.sync.Atomic<bool>>
+    priv mixer: Vec<std.sys.Thread<()>>
+    priv start_us: i64
+    priv rate: f64
+    priv started_ns: u64
+}
+
+/// What the thread that mixes gets.
+priv linear struct Mix {
+    stream: Stream
+    project: Playing
+    start_us: i64
+    rate: f64
+    cache_dir: str
+    stop: std.sync.Shared<std.sync.Atomic<bool>>
+    muted: std.sync.Shared<std.sync.Atomic<bool>>
+    kept: nz.engine.Handle
+}
+
+/// `muted` silences the output while the clock keeps running, so the picture plays on in time. `rate` is the preview's
+/// playback speed, below zero backwards; faster sound keeps its pitch.
+pub fn AudioOut.start(move project: Playing, start_us: i64, rate: f64, cache_dir: str, move muted: std.sync.Shared<std.sync.Atomic<bool>>) -> AudioOut needs { Sounding } {
+    let out = AudioOut {
+        failed: false, stream: .None, stop: std.sync.Shared.new_atomic(false), muted: move muted, mixer: std.Vec.new_linear<std.sys.Thread<()>>(),
+        start_us, rate, started_ns: std.sys.Clock.now(),
+    }
+    let channels = Output.channels()
+    let why: Option<str> = if channels is .Some(n) { out.opened(move project, cache_dir, n) } else {
+        Playing.release(move project)
+        .Some("there is none")
+    }
+    if why is .Some(reason) {
+        out.failed = channels is .Some(_)
+        std.Log.warn("No audio output ($reason); playback runs silent on the system clock")
+    }
+    out
+}
+
+/// Opens the output and has a thread mix for it. Answers why it does not play.
+priv fn AudioOut.opened(mut out: AudioOut, move project: Playing, cache_dir: str, channels: u32) -> Option<str> needs { Sounding } {
+    let stream = match try Output.create(std.num.clamp(channels, 1, 2), RING_FRAMES, is_up(out.muted)) {
+        .Ok(made) => made
+        .Err(e) => {
+            Playing.release(move project)
+            return .Some(e.full())
+        }
+    }
+    let mix = Mix {
+        stream, project: move project, start_us: out.start_us, rate: out.rate, cache_dir: cache_dir.clone(), stop: out.stop.share(), muted: out.muted.share(),
+        kept: nz.engine.Kept.share(),
+    }
+    match move std.sys.Thread.spawn(move mix, .{ name: .Some("audio-mix") }, { move mix => mixes(move mix) }) {
+        .Ok(thread) => out.mixer.push_linear(move thread)
+        .Err(refused) => {
+            let std.sys.Thread.SpawnError { arg, error } = move refused
+            Mix.release(move arg)
+            Output.close(stream)
+            return .Some("${error.kind}")
+        }
+    }
+    if (try Output.play(stream)) is .Err(e) {
+        out.end_mixer()
+        Output.close(stream)
+        return .Some(e.full())
+    }
+    out.stream = .Some(stream)
+    .None
+}
+
+fn is_up(flag: std.sync.Shared<std.sync.Atomic<bool>>) -> bool { flag.with({ f => f.load(.Relaxed) }) }
+
+fn raise(flag: std.sync.Shared<std.sync.Atomic<bool>>, up: bool) { flag.with({ f => f.store(up, .Relaxed) }) }
+
+priv fn AudioOut.end_mixer(mut out: AudioOut) {
+    raise(out.stop, true)
+    std.Vec.drain_with(std.mem.replace(mut out.mixer, std.Vec.new_linear<std.sys.Thread<()>>())) { move thread => std.sys.Thread.join(move thread) }
+}
+
+/// Stops the sound at once.
+pub fn AudioOut.close(move out: AudioOut) needs { Output } {
+    raise(out.stop, true)
+    if out.stream is .Some(stream) { Output.stop(stream) }
+    out.end_mixer()
+    if out.stream is .Some(stream) { Output.close(stream) }
+    let AudioOut { stop, muted, mixer, .. } = move out
+    std.sync.Shared.release_atomic(move stop)
+    std.sync.Shared.release_atomic(move muted)
+    std.Vec.drain_with(move mixer) { move thread => std.sys.Thread.join(move thread) }
+}
+
+/// Whether the computer has a sound output that did not open.
+pub fn AudioOut.failed(out: AudioOut) -> bool { out.failed }
+
+pub fn AudioOut.rate(out: AudioOut) -> f64 { out.rate }
+
+/// Whether the device it played on is gone and there is no other: its clock stands, and playing on takes another output.
+pub fn AudioOut.lost(out: AudioOut) -> bool needs { Output } { if out.stream is .Some(stream) { Output.lost(stream) } else { false } }
+
+/// Whether the sound heard has moved from where playback started, which takes the output's latency.
+pub fn AudioOut.moving(out: AudioOut) -> bool needs { Output, std.sys.Clock } { out.now_us() != out.start_us }
+
+/// Where on the timeline the sound now heard plays.
+pub fn AudioOut.now_us(out: AudioOut) -> i64 needs { Output, std.sys.Clock } {
+    let .Some(stream) = out.stream else { return along(out, ((std.sys.Clock.now() - out.started_ns) / 1000).to_i64()) }
+    let heard = Output.heard(stream)
+    if heard.frames == 0 { return out.start_us }
+    let since = std.num.min(std.sys.Clock.now().saturating_sub(heard.at_ns), BETWEEN_NS) / 1000
+    let played = heard.frames * 1_000_000 / nz.model.SAMPLE_RATE.to_u64()
+    along(out, std.num.max((played + since).to_i64() - (heard.latency_ns / 1000).to_i64(), 0))
+}
+
+priv fn along(out: AudioOut, played_us: i64) -> i64 { out.start_us + std.f64.round(played_us.to_f64() * out.rate).to_i64() }
+
+priv fn Mix.release(move m: Mix) {
+    let Mix { project, stop, muted, kept, .. } = move m
+    Playing.release(move project)
+    std.sync.Shared.release_atomic(move stop)
+    std.sync.Shared.release_atomic(move muted)
+    nz.engine.Handle.release(move kept)
+}
+
+priv fn mixes(move m: Mix) needs { std.sys.Fs, std.sys.Clock, Output } {
+    let Mix { stream, project, start_us, rate, cache_dir, stop, muted, kept } = move m
+    provide { nz.engine.Kept.Over(move kept) } { mix_on(stream, project, start_us, rate, cache_dir, stop, muted) }
+    Playing.release(move project)
+    std.sync.Shared.release_atomic(move stop)
+    std.sync.Shared.release_atomic(move muted)
+}
+
+/// Keeps the stream full until `stop`.
+priv fn mix_on(stream: Stream, project: Playing, start_us: i64, rate: f64, cache_dir: str, stop: std.sync.Shared<std.sync.Atomic<bool>>, muted: std.sync.Shared<std.sync.Atomic<bool>>)
+    needs { nz.engine.audio.Mixing, std.sys.Clock, Output } {
+    let mixer = nz.engine.audio.Mixer.new(cache_dir)
+    defer nz.engine.audio.Mixer.close(move mixer)
+    let at = nz.engine.audio.us_to_samples(start_us)
+    let chunk = std.Vec.filled<f32>(CHUNK * 2, 0.0)
+    let tempo = nz.engine.stretch.Tempo.new(rate.abs())
+    let ready: Vec<f32> = []
+    let given: u64 = 0
+    while !is_up(stop) {
+        Output.mute(stream, is_up(muted))
+        if given == ready.len() {
+            ready.clear()
+            given = 0
+            let now = project.now()
+            if rate < 0.0 { at -= CHUNK.to_i64() }
+            now.with() { p => mixer.mix(p, at, mut chunk.view_of_mut()) }
+            std.sync.Shared.release(move now)
+            if rate < 0.0 { reverse_frames(mut chunk) } else { at += CHUNK.to_i64() }
+            if stream.channels == 1 { fold(mut chunk) }
+            if rate.abs() == 1.0 { ready.append_copy(chunk) } else {
+                tempo.push(chunk.view_of())
+                tempo.pull(mut ready)
+            }
+            if stream.channels == 1 { halve(mut ready) }
+            continue
+        }
+        let n = Output.write(stream, ready.view_of()[given..])
+        given += n
+        if n == 0 { std.sys.Clock.sleep(std.time.Duration { ns: FULL_NS }) }
+    }
+}
+
+/// Puts the stereo frames of `sound` in reverse order.
+fn reverse_frames(mut sound: Vec<f32>) {
+    let frames = sound.len() / 2
+    for i in 0..frames / 2 { for c in 0..2u64 {
+        let (a, b) = (i * 2 + c, (frames - 1 - i) * 2 + c)
+        let kept = sound[a]
+        sound[a] = sound[b]
+        sound[b] = kept
+    } }
+}
+
+/// Both channels of each frame become their middle, as an output with one speaker plays them.
+priv fn fold(mut sound: Vec<f32>) {
+    for i in 0..sound.len() / 2 {
+        let middle = (sound[i * 2] + sound[i * 2 + 1]) * 0.5
+        sound[i * 2] = middle
+        sound[i * 2 + 1] = middle
+    }
+}
+
+/// Keeps one channel of stereo sound.
+priv fn halve(mut sound: Vec<f32>) {
+    let frames = sound.len() / 2
+    for i in 0..frames { sound[i] = sound[i * 2] }
+    sound.truncate(frames)
+}

@@ -1,0 +1,153 @@
+/// What the transcript does to the video: cutting words, pauses and earlier takes, bringing cuts back, correcting words, and
+/// the transcript as a text to copy or save. Each edit is one undo step, runs after the edits made before it, and offers Undo.
+namespace nz.ui.cutting
+
+pub struct State {
+    /// Cuts asked back already: a second double click before the text shows them back asks for nothing.
+    restoring: Vec<str> = []
+}
+
+/// The view a cut was made in: the transcript's key and the slider's step, so that it cuts what it showed.
+@derive(Eq) pub struct Seen { pub key: str, pub level: u8, pub speed: Option<f32> }
+
+pub enum Msg {
+    /// Cuts words `from..to` and these hesitations; `said` is what it cut, "3 words". The playhead lands on the cut.
+    Words { in_view: Seen, from: u64, to: u64, hesitations: Vec<u64>, said: str }
+    /// Cuts these pauses, hesitations and pauses sped up already, by place in the view.
+    Picked { in_view: Seen, pauses: Vec<u64>, hesitations: Vec<u64>, sped: Vec<u64>, said: str }
+    /// Cuts every pause over the pause length, or plays them faster when the view says so; `n` of them.
+    Pauses { in_view: Seen, n: u64 }
+    /// Remove retakes and pauses; `said` is what it does.
+    Retakes { in_view: Seen, said: str }
+    /// Keeps take `k` of the group `g` and cuts the others, `of` in all.
+    Take { in_view: Seen, g: u64, k: u64, of: u64 }
+    /// Brings these cuts back; `said` names them.
+    Restore { ids: Vec<str>, said: str }
+    Restored { ids: Vec<str>, said: str }
+    /// Corrects how word `i` reads, `shown` until now, in the transcript and in the captions that show it.
+    Correct { key: str, i: u64, text: str, shown: str }
+    Named { text: str, shown: str, captions: u64, step: nz.ui.Step }
+    Copy
+    Copying
+    /// Saves the text, each paragraph led by its time when `timed`.
+    Save { timed: bool }
+    Place { timed: bool }
+    Saving { path: str, timed: bool, asked: bool }
+    Saved { path: str }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Cutting(m)) }
+
+pub fn seen(v: nz.app.transcript.TranscriptView) -> Seen { Seen { key: v.key.clone(), level: v.level, speed: v.pause_speed } }
+
+/// The message that brings these cuts back, None while they already are.
+pub fn restore(e: nz.ui.Editor, cuts: Vec<nz.mcp.transcript.CutView>) -> Option<nz.ui.Msg> {
+    let asked: Vec<nz.mcp.transcript.CutView> = []
+    for c in cuts { if !e.screens.cutting.restoring.contains(c.id) { asked.push(c.clone()) } }
+    if asked.is_empty() { return .None }
+    .Some(me(.Restore { ids: [c.id.clone() for c in asked], said: nz.ui.transcript.cuts_text(asked, nz.ui.transcript.one_kind(asked)) }))
+}
+
+/// The words changed, so what was asked back shows or was refused.
+pub fn arrived(mut e: nz.ui.Editor) { e.screens.cutting.restoring = [] }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Restore { ids, said } => {
+            if ids.is_empty() || e.locked() { return }
+            for id in ids { e.screens.cutting.restoring.push(id.clone()) }
+            e.edit([.RestoreSpeechCuts { ids: ids.clone() }], then: .Some(me(.Restored { ids, said })))
+        }
+        .Take { in_view, g, k, of } => {
+            // A take asked for: a second click before the text shows it chosen asks for nothing.
+            if e.locked() || e.waits({ m => m is .To(.Cutting(.Take { .. })) }) { return }
+            e.run_in_turn(me(.Take { in_view, g, k, of }))
+        }
+        .Copy => e.when_idle(me(.Copying))
+        .Copying => e.ask_for(.TranscriptText { timed: false, expected_epoch: e.epoch() }, me(.Copying))
+        .Save { timed } => {
+            let name: str = if e.snap is .Some(s) { nz.ui.export_folder.safe_name(s.project.name, "Nuzky") } else { "Nuzky" }
+            nz.ui.export_folder.ask(mut e, "$name transcript.txt", ["txt"], me(.Place { timed }))
+        }
+        .Saving { path, timed, asked } => e.ask_for(.SaveTranscript { path: path.clone(), timed, replace_existing: asked, expected_epoch: e.epoch() }, me(.Saved { path }))
+        .Restored { .. } | .Named { .. } | .Place { .. } | .Saved { .. } => ()
+        other => { if e.locked() { return }; e.run_in_turn(me(move other)) }
+    }
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
+    match m {
+        .Words { in_view, from, to, hesitations, .. } => .Ask(.CutWords { key: in_view.key.clone(), delete: [[from, to]], hesitations: hesitations.clone(), level: in_view.level, expected_epoch: epoch.clone() })
+        .Picked { in_view, pauses, hesitations, sped, .. } => .Ask(.RemovePauses { key: in_view.key.clone(), level: in_view.level, only: .Some(pauses.clone()), hesitations: hesitations.clone(), sped: sped.clone(), speed: .None, expected_epoch: epoch.clone() })
+        .Pauses { in_view, .. } => .Ask(.RemovePauses { key: in_view.key.clone(), level: in_view.level, only: .None, hesitations: [], sped: [], speed: in_view.speed, expected_epoch: epoch.clone() })
+        .Retakes { in_view, .. } => .Ask(.RemoveRetakes { key: in_view.key.clone(), level: in_view.level, speed: in_view.speed, expected_epoch: epoch.clone() })
+        .Take { in_view, g, k, .. } => .Ask(.ChooseTake { key: in_view.key.clone(), group: g, take: k, level: in_view.level, speed: in_view.speed, expected_epoch: epoch.clone() })
+        .Correct { key, i, text, shown } => .Ask(.CorrectWords { key: key.clone(), corrections: [nz.app.api.WordFix { i, text: text.clone(), expected: shown.clone() }], expected_epoch: epoch.clone() })
+        _ => .Nothing
+    }
+}
+
+priv fn length(us: i64) -> str { nz.ui.time.format_duration(us) }
+
+/// How long the video got shorter by a cut and where the cut lies; None when it was refused.
+priv fn cut_of(answer: nz.app.api.Answer) -> Option<(i64, i64)> {
+    match answer { .CutWords(c) | .RemovePauses(c) | .RemoveRetakes(c) => .Some((c.removed_us, c.start_us)), _ => .None }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Words { said, .. } | .Picked { said, .. } => if cut_of(answer) is .Some((us, at)) {
+            e.news_undo("Removed $said (${length(us)})")
+            e.seek(at)
+            nz.ui.transcript_text.clear(mut e)
+        }
+        .Pauses { in_view, n } => if cut_of(answer) is .Some((us, _)) {
+            let pauses = nz.ui.usage.counted(n, "pause")
+            e.news_undo(if in_view.speed is .Some(x) { "Sped up $pauses ${nz.ui.transcript.speed_text(x)} (${length(us)} shorter)" } else { "Removed $pauses (${length(us)})" })
+        }
+        .Retakes { said, .. } => if cut_of(answer) is .Some((us, _)) { e.news_undo("$said (${length(us)})") }
+        .Take { k, of, .. } => if answer is .ChooseTake(done) {
+            let gone = done.removed_us - done.restored_us
+            let change = if gone >= 0 { "${length(gone)} shorter" } else { "${length(-gone)} longer" }
+            e.news_undo("Kept take ${k + 1} of $of, cut the other${if of == 2 { "" } else { "s" }} ($change)")
+            e.seek(done.start_us)
+        }
+        .Restored { ids, said } => {
+            if answer is .Failed { .. } { e.screens.cutting.restoring.retain { id => !ids.contains(id) }; return }
+            e.news_undo("Restored $said")
+            nz.ui.transcript_text.clear(mut e)
+        }
+        .Correct { text, shown, .. } => if answer is .CorrectWords(done) {
+            let step = e.step()
+            if e.screens.names.names is .None { e.ask_app(.SavedNames, me(.Named { text, shown, captions: done.captions, step })) } else { corrected(mut e, text, shown, done.captions, move step) }
+        }
+        .Named { text, shown, captions, step } => {
+            if move answer is .SavedNames(all) { e.screens.names = nz.ui.names.State { names: .Some(all) } }
+            corrected(mut e, text, shown, captions, move step)
+        }
+        .Copying => match move answer {
+            .TranscriptText(text) => { e.cmds.copy_text(text); e.cmds.toast("Copied the transcript", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success }) }
+            .Failed { message } => e.error(message)
+            _ => ()
+        }
+        .Place { timed } => if nz.ui.export_folder.picked(mut e, move answer) is .Some(path) {
+            // The save dialog asked before replacing the name it returned, not one with the extension added.
+            let whole = std.text.lower(path).ends_with(".txt")
+            e.when_idle(me(.Saving { path: if whole { path } else { "$path.txt" }, timed, asked: whole }))
+        }
+        .Saved { path } => {
+            let name = nz.ui.export_folder.file_name(path)
+            if answer is .Failed { message } { if message.contains("OUTPUT_EXISTS") { e.say_error("$name already exists. Save again with another name.") } else { e.error(message) }; return }
+            e.cmds.toast("Saved the transcript as $name", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Success, action: .Some(("Show in folder", .Do(.ShowInFolder { path }))) })
+        }
+        _ => ()
+    }
+}
+
+/// Only a word the user chooses to keep is saved: a typo or a reworded sentence is not a name.
+priv fn corrected(mut e: nz.ui.Editor, text: str, shown: str, captions: u64, move step: nz.ui.Step) {
+    let also = if captions == 0 { "" } else if captions == 1 { ", also in its caption" } else { ", also in $captions captions" }
+    let known: Vec<str> = if e.screens.names.names is .Some(all) { all.clone() } else { [] }
+    let keep: Option<(str, nz.ui.Msg)> = if nz.ui.transcript.name_to_save(text, shown, known) is .Some(name) { .Some(("Save as a name", nz.ui.names.me(.Remember { name }))) } else { .None }
+    e.toast_undo("Corrected “$shown” to “$text”$also", .Info, move step, move keep)
+}

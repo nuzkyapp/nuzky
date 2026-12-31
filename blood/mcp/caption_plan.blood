@@ -1,0 +1,72 @@
+/// The captions build_captions makes. It never transcribes and never waits for sound: it reads only the stored transcripts, the
+/// prepared sound, the creator's style and the saved caption styles, so a plugin may ask for them too.
+namespace nz.mcp.caption_plan
+
+/// The edit from the stored words of `project` (`media` is the same with full paths), and the creator's style it read.
+fn of(
+    args: nz.mcp.params.Captions, project: nz.model.Project, media: nz.model.Project, transcripts: nz.session.transcripts.TranscriptStore, cache: str,
+) -> (nz.model.edit.EditCmd, nz.mcp.style.Defaults) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let scope: Option<Vec<nz.model.edit.TimeRange>> = if args.clip_ids is .Some(ids) { .Some(nz.mcp.transcript.clip_ranges(project, ids)?) } else { .None }
+    let derived = nz.mcp.transcript.derive(media, transcripts)
+    if !derived.untranscribed.is_empty() {
+        let needed = if scope is .Some(ranges) { nz.mcp.transcript.heard_assets_in(project, ranges) } else { nz.mcp.transcript.heard_assets(project) }
+        if scope is .None || derived.untranscribed.any({ id => needed.contains(id) }) {
+            fail nz.mcp.failed("TRANSCRIPT_MISSING: transcribe all heard assets before captions")
+        }
+    }
+    from_words(args, project, media, derived, derived.caption_words(), scope, cache)?
+}
+
+/// As [[of]], from the words `derived` has that start in `scope`, whatever else is heard there. `shown` are the same words as
+/// captions show them, which depends on what is said before them.
+fn from_words(
+    args: nz.mcp.params.Captions, project: nz.model.Project, media: nz.model.Project, derived: nz.mcp.transcript.Derived,
+    move shown: Vec<nz.model.speech.TimelineWord>, move scope: Option<Vec<nz.model.edit.TimeRange>>, cache: str,
+) -> (nz.model.edit.EditCmd, nz.mcp.style.Defaults) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let from = nz.mcp.style.Defaults.read(project.template)
+    let making = nz.mcp.caption_choices.choose(args, project, mut from)?
+    let energy = nz.analysis.prepared_word_energy(media, derived.words, derived.sources, cache) catch { why => fail why.to_model() }
+    let keys = nz.analysis.key_words(derived.words, energy)
+    let (edit, _) = nz.mcp.transcript.caption_edit(nz.mcp.transcript.Captioned { words: shown, keys, scope }, project, making)?
+    (edit, from)
+}
+
+/// Captions without a height of their own go where they hide no face, no text in the picture and none of the project's titles;
+/// those `asked` for a place are moved into the title safe area when they reach out of it, which it answers. Looking is a help,
+/// not a condition: when it fails or takes too long, they go to the usual place.
+fn keep_clear(mut edit: nz.model.edit.EditCmd, project: nz.model.Project, asked: bool, cancel: std.sync.Atomic<bool>) -> bool needs { nz.mcp.Host } {
+    let was = placed(edit)
+    if was.y is .None {
+        match try nz.vision.caption_place.caption_height(project, edit, nz.analysis.models_dir(), PLACE_WITHIN_MS, cancel) {
+            .Ok(.Some(y)) => put(mut edit, nz.model.edit.TransformPatch { y: .Some(y), ..was })
+            .Ok(.None) => {}
+            .Err(why) => std.Log.warn("captions go to the usual place: ${why.full()}")
+        }
+        return false
+    }
+    if !asked { return false }
+    let .Ok(.Some(at)) = try nz.vision.caption_place.inside(project, edit) else { return false }
+    put(mut edit, nz.model.edit.TransformPatch { x: .Some(at.x), y: .Some(at.y), ..was })
+    true
+}
+
+priv const PLACE_WITHIN_MS: u64 = 6_000
+
+priv fn placed(edit: nz.model.edit.EditCmd) -> nz.model.edit.TransformPatch {
+    let given: Option<nz.model.edit.TransformPatch> = match edit {
+        .AddCaptions { transform, .. } => transform
+        .ReplaceCaptions { transform, .. } => transform
+        _ => .None
+    }
+    given ?? nz.mcp.transcript.NOWHERE
+}
+
+priv fn put(mut edit: nz.model.edit.EditCmd, place: nz.model.edit.TransformPatch) {
+    edit = match move edit {
+        .AddCaptions { segments, style, anim_in, anim_out, translation, .. } =>
+            nz.model.edit.EditCmd.AddCaptions { segments, style, anim_in, anim_out, transform: .Some(place), translation }
+        .ReplaceCaptions { track_id, segments, style, anim_in, anim_out, ranges, .. } =>
+            nz.model.edit.EditCmd.ReplaceCaptions { track_id, segments, style, anim_in, anim_out, transform: .Some(place), ranges }
+        other => other
+    }
+}

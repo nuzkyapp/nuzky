@@ -1,0 +1,100 @@
+/// Whether speech recognition may use the graphics card. whisper.cpp's Vulkan backend and the drivers under it can end the
+/// whole app, so while recognition runs on the card a file in the models folder is open, and a crash notes itself there.
+/// The next recognition, of the app, the CLI or an agent's server, then uses the processor, until the person asks for the
+/// card again. Only a crash writes into the file: quitting, a kill, Task Manager, a shutdown and lost power leave it empty,
+/// and an empty one means nothing.
+///
+/// Recognition holds `.recognition.lock`, so one process at a time has the file open. macOS keeps none.
+namespace nz.analysis
+
+/// Whether the card has too little memory of its own to recommend the largest model for it. ggml says nothing of how fast
+/// a card is, nor how much memory integrated graphics may use, so those are never small here.
+pub fn small_card() -> bool needs { nz.sys.Vars, std.sys.Fs, nz.analysis.native.Speech } {
+    nz.analysis.card.card() is .Some(found) && found.memory is .Some(memory) && memory < nz.analysis.card.SMALL_MEMORY
+}
+
+/// Whether Nuzky crashed while it recognised speech on the graphics card, so recognition uses the processor.
+pub fn card_failed() -> bool needs { nz.sys.Vars, std.sys.Fs } { nz.analysis.card.failed(models_dir()) }
+
+/// Lets recognition use the graphics card again, as after an update of its driver.
+pub fn use_card_again() needs { nz.sys.Vars, std.sys.Fs } fails { std.sys.IoError } {
+    if card_failed() { std.sys.Fs.remove(nz.analysis.card.file_in(models_dir()))? }
+}
+
+/// Whether the person still has to be told that recognition moved to the processor; true once for each crash.
+pub fn tell_card_failed() -> bool needs { nz.sys.Vars, std.sys.Fs } { nz.analysis.card.tell(models_dir()) }
+
+namespace nz.analysis.card
+
+priv const FILE: str = ".speech-on-graphics-card"
+priv const CRASHED: str = "crashed\n"
+priv const TOLD: str = "told\n"
+
+/// A graphics card's own memory below which the largest model is not recommended: recognising with it took 1.6 GB at its
+/// peak on a Radeon RX 6800 XT and the small model 0.6 GB, and the desktop and the preview need some of 2 GB too.
+const SMALL_MEMORY: u64 = 2684354560
+
+@derive(Copy) struct Card {
+    /// The card's own memory in bytes; None for integrated graphics, which share the computer's.
+    memory: Option<u64>
+}
+
+/// The device whisper.cpp picks (whisper_backend_init_gpu). Without a Vulkan driver, or with only a software one, ggml
+/// lists none.
+fn card() -> Option<Card> needs { nz.sys.Vars, std.sys.Fs, nz.analysis.native.Speech } {
+    if std.os.target() is .MacOs { return .None }
+    if test_failure().is_some() { return .Some(Card { memory: .None }) }
+    if (try nz.analysis.ggml.ready()).is_err() { return .None }
+    for i in 0..nz.analysis.native.Speech.devices() {
+        let device = nz.analysis.native.Speech.device(i)
+        if device.kind == 1 { return .Some(Card { memory: if device.memory > 0 { .Some(device.memory) } else { .None } }) }
+        if device.kind == 2 { return .Some(Card { memory: .None }) }
+    }
+    .None
+}
+
+/// Whether recognition may run on a graphics card: ggml found one and it did not end Nuzky before.
+fn usable() -> bool needs { nz.sys.Vars, std.sys.Fs, nz.analysis.native.Speech } {
+    card().is_some() && !failed(nz.analysis.models_dir())
+}
+
+fn file_in(dir: str) -> str { std.path.join(dir, FILE) }
+
+priv fn written(dir: str) -> Option<str> needs { std.sys.Fs } { try std.sys.Fs.read_text(file_in(dir)) }
+
+fn failed(dir: str) -> bool needs { std.sys.Fs } { written(dir) is .Some(text) && text.starts_with(CRASHED) }
+
+fn tell(dir: str) -> bool needs { std.sys.Fs } {
+    let .Some(text) = written(dir) else { return false }
+    if !text.starts_with(CRASHED) || text.contains(TOLD) { return false }
+    let file = std.sys.Fs.open(file_in(dir), .Append) catch { std.sys.IoError { .. } => return false }
+    defer std.sys.Fs.close_quiet(move file)
+    (try std.sys.Fs.write_all(file, std.bytes.of_str(TOLD))).is_ok()
+}
+
+/// Open while recognition runs on the card. Close it after the model's memory on the card is freed, which can crash too.
+linear struct Watch { priv path: str, priv file: std.os.Fd }
+
+/// None where the file cannot be written; recognition then runs unwatched.
+fn Watch.start(dir: str) -> Option<Watch> needs { std.sys.Fs, nz.analysis.native.Speech } {
+    let path = file_in(dir)
+    let file = std.sys.Fs.open(path, .Truncate) catch { std.sys.IoError { .. } => return .None }
+    if nz.analysis.native.Speech.card_watch(std.os.Fd.borrow(file).raw_fd()) { return .Some(Watch { path, file }) }
+    std.sys.Fs.close_quiet(move file)
+    .None
+}
+
+fn Watch.close(move w: Watch) needs { std.sys.Fs, nz.analysis.native.Speech } {
+    let Watch { path, file } = move w
+    nz.analysis.native.Speech.card_leave()
+    std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.remove(path) ?? ()
+}
+
+/// How a test makes recognition on the card fail, with or without a card: `NUZKY_TEST_SPEECH_CARD`, or the file it names,
+/// says `state`, `recognition` or `crash`.
+fn test_failure() -> Option<str> needs { nz.sys.Vars, std.sys.Fs } {
+    let asked = nz.sys.Vars.var("NUZKY_TEST_SPEECH_CARD")?
+    let named = std.sys.Fs.read_text(asked) catch { std.sys.IoError { .. } | std.Malformed { .. } => asked.clone() }
+    .Some(nz.unicode.trim(named).to_owned())
+}

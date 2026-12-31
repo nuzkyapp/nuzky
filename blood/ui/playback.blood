@@ -1,0 +1,187 @@
+/// The playhead, playing, the media item in the preview and what the preview draws while something is pointed at.
+namespace nz.ui
+
+/// Moves the playhead, which shows the timeline again. The editor shows it there at once; frames drawn before are dropped
+/// until the engine reports the seek.
+pub fn Editor.seek(mut e: Editor, t_us: i64) {
+    let end = if e.comparing is .Some(c) { c.duration_us } else { e.duration_us() }
+    e.close_item()
+    e.time_us = std.num.max(0, std.num.min(end, t_us))
+    e.seeks += 1
+    if e.generation is .Some(_) { e.sought.clear() }
+    e.generation = .None
+    e.sought.push(e.time_us)
+    e.ask(.Seek { t_us: e.time_us })
+}
+
+/// Whether this is the engine's word of a seek before the last one, whose own is still to come. Without telling them apart a key
+/// pressed quickly would step from where the playhead was before.
+fn Editor.awaits_later_seek(e: Editor, transport: nz.preview.Transport) -> bool { e.generation is .None && !transport.playing && transport.t_us != e.time_us && e.sought.contains(transport.t_us) }
+
+/// Moves the playhead past the entry animation of a clip starting at `start_us` when it stands inside it, so the text shows.
+pub fn Editor.show_past_entry(mut e: Editor, start_us: i64, anim_in: Option<nz.model.Animation>) {
+    if anim_in is .Some(a) { if e.time_us >= start_us && e.time_us < start_us + a.duration_us { e.seek(start_us + a.duration_us) } }
+}
+
+/// Plays or pauses what the preview shows: the project as it is, not a style previewed under the pointer.
+pub fn Editor.toggle_play(mut e: Editor) {
+    if e.item is .Some(_) { e.toggle_item(); return }
+    if e.playing { e.ask(.Pause); return }
+    e.end_preview(true)
+    if e.play.speed == 1.0 { e.ask(.Play) } else { e.ask(.PlayAt { rate: e.play.speed }) }
+}
+
+/// A voiceover is recorded against the picture at 1x, so the speed waits until it ends.
+pub fn Editor.recording(e: Editor) -> bool { e.take is .Countdown | .Recording }
+
+/// J and L play backwards and forwards, each press while already going that way one speed faster; K, None, stops. Forwards
+/// starts at the speed Play uses and becomes it; backwards starts at 1x. A media item in the preview only plays and stops.
+pub fn Editor.shuttle(mut e: Editor, forward: Option<bool>) {
+    if e.item is .Some(i) {
+        let on = forward == .Some(true)
+        if on != i.playing { e.toggle_item() }
+        return
+    }
+    let .Some(on) = forward else { if e.playing { e.ask(.Pause) }; return }
+    if e.recording() || e.duration_us() == 0 { return }
+    let along = e.playing && (e.play.rate > 0.0) == on
+    let next = if along { nz.ui.playing.faster(e.play.rate.abs()) } else if on { e.play.speed } else { 1.0 }
+    if on { e.play.remember_speed(mut e.stored, next) }
+    e.end_preview(true)
+    e.ask(.PlayAt { rate: if on { next } else { -next } })
+}
+
+/// Chooses the speed Play plays at; playing, the preview goes on at it, the same way round.
+pub fn Editor.choose_speed(mut e: Editor, speed: f64) {
+    if e.recording() { return }
+    e.play.remember_speed(mut e.stored, speed)
+    if e.playing && e.play.rate.abs() != speed { e.ask(.PlayAt { rate: if e.play.rate < 0.0 { -speed } else { speed } }) }
+}
+
+pub fn Editor.step_speed(mut e: Editor, up: bool) {
+    let now = if e.playing { e.play.rate.abs() } else { e.play.speed }
+    e.choose_speed(if up { nz.ui.playing.faster(now) } else { nz.ui.playing.slower(now) })
+}
+
+/// Playing on from the other end when the timeline ends.
+fn Editor.play_on(mut e: Editor) {
+    if !(e.page is .Editor) || !e.play.looped || e.recording() || e.snap is .None { return }
+    let rate = e.play.rate
+    if if rate > 0.0 { e.time_us >= e.duration_us() } else { e.time_us <= 0 } { e.ask(.PlayAt { rate }) }
+}
+
+/// The preview over the whole screen, or back. A window already in full screen stays in it when the preview leaves.
+pub fn Editor.toggle_full(mut e: Editor) {
+    e.play.full = !e.play.full
+    if e.play.full { e.was_full = e.window_full }
+    if !e.was_full { e.cmds.fullscreen() }
+}
+
+/// Runs `then` once the video is paused: playing ends choosing in the preview, so a playing one pauses first. The screen
+/// waits for the news `Paused` when this says so.
+pub fn Editor.pause_first(mut e: Editor) -> bool {
+    if !e.playing { return false }
+    e.toggle_play()
+    true
+}
+
+/// Handles `then` once the video is paused, at once when it is.
+pub fn Editor.when_paused(mut e: Editor, move then: Msg) { if e.pause_first() { e.paused_then = [move then] } else { e.cmds.send(move then) } }
+
+/// Shows a media item in the preview, paused at its start. The timeline pauses and keeps its playhead.
+pub fn Editor.open_item(mut e: Editor, asset_id: str) {
+    let found: Option<nz.model.Asset> = if e.snap is .Some(s) { if s.project.asset(asset_id) is .Some(a) { .Some(a.to_owned()) } else { .None } } else { .None }
+    let .Some(asset) = found else { return }
+    e.ask(.Pause)
+    e.opening += 1
+    e.item = .Some(Item { asset })
+    e.ask_for(.SourcePreviewOpen { asset_id: asset_id.clone() }, .Inner(.Source { opening: e.opening }))
+}
+
+fn Editor.item_opened(mut e: Editor, opening: u64, move answer: nz.app.api.Answer) {
+    if opening != e.opening {
+        if e.item is .None && answer is .SourcePreviewOpen(_) { e.ask(.SourcePreviewClose) }
+        return
+    }
+    let .Some(item) = std.mem.take(mut e.item) else { return }
+    match move answer {
+        .SourcePreviewOpen(preview) => item.preview = .Some(move preview)
+        .Failed { message } => item.error = .Some(nz.ui.plain.text(message))
+        _ => ()
+    }
+    e.item = .Some(move item)
+}
+
+/// Back to the timeline in the preview.
+pub fn Editor.close_item(mut e: Editor) {
+    if e.item is .None { return }
+    e.opening += 1
+    e.item = .None
+    e.ask(.SourcePreviewClose)
+}
+
+/// How long the item in the preview plays; a picture has nothing to play.
+pub fn Item.duration_us(i: Item) -> i64 { if i.asset.kind is .Image { 0 } else if i.preview is .Some(p) { p.duration_us } else { 0 } }
+
+pub fn Editor.seek_item(mut e: Editor, t_us: i64) {
+    let .Some(item) = std.mem.take(mut e.item) else { return }
+    let t = std.num.max(0, std.num.min(item.duration_us(), t_us))
+    item.time_us = t
+    item.generation = .None
+    e.item = .Some(move item)
+    e.ask(.SourcePreviewSeek { t_us: t })
+}
+
+fn Editor.toggle_item(mut e: Editor) {
+    let .Some(i) = e.item else { return }
+    if i.duration_us() == 0 { return }
+    let playing = i.playing
+    e.ask(if playing { .SourcePreviewPause } else { .SourcePreviewPlay })
+}
+
+/// How long the pointer rests on a style before the preview draws it, so sweeping across tiles draws only where it stops.
+priv const PREVIEW_DELAY_MS: u64 = 120
+/// How long the preview keeps a style after the pointer leaves it, so moving to the next tile goes straight to it.
+priv const PREVIEW_END_MS: u64 = 150
+
+/// Draws the project in the preview as `what` would leave it, worked out by the `due` of its screen, without an edit and a
+/// moment after the pointer or the keyboard came to its tile, until `end_preview`. Not while an AI run or playback goes on.
+pub fn Editor.preview(mut e: Editor, move what: Msg) {
+    e.peek.serial += 1
+    e.peek.waits = .Some(move what)
+    e.cmds.after(PREVIEW_DELAY_MS, .Inner(.DrawPreview { serial: e.peek.serial }))
+}
+
+fn Editor.draw_preview(mut e: Editor, serial: u64) {
+    if serial != e.peek.serial { return }
+    let .Some(what) = std.mem.take(mut e.peek.waits) else { return }
+    if e.snap is .None || e.ai_run is .Some(_) || e.playing { e.end_preview(true); return }
+    let due = if what is .To(s) { nz.ui.screens.due(e, s, e.epoch()) } else { Due.Nothing }
+    let .Edit(cmds) = due else { return }
+    let still = nz.ui.peek.still(cmds)
+    if !still.is_empty() { e.show_edit(move still) }
+}
+
+/// Draws the project with these edits applied in the preview at once, also while it plays, until `end_preview`: what a clip
+/// edge being dragged would leave.
+pub fn Editor.show_edit(mut e: Editor, move cmds: Vec<nz.model.edit.EditCmd>) {
+    e.settle_preview()
+    if e.snap is .None { return }
+    e.peek.shows = true
+    e.peek.id += 1
+    e.ask(.PreviewEdits { id: e.peek.id, cmds: .Some(move cmds), expected_epoch: e.epoch() })
+}
+
+/// Keeps what the preview draws but drops a preview still waiting: a tile's click applies the change it previews, so the
+/// preview never flashes back to the project first.
+pub fn Editor.settle_preview(mut e: Editor) { e.peek.serial += 1; e.peek.waits = .None }
+
+/// Draws the project as it is again, a moment later unless `now`, so the next tile replaces it first.
+pub fn Editor.end_preview(mut e: Editor, now: bool = false) {
+    e.settle_preview()
+    if !e.peek.shows { return }
+    if !now { e.cmds.after(PREVIEW_END_MS, .Inner(.EndPreview { serial: e.peek.serial })); return }
+    e.peek.shows = false
+    e.peek.id += 1
+    e.ask(.PreviewEdits { id: e.peek.id, cmds: .None, expected_epoch: e.epoch() })
+}

@@ -1,0 +1,1337 @@
+namespace nz.model
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Project {
+    pub version: u32
+    pub name: str
+    pub canvas: nz.model.Canvas
+    pub assets: Vec<nz.model.Asset>
+    /// Compositing order: index 0 is the bottom layer (the main track).
+    pub tracks: Vec<nz.model.Track>
+    /// Recognised words the user corrected. Transcripts belong to the media files and are
+    /// shared by every project, so the corrections live here.
+    @nz.serde.Serde(skip: true, default: true)
+    pub word_corrections: Vec<nz.model.WordCorrection>
+    /// Covers and thumbnails of the video, at most one per format.
+    @nz.serde.Serde(skip: true, default: true)
+    pub thumbnails: Vec<nz.model.Thumbnail>
+    /// Moments of a long video that could each be a reel of their own, in timeline order.
+    @nz.serde.Serde(skip: true, default: true)
+    pub reel_candidates: Vec<nz.model.ReelCandidate>
+    /// The video's chapters for YouTube, in the order they play (`chapters::place`).
+    @nz.serde.Serde(skip: true, default: true)
+    pub chapters: Vec<nz.model.Chapter>
+    /// The timeline of another editor the project was opened from.
+    @nz.serde.Serde(skip: true)
+    pub imported: Option<nz.model.Imported>
+    /// What the creator reads while recording a voiceover, as they pasted or wrote it.
+    @nz.serde.Serde(skip: true)
+    pub script: str = ""
+    /// Edits of main-track clips leave every other track where it is, instead of cutting and moving them with the
+    /// picture (`LinkTracks`). Left out while false, so a project that never unlinked saves as before.
+    @nz.serde.Serde(skip: true)
+    pub unlinked: bool = false
+    /// What cuts made from the transcript took out, oldest first, so the transcript shows it struck through and it
+    /// can come back (`EditCmd::RestoreSpeechCuts`).
+    @nz.serde.Serde(skip: true, default: true)
+    pub speech_cuts: Vec<nz.model.SpeechCut>
+    /// How another finished video is cut, which the AI follows in this project instead of the creator's style.
+    @nz.serde.Serde(skip: true)
+    pub template: Option<nz.model.ProjectTemplate>
+    /// How captions look while the project has none, as the template it was made from had them.
+    @nz.serde.Serde(skip: true)
+    pub caption_look: Option<nz.model.CaptionLook>
+    /// Every timeline of the project in the user's order, once it has had more than one. The open one names itself
+    /// here and keeps its content in the fields above; see `timelines`.
+    @nz.serde.Serde(skip: true, default: true)
+    pub timelines: Vec<nz.model.timelines.Timeline>
+}
+
+/// The look, place and length of captions, without their words.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct CaptionLook {
+    pub style: nz.model.TextStyle
+    @nz.serde.Serde(skip: true)
+    pub anim_in: Option<nz.model.Animation>
+    @nz.serde.Serde(skip: true)
+    pub anim_out: Option<nz.model.Animation>
+    @nz.serde.Serde(default: true)
+    pub transform: nz.model.Transform
+    /// The most words a caption holds, for captions kept short.
+    @nz.serde.Serde(skip: true)
+    pub max_words: Option<u64>
+}
+
+/// A finished video the user chose to cut this project like, as rules an agent follows: only how it is edited,
+/// measured as numbers, never its picture, sound or words.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct ProjectTemplate {
+    /// The video's file name, without its folder.
+    pub name: str
+    /// One line for each rule kept, as the app lists them.
+    @nz.serde.Serde(default: true)
+    pub summaries: Vec<str>
+    /// The rules as Markdown, with a Settings table whose rows stand in for tool arguments, as in EDIT.md.
+    pub text: str
+}
+
+/// Why a transcript cut took its part out, so cuts of one kind can come back together.
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub enum CutKind {
+    /// Silence between words, shortened.
+    Pause
+    /// A sound such as "eee" that recognition did not write.
+    Hesitation
+    /// Filler words such as "ehm" or "jakoby".
+    Filler
+    /// An earlier attempt at a sentence said again.
+    Retake
+    /// Words the user, or an agent, chose to delete.
+    Manual
+}
+
+/// The moment of a media file that plays right next to a cut, which finds the cut again after later edits.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct CutEdge {
+    pub asset_id: str
+    pub source_us: i64
+    /// The clip that played it beside the cut, which tells copies of one take apart.
+    @nz.serde.Serde(skip: true)
+    pub clip_id: Option<str>
+}
+
+/// What a transcript cut took out of one track.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct CutTrack {
+    /// The track as it was, holding what the cut took out of it as its clips, timed from the cut's start; each keeps
+    /// the id of the clip it was part of.
+    pub track: nz.model.Track
+    /// The track's place in the stack, for a track the cut left empty.
+    pub index: u64
+    /// For each clip, the piece of the same clip the cut left right after it, which it joins again.
+    pub joins: Vec<Option<str>>
+    /// How far before the cut's start its clips reach, from where their times count: a clip the cut took away whole,
+    /// such as a caption whose words were all cut, is kept whole, with the silence around its words.
+    @nz.serde.Serde(skip: true)
+    pub lead_us: i64 = 0
+}
+
+/// A part of the timeline a transcript cut took out (`EditCmd::CutSpeech`), kept until it is restored.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct SpeechCut {
+    pub id: str
+    pub kind: nz.model.CutKind
+    /// How long it was on the timeline.
+    pub duration_us: i64
+    /// What played right before it and right after it; either finds where it lies now.
+    @nz.serde.Serde(skip: true)
+    pub before: Option<nz.model.CutEdge>
+    @nz.serde.Serde(skip: true)
+    pub after: Option<nz.model.CutEdge>
+    /// Every track it cut, also the ones it took nothing from, which open again when it comes back.
+    pub tracks: Vec<nz.model.CutTrack>
+    /// The tracks it left in place, such as music, which stay so when it comes back; tracks made since open as
+    /// tracks that follow the picture do.
+    @nz.serde.Serde(skip: true, default: true)
+    pub kept: Vec<str>
+}
+
+/// A chapter of the video. It belongs to the word it opens with, as transcripts belong to their files, so it
+/// follows every cut and speed change; the first chapter starts at 0:00 whatever its word.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Chapter {
+    pub title: str
+    /// The file the chapter's first word is said in.
+    pub asset_id: str
+    /// Where that word starts in the file.
+    pub source_us: i64
+}
+
+/// A timeline cut in another editor, such as a CapCut draft, as it was opened into this project.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Imported {
+    /// Such as "CapCut".
+    pub editor: str
+    /// The timeline's folder or file, as it was opened. Opening never changes it.
+    pub path: str
+    /// When the timeline was last saved before it was opened, in milliseconds since 1970; 0 when it does not say.
+    pub modified_ms: i64 = 0
+    /// One line for each kind of thing in it that did not come over, in plain words.
+    pub left_out: Vec<str>
+}
+
+/// A moment proposed as a reel, by an agent or found by Nuzky. It is the transcript's words `from` to `to`, inclusive, which played
+/// from `start_us` to `end_us` when it was proposed; a reel is made of it only while they still do.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct ReelCandidate {
+    pub id: str
+    pub from: u64
+    pub to: u64
+    pub start_us: i64
+    pub end_us: i64
+    pub title: str
+    /// The sentence the reel opens with.
+    pub hook: str
+    /// Why it works on its own.
+    pub why: str
+    /// How long the reel is once made: the words, the silence kept around them and pauses shortened as cuts do.
+    pub duration_us: i64
+    /// 0 to 1, higher is better.
+    pub score: f32
+    pub status: nz.model.ReelStatus
+    /// The reel's own project, once made.
+    @nz.serde.Serde(skip: true)
+    pub project_path: Option<str>
+    /// The reel's cover; nothing makes it yet.
+    @nz.serde.Serde(skip: true)
+    pub thumbnail: Option<nz.model.Thumbnail>
+    /// The pause length `duration_us` was measured with, which trimming and making the reel keep. Candidates
+    /// proposed before it was kept were all measured with 300 ms.
+    @nz.serde.Serde(skip: true)
+    pub shorten_pauses_us: Option<i64>
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub enum ReelStatus {
+    Proposed
+    Picked
+    Rejected
+    /// Its project exists at `project_path`.
+    Made
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub enum ThumbnailFormat {
+    /// Reels, TikTok and Shorts cover, 1080 × 1920.
+    @nz.serde.Serde(rename: "cover_9x16")
+    Cover9x16
+    /// YouTube thumbnail, 1280 × 720.
+    @nz.serde.Serde(rename: "youtube_16x9")
+    Youtube16x9
+}
+
+/// A still made from one frame of the video: a background, the person cut out of the frame, an
+/// outline around them and text, some of it behind them. Sizes are in thumbnail pixels.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Thumbnail {
+    pub format: nz.model.ThumbnailFormat
+    /// The frame, as the video shows it at this timeline time without its text tracks.
+    pub time_us: i64
+    /// An image of the project drawn instead of the frame, such as one an agent generated; `time_us` is
+    /// then unused. `frame` places it as it places the frame.
+    @nz.serde.Serde(skip: true)
+    pub image: Option<str>
+    /// Where the frame sits, as for clips: scale 1 fits the whole frame inside the thumbnail, x and y move its
+    /// centre by fractions of the thumbnail, crop cuts its edges without moving the rest.
+    @nz.serde.Serde(default: true)
+    pub frame: nz.model.Transform
+    @nz.serde.Serde(default: true)
+    pub background: nz.model.ThumbnailBackground
+    /// Bottom to top.
+    @nz.serde.Serde(default: true)
+    pub texts: Vec<nz.model.ThumbnailText>
+    @nz.serde.Serde(skip: true)
+    pub outline: Option<nz.model.ThumbnailOutline>
+    /// Images of the project drawn over the cover, such as a logo, bottom to top: in front of the person and their
+    /// outline, behind the texts in front.
+    @nz.serde.Serde(skip: true, default: true)
+    pub overlays: Vec<nz.model.ThumbnailOverlay>
+}
+
+/// An image on a thumbnail, its transparency kept.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct ThumbnailOverlay {
+    pub asset_id: str
+    /// As for the frame: scale 1 fits the whole image inside the thumbnail, x and y move its centre by fractions of
+    /// the thumbnail.
+    pub transform: nz.model.Transform
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct ThumbnailBackground {
+    /// A copy of the frame behind the person: the frame as placed, enlarged about its centre until it covers
+    /// the thumbnail. False shows only `color`.
+    pub picture: bool = true
+    /// Blur of that copy, 0 (sharp) to 1 (strongest).
+    pub blur: f32 = 0.0
+    /// How much darker the background gets, 0 (unchanged) to 1 (black).
+    pub dim: f32 = 0.0
+    /// `#rrggbb` under everything.
+    pub color: str = "#000000"
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct ThumbnailText {
+    pub text: str
+    /// Font size and outline in thumbnail pixels; lines wrap at 90% of the thumbnail width by default.
+    pub style: nz.model.TextStyle
+    @nz.serde.Serde(default: true)
+    pub transform: nz.model.Transform
+    /// Drawn behind the person, so their head can cover part of it.
+    pub behind: bool = false
+}
+
+/// A solid line around the person, like a sticker's edge.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct ThumbnailOutline {
+    /// `#rrggbb` or `#rrggbbaa`
+    pub color: str
+    /// Thumbnail pixels, up to 100.
+    pub width: f32
+}
+
+/// A word as the user corrected it. It applies only while the file's transcript has a word that
+/// starts at `source_start_us` with the `original` text: recognised again differently, the
+/// correction does nothing, and it never moves to another word.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct WordCorrection {
+    pub asset_id: str
+    /// Where the word starts in its media file.
+    pub source_start_us: i64
+    /// The word as recognised.
+    pub original: str
+    pub text: str
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Canvas {
+    pub width: u32
+    pub height: u32
+    pub fps: u32
+    /// `#rrggbb`
+    pub background: str
+    /// 0 keeps the solid background. Above 0 a blurred, canvas-filling copy of the
+    /// main-track frame shows behind it (CapCut "Canvas: Blur"); 1 is the strongest blur.
+    pub background_blur: f32 = 0.0
+    /// Someone chose this resolution and frame rate as the video's quality, so the export dialog starts from them
+    /// instead of the resolution and preset of the last export. Set by `SetCanvas` with a frame rate. Left out while
+    /// false, so a project that never chose one saves as before.
+    @nz.serde.Serde(skip: true)
+    pub quality_chosen: bool = false
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show, Default)
+pub enum AssetKind {
+    @std.Default(default)
+    Video
+    Audio
+    Image
+}
+
+@derive(nz.serde.Serde, Eq, Show, Default)
+pub struct Asset {
+    pub id: str
+    pub name: str
+    pub path: str
+    pub kind: nz.model.AssetKind
+    /// 0 for still images.
+    pub duration_us: i64
+    /// Display size, after applying rotation metadata.
+    pub width: u32
+    pub height: u32
+    pub fps: f64
+    pub has_audio: bool
+    /// Clockwise rotation from container metadata (0, 90, 180, 270).
+    pub rotation: u32 = 0
+    /// Mirrored left to right after the rotation, as front-camera photos can ask in EXIF.
+    @nz.serde.Serde(skip: true)
+    pub mirror: bool = false
+    /// Where a sound from the sound library came from, so the video can credit it. None for the
+    /// user's own files.
+    @nz.serde.Serde(skip: true)
+    pub credit: Option<nz.model.Credit>
+    /// The part of the file the user chose, as from a YouTube video. A new clip takes only this part;
+    /// the footage around it stays hidden until a clip's edge is dragged out over it.
+    @nz.serde.Serde(skip: true)
+    pub part: Option<nz.model.Part>
+    /// A place a template keeps for the user's own footage: a plain picture the size of the shot that was there, until
+    /// `EditCmd::ReplaceClip` puts footage in its clip.
+    @nz.serde.Serde(skip: true)
+    pub empty_shot: bool = false
+    /// What a sound made from text says and who reads it, so the text can be changed and read again
+    /// (`EditCmd::ReplaceSpeech`). None for every other file.
+    @nz.serde.Serde(skip: true)
+    pub speech: Option<nz.model.Speech>
+}
+
+/// The text a voice read aloud into a file, and the voice.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Speech {
+    pub text: str
+    /// The id of the voice, such as "en-heart".
+    pub voice: str
+}
+
+/// A span of a media file, in microseconds from its start.
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub struct Part {
+    pub start_us: i64
+    pub end_us: i64
+}
+
+/// The licences the sound library offers: both allow monetized videos.
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub enum License {
+    /// Public domain dedication; no credit needed.
+    @nz.serde.Serde(rename: "cc0")
+    Cc0
+    /// Creative Commons Attribution: the video must credit the author.
+    @nz.serde.Serde(rename: "by")
+    CcBy
+}
+
+/// A sound from the library: its source, author and licence.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Credit {
+    /// "nuzky" for the sounds built into Nuzky, "openverse" or "freesound".
+    pub source: str
+    /// The sound's id at its source.
+    pub id: str
+    pub title: str
+    pub author: str
+    pub license: nz.model.License
+    /// Such as "4.0" or "1.0".
+    pub license_version: str
+    /// The licence's page at Creative Commons.
+    pub license_url: str
+    /// The sound's page at its source; empty for built-in sounds.
+    pub url: str = ""
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub enum TrackKind {
+    Video
+    Audio
+    Text
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Track {
+    pub id: str
+    pub kind: nz.model.TrackKind
+    pub name: str = ""
+    pub muted: bool = false
+    pub hidden: bool = false
+    /// Ripple cuts leave this track alone, so music keeps playing across them. On for tracks
+    /// made for audio files, off for everything else, including sound detached from a video.
+    pub keep_in_place: bool = false
+    @nz.serde.Serde(skip: true)
+    pub locked: bool = false
+    pub clips: Vec<nz.model.Clip>
+    /// A captions track holding the speech captions translated into this language, an ISO 639-1 code such as
+    /// "en". Its captions have no spoken words, so nothing made from the transcript writes into it. `None` on the
+    /// captions of the speech and on every other track.
+    @nz.serde.Serde(skip: true)
+    pub translation: Option<str>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Clip {
+    pub id: str
+    pub start_us: i64
+    pub duration_us: i64
+    pub content: nz.model.ClipContent
+    /// Entry animation over the first `duration_us` of the clip.
+    pub anim_in: Option<nz.model.Animation>
+    /// Exit animation over the last `duration_us` of the clip.
+    pub anim_out: Option<nz.model.Animation>
+    /// A movement that repeats for as long as the clip shows, under its entry and exit animations.
+    @nz.serde.Serde(skip: true)
+    pub anim_loop: Option<nz.model.LoopAnimation>
+    /// Transform keyframes, `t_us` relative to the clip start. When present they replace
+    /// the content transform and are interpolated along each keyframe's `ease`; outside the
+    /// range the nearest keyframe holds.
+    @nz.serde.Serde(default: true)
+    pub keyframes: Vec<nz.model.Keyframe>
+    /// Main track only: transition from the previous clip, centred on the cut.
+    pub transition_in: Option<nz.model.Transition>
+    /// Looks from plugins drawn over a video or image clip's picture, in order, at most `MAX_CLIP_EFFECTS`. The
+    /// project only names them: the shader is the plugin's, so a clip whose plugin is missing draws without it.
+    @nz.serde.Serde(skip: true, default: true)
+    pub effects: Vec<nz.model.Effect>
+    /// A copy that Duplicate as layer put over its clip, which a layout never takes for the clip's Stack copy.
+    @nz.serde.Serde(skip: true)
+    pub layer: bool = false
+    /// Which reading of a text aloud (`Asset::speech`) the clip is of: the pieces of the speech and the captions made
+    /// from it share it, wherever they are moved, and reading the text again replaces them all. A copy is a reading of
+    /// its own, as a reading says every word of its file at most once. Speech that names none is the first of its file (`Clip::reading_id`).
+    @nz.serde.Serde(skip: true)
+    pub reading: Option<str>
+}
+
+/// A plugin's effect on a clip.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Effect {
+    /// The plugin's id, its folder in Nuzky's plugins.
+    pub plugin: str
+    /// The effect's id in the plugin's manifest.
+    pub effect: str
+    /// Its name when it was put on the clip, to say what is missing on a computer without the plugin.
+    pub name: str
+    /// The plugin's version when it was put on the clip.
+    pub version: str = ""
+    /// Values by param id. The installed manifest bounds them when drawing; one left out takes its default.
+    @nz.serde.Serde(default: true)
+    pub params: nz.serde.Sorted<nz.model.EffectValue>
+}
+
+/// A number, a toggle, or a colour written #RRGGBB.
+@derive(Eq, Show)
+pub enum EffectValue {
+    Toggle(bool)
+    Number(f64)
+    Color(str)
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub enum AnimationKind {
+    Fade
+    ZoomIn
+    ZoomOut
+    SlideUp
+    SlideDown
+    SlideLeft
+    SlideRight
+    Pop
+    /// Text only; media clips treat it as Fade.
+    Typewriter
+    /// Out of a blur, and back into one.
+    Blur
+    /// Half a turn while it grows from nothing.
+    Spin
+    /// Hangs from the middle of its top edge and swings to rest.
+    Swing
+    /// Falls from above and bounces.
+    Bounce
+    /// Turns over like a card, about its upright middle.
+    Flip
+    /// Uncovered from the left edge to the right, and covered the same way.
+    Wipe
+    /// Comes up from behind its own bottom edge, and leaves behind its top one.
+    Rise
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub struct Animation {
+    pub kind: nz.model.AnimationKind
+    pub duration_us: i64
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub enum LoopKind {
+    /// Grows a little and shrinks back.
+    Pulse
+    /// Hops up and lands.
+    Bounce
+    /// Drifts up and down.
+    Float
+    /// Rocks from side to side about its middle.
+    Sway
+    /// Trembles.
+    Shake
+    /// Turns clockwise all the way round.
+    Spin
+    /// Goes off and comes back on.
+    Blink
+    /// Squashes and stretches.
+    Jelly
+}
+
+/// A movement repeated through the whole clip. A video or picture that fills the frame is enlarged just enough that a
+/// loop never shows what is behind its edges, apart from `spin`.
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub struct LoopAnimation {
+    pub kind: nz.model.LoopKind
+    /// How long one round takes, 200000 to 10000000.
+    pub duration_us: i64
+    /// How far into a round the clip starts. Nuzky sets it on the second half of a split clip, so the movement goes on.
+    @nz.serde.Serde(skip: true)
+    pub offset_us: i64 = 0
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Keyframe {
+    pub t_us: i64
+    pub transform: nz.model.Transform
+    /// How the values move on to the next keyframe.
+    @nz.serde.Serde(default: true)
+    pub ease: nz.model.Ease
+}
+
+/// One point of a speed ramp.
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub struct SpeedPoint {
+    /// Where along the clip, as a share of its length from 0 (its start) to 1 (its end).
+    pub at: f32
+    /// The speed there, 0.1 to 10.
+    pub speed: f32
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show, Default)
+pub enum Ease {
+    /// At an even pace.
+    @std.Default(default)
+    Linear
+    /// Starts and ends gently, like a camera move (smoothstep).
+    Smooth
+    /// Starts slowly and speeds up (cubic).
+    EaseIn
+    /// Starts fast and slows down to the next keyframe (cubic).
+    EaseOut
+    /// A curve of its own, `[x1, y1, x2, y2]` as CSS `cubic-bezier`: x is the share of the time (0 to 1), y the share of
+    /// the way (-0.6 to 1.6). A y over 1 overshoots the next keyframe and comes back, one under 0 first moves away.
+    Curve(nz.model.Handles)
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub enum TransitionKind {
+    Dissolve
+    FadeBlack
+    FadeWhite
+    SlideLeft
+    SlideUp
+    ZoomIn
+    WipeLeft
+    Blur
+    SlideRight
+    SlideDown
+    WipeRight
+    WipeUp
+    WipeDown
+    ZoomOut
+    Spin
+    /// The incoming clip opens in a circle from the middle.
+    Circle
+    /// The incoming clip opens from a line down the middle out to both sides.
+    Split
+    /// The outgoing clip zooms in and blurs, and the incoming one zooms back out of the blur.
+    CrossZoom
+    WhipLeft
+    WhipRight
+    /// Bands of the picture jump and split into colours around a hard cut.
+    Glitch
+    WhipUp
+    WhipDown
+    /// The picture breaks into blocks that grow until the cut and shrink after it.
+    Mosaic
+    /// Warm light floods the outgoing clip as on burnt film and clears over the incoming one.
+    FilmBurn
+}
+
+/// Plays across [cut - d/2, cut + d/2]. The outgoing clip continues past its out point
+/// (holding its last frame when the source ends) and the incoming clip starts early
+/// (holding its first frame), so the timeline length does not change. Audio crossfades.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Transition {
+    /// With `look`, what a computer without it shows, such as `dissolve`.
+    pub kind: nz.model.TransitionKind
+    pub duration_us: i64
+    /// A plugin's transition, drawn in place of `kind`.
+    @nz.serde.Serde(skip: true)
+    pub look: Option<nz.model.Effect>
+}
+
+/// Colour adjustments, all 0 by default (no change). Ranges are -1..=1 except fade and vignette 0..=1.
+@derive(Copy, nz.serde.Serde, Eq, Show, Default)
+pub struct Adjust {
+    /// Linear-light exposure, -2 to +2 stops.
+    pub exposure: f32 = 0.0
+    /// Negative shifts green, positive shifts magenta.
+    pub tint: f32 = 0.0
+    pub highlights: f32 = 0.0
+    pub shadows: f32 = 0.0
+    pub fade: f32 = 0.0
+    pub brightness: f32 = 0.0
+    pub contrast: f32 = 0.0
+    pub saturation: f32 = 0.0
+    /// Negative cools (blue), positive warms (orange).
+    pub temperature: f32 = 0.0
+    pub vignette: f32 = 0.0
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(tag: "type")
+pub enum ClipContent {
+    Media(MediaClip)
+    Text(TextClip)
+    /// An adjustment layer: while it lasts, the clip's effects, its LUT and its adjustments apply, in that order as on a
+    /// video clip, to the whole picture drawn below it. Only on a video track above the main track; it has no picture or sound.
+    Adjustment(AdjustmentClip)
+    /// A shape the renderer draws at the output's own resolution, so its edge is sharp at any size and its outline
+    /// stays as wide as set however the shape is scaled. Only on a video track above the main track.
+    Shape(ShapeClip)
+    /// A motion graphic an agent wrote as a scene (`crate::graphics`, the guide's motion-graphics topic), drawn by the renderer
+    /// at the output's resolution. The clip shows the scene from `offset_us` for its length; the scene is `scene_us`
+    /// long, so its entrance plays at its start and its exit before its end. Only on a video track above the main
+    /// track. A scene this Nuzky cannot draw is kept as it was saved and draws nothing.
+    Graphic(GraphicClip)
+}
+
+/// The content of a clip of this kind.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct MediaClip {
+    pub asset_id: str
+    pub source_in_us: i64
+    pub volume: f32 = 1.0
+    @nz.serde.Serde(default: true)
+    pub transform: nz.model.Transform
+    /// Playback speed; the clip covers `duration_us * speed` of source. Sound follows it. 0 is a freeze
+    /// frame (`Clip::is_freeze`), always at volume 0. With a `ramp` it is the ramp's average speed.
+    pub speed: f32 = 1.0
+    /// Sound at another speed keeps its pitch; off, it gets higher when faster and lower
+    /// when slower. Projects from before it have it off, so they sound as they did. Only a steady speed
+    /// forwards keeps it: on a ramp or played backwards the pitch follows the speed.
+    @nz.serde.Serde(skip: true)
+    pub keep_pitch: bool = false
+    /// Plays the clip's part of its file from its end to its start, sound included (`crate::retime`).
+    @nz.serde.Serde(skip: true)
+    pub reverse: bool = false
+    /// A speed ramp: the speed moves evenly from point to point along the clip and holds before the first
+    /// and after the last. Its average is `speed`, so the clip still covers `duration_us * speed` of source.
+    /// Empty plays at `speed` throughout (`crate::retime`).
+    @nz.serde.Serde(skip: true, default: true)
+    pub ramp: Vec<nz.model.SpeedPoint>
+    @nz.serde.Serde(default: true)
+    pub adjust: nz.model.Adjust
+    /// Audio fades at the clip edges.
+    pub fade_in_us: i64 = 0
+    pub fade_out_us: i64 = 0
+    /// Clean voice: a high-pass against rumble and hum, gentle noise reduction and a de-esser,
+    /// for speech recorded on a phone. Only clips with sound. Playback uses the original sound
+    /// until the cleaned sound is prepared; export always has the cleaned sound.
+    pub clean_voice: bool = false
+    /// Reduce echo: how much of the room's reverb comes out of the sound, 0 to 1; 0 turns it off.
+    /// The sound without reverb is made once per file in the background, as for Clean voice, and
+    /// played mixed with the original by this share.
+    @nz.serde.Serde(skip: true)
+    pub dereverb: f32 = 0.0
+    /// Match loudness: the clip plays at -16 LUFS (`level::MATCH_LUFS`), measured over its whole file as the
+    /// clip's other voice settings make it sound, so every take of a video is as loud. Volume
+    /// still applies on top.
+    @nz.serde.Serde(skip: true)
+    pub normalize: bool = false
+    /// Even out volume: how far the quiet and loud passages of the file come together, 0 to 1; 0
+    /// turns it off.
+    @nz.serde.Serde(skip: true)
+    pub leveler: f32 = 0.0
+    /// Rounded corners, a border and a shadow around the picture, as for a picture in picture.
+    @nz.serde.Serde(skip: true)
+    pub shape: Option<nz.model.Shape>
+    /// Ducking, for music under speech: how many dB the clip goes down while someone speaks in
+    /// a video's own sound or a voice-over, coming back in the pauses. 0 turns it off.
+    @nz.serde.Serde(skip: true)
+    pub duck_db: f32 = 0.0
+    /// Mono: the clip plays one sound in both ears, made from both sides of its file or only from
+    /// one, for a microphone recorded on one side.
+    @nz.serde.Serde(skip: true, default: true)
+    pub mono: nz.model.Mono
+    /// Voice changer: the clip sounds higher, lower or like another voice or device (`crate::sound_effects`), as
+    /// long and as loud as before.
+    @nz.serde.Serde(skip: true, default: true)
+    pub voice_effect: nz.model.VoiceEffect
+    /// Equalizer: more or less of the low, middle and high frequencies, after the voice changer.
+    @nz.serde.Serde(skip: true, default: true)
+    pub equalizer: nz.model.Equalizer
+    /// The echo or the room the clip sounds in, after its fades; it rings on past the clip's end.
+    @nz.serde.Serde(skip: true, default: true)
+    pub room: nz.model.Room
+    /// Blur or replace what is behind the person (video and image clips).
+    @nz.serde.Serde(skip: true, default: true)
+    pub background: nz.model.Background
+    /// Eye contact, experimental (video clips): a speaker reading a column of text centred just below the lens
+    /// looks into it (`crate::eyes`); the eyes slide sideways towards where they look most of the take. They are
+    /// measured once per file in the background.
+    @nz.serde.Serde(skip: true)
+    pub eye_contact: bool = false
+    /// Stabilization (video clips): the camera's shake out of the picture (`crate::stabilize`). The camera's motion
+    /// is measured once per file in the background.
+    @nz.serde.Serde(skip: true, default: true)
+    pub stabilize: nz.model.Stabilize
+    /// Enhance (video and image clips): the picture plays from an enlarged, sharper copy a model made of what the
+    /// clip shows (`crate::enhance`), once it is made.
+    @nz.serde.Serde(skip: true)
+    pub enhance: bool = false
+    /// The log profile the camera recorded the clip in (video and image clips), turned into normal colour
+    /// before the LUT and the adjustments.
+    @nz.serde.Serde(skip: true, default: true)
+    pub log: nz.model.LogProfile
+    /// A LUT from Nuzky's LUT library over the clip's colour (video and image clips), after `log` and before
+    /// the adjustments.
+    @nz.serde.Serde(skip: true, default: true)
+    pub lut: nz.model.Lut
+    /// Mirrors the picture left to right (video and image clips), inside the clip's box before its rotation; the
+    /// crop and the mask stay on the same part of the picture. Keyframes leave it as it is.
+    @nz.serde.Serde(skip: true)
+    pub flip_horizontal: bool = false
+    /// Mirrors the picture top to bottom (video and image clips), as `flip_horizontal` does left to right.
+    @nz.serde.Serde(skip: true)
+    pub flip_vertical: bool = false
+    /// Chroma key: takes a green or blue screen out of the picture (video and image clips), so the tracks below
+    /// show through, or the colour or image of `background`, which then needs no person's outline.
+    @nz.serde.Serde(skip: true, default: true)
+    pub chroma_key: nz.model.ChromaKey
+    /// An object marked in the picture (video and image clips), kept without its surroundings or taken out of them
+    /// (`crate::object`). `background` then fills what is gone; without one the tracks below show through.
+    @nz.serde.Serde(skip: true, default: true)
+    pub cutout: nz.model.Cutout
+    /// The part of its file's sound the clip plays (clips on audio tracks): all of it, or after `SplitSound` the
+    /// voice or what is left without it (`crate::stems`). The two add up to the whole sound.
+    @nz.serde.Serde(skip: true, default: true)
+    pub stem: nz.model.Stem
+}
+
+/// The content of a clip of this kind.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct TextClip {
+    pub text: str
+    pub style: nz.model.TextStyle
+    @nz.serde.Serde(default: true)
+    pub transform: nz.model.Transform
+    /// The spoken words of a generated caption, in order, so `style.highlight` can mark the one
+    /// being said. They count only while `text` is exactly their texts joined by single spaces
+    /// or line breaks; after a manual edit of the text nothing is highlighted.
+    @nz.serde.Serde(skip: true, default: true)
+    pub words: Vec<nz.model.CaptionWord>
+}
+
+/// The content of a clip of this kind.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct AdjustmentClip {
+    @nz.serde.Serde(default: true)
+    pub adjust: nz.model.Adjust
+    @nz.serde.Serde(skip: true, default: true)
+    pub lut: nz.model.Lut
+}
+
+/// The content of a clip of this kind.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct ShapeClip {
+    pub kind: nz.model.ShapeKind
+    pub style: nz.model.ShapeStyle
+    @nz.serde.Serde(default: true)
+    pub transform: nz.model.Transform
+}
+
+/// The content of a clip of this kind.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct GraphicClip {
+    pub scene: nz.serde.Value
+    /// The user's values of the scene's inputs, by input name.
+    @nz.serde.Serde(skip: true, default: true)
+    pub values: nz.serde.Sorted<nz.model.GraphicValue>
+    @nz.serde.Serde(skip: true, default: true)
+    pub cues: Vec<nz.model.Cue>
+    pub scene_us: i64
+    @nz.serde.Serde(skip: true)
+    pub offset_us: i64 = 0
+    @nz.serde.Serde(default: true)
+    pub transform: nz.model.Transform
+}
+
+/// A part of a file's sound.
+@derive(Copy, nz.serde.Serde, Eq, Show, Default)
+pub enum Stem {
+    @std.Default(default)
+    Full
+    Voice
+    /// Everything but the voice: music, the street, the room.
+    Background
+}
+
+/// The value of a graphic's input: a text or a number.
+@derive(Eq, Show)
+pub enum GraphicValue {
+    Number(f64)
+    Text(str)
+}
+
+/// A named moment of a graphic's scene tied to a spoken word: the moment `source_us` of the media file `asset_id`. The
+/// renderer finds where that moment plays on the timeline nearest the graphic, so the cue follows cuts, speed changes
+/// and a moved voice-over. While it plays nowhere, or without a file, the cue keeps `at_us`, its time in the scene.
+/// An edit may give `time_us` instead, a time on the timeline such as a word's `start_us` from get_transcript: the cue
+/// takes the moment of the speech heard there.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Cue {
+    pub name: str
+    pub asset_id: str = ""
+    pub source_us: i64 = 0
+    pub at_us: i64 = 0
+    @nz.serde.Serde(skip: true)
+    pub time_us: Option<i64>
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub enum ShapeKind {
+    Rectangle
+    /// A rectangle whose corners `style.radius` rounds.
+    RoundedRectangle
+    /// An ellipse filling `width` × `height`; a circle when they are equal.
+    Ellipse
+    /// A line `width` long, left to right before the rotation, ending in a head that grows with its thickness.
+    Arrow
+    /// A line `width` long with round ends, left to right before the rotation.
+    Line
+}
+
+/// How a shape looks. Sizes are canvas pixels: `width` and `height` before the transform's scale, `stroke_width`
+/// after it, so a shape scaled up keeps its outline. Multiply a 1080-short-side value by min(width, height)/1080.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct ShapeStyle {
+    pub width: f32
+    /// Rectangles and ellipses; a line or an arrow is as high as its thickness and head.
+    pub height: f32 = 0.0
+    /// `#rrggbb` or `#rrggbbaa` inside a rectangle or an ellipse; `None` leaves it see-through.
+    pub fill: Option<str>
+    /// `#rrggbb` or `#rrggbbaa` of the outline, or of the whole line or arrow.
+    pub stroke_color: str
+    /// The outline inside a rectangle's or an ellipse's edge, 0 for none, or a line's thickness.
+    pub stroke_width: f32
+    /// A rounded rectangle's corner radius as a share of half its shorter side, 0 to 1; 1 rounds the shorter sides
+    /// fully.
+    @nz.serde.Serde(skip: true)
+    pub radius: f32 = 0.0
+}
+
+/// Which sound a clip plays in both ears.
+@derive(Copy, nz.serde.Serde, Eq, Show, Default)
+pub enum Mono {
+    /// Stereo, as recorded.
+    @std.Default(default)
+    Off
+    /// Both sides mixed into one.
+    Both
+    /// Only the left side.
+    Left
+    /// Only the right side.
+    Right
+}
+
+/// What the voice changer makes of a clip's sound, and how much of it.
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub struct VoiceEffect {
+    pub kind: nz.model.VoiceEffectKind
+    /// 0 to 1. For `higher` and `lower` how far the pitch moves, up to 8 semitones up and 7 down; for the others 0.7 has
+    /// all of the character and more drives it harder.
+    pub strength: f32 = 0.7
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show, Default)
+pub enum VoiceEffectKind {
+    /// The sound as it is.
+    @std.Default(default)
+    None
+    Higher
+    Lower
+    /// One pitch throughout, the words still clear.
+    Robot
+    Telephone
+    Megaphone
+    /// An old radio, with a little hiss.
+    Radio
+}
+
+/// The echo or the room a clip sounds in, and how much of it.
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub struct Room {
+    pub kind: nz.model.RoomKind
+    /// 0 to 1: how loud the room is beside the sound itself.
+    pub strength: f32 = 0.5
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show, Default)
+pub enum RoomKind {
+    /// No room beside the one it was recorded in.
+    @std.Default(default)
+    None
+    /// The sound repeats every third of a second, quieter each time.
+    Echo
+    SmallRoom
+    LargeRoom
+    Hall
+}
+
+/// How much louder or quieter the low, middle and high frequencies of a clip play, in dB from -12 to 12.
+@derive(Copy, nz.serde.Serde, Eq, Show, Default)
+pub struct Equalizer {
+    /// Below about 200 Hz: the body of a voice, and its boom.
+    pub bass_db: f32 = 0.0
+    /// Around 1 kHz.
+    pub mid_db: f32 = 0.0
+    /// Above about 4 kHz: the clarity of words, and air.
+    pub treble_db: f32 = 0.0
+}
+
+/// One spoken word of a caption. Times are relative to the clip start, like keyframes, so moving
+/// the clip keeps them; a trim may leave some outside the clip, where they never show.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct CaptionWord {
+    pub text: str
+    pub start_us: i64
+    pub end_us: i64
+    /// A key word of the speech, a number or a name, found when the caption was made.
+    /// `style.keywords` with `KeywordPick::Emphasis` colours it.
+    @nz.serde.Serde(skip: true)
+    pub key: bool = false
+    /// Chosen by hand: `true` colours the word as a key word and `false` leaves it plain, whatever
+    /// `style.keywords` picks, and also without a pick or without `keywords`; `None` follows the pick.
+    @nz.serde.Serde(skip: true)
+    pub marked: Option<bool>
+}
+
+/// A shape over the picture as it shows after rotation and mirroring, before the crop: the layer shows inside it and
+/// fades out over `feather` at its edge. It moves, scales and turns with the layer.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Mask {
+    @nz.serde.Serde(default: true)
+    pub kind: nz.model.MaskKind
+    /// Offset of the shape's centre from the layer's centre, as a fraction of the layer's width. Positive moves right.
+    pub x: f32 = 0.0
+    /// Offset of the shape's centre from the layer's centre, as a fraction of the layer's height. Positive moves down.
+    pub y: f32 = 0.0
+    /// The shape's width as a fraction of the layer's width; a circle with the same width and height in pixels is
+    /// round. A linear or mirror mask has no width.
+    pub width: f32 = 0.5
+    /// The shape's height as a fraction of the layer's height; how thick the band of a mirror mask is.
+    pub height: f32 = 0.5
+    /// Degrees, clockwise, about the shape's centre.
+    pub rotation: f32 = 0.0
+    /// How far the edge fades from shown to hidden, centred on it, as a fraction of the layer's shorter side; 0 is a
+    /// sharp edge, 1 the softest.
+    pub feather: f32 = 0.0
+    /// Shows the layer outside the shape and hides it inside.
+    @nz.serde.Serde(skip: true)
+    pub invert: bool = false
+    /// Whether what the shape shows joins what the masks before it show or is taken out of it.
+    @nz.serde.Serde(skip: true, default: true)
+    pub mode: nz.model.MaskMode
+    /// The corners of a path in order, 3 to 64 of them: [x, y] from [0, 0], the top left of `width` × `height`, to
+    /// [1, 1]. Only a path has them.
+    @nz.serde.Serde(skip: true, default: true)
+    pub points: Vec<nz.model.XY>
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show, Default)
+pub enum MaskMode {
+    @std.Default(default)
+    Add
+    Subtract
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show, Default)
+pub enum MaskKind {
+    /// An ellipse filling `width` × `height`.
+    @std.Default(default)
+    Circle
+    /// `width` × `height`.
+    Rectangle
+    /// Everything on one side of a line through the centre: above it at rotation 0, to its right at 90. With a
+    /// feather it is a linear gradient.
+    Linear
+    /// A band `height` thick across the whole layer, level at rotation 0, upright at 90.
+    Mirror
+    /// A heart filling `width` × `height`.
+    Heart
+    /// A star with five points filling `width` × `height`.
+    Star
+    /// The shape through `points`, its sides straight.
+    Path
+}
+
+/// How much of each edge is cut off, as a fraction of the layer's width (left, right) or height (top,
+/// bottom), on the picture as it shows after rotation and mirroring. The rest stays where it was.
+@derive(Copy, nz.serde.Serde, Eq, Show, Default)
+pub struct Crop {
+    pub left: f32 = 0.0
+    pub top: f32 = 0.0
+    pub right: f32 = 0.0
+    pub bottom: f32 = 0.0
+}
+
+/// The edge of a video or image layer.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Shape {
+    /// Corner radius as a share of half the shorter visible side, 0 to 1. 1 rounds the shorter sides
+    /// fully: a circle when the crop leaves a square.
+    pub radius: f32 = 0.0
+    /// Canvas pixels, drawn outside the edge; 0 draws no border. Multiply a 1080-short-side preset's
+    /// width by min(width, height)/1080 (2 on 4K).
+    pub border_width: f32 = 0.0
+    /// `#rrggbb` or `#rrggbbaa`
+    pub border_color: str = "#ffffff"
+    /// A soft shadow under the layer, 0 (none) to 1.
+    pub shadow: f32 = 0.0
+}
+
+/// What shows behind the person in a video or image clip. Anything but `None` cuts the person out of
+/// every frame with an outline found once per file and fills the rest of the clip's picture.
+@derive(nz.serde.Serde, Eq, Show, Default)
+@nz.serde.Serde(tag: "type")
+pub enum Background {
+    /// The picture as recorded.
+    @std.Default(default)
+    None
+    /// The clip's own picture blurred behind the person, 0 (lightest) to 1 (strongest).
+    Blur {
+        strength: f32
+        /// How far the room's light is turned down, 0 to 1.
+        @nz.serde.Serde(skip: true)
+        dim: f32 = 0.0
+        /// `#rrggbb` of the light left in it.
+        @nz.serde.Serde(skip: true)
+        tint: Option<str> = .None
+    }
+    /// `#rrggbb` behind the person.
+    Color { color: str }
+    /// An image of the project behind the person, covering the clip's picture.
+    Image { asset_id: str }
+}
+
+/// How a video clip's camera is steadied (`crate::stabilize`). The picture is enlarged as little as keeps its edges out
+/// of sight.
+@derive(Copy, nz.serde.Serde, Eq, Show, Default)
+@nz.serde.Serde(tag: "type")
+pub enum Stabilize {
+    /// The picture as recorded.
+    @std.Default(default)
+    None
+    /// The camera moves as it did, without the shake.
+    Smooth {
+        /// 0 takes only the jitter out, 1 leaves only slow moves and enlarges the picture the most, up to 1.25 times.
+        strength: f32 = 0.5
+    }
+    /// The camera stands still, as on a tripod; where it moved too far for that, it moves as smoothly as at strength 1.
+    Tripod
+}
+
+/// What a chroma key takes out of a video or image clip (`crate::key`).
+@derive(nz.serde.Serde, Eq, Show, Default)
+@nz.serde.Serde(tag: "type")
+pub enum ChromaKey {
+    /// The picture as recorded.
+    @std.Default(default)
+    None
+    /// The screen's colour as recorded, `#rrggbb`, with its lighter and darker shades.
+    Color {
+        color: str
+        /// How far from the colour still goes, 0 to 1: more clears shadows and folds of the screen, less keeps
+        /// clothes and hair close to its colour.
+        strength: f32 = 0.5
+        /// How gradually the edge fades, 0 (hard) to 1.
+        softness: f32 = 0.5
+        /// How much of the screen's light on the subject goes, 0 (as recorded) to 1 (every trace of its hue).
+        spill: f32 = 0.5
+    }
+}
+
+/// An object cut out of a video or image clip (`crate::object`): it is marked in one or more frames and followed through
+/// the others.
+@derive(nz.serde.Serde, Eq, Show, Default)
+@nz.serde.Serde(tag: "type")
+pub enum Cutout {
+    /// The picture as recorded.
+    @std.Default(default)
+    None
+    Object {
+        /// The frames it is marked in, by time; every other frame follows the nearest of them.
+        marks: Vec<nz.model.CutoutMark>
+        /// False keeps the object and takes out everything else, true takes the object out and keeps the rest.
+        @nz.serde.Serde(skip: true)
+        remove: bool = false
+    }
+}
+
+/// What is the object in one frame of a clip's file. A mark without `add` says that it is not in the picture there.
+@derive(nz.serde.Serde, Eq, Show, Default)
+pub struct CutoutMark {
+    /// The time in the file, not on the timeline; 0 in an image.
+    pub at_us: i64
+    /// Points on the object, `[x, y]` from the left and the top of the clip's whole upright picture, 0 to 1.
+    pub add: Vec<nz.model.XY>
+    /// Points that are not the object.
+    @nz.serde.Serde(skip: true, default: true)
+    pub remove: Vec<nz.model.XY>
+}
+
+/// The log profile a camera recorded in. Its picture looks grey and flat until it is turned into normal colour
+/// (`crate::color`), which is what the camera makers' Log to Rec.709 conversions do.
+@derive(Copy, nz.serde.Serde, Eq, Show, Default)
+pub enum LogProfile {
+    /// The picture as recorded.
+    @std.Default(default)
+    None
+    /// Apple Log in BT.2020, iPhone 15 Pro and later.
+    AppleLog
+    /// Apple Log 2: Apple Log in Apple Wide Gamut, iPhone 17 Pro.
+    AppleLog2
+    /// Xiaomi Log in BT.2020, Xiaomi 14 Ultra and later.
+    XiaomiLog
+    /// Sony S-Log3 in S-Gamut3.Cine.
+    SLog3Cine
+    /// Sony S-Log3 in S-Gamut3.
+    SLog3
+    /// Sony S-Log2 in S-Gamut.
+    SLog2
+    /// Canon Log 3 in Cinema Gamut.
+    CanonLog3
+    /// Canon Log 2 in Cinema Gamut.
+    CanonLog2
+    /// Panasonic V-Log in V-Gamut.
+    VLog
+    /// Fujifilm F-Log in F-Gamut.
+    FLog
+    /// Fujifilm F-Log2 in F-Gamut.
+    FLog2
+    /// Nikon N-Log in N-Gamut.
+    NLog
+    /// Leica L-Log in BT.2020.
+    LLog
+    /// DJI D-Log in D-Gamut.
+    DLog
+    /// Blackmagic Film Generation 5 in Blackmagic Wide Gamut.
+    BlackmagicFilm5
+    /// ARRI LogC3 at EI 800 in ARRI Wide Gamut 3.
+    LogC3
+    /// ARRI LogC4 in ARRI Wide Gamut 4.
+    LogC4
+}
+
+/// A 3D LUT over a video or image clip.
+@derive(nz.serde.Serde, Eq, Show, Default)
+@nz.serde.Serde(tag: "type")
+pub enum Lut {
+    /// No LUT.
+    @std.Default(default)
+    None
+    /// A `.cube` file the user imported into Nuzky's LUT library (`crate::color::luts_dir`). `id` is the first 16
+    /// hex digits of the file's SHA-256 and `name` the name it was imported under. `strength`, 0 to 1, mixes the
+    /// LUT's colour over the colour it starts from.
+    File { id: str, name: str, strength: f32 }
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct TextStyle {
+    /// Font family name; `None` uses the bundled default, Inter.
+    pub font_family: Option<str>
+    /// Canvas pixels before the transform's scale. Multiply a 1080-short-side preset's size by
+    /// min(width, height)/1080 (2 on 4K).
+    pub font_size: f32
+    /// `#rrggbb`
+    pub color: str
+    pub bold: bool = false
+    /// 100 (thin) to 900 (black) in steps of 100; `None` draws 700 when `bold`, otherwise 400. A family without
+    /// that weight draws its nearest one.
+    @nz.serde.Serde(skip: true)
+    pub font_weight: Option<u16>
+    /// Outline width in canvas pixels before the transform's scale; 0 disables it. Multiply a
+    /// 1080-short-side preset's width by min(width, height)/1080 (2 on 4K).
+    pub stroke_width: f32 = 0.0
+    pub stroke_color: str = "#000000"
+    /// `#rrggbbaa` box behind the text.
+    pub background: Option<str>
+    /// Lines wrap at this width in canvas pixels before the transform's scale; `None` wraps at 90% of the
+    /// canvas width. Generated captions on vertical videos keep to the Reels and TikTok safe area.
+    /// Multiply a 1080-short-side preset's width by min(width, height)/1080 (2 on 4K).
+    @nz.serde.Serde(skip: true)
+    pub max_width: Option<f32>
+    /// `#rrggbb` fill of the word being spoken (karaoke captions); `None` draws every word in `color`.
+    /// Needs the clip's `words`; outline, box, size and wrapping stay the same.
+    @nz.serde.Serde(skip: true)
+    pub highlight: Option<str>
+    /// Key words of a generated caption in their own colour; the word being spoken still takes `highlight`.
+    @nz.serde.Serde(skip: true)
+    pub keywords: Option<nz.model.Keywords>
+    /// A soft copy of the letters and their outline under them; `None` draws no shadow.
+    @nz.serde.Serde(skip: true)
+    pub shadow: Option<nz.model.TextShadow>
+    /// Draws the text in capitals, small letters or with each word capitalised; the stored text and its
+    /// words stay as typed.
+    @nz.serde.Serde(skip: true, default: true)
+    pub letter_case: nz.model.LetterCase
+    /// Extra space after every letter, as a share of the font size; negative pulls letters together.
+    @nz.serde.Serde(skip: true)
+    pub letter_spacing: f32 = 0.0
+    /// Extra space between lines, as a share of the font size, on top of the usual 1.2 line height.
+    @nz.serde.Serde(skip: true)
+    pub line_spacing: f32 = 0.0
+    /// Where the lines of a text with several lines line up; the layer stays where it is.
+    @nz.serde.Serde(skip: true, default: true)
+    pub align: nz.model.TextAlign
+    /// Corner radius of the background box, as a share of the font size; 1 rounds a box of one line fully.
+    @nz.serde.Serde(skip: true)
+    pub box_radius: f32 = 0.25
+    /// The most lines the text wraps into; one that needs more is drawn smaller until it fits, and captions made in the
+    /// style hold as many words as fit at full size. 1 keeps everything on one line; `None` wraps freely.
+    @nz.serde.Serde(skip: true)
+    pub max_lines: Option<u8>
+    /// Lines of about the same length instead of full ones and a rest, so no word stays alone on the last. Captions are
+    /// made with it.
+    @nz.serde.Serde(skip: true)
+    pub even_lines: bool = false
+    /// `#rrggbb` the letters sharpen out of one by one, each word as it is said.
+    @nz.serde.Serde(skip: true)
+    pub arrive_from: Option<str> = .None
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub struct KeyLine {
+    /// Times the font size, 1 to 4.
+    pub size: f32
+    @nz.serde.Serde(skip: true)
+    pub weight: Option<u16> = .None
+    @nz.serde.Serde(skip: true)
+    pub upper: bool = false
+}
+
+/// Where the lines of a text line up.
+@derive(Copy, nz.serde.Serde, Eq, Show, Default)
+pub enum TextAlign {
+    Left
+    @std.Default(default)
+    Center
+    Right
+}
+
+/// A drop shadow under text, in CapCut's numbers. Blur and distance follow the font size, so the shadow grows
+/// and shrinks with the text.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct TextShadow {
+    /// `#rrggbb`
+    pub color: str
+    /// 0 (invisible) to 1.
+    pub opacity: f32
+    /// CapCut's Blur, 0 to 100 %: 0 is a sharp copy, 100 softens its edge over half the font size.
+    pub blur: f32
+    /// CapCut's Distance, 0 to 100: how far it falls from the text, 100 being the font size.
+    pub distance: f32
+    /// The direction it falls, -180 to 180 degrees counterclockwise from the right as in CapCut: -45 falls
+    /// down and to the right, 90 straight up.
+    pub angle: f32
+}
+
+/// How the letters of a text are drawn, whatever case they were typed in.
+@derive(Copy, nz.serde.Serde, Eq, Show, Default)
+pub enum LetterCase {
+    /// As typed.
+    @std.Default(default)
+    None
+    /// ALL CAPITALS.
+    Upper
+    /// all small letters.
+    Lower
+    /// The First Letter Of Every Word In Capitals, the rest as typed.
+    Title
+}
+
+/// Which words of a caption are key.
+@derive(Copy, nz.serde.Serde, Eq, Show, Default)
+pub enum KeywordPick {
+    /// Numbers, and names where they are first said; some captions have none.
+    @std.Default(default)
+    Emphasis
+    /// The first word of every caption.
+    First
+    /// The last word of every caption.
+    Last
+    /// The longest word of every caption.
+    Longest
+}

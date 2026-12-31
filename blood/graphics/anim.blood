@@ -1,0 +1,402 @@
+/// Eases, keyframe tracks and the motion presets of motion graphics.
+namespace nz.graphics.anim
+
+priv fn cubed(x: f64) -> f64 { x * (x * x) }
+
+/// How far a move with this ease is `at` of its way. An unknown name moves as `out`.
+pub fn ease(name: str, at: f64) -> f64 {
+    let t = std.f64.clamp(at, 0.0, 1.0)
+    match name {
+        "linear" => t
+        "in" => t * t * t
+        "inOut" => if t < 0.5 { 4.0 * t * t * t } else { 1.0 - cubed(-2.0 * t + 2.0) / 2.0 }
+        "outQuint" => {
+            let rest = 1.0 - t
+            let twice = rest * rest
+            1.0 - rest * (twice * twice)
+        }
+        "outExpo" => if t >= 1.0 { 1.0 } else { (1.0 - std.f64.exp2(-10.0 * t)) / (1.0 - std.f64.exp2(-10.0)) }
+        "outBack" => {
+            let (c1, c3): (f64, f64) = (1.70158, 1.70158 + 1.0)
+            1.0 + c3 * cubed(t - 1.0) + c1 * ((t - 1.0) * (t - 1.0))
+        }
+        "spring" => {
+            if t >= 1.0 { return 1.0 }
+            let zeta = 0.65
+            let omega = 6.6 / zeta
+            let wd = omega * std.f64.sqrt(1.0 - zeta * zeta)
+            1.0 - std.f64.exp(-zeta * omega * t) * (std.f64.cos(wd * t) + (zeta * omega / wd) * std.f64.sin(wd * t))
+        }
+        "hold" => if t >= 1.0 { 1.0 } else { 0.0 }
+        _ => 1.0 - cubed(1.0 - t)
+    }
+}
+
+/// A keyframe: its scene time, its value and the ease of the way to it.
+pub struct Moment { pub at: f64, pub value: f64, pub ease: str }
+
+/// Keyframes in the order of their times, at least one.
+pub struct Track { pub keys: Vec<Moment> }
+
+pub fn Track.constant(v: f64) -> Track { Track { keys: [Moment { at: 0.0, value: v, ease: "linear" }] } }
+
+pub fn Track.tween(t0: f64, v0: f64, t1: f64, v1: f64, ease: str) -> Track {
+    Track { keys: [Moment { at: t0, value: v0, ease: "linear" }, Moment { at: std.f64.max(t1, t0 + 1e-4), value: v1, ease: ease.clone() }] }
+}
+
+pub fn Track.at(track: Track, t: f64) -> f64 {
+    let k = track.keys.view_of()
+    if t <= k[0].at { return k[0].value }
+    for i in 1..k.len {
+        if t < k[i].at {
+            let p = (t - k[i - 1].at) / (k[i].at - k[i - 1].at)
+            return k[i - 1].value + (k[i].value - k[i - 1].value) * ease(k[i].ease, p)
+        }
+    }
+    k[k.len - 1].value
+}
+
+pub fn Track.last(track: Track) -> f64 { track.keys[track.keys.len() - 1].value }
+
+pub fn Track.values(track: Track) -> Vec<f64> { [k.value for k in track.keys] }
+
+/// Scene times: seconds from the scene's start, `end` its length, a cue where its word is said.
+@derive(Copy) pub struct Clock { pub cues: view nz.serde.Sorted<f64>, pub duration: f64 }
+
+pub fn Clock.resolve(clock: Clock, at: nz.graphics.scene.At) -> f64 fails { nz.model.Error } {
+    let text: str = match at { .Secs(s) => return s, .Expr(e) => e.replace(" ", "") }
+    let split = text.len()
+    for i in 1..std.num.max(text.len(), 1) {
+        let b = text.byte(i)
+        if (b == '+' || b == '-') && i < split { split = i }
+    }
+    if !text.is_empty() && (text.byte(0) == '+' || text.byte(0) == '-') { split = text.len() }
+    let name = text[0..split].clone()
+    let off = 0.0
+    if split < text.len() {
+        let by: Option<f64> = try std.num.parse_f64(text[split + 1..text.len()])
+        let .Some(by) = by else { fail nz.model.Error.new("bad time \"$text\"") }
+        off = if text.byte(split) == '-' { -by } else { by }
+    }
+    if name == "end" { return clock.duration + off }
+    if name == "start" { return off }
+    let plain: Option<f64> = try std.num.parse_f64(name)
+    if plain is .Some(v) { return v + off }
+    if clock.cues.get(name) is .Some(cue) { return cue + off }
+    fail nz.model.Error.new("unknown cue \"$name\" (cues: ${std.text.join(clock.cues.keys, ", ")})")
+}
+
+pub fn Clock.track(clock: Clock, spec: nz.graphics.scene.AnimSpec) -> Track fails { nz.model.Error } {
+    let keys = match spec { .Const(v) => return Track.constant(v), .Keys(keys) => keys }
+    if keys.is_empty() { fail nz.model.Error.new("empty keyframe list") }
+    let known = nz.model.scene.eases()
+    let out: Vec<Moment> = []
+    for k in keys {
+        let ease = if k.ease is .Some(name) { name.clone() } else { "inOut" }
+        if !known.contains(ease) { fail nz.model.Error.new("unknown ease \"$ease\" (eases: ${std.text.join(known, ", ")})") }
+        out.push(Moment { at: clock.resolve(k.at)?, value: k.value, ease })
+    }
+    out.sort_by { (a: Moment, b: Moment) -> Ordering => order(a.at, b.at) }
+    Track { keys: out }
+}
+
+/// Rust's `total_cmp`.
+fn order(a: f64, b: f64) -> Ordering { rank(a).cmp(rank(b)) }
+
+priv fn rank(x: f64) -> i64 {
+    let bits = x.to_bits()
+    let i: i64 = bits.to_i64()
+    if i < 0 { i ^ 9_223_372_036_854_775_807 } else { i }
+}
+
+@derive(Copy, Eq, Show) pub enum Dir { Left, Right, Top, Bottom }
+
+pub fn dir(s: Option<str>, usual: Dir) -> Dir fails { nz.model.Error } {
+    let .Some(name) = s else { return usual }
+    match name {
+        "left" => .Left
+        "right" => .Right
+        "top" => .Top
+        "bottom" => .Bottom
+        o => fail nz.model.Error.new("bad direction \"$o\" (left, right, top, bottom)")
+    }
+}
+
+/// Words that come in one after another.
+@derive(Copy) pub struct WordsReveal { pub start: f64, pub stagger: f64, pub dur: f64, pub rise: f32 }
+
+/// How far word `i` is below its place and how much of it shows at `t`.
+pub fn WordsReveal.word(w: WordsReveal, i: u64, t: f64) -> (f32, f32) {
+    let t0 = w.start + i.to_f64() * w.stagger
+    let p = std.f64.clamp((t - t0) / w.dur, 0.0, 1.0)
+    let op = ease("out", std.f64.min(p / 0.6, 1.0)).to_f32()
+    ((1.0 - ease("outQuint", p)).to_f32() * w.rise, op)
+}
+
+pub fn WordsReveal.end(w: WordsReveal, n: u64) -> f64 { w.start + (if n == 0 { 0 } else { n - 1 }).to_f64() * w.stagger + w.dur }
+
+/// A number that counts from `from` to the one it shows.
+pub struct Count { pub at: f64, pub dur: f64, pub from: f64, pub ease: str }
+
+/// What moves a node. Several tracks of one kind add up, or multiply for scales, opacity and trim.
+pub struct Motion {
+    pub x: Vec<Track> = []
+    pub y: Vec<Track> = []
+    pub rotation: Vec<Track> = []
+    pub scale: Vec<Track> = []
+    pub sx: Vec<Track> = []
+    pub sy: Vec<Track> = []
+    pub opacity: Vec<Track> = []
+    pub tilt_x: Vec<Track> = []
+    pub tilt_y: Vec<Track> = []
+    pub blur: Vec<Track> = []
+    pub trim: Vec<Track> = []
+    pub trim_start: Option<Track> = .None
+    pub wipe: Vec<(Track, Dir)> = []
+    pub words: Option<WordsReveal> = .None
+    pub value: Option<Track> = .None
+    pub count: Option<Count> = .None
+}
+
+priv fn sum(ts: [Track], t: f64) -> f64 {
+    let out: f64 = -0.0
+    for k in ts { out += k.at(t) }
+    out
+}
+
+fn prod(ts: [Track], t: f64) -> f64 {
+    let out = 1.0
+    for k in ts { out *= k.at(t) }
+    out
+}
+
+pub fn Motion.x(m: Motion, t: f64) -> f32 { sum(m.x, t).to_f32() }
+pub fn Motion.y(m: Motion, t: f64) -> f32 { sum(m.y, t).to_f32() }
+pub fn Motion.rot(m: Motion, t: f64) -> f32 { sum(m.rotation, t).to_f32() }
+pub fn Motion.sx(m: Motion, t: f64) -> f32 { (prod(m.scale, t) * prod(m.sx, t)).to_f32() }
+pub fn Motion.sy(m: Motion, t: f64) -> f32 { (prod(m.scale, t) * prod(m.sy, t)).to_f32() }
+pub fn Motion.opacity(m: Motion, t: f64) -> f32 { std.f64.clamp(prod(m.opacity, t), 0.0, 1.0).to_f32() }
+pub fn Motion.tilt_x(m: Motion, t: f64) -> f32 { sum(m.tilt_x, t).to_f32() }
+pub fn Motion.tilt_y(m: Motion, t: f64) -> f32 { sum(m.tilt_y, t).to_f32() }
+
+/// How much the node and what it holds are blurred, in its own u.
+pub fn Motion.blur(m: Motion, t: f64) -> f32 { std.f64.max(sum(m.blur, t), 0.0).to_f32() }
+
+/// The part of an outline that is drawn, from and to shares of its length.
+pub fn Motion.trim(m: Motion, t: f64) -> (f32, f32) {
+    let end = std.f64.clamp(prod(m.trim, t), 0.0, 1.0).to_f32()
+    let start: f32 = if m.trim_start is .Some(k) { std.f64.clamp(k.at(t), 0.0, 1.0).to_f32() } else { 0.0 }
+    (start, end)
+}
+
+/// How much of the node a wipe shows and from which side, while it is not whole.
+pub fn Motion.wipe(m: Motion, t: f64) -> Option<(f32, Dir)> {
+    let out: Option<(f32, Dir)> = .None
+    for i in 0..m.wipe.len() {
+        let p = std.f64.clamp(m.wipe[i].0.at(t), 0.0, 1.0).to_f32()
+        if out is .Some(least) && least.0 < p { continue }
+        out = .Some((p, m.wipe[i].1))
+    }
+    let (p, d) = out?
+    if p < 0.9999 { .Some((p, d)) } else { .None }
+}
+
+pub fn Motion.value(m: Motion, t: f64, base: f64) -> f64 {
+    if m.count is .Some(c) {
+        if t < c.at { return c.from }
+        return c.from + (base - c.from) * ease(c.ease, std.f64.clamp((t - c.at) / c.dur, 0.0, 1.0))
+    }
+    if m.value is .Some(v) { v.at(t) } else { base }
+}
+
+/// What a preset moves.
+@derive(Copy, Eq, Show) pub enum Target { Text, Number, Path, Container, Leaf }
+
+pub fn enter_presets() -> Vec<str> {
+    ["fade", "rise", "drop", "slide", "pop", "grow", "wipe", "draw", "words", "count", "flip", "focus", "none"]
+}
+
+pub fn exit_presets() -> Vec<str> { ["fade", "sink", "lift", "slide", "pop", "shrink", "wipe", "flip", "focus", "none"] }
+
+/// How far `flip` turns a node out of the picture, in degrees, and how blurred `focus` starts or ends, in u.
+priv const FLIP_DEG: f64 = 75.0
+priv const FOCUS_BLUR: f64 = 16.0
+/// How much larger `focus` starts, so the node settles as it sharpens.
+priv const FOCUS_SCALE: f64 = 1.04
+
+/// Turns a flip toward or from side `d`, so that the opposite edge tips away from the viewer.
+priv fn push_flip(mut m: Motion, d: Dir, angle: f64, from: (f64, f64), to: (f64, f64), ease: str) {
+    let turn = if d is .Bottom | .Left { angle } else { -angle }
+    let track = Track.tween(from.0, from.1 * turn, to.0, to.1 * turn, ease)
+    if d is .Bottom | .Top { m.tilt_x.push(track) } else { m.tilt_y.push(track) }
+}
+
+/// Moves between `from.1` and `to.1` times `far` toward side `d`.
+priv fn push_slide(mut m: Motion, d: Dir, far: f64, from: (f64, f64), to: (f64, f64), ease: str) {
+    let way = if d is .Left | .Top { -far } else { far }
+    let track = Track.tween(from.0, from.1 * way, to.0, to.1 * way, ease)
+    if d is .Left | .Right { m.x.push(track) } else { m.y.push(track) }
+}
+
+priv fn axis_pivot(d: Dir) -> [f32; 2] {
+    match d { .Bottom => [0.5, 1.0], .Top => [0.5, 0.0], .Left => [0.0, 0.5], .Right => [1.0, 0.5] }
+}
+
+/// An entrance preset's length and ease when the scene does not set them.
+priv fn enter_defaults(name: str, target: Target) -> (f64, str) {
+    match name {
+        "fade" => (0.4, "out")
+        "rise" | "drop" | "slide" | "wipe" => (0.6, "outQuint")
+        "pop" => (0.55, "spring")
+        "grow" => (0.7, "outQuint")
+        "draw" => (0.7, if target is .Path { "inOut" } else { "outQuint" })
+        "words" => (0.5, "outQuint")
+        "count" => (1.4, "outExpo")
+        "flip" => (0.7, "outQuint")
+        "focus" => (0.6, "outQuint")
+        _ => (0.0, "linear")
+    }
+}
+
+/// Adds an entrance preset at scene time `at` to `m`. Returns the pivot the preset needs, if any.
+pub fn apply_enter(mut m: Motion, p: nz.graphics.scene.Preset, at: f64, target: Target) -> Option<[f32; 2]> fails { nz.model.Error } {
+    let name = p.preset
+    let known = enter_presets()
+    if !known.contains(name) { fail nz.model.Error.new("unknown enter preset \"$name\" (presets: ${std.text.join(known, ", ")})") }
+    let (usual_dur, usual_ease) = enter_defaults(name, target)
+    let dur = p.dur ?? usual_dur
+    let ease = p.ease ?? usual_ease
+    let end = at + dur
+    let fade_in: Option<f64> = .None
+    let pivot: Option<[f32; 2]> = .None
+    match name {
+        "fade" => m.opacity.push(Track.tween(at, 0.0, end, 1.0, ease))
+        "rise" | "drop" => {
+            let dist = (p.distance ?? 24.0).to_f64() * (if name == "rise" { 1.0 } else { -1.0 })
+            m.y.push(Track.tween(at, dist, end, 0.0, ease))
+            fade_in = .Some(dur * 0.5)
+        }
+        "slide" => {
+            push_slide(mut m, dir(p.from, .Left)?, (p.distance ?? 40.0).to_f64(), (at, 1.0), (end, 0.0), ease)
+            fade_in = .Some(dur * 0.5)
+        }
+        "pop" => {
+            m.scale.push(Track.tween(at, 0.6, end, 1.0, ease))
+            fade_in = .Some(0.15)
+        }
+        "grow" => {
+            let d = dir(p.from, .Bottom)?
+            let track = Track.tween(at, 0.0, end, 1.0, ease)
+            if d is .Bottom | .Top { m.sy.push(track) } else { m.sx.push(track) }
+            pivot = .Some(axis_pivot(d))
+        }
+        "wipe" => {
+            let d = dir(p.from, .Left)?
+            m.wipe.push((Track.tween(at, 0.0, end, 1.0, ease), d))
+        }
+        "draw" => {
+            let track = Track.tween(at, 0.0, end, 1.0, ease)
+            if target is .Path { m.trim.push(track) } else { m.wipe.push((track, .Left)) }
+        }
+        "words" => {
+            if !(target is .Text) { fail nz.model.Error.new("preset \"words\" works on text nodes only") }
+            m.words = .Some(WordsReveal { start: at, stagger: p.stagger ?? 0.09, dur, rise: p.distance ?? 14.0 })
+        }
+        "count" => {
+            if !(target is .Number) { fail nz.model.Error.new("preset \"count\" works on number nodes only") }
+            m.count = .Some(Count { at, dur, from: p.from_value ?? 0.0, ease: ease.clone() })
+        }
+        "flip" => {
+            let d = dir(p.from, .Bottom)?
+            push_flip(mut m, d, p.from_value ?? FLIP_DEG, (at, 1.0), (end, 0.0), ease)
+            fade_in = .Some(dur * 0.4)
+            pivot = .Some(axis_pivot(d))
+        }
+        "focus" => {
+            m.blur.push(Track.tween(at, p.from_value ?? FOCUS_BLUR, end, 0.0, ease))
+            m.scale.push(Track.tween(at, FOCUS_SCALE, end, 1.0, ease))
+            fade_in = .Some(dur * 0.6)
+        }
+        _ => {}
+    }
+    if fade_in is .Some(over) { m.opacity.push(Track.tween(at, 0.0, at + over, 1.0, "out")) }
+    pivot
+}
+
+/// A growing container starts making room for a node this long before its entrance.
+priv const ROOM_LEAD_S: f64 = 0.15
+
+/// How much room a growing container has made for a node with entrance `p` at `at`, from 0 to 1. The room opens
+/// from just before the entrance to its middle, so a node that rises, slides or pops in lands inside its container
+/// instead of being cut by the container's edge. `.None` for a node that shows before it: one that counts up or has
+/// no entrance.
+pub fn entered(p: nz.graphics.scene.Preset, at: f64, target: Target) -> Option<Track> {
+    if p.preset == "count" || p.preset == "none" { return .None }
+    let dur = p.dur ?? enter_defaults(p.preset, target).0
+    .Some(Track.tween(at - ROOM_LEAD_S, 0.0, at + dur / 2.0, 1.0, "outQuint"))
+}
+
+/// How much room a node with exit `p` keeps, from 1 to 0 once it has gone, over the exit's length with `inOut` or
+/// the exit's own ease, so the nodes after it close the gap at rest instead of over it as it fades.
+pub fn left(p: nz.graphics.scene.Preset, at: Option<f64>, end: f64) -> Option<Track> {
+    let dur = exit_dur(p)
+    if p.preset == "none" || dur <= 0.0 { return .None }
+    let gone = (at ?? end - dur) + dur
+    .Some(Track.tween(gone, 1.0, gone + dur, 0.0, p.ease ?? "inOut"))
+}
+
+pub fn exit_dur(p: nz.graphics.scene.Preset) -> f64 {
+    p.dur ?? match p.preset { "fade" => 0.3, "wipe" => 0.45, "shrink" | "flip" => 0.4, _ => 0.35 }
+}
+
+/// Adds an exit preset. `at` is when it starts, or `.None` to end it at the scene's end.
+pub fn apply_exit(mut m: Motion, p: nz.graphics.scene.Preset, at: Option<f64>, end: f64) -> Option<[f32; 2]> fails { nz.model.Error } {
+    let name = p.preset
+    let known = exit_presets()
+    if !known.contains(name) { fail nz.model.Error.new("unknown exit preset \"$name\" (presets: ${std.text.join(known, ", ")})") }
+    let dur = exit_dur(p)
+    let t0 = at ?? end - dur
+    let t1 = t0 + dur
+    let ease = p.ease ?? "in"
+    let fades = false
+    let pivot: Option<[f32; 2]> = .None
+    match name {
+        "fade" => m.opacity.push(Track.tween(t0, 1.0, t1, 0.0, ease))
+        "sink" | "lift" => {
+            let dist = (p.distance ?? 16.0).to_f64() * (if name == "sink" { 1.0 } else { -1.0 })
+            m.y.push(Track.tween(t0, 0.0, t1, dist, ease))
+            fades = true
+        }
+        "slide" => {
+            push_slide(mut m, dir(p.from, .Left)?, (p.distance ?? 40.0).to_f64(), (t0, 0.0), (t1, 1.0), ease)
+            fades = true
+        }
+        "pop" => {
+            m.scale.push(Track.tween(t0, 1.0, t1, 0.85, ease))
+            fades = true
+        }
+        "shrink" => {
+            let d = dir(p.from, .Bottom)?
+            let track = Track.tween(t0, 1.0, t1, 0.0, ease)
+            if d is .Bottom | .Top { m.sy.push(track) } else { m.sx.push(track) }
+            pivot = .Some(axis_pivot(d))
+        }
+        "wipe" => {
+            let d = dir(p.from, .Right)?
+            m.wipe.push((Track.tween(t0, 1.0, t1, 0.0, ease), d))
+        }
+        "flip" => {
+            let d = dir(p.from, .Bottom)?
+            push_flip(mut m, d, p.from_value ?? FLIP_DEG, (t0, 0.0), (t1, 1.0), ease)
+            fades = true
+            pivot = .Some(axis_pivot(d))
+        }
+        "focus" => {
+            m.blur.push(Track.tween(t0, 0.0, t1, p.from_value ?? FOCUS_BLUR, ease))
+            fades = true
+        }
+        _ => {}
+    }
+    if fades { m.opacity.push(Track.tween(t0, 1.0, t1, 0.0, "in")) }
+    pivot
+}

@@ -1,0 +1,74 @@
+namespace nz.app.read_aloud
+
+/// A second of sound that says "Hello there", as `nz.mcp.read_aloud.make` leaves it.
+priv fn said(dir: str) -> nz.mcp.read_aloud.Made needs { std.sys.Fs } fails { std.sys.IoError } {
+    let sound = nz.engine.audio.wav_header(22_050, 22_050).to_vec()
+    for _ in 0..22_050 * 2u64 { sound.push(1) }
+    std.sys.Fs.write("$dir/said.wav", sound)?
+    nz.mcp.read_aloud.Made { path: "$dir/said.wav", words: [
+        nz.vision.speak.SpokenWord { text: "Hello", start_us: 0, end_us: 400_000 }, nz.vision.speak.SpokenWord { text: "there", start_us: 450_000, end_us: 900_000 },
+    ] }
+}
+
+@timeout(ms: 60000)
+test "speech goes in as one undo step, takes its text out of the script and never into another project" {
+    provide { nz.app.Bench } { provide {
+        nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.app.agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.app.bundled_fonts()),
+    } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let inbox = nz.app.Inbox.new()?
+        defer nz.app.Inbox.release(move inbox)
+        let host = nz.app.transcript.fixture(dir)?
+        let epoch = host.session.stamp().session_epoch
+        let open = nz.app.jobs.Open {
+            now: std.sync.Shared.new_mutex(nz.app.jobs.Project { host: host.share(), path: "$dir/project.nuzky", epoch: epoch.clone() }), epoch,
+            timeline: host.session.timeline().0, events: inbox.events(),
+        }
+        defer nz.app.jobs.Open.release(move open)
+        defer nz.session.host.Host.release(move host)
+        let cancel = std.sync.Shared.new_atomic(false)
+        defer std.sync.Shared.release_atomic(move cancel)
+        let _ = host.session.edit([.SetScript { text: " Hello there " }], .None, nz.session.Expect {})?
+        let request = Request { text: "Hello there", voice: "en-heart", captions: false }
+        let voice = nz.mcp.read_aloud.voice(request.voice)?
+        let made = said(dir)?
+        let _ = inbox.take()
+        let added = put(open, request, .At(12_000_000), voice, made, "$dir/cache", cancel)?
+        let after = host.session.state()?
+        assert added.start_us == 12_000_000 && added.step == after.stamp && after.project.script.is_empty()
+        assert nz.mcp.read_aloud.clip_of(after.project, after.project.assets[after.project.assets.len() - 1]) is .Some(clip) && clip.id == added.clip_id
+        assert inbox.take().any({ event => event is .ProjectChanged { .. } })
+        let _ = host.session.undo()?
+        std.test.assert_eq("script back", host.session.state()?.project.script, " Hello there ")
+
+        open.now.with_mutex({ mut p => { p.epoch = "another" } })
+        std.test.assert_eq("switched", nz.app.why_of(try put(open, request, .At(0), voice, made, "$dir/cache", cancel)), SWITCHED)
+        std.test.assert_eq("untouched", host.session.state()?.project.script, " Hello there ")
+    } }
+}
+
+test "a voice stays while something reads or downloads one" {
+    provide { nz.app.Bench } {
+        let dir = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let jobs = nz.app.jobs.Jobs.new()
+        defer nz.app.jobs.Jobs.release(move jobs)
+        assert nz.app.why_of(try remove(jobs, ["speech"], "en-heart", dir)).starts_with("MODEL_IN_USE: Wait until the text is read aloud")
+        let started = jobs.register("voice-model:en-heart")
+        if move started is .Some(flag) { std.sync.Shared.release_atomic(move flag) }
+        assert nz.app.why_of(try remove(jobs, [], "en-heart", dir)).starts_with("MODEL_IN_USE: Wait for the voice to download")
+        // Michael speaks with the same model, so both go; the word timing model captions use stays.
+        let models = nz.analysis.models_dir()
+        std.sys.Fs.make_dir_all(models)?
+        let (gone, stays): (Vec<str>, str) = ([], "$models/wav2vec2-base-960h.gguf")
+        for id in ["en-heart", "en-michael"] { for model in nz.mcp.read_aloud.voice(id)?.models() { gone.push(model.path(models)) } }
+        for path in gone { std.sys.write_text(path, "m")? }
+        std.sys.write_text(stays, "m")?
+        assert nz.app.why_of(try remove(jobs, [], "en-heart", dir)).starts_with("MODEL_IN_USE: Wait for the voice to download")
+        assert gone.all({ path => nz.session.files.exists(path) })
+        jobs.unregister("voice-model:en-heart")
+        remove(jobs, [], "en-heart", dir)?
+        assert !gone.any({ path => nz.session.files.exists(path) }) && nz.session.files.exists(stays)
+    }
+}

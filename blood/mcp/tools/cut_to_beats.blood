@@ -1,0 +1,150 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct CutToBeats {
+    pub run_id: Option<str>
+    pub request_id: Option<str>
+    pub dry_run: bool = false
+    pub music_clip_id: Option<str>
+    pub every: Option<nz.mcp.beats.Every>
+    pub changes: Option<Vec<nz.mcp.beats.Change>>
+    pub shots: Option<Vec<nz.mcp.beats.Shot>>
+    pub end_us: Option<i64>
+    pub video_sound: Option<VideoSound>
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum VideoSound {
+    Mute
+    Keep
+}
+
+namespace nz.mcp.tools.cut_to_beats
+
+const ABOUT: str = "Recut the main track to the beat of the song on the timeline as one edit of the run, with no frame maths. The song is music_clip_id, by default the only clip on an audio track that keeps its place (MUSIC_AMBIGUOUS lists the candidates, MUSIC_MISSING when there is none); its track is set to keep its place. Its beat is found as analyze(kind: \"beats\") finds it and mapped through the clip's start, source in and speed (NO_STEADY_BEAT when it plays backwards or on a ramp); beat indices are that analysis's. Rhythm: every (beat, 2_beats, bar, 2_bars, 4_bars or none) applies from where the beat is steady, while the intro before it stays one piece; changes [{from: \"drop\" or a beat index, every}] switch it from that beat on, NO_DROP when the song has none. With neither: the intro as one piece, every bar, then every beat from the first drop at least a bar after the beat comes in; a drop where it comes in only ends the intro. Each cut lands on the nearest frame of the project's frame rate, as export draws them, and durations are differences of those cuts, so nothing drifts; a piece shorter than 2 frames is left out. Footage: shots [{asset_id, source_in_us, source_out_us}] in turn, by default the main track's clips in order. Each shot continues where it stopped, a piece never comes from the shot before it while another fits, and when every shot has run out they all start again: repeated counts the pieces that show footage again. A piece longer than every shot changes on bar lines instead, every 1, 2, 4 or more bars, as few cuts as the shots allow, with a warning; SHOT_TOO_SHORT when no shot can fill a piece even so. New clips keep the look and speed of the main-track clip of their file (played forwards, at the average speed of a ramp) (transform, crop, adjust, background), never its keyframes, animations or transitions; video_sound mute (the default) silences them, keep keeps their sound. end_us ends the video, by default at the last bar line before the song or the footage ends and before the song's quiet ending, a last section at least 12 dB quieter than the one before; a song running past the end is trimmed there and fades out over its last bar, at most 2 s. Titles, overlays, stickers and the song keep their time; the captions of the old footage's speech go with it. Requires run_id unless dry_run; dry_run=true plans without changing anything and needs no open run, so plan before begin_run. Optional request_id: reuse it with identical arguments to retry a failed save without cutting twice; other arguments fail REQUEST_CONFLICT. AUDIO_NOT_READY names a job preparing the song's sound; wait with job action wait, then call again. NO_STEADY_BEAT when the sound has no steady beat (confidence under 0.3). Returns bpm, confidence, steady_from_us, drops and sections in timeline microseconds, cut_us (where each new main-track clip starts, the first at 0), end_us, duration_us {before, after}, shots_used, repeated, removed (ids of clips of other tracks that went, such as captions), music {clip_id, trimmed_to_us, fade_out_us}, warnings, dry_run and revision. Look at the cuts around the drop with inspect_frames."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "changes": {
+   "description": "Later changes of rhythm, each from a beat on: {from: \"drop\" or a beat index, every}.",
+   "items": {
+    "$ref": "#/$defs/Change"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "dry_run": {
+   "default": false,
+   "type": "boolean"
+  },
+  "end_us": {
+   "description": "Where the video ends, timeline microseconds; by default the last bar line before the song or the footage ends.",
+   "type": [
+    "integer",
+    "null"
+   ]
+  },
+  "every": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/Every"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "How often the picture changes from where the beat is steady; the intro before it stays one piece."
+  },
+  "music_clip_id": {
+   "description": "The song's clip; by default the only clip on an audio track that keeps its place.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "request_id": {
+   "description": "Reuse this id with identical arguments to retry a failed save without cutting twice.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "run_id": {
+   "description": "Required unless dry_run is true.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "shots": {
+   "description": "The footage, used in turn; the main track's clips in order when left out.",
+   "items": {
+    "$ref": "#/$defs/Shot"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "video_sound": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/VideoSound"
+    },
+    {
+     "type": "null"
+    }
+   ],
+   "description": "The footage's own sound: mute (the default) or keep."
+  }
+ },
+ "type": "object"
+}"##
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.CutToBeats, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if args.dry_run { return plan(b, args, state, mut turn)?.response.clone() }
+    let .Some(run) = args.run_id else { fail nz.mcp.failed("INVALID_ARGUMENTS: run_id is required unless dry_run is true") }
+    nz.mcp.owns_run(state, run)?
+    let request = args.request_id.clone() ?? nz.model.edit.Ids.new_id()
+    let arguments = nz.mcp.json.object([("cut_to_beats", nz.mcp.json.of(args))])
+    if b.apply_again(run, request, arguments, "arguments")? is .Some(answer) { return answer.clone() }
+    b.apply_new(nz.mcp.PlannedEdit { run: run.clone(), request, arguments, ..plan(b, args, state, mut turn)? })?
+}
+
+priv fn plan(b: nz.mcp.Backend, args: nz.mcp.params.CutToBeats, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.mcp.PlannedEdit
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = b.media_project(state.project)
+    let options = nz.mcp.beats.Options {
+        music_clip_id: args.music_clip_id.clone(), every: args.every, changes: args.changes.clone() ?? [], shots: args.shots.clone(), end_us: args.end_us,
+        keep_video_sound: args.video_sound is .Some(.Keep),
+    }
+    let (track, clip) = nz.mcp.beats.music_clip(project, options.music_clip_id)?
+    let asset = if project.clip_asset(project.tracks[track].clips[clip]) is .Some(asset) { asset.to_owned() } else { fail nz.mcp.failed("UNKNOWN_ASSET: the song's file") }
+    if !nz.mcp.is_file(asset.path) { fail nz.mcp.failed("MEDIA_MISSING: ${asset.path}") }
+    b.prepare_assets([asset.clone()], state, "cut_to_beats", mut turn)?
+    let run: Option<str> = if state.open_run is .Some(open) { .Some(open.run_id.clone()) } else { .None }
+    let beats = nz.analysis.beats_cancellable(asset, b.host.cache_dir, { => b.has_stopped(run) }) catch { why => fail why.to_model() }
+    if beats.confidence < nz.mcp.beats.MIN_CONFIDENCE {
+        fail nz.mcp.failed("NO_STEADY_BEAT: this sound has no steady beat to cut to (confidence ${beats.confidence}); choose another song")
+    }
+    let plan = nz.mcp.beats.plan(state.project, beats, options)?
+    let preview = state.project.clone()
+    for edit in plan.edits { let _ = preview.apply(edit.clone()) catch { why => fail nz.mcp.failed("EDIT_REJECTED: ${why.full()}") } }
+    nz.session.validate(preview)?
+    let response = nz.mcp.beats.report(state.project, preview, plan)?
+    nz.mcp.json.set(mut response, "dry_run", nz.mcp.json.flag(args.dry_run))
+    nz.mcp.PlannedEdit { run: "", request: "", arguments: nz.serde.Value.Null, edits: plan.edits.clone(), expect: state.unchanged(), response }
+}
+
+namespace nz.mcp
+
+/// Whether the client went away or `run` ended.
+fn Backend.has_stopped(b: Backend, run: Option<str>) -> bool needs { Host } {
+    if b.is_closed() { return true }
+    if run is .Some(id) { (try b.host.session.check_run(id)).is_err() } else { false }
+}

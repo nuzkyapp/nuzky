@@ -1,0 +1,537 @@
+/// The beat of music, for cutting video to a song: tempo, every beat, the bars, the drops and how loud each section is.
+/// Times are source microseconds of the file. Same samples, same result.
+namespace nz.analysis
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Beats {
+    pub bpm: f64
+    /// 0..1: how regular the pulse is. Under 0.3 there is no beat worth cutting to.
+    pub confidence: f64
+    /// Every beat. Those before `steady_from_us` are not heard but continue its grid back to the start.
+    pub beats_us: Vec<i64>
+    /// Index of the first beat that starts a 4/4 bar; every fourth beat from it does too.
+    pub first_downbeat: u64
+    /// Where the first run of eight strong beats starts.
+    pub steady_from_us: i64
+    pub drops: Vec<BeatDrop>
+    pub sections: Vec<Section>
+}
+
+/// A bar where the music gets at least 6 dB louder over four bars than over the four before.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct BeatDrop {
+    pub beat: u64
+    pub at_us: i64
+    pub rise_db: f64
+}
+
+/// A part of the song as loud as itself: it starts where the level changes by 6 dB or more.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+@nz.serde.Serde(plain: true)
+pub struct Section {
+    pub beat: u64
+    pub at_us: i64
+    pub level_db: f64
+}
+
+/// Reads the cache in order rather than mapping it: an hour of sound is 1.4 GB, which a mapping read through would keep in
+/// the app's memory until the end.
+pub fn beats_cancellable(
+    asset: nz.model.Asset, cache: str, cancelled: () -> bool,
+) -> Beats needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let path = nz.analysis.audio.pcm_file(asset, cache, { => cancelled() })?
+    let file = std.sys.Fs.open(path, .Read) catch {
+        std.sys.IoError { kind, .. } => {
+            fail nz.engine.Error.new(nz.engine.files.system_text(kind)).within("Opening PCM $path")
+        }
+    }
+    defer std.sys.Fs.close_quiet(move file)
+    let envelope = nz.analysis.beats.Envelope.read(file, { => cancelled() })?
+    nz.analysis.beats.beats_of(envelope, { => cancelled() })?
+}
+
+namespace nz.analysis.beats
+
+priv const HOP: u64 = 480
+priv const WINDOW: u64 = 2048
+/// Envelope frames per second: one every 10 ms.
+priv const RATE: f64 = 100.0
+priv const FRAME_US: f64 = 10000.0
+/// Bins 1-6 of 23.4 Hz each: the kick drum and the bass.
+priv const LOW_BINS_END: u64 = 7
+/// The spectral flux of a 2048-sample Hann window peaks this much before the attack it marks, as measured on generated
+/// clicks and kicks.
+priv const ONSET_LATENCY_US: f64 = 8000.0
+/// About ten seconds of audio between cancel checks.
+priv const CANCEL_FRAMES: u64 = 1000
+/// Frames read from the cache at a time.
+priv const READ_FRAMES: u64 = 65536
+/// How strongly the beat tracker holds the tempo against the onsets (Ellis 2007).
+priv const TIGHTNESS: f64 = 100.0
+/// Tempi are reported in [78, 160) BPM, so half and double time always resolve the same way.
+priv const SLOWEST: f64 = 78.0
+priv const FASTEST: f64 = 160.0
+/// The tempo is searched in 45-220 BPM before folding.
+priv const SLOWEST_SEARCH: f64 = 45.0
+priv const FASTEST_SEARCH: f64 = 220.0
+priv const STEADY_RUN: u64 = 8
+priv const CHANGE_DB: f64 = 6.0
+priv const SPAN_BEATS: u64 = 16
+priv const MIN_GAP_BEATS: u64 = 32
+
+struct Envelope {
+    /// Log-compressed spectral flux of all bins and of the low bins, one value per hop.
+    priv flux: Vec<f64>
+    priv low: Vec<f64>
+    /// Mean square of the mono samples of each hop.
+    priv energy: Vec<f64>
+}
+
+/// Adds the next frames of `file` to `mono`, fewer only at the end, and says how many.
+priv fn read_mono(
+    file: std.os.Fd, mut at: u64, mut bytes: std.bytes.Bytes, mut mono: Vec<f64>,
+) -> u64 needs { std.sys.Fs } fails { nz.engine.Error } {
+    bytes.clear()
+    while bytes.len() < READ_FRAMES * 8 {
+        let n = std.sys.Fs.read_at(file, at, READ_FRAMES * 8 - bytes.len(), mut bytes) catch {
+            std.sys.IoError { kind, .. } => {
+                fail nz.engine.Error.new(nz.engine.files.system_text(kind)).within("Reading PCM")
+            }
+        }
+        if n == 0 { break }
+        at += n
+    }
+    let raw = bytes.view_of()
+    let frames = raw.len() / 8
+    for i in 0..frames {
+        let left = std.f32.from_bits(std.bytes.load_u32_le(raw, 8 * i))
+        let right = std.f32.from_bits(std.bytes.load_u32_le(raw, 8 * i + 4))
+        mono.push((left + right).to_f64() / 2.0)
+    }
+    frames
+}
+
+/// Only the samples around the hop being measured stay in memory.
+fn Envelope.read(
+    file: std.os.Fd, cancelled: () -> bool,
+) -> Envelope needs { std.sys.Fs } fails { nz.engine.Error } {
+    let turn = std.f64.TAU / WINDOW.to_f64()
+    let window: Vec<f64> = Vec.from_fn<f64>(WINDOW, { i => 0.5 - 0.5 * std.f64.cos(turn * i.to_f64()) })
+    // A sine at full scale reads 0.5.
+    let norm = 0.0
+    for w in window { norm += w }
+    norm /= 2.0
+    let fft = nz.analysis.fft.Fft.new(WINDOW)
+    let input: Vec<f64> = Vec.filled<f64>(WINDOW, 0.0)
+    let re: Vec<f64> = Vec.filled<f64>(WINDOW / 2 + 1, 0.0)
+    let im = re.clone()
+    let previous = re.clone()
+    let out = Envelope { flux: [], low: [], energy: [] }
+    let bytes = std.bytes.Bytes.with_capacity(READ_FRAMES * 8)
+    // The mono samples from `first` on, until `ended` says there are no more.
+    let mono: Vec<f64> = []
+    let (at, first, ended, k) = (0u64, 0u64, false, 0u64)
+    while true {
+        if k % CANCEL_FRAMES == 0 && cancelled() { fail nz.analysis.audio.cancelled_error() }
+        while !ended && first + mono.len() < k * HOP + WINDOW / 2 {
+            ended = read_mono(file, mut at, mut bytes, mut mono)? < READ_FRAMES
+        }
+        let count = first + mono.len()
+        if ended && k > count / HOP { break }
+        // Each window is centred on its frame time, k hops from the start.
+        for i in 0..WINDOW {
+            let place = k * HOP + i
+            let inside = place >= WINDOW / 2 && place - WINDOW / 2 < count
+            input[i] = if inside { mono[place - WINDOW / 2 - first] * window[i] } else { 0.0 }
+        }
+        fft.forward(input, mut re.view_of_mut(), mut im.view_of_mut())
+        let (all, bass) = (0.0f64, 0.0f64)
+        for bin in 0..re.len() {
+            let level = std.f64.log1p(1000.0 * std.f64.sqrt(re[bin] * re[bin] + im[bin] * im[bin]) / norm)
+            let rise = std.f64.max(level - previous[bin], 0.0)
+            previous[bin] = level
+            if bin >= 1 { all += rise }
+            if bin >= 1 && bin < LOW_BINS_END { bass += rise }
+        }
+        out.flux.push(all)
+        out.low.push(bass)
+        if k * HOP < count {
+            let end = std.num.min((k + 1) * HOP, count)
+            let sum = 0.0
+            for s in mono.view_of()[k * HOP - first..end - first] { sum += s * s }
+            out.energy.push(sum / (end - k * HOP).to_f64())
+        }
+        k += 1
+        if k * HOP >= first + READ_FRAMES + WINDOW / 2 {
+            mono.drop_front(k * HOP - WINDOW / 2 - first)
+            first = k * HOP - WINDOW / 2
+        }
+    }
+    out
+}
+
+/// Mean level in dBFS between two times in microseconds, -120 for silence.
+priv fn Envelope.db(e: Envelope, from_us: f64, to_us: f64) -> f64 {
+    let count = e.energy.len()
+    let a = std.num.min(std.f64.max(std.f64.round(from_us / FRAME_US), 0.0).to_u64(), count)
+    let b = std.num.min(std.f64.max(std.f64.round(to_us / FRAME_US), 0.0).to_u64(), count)
+    if b <= a { return -120.0 }
+    let sum = 0.0
+    for p in e.energy.view_of()[a..b] { sum += p }
+    std.f64.max(10.0 * std.f64.log10(std.f64.max(sum / (b - a).to_f64(), 1e-12)), -120.0)
+}
+
+/// How much louder the four bars from `at` are than those before; None too close to the start.
+priv fn Envelope.change(e: Envelope, at: f64, beat_us: f64) -> Option<f64> {
+    let span = SPAN_BEATS.to_f64() * beat_us
+    let before = std.f64.max(at - span, 0.0)
+    if at - before < 4.0 * beat_us { return .None }
+    .Some(e.db(at, at + span) - e.db(before, at))
+}
+
+priv fn mean_of(x: [f64]) -> f64 {
+    let sum = 0.0
+    for v in x { sum += v }
+    sum / std.num.max(x.len(), 1).to_f64()
+}
+
+priv fn scale_of(x: [f64]) -> f64 {
+    let mean = mean_of(x)
+    if mean > 0.0 { 1.0 / mean } else { 0.0 }
+}
+
+/// Half a second either side.
+priv fn above_local_mean(x: [f64]) -> Vec<f64> {
+    let half: u64 = 50
+    let sums: Vec<f64> = Vec.with_capacity<f64>(x.len() + 1)
+    sums.push(0.0)
+    for i in 0..x.len() { sums.push(sums[i] + x[i]) }
+    Vec.from_fn<f64>(x.len(), { i =>
+        let a = if i > half { i - half } else { 0u64 }
+        let b = std.num.min(i + half + 1, x.len())
+        std.f64.max(x[i] - (sums[b] - sums[a]) / (b - a).to_f64(), 0.0)
+    })
+}
+
+/// Onsets of all bins and of the bass above their local mean, each scaled to a mean of one.
+priv fn combined_onsets(flux: [f64], low: [f64]) -> Vec<f64> {
+    let (all, bass) = (above_local_mean(flux), above_local_mean(low))
+    let (a, b) = (scale_of(all), scale_of(bass))
+    Vec.from_fn<f64>(all.len(), { i => all[i] * a + bass[i] * b })
+}
+
+/// Bass onsets above their local mean, scaled to a mean of one: what the downbeats are found by.
+priv fn bass_onsets(low: [f64]) -> Vec<f64> {
+    let bass = above_local_mean(low)
+    let mean = mean_of(bass)
+    bass.map { b => if mean > 0.0 { b / mean } else { 0.0 } }
+}
+
+priv fn lag(bpm: f64) -> u64 { (60.0 * RATE / bpm).to_u64() }
+
+/// The value between places.
+priv fn at(r: [f64], x: f64) -> f64 {
+    let i = std.f64.floor(x).to_u64()
+    let f = x - i.to_f64()
+    r[i] * (1.0 - f) + r[std.num.min(i + 1, r.len() - 1)] * f
+}
+
+/// The beat period in frames: the lag where the onsets repeat best, weighed toward 120 BPM, then refined over all its
+/// multiples in twelve seconds, since a 0.05 BPM error drifts 57 ms in two minutes.
+priv fn tempo(onset: [f64], from: u64, to: u64) -> f64 {
+    let max_lag = std.num.min(onset.len() - 1, 1200)
+    let r = nz.analysis.fft.autocorrelation(onset, max_lag)
+    let (best, most) = (from, std.f64.NEG_INFINITY)
+    for lag in from..=to {
+        let octaves = std.f64.log2(60.0 * RATE / lag.to_f64() / 120.0)
+        let value = r[lag] * std.f64.exp(-0.5 * (octaves * octaves))
+        if value > most {
+            most = value
+            best = lag
+        }
+    }
+    let (period, strongest) = (0.0f64, std.f64.NEG_INFINITY)
+    for step in 0..1500u64 {
+        let tau = best.to_f64() - 1.5 + step.to_f64() * 0.002
+        let multiples = (max_lag.to_f64() / tau).to_u64()
+        let sum = 0.0
+        for k in 1..std.num.max(multiples, 1) { sum += at(r, k.to_f64() * tau) }
+        let value = sum / (if multiples > 2 { multiples - 1 } else { 1u64 }).to_f64()
+        if value > strongest {
+            strongest = value
+            period = tau
+        }
+    }
+    period
+}
+
+priv fn fold(period: f64) -> f64 {
+    let bpm = 60.0 * RATE / period
+    while bpm < SLOWEST { bpm *= 2.0 }
+    while bpm >= FASTEST { bpm /= 2.0 }
+    60.0 * RATE / bpm
+}
+
+/// How much the onsets repeat at the first eight multiples of the period, 0 for noise.
+priv fn periodicity(onset: [f64], period: f64) -> f64 {
+    let mean = mean_of(onset)
+    let centred: Vec<f64> = Vec.from_fn<f64>(onset.len(), { i => onset[i] - mean })
+    let max_lag = std.num.min(onset.len() - 1, (9.0 * period).to_u64() + 1)
+    let r = nz.analysis.fft.autocorrelation(centred, max_lag)
+    let (sum, count) = (0.0f64, 0u64)
+    for k in 1..=8u64 {
+        let l = k.to_f64() * period
+        if l >= max_lag.to_f64() { continue }
+        sum += at(r, l)
+        count += 1
+    }
+    if r[0] <= 0.0 || count == 0 { 0.0 } else { sum / count.to_f64() / r[0] }
+}
+
+priv fn deviation(x: [f64]) -> f64 {
+    let mean = mean_of(x)
+    let sum = 0.0
+    for v in x { sum += (v - mean) * (v - mean) }
+    let spread = std.f64.sqrt(sum / x.len().to_f64())
+    if spread > 0.0 { spread } else { 1.0 }
+}
+
+/// Dynamic-programming beat tracking (Ellis 2007): the frames that land on strong onsets while the gaps between them stay
+/// near the period.
+priv fn track(onset: [f64], period: f64, cancelled: () -> bool) -> Vec<u64> fails { nz.engine.Error } {
+    let n = onset.len()
+    let (near, far) = (std.f64.round(period / 2.0).to_u64(), std.f64.round(2.0 * period).to_u64())
+    let penalty: Vec<f64> = Vec.from_fn<f64>(far + 1, { gap =>
+        let off = if gap < near { 0.0 } else { std.f64.ln(gap.to_f64() / period) }
+        -TIGHTNESS * (off * off)
+    })
+    let score: Vec<f64> = Vec.filled<f64>(n, 0.0)
+    let from: Vec<u64> = Vec.filled<u64>(n, std.u64.MAX)
+    for i in 0..n {
+        if i % CANCEL_FRAMES == 0 && cancelled() { fail nz.analysis.audio.cancelled_error() }
+        score[i] = onset[i]
+        if i < near { continue }
+        let (best, best_at) = (std.f64.NEG_INFINITY, 0u64)
+        for p in (if i > far { i - far } else { 0u64 })..=i - near {
+            let value = score[p] + penalty[i - p]
+            if value > best {
+                best = value
+                best_at = p
+            }
+        }
+        if best > 0.0 {
+            score[i] += best
+            from[i] = best_at
+        }
+    }
+    let beat = n - std.num.min(std.f64.round(period).to_u64(), n)
+    for i in beat + 1..n { if score[i] > score[beat] { beat = i } }
+    let beats: Vec<u64> = [beat]
+    while from[beat] != std.u64.MAX {
+        beat = from[beat]
+        beats.push(beat)
+    }
+    beats.reverse()
+    beats
+}
+
+/// The beat's own onset peak within 30 ms, between frames, in microseconds.
+priv fn refine(onset: [f64], beat: u64) -> f64 {
+    let k = if beat > 3 { beat - 3 } else { 0u64 }
+    for i in k + 1..std.num.min(beat + 3, onset.len() - 1) + 1 { if onset[i] > onset[k] { k = i } }
+    if k == 0 || k + 1 == onset.len() { return k.to_f64() * FRAME_US + ONSET_LATENCY_US }
+    let (before, here, after) = (onset[k - 1], onset[k], onset[k + 1])
+    let curve = before - 2.0 * here + after
+    let offset = if curve < 0.0 { std.f64.clamp(0.5 * (before - after) / curve, -0.5, 0.5) } else { 0.0 }
+    (k.to_f64() + offset) * FRAME_US + ONSET_LATENCY_US
+}
+
+/// The beat length in microseconds from a line through the beats, each numbered by the grid so a missed beat does not bend
+/// it.
+priv fn grid_period(times: [f64], guess_us: f64) -> f64 {
+    let numbers: Vec<f64> = Vec.from_fn<f64>(times.len(), { i => std.f64.round((times[i] - times[0]) / guess_us) })
+    let (mx, my) = (mean_of(numbers), mean_of(times))
+    let (sxx, sxy) = (0.0f64, 0.0f64)
+    for x in numbers { sxx += (x - mx) * (x - mx) }
+    for i in 0..times.len() { sxy += (numbers[i] - mx) * (times[i] - my) }
+    if sxx > 0.0 { sxy / sxx } else { guess_us }
+}
+
+/// Which beat of four starts a bar: where the bass hits hardest and the music gets louder.
+priv fn downbeat_phase(beats_us: [i64], beat_us: f64, envelope: Envelope, offset: u64) -> u64 {
+    let bass = bass_onsets(envelope.low)
+    let guard = 20000.0
+    let hits: Vec<f64> = []
+    let jumps: Vec<f64> = []
+    for beat in beats_us {
+        let t = beat.to_f64()
+        let frame = std.f64.round(t / FRAME_US).to_u64()
+        let hit = 0.0
+        let from = std.num.min(if frame > 3 { frame - 3 } else { 0u64 }, bass.len())
+        for b in bass.view_of()[from..std.num.min(frame + 4, bass.len())] { hit += b }
+        hits.push(hit)
+        jumps.push(if t - beat_us - guard >= 0.0 {
+            let louder = envelope.db(t - guard, t + beat_us - guard) - envelope.db(t - beat_us - guard, t - guard)
+            std.f64.max(louder, 0.0)
+        } else {
+            0.0
+        })
+    }
+    let (a, b) = (scale_of(hits), scale_of(jumps))
+    let (best, most) = (0u64, std.f64.NEG_INFINITY)
+    for phase in 0..4u64 {
+        let (sum, count) = (0.0f64, 0u64)
+        for i in 0..hits.len() {
+            if (i + offset) % 4 != phase { continue }
+            sum += hits[i] * a + jumps[i] * b
+            count += 1
+        }
+        let score = sum / std.num.max(count, 1).to_f64()
+        if score > most {
+            most = score
+            best = phase
+        }
+    }
+    best
+}
+
+priv fn percentile(move values: Vec<f64>, q: f64) -> f64 {
+    std.slice.sort_f64(mut values.view_of_mut())
+    at(values, q * (values.len() - 1).to_f64())
+}
+
+priv fn rounded(value: f64, scale: f64) -> f64 { std.f64.round(value * scale) / scale }
+
+priv fn no_beat(confidence: f64) -> nz.analysis.Beats {
+    nz.analysis.Beats {
+        bpm: 0.0, confidence, beats_us: [], first_downbeat: 0, steady_from_us: 0, drops: [], sections: [],
+    }
+}
+
+fn beats_of(envelope: Envelope, cancelled: () -> bool) -> nz.analysis.Beats fails { nz.engine.Error } {
+    let onset = combined_onsets(envelope.flux, envelope.low)
+    let slowest = lag(SLOWEST_SEARCH)
+    if onset.len() < 3 * slowest || onset.find_index({ o => o != 0.0 }).is_none() { return no_beat(0.0) }
+    let period = fold(tempo(onset, lag(FASTEST_SEARCH), slowest))
+    let confidence = std.f64.clamp(2.0 * periodicity(onset, period), 0.0, 1.0)
+    let spread = deviation(onset)
+    for i in 0..onset.len() { onset[i] = onset[i] / spread }
+    let found: Vec<f64> = []
+    let strengths: Vec<f64> = []
+    for b in track(onset, period, { => cancelled() })? {
+        let strength = 0.0
+        for o in onset.view_of()[(if b > 3 { b - 3 } else { 0u64 })..std.num.min(b + 4, onset.len())] { strength += o }
+        found.push(refine(onset, b))
+        strengths.push(strength)
+    }
+    let typical = percentile(strengths.clone(), 0.75)
+    // Past the last real beat the tracker keeps the grid going over silence or a fade.
+    let count = found.len()
+    while count > 1 && strengths[count - 1] < 0.1 * typical { count -= 1 }
+    if count < STEADY_RUN { return no_beat(confidence) }
+    let (first, run) = (0u64, 0u64)
+    for i in 0..count {
+        run = if strengths[i] >= 0.4 * typical { run + 1 } else { 0 }
+        if run == STEADY_RUN {
+            first = i + 1 - STEADY_RUN
+            break
+        }
+    }
+    let times = found.view_of()[first..count]
+    let beat_us = grid_period(times, period * FRAME_US)
+    let beats_us: Vec<i64> = []
+    let k = 1.0
+    while times[0] - k * beat_us >= 0.0 {
+        beats_us.push(std.f64.round(times[0] - k * beat_us).to_i64())
+        k += 1.0
+    }
+    beats_us.reverse()
+    let steady = beats_us.len()
+    for t in times { beats_us.push(std.f64.round(t).to_i64()) }
+    // Music that comes in after a quiet intro comes in on the first beat of a bar.
+    let comes_in = envelope.change(beats_us[steady].to_f64(), beat_us) is .Some(rise) && rise >= CHANGE_DB
+    let first_downbeat = if comes_in {
+        steady % 4
+    } else {
+        downbeat_phase(beats_us.view_of()[steady..beats_us.len()], beat_us, envelope, steady)
+    }
+    let picked = changes(envelope, beats_us, beat_us, first_downbeat, steady)
+    let end = std.f64.round(envelope.energy.len().to_f64() * FRAME_US)
+    settle(envelope, beats_us, beat_us, end, mut picked)
+    let drops: Vec<nz.analysis.BeatDrop> = []
+    let starts: Vec<u64> = [0]
+    for (beat, rise) in picked {
+        if rise > 0.0 && beat >= steady {
+            drops.push(nz.analysis.BeatDrop { beat, at_us: beats_us[beat], rise_db: rounded(rise, 10.0) })
+        }
+        if beat > 0 { starts.push(beat) }
+    }
+    let sections: Vec<nz.analysis.Section> = []
+    for n in 0..starts.len() {
+        let at_us = beats_us[starts[n]]
+        let to = if n + 1 < starts.len() { beats_us[starts[n + 1]].to_f64() } else { end }
+        sections.push(nz.analysis.Section {
+            beat: starts[n], at_us, level_db: rounded(envelope.db(at_us.to_f64(), to), 10.0),
+        })
+    }
+    nz.analysis.Beats {
+        bpm: rounded(60e6 / beat_us, 100.0),
+        confidence: rounded(confidence, 100.0),
+        steady_from_us: beats_us[steady],
+        first_downbeat,
+        beats_us,
+        drops,
+        sections,
+    }
+}
+
+/// The bars where the music gets clearly louder or quieter, far enough from each other, in order, with the change in dB.
+priv fn changes(envelope: Envelope, beats_us: [i64], beat_us: f64, first: u64, steady: u64) -> Vec<(u64, f64)> {
+    let all: Vec<(u64, f64)> = []
+    let i = first
+    while i < beats_us.len() {
+        if envelope.change(beats_us[i].to_f64(), beat_us) is .Some(c) && std.f64.abs(c) >= CHANGE_DB { all.push((i, c)) }
+        i += 4
+    }
+    // The biggest changes first, those of the steady beat before any in an intro fading in.
+    all.sort_by { (a: (u64, f64), b: (u64, f64)) -> Ordering =>
+        let (x, y) = (std.f64.abs(a.1), std.f64.abs(b.1))
+        if (a.0 < steady) != (b.0 < steady) {
+            if b.0 < steady { .Less } else { .Greater }
+        } else if x != y {
+            if x > y { .Less } else { .Greater }
+        } else {
+            std.Ord.cmp(a.0, b.0)
+        }
+    }
+    let picked: Vec<(u64, f64)> = []
+    for (i, c) in all {
+        let near = picked.find_index({ p => (if p.0 > i { p.0 - i } else { i - p.0 }) < MIN_GAP_BEATS })
+        if near.is_none() { picked.push((i, c)) }
+    }
+    picked.sort_by_key { p => p.0 }
+    picked
+}
+
+/// A song fades out in steps, and the window contrast peaks at the last step: the quieter part starts at the first bar
+/// already nearer its own level than the one before.
+priv fn settle(envelope: Envelope, beats_us: [i64], beat_us: f64, end: f64, mut picked: Vec<(u64, f64)>) {
+    let span = SPAN_BEATS.to_f64() * beat_us
+    for n in 0..picked.len() {
+        let (i, c) = picked[n]
+        if c >= 0.0 { continue }
+        let at = beats_us[i].to_f64()
+        let middle = (envelope.db(at - span, at) + envelope.db(at, at + span)) / 2.0
+        let floor = (if n > 0 { picked[n - 1].0 } else { 0u64 }) + 8
+        let start = i
+        while start >= floor && i - start < SPAN_BEATS {
+            let bar = start - 4
+            let to = if bar + 4 < beats_us.len() { beats_us[bar + 4].to_f64() } else { end }
+            if envelope.db(beats_us[bar].to_f64(), to) >= middle { break }
+            start = bar
+        }
+        picked[n].0 = start
+    }
+}

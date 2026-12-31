@@ -1,0 +1,164 @@
+/// A server on this computer that answers in the ways a server can. It ends when its input does, so also with a test
+/// that failed.
+namespace nz.sys
+
+priv const SCRIPT: str = r#"
+import gzip, http.server, json, os, socket, ssl, subprocess, sys, tempfile, threading, time
+from urllib.parse import parse_qs, unquote, urlsplit
+
+seen = []
+
+class Answers(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *_):
+        pass
+
+    def answer(self, body=b"", status=200, headers=(), length=None):
+        self.send_response_only(status)
+        for name, value in headers:
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(body) if length is None else length))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+            self.wfile.flush()
+
+    def any(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        url = urlsplit(self.path)
+        query = {k: v[0] for k, v in parse_qs(url.query).items()}
+        name = "echo" if url.path.endswith("/echo") else url.path.strip("/").split("/")[0]
+        if name == "seen":
+            return self.answer(json.dumps(seen).encode())
+        seen.append(self.path)
+        if name == "echo" or url.scheme:
+            lines = [f"{self.command} {self.path}"] + [f"{k}: {v}".encode("latin-1").decode() for k, v in self.headers.items()]
+            self.answer("\n".join(lines).encode() + b"\n\n" + body, headers=[("X-Kind", " Echo "), ("X-Kind", "second"), ("X-Odd", "\u010d".encode().decode("latin-1"))])
+        elif name == "stream":
+            self.send_response_only(200)
+            self.send_header("Transfer-Encoding", "chunked")
+            self.end_headers()
+            for piece in range(4):
+                time.sleep(0.15)
+                self.wfile.write(b"7\r\npiece %d\r\n" % piece)
+            self.wfile.write(b"0\r\nX-Trailer: late\r\n\r\n")
+        elif name == "silent":
+            time.sleep(60)
+        elif name == "half":
+            self.answer(b"half", length=8)
+            time.sleep(60)
+        elif name == "broken":
+            self.answer(b"half", length=8)
+            self.close_connection = True
+        elif name == "late":
+            time.sleep(0.4)
+            self.answer(b"late")
+        elif name == "gzip":
+            self.answer(gzip.compress(b"unpacked " * 1000), headers=[("Content-Encoding", "gzip"), ("X-Kept", "yes")])
+        elif name == "big":
+            self.answer(b"0123456789abcdef" * (3 << 16))
+        elif name == "bare":
+            self.answer(b"", status=302)
+        elif name == "to":
+            self.answer(b"moved", status=int(query["status"]), headers=[("Location", unquote(query["url"]))])
+        elif name == "again":
+            left = int(query["left"])
+            self.answer(b"", status=302, headers=[("Location", f"?left={left - 1}" if left else "../echo")])
+        elif name == "status":
+            self.answer(b"no", status=int(url.path.split("/")[2]))
+        elif name == "continue":
+            self.wfile.write(b"HTTP/1.1 100 Continue\r\nX-Early: yes\r\n\r\n")
+            self.answer(b"after")
+        elif name == "nonsense":
+            self.wfile.write(b"what is this\r\n\r\n")
+            self.close_connection = True
+
+    do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_PROPFIND = any
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    def handle_error(self, *_):
+        pass
+
+# Naming this computer takes half a minute in some networks, and the server asks for the name as it starts.
+socket.getfqdn = lambda name="": name
+server = Server(("127.0.0.1", 0), Answers)
+if sys.argv[1:] == ["tls"]:
+    with tempfile.TemporaryDirectory() as folder:
+        cert, key = f"{folder}/cert", f"{folder}/key"
+        subprocess.run(["/usr/bin/openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=127.0.0.1",
+                        "-keyout", key, "-out", cert], check=True, capture_output=True)
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(cert, key)
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+print(server.server_port, flush=True)
+sys.stdin.read()
+os._exit(0)
+"#
+
+bundle TestHost = { std.sys.SystemProcess, std.sys.Clock.Live, Sys, Vars.Live, Http.Live }
+
+linear struct Server {
+    port: u16
+    child: std.sys.IoChild
+}
+
+fn Server.new(args: [str] = []) -> Server needs { std.sys.Process, std.test.Asserts } {
+    let command = std.sys.command("/usr/bin/env")
+    command.args = ["python3", "-I", "-c", SCRIPT]
+    for arg in args { command.args.push(arg.clone()) }
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options) ?? {
+        std.test.fail_msg("python3 did not start")
+        return Server.new(args)
+    }
+    let said = std.bytes.Bytes.new()
+    while !(said.to_str() ?? "").contains("\n") {
+        let n = child.read_stdout_some(mut said) ?? 0
+        if n == 0 { std.test.fail_msg("the server did not start"); break }
+    }
+    Server { port: (std.num.parse_u64((said.to_str() ?? "").trim()) ?? 0).to_u16(), child: move child }
+}
+
+fn Server.url(s: Server, path: str) -> str { "http://127.0.0.1:${s.port}/$path" }
+
+/// An address that leads on to `to`.
+fn Server.redirect(s: Server, to: str, status: u32) -> str { s.url("to?status=$status&url=$to") }
+
+fn Server.close(move s: Server) needs { std.sys.Process } {
+    let Server { child, .. } = move s
+    child.close_stdin()
+    let _ = try child.close_exit()
+}
+
+/// What the server was asked for so far.
+fn Server.seen(s: Server) -> str needs { Http, std.test.Asserts } {
+    text(answer(plain(), Request { url: s.url("seen") }))
+}
+
+/// The options every test starts from: plain http.
+fn plain() -> HttpOptions { HttpOptions { https_only: false } }
+
+fn text(a: Answer) -> str { std.text.from_utf8_lossy(a.body.view_of()) }
+
+priv const LIMIT: u64 = 16 << 20
+
+fn answer(options: HttpOptions, request: Request) -> Answer needs { Http, std.test.Asserts } {
+    try { send(options, request, LIMIT)? } catch { e => {
+        std.test.fail_msg("${request.url}: $e")
+        Answer { head: Head { status: 0, headers: [], url: "" }, body: [] }
+    } }
+}
+
+fn error_of(options: HttpOptions, request: Request) -> Option<HttpError> needs { Http } { (try send(options, request, LIMIT)).err() }
+
+fn said(e: Option<HttpError>) -> str { match e { .Some(why) => "$why", .None => "an answer" } }
+
+/// Fails with both values unless they are the same.
+fn assert_same<T: Eq + Show>(label: str, got: T, want: T) needs { std.test.Asserts } {
+    if got != want { std.test.fail_msg("$label: got <$got>, want <$want>") }
+}
+
+fn check(ok: bool, why: str) needs { std.test.Asserts } { if !ok { std.test.fail_msg(why) } }

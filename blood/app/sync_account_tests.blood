@@ -1,0 +1,246 @@
+namespace nz.app.sync
+
+/// Plays Nuzky's account server: it signs in whoever asks and keeps every revision of a document. It ends when its input does, so
+/// also with a test that failed.
+priv const SERVER: str = r##"
+import http.server, json, os, socket, sys, threading, urllib.request
+from urllib.parse import parse_qsl, urlencode, urlsplit
+
+kept, race, lock = {}, [], threading.RLock()
+
+def add(kind, body, origin):
+    all = kept.setdefault(kind, [])
+    all.append({"revision": len(all) + 1, "body": body, "at": "2026-12-28T10:00:00Z", **origin})
+    return len(all)
+
+class Answers(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+    def answer(self, status, body, headers=()):
+        data = json.dumps(body).encode()
+        self.send_response(status)
+        for name, value in headers:
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+    def any(self):
+        text = self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()
+        url = urlsplit(self.path)
+        query, path = dict(parse_qsl(url.query)), url.path
+        with lock:
+            if path == "/_browse":
+                threading.Thread(target=lambda: urllib.request.urlopen(text, timeout=10).read(), daemon=True).start()
+                return self.answer(200, {})
+            if path == "/_other":
+                said = json.loads(text)
+                if said.get("race"):
+                    race.append(said)
+                else:
+                    add(said["kind"], said["body"], {"computer": "The other one", "computerId": "other", "label": "Theirs"})
+                return self.answer(200, {})
+            if path == "/_kept":
+                return self.answer(200, kept)
+            if path.endswith("/authorize"):
+                back = urlencode([("state", query["state"]), ("code", "c")])
+                return self.answer(302, {}, [("Location", query["redirect_uri"] + "?" + back)])
+            if path.endswith("/token"):
+                return self.answer(200, {"access_token": "a", "refresh_token": "r", "expires_in": 3600, "token_type": "Bearer"})
+            if path.endswith("/userinfo"):
+                return self.answer(200, {"sub": "u1", "email": "editor@example.test", "name": "Jana"})
+            if path == "/done":
+                return self.answer(200, {})
+            parts = path.removeprefix("/api/auth/sync").strip("/").split("/")
+            if parts == [""]:
+                known = {}
+                for kind, all in kept.items():
+                    known[kind] = {"revision": len(all)}
+                    if query.get(kind) != str(len(all)):
+                        known[kind]["body"] = all[-1]["body"]
+                return self.answer(200, {"documents": known})
+            kind = parts[0]
+            if self.command == "PUT":
+                sent = json.loads(text)
+                if race and race[0]["kind"] == kind:
+                    add(kind, race.pop(0)["body"], {"computer": "The other one", "computerId": "other", "label": "Theirs"})
+                all = kept.get(kind, [])
+                if sent["revision"] != len(all):
+                    return self.answer(409, {"revision": len(all), "body": all[-1]["body"]})
+                return self.answer(200, {"revision": add(kind, sent["body"], sent["origin"])})
+            if len(parts) == 2:
+                listed = [{key: one[key] for key in one if key != "body"} for one in reversed(kept.get(kind, []))]
+                return self.answer(200, {"revisions": listed})
+            at = int(parts[2]) - 1
+            return self.answer(200, kept[kind][at]) if at < len(kept.get(kind, [])) else self.answer(404, {})
+    do_GET = do_POST = do_PUT = any
+
+# Naming this computer takes half a minute in some networks, and the server asks for the name as it starts.
+socket.getfqdn = lambda name="": name
+
+class Server(http.server.ThreadingHTTPServer):
+    daemon_threads = True
+    def handle_error(self, *_):
+        pass
+
+server = Server(("127.0.0.1", 0), Answers)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+print(server.server_port, flush=True)
+sys.stdin.read()
+os._exit(0)
+"##
+
+/// Everything a sync needs, the account's server and the window it tells.
+priv linear struct Bench { state: nz.app.State, inbox: nz.app.Inbox, events: nz.app.Events, issuer: str, child: std.sys.IoChild }
+
+/// Signed in to the account on a computer of its own, `own`.
+priv fn Bench.new(own: str) -> Bench needs { Syncing } fails { std.sys.IoError, nz.model.Error } {
+    let command = std.sys.command("/usr/bin/env")
+    command.args = ["python3", "-I", "-c", SERVER]
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options)?
+    errdefer child.abort()
+    let said = std.bytes.Bytes.new()
+    while !(said.to_str() ?? "").contains("\n") { if child.read_stdout_some(mut said)? == 0 { fail std.sys.io(.UnexpectedEof, "the server") } }
+    let issuer = "http://127.0.0.1:${nz.unicode.trim(said.to_str() ?? "")}"
+    let inbox = nz.app.Inbox.new()?
+    let events = inbox.events()
+    let state = nz.app.State.with(nz.app.Servers { telemetry: .None, telemetry_round_ms: .None, account: .Some(issuer.clone()), account_tokens: .Some("$own/tokens") })
+    Bench { state: move state, inbox: move inbox, events: move events, issuer, child: move child }
+}
+
+priv fn Bench.close(move b: Bench) needs { std.sys.Fs, std.sys.Process, nz.app.Native } {
+    let Bench { state, inbox, events, child, .. } = move b
+    nz.app.State.release(move state)
+    nz.app.Events.release(move events)
+    nz.app.Inbox.release(move inbox)
+    child.close_stdin()
+    let _ = (try child.close_exit()).is_ok()
+}
+
+priv fn sent(issuer: str, path: str, body: str) -> str needs { nz.sys.Http } {
+    let request = nz.sys.Request { method: .Post, url: "$issuer$path", body: std.bytes.of_str(body) }
+    match try nz.sys.send(nz.sys.HttpOptions { https_only: false }, request, 16 << 20) {
+        .Ok(answer) => std.text.from_utf8_lossy(answer.body.view_of())
+        .Err(e) => "$e"
+    }
+}
+
+priv fn Bench.sign_in(b: Bench) needs { nz.account.oauth.Host } fails { nz.model.Error } {
+    let cancel = nz.app.account.begin_sign_in(b.state)
+    let _ = nz.app.account.sign_in(b.state, .Email, false, move cancel, { url => { let _ = sent(b.issuer, "/_browse", url); .Ok(()) } })?
+}
+
+/// Another computer stores `body`; with `race` only as this one sends its next change.
+priv fn Bench.other(b: Bench, kind: str, body: nz.serde.Value, race: bool) needs { nz.sys.Http } {
+    let _ = sent(b.issuer, "/_other", std.json.encode(nz.mcp.json.object([("kind", nz.mcp.json.text(kind)), ("body", body.clone()), ("race", nz.mcp.json.flag(race))])))
+}
+
+priv fn Bench.kept(b: Bench, kind: str) -> Vec<nz.serde.Value> needs { nz.sys.Http } {
+    match nz.mcp.json.copy(nz.mcp.json.read(sent(b.issuer, "/_kept", "")), kind) { .List(all) => all.clone(), _ => [] }
+}
+
+/// What the window heard: the caption styles changed, and how the sync stands at last.
+priv fn Bench.heard(b: Bench) -> (bool, SyncStatus) needs { nz.app.Native } {
+    let (captions, last) = (false, std.Default.default<SyncStatus>())
+    for event in b.inbox.take() {
+        if event is .CaptionStylesChanged { captions = true }
+        if event is .SyncChanged { status } { last = status.clone() }
+    }
+    (captions, last)
+}
+
+priv fn captions(styles: [(str, str)]) -> nz.serde.Value fails { nz.model.Error } { nz.mcp.json.object([("styles", .List(values(all(styles)?)))]) }
+
+priv fn here() -> str needs { nz.mcp.caption_styles.Reading } fails { nz.model.Error } { names(values(nz.mcp.caption_styles.list()?)) }
+
+@timeout(ms: 60000)
+test "two computers end with the same styles, and a restored one goes to both" {
+    provide { nz.app.Bench } {
+        let own = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let b = Bench.new(own)?
+        defer Bench.close(move b)
+        run(b.state, b.events)
+        std.test.assert_eq("signed out", b.heard().1, std.Default.default<SyncStatus>())
+        assert nz.app.why_of(try history(b.state, STYLE)) == "SIGNED_OUT: sign in to see the history"
+        b.sign_in()?
+        assert waits_for_account(b.state)
+
+        let _ = nz.mcp.caption_styles.save(style("Mine", WHITE)?)?
+        nz.app.add_version(nz.app.written("cut tight", 100, "Edited by hand"))?
+        run(b.state, b.events)
+        let (changed, status) = b.heard()
+        assert !changed && status.synced_ms.is_some() && status.error.is_none() && !waits_for_account(b.state)
+        let sent = b.kept(CAPTIONS)
+        assert sent.len() == 1 && sent[0].text("label") == .Some("Added Mine") && sent[0].text("computer") is .Some(name) && !name.is_empty()
+        assert nz.mcp.json.copy(b.kept(STYLE)[0], "body").text("text") == .Some("cut tight")
+        run(b.state, b.events)
+        assert b.kept(CAPTIONS).len() == 1 && b.kept(STYLE).len() == 1
+
+        let theirs = nz.app.written("cut loose", 200, "On the other")
+        b.other(STYLE, nz.mcp.json.of(theirs), false)
+        b.other(CAPTIONS, captions([("Mine", WHITE), ("Theirs", "#00ff00")])?, false)
+        run(b.state, b.events)
+        assert b.heard().0
+        std.test.assert_eq("both", here()?, "Mine #ffffff, Theirs #00ff00")
+        assert nz.mcp.style.Store.usual().shared()?.text == .Some("cut loose")
+        let _ = nz.mcp.caption_styles.rename("Mine", "Yours")?
+        b.other(CAPTIONS, captions([("Mine", WHITE), ("Theirs", "#0000ff")])?, true)
+        run(b.state, b.events)
+        std.test.assert_eq("merged", here()?, "Theirs #0000ff, Yours #ffffff")
+        std.test.assert_eq("stored", b.kept(CAPTIONS).len(), 4)
+
+        nz.app.add_version(nz.app.written("cut mine", 400, "Edited by hand"))?
+        b.other(STYLE, nz.mcp.json.of(nz.app.written("cut old", 300, "On the other")), false)
+        run(b.state, b.events)
+        assert nz.mcp.style.Store.usual().shared()?.text == .Some("cut mine") && b.kept(STYLE).len() == 4
+
+        let listed = history(b.state, STYLE)?
+        assert listed.len() == 4 && listed[0].mine && !listed[1].mine && listed[1].computer == "The other one"
+        let shown = revision(b.state, STYLE, 2)?
+        assert shown.text == .Some("cut loose") && shown.now_text == .Some("cut mine") && !shown.same
+        assert nz.app.why_of(try restore(b.state, STYLE, 2, "", { => })) == "RESTORE_CHANGED: your style changed meanwhile"
+        let number = restore(b.state, STYLE, 2, shown.seen, { => })?
+        let now = nz.mcp.style.Store.usual().shared()?
+        assert now.text == .Some("cut loose") && now.label == "Restored: Theirs" && now.in_form()
+        undo_restore(b.state, number, { => })?
+        assert nz.mcp.style.Store.usual().shared()?.text == .Some("cut mine")
+        assert nz.app.why_of(try undo_restore(b.state, number, { => })).starts_with("NOTHING_TO_UNDO")
+
+        let old = revision(b.state, CAPTIONS, 1)?
+        assert old.caption_styles == [("Mine", .Back), ("Theirs", .Goes), ("Yours", .Goes)]
+        let told = 0u64
+        let again = restore(b.state, CAPTIONS, 1, old.seen, { => told += 1 })?
+        std.test.assert_eq("restored", here()?, "Mine #ffffff")
+        undo_restore(b.state, again, { => told += 1 })?
+        std.test.assert_eq("undone", here()?, "Theirs #0000ff, Yours #ffffff")
+        assert told == 2 && nz.app.why_of(try revision(b.state, CAPTIONS, 9)).starts_with("NOT_KEPT")
+
+        b.other(STYLE, nz.mcp.json.read("{\"text\":{\"made\":\"later\"}}"), false)
+        run(b.state, b.events)
+        assert b.heard().1.error == .Some("Another device synced with a newer Nuzky. Update Nuzky to keep syncing.")
+        assert b.kept(STYLE).len() == 5
+    }
+}
+
+@timeout(ms: 30000)
+test "syncing starts at once, hears of changes and ends when told" {
+    provide { nz.app.Bench } {
+        let own = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let b = Bench.new(own)?
+        defer Bench.close(move b)
+        b.sign_in()?
+        let syncing = start(b.state, b.events)
+        let watching = nz.app.style.watch(b.state, b.events)
+        let first = nz.app.within(8000, { => status(b.state).synced_ms.is_some() })
+        let changed = (try nz.app.add_version(nz.app.written("cut tight", 100, "Edited by hand"))).is_ok()
+        let second = nz.app.within(8000, { => b.kept(STYLE).len() == 1 })
+        let style_changed = false
+        for event in b.inbox.take() { if event is .StyleChanged { style_changed = true } }
+        b.state.end()
+        if move syncing is .Some(thread) { std.sys.Thread.join(move thread) }
+        if move watching is .Some(thread) { std.sys.Thread.join(move thread) }
+        assert changed && first && second && style_changed
+    }
+}

@@ -1,0 +1,112 @@
+/// Background work besides exports, in both top bars. A model download shows first, with its Stop; captions and transcripts open
+/// their tab; a preview copy, measuring a camera's motion, enhancing a clip, following an object and work an agent started can be
+/// stopped.
+namespace nz.ui.work_capsule
+
+pub struct State {}
+
+pub enum Msg { Show { job: str } }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.WorkCapsule(m)) }
+
+priv fn is_model(kind: str) -> bool { kind is "speech-model" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model" }
+priv fn stops(kind: str) -> bool { kind is "proxy" | "agent" | "beats" | "zooms" | "stabilize" | "enhance" | "object" }
+priv fn only_says(kind: str) -> bool { kind is "audio" | "matte" | "eyes" | "reframe" | "follow" | "faces" | "reels" | "reels-find" | "split-sound" }
+
+/// What runs and shows here: not an export, nor what the voiceover panel shows with a Stop of its own.
+priv fn running(e: nz.ui.Editor) -> Vec<nz.app.api.JobEvent> {
+    let making = e.voiceover is .Some(n) && n is .Own
+    let reading = e.voiceover is .Some(n) && n is .Read
+    let out: Vec<nz.app.api.JobEvent> = []
+    for j in e.jobs {
+        if j.status != "running" || j.kind == "export" || j.id.starts_with("cover-export:") { continue }
+        if j.kind == "own-voice" && making { continue }
+        if j.kind == "voice-model" && (if j.id == nz.ui.own_voice.DOWNLOAD { making } else { reading }) { continue }
+        out.push(j.clone())
+    }
+    out
+}
+
+/// The one that shows: a download before the recognition, what can be stopped before the sound prepared beside it.
+priv fn first(all: Vec<nz.app.api.JobEvent>) -> Option<nz.app.api.JobEvent> {
+    for j in all { if is_model(j.kind) { return .Some(j.clone()) } }
+    for j in all { if j.kind == "captions" || j.kind == "transcript" { return .Some(j.clone()) } }
+    for j in all { if stops(j.kind) { return .Some(j.clone()) } }
+    if all.is_empty() { .None } else { .Some(all[0].clone()) }
+}
+
+priv fn stop_tip(j: nz.app.api.JobEvent) -> str {
+    match j.kind {
+        "agent" => "Stop ${std.text.lower(j.label)}. The AI sees that it was stopped."
+        "beats" => "Stop finding the beat. Nothing in the video changes."
+        "zooms" => "Stop finding moments to zoom on. Nothing in the video changes."
+        "stabilize" => "Stop measuring the camera's motion and turn Stabilization off for this video"
+        "own-voice" => "Stop making your voice. Nothing of the recording is kept."
+        "speech" => "Stop reading aloud. Nothing in the video changes."
+        "enhance" => "Stop enhancing and show the original; what is done is kept"
+        "object" => "Stop following the object; what is done is kept"
+        "speech-model" => "Stop downloading the speech model"
+        "vision-models" => "Stop downloading the face and person models"
+        "scene-model" => "Stop downloading the scene model"
+        "separation-model" => "Stop downloading the voice separation model"
+        "enhance-model" => "Stop downloading the enhancing model"
+        "object-model" => "Stop downloading the object model"
+        "voice-model" => "Stop downloading the voice"
+        _ => "Stop preparing the preview. It keeps playing the original file, which can stutter."
+    }
+}
+
+pub fn show(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let all = running(e)
+    let .Some(j) = first(all) else { return }
+    let narrow = u.size().0 < 1280.0
+    let progress = j.progress.to_f64()
+    if j.kind == "beats" && progress == 0.0 { if e.job(j.id.replace("beats:", "audio:")) is .Some(a) { progress = a.progress.to_f64() * 0.95 } }
+    let words = if j.phase is .Some(p) && p != "" { p.clone() } else { j.label.clone() }
+    let more = all.len() - 1
+    let says = "$words${if progress > 0.0 { " ${nz.ui.time.round(progress * 100.0)}%" } else { "" }}"
+    let reading = e.voiceover is .Some(n) && n is .Read
+    let quiet = only_says(j.kind) || j.kind == "speech" && reading
+    let stop = !quiet && (stops(j.kind) || is_model(j.kind) || j.kind == "speech" || j.kind == "own-voice")
+    let tip = if narrow { words.clone() } else { "" }
+    if quiet || stop {
+        u.row("work", nz.ui.kit.Lay { w: .Hug, h: .Px(34.0), radius: nz.ui.kit.ROUND, gap: 6.0, align: .Center, pad: nz.ui.kit.Edges { left: 12.0, right: if stop { 4.0 } else { 12.0 } } }.top_bar()) { mut u =>
+            u.says(says)
+            body(mut u, words, progress, more, narrow)
+            if stop {
+                let how = stop_tip(j)
+                u.button("stop-work", "Stop", stopping(j), pill: true, h: 24.0, size: 12.0, side: .Some(10.0), tip: how.clone(), name: if is_model(j.kind) { how.clone() } else { "" })
+            }
+        }
+        if tip != "" { u.tip(tip) }
+        return
+    }
+    let open = match j.kind { "cover" => "Show the cover", "transcript" => "Show transcript", "style" => if e.screens.cut_like.job == .Some(j.id.clone()) { "Show the video being measured" } else { "Show learning" }, _ => "Show captions" }
+    let over = u.is_over("work")
+    let lay = nz.ui.kit.Lay { w: .Hug, h: .Px(34.0), radius: nz.ui.kit.ROUND, gap: 6.0, align: .Center, pad: nz.ui.kit.pad(12.0, 0.0) }.top_bar()
+    if over { lay.fill = nz.ui.kit.white(0.13) }
+    u.press("work", says, lay, nz.ui.kit.Hit<nz.ui.Msg> { tip: open }, me(.Show { job: j.id.clone() })) { mut u => body(mut u, words, progress, more, narrow) }
+}
+
+priv fn body(mut u: nz.ui.kit.Ui<nz.ui.Msg>, words: str, progress: f64, more: u64, narrow: bool) {
+    let look = nz.ui.kit.Type { size: 12.0, weight: .Medium, tabular: true }
+    u.spinner(14.0)
+    if !narrow { u.label(words, nz.ui.kit.Type { max_w: 220.0, ..look }) }
+    if progress > 0.0 { u.label("${nz.ui.time.round(progress * 100.0)}%", nz.ui.kit.Type { ink: nz.ui.kit.MUTED, ..look }) }
+    if more > 0 { u.label("+$more", nz.ui.kit.Type { ink: nz.ui.kit.MUTED, ..look }) }
+}
+
+/// What Stop does: the camera's motion and enhancing are turned off for the files they were for, everything else is cancelled.
+priv fn stopping(j: nz.app.api.JobEvent) -> nz.ui.Msg {
+    if j.kind == "stabilize" { return .Do(.StopPreparing { kind: "stabilize", paths: ["${j.id["stabilize:".len()..j.id.len()]}"] }) }
+    if j.kind == "enhance" { return .Do(.StopPreparing { kind: "enhance", paths: ["${j.id["enhance:".len()..j.id.len()]}"] }) }
+    .Do(.Ask { request: Box.new(.CancelJob { id: j.id.clone() }) })
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    let .Show { job } = m
+    let kind = if e.job(job) is .Some(j) { j.kind.clone() } else { "" }
+    if kind == "style" { e.tell(.Command { id: "learning:$job" }); return }
+    nz.ui.opening.show_editor(mut e)
+    if kind == "cover" { e.cmds.send(.Do(.Deliver { what: .Cover })) } else { e.open_library(if kind == "transcript" { .Transcript } else { .Captions }) }
+}

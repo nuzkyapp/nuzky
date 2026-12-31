@@ -1,0 +1,227 @@
+namespace nz.unicode.whatlang
+
+priv fn write_detected(mut got: nz.unicode.answers.Fnv1a, text: str) {
+    if detect(text) is .Some(found) {
+        got.text(found.lang.eng_name())
+        let script = "${found.script}"
+        got.text(script["Script.".len..script.len])
+        got.number(found.confidence.to_bits())
+    } else {
+        got.byte(0)
+    }
+}
+
+test "every character is in the language it is in for the crate" {
+    let differs = nz.unicode.answers.same_for_every_character(nz.unicode.answers.DETECTED_CHARS) { mut got, c =>
+        write_detected(mut got, std.text.from_scalar(c))
+    }
+    assert differs == .None
+}
+
+test "made up texts are in the language they are in for the crate" {
+    let differs = nz.unicode.answers.same_for_made_up_texts(nz.unicode.answers.DETECTED_TEXTS, 100) { mut got, mut random =>
+        let text = ""
+        for _ in 0..random.below(4) + 1 {
+            let words = nz.unicode.answers.SAID[random.below(nz.unicode.answers.SAID.len)].split(" ")
+            for _ in 0..random.below(12) + 1 {
+                text.push(words[random.below(words.len())])
+                text.push(" ")
+            }
+        }
+        write_detected(mut got, text)
+    }
+    assert differs == .None
+}
+
+priv fn lang_of(text: str) -> Option<Lang> { if detect(text) is .Some(found) { .Some(found.lang) } else { .None } }
+
+priv fn script_of(text: str) -> Option<Script> { main_script(count_scripts(text)) }
+
+test "spanish in latin letters" {
+    let found = detect("Además de todo lo anteriormente dicho, también encontramos...")
+    let .Some(info) = found else { assert false; return }
+    assert info.lang == .Spa
+    assert info.script == .Latin
+}
+
+test "ukrainian" { assert lang_of("Та нічого, все нормально. А в тебе як?") == .Some(.Ukr) }
+
+test "a short english text passes for tagalog" { assert lang_of("I am begging pardon") == .Some(.Tgl) }
+
+test "a chinese character alone is mandarin" { assert lang_of("水") == .Some(.Cmn) }
+
+test "esperanto in latin letters" {
+    let found = detect("Ĉiuj redaktantoj de Esperanta Vikipedio estas volontuloj. Ili partoprenas en la kunlaborema komunumo, sen estro, kie la anoj kunordigas siajn strebojn kadre de temaj projektoj kaj pluraj diskutejoj. Ili sekvas la bazajn regulojn establitaj de la komunumo, ekzemple kontrolebleco de la informo aŭ la menciindeco de la temo.")
+    let .Some(info) = found else { assert false; return }
+    assert info.lang == .Epo
+    assert info.script == .Latin
+}
+
+test "english names of languages" {
+    assert Lang.Spa.eng_name() == "Spanish"
+    assert Lang.Epo.eng_name() == "Esperanto"
+    assert Lang.Rus.eng_name() == "Russian"
+}
+
+test "stop characters" {
+    for c in " ,-90".chars() { assert is_stop_char(c) }
+    for c in "azAZяА".chars() { assert !is_stop_char(c) }
+}
+
+test "script of a text" {
+    assert script_of("1234567890-,;!") == .None
+    assert script_of("Hello!") == .Some(.Latin)
+    assert script_of("Привет всем!") == .Some(.Cyrillic)
+    assert script_of("Кириллица") == .Some(.Cyrillic)
+    assert script_of("ქართული ენა მსოფლიო ") == .Some(.Georgian)
+    assert script_of("県見夜上温国阪題富販") == .Some(.Mandarin)
+    assert script_of(" ككل حوالي 1.6، ومعظم الناس ") == .Some(.Arabic)
+    assert script_of("हिमालयी वन चिड़िया (जूथेरा सालिमअली) चिड़िया की एक प्रजाति है") == .Some(.Devanagari)
+    assert script_of("היסטוריה והתפתחות של האלפבית העברי") == .Some(.Hebrew)
+    assert script_of("የኢትዮጵያ ፌዴራላዊ ዴሞክራሲያዊሪፐብሊክ") == .Some(.Ethiopic)
+    assert script_of("Привет! Текст на русском with some English.") == .Some(.Cyrillic)
+    assert script_of("Russian word любовь means love.") == .Some(.Latin)
+}
+
+priv fn all_in(text: str, script: Script) -> bool {
+    for c: u32 in text.chars() {
+        if !is_in_script(c, script) { return false }
+    }
+    true
+}
+
+test "latin" { assert all_in("zAčšĴ", .Latin) && !all_in("ж", .Latin) }
+
+test "cyrillic" { assert all_in("аЯҐїꙔ", .Cyrillic) && !all_in("L", .Cyrillic) }
+
+test "ethiopic" { assert all_in("ፚᎀ", .Ethiopic) && !all_in("а", .Ethiopic) && !all_in("L", .Ethiopic) }
+
+test "georgian" { assert all_in("რ", .Georgian) && !all_in("ж", .Georgian) }
+
+test "bengali" { assert all_in("ই", .Bengali) && !all_in("z", .Bengali) }
+
+test "katakana" { assert all_in("カ", .Katakana) && !all_in("f", .Katakana) }
+
+test "hiragana" { assert all_in("ひ", .Hiragana) && !all_in("a", .Hiragana) }
+
+test "hangul" { assert all_in("ᄁ", .Hangul) && !all_in("t", .Hangul) }
+
+test "greek" { assert all_in("φ", .Greek) && !all_in("ф", .Greek) }
+
+test "kannada" { assert all_in("ಡ", .Kannada) && !all_in("S", .Kannada) }
+
+test "tamil" { assert all_in("ஐ", .Tamil) && !all_in("Ж", .Tamil) }
+
+test "thai" { assert all_in("ก๛", .Thai) && !all_in("Ж", .Thai) }
+
+test "gujarati" { assert all_in("ઁ૱", .Gujarati) && !all_in("Ж", .Gujarati) }
+
+test "gurmukhi" { assert all_in("ਁੴ", .Gurmukhi) && !all_in("Ж", .Gurmukhi) }
+
+test "telugu" { assert all_in("ఁ౿", .Telugu) && !all_in("Ж", .Telugu) }
+
+test "oriya" { assert all_in("ଐ୷", .Oriya) && !all_in("౿", .Oriya) }
+
+test "armenian" {
+    assert all_in("աԱՓև", .Armenian)
+    assert !all_in("რ", .Armenian) && !all_in("Ш", .Armenian)
+}
+
+priv fn score_of(scores: Vec<Scored>, lang: Lang) -> f64 {
+    for one in scores {
+        if one.lang == lang { return one.score }
+    }
+    -1.0
+}
+
+test "letters of ukrainian" {
+    let found = alphabet_scores("дуже цікаво", CYRILLIC_ALPHABETS)
+    assert found.count == 10
+    assert score_of(found.scores, .Ukr) == 1.0
+    assert score_of(found.scores, .Rus) == 0.8
+}
+
+test "letters of finnish fit german too" {
+    let found = alphabet_scores("ja kulkee kylmä hetki pariimme, olet hauras kuin jää, ja kulke", LATIN_ALPHABETS)
+    assert found.count == 50
+    assert found.scores.len() == 37
+    assert score_of(found.scores, .Fin) == 1.0
+    assert score_of(found.scores, .Deu) == 1.0
+    assert score_of(found.scores, .Epo) == 0.84
+}
+
+test "letters count as when each is looked up on its own" {
+    let texts: [str; 3] = [
+        "Tyrkiske språk eller turkotatariske språk er en språkgruppe bestående av minst 35 språk",
+        "René Descartes est un mathématicien, physicien et philosophe français, né le 31 mars 1596 à La Haye-en-Touraine",
+        "Die Sonne scheint in das Büro der Grabdenkmalsfirma Heinrich Kroll & Söhne. Es ist April 923, und das Geschäf geht gut.",
+    ]
+    for text in texts {
+        let lowercase = nz.unicode.to_lowercase(text)
+        let found = alphabet_scores(lowercase, LATIN_ALPHABETS)
+        for (lang, alphabet) in LATIN_ALPHABETS {
+            let score: i64 = 0
+            let count: u64 = 0
+            for c: u32 in lowercase.chars() {
+                if is_stop_char(c) { continue }
+                count += 1
+                score += if alphabet.contains(std.text.from_scalar(c)) { 1 } else { -1 }
+            }
+            assert found.count == count
+            assert score_of(found.scores, lang) == std.num.max(score, 0).to_f64() / count.to_f64()
+        }
+    }
+}
+
+test "trigrams of german" {
+    let found = trigram_scores("die ordnung muss für immer in diesem codebase bleiben", LATIN_PROFILES)
+    assert found.count == 50
+    let best = found.scores[0]
+    for one in found.scores {
+        assert one.score >= 0.0 && one.score <= 1.0
+        if one.score > best.score { best = one }
+    }
+    assert best.lang == .Deu
+}
+
+priv fn trigram(text: str) -> u64 {
+    let a = text.decode_char(0)
+    let b = text.decode_char(a.len)
+    packed(a.c, b.c, text.decode_char(a.len + b.len).c)
+}
+
+priv fn counts_are(text: str, wanted: Vec<str>) -> bool {
+    let counts = count_trigrams(text)
+    if counts.len() != wanted.len() { return false }
+    for one in wanted {
+        if counts.lookup(trigram(one)) != .Some(1) { return false }
+    }
+    true
+}
+
+test "trigrams of a text" {
+    assert counts_are("", [])
+    assert counts_are(",", [])
+    assert counts_are("a", [" a "])
+    assert counts_are("-a-", [" a "])
+    assert counts_are("yes", [" ye", "yes", "es "])
+    assert counts_are("give - it...", [" gi", "giv", "ive", "ve ", " it", "it "])
+}
+
+test "punctuation and digits count as a space" {
+    for c in "\t\n .09,@[]^\\`|{}~".chars() { assert is_stop_char(c) }
+    for c in "azAZЖß".chars() { assert !is_stop_char(c) }
+}
+
+test "places of trigrams" {
+    let positions = trigram_positions("xaaaaabbbb    d")
+    assert positions.lookup(trigram("aaa")) == .Some(0)
+    assert positions.lookup(trigram("bbb")) == .Some(1)
+}
+
+test "letters weigh less in a longer text" {
+    assert alphabet_weight(0) == 2.0 / 3.0
+    assert alphabet_weight(50) == 0.5
+    assert alphabet_weight(100) == 1.0 / 3.0
+    assert alphabet_weight(200) == 1.0 / 3.0
+}

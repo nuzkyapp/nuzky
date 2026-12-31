@@ -1,0 +1,76 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct ApplyMotion {
+    pub run_id: str
+    pub request_id: Option<str>
+    pub clip_id: Option<str>
+    pub range_us: Option<Pair<i64>>
+    pub kind: nz.model.edit.MotionKind
+    pub strength: f64
+}
+
+namespace nz.mcp.tools.apply_motion
+
+const ABOUT: str = "A slow camera move as one edit of the run, without working out keyframes: kind pushIn zooms in, pullOut starts zoomed in and ends on the clip's own framing, kenBurns zooms in while drifting right; strength is how far, 0.06 subtle, 0.1 or 0.15 strong (0.02-0.5). clip_id moves one video or image clip on any track, over the part of it inside range_us or its whole length; without clip_id, range_us moves every main-track video and image clip under it as one continuous motion, e.g. one sentence from get_transcript start_us of its first word to end_us of its last. Each clip gets two keyframes on a smooth curve (ease \"smooth\": it starts and ends gently) from its own transform, editable afterwards with setKeyframes. The zoom centres on the middle of the IG/TikTok safe area on vertical canvases, else on the canvas centre, so a face framed there stays put. Clips that already have keyframes are left alone and listed in skipped; remove their keyframes first to replace them. Requires run_id. Optional request_id: reuse it with identical arguments after a save failure. Returns revision, changed clip ids and skipped."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "clip_id": {
+   "description": "A video or image clip on any track. Leave out to move every main-track clip under range_us.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "kind": {
+   "$ref": "#/$defs/MotionKind"
+  },
+  "range_us": {
+   "description": "Half-open timeline range the motion runs over, such as one sentence from get_transcript\nword times; with clip_id, the clip's whole length when left out.",
+   "items": {
+    "type": "integer"
+   },
+   "maxItems": 2,
+   "minItems": 2,
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "request_id": {
+   "description": "Reuse this id with identical arguments to retry a failed save without applying twice.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "run_id": {
+   "type": "string"
+  },
+  "strength": {
+   "description": "How far it zooms, as a fraction: 0.06 subtle, 0.1, 0.15 strong; 0.02 to 0.5.",
+   "type": "number"
+  }
+ },
+ "required": [
+  "run_id",
+  "kind",
+  "strength"
+ ],
+ "type": "object"
+}"##
+
+/// The engine plans the motion from the project as it is, so a retry needs no revision.
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.ApplyMotion, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    let range: Option<nz.model.edit.TimeRange> = if args.range_us is .Some(r) { .Some(nz.model.edit.TimeRange { start_us: r.a, end_us: r.b }) } else { .None }
+    let edit: nz.model.edit.EditCmd = .ApplyMotion { clip_id: args.clip_id.clone(), range, kind: args.kind, strength: args.strength }
+    let result = b.host.session.apply_edits(args.run_id, args.request_id.clone() ?? nz.model.edit.Ids.new_id(), [edit], nz.session.Expect {})?
+    nz.mcp.json.object([
+        ("revision", nz.mcp.json.count(result.stamp.revision)), ("changed", nz.mcp.json.texts(result.changed)), ("skipped", nz.mcp.json.texts(result.outcome.skipped)),
+    ])
+}

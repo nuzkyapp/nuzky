@@ -1,0 +1,464 @@
+/// The runs of agents: what one changes is one undo step, together with the others that answer the same message.
+namespace nz.session.run
+
+struct Run {
+    info: nz.session.RunInfo
+    /// When its owner last called, in nanoseconds of the clock.
+    touched: u64
+    ending: Option<nz.session.EndAction>
+    /// The project when the run began, to tell the user what it changed.
+    before: nz.model.Project
+    /// The user's message the run answers, for an agent of the AI panel.
+    message: Option<Message>
+    /// Whether it keeps the computer awake.
+    awake: bool
+}
+
+/// A message to the AI panel's agent: the conversation it belongs to and its number. For an agent outside the panel, whose
+/// messages nobody counts, the run its changes began with, and no number.
+@derive(Eq, Show)
+struct Message {
+    conversation: str
+    number: Option<u64>
+}
+
+/// What a run shares its undo step with.
+enum Answers {
+    Alone
+    /// The runs of this conversation for the message now, or for the one this version was made for.
+    Message { conversation: str, version: Option<u64> }
+    /// This run and those that joined it.
+    Run(Option<str>)
+}
+
+/// The runs that answered one message, joined into the newest undo step.
+struct Answer {
+    message: Message
+    /// The run whose key the undo step keeps.
+    first: str
+    before: nz.model.Project
+    /// The runs joined to it, each with the project it began from.
+    joined: Vec<(str, nz.model.Project)>
+}
+
+@derive(nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+struct Checkpoint {
+    run_id: str
+    label: str
+    session_epoch: str
+    revision: u64
+    project: nz.model.Project
+}
+
+fn key(id: str) -> str { "run:$id" }
+
+namespace nz.session
+
+pub fn ProjectSession.check_run(s: ProjectSession, run_id: str) fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.owns_run(run_id)? })
+}
+
+/// Whether the open run belongs to a message before the user's last one, whose changes are an undo step of their own.
+pub fn ProjectSession.run_of_an_earlier_message(s: ProjectSession) -> bool {
+    s.inner.with_mutex({ mut inner =>
+        inner.run is .Some(run) && run.message is .Some(message) && message.number is .Some(number) && number < inner.message
+    })
+}
+
+/// Whether the user stopped the run.
+pub fn ProjectSession.run_stopped(s: ProjectSession, run_id: str) -> bool {
+    s.inner.with_mutex({ mut inner => inner.stopped_runs.contains(run_id) })
+}
+
+/// A call from the client that owns the open run postpones its idle auto-keep. `tool`: the tool it calls, which
+/// the editor is told; none while it only waits for a job.
+pub fn ProjectSession.touch_run(s: ProjectSession, tool: Option<str>, owns: str -> bool) needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner =>
+        let owned = inner.run is .Some(run) && owns(run.info.run_id)
+        if owned {
+            inner.touch()?
+            if tool is .Some(name) { inner.emit(.Tool { name: name.clone() }) }
+        }
+    })
+}
+
+pub fn ProjectSession.begin_run(s: ProjectSession, label: str) -> RunResult needs { Editing } fails { nz.model.Error } {
+    s.begin_run_as(label, .None)?
+}
+
+/// `agent`: the name of the agent's MCP client, which the editor shows on the agent's pointer.
+pub fn ProjectSession.begin_run_as(s: ProjectSession, label: str, agent: Option<str>) -> RunResult needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.begin(label, agent, .Alone)? })
+}
+
+/// A run of an agent outside the panel, one undo step with the run `first` and those that joined it, unless
+/// something came between them; without one it is the first itself.
+pub fn ProjectSession.begin_run_after(s: ProjectSession, label: str, first: Option<str>) -> RunResult needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.begin(label, .None, .Run(first.clone()))? })
+}
+
+/// A run of the AI panel's agent in `conversation`. All it keeps for one message of the user is one undo step,
+/// however many runs it takes, unless the user edits between them.
+pub fn ProjectSession.begin_panel_run(s: ProjectSession, label: str, agent: Option<str>, conversation: str) -> RunResult
+    needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.begin(label, agent, .Message { conversation: conversation.clone(), version: .None })? })
+}
+
+/// A run of the AI panel that puts in `version`, which `keep_beside` kept. It belongs to the message the version was
+/// made for, however many came since, so undoing it takes back nothing of a later one.
+pub fn ProjectSession.begin_version_run(s: ProjectSession, label: str, conversation: str, version: u64) -> RunResult
+    needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.begin(label, .None, .Message { conversation: conversation.clone(), version: .Some(version) })? })
+}
+
+/// The user sent the AI panel's agent a message: what it changes from now on is an undo step of its own.
+pub fn ProjectSession.new_message(s: ProjectSession) { s.inner.with_mutex({ mut inner => { inner.message += 1 } }) }
+
+pub fn ProjectSession.apply_edits(s: ProjectSession, run_id: str, request_id: str, move cmds: Vec<nz.model.edit.EditCmd>, expect: Expect) -> EditResult
+    needs { Editing } fails { nz.model.Error } {
+    let asked = as_value(cmds) catch { e => fail e.context("Serializing edit request") }
+    s.inner.with_mutex({ mut inner => inner.apply_prepared(run_id, request_id, asked, cmds, expect, { _, _, _ => .None })? })
+}
+
+/// Whether this request of the run was applied before, so its edits need no preparing again.
+pub fn ProjectSession.applied(s: ProjectSession, run_id: str, request_id: str) -> bool {
+    s.inner.with_mutex({ mut inner => inner.requests.contains((run_id.clone(), request_id.clone())) })
+}
+
+/// `apply_edits` for edits that something was added to since the agent asked for them: a retry is known by `asked`,
+/// the edits as they were sent. The result has what `tell` says of the batch, from the project before and after it and
+/// what the batch did, also for a retry.
+pub fn ProjectSession.apply_prepared(
+    s: ProjectSession,
+    run_id: str,
+    request_id: str,
+    asked: nz.serde.Value,
+    move cmds: Vec<nz.model.edit.EditCmd>,
+    expect: Expect,
+    tell: (nz.model.Project, nz.model.Project, nz.model.edit.EditOutcome) -> Option<nz.serde.Value>,
+) -> EditResult needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.apply_prepared(run_id, request_id, asked, cmds, expect, tell)? })
+}
+
+/// Puts `project` in place of the open project as part of the run, such as what agents made on copies of it.
+pub fn ProjectSession.replace_in_run(s: ProjectSession, run_id: str, move project: nz.model.Project) -> Stamp
+    needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.replace_in_run(run_id, project)? })
+}
+
+pub fn ProjectSession.end_run(s: ProjectSession, run_id: str, action: EndAction) -> RunResult needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner =>
+        inner.writable()?
+        inner.not_stopped(run_id)?
+        inner.expire()?
+        inner.owns_run(run_id)?
+        inner.finish(action)?
+        RunResult { run_id: run_id.clone(), stamp: inner.stamp() }
+    })
+}
+
+pub fn ProjectSession.stop_run(s: ProjectSession) -> RunResult needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.stop_run(.Keep, { _ => () })? })
+}
+
+/// Takes back the run `run_id`; an earlier run it joined for the same message stays.
+pub fn ProjectSession.undo_run(s: ProjectSession, run_id: str) -> RunResult needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.undo_run(run_id)? })
+}
+
+/// Takes back what the AI panel's agent changed for the user's last message, when that is the newest undo step.
+pub fn ProjectSession.undo_message(s: ProjectSession) needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner =>
+        inner.user_editable()?
+        let first: Option<str> = match inner.answer {
+            .Some(answer) if answer.message.number == .Some(inner.message) => .Some(answer.first.clone())
+            _ => .None
+        }
+        if first is .Some(first) && inner.is_newest(first) { let _ = inner.undo_newest(first)? }
+    })
+}
+
+/// Takes back the undo step that began with the run `run_id`, with every run that joined it, as Undo does.
+pub fn ProjectSession.undo_answer(s: ProjectSession, run_id: str) -> RunResult needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner =>
+        inner.user_editable()?
+        if !inner.is_newest(run_id) { fail not_newest() }
+        inner.undo_newest(run_id)?
+    })
+}
+
+priv fn not_newest() -> nz.model.Error { nz.model.Error.new("UNDO_UNAVAILABLE: run is not the last history entry") }
+
+priv fn no_run() -> nz.model.Error { nz.model.Error.new("INVALID_RUN: no open run") }
+
+/// Whether the run `run_id` began the newest undo step.
+priv fn Inner.is_newest(inner: Inner, run_id: str) -> bool {
+    inner.editor.last_key() is .Some(key) && key == nz.session.run.key(run_id)
+}
+
+priv fn Inner.begin(mut inner: Inner, label: str, agent: Option<str>, answers: nz.session.run.Answers) -> RunResult
+    needs { Editing } fails { nz.model.Error } {
+    inner.expire()?
+    inner.writable()?
+    if inner.run is .Some(_) { fail nz.model.Error.new("RUN_BUSY: a run is already open") }
+    inner.recovered()?
+    let run_id = nz.model.edit.Ids.new_id()
+    inner.record()
+    inner.editor.seal()
+    inner.flush()?
+    let checkpoint = nz.session.run.Checkpoint {
+        run_id: run_id.clone(), label: label.clone(), session_epoch: inner.epoch.clone(), revision: inner.editor.revision,
+        project: inner.editor.project.clone(),
+    }
+    let value = as_value(checkpoint) catch { e => fail e.context("Serializing checkpoint") }
+    if inner.writer is .Some(writer) { writer.checkpoint(value)? } else { fail no_writer() }
+    let info = RunInfo { run_id: run_id.clone(), label: label.clone(), agent: agent.clone() }
+    let message = inner.message_of(run_id, answers)
+    let awake = false
+    if inner.awake is .Some(hook) {
+        let _ = hook.try_send(true)
+        awake = true
+    }
+    inner.run = .Some(nz.session.run.Run {
+        info: info.clone(), touched: std.sys.Clock.now(), ending: .None, before: inner.editor.project.clone(), message, awake,
+    })
+    log_action("ai run started")
+    inner.emit(.Run(.Some(info)))
+    RunResult { run_id, stamp: inner.stamp() }
+}
+
+/// The message a run that begins answers. A version from an earlier visit is of no message of this one.
+priv fn Inner.message_of(mut inner: Inner, run_id: str, answers: nz.session.run.Answers) -> Option<nz.session.run.Message> {
+    match answers {
+        .Alone => .None
+        .Run(first) => .Some(nz.session.run.Message { conversation: first.clone() ?? run_id.clone(), number: .None })
+        .Message { conversation, version } => {
+            if version is .Some(version) {
+                if inner.beside.get_cloned(version) is .Some(message) { return .Some(message.clone()) }
+                inner.message += 1
+                let message = nz.session.run.Message { conversation: conversation.clone(), number: .Some(inner.message) }
+                let _ = inner.beside.put(version, message.clone())
+                return .Some(message)
+            }
+            .Some(nz.session.run.Message { conversation: conversation.clone(), number: .Some(inner.message) })
+        }
+    }
+}
+
+priv fn Inner.apply_prepared(
+    mut inner: Inner,
+    run_id: str,
+    request_id: str,
+    asked: nz.serde.Value,
+    move cmds: Vec<nz.model.edit.EditCmd>,
+    expect: Expect,
+    tell: (nz.model.Project, nz.model.Project, nz.model.edit.EditOutcome) -> Option<nz.serde.Value>,
+) -> EditResult needs { Editing } fails { nz.model.Error } {
+    inner.writable()?
+    inner.not_stopped(run_id)?
+    inner.expire()?
+    if request_id.is_empty() { fail nz.model.Error.new("INVALID_REQUEST: request_id cannot be empty") }
+    inner.owns_run(run_id)?
+    inner.touch()?
+    let ending = inner.run is .Some(run) && run.ending is .Some(_)
+    if ending { fail nz.model.Error.new("RUN_ENDING: retry ending the run before editing") }
+    let key = (run_id.clone(), request_id.clone())
+    if inner.requests.get_view(key) is .Some(previous) {
+        if previous.content != asked || previous.expect != expect {
+            fail nz.model.Error.new("REQUEST_CONFLICT: request_id was used with different content")
+        }
+        let result = previous.result.clone()
+        inner.flush()?
+        return result
+    }
+    inner.check_expect(expect)?
+    let origin = inner.run_origin()?
+    let there = inner.on_timeline(cmds, expect)
+    let result = inner.apply(there, .Some(nz.session.run.key(run_id)), origin, tell)?
+    let project = if expect.timeline is .Some(id) { inner.editor.project.viewing(id)? } else { inner.editor.project.clone() }
+    for change in result.clips {
+        if !(change.clip.content is .Graphic(_)) { continue }
+        result.graphics.push(GraphicFindings { clip_id: change.clip.id.clone(), findings: nz.model.edit.Drawing.findings(project, change.clip) })
+    }
+    let _ = inner.requests.put(key, Request { content: asked.clone(), expect: expect.clone(), result: result.clone() })
+    inner.flush()?
+    result
+}
+
+priv fn Inner.replace_in_run(mut inner: Inner, run_id: str, move project: nz.model.Project) -> Stamp needs { Editing } fails { nz.model.Error } {
+    inner.writable()?
+    inner.not_stopped(run_id)?
+    inner.expire()?
+    inner.owns_run(run_id)?
+    inner.touch()?
+    let origin = inner.run_origin()?
+    let label: str = match origin { .Run { label, .. } => label.clone(), _ => "" }
+    let _ = project.show_change(inner.editor.project)
+    let key = nz.session.run.key(run_id)
+    let revision = inner.editor.revision
+    if !(inner.editor.coalescing() is .Some(open) && open == key) { inner.record() }
+    inner.editor.replace_project_checked(project, .Some(key)) { made => try validate(made) } catch {
+        e => fail nz.model.Error.new("EDIT_REJECTED: ${e.full()}")
+    }
+    if inner.editor.revision != revision {
+        inner.editor.name_step(label)
+        inner.history.tip = .Some(nz.session.history.Tip.new(label, .Some(run_id.clone())))
+        inner.changed(origin)
+    }
+    inner.flush()?
+    inner.stamp()
+}
+
+/// Ends the open run for the user: `Keep` leaves its changes as one undo step, `Discard` takes them back. `revoked`
+/// hears its id before that.
+fn Inner.stop_run(mut inner: Inner, action: EndAction, revoked: str -> ()) -> RunResult needs { Editing } fails { nz.model.Error } {
+    inner.writable()?
+    let run_id = inner.open_run()?
+    let _ = inner.stopped_runs.insert(run_id.clone())
+    revoked(run_id)
+    inner.finish(action)?
+    log_action("user stopped the ai run")
+    RunResult { run_id, stamp: inner.stamp() }
+}
+
+priv fn Inner.open_run(inner: Inner) -> str fails { nz.model.Error } {
+    if inner.run is .Some(run) { run.info.run_id.clone() } else { fail no_run() }
+}
+
+priv fn Inner.undo_run(mut inner: Inner, run_id: str) -> RunResult needs { Editing } fails { nz.model.Error } {
+    inner.user_editable()?
+    let joined = inner.split_answer(run_id)
+    if inner.newest_run() != .Some(run_id.clone()) { fail not_newest() }
+    let result = inner.undo_newest(run_id)?
+    if joined && inner.answer is .Some(answer) { inner.summarize(answer.first, answer.first, answer.before) }
+    result
+}
+
+priv fn Inner.undo_newest(mut inner: Inner, run_id: str) -> RunResult needs { Editing } fails { nz.model.Error } {
+    inner.record()
+    if inner.editor.undo() is .Some(shown) { inner.shown = .Some((inner.editor.revision, shown.clone())) }
+    inner.changed(.Undo)
+    inner.history.tip = .Some(nz.session.history.Tip.user(inner.undo_label(run_id)))
+    inner.record()
+    inner.flush()?
+    RunResult { run_id: run_id.clone(), stamp: inner.stamp() }
+}
+
+fn Inner.not_stopped(inner: Inner, id: str) fails { nz.model.Error } {
+    if inner.stopped_runs.contains(id) { fail nz.model.Error.new("RUN_STOPPED: run was stopped by the user") }
+}
+
+fn Inner.owns_run(inner: Inner, id: str) fails { nz.model.Error } {
+    inner.not_stopped(id)?
+    if !(inner.run is .Some(run) && run.info.run_id == id) { fail nz.model.Error.new("INVALID_RUN: run is not open or has ended") }
+}
+
+priv fn Inner.run_origin(inner: Inner) -> Origin fails { nz.model.Error } {
+    if inner.run is .Some(run) { .Run { run_id: run.info.run_id.clone(), label: run.info.label.clone() } } else { fail no_run() }
+}
+
+fn Inner.expire(mut inner: Inner) needs { Saving } fails { nz.model.Error } {
+    let now = std.sys.Clock.now()
+    let over = inner.run is .Some(run) && now - std.num.min(run.touched, now) >= inner.timeout_ns
+    if over { inner.finish(.Keep)? }
+}
+
+priv fn Inner.touch(mut inner: Inner) needs { Editing } fails { nz.model.Error } {
+    inner.expire()?
+    if inner.run.take() is .Some(run) { inner.run = .Some(nz.session.run.Run { touched: std.sys.Clock.now(), ..run }) }
+}
+
+/// Makes the run kept last one undo step with the earlier runs that answered the same message, when nothing came
+/// between them. Gives the first of them and the project before it. A run that changed nothing made no step, so the
+/// next one still joins the step before it.
+priv fn Inner.join_answer(mut inner: Inner, run: nz.session.run.Run) -> (str, nz.model.Project) {
+    let id = run.info.run_id.clone()
+    let .Some(message) = run.message else { return (id, run.before.clone()) }
+    if inner.answer.take() is .Some(answer) {
+        if answer.message == message {
+            if inner.editor.join_last(nz.session.run.key(answer.first), nz.session.run.key(id)) is .Some(between) {
+                answer.joined.push((id.clone(), between.clone()))
+            }
+            let n = answer.joined.len()
+            if n > 0 && answer.joined[n - 1].0 == id {
+                if inner.history.tip.take() is .Some(tip) {
+                    inner.history.tip = .Some(nz.session.history.Tip { since: .Some(answer.first.clone()), ..tip })
+                }
+                let whole = (answer.first.clone(), answer.before.clone())
+                inner.answer = .Some(answer)
+                return whole
+            }
+        }
+        inner.answer = .Some(answer)
+    }
+    if inner.is_newest(id) {
+        inner.answer = .Some(nz.session.run.Answer { message: message.clone(), first: id.clone(), before: run.before.clone(), joined: [] })
+    }
+    (id, run.before.clone())
+}
+
+/// The run that made the newest undo step, of the runs joined in it the last.
+fn Inner.newest_run(inner: Inner) -> Option<str> {
+    let .Some(key) = inner.editor.last_key() else { return .None }
+    if !key.starts_with("run:") { return .None }
+    let run = key[4..key.len()].clone()
+    if inner.answer is .Some(answer) && answer.first == run && !answer.joined.is_empty() {
+        return .Some(answer.joined[answer.joined.len() - 1].0.clone())
+    }
+    .Some(run)
+}
+
+/// The newest run of an answer is a step of its own again, so its agent can undo it alone. False when it was not
+/// joined to an earlier one.
+priv fn Inner.split_answer(mut inner: Inner, run_id: str) -> bool {
+    let .Some(answer) = inner.answer.take() else { return false }
+    let n = answer.joined.len()
+    let last = inner.is_newest(answer.first) && n > 0 && answer.joined[n - 1].0 == run_id
+    if last && answer.joined.try_pop() is .Some(joined) {
+        let label = inner.history.run_label(run_id) ?? ""
+        inner.editor.split_last(joined.1.clone(), nz.session.run.key(run_id), label)
+        inner.history.split(run_id)
+    }
+    inner.answer = .Some(answer)
+    last
+}
+
+priv fn Inner.summarize(inner: Inner, run_id: str, step: str, before: nz.model.Project) {
+    let project: view nz.model.Project = inner.editor.project
+    let changes = nz.session.summary.summarize(before, project)
+    inner.emit(.RunSummary { run_id: run_id.clone(), changes, step: step.clone(), changed: !before.same_as(project) })
+}
+
+/// Ends the run. A run that is taken back leaves the user on the timeline it began on, a kept one is a version. When
+/// that fails, the checkpoint and the run stay for another try, which ends it as the first one would have.
+fn Inner.finish(mut inner: Inner, action: EndAction) needs { Saving } fails { nz.model.Error } {
+    let .Some(open) = inner.run.take() else { fail no_run() }
+    let ends = open.ending ?? action
+    if open.awake && inner.awake is .Some(hook) { let _ = hook.try_send(false) }
+    let run = nz.session.run.Run { ending: .Some(ends), awake: false, ..open }
+    inner.run = .Some(run.clone())
+    let (step, before) = (run.info.run_id.clone(), run.before.clone())
+    if ends is .Discard {
+        if inner.editor.drop_last(nz.session.run.key(run.info.run_id)) {
+            inner.changed(inner.run_origin()?)
+            inner.history.tip = .None
+        }
+        if inner.editor.open(run.before.open_timeline().0) ?? false { inner.changed(inner.run_origin()?) }
+    } else {
+        let joined = inner.join_answer(run)
+        step = joined.0.clone()
+        before = joined.1.clone()
+    }
+    inner.record()
+    inner.editor.seal()
+    inner.flush()?
+    nz.session.files.remove_file(nz.session.store.sidecar(inner.path, ".checkpoint.json")) catch {
+        e => fail nz.session.files.io(e).context("Removing run checkpoint")
+    }
+    inner.run = .None
+    inner.requests.clear()
+    inner.summarize(run.info.run_id, step, before)
+    log_action("ai run ${if ends is .Keep { "kept" } else { "discarded" }}")
+    inner.emit(.Run(.None))
+}

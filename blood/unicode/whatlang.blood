@@ -1,0 +1,125 @@
+/// Which language a text is in, by its script, its letters and its most common groups of three letters, as the crate
+/// `whatlang` tells it.
+namespace nz.unicode.whatlang
+
+/// A writing system the detector knows.
+@derive(Copy, Eq, Show)
+pub enum Script {
+    Arabic,
+    Armenian,
+    Bengali,
+    Cyrillic,
+    Devanagari,
+    Ethiopic,
+    Georgian,
+    Greek,
+    Gujarati,
+    Gurmukhi,
+    Hangul,
+    Hebrew,
+    Hiragana,
+    Kannada,
+    Katakana,
+    Khmer,
+    Latin,
+    Malayalam,
+    Mandarin,
+    Myanmar,
+    Oriya,
+    Sinhala,
+    Tamil,
+    Telugu,
+    Thai,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Info {
+    pub script: Script,
+    pub lang: Lang,
+    /// From 0 to 1, where 1 means that no other language is near.
+    pub confidence: f64,
+}
+
+/// The most probable language of a text, or none when the text has no letters the detector knows.
+pub fn detect(text: str) -> Option<Info> {
+    let counted = count_scripts(text)
+    let script = main_script(counted)?
+    let lang: Lang = match script {
+        .Latin => { return detect_combined(text, script, LATIN_PROFILES) }
+        .Cyrillic => { return detect_combined(text, script, CYRILLIC_PROFILES) }
+        .Arabic => { return detect_combined(text, script, ARABIC_PROFILES) }
+        .Devanagari => { return detect_combined(text, script, DEVANAGARI_PROFILES) }
+        .Hebrew => { return detect_combined(text, script, HEBREW_PROFILES) }
+        .Mandarin => { return .Some(chinese_or_japanese(counted)) }
+        .Bengali => .Ben,
+        .Hangul => .Kor,
+        .Georgian => .Kat,
+        .Greek => .Ell,
+        .Kannada => .Kan,
+        .Tamil => .Tam,
+        .Thai => .Tha,
+        .Gujarati => .Guj,
+        .Gurmukhi => .Pan,
+        .Telugu => .Tel,
+        .Malayalam => .Mal,
+        .Oriya => .Ori,
+        .Myanmar => .Mya,
+        .Sinhala => .Sin,
+        .Khmer => .Khm,
+        .Ethiopic => .Amh,
+        .Armenian => .Hye,
+        .Katakana | .Hiragana => .Jpn,
+    }
+    .Some(Info { script, lang, confidence: 1.0 })
+}
+
+priv fn chinese_or_japanese(counted: Vec<ScriptCount>) -> Info {
+    let japanese = count_of(counted, .Katakana) + count_of(counted, .Hiragana)
+    let share = japanese.to_f64() / (count_of(counted, .Mandarin) + japanese).to_f64()
+    let (lang, confidence): (Lang, f64) = if share > 0.2 {
+        (.Jpn, 1.0)
+    } else if share > 0.05 {
+        (.Jpn, 0.5)
+    } else if share > 0.02 {
+        (.Cmn, 0.5)
+    } else {
+        (.Cmn, 1.0)
+    }
+    Info { script: .Mandarin, lang, confidence }
+}
+
+priv fn detect_combined(text: str, script: Script, profiles: [(Lang, str)]) -> Option<Info> {
+    let lowercase = nz.unicode.to_lowercase(text)
+    let alphabets = match script {
+        .Latin => alphabet_scores(lowercase, LATIN_ALPHABETS),
+        .Cyrillic => alphabet_scores(lowercase, CYRILLIC_ALPHABETS),
+        _ => same_scores(profiles),
+    }
+    let trigrams = trigram_scores(lowercase, profiles)
+    let weight = alphabet_weight(alphabets.count)
+    let scores: Vec<Scored> = []
+    for of_letters in alphabets.scores {
+        let of_trigrams: f64 = 0.0
+        for scored in trigrams.scores {
+            if scored.lang == of_letters.lang { of_trigrams = scored.score }
+        }
+        scores.push(Scored { lang: of_letters.lang, score: of_letters.score * weight + of_trigrams * (1.0 - weight) })
+    }
+    sort_unstable(mut scores)
+    let confidence = calculate_confidence(scores[0].score, scores[1].score, trigrams.count)
+    .Some(Info { script, lang: scores[0].lang, confidence })
+}
+
+priv fn alphabet_weight(count: u64) -> f64 {
+    std.num.clamp(-(count.to_f64() / 300.0) + 2.0 / 3.0, 1.0 / 3.0, 2.0 / 3.0)
+}
+
+priv fn calculate_confidence(highest: f64, second: f64, count: u64) -> f64 {
+    if highest == 0.0 { return 0.0 }
+    if second == 0.0 { return highest }
+    let confident_rate = 3.0 / count.to_f64() + 0.015
+    let rate = (highest - second) / second
+    if rate > confident_rate { 1.0 } else { rate / confident_rate }
+}
+
+priv fn is_stop_char(c: u32) -> bool { c <= 0x40 || (c >= 0x5b && c <= 0x60) || (c >= 0x7b && c <= 0x7e) }

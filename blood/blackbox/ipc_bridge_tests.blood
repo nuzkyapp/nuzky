@@ -1,0 +1,394 @@
+/// `nuzky mcp` beside the open app, which it attaches to, and alone. Ported from crates/cli/tests/cli/ipc_bridge.rs.
+/// The app itself is no part of the CLI, so a stand-in takes its place: it listens where the app does and says what the
+/// test tells it to, and what reaches it is what the app would get.
+namespace nz.blackbox
+
+/// What the stand-in needs beside the rest.
+pub bundle Wire = { std.sys.Unix.Live, std.sys.Net.Live }
+
+/// The 64 characters by which the app knows a server of its own user.
+priv fn token() -> str { std.text.repeat("ab", 32) }
+
+/// The app with one project open.
+priv linear struct App {
+    listener: std.os.Fd,
+    socket: str,
+}
+
+/// A server that attached to the app.
+priv linear struct Attached {
+    fd: std.os.Fd,
+    unread: std.bytes.Bytes,
+}
+
+priv fn endpoint(h: Home, project: str) -> str needs { Machine, std.test.Asserts } {
+    let whole = std.sys.Fs.resolve(project) ?? die<str>("there is no $project")
+    h.path("run/nuzky/${hex(fnv(FNV_OFFSET, std.bytes.of_str(whole)))}.sock")
+}
+
+/// Opens `project` in the app: its socket, its token and its name are where the server looks for them.
+priv fn open_app(h: Home, project: str) -> App needs { Machine, Wire, std.test.Asserts } {
+    if !h.exists("run/nuzky") {
+        try { std.sys.Fs.create_dir_mode(h.path("run/nuzky"), 0o700)? } catch { std.sys.IoError { .. } => die<()>("no run/nuzky") }
+    }
+    let socket = endpoint(h, project)
+    write_with_mode("${without_end(socket)}.token", token(), 0o600)
+    write_with_mode(h.path("run/nuzky/current"), std.sys.Fs.resolve(project) ?? project, 0o600)
+    listen(socket)
+}
+
+priv fn listen(socket: str) -> App needs { Machine, Wire, std.test.Asserts } {
+    let listener = std.sys.Unix.listen_with_mode(socket, 8, 0o600) ?? {
+        std.test.fail_msg("cannot listen on $socket")
+        return listen(socket)
+    }
+    std.sys.Net.set_nonblocking(listener, true) ?? die<()>("$socket always blocks")
+    App { listener: move listener, socket: socket.clone() }
+}
+
+priv fn without_end(socket: str) -> str { socket.replace(".sock", "") }
+
+/// Closes the project, as quitting the app does.
+priv fn App.quit(move a: App) needs { Machine, std.test.Asserts } {
+    let App { listener, socket } = move a
+    std.sys.Fs.close_quiet(move listener)
+    remove(socket)
+    remove("${without_end(socket)}.token")
+    remove("${std.path.parent(socket) ?? ""}/current")
+}
+
+/// The next server that attaches, with what it said first. The server gives the app 3 s to answer it.
+priv fn App.accept(a: App) -> (Attached, Json) needs { Machine, Wire, std.test.Asserts } {
+    let fd = a.next_connection(std.sys.Clock.now() + 20 * SECOND)
+    let peer = Attached { fd: move fd, unread: std.bytes.Bytes.new() }
+    let hello = peer.read()
+    (move peer, hello)
+}
+
+priv fn App.next_connection(a: App, until: u64) -> std.os.Fd needs { Machine, Wire, std.test.Asserts } {
+    std.sys.Net.accept_nonblocking(a.listener) ?? {
+        check(std.sys.Clock.now() < until, "no server attached to ${a.socket}")
+        std.sys.Clock.sleep(std.time.millis(5))
+        a.next_connection(until)
+    }
+}
+
+/// Lets the next server in and answers what it said first.
+priv fn App.let_in(a: App) -> (Attached, Json) needs { Machine, Wire, std.test.Asserts } {
+    let (peer, hello) = a.accept()
+    peer.write("{ok: true, session_epoch: 'epoch'}")
+    (move peer, hello)
+}
+
+/// Turns the next server away with `error`.
+priv fn App.refuse(a: App, error: str) -> Json needs { Machine, Wire, std.test.Asserts } {
+    let (peer, hello) = a.accept()
+    peer.write("{ok: false, error: ${quoted(error)}}")
+    peer.close()
+    hello
+}
+
+/// The next line the server sent, or null once it hung up.
+priv fn Attached.next(mut p: Attached) -> Json needs { Machine, std.test.Asserts } {
+    let until = std.sys.Clock.now() + 15 * SECOND
+    loop {
+        if newline_in(p.unread) is .Some(end) {
+            let line = std.text.from_utf8_lossy(p.unread.view_range(0, end))
+            p.unread.consume(end + 1)
+            return json(line)
+        }
+        let read: Option<u64> = try { Option.Some(std.sys.Fs.read_some(p.fd, mut p.unread)?) } catch {
+            std.sys.IoError { kind, .. } => if kind is .WouldBlock { .None } else { .Some(0) },
+        }
+        if read is .Some(0) { return Json.null() }
+        if read is .None {
+            check(std.sys.Clock.now() < until, "the server sent nothing for 15 s")
+            std.sys.Clock.sleep(std.time.millis(2))
+        }
+    }
+}
+
+priv fn Attached.read(mut p: Attached) -> Json needs { Machine, std.test.Asserts } {
+    let message = p.next()
+    check(message != Json.null(), "the server hung up")
+    message
+}
+
+priv fn Attached.write(p: Attached, message: str) needs { Machine, Wire, std.test.Asserts } {
+    try { std.sys.Net.send(p.fd, "${json(message)}\n")? } catch { std.sys.IoError { .. } => die<()>("the server hung up before $message") }
+}
+
+/// Answers the request `asked` with the structured content `content`.
+priv fn Attached.answer(p: Attached, asked: Json, content: str) needs { Machine, Wire, std.test.Asserts } {
+    p.write("{id: ${asked.at("id")}, result: {content: [{type: 'text', text: 'said'}], structuredContent: $content, isError: false}}")
+}
+
+priv fn Attached.close(move p: Attached) needs { Machine } {
+    let Attached { fd, .. } = move p
+    std.sys.Fs.close_quiet(move fd)
+}
+
+test "a server attaches to the open app and passes calls and answers on" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Before")
+        let app = open_app(h, project)
+
+        let reader = h.start_server(["--project", "$project"], .{})
+        let (reading, hello) = app.let_in()
+        assert hello.str("access") == "read"
+        reader.greet()
+        reader.finish()
+        assert reading.next() == Json.null()
+        reading.close()
+
+        let writer = h.start_server(["--project", "$project", "--allow-write"], env: [("NUZKY_CONVERSATION", "chat")])
+        let (writing, hello) = app.let_in()
+        assert hello.int("nuzky") == 1 && hello.str("token") == token()
+        assert hello.str("access") == "write" && !hello.bool("current") && hello.str("conversation") == "chat"
+        writer.greet()
+
+        let frame = writer.begin("inspect_frames", "{times_us: [0], width: 96}")
+        let asked_frame = writing.read()
+        let state = writer.begin("get_state", "{}")
+        let asked_state = writing.read()
+        assert asked_frame.str("tool") == "inspect_frames" && asked_frame.at("args") == json("{times_us: [0], width: 96}")
+        assert asked_state.str("tool") == "get_state" && asked_state.at("args") == json("{}")
+        writing.answer(asked_state, "{name: 'Live'}")
+        assert writer.answer_to(state).str("result/structuredContent/name") == "Live"
+        writing.write("{id: ${asked_frame.at("id")}, result: {content: [{type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo='}], isError: false}}")
+        assert writer.answer_to(frame).at("result/content/0") == json("{type: 'image', mimeType: 'image/png', data: 'iVBORw0KGgo='}")
+
+        let denied = writer.begin("begin_run", "{label: 'denied'}")
+        let asked = writing.read()
+        writing.write("{id: ${asked.at("id")}, result: {content: [{type: 'text', text: 'READ_ONLY: no'}], isError: true}}")
+        assert writer.answer_to(denied).str("result/content/0/text") == "READ_ONLY: no"
+
+        let pending = writer.begin("get_state", "{}")
+        let _ = writing.read()
+        writing.close()
+        app.quit()
+        let lost = writer.answer_to(pending).at("result")
+        assert failed(lost)
+        std.test.assert_msg("$lost".contains("APP_CLOSED"), "$lost")
+        let closed = writer.error("get_state", "{}")
+        std.test.assert_msg(closed.contains("APP_CLOSED"), closed)
+        writer.finish()
+        assert read_json(project) == empty_project("Before")
+    }
+}
+
+test "a server the app turns away, or whose endpoint others can reach, does not start" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Before")
+        let app = open_app(h, project)
+        for code in ["UNAUTHORIZED", "PROTOCOL_MISMATCH"] {
+            let started = h.start_nuzky(["mcp", "--project", "$project", "--allow-write"])
+            let _ = app.refuse("$code: no")
+            let ran = started.finish_within(30)
+            assert !ran.ok()
+            std.test.assert_msg(ran.stderr.contains("$code: "), ran.stderr)
+        }
+        let _ = h.tool("chmod", ["755", h.path("run/nuzky")])
+        let ran = h.nuzky(["mcp", "--project", "$project", "--allow-write"])
+        assert !ran.ok()
+        std.test.assert_msg(ran.stderr.contains("IPC_UNTRUSTED"), ran.stderr)
+        app.quit()
+    }
+}
+
+/// An agent configured once with `--current` attaches to whichever project the app has open while Agent access is on.
+/// Off, its calls are refused but it keeps running, so turning access on or opening a project is enough. It never edits
+/// a project without the app.
+test "current attaches while agent access is on and never without the app" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Before")
+        let c = h.connect_args(["--current", "--allow-write"], .{})
+        check_code(c.error("get_state", "{}"), "APP_NOT_RUNNING")
+        let app = open_app(h, project)
+
+        let refused = c.begin("get_state", "{}")
+        assert app.refuse("AGENT_ACCESS_OFF: off").bool("current")
+        check_code("${c.answer_to(refused).at("result")}", "AGENT_ACCESS_OFF")
+
+        let asked = c.begin("get_state", "{}")
+        let (peer, hello) = app.let_in()
+        assert hello.bool("current") && hello.str("access") == "write"
+        let request = peer.read()
+        peer.answer(request, "{name: 'Before'}")
+        assert c.answer_to(asked).str("result/structuredContent/name") == "Before"
+
+        peer.close()
+        check_closed(mut c)
+        let refused = c.begin("get_state", "{}")
+        let _ = app.refuse("AGENT_ACCESS_OFF: off")
+        check_code("${c.answer_to(refused).at("result")}", "AGENT_ACCESS_OFF")
+
+        let asked = c.begin("get_state", "{}")
+        let (peer, _) = app.let_in()
+        let request = peer.read()
+        peer.answer(request, "{name: 'Before'}")
+        assert c.answer_to(asked).str("result/structuredContent/name") == "Before"
+        peer.close()
+        app.quit()
+        check_closed(mut c)
+        check_code(c.error("get_state", "{}"), "APP_NOT_RUNNING")
+
+        let app = open_app(h, project)
+        let asked = c.begin("get_state", "{}")
+        let (peer, _) = app.let_in()
+        let request = peer.read()
+        peer.answer(request, "{name: 'Again'}")
+        assert c.answer_to(asked).str("result/structuredContent/name") == "Again"
+        c.finish()
+        assert peer.next() == Json.null()
+        peer.close()
+        app.quit()
+        assert read_json(project) == empty_project("Before")
+    }
+}
+
+priv fn check_code(error: str, code: str) needs { std.test.Asserts } { check(error.contains(code), "$error is not $code") }
+
+/// The first call after the app let go says so, rather than act on whatever is open next. The server notices within a
+/// moment.
+priv fn check_closed(mut c: Client) needs { Machine, std.test.Asserts } {
+    std.sys.Clock.sleep(std.time.millis(200))
+    check_code(c.error("get_state", "{}"), "APP_CLOSED")
+}
+
+test "a reader starts nothing, a run is its owner's, and quitting keeps it" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = h.project("Before")
+        let reader = h.connect(project, .{})
+        assert reader.call("get_state", "{}").bool("read_only")
+        for (tool, args) in [("begin_run", "{label: 'denied'}"), ("transcribe", "{}"), ("resolve_recovery", "{action: 'keep'}")] {
+            check_code(reader.error(tool, args), "READ_ONLY")
+        }
+        check_code(reader.error("job", "{job_id: 'none', action: 'cancel'}"), "UNKNOWN_JOB")
+        reader.finish()
+
+        let writer = h.connect(project, write: true)
+        let run = writer.begin_run("keep on disconnect")
+        let edits: str = "[{type: 'renameProject', name: 'Kept'}]"
+        check_code(writer.error("apply_edits", "{run_id: 'another', request_id: 'keep', edits: $edits}"), "INVALID_RUN")
+        let _ = writer.call("apply_edits", "{run_id: $run, request_id: 'keep', edits: $edits}")
+        writer.finish()
+        assert read_json(project).str("name") == "Kept"
+        assert !h.exists("project.nuzky.checkpoint.json")
+        let again = h.connect(project, write: true)
+        assert again.call("get_state", "{}").is_null("open_run")
+        check_code(again.error("undo_run", "{run_id: $run}"), "INVALID_RUN")
+        let _ = again.call("undo_to", "{index: 0}")
+        assert again.call("get_state", "{}").str("name") == "Before"
+        again.finish()
+    }
+}
+
+/// A project of one picture that shows for `length_us`.
+priv fn picture_project(h: Home, rel: str, length_us: i64) -> str needs { Machine, std.test.Asserts } {
+    let image = h.write("still.ppm", "P6\n2 2\n255\nabcdefghijkl")
+    let project = h.path(rel)
+    let _ = h.must(["new", "$project", "$image"])
+    let clip = read_json(project).at("tracks/0/clips/0/id")
+    h.edit(project, "[{type: 'trimClip', clipId: $clip, startUs: 0, durationUs: $length_us, sourceInUs: 0}]")
+    project
+}
+
+@timeout(ms: 180000)
+test "only the panel's agent waits for its jobs, and quitting ends the wait" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let terminal = h.connect(picture_project(h, "terminal.nuzky", 2_000_000), write: true)
+        let job = terminal.call("export_video", "{path: ${quoted(h.path("terminal.mp4"))}, resolution: 480, fps: 30}")
+        assert job.str("status") == "running"
+        let _ = terminal.done(job, 60)
+        terminal.finish()
+
+        let project = picture_project(h, "panel.nuzky", 2_000_000)
+        let panel = h.connect(project, write: true, env: [("NUZKY_CONVERSATION", "chat")])
+        let answer = panel.result("export_video", "{path: ${quoted(h.path("panel.mp4"))}, resolution: 480, fps: 30}")
+        let done = json(answer.str("content/0/text"))
+        assert done.str("status") == "done"
+        assert done.int("result/duration_us") == 2_000_000
+        assert h.exists("panel.mp4")
+        panel.finish()
+
+        let project = picture_project(h, "long.nuzky", 600_000_000)
+        let panel = h.connect(project, write: true, env: [("NUZKY_CONVERSATION", "chat")])
+        let _ = panel.begin("export_video", "{path: ${quoted(h.path("long.mp4"))}, resolution: 480, fps: 30}")
+        std.test.assert_msg(panel.next(1000) is .None, "the panel's agent does not wait for a long export")
+        let quitting = std.sys.Clock.now()
+        panel.finish()
+        assert std.sys.Clock.now() - quitting < 10 * SECOND
+        assert !h.exists("long.mp4")
+    }
+}
+
+/// Three agent runs and an edit by hand are versions that outlive each server. undo_to brings back exactly the project
+/// after the first run as one step, and going back to the version before it takes the jump back.
+test "versions restore an earlier run and outlive a restart" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let project = picture_project(h, "project.nuzky", 2_000_000)
+        remove("$project.history.jsonl")
+        let agent = h.connect(project, write: true)
+        let runs: Vec<Json> = []
+        for name in ["First run", "Second run", "Third run"] {
+            let run = agent.begin_run(name)
+            let _ = agent.call("apply_edits", "{run_id: $run, request_id: 'rename', edits: [{type: 'renameProject', name: '$name'}]}")
+            let _ = agent.call("end_run", "{run_id: $run, action: 'keep'}")
+            runs.push(run)
+        }
+        agent.finish()
+        let clip = read_json(project).str("tracks/0/clips/0/id")
+        let _ = h.must(["clip-masks", "$project", "$clip", r#"[{"kind": "circle"}]"#])
+        let by_hand = read_json(project)
+
+        let agent = h.connect(project, write: true)
+        let before = agent.call("list_history", "{}")
+        assert quoted_list(before.strs("versions", "label")) == quoted_list(["Change clip", "Third run", "Second run", "First run", "Opened"])
+        let first = before.at("versions/3")
+        assert first.at("run_id") == runs[0]
+        std.test.assert_msg(before.is_null("versions/0/run_id"), "the edit by hand is the user's")
+        assert before.at("current_hash") == before.at("versions/0/hash")
+
+        let open = agent.begin_run("open")
+        check_code(agent.error("undo_to", "{index: ${first.at("index")}}"), "RUN_ACTIVE")
+        let _ = agent.call("end_run", "{run_id: $open, action: 'keep'}")
+        check_code(agent.error("undo_to", "{index: 999}"), "UNKNOWN_VERSION")
+        let restored = agent.call("undo_to", "{hash: '${first.str("hash")[..6]}'}")
+        assert restored.bool("changed") && restored.at("restored/index") == first.at("index")
+        assert read_json(project).str("name") == "First run"
+        let jumped = agent.call("list_history", "{}")
+        assert jumped.at("current_hash") == first.at("hash")
+        assert jumped.str("versions/0/label") == "Restore: First run"
+        assert jumped.at("versions/0/hash") == first.at("hash")
+        assert quoted_list(jumped.strs("versions", "label")) == quoted_list(["Restore: First run", "Change clip", "Third run", "Second run", "First run", "Opened"])
+        let _ = agent.call("undo_to", "{index: ${before.at("versions/0/index")}}")
+        assert "${read_json(project)}" == "$by_hand"
+        let undone = agent.call("list_history", "{}")
+        assert undone.at("current_hash") == before.at("current_hash")
+        agent.finish()
+
+        let reader = h.connect(project, .{})
+        let reopened = reader.call("list_history", "{limit: 200}")
+        assert reopened.at("versions") == undone.at("versions")
+        assert reopened.at("current_hash") == undone.at("current_hash")
+        check_code(reader.error("undo_to", "{index: ${first.at("index")}}"), "READ_ONLY")
+        reader.finish()
+        let agent = h.connect(project, write: true)
+        let _ = agent.call("undo_to", "{index: ${first.at("index")}}")
+        assert read_json(project).str("name") == "First run"
+        agent.finish()
+    }
+}

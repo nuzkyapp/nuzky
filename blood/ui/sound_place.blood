@@ -1,0 +1,40 @@
+/// Where sound goes on the timeline and where the video ends for it.
+namespace nz.ui.sound_place
+
+/// Where the last picture or text ends; sound after it is not exported.
+pub fn picture_end_us(p: nz.model.Project) -> i64 {
+    let end: i64 = 0
+    for t in p.tracks { if !(t.kind is .Audio) { for c in t.clips { end = std.num.max(end, c.end_us()) } } }
+    end
+}
+
+/// Where sound added at the playhead starts: there, or at the start of the video while the playhead stands at its end, as
+/// after adding clips with +, where none of the sound would be exported.
+pub fn sound_start(p: nz.model.Project, time_us: i64) -> i64 {
+    let end = picture_end_us(p)
+    if end > 0 && time_us >= nz.ui.time.last_frame(end, p.canvas.fps.to_f64()) { 0 } else { time_us }
+}
+
+/// How long a sound taking the place of the sound clip has to be: up to the end of the video, past which nothing is heard.
+pub fn heard_us(p: nz.model.Project, clip: nz.model.Clip) -> i64 { std.num.min(clip.duration_us, std.num.max(0, p.duration_us() - clip.start_us)) }
+
+/// In the last frame of the picture; a timeline of sound alone has no picture to end.
+pub fn at_picture_end(p: nz.model.Project, time_us: i64) -> bool {
+    let end = picture_end_us(p)
+    end > 0 && time_us.to_f64() >= end.to_f64() - nz.ui.time.US.to_f64() / p.canvas.fps.to_f64()
+}
+
+/// Why a take cannot start at the playhead: at the end of a video with picture, as sound after the picture is not exported.
+/// A timeline of sound alone grows with the take.
+pub fn video_end_reason(p: nz.model.Project, time_us: i64) -> Option<str> {
+    if at_picture_end(p, time_us) { .Some("The video ends here. Move the playhead to where the voiceover starts.") } else { .None }
+}
+
+/// A take Nuzky recorded, which is a voice, never a song to cut to.
+pub fn is_recorded_voiceover(a: nz.model.Asset) -> bool {
+    let parts = a.path.replace("\\", "/").split("/")
+    let n = parts.len()
+    if n < 3 || parts[n - 2] != "recordings" { return false }
+    let name = parts[n - 1].clone()
+    name.starts_with("voiceover-") && name.ends_with(".wav") && name.len() > "voiceover-.wav".len()
+}

@@ -1,0 +1,257 @@
+namespace nz.serde
+
+/// Any JSON, as `serde_json::Value` holds it: the keys of an object sorted by their bytes, the last of a repeated key,
+/// and numbers by value, so `1.50` is written back as `1.5`.
+@derive(Eq)
+pub enum Value {
+    Null
+    Bool(bool)
+    Unsigned(u64)
+    /// Below zero.
+    Signed(i64)
+    Float(f64)
+    Text(str)
+    List(Vec<Value>)
+    Object(Sorted<Value>)
+}
+
+impl std.Show for Value {
+    fn show(x: Self, mut out: str) { out.push(std.json.encode(x)) }
+}
+
+/// A `BTreeMap<String, T>`: keys sorted by their bytes.
+@derive(Eq, Show)
+pub struct Sorted<T> {
+    pub keys: Vec<str>
+    pub values: Vec<T>
+}
+
+pub fn Sorted.new<T>() -> Sorted<T> { Sorted { keys: [], values: [] } }
+
+impl<T> std.Default for Sorted<T> { fn default() -> Self { Sorted.new<T>() } }
+impl<T> Skip for Sorted<T> { fn skip(x: Self) -> bool { x.keys.is_empty() } }
+
+pub fn Sorted.len<T>(m: Sorted<T>) -> u64 { m.keys.len() }
+
+/// Where `key` is, or where it belongs.
+priv fn place(keys: Vec<str>, key: str) -> (u64, bool) {
+    let (low, high) = (0u64, keys.len())
+    while low < high {
+        let mid = low + (high - low) / 2
+        match keys[mid].cmp(key) {
+            .Less => { low = mid + 1 }
+            .Equal => return (mid, true)
+            .Greater => { high = mid }
+        }
+    }
+    (low, false)
+}
+
+pub fn Sorted.insert<T>(mut m: Sorted<T>, move key: str, move value: T) {
+    let (i, there) = place(m.keys, key)
+    if there {
+        m.values[i] = move value
+    } else {
+        m.keys.insert(i, move key) ?? ()
+        m.values.insert(i, move value) ?? ()
+    }
+}
+
+/// The map of `entries` in any order; the last of several with one key counts.
+priv fn gathered<T>(move entries: Vec<(str, T)>) -> Sorted<T> {
+    entries.sort_by({ (a: (str, T), b: (str, T)) -> Ordering => a.0.cmp(b.0) })
+    let m = Sorted.new<T>()
+    for entry in move entries {
+        let (key, value) = move entry
+        let n = m.keys.len()
+        if n > 0 && m.keys[n - 1] == key { m.values[n - 1] = move value } else {
+            m.keys.push(key)
+            m.values.push(value)
+        }
+    }
+    m
+}
+
+pub fn Sorted.get<T>(m: Sorted<T>, key: str) -> Option<view T> {
+    let (i, there) = place(m.keys, key)
+    if there { m.values.get_view(i) } else { .None }
+}
+
+pub fn Sorted.remove<T>(mut m: Sorted<T>, key: str) -> Option<T> {
+    let (i, there) = place(m.keys, key)
+    if !there { return .None }
+    let _ = m.keys.remove(i) ?? ""
+    match try m.values.remove(i) { .Ok(x) => .Some(x), .Err(_) => .None }
+}
+
+impl<T: std.Json> std.Json for Sorted<T> {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        let opened = open(mut out, mut at)
+        for i in 0..x.keys.len() {
+            key(mut out, mut at, opened, x.keys[i])
+            std.Json.to_json<T>(x.values[i], mut out, mut at)
+        }
+        std.json.put(mut out, mut at, "}")
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let f = scan(bytes, mut at, depth, "a map")?
+        let entries: Vec<(str, T)> = []
+        for i in 0..f.names.len() {
+            let from = f.starts[i]
+            entries.push((f.names[i].clone(), std.Json.from_json_at<T>(bytes, mut from, depth + 1)?))
+        }
+        gathered(move entries)
+    }
+    fn absent() -> Self fails { std.json.Bad } { Sorted.new<T>() }
+}
+
+/// The number at `text` as serde_json reads it without its `float_roundtrip`: the digits as an integer, then one
+/// multiplication or division by a power of ten, which can differ from the nearest `f64` in the last bit.
+pub fn number(text: [u8]) -> Value {
+    let (i, negative) = if text[0] == '-' { (1u64, true) } else { (0u64, false) }
+    let digits: u64 = 0
+    let exponent: i64 = 0
+    let (whole, full, after_dot) = (true, false, false)
+    while i < text.len() {
+        let c = text[i]
+        if c == '.' {
+            whole = false
+            after_dot = true
+        } else if c == 'e' || c == 'E' {
+            whole = false
+            i += 1
+            let down = text[i] == '-'
+            if text[i] == '-' || text[i] == '+' { i += 1 }
+            let e: i64 = 0
+            while i < text.len() {
+                if e < 100_000_000 { e = e * 10 + (text[i] - '0').to_i64() }
+                i += 1
+            }
+            exponent += if down { -e } else { e }
+            break
+        } else {
+            let digit = (c - '0').to_u64()
+            if full || digits > (std.u64.MAX - digit) / 10 {
+                full = true
+                if !after_dot {
+                    whole = false
+                    exponent += 1
+                }
+            } else {
+                digits = digits * 10 + digit
+                if after_dot { exponent -= 1 }
+            }
+        }
+        i += 1
+    }
+    if whole && !negative { return Value.Unsigned(digits) }
+    if whole && digits > 0 && digits <= 9_223_372_036_854_775_808 { return Value.Signed(0 - (digits - 1).to_i64() - 1) }
+    let f = digits.to_f64()
+    while f != 0.0 {
+        let size = std.num.max(exponent, -exponent)
+        if size <= 308 {
+            let pow = std.num.parse_f64("1e$size") ?? 1.0
+            f = if exponent >= 0 { f * pow } else { f / pow }
+            break
+        }
+        if exponent >= 0 {
+            f = std.f64.INFINITY
+            break
+        }
+        f = f / 1e308
+        exponent += 308
+    }
+    Value.Float(if negative { -f } else { f })
+}
+
+impl std.Json for Value {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Null => std.json.put(mut out, mut at, "null")
+            .Bool(b) => std.Json.to_json(b, mut out, mut at)
+            .Unsigned(n) => std.Json.to_json(n, mut out, mut at)
+            .Signed(n) => std.Json.to_json(n, mut out, mut at)
+            .Float(f) => std.json.put_f64(mut out, mut at, f)
+            .Text(s) => std.json.put_str(mut out, mut at, s)
+            .List(items) => std.Json.to_json(items, mut out, mut at)
+            .Object(m) => std.Json.to_json(m, mut out, mut at)
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { value_at(bytes, mut at, 0, true)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } { value_at(bytes, mut at, depth, true)? }
+    fn absent() -> Self fails { std.json.Bad } { fail missing(0, "value") }
+}
+
+/// The value at `at`, its numbers read to the nearest `f64` when `exact`, else as `number` reads them.
+priv fn value_at(bytes: [u8], mut at: u64, depth: u64, exact: bool) -> Value fails { std.json.Bad } {
+    let start = std.json.skip_ws(bytes, at)
+    let end = start
+    match std.json.lex(bytes, mut end) {
+        .Null => { at = end; Value.Null }
+        .True => { at = end; Value.Bool(true) }
+        .False => { at = end; Value.Bool(false) }
+        .Number => {
+            at = end
+            let n = number(bytes[start..end])
+            if n is .Float(f) {
+                if f.is_infinite() { fail bad(start, "expected a number in range") }
+                if exact { return Value.Float(std.num.parse_f64(std.text.from_utf8_lossy(bytes[start..end])) ?? f) }
+            }
+            n
+        }
+        .Str => { at = start; Value.Text(std.json.get_str(bytes, mut at)?) }
+        .OpenList => {
+            if depth + 1 >= std.json.MAX_DEPTH { fail bad(start, "recursion limit exceeded") }
+            let items: Vec<Value> = []
+            let p = std.json.skip_ws(bytes, end)
+            if p < bytes.len() && bytes[p] == ']' {
+                at = p + 1
+                return Value.List(items)
+            }
+            while true {
+                items.push(value_at(bytes, mut p, depth + 1, exact)?)
+                p = std.json.skip_ws(bytes, p)
+                if p < bytes.len() && bytes[p] == ',' {
+                    p += 1
+                } else if p < bytes.len() && bytes[p] == ']' {
+                    break
+                } else {
+                    fail bad(p, "expected `,` or `]`")
+                }
+            }
+            at = p + 1
+            Value.List(items)
+        }
+        .Open => {
+            if depth + 1 >= std.json.MAX_DEPTH { fail bad(start, "recursion limit exceeded") }
+            at = start
+            let f = scan(bytes, mut at, depth, "a map")?
+            let entries: Vec<(str, Value)> = []
+            for i in 0..f.names.len() {
+                let from = f.starts[i]
+                entries.push((f.names[i].clone(), value_at(bytes, mut from, depth + 1, exact)?))
+            }
+            Value.Object(gathered(move entries))
+        }
+        found => fail std.json.Bad { at: start, field: .None, expected: "expected value", found }
+    }
+}
+
+/// Whether a text may hold half of a UTF-16 pair, which `std.json` reads and serde_json refuses.
+priv fn has_surrogate(bytes: [u8]) -> bool {
+    for i in 2..std.num.max(bytes.len(), 2) {
+        if (bytes[i] == 'd' || bytes[i] == 'D') && bytes[i - 1] == 'u' && bytes[i - 2] == '\\' { return true }
+    }
+    false
+}
+
+/// `serde_json::from_slice` of a file or a message from outside. What it holds is then read from its text with
+/// `std.json.decode`, which keeps every number as it came out here.
+pub fn parse(bytes: [u8]) -> Value fails { std.json.Bad } {
+    if has_surrogate(bytes) && syntax_error(bytes) is .Some(why) { fail bad(0, why) }
+    let at: u64 = 0
+    let value = value_at(bytes, mut at, 0, false)?
+    if std.json.skip_ws(bytes, at) < bytes.len() { fail bad(at, "expected end of input: trailing characters") }
+    value
+}

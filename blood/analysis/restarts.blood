@@ -1,0 +1,327 @@
+namespace nz.analysis
+
+/// Measures a fresh transcript, retrying only VAD regions with speech missing from Whisper's text. `early` holds what the
+/// model heard of it while recognition went on (`Aligner.hear_closed`).
+pub fn align_transcript(
+    mut transcript: Transcript,
+    regions: [(u64, u64)],
+    asset: nz.model.Asset,
+    cache: str,
+    aligner: Aligner,
+    early: Option<view Heard>,
+    model: str,
+    names: [str],
+    cancelled: () -> bool,
+    progress: (f32) -> (),
+) -> bool needs { Host } fails { nz.engine.Error } {
+    let pcm = nz.analysis.audio.open_pcm(asset, cache, { => cancelled() })?
+    defer nz.engine.audio.Pcm.close(move pcm)
+    let audio = nz.analysis.audio.speech_rate(pcm.samples())
+    // The words of each region before any of them moves.
+    let ranges = regions.to_vec().map { r =>
+        (
+            nz.analysis.restarts.word_at(transcript.words, nz.analysis.speech.sample_us(r.0)),
+            nz.analysis.restarts.word_at(transcript.words, nz.analysis.speech.sample_us(r.1)),
+        )
+    }
+    let (placed, heard) = aligner.align_heard(
+        mut transcript.words, audio, early, true, { => cancelled() }, { p => progress(p * 0.8) },
+    )?
+    if cancelled() { fail nz.analysis.speech.cancelled_error() }
+    nz.analysis.boundaries.refine_words(mut transcript.words, pcm.samples(), placed)
+    let candidates: Vec<nz.analysis.restarts.Candidate> = []
+    for k in 0..regions.len() {
+        let from = nz.analysis.speech.sample_us(regions[k].0) - 200000
+        let to = nz.analysis.speech.sample_us(regions[k].1) + 200000
+        let own: Vec<nz.model.speech.Word> = []
+        for w in heard {
+            let middle = (w.start_us + w.end_us) / 2
+            if from <= middle && middle < to { own.push(w.clone()) }
+        }
+        // Forced alignment can move a missing restart's words into the next region. Compare where they landed, but replace
+        // the words owned by the original recognition region.
+        let (first, end) = (
+            nz.analysis.restarts.word_at(transcript.words, from), nz.analysis.restarts.word_at(transcript.words, to),
+        )
+        let (score, missing) = nz.analysis.restarts.mismatch(transcript.words.view_of()[first..end], own)
+        if !missing.is_empty() {
+            candidates.push(nz.analysis.restarts.Candidate { place: regions[k], range: ranges[k], heard: own, score, missing })
+        }
+    }
+    let again = nz.analysis.restarts.retry(
+        mut transcript, candidates, pcm.samples(), audio, aligner, model, names, { => cancelled() }, { p => progress(0.8 + 0.2 * p) },
+    )?
+    progress(1.0)
+    again || placed.contains(true)
+}
+
+/// Hears each transcript sent on `transcripts`, the words so far as recognition goes on, with the word timing model of its
+/// language that `load` gives, so `align_transcript` finds their spans heard. Hears until the sender is dropped or `stop`
+/// says so, and returns the model it heard with. Runs beside `transcribe_by_region`, whose `recognised` sends what it hears.
+pub fn hear_while_recognising(
+    transcripts: std.sync.Receiver<Transcript>,
+    asset: nz.model.Asset,
+    cache: str,
+    load: (AlignModel) -> Option<Aligner>,
+    heard: Heard,
+    stop: () -> bool,
+) -> Option<AlignModel> needs { Host } {
+    let first: Option<Transcript> = try transcripts.recv()
+    let .Some(latest) = first else { return .None }
+    let model = align_model(latest.language)?
+    let aligner = load(model)?
+    let audio = (try nz.analysis.restarts.sound(asset, cache, { => stop() })).ok()?
+    while true {
+        while transcripts.try_recv() is .Ok(next) { latest = next.clone() }
+        aligner.hear_closed(latest.words, audio, heard, { => stop() })
+        if stop() { return .Some(model) }
+        let next: Option<Transcript> = try transcripts.recv()
+        let .Some(more) = next else { return .Some(model) }
+        latest = more
+    }
+    .Some(model)
+}
+
+namespace nz.analysis.restarts
+
+/// The sound as recognition hears it.
+fn sound(
+    asset: nz.model.Asset, cache: str, cancelled: () -> bool,
+) -> Vec<f32> needs { nz.engine.audio.Caching } fails { nz.engine.Error } {
+    let pcm = nz.analysis.audio.open_pcm(asset, cache, { => cancelled() })?
+    defer nz.engine.audio.Pcm.close(move pcm)
+    nz.analysis.audio.speech_rate(pcm.samples())
+}
+
+/// A region whose words do not hold all the model heard: `range` are its own words, from the first up to the one after the
+/// last, `heard` what the model writes there and `missing` which runs of that nothing in the text covers.
+struct Candidate {
+    place: (u64, u64)
+    range: (u64, u64)
+    heard: Vec<nz.model.speech.Word>
+    score: f64
+    missing: Vec<(u64, u64)>
+}
+
+/// The number of words whose middle is before `at`.
+fn word_at(words: [nz.model.speech.Word], at: i64) -> u64 {
+    let (low, high) = (0u64, words.len())
+    while low < high {
+        let mid = low + (high - low) / 2
+        if (words[mid].start_us + words[mid].end_us) / 2 < at { low = mid + 1 } else { high = mid }
+    }
+    low
+}
+
+/// Recognises the regions of `candidates` again, cut at the silences near what is missing, and keeps what comes closer to
+/// what the model heard. True when the model measured one of the new words.
+fn retry<S: nz.engine.audio.Sound>(
+    mut transcript: nz.analysis.Transcript,
+    candidates: [Candidate],
+    sound: S,
+    audio: [f32],
+    aligner: nz.analysis.Aligner,
+    model: str,
+    names: [str],
+    cancelled: () -> bool,
+    progress: (f32) -> (),
+) -> bool needs { nz.analysis.Hearing } fails { nz.engine.Error } {
+    let recogniser: Option<nz.analysis.speech.Recogniser> = .None
+    defer close(move recogniser)
+    let measured = false
+    let count = candidates.len()
+    for i in 0..count {
+        let c = candidates[count - 1 - i]
+        if cancelled() { fail nz.analysis.speech.cancelled_error() }
+        progress(i.to_f32() / count.to_f32())
+        let pieces = pieces(c)
+        if pieces.len() < 2 { continue }
+        if recogniser.is_none() {
+            close(std.mem.replace(mut recogniser, .Some(nz.analysis.speech.Recogniser.load(model)?)))
+        }
+        let again = recognise_again(
+            mut recogniser, audio, pieces, transcript.language, names, { => cancelled() },
+            { p => progress((i.to_f32() + p * 0.5) / count.to_f32()) },
+        )?
+        if !(mismatch(again.words, c.heard).0 + 0.01 < c.score) { continue }
+        let placed = aligner.align(
+            mut again.words, audio, { => cancelled() }, { p => progress((i.to_f32() + 0.5 + p * 0.5) / count.to_f32()) },
+        )?
+        if cancelled() { fail nz.analysis.speech.cancelled_error() }
+        nz.analysis.boundaries.refine_words(mut again.words, sound, placed)
+        if placed.contains(true) { measured = true }
+        put_in(mut transcript, c, move again)
+    }
+    measured
+}
+
+fn close(move r: Option<nz.analysis.speech.Recogniser>) needs { std.sys.Fs, nz.analysis.native.Speech } {
+    if move r is .Some(open) { nz.analysis.speech.Recogniser.close(move open) }
+}
+
+/// `Recogniser.recognise_again` with the recogniser that `slot` holds.
+fn recognise_again(
+    mut slot: Option<nz.analysis.speech.Recogniser>,
+    audio: [f32],
+    pieces: [(u64, u64)],
+    language: str,
+    names: [str],
+    cancelled: () -> bool,
+    progress: (f32) -> (),
+) -> nz.analysis.Transcript needs { nz.analysis.Hearing } fails { nz.engine.Error } {
+    let held = std.mem.replace(mut slot, Option<nz.analysis.speech.Recogniser>.None)
+    let .Some(r) = move held else { fail nz.engine.Error.new("Loading speech model") }
+    let said = try r.recognise_again(audio, pieces, language, names, { => cancelled() }, { p => progress(p) })
+    close(std.mem.replace(mut slot, .Some(move r)))
+    match said {
+        .Ok(transcript) => transcript,
+        .Err(why) => fail why,
+    }
+}
+
+/// The region cut at the silences near the runs that are missing.
+fn pieces(c: Candidate) -> Vec<(u64, u64)> {
+    let cuts: Vec<u64> = [c.place.0]
+    for i in 1..std.num.max(c.heard.len(), 1) {
+        let (end, start) = (c.heard[i - 1].end_us, c.heard[i].start_us)
+        if start - end < 250000 { continue }
+        let middle = (end + start) / 2
+        let near = false
+        for (first, last) in c.missing {
+            if c.heard[first].start_us - 1500000 <= middle && middle <= c.heard[last - 1].end_us + 1500000 { near = true }
+        }
+        let sample = (std.num.max(middle, 0) * 16000 / 1000000).to_u64()
+        if near && c.place.0 < sample && sample < c.place.1 { cuts.push(sample) }
+    }
+    cuts.push(c.place.1)
+    let out: Vec<(u64, u64)> = []
+    for i in 1..cuts.len() { out.push((cuts[i - 1], cuts[i])) }
+    out
+}
+
+/// Replaces the words and segments of the candidate's region.
+fn put_in(mut transcript: nz.analysis.Transcript, c: Candidate, move replacement: nz.analysis.Transcript) {
+    let words: Vec<nz.model.speech.Word> = []
+    for i in 0..c.range.0 { words.push(transcript.words[i].clone()) }
+    for w in replacement.words { words.push(w.clone()) }
+    for i in std.num.max(c.range.1, c.range.0)..transcript.words.len() { words.push(transcript.words[i].clone()) }
+    transcript.words = words
+    let (from, to) = (nz.analysis.speech.sample_us(c.place.0), nz.analysis.speech.sample_us(c.place.1))
+    transcript.segments.retain { s =>
+        let middle = (s.start_us + s.end_us) / 2
+        middle < from || middle >= to
+    }
+    for s in replacement.segments { transcript.segments.push(s.clone()) }
+    transcript.segments.sort_by_key { s => s.start_us }
+}
+
+/// Small letters without diacritics; "#" for anything with a digit.
+fn normalise(text: str) -> str {
+    let out = ""
+    for c in nz.unicode.nfd(text).chars() {
+        if nz.analysis.phrasing.is_digit(c) { return "#" }
+        for lower in nz.unicode.char.to_lowercase(c).chars() {
+            if lower >= 'a' && lower <= 'z' { out.push(std.text.from_scalar(lower)) }
+        }
+    }
+    out
+}
+
+/// Parts of spoken number words.
+priv const NUMBER_PARTS: [str; 22] = [
+    "nul", "jedn", "jeden", "dva", "dve", "tri", "ctyr", "pet", "sest", "sedm", "osm", "devet", "deset", "nact", "cet",
+    "desat", "sto", "set", "tisic", "milion", "miliard", "procent",
+]
+
+priv fn number(word: str) -> bool {
+    for part in NUMBER_PARTS { if word.contains(part) { return true } }
+    false
+}
+
+priv fn apart(a: str, b: str) -> f64 { nz.analysis.distance(std.bytes.of_str(a), std.bytes.of_str(b)).to_f64() }
+
+/// How a cell of the comparison was reached: both words match, a digit covers one more spoken word, a heard word the text
+/// lacks, a word nobody heard, a word heard as two and two words heard as one.
+@derive(Copy, Eq) priv enum Step { Start, Match, Absorb, Insert, Drop, Split, Join }
+
+priv fn offer(mut costs: Vec<(f64, Step)>, at: u64, cost: f64, step: Step) {
+    if cost < costs[at].0 { costs[at] = (cost, step) }
+}
+
+/// How far the text is from what the model heard, and the runs of heard words it lacks. A digit can cover several spoken
+/// number words; split and joined CTC spellings are not omissions.
+fn mismatch(said: [nz.model.speech.Word], spoken: [nz.model.speech.Word]) -> (f64, Vec<(u64, u64)>) {
+    let words: Vec<str> = []
+    for w in said {
+        let letters = normalise(w.text)
+        if !letters.is_empty() { words.push(letters) }
+    }
+    let heard: Vec<str> = []
+    for w in spoken { heard.push(normalise(w.text)) }
+    let (n, m) = (words.len(), heard.len())
+    let row = m + 1
+    let costs: Vec<(f64, Step)> = Vec.filled<(f64, Step)>((n + 1) * row, (std.f64.INFINITY, .Start))
+    costs[0] = (0.0, .Start)
+    for i in 0..=n {
+        for j in 0..=m {
+            let at = i * row + j
+            let (cost, previous) = costs[at]
+            if i < n && j < m {
+                let other = if words[i] == "#" {
+                    if number(heard[j]) { 0.2 } else { 1.0 }
+                } else {
+                    apart(words[i], heard[j]) / std.num.max(std.num.max(words[i].len(), heard[j].len()), 1).to_f64()
+                }
+                offer(mut costs, at + row + 1, cost + other, .Match)
+            }
+            if j < m {
+                let absorbs = i > 0 && words[i - 1] == "#" && (previous == .Match || previous == .Absorb) && number(heard[j])
+                offer(mut costs, at + 1, cost + (if absorbs { 0.1 } else { 0.6 }), if absorbs { Step.Absorb } else { Step.Insert })
+            }
+            if i < n { offer(mut costs, at + row, cost + 0.6, .Drop) }
+            // A piece that is the word itself is that word, not half of a split spelling: otherwise "tak" + "a" of a
+            // restarted "a tak a tak" would pass for one "tak".
+            if i < n && j + 1 < m && words[i] != "#" && heard[j] != words[i] && heard[j + 1] != words[i] {
+                let joined = apart(words[i], "${heard[j]}${heard[j + 1]}")
+                offer(mut costs, at + row + 2, cost + (joined / words[i].len().to_f64() + 0.05), .Split)
+            }
+            if i + 1 < n && j < m && words[i] != "#" && words[i + 1] != "#" && words[i] != heard[j] &&
+                words[i + 1] != heard[j]
+            {
+                let joined = apart("${words[i]}${words[i + 1]}", heard[j])
+                let share = joined / std.num.max(heard[j].len(), 1).to_f64()
+                offer(mut costs, at + 2 * row + 1, cost + (share + 0.05), .Join)
+            }
+        }
+    }
+    let missing: Vec<bool> = Vec.filled<bool>(m, false)
+    let (i, j) = (n, m)
+    while i > 0 || j > 0 {
+        let (up, left): (u64, u64) = match costs[i * row + j].1 {
+            .Match => (1, 1),
+            .Absorb => (0, 1),
+            .Insert => {
+                missing[j - 1] = true
+                (0, 1)
+            }
+            .Split => (1, 2),
+            .Join => (2, 1),
+            _ => (1, 0),
+        }
+        i -= up
+        j -= left
+    }
+    let runs: Vec<(u64, u64)> = []
+    let at: u64 = 0
+    while at < m {
+        let start = at
+        let letters: u64 = 0
+        while at < m && missing[at] {
+            letters += heard[at].len()
+            at += 1
+        }
+        if at - start >= 2 || letters >= 5 { runs.push((start, at)) }
+        if at == start { at += 1 }
+    }
+    (costs[n * row + m].0, runs)
+}

@@ -1,0 +1,172 @@
+/// Preview proxies: a light H.264 copy of video this computer does not preview smoothly from the original, such as 4K HEVC
+/// from phones, made in the background. The preview and thumbnails decode it instead of the original once it is there;
+/// export never reads it. A proxy keeps the original's frame times, colours and stored orientation, so the two swap
+/// without moving a cut, and differs from it only by compression. It is a pure cache, named after the file's path, size
+/// and time: a missing one only makes the preview slower.
+namespace nz.engine.proxy
+
+/// Raised whenever proxies are made differently, so ones made before are made again.
+pub const PROXY_VERSION: str = "v2"
+/// Proxies are at most 1080p: the preview is at most 1280 px on its longer side.
+const SHORT_SIDE: u32 = 1080
+/// H.264 up to this size plays from the file itself.
+priv const LIGHT_SIDE: u32 = 1080
+/// How often using a proxy is written down.
+priv const USED_AGAIN_NS: i64 = 600_000_000_000
+
+/// What making a proxy needs.
+pub bundle Making = { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Threads, std.Log, nz.ff.Ff, nz.engine.Kept }
+
+pub fn proxy_path(cache_dir: str, source: str) -> str needs { std.sys.Fs } {
+    nz.engine.files.join(nz.engine.files.join(cache_dir, "proxy"), "${nz.engine.media.file_key(source)}.$PROXY_VERSION.mp4")
+}
+
+/// The proxy of `source`, when it has been made.
+pub fn ready(cache_dir: str, source: str) -> Option<str> needs { std.sys.Fs } {
+    let path = proxy_path(cache_dir, source)
+    if nz.engine.files.exists(path) { .Some(path) } else { .None }
+}
+
+/// Whether the proxy at `path` is there, which counts as using it: one unused for long goes by itself, by the time of its
+/// last change.
+pub fn used(path: str) -> bool needs { std.sys.Fs, std.sys.Clock } {
+    let .Ok(stat) = (try nz.engine.files.metadata(path)) else { return false }
+    if std.sys.Clock.wall().ns - stat.modified.ns > USED_AGAIN_NS { std.sys.Fs.set_times(path, .Omit, .Now) ?? () }
+    true
+}
+
+/// The decoder the preview reads `source` with: its proxy once made, else the file itself.
+pub fn open_decoder(cache_dir: str, source: str) -> nz.engine.media.VideoDecoder needs { std.sys.Fs, std.sys.Clock, nz.ff.Ff } fails { nz.engine.Error } {
+    if ready(cache_dir, source) is .Some(proxy) { if used(proxy) { return nz.engine.media.VideoDecoder.open_proxy(proxy)? } }
+    nz.engine.media.VideoDecoder.open_for_seeking(source)?
+}
+
+/// Whether the video at `path` may be too slow to preview from the original (`nz.engine.plays` finds out): HEVC, AV1 and
+/// VP9, which phones record and which decode slowly, and anything larger than a proxy. Not stills, nor video with
+/// transparency, which a proxy would show opaque.
+pub fn wanted(path: str) -> bool needs { nz.ff.Ff } fails { nz.engine.Error } {
+    let input = nz.engine.media.open_input(path)?
+    defer nz.ff.Input.close(move input)
+    let .Some(stream) = nz.engine.media.video_stream(input) else { return false }
+    if nz.engine.media.is_image_format(input) || encoder() is .None { return false }
+    let heavy = stream.codec == "hevc" || stream.codec == "av1" || stream.codec == "vp9"
+    let decoder = nz.ff.Decoder.open(input, stream.index, .{ threading: .Frame { count: 1 } }) catch { e => fail nz.engine.Error.from_ff(e) }
+    defer nz.ff.Decoder.close(move decoder)
+    let facts = decoder.facts()
+    let alpha = nz.ff.pixel(facts.pixel) is .Some(pixel) && pixel.alpha
+    !alpha && (heavy || std.num.min(facts.width, facts.height) > LIGHT_SIDE)
+}
+
+/// libx264, or the computer's own H.264 encoder.
+fn encoder() -> Option<str> needs { nz.ff.Ff } { nz.ff.encoder(["libx264", "h264_videotoolbox"]) }
+
+/// Makes the proxy of `source` unless it exists. Concurrent callers wait for one of them. A failure of `progress` stops
+/// it and leaves nothing behind; the next call starts again.
+pub fn ensure_proxy(cache_dir: str, source: str, progress: (f32) -> () fails E) -> str needs { Making } fails { nz.engine.Error, E } {
+    let path = proxy_path(cache_dir, source)
+    let lock = nz.engine.audio.lock_cache(path, { p => progress(p)? })?
+    defer std.sys.Fs.close_quiet(move lock)
+    if !nz.engine.files.exists(path) {
+        let part = nz.engine.files.with_extension(path, "mp4.${nz.engine.new_id()?}.part")
+        errdefer nz.engine.files.discard(part)
+        transcode(source, part, { p => progress(p)? })?
+        std.sys.Fs.rename(part, path) catch { e => fail nz.engine.Error.from_io(e) }
+        remove_others(path)
+    }
+    path
+}
+
+/// Removes the proxies of earlier versions of this file, or of this format, and unfinished ones: nothing reads them any
+/// more. Names are `<size>-<time>-<path hash>.<version>.mp4`.
+fn remove_others(path: str) needs { std.sys.Fs } {
+    let name = (nz.engine.files.file_name(path) ?? "").to_owned()
+    let folder = nz.engine.files.parent(path)
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return }
+    for one in entries {
+        if one.name != name && one.name != "$name.lock" && source_of(one.name) == source_of(name) {
+            nz.engine.files.discard(nz.engine.files.join(folder, one.name))
+        }
+    }
+}
+
+/// The hash of the source's path in a proxy's name.
+fn source_of(name: str) -> view str {
+    let end: u64 = 0
+    while end < name.len() && name.byte(end) != '.' { end += 1 }
+    let start = end
+    while start > 0 && name.byte(start - 1) != '-' { start -= 1 }
+    name[start..end]
+}
+
+/// Decodes on the GPU where FFmpeg can, a few parts of the video at once, and in software where it cannot or the GPU
+/// fails on a frame. Both give the same frames. A GPU a hold took away fails the copy, for `hold.again_after_hold`.
+priv fn transcode(source: str, out: str, progress: (f32) -> () fails E) needs { Making } fails { nz.engine.Error, E } {
+    let holds = nz.engine.hold.count()
+    let asking = false
+    let report_done = try_on_gpu(source, out, { p =>
+        asking = true
+        progress(p)?
+        asking = false
+    }) catch {
+        nz.engine.Error { kind, message, causes } => {
+            let e = nz.engine.Error { kind, message, causes }
+            if asking || nz.engine.hold.count() != holds { fail e }
+            std.Log.warn("Decoding $source in software: ${e.full()}")
+            false
+        }
+        _ => ?
+    }
+    if report_done { return }
+    let only = nz.engine.media.VideoDecoder.open(source)?
+    let decoders = std.Vec.new_linear<nz.engine.media.VideoDecoder>()
+    decoders.push_linear(move only)
+    nz.engine.proxy.encode(move decoders, [std.i64.MIN], out, { p => progress(p)? })?
+}
+
+/// FFmpeg hands the GPU's decoder one frame of a video at a time. Two parts at once nearly double what it decodes (4K
+/// HEVC on an M4 Pro: 150 frames a second, 280 with two); a third adds little and takes another encoder's memory.
+priv const PARTS_AT_ONCE: u64 = 2
+/// Parts start at keyframes about this far apart, so the decoders finish at about the same time.
+priv const PART_US: i64 = 2_000_000
+
+/// Makes the copy with GPU decoders; false where the video has none. On Windows a decoder of 4K takes about half a gigabyte
+/// of the graphics card's memory, and how many an old card holds is unknown, so there a video is one part.
+priv fn try_on_gpu(source: str, out: str, progress: (f32) -> () fails E) -> bool needs { Making } fails { nz.engine.Error, E } {
+    let decoders = std.Vec.new_linear<nz.engine.media.VideoDecoder>()
+    match move (try nz.engine.media.VideoDecoder.open_hardware(source)) {
+        .Ok(first) => decoders.push_linear(move first)
+        .Err(_) => {
+            close_decoders(move decoders)
+            return false
+        }
+    }
+    let starts: Vec<i64> = [std.i64.MIN]
+    if !(std.os.target() is .Windows) {
+        errdefer close_decoders(move decoders)
+        starts = part_starts(source, { p => progress(p)? })?
+        for _ in 1..std.num.min(PARTS_AT_ONCE, starts.len()) { decoders.push_linear(nz.engine.media.VideoDecoder.open_hardware(source)?) }
+    }
+    nz.engine.proxy.encode(move decoders, starts, out, { p => progress(p)? })?
+    true
+}
+
+fn close_decoders(move decoders: Vec<nz.engine.media.VideoDecoder>) needs { nz.ff.Ff } {
+    std.Vec.drain_with(move decoders) { move d => nz.engine.media.VideoDecoder.close(move d) }
+}
+
+/// The times the parts of a video start at: the first at its start, the others at a keyframe, where decoding needs
+/// nothing of the part before. A seek there can still decode a few frames of the part before, which the decoders drop. A
+/// long video takes a while to look through, so a stop is heard here too.
+fn part_starts(source: str, progress: (f32) -> () fails E) -> Vec<i64> needs { nz.ff.Ff } fails { nz.engine.Error, E } {
+    let file = nz.engine.media.VideoDecoder.open(source)?
+    defer nz.engine.media.VideoDecoder.close(move file)
+    let duration = file.duration_us()
+    let starts: Vec<i64> = [std.i64.MIN]
+    let target = PART_US
+    while target < duration {
+        progress(0.0)?
+        if file.keyframe_at(target) is .Some(t) { if t > std.num.max(starts[starts.len() - 1], 0) { starts.push(t) } }
+        target += PART_US
+    }
+    starts
+}

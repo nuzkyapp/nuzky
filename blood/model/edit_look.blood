@@ -1,0 +1,300 @@
+namespace nz.model.edit
+
+priv fn apply_clip(mut p: nz.model.Project, move cmd: EditCmd) needs { Ids } fails { nz.model.Error } {
+    let min = min_duration(p)
+    match move cmd {
+        .SetAnimation { clip_id, slot, animation } => {
+            let (ti, ci) = place_of(p, clip_id)?
+            if animation is .Some(_) && p.tracks[ti].clips[ci].content is .Graphic(_) {
+                fail bad("A graphic moves by its scene's enter and exit")
+            }
+            let made: Option<nz.model.Animation> = .None
+            if animation is .Some(a) { made = .Some(fitted(p.tracks[ti].clips[ci], a, min)) }
+            match slot {
+                .In => { p.tracks[ti].clips[ci].anim_in = made }
+                .Out => { p.tracks[ti].clips[ci].anim_out = made }
+            }
+        }
+        .SetLoop { clip_id, r#loop } => {
+            let (ti, ci) = place_of(p, clip_id)?
+            let moves = !(p.tracks[ti].kind is .Audio)
+                && p.tracks[ti].clips[ci].content is .Media(_) | .Text(_) | .Shape(_)
+            if r#loop is .Some(_) && !moves { fail bad("Loops go on video, image, text and shape clips") }
+            let made: Option<nz.model.LoopAnimation> = .None
+            if r#loop is .Some(looped) { made = .Some(looped.bounded()) }
+            p.tracks[ti].clips[ci].anim_loop = made
+        }
+        .SetTransition { clip_id, transition } => {
+            let (ti, ci) = place_of(p, clip_id)?
+            if p.tracks[ti].id != MAIN_TRACK || ci == 0 { fail bad("Transitions go between two clips on the main track") }
+            let shortest = std.num.min(p.tracks[ti].clips[ci - 1].duration_us, p.tracks[ti].clips[ci].duration_us)
+            let most = std.num.max(std.num.min(MAX_TRANSITION_US, shortest), min)
+            let made: Option<nz.model.Transition> = .None
+            if transition is .Some(t) {
+                made = .Some(nz.model.Transition { duration_us: std.num.clamp(t.duration_us, min, most), ..t.clone() })
+            }
+            p.tracks[ti].clips[ci].transition_in = made
+        }
+        .SetKeyframes { clip_id, keyframes } => {
+            let (ti, ci) = place_of(p, clip_id)?
+            p.tracks[ti].clips[ci].keyframes = keyframes
+            p.tracks[ti].clips[ci].keyframes.sort_by_key { k => k.t_us }
+            one_keyframe_a_moment(mut p.tracks[ti].clips[ci])
+        }
+        .SetEffects { clip_id, effects } => {
+            let (ti, ci) = place_of(p, clip_id)?
+            let takes = shows_picture(p, ti, ci)
+                || (p.tracks[ti].kind is .Video && p.tracks[ti].clips[ci].content is .Adjustment(_))
+            if !takes && !effects.is_empty() { fail bad("Effects go on video, image and adjustment clips") }
+            if effects.len() > nz.model.MAX_CLIP_EFFECTS { fail bad("A clip has at most ${nz.model.MAX_CLIP_EFFECTS} effects") }
+            p.tracks[ti].clips[ci].effects = effects
+        }
+        other => update_clip(mut p, other, min)?
+    }
+}
+
+priv fn shows_picture(p: nz.model.Project, ti: u64, ci: u64) -> bool {
+    p.tracks[ti].kind is .Video && p.clip_asset(p.tracks[ti].clips[ci]) is .Some(asset) && !(asset.kind is .Audio)
+}
+
+priv fn update_clip(mut p: nz.model.Project, cmd: EditCmd, min: i64) needs { Ids } fails { nz.model.Error } {
+    let .UpdateClip { clip_id, transform, text, style, adjust, speed, reverse, ramp, lut, shape_style, .. } = cmd
+        else { fail wrong_group() }
+    let (ti, ci) = place_of(p, clip_id)?
+    let new_ramp = checked_update(p, ti, ci, cmd)?
+    let limit = source_limit(p, p.tracks[ti].clips[ci])
+    let old = p.tracks[ti].clips[ci].clone()
+    let clip = old.clone()
+    match old.content {
+        .Media(_) => {
+            set_media(mut clip, cmd)
+            set_speed(mut clip, cmd, new_ramp, limit, min)?
+        }
+        .Text(_) => {
+            let _ = clip.edit_text { mut t => {
+                if transform is .Some(x) { t.transform = x.clone() }
+                if text is .Some(x) {
+                    retext_words(mut t.words, x)
+                    t.text = x.clone()
+                }
+                if style is .Some(x) {
+                    t.style = nz.model.TextStyle { even_lines: t.style.even_lines || x.even_lines, ..x.clone() }
+                }
+            } }
+        }
+        .Adjustment(_) => {
+            let _ = clip.edit_adjustment { mut a => {
+                if adjust is .Some(x) { a.adjust = x }
+                if lut is .Some(x) { a.lut = bounded_lut(x) }
+            } }
+        }
+        .Shape(_) => {
+            let canvas = p.canvas.clone()
+            let _ = clip.edit_shape { mut s => {
+                if transform is .Some(x) { s.transform = x.clone() }
+                if shape_style is .Some(x) { s.style = x.bounded(s.kind, canvas) }
+            } }
+        }
+        .Graphic(_) => { let _ = clip.edit_graphic { mut g => { if transform is .Some(x) { g.transform = x.clone() } } } }
+    }
+    let (start, end) = (clip.start_us, clip.end_us())
+    p.tracks[ti].clips[ci] = clip
+    let changes_length = speed is .Some(_) || ramp is .Some(_)
+    if changes_length && ti != 0 && !is_free_beside(p, ti, start, end, clip_id) {
+        fail bad("There is no room on this track for the clip at the new speed")
+    }
+    if !changes_length && reverse is .None { return }
+    if p.tracks[ti].id != MAIN_TRACK {
+        retime_other_stem(mut p, old)?
+    } else if changes_length {
+        retime_others(mut p, old)?
+    }
+}
+
+priv struct NewRamp { points: Vec<nz.model.SpeedPoint>, mean: Option<f32> }
+
+priv fn checked_update(p: nz.model.Project, ti: u64, ci: u64, cmd: EditCmd) -> Option<NewRamp> fails { nz.model.Error } {
+    let clip = p.tracks[ti].clips[ci]
+    let .UpdateClip { speed, reverse, ramp, shape, shape_style, .. } = cmd else { fail wrong_group() }
+    if shape_style is .Some(_) && !(clip.content is .Shape(_)) { fail bad("Only shape clips have a shape style") }
+    if speed is .Some(_) && ramp is .Some(_) { fail bad("Set a speed or a speed ramp, not both at once") }
+    if clip.is_freeze() && !leaves_still(cmd) {
+        fail bad("A freeze frame has no sound or speed; trim it to change how long it lasts")
+    }
+    if shape is .Some(_) && !(clip.content is .Media(_)) { fail bad("Only video and image clips have a shape") }
+    check_picture(p, ti, ci, cmd)?
+    let ramps = ramp is .Some(points) && !points.is_empty()
+    if reverse == .Some(true) || ramps {
+        if !(p.clip_asset(clip) is .Some(asset) && !(asset.kind is .Image)) {
+            fail bad("Only video and sound clips play backwards or on a speed ramp")
+        }
+    }
+    let made: Option<NewRamp> = .None
+    if ramp is .Some(points) {
+        if points.is_empty() {
+            made = .Some(NewRamp { points: [], mean: .None })
+        } else {
+            let (kept, mean) = nz.model.retime.checked_ramp(points.clone())?
+            made = .Some(NewRamp { points: kept, mean: .Some(mean) })
+        }
+    }
+    if changes_sound(cmd) {
+        let sounds = !clip.is_freeze() && p.clip_asset(clip) is .Some(asset) && nz.model.audio.has_audio(asset)
+        if !sounds { fail bad("This clip has no sound to change") }
+    }
+    made
+}
+
+priv fn leaves_still(cmd: EditCmd) -> bool {
+    let .UpdateClip { speed, ramp, reverse, keep_pitch, volume, fade_in_us, fade_out_us, duck_db, mono, .. } = cmd
+        else { return true }
+    speed is .None && !(ramp is .Some(points) && !points.is_empty()) && reverse != .Some(true) && keep_pitch is .None
+        && (volume ?? 0.0) == 0.0 && (fade_in_us ?? 0) == 0 && (fade_out_us ?? 0) == 0 && (duck_db ?? 0.0) == 0.0
+        && (mono ?? nz.model.Mono.Off) is .Off
+}
+
+priv fn changes_sound(cmd: EditCmd) -> bool {
+    let .UpdateClip { clean_voice, dereverb, normalize, leveler, voice_effect, equalizer, room, mono, .. } = cmd
+        else { return false }
+    clean_voice == .Some(true) || (dereverb ?? 0.0) > 0.0 || normalize == .Some(true) || (leveler ?? 0.0) > 0.0
+        || (voice_effect is .Some(x) && !(x.kind is .None))
+        || (equalizer is .Some(x) && x != std.Default.default<nz.model.Equalizer>())
+        || (room is .Some(x) && !(x.kind is .None))
+        || !((mono ?? nz.model.Mono.Off) is .Off)
+}
+
+priv fn check_picture(p: nz.model.Project, ti: u64, ci: u64, cmd: EditCmd) fails { nz.model.Error } {
+    let clip = p.tracks[ti].clips[ci]
+    let .UpdateClip { log, flip_horizontal, flip_vertical, lut, chroma_key, cutout, .. } = cmd else { return }
+    let picture = shows_picture(p, ti, ci)
+    if !picture && !((log ?? nz.model.LogProfile.None) is .None) {
+        fail bad("Only video and image clips have colour to convert from a log profile")
+    }
+    if !picture && (flip_horizontal == .Some(true) || flip_vertical == .Some(true)) {
+        fail bad("Only video and image clips have a picture to flip")
+    }
+    if lut is .Some(.File { id, strength, .. }) {
+        if !picture && !(clip.content is .Adjustment(_)) { fail bad("Only video, image and adjustment clips have colour to grade") }
+        if !nz.model.color.is_lut_id(id) { fail bad("That LUT isn't one of Nuzky's: its id is 16 hex digits") }
+        if !strength.is_finite() { fail bad("A LUT's strength is a number from 0 to 1") }
+    }
+    if chroma_key is .Some(key) && !(key is .None) && !picture { fail bad("Only video and image clips have a screen to remove") }
+    if cutout is .Some(cut) && !(cut is .None) {
+        if !picture { fail bad("Only video and image clips have an object to cut out") }
+        if !cut.valid() {
+            fail bad("A cutout needs its marks in order of time, the object in at least one of them, and points from 0 to 1")
+        }
+    }
+    check_file(p, clip, picture, cmd)?
+}
+
+priv fn check_file(p: nz.model.Project, clip: nz.model.Clip, picture: bool, cmd: EditCmd) fails { nz.model.Error } {
+    let .UpdateClip { eye_contact, stabilize, enhance, background, .. } = cmd else { return }
+    let video = p.clip_asset(clip) is .Some(asset) && asset.kind is .Video
+    if eye_contact == .Some(true) && !video { fail bad("Only video clips have eye contact") }
+    if !((stabilize ?? nz.model.Stabilize.None) is .None) && !(video && picture) { fail bad("Only video clips can be stabilized") }
+    if enhance == .Some(true) {
+        let unfit: Option<str> = .Some("Only video and image clips can be enhanced")
+        if picture && p.clip_asset(clip) is .Some(asset) { unfit = nz.model.enhance.unfit(asset) }
+        if unfit is .Some(why) { fail bad(why) }
+    }
+    if background is .Some(behind) && !(behind is .None) {
+        if !picture { fail bad("Only video and image clips have a background") }
+        if behind is .Image { asset_id } && !(p.asset(asset_id) is .Some(image) && image.kind is .Image) {
+            fail bad("The background must be an image of the project")
+        }
+    }
+}
+
+priv fn set_media(mut clip: nz.model.Clip, cmd: EditCmd) {
+    let .UpdateClip {
+        transform, flip_horizontal, flip_vertical, log, lut, chroma_key, cutout, shape, adjust, background, eye_contact,
+        stabilize, enhance, ..
+    } = cmd else { return }
+    let _ = clip.edit_media { mut m => {
+        if transform is .Some(x) { m.transform = x.clone() }
+        if flip_horizontal is .Some(x) { m.flip_horizontal = x }
+        if flip_vertical is .Some(x) { m.flip_vertical = x }
+        if log is .Some(x) { m.log = x }
+        if lut is .Some(x) { m.lut = bounded_lut(x) }
+        if chroma_key is .Some(x) { m.chroma_key = bounded_key(x) }
+        if cutout is .Some(x) { m.cutout = x.clone() }
+        if shape is .Some(x) {
+            let plain = nz.model.Shape { radius: 0.0, border_width: 0.0, border_color: "#ffffff", shadow: 0.0 }
+            m.shape = if x == plain { .None } else { .Some(x.clone()) }
+        }
+        if adjust is .Some(x) { m.adjust = x }
+        if background is .Some(x) { m.background = x.clone() }
+        if eye_contact is .Some(x) { m.eye_contact = x }
+        if stabilize is .Some(x) {
+            m.stabilize = match x {
+                .Smooth { strength } => nz.model.Stabilize.Smooth { strength: share(strength) }
+                _ => x
+            }
+        }
+        if enhance is .Some(x) { m.enhance = x }
+    } }
+    set_sound(mut clip, cmd)
+}
+
+priv fn set_sound(mut clip: nz.model.Clip, cmd: EditCmd) {
+    let .UpdateClip {
+        volume, fade_in_us, fade_out_us, clean_voice, dereverb, normalize, leveler, voice_effect, equalizer, room, duck_db,
+        mono, ..
+    } = cmd else { return }
+    let half = clip.duration_us / 2
+    let _ = clip.edit_media { mut m => {
+        if volume is .Some(x) { m.volume = x.clamp(0.0, 4.0) }
+        if fade_in_us is .Some(x) { m.fade_in_us = std.num.min(std.num.max(x, 0), half) }
+        if fade_out_us is .Some(x) { m.fade_out_us = std.num.min(std.num.max(x, 0), half) }
+        if clean_voice is .Some(x) { m.clean_voice = x }
+        if dereverb is .Some(x) { m.dereverb = x.clamp(0.0, 1.0) }
+        if normalize is .Some(x) { m.normalize = x }
+        if leveler is .Some(x) { m.leveler = x.clamp(0.0, 1.0) }
+        if voice_effect is .Some(x) { m.voice_effect = x.bounded() }
+        if equalizer is .Some(x) { m.equalizer = x.bounded() }
+        if room is .Some(x) { m.room = x.bounded() }
+        if duck_db is .Some(x) { m.duck_db = x.clamp(0.0, MAX_DUCK_DB) }
+        if mono is .Some(x) { m.mono = x }
+    } }
+}
+
+priv fn set_speed(mut clip: nz.model.Clip, cmd: EditCmd, ramp: Option<NewRamp>, limit: Option<i64>, min: i64) fails { nz.model.Error } {
+    let .UpdateClip { speed, keep_pitch, reverse, .. } = cmd else { return }
+    let .Media(m) = clip.content else { return }
+    let was = m.speed
+    let pitched = keep_pitch ?? (m.keep_pitch || (speed is .Some(_) && was == 1.0))
+    let backwards = reverse ?? m.reverse
+    let points = m.ramp.clone()
+    let new_speed: Option<f32> = .None
+    if speed is .Some(x) {
+        let bounded = x.clamp(nz.model.retime.MIN_SPEED, nz.model.retime.MAX_SPEED)
+        new_speed = .Some(bounded)
+        if !points.is_empty() {
+            let (scaled, mean) = nz.model.retime.scaled_ramp(points, bounded / was)
+            points = scaled
+            new_speed = .Some(mean)
+        }
+    } else if ramp is .Some(new) {
+        points = new.points.clone()
+        new_speed = .Some(new.mean ?? was)
+    }
+    let source = m.source_in_us
+    if new_speed is .Some(x) {
+        let ratio = was.to_f64() / x.to_f64()
+        clip.duration_us = std.num.max((clip.duration_us.to_f64() * ratio).floor().to_i64(), min)
+        for k in mut clip.keyframes { k.t_us = (k.t_us.to_f64() * ratio).round().to_i64() }
+        if limit is .Some(length) {
+            let span = (clip.duration_us.to_f64() * x.to_f64()).round().to_i64()
+            if span > length { fail bad("This clip is too short for that speed") }
+            source = std.num.min(source, length - span)
+        }
+    }
+    let _ = clip.edit_media { mut n => {
+        n.keep_pitch = pitched
+        n.reverse = backwards
+        n.ramp = points.clone()
+        n.speed = new_speed ?? was
+        n.source_in_us = source
+    } }
+}

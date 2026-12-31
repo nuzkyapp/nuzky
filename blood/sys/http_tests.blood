@@ -1,0 +1,328 @@
+namespace nz.sys
+
+test "a request goes out as it is written, without what libcurl adds by itself" {
+    provide { TestHost } {
+        let s = Server.new()
+        defer Server.close(move s)
+        let options = HttpOptions { user_agent: "Nuzky/1", ..plain() }
+        let got = answer(options, Request { url: s.url("echo?a=b%20c#part"), headers: [("X-Empty", ""), ("X-One", "příliš")] })
+        assert_same("get", text(got), "GET /echo?a=b%20c\nHost: 127.0.0.1:${s.port}\nAccept: */*\nAccept-Encoding: gzip\nX-Empty: \nX-One: příliš\nUser-Agent: Nuzky/1\n\n")
+        assert_same("url", got.head.url, s.url("echo?a=b%20c"))
+        let post = Request { method: .Post, url: s.url("echo"), headers: [("Accept", "text/event-stream"), ("User-Agent", "mine")], body: std.bytes.of_str("{\"a\":1}") }
+        assert_same("post", text(answer(options, post)), "POST /echo\nHost: 127.0.0.1:${s.port}\nAccept-Encoding: gzip\nAccept: text/event-stream\nUser-Agent: mine\nContent-Length: 7\n\n{\"a\":1}")
+        let empty = text(answer(plain(), Request { method: .Put, url: s.url("echo") }))
+        check(empty.starts_with("PUT /echo\n") && empty.contains("\nContent-Length: 0\n"), empty)
+        let own = text(answer(plain(), Request { method: Method.from_name("PROPFIND"), url: s.url("echo") }))
+        check(own.starts_with("PROPFIND /echo\n") && !own.contains("Content-Length"), own)
+        assert_same("head", answer(plain(), Request { method: .Head, url: s.url("big") }), Answer { head: Head { status: 200, headers: [("content-length", "3145728")], url: s.url("big") }, body: [] })
+    }
+}
+
+test "a form is encoded as ureq encodes it" {
+    let form = Request.form("https://a.example/t", [("redirect uri", "http://127.0.0.1:1/x?y=z"), ("scope", "a+b ~*()!'č"), ("empty", "")])
+    assert_same("form", std.text.from_utf8_lossy(form.body.view_of()), "redirect+uri=http%3A%2F%2F127.0.0.1%3A1%2Fx%3Fy%3Dz&scope=a%2Bb+~*()!%27%C4%8D&empty=")
+}
+
+test "the head of an answer says what the server did" {
+    provide { TestHost } {
+        let s = Server.new()
+        defer Server.close(move s)
+        let head = answer(plain(), Request { url: s.url("echo") }).head
+        assert_same("first", head.header("x-kind"), .Some("Echo"))
+        assert_same("not ASCII", head.header("x-odd"), .Some(""))
+        assert_same("none", head.header("x-none"), .None)
+        assert_same("404", answer(plain(), Request { url: s.url("status/404") }).head.status, 404)
+        let after = answer(plain(), Request { url: s.url("continue") })
+        assert_same("100", (after.head.status, after.head.header("x-early"), text(after)), (200, .None, "after"))
+        let unpacked = answer(plain(), Request { url: s.url("gzip") })
+        assert_same("unpacked", text(unpacked), "unpacked ".repeat(1000))
+        assert_same("packed no more", unpacked.head.headers, [("x-kept", "yes")])
+        assert_same("nonsense", said(error_of(plain(), Request { url: s.url("nonsense") })).starts_with("protocol: "), true)
+    }
+}
+
+test "a body comes as it is sent" {
+    provide { TestHost } {
+        let s = Server.new()
+        defer Server.close(move s)
+        let r = Http.start(plain(), Request { url: s.url("stream") })?
+        defer Http.close(move r)
+        while !Http.wait(mut r, 1000)? { }
+        let (body, pieces, waits) = (std.bytes.Bytes.new(), 0u64, 0u64)
+        loop {
+            match Http.read(mut r, mut body, 20)? {
+                .None => waits = waits + 1,
+                .Some(0) => break,
+                .Some(n) => pieces = pieces + 1,
+            }
+        }
+        assert_same("body", body.to_str()?, "piece 0piece 1piece 2piece 3")
+        check(pieces == 4 && waits > 8, "$pieces pieces, $waits waits")
+        assert_same("no trailer", Http.head(r).header("x-trailer"), .None)
+        assert_same("still the end", Http.read(mut r, mut body, 20)?, .Some(0))
+    }
+}
+
+test "a silent server never holds up a stop" {
+    provide { TestHost } {
+        let s = Server.new()
+        defer Server.close(move s)
+        let began = std.sys.Clock.now()
+        let r = open_unless(plain(), Request { url: s.url("silent") }, { => std.sys.Clock.now() - began > 300_000_000 })?
+        check(!closed(move r), "it answered")
+        let half = open(plain(), Request { url: s.url("half") })?
+        defer Http.close(move half)
+        let again = std.sys.Clock.now()
+        assert_same("half", read_unless(mut half, LIMIT, { => std.sys.Clock.now() - again > 300_000_000 })?, .None)
+        let ms = (std.sys.Clock.now() - began) / 1_000_000
+        check(ms < 1500, "$ms ms")
+    }
+}
+
+priv fn closed(move r: Option<Response>) -> bool needs { Http } {
+    let .Some(open) = move r else { return false }
+    Http.close(move open)
+    true
+}
+
+test "every limit ends a request with its name" {
+    provide { TestHost } {
+        let s = Server.new()
+        defer Server.close(move s)
+        for (path, options, phase) in [
+            ("silent", HttpOptions { total_ms: 200, ..plain() }, "global"),
+            ("silent", HttpOptions { head_ms: 200, ..plain() }, "receive response"),
+            ("half", HttpOptions { body_ms: 200, ..plain() }, "receive body"),
+            ("stream", HttpOptions { total_ms: 250, ..plain() }, "global"),
+            ("again?left=9", HttpOptions { total_ms: 1, max_redirects: 10, ..plain() }, "global"),
+        ] {
+            let e = error_of(options, Request { url: s.url(path) })
+            assert_same(path, said(e), "timeout: $phase")
+        }
+        for size in [7u64, 5 << 20] {
+            let post = Request { method: .Post, url: s.url("silent"), body: Vec.filled<u8>(size, 0x61) }
+            assert_same("after a body of $size", said(error_of(HttpOptions { head_ms: 200, ..plain() }, post)), "timeout: receive response")
+        }
+        let late = answer(HttpOptions { connect_ms: 300, head_ms: 3000, body_ms: 300, ..plain() }, Request { url: s.url("late") })
+        assert_same("a limit counts only its own part", text(late), "late")
+    }
+}
+
+test "redirects are followed as ureq follows them" {
+    provide { TestHost } {
+        let s = Server.new()
+        defer Server.close(move s)
+        let options = HttpOptions { max_redirects: 3, ..plain() }
+        assert_same("not asked to", answer(plain(), Request { url: s.redirect("/echo", 302) }).head.status, 302)
+        let secret = [("Authorization", "Bearer x"), ("Cookie", "a=b"), ("X-Kept", "yes")]
+        let post = Request { method: .Post, url: s.redirect("/echo", 302), headers: secret.to_vec(), body: std.bytes.of_str("form") }
+        let got = answer(options, post)
+        assert_same("post", text(got), "GET /echo\nHost: 127.0.0.1:${s.port}\nAccept: */*\nAccept-Encoding: gzip\nX-Kept: yes\n\n")
+        assert_same("from", got.head.url, s.url("echo"))
+        assert_same("relative", answer(options, Request { url: s.url("again/x/y?left=1") }).head.url, s.url("again/echo"))
+        assert_same("three", answer(options, Request { url: s.url("again/x?left=2") }).head.status, 200)
+        assert_same("four", error_of(options, Request { url: s.url("again/x?left=3") }), .Some(.TooManyRedirects))
+        for method in [Method.Post, Method.Delete] {
+            assert_same("307", error_of(options, Request { method: method.clone(), url: s.redirect("/echo", 307) }), .Some(.RedirectFailed))
+        }
+        assert_same("308", answer(options, Request { url: s.redirect("/echo", 308) }).head.status, 200)
+        assert_same("304", answer(options, Request { url: s.redirect("/echo", 304) }).head.status, 304)
+        assert_same("nowhere", said(error_of(options, Request { url: s.url("bare") })), "protocol: missing a location header")
+        assert_same("elsewhere", said(error_of(options, Request { url: s.redirect("file:///etc/passwd", 302) })), "bad uri: unknown scheme: file")
+        assert_same("https", said(error_of(HttpOptions { max_redirects: 3 }, Request { url: s.url("echo") })), "configured for https only: ${s.url("echo")}")
+    }
+}
+
+test "a body longer than asked for or cut short is a failure" {
+    provide { TestHost } {
+        let s = Server.new()
+        defer Server.close(move s)
+        assert_same("whole", answer(plain(), Request { url: s.url("big") }).body.len(), 3 << 20)
+        assert_same("limit", (try send(plain(), Request { url: s.url("big") }, 1 << 20)).err(), .Some(.TooLarge { limit: 1 << 20 }))
+        let r = open(plain(), Request { url: s.url("broken") })?
+        defer Http.close(move r)
+        let body = std.bytes.Bytes.new()
+        assert_same("what came", Http.read(mut r, mut body, 5000)?, .Some(4))
+        let e = (try Http.read(mut r, mut body, 5000)).err()
+        assert_same("broken", (said(e), e is .Some(broken) && broken.offline()), ("io: Peer disconnected", true))
+    }
+}
+
+test "what cannot be reached or is no address says so" {
+    provide { TestHost } {
+        let s = Server.new()
+        let port = s.port
+        Server.close(move s)
+        let e = error_of(plain(), Request { url: "http://127.0.0.1:$port/" })
+        assert_same("refused", (said(e), e is .Some(refused) && refused.offline()), ("io: Connection refused (os error 61)", true))
+        for (url, want) in [
+            ("", "bad uri:  is not a full address"),
+            ("/path", "bad uri: /path is not a full address"),
+            ("ftp://a.example/", "bad uri: unknown scheme: ftp"),
+            ("http://a b/", "http: invalid uri character"),
+            ("http://127.0.0.1/\r\nX: y", "http: invalid uri character"),
+        ] {
+            assert_same(url, said(error_of(plain(), Request { url: url.clone() })), want)
+        }
+        let url = "http://127.0.0.1:$port/"
+        for request in [
+            Request { url: url.clone(), headers: [("X-A", "b\r\nX-C: d")] },
+            Request { url: url.clone(), headers: [("X-A: b\r\nX-C", "d")] },
+            Request { url: url.clone(), method: .Other { name: "GET / HTTP/1.1\r\nX:" } },
+            Request { url: url.clone(), method: .Other { name: "CONNECT" } },
+        ] {
+            check(said(error_of(plain(), request)).starts_with("http: "), "$request")
+        }
+    }
+}
+
+test "a certificate nobody vouches for is refused" {
+    provide { TestHost } {
+        let s = Server.new(["tls"])
+        defer Server.close(move s)
+        let e = error_of(HttpOptions { }, Request { url: "https://127.0.0.1:${s.port}/echo" })
+        check(e is .Some(.Tls { .. }), said(e))
+    }
+}
+
+test "a pin says where a host is" {
+    provide { TestHost } {
+        let s = Server.new()
+        defer Server.close(move s)
+        let options = HttpOptions { pins: ["pinned.example:${s.port}:127.0.0.1"], ..plain() }
+        let got = text(answer(options, Request { url: "http://pinned.example:${s.port}/echo" }))
+        check(got.contains("Host: pinned.example:${s.port}\n"), got)
+    }
+}
+
+test "only hosts on the public internet are connected to" {
+    provide { TestHost } {
+        let s = Server.new()
+        defer Server.close(move s)
+        let other = Server.new()
+        defer Server.close(move other)
+        let options = HttpOptions { public_only: true, max_redirects: 5, ..plain() }
+        for host in ["localhost", "127.0.0.1", "0x7f.1", "2130706433", "[::1]", "[::ffff:127.0.0.1]"] {
+            for scheme in ["http", "https"] {
+                let e = error_of(options, Request { url: "$scheme://$host:${s.port}/echo" })
+                check(e is .Some(.Blocked { .. }), "$scheme://$host ${said(e)}")
+            }
+        }
+        assert_same("plain", said(error_of(options, Request { url: "http://1.1.1.1/" })), "configured for https only: http://1.1.1.1/")
+        assert_same("nobody came", s.seen(), "[]")
+        let tested = HttpOptions { allowed: "127.0.0.1:${s.port}", ..options.clone() }
+        assert_same("allowed", answer(tested, Request { url: s.url("echo") }).head.status, 200)
+        let away = Request { url: s.url("to?status=302&url=${other.url("echo")}") }
+        assert_same("redirected", said(error_of(tested, away)), "other: 127.0.0.1 is not on the public internet")
+        assert_same("nobody was sent there", other.seen(), "[]")
+    }
+}
+
+test "only public internet addresses pass" {
+    for allowed in ["8.8.8.8", "1.1.1.1", "2606:4700::1111", "64:ff9b::808:808", "2002:808:808::", "100.128.0.1", "198.20.0.1"] {
+        check(public(std.sys.IpAddr.parse(allowed)?), allowed)
+    }
+    for blocked in [
+        "0.0.0.0",
+        "0.1.2.3",
+        "127.0.0.1",
+        "10.0.0.1",
+        "172.16.0.1",
+        "192.168.1.1",
+        "169.254.169.254",
+        "255.255.255.255",
+        "192.0.2.1",
+        "198.51.100.1",
+        "203.0.113.1",
+        "224.0.0.1",
+        "240.0.0.1",
+        "100.64.0.1",
+        "100.127.255.255",
+        "192.0.0.8",
+        "198.18.0.1",
+        "198.19.255.255",
+        "::",
+        "::1",
+        "::ffff:127.0.0.1",
+        "::ffff:10.0.0.1",
+        "64:ff9b::a00:1",
+        "64:ff9b::7f00:1",
+        "2002:7f00:1::",
+        "2002:a9fe:a9fe::",
+        "fe80::1",
+        "fc00::1",
+        "fd12:3456::1",
+        "ff02::1",
+        "2001:db8::1",
+        "2001:0:4136:e378::1",
+    ] {
+        check(!public(std.sys.IpAddr.parse(blocked)?), blocked)
+    }
+}
+
+layer Vars.Of(vars: Vec<(str, str)>): Vars {
+    fn var(name: str) -> Option<str> {
+        for (key, value) in vars { if key == name { return .Some(value.clone()) } }
+        .None
+    }
+    fn all() -> Vec<std.sys.EnvEntryBytes> { [] }
+}
+
+test "a proxy of the environment is used unless the caller or NO_PROXY says otherwise" {
+    provide { std.sys.SystemProcess, std.sys.Clock.Live, Sys } {
+        let s = Server.new()
+        defer Server.close(move s)
+        let proxy = "127.0.0.1:${s.port}"
+        provide { Vars.Of([("HTTP_PROXY", proxy.clone()), ("no_proxy", "127.0.0.1, .spared.example")]), Http.Live } {
+            let got = text(answer(plain(), Request { url: "http://away.example/x" }))
+            check(got.starts_with("GET http://away.example/x\n"), got)
+            check(text(answer(plain(), Request { url: s.url("echo") })).starts_with("GET /echo\n"), "spared")
+            let options = HttpOptions { proxy: false, pins: ["away.example:${s.port}:127.0.0.1"], ..plain() }
+            let direct = text(answer(options, Request { url: "http://away.example:${s.port}/echo" }))
+            check(direct.starts_with("GET /echo\n"), direct)
+        }
+    }
+}
+
+test "the environment names a proxy as ureq reads it" {
+    assert_same("order", picked("a.example", [("HTTP_PROXY", "http://h:1"), ("https_proxy", "http://s:2"), ("ALL_PROXY", "")]), "http://s:2")
+    assert_same("no scheme", picked("a.example", [("all_proxy", "p:3")]), "http://p:3")
+    assert_same("socks", picked("a.example", [("all_proxy", "socks://p:3")]), "socks5://p:3")
+    assert_same("unusable", picked("a.example", [("ALL_PROXY", "ftp://p"), ("HTTP_PROXY", "p q")]), "")
+    for (list, host, spared) in [
+        ("*", "a.example", true),
+        ("a.example", "A.Example", true),
+        ("a.example", "b.a.example", false),
+        (".example", "a.example", true),
+        ("*.example", "a.example", true),
+        ("*.example", "example", false),
+        ("10.*,192.168.", "192.168.1.1", true),
+        ("10.*,192.168.", "11.0.0.1", false),
+    ] {
+        assert_same("$list for $host", picked(host, [("NO_PROXY", list.clone()), ("ALL_PROXY", "p:3")]).is_empty(), spared)
+    }
+}
+
+priv fn picked(host: str, vars: Vec<(str, str)>) -> str { proxy_for(host, { name => value_in(vars, name) }) }
+
+priv fn value_in(vars: Vec<(str, str)>, name: str) -> Option<str> {
+    for (key, value) in vars { if key == name { return .Some(value.clone()) } }
+    .None
+}
+
+test "threads make requests of their own" {
+    provide { TestHost, std.sys.Threads.Live } {
+        let s = Server.new()
+        defer Server.close(move s)
+        let url = s.url("stream")
+        let threads: Vec<std.sys.Thread<str>> = Vec.new_linear<std.sys.Thread<str>>()
+        for _ in 0..4 {
+            match move std.sys.Thread.spawn(url.clone(), .{}, { move url => text(send(plain(), Request { url }, LIMIT) ?? Answer { head: Head { status: 0, headers: [], url: "" }, body: [] }) }) {
+                .Ok(t) => threads.push_linear(move t),
+                .Err(_) => assert false,
+            }
+        }
+        assert threads.len() == 4
+        Vec.drain_with(move threads) { move t => assert_same("body", std.sys.Thread.join(move t), "piece 0piece 1piece 2piece 3") }
+    }
+}

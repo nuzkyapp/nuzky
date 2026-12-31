@@ -1,0 +1,118 @@
+/// The creator's style, as the app shows and changes it, and the jobs that learn it from videos, timelines and templates.
+namespace nz.shell
+
+fn style() -> nz.mcp.style.Store needs { nz.sys.Vars, nz.sys.Machine } { nz.mcp.style.Store.usual() }
+
+/// Brings a style an older Nuzky wrote into today's form, the creator's own rules with the agent and model chosen in the AI panel.
+fn App.rewrite_style(a: App, agent: nz.agent.AgentId, model: Option<str>) -> nz.app.style_form.End needs { Working } fails { nz.model.Error } {
+    nz.app.agent_panel.validate_model_effort(model, .None)?
+    let who = a.asked(agent, model)
+    let ended = try nz.app.style_form.rewrite(a.state, who)
+    if move who is .Some(ai) { nz.agent.Asked.release(move ai) }
+    ended?
+}
+
+/// Turning learning from edits off also drops what an edit of an AI's cut would have taught 10 s later.
+fn set_style_settings(settings: nz.mcp.style.StyleSettings) -> nz.mcp.style.StyleSettings needs { nz.mcp.style.Keeping } fails { nz.model.Error } {
+    style().save_settings(settings)?
+    style().settings()
+}
+
+/// CapCut's drafts, newest first: in the folder CapCut keeps them in on this computer, or in `folder`, which may also be one
+/// draft's own folder. The paths are as a project opened from them names them.
+fn capcut_drafts(folder: Option<str>) -> Vec<nz.app.api.CapCutDraft> needs { Working } {
+    let home = nz.sys.Machine.home()
+    let dir = if folder is .Some(given) { given.clone() } else if home is .Some(h) { nz.interchange.capcut.folder_in(nz.session.files.join(h, "Movies")) } else { return [] }
+    [nz.app.api.CapCutDraft { path: nz.sys.Machine.real_path(d.path) ?? d.path.clone(), name: d.name.clone(), modified_ms: d.modified_ms, duration_us: d.duration_us } for d in nz.interchange.capcut.drafts(dir)]
+}
+
+priv const MOST_COVER_BYTES: u64 = 16_777_216
+priv const COVER_HEIGHT: f32 = 360.0
+
+/// The picture CapCut keeps of the draft in the folder `path`, or none.
+fn App.draft_cover(a: App, path: str) -> Option<nz.app.api.Picture> needs { Working } fails { nz.model.Error } {
+    let cover = nz.session.files.join(path, "draft_cover.jpg")
+    let there: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(cover))
+    let fits = if there is .Some(s) { s.kind is .File && s.len <= MOST_COVER_BYTES } else { false }
+    if !fits { return .None }
+    let asset = nz.engine.media.probe(cover, nz.model.edit.Ids.new_id()) catch { why => fail why.to_model() }
+    let found = nz.app.thumbs.frame(a.cache, asset, COVER_HEIGHT, std.u32.MAX) catch { why => fail why.to_model() }
+    if move found is .Some((rgba, width, height)) { .Some(.{ width, height, rgba }) } else { .None }
+}
+
+/// Makes what the timeline learning job `job_id` learned the style, only over the version it was shown over.
+fn App.use_learned(a: App, job_id: str) -> nz.mcp.style.StyleView needs { Working } fails { nz.model.Error } {
+    let kept = a.notes({ mut n => n.lessons.clone() })
+    let .Some((id, lessons)) = kept else { fail failed(NOT_LEARNED) }
+    if id != job_id { fail failed(NOT_LEARNED) }
+    nz.app.style.use_learned(lessons.kept, lessons.version)?
+}
+
+priv const NOT_LEARNED: str = "NOT_LEARNED: learn again first"
+
+/// What the template job `job_id` measured, once it is done.
+fn App.measured(a: App, job_id: str) -> Option<nz.analysis.style.Template> { a.notes({ mut n => if n.template is .Some(t) && t.0 == job_id { .Some(t.1.clone()) } else { .None } }) }
+
+fn App.need_measured(a: App, job_id: str) -> nz.analysis.style.Template fails { nz.model.Error } { a.measured(job_id) ?? fail failed("NOT_MEASURED: measure the video again") }
+
+priv const HEARING: str = "Speech is already being recognised. Try again when it is done."
+priv const STARTING_STYLE: str = "Starting to learn"
+
+priv fn App.start_learning(a: App, name: str, label: str, move work: Work, id: str) -> str needs { Working } fails { nz.model.Error } {
+    a.start_job(name, .{ id: id.clone(), kind: "style", label: label.clone(), work: move work }, HEARING, STARTING_STYLE)?
+}
+
+/// Learns from 1 to 3 pairs the way `nuzky style learn` does, so the same files teach the same. A pair that does not match is
+/// skipped and says why; the style changes only when the creator accepts what was learned.
+fn App.start_learning_pairs(a: App, move pairs: Vec<nz.app.style.StylePair>) -> str needs { Working } fails { nz.model.Error } {
+    if pairs.is_empty() || pairs.len() > 3 { fail failed("Choose 1 to 3 recordings, each with the video you cut from it.") }
+    let id = new_job("style")
+    a.start_learning("style", "Learning your style", .Pairs { id: id.clone(), pairs }, id)?
+}
+
+fn App.learn_pairs(a: App, id: str, pairs: Vec<nz.app.style.StylePair>, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) needs { Working } fails { nz.model.Error } {
+    nz.app.style.learn_pairs(a.state, id, pairs, nz.mcp.style.Hearing.usual(), a.cache, stop, { at, phase => progress.at(at, phase) }, { result => a.events.emit(.StylePair { result: result.clone() }) })?
+}
+
+/// Learns from timelines the creator cut in another editor and ends with EDIT.md as it would be. Nothing of the style changes, not
+/// even what was learned before, until the creator uses it (`StyleUseLearned`).
+fn App.start_learning_timelines(a: App, move paths: Vec<str>) -> str needs { Working } fails { nz.model.Error } {
+    if paths.is_empty() { fail failed("Choose a project to learn from.") }
+    let id = new_job("style")
+    a.start_learning("style", "Learning your style", .Timelines { id: id.clone(), paths }, id)?
+}
+
+fn App.learn_timelines(a: App, id: str, paths: Vec<str>, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) -> str needs { Working } fails { nz.model.Error } {
+    let lessons = nz.app.style.learn_timelines(id, paths, a.cache, stop, { at, phase => progress.at(at, phase) }, { result => a.events.emit(.StyleTimeline { result: result.clone() }) })?
+    let preview = lessons.preview.clone()
+    a.notes({ mut n => { n.lessons = .Some((id.clone(), lessons.clone())) } })
+    preview
+}
+
+/// Measures a finished video as a template: a file on this computer, or a YouTube link downloaded into the cache and deleted once
+/// measured. Nothing of the style or the project changes until the creator uses what it measured.
+fn App.start_measuring(a: App, move path: Option<str>, move link: Option<str>) -> str needs { Working } fails { nz.model.Error } {
+    if (path is .Some(_)) == (link is .Some(_)) { fail failed(NO_VIDEO_GIVEN) }
+    let id = new_job("style")
+    let label = if path is .Some(file) { "Measuring ${name_of(file)}" } else { "Measuring the linked video" }
+    a.start_learning("template", label, .Template { id: id.clone(), path, link }, id)?
+}
+
+priv const NO_VIDEO_GIVEN: str = "Choose a finished video or paste a link."
+priv const FROM_YOUTUBE: str = "Downloading from YouTube"
+
+fn App.measure_template(a: App, id: str, path: Option<str>, link: Option<str>, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) needs { Working } fails { nz.model.Error } {
+    let hearing = nz.mcp.style.Hearing.usual()
+    nz.app.style.template_model(hearing, stop, { at, phase => progress.at(at, phase) })?
+    let (file, name, start): (str, Option<str>, f32) = if path is .Some(given) { (given.clone(), .None, 0.05) } else {
+        progress.at(0.05, .Some(FROM_YOUTUBE))
+        let (fetched, title) = nz.mcp.style.fetch_link(link ?? fail failed(NO_VIDEO_GIVEN), a.cache, stop, { part => progress.at(0.05 + part * 0.25, .Some(FROM_YOUTUBE)) })?
+        (fetched, .Some(title), 0.3)
+    }
+    let measured = try nz.app.style.measure_template(a.state, file, name, start, hearing, a.cache, stop, { at, phase => progress.at(at, phase) })
+    if name is .Some(_) { std.sys.Fs.remove(file) ?? () }
+    let template = measured?
+    nz.app.jobs.check_cancelled(stop)?
+    progress.at(1.0, .Some("Done"))
+    a.notes({ mut n => { n.template = .Some((id.clone(), template.clone())) } })
+}

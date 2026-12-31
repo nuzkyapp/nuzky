@@ -1,0 +1,248 @@
+/// Speech read aloud as part of a project: its file, its transcript and the edits that place it.
+namespace nz.mcp.read_aloud
+
+/// What keeping speech takes.
+pub bundle Keeping = { nz.vision.Host, nz.model.edit.Ids }
+
+/// Keeps what was `made` from the text `asked` as a file of the project's own beside the recorded voiceovers, and stores when its words are
+/// said, so captions and the transcript have them without recognising anything.
+pub fn keep(made: Made, asked: str, voice: nz.vision.speak.Voice, transcripts: nz.session.transcripts.TranscriptStore) -> nz.model.Asset
+    needs { Keeping } fails { nz.model.Error } {
+    let text = check_text(asked, voice)?
+    let folder = nz.mcp.join(nz.session.store.data_dir(), "recordings")
+    std.sys.Fs.make_dir_all(folder) catch { e => fail nz.mcp.io(e).context("Creating $folder") }
+    let path = nz.mcp.join(folder, "voiceover-${nz.model.edit.Ids.new_id()}.wav")
+    let sound = std.sys.Fs.read(made.path) catch { e => fail nz.mcp.io(e).context("Writing $path. Free some disk space and try again") }
+    nz.engine.files.write(path, sound) catch { e => {
+        nz.mcp.discard(path)
+        fail nz.mcp.io(e).context("Writing $path. Free some disk space and try again")
+    } }
+    match try stored(made, path, text, voice, transcripts) {
+        .Ok(asset) => asset
+        .Err(why) => {
+            nz.mcp.discard(path)
+            fail why.clone()
+        }
+    }
+}
+
+priv fn stored(made: Made, path: str, text: str, voice: nz.vision.speak.Voice, transcripts: nz.session.transcripts.TranscriptStore) -> nz.model.Asset
+    needs { Keeping } fails { nz.model.Error } {
+    let asset = nz.engine.media.probe(path, nz.model.edit.Ids.new_id()) catch { why => fail why.to_model().context("Reading the speech") }
+    if !(asset.kind is .Audio) { fail nz.mcp.failed("Reading the speech: it is not a sound") }
+    asset.name = name(text)
+    asset.speech = .Some(nz.model.Speech { text: text.clone(), voice: voice.id.clone() })
+    transcripts.put(asset, record(made, asset, voice, transcripts)?)?
+    asset
+}
+
+/// The first words of the text, as a clip on the timeline shows them.
+priv fn name(text: str) -> str {
+    let name = ""
+    for word in nz.unicode.split_whitespace(text) {
+        let (had, long) = (std.text.char_count(name), std.text.char_count(word))
+        if had > 0 && had + long >= NAME_CHARS { return "$name…" }
+        if had > 0 { name.push(" ") }
+        let left = NAME_CHARS
+        for c in word.chars() {
+            if left == 0 { break }
+            name.push_char(c)
+            left -= 1
+        }
+    }
+    name
+}
+
+fn record(made: Made, asset: nz.model.Asset, voice: nz.vision.speak.Voice, transcripts: nz.session.transcripts.TranscriptStore) -> nz.session.transcripts.Record
+    needs { std.sys.Fs } fails { nz.model.Error } {
+    let words: Vec<nz.model.speech.Word> = []
+    for w in made.words {
+        words.push(nz.model.speech.Word {
+            start_us: std.num.min(w.start_us, asset.duration_us), end_us: std.num.min(w.end_us, asset.duration_us), text: w.text.clone(), probability: 1.0,
+        })
+    }
+    let (segments, from): (Vec<nz.session.transcripts.Segment>, u64) = ([], 0)
+    for i in 0..words.len() {
+        let text = words[i].text.clone()
+        if i + 1 < words.len() && !(text.ends_with(".") || text.ends_with("!") || text.ends_with("?") || text.ends_with("…")) { continue }
+        let said: Vec<str> = []
+        for k in from..i + 1 { said.push(words[k].text.clone()) }
+        segments.push(nz.session.transcripts.Segment { start_us: words[from].start_us, end_us: words[i].end_us, text: std.text.join(said, " ") })
+        from = i + 1
+    }
+    nz.session.transcripts.Record {
+        version: nz.session.transcripts.VERSION, fingerprint: transcripts.fingerprint(asset)?, duration_us: asset.duration_us, model: MADE,
+        language: voice.language.clone(), words, segments, alignment: .Some(MADE), heard: .None,
+    }
+}
+
+/// The file the clip plays.
+priv fn played(clip: nz.model.Clip) -> Option<str> { if clip.content is .Media(m) { .Some(m.asset_id.clone()) } else { .None } }
+
+/// What the clip `id` says, when it plays text read aloud.
+pub fn spoken(project: nz.model.Project, id: str) -> Option<nz.model.Speech> {
+    let clip = project.clip(id)?
+    let asset = project.asset(played(clip)?)?
+    asset.speech.clone()
+}
+
+/// The clip that plays `asset`.
+pub fn clip_of(project: nz.model.Project, asset: nz.model.Asset) -> Option<nz.model.Clip> {
+    for track in project.tracks { for clip in track.clips { if clip.content is .Media(m) && m.asset_id == asset.id { return .Some(clip.clone()) } } }
+    .None
+}
+
+/// A caption's start and its clip's id.
+priv struct Caption { start_us: i64, id: str }
+
+/// The edits that put `asset`, made by `keep`, on the timeline of `project`. With `captions`, and wherever the speech it replaces had
+/// them, its words become captions in the look the others have. `media` is the project with full paths.
+pub fn plan(
+    project: nz.model.Project, media: nz.model.Project, asset: nz.model.Asset, place: Place, captions: bool,
+    transcripts: nz.session.transcripts.TranscriptStore, cache: str, cancel: std.sync.Atomic<bool>,
+) -> Vec<nz.model.edit.EditCmd> needs { nz.mcp.Host } fails { nz.model.Error } {
+    let commands: Vec<nz.model.edit.EditCmd> = match place {
+        .At(start_us) => [
+            .AddAssets { assets: [asset.clone()] }, .AddClip { asset_id: asset.id.clone(), start_us: .Some(std.num.max(start_us, 0)), track_id: .None },
+        ]
+        .Instead(clip_id) => {
+            if spoken(project, clip_id) is .None { fail nz.mcp.failed("NOT_READ_ALOUD: The clip $clip_id is gone or was not read aloud from text.") }
+            [.ReplaceSpeech { clip_id: clip_id.clone(), asset: asset.clone() }]
+        }
+    }
+    let after = project.clone()
+    for command in commands { let _ = after.apply(command.clone())? }
+    let .Some(clip) = clip_of(after, asset) else { fail nz.mcp.failed("The speech has no clip") }
+    let old: Vec<Caption> = if place is .Instead(clip_id) { captions_of(project, clip_id) } else { [] }
+    if !captions && old.is_empty() { return commands }
+    // Captions past the end of the picture would make the video longer, all black.
+    let end = if picture_end(project) is .Some(last) { std.num.min(last, clip.end_us()) } else { clip.end_us() }
+    let span = nz.model.edit.TimeRange { start_us: clip.start_us, end_us: end }
+    let scope: Vec<nz.model.edit.TimeRange> = if captions { [span] } else { free_of_others(project, span, old) }
+    let after_media = after.clone()
+    for file in mut after_media.assets { if media.asset(file.id) is .Some(known) { file.path = known.path.clone() } }
+    let (said, shown) = said_by(after_media, clip.id, transcripts)
+    if scope.any({ r => said.words.any({ w => is_in(r, w.start_us) }) }) {
+        // Its captions that start outside of it, as after it was moved, make way for the new ones too.
+        let replaced = scope.clone()
+        for c in old { if !scope.any({ r => is_in(r, c.start_us) }) { replaced.push(nz.model.edit.TimeRange { start_us: c.start_us, end_us: c.start_us + 1 }) } }
+        replaced.sort_by_key({ r => r.start_us })
+        let args = nz.mcp.params.Captions { clip_ids: .Some([clip.id.clone()]), ..std.Default.default<nz.mcp.params.Captions>() }
+        let (edit, _) = nz.mcp.caption_plan.from_words(args, after, after_media, said, shown, .Some(replaced), cache)?
+        let _ = nz.mcp.caption_plan.keep_clear(mut edit, after_media, false, cancel)
+        commands.push(edit)
+    } else if !old.is_empty() {
+        commands.push(.DeleteClips { clip_ids: old.map({ c => c.id.clone() }) })
+    }
+    nz.session.jobs.check_cancel(cancel)?
+    commands
+}
+
+priv fn is_in(r: nz.model.edit.TimeRange, t: i64) -> bool { r.start_us <= t && t < r.end_us }
+
+/// Where the picture and its titles end, without the captions; none on a timeline of sound alone.
+priv fn picture_end(project: nz.model.Project) -> Option<i64> {
+    let last: Option<i64> = .None
+    for track in project.tracks {
+        if track.kind is .Audio || track.is_captions() { continue }
+        for clip in track.clips { last = .Some(std.num.max(last ?? clip.end_us(), clip.end_us())) }
+    }
+    last
+}
+
+/// The parts of `span` no caption is over but those in `own`.
+priv fn free_of_others(project: nz.model.Project, span: nz.model.edit.TimeRange, own: Vec<Caption>) -> Vec<nz.model.edit.TimeRange> {
+    let others: Vec<(i64, i64)> = []
+    for track in project.tracks {
+        if !track.is_speech_captions() { continue }
+        for c in track.clips { if !own.any({ o => o.id == c.id }) { others.push((c.start_us, c.end_us())) } }
+    }
+    others.sort_by_key({ o => o.0 })
+    let (free, from): (Vec<nz.model.edit.TimeRange>, i64) = ([], span.start_us)
+    for (start, end) in others {
+        if start > from { free.push(nz.model.edit.TimeRange { start_us: from, end_us: std.num.min(start, span.end_us) }) }
+        from = std.num.max(from, end)
+    }
+    free.push(nz.model.edit.TimeRange { start_us: from, end_us: span.end_us })
+    free.retain({ r => r.start_us < r.end_us })
+    free
+}
+
+/// The words the clip `id` says, muted or not, and how captions show them after what is said before it.
+priv fn said_by(media: nz.model.Project, id: str, transcripts: nz.session.transcripts.TranscriptStore)
+    -> (nz.mcp.transcript.Derived, Vec<nz.model.speech.TimelineWord>) needs { std.sys.Fs } {
+    let heard = media.clone()
+    if heard.find_clip(id) is .Some((t, c)) {
+        heard.tracks[t].muted = false
+        let _ = heard.tracks[t].clips[c].edit_media({ mut m => m.volume = 1.0 })
+    }
+    let said = nz.mcp.transcript.derive(heard, transcripts)
+    let shown = said.caption_words()
+    shown.retain({ word => word.clip_id == id })
+    said.words.retain({ word => word.clip_id == id })
+    (said, shown)
+}
+
+/// What agents and the command line hear of speech on the timeline: its clip, how long it is and when its words are said.
+pub fn answer(project: nz.model.Project, asset: nz.model.Asset, transcripts: nz.session.transcripts.TranscriptStore) -> nz.serde.Value
+    needs { std.sys.Fs } fails { nz.model.Error } {
+    let .Some(clip) = clip_of(project, asset) else { fail nz.mcp.failed("The speech has no clip") }
+    let words = if transcripts.get(asset)? is .Some(record) { record.words.len() } else { 0 }
+    let (track_id, captions, over): (Option<str>, u64, Vec<str>) = (.None, 0, [])
+    for track in project.tracks {
+        for c in track.clips {
+            if c.id == clip.id {
+                track_id = .Some(track.id.clone())
+                continue
+            }
+            if track.is_speech_captions() && clip.start_us <= c.start_us && c.start_us < clip.end_us() { captions += 1 }
+            if c.start_us < clip.end_us() && clip.start_us < c.end_us() && spoken(project, c.id) is .Some(_) { over.push(c.id.clone()) }
+        }
+    }
+    let past = if picture_end(project) is .Some(last) { std.num.max(clip.end_us() - last, 0) } else { 0 }
+    nz.mcp.json.object([
+        ("clip_id", nz.mcp.json.text(clip.id)), ("track_id", nz.mcp.json.or_null(track_id)), ("asset_id", nz.mcp.json.text(asset.id)),
+        ("start_us", nz.mcp.json.int(clip.start_us)), ("end_us", nz.mcp.json.int(clip.end_us())), ("words", nz.mcp.json.count(words)),
+        ("captions", nz.mcp.json.count(captions)), ("talks_over", nz.mcp.json.texts(over)), ("past_the_picture_us", nz.mcp.json.int(past)),
+    ])
+}
+
+/// Every voice, for a list to choose from.
+pub fn list() -> nz.serde.Value needs { Asking } {
+    let (all, models): (Vec<nz.serde.Value>, str) = ([], nz.analysis.models_dir())
+    for voice in voices() {
+        let (missing, bytes): (Vec<nz.vision.models.Model>, u64) = (nz.vision.models.missing(files(voice), models), 0)
+        for model in missing { bytes += model.size }
+        let terms = if voice.terms is .Some(t) {
+            nz.mcp.json.object([
+                ("name", nz.mcp.json.text(t.name)), ("url", nz.mcp.json.text(t.url)), ("duty", nz.mcp.json.text(t.duty)),
+                ("never_use_for", nz.mcp.json.texts(t.forbidden)), ("agreed", nz.mcp.json.flag(agreed(voice))),
+            ])
+        } else { nz.serde.Value.Null }
+        all.push(nz.mcp.json.object([
+            ("id", nz.mcp.json.text(voice.id)), ("name", nz.mcp.json.text(voice.name)), ("own", nz.mcp.json.flag(voice.is_own())),
+            ("language", nz.mcp.json.text(voice.language)), ("speaks", nz.mcp.json.text(voice.speaks)), ("sounds", nz.mcp.json.text(voice.sounds)),
+            ("natural", nz.mcp.json.flag(voice.natural())), ("memory_mb", nz.mcp.json.count(voice.memory_mb().to_u64())),
+            ("not_here", nz.mcp.json.or_null(unavailable(voice))), ("optional", nz.mcp.json.flag(voice.optional)),
+            ("caution", nz.mcp.json.or_null(voice.caution)), ("sample_text", nz.mcp.json.text(voice.sample_text())), ("terms", terms),
+            ("downloaded", nz.mcp.json.flag(missing.is_empty())), ("download_mb", nz.mcp.json.count(megabytes(bytes))),
+        ]))
+    }
+    .List(all)
+}
+
+/// Whether reading the clip `id` again changes captions too, those made from what it says.
+pub fn captioned(project: nz.model.Project, id: str) -> bool { !captions_of(project, id).is_empty() }
+
+/// The captions made from the reading aloud the clip `id` is of.
+priv fn captions_of(project: nz.model.Project, id: str) -> Vec<Caption> {
+    let all: Vec<Caption> = []
+    if spoken(project, id) is .None { return all }
+    let .Some(clip) = project.clip(id) else { return all }
+    let .Some(reading) = clip.reading_id() else { return all }
+    for track in project.tracks {
+        if !track.is_speech_captions() { continue }
+        for c in track.clips { if c.reading is .Some(own) && own == reading { all.push(Caption { start_us: c.start_us, id: c.id.clone() }) } }
+    }
+    all
+}

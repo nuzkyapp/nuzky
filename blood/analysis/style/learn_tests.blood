@@ -1,0 +1,176 @@
+namespace nz.analysis.style.learn
+
+/// Sentences of a recording and whether the cut keeps them.
+priv const SENTENCES: [(str, bool); 13] = [
+    ("So today I want to", false),
+    ("So today I want to show you my edit.", true),
+    ("First I record it all", false),
+    ("First I record it all in one take.", true),
+    ("Um", false),
+    ("Then I remove the", false),
+    ("Then I remove the slips \u{2013} and pauses.", true),
+    ("This is a side remark nobody needs.", false),
+    ("Um so captions go on top.", true),
+    ("Um", false),
+    ("That is all for today.", true),
+    ("Um", false),
+    ("Follow me and leave a comment.", false),
+]
+
+priv struct Video {
+    words: Vec<nz.model.speech.Word> = []
+    cut_words: Vec<nz.model.speech.Word> = []
+    alignment: nz.analysis.style.Alignment
+    picture: nz.analysis.style.Picture
+    places: Option<Vec<Option<nz.analysis.style.Place>>> = .None
+    corrections: Vec<nz.analysis.style.Correction> = []
+}
+
+/// Every other piece is zoomed in to 1.3 at its cut.
+priv fn scale(piece: u64) -> f32 { if piece % 2 == 1 { 1.3 } else { 1.1 } }
+
+priv fn framed(pieces: [nz.analysis.style.Piece], length_us: i64) -> nz.analysis.style.Picture {
+    let out = nz.analysis.style.Picture { caption_band: .Some(nz.analysis.style.Band { top: 0.6, bottom: 0.66 }) }
+    for i in 0..length_us / 500000 {
+        out.captions.push(nz.analysis.style.Caption { start_us: i * 500000, end_us: (i + 1) * 500000, words: 2 })
+    }
+    for i in 0..pieces.len {
+        for t in [pieces[i].start_us + 200000, pieces[i].end_us - 200000] {
+            out.framing.push(nz.analysis.style.Framing { time_us: t, scale: scale(i), x: 0.0, y: -0.03 })
+        }
+        if i == 0 { continue }
+        let at = pieces[i].start_us
+        out.zooms.push(nz.analysis.style.ZoomChange { start_us: at, end_us: at, from: scale(i - 1), to: scale(i), at_cut: true })
+    }
+    out
+}
+
+/// A recording of `sentences`, the cut of those it keeps, and what the cut shows.
+priv fn recorded(sentences: [(str, bool)]) -> Video {
+    let words: Vec<nz.model.speech.Word> = []
+    let cut_words: Vec<nz.model.speech.Word> = []
+    let pieces: Vec<nz.analysis.style.Piece> = []
+    let (t, c) = (500000i64, 0i64)
+    for (text, kept) in sentences {
+        let first = words.len()
+        for w in std.text.split(text, " ") {
+            words.push(nz.model.speech.Word { start_us: t, end_us: t + 300000, text: w.clone(), probability: 1.0 })
+            t += 350000
+        }
+        let (start, end) = (words[first].start_us - 50000, words[words.len() - 1].end_us + 50000)
+        if kept {
+            let offset_us = start - c
+            for i in first..words.len() {
+                let w = words[i].clone()
+                w.start_us -= offset_us
+                w.end_us -= offset_us
+                cut_words.push(w)
+            }
+            pieces.push(nz.analysis.style.Piece { start_us: c, end_us: c + end - start, offset_us })
+            c += end - start
+        }
+        t += 800000
+    }
+    let cut_pauses: Vec<nz.analysis.Range> = []
+    for i in 1..pieces.len() {
+        cut_pauses.push(nz.analysis.Range { start_us: pieces[i].start_us - 60000, end_us: pieces[i].start_us + 60000 })
+    }
+    let picture = framed(pieces, c)
+    let recording_pauses: Vec<nz.analysis.Range> = [
+        nz.analysis.Range { start_us: 0, end_us: 500000 }, nz.analysis.Range { start_us: 2000000, end_us: 2800000 },
+    ]
+    let alignment = nz.analysis.style.Alignment { pieces, matched: 1.0, cut_duration_us: c, cut_pauses, recording_pauses }
+    Video { words, cut_words, alignment, picture }
+}
+
+priv fn source(video: Video, recording: str, cut: str) -> nz.analysis.style.Source {
+    nz.analysis.style.Source {
+        recording: "$recording", cut: "$cut", language: "en", recording_us: 30000000, words: video.words,
+        cut_words: video.cut_words, alignment: video.alignment, picture: video.picture, places: video.places,
+        corrections: video.corrections,
+    }
+}
+
+test "sorts_what_the_creator_cut_and_shows_every_rule_on_its_moments" {
+    let video = recorded(SENTENCES)
+    let doc = nz.analysis.style.learned([source(video, "talk.mov", "reel.mp4")]).document()
+    for said in [
+        "### Restarted sentences\n\nWhen a sentence is said again, cut every earlier attempt",
+        "An attempt at a sentence that the creator then said again: 3 cut",
+        "The creator kept the latest attempt 3 of 3 times. Cut every earlier attempt",
+        "Of 7 sentences said only once, the creator kept 5 (71%).",
+        "cut \"First I record it all\", kept the retake \"First I record it all in one take.\"",
+        "| um | 4 | 3 (75%) |",
+        "### Filler sounds",
+        "- Dropped passages, 1 seen: cut \"This is a side remark nobody needs.\"",
+        "### Evidence: Closing calls to action\n\nAsking viewers to comment, follow or share near the end: the creator cut 1 of 1. Cut them unless the user asks for one.\n\n- 0:31.1 cut \"Follow me and leave a comment.\" (2.0 s)\n",
+        "| build_captions max_words | 2 |",
+        "Frame every clip of the recording at scale 1.10, x 0.000, y -0.030 unless zoomed.",
+        "4 cuts",
+    ] {
+        std.test.assert_msg(doc.contains(said), "$said\n\nis not in\n\n$doc")
+    }
+    // The evidence of every rule shows at least three moments, or one for what a video has once.
+    let sections = std.text.split(doc, "\n### Evidence: ")
+    for i in 1..sections.len() {
+        if sections[i].starts_with("What gets cut") { continue }
+        let section = std.text.split(sections[i], "\n## ")[0].clone()
+        let examples: u64 = 0
+        for line in std.text.lines_views(section) { if line.starts_with("- ") { examples += 1 } }
+        let once = section.starts_with("Closing calls to action") || section.starts_with("Talk before the start") ||
+            section.starts_with("Talk after the end")
+        std.test.assert_msg(examples >= (if once { 1u64 } else { MIN_EXAMPLES }), "too few examples in $section")
+    }
+}
+
+/// What videos ending on a call to action teach: `cut` of them cut it, `kept` kept it. The videos end on it instead of what
+/// `SENTENCES` ends on.
+priv fn calls_to_action(cut: u64, kept: u64) -> nz.analysis.style.Learned {
+    let videos: Vec<Video> = []
+    for i in 0..cut + kept {
+        let sentences = SENTENCES.to_vec()
+        sentences[sentences.len() - 1] = ("Follow me and leave a comment.", i >= cut)
+        videos.push(recorded(sentences))
+    }
+    let sources: Vec<nz.analysis.style.Source> = []
+    for i in 0..videos.len() { sources.push(source(videos[i], "talk$i.mov", "reel$i.mp4")) }
+    nz.analysis.style.learned(sources)
+}
+
+priv fn taught(cut: u64, kept: u64) -> nz.analysis.style.Rule needs { std.test.Asserts } {
+    let learned = calls_to_action(cut, kept)
+    for rule in learned.rules { if rule.title == "Closing calls to action" { return rule.clone() } }
+    std.test.fail_msg("cut $cut times and kept $kept times is no rule")
+    nz.analysis.style.Rule { title: "", summary: "", text: "" }
+}
+
+test "a_call_to_action_is_learned_from_one_video_and_the_creator_mostly_cutting_or_keeping_decides" {
+    let cut = taught(1, 0)
+    assert cut.text == "### Closing calls to action\n\nCut a closing call to comment, follow or share unless the user asks for one.\n\n"
+    assert (cut.evidence ?? "").contains("the creator cut 1 of 1.")
+    assert cut.summary == "Cut closing calls to action"
+
+    let kept = taught(0, 1)
+    assert kept.text.contains("Keep a closing call")
+    assert (kept.evidence ?? "").contains("the creator kept 1 of 1. Keep them unless the user asks to cut them.\n\n- 0:31.1 kept \"Follow me and leave a comment.\"")
+    assert kept.summary == "Keep closing calls to action"
+    assert kept.moments.len() == 1
+
+    // A minority of cuts never says to cut them.
+    let mostly_kept = taught(3, 9)
+    assert (mostly_kept.evidence ?? "").contains("the creator kept 9 of 12. Keep them")
+    assert !mostly_kept.text.contains("Cut a closing")
+    assert mostly_kept.moments.len() == 12
+
+    // Learning that flips the choice suggests a change; more of the same does not.
+    assert !nz.analysis.style.same_choices(cut.choices, kept.choices)
+    assert nz.analysis.style.same_choices(kept.choices, mostly_kept.choices)
+
+    // Kept as often as cut withdraws an accepted keep or cut: the guide's default applies.
+    let even = taught(1, 1)
+    assert even.text.contains("no clear preference")
+    assert (even.evidence ?? "").contains("the creator cut 1 and kept 1")
+    assert even.choices == [nz.analysis.style.Choice.text("Closing calls to action", "mixed")]
+    assert !nz.analysis.style.same_choices(cut.choices, even.choices)
+    assert !nz.analysis.style.same_choices(kept.choices, even.choices)
+}

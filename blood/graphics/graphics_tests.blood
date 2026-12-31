@@ -1,0 +1,366 @@
+namespace nz.graphics
+
+/// Pictures of a pattern for assets whose path starts with `/pattern/`; every other file is missing.
+priv layer Pattern: Pictures {
+    fn decode(asset: nz.model.Asset, _max_side: u32) -> Option<nz.gpu.Image> {
+        let (w, h) = (asset.width.to_u64(), asset.height.to_u64())
+        let data = Vec.from_fn<u8>(w * h * 4, { i =>
+            let (x, y) = (i / 4 % w, i / 4 / w)
+            match i % 4 { 0 => (x * 3).to_u8(), 1 => (y * 5).to_u8(), 2 => (x ^ y).to_u8(), _ => if x < 8 { 128u8 } else { 255u8 } }
+        })
+        .Some(nz.gpu.Image { width: asset.width, height: asset.height, data })
+    }
+    fn file_key(path: str) -> str { path.clone() }
+    fn is_file(path: str) -> bool { path.starts_with("/pattern/") }
+}
+
+/// A frame without other clips.
+priv layer Bare: Stage { fn boxes(_project: nz.model.Project, _ids: [str], _t_us: i64) -> Vec<[f32; 4]> { [] } }
+
+bundle Program = { nz.sys.Live, nz.text.Type, nz.foreign.Native, std.tasks.PoolTasks, Kept.Live, Pattern, Bare, Draws }
+
+bundle Edits = { Kept, Libraries, Pictures, std.tasks.Tasks, nz.model.edit.Ids, nz.model.edit.Drawing }
+
+priv fn json(text: str) -> nz.serde.Value fails { std.json.Bad } { nz.serde.parse(std.bytes.of_str(text))? }
+
+priv fn talk() -> nz.model.Asset {
+    nz.model.Asset {
+        id: "talk", name: "talk", path: "/tmp/talk.mp4", duration_us: 20_000_000, width: 1920, height: 1080, fps: 30.0, has_audio: true
+        ..std.Default.default<nz.model.Asset>()
+    }
+}
+
+/// A picture of the project; laying out reads only its size.
+priv fn picture_asset(id: str, size: (u32, u32)) -> nz.model.Asset {
+    nz.model.Asset { id: id.clone(), name: id.clone(), path: "/missing/$id.png", kind: .Image, duration_us: 0, width: size.0, height: size.1, fps: 0.0, has_audio: false, ..talk() }
+}
+
+priv fn project() -> nz.model.Project needs { Edits } fails { nz.model.Error } {
+    let p = nz.model.Project.new("graphics")
+    p.canvas.width = 1920
+    p.canvas.height = 1080
+    let _ = p.apply(.AddAssets { assets: [talk()] })?
+    let _ = p.apply(.AddClip { asset_id: "talk", start_us: .None, track_id: .None })?
+    p
+}
+
+priv const LOWER_THIRD: str = r#"{"name": "Lower third", "inputs": {"name": "name"}, "artboard": {"anchor": "bottomLeft"},
+    "root": {"type": "plate", "enter": {"preset": "wipe", "dur": 0.6}, "exit": {"preset": "fade", "dur": 0.4}, "children": [
+        {"type": "text", "id": "name", "role": "title", "text": "Dianne Glavaš", "y": [{"at": 2.0, "value": 0}, {"at": 3.0, "value": -40, "ease": "out"}]}]}}"#
+
+priv fn add_command(scene: nz.serde.Value, start_us: i64, duration_us: i64, cues: Option<Vec<nz.model.Cue>>) -> nz.model.edit.EditCmd {
+    .AddGraphic { start_us, duration_us: .Some(duration_us), scene: scene.clone(), values: .None, cues: cues.clone(), transform: .None }
+}
+
+priv fn add(mut p: nz.model.Project, scene: str, start_us: i64, duration_us: i64) -> str needs { Edits } fails { nz.model.Error, std.json.Bad } {
+    p.apply(add_command(json(scene)?, start_us, duration_us, .None))?.select[0].clone()
+}
+
+priv fn refusal(p: nz.model.Project, scene: str) -> str needs { Edits } fails { std.json.Bad } {
+    let trial = p.clone()
+    match try trial.apply(add_command(json(scene)?, 0, 3_000_000, .None)) { .Ok(_) => "", .Err(e) => e.message.clone() }
+}
+
+priv fn clip(p: nz.model.Project, id: str) -> nz.model.Clip fails { std.NotFound } {
+    for t in p.tracks { for c in t.clips { if c.id == id { return c.clone() } } }
+    fail std.NotFound {}
+}
+
+priv fn graphics(p: nz.model.Project) -> Vec<nz.model.Clip> {
+    let out: Vec<nz.model.Clip> = []
+    for t in p.tracks { for c in t.clips { if c.content is .Graphic(_) { out.push(c.clone()) } } }
+    out
+}
+
+/// The pixels of the graphic shown at `t_us`, whichever of its pieces holds it; empty when none can be drawn.
+priv fn shown(p: nz.model.Project, t_us: i64) -> Vec<u8> needs { Edits } {
+    for c in graphics(p) {
+        if !c.contains(t_us) { continue }
+        let drawn = picture(p, c, t_us, 0.5)
+        if move drawn is .Some(d) {
+            let data = d.with({ image => image.data.clone() })
+            Drawn.close(move d)
+            return data
+        }
+    }
+    []
+}
+
+priv fn scene_times(clip: nz.model.Clip) -> (i64, i64) { if clip.content is .Graphic(g) { (g.scene_us, g.offset_us) } else { (0, 0) } }
+
+priv fn trim(id: str, start_us: i64, duration_us: i64) -> nz.model.edit.EditCmd {
+    .TrimClip { clip_id: id.clone(), start_us, duration_us, source_in_us: .None }
+}
+
+priv fn cut(start_us: i64, end_us: i64) -> nz.model.edit.EditCmd {
+    .RippleDeleteRanges { ranges: [nz.model.edit.TimeRange { start_us, end_us }], keep_track_ids: .None }
+}
+
+priv fn told(p: nz.model.Project, id: str, part: str) -> bool needs { Edits } {
+    for issue in issues(p) { if issue.0 == id && issue.1.contains(part) { return true } }
+    false
+}
+
+test "a split graphic carries its motion on instead of starting again" {
+    provide { Program, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let p = project()?
+        let id = add(mut p, LOWER_THIRD, 1_000_000, 5_000_000)?
+        let times: Vec<i64> = [1_300_000, 1_500_000, 3_500_000, 5_800_000]
+        let before = [shown(p, t) for t in times]
+        let _ = p.apply(.SplitClip { clip_id: id, at_us: 1_300_000 })?
+        assert graphics(p).len() == 2 && !before[0].is_empty()
+        for i in 0..times.len() { assert shown(p, times[i]) == before[i] }
+    }
+}
+
+test "trimming the end keeps the exit and trimming a split edge shows less" {
+    provide { Program, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let p = project()?
+        let id = add(mut p, LOWER_THIRD, 1_000_000, 5_000_000)?
+        let fading = shown(p, 5_800_000)
+        let _ = p.apply(trim(id, 1_000_000, 4_000_000))?
+        assert scene_times(clip(p, id)?) == (4_000_000, 0)
+        assert shown(p, 4_800_000) == fading
+        let _ = p.apply(.SplitClip { clip_id: id, at_us: 3_000_000 })?
+        let second = graphics(p)[1].id.clone()
+        assert clip(p, second)?.start_us == 3_000_000
+        let there = shown(p, 4_000_000)
+        let _ = p.apply(trim(second, 3_500_000, 1_500_000))?
+        assert scene_times(clip(p, second)?) == (4_000_000, 2_500_000)
+        assert shown(p, 4_000_000) == there
+    }
+}
+
+test "a cut inside a graphic keeps one clip and moves its later times with the footage" {
+    provide { Program, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let p = project()?
+        let id = add(mut p, LOWER_THIRD, 1_000_000, 6_000_000)?
+        let rest = std.Default.default<nz.model.Transform>()
+        let keyframes: Vec<nz.model.Keyframe> = [
+            nz.model.Keyframe { t_us: 0, transform: rest.clone(), ease: std.Default.default<nz.model.Ease>() }
+            nz.model.Keyframe { t_us: 4_000_000, transform: nz.model.Transform { x: 0.1, ..rest }, ease: std.Default.default<nz.model.Ease>() }
+        ]
+        let _ = p.apply(.SetKeyframes { clip_id: id, keyframes })?
+        let moving = shown(p, 3_600_000)
+        let _ = p.apply(cut(1_500_000, 2_000_000))?
+        let pieces = graphics(p)
+        assert pieces.len() == 1
+        assert (pieces[0].start_us, pieces[0].duration_us) == (1_000_000, 5_500_000)
+        assert scene_times(pieces[0]).0 == 5_500_000 && pieces[0].keyframes[1].t_us == 3_500_000
+        assert shown(p, 3_100_000) == moving
+    }
+}
+
+test "a cue follows its word through a cut and says when the word is gone" {
+    provide { Program, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let p = project()?
+        let cue = nz.model.Cue { name: "said", time_us: .Some(4_000_000) }
+        let id = p.apply(add_command(json(LOWER_THIRD)?, 1_000_000, 6_000_000, .Some([cue])))?.select[0].clone()
+        assert nz.model.scene.cue_times(p, clip(p, id)?).values == [3.0]
+        let _ = p.apply(cut(1_500_000, 2_000_000))?
+        assert nz.model.scene.cue_times(p, clip(p, id)?).values == [2.5]
+        let _ = p.apply(cut(3_000_000, 4_000_000))?
+        assert nz.model.scene.cue_times(p, clip(p, id)?).values == [2.0]
+        assert told(p, id, "plays nowhere")
+    }
+}
+
+test "a scene this nuzky cannot draw is refused by an edit and kept in a project" {
+    provide { Program, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let p = project()?
+        let broken = LOWER_THIRD.replace("\"id\": \"name\"", "\"id\": \"name\", \"colour\": \"red\"")
+        let why = refusal(p, broken)?
+        assert why.starts_with("GRAPHIC_BROKEN: ") && why.contains("colour")
+        let id = add(mut p, LOWER_THIRD, 0, 3_000_000)?
+        let newer = LOWER_THIRD.replace("{\"name\": \"Lower third\"", "{\"api\": ${nz.model.scene.API + 1}, \"name\": \"Lower third\"")
+        for scene in [broken, newer] {
+            let saved = p.clone()
+            let new = json(scene)?
+            for t in mut saved.tracks { for c in mut t.clips { let _ = c.edit_graphic { mut g => { g.scene = new.clone() } } } }
+            assert shown(saved, 1_000_000).is_empty() && told(saved, id, "draws nothing: ")
+        }
+    }
+}
+
+test "an image refuses media it cannot show and goes with its picture" {
+    provide { Program, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let p = project()?
+        let _ = p.apply(.AddAssets { assets: [picture_asset("shot", (800, 600))] })?
+        let with = r#"{"artboard": {"anchor": "center"}, "root": {"type": "plate", "children": [{"type": "image", "assetId": "shot", "w": 400}]}}"#
+        let video = refusal(p, with.replace("shot", "talk"))?
+        assert video.starts_with("GRAPHIC_BROKEN: root.children[0]") && video.contains("addPictureInPicture") && video.contains("addOverlay")
+        assert refusal(p, with.replace("shot", "nope"))?.contains("names no media")
+        let blended = r#"{"artboard": {"anchor": "center"}, "root": {"type": "text", "text": "Hi", "blend": "multiply"}}"#
+        assert refusal(p, blended)?.contains("blend works on a box, ellipse or path")
+        let id = add(mut p, with, 0, 3_000_000)?
+        assert told(p, id, "is missing")
+        let track = p.tracks.find_index({ t => t.clips.find_index({ c => c.id == id }).is_some() }) ?? 0
+        let copied = nz.model.edit.CopiedClip { clip: clip(p, id)?, track_id: p.tracks[track].id.clone(), track_kind: .Video }
+        let _ = p.apply(.RemoveAsset { asset_id: "shot" })?
+        assert graphics(p).is_empty()
+        let pasted = try p.apply(.PasteClips { clips: [copied], at_us: 0, unit: .None })
+        assert pasted is .Err(e) && e.message == "The copied media is no longer in the project"
+    }
+}
+
+/// Everything the drawing does at least once, in a scene without turned nodes, whose last bits hang on the maths.
+priv const ALL_KINDS: str = r##"{"inputs": {"n": "title"}, "root": {"type": "plate", "id": "card", "grow": true, "gap": 12, "shadow": true, "enter": "wipe", "children": [
+    {"type": "row", "gap": 10, "align": "center", "children": [
+        {"type": "image", "assetId": "shot", "w": 160, "radius": 20, "crop": [0.1, 0, 0, 0.1], "stroke": "accent", "enter": "pop"},
+        {"type": "stack", "children": [
+            {"type": "text", "id": "title", "role": "title", "spans": ["Big ", {"text": "words", "color": "accent"}, " here"], "enter": {"preset": "words", "at": 0.2}},
+            {"type": "number", "role": "body", "value": 48200, "suffix": " Kč 😀", "enter": {"preset": "count", "dur": 2}}]},
+        {"type": "path", "on": "title#1", "d": "M0 104 C30 98 70 98 100 104", "stroke": "#FF5533", "dash": [14, 6], "enter": {"preset": "draw", "at": 0.8}}]},
+    {"type": "group", "w": 360, "h": 60, "clip": true, "fill": "#FFFFFF22", "radius": 12, "enter": {"preset": "rise", "at": 0.5}, "children": [
+        {"type": "box", "w": "fill", "h": 24, "fill": "#33AAFF", "blend": "multiply", "opacity": 0.7},
+        {"type": "ellipse", "place": "right", "w": 40, "h": 40, "fill": "white", "stroke": "ink", "blend": "screen", "x": [{"at": 0.5, "value": 0}, {"at": 2, "value": -90}]},
+        {"type": "image", "assetId": "shot", "h": 30, "place": "left", "parts": [[0, 0, 0.5, 0.3], [0.5, 0.3, 1, 0.6]], "mark": {"at": 1, "dur": 0.5}}]},
+    {"type": "text", "role": "label", "text": "blurred at first", "exit": "fade", "blur": [{"at": 1, "value": 9}, {"at": 2, "value": 0}]}]}}"##
+
+test "a graphic looks as the Rust program drew it, for another thread too" {
+    provide { Program, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let p = project()?
+        let _ = p.apply(.AddAssets { assets: [nz.model.Asset { path: "/pattern/shot.png", ..picture_asset("shot", (200, 120)) }] })?
+        let id = add(mut p, ALL_KINDS, 0, 4_000_000)?
+        let c = clip(p, id)?
+        let there = std.sys.Thread.spawn((Kept.share(), p.clone(), c.clone()), .{}, { move job => digests(move job) })
+        let mine = digests((Kept.share(), p, c))
+        match move there {
+            .Ok(thread) => { assert std.sys.Thread.join(move thread) == mine }
+            .Err(e) => {
+                let std.sys.Thread.SpawnError { arg, .. } = move e
+                assert digests(move arg).is_empty()
+            }
+        }
+        assert mine == REFERENCE
+    }
+}
+
+priv const REFERENCE: [u64; 6] = [
+    0x13a395dbe3b4ae37, 0x96283d03eaac23a6, 0x7df85b6203d08d60, 0x6cbf109adf6bf4c6, 0xbdefedd98e384c4f, 0xc8f02b5b53863e96
+]
+
+priv fn digests(move job: (Handle, nz.model.Project, nz.model.Clip)) -> Vec<u64> needs { Libraries, std.tasks.Tasks } {
+    let (handle, p, c) = move job
+    provide { Kept.Over(move handle), Pattern } {
+        [digest(p, c, t) for t in [100_000i64, 450_000, 900_000, 1_300_000, 2_600_000, 3_900_000]]
+    }
+}
+
+priv fn digest(p: nz.model.Project, c: nz.model.Clip, t_us: i64) -> u64 needs { Kept, Pictures, Libraries, std.tasks.Tasks } {
+    let drawn = picture(p, c, t_us, 0.5)
+    let out: u64 = 0
+    if move drawn is .Some(d) {
+        out = d.with({ image => std.hash.fnv1a(image.data) })
+        Drawn.close(move d)
+    }
+    out
+}
+
+/// The scenes of the guide's examples, in order.
+priv fn guide_examples() -> Vec<nz.serde.Value> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let out: Vec<nz.serde.Value> = []
+    for file in ["motion-graphics", "how-to-3d"] {
+        let blocks = std.sys.Fs.read_text("skills/nuzky-edit/$file.md")?.split("```json\n")
+        for k in 1..blocks.len() {
+            let scene = try json(blocks[k].split("\n```")[0])
+            if scene is .Ok(v) && (v.get("root").is_some() || v.get("three").is_some()) { out.push(v.clone()) }
+        }
+    }
+    out
+}
+
+priv fn at_time(name: str, time_us: i64) -> nz.model.Cue { nz.model.Cue { name: name.clone(), time_us: .Some(time_us) } }
+
+priv bundle Looks = { Edits, Stage }
+
+/// The findings of a graphic of `scene` from `start_us`, by kind.
+priv fn kinds(mut p: nz.model.Project, scene: nz.serde.Value, start_us: i64, duration_us: i64, cues: Option<Vec<nz.model.Cue>>) -> Vec<str> needs { Looks } fails { nz.model.Error, std.NotFound } {
+    let id = p.apply(add_command(scene, start_us, duration_us, cues))?.select[0].clone()
+    [f.kind.clone() for f in check.findings(p, clip(p, id)?)]
+}
+
+test "the guide examples and a lower third have no findings and mistakes each have theirs" {
+    provide { Program, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let p = project()?
+        let _ = p.apply(.AddAssets { assets: [picture_asset("headline", (1200, 1100))] })?
+        let examples = guide_examples()?
+        assert examples.len() == 4
+        let none: Vec<str> = []
+        assert kinds(mut p, examples[0], 6_500_000, 5_000_000, .None)? == none
+        assert kinds(mut p, examples[1], 6_500_000, 5_000_000, .Some([at_time("twelve", 7_120_000)]))? == none
+        assert kinds(mut p, examples[2], 6_500_000, 5_000_000, .Some([at_time("said", 8_000_000)]))? == none
+        let vertical = project()?
+        vertical.canvas.width = 1080
+        vertical.canvas.height = 1920
+        let steps: Vec<nz.model.Cue> = [at_time("press", 7_500_000), at_time("drill", 9_000_000), at_time("drive", 10_500_000)]
+        assert kinds(mut vertical, examples[3], 6_500_000, 6_000_000, .Some(steps))? == none
+
+        let cut = examples[0].clone()
+        assert cut.edit("artboard") { mut board => { let _ = board.edit_object { mut m => m.insert("w", nz.serde.Value.Unsigned(420)) } } }
+        let name: Vec<nz.serde.Step> = [.Key("root"), .Key("children"), .Item(0), .Key("children"), .Item(1), .Key("children"), .Item(0), .Key("text")]
+        assert cut.put(name, .Text("Dianne Glavaš-Montgomery Wellingtonová"))
+        assert kinds(mut p, cut, 12_000_000, 5_000_000, .None)? == ["text_cut"]
+        let fast = examples[0].clone()
+        let _ = fast.edit_at([.Key("root"), .Key("children"), .Item(0), .Key("children"), .Item(1)]) { mut node =>
+            let _ = node.edit_object { mut m => m.insert("enter", json("{\"preset\": \"rise\", \"at\": 0.25, \"dur\": 0.1}") ?? nz.serde.Value.Null) }
+        }
+        assert kinds(mut p, fast, 18_000_000, 5_000_000, .None)? == ["fast_move"]
+
+        let mistakes: Vec<(str, i64, Vec<str>)> = [
+            (r#"{"artboard": {"anchor": "center"}, "root": {"type": "text", "role": "title", "text": "Slide",
+                "x": [{"at": 1.0, "value": 0}, {"at": 1.25, "value": 100, "ease": "linear"}, {"at": 1.5, "value": 200, "ease": "linear"}]}}"#, 3_000_000, ["speed_jump", "speed_jump"])
+            (r#"{"artboard": {"anchor": "left"}, "root": {"type": "plate", "enter": "fade", "children": [
+                {"type": "text", "role": "body", "text": "Late", "enter": {"preset": "rise", "at": 1.5}}]}}"#, 4_000_000, ["empty_plate"])
+            (r#"{"artboard": {"anchor": "center"}, "root": {"type": "plate", "enter": "fade", "children": [
+                {"type": "text", "role": "title", "text": "Said on the cue", "enter": {"preset": "words", "at": 1.5}}]}}"#, 4_000_000, ["empty_plate"])
+            (r#"{"artboard": {"anchor": "center"}, "root": {"type": "plate", "enter": "fade", "children": [
+                {"type": "ellipse", "w": 80, "h": 80, "stroke": "accent", "fill": "transparent", "strokeWidth": 6, "enter": {"preset": "draw", "at": 1.5}}]}}"#, 4_000_000, ["empty_plate"])
+            (r##"{"artboard": {"anchor": "center"}, "root": {"type": "group", "children": [
+                {"type": "text", "id": "line", "role": "title", "spans": ["The ", {"text": "spotlight", "color": "accent"}]},
+                {"type": "path", "on": "line#1", "d": "M0 120 L100 120", "stroke": "accent", "strokeWidth": 8, "enter": {"preset": "draw", "at": 1.0, "dur": 0.1}}]}}"##, 4_000_000, ["fast_move"])
+            (r#"{"artboard": {"anchor": "center"}, "root": {"type": "text", "role": "body", "text": "A sentence far too long to read in this little time"}}"#, 1_200_000, ["reading_time"])
+        ]
+        for m in mistakes { assert kinds(mut p, json(m.0)?, 0, m.1, .None)? == m.2 }
+    }
+}
+
+test "a label a phone cannot show readably is small on a vertical video only" {
+    provide { Program, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let label = r#"{"artboard": {"anchor": "topLeft"}, "root": {"type": "text", "role": "label", "size": SIZE, "text": "Tip"}}"#
+        let p = project()?
+        let none: Vec<str> = []
+        assert kinds(mut p, json(label.replace("SIZE", "24"))?, 0, 3_000_000, .None)? == none
+        p.canvas.width = 1080
+        p.canvas.height = 1920
+        assert [f.kind.clone() for f in check.findings(p, graphics(p)[0])] == ["text_small"]
+        assert kinds(mut p, json(label.replace("SIZE", "32"))?, 4_000_000, 3_000_000, .None)? == none
+    }
+}
+
+/// A caption in the middle of a vertical frame.
+priv layer Centred: Stage { fn boxes(_project: nz.model.Project, _ids: [str], _t_us: i64) -> Vec<[f32; 4]> { [[340.0, 1300.0, 740.0, 1360.0]] } }
+
+test "a centred graphic a little beside centred captions is off centre" {
+    provide { nz.sys.Live, nz.text.Type, nz.foreign.Native, std.tasks.PoolTasks, Kept.Live, Pattern, Centred, Draws, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let p = project()?
+        p.canvas.width = 1080
+        p.canvas.height = 1920
+        let said = nz.model.edit.CaptionSegment { start_us: 0, end_us: 9_000_000, text: "said here", words: [], reading: .None }
+        let style = std.json.decode<nz.model.TextStyle>(r##"{"fontSize": 60, "color": "#ffffff"}"##)?
+        let _ = p.apply(.AddCaptions { segments: [said], style, anim_in: .None, anim_out: .None, transform: .None, translation: .None })?
+        let title = r#"{"artboard": {"anchor": "top"}, "root": {"type": "text", "role": "title", "text": "Title"}}"#
+        let id = add(mut p, title, 0, 3_000_000)?
+        let found = check.findings(p, clip(p, id)?)
+        assert found.len() == 1 && found[0].kind == "off_centre" && found[0].message.contains("add 48 ")
+        let beside = title.replace("\"top\"", "\"top\", \"offset\": [48, 0]")
+        let none: Vec<str> = []
+        for fine in [
+            beside.clone(), title.replace("\"top\"", "\"topLeft\""), title.replace("\"top\"", "\"top\", \"w\": 672"), r#"{"three": {"objects": [{"type": "sphere", "radius": 2}]}}"#
+            beside.replace("\"text\", \"role\"", "\"text\", \"enter\": \"slide\", \"exit\": \"slide\", \"role\""), beside.replace("\"text\", \"role\"", "\"text\", \"enter\": \"wipe\", \"exit\": \"wipe\", \"role\"")
+        ] {
+            assert kinds(mut p, json(fine)?, 4_000_000, 3_000_000, .None)? == none
+            let _ = p.apply(.DeleteClips { clip_ids: [graphics(p)[1].id.clone()] })?
+        }
+    }
+}

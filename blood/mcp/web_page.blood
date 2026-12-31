@@ -1,0 +1,88 @@
+/// The pictures a web page shows.
+namespace nz.mcp.web_image
+
+priv const MAX_PICTURES: u64 = 12
+priv const MAX_PICTURE_CHARS: u64 = 512
+
+/// The https pictures a page shows, and those on the test server: `<img>` tags that mention a logo, icons, the page's share
+/// images, then other `<img>`, each in document order.
+fn pictures(html: str, base: std.url.Url, server: Option<u16>) -> Vec<str> {
+    let groups: Vec<Vec<str>> = [[], [], [], []]
+    let at = 0u64
+    while next_tag(html, mut at) is .Some(tag) {
+        let .Some((group, address)) = shown(tag) else { continue }
+        // No group needs more than the answer holds, so a page of countless pictures takes no longer than reading it.
+        if groups[group].len() >= MAX_PICTURES { continue }
+        let url = base.resolve(nz.unicode.trim(address).to_owned()) catch { std.Malformed { .. } => continue }
+        let href = url.href()
+        if (url.scheme == "https" || is_test(url, server)) && href.len() <= MAX_PICTURE_CHARS && !groups[group].contains(href) { groups[group].push(href) }
+    }
+    let found: Vec<str> = []
+    for group in groups { for url in group { if found.len() < MAX_PICTURES && !found.contains(url) { found.push(url.clone()) } } }
+    found
+}
+
+/// A tag's text and its attributes as they are written, their values without the quotes.
+struct Tag { text: str, attributes: Vec<(str, str)> }
+
+priv fn Tag.value(t: Tag, name: str) -> Option<str> {
+    for (key, value) in t.attributes { if std.text.eq_ignore_ascii_case(key, name) { return .Some(value.replace("&amp;", "&")) } }
+    .None
+}
+
+priv fn Tag.lower(t: Tag, name: str) -> str { std.text.ascii_lower_str(t.value(name) ?? "") }
+
+/// The place among the groups of `pictures` and the address of the picture a tag shows.
+priv fn shown(tag: Tag) -> Option<(u64, str)> {
+    let start = nz.unicode.trim_start(tag.text).to_owned()
+    let name = std.text.ascii_lower_str(start)[0..std.text.skip_bytes(start, 0, { c => !is_space(c) })].clone()
+    match name {
+        "img" => .Some((if std.text.ascii_lower_str(tag.text).contains("logo") { 0 } else { 3 }, tag.value("src")?))
+        "link" => if tag.lower("rel").contains("icon") { .Some((1, tag.value("href")?)) } else { .None }
+        "meta" => {
+            for key in ["og:image", "og:image:url", "og:image:secure_url", "twitter:image"] {
+                if tag.lower("property") == key || tag.lower("name") == key { return .Some((2, tag.value("content")?)) }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+priv fn past_spaces(html: str, from_: u64) -> u64 { std.text.skip_bytes(html, from_, { c => is_space(c) }) }
+
+/// As Rust's `is_ascii_whitespace`.
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12 }
+
+/// The next tag from `at` on, which moves past it.
+fn next_tag(html: str, mut at: u64) -> Option<Tag> {
+    let start = (std.text.find_from(html, "<", at) ?? return .None) + 1
+    let i = std.text.skip_bytes(html, start, { c => !(is_space(c) || c == '>' || c == '/') })
+    let attributes: Vec<(str, str)> = []
+    loop {
+        i = std.text.skip_bytes(html, i, { c => is_space(c) || c == '/' })
+        if i >= html.len() || html.byte(i) == '>' { break }
+        let key = i
+        i = std.text.skip_bytes(html, i, { c => !(is_space(c) || c == '=' || c == '>' || c == '/') })
+        let name = html[key..i].clone()
+        i = past_spaces(html, i)
+        let value = ""
+        if i < html.len() && html.byte(i) == '=' {
+            i = past_spaces(html, i + 1)
+            let quote = if i < html.len() { html.byte(i) } else { 0u8 }
+            if quote == '"' || quote == '\'' {
+                let end = std.text.skip_bytes(html, i + 1, { c => c != quote })
+                value = html[i + 1..end].clone()
+                i = std.num.min(end + 1, html.len())
+            } else {
+                let end = std.text.skip_bytes(html, i, { c => !(is_space(c) || c == '>') })
+                value = html[i..end].clone()
+                i = end
+            }
+        }
+        attributes.push((name, value))
+        continue()
+    }
+    at = std.num.min(i + 1, html.len())
+    .Some(Tag { text: html[start..i].clone(), attributes })
+}

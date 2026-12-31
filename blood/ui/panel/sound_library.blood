@@ -1,0 +1,339 @@
+/// The library of sounds in the Audio tab: music and sound effects to search, preview and add at the playhead.
+namespace nz.ui.panel.sound_library
+
+priv const IDEAS: [str; 8] = ["Upbeat", "Chill", "Cinematic", "Happy", "Lofi", "Epic", "Acoustic", "Electronic"]
+priv const ROW_H: f32 = 52.0
+/// The search field of the library.
+pub const SEARCH: str = "sound-search"
+
+fn sounds(move m: nz.ui.sounds.Msg) -> nz.ui.Msg { nz.ui.sounds.me(move m) }
+
+priv fn note(size: f32 = 12.0) -> nz.ui.kit.Type { nz.ui.kit.Type { size, ink: nz.ui.kit.MUTED, fit: .Wrap } }
+
+/// The search and the button that says where it looks.
+priv fn search_row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, kind: nz.mcp.sounds.Kind) {
+    if e.screens.sounds.shown != .Some(kind) { u.tell(sounds(.Seen { kind })) }
+    let query = e.screens.sounds.search(kind).query.clone()
+    u.row("search-row", w: .Fill, gap: 6.0, align: .Center, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0, top: 4.0, bottom: 8.0 }) { mut u =>
+        u.unlocked { mut u =>
+            u.col("field", w: .Fill) { mut u => u.search(SEARCH, if kind is .Music { "Search free music" } else { "Search sound effects" }, query, [nz.ui.kit.on_key(.Enter, sounds(.Type { kind, text: query.clone(), now: true }))]) { t => sounds(.Type { kind, text: t.clone(), now: false }) } }
+        }
+        u.icon_button(nz.ui.sound_sources.BUTTON, "Where to search", nz.ui.icons.SLIDERS_HORIZONTAL, nz.ui.sound_sources.me(.Toggle))
+    }
+}
+
+/// The list's own scroller for each state it is in, so one that fits keeps no room for the bar of the one before.
+priv fn scroller(s: nz.ui.sounds.Search, name: str) -> str { if std.text.trim(s.query) == "" { "$name-list" } else if s.sounds.is_empty() { "$name-none" } else { "$name-found" } }
+
+priv fn list_lay(gutter: f32) -> nz.ui.kit.Lay { nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 2.0, pad: nz.ui.kit.Edges { left: 8.0, right: 8.0 + gutter, bottom: 14.0 } } }
+
+pub fn effects(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
+    let s: view nz.ui.sounds.State = e.screens.sounds
+    u.col("library", w: .Fill, h: .Fill) { mut u =>
+        search_row(e, mut u, .Effect)
+        let words = std.text.lower(std.text.trim(s.effect.query))
+        let category = e.screens.panel_audio.category.clone()
+        let kinds: Vec<str> = []
+        let shown: Vec<nz.mcp.sounds.Sound> = []
+        for x in s.built_in {
+            if !(x.kind is .Effect) { continue }
+            let own = x.category.clone() ?? ""
+            if !kinds.contains(own) { kinds.push(own.clone()) }
+            if if words != "" { std.text.lower(x.title).contains(words) || std.text.lower(own).contains(words) } else { category is .None || category == .Some(own) } { shown.push(x.clone()) }
+        }
+        let made = made_of(s, .Effect, words)
+        let has = nz.ui.sounds.in_project(e)
+        let gutter = u.gutter(scroller(s.effect, "effects"))
+        u.scroll(scroller(s.effect, "effects"), list_lay(gutter), false) { mut u =>
+            if words == "" { kinds_row(mut u, kinds, category, room - 28.0 - gutter) }
+            make_row(e, mut u, .Effect)
+            if words != "" || category is .None { list(e, mut u, "Made with ChatGPT", true, made, has, true, nz.ui.kit.Edges { bottom: 8.0 }) }
+            list(e, mut u, "Built in", words != "" || !made.is_empty(), shown, has, words != "" || category is .None, nz.ui.kit.Edges {})
+            online(e, mut u, .Effect, has, true)
+        }
+    }
+}
+
+priv fn made_of(s: nz.ui.sounds.State, kind: nz.mcp.sounds.Kind, words: str) -> Vec<nz.mcp.sounds.Sound> {
+    let title = nz.ui.sounds.as_title(words)
+    [x.clone() for x in s.downloaded if nz.ui.sounds.made_by_chatgpt(x) && x.kind == kind && std.text.lower(x.title).contains(title)]
+}
+
+/// Kinds and the list scroll together, so the smallest window still shows several sounds.
+priv fn kinds_row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, kinds: Vec<str>, chosen: Option<str>, room: f32) {
+    let names: Vec<str> = ["All"]
+    for k in kinds { names.push(k.clone()) }
+    let widths: Vec<f32> = [u.chip_w(n) for n in names]
+    u.col("sound-kinds", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, bottom: 8.0 }) { mut u =>
+        u.says("Kinds of sound effects")
+        u.unlocked { mut u =>
+            u.flow("kinds", widths, room, 6.0) { mut u, i =>
+                let own: Option<str> = if i == 0 { .None } else { .Some(kinds[i - 1].clone()) }
+                u.chip("kind-${names[i]}", names[i], chosen == own, nz.ui.panel.audio.me(.Category { name: own }))
+            }
+        }
+    }
+}
+
+pub fn music(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
+    let s: view nz.ui.sounds.State = e.screens.sounds
+    u.col("library", w: .Fill, h: .Fill) { mut u =>
+        search_row(e, mut u, .Music)
+        u.unlocked { mut u => u.row("link-row", w: .Fill, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0, bottom: 8.0 }) { mut u => link_field(mut u, "youtube-link", "Paste a YouTube link", "Paste a YouTube link", s.link_text, [nz.ui.kit.on_key(.Enter, sounds(.OpenLink))], sounds(.ClearLink), true) { t, pasted => sounds(.TypeLink { text: t.clone(), pasted }) } } }
+        let words = std.text.lower(std.text.trim(s.music.query))
+        let linked: str = if s.link.sound is .Some(x) { x.id.clone() } else { "" }
+        let songs: Vec<nz.mcp.sounds.Sound> = [x.clone() for x in s.built_in if x.kind is .Music && matching(x, words)]
+        let made = made_of(s, .Music, words)
+        let kept: Vec<nz.mcp.sounds.Sound> = [x.clone() for x in s.downloaded if x.id != linked && !nz.ui.sounds.made_by_chatgpt(x) && matching(x, words)]
+        let has = nz.ui.sounds.in_project(e)
+        let gutter = u.gutter(scroller(s.music, "music"))
+        u.scroll(scroller(s.music, "music"), list_lay(gutter), false) { mut u =>
+            link_result(e, mut u, has)
+            if words == "" { ideas(mut u, room - 28.0 - gutter) }
+            make_row(e, mut u, .Music)
+            list(e, mut u, "Made with ChatGPT", true, made, has, true, nz.ui.kit.Edges { bottom: 8.0 })
+            list(e, mut u, "Built in", true, songs, has, true, nz.ui.kit.Edges {})
+            list(e, mut u, "From YouTube", true, kept, has, true, nz.ui.kit.Edges { top: if songs.is_empty() { 0.0 } else { 8.0 } })
+            if words != "" { online(e, mut u, .Music, has, made.len() + kept.len() + songs.len() > 0) }
+        }
+    }
+}
+
+priv fn matching(x: nz.mcp.sounds.Sound, words: str) -> bool { words == "" || std.text.lower(x.title).contains(words) || std.text.lower(x.author).contains(words) || std.text.lower(x.mood ?? "").contains(words) }
+
+priv fn ideas(mut u: nz.ui.kit.Ui<nz.ui.Msg>, room: f32) {
+    let widths: Vec<f32> = [u.chip_w(n) for n in IDEAS]
+    u.col("ideas", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, bottom: 8.0 }) { mut u =>
+        u.says("Music ideas")
+        u.unlocked { mut u =>
+            u.flow("idea-lines", widths, room, 6.0) { mut u, i =>
+                let look = nz.ui.kit.Type { size: 12.0, weight: .Medium, ink: nz.ui.kit.MUTED, hover: .Some(nz.ui.kit.FG) }
+                u.press("idea-${IDEAS[i]}", IDEAS[i], nz.ui.kit.Lay { w: .Px(widths[i]), h: .Px(26.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center, fill: nz.ui.kit.white(0.06) }, nz.ui.kit.Hit<nz.ui.Msg> {}, sounds(.Type { kind: .Music, text: IDEAS[i].clone(), now: true })) { mut u => u.label(IDEAS[i], look) }
+            }
+        }
+    }
+}
+
+/// A field for a link, with a chain before it and a cross once something is in it, which Esc presses too with `esc`.
+@inline
+pub fn link_field(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, hint: str, text: str, move keys: Vec<nz.ui.kit.Key<nz.ui.Msg>>, move clear: nz.ui.Msg, esc: bool, on: |str, bool| -> nz.ui.Msg) {
+    if text != "" && esc { keys.push(nz.ui.kit.on_key(.Escape, clear.clone())) }
+    u.stack("$key-box", w: .Fill, h: .Px(32.0)) { mut u =>
+        u.paste_field(key, name, text, nz.ui.kit.FieldLook { hint: hint.clone(), icon: .Some(nz.ui.icons.LINK_2), pad: nz.ui.kit.Edges { left: 33.0, right: if text == "" { 9.0 } else { 29.0 } } }, move keys, { t, pasted => on(t, pasted) })
+        if text != "" {
+            u.row("", w: .Fill, h: .Fill, align: .Center, justify: .End, pad: nz.ui.kit.Edges { right: 6.0 }) { mut u =>
+                u.press("$key-clear", "Clear link", nz.ui.kit.Lay { w: .Px(20.0), h: .Px(20.0), radius: nz.ui.kit.ROUND, align: .Center, justify: .Center }, nz.ui.kit.Hit<nz.ui.Msg> {}, move clear) { mut u => u.icon(nz.ui.icons.X, size: 13.0, ink: nz.ui.kit.MUTED, hover: .Some(nz.ui.kit.FG)) }
+            }
+        }
+    }
+}
+
+/// Rows of something that is on its way.
+pub fn waiting(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, name: str, n: u64) {
+    u.col(key, w: .Fill) { mut u =>
+        u.says(name)
+        for i in 0..n {
+            u.row("wait-$i", w: .Fill, h: .Px(ROW_H), gap: 10.0, align: .Center, pad: nz.ui.kit.pad(6.0, 6.0)) { mut u =>
+                u.skeleton("picture", .Px(40.0), .Px(40.0), 6.0)
+                u.col("lines", w: .Fill, gap: 6.0) { mut u =>
+                    let w = u.room()
+                    u.skeleton("a", .Px(w * 2.0 / 3.0), .Px(12.0), 4.0)
+                    u.skeleton("b", .Px(w / 3.0), .Px(10.0), 4.0)
+                }
+            }
+        }
+    }
+}
+
+/// The video of the pasted link as a row to play and add, or why it can't be.
+priv fn link_result(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, has: Set<str>) {
+    let s: view nz.ui.sounds.State = e.screens.sounds
+    if s.link.loading { waiting(mut u, "link-wait", "Looking up the link", 1); return }
+    if s.link.sound is .Some(x) { row(e, mut u, x, has.contains(x.id), true); return }
+    let why = s.link.error.clone() ?? ""
+    if why == "" { return }
+    u.col("link-problem", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, bottom: 4.0 }) { mut u =>
+        if nz.ui.ytdlp.needed(why) {
+            nz.ui.ytdlp.draw_offer(mut u, "ytdlp", nz.ui.ytdlp.Offer { of: .Song, outdated: why.starts_with("YTDLP_OUTDATED"), installing: if s.installing { .Some(nz.ui.sounds.progress(e, "yt-dlp")) } else { .None }, install: sounds(.Install { finish: true }) })
+            return
+        }
+        let again: Option<nz.ui.Msg> = if why.starts_with("INVALID_LINK") || why.starts_with("PLAYLIST") { .None } else { .Some(sounds(.LinkAgain)) }
+        problem(mut u, "link-alert", why.starts_with("OFFLINE"), nz.ui.plain.text(why), move again)
+    }
+}
+
+/// Why something did not work, in a line, with Try again where it may help.
+pub fn problem(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, offline: bool, text: str, move again: Option<nz.ui.Msg>) {
+    u.row(key, w: .Fill, gap: 8.0) { mut u =>
+        u.col("sign", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => if offline { u.icon(nz.ui.icons.WIFI_OFF, size: 14.0, ink: nz.ui.kit.MUTED) } else { u.icon(nz.ui.icons.ALERT_CIRCLE, size: 14.0, ink: nz.ui.kit.WARN) } }
+        u.passage("words", [nz.ui.kit.Stretch { text: text.clone(), ink: nz.ui.kit.MUTED }], size: 12.0, line: 15.0)
+        if move again is .Some(m) { u.button("try-again", "Try again", move m, h: 28.0, size: 12.0) }
+    }
+}
+
+/// Sounds under their heading with how many there are, without it unless `titled`; nothing when there are none.
+priv fn list(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, title: str, titled: bool, all: Vec<nz.mcp.sounds.Sound>, has: Set<str>, kinds: bool, pad: nz.ui.kit.Edges) {
+    if all.is_empty() { return }
+    u.col("list-$title", w: .Fill, gap: 2.0, pad: pad) { mut u =>
+        if titled { heading(mut u, title, .Some(all.len()), 0.0) }
+        u.even_rows("rows", all.len(), ROW_H, 2.0) { mut u, i => row(e, mut u, all[i], has.contains(all[i].id), kinds) }
+    }
+}
+
+priv fn heading(mut u: nz.ui.kit.Ui<nz.ui.Msg>, title: str, n: Option<u64>, top: f32) {
+    u.row("title", w: .Fill, gap: 6.0, align: .Baseline, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, top, bottom: 4.0 }) { mut u =>
+        u.label(title, weight: .Semibold, heading: true)
+        if n is .Some(count) { u.label("$count", size: 12.0, ink: nz.ui.kit.MUTED, tabular: true) }
+    }
+}
+
+priv fn under_title(x: nz.mcp.sounds.Sound) -> str {
+    if x.mood is .Some(mood) && mood != "" { return "${nz.ui.error_words.sentence(mood)} · ${x.author}" }
+    if x.provider != "Built in" { "${x.author} · ${x.provider}" } else { x.category.clone() ?? "" }
+}
+
+/// One sound, under a name for all that is in it.
+fn row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: nz.mcp.sounds.Sound, there: bool, kinds: bool) { u.col("row-${x.id}", w: .Fill, h: .Px(ROW_H)) { mut u => sound(e, mut u, x, there, kinds) } }
+
+/// One sound: clicking it plays it, + or a double click adds it at the playhead, the licence opens its page.
+priv fn sound(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: nz.mcp.sounds.Sound, there: bool, kinds: bool) {
+    let plays = nz.ui.sound_preview.plays(e, x.id)
+    let loading = plays && e.screens.sound_preview.loading
+    let adding = e.screens.sounds.adding.contains(x.id)
+    let online = x.provider != "Built in"
+    let key = "sound-${x.id}"
+    let locked = u.lock_reason() is .Some(_)
+    let used = u.keyed_at([key.clone(), "in", "play"]) || u.keyed_at([key.clone(), "in", "licence"]) || u.keyed_at([key.clone(), "in", "end", "add"]) || u.keyed_at([key.clone(), "in", "end", "stop"])
+    let lit = u.is_over(key) || used
+    let id = x.id.clone()
+    let lay = nz.ui.kit.Lay { w: .Fill, h: .Px(ROW_H), radius: 12.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(6.0, 6.0), fill: if lit || plays { nz.ui.kit.RAISED } else { nz.ui.kit.CLEAR }, cursor: .Pointer }
+    let how = nz.ui.kit.Hit<nz.ui.Msg> { free: true, pass: true, at_once: true, twice: if locked { .None } else { .Some(sounds(.Add { id: id.clone() })) } }
+    u.press(key, x.title, lay, move how, sounds(.Toggle { id: id.clone() })) { mut u =>
+        u.unlocked { mut u =>
+            u.press("play", if plays { "Stop ${x.title}" } else { "Play ${x.title}" }, nz.ui.kit.Lay { w: .Px(40.0), h: .Px(40.0), radius: 6.0, align: .Center, justify: .Center, fill: if x.kind is .Music { nz.ui.kit.CLIP_AUDIO } else { nz.ui.kit.white(0.07) } }, nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(plays), tip: if plays { "Stop" } else { "Play" } }, sounds(.Toggle { id: id.clone() })) { mut u =>
+                if loading { u.spinner(16.0, nz.ui.kit.FG) } else if plays { u.solid_icon(nz.ui.icons.PAUSE, 16.0, nz.ui.kit.FG) } else if lit { u.solid_icon(nz.ui.icons.PLAY, 16.0, nz.ui.kit.FG) } else { u.icon(nz.ui.icons.AUDIO_LINES, size: 18.0) }
+            }
+        }
+        u.col("about", w: .Fill, gap: 2.0) { mut u =>
+            u.label(x.title, fit: .Cut)
+            if online || kinds { u.label(under_title(x), size: 12.0, ink: nz.ui.kit.MUTED, fit: .Cut) }
+        }
+        if online && x.license is .Some(l) {
+            let by = l is .CcBy
+            let short = if by { "CC BY" } else { "CC0" }
+            u.unlocked { mut u =>
+                u.press("licence", "$short: open ${x.title} at ${x.provider}", nz.ui.kit.Lay { w: .Hug, radius: 4.0, line: nz.ui.kit.white(0.14), pad: nz.ui.kit.pad(5.0, 1.0) }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "$short ${x.license_version}${if by { ", needs credit" } else { ", no credit needed" }}. Open its page at ${x.provider} to check the licence." }, sounds(.OpenPage { url: x.url.clone() })) { mut u => u.label(short, size: 11.0, weight: .Medium, ink: nz.ui.kit.MUTED, hover: .Some(nz.ui.kit.FG)) }
+            }
+        }
+        if x.duration_us > 0 { u.label(nz.ui.time.format_duration(x.duration_us), size: 12.0, ink: nz.ui.kit.MUTED, tabular: true) } else { u.shape("no-length", w: .Px(0.0), h: .Px(1.0)) }
+        let shown = lit || locked && !there || e.screens.sounds.pointed_at == .Some(id.clone())
+        u.row("end", w: .Px(28.0), h: .Px(28.0), fade: if adding || there || shown { 1.0 } else { 0.0 }) { mut u =>
+            u.called("add-${x.id}")
+            if adding { stop_adding(e, mut u, x); return }
+            if there && !shown { u.row("in-project", w: .Px(28.0), h: .Px(28.0), align: .Center, justify: .Center) { mut u => u.icon(nz.ui.icons.CHECK, size: 16.0, ink: nz.ui.kit.OK) }; u.tip("In this project"); return }
+            nz.ui.panel.audio.plus(mut u, if there { "Add ${x.title} at playhead again, it is in this project" } else { "Add ${x.title} at playhead" }, if there { "In this project. Add it again at the playhead" } else { "Add at playhead" }, sounds(.Add { id: id.clone() }))
+        }
+    }
+}
+
+priv fn stop_adding(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, x: nz.mcp.sounds.Sound) {
+    let share = nz.ui.sounds.progress(e, x.id)
+    u.unlocked { mut u =>
+        u.press("stop", "Stop adding ${x.title}", nz.ui.kit.Lay { line: nz.ui.kit.white(0.14), line_w: 1.5, ..nz.ui.panel.audio.round(nz.ui.kit.CLEAR, false) }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Downloading. Click to stop." }, sounds(.Cancel { id: x.id.clone() })) { mut u =>
+            if share > 0.0 && share < 1.0 { u.label("${std.f32.round(share * 100.0).to_i64()}%", size: 11.0, ink: nz.ui.kit.MUTED, hover: .Some(nz.ui.kit.FG), tabular: true) } else { u.spinner(15.0, if u.pointed() { nz.ui.kit.FG } else { nz.ui.kit.MUTED }) }
+        }
+    }
+}
+
+priv fn online(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, kind: nz.mcp.sounds.Kind, has: Set<str>, titled: bool) {
+    let s = e.screens.sounds.search(kind)
+    let query = std.text.trim(s.query).clone()
+    if query == "" { return }
+    let why = s.error.clone() ?? ""
+    u.col("online", w: .Fill, gap: 2.0) { mut u =>
+        if titled { heading(mut u, "Online", .None, 8.0) }
+        if !s.sounds.is_empty() { u.even_rows("rows", s.sounds.len(), ROW_H, 2.0) { mut u, i => row(e, mut u, s.sounds[i], has.contains(s.sounds[i].id), true) } }
+        if s.loading { waiting(mut u, "searching", "Searching", 3) }
+        if why != "" {
+            if why.starts_with("OFFLINE") {
+                u.row("offline", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0)) { mut u =>
+                    u.icon(nz.ui.icons.WIFI_OFF, size: 14.0, ink: nz.ui.kit.MUTED)
+                    u.label("You're offline.", note())
+                    u.button("search-again", "Try again", sounds(.Again { kind }), h: 28.0, size: 12.0)
+                }
+            } else {
+                u.col("search-failed", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(22.0, 24.0)) { mut u =>
+                    u.label("Search didn't work", weight: .Semibold)
+                    u.label(nz.ui.plain.text(why), nz.ui.kit.Type { side: .Center, ..note() })
+                    u.col("again", w: .Hug, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u => u.button("search-again", "Try again", sounds(.Again { kind }), h: 28.0, size: 12.0) }
+                }
+            }
+        } else if !s.loading && s.page > 0 && s.sounds.is_empty() {
+            u.col("nothing", w: .Fill, pad: nz.ui.kit.pad(6.0, 12.0)) { mut u => u.label("Nothing free to use in videos matches “$query”. Try a simpler word in English.", note()) }
+        }
+        if s.more && !s.loading { u.col("more-row", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, top: 4.0 }) { mut u => u.button("more-sounds", "More results", sounds(.More { kind }), w: .Fill, h: 28.0, size: 12.0) } }
+        if s.found_by is .Some(by) {
+            u.col("service", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, top: 12.0 }) { mut u => u.label("${if by == "Openverse" { "Search uses Openverse. Nuzky is not endorsed or certified by Openverse. " } else { "" }}Licence data can be wrong, so check a sound's page before you publish.", nz.ui.kit.Type { line: 15.0, ..note(11.0) }) }
+        }
+    }
+}
+
+priv fn length_label(seconds: f64) -> str { let n = seconds.to_i64(); if n < 60 { "$n s" } else { "${n / 60} min" } }
+
+/// Has ChatGPT make what is typed in the search, when Codex, which reaches it, is on this computer. Making a sound edits no
+/// project, so an agent's run does not lock it.
+priv fn make_row(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, kind: nz.mcp.sounds.Kind) {
+    let s: view nz.ui.sounds.State = e.screens.sounds
+    if s.codex != .Some(true) { return }
+    let typed = std.text.trim(s.search(kind).query).clone()
+    let here: Option<nz.ui.sounds.Making> = if s.making is .Some(m) && m.kind == kind { .Some(m.clone()) } else { .None }
+    let what = if kind is .Music { "music" } else { "a sound" }
+    let lay = nz.ui.kit.Lay { w: .Fill, h: .Px(ROW_H), radius: 12.0, gap: 10.0, align: .Center, pad: nz.ui.kit.pad(6.0, 6.0) }
+    u.unlocked { mut u =>
+        u.col("make-sound", w: .Fill, pad: nz.ui.kit.Edges { bottom: 4.0 }) { mut u =>
+            if here is .None && typed == "" {
+                u.press("describe-sound", "Make $what with ChatGPT", nz.ui.kit.Lay { fill: if u.is_over("describe-sound") { nz.ui.kit.RAISED } else { nz.ui.kit.CLEAR }, ..lay }, nz.ui.kit.Hit<nz.ui.Msg> {}, sounds(.Describe)) { mut u =>
+                    mark(mut u, false)
+                    two(mut u, "Make $what with ChatGPT", "Describe it in the search")
+                }
+                return
+            }
+            u.row("making", lay) { mut u =>
+                mark(mut u, here is .Some(_))
+                if here is .Some(m) {
+                    two(mut u, "Making $what", "ChatGPT · ${nz.ui.time.elapsed(.Some(m.started_ms), e.now_ms)}")
+                    u.button("stop-making", "Stop", sounds(.Cancel { id: "make-sound" }), h: 28.0, size: 12.0, name: "Stop making ${m.description}")
+                    return
+                }
+                two(mut u, if kind is .Music { "New music" } else { "New sound" }, "ChatGPT")
+                let long = if kind is .Music { e.screens.panel_audio.music_long } else { e.screens.panel_audio.effect_long }
+                u.row("ways", gap: 4.0, align: .Center) { mut u =>
+                    let held = u.is_over("sound-length") || u.menu_of(u.id_in(["sound-length"]))
+                    let ink = if held { nz.ui.kit.FG } else { nz.ui.kit.MUTED }
+                    let open = u.press_menu("sound-length", "Length: ${length_label(long)}", nz.ui.kit.Lay { w: .Hug, h: .Px(28.0), radius: 6.0, gap: 4.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0), fill: if held { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Length" }) { mut u =>
+                        u.label(length_label(long), size: 12.0, weight: .Medium, ink: ink, tabular: true)
+                        u.icon(nz.ui.icons.CHEVRON_DOWN, size: 12.0, ink: ink)
+                    }
+                    if open {
+                        let ways: [f64; 4] = if kind is .Music { [15.0, 30.0, 60.0, 120.0] } else { [2.0, 5.0, 10.0, 30.0] }
+                        u.menu("Length", [nz.ui.kit.choice<nz.ui.Msg>(length_label(n), n == long, nz.ui.panel.audio.me(.Length { kind, seconds: n })) for n in ways], 120.0)
+                    }
+                    let busy: Option<str> = if s.making is .Some(_) { .Some("ChatGPT is making another sound") } else { .None }
+                    u.button("make-it", "Make", sounds(.Make { kind, description: typed.clone(), seconds: long }), h: 28.0, size: 12.0, side: .Some(10.0), name: "Make $typed with ChatGPT", tip: "Uses some of your ChatGPT plan", off: busy)
+                }
+            }
+            if here is .None { if s.not_made is .Some(n) { if n.kind == kind && n.description == typed { u.col("not-made", w: .Fill, pad: nz.ui.kit.Edges { left: 6.0, right: 6.0, top: 4.0, bottom: 6.0 }) { mut u => problem(mut u, "make-alert", false, nz.ui.plain.text(n.text), .None) } } } }
+        }
+    }
+}
+
+priv fn mark(mut u: nz.ui.kit.Ui<nz.ui.Msg>, busy: bool) {
+    u.row("face", w: .Px(40.0), h: .Px(40.0), radius: 6.0, align: .Center, justify: .Center, fill: nz.ui.kit.white(0.07)) { mut u => if busy { u.spinner(16.0) } else { nz.ui.marks.mark(mut u, .ChatGpt, 18.0, nz.ui.kit.FG) } }
+}
+
+priv fn two(mut u: nz.ui.kit.Ui<nz.ui.Msg>, title: str, under: str) {
+    u.col("about", w: .Fill, gap: 2.0) { mut u =>
+        u.label(title, fit: .Cut)
+        u.label(under, size: 12.0, ink: nz.ui.kit.MUTED, fit: .Cut, tabular: true)
+    }
+}

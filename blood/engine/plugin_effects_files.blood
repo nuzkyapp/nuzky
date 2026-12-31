@@ -1,0 +1,539 @@
+/// The effects of `assets/effects`, which `shaders.sh` copies.
+namespace nz.engine.plugin_effects
+
+priv const BUILT_IN_MANIFEST: str = r##"[
+  {
+    "id": "blur",
+    "name": "Blur",
+    "params": [
+      { "type": "number", "id": "amount", "label": "Amount", "min": 0, "max": 1, "step": 0.05, "default": 0.5 },
+      { "type": "toggle", "id": "fade", "label": "Fade out", "default": false }
+    ]
+  },
+  {
+    "id": "zoom-blur",
+    "name": "Zoom blur",
+    "params": [
+      { "type": "number", "id": "amount", "label": "Amount", "min": 0, "max": 1, "step": 0.05, "default": 0.5 },
+      { "type": "toggle", "id": "fade", "label": "Fade out", "default": false }
+    ]
+  },
+  {
+    "id": "shake",
+    "name": "Shake",
+    "params": [
+      { "type": "number", "id": "amount", "label": "Amount", "min": 0, "max": 1, "step": 0.05, "default": 0.5 },
+      { "type": "number", "id": "speed", "label": "Speed", "min": 0.25, "max": 3, "step": 0.05, "default": 1, "unit": "×" },
+      { "type": "toggle", "id": "fade", "label": "Fade out", "default": false }
+    ]
+  },
+  {
+    "id": "glitch",
+    "name": "Glitch",
+    "params": [
+      { "type": "number", "id": "amount", "label": "Amount", "min": 0, "max": 1, "step": 0.05, "default": 0.5 },
+      { "type": "toggle", "id": "fade", "label": "Fade out", "default": false }
+    ]
+  },
+  {
+    "id": "rgb-split",
+    "name": "RGB split",
+    "params": [
+      { "type": "number", "id": "amount", "label": "Amount", "min": 0, "max": 1, "step": 0.05, "default": 0.4 },
+      { "type": "number", "id": "angle", "label": "Angle", "min": -180, "max": 180, "step": 1, "default": 0, "unit": "°" },
+      { "type": "toggle", "id": "fade", "label": "Fade out", "default": false }
+    ]
+  },
+  {
+    "id": "pixelate",
+    "name": "Pixelate",
+    "params": [{ "type": "number", "id": "size", "label": "Size", "min": 2, "max": 80, "step": 1, "default": 16, "unit": "px" }]
+  },
+  {
+    "id": "grain",
+    "name": "Film grain",
+    "params": [
+      { "type": "number", "id": "amount", "label": "Amount", "min": 0, "max": 1, "step": 0.05, "default": 0.4 },
+      { "type": "number", "id": "size", "label": "Size", "min": 1, "max": 4, "step": 0.5, "default": 1.5, "unit": "px" }
+    ]
+  },
+  {
+    "id": "flash",
+    "name": "Flash",
+    "params": [
+      { "type": "number", "id": "amount", "label": "Amount", "min": 0, "max": 1, "step": 0.05, "default": 0.7 },
+      { "type": "color", "id": "color", "label": "Color", "default": "#FFFFFF" }
+    ]
+  },
+  {
+    "id": "punch",
+    "name": "Punch in",
+    "params": [{ "type": "number", "id": "amount", "label": "Amount", "min": 0, "max": 1, "step": 0.05, "default": 0.7 }]
+  },
+  {
+    "id": "light-leak",
+    "name": "Light leak",
+    "params": [
+      { "type": "number", "id": "amount", "label": "Amount", "min": 0, "max": 1, "step": 0.05, "default": 0.7 },
+      { "type": "color", "id": "color", "label": "Color", "default": "#FF9A3C" }
+    ]
+  },
+  {
+    "id": "vhs",
+    "name": "VHS",
+    "params": [{ "type": "number", "id": "amount", "label": "Amount", "min": 0, "max": 1, "step": 0.05, "default": 0.7 }]
+  },
+  {
+    "id": "old-film",
+    "name": "Old film",
+    "params": [{ "type": "number", "id": "amount", "label": "Amount", "min": 0, "max": 1, "step": 0.05, "default": 0.9 }]
+  },
+  {
+    "id": "glow",
+    "name": "Glow",
+    "params": [
+      { "type": "number", "id": "amount", "label": "Amount", "min": 0, "max": 1, "step": 0.05, "default": 0.6 },
+      { "type": "number", "id": "spread", "label": "Spread", "min": 0.1, "max": 1, "step": 0.05, "default": 0.5 }
+    ]
+  },
+  {
+    "id": "focus",
+    "name": "Focus",
+    "params": [
+      { "type": "number", "id": "amount", "label": "Amount", "min": 0, "max": 1, "step": 0.05, "default": 0.6 },
+      { "type": "number", "id": "size", "label": "Sharp area", "min": 0, "max": 1, "step": 0.05, "default": 0.5 }
+    ]
+  },
+  {
+    "id": "fisheye",
+    "name": "Fisheye",
+    "params": [{ "type": "number", "id": "amount", "label": "Amount", "min": 0, "max": 1, "step": 0.05, "default": 0.7 }]
+  },
+  {
+    "id": "mirror",
+    "name": "Mirror",
+    "params": [
+      { "type": "toggle", "id": "beside", "label": "Side by side", "default": true },
+      { "type": "number", "id": "position", "label": "Position", "min": 0, "max": 1, "step": 0.05, "default": 0.5 }
+    ]
+  },
+  {
+    "id": "halftone",
+    "name": "Comic",
+    "params": [
+      { "type": "number", "id": "size", "label": "Dot size", "min": 6, "max": 40, "step": 1, "default": 16, "unit": "px" },
+      { "type": "number", "id": "amount", "label": "Amount", "min": 0, "max": 1, "step": 0.05, "default": 1 }
+    ]
+  }
+]
+"##
+
+priv const BLUR: str = r##"// A soft blur: the pixel and 14 samples on a spiral up to 30 canvas pixels away, turned a little per pixel so the
+// samples blend instead of showing as copies.
+fn effect(p: Pixel) -> vec4<f32> {
+    let strength = faded(p.params[1], p.time, nuzky_duration());
+    if strength <= 0.0 {
+        return p.color;
+    }
+    let radius = p.params[0] * strength * 30.0;
+    let turn = nuzky_random(vec3<u32>(vec2<u32>(p.uv * p.size), 7u)) * 6.28318;
+    return soft(p, turn, radius);
+}
+"##
+
+priv const FADE: str = r##"// With Fade out on, the strength falls from full to nothing over the clip: fast at first, then softly, and nothing
+// from four fifths of its length on, so the clip ends on the picture without it.
+fn faded(on: f32, time: f32, duration: f32) -> f32 {
+    let x = clamp(time / max(duration * 0.8, 0.001), 0.0, 1.0);
+    return select(1.0, (1.0 - x) * (1.0 - x), on > 0.5);
+}
+"##
+
+priv const FILM_BURN: str = r##"// What a Film burn transition draws over its two clips as they blend, never on a clip by itself. Progress runs from 0 to 1 over
+// the transition: warm light creeps in from the edges in uneven patches, covers the picture at the cut and burns away.
+fn effect(p: Pixel) -> vec4<f32> {
+    let progress = p.params[0];
+    let near = 1.0 - abs(progress * 2.0 - 1.0);
+    if near <= 0.0 {
+        return p.color;
+    }
+    let longer = max(p.size.x, p.size.y);
+    let at = p.uv * p.size / longer;
+    let drift = progress * 1.4;
+    let cloud = nuzky_noise(at * 2.6 + vec2<f32>(drift, -drift * 0.6), 41u) * 0.65
+        + nuzky_noise(at * 6.0 - vec2<f32>(drift * 1.5, drift), 42u) * 0.35;
+    let edge = length(p.uv - vec2<f32>(0.5)) * 1.41421356;
+    let reach = near * 1.35 - 0.55;
+    let heat = clamp(smoothstep(0.0, 0.75, cloud * 0.8 + edge * 0.45 - 0.75 + reach), 0.0, 1.0);
+    let red = vec3<f32>(0.85, 0.16, 0.03);
+    let orange = vec3<f32>(1.0, 0.55, 0.14);
+    let white = vec3<f32>(1.0, 0.95, 0.82);
+    let light = mix(mix(red, orange, smoothstep(0.1, 0.5, heat)), white, smoothstep(0.7, 1.0, heat));
+    let lit = vec3<f32>(1.0) - (vec3<f32>(1.0) - p.color.rgb) * (vec3<f32>(1.0) - light * heat);
+    return vec4<f32>(mix(lit, light, smoothstep(0.7, 1.0, heat) * 0.8), p.color.a);
+}
+"##
+
+priv const FISHEYE: str = r##"// A fisheye lens over what the frame shows: the middle comes closer, the picture bends away from it and the rim of the
+// lens darkens the corners, which keep their place, so the frame stays filled.
+fn effect(p: Pixel) -> vec4<f32> {
+    let frame = nuzky_frame();
+    let amount = p.params[0];
+    let off = (p.uv - frame.xy) / frame.zw - vec2<f32>(0.5);
+    let shown = frame.zw * p.size;
+    let r = clamp(length(off * shown) / (0.5 * length(shown)), 0.0, 1.0);
+    let bent = vec2<f32>(0.5) + off * mix(1.0, 0.5 + 0.5 * r * r, amount);
+    let c = nuzky_source(frame.xy + bent * frame.zw);
+    let rim = smoothstep(0.62, 1.0, r) * 0.85 * amount;
+    return vec4<f32>(c.rgb * (1.0 - rim), c.a);
+}
+"##
+
+priv const FLASH: str = r##"// A flash of light at the start of the clip that dies away over it: the picture lit toward the colour, the light
+// parts first, and nothing from four fifths of its length on, so the clip ends on the picture without it.
+fn effect(p: Pixel) -> vec4<f32> {
+    let x = clamp(p.time / max(nuzky_duration() * 0.8, 0.001), 0.0, 1.0);
+    let k = p.params[0] * pow(1.0 - x, 3.0);
+    if k <= 0.0 {
+        return p.color;
+    }
+    let light = vec3<f32>(p.params[1], p.params[2], p.params[3]);
+    let lit = vec3<f32>(1.0) - (vec3<f32>(1.0) - p.color.rgb) * (vec3<f32>(1.0) - light * k);
+    return vec4<f32>(mix(lit, light, k * k * 0.45), p.color.a);
+}
+"##
+
+priv const FOCUS: str = r##"// Everything but the middle of what the frame shows out of focus, as through a lens opened wide: the pixel and 14 samples on a
+// spiral that grows towards the edges, turned a little per pixel so they blend.
+fn effect(p: Pixel) -> vec4<f32> {
+    let frame = nuzky_frame();
+    let shown = frame.zw * p.size;
+    let shorter = min(shown.x, shown.y);
+    let off = length(((p.uv - frame.xy) / frame.zw - vec2<f32>(0.5)) * shown / vec2<f32>(shorter, mix(shorter, shown.y, 0.8)));
+    let sharp = p.params[1] * 0.5;
+    let radius = p.params[0] * shorter * 0.035 * smoothstep(sharp, sharp + 0.35, off);
+    if radius < 0.25 {
+        return p.color;
+    }
+    let turn = nuzky_random(vec3<u32>(vec2<u32>(p.uv * p.size), 13u)) * 6.28318;
+    return soft(p, turn, radius);
+}
+"##
+
+priv const GLITCH: str = r##"// A digital glitch: about 12 times a second some bands of rows jump sideways with their red and blue apart.
+fn effect(p: Pixel) -> vec4<f32> {
+    let strength = faded(p.params[1], p.time, nuzky_duration());
+    if strength <= 0.0 {
+        return p.color;
+    }
+    let amount = p.params[0] * strength;
+    let frame = u32(max(p.time, 0.0) * 12.0);
+    let bands = 6.0 + floor(nuzky_random(vec3<u32>(frame, 1u, p.seed)) * 26.0);
+    let band = u32(floor(p.uv.y * bands));
+    let hit = nuzky_random(vec3<u32>(band, frame, p.seed)) < 0.35 * amount;
+    let jump = (nuzky_random(vec3<u32>(band, frame, p.seed ^ 77u)) - 0.5) * 0.2 * amount;
+    let shift = select(0.0, jump, hit);
+    let split = select(1.5, 6.0 + 18.0 * amount, hit) * amount / p.size.x;
+    let uv = p.uv + vec2<f32>(shift, 0.0);
+    let g = nuzky_source(uv);
+    let r = nuzky_source(uv + vec2<f32>(split, 0.0)).r;
+    let b = nuzky_source(uv - vec2<f32>(split, 0.0)).b;
+    let row = u32(floor(p.uv.y * p.size.y / 2.0));
+    let lines = 1.0 - 0.12 * amount * f32(row % 2u);
+    return vec4<f32>(vec3<f32>(r, g.g, b) * lines, g.a);
+}
+"##
+
+priv const GLOW: str = r##"// A dreamy glow: the light parts of the picture spread softly over what is around them, as through a mist filter. The
+// pixel's own light and 13 samples on a spiral, turned a little per pixel so they blend.
+fn bright(c: vec4<f32>) -> vec3<f32> {
+    let y = dot(c.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    return c.rgb * c.a * smoothstep(0.5, 0.95, y);
+}
+
+fn tap(p: Pixel, i: f32, turn: f32, radius: f32) -> vec3<f32> {
+    let a = i * 2.39996 + turn;
+    let d = (i + 0.5) / 13.0;
+    return bright(nuzky_source(p.uv + vec2<f32>(cos(a), sin(a)) * d * radius / p.size)) * (1.2 - d);
+}
+
+fn effect(p: Pixel) -> vec4<f32> {
+    let amount = p.params[0];
+    let shown = nuzky_frame().zw * p.size;
+    let radius = p.params[1] * min(shown.x, shown.y) * 0.16;
+    let turn = nuzky_random(vec3<u32>(vec2<u32>(p.uv * p.size), 5u)) * 6.28318;
+    var sum = tap(p, 0.0, turn, radius) + tap(p, 1.0, turn, radius) + tap(p, 2.0, turn, radius) + tap(p, 3.0, turn, radius);
+    sum += tap(p, 4.0, turn, radius) + tap(p, 5.0, turn, radius) + tap(p, 6.0, turn, radius) + tap(p, 7.0, turn, radius);
+    sum += tap(p, 8.0, turn, radius) + tap(p, 9.0, turn, radius) + tap(p, 10.0, turn, radius) + tap(p, 11.0, turn, radius);
+    sum += tap(p, 12.0, turn, radius);
+    let light = clamp(sum / 9.1 * amount * 1.9, vec3<f32>(0.0), vec3<f32>(1.0));
+    return vec4<f32>(vec3<f32>(1.0) - (vec3<f32>(1.0) - p.color.rgb) * (vec3<f32>(1.0) - light), p.color.a);
+}
+"##
+
+priv const GRAIN: str = r##"// Film grain in grains of size canvas pixels that change 24 times a second, lighter in the middle tones.
+fn effect(p: Pixel) -> vec4<f32> {
+    let frame = u32(max(p.time, 0.0) * 24.0);
+    let cell = vec2<u32>(p.uv * p.size / p.params[1]);
+    let n = nuzky_random(vec3<u32>(cell, frame ^ p.seed)) - 0.5;
+    let luma = dot(p.color.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let weight = 0.35 + 0.65 * (1.0 - abs(luma * 2.0 - 1.0));
+    return vec4<f32>(p.color.rgb + n * 0.3 * p.params[0] * weight, p.color.a);
+}
+"##
+
+priv const HALFTONE: str = r##"// Comic print: the light in a few flat steps with the colour strong over it, and the shadows printed as a screen of dots
+// at 45 degrees that grow together where it is darkest.
+fn effect(p: Pixel) -> vec4<f32> {
+    let shown = nuzky_frame().zw * p.size;
+    let size = p.params[0] * min(shown.x, shown.y) / 1080.0;
+    let grey = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let at = p.uv * p.size / size;
+    let turned = vec2<f32>(at.x + at.y, at.y - at.x) * 0.70710678;
+    let cell = floor(turned) + vec2<f32>(0.5);
+    let middle = vec2<f32>(cell.x - cell.y, cell.x + cell.y) * 0.70710678 * size / p.size;
+    let shade = 1.0 - smoothstep(0.02, 0.4, dot(nuzky_source(middle).rgb, grey));
+    let y = max(dot(p.color.rgb, grey), 0.001);
+    let lifted = pow(y, 0.75);
+    let level = mix(lifted, floor(lifted * 5.0 + 0.5) / 5.0, 0.7);
+    let paper = clamp(vec3<f32>(level) + (p.color.rgb / y * level - vec3<f32>(level)) * 1.35, vec3<f32>(0.0), vec3<f32>(1.0));
+    let radius = shade * 0.72;
+    let edge = 0.12;
+    let ink = (1.0 - smoothstep(radius - edge, radius + edge, distance(turned, cell))) * smoothstep(0.0, 0.12, shade);
+    return vec4<f32>(mix(p.color.rgb, mix(paper, paper * 0.3, ink), p.params[1]), p.color.a);
+}
+"##
+
+priv const LIGHT_LEAK: str = r##"// Warm light leaking across the picture, as on film: a soft glow with a brighter streak sweeps from the top left to
+// the right over the clip, lightening what it passes, and is gone from four fifths of its length on.
+fn glow(uv: vec2<f32>, at: vec2<f32>, size: vec2<f32>) -> f32 {
+    let d = (uv - at) / size;
+    return exp(-dot(d, d));
+}
+
+fn effect(p: Pixel) -> vec4<f32> {
+    let x = clamp(p.time / max(nuzky_duration() * 0.8, 0.001), 0.0, 1.0);
+    let strength = p.params[0] * (1.0 - pow(1.0 - clamp(x / 0.15, 0.0, 1.0), 2.0)) * (1.0 - smoothstep(0.35, 1.0, x));
+    if strength <= 0.0 {
+        return p.color;
+    }
+    let aspect = vec2<f32>(p.size.x / max(p.size.x, p.size.y), p.size.y / max(p.size.x, p.size.y));
+    let uv = p.uv * aspect;
+    let sweep = mix(-0.35, 1.25, x);
+    let centre = vec2<f32>(sweep, 0.15 + 0.35 * x) * aspect;
+    let streak = glow(vec2<f32>(uv.x + uv.y * 0.6, 0.0), vec2<f32>(centre.x + centre.y * 0.6, 0.0), vec2<f32>(0.08, 1.0));
+    let ripple = 0.75 + 0.5 * nuzky_noise(vec2<f32>(uv.x * 3.0 + p.time * 0.8, uv.y * 3.0), p.seed);
+    let light = vec3<f32>(p.params[1], p.params[2], p.params[3]);
+    let k = clamp((glow(uv, centre, vec2<f32>(0.55, 0.45)) * 0.9 + streak * 0.6) * ripple * strength, 0.0, 1.0);
+    let lit = vec3<f32>(1.0) - (vec3<f32>(1.0) - p.color.rgb) * (vec3<f32>(1.0) - light * k);
+    return vec4<f32>(mix(lit, lit + light * k * 0.35, 0.5), p.color.a);
+}
+"##
+
+priv const MIRROR: str = r##"// The middle of what the frame shows twice, facing itself: side by side, or with Side by side off one over the other.
+// Position moves which half of it that is.
+fn effect(p: Pixel) -> vec4<f32> {
+    let frame = nuzky_frame();
+    let at = (p.uv - frame.xy) / frame.zw;
+    let folded = p.params[1] * 0.5 + vec2<f32>(0.5) - abs(at - vec2<f32>(0.5));
+    let facing = select(vec2<f32>(at.x, folded.y), vec2<f32>(folded.x, at.y), p.params[0] > 0.5);
+    return nuzky_source(frame.xy + facing * frame.zw);
+}
+"##
+
+priv const MOSAIC: str = r##"// What a Mosaic transition draws over its two clips as they blend, never on a clip by itself. Progress runs from 0 to 1
+// over the transition: square blocks grow until the cut, to a twelfth of the picture's shorter side, and shrink after it.
+fn effect(p: Pixel) -> vec4<f32> {
+    let near = 1.0 - abs(p.params[0] * 2.0 - 1.0);
+    let block = near * near * min(p.size.x, p.size.y) / 12.0;
+    if block < 1.5 {
+        return p.color;
+    }
+    return nuzky_source(vec2<f32>(0.5) + (floor((p.uv - vec2<f32>(0.5)) * p.size / block) + 0.5) * block / p.size);
+}
+"##
+
+priv const OLD_FILM: str = r##"// Film from an old projector: warm and faded, its light flickering and its corners dark, with grain, upright scratches
+// that wander and specks of dust, sixteen pictures a second.
+fn effect(p: Pixel) -> vec4<f32> {
+    let amount = p.params[0];
+    let frame = u32(max(p.time, 0.0) * 16.0);
+    let view = nuzky_frame();
+    let shown = view.zw * p.size;
+    let at = (p.uv - view.xy) / view.zw;
+    let shorter = min(shown.x, shown.y);
+    let jump = (nuzky_random(vec3<u32>(frame, 3u, p.seed)) - 0.5) * 0.006 * amount;
+    let c = nuzky_source(p.uv + vec2<f32>(0.0, jump));
+    let y = dot(c.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let sepia = vec3<f32>(y) * vec3<f32>(1.07, 0.96, 0.76) + vec3<f32>(0.05, 0.035, 0.01);
+    var film = (mix(c.rgb, sepia, 0.65) - vec3<f32>(0.45)) * 1.15 + vec3<f32>(0.45);
+    film *= 0.92 + 0.14 * nuzky_random(vec3<u32>(frame, 8u, p.seed));
+    let grain = nuzky_random(vec3<u32>(vec2<u32>(p.uv * p.size / (shorter / 540.0)), frame ^ p.seed)) - 0.5;
+    film += vec3<f32>(grain * 0.1);
+    let slow = f32(frame / 5u);
+    let first = nuzky_random(vec3<u32>(u32(slow), 21u, p.seed)) + (nuzky_random(vec3<u32>(frame, 22u, p.seed)) - 0.5) * 0.004;
+    let second = nuzky_random(vec3<u32>(u32(slow * 0.5), 23u, p.seed));
+    let wide = shown.x / shorter * 720.0;
+    let scratches = (1.0 - smoothstep(0.3, 1.2, abs(at.x - first) * wide)) * 0.35
+        + (1.0 - smoothstep(0.2, 0.9, abs(at.x - second) * wide)) * 0.2;
+    film += vec3<f32>(scratches * (0.5 + 0.5 * nuzky_noise(vec2<f32>(p.uv.y * 9.0, f32(frame)), p.seed)));
+    let cell = p.uv * p.size / (shorter / 9.0);
+    let id = vec2<u32>(floor(cell));
+    let dust = nuzky_random(vec3<u32>(id, frame ^ 77u));
+    let spot = vec2<f32>(nuzky_random(vec3<u32>(id, frame ^ 78u)), nuzky_random(vec3<u32>(id, frame ^ 79u))) * 0.8 + vec2<f32>(0.1);
+    let speck = step(0.97, dust) * (1.0 - smoothstep(0.015, 0.05, distance(fract(cell), spot)));
+    film *= 1.0 - speck * 0.8;
+    let corner = distance(at, vec2<f32>(0.5));
+    film *= 1.0 - smoothstep(0.35, 0.75, corner) * 0.55;
+    return vec4<f32>(mix(p.color.rgb, film, amount), c.a);
+}
+"##
+
+priv const PIXELATE: str = r##"// Square blocks of size canvas pixels, each the colour at its middle.
+fn effect(p: Pixel) -> vec4<f32> {
+    let cells = max(p.size / p.params[0], vec2<f32>(1.0));
+    return nuzky_source((floor(p.uv * cells) + 0.5) / cells);
+}
+"##
+
+priv const PUNCH: str = r##"// A punch in: the picture jumps up to 15 % closer on the clip's first frame, holds a moment and eases back to its size
+// by four fifths of the clip, so the clip ends on the picture without it. It only zooms in, so its edges never show.
+fn effect(p: Pixel) -> vec4<f32> {
+    let x = clamp(p.time / max(nuzky_duration() * 0.8, 0.001), 0.0, 1.0);
+    let zoom = 1.0 + 0.15 * p.params[0] * (1.0 - smoothstep(0.2, 1.0, x));
+    if zoom <= 1.0 {
+        return p.color;
+    }
+    return nuzky_source(vec2<f32>(0.5) + (p.uv - vec2<f32>(0.5)) / zoom);
+}
+"##
+
+priv const RGB_SPLIT: str = r##"// Red and blue drift apart from green, up to 24 canvas pixels each way, along the angle.
+fn effect(p: Pixel) -> vec4<f32> {
+    let strength = faded(p.params[2], p.time, nuzky_duration());
+    if strength <= 0.0 {
+        return p.color;
+    }
+    let a = radians(p.params[1]);
+    let d = vec2<f32>(cos(a), sin(a)) * p.params[0] * strength * 24.0 / p.size;
+    let r = nuzky_source(p.uv + d);
+    let b = nuzky_source(p.uv - d);
+    return vec4<f32>(r.r, p.color.g, b.b, max(p.color.a, max(r.a, b.a)));
+}
+"##
+
+priv const SHAKE: str = r##"// A handheld camera shake: the picture drifts on smooth noise of the clip's time, zoomed in just enough that its
+// edges never show. Speed 1 moves about six times a second.
+fn wobble(t: f32, row: f32, seed: u32) -> f32 {
+    return nuzky_noise(vec2<f32>(t, row), seed) + 0.5 * nuzky_noise(vec2<f32>(t * 2.3, row + 5.0), seed) - 0.75;
+}
+
+fn effect(p: Pixel) -> vec4<f32> {
+    let strength = faded(p.params[2], p.time, nuzky_duration());
+    if strength <= 0.0 {
+        return p.color;
+    }
+    let amount = p.params[0] * strength;
+    let t = p.time * p.params[1] * 6.0;
+    let offset = vec2<f32>(wobble(t, 0.5, p.seed), wobble(t, 20.5, p.seed)) * 0.04 * amount;
+    let zoom = 1.0 + 0.13 * amount;
+    return nuzky_source(vec2<f32>(0.5) + (p.uv - vec2<f32>(0.5)) / zoom + offset);
+}
+"##
+
+priv const SOFT: str = r##"fn tap(p: Pixel, i: f32, turn: f32, radius: f32) -> vec4<f32> {
+    let a = i * 2.39996 + turn;
+    let d = sqrt((i + 0.5) / 14.0) * radius;
+    let c = nuzky_source(p.uv + vec2<f32>(cos(a), sin(a)) * d / p.size);
+    return vec4<f32>(c.rgb * c.a, c.a);
+}
+
+fn soft(p: Pixel, turn: f32, radius: f32) -> vec4<f32> {
+    var sum = vec4<f32>(p.color.rgb * p.color.a, p.color.a);
+    sum += tap(p, 0.0, turn, radius) + tap(p, 1.0, turn, radius) + tap(p, 2.0, turn, radius) + tap(p, 3.0, turn, radius);
+    sum += tap(p, 4.0, turn, radius) + tap(p, 5.0, turn, radius) + tap(p, 6.0, turn, radius) + tap(p, 7.0, turn, radius);
+    sum += tap(p, 8.0, turn, radius) + tap(p, 9.0, turn, radius) + tap(p, 10.0, turn, radius) + tap(p, 11.0, turn, radius);
+    sum += tap(p, 12.0, turn, radius) + tap(p, 13.0, turn, radius);
+    sum /= 15.0;
+    let rgb = select(vec3<f32>(0.0), sum.rgb / sum.a, sum.a > 0.0);
+    return vec4<f32>(rgb, sum.a);
+}
+"##
+
+priv const VHS: str = r##"// A worn video tape: colour smeared to the right of soft luma, rows that wobble, a band of static rolling up the
+// picture and faint lines. Tape holds about 240 lines, so its rows are measured against the shorter side of what the frame shows.
+fn luma(c: vec3<f32>) -> f32 {
+    return dot(c, vec3<f32>(0.299, 0.587, 0.114));
+}
+
+fn effect(p: Pixel) -> vec4<f32> {
+    let amount = p.params[0];
+    let frame = u32(max(p.time, 0.0) * 24.0);
+    let view = nuzky_frame();
+    let shown = view.zw * p.size;
+    let unit = min(shown.x, shown.y) / 1080.0;
+    let down = (p.uv.y - view.y) / view.w;
+    let row = floor(p.uv.y * p.size.y / (4.0 * unit));
+    let wobble = (nuzky_noise(vec2<f32>(row * 0.09, p.time * 7.0), p.seed) - 0.5) * 10.0;
+    let roll = fract(down + p.time * 0.17);
+    let band = smoothstep(0.0, 0.03, roll) * (1.0 - smoothstep(0.05, 0.09, roll));
+    let tear = (nuzky_random(vec3<u32>(u32(row), frame, p.seed)) - 0.5) * 30.0 * band;
+    let shift = (wobble + tear) * amount * unit / p.size.x;
+    let px = unit / p.size.x;
+    let at = p.uv + vec2<f32>(shift, 0.0);
+    let here = nuzky_source(at);
+    let soft = (luma(nuzky_source(at - vec2<f32>(2.5 * px, 0.0)).rgb) + luma(here.rgb) * 2.0 + luma(nuzky_source(at + vec2<f32>(2.5 * px, 0.0)).rgb)) / 4.0;
+    let smear = (nuzky_source(at - vec2<f32>(5.0 * px, 0.0)).rgb + nuzky_source(at - vec2<f32>(11.0 * px, 0.0)).rgb + nuzky_source(at - vec2<f32>(18.0 * px, 0.0)).rgb) / 3.0;
+    let chroma = (smear - vec3<f32>(luma(smear))) * vec3<f32>(1.15, 0.95, 1.1);
+    let grain = nuzky_random(vec3<u32>(vec2<u32>(p.uv * p.size / (3.0 * unit)), frame ^ p.seed)) - 0.5;
+    let snow = step(0.86, nuzky_random(vec3<u32>(u32(p.uv.x * p.size.x / (9.0 * unit)), u32(row), frame ^ 99u))) * band;
+    let lines = 1.0 - 0.1 * (0.5 + 0.5 * cos(p.uv.y * p.size.y / (4.0 * unit) * 6.2831853));
+    var tape = (vec3<f32>(soft) + chroma) * 0.9 + vec3<f32>(0.045, 0.04, 0.055);
+    tape = (tape + vec3<f32>(grain * 0.08)) * lines + vec3<f32>(snow * 0.28);
+    return vec4<f32>(mix(p.color.rgb, tape, clamp(amount * 1.6, 0.0, 1.0)), here.a);
+}
+"##
+
+priv const WHIP: str = r##"// What a Whip up or Whip down transition draws over its two clips as they slide, never on a clip by itself: the streak
+// of a camera swung up or down, longest at the cut. 16 samples along the way it moves, each pixel's shifted a little so
+// they blend.
+fn tap(p: Pixel, i: f32, jitter: f32, reach: f32) -> vec4<f32> {
+    return nuzky_source(p.uv + vec2<f32>(0.0, ((i + jitter) / 16.0 - 0.5) * reach));
+}
+
+fn effect(p: Pixel) -> vec4<f32> {
+    let swing = sin(3.14159265 * clamp(p.params[0], 0.0, 1.0));
+    let reach = 0.22 * swing * swing;
+    let jitter = nuzky_random(vec3<u32>(vec2<u32>(p.uv * p.size), 17u));
+    var sum = tap(p, 0.0, jitter, reach) + tap(p, 1.0, jitter, reach) + tap(p, 2.0, jitter, reach) + tap(p, 3.0, jitter, reach);
+    sum += tap(p, 4.0, jitter, reach) + tap(p, 5.0, jitter, reach) + tap(p, 6.0, jitter, reach) + tap(p, 7.0, jitter, reach);
+    sum += tap(p, 8.0, jitter, reach) + tap(p, 9.0, jitter, reach) + tap(p, 10.0, jitter, reach) + tap(p, 11.0, jitter, reach);
+    sum += tap(p, 12.0, jitter, reach) + tap(p, 13.0, jitter, reach) + tap(p, 14.0, jitter, reach);
+    return (sum + p.color) / 16.0;
+}
+"##
+
+priv const ZOOM_BLUR: str = r##"// Streaks out from the middle, as if the camera zoomed during the exposure: 14 samples on the line to the middle.
+fn tap(p: Pixel, i: f32, jitter: f32, reach: f32) -> vec4<f32> {
+    let s = 1.0 - reach * (i + jitter) / 14.0;
+    let c = nuzky_source(vec2<f32>(0.5) + (p.uv - vec2<f32>(0.5)) * s);
+    return vec4<f32>(c.rgb * c.a, c.a);
+}
+
+fn effect(p: Pixel) -> vec4<f32> {
+    let strength = faded(p.params[1], p.time, nuzky_duration());
+    if strength <= 0.0 {
+        return p.color;
+    }
+    let reach = p.params[0] * strength * 0.25;
+    let jitter = nuzky_random(vec3<u32>(vec2<u32>(p.uv * p.size), 11u));
+    var sum = vec4<f32>(p.color.rgb * p.color.a, p.color.a);
+    sum += tap(p, 0.0, jitter, reach) + tap(p, 1.0, jitter, reach) + tap(p, 2.0, jitter, reach) + tap(p, 3.0, jitter, reach);
+    sum += tap(p, 4.0, jitter, reach) + tap(p, 5.0, jitter, reach) + tap(p, 6.0, jitter, reach) + tap(p, 7.0, jitter, reach);
+    sum += tap(p, 8.0, jitter, reach) + tap(p, 9.0, jitter, reach) + tap(p, 10.0, jitter, reach) + tap(p, 11.0, jitter, reach);
+    sum += tap(p, 12.0, jitter, reach) + tap(p, 13.0, jitter, reach);
+    sum /= 15.0;
+    let rgb = select(vec3<f32>(0.0), sum.rgb / sum.a, sum.a > 0.0);
+    return vec4<f32>(rgb, sum.a);
+}
+"##

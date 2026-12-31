@@ -1,0 +1,412 @@
+namespace nz.model.timelines
+
+/// The id and name of the only timeline of a project that keeps no list of them.
+pub const FIRST_TIMELINE: str = "timeline-1"
+pub const FIRST_TIMELINE_NAME: str = "Timeline 1"
+pub const MAX_TIMELINES: u64 = 50
+pub const MAX_TIMELINE_NAME_CHARS: u64 = 100
+
+/// One of a project's timelines, in the order the user keeps them.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct Timeline {
+    pub id: str
+    pub name: str
+    /// What it holds while another timeline is open; the open one's is in the project's own fields.
+    @nz.serde.Serde(skip: true)
+    pub content: Option<nz.model.timelines.Closed>
+}
+
+/// What a project keeps for each timeline, under the names of its own fields.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct TimelineContent {
+    pub canvas: nz.model.Canvas
+    pub tracks: Vec<nz.model.Track>
+    @nz.serde.Serde(skip: true, default: true)
+    pub thumbnails: Vec<nz.model.Thumbnail>
+    @nz.serde.Serde(skip: true, default: true)
+    pub reel_candidates: Vec<nz.model.ReelCandidate>
+    @nz.serde.Serde(skip: true, default: true)
+    pub chapters: Vec<nz.model.Chapter>
+    @nz.serde.Serde(skip: true)
+    pub imported: Option<nz.model.Imported>
+    @nz.serde.Serde(skip: true)
+    pub script: str = ""
+    @nz.serde.Serde(skip: true)
+    pub unlinked: bool = false
+    @nz.serde.Serde(skip: true, default: true)
+    pub speech_cuts: Vec<nz.model.SpeechCut>
+    @nz.serde.Serde(skip: true)
+    pub caption_look: Option<nz.model.CaptionLook>
+}
+
+/// A timeline as a list of them shows it.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct TimelineInfo {
+    pub id: str
+    pub name: str
+    /// The one the project's own tracks are, which edits change.
+    pub open: bool
+    pub width: u32
+    pub height: u32
+    pub fps: u32
+    pub duration_us: i64
+    /// The clips on its tracks.
+    pub clips: u64
+    /// The media it uses, by id.
+    pub asset_ids: Vec<str>
+    /// Whether it has captions, and chapters, to save beside its export.
+    pub captions: bool
+    pub chapters: bool
+}
+
+/// What an undo, a redo or a restored version did to the timelines.
+@derive(nz.serde.Serde, Eq, Show, Default)
+pub struct Shown {
+    /// The timeline it opened, since what it changed is there and not where the user was.
+    pub opened: Option<str>
+    /// The timelines it changed that stay closed.
+    pub also: Vec<str>
+    /// The timelines it took away, other than the one the user was on.
+    pub gone: Vec<str>
+}
+
+/// The content of a timeline that is not open.
+@derive(Eq, Show)
+pub struct Closed { pub content: TimelineContent }
+
+impl std.Json for Closed {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) { std.Json.to_json<TimelineContent>(x.content, mut out, mut at) }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        Closed { content: std.Json.from_json_at<TimelineContent>(bytes, mut at, depth)? }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "Closed") }
+}
+
+/// Whether both hold the same.
+pub fn Closed.same(a: Closed, b: Closed) -> bool { a.content == b.content }
+
+/// Every clip, also those its transcript cuts keep.
+fn TimelineContent.clips(c: TimelineContent) -> Vec<view nz.model.Clip> from { c } { every_clip(c.tracks, c.speech_cuts) }
+
+fn TimelineContent.uses(c: TimelineContent, asset_id: str) -> bool {
+    if media_on(c.tracks, c.speech_cuts, c.thumbnails).contains(asset_id) { return true }
+    for cut in c.speech_cuts {
+        if cut.before is .Some(edge) && edge.asset_id == asset_id { return true }
+        if cut.after is .Some(edge) && edge.asset_id == asset_id { return true }
+    }
+    false
+}
+
+fn every_clip(tracks: [nz.model.Track], speech_cuts: [nz.model.SpeechCut]) -> Vec<view nz.model.Clip> from { tracks, speech_cuts } {
+    let out: Vec<view nz.model.Clip> = []
+    for ti in 0..tracks.len() {
+        for ci in 0..tracks[ti].clips.len() {
+            let clip: view nz.model.Clip = tracks[ti].clips[ci]
+            out.push(clip)
+        }
+    }
+    for i in 0..speech_cuts.len() {
+        for ti in 0..speech_cuts[i].tracks.len() {
+            for ci in 0..speech_cuts[i].tracks[ti].track.clips.len() {
+                let clip: view nz.model.Clip = speech_cuts[i].tracks[ti].track.clips[ci]
+                out.push(clip)
+            }
+        }
+    }
+    out
+}
+
+/// The media a timeline uses, by id: on its clips, in what its transcript cuts keep and on its covers. Sorted.
+priv fn media_on(tracks: [nz.model.Track], speech_cuts: [nz.model.SpeechCut], covers: [nz.model.Thumbnail]) -> Vec<str> {
+    let ids: Vec<str> = []
+    for clip in every_clip(tracks, speech_cuts) {
+        if clip.content is .Media(m) {
+            ids.push(m.asset_id.clone())
+            if m.background is .Image { asset_id } { ids.push(asset_id.clone()) }
+        } else if clip.content is .Graphic(g) {
+            for id in nz.model.scene.images(g.scene) { ids.push(id.clone()) }
+        }
+    }
+    for cover in covers {
+        if cover.image is .Some(id) { ids.push(id.clone()) }
+        for overlay in cover.overlays { ids.push(overlay.asset_id.clone()) }
+    }
+    ids.sort()
+    ids.dedup()
+    ids
+}
+
+fn nz.model.Project.take_content(mut p: nz.model.Project) -> TimelineContent {
+    TimelineContent {
+        canvas: p.canvas.clone(),
+        tracks: std.mem.take(mut p.tracks),
+        thumbnails: std.mem.take(mut p.thumbnails),
+        reel_candidates: std.mem.take(mut p.reel_candidates),
+        chapters: std.mem.take(mut p.chapters),
+        imported: p.imported.take(),
+        script: std.mem.take(mut p.script),
+        unlinked: std.mem.take(mut p.unlinked),
+        speech_cuts: std.mem.take(mut p.speech_cuts),
+        caption_look: p.caption_look.take(),
+    }
+}
+
+fn nz.model.Project.put_content(mut p: nz.model.Project, move content: TimelineContent) {
+    let TimelineContent {
+        canvas, tracks, thumbnails, reel_candidates, chapters, imported, script, unlinked, speech_cuts, caption_look,
+    } = move content
+    p.canvas = canvas
+    p.tracks = tracks
+    p.thumbnails = thumbnails
+    p.reel_candidates = reel_candidates
+    p.chapters = chapters
+    p.imported = imported
+    p.script = script
+    p.unlinked = unlinked
+    p.speech_cuts = speech_cuts
+    p.caption_look = caption_look
+}
+
+/// The id and name of the open timeline.
+pub fn nz.model.Project.open_timeline(p: nz.model.Project) -> (str, str) {
+    for t in p.timelines { if t.content is .None { return (t.id.clone(), t.name.clone()) } }
+    (FIRST_TIMELINE, FIRST_TIMELINE_NAME)
+}
+
+/// Whether there is more than one timeline, so which one is meant has to be said.
+pub fn nz.model.Project.has_timelines(p: nz.model.Project) -> bool { p.timelines.len() > 1 }
+
+/// The timelines that are not open; `content` of each is there.
+pub fn nz.model.Project.closed(p: nz.model.Project) -> Vec<view Timeline> from { p } {
+    let out: Vec<view Timeline> = []
+    for i in 0..p.timelines.len() {
+        let timeline: view Timeline = p.timelines[i]
+        if timeline.content is .Some(_) { out.push(timeline) }
+    }
+    out
+}
+
+/// The tracks of every timeline, the open one's first.
+pub fn nz.model.Project.all_tracks(p: nz.model.Project) -> Vec<view nz.model.Track> from { p } {
+    let out: Vec<view nz.model.Track> = []
+    for i in 0..p.tracks.len() {
+        let track: view nz.model.Track = p.tracks[i]
+        out.push(track)
+    }
+    for i in 0..p.timelines.len() {
+        let .Some(closed) = p.timelines[i].content else { continue }
+        for ti in 0..closed.content.tracks.len() {
+            let track: view nz.model.Track = closed.content.tracks[ti]
+            out.push(track)
+        }
+    }
+    out
+}
+
+/// The tracks of the open timeline and of the closed ones that `other` does not have just so: all that can differ
+/// between the two, however many timelines stayed as they were.
+pub fn nz.model.Project.tracks_beside(p: nz.model.Project, other: nz.model.Project) -> Vec<view nz.model.Track> from { p } {
+    let out: Vec<view nz.model.Track> = []
+    for i in 0..p.tracks.len() {
+        let track: view nz.model.Track = p.tracks[i]
+        out.push(track)
+    }
+    for i in 0..p.timelines.len() {
+        let .Some(closed) = p.timelines[i].content else { continue }
+        let left_alone = false
+        for theirs in other.timelines { if theirs.content is .Some(c) && c.same(closed) { left_alone = true } }
+        if left_alone { continue }
+        for ti in 0..closed.content.tracks.len() {
+            let track: view nz.model.Track = closed.content.tracks[ti]
+            out.push(track)
+        }
+    }
+    out
+}
+
+priv fn info(
+    id: str,
+    name: str,
+    open: bool,
+    canvas: nz.model.Canvas,
+    tracks: [nz.model.Track],
+    move asset_ids: Vec<str>,
+    chapters: bool,
+) -> TimelineInfo {
+    let clips: u64 = 0
+    let captions = false
+    for t in tracks {
+        clips += t.clips.len()
+        if t.is_captions() && !t.clips.is_empty() { captions = true }
+    }
+    TimelineInfo {
+        id: id.clone(),
+        name: name.clone(),
+        open,
+        width: canvas.width,
+        height: canvas.height,
+        fps: canvas.fps,
+        duration_us: nz.model.duration_of(tracks),
+        clips,
+        asset_ids,
+        captions,
+        chapters,
+    }
+}
+
+priv fn open_info(p: nz.model.Project, id: str, name: str) -> TimelineInfo {
+    info(id, name, true, p.canvas, p.tracks, media_on(p.tracks, p.speech_cuts, p.thumbnails), !p.chapters.is_empty())
+}
+
+/// Every timeline, the only one of a project that has one included.
+pub fn nz.model.Project.list_timelines(p: nz.model.Project) -> Vec<TimelineInfo> {
+    if p.timelines.is_empty() { return [open_info(p, FIRST_TIMELINE, FIRST_TIMELINE_NAME)] }
+    let out: Vec<TimelineInfo> = []
+    for t in p.timelines {
+        match t.content {
+            .None => out.push(open_info(p, t.id, t.name))
+            .Some(closed) => {
+                let c = closed.content
+                let media = media_on(c.tracks, c.speech_cuts, c.thumbnails)
+                out.push(info(t.id, t.name, false, c.canvas, c.tracks, media, !c.chapters.is_empty()))
+            }
+        }
+    }
+    out
+}
+
+/// The ids and names of the timelines.
+priv fn named(p: nz.model.Project) -> Vec<(str, str)> {
+    if p.timelines.is_empty() { return [(FIRST_TIMELINE, FIRST_TIMELINE_NAME)] }
+    [(t.id.clone(), t.name.clone()) for t in p.timelines]
+}
+
+/// The timeline a person or an agent names, by its id or else by its name.
+pub fn nz.model.Project.find_timeline(p: nz.model.Project, named: str) -> str fails { nz.model.Error } {
+    let known = nz.model.timelines.named(p)
+    for t in known { if t.0 == named { return t.0.clone() } }
+    let wanted = std.text.lower(nz.model.trimmed(named))
+    let same: Vec<str> = [t.0.clone() for t in known if std.text.lower(t.1) == wanted]
+    if same.is_empty() {
+        let list: Vec<str> = ["“${t.1}” (${t.0})" for t in known]
+        fail nz.model.Error.new("UNKNOWN_TIMELINE: the project has no timeline “$named”, only ${std.text.join(list, ", ")}")
+    }
+    if same.len() > 1 {
+        fail nz.model.Error.new("UNKNOWN_TIMELINE: several timelines are called “$named”; give the id instead")
+    }
+    same[0].clone()
+}
+
+fn nz.model.Project.timeline_at(p: nz.model.Project, id: str) -> u64 fails { nz.model.Error } {
+    for i in 0..p.timelines.len() { if p.timelines[i].id == id { return i } }
+    fail nz.model.Error.new("UNKNOWN_TIMELINE: the project has no timeline $id")
+}
+
+/// Opens the timeline `id`. Its content and that of the one open until now change places and nothing else changes.
+pub fn nz.model.Project.open(mut p: nz.model.Project, id: str) fails { nz.model.Error } {
+    if p.open_timeline().0 == id { return }
+    let to = p.timeline_at(id)?
+    let content = p.take_content()
+    for i in 0..p.timelines.len() {
+        if p.timelines[i].content is .None {
+            p.timelines[i].content = .Some(Closed { content })
+            break
+        }
+    }
+    match p.timelines[to].content.take() {
+        .Some(closed) => p.put_content(closed.content)
+        .None => ()
+    }
+}
+
+/// The project with the timeline `id` open.
+pub fn nz.model.Project.viewing(p: nz.model.Project, id: str) -> nz.model.Project fails { nz.model.Error } {
+    let project = p.clone()
+    project.open(id)?
+    project
+}
+
+/// The timeline `id` as a project of its own, without the others.
+pub fn nz.model.Project.only(p: nz.model.Project, id: str) -> nz.model.Project fails { nz.model.Error } {
+    let project = p.viewing(id)?
+    project.timelines.clear()
+    project.version = project.format()
+    project
+}
+
+/// This project with `made`, a copy of its open timeline worked on apart (`only`), in place of that timeline. Media
+/// `made` lost stays while another timeline uses it.
+pub fn nz.model.Project.with_open(p: nz.model.Project, move made: nz.model.Project) -> nz.model.Project {
+    let project = made
+    project.timelines = p.timelines.clone()
+    for asset in p.assets {
+        if project.asset(asset.id) is .None && p.used_on_closed(asset.id) { project.assets.push(asset.clone()) }
+    }
+    project.version = project.format()
+    project
+}
+
+/// This project with its timeline `id` as `made` has it, open, and the media `made` brings. The other timelines and
+/// everything the timelines share stay as they are here.
+pub fn nz.model.Project.with_timeline(p: nz.model.Project, id: str, made: nz.model.Project) -> nz.model.Project fails { nz.model.Error } {
+    let project = p.viewing(id)?
+    let shown = made.viewing(id)?
+    project.put_content(shown.take_content())
+    for asset in made.assets { if project.asset(asset.id) is .None { project.assets.push(asset.clone()) } }
+    project.version = project.format()
+    project
+}
+
+/// The project as it is kept to compare: with its first timeline open, whichever the user has open.
+pub fn nz.model.Project.settled(p: nz.model.Project) -> nz.model.Project {
+    if p.timelines.is_empty() { return p.clone() }
+    p.viewing(p.timelines[0].id) ?? p.clone()
+}
+
+/// Whether the two hold the same, whichever of their timelines is open.
+pub fn nz.model.Project.same_as(p: nz.model.Project, other: nz.model.Project) -> bool {
+    if p.open_timeline().0 == other.open_timeline().0 { return p == other }
+    p.settled() == other.settled()
+}
+
+priv fn has(list: Vec<(str, str)>, id: str) -> bool {
+    for t in list { if t.0 == id { return true } }
+    false
+}
+
+/// Opens the timeline to show after this project took the place of `from`: where the user was, unless something
+/// changed and all of it on others. A project with one timeline has nothing to choose.
+pub fn nz.model.Project.show_change(mut p: nz.model.Project, from: nz.model.Project) -> Shown {
+    if !p.has_timelines() && !from.has_timelines() { return std.Default.default() }
+    let was_open = from.open_timeline().0
+    let (now, before) = (named(p), named(from))
+    let changed: Vec<(str, str)> = []
+    for t in now { if has(before, t.0) && !p.same_timeline(from, t.0) { changed.push(t.clone()) } }
+    for t in now { if !has(before, t.0) { changed.push(t.clone()) } }
+    let stays = has(now, was_open) && (changed.is_empty() || has(changed, was_open))
+    let to = if stays { was_open.clone() } else if changed.is_empty() { p.open_timeline().0 } else { changed[0].0.clone() }
+    let shown = Shown { opened: .None, also: [], gone: [] }
+    for t in before { if t.0 != was_open && !has(now, t.0) { shown.gone.push(t.1.clone()) } }
+    if (try p.open(to)) is .Err(_) { return std.Default.default() }
+    for t in changed { if t.0 != to { shown.also.push(t.1.clone()) } }
+    if to != was_open { for t in now { if t.0 == to { shown.opened = .Some(t.1.clone()) } } }
+    shown
+}
+
+/// Whether the timeline `id`, which both have, holds the same in both.
+pub fn nz.model.Project.same_timeline(p: nz.model.Project, other: nz.model.Project, id: str) -> bool {
+    content_of(p, id) == content_of(other, id)
+}
+
+priv fn content_of(p: nz.model.Project, id: str) -> TimelineContent {
+    for t in p.timelines { if t.id == id && t.content is .Some(closed) { return closed.content.clone() } }
+    let open = p.clone()
+    open.take_content()
+}
+
+/// Whether a timeline that is not open uses the media.
+fn nz.model.Project.used_on_closed(p: nz.model.Project, asset_id: str) -> bool {
+    for t in p.timelines { if t.content is .Some(closed) && closed.content.uses(asset_id) { return true } }
+    false
+}

@@ -1,0 +1,84 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show, Copy)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct InspectThumbnail {
+    pub format: nz.model.ThumbnailFormat
+    pub width: Option<u32>
+    pub safe_zones: bool = false
+}
+
+namespace nz.mcp.tools.inspect_thumbnail
+
+const ABOUT: str = "Draw the project's thumbnail of format (cover_9x16 is 1080x1920, youtube_16x9 1280x720) as ONE PNG, width pixels wide (96 up to its own width, half by default), exactly as export_thumbnail writes it, with texts [{text, behind, hidden}]: hidden is the share of a text behind the person that they cover, 0..1, always 0 in front; about 0.05-0.3 lets the head overlap the letters while they stay readable. safe_zones=true tints what the apps cover: on a cover red for the Reels interface and blue outside the 3:4 middle the profile grid shows; on a YouTube thumbnail red for the duration badge in the bottom right corner. Only reads. Text behind the person, an outline, or a background that is blurred, dimmed or a colour needs the mask of the person in the frame, or in the image a cover made from one shows; when it is not in the cache yet MASK_NOT_READY names the job making it: wait with job action wait, then inspect again. THUMBNAIL_MISSING: apply_edits setThumbnail first. INVALID_RANGE: cuts left the frame past the end; set timeUs again. MEDIA_MISSING names a file the cover is drawn from, also an overlay's: ask the user to put it back, or drop that overlay. When the face and person models are missing, keep waiting while the open app asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without tools that need them. VISION_UNAVAILABLE as for segment_subject."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "format": {
+   "$ref": "#/$defs/ThumbnailFormat"
+  },
+  "safe_zones": {
+   "default": false,
+   "description": "Shades what the apps cover: outside the Reels safe area and the 3:4 profile grid on a cover, the\nduration badge on a YouTube thumbnail.",
+   "type": "boolean"
+  },
+  "width": {
+   "description": "Pixels, 96 to the thumbnail's own width; half of it by default.",
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "format"
+ ],
+ "type": "object"
+}"##
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.InspectThumbnail, state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.mcp.ToolResult
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = b.media_project(state.project)
+    let thumbnail = nz.mcp.thumbnails.of(project, args.format)?
+    let full = args.format.size().0
+    let width = args.width ?? full / 2
+    if width < 96 || width > full { fail nz.mcp.failed("INVALID_ARGUMENTS: width must be 96..=$full") }
+    nz.mcp.thumbnails.check_files(project, thumbnail)?
+    if thumbnail.image is .None { b.await_mattes(project, state, [thumbnail.time_us], mut turn)? }
+    let .Some(rendered) = drawn(b, project, thumbnail, width)? else {
+        let ask = nz.mcp.params.SegmentSubject { time_us: .None, format: .Some(args.format) }
+        let job = nz.mcp.tools.segment_subject.run(b, ask, state, mut turn)?
+        fail nz.mcp.failed("MASK_NOT_READY: making the person's mask as job ${job.text("job_id") ?? ""}; wait with job action wait until done, then inspect_thumbnail again")
+    }
+    if args.safe_zones { nz.mcp.media.shade_thumbnail_zones(mut rendered.rgba.view_of_mut(), rendered.width, rendered.height, args.format) }
+    let png = nz.engine.thumbnail.encode(rendered, .Png) catch { why => fail why.to_model() }
+    let info = nz.mcp.json.object([
+        ("revision", nz.mcp.json.count(state.stamp.revision)), ("format", nz.mcp.json.of(args.format)), ("time_us", nz.mcp.json.int(thumbnail.time_us)),
+        ("image", nz.mcp.json.or_null(thumbnail.image)), ("width", nz.mcp.json.count(rendered.width.to_u64())),
+        ("height", nz.mcp.json.count(rendered.height.to_u64())), ("texts", nz.mcp.thumbnails.texts(thumbnail, rendered.hidden)),
+    ])
+    nz.mcp.ToolResult.success([.Text(nz.mcp.json.encode(info)), .Image { data: std.enc.base64_str(png, .Standard), mime: "image/png" }])
+}
+
+/// The cover `width` pixels wide; none when the person's mask it needs is not made yet.
+priv fn drawn(b: nz.mcp.Backend, project: nz.model.Project, thumbnail: nz.model.Thumbnail, width: u32) -> Option<nz.engine.thumbnail.RenderedThumbnail>
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let r = nz.mcp.thumbnails.renderer(b.host.cache_dir)?
+    defer nz.engine.render.Renderer.close(move r)
+    let frame = match move b.closed.with({ closed => try nz.engine.thumbnail.thumbnail_frame(mut r, project, thumbnail, closed) }) {
+        .Ok(frame) => move frame
+        .Err(why) => fail why.to_model()
+    }
+    defer nz.engine.pictures.Held.close(move frame)
+    let mask: Option<Vec<u8>> = .None
+    if thumbnail.needs_mask() {
+        b.check_models(nz.vision.models.mask(), .Vision)?
+        let size = (frame.shown.width, frame.shown.height)
+        mask = frame.with({ picture => nz.vision.cached_alpha(picture.data, size, b.host.cache_dir) })
+        if mask is .None { return .None }
+    }
+    let rendered = nz.engine.thumbnail.render_thumbnail(mut r, project, thumbnail, frame, nz.mcp.thumbnails.alpha_of(mask), width) catch { why => fail why.to_model() }
+    .Some(rendered)
+}

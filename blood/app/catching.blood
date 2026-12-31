@@ -1,0 +1,24 @@
+/// Bugs in the work of a job, which `nz.sys.traps.caught` keeps from ending more than the thread they happen on.
+namespace nz.app.jobs
+
+/// What `entry` makes of `given` on a thread called `name`, or `CRASHED: …` with what a bug in it said, which is also in the
+/// log and in what Help improve Nuzky sends. `entry` is written as for `nz.sys.traps.caught`.
+pub fn catching<A: std.Portable + ?Discard, R: std.Portable>(
+    name: str,
+    move given: A,
+    entry: (move nz.sys.traps.Work<A, R>) -> (),
+) -> Result<R, nz.model.Error> needs { nz.sys.Machine, std.sys.Threads, std.Log } {
+    match move nz.sys.traps.caught<A, R>(name, move given, entry) {
+        .Ok(made) => .Ok(move made)
+        .Err(why) => .Err(nz.model.Error.new("CRASHED: $why"))
+    }
+}
+
+/// Notes a bug on the thread of the window, which ends the app, in the log and in the file that marks this Nuzky as running,
+/// where the next start finds it. For `nuzky_trapped`, which the program around the app calls with what the trap said.
+pub fn ended(said: str) needs { nz.app.diagnostics.Logging, std.Log } {
+    let (place, message) = nz.sys.traps.parted(nz.app.crash.bug(said))
+    let (code, _) = nz.app.diagnostics.cut(message, " in ") ?? (message.clone(), "")
+    nz.app.crash.trapped(if place.is_empty() { code } else { "$code at $place" })
+    let _ = nz.sys.traps.noted("main", said)
+}

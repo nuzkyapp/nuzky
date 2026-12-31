@@ -1,0 +1,140 @@
+/// The Fourier transform of real values in 64 bits, for lengths that are a power of two.
+namespace nz.analysis.fft
+
+/// One pass: four or two parts of `length` values become one, for `stride` transforms side by side. `re` and `im` turn the
+/// parts after the first, one part after another.
+priv struct Stage { radix: u64, length: u64, stride: u64, re: Vec<f64>, im: Vec<f64> }
+
+/// A transform of one length with the room it works in.
+struct Fft {
+    length: u64
+    priv stages: Vec<Stage>
+    /// Turns the transform of half the length into the one of the real values.
+    priv turn_re: Vec<f64>
+    priv turn_im: Vec<f64>
+    priv ar: Vec<f64>
+    priv ai: Vec<f64>
+    priv br: Vec<f64>
+    priv bi: Vec<f64>
+}
+
+fn Fft.new(length: u64) -> Fft requires length >= 4 && length & (length - 1) == 0 {
+    let half = length / 2
+    let stages: Vec<Stage> = []
+    let (left, stride) = (half, 1u64)
+    while left > 1 {
+        let radix: u64 = if left % 4 == 0 { 4 } else { 2 }
+        let part = left / radix
+        let re: Vec<f64> = Vec.with_capacity<f64>(part * (radix - 1))
+        let im: Vec<f64> = Vec.with_capacity<f64>(part * (radix - 1))
+        for j in 1..radix {
+            for p in 0..part {
+                let (sin, cos) = std.f64.sin_cos(-std.f64.TAU * (p * j).to_f64() / left.to_f64())
+                re.push(cos)
+                im.push(sin)
+            }
+        }
+        stages.push(Stage { radix, length: part, stride, re, im })
+        left = part
+        stride *= radix
+    }
+    let turn_re: Vec<f64> = Vec.with_capacity<f64>(half + 1)
+    let turn_im: Vec<f64> = Vec.with_capacity<f64>(half + 1)
+    for k in 0..=half {
+        let (sin, cos) = std.f64.sin_cos(-std.f64.TAU * k.to_f64() / length.to_f64())
+        turn_re.push(cos)
+        turn_im.push(sin)
+    }
+    let room: Vec<f64> = Vec.filled<f64>(half, 0.0)
+    Fft { length, stages, turn_re, turn_im, ar: room.clone(), ai: room.clone(), br: room.clone(), bi: room }
+}
+
+/// The lower half of the transform of `values`, which are as many as the plan's length, and its middle: `length / 2 + 1`
+/// values, not scaled.
+fn Fft.forward(
+    mut f: Fft, values: [f64], mut re: [f64], mut im: [f64],
+) requires values.len() == f.length && re.len() == f.length / 2 + 1 && im.len() == re.len() {
+    let half = f.length / 2
+    for k in 0..half {
+        f.ar[k] = values[2 * k]
+        f.ai[k] = values[2 * k + 1]
+    }
+    for i in 0..f.stages.len() {
+        pass(f.stages[i], f.ar, f.ai, mut f.br.view_of_mut(), mut f.bi.view_of_mut())
+        std.mem.swap(mut f.ar, mut f.br)
+        std.mem.swap(mut f.ai, mut f.bi)
+    }
+    re[0] = f.ar[0] + f.ai[0]
+    im[0] = 0.0
+    re[half] = f.ar[0] - f.ai[0]
+    im[half] = 0.0
+    for k in 1..half / 2 + 1 {
+        let m = half - k
+        let (er, ei) = ((f.ar[k] + f.ar[m]) * 0.5, (f.ai[k] - f.ai[m]) * 0.5)
+        let (dr, di) = ((f.ai[k] + f.ai[m]) * 0.5, (f.ar[m] - f.ar[k]) * 0.5)
+        let (tr, ti) = (dr * f.turn_re[k] - di * f.turn_im[k], dr * f.turn_im[k] + di * f.turn_re[k])
+        re[k] = er + tr
+        im[k] = ei + ti
+        re[m] = er - tr
+        im[m] = ti - ei
+    }
+}
+
+priv fn pass(s: Stage, xr: [f64], xi: [f64], mut yr: [f64], mut yi: [f64]) {
+    let (n, stride) = (s.length, s.stride)
+    for p in 0..n {
+        if s.radix == 2 {
+            let (wr, wi) = (s.re[p], s.im[p])
+            for q in p * stride..(p + 1) * stride {
+                let (ar, ai, br, bi) = (xr[q], xi[q], xr[q + n * stride], xi[q + n * stride])
+                let (dr, di) = (ar - br, ai - bi)
+                let to = q + p * stride
+                yr[to] = ar + br
+                yi[to] = ai + bi
+                yr[to + stride] = dr * wr - di * wi
+                yi[to + stride] = dr * wi + di * wr
+            }
+            continue
+        }
+        let (ur, ui, vr, vi) = (s.re[p], s.im[p], s.re[p + n], s.im[p + n])
+        let (wr, wi) = (s.re[p + 2 * n], s.im[p + 2 * n])
+        for q in p * stride..(p + 1) * stride {
+            let (ar, ai, br, bi) = (xr[q], xi[q], xr[q + n * stride], xi[q + n * stride])
+            let (cr, ci) = (xr[q + 2 * n * stride], xi[q + 2 * n * stride])
+            let (dr, di) = (xr[q + 3 * n * stride], xi[q + 3 * n * stride])
+            let (sr, si, tr, ti) = (ar + cr, ai + ci, ar - cr, ai - ci)
+            let (er, ei, fr, fi) = (br + dr, bi + di, br - dr, bi - di)
+            let to = q + 3 * p * stride
+            yr[to] = sr + er
+            yi[to] = si + ei
+            let (gr, gi, hr, hi, kr, ki) = (tr + fi, ti - fr, sr - er, si - ei, tr - fi, ti + fr)
+            yr[to + stride] = gr * ur - gi * ui
+            yi[to + stride] = gr * ui + gi * ur
+            yr[to + 2 * stride] = hr * vr - hi * vi
+            yi[to + 2 * stride] = hr * vi + hi * vr
+            yr[to + 3 * stride] = kr * wr - ki * wi
+            yi[to + 3 * stride] = kr * wi + ki * wr
+        }
+    }
+}
+
+/// How much `values` are like themselves up to `last` places later, not scaled.
+fn autocorrelation(values: [f64], last: u64) -> Vec<f64> {
+    let size: u64 = 4
+    while size < 2 * values.len() { size *= 2 }
+    let fft = Fft.new(size)
+    let padded: Vec<f64> = Vec.filled<f64>(size, 0.0)
+    for i in 0..values.len() { padded[i] = values[i] }
+    let re: Vec<f64> = Vec.filled<f64>(size / 2 + 1, 0.0)
+    let im = re.clone()
+    fft.forward(padded, mut re.view_of_mut(), mut im.view_of_mut())
+    // The power is real and even, so its transform is the same both ways and real too.
+    for k in 0..=size / 2 {
+        let power = re[k] * re[k] + im[k] * im[k]
+        padded[k] = power
+        if k > 0 && k < size / 2 { padded[size - k] = power }
+    }
+    fft.forward(padded, mut re.view_of_mut(), mut im.view_of_mut())
+    re.truncate(last + 1)
+    re
+}

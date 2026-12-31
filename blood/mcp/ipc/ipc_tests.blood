@@ -1,0 +1,391 @@
+namespace nz.mcp.ipc.security
+
+test "reject symlink token, wrong modes and a foreign directory" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "ipc-trust")?
+        defer temp.close_quiet()
+        let dir = nz.mcp.private_folder(temp.path())?
+        directory(dir)?
+        let (secret, path) = ("$dir/secret", "$dir/token")
+        std.sys.write_text(secret, "PRIVATE KEY MUST NEVER BE SENT")?
+        std.sys.Fs.symlink(secret, path)?
+        assert nz.mcp.why_of(try token(path)).starts_with("IPC_UNTRUSTED")
+        assert (try create_private(path, "x")).is_err()
+        std.sys.Fs.remove(path)?
+        let whole = std.text.repeat("a", TOKEN_LEN)
+        write_with(path, whole, 0o644)?
+        assert (try token(path)).is_err()
+        write_with(path, whole, 0o600)?
+        assert token(path)? == whole
+        for text in [std.text.repeat("a", TOKEN_LEN - 1), std.text.repeat("g", TOKEN_LEN), std.text.repeat("a", TOKEN_LEN + 1)] {
+            write_with(path, text, 0o600)?
+            assert (try token(path)).is_err()
+        }
+        let shared = "${temp.path()}/shared"
+        std.sys.Fs.create_dir_mode(shared, 0o755)?
+        assert (try directory(shared)).is_err()
+        let link = "${temp.path()}/link"
+        std.sys.Fs.symlink(dir, link)?
+        assert (try directory(link)).is_err()
+        assert uid() == 0 || (try directory("/")).is_err()
+        assert (try verify_uid(uid() + 1)).is_err()
+        let (a, b) = nz.mcp.ipc.pair()?
+        let ours = (try peer(a)).is_ok()
+        nz.mcp.ipc.Socket.release(move a)
+        nz.mcp.ipc.Socket.release(move b)
+        assert ours
+    }
+}
+
+priv fn write_with(path: str, text: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove(path) ?? ()
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, text)?
+}
+
+test "token comparison checks every position and length" {
+    let token = std.text.repeat("a", TOKEN_LEN)
+    assert equal_token(token, token)
+    for i in 0..TOKEN_LEN {
+        assert !equal_token(token, "${std.text.repeat("a", i)}b${std.text.repeat("a", TOKEN_LEN - 1 - i)}")
+    }
+    assert !equal_token(token, std.text.repeat("a", TOKEN_LEN - 1)) && !equal_token("", "")
+}
+
+namespace nz.mcp.ipc.wire
+
+priv fn drip(move socket: nz.mcp.ipc.Socket) needs { nz.mcp.ipc.Talking } {
+    for _ in 0u64..20 {
+        if (try socket.write(" ", TAKES_WITHIN_NS)).is_err() { break }
+        std.sys.Clock.sleep(std.time.millis(15))
+    }
+    nz.mcp.ipc.Socket.release(move socket)
+}
+
+test "a hello deadline cannot be extended by dripping bytes" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let (read, sender) = nz.mcp.ipc.pair()?
+        let writer = nz.mcp.ipc.started(std.sys.Thread.spawn(move sender, .{}, { move s => drip(move s) }), { move s => nz.mcp.ipc.Socket.release(move s) })
+        let reader = Reader.new(move read)
+        let began = std.sys.Clock.now()
+        assert nz.mcp.why_of(try reader.line(4096, .Some(began + 80_000_000))).starts_with("IPC_UNTRUSTED")
+        assert std.sys.Clock.now() - began < 250_000_000
+        Reader.release(move reader)
+        nz.mcp.ipc.end(move writer)
+    }
+}
+
+test "a reply reads after the peer hung up, and what follows it is not lost" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } {
+        let (read, sender) = nz.mcp.ipc.pair()?
+        sender.write("{\"ok\":false}\n{\"n\":2}\n", TAKES_WITHIN_NS) ?? ()
+        nz.mcp.ipc.Socket.release(move sender)
+        let reader = Reader.new(move read)
+        defer Reader.release(move reader)
+        assert std.text.from_utf8_lossy(reader.line(4096, .Some(std.sys.Clock.now() + 1_000_000_000))?) == "{\"ok\":false}\n"
+        assert reader.receive<nz.serde.Value>(4096, .None)? == nz.mcp.args("{\"n\":2}")
+        assert nz.mcp.why_of(try reader.line(4096, .None)).starts_with("IPC_CLOSED")
+    }
+}
+
+namespace nz.mcp.ipc.workers
+
+test "requests over the limit wait their turn up to a bound" {
+    let queue = Queue.new<u64>()
+    for i in 0..MAX_IN_FLIGHT + MAX_WAITING {
+        match queue.add(i)? {
+            .Start(work) => assert i < MAX_IN_FLIGHT && work == i
+            .Waits => assert i >= MAX_IN_FLIGHT
+        }
+    }
+    assert nz.mcp.why_of(try queue.add(99)).starts_with("REQUEST_LIMIT")
+    assert queue.next() == .Some(MAX_IN_FLIGHT) && queue.next() == .Some(MAX_IN_FLIGHT + 1)
+    assert queue.add(100)? is .Waits
+    queue.waiting.clear()
+    for _ in 0..MAX_IN_FLIGHT { assert queue.next() is .None }
+    assert queue.add(101)? is .Start(_)
+}
+
+namespace nz.mcp.ipc
+
+/// Two sockets that are each other's peer.
+fn pair() -> (Socket, Socket) needs { Talking } fails { std.os.Errno } {
+    let (a, b) = std.os.unix_pair()?
+    (Socket.of(move a), Socket.of(move b))
+}
+
+/// The thread; none when the system gave none, and `let_go` takes back what it was to work with.
+fn started<A: ?Discard + std.Portable>(move spawned: Result<std.sys.Thread<()>, std.sys.Thread.SpawnError<A>>, let_go: (move A) -> ()) -> Option<std.sys.Thread<()>> {
+    match move spawned {
+        .Ok(thread) => .Some(move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            let_go(move arg)
+            .None
+        }
+    }
+}
+
+fn end(move thread: Option<std.sys.Thread<()>>) { if move thread is .Some(t) { std.sys.Thread.join(move t) } }
+
+/// A project the app holds open, in a folder of its own.
+priv struct Fixture { socket: str, host: nz.session.host.Host }
+
+priv fn Fixture.new(folder: str) -> Fixture needs { nz.mcp.Host } fails { nz.model.Error } {
+    Fixture { socket: "$folder/project.sock", host: nz.mcp.open_host(folder)? }
+}
+
+priv fn Fixture.release(move f: Fixture) needs { nz.mcp.Host } {
+    let Fixture { host, .. } = move f
+    nz.session.host.Host.release(move host)
+}
+
+priv fn Fixture.listener(f: Fixture, access: bool = true) -> Listener needs { nz.mcp.Host } fails { nz.model.Error } {
+    Listener.at(f.host.share(), f.socket, std.sync.Shared.new_atomic(access))?
+}
+
+priv fn closed(move l: Listener) needs { nz.mcp.Host } { std.sys.Thread.join(move Listener.close(move l)) }
+
+/// A connection that has said nothing yet.
+priv fn connect(f: Fixture) -> nz.mcp.ipc.wire.Reader needs { Talking } fails { std.os.Errno } {
+    nz.mcp.ipc.wire.Reader.new(Socket.of(std.os.unix_connect(f.socket)?))
+}
+
+/// The next line the other side says.
+priv fn heard(mut r: nz.mcp.ipc.wire.Reader) -> nz.serde.Value needs { Talking } {
+    r.receive<nz.serde.Value>(nz.mcp.limits.MAX_LINE_BYTES, .Some(std.sys.Clock.now() + 5_000_000_000)) ?? nz.serde.Value.Null
+}
+
+priv fn hello(f: Fixture) -> str needs { std.sys.Fs } {
+    "{\"nuzky\":1,\"token\":\"${std.sys.Fs.read_text(token_path(f.socket)) ?? ""}\",\"client\":\"test\",\"access\":\"write\"}"
+}
+
+priv fn attached(f: Fixture, allow_write: bool) -> Remote needs { nz.mcp.Host } fails { nz.model.Error } {
+    match move Remote.at(f.socket, allow_write, false)? { .Some(remote) => move remote, .None => fail nz.mcp.failed("nobody listens") }
+}
+
+/// Why attaching fails; empty when it does not or nobody listens.
+priv fn refusal(f: Fixture) -> str needs { nz.mcp.Host } {
+    match move try Remote.at(f.socket, false, false) {
+        .Ok(remote) => {
+            if move remote is .Some(held) { Remote.release(move held) }
+            ""
+        }
+        .Err(why) => why.full()
+    }
+}
+
+priv fn succeeds(r: Remote, tool: str) -> bool needs { nz.mcp.Host } {
+    match try r.call(tool, nz.mcp.args("{}")) { .Ok(result) => !result.is_error, .Err(_) => false }
+}
+
+test "a prepared endpoint cannot have a linked token sent to it" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.mcp.new_agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.bundled_fonts()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "ipc-link")?
+        defer temp.close_quiet()
+        let folder = nz.mcp.private_folder(temp.path())?
+        let f = Fixture.new(folder)?
+        defer Fixture.release(move f)
+        let fake = std.os.unix_listen_with_mode(f.socket, 8, 0o600)?
+        defer std.sys.Fs.close_quiet(move fake)
+        nz.mcp.ipc.security.create_private("$folder/private-key", std.text.repeat("a", nz.mcp.ipc.security.TOKEN_LEN))?
+        std.sys.Fs.symlink("$folder/private-key", token_path(f.socket))?
+        assert refusal(f).starts_with("IPC_UNTRUSTED")
+        let peer = nz.mcp.ipc.wire.Reader.new(Socket.of(std.sys.Net.accept(fake)?))
+        defer nz.mcp.ipc.wire.Reader.release(move peer)
+        assert peer.socket.read(mut peer.unread, .Some(std.sys.Clock.now() + 1_000_000_000))? == 0
+        open_to_all(folder)?
+        assert refusal(f).starts_with("IPC_UNTRUSTED")
+        assert nz.mcp.why_of(try refused_listener(f)).starts_with("IPC_UNTRUSTED")
+        assert std.sys.Fs.lstat(folder)?.mode & 0o777 == 0o755
+    } }
+}
+
+priv fn open_to_all(folder: str) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    let dir = std.sys.Fs.open(folder, .Read)?
+    defer std.sys.Fs.close_quiet(move dir)
+    std.os.fchmod(dir.borrow().raw_fd(), 0o755)?
+}
+
+/// Listens and stops again.
+priv fn refused_listener(f: Fixture) needs { nz.mcp.Host } fails { nz.model.Error } { closed(move f.listener()?) }
+
+priv struct Fake { listener: std.os.Fd, reply: str }
+
+/// Hears one hello and says `reply`, or nothing for longer than a hello may take.
+priv fn answer_once(move fake: Fake) needs { Talking } {
+    let Fake { listener, reply } = move fake
+    if move (try std.sys.Net.accept(listener)) is .Ok(fd) {
+        let peer = nz.mcp.ipc.wire.Reader.new(Socket.of(move fd))
+        let _ = heard(mut peer)
+        if reply.is_empty() { std.sys.Clock.sleep(std.time.millis(3_100)) } else { nz.mcp.ipc.wire.send(peer.socket, reply) ?? () }
+        nz.mcp.ipc.wire.Reader.release(move peer)
+    }
+    std.sys.Net.close_quiet(move listener)
+}
+
+priv fn release_fake(move fake: Fake) needs { std.sys.Net } {
+    let Fake { listener, .. } = move fake
+    std.sys.Net.close_quiet(move listener)
+}
+
+test "a project is edited without the app only when no app is there, not when one refuses" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.mcp.new_agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.bundled_fonts()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "ipc-refuse")?
+        defer temp.close_quiet()
+        let f = Fixture.new(nz.mcp.private_folder(temp.path())?)?
+        defer Fixture.release(move f)
+        assert greet_only(f.socket, "n")? == false
+        std.sys.Fs.close_quiet(move std.os.unix_listen_with_mode(f.socket, 8, 0o600)?)
+        assert greet_only(f.socket, "n")? == false
+        std.sys.Fs.remove(f.socket)?
+        nz.mcp.ipc.security.create_private(token_path(f.socket), std.text.repeat("a", nz.mcp.ipc.security.TOKEN_LEN))?
+        let replies: [(str, str); 4] = [
+            ("{\"ok\":false,\"error\":\"UNAUTHORIZED: wrong token\"}", "UNAUTHORIZED"),
+            ("{\"ok\":false,\"error\":\"PROTOCOL_MISMATCH: old server\"}", "PROTOCOL_MISMATCH"),
+            ("{\"ok\":true}", "PROTOCOL_MISMATCH"),
+            ("", "IPC_UNTRUSTED"),
+        ]
+        for (reply, code) in replies {
+            let fake = Fake { listener: std.os.unix_listen_with_mode(f.socket, 8, 0o600)?, reply: reply.clone() }
+            let app = started(std.sys.Thread.spawn(move fake, .{}, { move fake => answer_once(move fake) }), { move fake => release_fake(move fake) })
+            let why = refusal(f)
+            end(move app)
+            assert why.starts_with(code)
+            std.sys.Fs.remove(f.socket)?
+        }
+    } }
+}
+
+priv fn release_all(move held: Vec<nz.mcp.ipc.wire.Reader>) needs { std.sys.Net } {
+    std.Vec.drain_with(move held, { move client => nz.mcp.ipc.wire.Reader.release(move client) })
+}
+
+test "connections and hello lines are bounded" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.mcp.new_agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.bundled_fonts()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "ipc-bounds")?
+        defer temp.close_quiet()
+        let f = Fixture.new(nz.mcp.private_folder(temp.path())?)?
+        defer Fixture.release(move f)
+        let listener = f.listener()?
+        defer closed(move listener)
+        let held = std.Vec.new_linear<nz.mcp.ipc.wire.Reader>()
+        defer release_all(move held)
+        for _ in 0..MAX_CONNECTIONS {
+            let client = connect(f)?
+            nz.mcp.ipc.wire.send(client.socket, hello(f)) ?? ()
+            let greeted = nz.mcp.json.yes(heard(mut client), "ok")
+            held.push_linear(move client)
+            assert greeted
+        }
+        let extra = connect(f)?
+        assert (heard(mut extra).text("error") ?? "").starts_with("IPC_BUSY")
+        nz.mcp.ipc.wire.Reader.release(move extra)
+        release_all(move std.mem.replace(mut held, std.Vec.new_linear<nz.mcp.ipc.wire.Reader>()))
+        assert nz.mcp.within(2_000, { => listener.connected() == 0 })
+        let long = connect(f)?
+        defer nz.mcp.ipc.wire.Reader.release(move long)
+        long.socket.write(std.text.repeat(" ", MAX_HELLO_BYTES + 1), nz.mcp.ipc.wire.TAKES_WITHIN_NS)?
+        assert (heard(mut long).text("error") ?? "").starts_with("PROTOCOL_MISMATCH")
+    } }
+}
+
+test "a connection outlives its hello deadline and a request that is too large" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.mcp.new_agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.bundled_fonts()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "ipc-long")?
+        defer temp.close_quiet()
+        let f = Fixture.new(nz.mcp.private_folder(temp.path())?)?
+        defer Fixture.release(move f)
+        let listener = f.listener()?
+        defer closed(move listener)
+        let remote = attached(f, false)?
+        defer Remote.release(move remote)
+        nz.mcp.pause(4_000)
+        assert succeeds(remote, "get_state")
+        let large = nz.mcp.json.object([("payload", nz.mcp.json.text(std.text.repeat("x", nz.mcp.limits.MAX_LINE_BYTES)))])
+        assert nz.mcp.why_of(try remote.call("get_state", large)).starts_with("REQUEST_TOO_LARGE")
+        assert succeeds(remote, "get_state")
+    } }
+}
+
+/// Begins a run and a job in it, waits for the job more often than calls run at once, and goes. Gives the job.
+priv fn leave_waiting(f: Fixture) -> (str, nz.session.jobs.Ticket) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let remote = attached(f, true)?
+    defer Remote.release(move remote)
+    let begun = remote.call("begin_run", nz.mcp.args("{\"label\":\"owner\"}"))?.structured ?? nz.serde.Value.Null
+    let run = if begun.text("run_id") is .Some(run) { run.to_owned() } else { fail nz.mcp.failed("no run") }
+    let (ticket, job) = f.host.reserve(nz.mcp.THE_ID, .Some(run), "test", f.host.session.stamp())?
+    let id = if job.text("job_id") is .Some(id) { id.to_owned() } else { "" }
+    for i in 900..902 + nz.mcp.ipc.workers.MAX_IN_FLIGHT {
+        let line = "${Request.line(i, "job", nz.mcp.args("{\"job_id\":\"$id\",\"action\":\"wait\",\"timeout_s\":30}"))}\n"
+        remote.out.with_mutex({ mut socket => socket.write(line, nz.mcp.ipc.wire.TAKES_WITHIN_NS) ?? () })
+    }
+    nz.mcp.pause(50)
+    (id, move ticket)
+}
+
+test "a client that goes cancels its jobs and keeps its run" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.mcp.new_agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.bundled_fonts()), nz.mcp.Ids.Same } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "ipc-gone")?
+        defer temp.close_quiet()
+        let f = Fixture.new(nz.mcp.private_folder(temp.path())?)?
+        defer Fixture.release(move f)
+        let listener = f.listener()?
+        defer closed(move listener)
+        let (id, ticket) = leave_waiting(f)?
+        let ended = nz.mcp.within(3_000, { =>
+            let cancelled = nz.mcp.json.yes(f.host.jobs.get(id, false) ?? nz.serde.Value.Null, "cancel_requested")
+            cancelled && (match try f.host.session.state() { .Ok(state) => state.open_run is .None, .Err(_) => false })
+        })
+        ticket.finish(.Ok(nz.mcp.args("{}")))
+        assert ended
+    } }
+}
+
+priv fn is_read(f: Fixture) -> bool needs { nz.mcp.Host } fails { nz.model.Error } {
+    let remote = attached(f, false)?
+    defer Remote.release(move remote)
+    succeeds(remote, "get_state")
+}
+
+test "the token is ready before the socket and a failed bind leaves neither" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.mcp.new_agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.bundled_fonts()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "ipc-bind")?
+        defer temp.close_quiet()
+        let folder = nz.mcp.private_folder(temp.path())?
+        let f = Fixture.new(folder)?
+        defer Fixture.release(move f)
+        let long = "$folder/${std.text.repeat("x", 120)}.sock"
+        match move try Listener.at(f.host.share(), long, std.sync.Shared.new_atomic(true)) {
+            .Ok(listener) => {
+                closed(move listener)
+                assert false
+            }
+            .Err(why) => assert why.message.starts_with("IPC_UNAVAILABLE")
+        }
+        assert !nz.mcp.stands(long) && !nz.mcp.stands(token_path(long))
+        let listener = f.listener()?
+        assert nz.mcp.stands(f.socket) && nz.mcp.stands(token_path(f.socket))
+        let reads = is_read(f) ?? false
+        closed(move listener)
+        assert reads
+        assert !nz.mcp.stands(f.socket) && !nz.mcp.stands(token_path(f.socket)) && !nz.mcp.stands("$folder/current")
+    } }
+}
+
+test "a verify hello reaches the app with agent access off and is answered once" {
+    provide { nz.mcp.Bench, nz.mcp.Vars.Apart } { provide { nz.session.Kept.Over(nz.session.Memory.new()), nz.agent.Kept.Over(nz.mcp.new_agent_memory()), nz.mcp.Kept.Over(nz.mcp.Memory.new()), nz.mcp.fonts.Installed.Over(nz.mcp.bundled_fonts()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "ipc-verify")?
+        defer temp.close_quiet()
+        let f = Fixture.new(nz.mcp.private_folder(temp.path())?)?
+        defer Fixture.release(move f)
+        assert !greet_only(f.socket, "before")?
+        let listener = f.listener(false)?
+        defer closed(move listener)
+        assert !verified("nonce")
+        assert greet_only(f.socket, "nonce")?
+        assert verified("nonce")
+        assert !verified("nonce") && !verified("before")
+    } }
+}

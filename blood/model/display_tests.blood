@@ -1,0 +1,8 @@
+namespace nz.model
+
+test "numbers read as Rust writes them" {
+    let cases: Vec<(f64, str)> = [(10.0, "10"), (0.1, "0.1"), (1e20, "100000000000000000000"), (1e-7, "0.0000001"), (-1.5, "-1.5"),
+        (123456.789, "123456.789"), (1.5e16, "15000000000000000"), (0.0, "0"), (100.25, "100.25"), (-3e-9, "-0.000000003")]
+    for case in cases { std.test.assert_eq("display", display_f64(case.0), case.1) }
+    assert display_f32(0.1) == "0.1" && display_f32(10.0) == "10" && display_f32(1.7) == "1.7"
+}

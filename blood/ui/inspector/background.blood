@@ -1,0 +1,314 @@
+/// Blur or replace what is behind the person in video and image clips. The person is found once per file in the background;
+/// meanwhile the preview shows the clips as recorded and the section says how far it is.
+namespace nz.ui.inspector.background
+
+/// Files whose person is not found yet, and those where nobody was, with when they were asked for.
+pub struct State { missing: Vec<str> = [], empty: Vec<str> = [], asked: str = "" }
+
+@derive(Copy, Eq, Show) pub enum Kind { None, Blur, Color, Image }
+
+pub enum Msg {
+    Choose { ids: Vec<str>, kind: Kind }
+    Strength { ids: Vec<str>, v: f64 }
+    /// How far the light of the room is turned down, in percent.
+    Dim { ids: Vec<str>, v: f64 }
+    /// Opens the colour picker for the light left in the room of these clips.
+    PickLight { ids: Vec<str> }
+    Light { ids: Vec<str>, hex: str }
+    /// Changes the blurred room of these clips, each keeping what is left out.
+    Room { ids: Vec<str>, strength: Option<f32>, dim: Option<f32>, light: Option<str> }
+    /// Opens the colour picker for these clips.
+    Pick { ids: Vec<str> }
+    Color { ids: Vec<str>, hex: str }
+    Image { ids: Vec<str>, asset_id: str }
+    /// Asks for a picture of this computer to put behind the person.
+    Import { ids: Vec<str> }
+    Imported { ids: Vec<str>, keys: Vec<u64> }
+    Missing { of: str }
+}
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorBackground(m)) }
+
+const BLUR: f32 = 0.5
+const COLOR: str = "#1c1c1e"
+/// The light left in a dimmed room that has no colour of its own, as the engine draws it.
+const ROOM_LIGHT: str = "#99b8eb"
+
+fn of(c: nz.model.Clip) -> nz.model.Background { if c.content is .Media(m) { m.background.clone() } else { .None } }
+fn kind_of(b: nz.model.Background) -> Kind { match b { .None => .None, .Blur { .. } => .Blur, .Color { .. } => .Color, .Image { .. } => .Image } }
+
+fn id_of(k: Kind) -> str { match k { .None => "none", .Blur => "blur", .Color => "color", .Image => "image" } }
+fn named(id: str) -> Kind { match id { "blur" => .Blur, "color" => .Color, "image" => .Image, _ => .None } }
+
+/// A chroma key or a marked object says itself what stays: the background fills the rest, without the person model.
+fn finds_person(c: nz.model.Clip) -> bool { !(of(c) is .None) && !nz.ui.screen_key.is_keyed(c) && nz.ui.cutout.of(c) is .None }
+
+/// The pictures to choose from: none is put behind itself.
+fn images(p: nz.model.Project, clips: Vec<view nz.model.Clip>) -> Vec<view nz.model.Asset> from { p } {
+    let own: Vec<str> = []
+    for c in clips { if c.content is .Media(m) { own.push(m.asset_id.clone()) } }
+    let out: Vec<view nz.model.Asset> = []
+    for i in 0..p.assets.len() {
+        let a: view nz.model.Asset = p.assets[i]
+        if a.kind is .Image && !a.empty_shot && !own.contains(a.id) { out.push(a) }
+    }
+    out
+}
+
+struct Known {
+    kind: Option<Kind>
+    on: bool
+    files: Vec<str>
+    unavailable: Option<str>
+    needs: bool
+    waiting: bool
+    nobody: bool
+}
+
+fn known(e: nz.ui.Editor, p: nz.model.Project, clips: Vec<view nz.model.Clip>) -> Known {
+    let kind: Option<Kind> = if clips.is_empty() { .Some(.None) } else { .Some(kind_of(of(clips[0]))) }
+    let on = false
+    for c in clips {
+        if kind != .Some(kind_of(of(c))) { kind = .None }
+        if finds_person(c) { on = true }
+    }
+    let files = nz.ui.inspector.paths_of(p, clips, { c => finds_person(c) })
+    let models = e.screens.vision_models.background
+    let unavailable: Option<str> = if models is .Some(m) && m.unavailable is .Some(why) { .Some(nz.ui.plain.text(why)) } else { .None }
+    let here = models is .Some(m) && m.downloaded
+    let (waiting, nobody) = (false, false)
+    if on && here && e.work("matte", files) is .None {
+        let s: view State = e.screens.inspector_background
+        for x in files { if s.missing.contains(x) { waiting = true } else if s.empty.contains(x) { nobody = true } }
+    }
+    let needs = on && models is .Some(_) && !here && unavailable is .None
+    Known { kind, on, files, unavailable, needs, waiting, nobody }
+}
+
+pub fn section(e: nz.ui.Editor, p: nz.model.Project, clips: Vec<view nz.model.Clip>, folds: bool, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let k = known(e, p, clips)
+    if !folds { u.section("clip-background", "Background") { mut u => rows(e, p, clips, k, mut u) }; return }
+    let more = match e.work("matte", k.files) {
+        .Some(.Running { progress }) => "finding the person${nz.ui.inspector.share(progress)}"
+        .Some(.Failed { .. }) => "person not found"
+        .None => if k.on && k.unavailable is .Some(_) { "can't run here" } else if k.needs { "needs the person model" } else if k.waiting { "waiting" } else { "" }
+    }
+    let set = false
+    for c in clips { if !(of(c) is .None) { set = true } }
+    let said = match k.kind {
+        .None => "Mixed"
+        .Some(.Blur) => "Blur ${nz.ui.inspector.whole(strength(clips).0.to_f64() * 100.0)} %"
+        .Some(.Color) => "Color"
+        .Some(.Image) => "Image"
+        .Some(.None) => "None"
+    }
+    u.fold_section("clip-background", "Background", nz.ui.inspector.fold(e, .Background, nz.ui.inspector.told(said, more), set), "", { mut _u => }) { mut u => rows(e, p, clips, k, mut u) }
+}
+
+/// The strength of the first clip's blur, and whether the others differ.
+fn strength(clips: Vec<view nz.model.Clip>) -> (f32, bool) {
+    let first: Option<f32> = .None
+    let differ = false
+    for c in clips { if of(c) is .Blur { strength: own } { if first is .Some(was) { if was != own { differ = true } } else { first = .Some(own) } } }
+    (first ?? BLUR, differ)
+}
+
+/// How far the first clip's room is dimmed and the light left in it, and whether the others differ.
+struct Dimmed { dim: f32, light: str, other_dim: bool = false, other_light: bool = false }
+
+fn dimmed(clips: Vec<view nz.model.Clip>) -> Dimmed {
+    let out = Dimmed { dim: 0.0, light: ROOM_LIGHT.clone() }
+    for i in 0..clips.len() {
+        let .Blur { dim, tint, .. } = of(clips[i]) else { continue }
+        let light: str = (tint ?? ROOM_LIGHT).clone()
+        if i == 0 { out.dim = dim; out.light = light; continue }
+        if dim != out.dim { out.other_dim = true }
+        if light != out.light { out.other_light = true }
+    }
+    out
+}
+
+fn key_of(ids: Vec<str>, what: str) -> str { "${nz.ui.inspector.name_of(ids)}:background-$what" }
+
+fn rows(e: nz.ui.Editor, p: nz.model.Project, clips: Vec<view nz.model.Clip>, k: Known, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let ids = nz.ui.inspector.ids_of(clips)
+    let (cut, keyed_or_cut, blur_gone) = (true, true, false)
+    for c in clips {
+        let marked = nz.ui.cutout.of(c) is .Some(_)
+        let keyed = nz.ui.screen_key.is_keyed(c)
+        if !marked { cut = false }
+        if !marked && !keyed { keyed_or_cut = false }
+        if keyed && of(c) is .Blur { .. } { blur_gone = true }
+    }
+    let off: Option<str> = if k.unavailable is .Some(why) && !k.on && !keyed_or_cut { .Some(why.clone()) } else { .None }
+    u.segments("clip-behind", "Background", if k.kind is .Some(now) { id_of(now) } else { "" }, [
+        nz.ui.kit.Opt { id: "none", label: "None", tip: if cut { "What is on the tracks below shows through" } else { "The picture as recorded" } },
+        nz.ui.kit.Opt { id: "blur", label: "Blur", tip: if cut { "Blur what is cut out" } else { "Blur what is behind the person" } },
+        nz.ui.kit.Opt { id: "color", label: "Color", tip: if cut { "Put a color where the picture is cut out" } else { "Put a color behind the person" } },
+        nz.ui.kit.Opt { id: "image", label: "Image", tip: if cut { "Put an image where the picture is cut out" } else { "Put an image behind the person" } },
+    ], off: off) { id => me(.Choose { ids: ids.clone(), kind: named(id) }) }
+    match k.kind {
+        .Some(.Blur) => {
+            let (now, mixed) = strength(clips)
+            u.slider("clip-blur", "Strength", e.dragged(key_of(ids, "blur"), now.to_f64() * 100.0), nz.ui.kit.Range { min: 5.0, max: 100.0, unit: "%", format: .Some(nz.ui.inspector.whole), mixed }, nz.ui.kit.RowSpec {}) { v => me(.Strength { ids: ids.clone(), v }) }
+            let room = dimmed(clips)
+            u.slider("clip-dim", "Dim the room", e.dragged(key_of(ids, "dim"), room.dim.to_f64() * 100.0), nz.ui.kit.Range { min: 0.0, max: 100.0, unit: "%", format: .Some(nz.ui.inspector.whole), mixed: room.other_dim }, nz.ui.kit.RowSpec {}) { v => me(.Dim { ids: ids.clone(), v }) }
+            if room.dim > 0.0 { u.color_row("clip-light", "Room light", e.typed(key_of(ids, "tint"), room.light), me(.PickLight { ids: ids.clone() }), room.other_light) }
+        }
+        .Some(.Color) => {
+            let (now, mixed) = color(clips)
+            u.color_row("clip-color", "Color", e.typed(key_of(ids, "color"), now), me(.Pick { ids: ids.clone() }), mixed)
+        }
+        .Some(.Image) => image_row(p, clips, ids, mut u)
+        _ => ()
+    }
+    if blur_gone { nz.ui.inspector.note(mut u, "Chroma key already takes out what Blur would blur. Choose Color or Image.") }
+    if k.on { if k.unavailable is .Some(why) { nz.ui.inspector.status(mut u, "matte-unavailable", why) } }
+    if k.needs { if e.screens.vision_models.background is .Some(m) { person_model(e, mut u, .Background, m.size_mb) } }
+    nz.ui.inspector.audio.job_row(e, mut u, "matte", k.files, "Finding the person", "The person could not be found", "The clip shows as recorded; choose None to export it.")
+    if k.waiting { nz.ui.inspector.note(mut u, "Waiting to find the person") }
+    if k.nobody { nz.ui.inspector.status(mut u, "matte-nobody", "No person was found, so the clip shows and exports as recorded.") }
+}
+
+/// The colour behind the first clip's person, and whether the others differ.
+fn color(clips: Vec<view nz.model.Clip>) -> (str, bool) {
+    let first: Option<str> = .None
+    let differ = false
+    for c in clips { if of(c) is .Color { color: own } { if first is .Some(was) { if was != own { differ = true } } else { first = .Some(own.clone()) } } }
+    ((first ?? COLOR).clone(), differ)
+}
+
+/// What finding the person still has to download, with Download, or how far that is.
+pub fn person_model(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, set: nz.ui.vision_models.Set, size_mb: u64) {
+    let what = if set is .Person { "the person models" } else { "the person model" }
+    nz.ui.inspector.models_row(e, mut u, set, what, "Showing and exporting it needs $what ($size_mb MB)", nz.ui.vision_models.me(.Get { set }))
+}
+
+fn image_of(c: nz.model.Clip) -> str { if of(c) is .Image { asset_id } { asset_id.clone() } else { "" } }
+
+fn image_row(p: nz.model.Project, clips: Vec<view nz.model.Clip>, ids: Vec<str>, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let first = image_of(clips[0])
+    let same = true
+    for c in clips { if image_of(c) != first { same = false } }
+    let now = p.asset(first)
+    let name = if !same { "—" } else if now is .Some(a) { a.name.clone() } else { "Missing image" }
+    let said = if !same { "several" } else if now is .Some(a) { a.name.clone() } else { "missing" }
+    u.row("clip-image-row", w: .Fill, gap: 8.0, align: .Center) { mut u =>
+        u.label("Image", size: 12.0, ink: nz.ui.kit.MUTED)
+        u.space()
+        let room = 210.0
+        let look = nz.ui.kit.Type { size: 12.0 }
+        let lead: f32 = if same && now is .Some(_) { 36.0 } else { 0.0 }
+        let words = std.num.min<f32>(u.width_of(name, look), room - lead - 29.0)
+        let open = u.press_menu("clip-image", "Image behind the person: $said", nz.ui.kit.Lay { h: .Px(24.0), radius: 6.0 }, nz.ui.kit.Hit<nz.ui.Msg> { tip: "Choose the image behind the person" }) { mut u =>
+            u.row("face", h: .Px(24.0), radius: 6.0, gap: 4.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0), fill: if u.pointed() { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }) { mut u =>
+                if same { if now is .Some(a) {
+                    u.stack("picture", w: .Px(32.0), h: .Px(20.0), radius: 5.0, clip: true) { mut u =>
+                        u.cover("thumb", nz.ui.pictures.thumb(a.id), 32.0, 20.0, a.width.to_f32() / std.num.max<u32>(a.height, 1).to_f32(), nz.ui.icons.IMAGE)
+                        u.shape("edge", w: .Fill, h: .Fill, radius: 5.0, line: nz.ui.kit.white(0.18), glass: true)
+                    }
+                } }
+                u.row("name", w: .Px(words + 0.5)) { mut u => u.label(name, nz.ui.kit.Type { fit: .Cut, ..look }) }
+                u.icon(nz.ui.icons.CHEVRON_DOWN, size: 13.0, ink: nz.ui.kit.MUTED)
+            }
+        }
+        if open {
+            let items: Vec<nz.ui.kit.MenuItem<nz.ui.Msg>> = [nz.ui.kit.choice<nz.ui.Msg>(a.name, same && a.id == first, me(.Image { ids: ids.clone(), asset_id: a.id.clone() })) for a in images(p, clips)]
+            if !items.is_empty() { items.push(nz.ui.kit.line<nz.ui.Msg>()) }
+            items.push(nz.ui.kit.item<nz.ui.Msg>("Import image…", me(.Import { ids: ids.clone() })))
+            u.menu("Image behind the person", move items)
+        }
+    }
+}
+
+fn put(mut e: nz.ui.Editor, ids: Vec<str>, move to: nz.model.Background, key: str = "") { e.change_clips(ids, .Media(Box.new(nz.ui.changed.Changed { background: .Some(move to) })), key) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Choose { ids: about, kind } => {
+            let ids = nz.ui.inspector.chosen(e, about)
+            let (now, last): (Option<Kind>, Option<str>) = (.None, .None)
+            if e.project() is .Some(p) {
+                let clips = nz.ui.inspector.clips_of(p, ids)
+                now = known(e, p, clips).kind
+                let all = images(p, clips)
+                if all.len() > 0 { last = .Some(all[all.len() - 1].id.clone()) }
+            }
+            if now == .Some(kind) { return }
+            match kind {
+                .None => put(mut e, ids, .None)
+                .Blur => put(mut e, ids, .Blur { strength: BLUR })
+                .Color => put(mut e, ids, .Color { color: COLOR.clone() })
+                .Image => if last is .Some(asset_id) { put(mut e, ids, .Image { asset_id: asset_id.clone() }) } else { update(mut e, .Import { ids }) }
+            }
+        }
+        .Strength { ids, v } => { let key = key_of(ids, "blur"); e.drag_to(key, v); e.edit_from(me(.Room { ids: nz.ui.inspector.chosen(e, ids), strength: .Some((v / 100.0).to_f32()), dim: .None, light: .None }), nz.ui.Edit { coalesce: key }) }
+        .Dim { ids, v } => { let key = key_of(ids, "dim"); e.drag_to(key, v); e.edit_from(me(.Room { ids: nz.ui.inspector.chosen(e, ids), strength: .None, dim: .Some((v / 100.0).to_f32()), light: .None }), nz.ui.Edit { coalesce: key }) }
+        .PickLight { ids: about } => {
+            let ids = nz.ui.inspector.chosen(e, about)
+            let now = if e.project() is .Some(p) { dimmed(nz.ui.inspector.clips_of(p, ids)).light } else { "" }
+            nz.ui.color_picker.open(mut e, "clip-light", "Room light", now, me(.PickLight { ids }))
+        }
+        .Light { ids, hex } => { let key = key_of(ids, "tint"); e.type_into(key, hex); e.edit_from(me(.Room { ids, strength: .None, dim: .None, light: .Some(hex) }), nz.ui.Edit { coalesce: key }) }
+        .Pick { ids: about } => {
+            let ids = nz.ui.inspector.chosen(e, about)
+            let now = if e.project() is .Some(p) { color(nz.ui.inspector.clips_of(p, ids)).0 } else { "" }
+            nz.ui.color_picker.open(mut e, "clip-color", "Color", now, me(.Pick { ids }))
+        }
+        .Color { ids, hex } => { let key = key_of(ids, "color"); e.type_into(key, hex); put(mut e, ids, .Color { color: hex }, key) }
+        .Image { ids, asset_id } => put(mut e, nz.ui.inspector.chosen(e, ids), .Image { asset_id })
+        .Import { ids } => if !e.locked() { nz.ui.assets.ask_files(mut e, "Images", nz.ui.assets.images(), false, me(.Import { ids: nz.ui.inspector.chosen(e, ids) })) }
+        .Imported { .. } | .Missing { .. } | .Room { .. } => ()
+    }
+}
+
+/// Each clip's room as it is when the edit goes out, with what the message changes of it.
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Some(p) = e.project() else { return .Nothing }
+    let .Room { ids, strength, dim, light } = m else { return .Nothing }
+    let out: Vec<nz.model.edit.EditCmd> = []
+    for c in nz.ui.inspector.clips_of(p, ids) {
+        let .Blur { strength: own, dim: was, tint } = of(c) else { continue }
+        let to = nz.model.Background.Blur { strength: strength ?? own, dim: dim ?? was, tint: if light is .Some(_) { light.clone() } else { tint } }
+        out.push(nz.ui.changed.clip(c.id, background: .Some(to)))
+    }
+    .Edit(out)
+}
+
+pub fn colored(mut e: nz.ui.Editor, about: Msg, hex: str) {
+    if about is .Pick { ids } { update(mut e, .Color { ids: ids.clone(), hex: hex.clone() }) }
+    if about is .PickLight { ids } { update(mut e, .Light { ids: ids.clone(), hex: hex.clone() }) }
+}
+
+/// Asks which files wait for their person and where nobody is, again when the clips change or a file is looked through.
+pub fn follow(mut e: nz.ui.Editor, ids: Vec<str>) {
+    let files: Vec<str> = if e.project() is .Some(p) { nz.ui.inspector.paths_of(p, nz.ui.inspector.clips_of(p, ids), { c => finds_person(c) }) } else { [] }
+    if !ids.is_empty() { nz.ui.vision_models.want(mut e, .Background) }
+    let of = if files.is_empty() { "" } else { "${nz.ui.inspector.ended(e, "matte")} ${std.text.join(files, "\n")}" }
+    if of == e.screens.inspector_background.asked { return }
+    e.screens.inspector_background.asked = of.clone()
+    if of != "" { e.ask_for(.MattesMissing, me(.Missing { of })) }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Import { ids } => {
+            let paths = nz.ui.assets.picked(mut e, move answer)
+            if paths.is_empty() || e.locked() { return }
+            let keys = nz.ui.assets.announce(mut e, paths)
+            e.ask_for(.ImportMedia { paths, expected_epoch: e.epoch() }, me(.Imported { ids, keys }))
+        }
+        .Imported { ids, keys } => {
+            let added = nz.ui.assets.took(mut e, keys, move answer)
+            if !added.is_empty() { put(mut e, ids, .Image { asset_id: added[0].clone() }) }
+        }
+        .Missing { of } => if of == e.screens.inspector_background.asked {
+            let (missing, empty): (Vec<str>, Vec<str>) = if move answer is .MattesMissing(found) { found } else { ([], []) }
+            e.screens.inspector_background.missing = missing
+            e.screens.inspector_background.empty = empty
+        }
+        _ => ()
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Opened { e.screens.inspector_background = State {} } }

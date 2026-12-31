@@ -1,0 +1,65 @@
+/// The clicks a screen recording made in Nuzky kept, and zooming its clips in on them.
+namespace nz.ui.clicks
+
+/// How many clicks each video of the open project kept, by asset id: only screen recordings made in Nuzky have any.
+pub struct State { by_asset: Vec<(str, u64)> = [], asked: str = "" }
+
+pub enum Msg {
+    Counts { of: str }
+    /// Zooms clips in on their clicks as one undo step: `fresh` for those just placed, which say nothing when they have none.
+    Zoom { clip_ids: Vec<str>, fresh: bool }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Clicks(m)) }
+
+pub fn count(e: nz.ui.Editor, asset_id: str) -> u64 {
+    for x in e.screens.clicks.by_asset { if x.0 == asset_id { return x.1 } }
+    0
+}
+
+/// Zooms clips of a screen recording just placed on the timeline in on their clicks, as an undo step of its own. Nuzky looks
+/// for the clicks of every video placed, so a recording placed as it is imported zooms too.
+priv fn zoom_placed(mut e: nz.ui.Editor, clip_ids: Vec<str>) {
+    let placed: Vec<str> = []
+    if e.project() is .Some(p) {
+        for id in clip_ids {
+            let .Some(c) = p.clip(id) else { continue }
+            let video = p.clip_asset(c) is .Some(a) && a.kind is .Video
+            if video && c.keyframes.is_empty() { placed.push(id.clone()) }
+        }
+    }
+    if !placed.is_empty() { update(mut e, .Zoom { clip_ids: move placed, fresh: true }) }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    if m is .Zoom { .. } { if !e.locked() { e.run_in_turn(me(move m)) } }
+}
+
+pub fn due(_e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
+    if m is .Zoom { clip_ids, fresh } { .Ask(.ZoomOnClicks { clip_ids: clip_ids.clone(), fresh, expected_epoch: epoch.clone() }) } else { .Nothing }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move answer {
+        .RecordedClicks(all) => if about is .Counts { of } { if of == e.screens.clicks.asked { e.screens.clicks.by_asset = [(r.asset_id.clone(), r.clicks) for r in all] } }
+        .ZoomOnClicks(done) => {
+            let fresh = about is .Zoom { fresh: just, .. } && just
+            if done.snapshot is .Some(_) { e.news_undo("Zoomed in on ${nz.ui.beat_text.plural(done.clicks, "click")}") }
+            else if !fresh { e.news(if done.zooms > 0 { "It already zooms in on its clicks" } else { "No clicks in this clip to zoom on" }) }
+        }
+        _ => ()
+    }
+}
+
+/// Media just placed zooms; the clicks are asked for again whenever the project's media changes.
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    if news is .Placed { clip_ids } { zoom_placed(mut e, clip_ids); return }
+    if !(news is .Opened | .Revised) { return }
+    let .Some(s) = e.snap else { return }
+    let key = "${s.session_epoch}:"
+    for a in s.project.assets { key.push("${a.id}=${a.path}|") }
+    if key == e.screens.clicks.asked { return }
+    if news is .Opened { e.screens.clicks.by_asset = [] }
+    e.screens.clicks.asked = key.clone()
+    e.ask_for(.RecordedClicks, me(.Counts { of: key }))
+}

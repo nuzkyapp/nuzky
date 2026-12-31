@@ -1,0 +1,104 @@
+namespace nz.app.style
+
+priv fn percent(at: f32) -> str { "${std.f32.round(at * 1000.0).to_i64()}" }
+
+test "learning from pairs goes on past one that does not match and says how far it is" {
+    provide { nz.app.Bench, Videos.StandIn } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+        let _ = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        let store = nz.session.transcripts.TranscriptStore.open()?
+        defer nz.session.transcripts.TranscriptStore.release(move store)
+        let cancel = std.sync.Shared.new_atomic(false)
+        defer std.sync.Shared.release_atomic(move cancel)
+        let hearing = nz.mcp.style.Hearing { model: "", timing: .Off }
+        let pairs = [StylePair { recording: "raw", cut: "other" }, StylePair { recording: "take", cut: "reel" }]
+        let steps: Vec<str> = []
+        let ended: Vec<StylePairResult> = []
+        let learned = each_pair(state, "style:1", pairs, hearing, store, "", cancel, { at, phase => steps.push("${percent(at)} ${phase ?? ""}") }, { one => ended.push(one.clone()) })?
+        std.test.assert_eq("learned", learned, 1)
+        let (other, reel) = (ended[0].clone(), ended[1].clone())
+        assert other.error == .Some("NO_MATCH: too little of it is there") && other.matched.is_none()
+        assert reel.index == 1 && reel.matched == .Some(0.9f32) && reel.error.is_none()
+        std.test.assert_eq("steps", std.text.join(steps.slice(0, 11), ", "), std.text.join([
+            "0 Recognising speech", "0 Waiting for another transcription", "50 Recognising speech", "100 Downloading word timing model", "200 Recognising speech",
+            "200 Recognising speech", "200 Waiting for another transcription", "238 Recognising speech", "275 Downloading word timing model", "350 Recognising speech",
+            "350 Comparing sound and picture",
+        ], ", "))
+        cancel.with({ c => c.store(true, .Relaxed) })
+        let stopped = try each_pair(state, "style:1", pairs, hearing, store, "", cancel, { _, _ => {} }, { _ => {} })
+        assert stopped is .Err(why) && why.message == "CANCELLED: job cancelled"
+    } }
+}
+
+test "what timelines teach waits for the user, who puts it over the version they saw" {
+    provide { nz.app.Bench, Videos.StandIn } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+        let _ = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let store = nz.session.transcripts.TranscriptStore.open()?
+        defer nz.session.transcripts.TranscriptStore.release(move store)
+        let cancel = std.sync.Shared.new_atomic(false)
+        defer std.sync.Shared.release_atomic(move cancel)
+        let hearing = nz.mcp.style.Hearing { model: "", timing: .Off }
+        nz.app.add_version(nz.app.written("mine", 1, "Edited by hand"))?
+        let ended: Vec<StyleTimelineResult> = []
+        let kept = each_timeline("style:1", ["broken", "reel"], hearing, store, "", cancel, { _, _ => {} }, { one => ended.push(one.clone()) })?
+        let (broken, reel) = (ended[0].clone(), ended[1].clone())
+        assert broken.error == .Some("Not a timeline") && broken.learned.is_empty()
+        assert reel.learned == ["reel-1"] && reel.skipped == [("reel-2", "not on this computer")]
+        assert kept.len() == 1 && nz.mcp.style.Store.usual().shared()?.text == .Some("mine")
+        assert nz.app.why_of(try use_learned(kept, 7)).starts_with("STYLE_CHANGED")
+        std.test.assert_eq("label", use_learned(kept, 1)?.versions[0].label, "Learned from 1 project")
+        let two = [kept[0].clone(), nz.mcp.style.Evidence { key: "timeline:other:x", ..kept[0].clone() }]
+        std.test.assert_eq("label", use_learned(two, 2)?.versions[0].label, "Learned from 2 projects")
+    } }
+}
+
+test "the user's edits of an AI's cut teach on a thread of their own" {
+    provide { nz.app.Bench } { provide { nz.session.Kept.Over(nz.session.Memory.new()) } {
+        let own = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let host = nz.app.transcript.fixture(own)?
+        defer nz.session.host.Host.release(move host)
+        let run = host.session.begin_run("an agent's")?.run_id.clone()
+        let _ = host.session.apply_edits(run, "cut", [cutting(900_000)], nz.session.Expect {})?
+        wait_for(learn_edits(host))
+        let _ = host.session.end_run(run, .Keep)?
+        wait_for(learn_edits(host))
+        std.test.assert_eq("an agent's own cut teaches nothing", nz.mcp.style.Store.usual().view()?.sources.len(), 0)
+        let _ = host.session.edit([cutting(2_900_000)], .None, nz.session.Expect {})?
+        wait_for(learn_edits(host))
+        let sources = nz.mcp.style.Store.usual().view()?.sources.clone()
+        assert sources.len() == 1 && sources[0].title == "transcript" && sources[0].kind is .Project
+    } }
+}
+
+/// Cuts a second out of the talk, with the word in it.
+priv fn cutting(from: i64) -> nz.model.edit.EditCmd {
+    .RippleDeleteRanges { ranges: [nz.model.edit.TimeRange { start_us: from, end_us: from + 1_000_000 }], keep_track_ids: .None }
+}
+
+priv fn wait_for(move thread: Option<std.sys.Thread<()>>) { if move thread is .Some(learning) { std.sys.Thread.join(move learning) } }
+
+test "without the speech model nothing is learned, and measuring says how far it is" {
+    provide { nz.app.Bench, Videos.StandIn } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+        let own = nz.app.make_folder()?
+        defer nz.app.remove_folder()
+        let state = nz.app.State.new()
+        defer nz.app.State.release(move state)
+        let cancel = std.sync.Shared.new_atomic(false)
+        defer std.sync.Shared.release_atomic(move cancel)
+        let hearing = nz.mcp.style.Hearing { model: nz.mcp.transcript.MODELS[0].id.clone(), timing: .Off }
+        let pairs = [StylePair { recording: "take", cut: "reel" }]
+        let pair = try learn_pairs(state, "style:1", pairs, hearing, "$own/cache", cancel, { _, _ => {} }, { _ => {} })
+        assert nz.app.why_of(pair).starts_with("DOWNLOAD_FAILED: speech model")
+        let timeline = try learn_timelines("style:1", ["reel"], "$own/cache", cancel, { _, _ => {} }, { _ => {} })
+        assert timeline is .Err(why) && why.message.starts_with("DOWNLOAD_FAILED: speech model")
+        assert nz.app.why_of(try template_model(hearing, cancel, { _, _ => {} })).starts_with("DOWNLOAD_FAILED: speech model")
+        let steps: Vec<str> = []
+        let measured = try measure_template(state, "reel.mp4", .None, 0.1, hearing, "$own/cache", cancel, { at, phase => steps.push("${percent(at)} ${phase ?? ""}") })
+        assert measured is .Err(why) && why.message == "NO_PICTURE: reel.mp4"
+        std.test.assert_eq("steps", std.text.join(steps, ", "), "250 Recognising speech, 950 Reading the picture")
+    } }
+}

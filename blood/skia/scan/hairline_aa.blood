@@ -1,0 +1,292 @@
+/// Fills rectangles with antialiased edges, exact to 1/256 of a pixel, and draws antialiased lines one pixel wide.
+namespace nz.skia.scan.hairline_aa
+
+fn fill_rect<B: nz.skia.Blitter>(rect: nz.skia.Rect, clip: nz.skia.ScreenIntRect, from: nz.skia.BlitFrom, mut blitter: B) {
+    let .Some(r) = rect.intersect(clip.to_rect()) else { return }
+    fill_dot8(to_dot8(r.left()), to_dot8(r.top()), to_dot8(r.right()), to_dot8(r.bottom()), from, mut blitter)
+}
+
+priv fn to_dot8(x: f32) -> i32 { nz.skia.fdot8.from_fdot16(nz.skia.fdot16.from_f32(x)) }
+
+priv fn fill_dot8<B: nz.skia.Blitter>(l: i32, t: i32, r: i32, b: i32, from: nz.skia.BlitFrom, mut blitter: B) {
+    if l >= r || t >= b { return }
+    let top = t >> 8
+    if top == (b - 1) >> 8 {
+        do_scanline(l, top, r, b - t - 1, from, mut blitter)
+        return
+    }
+    if t & 0xFF != 0 {
+        do_scanline(l, top, r, 256 - (t & 0xFF), from, mut blitter)
+        top += 1
+    }
+    let bottom = b >> 8
+    if bottom > top {
+        let (y, height) = (top.to_u32(), (bottom - top).to_u32())
+        let left = l >> 8
+        if left == (r - 1) >> 8 {
+            blitter.blit_v(from, left.to_u32(), y, height, (r - l - 1).to_u8())
+        } else {
+            if l & 0xFF != 0 {
+                blitter.blit_v(from, left.to_u32(), y, height, (256 - (l & 0xFF)).to_u8())
+                left += 1
+            }
+            let right = r >> 8
+            if right > left {
+                let width = (right - left).to_u32()
+                blitter.blit_rect(from, nz.skia.ScreenIntRect { x: left.to_u32(), y, width, height })
+            }
+            if r & 0xFF != 0 { blitter.blit_v(from, right.to_u32(), y, height, (r & 0xFF).to_u8()) }
+        }
+    }
+    if b & 0xFF != 0 { do_scanline(l, bottom, r, b & 0xFF, from, mut blitter) }
+}
+
+priv fn do_scanline<B: nz.skia.Blitter>(
+    l: i32, top: i32, r: i32, alpha: i32, from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    let y = top.to_u32()
+    let left = l >> 8
+    if left == (r - 1) >> 8 {
+        blitter.blit_v(from, left.to_u32(), y, 1, alpha_mul(alpha, r - l))
+        return
+    }
+    if l & 0xFF != 0 {
+        blitter.blit_v(from, left.to_u32(), y, 1, alpha_mul(alpha, 256 - (l & 0xFF)))
+        left += 1
+    }
+    let right = r >> 8
+    if right > left { hline(left, y.to_i32(), right - left, alpha, .None, from, mut blitter) }
+    if r & 0xFF != 0 { blitter.blit_v(from, right.to_u32(), y, 1, alpha_mul(alpha, r & 0xFF)) }
+}
+
+priv fn alpha_mul(value: i32, alpha256: i32) -> u8 { ((value * alpha256) >> 8).to_u8() }
+
+/// Pixels in a row that are covered alike, at most 100 at once.
+priv fn hline<B: nz.skia.Blitter>(
+    x: i32, y: i32, count: i32, alpha: i32, clip: Option<nz.skia.ScreenIntRect>, from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    if y < 0 { return }
+    let start = x
+    while start < x + count {
+        let end = std.num.min(start + HLINE_STACK_BUFFER, x + count)
+        run(start, y, end - start, alpha, clip, from, mut blitter)
+        start = end
+    }
+}
+
+priv const HLINE_STACK_BUFFER: i32 = 100
+
+/// The part of a run inside the clip.
+priv fn run<B: nz.skia.Blitter>(
+    x: i32, y: i32, count: i32, alpha: i32, clip: Option<nz.skia.ScreenIntRect>, from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    let (left, right) = (x, x + count)
+    if clip is .Some(c) {
+        if y < c.y.to_i32() || y >= c.bottom().to_i32() { return }
+        left = std.num.max(left, c.x.to_i32())
+        right = std.num.min(right, c.right().to_i32())
+    }
+    if left < right { blitter.blit_run(from, left.to_u32(), y.to_u32(), (right - left).to_u32(), alpha.to_u8()) }
+}
+
+/// The part of a column inside the clip.
+priv fn vline<B: nz.skia.Blitter>(
+    x: i32, y: i32, height: i32, alpha: i32, clip: Option<nz.skia.ScreenIntRect>, from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    let (top, bottom) = (y, y + height)
+    if clip is .Some(c) {
+        if x < c.x.to_i32() || x >= c.right().to_i32() { return }
+        top = std.num.max(top, c.y.to_i32())
+        bottom = std.num.min(bottom, c.bottom().to_i32())
+    }
+    if top < bottom { blitter.blit_v(from, x.to_u32(), top.to_u32(), (bottom - top).to_u32(), alpha.to_u8()) }
+}
+
+/// Lines from each point to the next. Without `clip` they are known to lie inside the picture.
+fn anti_hair_line_rgn<B: nz.skia.Blitter + nz.skia.HairBlitter>(
+    points: [nz.skia.Point], clip: Option<nz.skia.ScreenIntRect>, from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    let around: Option<nz.skia.Rect> = if clip is .Some(c) { c.to_rect().outset(1.0, 1.0) } else { .None }
+    for i in 0..points.len() - 1 {
+        let .Some(pts) = nz.skia.scan.hairline.clip_line([points[i], points[i + 1]], around) else { continue }
+        let line = Line {
+            x0: nz.skia.fdot6.from_f32(pts[0].x),
+            y0: nz.skia.fdot6.from_f32(pts[0].y),
+            x1: nz.skia.fdot6.from_f32(pts[1].x),
+            y1: nz.skia.fdot6.from_f32(pts[1].y),
+        }
+        let .Some(c) = clip else {
+            do_anti_hairline(line, .None, from, mut blitter)
+            continue
+        }
+        let .Some(ir) = nz.skia.IntRect.from_ltrb(
+            nz.skia.fdot6.floor(std.num.min(line.x0, line.x1)) - 1,
+            nz.skia.fdot6.floor(std.num.min(line.y0, line.y1)) - 1,
+            nz.skia.fdot6.ceil(std.num.max(line.x0, line.x1)) + 1,
+            nz.skia.fdot6.ceil(std.num.max(line.y0, line.y1)) + 1,
+        ) else { return }
+        let .Some(bounds) = c.to_int_rect() else { return }
+        if bounds.contains(ir) {
+            do_anti_hairline(line, .None, from, mut blitter)
+        } else if ir.intersect(bounds) is .Some(part) {
+            if part.to_screen_int_rect() is .Some(subclip) { do_anti_hairline(line, .Some(subclip), from, mut blitter) }
+        }
+    }
+}
+
+/// The ends of a line in numbers with 6 binary places.
+@derive(Copy) struct Line { x0: i32, y0: i32, x1: i32, y1: i32 }
+
+/// The direction a line mostly runs in. One that does not run exactly so changes its place across with every pixel.
+@derive(Copy, Eq) enum Direction { HLine, Horish, VLine, Vertish }
+
+/// The longest line drawn at once.
+priv const MAX_LENGTH: u32 = 511 * 64
+
+@overflow(wrap)
+priv fn do_anti_hairline<B: nz.skia.Blitter + nz.skia.HairBlitter>(
+    line: Line, clip: Option<nz.skia.ScreenIntRect>, from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    let Line { x0, y0, x1, y1 } = line
+    for n in [x0, y0, x1, y1] { if n == std.i32.MIN { return } }
+    if std.i32.unsigned_abs(x1 - x0) > MAX_LENGTH || std.i32.unsigned_abs(y1 - y0) > MAX_LENGTH {
+        let hx = (x0 >> 1) + (x1 >> 1)
+        let hy = (y0 >> 1) + (y1 >> 1)
+        do_anti_hairline(Line { x0, y0, x1: hx, y1: hy }, clip, from, mut blitter)
+        do_anti_hairline(Line { x0: hx, y0: hy, x1, y1 }, clip, from, mut blitter)
+        return
+    }
+    let wide = std.i32.unsigned_abs(x1 - x0) > std.i32.unsigned_abs(y1 - y0)
+    let (a0, b0, a1, b1) = if wide { (x0, y0, x1, y1) } else { (y0, x0, y1, x1) }
+    if a0 > a1 {
+        std.mem.swap(mut a0, mut a1)
+        std.mem.swap(mut b0, mut b1)
+    }
+    if a0 == a1 && b0 == b1 { return }
+    let start = nz.skia.fdot6.floor(a0)
+    let stop = nz.skia.fdot6.ceil(a1)
+    let across = nz.skia.fdot6.to_fdot16(b0)
+    let slope = 0
+    let direction = if wide { Direction.HLine } else { Direction.VLine }
+    if b0 != b1 {
+        slope = nz.skia.fdot16.fast_div(b1 - b0, a1 - a0)
+        across = across + ((slope * (32 - (a0 & 63)) + 32) >> 6)
+        direction = if wide { .Horish } else { .Vertish }
+    }
+    let (scale_start, scale_stop) = if stop - start == 1 { (a1 - a0, 0i32) } else { (64 - (a0 & 63), a1 & 63) }
+    let inner = clip
+    if clip is .Some(c) {
+        let (left, top, right, bottom) = (c.x.to_i32(), c.y.to_i32(), c.right().to_i32(), c.bottom().to_i32())
+        let (first, last) = if wide { (left, right) } else { (top, bottom) }
+        let (near, far) = if wide { (top, bottom) } else { (left, right) }
+        if start >= last || stop <= first { return }
+        if start < first {
+            across = across + slope * (first - start)
+            start = first
+            scale_start = 64
+            if stop - start == 1 {
+                scale_start = contribution_64(a1)
+                scale_stop = 0
+            }
+        }
+        if stop > last {
+            stop = last
+            scale_stop = 0
+        }
+        if start == stop { return }
+        let end = across + (stop - start - 1) * slope
+        let (low, high) = if slope >= 0 { (across, end) } else { (end, across) }
+        low = nz.skia.fdot16.floor_to_i32(low - HALF) - 1
+        high = nz.skia.fdot16.ceil_to_i32(high + HALF) + 1
+        if low >= far || high <= near { return }
+        if near <= low && far >= high { inner = .None }
+    }
+    let hair = Hair { direction, slope, clip: inner }
+    across = hair.draw_cap(start, across, scale_start, from, mut blitter)
+    start = start + 1
+    let end = if scale_stop > 0 { stop - 1 } else { stop }
+    if end > start { across = hair.draw_line(start, end, across, from, mut blitter) }
+    if scale_stop > 0 { let _ = hair.draw_cap(stop - 1, across, scale_stop, from, mut blitter) }
+}
+
+/// Half a pixel in numbers with 16 binary places.
+priv const HALF: i32 = 32768
+
+/// How much of its last pixel a line covers, from 1 to 64.
+@overflow(wrap)
+priv fn contribution_64(ordinate: i32) -> i32 { ((ordinate - 1) & 63) + 1 }
+
+/// Draws a line on two rows or two columns of pixels, which share it. `slope` is what its place across changes by with
+/// every pixel.
+@derive(Copy) struct Hair { direction: Direction, slope: i32, clip: Option<nz.skia.ScreenIntRect> }
+
+/// Draws the first or the last pixels, covered for `mod64` parts of 64. It gives the place across of the next ones.
+@overflow(wrap)
+priv fn Hair.draw_cap<B: nz.skia.Blitter + nz.skia.HairBlitter>(
+    h: Hair, at: i32, across: i32, mod64: i32, from: nz.skia.BlitFrom, mut blitter: B,
+) -> i32 {
+    let place = std.num.max(across + HALF, 0)
+    let low = place >> 16
+    let a = (place >> 8) & 0xFF
+    let upper = nz.skia.fdot6.small_scale(255 - a, mod64)
+    let lower = nz.skia.fdot6.small_scale(a, mod64)
+    match h.direction {
+        .HLine | .VLine => h.pair(at, 1, low, upper, lower, from, mut blitter),
+        .Horish | .Vertish => h.step(at, low, upper, lower, from, mut blitter),
+    }
+    place + h.slope - HALF
+}
+
+@overflow(wrap)
+priv fn Hair.draw_line<B: nz.skia.Blitter + nz.skia.HairBlitter>(
+    h: Hair, start: i32, stop: i32, across: i32, from: nz.skia.BlitFrom, mut blitter: B,
+) -> i32 {
+    let place = across + HALF
+    if h.direction == .HLine || h.direction == .VLine {
+        place = std.num.max(place, 0)
+        let a = (place >> 8) & 0xFF
+        h.pair(start, stop - start, place >> 16, 255 - a, a, from, mut blitter)
+        return place - HALF
+    }
+    for at in start..stop {
+        place = std.num.max(place, 0)
+        let a = (place >> 8) & 0xFF
+        h.step(at, place >> 16, 255 - a, a, from, mut blitter)
+        place = place + h.slope
+    }
+    place - HALF
+}
+
+/// Two straight runs of pixels, `lower` at the place `low` and `upper` before it.
+priv fn Hair.pair<B: nz.skia.Blitter + nz.skia.HairBlitter>(
+    h: Hair, at: i32, count: i32, low: i32, upper: i32, lower: i32, from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    if h.direction == .HLine {
+        if lower != 0 { hline(at, low, count, lower, h.clip, from, mut blitter) }
+        if upper != 0 { hline(at, low - 1, count, upper, h.clip, from, mut blitter) }
+    } else {
+        if lower != 0 { vline(low, at, count, lower, h.clip, from, mut blitter) }
+        if upper != 0 { vline(std.num.max(low, 1) - 1, at, count, upper, h.clip, from, mut blitter) }
+    }
+}
+
+/// Two pixels across the line, `lower` at the place `low` and `upper` before it, but the first two at the edge.
+priv fn Hair.step<B: nz.skia.Blitter + nz.skia.HairBlitter>(
+    h: Hair, at: i32, low: i32, upper: i32, lower: i32, from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    let first = std.num.max(low, 1) - 1
+    if h.direction == .Horish {
+        if h.clip.is_some() {
+            run(at, first, 1, upper, h.clip, from, mut blitter)
+            run(at, first + 1, 1, lower, h.clip, from, mut blitter)
+        } else {
+            blitter.blit_v(from, at.to_u32(), first.to_u32(), 1, upper.to_u8())
+            blitter.blit_v(from, at.to_u32(), first.to_u32() + 1, 1, lower.to_u8())
+        }
+    } else if h.clip.is_some() {
+        run(first, at, 1, upper, h.clip, from, mut blitter)
+        run(first + 1, at, 1, lower, h.clip, from, mut blitter)
+    } else {
+        blitter.blit_anti_h2(from, first.to_u32(), at.to_u32(), upper.to_u8(), lower.to_u8())
+    }
+}

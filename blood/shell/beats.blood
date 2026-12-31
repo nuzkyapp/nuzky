@@ -1,0 +1,36 @@
+/// Beat cuts of the music clip: the song's beat found as a job, the rhythms planned and the cut made.
+namespace nz.shell
+
+priv fn plainly(why: nz.model.Error) -> nz.model.Error { failed(nz.app.beats.explain(why)) }
+
+/// Finds the beat of the song under `clip_id`: prepares its sound if needed, then listens. Answers the job, also when it listens
+/// already, or none when the beat is known.
+fn App.find_beats(a: App, clip_id: str, epoch: Option<str>) -> Option<str> needs { Working } fails { nz.model.Error } {
+    let project = a.project(epoch)?
+    let asset = nz.app.beats.song(project, clip_id) catch { why => fail plainly(why) }
+    if a.panels.beats.beats(a.cache, asset) is .Some(_) { return .None }
+    let id = "beats:${asset.id}"
+    if a.jobs.runs(id) { return .Some(id) }
+    .Some(a.start_job("beats", .{ id: id.clone(), kind: "beats", label: "Finding the beat in ${asset.name}", work: .Beats { asset } }, "The beat is already being found", "Finding the beat")?)
+}
+
+fn App.listen_for_beats(a: App, asset: nz.model.Asset, stop: std.sync.Shared<std.sync.Atomic<bool>>, progress: Progress) needs { Working } fails { nz.model.Error } {
+    let found = nz.app.beats.find(a.cache, asset, { done => progress.at(done, .None); try nz.app.jobs.check_cancelled(stop) }, { => is_up(stop) })?
+    nz.app.jobs.check_cancelled(stop)?
+    a.panels.beats.remember(a.cache, asset, found)
+}
+
+fn App.beat_plans(a: App, clip_id: str, epoch: Option<str>) -> Option<nz.app.beats.BeatPlans> needs { Working } fails { nz.model.Error } {
+    let host = a.host(epoch)?
+    nz.sys.traps.meet_a_bug("request")
+    defer nz.session.host.Host.release(move host)
+    nz.app.beats.plans(a.panels.beats, host, clip_id) catch { why => fail plainly(why) }
+}
+
+fn App.cut_to_beat(a: App, clip_id: str, rhythm: nz.app.beats.Rhythm, keep_sound: bool, epoch: Option<str>) -> nz.app.api.BeatCutDone needs { Working } fails { nz.model.Error } {
+    a.open.with_mutex({ mut p =>
+        same(p, epoch)?
+        let cut = nz.app.beats.cut(a.panels.beats, p.host, clip_id, rhythm, keep_sound) catch { why => fail plainly(why) }
+        nz.app.api.BeatCutDone { snapshot: snapshot(p, [clip_id.clone()])?, clips: cut.clips, repeated: cut.repeated, captions_removed: cut.captions_removed }
+    })
+}

@@ -1,0 +1,84 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct AddSound {
+    pub run_id: str
+    pub id: str
+    pub at_us: i64
+    pub request_id: Option<str>
+    pub rights_confirmed: Option<bool>
+}
+
+namespace nz.mcp.tools.add_sound
+
+const ABOUT: str = "Place one sound from search_sounds or generate_sound from at_us on an audio track, as it is, as one edit of your run; mix_sound sets the music's length, level and ducking and puts an effect's hit on the picture. Downloads the file first when needed (seconds for music). Returns asset_id, clip_id, track_id, start_us, duration_us, needs_credit and credit: when needs_credit is true, tell the user the video's description must credit it (Copy credits in the app and the .credits.txt beside the export have the text). Reuse request_id with the same id after a save failure. SOUND_UNKNOWN: not an id from search_sounds. RIGHTS_UNCONFIRMED before the first YouTube song: tell the user they are responsible for the rights to the music and for following YouTube's terms, ask with suggest_options, and only when they agree call again with rights_confirmed true."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "at_us": {
+   "description": "Where the clip starts on the timeline.",
+   "type": "integer"
+  },
+  "id": {
+   "description": "A sound id from search_sounds or generate_sound.",
+   "type": "string"
+  },
+  "request_id": {
+   "description": "Reuse this id with the same sound to retry a failed save without adding it twice.",
+   "type": [
+    "string",
+    "null"
+   ]
+  },
+  "rights_confirmed": {
+   "description": "true only after the user agreed that the rights to music from YouTube links are theirs to check.",
+   "type": [
+    "boolean",
+    "null"
+   ]
+  },
+  "run_id": {
+   "type": "string"
+  }
+ },
+ "required": [
+  "run_id",
+  "id",
+  "at_us"
+ ],
+ "type": "object"
+}"##
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.AddSound, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.mcp.owns_run(state, args.run_id)?
+    if args.at_us < 0 { fail nz.mcp.failed("INVALID_ARGUMENTS: at_us must not be negative") }
+    if args.rights_confirmed == .Some(true) && args.id.starts_with("youtube:") { nz.mcp.sounds.confirm_youtube_rights()? }
+    let request_id = args.request_id.clone() ?? nz.model.edit.Ids.new_id()
+    let asked = nz.mcp.json.text(args.id)
+    let known = b.prepared("add_sound", args.run_id, request_id, asked, "another sound")?
+    let prepared = if known is .Some(known) { known.clone() } else {
+        let edits: Vec<nz.model.edit.EditCmd> = []
+        let there = nz.mcp.sounds.existing(state.project.assets, args.id)
+        let asset_id = if there is .Some(asset) { asset.id.clone() } else {
+            let asset = nz.mcp.sounds.asset(args.id, b.host.cache_dir, { => b.is_stopped(args.run_id) }, { _ => })?
+            let id = asset.id.clone()
+            edits.push(.AddAssets { assets: [asset] })
+            id
+        }
+        edits.push(.AddClip { asset_id: asset_id.clone(), start_us: .Some(args.at_us), track_id: .None })
+        let made = nz.mcp.Prepared { tool: "add_sound", run_id: args.run_id.clone(), request_id, asked, asset_id, edits, expect: state.unchanged() }
+        b.keep_prepared(made)
+        made
+    }
+    let result = b.apply_prepared_call(prepared)?
+    let project = b.host.session.state()?.project
+    let .Some(asset) = project.asset(prepared.asset_id) else { fail nz.mcp.failed("Added sound is missing") }
+    let answer = nz.mcp.placed(result, nz.mcp.added(result, prepared.asset_id))
+    nz.mcp.json.set(mut answer, "asset_id", nz.mcp.json.text(prepared.asset_id))
+    nz.mcp.json.set(mut answer, "needs_credit", nz.mcp.json.flag(asset.credit is .Some(c) && c.license is .CcBy))
+    nz.mcp.json.set(mut answer, "credit", nz.mcp.json.of(asset.credit))
+    answer
+}

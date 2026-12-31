@@ -1,0 +1,25 @@
+/// Skin tones of emoji.
+namespace nz.ui.emoji
+
+pub struct Tone { pub name: str, pub color: nz.ui.kit.Ink }
+
+/// Noto's own skin colours, so the swatch matches the emoji it picks. 0 is the yellow default, 1 to 5 light to dark, the
+/// order of a sticker's tones.
+pub fn tones() -> Vec<Tone> {
+    [
+        Tone { name: "Default", color: nz.ui.kit.Ink { rgb: 0xfcc21b } },
+        Tone { name: "Light", color: nz.ui.kit.Ink { rgb: 0xfadcbc } },
+        Tone { name: "Medium-light", color: nz.ui.kit.Ink { rgb: 0xe0bb95 } },
+        Tone { name: "Medium", color: nz.ui.kit.Ink { rgb: 0xbf8f68 } },
+        Tone { name: "Medium-dark", color: nz.ui.kit.Ink { rgb: 0x9b643d } },
+        Tone { name: "Dark", color: nz.ui.kit.Ink { rgb: 0x70534a } },
+    ]
+}
+
+/// A kept number as a tone; 0 for anything else.
+pub fn skin_tone(n: f64) -> u8 { if n >= 0.0 && n <= 5.0 && std.f64.floor(n) == n { n.to_u8() } else { 0 } }
+
+/// The key a sticker shows with the chosen skin tone: its own, or the one of its `tones`.
+pub fn toned(key: str, tones: Option<Vec<str>>, tone: u8) -> str {
+    if tone > 0 && tones is .Some(list) { list[tone.to_u64() - 1].clone() } else { key.clone() }
+}

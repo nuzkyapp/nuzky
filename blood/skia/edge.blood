@@ -1,0 +1,190 @@
+namespace nz.skia
+
+priv const MAX_COEFF_SHIFT: i32 = 6
+const NO_EDGE: u32 = 0xFFFFFFFF
+
+@derive(Copy, Eq) enum EdgeKind { Line, Quadratic, Cubic }
+
+/// A line that only goes down, one position per scanline, with `x` and `dx` in 16.16. A curve is a row of such lines: the
+/// rest of its fields hold how to get to the next one.
+struct Edge {
+    prev: u32 = NO_EDGE
+    next: u32 = NO_EDGE
+    x: i32 = 0
+    dx: i32 = 0
+    first_y: i32 = 0
+    last_y: i32 = 0
+    winding: i32 = 0
+    kind: EdgeKind = .Line
+    curves_left: i32 = 0
+    curve_shift: i32 = 0
+    dshift: i32 = 0
+    cx: i32 = 0
+    cy: i32 = 0
+    cdx: i32 = 0
+    cdy: i32 = 0
+    cddx: i32 = 0
+    cddy: i32 = 0
+    cdddx: i32 = 0
+    cdddy: i32 = 0
+    c_last_x: i32 = 0
+    c_last_y: i32 = 0
+}
+
+/// `shift` is 2 for coordinates four times finer than pixels, else 0. `None` when the line crosses no scanline.
+fn Edge.line(p0: Point, p1: Point, shift: i32) -> Option<Edge> {
+    let scale = (1i32 << (shift + 6)).to_f32()
+    let (x0, y0) = ((p0.x * scale).to_i32(), (p0.y * scale).to_i32())
+    let (x1, y1) = ((p1.x * scale).to_i32(), (p1.y * scale).to_i32())
+    let e = Edge { winding: if y0 > y1 { -1 } else { 1 } }
+    let crosses = if y0 > y1 { e.set(x1, y1, x0, y0) } else { e.set(x0, y0, x1, y1) }
+    if crosses { .Some(move e) } else { .None }
+}
+
+/// Puts the edge on a line between two points in 26.6.
+@overflow(wrap)
+priv fn Edge.set(mut e: Edge, x0: i32, y0: i32, x1: i32, y1: i32) -> bool {
+    let top = nz.skia.fdot6.round(y0)
+    let bottom = nz.skia.fdot6.round(y1)
+    if top == bottom { return false }
+    let slope = nz.skia.fdot6.div(x1 - x0, y1 - y0)
+    let dy = (top << 6) + 32 - y0
+    e.x = nz.skia.fdot6.to_fdot16(x0 + nz.skia.fdot16.mul(slope, dy))
+    e.dx = slope
+    e.first_y = top
+    e.last_y = bottom - 1
+    true
+}
+
+/// `points` go only up or only down.
+@overflow(wrap)
+fn Edge.quadratic(points: [Point; 3], shift: i32) -> Option<Edge> {
+    let scale = (1i32 << (shift + 6)).to_f32()
+    let (x0, y0) = ((points[0].x * scale).to_i32(), (points[0].y * scale).to_i32())
+    let (x1, y1) = ((points[1].x * scale).to_i32(), (points[1].y * scale).to_i32())
+    let (x2, y2) = ((points[2].x * scale).to_i32(), (points[2].y * scale).to_i32())
+    let winding: i32 = 1
+    if y0 > y2 {
+        std.mem.swap(mut x0, mut x2)
+        std.mem.swap(mut y0, mut y2)
+        winding = -1
+    }
+    if nz.skia.fdot6.round(y0) == nz.skia.fdot6.round(y2) { return .None }
+    let dx = ((x1 << 1) - x0 - x2) >> 2
+    let dy = ((y1 << 1) - y0 - y2) >> 2
+    let s = std.num.clamp(diff_to_shift(dx, dy, shift), 1, MAX_COEFF_SHIFT)
+    let ax = (x0 - x1 - x1 + x2) << 9
+    let bx = nz.skia.fdot6.to_fdot16(x1 - x0)
+    let ay = (y0 - y1 - y1 + y2) << 9
+    let by = nz.skia.fdot6.to_fdot16(y1 - y0)
+    let e = Edge {
+        winding,
+        kind: .Quadratic,
+        curves_left: 1i32 << s,
+        curve_shift: s - 1,
+        cx: nz.skia.fdot6.to_fdot16(x0),
+        cy: nz.skia.fdot6.to_fdot16(y0),
+        cdx: bx + (ax >> s),
+        cdy: by + (ay >> s),
+        cddx: ax >> (s - 1),
+        cddy: ay >> (s - 1),
+        c_last_x: nz.skia.fdot6.to_fdot16(x2),
+        c_last_y: nz.skia.fdot6.to_fdot16(y2),
+    }
+    if e.update() { .Some(move e) } else { .None }
+}
+
+/// `points` go only up or only down.
+@overflow(wrap)
+fn Edge.cubic(points: [Point; 4], shift: i32) -> Option<Edge> {
+    let scale = (1i32 << (shift + 6)).to_f32()
+    let (x0, y0) = ((points[0].x * scale).to_i32(), (points[0].y * scale).to_i32())
+    let (x1, y1) = ((points[1].x * scale).to_i32(), (points[1].y * scale).to_i32())
+    let (x2, y2) = ((points[2].x * scale).to_i32(), (points[2].y * scale).to_i32())
+    let (x3, y3) = ((points[3].x * scale).to_i32(), (points[3].y * scale).to_i32())
+    let winding: i32 = 1
+    if y0 > y3 {
+        std.mem.swap(mut x0, mut x3)
+        std.mem.swap(mut x1, mut x2)
+        std.mem.swap(mut y0, mut y3)
+        std.mem.swap(mut y1, mut y2)
+        winding = -1
+    }
+    if nz.skia.fdot6.round(y0) == nz.skia.fdot6.round(y3) { return .None }
+    let s = std.num.min(
+        diff_to_shift(cubic_delta_from_line(x0, x1, x2, x3), cubic_delta_from_line(y0, y1, y2, y3), 2) + 1,
+        MAX_COEFF_SHIFT,
+    )
+    let (up_shift, down_shift) = if s < 4 { (10 - s, 0i32) } else { (6i32, s - 4) }
+    let bx = (3 * (x1 - x0)) << up_shift
+    let cx = (3 * (x0 - x1 - x1 + x2)) << up_shift
+    let dx = (x3 + 3 * (x1 - x2) - x0) << up_shift
+    let by = (3 * (y1 - y0)) << up_shift
+    let cy = (3 * (y0 - y1 - y1 + y2)) << up_shift
+    let dy = (y3 + 3 * (y1 - y2) - y0) << up_shift
+    let e = Edge {
+        winding,
+        kind: .Cubic,
+        curves_left: 1i32 << s,
+        curve_shift: s,
+        dshift: down_shift,
+        cx: nz.skia.fdot6.to_fdot16(x0),
+        cy: nz.skia.fdot6.to_fdot16(y0),
+        cdx: bx + (cx >> s) + (dx >> (2 * s)),
+        cdy: by + (cy >> s) + (dy >> (2 * s)),
+        cddx: 2 * cx + ((3 * dx) >> (s - 1)),
+        cddy: 2 * cy + ((3 * dy) >> (s - 1)),
+        cdddx: (3 * dx) >> (s - 1),
+        cdddy: (3 * dy) >> (s - 1),
+        c_last_x: nz.skia.fdot6.to_fdot16(x3),
+        c_last_y: nz.skia.fdot6.to_fdot16(y3),
+    }
+    if e.update() { .Some(move e) } else { .None }
+}
+
+/// Moves a curve on to its next line that crosses a scanline; `false` at its end.
+@overflow(wrap)
+fn Edge.update(mut e: Edge) -> bool {
+    while e.curves_left > 0 {
+        e.curves_left = e.curves_left - 1
+        let (oldx, oldy) = (e.cx, e.cy)
+        if e.curves_left == 0 {
+            e.cx = e.c_last_x
+            e.cy = e.c_last_y
+        } else if e.kind == .Quadratic {
+            e.cx = oldx + (e.cdx >> e.curve_shift)
+            e.cdx = e.cdx + e.cddx
+            e.cy = oldy + (e.cdy >> e.curve_shift)
+            e.cdy = e.cdy + e.cddy
+        } else {
+            e.cx = oldx + (e.cdx >> e.dshift)
+            e.cdx = e.cdx + (e.cddx >> e.curve_shift)
+            e.cddx = e.cddx + e.cdddx
+            e.cy = oldy + (e.cdy >> e.dshift)
+            e.cdy = e.cdy + (e.cddy >> e.curve_shift)
+            e.cddy = e.cddy + e.cdddy
+        }
+        if e.kind == .Cubic && e.cy < oldy { e.cy = oldy }
+        if e.set(oldx >> 10, oldy >> 10, e.cx >> 10, e.cy >> 10) { return true }
+    }
+    false
+}
+
+/// How often a curve this far from a line has to be halved.
+@overflow(wrap)
+priv fn diff_to_shift(dx: i32, dy: i32, shift_aa: i32) -> i32 {
+    let (x, y) = (magnitude(dx), magnitude(dy))
+    let distance = if x > y { x + (y >> 1) } else { y + (x >> 1) }
+    let dist = (distance + (1i32 << (2 + shift_aa))) >> (3 + shift_aa)
+    (32 - dist.to_u32().leading_zeros().to_i32()) >> 1
+}
+
+@overflow(wrap)
+priv fn cubic_delta_from_line(a: i32, b: i32, c: i32, d: i32) -> i32 {
+    let one_third = ((a * 8 - b * 15 + 6 * c + d) * 19) >> 9
+    let two_third = ((a + 6 * b - c * 15 + d * 8) * 19) >> 9
+    std.num.max(magnitude(one_third), magnitude(two_third))
+}
+
+@overflow(wrap)
+priv fn magnitude(v: i32) -> i32 { if v < 0 { -v } else { v } }

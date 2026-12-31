@@ -1,0 +1,183 @@
+/// The sections of the voice changer, the equalizer and the rooms, for one clip or several. They need no preparation, so a
+/// change is heard at once, also while the video plays.
+namespace nz.ui.inspector.sound_effects
+
+pub struct State {}
+
+pub enum Msg {
+    Strength { ids: Vec<str>, room: bool, v: f64, key: str }
+    Band { ids: Vec<str>, band: u64, v: f64, key: str }
+    /// Holds the last frame of the video for this long, so a room rings out.
+    Hold { us: i64 }
+}
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorSoundEffects(m)) }
+
+fn percent(v: f32) -> str { "${nz.ui.inspector.whole(v.to_f64() * 100.0)} %" }
+
+/// What all the clips have in one word, or Mixed.
+fn all_say(words: Vec<str>) -> str {
+    for w in words { if w != words[0] { return "Mixed" } }
+    words[0].clone()
+}
+
+pub fn sections(e: nz.ui.Editor, p: nz.model.Project, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clips: Vec<view nz.model.Clip>, coalesce: str) {
+    if clips.is_empty() { return }
+    let ids = nz.ui.inspector.ids_of(clips)
+    let voices: Vec<nz.model.VoiceEffect> = [nz.ui.sound_effects.voice_of(c) for c in clips]
+    let rooms: Vec<nz.model.Room> = [nz.ui.sound_effects.room_of(c) for c in clips]
+    let bands: Vec<nz.model.Equalizer> = [nz.ui.sound_effects.equalizer_of(c) for c in clips]
+    let (voiced, some_voice, voice_mixed) = (true, false, false)
+    for v in voices { if v.kind is .None { voiced = false } else { some_voice = true }; if v.strength != voices[0].strength { voice_mixed = true } }
+    let (roomy, some_room, room_mixed) = (true, false, false)
+    for r in rooms { if r.kind is .None { roomy = false } else { some_room = true }; if r.strength != rooms[0].strength { room_mixed = true } }
+    let shaped = false
+    for b in bands { if b != (nz.model.Equalizer {}) { shaped = true } }
+
+    let said = all_say([if v.kind is .None { "None" } else { "${nz.ui.sound_effects.voice_label(v.kind)} ${percent(v.strength)}" } for v in voices])
+    u.fold_section("voice-changer", "Voice changer", nz.ui.inspector.fold(e, .VoiceEffect, said, some_voice), "", { mut u => playing(e, .Voice, mut u) }) { mut u =>
+        choices(e, p, mut u, "Voice changer", clips, ids, .Voice)
+        if voiced { strength(e, mut u, ids, false, voices[0].strength, voice_mixed, coalesce) }
+    }
+    let shape = all_say([nz.ui.sound_effects.equalizer_label(b) for b in bands])
+    u.fold_section("equalizer", "Equalizer", nz.ui.inspector.fold(e, .Equalizer, shape, shaped), "", { mut u => playing(e, .Equalizer, mut u) }) { mut u =>
+        choices(e, p, mut u, "Equalizer presets", clips, ids, .Equalizer)
+        for i in 0..3u64 {
+            let label = if i == 0 { "Bass" } else if i == 1 { "Mid" } else { "Treble" }
+            let mixed = false
+            for b in bands { if band_of(b, i) != band_of(bands[0], i) { mixed = true } }
+            let most = nz.model.MAX_EQUALIZER_DB.to_f64()
+            let key = "$coalesce:equalizer:$label"
+            u.slider("band-$i", label, e.dragged(key, band_of(bands[0], i).to_f64()), nz.ui.kit.Range { min: -most, max: most, unit: "dB", format: .Some(nz.ui.inspector.whole), mixed }, nz.ui.kit.RowSpec { name: "$label level", neutral: .Some(0.0) }) { v => me(.Band { ids: ids.clone(), band: i, v, key: key.clone() }) }
+        }
+    }
+    let ring = all_say([if r.kind is .None { "None" } else { "${nz.ui.sound_effects.room_label(r.kind)} ${percent(r.strength)}" } for r in rooms])
+    u.fold_section("rooms", "Echo and rooms", nz.ui.inspector.fold(e, .Room, ring, some_room), "", { mut u => playing(e, .Room, mut u) }) { mut u =>
+        choices(e, p, mut u, "Echo and rooms", clips, ids, .Room)
+        if roomy { strength(e, mut u, ids, true, rooms[0].strength, room_mixed, coalesce) }
+        let lost_us = nz.ui.sound_effects.cut_tail_us(p, clips)
+        if lost_us >= 100_000 {
+            let holds = nz.ui.sound_effects.last_shot(p) is .Some(_)
+            let lost = nz.ui.inspector.tenth(lost_us.to_f64() / 1.0e6)
+            u.col("cut-off", w: .Fill, gap: 6.0) { mut u =>
+                nz.ui.inspector.status(mut u, "cut-off-why", "The echo is cut off $lost s early, where the video ends.${if holds { "" } else { " Make the last picture longer to hear it all." }}")
+                if holds { u.row("hold-row", pad: nz.ui.kit.Edges { left: 20.0 }) { mut u => u.button("hold-last", "Hold last frame for $lost s", me(.Hold { us: lost_us }), tip: "Adds a freeze frame at the end, so the video gets that much longer") } }
+            }
+        }
+    }
+}
+
+fn strength(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, ids: Vec<str>, room: bool, now: f32, mixed: bool, coalesce: str) {
+    let key = "$coalesce:${if room { "room" } else { "voiceEffect" }}"
+    let range = nz.ui.kit.Range { min: 1.0, max: 100.0, unit: "%", format: .Some(nz.ui.inspector.whole), mixed }
+    u.slider(if room { "room-strength" } else { "voice-strength" }, "Strength", e.dragged(key, now.to_f64() * 100.0), range, nz.ui.kit.RowSpec { name: if room { "Echo strength" } else { "Voice changer strength" } }) { v => me(.Strength { ids: ids.clone(), room, v, key: key.clone() }) }
+}
+
+fn band_of(b: nz.model.Equalizer, i: u64) -> f32 { if i == 0 { b.bass_db } else if i == 1 { b.mid_db } else { b.treble_db } }
+
+/// What plays, at the right of its section's title, so nothing below moves when it starts.
+fn playing(e: nz.ui.Editor, g: nz.ui.sound_effects.Group, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(n) = e.screens.sound_effects.now else { return }
+    if n.choice.group != g { return }
+    let name = "without it"
+    if !n.choice.is_none() { for o in nz.ui.sound_effects.offers(g) { if o.id == n.choice.id { name = o.label.clone() } } }
+    u.label("Playing $name", size: 12.0, ink: nz.ui.kit.MUTED)
+}
+
+fn choices(e: nz.ui.Editor, p: nz.model.Project, mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: str, clips: Vec<view nz.model.Clip>, ids: Vec<str>, g: nz.ui.sound_effects.Group) {
+    let all = nz.ui.sound_effects.offers(g)
+    let listening = e.screens.sound_effects.now is .Some(n) && n.choice.group == g
+    u.col("choices", w: .Fill, gap: 12.0) { mut u =>
+        u.col(name, w: .Fill, gap: 6.0) { mut u =>
+            let room = u.room()
+            let w = (room - 6.0) / 2.0
+            let rows = (all.len() + 1) / 2
+            let (names, plays): (Vec<ui.Id>, Vec<ui.Id>) = ([], [])
+            for i in 0..all.len() {
+                names.push(u.id_in(["r${i / 2}", "cell-${all[i].id}", "cell", "choice-${all[i].id}"]))
+                plays.push(u.id_in(["r${i / 2}", "cell-${all[i].id}", "cell", "listen-${all[i].id}"]))
+            }
+            if room > 0.0 {
+                for r in 0..rows {
+                    u.row("r$r", gap: 6.0) { mut u =>
+                        for i in r * 2..std.num.min(all.len(), r * 2 + 2) { cell(e, mut u, clips, ids, nz.ui.sound_effects.Choice { group: g, id: all[i].id.clone() }, all[i].label, all[i].title, w, i, names, plays) }
+                    }
+                }
+            }
+        }
+        if listening { if nz.ui.sound_effects.silence(p, clips, e.play.muted) is .Some(why) { nz.ui.inspector.status(mut u, "silent", why) } }
+    }
+}
+
+/// One choice: its name gives it to the clips, the button before it plays them with it first.
+fn cell(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clips: Vec<view nz.model.Clip>, ids: Vec<str>, choice: nz.ui.sound_effects.Choice, label: str, title: str, w: f32, at: u64, names: Vec<ui.Id>, plays: Vec<ui.Id>) {
+    let on = e.screens.sound_effects.now is .Some(n) && n.choice == choice
+    let having: u64 = 0
+    for c in clips { if nz.ui.sound_effects.has(c, choice) { having += 1 } }
+    let chosen = having == clips.len()
+    let some = having > 0 && !chosen
+    let none = choice.is_none()
+    let hears = if on { "Stop" } else if none { "Listen without it" } else { "Listen to $label first" }
+    let ground = if chosen { nz.ui.kit.ACCENT.fade(0.18) } else { nz.ui.kit.white(0.06) }
+    u.locked_look("cell-${choice.id}", w: .Px(w)) { mut u =>
+        u.row("cell", w: .Px(w), h: .Px(32.0), radius: 6.0, fill: ground, line: if chosen { nz.ui.kit.ACCENT.fade(0.5) } else { nz.ui.kit.CLEAR }) { mut u =>
+            let play = nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(on), tip: hears.clone(), keys: u.moves(plays, at, 2), ring: -4.0, ring_radius: .Some(6.0) }
+            u.press("listen-${choice.id}", hears, nz.ui.kit.Lay { w: .Px(28.0), h: .Px(32.0) }, move play, nz.ui.sound_effects.me(.Listen { ids: ids.clone(), choice: choice.clone() })) { mut u =>
+                let over = u.pointed()
+                u.row("face", w: .Px(28.0), h: .Px(32.0), radius: 6.0, align: .Center, justify: .Center, fill: if over { nz.ui.kit.white(0.12) } else { nz.ui.kit.CLEAR }) { mut u =>
+                    u.solid_icon(if on { nz.ui.icons.SQUARE } else { nz.ui.icons.PLAY }, if on { 11.0 } else { 12.0 }, if on { nz.ui.kit.ACCENT } else if over { nz.ui.kit.FG } else { nz.ui.kit.MUTED })
+                }
+            }
+            let uses = "${if none { "Use none" } else { "Use $label" }}${if title == "" { "" } else { ". $title" }}"
+            let take = nz.ui.kit.Hit<nz.ui.Msg> { on: .Some(chosen), value: if some { "mixed" } else { "" }, tip: uses, keys: u.moves(names, at, 2), ring: -4.0, ring_radius: .Some(6.0) }
+            u.press("choice-${choice.id}", label, nz.ui.kit.Lay { w: .Px(w - 28.0), h: .Px(32.0) }, move take, nz.ui.sound_effects.me(.Choose { ids: ids.clone(), choice: choice.clone() })) { mut u =>
+                u.row("face", w: .Px(w - 28.0), h: .Px(32.0), radius: 6.0, gap: 4.0, align: .Center, pad: nz.ui.kit.Edges { left: 6.0, right: 8.0 }, fill: if u.pointed() { nz.ui.kit.white(0.07) } else { nz.ui.kit.CLEAR }) { mut u =>
+                    u.label(label, size: 12.0, fit: .Cut)
+                    if chosen { u.icon(nz.ui.icons.CHECK, size: 13.0, ink: nz.ui.kit.ACCENT) }
+                    if some { u.icon(nz.ui.icons.MINUS, size: 13.0, ink: nz.ui.kit.ACCENT) }
+                }
+            }
+        }
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    let key = match m { .Strength { key, .. } | .Band { key, .. } => key.clone(), .Hold { .. } => "" }
+    if m is .Strength { v, .. } { e.drag_to(key, v) }
+    if m is .Band { v, .. } { e.drag_to(key, v) }
+    let own = match move m {
+        .Strength { ids, room, v, key } => Msg.Strength { ids: nz.ui.inspector.chosen(e, ids), room, v, key }
+        .Band { ids, band, v, key } => Msg.Band { ids: nz.ui.inspector.chosen(e, ids), band, v, key }
+        .Hold { us } => Msg.Hold { us }
+    }
+    e.edit_from(me(move own), nz.ui.Edit { coalesce: key })
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Some(p) = e.project() else { return .Nothing }
+    let out: Vec<nz.model.edit.EditCmd> = []
+    match m {
+        .Strength { ids, room, v, .. } => for id in ids {
+            let .Some(c) = p.clip(id) else { continue }
+            let strength = (v / 100.0).to_f32()
+            if room {
+                let own = nz.ui.sound_effects.room_of(c)
+                let to: Option<nz.model.Room> = .Some(nz.model.Room { strength, ..own })
+                if !(own.kind is .None) { out.push(nz.ui.changed.clip(id, room: to)) }
+            } else {
+                let own = nz.ui.sound_effects.voice_of(c)
+                let to: Option<nz.model.VoiceEffect> = .Some(nz.model.VoiceEffect { strength, ..own })
+                if !(own.kind is .None) { out.push(nz.ui.changed.clip(id, voice_effect: to)) }
+            }
+        }
+        .Band { ids, band, v, .. } => for id in ids {
+            let .Some(c) = p.clip(id) else { continue }
+            let own = nz.ui.sound_effects.equalizer_of(c)
+            let db = v.to_f32()
+            let to: Option<nz.model.Equalizer> = .Some(if band == 0 { nz.model.Equalizer { bass_db: db, ..own } } else if band == 1 { nz.model.Equalizer { mid_db: db, ..own } } else { nz.model.Equalizer { treble_db: db, ..own } })
+            out.push(nz.ui.changed.clip(id, equalizer: to))
+        }
+        .Hold { us } => if nz.ui.sound_effects.last_shot(p) is .Some(c) { out.push(.FreezeFrame { clip_id: c.id.clone(), at_us: c.end_us() - 1, duration_us: .Some(us) }) }
+    }
+    if out.is_empty() { .Nothing } else { .Edit(out) }
+}

@@ -1,0 +1,529 @@
+/// How tests drive the whole app without a window: over a private socket, one JSON request a line, answered by `{"value"}` or
+/// `{"error"}`. Only the entry of a development build listens (`nz.shell.run` with a token), in a folder of mode 0700 in
+/// `XDG_RUNTIME_DIR`, and every request carries the secret of `NUZKY_TEST_BRIDGE`. Nothing listens on the network.
+///
+///     {"token": "..", "do": "click", "key": "export-dialog/cancel"}
+///
+/// The answer comes once the app is at rest, or with `now` as soon as it was done. `do` is one of
+/// - `find` with `key`, `name` and `role`, each optional: what the last frame shows of it, with its place;
+/// - `click`, `double_click`, `right_click` and `hover` with `key`, or `x` and `y`; `hover` answers the pointer's shape;
+/// - `drag` with `key` or `x` and `y`, and `dx` and `dy`, in `steps` moves; `wheel` with `dy`, `times` over;
+/// - `key` with `chord`, such as "Ctrl+Z", held until the system repeated it `times`; `type` with `text`;
+/// - `turns`: how long the window's loop worked in each turn since this was asked last, in microseconds, without the driver's own part, what of it the app waited, how often it drew, and how long that took by the clock;
+/// - `text` with `key`: the words in it; `outline`: the frame in words;
+/// - `state`: the project, unless `brief`, the playhead, the jobs and what waits for an answer;
+/// - `screenshot` with `path`, of the window's picture as a PNG;
+/// - `wait` with `ms`, and with `key` until it shows, or no longer with `gone`;
+/// - `open` with `paths`, as the Finder does; `drop` with `paths`, `x` and `y`;
+/// - `ask` with `name` and `args`: a request, as drive_ask.blood says, whose change of the project the window follows; `events`: what the app said since they were asked for last;
+/// - `paths`: the folders the app keeps to, which a test makes sure are its own;
+/// - `front` with `on`: the person comes to the window, or goes to another one;
+/// - `resize` with `width` and `height`; `close`, as the window's button; `quit`, as Cmd+Q;
+/// - `moves` with `on`: whether what goes from one state to the next moves there, as for a person, or is there at once, as tests
+///   start; with `pass` the time of these movements stands still but for so many ms; it answers how many frames were drawn;
+/// - `unasked`: a new profile's first project does not ask which editor's keys to use, nor a second start for reports.
+///
+/// `window` is "main" or "preview". Acts answer once nothing is left to draw and no request is without an answer.
+namespace nz.shell
+
+priv const MIN_TOKEN: u64 = 32
+priv const SETTLE_NS: u64 = 60_000_000_000
+/// A window that nobody sees gets no ticks of a display, which end what the pointer left while the content moved under it. After so
+/// many turns without rest it gets one.
+priv const TICK_AFTER: u64 = 50
+
+/// A request on its way to the loop, with where its answer goes.
+struct Command { ask: nz.serde.Value, reply: std.sync.Sink<str> }
+
+/// The end of the loop.
+linear struct Drive {
+    commands: std.sync.Channel<Command>
+    now: Option<Acting>
+    pointer: (f32, f32)
+    /// The answer to the request a test made, once it came.
+    answered: Option<str> = .None
+    /// The project as that answer left it, for the window.
+    changed: Option<nz.session.Snapshot> = .None
+    /// What the app said, until a test asks for it.
+    events: Vec<nz.serde.Value> = []
+    /// The turns since a test asked for them.
+    turns: Vec<nz.serde.Value> = []
+    /// Ends the thread that listens.
+    over: std.sync.Shared<std.sync.Atomic<bool>>
+}
+
+/// The processor time of the window's thread before a turn, after the windows had theirs and after the app had its own, and
+/// how long that last part took by the clock: what it takes beyond its processor time the app waited for another thread. `draws`: how
+/// often a window was drawn. `shown_ns`: how long by the clock from the first of these until the picture was handed over, 0 when
+/// nothing was drawn.
+@derive(Copy) struct Turned { began: u64, used: u64, ended: u64, after_ns: u64, draws: u64, shown_ns: u64 }
+
+priv const TURNS_KEPT: u64 = 100_000
+
+/// Keeps how long a turn took: all its work, and what of it the app waited.
+priv fn Drive.note(mut d: Drive, t: Turned) {
+    if d.turns.len() >= TURNS_KEPT { return }
+    let own = t.ended - t.used
+    d.turns.push(.List([.Unsigned((t.ended - t.began) / 1000), .Unsigned((t.after_ns - std.num.min(own, t.after_ns)) / 1000), .Unsigned(t.draws), .Unsigned(t.shown_ns / 1000)]))
+}
+
+/// What is left to do of a request.
+struct Acting {
+    reply: std.sync.Sink<str>
+    ask: nz.serde.Value
+    win: nz.ui.Win
+    steps: std.VecDeque<Step>
+    calm: u64 = 0
+    restless: u64 = 0
+    until: u64
+}
+
+@derive(Copy) enum Step {
+    ScrollTo
+    PointAt
+    MoveBy { dx: f32, dy: f32 }
+    Ask
+    Post { kind: u32, mods: u32, a: i32, b: i32 }
+    Press { down: bool, right: bool }
+    Settle
+    Wait { until: u64 }
+    Holds(nz.ui.kit.Held)
+}
+
+/// The secret the tests gave, taken out of the environment before any other thread exists.
+fn take_token() -> Option<str> needs { nz.sys.Vars, Native } {
+    let token = nz.sys.Vars.var("NUZKY_TEST_BRIDGE")
+    if token is .None { return .None }
+    Native.forget_variable("NUZKY_TEST_BRIDGE")
+    if token? .len() >= MIN_TOKEN { token } else { .None }
+}
+
+priv struct Listening { listener: std.os.Fd, token: str, commands: std.sync.Sink<Command>, bell: Bell, over: std.sync.Shared<std.sync.Atomic<bool>> }
+
+/// Listens for the tests.
+fn Drive.start(token: str, bell: Bell) -> Drive needs { Working } fails { nz.model.Error } {
+    let .Some(runtime) = nz.sys.Vars.var("XDG_RUNTIME_DIR") else { fail failed("XDG_RUNTIME_DIR is not set") }
+    let folder = std.path.join(runtime, "nuzky")
+    if !(std.sys.Fs.exists(folder) ?? false) { std.sys.Fs.create_dir_mode(folder, 0o700) catch { e => fail nz.session.files.io(e) } }
+    let path = std.path.join(folder, "webdriver.sock")
+    let _ = try std.sys.Fs.remove(path)
+    let listener = std.os.unix_listen_with_mode(path, 8, 0o600) catch { _ => fail failed("Cannot listen at $path") }
+    let _ = try std.sys.Net.set_nonblocking(listener, true)
+    let commands = std.sync.Channel.unbounded<Command>()
+    let over = std.sync.Shared.new_atomic(false)
+    let given = Listening { listener: move listener, token: token.clone(), commands: commands.sink(), bell: bell.share(), over: over.share() }
+    match move std.sys.Thread.spawn(move given, .{ name: .Some("nuzky-test-bridge") }, { move g => listens(move g) }) {
+        .Ok(thread) => nz.engine.leave(move thread)
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, .. } = move e
+            stop_listening(move arg)
+            std.sync.Shared.release_atomic(move over)
+            std.sync.Channel.close_drain(move commands) { move c => Command.release(move c) }
+            fail failed("Cannot listen for the tests")
+        }
+    }
+    Drive { commands: move commands, now: .None, pointer: (0.0, 0.0), over: move over }
+}
+
+fn Drive.release(move d: Drive) {
+    let Drive { commands, now, over, .. } = move d
+    raise(over, true)
+    std.sync.Shared.release_atomic(move over)
+    if move now is .Some(a) { Acting.release(move a) }
+    std.sync.Channel.close_drain(move commands) { move c => Command.release(move c) }
+}
+
+fn Command.release(move c: Command) {
+    let Command { reply, .. } = move c
+    std.sync.Sink.release(move reply)
+}
+
+fn Acting.release(move a: Acting) {
+    let Acting { reply, .. } = move a
+    std.sync.Sink.release(move reply)
+}
+
+priv fn stop_listening(move l: Listening) needs { std.sys.Net, nz.app.Native } {
+    let Listening { listener, commands, bell, over, .. } = move l
+    std.sync.Shared.release_atomic(move over)
+    std.sys.Net.close_quiet(move listener)
+    std.sync.Sink.release(move commands)
+    Bell.release(move bell)
+}
+
+priv const LOOK_MS: i64 = 2
+
+/// One connection after the other: a test keeps one open.
+priv fn listens(move l: Listening) needs { std.sys.Net, std.sys.Clock, nz.app.Native } {
+    while !is_up(l.over) {
+        match move try std.sys.Net.accept(l.listener) {
+            .Ok(fd) => talks(Talk { fd: move fd, token: l.token.clone(), commands: l.commands.share(), bell: l.bell.share(), over: l.over.share() })
+            .Err(e) => if e.kind is .WouldBlock { std.sys.Clock.sleep(std.time.millis(LOOK_MS)) } else { break }
+        }
+    }
+    stop_listening(move l)
+}
+
+priv struct Talk { fd: std.os.Fd, token: str, commands: std.sync.Sink<Command>, bell: Bell, over: std.sync.Shared<std.sync.Atomic<bool>> }
+
+/// Answers the requests of one connection, one after the other.
+priv fn talks(move t: Talk) needs { std.sys.Net, std.sys.Clock, nz.app.Native } {
+    let _ = try std.sys.Net.set_nonblocking(t.fd, true)
+    let held = std.bytes.Bytes.new()
+    let open = true
+    while open && !is_up(t.over) {
+        let end = line_end(held.view_of())
+        if end is .None {
+            match try std.sys.Net.recv(t.fd, mut held) {
+                .Ok(0) => open = false
+                .Ok(_) => ()
+                .Err(e) => if e.kind is .WouldBlock { std.sys.Clock.sleep(std.time.millis(LOOK_MS)) } else { open = false }
+            }
+            continue
+        }
+        let at = end ?? 0
+        let line = std.text.from_utf8_lossy(held.view_of()[0..at])
+        let rest = held.view_of()[at + 1..held.len()].to_vec()
+        held.clear()
+        held.push_bytes(rest)
+        let said = answered_line(t, line)
+        let _ = try std.sys.Net.set_nonblocking(t.fd, false)
+        if (try std.sys.Net.send(t.fd, "$said\n")) is .Err(_) { open = false }
+        let _ = try std.sys.Net.set_nonblocking(t.fd, true)
+    }
+    let Talk { fd, commands, bell, over, .. } = move t
+    std.sync.Shared.release_atomic(move over)
+    std.sys.Net.close_quiet(move fd)
+    std.sync.Sink.release(move commands)
+    Bell.release(move bell)
+}
+
+priv fn line_end(bytes: [u8]) -> Option<u64> {
+    for i in 0..bytes.len() { if bytes[i] == 10 { return .Some(i) } }
+    .None
+}
+
+priv fn answered_line(t: Talk, line: str) -> str needs { nz.app.Native } {
+    let ask = nz.serde.parse(line) catch { std.json.Bad { .. } => return told_error("not JSON") }
+    let named = ask.text("token")
+    if !(named is .Some(token) && token == t.token) { return told_error("UNAUTHORIZED") }
+    let reply = std.sync.Channel.new<str>(1)
+    let sent = t.commands.send(Command { ask: move ask, reply: reply.sink() })
+    match move sent {
+        .Ok(_) => ()
+        .Err(.Full { item }) => Command.release(move item)
+        .Err(.Closed { item }) => Command.release(move item)
+    }
+    t.bell.ring()
+    let said = reply.recv() catch { std.sync.ChannelClosed { .. } => "" }
+    std.sync.Channel.release(move reply)
+    if said == "" { told_error("the app ended") } else { said }
+}
+
+priv fn told_error(why: str) -> str { "{\"error\":${std.json.encode(why)}}" }
+
+priv fn number(v: nz.serde.Value, key: str) -> Option<f32> { if v.get(key) is .Some(n) { if n.as_f64() is .Some(x) { .Some(x.to_f32()) } else { .None } } else { .None } }
+
+priv fn word(v: nz.serde.Value, key: str) -> str { if v.text(key) is .Some(t) { t.to_owned() } else { "" } }
+
+priv fn paths(v: nz.serde.Value) -> Vec<str> {
+    let out: Vec<str> = []
+    if v.get("paths") is .Some(all) { if all.as_list() is .Some(items) { for i in items { if i is .Text(p) { out.push(p.clone()) } } } }
+    out
+}
+
+/// No request of the interface gets as far.
+priv const DRIVER_ASKS: u64 = 18446744073709551615
+
+/// Keeps an event for the tests; whether it is the answer to a request of theirs, which is not for the interface.
+fn Drive.hear(mut d: Drive, event: nz.app.api.Event) -> bool {
+    if event is .Answered { id, answer } {
+        if id == DRIVER_ASKS { d.answered = .Some(told_answer(answer)); d.changed = changed_by(answer) }
+        return id == DRIVER_ASKS
+    }
+    if told_event(event) is .Some((name, held)) { d.events.push(nz.mcp.json.object([("event", nz.mcp.json.text(name)), ("value", held)])) }
+    false
+}
+
+/// Goes on with the request at hand by as much as one turn of the windows allows.
+fn Loop.drive(mut l: Loop, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>, turned: Turned) needs { Working, ui.WindowHost } {
+    let held = std.mem.replace(mut l.driver, .None)
+    let .Some(d) = move held else { return }
+    d.note(turned)
+    if d.now is .None {
+        if move d.commands.try_recv() is .Ok(c) {
+            let Command { ask, reply } = move c
+            let begun = begin(ask, reply.share(), std.sys.Clock.now())
+            let before = std.mem.replace(mut d.now, .Some(move begun))
+            if move before is .Some(old) { Acting.release(move old) }
+            std.sync.Sink.release(move reply)
+        }
+    }
+    let doing = std.mem.replace(mut d.now, .None)
+    if move doing is .Some(a) {
+        stage.runner.wake_now()
+        let over = l.goes_on(mut d, mut a, mut s, mut stage)
+        if over is .Some(said) {
+            let _ = a.reply.send(said.clone())
+            Acting.release(move a)
+        } else {
+            let before = std.mem.replace(mut d.now, .Some(move a))
+            if move before is .Some(old) { Acting.release(move old) }
+        }
+    }
+    let before = std.mem.replace(mut l.driver, .Some(move d))
+    if move before is .Some(old) { Drive.release(move old) }
+}
+
+/// The steps a request takes.
+priv fn begin(ask: nz.serde.Value, move reply: std.sync.Sink<str>, now: u64) -> Acting {
+    let steps = std.VecDeque.new<Step>()
+    let named = ask.text("key") is .Some(_)
+    let point = named || ask.get("x") is .Some(_)
+    let what = word(ask, "do")
+    if point && (what is "click" | "double_click" | "right_click" | "hover" | "drag") {
+        if named { steps.push_back(.ScrollTo); steps.push_back(.Settle) }
+        steps.push_back(.PointAt)
+        steps.push_back(.Settle)
+    }
+    match what {
+        "click" | "right_click" | "double_click" => {
+            let right = what == "right_click"
+            for _ in 0..(if what == "double_click" { 2u64 } else { 1u64 }) {
+                steps.push_back(.Press { down: true, right })
+                steps.push_back(.Press { down: false, right })
+            }
+        }
+        "drag" => {
+            let (dx, dy) = (number(ask, "dx") ?? 0.0, number(ask, "dy") ?? 0.0)
+            steps.push_back(.Press { down: true, right: false })
+            let moves = std.num.max<u64>((number(ask, "steps") ?? 8.0).to_u64(), 1)
+            for _ in 0..moves { steps.push_back(.MoveBy { dx: dx / moves.to_f32(), dy: dy / moves.to_f32() }) }
+            steps.push_back(.Press { down: false, right: false })
+        }
+        "wheel" => for _ in 0..std.num.max<u64>((number(ask, "times") ?? 1.0).to_u64(), 1) { steps.push_back(.Post { kind: ui.engine.EV_SCROLL, mods: 0, a: 0, b: sixteenths(-(number(ask, "dy") ?? 0.0)) }) }
+        "key" => if nz.ui.driver.key_event(word(ask, "chord")) is .Some((mods, code)) {
+            steps.push_back(.Post { kind: ui.engine.EV_KEY, mods, a: code, b: 0 })
+            let times = (number(ask, "times") ?? 0.0).to_u64()
+            if times > 0 {
+                steps.push_back(.Settle)
+                steps.push_back(.Holds(if word(ask, "chord") == "Space" { .Space } else { .Other }))
+                for _ in 0..times { steps.push_back(.Post { kind: ui.engine.EV_KEY, mods: mods | ui.engine.MOD_REPEAT, a: code, b: 0 }) }
+                steps.push_back(.Settle)
+                steps.push_back(.Holds(.No))
+            }
+        }
+        "type" => for c in word(ask, "text").chars() {
+            let ch: u32 = c
+            steps.push_back(if ch == 32 { .Post { kind: ui.engine.EV_KEY, mods: 0, a: 32, b: 0 } } else { .Post { kind: ui.engine.EV_TEXT, mods: 0, a: 0, b: ch.to_i32() } })
+        }
+        "ask" => steps.push_back(.Ask)
+        "wait" => steps.push_back(.Wait { until: now + (number(ask, "ms") ?? 0.0).to_f64().to_u64() * 1_000_000 })
+        _ => ()
+    }
+    if !(ask.get("now") is .Some(.Bool(true))) { steps.push_back(.Settle) }
+    Acting { reply: move reply, win: if word(ask, "window") == "preview" { .Preview } else { .Main }, ask: ask.clone(), steps, until: now + SETTLE_NS }
+}
+
+priv fn sixteenths(v: f32) -> i32 { std.f32.round(v * 16.0).to_i32() }
+
+/// The answer once the request is done.
+priv fn Loop.goes_on(mut l: Loop, mut d: Drive, mut a: Acting, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>) -> Option<str> needs { Working, ui.WindowHost } {
+    let now = std.sys.Clock.now()
+    if now > a.until { return .Some(told_error("the app did not come to rest: ${s.e.pending()}")) }
+    let what = word(a.ask, "do")
+    let key = word(a.ask, "key")
+    let .Some(step) = a.steps.get(0) else { return .Some(l.finished(a, mut d, mut s, mut stage)) }
+    match step {
+        .Settle => {
+            a.calm = if stage.rests() && !s.e.is_waiting() { a.calm + 1 } else { 0 }
+            a.restless = if stage.rests() { 0 } else { a.restless + 1 }
+            if a.restless == TICK_AFTER {
+                a.restless = 0
+                for win in [nz.ui.Win.Main, nz.ui.Win.Preview] { if stage.is_open(win) { post(mut stage, win, ui.engine.EV_TICK, 0, 0, 0) } }
+            }
+            if a.calm < 3 { return .None }
+            a.calm = 0
+            a.restless = 0
+        }
+        .Wait { until } => {
+            let there = find(stage, a.win, key) is .Some(_)
+            let gone = a.ask.get("gone") is .Some(.Bool(true))
+            let come = key != "" && there != gone
+            if !come && now < until { return .None }
+            if key != "" && !come { return .Some(told_error("$key ${if gone { "still shows" } else { "does not show" }}: ${outline(stage, a.win)}")) }
+        }
+        .Holds(how) => stage.holding = how
+        .Ask => {
+            if d.answered is .Some(said) {
+                let whole = said.clone()
+                d.answered = .None
+                if std.mem.replace(mut d.changed, .None) is .Some(snapshot) { l.app.events.emit(.ProjectChanged { snapshot }) }
+                return .Some(whole)
+            }
+            if a.ask.get("sent") is .Some(_) { return .None }
+            nz.mcp.json.set(mut a.ask, "sent", .Bool(true))
+            let name = word(a.ask, "name")
+            match move try request_of(name, nz.mcp.json.copy(a.ask, "args")) {
+                .Err(why) => return .Some(told_error(why.full()))
+                .Ok(request) => if at_once(request) {
+                    let said = answer(l.app, move request)
+                    if changed_by(said) is .Some(snapshot) { l.app.events.emit(.ProjectChanged { snapshot }) }
+                    return .Some(told_answer(said))
+                } else { l.app.run_beside(DRIVER_ASKS, move request) }
+            }
+            return .None
+        }
+        .ScrollTo => {
+            let .Some(at) = find(stage, a.win, key) else { return .Some(told_error("nothing is called $key: ${outline(stage, a.win)}")) }
+            stage.scroll_to(at.id)
+        }
+        .PointAt => {
+            if key != "" {
+                let .Some(at) = find(stage, a.win, key) else { return .Some(told_error("nothing is called $key any more")) }
+                let r = stage.place_in(a.win, at.id)
+                d.pointer = (r.x + r.w * 0.5, r.y + r.h * 0.5)
+            } else {
+                d.pointer = (number(a.ask, "x") ?? 0.0, number(a.ask, "y") ?? 0.0)
+            }
+            post(mut stage, a.win, ui.engine.EV_MOVE, 0, sixteenths(d.pointer.0), sixteenths(d.pointer.1))
+        }
+        .MoveBy { dx, dy } => {
+            d.pointer = (d.pointer.0 + dx, d.pointer.1 + dy)
+            post(mut stage, a.win, ui.engine.EV_MOVE, 0, sixteenths(d.pointer.0), sixteenths(d.pointer.1))
+        }
+        .Press { down, right } => post(mut stage, a.win, if down { ui.engine.EV_DOWN } else { ui.engine.EV_UP }, if right { 65536 } else { 0 }, sixteenths(d.pointer.0), sixteenths(d.pointer.1))
+        .Post { kind, mods, a: first, b } => post(mut stage, a.win, kind, mods, first, b)
+    }
+    let _ = a.steps.pop_front()
+    if a.steps.is_empty() && what is "open" | "drop" | "close" | "quit" | "resize" | "unasked" | "front" | "moves" && !(a.ask.get("sent") is .Some(_)) {
+        nz.mcp.json.set(mut a.ask, "sent", .Bool(true))
+        l.act(a, what, mut s, mut stage)
+        a.steps.push_back(.Settle)
+    }
+    .None
+}
+
+priv fn post(mut stage: nz.ui.kit.Stage<nz.ui.Msg>, win: nz.ui.Win, kind: u32, mods: u32, a: i32, b: i32) needs { ui.WindowHost } {
+    let _ = stage.runner.with_window(win) { mut sh => let _ = sh.post_event(kind, mods, a, b) }
+}
+
+/// What does not go through the windows' own events.
+priv fn Loop.act(mut l: Loop, a: Acting, what: str, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>) needs { Working, ui.WindowHost } {
+    match what {
+        "open" => l.app.events.emit(.FilesOpened { paths: paths(a.ask) })
+        "drop" => {
+            let (x, y) = (number(a.ask, "x") ?? 0.0, number(a.ask, "y") ?? 0.0)
+            l.app.events.emit(.FilesOver { x, y, paths: paths(a.ask) })
+            l.app.events.emit(.FilesDropped { x, y, paths: paths(a.ask) })
+        }
+        "resize" => {
+            let (w, h) = (number(a.ask, "width") ?? 1440.0, number(a.ask, "height") ?? 900.0)
+            s.size = (w, h)
+            stage.runner.with_window(a.win) { mut sh => sh.set_logical_size(w.to_u32(), h.to_u32()) }
+            post(mut stage, a.win, ui.engine.EV_RESIZE, 0, sixteenths(w), sixteenths(h))
+        }
+        "front" => s.said.push(.Changed { win: .Main, focused: a.ask.get("on") is .Some(.Bool(true)), scale: s.e.pixels })
+        "quit" => s.quits = true
+        "moves" => {
+            stage.snaps = if a.ask.get("on") is .Some(.Bool(on)) { !on } else { false }
+            stage.clock = if number(a.ask, "pass") is .Some(ms) { .Some((stage.clock ?? stage.runner.now_ns()) + (ms * 1_000_000.0).to_u64()) } else { .None }
+            stage.runner.invalidate_all()
+        }
+        "unasked" => { s.e.keys_due = false; s.e.keys_question = false; s.e.screens.improve.due = false; s.e.screens.improve.open = false }
+        _ => s.said.push(.CloseAsked(a.win))
+    }
+}
+
+priv fn find(stage: nz.ui.kit.Stage<nz.ui.Msg>, win: nz.ui.Win, key: str) -> Option<nz.ui.kit.Seen> {
+    if key == "" { return .None }
+    nz.ui.driver.find_in(stage.seen_in(win), key)
+}
+
+priv fn outline(stage: nz.ui.kit.Stage<nz.ui.Msg>, win: nz.ui.Win) -> str { nz.ui.driver.outline_of(stage.seen_in(win)) }
+
+priv fn value(v: nz.serde.Value) -> str { "{\"value\":${nz.mcp.json.encode(v)}}" }
+
+priv fn Loop.finished(mut l: Loop, a: Acting, mut d: Drive, mut s: Shown, mut stage: nz.ui.kit.Stage<nz.ui.Msg>) -> str needs { Working, ui.WindowHost } {
+    let all = stage.seen_in(a.win)
+    match word(a.ask, "do") {
+        "find" => {
+            let (key, name, role) = (word(a.ask, "key"), word(a.ask, "name"), word(a.ask, "role"))
+            for at in all {
+                let fits = (name == "" || at.name == name) && (role == "" || at.role.name() == role)
+                if !fits { continue }
+                if key != "" { if nz.ui.driver.find_in(all, key) is .Some(it) { if it.id != at.id { continue } } else { continue } }
+                return value(described(mut stage, a.win, at))
+            }
+            value(.Null)
+        }
+        "text" => value(.Text(nz.ui.driver.text_in(all, word(a.ask, "key"))))
+        "outline" => value(.Text(nz.ui.driver.outline_of(all)))
+        "screenshot" => {
+            let path = word(a.ask, "path")
+            let done = false
+            stage.runner.with_window(a.win) { mut sh => done = sh.screenshot(path) }
+            if done { value(.Text(path)) } else { told_error("the picture could not be written to $path") }
+        }
+        "state" => value(l.state(s, stage, a.ask.get("brief") is .Some(.Bool(true))))
+        "turns" => value(.List(std.mem.take(mut d.turns)))
+        "paths" => value(nz.mcp.json.object([
+            ("home", nz.mcp.json.text(nz.sys.Machine.home() ?? "")), ("cache", nz.mcp.json.text(l.app.cache)), ("data", nz.mcp.json.text(nz.session.store.data_dir())),
+        ]))
+        "events" => value(.List(std.mem.take(mut d.events)))
+        "moves" => value(nz.mcp.json.object([("drawn", nz.mcp.json.count(stage.drawn(a.win)))]))
+        "hover" => value(.Text("${stage.cursor(a.win).name()}"))
+        "click" | "double_click" | "right_click" | "drag" | "wheel" | "key" | "type" | "wait" | "open" | "drop" | "resize" | "close" | "quit" | "unasked" | "front" => value(.Null)
+        other => told_error("the driver does not know $other")
+    }
+}
+
+priv fn described(mut stage: nz.ui.kit.Stage<nz.ui.Msg>, win: nz.ui.Win, at: nz.ui.kit.Seen) -> nz.serde.Value {
+    let out = nz.serde.Value.new_object()
+    let r = stage.place_in(win, at.id)
+    nz.mcp.json.set(mut out, "key", .Text(at.key.clone()))
+    nz.mcp.json.set(mut out, "role", .Text(at.role.name().clone()))
+    nz.mcp.json.set(mut out, "name", .Text(at.name.clone()))
+    nz.mcp.json.set(mut out, "value", .Text(at.value.clone()))
+    nz.mcp.json.set(mut out, "spoken", .Text(if win == .Main { stage.spoken(at.id) } else { "" }))
+    nz.mcp.json.set(mut out, "off", if at.off is .Some(why) { .Text(why.clone()) } else { .Null })
+    nz.mcp.json.set(mut out, "on", if at.on is .Some(on) { .Bool(on) } else { .Null })
+    nz.mcp.json.set(mut out, "x", .Float(r.x.to_f64()))
+    nz.mcp.json.set(mut out, "y", .Float(r.y.to_f64()))
+    nz.mcp.json.set(mut out, "width", .Float(r.w.to_f64()))
+    nz.mcp.json.set(mut out, "height", .Float(r.h.to_f64()))
+    out
+}
+
+/// What a test wants to know and no control says.
+priv fn Loop.state(l: Loop, s: Shown, stage: nz.ui.kit.Stage<nz.ui.Msg>, brief: bool) -> nz.serde.Value {
+    let out = nz.serde.Value.new_object()
+    nz.mcp.json.set(mut out, "page", .Text(if s.e.page is .Home { "home" } else { "editor" }))
+    nz.mcp.json.set(mut out, "title", .Text(s.title.clone()))
+    nz.mcp.json.set(mut out, "playing", .Bool(s.e.playing))
+    nz.mcp.json.set(mut out, "timeUs", .Signed(s.e.time_us))
+    nz.mcp.json.set(mut out, "saved", .Bool(s.e.saving is .Saved))
+    nz.mcp.json.set(mut out, "previewWindow", .Bool(stage.is_open(.Preview)))
+    nz.mcp.json.set(mut out, "barPresses", .Unsigned(s.bar_presses))
+    nz.mcp.json.set(mut out, "engineError", if s.e.engine_error is .Some(why) { .Text(why.clone()) } else { .Null })
+    nz.mcp.json.set(mut out, "selection", .List([nz.serde.Value.Text(id.clone()) for id in s.e.selection]))
+    nz.mcp.json.set(mut out, "snapshot", if s.e.snap is .Some(snap) && !brief { snap.json() } else { .Null })
+    nz.mcp.json.set(mut out, "framesShown", .Unsigned(s.e.screens.preview.frames.count))
+    if s.e.screens.preview.frames.shown is .Some(f) {
+        let frame = nz.serde.Value.new_object()
+        nz.mcp.json.set(mut frame, "width", .Unsigned(f.width.to_u64()))
+        nz.mcp.json.set(mut frame, "height", .Unsigned(f.height.to_u64()))
+        nz.mcp.json.set(mut frame, "timeUs", .Signed(f.t_us))
+        nz.mcp.json.set(mut out, "frame", move frame)
+    }
+    let jobs: Vec<nz.serde.Value> = []
+    for j in s.e.jobs {
+        let job = nz.serde.Value.new_object()
+        nz.mcp.json.set(mut job, "id", .Text(j.id.clone()))
+        nz.mcp.json.set(mut job, "status", .Text(j.status.clone()))
+        nz.mcp.json.set(mut job, "message", if j.message is .Some(m) { .Text(m.clone()) } else { .Null })
+        jobs.push(move job)
+    }
+    nz.mcp.json.set(mut out, "jobs", .List(jobs))
+    out
+}

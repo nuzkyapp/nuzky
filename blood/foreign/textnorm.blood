@@ -1,0 +1,19 @@
+/// Numbers, dates, amounts and abbreviations as they are said, by zyphra-textnorm's rules for Czech and English.
+namespace nz.foreign.textnorm
+
+/// The rules, with a memory of what they read. Give them back with `close`.
+pub linear struct Normalizer { priv raw: nz.foreign.Rules }
+
+pub fn Normalizer.new() -> Normalizer needs { nz.foreign.Native } {
+    Normalizer { raw: nz.foreign.Native.textnorm_new() }
+}
+
+pub fn Normalizer.close(move n: Normalizer) needs { nz.foreign.Native } {
+    let Normalizer { raw } = move n
+    nz.foreign.Native.textnorm_free(raw)
+}
+
+/// `text` as it is said in `language`, "cs" or "en". In another language only its line breaks become spaces.
+pub fn Normalizer.normalize(n: Normalizer, text: str, language: str) -> str needs { nz.foreign.Native } fails { nz.foreign.Error } {
+    std.text.from_utf8_lossy(nz.foreign.taken(nz.foreign.Native.textnorm_normalize(n.raw, text, language))?)
+}

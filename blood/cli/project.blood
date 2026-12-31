@@ -1,0 +1,249 @@
+/// Opening the project a command works on, on the timeline it names, and keeping what a command writes away from its files.
+namespace nz.cli
+
+/// What one start of the program works with.
+struct Setup {
+    /// Where prepared media is kept.
+    cache: str
+    /// The timeline `--timeline` names, by its id or name; the project's open one when it is not given.
+    timeline: Option<str> = .None
+}
+
+/// The system's cache folder of this user, with a folder of Nuzky's own.
+pub fn cache_dir() -> str needs { nz.sys.Vars, nz.sys.Machine } {
+    if nz.sys.Vars.var("NUZKY_CACHE_DIR") is .Some(dir) && dir.starts_with("/") { return dir }
+    let home = nz.sys.Machine.home()
+    let system: Option<str> = match std.os.target() {
+        .Windows => nz.sys.Vars.var("LOCALAPPDATA")
+        .MacOs => if home is .Some(dir) { .Some(nz.engine.files.join(dir, "Library/Caches")) } else { .None }
+        _ => {
+            let set = nz.sys.Vars.var("XDG_CACHE_HOME") ?? ""
+            if set.starts_with("/") { .Some(set) } else if home is .Some(dir) { .Some(nz.engine.files.join(dir, ".cache")) } else { .None }
+        }
+    }
+    let temporary = std.path.temp_base_of_in(std.path.host_flavor(), nz.sys.Vars.var("TMPDIR") ?? "")
+    nz.engine.files.join(system ?? temporary, "nuzky")
+}
+
+/// The project at `path` on the timeline the command works on.
+fn Setup.load(s: Setup, path: str) -> nz.model.Project needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = s.read(path)?
+    if s.timeline is .Some(named) { project.open(project.find_timeline(named)?)? } else { say_timeline(project) }
+    project
+}
+
+/// A project a newer Nuzky saved is read as far as this one understands it, and says so.
+fn Setup.read(s: Setup, path: str) -> nz.model.Project needs { nz.mcp.Host } fails { nz.model.Error } {
+    let opened = nz.session.store.read_valid(path) catch { why => fail why.context("Cannot open $path") }
+    nz.session.network.check(opened.project)?
+    nz.session.used.record(s.cache, path, opened.project)
+    if opened.newer() {
+        let by = if opened.saved_by is .Some(version) { "Nuzky $version" } else { "a newer Nuzky" }
+        note("Warning: $path was saved by $by with what this Nuzky (${nz.model.format.NUZKY_VERSION}) doesn't know, which is left out here.")
+    }
+    let nz.model.format.Opened { project, .. } = opened
+    project
+}
+
+priv fn say_timeline(project: nz.model.Project) needs { std.sys.Stdio } {
+    if !project.has_timelines() { return }
+    let (_, name) = project.open_timeline()
+    note("This project has ${project.timelines.len()} timelines; working on the open one, “$name”. --timeline <name or id> takes another.")
+}
+
+/// A project open for one command, on the timeline it works on. Closing it opens the user's own again.
+struct Editing { session: nz.session.ProjectSession, back_to: Option<str> }
+
+fn Editing.close(move e: Editing) needs { nz.mcp.Host } {
+    let Editing { session, back_to } = move e
+    if back_to is .Some(open) && (try gone_back(session, open)) is .Err(why) {
+        note("Warning: the project stays open on another timeline: ${why.full()}")
+    }
+    nz.session.ProjectSession.release(move session)
+}
+
+priv fn gone_back(session: nz.session.ProjectSession, open: str) needs { nz.mcp.Host } fails { nz.model.Error } {
+    let _ = session.open_timeline(open)?
+    session.flush()?
+}
+
+fn Editing.project(e: Editing) -> nz.model.Project needs { nz.mcp.Host } fails { nz.model.Error } { e.session.state()?.project.clone() }
+
+/// One undo step of these edits.
+fn Editing.edit(e: Editing, move edits: Vec<nz.model.edit.EditCmd>) -> nz.session.EditResult needs { nz.mcp.Host } fails { nz.model.Error } {
+    e.session.edit(edits, .None, nz.session.Expect {})?
+}
+
+/// Applies the edits, saves the project and answers it.
+fn Editing.keep(e: Editing, move edits: Vec<nz.model.edit.EditCmd>) -> nz.model.Project needs { nz.mcp.Host } fails { nz.model.Error } {
+    let _ = e.edit(edits)?
+    let project = e.project()?
+    e.session.disconnect()?
+    project
+}
+
+fn opened_to_write(path: str, move mode: nz.session.Mode) -> nz.session.ProjectSession needs { nz.mcp.Host } fails { nz.model.Error } {
+    nz.session.ProjectSession.open(path, mode, .None) catch { why => fail why.context("Cannot open $path for writing; close it in Nuzky first") }
+}
+
+fn Setup.open_to_edit(s: Setup, path: str, move mode: nz.session.Mode) -> Editing needs { nz.mcp.Host } fails { nz.model.Error } {
+    let session = opened_to_write(path, mode)?
+    match try s.go_to_timeline(session) {
+        .Ok(back_to) => Editing { session: move session, back_to: back_to.clone() }
+        .Err(why) => {
+            nz.session.ProjectSession.release(move session)
+            fail why.clone()
+        }
+    }
+}
+
+/// Goes to the timeline the command works on and answers the one to go back to.
+priv fn Setup.go_to_timeline(s: Setup, session: nz.session.ProjectSession) -> Option<str> needs { nz.mcp.Host } fails { nz.model.Error } {
+    let project = session.state()?.project.clone()
+    session.record_media(s.cache)
+    let .Some(named) = s.timeline else {
+        say_timeline(project)
+        return .None
+    }
+    let _ = session.open_timeline(project.find_timeline(named)?)?
+    .Some(project.open_timeline().0.clone())
+}
+
+fn known_clip(project: nz.model.Project, id: str) -> nz.model.Clip fails { nz.model.Error } {
+    let .Some(clip) = project.clip(id) else { fail failed("Unknown clip $id") }
+    clip.to_owned()
+}
+
+/// `nuzky timelines`: the project's timelines as JSON, after the change asked for.
+fn Setup.timelines(s: Setup, path: str, rest: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    if rest.len == 0 { return say_json(nz.session.store.read_valid(path)?.project.list_timelines())? }
+    let session = opened_to_write(path, .Write)?
+    let done = try s.change_timelines(session, rest)
+    nz.session.ProjectSession.release(move session)
+    done?
+}
+
+priv fn Setup.change_timelines(s: Setup, session: nz.session.ProjectSession, rest: [str]) needs { nz.mcp.Host } fails { nz.model.Error } {
+    session.record_media(s.cache)
+    let project = session.state()?.project.clone()
+    let open = project.open_timeline().0.clone()
+    let edits: Vec<nz.model.edit.EditCmd> = []
+    match rest[0] {
+        "open" if rest.len == 2 => { let _ = session.open_timeline(project.find_timeline(rest[1])?)? }
+        "add" if rest.len >= 2 => {
+            let (width, height) = canvas_asked(rest[2..rest.len])?
+            edits.push(.AddTimeline { name: .Some(rest[1].clone()), width, height })
+            edits.push(.OpenTimeline { timeline_id: open })
+        }
+        "duplicate" if rest.len >= 3 => {
+            let (width, height) = canvas_asked(rest[3..rest.len])?
+            edits.push(.DuplicateTimeline { timeline_id: project.find_timeline(rest[1])?, name: .Some(rest[2].clone()), width, height })
+            edits.push(.OpenTimeline { timeline_id: open })
+        }
+        "rename" if rest.len == 3 => edits.push(.RenameTimeline { timeline_id: project.find_timeline(rest[1])?, name: rest[2].clone() })
+        "delete" if rest.len == 2 => edits.push(.DeleteTimeline { timeline_id: project.find_timeline(rest[1])? })
+        _ => fail misused()
+    }
+    if !edits.is_empty() { let _ = session.edit(edits, .None, nz.session.Expect {})? }
+    session.flush()?
+    say_json(session.state()?.project.list_timelines())?
+    session.disconnect()?
+}
+
+/// The width and the height of `--size 1080x1920`, neither when nothing is asked for.
+priv fn canvas_asked(rest: [str]) -> (Option<u32>, Option<u32>) fails { nz.model.Error } {
+    if rest.len == 0 { return (.None, .None) }
+    if rest.len != 2 || rest[0] != "--size" { fail misused() }
+    let size = rest[1].clone()
+    let .Ok(x) = try size.find("x") else { fail failed("--size is a width and a height, as 1080x1920") }
+    (.Some(whole32(size[0..x].clone())?), .Some(whole32(size[x + 1..size.len()].clone())?))
+}
+
+/// Frames must fit the renderer's textures, like the canvas itself.
+fn frame_size(project: nz.model.Project, width: u32) -> (u32, u32) fails { nz.model.Error } {
+    if width < 16 || width > 7680 { fail failed("Frame width must be 16..=7680 pixels") }
+    let height = width.to_u64() * project.canvas.height.to_u64() / project.canvas.width.to_u64()
+    if height < 16 || height > 7680 { fail failed("Frame height $height must be 16..=7680 pixels; use another width") }
+    (width, height.to_u32())
+}
+
+/// Each plugin effect of the project this computer draws without, or in another version, and why.
+fn warn_effects(project: nz.model.Project) needs { nz.engine.plugin_effects.Judge, std.sys.Stdio } {
+    for issue in nz.engine.plugin_effects.issues(project) { note("Warning: ${issue.sentence()}") }
+}
+
+fn write_whole(path: str, bytes: [u8]) needs { std.sys.Fs, std.sys.Random } fails { nz.model.Error } {
+    nz.engine.replace.write_whole(path, bytes) catch { why => fail why.to_model().context("Cannot write $path") }
+}
+
+fn write_png(path: str, size: (u32, u32), rgba: [u8]) needs { std.sys.Fs, std.sys.Random } fails { nz.model.Error } {
+    let png = nz.engine.enhance.png(rgba, size.0, size.1) catch { why => fail why.to_model() }
+    write_whole(path, png)?
+}
+
+fn real_path(path: str) -> str needs { nz.sys.Machine } fails { nz.model.Error } { nz.sys.Machine.real_path(path) catch { e => fail nz.mcp.io(e) } }
+
+/// The folder `path` is in, `.` for a name alone.
+priv fn folder_of(path: str) -> str {
+    let folder = nz.engine.files.parent(path)
+    if folder.is_empty() { "." } else { folder }
+}
+
+priv fn name_of(path: str) -> str fails { nz.model.Error } {
+    let .Some(name) = nz.engine.files.file_name(path) else { fail failed("Output needs a filename") }
+    name.to_owned()
+}
+
+/// Where a file written to `path` ends up, through links also to files that are not there yet.
+priv fn resolved_path(path: str) -> str needs { nz.sys.Machine, std.sys.Fs } fails { nz.model.Error } {
+    let at = path.clone()
+    for _ in 0..40 {
+        let found: Option<str> = try nz.sys.Machine.real_path(at)
+        if found is .Some(target) { return target.clone() }
+        let folder = folder_of(at)
+        let link: Option<str> = try std.sys.Fs.read_link(at)
+        let .Some(target) = link else { return absolute_entry(at)? }
+        at = if target.starts_with("/") { target } else { nz.engine.files.join(folder, target) }
+    }
+    fail failed("Too many symlinks in output path")
+}
+
+/// Resolves the folder while keeping the final entry, which an export replaces.
+priv fn absolute_entry(path: str) -> str needs { nz.sys.Machine } fails { nz.model.Error } { nz.engine.files.join(real_path(folder_of(path))?, name_of(path)?) }
+
+/// Refuses an output that is the project, a file Nuzky keeps beside it or a link to one of them.
+fn check_output(project: str, out: str) needs { nz.sys.Machine, std.sys.Fs } fails { nz.model.Error } {
+    let over = "Output would overwrite the project or its sidecar: $out"
+    let targets: Vec<str> = [resolved_path(out)?, absolute_entry(out)?]
+    let real = real_path(project)?
+    for base in [absolute_entry(project)?, real] {
+        let .Some(name) = nz.engine.files.file_name(base) else { fail failed("Project needs a filename") }
+        let (prefix, folder) = ("$name.", nz.engine.files.parent(base))
+        let temporary = resolved_path(nz.engine.files.with_extension(base, "tmp"))?
+        for target in targets {
+            let beside = nz.engine.files.parent(target) == folder && (nz.engine.files.file_name(target) ?? "").starts_with(prefix)
+            if target == base || beside || target == temporary { fail failed(over) }
+        }
+        for suffix in [".lock", ".checkpoint.json", nz.session.HISTORY_SUFFIX, ".tmp"] {
+            if targets.contains(resolved_path("$base$suffix")?) { fail failed(over) }
+        }
+    }
+}
+
+fn check_source(project: nz.model.Project, out: str) needs { nz.sys.Machine } fails { nz.model.Error } {
+    nz.engine.export.check_source_path(project, out) catch { why => fail why.to_model() }
+}
+
+/// The text given on the command line: itself, a file's as `@file`, or the standard input's as `-`.
+fn given_text(arg: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { nz.model.Error } {
+    if arg.starts_with("@") {
+        let file = arg[1..arg.len()].clone()
+        return std.sys.Fs.read_text(file) catch {
+            std.sys.IoError { path, kind } => fail nz.mcp.io(std.sys.IoError { path, kind }).context("Reading $file")
+            std.Malformed { .. } => fail failed("stream did not contain valid UTF-8").context("Reading $file")
+        }
+    }
+    if arg != "-" { return arg.clone() }
+    let given = std.sys.Stdio.read_all_bytes(std.u64.MAX) catch { e => fail nz.mcp.io(e).context("Reading the standard input") }
+    std.text.from_utf8_slice(given.view_of()) catch { std.Malformed { .. } => fail failed("stream did not contain valid UTF-8").context("Reading the standard input") }
+}

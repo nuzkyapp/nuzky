@@ -1,0 +1,838 @@
+namespace nz.model.edit
+
+/// How captions are laid out for where a video of one shape is watched when nobody says otherwise: their place, size and
+/// how much one holds. `assets/presets/caption_layouts.json` has one for vertical videos (Reels, TikTok, Shorts), one
+/// for wide ones (YouTube) and one for the feed's square and 4:5.
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub struct CaptionLayout {
+    /// Offset of the captions' centre from the canvas centre, as a fraction of its height.
+    pub y: f32
+    /// The transform's scale, on top of the style's sizes.
+    pub scale: f32
+    pub max_words: u64
+    pub max_chars: u64
+    /// The most lines a caption is made to wrap into; the style's `maxLines` wins.
+    pub max_lines: u8
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub struct CaptionLayouts {
+    pub vertical: nz.model.edit.CaptionLayout
+    pub wide: nz.model.edit.CaptionLayout
+    pub other: nz.model.edit.CaptionLayout
+}
+
+/// A caption style: its look, a font when it brings its own, the entry and exit animation of every caption
+/// and how it marks key words. The built-in ones are in `assets/presets/captions.json`; the user's own live
+/// beside the projects.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct CaptionPreset {
+    pub name: str
+    /// Without `fontFamily` the captions keep the font they have.
+    pub style: nz.model.TextStyle
+    @nz.serde.Serde(skip: true)
+    pub anim_in: Option<nz.model.Animation>
+    @nz.serde.Serde(skip: true)
+    pub anim_out: Option<nz.model.Animation>
+}
+
+/// A style for titles and other text, the Text tab's tile: its look, the entry and exit animation it brings and
+/// the words its tile adds. The built-in ones are in `assets/presets/texts.json`, in the Text tab's groups.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct TextPreset {
+    pub name: str
+    pub group: str
+    /// The words the Text tab's tile adds and draws.
+    pub text: str
+    /// Sizes for a 1080 px short side; multiply by min(width, height)/1080 on another canvas.
+    pub style: nz.model.TextStyle
+    @nz.serde.Serde(skip: true)
+    pub anim_in: Option<nz.model.Animation>
+    @nz.serde.Serde(skip: true)
+    pub anim_out: Option<nz.model.Animation>
+}
+
+/// Editing limits the engine enforces, sent to the UI at start so it never copies them.
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub struct Limits {
+    pub min_speed: f32
+    pub max_speed: f32
+    pub max_transition_us: i64
+    pub caption_layouts: nz.model.edit.CaptionLayouts
+    pub max_duck_db: f32
+    pub min_motion_strength: f64
+    pub max_motion_strength: f64
+    /// The longest side of a shape, in the canvas's shorter sides.
+    pub max_shape_side: f32
+    /// The most masks a clip takes and the most corners of one drawn by them.
+    pub max_masks: u64
+    pub max_mask_points: u64
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct CaptionSegment {
+    pub start_us: i64
+    pub end_us: i64
+    pub text: str
+    /// The spoken words, with TIMELINE times, for karaoke styles; their texts joined by single spaces
+    /// must be `text`. The clip stores them relative to its start.
+    @nz.serde.Serde(default: true)
+    pub words: Vec<nz.model.CaptionWord>
+    /// The reading aloud that says the words, kept as `Clip::reading`.
+    @nz.serde.Serde(skip: true)
+    pub reading: Option<str>
+}
+
+/// How a split screen divides the picture.
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub enum SplitLayout {
+    /// Two halves, left and right.
+    SideBySide
+    /// Two halves, top and bottom.
+    TopAndBottom
+    /// Three columns.
+    ThreeColumns
+    /// Three rows.
+    ThreeRows
+    /// The first clip over the top half, the other two side by side below it.
+    OneOverTwo
+    /// Four quarters: top left, top right, bottom left, bottom right.
+    Grid
+    /// The first clip in the corner window `addPictureInPicture` puts a picture in, over the second, which covers the
+    /// whole picture with plain edges.
+    PictureInPicture
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(tag: "type")
+pub enum EditCmd {
+    AddAssets {
+        assets: Vec<nz.model.Asset>
+    }
+    RemoveAsset {
+        asset_id: str
+    }
+    AddClip {
+        asset_id: str
+        start_us: Option<i64>
+        track_id: Option<str>
+    }
+    /// Puts a video or image in a small window with rounded corners and a soft shadow in the top right
+    /// corner, inside the Reels and TikTok safe area on vertical videos, on an overlay track above the
+    /// main track. `duration_us` defaults to the whole video, or 3 s of an image. `transform` puts it elsewhere or in
+    /// another size, still with the corners and shadow.
+    AddPictureInPicture {
+        asset_id: str
+        start_us: i64
+        duration_us: Option<i64>
+        @nz.serde.Serde(skip: true)
+        transform: Option<nz.model.Transform>
+        @nz.serde.Serde(skip: true)
+        anim_in: Option<nz.model.Animation>
+        @nz.serde.Serde(skip: true)
+        anim_out: Option<nz.model.Animation>
+    }
+    /// Puts a video or image over the whole picture, filling the canvas when it is at least as large as the
+    /// canvas both ways and fitted to it otherwise, on an overlay track above the main track. `duration_us` defaults to the whole video, or 3 s of an image.
+    /// `transform` puts it elsewhere or in another size.
+    AddOverlay {
+        asset_id: str
+        start_us: i64
+        duration_us: Option<i64>
+        @nz.serde.Serde(skip: true)
+        transform: Option<nz.model.Transform>
+        @nz.serde.Serde(skip: true)
+        anim_in: Option<nz.model.Animation>
+        @nz.serde.Serde(skip: true)
+        anim_out: Option<nz.model.Animation>
+    }
+    AddSticker {
+        asset_id: str
+        start_us: i64
+        duration_us: Option<i64>
+        transform: Option<nz.model.Transform>
+    }
+    /// Adds a text from `start_us` for `duration_us` (3 s by default) on a text track free then, in the middle of the
+    /// picture without `transform`.
+    AddText {
+        start_us: i64
+        @nz.serde.Serde(skip: true)
+        duration_us: Option<i64>
+        text: str
+        style: nz.model.TextStyle
+        @nz.serde.Serde(skip: true)
+        transform: Option<nz.model.Transform>
+        @nz.serde.Serde(skip: true)
+        anim_in: Option<nz.model.Animation>
+        @nz.serde.Serde(skip: true)
+        anim_out: Option<nz.model.Animation>
+    }
+    /// Adds a shape from `start_us` for `duration_us` (3 s by default) on the first video track above the main track
+    /// that is free then, else on a new one above the others. Without `style` it is a red outline 12 px wide on a
+    /// 1080p picture, without a fill, the size `ShapeStyle::new` gives; without `transform` it is centred. Change its
+    /// look later with updateClip `shapeStyle`, and its place, size, turn and opacity with `transform`, as for any clip.
+    AddShape {
+        start_us: i64
+        duration_us: Option<i64>
+        kind: nz.model.ShapeKind
+        style: Option<nz.model.ShapeStyle>
+        transform: Option<nz.model.Transform>
+    }
+    /// Adds a motion graphic written as a scene (the guide's motion-graphics topic) from `start_us` for `duration_us` (4 s by
+    /// default) on the first video track above the main track that is free then, else on a new one above the others.
+    /// `values` sets its inputs by name, `cues` ties named times of the scene to moments of media files, where words
+    /// are said. Without `transform` it sits where its scene's artboard anchors it; a transform moves it from there.
+    /// In a run the answer lists its findings in `graphics`.
+    AddGraphic {
+        start_us: i64
+        duration_us: Option<i64>
+        scene: nz.serde.Value
+        values: Option<nz.serde.Sorted<nz.model.GraphicValue>>
+        cues: Option<Vec<nz.model.Cue>>
+        transform: Option<nz.model.Transform>
+    }
+    /// Changes a graphic: `set` changes parts of its scene, by path from the scene (`three.lights[1].haze`) or from the
+    /// node or object with an id (`#lamp.position`, or `#lamp` for all of it); null takes a part out, `[+]` adds to a
+    /// list. A new `scene` replaces it all. Both keep the user's values of the inputs it still has, `values` sets inputs
+    /// by name (the others keep theirs), `cues` replaces its cues. Its place, length and transform change as for any clip.
+    /// In a run the answer lists its findings in `graphics`.
+    UpdateGraphic {
+        clip_id: str
+        scene: Option<nz.serde.Value>
+        set: Option<nz.serde.Sorted<nz.serde.Value>>
+        values: Option<nz.serde.Sorted<nz.model.GraphicValue>>
+        cues: Option<Vec<nz.model.Cue>>
+    }
+    /// Adds an adjustment layer from `start_us` for `duration_us` (3 s by default) on the highest video track, or on
+    /// a new one above it: while it lasts, its LUT, its `adjust` and its effects (`setEffects`) change the whole picture
+    /// below it, every video, image and text there, but not text tracks above it such as captions. Change it later with
+    /// updateClip `adjust` and `lut`, and trim or move it like any clip; it never goes on the main track.
+    AddAdjustment {
+        start_us: i64
+        duration_us: Option<i64>
+        adjust: Option<nz.model.Adjust>
+        /// As `setEffects` takes them, for a hit on one moment in one edit.
+        effects: Option<Vec<nz.model.Effect>>
+    }
+    /// Lays 2 to 4 video or image clips out side by side as a split screen: each fills its cell of `layout`, in the
+    /// order given, scaled to cover it and cropped evenly to its shape, without rotation, mask or keyframes. Their clips
+    /// usually play at the same time on tracks of their own; nothing about their time changes. `pictureInPicture` puts
+    /// the first clip where and as `addPictureInPicture` does, keeping its border, and moves it onto a video track right
+    /// above the second when it is lower; the second covers the canvas without rounded corners or shadow. A main-track
+    /// clip shows under every other track, so it can only be the second. The window's corners and shadow go when it
+    /// takes a cell of another layout.
+    SplitScreen {
+        clip_ids: Vec<str>
+        layout: nz.model.edit.SplitLayout
+    }
+    /// Changes the canvas to `width`×`height` and lays the video and image clips `clip_ids` out on it, by default
+    /// every one of the main track and any other that filled the canvas. `fade` fits each main-track picture whole in
+    /// the middle without rotation, crop, mask or keyframes and turns on the canvas's background blur when it is off,
+    /// so a blurred copy of it fills the rest; it leaves other tracks, and naming one of their clips is an error.
+    /// `stack` puts each clip over the top half and a silent copy of it over the bottom half, on a shown video track
+    /// right above, each covering its half as `splitScreen` `topAndBottom` does; splitting the clip splits its copy.
+    /// Either first removes the Stack copies of these clips, as `reframe` does.
+    SetLayout {
+        width: u32
+        height: u32
+        clip_ids: Option<Vec<str>>
+        layout: nz.model.edit.Layout
+    }
+    /// `track_id: None` moves the clip to a new track of the right kind. With `new_track` it always goes on a new
+    /// track right above or below `track_id` as the timeline shows it, or its own track without one; on screen a
+    /// higher video or text track covers a lower one, and nothing goes below the main track.
+    MoveClip {
+        clip_id: str
+        track_id: Option<str>
+        start_us: i64
+        new_track: Option<nz.model.edit.TrackSide>
+    }
+    /// Moves clips by the same time, each on its own track, with the earliest stopping at zero. When one of a
+    /// track's clips would overlap a clip there, they all go on a new track right above it, as when pasting.
+    /// Main-track clips sit back to back, so they move only onto another track. `track_id` takes all the clips onto
+    /// that track, or onto a new track right above it when one would overlap a clip there; with `new_track` onto a
+    /// new track right above or below it. All the clips of one track going onto a new track keep that track's name,
+    /// caption language and hidden or muted state. The main track closes up behind main-track clips that leave it.
+    MoveClips {
+        clip_ids: Vec<str>
+        offset_us: i64
+        track_id: Option<str>
+        new_track: Option<nz.model.edit.TrackSide>
+    }
+    /// On the main track the other tracks, except audio kept in place, gain or lose the same time at the moved edge.
+    TrimClip {
+        clip_id: str
+        start_us: i64
+        duration_us: i64
+        source_in_us: Option<i64>
+    }
+    SplitClip {
+        clip_id: str
+        at_us: i64
+    }
+    /// Holds the frame of a video clip shown at `at_us` for `duration_us` (3 s by default): the clip is split there
+    /// and the still goes in between, on the same track, pushing what follows along; on the main track the other
+    /// tracks, except audio kept in place, open the same time. Within a frame of the clip's start or end the still
+    /// goes before or after it. The still is the same video at speed 0, silent; trim it to change its length.
+    FreezeFrame {
+        clip_id: str
+        at_us: i64
+        duration_us: Option<i64>
+    }
+    DeleteClips {
+        clip_ids: Vec<str>
+    }
+    UpdateClip {
+        clip_id: str
+        transform: Option<nz.model.Transform>
+        volume: Option<f32>
+        text: Option<str>
+        style: Option<nz.model.TextStyle>
+        /// Changing speed keeps the source range, so the clip gets shorter or longer.
+        speed: Option<f32>
+        /// Sound at another speed keeps its pitch. Moving a clip off 1x turns it on unless the
+        /// same command sets it. Only a steady speed forwards keeps it.
+        keep_pitch: Option<bool>
+        /// Video and sound clips: play the clip's part of its file from its end to its start, sound included.
+        /// The clip keeps its length and its part of the file.
+        reverse: Option<bool>
+        /// Video and sound clips: a speed ramp, 2 to 18 points `{at, speed}` from `at` 0 (the clip's start) to 1 (its
+        /// end), speeds 0.1 to 10; the speed moves evenly from point to point. The clip keeps its part of the file,
+        /// so it gets longer or shorter as `speed` does, and `speed` becomes the ramp's average. An empty list
+        /// plays the clip at that average throughout. Not together with `speed`; `speed` alone on a ramped clip
+        /// scales the whole ramp.
+        ramp: Option<Vec<nz.model.SpeedPoint>>
+        adjust: Option<nz.model.Adjust>
+        fade_in_us: Option<i64>
+        fade_out_us: Option<i64>
+        /// Clean voice on clips with sound: less rumble, hum, background noise and harsh s sounds.
+        clean_voice: Option<bool>
+        /// Reduce echo on clips with sound: how much of the room's reverb comes out, 0 to 1; 0 turns it
+        /// off. 0.8 suits speech in a bare room. The sound is prepared once per file in the background.
+        dereverb: Option<f32>
+        /// Match loudness on clips with sound: the clip plays at -16 LUFS, measured over its whole file,
+        /// so takes from different rooms and distances sound as loud. Volume still applies on top.
+        normalize: Option<bool>
+        /// Even out volume on clips with sound: how far quiet and loud passages come together, 0 to 1;
+        /// 0 turns it off. 0.5 suits a speaker who moves away from the phone.
+        leveler: Option<f32>
+        /// Video and image clips: corners, border and shadow. The default shape removes them.
+        shape: Option<nz.model.Shape>
+        /// Ducking: how many dB the clip goes down while speech is heard, in a video's own sound or a
+        /// voice-over, up to 40; 0 turns it off. 12 suits music under speech.
+        duck_db: Option<f32>
+        /// Clips with sound: a voice changer, `{"kind": "robot", "strength": 0.7}`, or `higher`, `lower`, `telephone`,
+        /// `megaphone`, `radio`; `{"kind": "none"}` turns it off. The clip stays as long and as loud, and the words
+        /// where they are.
+        voice_effect: Option<nz.model.VoiceEffect>
+        /// Clips with sound: more or less of the low, middle and high frequencies in dB from -12 to 12, `{"bassDb": -4,
+        /// "midDb": 0, "trebleDb": 4}`; a band left out is 0, and `{}` turns it off.
+        equalizer: Option<nz.model.Equalizer>
+        /// Clips with sound: the echo or room it sounds in, `{"kind": "hall", "strength": 0.5}`, or `echo`, `smallRoom`,
+        /// `largeRoom`; `{"kind": "none"}` turns it off. It rings on over what follows the clip, up to the video's end.
+        room: Option<nz.model.Room>
+        /// Clips with sound: play one sound in both ears, from both sides of the file (`both`) or from
+        /// one (`left`, `right`) when the microphone recorded on one side only; `off` plays it as recorded.
+        mono: Option<nz.model.Mono>
+        /// Video and image clips: blur what is behind the person, or put a colour or an image of the
+        /// project there; `{"type": "none"}` shows the picture as recorded. The person's outline is made
+        /// once per file in the background.
+        background: Option<nz.model.Background>
+        /// Video clips, experimental: eye contact for a speaker reading a column of text centred just below the lens;
+        /// the eyes slide sideways towards where they look most of the take, and glances further away, blinks and
+        /// head turns stay as recorded. The eyes are measured once per file in the background.
+        eye_contact: Option<bool>
+        /// Video clips: takes the camera's shake out. `{"type": "smooth", "strength": 0.5}` keeps the camera's own
+        /// moves, strength from 0 (only the jitter goes) to 1 (only slow moves stay, with the most cropped); `{"type":
+        /// "tripod"}` holds the picture still; `{"type": "none"}` shows it as recorded.
+        stabilize: Option<nz.model.Stabilize>
+        /// Video and image clips: plays a sharper copy, `false` the original. Turn it on with `enhance_clip`.
+        enhance: Option<bool>
+        /// Video and image clips: the log profile the camera recorded in, such as `appleLog` for an iPhone's Apple
+        /// Log, turned into normal colour before the LUT and the adjustments; `none` shows the picture as recorded.
+        log: Option<nz.model.LogProfile>
+        /// Video, image and adjustment clips: `{"type": "file", id, name, strength}` puts a LUT from the user's LUT
+        /// library over the clip at a strength from 0 to 1; `{"type": "none"}` removes it.
+        lut: Option<nz.model.Lut>
+        /// Video and image clips: takes a green or blue screen out, `{"type": "color", "color": "#rrggbb"}`, or
+        /// `"color": "auto"` to find the screen's colour in the footage; `{"type": "none"}` shows the picture as
+        /// recorded. Send the whole key to change one of its values.
+        chroma_key: Option<nz.model.ChromaKey>
+        /// Video and image clips: cuts out an object marked in the picture. Mark it with `mark_object`, which finds the
+        /// times and points; `{"type": "none"}` shows the picture as recorded. Sent whole, with every mark.
+        cutout: Option<nz.model.Cutout>
+        /// Shape clips: their size, fill, outline and corners, all at once.
+        shape_style: Option<nz.model.ShapeStyle>
+        /// Video and image clips: mirror the picture left to right inside the clip's box, before its rotation, as for
+        /// a selfie whose text reads backwards; `false` shows it as recorded. The crop and the mask stay on the same
+        /// part of the picture, and keyframes leave it alone.
+        flip_horizontal: Option<bool>
+        /// Video and image clips: mirror the picture top to bottom, as `flip_horizontal` does left to right.
+        flip_vertical: Option<bool>
+    }
+    SetAnimation {
+        clip_id: str
+        slot: nz.model.edit.AnimationSlot
+        animation: Option<nz.model.Animation>
+    }
+    /// A movement that repeats for as long as a video, image, text or shape clip shows, under its entry and exit
+    /// animations; `loop: null` removes it. `durationUs` is how long one round takes, 200000 to 10000000.
+    SetLoop {
+        clip_id: str
+        r#loop: Option<nz.model.LoopAnimation>
+    }
+    /// Main-track clips only, and not the first one.
+    SetTransition {
+        clip_id: str
+        transition: Option<nz.model.Transition>
+    }
+    SetKeyframes {
+        clip_id: str
+        keyframes: Vec<nz.model.Keyframe>
+    }
+    /// Plugin effects drawn over a video or image clip, or over everything below an adjustment layer, in order, at most
+    /// four; an empty list removes them.
+    /// `list_plugins` names each plugin's effects and their params.
+    SetEffects {
+        clip_id: str
+        effects: Vec<nz.model.Effect>
+    }
+    /// Places a copy right after the clip.
+    DuplicateClip {
+        clip_id: str
+    }
+    /// Copies clips of video tracks onto a new track right above each one's own, at the same time, as a layer over
+    /// the original to zoom, mask or change on its own. The copies of one track share their new track and are
+    /// silent, at volume 0, so nothing is heard twice. The copies are selected.
+    DuplicateAsLayer {
+        clip_ids: Vec<str>
+    }
+    /// Pastes copied clips with new ids, keeping their offsets to each other. The clips of each track go back on
+    /// it when they all fit there, else on a new track right above it, as when dragging. Clips from the main track
+    /// go in back to back at its cut nearest `at_us`, where the other tracks except audio kept in place open the same
+    /// time, and every other clip keeps its offset to the main-track clip it
+    /// starts over; without them the earliest clip starts at `at_us`. The pasted clips are selected.
+    PasteClips {
+        clips: Vec<nz.model.edit.CopiedClip>
+        at_us: i64
+        /// The size unit of the canvas they were copied from, its shorter side over 1080, so texts and outlines keep
+        /// their size on the picture of a canvas of another resolution.
+        @nz.serde.Serde(skip: true)
+        unit: Option<f32>
+    }
+    /// Puts these video and picture clips on the main track in place of all its clips, back to back from 0 in the
+    /// order given, with new ids. Nothing else moves: the other tracks, their keyframes and cover frames keep their
+    /// time, as when recutting the video to a song.
+    ReplaceMainClips {
+        clips: Vec<nz.model.Clip>
+    }
+    /// Gives clips of the source's kind its look. Text: style, font, transform, keyframes and animations, never
+    /// the text; a caption keeps its wrap width. Video and images: log profile, LUT, Adjust, effects, background, crop and shape, mask, flip, motion
+    /// (keyframes, moving each clip from its own framing) and animations. Sound: volume, fades, Voice and
+    /// ducking. Graphics: transform and keyframes, never the scene. Keyframes stretch to each clip's length, and what
+    /// the source lacks the clips lose. Clips of
+    /// another kind are left alone and listed in the outcome's `skipped`.
+    PasteAttributes {
+        source: nz.model.edit.CopiedClip
+        clip_ids: Vec<str>
+        /// As in `PasteClips`.
+        @nz.serde.Serde(skip: true)
+        unit: Option<f32>
+    }
+    /// Moves a video clip's sound to an audio track and silences the video clip.
+    DetachAudio {
+        clip_id: str
+    }
+    /// Splits the sound of a clip into two clips on audio tracks: the voice, and the background with everything else,
+    /// such as music or the street. A video clip is silenced, as after `DetachAudio`; a sound clip becomes the voice.
+    /// Together they play as the clip did, but for its Voice settings, which only the voice keeps. Both follow the picture when it is cut or changes speed, and each has its
+    /// own volume. The outcome's `select` is the voice, then the background. Agents split with `split_voice`, which
+    /// first finds the voice in the file.
+    SplitSound {
+        clip_id: str
+    }
+    /// Puts speech read again from a changed text, `asset`, in place of the sound clip `clip_id` that plays text read
+    /// aloud. The clip keeps its id, start, speed, volume, fades and Voice settings, plays the new speech whole and is
+    /// as long as that is; where the next clip of its track is in the way, it moves to another audio track at the same
+    /// time. When the speech was cut into pieces, the one clip takes the place of all of them. The old file leaves the
+    /// project once nothing plays it. Agents change speech with `add_speech`.
+    ReplaceSpeech {
+        clip_id: str
+        asset: nz.model.Asset
+    }
+    /// Puts other media in a clip. The clip keeps its id, place, length, speed, size, position, keyframes,
+    /// animations and effects, and reads the new media from its start, or from the part the user chose.
+    /// A video track takes a video or an image, an audio track a file with sound. Media shorter than the
+    /// clip at its speed is refused, except a sound that lasts until the video ends: the clip then ends with it.
+    /// Sound settings drop off when the new media has no sound.
+    /// In an empty shot of a template the media is the shot: the clip keeps its time, a longer video plays from
+    /// `source_in_us` (its start when left out), a shorter one plays slower, down to half speed, and its picture covers
+    /// what the empty one covered, whatever its shape. `source_in_us` also chooses where any other clip starts reading.
+    ReplaceClip {
+        clip_id: str
+        asset_id: str
+        @nz.serde.Serde(skip: true)
+        source_in_us: Option<i64>
+    }
+    /// Points media whose file was moved or renamed at the file in its new place: each asset names the media by its
+    /// id and is the new file as `import_media` reads it. The media keeps its id, credit and chosen part, so every
+    /// clip, cut and setting that uses it stays. A file of another kind, without the sound the old one had, or
+    /// shorter than the clips or the chosen part need is refused. Agents relink with `relink_media`, which reads the file.
+    RelinkAssets {
+        assets: Vec<nz.model.Asset>
+    }
+    UpdateTrack {
+        track_id: str
+        muted: Option<bool>
+        hidden: Option<bool>
+        keep_in_place: Option<bool>
+        locked: Option<bool>
+    }
+    /// Linked, as every project starts, the other tracks follow edits of main-track clips: trimming, deleting,
+    /// inserting, freezing a frame and changing the speed open or cut the same time on them, except on audio tracks
+    /// kept in place. Unlinked, those edits change only the main track, so captions and overlays can end up over
+    /// other picture. `RippleDeleteRanges` cuts its ranges from the tracks it names either way.
+    LinkTracks {
+        linked: bool
+    }
+    /// Changes every clip of a text track in place, such as all captions: the given style and transform fields
+    /// replace each clip's own, and its id, text, words, timing, animations and every field left out stay. Clips
+    /// with keyframes keep their transform, as their keyframes decide where they are, and are listed in the
+    /// outcome's `skipped`; their style still changes.
+    RestyleTrack {
+        track_id: str
+        style: Option<nz.model.edit.TextStylePatch>
+        transform: Option<nz.model.edit.TransformPatch>
+    }
+    /// `fps` sets the frame rate the preview plays and the export writes, and makes this resolution and frame rate
+    /// the video's chosen quality, which the export dialog starts from.
+    SetCanvas {
+        width: u32
+        height: u32
+        background: Option<str>
+        background_blur: Option<f32>
+        fps: Option<u32>
+    }
+    /// Adds a new captions track; existing tracks are left alone. Every caption gets the animations, and the
+    /// transform fields given over its place a little below the middle. With `translation`, the track holds the
+    /// speech captions translated into that language (`Track::translation`).
+    AddCaptions {
+        segments: Vec<nz.model.edit.CaptionSegment>
+        style: nz.model.TextStyle
+        anim_in: Option<nz.model.Animation>
+        anim_out: Option<nz.model.Animation>
+        transform: Option<nz.model.edit.TransformPatch>
+        translation: Option<str>
+    }
+    /// Replaces the clips of an existing captions track. With `ranges`, only the captions starting in them go, and
+    /// every new caption must start in them and leave the kept captions clear.
+    ReplaceCaptions {
+        track_id: str
+        segments: Vec<nz.model.edit.CaptionSegment>
+        style: nz.model.TextStyle
+        anim_in: Option<nz.model.Animation>
+        anim_out: Option<nz.model.Animation>
+        transform: Option<nz.model.edit.TransformPatch>
+        ranges: Option<Vec<nz.model.edit.TimeRange>>
+    }
+    /// Cuts the timeline ranges out of every track except `keep_track_ids` (by default the
+    /// tracks kept in place) and closes the gaps, so video, overlays, audio and captions stay in sync.
+    RippleDeleteRanges {
+        ranges: Vec<nz.model.edit.TimeRange>
+        keep_track_ids: Option<Vec<str>>
+    }
+    /// A cut made from the transcript: cuts the ranges as `RippleDeleteRanges` does and keeps what each took out with
+    /// its kind in `speechCuts`, so the transcript shows it struck through and `restoreSpeechCuts` brings it back.
+    /// The Transcript panel and edit_transcript make it.
+    CutSpeech {
+        cuts: Vec<nz.model.edit.SpeechCutRange>
+        keep_track_ids: Vec<str>
+    }
+    /// Brings back cuts made from the transcript, by the ids get_transcript lists in `cuts`, as one step: each opens its
+    /// time again on the tracks it cut, puts back what it took and joins it to what was left beside it, so captions and
+    /// clips read as before the cut. A cut whose surroundings were cut away or moved cannot come back and is refused.
+    RestoreSpeechCuts {
+        ids: Vec<str>
+    }
+    /// Plays the timeline ranges `speed` times faster, more than 1 and up to 10, on every track except
+    /// `keep_track_ids` (by default the tracks kept in place), as a pause sped up instead of cut: video and sound are
+    /// split at the range edges and play faster there, the sound keeping its pitch, while text, pictures, keyframes and
+    /// graphics over a range get shorter by as much; what follows moves earlier by the time saved, so video, overlays,
+    /// audio and captions stay in sync. No clip plays faster than 10x, so a range over a clip already fast is sped up
+    /// less, and a range never gets shorter than a frame. Ranges must not overlap.
+    SpeedUpRanges {
+        ranges: Vec<nz.model.edit.TimeRange>
+        speed: f32
+        keep_track_ids: Option<Vec<str>>
+    }
+    RenameProject {
+        name: str
+    }
+    /// Replaces the voiceover script, the text the creator reads while recording a voiceover; empty removes it.
+    SetScript {
+        text: str
+    }
+    /// Cuts this project like another finished video, or no longer with none: the rules an agent follows here
+    /// instead of the creator's style.
+    SetTemplate {
+        template: Option<nz.model.ProjectTemplate>
+    }
+    /// Puts a template's timeline in place of this one: its canvas, tracks, covers and caption look, with its empty shots
+    /// waiting for footage. The project's media stays; its cuts, chapters and reel candidates go with the timeline.
+    /// Agents use a template with `use_template`.
+    UseTemplate {
+        timeline: nz.model.edit.TemplateTimeline
+    }
+    /// Sets how recognised words read, each found by its media file, its start in the file and
+    /// its recognised text. Setting a word back to its recognised text removes the correction.
+    CorrectWords {
+        corrections: Vec<nz.model.WordCorrection>
+    }
+    /// Marks the word at index `word` of a caption's `words` by hand: `true` makes it a key word in the
+    /// key word colour, also without a pick or without `keywords` (#ffd400 then), `false` keeps it plain
+    /// whatever the caption's pick says, and `null` lets the pick decide again. The mark stays through restyling, splits, trims,
+    /// cuts and generating the captions again over the same speech.
+    MarkKeyWord {
+        clip_id: str
+        word: u64
+        marked: Option<bool>
+    }
+    /// Punch-ins on the main track: the picture of each range is scaled by its `scale`, which
+    /// multiplies the clip's own scale and keeps its position and rotation. Clips are split at the
+    /// range edges. An edge that would leave a piece shorter than 0.3 s, or shorter than a
+    /// transition, animation or fade the piece carries, moves to the clip's edge. Clips with
+    /// keyframes are left alone and listed in the outcome's `skipped`. Ranges must not overlap.
+    ZoomRanges {
+        ranges: Vec<nz.model.edit.ZoomRange>
+    }
+    /// A slow camera move on video and image clips, written as two keyframes on a smooth curve
+    /// from the clip's own transform, so they stay editable. The zoom centres on the middle of the
+    /// Reels and TikTok safe area on vertical canvases, else on the canvas centre, so what is
+    /// framed there stays put. `clip_id` moves one clip on any track, over the part of it inside
+    /// `range` or its whole length; without it every main-track video and image clip under
+    /// `range` moves, as one continuous motion. Clips with keyframes are left alone and listed in
+    /// the outcome's `skipped`.
+    ApplyMotion {
+        clip_id: Option<str>
+        range: Option<nz.model.edit.TimeRange>
+        kind: nz.model.edit.MotionKind
+        /// How far it zooms, as a fraction: 0.06 is subtle, 0.15 strong.
+        strength: f64
+    }
+    /// Sets the thumbnail of its format, replacing the one there.
+    SetThumbnail {
+        thumbnail: nz.model.Thumbnail
+    }
+    RemoveThumbnail {
+        format: nz.model.ThumbnailFormat
+    }
+    /// Replaces every reel candidate.
+    SetReelCandidates {
+        candidates: Vec<nz.model.ReelCandidate>
+    }
+    /// Replaces the reel candidate with the same id.
+    UpdateReelCandidate {
+        candidate: nz.model.ReelCandidate
+    }
+    /// Replaces the video's chapters for YouTube; none removes them.
+    SetChapters {
+        chapters: Vec<nz.model.Chapter>
+    }
+    /// Adds an empty timeline after the others and opens it: another video cut from the project's media, with its own
+    /// canvas, tracks, covers, chapters and script. `name` defaults to the next "Timeline 2", the canvas to that of the
+    /// open timeline. Every edit after it, in the same batch too, works on the new timeline.
+    AddTimeline {
+        name: Option<str>
+        width: Option<u32>
+        height: Option<u32>
+    }
+    /// Copies a whole timeline right after it and opens the copy, whose clips have new ids. With `width` and `height`
+    /// the copy gets that canvas, as `setCanvas` would, such as a vertical version of a landscape video.
+    DuplicateTimeline {
+        timeline_id: str
+        name: Option<str>
+        width: Option<u32>
+        height: Option<u32>
+    }
+    RenameTimeline {
+        timeline_id: str
+        name: str
+    }
+    /// Moves a timeline to place `index` in the list, from 0. The order changes nothing in any video.
+    MoveTimeline {
+        timeline_id: str
+        index: u64
+    }
+    /// Deletes a timeline with everything on it; the project's media stays. The open one gives way to the next. The
+    /// only timeline cannot be deleted.
+    DeleteTimeline {
+        timeline_id: str
+    }
+    /// Opens a timeline, so every edit after it works there, in the same batch too, and the app shows it.
+    OpenTimeline {
+        timeline_id: str
+    }
+    /// Copies clips of the open timeline to another one with new ids, as copying and pasting them there would, at
+    /// `at_us` or after everything on it. The open timeline stays open and as it is.
+    CopyClipsToTimeline {
+        clip_ids: Vec<str>
+        timeline_id: str
+        at_us: Option<i64>
+    }
+}
+
+/// A clip as it was copied, with the track it was on, which may be gone by the time it is pasted.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct CopiedClip {
+    pub clip: nz.model.Clip
+    pub track_id: str
+    /// Sound detached from a video is a video asset on an audio track, so the kind comes from the track.
+    pub track_kind: nz.model.TrackKind
+    pub keep_in_place: bool = false
+}
+
+/// The `TextStyle` fields to change; null clears a field that may be empty.
+@derive(nz.serde.Serde, Eq, Show, Default)
+@nz.serde.Serde(deny: true)
+pub struct TextStylePatch {
+    @nz.serde.Serde(skip: true, present: true)
+    pub font_family: Option<Option<str>>
+    @nz.serde.Serde(skip: true)
+    pub font_size: Option<f32>
+    @nz.serde.Serde(skip: true)
+    pub color: Option<str>
+    /// Without `fontWeight`, setting `bold` clears the weight, so the text turns bold or regular.
+    @nz.serde.Serde(skip: true)
+    pub bold: Option<bool>
+    @nz.serde.Serde(skip: true, present: true)
+    pub font_weight: Option<Option<u16>>
+    @nz.serde.Serde(skip: true)
+    pub stroke_width: Option<f32>
+    @nz.serde.Serde(skip: true)
+    pub stroke_color: Option<str>
+    @nz.serde.Serde(skip: true, present: true)
+    pub background: Option<Option<str>>
+    @nz.serde.Serde(skip: true, present: true)
+    pub max_width: Option<Option<f32>>
+    @nz.serde.Serde(skip: true, present: true)
+    pub highlight: Option<Option<str>>
+    @nz.serde.Serde(skip: true, present: true)
+    pub keywords: Option<Option<nz.model.Keywords>>
+    @nz.serde.Serde(skip: true, present: true)
+    pub shadow: Option<Option<nz.model.TextShadow>>
+    @nz.serde.Serde(skip: true)
+    pub letter_case: Option<nz.model.LetterCase>
+    @nz.serde.Serde(skip: true)
+    pub letter_spacing: Option<f32>
+    @nz.serde.Serde(skip: true)
+    pub line_spacing: Option<f32>
+    @nz.serde.Serde(skip: true)
+    pub align: Option<nz.model.TextAlign>
+    @nz.serde.Serde(skip: true)
+    pub box_radius: Option<f32>
+    @nz.serde.Serde(skip: true, present: true)
+    pub max_lines: Option<Option<u8>>
+    @nz.serde.Serde(skip: true)
+    pub even_lines: Option<bool>
+    @nz.serde.Serde(skip: true, present: true)
+    pub arrive_from: Option<Option<str>>
+}
+
+/// The `Transform` fields to change.
+@derive(Copy, nz.serde.Serde, Eq, Show, Default)
+@nz.serde.Serde(deny: true)
+pub struct TransformPatch {
+    @nz.serde.Serde(skip: true)
+    pub x: Option<f32>
+    @nz.serde.Serde(skip: true)
+    pub y: Option<f32>
+    @nz.serde.Serde(skip: true)
+    pub scale: Option<f32>
+    @nz.serde.Serde(skip: true)
+    pub rotation: Option<f32>
+    @nz.serde.Serde(skip: true)
+    pub opacity: Option<f32>
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub enum TrackSide {
+    Above
+    Below
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub enum MotionKind {
+    /// Zooms in.
+    PushIn
+    /// Starts zoomed in and ends on the clip's own framing.
+    PullOut
+    /// Zooms in while drifting to the right.
+    KenBurns
+}
+
+/// A punch-in over the timeline range `[start_us, end_us)`.
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub struct ZoomRange {
+    pub start_us: i64
+    pub end_us: i64
+    /// Multiplies the clip's scale; 1.15–1.3 is a subtle punch-in.
+    pub scale: f64
+}
+
+/// Timeline range `[start_us, end_us)`.
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub struct TimeRange {
+    pub start_us: i64
+    pub end_us: i64
+}
+
+/// A timeline range a transcript cut takes out, and why.
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub struct SpeechCutRange {
+    pub start_us: i64
+    pub end_us: i64
+    pub kind: nz.model.CutKind
+}
+
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub enum AnimationSlot {
+    In
+    Out
+}
+
+@derive(nz.serde.Serde, Eq, Show, Default)
+pub struct EditOutcome {
+    /// Clips the UI should select after the edit, e.g. a newly added clip.
+    pub select: Vec<str>
+    /// Clip ids that exist after the edit but not before (including split halves).
+    pub created: Vec<str>
+    /// Clip ids that existed before the edit but not after.
+    pub removed: Vec<str>
+    /// Clips the edit left alone on purpose, such as clips with keyframes inside a zoom range.
+    @nz.serde.Serde(skip: true)
+    pub skipped: Vec<str>
+    /// Which edit of the batch, by its place in it, made each clip of `created`.
+    @nz.serde.Serde(ignore: true, default: true)
+    pub made_by: Map<str, u64>
+}
+
+/// What a template puts in place of a project's timeline. Its media has ids of its own.
+@derive(nz.serde.Serde, Eq, Show)
+pub struct TemplateTimeline {
+    pub canvas: nz.model.Canvas
+    pub assets: Vec<nz.model.Asset>
+    pub tracks: Vec<nz.model.Track>
+    pub thumbnails: Vec<nz.model.Thumbnail>
+    pub template: Option<nz.model.ProjectTemplate>
+    pub caption_look: Option<nz.model.CaptionLook>
+    pub unlinked: bool
+}
+
+/// A layout that needs no face: Fill is `reframe`.
+@derive(Copy, nz.serde.Serde, Eq, Show)
+pub enum Layout {
+    /// The whole picture across the middle, a blurred copy of it filling the canvas behind.
+    Fade
+    /// The clip twice, over the top and the bottom half, each covering its half.
+    Stack
+}

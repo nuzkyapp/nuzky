@@ -1,0 +1,279 @@
+/// Media of the project: adding files, putting them on the timeline, taking them out and finding those that moved.
+namespace nz.ui.assets
+
+pub const VIDEO: [str; 7] = ["mp4", "mov", "m4v", "mkv", "webm", "avi", "mts"]
+pub const AUDIO: [str; 7] = ["mp3", "wav", "m4a", "aac", "flac", "ogg", "opus"]
+pub const IMAGE: [str; 8] = ["png", "jpg", "jpeg", "heic", "heif", "webp", "gif", "bmp"]
+
+/// How long the engine shows a picture just added.
+priv const PICTURE_US: i64 = 3_000_000
+
+pub struct State {
+    next: u64 = 1
+    /// Missing files the person showed, found one at a time, so the next looks for what is still missing after the one before.
+    relinks: Vec<(str, str)> = []
+}
+
+pub enum Msg {
+    /// Asks for files to add to Media; sound alone for the Audio tab.
+    Pick { sound: bool }
+    /// Asks for media to put in a clip, keeping everything else about the clip.
+    PickFor { clip_id: str, sound: bool }
+    /// Asks for footage of the empty shots, from this one on: one file for one shot, or several in a row.
+    PickShots { from: str, several: bool }
+    /// Asks where the missing file is now.
+    PickMissing { asset_id: str }
+    AddHere { asset_id: str }
+    Overlay { asset_id: str }
+    PictureInPicture { asset_id: str }
+    Remove { asset_id: str }
+    /// The answers these wait for.
+    Imported { keys: Vec<u64>, to: Option<Box<nz.ui.drop.Target>>, plugins: bool, on: str }
+    PutNext { ids: Vec<str>, to: Box<nz.ui.drop.Target>, on: str, long: i64 }
+    Relinked { asset_id: str, path: str }
+    Placed
+    Added
+    Removed { said: str }
+    Filled { from: Option<i64>, short: Vec<str>, extra: Vec<str>, single: bool }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Assets(m)) }
+
+priv fn all(lists: [[str]]) -> Vec<str> { let out: Vec<str> = []; for l in lists { for x in l { out.push(x.clone()) } }; out }
+
+/// Every kind of file Nuzky opens.
+pub fn media() -> Vec<str> { all([VIDEO, AUDIO, IMAGE]) }
+pub fn pictures() -> Vec<str> { all([VIDEO, IMAGE]) }
+pub fn images() -> Vec<str> { all([IMAGE]) }
+
+priv fn of_kind(k: nz.model.AssetKind) -> Vec<str> { match k { .Video => all([VIDEO]), .Audio => all([AUDIO]), .Image => all([IMAGE]) } }
+
+/// Opens the system's dialog for files; `about` gets them as `Answer.PickFiles`, none when it was closed.
+pub fn ask_files(mut e: nz.ui.Editor, name: str, move extensions: Vec<str>, multiple: bool, move about: nz.ui.Msg, title: Option<str> = .None) {
+    e.ask_for(.PickFiles { title: title.clone(), name: name.clone(), extensions, multiple, last: nz.ui.pick.last_folder(e.stored) }, move about)
+}
+
+/// The files of an answer to `ask_files`; a dialog that did not open says so.
+pub fn picked(mut e: nz.ui.Editor, move answer: nz.app.api.Answer) -> Vec<str> {
+    match move answer {
+        .PickFiles(paths) => { if !paths.is_empty() { nz.ui.pick.picked(mut e.stored, paths[0], false, false) }; paths }
+        .Failed { message } => { e.error(message); [] }
+        _ => []
+    }
+}
+
+priv fn open_id(e: nz.ui.Editor) -> str { if e.snap is .Some(s) { nz.ui.timeline_views.open_id(s) } else { "" } }
+
+/// Adds files to Media, where they show at once while they are read, and with a target puts them on the timeline one after
+/// another. `plugins` says that the person added them for the video, so the plugins turned on for that run.
+pub fn import(mut e: nz.ui.Editor, paths: Vec<str>, move to: Option<nz.ui.drop.Target>, plugins: bool) {
+    if paths.is_empty() || e.locked() { return }
+    let keys = announce(mut e, paths)
+    let target: Option<Box<nz.ui.drop.Target>> = match move to { .Some(t) => .Some(Box.new(move t)), .None => .None }
+    e.ask_for(.ImportMedia { paths: paths.clone(), expected_epoch: e.epoch() }, me(.Imported { keys, to: target, plugins, on: open_id(e) }))
+}
+
+/// Shows files in Media while they are read; the answer to their `ImportMedia` ends that with `took` and these keys.
+pub fn announce(mut e: nz.ui.Editor, paths: Vec<str>) -> Vec<u64> {
+    let keys: Vec<u64> = []
+    for p in paths {
+        let key = e.screens.assets.next
+        e.screens.assets.next += 1
+        keys.push(key)
+        e.importing.push(nz.ui.Importing { key, name: nz.ui.import_text.file_name(p), kind: nz.ui.media_kind(p) ?? .Video })
+    }
+    keys
+}
+
+/// For a screen that asked for `ImportMedia` itself: takes the project with the files, says what went wrong and answers the ids
+/// of the media.
+pub fn took(mut e: nz.ui.Editor, keys: Vec<u64>, move answer: nz.app.api.Answer) -> Vec<str> {
+    e.importing.retain { i => !keys.contains(i.key) }
+    match move answer {
+        .ImportMedia(r) => {
+            let nz.app.api.ImportResult { snapshot, added, failed, silent } = move r
+            e.set_snap(move snapshot, .Kept)
+            say_import(mut e, failed, silent)
+            added
+        }
+        .Failed { message } => { e.error(message); [] }
+        _ => []
+    }
+}
+
+/// Puts media of the project in its empty shots from the one of the clip `from` on, as one undo step, and says what did not
+/// fit.
+pub fn fill_shots(mut e: nz.ui.Editor, asset_ids: Vec<str>, from: Option<str>) {
+    let .Some(s) = e.snap else { return }
+    let p: view nz.model.Project = s.project
+    let files: Vec<nz.model.Asset> = []
+    for id in asset_ids { if p.asset(id) is .Some(a) { files.push(a.to_owned()) } }
+    let shot: Option<(str, i64)> = .None
+    if from is .Some(id) { for x in nz.ui.shots.empty_shots(p) { if x.clip.id == id { shot = .Some((x.clip.id.clone(), x.clip.start_us)) } } }
+    let plan = nz.ui.shots.plan_fill(p, files, from)
+    let single = files.len() == 1 && shot is .Some(_)
+    let edits: Vec<nz.model.edit.EditCmd> = if shot is .Some(at) && single { [.ReplaceClip { clip_id: at.0.clone(), asset_id: files[0].id.clone(), source_in_us: .None }] } else { plan.edits.clone() }
+    let started: Option<i64> = if shot is .Some(at) { .Some(at.1) } else { .None }
+    e.edit(move edits, nz.ui.Edit { then: .Some(me(.Filled { from: started, short: plan.short.clone(), extra: plan.extra.clone(), single })) })
+}
+
+priv fn filled(mut e: nz.ui.Editor, from: Option<i64>, short: Vec<str>, extra: Vec<str>, single: bool, done: bool) {
+    let (next, left): (Option<i64>, u64) = if e.snap is .Some(s) {
+        let shots = nz.ui.shots.empty_shots(s.project)
+        let at: Option<i64> = if shots.len() > 0 { .Some(shots[0].clip.start_us) } else { .None }
+        if from is .Some(t) { for i in 0..shots.len() { let start = shots[shots.len() - 1 - i].clip.start_us; if start >= t { at = .Some(start) } } }
+        (at, shots.len())
+    } else { (.None, 0) }
+    if done { if next is .Some(t) { e.seek(t) } }
+    if !single && short.len() > 0 {
+        let one = short.len() == 1
+        e.cmds.toast("${named(e, short)} ${if one { "is" } else { "are" }} too short for the empty shots. ${if one { "It stays" } else { "They stay" }} in Media.", nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Warning })
+    }
+    if !single && extra.len() > 0 { e.news("Every shot is filled. ${named(e, extra)} ${if extra.len() == 1 { "stays" } else { "stay" }} in Media.") }
+    else if done && left == 0 { e.toast_undo("Every shot is filled", .Success, e.step()) }
+}
+
+priv fn named(e: nz.ui.Editor, ids: Vec<str>) -> str {
+    if ids.len() == 1 { if e.snap is .Some(s) { if s.project.asset(ids[0]) is .Some(a) { return a.name.clone() } } }
+    "${ids.len()} files"
+}
+
+/// Tells the screens which clips the last edit put on the timeline.
+priv fn tell_placed(mut e: nz.ui.Editor) { if e.snap is .Some(s) { if !s.select.is_empty() { e.tell(.Placed { clip_ids: s.select.clone() }) } } }
+
+/// Points missing media at a file, with the other missing media found where it moved.
+pub fn relink(mut e: nz.ui.Editor, asset_id: str, path: str) {
+    e.screens.assets.relinks.push((asset_id.clone(), path.clone()))
+    if e.screens.assets.relinks.len() == 1 { next_relink(mut e) }
+}
+
+priv fn next_relink(mut e: nz.ui.Editor) {
+    if e.screens.assets.relinks.is_empty() { return }
+    let (asset_id, path) = e.screens.assets.relinks[0].clone()
+    if e.locked() { e.screens.assets.relinks.clear(); return }
+    e.ask_for(.RelinkMedia { asset_id: asset_id.clone(), path: path.clone(), expected_epoch: e.epoch() }, me(.Relinked { asset_id, path }))
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Pick { sound } => if !e.locked() { ask_files(mut e, if sound { "Audio" } else { "Video, audio and images" }, if sound { all([AUDIO]) } else { media() }, true, me(.Pick { sound })) }
+        .PickFor { clip_id, sound } => if !e.locked() { ask_files(mut e, if sound { "Audio" } else { "Video and images" }, if sound { all([AUDIO, VIDEO]) } else { pictures() }, false, me(.PickFor { clip_id, sound })) }
+        .PickShots { from, several } => if !e.locked() { ask_files(mut e, "Video and images", pictures(), several, me(.PickShots { from, several })) }
+        .PickMissing { asset_id } => {
+            if e.locked() { return }
+            let .Some(s) = e.snap else { return }
+            let .Some(a) = s.project.asset(asset_id) else { return }
+            let kinds = of_kind(a.kind)
+            let own = std.text.lower(nz.ui.import_text.file_name(a.path))
+            let dot = own.rfind(".") catch { std.NotFound { .. } => own.len() }
+            if dot < own.len() { let end = "${own[dot + 1..own.len()]}"; if !kinds.contains(end) { kinds.push(end) } }
+            let (name, title) = (a.name.clone(), "Where is ${a.name} now?")
+            ask_files(mut e, name, move kinds, false, me(.PickMissing { asset_id }), .Some(title))
+        }
+        .AddHere { asset_id } => {
+            let .Some(s) = e.snap else { return }
+            let sound = s.project.asset(asset_id) is .Some(a) && a.kind is .Audio
+            let start_us = if sound { nz.ui.sound_place.sound_start(s.project, e.time_us) } else { e.time_us }
+            e.edit([.AddClip { asset_id, start_us: .Some(start_us), track_id: .None }], nz.ui.Edit { then: .Some(me(.Added)) })
+        }
+        .Overlay { asset_id } => e.edit([.AddOverlay { asset_id, start_us: e.time_us, duration_us: .None, transform: .None, anim_in: .None, anim_out: .None }], nz.ui.Edit { then: .Some(me(.Placed)) })
+        .PictureInPicture { asset_id } => e.edit([.AddPictureInPicture { asset_id, start_us: e.time_us, duration_us: .None, transform: .None, anim_in: .None, anim_out: .None }], nz.ui.Edit {})
+        .Remove { asset_id } => {
+            let .Some(s) = e.snap else { return }
+            let .Some(a) = s.project.asset(asset_id) else { return }
+            let said = nz.ui.usage.removed_text(a.name, nz.ui.usage.clips_of(s.project, asset_id))
+            let others: Vec<str> = []
+            for t in s.timelines { if !t.open && t.asset_ids.contains(asset_id) { others.push("“${t.name}”") } }
+            if others.len() > 0 { said.push(", also from ${std.text.join(others, ", ")}") }
+            e.edit([.RemoveAsset { asset_id }], nz.ui.Edit { then: .Some(me(.Removed { said })) })
+        }
+        _ => ()
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let done = !(answer is .Failed { .. })
+    match move about {
+        .Pick { .. } => { let paths = picked(mut e, move answer); import(mut e, paths, .None, true) }
+        .PickFor { clip_id, .. } => { let paths = picked(mut e, move answer); import(mut e, paths, .Some(nz.ui.drop.Target { replace_id: .Some(clip_id) }), false) }
+        .PickShots { from, .. } => { let paths = picked(mut e, move answer); import(mut e, paths, .Some(nz.ui.drop.Target { fill_id: .Some(from) }), true) }
+        .PickMissing { asset_id } => { let paths = picked(mut e, move answer); if !paths.is_empty() { relink(mut e, asset_id, paths[0]) } }
+        .Imported { keys, to, plugins, on } => {
+            e.importing.retain { i => !keys.contains(i.key) }
+            match move answer {
+                .ImportMedia(r) => imported(mut e, move r, move to, plugins, on)
+                .Failed { message } => e.error(message)
+                _ => ()
+            }
+        }
+        .PutNext { ids, to, on, long } => {
+            if !done { put(mut e, move ids, to.take(), on); return }
+            tell_placed(mut e)
+            let target = to.take()
+            let end: Option<i64> = .None
+            if e.snap is .Some(s) { if s.select.len() > 0 { if s.project.clip(s.select[0]) is .Some(c) { end = .Some(c.end_us()) } } }
+            let started = target.start_us
+            target.start_us = end ?? (started + long)
+            put(mut e, move ids, move target, on)
+        }
+        .Relinked { asset_id, path } => {
+            let _ = e.screens.assets.relinks.try_remove(0)
+            match move answer {
+                .RelinkMedia(r) => {
+                    let name = if r.snapshot.project.asset(asset_id) is .Some(a) { a.name.clone() } else { nz.ui.import_text.file_name(path) }
+                    let (more, left) = (std.num.max<u64>(r.relinked.len(), 1) - 1, r.snapshot.missing.len())
+                    e.set_snap(r.snapshot.clone(), .Kept)
+                    e.toast_undo(nz.ui.import_text.relinked_text(name, more, left), .Info, e.step())
+                }
+                .Failed { message } => {
+                    if !message.starts_with("EPOCH_CHANGED") { e.error(message) }
+                    e.refresh_missing()
+                }
+                _ => ()
+            }
+            next_relink(mut e)
+        }
+        .Placed => if done { tell_placed(mut e) }
+        .Added => if done {
+            tell_placed(mut e)
+            let past: Option<i64> = .None
+            if e.snap is .Some(s) { if s.select.len() > 0 { if nz.ui.project.find(s.project, s.select[0]) is .Some(f) { if f.track.id == nz.model.edit.MAIN_TRACK { past = .Some(f.clip.end_us()) } } } }
+            if past is .Some(t) { e.seek(t) }
+        }
+        .Removed { said } => if done { e.news_undo(said) }
+        .Filled { from, short, extra, single } => if done || !short.is_empty() || !extra.is_empty() { filled(mut e, from, short, extra, single, done) }
+        _ => ()
+    }
+}
+
+priv fn imported(mut e: nz.ui.Editor, move r: nz.app.api.ImportResult, move to: Option<Box<nz.ui.drop.Target>>, plugins: bool, on: str) {
+    let nz.app.api.ImportResult { snapshot, added, failed, silent } = move r
+    e.set_snap(move snapshot, .Kept)
+    say_import(mut e, failed, silent)
+    let own = false
+    if move to is .Some(target) {
+        let t = target.take()
+        own = t.replace_id is .Some(_)
+        if t.fill_id is .Some(id) { if open_id(e) == on { fill_shots(mut e, added, .Some(id.clone())) } }
+        else if own { if added.len() > 0 && open_id(e) == on { e.edit([nz.ui.drop.edit(added[0], .None, t)], nz.ui.Edit { then: .Some(me(.Placed)), on: .Some(on.clone()) }) } }
+        else { put(mut e, added.clone(), move t, on) }
+    }
+    if plugins && added.len() > 0 && !own { e.tell(.Imported { asset_ids: added }) }
+}
+
+/// Says which files did not open, and which videos opened without their sound and why.
+pub fn say_import(mut e: nz.ui.Editor, failed: Vec<nz.app.api.ImportFailure>, silent: Vec<nz.app.api.ImportFailure>) {
+    if failed.len() > 0 { e.error(nz.ui.import_text.import_failures(failed)) }
+    for text in nz.ui.import_text.without_sound(silent) { e.cmds.toast(text, nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Warning }) }
+}
+
+/// Puts the first of the files on the timeline the import began on; the others follow after it. On a timeline left meanwhile
+/// the clip is not in the snapshot, so the next one goes after its whole file.
+priv fn put(mut e: nz.ui.Editor, move ids: Vec<str>, move to: nz.ui.drop.Target, on: str) {
+    if ids.is_empty() { return }
+    let .Some(id) = ids.try_remove(0) else { return }
+    let .Some(s) = e.snap else { return }
+    let (kind, long): (Option<nz.model.AssetKind>, i64) = if s.project.asset(id) is .Some(a) { (.Some(a.kind), if a.kind is .Image { PICTURE_US } else { a.duration_us }) } else { (.None, 0) }
+    let cmd = nz.ui.drop.edit(id, kind, to)
+    e.edit([move cmd], nz.ui.Edit { on: .Some(on.clone()), then: .Some(me(.PutNext { ids: move ids, to: Box.new(move to), on: on.clone(), long })) })
+}

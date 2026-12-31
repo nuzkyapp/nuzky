@@ -1,0 +1,93 @@
+/// Which clips a picture of the timeline shows.
+namespace nz.engine.render
+
+/// How long before a clip comes into view its decoder is opened.
+priv const PREFETCH_US: i64 = 1_000_000
+
+/// A clip that shows, with its part in a transition.
+@derive(Copy) struct VisibleClip { clip: view nz.model.Clip, transition: Option<Role> }
+
+/// The moment whose clips a picture at `t_us` shows: the edge of a clip up to `NEAR_US` later, so rounded times never
+/// show a clip for one picture past its cut. The end of the timeline is no such edge: the last clip shows until then.
+@overflow(wrap)
+fn settled(project: nz.model.Project, t_us: i64) -> i64 {
+    let end = project.duration_us()
+    let found: Option<i64> = .None
+    for track in project.tracks {
+        for clip in track.clips {
+            let edges: [i64; 2] = [clip.start_us, clip.end_us()]
+            for at in edges {
+                if t_us < at && at <= t_us + nz.model.retime.NEAR_US && at < end { found = .Some(std.num.max(found ?? at, at)) }
+            }
+        }
+    }
+    found ?? t_us
+}
+
+/// The clip a track shows at `t_us`, or both sides of its transition, the outgoing one first.
+fn visible_clips(track: nz.model.Track, t_us: i64) -> Vec<view nz.model.Clip> from { track } {
+    let out: Vec<view nz.model.Clip> = []
+    if track.hidden || track.kind is .Audio { return out }
+    if nz.model.effects.transition_at(track, t_us) is .Some(playing) {
+        let before: view nz.model.Clip = track.clips[playing.0 - 1]
+        out.push(before)
+        let after: view nz.model.Clip = track.clips[playing.0]
+        out.push(after)
+        return out
+    }
+    for i in 0..track.clips.len() {
+        let clip: view nz.model.Clip = track.clips[i]
+        if clip.contains(t_us) {
+            out.push(clip)
+            break
+        }
+    }
+    out
+}
+
+/// `visible_clips` with what each does in a transition.
+fn shown_clips(track: nz.model.Track, t_us: i64) -> Vec<VisibleClip> from { track } {
+    let out: Vec<VisibleClip> = []
+    let clips = visible_clips(track, t_us)
+    let role: Option<Role> = .None
+    if clips.len() == 2 && nz.model.effects.transition_at(track, t_us) is .Some(playing) && track.clips[playing.0].transition_in is .Some(t) {
+        role = .Some(Role { kind: t.kind, progress: playing.1, incoming: false })
+    }
+    for i in 0..clips.len() {
+        let transition: Option<Role> = if role is .Some(r) { .Some(Role { incoming: i == 1, ..r }) } else { .None }
+        out.push(VisibleClip { clip: clips[i], transition })
+    }
+    out
+}
+
+/// A clip about to show, and the timeline time of the frame it first shows.
+@derive(Copy) struct Upcoming { clip: view nz.model.Clip, first: i64 }
+
+/// Video clips that come into view within the prefetch window after `t_us`, or playing backwards, before it.
+@overflow(wrap)
+fn upcoming(track: nz.model.Track, t_us: i64, reverse: bool) -> Vec<Upcoming> from { track } {
+    let out: Vec<Upcoming> = []
+    if track.hidden || !(track.kind is .Video) { return out }
+    let main = track.id == nz.model.edit.MAIN_TRACK
+    for i in 0..track.clips.len() {
+        let clip: view nz.model.Clip = track.clips[i]
+        if reverse {
+            let until = clip.end_us()
+            if main && i + 1 < track.clips.len() && track.clips[i + 1].start_us == until {
+                if nz.model.effects.transition_window(track.clips[i + 1]) is .Some(window) { until = window.1 }
+            }
+            if until <= t_us && until > t_us - PREFETCH_US { out.push(Upcoming { clip, first: until - 1 }) }
+            continue
+        }
+        let start = clip.start_us
+        if main && nz.model.effects.transition_window(clip) is .Some(window) { start = window.0 }
+        if start > t_us && start <= t_us + PREFETCH_US { out.push(Upcoming { clip, first: clip.start_us }) }
+    }
+    out
+}
+
+/// The track whose footage the video is made of.
+fn main_track(project: nz.model.Project) -> Option<view nz.model.Track> from { project } {
+    let at = project.tracks.find_index({ t => t.id == nz.model.edit.MAIN_TRACK })?
+    .Some(project.tracks[at])
+}

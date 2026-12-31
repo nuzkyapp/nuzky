@@ -1,0 +1,7 @@
+namespace nz.ui.system
+
+pub fn mac() -> bool { std.os.target_os() == 1u8 }
+pub fn windows() -> bool { std.os.target_os() == 2u8 }
+
+/// What the system calls the place deleted files go to.
+pub fn trash() -> str { if windows() { "Recycle Bin" } else { "Trash" } }

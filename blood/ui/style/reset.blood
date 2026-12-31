@@ -1,0 +1,32 @@
+/// Back to default, which asks first: the AI goes back to Nuzky's defaults and what was learned is forgotten.
+namespace nz.ui.style.reset
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+pub struct State { pub open: bool = false }
+
+pub enum Msg { Ask, Cancel, Reset }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.StyleReset(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.style_reset.open }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    e.screens.style_reset.open = m is .Ask
+    if m is .Reset {
+        let now = if e.screens.style.view is .Some(v) { v.version } else { 0u64 }
+        nz.ui.style.change(mut e, .Reset, .Undo { text: "Your style is the default now", version: now })
+    }
+}
+
+pub fn draw(_e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let title = "Go back to the default style?"
+    u.dialog("reset-style", title, .Some(me(.Cancel)), nz.ui.kit.DialogSpec { w: 420.0, scrim: 0.55, focus: "keep-style" }) { mut u =>
+        u.label(title, size: 17.0, line: 22.0, weight: .Semibold, heading: true, track: nz.ui.kit.TIGHT)
+        u.col("words", w: .Fill, pad: nz.ui.kit.Edges { top: 8.0 }) { mut u => u.label("Your AI goes back to Nuzky's defaults. What was learned from your videos is forgotten; your rules and the style itself come back from Versions.", ink: nz.ui.kit.FG.fade(0.85), fit: .Wrap) }
+        u.footer { mut u =>
+            u.button("keep-style", "Cancel", me(.Cancel), pill: true)
+            u.button("to-default", "Back to default", me(.Reset), look: .Danger, pill: true)
+        }
+    }
+}

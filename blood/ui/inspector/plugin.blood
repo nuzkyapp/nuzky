@@ -1,0 +1,348 @@
+/// The plugin chosen in the Plugins tab: its settings, what it would change, its buttons and when it runs by itself. It has
+/// the inspector's place while it is open; closing it brings back what the inspector showed.
+namespace nz.ui.inspector.plugin
+
+pub const PLACE: nz.ui.Place = .Inspector
+
+pub struct State {
+    /// The plugin the rest is about.
+    of: str = ""
+    /// What the next preview is of. It is asked for once this rested, so dragging a slider does not run the plugin per pixel.
+    now: str = ""
+    serial: u64 = 0
+    /// The button whose run waits for the person to allow full access.
+    allowing: Option<str> = .None
+    /// The preview and the revision of the project `says` compares, by their numbers.
+    compared: u64 = 0
+    compared_at: u64 = 0
+    says: Option<Vec<str>> = .None
+    marked: bool = false
+}
+
+pub enum Msg {
+    Rested { serial: u64 }
+    Press { id: str, action: str }
+    CancelAllow
+    Allow { id: str, action: str }
+    Pick { id: str, input: str, label: str, now: str }
+}
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorPlugin(m)) }
+
+priv const PREVIEW_DELAY_MS: u64 = 300
+priv const OUTSIDE: str = "Works outside the project, so the preview can’t show it"
+
+fn shown(e: nz.ui.Editor) -> Option<nz.mcp.plugins.Plugin> { if e.screens.plugins.open is .Some(id) { nz.ui.plugins.find(e, id) } else { .None } }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.plugins.open is .Some(_) && !(e.deliverable is .Cover) && shown(e) is .Some(_) }
+
+/// The settings and what they work on, by which a preview is told from one of other settings.
+fn key_of(e: nz.ui.Editor, p: nz.mcp.plugins.Plugin) -> str {
+    let at = if e.playing { "playing" } else { "${e.time_us}" }
+    "${p.id} ${std.json.encode(nz.ui.plugins.values_of(e, p))} ${std.text.join(e.selection, ",")} $at"
+}
+
+/// Asks for a preview once what it depends on rested, and compares the one that came with the project.
+fn keep(mut e: nz.ui.Editor) {
+    let .Some(p) = shown(e) else {
+        if e.screens.inspector_plugin.of != "" { e.screens.inspector_plugin = State { serial: e.screens.inspector_plugin.serial + 1 }; nz.ui.timeline.mark_ahead(mut e, .None) }
+        return
+    }
+    if e.screens.inspector_plugin.of != p.id { e.screens.inspector_plugin = State { of: p.id.clone(), serial: e.screens.inspector_plugin.serial + 1 } }
+    let revision = if e.snap is .Some(s) { s.revision } else { 0u64 }
+    let running = e.screens.plugins.running == .Some(p.id.clone())
+    let heard = if p.manifest is .Some(m) { if m.needs.is_empty() { 0u64 } else { e.screens.speech.stored } } else { 0u64 }
+    let now = "${key_of(e, p)} $revision $running $heard ${e.screens.plugins.changes}"
+    if now != e.screens.inspector_plugin.now {
+        e.screens.inspector_plugin.now = now
+        e.screens.inspector_plugin.serial += 1
+        if nz.ui.plugins.why_broken(p) is .None && p.runs && !running { e.cmds.after(PREVIEW_DELAY_MS, me(.Rested { serial: e.screens.inspector_plugin.serial })) }
+    }
+    compare(mut e, revision)
+}
+
+fn compare(mut e: nz.ui.Editor, revision: u64) {
+    let of: u64 = if e.screens.plugins.preview is .Some(v) { v.serial } else { 0 }
+    if of == e.screens.inspector_plugin.compared && revision == e.screens.inspector_plugin.compared_at { return }
+    e.screens.inspector_plugin.compared = of
+    e.screens.inspector_plugin.compared_at = revision
+    let (says, marked): (Option<Vec<str>>, bool) = (.None, false)
+    let ahead: Option<nz.model.Project> = .None
+    if e.screens.plugins.preview is .Some(v) { if v.project is .Some(then) { if e.snap is .Some(s) {
+        let to: view nz.model.Project = then.view()
+        let own = to != s.project
+        let tools = nz.ui.plugins.tools_line(v.tools, own)
+        let lines: Vec<str> = []
+        if own {
+            let said = nz.ui.step_peek.describe(s.project, to, true)
+            for i in 0..std.num.min<u64>(3, said.lines.len()) { lines.push(said.lines[i].clone()) }
+            if lines.is_empty() { lines.push("Changes the project") }
+            for t in s.project.tracks { for c in t.clips { if said.marks.lookup(c.id) is .Some(_) { marked = true } } }
+            ahead = .Some(to.to_owned())
+        }
+        if tools is .Some(line) { lines.push(line.clone()) }
+        says = .Some(lines)
+    } } }
+    e.screens.inspector_plugin.says = move says
+    e.screens.inspector_plugin.marked = marked
+    nz.ui.timeline.mark_ahead(mut e, ahead)
+}
+
+/// What running it would do, or why it cannot run. While a newer preview is on its way the last one stays, `stale`, so the
+/// panel does not jump on every change. `cannot_run`: no button of it works, not the first alone.
+struct Outcome { blocked: Option<str> = .None, lines: Option<Vec<str>> = .None, marked: bool = false, stale: bool = false, waiting: bool = false, cannot_run: bool = false }
+
+fn outcome(e: nz.ui.Editor, p: nz.mcp.plugins.Plugin, running: bool) -> Outcome {
+    let words = if e.screens.speech.view is .Some(v) { !v.words.is_empty() } else { false }
+    if nz.ui.plugins.blocked(p, words) is .Some(why) { return Outcome { blocked: .Some(why), cannot_run: true } }
+    let marked = e.screens.inspector_plugin.marked
+    let .Some(v) = e.screens.plugins.preview else { return Outcome { stale: true } }
+    let revision = if e.snap is .Some(s) { s.revision } else { 0u64 }
+    let stale = running || v.revision != revision || v.key != key_of(e, p)
+    let lines = e.screens.inspector_plugin.says.clone()
+    let nothing = lines is .Some(l) && l.is_empty()
+    let refused = v.error is .Some(why) && why.contains("PLUGIN_PREVIEW:")
+    if nz.ui.plugins.full_access(p) && (refused || nothing) { return Outcome { lines: .Some([OUTSIDE.clone()]), marked, stale } }
+    if v.error is .Some(why) { return Outcome { blocked: .Some(why.clone()), marked, stale, waiting: v.waiting } }
+    if nothing { return Outcome { blocked: .Some("Nothing left to change."), marked, stale } }
+    Outcome { lines, marked, stale }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(p) = shown(e) else { return }
+    u.pane("inspector", w: .Fill, h: .Fill) { mut u =>
+        u.small { mut u =>
+            let does: str = if p.manifest is .Some(m) { m.description.clone() } else { "" }
+            head(mut u, nz.ui.plugins.name_of(p), nz.ui.plugins.why_broken(p) is .Some(_), does, true) { mut u =>
+                if u.icon_opener("plugin-more", "More for ${nz.ui.plugins.name_of(p)}", nz.ui.icons.MORE_HORIZONTAL, box: 28.0, radius: 6.0, quiet: true) { u.menu(nz.ui.plugins.name_of(p), nz.ui.panel.plugins.menu(p)) }
+                u.icon_button("close-plugin", "Close plugin", nz.ui.icons.X, nz.ui.plugins.me(.Open { id: .None }), box: 28.0, radius: 6.0, quiet: true)
+            }
+            if nz.ui.plugins.why_broken(p) is .Some(why) { broken(e, p, why, mut u) } else if !p.runs { u.scroll("plugin-${p.id}", nz.ui.inspector.BODY, true) { mut u => looks(p, mut u) } } else { body(e, p, mut u) }
+        }
+    }
+}
+
+/// The header of a plugin's settings or of its page in the gallery: its mark, its name, what is under it, and buttons at the
+/// right. `two`: the text under the name takes up to two lines.
+@inline
+fn head(mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: str, is_broken: bool, under: str, two: bool, actions: |mut nz.ui.kit.Ui<nz.ui.Msg>| -> ()) {
+    u.row("header", w: .Fill, min_h: 46.0, gap: 10.0, pad: nz.ui.kit.Edges { top: 10.0, left: 10.0, right: 6.0 }) { mut u =>
+        nz.ui.panel.plugins.mark(mut u, name, is_broken, 32.0)
+        names(mut u, name, under, two)
+        u.row("actions", gap: 2.0, align: .Center) { mut u => actions(mut u) }
+    }
+}
+
+fn names(mut u: nz.ui.kit.Ui<nz.ui.Msg>, name: str, under: str, two: bool) {
+    u.col("names", w: .Fill, gap: 2.0) { mut u =>
+        u.label(name, size: 15.0, line: 20.0, weight: .Semibold, track: -0.015, fit: .Cut)
+        u.tip(name)
+        let look = nz.ui.kit.Type { size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED }
+        let w = u.room()
+        if under == "" { return }
+        if two && w > 0.0 { u.two_lines(under, w, look) } else { u.label(under, nz.ui.kit.Type { fit: .Cut, ..look }) }
+        u.tip(under)
+    }
+}
+
+fn broken(e: nz.ui.Editor, p: nz.mcp.plugins.Plugin, why: str, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.scroll("plugin-${p.id}", nz.ui.inspector.BODY, true) { mut u =>
+        by_itself(e, p, mut u)
+        u.section("cannot-load", "") { mut u =>
+            u.label("Can’t load: ${nz.ui.plugins.plain_detail(why)}", size: 12.0, line: 15.0, ink: nz.ui.kit.DANGER, fit: .Wrap)
+            if nz.ui.plugins.fixable(why) { u.button("fix-plugin", "Fix with AI", nz.ui.plugins.me(.Fix { id: p.id.clone(), error: why.clone() }), icon: .Some(nz.ui.icons.SPARKLES), icon_size: 14.0, icon_ink: .Some(nz.ui.kit.ACCENT)) }
+        }
+    }
+}
+
+fn body(e: nz.ui.Editor, p: nz.mcp.plugins.Plugin, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let inside = u.keyboard_on { mut u =>
+        u.scroll("plugin-${p.id}", nz.ui.inspector.BODY, true) { mut u =>
+            if nz.ui.plugins.full_access(p) { u.notice("full-access", "Full access: it can read, change and delete your files, use the internet and run other apps.") { mut _u => } }
+            settings(e, p, mut u)
+            if p.manifest is .Some(m) { if !m.effects.is_empty() { looks(p, mut u) } }
+            by_itself(e, p, mut u)
+        }
+        foot(e, p, mut u)
+    }
+    if inside && off(e, p) is .None && e.lock() is .None { u.shortcut("Ctrl+Enter", me(.Press { id: p.id.clone(), action: nz.ui.plugins.actions_of(p)[0].id.clone() }), true) }
+}
+
+/// Why the first button does nothing now.
+fn off(e: nz.ui.Editor, p: nz.mcp.plugins.Plugin) -> Option<str> {
+    let running = e.screens.plugins.running == .Some(p.id.clone())
+    let o = outcome(e, p, running)
+    if running { .Some("Running…") } else if !o.stale && !o.waiting { o.blocked.clone() } else { .None }
+}
+
+fn settings(e: nz.ui.Editor, p: nz.mcp.plugins.Plugin, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(m) = p.manifest else { return }
+    let all = nz.ui.plugins.values_of(e, p)
+    let seen = nz.ui.plugins.shown_inputs(p, all)
+    let placed: Vec<str> = []
+    for s in m.sections { for id in s.inputs { placed.push(id.clone()) } }
+    let groups: Vec<(str, Vec<str>)> = [("", [i.id() for i in m.inputs if !placed.contains(i.id())])]
+    for s in m.sections { groups.push((s.label.clone(), s.inputs.clone())) }
+    if seen.is_empty() { return }
+    let lock = e.lock()
+    u.col("settings-dim", w: .Fill, dim: if lock is .Some(_) { 0.4 } else { 1.0 }) { mut u =>
+        u.locked("settings", lock, nz.ui.kit.Lay { w: .Fill, gap: 10.0 }) { mut u =>
+            for g in 0..groups.len() {
+                let some = false
+                for i in m.inputs { if groups[g].1.contains(i.id()) && seen.contains(i.id()) { some = true } }
+                if !some { continue }
+                u.section("group-$g", groups[g].0) { mut u =>
+                    for i in m.inputs { if groups[g].1.contains(i.id()) && seen.contains(i.id()) { nz.ui.inspector.control.input(mut u, nz.ui.inspector.control.Asked { plugin: p.id.clone(), input: i.clone(), value: if all.get(i.id()) is .Some(v) { v.to_owned() } else { i.default() }, rows: nz.ui.plugins.rows_of(e, p.id, i.id()) }) } }
+                }
+            }
+        }
+    }
+}
+
+/// Nuzky's own settings, not an edit of the project, so the AI lock leaves them free: a stuck plugin can be turned off.
+fn by_itself(e: nz.ui.Editor, p: nz.mcp.plugins.Plugin, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let (after, before) = (nz.ui.plugins.runs_by_itself(e, p.id, .Import), nz.ui.plugins.runs_by_itself(e, p.id, .Export))
+    u.section("by-itself", "") { mut u =>
+        nz.ui.inspector.control.toggle(mut u, "run-after-import", "Run after import", after, nz.ui.plugins.me(.SetAuto { id: p.id.clone(), trigger: .Import, on: !after }))
+        nz.ui.inspector.control.toggle(mut u, "run-before-export", "Run before export", before, nz.ui.plugins.me(.SetAuto { id: p.id.clone(), trigger: .Export, on: !before }))
+        if after || before {
+            let some = p.manifest is .Some(m) && !m.inputs.is_empty()
+            u.label(if some { "Runs on the whole project with these settings." } else { "Runs on the whole project." }, size: 12.0, line: 15.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+        }
+    }
+}
+
+/// The looks the plugin adds, each saying when it can't draw, and where they are added.
+fn looks(p: nz.mcp.plugins.Plugin, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(m) = p.manifest else { return }
+    u.section("looks", "Looks") { mut u =>
+        for d in m.effects {
+            let why: Option<str> = .None
+            for s in p.effects { if s.id == d.id { why = s.error.clone() } }
+            u.col("look-${d.id}", w: .Fill, gap: 4.0) { mut u =>
+                u.label(d.name, size: 12.0, line: 15.0, weight: .Medium, ink: nz.ui.kit.FG.fade(0.8), fit: .Wrap)
+                if why is .Some(text) {
+                    u.label("Can’t draw: ${nz.ui.plugins.plain_detail(text)}", size: 12.0, line: 15.0, ink: nz.ui.kit.WARN, fit: .Wrap)
+                    u.hang("fix-look-at", nz.ui.kit.Edges { left: 8.0 }) { mut u => u.button("fix-look-${d.id}", "Fix with AI", nz.ui.plugins.me(.Fix { id: p.id.clone(), error: text.clone() }), look: .Words, h: 28.0, size: 12.0, side: .Some(8.0), gap: 4.0, icon: .Some(nz.ui.icons.SPARKLES), icon_size: 13.0) }
+                }
+            }
+        }
+        u.label(nz.ui.plugins.where_added(p), size: 12.0, line: 15.0, ink: nz.ui.kit.MUTED, fit: .Wrap)
+    }
+}
+
+/// Pinned under the settings, so the buttons are in view however many there are.
+fn foot(e: nz.ui.Editor, p: nz.mcp.plugins.Plugin, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let running = e.screens.plugins.running == .Some(p.id.clone())
+    let o = outcome(e, p, running)
+    let all = nz.ui.plugins.actions_of(p)
+    u.shape("foot-line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+    u.col("foot", w: .Fill, gap: 10.0, pad: nz.ui.kit.pad(10.0, 10.0)) { mut u =>
+        let shows = u.eased("outcome-shows", if o.stale { 0.5 } else { 1.0 }, nz.ui.kit.Pace { ms: 120.0, ..nz.ui.kit.FILL })
+        u.col("outcome", w: .Fill, dim: shows) { mut u =>
+            let quiet = nz.ui.kit.Type { size: 12.0, line: 15.0, ink: nz.ui.kit.MUTED, fit: .Wrap }
+            if o.blocked is .Some(why) { u.label(why, quiet) } else if o.lines is .Some(lines) { would(mut u, "${std.text.join(lines, ". ")}.", o.marked) } else { u.label(if running { " " } else { "Checking…" }, quiet) }
+        }
+        if e.screens.inspector_plugin.allowing is .Some(action) { allow(mut u, p, action, all); return }
+        u.locked("buttons", e.lock(), nz.ui.kit.Lay { w: .Fill, gap: 10.0 }) { mut u => buttons(e, mut u, p, all, running, o) }
+    }
+}
+
+fn would(mut u: nz.ui.kit.Ui<nz.ui.Msg>, said: str, marked: bool) {
+    let tail = if marked { " Marked on the timeline." } else { "" }
+    u.row("would", w: .Fill, gap: 8.0) { mut u =>
+        u.col("eye", pad: nz.ui.kit.Edges { top: 1.0 }) { mut u => u.icon(nz.ui.icons.EYE, size: 14.0, ink: nz.ui.kit.MUTED) }
+        u.col("words", w: .Fill) { mut u =>
+            let w = u.room()
+            u.two_inks(said, tail, 2, if w > 0.0 { w } else { 290.0 }, nz.ui.kit.Type { size: 12.0, line: 15.0, ink: nz.ui.kit.FG.fade(0.85) }, nz.ui.kit.MUTED)
+            u.tip("$said$tail")
+        }
+    }
+}
+
+fn buttons(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.mcp.plugins.Plugin, all: Vec<nz.mcp.plugins.Action>, running: bool, o: Outcome) {
+    let pressed: Option<str> = if running { e.screens.plugins.pressed.clone() } else { .None }
+    let first: view nz.mcp.plugins.Action = all[0]
+    let label = if pressed == .Some(first.id.clone()) { "Running…" } else { first.label.clone() }
+    u.button("action-${first.id}", label, me(.Press { id: p.id.clone(), action: first.id.clone() }), look: .Primary, pill: true, w: .Fill, off: off(e, p), tip: "${first.label} (${nz.ui.keys.system_key("Ctrl+Enter")})")
+    if all.len() < 2 { return }
+    let why: Option<str> = if running { .Some("Running…") } else if o.cannot_run { o.blocked.clone() } else { .None }
+    let words: Vec<str> = [if pressed == .Some(a.id.clone()) { "Running…" } else { a.label.clone() } for a in all]
+    more(mut u, p.id, all, words, why)
+}
+
+fn more(mut u: nz.ui.kit.Ui<nz.ui.Msg>, id: str, all: Vec<nz.mcp.plugins.Action>, words: Vec<str>, why: Option<str>) {
+    u.col("more-actions", w: .Fill, gap: 8.0) { mut u =>
+        let w = u.room()
+        let wide = if w > 0.0 { (w - 8.0) / 2.0 } else { 150.0 }
+        for r in 0..all.len() / 2 { u.row("line-$r", gap: 8.0) { mut u => for i in r * 2 + 1..std.num.min<u64>(all.len(), r * 2 + 3) { one(mut u, id, all[i], words[i], wide, why) } } }
+    }
+}
+
+fn one(mut u: nz.ui.kit.Ui<nz.ui.Msg>, id: str, a: nz.mcp.plugins.Action, words: str, w: f32, why: Option<str>) {
+    u.button("action-${a.id}", words, me(.Press { id: id.clone(), action: a.id.clone() }), pill: true, w: .Px(w), side: .Some(12.0), off: why.clone(), tip: a.label.clone())
+}
+
+fn allow(mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.mcp.plugins.Plugin, action: str, all: Vec<nz.mcp.plugins.Action>) {
+    let label = all[0].label.clone()
+    for a in all { if a.id == action { label = a.label.clone() } }
+    let low = "${std.text.lower(label[0..1])}${label[1..label.len()]}"
+    ask_first(mut u, "${nz.ui.plugins.name_of(p)} gets full access to your computer: it can read, change and delete your files, use the internet and run other apps. Allow it only if you trust it. Nuzky asks again if it changes.", "Allow and $low", me(.CancelAllow), me(.Allow { id: p.id.clone(), action: action.clone() }))
+}
+
+/// The key of Cancel in `ask_first`, which gets the keyboard when the question comes, so Enter keeps it from happening.
+const CANCEL: str = "ask-cancel"
+
+/// A question before something happens.
+fn ask_first(mut u: nz.ui.kit.Ui<nz.ui.Msg>, text: str, go: str, move cancel: nz.ui.Msg, move act: nz.ui.Msg) {
+    u.col("ask-first", w: .Fill, gap: 10.0) { mut u =>
+        u.label(text, size: 12.0, line: 15.0, fit: .Wrap)
+        u.row("ways", w: .Fill, gap: 8.0) { mut u =>
+            let room = if u.room() > 0.0 { u.room() - 8.0 } else { 292.0 }
+            let need = u.width_of(go, nz.ui.kit.Type { weight: .Semibold }) + 24.5
+            let least = u.width_of("Cancel", nz.ui.kit.Type { weight: .Medium }) + 28.0
+            let right = std.num.max<f32>(room / 2.0, std.num.min<f32>(need, room - least))
+            u.button(CANCEL, "Cancel", cancel.clone(), pill: true, w: .Px(room - right))
+            u.button("ask-go", go, act.clone(), look: .Primary, pill: true, side: .Some(12.0), w: .Px(right))
+        }
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Rested { serial } => {
+            if serial != e.screens.inspector_plugin.serial { return }
+            let .Some(p) = shown(e) else { return }
+            let key = key_of(e, p)
+            nz.ui.plugins.preview(mut e, p.id, key)
+        }
+        .Press { id, action } => {
+            let .Some(p) = nz.ui.plugins.find(e, id) else { return }
+            if nz.ui.plugins.full_access(p) && !p.allowed { e.screens.inspector_plugin.allowing = .Some(action); e.cmds.focus(CANCEL); return }
+            e.cmds.send(nz.ui.plugins.me(.Press { id, action: .Some(action) }))
+        }
+        .CancelAllow => cancel(mut e)
+        .Allow { id, action } => {
+            e.screens.inspector_plugin.allowing = .None
+            e.cmds.focus_next("action-${action.clone()}")
+            let .Some(p) = nz.ui.plugins.find(e, id) else { return }
+            if p.access_key is .Some(key) { e.ask_app(.AllowPluginAccess { id: id.clone(), key: key.clone() }, me(.Allow { id, action })) }
+        }
+        .Pick { id, input, label, now } => nz.ui.color_picker.open(mut e, "input-$input", label, now, me(.Pick { id: id.clone(), input: input.clone(), label: label.clone(), now: now.clone() }))
+    }
+}
+
+fn cancel(mut e: nz.ui.Editor) {
+    let .Some(action) = std.mem.take(mut e.screens.inspector_plugin.allowing) else { return }
+    e.cmds.focus_next("action-$action")
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Allow { id, action } = move about else { return }
+    if answer is .Failed { message } { e.cmds.toast(nz.ui.plain.text(message), nz.ui.kit.ToastSpec<nz.ui.Msg> { kind: .Warning }); return }
+    nz.ui.plugins.load_then(mut e, nz.ui.plugins.me(.Press { id, action: .Some(action) }))
+}
+
+pub fn colored(mut e: nz.ui.Editor, about: Msg, hex: str) { if about is .Pick { id, input, .. } { nz.ui.plugins.set_value(mut e, id, input, nz.mcp.json.text(hex)) } }
+
+pub fn escape(mut e: nz.ui.Editor) -> bool { if e.screens.inspector_plugin.allowing is .Some(_) { cancel(mut e); true } else { false } }

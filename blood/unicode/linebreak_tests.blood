@@ -1,0 +1,40 @@
+namespace nz.unicode.linebreak
+
+priv fn places(mut got: nz.unicode.answers.Fnv1a, text: str) {
+    for (at, kind) in linebreaks(text) {
+        got.number(at)
+        got.byte(if kind == .Mandatory { 1 } else { 0 })
+    }
+}
+
+@timeout(ms: 300000) test "every character breaks as in Rust" {
+    let differs = nz.unicode.answers.same_for_every_character(nz.unicode.answers.BREAK_CLASSES) { mut got, c =>
+        got.byte(break_property(c))
+        let one = std.text.from_scalar(c)
+        places(mut got, "a${one}b 1${one}2")
+    }
+    assert differs == .None
+}
+
+test "made up texts break as in Rust" {
+    let differs = nz.unicode.answers.same_for_made_up_texts(nz.unicode.answers.BROKEN_TEXTS, 200) { mut got, mut random =>
+        places(mut got, random.text(nz.unicode.answers.BROKEN, 24))
+    }
+    assert differs == .None
+}
+
+test "it works" {
+    let line_feed: u8 = 2
+    let surrogate: u8 = 5
+    let combining_mark: u8 = 3
+    assert break_property(0xa) == line_feed
+    assert break_property(0xdb80) == surrogate
+    assert break_property(0xe01ef) == combining_mark
+    assert break_property(0x10ffff) == UNKNOWN
+}
+
+test "a text ends with a break unless it is empty" {
+    assert linebreaks("a b \nc") == [(2, .Allowed), (5, .Mandatory), (6, .Mandatory)]
+    assert linebreaks("Hello world!") == [(6, .Allowed), (12, .Mandatory)]
+    assert linebreaks("").is_empty()
+}

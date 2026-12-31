@@ -1,0 +1,21 @@
+namespace nz.engine.audio
+
+@inline(always)
+priv fn ramp(n: i64, d: i64) -> f32 { if d > 0 { std.f32.clamp(n.to_f32() / d.to_f32(), 0.0, 1.0) } else { 1.0 } }
+
+/// The level of the fades of a clip from `start` to `end` at `i`.
+@inline
+fn fade_gain(i: i64, start: i64, end: i64, fade_in: i64, fade_out: i64) -> f32 { ramp(i - start, fade_in) * ramp(end - 1 - i, fade_out) }
+
+/// The level at the edges of a sound from `start` to `end`. `edges` are the de-click ramp lengths at the start and the end; 0
+/// leaves that edge open. `incoming` and `outgoing` are where it crossfades with its neighbours.
+fn gain_at(i: i64, start: i64, end: i64, edges: (i64, i64), incoming: Option<(i64, i64)>, outgoing: Option<(i64, i64)>) -> f32 {
+    if i < start || i >= end { return 0.0 }
+    let gain = std.f32.min(ramp(i - start, edges.0), ramp(end - 1 - i, edges.1))
+    if incoming is .Some(w) { gain *= std.f64.sin(across(i, w) * std.f64.HALF_PI).to_f32() }
+    if outgoing is .Some(w) { gain *= std.f64.cos(across(i, w) * std.f64.HALF_PI).to_f32() }
+    gain
+}
+
+/// How far `i` is through a window, 0 to 1.
+priv fn across(i: i64, w: (i64, i64)) -> f64 { std.f64.clamp((i - w.0).to_f64() / std.num.max(w.1 - w.0, 1).to_f64(), 0.0, 1.0) }

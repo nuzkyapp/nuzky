@@ -1,0 +1,62 @@
+/// The sound library as the editor uses it: the one-clip project a sound plays from before it is added, the edits that add it,
+/// and the Freesound and YouTube settings. Searching and downloading are in `nz.mcp.sounds`, shared with agents.
+namespace nz.app.sounds
+
+/// The asset id of the sound a preview plays.
+priv const PREVIEW: str = "sound-preview"
+
+/// A project of only the sound in the file `path`, to play it apart from the open project, once its sound is decoded into the
+/// cache; and how long it is.
+pub fn preview_project(path: str, cache: str, stop: std.sync.Shared<std.sync.Atomic<bool>>) -> (nz.model.Project, i64)
+    needs { nz.engine.media.Probing, nz.engine.audio.Caching, nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let asset = nz.engine.media.probe(path, PREVIEW) catch { e => fail e.to_model() }
+    if !(asset.kind is .Audio) { fail nz.model.Error.new("SOUND_UNAVAILABLE: this file is not a sound") }
+    try {
+        let _ = nz.engine.audio.ensure_pcm(cache, asset, { _ => nz.app.jobs.check_cancelled(stop)? })?
+    } catch {
+        nz.engine.Error { message, causes, .. } => fail nz.model.Error { message, causes }
+        nz.model.Error { message, causes } => fail nz.model.Error { message, causes }
+    }
+    let duration_us = asset.duration_us
+    (nz.app.source_preview.project(asset)?, duration_us)
+}
+
+/// The asset of the project that already is the library's sound `id`, which adding it again places another clip of.
+pub fn existing(project: nz.model.Project, id: str) -> Option<str> needs { std.sys.Fs, nz.sys.Vars, nz.sys.Machine } {
+    if nz.mcp.sounds.existing(project.assets, id) is .Some(asset) { .Some(asset.id.clone()) } else { .None }
+}
+
+/// The edits that add a sound at `start_us` on a sound track as one undo step: a clip of the project's `existing` asset, or of
+/// the `downloaded` one, which joins the project with it.
+pub fn add_edits(existing: Option<str>, move downloaded: Option<nz.model.Asset>, start_us: i64) -> Vec<nz.model.edit.EditCmd> {
+    let asset_id = existing.clone() ?? ""
+    let cmds: Vec<nz.model.edit.EditCmd> = []
+    if move downloaded is .Some(asset) {
+        if existing is .None { asset_id = asset.id.clone() }
+        cmds.push(.AddAssets { assets: [asset] })
+    }
+    cmds.push(.AddClip { asset_id, start_us: .Some(std.num.max(start_us, 0)), track_id: .None })
+    cmds
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show) pub struct SoundSettings { pub freesound: bool, pub has_key: bool, pub youtube_rights: bool }
+
+pub fn settings() -> SoundSettings needs { nz.mcp.sounds.Settling } {
+    let settings = nz.mcp.sounds.settings()
+    SoundSettings { freesound: settings.freesound, has_key: !settings.freesound_key.is_empty(), youtube_rights: settings.youtube_rights }
+}
+
+/// `key` replaces the stored Freesound key; none keeps it, empty removes it. The key never comes back.
+pub fn set_settings(freesound: bool, key: Option<str>) -> SoundSettings needs { nz.mcp.sounds.Settling } fails { nz.model.Error } {
+    let changed = nz.mcp.sounds.settings()
+    changed.freesound = freesound
+    if key is .Some(key) { changed.freesound_key = key.clone() }
+    nz.mcp.sounds.save_settings(changed)?
+    settings()
+}
+
+/// The user read the notice that the rights to music from YouTube links are theirs to check.
+pub fn confirm_youtube_rights() -> SoundSettings needs { nz.mcp.sounds.Settling } fails { nz.model.Error } {
+    nz.mcp.sounds.confirm_youtube_rights()?
+    settings()
+}

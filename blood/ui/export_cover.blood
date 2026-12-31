@@ -1,0 +1,153 @@
+/// The Cover side of the Export dialog: the file, the format and the file type, then a job that writes the image. Once it
+/// starts the dialog closes, and the capsule in the top bar follows it.
+namespace nz.ui.export_cover
+
+pub struct State {
+    format: nz.model.ThumbnailFormat = .Cover9x16
+    is_png: bool = true
+    error: Option<str> = .None
+    starting: bool = false
+}
+
+pub enum Msg {
+    Format { to: nz.model.ThumbnailFormat }
+    Kind { png: bool }
+    Start
+    Started { path: str, image: Option<str> }
+    /// Opens the cover editor on the format.
+    Make
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.ExportCover(m)) }
+
+priv const KIND_KEY: str = "nuzky.coverExport"
+priv const WAIT: str = "A cover is exporting. Wait for it, or cancel it from Exporting in the top bar."
+
+/// PNG for the cover; JPEG for YouTube, which takes thumbnails up to 2 MB. Remembered per format.
+priv fn kept_png(s: nz.ui.stored.Stored, f: nz.model.ThumbnailFormat) -> bool {
+    if s.json(KIND_KEY) is .Some(v) { if v.text(nz.ui.export_options.name_of(f)) is .Some(t) { if t == "png" { return true }; if t == "jpg" { return false } } }
+    f is .Cover9x16
+}
+
+priv fn keep_png(mut s: nz.ui.stored.Stored, f: nz.model.ThumbnailFormat, png: bool) {
+    let out: Vec<str> = []
+    let all: [nz.model.ThumbnailFormat; 2] = [.Cover9x16, .Youtube16x9]
+    for x in all {
+        let had = if s.json(KIND_KEY) is .Some(v) { v.text(nz.ui.export_options.name_of(x)) is .Some(_) } else { false }
+        if x == f || had { out.push("\"${nz.ui.export_options.name_of(x)}\":\"${if (if x == f { png } else { kept_png(s, x) }) { "png" } else { "jpg" }}\"") }
+    }
+    s.set(KIND_KEY, "{${std.text.join(out, ",")}}")
+}
+
+priv fn cover(e: nz.ui.Editor) -> Option<nz.model.Thumbnail> { if e.project() is .Some(p) { for t in p.thumbnails { if t.format == e.screens.export_cover.format { return .Some(t.clone()) } } }; .None }
+
+pub fn has_cover(e: nz.ui.Editor) -> bool { cover(e) is .Some(_) }
+
+/// Whether the cover export the dialog started failed and is of this project and timeline, so Retry writes the same.
+priv fn failed_here(e: nz.ui.Editor) -> Option<(str, str)> {
+    let id = e.screens.cover.export_job.clone()?
+    let why: str = if e.job(id) is .Some(j) && j.status == "failed" { (j.message ?? "").clone() } else { return .None }
+    for (job, x) in e.exports.started { if job == id { if x.origin is .Some(o) { if e.opened_else(o) is .None { return .Some((x.path.clone(), why)) } } } }
+    .None
+}
+
+/// The side opened: on the cover the editor shows, or of the export that failed, else on the one the project has.
+pub fn opened(mut e: nz.ui.Editor) {
+    let youtube = false
+    if e.project() is .Some(p) { youtube = p.thumbnails.any({ t => t.format is .Youtube16x9 }) && !p.thumbnails.any({ t => t.format is .Cover9x16 }) }
+    let format: nz.model.ThumbnailFormat = if failed_here(e) is .Some(_) && e.screens.cover.export_format is .Some(f) { f } else if nz.ui.cover.open(e) { e.screens.cover.format } else if youtube { .Youtube16x9 } else { .Cover9x16 }
+    e.screens.export_cover = State { format, is_png: kept_png(e.stored, format) }
+}
+
+priv fn file_name(e: nz.ui.Editor) -> str { "${nz.ui.export_folder.safe_name(if e.project() is .Some(p) { p.name.clone() } else { "" }, "Nuzky")} ${if e.screens.export_cover.format is .Cover9x16 { "cover" } else { "YouTube thumbnail" }}" }
+
+/// Keeps the form's file in step with the format, the type and the project.
+pub fn follow(mut e: nz.ui.Editor) {
+    let restore: Option<str> = if failed_here(e) is .Some((path, _)) { .Some(path.clone()) } else { .None }
+    nz.ui.export_file.hold(mut e, nz.ui.export_options.name_of(e.screens.export_cover.format), file_name(e), if e.screens.export_cover.is_png { "png" } else { "jpg" }, restore, false)
+}
+
+priv fn forget(mut e: nz.ui.Editor) { e.screens.export_cover.error = .None; if failed_here(e) is .Some(_) { e.screens.cover.export_job = .None } }
+
+fn blocked(e: nz.ui.Editor) -> Option<str> { for j in e.running_exports() { if j.id.starts_with("cover-export:") { return .Some(WAIT) } }; nz.ui.export_file.blocked(e) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Format { to } => { forget(mut e); e.screens.export_cover.format = to; e.screens.export_cover.is_png = kept_png(e.stored, to) }
+        .Kind { png } => { forget(mut e); e.screens.export_cover.is_png = png; keep_png(mut e.stored, e.screens.export_cover.format, png) }
+        .Start => {
+            if blocked(e) is .Some(_) || e.screens.export_cover.starting { return }
+            let .Some(path) = nz.ui.export_file.path(e) else { return }
+            e.screens.export_cover.error = .None
+            e.screens.export_cover.starting = true
+            e.ask_app(.StartCoverExport { format: e.screens.export_cover.format, path: path.clone(), replace_existing: nz.ui.export_file.replaces(e), expected_epoch: e.epoch() }, me(.Started { path, image: nz.ui.export_picture.name_of(e, .None) }))
+        }
+        .Make => {
+            let to = e.screens.export_cover.format
+            nz.ui.exporting.close(mut e)
+            e.deliver(.Cover)
+            if nz.ui.cover.open(e) { nz.ui.cover.update(mut e, .Format { to }) }
+        }
+        _ => ()
+    }
+    if e.exports.open { follow(mut e) }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Started { path, image } = move about else { return }
+    e.screens.export_cover.starting = false
+    match move answer {
+        .StartCoverExport(id) => {
+            e.screens.cover.export_job = .Some(id.clone())
+            e.screens.cover.export_format = .Some(e.screens.export_cover.format)
+            let (w, h) = size(e.screens.export_cover.format)
+            let folder = nz.ui.export_folder.folder_of(path)
+            e.exports.started.retain { s => s.0 != id }
+            e.exports.started.push((id.clone(), nz.ui.Export { project_path: if e.snap is .Some(s) { .Some(s.path.clone()) } else { .None }, path: path.clone(), name: nz.ui.export_folder.file_name(path), folder: folder.clone(), image, origin: .Some(e.origin()), w, h, started_ms: e.now_ms }))
+            if e.ended(id) is .Some(j) && j.status == "failed" { follow(mut e); return }
+            nz.ui.export_folder.remember(mut e, folder)
+            nz.ui.exporting.close(mut e)
+        }
+        .Failed { message } => { if message.starts_with("DESTINATION_EXISTS") { nz.ui.export_file.recheck(mut e, path) } else { e.screens.export_cover.error = .Some(message) } }
+        _ => ()
+    }
+}
+
+priv fn size(f: nz.model.ThumbnailFormat) -> (u32, u32) { let c = nz.ui.cover_parts.format_of(f); (c.width, c.height) }
+
+/// What the line under the project's name says.
+pub fn facts(e: nz.ui.Editor) -> Vec<str> {
+    let (w, h) = size(e.screens.export_cover.format)
+    let out: Vec<str> = [if e.screens.export_cover.is_png { "PNG" } else { "JPEG under 2 MB" }, "$w × $h"]
+    if cover(e) is .Some(t) { out.push("Frame ${nz.ui.time.format_time(t.time_us)}") }
+    out
+}
+
+pub fn body(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.export_cover
+    let made = cover(e) is .Some(_)
+    u.col("cover-form", w: .Fill) { mut u =>
+        if made { nz.ui.export_file.rows(e, mut u, me(.Start), true) }
+        nz.ui.export_file.row(mut u, "cover-format", "Format", if made { nz.ui.export_file.GAP } else { 0.0 }) { mut u =>
+            let all: Vec<nz.ui.kit.Opt> = []
+            let formats: [nz.model.ThumbnailFormat; 2] = [.Cover9x16, .Youtube16x9]
+            for f in formats { let (w, h) = size(f); all.push(nz.ui.kit.Opt { tip: "$w × $h", ..nz.ui.kit.opt(nz.ui.export_options.name_of(f), nz.ui.cover_parts.format_of(f).label) }) }
+            u.segments("cover-export-format", "Cover format", nz.ui.export_options.name_of(s.format), all) { id => me(.Format { to: if id == "cover_9x16" { .Cover9x16 } else { .Youtube16x9 } }) }
+        }
+        nz.ui.export_file.row(mut u, "cover-kind", "File", nz.ui.export_file.GAP) { mut u =>
+            u.segments("cover-export-kind", "File type", if s.is_png { "png" } else { "jpg" }, [nz.ui.kit.opt("png", "PNG"), nz.ui.kit.Opt { tip: "Under 2 MB, as YouTube needs", ..nz.ui.kit.opt("jpg", "JPEG") }]) { id => me(.Kind { png: id == "png" }) }
+        }
+    }
+    if !made { u.notice("no-cover", "There is no ${nz.ui.cover_parts.format_of(s.format).noun} yet. Make it in the cover editor first.") { mut _u => () } }
+    let why: Option<str> = if s.error is .Some(w) { .Some(w.clone()) } else if failed_here(e) is .Some((_, w)) { .Some(w.clone()) } else { .None }
+    if why is .Some(text) { nz.ui.exporting.failure(mut u, "Export failed: ${nz.ui.plain.text(text)}", "", false) }
+}
+
+pub fn foot(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.export_cover
+    u.button("export-cancel", "Cancel", nz.ui.exporting.me(.Close), pill: true, h: 34.0, side: .Some(16.0))
+    if cover(e) is .Some(_) {
+        let again = s.error is .Some(_) || failed_here(e) is .Some(_)
+        u.button("export-start", if again { "Retry" } else { "Export" }, me(.Start), look: .Primary, pill: true, h: 34.0, side: .Some(18.0), gap: 7.0, icon: .Some(nz.ui.icons.ARROW_UP_FROM_LINE), icon_size: 16.0, off: blocked(e))
+    } else { u.button("cover-make", "Make the ${if s.format is .Cover9x16 { "cover" } else { "thumbnail" }}", me(.Make), look: .Primary, pill: true, h: 34.0, side: .Some(18.0)) }
+}

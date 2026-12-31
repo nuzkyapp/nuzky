@@ -1,0 +1,288 @@
+/// Sets what a learned rule tells the agent to do apart from what it was learned from. Learning measures a rule and writes
+/// both in one text; `split` turns that text, also one an older Nuzky wrote into EDIT.md, into the instruction that stands
+/// among the rules and the evidence that goes to the end of the file.
+namespace nz.analysis.style
+
+/// The words `text` shows, without characters that draw nothing: a word merged into its neighbour is kept as a zero-width
+/// space.
+pub fn visible(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        let hidden = c >= 0x200b && c <= 0x200f || c == 0x2060 || c == 0xfeff || c == 0xad
+        if !hidden { out.push_scalar(c) }
+    }
+    "${nz.unicode.trim(out)}"
+}
+
+namespace nz.analysis.style.form
+
+/// A learned rule in the form EDIT.md keeps it in.
+@derive(Eq, Show)
+struct Split {
+    /// What to do, without the heading. None when nothing the rule says holds, so it goes.
+    does: Option<str>
+    /// What it was learned from, without a heading.
+    evidence: str
+    settings: Vec<nz.analysis.style.Setting>
+    /// The choices left, where the split drops some of what was learned.
+    choices: Option<Vec<nz.analysis.style.Choice>> = .None
+}
+
+/// A correction seen fewer times than this may be a slip of one sentence, so it is no rule.
+const MIN_CORRECTIONS: u64 = 2
+
+/// Settings rows that only repeat what the rule says in words: no tool reads them.
+priv const ONLY_SAID: [str; 6] = [
+    "Filler words to cut", "Speech speed", "Cuts per minute", "Base framing", "Zoom in", "Slow zoom moves",
+]
+
+/// Where `what` starts in `text`, from `start` on.
+fn place(text: str, what: str, start: u64) -> Option<u64> { std.text.find_sub_in(text, start, text.len(), what) }
+
+fn between(text: str, start: str, end: str) -> Option<view str> from { text } {
+    let first = place(text, start, 0)? + start.len()
+    let last = place(text, end, first)?
+    .Some(nz.unicode.trim(text[first..last]))
+}
+
+/// The sentence starting with `start`, to its full stop.
+fn sentence(text: str, start: str) -> Option<view str> from { text } {
+    let first = place(text, start, 0)?
+    let end = nz.unicode.trim_end(text).len()
+    let (space, line) = (place(text, ". ", first), place(text, ".\n", first))
+    if space is .Some(at) { end = at + 1 }
+    if line is .Some(at) && !(space is .Some(before) && before < at) { end = at + 1 }
+    .Some(nz.unicode.trim(text[first..end]))
+}
+
+/// The part of `text` under the subheading.
+priv fn under(text: str, heading: str) -> Option<view str> from { text } {
+    let first = place(text, heading, 0)? + heading.len()
+    .Some(text[first..place(text, "\n### ", first) ?? text.len()])
+}
+
+priv fn setting(settings: [nz.analysis.style.Setting], name: str) -> Option<view str> from { settings } {
+    for i in 0..settings.len { if settings[i].name == name { return .Some(settings[i].value) } }
+    .None
+}
+
+/// The cells of a row of a table, without the bars around it.
+fn cells(line: str) -> Vec<str> {
+    let inside = nz.engine.owned(nz.unicode.trim_matches(nz.unicode.trim(line), { c => c == '|' }))
+    let out: Vec<str> = []
+    for cell in std.text.split_views(inside, "|") { out.push(nz.engine.owned(nz.unicode.trim(cell))) }
+    out
+}
+
+/// The rows of the first table with three columns.
+priv fn table(body: str) -> Vec<Vec<str>> {
+    let out: Vec<Vec<str>> = []
+    let rows: u64 = 0
+    for line in std.text.lines_views(body) {
+        if !line.starts_with("|") { continue }
+        rows += 1
+        if rows <= 2 { continue }
+        let cells = cells(line)
+        if cells.len() == 3 { out.push(cells) }
+    }
+    out
+}
+
+/// A choice for each corrected word, so a change shows only the words it adds or drops. A row starts with the word as
+/// heard and the one it should read.
+fn spelled(rows: [Vec<str>]) -> Vec<nz.analysis.style.Choice> {
+    let choices: Vec<nz.analysis.style.Choice> = []
+    for row in rows { choices.push(nz.analysis.style.Choice.text("\"${row[0]}\"", "\"${row[1]}\"")) }
+    choices.sort_by { a, b => if a.name != b.name { a.name.cmp(b.name) } else { a.value.cmp(b.value) } }
+    choices
+}
+
+priv fn gone(body: str) -> Split { Split { does: .None, evidence: body.clone(), settings: [] } }
+
+/// Splits `body`, the text learning writes for the rule `title` without its heading. None for a text it did not write,
+/// such as one split before or one the creator changed, which stays as it is.
+fn split(title: str, body: str, settings: [nz.analysis.style.Setting]) -> Option<Split> {
+    let said = "${nz.unicode.trim(body)}"
+    let rows: Vec<nz.analysis.style.Setting> = []
+    for s in settings { if !std.slice.any(ONLY_SAID, { name => name == s.name }) { rows.push(s.clone()) } }
+    match title {
+        "Pace" => if said.contains("Sentences the cut kept whole got faster like this") && !said.contains(KEPT_WHOLE) {
+            return .Some(gone(said))
+        }
+        "Captions" => return captions(said, rows)
+        "Zoom" => return zoom(said, settings, rows)
+        "Spelling" => return spelling(said, rows)
+        _ => {}
+    }
+    let does = instruction(title, said)?
+    .Some(Split { does: .Some(does), evidence: said, settings: rows })
+}
+
+priv const KEPT_WHOLE: str = "sentences the cut kept whole"
+
+/// What to do after a rule whose evidence stays as learning wrote it.
+priv fn instruction(title: str, body: str) -> Option<str> {
+    let (known, does) = match title {
+        "Sentences said once" => (
+            "sentences said only once, the creator kept", "When unsure whether to cut a sentence said only once, keep it.",
+        ),
+        "Restarted sentences" => ("The creator kept the latest attempt", ""),
+        "Repeats of something already kept" => (
+            "Here the earlier take was kept", "Cut something said again after a take of it was already kept.",
+        ),
+        "Dropped passages" => (
+            "said only once and still cut",
+            "Leave out side remarks and points the video does not need: weigh every sentence against the point of the video.",
+        ),
+        "Slips and stray words" => (
+            "that are not part of the sentence:",
+            "Cut one to three stray words between kept speech that are not part of the sentence.",
+        ),
+        "Filler sounds" => ("Sounds without meaning:", "Cut sounds without meaning."),
+        "Talk before the start" => ("Anything before the first kept sentence:", "Start at the first real sentence."),
+        "Talk after the end" => ("Anything after the last kept sentence:", "End on the last point made."),
+        "Closing calls to action" => ("near the end: the creator", ""),
+        "Filler words" => ("| Word | Heard | Cut |", ""),
+        "Pauses" => ("The recording had", ""),
+        "Pace" => (KEPT_WHOLE, ""),
+        "Cuts" => ("per minute of finished video. Pieces of the recording last", ""),
+        _ => return .None,
+    }
+    if !body.contains(known) { return .None }
+    if !does.is_empty() { return .Some("$does") }
+    match title {
+        "Restarted sentences" => {
+            let longer = if body.contains("even when an earlier attempt is longer") {
+                ", even when an earlier one is longer or more complete"
+            } else {
+                ""
+            }
+            .Some("When a sentence is said again, cut every earlier attempt, also half sentences that trail off, and keep the latest$longer.")
+        }
+        "Closing calls to action" => .Some(if body.contains("Keep them unless") {
+            "Keep a closing call to comment, follow or share unless the user asks to cut it."
+        } else if body.contains("no clear preference") {
+            "The creator has no clear preference: cut a closing call to comment, follow or share unless the user asks for one."
+        } else {
+            "Cut a closing call to comment, follow or share unless the user asks for one."
+        })
+        "Filler words" => filler_words(body)
+        "Pauses" => {
+            let longest = between(body, "Shorten every pause longer than ", " to that length")?
+            .Some("Shorten pauses longer than about $longest. Nuzky does it by the length in Settings when shorten_pauses_us is left out, and leaves a little more after a sentence than inside one.")
+        }
+        "Pace" => {
+            let speed = sentence(body, "Play kept speech at")?
+            .Some("$speed")
+        }
+        _ => {
+            let rate = between(body, " cuts, ", " per minute")?
+            .Some("About $rate cuts per minute come out of the rules here. It is no goal: never cut only to reach it.")
+        }
+    }
+}
+
+priv fn number(text: str) -> Option<f64> { try std.num.parse_f64(text) }
+
+priv fn filler_words(body: str) -> Option<str> {
+    let (cut, keep) = (std.Vec.new<str>(), std.Vec.new<str>())
+    for row in table(body) {
+        let share = number(between(row[2], "(", "%")?)?
+        if share > 50.0 { cut.push(row[0].clone()) } else { keep.push(row[0].clone()) }
+    }
+    let said: Vec<str> = []
+    if !cut.is_empty() { said.push("Cut these filler words: ${std.text.join(cut, ", ")}.") }
+    if !keep.is_empty() { said.push("Keep these filler words: ${std.text.join(keep, ", ")}.") }
+    .Some(std.text.join(said, " "))
+}
+
+priv fn captions(body: str, move rows: Vec<nz.analysis.style.Setting>) -> Option<Split> {
+    if !body.contains(" captions, ") || !body.contains("One word: ") { return .None }
+    let place = between(body, "They sit with their middle at ", ". ")?
+    if between(place, "(transform y ", ")") is .Some(y) && number(y) is .Some(at) {
+        let inside = at.to_f32() >= -0.45 && at.to_f32() <= 0.45
+        if inside && setting(rows, "build_captions y") is .None {
+            rows.push(nz.analysis.style.Setting.new("build_captions y", y))
+        }
+    }
+    let look = if sentence(body, "They are drawn in ") is .Some(said) { " $said" } else { "" }
+    let does = "Nuzky takes how many words a caption has, its look and its place from Settings when you leave them out. Captions sit with their middle at $place.$look"
+    .Some(Split { does: .Some(does), evidence: body.clone(), settings: rows })
+}
+
+priv fn zoom(
+    body: str, settings: [nz.analysis.style.Setting], move rows: Vec<nz.analysis.style.Setting>,
+) -> Option<Split> {
+    if !body.contains("transform: scale 1 fits the recording") { return .None }
+    let does = "Scale 1 fits the recording, x and y move it by fractions of the frame."
+    let base = between(body, "Every clip of the recording is framed at ", " unless zoomed.")
+    if base is .Some(framing) { does.push(" Frame every clip of the recording at $framing unless zoomed.") }
+    if body.contains("Zoom even when the user does not ask for it.") { does.push(" Zoom even when the user does not ask for it.") }
+    let moves: Vec<str> = []
+    if under(body, "### Zoom ins") is .Some(ins) {
+        let to = between(ins, "to a median scale of ", ",")?
+        let back = ""
+        if between(ins, "A zoom in lasts a median of ", " before") is .Some(hold) && hold != "0.0 s" {
+            back = ", and back out after about $hold"
+        }
+        let rate: Option<view str> = if setting(settings, "Zoom in") is .Some(row) { between(row, ", ", " per minute") } else { .None }
+        let often = if rate is .Some(times) { ", about $times times a minute" } else { "" }
+        moves.push("- Zoom in at a cut to scale $to$often$back. Split the clip where the sentence starts and set its scale.")
+        if punch(base, to) is .Some(times) && rate is .Some(often) && setting(rows, "Punch in") is .None {
+            rows.push(nz.analysis.style.Setting.new("Punch in", "${nz.analysis.style.fixed(times, 2)}x, $often per minute"))
+        }
+    }
+    if under(body, "### Slow moves") is .Some(slow) {
+        let length = between(slow, "lasting a median of ", ". ")?
+        let often = ""
+        if setting(settings, "Slow zoom moves") is .Some(row) && row.ends_with(" per minute") {
+            often = " about ${row[0..row.len() - 11]} times a minute"
+        }
+        moves.push("- Zoom slowly$often, over about $length, with keyframes on the scale at the start and the end of the move.")
+    }
+    if !moves.is_empty() {
+        does.push("\n\n")
+        does.push(std.text.join(moves, "\n"))
+    }
+    let evidence = body.clone()
+    for heading in ["Zoom ins", "Zoom outs", "Slow moves"] { evidence = evidence.replace("### $heading\n", "$heading:\n") }
+    .Some(Split { does: .Some(does), evidence: "${nz.unicode.trim(evidence)}", settings: rows })
+}
+
+/// How much larger than the framing `base` the scale `to` is, when that is a zoom.
+priv fn punch(base: Option<view str>, to: str) -> Option<f64> {
+    let scale = number(between(base?, "scale ", ",")?)?
+    let times = number(to)? / scale
+    if times >= 1.03 { .Some(times) } else { .None }
+}
+
+priv fn is_ending(c: u32) -> bool { c is '.' | ',' | '!' | '?' | ';' | ':' | '…' }
+
+/// A word as recognised, without the punctuation after it, which goes with the sentence.
+fn bare(word: str) -> str { "${nz.unicode.trim_end_matches(nz.unicode.trim(word), is_ending)}" }
+
+priv fn spelling(body: str, move settings: Vec<nz.analysis.style.Setting>) -> Option<Split> {
+    if !body.contains("as the creator corrected them") { return .None }
+    let all = table(body)
+    let kept: Vec<Vec<str>> = []
+    for row in all {
+        let times: Option<u64> = try std.text.parse_u64(row[2])
+        let misheard = !nz.analysis.style.visible(row[1]).is_empty() &&
+            nz.unicode.to_lowercase(row[1]) != nz.unicode.to_lowercase(row[0])
+        let same: u64 = 0
+        for other in all { if other[0] == row[0] { same += 1 } }
+        if (times ?? 0) >= MIN_CORRECTIONS && misheard && same == 1 { kept.push(row.clone()) }
+    }
+    if kept.is_empty() { return .Some(Split { choices: .Some([]), ..gone(body) }) }
+    let examples: Vec<str> = []
+    for line in std.text.lines_views(body) {
+        let .Some(said) = between(line, "\"", "\" corrected to") else { continue }
+        let heard = nz.unicode.to_lowercase(nz.unicode.trim_end_matches(said, is_ending))
+        if kept.find_index({ row => row[0] == heard }) is .Some(_) { examples.push("$line") }
+    }
+    let evidence = "Corrected at least $MIN_CORRECTIONS times, always the same way. Times in the examples are in the finished cut.\n\n${std.text.join(examples, "\n")}"
+    let rows: Vec<str> = []
+    for row in kept { rows.push("| ${row[0]} | ${row[1]} | ${row[2]} |") }
+    let does = "Speech recognition mishears these words. Correct one with correct_words where the sentence means it, and leave it where it makes sense as heard.\n\n| Recognised | Should read | Times |\n|---|---|---|\n${std.text.join(rows, "\n")}"
+    .Some(Split { does: .Some(does), evidence: "${nz.unicode.trim(evidence)}", settings, choices: .Some(spelled(kept)) })
+}

@@ -1,0 +1,61 @@
+/// Settings › Plugins: which plugins run by themselves and when, and which may reach the person's files, the internet and other
+/// apps.
+namespace nz.ui.settings.plugins
+
+/// Why the access was not taken back.
+pub struct State { error: Option<str> = .None }
+
+pub enum Msg { Revoke { id: str } }
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.SettingsPlugins(m)) }
+
+pub fn opened(mut e: nz.ui.Editor) { e.screens.settings_plugins = State {}; nz.ui.plugins.load(mut e) }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    let .Revoke { id } = move m
+    e.screens.settings_plugins.error = .None
+    e.ask_app(.RevokePluginAccess { id: id.clone() }, me(.Revoke { id }))
+}
+
+pub fn answered(mut e: nz.ui.Editor, move _about: Msg, move answer: nz.app.api.Answer) {
+    if move answer is .Failed { message } { e.screens.settings_plugins.error = .Some(nz.ui.plain.text(message)) } else { nz.ui.plugins.load(mut e) }
+}
+
+priv const COLUMN: f32 = 104.0
+
+pub fn pane(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(list) = e.screens.plugins.list else { return }
+    let runs = list.filter({ p => p.runs })
+    let full = list.filter({ p => nz.ui.plugins.full_access(p) })
+    nz.ui.settings.parts.group(e, mut u, "auto", "plugins-auto", "Run automatically", if runs.is_empty() { "" } else { "Each runs on the whole project with the settings it last had." }) { mut u =>
+        if runs.is_empty() { nz.ui.settings.parts.fact(e, mut u, "no-runs", nz.ui.settings.parts.Item { title: "No plugins that run", detail: "Add one in the Plugins tab of the editor's library, or ask your AI to make one.", first: true }) } else {
+            let head = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED }
+            u.row("columns", w: .Fill, pad: nz.ui.kit.Edges { left: 14.0, top: 10.0, bottom: 6.0 }) { mut u =>
+                u.label("Plugin", nz.ui.kit.Type { fit: .Cut, ..head })
+                for title in ["After import", "Before export"] { u.row("", w: .Px(COLUMN), justify: .Center) { mut u => u.label(title, head) } }
+            }
+            for p in runs { auto(e, mut u, p) }
+        }
+    }
+    nz.ui.settings.parts.group(e, mut u, "access", "plugins-access", "Full access", "A plugin with full access can read, change and delete your files, use the internet and run other apps. Nuzky asks before its first run and again after it changes.") { mut u =>
+        if full.is_empty() { nz.ui.settings.parts.fact(e, mut u, "no-access", nz.ui.settings.parts.Item { title: "No plugin asks for full access", first: true }) }
+        for i in 0..full.len() {
+            let i_is = nz.ui.settings.parts.Item { title: nz.ui.plugins.name_of(full[i]), detail: if full[i].allowed { "Allowed. It runs without asking until it changes." } else { "Asks you before its next run" }, first: i == 0, warns: true }
+            if full[i].allowed { nz.ui.settings.parts.item(e, mut u, "access-${full[i].id}", i_is) { mut u => u.button("revoke-${full[i].id}", "Revoke", me(.Revoke { id: full[i].id.clone() }), nz.ui.settings.parts.small()) } } else { nz.ui.settings.parts.fact(e, mut u, "access-${full[i].id}", i_is) }
+        }
+    }
+    if e.screens.settings_plugins.error is .Some(why) { nz.ui.settings.parts.told(mut u, "plugins-problem", nz.ui.icons.ALERT_TRIANGLE, nz.ui.kit.DANGER, why, nz.ui.kit.Type { size: 12.0, fit: .Wrap }) }
+    u.row("folder", w: .Fill, justify: .End) { mut u => u.button("plugins-folder", "Show plugins folder", nz.ui.plugins.me(.ShowFolder { id: .None }), pill: true) }
+}
+
+priv fn auto(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, p: nz.mcp.plugins.Plugin) {
+    let name = nz.ui.plugins.name_of(p)
+    nz.ui.settings.parts.rule(mut u)
+    u.row("auto-${p.id}", w: .Fill, h: .Px(36.0), align: .Center, pad: nz.ui.kit.Edges { left: 14.0 }) { mut u =>
+        u.label(name, weight: .Semibold, fit: .Cut)
+        for (trigger, key, when) in [(nz.ui.plugins.Trigger.Import, "import", "after import"), (.Export, "export", "before export")] {
+            let on = nz.ui.plugins.runs_by_itself(e, p.id, trigger)
+            u.row("at-$key", w: .Px(COLUMN), justify: .Center) { mut u => u.checkbox("auto-$key", "$name: run $when", on, nz.ui.plugins.me(.SetAuto { id: p.id.clone(), trigger, on: !on }), bare: true) }
+        }
+    }
+}

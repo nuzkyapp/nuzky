@@ -1,0 +1,230 @@
+/// What a step not taken yet would do to the timeline: what Undo and Redo show while they are pointed at, and a plugin before
+/// it runs.
+namespace nz.ui.step_peek
+
+/// How a clip changes when the step is taken: it comes back, goes away, moves, gets another length, or something else.
+@derive(Copy, Eq, Show) pub enum Mark { Back, Gone, Moved, Trimmed, Changed }
+
+/// The word on a marked clip, so the mark never rests on colour alone.
+pub fn Mark.word(m: Mark) -> str { match m { .Back => "Back", .Gone => "Removed", .Moved => "Moved", .Trimmed => "Trimmed", .Changed => "Changed" } }
+
+/// `then`: the lanes draw the project the step leaves rather than the one there is. `marks` are for the clips of the drawn
+/// one, `lines` say it in words.
+pub struct Said { pub then: bool, pub marks: Map<str, Mark>, pub lines: Vec<str> }
+
+priv struct Placed { clip: view nz.model.Clip, track: view nz.model.Track }
+
+priv fn placed(p: nz.model.Project) -> Vec<Placed> from { p } {
+    let out: Vec<Placed> = []
+    for ti in 0..p.tracks.len() {
+        let track: view nz.model.Track = p.tracks[ti]
+        for ci in 0..track.clips.len() { let clip: view nz.model.Clip = track.clips[ci]; out.push(Placed { clip, track }) }
+    }
+    out
+}
+
+/// What a graphic is called.
+pub fn graphic_name(scene: nz.serde.Value) -> str {
+    if scene.text("name") is .Some(n) { if nz.unicode.trim(n) != "" { return "$n" } }
+    "Graphic"
+}
+
+/// "an ellipse", "a rounded rectangle".
+pub fn a_shape(kind: nz.model.ShapeKind) -> str {
+    let name = std.text.lower(kind.name())
+    let first = "${name[0..1]}"
+    "${if "aeiou".contains(first) { "an" } else { "a" }} $name"
+}
+
+priv fn cut(text: str, most: u64) -> str {
+    if text.char_count() <= most { return text.clone() }
+    let out = ""
+    let n: u64 = 0
+    for c in text.chars() { if n + 1 >= most { break }; out.push_char(c); n += 1 }
+    "$out…"
+}
+
+priv fn name_of(p: nz.model.Project, c: nz.model.Clip) -> str {
+    match c.content {
+        .Text(t) => "“${cut(t.text, 24)}”"
+        .Adjustment(_) => "an adjustment layer"
+        .Shape(s) => a_shape(s.kind)
+        .Graphic(g) => "the graphic “${graphic_name(g.scene)}”"
+        .Media(m) => if p.asset(m.asset_id) is .Some(a) { a.name.clone() } else { "a clip" }
+    }
+}
+
+/// One clip by name, else how many, as captions when they all are.
+priv fn some(p: nz.model.Project, items: Vec<Placed>) -> str {
+    if items.len() == 1 { return name_of(p, items[0].clip) }
+    let captions = true
+    for i in items { if !i.track.is_captions() { captions = false } }
+    "${items.len()} ${if captions { "captions" } else { "clips" }}"
+}
+
+priv fn percent(v: f64) -> str { "${nz.ui.time.round(v * 100.0)} %" }
+
+priv fn field_name(key: str) -> str {
+    match key {
+        "text" => "Text", "style" => "Style", "volume" => "Volume", "speed" | "keepPitch" | "reverse" | "ramp" => "Speed", "fadeInUs" => "Fade in", "fadeOutUs" => "Fade out", "shape" => "Crop and shape"
+        "background" => "Background", "cutout" => "Cut out object", "sourceInUs" => "Start in the source", "cleanVoice" | "dereverb" | "normalize" | "leveler" => "Voice", "voiceEffect" => "Voice changer"
+        "equalizer" => "Equalizer", "room" => "Echo and rooms", "duckDb" => "Lower under speech", "mono" => "Mono", "log" => "Log", "lut" => "LUT", "flipHorizontal" | "flipVertical" => "Flip"
+        _ => ""
+    }
+}
+
+priv fn as_json(c: nz.model.ClipContent) -> std.json.Value { std.json.decode<std.json.Value>(std.json.encode(c)) catch { std.json.Bad { .. } => std.json.object().finish() } }
+
+priv fn keys_of(v: std.json.Value, mut out: Vec<str>) {
+    let .Object { keys, .. } = v else { return }
+    for i in 0..keys.len() { let k = keys[i].clone(); if !out.contains(k) { out.push(k) } }
+}
+
+priv fn add(mut names: Vec<str>, name: str) { if name != "" && !names.contains(name) { names.push(name.clone()) } }
+
+/// What changes on one clip, as "Opacity 40 % → 100 %" when one value says it, else the names of what changes.
+priv fn change_text(now: nz.model.Clip, then: nz.model.Clip) -> str {
+    let names: Vec<str> = []
+    let value: Option<str> = .None
+    let none: nz.model.Transform = std.Default.default()
+    let (a, b) = (if now.own_transform() is .Some(t) { t.to_owned() } else { none.clone() }, if then.own_transform() is .Some(t) { t.to_owned() } else { none.clone() })
+    if a.opacity != b.opacity { add(mut names, "Opacity"); value = .Some("Opacity ${percent(a.opacity.to_f64())} → ${percent(b.opacity.to_f64())}") }
+    if a.scale != b.scale { add(mut names, "Scale"); value = .Some("Scale ${percent(a.scale.to_f64())} → ${percent(b.scale.to_f64())}") }
+    if a.rotation != b.rotation { add(mut names, "Rotation"); value = .Some("Rotation ${nz.ui.time.round(a.rotation.to_f64())}° → ${nz.ui.time.round(b.rotation.to_f64())}°") }
+    if a.x != b.x || a.y != b.y { add(mut names, "Position"); value = .None }
+    if a.crop != b.crop { add(mut names, "Crop and shape"); value = .None }
+    if a.masks != b.masks { add(mut names, "Mask"); value = .None }
+    let (adjust, to): (Option<nz.model.Adjust>, Option<nz.model.Adjust>) = match (now.content, then.content) {
+        (.Media(m), .Media(n)) => {
+            if m.volume != n.volume { value = .Some("Volume ${percent(m.volume.to_f64())} → ${percent(n.volume.to_f64())}") }
+            (.Some(m.adjust), .Some(n.adjust))
+        }
+        (.Adjustment(m), .Adjustment(n)) => (.Some(m.adjust), .Some(n.adjust))
+        _ => (.None, .None)
+    }
+    if adjust is .Some(was) { if to is .Some(new) {
+        let rows: Vec<(str, i64, i64)> = []
+        for (key, label, _) in nz.ui.presets.ADJUST_ROWS {
+            let (x, y) = (nz.ui.time.round(nz.ui.presets.adjust_of(was, key).to_f64() * 100.0), nz.ui.time.round(nz.ui.presets.adjust_of(new, key).to_f64() * 100.0))
+            if x != y { rows.push((label.clone(), x, y)) }
+        }
+        if rows.len() == 1 {
+            add(mut names, rows[0].0)
+            value = .Some("${rows[0].0} ${rows[0].1} → ${rows[0].2}")
+        } else if rows.len() > 1 {
+            let label = "Adjust"
+            for f in nz.ui.presets.filters() { if f.id != "none" && label == "Adjust" && nz.ui.presets.same_adjust(new, f.adjust) { label = "Filter ${f.label}" } }
+            add(mut names, label)
+        }
+    } }
+    let (x, y) = (as_json(now.content), as_json(then.content))
+    let keys: Vec<str> = []
+    keys_of(x, mut keys)
+    keys_of(y, mut keys)
+    for k in keys {
+        let name = field_name(k)
+        if name == "" { continue }
+        let (p, q) = (if x.get_view(k) is .Some(v) { v.encode() } else { "" }, if y.get_view(k) is .Some(v) { v.encode() } else { "" })
+        if p != q { add(mut names, name) }
+    }
+    if now.keyframes != then.keyframes { add(mut names, "Keyframes") }
+    if now.anim_in != then.anim_in || now.anim_out != then.anim_out || now.anim_loop != then.anim_loop { add(mut names, "Animation") }
+    if now.transition_in != then.transition_in { add(mut names, "Transition") }
+    if now.effects != then.effects { add(mut names, "Effects") }
+    if names.len() == 1 { if value is .Some(v) { return v.clone() } }
+    std.text.join(names, ", ")
+}
+
+priv fn only_moved(a: nz.model.Clip, b: nz.model.Clip) -> bool {
+    let (x, y) = (a.clone(), b.clone())
+    x.start_us = 0
+    y.start_us = 0
+    x == y
+}
+
+priv fn alike_tracks(a: nz.model.Project, b: nz.model.Project) -> bool {
+    if a.tracks.len() != b.tracks.len() { return false }
+    for i in 0..a.tracks.len() {
+        let (x, y): (view nz.model.Track, view nz.model.Track) = (a.tracks[i], b.tracks[i])
+        if x.id != y.id || x.kind != y.kind || x.name != y.name || x.muted != y.muted || x.hidden != y.hidden || x.keep_in_place != y.keep_in_place || x.locked != y.locked || x.translation != y.translation { return false }
+    }
+    true
+}
+
+priv fn has(ids: Vec<nz.model.Asset>, id: str) -> bool {
+    for a in ids { if a.id == id { return true } }
+    false
+}
+
+/// How the timeline changes from `now` to `then`, the project a step would leave. When it takes clips away and the others
+/// keep their lengths and only shift, the lanes draw `now` with the removed clips marked, so they are seen where they are;
+/// otherwise they draw `then`. Clips that only shift with a cut are marked but not described, since the cut says it. `ahead`
+/// is for a step not taken yet, such as a plugin's, whose new clips and media are added rather than brought back.
+pub fn describe(now: nz.model.Project, then: nz.model.Project, ahead: bool = false) -> Said {
+    let before = placed(now)
+    let after = placed(then)
+    let (was, is): (Map<str, u64>, Map<str, u64>) = (Map.new(), Map.new())
+    for i in 0..before.len() { was.insert(before[i].clip.id.clone(), i) }
+    for i in 0..after.len() { is.insert(after[i].clip.id.clone(), i) }
+    let marks: Map<str, Mark> = Map.new()
+    let (back, gone, shifted): (Vec<Placed>, Vec<Placed>, Vec<Placed>) = ([], [], [])
+    let (trimmed, moved, changed): (Vec<(u64, u64)>, Vec<u64>, Vec<(u64, u64)>) = ([], [], [])
+    for i in 0..after.len() {
+        let c: view nz.model.Clip = after[i].clip
+        let .Some(o) = was.lookup(c.id) else {
+            marks.insert(c.id.clone(), .Back)
+            back.push(Placed { clip: c, track: after[i].track })
+            continue
+        }
+        let old: view nz.model.Clip = before[o].clip
+        if old.duration_us != c.duration_us { marks.insert(c.id.clone(), .Trimmed); trimmed.push((o, i)) }
+        else if before[o].track.id != after[i].track.id || old.start_us != c.start_us {
+            marks.insert(c.id.clone(), .Moved)
+            if before[o].track.id == after[i].track.id && only_moved(old, c) { shifted.push(Placed { clip: c, track: after[i].track }) } else { moved.push(i) }
+        } else if old != c { marks.insert(c.id.clone(), .Changed); changed.push((o, i)) }
+    }
+    for i in 0..before.len() {
+        if is.contains(before[i].clip.id) { continue }
+        marks.insert(before[i].clip.id.clone(), .Gone)
+        gone.push(Placed { clip: before[i].clip, track: before[i].track })
+    }
+    let lines: Vec<str> = []
+    let media: Vec<str> = []
+    let ids: Vec<str> = []
+    for a in then.assets { if !has(now.assets, a.id) { media.push(a.name.clone()); ids.push(a.id.clone()) } }
+    let files = if media.len() == 1 { media[0].clone() } else { "${media.len()} media files" }
+    let theirs = ahead && media.len() > 0 && back.len() > 0
+    if theirs {
+        let used: Vec<str> = []
+        for b in back { if b.clip.content is .Media(m) && ids.contains(m.asset_id) { used.push(m.asset_id.clone()) } else { theirs = false } }
+        for id in ids { if !used.contains(id) { theirs = false } }
+    }
+    if ahead && media.len() > 0 { lines.push(if theirs { "Adds the plugin's $files to the video and Media" } else { "Adds the plugin's $files to Media" }) }
+    if back.len() > 0 && !theirs { lines.push("${if ahead { "Adds" } else { "Brings back" }} ${some(then, back)}") }
+    if gone.len() > 0 { lines.push("Removes ${some(now, gone)}") }
+    for (o, i) in trimmed { lines.push("${name_of(then, after[i].clip)} length ${nz.ui.time.format_duration(before[o].clip.duration_us)} → ${nz.ui.time.format_duration(after[i].clip.duration_us)}") }
+    for i in moved { lines.push("${name_of(then, after[i].clip)} moves to ${nz.ui.time.format_time(after[i].clip.start_us)}") }
+    if shifted.len() > 0 && back.is_empty() && gone.is_empty() && trimmed.is_empty() && moved.is_empty() { lines.push("Moves ${some(then, shifted)}") }
+    let (whats, whose): (Vec<str>, Vec<Vec<u64>>) = ([], [])
+    for (o, i) in changed {
+        let what = change_text(before[o].clip, after[i].clip)
+        let at: Option<u64> = whats.find_index { w => w == what }
+        if at is .Some(k) { whose[k].push(i) } else { whats.push(what); whose.push([i]) }
+    }
+    for k in 0..whats.len() {
+        let items: Vec<Placed> = []
+        for i in whose[k] { items.push(Placed { clip: after[i].clip, track: after[i].track }) }
+        lines.push(if whats[k] != "" { "${some(then, items)}: ${whats[k]}" } else { "${some(then, items)} ${if items.len() == 1 { "changes" } else { "change" }}" })
+    }
+    if now.name != then.name { lines.push("Name “${now.name}” → “${then.name}”") }
+    if now.canvas.width != then.canvas.width || now.canvas.height != then.canvas.height { lines.push("Format ${now.canvas.width} × ${now.canvas.height} → ${then.canvas.width} × ${then.canvas.height}") }
+    if media.len() > 0 && !ahead { lines.push("Brings back $files in Media") }
+    let dropped: Vec<str> = []
+    for a in now.assets { if !has(then.assets, a.id) { dropped.push(a.name.clone()) } }
+    if dropped.len() > 0 { lines.push("Removes ${if dropped.len() == 1 { dropped[0].clone() } else { "${dropped.len()} media files" }} from Media") }
+    if lines.is_empty() && !alike_tracks(now, then) { lines.push("Changes a track's settings") }
+    if lines.len() > 5 { let more = lines.len() - 4; lines.truncate(4); lines.push("and $more more changes") }
+    let (from, to) = (now.duration_us(), then.duration_us())
+    if from != to { lines.push("Video length ${nz.ui.time.format_duration(from)} → ${nz.ui.time.format_duration(to)}") }
+    Said { then: !(gone.len() > 0 && back.is_empty() && trimmed.is_empty() && moved.is_empty()), marks, lines }
+}

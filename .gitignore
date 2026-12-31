@@ -27,3 +27,5 @@ core.[0-9]*
 /packaging/flatpak/build
 /packaging/flatpak/cargo-sources.json
 /packaging/flatpak/node-sources.json
+/.blood/
+/blood/*/vendor/

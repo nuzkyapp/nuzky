@@ -1,0 +1,99 @@
+/// Fills paths with antialiased edges: 4 by 4 samples in a pixel.
+namespace nz.skia.scan.path_aa
+
+priv const SHIFT: u32 = 2
+priv const SCALE: u32 = 4
+priv const MASK: u32 = 3
+priv const MAX_CLIP_COORD: u32 = 32767
+
+fn fill_path<B: nz.skia.SpanBlitter + nz.skia.Blitter>(
+    path: nz.skia.Path, fill_rule: nz.skia.FillRule, clip: nz.skia.ScreenIntRect, from: nz.skia.BlitFrom, mut blitter: B,
+) {
+    let bounds = path.bounds()
+    let .Some(whole) = nz.skia.Rect.from_ltrb(
+        std.f32.floor(bounds.left()), std.f32.floor(bounds.top()), std.f32.ceil(bounds.right()), std.f32.ceil(bounds.bottom()),
+    ) else { return }
+    let .Some(ir) = whole.round_out() else { return }
+    let .Some(clip_rect) = clip.to_int_rect() else { return }
+    let .Some(clipped) = ir.intersect(clip_rect) else { return }
+    if rect_overflows_short_shift(clipped) {
+        nz.skia.scan.path.fill_path(path, fill_rule, clip, from, mut blitter)
+        return
+    }
+    if clip.right() > MAX_CLIP_COORD || clip.bottom() > MAX_CLIP_COORD { return }
+    let .Some(sect) = clipped.to_screen_int_rect() else { return }
+    let s = SuperBlitter {
+        real: move blitter,
+        curr_iy: sect.y.to_i32() - 1,
+        curr_y: (sect.y << SHIFT).to_i32() - 1,
+        area: sect,
+        runs: nz.skia.AlphaRuns.new(sect.width),
+    }
+    nz.skia.scan.path.fill_path_impl(path, fill_rule, clip, ir, SHIFT.to_i32(), from, mut s)
+    s.flush(from)
+    let SuperBlitter { real, .. } = move s
+    blitter = move real
+}
+
+/// Whether an edge does not fit 16 bits once it is four times finer.
+priv fn rect_overflows_short_shift(rect: nz.skia.IntRect) -> bool {
+    for value in [rect.left(), rect.top(), rect.right(), rect.bottom()] {
+        if value < -8192 || value > 8191 { return true }
+    }
+    false
+}
+
+/// Adds up the samples of a row and gives the real blitter their coverage.
+struct SuperBlitter<B> {
+    real: B
+    curr_iy: i32
+    curr_y: i32
+    area: nz.skia.ScreenIntRect
+    runs: nz.skia.AlphaRuns
+    offset_x: u64 = 0
+}
+
+priv fn SuperBlitter.flush<B: nz.skia.Blitter>(mut s: SuperBlitter<B>, from: nz.skia.BlitFrom) {
+    let top = s.area.y.to_i32()
+    if s.curr_iy < top { return }
+    if !s.runs.is_empty() {
+        nz.skia.blit_anti_h(mut s.real, from, s.area.x, s.curr_iy.to_u32(), s.runs)
+        s.runs.reset(s.area.width)
+        s.offset_x = 0
+    }
+    s.curr_iy = top - 1
+}
+
+impl<B: nz.skia.Blitter> nz.skia.SpanBlitter for SuperBlitter<B> {
+    @overflow(wrap)
+    fn blit_h(mut s: SuperBlitter<B>, from: nz.skia.BlitFrom, x: u32, y: u32, width: u32) {
+        let iy = (y >> SHIFT).to_i32()
+        let super_left = s.area.x << SHIFT
+        let start = if x >= super_left { x - super_left } else { 0 }
+        let stop = std.num.min(if x >= super_left { start + width } else { x + width }, s.area.width << SHIFT)
+        if start >= stop { return }
+        if s.curr_y != y.to_i32() {
+            s.offset_x = 0
+            s.curr_y = y.to_i32()
+        }
+        if iy != s.curr_iy {
+            s.flush(from)
+            s.curr_iy = iy
+        }
+        let fb = start & MASK
+        let fe = stop & MASK
+        let n = (stop >> SHIFT).to_i32() - (start >> SHIFT).to_i32() - 1
+        if n < 0 {
+            fb = fe - fb
+            n = 0
+            fe = 0
+        } else if fb == 0 {
+            n = n + 1
+        } else {
+            fb = SCALE - fb
+        }
+        let max_value = 64 - (((y & MASK) + 1) >> SHIFT)
+        let from_run = if (start >> SHIFT).to_u64() < s.offset_x { 0u64 } else { s.offset_x }
+        s.offset_x = s.runs.add(start >> SHIFT, fb * 16, n.to_u64(), fe * 16, max_value, from_run)
+    }
+}

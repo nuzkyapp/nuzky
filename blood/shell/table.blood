@@ -1,0 +1,464 @@
+/// The one table of what the interface asks. What a handler fails with reaches the window as `Answer.Failed`.
+namespace nz.shell
+
+/// Runs one request and answers it, on the thread of the window for those `at_once` names, else on one of its own.
+fn answer(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer needs { Working } {
+    match move try answered(a, move request) { .Ok(it) => move it, .Err(why) => .Failed { message: why.full() } }
+}
+
+priv fn answered(a: App, move request: nz.app.api.Request) -> nz.app.api.Answer needs { Working } fails { nz.model.Error } {
+    match move request {
+        .SettingsSetAside => .SettingsSetAside(a.flags({ mut f => std.mem.replace(mut f.set_aside, []) }))
+        .Boot => .Boot(a.boot()?)
+        .MaximizeWindow => { if !a.driven { Native.maximize() }; .Done }
+        .SetUiContext { selection, playhead_us } => { a.open.with_mutex({ mut p => p.host.session.set_ui_context(move selection, playhead_us) }); .Done }
+        .ResolveRecovery { action, expected_epoch } => .ResolveRecovery(a.resolve_recovery(action, expected_epoch)?)
+        .StopRun { expected_epoch, discard } => .StopRun(a.stop_run(expected_epoch, discard ?? false)?)
+        .ApplyEdit { cmd, coalesce, expected_revision, expected_speech_layout_key, timeline_id, expected_epoch } => .ApplyEdit(a.edit([move cmd], move coalesce, .{ revision: expected_revision, speech_layout_key: expected_speech_layout_key, timeline: timeline_id }, expected_epoch)?)
+        .ApplyEdits { cmds, coalesce, expected_revision, expected_speech_layout_key, timeline_id, expected_epoch } => .ApplyEdits(a.edit(move cmds, move coalesce, .{ revision: expected_revision, speech_layout_key: expected_speech_layout_key, timeline: timeline_id }, expected_epoch)?)
+        .PreviewEdits { id, cmds, expected_epoch } => { a.preview_edits(id, move cmds, expected_epoch)?; .Done }
+        .Undo { expected_epoch, steps } => .Undo(a.undo(expected_epoch, steps ?? 1)?)
+        .OpenTimeline { timeline_id, at_us, expected_epoch } => .OpenTimeline(a.open_timeline(timeline_id, at_us, expected_epoch)?)
+        .Redo { expected_epoch } => .Redo(a.redo(expected_epoch)?)
+        .PeekHistory { expected_epoch, redo } => .PeekHistory(a.open.with_mutex({ mut p => same(p, expected_epoch)?; p.host.session.peek(redo) }))
+        .ListVersions { limit } => .ListVersions(a.open.with_mutex({ mut p => nz.app.timeline.versions(p.host.session, limit)? }))
+        .RestoreVersion { index, expected_epoch } => .RestoreVersion(a.restore_version(index, expected_epoch)?)
+        .ImportMedia { paths, expected_epoch } => .ImportMedia(a.import_media(paths, expected_epoch)?)
+        .RelinkMedia { asset_id, path, expected_epoch } => .RelinkMedia(a.relink_media(asset_id, path, expected_epoch)?)
+        .MissingMedia { expected_epoch } => .MissingMedia(nz.session.missing(a.project(expected_epoch)?))
+        .Thumbnail { asset_id } => .Thumbnail(a.thumbnail(asset_id)?)
+        .Waveform { asset_id, stem, from, to } => .Waveform(a.waveform(asset_id, stem ?? .Full, from, to)?)
+        .MatchGain { clip_id } => .MatchGain(a.match_gain(clip_id)?)
+        .SoundOnlyIn { asset_id } => .SoundOnlyIn(a.sound_only_in(asset_id)?)
+        .Play => { did("play"); a.tell_player(.Play); .Done }
+        .Pause => { did("pause"); a.tell_player(.Pause); .Done }
+        .PlayAt { rate } => { did("play at ${rate}x"); a.tell_player(.PlayAt(rate)); .Done }
+        .Seek { t_us } => { a.tell_player(.Seek(t_us)); .Done }
+        .SetPreviewBox { width, height } => { a.tell_player(.Resize(width, height)); .Done }
+        .SetPreviewCompare { split } => { a.tell_player(.Compare(split)); .Done }
+        .SetPreviewUnkeyed { clip_id, steady, turns } => { a.tell_player(.Unkeyed(whole(clip_id, steady ?? false, turns))); .Done }
+        .SetPreviewMuted { muted } => { a.mute(muted); .Done }
+        .ListProjects => .ListProjects(nz.session.store.list())
+        .ListFonts => .ListFonts(a.fonts())
+        .FontWeights { family } => .FontWeights(a.font_weights(family))
+        .SetEditorShown { shown } => { a.flags({ mut f => { f.editor_shown = shown } }); .Done }
+        .NewProject { width, height } => .NewProject(a.new_project(width, height)?)
+        .NewProjectFromMedia { paths } => .NewProjectFromMedia(a.new_project_from_media(paths)?)
+        .OpenCapcutDraft { path } => .OpenCapcutDraft(a.open_capcut_draft(path)?)
+        .OpenProject { path, read_only, allow_servers } => .OpenProject(a.go_to_project(path, read_only ?? false, allow_servers)?)
+        .ProjectServers { path } => .ProjectServers(nz.session.network.waiting(nz.session.store.load(path)?))
+        .StartExports { files, replace_existing, replace_credits, replace_captions, replace_chapters, expected_epoch } => .StartExports(a.start_exports(files, .{ replace_existing, replace_credits, replace_captions, replace_chapters }, expected_epoch)?)
+        .ExportCaptions { path, replace_existing, expected_epoch } => .ExportCaptions(a.export_captions(path, replace_existing, expected_epoch)?)
+        .CaptionFiles { path } => .CaptionFiles(a.caption_files(path)?)
+        .ExportFormats { options } => .ExportFormats(a.formats(options)?)
+        .ExportHdrUnavailable => .ExportHdrUnavailable(nz.engine.export.hdr_unavailable(a.project()?))
+        .Filmstrip { asset_id } => .Filmstrip(a.filmstrip(asset_id)?)
+        .LayerBounds { t_us } => .LayerBounds(a.layer_bounds(t_us)?)
+        .FindScreens { clip_ids, expected_epoch } => .FindScreens(a.find_screens(clip_ids, expected_epoch)?)
+        .PickScreenColor { clip_id, t_us, at, expected_epoch } => .PickScreenColor(a.pick_screen_color(clip_id, t_us, at, expected_epoch)?)
+        .CancelJob { id } => { a.cancel_job(id); .Done }
+        .MattesMissing => .MattesMissing(a.mattes_missing()?)
+        .EyesMissing => .EyesMissing(a.eyes_missing()?)
+        .Stabilizing { clip_ids, expected_epoch } => .Stabilizing(a.stabilizing(clip_ids, expected_epoch)?)
+        .Enhancing { clip_ids, expected_epoch } => .Enhancing(a.enhancing(clip_ids, expected_epoch)?)
+        .LookAtEnhanced { job, clip_id, at_us, expected_epoch } => .LookAtEnhanced(a.look_at_enhanced(job, clip_id, at_us, expected_epoch)?)
+        .Following { clip_ids, expected_epoch } => .Following(a.following(clip_ids, expected_epoch)?)
+        .LookAtObject { clip_id, t_us, mark, expected_epoch } => .LookAtObject(a.look_at_object(clip_id, t_us, mark, expected_epoch)?)
+        .StopLookingAtObjects => { nz.vision.object.stop_looking(); .Done }
+        .FollowObjectAgain { path } => { a.follow_object_again(path)?; .Done }
+        .AgentConnections => .AgentConnections(a.agent_connections()?)
+        .AgentStatus { agent } => .AgentStatus(a.agent_status(agent)?)
+        .VerifyAgent { agent } => { a.verify_agent(agent)?; .Done }
+        .ConnectAgent { agent } => .ConnectAgent(a.connect_agent(agent)?)
+        .AgentSetup { setup } => .AgentSetup(nz.shell.connect.setup(setup, nz.shell.connect.this_app()?))
+        .AgentAccess => .AgentAccess(a.agent_access())
+        .SetAgentAccess { on, at_launch } => .SetAgentAccess(a.set_agent_access(on, at_launch)?)
+
+        .RemoteExportPath { name } => .RemoteExportPath(a.remote_export_path(name)?)
+        .RemotePublish { state } => { a.remote_publish(state)?; .Done }
+        .RemoteStart => .RemoteStart(a.remote_start()?)
+        .RemoteStop => { a.remote_stop(); .Done }
+
+        .CaptionStyles => .CaptionStyles(nz.mcp.caption_styles.list()?)
+        .SaveCaptionStyle { style } => .SaveCaptionStyle(nz.mcp.caption_styles.save(move style)?)
+        .RenameCaptionStyle { from, to } => .RenameCaptionStyle(nz.mcp.caption_styles.rename(from, to)?)
+        .DeleteCaptionStyle { name } => .DeleteCaptionStyle(nz.mcp.caption_styles.delete(name)?)
+
+        .SavedNames => .SavedNames(nz.mcp.glossary.list()?)
+        .SaveName { name } => .SaveName(nz.mcp.glossary.add(name)?)
+        .RenameName { from, to } => .RenameName(nz.mcp.glossary.rename(from, to)?)
+        .DeleteName { name } => .DeleteName(nz.mcp.glossary.remove(name)?)
+
+        .StickerCatalog => .StickerCatalog(stickers())
+        .StickerSearch { query } => .StickerSearch(nz.mcp.stickers.search(query, 200))
+        .StickerThumbs { keys, px } => .StickerThumbs(sticker_thumbs(keys, px)?)
+        .StickerAdd { key, start_us, expected_epoch } => .StickerAdd(a.add_sticker(key, start_us, expected_epoch)?)
+
+        .SoundLibrary => .SoundLibrary(nz.mcp.sounds.built_in(""))
+        .SoundDownloaded => .SoundDownloaded(nz.mcp.sounds.downloaded())
+        .SoundMake { description, kind, seconds } => .SoundMake(a.make_sound(description, kind, seconds)?)
+        .SoundSearch { query, kind, page } => .SoundSearch(nz.mcp.sounds.search(query, kind, .None, page)?)
+        .SoundLink { url } => .SoundLink(nz.mcp.sounds.link(url)?)
+        .InstallYtdlp => { a.install_ytdlp()?; .Done }
+        .YtdlpDownloaded => .YtdlpDownloaded(nz.mcp.youtube.downloaded())
+        .ConfirmYoutubeRights => .ConfirmYoutubeRights(nz.app.sounds.confirm_youtube_rights()?)
+        .SoundPreview { id } => .SoundPreview(a.preview_sound(id)?)
+        .SoundStop => { a.stop_errands("sound-preview"); .Done }
+        .SoundCancel { id } => { a.stop_errand("sound:$id"); .Done }
+        .SoundAdd { id, start_us, expected_epoch } => .SoundAdd(a.add_sound(id, start_us, expected_epoch)?)
+        .SoundCredits { expected_epoch } => .SoundCredits(nz.engine.credits.credits(a.project(expected_epoch)?))
+        .SoundSettings => .SoundSettings(nz.app.sounds.settings())
+        .SetSoundSettings { freesound, key } => .SetSoundSettings(nz.app.sounds.set_settings(freesound, key)?)
+        .OpenSoundPage { url } => { a.open_sound_page(url)?; .Done }
+
+        .YoutubeVideoLink { url } => .YoutubeVideoLink(video_link(url)?)
+        .YoutubeVideoFetch { id } => .YoutubeVideoFetch(a.fetch_video(id)?)
+        .YoutubeVideoCancel => { a.stop_errands("video"); .Done }
+        .YoutubeVideoAdd { video, part, add_id, expected_epoch } => .YoutubeVideoAdd(a.add_video(video, part, add_id, expected_epoch)?)
+        .YoutubeVideoStopAdd { add_id } => { a.stop_errand("video-add:$add_id"); .Done }
+        .YoutubePreviewClose => { a.close_video(); .Done }
+        .YoutubePreviewPlay => { a.tell_youtube(.Play); .Done }
+        .YoutubePreviewError => .YoutubePreviewError(a.youtube_error())
+        .YoutubePreviewPause => { a.tell_youtube(.Pause); .Done }
+        .YoutubePreviewSeek { t_us } => { a.tell_youtube(.Seek(t_us)); .Done }
+        .YoutubePreviewResize { width, height } => { a.tell_youtube(.Resize(width, height)); .Done }
+        .YoutubeFilmstrip { from_us, interval_us, count } => .YoutubeFilmstrip(a.video_strip(from_us, interval_us, count)?)
+
+        .ScreenWindows => .ScreenWindows(a.screen_windows()?)
+        .ScreenRecording => .ScreenRecording(a.panels.screen.shown())
+        .ScreenRecordStart { window } => .ScreenRecordStart(a.start_recording(window)?)
+        .ScreenRecordStop { keep, take_shape, expected_epoch } => .ScreenRecordStop(a.stop_recording(keep, take_shape, expected_epoch)?)
+
+        .Voices => .Voices(nz.app.read_aloud.voices()?)
+        .VoiceSample { voice, id } => .VoiceSample(a.play_voice(voice, id)?)
+        .AgreeToVoiceTerms { voice } => { nz.mcp.read_aloud.agree(nz.mcp.read_aloud.voice(voice)?)?; .Done }
+        .StartVoiceDownload { voice } => .StartVoiceDownload(a.start_voice_download(voice)?)
+        .RemoveVoice { voice } => .RemoveVoice(a.remove_voice(voice)?)
+        .StartSpeechPreview { text, voice } => .StartSpeechPreview(a.start_listening(text, voice)?)
+        .SpeechPlay { sound, id } => .SpeechPlay(a.play_file(id, { _ => try nz.mcp.read_aloud.made(sound, a.cache) })?)
+        .StartSpeech { text, voice, start_us, clip_id, captions, expected_epoch } => .StartSpeech(a.start_reading(.{ text, voice, captions }, if clip_id is .Some(id) { .Instead(id.clone()) } else { .At(start_us) }, expected_epoch)?)
+        .NoVoiceFor { text, voice } => .NoVoiceFor(nz.mcp.read_aloud.no_voice_for(text, nz.mcp.read_aloud.voice(voice)?))
+        .SpeechCaptioned { clip_id } => .SpeechCaptioned(nz.mcp.read_aloud.captioned(a.project()?, clip_id))
+
+        .OwnVoiceText => .OwnVoiceText(a.panels.own_voices.text())
+        .OwnVoiceSetup => .OwnVoiceSetup(nz.app.own_voice.setup())
+        .StartOwnVoiceDownload => .StartOwnVoiceDownload(a.start_own_voice_download()?)
+        .RemoveOwnVoiceModel => { nz.app.read_aloud.remove_own_model(a.jobs, a.agents_jobs())?; .Done }
+        .OwnVoiceRecordStart => { a.start_own_voice_sample()?; .Done }
+        .OwnVoiceRecordDiscard => { let _ = a.panels.voiceover.end_sample(); .Done }
+        .StartOwnVoice => .StartOwnVoice(a.start_own_voice()?)
+
+        .VoiceoverOpen => .VoiceoverOpen(a.open_microphone()?)
+        .VoiceoverClose => { a.panels.voiceover.close(); .Done }
+        .VoiceoverState => .VoiceoverState(a.panels.voiceover.state())
+        .VoiceoverRecordStart { start_us } => { a.start_voiceover(start_us)?; .Done }
+        .VoiceoverRecordStop { keep, expected_epoch } => .VoiceoverRecordStop(a.stop_voiceover(keep, expected_epoch)?)
+
+        .SuggestBroll => .SuggestBroll(a.suggest_broll()?)
+        .AddBroll { key, choices, expected_epoch } => .AddBroll(a.add_broll(key, choices, expected_epoch)?)
+
+        .SourcePreviewOpen { asset_id } => .SourcePreviewOpen(a.preview_source(asset_id)?)
+        .SourcePreviewClose => { a.close_item(); .Done }
+        .SourcePreviewPlay => { a.tell_item(.Play); .Done }
+        .SourcePreviewPause => { a.tell_item(.Pause); .Done }
+        .SourcePreviewSeek { t_us } => { a.tell_item(.Seek(t_us)); .Done }
+        .SourcePreviewResize { width, height } => { a.tell_item(.Resize(width, height)); .Done }
+
+        .ImportShortcuts { path } => .ImportShortcuts(nz.shell.shortcuts.import(path)?)
+
+        .TileFrames { requests, expected_epoch } => .TileFrames(a.draw_tiles(tile_requests(requests), false, expected_epoch)?)
+        .TileMotion { request, expected_epoch } => .TileMotion(a.play_tile(request, expected_epoch)?)
+
+        .OpenPreviewWindow => { a.show_preview_window(); .Done }
+        .ClosePreviewWindow => { a.close_preview_window(); .Done }
+        .PreviewWindowBoot => .PreviewWindowBoot(a.preview_window_boot()?)
+        .SetPreviewWindowBox { width, height } => { a.tell_player(.WindowBox(.Some((width, height)))); .Done }
+        .PreviewWindowAction { action } => { a.events.emit(.PreviewWindowAction { action }); .Done }
+
+        .OpenSample => .OpenSample(a.open_sample()?)
+        .SampleRun { expected_epoch } => .SampleRun(a.run_sample(expected_epoch)?)
+
+        .ListTemplates => .ListTemplates(nz.mcp.templates.list())
+        .TemplatePoster { id } => .TemplatePoster(a.template_poster(id)?)
+        .TemplatePlan { path } => .TemplatePlan(a.template_plan(path)?)
+        .SaveTemplate { path, name, empty, replace } => .SaveTemplate(a.save_template(path, name, empty.view_of(), replace)?)
+        .NewProjectFromTemplate { id } => .NewProjectFromTemplate(a.new_project_from_template(id)?)
+        .ImportTemplate { path } => .ImportTemplate(import_template(path)?)
+        .ExportTemplate { id, path } => { export_template(id, path)?; .Done }
+        .RenameTemplate { id, name } => .RenameTemplate(nz.mcp.templates.rename(id, name)?)
+        .TrashTemplate { id } => { trash_template(id)?; .Done }
+
+        .Library => .Library(a.library.list(a.current_path()))
+        .ProjectPoster { path } => .ProjectPoster(a.poster(path)?)
+        .ExportPicture { timeline_id, expected_epoch } => .ExportPicture(a.export_picture(timeline_id, expected_epoch)?)
+        .SearchSaid { query, collection } => .SearchSaid(a.library.search(query, collection))
+        .RenameProject { path, name } => { a.rename_project(path, name)?; .Done }
+        .DuplicateProject { path } => .DuplicateProject(a.duplicate_project(path)?)
+        .TrashProjects { paths } => { a.library.trash(move paths, a.current_path(), a.events)?; .Done }
+        .RestoreProjects { paths } => { a.library.restore(paths.view_of())?; .Done }
+        .CreateCollection { name } => .CreateCollection(a.library.create_collection(name)?)
+        .RenameCollection { id, name } => { a.library.rename_collection(id, name)?; .Done }
+        .DeleteCollection { id } => .DeleteCollection(a.library.delete_collection(id)?)
+        .RestoreCollection { deleted } => { a.library.restore_collection(move deleted)?; .Done }
+        .SetCollection { paths, collection } => { a.library.set_collection(paths.view_of(), collection)?; .Done }
+
+        .TimelineExportPlan { format, path } => .TimelineExportPlan(a.timeline_export_plan(format, path)?)
+        .ExportTimeline { format, path, replace_timeline, replace_captions, expected_epoch } => .ExportTimeline(a.export_timeline(format, path, .{ timeline: replace_timeline, captions: replace_captions }, expected_epoch)?)
+
+        .ExportDestination { path } => .ExportDestination(destination(path))
+        .OpenExport { path } => { a.open_export(path)?; .Done }
+
+        .RecapInfo { run_id, expected_epoch } => .RecapInfo(a.recap_info(run_id, expected_epoch)?)
+        .StartRecap { out, run_id, end_card, replace_existing, replace_credits, expected_epoch } => .StartRecap(a.start_recap(out, run_id, .{ end_card, replace_existing, replace_credits }, expected_epoch)?)
+
+        .StartCaptions { request, any_model, expected_epoch } => .StartCaptions(a.start_speech(.{ model: request.model.clone(), language: request.language.clone(), refresh: false, any_model, timing: .Download, captions: .Some(request) }, expected_epoch)?)
+        .StartReframe { width, height, clip_ids, expected_epoch } => .StartReframe(a.start_reframe(width, height, move clip_ids, expected_epoch)?)
+        .StartSplitSound { clip_ids, expected_epoch } => .StartSplitSound(a.start_split_sound(move clip_ids, expected_epoch)?)
+        .StemsMissing => .StemsMissing(a.stems_missing()?)
+        .StartFollow { clip_id, at_us, r#region, expected_epoch } => .StartFollow(a.start_follow(clip_id, at_us, r#region, expected_epoch)?)
+        .StartFaceCheck { expected_epoch } => .StartFaceCheck(a.start_face_check(expected_epoch)?)
+        .SpeechModels => .SpeechModels(nz.app.speech.speech_models())
+        .RemoveSpeechModel { id } => .RemoveSpeechModel(a.remove_speech_model(id)?)
+        .SpeechSetup { language } => .SpeechSetup(nz.app.speech.speech_setup(language))
+        .PickSpeechLanguage { language } => { nz.mcp.speech_models.pick_language(language)?; .Done }
+        .PickSpeechModel { model, language } => { nz.mcp.speech_models.pick(model, language)?; .Done }
+        .SpeechCardNotice => .SpeechCardNotice(nz.analysis.tell_card_failed())
+        .UseSpeechCard => { nz.analysis.use_card_again() catch { e => fail nz.session.files.io(e) }; .Done }
+        .StartSpeechSetup { model, language } => .StartSpeechSetup(a.start_speech_setup(model, language)?)
+        .VisionModels { set } => .VisionModels(nz.app.vision.vision_models(set))
+        .StartVisionModels { repair, set } => .StartVisionModels(a.start_vision_models(repair ?? false, move set)?)
+        .ExportModels { expected_epoch } => .ExportModels(a.export_models(expected_epoch)?)
+        .StartTranscript { model, language, refresh, any_model, expected_epoch } => .StartTranscript(a.start_speech(.{ model, language, refresh, any_model, timing: .Download, captions: .None }, expected_epoch)?)
+        .StartStyleLearning { pairs } => .StartStyleLearning(a.start_learning_pairs(move pairs)?)
+        .StartTimelineLearning { paths } => .StartTimelineLearning(a.start_learning_timelines(move paths)?)
+        .StartTemplateLearning { path, link } => .StartTemplateLearning(a.start_measuring(move path, move link)?)
+
+        .AnswerModelQuestion { id, download, model } => { a.answer_model_question(id, download, model)?; .Done }
+
+        .CoverView { format, width, refresh_mask, draft } => .CoverView(a.cover_view(format, width, refresh_mask, draft)?)
+        .CoverClose => { a.close_cover(); .Done }
+        .ReadPicture { url } => .ReadPicture(picture_of(url))
+        .StyleSample { name } => .StyleSample(a.style_sample(name))
+        .StartCoverPick { format, expected_epoch } => .StartCoverPick(a.start_cover_pick(format, expected_epoch)?)
+        .StartCoverMask { time_us, image, expected_epoch } => .StartCoverMask(a.start_cover_mask(time_us, image, expected_epoch)?)
+        .StartCoverExport { format, path, replace_existing, expected_epoch } => .StartCoverExport(a.start_cover_export(format, path, replace_existing, expected_epoch)?)
+
+        .TranscriptView { level, speed } => .TranscriptView(a.transcript_view(level, speed)?)
+        .TranscriptText { timed, expected_epoch } => .TranscriptText(a.transcript_text(timed, expected_epoch)?)
+        .SaveTranscript { path, timed, replace_existing, expected_epoch } => { a.save_transcript(path, timed, replace_existing, expected_epoch)?; .Done }
+        .ChapterList => .ChapterList(a.chapter_list()?)
+        .SpeechLanguage => .SpeechLanguage(a.speech_language()?)
+        .CutWords { key, delete, hesitations, level, expected_epoch } => .CutWords(a.cut_speech(key, .Words { delete: between(delete), hesitations }, level, .None, expected_epoch)?)
+        .RemovePauses { key, level, only, hesitations, sped, speed, expected_epoch } => .RemovePauses(a.cut_speech(key, .Pauses { only, hesitations, sped }, level, speed, expected_epoch)?)
+        .RemoveRetakes { key, level, speed, expected_epoch } => .RemoveRetakes(a.cut_speech(key, .Retakes, level, speed, expected_epoch)?)
+        .ChooseTake { key, group, take, level, speed, expected_epoch } => .ChooseTake(a.choose_take(.{ key, group, take }, level, speed, expected_epoch)?)
+        .CutLevel => .CutLevel(nz.mcp.cut_level.current()?)
+        .SetCutLevel { level } => .SetCutLevel(nz.mcp.cut_level.set(level)?)
+        .CorrectWords { key, corrections, expected_epoch } => .CorrectWords(a.correct_words(key, corrections, expected_epoch)?)
+
+        .RecordedClicks => .RecordedClicks(a.recorded_clicks()?)
+        .ZoomOnClicks { clip_ids, fresh, expected_epoch } => .ZoomOnClicks(a.zoom_on_clicks(clip_ids, fresh, expected_epoch)?)
+
+        .StartZoomSuggestions { expected_epoch } => .StartZoomSuggestions(a.start_zoom_suggestions(expected_epoch)?)
+        .ApplyZooms { key, zooms, expected_epoch } => .ApplyZooms(a.apply_zooms(key, zooms, expected_epoch)?)
+
+        .FindBeats { clip_id, expected_epoch } => .FindBeats(a.find_beats(clip_id, expected_epoch)?)
+        .BeatPlans { clip_id, expected_epoch } => .BeatPlans(a.beat_plans(clip_id, expected_epoch)?)
+        .CutToBeat { clip_id, rhythm, keep_video_sound, expected_epoch } => .CutToBeat(a.cut_to_beat(clip_id, rhythm, keep_video_sound, expected_epoch)?)
+
+        .TerminalCommand => .TerminalCommand(a.terminal_command())
+        .TerminalCommandOutlives => .TerminalCommandOutlives(nz.cli.command.outlives_this_version(a.outside.dev.command_dirs))
+        .SetTerminalCommand { on } => .SetTerminalCommand(a.set_terminal_command(on)?)
+
+        .ShowInFolder { path } => { a.show_in_folder(path)?; .Done }
+        .CheckForUpdate => .CheckForUpdate(a.check_for_update()?)
+        .OpenReleasePage { version } => { a.open_release_page(version)?; .Done }
+        .DownloadUpdate { back_to } => .DownloadUpdate(a.download_update(back_to)?)
+        .RestartToUpdate { note } => .RestartToUpdate(a.restart_to_update(note)?)
+        .CancelUpdate => { a.cancel_update(); .Done }
+        .CanInstallUpdate => .CanInstallUpdate(updates_enabled() && a.can_install())
+        .OpenFeedback { kind } => { a.open_outside(nz.app.feedback.feedback_url(kind, VERSION))?; .Done }
+        .OpenWebPage { page } => { a.open_web_page(page)?; .Done }
+
+        .FileDialogStart { dialog, last } => .FileDialogStart(dialog_start(dialog, last))
+        .QuitAnyway => { a.flags({ mut f => { f.quit_confirmed = true; f.close_again = true } }); .Done }
+
+        .AgentList => .AgentList([nz.agent.find(id) for id in [nz.agent.AgentId.Claude, .Codex, .Opencode, .Antigravity]])
+        .AgentSend { agent, chat, turn, text, context, model, effort, team } => { a.agent_send(Sent { agent, chat, turn, text, context, model, effort, team })?; .Done }
+        .AgentChats => .AgentChats(nz.app.agent_panel.list_chats(a.current_path())?)
+        .AgentChatOpen { chat } => { nz.app.agent_panel.validate_chat_id(chat)?; .AgentChatOpen(a.panel.open_chat(a.current_path(), chat)?) }
+        .AgentChatSave { chat, title, items } => { nz.app.agent_panel.validate_chat_id(chat)?; a.panel.save_chat(chat, title, items)?; .Done }
+        .AgentStop { turn } => { a.agent_stop(turn)?; .Done }
+        .AgentStopMember { member } => { a.panel.stop_member(member); .Done }
+        .AgentUseLook { chat, version, session, expected_epoch } => .AgentUseLook(a.agent_use_look(chat, version, session, expected_epoch)?)
+        .AgentShowLook { version, expected_epoch } => .AgentShowLook(a.agent_show_look(version, expected_epoch)?)
+        .AgentLookStill { version, expected_epoch } => .AgentLookStill(a.agent_look_still(version, expected_epoch)?)
+        .AgentSteer { turn, text, context } => .AgentSteer(a.agent_steer(turn, text, context)?)
+        .AgentJobs => .AgentJobs(a.panel.jobs())
+        .AgentModels { agent } => .AgentModels(a.agent_models(agent)?)
+
+        .ClipboardMedia => .ClipboardMedia(a.clipboard_media())
+        .AgentAttachFile { path } => .AgentAttachFile(a.attach_file(path)?)
+        .AgentAttachPasted { name, bytes } => .AgentAttachPasted(a.attach_pasted(name, bytes)?)
+
+        .ReelBounds { id, from, to } => .ReelBounds(a.reel_bounds(id, from, to)?)
+        .StartFindReels { expected_epoch } => .StartFindReels(a.start_find_reels(expected_epoch)?)
+        .StartMakeReels { ids, canvas, finish, expected_epoch } => .StartMakeReels(a.start_make_reels(move ids, canvas ?? .Crop, finish ?? .{}, expected_epoch)?)
+
+        .ListPlugins => .ListPlugins(nz.mcp.plugins.list()?)
+        .EffectIssues => .EffectIssues(a.effect_issues()?)
+        .PreviewPlugin { id, values, selection, playhead_us } => .PreviewPlugin(a.preview_plugin(.{ id, inputs: inputs(values), action: .None, selection: .Some(selection), playhead_us: .Some(playhead_us) })?)
+        .CancelPluginPreview => { a.stop_errands("plugin-preview"); .Done }
+        .RunPlugin { id, values, action, selection, playhead_us, expected_epoch, file } => .RunPlugin(a.run_plugin(.{ id, inputs: inputs(values), action, selection: .Some(selection), playhead_us: .Some(playhead_us) }, file, expected_epoch)?)
+        .RemovePlugin { id } => { a.remove_plugin(id)?; .Done }
+        .AllowPluginAccess { id, key } => { a.allow_plugin(id, key)?; .Done }
+        .RevokePluginAccess { id } => { a.revoke_plugin(id)?; .Done }
+        .ShowPluginFolder { id } => { a.show_plugin_folder(id)?; .Done }
+        .GalleryPlugins { refresh } => .GalleryPlugins(a.gallery_plugins(refresh)?)
+        .GalleryPreview { id, look } => .GalleryPreview(a.gallery_picture(id, look)?)
+        .InstallGalleryPlugin { id, key, replacing } => .InstallGalleryPlugin(a.install_plugin(id, key, replacing)?)
+        .CancelGalleryInstall => { a.stop_errand("gallery-install"); .Done }
+
+        .ListLuts => .ListLuts(a.list_luts()?)
+        .ImportLut { path } => .ImportLut(a.import_lut(path)?)
+        .RemoveLut { id } => { a.remove_lut(id)?; .Done }
+        .ColorPreviews { asset_id, looks } => .ColorPreviews(a.color_previews(asset_id, looks)?)
+
+        .StyleView => .StyleView(style().view()?)
+        .StyleAct { action } => .StyleAct(style().act(action)?)
+        .StyleVersion { index } => .StyleVersion(style().version_text(index)?)
+        .RewriteStyle { agent, model } => .RewriteStyle(a.rewrite_style(agent, model)?)
+        .StyleIsOld => .StyleIsOld(style().to_rewrite()? is .Some(_))
+        .StyleSettings => .StyleSettings(style().settings())
+        .SetStyleSettings { settings } => .SetStyleSettings(set_style_settings(settings)?)
+        .StyleReadTimelines { paths } => .StyleReadTimelines([nz.mcp.style.plan(path) for path in paths])
+        .StyleCapcutDrafts { folder } => .StyleCapcutDrafts(capcut_drafts(folder))
+        .CapcutDraftCover { path } => .CapcutDraftCover(a.draft_cover(path)?)
+        .StyleUseLearned { job_id } => .StyleUseLearned(a.use_learned(job_id)?)
+        .TemplateView { job_id } => .TemplateView(if a.measured(job_id) is .Some(t) { .Some(nz.mcp.style.TemplateView.of(t)) } else { .None })
+        .TemplatePreview { job_id, leave_out } => .TemplatePreview(style().adding_template(a.need_measured(job_id)?, leave_out)?)
+        .TemplateAddToStyle { job_id, leave_out, seen } => .TemplateAddToStyle(style().add_template(a.need_measured(job_id)?, leave_out, "", .Some(seen))?)
+        .TemplateForProject { job_id, leave_out } => .TemplateForProject(nz.mcp.style.project_template(a.need_measured(job_id)?, leave_out)?)
+
+        .StorageUsage => .StorageUsage(a.storage_usage())
+        .ClearStorage { group } => .ClearStorage(a.clear_storage(group)?)
+
+        .Diagnostics => .Diagnostics(a.bug_report().full)
+        .OpenLogs => { a.show_folder(nz.app.diagnostics.logs_dir())?; .Done }
+        .ReportBug { description } => .ReportBug(a.report_bug(description)?)
+        .ShowBugReport => { a.show_bug_report()?; .Done }
+        .LogUiError { message } => { nz.app.diagnostics.ui_error(message); .Done }
+
+        .TelemetryStatus => .TelemetryStatus(nz.app.telemetry.status(a.state))
+        .SetTelemetry { problems, conversations } => .SetTelemetry(nz.app.telemetry.set(a.state, problems, conversations)?)
+        .TelemetryNotNow => { nz.app.telemetry.not_now(a.state)?; .Done }
+        .DeleteTelemetry => .DeleteTelemetry(nz.app.telemetry.delete(a.state)?)
+        .ShowTelemetry => { a.show_telemetry()?; .Done }
+        .SendReport { description } => { a.send_report(description)?; .Done }
+
+        .ChatgptStatus { renew } => .ChatgptStatus(a.chatgpt().status(renew)?)
+        .ChatgptSignIn { another_account } => .ChatgptSignIn(a.chatgpt_sign_in(another_account)?)
+        .ChatgptCancelSignIn => { a.wait_for_chatgpt(.None); .Done }
+        .ChatgptSignOut => .ChatgptSignOut(a.chatgpt().sign_out()?)
+
+        .AccountStatus { renew } => .AccountStatus(nz.app.account.status(a.state, renew)?)
+        .AccountSignIn { provider, another_account } => .AccountSignIn(a.account_sign_in(provider, another_account)?)
+        .AccountCancelSignIn => { nz.app.account.cancel_sign_in(a.state); .Done }
+        .AccountSignOut => .AccountSignOut(nz.app.account.account(a.state).sign_out()?)
+        .AccountManage => { a.account_manage()?; .Done }
+
+        .SyncStatus => .SyncStatus(nz.app.sync.status(a.state))
+        .SyncNow => { nz.app.sync.nudge(a.state); .Done }
+        .SyncHistory { kind } => .SyncHistory(nz.app.sync.history(a.state, kind)?)
+        .SyncRevision { kind, revision } => .SyncRevision(nz.app.sync.revision(a.state, kind, revision)?)
+        .SyncUndoRestore { number } => { a.sync_undo_restore(number)?; .Done }
+
+        .SyncRestore { kind, revision, seen } => .SyncRestore(a.sync_restore(kind, revision, seen)?)
+
+        .PickFiles { .. } | .PickFolder { .. } | .PickSavePath { .. } => fail failed("A dialog belongs to the loop of the windows")
+    }
+}
+
+/// Requests that run on the thread of the window, in the order they were made: what is quick, what others have to follow and
+/// what needs the window itself. Everything else gets a thread, so that nothing waits for it.
+fn at_once(request: nz.app.api.Request) -> bool {
+    match request {
+        .SettingsSetAside | .Boot | .MaximizeWindow | .SetUiContext { .. } | .ResolveRecovery { .. } | .StopRun { .. } | .ApplyEdit { .. }
+        | .ApplyEdits { .. } | .PreviewEdits { .. } | .Undo { .. } | .OpenTimeline { .. } | .Redo { .. } | .PeekHistory { .. }
+        | .ListVersions { .. } | .RestoreVersion { .. } | .MissingMedia { .. } | .Play | .Pause | .PlayAt { .. } | .Seek { .. }
+        | .SetPreviewBox { .. } | .SetPreviewCompare { .. } | .SetPreviewUnkeyed { .. } | .SetPreviewMuted { .. } | .ListProjects
+        | .SetEditorShown { .. } | .NewProject { .. } | .OpenProject { .. } | .ProjectServers { .. } | .StartExports { .. } | .CancelJob { .. }
+        | .MattesMissing | .EyesMissing | .FollowObjectAgain { .. } | .AgentSetup { .. } | .AgentAccess | .SetAgentAccess { .. } => true
+        .RemoteExportPath { .. } | .RemotePublish { .. } | .RemoteStart | .RemoteStop => true
+        .CaptionStyles | .SaveCaptionStyle { .. } | .RenameCaptionStyle { .. } | .DeleteCaptionStyle { .. } => true
+        .SavedNames | .SaveName { .. } | .RenameName { .. } | .DeleteName { .. } => true
+        .SoundLibrary | .YtdlpDownloaded | .ConfirmYoutubeRights | .SoundStop | .SoundCancel { .. } | .SoundCredits { .. } | .SoundSettings
+        | .SetSoundSettings { .. } | .OpenSoundPage { .. } => true
+        .YoutubeVideoCancel | .YoutubeVideoStopAdd { .. } | .YoutubePreviewClose | .YoutubePreviewPlay | .YoutubePreviewError
+        | .YoutubePreviewPause | .YoutubePreviewSeek { .. } | .YoutubePreviewResize { .. } => true
+        .ScreenWindows | .ScreenRecording => true
+        .StartVoiceDownload { .. } | .StartSpeechPreview { .. } | .StartSpeech { .. } => true
+        .OwnVoiceText | .StartOwnVoiceDownload | .OwnVoiceRecordStart | .OwnVoiceRecordDiscard | .StartOwnVoice => true
+        .VoiceoverClose | .VoiceoverState | .VoiceoverRecordStart { .. } => true
+        .SourcePreviewClose | .SourcePreviewPlay | .SourcePreviewPause | .SourcePreviewSeek { .. } | .SourcePreviewResize { .. } => true
+        .ImportShortcuts { .. } => true
+        .ClosePreviewWindow | .PreviewWindowBoot | .SetPreviewWindowBox { .. } | .PreviewWindowAction { .. } => true
+        .TrashProjects { .. } | .RestoreProjects { .. } | .CreateCollection { .. } | .RenameCollection { .. } | .DeleteCollection { .. }
+        | .RestoreCollection { .. } | .SetCollection { .. } => true
+        .OpenExport { .. } => true
+        .StartCaptions { .. } | .StartReframe { .. } | .StartSplitSound { .. } | .StartFollow { .. } | .StartFaceCheck { .. } | .SpeechModels
+        | .StartSpeechSetup { .. } | .StartVisionModels { .. } | .StartTranscript { .. } | .StartStyleLearning { .. }
+        | .StartTimelineLearning { .. } | .StartTemplateLearning { .. } => true
+        .AnswerModelQuestion { .. } => true
+        .StartCoverPick { .. } | .StartCoverMask { .. } | .StartCoverExport { .. } => true
+        .CutLevel | .SetCutLevel { .. } => true
+        .StartZoomSuggestions { .. } => true
+        .FindBeats { .. } => true
+        .OpenReleasePage { .. } | .CancelUpdate | .CanInstallUpdate | .OpenFeedback { .. } | .OpenWebPage { .. } => true
+        .AgentStop { .. } | .AgentStopMember { .. } | .AgentShowLook { .. } | .AgentJobs => true
+        .StartFindReels { .. } | .StartMakeReels { .. } => true
+        .CancelPluginPreview | .ShowPluginFolder { .. } | .CancelGalleryInstall => true
+        .TemplateView { .. } | .TemplateForProject { .. } => true
+        .OpenLogs | .LogUiError { .. } => true
+        .TelemetryStatus | .SetTelemetry { .. } | .TelemetryNotNow | .ShowTelemetry => true
+        .ChatgptCancelSignIn => true
+        .AccountCancelSignIn | .AccountManage => true
+        .SyncStatus | .SyncNow => true
+        .OpenPreviewWindow | .ShowInFolder { .. } | .QuitAnyway => true
+        _ => false
+    }
+}
+
+priv fn whole(clip_id: Option<str>, steady: bool, turns: Option<u8>) -> Option<nz.engine.render.Whole> {
+    if clip_id is .Some(id) { .Some(nz.engine.render.Whole { clip_id: id.clone(), steady, turns }) } else { .None }
+}
+
+priv fn stickers() -> nz.mcp.stickers.StickerCatalog needs { nz.mcp.Kept, nz.mcp.Native } {
+    let shared = nz.mcp.stickers.catalog()
+    let all = shared.with({ c => c.clone() })
+    std.sync.Shared.release(move shared)
+    all
+}
+
+priv fn sticker_thumbs(keys: Vec<str>, px: u32) -> Vec<nz.app.api.Picture> needs { Working } fails { nz.model.Error } {
+    let out: Vec<nz.app.api.Picture> = []
+    for url in nz.mcp.stickers.thumbnails(keys.view_of(), px) { out.push(picture_of(url) ?? fail failed("A sticker could not be drawn")) }
+    out
+}
+
+/// The values of a plugin's inputs, by their ids.
+priv fn inputs(values: nz.serde.Value) -> nz.serde.Sorted<nz.serde.Value> { if values.as_object() is .Some(all) { all.to_owned() } else { nz.serde.Sorted.new<nz.serde.Value>() } }
+
+/// Stops a job by its id. A preview copy or an object the person stopped stays stopped until they ask for it again.
+fn App.cancel_job(a: App, id: str) needs { std.sys.Clock, std.sys.Fs } {
+    if id.starts_with("agent:") {
+        let _ = a.open.with_mutex({ mut p => try p.host.jobs.get(id[6..id.len()].clone(), true) })
+        return
+    }
+    if !a.jobs.cancel(id) { return }
+    if id.starts_with("proxy:") {
+        let copy = nz.engine.proxy.proxy_path(a.cache, id[6..id.len()].clone())
+        a.flags({ mut f => { let _ = f.proxy_skipped.insert(copy.clone()) } })
+    }
+    if id.starts_with("object:") { a.flags({ mut f => { let _ = f.objects_skipped.insert(id[7..id.len()].clone()) } }) }
+}

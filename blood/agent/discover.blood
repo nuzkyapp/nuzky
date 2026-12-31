@@ -1,0 +1,295 @@
+namespace nz.agent
+
+@derive(nz.serde.Serde, Copy, Eq, Hash, Show)
+pub enum AgentId {
+    Claude
+    Opencode
+    Codex
+    Antigravity
+    /// Runs in Nuzky on the user's ChatGPT sign-in, so there is nothing to install or find.
+    @nz.serde.Serde(rename: "chatgpt") ChatGpt
+}
+
+pub fn AgentId.name(id: AgentId) -> str {
+    match id {
+        .Claude => "Claude Code"
+        .Opencode => "OpenCode"
+        .Codex => "Codex"
+        .Antigravity => "Antigravity CLI"
+        .ChatGpt => "ChatGPT"
+    }
+}
+
+/// The executable, and the variable that points the panel at another one, such as the fake agent of the E2E tests.
+priv fn program_of(id: AgentId) -> Option<(str, str)> {
+    match id {
+        .Claude => .Some(("claude", "NUZKY_AGENT_CLAUDE"))
+        .Opencode => .Some(("opencode", "NUZKY_AGENT_OPENCODE"))
+        .Codex => .Some(("codex", "NUZKY_AGENT_CODEX"))
+        .Antigravity => .Some(("agy", "NUZKY_AGENT_AGY"))
+        .ChatGpt => .None
+    }
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+pub struct AgentInfo {
+    pub id: AgentId
+    pub name: str
+    /// The executable, or none when it is not installed.
+    pub path: Option<str>
+    pub version: Option<str>
+}
+
+/// Where installers put these CLIs when the app was started without the user's shell `PATH`, e.g. from a desktop
+/// launcher.
+priv fn known_dirs(home: Option<str>) -> Vec<str> needs { nz.sys.Vars } {
+    let dirs: Vec<str> = []
+    if home is .Some(own) {
+        for dir in [".local/bin", ".claude/local", ".opencode/bin", ".npm-global/bin", ".bun/bin", ".volta/bin"] {
+            dirs.push(join(own, dir))
+        }
+    }
+    if std.os.target() is .Windows {
+        // npm's global folder, where `npm install -g` puts Codex, and where Antigravity CLI's installer puts agy.
+        if nz.sys.Vars.var("APPDATA") is .Some(dir) { dirs.push(join(dir, "npm")) }
+        if nz.sys.Vars.var("LOCALAPPDATA") is .Some(dir) { dirs.push(join(join(dir, "agy"), "bin")) }
+    } else {
+        for dir in ["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"] { dirs.push(dir.clone()) }
+    }
+    dirs
+}
+
+pub fn executable(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) {
+        .Ok(stat) => stat.kind is .File && (std.os.target() is .Windows || stat.mode & 0x49 != 0)
+        .Err(_) => false
+    }
+}
+
+/// The `PATH` agents are looked for and run with. An app started from the Dock or Finder gets only launchd's `PATH`,
+/// which misses CLIs from version managers such as vite-plus or nvm, and a Node CLI found anyway could not start `node`.
+/// The login shell's `PATH` adds the folders the user's terminal has. In a Flatpak it is the login shell's outside the
+/// sandbox, where the agents run.
+fn agent_path() -> str needs { nz.sys.Host, Kept } {
+    let held = Kept.memory()
+    defer let_go(move held)
+    while true {
+        let seen = held.with_mutex { mut m =>
+            let seen = m.path.clone()
+            if seen is .Unknown { m.path = .Looking }
+            seen
+        }
+        match seen {
+            .Found(path) => return path.clone()
+            .Unknown => {
+                let path = look_for_path()
+                held.with_mutex { mut m => m.path = .Found(path.clone()) }
+                return path
+            }
+            .Looking => std.sys.Clock.sleep(std.time.millis(10))
+        }
+    }
+    ""
+}
+
+priv fn look_for_path() -> str needs { nz.sys.Host, Kept } {
+    let current = user_var("PATH") ?? ""
+    if sandbox().is_some() { return shell_path("-ilc") ?? "/usr/local/bin:/usr/bin" }
+    if !(std.os.target() is .MacOs) { return current }
+    let .Some(shell) = shell_path("-ilc") else { return current }
+    let dirs: Vec<str> = []
+    // The app's own come first, so a start from a terminal keeps the terminal's order.
+    for path in [current, shell] {
+        for dir in split_path(path) { if !dirs.contains(dir) { dirs.push(dir.clone()) } }
+    }
+    std.text.join(dirs, ":")
+}
+
+/// The `PATH` of a new terminal window, which starts a login shell on macOS only. In a terminal it is this process's own;
+/// there a second interactive shell would also stop until the time is up, as it may not take the terminal over.
+pub fn terminal_path() -> str needs { nz.sys.Host, Kept } {
+    if std.sys.Stdio.is_tty(0) { return user_var("PATH") ?? "" }
+    let options = if std.os.target() is .MacOs { "-ilc" } else { "-ic" }
+    if shell_path(options) is .Some(path) { return path }
+    user_var("PATH") ?? ""
+}
+
+priv fn shell_path(options: str) -> Option<str> needs { nz.sys.Host, Kept } {
+    // Between markers, since an interactive shell's startup files may print too; `printenv`, since fish joins its
+    // "$PATH" with spaces.
+    let script = "printf '<nuzky-path>'; printenv PATH; printf '</nuzky-path>'"
+    let shell = if sandbox().is_some() {
+        // The sandbox has a shell of its own; only the system outside knows the user's.
+        let c = user_command("/bin/sh")
+        c.add(["-c", "shell=$$(getent passwd \"$$(id -u)\" | cut -d: -f7); exec \"$${shell:-/bin/sh}\" \"$$@\"", "sh"])
+        c
+    } else {
+        user_command(nz.sys.Vars.var("SHELL")?)
+    }
+    shell.add([options.clone(), script])
+    let output = (finish(shell, .None, std.time.seconds(5)) ?? .None)?
+    let text = std.text.from_utf8_lossy(output.stdout.view_of())
+    let start = text.rfind("<nuzky-path>") catch { std.NotFound { .. } => return .None }
+    let rest: view str = text[start + 12..text.len()]
+    let end = rest.find("</nuzky-path>") catch { std.NotFound { .. } => return .None }
+    .Some(nz.unicode.trim_end(rest[0..end]).to_owned())
+}
+
+priv fn locate(id: AgentId) -> Option<str> needs { nz.sys.Host, Kept } {
+    let (program, variable) = program_of(id)?
+    let inside = sandbox()
+    if inside is .Some(sandbox) && !sandbox.reaches_host { return .None }
+    if nz.sys.Vars.var(variable) is .Some(path) { return if executable(path) { .Some(path) } else { .None } }
+    // npm installs a CLI on Windows as a .cmd that runs it with Node.
+    let names: Vec<str> = if std.os.target() is .Windows { ["$program.exe", "$program.cmd"] } else { [program] }
+    let places: Vec<str> = []
+    let dirs = split_path(agent_path())
+    for dir in known_dirs(home_dir()) { dirs.push(dir.clone()) }
+    for dir in dirs { for name in names { places.push(join(dir, name)) } }
+    if inside.is_some() { return first_on_host(places) }
+    for place in places { if executable(place) { return .Some(place.clone()) } }
+    .None
+}
+
+/// The first of `places` with a program, outside the Flatpak's sandbox, which does not show them.
+priv fn first_on_host(places: [str]) -> Option<str> needs { nz.sys.Host, Kept } {
+    let find = user_command("/bin/sh")
+    find.add(["-c", "for p; do if [ -f \"$$p\" ] && [ -x \"$$p\" ]; then printf %s \"$$p\"; exit; fi; done", "sh"])
+    find.add(places)
+    let output = (finish(find, .None, std.time.seconds(5)) ?? .None)?
+    let found = (try std.text.from_utf8_slice(output.stdout.view_of())).ok()?
+    if found.is_empty() { .None } else { .Some(found) }
+}
+
+/// The first version-looking word of `--version`: "2.1.292 (Claude Code)", "codex-cli 0.160.1", "opencode v2.6.6".
+priv fn version_of(text: str) -> Option<str> {
+    for word in nz.unicode.split_whitespace(text) {
+        let word: view str = if word.starts_with("v") { word[1..word.len()] } else { word }
+        if !word.is_empty() && std.text.is_ascii_digit(word.byte(0)) && word.contains(".") { return .Some(word.to_owned()) }
+    }
+    .None
+}
+
+/// Runs a short CLI query, draining both pipes while it runs; none means it timed out.
+pub fn run(program: str, args: [str], env: [(str, str)], cwd: Option<str>, timeout: std.time.Duration) -> Option<std.sys.BytesOutput> needs { nz.sys.Host, Kept } fails { std.sys.IoError } {
+    run_with_input(program, args, env, cwd, .None, timeout)?
+}
+
+/// `run` without a `PATH`, so the program finds no other program by name.
+pub fn run_without_path(program: str, args: [str], timeout: std.time.Duration) -> Option<std.sys.BytesOutput> needs { nz.sys.Host, Kept } fails { std.sys.IoError } {
+    let command = user_command(program)
+    command.unset("PATH")
+    command.add(args)
+    finish(command, .None, timeout)?
+}
+
+/// `run` with `input` on its stdin, which then closes.
+pub fn run_with_input(program: str, args: [str], env: [(str, str)], cwd: Option<str>, input: Option<str>, timeout: std.time.Duration) -> Option<std.sys.BytesOutput> needs { nz.sys.Host, Kept } fails { std.sys.IoError } {
+    let command = user_command(program)
+    command.set("PATH", agent_path())
+    command.add(args)
+    for (name, value) in env { command.set(name, value) }
+    if cwd is .Some(dir) { command.in_dir(dir) }
+    finish(command, input, timeout)?
+}
+
+/// The process groups, other than its own, of everything `pid` started, directly or through another process.
+fn process_groups(pid: u32) -> Vec<u32> needs { nz.sys.Host, Kept } {
+    let processes = processes()
+    let tree: Vec<u32> = [pid]
+    let groups: Vec<u32> = []
+    let next = 0u64
+    while next < tree.len() {
+        let parent = tree[next]
+        next += 1
+        for (child, of, group) in processes {
+            if of != parent || child == parent { continue }
+            if !tree.contains(child) { tree.push(child) }
+            if group > 1 && group != pid && !groups.contains(group) { groups.push(group) }
+        }
+    }
+    // A group led from outside the tree, such as Nuzky's own, is not the agent's to end.
+    groups.retain { group => tree.contains(group) }
+    groups
+}
+
+/// Whether a process of one of `groups` still runs.
+fn any_left(groups: Vec<u32>) -> bool needs { nz.sys.Host, Kept } {
+    if groups.is_empty() { return false }
+    for (_, _, group) in processes() { if groups.contains(group) { return true } }
+    false
+}
+
+/// Every process as its id, its parent's and its group's.
+priv fn processes() -> Vec<(u32, u32, u32)> needs { nz.sys.Host, Kept } {
+    let found: Vec<(u32, u32, u32)> = []
+    if std.os.target() is .Linux {
+        for entry in std.sys.Fs.list("/proc") ?? [] {
+            let .Some(pid) = whole_number(entry.name) else { continue }
+            let stat = std.text.from_utf8_lossy((std.sys.Fs.read("/proc/$pid/stat") ?? []).view_of())
+            // The program's name, in brackets, may hold spaces and brackets of its own.
+            let end = stat.rfind(")") catch { std.NotFound { .. } => continue }
+            let fields = nz.unicode.split_whitespace(stat[end + 1..stat.len()])
+            if fields.len() < 3 { continue }
+            if whole_number(fields[1]) is .Some(parent) && whole_number(fields[2]) is .Some(group) { found.push((pid, parent, group)) }
+        }
+        return found
+    }
+    let ps = user_command("/bin/ps")
+    ps.add(["-axo", "pid=,ppid=,pgid="])
+    let .Some(output) = finish(ps, .None, std.time.seconds(5)) ?? .None else { return found }
+    for line in std.text.from_utf8_lossy(output.stdout.view_of()).lines() {
+        let fields = nz.unicode.split_whitespace(line)
+        if fields.len() < 3 { continue }
+        if whole_number(fields[0]) is .Some(pid) && whole_number(fields[1]) is .Some(parent) && whole_number(fields[2]) is .Some(group) {
+            found.push((pid, parent, group))
+        }
+    }
+    found
+}
+
+/// `str::parse::<u32>`.
+fn whole_number(text: str) -> Option<u32> {
+    let digits = if text.starts_with("+") { text[1..text.len()].clone() } else { text.clone() }
+    if digits.is_empty() || digits.len() > 40 { return .None }
+    let n = 0u64
+    for byte in std.bytes.of_str(digits) {
+        if !std.text.is_ascii_digit(byte) { return .None }
+        n = n * 10 + (byte - '0').to_u64()
+        if n > std.u32.MAX.to_u64() { return .None }
+    }
+    .Some(n.to_u32())
+}
+
+priv fn version(path: str) -> Option<str> needs { nz.sys.Host, Kept } {
+    let output = (run(path, ["--version"], [], .None, std.time.seconds(5)) ?? .None)?
+    version_of(std.text.from_utf8_lossy(output.stdout.view_of()))
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum SignIn { SignedIn, SignedOut, Unknown }
+
+pub fn signed_in(id: AgentId, path: str) -> SignIn needs { nz.sys.Host, Kept } {
+    match id {
+        .Claude => {
+            let .Some(output) = run(path, ["auth", "status", "--json"], [], .None, std.time.seconds(5)) ?? .None else { return .Unknown }
+            let status = nz.serde.parse(output.stdout.view_of()) ?? nz.serde.Value.Null
+            match at(status, "loggedIn") {
+                .Some(held) => if held is .Bool(yes) { if yes { .SignedIn } else { .SignedOut } } else { .Unknown }
+                .None => .Unknown
+            }
+        }
+        .Codex => {
+            let .Some(output) = run(path, ["login", "status"], [], .None, std.time.seconds(5)) ?? .None else { return .Unknown }
+            if output.status is .Code { code } && code < 2 { if code == 0 { .SignedIn } else { .SignedOut } } else { .Unknown }
+        }
+        _ => .Unknown
+    }
+}
+
+/// Finds the installed agent and its version; a missing one has no path.
+pub fn find(id: AgentId) -> AgentInfo needs { nz.sys.Host, Kept } {
+    let path = locate(id)
+    let version: Option<str> = match path { .Some(path) => version(path), .None => .None }
+    AgentInfo { id, name: id.name(), path, version }
+}

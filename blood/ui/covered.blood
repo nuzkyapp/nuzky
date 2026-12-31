@@ -1,0 +1,41 @@
+/// What the face check found and how to move it.
+namespace nz.ui.covered
+
+@derive(Copy, Eq, Show, nz.serde.Serde) pub enum Kind { Caption, Text, Sticker, Graphic }
+
+/// A caption, title, sticker or graphic over a face, as the check reports it.
+@derive(Eq, Show, nz.serde.Serde)
+@nz.serde.Serde(plain: true)
+pub struct Covered { pub clip_id: str, pub kind: Kind, pub label: str, pub start_us: i64, pub end_us: i64, pub time_us: i64, pub suggestion: Option<Suggestion> }
+
+@derive(Eq, Show, nz.serde.Serde) pub struct Suggestion { pub edits: Vec<nz.model.edit.EditCmd> }
+
+/// The findings of one check, for the revision of the project it looked at.
+@derive(Eq, Show, nz.serde.Serde) pub struct FaceCheck { pub covered: Vec<Covered>, pub revision: u64, pub session_epoch: str }
+
+pub fn Kind.name(k: Kind) -> str { match k { .Caption => "Caption", .Text => "Text", .Sticker => "Sticker", .Graphic => "Graphic" } }
+
+pub const NOTHING_COVERED: str = "No caption, text, sticker or graphic covers a face."
+pub const CHECK_STALE: str = "The project changed since the check. Find text over faces again to move them."
+pub const NO_FREE_PLACE: str = "No free place nearby keeps clear of the face"
+
+/// Whether the findings still describe the project: any edit after the check may have moved what they name.
+pub fn FaceCheck.describes(f: FaceCheck, now: nz.session.Snapshot) -> bool { now.revision == f.revision && now.session_epoch == f.session_epoch }
+
+/// The edits that move every finding with a free place, and what they come to.
+pub fn move_off_faces(covered: [Covered]) -> (Vec<nz.model.edit.EditCmd>, str) {
+    let edits: Vec<nz.model.edit.EditCmd> = []
+    let moved: u64 = 0
+    let kinds: [Kind; 4] = [.Caption, .Text, .Sticker, .Graphic]
+    let counts: [u64; 4] = [0, 0, 0, 0]
+    for c in covered {
+        let .Some(s) = c.suggestion else { continue }
+        moved += 1
+        for i in 0u64..4 { if kinds[i] == c.kind { counts[i] += 1 } }
+        for e in s.edits { edits.push(e.clone()) }
+    }
+    let said: Vec<str> = []
+    for i in 0u64..4 { if counts[i] > 0 { said.push(nz.ui.usage.counted(counts[i], std.text.lower(kinds[i].name()))) } }
+    let left = covered.len() - moved
+    (edits, "Moved ${std.text.join(said, " and ")} off the face${if left > 0 { ", $left had no free place" } else { "" }}")
+}

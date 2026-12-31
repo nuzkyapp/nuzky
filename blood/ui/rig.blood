@@ -1,0 +1,564 @@
+/// A stand-in for the backend, for tests of screens. It holds a project in memory and applies edits, undo and redo with the
+/// real rules of `nz.model`, plays and seeks without a picture, and answers everything else from a script.
+///
+///     let t = nz.ui.rig.open(nz.ui.rig.sample())
+///     defer t.close()
+///     t.backend.on({ r => if r is .ListVersions { .. } { .Some(.Fail("STORE_UNREADABLE: x")) } else { .None } })
+///     t.click("versions")?
+///     assert t.d.text("versions-dialog").contains("could not be read")
+///     assert t.backend.count({ r => r is .ListVersions { .. } }) == 1
+///
+/// `t.d` is the driver of `nz.ui.driver`; after an act through it call `t.settle()`, which `click`, `key` and `say` here do.
+/// Without a window, `Backend.serve(mut e)` answers an `Editor` alone.
+///
+/// The preview has no picture until `t.backend.draws = .Some(nz.ui.rig.colours)`, or another function that draws the project
+/// at a time; `t.show(frame)` sends one frame as the engine would.
+namespace nz.ui.rig
+
+pub enum Reply {
+    Answer(nz.app.api.Answer)
+    Fail(str)
+    /// No answer until `Backend.release`.
+    Hold
+}
+
+pub struct Backend {
+    pub project: nz.model.edit.Editor
+    pub path: str = "/projects/talk.nuzky"
+    pub epoch: str = "epoch-1"
+    pub revision: u64 = 1
+    pub run: Option<str> = .None
+    pub recovery: bool = false
+    pub read_only: bool = false
+    /// The media whose files are gone, by id; relinking one brings all back.
+    pub missing: Vec<str> = []
+    pub playing: bool = false
+    pub time_us: i64 = 0
+    pub rate: f64 = 1.0
+    /// The thumbnails of media items by id, and what every other picture asked of the backend shows, such as a tile's.
+    pub thumbs: Vec<(str, nz.app.api.Picture)> = []
+    pub frame: Option<nz.app.api.Picture> = .None
+    /// The projects of the home screen, its collections and drafts.
+    pub shelf: Shelf = Shelf {}
+    /// What Settings and Get set up know of the computer; without one they learn nothing of it.
+    pub computer: Option<Computer> = .None
+    /// The templates, and what this computer lacks of those saved or taken in from now on.
+    pub templates: Vec<nz.mcp.templates.TemplateInfo> = []
+    pub lacks: Vec<str> = []
+    pub style: Option<nz.mcp.style.StyleView> = .None
+    /// The agents this computer has, none until a test installs some, and the models each names.
+    pub agents: Vec<nz.agent.AgentInfo> = []
+    pub models: Vec<nz.account.chatgpt.Model> = []
+    pub chatgpt: nz.account.chatgpt.Status = .SignedOut { email: .None, notice: .None }
+    pub chats: Vec<nz.app.agent_panel.ChatSummary> = []
+    /// The run Undo would take back and the one Redo would make again.
+    pub undo_run: Option<str> = .None
+    pub redo_run: Option<str> = .None
+    /// The sounds of the library: those built in, those every search finds, those added before from any project, and what a
+    /// link points at.
+    pub sounds: Vec<nz.mcp.sounds.Sound> = []
+    pub found: Vec<nz.mcp.sounds.Sound> = []
+    pub kept: Vec<nz.mcp.sounds.Sound> = []
+    pub linked: Option<nz.mcp.sounds.Sound> = .None
+    /// Whether the person read whose the rights to music and videos from YouTube are.
+    pub rights: bool = false
+    /// The plugins on this computer, and those of the gallery, which installing brings here.
+    pub plugins: Vec<nz.mcp.plugins.Plugin> = []
+    pub gallery: Vec<nz.mcp.plugin_gallery.Entry> = []
+    styles: Vec<nz.model.edit.CaptionPreset> = []
+    relinked: Option<Vec<str>> = .None
+    generation: u32 = 0
+    script: Vec<fn(nz.app.api.Request) -> Option<Reply>> = []
+    log: Vec<nz.app.api.Request> = []
+    held: Vec<nz.ui.Asked> = []
+    /// Draws the frame the preview shows at a time of the timeline; without it none comes.
+    pub draws: Option<fn(nz.model.Project, i64) -> nz.preview.Frame> = .None
+    frames: Vec<nz.preview.Frame> = []
+    events: Vec<nz.app.api.Event> = []
+}
+
+pub fn Backend.new(move project: nz.model.Project) -> Backend { Backend { project: nz.model.edit.Editor.new(move project) } }
+
+/// Answers some requests in place of the usual: `reply` looks at each and leaves the others to None. The rule added last is
+/// asked first.
+pub fn Backend.on(mut b: Backend, reply: fn(nz.app.api.Request) -> Option<Reply>) { b.script.push(reply) }
+
+/// Forgets the last rule of `on`.
+pub fn Backend.off(mut b: Backend) { let _ = b.script.try_pop() }
+
+/// How many requests like this came so far.
+pub fn Backend.count(b: Backend, like: (nz.app.api.Request) -> bool) -> u64 {
+    let n: u64 = 0
+    for r in b.log { if like(r) { n += 1 } }
+    n
+}
+
+/// Every request so far, in order.
+pub fn Backend.requests(b: Backend) -> Vec<nz.app.api.Request> { b.log.clone() }
+
+/// The last request like this.
+pub fn Backend.last(b: Backend, like: (nz.app.api.Request) -> bool) -> Option<nz.app.api.Request> {
+    let found: Option<nz.app.api.Request> = .None
+    for r in b.log { if like(r) { found = .Some(r.clone()) } }
+    found
+}
+
+/// Sends an event by itself, as a job or an agent does, with the next `serve`.
+pub fn Backend.send(mut b: Backend, move event: nz.app.api.Event) { b.events.push(move event) }
+
+/// What else a job's event says; the kind is the part of its id before the colon when left out.
+pub struct Said { pub progress: f32 = 0.0, pub kind: str = "", pub label: str = "", pub message: Option<str> = .None, pub output: Option<str> = .None, pub phase: Option<str> = .None }
+
+/// Reports a job: `b.job("export:1", "running", progress: 0.5)`.
+pub fn Backend.job(mut b: Backend, id: str, status: str, move said: Said) {
+    let at = id.find(":") catch { std.NotFound { .. } => id.len() }
+    let Said { progress, kind, label, message, output, phase } = move said
+    b.events.push(.Job { job: nz.app.api.JobEvent { id: id.clone(), kind: if kind == "" { "${id[0..at]}" } else { kind }, label, status: status.clone(), progress, phase, message, output } })
+}
+
+/// The project as the backend has it now.
+pub fn Backend.snapshot(b: Backend, move select: Vec<str>, shown: Option<nz.model.timelines.Shown>) -> nz.session.Snapshot {
+    nz.session.Snapshot {
+        project: b.project.project.clone(), timelines: b.project.project.list_timelines(), shown: shown.clone(), revision: b.revision, session_epoch: b.epoch.clone(),
+        open_run_label: b.run.clone(), open_run_agent: .None, recovery: b.recovery, can_undo: b.project.can_undo(), can_redo: b.project.can_redo(), undo_run: b.undo_run.clone(), redo_run: b.redo_run.clone(),
+        path: b.path.clone(), select: move select, agent_bridge_error: .None, read_only: b.read_only, missing: b.missing.clone(),
+    }
+}
+
+/// Something the AI panel's agent says or does, in the conversation the panel sent a message in last.
+pub fn Backend.agent(mut b: Backend, move event: nz.agent.AgentEvent) {
+    let .Some(sent) = b.last({ r => r is .AgentSend { .. } }) else { return }
+    if sent is .AgentSend { chat, .. } { b.events.push(.Agent { chat: chat.clone(), event }) }
+}
+
+/// The same of a team of agents.
+pub fn Backend.team(mut b: Backend, move event: nz.app.team.TeamEvent) {
+    let .Some(sent) = b.last({ r => r is .AgentSend { .. } }) else { return }
+    if sent is .AgentSend { chat, .. } { b.events.push(.Team { chat: chat.clone(), event }) }
+}
+
+/// An agent opens a run, which locks the project.
+pub fn Backend.begin_run(mut b: Backend, label: str) { b.run = .Some(label.clone()); b.events.push(.RunChanged { label: .Some(label.clone()) }) }
+
+/// The open run ends, kept, with what it changed.
+pub fn Backend.end_run(mut b: Backend, id: str, changes: Vec<nz.session.summary.RunChange>) {
+    b.run = .None
+    b.revision += 1
+    b.undo_run = .Some(id.clone())
+    b.redo_run = .None
+    b.events.push(.ProjectChanged { snapshot: b.snapshot([], .None) })
+    b.events.push(.RunSummary { run_id: id.clone(), changes: changes.clone(), changed: changes.len() > 0, cut: false })
+    b.events.push(.RunChanged { label: .None })
+}
+
+/// An edit of an agent, or of another window: the project changes and says so.
+pub fn Backend.edit(mut b: Backend, move cmds: Vec<nz.model.edit.EditCmd>) needs { nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.model.Error } {
+    let _ = b.project.apply_batch(move cmds, .None)?
+    b.revision += 1
+    b.events.push(.ProjectChanged { snapshot: b.snapshot([], .None) })
+}
+
+/// Answers all the editor asked, and what it asks after each answer, until it asks nothing more.
+pub fn Backend.serve(mut b: Backend, mut e: nz.ui.Editor) needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    for _ in 0..1000u64 {
+        let asked = e.take_asked()
+        let events = std.mem.take(mut b.events)
+        if asked.is_empty() && events.is_empty() { return }
+        for event in move events { e.receive(move event) }
+        for a in move asked {
+            b.log.push(a.request.clone())
+            b.answer(mut e, move a)
+        }
+    }
+}
+
+/// Answers what `Hold` kept back, in the order asked: by the rules there are now, or as usual.
+pub fn Backend.release(mut b: Backend, mut e: nz.ui.Editor) needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let held = std.mem.take(mut b.held)
+    for a in move held { b.answer(mut e, move a) }
+}
+
+priv fn Backend.answer(mut b: Backend, mut e: nz.ui.Editor, move a: nz.ui.Asked) needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    match b.scripted(a.request) {
+        .Some(.Hold) => b.held.push(move a)
+        .Some(.Fail(message)) => e.receive(.Answered { id: a.id, answer: .Failed { message } })
+        .Some(.Answer(answer)) => e.receive(.Answered { id: a.id, answer })
+        .None => {
+            if b.waits(a.request) is .Some(reply) { if reply is .Answer(answer) { e.receive(.Answered { id: a.id, answer: answer.clone() }) } else { b.held.push(move a) }; return }
+            let answer = b.usual(a.request)
+            e.receive(.Answered { id: a.id, answer: move answer })
+        }
+    }
+}
+
+priv fn Backend.scripted(b: Backend, r: nz.app.api.Request) -> Option<Reply> {
+    for i in 0..b.script.len() {
+        let rule = b.script[b.script.len() - 1 - i]
+        let reply = rule(r)
+        if !reply.is_none() { return reply.clone() }
+    }
+    .None
+}
+
+priv fn Backend.transport(mut b: Backend) {
+    b.generation += 1
+    b.events.push(.Transport { of: .Project, transport: .{ playing: b.playing, t_us: b.time_us, rate: if b.playing { b.rate } else { 1.0 }, generation: b.generation } })
+}
+
+priv fn Backend.apply(mut b: Backend, cmds: Vec<nz.model.edit.EditCmd>, coalesce: Option<str>, epoch: Option<str>) -> Result<nz.session.Snapshot, str> needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    if epoch != .Some(b.epoch.clone()) { return .Err("EPOCH_CHANGED: another project is open") }
+    if b.run is .Some(_) { return .Err("RUN_ACTIVE: an agent edits the project") }
+    let outcome = b.project.apply_batch(cmds.clone(), coalesce.clone()) catch { nz.model.Error { message, .. } => return .Err("EDIT_REJECTED: $message; project unchanged") }
+    b.revision += 1
+    b.events.push(.Saved { revision: b.revision, error: .None })
+    .Ok(b.snapshot(outcome.select.clone(), .None))
+}
+
+priv fn answer_of(r: Result<nz.session.Snapshot, str>) -> nz.app.api.Answer { match r { .Ok(s) => .ApplyEdits(s.clone()), .Err(message) => .Failed { message: message.clone() } } }
+
+priv fn Backend.history(mut b: Backend, shown: Option<nz.model.timelines.Shown>) -> nz.app.api.Answer {
+    if shown is .None { return .Failed { message: "NOTHING_TO_UNDO" } }
+    b.revision += 1
+    let undone = std.mem.replace(mut b.undo_run, b.redo_run.clone())
+    b.redo_run = undone
+    .Undo(b.snapshot([], shown))
+}
+
+/// Adds files as videos of 10 s, pictures and sounds by their names; what is none of them fails as FFmpeg has it.
+priv fn Backend.imports(mut b: Backend, paths: Vec<str>) -> nz.app.api.Answer {
+    let added: Vec<str> = []
+    let failed: Vec<nz.app.api.ImportFailure> = []
+    for path in paths {
+        let .Some(kind) = nz.ui.media_kind(path) else { failed.push(nz.app.api.ImportFailure { path: path.clone(), error: "Cannot open $path: Invalid data found when processing input" }); continue }
+        let id = "new-${b.project.project.assets.len()}"
+        let seen = !(kind is .Audio)
+        b.project.project.assets.push(nz.model.Asset { id: id.clone(), name: nz.ui.import_text.file_name(path), path: path.clone(), kind, duration_us: if kind is .Image { 0 } else { 10_000_000 }, width: if seen { 1080 } else { 0 }, height: if seen { 1920 } else { 0 }, fps: if kind is .Video { 30.0 } else { 0.0 }, has_audio: !(kind is .Image), credit: .None, part: .None, speech: .None })
+        added.push(id)
+    }
+    b.revision += 1
+    .ImportMedia(nz.app.api.ImportResult { snapshot: b.snapshot([], .None), added, failed, silent: [] })
+}
+
+priv fn Backend.sound_settings(b: Backend) -> nz.app.sounds.SoundSettings { nz.app.sounds.SoundSettings { freesound: false, has_key: false, youtube_rights: b.rights } }
+
+/// Adds a sound of the library with its credit and a clip of it on a track of sound, as one undo step.
+priv fn Backend.add_sound(mut b: Backend, id: str, start_us: i64, epoch: Option<str>) -> nz.app.api.Answer needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let sound: Option<nz.mcp.sounds.Sound> = .None
+    for all in [b.sounds.clone(), b.found.clone(), b.kept.clone()] { for s in all { if s.id == id { sound = .Some(s.clone()) } } }
+    if b.linked is .Some(s) { if s.id == id { sound = .Some(s.clone()) } }
+    let .Some(s) = sound else { return .Failed { message: "SOUND_UNAVAILABLE: no such sound" } }
+    let own = "sound-${b.project.project.assets.len()}"
+    let asset = nz.model.Asset { id: own.clone(), name: s.title.clone(), path: "/data/sounds/${s.id.replace(":", "-")}.mp3", kind: .Audio, duration_us: s.duration_us, width: 0, height: 0, fps: 0.0, has_audio: true, credit: s.credit(), part: .None, speech: .None }
+    match b.apply([.AddAssets { assets: [asset] }, .AddClip { asset_id: own, start_us: .Some(start_us), track_id: .None }], .None, epoch) { .Ok(snap) => .SoundAdd(snap.clone()), .Err(message) => .Failed { message: message.clone() } }
+}
+
+/// "title-card" puts a title at the start, any other plugin gives the project its name.
+priv fn Backend.run_plugin(mut b: Backend, id: str, epoch: Option<str>) -> nz.app.api.Answer needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let title = id == "title-card"
+    let style = std.json.decode<nz.model.TextStyle>("{\"fontSize\":120,\"color\":\"#ffffff\"}") catch { std.json.Bad { .. } => return .Failed { message: "a style" } }
+    let cmd: nz.model.edit.EditCmd = if title { .AddText { start_us: 0, duration_us: .None, text: "Title card", style, transform: .None, anim_in: .None, anim_out: .None } } else { .RenameProject { name: "Run by $id" } }
+    match b.apply([cmd], .None, epoch) {
+        .Ok(snap) => .RunPlugin(nz.mcp.json.object([("snapshot", nz.mcp.json.of(snap.clone())), ("message", if title { nz.mcp.json.text("Added a title.") } else { nz.serde.Value.Null })]))
+        .Err(message) => .Failed { message: message.clone() }
+    }
+}
+
+/// Brings a plugin of the gallery to this computer.
+priv fn Backend.install(mut b: Backend, id: str) -> nz.app.api.Answer {
+    for i in 0..b.gallery.len() {
+        if b.gallery[i].id != id { continue }
+        b.gallery[i].state = .Installed
+        b.gallery[i].installed_version = .Some(b.gallery[i].version.clone())
+        let p = b.gallery[i].clone()
+        let effects: Vec<nz.engine.plugin_effects.EffectDef> = [nz.engine.plugin_effects.EffectDef { id: l.id.clone(), name: l.name.clone(), kind: l.kind, params: [] } for l in p.looks]
+        b.plugins.retain { q => q.id != id }
+        b.plugins.push(plugin(id, p.name, p.description, effects))
+    }
+    b.events.push(.PluginsChanged)
+    .InstallGalleryPlugin(b.gallery.clone())
+}
+
+/// An installed plugin with a script, or one that only adds these looks.
+pub fn plugin(id: str, name: str, description: str, effects: Vec<nz.engine.plugin_effects.EffectDef>) -> nz.mcp.plugins.Plugin {
+    let runs = effects.is_empty()
+    nz.mcp.plugins.Plugin {
+        id: id.clone(), status: "ok", error: .None, readme: .None, runs, access_key: .None, allowed: false
+        manifest: .Some(nz.mcp.plugins.Manifest { nuzky_plugin: 4, id: id.clone(), name: name.clone(), description: description.clone(), version: "1.0.0", author: .None, license: .None, actions: [], needs: [], inputs: [], sections: [], files: [], effects: effects.clone(), tools: [] })
+        effects: [nz.mcp.plugins.EffectStatus { id: d.id.clone(), status: "ok", error: .None } for d in effects]
+    }
+}
+
+/// What the real backend would answer, as far as it matters to the interface.
+priv fn Backend.usual(mut b: Backend, r: nz.app.api.Request) -> nz.app.api.Answer needs { nz.model.edit.Ids, nz.model.edit.Drawing } {
+    if b.shelved(r) is .Some(answer) { return answer.clone() }
+    if b.settled(r) is .Some(answer) { return answer.clone() }
+    if b.styled(r) is .Some(answer) { return answer.clone() }
+    match r {
+        .Boot => .Boot(nz.app.api.Boot {
+            limits: nz.model.edit.limits(), snapshot: b.snapshot([], .None), preview_url: "", transport: .{ playing: false, t_us: 0, rate: 1.0, generation: 0 }, engine_error: .None, startup_notice: .None,
+            version: "0.1.0", update_checks: false, update_way: .Nuzky, allow_programs: .None, crashed: false, telemetry: nz.app.telemetry.TelemetryStatus { problems: false, conversations: false, asked: true, sent: 0 }, update_note: .None,
+        })
+        .ApplyEdit { cmd, coalesce, expected_epoch, .. } => answer_of(b.apply([cmd.clone()], coalesce, expected_epoch))
+        .ApplyEdits { cmds, coalesce, expected_epoch, .. } => answer_of(b.apply(cmds, coalesce, expected_epoch))
+        .Undo { .. } if b.relinked is .Some(_) => { b.missing = std.mem.take(mut b.relinked) ?? []; b.revision += 1; .Undo(b.snapshot([], .None)) }
+        .Undo { steps, .. } => { let shown = b.project.undo_steps(steps ?? 1); b.history(shown) }
+        .Redo { .. } => { let shown = b.project.redo(); b.history(shown) }
+        .PeekHistory { redo, .. } => match b.project.peek(redo) {
+            .None => .PeekHistory(.None)
+            .Some(peek) => {
+                let project = peek.project.to_owned()
+                let shown = project.show_change(b.project.project)
+                .PeekHistory(.Some(nz.session.HistoryPeek { label: peek.label.to_owned(), ai: peek.key is .Some(key) && key.starts_with("run:"), revision: b.revision, project, shown }))
+            }
+        }
+        .OpenTimeline { timeline_id, .. } => {
+            let _ = b.project.open(timeline_id) catch { nz.model.Error { message, .. } => return .Failed { message } }
+            b.revision += 1
+            .OpenTimeline(b.snapshot([], .None))
+        }
+        .StopRun { discard, .. } => {
+            b.run = .None
+            if discard == .Some(true) { let _ = b.project.undo() }
+            b.revision += 1
+            b.events.push(.RunChanged { label: .None })
+            .StopRun(b.snapshot([], .None))
+        }
+        .ResolveRecovery { action, .. } => {
+            b.recovery = false
+            if action == "restore" { b.revision += 1 }
+            .ResolveRecovery(b.snapshot([], .None))
+        }
+        .Play => { b.playing = true; b.rate = 1.0; b.transport(); .Done }
+        .PlayAt { rate } => { b.playing = true; b.rate = rate; b.transport(); .Done }
+        .Pause => { b.playing = false; b.transport(); .Done }
+        .Seek { t_us } => { b.time_us = t_us; b.transport(); .Done }
+        .LayerBounds { t_us } => { b.draw(t_us); .LayerBounds(layers(b.project.project, t_us)) }
+        .SourcePreviewOpen { .. } => .SourcePreviewOpen(nz.app.api.VideoPreview { url: "", width: 1920, height: 1080, duration_us: 60_000_000, fps: 30.0 })
+        .SettingsSetAside => .SettingsSetAside([])
+        .SpeechCardNotice => .SpeechCardNotice(false)
+        .ListProjects => .ListProjects([])
+        .MissingMedia { .. } => .MissingMedia(b.missing.clone())
+        .Thumbnail { asset_id } => {
+            for (id, p) in b.thumbs { if id == asset_id { return .Thumbnail(.Some(p.clone())) } }
+            .Thumbnail(.None)
+        }
+        .TileFrames { requests, .. } => .TileFrames([if b.frame is .Some(p) { Option<nz.app.api.TilePicture>.Some(nz.app.api.TilePicture { picture: p.clone(), at_us: 0, frames: 1, fps: 0.0 }) } else { .None } for _ in requests])
+        .TileMotion { .. } => .TileMotion(.None)
+        .ColorPreviews { looks, .. } => .ColorPreviews(.Some([b.frame.clone() for _ in looks]))
+        .StickerThumbs { keys, .. } => .StickerThumbs([b.frame.clone() ?? nz.app.api.Picture { width: 0, height: 0, rgba: [] } for _ in keys])
+        .StickerSearch { .. } => .StickerSearch([])
+        .ListPlugins => .ListPlugins(b.plugins.clone())
+        .RemovePlugin { id } => { b.plugins.retain { p => p.id != id }; .Done }
+        .EffectIssues => .EffectIssues([])
+        .GalleryPlugins { .. } => .GalleryPlugins(b.gallery.clone())
+        .GalleryPreview { .. } => .GalleryPreview(b.frame.clone() ?? nz.app.api.Picture { width: 0, height: 0, rgba: [] })
+        .InstallGalleryPlugin { id, .. } => b.install(id)
+        .RunPlugin { id, expected_epoch, .. } => b.run_plugin(id, expected_epoch)
+        .SoundLibrary => .SoundLibrary(b.sounds.clone())
+        .SoundDownloaded => .SoundDownloaded(b.kept.clone())
+        .SoundSearch { .. } => .SoundSearch(nz.mcp.sounds.Page { sounds: b.found.clone(), more: false, r#service: "Openverse" })
+        .SoundSettings => .SoundSettings(b.sound_settings())
+        .SetSoundSettings { .. } => .SetSoundSettings(b.sound_settings())
+        .ConfirmYoutubeRights => { b.rights = true; .ConfirmYoutubeRights(b.sound_settings()) }
+        .SoundLink { .. } => if b.linked is .Some(s) { .SoundLink(s.clone()) } else { .Failed { message: "INVALID_LINK: no video" } }
+        .SoundPreview { .. } => .SoundPreview(nz.app.api.PreviewStarted { duration_us: 6_000_000 })
+        .SoundAdd { id, start_us, expected_epoch } => b.add_sound(id, start_us, expected_epoch)
+        .ListLuts => .ListLuts([])
+        .CaptionStyles => .CaptionStyles(b.styles.clone())
+        .SaveCaptionStyle { style } => { b.styles.push(style.clone()); .SaveCaptionStyle(b.styles.clone()) }
+        .RenameCaptionStyle { from, to } => { for s in mut b.styles { if s.name == from { s.name = to.clone() } }; .RenameCaptionStyle(b.styles.clone()) }
+        .DeleteCaptionStyle { name } => { b.styles.retain { s => s.name != name }; .DeleteCaptionStyle(b.styles.clone()) }
+        .StickerAdd { .. } => .StickerAdd(b.snapshot([], .None))
+        .RelinkMedia { asset_id, .. } => {
+            let found = b.missing.clone()
+            b.relinked = .Some(found.clone())
+            b.missing = []
+            b.revision += 1
+            .RelinkMedia(nz.app.api.RelinkResult { snapshot: nz.session.Snapshot { can_undo: true, ..b.snapshot([], .None) }, relinked: found })
+        }
+        .ImportMedia { paths, .. } => b.imports(paths)
+        .SpeechModels => .SpeechModels([])
+        .SpeechLanguage => .SpeechLanguage(.None)
+        .ScreenRecording => .ScreenRecording(.None)
+        .ScreenRecordStop { .. } => .ScreenRecordStop(.None)
+        .ScreenWindows => .ScreenWindows([])
+        .PickFiles { .. } => .PickFiles([])
+        .PickSavePath { .. } => .PickSavePath(.None)
+        .Filmstrip { .. } => .Filmstrip(.None)
+        .Waveform { .. } => .Waveform(.None)
+        .ExportDestination { .. } => .ExportDestination(.None)
+        .AgentList => .AgentList(b.agents.clone())
+        .AgentModels { .. } => .AgentModels(b.models.clone())
+        .AgentChats => .AgentChats(b.chats.clone())
+        .AgentJobs => .AgentJobs([])
+        .ChatgptStatus { .. } => .ChatgptStatus(b.chatgpt.clone())
+        .ClipboardMedia => .ClipboardMedia(nz.app.api.ClipboardMedia { paths: [], picture: .None })
+        _ => .Done
+    }
+}
+
+priv fn Backend.settled(mut b: Backend, r: nz.app.api.Request) -> Option<nz.app.api.Answer> {
+    let was = std.mem.take(mut b.computer)
+    if move was is .Some(c) { let answer = c.answer(r); b.computer = .Some(move c); return answer }
+    .None
+}
+
+priv fn Backend.waits(mut b: Backend, r: nz.app.api.Request) -> Option<Reply> {
+    let was = std.mem.take(mut b.computer)
+    if move was is .Some(c) { let reply = c.browser(r); b.computer = .Some(move c); return reply }
+    .None
+}
+
+/// Changes the computer of a test that has one.
+pub fn Backend.on_computer(mut b: Backend, change: |mut Computer| -> ()) {
+    let was = std.mem.take(mut b.computer)
+    if move was is .Some(c) { change(mut c); b.computer = .Some(move c) }
+}
+
+/// Sends the frame at a time, as the engine does once the project changed or the playhead moved.
+priv fn Backend.draw(mut b: Backend, t_us: i64) {
+    let .Some(draws) = b.draws else { return }
+    let drawn = draws(b.project.project, t_us)
+    b.frames.push(nz.preview.Frame { width: drawn.width, height: drawn.height, flags: 0, t_us, due_ns: 0, generation: b.generation, rgba: drawn.rgba.clone() })
+}
+
+/// A frame of the canvas's shape, 72 pixels on its shorter side, whose red grows to the right and green down, so a colour
+/// says which point of it it is.
+pub fn colours(p: nz.model.Project, _t_us: i64) -> nz.preview.Frame {
+    let k = 72.0 / std.num.min(p.canvas.width, p.canvas.height).to_f64()
+    painted((p.canvas.width.to_f64() * k).to_u32(), (p.canvas.height.to_f64() * k).to_u32(), { x, y => [(x * 255.0).to_u8(), (y * 255.0).to_u8(), 60] })
+}
+
+/// A paused frame whose pixels `at` paints, from their places in shares of it.
+pub fn painted(width: u32, height: u32, at: (f64, f64) -> [u8; 3]) -> nz.preview.Frame {
+    let rgba: Vec<u8> = []
+    for y in 0..height { for x in 0..width {
+        for v in at((x.to_f64() + 0.5) / width.to_f64(), (y.to_f64() + 0.5) / height.to_f64()) { rgba.push(v) }
+        rgba.push(255)
+    } }
+    nz.preview.Frame { width, height, flags: 0, t_us: 0, due_ns: 0, generation: 0, rgba }
+}
+
+/// Where the engine would draw the layers at a time, bottom to top: exactly for pictures and shapes, roughly for texts.
+pub fn layers(p: nz.model.Project, t_us: i64) -> Vec<nz.app.timeline.LayerBounds> {
+    let out: Vec<nz.app.timeline.LayerBounds> = []
+    let (cw, ch) = (p.canvas.width.to_f64(), p.canvas.height.to_f64())
+    for t in p.tracks {
+        if t.hidden || t.kind is .Audio { continue }
+        for c in t.clips {
+            if !c.contains(t_us) { continue }
+            let (w, h): (f64, f64) = match c.content {
+                .Media(_) => {
+                    let .Some(a) = p.clip_asset(c) else { continue }
+                    let fit = std.num.min<f64>(cw / a.width.to_f64(), ch / a.height.to_f64())
+                    (a.width.to_f64() * fit, a.height.to_f64() * fit)
+                }
+                .Shape(s) => (s.style.width.to_f64(), std.num.max<f64>(s.style.height.to_f64(), s.style.stroke_width.to_f64()))
+                .Text(x) => (x.text.char_count().to_f64() * x.style.font_size.to_f64() * 0.55, x.style.font_size.to_f64() * 1.2)
+                .Graphic(_) => (cw, ch)
+                .Adjustment(_) => continue
+            }
+            let at = nz.ui.keyframes.transform_at_playhead(c, t_us)
+            let mid = nz.ui.hit.pt(cw * (0.5 + at.x.to_f64()), ch * (0.5 + at.y.to_f64()))
+            let (hw, hh) = (w * at.scale.to_f64() / 2.0, h * at.scale.to_f64() / 2.0)
+            let square = nz.ui.hit.Quad { a: nz.ui.hit.pt(mid.x - hw, mid.y - hh), b: nz.ui.hit.pt(mid.x + hw, mid.y - hh), c: nz.ui.hit.pt(mid.x + hw, mid.y + hh), d: nz.ui.hit.pt(mid.x - hw, mid.y + hh) }
+            let frame = nz.ui.layer_box.each(square, { q => nz.ui.layer_box.rotate_about(q, mid, at.rotation.to_f64()) })
+            out.push(nz.app.timeline.LayerBounds { clip_id: c.id.clone(), corners: points(nz.ui.layer_box.crop_quad(frame, nz.ui.crop.of(at.crop).flipped(c.flips()))), frame: points(frame) })
+        }
+    }
+    out
+}
+
+priv fn points(q: nz.ui.hit.Quad) -> [[f32; 2]; 4] {
+    let out: [[f32; 2]; 4] = [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]
+    for i in 0u64..4 { let p = nz.ui.layer_box.corner(q, i); out[i] = [p.x.to_f32(), p.y.to_f32()] }
+    out
+}
+
+/// A window of the app that nobody sees, over a stand-in backend.
+pub struct Test { pub d: nz.ui.driver.Driver<nz.ui.Editor, nz.ui.Msg>, pub backend: Backend }
+
+priv fn main_window(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) { nz.ui.draw(.Main, e, mut u) }
+
+/// Opens the app on `project` and lets it start. `w` and `h` are the window's size.
+pub fn open(move project: nz.model.Project, w: f32 = 1440.0, h: f32 = 900.0) -> Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } { over(Backend.new(move project), w, h) }
+
+/// The same over a backend prepared before it starts.
+pub fn over(move backend: Backend, w: f32 = 1440.0, h: f32 = 900.0) -> Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } { alone(move backend, main_window, w, h) }
+
+/// The same with this drawn in place of the app's window: one part of a screen, as `draw` of its file takes it.
+pub fn alone(move backend: Backend, draw: fn(nz.ui.Editor, mut nz.ui.kit.Ui<nz.ui.Msg>) -> (), w: f32 = 1440.0, h: f32 = 900.0) -> Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let e = nz.ui.Editor.new(nz.ui.stored.Stored {})
+    // A new profile is asked for its keys at its first project, over whatever a test does there.
+    e.keys_due = false
+    let t = Test { d: nz.ui.driver.open<nz.ui.Editor, nz.ui.Msg>(w, h, move e, draw, nz.ui.update), backend: move backend }
+    t.settle()
+    t
+}
+
+pub fn Test.close(mut t: Test) needs { ui.WindowHost } { t.d.close() }
+
+/// Answers what the window asked and draws until nothing is left to do.
+pub fn Test.settle(mut t: Test) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    for _ in 0..50u64 {
+        t.backend.serve(mut t.d.state)
+        t.d.stage.give(.Do(.Nothing))
+        let drawn = std.mem.take(mut t.backend.frames)
+        for f in move drawn { let now = t.d.stage.runner.now_ns(); nz.ui.take_frame(mut t.d.state, .Project, move f, now) }
+        let _ = nz.ui.serve_frames(mut t.d.state, mut t.d.stage, t.d.stage.runner.now_ns())
+        nz.ui.serve_pictures(mut t.d.state, mut t.d.stage)
+        t.d.settle()
+        nz.ui.serve_pictures(mut t.d.state, mut t.d.stage)
+        if !t.d.state.is_asking() { return }
+    }
+}
+
+pub fn Test.click(mut t: Test, key: str) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.ui.driver.Missing } { t.d.click(key)?; t.settle() }
+
+/// Presses a key by its stored name, such as "Ctrl+Z".
+pub fn Test.key(mut t: Test, chord: str) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } { t.d.key(chord); t.settle() }
+
+/// Sends a message as a control would.
+pub fn Test.say(mut t: Test, move m: nz.ui.Msg) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } { t.d.send(move m); t.settle() }
+
+/// Lets time pass: toasts, waits, the time a key is held. The time of day, which the shell keeps up to date, goes with it.
+pub fn Test.wait(mut t: Test, ms: u64) needs { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let end = std.sys.Clock.now() + ms * 1_000_000
+    while std.sys.Clock.now() < end {
+        t.d.state.now_ms = (std.sys.Clock.now() / 1_000_000).to_i64()
+        t.backend.serve(mut t.d.state)
+        t.d.turn()
+        std.sys.Clock.sleep(std.time.millis(4))
+    }
+    t.settle()
+}
+
+/// Sends a drawn frame to a player, due now, and shows it.
+pub fn Test.show(mut t: Test, of: nz.app.api.Source, move frame: nz.preview.Frame) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let now = t.d.stage.runner.now_ns()
+    frame.due_ns = now
+    nz.ui.take_frame(mut t.d.state, of, move frame, now)
+    t.settle()
+}
+
+/// The texts of the toasts that show, the oldest first.
+pub fn Test.toasts(t: Test) -> Vec<str> { t.d.names(.Toast) }
+
+/// A vertical talk of 20 s: two halves of a video on the main track, captions over them, a photo over the first and music
+/// under it all.
+pub fn sample() -> nz.model.Project { std.json.decode<nz.model.Project>(SAMPLE) catch { bad => { let _ = dbg(nz.serde.message(bad, SAMPLE)); nz.model.Project.new("Broken sample") } } }
+
+priv const SAMPLE: str = r##"{"version":17,"name":"Talk","canvas":{"width":1080,"height":1920,"fps":30,"background":"#000000"},
+"assets":[
+{"id":"talk","name":"talk.mp4","path":"/media/talk.mp4","kind":"video","durationUs":60000000,"width":1080,"height":1920,"fps":30,"hasAudio":true},
+{"id":"photo","name":"photo.jpg","path":"/media/photo.jpg","kind":"image","durationUs":0,"width":1200,"height":800,"fps":0,"hasAudio":false},
+{"id":"song","name":"City walk.m4a","path":"/media/song.m4a","kind":"audio","durationUs":180000000,"width":0,"height":0,"fps":0,"hasAudio":true}],
+"tracks":[
+{"id":"main","kind":"video","name":"Main","clips":[
+{"id":"a","startUs":0,"durationUs":10000000,"content":{"type":"media","assetId":"talk","sourceInUs":0}},
+{"id":"b","startUs":10000000,"durationUs":10000000,"content":{"type":"media","assetId":"talk","sourceInUs":20000000}}]},
+{"id":"over","kind":"video","clips":[{"id":"p","startUs":2000000,"durationUs":3000000,"content":{"type":"media","assetId":"photo","sourceInUs":0,"transform":{"x":0.1,"y":-0.2,"scale":0.5,"rotation":0,"opacity":1}}}]},
+{"id":"words","kind":"text","name":"Captions","clips":[
+{"id":"w1","startUs":0,"durationUs":4000000,"content":{"type":"text","text":"Hello there","style":{"fontSize":80,"color":"#ffffff"},"words":[{"text":"Hello","startUs":0,"endUs":1500000},{"text":"there","startUs":1600000,"endUs":3000000}]}},
+{"id":"w2","startUs":10000000,"durationUs":4000000,"content":{"type":"text","text":"Second part","style":{"fontSize":80,"color":"#ffffff"},"words":[{"text":"Second","startUs":0,"endUs":1500000},{"text":"part","startUs":1600000,"endUs":3000000}]}}]},
+{"id":"music","kind":"audio","name":"Music","keepInPlace":true,"clips":[{"id":"m","startUs":0,"durationUs":30000000,"content":{"type":"media","assetId":"song","sourceInUs":0,"volume":0.3}}]}]}"##

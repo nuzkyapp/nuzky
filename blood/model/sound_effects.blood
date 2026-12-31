@@ -1,0 +1,20 @@
+namespace nz.model.sound_effects
+
+/// What a clip's sound goes through.
+@derive(Copy, Eq, Show)
+pub struct Effects {
+    pub voice: nz.model.VoiceEffect
+    pub equalizer: nz.model.Equalizer
+    pub room: nz.model.Room
+}
+
+/// None for a clip without any, which plays as it always did.
+pub fn Effects.of(clip: nz.model.Clip) -> Option<Effects> {
+    let .Media(m) = clip.content else { return .None }
+    let flat = m.equalizer.bass_db == 0.0 && m.equalizer.mid_db == 0.0 && m.equalizer.treble_db == 0.0
+    if m.voice_effect.kind is .None && flat && m.room.kind is .None { return .None }
+    .Some(Effects { voice: m.voice_effect, equalizer: m.equalizer, room: m.room })
+}
+
+/// Frames the room rings on after the sound.
+pub fn Effects.tail(e: Effects) -> i64 { e.room.tail_us() * nz.model.SAMPLE_RATE.to_i64() / 1_000_000 }

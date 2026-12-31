@@ -1,0 +1,240 @@
+/// Where the AI panel sits: a full-height column at either edge, sharing the inspector's column, or floating; and dragging it
+/// from one place to another.
+namespace nz.ui.dock
+
+pub const PLACE: nz.ui.Place = .Over
+/// Under the menus and the pointer of the agent, over the editor.
+pub const ORDER: i64 = -10
+
+@derive(Copy, Eq, Show) pub enum Mode { Right, Left, Inspector, Float }
+/// What the column the AI panel shares with the inspector shows.
+@derive(Copy, Eq, Show) pub enum Column { Ai, Inspector }
+@derive(Copy, Eq, Show) pub struct Rect { pub x: f32, pub y: f32, pub w: f32, pub h: f32 }
+
+pub const WIDTH: f32 = 336.0
+pub const LEAST: f32 = 300.0
+priv const MOST: f32 = 640.0
+priv const FLOAT_MIN_W: f32 = 300.0
+priv const FLOAT_MIN_H: f32 = 320.0
+/// The editor beside a docked panel: the window's margin, the rail, a 300 px inspector, the narrowest preview, and the gaps, the
+/// last one before the panel; the library opens over the preview. The cover editor, reels and the voiceover keep the library's
+/// pane beside the rail, so the editor needs that much more while one of them shows.
+priv const EDITOR_MIN: f32 = 8.0 + 64.0 + 300.0 + 340.0 + 18.0
+priv const LIBRARY_INLINE: f32 = 280.0 + 6.0
+/// How close to a window edge the pointer must be to dock there.
+priv const EDGE: f32 = 64.0
+
+priv const KEY: str = "nuzky.aiPanel"
+/// Saved places from before the right column became the default say so, so the inspector's place moves to it once.
+priv const PLACES: i64 = 2
+
+pub const TOO_NARROW: str = "The window is too narrow for a column here. Make it wider, or share the inspector's column."
+
+pub fn Mode.label(m: Mode) -> str { match m { .Right => "Dock right", .Left => "Dock left", .Inspector => "Share with the inspector", .Float => "Floating" } }
+priv fn Mode.id(m: Mode) -> str { match m { .Right => "right", .Left => "left", .Inspector => "inspector", .Float => "float" } }
+
+/// What is remembered across launches; `float` is None until the panel floated.
+@derive(Copy, Eq, Show) pub struct Saved { pub open: bool = false, pub mode: Mode = .Right, pub width: f32 = WIDTH, pub float: Option<Rect> = .None }
+
+/// A drag of the panel: where in it it was taken hold of, how large it floats, and the place under the pointer.
+@derive(Copy, Eq, Show) struct Moving { x: f32, y: f32, grab_x: f32, grab_y: f32, w: f32, h: f32, moved: bool = false, target: Mode = .Float, zone: Rect = Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, slot: Option<Rect> = .None }
+
+@derive(Copy, Eq, Show) pub struct Sides { pub left: bool = false, pub right: bool = false, pub top: bool = false, pub bottom: bool = false }
+
+pub struct State {
+    kept: Option<Saved> = .None
+    pub column: Column = .Ai
+    moving: Option<Moving> = .None
+    /// What the edge being dragged started from.
+    sizing: Option<Rect> = .None
+}
+
+pub enum Msg {
+    /// Ctrl+J and AI in the top bar.
+    Toggle
+    Close
+    Choose { mode: Mode }
+    Show { column: Column }
+    Width { w: Option<f32> }
+    /// The panel is taken hold of at a point of the window, of the box it stands in; `menu`: let go where it was, it opens the
+    /// choices.
+    Take { x: f32, y: f32, box: Rect }
+    Move { x: f32, y: f32 }
+    Drop { menu: bool }
+    PutBack
+    Nudge { dx: f32, dy: f32 }
+    Resize { sides: Sides, dx: f32, dy: f32, start: bool }
+    Grow { dw: f32, dh: f32 }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Dock(m)) }
+
+priv fn number(v: nz.serde.Value, key: str) -> Option<f32> { if v.get(key) is .Some(n) { if n.as_f64() is .Some(x) { .Some(x.to_f32()) } else { .None } } else { .None } }
+
+/// The place as it was left.
+pub fn saved(e: nz.ui.Editor) -> Saved {
+    if e.screens.dock.kept is .Some(s) { return s }
+    let out = Saved {}
+    let .Some(v) = e.stored.json(KEY) else { return out }
+    if !(v is .Object(_)) { return out }
+    if v.get("open") is .Some(on) { out.open = on is .Bool(b) && b }
+    if v.get("mode") is .Some(m) { if m.as_str() is .Some(id) { for x in [Mode.Right, Mode.Left, Mode.Inspector, Mode.Float] { if x.id() == id { out.mode = x } } } }
+    if out.mode is .Inspector && number(v, "places") != .Some(PLACES.to_f32()) { out.mode = .Right }
+    if number(v, "width") is .Some(w) { out.width = w }
+    if v.get("float") is .Some(f) { if number(f, "x") is .Some(x) && number(f, "y") is .Some(y) && number(f, "w") is .Some(w) && number(f, "h") is .Some(h) { out.float = .Some(Rect { x, y, w, h }) } }
+    out
+}
+
+priv fn keep(mut e: nz.ui.Editor, s: Saved) {
+    e.screens.dock.kept = .Some(s)
+    let float = if s.float is .Some(f) { "{\"x\":${text(f.x)},\"y\":${text(f.y)},\"w\":${text(f.w)},\"h\":${text(f.h)}}" } else { "null" }
+    e.stored.set(KEY, "{\"open\":${s.open},\"mode\":\"${s.mode.id()}\",\"width\":${text(s.width)},\"float\":$float,\"places\":$PLACES}")
+    sync(mut e)
+}
+
+priv fn text(v: f32) -> str { nz.ui.numbers.short(v.to_f64(), 2) }
+
+/// The cover editor, reels or the voiceover keep the library's pane beside the rail.
+priv fn inline_library(e: nz.ui.Editor) -> bool { e.voiceover is .Some(_) || !(e.deliverable is .Video) }
+
+/// The widest a docked column can be in this window, None when a column does not fit at all.
+pub fn most(e: nz.ui.Editor, window_w: f32) -> Option<f32> {
+    let room = window_w - EDITOR_MIN - (if inline_library(e) { LIBRARY_INLINE } else { 0.0 }) - nz.ui.layout.MARGIN
+    if room < LEAST { .None } else { .Some(std.num.min<f32>(MOST, room)) }
+}
+
+priv fn fitted(e: nz.ui.Editor, w: f32, window_w: f32) -> f32 { std.f32.round(std.num.max<f32>(LEAST, std.num.min<f32>(most(e, window_w) ?? LEAST, w))) }
+
+/// Keeps a floating panel inside the window, at least its smallest size, with its header reachable.
+pub fn inside(r: Rect, window: (f32, f32)) -> Rect {
+    let gap = nz.ui.layout.GAP
+    let w = std.f32.round(std.num.max<f32>(FLOAT_MIN_W, std.num.min<f32>(window.0 - 2.0 * gap, r.w)))
+    let h = std.f32.round(std.num.max<f32>(FLOAT_MIN_H, std.num.min<f32>(window.1 - 2.0 * gap, r.h)))
+    Rect { x: std.f32.round(std.num.max<f32>(gap, std.num.min<f32>(window.0 - gap - w, r.x))), y: std.f32.round(std.num.max<f32>(gap, std.num.min<f32>(window.1 - gap - h, r.y))), w, h }
+}
+
+priv fn first_float(window: (f32, f32)) -> Rect {
+    let top = nz.ui.layout.TOP_BAR + nz.ui.layout.GAP
+    Rect { x: window.0 - nz.ui.layout.MARGIN - 380.0, y: top, w: 380.0, h: std.num.min<f32>(600.0, window.1 - top - nz.ui.layout.MARGIN) }
+}
+
+/// How the panel stands in the window now. `side_fits`: a column fits at an edge; `folded`: the panel takes the library's room,
+/// which opens over the preview from its rail.
+@derive(Copy, Eq, Show) pub struct Layout { pub open: bool, pub mode: Mode, pub width: f32, pub float: Rect, pub side_fits: bool, pub column: Column, pub folded: bool }
+
+/// Where the panel shows: a column that no longer fits beside the editor shares the inspector's column instead, and the chosen
+/// place comes back once the window is wide enough.
+pub fn layout(e: nz.ui.Editor) -> Layout {
+    let s = saved(e)
+    let fits = most(e, e.window.0) is .Some(_)
+    let mode = if s.mode is .Left | .Right && !fits { Mode.Inspector } else { s.mode }
+    Layout { open: s.open, mode, width: fitted(e, s.width, e.window.0), float: inside(s.float ?? first_float(e.window), e.window), side_fits: fits, column: e.screens.dock.column, folded: s.open && !(mode is .Float) && !inline_library(e) }
+}
+
+/// Whether the column holds both the conversation and the inspector; reels hide the inspector.
+pub fn is_shared(e: nz.ui.Editor) -> bool { let l = layout(e); l.open && l.mode is .Inspector }
+
+/// Whether the inspector is what the shared column shows, under a header of the panel's.
+pub fn hosts_inspector(e: nz.ui.Editor) -> bool { is_shared(e) && e.screens.dock.column is .Inspector && !(e.deliverable is .Reels) }
+
+/// Lets the library fold or unfold beside the panel.
+fn sync(mut e: nz.ui.Editor) { nz.ui.panel.library.fold(mut e, layout(e).folded) }
+
+/// Opens the panel, with the conversation showing where it shares the column.
+pub fn open(mut e: nz.ui.Editor) {
+    let s = saved(e)
+    let hidden = !s.open || hosts_inspector(e)
+    e.screens.dock.column = .Ai
+    keep(mut e, Saved { open: true, ..s })
+    if hidden && e.page is .Editor { e.cmds.focus("ai-field") }
+}
+
+pub fn close(mut e: nz.ui.Editor) { let s = saved(e); keep(mut e, Saved { open: false, ..s }) }
+
+/// Shows the inspector: where the AI shares its column, the column switches to it.
+pub fn show_inspector(mut e: nz.ui.Editor) { if is_shared(e) { e.screens.dock.column = .Inspector } }
+
+/// Whether the panel is lifted out of its place.
+pub fn is_lifted(e: nz.ui.Editor) -> bool { e.screens.dock.moving is .Some(m) && m.moved }
+
+/// Where the lifted panel is, past the window's edge too.
+pub fn lifted(e: nz.ui.Editor) -> Option<Rect> { if e.screens.dock.moving is .Some(m) && m.moved { .Some(Rect { x: m.x - m.grab_x, y: m.y - m.grab_y, w: m.w, h: m.h }) } else { .None } }
+
+/// The place under the pointer, and the area the panel would take there.
+priv fn target_at(e: nz.ui.Editor, m: Moving) -> (Mode, Rect) {
+    let (w, h) = e.window
+    let top = nz.ui.layout.TOP_BAR
+    let margin = nz.ui.layout.MARGIN
+    if most(e, w) is .Some(_) && m.y > top {
+        let width = fitted(e, saved(e).width, w)
+        if m.x < EDGE { return (.Left, Rect { x: margin, y: top, w: width, h: h - top - margin }) }
+        if m.x > w - EDGE { return (.Right, Rect { x: w - margin - width, y: top, w: width, h: h - top - margin }) }
+    }
+    if m.slot is .Some(s) { if m.x >= s.x && m.x <= s.x + s.w && m.y >= s.y && m.y <= s.y + s.h { return (.Inspector, s) } }
+    (.Float, inside(Rect { x: m.x - m.grab_x, y: m.y - m.grab_y, w: m.w, h: m.h }, e.window))
+}
+
+/// Where the inspector stands, as the frame draws it: the panel dropped there shares its column.
+priv fn slot(e: nz.ui.Editor) -> Option<Rect> { if e.deliverable is .Reels && !is_shared(e) { .None } else { nz.ui.frame_inspector(e) } }
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    let s = saved(e)
+    match m {
+        .Toggle => {
+            if is_shared(e) && e.screens.dock.column is .Inspector && !(e.deliverable is .Reels) { e.screens.dock.column = .Ai; e.cmds.focus("ai-field"); return }
+            e.screens.dock.column = .Ai
+            if s.open { close(mut e) } else { open(mut e) }
+        }
+        .Close => close(mut e)
+        .Choose { mode } => { e.screens.dock.column = .Ai; keep(mut e, Saved { open: true, mode, ..s }); e.cmds.focus("ai-field") }
+        .Show { column } => e.screens.dock.column = column
+        .Width { w } => keep(mut e, Saved { width: w ?? WIDTH, ..s })
+        .Take { x, y, box } => {
+            let size = inside(s.float ?? first_float(e.window), e.window)
+            e.screens.dock.moving = .Some(Moving { x, y, grab_x: std.num.min<f32>(x - box.x, size.w - 24.0), grab_y: std.num.min<f32>(y - box.y, 40.0), w: size.w, h: size.h, slot: slot(e) })
+        }
+        .Move { x, y } => {
+            let .Some(old) = e.screens.dock.moving else { return }
+            if !old.moved && std.f32.hypot(x - old.x, y - old.y) < 5.0 { return }
+            let next = Moving { x, y, moved: true, ..old }
+            let (target, zone) = target_at(e, next)
+            e.screens.dock.moving = .Some(Moving { target, zone, ..next })
+        }
+        .Drop { menu } => {
+            let .Some(m) = std.mem.take(mut e.screens.dock.moving) else { return }
+            if !m.moved { if menu { nz.ui.ai.menus.toggle(mut e, .Place) }; return }
+            e.screens.dock.column = .Ai
+            if m.target is .Float { keep(mut e, Saved { open: true, mode: .Float, float: .Some(m.zone), ..s }) } else { keep(mut e, Saved { open: true, mode: m.target, ..s }) }
+            e.cmds.focus("ai-field")
+        }
+        .PutBack => e.screens.dock.moving = .None
+        .Nudge { dx, dy } => { let f = layout(e).float; keep(mut e, Saved { float: .Some(inside(Rect { x: f.x + dx, y: f.y + dy, ..f }, e.window)), ..s }) }
+        .Resize { sides, dx, dy, start } => {
+            if start { e.screens.dock.sizing = .Some(layout(e).float); return }
+            let .Some(f) = e.screens.dock.sizing else { return }
+            let w = std.num.max<f32>(FLOAT_MIN_W, f.w + (if sides.right { dx } else if sides.left { -dx } else { 0.0 }))
+            let h = std.num.max<f32>(FLOAT_MIN_H, f.h + (if sides.bottom { dy } else if sides.top { -dy } else { 0.0 }))
+            let (x, y) = (if sides.left { f.x + f.w - w } else { f.x }, if sides.top { f.y + f.h - h } else { f.y })
+            keep(mut e, Saved { float: .Some(inside(Rect { x, y, w, h }, e.window)), ..s })
+        }
+        .Grow { dw, dh } => { let f = layout(e).float; keep(mut e, Saved { float: .Some(inside(Rect { w: f.w + dw, h: f.h + dh, ..f }, e.window)), ..s }) }
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Started | .Voiceover | .Shows(_) { sync(mut e) } }
+
+pub fn shows(e: nz.ui.Editor) -> bool { is_lifted(e) && e.page is .Editor }
+
+/// The docking place the dragged panel would land in, an outline of that area named at its bottom, under the lifted panel.
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(m) = e.screens.dock.moving else { return }
+    u.only_keys([("Esc", me(.PutBack))])
+    if !(m.target is .Float) {
+        let z = m.zone
+        u.floating("dock-zone", z.x, z.y, nz.ui.kit.Lay { w: .Px(z.w), h: .Px(z.h), radius: 12.0, fill: nz.ui.kit.ACCENT.fade(0.1), line: nz.ui.kit.ACCENT, line_w: 2.0, glass: true, align: .Center, justify: .End, pad: nz.ui.kit.Edges { bottom: 18.0 } }) { mut u =>
+            u.row("dock-name", radius: 6.0, fill: nz.ui.kit.black(0.6), pad: nz.ui.kit.pad(8.0, 4.0)) { mut u => u.label(m.target.label(), size: 12.0, weight: .Medium) }
+        }
+    }
+    let r = Rect { x: m.x - m.grab_x, y: m.y - m.grab_y, w: m.w, h: m.h }
+    nz.ui.ai.lifted_panel(e, r, mut u)
+}

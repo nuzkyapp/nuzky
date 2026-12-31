@@ -1,0 +1,606 @@
+/// The editor's keys the user can change. A key is stored the same on every system ("Ctrl+Shift+Z", "Shift+←", "Space"),
+/// where Ctrl also means Cmd and Alt means Option; `system_key` names it as this system does wherever it shows.
+namespace nz.ui.keys
+
+@derive(Copy, Eq, Show) pub enum Action {
+    PlayPause, PlayBackward, Stop, PlayForward, FramePrev, FrameNext, SecondBack, SecondForward, CutPrev, CutNext, GoStart, GoEnd, Mute, Loop, Slower, Faster, FullScreen, PreviewWindow, Split, DeleteLeft, DeleteRight, Freeze, Crop, AddTransition, Delete, Duplicate, Copy, Cut, Paste, PasteAttributes, Undo, Redo, ZoomIn, ZoomOut, NextTimeline, PreviousTimeline, Import, Export, AiPanel, Projects
+}
+
+pub const ACTIONS: [Action; 40] = [.PlayPause, .PlayBackward, .Stop, .PlayForward, .FramePrev, .FrameNext, .SecondBack, .SecondForward, .CutPrev, .CutNext, .GoStart, .GoEnd, .Mute, .Loop, .Slower, .Faster, .FullScreen, .PreviewWindow, .Split, .DeleteLeft, .DeleteRight, .Freeze, .Crop, .AddTransition, .Delete, .Duplicate, .Copy, .Cut, .Paste, .PasteAttributes, .Undo, .Redo, .ZoomIn, .ZoomOut, .NextTimeline, .PreviousTimeline, .Import, .Export, .AiPanel, .Projects]
+
+/// The name it is saved under.
+pub fn Action.id(a: Action) -> str {
+    match a {
+        .PlayPause => "playPause"
+        .PlayBackward => "playBackward"
+        .Stop => "stop"
+        .PlayForward => "playForward"
+        .FramePrev => "framePrev"
+        .FrameNext => "frameNext"
+        .SecondBack => "secondBack"
+        .SecondForward => "secondForward"
+        .CutPrev => "cutPrev"
+        .CutNext => "cutNext"
+        .GoStart => "goStart"
+        .GoEnd => "goEnd"
+        .Mute => "mute"
+        .Loop => "loop"
+        .Slower => "slower"
+        .Faster => "faster"
+        .FullScreen => "fullScreen"
+        .PreviewWindow => "previewWindow"
+        .Split => "split"
+        .DeleteLeft => "deleteLeft"
+        .DeleteRight => "deleteRight"
+        .Freeze => "freeze"
+        .Crop => "crop"
+        .AddTransition => "addTransition"
+        .Delete => "delete"
+        .Duplicate => "duplicate"
+        .Copy => "copy"
+        .Cut => "cut"
+        .Paste => "paste"
+        .PasteAttributes => "pasteAttributes"
+        .Undo => "undo"
+        .Redo => "redo"
+        .ZoomIn => "zoomIn"
+        .ZoomOut => "zoomOut"
+        .NextTimeline => "nextTimeline"
+        .PreviousTimeline => "previousTimeline"
+        .Import => "import"
+        .Export => "export"
+        .AiPanel => "aiPanel"
+        .Projects => "projects"
+    }
+}
+
+/// What Settings › Keyboard calls it.
+pub fn Action.label(a: Action) -> str {
+    match a {
+        .PlayPause => "Play or pause"
+        .PlayBackward => "Play backwards, faster with each press"
+        .Stop => "Stop"
+        .PlayForward => "Play, faster with each press"
+        .FramePrev => "Previous frame"
+        .FrameNext => "Next frame"
+        .SecondBack => "Back 1 second"
+        .SecondForward => "Forward 1 second"
+        .CutPrev => "Previous cut"
+        .CutNext => "Next cut"
+        .GoStart => "Go to start"
+        .GoEnd => "Go to end"
+        .Mute => "Mute the preview"
+        .Loop => "Loop the preview"
+        .Slower => "Play the preview slower"
+        .Faster => "Play the preview faster"
+        .FullScreen => "Full screen preview"
+        .PreviewWindow => "Preview window"
+        .Split => "Split at the playhead"
+        .DeleteLeft => "Trim left of the playhead"
+        .DeleteRight => "Trim right of the playhead"
+        .Freeze => "Freeze frame"
+        .Crop => "Crop in the preview"
+        .AddTransition => "Add a transition at the cut"
+        .Delete => "Delete selection"
+        .Duplicate => "Duplicate"
+        .Copy => "Copy"
+        .Cut => "Cut"
+        .Paste => "Paste"
+        .PasteAttributes => "Paste attributes"
+        .Undo => "Undo"
+        .Redo => "Redo"
+        .ZoomIn => "Zoom in"
+        .ZoomOut => "Zoom out"
+        .NextTimeline => "Next timeline"
+        .PreviousTimeline => "Previous timeline"
+        .Import => "Import media"
+        .Export => "Export"
+        .AiPanel => "Open or close the AI panel"
+        .Projects => "Search projects, actions and settings"
+    }
+}
+
+/// The group it stands in.
+pub fn Action.group(a: Action) -> str {
+    match a {
+        .PlayPause | .PlayBackward | .Stop | .PlayForward | .FramePrev | .FrameNext | .SecondBack | .SecondForward | .CutPrev | .CutNext | .GoStart | .GoEnd | .Mute | .Loop | .Slower | .Faster | .FullScreen | .PreviewWindow => "Playback"
+        .Split | .DeleteLeft | .DeleteRight | .Freeze | .Crop | .AddTransition | .Delete | .Duplicate | .Copy | .Cut | .Paste | .PasteAttributes | .Undo | .Redo => "Edit"
+        .ZoomIn | .ZoomOut | .NextTimeline | .PreviousTimeline => "Timeline"
+        _ => "App"
+    }
+}
+
+priv fn nuzky_keys(a: Action) -> Vec<str> {
+    match a {
+        .PlayPause => ["Space"]
+        .PlayBackward => ["J"]
+        .Stop => ["K"]
+        .PlayForward => ["L"]
+        .FramePrev => ["←"]
+        .FrameNext => ["→"]
+        .SecondBack => ["Shift+←"]
+        .SecondForward => ["Shift+→"]
+        .CutPrev => ["↑"]
+        .CutNext => ["↓"]
+        .GoStart => ["Home"]
+        .GoEnd => ["End"]
+        .Mute => ["M"]
+        .Loop => ["Shift+L"]
+        .Slower => ["<"]
+        .Faster => [">"]
+        .FullScreen => ["F"]
+        .PreviewWindow => ["Shift+F"]
+        .Split => ["S"]
+        .DeleteLeft => ["Q"]
+        .DeleteRight => ["W"]
+        .Freeze => ["Shift+R"]
+        .Crop => ["C"]
+        .AddTransition => ["T"]
+        .Delete => ["Delete", "Backspace"]
+        .Duplicate => ["Ctrl+D"]
+        .Copy => ["Ctrl+C"]
+        .Cut => ["Ctrl+X"]
+        .Paste => ["Ctrl+V"]
+        .PasteAttributes => ["Ctrl+Alt+V"]
+        .Undo => ["Ctrl+Z"]
+        .Redo => ["Ctrl+Shift+Z", "Ctrl+Y"]
+        .ZoomIn => ["+", "="]
+        .ZoomOut => ["-"]
+        .NextTimeline => ["Ctrl+PgDn"]
+        .PreviousTimeline => ["Ctrl+PgUp"]
+        .Import => ["Ctrl+I"]
+        .Export => ["Ctrl+E"]
+        .AiPanel => ["Ctrl+J"]
+        .Projects => ["Ctrl+K"]
+    }
+}
+
+priv fn common_keys(a: Action) -> Vec<str> {
+    match a {
+        .PlayPause => ["Space"]
+        .PlayBackward => ["J"]
+        .Stop => ["K"]
+        .PlayForward => ["L"]
+        .FramePrev => ["←"]
+        .FrameNext => ["→"]
+        .SecondBack => ["Shift+←"]
+        .SecondForward => ["Shift+→"]
+        .CutPrev => ["↑"]
+        .CutNext => ["↓"]
+        .GoStart => ["Home"]
+        .GoEnd => ["End"]
+        .Mute => ["M"]
+        .Loop => []
+        .Slower => ["<"]
+        .Faster => [">"]
+        .PreviewWindow => ["Shift+F"]
+        .Delete => ["Delete", "Backspace"]
+        .Copy => ["Ctrl+C"]
+        .Cut => ["Ctrl+X"]
+        .Paste => ["Ctrl+V"]
+        .Undo => ["Ctrl+Z"]
+        .Redo => ["Ctrl+Shift+Z"]
+        .NextTimeline => ["Ctrl+PgDn"]
+        .PreviousTimeline => ["Ctrl+PgUp"]
+        .Import => ["Ctrl+I"]
+        .AiPanel => ["Ctrl+J"]
+        _ => []
+    }
+}
+
+priv fn capcut_keys(a: Action) -> Vec<str> {
+    match a {
+        .FullScreen => ["Ctrl+Shift+F"]
+        .Split => ["Ctrl+B"]
+        .DeleteLeft => ["Q"]
+        .DeleteRight => ["W"]
+        .Freeze => []
+        .Crop => []
+        .AddTransition => []
+        .Duplicate => ["Ctrl+D"]
+        .PasteAttributes => []
+        .ZoomIn => ["Ctrl+=", "Ctrl++"]
+        .ZoomOut => ["Ctrl+-"]
+        .Export => ["Ctrl+E"]
+        .Projects => ["Ctrl+K"]
+        _ => common_keys(a)
+    }
+}
+
+priv fn final_cut_keys(a: Action) -> Vec<str> {
+    match a {
+        .CutPrev => ["↑", ";"]
+        .CutNext => ["↓", "'"]
+        .Loop => ["Ctrl+L"]
+        .FullScreen => ["Ctrl+Shift+F"]
+        .Split => ["Ctrl+B"]
+        .DeleteLeft => ["Alt+["]
+        .DeleteRight => ["Alt+]"]
+        .Freeze => ["Alt+F"]
+        .Crop => ["Shift+C"]
+        .AddTransition => ["Ctrl+T"]
+        .Duplicate => ["Ctrl+D"]
+        .PasteAttributes => ["Ctrl+Shift+V"]
+        .ZoomIn => ["Ctrl+=", "Ctrl++"]
+        .ZoomOut => ["Ctrl+-"]
+        .Export => ["Ctrl+E"]
+        .Projects => ["Ctrl+K"]
+        _ => common_keys(a)
+    }
+}
+
+priv fn resolve_keys(a: Action) -> Vec<str> {
+    match a {
+        .Loop => ["Ctrl+/"]
+        .FullScreen => ["Ctrl+F"]
+        .Split => ["Ctrl+\\", "Ctrl+B"]
+        .DeleteLeft => ["Ctrl+Shift+["]
+        .DeleteRight => ["Ctrl+Shift+]"]
+        .Freeze => ["Shift+R"]
+        .Crop => []
+        .AddTransition => ["Ctrl+T"]
+        .Duplicate => []
+        .PasteAttributes => ["Alt+V"]
+        .ZoomIn => ["Ctrl+=", "Ctrl++"]
+        .ZoomOut => ["Ctrl+-"]
+        .Export => ["Ctrl+E"]
+        .Projects => ["Shift+1"]
+        _ => common_keys(a)
+    }
+}
+
+priv fn premiere_keys(a: Action) -> Vec<str> {
+    match a {
+        .FullScreen => ["Ctrl+`"]
+        .Split => ["Ctrl+K"]
+        .DeleteLeft => ["Q"]
+        .DeleteRight => ["W"]
+        .Freeze => []
+        .Crop => []
+        .AddTransition => ["Ctrl+D"]
+        .Duplicate => []
+        .PasteAttributes => ["Ctrl+Alt+V"]
+        .ZoomIn => ["=", "+"]
+        .ZoomOut => ["-"]
+        .Export => ["Ctrl+M"]
+        .Projects => ["Ctrl+O"]
+        _ => common_keys(a)
+    }
+}
+
+@derive(Copy, Eq, Show) pub enum Preset { Nuzky, Capcut, FinalCut, Resolve, Premiere }
+
+pub const PRESETS: [Preset; 5] = [.Nuzky, .Capcut, .FinalCut, .Resolve, .Premiere]
+
+/// The name it is saved under.
+pub fn Preset.id(p: Preset) -> str {
+    match p { .Nuzky => "nuzky", .Capcut => "capcut", .FinalCut => "finalCut", .Resolve => "resolve", .Premiere => "premiere" }
+}
+
+pub fn Preset.name(p: Preset) -> str {
+    match p { .Nuzky => "Nuzky", .Capcut => "CapCut", .FinalCut => "Final Cut Pro", .Resolve => "DaVinci Resolve", .Premiere => "Premiere Pro" }
+}
+
+/// The program's own keys for an action. One it has no key for gets none where Nuzky's key does another edit there, so a
+/// habit never changes the video unexpectedly.
+pub fn Preset.keys(p: Preset, a: Action) -> Vec<str> {
+    match p {
+        .Nuzky => nuzky_keys(a)
+        .Capcut => capcut_keys(a)
+        .FinalCut => final_cut_keys(a)
+        .Resolve => resolve_keys(a)
+        .Premiere => premiere_keys(a)
+    }
+}
+
+/// What the preview window's keys do in the editor: they play and move the playhead, as the window has no timeline.
+pub fn Action.from_preview_window(a: Action) -> bool {
+    a is .PlayPause | .PlayBackward | .Stop | .PlayForward | .FramePrev | .FrameNext | .SecondBack | .SecondForward | .CutPrev | .CutNext | .GoStart | .GoEnd | .Mute | .Loop | .Slower | .Faster
+}
+
+/// Keys the editor or the system already gives a job that does not move: dialogs, focus, clips and windows.
+pub fn reserved(chord: str) -> bool {
+    for k in ["Esc", "Tab", "Shift+Tab", "Enter", "Shift+Enter", "F2", "F8", "Shift+F10", "Ctrl+,", "Ctrl+W", "Ctrl+Q"] { if chord == k { return true } }
+    for held in ["Ctrl+", "Ctrl+Shift+", "Alt+", "Alt+Shift+"] {
+        for arrow in ["←", "→", "↑", "↓"] { if chord == "$held$arrow" { return true } }
+    }
+    false
+}
+
+/// A set and the keys changed by hand in it: what `nuzky.keys` keeps.
+@derive(Eq) pub struct Keys { pub preset: Preset = .Nuzky, changed: Vec<Changed> = [] }
+
+@derive(Eq) struct Changed { action: Action, keys: Vec<str> }
+
+fn Keys.changed_of(k: Keys, a: Action) -> Option<Vec<str>> {
+    for c in k.changed { if c.action == a { return .Some(c.keys.clone()) } }
+    .None
+}
+
+/// How many actions have other keys than the set gives them.
+pub fn Keys.changes(k: Keys) -> u64 { k.changed.len() }
+
+/// Whether the action's keys were changed by hand.
+pub fn Keys.is_changed(k: Keys, a: Action) -> bool { k.changed_of(a) is .Some(_) }
+
+/// The action's keys: the user's own, else the set's without those the user gave another action, so a key a newer version
+/// adds never takes one over.
+pub fn Keys.of(k: Keys, a: Action) -> Vec<str> {
+    if k.changed_of(a) is .Some(own) { return own }
+    let out: Vec<str> = []
+    for key in k.preset.keys(a) {
+        let taken = false
+        for c in k.changed { if c.action != a && c.keys.contains(key) { taken = true } }
+        if !taken { out.push(key.clone()) }
+    }
+    out
+}
+
+/// The action these keys run now: the first of the chords that has one.
+pub fn Keys.action_of(k: Keys, chords: Vec<str>) -> Option<Action> {
+    for chord in chords { for a in ACTIONS { if k.of(a).contains(chord) { return .Some(a) } } }
+    .None
+}
+
+priv fn put(mut changed: Vec<Changed>, action: Action, move keys: Vec<str>) {
+    for c in mut changed { if c.action == action { c.keys = move keys; return } }
+    changed.push(Changed { action, keys: move keys })
+}
+
+priv fn tidy(preset: Preset, move changed: Vec<Changed>) -> Vec<Changed> {
+    let out: Vec<Changed> = []
+    for c in move changed { if c.keys != preset.keys(c.action) { out.push(move c) } }
+    out
+}
+
+/// Gives `chord` to `action` alone; any other action that had it loses it.
+pub fn Keys.set(mut k: Keys, action: Action, chord: str) {
+    let changed = k.changed.clone()
+    put(mut changed, action, [chord.clone()])
+    for a in ACTIONS {
+        let keys = k.of(a)
+        if a != action && keys.contains(chord) { put(mut changed, a, keys.filter { x => x != chord }) }
+    }
+    k.changed = tidy(k.preset, move changed)
+}
+
+/// Back to the set's keys; another action that took one of them meanwhile keeps it.
+pub fn Keys.reset(mut k: Keys, action: Action) {
+    let taken: Vec<str> = []
+    for a in ACTIONS { if a != action { taken.append_move(k.of(a)) } }
+    let own = k.preset.keys(action)
+    let keys = own.filter { x => !taken.contains(x) }
+    let rest = k.changed.filter { c => c.action != action }
+    if keys.len() != own.len() { put(mut rest, action, move keys) }
+    k.changed = tidy(k.preset, move rest)
+}
+
+/// Puts every key of a set in place; changes made by hand go.
+pub fn Keys.choose(mut k: Keys, preset: Preset) { k = Keys { preset } }
+
+pub struct Imported { pub count: u64, pub lost: Vec<str> }
+
+/// Takes the keys a file from another editor gives Nuzky's actions, by their ids, on top of that editor's set. A key the
+/// file gives two actions stays with the first; the set's own key for an action the file leaves out yields to the file's.
+/// Answers how many actions got keys and the names of those left without one.
+pub fn Keys.take_imported(mut k: Keys, preset: Preset, imported: Vec<(str, Vec<str>)>) -> Imported {
+    let taken: Vec<str> = []
+    let changed: Vec<Changed> = []
+    let given: Vec<Action> = []
+    for a in ACTIONS {
+        for (id, keys) in imported {
+            if id != a.id() { continue }
+            let own = keys.filter { x => !reserved(x) && !taken.contains(x) }
+            taken.append_cloned(own)
+            changed.push(Changed { action: a, keys: move own })
+            given.push(a)
+        }
+    }
+    for a in ACTIONS {
+        let own = preset.keys(a)
+        let left = own.filter { x => !taken.contains(x) }
+        if !given.contains(a) && left.len() < own.len() { changed.push(Changed { action: a, keys: move left }) }
+    }
+    let count: u64 = 0
+    for c in changed { if given.contains(c.action) && c.keys.len() > 0 { count += 1 } }
+    k.preset = preset
+    k.changed = tidy(preset, move changed)
+    let lost: Vec<str> = []
+    for a in ACTIONS { if !given.contains(a) && preset.keys(a).len() > 0 && k.of(a).len() == 0 { lost.push(a.label()) } }
+    Imported { count, lost: move lost }
+}
+
+/// Reads what `nuzky.keys` keeps. What cannot be read counts as not there.
+pub fn Keys.from_json(text: str) -> Keys {
+    let v = nz.serde.parse(text) catch { std.json.Bad { .. } => return Keys {} }
+    let out = Keys {}
+    for p in PRESETS { if v.text("preset") is .Some(id) && id == p.id() { out.preset = p } }
+    let .Some(changed) = v.get("changed") else { return out }
+    for a in ACTIONS {
+        let .Some(kept) = changed.get(a.id()) else { continue }
+        let .Some(list) = kept.as_list() else { continue }
+        let keys: Vec<str> = []
+        let good = true
+        for item in list { if item.as_str() is .Some(s) && s.char_count() < 40 { keys.push("$s") } else { good = false } }
+        if good { out.changed.push(Changed { action: a, keys: move keys }) }
+    }
+    out
+}
+
+pub fn Keys.to_json(k: Keys) -> str {
+    let out = "{\"preset\":${std.json.encode(k.preset.id())},\"changed\":{"
+    for i in 0..k.changed.len() {
+        if i > 0 { out.push(",") }
+        out.push("${std.json.encode(k.changed[i].action.id())}:${std.json.encode(k.changed[i].keys)}")
+    }
+    out.push("}}")
+    out
+}
+
+/// A stored chord as this system's keyboard names it: "Cmd+Option+V" on a Mac, "Ctrl+Alt+V" elsewhere.
+pub fn system_key(chord: str) -> str {
+    if !nz.ui.system.mac() { return chord.clone() }
+    let out = ""
+    let parts = nz.ui.kit.chord_parts(chord)
+    for i in 0..parts.len() {
+        if i > 0 { out.push("+") }
+        let last = i + 1 == parts.len()
+        out.push(if parts[i] == "Ctrl" && !last { "Cmd" } else if parts[i] == "Alt" && !last { "Option" } else { parts[i].clone() })
+    }
+    out
+}
+
+/// A chord in as few letters as a menu of the system has it: "⌘K" and "⇧⌘Z" on a Mac, "Ctrl+K" elsewhere.
+pub fn compact(chord: str) -> str {
+    if !nz.ui.system.mac() { return chord.clone() }
+    let parts = nz.ui.kit.chord_parts(chord)
+    let out = ""
+    for (name, sign) in [("Alt", "⌥"), ("Shift", "⇧"), ("Ctrl", "⌘")] { for i in 0..parts.len() - 1 { if parts[i] == name { out.push(sign) } } }
+    out.push(parts[parts.len() - 1])
+    out
+}
+
+/// The action's first key as this system names it, or an empty text when it has none.
+pub fn Keys.shown(k: Keys, a: Action) -> str {
+    let keys = k.of(a)
+    if keys.len() == 0 { "" } else { system_key(keys[0]) }
+}
+
+/// "Split at playhead (S)" with the action's first key, or the label alone when it has none: a tooltip draws it as a key.
+pub fn Keys.with(k: Keys, label: str, a: Action) -> str {
+    let key = k.shown(a)
+    if key == "" { label.clone() } else { "$label ($key)" }
+}
+
+/// Keys as they were pressed. `place` is the key's name on a US keyboard, where the system told it: it names keys whose
+/// character differs, such as Ctrl+Shift+[ on a Czech one.
+@derive(Copy, Eq) pub struct Press { pub key: ui.KeyIn, pub mods: ui.Mods = ui.Mods {}, pub place: Option<u8> = .None }
+
+priv const SHIFTED: str = "!1@2#3$$4%5^6&7*8(9)0_-+=~`{[}]|\\:;\"'<,>.?/"
+
+priv fn unshifted(ch: u8) -> Option<u8> {
+    let i: u64 = 0
+    while i + 1 < SHIFTED.len() { if SHIFTED.byte(i) == ch { return .Some(SHIFTED.byte(i + 1)) }; i += 2 }
+    .None
+}
+
+priv fn shifted(ch: u8) -> Option<u8> {
+    let i: u64 = 0
+    while i + 1 < SHIFTED.len() { if SHIFTED.byte(i + 1) == ch { return .Some(SHIFTED.byte(i)) }; i += 2 }
+    .None
+}
+
+priv fn joined(m: ui.Mods, key: str, shift: bool) -> str {
+    let out = ""
+    if m.cmd || m.ctrl { out.push("Ctrl+") }
+    if m.opt { out.push("Alt+") }
+    if shift { out.push("Shift+") }
+    out.push(key)
+    out
+}
+
+priv fn named(key: ui.KeyIn) -> str {
+    match key {
+        .Space => "Space", .Left => "←", .Right => "→", .Up => "↑", .Down => "↓", .Home => "Home", .End => "End", .PageUp => "PgUp", .PageDown => "PgDn"
+        .Delete => "Delete", .Backspace => "Backspace", .Enter => "Enter", .Escape => "Esc", .Tab => "Tab"
+        .F { n } => "F$n"
+        _ => ""
+    }
+}
+
+priv fn ascii(ch: u32) -> bool { ch >= 33 && ch <= 126 }
+priv fn letter_or_digit(ch: u32) -> bool { (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122) }
+priv fn upper(ch: u32) -> u32 { if ch >= 97 && ch <= 122 { ch - 32 } else { ch } }
+priv fn text_of(ch: u32) -> str {
+    let out = ""
+    out.push_char(std.text.Char(ch))
+    out
+}
+
+/// The keys pressed as they are stored when recorded, or None for a key Nuzky cannot name.
+pub fn chord_of(p: Press) -> Option<str> {
+    let name = named(p.key)
+    if name != "" { return .Some(joined(p.mods, name, p.mods.shift)) }
+    let .Char { ch } = p.key else { return .None }
+    if letter_or_digit(ch) { return .Some(joined(p.mods, text_of(upper(ch)), p.mods.shift)) }
+    if p.place is .Some(at) && (p.mods.opt || !ascii(ch)) { return .Some(joined(p.mods, text_of(upper(at.to_u32())), p.mods.shift)) }
+    if ascii(ch) { .Some(joined(p.mods, text_of(ch), false)) } else { .None }
+}
+
+/// The chord as typed, then a digit or punctuation key by its place with Shift, as the other editors' sets name keys such
+/// as Ctrl+Shift+[ and Shift+1. Without a place from the system, a US keyboard is taken for one.
+pub fn chords_of(p: Press) -> Vec<str> {
+    let out: Vec<str> = []
+    if chord_of(p) is .Some(c) { out.push(move c) }
+    let .Char { ch } = p.key else { return out }
+    let at: Option<u32> = if p.place is .Some(b) { .Some(b.to_u32()) } else if !ascii(ch) { .None } else if p.mods.shift && unshifted(ch.to_u8()) is .Some(b) { .Some(b.to_u32()) } else { .Some(ch) }
+    if at is .Some(b) && !(upper(b) >= 65 && upper(b) <= 90) {
+        let c = joined(p.mods, text_of(b), p.mods.shift)
+        if !out.contains(c) { out.push(move c) }
+    }
+    out
+}
+
+/// What a key types, alone and with Shift. `place` is its name on a US keyboard.
+@derive(Copy, Eq, Show) pub struct Cap { pub place: u8, pub plain: u32, pub shifted: u32 }
+
+fn Cap.types(c: Cap, m: ui.Mods) -> u32 { if m.shift && !m.cmd && !m.ctrl && !m.opt { c.shifted } else { c.plain } }
+
+/// The keyboard in use, as the shell read it from the system. While it knows no keys a US one is taken for it.
+@derive(Eq, Show) pub struct Keyboard { pub caps: Vec<Cap> = [] }
+
+/// The keys pressed with the place of the key that types them. One that stands elsewhere, such as in the number pad, is its own.
+pub fn Keyboard.placed(k: Keyboard, p: Press) -> Press {
+    let .Char { ch } = p.key else { return p }
+    if k.caps.is_empty() { return p }
+    for c in k.caps { if c.types(p.mods) == ch { return Press { place: .Some(c.place), ..p } } }
+    if ascii(ch) { Press { place: .Some(ch.to_u8()), ..p } } else { p }
+}
+
+/// What the window may report when the chord is pressed: first as it is typed, then by the place of its key on a US keyboard,
+/// which counts only where nothing else is typed so: Ctrl+Shift+[ on a Czech keyboard, whose key there types ú.
+pub fn Keyboard.presses(k: Keyboard, chord: str) -> (Vec<Press>, Vec<Press>) {
+    let typed = presses_of(chord)
+    if k.caps.is_empty() || typed.is_empty() { return (typed, []) }
+    let first = typed[0]
+    let .Char { ch } = first.key else { return (typed, []) }
+    let m = first.mods
+    if m.shift && !letter_or_digit(ch) { typed = [first] } else { typed = typed.filter { p => p.mods != m || p.key == first.key || letter_or_digit(ch) && ch > 57 } }
+    let placed: Vec<Press> = []
+    for c in k.caps {
+        if (m.cmd || m.ctrl) && !m.shift && !m.opt && !letter_or_digit(ch) && c.shifted == ch { typed.push(Press { key: .Char { ch: c.plain }, mods: ui.Mods { shift: true, ..m } }) }
+        if c.place.to_u32() != ch || letter_or_digit(ch) && ch > 57 && ascii(c.plain) { continue }
+        let p = Press { key: .Char { ch: c.types(m) }, mods: m }
+        if !typed.contains(p) { placed.push(p) }
+    }
+    (typed, placed)
+}
+
+/// What the window may report when the chord is pressed on a US keyboard.
+pub fn presses_of(chord: str) -> Vec<Press> {
+    let parts = nz.ui.kit.chord_parts(chord)
+    let m = ui.Mods {}
+    for i in 0..parts.len() - 1 { if parts[i] == "Ctrl" || parts[i] == "Cmd" { m.cmd = true } else if parts[i] == "Shift" { m.shift = true } else { m.opt = true } }
+    let name = parts[parts.len() - 1].clone()
+    for key in [ui.KeyIn.Space, .Left, .Right, .Up, .Down, .Home, .End, .PageUp, .PageDown, .Delete, .Backspace, .Enter, .Escape, .Tab] {
+        if named(key) == name { return [Press { key, mods: m }] }
+    }
+    if name.len() > 1 && name.byte(0) == 70u8 {
+        let n: u8 = 0
+        for i in 1..name.len() { n = n * 10 + (name.byte(i) - 48) }
+        return [Press { key: .F { n }, mods: m }]
+    }
+    if name.len() != 1 { return [] }
+    let ch = name.byte(0)
+    let out: Vec<Press> = []
+    if letter_or_digit(ch.to_u32()) && ch > 57 {
+        let low = ch.to_u32() + 32
+        out.push(Press { key: .Char { ch: ch.to_u32() }, mods: m })
+        out.push(Press { key: .Char { ch: low }, mods: m })
+        return out
+    }
+    out.push(Press { key: .Char { ch: ch.to_u32() }, mods: m })
+    if !m.shift && ch > 57 || !m.shift && ch < 48 { out.push(Press { key: .Char { ch: ch.to_u32() }, mods: ui.Mods { shift: true, ..m } }) }
+    if m.shift && shifted(ch) is .Some(up) { out.push(Press { key: .Char { ch: up.to_u32() }, mods: m }) }
+    out
+}

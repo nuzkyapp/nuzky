@@ -1,0 +1,459 @@
+/// A wav2vec2 CTC acoustic model, as Hugging Face's `Wav2Vec2ForCTC` computes it, on the CPU from a GGUF file. It turns
+/// 16 kHz mono sound into, for every 20 ms frame, how likely each letter of the model's alphabet is; `align` reads the
+/// words' times from that.
+///
+/// Sound and every layer's result are frames x channels, one frame after another. A convolution's window over several frames
+/// is then a run of neighbouring values, so each convolution is one matrix product that reads its input where it lies.
+namespace nz.analysis.wav2vec2
+
+/// Samples per output frame and the samples one frame hears: the strides and kernels of the feature encoder multiplied out.
+const STRIDE: u64 = 320
+const RECEPTIVE: u64 = 400
+
+/// Values a core works on at a time.
+priv const CHUNK: u64 = 16384
+
+struct Wav2Vec2 {
+    /// Weights stay quantised in the file's bytes and are expanded one layer at a time, so the model takes little more
+    /// memory than its file.
+    priv file: nz.analysis.tensors.Gguf
+    priv convs: Vec<Conv>
+    /// Layer norm after every convolution (large models), or a group norm after the first only.
+    priv layer_norm_convs: bool
+    priv projection_norm: Norm
+    priv projection: Linear
+    /// The positional convolution, one per group of channels.
+    priv position: Vec<Conv>
+    priv encoder_norm: Norm
+    priv layers: Vec<Layer>
+    /// Large models normalise before attention and the feed-forward, base models after.
+    priv stable: bool
+    priv hidden: u64
+    priv heads: u64
+    priv head: Linear
+    /// The model's alphabet, by token id.
+    tokens: Vec<str>
+    /// The CTC blank: the model's padding token.
+    blank: u64
+    priv eps: f32
+}
+
+priv struct Conv {
+    /// `kernel` x `inputs` rows of `outputs` values: an output frame is its window times this.
+    weight: Vec<f32>
+    bias: Vec<f32>
+    kernel: u64
+    inputs: u64
+    outputs: u64
+    stride: u64
+    norm: Option<Norm>
+}
+
+priv struct Norm { weight: Vec<f32>, bias: Vec<f32> }
+
+/// `bias.len()` rows of as many values as it has inputs.
+priv struct Linear { weight: nz.analysis.tensors.Tensor, bias: Vec<f32> }
+
+priv struct Layer { q: Linear, k: Linear, v: Linear, out: Linear, norm1: Norm, fc1: Linear, fc2: Linear, norm2: Norm }
+
+priv fn refused(why: str) -> nz.engine.Error { nz.engine.Error.new("Word timing model $why") }
+
+priv fn number(f: nz.analysis.tensors.Gguf, key: str) -> u64 fails { nz.engine.Error } {
+    f.number("wav2vec2.$key") ?? fail refused("lacks $key")
+}
+
+priv fn tensor(f: nz.analysis.tensors.Gguf, name: str) -> nz.analysis.tensors.Tensor fails { nz.engine.Error } {
+    f.tensor(name) ?? fail nz.engine.Error.new("Reading $name of the word timing model")
+}
+
+priv fn values(
+    f: nz.analysis.tensors.Gguf, name: str,
+) -> Vec<f32> needs { std.tasks.Tasks } fails { nz.engine.Error } { f.values(tensor(f, name)?) }
+
+priv fn norm(
+    f: nz.analysis.tensors.Gguf, name: str,
+) -> Norm needs { std.tasks.Tasks } fails { nz.engine.Error } {
+    Norm { weight: values(f, "$name.weight")?, bias: values(f, "$name.bias")? }
+}
+
+priv fn linear(
+    f: nz.analysis.tensors.Gguf, name: str,
+) -> Linear needs { std.tasks.Tasks } fails { nz.engine.Error } {
+    Linear { weight: tensor(f, "$name.weight")?, bias: values(f, "$name.bias")? }
+}
+
+/// The convolution `name`, stored as outputs x inputs x kernel, as one `Conv` per group of channels.
+priv fn convs(
+    f: nz.analysis.tensors.Gguf, name: str, bias: [f32], groups: u64, stride: u64,
+) -> Vec<Conv> needs { std.tasks.Tasks } fails { nz.engine.Error } {
+    let t = tensor(f, name)?
+    let (kernel, inputs, all) = (t.dims[0], t.dims[1], t.dims[2])
+    if groups == 0 || all % groups != 0 || t.count() == 0 || t.dims[3] != 1 || !bias.is_empty() && bias.len() != all {
+        fail refused("has an invalid $name")
+    }
+    let outputs = all / groups
+    let weight = f.values(t)
+    let out: Vec<Conv> = []
+    for group in 0..groups {
+        let own = group * outputs * inputs * kernel
+        let by_window: Vec<f32> = Vec.filled<f32>(kernel * inputs * outputs, 0.0)
+        for output in 0..outputs {
+            for input in 0..inputs {
+                let taps = own + (output * inputs + input) * kernel
+                for step in 0..kernel { by_window[(step * inputs + input) * outputs + output] = weight[taps + step] }
+            }
+        }
+        let part: Vec<f32> = if bias.is_empty() { [] } else { bias[group * outputs..(group + 1) * outputs].to_vec() }
+        out.push(Conv { weight: by_window, bias: part, kernel, inputs, outputs, stride, norm: .None })
+    }
+    out
+}
+
+fn Wav2Vec2.load(path: str) -> Wav2Vec2 needs { std.sys.Fs, std.tasks.Tasks } fails { nz.engine.Error } {
+    let file = nz.analysis.tensors.Gguf.open(path) catch {
+        std.sys.IoError { kind, .. } => {
+            fail nz.engine.Error.new(nz.engine.files.system_text(kind)).within("Opening word timing model")
+        }
+        std.Malformed { .. } => fail nz.engine.Error.new("Reading word timing model")
+    }
+    if file.text("general.architecture") != .Some("wav2vec2") { fail refused("is not a wav2vec2 model") }
+    let hidden = number(file, "hidden_size")?
+    let heads = number(file, "num_attention_heads")?
+    if heads == 0 || hidden % heads != 0 { fail refused("has an invalid attention shape") }
+    let features: Vec<Conv> = []
+    let width: u64 = 1
+    for i in 0..number(file, "num_feat_extract_layers")? {
+        let bias: Vec<f32> = if file.has("cnn.$i.conv.bias") { values(file, "cnn.$i.conv.bias")? } else { [] }
+        let stride = number(file, "conv_stride_$i")?
+        for made in move convs(file, "cnn.$i.conv.weight", bias, 1, stride)? {
+            if stride == 0 || made.inputs != width { fail refused("has an invalid feature layer") }
+            width = made.outputs
+            features.push(made)
+        }
+        if number(file, "cnn_has_norm_$i")? == 1 {
+            let own = norm(file, "cnn.$i.norm")?
+            if !wide(own, width) { fail nz.engine.Error.new(MISFIT) }
+            let last = features.len() - 1
+            features[last].norm = .Some(own)
+        }
+    }
+    let layers: Vec<Layer> = []
+    for i in 0..number(file, "num_hidden_layers")? {
+        layers.push(Layer {
+            q: linear(file, "enc.$i.attn.q")?,
+            k: linear(file, "enc.$i.attn.k")?,
+            v: linear(file, "enc.$i.attn.v")?,
+            out: linear(file, "enc.$i.attn.out")?,
+            norm1: norm(file, "enc.$i.ln1")?,
+            fc1: linear(file, "enc.$i.ffn.fc1")?,
+            fc2: linear(file, "enc.$i.ffn.fc2")?,
+            norm2: norm(file, "enc.$i.ln2")?,
+        })
+    }
+    let tokens = file.texts("tokenizer.ggml.tokens") ?? fail refused("lacks its alphabet")
+    let blank = file.number("tokenizer.ggml.padding_token_id") ?? fail refused("lacks its blank")
+    let model = Wav2Vec2 {
+        convs: features,
+        layer_norm_convs: number(file, "feat_extract_norm_type")? == 1,
+        projection_norm: norm(file, "feat_proj.ln")?,
+        projection: linear(file, "feat_proj")?,
+        position: convs(
+            file, "pos_conv.weight", values(file, "pos_conv.bias")?, number(file, "num_conv_pos_embedding_groups")?, 1,
+        )?,
+        encoder_norm: norm(file, "enc.ln")?,
+        layers,
+        stable: number(file, "do_stable_layer_norm")? == 1,
+        hidden,
+        heads,
+        head: linear(file, "lm_head")?,
+        tokens,
+        blank,
+        eps: file.float("wav2vec2.layer_norm_eps") ?? fail refused("lacks layer_norm_eps"),
+        file,
+    }
+    if blank >= model.tokens.len() || model.head.bias.len() != model.tokens.len() {
+        fail nz.engine.Error.new("Word timing model's alphabet does not match its output")
+    }
+    if !model.fits_together(width) { fail nz.engine.Error.new(MISFIT) }
+    model
+}
+
+priv const MISFIT: str = "Word timing model's layers do not fit each other"
+
+priv fn wide(n: Norm, width: u64) -> bool { n.weight.len() == width && n.bias.len() == width }
+
+priv fn takes(l: Linear, inputs: u64) -> bool {
+    let d = l.weight.dims
+    d[0] == inputs && d[1] == l.bias.len() && d[2] == 1 && d[3] == 1
+}
+
+priv fn square(l: Linear, width: u64) -> bool { takes(l, width) && l.bias.len() == width }
+
+priv fn Wav2Vec2.fits_together(m: Wav2Vec2, features: u64) -> bool {
+    let hidden = m.hidden
+    let positions: u64 = 0
+    for group in m.position {
+        if group.inputs != group.outputs { return false }
+        positions += group.inputs
+    }
+    for l in m.layers {
+        if !square(l.q, hidden) || !square(l.k, hidden) || !square(l.v, hidden) || !square(l.out, hidden) { return false }
+        if !takes(l.fc1, hidden) || !takes(l.fc2, l.fc1.bias.len()) || l.fc2.bias.len() != hidden { return false }
+        if !wide(l.norm1, hidden) || !wide(l.norm2, hidden) { return false }
+    }
+    positions == hidden && wide(m.projection_norm, features) && takes(m.projection, features) &&
+        m.projection.bias.len() == hidden && wide(m.encoder_norm, hidden) && takes(m.head, hidden)
+}
+
+/// Frames of `samples` samples: what the strided convolutions leave.
+fn Wav2Vec2.frames(m: Wav2Vec2, samples: u64) -> u64 {
+    let length = samples
+    for c in m.convs { length = c.frames(length) }
+    length
+}
+
+/// Log-probabilities of every token in every 20 ms frame of 16 kHz mono `audio`, frames x tokens. `cancelled` is asked
+/// between layers.
+fn Wav2Vec2.log_probs(
+    m: Wav2Vec2, audio: [f32], cancelled: () -> bool,
+) -> Vec<f32> needs { std.tasks.Tasks, nz.analysis.native.Speech } fails { nz.engine.Error } {
+    if audio.len() < RECEPTIVE { fail nz.engine.Error.new("Too little sound for the word timing model") }
+    let x = normalised(audio)
+    for c in m.convs {
+        if cancelled() { fail nz.analysis.speech.cancelled_error() }
+        x = c.apply_to(x)
+        if c.norm is .Some(n) {
+            if m.layer_norm_convs { n.apply(mut x.view_of_mut(), m.eps) } else { n.apply_over_time(mut x.view_of_mut()) }
+        }
+        gelu(mut x.view_of_mut())
+    }
+    m.projection_norm.apply(mut x.view_of_mut(), m.eps)
+    let h = m.apply(m.projection, x)
+    if cancelled() { fail nz.analysis.speech.cancelled_error() }
+    m.add_position(mut h)
+    if !m.stable { m.encoder_norm.apply(mut h.view_of_mut(), m.eps) }
+    for l in m.layers {
+        if cancelled() { fail nz.analysis.speech.cancelled_error() }
+        if m.stable {
+            let normed = h.clone()
+            l.norm1.apply(mut normed.view_of_mut(), m.eps)
+            add(mut h.view_of_mut(), m.attention(l, normed))
+            let _ = std.slice.copy_from(mut normed.view_of_mut(), h)
+            l.norm2.apply(mut normed.view_of_mut(), m.eps)
+            add(mut h.view_of_mut(), m.feed_forward(l, normed))
+        } else {
+            let mixed = m.attention(l, h)
+            add(mut h.view_of_mut(), mixed)
+            l.norm1.apply(mut h.view_of_mut(), m.eps)
+            let fed = m.feed_forward(l, h)
+            add(mut h.view_of_mut(), fed)
+            l.norm2.apply(mut h.view_of_mut(), m.eps)
+        }
+    }
+    if m.stable { m.encoder_norm.apply(mut h.view_of_mut(), m.eps) }
+    if cancelled() { fail nz.analysis.speech.cancelled_error() }
+    let logits = m.apply(m.head, h)
+    std.tasks.par_for_chunks_mut<f32>(mut logits.view_of_mut(), m.tokens.len(), { _, mut row =>
+        let most = highest(row)
+        let sum: f32 = 0.0
+        for v in row { sum += std.f32.exp(v - most) }
+        let shift = most + std.f32.ln(sum)
+        for i in 0..row.len() { row[i] -= shift }
+    })
+    logits
+}
+
+priv fn highest(values: [f32]) -> f32 {
+    let most = std.f32.NEG_INFINITY
+    for v in values { most = std.f32.max(most, v) }
+    most
+}
+
+/// The feature extractor's normalisation: zero mean and unit variance over the whole input.
+priv fn normalised(audio: [f32]) -> Vec<f32> {
+    let count = audio.len().to_f64()
+    let sum = 0.0
+    for s in audio { sum += s.to_f64() }
+    let mean = sum / count
+    let squares = 0.0
+    for s in audio { squares += (s.to_f64() - mean) * (s.to_f64() - mean) }
+    let scale = 1.0 / std.f64.sqrt(squares / count + 1e-7)
+    let out: Vec<f32> = Vec.with_capacity<f32>(audio.len())
+    for s in audio { out.push(((s.to_f64() - mean) * scale).to_f32()) }
+    out
+}
+
+/// `rows` copies of `bias`, or that many rows of `width` zeros without one.
+priv fn repeated(bias: [f32], width: u64, rows: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    let out: Vec<f32> = Vec.filled<f32>(width * rows, 0.0)
+    if bias.is_empty() || rows == 0 { return out }
+    std.tasks.par_for_chunks_mut<f32>(mut out.view_of_mut(), width, { _, mut row =>
+        for i in 0..row.len() { row[i] = bias[i] }
+    })
+    out
+}
+
+/// `x`, frames x inputs, through a layer whose weights are expanded for it.
+priv fn Wav2Vec2.apply(
+    m: Wav2Vec2, l: Linear, x: [f32],
+) -> Vec<f32> needs { std.tasks.Tasks, nz.analysis.native.Speech } {
+    let (inputs, outputs) = (l.weight.dims[0], l.bias.len())
+    let rows = x.len() / inputs
+    let weight = m.file.values(l.weight)
+    let out = repeated(l.bias, outputs, rows)
+    nz.analysis.tensors.add_product(
+        mut out.view_of_mut(), outputs, x, inputs, weight, inputs, true, rows, outputs, inputs, 1.0,
+    )
+    out
+}
+
+priv fn Wav2Vec2.feed_forward(
+    m: Wav2Vec2, l: Layer, x: [f32],
+) -> Vec<f32> needs { std.tasks.Tasks, nz.analysis.native.Speech } {
+    let inner = m.apply(l.fc1, x)
+    gelu(mut inner.view_of_mut())
+    m.apply(l.fc2, inner)
+}
+
+/// Adds to `h` what the positional convolution reads around every frame, with as many frames of silence before the first as
+/// half its kernel, so frame `t` sits in the middle of its window.
+priv fn Wav2Vec2.add_position(m: Wav2Vec2, mut h: Vec<f32>) needs { std.tasks.Tasks, nz.analysis.native.Speech } {
+    let hidden = m.hidden
+    let frames = h.len() / hidden
+    let sound = h.view_of()
+    let groups = m.position.view_of()
+    let numbers: Vec<u64> = Vec.from_fn<u64>(groups.len(), { i => i })
+    let parts = std.tasks.par_map<u64, Vec<f32>>(numbers, { index =>
+        let (width, kernel) = (groups[index].inputs, groups[index].kernel)
+        let padded: Vec<f32> = Vec.filled<f32>((frames + kernel - 1) * width, 0.0)
+        for t in 0..frames {
+            let (to, from) = ((kernel / 2 + t) * width, t * hidden + index * width)
+            for c in 0..width { padded[to + c] = sound[from + c] }
+        }
+        let part = groups[index].apply_to(padded)
+        gelu(mut part.view_of_mut())
+        part
+    })
+    add(mut h.view_of_mut(), beside(parts, frames, hidden))
+}
+
+/// Parts of every frame, one after another in it.
+priv fn beside(parts: [Vec<f32>], frames: u64, hidden: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    let out: Vec<f32> = Vec.filled<f32>(frames * hidden, 0.0)
+    let width = hidden / parts.len()
+    std.tasks.par_for_chunks_mut<f32>(mut out.view_of_mut(), hidden * 16, { index, mut some =>
+        for t in 0..some.len() / hidden {
+            for p in 0..parts.len() {
+                let own = parts[p].view_of()[(index * 16 + t) * width..(index * 16 + t + 1) * width]
+                for c in 0..width { some[t * hidden + p * width + c] = own[c] }
+            }
+        }
+    })
+    out
+}
+
+/// What every frame takes from the others, each head its own columns.
+priv fn Wav2Vec2.attention(
+    m: Wav2Vec2, l: Layer, x: [f32],
+) -> Vec<f32> needs { std.tasks.Tasks, nz.analysis.native.Speech } {
+    let (q, k, v) = (m.apply(l.q, x), m.apply(l.k, x), m.apply(l.v, x))
+    let (hidden, width) = (m.hidden, m.hidden / m.heads)
+    let frames = q.len() / hidden
+    let numbers: Vec<u64> = Vec.from_fn<u64>(m.heads, { i => i })
+    let heads = std.tasks.par_map<u64, Vec<f32>>(numbers, { i => head(q, k, v, frames, hidden, width, i * width) })
+    m.apply(l.out, beside(heads, frames, hidden))
+}
+
+priv fn head(
+    q: [f32], k: [f32], v: [f32], frames: u64, hidden: u64, width: u64, from: u64,
+) -> Vec<f32> needs { nz.analysis.native.Speech } {
+    let weights: Vec<f32> = Vec.filled<f32>(frames * frames, 0.0)
+    nz.analysis.tensors.add_product(
+        mut weights.view_of_mut(), frames, q[from..q.len()], hidden, k[from..k.len()], hidden, true, frames, frames, width,
+        1.0 / std.f32.sqrt(width.to_f32()),
+    )
+    for r in 0..frames { softmax(mut weights.slice_mut(r * frames, (r + 1) * frames)) }
+    let mixed: Vec<f32> = Vec.filled<f32>(frames * width, 0.0)
+    nz.analysis.tensors.add_product(
+        mut mixed.view_of_mut(), width, weights, frames, v[from..v.len()], hidden, false, frames, width, frames, 1.0,
+    )
+    mixed
+}
+
+priv fn softmax(mut row: [f32]) {
+    let most = highest(row)
+    let sum: f32 = 0.0
+    for i in 0..row.len() {
+        row[i] = std.f32.exp(row[i] - most)
+        sum += row[i]
+    }
+    for i in 0..row.len() { row[i] /= sum }
+}
+
+priv fn Conv.frames(c: Conv, length: u64) -> u64 { if length < c.kernel { 0 } else { (length - c.kernel) / c.stride + 1 } }
+
+/// `x` is frames x inputs; the result frames x outputs, without padding.
+priv fn Conv.apply_to(c: Conv, x: [f32]) -> Vec<f32> needs { std.tasks.Tasks, nz.analysis.native.Speech } {
+    let frames = c.frames(x.len() / c.inputs)
+    let out = repeated(c.bias, c.outputs, frames)
+    nz.analysis.tensors.add_product(
+        mut out.view_of_mut(), c.outputs, x, c.stride * c.inputs, c.weight, c.outputs, false, frames, c.outputs,
+        c.kernel * c.inputs, 1.0,
+    )
+    out
+}
+
+/// Layer norm of every frame over its channels.
+priv fn Norm.apply(n: Norm, mut x: [f32], eps: f32) needs { std.tasks.Tasks } {
+    let (weight, bias) = (n.weight.view_of(), n.bias.view_of())
+    let width = weight.len()
+    std.tasks.par_for_chunks_mut<f32>(mut x, width * 16, { _, mut some =>
+        for t in 0..some.len() / width { norm_frame(mut some[t * width..(t + 1) * width], weight, bias, eps) }
+    })
+}
+
+priv fn norm_frame(mut frame: [f32], weight: [f32], bias: [f32], eps: f32) {
+    let count = frame.len().to_f32()
+    let sum: f32 = 0.0
+    for v in frame { sum += v }
+    let mean = sum / count
+    let squares: f32 = 0.0
+    for v in frame { squares += (v - mean) * (v - mean) }
+    let scale = 1.0 / std.f32.sqrt(squares / count + eps)
+    for i in 0..frame.len() { frame[i] = (frame[i] - mean) * scale * weight[i] + bias[i] }
+}
+
+/// A group norm with one group per channel: each channel over all frames.
+priv fn Norm.apply_over_time(n: Norm, mut x: [f32]) needs { std.tasks.Tasks } {
+    let (weight, bias) = (n.weight.view_of(), n.bias.view_of())
+    let channels = weight.len()
+    let frames = x.len() / channels
+    let mean: Vec<f64> = Vec.filled<f64>(channels, 0.0)
+    for t in 0..frames { for c in 0..channels { mean[c] += x[t * channels + c].to_f64() } }
+    for c in 0..channels { mean[c] /= std.num.max(frames, 1).to_f64() }
+    let scale: Vec<f64> = Vec.filled<f64>(channels, 0.0)
+    for t in 0..frames {
+        for c in 0..channels {
+            let off = x[t * channels + c].to_f64() - mean[c]
+            scale[c] += off * off
+        }
+    }
+    for c in 0..channels { scale[c] = 1.0 / std.f64.sqrt(scale[c] / std.num.max(frames, 1).to_f64() + 1e-5) }
+    std.tasks.par_for_chunks_mut<f32>(mut x, channels * 16, { _, mut some =>
+        for i in 0..some.len() {
+            let c = i % channels
+            some[i] = ((some[i].to_f64() - mean[c]) * scale[c]).to_f32() * weight[c] + bias[c]
+        }
+    })
+}
+
+priv const HALF_ROOT: f32 = 0.70710678
+
+/// The exact GELU, x·Φ(x), on all cores: one call covers millions of values.
+priv fn gelu(mut x: [f32]) needs { std.tasks.Tasks } {
+    std.tasks.par_for_chunks_mut<f32>(mut x, CHUNK, { _, mut some =>
+        for i in 0..some.len() { some[i] = 0.5 * some[i] * (1.0 + std.f32.erf(some[i] * HALF_ROOT)) }
+    })
+}
+
+priv fn add(mut to: [f32], from: [f32]) { for i in 0..to.len() { to[i] += from[i] } }

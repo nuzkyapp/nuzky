@@ -1,0 +1,83 @@
+/// Bindings to the system that several packages use. Every service here is `shareable` and its layer holds no state, so
+/// threads can use them.
+namespace nz.sys
+
+/// Environment variables. `std.sys.Env` is not `shareable`, so a thread cannot read them through it.
+pub shareable service Vars {
+    /// `.None` also for a value that is not UTF-8.
+    fn var(name: str) -> Option<str>
+    /// All of them, also those that are not UTF-8.
+    fn all() -> Vec<std.sys.EnvEntryBytes>
+}
+
+pub layer Vars.Live: Vars needs { Sys } {
+    fn var(name: str) -> Option<str> {
+        provide { std.mem.Arena } {
+            let c_name = std.ffi.CStr.from_str(name) catch { std.Malformed { .. } => return .None }
+            let .Some(value) = bytes_of(Sys.vars_get(c_name)) else { return .None }
+            (try std.text.from_utf8_slice(value.view_of())).ok()
+        }
+    }
+    fn all() -> Vec<std.sys.EnvEntryBytes> {
+        let all = bytes_of(Sys.vars_all()) ?? []
+        let entries: Vec<std.sys.EnvEntryBytes> = []
+        let (key, value) = (std.bytes.Bytes.new(), std.bytes.Bytes.new())
+        let named = false
+        for byte in all {
+            if byte == 0 {
+                if named && !key.is_empty() { entries.push(.{ key: key.clone(), value: value.clone() }) }
+                key.clear()
+                value.clear()
+                named = false
+            } else if !named && byte == 0x3d {
+                named = true
+            } else if named {
+                value.push_byte(byte)
+            } else {
+                key.push_byte(byte)
+            }
+        }
+        entries
+    }
+}
+
+/// Text for the person, kept until the app takes it, from any thread.
+pub shareable service Notices {
+    fn push(text: str)
+    /// Those since the last call, oldest first.
+    fn take() -> Vec<str>
+    /// Whether this process shows them to the person.
+    fn shown() -> bool
+    /// Says that this process shows them.
+    fn show()
+}
+
+pub layer Notices.Live: Notices needs { Sys } {
+    fn push(text: str) {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str(text.replace("\0", ""))
+        bytes.push_byte(0)
+        let _ = Sys.notices_push(bytes.view_of())
+    }
+    fn take() -> Vec<str> {
+        let all = text_of(Sys.notices_take()) ?? ""
+        let notices = all.split("\0")
+        let _ = notices.pop() ?? ""
+        notices
+    }
+    fn shown() -> bool { Sys.notices_shown() != 0 }
+    fn show() { Sys.notices_show() }
+}
+
+/// What code that touches the computer needs. Every member is `shareable`, so the entry of a thread may need it too.
+/// Tests provide other layers for single members.
+pub bundle Host = {
+    std.sys.Fs, std.sys.Clock, std.sys.Process, std.sys.Net, std.sys.Random, std.sys.Stdio, std.sys.Threads,
+    Vars, Notices, Http, Keychain, Machine,
+}
+
+/// What `main` provides for `Host`.
+pub bundle Live = {
+    std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemProcess, std.sys.Net.Live, std.sys.Random.Live,
+    std.sys.SystemStdio, std.sys.Threads.Live, Sys, Vars.Live, Notices.Live, Http.Live, Keychain.Live, Machine.Live, Fonts.Live,
+}

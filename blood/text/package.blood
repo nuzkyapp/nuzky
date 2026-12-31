@@ -1,0 +1,25 @@
+/// Fonts, glyphs, line layout and the pictures of titles and captions, over HarfBuzz and FreeType. Both are static
+/// libraries in `vendor/`, outside git, which `scripts/blood-deps.sh text` builds. The bundled fonts are compiled in from `assets/fonts`.
+Package {
+    name: "nz.text"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "image", source: .Blood }, Dep { name: "xml", source: .Blood }
+        Dep { name: "nz.model", caps: [] }, Dep { name: "nz.sys", allow_ffi: true }, Dep { name: "nz.unicode", caps: [] }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "nzt_*", "hb_blob_get_length", "hb_blob_destroy", "hb_font_destroy", "hb_ot_metrics_get_variation",
+            "FT_Done_Face", "FT_Done_FreeType", "FT_Load_Glyph",
+        ]
+        common: Link {
+            c_sources: ["native/nztext.c", "native/fonts.c"]
+            include_dirs: ["vendor/include"]
+            c_flags: ["-std=c23"]
+            libs: ["nzharfbuzz", "nzfreetype"]
+            lib_dirs: ["vendor/lib"]
+        }
+        macos: Link { libs: ["c++"] }
+        linux: Link { libs: ["stdc++", "m", "pthread"] }
+    }
+}

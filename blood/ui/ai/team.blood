@@ -1,0 +1,185 @@
+/// Several agents in the panel: how many the next message goes to, a tab for each while they work, one row once they are done,
+/// and the versions they made.
+namespace nz.ui.ai
+
+fn team_button(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let blocked = nz.ui.agent.team_blocked(e)
+    let n: u64 = if blocked is .Some(_) { 1 } else { e.screens.agent.count }
+    let mode = nz.ui.agent.team_mode(e)
+    let open = nz.ui.ai.menus.is_open(e, .Team)
+    let dead = blocked is .Some(_)
+    let lit = !dead && (open || u.is_over("ai-team"))
+    let ink = if n > 1 { nz.ui.kit.ACCENT } else if dead { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.85) }
+    let named = nz.ui.agent_team.mode_name(mode)
+    let tip = if n > 1 { "$n agents, ${std.text.lower(named)}" } else { "Have several agents work on this message" }
+    u.press("ai-team", "Agents: $n${if n > 1 { ", $named" } else { "" }}", nz.ui.kit.Lay { h: .Px(28.0), radius: 6.0, gap: 4.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0), fill: if lit { nz.ui.kit.white(0.08) } else { nz.ui.kit.CLEAR }, dim: if dead { 0.4 } else { 1.0 } }, nz.ui.kit.Hit<nz.ui.Msg> { tip, off: blocked, value: if open { "expanded" } else { "has a menu" } }, nz.ui.ai.menus.me(.Toggle { which: .Team })) { mut u =>
+        u.icon(nz.ui.icons.USERS, size: 14.0, ink: ink)
+        u.words("$n", nz.ui.kit.Type { size: 12.0, weight: if n > 1 { .Medium } else { .Regular }, ink, tabular: true })
+    }
+}
+
+priv fn state_icon(mut u: nz.ui.kit.Ui<nz.ui.Msg>, s: nz.ui.agent_team.State) {
+    match s {
+        .Working => u.spinner(13.0)
+        .Waiting => u.icon(nz.ui.icons.CLOCK, size: 13.0, ink: nz.ui.kit.MUTED)
+        .Done => u.icon(nz.ui.icons.CHECK, size: 13.0, ink: nz.ui.kit.OK)
+        .Stopped | .Interrupted => u.icon(nz.ui.icons.CIRCLE_STOP, size: 13.0, ink: nz.ui.kit.MUTED)
+        .Limit => u.icon(nz.ui.icons.ALERT_TRIANGLE, size: 13.0, ink: nz.ui.kit.WARN)
+        .Failed => u.icon(nz.ui.icons.ALERT_CIRCLE, size: 13.0, ink: nz.ui.kit.DANGER)
+    }
+}
+
+/// The agents at work: each has a tab with its own conversation. Names give way to numbers when they would not fit.
+fn team_tabs(e: nz.ui.Editor, t: nz.ui.agent_team.Team, r: Room, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let now = e.screens.agent.member
+    let n = t.members.len()
+    let letters: u64 = 0
+    for m in t.members { letters += m.name.char_count() + 5 }
+    let ids: Vec<str> = []
+    for i in 0..n { ids.push("team-tab-$i") }
+    let each = (r.w - 20.0 - 4.0 - 2.0 * (n.to_f32() - 1.0)) / n.to_f32()
+    u.row("team-tabs-in", w: .Fill, pad: nz.ui.kit.Edges { left: 10.0, right: 10.0, top: 10.0 }) { mut u =>
+        u.row("team-tabs", nz.ui.kit.Lay { w: .Fill, ..track_lay() }) { mut u =>
+            let group = u.child_group("team-tabs")
+            for i in 0..n {
+                let m: view nz.ui.agent_team.Member = t.members[i]
+                let on = i == now
+                let keys = u.list_keys(ids, i, false) { k => .Some(nz.ui.agent.me(.Member { index: k })) }
+                let says = "${m.name}: ${nz.ui.agent_team.member_line(m)}"
+                let ink = if on || u.is_over(ids[i]) { nz.ui.kit.FG } else { nz.ui.kit.MUTED }
+                u.press(ids[i], says, nz.ui.kit.Lay { gap: 6.0, pad: nz.ui.kit.pad(6.0, 0.0), ..segment(on, 6.0, .Px(each)) }, nz.ui.kit.Hit<nz.ui.Msg> { role: .Tab, on: .Some(on), tip: says.clone(), group, home: on, keys }, nz.ui.agent.me(.Member { index: i })) { mut u =>
+                    state_icon(mut u, m.state)
+                    u.words(if letters <= 44 { m.name.clone() } else { "${i + 1}" }, nz.ui.kit.Type { size: 12.0, weight: .Medium, ink, tabular: true, max_w: each - 31.0 })
+                }
+            }
+        }
+    }
+}
+
+/// What an agent of a team said and did.
+priv fn member_items(e: nz.ui.Editor, m: nz.ui.agent_team.Member, folded: bool, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    for i in 0..m.items.len() {
+        match m.items[i] {
+            .Steps(s) => {
+                let after = false
+                for k in i + 1..m.items.len() { if m.items[k] is .Agent(_) { after = true } }
+                u.col("steps-of-$i", w: .Fill) { mut u => steps(e, s.steps, folded || after, w, mut u) }
+            }
+            .Agent(a) => markdown(mut u, "said-$i", a.text, w, nz.ui.kit.Ink { rgb: 0xdcdcde })
+            _ => ()
+        }
+    }
+    if m.message is .Some(why) { plain_words(mut u, "message", why, w, nz.ui.kit.Setting { size: 12.0, line: 17.0 }, nz.ui.kit.MUTED) }
+}
+
+/// The conversation of the agent whose tab is open, while it works, with a Stop of its own.
+fn member_view(e: nz.ui.Editor, t: nz.ui.agent_team.Team, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    if t.members.is_empty() { return }
+    let at = if e.screens.agent.member < t.members.len() { e.screens.agent.member } else { 0 }
+    let m: view nz.ui.agent_team.Member = t.members[at]
+    let stopping = e.screens.agent.status is .Stopping
+    let working = m.state.at_work()
+    let n = m.items.len()
+    let running = n > 0 && m.items[n - 1] is .Steps(s) && s.steps.len() > 0 && s.steps[s.steps.len() - 1].status is .Running
+    u.col("member", w: .Fill, gap: 8.0) { mut u =>
+        u.shape("", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.07))
+        u.row("member-head", w: .Fill, h: .Px(if working && !stopping { 28.0 } else { 16.25 }), gap: 8.0, align: .Center) { mut u =>
+            u.row("title", w: .Fill, align: .Center, clip: true) { mut u =>
+                u.label("${at + 1} · ", ink: nz.ui.kit.MUTED, tabular: true)
+                u.label(m.name, weight: .Semibold, heading: true, fit: .Cut)
+            }
+            u.tip(m.task)
+            if working && !stopping { u.icon_button("stop-member", "Stop ${m.name}. What it did so far stays, and the others go on.", nz.ui.icons.CIRCLE_STOP, nz.ui.agent.me(.StopMember { member: at }), box: 28.0, size: 14.0) }
+        }
+        member_items(e, m, false, w, mut u)
+        u.row("member-line", w: .Fill, min_h: 24.0, gap: 6.0, align: .Center) { mut u =>
+            u.row("sign", w: .Px(18.0)) { mut u => if !(m.state is .Working && running) { state_icon(mut u, m.state) } }
+            u.label(if stopping && working { "Stopping…" } else if m.state is .Working { "Working" } else { nz.ui.agent_team.member_line(m) }, size: 12.0, fit: .Cut)
+            if working && !stopping { u.label(nz.ui.time.elapsed(e.screens.agent.started_ms, e.now_ms), size: 12.0, ink: nz.ui.kit.MUTED, tabular: true) }
+        }
+    }
+}
+
+/// A row that opens what is under it.
+priv fn fold_row(mut u: nz.ui.kit.Ui<nz.ui.Msg>, key: str, state: nz.ui.agent_team.State, label: str, note: str, open: bool, w: f32, move msg: nz.ui.Msg) {
+    u.stack("$key-row", w: .Fill, h: .Px(28.0)) { mut u =>
+        u.put("$key-in", nz.ui.kit.Spot { x: -4.0, y: 0.0, w: w + 8.0, h: 28.0 }, nz.ui.kit.Lay {}) { mut u =>
+            let over = u.is_over(key)
+            u.press(key, label, nz.ui.kit.Lay { w: .Fill, h: .Fill, radius: 6.0, gap: 6.0, align: .Center, pad: nz.ui.kit.pad(4.0, 0.0), fill: if over { nz.ui.kit.white(0.06) } else { nz.ui.kit.CLEAR } }, nz.ui.kit.Hit<nz.ui.Msg> { value: if open { "expanded" } else { "collapsed" } }, msg.clone()) { mut u =>
+                state_icon(mut u, state)
+                u.words(label, nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.FG.fade(0.9), fit: .Cut })
+                if note != "" { u.words(note, nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED }) }
+                u.chevron("opens", 14.0, nz.ui.kit.MUTED, if open { 1.0 } else { 0.0 }, nz.ui.kit.Pace { ms: 120.0, ..nz.ui.kit.FILL })
+            }
+        }
+    }
+}
+
+/// What the first agent made for all, as one row while they work, which opens it.
+fn shared(e: nz.ui.Editor, from: u64, to: u64, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let key = "shared:$from"
+    let open = e.screens.ai.turned.contains(key)
+    u.col("shared", w: .Fill, gap: 8.0) { mut u =>
+        fold_row(mut u, "shared-by-all", .Done, "Shared by all agents", "", open, w, me(.Turn { key }))
+        if open { for i in from..to { u.col("part-$i", w: .Fill) { mut u => item(e, i, e.screens.agent.items[i], w, true, true, false, "", mut u) } } }
+    }
+}
+
+priv fn ended(s: nz.ui.agent_team.State) -> str { match s { .Limit => "Usage limit", .Failed => "Error", .Stopped => "Stopped", .Interrupted => "Interrupted", _ => "" } }
+
+/// The agents once they are done: one row, which opens a row each, which opens what it did. One that did not finish shows at
+/// once.
+fn team_done(e: nz.ui.Editor, i: u64, t: nz.ui.agent_team.Team, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let key = "team:$i"
+    let cut: u64 = 0
+    for m in t.members { if !(m.state is .Done) { cut += 1 } }
+    if !e.screens.ai.turned.contains(key) {
+        fold_row(mut u, "team-$i", if cut > 0 { .Limit } else { .Done }, "${t.members.len()} agents", if cut > 0 { "$cut did not finish" } else { "" }, false, w, me(.Turn { key }))
+        return
+    }
+    u.col("team-done", w: .Fill) { mut u =>
+        for k in 0..t.members.len() {
+            let m: view nz.ui.agent_team.Member = t.members[k]
+            let open = e.screens.ai.unfolded == .Some((i, k))
+            fold_row(mut u, "member-$i-$k", m.state, m.name, ended(m.state), open, w, me(.Unfold { item: i, member: .Some(k) }))
+            if open { u.col("did-$k", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { left: 19.0, top: 6.0, bottom: 8.0 }) { mut u => member_items(e, m, true, w - 19.0, mut u) } }
+        }
+    }
+}
+
+/// The versions the agents made: Compare before one is in the project; after, what it changed, its Undo and the others.
+fn looks_card(e: nz.ui.Editor, i: u64, l: nz.ui.agent_team.Looks, past: bool, w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let n = l.looks.len()
+    let used: Option<nz.ui.agent_team.Used> = if l.used is .Some(x) && !x.undone { .Some(x.clone()) } else { .None }
+    let chosen: Option<nz.app.team.Look> = .None
+    if used is .Some(x) { for k in l.looks { if k.version == x.version { chosen = .Some(k.clone()) } } }
+    let locked = e.ai_run is .Some(_) || e.comparing is .Some(_)
+    let blocked = nz.ui.agent.compare_blocked(e)
+    let title = if chosen is .Some(c) { c.name.clone() } else if n == 1 { "1 version is ready" } else { "$n versions are ready" }
+    let small = nz.ui.kit.ButtonSpec { h: 28.0, size: 12.0, side: .Some(10.0) }
+    u.col("looks-card-$i", w: .Fill, gap: 6.0, radius: 10.0, fill: nz.ui.kit.RAISED, pad: nz.ui.kit.pad(6.0, 12.0)) { mut u =>
+        u.row("head", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.pad(6.0, 0.0)) { mut u =>
+            u.icon(nz.ui.icons.CHECK_CIRCLE_2, size: 16.0, ink: nz.ui.kit.OK)
+            u.label(title, weight: .Semibold, fit: .Cut)
+            if chosen is .Some(_) && !past { if used is .Some(x) { if x.run_id is .Some(id) {
+                let newest = e.snap is .Some(s) && s.undo_run == .Some(id.clone())
+                let off: Option<str> = if locked { .Some("Finish what is open first") } else if !newest { .Some("Later changes are on top of this. Undo them first.") } else { .None }
+                u.button("looks-undo-$i", "Undo", .Do(.UndoRun { run_id: id.clone() }), nz.ui.kit.ButtonSpec { icon: .Some(nz.ui.icons.UNDO_2), icon_size: 13.0, off, tip: "Undo everything the AI did for this message", ..small.clone() })
+            } } }
+        }
+        if chosen is .Some(_) { if used is .Some(x) { if x.changes is .Some(all) && all.len() > 0 { changes(e, all, false, past, w - 12.0, 0.0, mut u) } } }
+        else { u.col("looks", w: .Fill, gap: 4.0, pad: nz.ui.kit.Edges { left: 30.0, right: 6.0 }) { mut u => for k in 0..n {
+            let runs: Vec<nz.ui.kit.Stretch> = [nz.ui.kit.Stretch { text: l.looks[k].name.clone(), ink: nz.ui.kit.FG.fade(0.9) }]
+            if l.looks[k].about != "" { runs.push(nz.ui.kit.Stretch { text: " · ${l.looks[k].about}", ink: nz.ui.kit.MUTED }) }
+            if !l.looks[k].finished { runs.push(nz.ui.kit.Stretch { text: " · not finished", ink: nz.ui.kit.MUTED }) }
+            stretch_text(mut u, "look-$k", runs, w - 48.0)
+        } } }
+        u.row("compare-row", w: .Fill, gap: 8.0, align: .Center, pad: nz.ui.kit.Edges { left: 30.0, right: 6.0, top: 2.0 }) { mut u =>
+            if chosen is .Some(_) && n > 1 { u.label(if n == 2 { "The other one is still here" } else { "The other ${n - 1} are still here" }, size: 12.0, line: 16.0, ink: nz.ui.kit.MUTED, fit: .Wrap) }
+            if chosen is .None || n > 1 {
+                let first: Option<u64> = if used is .Some(x) { .Some(x.version) } else { .None }
+                u.button("looks-compare-$i", if n == 1 { "Watch" } else { "Compare" }, nz.ui.agent.me(.Compare { index: i, first }), nz.ui.kit.ButtonSpec { look: if chosen is .None && !past { .Primary } else { .Secondary }, off: blocked, tip: "Play them in the preview and switch between them", ..small })
+            }
+        }
+    }
+}

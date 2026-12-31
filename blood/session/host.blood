@@ -1,0 +1,123 @@
+/// Transport-independent resources for one open project.
+namespace nz.session.host
+
+/// Jobs an agent starts that the person may leave the computer to, which keeps it awake until they end.
+priv fn keeps_awake(kind: str) -> bool { kind == "export" || kind == "transcription" }
+
+/// Keeps the computer awake until it is released.
+struct Awake { priv hook: std.sync.Sink<bool> }
+
+fn Awake.new(move hook: std.sync.Sink<bool>) -> Awake {
+    let _ = hook.try_send(true)
+    Awake { hook: move hook }
+}
+
+fn Awake.release(move a: Awake) {
+    let Awake { hook } = move a
+    let _ = hook.try_send(false)
+    std.sync.Sink.release(move hook)
+}
+
+/// `share` gives another handle, as for a thread; each is released. The last one stops the jobs, waits for them and closes
+/// the project, so a job must not hold one.
+pub struct Host {
+    pub session: nz.session.ProjectSession
+    pub jobs: nz.session.jobs.Jobs
+    pub transcripts: nz.session.transcripts.TranscriptStore
+    pub cache_dir: str
+}
+
+/// The host of a project of the user's, whose media is recorded as used (`used`).
+pub fn Host.new(move session: nz.session.ProjectSession, cache_dir: str) -> Host needs { nz.session.Editing } fails { nz.model.Error } {
+    session.record_media(cache_dir)
+    Host.unrecorded(move session, cache_dir, .None)?
+}
+
+/// The host of a copy one of several agents works on, whose heavy work waits in `turns`.
+pub fn Host.of_copy(move session: nz.session.ProjectSession, cache_dir: str, move turns: nz.session.turns.Turns) -> Host
+    needs { nz.session.Editing } fails { nz.model.Error } {
+    Host.unrecorded(move session, cache_dir, .Some(move turns))?
+}
+
+priv fn Host.unrecorded(move session: nz.session.ProjectSession, cache_dir: str, move turns: Option<nz.session.turns.Turns>) -> Host
+    needs { nz.session.Editing } fails { nz.model.Error } {
+    match move try nz.session.transcripts.TranscriptStore.open() {
+        .Ok(store) => {
+            let transcripts = nz.session.transcripts.TranscriptStore.with_events(move store, session.events())
+            let jobs = nz.session.jobs.Jobs.new(session.events(), move turns)
+            Host { session: move session, jobs: move jobs, transcripts: move transcripts, cache_dir: cache_dir.clone() }
+        }
+        .Err(why) => {
+            if move turns is .Some(line) { nz.session.turns.Turns.release(move line) }
+            nz.session.ProjectSession.release(move session)
+            fail move why
+        }
+    }
+}
+
+pub fn Host.share(h: Host) -> Host {
+    Host { session: h.session.share(), jobs: h.jobs.share(), transcripts: h.transcripts.share(), cache_dir: h.cache_dir.clone() }
+}
+
+pub fn Host.release(move h: Host) needs { nz.session.Saving } {
+    let Host { session, jobs, transcripts, .. } = move h
+    nz.session.jobs.Jobs.release(move jobs)
+    nz.session.transcripts.TranscriptStore.release(move transcripts)
+    nz.session.ProjectSession.release(move session)
+}
+
+pub fn Host.stop_run(h: Host) -> nz.session.RunResult needs { nz.session.Editing } fails { nz.model.Error } { h.end_open_run(.Keep)? }
+
+/// Stops the agent's open run and its jobs; `Discard` also takes back what it changed.
+pub fn Host.end_open_run(h: Host, action: nz.session.EndAction) -> nz.session.RunResult needs { nz.session.Editing } fails { nz.model.Error } {
+    h.session.stop_run_with(h.jobs, action)?
+}
+
+/// `Jobs.reserve` in the run `run`, which keeps the computer awake for an export and a transcription.
+pub fn Host.reserve(h: Host, client: str, run: Option<str>, kind: str, stamp: nz.session.Stamp) -> (nz.session.jobs.Ticket, nz.serde.Value)
+    needs { std.sys.Clock, nz.model.edit.Ids, nz.session.Kept } fails { nz.model.Error } {
+    let (ticket, job) = h.session.reserve(h.jobs, client, run, kind, stamp)?
+    if keeps_awake(kind) { ticket.hold(h.session.awake()) }
+    (move ticket, job)
+}
+
+/// Closes the project once its jobs ended, on a thread of its own, so the app's command thread does not wait; the project
+/// stays locked until then. The thread is joined where waiting is fine, such as before the program ends.
+pub fn Host.retire(move h: Host) -> std.sys.Thread<()> needs { nz.session.Saving, std.sys.Threads } fails { nz.model.Error } {
+    h.jobs.begin_shutdown()
+    match move std.sys.Thread.spawn(move h, .{ name: .Some("nuzky-retire-host") }, { move host => finish(move host) }) {
+        .Ok(worker) => move worker
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            Host.release(move arg)
+            fail nz.session.files.io(error).context("HOST_CLOSE_FAILED: starting cleanup worker")
+        }
+    }
+}
+
+priv fn finish(move h: Host) needs { nz.session.Saving } {
+    h.jobs.shutdown()
+    if (try h.session.disconnect()) is .Err(why) { std.sys.Stdio.eprintln("SAVE_FAILED: closing host: ${why.full()}") }
+    h.session.close_if_lost()
+    Host.release(move h)
+}
+
+namespace nz.session
+
+/// A job of the run `run` takes its place while the run is still open.
+fn ProjectSession.reserve(s: ProjectSession, jobs: nz.session.jobs.Jobs, client: str, run: Option<str>, kind: str, stamp: Stamp)
+    -> (nz.session.jobs.Ticket, nz.serde.Value) needs { std.sys.Clock, nz.model.edit.Ids, Kept } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner =>
+        if run is .Some(id) { inner.owns_run(id)? }
+        jobs.reserve(client, run, kind, stamp)?
+    })
+}
+
+fn ProjectSession.stop_run_with(s: ProjectSession, jobs: nz.session.jobs.Jobs, action: EndAction) -> RunResult needs { Editing } fails { nz.model.Error } {
+    s.inner.with_mutex({ mut inner => inner.stop_run(action, { run_id => jobs.cancel_run(run_id) })? })
+}
+
+/// Keeps the computer awake, when the app gave a way to.
+fn ProjectSession.awake(s: ProjectSession) -> Option<nz.session.host.Awake> {
+    s.inner.with_mutex({ mut inner => if inner.awake is .Some(hook) { .Some(nz.session.host.Awake.new(hook.share())) } else { .None } })
+}

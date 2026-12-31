@@ -1,0 +1,99 @@
+/// While a slider of Adjust moves, the preview as it was when the change began beside the preview now, over the slider, so the
+/// two can be told apart without looking away. Both are the preview's own frame, so the engine draws nothing more.
+namespace nz.ui.inspector.peek
+
+pub const PLACE: nz.ui.Place = .Over
+
+struct Pair { clip_id: str, row: str, t_us: i64, gesture: u64, until_ms: Option<i64>, aspect: f32 }
+
+pub struct State {
+    pair: Option<Pair> = .None
+    serial: u64 = 0
+    /// How many frames were shown when Compare turned off: up to there the preview may still show two halves.
+    pub split: u64 = 0
+}
+
+pub enum Msg { Tick { serial: u64 } }
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorPeek(m)) }
+
+/// How long the pair stays after the last key; a drag hides it as the button is let go.
+const LINGER_MS: i64 = 1000
+const TICK_MS: u64 = 60
+const BEFORE: str = "peek:before"
+
+/// Whether the preview shows the paused frame at the playhead: not while playing or comparing, nor before the frame of a new
+/// place arrives.
+fn still(e: nz.ui.Editor) -> bool {
+    let f: view nz.ui.preview.frames.Frames = e.screens.preview.frames
+    if e.playing || e.item is .Some(_) || e.play.compare is .Some(_) || f.count <= e.screens.inspector_peek.split { return false }
+    f.shown is .Some(x) && x.t_us == e.time_us
+}
+
+/// A slider changes the clip: keeps the frame there is, before the change is drawn. Key steps in a row and one drag keep
+/// theirs.
+pub fn begin(mut e: nz.ui.Editor, clip_id: str, row: str) {
+    let over = if e.project() is .Some(p) { if p.clip(clip_id) is .Some(c) { c.contains(e.time_us) } else { false } } else { false }
+    if !over || !still(e) { return }
+    let until: Option<i64> = if e.by_keyboard { .Some(e.now_ms + LINGER_MS) } else { .None }
+    let goes_on = e.screens.inspector_peek.pair is .Some(p) && p.row == row && (p.gesture == e.gesture || e.by_keyboard)
+    if goes_on {
+        if std.mem.take(mut e.screens.inspector_peek.pair) is .Some(p) { p.until_ms = until; p.gesture = e.gesture; e.screens.inspector_peek.pair = .Some(move p) }
+        return
+    }
+    let before: Option<nz.app.api.Picture> = if e.screens.preview.frames.shown is .Some(f) { .Some(nz.app.api.Picture { width: f.width, height: f.height, rgba: f.rgba.clone() }) } else { .None }
+    let .Some(picture) = move before else { return }
+    let aspect = picture.width.to_f32() / std.num.max<u32>(picture.height, 1).to_f32()
+    e.pictures.give(BEFORE, .Some(move picture))
+    e.screens.inspector_peek.serial += 1
+    e.screens.inspector_peek.pair = .Some(Pair { clip_id: clip_id.clone(), row: row.clone(), t_us: e.time_us, gesture: e.gesture, until_ms: until, aspect })
+    e.cmds.after(TICK_MS, me(.Tick { serial: e.screens.inspector_peek.serial }))
+}
+
+/// Lets the pair go once the button is up, a moment after the last key, or when the preview shows something else.
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    let .Tick { serial } = m
+    if serial != e.screens.inspector_peek.serial { return }
+    let stays = if e.screens.inspector_peek.pair is .Some(p) { still_of(e, p) && (if p.until_ms is .Some(at) { e.now_ms < at } else { e.gesture == p.gesture }) } else { false }
+    if stays { e.cmds.after(TICK_MS, me(.Tick { serial })) } else { close(mut e) }
+}
+
+fn still_of(e: nz.ui.Editor, p: Pair) -> bool { !e.playing && e.item is .None && e.play.compare is .None && e.time_us == p.t_us && e.lock() is .None }
+
+fn close(mut e: nz.ui.Editor) {
+    if e.screens.inspector_peek.pair is .None { return }
+    e.screens.inspector_peek.pair = .None
+    e.screens.inspector_peek.serial += 1
+    e.pictures.forget(BEFORE)
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) { if news is .Opened | .Selected | .Played | .RunBegan | .WentHome { close(mut e) } }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.screens.inspector_peek.pair is .Some(_) }
+
+const PAD: f32 = 8.0
+const GAP: f32 = 8.0
+const MOST_H: f32 = 120.0
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(p) = e.screens.inspector_peek.pair else { return }
+    let (Option.Some(track), Option.Some(value)) = (u.spot_of(p.row), u.spot_of("${p.row}-value")) else { return }
+    let top = if u.spot_of("color") is .Some(tab) { tab.y + tab.h + 2.0 } else { nz.ui.layout.TOP_BAR + 46.0 }
+    let width = std.num.max<f32>(160.0, value.x + value.w + 9.0 - track.x)
+    let w = (width - 2.0 * PAD - GAP) / 2.0
+    let h = w / p.aspect
+    if h > MOST_H { h = MOST_H; w = MOST_H * p.aspect }
+    let tall = h + 2.0 * PAD + 18.0
+    let (row_top, row_bottom) = (track.y - 5.0, track.y + track.h + 5.0)
+    let y = if row_top - tall - 6.0 >= top + 8.0 { row_top - tall - 6.0 } else { row_bottom + 6.0 }
+    u.floating("peek", track.x, y, nz.ui.kit.Lay { w: .Px(width), h: .Px(tall), radius: 12.0 }.solid()) { mut u =>
+        u.row("pair", w: .Fill, h: .Fill, gap: GAP, pad: nz.ui.kit.pad(PAD, PAD), justify: .Center) { mut u =>
+            for (name, picture) in [("Before", BEFORE), ("After", nz.ui.preview.frames.PROJECT)] {
+                u.col(name, w: .Px(w), gap: 4.0, align: .Center) { mut u =>
+                    u.stack("frame", w: .Px(w), h: .Px(h), radius: 6.0, clip: true) { mut u => let _ = u.video("picture", picture, w, h) }
+                    u.label(name, size: 11.0, ink: nz.ui.kit.MUTED)
+                }
+            }
+        }
+    }
+}

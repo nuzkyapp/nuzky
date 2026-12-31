@@ -1,0 +1,165 @@
+/// Transitions: the kinds for one cut, each tile playing it between the two clips, over a bar with its length and Apply to all
+/// cuts.
+namespace nz.ui.panel.transitions
+
+pub const PLACE: nz.ui.Place = .Tab
+
+pub struct State {
+    /// The length of the transition picked next, while the cut has none.
+    next_us: i64 = nz.ui.presets.DEFAULT_TRANSITION_US
+    /// The cut whose chosen tile was scrolled into view.
+    shown: str = ""
+}
+
+pub enum Msg {
+    /// Puts a kind, or a plugin's look, on the cut; None is a hard cut.
+    Put { clip_id: str, kind: Option<nz.model.TransitionKind>, look: str }
+    Length { clip_id: str, seconds: f64 }
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.PanelTransitions(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.tab is .Transitions }
+
+/// A tile of a transition or a hit plays it with this much of the video on both sides, so the change reads as one.
+pub const AROUND_US: i64 = 400_000
+
+/// The cut before `clip_id` at `at_us` with the transition, drawn half way through it and playing it.
+pub fn scene(clip_id: str, at_us: i64, kind: nz.model.TransitionKind, duration_us: i64, look: Option<nz.model.Effect>) -> nz.app.tiles.TileScene {
+    nz.ui.tiles.edits([.SetTransition { clip_id: clip_id.clone(), transition: .Some(nz.model.Transition { kind, duration_us, look: look.clone() }) }], at_us, at_us - duration_us / 2 - AROUND_US, at_us + duration_us / 2 + AROUND_US)
+}
+
+/// The longest transition the cut allows: 2 s, and no longer than the shorter clip beside it.
+pub fn most_us(p: nz.model.Project, clip_id: str) -> i64 {
+    let clips = nz.ui.project.main_clips(p)
+    let shortest = nz.model.edit.MAX_TRANSITION_US
+    if nz.ui.transitions.cut_of(p, clip_id) is .Some(c) { shortest = std.num.min(clips[c.index - 1].duration_us, clips[c.index].duration_us) }
+    std.num.max<i64>(100_000, std.num.min(nz.model.edit.MAX_TRANSITION_US, shortest))
+}
+
+/// The coalescing key of a cut's length, which the inspector's slider shares.
+pub fn length_key(clip_id: str) -> str { "$clip_id:transition-duration" }
+
+/// The length of a cut's transition as a slider, 0.1 s at least.
+pub fn length(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, clip_id: str, us: i64, most: i64, tip: str = "") {
+    let shown = e.dragged(length_key(clip_id), us.to_f64() / 1_000_000.0)
+    let range = nz.ui.kit.Range { min: 0.1, max: most.to_f64() / 1_000_000.0, step: 0.1, unit: "s", format: .Some({ (v: f64) -> str => nz.ui.numbers.fixed(v, 1) }) }
+    let id = clip_id.clone()
+    u.slider("transition-duration", "Duration", shown, range, tip: tip.clone()) { v => me(.Length { clip_id: id.clone(), seconds: v }) }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let .Some(s) = e.snap else { return }
+    let .Some(clip_id) = nz.ui.transitions.target(s.project, e.selection, e.cut, e.time_us) else {
+        u.empty("no-cuts", nz.ui.icons.BLEND, "No cuts yet", "Put two clips on the main track to add a transition between them.", nz.ui.kit.EmptySpec {}) { mut _u => () }
+        return
+    }
+    let .Some(cut) = nz.ui.transitions.cut_of(s.project, clip_id) else { return }
+    let now = nz.ui.transitions.on_cut(s.project, clip_id)
+    let most = most_us(s.project, clip_id)
+    let duration_us = if now is .Some(t) { t.duration_us } else { std.num.min(e.screens.panel_transitions.next_us, most) }
+    let room = if u.place_of("transitions") is .Some(r) { r.w } else { 315.0 }
+    u.col("transitions", w: .Fill, h: .Fill) { mut u =>
+        let gutter = u.gutter("transition-list")
+        u.scroll("transition-list", nz.ui.kit.Lay { w: .Fill, h: .Fill, gap: 16.0, pad: nz.ui.kit.Edges { left: 14.0, right: 14.0 + gutter, top: 14.0, bottom: 14.0 } }, false) { mut u =>
+            u.row("cut-at", w: .Fill, h: .Px(24.0), gap: 3.3, align: .Center) { mut u =>
+                u.label("Cut at", size: 12.0, ink: nz.ui.kit.MUTED)
+                u.label(nz.ui.time.format_time(cut.at_us), size: 12.0, tabular: true)
+                u.space()
+                nz.ui.shared_looks.gallery_link(mut u)
+            }
+            let (cols, w) = nz.ui.kit.columns(room - 28.0 - gutter, nz.ui.tiles.least(e, true), 8.0)
+            let shape = nz.ui.tiles.ratio(e)
+            u.grid("kinds", nz.ui.presets.TRANSITIONS.len() + 1, cols, 8.0) { mut u, i =>
+                if i == 0 {
+                    u.tile("transition-none", "None", now is .None, w, me(.Put { clip_id: clip_id.clone(), kind: .None, look: "" }), nz.ui.kit.TileSpec<nz.ui.Msg> { ratio: .Some(shape), tip: "No transition (hard cut)" }) { mut u =>
+                        u.row("ban", w: .Fill, h: .Fill, align: .Center, justify: .Center) { mut u => u.icon(nz.ui.icons.BAN, size: 18.0, ink: nz.ui.kit.MUTED) }
+                    }
+                    return
+                }
+                let (kind, name) = nz.ui.presets.TRANSITIONS[i - 1]
+                let on = now is .Some(t) && t.kind == kind && t.look is .None
+                u.tile(tile_key(kind), name, on, w, me(.Put { clip_id: clip_id.clone(), kind: .Some(kind), look: "" }), nz.ui.kit.TileSpec<nz.ui.Msg> { ratio: .Some(shape) }) { mut u =>
+                    nz.ui.tiles.picture(e, mut u, tile_key(kind), scene(clip_id, cut.at_us, kind, duration_us, .None), w - 2.0, u.plays())
+                }
+            }
+            let looks = nz.ui.plugins.looks(e, .Transition)
+            if looks.len() > 0 {
+                u.col("from-plugins", w: .Fill, gap: 8.0) { mut u =>
+                    u.label("From plugins", weight: .Semibold, heading: true)
+                    u.grid("plugin-kinds", looks.len(), cols, 8.0) { mut u, i =>
+                        let l: view nz.ui.effects.Look = looks[i]
+                        let own = nz.ui.effects.effect_of(l, [])
+                        let on = now is .Some(t) && t.look is .Some(x) && nz.ui.effects.same(x, l)
+                        let key = "${l.plugin}/${l.id}"
+                        let broken = nz.ui.plugins.broken(l)
+                        u.tile("look-$key", l.name, on, w, if on { .Do(.SelectCut { clip_id: clip_id.clone() }) } else { me(.Put { clip_id: clip_id.clone(), kind: .Some(.Dissolve), look: key.clone() }) }, nz.ui.kit.TileSpec<nz.ui.Msg> { ratio: .Some(shape), off: broken }) { mut u =>
+                            if l.error is .None { nz.ui.tiles.picture(e, mut u, "transition/$key", scene(clip_id, cut.at_us, .Dissolve, duration_us, .Some(own)), w - 2.0, u.plays()) }
+                        }
+                    }
+                }
+            }
+            nz.ui.shared_looks.section(e, mut u, .Transition, .None, clip_id, room - 28.0 - gutter)
+        }
+        nz.ui.panel.library.foot(e, mut u) { mut u =>
+            length(e, mut u, clip_id, duration_us, most, if now is .None { "Duration for the transition you pick next" } else { "" })
+            let n = nz.ui.transitions.main_cuts(s.project).len()
+            u.button("apply-to-all", if n == 2 { "Apply to both cuts" } else if n > 2 { "Apply to all $n cuts" } else { "Apply to all cuts" }, .Do(.TransitionToAll { clip_id: clip_id.clone() }), w: .Fill, off: nz.ui.transitions.apply_to_all_blocker(s.project, clip_id))
+        }
+    }
+}
+
+priv fn tile_key(kind: nz.model.TransitionKind) -> str { let text = std.json.encode(kind); "transition-${text[1..text.len() - 1]}" }
+
+/// Scrolls the tile of the cut's transition into view when another cut is opened.
+priv fn reveal(mut e: nz.ui.Editor) {
+    if !e.shows_tab(.Transitions) { return }
+    let .Some(s) = e.snap else { return }
+    let .Some(id) = nz.ui.transitions.target(s.project, e.selection, e.cut, e.time_us) else { return }
+    if e.screens.panel_transitions.shown == id { return }
+    e.screens.panel_transitions.shown = id.clone()
+    if nz.ui.transitions.on_cut(s.project, id) is .Some(t) { e.cmds.show(if t.look is .Some(l) { "look-${l.plugin}/${l.effect}" } else { tile_key(t.kind) }) } else { e.cmds.show("transition-none") }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Put { clip_id, kind, look } => {
+            let next: Option<str> = if kind is .None { .None } else { .Some(clip_id.clone()) }
+            e.edit_from(me(.Put { clip_id, kind, look }), nz.ui.Edit {})
+            e.select_cut(next)
+            if next is .Some(id) { e.screens.panel_transitions.shown = id.clone() }
+        }
+        .Length { clip_id, seconds } => {
+            let set = e.snap is .Some(s) && nz.ui.transitions.on_cut(s.project, clip_id) is .Some(_)
+            if !set { e.screens.panel_transitions.next_us = nz.ui.time.round(seconds * 1_000_000.0); return }
+            let key = length_key(clip_id)
+            e.drag_to(key, seconds)
+            e.edit_from(me(.Length { clip_id, seconds }), nz.ui.Edit { coalesce: key })
+        }
+    }
+}
+
+pub fn due(e: nz.ui.Editor, m: Msg, epoch: Option<str>) -> nz.ui.Due {
+    let .Some(s) = e.snap else { return .Nothing }
+    match m {
+        .Put { clip_id, kind, look } => {
+            let .Some(k) = kind else { return .Edit([.SetTransition { clip_id: clip_id.clone(), transition: .None }]) }
+            let own: Option<nz.model.Effect> = .None
+            if look != "" { for l in e.screens.plugins.looks { if "${l.plugin}/${l.id}" == look { own = .Some(nz.ui.effects.effect_of(l, [])) } } }
+            let duration_us = if nz.ui.transitions.on_cut(s.project, clip_id) is .Some(t) { t.duration_us } else { std.num.min(e.screens.panel_transitions.next_us, most_us(s.project, clip_id)) }
+            .Edit([.SetTransition { clip_id: clip_id.clone(), transition: .Some(nz.model.Transition { kind: k, duration_us, look: own }) }])
+        }
+        .Length { clip_id, seconds } => {
+            let .Some(t) = nz.ui.transitions.on_cut(s.project, clip_id) else { return .Nothing }
+            .Edit([.SetTransition { clip_id: clip_id.clone(), transition: .Some(nz.model.Transition { duration_us: nz.ui.time.round(seconds * 1_000_000.0), ..t }) }])
+        }
+    }
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .Opened => e.screens.panel_transitions.shown = ""
+        .Library | .Selected | .Revised => reveal(mut e)
+        _ => ()
+    }
+}

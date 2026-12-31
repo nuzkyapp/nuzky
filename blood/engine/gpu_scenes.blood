@@ -1,0 +1,109 @@
+/// What a layer draws over the frame below it: a 3D scene, which mirrors and bends that frame, or colour fields, which meet the
+/// video among them. `nz.graphics` has their passes.
+namespace nz.engine.gpu
+
+/// The texture of a picture a graphic drew.
+priv fn texture_of(mut g: Gpu, mut d: Drawing, drawn: Option<nz.graphics.Drawn>) -> Option<Surface> needs { nz.gpu.Wgpu } fails { nz.engine.Error } {
+    let .Some(picture) = drawn else { return .None }
+    d.used.push(picture.id)
+    if g.textures.find_index({ kept => kept.0 == picture.id }) is .Some(at) { return .Some(g.textures[at].1) }
+    let (w, h, max) = (picture.width, picture.height, g.device.max_side())
+    if w == 0 || h == 0 || std.num.max(w, h) > max { fail nz.engine.Error.new("Cannot draw a $w×$h layer (GPU limit $max px)") }
+    let made = surface(g.device, .{ size: (w, h, 1), format: .Rgba8 })
+    picture.with { image => g.device.write_texture(made.texture, 0, 0, image.data) }
+    g.textures.push((picture.id, made))
+    .Some(made)
+}
+
+priv fn view_of(s: Option<Surface>) -> Option<nz.gpu.View> { if s is .Some(drawn) { .Some(drawn.view) } else { .None } }
+
+/// Makes what a 3D scene is drawn with, once per device, and the code of its own materials. The error is the GPU's.
+pub fn Gpu.prepare_three(mut g: Gpu, shaders: [nz.graphics.three.Shader]) -> Result<(), str> needs { nz.gpu.Wgpu } {
+    if g.three is .None && g.three_fault is .None {
+        match try nz.graphics.three.Three.new(g.device) {
+            .Ok(three) => { g.three = .Some(three) }
+            .Err(e) => { g.three_fault = .Some(e.message.clone()) }
+        }
+    }
+    if g.three_fault is .Some(why) { return .Err(why.clone()) }
+    let .Some(three) = std.mem.take(mut g.three) else { return .Err("The GPU cannot draw 3D") }
+    let prepared = try three.prepare(g.device, shaders)
+    g.three = .Some(three)
+    match prepared { .Ok(_) => .Ok(()), .Err(e) => .Err(e.message.clone()) }
+}
+
+/// The picture of the scene or the fields of a layer over `below`; `.None` for a layer without them.
+priv fn scene_of(mut g: Gpu, mut d: Drawing, l: Layer, below: Surface, plain: Layer, pictures: nz.engine.pictures.Pictures) -> Option<Surface> needs { nz.gpu.Wgpu, nz.engine.Kept, std.Log } fails { nz.engine.Error } {
+    if l.fields is .Some(fields) { return .Some(draw_fields(mut g, mut d, fields, l, below, pictures)?) }
+    if l.three is .Some(id) { return .Some(draw_three(mut g, mut d, id, l, below, plain, pictures)?) }
+    .None
+}
+
+priv fn draw_fields(mut g: Gpu, mut d: Drawing, fields: Fields, l: Layer, below: Surface, pictures: nz.engine.pictures.Pictures) -> Surface needs { nz.gpu.Wgpu, nz.engine.Kept } fails { nz.engine.Error } {
+    let .Some(frame) = pictures.fields(fields.frame) else { fail nz.engine.Error.new("Colour fields were let go before their frame was drawn") }
+    let person: Option<Surface> = .None
+    if l.person is .Some(one) { person = .Some(standing(mut g, mut d, one.view(), .None, below.size, pictures)?) }
+    let to = adjusted_target(mut g, mut d, below.size)
+    let over = texture_of(mut g, mut d, frame.over)?
+    let ink = texture_of(mut g, mut d, frame.ink)?
+    let ground: Option<(nz.gpu.View, (u32, u32))> = .None
+    if fields.ground is .Some(small) { ground = .Some((texture_for(mut g, mut d, small, pictures)?.view, (small.width, small.height))) }
+    if g.fields is .None {
+        g.fields = .Some(nz.graphics.fields.Fields.new(g.device, frame_format(g.hdr)) catch { e => fail nz.engine.Error.from_gpu(e) })
+    }
+    if g.fields is .Some(pass) {
+        let from_ = nz.graphics.fields.Inputs { below: below.view, person: view_of(person), over: view_of(over), ink: view_of(ink), ground, blank: g.blank.view }
+        pass.draw(g.device, mut d.encoder, frame, from_, to.view, to.size.0, g.hdr)
+    }
+    to
+}
+
+/// A person cut out on a clear picture of `size`, or `below` in their place, with their head rounded when the footage ends in
+/// it below the first row.
+priv fn standing(mut g: Gpu, mut d: Drawing, person: Layer, below: Option<Surface>, size: (u32, u32), pictures: nz.engine.pictures.Pictures) -> Surface needs { nz.gpu.Wgpu, nz.engine.Kept } fails { nz.engine.Error } {
+    let group = layer_group(mut g, mut d, person, below, size, below is .Some(_), pictures)?
+    let cut = adjusted_target(mut g, mut d, size)
+    draw_pass(mut d, g.over, cut, [0.0, 0.0, 0.0, 0.0], [group])
+    let (corner, right, down) = (person.corners[0], person.corners[1], person.corners[3])
+    let level = (corner[1] - right[1]).abs() < 0.5 && corner[1] < down[1]
+    if below is .Some(_) || !level || !(corner[1] >= 1.0 && corner[1] < size.1.to_f32()) { return cut }
+    let whole = adjusted_target(mut g, mut d, size)
+    if g.crown is .None {
+        g.crown = .Some(nz.graphics.three.Crown.new(g.device, frame_format(g.hdr)) catch { e => fail nz.engine.Error.from_gpu(e) })
+    }
+    if g.crown is .Some(crown) { crown.draw(g.device, mut d.encoder, cut.view, size, whole.view, corner[1]) }
+    whole
+}
+
+/// Draws a layer's 3D scene. Without an outline the whole picture stands where the person does, so the speaker is never gone.
+/// That picture is wider than the frame: footage cropped by it goes on beside it once the person is made smaller.
+priv fn draw_three(mut g: Gpu, mut d: Drawing, id: u64, l: Layer, below: Surface, plain: Layer, pictures: nz.engine.pictures.Pictures) -> Surface needs { nz.gpu.Wgpu, nz.engine.Kept, std.Log } fails { nz.engine.Error } {
+    let .Some(frame) = pictures.three(id) else { fail nz.engine.Error.new("A 3D scene was let go before its frame was drawn") }
+    let (w, h, max) = (below.size.0.to_f32(), below.size.1.to_f32(), g.device.max_side().to_f32())
+    let room = nz.graphics.three.PERSON_ROOM
+    let fits = std.f32.min(max / (std.f32.max(w, h) * room), 1.0)
+    let size = ((w * room * fits).to_u32(), (h * room * fits).to_u32())
+    let moved = if l.person is .Some(one) { one.get() } else { plain.clone() }
+    for i in 0..4u64 { moved.corners[i] = [(moved.corners[i][0] + w * (room - 1.0) / 2.0) * fits, (moved.corners[i][1] + h * (room - 1.0) / 2.0) * fits] }
+    let in_place: Option<Surface> = if l.person is .None { .Some(below) } else { .None }
+    let person = standing(mut g, mut d, moved, in_place, size, pictures)?
+    if g.prepare_three(frame.shaders) is .Err(why) { fail nz.engine.Error.new(why) }
+    let (corner, right, down) = (l.corners[0], l.corners[1], l.corners[3])
+    let across: [f32; 2] = [right[0] - corner[0], right[1] - corner[1]]
+    let along: [f32; 2] = [down[0] - corner[0], down[1] - corner[1]]
+    let most = std.f32.min(max, 8192.0)
+    let on = nz.graphics.three.Canvas {
+        below: .Some(below.view), hlg: g.hdr, person: .Some(person.view), corner: [corner[0] / w, corner[1] / h], right: [across[0] / w, across[1] / h],
+        down: [along[0] / w, along[1] / h], size: (side_of(across, most), side_of(along, most)), slot: d.scenes,
+    }
+    d.scenes += 1
+    let .Some(three) = std.mem.take(mut g.three) else { fail nz.engine.Error.new("A 3D scene was drawn before it was prepared") }
+    let drawn = try three.draw(g.device, mut d.encoder, on, frame)
+    g.three = .Some(three)
+    match drawn {
+        .Ok(s) => Surface { texture: s.texture, view: s.view, size: s.size }
+        .Err(e) => fail reported(e)
+    }
+}
+
+priv fn side_of(edge: [f32; 2], most: f32) -> u32 { nz.engine.clamped(std.f32.round(std.f32.hypot(edge[0], edge[1])), 1.0, most).to_u32() }

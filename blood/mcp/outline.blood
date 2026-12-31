@@ -1,0 +1,36 @@
+/// A person's outline a picture waits for.
+namespace nz.mcp.outline
+
+/// The job that finds it and how much of it is done, in percent; none while the app asks the user for the models.
+@derive(Eq, Show)
+struct Outline {
+    job: str
+    done: Option<u32>
+}
+
+/// Why the picture is refused meanwhile.
+fn Outline.why(o: Outline) -> str {
+    let how_far = if o.done is .Some(done) { "$done % done" } else { "the app is asking the user to download the models it needs" }
+    "MATTE_NOT_READY: finding the person behind whom the clips' backgrounds go, following the objects cut out of clips and measuring the eyes of clips with eye contact and the camera's motion of stabilized ones, as job ${o.job}; $how_far; wait with job action wait until done, then try again"
+}
+
+/// Reads it back from the answer to a refused call.
+fn Outline.read(answer: str) -> Option<Outline> {
+    let after = rest_after(answer, "MATTE_NOT_READY")?
+    let named = rest_after(after, "as job ")?
+    let end = (try named.find("; ")).ok()?
+    let rest = named[end + 2..named.len()].clone()
+    let done: Option<u32> = if (try rest.find(" % done;")) is .Ok(at) && nz.mcp.json.whole_number(rest[0..at]) is .Some(n) { .Some(n.to_u32()) } else { .None }
+    .Some(Outline { job: named[0..end].clone(), done })
+}
+
+priv fn rest_after(text: str, what: str) -> Option<str> {
+    let at = (try text.find(what)).ok()?
+    .Some(text[at + what.len()..text.len()].clone())
+}
+
+/// What a refused picture waits for, when it waits for the person's outline.
+fn of(result: nz.mcp.ToolResult) -> Option<Outline> {
+    if !result.is_error { return .None }
+    Outline.read(nz.mcp.content_json(result.content))
+}

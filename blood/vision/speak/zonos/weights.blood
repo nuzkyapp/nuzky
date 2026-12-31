@@ -1,0 +1,254 @@
+/// The weights of a GGUF file as they lie in it, in 4, 8, 16 or 32 bits, and their product with a vector. Those in 4 and 8
+/// bits are never expanded, so a model takes about the memory of its file; the vector is rounded to 8 bits for them, as in
+/// ggml, whose format it is, since processors multiply small whole numbers many times as fast.
+namespace nz.vision.speak.zonos.weights
+
+/// Values in a block of quantised weights, which share a scale in 16 bits before them.
+priv const BLOCK: u64 = 32
+/// A product smaller than this many values is not worth other cores.
+priv const WORTH_CORES: u64 = 262_144
+
+/// A model file, read where the system has it. Give it back with `close`.
+linear struct Gguf { priv map: std.ReadMap, priv info: gguf.Info }
+
+/// Opens the file of a model of this `architecture`.
+fn Gguf.open(path: str, architecture: str) -> Gguf needs { std.sys.Fs } fails { nz.engine.Error } {
+    let map: std.ReadMap = std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(path)) catch { e => fail nz.engine.Error.from_io(e).within("Opening $path") }
+    errdefer unmap(move map)
+    let info = gguf.inspect(map.view_of(), map.len())
+    if !info.is_ok() { fail nz.engine.Error.new("$path is damaged") }
+    if (gguf.get_str(map.view_of(), "general.architecture") ?? "") != architecture { fail nz.engine.Error.new("$path is not a $architecture model") }
+    Gguf { map: move map, info }
+}
+
+priv fn unmap(move map: std.ReadMap) { std.ReadMap.close(move map) ?? () }
+
+fn Gguf.close(move f: Gguf) {
+    let Gguf { map, .. } = move f
+    unmap(move map)
+}
+
+fn Gguf.bytes(f: Gguf) -> [u8] from { f } { f.map.view_of() }
+
+fn Gguf.text(f: Gguf, key: str) -> str fails { nz.engine.Error } {
+    match gguf.get_str(f.bytes(), key) { .Some(text) => text, .None => fail nz.engine.Error.new("The voice model lacks $key") }
+}
+
+@derive(Copy, Eq) priv enum Kind { F32, F16, Q8, Q4 }
+
+/// `rows` × `cols` values, a row after another: in the file from `first` on with `row` bytes a row, or once expanded in
+/// `values`.
+struct Weights { priv kind: Kind, priv first: u64, priv row: u64, rows: u64, cols: u64, priv values: Vec<f32> }
+
+fn Gguf.weights(f: Gguf, name: str) -> Weights fails { nz.engine.Error } {
+    let .Some(t) = gguf.find_tensor(f.bytes(), f.info, name) else { fail nz.engine.Error.new("The voice model lacks $name") }
+    let cols = t.dims[0]
+    let rows = t.dims[1] * t.dims[2] * t.dims[3]
+    let (kind, row): (Kind, u64) = match t.elem_type {
+        0 => (.F32, cols * 4)
+        1 => (.F16, cols * 2)
+        8 => (.Q8, cols / BLOCK * (2 + BLOCK))
+        2 => (.Q4, cols / BLOCK * (2 + BLOCK / 2))
+        other => fail nz.engine.Error.new("The voice model keeps $name as the kind $other")
+    }
+    let first = f.info.data_offset + t.offset
+    if first > f.map.len() || f.map.len() - first < rows * row { fail nz.engine.Error.new("Reading $name of the voice model") }
+    Weights { kind, first, row, rows, cols, values: [] }
+}
+
+/// Small weights and those every step reads whole, expanded.
+fn Gguf.values(f: Gguf, name: str) -> Vec<f32> needs { std.tasks.Tasks } fails { nz.engine.Error } { f.weights(name)?.all(f.bytes()) }
+
+/// The same weights in 32 bits, faster to multiply.
+fn Gguf.expanded(f: Gguf, name: str) -> Weights needs { std.tasks.Tasks } fails { nz.engine.Error } {
+    let w = f.weights(name)?
+    w.values = w.all(f.bytes())
+    w
+}
+
+/// Every value, on all cores.
+priv fn Weights.all(w: Weights, file: [u8]) -> Vec<f32> needs { std.tasks.Tasks } {
+    let out = std.Vec.filled<f32>(w.rows * w.cols, 0.0)
+    if w.rows > 0 && w.cols > 0 { std.tasks.par_for_chunks_mut<f32>(mut out.view_of_mut(), std.num.max(65_536 / w.cols, 1) * w.cols, { index, mut part =>
+        let first = index * std.num.max(65_536 / w.cols, 1)
+        for i in 0..part.len() / w.cols { w.read(file, first + i, mut part[i * w.cols..(i + 1) * w.cols]) }
+    }) }
+    out
+}
+
+/// Row `row`, expanded. Weights in 4 and 8 bits are only multiplied.
+fn Weights.read(w: Weights, file: [u8], row: u64, mut out: [f32]) {
+    let bytes = file[w.first + row * w.row..w.first + (row + 1) * w.row]
+    if w.kind == .F32 {
+        for i in 0..w.cols { out[i] = std.f32.from_bits(std.bytes.load_u32_le(bytes, i * 4)) }
+    } else {
+        assert w.kind == .F16
+        for i in 0..w.cols { out[i] = half(std.bytes.load_u16_le(bytes, i * 2)) }
+    }
+}
+
+/// Rows from `first` on times `x`, on up to `cores` cores.
+fn Weights.times(w: Weights, file: [u8], first: u64, x: [f32], cores: u64, mut out: [f32]) needs { std.tasks.Tasks } {
+    assert x.len() == w.cols && first + out.len() <= w.rows
+    let small = if w.kind == .Q8 || w.kind == .Q4 { rounded(x) } else { Rounded { steps: [], values: [], sums: [] } }
+    if cores < 2 || out.len() * w.cols < WORTH_CORES { return w.some(file, first, x, small, mut out) }
+    let share = std.num.max((out.len() + cores - 1) / cores, 8)
+    std.tasks.par_for_chunks_mut<f32>(mut out, share, { index, mut part => w.some(file, first + index * share, x, small, mut part) })
+}
+
+fn Weights.product(w: Weights, file: [u8], x: [f32], cores: u64) -> Vec<f32> needs { std.tasks.Tasks } {
+    let out = std.Vec.filled<f32>(w.rows, 0.0)
+    w.times(file, 0, x, cores, mut out.view_of_mut())
+    out
+}
+
+priv fn Weights.some(w: Weights, file: [u8], first: u64, x: [f32], small: Rounded, mut out: [f32]) {
+    if !w.values.is_empty() {
+        let values = w.values.view_of()
+        for i in 0..out.len() { out[i] = dot(values[(first + i) * w.cols..(first + i + 1) * w.cols], x) }
+        return
+    }
+    for i in 0..out.len() {
+        let row = file[w.first + (first + i) * w.row..w.first + (first + i + 1) * w.row]
+        out[i] = match w.kind { .F32 => dot_f32(row, x), .F16 => dot_f16(row, x), .Q8 => dot_q8(row, small), .Q4 => dot_q4(row, small) }
+    }
+}
+
+/// A value of 16 bits.
+@inline(always) priv fn half(bits: u16) -> f32 {
+    let b = bits.to_u32()
+    // The exponent is moved by a product, which also makes numbers too small for one right.
+    let size = std.f32.from_bits((b & 0x7fff) << 13) * std.f32.from_bits(239u32 << 23)
+    std.f32.from_bits((b & 0x8000) << 16 | size.to_bits())
+}
+
+/// The lanes of four vectors added one after another, from the first.
+@inline(always) priv fn added(a: simd<f32, 4>, b: simd<f32, 4>, c: simd<f32, 4>, d: simd<f32, 4>) -> f32 {
+    let sum: f32 = 0.0
+    for lanes in [a.to_array(), b.to_array(), c.to_array(), d.to_array()] { for lane in lanes { sum += lane } }
+    sum
+}
+
+/// The product of two rows, added up in 16 lanes.
+fn dot(a: [f32], b: [f32]) -> f32 {
+    let n = std.num.min(a.len(), b.len())
+    let zero = std.simd.f32x4.splat(0.0)
+    let (s0, s1, s2, s3) = (zero, zero, zero, zero)
+    let i: u64 = 0
+    while i + 16 <= n {
+        s0 = s0 + std.simd.f32x4.load_slice(a, i) * std.simd.f32x4.load_slice(b, i)
+        s1 = s1 + std.simd.f32x4.load_slice(a, i + 4) * std.simd.f32x4.load_slice(b, i + 4)
+        s2 = s2 + std.simd.f32x4.load_slice(a, i + 8) * std.simd.f32x4.load_slice(b, i + 8)
+        s3 = s3 + std.simd.f32x4.load_slice(a, i + 12) * std.simd.f32x4.load_slice(b, i + 12)
+        i += 16
+    }
+    let rest: f32 = 0.0
+    while i < n {
+        rest += a[i] * b[i]
+        i += 1
+    }
+    added(s0, s1, s2, s3) + rest
+}
+
+priv fn dot_f32(row: [u8], x: [f32]) -> f32 {
+    let zero = std.simd.f32x4.splat(0.0)
+    let (s0, s1, s2, s3) = (zero, zero, zero, zero)
+    let i: u64 = 0
+    while i + 16 <= x.len() {
+        s0 = s0 + std.simd.f32x4.load(row, i * 4) * std.simd.f32x4.load_slice(x, i)
+        s1 = s1 + std.simd.f32x4.load(row, i * 4 + 16) * std.simd.f32x4.load_slice(x, i + 4)
+        s2 = s2 + std.simd.f32x4.load(row, i * 4 + 32) * std.simd.f32x4.load_slice(x, i + 8)
+        s3 = s3 + std.simd.f32x4.load(row, i * 4 + 48) * std.simd.f32x4.load_slice(x, i + 12)
+        i += 16
+    }
+    let rest: f32 = 0.0
+    while i < x.len() {
+        rest += std.f32.from_bits(std.bytes.load_u32_le(row, i * 4)) * x[i]
+        i += 1
+    }
+    added(s0, s1, s2, s3) + rest
+}
+
+priv fn dot_f16(row: [u8], x: [f32]) -> f32 {
+    let zero = std.simd.f32x4.splat(0.0)
+    let (s0, s1, s2, s3) = (zero, zero, zero, zero)
+    let i: u64 = 0
+    while i + 16 <= x.len() {
+        s0 = s0 + std.simd.f16x4.load(row, i * 2).to_f32() * std.simd.f32x4.load_slice(x, i)
+        s1 = s1 + std.simd.f16x4.load(row, i * 2 + 8).to_f32() * std.simd.f32x4.load_slice(x, i + 4)
+        s2 = s2 + std.simd.f16x4.load(row, i * 2 + 16).to_f32() * std.simd.f32x4.load_slice(x, i + 8)
+        s3 = s3 + std.simd.f16x4.load(row, i * 2 + 24).to_f32() * std.simd.f32x4.load_slice(x, i + 12)
+        i += 16
+    }
+    let rest: f32 = 0.0
+    while i < x.len() {
+        rest += half(std.bytes.load_u16_le(row, i * 2)) * x[i]
+        i += 1
+    }
+    added(s0, s1, s2, s3) + rest
+}
+
+/// A vector in whole numbers: what one of them stands for in every block, the numbers, and their sum in every block.
+priv struct Rounded { steps: Vec<f32>, values: Vec<u8>, sums: Vec<i32> }
+
+priv fn rounded(x: [f32]) -> Rounded {
+    let r = Rounded { steps: [], values: [], sums: [] }
+    for block in 0..x.len() / BLOCK {
+        let part = x[block * BLOCK..(block + 1) * BLOCK]
+        let most: f32 = 0.0
+        for v in part { most = std.f32.max(most, v.abs()) }
+        let step = most / 127.0
+        let turn: f32 = if step > 0.0 { 1.0 / step } else { 0.0 }
+        let sum: i32 = 0
+        for v in part {
+            let whole = (v * turn).round().to_i8()
+            r.values.push(whole.to_u8())
+            sum += whole.to_i32()
+        }
+        r.steps.push(step)
+        r.sums.push(sum)
+    }
+    r
+}
+
+priv fn dot_q8(row: [u8], x: Rounded) -> f32 {
+    let (values, steps): ([u8], [f32]) = (x.values.view_of(), x.steps.view_of())
+    let sum: f32 = 0.0
+    for block in 0..steps.len() {
+        let (at, own) = (block * (2 + BLOCK), block * BLOCK)
+        let part = std.simd.i8x16.sdot(std.simd.i32x4.splat(0), std.simd.i8x16.load(row, at + 2), std.simd.i8x16.load(values, own))
+        part = std.simd.i8x16.sdot(part, std.simd.i8x16.load(row, at + 18), std.simd.i8x16.load(values, own + 16))
+        sum += half(std.bytes.load_u16_le(row, at)) * steps[block] * part.reduce_add().to_f32()
+    }
+    sum
+}
+
+priv fn dot_q4(row: [u8], x: Rounded) -> f32 {
+    let (values, steps, sums): ([u8], [f32], [i32]) = (x.values.view_of(), x.steps.view_of(), x.sums.view_of())
+    let low = std.simd.i8x16.splat(15)
+    let sum: f32 = 0.0
+    for block in 0..steps.len() {
+        let (at, own) = (block * (2 + BLOCK / 2), block * BLOCK)
+        // The first half of the values lies in the low four bits, the second in the high ones, each 8 too large.
+        let both = std.simd.i8x16.load(row, at + 2)
+        let part = std.simd.i8x16.sdot(std.simd.i32x4.splat(0), both & low, std.simd.i8x16.load(values, own))
+        part = std.simd.i8x16.sdot(part, both >> 4 & low, std.simd.i8x16.load(values, own + 16))
+        sum += half(std.bytes.load_u16_le(row, at)) * steps[block] * (part.reduce_add() - 8 * sums[block]).to_f32()
+    }
+    sum
+}
+
+/// Adds `scale` × `x` to `out`.
+fn add_scaled(mut out: [f32], x: [f32], scale: f32) {
+    let n = std.num.min(out.len(), x.len())
+    let by = std.simd.f32x4.splat(scale)
+    let i: u64 = 0
+    while i + 4 <= n {
+        std.simd.f32x4.store_slice(std.simd.f32x4.load_slice(out, i) + by * std.simd.f32x4.load_slice(x, i), mut out, i)
+        i += 4
+    }
+    while i < n {
+        out[i] += scale * x[i]
+        i += 1
+    }
+}

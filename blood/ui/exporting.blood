@@ -1,0 +1,671 @@
+/// The Export dialog: the video, its sound alone, the cut for another editor, the cover or a recap, with where each goes and
+/// what it is made of. Once an export starts the dialog closes and the capsule in the top bar follows it. What it draws is in
+/// `exporting/`.
+namespace nz.ui.exporting
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+@derive(Copy, Eq, Show) pub enum What { Video, Audio, Timeline, Cover, Recap }
+
+/// A run of an AI kept in the project's versions, for what a recap shows.
+@derive(Eq) struct Run { id: str, label: str, at_ms: i64 }
+
+/// What an export of this dialog writes, so that Retry and Replace write the same again. `job`: once it started. `srt`: the
+/// captions alone. `files`: what each of several timelines writes.
+struct Last {
+    what: What
+    job: Option<str> = .None
+    origin: nz.ui.Origin
+    recap_run: Option<str>
+    srt: bool = false
+    go: Go
+    part: Option<nz.model.edit.TimeRange> = .None
+    options: nz.app.export.ExportRequest
+}
+
+/// A file to write, and what may be written over. `credits`, `captions` and `chapters`: the files beside it, which are asked
+/// about on their own.
+struct Go { path: str, replace: bool = false, credits: bool = false, captions: bool = false, chapters: bool = false, files: Option<Vec<nz.app.api.ExportFile>> = .None }
+
+/// An export that waits for the plugins that run before it.
+struct Begin { request: nz.app.api.Request, facts: nz.ui.Export }
+
+/// Whether this video can go out in HDR.
+@derive(Eq, Show) enum Hdr { Looking, Can, Cannot(str) }
+
+/// What was asked last for each thing the dialog reads, so that it is asked again once that changes.
+struct Asks { formats: str = "", models: str = "", captions: str = "", media: str = "", recap: str = "", runs: str = "" }
+
+pub struct State {
+    pub what: What = .Video
+    pub options: Option<nz.app.export.ExportRequest> = .None
+    /// The timelines that go out, by id; only the open one until others are picked.
+    picked: Vec<str> = []
+    audio: nz.ui.export_options.Audio = nz.ui.export_options.Audio {}
+    /// Only this part of the timeline, not the whole.
+    is_part: bool = false
+    part: nz.model.edit.TimeRange = nz.model.edit.TimeRange { start_us: 0, end_us: 0 }
+    /// The AI run the recap shows; None for everything cut since the import.
+    recap_run: Option<str> = .None
+    recap: Option<nz.app.recap.RecapInfo> = .None
+    recap_error: Option<str> = .None
+    runs: Vec<Run> = []
+    end_card: bool = true
+    error: Option<str> = .None
+    /// The files in the way, as the export named them: those of several timelines, the credits, the captions and whether they
+    /// are many.
+    existing: Option<str> = .None
+    credits: Option<str> = .None
+    captions: Option<(str, bool)> = .None
+    /// The files Export .srt only saved.
+    saved: Option<Vec<str>> = .None
+    /// The .srt files that would go beside a video named after the project; none without captions.
+    caption_files: Vec<str> = []
+    last: Option<Last> = .None
+    begin: Option<Begin> = .None
+    starting: bool = false
+    hdr: Hdr = .Looking
+    advanced: bool = false
+    offers: Vec<nz.engine.encoder.FormatOffer> = []
+    offers_of: str = ""
+    models: Option<nz.app.vision.ExportModels> = .None
+    asks: Asks = Asks {}
+    /// What stands under the form, so that it scrolls into view once it is something else.
+    told: str = ""
+}
+
+pub enum Msg {
+    What { to: What }
+    Pick { id: str }
+    PickAll
+    Part { on: bool }
+    PartFrom { us: i64 }
+    PartTo { us: i64 }
+    Set { what: nz.ui.export_options.Change }
+    Audio { to: nz.ui.export_options.Audio }
+    Shows { run: Option<str> }
+    EndCard
+    Advanced
+    ByHand { on: bool }
+    Start
+    Replace
+    OtherName
+    /// Export .srt only…
+    Captions
+    CaptionsLooked { path: str, asked: str }
+    CaptionsSaved { path: str }
+    RetryCaptions
+    Close
+    ShowEmpty
+    CopyError { error: str }
+    Logs
+    /// The plugins before the export are done, or Cancel export ended the wait.
+    Begin
+    Refused
+    Started
+    Formats { of: str }
+    Models { of: str }
+    CaptionFiles { of: str }
+    Media { of: str }
+    Recap { of: str }
+    Runs
+}
+
+pub fn me(move m: Msg) -> nz.ui.Msg { .To(.Exporting(m)) }
+
+const NO_CAPTIONS: str = "No captions yet. Make them in the Captions tab first."
+const NO_CHAPTERS: str = "No chapters yet. Suggest them in the Transcript tab first."
+const WHOLE_ONLY: str = "Saved only with the whole video."
+const RUNNING: str = "An export is running. Wait for it, or cancel it from Exporting in the top bar."
+/// Further than any form is long.
+pub const END: f32 = 100_000.0
+/// "off" when the recap ends without its nuzky.app card.
+priv const END_CARD: str = "nuzky.recap.endCard"
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.exports.open && e.screens.exporting.options is .Some(_) && e.snap is .Some(_) }
+
+/// The timelines picked, in their order.
+fn chosen(e: nz.ui.Editor) -> Vec<nz.model.timelines.TimelineInfo> { if e.snap is .Some(s) { [t.clone() for t in s.timelines if e.screens.exporting.picked.contains(t.id)] } else { [] } }
+
+/// Whether several timelines go out, or another than the open one, each to a file of its own.
+fn several(e: nz.ui.Editor) -> bool {
+    let s: view State = e.screens.exporting
+    let .Some(snap) = e.snap else { return false }
+    if !(s.what is .Video | .Audio) || snap.timelines.len() < 2 { return false }
+    !(s.picked.len() == 1 && s.picked[0] == e.timeline())
+}
+
+/// The part that goes into the file, kept inside the video when it got shorter meanwhile; None for all of it.
+fn span(e: nz.ui.Editor) -> Option<nz.model.edit.TimeRange> { if e.screens.exporting.is_part && !several(e) { .Some(nz.ui.export_options.fit_part(e.screens.exporting.part, e.duration_us())) } else { .None } }
+
+/// The video as it goes out. `cannot`: why this computer cannot write the format chosen at this size, so H.264 takes its place.
+struct Made { o: nz.app.export.ExportRequest, offer: Option<nz.engine.encoder.FormatOffer>, cannot: Option<str> }
+
+fn offers_key(e: nz.ui.Editor, o: nz.app.export.ExportRequest) -> str { if e.project() is .Some(p) { "${p.canvas.width}x${p.canvas.height},${o.resolution},${o.fps},${o.hdr}" } else { "" } }
+
+fn made(e: nz.ui.Editor) -> Made {
+    let s: view State = e.screens.exporting
+    let o = s.options ?? (nz.ui.export_options.start_options(nz.model.Canvas { width: 1080, height: 1920, fps: 30, background: "#000000" }, nz.ui.export_options.Saved {}, .None))
+    o.hdr = o.hdr && s.hdr == Hdr.Can
+    let known = s.offers_of == offers_key(e, o)
+    let wanted = nz.ui.export_options.codec_of(o)
+    let offer: Option<nz.engine.encoder.FormatOffer> = if known { offer_of(s.offers, wanted) } else { .None }
+    let cannot: Option<str> = if offer is .Some(x) && !(wanted is .H264) && !o.hdr { x.unavailable.clone() } else { .None }
+    if cannot is .Some(_) { wanted = .H264; o.encoder = .Auto; offer = offer_of(s.offers, .H264) }
+    o.codec = wanted
+    o.bitrate = nz.ui.export_options.bitrate_for(wanted, o.bitrate)
+    Made { o, offer, cannot }
+}
+
+priv fn offer_of(all: Vec<nz.engine.encoder.FormatOffer>, codec: nz.engine.encoder.VideoCodec) -> Option<nz.engine.encoder.FormatOffer> { for x in all { if x.codec == codec { return .Some(x.clone()) } }; .None }
+
+/// The sound alone, of the whole video or its part.
+priv fn sound_only(e: nz.ui.Editor) -> nz.app.export.ExportRequest { nz.app.export.ExportRequest { preset: .None, srt: false, chapters: false, hdr: false, audio_only: true, audio_loudness: e.screens.exporting.audio.loudness, range: span(e), ..made(e).o } }
+
+/// The export the dialog shows, when it started here; the phone and agents start some too.
+fn shown(e: nz.ui.Editor) -> Option<view Last> from { e } { if e.screens.exporting.last is .Some(l) { if l.job == e.exports.job { return .Some(l) } }; .None }
+
+/// Why Retry and Replace would not write the same thing again now.
+fn elsewhere(e: nz.ui.Editor) -> Option<str> {
+    let l = shown(e)?
+    let why = e.opened_else(l.origin, l.go.files is .Some(_))
+    if why is .Some(_) { return why }
+    if l.what is .Recap && l.recap_run != e.screens.exporting.recap_run { .Some("This was another recap.") } else { .None }
+}
+
+/// The export shown, when Retry and Replace would write the same thing again.
+fn own(e: nz.ui.Editor) -> Option<view Last> from { e } { if elsewhere(e) is .Some(_) { .None } else { shown(e) } }
+
+/// The files in the way of the export shown, and whether they are many.
+fn asking(e: nz.ui.Editor) -> Option<(str, bool)> {
+    if own(e) is .None { return .None }
+    let s: view State = e.screens.exporting
+    if s.credits is .Some(name) { return .Some((name.clone(), false)) }
+    if s.captions is .Some((names, many)) { return .Some((names.clone(), many)) }
+    if s.existing is .Some(names) { .Some((names.clone(), names.contains(", "))) } else { .None }
+}
+
+/// Why the export shown failed.
+fn failed(e: nz.ui.Editor) -> Option<str> {
+    if asking(e) is .Some(_) || nz.ui.plugin_runs.export_waits(e) { return .None }
+    if e.screens.exporting.error is .Some(why) { return .Some(why.clone()) }
+    let id = e.exports.job.clone()?
+    if e.job(id) is .Some(j) && j.status == "failed" { .Some((j.message ?? "").clone()) } else { .None }
+}
+
+fn has_captions(e: nz.ui.Editor) -> bool { if several(e) { chosen(e).any({ t => t.captions }) } else { !e.screens.exporting.caption_files.is_empty() } }
+
+/// Why no chapters file can go beside the video.
+fn no_chapters(e: nz.ui.Editor) -> Option<str> {
+    if several(e) { return if chosen(e).any({ t => t.chapters }) { .None } else { .Some(NO_CHAPTERS) } }
+    let .Some(l) = e.screens.chapters.list else { return .Some(NO_CHAPTERS) }
+    if l.chapters.is_empty() { .Some(NO_CHAPTERS) } else { l.problem.clone() }
+}
+
+/// How many shots of a template are still without footage, as a sentence.
+fn unfilled(e: nz.ui.Editor) -> Option<str> {
+    let n: u64 = if e.project() is .Some(p) { nz.ui.shots.empty_shots(p).len() } else { 0 }
+    if n == 0 { return .None }
+    .Some("${if n == 1 { "1 shot is" } else { "$n shots are" }} still empty. Put your footage in, or delete ${if n == 1 { "it" } else { "them" }}.")
+}
+
+/// Why a preset does not fit the canvas, None when it does or there is none.
+fn preset_blocked(id: Option<nz.engine.export.Delivery>, c: nz.model.Canvas) -> Option<str> {
+    let preset = id?
+    if nz.ui.export_options.fits(preset, c) { return .None }
+    let p = nz.ui.export_options.preset_of(preset)
+    let ratio = "${p.ratio.0}:${p.ratio.1}"
+    .Some("${p.label} needs a $ratio video. Switch Ratio under the preview to $ratio.")
+}
+
+/// Why the choice has nothing to write.
+fn nothing(e: nz.ui.Editor) -> Option<str> {
+    let s: view State = e.screens.exporting
+    let .Some(p) = e.project() else { return .None }
+    if several(e) { return if chosen(e).is_empty() { .Some("Choose a timeline to export.") } else { .None } }
+    if s.what is .Audio { return if nz.ui.export_options.heard(p) { .None } else { .Some(nz.ui.export_options.NO_SOUND) } }
+    let empty = unfilled(e)
+    if empty is .Some(_) { return empty }
+    if s.what is .Recap {
+        let .Some(r) = s.recap else { return .Some(if s.recap_error is .Some(_) { "This recap cannot be made." } else { "Counting what was cut…" }) }
+        return if r.cuts == 0 { .Some("Nothing was cut out, so a recap has nothing to show.") } else { .None }
+    }
+    preset_blocked(made(e).o.preset, p.canvas)
+}
+
+/// Why Export cannot start now.
+fn blocked(e: nz.ui.Editor) -> Option<str> {
+    let why = nothing(e)
+    if why is .Some(_) { return why }
+    for j in e.running_exports() { if j.kind == "export" { return .Some(RUNNING) } }
+    let named = nz.ui.export_file.problem(e)
+    if named is .Some(_) || several(e) { named } else { nz.ui.export_file.blocked(e) }
+}
+
+fn extension(e: nz.ui.Editor) -> str { match e.screens.exporting.what { .Audio => e.screens.exporting.audio.format.id(), .Video => nz.ui.export_options.format_of(made(e).o.codec).ext, _ => "mp4" } }
+
+fn project_file(e: nz.ui.Editor) -> str { nz.ui.export_folder.safe_name(if e.project() is .Some(p) { p.name.clone() } else { "" }, "Nuzky export") }
+
+/// `path` for each of the timelines, named after it: "Trip - Short 1.mp4"; two of one name are numbered.
+fn files_for(path: str, timelines: Vec<nz.model.timelines.TimelineInfo>) -> Vec<str> {
+    let folder = path.len() - nz.ui.export_folder.file_name(path).len()
+    let stem = "${path[0..folder]}${nz.ui.export_folder.stem(path)}"
+    let ext = "${path[stem.len()..path.len()]}"
+    let taken: Vec<str> = []
+    let out: Vec<str> = []
+    for t in timelines {
+        let base = "$stem - ${nz.ui.export_folder.safe_name(t.name, "Timeline")}"
+        let name = base.clone()
+        let n: u64 = 2
+        while taken.contains(std.text.lower(name)) { name = "$base $n"; n += 1 }
+        taken.push(std.text.lower(name))
+        out.push("$name$ext")
+    }
+    out
+}
+
+/// The timelines the preset does not fit, which go out at its size without it.
+fn misfits(e: nz.ui.Editor) -> Vec<nz.model.timelines.TimelineInfo> {
+    if !several(e) || !(e.screens.exporting.what is .Video) { return [] }
+    let .Some(o) = e.screens.exporting.options else { return [] }
+    let .Some(id) = o.preset else { return [] }
+    let ratio = nz.ui.export_options.preset_of(id).ratio
+    [t.clone() for t in chosen(e) if !nz.ui.presets.same_ratio(ratio, (t.width, t.height))]
+}
+
+/// What each chosen timeline writes to `path`.
+priv fn requests(e: nz.ui.Editor, path: str) -> Vec<nz.app.api.ExportFile> {
+    let (all, wrong) = (chosen(e), misfits(e))
+    let paths = files_for(path, all)
+    let audio = e.screens.exporting.what is .Audio
+    let base = if audio { sound_only(e) } else { made(e).o }
+    let out: Vec<nz.app.api.ExportFile> = []
+    for i in 0..all.len() {
+        let t = all[i].clone()
+        let options = base
+        if !audio { options.srt = options.srt && t.captions; options.chapters = options.chapters && t.chapters; options.range = .None; if wrong.any({ w => w.id == t.id }) { options.preset = .None } }
+        out.push(nz.app.api.ExportFile { timeline_id: .Some(t.id.clone()), path: paths[i].clone(), options })
+    }
+    out
+}
+
+/// Takes the questions and failures away.
+priv fn reset(mut e: nz.ui.Editor) {
+    e.screens.exporting.error = .None
+    e.screens.exporting.existing = .None
+    e.screens.exporting.credits = .None
+    e.screens.exporting.captions = .None
+    e.screens.exporting.saved = .None
+}
+
+/// Another format is another file: the question or the failure of the export before goes with it.
+priv fn forget_last(mut e: nz.ui.Editor) {
+    reset(mut e)
+    e.screens.exporting.last = .None
+    let runs = if e.exports.job is .Some(id) { e.job(id) is .Some(j) && j.status == "running" } else { false }
+    if !runs { e.exports.job = .None }
+}
+
+/// Closes the dialog. A finished job is shown once; a running one goes on in the top bar.
+pub fn close(mut e: nz.ui.Editor) {
+    let ended: Vec<str> = []
+    for id in [e.exports.job.clone(), e.screens.cover.export_job.clone()] { if id is .Some(x) { if e.ended(x) is .Some(_) { ended.push(x.clone()) } } }
+    if e.exports.job is .Some(id) { if ended.contains(id) { e.exports.job = .None } }
+    e.exports.started.retain { s => !ended.contains(s.0) }
+    e.exports.open = false
+}
+
+/// Starts an export of `what`: Replace and Retry write what was asked about, whichever side was picked meanwhile, and the
+/// dialog turns to it.
+priv fn run(mut e: nz.ui.Editor, what: What, move go: Go) {
+    if what is .Timeline | .Cover { return }
+    reset(mut e)
+    if e.screens.exporting.what != what { e.screens.exporting.what = what }
+    let m = made(e)
+    let part = span(e)
+    let recap = what is .Recap
+    let alone = go.files is .None
+    let options = m.o
+    options.srt = m.o.srt && part is .None && !e.screens.exporting.caption_files.is_empty()
+    options.chapters = m.o.chapters && part is .None && no_chapters(e) is .None
+    options.range = part
+    let epoch = e.epoch()
+    let request: nz.app.api.Request = if recap {
+        .StartRecap { out: go.path.clone(), run_id: e.screens.exporting.recap_run.clone(), end_card: e.screens.exporting.end_card, replace_existing: go.replace, replace_credits: go.credits, expected_epoch: epoch }
+    } else {
+        let files: Vec<nz.app.api.ExportFile> = if go.files is .Some(all) { all.clone() } else { [nz.app.api.ExportFile { timeline_id: .None, path: go.path.clone(), options: if what is .Audio { sound_only(e) } else { options } }] }
+        nz.app.api.Request.StartExports { files, replace_existing: go.replace, replace_credits: go.credits, replace_captions: go.captions, replace_chapters: go.chapters, expected_epoch: epoch }
+    }
+    let facts = facts_of(e, what, go, m.o, part)
+    let timelines: Option<Vec<str>> = if go.files is .Some(all) { .Some([f.timeline_id.clone() ?? "" for f in all]) } else { .None }
+    e.screens.exporting.last = .Some(Last { what, origin: e.origin(), recap_run: e.screens.exporting.recap_run.clone(), part: if recap || !alone { .None } else { part }, options: if what is .Video { m.o } else { e.screens.exporting.options ?? m.o }, go: move go })
+    e.screens.exporting.begin = .Some(Begin { request: move request, facts })
+    e.screens.exporting.starting = true
+    e.exports.job = .None
+    if recap { begin(mut e) } else { nz.ui.plugin_runs.before_export(mut e, timelines, me(.Begin), me(.Refused)) }
+}
+
+/// What the capsule and the project's card say of the export.
+priv fn facts_of(e: nz.ui.Editor, what: What, go: Go, o: nz.app.export.ExportRequest, part: Option<nz.model.edit.TimeRange>) -> nz.ui.Export {
+    let n: u64 = if go.files is .Some(all) { all.len() } else { 0 }
+    let path = if go.files is .Some(all) && n == 1 { all[0].path.clone() } else { go.path.clone() }
+    let folder = nz.ui.export_folder.folder_of(go.path)
+    let (name, project_path): (str, Option<str>) = if e.snap is .Some(s) { (s.project.name.clone(), .Some(s.path.clone())) } else { ("", .None) }
+    let of: Option<str> = if go.files is .Some(all) { let mine = all.any({ f => f.timeline_id == .Some(e.timeline()) }); if mine || n == 0 { .None } else { all[0].timeline_id.clone() } } else { .None }
+    let out = nz.ui.Export { project_path, path: path.clone(), name: if n > 1 { "$n timelines of $name" } else { nz.ui.export_folder.file_name(path) }, folder, files: if n > 1 { .Some(n) } else { .None }, image: nz.ui.export_picture.name_of(e, of), started_ms: e.now_ms }
+    if what is .Recap { out.w = 1080; out.h = 1920; out.fps = 30.0; out.duration_us = if e.screens.exporting.recap is .Some(r) { r.duration_us } else { 0 }; return out }
+    out.duration_us = total(e)
+    if what is .Video && n == 0 { if e.project() is .Some(p) { let (w, h) = nz.ui.export_options.output_size(p.canvas, o.resolution); out.w = w; out.h = h; out.fps = o.fps.to_f64() } }
+    let _ = part
+    out
+}
+
+/// How long all that goes out is.
+fn total(e: nz.ui.Editor) -> i64 {
+    if several(e) { let sum: i64 = 0; for t in chosen(e) { sum += t.duration_us }; return sum }
+    if span(e) is .Some(r) { r.end_us - r.start_us } else { e.duration_us() }
+}
+
+priv fn begin(mut e: nz.ui.Editor) {
+    let request = if e.screens.exporting.begin is .Some(b) { b.request.clone() } else { return }
+    e.ask_app(move request, me(.Started))
+}
+
+priv fn started(mut e: nz.ui.Editor, move answer: nz.app.api.Answer) {
+    e.screens.exporting.starting = false
+    let .Some(b) = std.mem.take(mut e.screens.exporting.begin) else { return }
+    let id: str = match move answer {
+        .StartExports(id) | .StartRecap(id) => id
+        .Failed { message } => { failed_with(mut e, message); return }
+        _ => return
+    }
+    if std.mem.take(mut e.screens.exporting.last) is .Some(l) { l.job = .Some(id.clone()); e.screens.exporting.last = .Some(move l) }
+    e.exports.job = .Some(id.clone())
+    if e.ended(id) is .Some(j) && j.status == "failed" { return }
+    let facts = b.facts.clone()
+    facts.started_ms = e.now_ms
+    let folder = facts.folder.clone()
+    e.exports.started.retain { s => s.0 != id }
+    e.exports.started.push((id, facts))
+    nz.ui.export_folder.remember(mut e, folder)
+    close(mut e)
+}
+
+/// The names in "CODE: a.srt and b.srt already exist", and whether they are many.
+priv fn named_in(text: str, code: str) -> Option<(str, bool)> {
+    let start = "$code: "
+    if !text.starts_with(start) { return .None }
+    let end = text.find(" already exist") catch { std.NotFound { .. } => return .None }
+    .Some(("${text[start.len()..end]}", !text[end..text.len()].starts_with(" already exists")))
+}
+
+priv fn failed_with(mut e: nz.ui.Editor, message: str) {
+    let (path, many) = if e.screens.exporting.last is .Some(l) { (l.go.path.clone(), l.go.files is .Some(_)) } else { ("", false) }
+    if message.starts_with("DESTINATION_EXISTS") {
+        if many { if named_in(message, "DESTINATION_EXISTS") is .Some((names, _)) { e.screens.exporting.existing = .Some(names.clone()); return } }
+        nz.ui.export_file.recheck(mut e, path)
+    } else if message.starts_with("CREDITS_EXIST") {
+        e.screens.exporting.credits = .Some(if named_in(message, "CREDITS_EXIST") is .Some((names, _)) { names.clone() } else { "The credits file" })
+    } else if named_in(message, "CAPTIONS_EXIST") is .Some(there) { e.screens.exporting.captions = .Some(there.clone()) }
+    else { e.screens.exporting.error = .Some(message.clone()) }
+}
+
+/// Whether the files a question named ("reel.srt and reel.chapters.txt") end with the chapters file of `video`.
+priv fn names_chapters(names: str, video: str) -> bool { let file = "${nz.ui.export_folder.stem(video)}.chapters.txt"; names == file || names.ends_with(" and $file") }
+
+priv fn replace(mut e: nz.ui.Editor) {
+    let .Some(l) = own(e) else { return }
+    let (go, what, srt) = (l.go.clone(), l.what, l.srt)
+    if e.screens.exporting.credits is .Some(_) { go.credits = true }
+    else if e.screens.exporting.captions is .Some((names, _)) {
+        if srt { save_captions(mut e, go.path, true); return }
+        go.captions = true
+        go.chapters = go.chapters || names_chapters(names, go.path)
+    } else { go.replace = true }
+    run(mut e, what, move go)
+}
+
+priv fn start(mut e: nz.ui.Editor) {
+    if blocked(e) is .Some(_) { return }
+    let .Some(path) = nz.ui.export_file.path(e) else { return }
+    let go = Go { path: path.clone(), replace: !several(e) && nz.ui.export_file.replaces(e) }
+    let what = e.screens.exporting.what
+    if failed(e) is .Some(_) { if own(e) is .Some(l) { if !l.srt && l.go.path == path { go.credits = l.go.credits; go.captions = l.go.captions; go.chapters = l.go.chapters; what = l.what } } }
+    if several(e) { go.files = .Some(requests(e, path)) }
+    run(mut e, what, move go)
+}
+
+/// Export .srt only: the captions alone, as one file or one per language.
+priv fn save_captions(mut e: nz.ui.Editor, path: str, replace: bool) {
+    reset(mut e)
+    e.exports.job = .None
+    let options = made(e).o
+    e.screens.exporting.last = .Some(Last { what: .Video, origin: e.origin(), recap_run: e.screens.exporting.recap_run.clone(), srt: true, go: Go { path: path.clone(), replace, captions: replace }, options })
+    e.ask_for(.ExportCaptions { path: path.clone(), replace_existing: replace, expected_epoch: e.epoch() }, me(.CaptionsSaved { path: path.clone() }))
+}
+
+/// Closes the dialog on the first empty shot: selected, under the playhead and listed in Media.
+priv fn show_empty(mut e: nz.ui.Editor) {
+    let first: Option<(str, i64)> = if e.project() is .Some(p) { let all = nz.ui.shots.empty_shots(p); if all.len() > 0 { .Some((all[0].clip.id.clone(), all[0].clip.start_us)) } else { .None } } else { .None }
+    close(mut e)
+    let .Some((id, at)) = first else { return }
+    e.open_library(.Media)
+    e.seek(at)
+    e.select([id])
+}
+
+priv fn go_to(mut e: nz.ui.Editor, to: What) {
+    let was = e.screens.exporting.what
+    if was == to { return }
+    if was is .Cover || to is .Cover { nz.ui.export_file.let_go(mut e) }
+    e.screens.exporting.what = to
+    if to is .Cover { nz.ui.export_cover.opened(mut e) }
+    if to is .Timeline { nz.ui.export_timeline.opened(mut e) }
+}
+
+/// Fills the dialog as it opens, or as another project opens under it (`switched`): from the project and what this computer
+/// remembers, or as the export it started and shows again was asked for.
+priv fn fill(mut e: nz.ui.Editor, switched: bool) {
+    let .Some(p) = e.project() else { return }
+    let saved = nz.ui.export_options.saved(e.stored)
+    let asked: Option<nz.engine.export.Delivery> = .None
+    if e.exports.preset is .Some(name) { for x in nz.ui.export_options.presets() { if nz.ui.export_options.name_of(x.id) == name { asked = .Some(x.id) } } }
+    let o = nz.ui.export_options.start_options(p.canvas, saved, asked)
+    if asked is .None { o = nz.ui.export_options.with_saved_format(o, saved) }
+    o.srt = saved.srt
+    o.chapters = saved.chapters
+    o.hdr = saved.hdr
+    let part = nz.ui.export_options.default_part(p, e.selection, e.time_us)
+    let is_part = false
+    let picked: Vec<str> = [e.timeline()]
+    let what = What.Video
+    if e.exports.job is .Some(_) || switched { if shown(e) is .Some(l) {
+        what = l.what
+        if e.opened_else(l.origin, l.go.files is .Some(_)) is .None {
+            if asked is .None { o = l.options }
+            if l.part is .Some(r) { part = r; is_part = true }
+            if l.go.files is .Some(all) { picked = [f.timeline_id.clone() ?? "" for f in all] }
+        }
+    } }
+    let audio = nz.ui.export_options.saved_audio(e.stored)
+    let end_card = e.stored.text(END_CARD) != .Some("off")
+    e.exports.preset = .None
+    e.screens.exporting.options = .Some(o)
+    e.screens.exporting.picked = picked
+    e.screens.exporting.is_part = is_part
+    e.screens.exporting.part = part
+    e.screens.exporting.audio = audio
+    e.screens.exporting.end_card = end_card
+    if !switched {
+        e.screens.exporting.what = .Video
+        go_to(mut e, if nz.ui.cover.open(e) { .Cover } else { what })
+    }
+    if std.mem.take(mut e.exports.recap) is .Some(id) { go_to(mut e, .Recap); e.screens.exporting.recap_run = if id == "" { .None } else { .Some(id) } }
+}
+
+priv fn restart(mut e: nz.ui.Editor) { e.screens.exporting.asks = Asks {}; e.screens.exporting.hdr = .Looking; e.screens.exporting.caption_files = []; e.screens.exporting.models = .None }
+
+/// What the lines under the form say now, empty for none.
+priv fn told_now(e: nz.ui.Editor) -> str {
+    if e.screens.plugin_runs.report is .Some(r) {
+        if nz.ui.plugin_runs.export_waits(e) { return "waits ${r.results.len()}" }
+        if r.cancelled { return "cancelled ${r.results.len()}" }
+    }
+    if nz.ui.plugin_runs.export_waits(e) { return if e.screens.plugin_runs.now is .Some(_) { "waits" } else { "" } }
+    if e.screens.exporting.saved is .Some(_) { return "saved" }
+    if asking(e) is .Some((names, _)) { return names }
+    if failed(e) is .Some(why) { "failed: $why" } else { "" }
+}
+
+/// Scrolls to the lines under the form when they say something else, as a long form hides them.
+priv fn show_told(mut e: nz.ui.Editor) {
+    let now = told_now(e)
+    if now != "" && now != e.screens.exporting.told { e.cmds.scroll("export-body", END) }
+    e.screens.exporting.told = now
+}
+
+/// Keeps the file of the form and all the dialog reads from the backend in step with what is chosen and the project.
+fn follow(mut e: nz.ui.Editor) {
+    if !shows(e) { return }
+    show_told(mut e)
+    let what = e.screens.exporting.what
+    if what is .Cover { nz.ui.export_cover.follow(mut e); return }
+    let named = project_file(e)
+    let (restore, agreed): (Option<str>, bool) = if own(e) is .Some(l) { if !l.srt && l.what == what { (.Some(l.go.path.clone()), l.go.replace) } else { (.None, false) } } else { (.None, false) }
+    nz.ui.export_file.hold(mut e, "$what", if what is .Recap { "$named recap" } else { nz.ui.export_options.part_name(named, span(e)) }, extension(e), restore, agreed)
+    if what is .Timeline { nz.ui.export_timeline.follow(mut e); return }
+    let .Some(s) = e.snap else { return }
+    let at = "${s.session_epoch} ${s.revision}"
+    let tracks = ""
+    let media = ""
+    for t in s.project.tracks {
+        if t.is_captions() { tracks.push("${t.id}:${t.translation ?? ""}:${t.clips.len()},") }
+        if !t.hidden { for c in t.clips { if c.content is .Media(m) { media.push("${m.asset_id}:${nz.ui.export_options.name_of(m.log)},") } } }
+    }
+    let name = s.project.name.clone()
+    let epoch = s.session_epoch.clone()
+    let captions_key = "$epoch $name $tracks"
+    if e.screens.exporting.asks.captions != captions_key { e.screens.exporting.asks.captions = captions_key.clone(); e.ask_for(.CaptionFiles { path: "$named.mp4" }, me(.CaptionFiles { of: captions_key })) }
+    let media_key = "$epoch $media"
+    if e.screens.exporting.asks.media != media_key { e.screens.exporting.asks.media = media_key.clone(); e.ask_for(.ExportHdrUnavailable, me(.Media { of: media_key })) }
+    if what is .Video { if e.screens.exporting.options is .Some(chosen_now) {
+        let o = chosen_now
+        o.hdr = o.hdr && e.screens.exporting.hdr == Hdr.Can
+        o.range = .None
+        let formats_key = offers_key(e, o)
+        if e.screens.exporting.asks.formats != formats_key { e.screens.exporting.asks.formats = formats_key.clone(); e.ask_for(.ExportFormats { options: o }, me(.Formats { of: formats_key })) }
+        let ended: u64 = 0
+        for j in e.jobs { if (j.kind == "export" || j.kind == "vision-models") && j.status != "running" { ended += 1 } }
+        let models_key = "$at $ended"
+        if e.screens.exporting.asks.models != models_key { e.screens.exporting.asks.models = models_key.clone(); e.ask_for(.ExportModels { expected_epoch: .Some(epoch.clone()) }, me(.Models { of: models_key })) }
+    } } else { e.screens.exporting.asks.formats = ""; e.screens.exporting.asks.models = ""; e.screens.exporting.models = .None }
+    if what is .Recap {
+        let recap_key = "$epoch run ${e.screens.exporting.recap_run ?? ""}"
+        if e.screens.exporting.asks.recap != recap_key {
+            e.screens.exporting.asks.recap = recap_key.clone()
+            e.screens.exporting.recap = .None
+            e.screens.exporting.recap_error = .None
+            e.ask_for(.RecapInfo { run_id: e.screens.exporting.recap_run.clone(), expected_epoch: .Some(epoch.clone()) }, me(.Recap { of: recap_key }))
+        }
+        if e.screens.exporting.asks.runs != epoch { e.screens.exporting.asks.runs = epoch; e.ask_for(.ListVersions { limit: 200 }, me(.Runs)) }
+    } else { e.screens.exporting.asks.recap = ""; e.screens.exporting.asks.runs = "" }
+}
+
+priv fn change(mut e: nz.ui.Editor, what: nz.ui.export_options.Change) {
+    let .Some(p) = e.project() else { return }
+    let .Some(o) = e.screens.exporting.options else { return }
+    let canvas = p.canvas.clone()
+    let next = nz.ui.export_options.changed(o, what, canvas)
+    if next.codec != o.codec || next.hdr != o.hdr { forget_last(mut e) }
+    e.screens.exporting.options = .Some(next)
+    nz.ui.export_options.remember(mut e.stored, canvas, next, what)
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .What { to } => go_to(mut e, to)
+        .Pick { id } => {
+            let on = !e.screens.exporting.picked.contains(id)
+            forget_last(mut e)
+            if on { e.screens.exporting.picked.push(id) } else { e.screens.exporting.picked.retain { x => x != id } }
+        }
+        .PickAll => {
+            let full: Vec<str> = if e.snap is .Some(s) { [t.id.clone() for t in s.timelines if t.clips > 0] } else { [] }
+            let all = full.all({ id => e.screens.exporting.picked.contains(id) })
+            forget_last(mut e)
+            e.screens.exporting.picked = if all { [e.timeline()] } else { full }
+        }
+        .Part { on } => e.screens.exporting.is_part = on
+        .PartFrom { us } => if span(e) is .Some(r) { e.screens.exporting.part = nz.model.edit.TimeRange { start_us: us, end_us: r.end_us } }
+        .PartTo { us } => if span(e) is .Some(r) { e.screens.exporting.part = nz.model.edit.TimeRange { start_us: r.start_us, end_us: us } }
+        .Set { what } => change(mut e, what)
+        .Audio { to } => { forget_last(mut e); e.screens.exporting.audio = to; nz.ui.export_options.keep_audio(mut e.stored, to) }
+        .Shows { run } => e.screens.exporting.recap_run = run
+        .EndCard => { let on = !e.screens.exporting.end_card; e.screens.exporting.end_card = on; e.stored.set(END_CARD, if on { "on" } else { "off" }) }
+        .Advanced => { let open = !e.screens.exporting.advanced; e.screens.exporting.advanced = open; if open { e.cmds.show("export-advanced-all") } }
+        .ByHand { on } => if e.project() is .Some(p) {
+            let m = made(e)
+            let (w, h) = nz.ui.export_options.output_size(p.canvas, m.o.resolution)
+            let most = nz.ui.export_options.most_mbps(m.o.codec).to_f64()
+            let mbps = std.num.clamp<f64>(nz.ui.time.round(nz.ui.export_options.video_bps(w, h, m.o, m.offer) / 1.0e5).to_f64() / 10.0, nz.ui.export_options.LEAST_MBPS, most)
+            change(mut e, .Bitrate(if on { .Some(nz.ui.time.round(mbps * 1.0e6).to_u32()) } else { .None }))
+        }
+        .Start => start(mut e)
+        .Replace => replace(mut e)
+        .OtherName => { let srt = own(e) is .Some(l) && l.srt; reset(mut e); if srt { update(mut e, .Captions) } else { e.cmds.focus("export-file-name") } }
+        .Captions => nz.ui.export_folder.ask(mut e, "${nz.ui.export_file.stem(e)}.srt", ["srt"], me(.Captions))
+        .RetryCaptions => if own(e) is .Some(l) { let go = l.go.clone(); save_captions(mut e, go.path, go.replace) }
+        .Close => close(mut e)
+        .ShowEmpty => show_empty(mut e)
+        .CopyError { error } => e.cmds.copy_text(error)
+        .Logs => nz.ui.top.update(mut e, .Feedback(.OpenLogs))
+        .Begin => begin(mut e)
+        .Refused => { e.screens.exporting.starting = false; e.screens.exporting.begin = .None; if !e.exports.open { e.screens.exporting.last = .None } }
+        _ => ()
+    }
+    follow(mut e)
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    match move about {
+        .Started => started(mut e, move answer)
+        .Captions => if nz.ui.export_folder.picked(mut e, move answer) is .Some(asked) {
+            let path = if std.text.lower(asked).ends_with(".srt") { asked.clone() } else { "$asked.srt" }
+            e.ask_for(.CaptionFiles { path: path.clone() }, me(.CaptionsLooked { path, asked }))
+        }
+        .CaptionsLooked { path, asked } => { let only = answer is .CaptionFiles(files) && files.len() == 1 && files[0] == asked; save_captions(mut e, path, only) }
+        .CaptionsSaved { .. } => match move answer { .ExportCaptions(files) => { e.screens.exporting.saved = .Some(files); e.cmds.focus("export-done") }, .Failed { message } => failed_with(mut e, message), _ => () }
+        .Formats { of } => if of == e.screens.exporting.asks.formats { match move answer { .ExportFormats(all) => { e.screens.exporting.offers = all; e.screens.exporting.offers_of = of }, _ => { e.screens.exporting.offers = []; e.screens.exporting.offers_of = "" } } }
+        .Models { of } => if of == e.screens.exporting.asks.models { e.screens.exporting.models = if move answer is .ExportModels(m) { .Some(m) } else { .None } }
+        .CaptionFiles { of } => if of == e.screens.exporting.asks.captions { e.screens.exporting.caption_files = if move answer is .CaptionFiles(files) { [nz.ui.export_folder.file_name(f) for f in files] } else { [] } }
+        .Media { of } => if of == e.screens.exporting.asks.media { e.screens.exporting.hdr = match move answer { .ExportHdrUnavailable(why) => if why is .Some(text) { Hdr.Cannot(text.clone()) } else { .Can }, .Failed { message } => .Cannot(nz.ui.plain.text(message)), _ => .Can } }
+        .Recap { of } => if of == e.screens.exporting.asks.recap { match move answer { .RecapInfo(r) => e.screens.exporting.recap = .Some(r), .Failed { message } => e.screens.exporting.recap_error = .Some(message), _ => () } }
+        .Runs => {
+            let runs: Vec<Run> = []
+            if answer is .ListVersions(all) { for v in all { if v.run_id is .Some(id) { if runs.len() < 8 && !runs.any({ r => r.id == id }) { runs.push(Run { id: id.clone(), label: v.label.clone(), at_ms: v.at_ms.to_i64() }) } } } }
+            e.screens.exporting.runs = runs
+        }
+        _ => ()
+    }
+    if asking(e) is .Some(_) { e.cmds.focus("export-other-name") }
+    follow(mut e)
+}
+
+pub fn heard(mut e: nz.ui.Editor, news: nz.ui.News) {
+    match news {
+        .ExportDialog { open } => {
+            e.screens.exporting.told = ""
+            if open { e.cmds.scroll("export-body", 0.0); restart(mut e); fill(mut e, false); follow(mut e); return }
+            reset(mut e)
+            nz.ui.export_file.let_go(mut e)
+            nz.ui.export_timeline.let_go(mut e)
+            let idle = !e.screens.exporting.starting && (if e.screens.exporting.last is .Some(l) { l.job is .None } else { true })
+            if idle { e.screens.exporting.last = .None }
+        }
+        .Opened => if e.exports.open { restart(mut e); fill(mut e, true); follow(mut e) }
+        .Revised | .Job(_) => if e.exports.open { follow(mut e) }
+        _ => ()
+    }
+}
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) { dialog(e, mut u) }

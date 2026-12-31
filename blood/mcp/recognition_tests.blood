@@ -1,0 +1,79 @@
+namespace nz.mcp.transcript
+
+priv const FOLDER: str = "tmp-test/xdg/data/nuzky/models"
+
+/// Nuzky's data folder with the models of scripts/fixtures.sh.
+priv layer Fixtures: nz.sys.Vars {
+    fn var(name: str) -> Option<str> { if name == "NUZKY_DATA_DIR" { .Some("tmp-test/xdg/data/nuzky") } else { .None } }
+    fn all() -> Vec<std.sys.EnvEntryBytes> { [] }
+}
+
+/// A sentence begun again: the pieces of tmp-test/krysar-cs.wav, in seconds, one after another.
+priv const PIECES: [(str, str); 5] = [("0.0", "8.93"), ("10.70", "10.85"), ("7.88", "12.52"), ("10.70", "10.85"), ("11.36", "16.0")]
+
+priv fn put_retake(path: str) needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let filter = ""
+    for i in 0..PIECES.len() { filter.push("[0:a]atrim=start=${PIECES[i].0}:end=${PIECES[i].1},asetpts=PTS-STARTPTS[a$i];") }
+    let command = std.sys.command("ffmpeg")
+    command.args = [
+        "-v", "error", "-nostdin", "-y", "-i", "tmp-test/krysar-cs.wav", "-filter_complex", "$filter[a0][a1][a2][a3][a4]concat=n=5:v=0:a=1[out]", "-map", "[out]",
+        "-ar", "16000", "-ac", "1", path.clone(),
+    ]
+    let _ = std.sys.Process.run(command)?
+}
+
+priv fn starts_as(word: nz.model.speech.Word, forms: str) -> bool {
+    let said = nz.unicode.to_lowercase(word.text)
+    forms.split("|").any({ form => said.starts_with(form) })
+}
+
+@tag("models") @timeout(ms: 300000) test "recognition keeps both attempts of a restarted sentence" {
+    provide { nz.mcp.Bench, Fixtures } { provide { nz.mcp.Kept.Over(nz.mcp.Memory.new()) } {
+        let temp = std.r#test.TempDir.new_in("/private/tmp", "recognition-retakes")?
+        defer temp.close_quiet()
+        let media = "${temp.path()}/retake.wav"
+        put_retake(media)?
+        let asset = nz.engine.media.probe(media, "retake")?
+        let store = nz.session.transcripts.TranscriptStore.at("${temp.path()}/transcripts")?
+        defer nz.session.transcripts.TranscriptStore.release(move store)
+        let asking = Asking {
+            model: "large-v3-turbo-q5_0", files: Installed { model: "$FOLDER/ggml-large-v3-turbo-q5_0.bin", vad: "$FOLDER/${nz.analysis.VAD_MODEL}" }, language: "cs",
+        }
+        let cache = "${temp.path()}/cache"
+        let cancel = std.sync.Shared.new_atomic<bool>(false)
+        defer std.sync.Shared.release_atomic(move cancel)
+        let (progress, forward): (f32, bool) = (0.0, true)
+        let record = recognise(store, asset, cache, asking, cancel, { stage =>
+            if stage is .Aligning(part) {
+                if part < progress || part > 1.0 { forward = false }
+                progress = part
+            }
+        }, { _ => () })?
+        assert forward && progress == 1.0 && record.alignment is .Some(_)
+        for i in 1..record.words.len() { assert record.words[i - 1].end_us <= record.words[i].start_us }
+        assert store.get(asset)? == .Some(record.clone())
+        for (from, to, forms) in [
+            (7_850_000i64, 8_930_000i64, "hled|led"), (7_850_000, 8_930_000, "s"), (7_850_000, 8_930_000, "důvěř"),
+            (12_500_000, 13_720_000, "a"), (12_500_000, 13_720_000, "krys|křes"), (12_500_000, 13_720_000, "stále"),
+        ] {
+            let there = record.words.any({ w => w.start_us >= from - 40_000 && w.end_us <= to + 40_000 && starts_as(w, forms) })
+            std.test.assert_eq("$forms in $from-$to", there, true)
+        }
+        for (forms, reference) in [("hled|led", 9_105_000i64), ("a", 13_910_000)] {
+            let off = std.i64.MAX
+            for w in record.words { if starts_as(w, forms) { off = std.num.min(off, std.num.max(w.start_us - reference, reference - w.start_us)) } }
+            assert off <= 40_000
+        }
+
+        let asked: Option<u64> = .None
+        let stopped = nz.mcp.why_of(try recognise(store, asset, cache, asking, cancel, { stage =>
+            if stage is .Aligning(part) && part > 0.8 && part < 0.9 && asked is .None {
+                asked = .Some(std.sys.Clock.now())
+                cancel.with({ c => c.store(true, .SeqCst) })
+            }
+        }, { _ => () }))
+        assert stopped.starts_with("CANCELLED")
+        assert asked is .Some(since) && std.sys.Clock.now() - since < 3_000_000_000
+        assert store.get(asset)? == .Some(record)
+    } }
+}

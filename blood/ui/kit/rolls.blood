@@ -1,0 +1,86 @@
+/// Scrolling with the keyboard, as a web page does: what no control and no key of the window takes scrolls the list the
+/// keyboard is in, or the one pressed last.
+namespace nz.ui.kit
+
+/// How far a key scrolls.
+@derive(Copy, Eq, Show) pub enum Roll { LineUp, LineDown, PageUp, PageDown, Top, End }
+
+/// An arrow key's step, and what a page leaves of the one before it, in points.
+priv const STEP: f32 = 40.0
+
+fn Roll.goes_up(r: Roll) -> bool { r is .LineUp | .PageUp | .Top }
+
+fn Roll.far(r: Roll, of: Reach) -> f32 {
+    let page = std.num.max<f32>(of.view * 0.8, of.view - STEP)
+    match r { .LineUp => -STEP, .LineDown => STEP, .PageUp => -page, .PageDown => page, .Top => -of.at, .End => of.most - of.at }
+}
+
+/// Declared after all other keys of the window or the dialog, which come first.
+fn Ui.roll_keys<M: std.Storable + std.Clone>(mut u: Ui<M>) {
+    u.place_keys()
+    if u.mem.captured { return }
+    let cmd = ui.Mods { cmd: true }
+    let opt = ui.Mods { opt: true }
+    let none = ui.Mods {}
+    for (key, mods, by) in [(ui.KeyIn.PageUp, none, Roll.PageUp), (.PageDown, none, .PageDown), (.Home, none, .Top), (.End, none, .End), (.Up, none, .LineUp), (.Down, none, .LineDown), (.Up, cmd, .Top), (.Down, cmd, .End), (.Up, opt, .PageUp), (.Down, opt, .PageDown)] { u.v.key(key, mods, .Own { own: .Roll { by } }) }
+    if u.mem.on_stop && !u.mem.reads { return }
+    u.v.key(.Space, none, .Own { own: .Roll { by: .PageDown } })
+    u.v.key(.Space, ui.Mods { shift: true }, .Own { own: .Roll { by: .PageUp } })
+}
+
+/// The stop drawn last is the `Ui.scroll` with this key, such as a text that is only read: the keyboard on it scrolls that.
+pub fn Ui.rolls<M: std.Storable + std.Clone>(mut u: Ui<M>, scroller: str) { if !u.v.is_probe { u.frame.reads.push((u.last, scroller.clone())) } }
+
+/// The room between the controls of the scroller that is about to be drawn counts as pressed in too.
+fn Ui.takes_presses<M: std.Storable + std.Clone>(mut u: Ui<M>) {
+    let own = u.place().id
+    let .Some(r) = u.rect_of(own) else { return }
+    let id = own.child("in")
+    let g = u.v.open_stack("room-at", ui.Box { w: .Fixed { pt: 0.0 }, h: .Fixed { pt: 0.0 } })
+    u.v.rect("room", ui.Box { w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h } })
+    u.v.decorative()
+    u.v.on_input { move e => match e.kind {
+        .Down { button, .. } => if button == .Left { ui.Reply<Act<M>>.Send(.Own { own: .PressedIn { id } }) } else { .Pass }
+        _ => .Pass
+    } }
+    u.v.end(move g)
+}
+
+/// The scroller a key moves.
+priv fn scroller_of<M>(frame: Frame<M>, focus: ui.Id, pressed: ui.Id) -> Option<ui.Id> {
+    for (id, key) in frame.reads {
+        if id != focus { continue }
+        let found: Option<ui.Id> = .None
+        for (name, s) in frame.named { if name == key { found = .Some(s) } }
+        return found
+    }
+    for (id, _) in frame.scrollers { if id == focus { return .Some(id) } }
+    if holder(frame, focus) is .Some(by) { return .Some(by) }
+    if pressed.is_none() { .None } else { .Some(pressed) }
+}
+
+fn Stage.roll<M: std.Storable + std.Clone>(mut g: Stage<M>, i: u64, by: Roll) {
+    let at = scroller_of(g.frames[i], g.minds[i].focus, g.more[i].pressed_in)
+    for _ in 0..8u64 {
+        let .Some(s) = at else { return }
+        if g.minds[i].reaches.lookup(s.bits) is .Some(r) {
+            if if by.goes_up() { r.at > 0.5 } else { r.at < r.most - 0.5 } {
+                g.more[i].scrolls.push((s, std.num.clamp<f32>(by.far(r), -r.at, r.most - r.at)))
+                return
+            }
+        }
+        at = holder(g.frames[i], s)
+    }
+}
+
+/// The innermost scroller at a point of the window, on the layer on top.
+fn scroller_at<M: std.Storable + std.Clone>(scene: ui.Scene<Act<M>>, frame: Frame<M>, x: f32, y: f32) -> ui.Id {
+    let top = frame.layers.len().to_u32()
+    let n = frame.scrollers.len()
+    for i in 0..n {
+        let (id, layer) = frame.scrollers[n - 1 - i]
+        if layer < top { continue }
+        if scene.rect_of(id) is .Some(r) { if holds(r, x, y) { return id } }
+    }
+    ui.Id.none()
+}

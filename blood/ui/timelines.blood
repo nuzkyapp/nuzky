@@ -1,0 +1,81 @@
+/// The timelines of the open project: opening another one, making, copying and deleting them.
+namespace nz.ui
+
+/// Why another timeline cannot be opened or made now, besides the AI lock; None when it can.
+pub fn Editor.timeline_blocked(e: Editor) -> Option<str> { if e.take is .None { .None } else { .Some("Stop the voiceover first. It belongs to this timeline.") } }
+
+/// Whether timelines may change hands now; says why when not. Looking at another timeline is no edit, so a project open to
+/// look at allows it.
+fn Editor.timelines_free(mut e: Editor) -> bool {
+    if e.timeline_blocked() is .Some(why) { e.news(why); return false }
+    if e.snap is .Some(s) && s.read_only { return true }
+    !e.locked()
+}
+
+/// The id of the open timeline.
+pub fn Editor.timeline(e: Editor) -> str { if e.snap is .Some(s) { nz.ui.timeline_views.open_id(s) } else { "" } }
+
+fn Editor.timeline_name(e: Editor, id: str) -> str {
+    if e.snap is .Some(s) { for t in s.timelines { if t.id == id { return t.name.clone() } } }
+    ""
+}
+
+/// Opens a timeline where the user left it, after the edits queued for the one open now.
+pub fn Editor.open_timeline(mut e: Editor, id: str) { if e.timeline() != id && e.timelines_free() { e.plan(.OpenTimeline { id: id.clone(), was: 0, from: 0 }) } }
+
+/// Opens the timeline beside the open one in the strip, going round at its ends.
+fn Editor.open_next_timeline(mut e: Editor, back: bool) {
+    let .Some(s) = e.snap else { return }
+    let n = s.timelines.len()
+    if n < 2 { return }
+    let at = s.timelines.find_index({ t => t.open }) ?? 0
+    e.open_timeline(s.timelines[if back { (at + n - 1) % n } else { (at + 1) % n }].id)
+}
+
+fn Editor.timeline_done(mut e: Editor, plan: Plan) {
+    match plan {
+        .OpenTimeline { was, from, .. } => {
+            let .Some(s) = e.snap else { return }
+            e.opened_from = if s.revision == was + 1 { from } else { s.revision }
+            e.opened_to = s.revision
+        }
+        .AddTimeline => e.renaming = .Some(e.timeline())
+        .CopyTimeline { size, .. } => {
+            let .Some(to) = size else { return }
+            let .Some(s) = e.snap else { return }
+            let pictures = false
+            for t in s.project.tracks { if t.kind is .Video { for c in t.clips { if c.content is .Media(_) { pictures = true } } } }
+            if !pictures { return }
+            let request = nz.app.api.Request.StartReframe { width: to.0, height: to.1, clip_ids: .None, expected_epoch: e.epoch() }
+            e.cmds.toast("The copy is ${nz.ui.presets.format_label(to.0, to.1)}. Reframe fills the frame and follows the face.", nz.ui.kit.ToastSpec<Msg> { action: .Some(("Reframe", .Do(.Ask { request: Box.new(move request) }))), tag: "reframe" })
+        }
+        .DeleteTimeline { name, .. } => e.news_undo("Deleted “$name”. Its media stays in the project.")
+        .CopyTo { ids, id, name } => e.cmds.toast("${if ids.len() == 1 { "Clip" } else { "${ids.len()} clips" }} copied to the end of “$name”", nz.ui.kit.ToastSpec<Msg> { action: .Some(("Open", .Do(.OpenTimeline { id: id.clone() }))) })
+        _ => ()
+    }
+}
+
+/// Where the user is on the open timeline is kept once it rests, so it is there again also after Nuzky was closed.
+priv const REST_MS: u64 = 500
+
+fn Editor.rest_view(mut e: Editor) {
+    let several = e.snap is .Some(s) && s.timelines.len() > 1
+    if !several { return }
+    e.rest_serial += 1
+    e.cmds.after(REST_MS, .Inner(.KeepView { serial: e.rest_serial }))
+}
+
+fn Editor.keep_view(mut e: Editor, serial: u64) {
+    if serial != e.rest_serial || e.playing { return }
+    if e.snap is .Some(s) { if s.timelines.len() > 1 { nz.ui.timeline_views.leave(mut e.stored, s, nz.ui.timeline_views.View { time_us: e.time_us.to_f64(), zoom: e.zoom, left: e.scrolled.0, top: e.scrolled.1 }) } }
+}
+
+/// A project with several timelines opens where the user was on the one it was left on. What opens a project puts the
+/// playhead at its start right after, so this comes a message later, and not when the playhead stands elsewhere, as for a
+/// result of a search.
+fn Editor.come_back_to_view(mut e: Editor) { if e.snap is .Some(s) { if s.timelines.len() > 1 { e.cmds.send(.Inner(.BackTo { epoch: s.session_epoch.clone() })) } } }
+
+fn Editor.back_to_view(mut e: Editor, epoch: str) {
+    let there: Option<nz.ui.timeline_views.View> = if e.snap is .Some(s) && s.session_epoch == epoch && e.time_us == 0 { nz.ui.timeline_views.view_of(e.stored, s.path, nz.ui.timeline_views.open_id(s)) } else { .None }
+    if there is .Some(v) { e.set_zoom(v.zoom); e.seek(v.time_us.to_i64()) }
+}

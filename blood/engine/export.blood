@@ -1,0 +1,409 @@
+/// Video export: the preview renderer at canvas resolution into MP4 (H.264, HEVC or AV1 with AAC, or for HDR 10-bit HEVC in
+/// HLG) or MOV (ProRes with PCM). A delivery preset fixes the size a platform expects and levels the sound to its loudness.
+/// The sound alone goes out as WAV, FLAC, M4A or MP3.
+namespace nz.engine.export
+
+/// What an export asks of the computer.
+pub bundle Exporting = { nz.engine.render.Rendering, nz.engine.stems.Separator }
+
+/// What a file goes out with.
+@derive(Eq, Show)
+pub struct ExportOptions {
+    pub crf: u8 = 21
+    pub replace_existing: bool = false
+    /// The credits file of CC BY sounds and footage may replace one beside the video. Asked apart from the video, since a
+    /// creator may keep their own notes in a file of that name.
+    pub replace_credits: bool = false
+    /// Captions written beside the video once it is saved, as `subtitles.files` names them: path and text.
+    pub captions: Vec<(str, str)> = []
+    /// The chapters file written beside the video once it is saved (`nz.model.chapters.file_path`): path and text.
+    pub chapters: Option<(str, str)> = .None
+    /// The captions files may replace ones beside the video, asked apart from the video like the credits.
+    pub replace_captions: bool = false
+    /// The chapters file may replace the one beside the video that someone agreed to replace.
+    pub replace_chapters: bool = false
+    /// x264 speed preset. Every platform encodes the upload again and keeps only the detail the file still has. At the same
+    /// CRF, medium keeps visibly more of it than veryfast, for about twice the export time.
+    pub preset: str = "medium"
+    /// Short side of the output in pixels (720, 1080, 1440, 2160); `.None` keeps the canvas size.
+    pub resolution: Option<u32> = .None
+    /// Output frame rate; `.None` uses the project frame rate.
+    pub fps: Option<u32> = .None
+    /// Delivery preset; `resolution` and `fps` must then be `.None` or the preset's own values.
+    pub delivery: Option<Delivery> = .None
+    /// HDR: 10-bit HEVC in HLG BT.2020, as iPhones record HDR, keeping the light and colour of HDR footage. The video needs
+    /// HDR footage (`hdr_footage`) and FFmpeg the libx265 encoder or VideoToolbox.
+    pub hdr: bool = false
+    /// The format of the video; HDR is always HEVC. Another one than H.264 takes only the size, the frame rate and the
+    /// loudness of a delivery preset.
+    pub codec: nz.engine.encoder.VideoCodec = .H264
+    pub encoder: nz.engine.encoder.EncoderChoice = .Auto
+    /// Bits per second of the picture on average, in place of the quality; not with ProRes, which sets its own.
+    pub bitrate: Option<u32> = .None
+    /// Only the sound, as the timeline plays it and as long as it, in the `AudioFormat` the path's extension names. Takes no
+    /// delivery preset or HDR; the size, frame rate and quality are not used.
+    pub audio_only: bool = false
+    /// How loud the sound alone goes out; only with `audio_only`.
+    pub audio_loudness: AudioLoudness = .Project
+    /// Only this part of the timeline, as it plays there (`span`); `.None` is all of it. Takes no captions or chapters files,
+    /// which are for the whole video.
+    pub range: Option<nz.model.edit.TimeRange> = .None
+}
+
+/// The format the video goes out in.
+pub fn ExportOptions.video_codec(o: ExportOptions) -> nz.engine.encoder.VideoCodec { if o.hdr { .Hevc } else { o.codec } }
+
+/// The video these options make of `project`, for its encoder.
+pub fn ExportOptions.target(o: ExportOptions, project: nz.model.Project) -> nz.engine.encoder.Target fails { nz.engine.Error } {
+    let (w, h) = export_size(project, o)?
+    nz.engine.encoder.Target { codec: o.video_codec(), hdr: o.hdr, size: (w, h, export_fps(project, o)) }
+}
+
+/// The least and the most bits per second a video may be asked for.
+pub const MIN_BITRATE: u32 = 100_000
+pub const MAX_BITRATE: u32 = 500_000_000
+/// The most SVT-AV1 opens with.
+priv const AV1_BITRATE: u32 = 100_000_000
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum ExportPhase {
+    /// The passes that measure and level the sound, for a delivery preset or a loudness of the sound alone.
+    Loudness
+    Rendering
+    /// Rendering from the start again after the hardware encoder failed.
+    @nz.serde.Serde(rename: "rendering_again")
+    RenderingAgain
+}
+
+pub fn ExportPhase.label(p: ExportPhase) -> str {
+    match p { .Loudness => "Measuring loudness", .Rendering => "Rendering", .RenderingAgain => "Hardware encoder failed, rendering again" }
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub struct ExportProgress {
+    pub phase: ExportPhase
+    /// Frames rendered so far; 0 while the loudness is measured.
+    pub frame: u64
+    pub total_frames: u64
+    /// The whole export from 0 to 1, loudness passes included.
+    pub fraction: f32
+}
+
+priv fn taken(path: str) -> nz.engine.Error { nz.engine.Error.new("OUTPUT_EXISTS: $path already exists; choose a new export path") }
+
+/// Whether something has this name, be it a link that leads nowhere.
+fn is_there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.stat(path)) is .Ok(_) }
+
+/// Renders the timeline, or the part of it `options.range` asks for, to `out` and answers what `nz.engine.check.review`
+/// needs to look for black frames, a frozen picture and silence in it. Fails soon after `cancel` is set.
+pub fn export(
+    project: nz.model.Project, cache_dir: str, out: str, options: ExportOptions, cancel: std.sync.Atomic<bool>, progress: (ExportProgress) -> (),
+) -> nz.engine.check.Measured needs { Exporting } fails { nz.engine.Error } {
+    if project.duration_us() <= 0 { fail nz.engine.Error.new("The timeline is empty") }
+    check_options(project, options)?
+    let span = span(project, options)?
+    check_extension(out, options)?
+    let sound = sound_format(out, options)?
+    let empty: u64 = 0
+    for clip in project.empty_shots() { if clip.start_us < span.1 && clip.end_us() > span.0 { empty += 1 } }
+    if sound is .None && empty > 0 {
+        let shots = if empty == 1 { "1 shot is" } else { "$empty shots are" }
+        fail nz.engine.Error.new("EMPTY_SHOTS: $shots still empty. Put your footage in, or delete them.")
+    }
+    check_source_path(project, out)?
+    // CC BY sounds and footage go out with their credits, beside the video and under the same consent.
+    let credits = nz.engine.credits.credits(project)
+    let credits_out = nz.engine.credits.credits_path(out)
+    if credits is .Some(_) && !options.replace_credits && is_there(credits_out) { fail taken(credits_out) }
+    if !options.replace_captions { for file in options.captions { if is_there(file.0) { fail taken(file.0) } } }
+    if !options.replace_chapters && options.chapters is .Some(file) && is_there(file.0) { fail taken(file.0) }
+    check_writable(out, options.replace_existing)?
+    remove_abandoned_parts(out)
+    prepare_sound(project, cache_dir, cancel)?
+    let measured = if sound is .Some(format) {
+        write_beside(out, format.ext(), options.replace_existing, cancel, { part => write_sound(project, cache_dir, part, format, options.audio_loudness, cancel, progress, span)? })?
+    } else {
+        nz.engine.matte.check(cache_dir, waited_for(project, options)?)?
+        write_beside(out, options.video_codec().ext(), options.replace_existing, cancel, { part => encode(project, cache_dir, part, options, cancel, progress, span)? })?
+    }
+    if credits is .Some(text) {
+        write_text(text, credits_out, options.replace_credits) catch { e => fail e.within("The video is saved, but its credits could not be written to $credits_out") }
+    }
+    nz.engine.subtitles.write(options.captions, options.replace_captions) catch { e => fail e.within("The video is saved, but its captions could not be written") }
+    if options.chapters is .Some(file) {
+        write_text(file.1, file.0, options.replace_chapters) catch { e => fail e.within("The video is saved, but its chapters could not be written to ${file.0}") }
+    }
+    measured
+}
+
+/// The project as an export with `options` waits for it: a part of the timeline needs the enhanced copies of only the clips
+/// it shows, as each takes far longer to make than it plays.
+pub fn waited_for(project: nz.model.Project, options: ExportOptions) -> nz.model.Project fails { nz.engine.Error } {
+    if options.range is .None { return project.clone() }
+    let (span, fps) = (span(project, options)?, std.num.max(export_fps(project, options), 1))
+    let first = frame_count(span.0, fps)
+    let last = std.num.max(frame_count(span.1, fps), first + 1) - 1
+    nz.engine.enhance.within(project, nz.engine.render.settled(project, frame_time_us(first, fps)), nz.engine.render.settled(project, frame_time_us(last, fps)))
+}
+
+/// A finished export and how it was written.
+pub struct Exported {
+    pub measured: nz.engine.check.Measured
+    /// The options the file went out with: `encoder` says which kind wrote it, `codec` H.264 where nothing else could.
+    pub options: ExportOptions
+    /// What was asked for and did not work out, as a sentence for the user.
+    pub note: Option<str>
+}
+
+/// `export` that does not end with a hardware encoder: one that fails partway is not used again and the video is written by
+/// the software encoder of its format, or in H.264 where there is none. An encoder the system took away while drawing was
+/// held (`nz.engine.hold`) starts again.
+pub fn export_again(
+    project: nz.model.Project, cache_dir: str, out: str, move asked: ExportOptions, cancel: std.sync.Atomic<bool>, progress: (ExportProgress) -> (),
+) -> Exported needs { Exporting } fails { nz.engine.Error } {
+    let options = asked
+    if options.audio_only {
+        let measured = held(project, cache_dir, out, options, cancel, false, progress)?
+        return Exported { measured, options, note: .None }
+    }
+    let note: Option<str> = .None
+    let again = false
+    while true {
+        let target = options.target(project)?
+        let .Some(name) = target.encoder(options.encoder) else { fail target.missing() }
+        let hardware = nz.engine.encoder.is_hardware(name)
+        if options.encoder is .Hardware && !hardware {
+            note = .Some("This computer has no hardware ${target.codec.label()} encoder that works at this size, so the video was encoded in software.")
+        }
+        let error = match try held(project, cache_dir, out, options, cancel, again, progress) {
+            .Ok(measured) => {
+                options.encoder = if hardware { .Hardware } else { .Software }
+                return Exported { measured, options, note }
+            }
+            .Err(e) => e
+        }
+        let software = target.codec.software() is .Some(_)
+        let in_mp4 = !options.hdr && options.codec is .Hevc | .Av1
+        if !hardware || !(error.kind is .VideoEncoder) || !(software || in_mp4) { fail error }
+        std.Log.warn("The $name encoder failed partway: ${error.full()}")
+        target.failed(name)
+        again = true
+        if software {
+            options.encoder = .Software
+            note = .Some("The hardware encoder failed, so the video was encoded in software. It is complete.")
+        } else {
+            note = .Some("The hardware encoder failed, so the video was written in H.264 instead of ${options.codec.label()}. It is complete.")
+            options.encoder = .Auto
+            options.codec = .H264
+        }
+    }
+    fail nz.engine.Error.new("The video was not written")
+}
+
+priv fn held(
+    project: nz.model.Project, cache_dir: str, out: str, options: ExportOptions, cancel: std.sync.Atomic<bool>, again: bool, progress: (ExportProgress) -> (),
+) -> nz.engine.check.Measured needs { Exporting } fails { nz.engine.Error } {
+    let done = nz.engine.hold.again_after_hold(cancel) {
+        try export(project, cache_dir, out, options, cancel, { p => progress(if again && p.phase is .Rendering { ExportProgress { phase: .RenderingAgain, ..p } } else { p }) })
+    }
+    match move done { .Ok(measured) => measured, .Err(e) => fail e }
+}
+
+/// Refuses a path another format's files end with: editors open ProRes only as MOV.
+pub fn check_extension(out: str, options: ExportOptions) fails { nz.engine.Error } {
+    let codec = options.video_codec()
+    if options.audio_only || !codec.is_prores() { return }
+    if ending(out) == .Some(codec.ext()) { return }
+    fail nz.engine.Error.new("${codec.label()} is saved as .${codec.ext()}; end the file name with it")
+}
+
+/// The format of the sound alone the path asks for, checked before any work starts; `.None` for a video.
+pub fn sound_format(out: str, options: ExportOptions) -> Option<AudioFormat> needs { nz.ff.Ff } fails { nz.engine.Error } {
+    if !options.audio_only { return .None }
+    let .Some(format) = AudioFormat.of(out) else { fail nz.engine.Error.new("The sound alone is saved as .wav, .flac, .m4a or .mp3") }
+    format.check()?
+    .Some(format)
+}
+
+/// Prepares the sound of every file heard in `project` as its clips play it: decoded into the cache, cleaned and without
+/// reverb where a clip asks for it, and measured for Match loudness and Even out volume.
+fn prepare_sound(project: nz.model.Project, cache_dir: str, cancel: std.sync.Atomic<bool>) needs { nz.engine.audio.Preparing } fails { nz.engine.Error } {
+    let clips = heard_clips(project)
+    for asset in project.assets {
+        if !nz.model.audio.has_audio(asset) { continue }
+        let wanted: Vec<nz.engine.audio.Chain> = []
+        let levels = false
+        for clip in clips {
+            if !(clip.content is .Media(m) && m.asset_id == asset.id) { continue }
+            let (chains, leveled) = nz.engine.audio.chains(clip)
+            for chain in chains { if wanted.find_index({ w => w == chain }) is .None { wanted.push(chain) } }
+            levels = levels || leveled
+        }
+        for chain in wanted {
+            let path = chain.ensure(cache_dir, asset, { _ => check_cancel(cancel)? })?
+            if levels { let _ = nz.engine.level.ensure_blocks(path, { _ => check_cancel(cancel)? })? }
+        }
+    }
+}
+
+/// Refuses a delivery preset the project cannot meet, HDR without HDR footage or its encoder, and a format nothing here
+/// writes, before any work starts.
+pub fn check_options(project: nz.model.Project, options: ExportOptions) needs { nz.engine.encoder.Choosing } fails { nz.engine.Error } {
+    let _ = span(project, options)?
+    if options.audio_only {
+        if options.hdr || options.delivery is .Some(_) { fail nz.engine.Error.new("The sound alone exports without a preset or HDR") }
+        return
+    }
+    if options.audio_loudness != .Project { fail nz.engine.Error.new("Only the sound alone takes a loudness of its own; a video takes a delivery preset") }
+    if options.hdr {
+        if !(options.codec is .H264 | .Hevc) { fail nz.engine.Error.new("HDR goes out as HEVC; leave the codec out or set it to hevc") }
+        if hdr_unavailable(project) is .Some(why) { fail nz.engine.Error.new("HDR_UNAVAILABLE: $why Export in SDR.") }
+    }
+    if options.bitrate is .Some(bitrate) {
+        if options.codec.is_prores() { fail nz.engine.Error.new("ProRes sets its own bit rate; leave the bit rate out") }
+        let most = if options.video_codec() is .Av1 { AV1_BITRATE } else { MAX_BITRATE }
+        if bitrate < MIN_BITRATE || bitrate > most {
+            fail nz.engine.Error.new("The bit rate of ${options.video_codec().label()} goes from ${MIN_BITRATE.to_f64() / 1e6} to ${most / 1_000_000} Mbps")
+        }
+    }
+    if !(options.video_codec() is .H264) && !options.hdr {
+        let target = options.target(project)?
+        if target.encoder(options.encoder) is .None { fail target.missing() }
+    }
+    if options.delivery is .Some(delivery) { check_delivery(project, options, delivery)? }
+}
+
+priv fn check_delivery(project: nz.model.Project, options: ExportOptions, delivery: Delivery) fails { nz.engine.Error } {
+    let (w, h) = (project.canvas.width, project.canvas.height)
+    let (aw, ah) = delivery.aspect()
+    let label = delivery.label()
+    if w.to_u64() * ah.to_u64() != h.to_u64() * aw.to_u64() {
+        fail nz.engine.Error.new("$label needs a $aw:$ah video and this one is ${ratio(w, h)}. Switch the format to $aw:$ah, then export again.")
+    }
+    let fixed: [(str, Option<u32>, Option<u32>); 2] = [("resolution", options.resolution, .Some(delivery.resolution())), ("fps", options.fps, delivery.fps())]
+    for (name, given, wanted) in fixed {
+        if given is .Some(value) && wanted is .Some(own) && value != own { fail nz.engine.Error.new("$label exports at $name $own; leave $name out or set it to $own") }
+    }
+    let fps = export_fps(project, options)
+    if fps > MAX_DELIVERY_FPS {
+        fail nz.engine.Error.new("$label takes at most $MAX_DELIVERY_FPS fps and this export is $fps fps. Set fps to $MAX_DELIVERY_FPS or less.")
+    }
+}
+
+/// The names of the HDR files the video shows: on a video track that is not hidden, without a log profile, which says how
+/// its picture encodes light whatever its file claims. A file that cannot be read counts as not HDR.
+pub fn hdr_footage(project: nz.model.Project) -> Vec<str> needs { nz.ff.Ff } {
+    let names: Vec<str> = []
+    let duration = project.duration_us()
+    for track in project.tracks {
+        if track.hidden || !(track.kind is .Video) { continue }
+        for clip in track.clips {
+            if clip.start_us >= duration || !(clip.content is .Media(m) && m.log is .None) { continue }
+            let .Some(asset) = project.clip_asset(clip) else { continue }
+            if asset.kind is .Audio || names.contains(asset.name) { continue }
+            if (try nz.engine.media.is_hdr(asset.path)) is .Ok(true) { names.push(asset.name.clone()) }
+        }
+    }
+    names
+}
+
+/// Why this video cannot export in HDR, as a sentence for the user; `.None` when it can. libx265 writes it, or without it
+/// Apple's own encoder. Phones and platforms play 10-bit HEVC in HLG as HDR.
+pub fn hdr_unavailable(project: nz.model.Project) -> Option<str> needs { nz.ff.Ff } {
+    if nz.ff.encoder(["libx265", "hevc_videotoolbox"]) is .None {
+        .Some("This copy of FFmpeg has no libx265 encoder, which HDR export needs.")
+    } else if hdr_footage(project).is_empty() {
+        .Some("No clip in this video was filmed in HDR.")
+    } else {
+        .None
+    }
+}
+
+pub fn export_fps(project: nz.model.Project, options: ExportOptions) -> u32 {
+    if options.fps is .Some(fps) { return fps }
+    if options.delivery is .Some(delivery) && delivery.fps() is .Some(fps) { return fps }
+    project.canvas.fps
+}
+
+/// The part of the timeline the file holds, its start and end in timeline microseconds: all of it, or `options.range`. A
+/// video's part starts on its first frame in the range, so each of its frames is the one the whole video shows at that time.
+pub fn span(project: nz.model.Project, options: ExportOptions) -> (i64, i64) fails { nz.engine.Error } {
+    let duration = project.duration_us()
+    let .Some(range) = options.range else { return (0, duration) }
+    if !(0 <= range.start_us && range.start_us < range.end_us && range.end_us <= duration) {
+        fail nz.engine.Error.new("The part to export must start before it ends, inside the video from 0 to $duration µs")
+    }
+    if !options.captions.is_empty() || options.chapters is .Some(_) { fail nz.engine.Error.new("Captions and chapters files go with the whole video, not with a part of it") }
+    let fps = export_fps(project, options)
+    if options.audio_only || fps == 0 { return (range.start_us, range.end_us) }
+    let first = frame_time_us(frame_count(range.start_us, fps), fps)
+    if first >= range.end_us { fail nz.engine.Error.new("The part to export is shorter than a frame") }
+    (first, range.end_us)
+}
+
+priv fn ratio(w: u32, h: u32) -> str {
+    let (a, b) = (w, h)
+    while b != 0 {
+        let rest = a % b
+        a = b
+        b = rest
+    }
+    let d = std.num.max(a, 1)
+    "${w / d}:${h / d}"
+}
+
+/// Refuses to write over a file the project uses.
+pub fn check_source_path(project: nz.model.Project, path: str) needs { nz.sys.Machine } fails { nz.engine.Error } {
+    let .Ok(target) = (try nz.engine.media.real_path(path)) else { return }
+    for asset in project.assets {
+        if (try nz.engine.media.real_path(asset.path)) is .Ok(used) && used == target { fail nz.engine.Error.new("$path is used in this project. Choose another file name.") }
+    }
+}
+
+/// The width and height of the video `options` export, both even.
+pub fn export_size(project: nz.model.Project, options: ExportOptions) -> (u32, u32) fails { nz.engine.Error } { output_size(project, options, std.u32.MAX)? }
+
+fn output_size(project: nz.model.Project, options: ExportOptions, max_dimension: u32) -> (u32, u32) fails { nz.engine.Error } {
+    let (w, h) = (project.canvas.width, project.canvas.height)
+    if w < 2 || h < 2 { fail nz.engine.Error.new("Canvas dimensions must be at least 2 pixels") }
+    let own = if options.delivery is .Some(delivery) { delivery.resolution() } else { std.num.min(w, h) }
+    let short = options.resolution ?? own
+    if short < 2 || short > 7680 { fail nz.engine.Error.new("Export resolution must be between 2 and 7680") }
+    let scale = short.to_f64() / std.num.min(w, h).to_f64()
+    let (wide, high) = (even(w, scale), even(h, scale))
+    if wide > max_dimension.to_f64() || high > max_dimension.to_f64() {
+        fail nz.engine.Error.new("This resolution is larger than your GPU supports (max $max_dimension px)")
+    }
+    (wide.to_u32(), high.to_u32())
+}
+
+priv fn even(side: u32, scale: f64) -> f64 { std.f64.max(std.f64.round(side.to_f64() * scale / 2.0), 1.0) * 2.0 }
+
+/// Start of frame `index`, rounded to the nearest microsecond like cut points made at the playhead, so a clip starting on a
+/// frame is the one shown on that frame. Computed from the integer index, never by accumulating rounded durations.
+pub fn frame_time_us(index: u64, fps: u32) -> i64 {
+    let (whole, rest) = (index / fps.to_u64(), index % fps.to_u64())
+    (whole * 1_000_000 + (2 * rest * 1_000_000 + fps.to_u64()) / (2 * fps.to_u64())).to_i64()
+}
+
+/// Number of frames that start before `duration_us`, without one it leaves less than `NEAR_US` of.
+fn frame_count(duration_us: i64, fps: u32) -> u64 {
+    let us = duration_us - nz.model.retime.NEAR_US
+    if us <= 0 { return 0 }
+    let (whole, rest) = (((us - 1) / 1_000_000).to_u64(), ((us - 1) % 1_000_000).to_u64())
+    whole * fps.to_u64() + ((2 * rest + 1) * fps.to_u64() + 1_999_999) / 2_000_000
+}
+
+/// Whether a hardware HEVC encoder opens for a video of this width, height and frame rate.
+pub fn hardware_hevc(size: (u32, u32, u32)) -> bool needs { nz.engine.encoder.Choosing } { nz.engine.encoder.Target { codec: .Hevc, hdr: false, size }.hardware() is .Some(_) }
+
+/// Whether the encoder of an HDR export opens for a video of this width, height and frame rate.
+pub fn hdr_opens(size: (u32, u32, u32)) -> bool needs { nz.engine.encoder.Choosing } { nz.engine.encoder.Target { codec: .Hevc, hdr: true, size }.encoder(.Auto) is .Some(_) }
+
+/// What each format offers for the video `options` make of `project`, in the order the export dialog lists them.
+pub fn format_offers(project: nz.model.Project, options: ExportOptions) -> Vec<nz.engine.encoder.FormatOffer> needs { nz.engine.encoder.Choosing } fails { nz.engine.Error } {
+    let plain = options.clone()
+    plain.hdr = false
+    let target = plain.target(project)?
+    [nz.engine.encoder.Target { codec, hdr: options.hdr && codec is .Hevc, ..target }.offer() for codec in nz.engine.encoder.VideoCodec.ALL]
+}

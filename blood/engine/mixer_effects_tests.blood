@@ -1,0 +1,202 @@
+namespace nz.engine.audio
+
+/// A voice at 130 Hz that says four syllables a second, 0.02 loud between them.
+priv fn syllables(t: f64) -> f32 {
+    let beat = std.f64.sin(std.f64.PI * 4.0 * t)
+    let voice = 0.0f64
+    for k in 1..30u64 { voice += std.f64.sin(std.f64.TAU * 130.0 * k.to_f64() * t) / k.to_f64() }
+    (0.12 * (0.02 + 0.98 * beat * beat) * voice).to_f32()
+}
+
+priv fn is_heard_in(sound: [f32]) -> bool { std.slice.any(sound, { s => s.abs() > 0.05 }) }
+
+/// Playback from any place, in buffers of any size, backwards too, is the export's sound to the bit, and splitting a clip
+/// changes nothing.
+priv fn check_way(voice: str, how: str) needs { std.sys.Fs, std.sys.Env, std.sys.Threads, std.test.Asserts, nz.engine.Kept } fails { std.sys.IoError, nz.model.Error, std.json.Bad } {
+    let dir = std.r#test.TempDir.with_prefix("nuzky-audio-effects")?
+    defer dir.close_quiet()
+    let cache = dir.path().clone()
+    let p = take(cache, 2, { t => syllables(t) })?
+    change(mut p, 0, ", \"voiceEffect\": {\"kind\": \"$voice\"}, \"room\": {\"kind\": \"hall\"}, \"equalizer\": {\"bassDb\": -4, \"trebleDb\": 5}")?
+    if !how.is_empty() { change(mut p, 0, how)? }
+    let frames = us_to_samples(p.duration_us()).to_u64()
+    let whole = mixed_by(cache, p, 0, frames)
+    std.test.assert_msg(is_heard_in(whole), "$voice $how: silent")
+    let mixer = Mixer.new(cache)
+    let backwards = std.Vec.filled<f32>(frames * 2, 0.0)
+    let at = (frames + 999) / 1000
+    while at > 0 {
+        at -= 1
+        mixer.mix(p, (at * 1000).to_i64(), mut backwards.slice_mut(at * 2000, std.num.min((at + 1) * 2000, frames * 2)))
+    }
+    Mixer.close(move mixer)
+    std.test.assert_msg(backwards == whole, "$voice $how: the sound depends on the buffers")
+    let early = AHEAD - 24_000
+    let mixers = Mixers.new(cache, 3)
+    let side_by_side = std.Vec.filled<f32>((early + frames) * 2, 0.0)
+    mixers.mix(p, -early.to_i64(), mut side_by_side.view_of_mut())
+    Mixers.close(move mixers)
+    std.test.assert_msg(side_by_side.view_of()[early * 2..(early + frames) * 2] == whole.view_of(), "$voice $how: mixers side by side sound different")
+    edit(mut p, .SplitClip { clip_id: p.tracks[0].clips[0].id.clone(), at_us: p.duration_us() * 2 / 5 })?
+    let most = apart(whole, mixed_by(cache, p, 0, frames))
+    std.test.assert_msg(most < 2e-3, "$voice $how: a split changed the sound by $most")
+}
+
+@timeout(ms: 240000)
+test "sound effects are the same from every buffer and across a split" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live } {
+        check_way("higher", "")?
+        check_way("robot", ", \"speed\": 1.25")?
+        check_way("lower", ", \"speed\": 0.8, \"keepPitch\": false")?
+        check_way("higher", ", \"reverse\": true")?
+        check_way("radio", ", \"ramp\": [{\"at\": 0.0, \"speed\": 0.7}, {\"at\": 1.0, \"speed\": 1.6}]")?
+    }
+}
+
+/// How many frames of a run played backwards the mixer holds.
+priv fn held(m: Mixer) -> u64 {
+    let last = m.racks.len_linear() - 1
+    if m.racks.view_linear()[last].around is .Some(around) { around.frames.len() / 2 } else { 0 }
+}
+
+/// A long clip played backwards with another pitch starts at once and holds only the sound around where it plays, not a copy
+/// of the whole clip, and sounds the same from any place. A steady tone has no pause its pieces could start over at.
+@timeout(ms: 240000)
+test "a long clip backwards with another pitch holds only the sound around where it plays" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-audio-long-reverse")?
+        defer dir.close_quiet()
+        let cache = dir.path().clone()
+        let p = take(cache, 100, { t => (0.2 + t.to_f32() * 1e-3) * std.f64.sin(t * std.f64.TAU * 440.0).to_f32() })?
+        change(mut p, 0, ", \"reverse\": true, \"voiceEffect\": {\"kind\": \"higher\"}")?
+        let whole = std.Vec.filled<f32>(9_600_000, 0.0)
+        let mixer = Mixer.new(cache)
+        let most: u64 = 0
+        for index in 0..4800u64 {
+            mixer.mix(p, (index * 1000).to_i64(), mut whole.slice_mut(index * 2000, (index + 1) * 2000))
+            most = std.num.max(most, held(mixer))
+        }
+        Mixer.close(move mixer)
+        std.test.assert_msg(is_heard_in(whole), "silent")
+        for at in [97u64, 61, 34, 5] {
+            let part = std.Vec.filled<f32>(96_000, 0.0)
+            let mixer = Mixer.new(cache)
+            mixer.mix(p, (at * 48_000).to_i64(), mut part.view_of_mut())
+            most = std.num.max(most, held(mixer))
+            Mixer.close(move mixer)
+            std.test.assert_msg(part.view_of() == whole.view_of()[at * 96_000..(at + 1) * 96_000], "started at $at s it sounds different")
+        }
+        std.test.assert_msg(most < 60 * 48_000, "${most / 48_000} s of the clip are held")
+    }
+}
+
+/// A word in a large room, over a clip that says nothing, after sound `cut_away` times as loud was cut off its end.
+priv fn ringing(cache: str, cut_away: f32) -> Vec<f32> needs { std.sys.Fs, nz.engine.Kept } fails { std.sys.IoError, nz.model.Error, std.json.Bad } {
+    let p = take(cache, 2, { t => if t < 0.6 { syllables(t) } else { cut_away * syllables(t) } })?
+    cut(mut p, 600_000, 2_000_000, .None)?
+    change(mut p, 0, ", \"room\": {\"kind\": \"largeRoom\"}")?
+    let silent = p.tracks[0].clips[0].clone()
+    silent.id = "next"
+    silent.start_us = 600_000
+    silent.duration_us = 1_400_000
+    let _ = silent.edit_media { mut m =>
+        m.volume = 0.0
+        m.room = std.Default.default()
+    }
+    p.tracks[0].clips.push(silent)
+    assert p.duration_us() == 2_000_000
+    mixed_by(cache, p, 0, 96_000)
+}
+
+/// A room rings on over the next clip and then falls silent, and holds nothing of what was cut away.
+test "a room rings on past its clip without what was cut away" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live } {
+        let (one, other) = (std.r#test.TempDir.with_prefix("nuzky-audio-room")?, std.r#test.TempDir.with_prefix("nuzky-audio-room")?)
+        defer one.close_quiet()
+        defer other.close_quiet()
+        let (clean, loud) = (ringing(one.path(), 1.0)?, ringing(other.path(), 3.0)?)
+        let (spoken, early, late) = (level_of(clean, 0, 28_800), level_of(clean, 30_000, 35_000), level_of(clean, 53_000, 65_000))
+        std.test.assert_msg(early > spoken * 0.03 && late < early * 0.3 && late > 0.0, "$spoken then $early then $late")
+        std.test.assert_msg(level_of(clean, 79_000, 96_000) == 0.0, "it never ends")
+        let gain = level_of(loud, 0, 28_800) / spoken
+        let most: f32 = 0.0
+        for i in 0..clean.len() { most = std.f32.max(most, (clean[i] * gain - loud[i]).abs()) }
+        std.test.assert_msg(most < 1e-3, "what was cut away is heard in the room: $most")
+    }
+}
+
+priv fn lufs_of(sound: [f32]) -> f64 { nz.engine.level.integrated_lufs(nz.engine.level.blocks_of(sound)) ?? std.f64.NEG_INFINITY }
+
+/// How many 10 ms the second sound is behind the first.
+priv fn lag_of(a: [f32], b: [f32]) -> i64 {
+    let (best, at): (f32, i64) = (std.f32.NEG_INFINITY, 0)
+    for lag in -10i64..=10 {
+        let like: f32 = 0.0
+        for i in 20..180i64 { like += level_of(a, i.to_u64() * 480, (i.to_u64() + 1) * 480) * level_of(b, (i + lag).to_u64() * 480, ((i + lag).to_u64() + 1) * 480) }
+        if like >= best {
+            best = like
+            at = lag
+        }
+    }
+    at
+}
+
+/// Every effect leaves a voice as loud as it was, whispered or shouted, with its peaks held and its words in place.
+priv fn check_loudness(cache: str, level: f32, tame: bool) needs { std.sys.Fs, std.test.Asserts, nz.engine.Kept } fails { std.sys.IoError, nz.model.Error, std.json.Bad } {
+    let p = take(cache, 2, { t => std.f32.clamp(level * syllables(t), -1.0, 1.0) })?
+    let before = mixed_by(cache, p, 0, 96_000)
+    let voices = ["higher", "lower", "robot", "telephone", "megaphone", "radio"]
+    let kinds: Vec<str> = voices.to_vec()
+    for room in ["echo", "smallRoom", "largeRoom", "hall"] { kinds.push(room.clone()) }
+    for kind in kinds {
+        let is_voice = std.slice.any(voices, { v => v == kind })
+        let changed = p.clone()
+        change(mut changed, 0, ", \"${if is_voice { "voiceEffect" } else { "room" }}\": {\"kind\": \"$kind\"}")?
+        let after = mixed_by(cache, changed, 0, 96_000)
+        let moved = lufs_of(after) - lufs_of(before)
+        let peak: f32 = 0.0
+        for s in after { peak = std.f32.max(peak, s.abs()) }
+        std.test.assert_msg(peak <= nz.engine.loudness.db_to_gain(-1.0) * 1.0001, "$kind peaks at $peak")
+        std.test.assert_msg(moved < 2.0 && (moved > -2.5 || tame), "$kind at $level moved by $moved LU")
+        if is_voice { std.test.assert_msg(lag_of(before, after).abs() <= 1, "$kind is ${lag_of(before, after)}0 ms late") }
+    }
+}
+
+/// The loudness of the word of a take between 1.3 and 1.9 s.
+priv fn spoken(cache: str, p: nz.model.Project) -> f64 needs { Mixing } { lufs_of(mixed_by(cache, p, 0, 96_000).view_of()[124_800..182_400]) }
+
+priv fn word(t: f64) -> f32 { if t >= 1.52 && t < 1.74 { syllables(t) } else { 0.0 } }
+
+@overflow(wrap)
+priv fn next_noise(state: u32) -> u32 { state * 1_664_525 + 1_013_904_223 }
+
+@timeout(ms: 240000)
+test "sound effects keep loudness peaks and time" {
+    provide { std.sys.Host, std.sys.Threads.Live, nz.engine.Kept.Live } {
+        let dir = std.r#test.TempDir.with_prefix("nuzky-audio-loudness")?
+        defer dir.close_quiet()
+        check_loudness(dir.join("whispered")?, 0.02, false)?
+        check_loudness(dir.join("shouted")?, 3.0, true)?
+        let cache = dir.join("word")?
+        let noise: u32 = 1
+        let sparse = take(cache, 2, { t =>
+            noise = next_noise(noise)
+            let clap: f32 = if t >= 0.256 && t < 0.258 { 0.9 } else { 0.0 }
+            0.004 * ((noise >> 16).to_f32() / 65_536.0 - 0.5) + clap + word(t)
+        })?
+        let before = spoken(cache, sparse)
+        change(mut sparse, 0, ", \"voiceEffect\": {\"kind\": \"radio\"}")?
+        let moved = spoken(cache, sparse) - before
+        std.test.assert_msg(moved.abs() < 3.0, "a word in noise moved by $moved LU")
+        let cache = dir.join("hum")?
+        let hummed = take(cache, 2, { t => 0.3 * std.f64.sin(std.f64.TAU * 50.0 * t).to_f32() + word(t) })?
+        let raw = pcm_path(cache, hummed.assets[0])
+        nz.engine.files.write(peaks_for(raw), peaks(nz.engine.qa.pcm(raw)))?
+        write_cache(nz.engine.voice.path_for(cache, raw), stereo(96_000, { t => word(t) }))?
+        change(mut hummed, 0, ", \"cleanVoice\": true")?
+        let before = spoken(cache, hummed)
+        change(mut hummed, 0, ", \"voiceEffect\": {\"kind\": \"radio\"}")?
+        let moved = spoken(cache, hummed) - before
+        std.test.assert_msg(moved.abs() < 3.0, "a word whose hum Clean voice took out moved by $moved LU")
+    }
+}

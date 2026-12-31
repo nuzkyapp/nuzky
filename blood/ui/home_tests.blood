@@ -1,0 +1,555 @@
+/// The flows of tests/e2e that go through the home screen, the launcher, the top bar and their dialogs, over the stand-in
+/// backend.
+namespace nz.ui.home_tests
+
+bundle Window = { std.sys.SystemStdio, std.sys.Clock.Live, ui.WindowHost, nz.sys.Sys, nz.sys.Fonts.Live, nz.model.edit.Drawing.None }
+
+fn shelf() -> nz.ui.rig.Shelf {
+    nz.ui.rig.Shelf {
+        projects: [nz.ui.rig.entry("talk", 1), nz.ui.rig.entry("Croatia day 2", 30), nz.ui.rig.entry("Morning reel", 960), nz.ui.rig.entry("broken", 1440, "broken")]
+        collections: [nz.app.library.Collection { id: "c1", name: "Ski season" }]
+    }
+}
+
+fn over(move s: nz.ui.rig.Shelf, w: f32 = 1440.0, h: f32 = 900.0) -> nz.ui.rig.Test needs { ui.WindowHost, nz.sys.Fonts, nz.model.edit.Ids, nz.model.edit.Drawing } {
+    let b = nz.ui.rig.Backend.new(nz.ui.rig.sample())
+    b.shelf = move s
+    let t = nz.ui.rig.over(move b, w, h)
+    t.d.state.now_ms = nz.ui.rig.NOW_MS
+    t.settle()
+    t
+}
+
+fn card(name: str) -> str { "card-/projects/$name.nuzky" }
+
+/// The names on the cards shown, in their order.
+fn cards(t: nz.ui.rig.Test) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in t.d.seen() { if s.role is .Option && s.key.starts_with("card-") { let cut: Option<u64> = try s.name.find(", "); out.push("${s.name[0..cut ?? s.name.len()]}") } }
+    out
+}
+
+fn options(t: nz.ui.rig.Test) -> Vec<str> { [s.name.clone() for s in t.d.seen() if s.key.starts_with("option-")] }
+
+fn open_name(t: nz.ui.rig.Test) -> str { if t.d.state.snap is .Some(s) { s.project.name.clone() } else { "" } }
+fn on_home(t: nz.ui.rig.Test) -> bool { t.d.state.page is .Home }
+
+fn says(t: nz.ui.rig.Test, words: str) -> bool { for x in t.toasts() { if x.contains(words) { return true } }; false }
+
+/// The driver splits keys at "/", so a card is found by its whole key.
+fn at(mut t: nz.ui.rig.Test, key: str) -> ui.Rect fails { nz.ui.driver.Missing } {
+    for s in t.d.seen() { if s.key == key { return t.d.place_of(s) } }
+    fail nz.ui.driver.Missing { what: key.clone(), shown: t.d.outline() }
+}
+
+fn press(mut t: nz.ui.rig.Test, key: str, right: bool = false) needs { ui.WindowHost, nz.model.edit.Ids, nz.model.edit.Drawing } fails { nz.ui.driver.Missing } {
+    let r = at(mut t, key)?
+    t.d.move_to(r.x + r.w * 0.5, r.y + r.h * 0.4)
+    t.d.press_here(right)
+    t.settle()
+}
+
+@timeout(ms: 60000)
+test "home: collections, rename, duplicate, the Trash with Undo and the keyboard" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(shelf())
+        defer t.close()
+        assert on_home(t) && t.d.on("back")?.name == "Talk"
+        assert cards(t) == ["talk", "Croatia day 2", "Morning reel", "broken"]
+        assert t.d.text(card("talk")).contains("Open now") || t.d.outline().contains("Open now · 9:16")
+        press(mut t, card("broken"))?
+        assert on_home(t) && says(t, "This file is damaged")
+
+        t.click("new-collection")?
+        assert t.d.focused() == "collection-name"
+        t.d.type_text("Client work")
+        t.key("Enter")
+        assert t.d.outline().contains("No projects in Client work yet")
+        t.click("row-all")?
+        press(mut t, card("Croatia day 2"), true)?
+        t.d.click_named(.MenuItem, "Move to collection")?
+        t.settle()
+        t.d.click_named(.MenuItem, "Client work")?
+        t.settle()
+        assert says(t, "Moved “Croatia day 2” to Client work.")
+        assert t.backend.shelf.projects[1].collection is .Some(_)
+        t.key("Ctrl+Z")
+        assert t.backend.shelf.projects[1].collection is .None
+
+        nz.ui.home.focus_card(mut t.d.state, "/projects/Croatia day 2.nuzky")
+        t.settle()
+        assert t.d.focused() == card("Croatia day 2")
+        t.key("F2")
+        assert t.d.focused() == "card-name"
+        t.d.type_text("Croatia day two")
+        t.key("Enter")
+        assert cards(t).contains("Croatia day two") && t.d.focused() == card("Croatia day 2")
+        t.key("Ctrl+D")
+        assert cards(t)[0] == "Croatia day two copy" && t.d.focused() == "card-/projects/Croatia day 2 copy.nuzky"
+
+        t.key("Delete")
+        assert !cards(t).contains("Croatia day two copy") && says(t, "Your videos stay where they are.")
+        t.key("Ctrl+Z")
+        assert cards(t).contains("Croatia day two copy") && !says(t, "Your videos stay where they are.")
+
+        nz.ui.home.focus_card(mut t.d.state, "/projects/talk.nuzky")
+        t.settle()
+        t.key("→")
+        assert t.d.focused() == card("Croatia day 2")
+        t.key("Space")
+        assert t.d.state.screens.projects.selection == ["/projects/Croatia day 2.nuzky"]
+        t.key("Space")
+        assert t.d.state.screens.projects.selection.is_empty()
+        t.key("Ctrl+A")
+        assert t.d.text("selected").contains("5 selected")
+        t.key("Esc")
+        assert !t.d.shows("selected") && on_home(t)
+
+        t.say(nz.ui.projects.me(.Trash { paths: ["/projects/talk.nuzky"] }))
+        assert on_home(t) && t.d.state.snap is .Some(s) && s.path != "/projects/talk.nuzky" && !cards(t).contains("talk")
+        assert t.backend.shelf.projects.any({ p => p.path == t.backend.path })
+        t.key("Esc")
+        assert !on_home(t)
+    }
+}
+
+@timeout(ms: 60000)
+test "home: Shift and Cmd select, a card dropped on a collection moves there, and a list on its way brings nothing back" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(shelf())
+        defer t.close()
+        let (a, b, to) = (at(mut t, card("talk"))?, at(mut t, card("Morning reel"))?, t.d.place("row-c1")?)
+        t.d.move_to(a.x + 100.0, a.y + 100.0)
+        t.d.held.cmd = true
+        t.d.press_here()
+        t.settle()
+        t.d.held = ui.Mods {}
+        t.d.move_to(b.x + 100.0, b.y + 100.0)
+        t.d.shift_click()
+        t.settle()
+        assert t.d.state.screens.projects.selection.len() == 3 && on_home(t)
+        t.d.press_through(b.x + 60.0, b.y + 60.0, [(b.x + 40.0, b.y + 80.0), (400.0, 300.0), (to.x + 40.0, to.y + 10.0)])
+        t.settle()
+        assert t.d.state.screens.home.drag is .Some(d) && d.over == .Some("c1") && t.d.outline().contains("3 projects")
+        t.d.up()
+        t.settle()
+        assert says(t, "Moved 3 projects to Ski season.")
+        t.key("Esc")
+        t.d.move_to(a.x + 100.0, a.y + 100.0)
+        t.settle()
+        press(mut t, "select-/projects/talk.nuzky")?
+        t.d.move_to(b.x + 100.0, b.y + 100.0)
+        t.settle()
+        let tick = at(mut t, "select-/projects/Morning reel.nuzky")?
+        t.d.move_to(tick.x + 10.0, tick.y + 10.0)
+        t.d.shift_click()
+        t.settle()
+        assert t.d.state.screens.projects.selection.len() == 3 && on_home(t)
+        t.key("Esc")
+        assert on_home(t) && t.d.on("row-c1")?.value == "3"
+
+        t.backend.on({ r => if r is .Library { .Some(.Hold) } else { .None } })
+        t.say(nz.ui.projects.me(.Refresh))
+        t.say(nz.ui.projects.me(.Trash { paths: ["/projects/Morning reel.nuzky"] }))
+        t.backend.off()
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert !cards(t).contains("Morning reel")
+    }
+}
+
+@timeout(ms: 60000)
+test "launcher: finds, opens and starts projects, and asks what happens to an agent's edit" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(shelf())
+        defer t.close()
+        t.say(.Do(.Page { page: .Editor }))
+        t.key("Ctrl+K")
+        assert t.d.focused() == "palette-search" && t.d.shows("title-Continue") && options(t).len() == 5
+        t.d.type_text("croat")
+        t.settle()
+        assert t.d.on("option-0")?.name == "Croatia day 2"
+        t.key("Enter")
+        assert open_name(t) == "Croatia day 2" && !t.d.state.launcher_open && !on_home(t)
+
+        t.backend.run = .Some("Trim the start")
+        t.backend.send(.RunChanged { label: .Some("Trim the start") })
+        t.settle()
+        t.key("Ctrl+K")
+        t.d.type_text("morning")
+        t.settle()
+        t.key("Enter")
+        assert t.d.outline().contains("Stop the AI edit and open “Morning reel”?") && t.d.focused() == "switch-keep"
+        t.key("Esc")
+        assert t.d.state.launcher_open && t.d.state.screens.opening.question is .None && t.d.focused() == "palette-search"
+        t.key("Enter")
+        t.click("switch-undo")?
+        assert open_name(t) == "Morning reel" && says(t, "Undid the AI edit: Trim the start") && !t.d.state.launcher_open
+        assert t.backend.last({ r => r is .StopRun { .. } }) == .Some(.StopRun { expected_epoch: .Some("epoch-2"), discard: .Some(true) })
+
+        t.key("Ctrl+K")
+        t.d.type_text("no such thing")
+        t.settle()
+        assert t.d.outline().contains("No project names match.")
+        t.key("Esc")
+        assert !t.d.state.launcher_open
+
+        t.backend.on({ r => if r is .NewProjectFromMedia { .. } { .Some(.Hold) } else { .None } })
+        t.say(nz.ui.opening.me(.Make { paths: ["/media/a.mp4"] }))
+        t.say(nz.ui.opening.me(.Open { path: "/projects/Croatia day 2.nuzky", name: "Croatia day 2", at_us: .None }))
+        t.backend.off()
+        t.backend.release(mut t.d.state)
+        t.settle()
+        assert open_name(t) == "Croatia day 2"
+        t.say(nz.ui.opening.me(.Make { paths: ["/media/missing.mp4"] }))
+        assert open_name(t) == "Croatia day 2" && says(t, "None of those files could be opened")
+    }
+}
+
+@timeout(ms: 60000)
+test "screens-home-palette: typing opens the launcher with the letter, and all results go to the home screen" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let s = shelf()
+        for i in 0..8u64 { let _ = s.projects.insert(2 + i, nz.ui.rig.entry("Morning $i", 100 + i))? }
+        let t = over(move s)
+        defer t.close()
+        t.key("M")
+        assert t.d.state.launcher_open && t.d.on("palette-search")?.value.len() == 1
+        t.d.type_text("orning")
+        t.settle()
+        assert t.d.names(.Option).contains("Show all results")
+        t.d.click_named(.Option, "Show all results")?
+        t.settle()
+        assert !t.d.state.launcher_open && t.d.outline().contains("Results for “") && nz.ui.home.found(t.d.state).len() == 9
+        t.key("Esc")
+        assert nz.ui.home.found(t.d.state).len() == 12 && t.d.outline().contains("Previous 7 days")
+        t.key("Ctrl+K")
+        t.d.type_text("captions model")
+        t.settle()
+        t.d.click_named(.Option, "Captions model")?
+        t.settle()
+        assert t.d.state.settings.shows(.Models)
+        t.say(.Do(.CloseSettings))
+        t.key("Ctrl+K")
+        t.d.type_text("Tighten the opener")
+        t.settle()
+        t.key("Ctrl+Enter")
+        assert !on_home(t) && !t.d.state.launcher_open
+    }
+}
+
+@timeout(ms: 60000)
+test "first-run: a video, the sample or a format to start with, and the format shapes the project there is" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let b = nz.ui.rig.Backend.new(nz.model.Project.new("Untitled project"))
+        b.shelf.projects = [nz.ui.rig.entry("talk", 0, "empty")]
+        let t = nz.ui.rig.over(move b, 1024.0, 640.0)
+        defer t.close()
+        for key in ["open-video", "try-sample", "get-set-up", "connect-agent", "empty-16:9"] { let r = t.d.place(key)?; assert r.x > 240.0 && r.x + r.w < 1024.0 }
+        t.click("empty-16:9")?
+        assert !on_home(t) && t.d.state.project() is .Some(p) && p.canvas.width == 1920
+        assert t.backend.count({ r => r is .NewProject { .. } }) == 0
+        t.say(.Do(.Page { page: .Home }))
+        assert t.d.outline().contains("Want AI to do the cutting?")
+        t.click("connect-agent")?
+        assert t.d.state.settings.shows(.Ai) && t.d.state.screens.settings_window.lit == "agents"
+        t.say(.Do(.CloseSettings))
+        t.backend.on({ r => if r is .PickFiles { .. } { .Some(.Answer(.PickFiles(["/media/talk.mp4"]))) } else { .None } })
+        t.click("open-video")?
+        assert open_name(t) == "talk" && !on_home(t)
+    }
+}
+
+@timeout(ms: 60000)
+test "capcut-open: drafts open as projects, once, with what did not come over" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let s = shelf()
+        s.drafts = [nz.app.api.CapCutDraft { path: "/drafts/1", name: "Older reel", modified_ms: nz.ui.rig.NOW_MS - 300_000_000, duration_us: .Some(7_000_000) }, nz.app.api.CapCutDraft { path: "/drafts/2", name: "Talking reel", modified_ms: nz.ui.rig.NOW_MS - 3_600_000, duration_us: .Some(7_000_000) }, nz.app.api.CapCutDraft { path: "/drafts/3", name: "From JianYing", modified_ms: nz.ui.rig.NOW_MS - 90_000_000, duration_us: .None }]
+        s.left_out = ["Missing media: gone.mov", "Text shadows (12 times)"]
+        let t = over(move s)
+        defer t.close()
+        assert t.d.on("row-drafts")?.value == "3"
+        t.click("row-drafts")?
+        assert t.d.names(.Button).filter({ n => n.contains(", changed ") }) == ["Talking reel, changed 1 h ago", "From JianYing, changed Yesterday", "Older reel, changed Friday"]
+        press(mut t, "draft-/drafts/3")?
+        assert on_home(t) && says(t, "JianYing encrypts its drafts")
+        press(mut t, "draft-/drafts/2")?
+        assert open_name(t) == "Talking reel" && t.d.outline().contains("Opened “Talking reel” from CapCut")
+        assert t.d.text("opened-draft").contains("2 clips") == false || t.d.text("opened-draft").contains("came over. These did not:")
+        assert t.d.text("opened-draft").contains("12×")
+        t.click("draft-done")?
+        assert !t.d.shows("opened-draft")
+        t.say(.Do(.Page { page: .Home }))
+        let made = t.backend.count({ r => r is .OpenCapcutDraft { .. } })
+        press(mut t, "draft-/drafts/2")?
+        assert !on_home(t) && t.backend.count({ r => r is .OpenCapcutDraft { .. } }) == made
+        t.say(.Do(.Page { page: .Home }))
+        press(mut t, "draft-/drafts/2", true)?
+        t.d.click_named(.MenuItem, "Open as a new project")?
+        t.settle()
+        assert t.backend.count({ r => r is .OpenCapcutDraft { .. } }) == made + 1
+    }
+}
+
+@timeout(ms: 60000)
+test "project-format: a newer project opens to look at or as a copy, and media on a server is asked about" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let s = shelf()
+        s.projects.push(nz.ui.rig.entry("newer", 5))
+        s.projects.push(nz.ui.rig.entry("server", 6))
+        let t = over(move s)
+        defer t.close()
+        press(mut t, card("newer"))?
+        assert t.d.text("newer").contains("A copy leaves those things out.")
+        t.click("newer-look")?
+        assert open_name(t) == "newer" && t.d.shows("read-only") && t.d.on("project-name")?.off is .Some(_)
+        t.key("Ctrl+Z")
+        assert says(t, "This project is open to look at only.")
+        t.click("edit-copy")?
+        assert open_name(t) == "newer copy" && !t.d.shows("read-only") && !says(t, "This project is open to look at only.")
+        t.say(.Do(.Page { page: .Home }))
+        press(mut t, card("server"))?
+        assert t.d.text("servers").contains("media.example.com") && t.d.focused() == "servers-cancel"
+        t.click("servers-connect")?
+        assert open_name(t) == "server"
+        assert t.backend.last({ r => r is .OpenProject { .. } }) is .Some(r) && r is .OpenProject { allow_servers, .. } && allow_servers == .Some(["media.example.com"])
+    }
+}
+
+@timeout(ms: 60000)
+test "close-window: closing in the editor shows the projects without what was open over it" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(shelf())
+        defer t.close()
+        t.say(.Do(.Page { page: .Editor }))
+        t.d.state.tell(.OpenYoutube)
+        t.settle()
+        assert t.d.shows("youtube-dialog")
+        t.backend.send(.CloseToHome)
+        t.settle()
+        assert on_home(t) && !t.d.shows("youtube-dialog")
+        t.click("back")?
+        t.key("Ctrl+K")
+        t.backend.send(.CloseToHome)
+        t.settle()
+        assert on_home(t) && !t.d.state.launcher_open && t.d.outline().contains("Open now")
+        t.click("back")?
+        assert !on_home(t) && open_name(t) == "Talk"
+    }
+}
+
+@timeout(ms: 60000)
+test "history: the versions menu lists them, locks while an agent edits and restores one with Undo" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let s = shelf()
+        s.versions = [nz.app.timeline.ProjectVersion { index: 2, label: "Delete", at_ms: nz.ui.rig.NOW_MS.to_u64() - 60_000, run_id: .None, current: true }, nz.app.timeline.ProjectVersion { index: 1, label: "Split at 2 s", at_ms: nz.ui.rig.NOW_MS.to_u64() - 90_000_000, run_id: .Some("r"), current: false }]
+        let t = over(move s, 1024.0, 640.0)
+        defer t.close()
+        t.say(.Do(.Page { page: .Editor }))
+        t.click("versions")?
+        assert t.d.names(.MenuItem) == ["Delete", "Split at 2 s"]
+        t.backend.on({ r => if r is .RestoreVersion { .. } { .Some(.Fail("STORE_UNREADABLE: no")) } else { .None } })
+        t.d.click_named(.MenuItem, "Split at 2 s")?
+        t.settle()
+        assert t.backend.last({ r => r is .RestoreVersion { .. } }) == .Some(.RestoreVersion { index: 1, expected_epoch: .Some("epoch-1") })
+        t.backend.send(.RunChanged { label: .Some("Split at 4 s") })
+        t.settle()
+        assert t.d.on("versions")?.off == .Some("Versions are available when the AI is done")
+    }
+}
+
+@timeout(ms: 60000)
+test "quality: the chip names what the export starts from and changes the canvas in one undo step" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(shelf())
+        defer t.close()
+        t.d.state.stored.set("nuzky.export", "{\"resolution\":720,\"quality\":\"recommended\",\"preset\":null}")
+        t.say(.Do(.Page { page: .Editor }))
+        assert t.d.on("quality")?.name == "Quality: HD, 30 fps"
+        t.click("quality")?
+        let small = t.d.text("about")
+        t.click("quality-size/1080")?
+        assert t.d.on("quality")?.name == "Quality: FHD, 30 fps" && t.d.text("about") != small
+        assert t.d.state.project() is .Some(p) && p.canvas.quality_chosen && p.canvas.width == 1080
+        t.click("quality-rate/60")?
+        assert t.d.on("quality")?.name == "Quality: FHD, 60 fps" && t.d.shows("quality-popover")
+        t.key("Esc")
+        assert !t.d.shows("quality-popover")
+        t.key("Ctrl+Z")
+        assert t.d.on("quality")?.name == "Quality: FHD, 30 fps"
+        t.backend.send(.RunChanged { label: .Some("Cutting") })
+        t.settle()
+        t.click("quality")?
+        assert t.d.on("quality")?.off is .Some(_) && !t.d.shows("quality-popover")
+    }
+}
+
+@timeout(ms: 60000)
+test "share: the dialog shows the code and the link, who is connected, and stops" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(shelf())
+        defer t.close()
+        t.click("share")?
+        assert t.d.text("share-dialog").contains("No one is connected yet") && t.d.shows("share-picture")
+        t.backend.send(.RemotePages { pages: ["iPhone", "Mac"] })
+        t.settle()
+        assert t.d.text("share-dialog").contains("iPhone and Mac connected")
+        t.click("share-copy")?
+        assert t.d.copied() == "http://192.168.1.2:4000/?k=secret"
+        t.click("share-done")?
+        assert t.d.on("share")?.name == "iPhone and Mac"
+        t.backend.send(.RemoteStopped { why: "" })
+        t.settle()
+        assert t.d.state.screens.share.sharing is .None && says(t, "Sharing turned off after 30 minutes")
+        t.backend.on({ r => if r is .RemoteStart { .Some(.Fail("NO_NETWORK: This computer is not on a network.")) } else { .None } })
+        t.click("share")?
+        assert t.d.text("share-error").contains("not on a network")
+    }
+}
+
+fn told(t: nz.ui.rig.Test) -> str { if t.backend.last({ r => r is .RemotePublish { .. } }) is .Some(r) && r is .RemotePublish { state } { state.clone() } else { "" } }
+
+fn page_asks(mut t: nz.ui.rig.Test, action: str) needs { ui.WindowHost, std.sys.Clock, nz.model.edit.Ids, nz.model.edit.Drawing } { t.backend.send(.RemoteAction { action: action.clone() }); t.settle(); t.wait(300) }
+
+@timeout(ms: 60000)
+test "share: the phone's page hears how the editor stands and what it asks for is done as if clicked here" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(shelf())
+        defer t.close()
+        t.say(.Do(.Page { page: .Editor }))
+        t.click("share")?
+        t.click("share-done")?
+        assert told(t).contains("\"project\":\"Talk\"") && told(t).contains("\"name\":\"Croatia day 2\"") && !told(t).contains("/projects/")
+        assert told(t).contains("\"why\":{\"split\":\"Move the playhead into this clip to split it\"")
+        let clips = nz.ui.project.main_clips(t.backend.project.project).len()
+        page_asks(mut t, "{\"action\":\"seek\",\"us\":1000000}")
+        assert t.d.state.time_us == 1_000_000 && told(t).contains("\"timeUs\":1000000")
+        let id = nz.ui.project.main_clips(t.backend.project.project)[0].id.clone()
+        page_asks(mut t, "{\"action\":\"split\",\"clipId\":\"$id\"}")
+        assert nz.ui.project.main_clips(t.backend.project.project).len() == clips + 1 && told(t).contains("\"canUndo\":true")
+        page_asks(mut t, "{\"action\":\"undo\"}")
+        assert nz.ui.project.main_clips(t.backend.project.project).len() == clips
+        let times = t.backend.count({ r => r is .RemotePublish { .. } })
+        t.wait(600)
+        assert t.backend.count({ r => r is .RemotePublish { .. } }) == times
+
+        t.backend.on({ r => match r { .RemoteExportPath { .. } => .Some(.Answer(.RemoteExportPath("/movies/Talk.mp4"))), .StartExports { .. } => .Some(.Answer(.StartExports("export:9"))), _ => .None } })
+        page_asks(mut t, "{\"action\":\"export\"}")
+        assert t.backend.last({ r => r is .StartExports { .. } }) is .Some(r) && r is .StartExports { files, .. } && files[0].path == "/movies/Talk.mp4" && files[0].options.codec is .H264
+        t.backend.job("export:9", "running", progress: 0.5)
+        t.settle()
+        t.wait(300)
+        assert told(t).contains("\"exportId\":\"export:9\"") && told(t).contains("\"exporting\":0.5") && told(t).contains("\"exportBlocked\":\"Exporting\"")
+
+        t.backend.run = .Some("Cutting")
+        t.backend.send(.RunChanged { label: .Some("Cutting") })
+        t.settle()
+        page_asks(mut t, "{\"action\":\"add\",\"path\":\"/uploads/clip.mp4\"}")
+        page_asks(mut t, "{\"action\":\"openProject\",\"id\":\"p2\"}")
+        assert told(t).contains("\"adding\":[\"clip.mp4\"]") && open_name(t) == "Talk" && t.backend.count({ r => r is .ImportMedia { .. } }) == 0
+        t.backend.run = .None
+        t.backend.send(.RunChanged { label: .None })
+        t.settle()
+        t.wait(600)
+        assert t.backend.count({ r => r is .ImportMedia { .. } }) == 1 && told(t).contains("\"adding\":[]")
+        page_asks(mut t, "{\"action\":\"openProject\",\"id\":\"p2\"}")
+        assert open_name(t) == "Croatia day 2"
+
+        t.backend.send(.RemoteStopped { why: "" })
+        t.settle()
+        let last = t.backend.count({ r => r is .RemotePublish { .. } })
+        t.say(.Do(.Seek { t_us: 2_000_000 }))
+        t.wait(600)
+        assert t.backend.count({ r => r is .RemotePublish { .. } }) == last
+    }
+}
+
+@timeout(ms: 60000)
+test "switch_work: another project shows none of the work of the one before" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(shelf())
+        defer t.close()
+        t.say(.Do(.Page { page: .Editor }))
+        t.backend.job("transcript:1", "running", phase: .Some("Recognising speech"), progress: 0.4)
+        t.settle()
+        assert t.d.on("work")?.name == "Recognising speech 40%"
+        t.click("work")?
+        assert t.d.state.tab is .Transcript
+        t.say(nz.ui.opening.me(.Open { path: "/projects/Morning reel.nuzky", name: "Morning reel", at_us: .None }))
+        assert open_name(t) == "Morning reel" && !t.d.shows("work")
+        t.backend.job("transcript:1", "running", phase: .Some("Recognising speech"), progress: 0.5)
+        t.settle()
+        assert !t.d.shows("work")
+        t.backend.job("speech-model:1", "running", label: "Downloading", progress: 0.1)
+        t.settle()
+        t.click("stop-work")?
+        assert t.backend.last({ r => r is .CancelJob { .. } }) == .Some(.CancelJob { id: "speech-model:1" })
+    }
+}
+
+@timeout(ms: 60000)
+test "screens-topbar-export and screens-shell: the switch says why, a card shows its export, and the panes resize" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(shelf())
+        defer t.close()
+        t.say(.Do(.Page { page: .Editor }))
+        assert t.d.on("deliver/reels")?.off is .Some(why) && why.contains("3 minutes")
+        let (library, inspector, timeline) = (t.d.place("library")?.w, t.d.place("inspector")?.w, t.d.place("timeline")?.h)
+        t.d.drag("library-edge", 40.0, 0.0)?
+        t.d.drag("inspector-edge", -30.0, 0.0)?
+        t.d.drag("timeline-edge", 0.0, -50.0)?
+        t.settle()
+        assert t.d.place("library")?.w == library + 40.0 && t.d.place("inspector")?.w == inspector + 30.0 && t.d.place("timeline")?.h == timeline + 50.0
+        t.wait(700)
+        t.d.double_click("library-edge")?
+        t.settle()
+        assert t.d.place("library")?.w == library && t.d.state.stored.text("nuzky.libraryWidth") is .None
+        t.d.focus("inspector-edge")
+        t.key("→")
+        assert t.d.place("inspector")?.w == inspector + 6.0
+
+        t.click("ask-ai")?
+        assert t.d.on("ask-ai")?.on == .Some(true) && t.d.shows("ai-edge")
+        let narrow = t.d.place("inspector")?.w
+        t.d.drag("inspector-edge", 20.0, 0.0)?
+        t.settle()
+        assert t.d.place("inspector")?.w == narrow - 20.0
+        t.click("ask-ai")?
+        assert t.d.on("ask-ai")?.on == .Some(false) && !t.d.shows("ai-edge")
+
+        t.click("project-name")?
+        t.d.type_text("Morning run")
+        t.key("Enter")
+        assert open_name(t) == "Morning run"
+        t.d.state.exports.started.push(("export:1", nz.ui.Export { project_path: .Some("/projects/talk.nuzky"), path: "/v/a.mp4", name: "a.mp4", folder: "/v", w: 1080, h: 1920, fps: 30.0, started_ms: nz.ui.rig.NOW_MS - 14_000 }))
+        t.backend.job("export:1", "running", progress: 0.42)
+        t.say(.Do(.Page { page: .Home }))
+        assert t.d.text("card-export").contains("42%")
+        t.click("export-cancel")?
+        assert t.backend.last({ r => r is .CancelJob { .. } }) == .Some(.CancelJob { id: "export:1" }) && on_home(t)
+    }
+}
+
+@timeout(ms: 60000)
+test "account_sync: History shows what restoring a version changes and restores it with Undo" {
+    provide { Window, nz.model.edit.Ids.Counting(std.sync.Atomic.new(1u64)) } {
+        let t = over(shelf())
+        defer t.close()
+        t.backend.on({ r => match r {
+            .SyncHistory { kind } => .Some(.Answer(.SyncHistory(if kind == "style" { [nz.account.Revision { revision: 2, computer: "Studio", mine: true, label: "Rule accepted", at_ms: nz.ui.rig.NOW_MS.to_u64() - 60_000 }, nz.account.Revision { revision: 1, computer: "Air", mine: false, label: "Learned", at_ms: nz.ui.rig.NOW_MS.to_u64() - 90_000_000 }] } else { [] })))
+            .SyncRevision { .. } => .Some(.Answer(.SyncRevision(nz.app.sync.RevisionView { text: .Some("one\ntwo"), now_text: .Some("one\nthree"), caption_styles: [], same: false, seen: "s" })))
+            .SyncRestore { .. } => .Some(.Answer(.SyncRestore(7)))
+            _ => .None
+        } })
+        t.say(.Do(.OpenHistory { of: .Style }))
+        assert t.d.focused() == "version-style:1" && t.d.text("history-well").contains("two")
+        assert t.d.on("line-1")?.name.starts_with("Goes away") || t.d.on("line-1")?.name.starts_with("Comes back")
+        t.key("↑")
+        assert t.d.focused() == "version-style:2" && t.d.on("restore-version")?.off == .Some("This is how it is now")
+        t.key("↓")
+        t.click("restore-version")?
+        assert !t.d.shows("history") && says(t, "Your style is back as it was yesterday")
+        t.key("Ctrl+Z")
+        assert t.backend.last({ r => r is .SyncUndoRestore { .. } }) == .Some(.SyncUndoRestore { number: 7 })
+    }
+}

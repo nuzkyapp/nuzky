@@ -1,0 +1,363 @@
+/// How a clip moves from one keyframe to the next: the presets in one row, and folded under them the curve itself with its
+/// two handles, its numbers, Copy and Paste and the user's own curves. Every change shows the move in the preview.
+namespace nz.ui.inspector.curve
+
+/// Where a handle went, drawn at once and the start of the next key's step, until the project has it.
+@derive(Copy) struct Moving { t_us: i64, second: bool, x: f64, y: f64, serial: u64 }
+
+pub struct State {
+    /// The curve Copy took, for Paste between any two keyframes of any clip, also in another project.
+    copied: Option<nz.model.Ease> = .None
+    just_copied: bool = false
+    copies: u64 = 0
+    moving: Option<Moving> = .None
+    serial: u64 = 0
+    /// The handle a drag holds, with where it stood when it was taken.
+    held: Option<(bool, f64, f64)> = .None
+    own: nz.ui.own_tiles.Own = nz.ui.own_tiles.Own {}
+}
+
+/// `t_us`: the keyframe the move starts from, by its time in the clip.
+pub enum Msg {
+    Ease { clip_id: str, t_us: i64, ease: nz.model.Ease }
+    Everywhere { clip_id: str, t_us: i64 }
+    Fold
+    /// A press in the plot takes the handle nearer to it, a drag moves it from where it stood and the end lets it go.
+    Take { clip_id: str, t_us: i64, second: bool }
+    Drag { clip_id: str, t_us: i64, dx: f64, dy: f64 }
+    Let { clip_id: str }
+    /// A handle moved by a key.
+    Step { clip_id: str, t_us: i64, second: bool, dx: f64, dy: f64 }
+    Handle { clip_id: str, t_us: i64, second: bool, x: f64, y: f64 }
+    Moved { serial: u64 }
+    Number { clip_id: str, t_us: i64, second: bool, way: bool, v: f64 }
+    Copy { ease: nz.model.Ease }
+    Copied { serial: u64 }
+    Paste { clip_id: str, t_us: i64 }
+    Own { clip_id: str, t_us: i64, what: nz.ui.own_tiles.Msg }
+    Back { name: str, item: nz.model.Handles, at: u64 }
+}
+
+fn me(move m: Msg) -> nz.ui.Msg { .To(.InspectorCurve(m)) }
+
+const H: f32 = 176.0
+const PAD: f32 = 10.0
+const LOW: f64 = -0.6
+const HIGH: f64 = 1.6
+/// The scale has a column of its own at the left, so the first keyframe never covers a label.
+const LEFT: f32 = 48.0
+const RIGHT: f32 = 12.0
+/// A handle dragged this close to 0 % or 100 % of the way lands on it, so a move that should not overshoot does not.
+const SNAP: f64 = 0.06
+
+fn to_y(way: f64) -> f32 { PAD + ((HIGH - way) / (HIGH - LOW)).to_f32() * (H - 2.0 * PAD) }
+fn percent(v: f64) -> str { "${nz.ui.inspector.whole(v * 100.0)} %" }
+
+/// The curve as it is drawn: with a handle where the hand has it.
+fn curve_now(e: nz.ui.Editor, c: nz.model.Clip, index: u64) -> [f64; 4] {
+    let k = c.keyframes[index].ease
+    let kept = nz.ui.keyframes.curve_of(k)
+    if e.screens.inspector_curve.moving is .Some(m) && m.t_us == c.keyframes[index].t_us { nz.ui.keyframes.move_handle(kept, m.second, m.x, m.y) } else { kept }
+}
+
+fn same_as(h: nz.model.Handles, ease: nz.model.Ease) -> bool { nz.ui.keyframes.same_ease(.Curve(h), ease) }
+
+pub fn section(e: nz.ui.Editor, c: nz.model.Clip, index: u64, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let ease = c.keyframes[index].ease
+    let t_us = c.keyframes[index].t_us
+    let id = c.id.clone()
+    let own = ease is .Curve(_)
+    let kept = nz.ui.curves.read(e.stored)
+    let name = if own { "Custom" } else { "" }
+    for i in kept.items { if name == "Custom" && same_as(i.item, ease) { name = i.name.clone() } }
+    let fold = nz.ui.inspector.fold(e, .Curve, if own { name } else { "Your own shape, overshoot" }, own)
+    fold.toggle = me(.Fold)
+    let open = fold.open
+    u.col("curve-controls", w: .Fill, gap: 4.0) { mut u =>
+        let options: Vec<nz.ui.kit.Opt> = []
+        let chosen = ""
+        for (preset, label, tip) in nz.ui.keyframes.EASES { options.push(nz.ui.kit.Opt { id: label.clone(), label: label.clone(), tip: tip.clone() }); if preset == ease { chosen = label.clone() } }
+        u.segments("curve-preset", "Curve from keyframe ${index + 1} to ${index + 2}", chosen, options, nz.ui.kit.SegmentSpec { compact: true }) { to =>
+            let next = ease
+            for (preset, label, _) in nz.ui.keyframes.EASES { if label == to { next = preset } }
+            me(.Ease { clip_id: id.clone(), t_us, ease: next })
+        }
+        if c.keyframes.len() > 2 {
+            let same = nz.ui.keyframes.with_ease_everywhere(c, ease) is .None
+            u.row("everywhere-row", w: .Fill, pad: nz.ui.kit.Edges { top: 4.0 }) { mut u =>
+                u.button("curve-everywhere", "Use on all moves", me(.Everywhere { clip_id: id.clone(), t_us }), w: .Fill, h: 28.0, size: 12.0, off: if same { .Some("Every move has this curve") } else { .None })
+            }
+        }
+        u.disclosure("curve-fold", "Curve", fold) { mut u =>
+            editor(e, c, index, mut u)
+            numbers(e, c, index, mut u)
+            copies(e, id, t_us, ease, mut u)
+            let look = nz.ui.own_tiles.Look { title: "My curves", add: "Save this curve", no_add: if own { .None } else { .Some("Shape the curve first, the presets are always at hand") }, short: true }
+            mine(e, mut u, kept, look, id, t_us, ease)
+        }
+        if open {
+            u.shape("room", w: .Fill, h: .Px(5.5))
+            u.shape("line", w: .Fill, h: .Px(1.0), fill: nz.ui.kit.white(0.06))
+            u.shape("under-line", w: .Fill, h: .Px(0.5))
+        }
+    }
+}
+
+fn mine(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>, kept: nz.ui.saved_list.SavedList<nz.model.Handles>, look: nz.ui.own_tiles.Look, id: str, t_us: i64, ease: nz.model.Ease) {
+    let target = Target { clip_id: id.clone(), t_us }
+    let on = ""
+    for i in kept.items { if on == "" && same_as(i.item, ease) { on = i.name.clone() } }
+    nz.ui.own_tiles.section<nz.model.Handles, Target>(mut u, e.screens.inspector_curve.own, kept, look, target, on, wrapped, shape)
+}
+
+struct Target { clip_id: str, t_us: i64 }
+fn wrapped(t: Target, move m: nz.ui.own_tiles.Msg) -> nz.ui.Msg { me(.Own { clip_id: t.clip_id.clone(), t_us: t.t_us, what: move m }) }
+
+/// A curve drawn small, for a tile, clear of the chosen tile's check in the top right corner.
+fn shape(h: nz.model.Handles, tile_w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let (w, tall) = (tile_w - 2.0, 34.0f32)
+    let ink = u.paint_ink(nz.ui.kit.FG.fade(0.8))
+    u.canvas("line", w, tall) { mut p => p.cubic_bezier(in_tile(w, 0.0, 0.0), in_tile(w, h.x1, h.y1), in_tile(w, h.x2, h.y2), in_tile(w, 1.0, 1.0), ui.canvas.StrokeStyle { width: 1.5, ink }) }
+}
+
+fn in_tile(w: f32, x: f32, way: f32) -> ui.canvas.Pt { ui.canvas.Pt.new(8.0 + x * (w - 32.0), (28.0 - way * 20.0) / 36.0 * 34.0) }
+fn in_plot(room: f32, x: f64, way: f64) -> ui.canvas.Pt { ui.canvas.Pt.new(LEFT + x.to_f32() * room, to_y(way)) }
+
+/// The way from one keyframe to the next against the time between them, with two handles to drag: anywhere on the plot
+/// takes the nearer one. Each handle has the keyboard of its own: the arrows move it by 1 %, with Shift by 10 %.
+fn editor(e: nz.ui.Editor, c: nz.model.Clip, index: u64, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    u.locked_look("curve-box", w: .Fill) { mut u =>
+        let w = u.room()
+        let room = w - LEFT - RIGHT
+        let now = curve_now(e, c, index)
+        let id = c.id.clone()
+        let t_us = c.keyframes[index].t_us
+        u.drag_area("curve-editor", nz.ui.kit.Lay { w: .Fill, h: .Px(H), radius: 8.0, fill: nz.ui.kit.white(0.035), cursor: if u.is_locked() { .Default } else { .Grab } }, { d =>
+            let (x, y) = (d.x - d.box.x - LEFT, d.y - d.box.y)
+            let first = std.f32.hypot(now[0].to_f32() * room - x, to_y(now[1]) - y)
+            let other = std.f32.hypot(now[2].to_f32() * room - x, to_y(now[3]) - y)
+            dragged(id, t_us, d, other < first, room)
+        }) { mut u => if room > 0.0 { plot(e, c, index, now, w, mut u) } }
+        u.tip(u.why_locked() ?? "Drag a handle; above 100 % the clip overshoots and comes back")
+    }
+}
+
+fn dragged(id: str, t_us: i64, d: nz.ui.kit.Drag, second: bool, room: f32) -> Option<nz.ui.Msg> {
+    match d.kind {
+        .Start => .Some(me(.Take { clip_id: id.clone(), t_us, second }))
+        .Move => .Some(me(.Drag { clip_id: id.clone(), t_us, dx: (d.dx / room).to_f64(), dy: -(d.dy / (H - 2.0 * PAD)).to_f64() * (HIGH - LOW) }))
+        _ => .Some(me(.Let { clip_id: id.clone() }))
+    }
+}
+
+fn plot(e: nz.ui.Editor, c: nz.model.Clip, index: u64, now: [f64; 4], w: f32, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let room = w - LEFT - RIGHT
+    let id = c.id.clone()
+    let (from, to) = (c.keyframes[index].t_us, c.keyframes[index + 1].t_us)
+    let small = nz.ui.kit.Type { size: 11.0, line: 14.0, ink: nz.ui.kit.MUTED, tabular: true }
+    u.at("one", 6.0, to_y(1.0) - 7.0) { mut u => u.label("100 %", small) }
+    u.at("zero", 6.0, to_y(0.0) - 7.0) { mut u => u.label("0 %", small) }
+    u.at("over", 6.0, to_y(1.42) - 7.0) { mut u => u.label("Overshoot", small) }
+    let (faint, stem, accent) = (u.paint_ink(nz.ui.kit.white(0.14)), u.paint_ink(nz.ui.kit.white(0.4)), nz.ui.kit.ACCENT.color())
+    let muted = u.paint_ink(nz.ui.kit.MUTED)
+    u.canvas("lines", w, H) { mut p =>
+        for way in [0.0f64, 1.0] { p.line(in_plot(room, 0.0, way), in_plot(room, 1.0, way), ui.canvas.StrokeStyle { width: 1.0, ink: faint }) }
+        p.line(in_plot(room, 0.0, 0.0), in_plot(room, now[0], now[1]), ui.canvas.StrokeStyle { width: 1.0, ink: stem })
+        p.line(in_plot(room, 1.0, 1.0), in_plot(room, now[2], now[3]), ui.canvas.StrokeStyle { width: 1.0, ink: stem })
+        p.cubic_bezier(in_plot(room, 0.0, 0.0), in_plot(room, now[0], now[1]), in_plot(room, now[2], now[3]), in_plot(room, 1.0, 1.0), ui.canvas.StrokeStyle { width: 2.0, ink: accent })
+        for end in [0.0f64, 1.0] {
+            let m = in_plot(room, end, end)
+            p.tri_solid(ui.canvas.Pt.new(m.x - 5.66, m.y), ui.canvas.Pt.new(m.x, m.y - 5.66), ui.canvas.Pt.new(m.x + 5.66, m.y), muted, 0u32)
+            p.tri_solid(ui.canvas.Pt.new(m.x - 5.66, m.y), ui.canvas.Pt.new(m.x, m.y + 5.66), ui.canvas.Pt.new(m.x + 5.66, m.y), muted, 0u32)
+        }
+    }
+    let gone = (nz.ui.keyframes.clip_offset(c, e.readout_us()) - from).to_f64() / (to - from).to_f64()
+    if gone >= 0.0 && gone <= 1.0 {
+        let x = LEFT + gone.to_f32() * room
+        u.at("playhead", x, 0.0) { mut u => u.shape("line", w: .Px(1.0), h: .Px(H), fill: nz.ui.kit.white(0.2)) }
+        if e.playing || nz.ui.move_sweep.home(e, id) is .Some(_) {
+            let ease: nz.model.Ease = if e.screens.inspector_curve.moving is .Some(_) { nz.ui.keyframes.ease_of(now) } else { c.keyframes[index].ease }
+            u.at("dot", x - 4.0, to_y(ease.at(gone.to_f32()).to_f64()) - 4.0) { mut u => u.shape("dot", w: .Px(8.0), h: .Px(8.0), radius: nz.ui.kit.ROUND, fill: nz.ui.kit.FG) }
+        }
+    }
+    for second in [false, true] {
+        let i: u64 = if second { 2 } else { 0 }
+        let (x, way) = (now[i], now[i + 1])
+        let keys: Vec<nz.ui.kit.Key<nz.ui.Msg>> = []
+        for (key, dx, dy) in [(ui.KeyIn.Left, -1.0f64, 0.0f64), (.Right, 1.0, 0.0), (.Up, 0.0, 1.0), (.Down, 0.0, -1.0)] {
+            keys.push(nz.ui.kit.on_key(key, me(.Step { clip_id: id.clone(), t_us: from, second, dx: dx * 0.01, dy: dy * 0.01 })))
+            keys.push(nz.ui.kit.on_shift(key, me(.Step { clip_id: id.clone(), t_us: from, second, dx: dx * 0.1, dy: dy * 0.1 })))
+        }
+        let how = nz.ui.kit.Hit<nz.ui.Msg> { role: .Slider, value: "${percent(x)} of the time, ${percent(way)} of the way", keys: move keys, bare: true, skip: true }
+        u.at("handle-at-$i", std.num.max<f32>(0.0, LEFT + x.to_f32() * room - 12.0), std.num.max<f32>(0.0, to_y(way) - 12.0)) { mut u =>
+            u.grab(if second { "curve-handle-1" } else { "curve-handle-0" }, if second { "End handle" } else { "Start handle" }, nz.ui.kit.Lay { w: .Px(24.0), h: .Px(24.0), cursor: .Grab }, move how, .Do(.Nothing), { d => dragged(id, from, d, second, room) }) { mut u =>
+                let on = u.has_keys()
+                u.row("face", w: .Px(24.0), h: .Px(24.0), align: .Center, justify: .Center) { mut u =>
+                    u.shape("dot", w: .Px(12.0), h: .Px(12.0), radius: nz.ui.kit.ROUND, fill: if on { nz.ui.kit.ACCENT } else { nz.ui.kit.FG }, line: if on { nz.ui.kit.white(1.0) } else { nz.ui.kit.black(0.6) }, line_w: if on { 2.0 } else { 1.5 })
+                }
+            }
+        }
+    }
+}
+
+fn number_text(v: f64) -> str { nz.ui.numbers.short(v, 1) }
+
+fn numbers(e: nz.ui.Editor, c: nz.model.Clip, index: u64, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let now = curve_now(e, c, index)
+    let id = c.id.clone()
+    let t_us = c.keyframes[index].t_us
+    let small = nz.ui.kit.Type { size: 12.0, ink: nz.ui.kit.MUTED }
+    u.col("curve-numbers", w: .Fill, gap: 6.0) { mut u =>
+        u.row("names", w: .Fill, gap: 8.0) { mut u =>
+            u.space()
+            for name in ["Time", "Progress"] { u.row(name, w: .Px(72.0), justify: .End) { mut u => u.label(name, small) } }
+        }
+        for second in [false, true] {
+            let end = if second { "End handle" } else { "Start handle" }
+            u.row(end, w: .Fill, gap: 8.0, align: .Center) { mut u =>
+                u.label(end, small)
+                u.space()
+                for way in [false, true] {
+                    let i: u64 = (if second { 2 } else { 0 }) + (if way { 1 } else { 0 })
+                    let what = if way { "progress" } else { "time" }
+                    u.stack("$what-box", w: .Px(72.0), h: .Px(26.0)) { mut u =>
+                        let look = nz.ui.kit.number_look()
+                        look.w = .Px(72.0)
+                        look.pad = nz.ui.kit.Edges { left: 9.0, right: 18.0 }
+                        let range = if way { nz.ui.kit.Range { min: LOW * 100.0, max: HIGH * 100.0, format: .Some(number_text) } } else { nz.ui.kit.Range { min: 0.0, max: 100.0, format: .Some(number_text) } }
+                        u.number("curve-${if second { "end" } else { "start" }}-$what", "$end $what", now[i] * 100.0, range, look) { v => me(.Number { clip_id: id.clone(), t_us, second, way, v: v / 100.0 }) }
+                        u.row("unit", w: .Fill, h: .Fill, align: .Center, justify: .End, pad: nz.ui.kit.Edges { right: 6.0 }) { mut u => u.label("%", size: 11.0, ink: nz.ui.kit.MUTED) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn copies(e: nz.ui.Editor, id: str, t_us: i64, ease: nz.model.Ease, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.inspector_curve
+    let off: Option<str> = if s.copied is .Some(taken) { if nz.ui.keyframes.same_ease(taken, ease) { .Some("This is the copied curve") } else { .None } } else { .Some("Copy a curve first") }
+    u.row("copies", w: .Fill, gap: 6.0) { mut u =>
+        u.button("curve-copy", if s.just_copied { "Copied" } else { "Copy" }, me(.Copy { ease }), w: .Fill, h: 28.0, size: 12.0, side: .Some(8.0))
+        u.button("curve-paste", "Paste", me(.Paste { clip_id: id.clone(), t_us }), w: .Fill, h: 28.0, size: 12.0, side: .Some(8.0), off: off.clone())
+    }
+}
+
+fn keyframe_ease(e: nz.ui.Editor, id: str, t_us: i64) -> Option<nz.model.Ease> {
+    if e.project() is .Some(p) { if p.clip(id) is .Some(c) { for k in c.keyframes { if k.t_us == t_us { return .Some(k.ease) } } } }
+    .None
+}
+
+/// The handles as they are drawn: the hand's, else the project's.
+fn handles(e: nz.ui.Editor, id: str, t_us: i64) -> [f64; 4] {
+    let kept = nz.ui.keyframes.curve_of(keyframe_ease(e, id, t_us) ?? .Linear)
+    if e.screens.inspector_curve.moving is .Some(m) && m.t_us == t_us { nz.ui.keyframes.move_handle(kept, m.second, m.x, m.y) } else { kept }
+}
+
+fn put(mut e: nz.ui.Editor, id: str, t_us: i64, second: bool, x: f64, y: f64, held: bool) {
+    let (to_x, to_y) = (std.f64.min(1.0, std.f64.max(0.0, x)), std.f64.min(HIGH, std.f64.max(LOW, y)))
+    e.screens.inspector_curve.serial += 1
+    let serial = e.screens.inspector_curve.serial
+    e.screens.inspector_curve.moving = .Some(Moving { t_us, second, x: to_x, y: to_y, serial })
+    let then: Option<nz.ui.Msg> = .Some(me(.Moved { serial }))
+    e.edit_from(me(.Handle { clip_id: id.clone(), t_us, second, x: to_x, y: to_y }), nz.ui.Edit { coalesce: "$id:$t_us:handle:$second", then })
+    nz.ui.move_sweep.start(mut e, id, t_us, held)
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match move m {
+        .Ease { clip_id, t_us, ease } => { e.edit_from(me(.Ease { clip_id: clip_id.clone(), t_us, ease }), nz.ui.Edit {}); nz.ui.move_sweep.start(mut e, clip_id, t_us, false) }
+        .Everywhere { clip_id, t_us } => e.edit_from(me(.Everywhere { clip_id: move clip_id, t_us }), nz.ui.Edit {})
+        .Fold => {
+            let opens = !nz.ui.inspector.is_open(e, .Curve)
+            nz.ui.inspector.update(mut e, .Fold { part: .Curve })
+            if opens { e.cmds.show("curve-handle-0") }
+        }
+        .Take { clip_id, t_us, second } => {
+            if e.locked() { return }
+            if e.playing { e.ask(.Pause) }
+            let now = handles(e, clip_id, t_us)
+            let i: u64 = if second { 2 } else { 0 }
+            e.screens.inspector_curve.held = .Some((second, now[i], now[i + 1]))
+            e.cmds.focus(if second { "curve-handle-1" } else { "curve-handle-0" })
+        }
+        .Drag { clip_id, t_us, dx, dy } => {
+            let .Some((second, x, y)) = e.screens.inspector_curve.held else { return }
+            let way = y + dy
+            for stop in [0.0f64, 1.0] { if std.f64.abs(way - stop) < SNAP { way = stop } }
+            put(mut e, clip_id, t_us, second, x + dx, way, true)
+        }
+        .Let { .. } => { e.screens.inspector_curve.held = .None; nz.ui.move_sweep.release(mut e) }
+        .Step { clip_id, t_us, second, dx, dy } => {
+            let now = handles(e, clip_id, t_us)
+            let i: u64 = if second { 2 } else { 0 }
+            put(mut e, clip_id, t_us, second, now[i] + dx, now[i + 1] + dy, false)
+        }
+        .Number { clip_id, t_us, second, way, v } => {
+            e.edit_from(me(.Number { clip_id: clip_id.clone(), t_us, second, way, v }), nz.ui.Edit { coalesce: "$clip_id:$t_us:number:$second:$way" })
+            nz.ui.move_sweep.start(mut e, clip_id, t_us, false)
+        }
+        .Copy { ease } => {
+            e.screens.inspector_curve.copied = .Some(ease)
+            e.screens.inspector_curve.just_copied = true
+            e.screens.inspector_curve.copies += 1
+            e.cmds.after(1500, me(.Copied { serial: e.screens.inspector_curve.copies }))
+        }
+        .Copied { serial } => if serial == e.screens.inspector_curve.copies { e.screens.inspector_curve.just_copied = false }
+        .Paste { clip_id, t_us } => if e.screens.inspector_curve.copied is .Some(ease) { update(mut e, .Ease { clip_id: move clip_id, t_us, ease }) }
+        .Own { clip_id, t_us, what } => own(mut e, clip_id, t_us, what)
+        .Back { name, item, at } => {
+            let list = nz.ui.curves.read(e.stored)
+            if list.save(name, item, .Some(at)) is .Some(why) { e.error(why) } else { nz.ui.curves.write(mut e.stored, list) }
+        }
+        .Handle { .. } | .Moved { .. } => ()
+    }
+}
+
+fn own(mut e: nz.ui.Editor, clip_id: str, t_us: i64, what: nz.ui.own_tiles.Msg) {
+    let list = nz.ui.curves.read(e.stored)
+    let o = std.mem.replace(mut e.screens.inspector_curve.own, nz.ui.own_tiles.Own {})
+    let then = nz.ui.own_tiles.update(mut o, mut list, what, mut e.cmds)
+    match then {
+        .Nothing => ()
+        .Keep => nz.ui.curves.write(mut e.stored, list)
+        .Save { name } => {
+            let c = nz.ui.keyframes.ease_of(handles(e, clip_id, t_us))
+            let refused: Option<str> = if c is .Curve(h) { list.save(name, h) } else { .None }
+            if refused is .None { nz.ui.curves.write(mut e.stored, list) }
+            nz.ui.own_tiles.saved(mut o, name, refused, mut e.cmds)
+        }
+        .Pick { item } => update(mut e, .Ease { clip_id: clip_id.clone(), t_us, ease: .Curve(item) })
+        .Removed { name, item, at } => {
+            nz.ui.curves.write(mut e.stored, list)
+            e.cmds.toast("Deleted “$name”", nz.ui.kit.ToastSpec<nz.ui.Msg> { action: .Some(("Undo", me(.Back { name: name.clone(), item, at }))) })
+        }
+    }
+    e.screens.inspector_curve.own = move o
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move _answer: nz.app.api.Answer) {
+    if about is .Moved { serial } { if e.screens.inspector_curve.moving is .Some(m) && m.serial == serial { e.screens.inspector_curve.moving = .None } }
+}
+
+/// Each from the curve the move has when the edit goes out, so a change made just before stays.
+pub fn due(e: nz.ui.Editor, m: Msg, _epoch: Option<str>) -> nz.ui.Due {
+    let .Some(p) = e.project() else { return .Nothing }
+    let (id, t_us, next): (str, i64, Option<nz.model.Ease>) = match m {
+        .Ease { clip_id, t_us, ease } => (clip_id.clone(), t_us, .Some(ease))
+        .Everywhere { clip_id, t_us } => (clip_id.clone(), t_us, .None)
+        .Handle { clip_id, t_us, second, x, y } => {
+            let now = nz.ui.keyframes.curve_of(keyframe_ease(e, clip_id, t_us) ?? .Linear)
+            (clip_id.clone(), t_us, .Some(nz.ui.keyframes.ease_of(nz.ui.keyframes.move_handle(now, second, x, y))))
+        }
+        .Number { clip_id, t_us, second, way, v } => {
+            let now = nz.ui.keyframes.curve_of(keyframe_ease(e, clip_id, t_us) ?? .Linear)
+            let i: u64 = if second { 2 } else { 0 }
+            (clip_id.clone(), t_us, .Some(nz.ui.keyframes.ease_of(nz.ui.keyframes.move_handle(now, second, if way { now[i] } else { v }, if way { v } else { now[i + 1] }))))
+        }
+        _ => return .Nothing
+    }
+    let .Some(c) = p.clip(id) else { return .Nothing }
+    let keyframes: Option<Vec<nz.model.Keyframe>> = if next is .Some(ease) { nz.ui.keyframes.with_ease(c, t_us, ease) } else if keyframe_ease(e, id, t_us) is .Some(own) { nz.ui.keyframes.with_ease_everywhere(c, own) } else { .None }
+    if keyframes is .Some(all) { .Edit([.SetKeyframes { clip_id: id, keyframes: all.clone() }]) } else { .Nothing }
+}

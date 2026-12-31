@@ -1,0 +1,19 @@
+namespace nz.model.object
+
+/// The object cut out of a video or image clip; none for the other kinds of clips.
+pub fn cutout_of(clip: nz.model.Clip) -> Option<view nz.model.Cutout> from { clip } {
+    if clip.content is .Media(m) { return .Some(m.cutout) }
+    .None
+}
+
+/// The marks of a clip's object, none without one.
+pub fn marks_of(clip: nz.model.Clip) -> Vec<view nz.model.CutoutMark> from { clip } {
+    let out: Vec<view nz.model.CutoutMark> = []
+    if clip.content is .Media(m) && m.cutout is .Object { marks, .. } {
+        for i in 0..marks.len() {
+            let mark: view nz.model.CutoutMark = marks[i]
+            out.push(mark)
+        }
+    }
+    out
+}

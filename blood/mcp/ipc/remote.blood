@@ -1,0 +1,263 @@
+/// The agent's side: a connection to the app that has the project open.
+namespace nz.mcp.ipc
+
+/// The app's answer to a hello.
+priv struct Welcomed { socket: Socket, reader: nz.mcp.ipc.wire.Reader, hello: nz.serde.Value }
+
+/// What attaching to the app needs.
+pub bundle Attaching = { Finding, Talking }
+
+/// Tells the app that has `project` open that a server started with `nonce` reached it; false when none listens.
+pub fn verify(project: str, nonce: str) -> bool needs { Attaching } fails { nz.model.Error } { greet_only(socket_path(project)?, nonce)? }
+
+fn greet_only(path: str, nonce: str) -> bool needs { Attaching } fails { nz.model.Error } {
+    match move handshake(path, .Read, false, .Some(nonce.clone()))? {
+        .Some(welcomed) => {
+            release_welcomed(move welcomed)
+            true
+        }
+        .None => false
+    }
+}
+
+priv fn release_welcomed(move w: Welcomed) needs { std.sys.Net } {
+    let Welcomed { socket, reader, .. } = move w
+    Socket.release(move socket)
+    nz.mcp.ipc.wire.Reader.release(move reader)
+}
+
+/// The trusted endpoint's accepted hello, or none when no app listens there.
+priv fn handshake(path: str, access: Allowed, current: bool, move verify: Option<str>) -> Option<Welcomed>
+    needs { Attaching } fails { nz.model.Error } {
+    let .Some(directory) = nz.mcp.parent(path) else { fail nz.mcp.failed("IPC_UNTRUSTED: missing endpoint directory") }
+    if !nz.mcp.stands(directory) { return .None }
+    nz.mcp.ipc.security.directory(directory)?
+    if !nz.mcp.stands(path) { return .None }
+    nz.mcp.ipc.security.socket(path)?
+    let connected = try std.os.unix_connect(path)
+    let socket = match move connected {
+        .Ok(fd) => Socket.of(move fd)
+        .Err(e) => {
+            if e.code == std.os.ENOENT || e.code == std.os.ECONNREFUSED { return .None }
+            fail nz.mcp.io(std.sys.io_of(e.code, path)).context("IPC_UNTRUSTED: connecting to endpoint")
+        }
+    }
+    let reader = nz.mcp.ipc.wire.Reader.new(socket.share())
+    match try welcome(socket, mut reader, path, access, current, verify) {
+        .Ok(hello) => .Some(Welcomed { socket: move socket, reader: move reader, hello })
+        .Err(why) => {
+            Socket.release(move socket)
+            nz.mcp.ipc.wire.Reader.release(move reader)
+            fail why.clone()
+        }
+    }
+}
+
+priv fn welcome(socket: Socket, mut reader: nz.mcp.ipc.wire.Reader, path: str, access: Allowed, current: bool, move verify: Option<str>) -> nz.serde.Value
+    needs { Attaching } fails { nz.model.Error } {
+    nz.mcp.ipc.security.peer(socket)?
+    let hello = Hello {
+        nuzky: PROTOCOL,
+        token: nz.mcp.ipc.security.token(token_path(path))?,
+        client: "nuzky-mcp",
+        access,
+        current,
+        conversation: nz.sys.Vars.var(nz.mcp.bridge.CONVERSATION_VAR),
+        wait_s: nz.mcp.bridge.wait_s(),
+        verify,
+    }
+    let deadline = std.sys.Clock.now() + HELLO_WITHIN_NS
+    nz.mcp.ipc.wire.send(socket, std.json.encode(hello))?
+    let answer = reader.receive<nz.serde.Value>(MAX_HELLO_BYTES, .Some(deadline))?
+    if nz.mcp.json.yes(answer, "ok") { return answer }
+    let error = if answer.text("error") is .Some(said) { said.to_owned() } else { "PROTOCOL_MISMATCH: missing hello response" }
+    if error.starts_with("UNAUTHORIZED:") { fail nz.mcp.failed("UNAUTHORIZED: endpoint rejected the token") }
+    if error.starts_with("PROTOCOL_MISMATCH:") { fail nz.mcp.failed("PROTOCOL_MISMATCH: endpoint rejected the protocol") }
+    if error.starts_with("AGENT_ACCESS_OFF:") { fail nz.mcp.failed(ACCESS_OFF) }
+    fail nz.mcp.failed("IPC_UNTRUSTED: endpoint rejected connection")
+}
+
+/// The calls that wait for the app's answer; none is taken once it is over.
+priv struct Pending {
+    over: bool
+    waiting: Vec<(u64, std.sync.Sink<nz.mcp.ToolResult>)>
+}
+
+priv fn Pending.end(mut p: Pending) {
+    p.over = true
+    let waiting = std.mem.replace(mut p.waiting, none_waiting())
+    release_waiting(move waiting)
+}
+
+priv fn none_waiting() -> Vec<(u64, std.sync.Sink<nz.mcp.ToolResult>)> { std.Vec.new_linear<(u64, std.sync.Sink<nz.mcp.ToolResult>)>() }
+
+priv fn release_waiting(move waiting: Vec<(u64, std.sync.Sink<nz.mcp.ToolResult>)>) {
+    std.Vec.drain_with(move waiting, { move one =>
+        let (_, sink) = move one
+        std.sync.Sink.release(move sink)
+    })
+}
+
+/// Gives `id` its answer, when it still waits for one.
+priv fn Pending.answer(mut p: Pending, id: u64, move result: nz.mcp.ToolResult) {
+    for i in 0..p.waiting.len_linear() {
+        if p.waiting.view_linear()[i].0 != id { continue }
+        if move std.Vec.try_remove(mut p.waiting, i) is .Some(one) {
+            let (_, sink) = move one
+            let _ = sink.try_send(result)
+            std.sync.Sink.release(move sink)
+        }
+        return
+    }
+}
+
+/// What the thread that reads the app's answers leaves to do for the last handle.
+priv struct Ending { socket: Socket, thread: std.sys.Thread<()> }
+
+/// `share` gives another handle, as for a thread; each is released, and the last one hangs up.
+pub struct Remote {
+    /// Held while a call goes out, so two never mix.
+    priv out: std.sync.Shared<std.sync.Mutex<Socket>>
+    priv pending: std.sync.Shared<std.sync.Mutex<Pending>>
+    priv closed: std.sync.Shared<std.sync.Atomic<bool>>
+    priv hung_up: std.sync.Shared<std.sync.Atomic<bool>>
+    priv sequence: std.sync.Shared<std.sync.Atomic<u64>>
+    priv ending: std.sync.Shared<std.sync.Mutex<Ending>>
+}
+
+/// `current`: attached with `--current`, so the app's Agent access decides.
+pub fn Remote.connect(project: str, allow_write: bool, current: bool) -> Option<Remote> needs { Attaching, std.sys.Threads } fails { nz.model.Error } {
+    Remote.at(socket_path(project)?, allow_write, current)?
+}
+
+priv struct Listening {
+    reader: nz.mcp.ipc.wire.Reader
+    pending: std.sync.Shared<std.sync.Mutex<Pending>>
+    closed: std.sync.Shared<std.sync.Atomic<bool>>
+}
+
+fn Remote.at(path: str, allow_write: bool, current: bool) -> Option<Remote> needs { Attaching, std.sys.Threads } fails { nz.model.Error } {
+    let access: Allowed = if allow_write { .Write } else { .Read }
+    match move handshake(path, access, current, .None)? {
+        .Some(welcomed) => .Some(Remote.over(move welcomed)?)
+        .None => .None
+    }
+}
+
+priv fn Remote.over(move welcomed: Welcomed) -> Remote needs { Attaching, std.sys.Threads } fails { nz.model.Error } {
+    let Welcomed { socket, reader, hello } = move welcomed
+    if hello.text("session_epoch") is .None {
+        Socket.release(move socket)
+        nz.mcp.ipc.wire.Reader.release(move reader)
+        fail nz.mcp.failed("PROTOCOL_MISMATCH: missing session epoch")
+    }
+    let pending = std.sync.Shared.new_mutex(Pending { over: false, waiting: none_waiting() })
+    let closed = std.sync.Shared.new_atomic(false)
+    let listening = Listening { reader: move reader, pending: pending.share(), closed: closed.share() }
+    match move std.sys.Thread.spawn(move listening, .{ name: .Some("nuzky-ipc-results") }, { move l => listen(move l) }) {
+        .Ok(thread) => Remote {
+            out: std.sync.Shared.new_mutex(socket.share()),
+            pending: move pending,
+            closed: move closed,
+            hung_up: std.sync.Shared.new_atomic(false),
+            sequence: std.sync.Shared.new_atomic<u64>(0),
+            ending: std.sync.Shared.new_mutex(Ending { socket: move socket, thread: move thread }),
+        }
+        .Err(e) => {
+            let std.sys.Thread.SpawnError { arg, error } = move e
+            release_listening(move arg)
+            Socket.release(move socket)
+            std.sync.Shared.release_mutex_with(move pending, { move p => release_pending(move p) })
+            std.sync.Shared.release_atomic(move closed)
+            fail nz.mcp.io(error).context("IPC_UNAVAILABLE: starting response reader")
+        }
+    }
+}
+
+priv fn release_pending(move p: Pending) {
+    let Pending { waiting, .. } = move p
+    release_waiting(move waiting)
+}
+
+priv fn release_listening(move l: Listening) needs { std.sys.Net } {
+    let Listening { reader, pending, closed } = move l
+    nz.mcp.ipc.wire.Reader.release(move reader)
+    std.sync.Shared.release_mutex_with(move pending, { move p => release_pending(move p) })
+    std.sync.Shared.release_atomic(move closed)
+}
+
+/// Hands each answer to the call that waits for it, until either side hangs up.
+priv fn listen(move l: Listening) needs { Talking } {
+    while (try l.reader.receive<nz.serde.Value>(nz.mcp.limits.MAX_LINE_BYTES, .None)) is .Ok(answer) {
+        let id: Option<u64> = if answer.get("id") is .Some(id) { id.as_u64() } else { .None }
+        let .Some(id) = id else { break }
+        let result: Option<nz.mcp.ToolResult> = if answer.get("result") is .Some(held) { nz.mcp.ToolResult.from_json(held) } else { .None }
+        let .Some(result) = result else { break }
+        l.pending.with_mutex({ mut p => p.answer(id, result) })
+    }
+    l.closed.with({ closed => closed.store(true, .Release) })
+    l.pending.with_mutex({ mut p => p.end() })
+    l.reader.socket.hang_up()
+    release_listening(move l)
+}
+
+pub fn Remote.share(r: Remote) -> Remote {
+    Remote {
+        out: r.out.share(),
+        pending: r.pending.share(),
+        closed: r.closed.share(),
+        hung_up: r.hung_up.share(),
+        sequence: r.sequence.share(),
+        ending: r.ending.share(),
+    }
+}
+
+pub fn Remote.release(move r: Remote) needs { std.sys.Net, std.os.Libc } {
+    let Remote { out, pending, closed, hung_up, sequence, ending } = move r
+    std.sync.Shared.release_mutex_with(move ending, { move ending =>
+        let Ending { socket, thread } = move ending
+        socket.hang_up()
+        std.sys.Thread.join(move thread)
+        Socket.release(move socket)
+    })
+    std.sync.Shared.release_mutex_with(move out, { move socket => Socket.release(move socket) })
+    std.sync.Shared.release_mutex_with(move pending, { move p => release_pending(move p) })
+    std.sync.Shared.release_atomic(move closed)
+    std.sync.Shared.release_atomic(move hung_up)
+    std.sync.Shared.release_atomic(move sequence)
+}
+
+pub fn Remote.close(r: Remote) needs { std.os.Libc } {
+    r.hung_up.with({ flag => flag.store(true, .Release) })
+    r.ending.with_mutex({ mut ending => ending.socket.hang_up() })
+}
+
+/// The app closed the connection: it closed the project, quit, or turned Agent access off.
+pub fn Remote.closed(r: Remote) -> bool { up(r.closed) }
+
+/// This side closed the connection, as when its agent is done.
+pub fn Remote.hung_up(r: Remote) -> bool { up(r.hung_up) }
+
+pub fn Remote.call(r: Remote, tool: str, args: nz.serde.Value) -> nz.mcp.ToolResult needs { Talking } fails { nz.model.Error } {
+    if r.closed() { fail nz.mcp.failed(APP_CLOSED) }
+    let id = r.sequence.with({ next => next.fetch_add(1, .Relaxed) })
+    let line = nz.mcp.ipc.wire.encode(Request.line(id, tool, args)) catch { why => fail (move why).context("REQUEST_TOO_LARGE: cannot encode IPC request within transport limit") }
+    let answer = std.sync.Channel.new<nz.mcp.ToolResult>(1)
+    defer std.sync.Channel.release(move answer)
+    let taken = r.pending.with_mutex({ mut p =>
+        if !p.over { p.waiting.push_linear((id, answer.sink())) }
+        !p.over
+    })
+    if !taken { fail nz.mcp.failed(APP_CLOSED) }
+    let sent = r.out.with_mutex({ mut socket =>
+        let sent = (try socket.write(line, nz.mcp.ipc.wire.TAKES_WHENEVER_NS)).is_ok()
+        if !sent { socket.hang_up() }
+        sent
+    })
+    if !sent {
+        r.closed.with({ flag => flag.store(true, .Release) })
+        r.pending.with_mutex({ mut p => p.end() })
+        fail nz.mcp.failed(APP_CLOSED)
+    }
+    answer.recv() catch { std.sync.ChannelClosed { .. } => fail nz.mcp.failed("receiving on a closed channel").context(APP_CLOSED) }
+}

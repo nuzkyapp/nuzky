@@ -1,0 +1,76 @@
+/// Punch-ins on emphasis, shared by agents and the Transcript panel: which sentences to zoom, and where on the timeline a zoom
+/// of words starts and ends.
+namespace nz.mcp.zooms
+
+/// How far a punch-in reaches into the silence before its first word and after its last.
+pub const EDGE_US: i64 = 150_000
+
+/// A punch-in on INCLUSIVE timeline word numbers, as get_transcript numbers them.
+@derive(nz.serde.Serde, Copy, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct WordZoom {
+    pub from: u64
+    pub to: u64
+    /// Multiplies the picture's scale, 1.15 to 1.3 for a subtle punch-in.
+    pub scale: f64
+}
+
+/// Sentences of the timeline to punch in on, from the stored words and the sound of the files, as often and as far as a style or
+/// template punches in when `punch` says.
+pub fn suggest(project: nz.model.Project, derived: nz.mcp.transcript.Derived, cache: str, punch: Option<nz.analysis.Punch>) -> Vec<nz.analysis.Zoom>
+    needs { nz.engine.audio.Caching } fails { nz.model.Error } {
+    transcribed(derived)?
+    nz.analysis.emphasis_paced(project, derived.words, derived.sources, cache, punch) catch { why => fail why.to_model() }
+}
+
+/// Fails while a heard file has no words.
+fn transcribed(derived: nz.mcp.transcript.Derived) fails { nz.model.Error } {
+    if !derived.untranscribed.is_empty() {
+        fail nz.mcp.failed("TRANSCRIPT_MISSING: transcribe every heard asset first, untranscribed: ${std.text.join(derived.untranscribed, ", ")}")
+    }
+}
+
+/// Timeline ranges of word zooms. Each starts midway into the silence before its first word and ends midway into the silence
+/// after its last, at most `EDGE_US` from the word, so the picture changes between words. Where no word lies between that edge
+/// and the cut of its main-track clip, the zoom reaches the cut: a piece of a take with only silence in it would count as a clip
+/// without speech, whose pause the transcript can no longer remove. The engine then moves an edge to a nearby cut rather than
+/// leave a sliver.
+pub fn ranges(project: nz.model.Project, words: [nz.model.speech.TimelineWord], zooms: Vec<WordZoom>) -> Vec<nz.model.edit.ZoomRange> fails { nz.model.Error } {
+    if zooms.is_empty() { fail nz.mcp.failed("INVALID_ARGUMENTS: give at least one zoom") }
+    let sorted = zooms.clone()
+    sorted.sort_by_key({ z => z.from })
+    for z in sorted {
+        if z.from > z.to || z.to >= words.len {
+            fail nz.mcp.failed("INVALID_WORD_RANGE: inclusive word indices [${z.from}, ${z.to}] out of bounds for ${words.len} words")
+        }
+    }
+    for i in 1..sorted.len() { if sorted[i - 1].to >= sorted[i].from { fail nz.mcp.failed("INVALID_WORD_RANGE: zooms overlap") } }
+    let end = project.duration_us()
+    let out: Vec<nz.model.edit.ZoomRange> = []
+    for z in sorted {
+        let (first, last) = (words[z.from].start_us, words[z.to].end_us)
+        let before: i64 = if z.from > 0 { words[z.from - 1].end_us } else { 0 }
+        let after = if z.to + 1 < words.len { words[z.to + 1].start_us } else { end }
+        let start_us = std.num.max(first - std.num.min(std.num.max(first - before, 0) / 2, EDGE_US), 0)
+        let end_us = last + std.num.min(std.num.max(after - last, 0) / 2, EDGE_US)
+        if clip_at(project, start_us) is .Some(clip) && is_silent(words, clip.0, start_us) { start_us = clip.0 }
+        if clip_at(project, end_us) is .Some(clip) && is_silent(words, end_us, clip.1) { end_us = clip.1 }
+        out.push(nz.model.edit.ZoomRange { start_us, end_us, scale: z.scale })
+    }
+    out
+}
+
+/// Where the main-track clip that plays through `t` starts and ends.
+priv fn clip_at(project: nz.model.Project, t: i64) -> Option<(i64, i64)> {
+    for track in project.tracks {
+        if track.id != nz.model.edit.MAIN_TRACK { continue }
+        for clip in track.clips { if clip.start_us < t && t < clip.end_us() { return .Some((clip.start_us, clip.end_us())) } }
+        break
+    }
+    .None
+}
+
+priv fn is_silent(words: [nz.model.speech.TimelineWord], from: i64, to: i64) -> bool {
+    for w in words { if w.end_us > from && w.start_us < to { return false } }
+    true
+}

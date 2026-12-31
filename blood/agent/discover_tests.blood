@@ -1,0 +1,23 @@
+namespace nz.agent
+
+test "a helper in a group of its own is found through what started it" {
+    provide { Around, Kept.Over(memory()) } {
+        // As OpenCode 2 starts its server and that the bridge: `set -m` gives each background job its own group, in dash
+        // (Ubuntu's sh) only with a terminal.
+        let agent = user_command("bash")
+        agent.add(["-c", "set -m; bash -c 'set -m; sleep 30 & echo $$!; wait' & echo $$!; wait"])
+        let p = Piped.start(agent, false)?
+        let (out, err, started) = (Lines.new(), Lines.new(), Vec.new<u32>())
+        let until = std.sys.Clock.now() + 10_000 * MS
+        while started.len() < 2 && std.sys.Clock.now() < until {
+            p.read(mut out.bytes, mut err.bytes, 50)
+            for line in out.take(false) { started.push(whole_number(line) ?? 0) }
+        }
+        let groups = process_groups(p.pid)
+        for group in groups { signal(group, true) }
+        p.kill()
+        started.sort()
+        groups.sort()
+        assert groups == started && groups.len() == 2
+    }
+}

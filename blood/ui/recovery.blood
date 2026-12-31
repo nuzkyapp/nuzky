@@ -1,0 +1,55 @@
+/// "An AI edit didn't finish": asked before anything else when the open project holds the changes of an AI run that never
+/// ended.
+namespace nz.ui.recovery
+
+pub const PLACE: nz.ui.Place = .Dialog
+
+pub struct State { busy: bool = false, error: Option<str> = .None }
+
+pub enum Msg { Resolve { restore: bool } }
+
+priv fn me(move m: Msg) -> nz.ui.Msg { .To(.Recovery(m)) }
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.snap is .Some(s) && s.recovery }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let s: view State = e.screens.recovery
+    let wait: Option<str> = if s.busy { .Some("Saving your choice") } else { .None }
+    u.dialog("recovery", "An AI edit didn't finish", .None, nz.ui.kit.DialogSpec { focus: "keep" }) { mut u =>
+        u.label("An AI edit didn't finish", size: 17.0, weight: .Semibold, heading: true)
+        u.col("words", w: .Fill, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u => u.label("Keep the changes it made, or go back to the version before it started?", ink: nz.ui.kit.MUTED, fit: .Wrap) }
+        if s.error is .Some(why) {
+            u.row("error", w: .Fill, gap: 8.0, pad: nz.ui.kit.Edges { top: 12.0 }) { mut u =>
+                u.icon(nz.ui.icons.ALERT_CIRCLE, size: 16.0, ink: nz.ui.kit.DANGER)
+                u.label(why, ink: nz.ui.kit.DANGER, fit: .Wrap)
+            }
+        }
+        u.footer { mut u =>
+            u.button("restore", "Restore previous version", me(.Resolve { restore: true }), pill: true, off: wait.clone())
+            u.button("keep", "Keep changes", me(.Resolve { restore: false }), look: .Primary, pill: true, off: wait)
+        }
+    }
+}
+
+pub fn update(mut e: nz.ui.Editor, move m: Msg) {
+    match m {
+        .Resolve { restore } => {
+            e.screens.recovery = State { busy: true }
+            e.ask_for(.ResolveRecovery { action: if restore { "restore" } else { "keep" }, expected_epoch: e.epoch() }, me(.Resolve { restore }))
+        }
+    }
+}
+
+pub fn answered(mut e: nz.ui.Editor, move about: Msg, move answer: nz.app.api.Answer) {
+    let .Resolve { restore } = about
+    e.screens.recovery = State {}
+    match move answer {
+        .ResolveRecovery(snap) => {
+            e.set_snap(move snap, .Kept)
+            e.saving = .Saved
+            if restore { e.toast_undo("Previous version restored", .Success, e.step()) }
+        }
+        .Failed { message } => e.screens.recovery.error = .Some(nz.ui.plain.text(message))
+        _ => ()
+    }
+}

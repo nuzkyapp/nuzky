@@ -1,0 +1,382 @@
+/// What Nuzky allows a shader somebody else wrote: an effect of a plugin, or a material of a 3D object. Each is one
+/// function inside a shader of Nuzky's own, may call only what Nuzky lets it and costs a bounded amount per pixel.
+/// These are the checks of `crates/engine/src/plugin_effects.rs`, with the same messages.
+namespace nz.foreign.shaders
+
+pub const MAX_SOURCE_BYTES: u64 = 16384
+/// What one pixel may cost: expressions over everything the function calls, and reads of the picture.
+pub const MAX_EXPRESSIONS: u64 = 4096
+pub const MAX_SOURCE_READS: u64 = 16
+priv const MAX_VARIABLE_BYTES: u64 = 1024
+
+/// What an effect draws over, which decides the function it writes and what that may read.
+@derive(Copy, Eq, Show) pub enum EffectKind {
+    /// A clip's picture.
+    Effect,
+    /// A clip's colours: it gets its own pixel and reads no other.
+    Color,
+    /// The frame between two clips, from the picture of the first and of the second.
+    Transition,
+}
+
+/// The name of the function an effect of this kind writes.
+pub fn EffectKind.function(kind: EffectKind) -> str { if kind == .Transition { "transition" } else { "effect" } }
+
+/// Nuzky's functions that read a picture, each of which counts as a read.
+pub fn EffectKind.sources(kind: EffectKind) -> Vec<str> {
+    match kind {
+        .Effect => ["nuzky_source"],
+        .Color => [],
+        .Transition => ["nuzky_from", "nuzky_to"],
+    }
+}
+
+priv fn EffectKind.may_call(kind: EffectKind, name: str) -> bool {
+    match name {
+        "nuzky_hash" | "nuzky_random" | "nuzky_noise" | "nuzky_duration" => true,
+        "nuzky_frame" => kind != .Transition,
+        _ => kind.sources().contains(name),
+    }
+}
+
+priv fn EffectKind.worded(kind: EffectKind, why: str) -> str {
+    let words: Vec<(str, str)> = match kind {
+        .Effect => [],
+        .Color => [
+            ("an effect", "a colour effect"),
+            ("read the picture with nuzky_source(uv)", "its colour is p.color"),
+            ("only nuzky_source, nuzky_hash", "only nuzky_hash"),
+        ],
+        .Transition => [
+            ("fn effect(", "fn transition("),
+            ("an effect", "a transition"),
+            ("effect must", "transition must"),
+            ("effect reads the picture", "transition reads the pictures"),
+            ("effect takes", "transition takes"),
+            ("the picture with nuzky_source(uv)", "the pictures with nuzky_from(uv) and nuzky_to(uv)"),
+            ("through nuzky_source", "through nuzky_from and nuzky_to"),
+            ("only nuzky_source,", "only nuzky_from, nuzky_to,"),
+        ],
+    }
+    let said = why.clone()
+    for word in words { said = said.replace(word.0, word.1) }
+    said
+}
+
+/// The shader of Nuzky's own that somebody's function goes into.
+pub struct Host {
+    text: str
+    wanted: str
+    hook: str
+    names: Set<str>
+    entry_points: Vec<str>
+}
+
+/// `text` follows the function in the finished shader, and `plain` is such a function that does nothing, starting with
+/// `fn `. Whatever else a shader with this host declares is somebody else's.
+pub fn Host.new(text: str, plain: str) -> Host needs { nz.foreign.Native } fails { nz.foreign.Error } {
+    let module = nz.foreign.wgsl.read("$plain\n$text", .None) catch {
+        nz.foreign.wgsl.Refused { messages, .. } => fail nz.foreign.Error { message: messages[0].clone() }
+        _ => ?
+    }
+    let wanted = (plain.split("{"))[0].trim()
+    let hook = ((plain.split("("))[0]).replace("fn ", "").trim()
+    let names = Set.new<str>()
+    for item in declared(module) {
+        if item.name != hook { let _ = names.insert(item.name.clone()) }
+    }
+    let entry_points = module.entry_points.clone()
+    entry_points.sort()
+    Host { text: text.clone(), wanted, hook, names: move names, entry_points: move entry_points }
+}
+
+/// Checks an effect's WGSL as `save_plugin` and the renderer do; `host` is the wrapper of its kind. The message starts
+/// with `line:column: ` when it points into the file.
+pub fn check(kind: EffectKind, source: str, host: Host) -> () needs { nz.foreign.Native } fails { nz.foreign.Error } {
+    checked(kind, source, host) catch { nz.foreign.Error { message } => fail nz.foreign.Error { message: kind.worded(message) } }
+}
+
+/// Checks code an agent wrote into a shader of Nuzky's own, in place of a function that does nothing: the same rules as
+/// for an effect, so it reads no texture or buffer, has no loops and costs a bounded amount per pixel. Of the host's
+/// functions it may call `callable`. The message starts with `line:column: ` when it points into the code.
+pub fn check_hook(source: str, host: Host, callable: Vec<str>) -> () needs { nz.foreign.Native } fails { nz.foreign.Error } {
+    let missing = " (write ${host.wanted} and the functions it calls)"
+    let module = parsed(source, host, .All, missing)?
+    if module.entry_points.len() != host.entry_points.len() || !module.overrides.is_empty() {
+        refuse("no entry points or override constants of its own")?
+    }
+    own_names(source, host, module)?
+    for global in module.globals {
+        if known(host, global.name) { continue }
+        if global.space != "Private" || is_big(module, global.ty) {
+            refuse("${at(source, global.span)}only small var<private> globals; no buffers or textures")?
+        }
+    }
+    let costs: Vec<u64> = []
+    let whole: Option<u64> = .None
+    for function in module.functions {
+        if !known(host, function.name) {
+            for local in function.locals {
+                if is_big(module, local) { refuse("${at(source, function.span)}a variable takes at most $MAX_VARIABLE_BYTES bytes")? }
+            }
+            for e in function.expressions {
+                if forbidden_expression(module, e) is .Some(what) { refuse("${at(source, e.span)}it cannot use $what")? }
+            }
+            for s in function.statements {
+                let calls = callee(module, s)
+                let may = calls is .Some(name) && (!host.names.contains(name) || callable.contains(name))
+                if forbidden_statement(s, may, std.text.join(callable, ", ")) is .Some(what) { refuse("${at(source, s.span)}it cannot use $what")? }
+            }
+        }
+        let total = function.expressions.len()
+        for s in function.statements {
+            if s.calls is .Some(k) { total = total.saturating_add(costs[k]) }
+        }
+        costs.push(total)
+        if function.name is .Some(name) && name == host.hook { whole = .Some(total) }
+    }
+    match whole {
+        .None => refuse("needs ${host.wanted}")?,
+        .Some(total) => if total > MAX_EXPRESSIONS { refuse("$total operations per pixel with what it calls; at most $MAX_EXPRESSIONS")? },
+    }
+    if module.invalid is .Some(why) { located(source, why.spans, chain(why.messages), missing)? }
+    for function in module.functions {
+        if !known(host, function.name) { bounded(source, function)? }
+    }
+}
+
+priv struct Item { name: str, span: Option<nz.foreign.wgsl.Span> }
+
+priv fn declared(m: nz.foreign.wgsl.Module) -> Vec<Item> {
+    let out: Vec<Item> = []
+    for f in m.functions { if f.name is .Some(name) { out.push(Item { name: name.clone(), span: f.span }) } }
+    for c in m.constants { if c.name is .Some(name) { out.push(Item { name: name.clone(), span: c.span }) } }
+    for g in m.globals { if g.name is .Some(name) { out.push(Item { name: name.clone(), span: g.span }) } }
+    for t in m.types { if t.name is .Some(name) { out.push(Item { name: name.clone(), span: t.span }) } }
+    out
+}
+
+priv fn refuse(message: str) -> () fails { nz.foreign.Error } { fail nz.foreign.Error { message: message.clone() } }
+
+priv fn known(host: Host, name: Option<str>) -> bool { name is .Some(n) && host.names.contains(n) }
+
+priv fn is_big(m: nz.foreign.wgsl.Module, ty: u64) -> bool { too_big(m.types[ty].size) }
+
+priv fn too_big(size: Option<u64>) -> bool {
+    match size {
+        .Some(bytes) => bytes > MAX_VARIABLE_BYTES,
+        .None => true,
+    }
+}
+
+priv fn line_and_column(source: str, at: u64) -> str {
+    let line: u64 = 1
+    let start: u64 = 0
+    for i in 0..at {
+        if source.byte(i) == '\n' {
+            line += 1
+            start = i + 1
+        }
+    }
+    "$line:${at - start + 1}: "
+}
+
+priv fn at(source: str, span: Option<nz.foreign.wgsl.Span>) -> str {
+    if span is .Some(s) && s.start < source.len() { line_and_column(source, s.start) } else { "" }
+}
+
+priv fn located(source: str, spans: Vec<Option<nz.foreign.wgsl.Span>>, message: str, missing: str) -> () fails { nz.foreign.Error } {
+    for span in spans {
+        let place = at(source, span)
+        if !place.is_empty() { refuse("$place$message")? }
+    }
+    refuse("$message$missing")?
+}
+
+priv fn chain(messages: Vec<str>) -> str {
+    let text = messages[0].clone()
+    for more in messages {
+        if !text.contains(more) { text = "$text: $more" }
+    }
+    text
+}
+
+priv fn parsed(source: str, host: Host, capabilities: nz.foreign.wgsl.Capabilities, missing: str) -> nz.foreign.wgsl.Module needs { nz.foreign.Native } fails { nz.foreign.Error } {
+    if source.len() > MAX_SOURCE_BYTES { refuse("larger than ${MAX_SOURCE_BYTES / 1024} KB")? }
+    reserved_names(source)?
+    nz.foreign.wgsl.read("$source\n${host.text}", capabilities) catch {
+        nz.foreign.wgsl.Refused { messages, spans } => {
+            located(source, spans, messages[0], missing)?
+            fail nz.foreign.Error { message: messages[0].clone() }
+        }
+        _ => ?
+    }
+}
+
+priv fn own_names(source: str, host: Host, m: nz.foreign.wgsl.Module) -> () fails { nz.foreign.Error } {
+    for item in declared(m) {
+        if item.name.starts_with("nuzky_") && !host.names.contains(item.name) {
+            refuse("${at(source, item.span)}names starting with nuzky_ are Nuzky's; rename ${item.name}")?
+        }
+    }
+}
+
+priv fn checked(kind: EffectKind, source: str, host: Host) -> () needs { nz.foreign.Native } fails { nz.foreign.Error } {
+    let missing = " (an effect is fn effect(p: Pixel) -> vec4<f32> and the functions it calls; Pixel and names starting with nuzky_ are Nuzky's)"
+    let module = parsed(source, host, .None, missing)?
+    rules(kind, source, host, module)?
+    if module.invalid is .Some(why) { located(source, why.spans, chain(why.messages), missing)? }
+    for function in module.functions {
+        if known(host, function.name) { continue }
+        for ty in function.arguments {
+            if is_big(module, ty) { refuse("${at(source, function.span)}a value takes at most $MAX_VARIABLE_BYTES bytes")? }
+        }
+        if function.result is .Some(ty) && is_big(module, ty) { refuse("${at(source, function.span)}a value takes at most $MAX_VARIABLE_BYTES bytes")? }
+        bounded(source, function)?
+    }
+}
+
+priv fn bounded(source: str, function: nz.foreign.wgsl.Function) -> () fails { nz.foreign.Error } {
+    for e in function.expressions {
+        if too_big(e.size) { refuse("${at(source, e.span)}a value takes at most $MAX_VARIABLE_BYTES bytes")? }
+    }
+}
+
+priv fn rules(kind: EffectKind, source: str, host: Host, module: nz.foreign.wgsl.Module) -> () fails { nz.foreign.Error } {
+    let entry_points = module.entry_points.clone()
+    entry_points.sort()
+    if entry_points != host.entry_points { refuse("an effect has no entry points of its own: write fn effect(p: Pixel) -> vec4<f32>")? }
+    if !module.overrides.is_empty() { refuse("${at(source, module.overrides[0].span)}override constants are not allowed")? }
+    own_names(source, host, module)?
+    for global in module.globals {
+        if known(host, global.name) { continue }
+        let place = at(source, global.span)
+        if global.space != "Private" { refuse("${place}an effect reads no buffers or textures; only var<private> globals")? }
+        if is_big(module, global.ty) { refuse("${place}a variable takes at most $MAX_VARIABLE_BYTES bytes")? }
+    }
+    let costs: Vec<(u64, u64)> = []
+    let effect: Option<u64> = .None
+    for i in 0..module.functions.len() {
+        let function = module.functions[i]
+        let name = function.name ?? ""
+        if !host.names.contains(name) {
+            for local in function.locals {
+                if is_big(module, local) { refuse("${at(source, function.span)}a variable takes at most $MAX_VARIABLE_BYTES bytes")? }
+            }
+            for e in function.expressions {
+                if forbidden_expression(module, e) is .Some(what) { refuse("${at(source, e.span)}an effect cannot use $what")? }
+            }
+            for s in function.statements {
+                let calls = callee(module, s)
+                let may = calls is .Some(called) && (!host.names.contains(called) || kind.may_call(called))
+                if forbidden_statement(s, may, "nuzky_source, nuzky_hash, nuzky_random and nuzky_noise") is .Some(what) {
+                    refuse("${at(source, s.span)}an effect cannot use $what")?
+                }
+            }
+            if name == kind.function() { effect = .Some(i) }
+        }
+        let expressions = function.expressions.len()
+        let reads: u64 = if kind.sources().contains(name) { 1 } else { 0 }
+        for s in function.statements {
+            if s.calls is .Some(k) {
+                expressions = expressions.saturating_add(costs[k].0)
+                reads = reads.saturating_add(costs[k].1)
+            }
+        }
+        costs.push((expressions, reads))
+    }
+    let .Some(i) = effect else { fail nz.foreign.Error { message: "needs fn effect(p: Pixel) -> vec4<f32>" } }
+    let function = module.functions[i]
+    let place = at(source, function.span)
+    if function.arguments.len() != 1 || module.types[function.arguments[0]].name != .Some("Pixel") || !is_colour(module, function.result) {
+        refuse("${place}effect must be fn effect(p: Pixel) -> vec4<f32>")?
+    }
+    let (expressions, reads) = costs[i]
+    if reads > MAX_SOURCE_READS { refuse("${place}effect reads the picture $reads times per pixel through nuzky_source; at most $MAX_SOURCE_READS")? }
+    if expressions > MAX_EXPRESSIONS { refuse("${place}effect takes $expressions operations per pixel with what it calls; at most $MAX_EXPRESSIONS")? }
+}
+
+priv fn is_colour(m: nz.foreign.wgsl.Module, ty: Option<u64>) -> bool {
+    ty is .Some(t) && m.types[t].vector is .Some(v) && v.size == 4 && v.scalar == "Float" && v.width == 4
+}
+
+priv fn forbidden_expression(m: nz.foreign.wgsl.Module, e: nz.foreign.wgsl.Expression) -> Option<str> {
+    match e.kind {
+        "ImageSample" | "ImageLoad" | "ImageQuery" => .Some("textures; read the picture with nuzky_source(uv)"),
+        "Derivative" => .Some("derivatives, which differ between GPUs"),
+        "GlobalVariable" => if e.global is .Some(g) && m.globals[g].space == "Private" {
+            .None
+        } else {
+            .Some("Nuzky's texture or settings; read the picture with nuzky_source(uv)")
+        },
+        "Literal" | "Constant" | "ZeroValue" | "Compose" | "Access" | "AccessIndex" | "Splat" | "Swizzle" | "FunctionArgument"
+            | "LocalVariable" | "Load" | "Unary" | "Binary" | "Select" | "Relational" | "Math" | "As" | "CallResult" => .None,
+        _ => .Some("this operation"),
+    }
+}
+
+priv fn callee(m: nz.foreign.wgsl.Module, s: nz.foreign.wgsl.Statement) -> Option<str> {
+    if s.calls is .Some(k) { .Some((m.functions[k].name ?? "").clone()) } else { .None }
+}
+
+priv fn forbidden_statement(s: nz.foreign.wgsl.Statement, may: bool, callable: str) -> Option<str> {
+    match s.kind {
+        "Call" => if may { .None } else { .Some("Nuzky's own parts; of its functions call only $callable") },
+        "Loop" | "Continue" => .Some("loops; write each step out, or call a function for it"),
+        "Kill" => .Some("discard; return a transparent colour instead"),
+        "Block" | "If" | "Switch" | "Emit" | "Break" | "Return" | "Store" => .None,
+        _ => .Some("barriers, atomics or writes to textures"),
+    }
+}
+
+priv fn is_word(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == 12 }
+
+priv fn reserved_names(source: str) -> () fails { nz.foreign.Error } {
+    let code = std.bytes.of_str(source)
+    let n = code.len()
+    let i: u64 = 0
+    let depth: u64 = 0
+    while i < n {
+        let next = if i + 1 < n { code[i + 1] } else { 0 }
+        if depth == 0 && code[i] == '/' && next == '/' {
+            while i < n && code[i] != '\n' {
+                code[i] = ' '
+                i += 1
+            }
+        } else if (code[i] == '/' && next == '*') || (depth > 0 && code[i] == '*' && next == '/') {
+            if code[i] == '/' { depth += 1 } else { depth -= 1 }
+            code[i] = ' '
+            code[i + 1] = ' '
+            i += 2
+        } else {
+            if depth > 0 && code[i] != '\n' { code[i] = ' ' }
+            i += 1
+        }
+    }
+    let tokens: Vec<(u64, str)> = []
+    i = 0
+    while i < n {
+        let start = i
+        if is_word(code[i]) {
+            while i < n && is_word(code[i]) { i += 1 }
+            tokens.push((start, std.text.from_utf8_lossy(code[start..i])))
+        } else {
+            if !is_space(code[i]) { tokens.push((i, std.text.from_utf8_lossy(code[i..i + 1]))) }
+            i += 1
+        }
+    }
+    for k in 0..tokens.len() {
+        let declares = match tokens[k].1 { "const" | "override" | "alias" | "let" | "var" => true, _ => false }
+        if !declares { continue }
+        let next = k + 1
+        if tokens[k].1 == "var" && next < tokens.len() && tokens[next].1 == "<" {
+            while next < tokens.len() && tokens[next].1 != ">" { next += 1 }
+            next += 1
+        }
+        if next < tokens.len() && tokens[next].1.starts_with("nuzky_") {
+            refuse("${line_and_column(source, tokens[next].0)}names starting with nuzky_ are Nuzky's; rename ${tokens[next].1}")?
+        }
+    }
+}

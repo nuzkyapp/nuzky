@@ -1,0 +1,275 @@
+/// ZONOS3 Mini by Zyphra on the processor, from its own GGUF files: a language model says a text as sound codes in a voice
+/// given as 192 numbers (`backbone`), and a decoder makes the sound of them (`sound`). Both give what the reference program
+/// gives; what of it Nuzky does not use, such as cloning a voice from a recording, is not here.
+namespace nz.vision.speak.zonos
+
+const RATE: u64 = 44_100
+
+/// How the model's authors have it choose among the likely codes.
+priv const TEMPERATURE: f32 = 0.75
+priv const MOST: u64 = 80
+priv const MASS: f32 = 0.69
+/// Codes said lately are less likely again, in the first streams, which hold the words.
+priv const REPEATED: f32 = 2.4
+priv const LATELY: u64 = 96
+priv const WATCHED: u64 = 6
+
+/// Silence the speech starts after, as the model knows it.
+priv const SILENCE: [u64; 10] = [1918, 746, 3544, 234, 1267, 2914, 3944, 2849, 326, 1337]
+priv const QUIET: u64 = 3
+/// Rows before the text: the voice and three conditions.
+priv const HEAD: u64 = 4
+
+linear struct Zonos { priv model: nz.vision.speak.zonos.backbone.Backbone, priv tokens: nz.vision.speak.zonos.tokens.Tokens }
+
+/// What the model said of a text.
+struct Take {
+    /// Codes of every 1/15 s, the first `QUIET` of them silence.
+    frames: Vec<[u64; 10]>
+    /// How much every frame after that looks at each of the `tokens`, and last at the end of the text.
+    reading: nz.vision.speak.follow.Reading
+    /// Where each token lies in the text.
+    tokens: Vec<nz.vision.speak.letters.Range>
+    /// It ended by itself.
+    ended: bool
+}
+
+fn Zonos.load(path: str) -> Zonos needs { nz.vision.Host } fails { nz.engine.Error } {
+    let file = nz.vision.speak.zonos.weights.Gguf.open(path, "zonos3")?
+    let tokens = match try tokens_of(file) {
+        .Ok(tokens) => tokens
+        .Err(e) => {
+            nz.vision.speak.zonos.weights.Gguf.close(move file)
+            fail e
+        }
+    }
+    Zonos { model: nz.vision.speak.zonos.backbone.Backbone.load(move file)?, tokens }
+}
+
+priv fn tokens_of(file: nz.vision.speak.zonos.weights.Gguf) -> nz.vision.speak.zonos.tokens.Tokens fails { nz.engine.Error } {
+    nz.vision.speak.zonos.tokens.Tokens.read(file.text("zonos3.tokenizer.json")?)?
+}
+
+fn Zonos.close(move z: Zonos) {
+    let Zonos { model, .. } = move z
+    nz.vision.speak.zonos.backbone.Backbone.close(move model)
+}
+
+/// Says `text`, whose words are parted by single spaces. The same `seed` says it the same way.
+fn Zonos.say(z: Zonos, text: str, voice: [f32], seed: u64, cancel: std.sync.Atomic<bool>, progress: (f32) -> ()) -> Take needs { nz.vision.Host } fails { nz.engine.Error } {
+    let tokens = z.tokens.of(text)
+    let state = z.model.start()
+    let none: Vec<f32> = []
+    let _ = z.model.step(mut state, .Voice(voice.to_vec()), 0, mut none.view_of_mut())
+    for condition in 0..HEAD - 1 { let _ = z.model.step(mut state, .Condition(condition), 0, mut none.view_of_mut()) }
+    let numbers: Vec<u64> = [nz.vision.speak.zonos.tokens.BEFORE]
+    for token in tokens { numbers.push(token.number) }
+    numbers.push(nz.vision.speak.zonos.tokens.AFTER)
+    for number in numbers {
+        nz.vision.net.check_cancel(cancel)?
+        let _ = z.model.step(mut state, .Text(number), 0, mut none.view_of_mut())
+    }
+    // The tokens with the marks around them, which the model looks at before it starts and after it is done.
+    let seen = tokens.len() + 2
+    let looks: Vec<Vec<f32>> = []
+    let rows: Vec<[u64; 10]> = []
+    let x: Vec<f32> = []
+    // Stream `s` says the code of a frame `s` rows later than the first does.
+    for i in 0..QUIET {
+        let row: [u64; 10] = SILENCE
+        for s in i + 1..nz.vision.speak.zonos.backbone.STREAMS { row[s] = nz.vision.speak.zonos.backbone.NO_CODE }
+        rows.push(row)
+        if i + 1 < QUIET {
+            x = z.model.step(mut state, .Sound(row), 0, mut none.view_of_mut())
+        } else {
+            let look = std.Vec.filled<f32>(seen, 0.0)
+            x = z.model.step(mut state, .Sound(row), HEAD, mut look.view_of_mut())
+            looks.push(look)
+        }
+    }
+    // Speech takes two to three frames a token; far more means the model lost its way.
+    let longest = 60 + tokens.len() * 7
+    let chance = nz.vision.speak.chance.Chance { state: seed }
+    let end: Option<u64> = .None
+    while rows.len() < longest && (if end is .Some(end) { rows.len() < end + nz.vision.speak.zonos.backbone.STREAMS } else { true }) {
+        nz.vision.net.check_cancel(cancel)?
+        let scores = z.model.next(move x)
+        let at = rows.len()
+        let row: [u64; 10] = SILENCE
+        for s in 0..nz.vision.speak.zonos.backbone.STREAMS {
+            let from_ = s * nz.vision.speak.zonos.backbone.VOCABULARY
+            row[s] = if s > at { nz.vision.speak.zonos.backbone.NO_CODE } else { choose(scores.slice(from_, from_ + nz.vision.speak.zonos.backbone.VOCABULARY), rows, s, mut chance) }
+        }
+        if end.is_none() { for s in 0..row.len() { if row[s] == nz.vision.speak.zonos.backbone.END { end = .Some(if at > s { at - s } else { 0 }) } } }
+        rows.push(row)
+        let look = std.Vec.filled<f32>(seen, 0.0)
+        x = z.model.step(mut state, .Sound(row), HEAD, mut look.view_of_mut())
+        looks.push(look)
+        progress(std.f32.min(at.to_f32() / (tokens.len().to_f32() * 2.4 + 10.0), 0.99))
+    }
+    let count = std.num.min(end ?? rows.len(), rows.len() + 1 - nz.vision.speak.zonos.backbone.STREAMS)
+    let frames: Vec<[u64; 10]> = []
+    for f in 0..count {
+        let frame: [u64; 10] = SILENCE
+        for s in 0..frame.len() { frame[s] = std.num.min(rows[f + s][s], nz.vision.speak.zonos.backbone.CODES - 1) }
+        frames.push(frame)
+    }
+    // Without the mark before the text; the one after it stays, as the model looks there once it is done.
+    let reading = nz.vision.speak.follow.Reading.new(seen - 1)
+    for i in 0..std.num.min(looks.len(), if count > QUIET { count - QUIET } else { 0 }) { reading.looks.append_copy(looks[i].slice(1, seen)) }
+    Take { frames, reading, tokens: [token.at for token in tokens], ended: end.is_some() }
+}
+
+/// A code of stream `s` by how likely each is.
+priv fn choose(move scores: Vec<f32>, rows: [[u64; 10]], s: u64, mut chance: nz.vision.speak.chance.Chance) -> u64 needs { nz.vision.native.Maths } {
+    scores[nz.vision.speak.zonos.backbone.NO_CODE] = std.f32.NEG_INFINITY
+    if s < WATCHED {
+        let again: Vec<u64> = []
+        for i in std.num.max(if rows.len() > LATELY { rows.len() - LATELY } else { 0 }, QUIET)..std.num.max(rows.len(), QUIET) {
+            let code = rows[i][s]
+            if code < nz.vision.speak.zonos.backbone.CODES && !again.contains(code) { again.push(code) }
+        }
+        for code in again { scores[code] = if scores[code] > 0.0 { scores[code] / REPEATED } else { scores[code] * REPEATED } }
+    }
+    let order = likeliest(scores)
+    let shares: Vec<f32> = [scores[code] / TEMPERATURE for code in order]
+    nz.vision.speak.zonos.backbone.softmax(mut shares.view_of_mut())
+    let (before, kept, sum): (f32, u64, f32) = (0.0, 0, 0.0)
+    while kept < shares.len() && before <= MASS {
+        before += shares[kept]
+        kept += 1
+    }
+    for share in shares.view_of()[0..kept] { sum += share }
+    let left = chance.next() * sum
+    for i in 0..kept {
+        left -= shares[i]
+        if left <= 0.0 { return order[i] }
+    }
+    order[0]
+}
+
+/// The `MOST` codes with the highest scores, the best first and of equals the one with the lower number.
+priv fn likeliest(scores: [f32]) -> Vec<u64> {
+    let order: Vec<u64> = []
+    for code in 0..scores.len() {
+        if order.len() == MOST && !(scores[code] > scores[order[MOST - 1]]) { continue }
+        if order.len() == MOST { order.truncate(MOST - 1) }
+        let (low, high): (u64, u64) = (0, order.len())
+        while low < high {
+            let middle = (low + high) / 2
+            if scores[code] > scores[order[middle]] { high = middle } else { low = middle + 1 }
+        }
+        order.insert_copy(low, code) ?? ()
+    }
+    order
+}
+
+/// Of six tried on 37 texts, the start of the draw whose worst text sounded best.
+priv const FIRST: u64 = 5
+/// Another try when the network lost its way in the text, which it does now and then.
+priv const TRIES: u64 = 4
+/// Codes made into sound at once: more takes less time a second, but more memory.
+priv const AT_ONCE: u64 = 600
+
+/// A piece as it was said, with what the network looked at by word and how many letters each word has.
+priv struct Said { take: Take, reading: nz.vision.speak.follow.Reading, letters: Vec<u64> }
+
+/// Reads `pieces` in the voice of these 192 numbers of 32 bits. Codes of every piece first, then the sound of them all, so
+/// only one of the two networks is in memory at a time.
+fn read(
+    pieces: [nz.vision.speak.words.Piece], voice: [u8], models: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) -> Vec<Option<nz.vision.speak.Said>> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let texts = texts_of(pieces)?
+    let takes = takes_of(pieces, texts, nz.vision.speak.floats(voice), models, cancel, { p => progress(p) })?
+    let decoder = nz.vision.speak.zonos.sound.Decoder.open(nz.vision.speak.ZONOS_SOUND.path(models))?
+    defer nz.vision.speak.zonos.sound.Decoder.close(move decoder)
+    let whole: u64 = 0
+    for take in takes { if take is .Some(said) { whole += said.take.frames.len() } }
+    whole = std.num.max(whole, 1)
+    let said: Vec<Option<nz.vision.speak.Said>> = []
+    let done: u64 = 0
+    while said.len() < takes.len() {
+        // At least one piece, then more while they are short enough together.
+        let first = said.len()
+        let last = first
+        let frames: Vec<[u64; 10]> = []
+        while last < takes.len() {
+            if takes[last] is .Some(said) {
+                if !frames.is_empty() && frames.len() + said.take.frames.len() > AT_ONCE { break }
+                frames.append_copy(said.take.frames)
+            }
+            last += 1
+        }
+        let part = frames.len().to_f32() / whole.to_f32()
+        let before = done.to_f32() / whole.to_f32()
+        let sound: Vec<f32> = if frames.is_empty() { [] } else { decoder.sound(frames, cancel, { now => progress(0.6 + 0.4 * (before + now * part)) })? }
+        done += frames.len()
+        let at: u64 = 0
+        for i in first..last {
+            if takes[i] is .Some(one) {
+                let from_ = (at + QUIET) * nz.vision.speak.zonos.sound.HOP
+                at += one.take.frames.len()
+                let to = std.num.min(at * nz.vision.speak.zonos.sound.HOP, sound.len())
+                said.push(.Some(cut_out(one, texts[i], sound.slice(std.num.min(from_, to), to))))
+            } else {
+                said.push(.None)
+            }
+        }
+    }
+    said
+}
+
+priv const FRAME: f64 = 0.066_666_666_666_666_67
+
+/// A piece from its own part of the sound, with the times of its words.
+priv fn cut_out(one: Said, text: nz.vision.speak.letters.Said, move samples: Vec<f32>) -> nz.vision.speak.Said needs { nz.vision.native.Maths } {
+    let words = nz.vision.speak.follow.spans(one.reading, FRAME, one.letters, samples, RATE)
+    if !words.is_empty() {
+        let last = words.len() - 1
+        words[last].end = std.num.min(words[last].end, words[last].start + (nz.vision.speak.follow.longest_last(one.letters[last]) * RATE.to_f64()).to_u64())
+    }
+    let first = if text.words.is_empty() { 0 } else { text.words[0].start }
+    if first > 0 && first < words.len() {
+        let lead = words[first - 1]
+        words[first].start = nz.vision.speak.follow.quietest(samples, .{ start: (lead.start + lead.end) / 2, end: words[first].start }, RATE)
+    }
+    .{ samples, spans: nz.vision.speak.written_spans(text, words), written: text.written.clone() }
+}
+
+priv fn texts_of(pieces: [nz.vision.speak.words.Piece]) -> Vec<nz.vision.speak.letters.Said> needs { nz.foreign.Native } fails { nz.engine.Error } {
+    let czech = nz.vision.speak.letters.Letters.new("cs")
+    defer nz.vision.speak.letters.Letters.close(move czech)
+    let texts: Vec<nz.vision.speak.letters.Said> = []
+    for piece in pieces { texts.push(nz.vision.speak.letters.Said.long_enough(czech.read(piece.text)?, "cs")) }
+    texts
+}
+
+priv fn takes_of(
+    pieces: [nz.vision.speak.words.Piece], texts: [nz.vision.speak.letters.Said], voice: [f32], models: str, cancel: std.sync.Atomic<bool>, progress: (f32) -> (),
+) -> Vec<Option<Said>> needs { nz.vision.Host } fails { nz.engine.Error } {
+    let zonos = Zonos.load(nz.vision.speak.ZONOS.path(models))?
+    defer Zonos.close(move zonos)
+    let share = nz.vision.speak.Share.new(pieces, 0.0, 0.6)
+    let takes: Vec<Option<Said>> = []
+    for i in 0..texts.len() {
+        let places = texts[i].places()
+        if places.is_empty() {
+            takes.push(.None)
+            continue
+        }
+        let letters = nz.vision.speak.letters_at(texts[i].text, places)
+        let best: Option<(u64, Said)> = .None
+        for seed in FIRST..FIRST + TRIES {
+            let take = zonos.say(texts[i].text, voice, seed, cancel, { part => progress(share.at(i, part)) })?
+            let reading = nz.vision.speak.follow.by_word(take.reading, take.tokens, places)
+            let lost = nz.vision.speak.follow.lost(reading, letters, FRAME) + if take.ended { 0 } else { 1 }
+            let better = if best is .Some((least, _)) { lost < least } else { true }
+            if better { best = .Some((lost, Said { take, reading, letters: letters.clone() })) }
+            if lost == 0 { break }
+            std.Log.info("The voice lost its way at $lost places of a sentence; it reads it again")
+        }
+        takes.push(match move best { .Some((_, said)) => .Some(said), .None => .None })
+        progress(share.at(i, 1.0))
+    }
+    takes
+}

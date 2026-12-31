@@ -1,0 +1,135 @@
+namespace nz.shell.connect
+
+/// What the tests need: files of their own and no variable of this computer.
+bundle Bench = { std.sys.SystemFs, std.sys.SystemProcess, nz.sys.Sys, nz.sys.Machine.Live, nz.shell.Vars.Apart, std.os.Libc }
+
+priv fn command() -> nz.app.api.ConnectCommand { .{ program: "/opt/Nuzky/nuzky-app", args: ["mcp", "--current", "--allow-write"] } }
+
+priv const CLAUDE: str = "{\n  \"numStartups\": 42,\n  \"projects\": {\n    \"/home/me\": {\n      \"allowedTools\": []\n    }\n  },\n  \"mcpServers\": {\n    \"other\": {\n      \"type\": \"stdio\",\n      \"command\": \"other-server\"\n    }\n  },\n  \"theme\": \"dark\"\n}\n"
+priv const CODEX: str = "# my settings\nmodel = \"gpt-6.1-sol\" # the best\n\n[mcp_servers.other]\ncommand = \"other\"\nargs = [\"--x\"]\n\n[profiles.fast]\nmodel_reasoning_effort = \"low\"\n"
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+priv fn server_in(text: str) -> nz.serde.Value { nz.mcp.json.copy(nz.mcp.json.copy(nz.mcp.json.read(text), "mcpServers"), NAME) }
+
+test "claude code gets only the nuzky entry and keeps every other byte" {
+    provide { Bench } { provide { nz.agent.Kept.Over(nz.shell.agent_memory()) } {
+        let dir = nz.shell.make_folder()?
+        defer nz.shell.remove_folder()
+        let path = "$dir/.claude.json"
+        std.sys.write_text(path, CLAUDE)?
+        assert status(.ClaudeCode, path, command()).state == .Missing
+        let done = connect(.ClaudeCode, path, .None, command(), 7)?
+        assert done.state == .Connected
+        assert std.sys.Fs.read_text("$dir/.claude.json.nuzky-backup-7")? == CLAUDE
+        let text = std.sys.Fs.read_text(path)?
+        let cut = CLAUDE.split_once("\n  },\n  \"theme\"")?
+        assert text.starts_with(cut.before) && text.ends_with("\n  },\n  \"theme\"${cut.after}")
+        assert nz.mcp.json.says(nz.mcp.json.copy(nz.mcp.json.copy(nz.mcp.json.read(text), "mcpServers"), "other"), "command", "other-server")
+        assert std.json.encode(server_in(text)) == "{\"args\":[\"mcp\",\"--current\",\"--allow-write\"],\"command\":\"/opt/Nuzky/nuzky-app\",\"env\":{},\"type\":\"stdio\"}"
+        let again = connect(.ClaudeCode, path, .None, command(), 8)?
+        assert again.backups.is_empty() && !there("$dir/.claude.json.nuzky-backup-8")
+        assert std.sys.Fs.read_text(path)? == text
+    } }
+}
+
+test "antigravity gets only the nuzky entry and keeps every other byte" {
+    provide { Bench } { provide { nz.agent.Kept.Over(nz.shell.agent_memory()) } {
+        let dir = nz.shell.make_folder()?
+        defer nz.shell.remove_folder()
+        let (path, settings) = ("$dir/mcp_config.json", "$dir/settings.json")
+        std.sys.write_text(path, CLAUDE)?
+        assert status(.Antigravity, path, command()).state == .Missing
+        let original = "{\n  \"theme\": { \"name\": \"dark\" },\n  \"permissions\": {\n    \"allow\": [\"mcp(other/\\u0074ool)\", \"read /my files\"],\n    \"deny\": [ \"shell(rm *)\" ],\n    \"ask\": [\"mcp(nuzky/delete)\"]\n  },\n  \"other\": [1,  2]\n}\n"
+        std.sys.write_text(settings, original)?
+        let done = connect(.Antigravity, path, .Some(settings.clone()), command(), 7)?
+        assert done.state == .Connected
+        assert std.sys.Fs.read_text(done.backups[0])? == CLAUDE && std.sys.Fs.read_text(done.backups[1])? == original
+        let allowed = original.replace("\"read /my files\"]", "\"read /my files\", \"mcp(nuzky/*)\"]")
+        assert std.sys.Fs.read_text(settings)? == allowed
+        assert shown_from(done, dir).backups == ["~/mcp_config.json.nuzky-backup-7", "~/settings.json.nuzky-backup-7"]
+        let modified = std.sys.Fs.stat(settings)?.modified
+        let again = connect(.Antigravity, path, .Some(settings.clone()), command(), 8)?
+        assert again.backups.is_empty() && std.sys.Fs.read_text(settings)? == allowed
+        assert std.sys.Fs.stat(settings)?.modified == modified && !there("$dir/settings.json.nuzky-backup-8")
+        assert std.json.encode(server_in(std.sys.Fs.read_text(path)?)) == "{\"args\":[\"mcp\",\"--current\",\"--allow-write\"],\"command\":\"/opt/Nuzky/nuzky-app\"}"
+    } }
+}
+
+test "antigravity checks settings before writing either file" {
+    provide { Bench } { provide { nz.agent.Kept.Over(nz.shell.agent_memory()) } {
+        let dir = nz.shell.make_folder()?
+        defer nz.shell.remove_folder()
+        std.sys.Fs.make_dir_all("$dir/agy")?
+        let (path, settings) = ("$dir/agy/mcp_config.json", "$dir/agy/settings.json")
+        for invalid in [
+            "// comment\n{}", "{\"permissions\": {},}", "", "[]", "{\"permissions\":null}", "{\"permissions\":{\"allow\":false}}", "{\"permissions\":{\"allow\":[1]}}",
+        ] {
+            std.sys.write_text(settings, invalid)?
+            assert (try connect(.Antigravity, path, .Some(settings.clone()), command(), 2)).is_err() && !there(path)
+            std.sys.write_text(path, CLAUDE)?
+            let why = nz.shell.why_of(try connect(.Antigravity, path, .Some(settings.clone()), command(), 2))
+            assert why.contains(settings) && why.contains("left it alone") && why.contains("agy can't start")
+            assert std.sys.Fs.read_text(path)? == CLAUDE && std.sys.Fs.read_text(settings)? == invalid
+            assert std.sys.Fs.list("$dir/agy")?.len() == 2
+            std.sys.Fs.remove(path)?
+        }
+        std.sys.Fs.remove(settings)?
+        std.sys.Fs.make_dir_all(settings)?
+        assert (try connect(.Antigravity, path, .Some(settings.clone()), command(), 2)).is_err() && !there(path)
+    } }
+}
+
+test "codex gets only the nuzky table and keeps comments" {
+    provide { Bench } { provide { nz.agent.Kept.Over(nz.shell.agent_memory()) } {
+        let dir = nz.shell.make_folder()?
+        defer nz.shell.remove_folder()
+        let path = "$dir/config.toml"
+        std.sys.write_text(path, CODEX)?
+        let done = connect(.Codex, path, .None, command(), 3)?
+        assert done.state == .Connected && !done.backups.is_empty()
+        let text = std.sys.Fs.read_text(path)?
+        let ours = "[mcp_servers.nuzky]\ncommand = \"/opt/Nuzky/nuzky-app\"\nargs = [\"mcp\", \"--current\", \"--allow-write\"]\nenv_vars = [\"XDG_RUNTIME_DIR\"]\n\n"
+        assert text.contains(ours) && text.replace(ours, "") == CODEX
+        let moved = nz.app.api.ConnectCommand { program: "/new/nuzky-app", ..command() }
+        assert status(.Codex, path, moved).state == .Other
+        let _ = connect(.Codex, path, .None, moved, 4)?
+        let text = std.sys.Fs.read_text(path)?
+        assert text.split("[mcp_servers.nuzky]").len() == 2 && text.contains("/new/nuzky-app") && !text.contains("/opt/Nuzky")
+        std.sys.write_text(path, text.replace("[mcp_servers.nuzky]\n", "[mcp_servers.nuzky]\nenabled = false\n"))?
+        assert status(.Codex, path, moved).state == .Other
+        assert connect(.Codex, path, .None, moved, 5)?.state == .Connected
+        assert !std.sys.Fs.read_text(path)?.contains("enabled")
+    } }
+}
+
+test "missing files are created private and broken ones are left alone" {
+    provide { Bench } { provide { nz.agent.Kept.Over(nz.shell.agent_memory()) } {
+        let dir = nz.shell.make_folder()?
+        defer nz.shell.remove_folder()
+        let (codex, claude) = ("$dir/codex/config.toml", "$dir/.claude.json")
+        let _ = connect(.Codex, codex, .None, command(), 1)?
+        assert std.sys.Fs.stat(codex)?.mode & 0o777 == 0o600
+        assert std.sys.Fs.read_text(codex)?.starts_with("[mcp_servers.nuzky]")
+        let _ = connect(.ClaudeCode, claude, .None, command(), 1)?
+        assert nz.mcp.json.says(server_in(std.sys.Fs.read_text(claude)?), "command", "/opt/Nuzky/nuzky-app")
+        std.sys.write_text(claude, "{ not json")?
+        assert status(.ClaudeCode, claude, command()).state == .Unreadable
+        assert (try connect(.ClaudeCode, claude, .None, command(), 2)).is_err()
+        assert std.sys.Fs.read_text(claude)? == "{ not json" && !there("$dir/.claude.json.nuzky-backup-2")
+    } }
+}
+
+test "a symlinked config is written where the link points" {
+    provide { Bench } { provide { nz.agent.Kept.Over(nz.shell.agent_memory()) } {
+        let dir = nz.shell.make_folder()?
+        defer nz.shell.remove_folder()
+        std.sys.Fs.make_dir_all("$dir/dotfiles")?
+        let (real, link) = ("$dir/dotfiles/claude.json", "$dir/.claude.json")
+        std.sys.write_text(real, CLAUDE)?
+        std.sys.Fs.symlink(real, link)?
+        let _ = connect(.ClaudeCode, link, .None, command(), 5)?
+        assert std.sys.Fs.lstat(link)?.kind is .Symlink
+        assert status(.ClaudeCode, link, command()).state == .Connected
+    } }
+}

@@ -1,0 +1,156 @@
+/// Waveforms: loaded in blocks as they come into view, and kept within a limit.
+namespace nz.ui.waves
+
+/// Waveform peaks per second of sound, and per block: the unit they are loaded and kept in (10.24 s).
+pub const PEAKS_PER_SECOND: u64 = 50
+pub const PEAKS_PER_BLOCK: u64 = 512
+/// Blocks kept that no waveform on screen shows: 256 are 128 KB, 44 minutes of sound. Those shown longest ago go first.
+priv const KEPT_BLOCKS: u64 = 256
+priv const BLOCKS_PER_REQUEST: u64 = 64
+
+/// `complete` is false while more of the block is still being decoded.
+pub struct Block { pub peaks: Vec<u8>, pub complete: bool, shown: u64 }
+
+/// The blocks a waveform on screen shows: of the sound `key` names, `first` to `last`.
+@derive(Eq, Show) pub struct View { pub key: str, pub first: u64, pub last: u64 }
+
+struct Sound { blocks: Map<u64, Block>, generation: u64 = 0, asking: Vec<u64> = [], delay_ms: u64 = 250, again: bool = false }
+
+/// The waveforms one part of the window shows.
+struct Shown { by: str, views: Vec<View> }
+
+pub struct Waves { sounds: Map<str, Sound> = Map.new(), views: Vec<View> = [], parts: Vec<Shown> = [], clock: u64 = 0 }
+
+/// What the waveform of a clip's sound is kept under: its file, and which part of it the clip plays.
+pub fn key(asset_id: str, stem: nz.model.Stem = .Full) -> str { match stem { .Full => asset_id.clone(), .Voice => "$asset_id#voice", .Background => "$asset_id#background" } }
+
+fn stem_of(key: str) -> (str, Option<nz.model.Stem>) {
+    if key.ends_with("#voice") { return ("${key[0..key.len() - 6]}", .Some(.Voice)) }
+    if key.ends_with("#background") { return ("${key[0..key.len() - 11]}", .Some(.Background)) }
+    (key.clone(), .None)
+}
+
+/// The peaks of a block, 0 to 255 each, None until it is loaded.
+pub fn Waves.block(w: Waves, key: str, index: u64) -> Option<view Block> from { w } {
+    let s = w.sounds.get_view(key)?
+    s.blocks.get_view(index)
+}
+
+fn Waves.clear(mut w: Waves) { w.sounds = Map.new() }
+
+priv fn Waves.shows(w: Waves, key: str, block: u64) -> bool {
+    for v in w.views { if v.key == key && block >= v.first && block <= v.last { return true } }
+    false
+}
+
+/// The sounds whose waveforms a part of the window shows.
+pub fn Waves.shown_by(w: Waves, by: str) -> Vec<str> { for p in w.parts { if p.by == by { return [v.key.clone() for v in p.views] } }; [] }
+
+/// A run of blocks to ask for.
+@derive(Eq, Show) struct Run { key: str, first: u64, last: u64, generation: u64 }
+
+/// Says which waveforms the part `by` of the window shows now, all of them, and answers what to load for them.
+fn Waves.show(mut w: Waves, move own: Vec<View>, by: str) -> Vec<Run> {
+    w.parts.retain { p => p.by != by }
+    if !own.is_empty() { w.parts.push(Shown { by: by.clone(), views: move own }) }
+    let views: Vec<View> = []
+    for p in w.parts { for v in p.views { views.push(v.clone()) } }
+    if w.views == views { return [] }
+    w.views = move views
+    w.clock += 1
+    let out: Vec<Run> = []
+    let done: Vec<str> = []
+    for v in w.views.clone() {
+        if w.sounds.get_view(v.key) is .None { w.sounds.insert(v.key.clone(), Sound { blocks: Map.new() }) }
+        let now = w.clock
+        let _ = w.sounds.modify(v.key) { mut s => for b in v.first..=v.last { let _ = s.blocks.modify(b) { mut held => held.shown = now } } }
+        if !done.contains(v.key) { out.append_move(w.load(v.key)); done.push(v.key.clone()) }
+    }
+    w.evict()
+    out
+}
+
+/// Asks for the shown blocks of a sound that are not loaded or still growing, in runs of neighbouring blocks.
+fn Waves.load(mut w: Waves, key: str) -> Vec<Run> {
+    let missing: Vec<u64> = []
+    let generation: u64 = 0
+    if w.sounds.get_view(key) is .Some(s) {
+        generation = s.generation
+        for v in w.views {
+            if v.key != key { continue }
+            for b in v.first..=v.last {
+                let whole = s.blocks.get_view(b) is .Some(held) && held.complete
+                if !whole && !s.asking.contains(b) && !missing.contains(b) { missing.push(b) }
+            }
+        }
+    }
+    missing.sort()
+    let _ = w.sounds.modify(key) { mut s => for b in missing { s.asking.push(b) } }
+    let out: Vec<Run> = []
+    for b in missing {
+        let n = out.len()
+        if n > 0 && out[n - 1].last + 1 == b && b - out[n - 1].first < BLOCKS_PER_REQUEST { out[n - 1].last = b } else { out.push(Run { key: key.clone(), first: b, last: b, generation }) }
+    }
+    out
+}
+
+/// Takes the peaks asked for; the answer is how long to wait before the blocks still being decoded are asked for again,
+/// less often while nothing new comes.
+fn Waves.take(mut w: Waves, run: Run, peaks: Option<nz.app.api.WaveformPeaks>) -> Option<u64> {
+    let wait: Option<u64> = .None
+    let now = w.clock
+    let _ = w.sounds.modify(run.key) { mut s =>
+        s.asking.retain { b => b < run.first || b > run.last }
+        if s.generation == run.generation && peaks is .Some(got) {
+            let grew = false
+            for b in run.first..=run.last {
+                let from = std.num.min((b - run.first) * PEAKS_PER_BLOCK, got.peaks.len())
+                let to = std.num.min(from + PEAKS_PER_BLOCK, got.peaks.len())
+                let had: u64 = if s.blocks.get_view(b) is .Some(held) { held.peaks.len() } else { 0 }
+                if to - from > had { grew = true }
+                s.blocks.insert(b, Block { peaks: got.peaks.slice(from, to), complete: got.complete || to - from == PEAKS_PER_BLOCK, shown: now })
+            }
+            if !got.complete {
+                s.delay_ms = if grew { 250 } else { std.num.min(s.delay_ms * 2, 4000) }
+                if !s.again { s.again = true; wait = .Some(s.delay_ms) }
+            }
+        }
+    }
+    w.evict()
+    wait
+}
+
+/// The wait is over: what to ask for now.
+fn Waves.again(mut w: Waves, key: str) -> Vec<Run> {
+    let _ = w.sounds.modify(key) { mut s => s.again = false }
+    w.load(key)
+}
+
+/// Loads the shown blocks of a sound again, once it is prepared or the id names another file; the old ones stay on screen
+/// until the new ones arrive.
+fn Waves.reload(mut w: Waves, key: str) -> Vec<Run> {
+    let _ = w.sounds.modify(key) { mut s =>
+        s.generation += 1
+        s.asking.clear()
+        for b in s.blocks.keys() { let _ = s.blocks.modify(b) { mut held => held.complete = false } }
+    }
+    w.load(key)
+}
+
+priv fn Waves.evict(mut w: Waves) {
+    let old: Vec<(u64, str, u64)> = []
+    let count: u64 = 0
+    for key in w.sounds.keys_view() {
+        let .Some(s) = w.sounds.get_view(key) else { continue }
+        for b in s.blocks.keys_view() {
+            count += 1
+            if s.blocks.get_view(b) is .Some(held) { if !w.shows(key, b) { old.push((held.shown, key.clone(), b)) } }
+        }
+    }
+    if count <= KEPT_BLOCKS { return }
+    old.sort_by { (a: (u64, str, u64), b: (u64, str, u64)) -> Ordering => a.0.cmp(b.0) }
+    for i in 0..std.num.min(count - KEPT_BLOCKS, old.len()) {
+        let block = old[i].2
+        let _ = w.sounds.modify(old[i].1) { mut s => let _ = s.blocks.remove(block) }
+    }
+}

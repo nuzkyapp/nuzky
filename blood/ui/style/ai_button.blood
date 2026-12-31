@@ -1,0 +1,19 @@
+/// Ask AI in the home screen's bar while Your style shows: the AI panel works on the open project, so the projects have no AI of
+/// their own; on Your style it opens beside the style.
+namespace nz.ui.style.ai_button
+
+pub const PLACE: nz.ui.Place = .HomeBar
+
+pub struct State {}
+
+pub fn shows(e: nz.ui.Editor) -> bool { e.page is .Home && e.screens.projects.page is .Style }
+
+pub fn draw(e: nz.ui.Editor, mut u: nz.ui.kit.Ui<nz.ui.Msg>) {
+    let (open, working) = (e.screens.style_chat.open, nz.ui.agent.is_busy(e))
+    let title = "${if open { "Close the AI" } else { "Talk about your style with the AI" }} (${nz.ui.keys.system_key("Ctrl+J")})"
+    let look = nz.ui.kit.ButtonSpec { look: if open { .Accent } else { .Ghost }, pill: true, h: 34.0, gap: 7.0, w: if open { nz.ui.kit.Len.Hug } else { .Px(94.0) }, side: .Some(if open { 14.0 } else { 0.0 }), line: if open { .None } else { .Some(nz.ui.kit.white(0.08)) }, tip: if working { "$title. It is still working." } else { title } }
+    u.drawn_button("style-ai", if open { "AI" } else { "Ask AI" }, nz.ui.style.chat.me(.Toggle), look) { mut u =>
+        if working && !open { u.spinner(16.0) } else { u.icon(nz.ui.icons.SPARKLES, size: 16.0, ink: if open { nz.ui.kit.ACCENT } else { nz.ui.kit.MUTED }) }
+        u.label(if open { "AI" } else { "Ask AI" }, weight: .Medium, ink: if open || u.pointed() { nz.ui.kit.FG } else { nz.ui.kit.FG.fade(0.87) })
+    }
+}

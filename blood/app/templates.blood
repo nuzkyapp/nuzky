@@ -1,0 +1,26 @@
+/// Templates with the pictures of their cards, drawn as the projects' posters are.
+namespace nz.app.templates
+
+/// What the cards of templates take.
+pub bundle Carding = { nz.app.library.Painting, nz.mcp.templates.Listing, nz.model.edit.Drawing }
+
+/// Keeps `project` as a template. Its card shows the video it was made from, a picture that stays on this computer.
+pub fn save(library: nz.app.library.Library, project: nz.model.Project, name: str, empty: [nz.mcp.templates.EmptyClip], replace: bool) -> nz.mcp.templates.TemplateInfo
+    needs { Carding } fails { nz.model.Error } {
+    let info = nz.mcp.templates.save(project, name, .Some(empty.to_vec()), replace)?
+    if library.picture_of(project) is .Some(png) { nz.mcp.sounds.publish_bytes(nz.mcp.templates.poster_path(info.id), png)? }
+    info
+}
+
+/// The picture on a template's card as a data URL: the one kept with it, else the template itself with its shots empty, as for one
+/// from another computer.
+pub fn poster(library: nz.app.library.Library, id: str) -> Option<str> needs { Carding } fails { nz.model.Error } {
+    if nz.mcp.templates.built_in_poster(id) is .Some(jpeg) { return .Some(nz.app.thumbs.data_url("jpeg", jpeg)) }
+    let path = nz.mcp.templates.poster_path(id)
+    let kept: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    if kept is .Some(png) { return .Some(nz.app.thumbs.data_url("png", png)) }
+    let (name, timeline) = nz.mcp.templates.timeline(id)?
+    let .Some(png) = library.picture_of(nz.mcp.templates.project(name, timeline)?) else { return .None }
+    nz.mcp.sounds.publish_bytes(path, png)?
+    .Some(nz.app.thumbs.data_url("png", png))
+}

@@ -1,0 +1,285 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct State {
+    pub range: Option<nz.model.edit.TimeRange>
+    pub clip_ids: Option<Vec<str>>
+}
+
+namespace nz.mcp.tools.get_state
+
+const ABOUT: str = "Read compact project assets (soundOnlyIn: \"left\" or \"right\" on a file whose prepared sound is on that side only; play it in both ears with updateClip mono), tracks and clips, thumbnails, reel_candidates (see propose_reels), imported (the CapCut draft it was opened from and what did not come over; topic capcut), timelines (only when the project has several: id, name, canvas, duration_us, clips and which is open; everything else here is of the open one, or of timeline; topic timelines), unlinked (true when the user unlinked the tracks: trimClip, deleteClips, addClip, duplicateClip, freezeFrame and speed of main-track clips then change the main track alone; topic edits), untranscribed (heard files to transcribe first; empty when all speech is ready to read), selection and playhead (empty and 0 headless), timeline-layout speech_layout_key (for apply_edits), revision, open_run and recovery_checkpoint. Times are integer microseconds; ranges are [start,end). A clip is a row [id, startUs, durationUs, text (text tracks) or sourceInUs, other settings by updateClip's names]. locked: the user locked the track, so no edit may change its clips (topic edits). A track's shared_ fields hold for its clips unless their row says otherwise. Left out: what is null, empty or as it starts (volume and speed 1, adjust and fades 0, transform centred, scale 1; not hidden, muted, locked or keepInPlace) and, with words_omitted, captions' timed words. A file without path is assets_folder/name. Past 8000 characters the tracks with the longest clips, text tracks first, give clips_omitted and clips_between_us: read a part with range (the same rows, only their files). clip_ids gives clips whole, with style, words and scene, as pasteClips takes them; read all at once. Otherwise a 3D scene is the #ids and [places] of its objects for updateGraphic.set. duration_us, caption_stats (count, max_chars, max_words) and missing_fonts (font families of text clips and covers that this computer does not have, so that text is drawn in Inter) always describe the full timeline. Use caption_stats after manual text corrections. Media source out = sourceInUs + durationUs * speed; speed 0 is a freeze frame, the frame at sourceInUs held without sound. reverse plays that part of the file from its end, sound included; ramp [{at, speed}] makes the speed move evenly between points along the clip (at 0 its start, 1 its end), and speed is then the ramp's average. The main track is magnetic: edits pack clips back-to-back from zero. Read the guide's topic with get_guide before editing."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "clip_ids": {
+   "items": {
+    "type": "string"
+   },
+   "type": [
+    "array",
+    "null"
+   ]
+  },
+  "range": {
+   "anyOf": [
+    {
+     "$ref": "#/$defs/TimeRange"
+    },
+    {
+     "type": "null"
+    }
+   ]
+  }
+ },
+ "type": "object"
+}"##
+
+/// The most characters a state takes.
+priv const MAX_STATE_CHARS: u64 = 45_000
+/// The most the tracks take when all of them were asked for: an agent reads the state first for every request.
+priv const MAX_TRACKS_CHARS: u64 = 8_000
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.State, state: nz.session.SessionState, mut _turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    let unfiltered = args.range is .None && args.clip_ids is .None
+    let named = args.clip_ids is .Some(_)
+    let value = state_value(state, args)?
+    set_one_sided(mut value, state.project, b.host.cache_dir)
+    if !unfiltered { nz.mcp.compact.keep_what_clips_need(mut value) }
+    nz.mcp.compact.share_folder(mut value)
+    if !named {
+        let _ = value.edit("tracks", { mut tracks =>
+            let _ = tracks.edit_list({ mut tracks =>
+                for track in mut tracks {
+                    let _ = track.edit("clips", { mut clips =>
+                        let _ = clips.edit_list({ mut clips =>
+                            for clip in mut clips {
+                                outline_3d(mut clip)
+                                name_scene(mut clip)
+                            }
+                        })
+                    })
+                }
+            })
+        })
+        nz.mcp.compact.rows(mut value)
+        nz.mcp.compact.numbers(mut value)
+        nz.mcp.compact.omit_clips_over(mut value, if unfiltered { MAX_TRACKS_CHARS } else { MAX_STATE_CHARS }, MAX_STATE_CHARS)
+    }
+    if unfiltered {
+        let project = b.media_project(state.project)
+        nz.mcp.json.set(mut value, "untranscribed", nz.mcp.json.texts(nz.mcp.transcript.to_transcribe(project, b.host.transcripts)))
+        let exporting = b.host.jobs.running_of(b.client.id, "export")
+        if !exporting.is_empty() { nz.mcp.json.set(mut value, "exporting", nz.mcp.json.texts(exporting)) }
+        let _ = nz.mcp.video_map.start(b, project, state)
+    }
+    value
+}
+
+/// Files whose sound is prepared and was recorded on one side say which, so a clip of one can play it in both ears with mono.
+priv fn set_one_sided(mut value: nz.serde.Value, project: nz.model.Project, cache: str) needs { std.sys.Fs, nz.engine.Kept } {
+    let sides: Vec<Option<nz.model.Mono>> = [nz.engine.audio.sound_only_in(cache, asset) for asset in project.assets]
+    let _ = value.edit("assets", { mut assets =>
+        let _ = assets.edit_list({ mut assets =>
+            for i in 0..std.num.min(assets.len(), sides.len()) { if sides[i] is .Some(side) { nz.mcp.json.set(mut assets[i], "soundOnlyIn", nz.mcp.json.of(side)) } }
+        })
+    })
+}
+
+/// Leaves out what an agent has no use for.
+priv fn leave_out_unread(mut track: nz.model.Track) {
+    for clip in mut track.clips {
+        clip.reading = .None
+        if clip.content is .Text(t) && t.style.even_lines { let _ = clip.edit_text({ mut t => { t.style.even_lines = false } }) }
+    }
+}
+
+/// The parts of a project an agent asked for, which is also the project a plugin reads.
+fn state_value(state: nz.session.SessionState, args: nz.mcp.params.State) -> nz.serde.Value
+    needs { nz.mcp.fonts.Installed, nz.text.Type, nz.engine.plugin_effects.Judge, nz.graphics.Kept, nz.graphics.Libraries, nz.graphics.Pictures } fails { nz.model.Error } {
+    if args.range is .Some(range) && (range.start_us < 0 || range.end_us <= range.start_us) {
+        fail nz.mcp.failed("INVALID_RANGE: invalid half-open timeline range")
+    }
+    let project = state.project.clone()
+    for track in mut project.tracks {
+        track.clips.retain({ clip =>
+            let within = if args.range is .Some(r) { clip.start_us < r.end_us && clip.end_us() > r.start_us } else { true }
+            let asked = if args.clip_ids is .Some(ids) { ids.contains(clip.id) } else { true }
+            within && asked
+        })
+        leave_out_unread(mut track)
+    }
+    let value = nz.mcp.json.of(nz.session.SessionState { project: nz.model.Project.new(""), ..state.clone() })
+    let _ = nz.mcp.json.remove(mut value, "project")
+    nz.mcp.json.set(mut value, "name", nz.mcp.json.text(project.name))
+    nz.mcp.json.set(mut value, "canvas", nz.mcp.json.of(project.canvas))
+    nz.mcp.json.set(mut value, "assets", nz.mcp.json.of(project.assets))
+    nz.mcp.json.set(mut value, "tracks", nz.mcp.json.of(project.tracks))
+    nz.mcp.json.set(mut value, "thumbnails", nz.mcp.json.of(project.thumbnails))
+    nz.mcp.json.set(mut value, "reel_candidates", nz.mcp.json.of(project.reel_candidates))
+    nz.mcp.json.set(mut value, "imported", nz.mcp.json.of(project.imported))
+    if !project.script.is_empty() { nz.mcp.json.set(mut value, "script", nz.mcp.json.text(project.script)) }
+    if project.template is .Some(template) {
+        nz.mcp.json.set(mut value, "template", nz.mcp.json.object([
+            ("name", nz.mcp.json.text(template.name)),
+            ("rules", nz.mcp.json.texts(template.summaries)),
+            ("text", nz.mcp.json.text(template.text)),
+            ("note", nz.mcp.json.text("This project is cut like this template: where it gives a rule or a number, follow it instead of the creator's style; the creator's own rules (Your rules) still win. Take only how it is edited, never anything of that video.")),
+        ]))
+    }
+    set_empty_shots(mut value, state.project)
+    if project.caption_look is .Some(look) { nz.mcp.json.set(mut value, "caption_look", nz.mcp.json.of(look)) }
+    nz.mcp.json.set(mut value, "unlinked", nz.mcp.json.flag(project.unlinked))
+    if state.project.has_timelines() {
+        let timelines: Vec<nz.serde.Value> = []
+        for t in state.project.list_timelines() {
+            timelines.push(nz.mcp.json.object([
+                ("id", nz.mcp.json.text(t.id)),
+                ("name", nz.mcp.json.text(t.name)),
+                ("open", nz.mcp.json.flag(t.open)),
+                ("canvas", nz.serde.Value.List([nz.mcp.json.count(t.width.to_u64()), nz.mcp.json.count(t.height.to_u64())])),
+                ("fps", nz.mcp.json.count(t.fps.to_u64())),
+                ("duration_us", nz.mcp.json.int(t.duration_us)),
+                ("clips", nz.mcp.json.count(t.clips)),
+            ]))
+        }
+        nz.mcp.json.set(mut value, "timelines", nz.serde.Value.List(timelines))
+    }
+    nz.mcp.json.set(mut value, "duration_us", nz.mcp.json.int(state.project.duration_us()))
+    nz.mcp.json.set(mut value, "caption_stats", caption_stats(state.project))
+    let fonts = nz.mcp.fonts.missing(nz.mcp.fonts.families(state.project))
+    nz.mcp.json.set(mut value, "missing_fonts", nz.mcp.json.texts(fonts))
+    set_effect_issues(mut value, state.project)
+    let broken: Vec<nz.serde.Value> = []
+    for issue in nz.graphics.issues(state.project) { broken.push(nz.mcp.json.object([("clip_id", nz.mcp.json.text(issue.0)), ("message", nz.mcp.json.text(issue.1))])) }
+    if !broken.is_empty() { nz.mcp.json.set(mut value, "graphic_issues", nz.serde.Value.List(broken)) }
+    nz.mcp.json.set(mut value, "filtered", nz.mcp.json.flag(args.range is .Some(_) || args.clip_ids is .Some(_)))
+    value
+}
+
+/// The effects this computer draws the project without, or in another version, and why.
+priv fn set_effect_issues(mut value: nz.serde.Value, project: nz.model.Project) needs { nz.engine.plugin_effects.Judge } {
+    let issues: Vec<nz.serde.Value> = []
+    for i in nz.engine.plugin_effects.issues(project) {
+        let issue = nz.mcp.json.object([
+            ("plugin", nz.mcp.json.text(i.plugin)), ("effect", nz.mcp.json.text(i.effect)), ("clip_ids", nz.mcp.json.texts(i.clip_ids)),
+            ("message", nz.mcp.json.text(i.sentence())),
+        ])
+        if i.transition { nz.mcp.json.set(mut issue, "transition", nz.mcp.json.flag(true)) }
+        if !i.version.is_empty() { nz.mcp.json.set(mut issue, "version", nz.mcp.json.text(i.version)) }
+        if i.installed is .Some(installed) { nz.mcp.json.set(mut issue, "installed_version", nz.mcp.json.text(installed)) }
+        issues.push(issue)
+    }
+    if !issues.is_empty() { nz.mcp.json.set(mut value, "effect_issues", nz.serde.Value.List(issues)) }
+}
+
+/// Where a project made from a template waits for the user's footage.
+priv fn set_empty_shots(mut value: nz.serde.Value, project: nz.model.Project) {
+    let empty: Vec<nz.serde.Value> = []
+    for clip in project.empty_shots() {
+        empty.push(nz.mcp.json.object([
+            ("shot", nz.mcp.json.count(empty.len() + 1)),
+            ("clip_id", nz.mcp.json.text(clip.id)),
+            ("start_us", nz.mcp.json.int(clip.start_us)),
+            ("duration_us", nz.mcp.json.int(clip.duration_us)),
+        ]))
+    }
+    if empty.is_empty() { return }
+    nz.mcp.json.set(mut value, "empty_shots", nz.serde.Value.List(empty))
+    nz.mcp.json.set(mut value, "empty_shots_note", nz.mcp.json.text("This project was made from a template and these shots wait for the user's footage. Fill them with use_template(shots)."))
+}
+
+fn caption_stats(project: nz.model.Project) -> nz.serde.Value {
+    let (count, max_chars, max_words) = (0u64, 0u64, 0u64)
+    for track in project.tracks {
+        if !track.is_speech_captions() { continue }
+        for clip in track.clips {
+            let .Text(t) = clip.content else { continue }
+            let characters = 0u64
+            for _ in t.text.chars() { characters += 1 }
+            count += 1
+            max_chars = std.num.max(max_chars, characters)
+            max_words = std.num.max(max_words, nz.unicode.split_whitespace(t.text).len())
+        }
+    }
+    nz.mcp.json.object([
+        ("count", nz.mcp.json.count(count)),
+        ("max_chars", nz.mcp.json.count(max_chars)),
+        ("max_words", nz.mcp.json.count(max_words)),
+    ])
+}
+
+/// A graphic's clip without its scene, which its writer knows and which may be longer than the rest of the state: its name,
+/// its inputs and how to read the whole.
+priv fn name_scene(mut clip: nz.serde.Value) {
+    let _ = clip.edit("content", { mut content =>
+        let _ = content.edit("scene", { mut scene =>
+            if !nz.mcp.json.has(scene, "scene_omitted") {
+                let short = nz.mcp.json.object([("scene_omitted", nz.mcp.json.text("read it with get_state(clip_ids)"))])
+                for key in ["name", "inputs"] {
+                    if scene.get(key) is .Some(held) { nz.mcp.json.set(mut short, key, held.to_owned()) }
+                }
+                scene = short
+            }
+        })
+    })
+}
+
+/// `name_scene` of a graphic with a 3D part, whose objects are most of a state, with each of them as `updateGraphic.set` finds
+/// it: `#lamp` by its id, else `[4]` by its place in `three.objects`, what it is, its colour and text, and the ids inside a
+/// group. An agent that did not write the scene then need not read it to change a part.
+priv fn outline_3d(mut clip: nz.serde.Value) {
+    let (listed, flat): (Vec<str>, Vec<str>) = ([], [])
+    if clip.at([.Key("content"), .Key("scene"), .Key("three")]) is .Some(three) && three is .Object(_) {
+        if three.get("objects") is .Some(.List(objects)) {
+            for at in 0..objects.len() { listed.push(object_said(objects[at], at)) }
+        }
+        let parts: Vec<str> = ["root", "portrait"]
+        for part in parts {
+            if clip.at([.Key("content"), .Key("scene"), .Key(part.clone())]) is .Some(held) { ids_in(held, mut flat) }
+        }
+    } else {
+        return
+    }
+    let whole = "set \"#id.color\" changes a part; to rebuild it, read get_state(clip_ids: [${nz.mcp.json.encode(nz.mcp.json.copy(clip, "id"))}])"
+    name_scene(mut clip)
+    let _ = clip.edit("content", { mut content =>
+        let _ = content.edit("scene", { mut short =>
+            nz.mcp.json.set(mut short, "scene_omitted", nz.mcp.json.text(whole))
+            nz.mcp.json.set(mut short, "object_count", nz.mcp.json.count(listed.len()))
+            nz.mcp.json.set(mut short, "three.objects", nz.mcp.json.texts(listed))
+            if !flat.is_empty() { nz.mcp.json.set(mut short, "ids", nz.mcp.json.texts(flat)) }
+        })
+    })
+}
+
+priv fn object_said(object: nz.serde.Value, at: u64) -> str {
+    let said = if object.text("id") is .Some(id) { "#$id" } else { "[$at]" }
+    for key in ["type", "color", "text"] {
+        let .Some(what) = object.text(key) else { continue }
+        said.push(" ")
+        let n = 0u64
+        for c in what.chars() {
+            if n == 30 { break }
+            said.push_scalar(c)
+            n += 1
+        }
+    }
+    let inside: Vec<str> = []
+    if object.get("children") is .Some(.List(children)) { for child in children { ids_in(child, mut inside) } }
+    if inside.is_empty() { said } else { "$said (${std.text.join(inside, ", ")})" }
+}
+
+priv fn ids_in(value: nz.serde.Value, mut out: Vec<str>) {
+    match value {
+        .Object(m) => {
+            if m.get("id") is .Some(.Text(id)) && m.get("type") is .Some(_) { out.push("#$id") }
+            for held in m.values { ids_in(held, mut out) }
+        }
+        .List(items) => for item in items { ids_in(item, mut out) }
+        _ => {}
+    }
+}

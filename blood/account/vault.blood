@@ -1,0 +1,139 @@
+/// Where a sign-in keeps its tokens: the system keychain, one entry per sign-in and data folder. Beside Nuzky's data,
+/// files written in one step and readable only by their owner, and the lock held while a sign-in is read or changed.
+namespace nz.account.oauth
+
+priv const KEYCHAIN_SERVICE: str = "Nuzky"
+
+/// Where the tokens live.
+@derive(Eq, Show)
+pub enum Vault {
+    /// The system keychain: Keychain on macOS, Credential Manager on Windows, the Secret Service (GNOME Keyring, KWallet)
+    /// on Linux.
+    Keychain
+    /// A file with owner-only access, standing in for the keychain in tests.
+    File { path: str }
+}
+
+/// One sign-in's entry: `name` says whose it is ("ChatGPT"), `host_id` keeps a test or a second data folder from reading
+/// another's tokens.
+pub struct Entry { pub name: str, pub host_id: str }
+
+priv fn Entry.account(e: Entry) -> str { "${e.name} ${e.host_id}" }
+
+priv fn unavailable(name: str, error: nz.model.Error) -> nz.model.Error {
+    failed("KEYCHAIN_UNAVAILABLE: Nuzky keeps your $name sign-in in the system keychain, which it could not use (${error.full()})")
+}
+
+/// Fails when there is no keychain to keep a sign-in in, such as Linux without a Secret Service.
+pub fn Vault.check(v: Vault, name: str) needs { nz.sys.Keychain } fails { nz.model.Error } {
+    if v is .File { .. } || std.os.target() is .MacOs { return }
+    let entry = Entry { name: name.clone(), host_id: "check" }
+    let _ = nz.sys.Keychain.get(KEYCHAIN_SERVICE, entry.account()) catch { e => fail unavailable(name, e) }
+}
+
+priv fn Vault.text(v: Vault, entry: Entry) -> Option<str> needs { nz.sys.Keychain, std.sys.Fs } fails { nz.model.Error } {
+    match v {
+        .Keychain => nz.sys.Keychain.get(KEYCHAIN_SERVICE, entry.account()) catch { e => fail unavailable(entry.name, e) }
+        .File { path } => match try std.sys.Fs.read(path) {
+            .Ok(bytes) => .Some(std.text.from_utf8_slice(bytes.view_of()) catch { std.Malformed { .. } => fail failed("stream did not contain valid UTF-8") })
+            .Err(e) => if e.kind is .NotFound { .None } else { fail failed(system_text(e.kind)) }
+        }
+    }
+}
+
+pub fn Vault.load<T: std.Json>(v: Vault, entry: Entry) -> Option<T> needs { nz.sys.Keychain, std.sys.Fs, std.Log } fails { nz.model.Error } {
+    let .Some(text) = v.text(entry)? else { return .None }
+    match read_json<T>(text) {
+        .Ok(tokens) => .Some(tokens)
+        .Err(why) => {
+            // Damaged tokens are no sign-in; the next sign-in replaces them.
+            std.Log.warn("Reading the ${entry.name} tokens failed: $why")
+            .None
+        }
+    }
+}
+
+pub fn Vault.save<T: std.Json>(v: Vault, entry: Entry, tokens: T) needs { nz.sys.Keychain, std.sys.Fs, std.sys.Random } fails { nz.model.Error } {
+    let text = std.json.encode(tokens)
+    match v {
+        .Keychain => nz.sys.Keychain.set(KEYCHAIN_SERVICE, entry.account(), text) catch { e => fail unavailable(entry.name, e) }
+        .File { path } => write_private(path, text)?
+    }
+}
+
+pub fn Vault.delete(v: Vault, entry: Entry) needs { nz.sys.Keychain, std.sys.Fs } fails { nz.model.Error } {
+    match v {
+        .Keychain => nz.sys.Keychain.delete(KEYCHAIN_SERVICE, entry.account()) catch { e => fail unavailable(entry.name, e) }
+        .File { path } => std.sys.Fs.remove(path) catch { e => if !(e.kind is .NotFound) { fail failed(system_text(e.kind)) } }
+    }
+}
+
+/// Held while the sign-in is read or changed, so two windows never refresh the same rotating token. `file` is the lock's
+/// name in `dir`, `name` whose sign-in it guards. Closing the descriptor lets go of it.
+pub fn lock(dir: str, file: str, name: str) -> std.os.Fd from {} needs { std.sys.Fs } fails { nz.model.Error } {
+    std.sys.Fs.make_dir_all(dir) catch { e => fail failed(system_text(e.kind)).context("Creating $dir") }
+    let held = std.sys.Fs.open("$dir/$file", .ReadWriteCreate) catch { e => fail failed(system_text(e.kind)) }
+    match try std.sys.Fs.lock(held, .Exclusive) {
+        .Ok(_) => held
+        .Err(e) => {
+            std.sys.close_quiet(move held)
+            fail failed(system_text(e.kind)).context("Locking the $name sign-in")
+        }
+    }
+}
+
+/// Replaces the file in one step, readable only by its owner.
+pub fn write_private(path: str, text: str) needs { std.sys.Fs, std.sys.Random } fails { nz.model.Error } {
+    let name = std.path.file_name_view_in(std.path.host_flavor(), path) ?? ""
+    let dot = name.rfind(".") ?? 0
+    let stem: view str = if dot == 0 { path } else { path[0..path.len() - name.len() + dot] }
+    let temporary = "$stem.${new_id()?.replace("-", "")}.tmp"
+    match try replace(path, temporary, text) {
+        .Ok(_) => {}
+        .Err(e) => {
+            let _ = (try std.sys.Fs.remove(temporary)).is_ok()
+            fail failed(system_text(e.kind)).context("Saving $path")
+        }
+    }
+}
+
+priv fn replace(path: str, temporary: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temporary), .CreateNew, 0x180)?
+    let written = try fill(file, text)
+    std.sys.close_quiet(move file)
+    written?
+    std.sys.Fs.rename(temporary, path)?
+}
+
+priv fn fill(file: std.os.Fd, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_all(file, text)?
+    std.sys.Fs.sync(file, .Stable)?
+}
+
+/// Reads what a sign-in keeps beside Nuzky's data in `dir`, none when there is none yet. A file that is not valid is kept
+/// aside as `<file>.unreadable-<id>`, where its host id still names the sign-in in the keychain, and counts as none; the
+/// next sign-in starts a new one.
+fn load_registration<T: std.Json>(dir: str, file: str) -> Option<T> needs { std.sys.Fs, std.sys.Random, std.Log } {
+    let bytes = std.sys.Fs.read("$dir/$file") catch { std.sys.IoError { .. } => return .None }
+    match read_json<T>(std.text.from_utf8_lossy(bytes.view_of())) {
+        .Ok(registration) => .Some(registration)
+        .Err(why) => {
+            let aside = "$dir/$file.unreadable-${new_id() ?? "0"}"
+            std.Log.warn("Reading $file failed: $why; keeping it as $aside")
+            if (try std.sys.Fs.rename("$dir/$file", aside)) is .Err(e) { std.Log.warn("Cannot keep $file aside: ${system_text(e.kind)}") }
+            .None
+        }
+    }
+}
+
+/// A new host id for a data folder without a registration in `file`.
+fn new_host_id(dir: str, file: str) -> str needs { std.sys.Fs, std.sys.Random } fails { nz.model.Error } {
+    if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$dir/$file"))).is_ok() {
+        fail failed("Nuzky can't read $file in its data folder, so it doesn't replace it. Check that the folder is readable.")
+    }
+    "urn:uuid:${new_id()?}"
+}
+
+fn save_registration<T: std.Json>(dir: str, file: str, registration: T) needs { std.sys.Fs, std.sys.Random } fails { nz.model.Error } {
+    write_private("$dir/$file", std.json.encode_pretty(registration))?
+}

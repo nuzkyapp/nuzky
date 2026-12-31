@@ -1,0 +1,102 @@
+/// A program with one project open whose jobs meet bugs.
+namespace nz.app_proof
+
+shareable extern service Native { fn strlen(text: u64) -> u64 = "strlen" }
+
+bundle Around = { nz.sys.Host, std.Log, nz.app.Native, nz.session.Editing }
+
+/// The part of the app that runs until the person quits.
+@export("nuzky_main")
+pub fn run() -> i32 {
+    provide {
+        nz.sys.Live, nz.session.RandomIds, nz.session.Migrations.Own, nz.model.edit.Drawing.None, nz.app.Native, nz.app.diagnostics.Log,
+        nz.analysis.native.Speech, Native,
+    } {
+        let state = nz.app.State.new()
+        let dir = nz.app.diagnostics.logs_dir()
+        if (try nz.app.diagnostics.watch_for_crashes(state, dir)) is .Err(e) { say("cannot tell whether it crashed: ${e.full()}") }
+        nz.app.diagnostics.init(state, dir, false)
+        state.keep()
+        nz.app.telemetry.init(state, "0.0.0 (proof)")
+        if (try nz.app.telemetry.set(state, true, false)) is .Err(e) { say("no choices: ${e.full()}") }
+        say(if nz.app.diagnostics.crashed_before(state) { "before: ${nz.app.diagnostics.how_it_ended(state)}" } else { "before: it quit" })
+        let kept = nz.session.Memory.new()
+        let what = nz.sys.Vars.var("NUZKY_PROOF") ?? ""
+        provide { nz.session.Kept.Over(move kept) } {
+            if (try work(state, what)) is .Err(e) { say("failed: ${e.full()}") }
+        }
+        nz.app.telemetry.quit(state)
+        nz.app.diagnostics.quit(state)
+        nz.app.State.let_go()
+        nz.app.State.release(move state)
+        0
+    }
+}
+
+/// A bug on the thread of the window ended the app: the log and the marker say so for the next start.
+@export("nuzky_trapped")
+pub fn trapped(said: std.ffi.CStr) {
+    provide { nz.sys.Live, nz.app.Native, nz.app.diagnostics.Log } {
+        nz.app.jobs.ended(said.to_str() ?? "")
+    }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+
+struct Job { open: nz.app.jobs.Open, asked: str }
+
+priv fn work(state: nz.app.State, what: str) needs { Around, std.sys.Threads, Native } fails { nz.model.Error } {
+    let inbox = nz.app.Inbox.new()?
+    defer nz.app.Inbox.release(move inbox)
+    let path = nz.session.store.new_project_path()
+    nz.session.store.create(path, nz.model.Project.new("Proof"))?
+    let host = nz.session.host.Host.new(nz.session.store.open(path, .None)?, "${nz.session.store.data_dir()}/cache")?
+    let (epoch, timeline) = (host.session.stamp().session_epoch, host.session.timeline().0)
+    let open = nz.app.jobs.Open {
+        now: std.sync.Shared.new_mutex(nz.app.jobs.Project { host: move host, path: path.clone(), epoch: epoch.clone() }),
+        epoch, timeline, events: inbox.events(),
+    }
+    defer nz.app.jobs.Open.release(move open)
+    for asked in ["First", "a bug", "Second", "a mistake"] {
+        let given = Job { open: open.share(), asked: if asked == "a bug" { what.clone() } else { asked.clone() } }
+        if asked == "a bug" && what.is_empty() { Job.release(move given); continue }
+        let made = nz.app.jobs.catching<Job, Result<str, nz.model.Error>>("export", move given, { move w => w.answer({ move job => rename(move job) }) })
+        match made {
+            .Ok(.Ok(name)) => say("$asked: the project is called $name")
+            .Ok(.Err(e)) => say("$asked: ${e.full()}")
+            .Err(e) => say("$asked: ${e.full()}")
+        }
+    }
+    say("events: ${inbox.take().len()}")
+    if what == "main" { say("${byte_at(path, path.len() + 5)}") }
+}
+
+priv fn Job.release(move job: Job) needs { nz.app.Native, nz.session.Saving } {
+    let Job { open, .. } = move job
+    nz.app.jobs.Open.release(move open)
+}
+
+/// The bug: it reads past the end of what it is given.
+priv fn byte_at(text: str, at: u64) -> u8 { text.byte(at) }
+
+priv fn rename(move job: Job) -> Result<str, nz.model.Error> needs { Around, Native } {
+    let made = try renamed(job)
+    Job.release(move job)
+    made
+}
+
+priv fn renamed(job: Job) -> str needs { Around, Native } fails { nz.model.Error } {
+    if job.asked == "job" { return "${byte_at(job.asked, 10)}" }
+    if job.asked == "crash" { return "${Native.strlen(8)}" }
+    if job.asked == "a mistake" { fail nz.model.Error.new("CANCELLED: job cancelled") }
+    job.open.now.with_mutex({ mut p =>
+        let session = p.still(job.open, "another project is open")?.session.share()
+        let edited = try session.edit([.RenameProject { name: job.asked.clone() }], .None, nz.session.Expect {})
+        nz.session.ProjectSession.release(move session)
+        let _ = edited?
+        if job.asked == "locked" { say("${byte_at(job.asked, 10)}") }
+        p.show_change(job.open)
+    })
+    let state = job.open.state("another project is open")?
+    state.project.name.clone()
+}

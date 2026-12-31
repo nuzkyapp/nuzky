@@ -1,0 +1,366 @@
+namespace nz.model.edit
+
+priv fn apply_placement(
+    mut p: nz.model.Project,
+    move cmd: EditCmd,
+    mut out: EditOutcome,
+    mut moved: Option<(str, i64)>,
+) needs { Ids } fails { nz.model.Error } {
+    let min = min_duration(p)
+    match move cmd {
+        .MoveClips { clip_ids, offset_us, track_id, new_track } => {
+            if track_id is .Some(onto) { move_clips_onto(mut p, clip_ids, offset_us, onto, new_track, mut out)? } else {
+                if new_track is .Some(_) { fail bad("Name the track the new one goes beside with trackId") }
+                move_clips(mut p, clip_ids, offset_us)?
+            }
+        }
+        .TrimClip { clip_id, start_us, duration_us, source_in_us } => trim_clip(mut p, clip_id, start_us, duration_us, source_in_us, min)?
+        .SplitClip { clip_id, at_us } => split_at(mut p, clip_id, at_us, mut out, min)?
+        .DeleteClips { clip_ids } => {
+            let gone: Set<str> = Set.new()
+            for id in move clip_ids { let _ = gone.insert(id) }
+            delete_clips(mut p, gone, min)
+        }
+        .MoveClip { clip_id, track_id, start_us, new_track } => {
+            move_clip(mut p, clip_id, track_id, start_us, new_track, mut out, mut moved)?
+        }
+        .FreezeFrame { clip_id, at_us, duration_us } => freeze_frame(mut p, clip_id, at_us, duration_us, mut out, mut moved, min)?
+        .DuplicateClip { clip_id } => duplicate_clip(mut p, clip_id, mut out, mut moved)?
+        .DuplicateAsLayer { clip_ids } => duplicate_as_layer(mut p, clip_ids, mut out)?
+        _ => fail wrong_group()
+    }
+}
+
+@overflow(wrap)
+priv fn split_at(mut p: nz.model.Project, clip_id: str, at_us: i64, mut out: EditOutcome, min: i64)
+    needs { Ids } fails { nz.model.Error } {
+    let (ti, ci) = place_of(p, clip_id)?
+    if at_us == p.tracks[ti].clips[ci].end_us() && has_original(p, ti, ci) {
+        if ci + 1 < p.tracks[ti].clips.len() { out.select.push(p.tracks[ti].clips[ci + 1].id.clone()) }
+        return
+    }
+    let clip = p.tracks[ti].clips[ci]
+    if at_us < clip.start_us + min || at_us > clip.end_us() - min { fail bad("Move the playhead inside the clip to split it") }
+    let second = split_clip(mut p, ti, ci, at_us)
+    out.select.push(p.tracks[ti].clips[second].id.clone())
+}
+
+priv fn has_original(p: nz.model.Project, ti: u64, ci: u64) -> bool {
+    for tj in 0..ti { for other in p.tracks[tj].clips { if nz.model.layout.is_copy(p.tracks[ti].clips[ci], other) { return true } } }
+    false
+}
+
+@derive(Copy)
+priv struct Trimmed { start: i64, duration: i64, left_edge: bool }
+
+@overflow(wrap)
+priv fn trim_clip(mut p: nz.model.Project, clip_id: str, start_us: i64, duration_us: i64, source_in_us: Option<i64>, min: i64)
+    needs { Ids } fails { nz.model.Error } {
+    let (ti, ci) = place_of(p, clip_id)?
+    let clip = p.tracks[ti].clips[ci].clone()
+    let limit = source_limit(p, clip)
+    let main = p.tracks[ti].id == MAIN_TRACK
+    let (old_start, old_end) = (clip.start_us, clip.end_us())
+    let new = trimmed(mut clip, start_us, duration_us, source_in_us, limit, main, min)
+    shift_content(mut clip, new.start - old_start)
+    clip.start_us = if main { old_start } else { new.start }
+    clip.duration_us = new.duration
+    let end = new.start + new.duration
+    let _ = clip.edit_graphic { mut g => {
+        nz.model.scene.retime_edges(mut g.scene_us, mut g.offset_us, (old_start, old_end), (new.start, end))
+    } }
+    let freeze = clip.is_freeze()
+    p.tracks[ti].clips[ci] = clip
+    if main {
+        let old_duration = old_end - old_start
+        if new.left_edge {
+            ripple_others(mut p, old_start, old_start - new.start, min)
+        } else {
+            ripple_others(mut p, old_start + std.num.min(new.duration, old_duration), new.duration - old_duration, min)
+        }
+    }
+    if ti == 0 { return }
+    if freeze && end > old_end {
+        for c in mut p.tracks[ti].clips { if c.id != clip_id && c.start_us >= old_end { c.start_us += end - old_end } }
+    }
+    if !is_free_beside(p, ti, new.start, end, clip_id) { fail bad("Clips on the same track cannot overlap") }
+}
+
+@overflow(wrap)
+priv fn trimmed(
+    mut clip: nz.model.Clip,
+    start_us: i64,
+    duration_us: i64,
+    source_in_us: Option<i64>,
+    limit: Option<i64>,
+    main: bool,
+    min: i64,
+) -> Trimmed {
+    let (old_start, old_end) = (clip.start_us, clip.end_us())
+    let new = Trimmed { start: std.num.max(start_us, 0), duration: std.num.max(duration_us, min), left_edge: false }
+    let moves_left = start_us != old_start || is_head_trim(clip, duration_us, source_in_us)
+    new.left_edge = moves_left && (source_in_us is .Some(_) || limit is .None)
+    let .Media(m) = clip.content else { return new }
+    let (speed, old_src) = (m.speed.to_f64(), m.source_in_us)
+    if nz.model.retime.is_retimed(clip) && speed > 0.0 { return trim_retimed(mut clip, start_us, duration_us, source_in_us, limit, main, min) }
+    if !(speed > 0.0) { return new }
+    let src = std.num.max(source_in_us ?? old_src, 0)
+    if source_in_us is .Some(_) && moves_left {
+        let shift = ((src - old_src).to_f64() / speed).round().to_i64()
+        new.start = if main { old_start + shift } else { std.num.max(old_start + shift, 0) }
+        src = old_src + ((new.start - old_start).to_f64() * speed).round().to_i64()
+        new.duration = std.num.max(old_end - new.start, min)
+    }
+    if limit is .Some(length) {
+        let reserve = (min.to_f64() * speed).ceil().to_i64()
+        src = std.num.min(src, std.num.max(length - reserve, 0))
+        new.duration = std.num.max(std.num.min(new.duration, ((length - src).to_f64() / speed).to_i64()), min)
+    }
+    let _ = clip.edit_media { mut m => m.source_in_us = src }
+    new
+}
+
+@overflow(wrap)
+priv fn is_head_trim(clip: nz.model.Clip, duration_us: i64, source_in_us: Option<i64>) -> bool {
+    let .Some(s) = source_in_us else { return false }
+    let (speed, old_src) = match clip.content { .Media(m) => (m.speed.to_f64(), m.source_in_us), _ => (1.0f64, 0i64) }
+    let off = s - old_src - ((clip.duration_us - duration_us).to_f64() * speed).round().to_i64()
+    s != old_src && off >= -1 && off <= 1
+}
+
+@overflow(wrap)
+priv fn trim_retimed(
+    mut clip: nz.model.Clip,
+    start_us: i64,
+    duration_us: i64,
+    source_in_us: Option<i64>,
+    limit: Option<i64>,
+    main: bool,
+    min: i64,
+) -> Trimmed {
+    let old = clip.clone()
+    let old_start = old.start_us
+    let same = Trimmed { start: old_start, duration: old.duration_us, left_edge: false }
+    let .Media(m) = old.content else { return same }
+    let .Some(map) = nz.model.retime.Retime.of(old) else { return same }
+    let from = if source_in_us is .Some(s) && start_us == old_start && s != m.source_in_us && !m.reverse {
+        map.offset_of(s.to_f64()).round().to_i64()
+    } else if main {
+        start_us - old_start
+    } else {
+        std.num.max(start_us, 0) - old_start
+    }
+    let to = from + std.num.max(duration_us, min)
+    if limit is .Some(length) {
+        let (a, b) = (map.offset_of(0.0), map.offset_of(length.to_f64()))
+        from = std.num.max(from, std.f64.min(a, b).ceil().to_i64())
+        to = std.num.min(to, std.f64.max(a, b).floor().to_i64())
+    }
+    if to - from < min { if from != 0 { from = to - min } else { to = from + min } }
+    let part = piece(map.part(from, to))
+    part.source_in_us = std.num.max(part.source_in_us, 0)
+    let _ = clip.edit_media { mut other => play(mut other, part) }
+    let start = if main { old_start + from } else { std.num.max(old_start + from, 0) }
+    Trimmed { start, duration: to - from, left_edge: from != 0 }
+}
+
+@overflow(wrap)
+priv fn move_clip(
+    mut p: nz.model.Project,
+    clip_id: str,
+    track_id: Option<str>,
+    start_us: i64,
+    new_track: Option<TrackSide>,
+    mut out: EditOutcome,
+    mut moved: Option<(str, i64)>,
+) needs { Ids } fails { nz.model.Error } {
+    let (ti, ci) = place_of(p, clip_id)?
+    let (kind, keep) = (p.tracks[ti].kind, p.tracks[ti].keep_in_place)
+    let beside: Option<u64> = .None
+    if new_track is .Some(side) {
+        let at = ti
+        if track_id is .Some(id) {
+            let .Some(named) = track_index(p, id) else { fail bad("Unknown track") }
+            at = named
+        }
+        beside = .Some(new_track_beside(p, at, side, kind)?)
+    }
+    let .Some(clip) = p.tracks[ti].clips.try_remove(ci) else { fail bad("Unknown clip") }
+    let start = std.num.max(start_us, 0)
+    clip.start_us = start
+    let chosen: Option<u64> = .None
+    if beside is .Some(at) {
+        chosen = .Some(insert_track(mut p, at, kind, keep))
+    } else if track_id is .Some(id) && track_index(p, id) is .Some(i) && p.tracks[i].kind == kind {
+        chosen = .Some(i)
+    }
+    let target: u64 = 0
+    if chosen is .Some(i) {
+        target = i
+        if i == 0 && clip.content is .Adjustment(_) | .Shape(_) | .Graphic(_) {
+            target = insert_track(mut p, 1, kind, keep)
+        } else if i == 0 {
+            moved = .Some((clip.id.clone(), start))
+        } else if !is_free(p, i, start, clip.end_us()) {
+            target = insert_track(mut p, i + 1, kind, keep)
+        }
+    } else {
+        target = insert_track(mut p, if kind is .Video { ti + 1 } else { p.tracks.len() }, kind, keep)
+    }
+    put(mut p, target, clip, mut out)
+}
+
+priv struct Together { track_id: str, clips: Vec<nz.model.Clip> }
+
+priv fn add_together(mut groups: Vec<Together>, track_id: str, move clip: nz.model.Clip) {
+    match groups.find_index({ g => g.track_id == track_id }) {
+        .Some(i) => groups[i].clips.push(clip)
+        .None => groups.push(Together { track_id: track_id.clone(), clips: [clip] })
+    }
+}
+
+@overflow(wrap)
+priv fn move_clips(mut p: nz.model.Project, ids: [str], offset_us: i64) needs { Ids } fails { nz.model.Error } {
+    let groups: Vec<Together> = []
+    let earliest: Option<i64> = .None
+    for id in ids {
+        let (ti, ci) = place_of(p, id)?
+        if p.tracks[ti].id == MAIN_TRACK {
+            fail bad("Main-track clips sit back to back; move them onto another track with trackId, or one along the main track with moveClip")
+        }
+        let .Some(clip) = p.tracks[ti].clips.try_remove(ci) else { fail bad("Unknown clip") }
+        earliest = .Some(std.num.min(earliest ?? clip.start_us, clip.start_us))
+        add_together(mut groups, p.tracks[ti].id, clip)
+    }
+    let offset = std.num.max(offset_us, -(earliest ?? 0))
+    for group in move groups {
+        let Together { track_id, clips } = group
+        for c in mut clips { c.start_us += offset }
+        let .Some(i) = track_index(p, track_id) else { fail bad("Unknown track") }
+        let target = i
+        if !all_fit(p, i, clips) {
+            let (kind, keep, muted, hidden) = (p.tracks[i].kind, p.tracks[i].keep_in_place, p.tracks[i].muted, p.tracks[i].hidden)
+            target = insert_track(mut p, i + 1, kind, keep)
+            p.tracks[target].muted = muted
+            p.tracks[target].hidden = hidden
+        }
+        p.tracks[target].clips.append_move(clips)
+    }
+}
+
+priv fn silence(mut m: nz.model.MediaClip) {
+    m.volume = 0.0
+    m.keep_pitch = false
+    m.fade_in_us = 0
+    m.fade_out_us = 0
+    m.clean_voice = false
+    m.dereverb = 0.0
+    m.normalize = false
+    m.leveler = 0.0
+    m.voice_effect = std.Default.default()
+    m.equalizer = std.Default.default()
+    m.room = std.Default.default()
+    m.duck_db = 0.0
+    m.mono = .Off
+}
+
+@overflow(wrap)
+priv fn still_of(p: nz.model.Project, clip: nz.model.Clip, asset: nz.model.Asset, at_us: i64) -> nz.model.Clip {
+    let still = clip.clone()
+    still.anim_loop = .None
+    let (framing, _) = nz.model.effects.transform_at(still, at_us)
+    let shown = nz.model.render.as_looped(p, clip, asset, framing)
+    let source_in = std.num.min(nz.model.retime.source_time(clip, at_us), std.num.max(asset.duration_us - 1, 0))
+    still.anim_in = .None
+    still.anim_out = .None
+    still.transition_in = .None
+    still.keyframes.clear()
+    let _ = still.edit_media { mut m => {
+        if !(shown.scale > 0.0) { shown.scale = m.transform.scale }
+        m.transform = shown.clone()
+        m.source_in_us = source_in
+        m.reverse = false
+        m.ramp = []
+        m.speed = 0.0
+        silence(mut m)
+    } }
+    still
+}
+
+@overflow(wrap)
+priv fn freeze_frame(
+    mut p: nz.model.Project,
+    clip_id: str,
+    at_us: i64,
+    duration_us: Option<i64>,
+    mut out: EditOutcome,
+    mut moved: Option<(str, i64)>,
+    min: i64,
+) needs { Ids } fails { nz.model.Error } {
+    let (ti, ci) = place_of(p, clip_id)?
+    let clip = p.tracks[ti].clips[ci].clone()
+    let .Media(m) = clip.content else { fail bad("Only video clips have a frame to freeze") }
+    let asset = asset_of(p, m.asset_id)?
+    if !(p.tracks[ti].kind is .Video) || !(asset.kind is .Video) { fail bad("Only video clips have a frame to freeze") }
+    if clip.is_freeze() { fail bad("This clip is already a freeze frame") }
+    if !clip.contains(at_us) { fail bad("Move the playhead over the clip to freeze its frame") }
+    let duration = duration_us ?? FREEZE_DURATION_US
+    if duration < min { fail bad("A freeze frame lasts at least one frame") }
+    let still = still_of(p, clip, asset, at_us)
+    still.id = Ids.new_id()
+    still.duration_us = duration
+    let at = at_us
+    if at_us - clip.start_us < min {
+        at = clip.start_us
+    } else if clip.end_us() - at_us < min {
+        at = clip.end_us()
+    } else if ti == 0 && p.unlinked {
+        let _ = split_one(mut p, ti, ci, at_us)
+    } else {
+        let _ = split_clip(mut p, ti, ci, at_us)
+    }
+    still.start_us = at
+    if ti == 0 {
+        moved = .Some((still.id.clone(), at))
+    } else {
+        for c in mut p.tracks[ti].clips { if c.start_us >= at { c.start_us += duration } }
+    }
+    put(mut p, ti, still, mut out)
+}
+
+priv fn duplicate_clip(mut p: nz.model.Project, clip_id: str, mut out: EditOutcome, mut moved: Option<(str, i64)>)
+    needs { Ids } fails { nz.model.Error } {
+    let (ti, ci) = place_of(p, clip_id)?
+    let copy = p.tracks[ti].clips[ci].clone()
+    copy.id = Ids.new_id()
+    copy.start_us = copy.end_us()
+    copy.transition_in = .None
+    if is_read_aloud(p, copy) { copy.reading = reading_for(p, [copy.clone()]) }
+    let target = ti
+    if ti != 0 && !is_free(p, ti, copy.start_us, copy.end_us()) {
+        let (kind, keep) = (p.tracks[ti].kind, p.tracks[ti].keep_in_place)
+        target = free_track(mut p, kind, copy.start_us, copy.end_us(), keep)
+    }
+    if target == 0 { moved = .Some((copy.id.clone(), copy.start_us)) }
+    put(mut p, target, copy, mut out)
+}
+
+priv fn duplicate_as_layer(mut p: nz.model.Project, ids: [str], mut out: EditOutcome) needs { Ids } fails { nz.model.Error } {
+    let groups: Vec<Together> = []
+    for id in ids {
+        let (ti, ci) = place_of(p, id)?
+        if !(p.tracks[ti].kind is .Video) { fail bad("Only clips on video tracks duplicate as a layer") }
+        let copy = p.tracks[ti].clips[ci].clone()
+        copy.id = Ids.new_id()
+        copy.transition_in = .None
+        copy.layer = true
+        let _ = copy.edit_media { mut m => m.volume = 0.0 }
+        add_together(mut groups, p.tracks[ti].id, copy)
+    }
+    for group in move groups {
+        let Together { track_id, clips } = group
+        let .Some(ti) = track_index(p, track_id) else { fail bad("Unknown track") }
+        let layer = insert_track(mut p, ti + 1, .Video, false)
+        for copy in move clips { put(mut p, layer, copy, mut out) }
+    }
+}

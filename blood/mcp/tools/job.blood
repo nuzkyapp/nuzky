@@ -1,0 +1,57 @@
+namespace nz.mcp.params
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(plain: true, deny: true)
+pub struct Job {
+    pub job_id: str
+    pub action: JobAction
+    pub timeout_s: Option<u64>
+}
+
+@derive(nz.serde.Serde, Eq, Show, Copy)
+pub enum JobAction {
+    Get
+    Wait
+    Cancel
+}
+
+namespace nz.mcp.tools.job
+
+const ABOUT: str = "Read job progress/result or request cancellation. What is empty is left out. Use action wait (timeout_s defaults to 25, at most 30) and call it again while running. elapsed_s and remaining_s are whole seconds; remaining_s comes once enough progress has been measured. Tell the user once what runs and roughly how long it takes from remaining_s. After that, write only when something changes. Never ask whether to keep waiting. Cancellation is cooperative after the current engine operation; completed assets remain stored when a later asset is cancelled."
+
+const SCHEMA: str = r##"{
+ "additionalProperties": false,
+ "properties": {
+  "action": {
+   "$ref": "#/$defs/JobAction"
+  },
+  "job_id": {
+   "type": "string"
+  },
+  "timeout_s": {
+   "minimum": 0,
+   "type": [
+    "integer",
+    "null"
+   ]
+  }
+ },
+ "required": [
+  "job_id",
+  "action"
+ ],
+ "type": "object"
+}"##
+
+fn run(b: nz.mcp.Backend, args: nz.mcp.params.Job, _state: nz.session.SessionState, mut turn: Option<nz.session.turns.Turn>) -> nz.serde.Value
+    needs { nz.mcp.Host } fails { nz.model.Error } {
+    if !(args.action is .Wait) { return b.host.jobs.get_for(.Some(b.client.id.clone()), args.job_id, args.action is .Cancel)? }
+    let (usual, longest) = b.job_wait()
+    let timeout = args.timeout_s ?? usual
+    if timeout > longest { fail nz.mcp.failed("INVALID_ARGUMENTS: timeout_s is at most $longest") }
+    let within = std.time.seconds(timeout.to_i64())
+    let waited = b.closed.with({ closed => try b.host.jobs.wait_or_message(mut turn, b.client.id, args.job_id, within, closed) })
+    let job = waited?
+    b.stay_open()
+    job
+}

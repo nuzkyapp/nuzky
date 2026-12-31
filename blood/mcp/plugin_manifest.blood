@@ -1,0 +1,550 @@
+/// The user's plugins: a folder in Nuzky's data with plugin.json and plugin.js, whose `run(ctx)` returns edits that apply as
+/// one batch of a run. The script runs in QuickJS with no modules, files, network, timers or processes, and together with
+/// the check of its edits in a process of its own (`plugin-sandbox`) with a memory limit.
+namespace nz.mcp.plugins
+
+pub const API: u64 = nz.engine.plugin_effects.API
+priv const MAX_TEXT_INPUT: u64 = 500
+/// The rows a plugin may give a dynamic choice, and the characters of each row's value and label.
+const MAX_ROWS: u64 = 500
+const MAX_ROW_CHARS: u64 = 100
+priv const MAX_ACTIONS: u64 = 4
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(deny: true)
+pub struct Manifest {
+    pub nuzky_plugin: u64
+    pub id: str
+    pub name: str
+    pub description: str
+    pub version: str
+    /// Who wrote it and the SPDX id of its licence, such as MIT, from API 4 on; the Gallery lists no plugin without.
+    @nz.serde.Serde(skip: true)
+    pub author: Option<str>
+    @nz.serde.Serde(skip: true)
+    pub license: Option<str>
+    /// The verb on the plugin's button; with `actions`, the first one's label.
+    pub action: str = "Run"
+    /// The plugin's buttons, the first the primary one, from API 2 on; `ctx.action` says which was pressed.
+    @nz.serde.Serde(default: true, skip: true)
+    pub actions: Vec<Action>
+    @nz.serde.Serde(default: true)
+    pub needs: Vec<Need>
+    @nz.serde.Serde(default: true)
+    pub inputs: Vec<Input>
+    /// Headed groups of inputs in the panel, from API 2 on; inputs in none come first, without a heading.
+    @nz.serde.Serde(default: true, skip: true)
+    pub sections: Vec<Section>
+    /// Pictures and sounds in the plugin's folder, by file name, that its edits may add to the project.
+    @nz.serde.Serde(default: true, skip: true)
+    pub files: Vec<str>
+    /// Looks it adds, each one WGSL function in effects/<id>.wgsl (`nz.engine.plugin_effects`).
+    @nz.serde.Serde(default: true, skip: true)
+    pub effects: Vec<nz.engine.plugin_effects.EffectDef>
+    /// Nuzky's tools its `run` may ask for after its edits, so Nuzky can say what the plugin does before it runs.
+    @nz.serde.Serde(default: true, skip: true)
+    pub tools: Vec<str>
+    /// From API 3 on: its script may read and write any file, use the internet and run programs (`nuzky.fs`,
+    /// `nuzky.fetch`, `nuzky.exec`), only in a run the user started from the app after allowing this version of it
+    /// (`plugin_system.allow`). A preview reaches none of them, and an agent cannot run it.
+    @nz.serde.Serde(skip: true)
+    pub full_access: bool = false
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum Need {
+    Words
+    /// From API 2 on, found in the sound by `plugin_data`.
+    Silences
+    Loudness
+    Beats
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(deny: true)
+pub struct Action {
+    pub id: str
+    pub label: str
+    /// A file or folder the app asks the user for when the button is pressed, given to the run as `ctx.file`.
+    @nz.serde.Serde(skip: true)
+    pub ask: Option<Ask>
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(deny: true)
+pub struct Ask {
+    pub kind: AskKind
+    /// What the dialog offers, such as `["xml"]`; any file when empty.
+    @nz.serde.Serde(default: true, skip: true)
+    pub extensions: Vec<str>
+    /// The file name a save dialog suggests; `{project}` stands for the project's name.
+    @nz.serde.Serde(skip: true)
+    pub name: Option<str>
+}
+
+@derive(nz.serde.Serde, Copy, Eq, Show)
+pub enum AskKind { Save, Open, Folder }
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(deny: true)
+pub struct Section {
+    pub label: str
+    pub inputs: Vec<str>
+}
+
+/// Shows an input only while an earlier toggle or choice has this value, or one of these values.
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(deny: true)
+pub struct When {
+    pub input: str
+    pub equals: nz.serde.Value
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(tag: "type", deny: true)
+pub enum Input {
+    Number {
+        id: str
+        label: str
+        min: f64
+        max: f64
+        step: f64
+        default: f64
+        @nz.serde.Serde(skip: true)
+        unit: Option<str>
+        @nz.serde.Serde(skip: true)
+        when: Option<When>
+    }
+    Toggle {
+        id: str
+        label: str
+        default: bool
+        @nz.serde.Serde(skip: true)
+        when: Option<When>
+    }
+    Choice {
+        id: str
+        label: str
+        options: Options
+        /// A dynamic choice starts with none chosen, "".
+        @nz.serde.Serde(default: true)
+        default: str
+        @nz.serde.Serde(skip: true)
+        when: Option<When>
+    }
+    /// Checkboxes, from API 2 on; its value is the list of values checked.
+    Multi {
+        id: str
+        label: str
+        options: Options
+        @nz.serde.Serde(default: true)
+        default: Vec<str>
+        @nz.serde.Serde(skip: true)
+        when: Option<When>
+    }
+    Text {
+        id: str
+        label: str
+        default: str
+        @nz.serde.Serde(skip: true)
+        when: Option<When>
+    }
+    Color {
+        id: str
+        label: str
+        default: str
+        @nz.serde.Serde(skip: true)
+        when: Option<When>
+    }
+}
+
+@derive(nz.serde.Serde, Eq, Show)
+@nz.serde.Serde(deny: true)
+pub struct Choice {
+    pub value: str
+    pub label: str
+}
+
+/// How options that are no list of them begin to say so; `nz.serde.message` lets it through.
+priv const NO_OPTIONS: str = "invalid options: "
+
+/// A choice's options: listed in the manifest, or `"dynamic"`, the rows the plugin's `run` returns in `items`.
+@derive(Eq, Show)
+pub enum Options { Fixed(Vec<Choice>), Dynamic }
+
+impl std.Json for Options {
+    fn to_json(x: Self, mut out: [u8], mut at: u64) {
+        match x {
+            .Fixed(options) => std.Json.to_json(options, mut out, mut at)
+            .Dynamic => std.json.put_str(mut out, mut at, "dynamic")
+        }
+    }
+    fn from_json(bytes: [u8], mut at: u64) -> Self fails { std.json.Bad } { std.Json.from_json_at<Self>(bytes, mut at, 0)? }
+    fn from_json_at(bytes: [u8], mut at: u64, depth: u64) -> Self fails { std.json.Bad } {
+        let start = at
+        let given = std.Json.from_json_at<nz.serde.Value>(bytes, mut at, depth)?
+        if given is .Text(text) && text == "dynamic" { return .Dynamic }
+        match nz.mcp.params.decoded<Vec<Choice>>(given) {
+            .Ok(options) => .Fixed(options)
+            .Err(why) => fail std.json.Bad {
+                at: start, field: .None, expected: "$NO_OPTIONS$why", found: .Other,
+            }
+        }
+    }
+    fn absent() -> Self fails { std.json.Bad } { fail nz.serde.missing(0, "Options") }
+}
+
+fn Input.id(i: Input) -> str {
+    match i {
+        .Number { id, .. } => id.clone()
+        .Toggle { id, .. } => id.clone()
+        .Choice { id, .. } => id.clone()
+        .Multi { id, .. } => id.clone()
+        .Text { id, .. } => id.clone()
+        .Color { id, .. } => id.clone()
+    }
+}
+
+fn Input.label(i: Input) -> str {
+    match i {
+        .Number { label, .. } => label.clone()
+        .Toggle { label, .. } => label.clone()
+        .Choice { label, .. } => label.clone()
+        .Multi { label, .. } => label.clone()
+        .Text { label, .. } => label.clone()
+        .Color { label, .. } => label.clone()
+    }
+}
+
+fn Input.when(i: Input) -> Option<When> {
+    match i {
+        .Number { when, .. } => when.clone()
+        .Toggle { when, .. } => when.clone()
+        .Choice { when, .. } => when.clone()
+        .Multi { when, .. } => when.clone()
+        .Text { when, .. } => when.clone()
+        .Color { when, .. } => when.clone()
+    }
+}
+
+fn Input.dynamic(i: Input) -> bool {
+    match i { .Choice { options, .. } => options is .Dynamic, .Multi { options, .. } => options is .Dynamic, _ => false }
+}
+
+fn Input.default(i: Input) -> nz.serde.Value {
+    match i {
+        .Number { default, .. } => nz.serde.Value.from_f64(default)
+        .Toggle { default, .. } => nz.mcp.json.flag(default)
+        .Multi { default, .. } => nz.mcp.json.texts(default)
+        .Choice { default, .. } => nz.mcp.json.text(default)
+        .Text { default, .. } => nz.mcp.json.text(default)
+        .Color { default, .. } => nz.mcp.json.text(default)
+    }
+}
+
+priv fn listed(options: [Choice]) -> str { std.text.join([o.value.clone() for o in options], ", ") }
+
+priv fn offers(options: [Choice], value: str) -> bool {
+    for o in options { if o.value == value { return true } }
+    false
+}
+
+/// Whether the value is a text of at most `max` characters.
+priv fn text_within(value: nz.serde.Value, max: u64) -> bool { if value is .Text(text) { std.text.char_count(text) <= max } else { false } }
+
+priv fn Input.check(i: Input, value: nz.serde.Value) fails { nz.model.Error } {
+    let (valid, expected): (bool, str) = match i {
+        .Number { min, max, .. } => {
+            let fits = if value.as_f64() is .Some(v) { v >= min && v <= max } else { false }
+            (fits, "a number from ${nz.model.display_f64(min)} to ${nz.model.display_f64(max)}")
+        }
+        .Toggle { .. } => (value is .Bool(_), "true or false")
+        .Choice { options, .. } => match options {
+            .Fixed(options) => (if value is .Text(text) { offers(options, text) } else { false }, "one of ${listed(options)}")
+            .Dynamic => (text_within(value, MAX_ROW_CHARS), "the value of one of its rows, or \"\" for none")
+        }
+        .Multi { options, .. } => {
+            let picked = picks(value)
+            match options {
+                .Fixed(options) => (
+                    if picked is .Some(all) { !all.any({ one => !offers(options, one) }) } else { false },
+                    "a list of distinct values from ${listed(options)}",
+                )
+                .Dynamic => (
+                    if picked is .Some(all) { all.len() <= MAX_ROWS && !all.any({ one => std.text.char_count(one) > MAX_ROW_CHARS }) } else { false },
+                    "a list of distinct values of its rows",
+                )
+            }
+        }
+        .Text { .. } => (text_within(value, MAX_TEXT_INPUT), "text of at most $MAX_TEXT_INPUT characters")
+        .Color { .. } => (if value is .Text(text) { nz.engine.plugin_effects.is_color(text) } else { false }, "a colour written #RRGGBB")
+    }
+    if !valid { fail nz.mcp.failed("INVALID_INPUT: ${i.id()} must be $expected") }
+}
+
+/// The values of a `multi` input, when they are distinct texts.
+fn picks(value: nz.serde.Value) -> Option<Vec<str>> {
+    let .List(items) = value else { return .None }
+    let (all, seen): (Vec<str>, Set<str>) = ([], Set.new<str>())
+    for item in items {
+        let .Text(text) = item else { return .None }
+        if !seen.insert(text.clone()) { return .None }
+        all.push(text.clone())
+    }
+    .Some(all)
+}
+
+fn broken(why: str) -> nz.model.Error { nz.mcp.failed("PLUGIN_BROKEN: plugin.json: $why") }
+
+/// Whether a text says something and has at most `max` characters.
+fn short(text: str, max: u64) -> bool { !nz.unicode.trim(text).is_empty() && std.text.char_count(text) <= max }
+
+/// Whether an id is 1 to 40 letters, digits, `_` and, with `dashes`, `-`.
+priv fn is_name(id: str, dashes: bool) -> bool {
+    if id.is_empty() || id.len() > 40 { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !(std.text.is_ascii_alnum(c) || c == '_' || dashes && c == '-') { return false }
+    }
+    true
+}
+
+fn manifest(value: nz.serde.Value) -> Manifest fails { nz.model.Error } {
+    let given: Option<u64> = if value.get("nuzkyPlugin") is .Some(v) { v.as_u64() } else { .None }
+    let .Some(api) = given else { fail broken("nuzkyPlugin must be 1, 2, 3 or 4") }
+    if api > API { fail nz.mcp.failed("PLUGIN_API_NEWER: This plugin needs a newer Nuzky. Update Nuzky.") }
+    if api < 1 { fail nz.mcp.failed("PLUGIN_API_OLD: This plugin was made for an older Nuzky. Ask its author for a new version.") }
+    let m = match nz.mcp.params.decoded<Manifest>(value) { .Ok(m) => m, .Err(why) => fail broken(why.replace(NO_OPTIONS, "options must be a list of {value, label} or \"dynamic\": ")) }
+    if api < 2 && m.needs.any({ need => need != .Words }) { fail broken("needs silences, loudness or beats only with nuzkyPlugin 2") }
+    if api < 2 && !m.files.is_empty() { fail broken("files needs nuzkyPlugin 2") }
+    if m.files.len() > nz.mcp.plugin_files.MAX_FILES { fail broken("at most ${nz.mcp.plugin_files.MAX_FILES} files") }
+    let names = Set.new<str>()
+    for name in m.files {
+        let _ = nz.mcp.plugin_files.kind(name) catch { e => fail broken("files: ${e.message}") }
+        if !names.insert(std.text.ascii_lower_str(name)) { fail broken("files names $name twice") }
+    }
+    check_tools(api, m)?
+    if !nz.engine.plugin_effects.is_id(m.id) { fail broken("id is 1 to 40 lowercase letters, digits and dashes") }
+    if m.id == nz.engine.plugin_effects.BUILT_IN {
+        fail broken("id ${nz.engine.plugin_effects.BUILT_IN} is Nuzky's own effects; choose another")
+    }
+    for (field, text, max) in [
+        ("name", m.name.clone(), 40u64), ("description", m.description.clone(), 300), ("version", m.version.clone(), 20), ("action", m.action.clone(), 24),
+    ] {
+        if !short(text, max) { fail broken("$field needs 1 to $max characters") }
+    }
+    if m.inputs.len() > 20 { fail broken("at most 20 inputs") }
+    check_effects(api, m)?
+    check_inputs(m)?
+    panel(api, mut m)?
+    access(api, m)?
+    m
+}
+
+priv fn check_tools(api: u64, m: Manifest) fails { nz.model.Error } {
+    if api < 2 && !m.tools.is_empty() { fail broken("tools needs nuzkyPlugin 2") }
+    let tools = Set.new<str>()
+    for tool in m.tools {
+        let .Some(known) = nz.mcp.plugin_tools.Tool.named(tool) else {
+            fail broken("tools: $tool is not a tool plugins can use; they can use ${nz.mcp.plugin_tools.all_names()}")
+        }
+        if !tools.insert(tool.clone()) { fail broken("tools names $tool twice") }
+        if known.reads_words() && !m.needs.contains(.Words) { fail broken("$tool reads the transcript, so needs must include \"words\"") }
+    }
+}
+
+priv fn check_effects(api: u64, m: Manifest) fails { nz.model.Error } {
+    if api < 2 && !m.effects.is_empty() { fail broken("effects needs nuzkyPlugin 2") }
+    if api < nz.engine.plugin_effects.KINDS_API && m.effects.any({ e => e.kind != .Effect }) { fail broken("kind of an effect needs nuzkyPlugin 4") }
+    if api < 4 && (m.author.is_some() || m.license.is_some()) { fail broken("author and license need nuzkyPlugin 4") }
+    for (field, text) in [("author", m.author.clone()), ("license", m.license.clone())] {
+        if text is .Some(said) && !(short(said, 60) && !said.contains("\n")) { fail broken("$field needs 1 to 60 characters on one line") }
+    }
+    if m.effects.len() > nz.engine.plugin_effects.MAX_PLUGIN_EFFECTS { fail broken("at most ${nz.engine.plugin_effects.MAX_PLUGIN_EFFECTS} effects") }
+    if nz.engine.plugin_effects.check_defs(m.effects) is .Err(why) { fail broken(why) }
+}
+
+priv fn check_inputs(m: Manifest) fails { nz.model.Error } {
+    let ids = Set.new<str>()
+    for input in m.inputs {
+        let id = input.id()
+        if !is_name(id, false) || !ids.insert(id.clone()) {
+            fail broken("input id ${nz.unicode.quoted(id)} must be distinct, 1 to 40 letters, digits and _")
+        }
+        if !short(input.label(), 40) { fail broken("the label of input $id needs 1 to 40 characters") }
+        match input {
+            .Number { min, max, step, unit, .. } => {
+                let fits = min.is_finite() && max.is_finite() && min < max && step.is_finite() && step > 0.0
+                if !fits || std.text.char_count(unit ?? "") > 12 {
+                    fail broken("input $id needs min below max, a positive step and a unit of at most 12 characters")
+                }
+            }
+            .Choice { options, default, .. } => check_options(id, options, default.is_empty())?
+            .Multi { options, default, .. } => check_options(id, options, default.is_empty())?
+            _ => {}
+        }
+        input.check(input.default()) catch { e =>
+            fail broken("the default of ${std.text.strip_prefix(e.message, "INVALID_INPUT: ") ?? e.message}")
+        }
+    }
+}
+
+priv fn check_options(id: str, all: Options, starts_empty: bool) fails { nz.model.Error } {
+    match all {
+        .Fixed(options) => {
+            let (values, fits) = (Set.new<str>(), options.len() >= 1 && options.len() <= 20)
+            for o in options {
+                let chars = std.text.char_count(o.value)
+                if !values.insert(o.value.clone()) || chars < 1 || chars > 40 || !short(o.label, 40) { fits = false }
+            }
+            if !fits { fail broken("input $id needs 1 to 20 options with distinct values and labels of 1 to 40 characters") }
+        }
+        .Dynamic => if !starts_empty { fail broken("input $id has dynamic options, so it starts with none: leave out its default") }
+    }
+}
+
+/// Checks what API 3 adds: full access, and the files its buttons ask for, which only a plugin with it can use.
+priv fn access(api: u64, m: Manifest) fails { nz.model.Error } {
+    if m.full_access && api < 3 { fail broken("fullAccess needs nuzkyPlugin 3") }
+    for action in m.actions {
+        let .Some(ask) = action.ask else { continue }
+        let id = action.id.clone()
+        if !m.full_access { fail broken("ask of action $id needs \"fullAccess\": true") }
+        if ask.extensions.len() > 10 || ask.extensions.any({ e => !is_extension(e) }) {
+            fail broken("ask of action $id: at most 10 extensions of 1 to 10 letters and digits, without the dot")
+        }
+        if ask.kind == .Folder && !ask.extensions.is_empty() { fail broken("ask of action $id: a folder has no extensions") }
+        if ask.name is .Some(name) {
+            let chars = std.text.char_count(name)
+            if ask.kind != .Save || chars < 1 || chars > 100 || name.contains("/") || name.contains("\\") || has_control(name) {
+                fail broken("ask of action $id: name is a file name of 1 to 100 characters, only for save")
+            }
+        }
+    }
+}
+
+priv fn is_extension(e: str) -> bool {
+    if e.is_empty() || e.len() > 10 { return false }
+    for i in 0..e.len() { if !std.text.is_ascii_alnum(e.byte(i)) { return false } }
+    true
+}
+
+fn is_control(c: u32) -> bool { c < 32 || c >= 127 && c < 160 }
+
+fn has_control(text: str) -> bool {
+    for c in text.chars() { if is_control(c) { return true } }
+    false
+}
+
+/// Checks what API 2 adds to the panel: buttons, headed sections, inputs shown for another's value, checkboxes and rows the
+/// plugin gives. Nuzky draws all of it with its own controls; no text of a plugin is ever markup.
+priv fn panel(api: u64, mut m: Manifest) fails { nz.model.Error } {
+    let newer = !m.actions.is_empty() || !m.sections.is_empty() || m.inputs.any({ i => i is .Multi { .. } || i.when().is_some() || i.dynamic() })
+    if api < 2 && newer { fail broken("actions, sections, when, multi and dynamic options need nuzkyPlugin 2") }
+    if m.actions.len() > MAX_ACTIONS { fail broken("at most $MAX_ACTIONS actions") }
+    let ids = Set.new<str>()
+    for action in m.actions {
+        let id = action.id.clone()
+        if !is_name(id, true) || !ids.insert(id.clone()) {
+            fail broken("action id ${nz.unicode.quoted(id)} must be distinct, 1 to 40 letters, digits, - and _")
+        }
+        if !short(action.label, 24) { fail broken("the label of action $id needs 1 to 24 characters") }
+    }
+    if !m.actions.is_empty() { m.action = m.actions[0].label.clone() }
+    for at in 0..m.inputs.len() {
+        let .Some(when) = m.inputs[at].when() else { continue }
+        let id = m.inputs[at].id()
+        let .Some(other) = m.inputs.find_index({ i => i.id() == when.input }) else {
+            fail broken("when of input $id names ${nz.unicode.quoted(when.input)}, which is not an input before it")
+        }
+        if other >= at { fail broken("when of input $id names ${nz.unicode.quoted(when.input)}, which is not an input before it") }
+        let equals = match when.equals {
+            .List(values) => !values.is_empty() && values.len() <= 20 && !values.any({ v => !takes(m.inputs[other], v) })
+            value => takes(m.inputs[other], value)
+        }
+        if !equals {
+            fail broken("when of input $id needs a toggle or a choice with listed options, and equals one of its values or a list of them")
+        }
+    }
+    if m.sections.len() > 10 { fail broken("at most 10 sections") }
+    let placed = Set.new<str>()
+    for section in m.sections {
+        if !short(section.label, 40) || section.inputs.is_empty() { fail broken("a section needs a label of 1 to 40 characters and at least one input") }
+        for id in section.inputs {
+            if !m.inputs.any({ i => i.id() == id }) {
+                fail broken("section ${nz.unicode.quoted(section.label)} names ${nz.unicode.quoted(id)}, which is not an input")
+            }
+            if !placed.insert(id.clone()) { fail broken("input $id is in two sections") }
+        }
+    }
+}
+
+/// Whether `when` may wait for this value of `other`.
+priv fn takes(other: Input, value: nz.serde.Value) -> bool {
+    match other {
+        .Toggle { .. } => value is .Bool(_)
+        .Choice { options, .. } => if options is .Fixed(options) && value is .Text(text) { offers(options, text) } else { false }
+        _ => false
+    }
+}
+
+/// The plugin's buttons; one without `actions` has one, `run`, labelled with its `action`.
+fn actions(m: Manifest) -> Vec<Action> {
+    if m.actions.is_empty() { [Action { id: "run", label: m.action.clone(), ask: .None }] } else { m.actions.clone() }
+}
+
+/// The action pressed, the primary one when none is named.
+fn action(m: Manifest, pressed: Option<str>) -> Action fails { nz.model.Error } {
+    let all = actions(m)
+    let .Some(id) = pressed else { return all[0].clone() }
+    let .Some(at) = all.find_index({ a => a.id == id }) else {
+        fail nz.mcp.failed("INVALID_INPUT: $id is not an action of this plugin; its actions are ${std.text.join([a.id.clone() for a in all], ", ")}")
+    }
+    all[at].clone()
+}
+
+/// The plugin's rows checked against its dynamic inputs: they name no other input, and every value given is still one of
+/// them, so a run never acts on a row that is gone since the preview showed it.
+fn rows(m: Manifest, values: nz.serde.Value, items: nz.serde.Sorted<Vec<Choice>>) fails { nz.model.Error } {
+    for id in items.keys {
+        if !m.inputs.any({ i => i.id() == id && i.dynamic() }) {
+            fail nz.mcp.failed("PLUGIN_FAILED: items names $id, which is not an input with \"options\": \"dynamic\"")
+        }
+    }
+    for input in m.inputs {
+        if !input.dynamic() { continue }
+        let id = input.id()
+        let given: Vec<str> = match nz.mcp.json.copy(values, id) {
+            .Text(one) => if one.is_empty() { [] } else { [one.clone()] }
+            other => picks(other) ?? []
+        }
+        for one in given {
+            let there = if items.get(id) is .Some(rows) { offers(rows.view_of(), one) } else { false }
+            if !there { fail nz.mcp.failed("INVALID_INPUT: \"${input.label()}\": the one you chose is gone. Choose another.") }
+        }
+    }
+}
+
+/// Each input's value, checked against the manifest; those not given take their default.
+fn inputs(m: Manifest, given: nz.serde.Sorted<nz.serde.Value>) -> nz.serde.Value fails { nz.model.Error } {
+    for key in given.keys {
+        if !m.inputs.any({ i => i.id() == key }) { fail nz.mcp.failed("INVALID_INPUT: $key is not an input of this plugin") }
+    }
+    let all = nz.serde.Sorted.new<nz.serde.Value>()
+    for input in m.inputs {
+        let value = if given.get(input.id()) is .Some(held) { held.to_owned() } else { input.default() }
+        input.check(value)?
+        all.insert(input.id(), value)
+    }
+    nz.serde.Value.Object(all)
+}
+
+/// A plugin without plugin.js only adds effects, so nothing a run reads or offers may be in its manifest.
+fn only_effects(m: Manifest) fails { nz.model.Error } {
+    for (field, empty) in [
+        ("needs", m.needs.is_empty()), ("inputs", m.inputs.is_empty()), ("sections", m.sections.is_empty()), ("actions", m.actions.is_empty()),
+        ("files", m.files.is_empty()), ("tools", m.tools.is_empty()),
+    ] {
+        if !empty { fail broken("$field needs a plugin.js to run; a plugin with only effects has none") }
+    }
+}

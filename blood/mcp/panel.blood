@@ -1,0 +1,177 @@
+/// What the AI panel's own agents are spared, since each of their steps sends the whole conversation again: opening and
+/// ending runs, asking after a job every half minute and asking for the frames of an export. An MCP client gets none of it, as
+/// Nuzky does not know where its messages begin and end; Claude Code in a terminal is spared what can be without knowing it
+/// (`alone`, `claude_code`). See docs/AI-ARCHITECTURE.md, What a request costs.
+namespace nz.mcp.panel
+
+/// The run_id that asks for a run by name, for a tool that only looks when it gets none.
+priv const OPEN: str = "open"
+/// The longest a wait for a job lasts: under the five minutes that a prompt cache, and a run without calls, live.
+const LONGEST_WAIT_S: u64 = nz.agent.LONGEST_WAIT_S
+/// What needs no run of its own and may take long, or refuses one: a run Nuzky opened is kept before it.
+const AFTER_A_RUN: [str; 6] = ["export_video", "export_timeline", "export_thumbnail", "rough_cut", "transcribe", "undo_to"]
+/// Those that hand the cut on, so the agent first hears of a word it cut through.
+const HANDS_ON: [str; 2] = ["export_video", "export_timeline"]
+/// Tools that take a run's id for that run alone.
+priv const OF_ONE_RUN: [str; 2] = ["end_run", "undo_run"]
+
+priv const BEGIN_RUN: str = "Open an editing run yourself, which you rarely need: a tool that changes the project opens one when you leave run_id out, or joins the one open, and Nuzky keeps it when you export, transcribe or finish answering. All you change for one message is one undo step anyway. A run you open here is yours to end."
+priv const END_RUN: str = "Keep or discard the open run now; leave run_id out for the one open. You rarely need keep: exporting and finishing your answer keep it. Call it in the same step as the last edit when you cut speech with apply_edits and do not export: keep lists cuts_through_words [{t_us, split_words, kept_words}] when a cut takes part of a word. Hear it with get_waveform and move that edge with an apply_edits trimClip so each word of kept_words plays whole and the other split words not at all. kept_words keep their middle, so get_transcript and the captions already have them and stay as they are. discard takes back what the open run changed."
+priv const JOB: str = "Read a job's progress and result, wait for it or cancel it. Leave timeout_s out: wait then answers when the job is done, when the user writes to you, or after a few minutes with the job still running; then call it again. elapsed_s and remaining_s are whole seconds; remaining_s comes once enough progress has been measured. Cancellation is cooperative after the current engine operation; completed assets remain stored when a later asset is cancelled."
+priv const EXPORT: str = "Here it answers once the export is done; call job only when it comes back running. It first keeps the run Nuzky opened for you. When a cut takes part of a word it first answers not_exported with cuts_through_words instead: mend them as end_run says and call it again, or call it again at once to export them as they are. A done export comes with the pictures of check.frame_time_us; look only at pages its frames says are missing."
+priv const MIX: str = "run_id \"open\" mixes without begin_run."
+
+/// The catalogue as the panel's agents get it: no run_id is required, and the tools say what Nuzky does for them.
+fn adapt(mut tools: Vec<nz.mcp.catalog.Tool>) needs { nz.mcp.Native, nz.mcp.Kept } {
+    for tool in mut tools {
+        if works_in_a_run(tool.name) || tool.name == "end_run" { nz.mcp.catalog.not_required(mut tool.schema, "run_id") }
+        match tool.name {
+            "begin_run" => { tool.description = BEGIN_RUN }
+            "end_run" => { tool.description = END_RUN }
+            "job" => { tool.description = JOB }
+            "export_video" => tool.description.push(" $EXPORT")
+            "mix_sound" => tool.description.push(" $MIX")
+            _ => {}
+        }
+    }
+}
+
+/// Whether the tool works in a run, which its arguments say.
+fn works_in_a_run(name: str) -> bool needs { nz.mcp.Native, nz.mcp.Kept } {
+    let known = nz.mcp.remembered({ mut m => m.in_a_run.clone() })
+    if known.is_empty() {
+        for tool in nz.mcp.catalog.catalog() {
+            if nz.mcp.rules.is_in(OF_ONE_RUN, tool.name) { continue }
+            if tool.schema.at([.Key("properties"), .Key("run_id")]) is .Some(_) { known.push(tool.name.clone()) }
+        }
+        nz.mcp.remembered({ mut m => { m.in_a_run = known.clone() } })
+    }
+    known.contains(name)
+}
+
+/// What Nuzky keeps track of for a panel's agent through one of its turns.
+struct Kept {
+    /// The run Nuzky opened for it, which Nuzky ends.
+    run: Option<str> = .None
+    /// The agent heard which words the cuts go through, and Nuzky opened no run since.
+    heard: bool = false
+    /// The cuts through words it was told of.
+    told: Vec<nz.mcp.waveform.CutThrough> = []
+    /// The cuts through words that were there before Claude Code in a terminal began its change.
+    before: Option<Vec<nz.mcp.waveform.CutThrough>> = .None
+    /// Those its changes made since its last export.
+    made: Vec<nz.mcp.waveform.CutThrough> = []
+    /// The exports whose frames it has seen.
+    seen: Vec<str> = []
+}
+
+fn names_a_run(arguments: nz.serde.Value) -> bool { nz.mcp.json.has(arguments, "run_id") && !nz.mcp.json.says(arguments, "run_id", OPEN) }
+
+/// The name of a run Nuzky opens for `tool`, which the editor and the versions show: `build_captions` is "Build captions".
+fn label(tool: str) -> str {
+    let words = tool.replace("_", " ")
+    if words.is_empty() { words } else { "${nz.unicode.to_uppercase(words[0..1])}${words[1..words.len()]}" }
+}
+
+namespace nz.mcp
+
+fn Backend.of_the_panel(b: Backend) -> bool { b.answer_within.is_some() }
+
+/// Waits for a job as long as the panel's agent lets a tool take, `seconds`, rather than the time any MCP client does.
+pub fn Backend.waiting(move b: Backend, seconds: Option<u64>) -> Backend {
+    b.wait_within = if seconds is .Some(s) { .Some(std.time.seconds(std.num.min(s, nz.mcp.panel.LONGEST_WAIT_S).to_i64())) } else { .None }
+    b
+}
+
+/// Shows a finished export at the width ChatGPT asks for when it looks itself, half the tokens of the usual one.
+pub fn Backend.with_small_frames(move b: Backend) -> Backend {
+    b.frame_width = .Some(200)
+    b
+}
+
+/// Gives a call that changes the project the run it is part of, opening one when none is.
+fn Backend.enter_run(b: Backend, name: str, mut arguments: nz.serde.Value, mut state: nz.session.SessionState, mut runs: Set<str>)
+    needs { Host } fails { nz.model.Error } {
+    let into_the_style = name == "use_template" && nz.mcp.json.says(arguments, "target", "style")
+    if !b.of_the_panel() || !(b.client.access is .Write) || !(arguments is .Object(_)) || nz.mcp.panel.names_a_run(arguments) || into_the_style { return }
+    if !(nz.mcp.panel.works_in_a_run(name) || name == "end_run") { return }
+    let mine: Option<str> = if state.open_run is .Some(run) && runs.contains(run.run_id) { .Some(run.run_id.clone()) } else { .None }
+    if name != "end_run" && mine is .Some(run) && b.may_end(run) && b.host.session.run_of_an_earlier_message() {
+        let _ = b.keep_run(run)?
+        mine = .None
+    }
+    if mine is .None {
+        if name == "end_run" { return }
+        for run in runs.items_view() {
+            if b.host.session.run_stopped(run) { fail failed("RUN_STOPPED: run was stopped by the user") }
+        }
+        if b.host.jobs.gone(b.client.id) { fail failed("RUN_STOPPED: run was stopped by the user") }
+        let run = b.begin_run(nz.mcp.panel.label(name), .None)?.run_id
+        let _ = runs.insert(run.clone())
+        b.kept.with_mutex({ mut kept =>
+            kept.run = .Some(run.clone())
+            kept.heard = false
+        })
+        state = b.host.session.state()?
+        mine = .Some(run)
+    }
+    if mine is .Some(run) { nz.mcp.json.set(mut arguments, "run_id", nz.mcp.json.text(run)) }
+}
+
+/// Keeps the run Nuzky opened before a call that needs none, so the editor is free while it goes on. Gives the answer
+/// instead of the call when an export would hand on a cut through a word the agent has not heard of.
+fn Backend.leave_run(b: Backend, name: str, arguments: nz.serde.Value, mut state: nz.session.SessionState) -> Option<nz.serde.Value>
+    needs { Host } fails { nz.model.Error } {
+    let waits = name == "job" && nz.mcp.json.says(arguments, "action", "wait")
+    let hands_on = nz.mcp.rules.is_in(nz.mcp.panel.HANDS_ON, name)
+    if !b.of_the_panel() && hands_on { return b.not_exported(b.made_and_left()) }
+    if !b.of_the_panel() || !(waits || nz.mcp.rules.is_in(nz.mcp.panel.AFTER_A_RUN, name)) { return .None }
+    if waits {
+        let left = b.runs.try_with_mutex({ mut _runs =>
+            try {
+                state = b.host.session.state()?
+                b.keep_mine(mut state)?
+            }
+        })
+        if left is .Some(.Err(why)) { fail why.clone() }
+    } else {
+        b.keep_mine(mut state)?
+    }
+    if !hands_on || b.kept.with_mutex({ mut kept => std.mem.replace(mut kept.heard, true) }) { return .None }
+    b.not_exported(b.unheard_cuts_through_words())
+}
+
+/// Keeps the open run when Nuzky opened it.
+priv fn Backend.keep_mine(b: Backend, mut state: nz.session.SessionState) needs { Host } fails { nz.model.Error } {
+    let .Some(open) = state.open_run else { return }
+    if !b.may_end(open.run_id) { return }
+    let _ = b.keep_run(open.run_id)?
+    state = b.host.session.state()?
+}
+
+/// Whether Nuzky opened the run and no job, such as a reframe or a voice, has yet to write into it.
+priv fn Backend.may_end(b: Backend, run: str) -> bool {
+    let mine = b.kept.with_mutex({ mut kept => kept.run == .Some(run.clone()) })
+    mine && !b.host.jobs.works_in(run)
+}
+
+/// Keeps the run as the agent's end_run does.
+fn Backend.keep_run(b: Backend, run: str) -> nz.session.RunResult needs { Host } fails { nz.model.Error } {
+    if (try b.lay_out_round_speakers(run)) is .Err(why) { std.Log.warn("Colour fields keep their usual place for the speaker: ${why.full()}") }
+    b.host.session.end_run(run, .Keep)?
+}
+
+/// Whether the panel's agent ends a run without naming one while none is open.
+fn Backend.nothing_to_end(b: Backend, arguments: nz.serde.Value) -> bool { b.of_the_panel() && !nz.mcp.panel.names_a_run(arguments) }
+
+/// Keeps the run left open at the end of the agent's turn.
+fn Backend.keep_at_the_end(b: Backend, run: str) needs { Host } fails { nz.model.Error } {
+    let _ = if b.of_the_panel() { b.keep_run(run)? } else { b.host.session.end_run(run, .Keep)? }
+}
+
+/// How long `job` waits, and the longest it may be asked to, in seconds.
+fn Backend.job_wait(b: Backend) -> (u64, u64) {
+    let .Some(within) = b.wait_within else { return (25, 30) }
+    let seconds = (within.ns / 1_000_000_000).to_u64()
+    (seconds, std.num.max(seconds, 30))
+}

@@ -1,0 +1,117 @@
+namespace nz.analysis
+
+/// Shorter stretches of the same picture are pauses between two changes rather than a still part.
+pub const STILL_US: i64 = 2000000
+
+/// Where the picture of a video stays the same for at least `STILL_US`, in the video's own time. Every look is compared
+/// with the first of its stretch, so slow progress ends a stretch too, and a line of text that shows for a moment splits
+/// one. A blinking text cursor does not. What shows for less than 0.2 s can be missed.
+@overflow(wrap)
+pub fn still_ranges_cancellable(
+    asset: nz.model.Asset, cancelled: () -> bool, progress: (f32) -> (),
+) -> Vec<Range> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    if !(asset.kind is .Video) { fail nz.engine.Error.new("Finding still parts requires video") }
+    let decoder = nz.engine.media.VideoDecoder.open(asset.path) catch {
+        e => fail e.within("Opening video to find still parts")
+    }
+    defer nz.engine.media.VideoDecoder.close(move decoder)
+    let stretches = nz.analysis.still.Stretches {}
+    let looked: Option<i64> = .None
+    let held = nz.analysis.still.next(mut decoder)?
+    defer nz.engine.media.drop_picture(move held)
+    while held is .Some(shown) {
+        if cancelled() { fail nz.engine.Error.new("CANCELLED: finding still parts cancelled") }
+        let time_us = shown.t_us
+        let after = nz.analysis.still.next(mut decoder)?
+        let (last, next_us) = if after is .Some(p) { (false, p.t_us) } else { (true, asset.duration_us) }
+        let shown_until_us = std.num.max(next_us, time_us)
+        let .Some(picture) = std.mem.replace(mut held, move after) else { break }
+        defer nz.engine.media.Picture.close(move picture)
+        if last || !(looked is .Some(at) && shown_until_us - at < nz.analysis.still.LOOK_EVERY_US) {
+            let facts = picture.frame.facts()
+            let (w, h) = nz.analysis.still.look_size(facts.width, facts.height)
+            let small = decoder.convert(picture, w, h) catch { e => fail e.within("Downscaling frame") }
+            stretches.look(time_us, shown_until_us, small.image.data, w.to_u64())
+            looked = .Some(time_us)
+            progress(time_us.to_f32() / std.num.max(asset.duration_us, 1).to_f32())
+        }
+    }
+    nz.analysis.still.Stretches.finish(move stretches)
+}
+
+namespace nz.analysis.still
+
+/// How often the picture is looked at. A screen recorder writes no frames while nothing changes, so the last frame before
+/// a gap is always looked at.
+const LOOK_EVERY_US: i64 = 200000
+/// Long side of the compared pictures: two letters of small text on a 5K screen still show as letters.
+priv const LOOK_SIDE: u32 = 960
+/// How far a colour channel must move to count, above what a codec changes in a picture that stays.
+priv const CHANNEL_STEP: u8 = 24
+/// Scattered pixels a codec may change by more than that.
+priv const NOISE_PIXELS: u64 = 6
+/// The largest text cursor in the compared pictures, that of a terminal window of 80 columns recorded alone.
+priv const CURSOR_WIDTH: u64 = 14
+priv const CURSOR_HEIGHT: u64 = 32
+
+fn next(
+    mut decoder: nz.engine.media.VideoDecoder,
+) -> Option<nz.engine.media.Picture> needs { nz.engine.media.Reading } fails { nz.engine.Error } {
+    decoder.next_frame() catch { e => fail e.within("Decoding frame") }
+}
+
+fn look_size(width: u32, height: u32) -> (u32, u32) {
+    let long = std.num.max(std.num.max(width, height), 1)
+    let side = std.num.min(LOOK_SIDE, long)
+    (std.num.max(width * side / long, 2), std.num.max(height * side / long, 2))
+}
+
+struct Stretches {
+    range: nz.analysis.Range = nz.analysis.Range { start_us: 0, end_us: 0 }
+    /// The first picture of the stretch, empty before there is one.
+    first: Vec<u8> = []
+    still: Vec<nz.analysis.Range> = []
+}
+
+fn Stretches.look(mut s: Stretches, time_us: i64, shown_until_us: i64, move picture: Vec<u8>, width: u64) {
+    if !s.first.is_empty() && same_picture(s.first, picture, width) {
+        s.range.end_us = shown_until_us
+        return
+    }
+    s.end_stretch()
+    s.range = nz.analysis.Range { start_us: time_us, end_us: shown_until_us }
+    s.first = picture
+}
+
+fn Stretches.end_stretch(mut s: Stretches) {
+    if !s.first.is_empty() && s.range.end_us - s.range.start_us >= nz.analysis.STILL_US { s.still.push(s.range) }
+}
+
+fn Stretches.finish(move s: Stretches) -> Vec<nz.analysis.Range> {
+    s.end_stretch()
+    s.still
+}
+
+priv fn moved(a: u8, b: u8) -> bool { (if a > b { a - b } else { b - a }) > CHANNEL_STEP }
+
+/// Whether two pictures `width` pixels wide differ by nothing, or only where a text cursor blinks: one small box, taller
+/// than wide and filled. Letters leave gaps in theirs, also a short word with the cursor moved to the line below it.
+fn same_picture(a: [u8], b: [u8], width: u64) -> bool {
+    let changed: u64 = 0
+    let (left, right) = (std.u64.MAX, 0u64)
+    let (top, bottom) = (std.u64.MAX, 0u64)
+    for i in 0..std.num.min(a.len, b.len) / 4 {
+        let p = i * 4
+        if moved(a[p], b[p]) || moved(a[p + 1], b[p + 1]) || moved(a[p + 2], b[p + 2]) {
+            let (x, y) = (i % width, i / width)
+            changed += 1
+            left = std.num.min(left, x)
+            right = std.num.max(right, x)
+            top = std.num.min(top, y)
+            bottom = std.num.max(bottom, y)
+        }
+    }
+    if changed <= NOISE_PIXELS { return true }
+    let (w, h) = (right - left + 1, bottom - top + 1)
+    w <= CURSOR_WIDTH && h <= CURSOR_HEIGHT && h > w && changed * 5 >= w * h * 4
+}

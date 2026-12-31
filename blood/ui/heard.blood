@@ -1,0 +1,144 @@
+/// The events of the shell: playback, saving, runs of agents, files dragged in and what a person has to know.
+namespace nz.ui
+
+fn Editor.hear(mut e: Editor, move event: nz.app.api.Event) {
+    match move event {
+        .Answered { id, answer } => e.take_answer(id, move answer)
+        .Transport { of, transport } => match of {
+            .Project => {
+                if transport.playing { e.close_item() }
+                e.playing = transport.playing
+                if e.awaits_later_seek(transport) { return }
+                e.time_us = transport.t_us
+                e.generation = .Some(transport.generation)
+                e.play.rate = transport.rate
+            }
+            .Item => if std.mem.take(mut e.item) is .Some(i) {
+                i.playing = transport.playing
+                i.time_us = transport.t_us
+                i.generation = .Some(transport.generation)
+                e.item = .Some(move i)
+            }
+            .Youtube => e.tell(.Event(.Transport { of, transport }))
+        }
+        .EngineError { of, message } => match of {
+            .Project => e.engine_error = message
+            .Item => if std.mem.take(mut e.item) is .Some(i) { i.error = message; e.item = .Some(move i) }
+            .Youtube => e.tell(.Event(.EngineError { of, message }))
+        }
+        .SoundFailed => e.error("The sound output didn't open, so the preview plays without sound. Check the system's sound settings or restart the computer.")
+        .Job { job } => e.on_job(move job)
+        .ProjectChanged { snapshot } => e.set_snap(move snapshot, .Kept)
+        .Saved { revision, error } => {
+            let newest = if e.snap is .Some(s) { revision >= s.revision } else { true }
+            if error is .Some(_) { e.saving = .Error } else if newest { let was = e.saving; e.saving = .Saved; if !(was is .Saved) { e.tell(.Saved) } }
+        }
+        .AudioReady { asset_id } => { e.reload_wave(asset_id); e.tell(.Event(.AudioReady { asset_id })) }
+        .RunSummary { run_id, changes, changed, cut } => { let told = RunTold { run_id, changes: move changes, changed, cut }; e.run_told = .Some(told.clone()); e.tell(.RunTold { told }) }
+        .RunChanged { label } => {
+            let ended = std.mem.replace(mut e.last_run, label.clone())
+            e.ai_run = label.clone()
+            if label is .None { if ended is .Some(run) { e.run_ended(run) } }
+        }
+        .ModelQuestion { kind, question } => {
+            e.questions.retain { q => q.kind != kind }
+            if move question is .Some(q) { e.questions.push(move q) }
+            e.tell(.Questions)
+        }
+        .SettingsSetAside => e.ask_app(.SettingsSetAside, .Inner(.SetAside))
+        .TrashFailed { message } => { e.error(message); e.tell(.Event(.TrashFailed { message })) }
+        .FileDialogHidden => e.error("macOS didn't show the window for choosing a file. Quit Nuzky, open it again and try once more.")
+        .CloseToHome => { e.exports.open = false; e.go_home(); e.tell(.Event(.CloseToHome)) }
+        .CloseSaveFailed { message } => e.error("Your last changes could not be saved: $message. Free some disk space and close again, or close again to quit without them.")
+        .FilesOver { x, y, paths } => e.files_over(x, y, paths)
+        .FilesLeft => e.file_drag = .None
+        .FilesOpened { paths } => e.files_opened(paths)
+        .FilesDropped { x, y, paths } => e.files_dropped(x, y, paths)
+        other => e.tell(.Event(move other))
+    }
+}
+
+/// Goes to the projects; the open one stays behind them.
+pub fn Editor.go_home(mut e: Editor) {
+    if e.playing { e.ask(.Pause) }
+    e.page = .Home
+    e.launcher_open = false
+}
+
+/// The window came to the front.
+pub fn Editor.came_to_front(mut e: Editor) { if e.page is .Editor { e.refresh_missing() }; e.tell(.Front) }
+
+/// The person went to another window.
+pub fn Editor.left_the_front(mut e: Editor) { e.tell(.Away) }
+
+/// The kind of a media file by its name, None for what Nuzky does not open.
+pub fn media_kind(path: str) -> Option<nz.model.AssetKind> {
+    let dot = path.rfind(".") catch { std.NotFound { .. } => return .None }
+    match std.text.lower(path[dot + 1..path.len()]) {
+        "mp4" | "mov" | "m4v" | "mkv" | "webm" | "avi" | "mts" => .Some(.Video)
+        "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "opus" => .Some(.Audio)
+        "png" | "jpg" | "jpeg" | "heic" | "heif" | "webp" | "gif" | "bmp" => .Some(.Image)
+        _ => .None
+    }
+}
+
+/// The kind all of the media files have, None when they differ or there are none; and how many there are.
+priv fn kinds(paths: Vec<str>) -> (Option<nz.model.AssetKind>, Vec<str>) {
+    let media: Vec<str> = []
+    let one: Option<nz.model.AssetKind> = .None
+    let mixed = false
+    for p in paths {
+        let .Some(k) = media_kind(p) else { continue }
+        if one is .Some(o) && o != k { mixed = true }
+        one = .Some(k)
+        media.push(p.clone())
+    }
+    (if mixed { .None } else { one }, media)
+}
+
+/// While media files are dragged over the window, the timeline shows where they would land; several of one kind, such as
+/// songs, are offered only the places that kind can go.
+priv fn Editor.files_over(mut e: Editor, x: f32, y: f32, paths: Vec<str>) {
+    let (kind, media) = kinds(paths)
+    e.file_drag = if media.is_empty() { .None } else { .Some(FileDrag { x, y, kind, several: media.len() > 1 }) }
+}
+
+/// Files opened from the Finder do what the same files dropped on the projects do.
+priv fn Editor.files_opened(mut e: Editor, paths: Vec<str>) {
+    for p in paths { if std.text.lower(p).ends_with(".nuzkytemplate") { e.tell(.Dropped(.Template { path: p.clone() })); return } }
+    for p in paths { if std.text.lower(p).ends_with(".nuzky") { e.tell(.Dropped(.Project { path: p.clone() })); return } }
+    let (_, media) = kinds(paths)
+    if media.is_empty() { e.error("Those files are not video, audio or images Nuzky can open."); return }
+    e.tell(.Dropped(.NewProject { paths: media }))
+}
+
+priv fn Editor.files_dropped(mut e: Editor, x: f32, y: f32, paths: Vec<str>) {
+    e.file_drag = .None
+    if e.snap is .Some(s) && s.recovery { return }
+    for p in paths { if std.text.lower(p).ends_with(".nuzkytemplate") { e.tell(.Dropped(.Template { path: p.clone() })); return } }
+    let (kind, media) = kinds(paths)
+    if e.page is .Home {
+        for p in paths { if std.text.lower(p).ends_with(".nuzky") { e.tell(.Dropped(.Project { path: p.clone() })); return } }
+        if !media.is_empty() { e.tell(.Dropped(.NewProject { paths: media })); return }
+    }
+    if media.is_empty() { e.error("Those files are not video, audio or images Nuzky can open."); return }
+    e.tell(.Dropped(.Media { paths: media, x, y, kind }))
+}
+
+/// The run's last change arrived before this, so Undo takes back the whole run; one that changed nothing, or whose changes
+/// were taken back, offers none, as it would undo the step before it. The AI panel says of its own agent's run itself, and
+/// so does the Plugins tab, with `tell_itself(RUN)`.
+priv fn Editor.run_ended(mut e: Editor, run: str) {
+    let changed = e.run_told is .Some(told) && told.changed
+    let discarded = e.run_was_discarded()
+    e.told.clear()
+    e.tell(.RunEnded { label: run.clone(), discarded })
+    e.run_told = .None
+    if e.told.contains(RUN) { return }
+    if discarded { e.news("Undid the AI edit: $run") }
+    else if changed { e.toast_undo("AI edit done: $run", .Success, e.step()) }
+    else { e.cmds.toast("AI edit done: $run", nz.ui.kit.ToastSpec<Msg> { kind: .Success }) }
+}
+
+/// What a screen passes to `tell_itself` when it says how a run ended.
+pub const RUN: str = "run"

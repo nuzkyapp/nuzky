@@ -1,0 +1,492 @@
+/// `docs/MCP.md` and `docs/CLI.md` are generated from what an agent and a terminal get: the tools as MCP lists them,
+/// the rules that decide which calls only read, and the help the program prints. What none of those say (what a call
+/// answers, what can go wrong, an example that was run) comes from `docs/reference/mcp.json` and
+/// `docs/reference/cli.json`. The test fails while a page is out of date. Ported from
+/// crates/cli/tests/cli/reference.rs, whose name the pages still carry.
+namespace nz.blackbox
+
+priv const WRITE: str = "NUZKY_WRITE_REFERENCE=1 cargo test --workspace --locked --test cli reference"
+priv const LINE: u64 = 100
+priv const MCP_NOTES: str = "docs/reference/mcp.json"
+priv const CLI_NOTES: str = "docs/reference/cli.json"
+
+/// The fields every entry must have, then those it may have.
+priv const TOOL_NOTE: ([str; 5], [str; 3]) =
+    (["name", "summary", "output", "arguments", "result"], ["changes", "unstable", "errors"])
+priv const COMMAND_NOTE: ([str; 7], [str; 1]) =
+    (["name", "summary", "writes", "output", "errors", "example", "result"], ["unstable"])
+
+priv const CHANGES: [(str, str); 3] = [
+    ("project", "changes the project"),
+    ("files", "writes new files"),
+    ("nuzky", "changes Nuzky's own data on this computer"),
+]
+
+/// The notes of a page, whose groups hold entries with no other fields than those named.
+priv fn notes(file: str, must: [str], may: [str], top: [str]) -> Json needs { Machine, std.test.Asserts } {
+    let all = read_json(in_repository(file))
+    for name in all.names("") { check(top.any({ known => known == name }), "$file: unknown field $name") }
+    for group in all.list("groups") {
+        for name in group.names("") {
+            check(["title", "about", "entries"].any({ known => known == name }), "$file: a group has the unknown field $name")
+        }
+        for entry in group.list("entries") {
+            for name in must { check(entry.has(name), "$file: ${entry.at("name")} has no $name") }
+            for name in entry.names("") {
+                check(must.any({ known => known == name }) || may.any({ known => known == name }), "$file: ${entry.at("name")} has the unknown field $name")
+            }
+        }
+    }
+    all
+}
+
+priv fn entries(notes: Json) -> Vec<Json> needs { std.test.Asserts } {
+    let out: Vec<Json> = []
+    for group in notes.list("groups") { out.append_move(group.list("entries")) }
+    out
+}
+
+priv fn sorted(names: [str]) -> Vec<str> {
+    let out = names.to_vec()
+    out.sort()
+    out
+}
+
+priv fn spaces(count: u64) -> str {
+    let out: str = ""
+    for _ in 0..count { out.push(" ") }
+    out
+}
+
+/// The items of a list or the fields of an object, each as [[compact]] writes it.
+priv fn parts(value: Json, indent: u64) -> Vec<str> needs { std.test.Asserts } {
+    if value.value.is_array() { return [compact(item, indent) for item in value.list("")] }
+    ["${quoted(name)}: ${compact(value.field(name), indent)}" for name in sorted(value.names(""))]
+}
+
+/// JSON on one line where it fits, else a line for each part.
+priv fn compact(value: Json, indent: u64) -> str needs { std.test.Asserts } {
+    let is_list = value.value.is_array()
+    if !is_list && !value.value.is_object() { return "$value" }
+    let (open, end) = if is_list { ("[", "]") } else { ("{", "}") }
+    let one_line = "$open${std.text.join(parts(value, 0), ", ")}$end"
+    if indent + std.text.char_count(one_line) <= LINE { return one_line }
+    let inner = spaces(indent + 2)
+    let lines: Vec<str> = ["$inner$part" for part in parts(value, indent + 2)]
+    "$open\n${std.text.join(lines, ",\n")}\n${spaces(indent)}$end"
+}
+
+priv fn plain(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("*", "\\*")
+}
+
+priv fn kind(schema: Json) -> str needs { std.test.Asserts } {
+    if schema.value.get_view("enum") is .Some(values) {
+        let named: Vec<str> = []
+        for value in (Json { value: values.to_owned() }).list("") { if value != Json.null() { named.push("`$value`") } }
+        return "one of ${std.text.join(named, ", ")}"
+    }
+    let kinds: Vec<str> = []
+    let of = schema.at("type")
+    if of.value.is_str() { kinds.push(of.str("")) }
+    if of.value.is_array() { for one in of.list("") { if one.str("") != "null" { kinds.push(one.str("")) } } }
+    if kinds.is_empty() { return "any JSON" }
+    if kinds.len() == 1 && kinds[0] == "array" && schema.at("items/type").value.is_str() {
+        return "array of ${schema.str("items/type")}s"
+    }
+    std.text.join(kinds, " or ")
+}
+
+priv fn words_and_types(about: str) -> (str, str) {
+    let mark: str = "Type: "
+    let union: str = "one of:\n"
+    if about.contains(mark) {
+        let at = about.find(mark) ?? 0
+        return (about[..at].clone(), about[at + mark.len()..].clone())
+    }
+    let at = about.find(union) ?? return (about.clone(), "")
+    (about[..at + union.len()].clone(), about[at + union.len()..].clone())
+}
+
+/// The words of a text with one space between them.
+priv fn in_one_line(text: str) -> str { std.text.join(std.text.split_whitespace(text), " ") }
+
+priv fn input(schema: Json) -> str needs { std.test.Asserts } {
+    let names = sorted(schema.names("properties"))
+    if names.is_empty() { return "**Input:** none.\n" }
+    let required: Vec<str> = if schema.has("required") { schema.strs("required", "") } else { [] }
+    let out = "**Input**\n\n"
+    for wanted in [true, false] {
+        for name in names {
+            if required.contains(name) != wanted { continue }
+            let field = schema.at("properties").field(name)
+            let about = if field.has("description") { field.str("description") } else { "" }
+            let (words, types) = words_and_types(about)
+            out.push("- `$name` (${kind(field)}; ${if wanted { "required" } else { "optional" }})")
+            if !in_one_line(words).is_empty() { out.push(": ${plain(in_one_line(words))}") }
+            out.push("\n")
+            if !types.is_empty() { out.push("\n  ```ts\n  ${std.text.trim_end(types).replace("\n", "\n  ")}\n  ```\n\n") }
+        }
+    }
+    "${std.text.trim_end(out)}\n"
+}
+
+/// The error codes a text names, such as `RUN_ACTIVE`, in their order.
+priv fn codes(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let word: str = ""
+    for c in "$text ".chars() {
+        if (c >= 'A' && c <= 'Z') || c == '_' {
+            word.push_byte(c.to_u8())
+        } else {
+            if word.contains("_") && word.split("_").all({ part => part.len() > 1 }) && !found.contains(word) { found.push(word.clone()) }
+            word = ""
+        }
+    }
+    found.sort()
+    found
+}
+
+/// All Rust and Blood code of the program.
+priv fn sources() -> str needs { Machine, std.test.Asserts } {
+    let all: str = ""
+    for name in names_in(in_repository("crates")) { read_code(in_repository("crates/$name"), "src", mut all) }
+    for name in names_in(in_repository("blood")) {
+        if name != "blackbox" { read_code(in_repository("blood"), name, mut all) }
+    }
+    all
+}
+
+priv fn read_code(folder: str, name: str, mut all: str) needs { Machine, std.test.Asserts } {
+    let path = "$folder/$name"
+    for entry in std.sys.Fs.list(path) ?? [] {
+        if entry.kind is .Dir { read_code(path, entry.name, mut all) }
+        else if entry.name.ends_with(".rs") || entry.name.ends_with(".blood") { all.push(read_text("$path/${entry.name}")) }
+    }
+}
+
+priv fn capitalised(text: str) -> str {
+    let out = std.text.ascii_upper_str(text[..1].clone())
+    out.push(text[1..])
+    out
+}
+
+/// Which calls of a tool only read, by the table that enforces it: `always`, `never` or the arguments that make one do
+/// so. The program tells an agent no more than whether every call does, which has to agree.
+priv fn reads(rules: str, tool: Json) -> str needs { std.test.Asserts } {
+    let name = tool.str("name")
+    let rule = cut(rules, "\"$name\",").1.trim()
+    let always = rule.starts_with("Always")
+    check(tool.bool("annotations/readOnlyHint") == always, "$name says it reads always when the rules say otherwise")
+    if always { return "always" }
+    if rule.starts_with("Never") { return "never" }
+    cut(cut(rule, "\"").1, "\"").0
+}
+
+priv fn access(note: Json, when: str) -> str needs { std.test.Asserts } {
+    let all: Vec<str> = []
+    for change in changes_of(note) { all.push(words_of(change)) }
+    let does = std.text.join(all, " and ")
+    if when == "always" { "Only reads." }
+    else if when == "never" { "${capitalised(does)}." }
+    else if does.is_empty() { "Only reads, $when." }
+    else { "Only reads $when. Otherwise it $does." }
+}
+
+priv fn changes_of(note: Json) -> Vec<str> needs { std.test.Asserts } {
+    if note.has("changes") { note.strs("changes", "") } else { [] }
+}
+
+priv fn words_of(change: str) -> str needs { std.test.Asserts } {
+    for (name, words) in CHANGES { if name == change { return words.clone() } }
+    die<str>("$MCP_NOTES: unknown change $change")
+}
+
+priv fn optional(note: Json, field: str) -> str needs { std.test.Asserts } {
+    if note.has(field) { note.str(field) } else { "" }
+}
+
+priv fn linked(names: [str]) -> str {
+    let links: Vec<str> = ["[`$name`](#$name)" for name in names]
+    std.text.join(links, ", ")
+}
+
+priv fn mcp_page(h: Home, mut problems: Vec<str>) -> str needs { Machine, std.test.Asserts } {
+    let c = h.connect(h.project("Reference"), write: true)
+    let tools = c.rpc("tools/list", "{}").list("result/tools")
+    c.finish()
+    let all_notes = notes(MCP_NOTES, TOOL_NOTE.0, TOOL_NOTE.1, ["groups", "errors"])
+    let explained = all_notes.at("errors")
+    let entries = entries(all_notes)
+    let rules = read_text(in_repository("crates/mcp/src/rules.rs"))
+    let by_name: Map<str, Json> = Map.new()
+    let when: Map<str, str> = Map.new()
+    for tool in tools {
+        let name = tool.str("name")
+        by_name.insert(name.clone(), tool.clone())
+        when.insert(name.clone(), reads(rules, tool))
+        let found: u64 = 0
+        for note in entries { if note.str("name") == name { found += 1 } }
+        if found == 0 {
+            let empty = json("{name: '$name', summary: 'What it is for, in a sentence or two.', changes: ['project', 'files', 'nuzky'],
+                output: 'What it answers.', errors: [], arguments: {}, result: {}}")
+            problems.push("$MCP_NOTES has no entry for the tool `$name`. Run it once, then add under the group it belongs to:\n${compact(empty, 0)}")
+        }
+        if found > 1 { problems.push("$MCP_NOTES has two entries for the tool `$name`.") }
+    }
+    let known: Vec<Json> = []
+    for note in entries { if by_name.contains(note.str("name")) { known.push(note.clone()) } }
+
+    let out = "<!-- Generated by crates/cli/tests/cli/reference.rs. Do not edit this page: change the tool or $MCP_NOTES, then run\n     $WRITE -->\n\n"
+    out.push("# MCP tools\n\n")
+    out.push("Every tool of Nuzky's MCP server, `nuzky mcp` or `nuzky-app mcp`: ${tools.len()} tools.\n")
+    out.push("New to this? Start with [Automate Nuzky](AUTOMATION.md), which connects an agent and goes through three whole edits.\n\n")
+    out.push("The inputs, the access and the full descriptions come from the running program, so they are what an agent gets. ")
+    out.push("Every example was run against the real server. Ids and keys in them are replaced by names in capitals such as `CLIP_ID`, long numbers are ")
+    out.push("rounded and `\"…\"` stands for what was left out. A tool that starts a job answers with its `job_id` at once; its example shows the ")
+    out.push("job once [`job`](#job) says it is done. `timeline`, the id and name of the timeline an ")
+    out.push("answer is about, which every answer has in a project with several, is not shown.\n\n")
+    out.push("## What a tool may touch\n\n| Access | Tools |\n| --- | --- |\n")
+    let always: Vec<str> = []
+    let sometimes: Vec<str> = []
+    let online: Vec<str> = []
+    for note in known {
+        let name = note.str("name")
+        let rule = when.get(name) ?? ""
+        if rule == "always" { always.push(name.clone()) }
+        if rule != "always" && rule != "never" { sometimes.push(name.clone()) }
+        if is_online(by_name.get(name) ?? Json.null()) { online.push(name.clone()) }
+    }
+    out.push("| Only reads | ${linked(always)} |\n")
+    out.push("| Only reads with some arguments, named at the tool | ${linked(sometimes)} |\n")
+    for (change, words) in CHANGES {
+        let names: Vec<str> = []
+        for note in known { if changes_of(note).contains(change) { names.push(note.str("name")) } }
+        out.push("| ${capitalised(words)} | ${linked(names)} |\n")
+    }
+    out.push("| Uses the internet | ${linked(online)} |\n")
+    out.push("\nEverything but reading needs a server started with `--allow-write`; without it those calls fail with `READ_ONLY`. ")
+    out.push("A model a tool lacks is downloaded only after the person agreed in the open app; without the app the tool answers `MODEL_MISSING`. ")
+    out.push("The tools ")
+    out.push("that recognise speech, [`transcribe`](#transcribe) and [`measure_template`](#measure_template), download the model that times words without ")
+    out.push("asking. Tools that only read may still keep what they prepared, such as sound or outlines of people, in Nuzky's own folders.\n\n## Contents\n\n")
+    for group in all_notes.list("groups") { out.push("- **${group.str("title")}:** ${linked(group.strs("entries", "name"))}\n") }
+    out.push("- [Errors](#errors)\n\n")
+    for group in all_notes.list("groups") {
+        out.push(heading(group))
+        for note in group.list("entries") {
+            let name = note.str("name")
+            if by_name.get_view(name) is .Some(tool) {
+                out.push(tool_entry(note, tool, when.get(name) ?? "", explained, mut problems))
+            } else {
+                problems.push("$MCP_NOTES describes `$name`, which is no tool any more. Remove its entry.")
+            }
+        }
+    }
+    out.push("## Errors\n\nA call that fails answers with `isError: true` and one line, `CODE: what happened`. ")
+    out.push("Read the code, not the words, which change. These are the codes the tools name; a rarer one carries its own words.\n\n")
+    out.push("| Code | What it means |\n| --- | --- |\n")
+    let sources = sources()
+    for code in sorted(explained.names("")) {
+        if !sources.contains(code) { problems.push("$MCP_NOTES explains the error `$code`, which no code sends any more. Remove it.") }
+        out.push("| `$code` | ${explained.str(code)} |\n")
+    }
+    out
+}
+
+priv fn is_online(tool: Json) -> bool { tool.at("annotations/openWorldHint") == Json { value: .Bool { value: true } } }
+
+priv fn heading(group: Json) -> str needs { std.test.Asserts } {
+    let about = optional(group, "about")
+    if about.is_empty() { "## ${group.str("title")}\n\n" } else { "## ${group.str("title")}\n\n$about\n\n" }
+}
+
+priv fn tool_entry(note: Json, tool: Json, when: str, explained: Json, mut problems: Vec<str>) -> str needs { std.test.Asserts } {
+    let name = note.str("name")
+    let changes = changes_of(note)
+    if (when == "always" && !changes.is_empty()) || (when == "never" && changes.is_empty()) {
+        problems.push("$MCP_NOTES: `changes` of `$name` does not fit crates/mcp/src/rules.rs, where it reads $when.")
+    }
+    let schema = tool.at("inputSchema")
+    let taken = schema.names("properties")
+    let given = note.names("arguments")
+    for argument in given {
+        if !taken.contains(argument) { problems.push("$MCP_NOTES: the example of `$name` passes `$argument`, which it no longer takes.") }
+    }
+    if schema.has("required") {
+        for needed in schema.strs("required", "") {
+            if !given.contains(needed) { problems.push("$MCP_NOTES: the example of `$name` leaves out `$needed`, which is required.") }
+        }
+    }
+    let about = tool.str("description")
+    let errors: Vec<str> = if name == "get_guide" { [] } else { codes(about) }
+    if note.has("errors") { for code in note.strs("errors", "") { if !errors.contains(code) { errors.push(code.clone()) } } }
+    errors.sort()
+    for code in errors {
+        if !explained.has(code) { problems.push("$MCP_NOTES: `$name` can answer `$code`, which `errors` does not explain.") }
+    }
+    let out = "### $name\n\n${note.str("summary")}\n\n**Access:** ${access(note, when)}"
+    if is_online(tool) { out.push(" Uses the internet.") }
+    out.push("\n\n")
+    if !optional(note, "unstable").is_empty() { out.push("**Not settled yet:** ${note.str("unstable")}\n\n") }
+    out.push("${input(schema)}\n**Output:** ${note.str("output")}\n\n")
+    if !errors.is_empty() {
+        let named: Vec<str> = ["`$code`" for code in errors]
+        out.push("**Errors:** ${std.text.join(named, ", ")}\n\n")
+    }
+    out.push("**Example**\n\n```json\n{\"name\": \"$name\", \"arguments\": ${compact(note.at("arguments"), 0)}}\n```\n\n")
+    let result = note.at("result")
+    if result.value.is_str() { out.push("${result.str("")}\n\n") } else { out.push("```json\n${compact(result, 0)}\n```\n\n") }
+    out.push("<details>\n<summary>Full description, as agents read it</summary>\n\n${plain(about)}\n\n</details>\n\n")
+    out
+}
+
+/// The commands the help names: the words of each, such as `style learn`, and its part of the help.
+priv fn commands(h: Home) -> Vec<(str, str)> needs { Machine, std.test.Asserts } {
+    let out: Vec<(str, str)> = []
+    for line in h.nuzky([]).stderr.lines() {
+        if line.starts_with("  nuzky ") {
+            let command = line["  nuzky ".len()..].clone()
+            let words: Vec<str> = []
+            for word in std.text.split_whitespace(command[..command.find("   ") ?? command.len()]) {
+                if word.byte(0) < 'a' || word.byte(0) > 'z' { break }
+                words.push(word.clone())
+            }
+            out.push((std.text.join(words, " "), "nuzky $command"))
+        } else if line.starts_with("  ") && !out.is_empty() {
+            let last = out.len() - 1
+            out[last].1.push("\n${line[2..].clone()}")
+        }
+    }
+    out
+}
+
+priv fn usage(help: str) -> str {
+    let synopsis: Vec<str> = []
+    let about: Vec<str> = []
+    for line in help.lines() {
+        if line.starts_with("nuzky ") {
+            let at = line.find("   ") ?? line.len()
+            synopsis.push(std.text.trim_end(line[..at]))
+            let words = line[at..].trim()
+            if !words.is_empty() { about.push(plain(words)) }
+        } else if about.is_empty() && line.trim().starts_with("[") {
+            synopsis.push(line.clone())
+        } else {
+            about.push(plain(line.trim()))
+        }
+    }
+    let words = if about.is_empty() { "" } else { "${std.text.join(about, "\\\n")}\n\n" }
+    "```text\n${std.text.join(synopsis, "\n")}\n```\n\n$words"
+}
+
+/// The entry that explains a command: the longest whose name it starts with.
+priv fn explained_by(names: [str], words: str) -> Option<str> {
+    let best: Option<str> = .None
+    for name in names {
+        let longer = match best { .Some(other) => name.len() >= other.len(), .None => true }
+        if longer && (words == name || words.starts_with("$name ")) { best = .Some(name.clone()) }
+    }
+    best
+}
+
+/// The commands the program takes, whether the help names them or not.
+priv fn dispatched() -> Vec<str> needs { Machine, std.test.Asserts } {
+    let out: Vec<str> = []
+    let (_, dispatch) = cut(read_text(in_repository("crates/cli/src/lib.rs")), "\npub fn run(")
+    for line in dispatch.lines() {
+        if line.starts_with("        [\"") { out.push(cut(line["        [\"".len()..].clone(), "\"").0.clone()) }
+    }
+    out
+}
+
+priv fn cli_page(h: Home, mut problems: Vec<str>) -> str needs { Machine, std.test.Asserts } {
+    let all_notes = notes(CLI_NOTES, COMMAND_NOTE.0, COMMAND_NOTE.1, ["groups"])
+    let commands = commands(h)
+    let names: Vec<str> = [note.str("name") for note in entries(all_notes)]
+    let firsts: Vec<str> = []
+    for (words, _) in commands {
+        firsts.push(words[..words.find(" ") ?? words.len()].clone())
+        if explained_by(names, words) is .None {
+            let empty = json("{name: '$words', summary: 'What it is for, in a sentence or two.', writes: 'What it changes on the disk, or Nothing.',
+                output: 'What it prints and where.', errors: 'What makes it fail.', example: 'nuzky $words', result: ''}")
+            problems.push("$CLI_NOTES has no entry for `nuzky $words`. Run it once, then add under the group it belongs to:\n${compact(empty, 0)}")
+        }
+    }
+    for word in dispatched() {
+        if word != "plugin-sandbox" && !firsts.contains(word) {
+            problems.push("`nuzky $word` works but the help does not name it: add it to USAGE in crates/cli/src.")
+        }
+    }
+    let out = "<!-- Generated by crates/cli/tests/cli/reference.rs. Do not edit this page: change the command's help or $CLI_NOTES, then run\n     $WRITE -->\n\n"
+    out.push("# Command line\n\n")
+    out.push("Every command of `nuzky`, the program that works on project files without a window. It comes with Nuzky from 0.1.22 on: ")
+    out.push("[Automate Nuzky](AUTOMATION.md#the-command-line) says how to get it into your terminal. `nuzky mcp` is the same as `nuzky-app mcp`.\n\n")
+    out.push("The usage of each command is the program's own help, which `nuzky` without arguments prints. Every example was run; ")
+    out.push("`…` stands for output that was left out.\n\n")
+    out.push("## What holds for every command\n\n")
+    out.push("- A command that works exits with 0. One that fails exits with 1 and says why on the standard error, starting with `Error:`; a command it does not know prints the whole help there.\n")
+    out.push("- Results meant for a program are JSON on the standard output. Progress, warnings and most `Wrote …` lines go to the standard error, and their words can change.\n")
+    out.push("- Your source video, sound and pictures are never changed. A command that changes a project needs it closed in Nuzky and saves it at once. Each command is one step of the project's history, so Versions in the app or the MCP tool `undo_to` takes it back.\n")
+    out.push("- A `<clip id>` is the `id` of a clip in the project file, or in the MCP tool `get_state`.\n")
+    out.push("- A project can have several timelines. A command works on the open one, or with `--timeline <name or id>` on another, which leaves the open one open.\n")
+    out.push("- Times are in seconds. The MCP tools use microseconds.\n\n")
+    out.push("## Contents\n\n")
+    for group in all_notes.list("groups") {
+        let links: Vec<str> = ["[`$name`](#nuzky-${name.replace(" ", "-")})" for name in group.strs("entries", "name")]
+        out.push("- **${group.str("title")}:** ${std.text.join(links, ", ")}\n")
+    }
+    out.push("\n")
+    for group in all_notes.list("groups") {
+        out.push(heading(group))
+        for note in group.list("entries") {
+            let name = note.str("name")
+            let usages: str = ""
+            for (words, help) in commands { if explained_by(names, words) == Option.Some(name.clone()) { usages.push(usage(help)) } }
+            if usages.is_empty() { problems.push("$CLI_NOTES describes `nuzky $name`, which the help does not name any more. Remove its entry.") }
+            let example = note.str("example")
+            if !example.contains("nuzky $name") && !example.contains("cli $name") {
+                problems.push("$CLI_NOTES: the example of `nuzky $name` does not run it.")
+            }
+            out.push("### nuzky $name\n\n${note.str("summary")}\n\n$usages")
+            if !optional(note, "unstable").is_empty() { out.push("**Not settled yet:** ${note.str("unstable")}\n\n") }
+            out.push("**Writes:** ${note.str("writes")}\n\n**Output:** ${note.str("output")}\n\n**Errors:** ${note.str("errors")}\n\n")
+            out.push("**Example**\n\n```sh\n$example\n```\n\n")
+            if !note.str("result").is_empty() { out.push("```text\n${note.str("result")}\n```\n\n") }
+        }
+    }
+    out
+}
+
+/// Fails with the first line of the page that is not as it should be. With `NUZKY_WRITE_REFERENCE` set, writes it first.
+priv fn check_page(page: str, wanted: str) needs { Machine, std.test.Asserts } {
+    let path = in_repository(page)
+    let text = "${std.text.trim_end(wanted)}\n"
+    if std.sys.Env.var("NUZKY_WRITE_REFERENCE") is .Some(_) {
+        try { std.sys.write_text(path, text)? } catch { std.sys.IoError { .. } => die<()>("cannot write $path") }
+    }
+    let written = read_text(path)
+    if written == text { return }
+    let (should, is) = (text.lines(), written.lines())
+    let line: u64 = 0
+    while line < should.len() && line < is.len() && should[line] == is[line] { line += 1 }
+    let expected = if line < should.len() { should[line].clone() } else { "(the end of the page)" }
+    die<()>("$page is out of date: a tool or a command changed. Line ${line + 1} should be\n\n    $expected\n\nWrite the page again and commit it:\n\n    $WRITE\n")
+}
+
+test "the reference matches the tools and commands" {
+    provide { std.sys.Host } {
+        let h = Home.new()
+        defer h.close()
+        let problems: Vec<str> = []
+        let mcp = mcp_page(h, mut problems)
+        let cli = cli_page(h, mut problems)
+        let all = std.text.join(problems, "\n- ")
+        std.test.assert_msg(
+            problems.is_empty(),
+            "The reference of the MCP tools and commands needs a few words from you:\n\n- $all\n\nThen write the pages again with\n\n    $WRITE\n",
+        )
+        check_page("docs/MCP.md", mcp)
+        check_page("docs/CLI.md", cli)
+    }
+}
