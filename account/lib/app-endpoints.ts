@@ -1,6 +1,6 @@
 import { getOAuthProviderApi } from "@better-auth/oauth-provider";
 import type { BetterAuthPlugin, GenericEndpointContext } from "better-auth";
-import { getIP } from "better-auth/api";
+import { createAuthEndpoint, getIP } from "better-auth/api";
 import { requestCounter } from "./limit";
 
 /** Every Nuzky app asks every five minutes, and a team behind one address shares the limit. */
@@ -42,6 +42,14 @@ export async function owner(ctx: GenericEndpointContext, clientId: string): Prom
   } catch {
     return null;
   }
+}
+
+/** Lets code outside better-auth ask whose app `clientId` sent a request: `auth.api.appOwner({ headers })`. No address leads to it. */
+export function appToken(clientId: string) {
+  return {
+    id: "nuzky-app-token",
+    endpoints: { appOwner: createAuthEndpoint.serverOnly({ method: "GET" }, (ctx) => owner(ctx, clientId)) },
+  } satisfies BetterAuthPlugin;
 }
 
 /** Limits the requests of one address to `paths`, counted in memory so that they write nothing to the database. */

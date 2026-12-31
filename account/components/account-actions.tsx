@@ -61,7 +61,7 @@ export function SignOutButton({ phone }: { phone: boolean }) {
       onClick={async () => {
         setBusy(true);
         await post("/api/auth/sign-out");
-        window.location.assign(nextPage("/sign-in", { oauthQuery: null, phone }));
+        window.location.assign(nextPage("/sign-in", { phone }));
       }}
     >
       Sign out of this {phone ? "page" : "browser"}
@@ -69,12 +69,25 @@ export function SignOutButton({ phone }: { phone: boolean }) {
   );
 }
 
-export function DeleteAccount({ phone }: { phone: boolean }) {
-  const signIn = nextPage("/sign-in", { oauthQuery: null, phone });
+function list(names: string[]): string {
+  return new Intl.ListFormat("en").format(names);
+}
+
+/** `onlyAdminOf` are the teams with other people that need another admin first, `deletedWith` the ones nobody else is in. */
+export function DeleteAccount({ phone, onlyAdminOf, deletedWith }: { phone: boolean; onlyAdminOf: string[]; deletedWith: string[] }) {
+  const signIn = nextPage("/sign-in", { phone });
   const [confirming, setConfirming] = useState(false);
   const [problem, setProblem] = useState("");
   const [needsSignIn, setNeedsSignIn] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  if (onlyAdminOf.length)
+    return (
+      <Note>
+        You&apos;re the only admin of <span className="wrap-anywhere">{list(onlyAdminOf)}</span>, and other people are in it. Under Teams above, make somebody else an admin or delete the team, then you
+        can delete your account.
+      </Note>
+    );
 
   if (!confirming) {
     return (
@@ -89,6 +102,7 @@ export function DeleteAccount({ phone }: { phone: boolean }) {
       <Note>
         Nuzky signs out on every computer and phone, and the account can&apos;t be brought back. Your videos and projects stay where they are.
       </Note>
+      {deletedWith.length ? <Note>Nobody else is in <span className="wrap-anywhere">{list(deletedWith)}</span>, so it is deleted too, with its library and files.</Note> : null}
       {problem ? <Problem>{problem}</Problem> : null}
       {needsSignIn ? (
         <PrimaryButton onClick={() => window.location.assign(signIn)}>Sign in again</PrimaryButton>
