@@ -237,7 +237,7 @@ export function StyleRows({ part, ...props }: StyleProps & { part: StylePart }) 
   );
 }
 
-const percent = (v: number) => `${v} %`;
+const percent = (v: number) => `${v}%`;
 
 const CASES = [
   { id: 'none', label: 'As typed' },

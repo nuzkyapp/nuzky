@@ -9,7 +9,7 @@ import { message, result } from '../src/engine';
 import { say } from '../src/Messages';
 import { useKeyboardHeight } from '../src/phone';
 import { useOnline } from '../src/settings';
-import { color, font } from '../src/theme';
+import { choice, color, field, font } from '../src/theme';
 import { Button, GlassButton, NavBar } from '../src/ui';
 
 const REASONS = ['Offensive', 'Harmful', 'Wrong or misleading', 'Something else'];
@@ -66,8 +66,8 @@ export default function ReportAnswerScreen() {
               accessibilityState={{ selected: reason === label }}
               hitSlop={4}
               onPress={() => choose(label)}
-              style={[styles.reason, reason === label && styles.reasonOn]}>
-              <Text style={[styles.reasonLabel, reason === label && styles.reasonLabelOn]}>{label}</Text>
+              style={[styles.reason, choice.chip, reason === label && choice.on]}>
+              <Text style={[styles.reasonLabel, choice.label, reason === label && choice.labelOn]}>{label}</Text>
             </Pressable>
           ))}
         </View>
@@ -106,16 +106,13 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   content: { paddingTop: 8, paddingHorizontal: 20, paddingBottom: 20, gap: 16 },
   reasons: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
-  reason: { minHeight: 36, borderRadius: 18, backgroundColor: color.panel, paddingHorizontal: 14, justifyContent: 'center' },
-  reasonOn: { backgroundColor: color.fg },
-  reasonLabel: { color: color.fg, fontFamily: font.medium, fontSize: 14 },
-  reasonLabelOn: { color: '#000' },
+  reason: { minHeight: 36, borderRadius: 18, paddingHorizontal: 14, justifyContent: 'center' },
+  reasonLabel: { fontFamily: font.medium, fontSize: 14 },
   input: {
+    ...field.box,
     minHeight: 140,
-    borderRadius: 20,
     padding: 16,
     paddingTop: 16,
-    backgroundColor: color.panel,
     color: color.fg,
     fontFamily: font.regular,
     fontSize: 15,

@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { useLocalSearchParams, useRouter } from 'expo-router';
-import { Check, Ellipsis, FileX, Folder, Images, Layers, Plus, Replace, type LucideIcon } from 'lucide-react-native';
+import { Check, Ellipsis, FileX, Folder, Images, Layers2, Plus, Replace, type LucideIcon } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -197,7 +197,7 @@ export default function AddMedia() {
             onPress={() => place(() => addAtPlayhead(project, chosenAssets, playhead(), step, at === 'end'), false)}
           />
           <Action
-            Icon={Layers}
+            Icon={Layers2}
             label="Overlay"
             prominent={asOverlay}
             disabled={busy || !!lock || !chosenAssets.some((a) => a.kind !== 'audio')}

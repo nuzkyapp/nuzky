@@ -62,7 +62,7 @@ export function FullScreen({ project, durationUs, onClose }: { project: Project;
           accessibilityLabel={transport.playing ? 'Pause' : 'Play'}
           onPress={() => togglePlay()}
           style={styles.play}>
-          {transport.playing ? <Pause size={20} color="#000" fill="#000" /> : <Play size={20} color="#000" />}
+          {transport.playing ? <Pause size={20} color="#000" fill="#000" /> : <Play size={20} color="#000" fill="#000" />}
         </Pressable>
         <View style={styles.bar}>
           <Text style={styles.time}>{time(transport.tUs)}</Text>

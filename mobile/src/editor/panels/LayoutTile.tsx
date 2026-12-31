@@ -75,7 +75,7 @@ const styles = StyleSheet.create({
     backgroundColor: color.raised,
   },
   fixed: { flex: 0, width: 78, minHeight: 68, justifyContent: 'center' },
-  tileOn: { backgroundColor: '#2997ff26', borderColor: color.accent },
+  tileOn: { backgroundColor: color.accentTint, borderColor: color.accent },
   off: { opacity: 0.35 },
   frame: { backgroundColor: color.well, borderRadius: 3, overflow: 'hidden' },
   cell: { position: 'absolute', backgroundColor: '#ffffff26', borderWidth: 1, borderColor: color.raised },

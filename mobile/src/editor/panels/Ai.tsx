@@ -5,6 +5,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  Lock,
   MessagesSquare,
   Sparkles,
   SquarePen,
@@ -599,12 +600,13 @@ function CopyReply({ text }: { text: string }) {
 
 /** Over the preview while AI edits and its sheet is closed, in place of the playback row: Stop is here too. */
 export function RunPill({ label }: { label: string }) {
+  const name = providerName(useSettings((s) => s.aiModel));
   return (
     <View style={styles.runRow}>
       <Glass radius={22}>
-        <View style={styles.runPill} accessibilityLabel={`AI is editing: ${label}`}>
-          <View style={styles.liveDot} />
-          <Text style={styles.runLabel}>AI is editing</Text>
+        <View style={styles.runPill} accessibilityLabel={`${name} is editing: ${label}`}>
+          <Lock size={14} color="#64b5ff" />
+          <Text style={styles.runLabel}>{name} is editing</Text>
           <StopButton height={36} />
         </View>
       </Glass>
@@ -615,7 +617,7 @@ export function RunPill({ label }: { label: string }) {
 const CLOSE_PT = 80;
 const FADE = 12;
 const SHEET_TINT = '#1c1c20e6';
-const SHEET_FILL = '#131316';
+const SHEET_FILL = '#1b1b20';
 const SHEET_SHADOW = '0px -6px 30px #00000099';
 
 const styles = StyleSheet.create({
@@ -708,6 +710,5 @@ const styles = StyleSheet.create({
   composer: { paddingHorizontal: 16 },
   runRow: { height: 48, marginBottom: 9, alignItems: 'center', justifyContent: 'center' },
   runPill: { height: 44, paddingLeft: 14, paddingRight: 4, gap: 8, flexDirection: 'row', alignItems: 'center' },
-  liveDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: color.accent },
   runLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 12 },
 });

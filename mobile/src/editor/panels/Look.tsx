@@ -1,5 +1,4 @@
 import {
-  Aperture,
   Ban,
   Blend,
   CircleDashed,
@@ -13,6 +12,7 @@ import {
   RotateCcw,
   Sun,
   SunDim,
+  SunMedium,
   Thermometer,
   type LucideIcon,
 } from 'lucide-react-native';
@@ -21,11 +21,11 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { adjustmentName } from '../../../../src/lib/effects';
 import { COMMON_PROFILES, LOG_PROFILES, lookOf, lutEdit, lutOf, profileOf } from '../../../../src/lib/looks';
-import { ADJUST_ROWS, DEFAULT_TRANSFORM, FILTERS, NO_ADJUST, NO_SHAPE, sameAdjust } from '../../../../src/lib/presets';
+import { ADJUST_ROWS, ADJUST_TINTS, DEFAULT_TRANSFORM, FILTERS, NO_ADJUST, NO_SHAPE, sameAdjust } from '../../../../src/lib/presets';
 import type { Adjust, EditCmd, LogProfile } from '../../../../src/lib/types';
 import { edit, fail, useEngine } from '../../engine';
 import { say, sayWhy } from '../../Messages';
-import { FIXED_TEXT, color, font } from '../../theme';
+import { FIXED_TEXT, choice, color, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { changeClips, selectMade, showChange, type Change } from '../clipActions';
 import { CompareButton, useCompareWhileOpen } from '../Compare';
@@ -41,7 +41,7 @@ const ICONS: Record<keyof Adjust, LucideIcon> = {
   saturation: Droplet,
   temperature: Thermometer,
   vignette: CircleDashed,
-  exposure: Aperture,
+  exposure: SunMedium,
   highlights: SunDim,
   shadows: Moon,
   tint: Palette,
@@ -303,9 +303,9 @@ function Adjustments({ items }: { items: Item[] }) {
                 hitSlop={{ top: 4, bottom: 4 }}
                 onPress={() => setKey(k)}
                 onLayout={on ? reveal : undefined}
-                style={[styles.chip, on && styles.chipOn]}>
-                <Icon size={14} color={on ? color.accent : color.muted} />
-                <Text maxFontSizeMultiplier={FIXED_TEXT} style={[styles.chipLabel, on && { color: color.accent }]}>
+                style={[styles.chip, choice.chip, on && choice.on]}>
+                <Icon size={14} color={on ? color.fg : color.muted} />
+                <Text maxFontSizeMultiplier={FIXED_TEXT} style={[styles.chipLabel, choice.label, on && choice.labelOn]}>
                   {rowOf(k).label}
                 </Text>
                 {changed.includes(k) && <View style={styles.dot} />}
@@ -321,6 +321,7 @@ function Adjustments({ items }: { items: Item[] }) {
         mixed={looks.some((l) => Math.abs(l.adjust[key] - looks[0].adjust[key]) > 1e-4)}
         min={min}
         max={100}
+        tint={ADJUST_TINTS[key]}
         disabled={!!lock}
         onMove={(v) => show(set(v))}
         onDone={(v, drag) => apply(set(v), drag)}
@@ -401,7 +402,7 @@ function Luts({ project, items }: Props) {
             min={0}
             max={100}
             disabled={!!lock}
-            format={(v) => `${v} %`}
+            format={(v) => `${v}%`}
             onMove={(v) => show(strength(v))}
             onDone={(v, key) => apply(strength(v), key)}
           />
@@ -518,11 +519,9 @@ const styles = StyleSheet.create({
     paddingHorizontal: 12,
     gap: 6,
     borderRadius: 18,
-    backgroundColor: color.raised,
     flexDirection: 'row',
     alignItems: 'center',
   },
-  chipOn: { backgroundColor: '#2997ff26' },
-  chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
+  chipLabel: { fontFamily: font.medium, fontSize: 12 },
   dot: { width: 5, height: 5, borderRadius: 2.5, backgroundColor: color.accent },
 });

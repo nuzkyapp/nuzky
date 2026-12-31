@@ -125,7 +125,7 @@ export function FollowPanel({ project, item }: { project: Project; item: Item })
   return (
     <ToolPanel
       title="Follow"
-      detail={running ? `${job.phase || 'Following'} · ${Math.round((job.progress ?? 0) * 100)} %` : replaces}
+      detail={running ? `${job.phase || 'Following'} · ${Math.round((job.progress ?? 0) * 100)}%` : replaces}
       right={running && <HeadButton label="Stop" always onPress={() => call('cancel', { id: job.id }).catch(fail)} />}>
       {room ? (
         <Button

@@ -1,9 +1,10 @@
 import { Redirect, useFocusEffect, useRouter } from 'expo-router';
-import { Check, ChevronRight, Ellipsis, FileX, FolderInput, Play, Plus, Scissors, Trash2, X, type LucideIcon } from 'lucide-react-native';
+import { Check, ChevronRight, Ellipsis, FileX, FolderInput, GalleryVerticalEnd, Play, Plus, Trash2, X, type LucideIcon } from 'lucide-react-native';
 import { useCallback, useMemo, useState } from 'react';
 import { Animated, Image, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { daysAgo, whenLabel } from '../../../src/lib/time';
 import { showActionSheet } from '../../src/ActionSheet';
 import { LastProject, useTallest } from '../../src/components/LastProject';
 import { ClashNotice, ComputerRow, NewAccountNotice, ThereCard } from '../../src/components/Nearby';
@@ -28,20 +29,19 @@ import { useNearby } from '../../src/nearby';
 import { setSettings, useSettings } from '../../src/settings';
 import { startIntro } from '../../src/intro';
 import type { Collection, HomeProject } from '../../src/types';
-import { FIXED_TEXT, LARGE_TEXT, color, font, time } from '../../src/theme';
+import { FIXED_TEXT, LARGE_TEXT, choice, color, font, time, timecode } from '../../src/theme';
 import { Button, GlassButton, ScreenTitle } from '../../src/ui';
 import { useBack } from '../../src/useBack';
 import { useWelcome } from '../../src/welcome/steps';
 
+const DATE = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short' });
+const DATE_YEAR = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+
+/** When a project was edited, by the calendar's days as on the desktop. */
 const when = (ms: number) => {
-  const minutes = Math.round((Date.now() - ms) / 60000);
-  if (minutes < 1) return 'just now';
-  if (minutes < 60) return `${minutes} min ago`;
-  if (minutes < 60 * 24) return `${Math.round(minutes / 60)} h ago`;
-  const days = Math.round(minutes / 60 / 24);
-  if (days === 1) return 'Yesterday';
-  if (days < 7) return new Date(ms).toLocaleDateString('en', { weekday: 'short' });
-  return new Date(ms).toLocaleDateString('en', { day: 'numeric', month: 'short' });
+  const now = Date.now();
+  if (daysAgo(ms, now) < 7) return whenLabel(ms, now).replace('Just now', 'just now');
+  return (new Date(ms).getFullYear() === new Date(now).getFullYear() ? DATE : DATE_YEAR).format(ms);
 };
 
 const EDGE = 20;
@@ -183,7 +183,7 @@ export default function Home() {
         {whole && projects !== null && (
           <Pressable accessibilityRole="button" onPress={() => router.push('/reels-from-video')} style={styles.reels}>
             <View style={styles.reelsIcon}>
-              <Scissors size={18} color={color.fg} />
+              <GalleryVerticalEnd size={18} color={color.fg} />
             </View>
             <Text style={styles.reelsLabel}>Make reels from a long video</Text>
             <ChevronRight size={18} color={color.subtle} />
@@ -233,7 +233,7 @@ export default function Home() {
       {selecting ? (
         <View style={[styles.actions, { bottom: tabTop + 22 }]}>
           <Act Icon={FolderInput} label="Move" projects={chosen} run={moveToCollection} />
-          <Act Icon={Trash2} label="Delete" projects={chosen} run={trashProjects} />
+          <Act Icon={Trash2} label="Move to Trash" projects={chosen} run={trashProjects} />
         </View>
       ) : (
         <Button
@@ -274,8 +274,8 @@ function Collections({ collections, current }: { collections: Collection[]; curr
             hitSlop={{ top: 4, bottom: 4 }}
             onPress={() => useLibrary.setState({ collection: id, selection: null })}
             onLongPress={menu}
-            style={[styles.chip, on && styles.chipOn]}>
-            <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.chipLabel, on && styles.chipLabelOn]}>
+            style={[styles.chip, choice.chip, on && choice.on]}>
+            <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.chipLabel, choice.label, on && choice.labelOn]}>
               {name}
             </Text>
           </Pressable>
@@ -303,7 +303,7 @@ function Act({
   return (
     <Button
       kind="raised"
-      danger={label === 'Delete'}
+      danger={label === 'Move to Trash'}
       Icon={Icon}
       label={label}
       height={NEW_PROJECT}
@@ -378,7 +378,7 @@ function Card({
         {project.durationUs > 0 && (
           <View style={styles.duration}>
             <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.durationLabel}>
-              {time(project.durationUs)}
+              {timecode(project.durationUs, false)}
             </Text>
           </View>
         )}
@@ -412,10 +412,8 @@ const styles = StyleSheet.create({
   titleRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   chipRow: { flexGrow: 0, marginHorizontal: -EDGE },
   chips: { gap: 8, paddingHorizontal: EDGE },
-  chip: { height: 36, maxWidth: 200, borderRadius: 18, paddingHorizontal: 14, justifyContent: 'center', backgroundColor: '#ffffff14' },
-  chipOn: { backgroundColor: color.fg },
-  chipLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
-  chipLabelOn: { color: '#000' },
+  chip: { height: 36, maxWidth: 200, borderRadius: 18, paddingHorizontal: 14, justifyContent: 'center' },
+  chipLabel: { fontFamily: font.medium, fontSize: 13 },
   empty: { gap: 12, paddingVertical: 8 },
   emptyText: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
   missing: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: 8 },
@@ -458,7 +456,7 @@ const styles = StyleSheet.create({
     alignItems: 'flex-end',
   },
   duration: { borderRadius: 6, paddingVertical: 2, paddingHorizontal: 6, backgroundColor: '#000000a0' },
-  durationLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 11, ...tabular },
+  durationLabel: { color: '#fff', fontFamily: font.monoSemibold, fontSize: 11 },
   caption: { gap: 1 },
   name: { color: color.fg, fontFamily: font.semibold, fontSize: 13 },
   date: { color: color.muted, fontFamily: font.medium, fontSize: 12 },

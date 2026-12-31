@@ -17,7 +17,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { create } from 'zustand';
 
-import { color, font } from './theme';
+import { color, field, font } from './theme';
 
 type Prompt = { title: string; message?: string; buttons: AlertButton[]; value: string; keyboard?: KeyboardTypeOptions };
 /** Every sheet has Cancel, and at most one choice in red. */
@@ -190,11 +190,10 @@ const styles = StyleSheet.create({
   question: { color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   message: { color: color.muted, fontFamily: font.regular, fontSize: 14 },
   input: {
+    ...field.box,
     color: color.fg,
     fontFamily: font.regular,
     fontSize: 16,
-    backgroundColor: color.well,
-    borderRadius: 10,
     paddingHorizontal: 12,
     paddingVertical: 10,
     maxHeight: 160,

@@ -1,6 +1,7 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
   Captions,
+  Check,
   ChevronDown,
   ChevronRight,
   FileText,
@@ -130,7 +131,7 @@ function LearningNow() {
   const progress = useEngine((s) => s.jobs[(learning ? learning.jobId : jobId) ?? '']?.progress ?? 0);
   if (!learning && measuring === null) return null;
   const label = learning ? 'Learning your style' : `Measuring ${measuring}`;
-  const percent = `${Math.round(progress * 100)} %`;
+  const percent = `${Math.round(progress * 100)}%`;
   return (
     <Pressable
       accessibilityRole="button"
@@ -256,14 +257,16 @@ function SuggestionCard({ s, busy }: { s: Suggestion; busy: boolean }) {
         <Button
           kind="raised"
           height={44}
-          label="Not my style"
+          label="Reject"
           disabled={busy}
           onPress={() => changeStyle({ type: 'reject', title: s.title }, `Learning leaves ${s.title} out`)}
           style={styles.cardButton}
         />
         <Button
+          kind="raised"
+          Icon={Check}
           height={44}
-          label="Add to my style"
+          label="Accept"
           disabled={busy}
           onPress={() => changeStyle({ type: 'accept', titles: [s.title], seen: [s.text] }, `Added ${s.title} to your style`)}
           style={styles.cardButton}
@@ -503,7 +506,7 @@ const styles = StyleSheet.create({
   buttons: { flexDirection: 'row', gap: 8, paddingTop: 4 },
   cardButton: { flex: 1, paddingHorizontal: 12 },
   row: { minHeight: 52, flexDirection: 'row', alignItems: 'center', gap: 12, paddingHorizontal: 16, paddingVertical: 8 },
-  changed: { backgroundColor: '#2997ff26' },
+  changed: { backgroundColor: color.accentTint },
   rowLabel: { flex: 1, color: color.fg, fontFamily: font.medium, fontSize: 15 },
   rowValue: { maxWidth: '50%', color: color.muted, fontFamily: font.regular, fontSize: 15 },
   fold: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },

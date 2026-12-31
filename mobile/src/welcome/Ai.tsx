@@ -210,7 +210,7 @@ const styles = StyleSheet.create({
     borderWidth: 1.5,
     borderColor: 'transparent',
   },
-  on: { backgroundColor: '#2997ff24', borderColor: color.accent },
+  on: { backgroundColor: color.accentTint, borderColor: color.accent },
   pressed: { backgroundColor: '#ffffff0d' },
   words: { flex: 1, gap: 3 },
   title: { color: color.fg, fontFamily: font.semibold, fontSize: 17, lineHeight: 21, letterSpacing: -0.3 },

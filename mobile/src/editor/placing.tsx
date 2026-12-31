@@ -148,10 +148,10 @@ const styles = StyleSheet.create({
     position: 'absolute',
     width: 10,
     height: 10,
-    borderRadius: 5,
+    borderRadius: 2,
     backgroundColor: '#fff',
     borderWidth: 1,
-    borderColor: '#00000055',
+    borderColor: '#000000ab',
   },
   guide: { position: 'absolute', backgroundColor: color.warn },
 });

@@ -53,7 +53,7 @@ export function End({
       ))}
       {turned && (
         <Rise order={0} style={[styles.actions, { top: Math.min(y(774), height - insets.bottom - 48 - 8) }]}>
-          <Quiet strong label="Later" onPress={onLater} style={styles.later} />
+          <Quiet strong label="Look around first" onPress={onLater} style={styles.later} />
           <Button label="Pick a video" height={48} onPress={onPick} style={styles.pick} />
         </Rise>
       )}

@@ -9,13 +9,15 @@ import {
   Shapes,
   SlidersHorizontal,
   Snowflake,
+  Type,
   type LucideIcon,
 } from 'lucide-react-native';
-import { memo, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, memo, useEffect, useState, type ReactNode } from 'react';
 import { Image, StyleSheet, Text, View } from 'react-native';
 import Svg, { Path } from 'react-native-svg';
 
 import { adjustmentName } from '../../../../src/lib/effects';
+import { fadeCurve, fadeShade } from '../../../../src/lib/fades';
 import { graphicName } from '../../../../src/lib/graphics';
 import { isFreeze } from '../../../../src/lib/project';
 import { retime } from '../../../../src/lib/retime';
@@ -31,18 +33,20 @@ import { loadStrip, useStrips, type Strip } from './strips';
 const MISSING_FILL = '#3a1513';
 export const HEIGHT: Record<ClipKind, number> = { caption: 22, text: 24, overlay: 30, video: 56, audio: 30 };
 export const COMPACT: Record<ClipKind, number> = { caption: 20, text: 20, overlay: 24, video: 44, audio: 20 };
-export const FILL: Record<ClipKind, string> = {
-  caption: color.captions,
-  text: color.text,
-  overlay: color.image,
-  video: color.video,
-  audio: color.sound,
-};
+/** A clip's colour by what it is, whatever track it lies on. */
+export function fillOf(project: Project, clip: Clip, kind: ClipKind, selected = false): string {
+  const { type } = clip.content;
+  if (kind === 'caption') return selected ? color.captions : color.captionsQuiet;
+  if (type === 'text') return selected ? color.textOn : color.text;
+  if (type === 'shape' || type === 'adjustment' || type === 'graphic') return color[type];
+  if (kind === 'audio') return color.sound;
+  return assetOf(project, clip)?.kind === 'image' ? color.image : color.video;
+}
 export const cornerOf = (kind: ClipKind) => (kind === 'caption' ? 5 : 6);
 
-const SOUND_BARS = '#7fe0a466';
-const VIDEO_BARS = '#ffffffb0';
-const FADE = { fill: '#00000073', stroke: '#ffffffb0', strokeWidth: 1 };
+/** Where a sound's bars start, under its name, and where they do on a low track. */
+const WAVE_TOP = 14;
+const COMPACT_WAVE_TOP = 11;
 /** How tall the strip of a video's own sound is along the bottom of its clip, and of an overlay's. */
 const SOUND_STRIP = 14;
 const OVERLAY_STRIP = 10;
@@ -115,6 +119,8 @@ type Props = {
   selected: boolean;
   /** Framed with its trim handles outside, so nothing marks it inside. */
   framed?: boolean;
+  /** The next piece of the file before it: the first piece names the file, and this one while it is selected. */
+  continued?: boolean;
   lifted?: boolean;
   /** Its track is hidden, or a sound track is muted. */
   off?: boolean;
@@ -140,6 +146,7 @@ export const ClipView = memo(function ClipView({
   tall: tallMain,
   selected,
   framed,
+  continued,
   lifted,
   off,
   muted,
@@ -172,6 +179,9 @@ export const ClipView = memo(function ClipView({
     content.volume > 0;
   const stripHeight = tall ? Math.round(tall * TALL_SOUND) : kind === 'video' ? SOUND_STRIP : OVERLAY_STRIP;
   const filmHeight = tall ? height - stripHeight : height;
+  const fadedIn = from === 0 && kind === 'audio' && content ? (content.fadeInUs / 1e6) * zoom : 0;
+  const clearOfFade = fadedIn > 0 && fadedIn + 12 < w - 64 ? fadedIn + 6 : 0;
+  const waveTop = compact ? COMPACT_WAVE_TOP : WAVE_TOP;
   const shown = to - from;
   const corner = cornerOf(kind);
   const corners = {
@@ -180,7 +190,7 @@ export const ClipView = memo(function ClipView({
     borderTopRightRadius: to < w ? 0 : corner,
     borderBottomRightRadius: to < w ? 0 : corner,
   };
-  const bare = kind === 'video' ? name.replace(/\.[^./]+$/, '') : name;
+  const bare = continued && !selected ? '' : kind === 'video' ? name.replace(/\.[^./]+$/, '') : name;
   const marks = !missing && (speed !== '' || content?.reverse || (kind === 'video' && isFreeze(clip)));
   const markIcon =
     isFreeze(clip) && kind === 'video' ? <Snowflake size={10} color="#fff" /> : content?.reverse ? <Rewind size={10} color="#fff" /> : null;
@@ -197,7 +207,7 @@ export const ClipView = memo(function ClipView({
       style={[
         styles.clip,
         corners,
-        { left: left + from, width: shown, backgroundColor: missing ? MISSING_FILL : tall ? undefined : FILL[kind] },
+        { left: left + from, width: shown, backgroundColor: missing ? MISSING_FILL : tall ? undefined : fillOf(project, clip, kind, selected) },
         off && styles.off,
         lifted && styles.lifted,
       ]}>
@@ -216,13 +226,15 @@ export const ClipView = memo(function ClipView({
       )}
       {kind === 'audio' && !missing && (
         <View style={styles.fill}>
-          <Waveform project={project} clip={clip} from={from} to={to} height={height} zoom={zoom} bars={SOUND_BARS} />
+          <View style={{ marginTop: waveTop }}>
+            <Waveform project={project} clip={clip} from={from} to={to} height={height - waveTop} zoom={zoom} bars={color.soundBars} beats />
+          </View>
           <Fades clip={clip} width={w} from={from} shown={shown} height={height} zoom={zoom} />
         </View>
       )}
       {soundStrip && w > 8 && (
         <View pointerEvents="none" style={[styles.soundStrip, !!tall && styles.soundUnder, { height: stripHeight }, muted && styles.off]}>
-          <Waveform project={project} clip={clip} from={from} to={to} height={stripHeight} zoom={zoom} bars={VIDEO_BARS} rising />
+          <Waveform project={project} clip={clip} from={from} to={to} height={stripHeight} zoom={zoom} bars={color.muted} />
         </View>
       )}
       {kind === 'video' && !tall && !missing && w > 24 && (bare !== '' || marks) && (
@@ -252,12 +264,13 @@ export const ClipView = memo(function ClipView({
           left={left + from}
           width={shown}
           inset={kind === 'overlay' ? 4 : 6}
-          style={soundStrip ? [styles.middle, { bottom: stripHeight }] : styles.middle}>
+          start={clearOfFade}
+          style={kind === 'audio' ? styles.soundPlace : soundStrip ? [styles.middle, { bottom: stripHeight }] : styles.middle}>
           <View style={[styles.title, { maxWidth: shown - 10 }]}>
             {first && !soundStrip ? (
               <Image fadeDuration={0} source={{ uri: first }} style={styles.picture} />
             ) : (
-              <Icon size={11} color="#fff" />
+              <Icon size={11} color={kind === 'audio' ? color.soundIcon : color.fg} />
             )}
             {w > 34 && markIcon}
             {w > 34 && (
@@ -268,6 +281,7 @@ export const ClipView = memo(function ClipView({
           </View>
         </Sticky>
       )}
+      {!missing && kind === 'caption' && !selected && <View pointerEvents="none" style={styles.captionEdge} />}
       {!missing && kind === 'caption' && w > 14 && name !== '' && (
         <View style={[styles.caption, { left: -from, width: w }]}>
           <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} ellipsizeMode="tail" style={styles.words}>
@@ -277,12 +291,16 @@ export const ClipView = memo(function ClipView({
       )}
       {!missing && kind === 'text' && w > 14 && name !== '' && (
         <Sticky left={left + from} width={shown} inset={8} style={styles.middle}>
-          <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.words, { maxWidth: shown - 16 }]}>
-            {name}
-          </Text>
+          <View style={[styles.title, { maxWidth: shown - 16 }]}>
+            {w > 34 && <Type size={11} color={selected ? color.fg : color.textIcon} />}
+            <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.name, !selected && styles.textName]}>
+              {name}
+            </Text>
+          </View>
         </Sticky>
       )}
       {kind !== 'caption' && <AnimationBars clip={clip} width={w} from={from} zoom={zoom} />}
+      {!selected && !tall && kind !== 'caption' && <View pointerEvents="none" style={[StyleSheet.absoluteFill, corners, styles.edge]} />}
       {selected && !framed && (
         <View
           pointerEvents="none"
@@ -368,8 +386,17 @@ function Fades({
   const end = width - from;
   return (
     <Svg width={shown} height={height} style={StyleSheet.absoluteFill}>
-      {into > 0 && <Path d={`M${start} 0H${start + into}L${start} ${height}Z`} {...FADE} />}
-      {out > 0 && <Path d={`M${end} 0H${end - out}L${end} ${height}Z`} {...FADE} />}
+      {[
+        { at: start, run: into },
+        { at: end, run: -out },
+      ]
+        .filter(({ run }) => run !== 0)
+        .map(({ at, run }) => (
+          <Fragment key={at}>
+            <Path d={fadeShade(at, run, height)} fill="#00000073" />
+            <Path d={fadeCurve(at, run, height)} fill="none" stroke="#ffffffb3" strokeWidth={1.5} strokeLinecap="round" />
+          </Fragment>
+        ))}
     </Svg>
   );
 }
@@ -400,19 +427,22 @@ export function Sticky({
   left,
   width,
   inset,
+  start = 0,
   style,
   children,
 }: {
   left: number;
   width: number;
   inset: number;
+  /** Where the name starts while the clip's own start is in view, when that is further in. */
+  start?: number;
   style: object;
   children: ReactNode;
 }) {
   const [own, setOwn] = useState(0);
   const zoom = useEditor((s) => s.zoom);
   const offset = useEngine((s) =>
-    Math.max(inset, Math.min(width - own - inset, Math.round((s.transport.tUs / 1e6) * zoom) + inset - left)),
+    Math.max(inset, start, Math.min(width - own - inset, Math.round((s.transport.tUs / 1e6) * zoom) + inset - left)),
   );
   return (
     <View pointerEvents="none" onLayout={(e) => setOwn(e.nativeEvent.layout.width)} style={[styles.sticky, style, { left: offset }]}>
@@ -427,10 +457,11 @@ const styles = StyleSheet.create({
   off: { opacity: 0.4 },
   lifted: { opacity: 0.35 },
   picked: { borderColor: '#ffffff' },
+  edge: { borderWidth: 1, borderColor: color.hairline },
   strip: { ...StyleSheet.absoluteFill, backgroundColor: color.well },
   stripBare: { backgroundColor: 'transparent' },
   tile: { position: 'absolute', top: 0 },
-  soundStrip: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: '#00000080' },
+  soundStrip: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: '#141416' },
   soundUnder: { backgroundColor: '#101013' },
   animation: { position: 'absolute', top: 0, height: 3, backgroundColor: '#ffffffcc' },
   loop: { backgroundColor: '#ffffff59' },
@@ -439,9 +470,9 @@ const styles = StyleSheet.create({
     bottom: 5,
     width: 8,
     height: 8,
-    backgroundColor: color.accent,
+    backgroundColor: color.fg,
     borderWidth: 1,
-    borderColor: '#000',
+    borderColor: '#000000b3',
     transform: [{ rotate: '45deg' }],
   },
   sticky: { position: 'absolute' },
@@ -460,7 +491,10 @@ const styles = StyleSheet.create({
   title: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   picture: { width: 22, height: 22, borderRadius: 4 },
   name: { flexShrink: 1, color: color.fg, fontFamily: font.medium, fontSize: 11 },
-  soundName: { flexShrink: 1, color: '#ffffff', fontFamily: font.semibold, fontSize: 10 },
+  textName: { color: color.textFg },
+  soundPlace: { top: 1 },
+  soundName: { flexShrink: 1, color: color.soundFg, fontFamily: font.medium, fontSize: 10, lineHeight: 12 },
   caption: { position: 'absolute', top: 0, bottom: 0, justifyContent: 'center', paddingHorizontal: 5 },
-  words: { color: '#ffffff', fontFamily: font.medium, fontSize: 11 },
+  captionEdge: { position: 'absolute', top: 0, left: 0, right: 0, height: 1, backgroundColor: color.captions },
+  words: { color: '#f2f2f5e6', fontFamily: font.medium, fontSize: 11 },
 });

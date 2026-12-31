@@ -16,6 +16,7 @@ import { backToIntro, chooseWhileListening, inWords, seconds, useIntro, waitingA
 import { sayWhy } from '../Messages';
 import { chooseLanguage } from '../models';
 import { useAnnounced, useReducedMotion } from '../phone';
+import { providerName } from '../ai';
 import { useSettings } from '../settings';
 import { FIXED_TEXT, color, font, liquidGlass, type } from '../theme';
 import type { Project } from '../types';
@@ -146,7 +147,7 @@ function Tool({ tool: { label, Icon, on, main, why, onPress }, rect, order }: { 
             <Text
               numberOfLines={1}
               maxFontSizeMultiplier={FIXED_TEXT}
-              style={[main ? styles.mainLabel : styles.toolLabel, { color: tint }, on && styles.toolLabelOn]}>
+              style={[main ? styles.mainLabel : styles.toolLabel, { color: on ? color.fg : tint }, on && styles.toolLabelOn]}>
               {label}
             </Text>
           </Pressable>
@@ -204,7 +205,7 @@ function Overview({ project, ghosts, width, height }: { project: Project; ghosts
     <View style={[styles.overview, { width, height }]}>
       {mainClips(project).map((clip) => (
         <View key={clip.id} style={[styles.overPart, { left: x(clip.startUs) }]}>
-          <Waveform project={project} clip={clip} from={0} to={x(clip.durationUs)} height={height} zoom={zoom} bars="#ffffffb0" />
+          <Waveform project={project} clip={clip} from={0} to={x(clip.durationUs)} height={height} zoom={zoom} bars={color.muted} pulse />
         </View>
       ))}
       {ghosts.map((ghost) => {
@@ -270,12 +271,13 @@ export function Steps({ handed, left }: { handed: Handed[]; left: string[] }) {
   const at = handed.findLastIndex((pause) => left.includes(pause.key));
   const from = Math.max(0, Math.min(at - 2, handed.length - SHOWN_STEPS));
   const count = `${done} of ${handed.length} ${handed.length === 1 ? 'pause' : 'pauses'}`;
-  useAnnounced(`AI is editing. ${count}`);
+  const name = providerName(useSettings((s) => s.aiModel));
+  useAnnounced(`${name} is editing. ${count}`);
   return (
     <Arrive style={styles.steps}>
       <View style={styles.stepsHead}>
-        <Text accessibilityRole="header" maxFontSizeMultiplier={FIXED_TEXT} style={styles.stepsTitle}>
-          AI is editing
+        <Text accessibilityRole="header" numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={FIXED_TEXT} style={styles.stepsTitle}>
+          {name} is editing
         </Text>
         <Text maxFontSizeMultiplier={FIXED_TEXT} style={type.measure}>
           {count}
@@ -530,7 +532,7 @@ const styles = StyleSheet.create({
   lock: { position: 'absolute', top: 6, width: 40, height: 50, alignItems: 'center', justifyContent: 'center' },
   toolPlace: { position: 'absolute' },
   tool: { flex: 1, borderRadius: 25, alignItems: 'center', justifyContent: 'center', gap: 4 },
-  toolOn: { backgroundColor: '#2997ff24' },
+  toolOn: { backgroundColor: color.accentTint },
   toolMain: { flexDirection: 'row', gap: 9, marginLeft: 4, backgroundColor: color.accentStrong },
   toolLabel: { fontFamily: font.medium, fontSize: 11 },
   toolLabelOn: { fontFamily: font.semibold },
@@ -563,8 +565,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     backgroundColor: '#ffffff0a',
   },
-  stepsHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  stepsTitle: { color: color.fg, fontFamily: font.bold, fontSize: 20, letterSpacing: -0.3 },
+  stepsHead: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
+  stepsTitle: { flexShrink: 1, color: color.fg, fontFamily: font.bold, fontSize: 20, letterSpacing: -0.3 },
   marks: { flexDirection: 'row', justifyContent: 'space-between' },
   mark: { alignItems: 'center', gap: 4 },
   markDone: { width: 20, height: 20, borderRadius: 10, backgroundColor: '#30d15826', alignItems: 'center', justifyContent: 'center' },

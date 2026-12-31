@@ -13,16 +13,30 @@ export const color = {
   subtle: '#6e6e75',
   accent: '#2997ff',
   accentStrong: '#0071e3',
+  /** Under what is chosen, and the line around it. */
+  accentTint: '#2997ff2e',
+  accentEdge: '#2997ff80',
   ok: '#30d158',
   danger: '#ff453a',
   warn: '#ff9f0a',
   hairline: '#ffffff14',
   rim: '#ffffff24',
-  video: '#245891',
+  playhead: '#ff5837',
+  video: '#17243c',
   image: '#43468e',
-  sound: '#17603c',
-  text: '#865316',
-  captions: '#5a3f9a',
+  sound: '#12302a',
+  soundFg: '#d6efe3',
+  soundIcon: '#8fd9b4',
+  soundBars: '#4cc38ae6',
+  text: '#2b3448',
+  textOn: '#36445f',
+  textFg: '#dce2ee',
+  textIcon: '#a9b4ca',
+  captions: '#4b3a80',
+  captionsQuiet: '#4b3a808c',
+  shape: '#1d6670',
+  adjustment: '#7a3566',
+  graphic: '#8a2e2a',
 };
 
 export const font = {
@@ -30,10 +44,23 @@ export const font = {
   medium: 'Inter_500Medium',
   semibold: 'Inter_600SemiBold',
   bold: 'Inter_700Bold',
-  mono: 'JetBrainsMono_400Regular',
-  monoMedium: 'JetBrainsMono_500Medium',
-  monoSemibold: 'JetBrainsMono_600SemiBold',
+  mono: 'GeistMono_400Regular',
+  monoMedium: 'GeistMono_500Medium',
+  monoSemibold: 'GeistMono_600SemiBold',
 };
+
+/** A chip among several, and the one that is chosen, as the desktop's `Chip`. */
+export const choice = StyleSheet.create({
+  chip: { backgroundColor: '#ffffff0f', borderWidth: 1, borderColor: 'transparent' },
+  on: { backgroundColor: color.accentTint, borderColor: color.accentEdge },
+  label: { color: color.muted },
+  labelOn: { color: color.fg },
+});
+
+/** What a text is typed into. */
+export const field = StyleSheet.create({
+  box: { borderRadius: 12, borderWidth: 1, borderColor: '#ffffff14', backgroundColor: '#ffffff0e' },
+});
 
 export const liquidGlass = Platform.OS === 'ios' && parseInt(String(Platform.Version), 10) >= 26;
 

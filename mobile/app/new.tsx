@@ -262,7 +262,6 @@ export default function NewProject() {
               onChange={setFilter}
               style={styles.filter}
               segmentStyle={styles.filterSegment}
-              onStyle={styles.plate}
             />
           </View>
           {access === 'limited' && (
@@ -373,7 +372,6 @@ export default function NewProject() {
             onChange={setFormat}
             style={styles.formats}
             segmentStyle={[styles.formatSegment, narrow && styles.formatNarrow]}
-            onStyle={styles.plate}
           />
         </View>
         {progress ? (
@@ -408,9 +406,8 @@ const styles = StyleSheet.create({
   filesLabel: { color: color.fg, fontFamily: font.medium, fontSize: 13 },
   sound: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center' },
   filterWrap: { paddingTop: 4, paddingHorizontal: 16, paddingBottom: 12 },
-  filter: { height: 36, borderRadius: 18, backgroundColor: color.panel, gap: 0 },
+  filter: { height: 36, borderRadius: 18, gap: 0 },
   filterSegment: { borderRadius: 15 },
-  plate: { borderColor: 'transparent' },
   grid: { gap: 2 },
   gridRow: { gap: 2 },
   tile: { backgroundColor: color.raised, overflow: 'hidden' },

@@ -233,7 +233,7 @@ function Waiting({
       style={[styles.window, { left, top, width, height }]}>
       <Animated.View style={[styles.window, styles.filled, cover]}>
         <Animated.View style={[styles.window, styles.filled, styles.caption, inside]}>
-          <Dashed width={width} height={height} radius={6} thick={1.25} stroke="#b9a3f0" fill="#5a3f9a40" />
+          <Dashed width={width} height={height} radius={6} thick={1.25} stroke="#b9a3f0" fill="#4b3a8040" />
           <Animated.View style={[StyleSheet.absoluteFill, styles.solid, { opacity: solid }]} />
           <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.words, real && styles.wordsReal]}>
             {text}

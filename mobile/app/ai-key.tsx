@@ -6,7 +6,7 @@ import { NAMES, forgetKey, setKey as keepKey, useAi, type KeyProvider } from '..
 import { message } from '../src/engine';
 import { useMaking } from '../src/makeSound';
 import { useOnline } from '../src/settings';
-import { color, font } from '../src/theme';
+import { color, field, font } from '../src/theme';
 import { Button, FitSheet } from '../src/ui';
 
 const KEYS: Record<KeyProvider, { company: string; starts: string; bills: string; get: string; url: string }> = {
@@ -116,15 +116,12 @@ const styles = StyleSheet.create({
   keptLabel: { color: color.fg, fontFamily: font.regular, fontSize: 13 },
   keptValue: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
   field: {
+    ...field.box,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
     paddingHorizontal: 14,
     height: 52,
-    borderRadius: 16,
-    backgroundColor: color.raised,
-    borderWidth: 1,
-    borderColor: 'transparent',
   },
   fieldError: { borderColor: color.danger },
   input: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 15 },

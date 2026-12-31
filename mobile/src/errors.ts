@@ -9,7 +9,7 @@ const PLAIN: ErrorWords = {
   CANCELLED: 'Stopped.',
   CLIP_NOT_FOUND: 'That clip was removed meanwhile, so nothing changed.',
   CODE_ENDED: 'The code was used already or is too old. The computer shows a new one every few minutes.',
-  CRASHED: 'Nuzky hit a bug and stopped. Try again, and if it happens again, report it in Settings, Report a problem.',
+  CRASHED: 'Nuzky hit a bug and stopped. Try again, and if it happens again, report it in Settings, Report a bug.',
   CUT_LEVEL_UNWRITABLE: 'How tight cuts are could not be saved. Free up space on the phone, then try again.',
   DOWNLOAD_FAILED: 'The download stopped. Check your connection, then try again.',
   DOWNLOAD_STALLED: 'The download stopped. Check your connection, then try again.',

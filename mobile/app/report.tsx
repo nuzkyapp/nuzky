@@ -8,10 +8,10 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { share } from '../modules/nuzky-engine';
 import { fileUri, message, result, useEngine } from '../src/engine';
 import { useKeyboardHeight } from '../src/phone';
-import { color, font } from '../src/theme';
+import { color, field, font } from '../src/theme';
 import { Button, GlassButton, NavBar } from '../src/ui';
 
-/** Report a problem: what happened in the user's words, with a report they can read first. Nuzky sends nothing itself;
+/** Report a bug: what happened in the user's words, with a report they can read first. Nuzky sends nothing itself;
  * the share sheet or the form on GitHub does, once the user says so. */
 export default function Report() {
   const insets = useSafeAreaInsets();
@@ -42,7 +42,7 @@ export default function Report() {
   const Fold = shown ? ChevronUp : ChevronDown;
   return (
     <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={[styles.screen, { paddingTop: insets.top }]}>
-      <NavBar left={<GlassButton Icon={ChevronLeft} label="Back" onPress={() => router.back()} />} title="Report a problem" />
+      <NavBar left={<GlassButton Icon={ChevronLeft} label="Back" onPress={() => router.back()} />} title="Report a bug" />
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.content}>
         <TextInput
           value={text}
@@ -92,11 +92,10 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   content: { paddingTop: 8, paddingHorizontal: 20, paddingBottom: 20, gap: 16 },
   input: {
+    ...field.box,
     minHeight: 140,
-    borderRadius: 20,
     padding: 16,
     paddingTop: 16,
-    backgroundColor: color.panel,
     color: color.fg,
     fontFamily: font.regular,
     fontSize: 15,

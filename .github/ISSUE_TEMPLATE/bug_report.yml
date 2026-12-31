@@ -55,7 +55,7 @@ body:
       description: >-
         Report a bug… in Nuzky's Send feedback menu filled in a summary here and saved the whole report as a
         nuzky-report-….txt file in Nuzky's logs folder. Drag that file into this form. On a phone, Share the report
-        in Settings, Report a problem saves it to Files. It holds the version, system,
+        in Settings, Report a bug saves it to Files. It holds the version, system,
         graphics, the format of the project's files, your last actions and the end of Nuzky's log, without folders,
         typed text or secrets; the log names files it had trouble with. Read it before sending.
       render: text

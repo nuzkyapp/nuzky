@@ -256,7 +256,7 @@ function Curve({
       accessible
       accessibilityRole="adjustable"
       accessibilityLabel={`Speed ramp, ${points.length} points`}
-      accessibilityValue={{ text: `${pointName(points, chosen)}, ${times(speed)} at ${Math.round(at * 100)} %` }}
+      accessibilityValue={{ text: `${pointName(points, chosen)}, ${times(speed)} at ${Math.round(at * 100)}%` }}
       accessibilityActions={Object.keys(act).map((name) => ({ name, label: names[name] }))}
       onAccessibilityAction={(e) => act[e.nativeEvent.actionName]?.()}
       onLayout={(e) => setWidth(e.nativeEvent.layout.width)}
@@ -317,7 +317,7 @@ const styles = StyleSheet.create({
     borderColor: 'transparent',
     backgroundColor: color.raised,
   },
-  shapeOn: { backgroundColor: '#2997ff26', borderColor: color.accent },
+  shapeOn: { backgroundColor: color.accentTint, borderColor: color.accent },
   shapeLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
   curve: { height: HEIGHT, borderRadius: 10, backgroundColor: '#ffffff0a' },
   mark: { position: 'absolute', left: 6, color: color.muted, fontFamily: font.mono, fontSize: 10, lineHeight: 14 },

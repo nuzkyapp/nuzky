@@ -8,7 +8,7 @@ import { TONES, toned, type SkinTone } from '../../../../src/lib/emoji';
 import type { StickerCatalog, StickerItem } from '../../../../src/lib/types';
 import { acceptLate, call, edit, fail, playhead, sessionEpoch, useEngine } from '../../engine';
 import { setSettings, useSettings } from '../../settings';
-import { color, font, timecode } from '../../theme';
+import { choice, color, field, font, timecode } from '../../theme';
 import type { Project, Snapshot } from '../../types';
 import { selectMade } from '../clipActions';
 import { KeyboardRoom, LockNote, PanelFrame, PanelHead, PanelTabs } from '../parts';
@@ -286,8 +286,8 @@ function EmojiGrid() {
                 accessibilityState={{ selected: i === group }}
                 hitSlop={{ top: 7, bottom: 7 }}
                 onPress={() => setGroup(i)}
-                style={[styles.chip, i === group && styles.chipOn]}>
-                <Text style={[styles.chipLabel, i === group && styles.chipLabelOn]}>{g.name}</Text>
+                style={[styles.chip, choice.chip, i === group && choice.on]}>
+                <Text style={[styles.chipLabel, choice.label, i === group && choice.labelOn]}>{g.name}</Text>
               </Pressable>
             ))}
           </ScrollView>
@@ -349,26 +349,23 @@ const styles = StyleSheet.create({
   },
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chips: { gap: 6 },
-  chip: { height: 30, paddingHorizontal: 12, borderRadius: 15, backgroundColor: color.raised, justifyContent: 'center' },
-  chipOn: { backgroundColor: color.fg },
-  chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
-  chipLabelOn: { color: '#000' },
+  chip: { height: 30, paddingHorizontal: 12, borderRadius: 15, justifyContent: 'center' },
+  chipLabel: { fontFamily: font.medium, fontSize: 12 },
   emoji: { height: 176 },
   emojiTile: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
   find: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   search: {
+    ...field.box,
     flex: 1,
     minHeight: 36,
-    borderRadius: 18,
     paddingHorizontal: 12,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-    backgroundColor: color.raised,
   },
   searchField: { flex: 1, paddingVertical: 8, color: color.fg, fontFamily: font.regular, fontSize: 15 },
   toneButton: { width: 36, height: 36, borderRadius: 18, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
-  toneOpen: { backgroundColor: '#2997ff26' },
+  toneOpen: { backgroundColor: color.accentTint },
   tone: { width: 20, height: 20, borderRadius: 10 },
   tones: { height: 30, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   toneChoice: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },

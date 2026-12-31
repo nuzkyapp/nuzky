@@ -274,20 +274,20 @@
      ]
     },
     {
-     "name": "JetBrains Mono",
+     "name": "Geist Mono",
      "version": null,
      "licence": "OFL-1.1",
      "url": null,
      "texts": [
       {
        "by": [
-        "Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)",
+        "Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font.git)",
         "copyright statement(s).",
         "Copyright Holder. This restriction only applies to the primary font name as",
         "Copyright Holder(s) and the Author(s) or with their explicit written",
         "COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,"
        ],
-       "text": 2
+       "text": 3
       }
      ]
     },
@@ -728,6 +728,30 @@
    "title": "JavaScript packages",
    "items": [
     {
+     "name": "@expo-google-fonts/geist-mono",
+     "version": "0.4.3",
+     "licence": "MIT AND OFL-1.1",
+     "url": "https://www.npmjs.com/package/@expo-google-fonts/geist-mono",
+     "texts": [
+      {
+       "by": [
+        "Copyright (c) 2020 Expo"
+       ],
+       "text": 8
+      },
+      {
+       "by": [
+        "Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font.git)",
+        "copyright statement(s).",
+        "Copyright Holder. This restriction only applies to the primary font name as",
+        "Copyright Holder(s) and the Author(s) or with their explicit written",
+        "COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,"
+       ],
+       "text": 3
+      }
+     ]
+    },
+    {
      "name": "@expo-google-fonts/inter",
      "version": "0.4.2",
      "licence": "MIT AND OFL-1.1",
@@ -742,30 +766,6 @@
       {
        "by": [
         "Copyright 2020 The Inter Project Authors (https://github.com/rsms/inter)",
-        "copyright statement(s).",
-        "Copyright Holder. This restriction only applies to the primary font name as",
-        "Copyright Holder(s) and the Author(s) or with their explicit written",
-        "COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,"
-       ],
-       "text": 2
-      }
-     ]
-    },
-    {
-     "name": "@expo-google-fonts/jetbrains-mono",
-     "version": "0.4.1",
-     "licence": "MIT AND OFL-1.1",
-     "url": "https://www.npmjs.com/package/@expo-google-fonts/jetbrains-mono",
-     "texts": [
-      {
-       "by": [
-        "Copyright (c) 2020 Expo"
-       ],
-       "text": 8
-      },
-      {
-       "by": [
-        "Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)",
         "copyright statement(s).",
         "Copyright Holder. This restriction only applies to the primary font name as",
         "Copyright Holder(s) and the Author(s) or with their explicit written",
@@ -5293,7 +5293,7 @@
     },
     {
      "name": "proc-macro-crate",
-     "version": "3.5.0",
+     "version": "1.3.1",
      "licence": "MIT OR Apache-2.0",
      "url": "https://github.com/bkchr/proc-macro-crate",
      "texts": [
@@ -6602,13 +6602,13 @@
     },
     {
      "name": "toml_datetime",
-     "version": "1.1.1+spec-1.1.0",
+     "version": "0.6.3",
      "licence": "MIT OR Apache-2.0",
      "url": "https://github.com/toml-rs/toml",
      "texts": [
       {
        "by": [
-        "Copyright (c) Individual contributors"
+        "Copyright (c) 2014 Alex Crichton"
        ],
        "text": 24
       }
@@ -6616,21 +6616,7 @@
     },
     {
      "name": "toml_edit",
-     "version": "0.25.15+spec-1.1.0",
-     "licence": "MIT OR Apache-2.0",
-     "url": "https://github.com/toml-rs/toml",
-     "texts": [
-      {
-       "by": [
-        "Copyright (c) Individual contributors"
-       ],
-       "text": 24
-      }
-     ]
-    },
-    {
-     "name": "toml_parser",
-     "version": "1.1.3+spec-1.1.0",
+     "version": "0.19.15",
      "licence": "MIT OR Apache-2.0",
      "url": "https://github.com/toml-rs/toml",
      "texts": [
@@ -7152,7 +7138,7 @@
     },
     {
      "name": "winnow",
-     "version": "1.0.4",
+     "version": "0.5.40",
      "licence": "MIT",
      "url": "https://github.com/winnow-rs/winnow",
      "texts": [

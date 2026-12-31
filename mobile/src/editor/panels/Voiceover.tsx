@@ -4,7 +4,7 @@ import { Keyboard, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, 
 
 import { MIC_ADVICE } from '../../../../src/lib/soundPlace';
 import { edit, message, useEngine, useMic } from '../../engine';
-import { color, font, timecode } from '../../theme';
+import { color, field, font, timecode } from '../../theme';
 import type { Project } from '../../types';
 import { Button } from '../../ui';
 import { KeyboardRoom } from '../parts';
@@ -226,10 +226,9 @@ const styles = StyleSheet.create({
   error: { minHeight: 30, flexDirection: 'row', alignItems: 'center', gap: 6 },
   words: { height: WORDS, flexGrow: 0 },
   field: {
-    borderRadius: 12,
+    ...field.box,
     paddingHorizontal: 12,
     paddingVertical: 10,
-    backgroundColor: '#ffffff0d',
     color: color.fg,
     fontFamily: font.regular,
     fontSize: 15,

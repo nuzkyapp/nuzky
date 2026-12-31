@@ -190,7 +190,7 @@ function Part({
         />
       )}
       <View style={[styles.sound, { top: film }]}>
-        <Waveform project={project} clip={clip} from={from} to={to} height={LINE - film} zoom={zoom} bars="#ffffffb0" rising />
+        <Waveform project={project} clip={clip} from={from} to={to} height={LINE - film} zoom={zoom} bars={color.muted} />
       </View>
     </View>
   );

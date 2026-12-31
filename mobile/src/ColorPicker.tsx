@@ -6,7 +6,7 @@ import { create } from 'zustand';
 import { readHex, toHex, toHsv, type Hsv } from './colors';
 import { MessageHost } from './Messages';
 import { setSettings, useSettings } from './settings';
-import { color, font } from './theme';
+import { color, field, font } from './theme';
 import { SheetHeader } from './ui';
 
 type Ask = {
@@ -227,11 +227,10 @@ const styles = StyleSheet.create({
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   swatch: { width: 36, height: 36, borderRadius: 10, borderWidth: 1, borderColor: color.rim },
   code: {
+    ...field.box,
     width: 104,
     height: 40,
-    borderRadius: 10,
     paddingHorizontal: 12,
-    backgroundColor: color.well,
     color: color.fg,
     fontFamily: font.mono,
     fontSize: 15,

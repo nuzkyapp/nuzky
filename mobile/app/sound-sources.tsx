@@ -3,7 +3,7 @@ import { Linking, Pressable, StyleSheet, Text, TextInput, View } from 'react-nat
 
 import type { SoundSettings } from '../../src/lib/types';
 import { call, message, useEngine } from '../src/engine';
-import { color, font } from '../src/theme';
+import { color, field, font } from '../src/theme';
 import { Button, FitSheet, Group, Row } from '../src/ui';
 
 const KEYS = 'https://freesound.org/apiv2/apply/';
@@ -96,13 +96,10 @@ const styles = StyleSheet.create({
   card: { marginVertical: 4 },
   row: { backgroundColor: color.raised },
   field: {
+    ...field.box,
     height: 52,
     justifyContent: 'center',
     paddingHorizontal: 14,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: 'transparent',
-    backgroundColor: color.raised,
   },
   fieldError: { borderColor: color.danger },
   input: { color: color.fg, fontFamily: font.regular, fontSize: 15 },

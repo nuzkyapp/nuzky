@@ -54,7 +54,7 @@ import { loadPeaks, usePeaks } from '../src/editor/panels/Waveform';
 import { select, selected, useEditor, useLock } from '../src/editor/state';
 import { describe, stopMaking, useMaking } from '../src/makeSound';
 import { useOnline } from '../src/settings';
-import { color, font, liquidGlass, time } from '../src/theme';
+import { choice, color, field, font, liquidGlass, time } from '../src/theme';
 import type { Project, Snapshot } from '../src/types';
 import { Button, Segmented, SheetHeader } from '../src/ui';
 
@@ -92,7 +92,7 @@ type Found = {
   error: string | null;
 };
 
-const MOODS = ['Upbeat', 'Cinematic', 'Lo-fi'];
+const MOODS = ['Upbeat', 'Cinematic', 'Lofi'];
 const SHORT = 'Under 1 min';
 /** Each search counts against the service's limit, so typing waits for a pause. */
 const PAUSE_MS = 600;
@@ -434,9 +434,7 @@ export default function Sounds() {
           onChange={chooseTab}
           label="Sounds"
           fill
-          style={styles.tabs}
           segmentStyle={styles.tab}
-          onStyle={styles.tabOn}
         />
         <View style={styles.searchRow}>
           <View style={styles.search}>
@@ -479,8 +477,8 @@ export default function Sounds() {
                 accessibilityRole="checkbox"
                 accessibilityState={{ checked: chip.on }}
                 onPress={chip.onPress}
-                style={[styles.chip, chip.on && styles.chipOn]}>
-                <Text style={[styles.chipLabel, chip.on && styles.chipLabelOn]}>{chip.label}</Text>
+                style={[styles.chip, choice.chip, chip.on && choice.on]}>
+                <Text style={[styles.chipLabel, choice.label, chip.on && choice.labelOn]}>{chip.label}</Text>
               </Pressable>
             ))}
           </ScrollView>
@@ -634,8 +632,8 @@ function AddOwn({
         </View>
       </Pressable>
       {progress && (
-        <Pressable accessibilityRole="button" accessibilityLabel="Stop adding your files" hitSlop={6} onPress={onStop} style={styles.add}>
-          <Square size={10} color="#000" fill="#000" />
+        <Pressable accessibilityRole="button" accessibilityLabel="Stop adding your files" hitSlop={6} onPress={onStop} style={[styles.add, styles.stop]}>
+          <Square size={10} color="#fff" fill="#fff" />
           <Text style={styles.addLabel}>Stop</Text>
         </Pressable>
       )}
@@ -674,8 +672,8 @@ function MakeRow({ kind, typed }: { kind: SoundKind; typed: string }) {
           disabled={!making.job}
           hitSlop={6}
           onPress={stopMaking}
-          style={styles.add}>
-          <Square size={10} color="#000" fill="#000" />
+          style={[styles.add, styles.stop]}>
+          <Square size={10} color="#fff" fill="#fff" />
           <Text style={styles.addLabel}>Stop</Text>
         </Pressable>
       </View>
@@ -751,7 +749,7 @@ function SoundRow({
           ) : playing ? (
             <Pause size={16} color="#fff" />
           ) : (
-            <Play size={16} color="#fff" />
+            <Play size={16} color="#fff" fill="#fff" />
           )}
         </Pressable>
         <Pressable accessibilityElementsHidden importantForAccessibility="no" onPress={onPlay} style={styles.rowText}>
@@ -778,7 +776,7 @@ function SoundRow({
             disabled={finding}
             onPress={onFind}
             style={styles.add}>
-            {finding ? <ActivityIndicator size="small" color="#000" /> : <Text style={styles.addLabel}>Find</Text>}
+            {finding ? <ActivityIndicator size="small" color="#fff" /> : <Text style={styles.addLabel}>Find</Text>}
           </Pressable>
         )}
         {!row.missing && (playing || chosen) && (
@@ -792,16 +790,16 @@ function SoundRow({
             style={[styles.add, !!lock && styles.dimmed]}>
             {adding === null ? (
               <>
-                <Icon size={14} color="#000" />
+                <Icon size={14} color="#fff" />
                 <Text style={styles.addLabel}>{action}</Text>
               </>
             ) : adding >= 0 ? (
               <>
-                <Square size={10} color="#000" fill="#000" />
+                <Square size={10} color="#fff" fill="#fff" />
                 <Text style={styles.addLabel}>{Math.round(adding * 100)}%</Text>
               </>
             ) : (
-              <ActivityIndicator size="small" color="#000" />
+              <ActivityIndicator size="small" color="#fff" />
             )}
           </Pressable>
         )}
@@ -887,17 +885,14 @@ function Playback({ row, progress }: { row: Row; progress: number }) {
 const styles = StyleSheet.create({
   sheet: { flex: 1, backgroundColor: liquidGlass ? '#1c1c1fe6' : color.panel },
   controls: { paddingHorizontal: 16, paddingBottom: 12, gap: 12 },
-  tabs: { backgroundColor: '#ffffff14' },
   tab: { height: 32 },
-  tabOn: { backgroundColor: '#ffffff2e', borderColor: 'transparent' },
   fill: { flex: 1 },
   searchRow: { flexDirection: 'row', gap: 8 },
   sources: { width: 38, height: 38, borderRadius: 12, backgroundColor: '#ffffff14', alignItems: 'center', justifyContent: 'center' },
   search: {
+    ...field.box,
     flex: 1,
     height: 38,
-    borderRadius: 12,
-    backgroundColor: '#ffffff14',
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
@@ -909,10 +904,8 @@ const styles = StyleSheet.create({
   lock: { color: color.muted, fontFamily: font.regular, fontSize: 13 },
   chipList: { flexGrow: 0, flexShrink: 0, height: 30, marginHorizontal: -16 },
   chips: { gap: 8, paddingHorizontal: 16 },
-  chip: { height: 30, borderRadius: 15, paddingHorizontal: 12, justifyContent: 'center', backgroundColor: '#ffffff14' },
-  chipOn: { backgroundColor: color.fg },
-  chipLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
-  chipLabelOn: { color: '#000' },
+  chip: { height: 30, borderRadius: 15, paddingHorizontal: 12, justifyContent: 'center' },
+  chipLabel: { fontFamily: font.medium, fontSize: 13 },
   list: { paddingHorizontal: 8 },
   empty: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18, paddingVertical: 16, paddingHorizontal: 8 },
   footer: { gap: 12, paddingTop: 8, paddingHorizontal: 8 },
@@ -952,13 +945,14 @@ const styles = StyleSheet.create({
     minWidth: 72,
     borderRadius: 16,
     paddingHorizontal: 14,
-    backgroundColor: color.fg,
+    backgroundColor: color.accentStrong,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
     gap: 4,
   },
-  addLabel: { color: '#000', fontFamily: font.semibold, fontSize: 13, fontVariant: ['tabular-nums'] },
+  stop: { backgroundColor: '#ffffff1a' },
+  addLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 13, fontVariant: ['tabular-nums'] },
   playback: { gap: 8 },
   wave: { height: WAVE, justifyContent: 'center' },
   bars: { height: WAVE, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },

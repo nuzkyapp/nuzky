@@ -68,6 +68,13 @@ export const SPLIT_LAYOUTS: { layout: SplitLayout; label: string; title?: string
 
 export const NO_ADJUST: Adjust = { exposure: 0, tint: 0, highlights: 0, shadows: 0, fade: 0, brightness: 0, contrast: 0, saturation: 0, temperature: 0, vignette: 0 };
 
+/** What Saturation, Temperature and Tint change, from their min to their max, drawn as their tracks. */
+export const ADJUST_TINTS: Partial<Record<keyof Adjust, string>> = {
+  saturation: "linear-gradient(to right, #8a8a90, #e5533f)",
+  temperature: "linear-gradient(to right, #4c8fe8, #9a9aa0 50%, #f0a43a)",
+  tint: "linear-gradient(to right, #46b866, #9a9aa0 50%, #d660c4)",
+};
+
 export const ADJUST_ROWS: { key: keyof Adjust; label: string; min: number }[] = [
   { key: "exposure", label: "Exposure", min: -100 },
   { key: "brightness", label: "Brightness", min: -100 },

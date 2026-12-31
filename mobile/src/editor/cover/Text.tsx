@@ -7,7 +7,7 @@ import { COVERED_TOO_MUCH, COVER_PRESETS, coverLook, maxTextSize, presetText, te
 import { DEFAULT_TRANSFORM, sameStyle } from '../../../../src/lib/presets';
 import { patched, type StylePatch } from '../../../../src/lib/textStyle';
 import type { Thumbnail, ThumbnailFormat, ThumbnailText } from '../../../../src/lib/types';
-import { FIXED_TEXT, color, font } from '../../theme';
+import { FIXED_TEXT, color, field, font } from '../../theme';
 import type { Project } from '../../types';
 import { Switch } from '../controls';
 import { PlaceRows, type Place } from '../panels/TextPlace';
@@ -310,11 +310,10 @@ const styles = StyleSheet.create({
   addLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
   words: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   field: {
+    ...field.box,
     flex: 1,
     minHeight: 38,
     maxHeight: 76,
-    borderRadius: 10,
-    backgroundColor: color.raised,
     paddingHorizontal: 12,
     paddingTop: 9,
     paddingBottom: 9,

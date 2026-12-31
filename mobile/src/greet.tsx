@@ -76,7 +76,7 @@ export function CrashNotice({ bottom }: { bottom: number }) {
       await result('sendCrashReport');
       say('Crash report sent. Thank you!');
     } catch (e) {
-      say(message(e), { label: 'Report a problem', run: () => router.push('/report') });
+      say(message(e), { label: 'Report a bug', run: () => router.push('/report') });
     }
   };
   return (
@@ -90,9 +90,9 @@ export function CrashNotice({ bottom }: { bottom: number }) {
             ? 'The report of it could not be sent.'
             : "The report tells Nuzky's author about your phone, what you did last and the end of the log, without your name, videos or text."
       }`}
-      action={shares ? 'Report a problem' : 'Send crash report'}
+      action={shares ? 'Report a bug' : 'Send crash report'}
       onAction={shares ? report : send}
-      more={shares ? undefined : { label: 'Report a problem', onPress: report }}
+      more={shares ? undefined : { label: 'Report a bug', onPress: report }}
       onClose={close}
       bottom={bottom}
     />

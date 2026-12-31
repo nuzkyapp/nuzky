@@ -88,7 +88,7 @@ type Props = {
   onKeepEditing: () => void;
 };
 
-const BRAND = { tiktok: '#000000', instagram: '#d62976', youtube: '#ff0033' };
+const BRAND = { tiktok: '#000000', instagram: '#ff0069', youtube: '#ff0000' };
 const DOT = '  ·  ';
 
 export const exportFacts = (width: number, height: number, durationUs: number, fps: number, codec: string, bytes: number) =>
@@ -281,7 +281,7 @@ export function ExportDone({ result, title, cover, back = 'Back to export settin
       {current?.state === 'making' && <ActivityIndicator color={color.fg} />}
       {current?.state === 'making' && download && (
         <>
-          <Text style={styles.failed}>{`Downloading the person model · ${Math.floor((download.progress ?? 0) * 100)} %`}</Text>
+          <Text style={styles.failed}>{`Downloading the person model · ${Math.floor((download.progress ?? 0) * 100)}%`}</Text>
           <Button kind="raised" height={44} label="Stop" onPress={() => call('cancel', { id: download.id }).catch(() => {})} />
         </>
       )}

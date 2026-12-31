@@ -18,7 +18,7 @@ import {
 import { KEY_OPTIONS, useAiChoice } from '../src/aiChoice';
 import { message, useEngine } from '../src/engine';
 import { useOnline, useSettings } from '../src/settings';
-import { color, font } from '../src/theme';
+import { choice, color, font } from '../src/theme';
 import { FitSheet, Segmented } from '../src/ui';
 import { EFFORTS, effortLabel } from '../../src/lib/efforts';
 
@@ -182,10 +182,10 @@ const styles = StyleSheet.create({
     padding: 14,
     borderRadius: 20,
     backgroundColor: color.raised,
-    borderWidth: 1.5,
+    borderWidth: 1,
     borderColor: 'transparent',
   },
-  optionOn: { backgroundColor: '#2997ff14', borderColor: color.accent },
+  optionOn: choice.on,
   icon: { width: 36, height: 36, borderRadius: 10, alignItems: 'center', justifyContent: 'center' },
   text: { flex: 1, gap: 2 },
   optionTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },

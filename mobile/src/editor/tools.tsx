@@ -7,7 +7,6 @@ import {
   ClipboardCopy,
   Copy,
   Gauge,
-  Layers,
   Layers2,
   LayoutTemplate,
   ListChecks,
@@ -19,13 +18,14 @@ import {
   Replace,
   Rows3,
   Scissors,
+  ScrollText,
   SlidersHorizontal,
   Snowflake,
-  Sparkles,
+  Aperture,
   Trash2,
   Type,
   Volume2,
-  WandSparkles,
+  Sparkles,
   ZoomIn,
   type LucideIcon,
 } from 'lucide-react-native';
@@ -107,17 +107,17 @@ export type ItemTool = {
 };
 
 export const DOCK_TOOLS: DockTool[] = [
-  { id: 'ai', label: 'AI', Icon: WandSparkles, Panel: AiTool, always: true },
+  { id: 'ai', label: 'AI', Icon: Sparkles, Panel: AiTool, always: true },
   { id: 'edit', label: 'Edit', Icon: Scissors, Panel: EditTool },
   { id: 'captions', label: 'Captions', Icon: Captions, Panel: CaptionsTool },
   { id: 'text', label: 'Text', Icon: Type, Panel: TextTool },
   { id: 'audio', label: 'Audio', Icon: Music2, open: () => router.push('/sounds') },
   { id: 'project', label: 'Project', Icon: ListChecks, Panel: StatusTool, always: true },
   { id: VOICEOVER, label: 'Voiceover', Icon: Mic, Panel: VoiceoverTool },
-  { id: 'effects', label: 'Effects', Icon: Sparkles, Panel: EffectsTool },
-  { id: 'overlay', label: 'Overlay', Icon: Layers, open: () => router.push({ pathname: '/add-media', params: { as: 'overlay' } }) },
+  { id: 'effects', label: 'Effects', Icon: Aperture, Panel: EffectsTool },
+  { id: 'overlay', label: 'Overlay', Icon: Layers2, open: () => router.push({ pathname: '/add-media', params: { as: 'overlay' } }) },
   { id: 'adjust', label: 'Adjust', Icon: SlidersHorizontal, Panel: LookTool },
-  { id: 'transcript', label: 'Transcript', Icon: Scissors, Panel: TranscriptTool, hidden: true, full: true },
+  { id: 'transcript', label: 'Transcript', Icon: ScrollText, Panel: TranscriptTool, hidden: true, full: true },
   { id: 'transition', label: 'Transition', Icon: Blend, Panel: TransitionTool, hidden: true },
   { id: 'format', label: 'Format', Icon: SlidersHorizontal, Panel: FormatTool, hidden: true },
   { id: 'zoom', label: 'Zoom', Icon: ZoomIn, Panel: ZoomTool, hidden: true },
@@ -154,7 +154,7 @@ export const ITEM_TOOLS: ItemTool[] = [
   {
     id: EFFECTS_TOOL,
     label: 'Effects',
-    Icon: Sparkles,
+    Icon: Aperture,
     kinds: ['video', 'overlay'],
     when: (item, project) => gradable(project, item),
     useOn: ({ clip }) => !!clip.effects?.length,
@@ -173,20 +173,20 @@ export const ITEM_TOOLS: ItemTool[] = [
   {
     id: 'ask',
     label: 'Ask AI',
-    Icon: WandSparkles,
+    Icon: Sparkles,
     always: true,
     run: async () => askAi(),
   },
   {
     id: 'deleteLeft',
-    label: 'Delete left',
+    label: 'Trim left',
     Icon: PanelLeftClose,
     useWhy: useSideWhy,
     run: ({ clip }, project) => deleteSide(project, 'left', clip),
   },
   {
     id: 'deleteRight',
-    label: 'Delete right',
+    label: 'Trim right',
     Icon: PanelRightClose,
     useWhy: useSideWhy,
     run: ({ clip }, project) => deleteSide(project, 'right', clip),
@@ -468,7 +468,7 @@ function ToolButton({
         <Text
           numberOfLines={1}
           maxFontSizeMultiplier={FIXED_TEXT}
-          style={[styles.toolLabel, open && styles.toolLabelOpen, { color: tint }]}>
+          style={[styles.toolLabel, open && styles.toolLabelOpen, tool.danger && { color: color.danger }]}>
           {tool.label}
         </Text>
       </View>
@@ -488,9 +488,9 @@ const styles = StyleSheet.create({
   more: { width: 14, alignItems: 'center' },
   tool: { height: 50, borderRadius: 22, paddingHorizontal: TOOL_PAD, alignItems: 'center', justifyContent: 'center' },
   toolContent: { alignItems: 'center', gap: 4 },
-  toolOpen: { backgroundColor: '#2997ff24' },
+  toolOpen: { backgroundColor: color.accentTint },
   on: { position: 'absolute', top: -2, right: -5, width: 7, height: 7, borderRadius: 3.5, backgroundColor: color.accent },
-  toolLabel: { fontFamily: font.medium, fontSize: 11 },
+  toolLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
   toolLabelOpen: { fontFamily: font.semibold },
   locked: { opacity: 0.35 },
 });

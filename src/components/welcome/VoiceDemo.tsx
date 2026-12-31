@@ -96,19 +96,19 @@ export function VoiceDemo({ alone, ready, inPlaceMs }: { alone: boolean; ready: 
             <div key={i} data-phrase={i} className="absolute top-0" style={{ left: `${(left / TOTAL) * 100}%`, width: `${(phrase.w / TOTAL) * 100}%`, transform: edited ? undefined : `translate3d(${at}px, 0, 0)` }}>
               <div className="flex h-[22px] gap-0.5">
                 {phrase.words.map((word) => (
-                  <span key={word} data-caption className="flex min-w-0 flex-auto items-center justify-center rounded-[5px] bg-[#5a3f9a] px-[3px] text-[12px] font-medium whitespace-nowrap text-fg" style={{ opacity: edited ? undefined : 0 }}>
+                  <span key={word} data-caption className="flex min-w-0 flex-auto items-center justify-center rounded-[5px] bg-clip-captions px-[3px] text-[12px] font-medium whitespace-nowrap text-fg" style={{ opacity: edited ? undefined : 0 }}>
                     {word}
                   </span>
                 ))}
               </div>
-              <div className="mt-[3px] flex items-center justify-center gap-0.5 overflow-hidden rounded-[5px] bg-[#17603c]" style={{ height: HEIGHT }}>
+              <div className="mt-[3px] flex items-center justify-center gap-0.5 overflow-hidden rounded-[5px] bg-clip-audio" style={{ height: HEIGHT }}>
                 {VOICES[i].map((h, bar) => (
-                  <span key={bar} className="w-0.5 shrink-0 rounded-px bg-[#7fd6a4]" style={{ height: h }} />
+                  <span key={bar} className="w-0.5 shrink-0 rounded-px bg-[#4cc38a]" style={{ height: h }} />
                 ))}
               </div>
               {phrase.pause > 0 && (
                 <div data-pause={i} className="absolute bottom-0 left-full flex origin-left items-center overflow-hidden rounded-[5px] bg-[#0f3d27]" style={{ height: HEIGHT, width: phrase.pause, marginLeft: 3, opacity: edited ? 0 : undefined }}>
-                  <span className="h-0.5 w-full bg-[#7fd6a4]/35" />
+                  <span className="h-0.5 w-full bg-[#4cc38a]/35" />
                 </div>
               )}
             </div>

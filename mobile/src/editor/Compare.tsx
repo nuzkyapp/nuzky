@@ -170,6 +170,6 @@ const styles = StyleSheet.create({
   chip: { position: 'absolute', top: 8, borderRadius: 6, paddingHorizontal: 6, paddingVertical: 2, backgroundColor: '#00000099' },
   chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
   button: { width: 30, height: 30, borderRadius: 15, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
-  buttonOn: { backgroundColor: '#2997ff26' },
+  buttonOn: { backgroundColor: color.accentTint },
   off: { opacity: 0.4 },
 });

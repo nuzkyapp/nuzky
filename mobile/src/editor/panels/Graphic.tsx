@@ -7,7 +7,7 @@ import type { EditCmd, GraphicValue } from '../../../../src/lib/types';
 import { edit, fail, latestJob, message, sessionEpoch, useEngine } from '../../engine';
 import { getVision, refreshVision, useModels } from '../../models';
 import { useOnline } from '../../settings';
-import { color, font } from '../../theme';
+import { color, field, font } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { megabytes } from '../../ui';
 import { KeyboardRoom, Note } from '../parts';
@@ -39,7 +39,7 @@ function PersonNeeds({ set }: { set: 'person' | 'background' }) {
   useEffect(() => {
     if (!downloading) refreshVision().catch(() => {});
   }, [downloading]);
-  if (downloading) return <Note text={`${getting.phase ?? 'Downloading'} · ${Math.round((getting.progress ?? 0) * 100)} %`} />;
+  if (downloading) return <Note text={`${getting.phase ?? 'Downloading'} · ${Math.round((getting.progress ?? 0) * 100)}%`} />;
   if (!missing) return null;
   return (
     <Note
@@ -137,13 +137,12 @@ const styles = StyleSheet.create({
   fields: { flexGrow: 0, maxHeight: 220 },
   rows: { gap: 8 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  label: { width: 88, marginLeft: 2, color: color.fg, fontFamily: font.regular, fontSize: 14 },
+  label: { width: 88, marginLeft: 2, color: color.muted, fontFamily: font.regular, fontSize: 14 },
   field: {
+    ...field.box,
     flex: 1,
     minHeight: 44,
     maxHeight: 104,
-    borderRadius: 10,
-    backgroundColor: color.raised,
     paddingHorizontal: 12,
     paddingTop: 12,
     paddingBottom: 12,

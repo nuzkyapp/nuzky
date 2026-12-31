@@ -42,7 +42,7 @@ export function useKeyframeNote(project: Project, clip: Clip) {
   return at < 0 ? 'Adds a keyframe' : `Keyframe ${at + 1}`;
 }
 
-const percent = (v: number) => `${v} %`;
+const percent = (v: number) => `${v}%`;
 
 /** Where the clip is, how large, how turned and how see-through, by value. */
 function TransformPanel({ project, item }: { project: Project; item: Item }) {
@@ -229,7 +229,7 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     gap: 8,
   },
-  toggleOn: { backgroundColor: '#2997ff26', borderColor: color.accent },
+  toggleOn: { backgroundColor: color.accentTint, borderColor: color.accent },
   toggleLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 14 },
   off: { opacity: 0.35 },
 });

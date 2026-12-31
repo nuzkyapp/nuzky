@@ -1,4 +1,4 @@
-import { Maximize2, Smartphone, Volume2, VolumeX, type LucideIcon } from 'lucide-react-native';
+import { Maximize2, SquareDashed, Volume2, VolumeX, type LucideIcon } from 'lucide-react-native';
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 
@@ -92,7 +92,7 @@ export function SafeZoneButton({ project, size = 28 }: { project: Project; size?
     <PreviewButton
       toggle
       label="Reels and TikTok safe zone"
-      Icon={Smartphone}
+      Icon={SquareDashed}
       on={on}
       size={size}
       onPress={() => setSettings({ safeZone: !on })}

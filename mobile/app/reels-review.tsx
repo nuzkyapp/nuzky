@@ -193,7 +193,7 @@ export default function ReelsReview() {
                     )}
                     {current && (
                       <View style={styles.playPill}>
-                        {live === item.path && playing ? <Pause size={18} color="#fff" fill="#fff" /> : <Play size={18} color="#fff" />}
+                        {live === item.path && playing ? <Pause size={18} color="#fff" fill="#fff" /> : <Play size={18} color="#fff" fill="#fff" />}
                       </View>
                     )}
                   </Pressable>

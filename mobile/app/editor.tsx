@@ -76,7 +76,7 @@ import { CaptionOnVideo, ComingRow, NextMove, SkippedToast, Steps, others } from
 import { comingText, readable, useWaiting, waitForWifi } from '../src/intro/words';
 import { IntroWork } from '../src/intro/Work';
 import { canAsk, cutPauses, hearWords, inWords, leaveIntro, leftOf, resultText, seconds, skipIntro, useDrawsNext, useIntro, useIntroHere, useStep } from '../src/intro';
-import { editsWithAi, loadStatus, useAi } from '../src/ai';
+import { editsWithAi, loadStatus, providerName, useAi } from '../src/ai';
 import { useSpeechDownload } from '../src/components/SpeechDownload';
 import { useOnline, useSettings } from '../src/settings';
 import { nothingIn, renameOpen } from '../src/library';
@@ -145,6 +145,7 @@ export default function Editor() {
   const step = useStep();
   const intro = useIntroHere();
   const { view, words, handed, held, byHand, closing, settling, opening } = useIntro();
+  const aiModel = useSettings((s) => s.aiModel);
   const marks = useSettings((s) => s.intro?.kept) ?? NO_KEYS;
   const drawNext = useDrawsNext();
   const { online } = useOnline();
@@ -300,7 +301,7 @@ export default function Editor() {
     accessibilityState: { disabled: !!lock },
     onPress: () => (lock ? sayWhy(lock) : openName ? pickTimeline() : renameOpen(project.name)),
   };
-  const lockedBy = snapshot.openRunLabel ? 'AI is editing' : `On ${snapshot.elsewhere}`;
+  const lockedBy = snapshot.openRunLabel ? `${providerName(aiModel)} is editing` : `On ${snapshot.elsewhere}`;
   const metaState = (
     <View style={styles.meta} accessible accessibilityLabel={meta}>
       {step ? (
@@ -400,7 +401,7 @@ export default function Editor() {
       {playing ? (
         <Pause size={size * 0.42} color="#000" fill="#000" />
       ) : (
-        <Play size={size * 0.42} color="#000" strokeWidth={2} style={styles.playGlyph} />
+        <Play size={size * 0.42} color="#000" fill="#000" style={styles.playGlyph} />
       )}
     </Pressable>
   );
@@ -1072,7 +1073,7 @@ const styles = StyleSheet.create({
   railBack: { marginBottom: 6 },
   railTools: { gap: 2 },
   railTool: { width: 62, borderRadius: 10, alignItems: 'center', gap: 3, paddingVertical: 7 },
-  railToolOn: { backgroundColor: '#2997ff1f' },
+  railToolOn: { backgroundColor: color.accentTint },
   railLabel: { color: color.muted, fontFamily: font.medium, fontSize: 10 },
   middle: { flex: 1 },
   sidePreview: { flex: 1, backgroundColor: '#000', gap: 8 },
@@ -1149,6 +1150,6 @@ const styles = StyleSheet.create({
   underDock: { position: 'absolute', left: 0, right: 0, bottom: 0, backgroundColor: color.well },
   missing: { ...StyleSheet.absoluteFill, alignItems: 'center', justifyContent: 'center', gap: 10, padding: 24 },
   missingLabel: { color: color.fg, fontFamily: font.medium, fontSize: 14, textAlign: 'center' },
-  missingButton: { height: 36, paddingHorizontal: 16, borderRadius: 18, backgroundColor: color.fg, justifyContent: 'center' },
-  missingButtonLabel: { color: '#000', fontFamily: font.semibold, fontSize: 13 },
+  missingButton: { height: 36, paddingHorizontal: 16, borderRadius: 18, backgroundColor: color.accentStrong, justifyContent: 'center' },
+  missingButtonLabel: { color: '#fff', fontFamily: font.semibold, fontSize: 13 },
 });

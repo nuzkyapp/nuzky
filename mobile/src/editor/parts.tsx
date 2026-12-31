@@ -32,14 +32,20 @@ import { useEngine } from '../engine';
 import { sayWhy } from '../Messages';
 import { Glass } from '../Glass';
 import { useKeyboardHeight } from '../phone';
-import { FIXED_TEXT, color, font, liquidGlass, timecode } from '../theme';
+import { FIXED_TEXT, choice, color, field, font, liquidGlass, timecode } from '../theme';
 import { Slider } from './panels/Slider';
 import { coverBottom, openPanel, useEditorWidth } from './state';
 
 /** The playhead's time, which changes every frame, on its own so the screen around it does not redraw. */
 export function Timecode() {
   const tUs = useEngine((s) => s.transport.tUs);
-  return <>{timecode(tUs)}</>;
+  const now = timecode(tUs);
+  return (
+    <>
+      {now.slice(0, -3)}
+      <Text style={styles.hundredths}>{now.slice(-3)}</Text>
+    </>
+  );
 }
 
 /** What stands over a panel beside the preview with the phone held sideways: the project's name and Export. */
@@ -183,7 +189,7 @@ export function PanelTabs<T extends string>({
   );
 }
 
-/** A choice in a row of chips, 36 tall and `raised`, tinted `accent` when chosen. */
+/** A choice in a row of chips, 36 tall, tinted `accent` with an edge when chosen. */
 export function Chip({
   label,
   on,
@@ -207,8 +213,8 @@ export function Chip({
       hitSlop={{ top: 4, bottom: 4 }}
       onPress={onPress}
       onLayout={onLayout}
-      style={[styles.chip, on && styles.chipOn, disabled && styles.off, style]}>
-      <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.chipLabel, on && styles.chipLabelOn]}>
+      style={[styles.chip, choice.chip, on && choice.on, disabled && styles.off, style]}>
+      <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.chipLabel, choice.label, on && choice.labelOn]}>
         {label}
       </Text>
     </Pressable>
@@ -444,7 +450,7 @@ export function TickRow({
         hitSlop={10}
         onPress={onToggle}
         style={[styles.tick, on && styles.tickOn]}>
-        {on && <Check size={14} color="#000" strokeWidth={3} />}
+        {on && <Check size={14} color="#fff" strokeWidth={3} />}
       </Pressable>
       <Pressable accessibilityRole="button" accessibilityHint="Shows this sentence" onPress={onPress} style={styles.sentence}>
         <Text numberOfLines={2} style={[styles.tickText, !on && styles.tickTextOff]}>
@@ -477,6 +483,7 @@ export function SliderRow({
   step = 1,
   mixed,
   disabled,
+  tint,
   onMove,
   onDone,
   format = String,
@@ -489,6 +496,8 @@ export function SliderRow({
   /** Several clips differ in it: it says so until it is moved. */
   mixed?: boolean;
   disabled?: boolean;
+  /** A CSS gradient of what it changes, drawn as its track. */
+  tint?: string;
   format?: (value: number) => string;
   onMove?: (value: number) => void;
   onDone: (value: number, key: string) => void;
@@ -512,6 +521,8 @@ export function SliderRow({
           knob={22}
           disabled={disabled}
           text={said}
+          tint={tint}
+          origin={min < 0 && max > 0 ? -min / (max - min) : 0}
           step={Math.max(step / (max - min), 0.02)}
           value={(shown - min) / (max - min)}
           onChange={(share) => {
@@ -537,8 +548,9 @@ export function SliderRow({
         accessibilityHint="Types a value"
         disabled={disabled}
         hitSlop={10}
-        onPress={type}>
-        <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} maxFontSizeMultiplier={FIXED_TEXT} style={styles.sliderValue}>
+        onPress={type}
+        style={styles.sliderValue}>
+        <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} maxFontSizeMultiplier={FIXED_TEXT} style={styles.sliderValueText}>
           {said}
         </Text>
       </Pressable>
@@ -696,6 +708,7 @@ const PANEL_SHADOW = '0px 10px 28px #000000a0';
 const PANEL_FILL = liquidGlass ? '#19191b' : color.panel;
 
 const styles = StyleSheet.create({
+  hundredths: { color: color.muted },
   floating: { position: 'absolute', left: 12, right: 12 },
   above: { width: '100%' },
   low: { flexGrow: 0, marginHorizontal: -DOCK_EDGE },
@@ -726,12 +739,10 @@ const styles = StyleSheet.create({
   tabOn: { backgroundColor: '#ffffff26', borderColor: '#ffffff1a' },
   tabLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
   tabLabelOn: { color: color.fg, fontFamily: font.semibold },
-  chip: { minHeight: 36, paddingHorizontal: 14, borderRadius: 18, backgroundColor: color.raised, justifyContent: 'center' },
-  chipOn: { backgroundColor: '#2997ff26' },
-  chipLabel: { color: color.fg, fontFamily: font.medium, fontSize: 12 },
-  chipLabelOn: { color: color.accent },
+  chip: { minHeight: 36, paddingHorizontal: 14, borderRadius: 18, justifyContent: 'center' },
+  chipLabel: { fontFamily: font.medium, fontSize: 12 },
   sideRow: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 2 },
-  sideLabel: { minWidth: LABEL, color: color.fg, fontFamily: font.regular, fontSize: 14 },
+  sideLabel: { minWidth: LABEL, color: color.muted, fontFamily: font.regular, fontSize: 14 },
   sideItems: { gap: ITEM_GAP, paddingVertical: 4, alignItems: 'center' },
   sideEnd: { flexGrow: 1, justifyContent: 'flex-end' },
   sideFade: { position: 'absolute', top: 0, bottom: 0 },
@@ -772,13 +783,21 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  tickOn: { backgroundColor: color.fg, borderColor: color.fg },
+  tickOn: { backgroundColor: color.accentStrong, borderColor: color.accentStrong },
   sentence: { flex: 1, gap: 2 },
   tickText: { color: color.fg, fontFamily: font.regular, fontSize: 14 },
   tickTextOff: { color: color.muted },
   tickDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
   sliderRow: { flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 28, paddingLeft: 2 },
-  sliderLabel: { width: LABEL, color: color.fg, fontFamily: font.regular, fontSize: 14 },
+  sliderLabel: { width: LABEL, color: color.muted, fontFamily: font.regular, fontSize: 14 },
   slider: { flex: 1 },
-  sliderValue: { width: 52, textAlign: 'right', color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
+  sliderValue: {
+    ...field.box,
+    width: 58,
+    minHeight: 28,
+    borderRadius: 8,
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+  },
+  sliderValueText: { textAlign: 'right', color: color.fg, fontFamily: font.medium, fontSize: 12, fontVariant: ['tabular-nums'] },
 });

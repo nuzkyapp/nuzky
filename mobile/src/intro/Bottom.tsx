@@ -1,4 +1,4 @@
-import { Captions, ScissorsLineDashed, SquareSplitHorizontal, Trash2, WandSparkles } from 'lucide-react-native';
+import { Captions, ScissorsLineDashed, SquareSplitHorizontal, Trash2, Sparkles } from 'lucide-react-native';
 import { StyleSheet, View } from 'react-native';
 
 import { useAi } from '../ai';
@@ -78,7 +78,7 @@ export function IntroBottom({
   if (step !== 'delete')
     tools.push(
       byAi || step === 'working'
-        ? { id: 'ai', label: 'AI', Icon: WandSparkles, on: !captions, onPress: () => openPanel('ai') }
+        ? { id: 'ai', label: 'AI', Icon: Sparkles, on: !captions, onPress: () => openPanel('ai') }
         : { id: 'pauses', label: 'Pauses', Icon: ScissorsLineDashed, on: !captions, onPress: () => captions && reviewPauses() },
     );
   if (captions) tools.push({ id: 'captions', label: 'Captions', Icon: Captions, on: true, onPress: () => {} });

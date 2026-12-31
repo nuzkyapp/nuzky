@@ -35,7 +35,7 @@ const TILES: Tile<MotionKind | null>[] = [
   }),
 ];
 
-const STRENGTHS = MOTION_STRENGTHS.map((s) => ({ id: s, label: `${Math.round(s * 100)} %` }));
+const STRENGTHS = MOTION_STRENGTHS.map((s) => ({ id: s, label: `${Math.round(s * 100)}%` }));
 
 type Over = 'clip' | 'sentence';
 

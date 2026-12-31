@@ -439,14 +439,14 @@ function Wave({ width, zoom, head }: { width: number; zoom: number; head: number
     for (let i = 0; i < BARS; i++) {
       const loud = Math.abs(Math.sin(i * 0.19) * Math.sin(i * 0.047 + 1)) * 0.75 + 0.18 * Math.abs(Math.sin(i * 2.7));
       const h = 5 + 24 * loud;
-      d += `M${i * 3} ${19 - h / 2}h2v${h}h-2z`;
+      d += `M${i * 3} ${38 - h}h2v${h}h-2z`;
     }
     return d;
   }, []);
   const long = 3 * zoom;
   return (
     <Svg width={long} height={38} viewBox={`0 0 ${BARS * 3} 38`} preserveAspectRatio="none" style={{ position: 'absolute', left: width / 2 - head * zoom }}>
-      <Path d={path} fill="#7fe0a4" fillOpacity={0.4} />
+      <Path d={path} fill={color.soundBars} />
     </Svg>
   );
 }
@@ -545,8 +545,8 @@ const styles = StyleSheet.create({
   },
   grip: { position: 'absolute', top: (TILE.height - 22) / 2, width: 2, height: 22, borderRadius: 1, backgroundColor: color.well },
   sound: { position: 'absolute', left: 0, right: 0, top: 154, height: 38, backgroundColor: color.sound, overflow: 'hidden' },
-  playhead: { position: 'absolute', top: 6, width: 2, height: 192, backgroundColor: '#fff', zIndex: 4 },
-  playheadGrip: { position: 'absolute', top: 2, width: 12, height: 9, borderRadius: 3, backgroundColor: '#fff', zIndex: 4 },
+  playhead: { position: 'absolute', top: 6, width: 2, height: 192, backgroundColor: color.playhead, zIndex: 4 },
+  playheadGrip: { position: 'absolute', top: 2, width: 12, height: 9, borderRadius: 3, backgroundColor: color.playhead, zIndex: 4 },
   finger: { position: 'absolute', width: 54, height: 54, borderRadius: 27, borderWidth: 2, borderColor: '#fff', backgroundColor: '#00000073' },
   tip: { position: 'absolute', width: 44, height: 44, borderRadius: 22, borderWidth: 2, borderColor: '#ffffffb3', backgroundColor: '#00000073' },
   arrow: { position: 'absolute', left: -2, top: -2 },

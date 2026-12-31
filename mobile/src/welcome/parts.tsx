@@ -39,7 +39,7 @@ export function Heading({ children }: { children: string }) {
   );
 }
 
-export const Continue = ({ onPress }: { onPress: () => void }) => <Button label="Continue" onPress={onPress} style={styles.flat} />;
+export const Continue = ({ onPress }: { onPress: () => void }) => <Button label="Continue" onPress={onPress} />;
 
 /** A button of the same size as the main one that asks for nothing. */
 export function Quiet({ label, onPress, filled, strong, style }: { label: string; onPress: () => void; filled?: boolean; strong?: boolean; style?: StyleProp<ViewStyle> }) {
@@ -48,7 +48,7 @@ export function Quiet({ label, onPress, filled, strong, style }: { label: string
       accessibilityRole="button"
       onPress={onPress}
       style={({ pressed }) => [styles.quiet, filled && styles.filled, style, pressed && styles.pressed]}>
-      <Text maxFontSizeMultiplier={LARGE_TEXT} style={[styles.quietLabel, strong && styles.strong]}>
+      <Text numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={LARGE_TEXT} style={[styles.quietLabel, strong && styles.strong]}>
         {label}
       </Text>
     </Pressable>
@@ -76,7 +76,6 @@ export const Room = ({ children, style }: { children?: ReactNode; style?: StyleP
 
 const styles = StyleSheet.create({
   heading: { color: color.fg, fontFamily: font.bold, fontSize: 28, lineHeight: 32, letterSpacing: -0.9 },
-  flat: { boxShadow: [] },
   quiet: { minHeight: 48, borderRadius: 26, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
   filled: { minHeight: 52, backgroundColor: '#ffffff14' },
   quietLabel: { color: color.fg, fontFamily: font.medium, fontSize: 16 },

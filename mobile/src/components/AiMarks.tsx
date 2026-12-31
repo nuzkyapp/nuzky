@@ -17,7 +17,7 @@ export function ChatGptMark({ size = 21, color = '#fff' }: { size?: number; colo
   );
 }
 
-export const AI_TINTS: Record<AiProvider, string> = { claude: '#d97757', openrouter: '#64748b', chatgpt: '#10a37f' };
+export const AI_TINTS: Record<AiProvider, string> = { claude: '#d97757', openrouter: '#64748b', chatgpt: '#ffffff1a' };
 
 /** The mark of an AI, as large as the others beside it at `size`. */
 export function AiMark({ provider, size = 18 }: { provider: AiProvider; size?: number }) {

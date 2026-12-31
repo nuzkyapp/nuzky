@@ -36,7 +36,7 @@ function Devices({ compact, delay }: { compact: boolean; delay: number }) {
       <ul className={`flex flex-col ${pad}`}>
         {BOTH.map((what) => (
           <li key={what} className={`relative flex items-center px-3 text-[14px] font-semibold text-white ${row}`}>
-            <span data-bar aria-hidden className="absolute inset-0 origin-left rounded-[5px] bg-[#245891]" />
+            <span data-bar aria-hidden className="absolute inset-0 origin-left rounded-[5px] bg-clip-video" />
             <span className="relative">{what}</span>
           </li>
         ))}
