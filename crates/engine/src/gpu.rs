@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -1435,6 +1436,27 @@ fn backends(named: Option<&str>, every: wgpu::Backends) -> wgpu::Backends {
     known
 }
 
+struct Unpark(std::thread::Thread);
+
+impl Wake for Unpark {
+    fn wake(self: Arc<Self>) {
+        self.0.unpark();
+    }
+}
+
+/// Waits on this thread for what wgpu answers later.
+pub(crate) fn block_on<F: Future>(answer: F) -> F::Output {
+    let mut answer = std::pin::pin!(answer);
+    let waker = Waker::from(Arc::new(Unpark(std::thread::current())));
+    loop {
+        if let Poll::Ready(answer) = answer.as_mut().poll(&mut Context::from_waker(&waker)) {
+            return answer;
+        }
+        // Returns at once when the answer came since it was asked for.
+        std::thread::park();
+    }
+}
+
 /// wgpu's own order for `PowerPreference::HighPerformance`, whose first adapter `request_adapter` returns; adapters
 /// of one kind stay in the order wgpu lists them.
 fn preference(kind: wgpu::DeviceType) -> u8 {
@@ -1510,7 +1532,7 @@ impl Gpu {
         let mut options = options.with_env();
         options.backends = backends(std::env::var("WGPU_BACKEND").ok().as_deref(), every);
         let instance = wgpu::Instance::new(options);
-        let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+        let mut adapters = block_on(instance.enumerate_adapters(wgpu::Backends::all()));
         adapters.sort_by_key(|adapter| preference(adapter.get_info().device_type));
         open_first(adapters.iter().map(|adapter| (gpu_name(&adapter.get_info()), adapter)), |adapter| {
             Self::open(adapter, hdr, quick)
@@ -1527,7 +1549,7 @@ impl Gpu {
             [info.driver.trim(), info.driver_info.trim()].into_iter().filter(|s| !s.is_empty()).collect();
         let driver = if driver.is_empty() { String::new() } else { format!(", driver {}", driver.join(" ")) };
         log_once(log::Level::Info, format!("Opening the GPU {adapter_name}{driver}"));
-        let (device, queue) = pollster::block_on(
+        let (device, queue) = block_on(
             // The default limits, lowered to what the GPU has where it has less, as the iOS Simulator's Metal does.
             adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("nuzky"),
@@ -2011,7 +2033,7 @@ impl Gpu {
         let entries = ["nuzky_vs", "nuzky_fs"];
         let pipeline =
             whole_texture_pipeline(&self.device, &self.effect_layout, &module, entries, self.frame_format(), None);
-        let errors = [validation.pop(), memory.pop(), internal.pop()].map(pollster::block_on);
+        let errors = [validation.pop(), memory.pop(), internal.pop()].map(block_on);
         if let Some(error) = errors.into_iter().flatten().next() {
             return Err(format!("the GPU cannot build it: {error}"));
         }
@@ -2703,9 +2725,9 @@ mod tests {
     #[test]
     fn adapters_draw_alike_in_the_order_wgpu_prefers() {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle().with_env());
-        let mut adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));
+        let mut adapters = block_on(instance.enumerate_adapters(wgpu::Backends::all()));
         adapters.sort_by_key(|adapter| preference(adapter.get_info().device_type));
-        let chosen = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+        let chosen = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
             ..Default::default()
         }))
