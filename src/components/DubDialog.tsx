@@ -5,7 +5,7 @@ import { about, loadElevenLabs, useElevenLabs } from "../lib/elevenlabs";
 import { formatDuration } from "../lib/time";
 import { languageName } from "../lib/transcript";
 import { ElevenLabsKey } from "./ElevenLabsKey";
-import { Select } from "./panel/SpeechControls";
+import { LanguageSelect } from "./panel/LanguageSelect";
 import { Button, Checkbox, Segmented, trapTab } from "./ui";
 
 /** Asks into which language the video is dubbed, and says what is sent and what it costs before anything is. */
@@ -49,7 +49,7 @@ export function DubDialog() {
       </h2>
       <div className="-mx-6 min-h-0 overflow-y-auto px-6 text-[13px] text-fg/85">
         <p className="mt-2">
-          The same video speaks another language, on a timeline of its own. This one stays as it is{musicStays ? ", and so does the music." : "."}
+          A copy of this video speaks another language{musicStays ? " over the same music." : "."}
         </p>
         {plan && account && (
           <>
@@ -61,15 +61,7 @@ export function DubDialog() {
               <label className={row}>
                 <span className="text-muted">Into</span>
                 <span className="w-[190px]">
-                  <Select value={to} onChange={(e) => dubInto(e.target.value)} data-dub-language>
-                    {plan.languages
-                      .filter(([code]) => code !== plan.from)
-                      .map(([code, label]) => (
-                        <option key={code} value={code}>
-                          {label}
-                        </option>
-                      ))}
-                  </Select>
+                  <LanguageSelect languages={plan.languages.filter(([code]) => code !== plan.from)} value={to} onChange={dubInto} />
                 </span>
               </label>
               <div className={row}>
@@ -95,13 +87,13 @@ export function DubDialog() {
               <span className="tabular font-semibold text-fg">{about(plan.price)}</span>
             </div>
             <p className="mt-2 text-[12px] leading-[18px] text-muted">
-              The speech{sameVoice ? ", and with it the voice to copy," : ""} is sent to ElevenLabs, which charges your account. The picture stays here. Dub only voices you may use, and leave the speech uncut until the dub is done.
+              ElevenLabs gets the speech and charges your account. Dub only voices you may use, and don't cut the speech until the dub is done.
             </p>
           </>
         )}
         {account === null && (
           <div className="mt-4">
-            <p className="mb-2 text-[12px] leading-[18px] text-muted">Dubbing runs on your ElevenLabs account. Paste its API key first.</p>
+            <p className="mb-2 text-[12px] leading-[18px] text-muted">ElevenLabs makes the dub and charges your account.</p>
             <ElevenLabsKey onConnected={() => void openDub()} />
           </div>
         )}

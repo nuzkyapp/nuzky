@@ -4603,6 +4603,14 @@ export type VoiceInfo = {
   id: string,
   name: string,
   /**
+   * The code of the language it speaks, which the id of an ElevenLabs voice ends with.
+   */
+  language: string,
+  /**
+   * Every language it speaks, by code and English name: one but for a voice of ElevenLabs, which is listed once.
+   */
+  languages: Array<[string, string]>,
+  /**
    * The language and accent as people read them.
    */
   speaks: string,

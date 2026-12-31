@@ -67,7 +67,7 @@ pub fn voice(id: &str) -> Result<Voice> {
     speak::voice(id)
         .cloned()
         .or_else(|| own_voices::find(id))
-        .or_else(|| elevenlabs::voices().into_iter().find(|voice| voice.id == id))
+        .or_else(|| elevenlabs::voice(id))
         .with_context(|| format!("UNKNOWN_VOICE: there is no voice {id}. {}", choice()))
 }
 
@@ -127,13 +127,21 @@ pub struct NoVoice {
 }
 
 pub fn no_voice_for(text: &str, voice: &Voice) -> Option<NoVoice> {
-    let language = speak::unspoken(text, voice.language)?;
-    let instead: Vec<Voice> = voices()
-        .into_iter()
+    let language = speak::unspoken(text, &voice.language)?;
+    let online = elevenlabs::voices_in(language).into_iter();
+    let own = voice.speaks.split(" (").next().unwrap_or(&voice.speaks);
+    if let Engine::ElevenLabs { voice: id } = &voice.engine {
+        let same = |v: &Voice| matches!(&v.engine, Engine::ElevenLabs { voice } if voice == id);
+        let why = match language {
+            "" => format!("This text does not look {own}."),
+            language => format!("This text is in {language}, not {own}."),
+        };
+        return Some(NoVoice { why, instead: online.filter(same).map(|voice| voice.id.into()).collect() });
+    }
+    let local = local_voices()
         .filter(|v| v.language != voice.language && (v.speaks == language || language.is_empty()))
-        .filter(|v| unavailable(v).is_none())
-        .collect();
-    let own = voice.speaks.split(" (").next().unwrap_or(voice.speaks);
+        .filter(|v| unavailable(v).is_none());
+    let instead: Vec<Voice> = online.chain(local).collect();
     let why = match language {
         "" => format!("This text does not look {own}, and {} speaks only {own}.", voice.name),
         language if instead.is_empty() => {
@@ -171,7 +179,7 @@ pub fn agree(voice: &Voice) -> Result<()> {
 pub fn files(voice: &Voice) -> Vec<Model> {
     let mut files = voice.models();
     if voice.apart()
-        && let Some(model) = nuzky_analysis::align_model(voice.language)
+        && let Some(model) = nuzky_analysis::align_model(&voice.language)
     {
         let AlignModel { file, url, size, sha256, .. } = *model;
         files.push(Model { file, label: "word timing model", url, size, sha256 });
@@ -328,7 +336,7 @@ pub fn make(
     }
     let mut parts = nuzky_elevenlabs::Parts::new(&folder);
     let spoken = if let Engine::ElevenLabs { voice: id } = &voice.engine {
-        speak_online(text, (id, voice.language), &mut parts, cancel, progress)
+        speak_online(text, (id, &voice.language), &mut parts, cancel, progress)
     } else if voice.apart() {
         speak_naturally(text, voice, &folder, cancel, progress)
     } else {
@@ -383,7 +391,7 @@ fn speak_naturally(
     let _turn = crate::transcript::recognition_slot(&models.join(NATURAL_TURN), cancel, |waiting| {
         progress(if waiting { Reading::Waiting } else { Reading::At(0.0) });
     })?;
-    let timing = nuzky_analysis::align_model(voice.language).context("No model hears this voice's language")?;
+    let timing = nuzky_analysis::align_model(&voice.language).context("No model hears this voice's language")?;
     let aligner = Aligner::load(&models.join(timing.file))?;
     let listen = |words: &[&str], sound: &[f32]| {
         let stop = || cancel.load(std::sync::atomic::Ordering::Relaxed);
@@ -482,7 +490,7 @@ fn record(made: &Made, asset: &Asset, voice: &Voice, transcripts: &TranscriptSto
         fingerprint: transcripts.fingerprint(asset)?,
         duration_us: asset.duration_us,
         model: MADE.into(),
-        language: voice.language.into(),
+        language: voice.language.to_string(),
         words,
         segments,
         alignment: Some(MADE.into()),
@@ -639,9 +647,11 @@ pub fn answer(project: &Project, asset: &Asset, transcripts: &TranscriptStore) -
 /// Every voice, for a list to choose from.
 pub fn list() -> Value {
     let models = nuzky_analysis::models_dir();
+    // The id of such a voice ends with the language it reads in.
+    let online: Value = elevenlabs::languages().into_iter().map(|(code, _)| code).collect();
     let voices = voices().into_iter().map(|voice| {
         let missing = nuzky_vision::models::missing(&files(&voice), &models);
-        json!({
+        let mut listed = json!({
             "id": voice.id, "name": voice.name, "own": voice.is_own(), "language": voice.language, "speaks": voice.speaks,
             "sounds": voice.sounds, "natural": voice.natural(), "memory_mb": voice.memory_mb(),
             "not_here": unavailable(&voice),
@@ -652,7 +662,11 @@ pub fn list() -> Value {
             })),
             "downloaded": missing.is_empty(),
             "download_mb": missing.iter().map(|m| m.size).sum::<u64>().div_ceil(1_000_000),
-        })
+        });
+        if matches!(voice.engine, Engine::ElevenLabs { .. }) {
+            listed["languages"] = online.clone();
+        }
+        listed
     });
     voices.collect()
 }

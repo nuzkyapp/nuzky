@@ -149,7 +149,7 @@ export function ReadAloud() {
   const thousand = account?.prices.speechThousandCharacters;
   const price = thousand && text.trim() ? about(([...text.trim()].length / 1000) * thousand) : null;
   const others = voices.filter((v) => unspoken?.instead.includes(v.id));
-  const showVoices = (of: VoiceInfo) => setListed({ language: of.speaks.split(" (")[0], times: (listed?.times ?? 0) + 1 });
+  const showVoices = (of: VoiceInfo) => setListed({ language: of.language, times: (listed?.times ?? 0) + 1 });
   const blocker = noVoice ?? addBlocker(project, playhead, text, edited ? !!drafts[edited.clip.id] || (captions && !follows) : null);
   const add = () => {
     if (!blocker && !lock && !job && !wanted) void addSpeech(edited && { id: edited.clip.id, text }, voiceId, captions && !follows);
@@ -223,7 +223,7 @@ export function ReadAloud() {
                 {others.length <= 2 &&
                   others.map((v) => (
                     <Button key={v.id} className="h-7 px-2.5 text-[12px]" onClick={() => pick(v.id)}>
-                      Use {v.name}
+                      {v.elevenlabs && voice?.elevenlabs ? `Read it in ${v.speaks}` : `Use ${v.name}`}
                       {v.downloadMb > 0 && ` · ${formatBytes(v.sizeMb * 1e6)}`}
                     </Button>
                   ))}

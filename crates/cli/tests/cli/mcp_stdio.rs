@@ -2685,6 +2685,9 @@ fn cover_tools_name_missing_models_and_never_download_them() {
     assert!(optional.contains("MODEL_MISSING") && optional.contains("only the user decides"), "{optional}");
     let tone = c.error("add_speech", json!({"run_id":run,"text":"Hello.","clip_id":placed}));
     assert!(tone.contains("NOT_READ_ALOUD"), "{tone}");
+    // Before anything is sent to be dubbed, only the user knows whether their own sound is a song.
+    let unsure = c.error("dub_video", json!({"run_id":run,"language":"en"}));
+    assert!(unsure.contains("SONG_OR_SPEECH") && unsure.contains("tone.wav"), "{unsure}");
     assert_eq!(c.call("get_state", json!({}))["revision"], before);
     assert!(!c.dir.join("data/nuzky/models").exists(), "nothing was downloaded");
     c.finish();

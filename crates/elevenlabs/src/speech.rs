@@ -101,7 +101,44 @@ struct Alignment {
     character_end_times_seconds: Vec<f64>,
 }
 
+#[derive(Deserialize)]
+struct Language {
+    language_id: String,
+    #[serde(default)]
+    name: String,
+}
+
+impl Language {
+    /// Without the region some models add, such as "pt-br".
+    fn code(&self) -> &str {
+        self.language_id.split('-').next().unwrap_or(&self.language_id)
+    }
+}
+
+#[derive(Deserialize)]
+struct Model {
+    model_id: String,
+    can_do_text_to_speech: bool,
+    #[serde(default)]
+    requires_alpha_access: bool,
+    maximum_text_length_per_request: usize,
+    languages: Vec<Language>,
+}
+
 impl ElevenLabs {
+    /// The languages every voice of the account speaks, by code (ISO 639) and English name, in the order of the names.
+    pub fn languages(&self) -> Result<Vec<(String, String)>> {
+        let mut languages: Vec<(String, String)> = Vec::new();
+        for language in self.models(&self.key()?)?.iter().flat_map(|model| &model.languages) {
+            let (code, name) = (language.code(), language.name.trim());
+            if !name.is_empty() && !languages.iter().any(|(c, n)| c == code || n == name) {
+                languages.push((code.into(), name.into()));
+            }
+        }
+        languages.sort_by(|a, b| a.1.cmp(&b.1));
+        Ok(languages)
+    }
+
     /// The voices of the account, the user's own first.
     pub fn voices(&self) -> Result<Vec<VoiceInfo>> {
         #[derive(Deserialize)]
@@ -199,30 +236,18 @@ impl ElevenLabs {
         Ok(spoken)
     }
 
+    /// The models the account may read with, the best first.
+    fn models(&self, key: &str) -> Result<Vec<Model>> {
+        let mut models: Vec<Model> = request::get(&self.api, key, "/v1/models", READ)?;
+        models.retain(|m| MODELS.contains(&m.model_id.as_str()) && m.can_do_text_to_speech && !m.requires_alpha_access);
+        models.sort_by_key(|m| MODELS.iter().position(|id| *id == m.model_id));
+        Ok(models)
+    }
+
     /// The best model for the language and the longest text it reads at once.
     fn model(&self, key: &str, language: &str) -> Result<(String, usize)> {
-        #[derive(Deserialize)]
-        struct Language {
-            language_id: String,
-        }
-        #[derive(Deserialize)]
-        struct Model {
-            model_id: String,
-            can_do_text_to_speech: bool,
-            #[serde(default)]
-            requires_alpha_access: bool,
-            maximum_text_length_per_request: usize,
-            languages: Vec<Language>,
-        }
-        let models: Vec<Model> = request::get(&self.api, key, "/v1/models", READ)?;
-        let best = MODELS.iter().find_map(|id| {
-            models.iter().find(|m| {
-                m.model_id == *id
-                    && m.can_do_text_to_speech
-                    && !m.requires_alpha_access
-                    && m.languages.iter().any(|l| l.language_id.split('-').next() == Some(language))
-            })
-        });
+        let models = self.models(key)?;
+        let best = models.iter().find(|model| model.languages.iter().any(|spoken| spoken.code() == language));
         let best =
             best.context("LANGUAGE_NOT_SPOKEN: ElevenLabs has no voice model for this language on your account.")?;
         Ok((best.model_id.clone(), best.maximum_text_length_per_request.clamp(500, LONGEST)))

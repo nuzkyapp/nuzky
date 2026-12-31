@@ -12,9 +12,9 @@ pub struct Voice {
     pub id: Cow<'static, str>,
     pub name: Cow<'static, str>,
     /// ISO code of the language it speaks.
-    pub language: &'static str,
+    pub language: Cow<'static, str>,
     /// The language and accent as people read them.
-    pub speaks: &'static str,
+    pub speaks: Cow<'static, str>,
     /// "Woman" or "Man", as it sounds.
     pub sounds: &'static str,
     /// How it speaks.
@@ -95,8 +95,8 @@ impl Voice {
         Self {
             id: Cow::Owned(id),
             name: Cow::Owned(name),
-            language: "en",
-            speaks: "English",
+            language: Cow::Borrowed("en"),
+            speaks: Cow::Borrowed("English"),
             sounds: "Your own",
             engine: Engine::Ming(person),
             optional: true,
@@ -109,12 +109,12 @@ impl Voice {
     }
 
     /// A voice of the user's ElevenLabs account, speaking `language`.
-    pub fn elevenlabs(voice: &str, name: String, sounds: &'static str, language: &'static str) -> Self {
+    pub fn elevenlabs(voice: &str, name: String, sounds: &'static str, language: String, speaks: String) -> Self {
         Self {
             id: Cow::Owned(format!("{ELEVENLABS_VOICE}{voice}-{language}")),
             name: Cow::Owned(name),
-            language,
-            speaks: if language == "cs" { "Czech" } else { "English" },
+            language: Cow::Owned(language),
+            speaks: Cow::Owned(speaks),
             sounds,
             engine: Engine::ElevenLabs { voice: voice.into() },
             optional: false,
@@ -164,7 +164,7 @@ impl Voice {
 
     /// What it says to be heard before it is downloaded.
     pub fn sample_text(&self) -> &'static str {
-        match self.language {
+        match &*self.language {
             "cs" => {
                 "Stříhat tohle video trvalo tři týdny. A upřímně? Málem skončilo v koši. Pak stačilo změnit jednu věc."
             }
@@ -291,8 +291,8 @@ macro_rules! natural {
         Voice {
             id: Cow::Borrowed($id),
             name: Cow::Borrowed($name),
-            language: $language,
-            speaks: $speaks,
+            language: Cow::Borrowed($language),
+            speaks: Cow::Borrowed($speaks),
             sounds: $sounds,
             engine: Engine::Moss {
                 label: concat!("voice ", $name),
@@ -328,8 +328,8 @@ pub const VOICES: &[Voice] = &[
     Voice {
         id: Cow::Borrowed("en-heart"),
         name: Cow::Borrowed("Heart"),
-        language: "en",
-        speaks: "English (US)",
+        language: Cow::Borrowed("en"),
+        speaks: Cow::Borrowed("English (US)"),
         sounds: "Woman",
         engine: Engine::Kokoro {
             reads: "en-us",
@@ -349,8 +349,8 @@ pub const VOICES: &[Voice] = &[
     Voice {
         id: Cow::Borrowed("en-michael"),
         name: Cow::Borrowed("Michael"),
-        language: "en",
-        speaks: "English (US)",
+        language: Cow::Borrowed("en"),
+        speaks: Cow::Borrowed("English (US)"),
         sounds: "Man",
         engine: Engine::Kokoro {
             reads: "en-us",
@@ -370,8 +370,8 @@ pub const VOICES: &[Voice] = &[
     Voice {
         id: Cow::Borrowed("en-emma"),
         name: Cow::Borrowed("Emma"),
-        language: "en",
-        speaks: "English (UK)",
+        language: Cow::Borrowed("en"),
+        speaks: Cow::Borrowed("English (UK)"),
         sounds: "Woman",
         engine: Engine::Kokoro {
             reads: "en-gb",
@@ -393,8 +393,8 @@ pub const VOICES: &[Voice] = &[
     Voice {
         id: Cow::Borrowed("cs-klara"),
         name: Cow::Borrowed("Klára"),
-        language: "cs",
-        speaks: "Czech",
+        language: Cow::Borrowed("cs"),
+        speaks: Cow::Borrowed("Czech"),
         sounds: "Woman",
         engine: Engine::Zonos { voice: include_bytes!("../../../../assets/voices/cs-klara.f32") },
         optional: true,
@@ -408,8 +408,8 @@ pub const VOICES: &[Voice] = &[
     Voice {
         id: Cow::Borrowed("cs-marek"),
         name: Cow::Borrowed("Marek"),
-        language: "cs",
-        speaks: "Czech",
+        language: Cow::Borrowed("cs"),
+        speaks: Cow::Borrowed("Czech"),
         sounds: "Man",
         engine: Engine::Supertonic {
             style: Model {

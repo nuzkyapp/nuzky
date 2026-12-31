@@ -6,7 +6,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { formatDuration } from '../../src/lib/time';
 import { languageName } from '../../src/lib/transcript';
 import type { DubPlan } from '../../src/lib/types';
-import { showActionSheet } from '../src/ActionSheet';
+import { LanguageMenu } from '../src/LanguageMenu';
 import { say } from '../src/Messages';
 import { useLock } from '../src/editor/state';
 import { about, loadElevenLabs, useElevenLabs } from '../src/elevenlabs';
@@ -50,10 +50,6 @@ export default function Dub() {
   const musicStays = !!plan && (plan.musicStays || plan.unknown.some(([id]) => !also.includes(id)));
   const languages = plan?.languages.filter(([code]) => code !== plan.from) ?? [];
   const name = languages.find(([code]) => code === to)?.[1] ?? '';
-  const choose = () =>
-    showActionSheet({ options: [...languages.map(([, label]) => label), 'Cancel'], cancelButtonIndex: languages.length }, (i) => {
-      if (i < languages.length) setTo(languages[i][0]);
-    });
   const start = async () => {
     setStarting(true);
     try {
@@ -68,7 +64,7 @@ export default function Dub() {
     <FitSheet title="Dub this video">
       <View style={styles.content}>
         <Text style={styles.body}>
-          The same video speaks another language, on a timeline of its own. This one stays as it is{musicStays ? ', and so does the music.' : '.'}
+          A copy of this video speaks another language{musicStays ? ' over the same music.' : '.'}
         </Text>
         {plan && account && (
           <>
@@ -76,13 +72,13 @@ export default function Dub() {
               <Text style={styles.label}>From</Text>
               <Text style={styles.value}>{plan.from ? languageName(plan.from) : 'Found by ElevenLabs'}</Text>
             </View>
-            <Pressable accessibilityRole="button" accessibilityLabel={`Into ${name}`} onPress={choose} style={styles.row}>
+            <LanguageMenu label="Into" languages={languages} value={to} onChange={setTo} style={styles.row}>
               <Text style={styles.label}>Into</Text>
               <View style={styles.pick}>
                 <Text style={styles.value}>{name}</Text>
                 <ChevronDown size={16} color={color.muted} />
               </View>
-            </Pressable>
+            </LanguageMenu>
             <Segmented
               fill
               label="Voice"
@@ -108,12 +104,11 @@ export default function Dub() {
               );
             })}
             <View style={styles.row}>
-              <Text style={styles.body}>{formatDuration(plan.durationUs)} of video</Text>
+              <Text style={styles.length}>{formatDuration(plan.durationUs)} of video</Text>
               <Text style={styles.price}>{about(plan.price)}</Text>
             </View>
             <Text style={styles.body}>
-              The speech{sameVoice ? ', and with it the voice to copy,' : ''} is sent to ElevenLabs, which charges your account. The picture stays here.
-              Dub only voices you may use, and leave the speech uncut until the dub is done.
+              ElevenLabs gets the speech and charges your account. Dub only voices you may use, and don&apos;t cut the speech until the dub is done.
             </Text>
           </>
         )}
@@ -142,6 +137,7 @@ const styles = StyleSheet.create({
   box: { width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, borderColor: color.muted, alignItems: 'center', justifyContent: 'center' },
   boxOn: { backgroundColor: color.accentStrong, borderColor: color.accentStrong },
   file: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 15, lineHeight: 20 },
+  length: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   pick: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   price: { color: color.fg, fontFamily: font.semibold, fontSize: 15, fontVariant: ['tabular-nums'] },
   error: { color: color.danger, fontFamily: font.regular, fontSize: 13, lineHeight: 18, paddingHorizontal: 4 },

@@ -30,7 +30,7 @@ export function ElevenLabsSection() {
               <Loader2 size={12} className="animate-spin" /> Checking…
             </span>
           ) : (
-            <span className="text-[12px] text-muted">Sounds and music made on your ElevenLabs account, which it charges for each one.</span>
+            <span className="text-[12px] text-muted">Makes sounds, voices and dubs, and charges your account.</span>
           )}
         </div>
         {account && (

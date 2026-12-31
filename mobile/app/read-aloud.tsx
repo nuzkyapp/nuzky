@@ -1,11 +1,12 @@
 import { useRouter } from 'expo-router';
-import { Check, Play, Square } from 'lucide-react-native';
+import { Check, ChevronDown, Play, Square } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { inLanguage, languagesOf } from '../../src/lib/languages';
 import { soundStart } from '../../src/lib/soundPlace';
-import type { VoiceInfo } from '../../src/lib/types';
+import { LanguageMenu, yours } from '../src/LanguageMenu';
 import { say } from '../src/Messages';
 import { stopSound } from '../src/editor/panels/Sound';
 import { KeyboardRoom } from '../src/editor/parts';
@@ -13,10 +14,9 @@ import { useLock } from '../src/editor/state';
 import { about, loadElevenLabs, loadVoices, useElevenLabs } from '../src/elevenlabs';
 import { call, message, sessionEpoch, startJob, useEngine, waitJob } from '../src/engine';
 import { useKeyboardHeight } from '../src/phone';
-import { color, font, timecode } from '../src/theme';
-import { Button, Segmented, SheetHeader } from '../src/ui';
-
-const language = (voice: VoiceInfo) => voice.speaks.split(' (')[0];
+import { useSettings } from '../src/settings';
+import { color, field, font, timecode } from '../src/theme';
+import { Button, SheetHeader } from '../src/ui';
 
 /** A voice of the user's ElevenLabs account reads their text onto the timeline. */
 export default function ReadAloud() {
@@ -29,7 +29,8 @@ export default function ReadAloud() {
   const tUs = useEngine((s) => s.transport.tUs);
   const { account, voices, voice } = useElevenLabs();
   const [text, setText] = useState(project?.script ?? '');
-  const [shown, setShown] = useState('English');
+  const used = useSettings((s) => s.languages);
+  const [chosen, setChosen] = useState<string | null>(null);
   const [captions, setCaptions] = useState(true);
   const [loading, setLoading] = useState(true);
   const [work, setWork] = useState<{ id: string; adds: boolean } | null>(null);
@@ -54,7 +55,15 @@ export default function ReadAloud() {
   }, [connected]);
   if (!project) return null;
 
-  const listed = voices.filter((v) => language(v) === shown);
+  const languages = languagesOf(voices);
+  const shown = chosen ?? voices.find((v) => v.id === voice)?.language ?? yours(languages, used).yours[0]?.[0] ?? 'en';
+  const shownName = languages.find(([code]) => code === shown)?.[1];
+  const listed = voices.filter((v) => v.language === shown);
+  const speakIn = (code: string) => {
+    setChosen(code);
+    setError(null);
+    if (voice) useElevenLabs.setState({ voice: inLanguage(voice, code) });
+  };
   const said = text.trim();
   const price = account && said ? about(([...said].length / 1000) * account.prices.speechThousandCharacters) : null;
   const why = !said ? 'Write what the voice should say first' : !voice ? 'Pick a voice first' : null;
@@ -105,21 +114,18 @@ export default function ReadAloud() {
         />
         {account === null ? (
           <>
-            <Text style={styles.body}>Voices that sound like a person, on your ElevenLabs account, which it charges for them.</Text>
+            <Text style={styles.body}>Voices that sound like a person, in many languages. ElevenLabs charges your account for them.</Text>
             <Button label="Connect ElevenLabs" onPress={() => router.push('/elevenlabs')} />
           </>
         ) : (
           <>
-            <Segmented
-              fill
-              label="Language"
-              value={shown}
-              onChange={setShown}
-              options={[
-                { value: 'English', label: 'English' },
-                { value: 'Czech', label: 'Czech' },
-              ]}
-            />
+            {shownName && (
+              <LanguageMenu label="Language" languages={languages} value={shown} onChange={speakIn} style={styles.language}>
+                <Text style={styles.label}>Language</Text>
+                <Text style={styles.value}>{shownName}</Text>
+                <ChevronDown size={16} color={color.muted} />
+              </LanguageMenu>
+            )}
             <Text style={styles.body}>Your text is sent to ElevenLabs.</Text>
             {loading && voices.length === 0 && <ActivityIndicator color={color.accent} />}
             <View accessibilityRole="radiogroup" style={styles.voices}>
@@ -180,14 +186,13 @@ export default function ReadAloud() {
 }
 
 const styles = StyleSheet.create({
-  sheet: { flex: 1 },
+  sheet: { flex: 1, backgroundColor: color.panel },
   content: { paddingHorizontal: 16, paddingBottom: 16, gap: 12 },
   words: {
+    ...field.box,
     minHeight: 120,
     maxHeight: 220,
     padding: 14,
-    borderRadius: 16,
-    backgroundColor: color.raised,
     color: color.fg,
     fontFamily: font.regular,
     fontSize: 16,
@@ -195,9 +200,12 @@ const styles = StyleSheet.create({
     textAlignVertical: 'top',
   },
   body: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18, fontVariant: ['tabular-nums'] },
+  language: { ...field.box, flexDirection: 'row', alignItems: 'center', gap: 6, minHeight: 48, paddingHorizontal: 14 },
+  label: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 15 },
+  value: { color: color.fg, fontFamily: font.medium, fontSize: 15 },
   voices: { gap: 4 },
   voice: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 48, paddingHorizontal: 14, borderRadius: 12, backgroundColor: color.raised },
-  voiceOn: { backgroundColor: '#2997ff33' },
+  voiceOn: { backgroundColor: color.accentTint },
   name: { flex: 1, color: color.fg, fontFamily: font.medium, fontSize: 15 },
   footer: { paddingHorizontal: 16, paddingTop: 12, gap: 10, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: color.hairline },
   captions: { flexDirection: 'row', alignItems: 'center', gap: 10, minHeight: 32 },

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use nuzky_engine::edit::EditCmd;
+use nuzky_mcp::elevenlabs;
 use nuzky_mcp::read_aloud::{self, Made, Place, Reading};
 use nuzky_session::Stamp;
 use nuzky_vision::models::Model;
@@ -25,6 +26,10 @@ const DOWNLOAD: f32 = 0.7;
 pub struct VoiceInfo {
     pub id: String,
     pub name: String,
+    /// The code of the language it speaks, which the id of an ElevenLabs voice ends with.
+    pub language: String,
+    /// Every language it speaks, by code and English name: one but for a voice of ElevenLabs, which is listed once.
+    pub languages: Vec<(String, String)>,
     /// The language and accent as people read them.
     pub speaks: String,
     /// "Woman" or "Man".
@@ -70,10 +75,13 @@ impl From<&Voice> for VoiceInfo {
     fn from(voice: &Voice) -> Self {
         let mb = |bytes: u64| bytes.div_ceil(1_000_000) as u32;
         let models: Vec<Model> = read_aloud::files(voice);
+        let name = voice.speaks.split(" (").next().unwrap_or(&voice.speaks);
         Self {
             id: voice.id.to_string(),
             name: voice.name.to_string(),
-            speaks: voice.speaks.into(),
+            language: voice.language.to_string(),
+            languages: vec![(voice.language.to_string(), name.into())],
+            speaks: voice.speaks.to_string(),
             sounds: voice.sounds.into(),
             natural: voice.natural(),
             memory_mb: voice.memory_mb(),
@@ -103,12 +111,21 @@ pub fn voices() -> Result<Vec<VoiceInfo>, String> {
         "VOICES_UNAVAILABLE: Text can't be read aloud on this computer, as the part of Nuzky that runs voices did not start. Recording works."
             .to_owned()
     })?;
-    Ok(read_aloud::voices().iter().map(VoiceInfo::from).collect())
+    Ok(listed(&read_aloud::voices()))
+}
+
+fn listed(voices: &[Voice]) -> Vec<VoiceInfo> {
+    let languages = elevenlabs::languages();
+    let info = |voice| {
+        let info = VoiceInfo::from(voice);
+        if info.elevenlabs { VoiceInfo { languages: languages.clone(), ..info } } else { info }
+    };
+    voices.iter().map(info).collect()
 }
 
 /// The voices of the user's ElevenLabs account, which speak without anything on this device.
 pub fn online_voices() -> Vec<VoiceInfo> {
-    nuzky_mcp::elevenlabs::voices().iter().map(VoiceInfo::from).collect()
+    listed(&elevenlabs::voices())
 }
 
 /// The id of the job that downloads a voice, also when an agent asked for it, so it never downloads twice.

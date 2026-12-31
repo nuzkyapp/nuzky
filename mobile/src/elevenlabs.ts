@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 
+import { spoken } from '../../src/lib/languages';
 import type { ElevenLabsAccount, VoiceInfo } from '../../src/lib/types';
 import { call, message, result } from './engine';
 
@@ -45,7 +46,7 @@ export async function disconnectElevenLabs() {
 }
 
 export async function loadVoices() {
-  const voices = await result<VoiceInfo[]>('elevenLabsVoices');
+  const voices = spoken(await result<VoiceInfo[]>('elevenLabsVoices'));
   set({ voices });
 }
 

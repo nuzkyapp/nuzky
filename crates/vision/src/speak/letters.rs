@@ -110,14 +110,14 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
     text.split_whitespace().filter(|word| word.contains(char::is_alphanumeric))
 }
 
-pub struct Letters {
+pub struct Letters<'a> {
     rules: Normalizer,
-    language: &'static str,
+    language: &'a str,
 }
 
-impl Letters {
+impl<'a> Letters<'a> {
     /// Reads texts in `language`, "cs" or "en".
-    pub fn new(language: &'static str) -> Self {
+    pub fn new(language: &'a str) -> Self {
         Self { rules: Normalizer::new(), language }
     }
 

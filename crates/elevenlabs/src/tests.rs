@@ -96,7 +96,11 @@ fn a_long_text_is_read_in_parts_with_every_word_in_its_time() {
             "character_end_times_seconds": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]}});
     let (labs, seen) = server(move |line, _| {
         let models = json!([{"model_id": "eleven_v3", "can_do_text_to_speech": true, "maximum_text_length_per_request": 500,
-            "languages": [{"language_id": "cs"}]}]);
+            "languages": [{"language_id": "cs", "name": "Czech"}, {"language_id": "pt-br", "name": "Portuguese"}]},
+            {"model_id": "eleven_multilingual_v2", "can_do_text_to_speech": true, "maximum_text_length_per_request": 500,
+            "languages": [{"language_id": "ar", "name": "Arabic"}, {"language_id": "pt", "name": "Portuguese"}]},
+            {"model_id": "eleven_v4", "can_do_text_to_speech": true, "requires_alpha_access": true,
+            "maximum_text_length_per_request": 500, "languages": [{"language_id": "ga", "name": "Irish"}]}]);
         let account = json!({"tier": "free", "character_count": 0, "character_limit": 9});
         let body: &Value = match line {
             line if line.contains("/v1/models") => &models,
@@ -106,6 +110,9 @@ fn a_long_text_is_read_in_parts_with_every_word_in_its_time() {
         (200, body.to_string().into_bytes())
     });
     labs.connect(GOOD).unwrap();
+    let languages = labs.languages().unwrap();
+    let languages: Vec<(&str, &str)> = languages.iter().map(|(code, name)| (&**code, &**name)).collect();
+    assert_eq!(languages, [("ar", "Arabic"), ("cs", "Czech"), ("pt", "Portuguese")]);
     let text = "Tohle je jedna věta. ".repeat(40);
     let folder = std::env::temp_dir().join(format!("nuzky-parts-{}", uuid::Uuid::new_v4()));
     let speak = |kept: &mut Parts| labs.speak("abc", &text, "cs", kept, &AtomicBool::new(false), &mut |_| {}).unwrap();

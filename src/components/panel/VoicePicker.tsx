@@ -6,14 +6,18 @@ import { loadOwnSetup, openOwnVoice, useOwnVoice } from "../../lib/ownVoice";
 import { refreshOnlineVoices, toggleSample, useReadAloud } from "../../lib/readAloud";
 import { stopPreview, useSounds } from "../../lib/sounds";
 import type { VoiceInfo } from "../../lib/types";
+import { chosenLanguages } from "../../lib/chosenLanguages";
+import { inLanguage, languagesOf, yoursFirst } from "../../lib/languages";
 import { formatBytes } from "../settings/parts";
 import { ElevenLabsKey } from "../ElevenLabsKey";
-import { Button, Segmented } from "../ui";
+import { Button } from "../ui";
 import { TermsLink, VoiceSample } from "../VoiceTerms";
+import { LanguageSelect } from "./LanguageSelect";
 import { openWebPage } from "../WebPage";
 
 /** Asks for the voices of a language to be shown; asked again, `times` says so. */
 export interface Listed {
+  /** Its code. */
   language: string;
   times: number;
 }
@@ -82,15 +86,16 @@ function Kind({ title, aside, children, list }: { title: string; aside?: string;
  */
 export function VoicePicker({ voices, value, listed, onChange, onShown }: { voices: VoiceInfo[]; value: string; listed: Listed | null; onChange: (id: string) => void; /** The language shown, for what the text field asks for. */ onShown: (language: string) => void }) {
   const voice = voices.find((v) => v.id === value);
-  const languages = [...new Set(voices.map(language))];
+  const languages = languagesOf(voices);
   const [open, setOpen] = useState(!value);
-  const [shown, setShown] = useState(voice ? language(voice) : languages[0]);
+  const [shown, setShown] = useState(voice?.language ?? yoursFirst(languages, chosenLanguages(), navigator.languages).yours[0]?.[0] ?? "en");
   const root = useRef<HTMLDivElement>(null);
   // A clip selected on the timeline, or a voice picked elsewhere, may speak another language.
   useEffect(() => {
-    if (voice) setShown(language(voice));
+    if (voice) setShown(voice.language);
   }, [voice]);
-  useEffect(() => onShown(shown), [onShown, shown]);
+  const shownName = languages.find(([code]) => code === shown)?.[1] ?? "English";
+  useEffect(() => onShown(shownName), [onShown, shownName]);
   useEffect(() => {
     if (!listed) return;
     setShown(listed.language);
@@ -103,7 +108,7 @@ export function VoicePicker({ voices, value, listed, onChange, onShown }: { voic
   };
   const playing = useSounds((s) => voices.find((v) => s.preview?.id === `voice:${v.id}`));
   const names = () => [...(root.current?.querySelectorAll<HTMLElement>("[data-pick-voice]") ?? [])];
-  const here = voices.filter((v) => language(v) === shown);
+  const here = voices.filter((v) => v.language === shown);
   const natural = here.filter((v) => v.natural);
   const own = here.filter((v) => v.own);
   const online = here.filter((v) => v.elevenlabs);
@@ -170,7 +175,15 @@ export function VoicePicker({ voices, value, listed, onChange, onShown }: { voic
       )}
       {open && (
         <div id="read-aloud-voices" role="group" aria-labelledby="read-aloud-voice" className={value ? "mt-2" : ""} onKeyDown={(e) => byKeys(e, names(), voices)}>
-          <Segmented label="Language" options={languages.map((name) => ({ id: name, label: name }))} value={shown} onChange={setShown} />
+          <LanguageSelect
+            aria-label="Language of the voice"
+            languages={languages}
+            value={shown}
+            onChange={(code) => {
+              setShown(code);
+              if (voice?.elevenlabs) onChange(inLanguage(voice.id, code));
+            }}
+          />
           {online.length > 0 && (
             <Kind title="ElevenLabs" list={listedOnline.map((v) => row(v, false))}>
               Your text is sent to ElevenLabs.
@@ -202,7 +215,7 @@ export function VoicePicker({ voices, value, listed, onChange, onShown }: { voic
                 {naturalNeeds(natural[0])}
               </Kind>
             ))}
-          {shown === "English" && setup && (setup.notHere ? (
+          {shown === "en" && setup && (setup.notHere ? (
             <Kind title="Your own voice">{setup.notHere}</Kind>
           ) : (
             <Kind title="Your own voice" aside={setup.downloadMb > 0 ? `${formatBytes(setup.downloadMb * 1e6)} download` : undefined} list={own.length > 0 && own.map((v) => row(v, false))}>
@@ -219,7 +232,7 @@ export function VoicePicker({ voices, value, listed, onChange, onShown }: { voic
           )}
           {account === null && (
             <Kind title="ElevenLabs">
-              Voices that sound like a person, on your ElevenLabs account, which it charges for them.
+              Voices that sound like a person, in many more languages. ElevenLabs charges your account for them.
               {connects ? (
                 <div className="mt-2">
                   <ElevenLabsKey />

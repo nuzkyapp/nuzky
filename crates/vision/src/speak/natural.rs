@@ -261,7 +261,7 @@ pub(super) fn read(
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<(u32, Vec<Option<Said>>)> {
-    let language = voice.language;
+    let language = &*voice.language;
     let (speaks, family, model, task) = match &voice.engine {
         Engine::Moss { codes, .. } => (Speaks::Natural { codes }, "moss_tts_local", MOSS, "tts"),
         Engine::Ming(person) => (Speaks::Own(Kept::open(person)?), person::FAMILY, MING, person::TASK),

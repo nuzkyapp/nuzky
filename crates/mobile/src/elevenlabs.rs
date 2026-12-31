@@ -65,7 +65,12 @@ fn start_dub(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
 }
 
 fn request(args: &Args) -> Result<Request> {
-    Ok(Request { text: args.text("text")?, voice: args.text("voice")?, captions: args.flag("captions") })
+    let request = Request { text: args.text("text")?, voice: args.text("voice")?, captions: args.flag("captions") };
+    if let Some(no) = nuzky_mcp::read_aloud::no_voice_for(&request.text, &nuzky_mcp::read_aloud::voice(&request.voice)?)
+    {
+        anyhow::bail!("LANGUAGE_NOT_SPOKEN: {} Pick its language above.", no.why);
+    }
+    Ok(request)
 }
 
 /// Reads the text with a voice of the account and puts it at `startUs`, as a job.

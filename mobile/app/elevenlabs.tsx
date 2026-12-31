@@ -5,7 +5,7 @@ import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, TextInp
 import { connectElevenLabs, disconnectElevenLabs, loadElevenLabs, useElevenLabs } from '../src/elevenlabs';
 import { fail } from '../src/engine';
 import { useOnline } from '../src/settings';
-import { color, font } from '../src/theme';
+import { color, field, font } from '../src/theme';
 import { Button, FitSheet } from '../src/ui';
 
 const KEYS = 'https://elevenlabs.io/app/settings/api-keys';
@@ -40,7 +40,7 @@ export default function ElevenLabs() {
     <FitSheet title="ElevenLabs">
       <View style={styles.content}>
         <Text style={styles.body}>
-          Sounds, music, voices and dubbing on your ElevenLabs account, which it charges for them. ElevenLabs gets the sounds you describe, the text its voices read and the speech of a video you dub, never the picture. The key stays on this phone.
+          ElevenLabs charges your account for the sounds, voices and dubs you make. It gets what you describe, the text to read and the speech to dub, never the picture.
         </Text>
         {account ? (
           <>
@@ -106,17 +106,7 @@ const styles = StyleSheet.create({
   kept: { flexDirection: 'row', justifyContent: 'space-between', paddingHorizontal: 4 },
   label: { color: color.fg, fontFamily: font.regular, fontSize: 15 },
   value: { color: color.muted, fontFamily: font.medium, fontSize: 15, fontVariant: ['tabular-nums'] },
-  field: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    paddingHorizontal: 14,
-    height: 52,
-    borderRadius: 16,
-    backgroundColor: color.raised,
-    borderWidth: 1,
-    borderColor: 'transparent',
-  },
+  field: { ...field.box, flexDirection: 'row', alignItems: 'center', gap: 10, paddingHorizontal: 14, height: 52 },
   fieldError: { borderColor: color.danger },
   input: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 15 },
   error: { color: color.danger, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },

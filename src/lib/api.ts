@@ -5,6 +5,7 @@ import type { GalleryPlugin, GalleryState } from "./gallery";
 import type { DubPlan, DubRequest, ElevenLabsAccount, SoundMaker, StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
+import { spoken } from "./languages";
 import type { LinkState, NearbyStatus, PhoneCode, SignInOptions, OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionGhost, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PausesView, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundImport, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileLook, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
 import { KEYCHAIN_HELP, WINDOWS } from "./system";
 
@@ -348,7 +349,7 @@ export const api = {
   /** Downloads the missing cover models (or the "background" set) as a `vision-models` job; `repair` downloads damaged ones again too. */
   startVisionModels: (repair = false, set?: "background" | "person" | "eyes" | "face" | "separation" | "enhance" | "object") => invoke<string>("start_vision_models", { repair, set }),
   /** The voices that read text aloud; fails when none can speak on this computer. */
-  voices: () => invoke<VoiceInfo[]>("voices"),
+  voices: () => invoke<VoiceInfo[]>("voices").then(spoken),
   /** Has the voice say its sample, which comes with Nuzky, as `soundPreview` plays a sound under the name `id`. */
   voiceSample: (voice: string, id: string) => invoke<PreviewStarted>("voice_sample", { voice, id }),
   /** Keeps that the person agreed to the voice's terms, without which its download is refused. */
@@ -369,7 +370,7 @@ export const api = {
   /** Ends the recording and makes a voice of it as an `own-voice` job, whose output is its `VoiceInfo`. */
   startOwnVoice: () => invoke<string>("start_own_voice"),
   /** Removes the voice and those that share its model, or a person's own alone, and answers what is left. */
-  removeVoice: (voice: string) => invoke<VoiceInfo[]>("remove_voice", { voice }),
+  removeVoice: (voice: string) => invoke<VoiceInfo[]>("remove_voice", { voice }).then(spoken),
   /** Reads the text aloud as a `speech` job, getting the voice first; its output names the sound for `speechPlay`. */
   startSpeechPreview: (text: string, voice: string) => invoke<string>("start_speech_preview", { text, voice }),
   /** Why no voice may read the text, when it is in a language none speaks. */

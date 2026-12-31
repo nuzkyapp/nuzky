@@ -116,11 +116,11 @@ pub fn speak(
         Engine::Ming(_) => Breath { fill: 12, longest: 160 },
         _ => Breath { fill: 90, longest: 280 },
     };
-    let mut pieces = pieces(text, voice.language, breath);
+    let mut pieces = pieces(text, &voice.language, breath);
     let (rate, said) = match &voice.engine {
         Engine::Kokoro { reads, style } => {
             let reader = Reader::new(reads, data)?;
-            pieces = fitting(pieces, voice.language, |text| Ok(kokoro::length(&reader.read(text)?.1, reads)))?;
+            pieces = fitting(pieces, &voice.language, |text| Ok(kokoro::length(&reader.read(text)?.1, reads)))?;
             (kokoro::RATE, read_english(&pieces, &reader, reads, &style.path(models), models, cancel, progress)?)
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]

@@ -102,8 +102,7 @@ export default function MakeSound() {
         {!ready[maker] ? (
           <>
             <Text style={styles.text}>
-              {maker === 'openrouter' ? 'OpenRouter is a paid service that runs AI.' : 'ElevenLabs is a paid service that makes sounds and voices.'} You need an
-              account with credit there and its API key. {lengthLabel(USUAL[kind])} of {music ? 'music' : 'sound'} costs about {cost(USUAL[kind])}.
+              It needs an API key of {name}, a paid service. {lengthLabel(USUAL[kind])} of {music ? 'music' : 'sound'} costs about {cost(USUAL[kind])}.
             </Text>
             <Text style={styles.note}>A ChatGPT plan or an Anthropic key can&apos;t make sounds on the phone.</Text>
             <Button label={maker === 'openrouter' ? 'Add OpenRouter key' : 'Connect ElevenLabs'} onPress={openKey} />

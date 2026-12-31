@@ -82,6 +82,8 @@ export type Settings = {
   aiConsent: Partial<Record<AiProvider, boolean>>;
   /** Who made the last sound, to be chosen first again. */
   soundMaker: 'openrouter' | 'elevenlabs' | null;
+  /** The languages chosen for a voice or a dub, the last one first. */
+  languages: string[];
   /** Colours picked lately, the last one first, as `#rrggbb`. */
   recentColors: string[];
   /** Places and edges of clips the user saved to use again. */
@@ -133,6 +135,7 @@ const DEFAULTS: Settings = {
   aiChoices: {},
   aiConsent: {},
   soundMaker: null,
+  languages: [],
   recentColors: [],
   layouts: [],
   skinTone: 0,

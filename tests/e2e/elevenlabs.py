@@ -7,8 +7,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from e2e.harness import FIXTURES, Bridge, flow, wait
 from e2e.layout import resize
+from e2e.read_aloud import choose_language
 
 GOOD, BAD = 'sk_0123456789abcdef0123456789abcdef4f2a', 'sk_ffffffffffffffffffffffffffffffff9c1e'
+LANGUAGES = [('ar', 'Arabic'), ('cs', 'Czech'), ('en', 'English'), ('fr', 'French'), ('de', 'German'), ('ja', 'Japanese'), ('es', 'Spanish')]
 WORDS = 'An old wooden door creaks open'
 MAKER = "[data-make-sound=effect]"
 TYPE = """const f = document.querySelector(arguments[0]); f.focus();
@@ -88,7 +90,7 @@ class Labs:
             answer = {'voices': [voice('Adela1', 'Adela', 'premade', 'female'), voice('Clone1', 'My clone', 'cloned', 'male')], 'has_more': False}
         elif path == '/v1/models':
             answer = [{'model_id': 'eleven_v3', 'can_do_text_to_speech': True, 'maximum_text_length_per_request': 5000,
-                       'languages': [{'language_id': 'cs'}, {'language_id': 'en'}]}]
+                       'languages': [{'language_id': code, 'name': name} for code, name in LANGUAGES]}]
         elif path.startswith('/v1/text-to-speech/'):
             answer = speech(json.loads(body)['text'])
         elif path in ('/v1/sound-generation', '/v1/music'):
@@ -232,7 +234,7 @@ def elevenlabs_voice(r):
     wait(lambda: r.s.run("return !!document.querySelector('[data-voiceover]')"), 5)
     r.s.run("[...document.querySelectorAll('[data-voiceover] button')].find((b) => b.textContent.trim() === 'Read aloud').click()")
     wait(lambda: r.s.run("return !!document.querySelector('#read-aloud-voices')"), 10)
-    r.s.run("document.querySelector('#read-aloud-voices [data-seg=Czech]').click()")
+    choose_language(r, '#read-aloud-voices', 'Czech')
     wait(lambda: r.s.run(PRESS, VOICES, 'Connect ElevenLabs'), 10)
     wait(lambda: r.s.run("return !!document.querySelector('[data-elevenlabs-key]')"), 5)
     r.s.run(TYPE, '[data-elevenlabs-key]', GOOD)
@@ -260,6 +262,19 @@ def elevenlabs_voice(r):
     r.check('it goes on the timeline with captions of its words', clips and clips['voice'] == 'elevenlabs-Clone1-cs' and 'pan domácí' in clips['captions'], clips)
     r.check('and what was listened to is not paid for again', len(read()) == 1, len(read()))
     r.shot('voice-added')
+    r.s.run("window.__nuzky.store.getState().select([])")
+    wait(lambda: r.s.run("const b = document.querySelector('[data-voices-toggle][aria-expanded=false]'); b?.click(); return !!b"), 5)
+    wait(lambda: r.s.run("return !!document.querySelector('#read-aloud-voices [data-language]')"), 5)
+    listed = r.s.run("""return [...document.querySelectorAll('#read-aloud-voices optgroup')].map((g) => [g.label, [...g.children].map((o) => o.textContent)])""")
+    r.check('every language of the account is in the menu, the chosen one first', len(listed) == 2 and listed[0][1][0] == 'Czech'
+            and sorted(name for _, names in listed for name in names) == sorted(name for _, name in LANGUAGES), listed)
+    choose_language(r, '#read-aloud-voices', 'Spanish')
+    r.check('the picked voice goes on in the language chosen', wait(lambda: r.s.run("return !!document.querySelector('[data-pick-voice=elevenlabs-Clone1-es][aria-pressed=true]')"), 5), text(r, VOICES))
+    r.s.run("document.querySelector('#read-aloud-voices').parentElement.scrollIntoView()")
+    r.shot('voice-spanish')
+    r.s.run(TYPE, '#voiceover-script', 'La puerta se abre muy despacio.')
+    wait(lambda: r.s.run("const b = document.querySelector('[data-listen]'); if (!b || b.getAttribute('aria-disabled') === 'true') return false; b.click(); return true"), 10)
+    r.check('and reads in it', wait(lambda: len(read()) == 2 and read()[1]['language_code'] == 'es', 20), read())
     r.check('no error toast', not r.errors(), r.errors())
 
 
@@ -292,7 +307,7 @@ def elevenlabs_dub(r):
     price = wait(lambda: text(r, '[data-dub-price]'), 10)
     r.check('the length and the price show before anything is sent', price and 'About 53¢' in price and not labs.sent, [price, len(labs.sent)])
     r.check('an own sound file is not sent unasked', r.s.run("const c = document.querySelector('dialog[open] input[type=checkbox]'); return c.closest('label').textContent.includes('music.mp3') && !c.checked"))
-    r.check('and that the music stays', 'so does the music' in text(r, 'dialog[open]'), text(r, 'dialog[open]'))
+    r.check('and that the music stays', 'over the same music' in text(r, 'dialog[open]'), text(r, 'dialog[open]'))
     r.shot('dub-dialog')
     labs.dubbed_at = time.time() + 600
     r.s.run("document.querySelector('[data-dub-start]').click()")
