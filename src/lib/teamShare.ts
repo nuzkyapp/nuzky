@@ -41,8 +41,6 @@ export const PLURAL: Record<TeamItemKind, string> = {
 
 export const nameOf = ({ names, kind }: ToShare) => (names.length === 1 ? names[0] : `${names.length} ${PLURAL[kind]}`);
 
-const YOURS: Partial<Record<TeamItemKind, string>> = { sound: "It stays in your own music.", "youtube-song": "It stays in your own music.", image: "It stays in this video." };
-
 /** Adds things to a team, after the question about the rights to them where one is due. The answer comes as a message with Undo. */
 export async function addToTeam(what: ToShare) {
   if (what.rights) return useTeamShare.setState({ asked: { what, question: "rights" }, busy: false });
@@ -110,7 +108,7 @@ async function tell(what: ToShare, added: TeamAdded, had: Set<string>, replaced:
     return toast({
       kind: "warning",
       text: `${nameOf(what)} needs ${formatBytes(sizeOf(mine))} and the team has ${formatBytes(Math.max(0, left))} left.`,
-      detail: YOURS[what.kind] ?? "It stays only yours.",
+      detail: "ids" in what && what.kind === "sound" ? "It stays in your own music." : "It wasn't shared.",
       action: { label: "See what takes space", run: () => openTeamHome(team.id, "people") },
     });
   }

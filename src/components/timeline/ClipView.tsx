@@ -11,6 +11,7 @@ import { PEEK_WORDS, type PeekMark } from "../../lib/peek";
 import { flipsOf } from "../../lib/flip";
 import { move as glide } from "../../lib/glide";
 import { labelWidth } from "../../lib/textWidth";
+import { silentSong } from "../../lib/songs";
 import type { Animation, Asset, Clip, Filmstrip, Track } from "../../lib/types";
 import { BeatTicks } from "./BeatTicks";
 import { Waveform } from "./Waveform";
@@ -215,6 +216,7 @@ export const ClipView = memo(function ClipView({
 }) {
   // Detached sound keeps pointing at the video file; the audio track decides how it looks.
   const sound = track.kind === "audio" || asset?.kind === "audio";
+  const silent = sound && !!silentSong(asset);
   const empty = !!asset?.emptyShot;
   const visual = !!asset && !sound && !empty;
   const thumb = useEditor((s) => (visual ? s.thumbs[asset.id] : undefined));
@@ -289,14 +291,18 @@ export const ClipView = memo(function ClipView({
         backgroundRepeat: "repeat-x",
       }}
       title={empty && !ghost ? `${label}, ${formatDuration(durationUs)}. Drop a video or picture here` : undefined}
-      aria-label={`${label}, ${formatDuration(durationUs)}${missing ? ", file missing" : ""}${empty ? ", empty shot" : ""}${track.locked ? ", locked" : ""}`}
+      aria-label={`${label}, ${formatDuration(durationUs)}${missing ? ", file missing" : ""}${silent ? ", missing song, plays silence" : ""}${empty ? ", empty shot" : ""}${track.locked ? ", locked" : ""}`}
     >
       {mirror && still && <div className="pointer-events-none absolute inset-0" style={{ backgroundImage: still, backgroundSize: "auto 100%", backgroundRepeat: "repeat-x", transform: mirror }} />}
       {strip && c.type === "media" && <FilmstripTiles strip={strip} timing={{ ...c, sourceInUs }} durationUs={durationUs} zoom={zoom} width={width} height={soundHeight > SOUND_H && soundStrip ? innerH - soundHeight : innerH} visible={local} mirror={mirror} restsAt={picturesRest} />}
       {selected && !title && !isCaption && c.type !== "media" && <span aria-hidden className="pointer-events-none absolute inset-0 bg-white/[.08]" />}
       {sound && asset && c.type === "media" && (
         <div className="pointer-events-none absolute inset-x-0" style={{ top: WAVE_TOP, height: waveH }}>
-          <Waveform assetId={waveformKey(asset.id, c.stem)} sourceInUs={sourceInUs} durationUs={durationUs} speed={speed} reverse={c.reverse} ramp={c.ramp} gain={c.volume} width={width} visible={local} color="#4cc38a" className="absolute top-0 h-full" />
+          {silent ? (
+            <span aria-hidden className="absolute inset-x-2 top-1/2 border-t border-dashed border-clip-audio-icon/60" />
+          ) : (
+            <Waveform assetId={waveformKey(asset.id, c.stem)} sourceInUs={sourceInUs} durationUs={durationUs} speed={speed} reverse={c.reverse} ramp={c.ramp} gain={c.volume} width={width} visible={local} color="#4cc38a" className="absolute top-0 h-full" />
+          )}
           <BeatTicks path={asset.path} sourceInUs={sourceInUs} speed={speed} reverse={c.reverse} ramp={c.ramp} durationUs={durationUs} zoom={zoom} width={width} height={waveH} visible={local} />
         </div>
       )}
@@ -339,6 +345,12 @@ export const ClipView = memo(function ClipView({
         <div className="pointer-events-none absolute top-[3px] flex h-[15px] items-center gap-1.5 text-[12px] font-medium text-clip-audio-fg" style={{ left: Math.max(nameLeft, handle + 4), right: Math.max(handle + 8, width - shown + 6) }}>
           {shown >= 28 && <Icon size={13} className="shrink-0 text-clip-audio-icon" />}
           {shown >= 56 && <span className="truncate">{label}</span>}
+          {silent && shown >= 44 && (
+            <span data-silent-song className="flex h-[17px] shrink-0 items-center gap-1 rounded-[4px] bg-black/65 px-1.5 text-[11px] font-semibold text-fg">
+              <TriangleAlert size={11} className="text-warn" />
+              {shown >= labelWidth(label, 500, 12) + 130 && "Missing song"}
+            </span>
+          )}
           {speedChip}
         </div>
       ) : (

@@ -255,6 +255,8 @@ function pageItems(items: ChatItem[], past: number) {
         return [{ kind: "steps", steps: it.members.map((m) => ({ title: `${m.name}: ${memberLine(m)}`, status: AT_WORK.has(m.state) ? "running" : m.state === "done" ? "done" : m.state === "stopped" || m.state === "interrupted" ? "stopped" : "failed" })) }];
       case "looks":
         return [{ kind: "note", text: it.used ? `In the project: ${it.looks.find((l) => l.version === it.used!.version)?.name}` : `${it.looks.length} versions are ready. Pick one on the computer.` }];
+      case "teamStyle":
+        return [{ kind: "note", text: it.decided ? `${it.decided === "accepted" && !it.undone ? "In" : "Not in"} the style of ${it.name}` : `A change to the style of ${it.name} waits. Decide it on the computer.` }];
       case "error":
         return [{ kind: "error", text: plainError(it.message) }];
     }

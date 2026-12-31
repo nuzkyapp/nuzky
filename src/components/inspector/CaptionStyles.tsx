@@ -6,8 +6,11 @@ import { api, errorText, plainError } from "../../lib/api";
 import { maxCaptionWords, useSpeech } from "../../lib/speech";
 import type { CaptionLook } from "../../lib/textStyle";
 import { previewHandlers, useEditor, type EditInput } from "../../lib/store";
-import type { CaptionPreset, Clip, EditCmd, Project } from "../../lib/types";
+import { useOwnShown } from "../../lib/teamItems";
+import { addToTeam } from "../../lib/teamShare";
+import type { CaptionPreset, Clip, EditCmd, Project, TeamView } from "../../lib/types";
 import { frameIn, reducedMotion, useCanvasRatio, useRestingPlayhead, type TileSource } from "../../lib/tiles";
+import { OwnHead } from "../team/TeamParts";
 import { Button, IconButton, Menu, PictureGrid, TilePicture, lockedProps, useLockReason } from "../ui";
 
 /** How long a caption style tile plays at most from the caption it shows: that caption and the next ones. */
@@ -210,9 +213,14 @@ export function StyleTile({
   );
 }
 
-/** The user's own styles: save the current look under a name, apply, rename and delete. */
-export function MyStyles({ look, mine, tile }: { look: CaptionLook; mine: ReturnType<typeof useMyStyles>; tile: Tile }) {
+/**
+ * The user's own styles: save the current look under a name, apply, rename and delete. In a video for a team they come
+ * after the team's, folded to their count, and one can be added to the team.
+ */
+export function MyStyles({ look, mine, tile, team }: { look: CaptionLook; mine: ReturnType<typeof useMyStyles>; tile: Tile; team?: TeamView | null }) {
   const lock = useLockReason();
+  const [unfolded, toggle] = useOwnShown("captions");
+  const shown = !team || unfolded;
   const ratio = useCanvasRatio();
   const [naming, setNaming] = useState<{ from: string | null; error?: string } | null>(null);
   const [menu, setMenu] = useState<{ name: string; at: { x: number; y: number }; keyboard: boolean } | null>(null);
@@ -253,17 +261,27 @@ export function MyStyles({ look, mine, tile }: { look: CaptionLook; mine: Return
     if (error) useEditor.getState().toast({ kind: "error", text: error });
   };
 
+  const addButton = (
+    <IconButton ref={add} label="Save the current look as a style" disabled={!!naming} onClick={() => setNaming({ from: null })} className="h-6 w-6">
+      <Plus size={14} />
+    </IconButton>
+  );
+
   return (
     <div className="flex flex-col gap-1.5">
-      <div className="flex min-h-6 items-center justify-between gap-2">
-        <span className="text-[12px] text-muted">My styles</span>
-        <IconButton ref={add} label="Save the current look as a style" disabled={!!naming} onClick={() => setNaming({ from: null })} className="h-6 w-6">
-          <Plus size={14} />
-        </IconButton>
-      </div>
+      {team ? (
+        <OwnHead title="Your styles" count={mine.styles.length} shown={shown} onToggle={toggle}>
+          {addButton}
+        </OwnHead>
+      ) : (
+        <div className="flex min-h-6 items-center justify-between gap-2">
+          <span className="text-[12px] text-muted">My styles</span>
+          {addButton}
+        </div>
+      )}
       {naming && <NameField key={naming.from ?? ""} initial={naming.from ?? unique("My style")} error={naming.error} onSave={save} onCancel={() => done(naming.from)} />}
       {mine.error && <p className="text-[12px] text-danger">{mine.error}</p>}
-      {mine.styles.length > 0 ? (
+      {!shown ? null : mine.styles.length > 0 ? (
         <PictureGrid>
           {mine.styles.map((s) =>
             tile(s, {
@@ -300,6 +318,7 @@ export function MyStyles({ look, mine, tile }: { look: CaptionLook; mine: Return
           }}
           items={[
             { label: "Rename", keys: "F2", run: () => setNaming({ from: menu.name }) },
+            ...(team ? [{ label: `Add to ${team.team.name}`, run: () => void addToTeam({ team: team.team.id, kind: "caption-style" as const, names: [menu.name], rights: false, ids: [`caption-style:${menu.name}`] }) }] : []),
             { label: "Delete", danger: true, run: () => void remove(menu.name) },
           ]}
         />
@@ -308,7 +327,7 @@ export function MyStyles({ look, mine, tile }: { look: CaptionLook; mine: Return
   );
 }
 
-export function NameField({ label = "Style name", initial, error, onSave, onCancel }: { label?: string; initial: string; error?: string; onSave: (name: string) => void; onCancel: () => void }) {
+export function NameField({ label = "Style name", initial, error, maxLength = 40, onSave, onCancel }: { label?: string; initial: string; error?: string; maxLength?: number; onSave: (name: string) => void; onCancel: () => void }) {
   const [name, setName] = useState(initial);
   const ref = useRef<HTMLInputElement>(null);
   useEffect(() => ref.current?.select(), []);
@@ -324,7 +343,7 @@ export function NameField({ label = "Style name", initial, error, onSave, onCanc
           aria-label={label}
           aria-invalid={!!error || undefined}
           value={name}
-          maxLength={40}
+          maxLength={maxLength}
           onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => {
             e.stopPropagation();

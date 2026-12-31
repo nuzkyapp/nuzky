@@ -7,7 +7,11 @@ import { addAdjustmentLayer, findClip, mainClips, useEditor } from "../../lib/st
 import { EFFECTS_FULL, MAX_EFFECTS, effectOf, sameEffect, type PluginEffect } from "../../lib/effects";
 import { loadPlugins, plainDetail, pluginLooks, usePlugins } from "../../lib/plugins";
 import { useRestingPlayhead, type TileSource } from "../../lib/tiles";
-import type { Adjust, LogProfile, Lut } from "../../lib/types";
+import { useOwnShown, useVideoTeam } from "../../lib/teamItems";
+import { addToTeam } from "../../lib/teamShare";
+import type { Adjust, LogProfile, Lut, TeamView } from "../../lib/types";
+import { TeamLuts } from "../team/TeamLooks";
+import { OwnHead } from "../team/TeamParts";
 import { BeforeAfter, Button, LockReason, Menu, PictureGrid, PresetTile, lockedProps, useLockReason } from "../ui";
 import { ImportTile } from "./assets";
 import { putEffect } from "./EffectsTab";
@@ -77,9 +81,10 @@ export function FiltersTab() {
   const edit = useEditor((s) => s.edit);
   // Filters go over the colour the clip's log profile and LUT give, so their tiles start from it, without a LUT
   // this computer lacks, as the clip draws; the strength in tenths, so dragging it makes a handful of pictures.
-  const luts = useLuts((s) => s.list);
+  const kept = useLuts((s) => s.kept);
+  const team = useVideoTeam();
   const named = lutOf(target.lut ?? undefined);
-  const lut = named && luts?.some((l) => l.id === named.id) ? named : null;
+  const lut = named && kept.includes(named.id) ? named : null;
   const graded = log !== "none" || !!lut;
   const [look] = useColorPreviews(graded ? assetId : null, [{ log, lut: lut?.id ?? null, strength: Math.round((lut?.strength ?? 1) * 10) / 10 }]);
   const thumb = graded ? (look ?? target.thumb) : target.thumb;
@@ -90,6 +95,12 @@ export function FiltersTab() {
         <p className="flex items-center gap-1.5 text-[12px] text-muted">
           <Palette size={14} className="shrink-0" /> Select one video, image or adjustment clip to add a LUT or filter.
         </p>
+      )}
+      {team && (
+        <>
+          <TeamLuts team={team} clipId={clipId} assetId={assetId} log={log} lut={target.lut} before={target.thumb} noClip={NO_CLIP} grid={GRID} look={(before, after) => <Look before={before} after={after} />} />
+          <Luts target={target} team={team} />
+        </>
       )}
       <section className="flex flex-col gap-2" aria-label="Filters">
         <Heading title="Filters">
@@ -112,7 +123,7 @@ export function FiltersTab() {
         {clipId && adjust && !FILTERS.some((f) => sameAdjust(adjust, f.adjust)) && <p className="text-[12px] text-muted">This clip uses custom adjustments. Picking a filter replaces them.</p>}
       </section>
       <ColourLooks clipId={clipId} />
-      <Luts target={target} />
+      {!team && <Luts target={target} />}
       <LogFootage target={target} />
       <SharedColours clipId={clipId} />
     </div>
@@ -228,10 +239,15 @@ function LogFootage({ target }: { target: Target }) {
   );
 }
 
-/** The user's LUTs, over the colour the clip's log profile gives; Import copies .cube files into the library. */
-function Luts({ target }: { target: Target }) {
+/**
+ * The user's LUTs, over the colour the clip's log profile gives; Import copies .cube files into the library. In a video for
+ * a team they come after the team's, folded to their count, and one can be added to the team.
+ */
+function Luts({ target, team }: { target: Target; team?: TeamView }) {
+  const [unfolded, toggle] = useOwnShown("luts");
+  const shown = !team || unfolded;
   const { clipId, assetId, log, lut, thumb } = target;
-  const { list, error } = useLuts();
+  const { list, kept, error } = useLuts();
   const lock = useLockReason();
   const edit = useEditor((s) => s.edit);
   const [menu, setMenu] = useState<{ lut: LutInfo; at: { x: number; y: number }; keyboard: boolean } | null>(null);
@@ -243,15 +259,22 @@ function Luts({ target }: { target: Target }) {
   const [base, ...previews] = useColorPreviews(assetId, looks);
   const before = log === "none" ? thumb : (base ?? thumb);
   const current = lutOf(lut ?? undefined);
-  const elsewhere = current && list !== null && !luts.some((l) => l.id === current.id);
+  const elsewhere = current && list !== null && !kept.includes(current.id);
   const openMenu = (l: LutInfo, at: { x: number; y: number }, keyboard: boolean) => !lock && setMenu({ lut: l, at, keyboard });
+  const importButton = (
+    <Button variant="ghost" className="-mr-1 h-6 gap-1 px-1 text-[12px] text-accent! hover:text-accent!" data-import-lut onClick={() => void pickAndImportLut()}>
+      <Plus size={13} /> Import
+    </Button>
+  );
   return (
     <section className="flex flex-col gap-2" aria-label="LUTs">
-      <Heading title="LUTs">
-        <Button variant="ghost" className="-mr-1 h-6 gap-1 px-1 text-[12px] text-accent! hover:text-accent!" data-import-lut onClick={() => void pickAndImportLut()}>
-          <Plus size={13} /> Import
-        </Button>
-      </Heading>
+      {team ? (
+        <OwnHead title="Your LUTs" count={luts.length} shown={shown} onToggle={toggle}>
+          {shown && importButton}
+        </OwnHead>
+      ) : (
+        <Heading title="LUTs">{importButton}</Heading>
+      )}
       {error && (
         <p role="alert" className="flex items-start gap-1.5 text-[12px] text-fg">
           <AlertCircle size={14} className="mt-px shrink-0 text-danger" />
@@ -264,74 +287,79 @@ function Luts({ target }: { target: Target }) {
           <span>{`This clip's ${current.name} LUT isn't on this computer.`}</span>
         </p>
       )}
-      <div className={GRID}>
-        {luts.map((l, i) => {
-          const selected = current?.id === l.id;
-          return (
-            <div key={l.id} className="group relative min-w-0" data-lut={l.name}>
-              <div
-                className="grid"
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  openMenu(l, { x: e.clientX, y: e.clientY }, false);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+      {shown && (
+        <div className={GRID}>
+          {luts.map((l, i) => {
+            const selected = current?.id === l.id;
+            return (
+              <div key={l.id} className="group relative min-w-0" data-lut={l.name}>
+                <div
+                  className="grid"
+                  onContextMenu={(e) => {
                     e.preventDefault();
-                    const r = (e.target as HTMLElement).getBoundingClientRect();
-                    openMenu(l, { x: r.left, y: r.bottom + 4 }, true);
-                  }
-                }}
-              >
-                <PresetTile
-                  label={l.name}
-                  selected={selected}
-                  disabled={!clipId}
-                  title={!clipId ? NO_CLIP : selected ? `Remove ${l.name} from the clip` : `Apply ${l.name}`}
-                  onClick={() => clipId && (selected ? edit({ type: "updateClip", clipId, lut: { type: "none" } }) : applyLut(clipId, l))}
+                    openMenu(l, { x: e.clientX, y: e.clientY }, false);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+                      e.preventDefault();
+                      const r = (e.target as HTMLElement).getBoundingClientRect();
+                      openMenu(l, { x: r.left, y: r.bottom + 4 }, true);
+                    }
+                  }}
                 >
-                  <Look before={before} after={previews[i]} />
-                </PresetTile>
-              </div>
-              {!lock && (
-                // Over the bottom right corner of the tile's picture, which is as wide as the tile and 4:3.
-                <span className="pointer-events-none absolute inset-x-0 top-0 aspect-[4/3]">
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    aria-hidden
-                    title="More"
-                    onClick={(e) => {
-                      const r = e.currentTarget.getBoundingClientRect();
-                      openMenu(l, { x: r.left, y: r.bottom + 4 }, false);
-                    }}
-                    className="pointer-events-auto absolute right-1 bottom-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/55 text-fg opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100 hover:bg-black/75"
+                  <PresetTile
+                    label={l.name}
+                    selected={selected}
+                    disabled={!clipId}
+                    title={!clipId ? NO_CLIP : selected ? `Remove ${l.name} from the clip` : `Apply ${l.name}`}
+                    onClick={() => clipId && (selected ? edit({ type: "updateClip", clipId, lut: { type: "none" } }) : applyLut(clipId, l))}
                   >
-                    <Ellipsis size={12} />
-                  </button>
-                </span>
-              )}
-            </div>
-          );
-        })}
-        {list !== null && luts.length === 0 && (
-          <button
-            type="button"
-            {...lockedProps(lock)}
-            onClick={lock ? undefined : () => void pickAndImportLut()}
-            className="flex aspect-[4/3] min-w-0 flex-col items-center justify-center gap-1 rounded-[10px] border border-dashed border-white/[.15] px-1 text-center text-[11px] text-muted transition-colors duration-[120ms] hover:border-white/30 hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
-          >
-            <Plus size={12} /> Import .cube
-          </button>
-        )}
-      </div>
+                    <Look before={before} after={previews[i]} />
+                  </PresetTile>
+                </div>
+                {!lock && (
+                  // Over the bottom right corner of the tile's picture, which is as wide as the tile and 4:3.
+                  <span className="pointer-events-none absolute inset-x-0 top-0 aspect-[4/3]">
+                    <button
+                      type="button"
+                      tabIndex={-1}
+                      aria-hidden
+                      title="More"
+                      onClick={(e) => {
+                        const r = e.currentTarget.getBoundingClientRect();
+                        openMenu(l, { x: r.left, y: r.bottom + 4 }, false);
+                      }}
+                      className="pointer-events-auto absolute right-1 bottom-1 flex h-5 w-5 items-center justify-center rounded-full bg-black/55 text-fg opacity-0 transition-opacity duration-[120ms] group-hover:opacity-100 hover:bg-black/75"
+                    >
+                      <Ellipsis size={12} />
+                    </button>
+                  </span>
+                )}
+              </div>
+            );
+          })}
+          {list !== null && luts.length === 0 && (
+            <button
+              type="button"
+              {...lockedProps(lock)}
+              onClick={lock ? undefined : () => void pickAndImportLut()}
+              className="flex aspect-[4/3] min-w-0 flex-col items-center justify-center gap-1 rounded-[10px] border border-dashed border-white/[.15] px-1 text-center text-[11px] text-muted transition-colors duration-[120ms] hover:border-white/30 hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
+            >
+              <Plus size={12} /> Import .cube
+            </button>
+          )}
+        </div>
+      )}
       {menu && (
         <Menu
           label={`${menu.lut.name} LUT`}
           at={menu.at}
           keyboard={menu.keyboard}
           onClose={() => setMenu(null)}
-          items={[{ label: `Move to ${TRASH}`, danger: true, run: () => void removeLut(menu.lut) }]}
+          items={[
+            ...(team ? [{ label: `Add to ${team.team.name}`, run: () => void addToTeam({ team: team.team.id, kind: "lut" as const, names: [menu.lut.name], rights: false, ids: [`lut:${menu.lut.id}`] }) }] : []),
+            { label: `Move to ${TRASH}`, danger: true, run: () => void removeLut(menu.lut) },
+          ]}
         />
       )}
     </section>

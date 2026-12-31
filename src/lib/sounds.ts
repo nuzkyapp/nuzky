@@ -4,7 +4,7 @@ import { api, errorText } from "./api";
 import { copyText } from "./clipboard";
 import { fileName } from "./importText";
 import { offersSong } from "./nextMove";
-import { aiLocked, currentEpoch, soundStartUs, useEditor } from "./store";
+import { aiLocked, currentEpoch, findClip, soundStartUs, useEditor } from "./store";
 import { loadElevenLabs } from "./elevenlabs";
 import type { Sound, SoundKind, SoundMaker } from "./types";
 
@@ -60,6 +60,8 @@ type State = {
   rightsFor: string | null;
   /** yt-dlp is downloading. */
   installing: boolean;
+  /** The clip whose sound the next one added takes the place of. */
+  replacing: { clipId: string; name: string; epoch: string | undefined } | null;
   /** Why the last yt-dlp download ended without it; `CANCELLED: …` when it was stopped. */
   installError: string | null;
 };
@@ -87,7 +89,20 @@ export const useSounds = create<State>(() => ({
   rightsFor: null,
   installing: false,
   installError: null,
+  replacing: null,
 }));
+
+export function useReplacing() {
+  useSounds((s) => s.replacing);
+  return useEditor((s) => (s.snap ? replacingNow() : null));
+}
+
+/** The clip whose sound is being replaced, while it is in the open project. */
+export function replacingNow() {
+  const { replacing } = useSounds.getState();
+  const { snap } = useEditor.getState();
+  return replacing && replacing.epoch === currentEpoch() && snap && findClip(snap.project, replacing.clipId) ? replacing : null;
+}
 
 let listening = false;
 /** Download progress and finished previews come as events; the timeline starting to play stops a preview. */
@@ -329,14 +344,16 @@ export async function previewSound(id: string, play: () => Promise<unknown>, fai
   }
 }
 
-/** Adds the sound at the playhead, or at `timeUs`, downloading it first when needed. */
+/** Adds the sound at the playhead, or at `timeUs`, or in place of the one being replaced, downloading it first when needed. */
 export async function addSound(sound: Sound, timeUs = soundStartUs()) {
   if (aiLocked() || useSounds.getState().adding.includes(sound.id)) return;
   const { setSnap, toast } = useEditor.getState();
   const epoch = currentEpoch();
+  const replacing = replacingNow();
   useSounds.setState((s) => ({ adding: [...s.adding, sound.id] }));
   try {
-    setSnap(await api.soundAdd(sound.id, timeUs, sound.kind === "music" && offersSong(useEditor.getState().snap), epoch));
+    setSnap(await api.soundAdd(sound.id, timeUs, !replacing && sound.kind === "music" && offersSong(useEditor.getState().snap), epoch, replacing?.clipId));
+    if (replacing) useSounds.setState({ replacing: null });
   } catch (e) {
     const text = errorText(e);
     if (!text.includes("CANCELLED") && !offerOwnYtdlp(sound, text, { timeUs, epoch })) toast({ kind: "error", text: `Could not add ${sound.title}: ${text}` });
