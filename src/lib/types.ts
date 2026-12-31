@@ -4384,6 +4384,20 @@ export type TemplateLesson = {
 };
 
 /**
+ * What a template's card shows.
+ */
+export type TemplatePictures = {
+  /**
+   * Data URLs, in the order they play; none when it cannot be drawn.
+   */
+  urls: Array<string>,
+  /**
+   * Drawn from the template itself, so each is to be seen whole, and not a picture of the video it was made from.
+   */
+  drawn: boolean,
+};
+
+/**
  * What saving a project as a template would keep, for the user to change before it is saved.
  */
 export type TemplatePlan = {

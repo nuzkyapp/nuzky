@@ -1895,7 +1895,7 @@ pub fn run() {
             new_project_from_media,
             open_capcut_draft,
             templates::list_templates,
-            templates::template_poster,
+            templates::template_pictures,
             templates::template_plan,
             templates::save_template,
             templates::new_project_from_template,

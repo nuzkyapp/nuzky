@@ -339,7 +339,7 @@ pub const COMMANDS: &[&str] = &[
     "rename_template",
     "save_template",
     "template_plan",
-    "template_poster",
+    "template_pictures",
     "trash_template",
     "template_add_to_style",
     "template_for_project",

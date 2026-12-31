@@ -80,7 +80,7 @@ export function ProjectCard({
   const exporting = useCardExport(p.path);
   const device = useNearby((s) => s.status?.changedOn[p.path]);
   const detail = meta(p, open, device, exporting?.started.startedAtMs);
-  const was = useTeams((s) => (p.team && p.teamLeft ? `${s.view?.account ? "was " : ""}for ${p.team.name}` : null));
+  const was = useTeams((s) => (p.team && p.teamLeft ? `${s.view?.account ? "Was for" : "For"} ${p.team.name}` : null));
   const line = [detail.when, detail.ratio, collection, was].filter(Boolean).join(" · ");
 
   const onClick = (e: MouseEvent) => {
@@ -160,12 +160,12 @@ export function ProjectCard({
                 {` · ${collection}`}
               </span>
             )}
-            {was && (
-              <span data-was-for title={was} className="min-w-0 shrink-[2] truncate whitespace-pre">
-                {` · ${was}`}
-              </span>
-            )}
           </div>
+          {was && (
+            <div data-was-for title={was} className="truncate text-[12px] leading-[15px] text-muted">
+              {was}
+            </div>
+          )}
         </div>
         <button
           type="button"

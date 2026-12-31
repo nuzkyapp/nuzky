@@ -53,9 +53,13 @@ export default function TeamStyleScreen() {
             <ChevronRight size={14} color={color.subtle} />
           </Pressable>
         ))}
-        {style?.values.map((v) => <Row key={v.id} label={valueName(v.name)} detail={by(v.author, v.updatedAt)} value={valueText(v.name, v.value)} onPress={() => rule({ value: v.id })} />)}
         <Row Icon={Plus} label="Add a rule" acts onPress={() => rule({})} />
       </Group>
+      {!!style?.values.length && (
+        <Group title="Set for every video">
+          {style.values.map((v) => <Row key={v.id} label={valueName(v.name)} detail={by(v.author, v.updatedAt)} value={valueText(v.name, v.value)} onPress={() => rule({ value: v.id })} />)}
+        </Group>
+      )}
       {captions.length > 0 && (
         <Group title="Caption styles">
           {captions.map((entry) => (

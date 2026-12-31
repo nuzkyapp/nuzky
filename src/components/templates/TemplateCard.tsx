@@ -7,7 +7,7 @@ import { formatLength, formatTime } from "../../lib/time";
 import type { TemplateInfo } from "../../lib/types";
 import { POSTER_CHIP } from "../home/Poster";
 import { CARD_BOX } from "../home/ProjectCard";
-import { FadeImg } from "../ui";
+import { TemplatePicture } from "./TemplatePicture";
 
 
 const shotCount = (t: TemplateInfo) => `${t.shots.length} ${t.shots.length === 1 ? "shot" : "shots"}`;
@@ -27,7 +27,6 @@ export function TemplateCard({
   onFocus: (e: FocusEvent) => void;
   onMenu: (at: { x: number; y: number }, keyboard: boolean, back: HTMLElement) => void;
 }) {
-  const poster = useTemplates((s) => s.posters[template.id]);
   const opening = useTemplates((s) => s.opening === template.id);
   const renaming = useTemplates((s) => s.renaming === template.id);
   const card = useRef<HTMLDivElement>(null);
@@ -80,8 +79,7 @@ export function TemplateCard({
         style={{ aspectRatio: `${CARD_BOX}` }}
       >
         <div className="absolute inset-0 bg-white/[.04]">
-          {/* A title sits in the upper half of a tall picture, so the crop keeps more of it than of the bottom. */}
-          {poster?.url && <FadeImg src={poster.url} alt="" draggable={false} className="h-full w-full object-cover object-[50%_30%]" />}
+          <TemplatePicture id={template.id} />
         </div>
         {!template.error && (
           <div className="absolute inset-x-2.5 bottom-2.5 z-[1] flex flex-wrap-reverse items-end justify-between gap-1">

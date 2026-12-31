@@ -217,7 +217,7 @@ def teams_flow(r):
         click(r, 'Team home', 'nav')
         arrived = shows(r, 'Customer story', MAIN) and shows(r, 'Alpine logo', MAIN) and shows(r, 'Two lines at most.', MAIN)
         r.check("the other person finds the logo, the template and the rule in Team home", arrived, text(r, MAIN))
-        r.check('a member can not invite', r.s.run("return [...document.querySelectorAll(arguments[0] + ' button')].find((b) => b.innerText.startsWith('Invite'))?.getAttribute('aria-disabled')", MAIN) == 'true')
+        r.check('a member can not invite', 'Invite' not in text(r, MAIN))
         r.shot('team-home')
 
         wait(lambda: r.s.run("return !!window.__nuzky.teams.getState().items[arguments[0]]?.every((e) => e.file === 'here')", team), 20)
@@ -239,7 +239,7 @@ def teams_flow(r):
         click(r, 'AI suggests a change', MAIN)
         r.check('and shows on Style', shows(r, 'Hold the logo for 1.5 s', f'{MAIN} [data-proposal]'))
         r.shot('proposal')
-        click(r, 'Add for the team', MAIN)
+        click(r, 'Accept for the team', MAIN)
         r.check('accepted, it is a rule of the team',
                 wait(lambda: 'Hold the logo' in text(r, f'{MAIN} section[aria-label=Rules]') and not text(r, f'{MAIN} [data-proposal]'), 10))
         r.check('and reaches the account under the name of who accepted it', wait(lambda: any(
@@ -253,7 +253,7 @@ def teams_flow(r):
         r.check("once removed, the team is gone from the home screen",
                 wait(lambda: not r.s.run("return !!document.querySelector('[data-team-switcher]')") and 'Your style' in text(r, 'nav'), 20))
         r.check('and the videos made for it are among the personal ones, with a note',
-                shows(r, "You're no longer in Alpine Co.", 'main') and wait(lambda: 'was for Alpine Co.' in text(r, 'main'), 10), text(r, 'main'))
+                shows(r, "You're no longer in Alpine Co.", 'main') and wait(lambda: 'Was for Alpine Co.' in text(r, 'main'), 10), text(r, 'main'))
         r.shot('removed')
         click(r, 'Make them personal', '[data-left-team]')
         r.check('made personal, it no longer names the team', wait(lambda: 'Alpine Co.' not in text(r, 'main'), 10), text(r, 'main'))

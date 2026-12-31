@@ -60,7 +60,7 @@ export function SongAgain({ asset, className }: { asset: Asset; className: strin
       {...lockedProps(why)}
       className={className}
     >
-      <span className="tabular truncate">{coming ? `${Math.round(progress * 100)}%` : "Download again"}</span>
+      <span className="tabular truncate">{coming ? `${Math.round(progress * 100)}%` : "Download"}</span>
     </button>
   );
 }

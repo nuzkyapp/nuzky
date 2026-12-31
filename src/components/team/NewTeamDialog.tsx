@@ -6,7 +6,7 @@ import { closeSettings } from "../../lib/settings";
 import { toast } from "../../lib/store";
 import { MAC } from "../../lib/system";
 import { loadThumbnails, ruleWords, teamSize, useAnswer, useTeamHome } from "../../lib/teamHome";
-import { asAccount, ended, loadTeamItems, openTeamHome, shareOwnStyle, teamOf, useTeams } from "../../lib/teams";
+import { asAccount, ended, foundTeam, loadTeamItems, openTeamHome, shareOwnStyle, teamOf, useTeams } from "../../lib/teams";
 import { formatLength } from "../../lib/time";
 import type { OwnStyleRule, TeamItemKind, TeamSuggestion } from "../../lib/types";
 import { BrandIcon, brandColor } from "../BrandIcons";
@@ -24,6 +24,11 @@ const NONE: TeamSuggestion[] = [];
 const HERE = MAC ? "your Mac" : "your computer";
 
 const ruleKey = (rule: OwnStyleRule) => `${rule.kind}:${rule.name}:${rule.text}`;
+
+const sentence = (names: string[]) => {
+  const text = names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+  return text.charAt(0).toUpperCase() + text.slice(1);
+};
 
 const listed = (names: string[]) => (names.length <= 3 ? names.join(", ") : `${names.slice(0, 2).join(", ")} and ${names.length - 2} more`);
 
@@ -65,6 +70,7 @@ function Content({ team, onClose }: { team: string | null; onClose: () => void }
   const sections = ORDER.filter((section) => keysOf(section).length > 0);
   const current = shown && sections.includes(shown) ? shown : sections[0];
   const needs = (section: Section) => section !== "style" && inSection(section).some((s) => s.needsRights);
+  const asked = sections.filter(needs);
   /** What cannot go before the rights are confirmed stays out until then. */
   const goes = (s: TeamSuggestion) => !off.has(s.id) && (rights || !s.needsRights);
   const chosen = suggestions.filter(goes);
@@ -87,7 +93,7 @@ function Content({ team, onClose }: { team: string | null; onClose: () => void }
     setBusy(team ? "Adding…" : "Making the team…");
     let id = team;
     try {
-      const made = id ? there : await asAccount((account) => api.teamCreate(account, name.trim()));
+      const made = id ? there : await foundTeam(name.trim());
       if (!made) return;
       id = made.id;
       const failed: string[] = [];
@@ -157,7 +163,7 @@ function Content({ team, onClose }: { team: string | null; onClose: () => void }
                   <span aria-hidden className="h-1 w-[120px] shrink-0 overflow-hidden rounded-full bg-white/10">
                     <span className={`block h-full rounded-full ${used > limit ? "bg-danger" : "bg-accent"}`} style={{ width: `${Math.min(100, (used / limit) * 100)}%` }} />
                   </span>
-                  {`${teamSize(used)} of ${teamSize(limit)}. Videos are never shared.`}
+                  {`${teamSize(used)} of ${teamSize(limit)}. ${asked.length > 0 && !rights ? `${sentence(asked.map((section) => TITLES[section].toLowerCase()))} stay out until you confirm the rights.` : "Videos are never shared."}`}
                 </p>
                 {!team && (
                   <p className="text-[12px] text-muted">
@@ -210,7 +216,6 @@ function Content({ team, onClose }: { team: string | null; onClose: () => void }
                       checked={going === keys.length}
                       mixed={going > 0 && going < keys.length}
                       onChange={(on) => {
-                        if (on && needs(section) && !rights) setShown(section);
                         toggle(keys, on);
                       }}
                     />
@@ -230,9 +235,16 @@ function Content({ team, onClose }: { team: string | null; onClose: () => void }
             {current === "style" ? (
               <StyleRules rules={rules} leftOut={own.value?.leftOut ?? 0} off={off} onToggle={(key, on) => toggle([key], on)} />
             ) : (
-              current && <Things title={TITLES[current]} list={inSection(current)} goes={(s) => goes(s)} onToggle={(s, on) => toggle([s.id], on)} rights={rights} onRights={needs(current) ? setRights : null} />
+              current && <Things title={TITLES[current]} list={inSection(current)} goes={(s) => goes(s)} onToggle={(s, on) => toggle([s.id], on)} rights={rights} />
             )}
           </div>
+        </div>
+      )}
+      {asked.length > 0 && !loading && (
+        <div className="shrink-0 border-t border-white/[.08] px-6 py-3">
+          <Checkbox label="We have the rights to share the music, sounds and fonts" checked={rights} onChange={setRights}>
+            <span className="text-[13px] leading-[18px] text-fg">We have the rights to share the music, sounds and fonts</span>
+          </Checkbox>
         </div>
       )}
     </TeamDialog>
@@ -270,9 +282,8 @@ function StyleRules({ rules, leftOut, off, onToggle }: { rules: OwnStyleRule[]; 
 
 const ICONS: Partial<Record<TeamItemKind, ReactNode>> = { sound: <AudioLines size={18} />, "youtube-song": <AudioLines size={18} />, template: <LayoutTemplate size={17} />, font: <Type size={17} />, lut: <Palette size={17} />, "caption-style": <SwatchBook size={17} /> };
 
-function Things({ title, list, goes, onToggle, rights, onRights }: { title: string; list: TeamSuggestion[]; goes: (s: TeamSuggestion) => boolean; onToggle: (s: TeamSuggestion, on: boolean) => void; rights: boolean; onRights: ((on: boolean) => void) | null }) {
+function Things({ title, list, goes, onToggle, rights }: { title: string; list: TeamSuggestion[]; goes: (s: TeamSuggestion) => boolean; onToggle: (s: TeamSuggestion, on: boolean) => void; rights: boolean }) {
   const pictures = useTeamHome((s) => s.pictures);
-  const songs = list.some((s) => s.kind === "youtube-song");
   const line = (s: TeamSuggestion): ReactNode => {
     if (s.kind === "youtube-song")
       return (
@@ -286,16 +297,6 @@ function Things({ title, list, goes, onToggle, rights, onRights }: { title: stri
   return (
     <>
       <h3 className="mb-2 text-[13px] font-semibold text-fg">{title}</h3>
-      {onRights && (
-        <div className="order-last mt-3 rounded-[10px] bg-white/[.045] px-3.5 py-3 shadow-[inset_0_0_0_1px_rgb(255_255_255/.08)]">
-          <Checkbox label="I have the rights to share these with my team" checked={rights} onChange={onRights}>
-            <span className="flex flex-col gap-1">
-              <span className="text-[13px] leading-[18px] font-semibold text-fg">I have the rights to share these with my team</span>
-              <span className="text-[12px] text-muted">{songs ? "The music, the sounds and the fonts. YouTube songs go as a link, so everyone downloads them from YouTube." : "The music, the sounds and the fonts, on every computer and phone of the team."}</span>
-            </span>
-          </Checkbox>
-        </div>
-      )}
       <ul className="flex flex-col">
         {list.map((s) => {
           const picture = s.thumbnail ? pictures[s.thumbnail] : null;

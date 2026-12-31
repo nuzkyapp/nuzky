@@ -3,10 +3,11 @@ import { AlertTriangle, ArrowRight, Image as ImageIcon, LayoutTemplate, Link2, L
 import { api } from "../../lib/api";
 import { plural } from "../../lib/beatText";
 import { formatLabel } from "../../lib/presets";
-import { change, isMusic, ruleWords, teamBlocked, teamSize, thingsOf, useAnswer, useTeamHome } from "../../lib/teamHome";
+import { change, isMusic, replaceFile, replaceable, ruleWords, teamBlocked, teamSize, thingsOf, useAnswer, useTeamHome } from "../../lib/teamHome";
 import { pickForTeam } from "../../lib/teamShare";
 import { asAccount, loadTeamItems, loadTeamStyle, teamOf, useTeams, type TeamTab } from "../../lib/teams";
 import { loadPoster, loadTemplates, openSaveTemplate, useTemplates } from "../../lib/templates";
+import { ON_THIS_COMPUTER } from "../../lib/system";
 import { formatTime } from "../../lib/time";
 import { projectDuration, useEditor } from "../../lib/store";
 import type { TeamEntry, TeamView, TemplateInfo } from "../../lib/types";
@@ -14,8 +15,9 @@ import { CAPSULE, CARD_GRID, PageHeader } from "../home/PageHeader";
 import { useColumns } from "../home/Drafts";
 import { POSTER_CHIP } from "../home/Poster";
 import { CARD_BOX } from "../home/ProjectCard";
+import { TemplatePicture } from "../templates/TemplatePicture";
 import { TemplateGrid } from "../templates/TemplatesPage";
-import { Button, FadeImg, Menu, ProgressBar, SegThumb, tabListKeys, type MenuEntry } from "../ui";
+import { Button, Menu, ProgressBar, SegThumb, tabListKeys, type MenuEntry } from "../ui";
 import { CaptionTile, ImageTile, ItemName, Items, LookRow, SoundRow, type ItemProps } from "./items";
 import { askInvite, People } from "./People";
 import { Empty, Fold, SectionTitle, TextAction } from "./parts";
@@ -39,7 +41,7 @@ const EMPTY: TeamEntry[] = [];
 const of = (entries: TeamEntry[], ...kinds: TeamEntry["item"]["kind"][]) => entries.filter(({ item }) => kinds.includes(item.kind));
 
 /** The team's templates as cards list them, read again whenever its library changes. */
-function useTeamTemplates(team: string): TemplateInfo[] | null {
+export function useTeamTemplates(team: string): TemplateInfo[] | null {
   const items = useTeams((s) => s.items[team]);
   const key = of(items ?? EMPTY, "template").map(({ item, file }) => `${item.id}:${item.revision}:${item.name}:${file}`).join("|");
   return useAnswer(`${team}|${key}`, () => asAccount((account) => api.teamTemplates(account, team))).value;
@@ -70,8 +72,8 @@ function Page({ view }: { view: TeamView }) {
   return (
     <>
       <PageHeader title={team.name} detail={[plural(team.members, "person", "people"), items && `${plural(things.length, "thing")} shared`, `${teamSize(team.usedBytes)} of ${teamSize(team.limitBytes)}`, sync.waiting > 0 && (sync.state === "syncing" || sync.state === "downloading") && `sending ${plural(sync.waiting, "change")}…`].filter(Boolean).join(" · ")}>
-        {tab !== "people" && (
-          <Button pill disabled={!admin || !!blocked} disabledReason={blocked ?? "Only an admin can invite people."} onClick={askInvite} className="h-[34px] shrink-0 gap-[7px]">
+        {tab !== "people" && admin && (
+          <Button pill disabled={!!blocked} disabledReason={blocked ?? undefined} onClick={askInvite} className="h-[34px] shrink-0 gap-[7px]">
             <UserPlus size={15} className="text-muted" /> Invite…
           </Button>
         )}
@@ -92,7 +94,7 @@ function Page({ view }: { view: TeamView }) {
         </Button>
       </PageHeader>
       <Tabs tab={tab} />
-      <div className="min-h-0 flex-1 overflow-y-auto pt-5 pr-10 pb-24 pl-8">
+      <div className="@container min-h-0 flex-1 overflow-y-auto pt-5 pr-10 pb-24 pl-8">
         <Status view={view} />
         {tab === "people" ? (
           <People view={view} />
@@ -179,10 +181,12 @@ function Tabs({ tab }: { tab: TeamTab }) {
 /** What a person should know about the team's library now, the most pressing first; nothing while all is well. */
 function Status({ view: { team, sync } }: { view: TeamView }) {
   const trash = useAnswer(`${team.id}:${sync.state}`, () => (sync.state === "storageFull" ? asAccount((account) => api.teamStorage(account, team.id)) : Promise.resolve(null))).value?.trashBytes ?? 0;
+  const items = useTeams((s) => s.items[team.id]);
   const line = "mb-5 flex min-h-12 items-center gap-3 rounded-[10px] border px-4 py-2 text-[13px]";
   const quiet = `${line} border-white/[.06] bg-white/[.03] text-muted`;
   const warn = `${line} border-warn/[.28] bg-warn/10 text-warn-fg`;
   const refused = sync.refused;
+  const lost = refused.length === 1 && refused[0].code === "NO_FILE" ? items?.find(({ item }) => item.id === refused[0].itemId) : undefined;
   const names = refused.length === 1 ? refused[0].name || "a change" : plural(refused.length, "change");
   if (sync.state === "blocked")
     return (
@@ -191,6 +195,23 @@ function Status({ view: { team, sync } }: { view: TeamView }) {
         <span className="min-w-0 flex-1">
           <strong className="font-semibold">This team can't be used now.</strong> What is on this computer still plays, but nothing is shared. Write to Nuzky to find out why.
         </span>
+      </div>
+    );
+  if (lost)
+    return (
+      <div role="alert" className={warn}>
+        <AlertTriangle size={16} className="shrink-0 text-warn" />
+        <span className="min-w-0 flex-1">
+          <strong className="font-semibold">{`${lost.item.name} didn't reach the team.`}</strong> {`Its file is no longer ${ON_THIS_COMPUTER}.`}
+        </span>
+        {replaceable(lost) && (
+          <Button pill onClick={() => void replaceFile(team.id, lost)} className="h-7 shrink-0 px-3 text-[12px]">
+            Choose the file…
+          </Button>
+        )}
+        <Button pill onClick={() => void change(team.id, (account) => api.teamDiscardChange(account, team.id, lost.item.id))} className="h-7 shrink-0 px-3 text-[12px]">
+          Don't share it
+        </Button>
       </div>
     );
   if (refused.length > 0) {
@@ -219,7 +240,7 @@ function Status({ view: { team, sync } }: { view: TeamView }) {
           </Button>
         )}
         {full ? (
-          <TextAction onClick={() => go("largest")}>See the largest</TextAction>
+          <TextAction onClick={() => go("largest")}>See what takes space</TextAction>
         ) : (
           <Button
             pill
@@ -319,7 +340,6 @@ export const shareTemplates = (team: string, ids: string[]) => ids.length > 0 &&
 /** A template of the team with its picture; a click starts a video from it. */
 function TemplateTile({ view, entry, props: { more, marked, template, ...props } }: { view: TeamView; entry: TeamEntry; props: ItemProps }) {
   const { item } = entry;
-  const poster = useTemplates((s) => s.posters[`team:${item.id}`]?.url);
   const opening = useTeamHome((s) => s.opening === `team:${item.id}`);
   useEffect(() => {
     if (template && !template.error) loadPoster(template);
@@ -341,7 +361,7 @@ function TemplateTile({ view, entry, props: { more, marked, template, ...props }
         className={`relative isolate w-full overflow-hidden rounded-[10px] bg-stage outline-2 outline-offset-2 after:pointer-events-none after:absolute after:inset-0 after:z-[2] after:rounded-[10px] after:shadow-[inset_0_0_0_1px_rgb(255_255_255/.07)] group-hover/item:after:shadow-[inset_0_0_0_1px_rgb(255_255_255/.35)] ${marked ? "outline-accent" : "outline-transparent group-focus-visible/item:outline-accent"}`}
         style={{ aspectRatio: 1.24 }}
       >
-        <div className="absolute inset-0 bg-white/[.04]">{poster && <FadeImg src={poster} alt="" draggable={false} className="h-full w-full object-cover object-[50%_30%]" />}</div>
+        <div className="absolute inset-0 bg-white/[.04]"><TemplatePicture id={`team:${item.id}`} /></div>
         <div className="absolute inset-x-2.5 bottom-2.5 z-[1] flex items-end justify-between gap-1">
           <span className={`tabular ${POSTER_CHIP}`}>{plural(shots, "shot")}</span>
           <span className={`timecode ${POSTER_CHIP} min-w-[50px] justify-center`}>{formatTime(durationUs, false)}</span>
@@ -371,6 +391,15 @@ function TemplateName({ view, entry, line, bad }: { view: TeamView; entry: TeamE
   );
 }
 
+/** A team's templates as cards, each of which starts a video. */
+export function TeamTemplates({ view, entries, templates }: { view: TeamView; entries: TeamEntry[]; templates: TemplateInfo[] | null }) {
+  return (
+    <Items view={view} entries={entries} templates={templates ?? []} label="Templates" className={CARD_GRID}>
+      {(entry, props) => <TemplateTile key={entry.item.id} view={view} entry={entry} props={props} />}
+    </Items>
+  );
+}
+
 function TemplatesTab({ view, entries, templates }: { view: TeamView; entries: TeamEntry[]; templates: TemplateInfo[] | null }) {
   const own = useTemplates((s) => s.list);
   useEffect(() => void loadTemplates(), []);
@@ -379,9 +408,7 @@ function TemplatesTab({ view, entries, templates }: { view: TeamView; entries: T
   return (
     <div className="flex flex-col gap-7">
       {entries.length > 0 ? (
-        <Items view={view} entries={entries} templates={templates ?? []} label="Templates" className={CARD_GRID}>
-          {(entry, props) => <TemplateTile key={entry.item.id} view={view} entry={entry} props={props} />}
-        </Items>
+        <TeamTemplates view={view} entries={entries} templates={templates} />
       ) : (
         <Nothing title="No templates yet" action={mine.length > 0 ? { label: "Share one of yours", run: () => shareTemplates(view.team.id, [mine[0].id]), menu: mine.map((t) => ({ label: t.name, run: () => shareTemplates(view.team.id, [t.id]) })) } : undefined}>
           {mine.length > 0 ? "Everyone starts a video from one with their own shots." : "Save a finished video as a template first, then share it here."}
@@ -437,13 +464,13 @@ function MusicTab({ view, entries }: { view: TeamView; entries: TeamEntry[] }) {
       </Nothing>
     );
   return (
-    <div className="flex max-w-[860px] flex-col gap-6">
+    <div className="flex flex-col gap-6">
       {[["Music", music] as const, ["Sounds", effects] as const].map(
         ([title, list]) =>
           list.length > 0 && (
             <section key={title} aria-label={title}>
               <SectionTitle title={title} count={list.length} />
-              <Items view={view} entries={list} label={title} className="-mx-1.5 flex flex-col">
+              <Items view={view} entries={list} label={title} className="-mx-1.5 grid gap-x-8 @min-[960px]:grid-cols-2">
                 {(entry, props) => <SoundRow key={entry.item.id} view={view} entry={entry} props={props} />}
               </Items>
             </section>

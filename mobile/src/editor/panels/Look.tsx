@@ -394,7 +394,7 @@ function Luts({ project, items }: Props) {
         hold: from ? undefined : team ? { label: 'Delete or share', run: () => ownLut(lut) } : { label: 'Delete', run: () => removeLut(lut) },
       };
     }),
-    ...(folded ? [{ id: 'own', label: 'Your LUTs', name: `Show your ${mine.length} LUTs`, on: false, adds: true, count: mine.length, onPress: () => setOwnShown(true) }] : []),
+    ...(folded ? [{ id: 'own', label: 'Your filters', name: `Show your ${mine.length} filters`, on: false, adds: true, count: mine.length, onPress: () => setOwnShown(true) }] : []),
     {
       id: 'import',
       label: 'Import',

@@ -67,7 +67,7 @@ export function TeamLuts({ team, clipId, assetId, log, lut, before, noClip, grid
   const previews = useColorPreviews(assetId, looks);
   const current = lutOf(lut ?? undefined);
   return (
-    <section aria-label={`${team.team.name}'s LUTs`} data-team-section className="flex flex-col gap-2">
+    <section aria-label={`${team.team.name}'s filters`} data-team-section className="flex flex-col gap-2">
       <TeamHead team={team} entries={entries} kind="lut">
         <Button variant="ghost" className="h-6 gap-1 px-1 text-[12px] text-accent! hover:text-accent!" onClick={() => void pickForTeam(team.team.id, "lut")}>
           <Plus size={13} /> Import

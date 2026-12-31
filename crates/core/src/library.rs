@@ -163,6 +163,8 @@ struct PosterRequest {
     project: Project,
     /// The cover to draw, when it can be drawn; otherwise the frame.
     cover: Option<ThumbnailFormat>,
+    /// The moment of the frame, `poster_time` without one.
+    at_us: Option<i64>,
     reply: Sender<Option<Poster>>,
 }
 
@@ -918,7 +920,7 @@ impl Library {
             return Ok(Some(PosterPicture { png: draft.png.clone(), provisional: true }));
         }
         let cover = shown.map(|c| c.format);
-        let Some(poster) = self.render_poster(project, cover) else {
+        let Some(poster) = self.render_poster(project, cover, None) else {
             self.failed_posters.lock().unwrap().insert(cache_key);
             return Ok(None);
         };
@@ -944,7 +946,17 @@ impl Library {
     /// The frame a card of `project` shows, as a PNG, without keeping it; `None` when it cannot be drawn.
     pub fn picture_of(&self, project: Project) -> Option<Vec<u8>> {
         network::check(&project).ok()?;
-        self.render_poster(project, None).map(|poster| poster.png)
+        self.render_poster(project, None, None).map(|poster| poster.png)
+    }
+
+    /// `picture_of` at the moment `at_us` instead of the one a poster shows.
+    pub(crate) fn picture_at(&self, project: Project, at_us: i64) -> Option<Vec<u8>> {
+        network::check(&project).ok()?;
+        self.render_poster(project, None, Some(at_us)).map(|poster| poster.png)
+    }
+
+    pub(crate) fn cache(&self) -> &Path {
+        &self.shell.cache
     }
 
     /// `picture_of` as a data URL.
@@ -953,9 +965,9 @@ impl Library {
     }
 
     /// One renderer draws posters one after another; it is freed after a while without requests.
-    fn render_poster(&self, project: Project, cover: Option<ThumbnailFormat>) -> Option<Poster> {
+    fn render_poster(&self, project: Project, cover: Option<ThumbnailFormat>, at_us: Option<i64>) -> Option<Poster> {
         let (reply, answer) = mpsc::channel();
-        let mut request = Some(PosterRequest { project, cover, reply });
+        let mut request = Some(PosterRequest { project, cover, at_us, reply });
         let mut posters = self.posters.lock().unwrap();
         for _ in 0..2 {
             let sender =
@@ -1009,7 +1021,7 @@ fn spawn_poster_worker(cache: PathBuf, forget_names: fn(&Project)) -> Sender<Pos
                     .ok()
             });
             let poster = drawn.or_else(|| {
-                guarded(&mut renderer, &cache, |r| draw_frame(r, project))
+                guarded(&mut renderer, &cache, |r| draw_frame(r, project, request.at_us))
                     .map(|png| Poster { png, waits_for: None })
                     .inspect_err(|error| log::warn!("No poster for “{}”: {error:#}", project.name))
                     .ok()
@@ -1098,9 +1110,10 @@ pub fn poster_time(project: &Project) -> i64 {
     (project.duration_us() / 10).min(1_500_000)
 }
 
-fn draw_frame(renderer: &mut Renderer, project: &Project) -> Result<Vec<u8>> {
+fn draw_frame(renderer: &mut Renderer, project: &Project, at_us: Option<i64>) -> Result<Vec<u8>> {
     let (width, height) = poster_size(project.canvas.width, project.canvas.height);
-    let rgba = renderer.render(project, poster_time(project), width, height, Wait::Exact, false)?;
+    let at = at_us.unwrap_or_else(|| poster_time(project));
+    let rgba = renderer.render(project, at, width, height, Wait::Exact, false)?;
     nuzky_engine::enhance::png(&rgba, width, height)
 }
 

@@ -32,10 +32,10 @@ export function TeamStylePage({ view, entries }: { view: TeamView; entries: Team
         ))}
       </div>
     );
-  if (reading && style.text) return <AsText team={team.name} text={style.text} onBack={() => setReading(false)} />;
+  if (reading && style.text) return <AsText team={team.name} style={style} onBack={() => setReading(false)} />;
   const captions = entries.filter(({ item }) => item.kind === "caption-style");
   return (
-    <div className="flex max-w-[1000px] flex-col gap-7">
+    <div className="flex flex-col gap-7">
       {style.proposals.length > 0 && (
         <section aria-label="Waiting for you" className="flex flex-col gap-2">
           {style.proposals.map((waiting, i) => (
@@ -99,7 +99,7 @@ function Proposal({ view: { team, sync }, waiting: { proposal, outdated }, first
           </div>
         ))}
         <p className={`text-[12px] ${outdated ? "text-warn-fg" : "text-muted"}`}>
-          {outdated ? "The style changed since, so this no longer fits. Ask the AI again if you still want it." : `${proposal.project ? `From “${proposal.project}”. ` : ""}Once added, it holds for everyone in ${ended(team.name)}`}
+          {outdated ? "The style changed since, so this no longer fits. Ask the AI again if you still want it." : `${proposal.project ? `From “${proposal.project}”. ` : ""}Once accepted, it holds for everyone in ${ended(team.name)}`}
         </p>
       </div>
       <Button pill disabled={busy || !!blocked} disabledReason={blocked ?? "Just a moment"} onClick={() => void act("refuse")} className="shrink-0">
@@ -107,7 +107,7 @@ function Proposal({ view: { team, sync }, waiting: { proposal, outdated }, first
       </Button>
       {!outdated && (
         <Button pill variant={first ? "primary" : "secondary"} disabled={busy || !!blocked} disabledReason={blocked ?? "Just a moment"} onClick={() => void act("confirm")} className="shrink-0">
-          {proposal.changes.every((change) => !change.after) ? "Remove for the team" : proposal.changes.some((change) => change.before) ? "Change for the team" : "Add for the team"}
+          Accept for the team
         </Button>
       )}
     </div>
@@ -350,8 +350,13 @@ function RuleForm({ rule, onDone }: { rule: TeamRule; onDone: (next: { heading: 
   );
 }
 
-/** The rules and values as one text, as the AI reads them. People change them one at a time, so two never overwrite each other. */
-function AsText({ team, text, onBack }: { team: string; text: string; onBack: () => void }) {
+/** The rules and values as one text, in the words they have on this page. People change them one at a time, so two never overwrite each other. */
+function AsText({ team, style, onBack }: { team: string; style: TeamStyle; onBack: () => void }) {
+  const said = style.rules.map((rule) => ruleWords(rule.heading, rule.text));
+  const abouts = [...new Set(said.map(({ about }) => about))];
+  const parts = abouts.map((about) => [about, ...said.filter((rule) => rule.about === about).map((rule) => rule.text)].filter(Boolean).join("\n"));
+  const values = style.values.map((value) => `${valueName(value.name)}: ${valueText(value.name, value.value)}`);
+  const text = [...parts, ...(values.length > 0 ? [["Set for every video", ...values].join("\n")] : [])].join("\n\n");
   const back = useRef<HTMLButtonElement>(null);
   useEffect(() => back.current?.focus(), []);
   return (
@@ -362,15 +367,15 @@ function AsText({ team, text, onBack }: { team: string; text: string; onBack: ()
         e.stopPropagation();
         onBack();
       }}
-      className="flex max-w-[1000px] flex-col gap-3"
+      className="flex flex-col gap-3"
     >
       <div className="flex items-center gap-3">
         <button ref={back} type="button" onClick={onBack} className="-ml-1.5 flex h-7 items-center gap-1 rounded-md px-1.5 text-[13px] font-medium text-accent hover:underline">
           <ChevronLeft size={14} /> Rules
         </button>
-        <p className="text-[12px] text-muted">{`What the AI reads in every video of ${ended(team)} Change it rule by rule.`}</p>
+        <p className="text-[12px] text-muted">{`What the AI follows in every video of ${ended(team)} Change it rule by rule.`}</p>
       </div>
-      <pre tabIndex={0} className="rounded-xl bg-black/25 p-4 font-mono text-[12.5px] leading-[1.55] whitespace-pre-wrap text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.08)] outline-none select-text [overflow-wrap:anywhere] focus-visible:shadow-[inset_0_0_0_1px_var(--color-accent)]">{text}</pre>
+      <pre tabIndex={0} className="rounded-xl bg-black/25 p-4 font-sans text-[13px] leading-[1.6] whitespace-pre-wrap text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.08)] outline-none select-text [overflow-wrap:anywhere] focus-visible:shadow-[inset_0_0_0_1px_var(--color-accent)]">{text}</pre>
     </section>
   );
 }
@@ -398,8 +403,8 @@ function Values({ view: { team }, style, captions, blocked }: { view: TeamView; 
     if (await restyle(team.id, { type: "delete", id: value.id })) toast({ kind: "info", text: `Removed ${valueName(value.name)}.`, action: { label: "Undo", run: () => void restyle(team.id, { type: "restore", id: value.id }) } });
   };
   return (
-    <section aria-label="Applied by itself">
-      <SectionTitle title="Applied by itself" count={style.values.length || undefined}>
+    <section aria-label="Set for every video">
+      <SectionTitle title="Set for every video" count={style.values.length || undefined}>
         {!blocked && offered.length > 0 && (
           <TextAction
             onClick={() => {

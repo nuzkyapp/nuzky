@@ -501,11 +501,7 @@ pub fn picture(expected: &str, team: &str, item: &str, library: &Library, cache:
     match item.kind {
         Kind::Image => image_picture(cache, hash, &path).map(Some),
         Kind::Lut => lut_picture(cache, hash, &path).map(Some),
-        Kind::Template => {
-            let id = template_id(&item.id);
-            let drawn = crate::templates::poster(library, &id)?;
-            Ok(drawn.map(|_| templates::poster_path(&id)))
-        }
+        Kind::Template => crate::templates::picture_file(library, &template_id(&item.id)),
         _ => Ok(None),
     }
 }

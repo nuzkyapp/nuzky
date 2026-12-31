@@ -6,13 +6,13 @@ const count = (label: string, unit: string, max: number): Form => ({ label, unit
 
 /** The rows of Settings Nuzky's tools apply by themselves, in the order a person meets them. */
 export const VALUES: Record<string, Form> = {
-  "edit_transcript shorten_pauses_us": seconds("Cut pauses down to", 10),
-  "edit_transcript keep_before_word_us": seconds("Keep before a word", 1),
-  "edit_transcript keep_after_word_us": seconds("Keep after a word", 1),
+  "edit_transcript shorten_pauses_us": seconds("Longest pause", 10),
+  "edit_transcript keep_before_word_us": seconds("Pause left before a word", 1),
+  "edit_transcript keep_after_word_us": seconds("Pause left after a word", 1),
   "build_captions max_words": count("Words in a caption, at most", "words", 40),
   "build_captions max_chars": count("Characters in a caption, at most", "characters", 200),
   // Kept as the offset of their middle from the frame's middle.
-  "build_captions y": { label: "Captions from the top", unit: "%", min: 5, max: 95, step: 1, read: (raw) => Math.round((Number(raw) + 0.5) * 100), write: (value) => (value / 100 - 0.5).toFixed(2) },
+  "build_captions y": { label: "Caption position from the top", unit: "%", min: 5, max: 95, step: 1, read: (raw) => Math.round((Number(raw) + 0.5) * 100), write: (value) => (value / 100 - 0.5).toFixed(2) },
 };
 
 export const CAPTION_STYLE = "build_captions style";
