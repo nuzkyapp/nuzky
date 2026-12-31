@@ -14,6 +14,8 @@ const EDGE = {
 } as const;
 
 const WIDTH = 336;
+/** Over the preview, so a sentence stays on one line and the video keeps its size. */
+const WIDE = 560;
 
 /** Keeps the toasts above `bar`, the controls at the foot of the library, while it is `shown`, so they never cover them. */
 export function useToastsAbove(bar: RefObject<HTMLElement | null>, shown = true) {
@@ -37,7 +39,7 @@ export function useToastsAbove(bar: RefObject<HTMLElement | null>, shown = true)
 type Rest = { count: number; open: boolean; toggle: () => void };
 
 /** One toast. Its time runs only while the stack is neither hovered nor focused. */
-function ToastItem({ toast: t, narrow, small, paused, hidden, rest, dismiss }: { toast: Toast; narrow: boolean; small: boolean; paused: boolean; hidden: boolean; rest: Rest | null; dismiss: (id: number) => void }) {
+function ToastItem({ toast: t, narrow, small, open, paused, hidden, rest, dismiss }: { toast: Toast; narrow: boolean; small: boolean; open: boolean; paused: boolean; hidden: boolean; rest: Rest | null; dismiss: (id: number) => void }) {
   const onDismiss = useCallback(() => dismiss(t.id), [dismiss, t.id]);
   const left = useRef(lifetime(t));
   useEffect(() => {
@@ -97,7 +99,7 @@ function ToastItem({ toast: t, narrow, small, paused, hidden, rest, dismiss }: {
       ) : (
         <Info size={18} className="shrink-0 text-muted" />
       )}
-      <span className="min-w-0 flex-1 break-words [@media(max-height:820px)]:line-clamp-4" title={small && t.text.length > 120 ? t.text : undefined}>{t.text}</span>
+      <span className={`min-w-0 flex-1 break-words ${small && !open ? "line-clamp-6" : ""}`} title={small && t.text.length > 60 ? t.text : undefined}>{t.text}</span>
       {action && !stacked && choice(action)}
       {/* After the text, so Tab reaches the actions before Dismiss, which `order` keeps on the first line. */}
       {action && stacked && (
@@ -162,7 +164,7 @@ export function Toasts({
   /** The library's width inside its margins. */
   room?: number;
 }) {
-  const width = Math.min(WIDTH, room);
+  const width = Math.min(top === undefined ? WIDTH : WIDE, room);
   const toasts = useEditor((s) => s.toasts);
   const lift = useEditor((s) => (s.view === "home" || top !== undefined ? 0 : s.toastLift));
   const dismiss = useEditor((s) => s.dismissToast);
@@ -187,9 +189,11 @@ export function Toasts({
   // instead of jumping there; a moved or resized stack moves them at once.
   const ids = toasts.map((t) => t.id).join();
   const stays = toasts.some((t) => lifetime(t) === null);
+  // Opened over the preview, the older ones cover it for a moment rather than make the video small.
+  const newestOnly = small && (collapsed || top !== undefined);
   const isAtEnd = (host: HTMLElement) => host.scrollTop + host.clientHeight >= host.scrollHeight - 1;
   /** Shows as many whole toasts as fit half of the place, and a new one, unless the person is at the stack. */
-  const fit = (small: boolean, stays: boolean) => {
+  const fit = (small: boolean, stays: boolean, newestOnly: boolean) => {
     const host = stack.current!;
     const items = [...host.querySelectorAll<HTMLElement>("[data-toast]:not([hidden])")];
     const scrolledTo = host.scrollTop;
@@ -209,10 +213,10 @@ export function Toasts({
     const root = document.documentElement;
     if (items.length === 0) delete root.dataset.toasts;
     else root.dataset.toasts = stays ? "stay" : "";
-    root.style.setProperty("--toasts", `${small ? (items.at(-1)?.offsetHeight ?? 0) : host.offsetHeight}px`);
+    root.style.setProperty("--toasts", `${newestOnly ? (items.at(-1)?.offsetHeight ?? 0) : host.offsetHeight}px`);
     // The room they took may have pushed the control the person is on out of view.
     const at = document.activeElement;
-    if (small && at?.closest(".toast-room")) at.scrollIntoView({ block: "nearest" });
+    if (small && items.length > 0 && at?.closest(".toast-room")) at.scrollIntoView({ block: "nearest" });
   };
   /** Where each toast sits in the window, leaving out the motion it may be in. */
   const place = (slide: boolean) => {
@@ -236,13 +240,13 @@ export function Toasts({
     tops.current = placed;
   };
   useLayoutEffect(() => {
-    fit(small, stays);
+    fit(small, stays, newestOnly);
     place(true);
-  }, [ids, small, stays]);
+  }, [ids, small, stays, newestOnly]);
   useLayoutEffect(() => {
-    fit(small, stays);
+    fit(small, stays, newestOnly);
     place(false);
-  }, [bottom, top, left, lift, width, height, collapsed, small, stays]);
+  }, [bottom, top, left, lift, width, height, collapsed, small, stays, newestOnly]);
   const toggle = () => {
     atEnd.current = true;
     setOpened(!opened);
@@ -303,7 +307,7 @@ export function Toasts({
       {toasts.map((t, i) => {
         const last = i === toasts.length - 1;
         const rest = small && last && i > 0 ? { count: i, open: opened, toggle } : null;
-        return <ToastItem key={t.id} toast={t} narrow={width < WIDTH} small={small} paused={hovered || focused} hidden={collapsed && !last} rest={rest} dismiss={dismiss} />;
+        return <ToastItem key={t.id} toast={t} narrow={width < WIDTH} small={small} open={opened} paused={hovered || focused || (collapsed && !last)} hidden={collapsed && !last} rest={rest} dismiss={dismiss} />;
       })}
     </div>
   );

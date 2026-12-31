@@ -163,8 +163,8 @@ export function CaptionsTab() {
     <span className="flex">
       {/* Prominent until there are captions to replace; replacing them is then a secondary action. */}
       <Button variant={remake ? "secondary" : "primary"} className="min-w-0 flex-1" data-generate-captions disabled={!!blocker} disabledReason={blocker ?? undefined} onClick={start}>
-        <Captions size={15} /> {remake ? "Regenerate captions" : "Generate captions"}
-        {ids.length > 0 && ` for ${clips(ids.length)}`}
+        <Captions size={15} className="shrink-0" /> {remake ? "Regenerate captions" : "Generate captions"}
+        {ids.length > 0 && !short && ` for ${clips(ids.length)}`}
       </Button>
     </span>
   );
@@ -238,7 +238,7 @@ export function CaptionsTab() {
       <div ref={footer} className="flex shrink-0 flex-col gap-2 border-t border-white/[.1] bg-panel p-3.5 [@media(max-height:720px)]:py-2.5">
         {making && selected && (
           <div className="flex flex-col gap-1.5">
-            <span className="text-[12px] text-muted">Make captions for</span>
+            {!short && <span className="text-[12px] text-muted">Make captions for</span>}
             <Segmented
               label="Make captions for"
               value={ids.length > 0 ? "selected" : "whole"}

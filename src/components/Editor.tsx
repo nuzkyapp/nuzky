@@ -53,8 +53,7 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
     paddingRight: dock.open && (dock.mode === "right" || dock.mode === "inspector") ? GAP : MARGIN,
   };
   // In a low window the rail runs down beside the timeline, so its items stay as large and as far apart as in a high one.
-  // The cover editor, reels and the voiceover take the rail's place, and the timeline is whole again.
-  const railWhole = useWindowSize().h <= RAIL_WHOLE_H && !intro && !dock.libraryInline;
+  const railWhole = useWindowSize().h <= RAIL_WHOLE_H && !intro;
   const railRoom = useGlide(railWhole ? RAIL + GAP : 0, intro !== null);
   const timelineH = Math.round(useGlide(panes.timeline, intro !== null));
   const besideRail = { ...sides, paddingLeft: sides.paddingLeft + railRoom };
@@ -93,7 +92,7 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
                 className="relative -mx-0.5"
               />
             )}
-            <div data-settles className={`flex min-w-0 flex-1 ${intro || dock.placed || library ? "" : "toasts-over-preview"}`}>
+            <div data-settles className={`flex min-w-0 flex-1 ${intro || !dock.libraryInline && (dock.placed || library) ? "" : "toasts-over-preview"}`}>
               <Preview />
             </div>
             {!intro && !reels && !(dock.open && dock.mode === "inspector") && (

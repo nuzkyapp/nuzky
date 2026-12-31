@@ -1028,6 +1028,9 @@ def toast_layout(r):
                    st.toast({kind: 'error', text: 'The update failed.', action: {label: 'Try again', run: () => {}},
                              secondary: {label: 'Download from GitHub…', run: () => {}}});""")
         time.sleep(0.5)
+        # A small window keeps the older one behind the newest one's count.
+        r.s.run("document.querySelector('[data-toast] button[aria-expanded=false]')?.click()")
+        time.sleep(0.3)
         place = r.s.run("""const t = document.querySelector('[data-toast]'), text = t.querySelector('span').getBoundingClientRect();
                            const b = [...t.querySelectorAll('button')].find((b) => b.textContent === 'Details').getBoundingClientRect();
                            return {under: b.top >= text.bottom, buttons: [...t.querySelectorAll('button')].map((b) => b.getAttribute('aria-label') ?? b.textContent)}""")

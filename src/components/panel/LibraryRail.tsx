@@ -24,10 +24,10 @@ const IDS = LIBRARY_TABS.map((t) => t.id);
 const LABELS_MIN = 400;
 
 /**
- * The library's tabs as a rail, icon over label. `below`: how far it runs on under the library, beside the timeline. `value` is the tab shown, or null while the library is folded and closed.
+ * The library's tabs as a rail, icon over label. `below`: how far it runs on under the library, beside the timeline. `off`: why no tab opens now, as in the cover editor. `value` is the tab shown, or null while the library is folded and closed.
  * Beside the library, selection follows focus; folded, ↑/↓ only move focus and Enter or a click opens or closes it.
  */
-export function LibraryRail({ ref, value, folded, below, onChoose }: { ref: Ref<HTMLDivElement>; value: PanelTab | null; folded: boolean; below: number; onChoose: (id: PanelTab, keyboard: boolean) => void }) {
+export function LibraryRail({ ref, value, folded, below, off, onChoose }: { ref: Ref<HTMLDivElement>; value: PanelTab | null; folded: boolean; below: number; off?: string; onChoose: (id: PanelTab, keyboard: boolean) => void }) {
   const list = useRef<HTMLDivElement>(null);
   const [bare, setBare] = useState(false);
   useLayoutEffect(() => {
@@ -46,7 +46,7 @@ export function LibraryRail({ ref, value, folded, below, onChoose }: { ref: Ref<
         aria-label="Library"
         aria-orientation="vertical"
         data-folded={folded || undefined}
-        onKeyDown={tabListKeys(IDS, value, (id) => onChoose(id, true), { vertical: true, follow: !folded })}
+        onKeyDown={tabListKeys(IDS, value, (id) => onChoose(id, true), { vertical: true, follow: !folded && !off })}
         className="relative flex h-full flex-col items-center gap-0.5 no-scrollbar overflow-x-hidden overflow-y-auto px-[2px] py-2 [@container(max-height:380px)]:py-1"
       >
         <SegThumb value={value} className="rounded-[10px] bg-white/[.12]" />
@@ -63,15 +63,16 @@ export function LibraryRail({ ref, value, folded, below, onChoose }: { ref: Ref<
                 data-seg={t.id}
                 aria-selected={on}
                 aria-label={bare ? t.label : undefined}
-                title={bare ? t.label : undefined}
+                aria-disabled={!!off || undefined}
+                title={off ?? (bare ? t.label : undefined)}
                 aria-controls={on ? tabIds("library", t.id).panel : undefined}
                 tabIndex={(value ?? IDS[0]) === t.id ? 0 : -1}
-                onClick={(e) => onChoose(t.id, e.detail === 0)}
+                onClick={off ? undefined : (e) => onChoose(t.id, e.detail === 0)}
                 className={`group relative flex min-h-7 w-full flex-[0_1_47px] flex-col items-center justify-center gap-[5px] rounded-[10px] [@container(max-height:470px)]:gap-0.5 text-[11px] leading-[13px] font-medium tracking-[-0.045em] whitespace-nowrap transition-colors duration-[120ms] ease-out ${
-                  on ? "text-fg" : "text-muted hover:text-fg"
+                  off ? "cursor-not-allowed text-muted opacity-40" : on ? "text-fg" : "text-muted hover:text-fg"
                 }`}
               >
-                <t.icon size={18} className={`shrink-0 transition-colors duration-[120ms] ease-out ${on ? "text-white" : "text-fg/80 group-hover:text-fg"}`} />
+                <t.icon size={18} className={`shrink-0 transition-colors duration-[120ms] ease-out ${on ? "text-white" : off ? "text-fg/80" : "text-fg/80 group-hover:text-fg"}`} />
                 {!bare && <span>{t.label}</span>}
               </button>
             </Fragment>

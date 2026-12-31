@@ -1,6 +1,6 @@
 import time
 
-from e2e.harness import FIXTURES, flow, wait
+from e2e.harness import FIXTURES, flow, link_models, wait
 from e2e.screens import EDITOR, close_all, resize, set_ai
 
 ST = 'window.__nuzky.store.getState()'
@@ -103,7 +103,7 @@ FULL = 'The export failed: the disk is full. Free up some space and export again
 
 
 @flow('small-window', 'In the smallest window, 1024 x 640, no control of the editor, the home screen, Settings or Export is covered, cut off or out '
-      'of reach, with several tracks, the AI docked and errors on screen')
+      'of reach, with several tracks, a transcript, the AI docked and errors on screen', before=link_models, reuse_transcripts=True)
 def small_window(r):
     wait(lambda: r.s.run(EDITOR), 20)
     resize(r, 1024, 640)
@@ -159,11 +159,38 @@ def small_window(r):
         time.sleep(0.4)
         audit(r, f"the inspector of the clip on {track['id']}")
     r.s.run(f'{ST}.select([]); document.activeElement?.blur()')
-    r.s.run("document.querySelector('[data-voiceover-button]').click()")
+    left = "return Math.round(document.querySelector('section[aria-label=Timeline]').getBoundingClientRect().left)"
+    before = r.s.run(left)
+    for name, enter, leave in (
+            ('Voiceover', "document.querySelector('[data-voiceover-button]').click()", "document.querySelector('[data-voiceover-button]').click()"),
+            ('the cover editor', "window.__nuzky.cover.setState({open: 'cover_9x16'})", 'window.__nuzky.cover.setState({open: null})')):
+        r.s.run(enter)
+        time.sleep(0.6)
+        toast(r, READ)
+        audit(r, f'{name} with an error')
+        r.check(f'{name} leaves the timeline where it was', r.s.run(left) == before, [before, r.s.run(left)])
+        clear_toasts(r)
+        r.s.run(leave)
+    r.s.run('window.__nuzky.reels.setState({open: true})')
     time.sleep(0.6)
+    r.shot('reels')
+    audit(r, 'choosing reels')
+    r.s.run('window.__nuzky.reels.setState({open: false})')
+
+    tab(r, 'transcript')
+    r.s.run("document.querySelector('[data-transcribe]').click()")
+    words = "return document.querySelectorAll('[role=listbox][aria-label=Transcript] [data-t]').length"
+    r.check('the transcript shows the words', wait(lambda: (r.s.run(words, retries=3) or 0) > 12, 300, 1))
+    clear_toasts(r)
+    r.s.run("document.querySelector('[role=listbox][aria-label=Transcript]').focus()")
+    r.key('ArrowRight')
+    time.sleep(0.4)
     toast(r, READ)
-    audit(r, 'Voiceover with an error')
-    r.s.run("document.querySelector('[data-voiceover-button]').click()")
+    r.shot('transcript-error')
+    audit(r, 'a transcript with a word selected and an error')
+    bar = r.s.run("""const b = [...document.querySelectorAll('[data-below-toasts] button')].find((b) => b.textContent.trim() === 'Delete')?.getBoundingClientRect();
+        const pane = document.querySelector('[data-library-pane]').getBoundingClientRect(); return b && [b.top, b.bottom, pane.bottom]""")
+    r.check('Delete stays whole under the error', bar and bar[1] <= bar[2], bar)
     clear_toasts(r)
 
     set_ai(r, True)

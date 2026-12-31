@@ -313,6 +313,7 @@ function TakeChoice({
  * K makes the selected words key words in the captions that show them, or plain again.
  */
 export function TranscriptText({
+  above,
   tokens,
   blocker,
   onDelete,
@@ -322,6 +323,8 @@ export function TranscriptText({
   takes,
   onChoose,
 }: {
+  /** The actions over the words; in a small window they scroll away with them, so the words get the panel's height. */
+  above: ReactNode;
   tokens: Token[];
   blocker: string | null;
   onDelete: (lo: number, hi: number) => Promise<boolean>;
@@ -606,6 +609,8 @@ export function TranscriptText({
 
   return (
     <>
+      <div className="scroll-shown contents [@media(max-height:820px)]:flex [@media(max-height:820px)]:min-h-0 [@media(max-height:820px)]:flex-1 [@media(max-height:820px)]:flex-col [@media(max-height:820px)]:overflow-y-auto [@media(max-height:820px)]:*:shrink-0" data-transcript-scroller>
+      {above}
       <div
         ref={box}
         role="listbox"
@@ -624,7 +629,7 @@ export function TranscriptText({
           else if (i !== null) startEdit(i);
         }}
         onKeyDown={onKeyDown}
-        className="scroll-shown min-h-0 flex-1 overflow-y-auto px-3.5 pt-3 pb-6 focus-visible:-outline-offset-2!"
+        className="scroll-shown min-h-0 flex-1 overflow-y-auto px-3.5 pt-3 pb-6 focus-visible:-outline-offset-2! [@media(max-height:820px)]:flex-none [@media(max-height:820px)]:overflow-visible"
       >
         {paras.map(({ from, to, blocks }) => (
           <Paragraph
@@ -646,6 +651,7 @@ export function TranscriptText({
             keyed={keyed.slice(from, to).join(" ")}
           />
         ))}
+      </div>
       </div>
       {lo >= 0 && (
         <div ref={bar} className="shrink-0 border-t border-white/[.07] px-3.5 py-2" onKeyDown={onDeleteKey}>

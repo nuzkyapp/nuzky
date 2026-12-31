@@ -356,7 +356,7 @@ export function TranscriptTab() {
     const reading = busy && heard.length > 0;
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className={`flex flex-col gap-3.5 overflow-y-auto p-3.5 ${reading ? "shrink-0" : ""} ${reading || chaptersOpen ? "above-another" : ""}`}>
+        <div className={`flex flex-col gap-3.5 overflow-y-auto p-3.5 ${reading ? "shrink-0 [@media(max-height:820px)]:shrink" : ""} ${reading || chaptersOpen ? "above-another" : ""}`}>
           <p className="text-[12px] text-muted">Transcribe the timeline, then cut the video by deleting words.</p>
           <SpeechFields disabled={busy} />
           {running ? (
@@ -384,8 +384,8 @@ export function TranscriptTab() {
     );
   }
 
-  return (
-    <div className="flex min-h-0 flex-1 flex-col">
+  const above = (
+    <>
       <div className="flex shrink-0 flex-col gap-3 border-b border-white/[.07] p-3.5">
         {/* What the transcript is, on its own line; under it the actions that work from it, side by side. */}
         <div className="-my-1 flex items-center gap-2">
@@ -464,7 +464,12 @@ export function TranscriptTab() {
       <ZoomBar state={zooms} blocker={cutBlocker} />
       <BrollBar state={broll} blocker={null} />
       <ChaptersBar aboveText />
+    </>
+  );
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
       <TranscriptText
+        above={above}
         tokens={tokens}
         blocker={tightBlocker}
         onDelete={deleteRange}

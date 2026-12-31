@@ -5,7 +5,7 @@ import { Loader2 } from "lucide-react";
 import { useWindowSize } from "../../lib/dock";
 import type { Attachment } from "../../lib/agent";
 import { lookAround, openVideos, pickVideo, sendFromPhone, skipIntro, useIntro } from "../../lib/intro";
-import { MARGIN, usePanes } from "../../lib/layout";
+import { MARGIN, topBar, usePanes } from "../../lib/layout";
 import { dragPoint } from "../../lib/system";
 import { useWelcome } from "../../lib/welcome";
 import { useWindowButtons } from "../../lib/window";
@@ -99,10 +99,11 @@ export default function IntroStart() {
   }, []);
   const short = win.h <= 720;
   const toolbar = short ? 44 : 56;
-  const area = { left: panes.left, top: 60, width: win.w - panes.left - panes.right, height: win.h - 60 - 6 - panes.timeline - MARGIN };
+  const top = topBar(win.h);
+  const area = { left: panes.left, top, width: win.w - panes.left - panes.right, height: win.h - top - 6 - panes.timeline - MARGIN };
   return (
     <div ref={root} tabIndex={-1} data-exit data-intro-start role="dialog" aria-modal="true" aria-labelledby="intro-start" onKeyDown={trapTab} className="fixed inset-0 z-[65] bg-bg outline-none">
-      <header data-tauri-drag-region="deep" className={`flex h-[60px] items-center justify-end px-2 ${buttonsInBar ? "pl-[92px]" : ""}`}>
+      <header data-tauri-drag-region="deep" className={`flex items-center justify-end px-2 ${buttonsInBar ? "pl-[92px]" : ""}`} style={{ height: top }}>
         <SkipButton />
       </header>
       <div className={`absolute flex flex-col justify-center gap-7 rounded-2xl px-[52px] transition-colors duration-200 ease-out ${dragged ? "bg-accent/[.08]" : ""}`} style={area}>

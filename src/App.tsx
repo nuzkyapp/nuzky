@@ -792,7 +792,9 @@ export default function App() {
   const side = dock.open && (dock.mode === "left" || dock.mode === "right");
   const column = side ? dock.width + MARGIN : 0;
   const tabs = useEditor((s) => (s.snap?.timelines.length ?? 1) > 1);
-  const rows = useEditor((s) => (s.snap && !introRuns ? wholeTimelineHeight(s.snap.project, tabs, win.h <= SHORT_H) : undefined));
+  const reels = useReels((s) => s.open);
+  // The reels and the versions compared, in the timeline's place, need its usual height.
+  const rows = useEditor((s) => (s.snap && !introRuns && !reels && s.comparing === null ? wholeTimelineHeight(s.snap.project, tabs, win.h <= SHORT_H) : undefined));
   const libraryOpen = useEditor((s) => s.libraryOpen);
   const panes = paneLayout(usePanes(), win.w - column, win.h, !dock.placed, side, tabs, rows);
   useShortcuts();
@@ -810,9 +812,11 @@ export default function App() {
   const home = view === "home";
   const bar = topBar(win.h);
   const small = win.h <= RAIL_WHOLE_H;
-  // Where the toasts lie in the editor: over the library's pane, or with it folded over the timeline, and in a small window over the preview.
-  const overLibrary = dock.placed || (small && libraryOpen);
+  // Where the toasts lie in the editor: over the library's pane, or with it folded over the timeline. In a small window they lie over the
+  // preview's column instead of the timeline, and of the voiceover, the cover's frames or a reel's words, which need all their room.
+  const overLibrary = !(small && dock.libraryInline) && (dock.placed || (small && libraryOpen));
   const overPreview = small && !home && !introRuns && !overLibrary;
+  const previewLeft = MARGIN + RAIL + GAP + (dock.libraryInline ? panes.library + GAP : 0);
   const editorLeft = dock.open && dock.mode === "left" ? dock.width + MARGIN : 0;
   return (
     <>
@@ -846,9 +850,9 @@ export default function App() {
         small={small}
         top={overPreview ? bar + 4 : undefined}
         bottom={home || !overLibrary ? 18 : panes.timeline + 18}
-        left={home ? 268 : introRuns ? MARGIN + 12 : editorLeft + (overPreview ? MARGIN + RAIL + GAP + 4 : !overLibrary ? MARGIN + HEADER_COL + 12 : dock.libraryInline ? 18 : MARGIN + RAIL + GAP + 12)}
+        left={home ? 268 : introRuns ? MARGIN + 12 : editorLeft + (overPreview ? previewLeft + 4 : !overLibrary ? MARGIN + HEADER_COL + 12 : dock.libraryInline ? 18 : MARGIN + RAIL + GAP + 12)}
         height={home ? win.h - bar : overLibrary || overPreview ? win.h - bar - GAP - MARGIN - panes.timeline : panes.timeline}
-        room={home || !overLibrary ? undefined : panes.library + (dock.libraryInline ? RAIL + GAP : 0) - 24}
+        room={overPreview ? win.w - column - (dock.open && dock.mode !== "left" && dock.mode !== "float" ? GAP : MARGIN) - (reels ? 0 : panes.inspector + GAP) - editorLeft - previewLeft - 8 : home || !overLibrary ? undefined : panes.library + (dock.libraryInline ? RAIL + GAP : 0) - 24}
       />
       <DisabledHint />
       <Tooltip />
