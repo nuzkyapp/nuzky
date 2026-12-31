@@ -53,6 +53,13 @@ export default async function InvitePage() {
     <Sheet title={title}>
       <Note>{from}</Note>
       <AcceptInvite id={invite.id} team={invite.team} invitedEmail={invite.email} accountEmail={user.email} invited={invited} />
+      <Note>
+        By joining you agree to the{" "}
+        <a href="https://nuzky.app/terms" className="underline underline-offset-2">
+          terms for teams
+        </a>
+        .
+      </Note>
       <UseAnotherAccount />
     </Sheet>
   );
