@@ -154,6 +154,8 @@ pub struct DubVideo {
     /// false has voices of ElevenLabs speak instead of copies of the speakers' own.
     #[serde(default = "yes")]
     pub same_voice: bool,
+    /// The ids SONG_OR_SPEECH named in which somebody speaks.
+    pub also: Option<Vec<String>>,
     /// true once the user agreed to the price in PRICE_UNCONFIRMED.
     pub price_agreed: Option<bool>,
 }

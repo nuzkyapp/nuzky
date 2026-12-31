@@ -1029,8 +1029,8 @@ export type DubPlan = {
    */
   speaks: boolean,
   /**
-   * The user's own sound files that may be a song or a voice, as no transcript tells yet, by id and name. They stay as
-   * they are unless the request names them.
+   * The user's own sound files that may be a song or a voice, by id and name. They stay as they are unless the request
+   * names them.
    */
   unknown: Array<[string, string]>,
 };

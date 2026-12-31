@@ -2202,15 +2202,19 @@ impl Backend {
     /// Dubs the open timeline into another language and adds the timeline that plays the dub, as one edit of the run.
     fn dub_video(&self, args: DubVideo, state: &SessionState) -> Result<Value> {
         owns_run(state, &args.run_id)?;
-        let request = dub::Request { to: args.language, same_voice: args.same_voice, also: Vec::new() };
+        let request = dub::Request {
+            to: args.language,
+            same_voice: args.same_voice,
+            also: args.also.clone().unwrap_or_default(),
+        };
         dub::language_name(&request.to)?;
         let (cache, transcripts) = (self.host.cache_dir.clone(), self.host.transcripts.clone());
         let media = self.media_project(&state.project);
         let plan = dub::plan(&media, &transcripts)?;
-        let unknown: Vec<&str> = plan.unknown.iter().map(|(_, name)| name.as_str()).collect();
+        let unknown: Vec<String> = plan.unknown.iter().map(|(id, name)| format!("{name} ({id})")).collect();
         ensure!(
-            unknown.is_empty(),
-            "TRANSCRIPT_MISSING: Nobody knows whether somebody speaks in {}. Call transcribe first.",
+            unknown.is_empty() || args.also.is_some(),
+            "SONG_OR_SPEECH: Only the user knows whether these are songs, which stay, or somebody speaking: {}. Call again with also: the ids of those where somebody speaks, or [].",
             unknown.join(", ")
         );
         crate::sounds::ask_before(crate::sounds::MakerName::ElevenLabs, plan.price, args.price_agreed == Some(true))?;
@@ -2219,7 +2223,8 @@ impl Backend {
         let on = state.project.open_timeline().0.to_owned();
         self.start_job(state, "dub", move |cancel, progress| {
             let speech = dub::Speech::of(&media, &transcripts, &request)?;
-            let dubbed = dub::make(&speech, plan.from.as_deref(), &request, &cache, &cancel, &mut |part, _| {
+            let from = speech.language(&transcripts);
+            let dubbed = dub::make(&speech, from.as_deref(), &request, &cache, &cancel, &mut |part, _| {
                 progress.set("dubbing", (part > 0.0).then_some(part));
             })?;
             let host = host.upgrade().context("APP_CLOSED: project is closed")?;

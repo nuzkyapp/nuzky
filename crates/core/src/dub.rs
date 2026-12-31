@@ -30,9 +30,9 @@ pub fn add(
 ) -> anyhow::Result<Added> {
     let view = open.state(SWITCHED)?;
     let transcripts = open.read(SWITCHED, &mut |host| Ok(host.transcripts.clone()))?;
-    let from = dub::plan(&view.project, &transcripts)?.from;
-    crate::split::split_missing(&view.project, cache, cancel, &mut *report)?;
     let speech = dub::Speech::of(&view.project, &transcripts, request)?;
+    crate::split::split_missing(&view.project, cache, cancel, &mut *report)?;
+    let from = speech.language(&transcripts);
     let dubbed = dub::make(&speech, from.as_deref(), request, cache, cancel, &mut |p, phase| report(p, Some(phase)))?;
     let asset = dub::keep(&dubbed, request, &transcripts)?;
     let mut tries = 0;

@@ -291,7 +291,7 @@ def elevenlabs_dub(r):
     r.s.run(PRESS, 'dialog[open]', 'Connect')
     price = wait(lambda: text(r, '[data-dub-price]'), 10)
     r.check('the length and the price show before anything is sent', price and 'About 53¢' in price and not labs.sent, [price, len(labs.sent)])
-    r.check('a sound file nobody transcribed is not sent unasked', r.s.run("const c = document.querySelector('dialog[open] input[type=checkbox]'); return c.closest('label').textContent.includes('music.mp3') && !c.checked"))
+    r.check('an own sound file is not sent unasked', r.s.run("const c = document.querySelector('dialog[open] input[type=checkbox]'); return c.closest('label').textContent.includes('music.mp3') && !c.checked"))
     r.check('and that the music stays', 'so does the music' in text(r, 'dialog[open]'), text(r, 'dialog[open]'))
     r.shot('dub-dialog')
     labs.dubbed_at = time.time() + 600
@@ -315,7 +315,7 @@ def elevenlabs_dub(r):
     wait(lambda: len(r.s.run(PROJECT)['tracks'][0]['clips']) == 1, 10)
     labs.dubbed_at = 0
     r.check('a dub of speech that was cut meanwhile is not added, and it says how to get it',
-            wait(lambda: 'not dubbed: The speech was cut' in r.s.run("return document.body.innerText"), 30) and len(r.s.run(PROJECT)['timelines']) < 2, r.s.run("return document.body.innerText")[-600:])
+            wait(lambda: 'not dubbed: The speech changed' in r.s.run("return document.body.innerText"), 30) and len(r.s.run(PROJECT)['timelines']) < 2, r.s.run("return document.body.innerText")[-600:])
     r.shot('dub-outdated')
     r.s.run("window.__nuzky.store.setState({toasts: []})")
     for _ in range(2):

@@ -441,7 +441,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::DubVideo>(
             "dub_video",
-            "Dub the open timeline into another language on the user's ElevenLabs account, only when they ask. It adds a timeline named after the language, a copy where the dub plays in place of the speech with captions of its words; this one stays as it is and open. The speech goes to ElevenLabs, which charges about $2.20 a minute: PRICE_UNCONFIRMED names the price, so ask with suggest_options and only then pass price_agreed. Finish the cut first and cut nothing until it is done (DUB_OUTDATED). A job inside run_id that takes minutes; wait with job action wait. Result: timeline_id, name, revision. The same speech again picks up the dub that was paid for. ELEVENLABS_NOT_CONNECTED, KEY_NOT_ALLOWED: the user connects ElevenLabs in Settings, AI, or allows dubbing for the key.",
+            "Dub the open timeline into another language on the user's ElevenLabs account, only when they ask. It adds a copy of the timeline, named after the language, with the dub in place of the speech and captions of its words; this one stays open as it is. The speech goes to ElevenLabs, which charges about $2.20 a minute: PRICE_UNCONFIRMED names the price, so ask with suggest_options and only then pass price_agreed. Finish the cut first; cut nothing meanwhile. A job inside run_id that takes minutes; wait with job action wait. Result: timeline_id, name, revision. The same speech again picks up the dub that was paid for. ELEVENLABS_NOT_CONNECTED, KEY_NOT_ALLOWED: the user connects ElevenLabs in Settings, AI, or allows dubbing for the key.",
         )?,
         tool::<params::AddSpeech>(
             "add_speech",

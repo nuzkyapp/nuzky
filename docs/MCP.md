@@ -2679,12 +2679,13 @@ Dub the video into another language on the user's ElevenLabs account, as a timel
 
 - `language` (string; required): An ISO 639-1 code such as en or de; an unknown one answers with the list.
 - `run_id` (string; required)
+- `also` (array of strings; optional): The ids SONG_OR_SPEECH named in which somebody speaks.
 - `price_agreed` (boolean; optional): true once the user agreed to the price in PRICE_UNCONFIRMED.
 - `same_voice` (boolean; optional): false has voices of ElevenLabs speak instead of copies of the speakers' own.
 
 **Output:** A job. Its result names the timeline that plays the dub.
 
-**Errors:** `DUB_FAILED`, `DUB_OUTDATED`, `ELEVENLABS_KEY`, `ELEVENLABS_NOT_CONNECTED`, `INVALID_LANGUAGE`, `KEY_NOT_ALLOWED`, `NOTHING_TO_DUB`, `OUT_OF_CREDITS`, `PLAN_NEEDED`, `PRICE_UNCONFIRMED`, `SAME_LANGUAGE`, `TRANSCRIPT_MISSING`
+**Errors:** `DUB_FAILED`, `DUB_OUTDATED`, `ELEVENLABS_KEY`, `ELEVENLABS_NOT_CONNECTED`, `INVALID_LANGUAGE`, `KEY_NOT_ALLOWED`, `NOTHING_TO_DUB`, `OUT_OF_CREDITS`, `PLAN_NEEDED`, `PRICE_UNCONFIRMED`, `SAME_LANGUAGE`, `SONG_OR_SPEECH`
 
 **Example**
 
@@ -2704,7 +2705,7 @@ Dub the video into another language on the user's ElevenLabs account, as a timel
 <details>
 <summary>Full description, as agents read it</summary>
 
-Dub the open timeline into another language on the user's ElevenLabs account, only when they ask. It adds a timeline named after the language, a copy where the dub plays in place of the speech with captions of its words; this one stays as it is and open. The speech goes to ElevenLabs, which charges about $2.20 a minute: PRICE_UNCONFIRMED names the price, so ask with suggest_options and only then pass price_agreed. Finish the cut first and cut nothing until it is done (DUB_OUTDATED). A job inside run_id that takes minutes; wait with job action wait. Result: timeline_id, name, revision. The same speech again picks up the dub that was paid for. ELEVENLABS_NOT_CONNECTED, KEY_NOT_ALLOWED: the user connects ElevenLabs in Settings, AI, or allows dubbing for the key.
+Dub the open timeline into another language on the user's ElevenLabs account, only when they ask. It adds a copy of the timeline, named after the language, with the dub in place of the speech and captions of its words; this one stays open as it is. The speech goes to ElevenLabs, which charges about $2.20 a minute: PRICE_UNCONFIRMED names the price, so ask with suggest_options and only then pass price_agreed. Finish the cut first; cut nothing meanwhile. A job inside run_id that takes minutes; wait with job action wait. Result: timeline_id, name, revision. The same speech again picks up the dub that was paid for. ELEVENLABS_NOT_CONNECTED, KEY_NOT_ALLOWED: the user connects ElevenLabs in Settings, AI, or allows dubbing for the key.
 
 </details>
 
@@ -4047,7 +4048,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `CUTS_CHANGED` | The timeline changed between two pages. Start again without `cursor`. |
 | `CUT_LEVEL_UNWRITABLE` | The setting could not be saved. |
 | `DUB_FAILED` | ElevenLabs could not dub this recording. The message says why. |
-| `DUB_OUTDATED` | The speech was cut or changed while it was being dubbed, so the dub does not fit it. Undo that and dub again to get it without paying twice. |
+| `DUB_OUTDATED` | The speech changed while it was being dubbed, so the dub does not fit it. Undo that and dub again to get it without paying twice. |
 | `EDIT_REJECTED` | An edit does not fit the project, such as one of an unknown clip. Nothing of the batch was applied. |
 | `ELEVENLABS_KEY` | ElevenLabs does not accept the API key. The user has to copy it again or make a new one. |
 | `ELEVENLABS_NOT_CONNECTED` | There is no ElevenLabs API key. The user adds one in Settings, AI. |
@@ -4150,6 +4151,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `SCREEN_NOT_FOUND` | No green or blue screen fills enough of the clip. Give its colour. |
 | `SHOT_TOO_SHORT` | No shot is long enough for a piece between two beats. |
 | `SIMILAR_RULE` | The style has a rule about the same thing. The message names it; change that one. |
+| `SONG_OR_SPEECH` | A sound file of the user's own may be a song or somebody speaking. Ask them, then call again with `also`. |
 | `SOUND_FAILED` | ChatGPT did not make the sound, or its file did not arrive. The message says why. |
 | `SOUND_NOT_OFFERED` | The Codex or the ChatGPT account has no sound generation. It needs the newest Codex and a paid plan. |
 | `SOUND_REFUSED` | OpenAI refused the description, such as one that asks for singing or a named artist's style. |
