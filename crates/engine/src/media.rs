@@ -1272,6 +1272,29 @@ impl VideoDecoder {
         Some(self.micros(pts))
     }
 
+    /// The keyframe a seek to `t_us` lands on, decoded without the frames around it: None when the file does not seek
+    /// to keyframes or the keyframe does not decode on its own. Only another `keyframe` or a `seek` may follow.
+    pub fn keyframe(&mut self, t_us: i64) -> Result<Option<(i64, frame::Video)>> {
+        if self.is_image || self.pieces.is_some() || self.hardware.is_some() {
+            return Ok(None);
+        }
+        self.seek_from(t_us);
+        let index = self.stream_index;
+        let packet = self.input.packets().find(|(stream, _)| stream.index() == index).map(|(_, packet)| packet);
+        let Some(packet) = packet.filter(|packet| packet.is_key()) else { return Ok(None) };
+        if self.decoder.send_packet(&packet).is_err() || self.decoder.send_eof().is_err() {
+            return Ok(None);
+        }
+        (self.sent_eof, self.eof) = (true, true);
+        self.activity.step();
+        let mut f = frame::Video::empty();
+        if self.decoder.receive_frame(&mut f).is_err() {
+            return Ok(None);
+        }
+        let t = self.micros(f.timestamp().or(f.pts()).unwrap_or(0));
+        Ok((t <= t_us.max(0)).then_some((t, f)))
+    }
+
     fn micros(&self, pts: i64) -> i64 {
         let at = pts as f64 * f64::from(self.time_base) * 1e6;
         self.steady.as_ref().map_or(at, |steady| steady.exact(at)).round() as i64 - self.origin_us

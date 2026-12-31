@@ -161,9 +161,10 @@ export const ClipView = memo(function ClipView({
   const asset = assetOf(project, clip);
   const pictured = !missing && !!asset && (kind === 'video' || (kind === 'overlay' && !compact));
   const strip = useStrips((s) => (pictured ? s[asset.path] : undefined));
+  const unasked = pictured && strip === undefined;
   useEffect(() => {
-    if (pictured) loadStrip(asset);
-  }, [pictured, asset]);
+    if (unasked) loadStrip(asset);
+  }, [unasked, asset]);
 
   const name = clipName(project, kind, clip);
   const Icon = iconOf(project, clip, kind);
@@ -316,9 +317,15 @@ export const ClipView = memo(function ClipView({
   );
 });
 
-/** The picture of the file nearest `sourceUs`. */
-const pictureAt = ({ pictures, intervalUs }: Strip, sourceUs: number): string | undefined =>
-  pictures[Math.max(0, Math.min(pictures.length - 1, Math.round(sourceUs / intervalUs)))];
+/** The picture of the file nearest `sourceUs` of those drawn so far. */
+function pictureAt({ pictures, intervalUs }: Strip, sourceUs: number): string | undefined {
+  const at = Math.max(0, Math.min(pictures.length - 1, Math.round(sourceUs / intervalUs)));
+  for (let away = 0; away < pictures.length; away++) {
+    const picture = pictures[at - away] ?? pictures[at + away];
+    if (picture) return picture;
+  }
+  return undefined;
+}
 
 /** One frame per tile, as wide as the canvas's shape at the clip's height, of the moment the clip plays there. */
 export function Filmstrip({
@@ -350,6 +357,7 @@ export function Filmstrip({
   const tiles = [];
   for (let i = Math.floor((from + ahead) / pitch); i * pitch - ahead < Math.min(to, width); i++) {
     const uri = pictureAt(strip, ahead ? (((i + 0.5) * pitch) / zoom) * 1e6 : map.sourceAt((((i + 0.5) * pitch) / zoom) * 1e6));
+    if (!uri) continue;
     tiles.push(
       <Image
         key={i}

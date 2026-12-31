@@ -169,9 +169,10 @@ function Part({
 }) {
   const asset = assetOf(project, clip);
   const strip = useStrips((s) => (asset ? s[asset.path] : undefined));
+  const unasked = !!asset && strip === undefined;
   useEffect(() => {
-    if (asset) loadStrip(asset);
-  }, [asset]);
+    if (unasked) loadStrip(asset);
+  }, [unasked, asset]);
   const at = (us: number) => ((us - clip.startUs) / 1e6) * zoom;
   const [from, to] = [at(fromUs), at(toUs)];
   const pitch = Math.max(20, Math.round(film * Math.max(1.15, project.canvas.width / project.canvas.height)));
