@@ -111,12 +111,12 @@ function tightnessText(t: Tightness): string {
   return `Shortens pauses over ${formatDuration(t.pauseUs)}${sentence} and keeps ${ms(t.beforeWordUs)} before and ${ms(t.afterWordUs)} after a word next to a cut`;
 }
 
-/** One slider from Natural to Aggressive for how tight the cuts below are, kept for every project. */
+/** One slider from Natural to Aggressive for how tight the cuts below are, kept for every personal project or for one of a team. */
 function CutLevelSlider({ view }: { view: TranscriptView }) {
   const level = useSpeech((s) => s.cutLevel) ?? view.level;
   const source = useSpeech((s) => s.cutLevelSource);
   const name = CUT_LEVEL_NAMES[level - 1];
-  const why = source === "style" ? ". Set from your style" : "";
+  const why = source === "style" ? ". Set from your style" : source === "team" ? ". Set from the team's style" : "";
   return (
     <div
       className="flex items-center gap-2"

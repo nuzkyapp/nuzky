@@ -62,7 +62,7 @@ pub fn run(args: &[String], cache: &Path) -> Result<()> {
             println!("{}", serde_json::to_string_pretty(&json!({"score": score, "pieces": alignment.pieces}))?);
         }
         Some("learn") if !(files.is_empty() && timelines.is_empty()) && files.len() % 2 == 0 => {
-            let default = learning::style_path();
+            let default = learning::personal_path();
             let out = out.unwrap_or_else(|| default.clone());
             ensure!(
                 replace || out.symlink_metadata().is_err(),
@@ -103,7 +103,7 @@ pub fn run(args: &[String], cache: &Path) -> Result<()> {
             // later learning builds on them. It is kept first: a failure on the way leaves suggestions, never a
             // replaced style without what it was learned from.
             if same_file(&out, &default) {
-                let style_store = style::Store::default();
+                let style_store = style::Store::personal();
                 for evidence in lessons {
                     style_store.keep_evidence(evidence)?;
                 }
@@ -190,7 +190,7 @@ fn template(args: &[String], cache: &Path) -> Result<()> {
         }
     }
     if add {
-        let view = style::Store::default().add_template(&template, &leave_out, "", None)?;
+        let view = style::Store::personal().add_template(&template, &leave_out, "", None)?;
         eprintln!(
             "Added to your style as \"{}\"; Versions in Your style bring the style before back",
             view.versions[0].label

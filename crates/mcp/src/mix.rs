@@ -18,6 +18,8 @@ use serde_json::{Value, json};
 
 use crate::params::MixSound;
 use crate::sounds;
+use crate::team_style::Whose;
+use crate::team_things;
 
 /// Noise this far under the voice does not disturb.
 const QUIET_ROOM_LU: f64 = 28.0;
@@ -704,7 +706,8 @@ fn songs<'a>(project: &'a Project, speakers: &[&str]) -> Vec<(&'a Clip, &'a Asse
 fn asked_song(project: &Project, ask: &MixSound) -> Option<String> {
     let asked = ask.music.as_deref().map(str::trim).filter(|asked| !asked.is_empty())?;
     let id = sounds::of_mood(asked).unwrap_or_else(|| asked.to_owned());
-    Some(sounds::existing(&project.assets, &id).map_or(id, |asset| asset.id.clone()))
+    let known = team_things::existing_sound(&Whose::of(project), &project.assets, &id);
+    Some(known.map_or(id, |asset| asset.id.clone()))
 }
 
 /// Whether the music on the timeline stays where it is, with its cuts, its gaps, its fades and the part of the song it
@@ -816,7 +819,7 @@ fn song(
         ask.music.as_deref().unwrap_or_default(),
         sounds::moods().join(", ")
     );
-    let asset = sounds::asset(&id, cache, || going().is_err(), |_| {})?;
+    let asset = team_things::sound(&Whose::of(project), &id, cache, || going().is_err())?;
     Ok(Some(Song { asset, new: true, replaces, was: None }))
 }
 
@@ -1123,6 +1126,7 @@ fn place_effects(
     cache: &Path,
     going: Going,
 ) -> Result<(Vec<Placed>, Vec<Value>)> {
+    let whose = Whose::of(&trial.project);
     let moments = moments(&trial.project);
     let mut wanted: Vec<(Moment, String)> = Vec::new();
     for effect in &ask.effects {
@@ -1169,8 +1173,10 @@ fn place_effects(
             Some(family) => family.sounds.iter().map(|sound| format!("nuzky:{sound}")).collect(),
             None => vec![id.clone()],
         };
-        let same: Vec<&str> =
-            same.iter().filter_map(|id| Some(sounds::existing(&trial.project.assets, id)?.id.as_str())).collect();
+        let same: Vec<&str> = same
+            .iter()
+            .filter_map(|id| Some(team_things::existing_sound(&whose, &trial.project.assets, id)?.id.as_str()))
+            .collect();
         let there = sounding(&trial.project).find(|(track, clip, asset)| {
             track.kind == TrackKind::Audio
                 && same.contains(&asset.id.as_str())
@@ -1184,7 +1190,9 @@ fn place_effects(
             already.push(json!({"at_us": moment.at_us, "sound": asset.name, "already_there": true}));
             continue;
         }
-        let known = sounds::existing(&trial.project.assets, &id).or_else(|| sounds::existing(&assets, &id)).cloned();
+        let known = team_things::existing_sound(&whose, &trial.project.assets, &id)
+            .or_else(|| team_things::existing_sound(&whose, &assets, &id))
+            .cloned();
         let asset = match known {
             Some(asset) => asset,
             None => {
@@ -1193,7 +1201,7 @@ fn place_effects(
                     "SOUND_UNKNOWN: {id:?} is none of {}, nor an id from search_sounds",
                     families()
                 );
-                let asset = sounds::asset(&id, cache, || going().is_err(), |_| {})?;
+                let asset = team_things::sound(&whose, &id, cache, || going().is_err())?;
                 assets.push(asset.clone());
                 asset
             }

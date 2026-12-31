@@ -296,7 +296,7 @@ pub fn send(host: &Arc<Host>, path: &Path, cache: &Path, send: Send) -> Result<V
     let service = service_of(&send.model);
     let agent = service.map_or(AgentId::ChatGpt, Service::agent);
     let conversation = PANEL.conversation(host, path, &send.chat, agent, Some(&send.model), true);
-    let guide = format!("{}\n\n{HERE}", nuzky_mcp::instructions());
+    let guide = format!("{}\n\n{HERE}", nuzky_mcp::instructions(&nuzky_mcp::team_style::Whose::of(&project)));
     PANEL.guided(&send.chat, &guide);
     if PANEL.cancelled(&send.turn) {
         emit("agent", &json!({ "turn": send.turn, "type": "done", "stopped": true }), &[]);

@@ -29,10 +29,10 @@ pub fn init(phone: &str) {
 
 /// Syncs, follows the style's changes and sends what the person allowed, from now on while Nuzky is in front.
 pub fn start() {
-    style::watch(|changed| {
-        if matches!(changed, Changed::Style) {
-            emit("styleChanged", &Value::Null, &[]);
-        }
+    style::watch(|changed| match changed {
+        Changed::Style => emit("styleChanged", &Value::Null, &[]),
+        Changed::TeamStyle => emit("teamStyleChanged", &Value::Null, &[]),
+        Changed::CutLevel => {}
     });
     sync::start(Shell, account);
     telemetry::start(home::computer);

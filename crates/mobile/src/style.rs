@@ -25,18 +25,18 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
         "styleView" => viewing(|store| store.view()),
         "styleAct" => args.read::<StyleAction>("action").and_then(|action| viewing(move |store| store.act(action))),
         "styleVersion" => args.read("index").and_then(|index| {
-            jobs::spawn("library", move |_, _| Ok(json!({ "text": Store::default().version_text(index)? })))
+            jobs::spawn("library", move |_, _| Ok(json!({ "text": Store::personal().version_text(index)? })))
         }),
         "rewriteStyle" => args.read::<Option<String>>("model").and_then(|model| {
             jobs::spawn("library", move |_, _| {
-                if Store::default().to_rewrite()?.is_none() {
+                if Store::personal().to_rewrite()?.is_none() {
                     return Ok(json!(End::Nothing));
                 }
                 Ok(json!(style_form::rewrite(model.and_then(crate::ai::asked).as_ref())?))
             })
         }),
         "templatePreview" => measured(args).and_then(|(template, leave_out)| {
-            jobs::spawn("library", move |_, _| Ok(json!(Store::default().adding_template(&template, &leave_out)?)))
+            jobs::spawn("library", move |_, _| Ok(json!(Store::personal().adding_template(&template, &leave_out)?)))
         }),
         "templateAddToStyle" => measured(args).and_then(|(template, leave_out)| {
             let seen = args.read("seen")?;
@@ -52,7 +52,7 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
 /// Work on the style that ends with it as the app shows it, as a job: learning is worked out anew each time, which takes
 /// a second or more once a dozen long videos taught it.
 fn viewing(work: impl FnOnce(Store) -> Result<StyleView> + Send + 'static) -> Result<Value> {
-    jobs::spawn("library", move |_, _| Ok(json!(work(Store::default())?)))
+    jobs::spawn("library", move |_, _| Ok(json!(work(Store::personal())?)))
 }
 
 fn app(method: &str, args: &Args, app: &mut App) -> Option<Result<Value>> {

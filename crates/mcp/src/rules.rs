@@ -156,7 +156,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("export_timeline", Never, false, false, false),
     // Only shows choices to the user; the project is not touched.
     rules("suggest_options", Always, false, true, false),
-    // The creator's style, not the project: every change is a version they can restore.
+    // The creator's style, not the project: every change is a version they can restore. In a project of a team a change is
+    // only proposed, and a person confirms it in the app.
     rules("get_style", Always, false, true, false),
     // Lists the built-in text and caption styles and My styles; nothing is changed.
     rules("text_styles", Always, false, true, false),
@@ -169,6 +170,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("list_templates", Always, false, true, false),
     // Writes a file in Nuzky's data; the project is not touched.
     rules("save_template", Never, true, false, false),
+    // Only lists what the team shares.
+    rules("list_team_images", Always, false, true, false),
     // A setting of Nuzky's Transcript panel, not the project; setting the same level again changes nothing.
     rules("set_cut_level", Never, false, true, false),
     // Plugins live in Nuzky's data, not the project; saving keeps the files it replaces.

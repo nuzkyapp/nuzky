@@ -188,11 +188,11 @@ pub fn media_dir() -> PathBuf {
     nuzky_session::store::data_dir().join("team-media")
 }
 
-fn new_uuid() -> String {
+pub(crate) fn new_uuid() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-fn is_uuid(id: &str) -> bool {
+pub(crate) fn is_uuid(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(at, b)| match at {
             8 | 13 | 18 | 23 => b == b'-',
@@ -204,18 +204,23 @@ fn is_sha256(hash: &str) -> bool {
     hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
-fn folder(team: &str) -> Result<PathBuf> {
+pub(crate) fn folder(team: &str) -> Result<PathBuf> {
     ensure!(is_uuid(team), "INVALID_ARGUMENTS: {team:?} is no team");
     Ok(root().join(team))
 }
 
 /// Held while a file in `teams` is read and written again, across windows and processes.
-fn lock() -> Result<File> {
+pub(crate) fn lock() -> Result<File> {
     fs::create_dir_all(root()).context(UNWRITABLE)?;
     let lock =
         OpenOptions::new().create(true).truncate(false).write(true).open(root().join("lock")).context(UNWRITABLE)?;
     lock.lock().context(UNWRITABLE)?;
     Ok(lock)
+}
+
+/// The account the teams are of.
+pub(crate) fn subject() -> Result<Option<String>> {
+    Ok(index()?.subject)
 }
 
 fn index() -> Result<Index> {
@@ -270,6 +275,11 @@ pub fn library(team: &str) -> Result<Library> {
 /// Changes the team's library in one step and returns what `change` does.
 pub fn update<T>(team: &str, change: impl FnOnce(&mut Library) -> Result<T>) -> Result<T> {
     let _lock = lock()?;
+    update_locked(team, change)
+}
+
+/// As `update`, while the caller holds `lock`.
+pub(crate) fn update_locked<T>(team: &str, change: impl FnOnce(&mut Library) -> Result<T>) -> Result<T> {
     let mut library = library(team)?;
     let before = library.clone();
     let out = change(&mut library)?;
@@ -296,18 +306,32 @@ pub fn on_change(nudge: fn()) {
 }
 
 fn queue(team: &str, item_id: &str, action: Action) -> Result<()> {
-    update(team, |library| {
-        let known = library.items.iter().find(|item| item.id == item_id);
+    update(team, |library| library.queue(item_id, action))?;
+    nudge();
+    Ok(())
+}
+
+/// Has the app send the changes made here soon.
+pub(crate) fn nudge() {
+    if let Some(nudge) = NUDGE.get() {
+        nudge();
+    }
+}
+
+impl Library {
+    /// Adds a change made here, which waits to be sent.
+    pub(crate) fn queue(&mut self, item_id: &str, action: Action) -> Result<()> {
+        let known = self.items.iter().find(|item| item.id == item_id);
         let revision = known.map_or(0, |item| item.revision);
-        let waiting = library.pending.iter().any(|change| change.item_id == item_id);
+        let waiting = self.pending.iter().any(|change| change.item_id == item_id);
         ensure!(
             known.is_some() || waiting || matches!(action, Action::Put { .. }),
             "UNKNOWN_ITEM: the team no longer has it"
         );
-        library.pending.retain(|change| {
+        self.pending.retain(|change| {
             change.item_id != item_id || !matches!((&change.action, &action), (Action::Put { .. }, Action::Put { .. }))
         });
-        library.pending.push(Change {
+        self.pending.push(Change {
             id: new_uuid(),
             item_id: item_id.to_owned(),
             revision,
@@ -316,11 +340,7 @@ fn queue(team: &str, item_id: &str, action: Action) -> Result<()> {
             refused: None,
         });
         Ok(())
-    })?;
-    if let Some(nudge) = NUDGE.get() {
-        nudge();
     }
-    Ok(())
 }
 
 /// Adds an item, or changes the one with the id `item_id`, and returns its id. A file has to be there (`add_file`).
@@ -426,17 +446,39 @@ pub fn keep_for_project(team: &str, item: &Item) -> Result<PathBuf> {
     Ok(to)
 }
 
-fn meta_text<'a>(item: &'a Item, field: &str) -> &'a str {
+pub(crate) fn meta_text<'a>(item: &'a Item, field: &str) -> &'a str {
     item.meta.get(field).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// The rules among `items` in their order, without the trash.
+pub(crate) fn rules_of(items: &[Item]) -> Vec<Item> {
+    let mut rules: Vec<Item> =
+        items.iter().filter(|item| item.kind == Kind::Rule && item.deleted_at.is_none()).cloned().collect();
+    let order = |item: &Item| item.meta.get("order").and_then(Value::as_f64).unwrap_or(f64::MAX);
+    rules.sort_by(|a, b| order(a).total_cmp(&order(b)).then_with(|| a.id.cmp(&b.id)));
+    rules
+}
+
+/// The rows of Settings among `items`, without the trash. Two people who set the same row while one was offline made two
+/// items of it: the newer one holds.
+pub(crate) fn settings_of(items: &[Item]) -> Vec<Item> {
+    let mut settings: Vec<Item> =
+        items.iter().filter(|item| item.kind == Kind::Setting && item.deleted_at.is_none()).cloned().collect();
+    settings.sort_by_key(|item| std::cmp::Reverse(item.updated_at.parse::<jiff::Timestamp>().ok()));
+    let mut seen = std::collections::HashSet::new();
+    settings.retain(|item| seen.insert(item.name.clone()));
+    settings.sort_by(|a, b| a.name.cmp(&b.name));
+    settings
 }
 
 /// The rules of the team's style by heading, in their order, and the rows of its Settings.
 pub fn style(team: &str) -> Result<(Vec<Item>, Vec<(String, String)>)> {
-    let mut rules = items(team, Some(Kind::Rule))?;
-    let order = |item: &Item| item.meta.get("order").and_then(Value::as_f64).unwrap_or(f64::MAX);
-    rules.sort_by(|a, b| order(a).total_cmp(&order(b)).then_with(|| a.id.cmp(&b.id)));
-    let settings = items(team, Some(Kind::Setting))?;
-    Ok((rules, settings.iter().map(|item| (item.name.clone(), meta_text(item, "value").to_owned())).collect()))
+    let items = library(team)?.seen();
+    let settings = settings_of(&items);
+    Ok((
+        rules_of(&items),
+        settings.iter().map(|item| (item.name.clone(), meta_text(item, "value").to_owned())).collect(),
+    ))
 }
 
 /// The team's style as an EDIT.md to read, none while it says nothing.

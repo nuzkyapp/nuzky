@@ -34,10 +34,10 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
             Value::Null
         }),
         "trashed" => Ok(json!(trash::list(&store::data_dir()))),
-        "styleSettings" => Ok(json!(Store::default().settings())),
+        "styleSettings" => Ok(json!(Store::personal().settings())),
         "setStyleSettings" => args.read("settings").and_then(|settings| {
-            Store::default().save_settings(&settings)?;
-            Ok(json!(Store::default().settings()))
+            Store::personal().save_settings(&settings)?;
+            Ok(json!(Store::personal().settings()))
         }),
         "settingsSetAside" => Ok(json!(nuzky_session::take_set_aside())),
         "closedUnexpectedly" => {
