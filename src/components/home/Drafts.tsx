@@ -10,7 +10,8 @@ import { CARD_BOX } from "./ProjectCard";
 const GAP = 20;
 const chip = "flex h-[22px] items-center gap-1 rounded-[6px] bg-black/65 px-[7px] text-[11px] font-semibold whitespace-nowrap text-white";
 
-function useColumns(min: number) {
+/** How many columns of at least `min` px, `GAP` apart, fit the element the ref is on. */
+export function useColumns(min: number) {
   const grid = useRef<HTMLDivElement>(null);
   const [columns, setColumns] = useState(4);
   useLayoutEffect(() => {

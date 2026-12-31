@@ -43,7 +43,7 @@ export async function loadTemplates() {
 const loading = new Set<string>();
 
 /** Asks for the card's picture once per version of the template. */
-export function loadPoster({ id, modifiedMs }: TemplateInfo) {
+export function loadPoster({ id, modifiedMs }: Pick<TemplateInfo, "id" | "modifiedMs">) {
   const key = `${id}:${modifiedMs}`;
   if (useTemplates.getState().posters[id]?.version === modifiedMs || loading.has(key)) return;
   loading.add(key);

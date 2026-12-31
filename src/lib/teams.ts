@@ -7,7 +7,7 @@ import { currentEpoch, useEditor } from "./store";
 import type { OwnStyleRule, Project, ProjectTeam, Team, TeamEntry, TeamsView, TeamStyle, TeamStyleAction, TeamView } from "./types";
 
 /** The tabs of Team home, and its Trash. */
-export type TeamTab = "everything" | "templates" | "images" | "music" | "style" | "looks" | "people" | "trash";
+export type TeamTab = "everything" | "templates" | "images" | "music" | "style" | "looks" | "people" | "trash" | "largest";
 
 /**
  * The teams of the account signed in, as this computer knows them, also without the internet. The backend syncs them by
@@ -191,11 +191,16 @@ export async function bringBackSong(assetId: string) {
 
 export const forgetLeft = () => set({ left: [] });
 
+/** Teams the person is leaving or closing here, which nobody has to tell them about. */
+const leaving = new Set<string>();
+
+export const expectLeft = (team: string, on: boolean) => void (on ? leaving.add(team) : leaving.delete(team));
+
 void listen<TeamsView>("teams-changed", (e) => {
   came++;
   take(e.payload);
 });
-void listen<Team[]>("teams-left", (e) => set((s) => ({ left: [...s.left, ...e.payload] })));
+void listen<Team[]>("teams-left", (e) => set((s) => ({ left: [...s.left, ...e.payload.filter(({ id }) => !leaving.has(id))] })));
 void listen("team-style-changed", () => {
   for (const team of Object.keys(get().styles)) void loadTeamStyle(team);
 });
