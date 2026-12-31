@@ -3,7 +3,7 @@ import { AlertTriangle, ArrowRight, Image as ImageIcon, LayoutTemplate, Link2, L
 import { api } from "../../lib/api";
 import { plural } from "../../lib/beatText";
 import { formatLabel } from "../../lib/presets";
-import { change, isMusic, teamBlocked, teamSize, thingsOf, useAnswer, useTeamHome } from "../../lib/teamHome";
+import { change, isMusic, ruleWords, teamBlocked, teamSize, thingsOf, useAnswer, useTeamHome } from "../../lib/teamHome";
 import { pickForTeam } from "../../lib/teamShare";
 import { asAccount, loadTeamItems, loadTeamStyle, teamOf, useTeams, type TeamTab } from "../../lib/teams";
 import { loadPoster, loadTemplates, openSaveTemplate, useTemplates } from "../../lib/templates";
@@ -69,7 +69,7 @@ function Page({ view }: { view: TeamView }) {
   const admin = team.role === "admin";
   return (
     <>
-      <PageHeader title={team.name} detail={[plural(team.members, "person", "people"), items && `${plural(things.length, "thing")} shared`, `${teamSize(team.usedBytes)} of ${teamSize(team.limitBytes)}`].filter(Boolean).join(" · ")}>
+      <PageHeader title={team.name} detail={[plural(team.members, "person", "people"), items && `${plural(things.length, "thing")} shared`, `${teamSize(team.usedBytes)} of ${teamSize(team.limitBytes)}`, sync.waiting > 0 && (sync.state === "syncing" || sync.state === "downloading") && `sending ${plural(sync.waiting, "change")}…`].filter(Boolean).join(" · ")}>
         {tab !== "people" && (
           <Button pill disabled={!admin || !!blocked} disabledReason={blocked ?? "Only an admin can invite people."} onClick={askInvite} className="h-[34px] shrink-0 gap-[7px]">
             <UserPlus size={15} className="text-muted" /> Invite…
@@ -93,7 +93,7 @@ function Page({ view }: { view: TeamView }) {
       </PageHeader>
       <Tabs tab={tab} />
       <div className="min-h-0 flex-1 overflow-y-auto pt-5 pr-10 pb-24 pl-8">
-        <Status view={view} items={items} />
+        <Status view={view} />
         {tab === "people" ? (
           <People view={view} />
         ) : tab === "trash" ? (
@@ -160,7 +160,7 @@ function Tabs({ tab }: { tab: TeamTab }) {
             aria-selected={t.id === chosen}
             tabIndex={t.id === (chosen ?? TABS[0].id) || (!chosen && i === 0) ? 0 : -1}
             onClick={() => go(t.id)}
-            className={`relative h-7 truncate rounded-[7px] px-3 text-[13px] whitespace-nowrap transition-colors duration-[120ms] ease-out ${t.id === chosen ? "font-semibold text-fg" : "font-medium text-muted hover:text-fg"}`}
+            className={`relative h-7 truncate rounded-[7px] px-3 focus-visible:-outline-offset-2 text-[13px] whitespace-nowrap transition-colors duration-[120ms] ease-out ${t.id === chosen ? "font-semibold text-fg" : "font-medium text-muted hover:text-fg"}`}
           >
             {t.label}
           </button>
@@ -177,7 +177,7 @@ function Tabs({ tab }: { tab: TeamTab }) {
 // --- How it stands ------------------------------------------------------------------------------
 
 /** What a person should know about the team's library now, the most pressing first; nothing while all is well. */
-function Status({ view: { team, sync }, items }: { view: TeamView; items: TeamEntry[] | undefined }) {
+function Status({ view: { team, sync } }: { view: TeamView }) {
   const trash = useAnswer(`${team.id}:${sync.state}`, () => (sync.state === "storageFull" ? asAccount((account) => api.teamStorage(account, team.id)) : Promise.resolve(null))).value?.trashBytes ?? 0;
   const line = "mb-5 flex min-h-12 items-center gap-3 rounded-[10px] border px-4 py-2 text-[13px]";
   const quiet = `${line} border-white/[.06] bg-white/[.03] text-muted`;
@@ -258,13 +258,6 @@ function Status({ view: { team, sync }, items }: { view: TeamView; items: TeamEn
         </Button>
       </div>
     );
-  if (items && sync.waiting > 0)
-    return (
-      <div role="status" className={quiet}>
-        <Loader2 size={15} className="shrink-0 animate-spin" />
-        <span>{`Sending ${plural(sync.waiting, "change")} to ${team.name}…`}</span>
-      </div>
-    );
   return null;
 }
 
@@ -335,7 +328,7 @@ function TemplateTile({ view, entry, props: { more, marked, template, ...props }
   const shots = n(item.meta.shots) || template?.shots.length || 0;
   const [width, height, durationUs] = [n(item.meta.width) || template?.width || 0, n(item.meta.height) || template?.height || 0, n(item.meta.durationUs) || template?.durationUs || 0];
   const away = entry.file === "coming" ? (view.sync.state === "offline" ? "Comes once you're online" : "Downloading…") : null;
-  const line = entry.refused ? entry.refused : (away ?? (entry.waiting ? (view.sync.state === "offline" ? "Goes out once you're online" : "Sending…") : [width > 0 && formatLabel(width, height), template?.music && `music ${template.music}`].filter(Boolean).join(" · ")));
+  const line = entry.refused ? entry.refused : (away ?? (entry.waiting && view.sync.state === "offline" ? "Goes out once you're online" : [width > 0 && formatLabel(width, height), template?.music && `music ${template.music}`].filter(Boolean).join(" · ")));
   return (
     <div
       role="button"
@@ -587,10 +580,8 @@ function Everything({ view, items, templates }: { view: TeamView; items: TeamEnt
             <ul className="text-[13px]">
               {rules.slice(0, 3).map((rule) => (
                 <li key={rule.id} className="flex h-8 items-center gap-3 border-t border-white/[.06]">
-                  {rule.heading && <span className="w-[72px] shrink-0 truncate font-semibold text-fg">{rule.heading}</span>}
-                  <span className="truncate text-fg/85" title={rule.text}>
-                    {rule.text}
-                  </span>
+                  {ruleWords(rule.heading, rule.text).about && <span className="w-[72px] shrink-0 truncate font-semibold text-fg">{ruleWords(rule.heading, rule.text).about}</span>}
+                  <span className="truncate text-fg/85">{ruleWords(rule.heading, rule.text).text}</span>
                 </li>
               ))}
             </ul>

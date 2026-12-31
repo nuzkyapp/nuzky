@@ -651,7 +651,12 @@ fn font_name(meta: &Map<String, Value>) -> String {
         _ => "Black",
     };
     let italic = if meta["italic"] == true { " Italic" } else { "" };
-    format!("{} {weight}{italic}", meta["family"].as_str().unwrap_or_default())
+    let family = meta["family"].as_str().unwrap_or_default();
+    // Some families are named by their weight already, such as Arial Black.
+    if family.ends_with(&format!(" {weight}")) {
+        return format!("{family}{italic}");
+    }
+    format!("{family} {weight}{italic}")
 }
 
 /// Adds files to the team: images, sounds, fonts, LUTs or template files. For sounds and fonts the person has to confirm
@@ -1244,7 +1249,7 @@ pub fn suggestions(expected: &str, team: Option<&str>, cache: &Path) -> Result<V
         out.push(Suggestion {
             thumbnail,
             bytes,
-            ..suggest(Kind::Image, format!("image:{}", path.display()), &name, false)
+            ..suggest(Kind::Image, format!("image:{}", path.display()), stem_of(&name), false)
         });
     }
     let styles = caption_styles::list()?;
@@ -1395,10 +1400,12 @@ pub fn add_own(
 }
 
 fn in_projects_name(path: &Path) -> Option<String> {
-    in_projects().0.into_iter().find(|(known, _)| known == path).map(|(_, name)| {
-        let stem = Path::new(&name).file_stem().map(|stem| stem.to_string_lossy().into_owned());
-        stem.unwrap_or(name)
-    })
+    in_projects().0.into_iter().find(|(known, _)| known == path).map(|(_, name)| stem_of(&name).to_owned())
+}
+
+/// A picture's name without the file's extension.
+fn stem_of(name: &str) -> &str {
+    Path::new(name).file_stem().and_then(|stem| stem.to_str()).unwrap_or(name)
 }
 
 fn add_lut(expected: &str, team: &Team, id: &str) -> Result<String> {

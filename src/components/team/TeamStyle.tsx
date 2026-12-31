@@ -3,8 +3,8 @@ import { ArrowDown, ArrowUp, ChevronLeft, Ellipsis, FileText, History, Pencil, P
 import { api } from "../../lib/api";
 import { toast, useEditor } from "../../lib/store";
 import { useStyle } from "../../lib/style";
-import { restyle, teamBlocked, useAnswer, useTeamHome } from "../../lib/teamHome";
-import { projectTeam, useTeams } from "../../lib/teams";
+import { restyle, ruleWords, teamBlocked, useAnswer, useTeamHome } from "../../lib/teamHome";
+import { ended, projectTeam, useTeams } from "../../lib/teams";
 import { addToTeam } from "../../lib/teamShare";
 import type { TeamEntry, TeamRule, TeamStyle, TeamStyleChange, TeamStyleWaiting, TeamValue, TeamView } from "../../lib/types";
 import { Button, Menu, NumberInput, gridKeys, lockedProps, type MenuEntry } from "../ui";
@@ -66,9 +66,9 @@ export function TeamStylePage({ view, entries }: { view: TeamView; entries: Team
 
 const about = (change: TeamStyleChange) => {
   const name = (change.after ?? change.before)?.name ?? "";
-  return change.kind === "setting" ? valueName(name) : name || "Rule";
+  return change.kind === "setting" ? valueName(name) : ruleWords(name, (change.after ?? change.before)?.text ?? "").about || "Rule";
 };
-const words = (change: TeamStyleChange, said: TeamStyleChange["before"]) => said && (change.kind === "setting" ? valueText(said.name, said.text) : said.text);
+const words = (change: TeamStyleChange, said: TeamStyleChange["before"]) => said && (change.kind === "setting" ? valueText(said.name, said.text) : ruleWords(said.name, said.text).text);
 
 /** What an agent wants to change for everyone; nothing changes until a person agrees. */
 function Proposal({ view: { team, sync }, waiting: { proposal, outdated } }: { view: TeamView; waiting: TeamStyleWaiting }) {
@@ -97,7 +97,7 @@ function Proposal({ view: { team, sync }, waiting: { proposal, outdated } }: { v
           </div>
         ))}
         <p className={`text-[12px] ${outdated ? "text-warn-fg" : "text-muted"}`}>
-          {outdated ? "The style changed since, so this no longer fits. Ask the AI again if you still want it." : `${proposal.project ? `From “${proposal.project}”. ` : ""}Once added, it holds for everyone in ${team.name}.`}
+          {outdated ? "The style changed since, so this no longer fits. Ask the AI again if you still want it." : `${proposal.project ? `From “${proposal.project}”. ` : ""}Once added, it holds for everyone in ${ended(team.name)}`}
         </p>
       </div>
       <Button pill disabled={busy || !!blocked} disabledReason={blocked ?? "Just a moment"} onClick={() => void act("refuse")} className="shrink-0">
@@ -143,7 +143,8 @@ function Rules({ view: { team }, style, blocked, onRead }: { view: TeamView; sty
     const at = rules.indexOf(rule);
     if (!(await restyle(team.id, { type: "delete", id: rule.id }))) return;
     focus((rules[at + 1] ?? rules[at - 1])?.id);
-    toast({ kind: "info", text: `Removed “${rule.heading || rule.text}” for everyone in ${team.name}.`, action: { label: "Undo", run: () => void restyle(team.id, { type: "restore", id: rule.id }) } });
+    const { about, text } = ruleWords(rule.heading, rule.text);
+    toast({ kind: "info", text: `Removed “${about || text}” for everyone in ${ended(team.name)}`, action: { label: "Undo", run: () => void restyle(team.id, { type: "restore", id: rule.id }) } });
   };
   const move = async (rule: TeamRule, by: 1 | -1) => {
     const others = rules.filter((r) => r !== rule);
@@ -220,7 +221,7 @@ function Rules({ view: { team }, style, blocked, onRead }: { view: TeamView; sty
               key={rule.id}
               rule={rule}
               onDone={async (next) => {
-                if (next && (next.text !== rule.text || next.heading !== rule.heading) && !(await restyle(team.id, { type: "changeRule", id: rule.id, was: rule.text, ...next }))) return;
+                if (next && !(await restyle(team.id, { type: "changeRule", id: rule.id, was: rule.text, ...next }))) return;
                 setEditing(null);
                 focus(rule.id);
               }}
@@ -230,7 +231,7 @@ function Rules({ view: { team }, style, blocked, onRead }: { view: TeamView; sty
               key={rule.id}
               data-item={rule.id}
               tabIndex={rule.id === stop ? 0 : -1}
-              aria-label={[rule.heading, rule.text].filter(Boolean).join(": ")}
+              aria-label={[ruleWords(rule.heading, rule.text).about, ruleWords(rule.heading, rule.text).text].filter(Boolean).join(": ")}
               aria-current={open === rule.id || undefined}
               onFocus={() => setFocused(rule.id)}
               onClick={(e) => !(e.target as Element).closest("button") && openItem(open === rule.id ? null : rule.id)}
@@ -240,12 +241,12 @@ function Rules({ view: { team }, style, blocked, onRead }: { view: TeamView; sty
                 setMenu({ rule, at: { x: e.clientX, y: e.clientY }, keyboard: false, back: e.currentTarget });
               }}
               onKeyDown={onKeyDown(rule)}
-              className={`grid min-h-[42px] cursor-default grid-cols-[96px_minmax(0,1fr)_auto_auto] items-center gap-x-3 rounded-lg px-3 py-2 text-[13px] outline-none focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-accent ${open === rule.id ? "bg-accent/[.14]" : "hover:bg-white/[.04]"}`}
+              className={`grid min-h-[42px] cursor-default grid-cols-[112px_minmax(0,1fr)_auto_auto] items-start gap-x-3 rounded-lg px-3 py-[11px] text-[13px] leading-5 outline-none focus-visible:outline-2 focus-visible:-outline-offset-1 focus-visible:outline-accent ${open === rule.id ? "bg-accent/[.14]" : "hover:bg-white/[.04]"}`}
             >
-              <span className="self-start truncate font-semibold text-fg" title={rule.heading}>
-                {rule.heading}
+              <span className="truncate font-semibold text-fg" title={ruleWords(rule.heading, rule.text).about}>
+                {ruleWords(rule.heading, rule.text).about}
               </span>
-              <span className="text-fg/90 [overflow-wrap:anywhere]">{rule.text}</span>
+              <span className="text-fg/90 [overflow-wrap:anywhere]">{ruleWords(rule.heading, rule.text).text}</span>
               <Author author={rule.author} at={rule.updatedAt} />
               <button
                 type="button"
@@ -256,7 +257,7 @@ function Rules({ view: { team }, style, blocked, onRead }: { view: TeamView; sty
                   const r = e.currentTarget.getBoundingClientRect();
                   setMenu({ rule, at: { x: r.right, y: r.bottom + 4, align: "end" }, keyboard: false, back: e.currentTarget.closest("li") ?? e.currentTarget });
                 }}
-                className="flex h-6 w-6 items-center justify-center rounded-full text-muted transition-colors duration-[120ms] hover:bg-white/[.08] hover:text-fg"
+                className="-my-0.5 flex h-6 w-6 items-center justify-center rounded-full text-muted transition-colors duration-[120ms] hover:bg-white/[.08] hover:text-fg"
               >
                 <Ellipsis size={16} />
               </button>
@@ -293,8 +294,9 @@ function Author({ author, at }: { author: string; at: string }) {
 
 /** What the rule is about and what it says, typed in its place: Enter saves, Esc keeps it as it was. */
 function RuleForm({ rule, onDone }: { rule: TeamRule; onDone: (next: { heading: string; text: string } | null) => void }) {
-  const [heading, setHeading] = useState(rule.heading);
-  const [text, setText] = useState(rule.text);
+  const [was] = useState(() => ruleWords(rule.heading, rule.text));
+  const [heading, setHeading] = useState(was.about);
+  const [text, setText] = useState(was.text);
   const box = useRef<HTMLLIElement>(null);
   const area = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
@@ -309,7 +311,10 @@ function RuleForm({ rule, onDone }: { rule: TeamRule; onDone: (next: { heading: 
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
   }, [text]);
-  const save = () => text.trim() && onDone({ heading: heading.trim(), text: text.trim() });
+  const save = () => {
+    const next = { heading: heading.trim(), text: text.trim() };
+    if (next.text) onDone(next.heading === was.about && next.text === was.text ? null : next);
+  };
   const field = "min-w-0 rounded-md bg-white/[.06] px-2 py-1 text-[13px] text-fg outline-none shadow-[inset_0_0_0_1px_rgb(255_255_255/.08)] focus:shadow-[inset_0_0_0_1px_var(--color-accent)]";
   return (
     <li
@@ -324,7 +329,7 @@ function RuleForm({ rule, onDone }: { rule: TeamRule; onDone: (next: { heading: 
           onDone(null);
         }
       }}
-      className="grid grid-cols-[96px_minmax(0,1fr)_auto] items-start gap-x-3 rounded-lg bg-white/[.03] px-3 py-1.5"
+      className="grid grid-cols-[112px_minmax(0,1fr)_auto] items-start gap-x-3 rounded-lg bg-white/[.03] px-3 py-1.5"
     >
       <input aria-label="What the rule is about" placeholder="About" value={heading} maxLength={120} onChange={(e) => setHeading(e.target.value)} className={`${field} -ml-2 h-7 font-semibold placeholder:font-normal placeholder:text-muted`} />
       <textarea ref={area} rows={1} aria-label="What the rule says" value={text} maxLength={8000} onChange={(e) => setText(e.target.value)} className={`${field} resize-none overflow-hidden leading-5`} />
@@ -358,7 +363,7 @@ function AsText({ team, text, onBack }: { team: string; text: string; onBack: ()
         <button ref={back} type="button" onClick={onBack} className="-ml-1.5 flex h-7 items-center gap-1 rounded-md px-1.5 text-[13px] font-medium text-accent hover:underline">
           <ChevronLeft size={14} /> Rules
         </button>
-        <p className="text-[12px] text-muted">{`What the AI reads in every video of ${team}. Change it rule by rule.`}</p>
+        <p className="text-[12px] text-muted">{`What the AI reads in every video of ${ended(team)} Change it rule by rule.`}</p>
       </div>
       <pre tabIndex={0} className="rounded-xl bg-black/25 p-4 font-mono text-[12.5px] leading-[1.55] whitespace-pre-wrap text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.08)] outline-none select-text [overflow-wrap:anywhere] focus-visible:shadow-[inset_0_0_0_1px_var(--color-accent)]">{text}</pre>
     </section>
@@ -520,11 +525,9 @@ function OwnStyle({ view: { team }, blocked }: { view: TeamView; blocked: string
     <Fold title="From your own style" count={rules.length} note="Used only where the team says nothing">
       <ul className="-mx-3 flex flex-col">
         {rules.map((rule, i) => (
-          <li key={i} className="grid min-h-9 grid-cols-[96px_minmax(0,1fr)] items-center gap-x-3 px-3 py-1.5 text-[13px]">
-            <span className="self-start truncate font-medium text-fg/85" title={rule.name}>
-              {rule.kind === "setting" ? "" : rule.name}
-            </span>
-            <span className="text-muted [overflow-wrap:anywhere]">{rule.kind === "setting" ? `${valueName(rule.name)}: ${valueText(rule.name, rule.text)}` : rule.text}</span>
+          <li key={i} className="grid min-h-9 grid-cols-[112px_minmax(0,1fr)] items-center gap-x-3 px-3 py-1.5 text-[13px]">
+            <span className="self-start truncate font-medium text-fg/85">{rule.kind === "setting" ? "" : ruleWords(rule.name, rule.text).about}</span>
+            <span className="text-muted [overflow-wrap:anywhere]">{rule.kind === "setting" ? `${valueName(rule.name)}: ${valueText(rule.name, rule.text)}` : ruleWords(rule.name, rule.text).text}</span>
           </li>
         ))}
       </ul>

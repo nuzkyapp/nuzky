@@ -2,7 +2,7 @@ import { useEffect, useRef, type ReactNode } from "react";
 import { AlertCircle, Loader2, Pause, Pencil, Play, Trash2, Upload, X } from "lucide-react";
 import { api } from "../../lib/api";
 import { formatLength } from "../../lib/time";
-import { KIND, change, creditOf, cutOf, durationOf, formatOf, itemState, needsNet, pixels, renameItem, replaceFile, replaceable, teamBlocked, teamSize, trashItem, useAnswer, useTeamHome } from "../../lib/teamHome";
+import { KIND, change, creditOf, cutOf, durationOf, formatOf, itemState, needsNet, pixels, renameItem, replaceFile, replaceable, ruleWords, teamBlocked, teamSize, trashItem, useAnswer, useTeamHome } from "../../lib/teamHome";
 import { asAccount, teamOf, useTeams } from "../../lib/teams";
 import { loadPoster, useTemplates } from "../../lib/templates";
 import { useSounds } from "../../lib/sounds";
@@ -51,7 +51,7 @@ function Pane({ view, entry }: { view: TeamView; entry: TeamEntry }) {
         e.stopPropagation();
         closeItem();
       }}
-      className="pane flex w-[340px] shrink-0 flex-col outline-white/[.05] max-[1279px]:absolute max-[1279px]:inset-y-0 max-[1279px]:right-2 max-[1279px]:bottom-2 max-[1279px]:z-20 max-[1279px]:shadow-[0_12px_40px_rgb(0_0_0/.6)]"
+      className="pane mr-2 flex w-[340px] shrink-0 flex-col outline-white/[.05] max-[1279px]:absolute max-[1279px]:inset-y-0 max-[1279px]:right-0 max-[1279px]:bottom-2 max-[1279px]:z-20 max-[1279px]:shadow-[0_12px_40px_rgb(0_0_0/.6)]"
     >
       <header className="flex h-12 shrink-0 items-center gap-2 border-b border-white/[.07] pr-2.5 pl-4">
         {renaming ? (
@@ -62,7 +62,7 @@ function Pane({ view, entry }: { view: TeamView; entry: TeamEntry }) {
           />
         ) : (
           <h2 className="min-w-0 flex-1 truncate text-[14px] font-semibold text-fg" title={item.name}>
-            {rule ? `${item.kind === "setting" ? valueName(item.name) : item.name || "Rule"}, history` : item.name}
+            {rule ? `${item.kind === "setting" ? valueName(item.name) : ruleWords(item.name, String(item.meta.text ?? "")).about || "Rule"}, history` : item.name}
           </h2>
         )}
         <IconButton label="Close (Esc)" round onClick={closeItem}>
@@ -174,7 +174,7 @@ function Facts({ view, entry }: { view: TeamView; entry: TeamEntry }) {
   );
 }
 
-const says = (rev: TeamRevision): string => (typeof rev.meta.text === "string" ? rev.meta.text : typeof rev.meta.value === "string" ? valueText(rev.name, rev.meta.value) : "");
+const says = (rev: TeamRevision): string => (typeof rev.meta.text === "string" ? ruleWords(rev.name, rev.meta.text).text : typeof rev.meta.value === "string" ? valueText(rev.name, rev.meta.value) : "");
 
 /** What a version changed from the one before it. */
 function deed(rev: TeamRevision, before: TeamRevision | undefined): string {

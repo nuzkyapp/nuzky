@@ -7,7 +7,7 @@ import { installYtdlp, useSounds } from "../../lib/sounds";
 import { toast } from "../../lib/store";
 import { MAC } from "../../lib/system";
 import { change, makeFromTemplate, putFile, teamName, teamSize, tellLeft, thingsOf, useAnswer, useTeamHome } from "../../lib/teamHome";
-import { asAccount, expectLeft, loadTeamItems, openTeamHome, teamOf, useTeams } from "../../lib/teams";
+import { asAccount, ended, expectLeft, loadTeamItems, openTeamHome, teamOf, useTeams } from "../../lib/teams";
 import { loadPoster } from "../../lib/templates";
 import { formatDuration } from "../../lib/time";
 import type { ShareChoices, SharePlan, SongSetup, TemplateInfo } from "../../lib/types";
@@ -29,7 +29,7 @@ export function TeamDialogs() {
       <NewTeamDialog />
       <BringDialog />
       <LinkDialog />
-      {sharing && <ShareTemplate key={sharing.ids[0]} team={sharing.team} id={sharing.ids[0]} place={sharing.all - sharing.ids.length + 1} all={sharing.all} />}
+      {sharing && <ShareTemplate key={sharing.ids[0]} team={sharing.team} id={sharing.ids[0]} place={sharing.all - sharing.ids.length + 1} all={sharing.all} sure={!!sharing.rights} />}
       {songs && <SongsDialog template={songs} />}
       <ReportDialog />
       <AskDialog />
@@ -108,12 +108,12 @@ function Link({ team }: { team: string }) {
 // --- Sharing a template -------------------------------------------------------------------------
 
 /** What of a template goes to the team, what everyone adds themselves and what stays; it goes once everything it asks is answered. */
-function ShareTemplate({ team, id, place, all }: { team: string; id: string; place: number; all: number }) {
+function ShareTemplate({ team, id, place, all, sure }: { team: string; id: string; place: number; all: number; sure: boolean }) {
   const name = teamName(team);
   const [shots, setShots] = useState<Record<string, string>>({});
   /** Whether each sound of an unknown origin is from YouTube, and its link then. */
   const [origins, setOrigins] = useState<Record<string, { youtube: boolean; link: string }>>({});
-  const [rights, setRights] = useState(false);
+  const [rights, setRights] = useState(sure);
   const [busy, setBusy] = useState(false);
   const [exists, setExists] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -144,7 +144,7 @@ function ShareTemplate({ team, id, place, all }: { team: string; id: string; pla
       const item = await asAccount((account) => api.teamShareTemplate(account, team, id, choices, rights, exists));
       await loadTeamItems(team);
       next();
-      toast({ kind: "success", text: `“${plan?.name}” is in ${name}.`, action: { label: "Show", run: () => openTeamHome(team, "templates", item) } });
+      toast({ kind: "success", text: `“${plan?.name}” is in ${ended(name)}`, action: { label: "Show", run: () => openTeamHome(team, "templates", item) } });
     } catch (e) {
       const text = errorText(e);
       if (text.startsWith("TEMPLATE_EXISTS")) setExists(true);

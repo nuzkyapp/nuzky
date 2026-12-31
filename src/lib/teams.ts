@@ -41,6 +41,9 @@ const shownKey = (account: string) => `nuzky.team.${account}`;
 
 export const teamOf = (view: TeamsView | null, id: string | null | undefined): TeamView | null => view?.teams.find(({ team }) => team.id === id) ?? null;
 
+/** A name at the end of a sentence, whose own full stop is the sentence's, as in Alpine Co. */
+export const ended = (name: string) => (name.endsWith(".") ? name : `${name}.`);
+
 /** The team a video is for while the account is in it; a video of a team one left counts as personal. */
 export const projectTeam = (project: Project | undefined) => (s: Teams) => teamOf(s.view, project?.team?.id);
 

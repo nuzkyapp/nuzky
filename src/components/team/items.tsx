@@ -4,7 +4,7 @@ import { api } from "../../lib/api";
 import { fontCss } from "../../lib/fonts";
 import { previewSound, stopPreview, useSounds } from "../../lib/sounds";
 import { ON_THIS_COMPUTER } from "../../lib/system";
-import { byWhom, change, creditOf, cutOf, durationOf, family, formatOf, isMusic, itemState, pixels, renameItem, replaceFile, replaceable, startFromTeamTemplate, teamBlocked, trashItem, useItemPicture, useTeamHome } from "../../lib/teamHome";
+import { byWhom, change, creditOf, durationOf, family, formatOf, isMusic, itemState, pixels, renameItem, replaceFile, replaceable, startFromTeamTemplate, teamBlocked, trashItem, useItemPicture, useTeamHome } from "../../lib/teamHome";
 import { asAccount, useTeams } from "../../lib/teams";
 import { formatLength } from "../../lib/time";
 import type { CaptionPreset, TeamEntry, TeamView, TemplateInfo } from "../../lib/types";
@@ -302,7 +302,7 @@ export function LookRow({ view, entry, props: { more, marked, template: _, ...pr
       <div className="flex min-w-0 flex-1 flex-col gap-0.5 text-[12px] text-muted">
         <ItemName view={view} entry={entry} className="text-[13px]" />
         <State view={view} entry={entry}>
-          <span className="truncate">{[font ? cutOf(entry) : "Filter", byWhom(entry).replace(/^A/, "a").replace(/^C/, "c")].filter(Boolean).join(", ")}</span>
+          <span className="truncate">{byWhom(entry) || (font ? "Font" : "Filter")}</span>
         </State>
       </div>
       {menu && more}

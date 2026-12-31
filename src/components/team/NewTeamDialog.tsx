@@ -5,8 +5,8 @@ import { plural } from "../../lib/beatText";
 import { closeSettings } from "../../lib/settings";
 import { toast } from "../../lib/store";
 import { MAC } from "../../lib/system";
-import { loadThumbnails, teamSize, useAnswer, useTeamHome } from "../../lib/teamHome";
-import { asAccount, loadTeamItems, openTeamHome, shareOwnStyle, teamOf, useTeams } from "../../lib/teams";
+import { loadThumbnails, ruleWords, teamSize, useAnswer, useTeamHome } from "../../lib/teamHome";
+import { asAccount, ended, loadTeamItems, openTeamHome, shareOwnStyle, teamOf, useTeams } from "../../lib/teams";
 import { formatLength } from "../../lib/time";
 import type { OwnStyleRule, TeamItemKind, TeamSuggestion } from "../../lib/types";
 import { BrandIcon, brandColor } from "../BrandIcons";
@@ -102,10 +102,10 @@ function Content({ team, onClose }: { team: string | null; onClose: () => void }
       closeSettings();
       openTeamHome(made.id);
       void loadTeamItems(made.id);
-      toast(team ? { kind: "success", text: `Added to ${made.name}.` } : { kind: "success", text: `${made.name} is ready.`, action: { label: "Invite people", run: () => openTeamHome(made.id, "people") } });
+      toast(team ? { kind: "success", text: `Added to ${ended(made.name)}` } : { kind: "success", text: `${made.name} is ready.`, action: { label: "Invite people", run: () => openTeamHome(made.id, "people") } });
       for (const text of failed) toast({ kind: "error", text });
       const asking = chosen.filter((s) => s.asks).map((s) => s.id.replace(/^template:/, ""));
-      if (asking.length > 0) useTeamHome.setState({ sharing: { team: made.id, ids: asking, all: asking.length } });
+      if (asking.length > 0) useTeamHome.setState({ sharing: { team: made.id, ids: asking, all: asking.length, rights } });
     } catch (e) {
       if (!errorText(e).startsWith("CANCELLED")) setError(plainError(errorText(e)));
     } finally {
@@ -247,13 +247,13 @@ function StyleRules({ rules, leftOut, off, onToggle }: { rules: OwnStyleRule[]; 
         {rules.map((rule) => {
           const key = ruleKey(rule);
           const on = !off.has(key);
-          const name = rule.kind === "setting" ? valueName(rule.name) : rule.name;
+          const { about: name, text } = rule.kind === "setting" ? { about: valueName(rule.name), text: valueText(rule.name, rule.text) } : ruleWords(rule.name, rule.text);
           return (
             <li key={key} className="border-t border-white/[.06] py-2">
-              <Checkbox label={`${name}: ${rule.text}`} checked={on} onChange={(next) => onToggle(key, next)}>
-                <span className={`grid min-w-0 flex-1 gap-x-3 text-[13px] leading-[18px] ${name ? "grid-cols-[88px_minmax(0,1fr)]" : ""} ${on ? "text-fg" : "text-muted"}`}>
-                  {name && <span className="font-semibold [overflow-wrap:anywhere]">{name}</span>}
-                  <span className="[overflow-wrap:anywhere] whitespace-pre-wrap">{rule.kind === "setting" ? valueText(rule.name, rule.text) : rule.text}</span>
+              <Checkbox label={`${name}: ${text}`} checked={on} onChange={(next) => onToggle(key, next)}>
+                <span className={`grid min-w-0 flex-1 gap-x-3 text-[13px] leading-[18px] grid-cols-[88px_minmax(0,1fr)] ${on ? "text-fg" : "text-muted"}`}>
+                  <span className="font-semibold [overflow-wrap:anywhere]">{name}</span>
+                  <span className="[overflow-wrap:anywhere] whitespace-pre-wrap">{text}</span>
                 </span>
               </Checkbox>
             </li>
@@ -280,7 +280,7 @@ function Things({ title, list, goes, onToggle, rights, onRights }: { title: stri
           <BrandIcon brand="youtube" size={14} color={brandColor("youtube")} /> From YouTube, shared as a link
         </span>
       );
-    if (s.asks) return "Asks you something first, such as about a video in it";
+    if (s.asks) return "Asks about its videos or music once the team is made";
     return s.credit ?? (s.kind === "image" ? "In several of your videos" : s.kind === "caption-style" ? "" : `On ${HERE}`);
   };
   return (

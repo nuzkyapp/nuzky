@@ -7,8 +7,9 @@ import { newProjectFromTemplate } from "./library";
 import { fileName } from "./importText";
 import { pickFiles } from "./pick";
 import { showError, toast, useEditor } from "./store";
+import { ruleParts } from "./styleText";
 import { NO_VIDEOS, addToTeam, useTeamShare } from "./teamShare";
-import { asAccount, changeTeamStyle, loadTeamItems, loadTeamStyle, teamOf, useTeams } from "./teams";
+import { asAccount, changeTeamStyle, ended, loadTeamItems, loadTeamStyle, teamOf, useTeams } from "./teams";
 import type { TeamEntry, TeamItemKind, TeamStyleAction, TeamSync, TemplateInfo } from "./types";
 
 // What Team home does (docs/INTERACTION.md, Team home). The library and the style themselves are in lib/teams.ts, adding
@@ -28,7 +29,7 @@ type State = {
   /** The team that gets a song from YouTube by its link. */
   linking: string | null;
   /** The person's own templates to share with a team, one after another. */
-  sharing: { team: string; ids: string[]; all: number } | null;
+  sharing: { team: string; ids: string[]; all: number; /** The person confirmed the rights to all of them already. */ rights?: boolean } | null;
   /** The team's template whose songs come from YouTube, asked about before the first of them downloads. */
   songs: TemplateInfo | null;
   /** What is reported to Nuzky's author: an item, or the team itself. */
@@ -74,6 +75,12 @@ export const KIND: Record<TeamItemKind, string> = {
   font: "Font",
   lut: "Filter",
 };
+
+/** A rule in two parts: what it is about, which its text may say itself ("**Covers:** …"), and what it says. */
+export function ruleWords(heading: string, text: string): { about: string; text: string } {
+  const parts = ruleParts(text);
+  return { about: parts.about ?? (heading === "General" ? "" : heading), text: parts.text };
+}
 
 const GB = 2 ** 30;
 const MB = 2 ** 20;
@@ -124,7 +131,7 @@ export const thingsOf = (entries: TeamEntry[] | undefined) => (entries ?? []).fi
 export function itemState(entry: TeamEntry, sync: TeamSync, here: string): { text: string; bad?: boolean } | null {
   if (entry.refused) return { text: sync.refused.find((r) => r.itemId === entry.item.id)?.code === "STORAGE_FULL" ? `Only ${here} until there is space for it` : `Only ${here}. ${entry.refused}`, bad: true };
   if (entry.file === "unusable") return { text: "Nuzky can't use this file", bad: true };
-  if (entry.waiting) return { text: sync.state === "offline" ? "Goes out once you're online" : "Sending…" };
+  if (entry.waiting && sync.state === "offline") return { text: "Goes out once you're online" };
   if (entry.file === "coming") return { text: sync.state === "offline" ? "Comes once you're online" : "Downloading…" };
   return null;
 }
@@ -341,7 +348,7 @@ export function makeFromTemplate(template: TemplateInfo) {
 
 /** After leaving or closing a team: its videos are among the personal ones. */
 export function tellLeft(name: string, videos: number, closed: boolean) {
-  toast({ kind: "info", text: `${closed ? "Closed" : "You left"} ${name}.${videos > 0 ? ` Your ${plural(videos, "video")} made for it ${videos === 1 ? "is" : "are"} among the personal ones.` : ""}` });
+  toast({ kind: "info", text: `${closed ? "Closed" : "You left"} ${ended(name)}${videos > 0 ? ` Your ${plural(videos, "video")} made for it ${videos === 1 ? "is" : "are"} among the personal ones.` : ""}` });
 }
 
 export const teamName = (id: string | null | undefined) => teamOf(useTeams.getState().view, id)?.team.name ?? "the team";

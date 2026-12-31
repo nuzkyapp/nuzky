@@ -198,9 +198,11 @@ export function Home() {
   }, [handed]);
 
   const collectionOf = (id: string | null) => collections.find((c) => c.id === id);
-  const inView = useMemo(() => (projects ?? []).filter((p) => filter === "all" || p.collection === filter), [projects, filter]);
-  const sorted = useMemo(() => (sort === "name" ? [...inView].sort((a, b) => byName.compare(a.name, b.name)) : inView), [inView, sort]);
   const searching = query.trim().length > 0;
+  // A search from the palette goes through all projects, whoever they are for.
+  const pool = searching && filter === "all" ? all : projects;
+  const inView = useMemo(() => (pool ?? []).filter((p) => filter === "all" || p.collection === filter), [pool, filter]);
+  const sorted = useMemo(() => (sort === "name" ? [...inView].sort((a, b) => byName.compare(a.name, b.name)) : inView), [inView, sort]);
   const found = useMemo(() => (searching ? sorted.filter((p) => matches(p, query, collections)) : sorted), [sorted, searching, query, collections]);
   const fresh = filter === "all" && !searching && onlyPristine(projects, current);
   const firstRun = fresh && !team;
@@ -474,7 +476,7 @@ export function Home() {
         <ExportCapsule home />
         {(page === "style" || (page === "team" && teamTab === "style" && chatOpen)) && <AiButton />}
       </header>
-      <div className={`relative flex min-h-0 flex-1 gap-1.5 pb-2 pl-2 ${page === "team" ? "pr-2" : ""}`}>
+      <div className="relative flex min-h-0 flex-1 gap-1.5 pb-2 pl-2">
         <Sidebar projects={projects} team={team} drag={drag} creating={creating} setCreating={setCreating} showMenu={showMenu} paletteKey={keyOnHome} />
         <main className="relative flex min-w-0 flex-1 flex-col" aria-label={page === "team" ? "Team home" : page === "style" ? "Your style" : page === "templates" ? "Templates" : page === "drafts" ? "CapCut drafts" : searching ? title : place}>
           {page === "team" ? (
@@ -593,7 +595,7 @@ export function Home() {
                             <ProjectCard
                               key={p.path}
                               p={p}
-                              collection={filter === "all" ? collectionOf(p.collection)?.name : undefined}
+                              collection={[searching && p.team && !p.teamLeft && p.team.name, filter === "all" && collectionOf(p.collection)?.name].filter(Boolean).join(" · ") || undefined}
                               focusable={p.path === tabStop}
                               selected={selection.includes(p.path)}
                               menuOpen={menu?.target === p.path}
@@ -609,7 +611,7 @@ export function Home() {
                     ))}
                   </div>
                 )}
-                {searching && <SaidResults query={query} said={said} hits={hits} projects={projects} first={found.length === 0} />}
+                {searching && <SaidResults query={query} said={said} hits={hits} projects={pool ?? projects} first={found.length === 0} />}
                 {found.length === 0 && !searching && filter !== "all" && (
                   <Empty icon={<Folder size={28} className="text-muted" />} title={`No projects in ${place} yet`}>
                     <span className="block">Drag projects onto it from All projects, or start a new one here.</span>

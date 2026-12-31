@@ -4,7 +4,7 @@ import { api, errorText, plainError } from "../../lib/api";
 import { plural } from "../../lib/beatText";
 import { showError, toast } from "../../lib/store";
 import { daysLeft, needsNet, teamSize, useAnswer, useTeamHome } from "../../lib/teamHome";
-import { asAccount, useTeams } from "../../lib/teams";
+import { asAccount, ended, useTeams } from "../../lib/teams";
 import type { TeamItemKind, TeamMember, TeamPeople, TeamRole, TeamStorage, TeamView } from "../../lib/types";
 import { Button, Menu, type MenuEntry } from "../ui";
 import { TeamDialog, PersonMark, SectionTitle } from "./parts";
@@ -270,7 +270,7 @@ function Members({ view: { team, sync }, people, act }: { view: TeamView; people
                 variant="danger"
                 onClick={() => {
                   setRemoving(null);
-                  void once(removing.id, (account) => api.teamRemoveMember(account, team.id, removing.id)).then((done) => done && toast({ kind: "info", text: `Removed ${removing.name} from ${team.name}.` }));
+                  void once(removing.id, (account) => api.teamRemoveMember(account, team.id, removing.id)).then((done) => done && toast({ kind: "info", text: `Removed ${removing.name} from ${ended(team.name)}` }));
                 }}
               >
                 Remove
