@@ -447,8 +447,7 @@ fn stop_during_tool_ends_promptly_and_answers_pending_call() {
     assert!(f.run.ended.load(Ordering::Acquire));
     assert!(!f.turn.running());
     assert!(!f.turn.steer(&"Too late".into()));
-    let crate::turn::Inbox::ChatGpt(inbox) = &f.turn.inbox else { panic!("missing ChatGPT inbox") };
-    assert!(inbox.lock().unwrap().is_none());
+    assert!(f.turn.inbox.lock().unwrap().is_none());
     let history = f.history.lock().unwrap();
     assert_eq!(history.len(), 4);
     assert_eq!(history[3]["type"], "function_call_output");

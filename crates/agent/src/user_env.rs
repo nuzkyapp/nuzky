@@ -3,6 +3,7 @@
 //! library and others load the wrong libraries.
 
 use std::ffi::{OsStr, OsString};
+use std::path::Path;
 use std::process::Command;
 
 /// `program`, to run with the environment as it was before the AppImage's start scripts changed it; without an AppImage,
@@ -74,6 +75,18 @@ fn users(name: &OsStr, value: &OsStr, mount: &str) -> Option<OsString> {
     let inside = |path: &str| path.strip_prefix(mount).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
     let kept: Vec<&str> = text.split(':').filter(|path| !path.is_empty() && !inside(path)).collect();
     (!kept.is_empty()).then(|| kept.join(":").into())
+}
+
+pub fn executable(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    }
+    #[cfg(not(unix))]
+    {
+        path.is_file()
+    }
 }
 
 #[cfg(test)]

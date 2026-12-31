@@ -81,7 +81,7 @@ pub(crate) fn is_image_format(input: &ff::format::context::Input) -> bool {
 
 /// A picture stored as tiles, as iPhones keep HEIC photos. FFmpeg demuxes each tile as a stream of its own; only
 /// its command-line tool joins them.
-#[cfg_attr(not(ffmpeg_7_1), allow(dead_code))]
+#[cfg_attr(not(tile_grids), allow(dead_code))]
 struct TileGrid {
     /// The stream of each tile and where its top left corner goes on the canvas.
     tiles: Vec<(usize, i32, i32)>,
@@ -92,17 +92,17 @@ struct TileGrid {
 }
 
 /// FFmpeg before 7.1 does not read tiles as a grid (see build.rs).
-#[cfg(not(ffmpeg_7_1))]
+#[cfg(not(tile_grids))]
 fn tile_grid(_input: &ff::format::context::Input) -> Option<TileGrid> {
     None
 }
 
-#[cfg(ffmpeg_7_1)]
+#[cfg(tile_grids)]
 unsafe fn slice<'a, T>(data: *const T, len: usize) -> &'a [T] {
     if len == 0 { &[] } else { unsafe { std::slice::from_raw_parts(data, len) } }
 }
 
-#[cfg(ffmpeg_7_1)]
+#[cfg(tile_grids)]
 fn tile_grid(input: &ff::format::context::Input) -> Option<TileGrid> {
     use ff::ffi::*;
     let input = unsafe { &*input.as_ptr() };
@@ -131,21 +131,28 @@ fn tile_grid(input: &ff::format::context::Input) -> Option<TileGrid> {
             (unsafe { (**group.streams.add(tile.idx as usize)).index } as usize, tile.horizontal, tile.vertical)
         })
         .collect();
-    #[cfg(ffmpeg_8_0)]
-    let orientation = unsafe { slice(grid.coded_side_data, grid.nb_coded_side_data as usize) }
-        .iter()
-        .filter(|sd| sd.type_ == AVPacketSideDataType::AV_PKT_DATA_DISPLAYMATRIX)
-        .find_map(|sd| matrix_orientation(unsafe { slice(sd.data, sd.size) }))
-        .unwrap_or((0, false));
-    // FFmpeg 7.1 joins no tiles itself and reads no rotation or mirroring of the grid, so the picture stays as stored.
-    #[cfg(not(ffmpeg_8_0))]
-    let orientation = (0, false);
     let size = |v: i32| u32::try_from(v).ok();
     let canvas = (size(grid.coded_width)?, size(grid.coded_height)?);
     let picture = [size(grid.horizontal_offset)?, size(grid.vertical_offset)?, size(grid.width)?, size(grid.height)?];
     let [left, top, width, height] = picture;
     let fits = width > 0 && height > 0 && left + width <= canvas.0 && top + height <= canvas.1;
-    fits.then_some(TileGrid { tiles, canvas, picture, orientation })
+    fits.then_some(TileGrid { tiles, canvas, picture, orientation: grid_orientation(grid) })
+}
+
+/// How the picture of `grid` is turned and mirrored.
+#[cfg(tile_grid_side_data)]
+fn grid_orientation(grid: &ff::ffi::AVStreamGroupTileGrid) -> Orientation {
+    unsafe { slice(grid.coded_side_data, grid.nb_coded_side_data as usize) }
+        .iter()
+        .filter(|sd| sd.type_ == ff::ffi::AVPacketSideDataType::AV_PKT_DATA_DISPLAYMATRIX)
+        .find_map(|sd| matrix_orientation(unsafe { slice(sd.data, sd.size) }))
+        .unwrap_or_default()
+}
+
+/// Nothing says it in the headers of FFmpeg 7.1, so such a picture shows the way its tiles lie.
+#[cfg(all(tile_grids, not(tile_grid_side_data)))]
+fn grid_orientation(_: &ff::ffi::AVStreamGroupTileGrid) -> Orientation {
+    Orientation::default()
 }
 
 fn join_tiles(

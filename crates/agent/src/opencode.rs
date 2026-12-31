@@ -4,8 +4,10 @@
 
 use crate::discover::{agent_path, finish};
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
-use crate::offer::{self, OFFERED_VAR};
-use crate::turn::{SYSTEM, Step, TurnRequest};
+use crate::installed::{Step, TurnRequest};
+use crate::offer::OFFERED_VAR;
+use crate::offered_list;
+use crate::turn::SYSTEM;
 use crate::user_env::user_command;
 use anyhow::Context as _;
 use serde_json::{Value, json};
@@ -54,7 +56,7 @@ fn takes_more_tools(version: Option<&str>) -> bool {
 
 /// The conversation's list of tools, for an OpenCode that takes more of them as it works.
 fn offered(req: &TurnRequest) -> Option<PathBuf> {
-    offer::list(req).filter(|_| takes_more_tools(req.version.as_deref()))
+    offered_list::list(req).filter(|_| takes_more_tools(req.version.as_deref()))
 }
 
 fn system(req: &TurnRequest) -> String {
@@ -242,7 +244,7 @@ pub(crate) fn command(req: &TurnRequest) -> anyhow::Result<Command> {
     if major == Major::Two && req.resume && gone(req) {
         anyhow::bail!("SESSION_GONE: OpenCode no longer has this chat.");
     }
-    offer::start(req, offered(req)).context("Preparing the AI panel's folder")?;
+    offered_list::start(req, offered(req)).context("Preparing the AI panel's folder")?;
     let mut c = user_command(&req.exe);
     isolate(&mut c, &req.cwd, major);
     c.env("PATH", agent_path());
@@ -430,7 +432,7 @@ impl Parser {
 
     fn remember_list(&self) {
         if let (Some(session), Some(list)) = (&self.session, &self.list) {
-            offer::remember(session, list);
+            offered_list::remember(session, list);
         }
     }
 
@@ -520,7 +522,8 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::turn::{McpServer, Message};
+    use crate::installed::McpServer;
+    use crate::turn::Message;
 
     type Outcome = Result<AgentEvent, (ErrorCode, String)>;
 
@@ -708,7 +711,7 @@ mod tests {
             let mut req = TurnRequest { session: session.into(), resume, cwd: folder.clone(), ..request(version) };
             req.prompt.text = text.into();
             req.mcp.tools = json!([{"name": "analyze"}, {"name": "export_video"}, {"name": "zoom_on_clicks"}]);
-            offer::start(&req, offered(&req)).unwrap();
+            offered_list::start(&req, offered(&req)).unwrap();
             let config = if version.starts_with('2') { config_2(&req) } else { config(&req) };
             assert_eq!(config.to_string().contains(MORE_TOOLS), offered(&req).is_some(), "{version}");
             (Parser::new(&req), offered(&req))

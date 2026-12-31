@@ -1,6 +1,7 @@
+use crate::AgentId;
 use crate::flatpak::{on_host, sandbox};
-use crate::user_env::{user_command, user_var};
-use serde::{Deserialize, Serialize};
+use crate::user_env::{executable, user_command, user_var};
+use serde::Serialize;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -8,33 +9,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum AgentId {
-    Claude,
-    Opencode,
-    Codex,
-    Antigravity,
-    /// Runs in Nuzky on the user's ChatGPT sign-in, so there is nothing to install or find.
-    #[serde(rename = "chatgpt")]
-    ChatGpt,
-    /// Runs in Nuzky on the user's OpenRouter API key, on the phone.
-    #[serde(rename = "openrouter")]
-    OpenRouter,
-}
-
 impl AgentId {
-    pub fn name(self) -> &'static str {
-        match self {
-            AgentId::Claude => "Claude Code",
-            AgentId::Opencode => "OpenCode",
-            AgentId::Codex => "Codex",
-            AgentId::Antigravity => "Antigravity CLI",
-            AgentId::ChatGpt => "ChatGPT",
-            AgentId::OpenRouter => "OpenRouter",
-        }
-    }
-
     /// The executable, and the variable that points the panel at another one, such as the fake agent of the E2E tests.
     fn program(self) -> Option<(&'static str, &'static str)> {
         match self {
@@ -74,18 +49,6 @@ fn known_dirs(home: Option<&Path>) -> Vec<PathBuf> {
         dirs.extend(["/usr/local/bin", "/opt/homebrew/bin", "/usr/bin"].map(PathBuf::from));
     }
     dirs
-}
-
-pub fn executable(path: &Path) -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        path.metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        path.is_file()
-    }
 }
 
 /// The `PATH` agents are looked for and run with. An app started from the Dock or Finder gets only

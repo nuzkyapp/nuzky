@@ -45,44 +45,56 @@ pub fn refused(kind: &str) -> &'static str {
     }
 }
 
-/// Work the user may leave the phone to: what the system and the projects say it does, and whether it needs the GPU.
+/// What work in the background needs most, which decides what the system lets it do there.
+#[derive(Clone, Copy, PartialEq)]
+enum Needs {
+    Gpu,
+    Processor,
+    /// It downloads or waits for a service: Android has a kind of background work of its own for that.
+    Network,
+}
+
+/// Work the user may leave the phone to: what the system and the projects say it does, and what it needs.
 /// Its first event says so. The shell then keeps the screen on while Nuzky shows, asks the system to let the work go on
 /// in the background and shows it there with Stop. iOS lets an app in the background use the GPU only on some phones;
 /// elsewhere the work waits for the user to come back.
-fn lasting(kind: &str) -> Option<(&'static str, bool)> {
+fn lasting(kind: &str) -> Option<(&'static str, Needs)> {
     Some(match kind {
-        "export" => ("Exporting", true),
-        "exportSound" => ("Exporting the sound", false),
-        "timelineFile" => ("Packing the timeline", false),
-        "exportReels" => ("Exporting reels", true),
-        "recap" => ("Making the recap", true),
-        "captions" => ("Adding captions", true),
-        "transcribe" => ("Transcribing", true),
-        "style" => ("Learning your style", true),
-        "template" => ("Measuring the video", true),
-        "reframe" => ("Following the face", false),
-        "faces" => ("Looking for faces", false),
-        "follow" => ("Following", true),
-        "reels" => ("Making reels", false),
-        "models" | "speech-model" => ("Downloading the captions model", false),
-        "vision-models" => ("Downloading the face models", false),
-        "scene-model" => ("Downloading the scene model", false),
-        "separation-model" => ("Downloading the voice separation model", false),
-        "enhance-model" => ("Downloading the enhancing model", false),
-        "object-model" => ("Downloading the object model", false),
-        "voice-model" => ("Downloading the voice", false),
-        "makeSound" => ("Making a sound", false),
-        "ai" => ("AI is editing", false),
+        "export" => ("Exporting", Needs::Gpu),
+        "exportSound" => ("Exporting the sound", Needs::Processor),
+        "timelineFile" => ("Packing the timeline", Needs::Processor),
+        "exportReels" => ("Exporting reels", Needs::Gpu),
+        "recap" => ("Making the recap", Needs::Gpu),
+        "captions" => ("Adding captions", Needs::Gpu),
+        "transcribe" => ("Transcribing", Needs::Gpu),
+        "style" => ("Learning your style", Needs::Gpu),
+        "template" => ("Measuring the video", Needs::Gpu),
+        "reframe" => ("Following the face", Needs::Processor),
+        "faces" => ("Looking for faces", Needs::Processor),
+        "follow" => ("Following", Needs::Gpu),
+        "reels" => ("Making reels", Needs::Processor),
+        "models" | "speech-model" => ("Downloading the captions model", Needs::Network),
+        "vision-models" => ("Downloading the face models", Needs::Network),
+        "scene-model" => ("Downloading the scene model", Needs::Network),
+        "separation-model" => ("Downloading the voice separation model", Needs::Network),
+        "enhance-model" => ("Downloading the enhancing model", Needs::Network),
+        "object-model" => ("Downloading the object model", Needs::Network),
+        "voice-model" => ("Downloading the voice", Needs::Network),
+        "makeSound" => ("Making a sound", Needs::Network),
+        "ai" => ("AI is editing", Needs::Network),
         _ => return None,
     })
 }
 
 /// Says that `id` runs, when the user may leave the phone to it, as `label` when its kind alone does not name it.
 fn announce(id: &str, kind: &str, label: Option<&str>) {
-    if let Some((usual, gpu)) = lasting(kind) {
+    if let Some((usual, needs)) = lasting(kind) {
         let label = label.unwrap_or(usual);
         let title = if APP_JOBS.contains(&kind) { "Nuzky".to_owned() } else { PROJECT.lock().unwrap().clone() };
-        let start = json!({ "id": id, "kind": kind, "lasting": true, "gpu": gpu, "label": label, "title": title });
+        let (gpu, network) = (needs == Needs::Gpu, needs == Needs::Network);
+        let start = json!({
+            "id": id, "kind": kind, "lasting": true, "gpu": gpu, "network": network, "label": label, "title": title,
+        });
         emit("job", &start, &[]);
     }
 }

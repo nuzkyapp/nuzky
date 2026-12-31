@@ -4,7 +4,8 @@
 //! Gemini API (docs/research/2026-12-01-antigravity-panel.md).
 
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
-use crate::turn::{SYSTEM, Step, TurnRequest};
+use crate::installed::{Step, TurnRequest};
+use crate::turn::SYSTEM;
 use crate::user_env::user_command;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
@@ -390,7 +391,8 @@ pub(crate) fn clean(dir: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::turn::{McpServer, Message};
+    use crate::installed::McpServer;
+    use crate::turn::Message;
 
     type Outcome = Result<AgentEvent, (ErrorCode, String)>;
 

@@ -6,10 +6,11 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
 
+use crate::AgentId;
 use crate::codex;
-use crate::discover::{AgentId, find, finish_unless};
+use crate::discover::{find, finish_unless};
 use crate::event::ErrorCode;
-use crate::turn::{Step, drop_parent_session};
+use crate::installed::{Step, drop_parent_session};
 
 /// A minute of music took 30 s on 27 Dec 2026, but OpenAI may keep a sound pending for minutes.
 const TIMEOUT: Duration = Duration::from_secs(10 * 60);

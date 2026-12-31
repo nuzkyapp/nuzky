@@ -1,7 +1,8 @@
 //! Codex as `codex exec --json`: the command and a parser of its events.
 
 use crate::event::{AgentEvent, ErrorCode, ToolStatus, web_search_input};
-use crate::turn::{SYSTEM, Step, TOOL_LIMIT_S, TurnRequest};
+use crate::installed::{Step, TOOL_LIMIT_S, TurnRequest};
+use crate::turn::{INSTRUCTED_VAR, SYSTEM};
 use crate::user_env::user_command;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -43,10 +44,6 @@ const DEFERRED: &[&str] = &[
     // Over the longest wait for a job, which would else come back as a request a minute.
     "features.code_mode.default_exec_yield_time_ms=270000",
 ];
-
-/// Set for `nuzky mcp` when the agent has Nuzky's instructions from the panel. Codex repeats those of the server with
-/// every tool its model looks up.
-pub const INSTRUCTED_VAR: &str = "NUZKY_INSTRUCTED";
 
 /// The first Codex that reports the calls made from `exec`, checked with a real model.
 const REPORTS_NESTED_CALLS: (u32, u32) = (0, 178);
@@ -392,7 +389,8 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::turn::{McpServer, Message};
+    use crate::installed::McpServer;
+    use crate::turn::Message;
     use std::path::PathBuf;
 
     type Outcome = Result<AgentEvent, (ErrorCode, String)>;

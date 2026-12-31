@@ -5,8 +5,6 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
-use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// The name through which Flatpak starts a program outside the sandbox.
 const HOST: &str = "org.freedesktop.Flatpak";
@@ -130,9 +128,11 @@ fn passing(folder: &Path) -> bool {
 
 /// The agent's processes outside the sandbox, which Nuzky does not see: the systemd scope they run in, where one that
 /// makes a process group of its own stays too.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 #[derive(Clone, Debug)]
 pub(crate) struct Scope(String);
 
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl Scope {
     /// Kills whatever is left of the agent.
     pub(crate) fn kill(&self) {
@@ -145,7 +145,11 @@ impl Scope {
 }
 
 /// `on_host` for an agent that works a while, with the scope to end it by where the system has systemd.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub(crate) fn on_host_in_scope(command: Command) -> (Command, Option<Scope>) {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
     static SYSTEMD: LazyLock<bool> = LazyLock::new(|| {
         let found = Command::new("flatpak-spawn").args(["--host", "sh", "-c", "command -v systemd-run"]).output();
         found.is_ok_and(|output| output.status.success())

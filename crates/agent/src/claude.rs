@@ -1,8 +1,8 @@
 //! Claude Code as `claude -p` with stream-json output: the command and a parser of its lines.
 
-use crate::codex::INSTRUCTED_VAR;
 use crate::event::{AgentEvent, ErrorCode, ToolStatus};
-use crate::turn::{IN_ORDER, Message, SYSTEM, Step, TOOL_LIMIT_S, TurnRequest};
+use crate::installed::{Step, TOOL_LIMIT_S, TurnRequest};
+use crate::turn::{IN_ORDER, INSTRUCTED_VAR, Message, SYSTEM};
 use crate::user_env::user_command;
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
@@ -328,7 +328,7 @@ mod tests {
             effort: None,
             prompt: Message::default(),
             cwd: Default::default(),
-            mcp: crate::turn::McpServer {
+            mcp: crate::installed::McpServer {
                 command: "nuzky".into(),
                 args: vec![],
                 env: vec![],
