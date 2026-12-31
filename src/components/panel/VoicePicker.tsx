@@ -7,7 +7,7 @@ import { refreshOnlineVoices, toggleSample, useReadAloud } from "../../lib/readA
 import { stopPreview, useSounds } from "../../lib/sounds";
 import type { VoiceInfo } from "../../lib/types";
 import { chosenLanguages } from "../../lib/chosenLanguages";
-import { inLanguage, languagesOf, yoursFirst } from "../../lib/languages";
+import { inLanguage, languagesOf, voicesIn, yoursFirst } from "../../lib/languages";
 import { formatBytes } from "../settings/parts";
 import { ElevenLabsKey } from "../ElevenLabsKey";
 import { Button } from "../ui";
@@ -108,7 +108,7 @@ export function VoicePicker({ voices, value, listed, onChange, onShown }: { voic
   };
   const playing = useSounds((s) => voices.find((v) => s.preview?.id === `voice:${v.id}`));
   const names = () => [...(root.current?.querySelectorAll<HTMLElement>("[data-pick-voice]") ?? [])];
-  const here = voices.filter((v) => v.language === shown);
+  const here = voicesIn(voices, shown);
   const natural = here.filter((v) => v.natural);
   const own = here.filter((v) => v.own);
   const online = here.filter((v) => v.elevenlabs);

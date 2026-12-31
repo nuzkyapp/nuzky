@@ -57,6 +57,10 @@ pub struct VoiceInfo {
     pub own: bool,
     /// It speaks on the user's ElevenLabs account, which gets the text and charges for it.
     pub elevenlabs: bool,
+    /// The user cloned or designed it at ElevenLabs.
+    pub mine: bool,
+    /// The code of the language an ElevenLabs voice speaks best, when that is known.
+    pub native: Option<String>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -100,6 +104,11 @@ impl From<&Voice> for VoiceInfo {
             model: models.first().map_or(&*voice.id, |model| model.file).into(),
             own: voice.is_own(),
             elevenlabs: matches!(voice.engine, Engine::ElevenLabs { .. }),
+            mine: matches!(voice.engine, Engine::ElevenLabs { mine: true, .. }),
+            native: match &voice.engine {
+                Engine::ElevenLabs { native, .. } => native.clone(),
+                _ => None,
+            },
         }
     }
 }

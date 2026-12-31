@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Keyboard, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { inLanguage, languagesOf } from '../../src/lib/languages';
+import { inLanguage, languagesOf, voicesIn } from '../../src/lib/languages';
 import { soundStart } from '../../src/lib/soundPlace';
 import { LanguageMenu, yours } from '../src/LanguageMenu';
 import { say } from '../src/Messages';
@@ -58,7 +58,7 @@ export default function ReadAloud() {
   const languages = languagesOf(voices);
   const shown = chosen ?? voices.find((v) => v.id === voice)?.language ?? yours(languages, used).yours[0]?.[0] ?? 'en';
   const shownName = languages.find(([code]) => code === shown)?.[1];
-  const listed = voices.filter((v) => v.language === shown);
+  const listed = voicesIn(voices, shown);
   const speakIn = (code: string) => {
     setChosen(code);
     setError(null);

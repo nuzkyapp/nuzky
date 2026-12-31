@@ -58,6 +58,10 @@ pub enum Engine {
     ElevenLabs {
         /// Its id at ElevenLabs.
         voice: String,
+        /// The user cloned or designed it.
+        mine: bool,
+        /// The code of the language it speaks best, when that is known.
+        native: Option<String>,
     },
 }
 
@@ -108,15 +112,21 @@ impl Voice {
         }
     }
 
-    /// A voice of the user's ElevenLabs account, speaking `language`.
-    pub fn elevenlabs(voice: &str, name: String, sounds: &'static str, language: String, speaks: String) -> Self {
+    /// The voice `id` of the user's ElevenLabs account, whose `engine` is `Engine::ElevenLabs`, speaking `language`.
+    pub fn elevenlabs(
+        id: &str,
+        engine: Engine,
+        name: String,
+        sounds: &'static str,
+        (language, speaks): (String, String),
+    ) -> Self {
         Self {
-            id: Cow::Owned(format!("{ELEVENLABS_VOICE}{voice}-{language}")),
+            id: Cow::Owned(format!("{ELEVENLABS_VOICE}{id}-{language}")),
             name: Cow::Owned(name),
             language: Cow::Owned(language),
             speaks: Cow::Owned(speaks),
             sounds,
-            engine: Engine::ElevenLabs { voice: voice.into() },
+            engine,
             optional: false,
             caution: None,
             terms: None,

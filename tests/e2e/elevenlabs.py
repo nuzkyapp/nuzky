@@ -20,8 +20,9 @@ PRESS = """const b = [...document.querySelectorAll(arguments[0] + ' button')].fi
 if (!b || b.getAttribute('aria-disabled') === 'true') return false; b.focus(); b.click(); return true"""
 
 
-def voice(id, name, category, gender):
-    return {'voice_id': id, 'name': name, 'category': category, 'labels': {'gender': gender, 'descriptive': 'calm'}, 'preview_url': None}
+def voice(id, name, category, gender, language='en'):
+    return {'voice_id': id, 'name': name, 'category': category, 'is_owner': category == 'cloned',
+            'labels': {'gender': gender, 'descriptive': 'calm', 'language': language}, 'preview_url': None}
 
 
 def speech(text):
@@ -87,7 +88,7 @@ class Labs:
             answer = {'status': 'processing'} if time.time() < self.dubbed_at else {'status': 'completed', 'outputs': {
                 'lossless_audio': f'{self.url}/files/dub.flac', 'subtitles': f'{self.url}/files/dub.vtt'}}
         elif path == '/v2/voices':
-            answer = {'voices': [voice('Adela1', 'Adela', 'premade', 'female'), voice('Clone1', 'My clone', 'cloned', 'male')], 'has_more': False}
+            answer = {'voices': [voice('Zuzana1', 'Zuzana', 'professional', 'female', 'sk'), voice('Adela1', 'Adela', 'professional', 'female', 'cs'), voice('Clone1', 'My clone', 'cloned', 'male')], 'has_more': False}
         elif path == '/v1/models':
             answer = [{'model_id': 'eleven_v3', 'can_do_text_to_speech': True, 'maximum_text_length_per_request': 5000,
                        'languages': [{'language_id': code, 'name': name} for code, name in LANGUAGES]}]
@@ -240,7 +241,7 @@ def elevenlabs_voice(r):
     r.s.run(TYPE, '[data-elevenlabs-key]', GOOD)
     r.s.run(PRESS, VOICES, 'Connect')
     ids = wait(lambda: (v := r.s.run("return [...document.querySelectorAll('[data-pick-voice^=elevenlabs]')].map((b) => b.dataset.pickVoice)")) and v, 15)
-    r.check('the voices of the account are listed, the own one first', ids == ['elevenlabs-Clone1-cs', 'elevenlabs-Adela1-cs'], ids)
+    r.check('the voices of the account are listed, the own one first, then the Czech one', ids == ['elevenlabs-Clone1-cs', 'elevenlabs-Adela1-cs', 'elevenlabs-Zuzana1-cs'], ids)
     r.s.run("document.querySelector('#read-aloud-voices').parentElement.scrollIntoView()")
     r.shot('voices')
     r.s.run("document.querySelector('[data-pick-voice=elevenlabs-Clone1-cs]').click()")

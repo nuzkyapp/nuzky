@@ -30,8 +30,11 @@ pub struct VoiceInfo {
     pub name: String,
     /// How it sounds, in ElevenLabs' words, such as "female, calm".
     pub sounds: String,
-    /// The user cloned or designed it.
+    /// The user cloned or designed it, rather than added it from ElevenLabs' library.
     pub own: bool,
+    /// The code of the language whoever it was made from speaks, which it speaks best.
+    #[serde(default)]
+    pub native: Option<String>,
     /// A recording of it to listen to, which costs nothing.
     pub sample: Option<String>,
 }
@@ -153,6 +156,7 @@ impl ElevenLabs {
             voice_id: String,
             name: String,
             category: String,
+            is_owner: Option<bool>,
             #[serde(default)]
             labels: std::collections::BTreeMap<String, Option<String>>,
             preview_url: Option<String>,
@@ -171,7 +175,8 @@ impl ElevenLabs {
                         .map(|label| label.replace('_', " "))
                         .collect::<Vec<_>>()
                         .join(", "),
-                    own: matches!(v.category.as_str(), "cloned" | "generated" | "professional"),
+                    own: v.is_owner.unwrap_or(matches!(v.category.as_str(), "cloned" | "generated")),
+                    native: v.labels.get("language").cloned().flatten(),
                     id: v.voice_id,
                     name: v.name,
                     sample: v.preview_url,

@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use anyhow::Result;
 use nuzky_elevenlabs::VoiceInfo;
 pub use nuzky_elevenlabs::{Account, ElevenLabs};
-use nuzky_vision::speak::{ELEVENLABS_VOICE, Voice};
+use nuzky_vision::speak::{ELEVENLABS_VOICE, Engine, Voice};
 use serde::{Deserialize, Serialize};
 
 use crate::read_aloud::{remove_if_there, write_whole};
@@ -17,7 +17,7 @@ pub fn labs() -> ElevenLabs {
 }
 
 /// How many voices of the account an agent hears about, the user's own first.
-const TOLD: usize = 8;
+const TOLD: usize = 20;
 
 fn list() -> PathBuf {
     nuzky_session::store::data_dir().join("elevenlabs-voices.json")
@@ -63,13 +63,14 @@ fn kept() -> Listed {
     std::fs::read(list()).ok().and_then(|json| serde_json::from_slice(&json).ok()).unwrap_or_default()
 }
 
-fn speaking(info: VoiceInfo, (code, name): (String, String)) -> Voice {
+fn speaking(info: VoiceInfo, language: (String, String)) -> Voice {
     let sounds = match info.sounds.split(", ").next() {
         Some("female") => "Woman",
         Some("male") => "Man",
         _ => "Voice",
     };
-    Voice::elevenlabs(&info.id, info.name, sounds, code, name)
+    let engine = Engine::ElevenLabs { voice: info.id.clone(), mine: info.own, native: info.native };
+    Voice::elevenlabs(&info.id, engine, info.name, sounds, language)
 }
 
 /// The languages every voice of the account speaks, by code and English name.
@@ -103,7 +104,8 @@ pub fn choice() -> Option<String> {
     let Listed { voices, languages } = kept();
     let ids = |info: &VoiceInfo| {
         let own = if info.own { ", the user's own" } else { "" };
-        format!("elevenlabs-{}-<language> ({}, {}{own})", info.id, info.name, info.sounds)
+        let best = info.native.as_ref().map(|code| format!(", best in {code}")).unwrap_or_default();
+        format!("elevenlabs-{}-<language> ({}, {}{best}{own})", info.id, info.name, info.sounds)
     };
     let told: Vec<String> = voices.iter().take(TOLD).map(ids).collect();
     let codes: Vec<&str> = languages.iter().map(|(code, _)| code.as_str()).collect();

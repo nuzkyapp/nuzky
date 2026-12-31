@@ -130,8 +130,8 @@ pub fn no_voice_for(text: &str, voice: &Voice) -> Option<NoVoice> {
     let language = speak::unspoken(text, &voice.language)?;
     let online = elevenlabs::voices_in(language).into_iter();
     let own = voice.speaks.split(" (").next().unwrap_or(&voice.speaks);
-    if let Engine::ElevenLabs { voice: id } = &voice.engine {
-        let same = |v: &Voice| matches!(&v.engine, Engine::ElevenLabs { voice } if voice == id);
+    if let Engine::ElevenLabs { voice: id, .. } = &voice.engine {
+        let same = |v: &Voice| matches!(&v.engine, Engine::ElevenLabs { voice, .. } if voice == id);
         let why = match language {
             "" => format!("This text does not look {own}."),
             language => format!("This text is in {language}, not {own}."),
@@ -279,7 +279,7 @@ pub fn sample(voice: &Voice, cache: &Path, cancel: &AtomicBool) -> Result<PathBu
     if voice.is_own() {
         return Ok(make(voice.sample_text(), voice, cache, cancel, &mut |_| {})?.path);
     }
-    if let Engine::ElevenLabs { voice: id } = &voice.engine {
+    if let Engine::ElevenLabs { voice: id, .. } = &voice.engine {
         let path = cache.join("speech").join(format!("sample-{id}.mp3"));
         if !path.is_file() {
             let url =
@@ -335,7 +335,7 @@ pub fn make(
         return Ok(Made { path, words });
     }
     let mut parts = nuzky_elevenlabs::Parts::new(&folder);
-    let spoken = if let Engine::ElevenLabs { voice: id } = &voice.engine {
+    let spoken = if let Engine::ElevenLabs { voice: id, .. } = &voice.engine {
         speak_online(text, (id, &voice.language), &mut parts, cancel, progress)
     } else if voice.apart() {
         speak_naturally(text, voice, &folder, cancel, progress)

@@ -4663,6 +4663,14 @@ export type VoiceInfo = {
    * It speaks on the user's ElevenLabs account, which gets the text and charges for it.
    */
   elevenlabs: boolean,
+  /**
+   * The user cloned or designed it at ElevenLabs.
+   */
+  mine: boolean,
+  /**
+   * The code of the language an ElevenLabs voice speaks best, when that is known.
+   */
+  native: string | null,
 };
 
 export type VoiceTerms = {

@@ -22,6 +22,12 @@ export function languagesOf(voices: VoiceInfo[]): Language[] {
   return [...known].sort(byName);
 }
 
+/** The voices that speak a language, with those of ElevenLabs made from somebody who speaks it before its others; the user's own stay first. */
+export function voicesIn(voices: VoiceInfo[], code: string) {
+  const rank = (voice: VoiceInfo) => (voice.elevenlabs && !voice.mine && voice.native !== code ? 1 : 0);
+  return voices.filter((voice) => voice.language === code).sort((a, b) => rank(a) - rank(b));
+}
+
 /** Those the user chose before, the last one first, and those of their device, apart from the rest by name. */
 export function yoursFirst(languages: Language[], chosen: string[], device: readonly string[]) {
   const codes = new Set([...chosen, ...device.map((tag) => tag.split("-")[0].toLowerCase())]);
