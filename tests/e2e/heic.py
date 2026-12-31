@@ -135,7 +135,7 @@ def heic_flow(r):
         requestAnimationFrame(tick);""")
     dropped = r.s.call("""(() => {
         const b = document.querySelector('section[aria-label=Timeline] [role=listbox][aria-label="Main track"]').getBoundingClientRect();
-        const d = window.devicePixelRatio || 1;
+        const d = navigator.userAgent.includes("Windows") ? window.devicePixelRatio : 1;
         return window.__TAURI_INTERNALS__.invoke('plugin:event|emit', {event: 'tauri://drag-drop',
           payload: {paths: arguments[0], position: {x: (b.left + 2) * d, y: (b.top + b.height / 2) * d}}});
         })()""", [str(p) for p, _, _ in fixtures])

@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use base64::Engine as _;
 use base64::prelude::BASE64_STANDARD;
-use nuzky_account::{Kind, Presence};
+use nuzky_account::{Kind, Presence, Status};
 
 use super::wire::{self, Wire};
 use super::{Answer, Ask, Copying, Holder, Listed, Mine, Nearby, There, Whole, carry, left, now_ms};
@@ -53,14 +53,7 @@ fn addresses() -> Vec<String> {
 }
 
 pub(super) fn run(nearby: &Arc<Nearby>) {
-    let listener = match TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)) {
-        Ok(listener) => listener,
-        Err(error) => return log::error!("Phones cannot reach this computer: {error}"),
-    };
-    let port = listener.local_addr().map_or(0, |address| address.port());
-    let listening = nearby.clone();
-    std::thread::spawn(move || listen(&listening, &listener));
-
+    let mut port = None;
     let mut told: Option<(Vec<String>, Instant)> = None;
     let mut look = Instant::now();
     let mut now_at = addresses();
@@ -78,7 +71,7 @@ pub(super) fn run(nearby: &Arc<Nearby>) {
         news = count;
         let due = failed.is_none_or(|at| at.elapsed() >= AGAIN) || nudged;
         if stale && due && (nudged || signed_in || told.is_none() || failed.is_some()) {
-            match announce(nearby, &now_at, port) {
+            match announce(nearby, &now_at, &mut port) {
                 Ok(true) => {
                     told = Some((now_at.clone(), Instant::now()));
                     failed = None;
@@ -98,10 +91,28 @@ pub(super) fn run(nearby: &Arc<Nearby>) {
     }
 }
 
-fn announce(nearby: &Nearby, addresses: &[String], port: u16) -> Result<bool> {
+/// Opens the port phones reach this computer at. Windows asks the person about the network as soon as one opens, and a
+/// refusal closes Nuzky to phones for good, so it opens only once somebody is signed in.
+fn open_port(nearby: &Arc<Nearby>) -> Result<u16> {
+    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).context("Phones cannot reach this computer")?;
+    let port = listener.local_addr()?.port();
+    let nearby = nearby.clone();
+    std::thread::Builder::new().name("nearby-listen".into()).spawn(move || listen(&nearby, &listener))?;
+    Ok(port)
+}
+
+fn announce(nearby: &Arc<Nearby>, addresses: &[String], opened: &mut Option<u16>) -> Result<bool> {
     if nearby.leaving.load(Ordering::Acquire) {
         return Ok(false);
     }
+    if !matches!(nearby.place.account().status(false)?, Status::SignedIn { .. }) {
+        nearby.signed_out();
+        return Ok(false);
+    }
+    let port = match *opened {
+        Some(port) => port,
+        None => *opened.insert(open_port(nearby)?),
+    };
     let presence = Presence {
         name: crate::sync::computer().chars().take(80).collect(),
         kind: Kind::Computer,
