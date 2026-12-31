@@ -150,7 +150,7 @@ pub fn revision(kind: &str, revision: u64) -> Result<RevisionView> {
     let (_, body) = kept(kind, revision)?;
     if kind == STYLE {
         let then: Shared = serde_json::from_value(body).context("NEWER_NUZKY: reading that version")?;
-        let now = Store::default().shared()?;
+        let now = Store::personal().shared()?;
         return Ok(RevisionView {
             text: then.text().map(str::to_owned),
             now_text: now.text().map(str::to_owned),
@@ -190,7 +190,7 @@ pub fn restore(kind: &str, revision: u64, seen: &str, captions_changed: impl FnO
         let then: Shared = serde_json::from_value(body).context("NEWER_NUZKY: reading that version")?;
         let then = then.chosen();
         let label = format!("Restored: {}", if shown.label.is_empty() { "an earlier version" } else { &shown.label });
-        let store = Store::default();
+        let store = Store::personal();
         let now = store.shared()?;
         anyhow::ensure!(style_fingerprint(&now) == seen, "RESTORE_CHANGED: your style changed meanwhile");
         let before = store.view()?.version;
@@ -225,7 +225,7 @@ pub fn undo_restore(number: u64, captions_changed: impl FnOnce()) -> Result<()> 
     };
     match before {
         Before::Style(index) => {
-            Store::default().act(StyleAction::Restore { index })?;
+            Store::personal().act(StyleAction::Restore { index })?;
         }
         Before::Captions(styles) => {
             let now = caption_styles::list()?;
@@ -439,7 +439,7 @@ pub(crate) fn computer() -> &'static str {
 }
 
 fn sync_style(account: &Account, subject: &str, kept: &mut Option<Kept<Shared>>, mut remote: Remote) -> Result<()> {
-    let styles = Store::default();
+    let styles = Store::personal();
     for _ in 0..ATTEMPTS {
         // The account lost what this computer synced, as after a restore: start afresh.
         if kept.as_ref().is_some_and(|kept| kept.revision > remote.revision) {

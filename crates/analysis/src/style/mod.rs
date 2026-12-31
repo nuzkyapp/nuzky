@@ -15,7 +15,7 @@ pub use from_timeline::{Lesson, Recording, heard_media, lessons, speech_clips};
 pub use learn::{Choice, Correction, Learned, Moment, RULES, Rule, SETTINGS, Source, learned, settings_block};
 pub use picture::{Caption, CaptionLook, Framing, Picture, ZoomChange, picture};
 pub use score::{Passage, Score, score};
-pub use template::{Numbers, Template, TemplateRule, Unmeasured, template};
+pub use template::{Numbers, Template, TemplateRule, Unmeasured, in_a_team, template};
 
 use std::path::PathBuf;
 
@@ -24,8 +24,8 @@ use crate::{Range, Word};
 /// Pauses shorter than this are gaps inside speech, as when sound is compared.
 const MIN_PAUSE_US: i64 = 80_000;
 
-/// Where the creator's style lives. MCP serves it as nuzky://style when it exists.
-pub fn style_path() -> PathBuf {
+/// Where the creator's own style lives. A video of a team goes by the team's first (`nuzky_mcp::team_style::Whose`).
+pub fn personal_path() -> PathBuf {
     nuzky_engine::data_dir().unwrap_or_else(|| std::env::temp_dir().join("nuzky")).join("EDIT.md")
 }
 

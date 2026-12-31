@@ -1,5 +1,7 @@
 //! What new captions look like and hold, one choice at a time: what was asked for now, else what the captions they
-//! replace have, else the creator's style, else the layout for the video's shape (`caption_layouts.json`).
+//! replace have, else the style, else the layout for the video's shape (`caption_layouts.json`). In a project of a team
+//! the style is the team's, then the template's, then the creator's own (`style::Defaults`); the look and length a saved
+//! template brought are captions the project has.
 
 use anyhow::Result;
 use nuzky_analysis::CaptionGrouping;
@@ -10,6 +12,7 @@ use nuzky_engine::model::{Animation, Canvas, CaptionLook, Clip, ClipContent, Pro
 
 use crate::params::{Captions, default_look};
 use crate::style::Defaults;
+use crate::team_style::Whose;
 
 /// Fewer captions than this do not tell how many words each may hold.
 const TELLING: usize = 4;
@@ -110,11 +113,11 @@ pub fn unmoved(place: &TransformPatch, canvas: &Canvas) -> bool {
         && made.iter().any(|layout| near(place.y, layout.y) && near(place.scale, layout.scale))
 }
 
-/// What `build_captions` was asked for over what the project and the creator's style have.
+/// What `build_captions` was asked for over what the project and the style have.
 pub(crate) struct Choices {
     pub look: CaptionPreset,
     pub grouping: CaptionGrouping,
-    /// The place asked for or the creator's, only the fields they decide.
+    /// The place asked for or the style's, only the fields they decide.
     pub place: TransformPatch,
 }
 
@@ -127,8 +130,13 @@ pub(crate) fn choose(args: &Captions, project: &Project, from: &mut Defaults) ->
     let mut place = args.transform.unwrap_or_default();
     let kept = kept_look(project);
     let again = kept.is_some();
-    let mut look = match (&args.style_preset, kept) {
-        (Some(name), _) => scaled(crate::caption_styles::find(name)?),
+    let named = match &args.style_preset {
+        Some(name) => Some(crate::caption_styles::find(&Whose::of(project), name)?),
+        None if again => None,
+        None => from.team_look(),
+    };
+    let mut look = match (named, kept) {
+        (Some(named), _) => scaled(named),
         (None, Some(kept)) => kept,
         (None, None) => match from.caption_style((canvas.width, canvas.height)) {
             Some(style) => {

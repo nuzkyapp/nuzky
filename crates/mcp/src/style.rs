@@ -19,6 +19,7 @@ use nuzky_analysis::style::{
     self as learning, Alignment, Caption, CaptionLook, Choice, Correction, Framing, Learned, Picture, Piece, Place,
     Rule, Source, Template, ZoomChange,
 };
+use nuzky_engine::edit::CaptionPreset;
 use nuzky_engine::effects::framing_at;
 use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project, TextStyle, WordCorrection, unit_of};
 use nuzky_engine::speech::is_heard;
@@ -26,6 +27,8 @@ use nuzky_session::ProjectSession;
 use nuzky_session::transcripts::{Record, TranscriptStore};
 use serde::{Deserialize, Serialize};
 
+use crate::team_library::{self, Team};
+use crate::team_style::Whose;
 use crate::transcript::{Stage, Timing, best_model, models, recognise};
 
 /// Versions kept.
@@ -431,7 +434,8 @@ pub enum StyleAction {
         title: String,
     },
     /// Adds the creator's own rule, or with `index` changes it; empty text removes it. `was` is
-    /// the rule at `index` as the caller saw it, so a rule moved meanwhile is never changed instead.
+    /// the rule at `index` as the caller saw it, so a rule moved meanwhile is never changed instead. In a project of a
+    /// team it proposes the same for a rule of `team.rules`.
     #[serde(rename_all = "camelCase")]
     SetOwn {
         index: Option<usize>,
@@ -451,12 +455,13 @@ pub enum StyleAction {
         #[cfg_attr(feature = "ts", ts(optional))]
         beside: Option<bool>,
     },
-    /// Sets a row of Settings, which Nuzky's tools apply by themselves; empty `value` removes it.
+    /// Sets a row of Settings, which Nuzky's tools apply by themselves; empty `value` removes it. In a project of a team it
+    /// proposes the same for the team's.
     SetValue {
         /// edit_transcript shorten_pauses_us, edit_transcript keep_before_word_us, edit_transcript keep_after_word_us,
-        /// build_captions max_words, build_captions max_chars or build_captions y.
+        /// build_captions max_words, build_captions max_chars or build_captions y; for a team also build_captions style.
         name: String,
-        /// Microseconds, a count, or y as a fraction of the height from the middle.
+        /// Microseconds, a count, y as a fraction of the height from the middle, or a caption style by name.
         value: String,
     },
     /// The whole EDIT.md as the creator wrote it, over the version they started from.
@@ -544,13 +549,13 @@ impl Default for StyleSettings {
     }
 }
 
-impl Default for Store {
-    fn default() -> Self {
-        Self::at(learning::style_path().parent().expect("EDIT.md lives in a folder"))
-    }
-}
-
 impl Store {
+    /// The creator's own style, which holds in their personal projects; in a project of a team it only fills in what the
+    /// team's leaves open, so what edits a project asks `crate::team_style::Whose` instead.
+    pub fn personal() -> Self {
+        Self::at(learning::personal_path().parent().expect("EDIT.md lives in a folder"))
+    }
+
     /// The style in `dir`, which holds EDIT.md.
     pub fn at(dir: impl Into<PathBuf>) -> Self {
         Self { dir: dir.into() }
@@ -1352,7 +1357,7 @@ fn rearrange(doc: &mut Doc, accepted: &mut BTreeMap<String, Accepted>, frozen: &
 
 /// The first of the creator's rules `text` seems to say again or refine: most words of the shorter one are in the
 /// other, by how they start, so another ending is the same word. Rules for different things are never similar.
-fn similar(own: &[String], text: &str) -> Option<usize> {
+pub(crate) fn similar(own: &[String], text: &str) -> Option<usize> {
     let words = |rule: &str| -> std::collections::BTreeSet<String> {
         let words = rule.split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() >= 4);
         words.map(|w| w.to_lowercase().chars().take(5).collect()).collect()
@@ -1409,7 +1414,7 @@ pub fn for_agent(view: &StyleView, style: Option<ForAgent>, whole: bool) -> Resu
 }
 
 /// The values of Settings an agent can set for the creator.
-const VALUES: &[&str] = &[
+pub(crate) const VALUES: &[&str] = &[
     "edit_transcript shorten_pauses_us",
     "edit_transcript keep_before_word_us",
     "edit_transcript keep_after_word_us",
@@ -1417,6 +1422,9 @@ const VALUES: &[&str] = &[
     "build_captions max_chars",
     "build_captions y",
 ];
+
+/// The row that holds the look of captions.
+const LOOK: &str = "build_captions style";
 
 /// How the learned rule a value belongs to says it in words.
 fn in_words(name: &str, value: &str) -> Option<String> {
@@ -1430,34 +1438,86 @@ fn in_words(name: &str, value: &str) -> Option<String> {
     }
 }
 
-/// The rows of EDIT.md's Settings that stand in for tool arguments an agent leaves out, read anew
-/// on every call, after those of the project's template, which win in its project. A row that does not hold a
-/// value the tool takes is skipped with a warning, so the style never stops an edit; so is an EDIT.md that
-/// exists but cannot be read.
+/// Whose Settings a value comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Giver {
+    Team,
+    Template,
+    Own,
+}
+
+/// The rows of Settings that stand in for tool arguments an agent leaves out, read anew on every call, in the order they
+/// win: in a project of a team the team's, then those of the project's template, then the creator's own from EDIT.md. A row
+/// that does not hold a value the tool takes is skipped with a warning, so the style never stops an edit; so is a style
+/// that exists but cannot be read.
 #[derive(Default)]
 pub struct Defaults {
-    rows: Vec<(String, String)>,
-    template: Vec<(String, String)>,
-    unreadable: Option<String>,
-    used: serde_json::Map<String, serde_json::Value>,
-    from_template: serde_json::Map<String, serde_json::Value>,
+    layers: Vec<(Giver, Vec<(String, String)>)>,
+    whose: Option<Team>,
+    unreadable: Vec<String>,
+    used: Vec<(Giver, String, serde_json::Value)>,
     warnings: Vec<String>,
 }
 
 impl Defaults {
-    /// The style's rows after the rows of `template`, the project's.
-    pub fn read(template: Option<&nuzky_engine::model::ProjectTemplate>) -> Self {
-        let template = template.map(|t| Doc::parse(&t.text).settings()).unwrap_or_default();
-        match fs::read_to_string(learning::style_path()) {
-            Ok(text) => Self { rows: Doc::parse(&text).settings(), template, ..Self::default() },
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Self { template, ..Self::default() },
-            Err(e) => Self { unreadable: Some(e.to_string()), template, ..Self::default() },
+    /// What holds in `project`.
+    pub fn read(project: &Project) -> Self {
+        let mut read = Self::default();
+        if let Some(team) = team_library::of(project) {
+            match team_library::style(&team.id) {
+                Ok((_, rows)) => read.layers.push((Giver::Team, rows)),
+                Err(error) => read.unreadable.push(format!(
+                    "The style of the team {} could not be read ({error:#}), so what comes after it applies instead",
+                    team.name
+                )),
+            }
+            read.whose = Some(team);
+        }
+        if let Some(template) = &project.template {
+            read.layers.push((Giver::Template, Doc::parse(&template.text).settings()));
+        }
+        read.add_personal();
+        read
+    }
+
+    /// What the creator's own style says, whatever project is open.
+    pub fn personal() -> Self {
+        let mut read = Self::default();
+        read.add_personal();
+        read
+    }
+
+    fn add_personal(&mut self) {
+        match fs::read_to_string(learning::personal_path()) {
+            Ok(text) => self.layers.push((Giver::Own, Doc::parse(&text).settings())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => {
+                self.unreadable.push(format!("EDIT.md could not be read ({e}), so the defaults apply instead"));
+            }
+        }
+    }
+
+    /// Whether the team gave any of the values taken so far.
+    pub fn took_from_team(&self) -> bool {
+        self.used.iter().any(|(from, ..)| *from == Giver::Team)
+    }
+
+    /// Whether a tool takes `value` for the row `name`; none for a row no tool reads.
+    pub(crate) fn fits(name: &str, value: &str) -> Option<bool> {
+        let mut read =
+            Self { layers: vec![(Giver::Own, vec![(name.to_owned(), value.to_owned())])], ..Self::default() };
+        match name {
+            "Punch in" => Some(read.punch_in().is_some()),
+            // Learning writes its sizes for a frame of this size.
+            LOOK => Some(read.caption_style((1080, 1920)).is_some()),
+            _ => Self::takes(name, value),
         }
     }
 
     /// Whether the row `name` takes `value`; none for a row that is not in `VALUES`.
     fn takes(name: &str, value: &str) -> Option<bool> {
-        let mut read = Self { rows: vec![(name.to_owned(), value.to_owned())], ..Self::default() };
+        let mut read =
+            Self { layers: vec![(Giver::Own, vec![(name.to_owned(), value.to_owned())])], ..Self::default() };
         Some(match name {
             "edit_transcript shorten_pauses_us" => read.pause_us().is_some(),
             "edit_transcript keep_before_word_us" => read.keep_before_word_us().is_some(),
@@ -1496,13 +1556,10 @@ impl Defaults {
         })
     }
 
-    // An unreadable EDIT.md is reported once the rows every edit relies on are read; these optional rows stay quiet,
+    // An unreadable style is reported once the rows every edit relies on are read; these optional rows stay quiet,
     // so a pause the agent gives itself still warns about nothing.
     pub fn keep_before_word_us(&mut self) -> Option<i64> {
-        if self.unreadable.is_some() {
-            return None;
-        }
-        self.take(
+        self.take_quietly(
             "edit_transcript keep_before_word_us",
             "keep_before_word_us",
             "a whole number from 0 to 1000000",
@@ -1511,12 +1568,12 @@ impl Defaults {
     }
 
     pub fn keep_after_word_us(&mut self) -> Option<i64> {
-        if self.unreadable.is_some() {
-            return None;
-        }
-        self.take("edit_transcript keep_after_word_us", "keep_after_word_us", "a whole number from 0 to 1000000", |v| {
-            v.parse().ok().filter(|us| (0..=1_000_000).contains(us))
-        })
+        self.take_quietly(
+            "edit_transcript keep_after_word_us",
+            "keep_after_word_us",
+            "a whole number from 0 to 1000000",
+            |v| v.parse().ok().filter(|us| (0..=1_000_000).contains(us)),
+        )
     }
 
     pub fn max_words(&mut self) -> Option<usize> {
@@ -1531,10 +1588,21 @@ impl Defaults {
         })
     }
 
+    /// The caption style the team's row names, one of its own or of Nuzky's, as if it had been asked for by name. Else
+    /// the row holds a whole look, as learning writes it, which `caption_style` reads.
+    pub fn team_look(&mut self) -> Option<CaptionPreset> {
+        let team = self.whose.clone()?;
+        let (_, rows) = self.layers.iter().find(|(from, _)| *from == Giver::Team)?;
+        let (_, name) = rows.iter().find(|(row, _)| row == LOOK)?;
+        let found = crate::caption_styles::find(&Whose::Team(team), name).ok()?;
+        self.used.push((Giver::Team, "style_preset".to_owned(), found.name.clone().into()));
+        Some(found)
+    }
+
     /// The learned caption look on a canvas of this size. Learning writes its sizes for a frame
     /// 1080 pixels across its shorter side.
     pub fn caption_style(&mut self, (width, height): (u32, u32)) -> Option<TextStyle> {
-        self.take("build_captions style", "style", "a caption style that fits this canvas", |v| {
+        self.take(LOOK, "style", "a caption style that fits this canvas", |v| {
             let mut style: TextStyle = serde_json::from_str(v).ok()?;
             style.scale_pixels(unit_of(width, height));
             nuzky_session::text_style(&style, (width, height)).is_ok().then_some(style)
@@ -1548,44 +1616,114 @@ impl Defaults {
         expected: &str,
         parse: impl Fn(&str) -> Option<T>,
     ) -> Option<T> {
-        if let Some(error) = self.unreadable.take() {
-            self.warnings.push(format!("EDIT.md could not be read ({error}), so the defaults apply instead"));
-        }
-        if let Some((_, value)) = self.template.iter().find(|(name, _)| name == row) {
-            match parse(value) {
-                Some(parsed) => {
-                    self.from_template.insert(argument.to_owned(), serde_json::to_value(&parsed).unwrap_or_default());
-                    return Some(parsed);
-                }
-                None => self.warnings.push(format!(
-                    "The template's Settings row \"{row}\" is not {expected}, so the style or the default applies instead"
-                )),
-            }
-        }
-        let (_, value) = self.rows.iter().find(|(name, _)| name == row)?;
-        let parsed = parse(value);
-        if let Some(p) = &parsed {
-            self.used.insert(argument.to_owned(), serde_json::to_value(p).unwrap_or_default());
-        } else {
-            self.warnings
-                .push(format!("EDIT.md's Settings row \"{row}\" is not {expected}, so the default applies instead"));
-        }
-        parsed
+        self.warnings.append(&mut self.unreadable);
+        self.take_quietly(row, argument, expected, parse)
     }
 
-    /// `response` with `from_style` and `from_template`, the values taken from the style and from the project's
-    /// template, and `style_warnings`.
-    pub fn note(self, mut response: serde_json::Value) -> serde_json::Value {
-        if !self.used.is_empty() {
-            response["from_style"] = self.used.into();
+    fn take_quietly<T: Serialize>(
+        &mut self,
+        row: &str,
+        argument: &str,
+        expected: &str,
+        parse: impl Fn(&str) -> Option<T>,
+    ) -> Option<T> {
+        for (from, rows) in &self.layers {
+            let Some((_, value)) = rows.iter().find(|(name, _)| name == row) else { continue };
+            if let Some(parsed) = parse(value) {
+                self.used.push((*from, argument.to_owned(), serde_json::to_value(&parsed).unwrap_or_default()));
+                return Some(parsed);
+            }
+            self.warnings.push(match from {
+                Giver::Team => format!(
+                    "The team's value \"{row}\" is not {expected}, so the template, the creator's own style or the default applies instead"
+                ),
+                Giver::Template => format!(
+                    "The template's Settings row \"{row}\" is not {expected}, so the style or the default applies instead"
+                ),
+                Giver::Own => {
+                    format!("EDIT.md's Settings row \"{row}\" is not {expected}, so the default applies instead")
+                }
+            });
         }
-        if !self.from_template.is_empty() {
-            response["from_template"] = self.from_template.into();
+        None
+    }
+
+    /// `response` with `from_team`, `from_template` and `from_style`, the values taken from the team's style, from the
+    /// project's template and from the creator's own style, and `style_warnings`.
+    pub fn note(self, mut response: serde_json::Value) -> serde_json::Value {
+        for (from, argument, value) in self.used {
+            let field = match from {
+                Giver::Team => "from_team",
+                Giver::Template => "from_template",
+                Giver::Own => "from_style",
+            };
+            response[field][argument] = value;
         }
         if !self.warnings.is_empty() {
             response["style_warnings"] = self.warnings.into();
         }
         response
+    }
+}
+
+/// The parts of the creator's own style they can give to a team: each heading and text, with nothing of the recordings
+/// it was learned from.
+pub struct Shareable {
+    pub rules: Vec<(String, String)>,
+    pub values: Vec<(String, String)>,
+    /// How many rules stay out, since they name a recording or a video.
+    pub left_out: usize,
+}
+
+/// A line of an older form's evidence, "- talk.mp4 0:31.1 kept \"Follow me\"": it quotes a recording at a time.
+fn quotes_a_moment(line: &str) -> bool {
+    let clock = |word: &str| {
+        let parts = word.split_once(':');
+        parts.is_some_and(|(minutes, seconds)| {
+            let digits = |text: &str| !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+            digits(minutes) && seconds.len() >= 2 && digits(seconds)
+        })
+    };
+    line.trim_start().strip_prefix("- ").is_some_and(|rest| rest.split_whitespace().any(clock))
+}
+
+impl Store {
+    /// What of the style can go to a team, in today's form whatever form the file has.
+    pub fn shareable(&self) -> Result<Shareable> {
+        let current = {
+            let _lock = self.lock()?;
+            self.synced()?.pop().unwrap_or_default()
+        };
+        let mut doc = Doc::parse(current.text.as_deref().unwrap_or(""));
+        let mut accepted = current.accepted.clone();
+        rearrange(&mut doc, &mut accepted, &current.frozen);
+        let videos = self.taught_by().into_iter().chain(accepted.into_values().filter_map(|rule| rule.template));
+        let mut names: Vec<String> = videos
+            .flat_map(|name| {
+                let stem = Path::new(&name).file_stem().map(|stem| stem.to_string_lossy().to_lowercase());
+                [Some(name.to_lowercase()), stem].into_iter().flatten()
+            })
+            .collect();
+        // One plain word, such as "podcast", names no video.
+        names.retain(|name| name.chars().count() >= 10 || name.contains(|c: char| !c.is_alphabetic()));
+        names.retain(|name| name.chars().count() >= 4);
+        let names_one = |text: &str| names.iter().any(|name| text.to_lowercase().contains(name));
+
+        let own = doc.own_whole().into_iter().map(|rule| {
+            let (label, text) = Label::of(&rule);
+            let only = Label { topic: Topic::General, only_for: label.only_for };
+            (label.topic.heading().to_owned(), only.on(text))
+        });
+        let learned = doc.rules().into_iter().filter_map(|title| {
+            let text = doc.rule_text(title)?;
+            let kept: Vec<&str> = text.lines().filter(|line| !quotes_a_moment(line)).collect();
+            Some((title.to_owned(), kept.join("\n").trim().to_owned()))
+        });
+        let mut rules: Vec<(String, String)> = own.chain(learned).filter(|(_, text)| !text.is_empty()).collect();
+        let all = rules.len();
+        rules.retain(|(_, text)| !names_one(text));
+        let values = doc.settings().into_iter().filter(|(name, value)| Defaults::fits(name, value) == Some(true));
+        Ok(Shareable { left_out: all - rules.len(), rules, values: values.collect() })
     }
 }
 
@@ -2121,10 +2259,11 @@ pub struct Moment {
 }
 
 /// What learning from a project the creator exported, or `edited` after an AI cut it, needs, taken
-/// now. None while the creator turned off learning from their edits, while an AI run is open, or for edits when no AI run was kept. It costs a
-/// look at the project's newest versions, so the slow part is left to `Moment::lesson`.
+/// now. None for a video of a team, also of one the account has left, since the creator's own style must not learn how a
+/// team edits; while the creator turned off learning from their edits, while an AI run is open, or for edits when no AI
+/// run was kept. It costs a look at the project's newest versions, so the slow part is left to `Moment::lesson`.
 pub fn moment(session: &ProjectSession, project: Project, run_open: bool, edited: bool) -> Result<Option<Moment>> {
-    moment_for(&Store::default(), session, project, run_open, edited)
+    moment_for(&Store::personal(), session, project, run_open, edited)
 }
 
 fn moment_for(
@@ -2134,7 +2273,7 @@ fn moment_for(
     run_open: bool,
     edited: bool,
 ) -> Result<Option<Moment>> {
-    if !store.settings().learn_from_edits {
+    if project.team.is_some() || !store.settings().learn_from_edits {
         return Ok(None);
     }
     if run_open {

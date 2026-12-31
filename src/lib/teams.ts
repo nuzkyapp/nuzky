@@ -3,7 +3,7 @@ import { create } from "zustand";
 import { api, errorText, plainError, type InTeam } from "./api";
 import { stored } from "./stored";
 import { currentEpoch, useEditor } from "./store";
-import type { Project, ProjectTeam, Team, TeamEntry, TeamsView, TeamView } from "./types";
+import type { OwnStyleRule, Project, ProjectTeam, Team, TeamEntry, TeamsView, TeamStyle, TeamStyleAction, TeamView } from "./types";
 
 /**
  * The teams of the account signed in, as this computer knows them, also without the internet. The backend syncs them by
@@ -16,12 +16,14 @@ type Teams = {
   shown: string | null;
   /** What each team shares, once `loadTeamItems` asked for it, kept fresh from then on. */
   items: Record<string, TeamEntry[]>;
+  /** The style of each team, once `loadTeamStyle` asked for it, kept fresh from then on. */
+  styles: Record<string, TeamStyle>;
   /** Teams the account is no longer in, told by the window until `forgetLeft`. */
   left: Team[];
   error: string | null;
 };
 
-export const useTeams = create<Teams>(() => ({ view: null, shown: null, items: {}, left: [], error: null }));
+export const useTeams = create<Teams>(() => ({ view: null, shown: null, items: {}, styles: {}, left: [], error: null }));
 
 const set = useTeams.setState;
 const get = useTeams.getState;
@@ -48,8 +50,9 @@ function take(view: TeamsView) {
   const switched = before?.account !== view.account;
   const wanted = switched ? (view.account ? stored<string>(shownKey(view.account)) : null) : get().shown;
   const shown = teamOf(view, wanted)?.team.id ?? null;
-  const items = switched ? {} : Object.fromEntries(Object.entries(get().items).filter(([team]) => teamOf(view, team)));
-  set({ view, shown, items, ...(switched ? { left: [] } : {}) });
+  const still = <T,>(of: Record<string, T>): Record<string, T> => (switched ? {} : Object.fromEntries(Object.entries(of).filter(([team]) => teamOf(view, team))));
+  const items = still(get().items);
+  set({ view, shown, items, styles: still(get().styles), ...(switched ? { left: [] } : {}) });
   for (const team of Object.keys(items)) void loadTeamItems(team);
 }
 
@@ -112,6 +115,32 @@ export async function loadTeamItems(team: string): Promise<void> {
   }
 }
 
+/** Reads a team's style with what agents propose; from then on every change arrives by itself. */
+export async function loadTeamStyle(team: string) {
+  try {
+    const style = await asAccount((account) => api.teamStyle(account, team));
+    if (teamOf(get().view, team)) set((s) => ({ styles: { ...s.styles, [team]: style }, error: null }));
+  } catch (e) {
+    const text = errorText(e);
+    if (!/^(ACCOUNT_CHANGED|NOT_IN_TEAM):/.test(text)) set({ error: plainError(text) });
+  }
+}
+
+/** One change of a team's style by the person; rejects with why it did not happen. */
+export async function changeTeamStyle(team: string, action: TeamStyleAction) {
+  const style = await asAccount((account) => api.teamStyleAct(account, team, action));
+  if (teamOf(get().view, team)) set((s) => ({ styles: { ...s.styles, [team]: style } }));
+}
+
+export const confirmProposal = (team: string, proposal: string) => changeTeamStyle(team, { type: "confirm", proposal });
+export const refuseProposal = (team: string, proposal: string) => changeTeamStyle(team, { type: "refuse", proposal });
+
+/** Gives a team the rules the person chose of `api.teamOwnStyle`, word for word. */
+export const shareOwnStyle = (team: string, rules: OwnStyleRule[]) => changeTeamStyle(team, { type: "share", rules });
+
+/** The proposals that wait in all teams or one, for the count beside Team home. */
+export const waitingProposals = (team?: string) => (s: Teams) => (s.view?.teams ?? []).filter((of) => !team || of.team.id === team).reduce((sum, of) => sum + of.proposals, 0);
+
 /**
  * Makes the open video one of a team, or a personal one with null, which is no undo step. Resolves with the team it was
  * in before, for the Undo of the message, or `undefined` when nothing changed.
@@ -142,4 +171,7 @@ void listen<TeamsView>("teams-changed", (e) => {
   take(e.payload);
 });
 void listen<Team[]>("teams-left", (e) => set((s) => ({ left: [...s.left, ...e.payload] })));
+void listen("team-style-changed", () => {
+  for (const team of Object.keys(get().styles)) void loadTeamStyle(team);
+});
 void loadTeams();

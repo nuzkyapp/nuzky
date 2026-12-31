@@ -18,6 +18,7 @@ use anyhow::Result;
 use nuzky_account::Account;
 use nuzky_account::teams::{ItemChange, TeamError, explain};
 use nuzky_mcp::team_library::{self, Action, Change, Item, Kind, Library, Team};
+use nuzky_mcp::team_style;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -93,6 +94,8 @@ pub struct RefusedChange {
 pub struct TeamView {
     pub team: Team,
     pub sync: TeamSync,
+    /// Changes of its style agents propose that wait for a person.
+    pub proposals: usize,
 }
 
 /// The teams of the account signed in, as this device knows them.
@@ -209,6 +212,24 @@ fn tell_soon() {
     }
 }
 
+/// The library or the proposals of a team changed on the disk, maybe by another Nuzky, as an agent's.
+pub(crate) fn files_changed() {
+    let view = view();
+    if view.teams.iter().any(|team| team.sync.waiting > team.sync.refused.len()) && !view.offline {
+        nudge();
+    }
+    if let Some(window) = WINDOW.get() {
+        window.changed(&view);
+    }
+}
+
+/// Says how it stands before a file that takes a while, however soon after the last time.
+fn tell_before(bytes: u64) {
+    if bytes > 1 << 20 {
+        tell();
+    }
+}
+
 pub(crate) fn tell() {
     if let Some(window) = WINDOW.get() {
         window.changed(&view());
@@ -227,7 +248,8 @@ pub fn view() -> TeamsView {
                 error: Some(format!("{error:#}")),
                 ..TeamSync::default()
             });
-            TeamView { team, sync }
+            let proposals = team_style::view(&team.id).map_or(0, |style| style.proposals.len());
+            TeamView { team, sync, proposals }
         })
         .collect();
     live(|live| TeamsView {
@@ -449,12 +471,18 @@ impl Round<'_> {
             live(|live| *live = Live { max_teams: live.max_teams, ..Live::default() });
             return Ok(());
         };
-        let teams = look(self.account, &subject)?;
+        // What a round writes is for its account, also when somebody else signs in while it runs.
+        let ended = team_library::as_account(&subject, || Ok(self.of_account(&subject)));
+        ended.map_err(here)?
+    }
+
+    fn of_account(&self, subject: &str) -> Result<(), TeamError> {
+        let teams = look(self.account, subject)?;
         let mut well = Vec::new();
         for team in &teams {
             self.go_on()?;
             team_live(&team.id, |live| live.syncing = true);
-            let ended = self.exchange(&subject, team);
+            let ended = self.exchange(subject, team);
             let ended = self.of_team(team, ended)?;
             team_live(&team.id, |live| live.syncing = false);
             if ended {
@@ -463,7 +491,7 @@ impl Round<'_> {
         }
         for team in well {
             self.go_on()?;
-            let ended = self.fetch(&subject, team);
+            let ended = self.fetch(subject, team);
             if self.of_team(team, ended)? {
                 team_live(&team.id, |live| live.synced_ms = Some(now_ms()));
             }
@@ -531,7 +559,7 @@ impl Round<'_> {
         if items.len() < count {
             log::warn!("{} items of a team are for a newer Nuzky", count - items.len());
         }
-        team_library::update_as(Some(subject), &team.id, |library| {
+        team_library::update(&team.id, |library| {
             if changed.reset {
                 library.items.clear();
             }
@@ -580,7 +608,7 @@ impl Round<'_> {
                         settle(library, change, item);
                         Ok(())
                     };
-                    team_library::update_as(Some(subject), &team.id, settled).map_err(here)?;
+                    team_library::update(&team.id, settled).map_err(here)?;
                 }
                 Err(error) => match error.refusal() {
                     // Not of this change, but of the team or its storage: it waits as it is.
@@ -598,7 +626,7 @@ impl Round<'_> {
                             }
                             Ok(())
                         };
-                        team_library::update_as(Some(subject), &team.id, refuse).map_err(here)?;
+                        team_library::update(&team.id, refuse).map_err(here)?;
                     }
                 },
             }
@@ -674,6 +702,7 @@ impl Round<'_> {
             let (used_bytes, limit_bytes) = (Some(*used), Some(team.limit_bytes));
             return Err(TeamError::Refused { code: FULL.into(), used_bytes, limit_bytes });
         }
+        tell_before(size);
         self.in_turn(&|| self.account.upload_team_file(subject, &team.id, hash, &path, &|| self.cancelled()))?;
         *used += size;
         Ok(())
@@ -708,6 +737,7 @@ impl Round<'_> {
                 return Ok(());
             }
             team_live(&team.id, |live| live.downloading = true);
+            tell_before(item.size.unwrap_or(0));
             self.fetch_one(subject, team, item)?;
         }
         team_library::tidy_files(&team.id).map_err(here)
@@ -744,9 +774,9 @@ impl Round<'_> {
                 library.unusable.insert(hash.to_owned());
                 Ok(())
             };
-            return team_library::update_as(Some(subject), &team.id, refuse).map_err(here);
+            return team_library::update(&team.id, refuse).map_err(here);
         }
-        team_library::finish(subject, &team.id, item).map_err(here)?;
+        team_library::finish(&team.id, item).map_err(here)?;
         tell_soon();
         Ok(())
     }

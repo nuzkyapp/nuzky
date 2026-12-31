@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 
 import type {
+  OwnStyle,
+  OwnStyleRule,
   Team,
   TeamAdded,
   TeamEntry,
@@ -10,6 +12,8 @@ import type {
   TeamRevision,
   TeamRole,
   TeamStorage,
+  TeamStyle,
+  TeamStyleAction,
   TeamSuggestion,
   TeamsView,
   TeamView,
@@ -29,12 +33,14 @@ type Teams = {
   view: TeamsView | null;
   /** What each team shares, once `loadTeamItems` asked for it, kept fresh from then on. */
   items: Record<string, TeamEntry[]>;
+  /** The style of each team, once `loadTeamStyle` asked for it, kept fresh from then on. */
+  styles: Record<string, TeamStyle>;
   /** Teams the account is no longer in, until `forgetLeft`. */
   left: Team[];
   error: string | null;
 };
 
-export const useTeams = create<Teams>(() => ({ view: null, items: {}, left: [], error: null }));
+export const useTeams = create<Teams>(() => ({ view: null, items: {}, styles: {}, left: [], error: null }));
 
 const set = useTeams.setState;
 const get = useTeams.getState;
@@ -64,8 +70,9 @@ export const listedIn = (project: Pick<HomeProject, 'team' | 'teamLeft'>, shown:
 
 function take(view: TeamsView) {
   const switched = get().view?.account !== view.account;
-  const items = switched ? {} : Object.fromEntries(Object.entries(get().items).filter(([team]) => teamOf(view, team)));
-  set({ view, items, ...(switched ? { left: [] } : {}) });
+  const still = <T,>(of: Record<string, T>): Record<string, T> => (switched ? {} : Object.fromEntries(Object.entries(of).filter(([team]) => teamOf(view, team))));
+  const items = still(get().items);
+  set({ view, items, styles: still(get().styles), ...(switched ? { left: [] } : {}) });
   for (const team of Object.keys(items)) void loadTeamItems(team);
 }
 
@@ -112,6 +119,26 @@ export async function loadTeamItems(team: string): Promise<void> {
     if (again) void loadTeamItems(team);
   }
 }
+
+/** Reads a team's style with what agents propose; from then on every change arrives by itself. */
+export async function loadTeamStyle(team: string) {
+  try {
+    const style = await ask<TeamStyle>('teamStyle', { team });
+    if (teamOf(get().view, team)) set((s) => ({ styles: { ...s.styles, [team]: style }, error: null }));
+  } catch (e) {
+    if (!/(ACCOUNT_CHANGED|NOT_IN_TEAM):/.test(String(e))) set({ error: message(e) });
+  }
+}
+
+/** One change of a team's style by the person; rejects with why it did not happen. */
+export async function changeTeamStyle(team: string, action: TeamStyleAction) {
+  const style = await ask<TeamStyle>('teamStyleAct', { team, action });
+  if (teamOf(get().view, team)) set((s) => ({ styles: { ...s.styles, [team]: style } }));
+}
+
+/** What of the person's own style can go to a team, exactly as it would, and giving a team those rules of it they chose. */
+export const ownStyle = () => result<OwnStyle>('teamOwnStyle');
+export const shareOwnStyle = (team: string, rules: OwnStyleRule[]) => changeTeamStyle(team, { type: 'share', rules });
 
 /** What a person does with teams; `src/lib/api.ts` says more of each. All reject with why it did not work. */
 export const teams = {
@@ -175,5 +202,7 @@ listen((kind, value) => {
   if (kind === 'teams') {
     came++;
     take(value);
+  } else if (kind === 'teamStyleChanged') {
+    for (const team of Object.keys(get().styles)) void loadTeamStyle(team);
   } else if (kind === 'teamsLeft') set((s) => ({ left: [...s.left, ...value] }));
 });

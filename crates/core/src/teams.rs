@@ -18,6 +18,7 @@ use nuzky_engine::model::{Asset, AssetKind, Credit, ProjectTeam};
 use nuzky_engine::{Project, color, text};
 use nuzky_mcp::sounds::{self, Kind as SoundKind};
 use nuzky_mcp::team_library::{self, Item, Kind, Role, Team};
+use nuzky_mcp::team_style::{self, OwnRule, OwnStyle, TeamStyle};
 use nuzky_mcp::{caption_styles, templates};
 use nuzky_session::store;
 use serde::{Deserialize, Serialize};
@@ -218,6 +219,11 @@ fn signed_in(expected: &str) -> Result<()> {
 fn member(expected: &str, team: &str) -> Result<Team> {
     signed_in(expected)?;
     team_library::team(team)?.context("NOT_IN_TEAM: You're no longer in that team.")
+}
+
+/// Runs `work` on the team, whose every change is refused once another account than `expected` is signed in.
+fn on<T>(expected: &str, team: &str, work: impl FnOnce(Team) -> Result<T>) -> Result<T> {
+    team_library::as_account(expected, || work(member(expected, team)?))
 }
 
 fn found(expected: &str, team: &str, item: &str) -> Result<Item> {
@@ -603,7 +609,7 @@ fn add_file(expected: &str, team: &Team, kind: Kind, path: &Path, details: Detai
             meta.insert("credit".into(), serde_json::to_value(credit)?);
         }
     }
-    // Hashed and copied before anything is said about it; another account cannot take it over (`put_as`).
+    // Hashed and copied before anything is said about it; another account cannot take it over (`as_account`).
     member(expected, &team.id)?;
     let extension = path.extension().and_then(|extension| extension.to_str()).map(str::to_lowercase);
     let extension = extension.filter(|x| x.len() <= 16 && x.bytes().all(|b| b.is_ascii_alphanumeric()));
@@ -616,7 +622,7 @@ fn add_file(expected: &str, team: &Team, kind: Kind, path: &Path, details: Detai
     let mine = face(&|field| meta.get(field).cloned());
     let before = known.iter().find(|item| kind == Kind::Font && face(&|field| item.meta.get(field).cloned()) == mine);
     let before = before.map(|item| item.id.clone());
-    team_library::put_as(Some(expected), &team.id, before.as_deref(), kind, &name, meta.into(), Some(hash))
+    team_library::put(&team.id, before.as_deref(), kind, &name, meta.into(), Some(hash))
 }
 
 fn font_name(meta: &Map<String, Value>) -> String {
@@ -647,24 +653,25 @@ pub fn add_files(
     rights: bool,
     cancel: &AtomicBool,
 ) -> Result<Added> {
-    let team = member(expected, team)?;
-    ensure!(kind.has_file(), "INVALID_ARGUMENTS: a {kind:?} is no file");
-    ensure!(rights || !matches!(kind, Kind::Sound | Kind::Font), RIGHTS);
-    let mut done = Added::default();
-    for path in paths {
-        crate::jobs::check_cancelled(cancel)?;
-        let song = (kind == Kind::Sound).then(|| song_of(path)).flatten();
-        let ended = match song {
-            Some(id) => put_song(expected, &team, &id).map_err(|_| {
-                anyhow::anyhow!(
-                    "is a song from YouTube, which a team shares as a link. Add it by its link on a computer"
-                )
-            }),
-            None => add_file(expected, &team, kind, path, Details { role, ..Details::default() }),
-        };
-        keep(&mut done, ended, || path.file_name().unwrap_or_default().to_string_lossy().into_owned())?;
-    }
-    Ok(done)
+    on(expected, team, |team| {
+        ensure!(kind.has_file(), "INVALID_ARGUMENTS: a {kind:?} is no file");
+        ensure!(rights || !matches!(kind, Kind::Sound | Kind::Font), RIGHTS);
+        let mut done = Added::default();
+        for path in paths {
+            crate::jobs::check_cancelled(cancel)?;
+            let song = (kind == Kind::Sound).then(|| song_of(path)).flatten();
+            let ended = match song {
+                Some(id) => put_song(&team, &id).map_err(|_| {
+                    anyhow::anyhow!(
+                        "is a song from YouTube, which a team shares as a link. Add it by its link on a computer"
+                    )
+                }),
+                None => add_file(expected, &team, kind, path, Details { role, ..Details::default() }),
+            };
+            keep(&mut done, ended, || path.file_name().unwrap_or_default().to_string_lossy().into_owned())?;
+        }
+        Ok(done)
+    })
 }
 
 /// Adds `ended` to `done`; what concerns more than the one thing called `name` ends it all.
@@ -678,7 +685,7 @@ fn keep(done: &mut Added, ended: Result<String>, name: impl Fn() -> String) -> R
     Ok(())
 }
 
-fn put_song(expected: &str, team: &Team, video_id: &str) -> Result<String> {
+fn put_song(team: &Team, video_id: &str) -> Result<String> {
     let known = team_library::items(&team.id, Some(Kind::YoutubeSong))?;
     if let Some(same) = known.iter().find(|item| item.meta["videoId"] == video_id) {
         return Ok(same.id.clone());
@@ -686,15 +693,16 @@ fn put_song(expected: &str, team: &Team, video_id: &str) -> Result<String> {
     let song = sounds::sound(&format!("youtube:{video_id}"))?;
     let title = line(&song.title);
     let meta = json!({ "videoId": video_id, "title": title, "artist": song.author, "durationUs": song.duration_us });
-    team_library::put_as(Some(expected), &team.id, None, Kind::YoutubeSong, &title, meta, None)
+    team_library::put(&team.id, None, Kind::YoutubeSong, &title, meta, None)
 }
 
 /// Adds the song a YouTube link points at: the link only, and everyone's Nuzky downloads it on their computer.
 pub fn add_song(expected: &str, team: &str, link: &str, rights: bool) -> Result<String> {
-    let team = member(expected, team)?;
-    song_rights(rights)?;
-    let video_id = nuzky_mcp::youtube::video_id(link)?;
-    put_song(expected, &team, &video_id)
+    on(expected, team, |team| {
+        song_rights(rights)?;
+        let video_id = nuzky_mcp::youtube::video_id(link)?;
+        put_song(&team, &video_id)
+    })
 }
 
 fn song_rights(rights: bool) -> Result<()> {
@@ -711,7 +719,7 @@ fn add_sound(expected: &str, team: &str, id: &str, rights: bool, cache: &Path, c
     let team = member(expected, team)?;
     if let Some(video) = id.strip_prefix("youtube:") {
         song_rights(rights)?;
-        return put_song(expected, &team, video);
+        return put_song(&team, video);
     }
     ensure!(!id.starts_with("nuzky:"), "INVALID_ARGUMENTS: everyone has that sound in their Nuzky already");
     let sound = sounds::sound(id)?;
@@ -748,13 +756,14 @@ fn add_caption_style(expected: &str, team: &str, name: &str, replace: bool) -> R
     let style = style.context("UNKNOWN_STYLE: that style was deleted meanwhile")?;
     let before = in_place_of(team, Kind::CaptionStyle, &style.name, replace)?;
     let meta = json!({ "preset": style });
-    team_library::put_as(Some(expected), team, before.as_deref(), Kind::CaptionStyle, &style.name, meta, None)
+    team_library::put(team, before.as_deref(), Kind::CaptionStyle, &style.name, meta, None)
 }
 
 /// Shares the person's own template `id`, as `add_caption_style` a style.
 fn add_template(expected: &str, team: &str, id: &str, replace: bool) -> Result<String> {
     let team = member(expected, team)?;
-    let name = templates::info(id)?.name;
+    let known = templates::info(id).context("UNKNOWN_TEMPLATE: That template isn't there any more.");
+    let name = known.map_err(|error| anyhow::anyhow!("{error}"))?.name;
     let before = in_place_of(&team.id, Kind::Template, &name, replace)?;
     let file = std::env::temp_dir().join(format!("nuzky-{}.{}", new_id(), templates::EXTENSION));
     let added = templates::export(id, &file)
@@ -771,11 +780,11 @@ fn add_template(expected: &str, team: &str, id: &str, replace: bool) -> Result<S
 /// Makes the content of the item `added` a new version of the item `before`, and drops the new item.
 fn replace_with(expected: &str, team: &str, before: &str, added: &str) -> Result<String> {
     let new = found(expected, team, added)?;
-    team_library::update_as(Some(expected), team, |library| {
+    team_library::update(team, |library| {
         library.pending.retain(|change| change.item_id != added);
         Ok(())
     })?;
-    team_library::put_as(Some(expected), team, Some(before), new.kind, &new.name, new.meta, new.sha256)
+    team_library::put(team, Some(before), new.kind, &new.name, new.meta, new.sha256)
 }
 
 /// The font families the person installed, for them to pick from.
@@ -788,46 +797,52 @@ pub fn fonts() -> Vec<FontChoice> {
 }
 
 pub fn rename_item(expected: &str, team: &str, item: &str, name: &str) -> Result<()> {
-    let item = found(expected, team, item)?;
-    let name = line(name);
-    let mut meta = item.meta;
-    if item.kind == Kind::CaptionStyle {
-        meta["preset"]["name"] = name.clone().into();
-    }
-    team_library::put_as(Some(expected), team, Some(&item.id), item.kind, &name, meta, item.sha256).map(drop)
+    on(expected, team, |_| {
+        let item = found(expected, team, item)?;
+        let name = line(name);
+        let mut meta = item.meta;
+        if item.kind == Kind::CaptionStyle {
+            meta["preset"]["name"] = name.clone().into();
+        }
+        team_library::put(team, Some(&item.id), item.kind, &name, meta, item.sha256).map(drop)
+    })
 }
 
 /// Puts items into the team's trash, or with `away` off back from it, which everyone may for 30 days.
 pub fn trash_items(expected: &str, team: &str, items: &[String], away: bool) -> Result<()> {
-    member(expected, team)?;
-    items.iter().try_for_each(|item| team_library::trash_as(expected, team, item, away))
+    on(expected, team, |_| {
+        let change = if away { team_library::trash } else { team_library::restore };
+        items.iter().try_for_each(|item| change(team, item))
+    })
 }
 
 /// Deletes an item for good, for everyone. Only an admin may, and only online.
 pub fn purge_item(expected: &str, team: &str, item: &str) -> Result<()> {
-    member(expected, team)?;
-    let sent = team_library::library(team)?.items.iter().any(|known| known.id == item);
-    if sent {
-        account().purge_team_item(expected, team, item)?;
-    }
-    forget(expected, team, |id| id == item)
+    on(expected, team, |_| {
+        let sent = team_library::library(team)?.items.iter().any(|known| known.id == item);
+        if sent {
+            account().purge_team_item(expected, team, item)?;
+        }
+        forget(team, |id| id == item)
+    })
 }
 
 pub fn empty_trash(expected: &str, team: &str) -> Result<()> {
-    member(expected, team)?;
-    account().empty_team_trash(expected, team)?;
-    let trashed: HashSet<String> = {
-        let items = team_library::library(team)?.seen().into_iter();
-        items.filter(|item| item.deleted_at.is_some()).map(|item| item.id).collect()
-    };
-    // What was thrown away here and not sent yet stays in the trash there until it is.
-    let library = team_library::library(team)?;
-    let there = |id: &str| library.items.iter().any(|item| item.id == id && item.deleted_at.is_none());
-    forget(expected, team, |id| trashed.contains(id) && !there(id))
+    on(expected, team, |_| {
+        account().empty_team_trash(expected, team)?;
+        let trashed: HashSet<String> = {
+            let items = team_library::library(team)?.seen().into_iter();
+            items.filter(|item| item.deleted_at.is_some()).map(|item| item.id).collect()
+        };
+        // What was thrown away here and not sent yet stays in the trash there until it is.
+        let library = team_library::library(team)?;
+        let there = |id: &str| library.items.iter().any(|item| item.id == id && item.deleted_at.is_none());
+        forget(team, |id| trashed.contains(id) && !there(id))
+    })
 }
 
-fn forget(expected: &str, team: &str, gone: impl Fn(&str) -> bool) -> Result<()> {
-    team_library::update_as(Some(expected), team, |library| {
+fn forget(team: &str, gone: impl Fn(&str) -> bool) -> Result<()> {
+    team_library::update(team, |library| {
         library.items.retain(|item| !gone(&item.id));
         library.pending.retain(|change| !gone(&change.item_id));
         Ok(())
@@ -839,24 +854,26 @@ fn forget(expected: &str, team: &str, gone: impl Fn(&str) -> bool) -> Result<()>
 
 /// Tries the changes the account refused once more.
 pub fn retry(expected: &str, team: &str) -> Result<()> {
-    member(expected, team)?;
-    team_library::update_as(Some(expected), team, |library| {
-        library.pending.iter_mut().for_each(|change| change.refused = None);
+    on(expected, team, |_| {
+        team_library::update(team, |library| {
+            library.pending.iter_mut().for_each(|change| change.refused = None);
+            Ok(())
+        })?;
+        team_library::nudge();
         Ok(())
-    })?;
-    team_library::nudge();
-    Ok(())
+    })
 }
 
 /// Drops what was changed here of an item and the account does not have, so it is again as everyone else has it.
 pub fn discard(expected: &str, team: &str, item: &str) -> Result<()> {
-    member(expected, team)?;
-    team_library::update_as(Some(expected), team, |library| {
-        library.pending.retain(|change| change.item_id != item);
+    on(expected, team, |_| {
+        team_library::update(team, |library| {
+            library.pending.retain(|change| change.item_id != item);
+            Ok(())
+        })?;
+        team_sync::tell();
         Ok(())
-    })?;
-    team_sync::tell();
-    Ok(())
+    })
 }
 
 /// The versions of an item the account keeps, newest first.
@@ -872,21 +889,102 @@ pub fn history(expected: &str, team: &str, item: &str) -> Result<Vec<Revision>> 
 
 /// Makes an earlier version the item's newest one, for everyone.
 pub fn revert(expected: &str, team: &str, item: &str, revision: u64) -> Result<()> {
-    #[derive(Deserialize)]
-    struct Answer {
-        item: Item,
-    }
-    found(expected, team, item)?;
-    let waits = team_library::library(team)?.pending.iter().any(|change| change.item_id == item);
-    ensure!(!waits, "TEAM_CHANGE_WAITING: Your own change of it isn't in the account yet. Try again once it is.");
-    let answer: Answer = account().revert_team_item(expected, team, item, revision)?;
-    team_library::update_as(Some(expected), team, |library| {
-        team_sync::take(library, answer.item);
+    on(expected, team, |_| {
+        #[derive(Deserialize)]
+        struct Answer {
+            item: Item,
+        }
+        found(expected, team, item)?;
+        let waits = team_library::library(team)?.pending.iter().any(|change| change.item_id == item);
+        ensure!(!waits, "TEAM_CHANGE_WAITING: Your own change of it isn't in the account yet. Try again once it is.");
+        let answer: Answer = account().revert_team_item(expected, team, item, revision)?;
+        team_library::update(team, |library| {
+            team_sync::take(library, answer.item);
+            Ok(())
+        })?;
+        team_sync::nudge();
+        team_sync::tell();
         Ok(())
+    })
+}
+
+// --- Its style ----------------------------------------------------------------------------------
+
+/// One change of a team's style by a person. Deleting a rule puts it in the team's trash; its earlier versions are the
+/// item's (`history`).
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts", ts(rename = "TeamStyleAction"))]
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum StyleStep {
+    AddRule {
+        heading: String,
+        text: String,
+    },
+    /// `was` is the text the person saw; STYLE_CHANGED when it says something else by now.
+    ChangeRule {
+        id: String,
+        was: String,
+        heading: String,
+        text: String,
+    },
+    /// Right after the rule `after`, or first without one.
+    MoveRule {
+        id: String,
+        after: Option<String>,
+    },
+    /// A rule or a value.
+    Delete {
+        id: String,
+    },
+    Restore {
+        id: String,
+    },
+    /// An empty `value` removes the row.
+    SetValue {
+        name: String,
+        value: String,
+    },
+    /// Makes what an agent proposes the team's style.
+    Confirm {
+        proposal: String,
+    },
+    Refuse {
+        proposal: String,
+    },
+    /// Gives the team those rules of `own_style` the person chose, word for word.
+    Share {
+        rules: Vec<OwnRule>,
+    },
+}
+
+pub fn style(expected: &str, team: &str) -> Result<TeamStyle> {
+    member(expected, team)?;
+    team_style::view(team)
+}
+
+pub fn change_style(expected: &str, team: &str, step: StyleStep) -> Result<TeamStyle> {
+    let changed = on(expected, team, |_| match step {
+        StyleStep::AddRule { heading, text } => team_style::add_rule(team, &heading, &text),
+        StyleStep::ChangeRule { id, was, heading, text } => team_style::change_rule(team, &id, &was, &heading, &text),
+        StyleStep::MoveRule { id, after } => team_style::move_rule(team, &id, after.as_deref()),
+        StyleStep::Delete { id } => team_style::delete(team, &id),
+        StyleStep::Restore { id } => {
+            team_library::restore(team, &id)?;
+            team_style::view(team)
+        }
+        StyleStep::SetValue { name, value } => team_style::set_value(team, &name, &value),
+        StyleStep::Confirm { proposal } => team_style::confirm(team, &proposal),
+        StyleStep::Refuse { proposal } => team_style::refuse(team, &proposal),
+        StyleStep::Share { rules } => team_style::share_own(team, &rules),
     })?;
-    team_sync::nudge();
     team_sync::tell();
-    Ok(())
+    Ok(changed)
+}
+
+/// What of the person's own style can go to a team, exactly as it would. Nothing leaves until `StyleStep::Share`.
+pub fn own_style() -> Result<OwnStyle> {
+    team_style::own_to_share()
 }
 
 // --- Using it in a project ----------------------------------------------------------------------
@@ -1117,49 +1215,50 @@ pub fn add_own(
     cache: &Path,
     cancel: &AtomicBool,
 ) -> Result<Added> {
-    let to = member(expected, team)?;
-    let mut done = Added::default();
-    for id in ids {
-        crate::jobs::check_cancelled(cancel)?;
-        let (kind, what) = id.split_once(':').context("INVALID_ARGUMENTS: no such suggestion")?;
-        let ended = match kind {
-            "image" => {
-                let name = in_projects_name(Path::new(what));
-                add_file(expected, &to, Kind::Image, Path::new(what), Details { name, ..Details::default() })
-            }
-            "caption-style" => add_caption_style(expected, team, what, replace),
-            "template" => add_template(expected, team, what, replace),
-            "sound" => add_sound(expected, team, what, rights, cache, cancel),
-            "lut" => add_lut(expected, &to, what),
-            "font" => {
-                let paths: Vec<PathBuf> = {
-                    let fonts = carry::installed_fonts();
-                    fonts.iter().filter(|(family, _)| family == what).map(|(_, path)| path.clone()).collect()
-                };
-                let added = add_files(expected, team, Kind::Font, &paths, None, rights, cancel)?;
-                done.items.extend(added.items);
-                done.failed.extend(added.failed);
-                continue;
-            }
-            _ => bail!("INVALID_ARGUMENTS: no such suggestion"),
-        };
-        match ended {
-            // These say whose they are themselves.
-            Err(error) if matches!(kind, "caption-style" | "template" | "sound") => {
-                let text = format!("{error:#}");
-                if text.starts_with("ACCOUNT_CHANGED") || text.starts_with("RIGHTS_UNCONFIRMED") {
-                    return Err(error);
+    on(expected, team, |to| {
+        let mut done = Added::default();
+        for id in ids {
+            crate::jobs::check_cancelled(cancel)?;
+            let (kind, what) = id.split_once(':').context("INVALID_ARGUMENTS: no such suggestion")?;
+            let ended = match kind {
+                "image" => {
+                    let name = in_projects_name(Path::new(what));
+                    add_file(expected, &to, Kind::Image, Path::new(what), Details { name, ..Details::default() })
                 }
-                if text.starts_with("TEAM_ITEM_EXISTS") {
-                    done.exists.push(id.clone());
+                "caption-style" => add_caption_style(expected, team, what, replace),
+                "template" => add_template(expected, team, what, replace),
+                "sound" => add_sound(expected, team, what, rights, cache, cancel),
+                "lut" => add_lut(expected, &to, what),
+                "font" => {
+                    let paths: Vec<PathBuf> = {
+                        let fonts = carry::installed_fonts();
+                        fonts.iter().filter(|(family, _)| family == what).map(|(_, path)| path.clone()).collect()
+                    };
+                    let added = add_files(expected, team, Kind::Font, &paths, None, rights, cancel)?;
+                    done.items.extend(added.items);
+                    done.failed.extend(added.failed);
                     continue;
                 }
-                done.failed.push(text.split_once(": ").map_or(text.clone(), |(_, words)| words.to_owned()));
+                _ => bail!("INVALID_ARGUMENTS: no such suggestion"),
+            };
+            match ended {
+                // These say whose they are themselves.
+                Err(error) if matches!(kind, "caption-style" | "template" | "sound") => {
+                    let text = format!("{error:#}");
+                    if text.starts_with("ACCOUNT_CHANGED") || text.starts_with("RIGHTS_UNCONFIRMED") {
+                        return Err(error);
+                    }
+                    if text.starts_with("TEAM_ITEM_EXISTS") {
+                        done.exists.push(id.clone());
+                        continue;
+                    }
+                    done.failed.push(text.split_once(": ").map_or(text.clone(), |(_, words)| words.to_owned()));
+                }
+                ended => keep(&mut done, ended, || what.rsplit(['/', '\\']).next().unwrap_or(what).to_owned())?,
             }
-            ended => keep(&mut done, ended, || what.rsplit(['/', '\\']).next().unwrap_or(what).to_owned())?,
         }
-    }
-    Ok(done)
+        Ok(done)
+    })
 }
 
 fn in_projects_name(path: &Path) -> Option<String> {

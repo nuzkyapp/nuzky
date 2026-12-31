@@ -103,6 +103,11 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
         "teamRetry" => on_team(args, teams::retry),
         "teamDiscardChange" => with(args, "item", teams::discard),
         "teamStorage" => on_team(args, teams::storage),
+        "teamStyle" => on_team(args, teams::style),
+        "teamStyleAct" => args
+            .read("action")
+            .and_then(|action| on_team(args, move |account, team| teams::change_style(account, team, action))),
+        "teamOwnStyle" => job(|| Ok(json!(teams::own_style()?))),
         "teamReadyItem" => with(args, "item", teams::ready),
         "teamSoundFile" => with(args, "item", teams::sound_file),
         "teamNewProject" => with(args, "item", new_project),

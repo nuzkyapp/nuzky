@@ -84,7 +84,7 @@ pub fn learn_pairs(
 ) -> anyhow::Result<()> {
     download_speech(&hearing.model, cancel, |value, phase| report(value, Some(phase)))?;
     let transcripts = TranscriptStore::open()?;
-    let store = style::Store::default();
+    let store = style::Store::personal();
     pairs.iter().flat_map(|pair| [&pair.recording, &pair.cut]).for_each(|path| telemetry::forget_file(Path::new(path)));
     let mut learned = 0;
     for (index, pair) in pairs.iter().enumerate() {
@@ -132,7 +132,7 @@ pub fn learn_timelines(
     let hearing = Hearing::default();
     download_speech(&hearing.model, cancel, |value, phase| report(value, Some(phase)))?;
     let transcripts = TranscriptStore::open()?;
-    let store = style::Store::default();
+    let store = style::Store::personal();
     let mut kept = Vec::new();
     for (index, path) in paths.iter().enumerate() {
         check_cancelled(cancel)?;
@@ -234,7 +234,7 @@ pub fn use_learned(evidence: &[Evidence], seen: u64) -> anyhow::Result<style::St
         1 => "Learned from 1 project".to_owned(),
         n => format!("Learned from {n} projects"),
     };
-    let store = style::Store::default();
+    let store = style::Store::personal();
     store.replace(&nuzky_analysis::style::learned(&sources), &label, Some(seen))?;
     for evidence in evidence {
         store.keep_evidence(evidence.clone())?;
@@ -244,9 +244,12 @@ pub fn use_learned(evidence: &[Evidence], seen: u64) -> anyhow::Result<style::St
 
 /// What `watch` saw change.
 pub enum Changed {
+    /// The creator's own style.
     Style,
     /// The Transcript slider's step.
     CutLevel,
+    /// A team's style, or what agents propose to change in it.
+    TeamStyle,
 }
 
 /// Tells `heard` whenever the style changes, whoever changes it: the AI panel's agent and other
@@ -254,22 +257,24 @@ pub enum Changed {
 /// A change of the style or of My caption styles, whoever made it, also syncs them with the
 /// Nuzky account. A change of the style or of the Transcript slider's step, which an agent can set
 /// and the style can suggest, moves the slider. It looks at their files twice a second, a few
-/// `stat`s each time.
+/// `stat`s each time. The styles of the teams are among them.
 pub fn watch(heard: impl Fn(Changed) + Send + 'static) {
     fn stamp(paths: &[PathBuf]) -> Vec<Option<(SystemTime, u64)>> {
         paths.iter().map(|p| std::fs::metadata(p).ok().and_then(|m| Some((m.modified().ok()?, m.len())))).collect()
     }
-    let style = || stamp(&style::Store::default().files());
+    let style = || stamp(&style::Store::personal().files());
     let synced = || {
-        let [edit_md, versions, _] = style::Store::default().files();
+        let [edit_md, versions, _] = style::Store::personal().files();
         stamp(&[edit_md, versions, nuzky_mcp::caption_styles::path().unwrap_or_default()])
     };
+    let team_style = || stamp(&nuzky_mcp::team_style::files());
     let cut_level = || {
-        let [edit_md, ..] = style::Store::default().files();
-        stamp(&[edit_md, nuzky_mcp::cut_level::path().unwrap_or_default()])
+        let [edit_md, ..] = style::Store::personal().files();
+        stamp(&[vec![edit_md], nuzky_mcp::cut_level::files()].concat())
     };
     let spawned = std::thread::Builder::new().name("style-watch".into()).spawn(move || {
         let (mut last, mut last_synced, mut last_level) = (style(), synced(), cut_level());
+        let mut last_of_teams = team_style();
         loop {
             std::thread::sleep(Duration::from_millis(500));
             crate::rest::wait();
@@ -278,8 +283,15 @@ pub fn watch(heard: impl Fn(Changed) + Send + 'static) {
                 last = now;
                 heard(Changed::Style);
             }
+            let teams = team_style();
+            let of_teams = teams != last_of_teams;
+            if of_teams {
+                last_of_teams = teams;
+                heard(Changed::TeamStyle);
+                crate::team_sync::files_changed();
+            }
             let now = cut_level();
-            if now != last_level {
+            if of_teams || now != last_level {
                 last_level = now;
                 heard(Changed::CutLevel);
             }

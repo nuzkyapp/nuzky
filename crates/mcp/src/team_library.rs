@@ -6,6 +6,7 @@
 //! A project never points into a team's folder, which goes with the membership: `keep_for_project` copies the file a
 //! project uses into `team-media`, where it stays.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Read;
@@ -298,7 +299,27 @@ pub(crate) fn lock() -> Result<File> {
     let lock =
         OpenOptions::new().create(true).truncate(false).write(true).open(root().join("lock")).context(UNWRITABLE)?;
     lock.lock().context(UNWRITABLE)?;
+    let expected = EXPECTED.with_borrow(Clone::clone);
+    ensure!(expected.is_none() || subject()? == expected, ANOTHER_ACCOUNT);
     Ok(lock)
+}
+
+thread_local! {
+    /// The account what this thread writes in `teams` is for.
+    static EXPECTED: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// Runs `work`, whose every change of a team is refused once another account than `account` is signed in.
+pub fn as_account<T>(account: &str, work: impl FnOnce() -> Result<T>) -> Result<T> {
+    struct Back(Option<String>);
+    impl Drop for Back {
+        fn drop(&mut self) {
+            EXPECTED.set(self.0.take());
+        }
+    }
+    let _back = Back(EXPECTED.replace(Some(account.to_owned())));
+    ensure!(subject()?.as_deref() == Some(account), ANOTHER_ACCOUNT);
+    work()
 }
 
 fn index() -> Result<Index> {
@@ -402,13 +423,7 @@ pub fn library(team: &str) -> Result<Library> {
 
 /// Changes the team's library in one step and returns what `change` does.
 pub fn update<T>(team: &str, change: impl FnOnce(&mut Library) -> Result<T>) -> Result<T> {
-    update_as(None, team, change)
-}
-
-/// `update`, refused once another account than `account` is signed in.
-pub fn update_as<T>(account: Option<&str>, team: &str, change: impl FnOnce(&mut Library) -> Result<T>) -> Result<T> {
     let _lock = lock()?;
-    ensure!(account.is_none() || subject()?.as_deref() == account, ANOTHER_ACCOUNT);
     update_locked(team, change)
 }
 
@@ -441,8 +456,8 @@ pub fn on_change(nudge: fn()) {
     NUDGE.set(nudge).ok();
 }
 
-fn queue(account: Option<&str>, team: &str, item_id: &str, action: Action) -> Result<()> {
-    update_as(account, team, |library| library.queue(item_id, action))?;
+fn queue(team: &str, item_id: &str, action: Action) -> Result<()> {
+    update(team, |library| library.queue(item_id, action))?;
     nudge();
     Ok(())
 }
@@ -456,19 +471,6 @@ pub fn nudge() {
 
 /// Adds an item, or changes the one with the id `item_id`, and returns its id. A file has to be there (`add_file`).
 pub fn put(
-    team: &str,
-    item_id: Option<&str>,
-    kind: Kind,
-    name: &str,
-    meta: Value,
-    sha256: Option<String>,
-) -> Result<String> {
-    put_as(None, team, item_id, kind, name, meta, sha256)
-}
-
-/// `put`, refused once another account than `account` is signed in.
-pub fn put_as(
-    account: Option<&str>,
     team: &str,
     item_id: Option<&str>,
     kind: Kind,
@@ -491,22 +493,17 @@ pub fn put_as(
     }
     let id = item_id.map_or_else(new_uuid, str::to_owned);
     ensure!(is_uuid(&id), "INVALID_ARGUMENTS: {id:?} is no item");
-    queue(account, team, &id, Action::Put { kind, name: name.to_owned(), meta, sha256 })?;
+    queue(team, &id, Action::Put { kind, name: name.to_owned(), meta, sha256 })?;
     Ok(id)
 }
 
 /// Puts an item into the team's trash, from where it can come back for 30 days.
 pub fn trash(team: &str, item_id: &str) -> Result<()> {
-    queue(None, team, item_id, Action::Trash)
+    queue(team, item_id, Action::Trash)
 }
 
 pub fn restore(team: &str, item_id: &str) -> Result<()> {
-    queue(None, team, item_id, Action::Restore)
-}
-
-/// `trash`, or `restore` when not `away`, refused once another account than `account` is signed in.
-pub fn trash_as(account: &str, team: &str, item_id: &str, away: bool) -> Result<()> {
-    queue(Some(account), team, item_id, if away { Action::Trash } else { Action::Restore })
+    queue(team, item_id, Action::Restore)
 }
 
 fn files(team: &str) -> Result<PathBuf> {
@@ -550,9 +547,8 @@ fn file_name(item: &Item) -> Result<String> {
 }
 
 /// Makes the file that arrived at `part_of`, once its hash was checked, one of the team's.
-pub fn finish(account: &str, team: &str, item: &Item) -> Result<()> {
+pub fn finish(team: &str, item: &Item) -> Result<()> {
     let _lock = lock()?;
-    ensure!(subject()?.as_deref() == Some(account), ANOTHER_ACCOUNT);
     ensure!(self::team(team)?.is_some(), NOT_A_MEMBER);
     fs::rename(part_of(team, item)?, files(team)?.join(file_name(item)?)).context(UNWRITABLE)
 }
@@ -640,17 +636,42 @@ pub fn keep_for_project(team: &str, item: &Item) -> Result<PathBuf> {
     Ok(to)
 }
 
-fn meta_text<'a>(item: &'a Item, field: &str) -> &'a str {
+pub(crate) fn meta_text<'a>(item: &'a Item, field: &str) -> &'a str {
     item.meta.get(field).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// The rules of the team's style by heading, in their order, and the rows of its Settings.
-pub fn style(team: &str) -> Result<(Vec<Item>, Vec<(String, String)>)> {
-    let mut rules = items(team, Some(Kind::Rule))?;
+/// The rules among `items` in their order, without the trash.
+pub(crate) fn rules_of(items: &[Item]) -> Vec<Item> {
+    let mut rules: Vec<Item> =
+        items.iter().filter(|item| item.kind == Kind::Rule && item.deleted_at.is_none()).cloned().collect();
     let order = |item: &Item| item.meta.get("order").and_then(Value::as_f64).unwrap_or(f64::MAX);
     rules.sort_by(|a, b| order(a).total_cmp(&order(b)).then_with(|| a.id.cmp(&b.id)));
-    let settings = items(team, Some(Kind::Setting))?;
-    Ok((rules, settings.iter().map(|item| (item.name.clone(), meta_text(item, "value").to_owned())).collect()))
+    rules
+}
+
+/// The rows of Settings among `items`, without the trash. Two people who set the same row while one was offline made two
+/// items of it: the newer one holds.
+pub(crate) fn settings_of(items: &[Item]) -> Vec<Item> {
+    let mut settings: Vec<Item> =
+        items.iter().filter(|item| item.kind == Kind::Setting && item.deleted_at.is_none()).cloned().collect();
+    settings.sort_by_key(|item| std::cmp::Reverse(item.updated_at.parse::<jiff::Timestamp>().ok()));
+    let mut seen = std::collections::HashSet::new();
+    settings.retain(|item| seen.insert(item.name.clone()));
+    settings.sort_by(|a, b| a.name.cmp(&b.name));
+    settings
+}
+
+/// A row of Settings: its name and value.
+pub type Row = (String, String);
+
+/// The rules of the team's style by heading, in their order, and the rows of its Settings.
+pub fn style(team: &str) -> Result<(Vec<Item>, Vec<Row>)> {
+    let items = library(team)?.seen();
+    let settings = settings_of(&items);
+    Ok((
+        rules_of(&items),
+        settings.iter().map(|item| (item.name.clone(), meta_text(item, "value").to_owned())).collect(),
+    ))
 }
 
 /// The team's style as an EDIT.md to read, none while it says nothing.

@@ -922,7 +922,7 @@ export type CutLevel = {
 /**
  * Where the step in use comes from.
  */
-export type CutLevelSource = "chosen" | "style" | "default";
+export type CutLevelSource = "chosen" | "style" | "team" | "default";
 
 /**
  * What a transcript cut took out of one track.
@@ -2360,6 +2360,29 @@ export type ObjectLook = {
 };
 
 /**
+ * What of the person's own style can go to a team, for them to look at first.
+ */
+export type OwnStyle = {
+  rules: Array<OwnStyleRule>,
+  /**
+   * How many of their rules stay out, since they name a recording.
+   */
+  leftOut: number,
+};
+
+/**
+ * One rule or value of the person's own style, exactly as it would go to the team.
+ */
+export type OwnStyleRule = {
+  /**
+   * `rule` or `setting`.
+   */
+  kind: "rule" | "setting",
+  name: string,
+  text: string,
+};
+
+/**
  * What making a voice and reading with it needs.
  */
 export type OwnVoiceSetup = {
@@ -3433,11 +3456,11 @@ export type StyleAction = {
   "type": "setValue",
   /**
    * edit_transcript shorten_pauses_us, edit_transcript keep_before_word_us, edit_transcript keep_after_word_us,
-   * build_captions max_words, build_captions max_chars or build_captions y.
+   * build_captions max_words, build_captions max_chars or build_captions y; for a team also build_captions style.
    */
   name: string,
   /**
-   * Microseconds, a count, or y as a fraction of the height from the middle.
+   * Microseconds, a count, y as a fraction of the height from the middle, or a caption style by name.
    */
   value: string,
 } | {
@@ -3947,6 +3970,20 @@ export type TeamRevision = {
 export type TeamRole = "admin" | "member";
 
 /**
+ * A rule of the team's style.
+ */
+export type TeamRule = {
+  id: string,
+  heading: string,
+  text: string,
+  /**
+   * Who last changed it; empty until the account has it.
+   */
+  author: string,
+  updatedAt: string,
+};
+
+/**
  * What takes up a team's storage.
  */
 export type TeamStorage = {
@@ -3968,6 +4005,112 @@ export type TeamStorageOf = {
   kind: TeamItemKind,
   items: number,
   bytes: number,
+};
+
+/**
+ * The team's style as the app shows it.
+ */
+export type TeamStyle = {
+  rules: Array<TeamRule>,
+  values: Array<TeamValue>,
+  /**
+   * Both as one text to read, none while there is no rule.
+   */
+  text: string | null,
+  /**
+   * What agents propose and nobody has decided yet, oldest first.
+   */
+  proposals: Array<TeamStyleWaiting>,
+};
+
+/**
+ * One change of a team's style by a person. Deleting a rule puts it in the team's trash; its earlier versions are the
+ * item's (`history`).
+ */
+export type TeamStyleAction = {
+  "type": "addRule",
+  heading: string,
+  text: string,
+} | {
+  "type": "changeRule",
+  id: string,
+  was: string,
+  heading: string,
+  text: string,
+} | {
+  "type": "moveRule",
+  id: string,
+  after: string | null,
+} | {
+  "type": "delete",
+  id: string,
+} | {
+  "type": "restore",
+  id: string,
+} | {
+  "type": "setValue",
+  name: string,
+  value: string,
+} | {
+  "type": "confirm",
+  proposal: string,
+} | {
+  "type": "refuse",
+  proposal: string,
+} | {
+  "type": "share",
+  rules: Array<OwnStyleRule>,
+};
+
+/**
+ * One rule or value a proposal adds (no `before`), changes, or removes (no `after`).
+ */
+export type TeamStyleChange = {
+  kind: "rule" | "setting",
+  itemId: string | null,
+  /**
+   * The item's revision the agent read, 0 for one the account does not have.
+   */
+  revision: number,
+  before: TeamStyleText | null,
+  after: TeamStyleText | null,
+};
+
+/**
+ * What an agent proposes to change in the team's style, as one step for a person to decide.
+ */
+export type TeamStyleProposal = {
+  id: string,
+  /**
+   * The account it was made under; under another one it neither shows nor applies.
+   */
+  subject: string | null,
+  team: string,
+  /**
+   * The video the agent worked on, which stays on this device.
+   */
+  project: string,
+  at: string,
+  changes: Array<TeamStyleChange>,
+};
+
+/**
+ * A rule or value in words: its heading and text, or its row and value.
+ */
+export type TeamStyleText = {
+  name: string,
+  text: string,
+};
+
+/**
+ * A proposal nobody has decided yet.
+ */
+export type TeamStyleWaiting = {
+  proposal: TeamStyleProposal,
+  /**
+   * The team's style changed since where the proposal changes it, so it can only be refused.
+   */
+  outdated: boolean,
 };
 
 /**
@@ -4011,9 +4154,24 @@ export type TeamSync = {
  */
 export type TeamSyncState = "upToDate" | "syncing" | "downloading" | "offline" | "storageFull" | "refused" | "blocked" | "failed";
 
+/**
+ * A row of Settings, which Nuzky's tools apply by themselves.
+ */
+export type TeamValue = {
+  id: string,
+  name: string,
+  value: string,
+  author: string,
+  updatedAt: string,
+};
+
 export type TeamView = {
   team: Team,
   sync: TeamSync,
+  /**
+   * Changes of its style agents propose that wait for a person.
+   */
+  proposals: number,
 };
 
 /**

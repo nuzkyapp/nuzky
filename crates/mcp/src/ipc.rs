@@ -135,6 +135,9 @@ struct Hello {
     /// How long the panel's agent lets a tool take, for its waits for a job.
     #[serde(default)]
     wait_s: Option<u64>,
+    /// The fingerprint of the style the agent has read, when that may be of another project than this one.
+    #[serde(default)]
+    style: Option<String>,
     /// Only says it reached this app, for the check that an agent's own command attaches; it edits nothing.
     #[serde(default)]
     verify: Option<String>,
@@ -353,7 +356,7 @@ fn connection(
     let conversation = hello.conversation.filter(|id| host.jobs.in_conversation(id));
     let of_the_panel = conversation.is_some();
     let id = conversation.unwrap_or_else(new_id);
-    let backend = Backend::shared(host, project, Client { id, access: hello.access })?;
+    let backend = Backend::shared(host, project, Client { id, access: hello.access })?.instructed(hello.style);
     let backend = Arc::new(if of_the_panel { backend.answering_jobs().waiting(hello.wait_s) } else { backend });
     send(&mut stream, &json!({"ok":true,"session_epoch":backend.host.session.stamp().session_epoch}))?;
     // On the copy that reads: on Windows each copy of a socket keeps its own timeout.
@@ -399,7 +402,7 @@ fn serve_requests(
 
 /// Tells the app that has `project` open that a server started with `nonce` reached it; false when none listens.
 pub fn verify(project: &Path, nonce: &str) -> Result<bool> {
-    Ok(handshake(&socket_path(project)?, Access::ReadOnly, false, Some(nonce.into()))?.is_some())
+    Ok(handshake(&socket_path(project)?, Access::ReadOnly, false, None, Some(nonce.into()))?.is_some())
 }
 
 /// The trusted endpoint's accepted hello, or None when no app listens there.
@@ -407,6 +410,7 @@ fn handshake(
     path: &Path,
     access: Access,
     current: bool,
+    style: Option<String>,
     verify: Option<String>,
 ) -> Result<Option<(UnixStream, BufReader<UnixStream>, Value)>> {
     let directory = path.parent().context("IPC_UNTRUSTED: missing endpoint directory")?;
@@ -439,6 +443,7 @@ fn handshake(
             current,
             conversation: std::env::var(crate::bridge::CONVERSATION_VAR).ok(),
             wait_s: crate::bridge::wait_s(),
+            style,
             verify,
         },
     )?;
@@ -470,9 +475,18 @@ impl Remote {
         Self::at(&socket_path(project)?, allow_write, current)
     }
 
+    /// Attaches with `--current` to an agent that has read the style with the fingerprint `style`, maybe of another project.
+    pub fn connect_current(project: &Path, allow_write: bool, style: Option<String>) -> Result<Option<Self>> {
+        Self::attach(&socket_path(project)?, allow_write, true, style)
+    }
+
     fn at(path: &Path, allow_write: bool, current: bool) -> Result<Option<Self>> {
+        Self::attach(path, allow_write, current, None)
+    }
+
+    fn attach(path: &Path, allow_write: bool, current: bool, style: Option<String>) -> Result<Option<Self>> {
         let access = if allow_write { Access::Write } else { Access::ReadOnly };
-        let Some((stream, mut reader, hello)) = handshake(path, access, current, None)? else { return Ok(None) };
+        let Some((stream, mut reader, hello)) = handshake(path, access, current, style, None)? else { return Ok(None) };
         ensure!(hello["session_epoch"].is_string(), "PROTOCOL_MISMATCH: missing session epoch");
         reader.get_ref().set_read_timeout(None)?;
         let pending: Pending = Arc::default();

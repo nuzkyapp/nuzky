@@ -4,9 +4,12 @@
 use std::path::PathBuf;
 
 use nuzky_core::team_sync::{self, TeamsView};
-use nuzky_core::teams::{self, Added, Entry, FontChoice, People, Picked, Place, Ready, Revision, Storage, Suggestion};
+use nuzky_core::teams::{
+    self, Added, Entry, FontChoice, People, Picked, Place, Ready, Revision, Storage, StyleStep, Suggestion,
+};
 use nuzky_mcp::sounds::Kind as SoundKind;
 use nuzky_mcp::team_library::{Kind, Role, Team};
+use nuzky_mcp::team_style::{OwnStyle, TeamStyle};
 use nuzky_session::Expect;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -289,4 +292,21 @@ pub async fn team_add_own(
 #[tauri::command]
 pub async fn team_storage(account: String, team: String) -> CmdResult<Storage> {
     blocking(move || teams::storage(&account, &team)).await
+}
+
+#[tauri::command]
+pub async fn team_style(account: String, team: String) -> CmdResult<TeamStyle> {
+    blocking(move || teams::style(&account, &team)).await
+}
+
+/// One change of the team's style by the person. Answers all of it as it is then.
+#[tauri::command]
+pub async fn team_style_act(account: String, team: String, action: StyleStep) -> CmdResult<TeamStyle> {
+    blocking(move || teams::change_style(&account, &team, action)).await
+}
+
+/// What of the person's own style can go to a team, for them to look at first.
+#[tauri::command]
+pub async fn team_own_style() -> CmdResult<OwnStyle> {
+    blocking(teams::own_style).await
 }

@@ -330,6 +330,13 @@ impl Doc {
         self.blocks.iter().filter_map(|b| b.heading.filter(|h| RULES.contains(h)).map(title)).collect()
     }
 
+    /// What the rule named `title` says, without its heading and without the creator's own sections after it.
+    pub fn rule_text(&self, title: &str) -> Option<&str> {
+        let heading = rule_heading(title)?;
+        let text = self.get(heading)?;
+        Some(text[..foreign(text)][heading.len()..].trim())
+    }
+
     /// The rows of the Settings table.
     pub fn settings(&self) -> Vec<(String, String)> {
         let Some(block) = self.get(SETTINGS_HEADING) else { return Vec::new() };
@@ -572,6 +579,13 @@ const TOPICS: &[(Topic, &str)] = &[
     (Topic::Covers, "Covers"),
     (Topic::Export, "Export"),
 ];
+
+impl Topic {
+    /// The heading a team's rules of this topic stand under.
+    pub fn heading(self) -> &'static str {
+        TOPICS.iter().find(|(topic, _)| *topic == self).map_or("General", |(_, name)| name)
+    }
+}
 
 /// How one of the creator's rules starts: "**Covers, only for Northwind:** ". A rule without one always holds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

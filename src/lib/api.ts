@@ -6,7 +6,7 @@ import type { DubPlan, DubRequest, ElevenLabsAccount, SoundMaker, StorageUsage, 
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
 import { spoken } from "./languages";
-import type { LinkState, NearbyStatus, PhoneCode, SignInOptions, OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionGhost, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PausesView, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundImport, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, Team, TeamAdded, TeamEntry, TeamFontChoice, TeamItemKind, TeamPeople, TeamReady, TeamRevision, TeamRole, TeamStorage, TeamSuggestion, TeamsView, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileLook, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
+import type { LinkState, NearbyStatus, PhoneCode, SignInOptions, OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionGhost, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PausesView, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundImport, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, Team, TeamAdded, TeamEntry, TeamFontChoice, TeamItemKind, TeamPeople, TeamReady, TeamRevision, TeamRole, TeamStorage, TeamStyle, TeamStyleAction, OwnStyle, TeamSuggestion, TeamsView, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileLook, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
 import { KEYCHAIN_HELP, WINDOWS } from "./system";
 
 /**
@@ -222,6 +222,12 @@ export const api = {
   /** Puts an image, a sound or a song in the open project as one undo step, at `startUs` or in place of what the clip plays. */
   teamUseItem: (account: string, team: string, item: string, startUs: number, epoch: string, clipId?: string) =>
     invoke<Snapshot>("team_use_item", { account, team, item, startUs: Math.round(startUs), clipId, expectedEpoch: epoch }),
+  /** The rules and values of the team's style with who changed them, and what agents propose; `team-style-changed` tells each change. */
+  teamStyle: (account: string, team: string) => invoke<TeamStyle>("team_style", { account, team }),
+  /** One change by the person; resolves with the style as it is then. STYLE_CHANGED when it says something else than they saw. */
+  teamStyleAct: (account: string, team: string, action: TeamStyleAction) => invoke<TeamStyle>("team_style_act", { account, team, action }),
+  /** What of the person's own style can go to a team, exactly as it would. */
+  teamOwnStyle: () => invoke<OwnStyle>("team_own_style"),
   /** Makes a LUT or a caption style ready for an edit that names it. */
   teamReadyItem: (account: string, team: string, item: string) => invoke<TeamReady>("team_ready_item", { account, team, item }),
   /** A new project of the team from one of its templates, opened at once. */
@@ -505,8 +511,8 @@ export const api = {
   transcriptView: (level: number, speed: number | null = null) => invoke<TranscriptView>("transcript_view", { level, speed }),
   /** The slider's step from Natural (1) to Aggressive (5) and where it comes from. */
   cutLevel: () => invoke<CutLevel>("cut_level"),
-  /** Keeps the slider's step for every project. */
-  setCutLevel: (level: number) => invoke<CutLevel>("set_cut_level", { level }),
+  /** Keeps the slider's step for every personal project, or in one of a team for it alone. */
+  setCutLevel: (level: number, epoch: Epoch) => invoke<CutLevel>("set_cut_level", { level, expectedEpoch: epoch }),
   /** The transcript as the panel shows it, in paragraphs, each led by the time of its first word with `timed`. */
   transcriptText: (timed: boolean, epoch: Epoch) => invoke<string>("transcript_text", { timed, expectedEpoch: epoch }),
   /** Saves `transcriptText` at `path`; without `replaceExisting` an existing file fails with OUTPUT_EXISTS. */

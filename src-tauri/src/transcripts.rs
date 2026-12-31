@@ -122,16 +122,23 @@ pub async fn remove_retakes(
     apply_cut(app, key, Target::Retakes, level, speed, expected_epoch).await
 }
 
-/// The slider's step in use and where it comes from.
+/// The slider's step in use in the open project and where it comes from.
 #[tauri::command]
-pub fn cut_level() -> CmdResult<CutLevel> {
-    nuzky_mcp::cut_level::current().map_err(crate::err)
+pub fn cut_level(state: tauri::State<AppState>) -> CmdResult<CutLevel> {
+    let (project, path) = open_project(&state, None)?;
+    nuzky_mcp::cut_level::of(&project, &path).map_err(crate::err)
 }
 
-/// Keeps the step the creator moved the slider to, for every project.
+/// Keeps the step the creator moved the slider to: for every personal project, or in one of a team for it alone.
 #[tauri::command]
-pub fn set_cut_level(level: u8) -> CmdResult<CutLevel> {
-    nuzky_mcp::cut_level::set(level).map_err(crate::err)
+pub fn set_cut_level(state: tauri::State<AppState>, level: u8, expected_epoch: Option<String>) -> CmdResult<CutLevel> {
+    let (project, path) = open_project(&state, expected_epoch.as_deref())?;
+    nuzky_mcp::cut_level::set(&project, &path, level).map_err(crate::err)
+}
+
+fn open_project(state: &AppState, epoch: Option<&str>) -> CmdResult<(nuzky_engine::Project, std::path::PathBuf)> {
+    let current = crate::lock_session(&state.session, epoch)?;
+    Ok((current.host.session.state().map_err(crate::err)?.project, current.path.clone()))
 }
 
 #[cfg_attr(test, derive(ts_rs::TS))]

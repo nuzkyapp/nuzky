@@ -162,6 +162,8 @@ fn generate() -> String {
     types.visit::<nuzky_core::library::ProjectPoster>();
     types.visit::<nuzky_core::transcript::TranscriptView>();
     types.visit::<nuzky_mcp::cut_level::CutLevel>();
+    types.visit::<nuzky_mcp::team_style::TeamStyle>();
+    types.visit::<nuzky_mcp::team_style::OwnStyle>();
     types.visit::<nuzky_engine::chapters::ChapterList>();
     types.visit::<crate::transcripts::TranscriptCut>();
     types.visit::<crate::transcripts::TakeChosen>();
@@ -246,6 +248,8 @@ fn generate() -> String {
     types.visit::<nuzky_core::teams::FontChoice>();
     types.visit::<nuzky_core::teams::Suggestion>();
     types.visit::<nuzky_core::teams::Storage>();
+    types.visit::<nuzky_core::teams::StyleStep>();
+    types.visit::<nuzky_mcp::team_style::OwnStyle>();
     let mut out = HEADER.to_string();
     for declaration in types.by_name.values() {
         out.push('\n');

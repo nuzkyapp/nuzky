@@ -189,8 +189,6 @@ fn call(method: &str, args: &Value) -> Result<Value> {
             return Ok(Value::Null);
         }
         "aiModels" => return account::job(ai::models),
-        "cutLevel" => return Ok(serde_json::to_value(nuzky_mcp::cut_level::current()?)?),
-        "setCutLevel" => return Ok(serde_json::to_value(nuzky_mcp::cut_level::set(level()?)?)?),
         _ => {}
     }
     if let Some(answer) = AREAS.iter().find_map(|area| (area.free)(method, &given)) {
@@ -219,6 +217,26 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         return answer;
     }
     match method {
+        // In a project of a team the step is of that project alone.
+        "cutLevel" => {
+            let level = match &app.open {
+                Some(open) => nuzky_mcp::cut_level::of(&open.host.session.state()?.project, &open.path)?,
+                None => nuzky_mcp::cut_level::personal()?,
+            };
+            Ok(serde_json::to_value(level)?)
+        }
+        "setCutLevel" => {
+            let set = match &app.open {
+                Some(open) => {
+                    let state = open.host.session.state()?;
+                    let same = args["epoch"].as_str().is_none_or(|epoch| epoch == state.stamp.session_epoch);
+                    anyhow::ensure!(same, "EPOCH_CHANGED: another project is open");
+                    nuzky_mcp::cut_level::set(&state.project, &open.path, level()?)?
+                }
+                None => nuzky_mcp::cut_level::set_personal(level()?)?,
+            };
+            Ok(serde_json::to_value(set)?)
+        }
         "projects" => work::projects(&app.library, app.open.as_ref().map(|open| open.path.as_path())),
         "create" => {
             let media: Vec<PathBuf> = given.read("media")?;
