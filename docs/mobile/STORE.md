@@ -9,7 +9,7 @@ What the store listings say and what the review teams need. The app is `mobile/`
 - Short description (Play, 80 characters): Edit videos on your phone. Cut by the transcript, add captions, let AI edit.
 - Category: Photo & Video (iOS), Video Players & Editors (Play).
 - Keywords (iOS, 100 characters, no names of other products): video editor,captions,subtitles,cut,trim,transcript,vertical video,ai editor,talking head,vlog
-- Support URL: https://github.com/nuzkyapp/nuzky/issues. Marketing URL: https://nuzky.app. Privacy policy: https://nuzky.app/privacy. Support email on Google Play: the contact on the privacy page.
+- Support URL: https://nuzky.app/privacy#your-rights-and-contact, as Apple wants a page with a real contact and GitHub's issues have none. Marketing URL: https://nuzky.app. Privacy policy: https://nuzky.app/privacy. Support email on Google Play: the contact on the privacy page.
 
 Description:
 
