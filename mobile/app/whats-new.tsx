@@ -69,7 +69,7 @@ function Version({ notes, fresh }: { notes: Notes; fresh: boolean }) {
 function Points({ of }: { of: string[] }) {
   return of.map((point, i) => (
     <View key={i} style={styles.point}>
-      <Text accessible={false} style={styles.text}>
+      <Text aria-hidden style={styles.text}>
         •
       </Text>
       <Text style={[styles.text, styles.pointText]}>{bare(point)}</Text>
