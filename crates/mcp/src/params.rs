@@ -355,10 +355,10 @@ pub struct Relink {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SearchSounds {
-    /// What to look for, in English: "whoosh", "upbeat", "cinematic piano". Empty lists the built-in sounds of the kind, the ones the user added from their own files and, for music, the songs already added from YouTube links.
+    /// What to look for, in English: "whoosh", "upbeat", "cinematic piano". Empty lists the built-in sounds of the kind, the user's own and, for music, songs already added from YouTube links.
     pub query: String,
     pub kind: crate::sounds::Kind,
-    /// Only this licence: "cc0" (no credit needed) or "by" (credit needed). Both by default, with music from YouTube links and the user's own files (no licence) too.
+    /// Only this licence: "cc0" (no credit needed) or "by" (credit needed). Both by default, with those without a licence too.
     pub license: Option<nuzky_engine::model::License>,
     /// 1 to 12; online results only.
     pub page: Option<u32>,
