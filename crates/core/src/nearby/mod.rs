@@ -213,6 +213,8 @@ struct Mine {
     carried: Arc<Carried>,
     /// An AI edits it, or a leftover edit waits for an answer.
     busy: bool,
+    /// It is of a team, which an older Nuzky does not know.
+    team: bool,
 }
 
 /// A project as one device lists it to the other.
@@ -235,11 +237,14 @@ struct Listed {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "ask", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum Ask {
-    /// `bulk`: this connection only carries files.
+    /// `bulk`: this connection only carries files. `teams`: the phone knows projects of teams, which an older one does
+    /// not say.
     Hello {
         id: String,
         name: String,
         bulk: bool,
+        #[serde(default)]
+        teams: bool,
     },
     /// What is there, unless it still is what the phone saw as `seen`. `open` is the project in its editor.
     /// `busy`: an AI edits it there, so the phone cannot give it back yet.
@@ -319,6 +324,10 @@ impl Whole {
 #[serde(tag = "answer", rename_all = "camelCase", rename_all_fields = "camelCase")]
 enum Answer {
     Done,
+    /// To the hello of a phone that knows teams, from a computer that does too; an older one says `Done`.
+    Hello {
+        teams: bool,
+    },
     /// As the phone saw it.
     Same {
         wanted: Option<String>,
@@ -413,6 +422,7 @@ struct Head {
     name: String,
     duration_us: i64,
     size: (u32, u32),
+    team: bool,
 }
 
 pub struct Nearby {
@@ -809,6 +819,7 @@ impl Nearby {
                 size: head.size,
                 carried,
                 busy,
+                team: head.team,
             });
         }
         self.live.lock().unwrap().carried.retain(|path, _| seen.contains(path));
@@ -828,6 +839,7 @@ impl Nearby {
             name: project.name.clone(),
             duration_us: project.duration_us(),
             size: (project.canvas.width, project.canvas.height),
+            team: project.team.is_some(),
         };
         let carried = carry::carry(&project, &mut self.state.lock().unwrap().notes);
         let carried = carried.inspect_err(|error| log::warn!("reading a project to copy it: {error:#}")).ok()?;
@@ -851,43 +863,51 @@ impl Nearby {
         }
     }
 
-    /// A media file of a project here that holds what `key` names.
-    fn own_media(&self, key: &str) -> Option<PathBuf> {
+    /// As `listed` for a phone that knows teams or not. To one that does not, a team's project is one only a newer Nuzky
+    /// opens: it leaves the project alone, sends nothing back, and keeps no room for it.
+    fn listed_for(mine: &Mine, teams: bool) -> Listed {
+        let listed = Self::listed(mine);
+        if mine.team && !teams { Listed { bytes: 0, newer: true, ..listed } } else { listed }
+    }
+
+    /// A media file of a project here that holds what `key` names and may be used as `fits` says.
+    fn own_media(&self, key: &str, fits: impl Fn(&Path) -> bool) -> Option<PathBuf> {
         let mut state = self.state.lock().unwrap();
         let known: Vec<PathBuf> = state.notes.iter().filter(|(_, n)| n.key == key).map(|(p, _)| p.clone()).collect();
         known
             .into_iter()
+            .filter(|path| fits(path))
             .find(|path| path.is_file() && carry::note(&mut state.notes, path).is_some_and(|note| note.key == key))
     }
 
-    /// The file here that holds what `part` does: a project's own, or one that arrived for it.
+    /// The file here that holds what `part` does: a project's own, or one that arrived for it. One that is music under
+    /// its name here and speech under the other, or another song, comes last, to be copied under the right name.
     fn have(&self, part: &Part) -> Option<PathBuf> {
-        let path = match part.what {
+        let media = |fits: &dyn Fn(&Path) -> bool| match part.what {
             What::Lut | What::Font => None,
-            What::Media => self.own_media(&part.key),
+            What::Media => self.own_media(&part.key, fits),
         };
-        path.or_else(|| Some(staged(&part.key)).filter(|path| path.is_file())).or_else(|| self.look_here(part))
+        media(&|path| carry::sounds_like(path, &part.name))
+            .or_else(|| Some(staged(&part.key)).filter(|path| path.is_file()))
+            .or_else(|| self.look_here(part))
+            .or_else(|| media(&|_| true))
     }
 
     /// A LUT or a font this device has already.
     fn look_here(&self, part: &Part) -> Option<PathBuf> {
-        let file = match part.what {
-            What::Media => return None,
-            What::Lut => {
-                let dir = nuzky_engine::color::luts_dir()?;
-                let files = std::fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path());
-                files.filter(|file| file.metadata().is_ok_and(|m| m.len() == part.bytes)).find(|file| {
-                    let mut state = self.state.lock().unwrap();
-                    carry::note(&mut state.notes, file).is_some_and(|note| note.key == part.key)
-                })?
-            }
-            What::Font => {
-                let file =
-                    store::data_dir().join("fonts").join(format!("{}-{}", part.key, carry::plain_name(&part.name)));
-                file.is_file().then_some(file)?
-            }
+        let same = |file: &PathBuf| {
+            let mut state = self.state.lock().unwrap();
+            carry::note(&mut state.notes, file).is_some_and(|note| note.key == part.key)
         };
-        Some(file)
+        let among = |dir: PathBuf| {
+            let files = std::fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path());
+            files.filter(|file| file.metadata().is_ok_and(|m| m.is_file() && m.len() == part.bytes)).find(same)
+        };
+        match part.what {
+            What::Media => None,
+            What::Lut => among(nuzky_engine::color::luts_dir()?),
+            What::Font => among(store::data_dir().join("fonts")),
+        }
     }
 
     /// The files of `parts` that are not here, with how much of each is.
@@ -960,13 +980,32 @@ impl Nearby {
         crate::speech::free_bytes(&dir()).is_none_or(|free| free >= bytes.saturating_add(SPARE))
     }
 
-    /// Puts the files that arrived where this device keeps its own, and answers where the media is now.
-    fn settle(&self, parts: &[Part]) -> Result<(HashMap<String, PathBuf>, Vec<String>)> {
+    /// Puts the files that arrived where this device keeps its own, and answers where the media is now. `team` is the one
+    /// the project is of, whose fonts and LUTs stay apart from the person's.
+    fn settle(&self, parts: &[Part], team: Option<&str>) -> Result<(HashMap<String, PathBuf>, Vec<String>)> {
         let mut places = HashMap::new();
         let mut held = Vec::new();
         for part in parts {
             let here = self.have(part).with_context(|| format!("MEDIA_NOT_HERE: {}", part.key))?;
-            if here != staged(&part.key) {
+            let arrived = here == staged(&part.key);
+            if part.what != What::Media
+                && let Some(team) = team
+            {
+                let kept = match part.what {
+                    What::Font => nuzky_mcp::team_looks::carried_font(team, &here),
+                    _ => nuzky_mcp::team_looks::carried_lut(&here).map(|()| true),
+                };
+                // One this device goes without stays where it arrived, so it does not come again with every edit.
+                let kept = kept.unwrap_or_else(|error| {
+                    log::warn!("{} of a team's project is not used here: {error:#}", part.name);
+                    false
+                });
+                if kept && arrived {
+                    std::fs::remove_file(&here).ok();
+                }
+                continue;
+            }
+            if !arrived && (part.what != What::Media || carry::sounds_like(&here, &part.name)) {
                 places.insert(part.key.clone(), here);
                 continue;
             }
@@ -979,7 +1018,11 @@ impl Nearby {
                     let into = store::data_dir().join("media").join(folder);
                     std::fs::create_dir_all(&into)?;
                     let file = into.join(name);
-                    std::fs::rename(&here, &file)?;
+                    if arrived {
+                        std::fs::rename(&here, &file)?;
+                    } else {
+                        std::fs::copy(&here, &file)?;
+                    }
                     carry::note(&mut self.state.lock().unwrap().notes, &file);
                     places.insert(part.key.clone(), file);
                 }
@@ -1012,7 +1055,8 @@ impl Nearby {
     ) -> Result<Option<String>> {
         ensure!(carry::is_id(id), "INVALID_PROJECT: the project has no proper name");
         let _one = self.arriving.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (places, held) = self.settle(parts)?;
+        let team = body.pointer("/team/id").and_then(Value::as_str).map(str::to_owned);
+        let (places, held) = self.settle(parts, team.as_deref())?;
         let result = self.put_in_place(id, body, &places, base, modified_ms, device);
         for folder in held {
             self.place.hold(&folder, false);
@@ -1042,7 +1086,7 @@ impl Nearby {
         device: &str,
     ) -> Result<Option<String>> {
         let land = |replaced: Option<&Project>| {
-            carry::land(body, |key| places.get(key).cloned().or_else(|| self.own_media(key)), replaced)
+            carry::land(body, |key| places.get(key).cloned().or_else(|| self.own_media(key, |_| true)), replaced)
         };
         let hash_of = |project: &Project| -> Result<String> {
             Ok(carry::carry(project, &mut self.state.lock().unwrap().notes)?.hash)
@@ -1176,4 +1220,39 @@ fn set_modified(path: &Path, modified_ms: u64) {
 fn left(started: Instant, went: u64, remaining: u64) -> Option<u64> {
     let spent = started.elapsed().as_secs_f64();
     (spent > 2.0 && went > 0).then(|| (remaining as f64 * spent / went as f64).ceil() as u64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_older_nuzky_leaves_a_teams_project_alone() {
+        let part = Part { key: String::new(), name: String::new(), bytes: 7, what: What::Media };
+        let carried = Carried { body: Value::Null, hash: "a".into(), parts: vec![part], sources: HashMap::new() };
+        let personal = Mine {
+            id: "p".into(),
+            path: PathBuf::new(),
+            name: "Reel".into(),
+            duration_us: 1,
+            modified_ms: 1,
+            size: (1080, 1920),
+            carried: Arc::new(carried),
+            busy: false,
+            team: false,
+        };
+        let teams = Mine { team: true, ..personal.clone() };
+        let hello = |json: &str| match serde_json::from_str(json).unwrap() {
+            Ask::Hello { teams, .. } => teams,
+            _ => unreachable!(),
+        };
+        let old = hello(r#"{"ask":"hello","id":"p","name":"iPhone","bulk":false}"#);
+        let new = Ask::Hello { id: "p".into(), name: "iPhone".into(), bulk: false, teams: true };
+        let new = hello(&serde_json::to_string(&new).unwrap());
+        let told = |mine: &Mine, phone| {
+            let listed = Nearby::listed_for(mine, phone);
+            (listed.newer, listed.bytes)
+        };
+        assert_eq!([told(&teams, old), told(&personal, old), told(&teams, new)], [(true, 0), (false, 7), (false, 7)]);
+    }
 }
