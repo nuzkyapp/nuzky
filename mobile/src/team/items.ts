@@ -6,7 +6,7 @@ import { promptText } from '../ActionSheet';
 import { fail, useEngine } from '../engine';
 import { Import, Stopped, type Progress } from '../importMedia';
 import { say } from '../Messages';
-import { teams } from '../teams';
+import { teamOf, teams, useTeams } from '../teams';
 import { closed, counted } from './words';
 
 /** Needs a word from the person that they may share it. */
@@ -41,10 +41,17 @@ async function told(team: Team, { items, failed }: TeamAdded, name?: string) {
   const what = items.length === 1 ? (name ?? 'It') : counted(items.length, 'thing');
   const one = items.length === 1;
   const waits = await noRoom(team, items).catch(() => false);
-  const text = waits ? `${what} ${one ? 'waits' : 'wait'} on this phone. The team is out of space.` : `${what} ${one ? 'is' : 'are'} in ${closed(team.name)}`;
-  say(text, {
-    label: 'Undo',
-    run: () => void teams.trashItems(team.id, items, true).catch(fail),
+  const undo = { label: 'Undo', run: () => void teams.trashItems(team.id, items, true).catch(fail) };
+  const later = `${what} ${one ? 'waits' : 'wait'} on this phone.`;
+  if (waits) return say(`${later} The team is out of space.`, undo);
+  const text = `${what} ${one ? 'is' : 'are'} in ${closed(team.name)}`;
+  say(text, undo);
+  // The account may still refuse it, as when a colleague took the last of the room meanwhile.
+  const stop = useTeams.subscribe((now) => {
+    if (useEngine.getState().info !== text) return stop();
+    if (!now.items[team.id]?.some(({ item, refused }) => refused && items.includes(item.id))) return;
+    stop();
+    say(teamOf(now.view, team.id)?.sync.state === 'storageFull' ? `${later} The team is out of space.` : later, undo);
   });
 }
 

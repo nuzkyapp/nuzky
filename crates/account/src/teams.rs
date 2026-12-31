@@ -71,14 +71,14 @@ impl TeamError {
 pub fn explain(code: &str) -> &'static str {
     match code {
         "STORAGE_FULL" => {
-            "STORAGE_FULL: The team's storage is full. Delete something and empty the trash to make room."
+            "STORAGE_FULL: The team's storage is full. Delete something and empty the Trash to make room."
         }
         "LAST_ADMIN" => {
             "LAST_ADMIN: You're the team's only admin. Make somebody else an admin first, or delete the team."
         }
         "TOO_MANY_TEAMS" => "TOO_MANY_TEAMS: You already made three teams, the most one account can make.",
         "TOO_MANY_INVITES" => "TOO_MANY_INVITES: Too many invitations today. Try again tomorrow.",
-        "TOO_MANY_ITEMS" => "TOO_MANY_ITEMS: The team has as many items as it can. Delete some and empty the trash.",
+        "TOO_MANY_ITEMS" => "TOO_MANY_ITEMS: The team has as many items as it can. Delete some and empty the Trash.",
         "ALREADY_MEMBER" => "ALREADY_MEMBER: That person is already in the team.",
         "INVALID_EMAIL" => "INVALID_EMAIL: That isn't an email address. Check it and try again.",
         "MAIL_FAILED" => "MAIL_FAILED: The invitation couldn't be sent. Try again in a while.",

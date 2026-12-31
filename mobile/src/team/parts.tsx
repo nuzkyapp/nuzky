@@ -1,4 +1,4 @@
-import { useRouter } from 'expo-router';
+import { usePathname, useRouter } from 'expo-router';
 import { ChevronDown, ChevronLeft, CloudDownload, HardDrive, TriangleAlert, UserRound, WifiOff } from 'lucide-react-native';
 import { Children, Fragment, useEffect, type ReactNode } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
@@ -128,9 +128,12 @@ const TONES = { offline: WifiOff, downloading: CloudDownload, storageFull: HardD
 export function SyncNote({ view: { team, sync } }: { view: TeamView }) {
   const router = useRouter();
   const { online } = useOnline();
+  /** What takes space is on this screen already. */
+  const here = usePathname() === '/team-people';
   const shown = syncStanding(team.name, !online && ['upToDate', 'syncing', 'downloading', 'failed'].includes(sync.state) ? { ...sync, state: 'offline' } : sync);
   if (!shown) return null;
-  const { tone, title, text, progress, action } = shown;
+  const { tone, title, text, progress } = shown;
+  const action = shown.action === 'space' && here ? undefined : shown.action;
   const Icon = TONES[online ? sync.state : 'offline'] ?? TriangleAlert;
   const act = () => (action === 'space' ? router.push({ pathname: '/team-people', params: { team: team.id } }) : teams.retry(team.id).catch(fail));
   return (
