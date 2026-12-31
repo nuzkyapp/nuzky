@@ -270,6 +270,7 @@ fn sync_of(team: &Team) -> Result<TeamSync> {
     let refused: Vec<RefusedChange> = library
         .pending
         .iter()
+        .filter(|change| !parked(&library, change))
         .filter_map(|change| {
             let code = change.refused.clone()?;
             let item = seen.iter().find(|item| item.id == change.item_id);
