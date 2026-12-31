@@ -39,6 +39,7 @@ pub mod sync;
 pub mod team;
 pub mod telemetry;
 pub mod templates;
+pub mod terminal;
 pub mod thumbs;
 pub mod tiles;
 pub mod timeline;

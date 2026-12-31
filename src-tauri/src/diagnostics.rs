@@ -7,6 +7,7 @@ use std::sync::{Mutex, PoisonError};
 use std::{sync::OnceLock, time::Duration};
 
 use nuzky_core::diagnostics::{self as core, Computer, Report, logs_dir};
+use nuzky_core::terminal::Terminal;
 use tauri::{AppHandle, Manager};
 
 use crate::{AppState, CmdResult, jobs, updates};
@@ -16,10 +17,7 @@ pub use nuzky_core::diagnostics::{crashed_before, ended_for_update, quit, set_gr
 /// Logs to the terminal as before and, from the same records, to the log file; records panics; and notes whether
 /// the previous Nuzky crashed.
 pub fn init() {
-    let stderr = env_logger::Builder::from_env(
-        env_logger::Env::default().default_filter_or("info,wgpu_core=warn,wgpu_hal=warn,naga=warn"),
-    )
-    .build();
+    let terminal = Terminal::from_env("info,wgpu_core=warn,wgpu_hal=warn,naga=warn");
     let dir = logs_dir();
     match core::watch_for_crashes(&dir) {
         #[cfg(unix)]
@@ -35,7 +33,7 @@ pub fn init() {
     if crashed_before() {
         nuzky_engine::media::avoid_graphics_card();
     }
-    core::init(&dir, Some(stderr));
+    core::init(&dir, Some(terminal));
 }
 
 /// The app once a project is open in it, whose last edits are saved when the system ends it.
