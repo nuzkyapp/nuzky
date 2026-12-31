@@ -3,7 +3,7 @@
 //! where the original had captions. The original stays as it is. ElevenLabs charges as soon as it has the speech, so what
 //! it was given is remembered: dubbing the same speech into the same language again picks up that dub.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
@@ -94,81 +94,91 @@ pub fn language_name(code: &str) -> Result<&'static str> {
     })
 }
 
-fn sounds(project: &Project, track: &Track) -> bool {
+/// Whether a clip is heard at all, as speech, music or an effect.
+fn sounds(project: &Project, track: &Track, clip: &Clip) -> bool {
     !track.muted
-        && track.clips.iter().any(|clip| {
-            matches!(&clip.content, ClipContent::Media { volume, .. } if *volume > 0.0)
-                && project.clip_asset(clip).is_some_and(nuzky_engine::audio::has_audio)
-        })
+        && matches!(&clip.content, ClipContent::Media { volume, .. } if *volume > 0.0)
+        && project.clip_asset(clip).is_some_and(nuzky_engine::audio::has_audio)
 }
 
-/// The heard files in which nobody speaks, as their transcripts have no words.
-fn silent<'a>(project: &'a Project, transcripts: &TranscriptStore) -> HashSet<&'a str> {
-    let heard = |track: &Track, clip: &Clip| {
-        is_heard(project, track, clip).then(|| project.clip_asset(clip).map(|asset| asset.id.clone())).flatten()
-    };
-    let heard: HashSet<String> =
-        project.tracks.iter().flat_map(|track| track.clips.iter().filter_map(|clip| heard(track, clip))).collect();
-    let silent = |asset: &&Asset| transcripts.get(asset).ok().flatten().is_some_and(|said| said.words.is_empty());
-    let files = project.assets.iter().filter(|asset| heard.contains(&asset.id)).filter(silent);
-    files.map(|asset| asset.id.as_str()).collect()
+/// The heard files of a timeline by who speaks in them, by id. Sounds of the library are in neither: they stay.
+#[derive(Default)]
+struct Files {
+    /// Videos, voiceovers and text read aloud.
+    speech: HashSet<String>,
+    /// Whether `speech` has more than files whose transcripts have no words.
+    surely: bool,
+    /// Sound files of the user's own on a track that keeps its place, with their names: a song lies there as well as a
+    /// comment recorded elsewhere, and a song that is sung has words too, so only they know.
+    unknown: Vec<(String, String)>,
 }
 
-/// Whether somebody speaks in what a clip plays. None for a sound file of the user's own on a track that keeps its place:
-/// a song lies there as well as a comment recorded elsewhere, and a song that is sung has words too, so only they know.
-fn speaks(project: &Project, silent: &HashSet<&str>, track: &Track, clip: &Clip) -> Option<bool> {
-    let Some(asset) = project.clip_asset(clip).filter(|_| is_heard(project, track, clip)) else { return Some(false) };
-    let either = track.kind == TrackKind::Audio
-        && track.keep_in_place
-        && asset.kind == AssetKind::Audio
-        && asset.speech.is_none()
-        && !is_voiceover(Path::new(&asset.path));
-    if silent.contains(asset.id.as_str()) { Some(false) } else { (!either).then_some(true) }
-}
-
-/// The tracks whose sound is dubbed. In the files `also`, of which nobody knows, the user says that somebody speaks.
-fn spoken_tracks(project: &Project, transcripts: &TranscriptStore, also: &[String]) -> Vec<String> {
-    let silent = silent(project, transcripts);
-    let said = |clip: &Clip| project.clip_asset(clip).is_some_and(|asset| also.contains(&asset.id));
-    let spoken = project.tracks.iter().filter(|track| {
-        track.clips.iter().any(|clip| speaks(project, &silent, track, clip).unwrap_or_else(|| said(clip)))
-    });
-    spoken.map(|track| track.id.clone()).collect()
-}
-
-/// The sound files of which only the user knows whether somebody speaks in them, by id and name.
-fn unknown(project: &Project, transcripts: &TranscriptStore) -> Vec<(String, String)> {
-    let silent = silent(project, transcripts);
-    let mut files = Vec::new();
-    for track in &project.tracks {
-        for clip in track.clips.iter().filter(|clip| speaks(project, &silent, track, clip).is_none()) {
-            let file = project.clip_asset(clip).map(|asset| (asset.id.clone(), asset.name.clone()));
-            files.extend(file.filter(|file| !files.contains(file)));
+impl Files {
+    fn of(project: &Project, transcripts: &TranscriptStore) -> Self {
+        let mut files = Self::default();
+        let mut known: HashMap<&str, bool> = HashMap::new();
+        let clips = project.tracks.iter().flat_map(|track| track.clips.iter().map(move |clip| (track, clip)));
+        for (track, clip) in clips.filter(|(track, clip)| is_heard(project, track, clip)) {
+            let Some(asset) = project.clip_asset(clip) else { continue };
+            let silent = *known
+                .entry(&asset.id)
+                .or_insert_with(|| transcripts.get(asset).ok().flatten().is_some_and(|said| said.words.is_empty()));
+            let sound = asset.kind == AssetKind::Audio;
+            let told = asset.speech.is_some() || is_voiceover(Path::new(&asset.path));
+            let file = (asset.id.clone(), asset.name.clone());
+            if sound && silent {
+                continue;
+            } else if sound && !told && track.kind == TrackKind::Audio && track.keep_in_place {
+                if !files.unknown.contains(&file) {
+                    files.unknown.push(file);
+                }
+            } else {
+                files.surely |= !silent;
+                files.speech.insert(file.0);
+            }
         }
+        files.unknown.retain(|(id, _)| !files.speech.contains(id));
+        files
     }
-    files
 }
 
-/// The speech of a timeline as it was when it was given to be dubbed.
+/// The speech of a timeline as it was when it was given to be dubbed. What else is heard is neither sent nor silenced,
+/// also when it shares a track with the speech.
 pub struct Speech<'a> {
     project: &'a Project,
-    tracks: Vec<String>,
-    also: &'a [String],
+    /// The files that are dubbed.
+    files: HashSet<String>,
 }
 
 impl<'a> Speech<'a> {
     /// `project` has full paths.
-    pub fn of(project: &'a Project, transcripts: &TranscriptStore, request: &'a Request) -> Result<Self> {
-        let also = &request.also;
-        let tracks = spoken_tracks(project, transcripts, also);
-        ensure!(!tracks.is_empty(), "NOTHING_TO_DUB: Dubbing needs a video or a voiceover where somebody speaks.");
-        Ok(Self { project, tracks, also })
+    pub fn of(project: &'a Project, transcripts: &TranscriptStore, request: &Request) -> Result<Self> {
+        let Files { speech: mut files, surely, unknown } = Files::of(project, transcripts);
+        let also: Vec<String> = unknown.into_iter().map(|(id, _)| id).filter(|id| request.also.contains(id)).collect();
+        ensure!(
+            surely || !also.is_empty(),
+            "NOTHING_TO_DUB: Dubbing needs a video or a voiceover where somebody speaks."
+        );
+        files.extend(also);
+        Ok(Self { project, files })
+    }
+
+    fn dubs(files: &HashSet<String>, project: &Project, track: &Track, clip: &Clip) -> bool {
+        is_heard(project, track, clip) && project.clip_asset(clip).is_some_and(|asset| files.contains(&asset.id))
     }
 
     /// The timeline with only the speech to hear.
     fn alone(&self) -> Project {
         let mut only = self.project.clone();
-        only.tracks.iter_mut().for_each(|track| track.muted |= !self.tracks.contains(&track.id));
+        for (track, was) in only.tracks.iter_mut().zip(&self.project.tracks) {
+            for (clip, heard) in track.clips.iter_mut().zip(&was.clips) {
+                if let ClipContent::Media { volume, .. } = &mut clip.content
+                    && !Self::dubs(&self.files, self.project, was, heard)
+                {
+                    *volume = 0.0;
+                }
+            }
+        }
         only
     }
 
@@ -177,52 +187,57 @@ impl<'a> Speech<'a> {
         crate::transcript::heard_language(&self.alone(), transcripts).ok().flatten()
     }
 
-    /// Whether `now` still says the same at the same times, so that a dub of the speech fits it.
-    fn fits(&self, now: &Project, transcripts: &TranscriptStore) -> bool {
-        let times = |project: &Project| -> Vec<_> {
-            let tracks = self.tracks.iter().filter_map(|id| project.tracks.iter().find(|track| track.id == *id));
-            tracks
-                .flat_map(|track| track.clips.iter().filter(|clip| is_heard(project, track, clip)))
-                .filter_map(|clip| match &clip.content {
+    /// The files that are dubbed in `now`, when it still says the same at the same times, so that a dub of the speech
+    /// fits it.
+    fn still_in(&self, now: &Project, transcripts: &TranscriptStore) -> Option<HashSet<String>> {
+        let mut files = Files::of(now, transcripts).speech;
+        files.extend(self.files.iter().cloned());
+        let times = |project: &Project, files: &HashSet<String>| {
+            let clips = project.tracks.iter().flat_map(|track| track.clips.iter().map(move |clip| (track, clip)));
+            let mut times: Vec<_> = clips
+                .filter(|(track, clip)| Self::dubs(files, project, track, clip))
+                .filter_map(|(_, clip)| match &clip.content {
                     ClipContent::Media { asset_id, source_in_us, speed, reverse, ramp, .. } => {
                         let source = (asset_id.clone(), *source_in_us, *speed, *reverse, ramp.clone());
                         Some((clip.start_us, clip.duration_us, source))
                     }
                     _ => None,
                 })
-                .collect()
+                .collect();
+            times.sort_by(|a, b| (a.0, a.1, &a.2.0, a.2.1).cmp(&(b.0, b.1, &b.2.0, b.2.1)));
+            times
         };
-        let spoken = spoken_tracks(now, transcripts, self.also);
-        times(self.project) == times(now) && spoken.iter().all(|id| self.tracks.contains(id))
+        (times(self.project, &self.files) == times(now, &files)).then_some(files)
     }
 }
 
 /// What dubbing the open timeline of `project` takes, or why there is nothing to dub.
 pub fn plan(project: &Project, transcripts: &TranscriptStore) -> Result<DubPlan> {
-    let (spoken, unknown) = (spoken_tracks(project, transcripts, &[]), unknown(project, transcripts));
+    let Files { speech, surely, unknown } = Files::of(project, transcripts);
     ensure!(
-        !spoken.is_empty() || !unknown.is_empty(),
+        surely || !unknown.is_empty(),
         "NOTHING_TO_DUB: Dubbing needs a video or a voiceover where somebody speaks."
     );
-    let maybe = |track: &Track| {
-        track
-            .clips
-            .iter()
-            .filter_map(|clip| project.clip_asset(clip))
-            .any(|a| unknown.iter().any(|(id, _)| *id == a.id))
+    let maybe = |id: &str| unknown.iter().any(|(file, _)| file == id);
+    let stays = |track: &Track, clip: &Clip| {
+        let known = |asset: &Asset| maybe(&asset.id) || Speech::dubs(&speech, project, track, clip);
+        sounds(project, track, clip) && !project.clip_asset(clip).is_some_and(known)
     };
-    let stays = |track: &Track| sounds(project, track) && !spoken.contains(&track.id) && !maybe(track);
-    // With nothing else to dub, the files nobody knows of are what there is.
-    let maybes = if spoken.is_empty() { unknown.iter().map(|(id, _)| id.clone()).collect() } else { Vec::new() };
-    let tracks = spoken_tracks(project, transcripts, &maybes);
+    let music_stays = project.tracks.iter().any(|track| track.clips.iter().any(|clip| stays(track, clip)));
+    // With nothing else to dub, the one file only the user knows of is what there is.
+    let from = match &unknown[..] {
+        _ if surely => Speech { project, files: speech.clone() }.language(transcripts),
+        [(only, _)] => Speech { project, files: HashSet::from([only.clone()]) }.language(transcripts),
+        _ => None,
+    };
     let duration_us = project.duration_us();
     Ok(DubPlan {
-        from: Speech { project, tracks, also: &maybes }.language(transcripts),
+        from,
         duration_us,
         price: duration_us as f64 / 60e6 * PRICES.dub_minute,
         languages: LANGUAGES.iter().map(|(code, name)| ((*code).into(), (*name).into())).collect(),
-        music_stays: project.tracks.iter().any(stays),
-        speaks: !spoken.is_empty(),
+        music_stays,
+        speaks: surely,
         unknown,
     })
 }
@@ -354,10 +369,9 @@ pub fn edits(
     stores: (&TranscriptStore, &Path),
     cancel: &AtomicBool,
 ) -> Result<(Vec<EditCmd>, String)> {
-    ensure!(
-        speech.fits(media, stores.0),
-        "DUB_OUTDATED: The speech changed meanwhile, so the dub no longer fits. Undo that and dub again to get it without paying twice, or dub it as it is now."
-    );
+    let files = speech.still_in(media, stores.0).context(
+        "DUB_OUTDATED: The speech changed meanwhile, so the dub no longer fits. Undo that and dub again to get it without paying twice, or dub it as it is now.",
+    )?;
     let original = project.open_timeline().0.to_owned();
     let name = free_name(project, language_name(&request.to)?);
     let mut after = project.clone();
@@ -377,8 +391,22 @@ pub fn edits(
         keep_in_place: None,
         locked: None,
     };
-    for id in &speech.tracks {
-        apply(&mut after, track(id.clone(), Some(true), None))?;
+    // A track with speech falls silent; a song or an effect that shares it plays on from a track of its own.
+    let dubs = |on: &Track, clip: &Clip| Speech::dubs(&files, media, on, clip);
+    let mut stay = Vec::new();
+    for on in media.tracks.iter().filter(|on| on.clips.iter().any(|clip| dubs(on, clip))) {
+        let others =
+            on.clips.iter().filter(|clip| on.kind == TrackKind::Audio && sounds(media, on, clip) && !dubs(on, clip));
+        stay.extend(others.map(|clip| CopiedClip {
+            clip: clip.clone(),
+            track_id: format!("beside-{}", on.id),
+            track_kind: TrackKind::Audio,
+            keep_in_place: on.keep_in_place,
+        }));
+        apply(&mut after, track(on.id.clone(), Some(true), None))?;
+    }
+    if let Some(at_us) = stay.iter().map(|copied| copied.clip.start_us).min() {
+        apply(&mut after, EditCmd::PasteClips { clips: stay, at_us, unit: None })?;
     }
     let translated: Vec<String> =
         after.tracks.iter().filter(|t| t.is_captions() && t.translation.is_some()).map(|t| t.id.clone()).collect();
@@ -475,5 +503,46 @@ mod tests {
         assert_eq!(words.iter().map(|w| &*w.text).collect::<Vec<_>>(), ["We", "looked", "all", "week."]);
         assert_eq!((words[0].start_us, words[3].end_us), (1_000_000, 3_000_000));
         assert!(words.windows(2).all(|pair| pair[0].end_us == pair[1].start_us));
+    }
+
+    #[test]
+    fn a_song_that_shares_a_track_with_a_comment_is_neither_sent_nor_silenced() {
+        let folder = std::env::temp_dir().join(format!("nuzky-dub-{}", new_id()));
+        let transcripts = TranscriptStore::at(folder.clone()).unwrap();
+        let sound = |id: &str, seconds: i64| -> Asset {
+            serde_json::from_value(serde_json::json!({"id": id, "name": id, "path": format!("/nowhere/{id}.m4a"),
+                "kind": "audio", "durationUs": seconds * 1_000_000, "width": 0, "height": 0, "fps": 0.0, "hasAudio": true}))
+            .unwrap()
+        };
+        let mut project = Project::new("Song and comment");
+        project.apply(EditCmd::AddAssets { assets: vec![sound("song", 10), sound("comment", 5)] }).unwrap();
+        for (id, start_us) in [("song", 0), ("comment", 12_000_000)] {
+            project.apply(EditCmd::AddClip { asset_id: id.into(), start_us: Some(start_us), track_id: None }).unwrap();
+        }
+        assert_eq!(project.tracks.iter().filter(|track| track.kind == TrackKind::Audio).count(), 1);
+        let heard = |project: &Project| -> Vec<(String, i64)> {
+            let clips = project.tracks.iter().flat_map(|track| track.clips.iter().map(move |clip| (track, clip)));
+            let heard = clips.filter(|(track, clip)| sounds(project, track, clip));
+            let mut heard: Vec<_> =
+                heard.map(|(_, clip)| (project.clip_asset(clip).unwrap().id.clone(), clip.start_us)).collect();
+            heard.sort();
+            heard
+        };
+        let names: Vec<String> = plan(&project, &transcripts).unwrap().unknown.into_iter().map(|(id, _)| id).collect();
+        assert_eq!(names, ["song", "comment"]);
+        let request = Request { to: "en".into(), same_voice: true, also: vec!["comment".into()] };
+        let speech = Speech::of(&project, &transcripts, &request).unwrap();
+        assert_eq!(heard(&speech.alone()), [("comment".into(), 12_000_000)]);
+
+        let dub = sound("dub", 17);
+        let stores = (&transcripts, folder.as_path());
+        let go = AtomicBool::new(false);
+        let (edits, name) = edits(&speech, (&project, &project), &dub, &request, stores, &go).unwrap();
+        let mut after = project.clone();
+        edits.into_iter().for_each(|edit| drop(after.apply(edit).unwrap()));
+        assert_eq!(heard(&after), heard(&project));
+        after.apply(EditCmd::OpenTimeline { timeline_id: timeline_called(&after, &name).unwrap() }).unwrap();
+        assert_eq!(heard(&after), [("dub".into(), 0), ("song".into(), 0)]);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 }

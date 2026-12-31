@@ -2217,6 +2217,12 @@ impl Backend {
             "SONG_OR_SPEECH: Only the user knows whether these are songs, which stay, or somebody speaking: {}. Call again with also: the ids of those where somebody speaks, or [].",
             unknown.join(", ")
         );
+        ensure!(
+            request.also.iter().all(|id| plan.unknown.iter().any(|(file, _)| file == id)),
+            "INVALID_ARGUMENTS: also takes ids of these files: {}",
+            unknown.join(", ")
+        );
+        dub::Speech::of(&media, &transcripts, &request)?;
         crate::sounds::ask_before(crate::sounds::MakerName::ElevenLabs, plan.price, args.price_agreed == Some(true))?;
         let host = Arc::downgrade(&self.host);
         let (project_dir, run_id) = (self.project_dir.clone(), args.run_id);
