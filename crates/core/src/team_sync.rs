@@ -321,7 +321,7 @@ fn to_have(library: &Library) -> Vec<&Item> {
 }
 
 /// Added here and thrown away here before the account heard of it: it stays in the trash of this device only.
-fn parked(library: &Library, change: &Change) -> bool {
+pub(crate) fn parked(library: &Library, change: &Change) -> bool {
     let known = library.items.iter().any(|item| item.id == change.item_id);
     let last = library.pending.iter().rfind(|other| other.item_id == change.item_id);
     !known && last.is_some_and(|last| last.action == Action::Trash)

@@ -428,7 +428,14 @@ pub fn storage(expected: &str, team: &str) -> Result<Storage> {
     kinds.sort_by_key(|of| std::cmp::Reverse(of.bytes));
     let trash_bytes = library.items.iter().filter(|item| item.deleted_at.is_some()).map(&mut size).sum();
     let known: u64 = kinds.iter().map(|of| of.bytes).sum::<u64>() + trash_bytes;
-    let waiting = library.files().into_iter().filter(|hash| !counted.contains(*hash));
+    let going = library.pending.iter().filter(|change| !team_sync::parked(&library, change));
+    let files: HashSet<&str> = going
+        .filter_map(|change| match &change.action {
+            team_library::Action::Put { sha256, .. } => sha256.as_deref(),
+            _ => None,
+        })
+        .collect();
+    let waiting = files.into_iter().filter(|hash| !counted.contains(*hash));
     let on_disk = |hash: &str| team_library::file(&team.id, hash).ok()??.metadata().ok().map(|meta| meta.len());
     Ok(Storage {
         used_bytes: team.used_bytes,
