@@ -90,7 +90,7 @@ function Pane({ view, entry }: { view: TeamView; entry: TeamEntry }) {
         )}
         {state && (
           <p role="status" className={`border-b border-white/[.07] px-4 py-3 text-[12px] ${state.bad ? "text-warn-fg" : "text-muted"}`}>
-            {state.text}
+            {[state.text, state.why].filter(Boolean).join(". ")}
           </p>
         )}
         <History view={view} entry={entry} rule={rule} />

@@ -83,7 +83,6 @@ function Invite({ view: { team, sync }, onDone }: { view: TeamView; onDone: (peo
     setError(null);
     try {
       onDone(await asAccount((account) => api.teamInvite(account, team.id, email.trim())));
-      toast({ kind: "success", text: `Invited ${email.trim()}. The link in the email works for 7 days.` });
       setEmail("");
     } catch (e) {
       setError(plainError(errorText(e)));

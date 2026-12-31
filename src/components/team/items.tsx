@@ -198,7 +198,7 @@ function State({ view, entry, children }: { view: TeamView; entry: TeamEntry; ch
   const state = itemState(entry, view.sync, ON_THIS_COMPUTER);
   if (!state) return children;
   return (
-    <span className={`truncate ${state.bad ? "text-warn" : ""}`} title={state.text}>
+    <span className={`truncate ${state.bad ? "text-warn" : ""}`} title={state.why ?? state.text}>
       {state.text}
     </span>
   );
@@ -213,8 +213,9 @@ const FULL = /^(JPG|HEIC|HEIF)$/;
 export function ItemPicture({ entry }: { entry: TeamEntry }) {
   const url = useItemPicture(entry);
   if (url) return <FadeImg src={url} alt="" draggable={false} className={`absolute inset-0 h-full w-full ${entry.item.kind === "lut" || FULL.test(formatOf(entry)) ? "object-cover" : "object-contain"}`} />;
-  const Icon = entry.file === "coming" ? Loader2 : url === null || entry.file === "unusable" ? ImageOff : null;
-  return <span className="absolute inset-0 flex items-center justify-center text-muted">{Icon && <Icon size={18} className={entry.file === "coming" ? "animate-spin" : ""} />}</span>;
+  const coming = entry.file === "coming" && !entry.refused;
+  const Icon = coming ? Loader2 : url === null || entry.file !== "here" ? ImageOff : null;
+  return <span className="absolute inset-0 flex items-center justify-center text-muted">{Icon && <Icon size={18} className={coming ? "animate-spin" : ""} />}</span>;
 }
 
 const TILE = "group/item flex min-w-0 cursor-default flex-col outline-none";

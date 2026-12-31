@@ -209,7 +209,7 @@ function Teams() {
   if (view.teams.length === 0)
     return (
       <Group title="Teams" id="teams">
-        <Item icon={<Users size={15} />} title="Share with the people you work with" detail="One place for your logos, music, templates and style. 1 GB free.">
+        <Item icon={<Users size={15} />} title="Share with the people you work with" detail={view.asked ? "One place for your logos, music, templates and style. 1 GB free." : "Looking for your teams…"}>
           {add}
         </Item>
       </Group>

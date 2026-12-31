@@ -537,7 +537,7 @@ export function Home() {
                   <FolderOpen size={15} className="text-muted" /> Open…
                 </button>
                 <Button
-                  variant={firstRun ? "secondary" : "primary"}
+                  variant={fresh ? "secondary" : "primary"}
                   pill
                   data-new-project
                   aria-haspopup="menu"
@@ -668,6 +668,8 @@ function usePageOfTeam(team: string | null) {
   const before = useRef(team);
   useEffect(() => {
     const switched = before.current !== team;
+    // Signed out or removed, one did not choose to look at their own.
+    const chose = !!teamOf(useTeams.getState().view, before.current);
     before.current = team;
     const { page } = useLibrary.getState();
     if (switched) useLibrary.setState({ filter: "all", selection: [] });
@@ -677,7 +679,7 @@ function usePageOfTeam(team: string | null) {
     } else if (!team && page === "team") {
       const { tab } = useTeams.getState();
       useTeams.setState({ item: null });
-      useLibrary.setState({ page: switched && (tab === "templates" || tab === "style") ? tab : "projects" });
+      useLibrary.setState({ page: switched && chose && (tab === "templates" || tab === "style") ? tab : "projects" });
     } else if (switched) useTeams.setState({ item: null });
   }, [team]);
 }

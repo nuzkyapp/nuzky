@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { AlertCircle, AudioLines, LayoutTemplate, Loader2, ScrollText, SwatchBook, Trash2, Type } from "lucide-react";
 import { api } from "../../lib/api";
 import { plural } from "../../lib/beatText";
-import { KIND, durationOf, goneIn, restoreItem, teamBlocked, teamSize, useAnswer, useTeamHome } from "../../lib/teamHome";
+import { KIND, durationOf, goneIn, isMusic, restoreItem, teamBlocked, teamSize, useAnswer, useTeamHome } from "../../lib/teamHome";
 import { asAccount, useTeams } from "../../lib/teams";
 import { formatLength } from "../../lib/time";
 import type { TeamEntry, TeamView } from "../../lib/types";
@@ -25,7 +25,7 @@ function Mark({ entry }: { entry: TeamEntry }) {
     );
   const Icon = kind === "sound" || kind === "youtube-song" ? AudioLines : kind === "template" ? LayoutTemplate : kind === "font" ? Type : kind === "rule" || kind === "setting" ? ScrollText : SwatchBook;
   return (
-    <span className={`${box} ${kind === "sound" || kind === "youtube-song" ? "bg-clip-audio" : "bg-white/[.07]"}`}>
+    <span className={`${box} ${isMusic(entry) ? "bg-clip-audio" : "bg-white/[.07]"}`}>
       <Icon size={17} />
     </span>
   );

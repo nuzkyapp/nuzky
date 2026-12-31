@@ -38,8 +38,8 @@ export function TeamStylePage({ view, entries }: { view: TeamView; entries: Team
     <div className="flex max-w-[1000px] flex-col gap-7">
       {style.proposals.length > 0 && (
         <section aria-label="Waiting for you" className="flex flex-col gap-2">
-          {style.proposals.map((waiting) => (
-            <Proposal key={waiting.proposal.id} view={view} waiting={waiting} />
+          {style.proposals.map((waiting, i) => (
+            <Proposal key={waiting.proposal.id} view={view} waiting={waiting} first={i === 0} />
           ))}
         </section>
       )}
@@ -71,7 +71,7 @@ const about = (change: TeamStyleChange) => {
 const words = (change: TeamStyleChange, said: TeamStyleChange["before"]) => said && (change.kind === "setting" ? valueText(said.name, said.text) : ruleWords(said.name, said.text).text);
 
 /** What an agent wants to change for everyone; nothing changes until a person agrees. */
-function Proposal({ view: { team, sync }, waiting: { proposal, outdated } }: { view: TeamView; waiting: TeamStyleWaiting }) {
+function Proposal({ view: { team, sync }, waiting: { proposal, outdated }, first }: { view: TeamView; waiting: TeamStyleWaiting; /** Its button is the prominent one. */ first: boolean }) {
   const [busy, setBusy] = useState(false);
   const blocked = teamBlocked(sync);
   const act = async (type: "confirm" | "refuse") => {
@@ -104,7 +104,7 @@ function Proposal({ view: { team, sync }, waiting: { proposal, outdated } }: { v
         {outdated ? "Dismiss" : "Reject"}
       </Button>
       {!outdated && (
-        <Button pill variant="primary" disabled={busy || !!blocked} disabledReason={blocked ?? "Just a moment"} onClick={() => void act("confirm")} className="shrink-0">
+        <Button pill variant={first ? "primary" : "secondary"} disabled={busy || !!blocked} disabledReason={blocked ?? "Just a moment"} onClick={() => void act("confirm")} className="shrink-0">
           {proposal.changes.every((change) => !change.after) ? "Remove for the team" : proposal.changes.some((change) => change.before) ? "Change for the team" : "Add for the team"}
         </Button>
       )}

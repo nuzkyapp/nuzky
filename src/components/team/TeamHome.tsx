@@ -327,8 +327,8 @@ function TemplateTile({ view, entry, props: { more, marked, template, ...props }
   const n = (value: unknown) => (typeof value === "number" ? value : 0);
   const shots = n(item.meta.shots) || template?.shots.length || 0;
   const [width, height, durationUs] = [n(item.meta.width) || template?.width || 0, n(item.meta.height) || template?.height || 0, n(item.meta.durationUs) || template?.durationUs || 0];
-  const away = entry.file === "coming" ? (view.sync.state === "offline" ? "Comes once you're online" : "Downloading…") : null;
-  const line = entry.refused ? entry.refused : (away ?? (entry.waiting && view.sync.state === "offline" ? "Goes out once you're online" : [width > 0 && formatLabel(width, height), template?.music && `music ${template.music}`].filter(Boolean).join(" · ")));
+  const away = entry.file === "coming" ? (view.sync.state === "offline" ? "Not here yet" : "Downloading…") : null;
+  const line = entry.refused ? entry.refused : (away ?? (entry.waiting && view.sync.state === "offline" ? "Not sent yet" : [width > 0 && formatLabel(width, height), template?.music && `music ${template.music}`].filter(Boolean).join(" · ")));
   return (
     <div
       role="button"

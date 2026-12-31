@@ -128,11 +128,11 @@ export const byWhom = ({ item }: TeamEntry) => (item.author ? `${item.revision >
 export const thingsOf = (entries: TeamEntry[] | undefined) => (entries ?? []).filter(({ item }) => item.kind !== "setting");
 
 /** What an item's line says in place of who added it, while it is not with the team or not here yet; `bad` for what a person has to look at. */
-export function itemState(entry: TeamEntry, sync: TeamSync, here: string): { text: string; bad?: boolean } | null {
-  if (entry.refused) return { text: sync.refused.find((r) => r.itemId === entry.item.id)?.code === "STORAGE_FULL" ? `Only ${here} until there is space for it` : `Only ${here}. ${entry.refused}`, bad: true };
+export function itemState(entry: TeamEntry, sync: TeamSync, here: string): { text: string; bad?: boolean; why?: string } | null {
+  if (entry.refused) return { text: sync.refused.find((r) => r.itemId === entry.item.id)?.code === "STORAGE_FULL" ? `Only ${here} until there is space for it` : "Not with the team", bad: true, why: entry.refused };
   if (entry.file === "unusable") return { text: "Nuzky can't use this file", bad: true };
-  if (entry.waiting && sync.state === "offline") return { text: "Goes out once you're online" };
-  if (entry.file === "coming") return { text: sync.state === "offline" ? "Comes once you're online" : "Downloading…" };
+  if (entry.waiting && sync.state === "offline") return { text: "Not sent yet" };
+  if (entry.file === "coming") return { text: sync.state === "offline" ? "Not here yet" : "Downloading…" };
   return null;
 }
 

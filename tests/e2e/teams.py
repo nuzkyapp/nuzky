@@ -5,11 +5,12 @@ Marta, and Marta's video stays with them as a personal one."""
 import http.cookiejar, json, re, subprocess, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
-from e2e import account
+from e2e import account, account_sync
 from e2e.account_sync import OtherComputer
-from e2e.harness import Bridge, flow, wait
+from e2e.harness import Bridge, flow, wait, webdriver
 from e2e.home import resize
 from e2e.relink import ANSWER_FILE_DIALOG
+from e2e.templates import PROJECT, video
 
 ALEX, MARTA = 'alex@alpine.example.test', 'marta@alpine.example.test'
 CLICK = """const [scope, text, exact] = arguments;
@@ -60,12 +61,11 @@ class Person(OtherComputer):
 
 
 def with_email(email, run):
-    import e2e.account_sync as sync
-    before, sync.EMAIL = sync.EMAIL, email
+    before, account_sync.EMAIL = account_sync.EMAIL, email
     try:
         return run()
     finally:
-        sync.EMAIL = before
+        account_sync.EMAIL = before
 
 
 def mailed(folder, to, pick):
@@ -99,7 +99,6 @@ def api(r, call, *args):
     """What a command answers, run as the account shown."""
     script = f"""const done = arguments[arguments.length - 1], {{ api, teams }} = window.__nuzky, account = teams.getState().view.account;
 Promise.resolve().then(() => {call}).then((v) => done({{ok: v ?? null}})).catch((e) => done({{error: String(e?.message ?? e)}}));"""
-    from e2e.harness import webdriver
     answer = webdriver('POST', r.s.path + '/execute/async', {'script': script, 'args': list(args)})
     if 'error' in answer:
         raise RuntimeError(answer['error'])
@@ -149,3 +148,115 @@ def setup(r):
     # A team asks the account often, and each renewed sign-in counts against the server's limit.
     account.setup(r, ())
     r.env['NUZKY_YTDLP'] = str(r.work / 'no-yt-dlp')
+
+
+def tab(r, name):
+    click(r, name, f'{MAIN} [role=tablist]')
+
+
+def signed_in_team(r):
+    """The team the home screen shows, once this computer knows it."""
+    return wait(lambda: r.s.run('return window.__nuzky.teams.getState().shown') or r.s.run(
+        'const v = window.__nuzky.teams.getState().view; return v?.teams[0]?.team.id ?? null'), 20)
+
+
+def switch(r, name):
+    """Chooses whose things the home screen shows."""
+    r.s.run("window.__nuzky.store.setState({view: 'home'})")
+    click(r, 'Showing: ')
+    click(r, name, '[role=menu]')
+
+
+@flow('teams', 'A team from the home screen: made with a rule of its founder, joined from the invitation, its logo and '
+      "template arrive with the other person, who starts a video from it and accepts the AI's rule for everyone, sees who "
+      'changed what, and keeps the video as a personal one once removed', before=setup, needs=account.needs, home=True)
+def teams_flow(r):
+    try:
+        resize(r, 1440, 900)
+        dialog = '[role=dialog][aria-labelledby=team-dialog-title]'
+        r.check('nobody without a team sees any of it on the home screen',
+                not r.s.run("return !!document.querySelector('[data-team-switcher]')") and 'Your style' in text(r, 'nav'))
+        account_sync.set_style(r, '# How I edit\n\n## Your rules\n- **Captions:** Two lines at most.\n- Keep every laugh.\n')
+        sign_in(r, ALEX)
+        click(r, 'New team…', '[data-settings]')
+        r.check('New team shows word for word what would leave the computer',
+                shows(r, 'Two lines at most.', f'{dialog} [data-leaves]') and 'Keep every laugh.' in text(r, f'{dialog} [data-leaves]'))
+        r.s.run("[...document.querySelectorAll('[data-leaves] input')].at(-1).click()")
+        fill(r, f'{dialog} input[data-autofocus]', 'Alpine Co.')
+        click(r, 'Make team', dialog)
+        r.check('the team opens with the chosen rule and without the one left out',
+                shows(r, 'Two lines at most.', MAIN) and 'Keep every laugh' not in text(r, MAIN), text(r, MAIN))
+        team = signed_in_team(r)
+
+        logo(r.work / 'Alpine logo.png')
+        r.s.run(ANSWER_FILE_DIALOG, [str(r.work / 'Alpine logo.png')])
+        tab(r, 'Images')
+        click(r, 'Add images', MAIN)
+        r.check('a picked logo joins the team', shows(r, 'Alpine logo', MAIN))
+        api(r, "api.newProject(1080, 1920).then((s) => window.__nuzky.store.getState().setSnap(s))")
+        r.import_media(video(r.work / 'clip.mp4', 'orange', 3))
+        r.add_clip('clip.mp4')
+        r.wait_saved()
+        api(r, """api.templatePlan(window.__nuzky.store.getState().snap.path).then((plan) =>
+            api.saveTemplate(window.__nuzky.store.getState().snap.path, 'Customer story', [{clipId: plan.clips[0].clipIds[0], name: 'The face'}], false))
+            .then((saved) => api.teamShareTemplate(account, arguments[0], saved.id, {empty: [], origins: []}, true))""", team)
+
+        tab(r, 'People')
+        fill(r, '[data-invite]', MARTA)
+        click(r, 'Send invitation', MAIN)
+        r.check('the invitation waits under the people', shows(r, MARTA, f'{MAIN} section[aria-label=Invited]'))
+        marta = Person(r.endpoints['url'], r.endpoints['mail'], MARTA)
+        r.check('accepting it in the browser joins the team', marta.accept() == team)
+        r.check('everything reached the account', wait(lambda: api(r, 'api.teamsView()')['teams'][0]['sync']['state'] == 'upToDate', 20))
+
+        sign_out(r)
+        r.check('signed out, this computer shows no team', wait(lambda: not r.s.run("return !!document.querySelector('[data-team-switcher]')"), 10))
+        sign_in(r, MARTA)
+        account.close_settings(r)
+        switch(r, 'Alpine Co.')
+        click(r, 'Team home', 'nav')
+        arrived = shows(r, 'Customer story', MAIN) and shows(r, 'Alpine logo', MAIN) and shows(r, 'Two lines at most.', MAIN)
+        r.check("the other person finds the logo, the template and the rule in Team home", arrived, text(r, MAIN))
+        r.check('a member can not invite', r.s.run("return [...document.querySelectorAll(arguments[0] + ' button')].find((b) => b.innerText.startsWith('Invite'))?.getAttribute('aria-disabled')", MAIN) == 'true')
+        r.shot('team-home')
+
+        wait(lambda: r.s.run("return !!window.__nuzky.teams.getState().items[arguments[0]]?.every((e) => e.file === 'here')", team), 20)
+        tab(r, 'Templates')
+        click(r, 'Customer story, template', MAIN)
+        r.check("the team's template opens as a video of the team with its shot empty",
+                wait(lambda: r.s.run(PROJECT).get('team', {}).get('id') == team and any(a.get('emptyShot') for a in r.s.run(PROJECT)['assets']), 20), r.s.run(PROJECT).get('team'))
+        r.wait_saved()
+
+        agent = Bridge(r, r.s.run('return window.__nuzky.store.getState().snap.path'))
+        try:
+            answer = agent.rpc('tools/call', {'name': 'change_style', 'arguments': {'action': {'type': 'setOwn', 'text': 'Hold the logo for 1.5 s at the end.'}}})
+        finally:
+            agent.close()
+        r.s.run("window.__nuzky.store.setState({view: 'home'})")
+        r.check('what the AI suggests waits on Team home, with a count beside it',
+                wait(lambda: r.s.run("return document.querySelector('nav [aria-label=\"1 suggested change waits\"]')?.innerText") == '1', 15), answer)
+        click(r, 'Team home', 'nav')
+        r.check('and shows on Style', shows(r, 'Hold the logo for 1.5 s', f'{MAIN} [data-proposal]'))
+        r.shot('proposal')
+        click(r, 'Add for the team', MAIN)
+        r.check('accepted, it is a rule of the team',
+                wait(lambda: 'Hold the logo' in text(r, f'{MAIN} section[aria-label=Rules]') and not text(r, f'{MAIN} [data-proposal]'), 10))
+        r.check('and reaches the account under the name of who accepted it', wait(lambda: any(
+            i['kind'] == 'rule' and 'Hold the logo' in i['meta']['text'] and i['author'].startswith('marta')
+            for i in marta.ask('GET', f'/teams/{team}/items')['items']), 20, 1))
+
+        alex = Person(r.endpoints['url'], r.endpoints['mail'], ALEX)
+        member = next(m['id'] for m in alex.ask('GET', f'/teams/{team}')['members'] if m['email'] == MARTA)
+        alex.ask('DELETE', f'/teams/{team}/members/{member}')
+        api(r, 'api.teamsSyncNow()')
+        r.check("once removed, the team's things are gone from this computer",
+                wait(lambda: not r.s.run("return !!document.querySelector('[data-team-switcher]')") and not (r.work / f'data/nuzky/teams/{team}').exists(), 20))
+        r.check('and the video made for it is among the personal ones, with a note',
+                shows(r, "You're no longer in Alpine Co.", 'main') and wait(lambda: 'was for Alpine Co.' in text(r, 'main'), 10), text(r, 'main'))
+        r.shot('removed')
+        click(r, 'Make it personal', '[data-left-team]')
+        r.check('made personal, it no longer names the team', wait(lambda: 'Alpine Co.' not in text(r, 'main'), 10), text(r, 'main'))
+    finally:
+        if r.server.poll() is None:
+            r.server.terminate()
+            r.server.wait(timeout=10)
