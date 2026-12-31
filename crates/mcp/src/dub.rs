@@ -184,14 +184,18 @@ pub fn make(
             DubStep::Dubbing => progress(0.0, &dubbing),
         };
         let into = folder.join(format!("dub-{}.flac", new_id()));
-        let earlier = remembered().get(&key).cloned();
-        let dubbed = match earlier {
-            Some(project) => labs.dubbed(&project, &into, cancel, &mut step),
-            None => {
-                let dub = Dub { sound: &sound, from, to: &request.to, same_voice: request.same_voice };
-                labs.dub(&dub, &into, cancel, &mut step)
+        let mut earlier = None;
+        if let Some(project) = remembered().get(&key).cloned() {
+            match labs.dubbed(&project, &into, cancel, &mut step) {
+                // The account is another one by now, or the dub was deleted there, so it is sent anew.
+                Err(error) if error.to_string().starts_with("ELEVENLABS_REFUSED") => remember(&key, None)?,
+                done => earlier = Some(done),
             }
-        };
+        }
+        let dubbed = earlier.unwrap_or_else(|| {
+            let dub = Dub { sound: &sound, from, to: &request.to, same_voice: request.same_voice };
+            labs.dub(&dub, &into, cancel, &mut step)
+        });
         kept.inspect_err(|error| log::warn!("The dub is not remembered: {error:#}")).ok();
         // One that failed there fails again; the next try starts anew.
         let gone = |error: &anyhow::Error| {
