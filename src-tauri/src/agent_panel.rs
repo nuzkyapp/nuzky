@@ -10,6 +10,7 @@ use nuzky_core::agent_panel::{
 };
 use nuzky_core::team::{self, Team, TeamEvent};
 use nuzky_mcp::known::Known;
+use nuzky_mcp::team_style::Whose;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -288,12 +289,13 @@ fn send(
         (project_to_edit(&current.host, " in the top bar")?, current.path.clone(), current.host.clone())
     };
     let opened = host.clone();
+    let whose = Whose::of(&project);
     let conversation = panel.conversation(&host, &path, &chat, agent, model.as_deref(), agent == AgentId::ChatGpt);
     let reader = shared::Reader {
         known: Known::new(&host, &path, &conversation.owner).ok(),
         styled: context.thumbnail
             && (agent == AgentId::ChatGpt
-                || nuzky_agent::gets_whole(&nuzky_agent::find(agent), &nuzky_mcp::instructions())),
+                || nuzky_agent::gets_whole(&nuzky_agent::find(agent), &nuzky_mcp::instructions(&whose))),
     };
     let mut prompt = shared::message(&store::cache_dir(), text, context, &project, &reader)?;
     let team = match team {
@@ -322,7 +324,7 @@ fn send(
             api: chatgpt::chatgpt().api().to_owned(),
             model: model.ok_or("Choose a ChatGPT model first.")?,
             effort,
-            guide: nuzky_mcp::instructions(),
+            guide: nuzky_mcp::instructions(&whose),
             tools: nuzky_mcp::tool_list().map_err(err)?,
             prompt,
             history: conversation.history,
@@ -422,9 +424,10 @@ fn cli_request(
         AgentId::Opencode => nuzky_mcp::tool_list().map_err(err)?,
         _ => Value::Null,
     };
+    let whose = Whose::in_file(path);
     let instructions = match agent {
-        AgentId::Antigravity | AgentId::Claude => nuzky_mcp::instructions(),
-        AgentId::Codex => nuzky_mcp::instructions_with_topics(),
+        AgentId::Antigravity | AgentId::Claude => nuzky_mcp::instructions(&whose),
+        AgentId::Codex => nuzky_mcp::instructions_with_topics(&whose),
         _ => String::new(),
     };
     Ok(TurnRequest {

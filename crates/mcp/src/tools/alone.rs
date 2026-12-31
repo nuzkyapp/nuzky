@@ -97,6 +97,9 @@ impl Backend {
         let mut answer = done.structured_content.context("Tool produced a non-object result")?;
         answer["run_id"] = json!(run);
         answer["revision"] = json!(self.host.session.stamp().revision);
+        if let Some(changed) = self.style_changed(&self.host.session.state()?.project) {
+            answer["style_changed"] = json!(changed);
+        }
         let through = self.unheard_cuts_through_words();
         if !through.is_empty() {
             answer["cuts_through_words"] = json!(through);

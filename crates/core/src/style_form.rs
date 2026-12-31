@@ -73,7 +73,7 @@ pub enum End {
 /// Brings the style into today's form when it is not yet, with `who` as the AI for the creator's own rules. An error
 /// leaves the style as it was, still followed as before.
 pub fn rewrite(who: Option<&Asked>) -> Result<End> {
-    let store = Store::default();
+    let store = Store::personal();
     let Some((version, own)) = store.to_rewrite()? else { return Ok(End::Nothing) };
     let _one = match store.rewriting()? {
         Some(lock) => lock,

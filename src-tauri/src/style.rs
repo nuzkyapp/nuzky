@@ -20,24 +20,24 @@ use nuzky_core::style_form::{self, End};
 
 #[tauri::command]
 pub async fn style_view() -> CmdResult<StyleView> {
-    tauri::async_runtime::spawn_blocking(|| Store::default().view()).await.map_err(err)?.map_err(err)
+    tauri::async_runtime::spawn_blocking(|| Store::personal().view()).await.map_err(err)?.map_err(err)
 }
 
 #[tauri::command]
 pub async fn style_act(action: StyleAction) -> CmdResult<StyleView> {
-    tauri::async_runtime::spawn_blocking(move || Store::default().act(action)).await.map_err(err)?.map_err(err)
+    tauri::async_runtime::spawn_blocking(move || Store::personal().act(action)).await.map_err(err)?.map_err(err)
 }
 
 /// EDIT.md as version `index` has it.
 #[tauri::command]
 pub async fn style_version(index: u64) -> CmdResult<Option<String>> {
-    tauri::async_runtime::spawn_blocking(move || Store::default().version_text(index)).await.map_err(err)?.map_err(err)
+    tauri::async_runtime::spawn_blocking(move || Store::personal().version_text(index)).await.map_err(err)?.map_err(err)
 }
 
 /// Whether the style is one an older Nuzky wrote, for `rewrite_style`.
 #[tauri::command]
 pub async fn style_is_old() -> CmdResult<bool> {
-    let old = tauri::async_runtime::spawn_blocking(|| Store::default().to_rewrite()).await.map_err(err)?;
+    let old = tauri::async_runtime::spawn_blocking(|| Store::personal().to_rewrite()).await.map_err(err)?;
     old.map(|old| old.is_some()).map_err(err)
 }
 
@@ -54,14 +54,14 @@ pub async fn rewrite_style(agent: AgentId, model: Option<String>) -> CmdResult<E
 
 #[tauri::command]
 pub async fn style_settings() -> CmdResult<StyleSettings> {
-    tauri::async_runtime::spawn_blocking(|| Store::default().settings()).await.map_err(err)
+    tauri::async_runtime::spawn_blocking(|| Store::personal().settings()).await.map_err(err)
 }
 
 /// Turning learning from edits off also drops what an edit of an AI's cut would have taught 10 s later.
 #[tauri::command]
 pub async fn set_style_settings(settings: StyleSettings) -> CmdResult<StyleSettings> {
     tauri::async_runtime::spawn_blocking(move || {
-        let store = Store::default();
+        let store = Store::personal();
         store.save_settings(&settings)?;
         anyhow::Ok(store.settings())
     })
@@ -157,7 +157,7 @@ fn measured(app: &AppHandle, job_id: &str) -> CmdResult<nuzky_analysis::style::T
 #[tauri::command]
 pub async fn template_preview(app: AppHandle, job_id: String, leave_out: Vec<String>) -> CmdResult<TemplatePreview> {
     let template = measured(&app, &job_id)?;
-    tauri::async_runtime::spawn_blocking(move || Store::default().adding_template(&template, &leave_out))
+    tauri::async_runtime::spawn_blocking(move || Store::personal().adding_template(&template, &leave_out))
         .await
         .map_err(err)?
         .map_err(err)
@@ -172,7 +172,7 @@ pub async fn template_add_to_style(
     seen: u64,
 ) -> CmdResult<StyleView> {
     let template = measured(&app, &job_id)?;
-    tauri::async_runtime::spawn_blocking(move || Store::default().add_template(&template, &leave_out, "", Some(seen)))
+    tauri::async_runtime::spawn_blocking(move || Store::personal().add_template(&template, &leave_out, "", Some(seen)))
         .await
         .map_err(err)?
         .map_err(err)
@@ -190,6 +190,7 @@ pub fn watch(app: AppHandle) {
         let event = match changed {
             Changed::Style => "style-changed",
             Changed::CutLevel => "cut-level-changed",
+            Changed::TeamStyle => "team-style-changed",
         };
         app.emit(event, ()).ok();
     });

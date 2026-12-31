@@ -462,8 +462,8 @@ fn program(
             tools: if agent == AgentId::Opencode { nuzky_mcp::tool_list().unwrap() } else { Value::Null },
             // As agent_panel.rs does: the others read them from the MCP server.
             instructions: match agent {
-                AgentId::Claude => nuzky_mcp::instructions(),
-                AgentId::Codex => nuzky_mcp::instructions_with_topics(),
+                AgentId::Claude => nuzky_mcp::instructions(&nuzky_mcp::team_style::Whose::Personal),
+                AgentId::Codex => nuzky_mcp::instructions_with_topics(&nuzky_mcp::team_style::Whose::Personal),
                 _ => String::new(),
             },
         },
@@ -555,7 +555,7 @@ fn in_panel(spec: &Arc<Spec>, host: &Arc<Host>, project: &Path, steps: &mut Vec<
             api: spec.api.clone(),
             model,
             effort,
-            guide: nuzky_mcp::instructions(),
+            guide: nuzky_mcp::instructions(&nuzky_mcp::team_style::Whose::Personal),
             tools: nuzky_mcp::tool_list().unwrap(),
             prompt,
             history: conversation.history,
@@ -572,7 +572,11 @@ fn in_panel(spec: &Arc<Spec>, host: &Arc<Host>, project: &Path, steps: &mut Vec<
             key: spec.key.clone(),
             model,
             effort,
-            guide: format!("{}\n\n{}", nuzky_mcp::instructions(), spec.guide_note),
+            guide: format!(
+                "{}\n\n{}",
+                nuzky_mcp::instructions(&nuzky_mcp::team_style::Whose::Personal),
+                spec.guide_note
+            ),
             tools,
             prompt,
             history: conversation.history,
@@ -660,7 +664,7 @@ fn one_message_to_an_agent() {
     // Plugins run in Nuzky itself, which this is not.
     nuzky_mcp::plugins::use_sandbox_program(env!("CARGO_BIN_EXE_nuzky").into());
     if !spec.style.is_empty() {
-        let file = nuzky_analysis::style::style_path();
+        let file = nuzky_analysis::style::personal_path();
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(file, &spec.style).unwrap();
     }

@@ -438,8 +438,8 @@ export const api = {
   transcriptView: (level: number, speed: number | null = null) => invoke<TranscriptView>("transcript_view", { level, speed }),
   /** The slider's step from Natural (1) to Aggressive (5) and where it comes from. */
   cutLevel: () => invoke<CutLevel>("cut_level"),
-  /** Keeps the slider's step for every project. */
-  setCutLevel: (level: number) => invoke<CutLevel>("set_cut_level", { level }),
+  /** Keeps the slider's step for every personal project, or in one of a team for it alone. */
+  setCutLevel: (level: number, epoch: Epoch) => invoke<CutLevel>("set_cut_level", { level, expectedEpoch: epoch }),
   /** The transcript as the panel shows it, in paragraphs, each led by the time of its first word with `timed`. */
   transcriptText: (timed: boolean, epoch: Epoch) => invoke<string>("transcript_text", { timed, expectedEpoch: epoch }),
   /** Saves `transcriptText` at `path`; without `replaceExisting` an existing file fails with OUTPUT_EXISTS. */

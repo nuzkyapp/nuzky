@@ -138,6 +138,7 @@ const TITLES: Record<string, string> = {
   measure_template: "Measuring another video's edit",
   use_template: "Using a template",
   list_templates: "Looking through the templates",
+  list_team_images: "Looking through the team's images",
   save_template: "Saving a template",
   get_style: "Reading your style",
   change_style: "Changing your style",

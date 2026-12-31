@@ -9,6 +9,8 @@ use nuzky_engine::edit::{CaptionPreset, CaptionSegment, EditCmd, TransformPatch,
 use nuzky_engine::model::{Canvas, Clip, ClipContent, TextStyle, Track, language_name};
 use sha2::{Digest, Sha256};
 
+use crate::team_style::Whose;
+
 /// A pause this long between captions ends a sentence, as get_transcript's sentences end.
 const SENTENCE_GAP_US: i64 = 600_000;
 /// A sentence that runs on without punctuation is closed after this long, so its translation never sits on screen
@@ -209,13 +211,13 @@ pub fn translation_edit(
 }
 
 /// A full style asked for, a preset scaled to the canvas, or `None` for the translation's own look.
-pub fn asked_look(style: Option<TextStyle>, preset: Option<&str>, canvas: (u32, u32)) -> Result<Option<CaptionPreset>> {
+pub fn asked_look(style: Option<TextStyle>, preset: Option<&str>, project: &Project) -> Result<Option<CaptionPreset>> {
     Ok(match (style, preset) {
         (Some(_), Some(_)) => anyhow::bail!("INVALID_ARGUMENTS: give style or style_preset, not both"),
         (Some(style), None) => Some(CaptionPreset { name: String::new(), style, anim_in: None, anim_out: None }),
         (None, Some(name)) => {
-            let mut preset = crate::caption_styles::find(name)?;
-            preset.style.scale_pixels(nuzky_engine::model::unit_of(canvas.0, canvas.1));
+            let mut preset = crate::caption_styles::find(&Whose::of(project), name)?;
+            preset.style.scale_pixels(project.canvas.unit());
             Some(preset)
         }
         (None, None) => None,

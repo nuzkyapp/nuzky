@@ -371,7 +371,7 @@ pub fn learn(moment: anyhow::Result<Option<Moment>>, transcripts: TranscriptStor
     let learned = move || -> anyhow::Result<()> {
         let Some(moment) = moment? else { return Ok(()) };
         if let Some(evidence) = moment.lesson(&transcripts)? {
-            Store::default().keep_evidence(evidence)?;
+            Store::personal().keep_evidence(evidence)?;
         }
         Ok(())
     };

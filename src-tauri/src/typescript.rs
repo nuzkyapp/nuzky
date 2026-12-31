@@ -162,6 +162,8 @@ fn generate() -> String {
     types.visit::<nuzky_core::library::ProjectPoster>();
     types.visit::<nuzky_core::transcript::TranscriptView>();
     types.visit::<nuzky_mcp::cut_level::CutLevel>();
+    types.visit::<nuzky_mcp::team_style::TeamStyle>();
+    types.visit::<nuzky_mcp::team_style::OwnStyle>();
     types.visit::<nuzky_engine::chapters::ChapterList>();
     types.visit::<crate::transcripts::TranscriptCut>();
     types.visit::<crate::transcripts::TakeChosen>();

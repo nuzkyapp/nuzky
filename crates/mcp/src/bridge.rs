@@ -66,9 +66,15 @@ const DETACHED: &str = "APP_CLOSED: Nuzky closed the project, quit or turned Age
 pub(crate) struct Current {
     allow_write: bool,
     remote: Mutex<Option<Arc<crate::ipc::Remote>>>,
+    /// The fingerprint of the style the agent read last, as the project open at its first call may be another one.
+    style: Mutex<Option<String>>,
 }
 
 impl Current {
+    pub fn instructed(&self, fingerprint: String) {
+        *self.style.lock().unwrap() = Some(fingerprint);
+    }
+
     fn call(&self, name: String, args: Value) -> Result<CallToolResult> {
         let remote = {
             let mut attached = self.remote.lock().unwrap();
@@ -80,12 +86,22 @@ impl Current {
                 Some(remote) => remote.clone(),
                 None => {
                     let project = crate::ipc::current_project()?.context(NOT_OPEN)?;
-                    let remote = crate::ipc::Remote::connect(&project, self.allow_write, true)?.context(NOT_OPEN)?;
+                    let style = self.style.lock().unwrap().clone();
+                    let remote = crate::ipc::Remote::connect_current(&project, self.allow_write, style)?;
+                    let remote = remote.context(NOT_OPEN)?;
                     attached.insert(Arc::new(remote)).clone()
                 }
             }
         };
-        remote.call(name, args).map_err(|error| {
+        let reads_style = name == "get_style";
+        let answer = remote.call(name, args);
+        if let Ok(answer) = &answer
+            && reads_style
+            && let Some(read) = answer.structured_content.as_ref().and_then(|style| style["fingerprint"].as_str())
+        {
+            self.instructed(read.to_owned());
+        }
+        answer.map_err(|error| {
             if !remote.closed() {
                 return error;
             }
@@ -104,11 +120,12 @@ pub fn run(project: &Path, allow_write: bool, cache: PathBuf) -> Result<()> {
         if std::env::var_os(CONVERSATION_VAR).is_some() {
             end_with_app(remote.clone())?;
         }
-        return serve(Target::App(remote));
+        return serve(Target::App(remote), Some(project));
     }
     let backend = Backend::open(project, allow_write, cache)?;
     let of_the_panel = std::env::var_os(CONVERSATION_VAR).is_some();
-    serve(Target::Local(Arc::new(if of_the_panel { backend.answering_jobs().waiting(wait_s()) } else { backend })))
+    let backend = if of_the_panel { backend.answering_jobs().waiting(wait_s()) } else { backend };
+    serve(Target::Local(Arc::new(backend)), Some(project))
 }
 
 /// Ends the AI panel's agent when Nuzky is gone without having stopped it, as after a crash: it could change nothing
@@ -141,7 +158,7 @@ fn end_with_app(remote: Arc<crate::ipc::Remote>) -> Result<()> {
     Ok(())
 }
 
-fn serve(target: Target) -> Result<()> {
+fn serve(target: Target, project: Option<&Path>) -> Result<()> {
     let target = Arc::new(target);
     let parts = crate::parts::Parts::from_env();
     let mut tools = if std::env::var_os(CONVERSATION_VAR).is_some() { panel_catalog()? } else { catalog()? };
@@ -150,6 +167,7 @@ fn serve(target: Target) -> Result<()> {
     }
     let server = Server {
         target: target.clone(),
+        project: project.map(Path::to_path_buf),
         tools: Arc::new(tools),
         offered: crate::offered::Offered::of_the_conversation().map(Arc::new),
         parts: parts.map(Arc::new),
@@ -220,7 +238,10 @@ pub fn run_args(args: &[String], mut cache: PathBuf) -> Result<()> {
                 let project = crate::ipc::current_project()?.context(NOT_OPEN)?;
                 anyhow::ensure!(crate::ipc::verify(&project, &nonce.to_string_lossy())?, NOT_OPEN);
             }
-            serve(Target::Current(Arc::new(Current { allow_write, remote: Mutex::default() })))
+            serve(
+                Target::Current(Arc::new(Current { allow_write, remote: Mutex::default(), style: Mutex::default() })),
+                None,
+            )
         }
         (None, false) => bail!("INVALID_ARGUMENTS: mcp requires --project <path> or --current"),
     }
