@@ -2,8 +2,9 @@ import type { DatabaseSync } from "node:sqlite";
 import { oauthProvider } from "@better-auth/oauth-provider";
 import { hash, verify, type Options as ArgonOptions } from "@node-rs/argon2";
 import { betterAuth } from "better-auth";
-import { APIError, createAuthMiddleware } from "better-auth/api";
+import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
 import { emailOTP, genericOAuth, haveIBeenPwned, jwt } from "better-auth/plugins";
+import { appToken } from "./app-endpoints";
 import { appleProvider, appleRevocation } from "./apple";
 import type { Config } from "./config";
 import { devices } from "./device-endpoints";
@@ -12,6 +13,7 @@ import { requestCounter } from "./limit";
 import { link } from "./link-endpoints";
 import { codeMessage, type Mailer } from "./mail";
 import { sync } from "./sync-endpoints";
+import { onlyAdminOf } from "./teams";
 
 export const CLIENT_ID = "nuzky-desktop";
 export const SCOPES = ["openid", "email", "profile", "offline_access", "nuzky"];
@@ -42,7 +44,7 @@ function withoutIdToken<T extends { idToken?: string | null }>(account: T): T {
   return "idToken" in account ? { ...account, idToken: null } : account;
 }
 
-export function createAuth(config: Config, database: DatabaseSync, mail: Mailer) {
+export function createAuth(config: Config, database: DatabaseSync, mail: Mailer, onAccountDeleted: () => void) {
   const waitForCode = requestCounter(CODES_PER_HOUR, 60 * 60 * 1000);
   return betterAuth({
     appName: "Nuzky",
@@ -90,6 +92,10 @@ export function createAuth(config: Config, database: DatabaseSync, mail: Mailer)
     },
     hooks: {
       before: createAuthMiddleware(async (ctx) => {
+        if (ctx.path === "/delete-user") {
+          const session = await getSessionFromCtx(ctx);
+          if (session && onlyAdminOf(database, session.user.id).length) throw new APIError("CONFLICT", { code: "LAST_ADMIN" });
+        }
         if (!MAILED_CODES.has(ctx.path) || typeof ctx.body?.email !== "string") return;
         if (waitForCode(ctx.body.email.trim().toLowerCase())) throw new APIError("TOO_MANY_REQUESTS", { code: "TOO_MANY_CODES" });
       }),
@@ -97,6 +103,7 @@ export function createAuth(config: Config, database: DatabaseSync, mail: Mailer)
     advanced: { ipAddress: { ipAddressHeaders: ["x-forwarded-for"] } },
     onAPIError: { errorURL: `${config.baseURL}/error` },
     databaseHooks: {
+      user: { delete: { after: async () => onAccountDeleted() } },
       verification: {
         create: {
           before: async (verification) => {
@@ -170,6 +177,7 @@ export function createAuth(config: Config, database: DatabaseSync, mail: Mailer)
         customPasswordCompromisedMessage: "This password has appeared in a data leak. Choose a different one.",
       }),
       ...(config.apple ? [appleRevocation(config.apple)] : []),
+      appToken(CLIENT_ID),
       sync(database, CLIENT_ID),
       devices(database, CLIENT_ID),
       link(database, CLIENT_ID, AUTHORIZATION_CODE_SECONDS),

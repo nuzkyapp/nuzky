@@ -4,6 +4,7 @@ import { forbidden, isSameOrigin } from "@/lib/origin";
 import { fromPhone } from "@/lib/oauth-query";
 import { signInOptions } from "@/lib/providers";
 import { isKind, MAX_BODY_BYTES } from "@/lib/sync";
+import { answerTeams } from "@/lib/team-endpoints";
 
 const SEND_CODE = "/email-otp/send-verification-otp";
 const RESET_PASSWORD = "/email-otp/reset-password";
@@ -37,6 +38,7 @@ const GETS = new Set([
 const HISTORY = /^\/sync\/[a-z-]+\/history(\/[0-9]+)?$/;
 const LINK = /^\/link\/[A-Za-z0-9_-]+$/;
 const DEVICE = /^\/devices\/[^/]+$/;
+const TEAMS = /^\/teams(\/|$)/;
 const MAX_FORM_BYTES = 16 * 1024;
 const CODE_FAILURES = new Set(["INVALID_OTP", "OTP_EXPIRED", "TOO_MANY_ATTEMPTS"]);
 
@@ -98,6 +100,7 @@ function errorForPhone(response: Response): Response {
 export async function GET(request: Request) {
   const path = endpoint(request);
   const phone = fromPhone(new URL(request.url).searchParams);
+  if (TEAMS.test(path)) return answerTeams(request);
   if (path === SIGN_IN_OPTIONS) return Response.json(signInOptions((await getServer()).config, phone));
   if (!GETS.has(path) && !HISTORY.test(path) && !LINK.test(path)) return notFound();
   const response = await (await getAuth()).handler(request);
@@ -106,6 +109,7 @@ export async function GET(request: Request) {
 
 export async function POST(request: Request) {
   const path = endpoint(request);
+  if (TEAMS.test(path)) return answerTeams(request);
   if (OAUTH_POSTS.has(path)) return (await getAuth()).handler(request);
   if (LINK_POSTS.has(path)) return withoutCookies(request, "application/json", MAX_FORM_BYTES);
   if (path === APPLE_CALLBACK) return withoutCookies(request, "application/x-www-form-urlencoded", MAX_FORM_BYTES);
@@ -118,6 +122,7 @@ export async function POST(request: Request) {
 
 export async function PUT(request: Request) {
   const path = endpoint(request);
+  if (TEAMS.test(path)) return answerTeams(request);
   if (DEVICE.test(path)) return withoutCookies(request, "application/json", MAX_FORM_BYTES);
   if (!path.startsWith("/sync/") || !isKind(path.slice("/sync/".length))) return notFound();
   const body = await bodyWithin(request, MAX_BODY_BYTES);
@@ -126,6 +131,8 @@ export async function PUT(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  if (!DEVICE.test(endpoint(request))) return notFound();
+  const path = endpoint(request);
+  if (TEAMS.test(path)) return answerTeams(request);
+  if (!DEVICE.test(path)) return notFound();
   return (await getAuth()).handler(request);
 }

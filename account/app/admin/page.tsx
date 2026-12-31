@@ -1,9 +1,7 @@
-import { headers } from "next/headers";
-import { notFound } from "next/navigation";
 import type { ReactNode } from "react";
-import { Panel } from "@/components/ui";
+import { Panel, TextLink } from "@/components/ui";
 import type { SearchParams } from "@/lib/oauth-query";
-import { getServer } from "@/lib/server";
+import { adminServer } from "@/lib/team-web";
 import { daysAgo, getTelemetry } from "@/lib/telemetry";
 
 type Row = Record<string, string | number | null>;
@@ -82,10 +80,7 @@ function Field({ label, value }: { label: string; value: unknown }) {
 }
 
 export default async function AdminPage({ searchParams }: { searchParams: SearchParams }) {
-  const requestHeaders = await headers();
-  const { auth, config } = await getServer();
-  const session = await auth.api.getSession({ headers: requestHeaders });
-  if (!session?.user.emailVerified || !config.adminEmails.includes(session.user.email.toLowerCase())) notFound();
+  await adminServer();
 
   const days = (await searchParams).days === "30" ? 30 : 7;
   const since = daysAgo(days);
@@ -151,6 +146,9 @@ export default async function AdminPage({ searchParams }: { searchParams: Search
       <div className="flex w-full max-w-[1040px] flex-col gap-3">
         <header className="mb-1 flex items-center justify-between gap-3">
           <h1 className="text-xl font-semibold">Telemetry</h1>
+          <span className="ml-auto text-xs">
+            <TextLink href="/admin/teams">Teams and reports</TextLink>
+          </span>
           <nav className="flex rounded-lg bg-white/5.5 p-0.5 shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">{tabs}</nav>
         </header>
 

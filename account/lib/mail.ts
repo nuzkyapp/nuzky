@@ -70,6 +70,14 @@ function digits(code: string): string {
   return `<p style="margin:24px 0;text-align:center;">${[...code].map((digit) => `<span style="${box}">${digit}</span>`).join("")}</p>`;
 }
 
+function escape(text: string): string {
+  return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;");
+}
+
+function button(label: string, url: string): string {
+  return `<p style="margin:24px 0;text-align:center;"><a href="${escape(url)}" style="display:inline-block;background:#0071e3;border-radius:8px;padding:12px 22px;font:600 14px/1 ${SANS};color:#ffffff;text-decoration:none;">${label}</a></p>`;
+}
+
 const PURPOSES = {
   "sign-in": {
     subject: (code: string) => `${code} is your Nuzky code`,
@@ -86,6 +94,11 @@ const PURPOSES = {
     doing: "resetting your Nuzky password",
     foot: "If you didn't ask for it, you can ignore this email. Your password stays the same.",
   },
+  invite: {
+    subject: (code: string) => `${code} confirms your invitation to a team in Nuzky`,
+    doing: "joining a team in Nuzky",
+    foot: "If you didn't open an invitation, you can ignore this email. Nobody joins with your address without the code, so don't share it.",
+  },
 };
 
 export function codeMessage(to: string, code: string, purpose: keyof typeof PURPOSES): Message {
@@ -100,6 +113,26 @@ export function codeMessage(to: string, code: string, purpose: keyof typeof PURP
       subject,
       "Your code",
       paragraph(`Enter it on the page where you are ${doing}.`) + digits(code) + paragraph("It works for 10 minutes."),
+      foot,
+    ),
+  };
+}
+
+type Invitation = { team: string; inviter: string; inviterEmail: string; days: number; url: string };
+
+export function inviteMessage(to: string, { team, inviter, inviterEmail, days, url }: Invitation): Message {
+  const subject = `${inviter} invites you to ${team} in Nuzky`;
+  const who = `${inviter} (${inviterEmail}) invites you to the team ${team} in Nuzky, a video editor. You'll share its logos, music, caption styles and templates.`;
+  const foot = "If you don't know who sent this, you can ignore this email. Nothing happens until you accept.";
+  return {
+    to,
+    code: null,
+    subject,
+    text: `${who}\n\nOpen the invitation: ${url}\n\nIt works once and for ${days} days.\n\n${foot}\n`,
+    html: page(
+      escape(subject),
+      `Join ${escape(team)}`,
+      paragraph(escape(who)) + button("Open the invitation", url) + paragraph(`It works once and for ${days} days.`),
       foot,
     ),
   };

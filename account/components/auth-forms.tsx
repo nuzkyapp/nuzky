@@ -2,7 +2,7 @@
 
 import { useState, type FormEvent, type ReactNode } from "react";
 import { continueTo, explain, post, type Failure, type Result } from "@/lib/client";
-import { accountPage, nextPage, type Flow } from "@/lib/oauth-query";
+import { nextPage, signedInPage, type Flow } from "@/lib/oauth-query";
 import type { Provider } from "@/lib/providers";
 import {
   AppleButton,
@@ -46,9 +46,12 @@ function Form({ onSubmit, children }: { onSubmit: () => Promise<void>; children:
 
 type Step = "email" | "password" | "code" | "confirm";
 
-export function SignInForm({ flow, options, problem: initialProblem }: { flow: Flow; options: Record<Provider, boolean>; problem?: string }) {
+type SignInProps = { flow: Flow; options: Record<Provider, boolean>; problem?: string; invited?: string };
+
+/** `invited` is the address an invitation to a team was sent to, already filled in. */
+export function SignInForm({ flow, options, problem: initialProblem, invited = "" }: SignInProps) {
   const [step, setStep] = useState<Step>("email");
-  const [email, setEmail] = useState("");
+  const [email, setEmail] = useState(invited);
   const [password, setPassword] = useState("");
   const [problem, setProblem] = useState(initialProblem ?? "");
 
@@ -87,7 +90,7 @@ export function SignInForm({ flow, options, problem: initialProblem }: { flow: F
         onSubmit={async () => {
           setProblem("");
           const result = await (withPassword ? signInWithPassword() : sendCode());
-          if (result.ok) return withPassword ? continueTo(result.data, accountPage(flow.phone)) : setStep("code");
+          if (result.ok) return withPassword ? continueTo(result.data, signedInPage(flow)) : setStep("code");
           if (result.code === "EMAIL_NOT_VERIFIED") return setStep("confirm");
           setProblem(explain(result));
         }}
@@ -149,7 +152,7 @@ function CodeStep({
         setProblem("");
         setNote("");
         const result = await verify(code);
-        if (result.ok) return continueTo(result.data, accountPage(flow.phone));
+        if (result.ok) return continueTo(result.data, signedInPage(flow));
         setProblem(explain(result));
       }}
     >
@@ -218,7 +221,7 @@ export function ResetForm({ flow }: { flow: Flow }) {
         const reset = await post("/api/auth/email-otp/reset-password", { email, otp: code.trim(), password });
         if (!reset.ok) return fail(reset);
         const signedIn = await post("/api/auth/sign-in/email", { email, password, ...oauth(flow) });
-        continueTo(signedIn.ok ? signedIn.data : null, signedIn.ok ? accountPage(flow.phone) : nextPage("/sign-in", flow));
+        continueTo(signedIn.ok ? signedIn.data : null, signedIn.ok ? signedInPage(flow) : nextPage("/sign-in", flow));
       }}
     >
       <Note>
