@@ -96,7 +96,7 @@ function ModelCard({ kind }: { kind: ModelKind }) {
     <Card icon={<Icon size={16} color={color.accent} />} title={downloading} right={<CardButton label="Stop" onPress={stop} />}>
       <View accessible accessibilityRole="progressbar" accessibilityLabel={downloading} style={styles.bar}>
         <Progress value={job.progress ?? 0} />
-        <Text style={styles.percent}>{Math.round((job.progress ?? 0) * 100)} %</Text>
+        <Text style={styles.percent}>{Math.round((job.progress ?? 0) * 100)}%</Text>
       </View>
     </Card>
   );

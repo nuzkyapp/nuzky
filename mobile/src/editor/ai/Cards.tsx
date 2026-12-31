@@ -320,7 +320,7 @@ function Recap({ runId }: { runId: string }) {
     );
   return (
     <View style={styles.buttons}>
-      <Text style={[styles.muted, styles.flex, styles.tabular]}>Making the recap · {Math.round(progress * 100)} %</Text>
+      <Text style={[styles.muted, styles.flex, styles.tabular]}>Making the recap · {Math.round(progress * 100)}%</Text>
       <CardButton label="Stop" onPress={() => recap.job && call('cancel', { id: recap.job }).catch(tell)} />
     </View>
   );

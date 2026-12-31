@@ -362,7 +362,6 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
-
   },
   searchField: { flex: 1, paddingVertical: 8, color: color.fg, fontFamily: font.regular, fontSize: 15 },
   toneButton: { width: 36, height: 36, borderRadius: 18, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },

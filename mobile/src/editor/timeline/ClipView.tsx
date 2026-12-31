@@ -299,6 +299,7 @@ export const ClipView = memo(function ClipView({
         </Sticky>
       )}
       {kind !== 'caption' && <AnimationBars clip={clip} width={w} from={from} zoom={zoom} />}
+      {!selected && !tall && kind !== 'caption' && <View pointerEvents="none" style={[StyleSheet.absoluteFill, corners, styles.edge]} />}
       {selected && !framed && (
         <View
           pointerEvents="none"
@@ -452,6 +453,7 @@ const styles = StyleSheet.create({
   off: { opacity: 0.4 },
   lifted: { opacity: 0.35 },
   picked: { borderColor: '#ffffff' },
+  edge: { borderWidth: 1, borderColor: color.hairline },
   strip: { ...StyleSheet.absoluteFill, backgroundColor: color.well },
   stripBare: { backgroundColor: 'transparent' },
   tile: { position: 'absolute', top: 0 },

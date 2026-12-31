@@ -48,7 +48,7 @@ export function Quiet({ label, onPress, filled, strong, style }: { label: string
       accessibilityRole="button"
       onPress={onPress}
       style={({ pressed }) => [styles.quiet, filled && styles.filled, style, pressed && styles.pressed]}>
-      <Text maxFontSizeMultiplier={LARGE_TEXT} style={[styles.quietLabel, strong && styles.strong]}>
+      <Text numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={LARGE_TEXT} style={[styles.quietLabel, strong && styles.strong]}>
         {label}
       </Text>
     </Pressable>

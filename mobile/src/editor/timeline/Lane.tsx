@@ -339,7 +339,7 @@ function nearestCut(clips: Clip[], tUs: number) {
 
 const styles = StyleSheet.create({
   off: { opacity: 0.4 },
-  band: { position: 'absolute', top: 0, bottom: 0, borderRadius: 1 },
+  band: { position: 'absolute', top: 0, bottom: 0, borderRadius: 1, borderWidth: 1, borderColor: color.hairline },
   bandOn: { backgroundColor: '#ffffff' },
   handle: { position: 'absolute', top: 0, bottom: 0, width: HANDLE },
   frame: {

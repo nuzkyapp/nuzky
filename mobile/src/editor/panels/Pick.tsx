@@ -206,7 +206,7 @@ export function PickToolbar({ project, active }: { project: Project; active: str
           }}
           style={styles.toolContent}>
           <Icon size={21} color={tint} />
-          <Text numberOfLines={1} style={[styles.label, open && styles.labelOpen, { color: tint }]}>
+          <Text numberOfLines={1} style={[styles.label, open && styles.labelOpen, { color: open ? color.fg : tint }]}>
             {label}
           </Text>
         </View>

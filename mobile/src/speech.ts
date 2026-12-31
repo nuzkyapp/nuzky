@@ -8,7 +8,7 @@ import { useEditor } from './editor/state';
 import type { CaptionPreset } from './editor/styles';
 import { latestJob, message, runJob, sessionEpoch, useEngine } from './engine';
 import { say } from './Messages';
-import { SPEECH_CHOICES, choiceLabel, downloadSpeech, refreshModels, useModels } from './models';
+import { choiceLabel, downloadSpeech, refreshModels, useModels } from './models';
 import { onCellular, setSettings, useSettings } from './settings';
 
 /**
@@ -24,12 +24,11 @@ export type SpeechRequest = { captions?: CaptionRequest; refresh?: boolean; anyM
 /** Speech recognition waits for a model download that started for it, also after its panel closed. */
 export const useWaitingSpeech = create<{ request: SpeechRequest | null; epoch?: string }>(() => ({ request: null }));
 
-/** The engine says how a desktop user brings a file back and what the desktop calls the models; the phone's button is Find video. */
+/** The engine says how a desktop user brings a file back; the phone's button is Find video. */
 const onPhone = (text: string) =>
   text
     .replace('Relink it to', 'Find it to')
-    .replace('under Accuracy', 'under Recognition')
-    .replace(/\b(Fast|Balanced|Most accurate)\b(?= gets| \d| under|,)/g, (name) => SPEECH_CHOICES[['Fast', 'Balanced', 'Most accurate'].indexOf(name)].label);
+    .replace('under Accuracy', 'under Recognition');
 
 /** What the engine says about recognition that ended, for this phone. */
 export const speechMessage = (error: unknown) => onPhone(message(error));

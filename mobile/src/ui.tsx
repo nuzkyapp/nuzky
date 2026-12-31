@@ -264,7 +264,6 @@ export function Segmented<T extends string | number>({
   disabled,
   style,
   segmentStyle,
-  onStyle,
   labelStyle,
 }: {
   options: { value: T; label: string; icon?: (on: boolean) => ReactNode }[];
@@ -275,7 +274,6 @@ export function Segmented<T extends string | number>({
   disabled?: boolean;
   style?: StyleProp<ViewStyle>;
   segmentStyle?: StyleProp<ViewStyle>;
-  onStyle?: StyleProp<ViewStyle>;
   labelStyle?: StyleProp<TextStyle>;
 }) {
   return (
@@ -290,7 +288,7 @@ export function Segmented<T extends string | number>({
             accessibilityState={{ selected: on, disabled }}
             disabled={disabled}
             onPress={() => onChange(option.value)}
-            style={[styles.segment, fill && styles.segmentFill, segmentStyle, on && [styles.segmentOn, onStyle]]}>
+            style={[styles.segment, fill && styles.segmentFill, segmentStyle, on && styles.segmentOn]}>
             {option.icon?.(on)}
             <Text
               numberOfLines={1}

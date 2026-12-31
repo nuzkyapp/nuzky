@@ -95,6 +95,7 @@ export const Waveform = memo(function Waveform({
   zoom,
   bars,
   beats,
+  pulse = beats,
 }: {
   project: Project;
   clip: Clip;
@@ -104,6 +105,8 @@ export const Waveform = memo(function Waveform({
   zoom: number;
   bars: string;
   beats?: boolean;
+  /** The part whose peaks are still being read pulses. */
+  pulse?: boolean;
 }) {
   const content = clip.content.type === 'media' ? clip.content : null;
   const asset = content ? project.assets.find((a) => a.id === content.assetId) : undefined;
@@ -149,7 +152,7 @@ export const Waveform = memo(function Waveform({
         {beat.bars.length > 0 && <Path d={lines(beat.bars, 9)} stroke="#ffffffe6" strokeWidth={1.5} />}
         {beat.drops.length > 0 && <Path d={lines(beat.drops, height)} stroke="#ffffffe6" strokeWidth={1} />}
       </Svg>
-      {read < to && beats && <Reading left={Math.max(0, read - from)} />}
+      {read < to && pulse && <Reading left={Math.max(0, read - from)} />}
       {beat.drops.map((x) => (
         <View key={x} style={[styles.drop, { left: x + 1 }]}>
           <Flag size={9} color="#fff" />
