@@ -74,6 +74,8 @@ import {
   type LucideIcon,
   Brush,
   Rows3,
+  UserRound,
+  UsersRound,
 } from "lucide-react";
 import { showObject } from "../components/inspector/Inspector";
 import { api } from "./api";
@@ -127,6 +129,8 @@ import type { AnimationKind, Clip, Project } from "./types";
 import { setVoiceoverMode, useVoiceover } from "./voiceover";
 import { chooseEarlier, earlierVersions, useUpdates } from "./updates";
 import { hasNotes, openWhatsNew, useWhatsNew } from "./whatsNew";
+import { hasTeams, useTeams } from "./teams";
+import { moveBlocked, switchVideo, videoTeam } from "./teamVideo";
 import { openTemplate } from "./template";
 import { openSaveTemplate, showTemplates } from "./templates";
 import { openYoutube } from "./youtube";
@@ -758,9 +762,28 @@ function homeCommands(): Command[] {
   ];
 }
 
+/** Whose the open video is, for people in a team. */
+function teamCommands(): Command[] {
+  const state = useTeams.getState();
+  if (!hasTeams(state)) return [];
+  const now = videoTeam()?.team.id ?? null;
+  const command = (team: string | null, name: string): Command => ({
+    id: `video-for:${team ?? "personal"}`,
+    label: team ? `Make this video for ${name}` : "Make this video personal",
+    section: "App",
+    detail: "Beside its name",
+    icon: team ? UsersRound : UserRound,
+    terms: "team switch personal company library style tým firma osobní přepnout",
+    edits: true,
+    why: () => (now === team ? "It already is." : moveBlocked()),
+    run: () => void switchVideo(team),
+  });
+  return [...state.view!.teams.map(({ team }) => command(team.id, team.name)), command(null, "")];
+}
+
 /** What the palette offers over the editor, or only what works over the home screen, the more used first. */
 export function paletteCommands(home: boolean): Command[] {
-  const all = [...COMMANDS, ...TOOL_COMMANDS, ...ANIMATION_COMMANDS, ...TRANSITION_COMMANDS, ...homeCommands()];
+  const all = [...COMMANDS, ...TOOL_COMMANDS, ...ANIMATION_COMMANDS, ...TRANSITION_COMMANDS, ...teamCommands(), ...homeCommands()];
   return home ? all.filter((c) => c.home) : all;
 }
 
