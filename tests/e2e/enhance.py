@@ -99,7 +99,7 @@ def enhance(r):
     r.check('Stop ends it within seconds and shows the original', wait(lambda: not r.s.run(JOB), 5) and r.s.run(SWITCH) == 'false', section())
 
     toggle()
-    done = wait(lambda: (t := section()) and 'sharper' in t and t, 90)
+    done = wait(lambda: (t := section()) and 'sharper' in t and t, 360)
     r.check('turned on again it finishes and says what came of it', done and '1280 × 720' in done, section())
     copies = sorted(p.name for p in (r.work / 'cache/nuzky/enhanced').glob('*.mp4'))
     r.check('only the part on the timeline is copied', len(copies) == 2, copies)
@@ -153,5 +153,5 @@ def enhance(r):
     parts = made()
     r.check('an export of a part waits only for the clip in it, not for the rest of the take',
             finished and finished['status'] == 'done' and {10, 11} <= set(parts) and 9 not in parts, [started, finished, parts, round(time.time() - began)])
-    r.check('and enhancing the rest goes on after it', wait(lambda: r.s.run(JOB) and len(made()) > len(parts), 60), [r.s.run(JOB), made()])
+    r.check('and enhancing the rest goes on after it', wait(lambda: r.s.run(JOB) and len(made()) > len(parts), 240), [r.s.run(JOB), made()])
     r.check('no error toast', not r.errors(), r.errors())

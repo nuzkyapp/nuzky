@@ -379,7 +379,7 @@ def long_project(r):
         r.s.run(EDIT, {'type': 'addOverlay', 'assetId': assets[name], 'startUs': at, 'durationUs': 4_000_000})
     for at, text in ((500_000, 'How I film with just a phone'), (length // 2, 'Light and sound'), (length - 8_000_000, 'Follow for part two')):
         r.s.run(EDIT, {'type': 'addText', 'startUs': at, 'text': text, 'style': {'fontSize': 80, 'color': '#ffffff'}})
-    r.s.call("window.__nuzky.api.soundAdd('nuzky:dancing', 0, window.__nuzky.store.getState().snap.sessionEpoch).then((s) => window.__nuzky.store.getState().setSnap(s))")
+    r.s.call("window.__nuzky.api.soundAdd('nuzky:dancing', 0, false, window.__nuzky.store.getState().snap.sessionEpoch).then((s) => window.__nuzky.store.getState().setSnap(s))")
     wait(lambda: any(t['kind'] == 'audio' and t['clips'] for t in r.state()['tracks']), 20)
     tracks = r.state()['tracks']
     bench['project'] = {'minutes': round(length / 60e6, 1), 'main_clips': pieces, 'captions': captions(),

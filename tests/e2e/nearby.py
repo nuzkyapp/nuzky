@@ -36,7 +36,8 @@ class Phone:
         self.process, self.lines = None, None
 
     def start(self):
-        env = {**os.environ, 'NUZKY_ACCOUNT_ISSUER': self.r.endpoints['url'], 'NUZKY_TEST_PHONE': self.name,
+        whisper_libraries = max((ROOT / 'target/debug/build').glob('whisper-rs-sys-*/out/lib'), key=lambda p: p.stat().st_mtime, default='')
+        env = {**os.environ, 'LD_LIBRARY_PATH': str(whisper_libraries), 'NUZKY_ACCOUNT_ISSUER': self.r.endpoints['url'], 'NUZKY_TEST_PHONE': self.name,
                'NUZKY_TEST_ACCOUNT_KEYCHAIN': str(self.r.work / f'{self.name}-keychain.json')}
         log = (self.r.work / f'{self.name}.log').open('a')
         self.process = subprocess.Popen([str(DRIVE), str(self.data / 'data'), str(self.data / 'cache')], env=env, text=True,

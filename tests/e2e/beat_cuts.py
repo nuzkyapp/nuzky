@@ -142,7 +142,7 @@ def beat_cuts(r):
     for path in clips_of(r):
         r.add_clip(path.name)
     r.s.call("window.__nuzky.store.getState().edit({type: 'addText', startUs: 1000000, text: 'Lisbon trip', style: {fontSize: 80, color: '#ffffff'}})")
-    r.s.call(f"window.__nuzky.api.soundAdd('{SONG}', 0, window.__nuzky.store.getState().snap.sessionEpoch).then((s) => window.__nuzky.store.getState().setSnap(s))")
+    r.s.call(f"window.__nuzky.api.soundAdd('{SONG}', 0, false, window.__nuzky.store.getState().snap.sessionEpoch).then((s) => window.__nuzky.store.getState().setSnap(s))")
     before = wait(lambda: (p := r.s.run(PROJECT)) and any(t['kind'] == 'audio' and t['clips'] for t in p['tracks']) and p, 20)
     song = music_clip(before)
     title = next(c for t in before['tracks'] if t['kind'] == 'text' for c in t['clips'])

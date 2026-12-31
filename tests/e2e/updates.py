@@ -900,23 +900,28 @@ def go_back(r):
         r.check('without the nuzky command in the terminal it says nothing of it', 'nuzky command' not in dialog['text'], dialog)
         first = lambda version: f"Remove the nuzky command in Settings › General first, as it would only open Nuzky {version}'s window."
         r.s.call('window.__nuzky.api.setTerminalCommand(true)')
-        r.check('with it there, it says to remove it first, as that version would open its window', first(three[0]) in choose_earlier(r).get('text', ''), r.s.run(DIALOG))
+        choose_earlier(r)
+        last_without, first_with = '0.1.21-alpha', '0.1.22-alpha'
+        r.s.run("window.__nuzky.updates.setState((s) => ({choosing: {...s.choosing, versions: arguments[0].map((version) => ({version, date: null}))}}))", [first_with, last_without])
+        choose = "document.querySelector(`[data-go-back] input[value='${arguments[0]}']`).click()"
+        r.s.run(choose, last_without)
+        r.check('with it there, it says to remove it first, as that version would open its window',
+                wait(lambda: first(last_without) in (r.s.run(DIALOG) or {}).get('text', ''), 3), r.s.run(DIALOG))
         webdriver('POST', r.s.path + '/window/rect', {'width': 1024, 'height': 640})
         wait(lambda: r.s.run('return window.innerWidth') == 1024, 5)
         time.sleep(0.5)
         r.check('which still fits a 1024 x 640 window', (r.s.run(DIALOG) or {}).get('fits'), r.s.run(DIALOG))
         r.shot('go-back-command')
         webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-        r.s.run("window.__nuzky.updates.setState((s) => ({choosing: {...s.choosing, versions: [{version: '0.1.22-alpha', date: null}, ...s.choosing.versions]}}))")
-        r.s.run("document.querySelector(`[data-go-back] input[value='0.1.22-alpha']`).click()")
+        r.s.run(choose, first_with)
         r.check('and nothing for a version that has the command',
-                wait(lambda: (d := r.s.run(DIALOG)) and d['chosen'] == '0.1.22-alpha' and 'nuzky command' not in d['text'], 3), r.s.run(DIALOG))
+                wait(lambda: (d := r.s.run(DIALOG)) and d['chosen'] == first_with and 'nuzky command' not in d['text'], 3), r.s.run(DIALOG))
         press('Escape')
         r.s.call('window.__nuzky.api.setTerminalCommand(false)')
 
         def go(to=target):
             choose_earlier(r)
-            r.s.run("document.querySelector(`[data-go-back] input[value='${arguments[0]}']`).click()", to)
+            r.s.run(choose, to)
             r.s.run(CONFIRM)
 
         refused = {'kind': 'error', 'text': f"Nuzky {target}'s signature doesn't match, so Nuzky didn't install it. Your copy is unchanged.",
