@@ -94,6 +94,10 @@ fn filmstrip(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
     jobs::spawn_as(id.clone(), id, "filmstrip", work, || {})
 }
 
+/// Raised when the pictures are drawn or kept another way, so those from before are drawn again: v1 could leave half a
+/// picture behind.
+const STRIP_VERSION: &str = "v2";
+
 /// How often the app hears of the pictures drawn so far.
 const TELL_EVERY: Duration = Duration::from_millis(100);
 
@@ -153,7 +157,7 @@ fn strip_key(asset: &Asset) -> Result<String> {
     let modified = file.modified()?.duration_since(UNIX_EPOCH).unwrap_or_default();
     let name = path.strip_prefix(store::data_dir()).unwrap_or(path);
     let mut hash = DefaultHasher::new();
-    (name, file.len(), modified, asset.rotation, asset.mirror).hash(&mut hash);
+    (STRIP_VERSION, name, file.len(), modified, asset.rotation, asset.mirror).hash(&mut hash);
     Ok(format!("{:x}", hash.finish()))
 }
 
