@@ -6,6 +6,7 @@ import { formatLabel } from "../../lib/presets";
 import { api } from "../../lib/api";
 import { useNearby } from "../../lib/nearby";
 import { exportEta, runningExports, useEditor } from "../../lib/store";
+import { useTeams } from "../../lib/teams";
 import type { LibraryProject } from "../../lib/types";
 import { Poster } from "./Poster";
 
@@ -79,7 +80,8 @@ export function ProjectCard({
   const exporting = useCardExport(p.path);
   const device = useNearby((s) => s.status?.changedOn[p.path]);
   const detail = meta(p, open, device, exporting?.started.startedAtMs);
-  const line = [detail.when, detail.ratio, collection].filter(Boolean).join(" · ");
+  const was = useTeams((s) => (p.team && p.teamLeft ? `${s.view?.account ? "was " : ""}for ${p.team.name}` : null));
+  const line = [detail.when, detail.ratio, collection, was].filter(Boolean).join(" · ");
 
   const onClick = (e: MouseEvent) => {
     if ((e.target as Element).closest("[data-card-button]")) return;
@@ -156,6 +158,11 @@ export function ProjectCard({
             {collection && (
               <span data-collection title={collection} className="min-w-0 shrink-[9999] truncate whitespace-pre text-muted">
                 {` · ${collection}`}
+              </span>
+            )}
+            {was && (
+              <span data-was-for title={was} className="min-w-0 shrink-[2] truncate whitespace-pre">
+                {` · ${was}`}
               </span>
             )}
           </div>

@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { AlertCircle, AudioLines, LayoutTemplate, Loader2, ScrollText, SwatchBook, Trash2, Type } from "lucide-react";
 import { api } from "../../lib/api";
 import { plural } from "../../lib/beatText";
@@ -63,9 +63,8 @@ function Table({ head, children }: { head: ReactNode; children: ReactNode }) {
 export function TeamTrash({ view }: { view: TeamView }) {
   const { team, sync } = view;
   const items = useTeams((s) => s.items[team.id]);
-  const { value, error, again } = useAnswer(`trash:${team.id}`, () => asAccount((account) => api.teamItems(account, team.id, null, true)));
   // Whatever changes the library may have changed its trash.
-  useEffect(() => again(), [items]);
+  const { value, error, again } = useAnswer(`trash:${team.id}`, () => asAccount((account) => api.teamItems(account, team.id, null, true)), items);
   const admin = team.role === "admin";
   const blocked = teamBlocked(sync);
   const offline = sync.state === "offline" ? "You're offline. Deleting for good needs the internet." : null;

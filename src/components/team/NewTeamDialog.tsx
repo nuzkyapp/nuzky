@@ -20,6 +20,7 @@ type Section = "style" | "caption-style" | "template" | "image" | "sound" | "fon
 const TITLES: Record<Section, string> = { style: "Style rules", "caption-style": "Caption styles", template: "Templates", image: "Images", sound: "Music and sounds", font: "Fonts", lut: "Filters" };
 const ORDER: Section[] = ["style", "caption-style", "template", "image", "sound", "font", "lut"];
 const sectionOf = (kind: TeamItemKind): Section => (kind === "youtube-song" ? "sound" : (kind as Section));
+const NONE: TeamSuggestion[] = [];
 const HERE = MAC ? "your Mac" : "your computer";
 
 const ruleKey = (rule: OwnStyleRule) => `${rule.kind}:${rule.name}:${rule.text}`;
@@ -51,7 +52,7 @@ function Content({ team, onClose }: { team: string | null; onClose: () => void }
   const things = useAnswer(`things:${team}`, () => asAccount((account) => api.teamSuggestions(account, team)));
   const own = useAnswer("style", () => api.teamOwnStyle());
   const has = useTeams((s) => (team ? s.styles[team] : undefined));
-  const suggestions = things.value ?? [];
+  const suggestions = things.value ?? NONE;
   const rules = useMemo(
     () => (own.value?.rules ?? []).filter((rule) => !has?.rules.some((r) => r.heading === rule.name && r.text === rule.text) && !has?.values.some((v) => v.name === rule.name && v.value === rule.text)),
     [own.value, has],

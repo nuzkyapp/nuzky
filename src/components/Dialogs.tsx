@@ -19,6 +19,7 @@ import { SetupDialog } from "./setup/SetupDialog";
 import { ShareDialog } from "./ShareDialog";
 import { LearnDialog } from "./style/LearnDialog";
 import { AddToTeamDialog } from "./team/AddToTeamDialog";
+import { TeamDialogs } from "./team/TeamDialogs";
 import { TemplateDialog } from "./TemplateDialog";
 import { useTemplate } from "../lib/template";
 import { SaveTemplateDialog } from "./templates/SaveTemplateDialog";
@@ -63,6 +64,7 @@ export default function Dialogs() {
       <SettingsDialog />
       <HistoryDialog />
       <WhatsNewDialog />
+      <TeamDialogs />
       <AddToTeamDialog />
     </>
   );

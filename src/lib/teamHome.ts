@@ -1,11 +1,13 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { AUDIO_EXTENSIONS, IMAGE_EXTENSIONS } from "../components/panel/assets";
 import { api, errorText, plainError } from "./api";
 import { plural } from "./beatText";
 import { newProjectFromTemplate } from "./library";
+import { fileName } from "./importText";
 import { pickFiles } from "./pick";
 import { showError, toast, useEditor } from "./store";
+import { NO_VIDEOS, addToTeam, useTeamShare } from "./teamShare";
 import { asAccount, changeTeamStyle, loadTeamItems, loadTeamStyle, teamOf, useTeams } from "./teams";
 import type { TeamEntry, TeamItemKind, TeamStyleAction, TeamSync, TemplateInfo } from "./types";
 
@@ -170,21 +172,24 @@ export function useItemPicture(entry: TeamEntry): string | null | undefined {
 
 // --- Reading ------------------------------------------------------------------------------------
 
-/** What `read` answers, read again whenever `key` changes; kept while a newer answer is on its way. */
-export function useAnswer<T>(key: string, read: () => Promise<T>) {
+/** What `read` answers, read again whenever `key`, which names what it asks, or `fresh` changes; kept while a newer answer is on its way. */
+export function useAnswer<T>(key: string, read: () => Promise<T>, fresh?: unknown) {
+  const latest = useRef(read);
+  useEffect(() => {
+    latest.current = read;
+  });
   const [state, setState] = useState<{ key: string; value: T | null; error: string | null }>({ key: "", value: null, error: null });
   const [turn, setTurn] = useState(0);
   useEffect(() => {
     let live = true;
-    read().then(
+    latest.current().then(
       (value) => live && setState({ key, value, error: null }),
       (e) => live && setState((s) => ({ key, value: s.key === key ? s.value : null, error: plainError(errorText(e)) })),
     );
     return () => {
       live = false;
     };
-    // `read` is a new function on every render; `key` names what it asks.
-  }, [key, turn]);
+  }, [key, turn, fresh]);
   return { ...state, set: (value: T) => setState({ key, value, error: null }), again: () => setTurn((n) => n + 1) };
 }
 
@@ -217,20 +222,20 @@ export async function trashItem(team: string, { item }: TeamEntry) {
 
 export const restoreItem = (team: string, item: string) => change(team, (account) => api.teamTrashItems(account, team, [item], false));
 
-const FILES: Partial<Record<TeamItemKind, [string, string[]]>> = {
+const files = (): Partial<Record<TeamItemKind, [string, string[]]>> => ({
   image: ["Images", IMAGE_EXTENSIONS],
   sound: ["Audio", AUDIO_EXTENSIONS],
   font: ["Fonts", ["ttf", "otf", "TTF", "OTF"]],
   lut: ["LUT", ["cube", "CUBE"]],
-};
+});
 
 /** Whether a file stands behind the item that another one can replace. */
-export const replaceable = ({ item }: TeamEntry) => item.kind in FILES;
+export const replaceable = ({ item }: TeamEntry) => item.kind in files();
 
 /** Asks for the file that takes the place of the item's, and for one with rights to it whether the person has them. */
 export async function replaceFile(team: string, entry: TeamEntry) {
   const { item } = entry;
-  const [name, extensions] = FILES[item.kind] ?? ["", []];
+  const [name, extensions] = files()[item.kind] ?? ["", []];
   const picked = await pickFiles({ multiple: false, title: `Replace ${item.name}`, filters: [{ name, extensions }] });
   if (typeof picked !== "string") return;
   if (item.kind === "sound" || item.kind === "font") return set({ asking: { what: "replace", team, item: entry, path: picked } });
@@ -240,6 +245,36 @@ export async function replaceFile(team: string, entry: TeamEntry) {
 export async function putFile(team: string, { item }: TeamEntry, path: string, rights: boolean) {
   if (await change(team, (account) => api.teamReplaceFile(account, team, item.id, path, rights))) toast({ kind: "success", text: `Replaced the file of “${item.name}”. Videos that use the old one keep it.` });
 }
+
+const TEAM_FILES = /\.(png|jpe?g|heic|heif|webp|gif|bmp|mp3|wav|m4a|aac|flac|ogg|opus|aiff?|wma|caf|amr|ttf|otf|cube)$/i;
+/** Whether a file dropped on Team home is of a kind a team shares. */
+export const forTeams = (path: string) => TEAM_FILES.test(path);
+
+/** Adds files dropped on Team home, each kind with its own question about the rights. */
+export async function dropOnTeam(team: string, paths: string[]) {
+  const kindOf = (path: string): TeamItemKind | undefined => (Object.entries(files()) as [TeamItemKind, [string, string[]]][]).find(([, [, extensions]]) => extensions.includes(path.split(".").pop()?.toLowerCase() ?? ""))?.[0];
+  const kinds = new Map<TeamItemKind, string[]>();
+  for (const path of paths) {
+    const kind = kindOf(path);
+    if (kind) kinds.set(kind, [...(kinds.get(kind) ?? []), path]);
+  }
+  if (kinds.size === 0) return toast({ kind: "info", text: NO_VIDEOS });
+  for (const [kind, list] of kinds) {
+    await addToTeam({ team, kind, names: list.map((path) => fileName(path).replace(/\.[^.]+$/, "")), rights: kind === "sound" || kind === "font", paths: list });
+    await shareAnswered();
+  }
+}
+
+/** Once no question about adding to a team stands open, so the next one does not take its place. */
+const shareAnswered = () =>
+  new Promise<void>((resolve) => {
+    if (!useTeamShare.getState().asked) return resolve();
+    const off = useTeamShare.subscribe((s) => {
+      if (s.asked) return;
+      off();
+      resolve();
+    });
+  });
 
 /** One change of the team's style; tells what went wrong, and whether it went well. */
 export async function restyle(team: string, action: TeamStyleAction): Promise<boolean> {
