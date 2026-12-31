@@ -7,6 +7,7 @@ ST = 'window.__nuzky.store.getState()'
 SET_NAME = """const i = document.getElementById('export-file-name');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(i, arguments[0]);
     i.dispatchEvent(new Event('input', {bubbles: true}));"""
+COVER_DONE = "[...document.querySelectorAll('[data-testid=cover-bar] button')].find((b) => b.textContent.trim() === 'Done').click()"
 DIALOG = '[role=dialog][aria-labelledby=export-title]'
 HOVER_EXPORT = f"""const b = [...document.querySelectorAll('{DIALOG} [data-tips-end] button')].find((b) => b.textContent.trim() === 'Export');
 b.dispatchEvent(new PointerEvent(arguments[0] ? 'pointerover' : 'pointerout', {{bubbles: true, pointerType: 'mouse'}}));"""
@@ -44,7 +45,7 @@ def fake_export(r, out, on):
     time.sleep(0.5)
 
 
-@flow('screens-topbar-export', 'The top bar, the Export dialog, the export capsule and its popover, and Video · Reels · Cover at 1440 x 900, '
+@flow('screens-topbar-export', 'The top bar, the Export dialog, the export capsule and its popover, and the way into the cover and back at 1440 x 900, '
       '1512 x 945 and 1024 x 640, after exporting through the dialog for real', before=setup)
 def screens_topbar_export(r):
     wait(lambda: r.s.run(EDITOR), 20)
@@ -112,18 +113,20 @@ def screens_topbar_export(r):
         step(r, f'{tag}-home-exporting', lambda: (r.s.run("window.__nuzky.store.setState({exportPopover: false, view: 'home'})"), time.sleep(1)))
         r.s.run("window.__nuzky.store.setState({view: 'editor'})")
         fake_export(r, out, False)
-        step(r, f'{tag}-cover-mode', lambda: (r.s.run("document.querySelector('header [aria-label=Deliver] [data-seg=cover]').click()"), time.sleep(0.8)))
-        r.check(f'{tag}: Video leaves the cover editor', (r.s.run("document.querySelector('header [aria-label=Deliver] [data-seg=video]').click()"), time.sleep(0.4),
-                                                          r.s.run('return !window.__nuzky.cover.getState().open'))[-1])
-        r.check(f'{tag}: Reels says why it is off on a short video',
-                r.s.run("const b = document.querySelector('header [aria-label=Deliver] [data-seg=reels]'); return b.getAttribute('aria-disabled') === 'true' && b.title.includes('3 minutes')"))
+        step(r, f'{tag}-cover-mode', lambda: (r.s.run("document.querySelector('[data-testid=cover-tile]').click()"), time.sleep(0.8)))
+        r.check(f'{tag}: Done leaves the cover editor', (r.s.run(COVER_DONE), time.sleep(0.4), r.s.run('return !window.__nuzky.cover.getState().open'))[-1])
+        r.check(f'{tag}: a short video has no switch to Reels', r.s.run("return !document.querySelector('header [aria-label=Deliver]')"))
         bridge = Bridge(r, morning)
         try:
             run = bridge.call('begin_run', {'label': 'Tighten the opener'})
             wait(lambda: r.s.run(f'return {ST}.lockShown'), 10)
             step(r, f'{tag}-locked', lambda: time.sleep(0.6))
-            r.check(f'{tag}: the switch and Export stay usable while the AI edits',
-                    r.s.run("return !document.querySelector('header [data-seg=cover]').hasAttribute('aria-disabled') && document.querySelector('header [data-spot=export]').getAttribute('aria-disabled') !== 'true'"))
+            r.s.run("document.querySelector('[data-testid=cover-tile]').click()")
+            step(r, f'{tag}-cover-locked', lambda: time.sleep(0.8))
+            r.check(f'{tag}: the cover opens and Done leaves it while the AI edits', r.s.run('return !!window.__nuzky.cover.getState().open')
+                    and (r.s.run(COVER_DONE), time.sleep(0.4), r.s.run('return !window.__nuzky.cover.getState().open'))[-1])
+            r.check(f'{tag}: Export stays usable while the AI edits',
+                    r.s.run("return document.querySelector('header [data-spot=export]').getAttribute('aria-disabled') !== 'true'"))
             bridge.call('end_run', {'run_id': run['run_id'], 'action': 'keep'})
             wait(lambda: not r.s.run(f'return {ST}.aiRun'), 10)
         finally:
@@ -132,7 +135,7 @@ def screens_topbar_export(r):
         wait(lambda: r.s.run(f"return {ST}.snap?.path?.endsWith('empty.nuzky') && {ST}.view === 'editor'"), 20)
         step(r, f'{tag}-empty', lambda: time.sleep(1))
         r.check(f'{tag}: an empty timeline disables Export and Cover',
-                r.s.run("return document.querySelector('header [data-spot=export]').getAttribute('aria-disabled') === 'true' && document.querySelector('header [data-seg=cover]').getAttribute('aria-disabled') === 'true'"))
+                r.s.run("return document.querySelector('header [data-spot=export]').getAttribute('aria-disabled') === 'true' && document.querySelector('[data-testid=cover-tile]').getAttribute('aria-disabled') === 'true'"))
         r.s.run("window.__nuzky.openProject({path: arguments[0], name: 'morning'})", morning)
         wait(lambda: r.s.run(f"return {ST}.snap?.path === arguments[0] && {ST}.view === 'editor'", morning), 20)
         time.sleep(0.8)
