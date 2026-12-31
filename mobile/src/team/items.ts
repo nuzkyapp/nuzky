@@ -1,0 +1,113 @@
+import { Alert } from 'react-native';
+import { create } from 'zustand';
+
+import type { SoundKind, Team, TeamAdded, TeamEntry, TeamItemKind } from '../../../src/lib/types';
+import { promptText } from '../ActionSheet';
+import { fail, useEngine } from '../engine';
+import { Import, Stopped, type Progress } from '../importMedia';
+import { say } from '../Messages';
+import { teams } from '../teams';
+import { closed, counted } from './words';
+
+/** Needs a word from the person that they may share it. */
+const NEEDS_RIGHTS: TeamItemKind[] = ['sound', 'font', 'template'];
+
+/** Asks whether the team may have what `what` names; resolves with the answer. */
+export const askRights = (team: Pick<Team, 'name'>, what: string) =>
+  new Promise<boolean>((resolve) =>
+    Alert.alert(
+      `Share ${what} with ${team.name}?`,
+      'Everyone in the team can use it, and it stays there if you leave. Only share what you have the rights to.',
+      [
+        { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+        { text: 'We have the rights', isPreferred: true, onPress: () => resolve(true) },
+      ],
+      { cancelable: true, onDismiss: () => resolve(false) },
+    ),
+  );
+
+/** Says what adding came to: each thing that could not be added with its reason, and Undo for the rest. */
+function told(team: Team, { items, failed }: TeamAdded, name?: string) {
+  if (failed.length > 0) useEngine.setState({ error: failed.map((why) => why[0].toUpperCase() + why.slice(1)).join(' ') });
+  if (items.length === 0) return;
+  const what = items.length === 1 ? (name ?? 'It') : counted(items.length, 'thing');
+  say(`${what} ${items.length === 1 ? 'is' : 'are'} in ${closed(team.name)}`, {
+    label: 'Undo',
+    run: () => void teams.trashItems(team.id, items, true).catch(fail),
+  });
+}
+
+/** Files on their way into a team; `progress` is null while the picker is open or the team takes them. */
+export const useBringing = create<{ kind: TeamItemKind | null; progress: Progress | null; running: Import | null }>(() => ({
+  kind: null,
+  progress: null,
+  running: null,
+}));
+
+/** Lets the person pick files for a team in Photos or Files and adds them. Videos are refused there with the reason. */
+export async function addPicked(team: Team, kind: TeamItemKind, from: 'photos' | 'files', role: SoundKind | null = null) {
+  if (useBringing.getState().running) return;
+  const running = new Import();
+  useBringing.setState({ kind, running, progress: null });
+  const onProgress = (progress: Progress) => useBringing.setState({ progress });
+  try {
+    const types = kind === 'image' ? ['image/*', 'video/*'] : kind === 'sound' ? ['audio/*', 'video/*'] : ['*/*'];
+    const paths = await (from === 'photos' ? running.pickPhotos(onProgress) : running.pickFiles(onProgress, types));
+    if (paths.length === 0) return;
+    const [first] = paths;
+    const name = first.split('/').pop()?.replace(/\.[^.]+$/, '') ?? 'It';
+    const needs = NEEDS_RIGHTS.includes(kind);
+    if (needs && !(await askRights(team, paths.length === 1 ? name : `${paths.length} files`))) return;
+    useBringing.setState({ progress: null });
+    told(team, await teams.addFiles(team.id, kind, paths, needs, role), name);
+  } catch (e) {
+    if (!(e instanceof Stopped)) fail(e);
+  } finally {
+    // The team keeps copies of its own.
+    running.discard();
+    useBringing.setState({ kind: null, progress: null, running: null });
+  }
+}
+
+/** Gives a team something the person has, by the id `teamSuggestions` would give it, asking for the rights when it needs them. */
+export async function addOwnThing(team: Team, id: string, name: string, needsRights: boolean) {
+  try {
+    if (needsRights && !(await askRights(team, name))) return;
+    const added = await teams.addOwn(team.id, [id], needsRights);
+    if (added.exists.length === 0) return told(team, added, name);
+    Alert.alert(`${team.name} already has ${name}`, 'Yours can take its place. The one there now stays in its earlier versions.', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Replace', isPreferred: true, onPress: () => void teams.addOwn(team.id, [id], needsRights, true).then((now) => told(team, now, name)).catch(fail) },
+    ]);
+  } catch (e) {
+    fail(e);
+  }
+}
+
+/** Shares a picture of the open project as a file, which needs no question about rights. */
+export async function addPicture(team: Team, path: string, name: string) {
+  try {
+    told(team, await teams.addFiles(team.id, 'image', [path], false), name);
+  } catch (e) {
+    fail(e);
+  }
+}
+
+export const renameItem = (team: Team, { item }: TeamEntry) =>
+  promptText('Rename for everyone', undefined, item.name, 'Rename', (typed) => {
+    const name = typed.replace(/\s+/g, ' ');
+    if (name && name !== item.name) teams.renameItem(team.id, item.id, name).catch(fail);
+  });
+
+/** Moves an item to the team's trash, where it rests 30 days, with Undo. */
+export async function trashItem(team: Team, { item }: TeamEntry) {
+  try {
+    await teams.trashItems(team.id, [item.id], true);
+    say(`Moved ${item.name} to the trash of ${closed(team.name)}`, {
+      label: 'Undo',
+      run: () => void teams.trashItems(team.id, [item.id], false).catch(fail),
+    });
+  } catch (e) {
+    fail(e);
+  }
+}

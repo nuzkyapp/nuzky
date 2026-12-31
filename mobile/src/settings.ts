@@ -39,6 +39,8 @@ export type Settings = {
   welcome: WelcomeStep | 'over';
   /** The team whose projects the home screen shows; null shows the personal ones, as does a team one is not in. */
   shownTeam: string | null;
+  /** The teams the user was told they are in. */
+  knownTeams: string[];
   /** The gestures of the timeline were tried in it. */
   gesturesTried: boolean;
   /** The user edits alone, also with an AI connected, until they pick one again. */
@@ -113,6 +115,7 @@ const DEFAULTS: Settings = {
   setUp: false,
   welcome: 'cut',
   shownTeam: null,
+  knownTeams: [],
   gesturesTried: false,
   justMe: false,
   speechModel: 'small',

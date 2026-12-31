@@ -31,6 +31,9 @@ import type { Clip, Project, Track } from '../../types';
 import { deleteOwnStyle, loadOwnStyles, renameOwnStyle, saveOwnStyle, sharedLook, useOwnStyles } from '../captions';
 import { ChipRow, ColorRow, LockNote, PanelBody, PanelTabs, SideRow, usePanelEdge } from '../parts';
 import { useEditorWidth, useLock } from '../state';
+import { addOwnThing } from '../../team/items';
+import { useTeamStyles } from '../../team/looks';
+import { TeamMark } from '../../team/parts';
 import { canvasUnit, changing, distinct, editNext, scaleStyle, useDrawnTexts, useSamples, type CaptionPreset } from '../styles';
 import { AnimationRows, ClipPlace, PlaceRows, usePlaces, type Place } from './TextPlace';
 import { StyleControls } from './TextStyle';
@@ -71,7 +74,7 @@ export const lookOf = (preset: CaptionPreset): CaptionLook => ({
 
 const NONE: CaptionPreset[] = [];
 
-type Tile = { preset: CaptionPreset; label: string; own: boolean };
+type Tile = { preset: CaptionPreset; label: string; own: boolean; /** The team that shares it. */ team?: string };
 
 /** The styles a captions track can take: the built-in ones, then the user's own. */
 function tilesFor(own: CaptionPreset[], translation: boolean): Tile[] {
@@ -307,7 +310,17 @@ export function StyleTiles({
   useEffect(() => {
     loadOwnStyles().then((why) => why && fail(why));
   }, []);
-  const tiles = useMemo(() => tilesFor(mine, translation), [mine, translation]);
+  const { team, styles: shared } = useTeamStyles();
+  const [ownShown, setOwnShown] = useState(false);
+  /** In a video of a team its styles come first and one's own wait behind a tile, unless the captions have one. */
+  const folded = !!team && mine.length > 0 && !ownShown;
+  const tiles = useMemo(() => {
+    const all = tilesFor(mine, translation);
+    if (!team) return all;
+    const theirs = shared.map(({ look }): Tile => ({ preset: forTrack(look, translation, true), label: look.name, own: false, team: team.name }));
+    return [...theirs, ...(folded ? [] : all.filter((t) => t.own)), ...all.filter((t) => !t.own)];
+  }, [mine, translation, team, shared, folded]);
+  const ownAt = folded ? shared.length : -1;
   const worn = clips[0]?.content.type === 'text' ? clips[0].content.style : null;
   const samples = useSamples(
     tiles.map(({ preset: { style } }) => [SAMPLE, worn ? { ...presetOver(style, worn, 1), maxWidth: style.maxWidth } : style]),
@@ -341,25 +354,41 @@ export function StyleTiles({
     showActionSheet(
       {
         title: preset.name,
-        options: ['Rename', 'Delete', 'Cancel'],
+        options: ['Rename', 'Delete', ...(team ? [`Add to ${team.name}`] : []), 'Cancel'],
         destructiveButtonIndex: 1,
-        cancelButtonIndex: 2,
+        cancelButtonIndex: team ? 3 : 2,
         userInterfaceStyle: 'dark',
       },
       (index) => {
+        if (index === 2 && team) void addOwnThing(team, `caption-style:${preset.name}`, preset.name, false);
         if (index === 0) askName('Rename style', preset.name, (to) => (to === preset.name ? null : renameOwnStyle(preset.name, to)));
         if (index === 1) remove(preset.name);
       },
     );
+  const ownTile = (
+    <Pressable
+      key="own"
+      accessibilityRole="button"
+      accessibilityLabel={`Show your ${mine.length} styles`}
+      onPress={() => setOwnShown(true)}
+      style={[styles.tile, { width: tile }]}>
+      <View style={[styles.swatch, styles.save]}>
+        <Text style={styles.ownCount}>{mine.length}</Text>
+      </View>
+      <Text numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.8} maxFontSizeMultiplier={FIXED_TEXT} style={styles.tileLabel}>
+        Your styles
+      </Text>
+    </Pressable>
+  );
   return (
     <SideRow>
       {(reveal) => (
         <>
-          {tiles.map(({ preset, label, own }, i) => {
+          {tiles.map(({ preset, label, own, team: from }, i) => {
             const on = chosen(preset);
-            return (
+            const tileOf = (
               <Pressable
-                key={`${own} ${preset.name}`}
+                key={`${from ?? own} ${preset.name}`}
                 accessibilityRole="radio"
                 accessibilityLabel={label}
                 accessibilityState={{ selected: on }}
@@ -383,6 +412,11 @@ export function StyleTiles({
                   )}
                   {samples[i] && <Image source={{ uri: samples[i] }} cachePolicy="none" contentFit="contain" style={styles.sample} />}
                   <View pointerEvents="none" style={[styles.tileEdge, on && styles.tileEdgeOn]} />
+                  {from && (
+                    <View style={styles.from}>
+                      <TeamMark name={from} size={15} />
+                    </View>
+                  )}
                 </View>
                 <Text
                   numberOfLines={1}
@@ -394,6 +428,7 @@ export function StyleTiles({
                 </Text>
               </Pressable>
             );
+            return i === ownAt ? [ownTile, tileOf] : tileOf;
           })}
           <Pressable
             accessibilityRole="button"
@@ -478,6 +513,8 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
+  from: { position: 'absolute', top: 5, left: 5 },
+  ownCount: { color: color.muted, fontFamily: font.semibold, fontSize: 17, fontVariant: ['tabular-nums'] },
   save: { backgroundColor: 'transparent', borderWidth: 1, borderStyle: 'dashed', borderColor: '#ffffff2a' },
   tileEdge: { ...StyleSheet.absoluteFill, borderRadius: 12, borderWidth: 1, borderColor: '#ffffff1a' },
   tileEdgeOn: { borderWidth: 2, borderColor: color.accent },

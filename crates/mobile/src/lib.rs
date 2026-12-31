@@ -32,6 +32,7 @@ mod reels;
 mod sound;
 mod style;
 mod teams;
+mod templates;
 mod text;
 mod timeline;
 mod trash;
@@ -60,6 +61,7 @@ const AREAS: &[Area] = &[
     assistant::AREA,
     account::AREA,
     teams::AREA,
+    templates::AREA,
     nearby::AREA,
     style::AREA,
     reels::AREA,

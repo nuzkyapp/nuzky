@@ -3,6 +3,7 @@ import {
   Captions,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   FileText,
   Gauge,
@@ -46,7 +47,7 @@ const ICONS: Record<string, LucideIcon> = {
 };
 
 /** The creator's style: what the AI follows, what learning suggests, and the creator's own rules. */
-export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => void }) {
+export function YourStyle({ bottom, onTalk, onBack }: { bottom: number; onTalk?: () => void; onBack?: () => void }) {
   const router = useRouter();
   const view = useStyle((s) => s.view);
   const error = useStyle((s) => s.error);
@@ -72,6 +73,7 @@ export function YourStyle({ bottom, onTalk }: { bottom: number; onTalk?: () => v
     <SafeAreaView edges={['top']} style={styles.screen}>
       <ScrollView ref={list} contentContainerStyle={[styles.content, { paddingBottom: bottom }]}>
         <View style={styles.header}>
+          {onBack && <GlassButton Icon={ChevronLeft} label="Back" onPress={onBack} style={styles.back} />}
           <View style={styles.titleRow}>
             <ScreenTitle>Your style</ScreenTitle>
             {view && (
@@ -466,6 +468,7 @@ const styles = StyleSheet.create({
   off: { opacity: 0.4 },
   content: { gap: 16, paddingTop: 4, paddingHorizontal: 20 },
   header: { gap: 4 },
+  back: { alignSelf: 'flex-start', marginBottom: 8 },
   titleRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   intro: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
   failed: { gap: 16, paddingTop: 16 },

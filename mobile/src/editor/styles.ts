@@ -6,6 +6,7 @@ import { ALL_WEIGHTS, textScale, type StylePatch } from '../../../src/lib/textSt
 import type { CaptionPreset, TextPreset, TextStyle } from '../../../src/lib/types';
 import { call, edit, localPath, message, sessionEpoch, undo, useEngine } from '../engine';
 import { sayDone } from '../Messages';
+import { useTeams } from '../teams';
 import type { Clip, EditCmd, Project, Snapshot } from '../types';
 import { endEdits, showEdits } from './previewEdits';
 
@@ -33,6 +34,12 @@ export function usePresets() {
   }, [presets]);
   return presets;
 }
+
+// A font of a team that arrived is drawn from then on.
+useTeams.subscribe(({ items }, before) => {
+  const fonts = (of: typeof items) => Object.values(of).flat().flatMap(({ item, file }) => (item.kind === 'font' ? [`${item.id} ${item.revision} ${file}`] : [])).join();
+  if (items !== before.items && fonts(items) !== fonts(before.items)) usePresetStore.setState({ fonts: null, weights: {} });
+});
 
 /** The families the engine draws text in: the bundled ones first. */
 export function useFonts() {

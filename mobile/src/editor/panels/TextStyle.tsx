@@ -21,6 +21,8 @@ import {
 } from '../../../../src/lib/textStyle';
 import type { TextShadow } from '../../../../src/lib/types';
 import { color, font } from '../../theme';
+import { useFontOwners } from '../../team/looks';
+import { TeamMark } from '../../team/parts';
 import { Chip, ChipRow, ColorRow, SideRow, SliderChoice, SliderRow } from '../parts';
 import { addFont, useFontWeights, useFonts, useSamples, type DrawnText, type Restyle, type TextStyle } from '../styles';
 
@@ -298,13 +300,33 @@ const shortName = (family: string) => family.split(' ')[0];
 function Fonts({ style, mixed, onPick }: { style: TextStyle; mixed?: boolean; onPick: (family: string) => void }) {
   const all = useFonts();
   const opened = useRef(style.fontFamily ?? DEFAULT_FONT).current;
-  const fonts = useMemo(() => all && [...all.filter((f) => f === opened), ...all.filter((f) => f !== opened)], [all, opened]);
+  const { team, shared, own, others } = useFontOwners();
+  const [ownShown, setOwnShown] = useState(false);
+  const mine = useMemo(() => (team && all ? own.filter((f) => f !== opened && all.includes(f)) : []), [team, all, own, opened]);
+  const folded = mine.length > 0 && !ownShown;
+  const fonts = useMemo(() => {
+    const rank = (f: string) => (f === opened ? 0 : shared.includes(f) ? 1 : mine.includes(f) ? 2 : 3);
+    return all && all.filter((f) => !folded || !mine.includes(f)).sort((a, b) => rank(a) - rank(b));
+  }, [all, opened, shared, mine, folded]);
+  /** Where one's own stand while they are folded: after the text's own font and the team's. */
+  const ownAt = folded && fonts ? fonts.findIndex((f) => f !== opened && !shared.includes(f)) : -1;
   const samples = useSamples(
     fonts && fonts.map((family) => ['Aa', { fontFamily: family, fontSize: 60, color: '#f2f2f5', bold: true } as TextStyle]),
     60,
   );
   const current = style.fontFamily ?? DEFAULT_FONT;
   const missing = all && !all.includes(current) ? current : null;
+  const ownTile = (
+    <Pressable key="own" accessibilityRole="button" accessibilityLabel={`Show your ${mine.length} fonts`} onPress={() => setOwnShown(true)} style={styles.font}>
+      <View style={[styles.fontSample, styles.center]}>
+        <Text style={styles.ownCount}>{mine.length}</Text>
+      </View>
+      <Text numberOfLines={1} style={styles.fontName}>
+        Your fonts
+      </Text>
+    </Pressable>
+  );
+  const other = team && !mixed && others.includes(current);
   const add = async () => {
     const why = await addFont();
     if (why) Alert.alert("Couldn't add the font", why);
@@ -316,12 +338,17 @@ function Fonts({ style, mixed, onPick }: { style: TextStyle; mixed?: boolean; on
           {missing} isn't on this phone, so it shows in Inter. Add the font file to draw it as on your computer.
         </Text>
       )}
+      {other && (
+        <Text style={styles.other}>
+          This phone keeps its own version of {current}, so texts may look a little different than at others in {team.name}.
+        </Text>
+      )}
       <SideRow>
         {(reveal) => (
           <>
             {fonts?.map((family, i) => {
               const on = !mixed && family === current;
-              return (
+              const tile = (
                 <Pressable
                   key={family}
                   accessibilityRole="radio"
@@ -338,8 +365,14 @@ function Fonts({ style, mixed, onPick }: { style: TextStyle; mixed?: boolean; on
                   <Text numberOfLines={1} style={styles.fontName}>
                     {shortName(family)}
                   </Text>
+                  {team && shared.includes(family) && (
+                    <View style={styles.from}>
+                      <TeamMark name={team.name} size={13} />
+                    </View>
+                  )}
                 </Pressable>
               );
+              return i === ownAt ? [ownTile, tile] : tile;
             })}
             <Pressable
               accessibilityRole="button"
@@ -363,6 +396,9 @@ function Fonts({ style, mixed, onPick }: { style: TextStyle; mixed?: boolean; on
 const styles = StyleSheet.create({
   fonts: { gap: 8 },
   missing: { color: color.warn, fontFamily: font.regular, fontSize: 12, lineHeight: 16 },
+  other: { color: color.muted, fontFamily: font.regular, fontSize: 12, lineHeight: 16 },
+  from: { position: 'absolute', top: 4, left: 4 },
+  ownCount: { color: color.muted, fontFamily: font.semibold, fontSize: 15, fontVariant: ['tabular-nums'] },
   font: {
     height: 56,
     minWidth: 64,

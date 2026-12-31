@@ -7,6 +7,7 @@ import type { EditCmd, TileFrame } from '../../../src/lib/types';
 import { result, sessionEpoch, useEngine } from '../engine';
 import { sayWhy } from '../Messages';
 import { useReducedMotion } from '../phone';
+import { TeamMark } from '../team/parts';
 import { FIXED_TEXT, color, font } from '../theme';
 import type { Project } from '../types';
 import { useLuts } from './looks';
@@ -29,6 +30,10 @@ export type Tile = {
   checked?: boolean;
   /** It adds something to the list. */
   adds?: boolean;
+  /** How many the tile shows once it is pressed, in place of a picture. */
+  count?: number;
+  /** The team that shares it. */
+  team?: string;
   busy?: boolean;
   /** Why it cannot be pressed now, or null. */
   why?: string | null;
@@ -192,7 +197,17 @@ function Row({ label, project, tiles, frames, moving = frames }: Props) {
                   ) : (
                     Icon && <Icon size={20} color={on ? color.accent : tile.adds ? color.muted : color.fg} />
                   )}
+                  {tile.count !== undefined && (
+                    <Text maxFontSizeMultiplier={FIXED_TEXT} style={styles.count}>
+                      {tile.count}
+                    </Text>
+                  )}
                   {on && <View pointerEvents="none" style={styles.ring} />}
+                  {tile.team && (
+                    <View style={styles.team}>
+                      <TeamMark name={tile.team} size={14} />
+                    </View>
+                  )}
                   {tile.checked && (
                     <View style={styles.check}>
                       <Check size={11} color="#fff" strokeWidth={3} />
@@ -258,6 +273,8 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
   },
   strip: { position: 'absolute' },
+  count: { color: color.muted, fontFamily: font.semibold, fontSize: 17, fontVariant: ['tabular-nums'] },
+  team: { position: 'absolute', top: 4, left: 4 },
   label: { alignSelf: 'stretch', marginHorizontal: -2, textAlign: 'center', color: color.muted, fontFamily: font.medium, fontSize: 11 },
   labelOn: { color: color.fg },
   off: { opacity: 0.4 },

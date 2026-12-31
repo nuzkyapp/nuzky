@@ -1,5 +1,5 @@
 import { router } from 'expo-router';
-import { Captions, Check, ImagePlus, Music2, Scissors, WandSparkles, ZoomIn, type LucideIcon } from 'lucide-react-native';
+import { Captions, Check, Clapperboard, ImagePlus, Music2, Scissors, WandSparkles, ZoomIn, type LucideIcon } from 'lucide-react-native';
 import { useMemo } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
@@ -13,6 +13,7 @@ import {
   transcribed,
   zoomedClips,
 } from '../../../../src/lib/projectStatus';
+import { emptyShots } from '../../../../src/lib/shots';
 import { sayWhy } from '../../Messages';
 import { setDrawNextMove, useDrawsNext } from '../../intro';
 import { FIXED_TEXT, color, font, time } from '../../theme';
@@ -20,7 +21,7 @@ import { useTranscript } from '../../transcript';
 import type { Project } from '../../types';
 import { Toggle } from '../../ui';
 import { PanelFrame, PanelHead } from '../parts';
-import { openPanel, openTranscript, projectDuration, select, useEditorWidth } from '../state';
+import { openPanel, openTranscript, projectDuration, select, useEditorWidth, useLock } from '../state';
 
 type Action = { label: string; name: string; main?: boolean; why?: string | null; run: () => void };
 
@@ -41,6 +42,8 @@ export function StatusTool({ project }: { project: Project }) {
     [project],
   );
   const speech = speechStatus(project, view, error);
+  const waiting = emptyShots(project);
+  const lock = useLock();
   const covers = coversOf(project);
   const drawNextMove = useDrawsNext();
   const durationUs = projectDuration(project);
@@ -49,6 +52,15 @@ export function StatusTool({ project }: { project: Project }) {
   return (
     <PanelFrame gap={6}>
       <PanelHead title="Project" detail={`${time(durationUs)} · ${project.canvas.fps} fps`} />
+      {waiting.length > 0 && (
+        <Step
+          Icon={Clapperboard}
+          title="Shots"
+          done={false}
+          detail={counted(waiting.length, 'empty shot')}
+          actions={[{ label: 'Fill', name: 'Fill the empty shots', main: true, why: lock, run: () => router.push('/fill-shots') }]}
+        />
+      )}
       <Step
         Icon={Scissors}
         title="Speech"

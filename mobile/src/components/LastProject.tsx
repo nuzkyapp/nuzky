@@ -1,7 +1,7 @@
 import { File } from 'expo-file-system';
 import { useFocusEffect } from 'expo-router';
 import { Ellipsis, FileX } from 'lucide-react-native';
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { Animated, Image, PixelRatio, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -159,6 +159,7 @@ export function LastProject({
   edited,
   working,
   scrollY,
+  switcher,
   onNameTop,
   onOpen,
   onMore,
@@ -167,6 +168,8 @@ export function LastProject({
   edited: string;
   working: boolean;
   scrollY: Animated.Value;
+  /** What stands at the top left, over the picture. */
+  switcher?: ReactNode;
   onNameTop: (y: number) => void;
   onOpen: () => void;
   onMore: () => void;
@@ -244,6 +247,7 @@ export function LastProject({
         )}
       </Pressable>
       {working && <StopWork />}
+      {switcher && <View style={[styles.switcher, { top: insets.top + 4 }]}>{switcher}</View>}
       <GlassButton Icon={Ellipsis} label="More" onPress={onMore} style={[styles.more, { top: insets.top + 4 }]} />
     </View>
   );
@@ -280,4 +284,5 @@ const styles = StyleSheet.create({
   pressed: { opacity: 0.7 },
   stopRoom: { width: 44 },
   more: { position: 'absolute', right: EDGE },
+  switcher: { position: 'absolute', left: EDGE, right: EDGE + 56, flexDirection: 'row' },
 });
