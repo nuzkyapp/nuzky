@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Check, ChevronDown, Info, Mic } from "lucide-react";
+import { plainError } from "../../lib/api";
 import { loadElevenLabs, useElevenLabs } from "../../lib/elevenlabs";
 import { loadOwnSetup, openOwnVoice, useOwnVoice } from "../../lib/ownVoice";
-import { refreshOnlineVoices, toggleSample } from "../../lib/readAloud";
+import { refreshOnlineVoices, toggleSample, useReadAloud } from "../../lib/readAloud";
 import { stopPreview, useSounds } from "../../lib/sounds";
 import type { VoiceInfo } from "../../lib/types";
 import { formatBytes } from "../settings/parts";
 import { ElevenLabsKey } from "../ElevenLabsKey";
 import { Button, Segmented } from "../ui";
 import { TermsLink, VoiceSample } from "../VoiceTerms";
+import { openWebPage } from "../WebPage";
 
 /** Asks for the voices of a language to be shown; asked again, `times` says so. */
 export interface Listed {
@@ -109,6 +111,7 @@ export function VoicePicker({ voices, value, listed, onChange, onShown }: { voic
   const [allOnline, setAllOnline] = useState(false);
   const [connects, setConnects] = useState(false);
   const account = useElevenLabs((s) => s.account);
+  const onlineFailed = useReadAloud((s) => s.onlineFailed);
   useEffect(() => {
     void loadElevenLabs();
     void refreshOnlineVoices();
@@ -175,6 +178,18 @@ export function VoicePicker({ voices, value, listed, onChange, onShown }: { voic
                 <button type="button" className="ml-1.5 font-medium text-accent hover:underline" onClick={() => setAllOnline(true)}>
                   Show all {online.length}
                 </button>
+              )}
+            </Kind>
+          )}
+          {account && online.length === 0 && onlineFailed && (
+            <Kind title="ElevenLabs">
+              <span role="alert" className="select-text text-fg">
+                {plainError(onlineFailed)}
+              </span>
+              {onlineFailed.startsWith("KEY_NOT_ALLOWED") && (
+                <Button className="mt-2 h-7 px-2.5 text-[12px]" onClick={() => openWebPage("elevenLabsKeys")}>
+                  Open keys
+                </Button>
               )}
             </Kind>
           )}

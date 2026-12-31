@@ -13,10 +13,12 @@ export const useDub = create<{
   plan: DubPlan | null;
   to: string;
   sameVoice: boolean;
+  /** The files of `plan.unknown` in which the user says that somebody speaks. */
+  also: string[];
   /** Why it cannot be dubbed, or why the last dub failed. */
   error: string | null;
   starting: boolean;
-}>(() => ({ open: false, plan: null, to: localStorage.getItem(LANGUAGE_KEY) ?? "en", sameVoice: true, error: null, starting: false }));
+}>(() => ({ open: false, plan: null, to: localStorage.getItem(LANGUAGE_KEY) ?? "en", sameVoice: true, also: [], error: null, starting: false }));
 
 /** Asks what dubbing takes and shows it, before anything is sent. */
 export async function openDub() {
@@ -27,7 +29,7 @@ export async function openDub() {
     if (epoch !== currentEpoch()) return closeDub();
     const { to } = useDub.getState();
     const other = plan.languages.find(([code]) => code !== plan.from)?.[0] ?? to;
-    useDub.setState({ plan, to: to === plan.from || !plan.languages.some(([code]) => code === to) ? other : to });
+    useDub.setState({ plan, also: plan.speaks ? [] : plan.unknown.map(([id]) => id), to: to === plan.from || !plan.languages.some(([code]) => code === to) ? other : to });
   } catch (e) {
     useDub.setState({ error: plainError(errorText(e)) });
   }
@@ -40,12 +42,14 @@ export function dubInto(to: string) {
   useDub.setState({ to, error: null });
 }
 
+export const speaksIn = (id: string, speaks: boolean) => useDub.setState((s) => ({ also: speaks ? [...s.also, id] : s.also.filter((other) => other !== id) }));
+
 export async function startDub() {
-  const { to, sameVoice, starting } = useDub.getState();
+  const { to, sameVoice, also, starting } = useDub.getState();
   if (starting) return;
   useDub.setState({ starting: true, error: null });
   try {
-    await api.startDub({ to, sameVoice }, currentEpoch());
+    await api.startDub({ to, sameVoice, also }, currentEpoch());
     closeDub();
   } catch (e) {
     useDub.setState({ error: plainError(errorText(e)) });

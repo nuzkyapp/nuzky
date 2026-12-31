@@ -326,8 +326,9 @@ pub fn make(
     {
         return Ok(Made { path, words });
     }
+    let mut parts = nuzky_elevenlabs::Parts::new(&folder);
     let spoken = if let Engine::ElevenLabs { voice: id } = &voice.engine {
-        speak_online(text, id, voice.language, cancel, progress)
+        speak_online(text, (id, voice.language), &mut parts, cancel, progress)
     } else if voice.apart() {
         speak_naturally(text, voice, &folder, cancel, progress)
     } else {
@@ -340,6 +341,7 @@ pub fn make(
     sound.extend(spoken.samples.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes()));
     write_whole(&path, &sound)?;
     write_whole(&times, &serde_json::to_vec(&spoken.words)?)?;
+    parts.clear();
     if voice.is_own() && own_voices::find(&voice.id).is_none() {
         own_voices::remove(&voice.id, cache)?;
         bail!("UNKNOWN_VOICE: {} was deleted meanwhile", voice.name);
@@ -351,13 +353,13 @@ pub fn make(
 /// is not paid for again when it is added.
 fn speak_online(
     text: &str,
-    voice: &str,
-    language: &str,
+    (voice, language): (&str, &str),
+    parts: &mut nuzky_elevenlabs::Parts,
     cancel: &AtomicBool,
     progress: &mut dyn FnMut(Reading),
 ) -> Result<speak::Spoken> {
     let part = &mut |part| progress(Reading::At(part));
-    let said = elevenlabs::labs().speak(voice, text, language, cancel, part)?;
+    let said = elevenlabs::labs().speak(voice, text, language, parts, cancel, part)?;
     let words = said.words.into_iter();
     Ok(speak::Spoken {
         samples: said.samples.into_iter().map(|sample| f32::from(sample) / 32768.0).collect(),

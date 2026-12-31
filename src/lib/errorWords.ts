@@ -9,6 +9,10 @@ export const asItIs = (...codes: string[]): ErrorWords => Object.fromEntries(cod
 /** An app's own words for a code come after these. */
 export const SHARED_WORDS: ErrorWords = {
   ...asItIs("AGENT_BUSY", "SPLIT_UNAVAILABLE", "HDR_UNAVAILABLE", "FORMAT_UNAVAILABLE", "MODEL_IN_USE", "NETWORK_MEDIA", "NEWER_FORMAT", "NEWER_PROJECT", "RATE_LIMITED", "SOURCE_REFUSED", "STORAGE_BUSY", "UNREADABLE"),
+  ...asItIs(
+    "ELEVENLABS_KEY", "ELEVENLABS_NOT_CONNECTED", "ELEVENLABS_REFUSED", "KEY_NOT_ALLOWED", "OUT_OF_CREDITS", "PLAN_NEEDED",
+    "NOTHING_TO_DUB", "SAME_LANGUAGE", "DUB_FAILED", "DUB_GONE", "DUB_OUTDATED",
+  ),
   RECOVERY_PENDING: "Choose what happens to the unfinished AI edit first.",
   RUN_ACTIVE: "AI is editing. Stop it to edit yourself.",
   EDITED_ELSEWHERE: (detail) => `${detail.replace(/ edits this project now$/, "")} edits this project now. Choose Edit here to go on with it on this device.`,

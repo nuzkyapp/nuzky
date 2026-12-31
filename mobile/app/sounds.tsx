@@ -901,7 +901,7 @@ function Playback({ row, progress }: { row: Row; progress: number }) {
 }
 
 const styles = StyleSheet.create({
-  ways: { flexDirection: 'row', gap: 8, paddingVertical: 6 },
+  ways: { flexDirection: 'row', gap: 8, paddingVertical: 6, paddingHorizontal: 8 },
   way: { flex: 1 },
   sheet: { flex: 1, backgroundColor: liquidGlass ? '#1c1c1fe6' : color.panel },
   controls: { paddingHorizontal: 16, paddingBottom: 12, gap: 12 },

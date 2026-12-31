@@ -2202,27 +2202,34 @@ impl Backend {
     /// Dubs the open timeline into another language and adds the timeline that plays the dub, as one edit of the run.
     fn dub_video(&self, args: DubVideo, state: &SessionState) -> Result<Value> {
         owns_run(state, &args.run_id)?;
-        let request = dub::Request { to: args.language, same_voice: args.same_voice };
+        let request = dub::Request { to: args.language, same_voice: args.same_voice, also: Vec::new() };
         dub::language_name(&request.to)?;
         let (cache, transcripts) = (self.host.cache_dir.clone(), self.host.transcripts.clone());
         let media = self.media_project(&state.project);
         let plan = dub::plan(&media, &transcripts)?;
+        let unknown: Vec<&str> = plan.unknown.iter().map(|(_, name)| name.as_str()).collect();
+        ensure!(
+            unknown.is_empty(),
+            "TRANSCRIPT_MISSING: Nobody knows whether somebody speaks in {}. Call transcribe first.",
+            unknown.join(", ")
+        );
         crate::sounds::ask_before(crate::sounds::MakerName::ElevenLabs, plan.price, args.price_agreed == Some(true))?;
         let host = Arc::downgrade(&self.host);
         let (project_dir, run_id) = (self.project_dir.clone(), args.run_id);
         let on = state.project.open_timeline().0.to_owned();
         self.start_job(state, "dub", move |cancel, progress| {
-            let dubbed = dub::make(&media, plan.from.as_deref(), &request, &cache, &cancel, &mut |part, _| {
+            let speech = dub::Speech::of(&media, &transcripts, &request)?;
+            let dubbed = dub::make(&speech, plan.from.as_deref(), &request, &cache, &cancel, &mut |part, _| {
                 progress.set("dubbing", (part > 0.0).then_some(part));
             })?;
             let host = host.upgrade().context("APP_CLOSED: project is closed")?;
             let asset = dub::keep(&dubbed, &request, &transcripts)?;
             let mut name = String::new();
             let applied = read_aloud::with_newest(&host.session, &on, |state| {
-                let media = with_full_paths(&state.project, &project_dir);
+                let now = with_full_paths(&state.project, &project_dir);
                 let stores = (&transcripts, cache.as_path());
                 let edits;
-                (edits, name) = dub::edits((&state.project, &media), &asset, &request, stores, &cancel)?;
+                (edits, name) = dub::edits(&speech, (&state.project, &now), &asset, &request, stores, &cancel)?;
                 host.session.apply_edits(&run_id, &new_id(), edits, state.unchanged())
             })
             .inspect_err(|_| drop(std::fs::remove_file(&asset.path)))?;

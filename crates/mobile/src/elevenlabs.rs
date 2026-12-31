@@ -26,9 +26,13 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
         }
         "disconnectElevenLabs" => elevenlabs::disconnect().map(|()| Value::Null),
         "elevenLabsVoices" => account::job(|| {
-            // Offline, the voices listed before stay.
-            elevenlabs::refresh_voices().inspect_err(|error| log::warn!("Listing the voices: {error:#}")).ok();
-            Ok(json!(read_aloud::online_voices()))
+            let listed = elevenlabs::refresh_voices();
+            let voices = read_aloud::online_voices();
+            // Offline, the voices listed before stay; without any, the reason is all there is to show.
+            if voices.is_empty() {
+                listed?;
+            }
+            Ok(json!(voices))
         }),
         _ => return None,
     })
@@ -51,7 +55,7 @@ fn dub_plan(_: &Args, open: &Open, _: &Path) -> Result<Value> {
 
 /// Dubs the open timeline as a job that ends with the name and the id of the timeline it added.
 fn start_dub(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
-    let request = dub::Request { to: args.text("to")?, same_voice: args.flag("sameVoice") };
+    let request = dub::Request { to: args.text("to")?, same_voice: args.flag("sameVoice"), also: args.read("also")? };
     let (open, cache) = (Opened::of(open.host.clone()), cache.to_path_buf());
     jobs::spawn("dub", move |cancel, report| {
         let report = &mut |p, phase: Option<&str>| report(p, phase.unwrap_or_default());

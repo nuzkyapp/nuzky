@@ -3,6 +3,7 @@
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
+use std::time::Duration;
 
 use nuzky_mcp::dub::{self, Request};
 use nuzky_session::Stamp;
@@ -19,7 +20,7 @@ pub struct Added {
 }
 
 /// Dubs the timeline the job was started on and adds the copy that plays the dub. The timeline as it is by then is
-/// copied, so what was changed meanwhile is on the copy too.
+/// copied, so what was changed meanwhile is on the copy too, unless the speech was: then the dub no longer fits.
 pub fn add(
     open: &impl Open,
     request: &Request,
@@ -31,16 +32,19 @@ pub fn add(
     let transcripts = open.read(SWITCHED, &mut |host| Ok(host.transcripts.clone()))?;
     let from = dub::plan(&view.project, &transcripts)?.from;
     crate::split::split_missing(&view.project, cache, cancel, &mut *report)?;
-    let dubbed =
-        dub::make(&view.project, from.as_deref(), request, cache, cancel, &mut |p, phase| report(p, Some(phase)))?;
+    let speech = dub::Speech::of(&view.project, &transcripts, request)?;
+    let dubbed = dub::make(&speech, from.as_deref(), request, cache, cancel, &mut |p, phase| report(p, Some(phase)))?;
     let asset = dub::keep(&dubbed, request, &transcripts)?;
     let mut tries = 0;
     let added = loop {
         tries += 1;
         let done = (|| {
+            check_cancelled(cancel)?;
             let view = open.state(SWITCHED)?;
+            anyhow::ensure!(view.open_run.is_none(), "RUN_ACTIVE");
             let stores = (&transcripts, cache);
-            let (commands, name) = dub::edits((&view.project, &view.project), &asset, request, stores, cancel)?;
+            let (commands, name) =
+                dub::edits(&speech, (&view.project, &view.project), &asset, request, stores, cancel)?;
             check_cancelled(cancel)?;
             let expect = view.unchanged();
             let mut commands = Some(commands);
@@ -52,6 +56,12 @@ pub fn add(
             })
         })();
         match done {
+            // What was paid for waits until the AI is done with the video.
+            Err(error) if format!("{error:#}").contains("RUN_ACTIVE") => {
+                tries = 0;
+                report(0.0, Some("Waiting for the AI to finish its edit"));
+                std::thread::sleep(Duration::from_millis(500));
+            }
             Err(error) if tries < 5 && format!("{error:#}").contains("STALE_REVISION") => {}
             done => break done,
         }

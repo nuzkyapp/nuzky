@@ -94,7 +94,7 @@ fn a_long_text_is_read_in_parts_with_every_word_in_its_time() {
         "alignment": {"characters": ["A", "h", "o", "j", " ", "!"],
             "character_start_times_seconds": [0.0, 0.1, 0.2, 0.3, 0.4, 0.5],
             "character_end_times_seconds": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]}});
-    let (labs, _) = server(move |line, _| {
+    let (labs, seen) = server(move |line, _| {
         let models = json!([{"model_id": "eleven_v3", "can_do_text_to_speech": true, "maximum_text_length_per_request": 500,
             "languages": [{"language_id": "cs"}]}]);
         let account = json!({"tier": "free", "character_count": 0, "character_limit": 9});
@@ -107,7 +107,15 @@ fn a_long_text_is_read_in_parts_with_every_word_in_its_time() {
     });
     labs.connect(GOOD).unwrap();
     let text = "Tohle je jedna věta. ".repeat(40);
-    let spoken = labs.speak("abc", &text, "cs", &AtomicBool::new(false), &mut |_| {}).unwrap();
+    let folder = std::env::temp_dir().join(format!("nuzky-parts-{}", uuid::Uuid::new_v4()));
+    let speak = |kept: &mut Parts| labs.speak("abc", &text, "cs", kept, &AtomicBool::new(false), &mut |_| {}).unwrap();
+    speak(&mut Parts::new(&folder));
+    let mut kept = Parts::new(&folder);
+    let spoken = speak(&mut kept);
+    let paid = seen.lock().unwrap().iter().filter(|request| request.starts_with("POST")).count();
+    assert_eq!(paid, 2, "a part that was read is paid for again");
+    kept.clear();
+    std::fs::remove_dir(&folder).unwrap();
     assert_eq!(spoken.samples.len(), 48_000);
     let starts: Vec<i64> = spoken.words.iter().map(|w| w.start_us).collect();
     assert_eq!(starts, [0, 500_000, 1_000_000, 1_500_000]);

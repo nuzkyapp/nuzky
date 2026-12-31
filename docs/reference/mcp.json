@@ -1103,7 +1103,7 @@
           "unstable": "Added after Nuzky 0.1.21. The languages and the price can change.",
           "changes": ["project", "nuzky"],
           "output": "A job. Its result names the timeline that plays the dub.",
-          "errors": ["PRICE_UNCONFIRMED", "INVALID_LANGUAGE", "SAME_LANGUAGE", "NOTHING_TO_DUB", "ELEVENLABS_NOT_CONNECTED", "ELEVENLABS_KEY", "KEY_NOT_ALLOWED", "PLAN_NEEDED", "OUT_OF_CREDITS", "DUB_FAILED"],
+          "errors": ["PRICE_UNCONFIRMED", "INVALID_LANGUAGE", "SAME_LANGUAGE", "NOTHING_TO_DUB", "TRANSCRIPT_MISSING", "ELEVENLABS_NOT_CONNECTED", "ELEVENLABS_KEY", "KEY_NOT_ALLOWED", "PLAN_NEEDED", "OUT_OF_CREDITS", "DUB_FAILED", "DUB_OUTDATED"],
           "arguments": {"run_id": "RUN_ID", "language": "en", "price_agreed": true},
           "result": {
             "job_id": "JOB_ID",
@@ -1933,6 +1933,7 @@
     "SAME_LANGUAGE": "The video already speaks this language.",
     "NOTHING_TO_DUB": "No track has speech to dub.",
     "DUB_FAILED": "ElevenLabs could not dub this recording. The message says why.",
+    "DUB_OUTDATED": "The speech was cut or changed while it was being dubbed, so the dub does not fit it. Undo that and dub again to get it without paying twice.",
     "SOUND_SILENT": "The maker sent a file with nothing to hear, which happens now and then. Ask once more.",
     "SOUND_UNAVAILABLE": "The video is private, removed, too large or cannot be played.",
     "SOUND_UNKNOWN": "This id is not from `search_sounds` or `generate_sound`.",

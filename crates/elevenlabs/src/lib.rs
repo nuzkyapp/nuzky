@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 pub use dub::{Dub, DubStep, Dubbed};
-pub use speech::{Spoken, SpokenWord, VoiceInfo};
+pub use speech::{Parts, Spoken, SpokenWord, VoiceInfo};
 
 const API: &str = "https://api.elevenlabs.io";
 const NAME: &str = "ElevenLabs";

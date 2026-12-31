@@ -1,5 +1,6 @@
 //! Text read aloud with the voices of the user's ElevenLabs account, with the time of every word.
 
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, ensure};
@@ -7,6 +8,7 @@ use base64::Engine;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sha2::{Digest, Sha256};
 
 use crate::{ElevenLabs, request};
 
@@ -14,7 +16,8 @@ use crate::{ElevenLabs, request};
 const RATE: u32 = 24_000;
 /// The models to read with, the best first; the first one the account has and that speaks the language reads.
 const MODELS: [&str; 3] = ["eleven_v4", "eleven_v3", "eleven_multilingual_v2"];
-/// The longest text sent at once, about five minutes of speech, so a stop or a failure costs no more than that.
+/// The longest text sent at once, about five minutes of speech. A stop or a failure costs no more than that, as the parts
+/// before it are kept (`Parts`).
 const LONGEST: usize = 5000;
 const READ: &str = "read text aloud";
 
@@ -31,6 +34,49 @@ pub struct VoiceInfo {
     pub own: bool,
     /// A recording of it to listen to, which costs nothing.
     pub sample: Option<String>,
+}
+
+/// The parts of a long text that are read, kept in a folder until the whole text is: a part that was paid for is not
+/// asked for again after a stop or a failure in a later one.
+pub struct Parts {
+    folder: PathBuf,
+    files: Vec<PathBuf>,
+}
+
+impl Parts {
+    pub fn new(folder: &Path) -> Self {
+        Self { folder: folder.to_owned(), files: Vec::new() }
+    }
+
+    /// Once the whole speech is kept, its parts are not needed.
+    pub fn clear(self) {
+        self.files.iter().for_each(|file| drop(std::fs::remove_file(file)));
+    }
+
+    /// The answer to `body` sent to `path`, from the folder or from `ask`.
+    fn answer<T: serde::de::DeserializeOwned>(
+        &mut self,
+        path: &str,
+        body: &serde_json::Value,
+        ask: impl FnOnce() -> Result<Vec<u8>>,
+    ) -> Result<T> {
+        let hash = Sha256::digest(format!("{path}\n{body}"));
+        let hash: String = hash.iter().take(16).map(|byte| format!("{byte:02x}")).collect();
+        let file = self.folder.join(format!("part-{hash}.json"));
+        self.files.push(file.clone());
+        if let Some(kept) = std::fs::read(&file).ok().and_then(|answer| request::read(&answer).ok()) {
+            return Ok(kept);
+        }
+        let answer = ask()?;
+        let read = request::read(&answer)?;
+        let part = self.folder.join(format!("part-{}.part", uuid::Uuid::new_v4().simple()));
+        std::fs::create_dir_all(&self.folder)
+            .and_then(|()| std::fs::write(&part, &answer))
+            .and_then(|()| std::fs::rename(&part, &file))
+            .inspect_err(|_| drop(std::fs::remove_file(&part)))
+            .context("Keeping the speech that is read so far. Free some disk space and try again")?;
+        Ok(read)
+    }
 }
 
 pub struct Spoken {
@@ -108,12 +154,13 @@ impl ElevenLabs {
         request::fetch(&self.api, url, "play this voice", cancel)
     }
 
-    /// Reads `text` in `language` (ISO 639-1) with a voice of the account.
+    /// Reads `text` in `language` (ISO 639-1) with a voice of the account. What is read of a long text goes to `kept`.
     pub fn speak(
         &self,
         voice: &str,
         text: &str,
         language: &str,
+        kept: &mut Parts,
         cancel: &AtomicBool,
         progress: &mut dyn FnMut(f32),
     ) -> Result<Spoken> {
@@ -139,7 +186,8 @@ impl ElevenLabs {
                 audio_base64: String,
                 alignment: Option<Alignment>,
             }
-            let answer: Answer = request::read(&request::post(&self.api, &key, &path, body, READ, cancel)?)?;
+            let answer: Answer =
+                kept.answer(&path, &body, || request::post(&self.api, &key, &path, body.clone(), READ, cancel))?;
             let sound = base64::engine::general_purpose::STANDARD
                 .decode(answer.audio_base64)
                 .context("SOURCE_FAILED: ElevenLabs sent speech Nuzky can't read")?;

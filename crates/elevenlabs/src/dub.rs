@@ -6,7 +6,7 @@ use std::fs::File;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
@@ -19,6 +19,11 @@ const MODEL: &str = "dubbing_v2.5";
 const LOOK_AGAIN: Duration = if cfg!(test) { Duration::from_millis(20) } else { Duration::from_secs(5) };
 /// A dub that takes longer than this is stuck.
 const MAX_WAIT: Duration = Duration::from_secs(3 * 60 * 60);
+/// Sending that gets no further for this long has lost its connection.
+const STALLED: Duration = Duration::from_secs(60);
+/// The longest wait for the project once the whole recording is there, and the longest after a stop.
+const MAX_ANSWER: Duration = Duration::from_secs(10 * 60);
+const LAST_ANSWER: Duration = Duration::from_secs(20);
 /// How often in a row asking may fail before the wait ends, as a connection drops now and then.
 const MAX_FAILED: u32 = 24;
 
@@ -53,7 +58,7 @@ pub struct Dubbed {
 
 #[derive(Deserialize)]
 struct Failure {
-    #[serde(default)]
+    #[serde(default, alias = "error")]
     message: String,
 }
 
@@ -109,26 +114,43 @@ impl ElevenLabs {
         );
         let tail = format!("\r\n--{boundary}--\r\n");
         let total = head.len() as u64 + length + tail.len() as u64;
-        let stop = Arc::new(AtomicBool::new(false));
-        let (told, sent) = std::sync::mpsc::channel();
+        let (stop, sent) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
         let body = Cursor::new(head).chain(file.take(length)).chain(Cursor::new(tail));
-        let mut body = Sending { body, sent: 0, total, told, stop: stop.clone() };
+        let mut body = Sending { body, sent: sent.clone(), total, stop: stop.clone() };
         let (key, api) = (self.key()?, self.api.clone());
         let done = std::thread::Builder::new().name("elevenlabs-send".into()).spawn(move || {
-            let request = request::agent(&api, Duration::from_secs(10 * 60))
+            let request = request::agent(&api, MAX_ANSWER)
                 .post(format!("{api}/v1/dubbing/project"))
                 .header("xi-api-key", &key)
                 .header("content-type", format!("multipart/form-data; boundary={boundary}"))
                 .header("content-length", total.to_string());
             request::answer(request.send(ureq::SendBody::from_reader(&mut body)), DUB)
         })?;
+        let (mut gone, mut moved, mut stopping) = (0, Instant::now(), None::<Instant>);
         while !done.is_finished() {
-            if let Ok(percent) = sent.recv_timeout(Duration::from_millis(100)) {
-                step(DubStep::Sending(percent));
+            std::thread::sleep(Duration::from_millis(50));
+            let now = sent.load(Ordering::Relaxed);
+            if now != gone {
+                let percent = |bytes: u64| (bytes * 100 / total) as u8;
+                if percent(now) != percent(gone) {
+                    step(DubStep::Sending(percent(now)));
+                }
+                (gone, moved) = (now, Instant::now());
+            }
+            if cancel.load(Ordering::Relaxed) {
+                stopping.get_or_insert_with(Instant::now);
             }
             // Once all of it is there, the project exists and is charged, so its id is waited for even when stopped.
-            if cancel.load(Ordering::Relaxed) {
+            let over = match (gone >= total, stopping) {
+                (false, Some(_)) => true,
+                (false, None) => moved.elapsed() > STALLED,
+                (true, Some(since)) => since.elapsed() > LAST_ANSWER,
+                (true, None) => moved.elapsed() > MAX_ANSWER,
+            };
+            if over {
                 stop.store(true, Ordering::Relaxed);
+                request::stopped(cancel)?;
+                bail!("OFFLINE: Sending the speech to ElevenLabs got stuck. Check your internet connection.");
             }
         }
         let answer =
@@ -139,7 +161,8 @@ impl ElevenLabs {
         Ok(request::read::<Project>(&answer?)?.project_id)
     }
 
-    /// Waits for the dub of a project `dub` told about, and puts it to `into`.
+    /// Waits for the dub of a project `dub` told about, and puts it to `into`. DUB_GONE says that the account has no such
+    /// project, and DUB_FAILED that nothing will come of it.
     pub fn dubbed(
         &self,
         project: &str,
@@ -165,6 +188,9 @@ impl ElevenLabs {
             });
             match look {
                 Err(error) if passing(&error) && failed < MAX_FAILED => failed += 1,
+                Err(error) if error.to_string().starts_with("ELEVENLABS_REFUSED") => {
+                    bail!("DUB_GONE: This dub is no longer on your ElevenLabs account.")
+                }
                 Err(error) => return Err(error),
                 Ok(answer) if language.is_none() => {
                     failed = 0;
@@ -194,7 +220,10 @@ impl ElevenLabs {
                     }
                 }
             }
-            ensure!(begun.elapsed() < MAX_WAIT, "DUB_FAILED: ElevenLabs hasn't finished the dub in three hours.");
+            ensure!(
+                begun.elapsed() < MAX_WAIT,
+                "SOURCE_FAILED: ElevenLabs hasn't finished the dub in three hours. Dub again later to get it without paying twice."
+            );
             let until = Instant::now() + LOOK_AGAIN;
             while Instant::now() < until {
                 request::stopped(cancel)?;
@@ -232,27 +261,21 @@ fn not_dubbed(error: Option<Failure>) -> String {
     format!("DUB_FAILED: ElevenLabs couldn't dub this.{}", request::said(&error.map(|e| e.message).unwrap_or_default()))
 }
 
-/// The body on its way, which tells how much is gone and ends with an error once stopped before the last byte.
+/// The body on its way, which counts how much is gone and ends with an error once stopped before the last byte.
 struct Sending<R> {
     body: R,
-    sent: u64,
+    sent: Arc<AtomicU64>,
     total: u64,
-    told: std::sync::mpsc::Sender<u8>,
     stop: Arc<AtomicBool>,
 }
 
 impl<R: Read> Read for Sending<R> {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        if self.sent < self.total && self.stop.load(Ordering::Relaxed) {
+        if self.sent.load(Ordering::Relaxed) < self.total && self.stop.load(Ordering::Relaxed) {
             return Err(std::io::Error::other("stopped"));
         }
         let read = self.body.read(buffer)?;
-        let percent = |sent: u64| (sent * 100 / self.total.max(1)) as u8;
-        let before = percent(self.sent);
-        self.sent += read as u64;
-        if percent(self.sent) != before {
-            self.told.send(percent(self.sent)).ok();
-        }
+        self.sent.fetch_add(read as u64, Ordering::Relaxed);
         Ok(read)
     }
 }

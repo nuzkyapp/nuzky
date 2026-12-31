@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { api, errorText } from "./api";
-import { loadVoices } from "./readAloud";
+import { loadVoices, refreshOnlineVoices } from "./readAloud";
 import type { ElevenLabsAccount } from "./types";
 
 /** The user's ElevenLabs account; `undefined` until it was looked for, null when none is connected. */
@@ -31,7 +31,7 @@ export async function connectElevenLabs(key: string) {
     const account = await api.elevenLabsConnect(key);
     looks++;
     useElevenLabs.setState({ account });
-    void loadVoices();
+    void refreshOnlineVoices(true);
     return true;
   } catch (e) {
     useElevenLabs.setState({ error: errorText(e) });

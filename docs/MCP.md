@@ -2459,9 +2459,9 @@ Have ChatGPT or ElevenLabs make a sound effect, ambience or instrumental music.
 
 - `description` (string; required): What to hear, best in English: for an effect the source, how it moves and how near it is; for music the tempo, mood, instruments and how it goes on. At most 1000 characters.
 - `kind` (one of `"music"`, `"effect"`; required)
-- `seconds` (number; required): ChatGPT and OpenRouter: 0.5 to 180. ElevenLabs: 0.5 to 30 for an effect, 3 to 600 for music.
-- `maker` (one of `"chatgpt"`, `"openrouter"`, `"elevenlabs"`; optional): Who makes it, once the user said or chose; leave it out before that.
-- `price_agreed` (boolean; optional): true only after the user agreed to the price in PRICE_UNCONFIRMED.
+- `seconds` (number; required): 0.5 to 180; ElevenLabs 0.5 to 30 for an effect, 3 to 600 for music.
+- `maker` (one of `"chatgpt"`, `"openrouter"`, `"elevenlabs"`; optional): Only once the user named or chose one.
+- `price_agreed` (boolean; optional): true once the user agreed to the price in PRICE_UNCONFIRMED.
 
 **Output:** The `sound`, whose `id` works in `add_sound` and `mix_sound`. It usually answers with a job first; wait for it with `job`.
 
@@ -2495,7 +2495,7 @@ Have ChatGPT or ElevenLabs make a sound effect, ambience or instrumental music.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Have ChatGPT or ElevenLabs make an effect, ambience or instrumental music, never singing, speech or a named artist's style. ChatGPT works through the user's Codex and uses up some of their paid plan; ElevenLabs charges their account (5 s of an effect about 1 cent, a minute of music about $0.15). Call it when they ask for a made sound or search_sounds has nothing that fits, once per sound. Leave maker out unless the user named one or chose one earlier in this chat: with one set up Nuzky uses it, with both it answers WHICH_MAKER, and you ask them once per chat with suggest_options. PRICE_UNCONFIRMED: ask before a sound over $0.25. Only description and seconds are sent. Runs as a job (15 s for an effect, 30 s for a minute of music): the result or the job to wait for with job action wait. Result: sound, whose id goes to add_sound or mix_sound; it stays in the library and needs no credit. Tell the user who made it and, for ElevenLabs, about what it cost, and ask them to listen. SOUND_REFUSED: never ask for it in other words. SOUND_SILENT: ask once more. NO_MAKER, CODEX_MISSING, CODEX_SIGNED_OUT, SOUND_NOT_OFFERED, USAGE_LIMIT, ELEVENLABS_NOT_CONNECTED, ELEVENLABS_KEY, KEY_NOT_ALLOWED, PLAN_NEEDED or OUT_OF_CREDITS: tell the user and take one from search_sounds.
+Have ChatGPT or ElevenLabs make an effect, ambience or instrumental music, never singing, speech or a named artist's style. ChatGPT uses up some of the user's paid plan; ElevenLabs charges their account, about 1 cent for a 5 s effect and $0.15 for a minute of music. Call it when they ask for a made sound or search_sounds has nothing that fits, once per sound. WHICH_MAKER: both are set up, so ask once per chat who makes them. PRICE_UNCONFIRMED: ask before one over $0.25. Only description and seconds are sent. Runs as a job (15 s for an effect, 30 s for a minute of music): the result or the job to wait for with job action wait. Result: sound, whose id goes to add_sound or mix_sound; it stays in the library and needs no credit. Say who made it and ask the user to listen. SOUND_REFUSED: never ask for it in other words. SOUND_SILENT: ask once more. Another error: tell the user and take one from search_sounds.
 
 </details>
 
@@ -2677,14 +2677,14 @@ Dub the video into another language on the user's ElevenLabs account, as a timel
 
 **Input**
 
-- `language` (string; required): The language to speak, an ISO 639-1 code such as en, es, de or cs; an unknown one answers with the list.
+- `language` (string; required): An ISO 639-1 code such as en or de; an unknown one answers with the list.
 - `run_id` (string; required)
-- `price_agreed` (boolean; optional): true only after the user agreed to the price in PRICE_UNCONFIRMED.
-- `same_voice` (boolean; optional): Every speaker keeps a copy of their own voice; false has voices of ElevenLabs speak.
+- `price_agreed` (boolean; optional): true once the user agreed to the price in PRICE_UNCONFIRMED.
+- `same_voice` (boolean; optional): false has voices of ElevenLabs speak instead of copies of the speakers' own.
 
 **Output:** A job. Its result names the timeline that plays the dub.
 
-**Errors:** `DUB_FAILED`, `ELEVENLABS_KEY`, `ELEVENLABS_NOT_CONNECTED`, `INVALID_LANGUAGE`, `KEY_NOT_ALLOWED`, `NOTHING_TO_DUB`, `OUT_OF_CREDITS`, `PLAN_NEEDED`, `PRICE_UNCONFIRMED`, `SAME_LANGUAGE`
+**Errors:** `DUB_FAILED`, `DUB_OUTDATED`, `ELEVENLABS_KEY`, `ELEVENLABS_NOT_CONNECTED`, `INVALID_LANGUAGE`, `KEY_NOT_ALLOWED`, `NOTHING_TO_DUB`, `OUT_OF_CREDITS`, `PLAN_NEEDED`, `PRICE_UNCONFIRMED`, `SAME_LANGUAGE`, `TRANSCRIPT_MISSING`
 
 **Example**
 
@@ -2704,7 +2704,7 @@ Dub the video into another language on the user's ElevenLabs account, as a timel
 <details>
 <summary>Full description, as agents read it</summary>
 
-Dub the open timeline into another language on the user's ElevenLabs account, only when they ask for it. It adds a timeline named after the language: a copy of this one where the dub plays in place of the speech, the music goes on and the captions are the dub's words; this timeline stays as it is and open. The speech, never the picture or the music, goes to ElevenLabs, which charges about $2.20 a minute of video: PRICE_UNCONFIRMED names the price, so tell the user, ask with suggest_options and only then pass price_agreed true. Finish the cut first, as a later cut needs another dub. A job inside run_id that takes minutes; wait with job action wait. Result: timeline_id, name, revision. Dubbing the same speech again picks up the dub that was paid for. ELEVENLABS_NOT_CONNECTED or KEY_NOT_ALLOWED: the user connects ElevenLabs with an API key in Settings, AI, or allows dubbing for it. NOTHING_TO_DUB, SAME_LANGUAGE, INVALID_LANGUAGE, OUT_OF_CREDITS, DUB_FAILED: say so.
+Dub the open timeline into another language on the user's ElevenLabs account, only when they ask. It adds a timeline named after the language, a copy where the dub plays in place of the speech with captions of its words; this one stays as it is and open. The speech goes to ElevenLabs, which charges about $2.20 a minute: PRICE_UNCONFIRMED names the price, so ask with suggest_options and only then pass price_agreed. Finish the cut first and cut nothing until it is done (DUB_OUTDATED). A job inside run_id that takes minutes; wait with job action wait. Result: timeline_id, name, revision. The same speech again picks up the dub that was paid for. ELEVENLABS_NOT_CONNECTED, KEY_NOT_ALLOWED: the user connects ElevenLabs in Settings, AI, or allows dubbing for the key.
 
 </details>
 
@@ -2722,7 +2722,7 @@ Have a voice on this computer read a text aloud, with captions if you want them.
 - `text` (string; required): In English or Czech, at most 60000 characters.
 - `captions` (boolean; optional): Also make captions of its words.
 - `clip_id` (string; optional)
-- `price_agreed` (boolean; optional): true only after the user agreed to the price in PRICE_UNCONFIRMED.
+- `price_agreed` (boolean; optional): true once the user agreed to the price in PRICE_UNCONFIRMED.
 - `start_us` (integer; optional)
 - `voice` (string; optional): "en-heart", or "own", the user's; left out, the clip's, else the answer lists them.
 
@@ -2765,7 +2765,7 @@ Have a voice on this computer read a text aloud, with captions if you want them.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Have a voice on this computer or of the user's ElevenLabs account read English or Czech text aloud onto an audio track, only when the user asks for a voice; read the guide's voiceover topic first, which names the voices. An ElevenLabs voice gets the text and charges about $0.08 for 1000 characters; PRICE_UNCONFIRMED: ask the user first. LANGUAGE_NOT_SPOKEN: use the voice it names, or tell the user there is none; never respell or translate the text unasked. A job inside run_id; wait with job action wait. New speech needs voice and start_us. With clip_id a clip read aloud before says the new text in its place, and its captions follow. Never transcribe it: its word times are known. Result: clip_id, track_id, asset_id, start_us, end_us, words, captions, talks_over, past_the_picture_us, revision. A missing voice asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without it.
+Have a voice on this computer or of the user's ElevenLabs account read English or Czech text aloud onto an audio track, only when the user asks for a voice; read the guide's voiceover topic first, which names the voices. An ElevenLabs voice costs about $0.08 for 1000 characters; PRICE_UNCONFIRMED: ask first. LANGUAGE_NOT_SPOKEN: use the voice it names, or tell the user there is none; never respell or translate the text unasked. A job inside run_id; wait with job action wait. New speech needs voice and start_us. With clip_id a clip read aloud before says the new text in its place, and its captions follow. Never transcribe it: its word times are known. Result: clip_id, track_id, asset_id, start_us, end_us, words, captions, talks_over, past_the_picture_us, revision. A missing voice asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without it.
 
 </details>
 
@@ -4047,6 +4047,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `CUTS_CHANGED` | The timeline changed between two pages. Start again without `cursor`. |
 | `CUT_LEVEL_UNWRITABLE` | The setting could not be saved. |
 | `DUB_FAILED` | ElevenLabs could not dub this recording. The message says why. |
+| `DUB_OUTDATED` | The speech was cut or changed while it was being dubbed, so the dub does not fit it. Undo that and dub again to get it without paying twice. |
 | `EDIT_REJECTED` | An edit does not fit the project, such as one of an unknown clip. Nothing of the batch was applied. |
 | `ELEVENLABS_KEY` | ElevenLabs does not accept the API key. The user has to copy it again or make a new one. |
 | `ELEVENLABS_NOT_CONNECTED` | There is no ElevenLabs API key. The user adds one in Settings, AI. |

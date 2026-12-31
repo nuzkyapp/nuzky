@@ -142,19 +142,19 @@ pub struct AddSpeech {
     /// Also make captions of its words.
     #[serde(default)]
     pub captions: bool,
-    /// true only after the user agreed to the price in PRICE_UNCONFIRMED.
+    /// true once the user agreed to the price in PRICE_UNCONFIRMED.
     pub price_agreed: Option<bool>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DubVideo {
     pub run_id: String,
-    /// The language to speak, an ISO 639-1 code such as en, es, de or cs; an unknown one answers with the list.
+    /// An ISO 639-1 code such as en or de; an unknown one answers with the list.
     pub language: String,
-    /// Every speaker keeps a copy of their own voice; false has voices of ElevenLabs speak.
+    /// false has voices of ElevenLabs speak instead of copies of the speakers' own.
     #[serde(default = "yes")]
     pub same_voice: bool,
-    /// true only after the user agreed to the price in PRICE_UNCONFIRMED.
+    /// true once the user agreed to the price in PRICE_UNCONFIRMED.
     pub price_agreed: Option<bool>,
 }
 fn yes() -> bool {
@@ -386,11 +386,11 @@ pub struct GenerateSound {
     /// What to hear, best in English: for an effect the source, how it moves and how near it is; for music the tempo, mood, instruments and how it goes on. At most 1000 characters.
     pub description: String,
     pub kind: crate::sounds::Kind,
-    /// ChatGPT and OpenRouter: 0.5 to 180. ElevenLabs: 0.5 to 30 for an effect, 3 to 600 for music.
+    /// 0.5 to 180; ElevenLabs 0.5 to 30 for an effect, 3 to 600 for music.
     pub seconds: f64,
-    /// Who makes it, once the user said or chose; leave it out before that.
+    /// Only once the user named or chose one.
     pub maker: Option<crate::sounds::MakerName>,
-    /// true only after the user agreed to the price in PRICE_UNCONFIRMED.
+    /// true once the user agreed to the price in PRICE_UNCONFIRMED.
     pub price_agreed: Option<bool>,
 }
 #[derive(Deserialize, JsonSchema)]

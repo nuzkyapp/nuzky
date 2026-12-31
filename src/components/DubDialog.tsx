@@ -1,16 +1,16 @@
 import { useEffect, useRef } from "react";
 import { AlertTriangle } from "lucide-react";
-import { closeDub, dubInto, openDub, startDub, useDub } from "../lib/dub";
+import { closeDub, dubInto, openDub, speaksIn, startDub, useDub } from "../lib/dub";
 import { about, loadElevenLabs, useElevenLabs } from "../lib/elevenlabs";
 import { formatDuration } from "../lib/time";
 import { languageName } from "../lib/transcript";
 import { ElevenLabsKey } from "./ElevenLabsKey";
 import { Select } from "./panel/SpeechControls";
-import { Button, Segmented, trapTab } from "./ui";
+import { Button, Checkbox, Segmented, trapTab } from "./ui";
 
 /** Asks into which language the video is dubbed, and says what is sent and what it costs before anything is. */
 export function DubDialog() {
-  const { open, plan, to, sameVoice, error, starting } = useDub();
+  const { open, plan, to, sameVoice, also, error, starting } = useDub();
   const account = useElevenLabs((s) => s.account);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
@@ -23,7 +23,9 @@ export function DubDialog() {
     d.focus();
   }, [open]);
   const name = plan?.languages.find(([code]) => code === to)?.[1] ?? "";
-  const ready = !!plan && !!account && !starting;
+  const silent = !!plan && !plan.speaks && also.length === 0;
+  const ready = !!plan && !!account && !starting && !silent;
+  const musicStays = !!plan && (plan.musicStays || plan.unknown.some(([id]) => !also.includes(id)));
   const row = "flex min-h-8 items-center justify-between gap-4";
   return (
     <dialog
@@ -47,7 +49,7 @@ export function DubDialog() {
       </h2>
       <div className="-mx-6 min-h-0 overflow-y-auto px-6 text-[13px] text-fg/85">
         <p className="mt-2">
-          The same video speaks another language, on a timeline of its own. This one stays as it is{plan?.musicStays ? ", and so does the music." : "."}
+          The same video speaks another language, on a timeline of its own. This one stays as it is{musicStays ? ", and so does the music." : "."}
         </p>
         {plan && account && (
           <>
@@ -84,13 +86,16 @@ export function DubDialog() {
                   />
                 </span>
               </div>
+              {plan.unknown.map(([id, name]) => (
+                <Checkbox key={id} label={`Somebody speaks in ${name}, so dub it too`} checked={also.includes(id)} onChange={(speaks) => speaksIn(id, speaks)} />
+              ))}
             </div>
             <div className={`${row} mt-3 border-t border-white/[.07] pt-3`} data-dub-price>
               <span className="tabular text-muted">{formatDuration(plan.durationUs)} of video</span>
               <span className="tabular font-semibold text-fg">{about(plan.price)}</span>
             </div>
             <p className="mt-2 text-[12px] leading-[18px] text-muted">
-              The speech{sameVoice ? ", and with it the voice to copy," : ""} is sent to ElevenLabs, which charges your account. The picture stays here. Dub only voices you may use.
+              The speech{sameVoice ? ", and with it the voice to copy," : ""} is sent to ElevenLabs, which charges your account. The picture stays here. Dub only voices you may use, and leave the speech uncut until the dub is done.
             </p>
           </>
         )}
@@ -111,7 +116,7 @@ export function DubDialog() {
         <Button pill onClick={closeDub}>
           Cancel
         </Button>
-        <Button pill variant="primary" disabled={!ready} disabledReason={account === null ? "Connect ElevenLabs first" : "Checking what there is to dub…"} onClick={() => void startDub()} data-dub-start>
+        <Button pill variant="primary" disabled={!ready} disabledReason={account === null ? "Connect ElevenLabs first" : silent ? "Check the file somebody speaks in first" : "Checking what there is to dub…"} onClick={() => void startDub()} data-dub-start>
           Dub into {name || "another language"}
         </Button>
       </div>

@@ -291,6 +291,7 @@ def elevenlabs_dub(r):
     r.s.run(PRESS, 'dialog[open]', 'Connect')
     price = wait(lambda: text(r, '[data-dub-price]'), 10)
     r.check('the length and the price show before anything is sent', price and 'About 53¢' in price and not labs.sent, [price, len(labs.sent)])
+    r.check('a sound file nobody transcribed is not sent unasked', r.s.run("const c = document.querySelector('dialog[open] input[type=checkbox]'); return c.closest('label').textContent.includes('music.mp3') && !c.checked"))
     r.check('and that the music stays', 'so does the music' in text(r, 'dialog[open]'), text(r, 'dialog[open]'))
     r.shot('dub-dialog')
     labs.dubbed_at = time.time() + 600
@@ -303,7 +304,23 @@ def elevenlabs_dub(r):
     r.shot('dub-running')
     r.s.run(PRESS, '[data-tool=dub]', 'Stop')
     r.check('Stop changes nothing and says what is charged', wait(lambda: 'without paying twice' in r.s.run("return document.body.innerText"), 10) and r.s.run(PROJECT) == before)
+    labs.dubbed_at = time.time() + 600
+    again = lambda: (wait(lambda: r.s.run(PRESS, '[data-tool=dub]', 'Choose'), 5),
+                     wait(lambda: r.s.run("const b = document.querySelector('[data-dub-start]'); if (b.getAttribute('aria-disabled') === 'true') return false; b.click(); return true"), 10))
+    again()
+    wait(lambda: 'Dubbing into English' in (text(r, '[data-tool=dub]') or ''), 20)
+    r.s.run("const s = window.__nuzky.store.getState(); s.edit({type: 'splitClip', clipId: s.snap.project.tracks[0].clips[0].id, atUs: 2_000_000})")
+    wait(lambda: len(r.s.run(PROJECT)['tracks'][0]['clips']) == 2, 10)
+    r.s.run("const s = window.__nuzky.store.getState(); s.edit({type: 'deleteClips', clipIds: [s.snap.project.tracks[0].clips[0].id]})")
+    wait(lambda: len(r.s.run(PROJECT)['tracks'][0]['clips']) == 1, 10)
     labs.dubbed_at = 0
+    r.check('a dub of speech that was cut meanwhile is not added, and it says how to get it',
+            wait(lambda: 'not dubbed: The speech was cut' in r.s.run("return document.body.innerText"), 30) and len(r.s.run(PROJECT)['timelines']) < 2, r.s.run("return document.body.innerText")[-600:])
+    r.shot('dub-outdated')
+    r.s.run("window.__nuzky.store.setState({toasts: []})")
+    for _ in range(2):
+        r.s.call('window.__nuzky.store.getState().undo()')
+    r.check('after Undo the video is as it was', wait(lambda: r.s.run(PROJECT)['tracks'] == before['tracks'], 10), r.s.run(PROJECT))
     wait(lambda: r.s.run(PRESS, '[data-tool=dub]', 'Choose'), 5)
     wait(lambda: r.s.run("const b = document.querySelector('[data-dub-start]'); if (b.getAttribute('aria-disabled') === 'true') return false; b.click(); return true"), 10)
     ready = wait(lambda: 'English version ready' in r.s.run("return document.body.innerText"), 40)

@@ -1024,6 +1024,15 @@ export type DubPlan = {
    * The music that stays as it is and is not sent.
    */
   musicStays: boolean,
+  /**
+   * Whether somebody speaks for certain, besides in the files of `unknown`.
+   */
+  speaks: boolean,
+  /**
+   * The user's own sound files that may be a song or a voice, as no transcript tells yet, by id and name. They stay as
+   * they are unless the request names them.
+   */
+  unknown: Array<[string, string]>,
 };
 
 export type DubRequest = {
@@ -1035,6 +1044,10 @@ export type DubRequest = {
    * Whether every speaker keeps their own voice, rather than getting one of ElevenLabs'.
    */
   sameVoice: boolean,
+  /**
+   * The files of `DubPlan::unknown` in which somebody speaks, by id.
+   */
+  also: Array<string>,
 };
 
 export type Ease = "linear" | "smooth" | "easeIn" | "easeOut" | {
