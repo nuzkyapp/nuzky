@@ -2,24 +2,25 @@
 //! steps and versions to go back to.
 
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::sync::atomic::AtomicBool;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
-use nuzky_core::timeline;
-use nuzky_engine::edit::EditCmd;
-use nuzky_engine::model::Asset;
+use nuzky_core::{thumbs, timeline};
+use nuzky_engine::edit::{EditCmd, new_id};
+use nuzky_engine::model::{Asset, AssetKind};
 use nuzky_engine::text::TextRenderer;
 use nuzky_preview::Msg;
 use nuzky_session::{Target, store};
 use serde_json::{Value, json};
 
 use crate::args::{Area, Args};
+use crate::emit;
 use crate::jobs;
 use crate::look::TEXT;
 use crate::open::Open;
-use crate::work::write_png;
 
 pub const AREA: Area = Area { free: |_, _| None, app: |_, _, _| None, project };
 
@@ -52,36 +53,97 @@ fn layers(args: &Args, open: &Open) -> Result<Value> {
     Ok(json!(timeline::layers(&open.project()?, args.int("tUs")?, text.get_or_insert_with(TextRenderer::new))))
 }
 
-/// The pictures of a file for its clips as a job: their paths, evenly spread over the file `intervalUs` apart, or null
-/// for a file without a picture. They are kept until the file changes.
+/// The pictures of a file for its clips as a job: their paths, evenly spread over the file `intervalUs` apart, null for
+/// one not drawn yet, or null for a file without a picture. The job tells them as they are drawn. They come from the
+/// nearest keyframes, which takes a moment, and `exact` says whether all are near enough to their place; a job with
+/// `exact` draws the others from their own frames. They are kept until the file changes.
 fn filmstrip(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
     let asset = open.project()?.asset(&args.text("assetId")?).context("Unknown media")?.clone();
+    let exact = args.flag("exact") || asset.kind == AssetKind::Image;
     let cache = cache.to_owned();
-    jobs::spawn("filmstrip", move |cancel, report| {
-        let dir = cache.join("strips").join(strip_key(&asset)?);
-        let picture = |i: usize| dir.join(format!("{i}.png"));
-        let list = dir.join("strip.json");
-        let kept =
-            std::fs::read(&list).ok().and_then(|kept| serde_json::from_slice::<(usize, Option<i64>)>(&kept).ok());
-        let (count, interval_us) = match kept {
-            Some(kept) => kept,
-            None => {
-                std::fs::create_dir_all(&dir)?;
-                let mut count = 0;
-                let interval_us = nuzky_core::thumbs::filmstrip_pictures(&cache, &asset, |rgba, width, height| {
-                    jobs::check(cancel)?;
-                    write_png(&picture(count), width, height, rgba)?;
-                    count += 1;
-                    report(0.0, "Drawing the timeline");
-                    Ok(())
-                })?;
-                std::fs::write(&list, serde_json::to_vec(&(count, interval_us))?)?;
-                (count, interval_us)
+    let id = format!("filmstrip:{}", new_id());
+    let job = id.clone();
+    let work = move |cancel: &AtomicBool, report: jobs::Report| {
+        let Some((count, interval_us)) = thumbs::filmstrip_shape(&asset)? else { return Ok(Value::Null) };
+        let mut strip = Strip::kept(cache.join("strips").join(strip_key(&asset)?), count, interval_us)?;
+        let mut told = None::<Instant>;
+        let mut drawn = |strip: &mut Strip, i: u32, (rgba, width, height): (&[u8], u32, u32), near: bool| {
+            jobs::check(cancel)?;
+            strip.keep(i, &nuzky_engine::enhance::png(rgba, width, height)?, near)?;
+            if told.is_none_or(|at| at.elapsed() > TELL_EVERY) {
+                told = Some(Instant::now());
+                emit("job", &json!({ "id": job, "kind": "filmstrip", "result": strip.answer() }), &[]);
             }
+            report(0.0, "Drawing the timeline");
+            Ok(())
         };
-        let pictures: Vec<_> = (0..count).map(picture).collect();
-        Ok(json!(interval_us.map(|us| json!({ "pictures": pictures, "intervalUs": us }))))
-    })
+        if exact {
+            let wanted = strip.lacking(|picture| !matches!(picture, Some((_, true))));
+            thumbs::filmstrip_pictures(&cache, &asset, &wanted, |i, rgba, width, height| {
+                drawn(&mut strip, i, (rgba, width, height), true)
+            })?;
+        } else {
+            let mut wanted = strip.lacking(Option::is_none);
+            wanted.sort_by_key(|&i| spread(i, count));
+            thumbs::filmstrip_keyframes(&cache, &asset, &wanted, |i, rgba, width, height, near| {
+                drawn(&mut strip, i, (rgba, width, height), near)
+            })?;
+        }
+        Ok(strip.answer())
+    };
+    jobs::spawn_as(id.clone(), id, "filmstrip", work, || {})
+}
+
+/// How often the app hears of the pictures drawn so far.
+const TELL_EVERY: Duration = Duration::from_millis(100);
+
+/// Where frame `i` of `count` comes when each next one halves a gap the ones before left, so a few cover the whole file.
+fn spread(i: u32, count: u32) -> u32 {
+    if i == 0 { 0 } else { count.next_power_of_two() >> i.trailing_zeros() }
+}
+
+/// The pictures of a file kept in `dir`: `3.png` is near enough to its place, `3.rough.png` is what shows until then.
+struct Strip {
+    dir: PathBuf,
+    interval_us: i64,
+    pictures: Vec<Option<(PathBuf, bool)>>,
+}
+
+impl Strip {
+    fn kept(dir: PathBuf, count: u32, interval_us: i64) -> Result<Self> {
+        std::fs::create_dir_all(&dir)?;
+        let kept = |i| {
+            let [near, rough] = [true, false].map(|near| Self::path(&dir, i, near));
+            if near.exists() {
+                std::fs::remove_file(rough).ok();
+                return Some((near, true));
+            }
+            rough.exists().then_some((rough, false))
+        };
+        let pictures = (0..count).map(kept).collect();
+        Ok(Self { dir, interval_us, pictures })
+    }
+
+    fn path(dir: &Path, i: u32, near: bool) -> PathBuf {
+        dir.join(if near { format!("{i}.png") } else { format!("{i}.rough.png") })
+    }
+
+    fn keep(&mut self, i: u32, png: &[u8], near: bool) -> Result<()> {
+        let path = Self::path(&self.dir, i, near);
+        nuzky_engine::replace::write_whole(&path, png)?;
+        self.pictures[i as usize] = Some((path, near));
+        Ok(())
+    }
+
+    fn lacking(&self, lacks: impl Fn(&Option<(PathBuf, bool)>) -> bool) -> Vec<u32> {
+        (0..).zip(&self.pictures).filter(|(_, picture)| lacks(picture)).map(|(i, _)| i).collect()
+    }
+
+    fn answer(&self) -> Value {
+        let paths: Vec<_> = self.pictures.iter().map(|picture| picture.as_ref().map(|(path, _)| path)).collect();
+        let exact = self.pictures.iter().all(|picture| matches!(picture, Some((_, true))));
+        json!({ "pictures": paths, "intervalUs": self.interval_us, "exact": exact })
+    }
 }
 
 /// Names the pictures of a file as it is now, wherever iOS keeps the app's folder.

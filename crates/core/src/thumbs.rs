@@ -104,17 +104,42 @@ fn keep_strip(path: &Path, strip: &Filmstrip) -> Result<()> {
     Ok(nuzky_engine::replace::write_whole(path, serde_json::to_vec(strip)?)?)
 }
 
-/// The frames of `filmstrip` one after another as RGBA with their width and height, for an app that draws each as a
-/// picture of its own; `each` stops it with an error. The time between two of them, or `None` for a file without a
-/// picture.
+/// How many frames `filmstrip` has and the time between two of them, or `None` for a file without a picture.
+pub fn filmstrip_shape(asset: &Asset) -> Result<Option<(u32, i64)>> {
+    Ok(filmstrip_frames(asset)?.map(|((_, _, count), interval_us)| (count, interval_us)))
+}
+
+/// The frames `wanted` of `filmstrip`, in rising order, as RGBA with their width and height, for an app that draws each
+/// as a picture of its own; `each` stops it with an error.
 pub fn filmstrip_pictures(
     cache_dir: &Path,
     asset: &Asset,
-    mut each: impl FnMut(&[u8], u32, u32) -> Result<()>,
-) -> Result<Option<i64>> {
-    let Some((size, interval_us)) = filmstrip_frames(asset)? else { return Ok(None) };
-    frames(cache_dir, asset, 0, interval_us, size, |_, rgba| each(rgba, size.0, size.1))?;
-    Ok(Some(interval_us))
+    wanted: &[u32],
+    mut each: impl FnMut(u32, &[u8], u32, u32) -> Result<()>,
+) -> Result<()> {
+    let Some((size, interval_us)) = filmstrip_frames(asset)? else { return Ok(()) };
+    frames(cache_dir, asset, 0, interval_us, size, wanted.iter().copied(), |i, rgba| each(i, rgba, size.0, size.1))
+}
+
+/// `filmstrip_pictures` from the keyframes before them, in the order of `wanted`: a fraction of the work, as nothing
+/// between the keyframes is decoded. `each` also hears whether the keyframe is as near its place as the strip can tell
+/// apart. A frame without such a keyframe is left out.
+pub fn filmstrip_keyframes(
+    cache_dir: &Path,
+    asset: &Asset,
+    wanted: &[u32],
+    mut each: impl FnMut(u32, &[u8], u32, u32, bool) -> Result<()>,
+) -> Result<()> {
+    let Some((size, interval_us)) = filmstrip_frames(asset)? else { return Ok(()) };
+    let (dw, dh) = stored_size(asset, size);
+    let mut decoder = nuzky_engine::proxy::open_decoder(cache_dir, Path::new(&asset.path))?;
+    for &i in wanted {
+        let target = strip_time(asset, 0, interval_us, i);
+        let Some((t, frame)) = decoder.keyframe(target)? else { continue };
+        let frame = decoder.convert(&frame, t, dw, dh)?;
+        each(i, &orient(&frame.data, dw, dh, asset).0, size.0, size.1, target - t <= interval_us / 2)?;
+    }
+    Ok(())
 }
 
 /// The frames a filmstrip of the whole file has and the time between them.
@@ -143,7 +168,7 @@ fn strip(
     let width = frame_width * count;
     let mut sprite = vec![0; (width * frame_height * 4) as usize];
     let row = frame_width as usize * 4;
-    frames(cache_dir, asset, from_us, interval_us, (frame_width, frame_height, count), |i, rgba| {
+    frames(cache_dir, asset, from_us, interval_us, (frame_width, frame_height, count), 0..count, |i, rgba| {
         for y in 0..frame_height as usize {
             let offset = (y * width as usize + i as usize * frame_width as usize) * 4;
             sprite[offset..offset + row].copy_from_slice(&rgba[y * row..(y + 1) * row]);
@@ -154,21 +179,35 @@ fn strip(
     Ok(Filmstrip { url, frame_width, frame_height, interval_us, count })
 }
 
-/// Hands `each` the frames of a strip in order, as RGBA turned the way the video is shown.
+/// The time of a strip's frame `i`.
+fn strip_time(asset: &Asset, from_us: i64, interval_us: i64, i: u32) -> i64 {
+    (from_us + i as i64 * interval_us).min(asset.duration_us.saturating_sub(1).max(0))
+}
+
+/// The size of a strip's frames before they are turned the way the video is shown.
+fn stored_size(asset: &Asset, (width, height, _): StripSize) -> (u32, u32) {
+    if asset.rotation % 180 == 90 { (height, width) } else { (width, height) }
+}
+
+/// Hands `each` the frames `wanted` of a strip, in rising order, as RGBA turned the way the video is shown.
 fn frames(
     cache_dir: &Path,
     asset: &Asset,
     from_us: i64,
     interval_us: i64,
-    (frame_width, frame_height, count): StripSize,
+    size: StripSize,
+    wanted: impl Iterator<Item = u32>,
     mut each: impl FnMut(u32, &[u8]) -> Result<()>,
 ) -> Result<()> {
-    let (dw, dh) = if asset.rotation % 180 == 90 { (frame_height, frame_width) } else { (frame_width, frame_height) };
+    let (dw, dh) = stored_size(asset, size);
     let mut decoder = nuzky_engine::proxy::open_decoder(cache_dir, Path::new(&asset.path))?;
     let mut frames = [None, None];
-    for i in 0..count {
-        let target = (from_us + i as i64 * interval_us).min(asset.duration_us.saturating_sub(1).max(0));
-        if i == 0 || interval_us >= 2_000_000 {
+    let mut before = None;
+    for i in wanted {
+        let target = strip_time(asset, from_us, interval_us, i);
+        let follows = before.replace(i).is_some_and(|before| before + 1 == i);
+        let landed_after = frames[0].is_none();
+        if !follows || landed_after || interval_us >= 2_000_000 {
             decoder.seek(target)?;
             frames = [None, None];
         }
