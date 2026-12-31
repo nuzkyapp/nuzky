@@ -4233,7 +4233,23 @@ export type TeamSuggestion = {
    * The person has to confirm that they may share it.
    */
   needsRights: boolean,
+  /**
+   * A template that asks something first, such as for a video in it to become an empty shot (`share_plan`).
+   */
+  asks: boolean,
   thumbnail: string | null,
+  /**
+   * How much of the team's storage it takes; 0 for what goes without a file.
+   */
+  bytes: number,
+  /**
+   * How long a sound is.
+   */
+  durationUs: number | null,
+  /**
+   * Whom to credit for a sound with a licence, "Ketsa, CC BY 4.0".
+   */
+  credit: string | null,
 };
 
 export type TeamSync = {

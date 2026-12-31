@@ -515,6 +515,13 @@ impl Library {
         session.disconnect()
     }
 
+    /// Takes the team off a project of a team one left; nothing in the video changes.
+    pub fn make_personal(&self, path: &Path) -> Result<()> {
+        let session = store::open(path, None)?;
+        session.set_team(None, Expect::default())?;
+        session.disconnect()
+    }
+
     /// A copy next to the other projects, in the same collection. Returns its path.
     pub fn duplicate(&self, path: &Path, open: Option<Project>) -> Result<String> {
         let mut project = match open {
