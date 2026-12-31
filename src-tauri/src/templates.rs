@@ -73,7 +73,12 @@ pub async fn new_project_from_template(
     account: Option<String>,
 ) -> CmdResult<Snapshot> {
     log::info!(target: "action", "new project from a template");
-    let mut project = blocking(move || templates::timeline(&id).and_then(templates::project).map_err(err)).await?;
+    let (cache, work) = (app.state::<AppState>().cache_dir.clone(), nuzky_core::teams::Work::start());
+    let mut project = blocking(move || {
+        let timeline = templates::timeline_with_songs(&id, &cache, || work.stopped());
+        timeline.and_then(templates::project).map_err(err)
+    })
+    .await?;
     let team = nuzky_core::teams::mark(account.as_deref(), team.as_deref()).map_err(err)?;
     nuzky_core::teams::made_for(&mut project, team);
     crate::open_created(&app, store::new_project_path(), &project)

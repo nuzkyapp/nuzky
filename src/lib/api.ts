@@ -6,7 +6,7 @@ import type { DubPlan, DubRequest, ElevenLabsAccount, SoundMaker, StorageUsage, 
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
 import { spoken } from "./languages";
-import type { LinkState, NearbyStatus, PhoneCode, SignInOptions, OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionGhost, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PausesView, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundImport, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, Team, TeamAdded, TeamEntry, TeamFontChoice, TeamItemKind, TeamPeople, TeamReady, TeamRevision, TeamRole, TeamStorage, TeamStyle, TeamStyleAction, OwnStyle, TeamSuggestion, TeamsView, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileLook, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
+import type { LinkState, NearbyStatus, PhoneCode, SignInOptions, OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionGhost, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PausesView, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundImport, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, Team, TeamAdded, TeamEntry, TeamFontChoice, TeamItemKind, TeamPeople, TeamReady, TeamRevision, TeamRole, TeamStorage, TeamStyle, TeamStyleAction, OwnStyle, MissingSong, ShareChoices, SharePlan, SongSetup, TeamSuggestion, TeamsView, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileLook, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
 import { KEYCHAIN_HELP, WINDOWS } from "./system";
 
 /**
@@ -230,7 +230,22 @@ export const api = {
   teamOwnStyle: () => invoke<OwnStyle>("team_own_style"),
   /** Makes a LUT or a caption style ready for an edit that names it. */
   teamReadyItem: (account: string, team: string, item: string) => invoke<TeamReady>("team_ready_item", { account, team, item }),
-  /** A new project of the team from one of its templates, opened at once. */
+  /** The team's templates as the templates page lists them, with ids `team:<item>`; `templatePoster` draws their cards. */
+  teamTemplates: (account: string, team: string) => invoke<TemplateInfo[]>("team_templates", { account, team }),
+  /** What sharing the person's own template takes: videos to make empty shots, sounds to say the origin of, what goes along and what stays. */
+  teamSharePlan: (account: string, team: string, id: string, choices: ShareChoices) => invoke<SharePlan>("team_share_plan", { account, team, id, choices }),
+  /** Resolves with the item's id. TEMPLATE_HAS_VIDEO and SOUND_ORIGIN while the plan still asks, TEMPLATE_EXISTS while the name is taken. */
+  teamShareTemplate: (account: string, team: string, id: string, choices: ShareChoices, rights: boolean, replace = false) =>
+    invoke<string>("team_share_template", { account, team, id, choices, rights, replace }),
+  /** Whether the person agreed to check the rights to songs from YouTube, and what downloads them here. */
+  songSetup: () => invoke<SongSetup>("song_setup"),
+  /** The songs of the open project with silence in their place. */
+  missingSongs: (epoch: string) => invoke<MissingSong[]>("missing_songs", { expectedEpoch: epoch }),
+  /** Puts the song in place of its silence as one undo step, downloading it first, with `sound-progress` under `assetId`; `teamCancel` stops it. */
+  bringBackSong: (assetId: string, epoch: string) => invoke<Snapshot>("bring_back_song", { assetId, expectedEpoch: epoch }),
+  /** The fonts of the open project of which this computer keeps another version than its team's. */
+  otherFontVersions: (epoch: string) => invoke<string[]>("other_font_versions", { expectedEpoch: epoch }),
+  /** A new project of the team from one of its templates, opened at once; songs that did not come are silence (`missingSongs`). */
   teamNewProject: (account: string, team: string, item: string) => invoke<Snapshot>("team_new_project", { account, team, item }),
   /** Makes the open video one of a team, or with null a personal one: no undo step, and refused with RUN_ACTIVE while AI edits. */
   setProjectTeam: (inTeam: InTeam, epoch: string) => invoke<Snapshot>("set_project_team", { ...inTeam, expectedEpoch: epoch }),

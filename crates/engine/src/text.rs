@@ -318,6 +318,17 @@ impl TextRenderer {
         BUNDLED_FONT_FAMILIES.iter().copied().chain(system).map(str::to_owned).collect()
     }
 
+    /// The files `family` is drawn from, none for each of its faces that comes with Nuzky.
+    pub fn files_of(&self, family: &str) -> Vec<Option<PathBuf>> {
+        use cosmic_text::fontdb::Source;
+        let faces = self.fonts.db().faces().filter(|face| face.families.iter().any(|(name, _)| name == family));
+        let file = |source: &Source| match source {
+            Source::File(path) | Source::SharedFile(path, _) => Some(path.clone()),
+            Source::Binary(_) => None,
+        };
+        faces.map(|face| file(&face.source)).collect()
+    }
+
     /// Whether text in `family` is drawn in it: bundled and installed families match by exact name.
     /// Text in any other family is drawn in `DEFAULT_FAMILY`.
     pub fn has_family(&self, family: &str) -> bool {

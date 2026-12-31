@@ -229,6 +229,10 @@ fn generate() -> String {
     types.visit::<nuzky_mcp::templates::TemplateInfo>();
     types.visit::<nuzky_mcp::templates::TemplatePlan>();
     types.visit::<nuzky_mcp::templates::EmptyClip>();
+    types.visit::<nuzky_mcp::templates::SharePlan>();
+    types.visit::<nuzky_mcp::templates::ShareChoices>();
+    types.visit::<nuzky_mcp::songs::SongSetup>();
+    types.visit::<nuzky_mcp::songs::MissingSong>();
     types.visit::<nuzky_mcp::style::TemplateView>();
     types.visit::<nuzky_mcp::style::TemplatePreview>();
     types.visit::<crate::style::CapCutDraft>();

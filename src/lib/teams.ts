@@ -164,6 +164,14 @@ export async function useInVideo(team: string, item: string, startUs: number, cl
   if (currentEpoch() === epoch) useEditor.getState().setSnap(snap, false);
 }
 
+/** Puts a song in place of the silence the open video plays instead, as one undo step. */
+export async function bringBackSong(assetId: string) {
+  const epoch = currentEpoch();
+  if (!epoch) return;
+  const snap = await api.bringBackSong(assetId, epoch);
+  if (currentEpoch() === epoch) useEditor.getState().setSnap(snap);
+}
+
 export const forgetLeft = () => set({ left: [] });
 
 void listen<TeamsView>("teams-changed", (e) => {

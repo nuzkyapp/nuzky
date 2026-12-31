@@ -3,7 +3,7 @@
 //! goes into a project as a copy that stays when the item changes or the account leaves the team
 //! (`team_library::keep_for_project`).
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use anyhow::{Context, Result, ensure};
 use nuzky_engine::edit::{CaptionPreset, TemplateTimeline, new_id};
@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 use crate::team_library::{self, Item, Kind, Team, meta_text};
 use crate::team_style::Whose;
 
-const PREFIX: &str = "team:";
+pub(crate) const PREFIX: &str = "team:";
 
 fn id_of(item: &Item) -> String {
     format!("{PREFIX}{}", item.id)
@@ -175,34 +175,36 @@ pub fn templates(whose: &Whose) -> Vec<Value> {
     listed.collect()
 }
 
-/// The file of the team's template with the id or name `which`, and its name; none when the team has none so called.
-pub fn template(whose: &Whose, which: &str) -> Result<Option<(String, PathBuf)>> {
+/// The id of the team's template with the id or name `which`; none when the team has none so called.
+fn template(whose: &Whose, which: &str) -> Result<Option<String>> {
     let Some(team) = whose.team() else {
         ensure!(!names_one(which), "NOT_IN_TEAM: this video is a personal one, so it takes nothing of a team");
         return Ok(None);
     };
     let asked = which.trim().to_lowercase();
-    let mut all = items(whose, Kind::Template).into_iter();
-    let found =
-        all.find(|item| if names_one(which) { id_of(item) == which } else { item.name.to_lowercase() == asked });
-    let Some(item) = found else {
-        ensure!(!names_one(which), "UNKNOWN_TEMPLATE: the team {} shares no template {which:?} now", team.name);
-        return Ok(None);
-    };
-    let file = team_library::file(&team.id, item.sha256.as_deref().unwrap_or_default())?;
-    let file = file.with_context(|| format!("TEAM_FILE_MISSING: the template {} is {NOT_HERE}", item.name))?;
-    Ok(Some((item.name, file)))
+    let all = items(whose, Kind::Template);
+    let found = all.iter().find(|i| if names_one(which) { id_of(i) == which } else { i.name.to_lowercase() == asked });
+    ensure!(
+        found.is_some() || !names_one(which),
+        "UNKNOWN_TEMPLATE: the team {} shares no template {which:?} now",
+        team.name
+    );
+    Ok(found.map(id_of))
 }
 
 /// The timeline of the template `which`, the team's before the creator's and Nuzky's own, its name and what this device
 /// lacks for it.
-pub fn template_timeline(whose: &Whose, which: &str) -> Result<(String, TemplateTimeline, Vec<String>)> {
-    if let Some((name, file)) = template(whose, which)? {
-        let (_, timeline) = crate::templates::timeline_in(&file)?;
-        let missing = crate::templates::missing(&crate::templates::project((name.clone(), timeline.clone()))?);
-        return Ok((name, timeline, missing));
-    }
-    let info = crate::templates::find(which)?;
-    let (name, timeline) = crate::templates::timeline(&info.id)?;
-    Ok((name, timeline, info.missing))
+pub fn template_timeline(
+    whose: &Whose,
+    which: &str,
+    cache: &Path,
+    cancelled: impl Fn() -> bool,
+) -> Result<(String, TemplateTimeline, Vec<String>)> {
+    let id = match template(whose, which)? {
+        Some(id) => id,
+        None => crate::templates::find(which)?.id,
+    };
+    let (name, timeline) = crate::templates::timeline_with_songs(&id, cache, cancelled)?;
+    let missing = crate::templates::missing_of(&id, &crate::templates::project((name.clone(), timeline.clone()))?);
+    Ok((name, timeline, missing))
 }

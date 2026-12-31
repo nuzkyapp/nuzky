@@ -46,17 +46,45 @@ fn added_to_library(name: &str) -> bool {
     id.len() == OWN_ID_CHARS && id.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// The file may hold speech: a video with sound, or the user's own sound file, such as a recorded
-/// voice-over. Sounds from the sound library are music or effects: the credited ones, music from
-/// YouTube, those AI made, those the user added there and a plugin's own sounds, told apart by the folder Nuzky
-/// keeps them in or their name, read from the path alone since the mix asks for every buffer.
-pub fn speaks(asset: &Asset) -> bool {
-    let path = Path::new(&asset.path);
+/// The YouTube video a sound file is a song of, by its name: `youtube-<id>.m4a`, or `youtube-<id>-silent.flac`, the
+/// silence that keeps the place of a song this device does not have, for which the second is true.
+pub fn song_named(name: &str) -> Option<(&str, bool)> {
+    const ID_CHARS: usize = 11;
+    let named = name.strip_prefix("youtube-")?.split('.').next()?;
+    let id = named.get(..ID_CHARS)?;
+    let silent = match &named[ID_CHARS..] {
+        "" => false,
+        "-silent" => true,
+        _ => return None,
+    };
+    id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_').then_some((id, silent))
+}
+
+/// The YouTube video the sound is a song of, and whether it is only the silence in its place. A project says so by the
+/// file's name alone, in whatever folder, as a project copied to another device keeps the name and no more.
+pub fn youtube_song(asset: &Asset) -> Option<(&str, bool)> {
+    let name = Path::new(&asset.path).file_name()?.to_str()?;
+    (asset.kind == AssetKind::Audio).then(|| song_named(name)).flatten()
+}
+
+/// Whether the path is of a sound that is music or an effect: told apart by the folder Nuzky keeps it in or its name.
+pub fn is_music(path: &Path) -> bool {
     let folder = path.parent().and_then(Path::file_name).and_then(|n| n.to_str());
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
     let kept = ["youtube-", "openai-", "openrouter-", "elevenlabs-"].iter().any(|source| name.starts_with(source));
-    let library = (folder == Some("sounds") && kept) || folder == Some("plugin-files") || added_to_library(name);
-    has_audio(asset) && (asset.kind == AssetKind::Video || (asset.credit.is_none() && !library))
+    (folder == Some("sounds") && kept)
+        || folder == Some("plugin-files")
+        || added_to_library(name)
+        || song_named(name).is_some()
+}
+
+/// The file may hold speech: a video with sound, or the user's own sound file, such as a recorded
+/// voice-over. Sounds from the sound library are music or effects: the credited ones, music from
+/// YouTube, those AI made, those the user added there and a plugin's own sounds, read from the path alone since the
+/// mix asks for every buffer.
+pub fn speaks(asset: &Asset) -> bool {
+    has_audio(asset)
+        && (asset.kind == AssetKind::Video || (asset.credit.is_none() && !is_music(Path::new(&asset.path))))
 }
 
 /// The clip plays speech: a file that `speaks` on an unmuted track, not silenced. Detached sound
@@ -216,6 +244,16 @@ mod tests {
         // The user's own song in a project copied from their phone.
         let own = format!("/data/nuzky/media/a1/own-{}.mp3", "0a".repeat(OWN_ID_CHARS / 2));
         assert!(!speaks(&Asset { path: own, ..asset("own", AssetKind::Audio) }));
+        for (name, music) in [
+            ("youtube-dQw4w9WgXcQ.m4a", true),
+            ("youtube-dQw4w9WgXcQ-silent.flac", true),
+            ("youtube-interview.wav", false),
+            ("youtube-dQw4w9WgXcQ-part2.wav", false),
+        ] {
+            let path = format!("/data/nuzky/media/a1/{name}");
+            assert_eq!(speaks(&Asset { path: path.clone(), ..asset("s", AssetKind::Audio) }), !music, "{name}");
+            assert!(speaks(&Asset { path, ..asset("s", AssetKind::Video) }), "a video of that name");
+        }
         p.apply(EditCmd::UpdateTrack {
             track_id: "main".into(),
             muted: Some(true),

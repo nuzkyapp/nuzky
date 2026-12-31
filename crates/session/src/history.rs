@@ -262,10 +262,12 @@ fn action_summary_omits_private_text_and_limits_fields_and_commands() {
     assert_eq!(action(&[]), "");
 }
 
-/// Whether the file is a voiceover Nuzky recorded, as `nuzky_core::voiceover` names it.
+/// Whether the file is a voiceover Nuzky recorded or read aloud, by the whole name it gives one, `voiceover-` and 12
+/// hex digits, in whatever folder: a project copied to another device keeps the name and no more.
 pub fn is_voiceover(path: &Path) -> bool {
-    path.parent().is_some_and(|dir| dir.ends_with("recordings"))
-        && path.file_name().is_some_and(|name| name.to_string_lossy().starts_with("voiceover-"))
+    let id = path.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| stem.strip_prefix("voiceover-"));
+    let made = path.extension().is_some_and(|x| x == "wav" || x == "flac");
+    made && id.is_some_and(|id| id.len() == 12 && id.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
 }
 
 /// What a batch of the user's edits did, named by its first command.

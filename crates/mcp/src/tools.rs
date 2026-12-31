@@ -582,6 +582,9 @@ impl Backend {
                         if let Some(side) = nuzky_engine::audio::sound_only_in(&self.host.cache_dir, asset) {
                             json["soundOnlyIn"] = json!(side);
                         }
+                        if let Some((video, true)) = nuzky_engine::speech::youtube_song(asset) {
+                            json["missingSong"] = json!(format!("youtube:{video}"));
+                        }
                     }
                 }
                 if !unfiltered {
@@ -2777,7 +2780,10 @@ impl Backend {
         };
         let mut answer = json!({});
         if let Some(which) = &args.template {
-            let (name, timeline, missing) = team_things::template_timeline(&Whose::of(&state.project), which)?;
+            let stopped = || self.closed.load(Ordering::Acquire) || self.host.session.check_run(&run_id).is_err();
+            let whose = Whose::of(&state.project);
+            let (name, timeline, missing) =
+                team_things::template_timeline(&whose, which, &self.host.cache_dir, stopped)?;
             apply(&mut project, EditCmd::UseTemplate { timeline: Box::new(timeline) })?;
             answer["template"] = json!(name);
             answer["missing"] = json!(missing);

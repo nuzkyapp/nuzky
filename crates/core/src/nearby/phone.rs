@@ -93,16 +93,18 @@ fn announce(nearby: &Nearby, announced: &mut bool) -> Result<()> {
     nearby.meet().map(|_| ())
 }
 
-fn connect(nearby: &Nearby, computer: &Device, bulk: bool) -> Result<Wire> {
+/// The connection, and whether the computer knows projects of teams.
+fn connect(nearby: &Nearby, computer: &Device, bulk: bool) -> Result<(Wire, bool)> {
     let mut failed = anyhow::anyhow!("it has no address");
     for address in &computer.addresses {
         let Ok(ip) = address.parse::<IpAddr>() else { continue };
         match Wire::connect(SocketAddr::new(ip, computer.port), &nearby.me, &computer.key) {
             Ok(mut wire) => {
                 let id = nearby.place.account().device_id().context("nobody is signed in")?;
-                wire.send(&Ask::Hello { id, name: crate::sync::computer().to_owned(), bulk })?;
+                wire.send(&Ask::Hello { id, name: crate::sync::computer().to_owned(), bulk, teams: true })?;
                 match wire.receive::<Answer>(&|| false)? {
-                    Answer::Done => return Ok(wire),
+                    Answer::Done => return Ok((wire, false)),
+                    Answer::Hello { teams } => return Ok((wire, teams)),
                     _ => bail!("the computer did not greet back"),
                 }
             }
@@ -123,6 +125,8 @@ struct Visit<'a> {
     nearby: &'a Arc<Nearby>,
     computer: &'a Device,
     wire: Wire,
+    /// The computer knows projects of teams; an older one gets none.
+    teams: bool,
     version: String,
     projects: Vec<Listed>,
     deleted: HashSet<String>,
@@ -141,7 +145,7 @@ impl Drop for Visit<'_> {
 
 impl<'a> Visit<'a> {
     fn start(nearby: &'a Arc<Nearby>, computer: &'a Device) -> Result<Self> {
-        let wire = connect(nearby, computer, false)?;
+        let (wire, teams) = connect(nearby, computer, false)?;
         nearby.arrived(&computer.id);
         if let Some(editing) = &mut nearby.live.lock().unwrap().editing {
             editing.granted = None;
@@ -150,6 +154,7 @@ impl<'a> Visit<'a> {
             nearby,
             computer,
             wire,
+            teams,
             version: String::new(),
             projects: Vec::new(),
             deleted: HashSet::new(),
@@ -353,7 +358,7 @@ impl<'a> Visit<'a> {
     fn step(&self, here: Option<&Mine>, there: Option<&Listed>) -> Step {
         let id = here.map(|m| &m.id).or(there.map(|p| &p.id));
         let mine = match here {
-            Some(mine) if mine.busy => Side::Busy,
+            Some(mine) if mine.busy || (mine.team && !self.teams) => Side::Busy,
             Some(mine) => Side::Has(&mine.carried.hash),
             None => Side::Absent,
         };
@@ -547,6 +552,9 @@ impl<'a> Visit<'a> {
 
     /// Gives the computer this phone's version, once its files are there. `base` is what it replaces there.
     fn put(&mut self, here: &Mine, base: Option<String>) -> Result<()> {
+        if here.team && !self.teams {
+            return Ok(());
+        }
         let nearby = self.nearby;
         let waits = (here.id.clone(), here.carried.hash.clone());
         if self.haul.is_some() && self.need_files.contains(&waits) {
@@ -680,7 +688,7 @@ fn carry_files(
     files: Vec<(Part, u64)>,
     sending: bool,
 ) -> Result<()> {
-    let mut wire = connect(nearby, computer, true)?;
+    let (mut wire, _) = connect(nearby, computer, true)?;
     let stopped = || nearby.stop_copying.load(Ordering::Relaxed) || !nearby.live.lock().unwrap().signed_in;
     let started = Instant::now();
     let mut went = 0;

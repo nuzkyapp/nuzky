@@ -18,7 +18,7 @@ use anyhow::Result;
 use nuzky_account::Account;
 use nuzky_account::teams::{ItemChange, TeamError, explain};
 use nuzky_mcp::team_library::{self, Action, Change, Item, Kind, Library, Team};
-use nuzky_mcp::team_style;
+use nuzky_mcp::{team_looks, team_style};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -537,6 +537,7 @@ impl Round<'_> {
         if self.send(subject, team)? {
             self.pull(subject, team)?;
         }
+        place_looks(&team.id);
         Ok(())
     }
 
@@ -777,6 +778,9 @@ impl Round<'_> {
             return team_library::update(&team.id, refuse).map_err(here);
         }
         team_library::finish(&team.id, item).map_err(here)?;
+        if matches!(item.kind, Kind::Font | Kind::Lut) {
+            place_looks(&team.id);
+        }
         tell_soon();
         Ok(())
     }
@@ -830,6 +834,13 @@ fn settle(library: &mut Library, sent: &Change, item: Option<Item>) {
             }
         }
         take(library, item);
+    }
+}
+
+/// Puts the team's fonts and LUTs where every renderer looks for them.
+pub(crate) fn place_looks(team: &str) {
+    if let Err(error) = team_looks::place(team) {
+        log::warn!("Putting a team's fonts and LUTs in place failed: {error:#}");
     }
 }
 

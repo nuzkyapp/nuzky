@@ -2202,6 +2202,19 @@ export type MicLevel = {
  */
 export type MicWarning = "loud" | "quiet" | "silent";
 
+/**
+ * A song of the project with silence in its place.
+ */
+export type MissingSong = {
+  assetId: string,
+  videoId: string,
+  title: string,
+  /**
+   * This device has the song from another project, so it comes back without a download or a question.
+   */
+  here: boolean,
+};
+
 export type ModelKind = "speech" | "vision" | "scene" | "separation" | "enhance" | "voice" | "object";
 
 /**
@@ -3003,6 +3016,75 @@ export type ShapeStyle = {
 };
 
 /**
+ * What the person decided about what `SharePlan` found.
+ */
+export type ShareChoices = {
+  /**
+   * Videos to make empty shots, by a clip of each.
+   */
+  empty: Array<EmptyClip>,
+  origins: Array<SoundOrigin>,
+};
+
+export type ShareFont = {
+  family: string,
+  weight: number,
+  italic: boolean,
+  fileName: string,
+};
+
+export type ShareLut = {
+  id: string,
+  name: string,
+};
+
+/**
+ * What sharing a template takes. It goes once `videos`, `stuck` and `unsure` are empty or answered (`ShareChoices`).
+ */
+export type SharePlan = {
+  name: string,
+  /**
+   * Videos in it, which a team does not store: each has to become an empty shot.
+   */
+  videos: Array<PlannedClip>,
+  /**
+   * Videos of which it plays only the sound, by name. No empty shot takes their place, so they have to go from the
+   * project the template is made of.
+   */
+  stuck: Array<string>,
+  /**
+   * Sounds from a template an older Nuzky saved: the person says whether they are songs from YouTube.
+   */
+  unsure: Array<ShareSound>,
+  /**
+   * Songs from YouTube, by name, which go as a link with silence in their place.
+   */
+  songs: Array<string>,
+  /**
+   * Sound files that go along, by name, to which the team needs the rights.
+   */
+  sounds: Array<string>,
+  /**
+   * Fonts the person installed that go along, to which the team needs the rights, but those the team has.
+   */
+  fonts: Array<ShareFont>,
+  /**
+   * Fonts of the system, which do not go; others may lack them.
+   */
+  systemFonts: Array<string>,
+  luts: Array<ShareLut>,
+  /**
+   * Effects from plugins, which do not go, so it looks different for whoever lacks them.
+   */
+  effects: Array<string>,
+};
+
+export type ShareSound = {
+  assetId: string,
+  name: string,
+};
+
+/**
  * What an undo, a redo or a restored version did to the timelines.
  */
 export type Shown = {
@@ -3105,6 +3187,22 @@ export type SongDrop = {
 };
 
 /**
+ * What to ask the person, in one question, before the first song of a template downloads.
+ */
+export type SongSetup = {
+  /**
+   * They agreed already that the rights to the music are theirs to check (`sounds::confirm_youtube_rights`).
+   */
+  rights: boolean,
+  tool: SongTool,
+};
+
+/**
+ * What downloads songs from YouTube here.
+ */
+export type SongTool = "ready" | "download" | "install" | "onComputer";
+
+/**
  * A sound the library offers.
  */
 export type Sound = {
@@ -3166,6 +3264,14 @@ export type SoundKind = "music" | "effect";
  * Who makes a sound from words.
  */
 export type SoundMaker = "chatgpt" | "openrouter" | "elevenlabs";
+
+export type SoundOrigin = {
+  assetId: string,
+  /**
+   * The link of the video a song is from; none for a sound that is not from YouTube.
+   */
+  youtube: string | null,
+};
 
 /**
  * One page of online results.
@@ -4227,6 +4333,10 @@ export type TemplateInfo = {
    */
   builtIn: boolean,
   /**
+   * The team that shares it, by its id.
+   */
+  team: string | null,
+  /**
    * The empty shots in the order they play.
    */
   shots: Array<TemplateShot>,
@@ -4237,6 +4347,10 @@ export type TemplateInfo = {
    * The song it plays, by name.
    */
   music: string | null,
+  /**
+   * Songs from YouTube it holds only silence in place of, which a computer downloads for a project made from it.
+   */
+  songs: Array<MissingSong>,
   /**
    * What this computer lacks, one line each, and what happens without it.
    */

@@ -5,12 +5,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_engine::Project;
 use nuzky_engine::format::{self, Saved};
+use nuzky_engine::speech::{OWN_ID_CHARS, is_music, song_named};
 use nuzky_session::store;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -27,8 +27,6 @@ const EMPTY_SHOT: &str = "nuzky-empty-shot:";
 const EDGE: u64 = 1 << 20;
 const BLOCK: u64 = 64 << 10;
 const BLOCKS: u64 = 16;
-/// A font file larger than this, as system collections are, stays where it is.
-const MAX_FONT: u64 = 40 << 20;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -149,6 +147,31 @@ fn assets(body: &mut Value) -> impl Iterator<Item = &mut Value> {
     body.get_mut("assets").and_then(Value::as_array_mut).into_iter().flatten()
 }
 
+/// The name a sound goes under. Only its folder says that a sound AI made or one of a plugin is music, and the folder
+/// stays here, so such a sound takes a name that says it anywhere (`speech::is_music`).
+fn travelling_name(path: &Path, name: &str, key: &str) -> String {
+    if !is_music(path) || is_music(Path::new(name)) {
+        return name.to_owned();
+    }
+    let hash = key.split_once('-').map_or(key, |(_, hash)| hash);
+    let kind = path.extension().map(|kind| format!(".{}", kind.to_string_lossy())).unwrap_or_default();
+    format!("own-{}{kind}", &hash[..OWN_ID_CHARS])
+}
+
+const PICTURES: [&str; 13] =
+    ["png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "avif", "mp4", "mov", "m4v", "mkv", "avi"];
+
+/// Whether the file at `here` may stand for one that comes as `name`: both music or both speech, and no other song.
+/// Pictures and videos are neither.
+pub fn sounds_like(here: &Path, name: &str) -> bool {
+    if Path::new(name).extension().is_some_and(|x| PICTURES.iter().any(|kind| x.eq_ignore_ascii_case(kind))) {
+        return true;
+    }
+    let song = |name: &str| song_named(name).map(|(id, silent)| (id.to_owned(), silent));
+    let known = here.file_name().map(|known| known.to_string_lossy().into_owned()).unwrap_or_default();
+    is_music(here) == is_music(Path::new(name)) && song(&known) == song(name)
+}
+
 fn reels(body: &mut Value) -> Vec<&mut Value> {
     let mut found = Vec::new();
     let mut look = vec![body];
@@ -181,12 +204,12 @@ pub fn carry(project: &Project, notes: &mut Notes) -> Result<Carried> {
         }
         let path = PathBuf::from(asset["path"].as_str().unwrap_or_default());
         let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+        let sound = asset["kind"] == "audio";
         asset["path"] = match note(notes, &path) {
             Some(note) => {
-                parts.insert(
-                    note.key.clone(),
-                    Part { key: note.key.clone(), name, bytes: note.bytes, what: What::Media },
-                );
+                let sent = if sound { travelling_name(&path, &name, &note.key) } else { name };
+                let part = Part { key: note.key.clone(), name: sent, bytes: note.bytes, what: What::Media };
+                parts.insert(note.key.clone(), part);
                 if path.exists() || !sources.contains_key(&note.key) {
                     sources.insert(note.key.clone(), path);
                 }
@@ -245,48 +268,11 @@ fn looks(body: &Value) -> Vec<(What, PathBuf, String)> {
         })
         .collect();
     if !families.is_empty() {
-        for path in installed_fonts().iter().filter(|(family, _)| families.contains(family)).map(|(_, path)| path) {
+        for path in
+            nuzky_mcp::fonts::installed().iter().filter(|(family, _)| families.contains(family)).map(|(_, path)| path)
+        {
             let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
             found.push((What::Font, path.clone(), name));
-        }
-    }
-    found
-}
-
-type Fonts = Arc<Vec<(String, PathBuf)>>;
-
-/// The families and files of the fonts the person added themselves, not those of the system.
-pub(crate) fn installed_fonts() -> Fonts {
-    static FONTS: Mutex<Option<(u64, Fonts)>> = Mutex::new(None);
-    let version = nuzky_engine::text::fonts_version();
-    let mut known = FONTS.lock().unwrap();
-    if let Some((_, fonts)) = known.as_ref().filter(|(of, _)| *of == version) {
-        return fonts.clone();
-    }
-    let fonts = Arc::new(read_fonts());
-    *known = Some((version, fonts.clone()));
-    fonts
-}
-
-fn read_fonts() -> Vec<(String, PathBuf)> {
-    let mut dirs = vec![store::data_dir().join("fonts")];
-    if let Some(home) = std::env::home_dir() {
-        for place in ["Library/Fonts", ".local/share/fonts", ".fonts", "AppData/Local/Microsoft/Windows/Fonts"] {
-            dirs.push(home.join(place));
-        }
-    }
-    let mut found = Vec::new();
-    while let Some(dir) = dirs.pop() {
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            let font = path.extension().is_some_and(|x| ["ttf", "otf"].iter().any(|kind| x.eq_ignore_ascii_case(kind)));
-            if path.is_dir() {
-                dirs.push(path);
-            } else if font && entry.metadata().is_ok_and(|meta| meta.len() <= MAX_FONT) {
-                let families: BTreeSet<_> =
-                    std::fs::read(&path).map(nuzky_engine::text::families_in).unwrap_or_default().into_iter().collect();
-                found.extend(families.into_iter().map(|family| (family, path.clone())));
-            }
         }
     }
     found
@@ -369,5 +355,23 @@ mod tests {
             assert_eq!(Path::new(&land(Some(&project)).assets[0].path), away);
             assert!(Path::new(&land(None).assets[0].path).ends_with("lost/clip.mp4"));
         }
+    }
+
+    /// Content alone would let a voiceover play from a song of the library, and lyrics become captions.
+    #[test]
+    fn a_sound_goes_over_as_the_music_or_the_speech_it_is() {
+        let key = format!("9-{}", "0a".repeat(20));
+        let sent = |path: &str| {
+            let path = Path::new(path);
+            travelling_name(path, &path.file_name().unwrap().to_string_lossy(), &key)
+        };
+        let music = format!("own-{}.mp3", "0a".repeat(16));
+        assert_eq!(sent("/data/nuzky/sounds/openai-1f0c.mp3"), music);
+        assert_eq!(sent("/data/nuzky/sounds/youtube-dQw4w9WgXcQ.m4a"), "youtube-dQw4w9WgXcQ.m4a");
+        assert_eq!(sent("/home/jana/intro.mp3"), "intro.mp3");
+        let like = |here: &str, name: &str| sounds_like(Path::new(here), name);
+        assert!(like("/data/nuzky/sounds/openai-1f0c.mp3", &music) && like("/home/jana/a.mp3", "b.mp3"));
+        assert!(!like("/data/nuzky/sounds/openai-1f0c.mp3", "intro.mp3"));
+        assert!(!like("/a/youtube-dQw4w9WgXcQ-silent.flac", "youtube-dQw4w9WgXcQ.flac"));
     }
 }

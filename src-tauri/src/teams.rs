@@ -7,9 +7,12 @@ use nuzky_core::team_sync::{self, TeamsView};
 use nuzky_core::teams::{
     self, Added, Entry, FontChoice, People, Picked, Place, Ready, Revision, Storage, StyleStep, Suggestion,
 };
+use nuzky_mcp::songs::{self, MissingSong, SongSetup};
 use nuzky_mcp::sounds::Kind as SoundKind;
 use nuzky_mcp::team_library::{Kind, Role, Team};
+use nuzky_mcp::team_looks;
 use nuzky_mcp::team_style::{OwnStyle, TeamStyle};
+use nuzky_mcp::templates::{ShareChoices, SharePlan, TemplateInfo};
 use nuzky_session::Expect;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -248,8 +251,9 @@ pub async fn team_ready_item(account: String, team: String, item: String) -> Cmd
 #[tauri::command]
 pub async fn team_new_project(app: AppHandle, account: String, team: String, item: String) -> CmdResult<Snapshot> {
     log::info!(target: "action", "new project from a team's template");
-    let expected = account.clone();
-    let project = blocking(move || teams::project_from_template(&account, &team, &item)).await?;
+    let (expected, cache, work) = (account.clone(), app.state::<AppState>().cache_dir.clone(), teams::Work::start());
+    let project =
+        blocking(move || teams::project_from_template(&account, &team, &item, &cache, || work.stopped())).await?;
     teams::still(&expected).map_err(err)?;
     crate::open_created(&app, crate::store::new_project_path(), &project)
 }
@@ -309,4 +313,70 @@ pub async fn team_style_act(account: String, team: String, action: StyleStep) ->
 #[tauri::command]
 pub async fn team_own_style() -> CmdResult<OwnStyle> {
     blocking(teams::own_style).await
+}
+
+/// The team's templates as the templates page lists them, each with the id `team:<item>`.
+#[tauri::command]
+pub async fn team_templates(account: String, team: String) -> CmdResult<Vec<TemplateInfo>> {
+    blocking(move || teams::team_templates(&account, &team)).await
+}
+
+/// What sharing the person's own template takes, once they chose as `choices` say.
+#[tauri::command]
+pub async fn team_share_plan(account: String, team: String, id: String, choices: ShareChoices) -> CmdResult<SharePlan> {
+    blocking(move || teams::share_plan(&account, &team, &id, &choices)).await
+}
+
+#[tauri::command]
+pub async fn team_share_template(
+    account: String,
+    team: String,
+    id: String,
+    choices: ShareChoices,
+    rights: bool,
+    replace: bool,
+) -> CmdResult<String> {
+    log::info!(target: "action", "share a template with a team");
+    blocking(move || teams::share_template(&account, &team, &id, &choices, rights, replace)).await
+}
+
+/// What stands between the person and songs from YouTube: the rights they confirm once and yt-dlp.
+#[tauri::command]
+pub async fn song_setup() -> CmdResult<SongSetup> {
+    blocking(|| Ok(songs::setup())).await
+}
+
+/// The songs of the open project with silence in their place.
+#[tauri::command]
+pub fn missing_songs(state: State<'_, AppState>, expected_epoch: String) -> CmdResult<Vec<MissingSong>> {
+    let current = lock_session(&state.session, Some(&expected_epoch))?;
+    Ok(songs::missing(&current.host.session.state().map_err(err)?.project))
+}
+
+/// Puts a song in place of the silence `asset_id` as one undo step, every clip as it was. It is downloaded first when
+/// this computer lacks it, with `sound-progress` under `asset_id`; `team_cancel` stops it.
+#[tauri::command]
+pub async fn bring_back_song(app: AppHandle, asset_id: String, expected_epoch: String) -> CmdResult<Snapshot> {
+    let state = app.state::<AppState>();
+    let (here, project) = {
+        let current = lock_session(&state.session, Some(&expected_epoch))?;
+        let now = current.host.session.state().map_err(err)?;
+        (now.same_timeline(), now.project)
+    };
+    let (cache, app2, work) = (state.cache_dir.clone(), app.clone(), teams::Work::start());
+    let edit = blocking(move || {
+        let progress = progress(&app2, "sound-progress", &asset_id);
+        songs::bring_back(&project, &asset_id, &cache, || work.stopped(), progress)
+    })
+    .await?;
+    let snap = state.apply_batch(vec![edit], None, here, Some(&expected_epoch))?;
+    crate::jobs::prepare_media(&state, &snap.project);
+    Ok(snap)
+}
+
+/// The font families of the open project of which this computer keeps another version than its team's.
+#[tauri::command]
+pub fn other_font_versions(state: State<'_, AppState>, expected_epoch: String) -> CmdResult<Vec<String>> {
+    let current = lock_session(&state.session, Some(&expected_epoch))?;
+    Ok(team_looks::other_version(&current.host.session.state().map_err(err)?.project))
 }

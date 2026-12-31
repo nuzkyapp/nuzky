@@ -1,8 +1,12 @@
 import { create } from 'zustand';
 
 import type {
+  MissingSong,
   OwnStyle,
   OwnStyleRule,
+  ShareChoices,
+  SharePlan,
+  SongSetup,
   Team,
   TeamAdded,
   TeamEntry,
@@ -17,6 +21,7 @@ import type {
   TeamSuggestion,
   TeamsView,
   TeamView,
+  TemplateInfo,
   SoundKind,
 } from '../../src/lib/types';
 import { call, listen } from '../modules/nuzky-engine';
@@ -171,6 +176,10 @@ export const teams = {
   revertItem: (team: string, item: string, revision: number) => ask('teamRevertItem', { team, item, revision }),
   retry: (team: string) => ask('teamRetry', { team }),
   discardChange: (team: string, item: string) => ask('teamDiscardChange', { team, item }),
+  /** The team's templates with ids `team:<item>`; `newFromTeamTemplate` takes the bare item. */
+  templates: (team: string) => ask<TemplateInfo[]>('teamTemplates', { team }),
+  sharePlan: (team: string, id: string, choices: ShareChoices) => ask<SharePlan>('teamSharePlan', { team, id, choices }),
+  shareTemplate: (team: string, id: string, choices: ShareChoices, rights: boolean, replace = false) => ask<string>('teamShareTemplate', { team, id, choices, rights, replace }),
   readyItem: (team: string, item: string) => ask<TeamReady>('teamReadyItem', { team, item }),
 };
 
@@ -195,6 +204,18 @@ export async function moveVideo(team: string | null): Promise<string | null | un
   acceptSnapshot(await call<Snapshot>('setProjectTeam', { account: get().view?.account, team, epoch: snapshot.sessionEpoch }));
   return before;
 }
+
+/** The songs of the open project with silence in their place; `here` ones come back without a computer. */
+export const missingSongs = () => call<MissingSong[]>('missingSongs', { epoch: sessionEpoch() });
+export const songSetup = () => result<SongSetup>('songSetup');
+
+/** Puts a song this phone has in place of its silence as one undo step; the others come only on a computer (SONG_ON_COMPUTER). */
+export async function bringBackSong(assetId: string) {
+  acceptLate(await result<Snapshot>('bringBackSong', { assetId, epoch: sessionEpoch() }));
+}
+
+/** The fonts of the open project of which this phone keeps another version than its team's. */
+export const otherFontVersions = () => call<string[]>('otherFontVersions', { epoch: sessionEpoch() });
 
 export const forgetLeft = () => set({ left: [] });
 

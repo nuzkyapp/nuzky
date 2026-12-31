@@ -8,7 +8,9 @@ use std::sync::atomic::Ordering;
 use anyhow::{Context, Result};
 use nuzky_core::team_sync::{self, TeamsView};
 use nuzky_core::teams::{self, Picked, Place};
+use nuzky_mcp::songs;
 use nuzky_mcp::team_library::Team;
+use nuzky_mcp::templates::ShareChoices;
 use nuzky_session::{Expect, store};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -110,7 +112,17 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
         "teamOwnStyle" => job(|| Ok(json!(teams::own_style()?))),
         "teamReadyItem" => with(args, "item", teams::ready),
         "teamSoundFile" => with(args, "item", teams::sound_file),
-        "teamNewProject" => with(args, "item", new_project),
+        "teamTemplates" => on_team(args, teams::team_templates),
+        "teamSharePlan" => args.read::<ShareChoices>("choices").and_then(|choices| {
+            with(args, "id", move |account, team, id| teams::share_plan(account, team, id, &choices))
+        }),
+        "teamShareTemplate" => args.read::<ShareChoices>("choices").and_then(|choices| {
+            let (rights, replace) = (args.flag("rights"), args.flag("replace"));
+            with(args, "id", move |account, team, id| {
+                teams::share_template(account, team, id, &choices, rights, replace)
+            })
+        }),
+        "songSetup" => job(|| Ok(json!(songs::setup()))),
         _ => return None,
     })
 }
@@ -126,8 +138,8 @@ fn add_files(args: &Args) -> Result<Value> {
 }
 
 /// Makes a project of the team from one of its templates and answers its path, to be opened with `open`.
-fn new_project(account: &str, team: &str, item: &str) -> Result<PathBuf> {
-    let project = teams::project_from_template(account, team, item)?;
+fn new_project(account: &str, team: &str, item: &str, cache: &Path) -> Result<PathBuf> {
+    let project = teams::project_from_template(account, team, item, cache, || false)?;
     teams::still(account)?;
     let path = store::new_project_path();
     store::create(&path, &project)?;
@@ -141,6 +153,7 @@ fn app(method: &str, args: &Args, app: &mut App) -> Option<Result<Value>> {
             let trashed = args.flag("trashed");
             on_team(args, move |account, team| teams::items(account, team, kind, trashed, &cache))
         }),
+        "teamNewProject" => with(args, "item", move |account, team, item| new_project(account, team, item, &cache)),
         "teamPicture" => {
             let library = app.library.clone();
             with(args, "item", move |account, team, item| teams::picture(account, team, item, &library, &cache))
@@ -161,6 +174,9 @@ fn project(method: &str, args: &Args, open: &Open, cache: &Path) -> Option<Resul
     let work = match method {
         "teamUseItem" => use_item,
         "setProjectTeam" => set_team,
+        "missingSongs" => missing_songs,
+        "bringBackSong" => bring_back_song,
+        "otherFontVersions" => other_font_versions,
         _ => return None,
     };
     let epoch = args.epoch().context("epoch is missing").map(drop);
@@ -194,4 +210,26 @@ fn set_team(args: &Args, open: &Open, _: &Path) -> Result<Value> {
     let mark = teams::mark(args.maybe_text("account"), args.maybe_text("team"))?;
     open.host.session.set_team(mark, Expect::default())?;
     open.snapshot()
+}
+
+/// The songs of the project with silence in their place.
+fn missing_songs(_: &Args, open: &Open, _: &Path) -> Result<Value> {
+    Ok(json!(songs::missing(&open.project()?)))
+}
+
+/// Puts a song this phone has in place of the silence `assetId` as one undo step. Only a computer downloads one.
+fn bring_back_song(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
+    let (host, epoch, asset) = (open.host.clone(), args.epoch().map(str::to_owned), args.text("assetId")?);
+    let (project, there, cache) = (open.project()?, host.session.state()?.same_timeline(), cache.to_path_buf());
+    jobs::spawn("teamUse", move |cancel, report| {
+        let stopped = || cancel.load(Ordering::Relaxed);
+        let edit = songs::bring_back(&project, &asset, &cache, stopped, |part| report(part, "Downloading"))?;
+        jobs::check(cancel)?;
+        media::place(&host, epoch.as_deref(), vec![edit], there)
+    })
+}
+
+/// The font families of the project of which this phone keeps another version than its team's.
+fn other_font_versions(_: &Args, open: &Open, _: &Path) -> Result<Value> {
+    Ok(json!(nuzky_mcp::team_looks::other_version(&open.project()?)))
 }

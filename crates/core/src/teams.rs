@@ -19,7 +19,8 @@ use nuzky_engine::{Project, color, text};
 use nuzky_mcp::sounds::{self, Kind as SoundKind};
 use nuzky_mcp::team_library::{self, Item, Kind, Role, Team};
 use nuzky_mcp::team_style::{self, OwnRule, OwnStyle, TeamStyle};
-use nuzky_mcp::{caption_styles, templates};
+use nuzky_mcp::templates::{ShareChoices, SharePlan, TemplateInfo};
+use nuzky_mcp::{caption_styles, songs, team_looks, templates};
 use nuzky_session::store;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -223,7 +224,11 @@ fn member(expected: &str, team: &str) -> Result<Team> {
 
 /// Runs `work` on the team, whose every change is refused once another account than `expected` is signed in.
 fn on<T>(expected: &str, team: &str, work: impl FnOnce(Team) -> Result<T>) -> Result<T> {
-    team_library::as_account(expected, || work(member(expected, team)?))
+    team_library::as_account(expected, || {
+        let done = work(member(expected, team)?)?;
+        team_sync::place_looks(team);
+        Ok(done)
+    })
 }
 
 fn found(expected: &str, team: &str, item: &str) -> Result<Item> {
@@ -452,13 +457,9 @@ pub fn picture(expected: &str, team: &str, item: &str, library: &Library, cache:
     match item.kind {
         Kind::Image => image_picture(cache, hash, &path).map(Some),
         Kind::Template => {
-            let to = picture_path(cache, hash);
-            if !to.is_file() {
-                let project = templates::project(templates::timeline_in(&path)?)?;
-                let Some(png) = library.picture_of(project) else { return Ok(None) };
-                sounds::publish(&to, |file| Ok(std::io::Write::write_all(file, &png)?))?;
-            }
-            Ok(Some(to))
+            let id = template_id(&item.id);
+            let drawn = crate::templates::poster(library, &id)?;
+            Ok(drawn.map(|_| templates::poster_path(&id)))
         }
         _ => Ok(None),
     }
@@ -478,30 +479,13 @@ pub fn sound_file(expected: &str, team: &str, item: &str) -> Result<PathBuf> {
     team_library::file(team, hash)?.with_context(|| missing(&item))
 }
 
-fn missing(item: &Item) -> String {
-    format!("TEAM_FILE_MISSING: {} is not downloaded yet. It comes once Nuzky is online.", item.name)
+/// How `nuzky_mcp::templates` names a template of a team.
+fn template_id(item: &str) -> String {
+    format!("team:{item}")
 }
 
-/// The YouTube video a sound file is a song of, by its name or as it is one Nuzky downloaded. Such a song is shared as
-/// a link only.
-fn song_of(path: &Path) -> Option<String> {
-    fn named(path: &Path) -> Option<&str> {
-        let name = path.file_stem()?.to_str()?.strip_prefix("youtube-")?;
-        let id = name.strip_suffix("-silent").unwrap_or(name);
-        let valid = id.len() == 11 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-        valid.then_some(id)
-    }
-    if let Some(id) = named(path) {
-        return Some(id.to_owned());
-    }
-    let size = path.metadata().ok()?.len();
-    let mut songs = std::fs::read_dir(sounds::library_dir()).ok()?.flatten().map(|entry| entry.path());
-    let same = |song: &PathBuf| {
-        named(song).is_some()
-            && song.metadata().is_ok_and(|meta| meta.len() == size)
-            && team_library::hash_of(song).ok() == team_library::hash_of(path).ok()
-    };
-    songs.find(same).and_then(|song| named(&song).map(str::to_owned))
+fn missing(item: &Item) -> String {
+    format!("TEAM_FILE_MISSING: {} is not downloaded yet. It comes once Nuzky is online.", item.name)
 }
 
 /// Checks that the file at `path` is what an item of `kind` holds, whatever its name says, and measures it for the
@@ -541,24 +525,12 @@ pub(crate) fn check_file(kind: Kind, path: &Path) -> Result<Map<String, Value>> 
             json!({ "lutId": lut_id(&text) })
         }
         Kind::Template => {
-            let (name, timeline) = templates::timeline_in(path).map_err(|e| anyhow::anyhow!("does not open: {e:#}"))?;
+            let (_, timeline) = templates::timeline_in(path).map_err(|e| anyhow::anyhow!("does not open: {e:#}"))?;
             let video = timeline.assets.iter().find(|asset| asset.kind == AssetKind::Video);
             if let Some(video) = video {
-                bail!(
-                    "holds the video {}, and teams don't share videos. Save the template with an empty shot in its place",
-                    video.name
-                );
+                bail!("holds the video {}, and teams don't share videos", video.name);
             }
-            let songs: Vec<String> =
-                timeline.assets.iter().filter_map(|asset| song_of(Path::new(&asset.path))).collect();
-            let project = templates::project((name, timeline))?;
-            json!({
-                "shots": project.empty_shots().len(),
-                "durationUs": project.duration_us(),
-                "width": project.canvas.width,
-                "height": project.canvas.height,
-                "songs": songs,
-            })
+            json!({})
         }
         Kind::Rule | Kind::Setting | Kind::CaptionStyle | Kind::YoutubeSong => bail!("is not kept as a file"),
     };
@@ -597,7 +569,6 @@ fn add_file(expected: &str, team: &Team, kind: Kind, path: &Path, details: Detai
     let stem = path.file_stem().map(|stem| stem.to_string_lossy().into_owned()).unwrap_or_default();
     let name = match kind {
         Kind::Font => font_name(&meta),
-        Kind::Template => templates::timeline_in(path)?.0,
         _ => stem,
     };
     let name = line(details.name.as_deref().unwrap_or(&name));
@@ -659,13 +630,14 @@ pub fn add_files(
         let mut done = Added::default();
         for path in paths {
             crate::jobs::check_cancelled(cancel)?;
-            let song = (kind == Kind::Sound).then(|| song_of(path)).flatten();
+            let song = (kind == Kind::Sound).then(|| songs::origin(path)).flatten();
             let ended = match song {
                 Some(id) => put_song(&team, &id).map_err(|_| {
                     anyhow::anyhow!(
                         "is a song from YouTube, which a team shares as a link. Add it by its link on a computer"
                     )
                 }),
+                None if kind == Kind::Template => add_template_file(expected, &team.id, path),
                 None => add_file(expected, &team, kind, path, Details { role, ..Details::default() }),
             };
             keep(&mut done, ended, || path.file_name().unwrap_or_default().to_string_lossy().into_owned())?;
@@ -759,38 +731,70 @@ fn add_caption_style(expected: &str, team: &str, name: &str, replace: bool) -> R
     team_library::put(team, before.as_deref(), Kind::CaptionStyle, &style.name, meta, None)
 }
 
-/// Shares the person's own template `id`, as `add_caption_style` a style.
-fn add_template(expected: &str, team: &str, id: &str, replace: bool) -> Result<String> {
-    let team = member(expected, team)?;
-    let known = templates::info(id).context("UNKNOWN_TEMPLATE: That template isn't there any more.");
-    let name = known.map_err(|error| anyhow::anyhow!("{error}"))?.name;
-    let before = in_place_of(&team.id, Kind::Template, &name, replace)?;
-    let file = std::env::temp_dir().join(format!("nuzky-{}.{}", new_id(), templates::EXTENSION));
-    let added = templates::export(id, &file)
-        .and_then(|()| add_file(expected, &team, Kind::Template, &file, Details::default()))
-        .map_err(|error| named(&name, error));
-    std::fs::remove_file(&file).ok();
-    let added = added?;
-    match before {
-        Some(before) if before != added => replace_with(expected, &team.id, &before, &added),
-        _ => Ok(added),
-    }
+/// Shares the person's own template `id` with the fonts and LUTs it needs. One with videos, or with sounds that may be
+/// songs from YouTube, asks for choices first (`share_plan`).
+fn add_template(team: &str, id: &str, rights: bool, replace: bool) -> Result<String> {
+    templates::info(id).map_err(|_| anyhow::anyhow!("UNKNOWN_TEMPLATE: That template isn't there any more."))?;
+    let choices = ShareChoices::default();
+    let plan = templates::share_plan(team, id, &choices)?;
+    ensure!(rights || plan.sounds.is_empty() && plan.fonts.is_empty(), RIGHTS);
+    bare(templates::share(team, id, &choices, replace)?)
 }
 
-/// Makes the content of the item `added` a new version of the item `before`, and drops the new item.
-fn replace_with(expected: &str, team: &str, before: &str, added: &str) -> Result<String> {
-    let new = found(expected, team, added)?;
-    team_library::update(team, |library| {
-        library.pending.retain(|change| change.item_id != added);
-        Ok(())
-    })?;
-    team_library::put(team, Some(before), new.kind, &new.name, new.meta, new.sha256)
+fn bare(id: String) -> Result<String> {
+    Ok(id.strip_prefix("team:").unwrap_or(&id).to_owned())
+}
+
+/// Shares a template file, by way of the person's own templates, where it does not stay.
+fn add_template_file(expected: &str, team: &str, path: &Path) -> Result<String> {
+    let own = templates::import(path).map_err(|error| anyhow::anyhow!("does not open: {error:#}"))?;
+    let shared = share_template(expected, team, &own.id, &ShareChoices::default(), true, false);
+    for file in templates::files(&own.id).unwrap_or_default() {
+        std::fs::remove_file(file).ok();
+    }
+    shared.map_err(|error| {
+        let text = format!("{error:#}");
+        anyhow::anyhow!("could not be shared: {}", text.split_once(": ").map_or(&*text, |(_, words)| words))
+    })
+}
+
+/// What sharing the person's own template takes, once they chose as `choices` say: the videos to make empty shots, the
+/// sounds to say the origin of, and what goes along or stays.
+pub fn share_plan(expected: &str, team: &str, id: &str, choices: &ShareChoices) -> Result<SharePlan> {
+    member(expected, team)?;
+    templates::share_plan(team, id, choices)
+}
+
+/// Shares the person's own template, and answers its item. `rights` confirms those to its sounds and fonts. Refused with
+/// TEMPLATE_HAS_VIDEO or SOUND_ORIGIN while the plan still asks, and with TEMPLATE_EXISTS while the team has one of that
+/// name and `replace` is not set.
+pub fn share_template(
+    expected: &str,
+    team: &str,
+    id: &str,
+    choices: &ShareChoices,
+    rights: bool,
+    replace: bool,
+) -> Result<String> {
+    on(expected, team, |_| {
+        if !rights {
+            let plan = templates::share_plan(team, id, choices)?;
+            ensure!(plan.sounds.is_empty() && plan.fonts.is_empty(), RIGHTS);
+        }
+        bare(templates::share(team, id, choices, replace)?)
+    })
+}
+
+/// The templates of a team as the templates page lists them, each with the id `team:<item>`.
+pub fn team_templates(expected: &str, team: &str) -> Result<Vec<TemplateInfo>> {
+    member(expected, team)?;
+    templates::list_team(team)
 }
 
 /// The font families the person installed, for them to pick from.
 pub fn fonts() -> Vec<FontChoice> {
     let mut families: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (family, path) in carry::installed_fonts().iter() {
+    for (family, path) in nuzky_mcp::fonts::installed().iter() {
         families.entry(family.clone()).or_default().push(path.to_string_lossy().into_owned());
     }
     families.into_iter().map(|(family, paths)| FontChoice { family, paths }).collect()
@@ -1065,15 +1069,9 @@ pub fn ready(expected: &str, team: &str, item: &str) -> Result<Ready> {
         Kind::Lut => {
             let hash = item.sha256.as_deref().unwrap_or_default();
             let path = team_library::file(team, hash)?.with_context(|| missing(&item))?;
-            let text = color::read_cube_text(&path).map_err(anyhow::Error::msg)?;
-            let id = lut_id(&text);
             let dir = crate::luts::dir().map_err(anyhow::Error::msg)?;
-            let file = color::lut_file(&dir, &id).context("a hash is an id")?;
-            // Beside the person's own LUTs, where the renderer looks, but not on their list.
-            if !file.is_file() {
-                std::fs::create_dir_all(&dir)?;
-                nuzky_engine::replace::write_whole(&file, &text)?;
-            }
+            let id = team_looks::store_lut(&dir, &path).map_err(anyhow::Error::msg)?;
+            team_looks::place(team)?;
             Ok(Ready::Lut { lut: LutInfo { id, name: item.name } })
         }
         Kind::CaptionStyle => {
@@ -1087,14 +1085,19 @@ pub fn ready(expected: &str, team: &str, item: &str) -> Result<Ready> {
     }
 }
 
-/// A new project of the team made from one of its templates, its shots empty.
-pub fn project_from_template(expected: &str, team: &str, item: &str) -> Result<Project> {
+/// A new project of the team made from one of its templates, its shots empty. Songs from YouTube that do not come, as on
+/// a phone, are silence (`songs::missing`).
+pub fn project_from_template(
+    expected: &str,
+    team: &str,
+    item: &str,
+    cache: &Path,
+    cancelled: impl Fn() -> bool,
+) -> Result<Project> {
     let item = found(expected, team, item)?;
     ensure!(item.kind == Kind::Template, "INVALID_ARGUMENTS: {} is no template", item.name);
-    let hash = item.sha256.as_deref().unwrap_or_default();
-    let path = team_library::file(team, hash)?.with_context(|| missing(&item))?;
-    let (_, timeline) = templates::timeline_in(&path)?;
-    let mut project = templates::project((item.name, timeline))?;
+    team_library::file(team, item.sha256.as_deref().unwrap_or_default())?.with_context(|| missing(&item))?;
+    let mut project = templates::project(templates::timeline_with_songs(&template_id(&item.id), cache, cancelled)?)?;
     made_for(&mut project, mark(Some(expected), Some(team))?);
     Ok(project)
 }
@@ -1149,7 +1152,7 @@ pub fn suggestions(expected: &str, team: &str, cache: &Path) -> Result<Vec<Sugge
     }
     let own = templates::list().into_iter().filter(|template| !template.built_in && template.error.is_none());
     for template in own.filter(|template| !named(Kind::Template, &template.name)) {
-        out.push(suggest(Kind::Template, format!("template:{}", template.id), &template.name, false));
+        out.push(suggest(Kind::Template, format!("template:{}", template.id), &template.name, true));
     }
     for sound in sounds::downloaded().into_iter().take(MANY) {
         let (kind, there) = match sound.id.split_once(':') {
@@ -1164,7 +1167,7 @@ pub fn suggestions(expected: &str, team: &str, cache: &Path) -> Result<Vec<Sugge
         }
     }
     families.extend(styles.iter().filter_map(|style| style.style.font_family.clone()));
-    let installed: HashSet<String> = carry::installed_fonts().iter().map(|(family, _)| family.clone()).collect();
+    let installed: HashSet<String> = nuzky_mcp::fonts::installed().iter().map(|(family, _)| family.clone()).collect();
     let mut families: Vec<String> = families.into_iter().filter(|family| installed.contains(family)).collect();
     families.sort();
     for family in families {
@@ -1226,12 +1229,12 @@ pub fn add_own(
                     add_file(expected, &to, Kind::Image, Path::new(what), Details { name, ..Details::default() })
                 }
                 "caption-style" => add_caption_style(expected, team, what, replace),
-                "template" => add_template(expected, team, what, replace),
+                "template" => add_template(team, what, rights, replace),
                 "sound" => add_sound(expected, team, what, rights, cache, cancel),
                 "lut" => add_lut(expected, &to, what),
                 "font" => {
                     let paths: Vec<PathBuf> = {
-                        let fonts = carry::installed_fonts();
+                        let fonts = nuzky_mcp::fonts::installed();
                         fonts.iter().filter(|(family, _)| family == what).map(|(_, path)| path.clone()).collect()
                     };
                     let added = add_files(expected, team, Kind::Font, &paths, None, rights, cancel)?;
@@ -1248,7 +1251,7 @@ pub fn add_own(
                     if text.starts_with("ACCOUNT_CHANGED") || text.starts_with("RIGHTS_UNCONFIRMED") {
                         return Err(error);
                     }
-                    if text.starts_with("TEAM_ITEM_EXISTS") {
+                    if text.starts_with("TEAM_ITEM_EXISTS") || text.starts_with("TEMPLATE_EXISTS") {
                         done.exists.push(id.clone());
                         continue;
                     }

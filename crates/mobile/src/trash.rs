@@ -23,7 +23,7 @@ const NOTE: &str = "trashed.json";
 /// copied video, a file of `recordings` for each voiceover.
 const OWNED: [&str; 2] = ["media", "recordings"];
 /// Folders of the data folder whose files never name one of those.
-const NAME_NO_MEDIA: [&str; 13] = [
+const NAME_NO_MEDIA: [&str; 14] = [
     "nearby",
     "media",
     "recordings",
@@ -37,6 +37,7 @@ const NAME_NO_MEDIA: [&str; 13] = [
     "luts",
     "teams",
     "team-media",
+    "templates",
 ];
 
 /// One change at a time: a project on its way into the Trash or out of it must not slip past the look for what projects
