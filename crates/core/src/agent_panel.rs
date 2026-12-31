@@ -9,7 +9,7 @@ use anyhow::Context as _;
 use base64::{Engine as _, prelude::BASE64_STANDARD};
 use nuzky_agent::{AgentEvent, AgentId, Message, Tools, Turn, forget_thinking};
 use nuzky_mcp::known::{Known, Task};
-use nuzky_mcp::{Access, Backend, Client, phone::Phone};
+use nuzky_mcp::{Access, Backend, Client, phone::Phone, team_style::Whose};
 use nuzky_session::host::Host;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -743,23 +743,34 @@ pub struct Reader {
 /// The message as the agent gets it: the user's words, then what they had selected.
 fn prompt(text: &str, context: &PromptContext, project: &nuzky_engine::Project, reader: &Reader) -> String {
     use nuzky_engine::model::{ClipContent, TrackKind};
+    let whose = Whose::of(project);
     let thumbnail;
     let text = if context.thumbnail {
         // What the user typed beside Make a thumbnail are their wishes.
-        thumbnail = nuzky_mcp::thumbnail_prompt(if text.trim().is_empty() { "none" } else { text }, reader.styled);
+        thumbnail =
+            nuzky_mcp::thumbnail_prompt(if text.trim().is_empty() { "none" } else { text }, reader.styled, &whose);
         thumbnail.as_str()
     } else {
         text
     };
     let mut lines = Vec::new();
-    if context.style {
+    if let Some(team) = whose.team().filter(|_| context.style) {
+        lines.push(format!(
+            "[Nuzky] The user writes from the page about the style, with a video of the team {} open: this is about how the team's videos are edited, not only this one. Read the guide's topic style and get_style. Agree on the exact change with them first, then propose it with change_style, changing the rule of the team about it rather than adding another, and say that it holds once they confirm it on that page. Their own style changes from there too, or from a personal video.",
+            team.name
+        ));
+    } else if context.style {
         lines.push(
             "[Nuzky] The user writes from the Your style page: this is about how you edit all their videos, not the open project. Read the guide's topic style and their style with get_style. Agree on the exact change with them first, then make it with change_style, changing the rule they have about it rather than adding another, and say in a sentence what changed; the page shows it at once.".to_owned(),
         );
     }
     if let Some(template) = project.template.as_ref().filter(|_| !context.style) {
+        let order = match whose {
+            Whose::Personal => "where it gives a rule or a number, over the creator's style",
+            Whose::Team(_) => "where the team's style says nothing, over the creator's own style",
+        };
         lines.push(format!(
-            "[Nuzky] This project is cut like {:?}, a finished video the user chose: follow get_state's template where it gives a rule or a number, over the creator's style, and take nothing of that video itself.",
+            "[Nuzky] This project is cut like {:?}, a finished video the user chose: follow get_state's template {order}, and take nothing of that video itself.",
             template.name
         ));
     }

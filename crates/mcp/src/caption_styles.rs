@@ -1,5 +1,5 @@
 //! The user's own caption styles (My styles), kept beside the projects for the app and agents, and the list of every
-//! text and caption style an agent can apply.
+//! text and caption style an agent can apply, with those of the team in a project of one.
 
 use std::path::PathBuf;
 
@@ -9,10 +9,12 @@ use nuzky_engine::edit::{
     CaptionPreset, EditCmd, Editor, TextPreset, TextStylePatch, caption_preset, caption_presets, text_preset,
     text_presets,
 };
-use nuzky_engine::model::{Animation, Canvas, ClipContent, LetterCase, TextStyle};
+use nuzky_engine::model::{Animation, ClipContent, LetterCase, TextStyle};
 use serde_json::{Value, json};
 
 use crate::params::{StyleKind, TextStyles};
+use crate::team_style::Whose;
+use crate::team_things;
 
 /// Where My styles are kept.
 pub fn path() -> Result<PathBuf> {
@@ -40,7 +42,7 @@ fn free_among(name: &str, styles: &[CaptionPreset]) -> Result<()> {
     Ok(())
 }
 
-fn validate(style: &CaptionPreset) -> Result<()> {
+pub(crate) fn validate(style: &CaptionPreset) -> Result<()> {
     // Packages work across canvases; edits enforce the bounds of the actual canvas when applied.
     nuzky_session::text_style(&style.style, (7680, 7680)).map_err(|error| {
         anyhow::anyhow!("INVALID_ARGUMENTS: {}", error.to_string().trim_start_matches("INVALID_PROJECT: "))
@@ -172,9 +174,22 @@ pub fn replace(over: &[CaptionPreset], styles: Vec<CaptionPreset>) -> Result<boo
     Ok(true)
 }
 
-/// The user's saved style named `name`, else the built-in one: a style saved before a built-in one took its name stays
-/// the user's. A damaged My styles file leaves the built-in styles usable.
-pub fn find(name: &str) -> Result<CaptionPreset> {
+/// Before a name it means the user's own style, also where the team has one of the same name.
+const MINE: &str = "my:";
+
+/// The team's style named or with the id `name`, in a project of a team.
+fn of_the_team(whose: &Whose, name: &str) -> Option<CaptionPreset> {
+    let mut styles = team_things::caption_styles(whose).into_iter();
+    styles.find(|(id, style)| id == name || normalized(&style.name) == normalized(name)).map(|(_, style)| style)
+}
+
+/// The team's style named `name` in a project of a team, else the user's saved one, else the built-in one: a style saved
+/// before a built-in one took its name stays the user's. A damaged My styles file leaves the other styles usable.
+pub fn find(whose: &Whose, name: &str) -> Result<CaptionPreset> {
+    if let Some(style) = of_the_team(whose, name) {
+        return Ok(style);
+    }
+    let name = name.strip_prefix(MINE).unwrap_or(name);
     let mine = list();
     if let Some(style) = mine.iter().flatten().find(|style| normalized(&style.name) == normalized(name)) {
         return Ok(style.clone());
@@ -187,18 +202,21 @@ pub fn find(name: &str) -> Result<CaptionPreset> {
         .iter()
         .map(|preset| preset.name.to_lowercase().replace(' ', "_"))
         .chain(styles.into_iter().map(|style| style.name))
+        .chain(team_things::caption_styles(whose).into_iter().map(|(_, style)| style.name))
         .collect();
     anyhow::bail!("INVALID_ARGUMENTS: unknown style_preset {name:?}; use one of {}", names.join(", "))
 }
 
-/// The style a title named `name` takes: the user's saved one, else the Text tab's, else a caption style.
-fn find_for_text(name: &str) -> Result<CaptionPreset> {
-    let saved = list().is_ok_and(|mine| mine.iter().any(|style| normalized(&style.name) == normalized(name)));
+/// The style a title named `name` takes: the team's in a project of a team, else the user's saved one, else the Text
+/// tab's, else a caption style.
+fn find_for_text(whose: &Whose, name: &str) -> Result<CaptionPreset> {
+    let saved = of_the_team(whose, name).is_some()
+        || list().is_ok_and(|mine| mine.iter().any(|style| normalized(&style.name) == normalized(name)));
     match text_preset(name) {
         Some(TextPreset { name, style, anim_in, anim_out, .. }) if !saved => {
             Ok(CaptionPreset { name: name.clone(), style: style.clone(), anim_in: *anim_in, anim_out: *anim_out })
         }
-        _ => find(name).map_err(|error| {
+        _ => find(whose, name).map_err(|error| {
             let titles: Vec<_> = text_presets().iter().map(|preset| preset.name.as_str()).collect();
             anyhow::anyhow!("{error:#}, {}", titles.join(", "))
         }),
@@ -213,6 +231,7 @@ pub(crate) fn write_out(edits: &mut Value, project: &Project) -> Result<()> {
         *edits = serde_json::from_str(sent).context("INVALID_ARGUMENTS: edits must be a JSON array of edits")?;
     }
     let Some(edits) = edits.as_array_mut() else { return Ok(()) };
+    let whose = Whose::of(project);
     let mut now: Option<Editor> = None;
     let mut applied = 0;
     for i in 0..edits.len() {
@@ -252,7 +271,7 @@ pub(crate) fn write_out(edits: &mut Value, project: &Project) -> Result<()> {
         ensure!(takes_one, "INVALID_ARGUMENTS: edits[{i}]: only addText and updateClip take a stylePreset");
         let name =
             name.as_str().with_context(|| format!("INVALID_ARGUMENTS: edits[{i}].stylePreset is a style's name"))?;
-        let mut preset = find_for_text(name)?;
+        let mut preset = find_for_text(&whose, name)?;
         preset.style.scale_pixels(project.canvas.unit());
         if let Some(changes) = edit.remove("style") {
             let changes: Option<TextStylePatch> = serde_json::from_value(changes)
@@ -328,15 +347,17 @@ fn in_words(style: &TextStyle, anim_in: Option<Animation>, anim_out: Option<Anim
 }
 
 /// The looks to choose from by name, each in a few words with its sizes for `canvas`, for `text_styles`: those of one
-/// kind or all, and always My styles. With `names`, those styles whole instead.
-pub(crate) fn text_styles(args: &TextStyles, canvas: &Canvas) -> Result<Value> {
+/// kind or all, and always the team's in a project of a team and My styles. With `names`, those styles whole instead.
+pub(crate) fn text_styles(args: &TextStyles, project: &Project) -> Result<Value> {
+    let (canvas, whose) = (&project.canvas, Whose::of(project));
     let scaled = |mut preset: CaptionPreset| {
         preset.style.scale_pixels(canvas.unit());
         preset
     };
     let captions_only = args.kind == Some(StyleKind::Captions);
     if let Some(names) = &args.names {
-        let named = |name: &String| if captions_only { find(name) } else { find_for_text(name) }.map(scaled);
+        let named =
+            |name: &String| if captions_only { find(&whose, name) } else { find_for_text(&whose, name) }.map(scaled);
         return Ok(json!({"styles": names.iter().map(named).collect::<Result<Vec<_>>>()?}));
     }
     let words = |presets: Vec<CaptionPreset>| -> Value {
@@ -344,6 +365,13 @@ pub(crate) fn text_styles(args: &TextStyles, canvas: &Canvas) -> Result<Value> {
         Value::Object(presets.into_iter().map(scaled).map(line).collect())
     };
     let mut result = json!({});
+    let team = team_things::caption_styles(&whose);
+    let taken = |name: &str| team.iter().any(|(_, style)| normalized(&style.name) == normalized(name));
+    for (id, style) in &team {
+        let style = scaled(style.clone());
+        result["team_styles"][&style.name] =
+            json!({"id": id, "look": in_words(&style.style, style.anim_in, style.anim_out)});
+    }
     if !captions_only {
         for preset in text_presets() {
             let mut style = preset.style.clone();
@@ -357,7 +385,12 @@ pub(crate) fn text_styles(args: &TextStyles, canvas: &Canvas) -> Result<Value> {
     // A damaged My styles file leaves the built-in styles usable and says why.
     match list() {
         Ok(mine) if mine.is_empty() => {}
-        Ok(mine) => result["my_styles"] = words(mine),
+        Ok(mut mine) => {
+            for style in mine.iter_mut().filter(|style| taken(&style.name)) {
+                style.name.insert_str(0, MINE);
+            }
+            result["my_styles"] = words(mine);
+        }
         Err(error) => result["my_styles_error"] = json!(format!("{error:#}")),
     }
     Ok(result)

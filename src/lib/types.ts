@@ -922,7 +922,7 @@ export type CutLevel = {
 /**
  * Where the step in use comes from.
  */
-export type CutLevelSource = "chosen" | "style" | "default";
+export type CutLevelSource = "chosen" | "style" | "team" | "default";
 
 /**
  * What a transcript cut took out of one track.
@@ -2185,6 +2185,19 @@ export type MicLevel = {
  */
 export type MicWarning = "loud" | "quiet" | "silent";
 
+/**
+ * A song of the project with silence in its place.
+ */
+export type MissingSong = {
+  assetId: string,
+  videoId: string,
+  title: string,
+  /**
+   * This device has the song from another project, so it comes back without a download or a question.
+   */
+  here: boolean,
+};
+
 export type ModelKind = "speech" | "vision" | "scene" | "separation" | "enhance" | "voice" | "object";
 
 /**
@@ -2340,6 +2353,29 @@ export type ObjectLook = {
    * Whether the model is sure of the outline.
    */
   sure: boolean,
+};
+
+/**
+ * What of the person's own style can go to a team, for them to look at first.
+ */
+export type OwnStyle = {
+  rules: Array<OwnStyleRule>,
+  /**
+   * How many of their rules stay out, since they name a recording.
+   */
+  leftOut: number,
+};
+
+/**
+ * One rule or value of the person's own style, exactly as it would go to the team.
+ */
+export type OwnStyleRule = {
+  /**
+   * `rule` or `setting`.
+   */
+  kind: "rule" | "setting",
+  name: string,
+  text: string,
 };
 
 /**
@@ -2949,6 +2985,75 @@ export type ShapeStyle = {
 };
 
 /**
+ * What the person decided about what `SharePlan` found.
+ */
+export type ShareChoices = {
+  /**
+   * Videos to make empty shots, by a clip of each.
+   */
+  empty: Array<EmptyClip>,
+  origins: Array<SoundOrigin>,
+};
+
+export type ShareFont = {
+  family: string,
+  weight: number,
+  italic: boolean,
+  fileName: string,
+};
+
+export type ShareLut = {
+  id: string,
+  name: string,
+};
+
+/**
+ * What sharing a template takes. It goes once `videos`, `stuck` and `unsure` are empty or answered (`ShareChoices`).
+ */
+export type SharePlan = {
+  name: string,
+  /**
+   * Videos in it, which a team does not store: each has to become an empty shot.
+   */
+  videos: Array<PlannedClip>,
+  /**
+   * Videos of which it plays only the sound, by name. No empty shot takes their place, so they have to go from the
+   * project the template is made of.
+   */
+  stuck: Array<string>,
+  /**
+   * Sounds from a template an older Nuzky saved: the person says whether they are songs from YouTube.
+   */
+  unsure: Array<ShareSound>,
+  /**
+   * Songs from YouTube, by name, which go as a link with silence in their place.
+   */
+  songs: Array<string>,
+  /**
+   * Sound files that go along, by name, to which the team needs the rights.
+   */
+  sounds: Array<string>,
+  /**
+   * Fonts the person installed that go along, to which the team needs the rights, but those the team has.
+   */
+  fonts: Array<ShareFont>,
+  /**
+   * Fonts of the system, which do not go; others may lack them.
+   */
+  systemFonts: Array<string>,
+  luts: Array<ShareLut>,
+  /**
+   * Effects from plugins, which do not go, so it looks different for whoever lacks them.
+   */
+  effects: Array<string>,
+};
+
+export type ShareSound = {
+  assetId: string,
+  name: string,
+};
+
+/**
  * What an undo, a redo or a restored version did to the timelines.
  */
 export type Shown = {
@@ -3051,6 +3156,22 @@ export type SongDrop = {
 };
 
 /**
+ * What to ask the person, in one question, before the first song of a template downloads.
+ */
+export type SongSetup = {
+  /**
+   * They agreed already that the rights to the music are theirs to check (`sounds::confirm_youtube_rights`).
+   */
+  rights: boolean,
+  tool: SongTool,
+};
+
+/**
+ * What downloads songs from YouTube here.
+ */
+export type SongTool = "ready" | "download" | "install" | "onComputer";
+
+/**
  * A sound the library offers.
  */
 export type Sound = {
@@ -3112,6 +3233,14 @@ export type SoundKind = "music" | "effect";
  * Who makes a sound from words.
  */
 export type SoundMaker = "chatgpt" | "openrouter" | "elevenlabs";
+
+export type SoundOrigin = {
+  assetId: string,
+  /**
+   * The link of the video a song is from; none for a sound that is not from YouTube.
+   */
+  youtube: string | null,
+};
 
 /**
  * One page of online results.
@@ -3402,11 +3531,11 @@ export type StyleAction = {
   "type": "setValue",
   /**
    * edit_transcript shorten_pauses_us, edit_transcript keep_before_word_us, edit_transcript keep_after_word_us,
-   * build_captions max_words, build_captions max_chars or build_captions y.
+   * build_captions max_words, build_captions max_chars or build_captions y; for a team also build_captions style.
    */
   name: string,
   /**
-   * Microseconds, a count, or y as a fraction of the height from the middle.
+   * Microseconds, a count, y as a fraction of the height from the middle, or a caption style by name.
    */
   value: string,
 } | {
@@ -3759,6 +3888,98 @@ export type TakePart = {
 };
 
 /**
+ * A rule of the team's style.
+ */
+export type TeamRule = {
+  id: string,
+  heading: string,
+  text: string,
+  /**
+   * Who last changed it; empty until the account has it.
+   */
+  author: string,
+  updatedAt: string,
+};
+
+/**
+ * The team's style as the app shows it.
+ */
+export type TeamStyle = {
+  rules: Array<TeamRule>,
+  values: Array<TeamValue>,
+  /**
+   * Both as one text to read, none while there is no rule.
+   */
+  text: string | null,
+  /**
+   * What agents propose and nobody has decided yet, oldest first.
+   */
+  proposals: Array<TeamStyleWaiting>,
+};
+
+/**
+ * One rule or value a proposal adds (no `before`), changes, or removes (no `after`).
+ */
+export type TeamStyleChange = {
+  kind: "rule" | "setting",
+  itemId: string | null,
+  /**
+   * The item's revision the agent read, 0 for one the account does not have.
+   */
+  revision: number,
+  before: TeamStyleText | null,
+  after: TeamStyleText | null,
+};
+
+/**
+ * What an agent proposes to change in the team's style, as one step for a person to decide.
+ */
+export type TeamStyleProposal = {
+  id: string,
+  /**
+   * The account it was made under; under another one it neither shows nor applies.
+   */
+  subject: string | null,
+  team: string,
+  /**
+   * The video the agent worked on, which stays on this device.
+   */
+  project: string,
+  at: string,
+  changes: Array<TeamStyleChange>,
+};
+
+/**
+ * A rule or value in words: its heading and text, or its row and value.
+ */
+export type TeamStyleText = {
+  name: string,
+  text: string,
+};
+
+/**
+ * A proposal nobody has decided yet.
+ */
+export type TeamStyleWaiting = {
+  proposal: TeamStyleProposal,
+  /**
+   * The team's style changed since where the proposal changes it, so it can only be refused.
+   */
+  outdated: boolean,
+};
+
+/**
+ * A row of Settings, which Nuzky's tools apply by themselves.
+ */
+export type TeamValue = {
+  id: string,
+  name: string,
+  value: string,
+  author: string,
+  updatedAt: string,
+};
+
+/**
  * What Settings › Privacy and the question after an update show.
  */
 export type TelemetryStatus = {
@@ -3790,6 +4011,10 @@ export type TemplateInfo = {
    */
   builtIn: boolean,
   /**
+   * The team that shares it, by its id.
+   */
+  team: string | null,
+  /**
    * The empty shots in the order they play.
    */
   shots: Array<TemplateShot>,
@@ -3800,6 +4025,10 @@ export type TemplateInfo = {
    * The song it plays, by name.
    */
   music: string | null,
+  /**
+   * Songs from YouTube it holds only silence in place of, which a computer downloads for a project made from it.
+   */
+  songs: Array<MissingSong>,
   /**
    * What this computer lacks, one line each, and what happens without it.
    */

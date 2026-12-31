@@ -1,4 +1,4 @@
-import { accountPage, fromPhone, nextPage, readFlow } from "@/lib/oauth-query";
+import { fromPhone, nextPage, readFlow, signedInPage } from "@/lib/oauth-query";
 import { isProvider, signInOptions } from "@/lib/providers";
 import { getServer } from "@/lib/server";
 
@@ -12,7 +12,7 @@ export async function GET(request: Request, { params }: { params: Promise<{ prov
   const started = await auth.api.signInSocial({
     body: {
       provider,
-      callbackURL: accountPage(flow.phone),
+      callbackURL: signedInPage(flow),
       errorCallbackURL: `${signIn}${signIn.includes("?") ? "&" : "?"}failed=${provider}`,
       disableRedirect: true,
       ...(flow.oauthQuery ? { oauth_query: flow.oauthQuery } : {}),

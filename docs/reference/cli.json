@@ -340,7 +340,7 @@
           "output": "What goes along and what does not on the standard error, and the id the team's template has. A song from YouTube goes as a link, never as sound.",
           "errors": "The template holds a video, Nuzky cannot tell whether a sound is a song from YouTube, or the team has a template of that name and `--replace` is missing.",
           "example": "nuzky template share \"My format\" 0b9f3a52-6c1d-4f7e-9a34-2d5e8c7b1a60",
-          "result": "Goes as a link, with silence in its place: Moonlight\nGoes along, so the team needs the rights to it: AlpineSans-Bold.ttf\n…\nteam:0b9f3a52-6c1d-4f7e-9a34-2d5e8c7b1a60:77eeec33-d18f-49e7-a1ee-c1c03bdf87f9"
+          "result": "Goes as a link, with silence in its place: Moonlight\nGoes along, so the team needs the rights to it: AlpineSans-Bold.ttf\n…\nteam:77eeec33-d18f-49e7-a1ee-c1c03bdf87f9"
         },
         {
           "name": "style learn",

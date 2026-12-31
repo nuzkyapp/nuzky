@@ -8,9 +8,11 @@ import { createDeviceTable, forgetOldDevices } from "./devices";
 import { createLinkTable, forgetOldLinks } from "./link";
 import { createMailer } from "./mail";
 import { createSyncTable, pruneHistory } from "./sync";
+import { createTeamTables } from "./teams";
+import { createTeamService, type TeamService } from "./team-service";
 import { forgetExpiredTokens } from "./tokens";
 
-type Server = { auth: Auth; config: Config };
+type Server = { auth: Auth; config: Config; teams: TeamService };
 
 const state = globalThis as typeof globalThis & { nuzkyAccount?: Promise<Server> };
 
@@ -39,7 +41,10 @@ async function start(): Promise<Server> {
   database.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;");
   if (config.pwnedPasswordsUrl !== PWNED_PASSWORDS_URL) sendPwnedPasswordChecksTo(config.pwnedPasswordsUrl);
 
-  const auth = createAuth(config, database, createMailer(config.mail));
+  createTeamTables(database);
+  const mail = createMailer(config.mail);
+  const teams = createTeamService(database, config, mail);
+  const auth = createAuth(config, database, mail, teams.accountDeleted);
   const { runMigrations } = await getMigrations(auth.options);
   await runMigrations();
   database.exec("UPDATE account SET idToken = NULL WHERE idToken IS NOT NULL");
@@ -53,6 +58,7 @@ async function start(): Promise<Server> {
     forgetOldDevices(database);
     forgetOldLinks(database);
     await deleteUnverifiedAccounts(auth, config.unverifiedTtlSeconds);
+    teams.tidy();
   };
   await tidy();
   const sweep = setInterval(
@@ -60,7 +66,7 @@ async function start(): Promise<Server> {
     Math.min(config.unverifiedTtlSeconds, 60 * 60) * 1000,
   );
   sweep.unref();
-  return { auth, config };
+  return { auth, config, teams };
 }
 
 async function seedDesktopClient(auth: Auth) {

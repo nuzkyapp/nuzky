@@ -34,7 +34,7 @@ use serde_json::{Value, json};
 
 use crate::{
     activity, chapters, compact, cuts, dub, findings, foresight, inputs, media, mix, pacing, params::*, phone,
-    read_aloud, reels, transcript, translate, video_map, vision_models, waveform,
+    read_aloud, reels, team_style::Whose, team_things, transcript, translate, video_map, vision_models, waveform,
 };
 
 pub(crate) mod alone;
@@ -201,6 +201,8 @@ pub struct Backend {
     frame_width: Option<u32>,
     kept: Mutex<panel::Kept>,
     alone: Mutex<alone::Alone>,
+    /// The fingerprint of the style this client read last, in its instructions or with get_style.
+    style_read: Mutex<String>,
     phone: Option<phone::Phone>,
 }
 
@@ -229,7 +231,9 @@ impl Backend {
         let project_path = dunce::canonicalize(project).context("PROJECT_MISSING: resolving project")?;
         let project_dir = project_path.parent().context("INVALID_PROJECT: no directory")?.to_path_buf();
         std::fs::create_dir_all(&host.cache_dir).context("CACHE_UNAVAILABLE: creating media cache")?;
+        let style = Whose::of(&host.session.state()?.project).fingerprint();
         Ok(Self {
+            style_read: Mutex::new(style),
             host,
             client,
             runs: Mutex::default(),
@@ -360,7 +364,7 @@ impl Backend {
 
     fn call_inner(&self, name: &str, mut arguments: Value) -> Result<CallToolResult> {
         if name == "get_guide" {
-            return guide_text(arguments);
+            return guide_text(arguments, &Whose::of(&self.host.session.state()?.project));
         }
         let _turn = match self.host.jobs.turns() {
             Some(turns) => {
@@ -397,9 +401,12 @@ impl Backend {
             answer["revision"] = json!(state.stamp.revision);
             return Ok(CallToolResult::structured(answer));
         }
+        let run_before = state.open_run.as_ref().map(|run| run.run_id.clone());
         if let Some(runs) = &mut runs {
             self.enter_run(name, &mut arguments, &mut state, runs)?;
         }
+        let opens_a_run = matches!(name, "begin_run" | "rough_cut")
+            || !read && state.open_run.as_ref().is_some_and(|run| Some(&run.run_id) != run_before.as_ref());
         // Reads hold no run lock, so they look up whose run it is for the moment of this check.
         let mine = |run: &str| match &runs {
             Some(runs) => runs.contains(run),
@@ -465,6 +472,9 @@ impl Backend {
         }
         let object = value.as_object_mut().context("Tool produced a non-object result")?;
         object.entry("revision").or_insert(json!(state.stamp.revision));
+        if opens_a_run && let Some(changed) = self.style_changed(&state.project) {
+            object.insert("style_changed".into(), json!(changed));
+        }
         // The timeline it looked at or wrote to a file, or the one open now after anything else, once there is more than
         // one to mean.
         let after = if read || EXPORTS.contains(&name) { None } else { Some(self.host.session.state()?) };
@@ -530,6 +540,32 @@ impl Backend {
         } else {
             self.host.session.begin_run_as(label, agent)
         }
+    }
+
+    /// The creator's own style after the agent changed it, which it then knows.
+    fn knows_own_style(&self, store: &crate::style::Store, view: &crate::style::StyleView) -> Result<Value> {
+        let mut style = crate::style::for_agent(view, store.for_agent(), false)?;
+        let fingerprint = Whose::Personal.fingerprint();
+        style["fingerprint"] = json!(fingerprint);
+        *self.style_read.lock().unwrap() = fingerprint;
+        Ok(style)
+    }
+
+    /// What an agent that starts to edit is told when the style is not the one it read, as after another person of the
+    /// team changed a rule or the user moved the video to a team.
+    fn style_changed(&self, project: &Project) -> Option<&'static str> {
+        let now = Whose::of(project).fingerprint();
+        (*self.style_read.lock().unwrap() != now).then_some(
+            "The style in force changed since you read it: call get_style now, before you cut, caption or zoom.",
+        )
+    }
+
+    /// `fingerprint` is of the style this client's instructions were made of, which may be of another project than this.
+    pub(crate) fn instructed(self, fingerprint: Option<String>) -> Self {
+        if let Some(fingerprint) = fingerprint {
+            *self.style_read.lock().unwrap() = fingerprint;
+        }
+        self
     }
 
     fn dispatch(&self, name: &str, arguments: Value, state: &SessionState) -> Result<Value> {
@@ -721,17 +757,31 @@ impl Backend {
                 };
                 Ok(serde_json::to_value(self.host.session.undo_to(target)?)?)
             }
-            // The style belongs to the creator, not to the project: no run, and the project is untouched.
+            // The style belongs to the creator or their team, not to the project: no run, and the project is untouched.
             "get_style" => {
                 let a: GetStyle = parse(arguments)?;
-                let store = crate::style::Store::default();
-                crate::style::for_agent(&store.view()?, store.for_agent(), a.whole == Some(true))
+                let whose = Whose::of(&state.project);
+                // Before it is read, so a change that comes between is told of.
+                let fingerprint = whose.fingerprint();
+                let store = crate::style::Store::personal();
+                let own = crate::style::for_agent(&store.view()?, store.for_agent(), a.whole == Some(true))?;
+                let mut style = match whose.team() {
+                    Some(team) => crate::team_style::for_agent(team, own)?,
+                    None => own,
+                };
+                style["fingerprint"] = json!(fingerprint);
+                *self.style_read.lock().unwrap() = fingerprint;
+                Ok(style)
             }
             "change_style" => {
                 let a: ChangeStyle = parse(arguments)?;
-                let store = crate::style::Store::default();
+                if let Whose::Team(team) = Whose::of(&state.project) {
+                    let proposal = crate::team_style::change_for_agent(&team, &state.project.name, a.action)?;
+                    return Ok(crate::team_style::told(&team, &proposal));
+                }
+                let store = crate::style::Store::personal();
                 let view = store.act_for_agent(a.action)?;
-                crate::style::for_agent(&view, store.for_agent(), false)
+                self.knows_own_style(&store, &view)
             }
             "measure_template" => self.measure_template(parse(arguments)?, state),
             "use_template" => self.use_template(parse(arguments)?, state),
@@ -745,7 +795,13 @@ impl Backend {
                             "shots": t.shots.iter().map(|s| json!({"name": s.name, "duration_us": s.duration_us})).collect::<Vec<_>>()})
                     })
                     .collect();
-                Ok(json!({"templates": templates}))
+                let mut listed = json!({"templates": templates});
+                let whose = Whose::of(&state.project);
+                if let Some(team) = whose.team() {
+                    listed["team"] = json!(team.name);
+                    listed["team_templates"] = json!(team_things::templates(&whose));
+                }
+                Ok(listed)
             }
             "save_template" => {
                 let a: SaveTemplate = parse(arguments)?;
@@ -756,9 +812,9 @@ impl Backend {
             }
             "set_cut_level" => {
                 let a: SetCutLevel = parse(arguments)?;
-                Ok(json!({"cut_level": crate::cut_level::set(a.level)?}))
+                Ok(json!({"cut_level": crate::cut_level::set(&state.project, &self.project_path, a.level)?}))
             }
-            "text_styles" => crate::caption_styles::text_styles(&parse(arguments)?, &state.project.canvas),
+            "text_styles" => crate::caption_styles::text_styles(&parse(arguments)?, &state.project),
             #[cfg(any(target_os = "ios", target_os = "android"))]
             "list_plugins" | "plugin_gallery" | "save_plugin" | "run_plugin" => {
                 anyhow::bail!("PLUGINS_UNAVAILABLE: plugins do not run on this device")
@@ -816,7 +872,13 @@ impl Backend {
             }
             "import_media" => self.import(parse(arguments)?, state),
             "relink_media" => self.relink(parse(arguments)?, state),
-            "search_sounds" => search_sounds(parse(arguments)?),
+            "search_sounds" => search_sounds(parse(arguments)?, &Whose::of(&state.project)),
+            "list_team_images" => {
+                let ListTeamImages {} = parse(arguments)?;
+                let whose = Whose::of(&state.project);
+                let images = team_things::images(&whose)?;
+                Ok(json!({"team": whose.team().map(|team| &team.name), "images": images}))
+            }
             "generate_sound" => self.generate_sound(parse(arguments)?, state),
             "add_sound" => self.add_sound(parse(arguments)?, state),
             "mix_sound" => self.mix_sound(parse(arguments)?, state),
@@ -1440,6 +1502,9 @@ impl Backend {
                     .paths
                     .iter()
                     .map(|p| {
+                        if team_things::names_one(p) {
+                            return team_things::image(&Whose::of(&state.project), p);
+                        }
                         let path = self.resolve(p);
                         ensure_file(&path)?;
                         probe(&kept(dunce::canonicalize(&path).context("Resolving media path")?)?, new_id())
@@ -1506,7 +1571,8 @@ impl Backend {
     fn add_sound(&self, args: AddSound, state: &SessionState) -> Result<Value> {
         owns_run(state, &args.run_id)?;
         ensure!(args.at_us >= 0, "INVALID_ARGUMENTS: at_us must not be negative");
-        if args.rights_confirmed == Some(true) && args.id.starts_with("youtube:") {
+        let whose = Whose::of(&state.project);
+        if args.rights_confirmed == Some(true) && team_things::is_from_youtube(&whose, &args.id) {
             crate::sounds::confirm_youtube_rights()?;
         }
         let request_id = args.request_id.clone().unwrap_or_else(new_id);
@@ -1522,7 +1588,7 @@ impl Backend {
                 None => {
                     // A retry after a failed save reuses this, so the asset is never added twice.
                     let mut edits = Vec::new();
-                    let asset_id = match crate::sounds::existing(&state.project.assets, &args.id) {
+                    let asset_id = match team_things::existing_sound(&whose, &state.project.assets, &args.id) {
                         Some(asset) => asset.id.clone(),
                         None => {
                             // Stop in the app ends the run, and with it the download.
@@ -1530,7 +1596,7 @@ impl Backend {
                                 self.closed.load(Ordering::Acquire)
                                     || self.host.session.check_run(&args.run_id).is_err()
                             };
-                            let asset = crate::sounds::asset(&args.id, &self.host.cache_dir, stopped, |_| {})?;
+                            let asset = team_things::sound(&whose, &args.id, &self.host.cache_dir, stopped)?;
                             let id = asset.id.clone();
                             edits.push(EditCmd::AddAssets { assets: vec![asset] });
                             id
@@ -1754,7 +1820,7 @@ impl Backend {
             if derived.untranscribed.is_empty() {
                 self.prepare_sound(&project, state, "analyze")?;
             }
-            let mut from = crate::style::Defaults::read(state.project.template.as_ref());
+            let mut from = crate::style::Defaults::read(&state.project);
             let zooms = crate::zooms::suggest_paced(&project, &derived, &self.host.cache_dir, from.punch_in())?;
             return Ok(from.note(json!({"zooms": zooms, "time_basis": "timeline",
                 "transcript_key": transcript::word_key(&state.project, &derived.words)})));
@@ -2670,9 +2736,14 @@ impl Backend {
             }
             TemplateTarget::Style => {
                 ensure!(args.run_id.is_none(), "INVALID_ARGUMENTS: the style needs no run_id");
-                let store = crate::style::Store::default();
+                if let Whose::Team(team) = Whose::of(&state.project) {
+                    let project = &state.project.name;
+                    let proposal = crate::team_style::add_template(&team, project, &template, &args.leave_out)?;
+                    return Ok(crate::team_style::told(&team, &proposal));
+                }
+                let store = crate::style::Store::personal();
                 let view = store.add_template(&template, &args.leave_out, "AI: ", None)?;
-                crate::style::for_agent(&view, store.for_agent(), false)
+                self.knows_own_style(&store, &view)
             }
         }
     }
@@ -2709,13 +2780,13 @@ impl Backend {
         };
         let mut answer = json!({});
         if let Some(which) = &args.template {
-            let team = crate::team_library::of(&project).map(|team| team.id);
-            let info = crate::templates::find_for(team.as_deref(), which)?;
             let stopped = || self.closed.load(Ordering::Acquire) || self.host.session.check_run(&run_id).is_err();
-            let (name, timeline) = crate::templates::timeline_with_songs(&info.id, &self.host.cache_dir, stopped)?;
+            let whose = Whose::of(&state.project);
+            let (name, timeline, missing) =
+                team_things::template_timeline(&whose, which, &self.host.cache_dir, stopped)?;
             apply(&mut project, EditCmd::UseTemplate { timeline: Box::new(timeline) })?;
             answer["template"] = json!(name);
-            answer["missing"] = json!(crate::templates::missing(&project));
+            answer["missing"] = json!(missing);
         }
         let empty: Vec<String> = project.empty_shots().iter().map(|c| c.id.clone()).collect();
         ensure!(!empty.is_empty(), "NO_SHOTS: this project has no empty shots; give template");
@@ -2872,7 +2943,7 @@ impl Backend {
             .map(|c| json!({"id": c.id, "kind": c.kind, "at_us": c.at_us, "duration_us": c.duration_us, "text": c.words.join(" ")}))
             .collect();
         result["cuts"] = json!(cuts);
-        result["cut_level"] = json!(crate::cut_level::current()?);
+        result["cut_level"] = json!(crate::cut_level::of(&state.project, &self.project_path)?);
         match crate::glossary::list() {
             Ok(names) => result["names"] = json!(names),
             Err(error) => {
@@ -2999,10 +3070,10 @@ impl Backend {
             }
             _ => Vec::new(),
         };
-        let mut from = crate::style::Defaults::read(state.project.template.as_ref());
-        // What the user asks for, then the step they chose in the Transcript panel, then the creator's style, then the
-        // kind of video.
-        let chosen = crate::cut_level::current()?;
+        let mut from = crate::style::Defaults::read(&state.project);
+        // What the user asks for, then the step they chose in the Transcript panel, for this project in a team, then the
+        // style in its order, then the kind of video.
+        let chosen = crate::cut_level::of(&state.project, &self.project_path)?;
         let chosen = (args.pace.is_none()
             && args.shorten_pauses_us.is_none()
             && chosen.source == crate::cut_level::CutLevelSource::Chosen)
@@ -3132,7 +3203,7 @@ impl Backend {
         }
         let project = self.media_project(&state.project);
         let derived = transcript::derive(&project, &self.host.transcripts)?;
-        let tightness = transcript::cut_level(crate::cut_level::current()?.level)?;
+        let tightness = transcript::cut_level(crate::cut_level::of(&state.project, &self.project_path)?.level)?;
         let choice = crate::takes::choose(
             &project,
             &derived,
@@ -3376,6 +3447,11 @@ impl Backend {
             "captions": captions,
             "cuts": cuts,
         });
+        for field in ["from_team", "from_template"] {
+            if !cut[field].is_null() {
+                answer["cut"][field] = cut[field].clone();
+            }
+        }
         if let (Some(answer), Value::Object(corrected)) = (answer.as_object_mut(), corrected) {
             answer.extend(corrected);
         }
@@ -3419,7 +3495,7 @@ impl Backend {
 
     /// How close a punch-in hides a jump: the creator's own zoom, or none when their style never zooms.
     fn punch(&self, project: &Project) -> Option<f64> {
-        match crate::style::Defaults::read(project.template.as_ref()).punch_in() {
+        match crate::style::Defaults::read(project).punch_in() {
             Some(style) if style.scale <= 1.0 => None,
             Some(style) => Some(style.scale.clamp(1.1, 1.3)),
             None => Some(foresight::PUNCH),
@@ -3619,8 +3695,7 @@ impl Backend {
         ensure!(grouping.max_words > 0 && grouping.max_chars > 0, "INVALID_GROUPING: caption limits must be positive");
         let frame_us = project.frame_duration_us().ceil() as i64;
         let segments = translate::translated_segments(&sentences, &texts, grouping, frame_us);
-        let canvas = (project.canvas.width, project.canvas.height);
-        let look = translate::asked_look(args.style, args.style_preset.as_deref(), canvas)?;
+        let look = translate::asked_look(args.style, args.style_preset.as_deref(), project)?;
         let edit = translate::translation_edit(project, &args.language, segments, look, args.transform, source)?;
         let warnings = crate::fonts::warnings(crate::fonts::edit_families(&edit));
         let result = self.host.session.apply_edits(run_id, &new_id(), vec![edit], state.unchanged())?;
@@ -3830,7 +3905,7 @@ impl Backend {
         let made: Vec<_> =
             state.project.reel_candidates.iter().filter(|c| c.status == ReelStatus::Made).cloned().collect();
         let max = args.max_duration_us.unwrap_or(reels::DEFAULT_MAX_DURATION_US);
-        let mut from = crate::style::Defaults::read(state.project.template.as_ref());
+        let mut from = crate::style::Defaults::read(&state.project);
         let pause = args.shorten_pauses_us.or_else(|| from.pause_us()).unwrap_or(transcript::DEFAULT_PAUSE_US);
         let proposed = reels::plan(&state.project, &derived, &args.candidates, max, pause)?;
         let prepared = requests.entry(key).or_insert(PreparedTranscriptEdit {
@@ -4036,7 +4111,7 @@ impl Backend {
             std::thread::spawn(move || {
                 let learned = moment.and_then(|m| match m {
                     Some(m) => {
-                        m.lesson(&transcripts)?.map(|e| crate::style::Store::default().keep_evidence(e)).transpose()
+                        m.lesson(&transcripts)?.map(|e| crate::style::Store::personal().keep_evidence(e)).transpose()
                     }
                     None => Ok(None),
                 });
@@ -4704,7 +4779,7 @@ pub(crate) fn captions_of(
     stopped: &dyn Fn() -> bool,
 ) -> Result<(EditCmd, crate::style::Defaults)> {
     ensure!(!stopped(), "CANCELLED: job cancelled");
-    let mut from = crate::style::Defaults::read(project.template.as_ref());
+    let mut from = crate::style::Defaults::read(project);
     let choices = crate::caption_choices::choose(args, project, &mut from)?;
     let energy = nuzky_analysis::prepared_word_energy(media, &derived.words, &derived.sources, cache)?;
     ensure!(!stopped(), "CANCELLED: job cancelled");
@@ -4714,12 +4789,12 @@ pub(crate) fn captions_of(
     Ok((edit, from))
 }
 
-fn guide_text(arguments: Value) -> Result<CallToolResult> {
+fn guide_text(arguments: Value, whose: &Whose) -> Result<CallToolResult> {
     let args: GetGuide = parse(arguments)?;
     let mut parts = Vec::new();
     if !args.topics.is_empty() || args.edits.is_empty() {
         let text = crate::guide::read(&args.topics)?;
-        parts.push(crate::guide::with_covers(&args.topics, text, crate::style_for_agent().as_ref()));
+        parts.push(crate::guide::with_covers(&args.topics, text, &whose.style()));
     }
     if !args.edits.is_empty() {
         parts.push(crate::edit_types(&args.edits)?);
@@ -4728,8 +4803,8 @@ fn guide_text(arguments: Value) -> Result<CallToolResult> {
 }
 
 /// The guide needs no project, so the server answers it itself, also while no app has one open.
-pub(crate) fn guide(arguments: Value) -> CallToolResult {
-    guide_text(arguments)
+pub(crate) fn guide(arguments: Value, whose: &Whose) -> CallToolResult {
+    guide_text(arguments, whose)
         .unwrap_or_else(|e| CallToolResult::error(vec![ContentBlock::text(error_message(format!("{e:#}")))]))
 }
 
@@ -4839,11 +4914,33 @@ pub(crate) fn state_value(state: &SessionState, args: State) -> Result<Value> {
     if !project.script.is_empty() {
         object.insert("script".into(), json!(project.script));
     }
+    let whose = Whose::of(&project);
+    if let Some(team) = &project.team {
+        let note = match whose {
+            Whose::Team(_) => {
+                "This video is made for the team: its style wins over the template and over the creator's own style, which holds only where the team says nothing. text_styles, search_sounds, list_templates and list_team_images give the team's things."
+            }
+            Whose::Personal => {
+                "The account signed in is not in this team, so the creator's own style and library hold here, as in a personal video."
+            }
+        };
+        object.insert("team".into(), json!({"name": team.name, "note": note}));
+    }
+    object.insert("style".into(), json!(whose.fingerprint()));
     if let Some(template) = &project.template {
+        let (text, note) = match whose {
+            Whose::Team(_) => (
+                nuzky_analysis::style::in_a_team(&template.text),
+                "This project is cut like this template: follow it where the team's style says nothing; it wins over everything of the creator's own style. Take only how it is edited, never anything of that video.",
+            ),
+            Whose::Personal => (
+                template.text.clone(),
+                "This project is cut like this template: where it gives a rule or a number, follow it instead of the creator's style; the creator's own rules (Your rules) still win. Take only how it is edited, never anything of that video.",
+            ),
+        };
         object.insert(
             "template".into(),
-            json!({"name": template.name, "rules": template.summaries, "text": template.text,
-                "note": "This project is cut like this template: where it gives a rule or a number, follow it instead of the creator's style; the creator's own rules (Your rules) still win. Take only how it is edited, never anything of that video."}),
+            json!({"name": template.name, "rules": template.summaries, "text": text, "note": note}),
         );
     }
     let empty: Vec<Value> = state
@@ -5093,7 +5190,26 @@ fn texts(thumbnail: &Thumbnail, hidden: &[f32]) -> Value {
 
 /// Built-in sounds of the kind, and the user's own, those added from YouTube or made by AI, first, then a page from online; offline
 /// those still come back.
-fn search_sounds(args: SearchSounds) -> Result<Value> {
+/// The team's sounds come first and apart, in a project of a team.
+fn search_sounds(args: SearchSounds, whose: &Whose) -> Result<Value> {
+    let ours = match args.page.unwrap_or(1) == 1 && args.license.is_none() {
+        true => team_things::sounds(whose, args.kind, &args.query),
+        false => Vec::new(),
+    };
+    let found = library_sounds(args);
+    if ours.is_empty() {
+        return found;
+    }
+    let mut answer = json!({"team_sounds": ours});
+    match found {
+        Ok(Value::Object(found)) => answer.as_object_mut().context("Invalid sounds")?.extend(found),
+        Ok(_) => {}
+        Err(error) => answer["online_error"] = json!(format!("{error:#}")),
+    }
+    Ok(answer)
+}
+
+fn library_sounds(args: SearchSounds) -> Result<Value> {
     use crate::sounds::{built_in, search};
     // Without the user's settings, effects come from Openverse and YouTube rights count as not confirmed.
     let settings_error = crate::sounds::settings_error();
@@ -5520,6 +5636,7 @@ mod transcript_tests {
             )
             .unwrap();
         let backend = Backend {
+            style_read: Mutex::default(),
             host: Arc::new(Host {
                 session: ProjectSession::open(&path, Mode::Write, None).unwrap(),
                 jobs: Default::default(),

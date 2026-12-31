@@ -9,7 +9,7 @@
 //!
 //! What only a sound's name says goes along too, as the media lose theirs: music is `media/m<n>`, anything else
 //! `media/<n>`, and `songs` names the YouTube video of each song. One shared with a team (`share`) holds silence in
-//! place of such songs and no video. A team's template has the id `team:<team>:<item>`.
+//! place of such songs and no video. A team's template has the id `team:<item>`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Seek, Write};
@@ -31,6 +31,7 @@ use sha2::{Digest, Sha256};
 
 use crate::songs::{self, MissingSong};
 use crate::team_library::{self, Item};
+use crate::team_things::PREFIX;
 
 mod builtin;
 mod share;
@@ -164,7 +165,9 @@ fn path_of(id: &str) -> PathBuf {
 /// Where a saved template keeps the picture of its card. It shows the video the template was made from, so it never
 /// goes into the template's file.
 pub fn poster_path(id: &str) -> PathBuf {
-    dir().join(format!("{id}.png"))
+    let file = shared(id).ok().flatten().and_then(|(_, item)| item.sha256);
+    // A team's is named by the file it shows, so a template the team replaced gets a new one.
+    dir().join(format!("{}.png", file.unwrap_or_else(|| id.replace(':', "-"))))
 }
 
 /// The picture of a template made by Nuzky.
@@ -200,11 +203,16 @@ pub fn list() -> Vec<TemplateInfo> {
     mine
 }
 
-const TEAM: &str = "team:";
-
-/// The team and the item of a team's template.
-fn team_of(id: &str) -> Option<(&str, &str)> {
-    id.strip_prefix(TEAM)?.split_once(':')
+/// The team and the item behind the id of a team's template; none for the id of any other.
+fn shared(id: &str) -> Result<Option<(String, Item)>> {
+    let Some(bare) = id.strip_prefix(PREFIX) else { return Ok(None) };
+    for team in team_library::teams()? {
+        let items = team_library::items(&team.id, Some(team_library::Kind::Template))?;
+        if let Some(item) = items.into_iter().find(|item| item.id == bare) {
+            return Ok(Some((team.id, item)));
+        }
+    }
+    bail!("UNKNOWN_TEMPLATE: the team no longer has this template")
 }
 
 /// The templates the team shares, by name. One whose file is still on its way says so in `error`.
@@ -213,7 +221,7 @@ pub fn list_team(team: &str) -> Result<Vec<TemplateInfo>> {
     let mut items = team_library::items(team, Some(team_library::Kind::Template))?;
     items.sort_by_key(|item| (item.name.to_lowercase(), item.id.clone()));
     let info = |item: &Item| {
-        let id = format!("{TEAM}{team}:{}", item.id);
+        let id = format!("{PREFIX}{}", item.id);
         info(&id).unwrap_or_else(|error| {
             let number = |field: &str| item.meta.get(field).and_then(Value::as_i64).unwrap_or(0);
             TemplateInfo {
@@ -236,23 +244,12 @@ fn changed_ms(item: &Item) -> u64 {
     item.updated_at.parse::<jiff::Timestamp>().map_or(0, |at| at.as_millisecond().try_into().unwrap_or(0))
 }
 
-fn team_item(team: &str, item: &str) -> Result<Item> {
-    let items = team_library::items(team, Some(team_library::Kind::Template))?;
-    items.into_iter().find(|known| known.id == item).context("UNKNOWN_TEMPLATE: the team no longer has this template")
-}
-
 /// The template named or with the id `which`, the user's own before Nuzky's; case does not matter.
 pub fn find(which: &str) -> Result<TemplateInfo> {
-    find_for(None, which)
-}
-
-/// As `find` for a project of `team`, whose templates come first; a personal one never gets a team's by its name.
-pub fn find_for(team: Option<&str>, which: &str) -> Result<TemplateInfo> {
-    let mut all = team.map(list_team).transpose()?.unwrap_or_default();
-    if team_of(which).is_some_and(|(of, _)| team != Some(of)) {
+    if which.starts_with(PREFIX) {
         return info(which);
     }
-    all.extend(list());
+    let all = list();
     let asked = which.trim().to_lowercase();
     let found = all.iter().find(|t| t.id == which).or_else(|| all.iter().find(|t| t.name.to_lowercase() == asked));
     let found = found.with_context(|| {
@@ -267,7 +264,7 @@ pub fn find_for(team: Option<&str>, which: &str) -> Result<TemplateInfo> {
 
 pub fn info(id: &str) -> Result<TemplateInfo> {
     let (name, project) = read(id)?;
-    let shared = team_of(id).map(|(team, item)| team_item(team, item)).transpose()?;
+    let shared = shared(id)?;
     let built_in = builtin::IDS.contains(&id);
     let shots = project.empty_shots();
     let shots = shots
@@ -280,22 +277,19 @@ pub fn info(id: &str) -> Result<TemplateInfo> {
         .collect();
     Ok(TemplateInfo {
         id: id.to_owned(),
-        name: shared.as_ref().map_or(name, |item| item.name.clone()),
+        name: shared.as_ref().map_or(name, |(_, item)| item.name.clone()),
         built_in,
-        team: team_of(id).map(|(team, _)| team.to_owned()),
+        team: shared.as_ref().map(|(team, _)| team.clone()),
         shots,
         duration_us: project.duration_us(),
         width: project.canvas.width,
         height: project.canvas.height,
         music: music(&project).map(|a| a.name.clone()),
         songs: songs::missing(&project),
-        missing: match team_of(id) {
-            Some((team, _)) => [missing(&project), other_versions(team, &project)].concat(),
-            None => missing(&project),
-        },
+        missing: missing_of(id, &project),
         error: None,
         modified_ms: match &shared {
-            Some(item) => changed_ms(item),
+            Some((_, item)) => changed_ms(item),
             None if built_in => 0,
             None => modified_ms(&path_of(id)),
         },
@@ -335,6 +329,13 @@ pub fn missing(project: &Project) -> Vec<String> {
         format!("The song “{}” is from YouTube and not here, so silence plays in its place. {what}.", song.title)
     }));
     out
+}
+
+/// As `missing`, for a project of the template `id`.
+pub fn missing_of(id: &str, project: &Project) -> Vec<String> {
+    let team = shared(id).ok().flatten();
+    let other = team.map(|(team, _)| other_versions(&team, project)).unwrap_or_default();
+    [missing(project), other].concat()
 }
 
 /// What looks a little different here than at others of the team, one line each.
@@ -751,9 +752,8 @@ fn read(id: &str) -> Result<(String, Project)> {
 
 /// The file of a template that is not Nuzky's.
 fn file_of(id: &str) -> Result<PathBuf> {
-    let Some((team, item)) = team_of(id) else { return Ok(path_of(id)) };
-    let item = team_item(team, item)?;
-    let file = team_library::file(team, item.sha256.as_deref().unwrap_or_default())?;
+    let Some((team, item)) = shared(id)? else { return Ok(path_of(id)) };
+    let file = team_library::file(&team, item.sha256.as_deref().unwrap_or_default())?;
     file.context("TEAM_FILE_MISSING: it is not downloaded yet. It comes once Nuzky is online.")
 }
 
@@ -1000,8 +1000,8 @@ fn ready(id: &str) -> Result<(String, Project)> {
     if builtin::IDS.contains(&id) {
         return builtin::template(id);
     }
-    let Some((team, item)) = team_of(id) else { return ready_in(&path_of(id)) };
-    let (item, file) = (team_item(team, item)?, file_of(id)?);
+    let Some((team, item)) = shared(id)? else { return ready_in(&path_of(id)) };
+    let file = file_of(id)?;
     ensure!(
         Some(team_library::hash_of(&file)?) == item.sha256,
         "TEAM_FILE_DAMAGED: this template did not arrive whole"
@@ -1009,7 +1009,7 @@ fn ready(id: &str) -> Result<(String, Project)> {
     let mut opened = read_file(&file)?;
     unpack(&mut opened)?;
     share::check(&opened.project)?;
-    crate::team_looks::place(team)?;
+    crate::team_looks::place(&team)?;
     Ok((item.name, with_songs_here(opened.project)))
 }
 
@@ -1295,8 +1295,8 @@ mod tests {
         assert!(Path::new(&song.path).is_file() && !song.path.starts_with(&*dir.to_string_lossy()));
         assert_eq!((made.name.as_str(), made.empty_shots().len(), made.format()), ("Trip", 2, 9));
         let of = |project: &Project, name: &str| project.assets.iter().find(|a| a.name == name).unwrap().clone();
-        assert!(!speaks(&song) && speaks(&of(&made, "intro.wav")), "the lyrics would be captions");
-        assert_eq!(youtube_song(&song), Some(("dQw4w9WgXcQ", false)));
+        assert!(!speaks(song) && speaks(&of(&made, "intro.wav")), "the lyrics would be captions");
+        assert_eq!(youtube_song(song), Some(("dQw4w9WgXcQ", false)));
 
         // A team gets the link of a song from YouTube, never its sound.
         let id = new_id();

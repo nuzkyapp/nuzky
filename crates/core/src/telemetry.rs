@@ -401,7 +401,7 @@ pub fn forget_names(project: &Project) {
 
 /// The names of the videos the style was learned from, which the AI reads with it, kept out of the same.
 fn forget_lessons() {
-    let names = nuzky_mcp::style::Store::default().taught_by();
+    let names = nuzky_mcp::style::Store::personal().taught_by();
     remember(names.iter().flat_map(|name| file_names(Path::new(name))).collect());
 }
 
@@ -412,6 +412,7 @@ pub fn forget_file(path: &Path) {
 
 fn names_of(project: &Project) -> Vec<String> {
     let mut names = vec![project.name.clone()];
+    names.extend(project.team.iter().map(|team| team.name.clone()));
     // One nobody named, such as Timeline 2, says nothing.
     let own = |name: &String| !name.strip_prefix("Timeline ").is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()));
     names.extend(project.timelines.iter().map(|t| t.name.clone()).filter(own));

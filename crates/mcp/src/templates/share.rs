@@ -87,8 +87,16 @@ pub struct SoundOrigin {
     pub youtube: Option<String>,
 }
 
-/// The template `id` with what the person chose, its media copied out, and the YouTube video of each song in it.
-fn prepared(id: &str, choices: &ShareChoices) -> Result<(String, Project, HashMap<String, String>, Vec<ShareSound>)> {
+/// A template with what the person chose, its media copied out.
+struct Prepared {
+    name: String,
+    project: Project,
+    /// The YouTube video of each song in it, by the asset's id.
+    songs: HashMap<String, String>,
+    unsure: Vec<ShareSound>,
+}
+
+fn prepared(id: &str, choices: &ShareChoices) -> Result<Prepared> {
     ensure!(!builtin::IDS.contains(&id), "Everybody has the templates made by Nuzky");
     let mut opened = read_file(&file_of(id)?)?;
     unpack(&mut opened)?;
@@ -111,7 +119,7 @@ fn prepared(id: &str, choices: &ShareChoices) -> Result<(String, Project, HashMa
             unsure.push(ShareSound { asset_id: asset.id.clone(), name: asset.name.clone() });
         }
     }
-    Ok((name, project, songs, unsure))
+    Ok(Prepared { name, project, songs, unsure })
 }
 
 /// `empty` with a name for each shot that has none, which no other shot has.
@@ -141,7 +149,7 @@ fn without_name(text: &str, name: &str) -> String {
 
 /// What sharing the template `id` with `team` takes, once the person chose as `choices` say.
 pub fn share_plan(team: &str, id: &str, choices: &ShareChoices) -> Result<SharePlan> {
-    let mut plan = plan_of(prepared(id, choices)?)?;
+    let mut plan = plan_of(&prepared(id, choices)?)?;
     let has = |kind: Kind| -> Result<HashSet<String>> {
         Ok(team_library::items(team, Some(kind))?.into_iter().filter_map(|item| item.sha256).collect())
     };
@@ -151,16 +159,14 @@ pub fn share_plan(team: &str, id: &str, choices: &ShareChoices) -> Result<ShareP
     Ok(plan)
 }
 
-fn plan_of(
-    (name, project, songs, unsure): (String, Project, HashMap<String, String>, Vec<ShareSound>),
-) -> Result<SharePlan> {
+fn plan_of(Prepared { name, project, songs, unsure }: &Prepared) -> Result<SharePlan> {
     let is_video = |id: &str| project.asset(id).is_some_and(|a| a.kind == AssetKind::Video);
-    let videos: Vec<PlannedClip> = clips(&project).into_iter().filter(|clip| is_video(&clip.asset_id)).collect();
+    let videos: Vec<PlannedClip> = clips(project).into_iter().filter(|clip| is_video(&clip.asset_id)).collect();
     let shown = |asset: &Asset| videos.iter().any(|clip| clip.asset_id == asset.id);
     let stuck = project.assets.iter().filter(|a| a.kind == AssetKind::Video && !shown(a)).map(|a| a.name.clone());
     let sounds = project.assets.iter().filter(|a| a.kind == AssetKind::Audio);
     let (from_youtube, files): (Vec<&Asset>, Vec<&Asset>) = sounds.partition(|a| songs.contains_key(&a.id));
-    let families: BTreeSet<&str> = crate::fonts::families(&project).collect();
+    let families: BTreeSet<&str> = crate::fonts::families(project).collect();
     let (mut fonts, mut system_fonts) = (Vec::new(), Vec::new());
     for family in families {
         let bundled = {
@@ -186,15 +192,15 @@ fn plan_of(
         }
     }
     Ok(SharePlan {
-        name,
+        name: name.clone(),
         stuck: stuck.collect(),
-        unsure,
+        unsure: unsure.clone(),
         songs: from_youtube.into_iter().map(|a| a.name.clone()).collect(),
         sounds: files.into_iter().filter(|a| a.credit.is_none()).map(|a| a.name.clone()).collect(),
         fonts,
         system_fonts,
-        luts: luts(&project),
-        effects: nuzky_engine::plugin_effects::from_plugins(&project),
+        luts: luts(project),
+        effects: nuzky_engine::plugin_effects::from_plugins(project),
         videos,
     })
 }
@@ -217,8 +223,9 @@ fn luts(project: &Project) -> Vec<ShareLut> {
 
 /// Writes the template to `to` as a team gets it, and answers what goes with it.
 pub fn export_shared(id: &str, choices: &ShareChoices, to: &Path) -> Result<SharePlan> {
-    let (name, mut project, songs, unsure) = prepared(id, choices)?;
-    let plan = plan_of((name.clone(), project.clone(), songs.clone(), unsure))?;
+    let prepared = prepared(id, choices)?;
+    let plan = plan_of(&prepared)?;
+    let Prepared { name, mut project, songs, .. } = prepared;
     let listed = |names: Vec<&str>| names.join(", ");
     ensure!(
         plan.videos.is_empty(),
@@ -295,7 +302,7 @@ pub fn share(team: &str, id: &str, choices: &ShareChoices, replace: bool) -> Res
         });
         let item = team_library::put(team, same.map(|i| i.id.as_str()), Kind::Template, &plan.name, meta, Some(hash))?;
         crate::team_looks::place(team)?;
-        Ok(format!("{TEAM}{team}:{item}"))
+        Ok(format!("{PREFIX}{item}"))
     })();
     std::fs::remove_file(&file).ok();
     shared

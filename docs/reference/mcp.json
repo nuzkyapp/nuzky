@@ -17,7 +17,7 @@
         {
           "name": "get_state",
           "summary": "The project as it is now: its media, tracks and clips, canvas, open run and revision. Read it before the first edit and whenever a call says something changed.",
-          "output": "`assets`, `tracks` with their `clips`, `canvas`, `duration_us`, `revision`, `open_run`, `selection` and more. A clip is a row of its `id`, `startUs`, `durationUs`, its `text` or `sourceInUs`, and its other settings where they are not the usual ones or the track's `shared_` ones. Long projects leave out the clips of a track; ask for those with `range`, and for whole clips with `clip_ids`. `untranscribed` lists the heard files whose speech is not transcribed yet. A project with several timelines also lists `timelines`, with which one is `open`.",
+          "output": "`assets`, `tracks` with their `clips`, `canvas`, `duration_us`, `revision`, `open_run`, `selection` and more. A clip is a row of its `id`, `startUs`, `durationUs`, its `text` or `sourceInUs`, and its other settings where they are not the usual ones or the track's `shared_` ones. Long projects leave out the clips of a track; ask for those with `range`, and for whole clips with `clip_ids`. `untranscribed` lists the heard files whose speech is not transcribed yet. A project with several timelines also lists `timelines`, with which one is `open`. `style` is the fingerprint of the style in force: another one than you read means `get_style` again. A video made for a team also says its `team`.",
           "errors": ["UNKNOWN_TIMELINE"],
           "arguments": {},
           "result": {
@@ -49,6 +49,7 @@
             "revision": 0,
             "selection": [],
             "speech_layout_key": "aae14f84a12e4981",
+            "style": "cbf29ce484222325",
             "thumbnails": [],
             "tracks": [
               {
@@ -190,7 +191,7 @@
           "name": "begin_run",
           "summary": "Open a run. Its `run_id` goes with every call that changes the project.",
           "changes": ["project"],
-          "output": "`run_id` and the `revision` the run starts from. In a project with several timelines, also the open `timeline`. Claude Code is told to leave `run_id` out of a tool such as `apply_edits` or `build_captions` when that one change is all you asked for: Nuzky then opens and keeps a run for that call and answers its `run_id`.",
+          "output": "`run_id` and the `revision` the run starts from. In a project with several timelines, also the open `timeline`. Claude Code is told to leave `run_id` out of a tool such as `apply_edits` or `build_captions` when that one change is all you asked for: Nuzky then opens and keeps a run for that call and answers its `run_id`. `style_changed` says that the style is another one than you read: call `get_style` again.",
           "errors": ["READ_ONLY", "RUN_BUSY", "RECOVERY_PENDING"],
           "arguments": {"label": "Add a title"},
           "result": {"revision": 0, "run_id": "RUN_ID"}
@@ -327,7 +328,7 @@
       "entries": [
         {
           "name": "import_media",
-          "summary": "Add local files to the project's media. It does not put them on the timeline; `apply_edits` with `addClip` does. The files stay where they are, but a picture made by Codex is copied into Nuzky's own folder.",
+          "summary": "Add local files, or pictures of `list_team_images` by their `id`, to the project's media. It does not put them on the timeline; `apply_edits` with `addClip` does. The files stay where they are, but a picture made by Codex is copied into Nuzky's own folder.",
           "changes": ["project", "nuzky"],
           "output": "`asset_ids` in the order of the paths, and which videos came `without_sound`.",
           "errors": ["MEDIA_MISSING", "REQUEST_CONFLICT"],
@@ -650,7 +651,7 @@
         },
         {
           "name": "set_cut_level",
-          "summary": "How tight Nuzky cuts pauses, from 1 (natural) to 5 (aggressive), in every project on this computer.",
+          "summary": "How tight Nuzky cuts pauses, from 1 (natural) to 5 (aggressive), in every personal project on this computer, or in a project of a team in that one alone.",
           "changes": ["nuzky"],
           "output": "The level now in use.",
           "errors": ["INVALID_CUT_LEVEL", "CUT_LEVEL_UNWRITABLE"],
@@ -749,7 +750,7 @@
         {
           "name": "text_styles",
           "summary": "The looks for titles and captions that the app offers, by name and in a few words, sized for this project.",
-          "output": "`titles` in the Text tab's groups, `captions`, or both without `kind`, and the person's own `my_styles` when they have any. A name goes into `stylePreset` of an addText or into `style_preset` of build_captions. With `names`, `styles` holds those styles whole instead.",
+          "output": "`titles` in the Text tab's groups, `captions`, or both without `kind`, and the person's own `my_styles` when they have any. In a project of a team also its `team_styles`; one of the person's own with the same name is then `my:<name>`. A name goes into `stylePreset` of an addText or into `style_preset` of build_captions. With `names`, `styles` holds those styles whole instead.",
           "arguments": {
             "kind": "titles"
           },
@@ -960,7 +961,7 @@
         {
           "name": "search_sounds",
           "summary": "Find free music and sound effects. The ones built into Nuzky work offline.",
-          "output": "`sounds` with their `id`, licence and author.",
+          "output": "`sounds` with their `id`, licence and author. In a project of a team also `team_sounds`, whose `id` goes to the same tools.",
           "errors": ["PLAYLIST", "OFFLINE"],
           "arguments": {"kind": "effect", "query": "whoosh"},
           "result": {
@@ -1403,10 +1404,11 @@
       "entries": [
         {
           "name": "get_style",
-          "summary": "How this person edits: their own rules and what Nuzky learned from their videos.",
-          "output": "`own` rules, `learned` text and `suggestions`, which do not count until accepted.",
+          "summary": "How this person edits: their own rules and what Nuzky learned from their videos. In a project of a team, how the team edits first.",
+          "output": "`own` rules, `learned` text and `suggestions`, which do not count until accepted. In a project of a team, `team` with its `rules`, `settings` and the changes `waiting_for_the_user`, and all of the person's own under `personal`, which holds only where the team says nothing. `fingerprint` is the `style` of `get_state`.",
           "arguments": {},
           "result": {
+            "fingerprint": "54c76a777395ff54",
             "learned": "",
             "notLearned": [],
             "own": ["**Captions:** Captions stay on one line."],
@@ -1418,12 +1420,13 @@
         },
         {
           "name": "change_style",
-          "summary": "Change that style. It holds for every later video, so the person has to agree to the exact change.",
+          "summary": "Change that style. It holds for every later video, so the person has to agree to the exact change. In a project of a team it only proposes the change: it holds for the whole team once a person confirms it in Nuzky.",
           "changes": ["nuzky"],
-          "output": "The style after the change, as `get_style` gives it.",
-          "errors": ["UNKNOWN_RULE", "NOT_SUGGESTED", "TOO_LONG"],
+          "output": "The style after the change, as `get_style` gives it. In a project of a team, what was `proposed`, its `proposal_id` and `team_id`, and a `note`; nothing has changed yet.",
+          "errors": ["UNKNOWN_RULE", "NOT_SUGGESTED", "TOO_LONG", "TEAM_STYLE"],
           "arguments": {"action": {"type": "setOwn", "text": "Captions stay on one line.", "topic": "captions"}},
           "result": {
+            "fingerprint": "54c76a777395ff54",
             "learned": "",
             "notLearned": [],
             "own": ["**Captions:** Captions stay on one line."],
@@ -1515,10 +1518,25 @@
           }
         },
         {
+          "name": "list_team_images",
+          "summary": "The logos and other pictures the team shares, in a project of a team.",
+          "unstable": "Added after Nuzky 0.1.23.",
+          "output": "`images` with the `id` that `import_media` takes in `paths`. `not_here` marks one that is not downloaded yet.",
+          "errors": ["NOT_IN_TEAM"],
+          "arguments": {},
+          "result": {
+            "images": [
+              {"file_name": "logo.png", "height": 200, "id": "team:00000007-0000-4000-8000-000000000000", "name": "Alpine logo", "width": 400}
+            ],
+            "revision": 0,
+            "team": "Alpine Co."
+          }
+        },
+        {
           "name": "list_templates",
           "summary": "The saved templates and what footage each needs.",
           "unstable": "Added after Nuzky 0.1.21.",
-          "output": "`templates` with their `shots`.",
+          "output": "`templates` with their `shots`. In a project of a team also `team_templates`, whose names go before the others'.",
           "arguments": {},
           "result": {
             "revision": 8,
@@ -1881,6 +1899,9 @@
     "NO_RECOVERY": "No unfinished run is waiting.",
     "NO_ROOM": "The picture just fills the frame. Zoom in on the clip first.",
     "NO_SHOTS": "The project has no empty shots. Name a `template`.",
+    "NOT_IN_TEAM": "The video is a personal one, or the account is not in its team, so nothing of a team is there.",
+    "TEAM_STYLE": "The style of a team takes only `setOwn` and `setValue`, one rule or value at a time.",
+    "TEAM_FILE_MISSING": "The team's file is not on this computer yet. It comes once Nuzky is online.",
     "NO_SOUND": "The clip has no sound.",
     "NO_STEADY_BEAT": "The song has no steady beat. Choose another.",
     "OFFLINE": "The service cannot be reached.",
