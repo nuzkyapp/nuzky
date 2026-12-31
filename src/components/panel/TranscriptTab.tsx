@@ -29,6 +29,7 @@ import { HeardText, useHeardWords } from "./HeardText";
 import { TranscriptText } from "./TranscriptText";
 import { SuggestZoomsButton, ZoomBar, useZoomSuggestions } from "./TranscriptZooms";
 import { BrollBar, SuggestBrollButton, useBrollSuggestions } from "./TranscriptBroll";
+import { useChapters } from "../../lib/chapters";
 import { ChaptersBar, ChaptersButton } from "./TranscriptChapters";
 
 /** Audio tracks with a checkbox: checked ones are not cut, so music keeps playing across cuts. */
@@ -318,6 +319,7 @@ export function TranscriptTab() {
   const preparing = useEditor((s) => Object.entries(s.jobs).some(([id, j]) => id.startsWith("audio:") && j.status === "running"));
   const retakesBlocker = tightBlocker ?? (preparing ? "Wait until the sound is prepared" : view?.roughCutError) ?? null;
   const busy = !!running;
+  const chaptersOpen = useChapters((s) => s.open);
   const heard = useHeardWords();
   const zooms = useZoomSuggestions(view);
   const broll = useBrollSuggestions(view);
@@ -354,7 +356,7 @@ export function TranscriptTab() {
     const reading = busy && heard.length > 0;
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className={`flex flex-col gap-3.5 overflow-y-auto p-3.5 ${reading ? "shrink-0" : ""}`}>
+        <div className={`flex flex-col gap-3.5 overflow-y-auto p-3.5 ${reading ? "shrink-0" : ""} ${reading || chaptersOpen ? "above-another" : ""}`}>
           <p className="text-[12px] text-muted">Transcribe the timeline, then cut the video by deleting words.</p>
           <SpeechFields disabled={busy} />
           {running ? (

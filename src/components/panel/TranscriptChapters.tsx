@@ -129,7 +129,7 @@ export function ChaptersBar() {
           <X size={14} />
         </IconButton>
       </div>
-      <div className="scroll-shown mt-1.5 flex min-h-0 flex-col gap-1.5 overflow-y-auto px-3.5">
+      <div className="above-another scroll-shown mt-1.5 flex min-h-0 flex-col gap-1.5 overflow-y-auto px-3.5">
         {chapters.length > 0 && (
           <ol className="flex flex-col" aria-label="Chapters in the order they play">
             {chapters.map((c, i) => (

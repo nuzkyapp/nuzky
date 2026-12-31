@@ -118,7 +118,7 @@ function ToastItem({ toast: t, narrow, paused, dismiss }: { toast: Toast; narrow
  * over the timeline beside its track headers instead; docked on the left, they move right with the editor. On the
  * home screen they sit at the grid's left edge. As many of the newest show whole as fit half of the height
  * there and the older ones scroll, so they never reach the controls above it. What scrolls under them (`toast-room` in
- * index.css) gets their height at its end, so every control there comes out from under them.
+ * index.css) gets their height at its end, so its controls come out from under them.
  * The stack is a polite live region; errors are alerts. F8 moves focus to the newest toast, Esc there dismisses it.
  */
 export function Toasts({

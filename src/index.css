@@ -265,8 +265,9 @@ select {
   }
 }
 
-/* Where toasts lie over content that scrolls (Toasts.tsx), it scrolls on by their height, so nothing in it stays under them. */
-[data-toasts] :is(.toast-room.overflow-y-auto, .toast-room :is(.overflow-y-auto, .overflow-y-scroll):not(.overflow-y-auto *, [class*="max-h-"]))::after {
+/* Where toasts lie over content that scrolls (Toasts.tsx), it scrolls on by their height, so nothing in it stays under them.
+   A scroller `above-another` would push the one under it down instead. */
+[data-toasts] :is(.toast-room.overflow-y-auto, .toast-room :is(.overflow-y-auto, .overflow-y-scroll):not(.overflow-y-auto *, [class*="max-h-"], .above-another))::after {
   content: "";
   display: block;
   flex-shrink: 0;
