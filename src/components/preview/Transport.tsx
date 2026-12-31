@@ -1,4 +1,10 @@
 import { Pause } from "lucide-react";
+import { lockedProps } from "../ui";
+
+export const TIMELINE_EMPTY = "Add a clip to the timeline first";
+
+/** An icon button's label: `label`, or while `why` turns it off, `name` with the reason. */
+export const labelOr = (name: string, label: string, why: string | null) => (why ? `${name}: ${why[0].toLowerCase()}${why.slice(1)}` : label);
 
 export function TimeFace({ now, length, lengthClass = "" }: { now: string; length: string | null; lengthClass?: string }) {
   return (
@@ -10,15 +16,15 @@ export function TimeFace({ now, length, lengthClass = "" }: { now: string; lengt
   );
 }
 
-export function PlayButton({ playing, label, title, disabled, onClick }: { playing: boolean; label: string; title: string; disabled: boolean; onClick: () => void }) {
+export function PlayButton({ playing, label, title, disabledReason, onClick }: { playing: boolean; label: string; title: string; disabledReason: string | null; onClick: () => void }) {
   return (
     <button
       type="button"
       aria-label={label}
       title={title}
-      disabled={disabled}
       onClick={onClick}
-      className="m-px flex h-[38px] w-[38px] items-center justify-center rounded-full bg-fg text-well shadow-[0_1px_3px_rgb(0_0_0/.4)] transition-transform duration-[120ms] ease-out active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+      {...lockedProps(disabledReason)}
+      className="m-px flex h-[38px] w-[38px] items-center justify-center rounded-full bg-fg text-well shadow-[0_1px_3px_rgb(0_0_0/.4)] transition-transform duration-[120ms] ease-out not-aria-disabled:active:scale-95 aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
     >
       {playing ? (
         <Pause size={16} fill="currentColor" strokeWidth={0} />

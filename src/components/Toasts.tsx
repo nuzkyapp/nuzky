@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 import { AlertCircle, AlertTriangle, CheckCircle2, Info, X } from "lucide-react";
 import { useEditor, type Toast } from "../lib/store";
 import { useUpdates } from "../lib/updates";
@@ -77,7 +77,7 @@ function ToastItem({ toast: t, narrow, paused, dismiss }: { toast: Toast; narrow
       role={t.kind === "error" ? "alert" : undefined}
       // Only the keyboard (F8, Esc) focuses a toast, so it always shows the focus outline; a click on its text does not focus it.
       onMouseDown={(e) => !(e.target as Element).closest("button") && e.preventDefault()}
-      className={`overlay toast-in pointer-events-auto flex min-h-12 max-w-full items-center rounded-[14px] py-2 pr-2 pl-3.5 text-[13px] font-medium text-fg focus:outline-2 focus:outline-offset-1 focus:outline-accent ${
+      className={`overlay toast-in pointer-events-auto flex min-h-12 max-w-full shrink-0 items-center rounded-[14px] py-2 pr-2 pl-3.5 text-[13px] font-medium text-fg focus:outline-2 focus:outline-offset-1 focus:outline-accent ${
         stacked ? "flex-wrap gap-x-2.5 gap-y-0" : "gap-2.5"
       } ${t.kind === "error" || t.kind === "warning" ? EDGE[t.kind] : ""}`}
     >
@@ -115,18 +115,23 @@ function ToastItem({ toast: t, narrow, paused, dismiss }: { toast: Toast; narrow
 /**
  * Bottom-left above the timeline, over the library beside the rail and no wider than it, so they never
  * cover the video frame or the transport. While the AI panel is docked and the library folds into its rail, they sit
- * over the timeline's start instead; docked on the left, they move right with the editor. On the
- * home screen they sit at the grid's left edge.
+ * over the timeline beside its track headers instead; docked on the left, they move right with the editor. On the
+ * home screen they sit at the grid's left edge. As many of the newest show whole as fit half of the height
+ * there and the older ones scroll, so they never reach the controls above it. What scrolls under them (`toast-room` in
+ * index.css) gets their height at its end, so its controls come out from under them.
  * The stack is a polite live region; errors are alerts. F8 moves focus to the newest toast, Esc there dismisses it.
  */
 export function Toasts({
   bottom,
   left,
+  height,
   room = WIDTH,
 }: {
   bottom: number;
   /** From the window's left edge: the editor's library, or the home screen's grid. */
   left: number;
+  /** Of the place they sit over: the library, the timeline under a folded library, or the home screen. */
+  height: number;
   /** The library's width inside its margins. */
   room?: number;
 }) {
@@ -145,17 +150,45 @@ export function Toasts({
   const back = useRef<HTMLElement | null>(null);
   /** Each toast's top in the window after the last change of the stack. */
   const tops = useRef(new Map<string, number>());
+  const newest = useRef(0);
+  const atEnd = useRef(true);
 
   // A toast that goes fades out where it was (exit.ts, from `data-exit-rect`), and the others slide to their new places
   // instead of jumping there; a moved or resized stack moves them at once.
   const ids = toasts.map((t) => t.id).join();
+  const isAtEnd = (host: HTMLElement) => host.scrollTop + host.clientHeight >= host.scrollHeight - 1;
+  /** Shows as many whole toasts as fit half of the place, and a new one, unless the person is at the stack. */
+  const fit = () => {
+    const host = stack.current!;
+    const items = [...host.querySelectorAll<HTMLElement>("[data-toast]")];
+    const scrolledTo = host.scrollTop;
+    const half = parseFloat(host.style.getPropertyValue("--half"));
+    host.style.maxHeight = `${half}px`;
+    host.toggleAttribute("data-over", host.scrollHeight > half);
+    const heightFrom = (el: HTMLElement) => host.scrollHeight - el.offsetTop;
+    const oldestWhole = items.find((el) => heightFrom(el) <= half) ?? items.at(-1);
+    if (oldestWhole) host.style.maxHeight = `${heightFrom(oldestWhole)}px`;
+    const last = Number(items.at(-1)?.dataset.toast ?? 0);
+    const personIsHere = host.matches(":hover, :focus-within");
+    const toEnd = last > newest.current ? !personIsHere : atEnd.current;
+    host.scrollTop = toEnd ? host.scrollHeight : scrolledTo;
+    items.find((el) => el.contains(document.activeElement))?.scrollIntoView({ block: "nearest" });
+    newest.current = Math.max(last, newest.current);
+    atEnd.current = isAtEnd(host);
+    document.documentElement.toggleAttribute("data-toasts", items.length > 0);
+    document.documentElement.style.setProperty("--toasts", `${host.offsetHeight}px`);
+  };
   /** Where each toast sits in the window, leaving out the motion it may be in. */
   const place = (slide: boolean) => {
-    const box = stack.current?.getBoundingClientRect();
+    const host = stack.current!;
+    const box = host.getBoundingClientRect();
     const placed = new Map<string, number>();
-    for (const el of stack.current?.querySelectorAll<HTMLElement>("[data-toast]") ?? []) {
-      const top = box!.top + el.offsetTop;
-      el.dataset.exitRect = `${box!.left + el.offsetLeft} ${top} ${el.offsetWidth}`;
+    for (const el of host.querySelectorAll<HTMLElement>("[data-toast]")) {
+      const top = box.top + el.offsetTop - host.scrollTop;
+      const inView = top + el.offsetHeight > box.top && top < box.bottom;
+      if (inView) el.dataset.exit = "float";
+      else delete el.dataset.exit;
+      el.dataset.exitRect = `${box.left + el.offsetLeft} ${top} ${el.offsetWidth}`;
       const was = tops.current.get(el.dataset.toast!);
       // A script animation, which the reduced-motion rule in index.css does not reach.
       if (slide && was !== undefined && was !== top && !matchMedia("(prefers-reduced-motion: reduce)").matches) {
@@ -166,8 +199,14 @@ export function Toasts({
     }
     tops.current = placed;
   };
-  useLayoutEffect(() => place(true), [ids]);
-  useLayoutEffect(() => place(false), [bottom, left, lift, width]);
+  useLayoutEffect(() => {
+    fit();
+    place(true);
+  }, [ids]);
+  useLayoutEffect(() => {
+    fit();
+    place(false);
+  }, [bottom, left, lift, width, height]);
 
   useEffect(() => {
     const onKey = (e: globalThis.KeyboardEvent) => {
@@ -206,8 +245,12 @@ export function Toasts({
       onFocus={() => setFocused(true)}
       onBlur={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setFocused(false)}
       onKeyDown={onKeyDown}
-      className="pointer-events-none fixed z-[90] flex flex-col items-start gap-2"
-      style={{ bottom: bottom + lift, left, width }}
+      className="scroll-shown pointer-events-none fixed z-[90] flex flex-col items-start gap-2 data-over:pointer-events-auto data-over:overflow-y-auto"
+      onScroll={(e) => {
+        atEnd.current = isAtEnd(e.currentTarget);
+        place(false);
+      }}
+      style={{ bottom: bottom + lift, left, width, "--half": `${(height - lift) / 2}px` } as CSSProperties}
     >
       {toasts.map((t) => (
         <ToastItem key={t.id} toast={t} narrow={width < WIDTH} paused={hovered || focused} dismiss={dismiss} />

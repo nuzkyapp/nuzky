@@ -62,9 +62,9 @@ import { CaptionGhosts, PauseGhosts, PlainHeader, Shorter, SongLane, Unheard } f
 import { NextMove } from "../intro/NextMove";
 import { labelWidth } from "../../lib/textWidth";
 import { closeVoiceover, openVoiceover, useMicLevel, useVoiceover } from "../../lib/voiceover";
+import { HEADER_COL } from "../../lib/layout";
 import { MAC } from "../../lib/system";
 
-const HEADER_COL = 146;
 const LANE_PAD = 7;
 const HEADER_W = HEADER_COL + LANE_PAD;
 const RULER_H = 37;

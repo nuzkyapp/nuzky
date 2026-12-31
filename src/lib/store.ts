@@ -748,10 +748,10 @@ export const useEditor = create<EditorState>((set, get) => ({
     if (t.kind === "error") t = { ...t, text: plainError(t.text) };
     // A toast whose action no longer applies, or one saying the same again, makes room.
     let kept = get().toasts.filter((o) => (o.action?.valid?.() ?? true) && !(o.kind === t.kind && o.text === t.text && !o.action));
-    // Four at most. Routine news goes first, so errors and warnings stay until they are dismissed.
     while (kept.length >= 4) {
       const routine = kept.findIndex((o) => (o.kind === "info" || o.kind === "success") && !o.sticky);
-      kept = kept.filter((_, i) => i !== Math.max(0, routine));
+      if (routine < 0) break;
+      kept = kept.filter((_, i) => i !== routine);
     }
     // The toast times itself out (Toasts.tsx), so hovering or focusing it can pause the clock.
     set({ toasts: [...kept, { ...t, id }] });

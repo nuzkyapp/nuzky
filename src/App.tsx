@@ -36,7 +36,7 @@ import { listenNextMove, useNextMove } from "./lib/nextMove";
 import { listenPreviewWindow, usePreviewWindow } from "./lib/previewWindow";
 import { togglePanel, useDock, useDockLayout, useWindowSize } from "./lib/dock";
 import { checkYtdlp, useSetup } from "./lib/setup";
-import { GAP, MARGIN, RAIL, paneLayout, usePanes } from "./lib/layout";
+import { GAP, HEADER_COL, MARGIN, RAIL, TOP_BAR, paneLayout, usePanes } from "./lib/layout";
 import { Button, DisabledHint, Tooltip } from "./components/ui";
 import { Home } from "./components/home/Home";
 import { openDraft, useCapCut, openDraftFolder } from "./lib/capcut";
@@ -603,7 +603,7 @@ function RecoveryDialog() {
     }
   };
   return (
-    <dialog ref={dialog} onCancel={(e) => e.preventDefault()} aria-labelledby="recovery-title" aria-describedby="recovery-description" className="overlay fixed inset-0 m-auto w-[440px] rounded-[20px] p-6 text-fg backdrop:bg-black/45">
+    <dialog data-exit ref={dialog} onCancel={(e) => e.preventDefault()} aria-labelledby="recovery-title" aria-describedby="recovery-description" className="dialog-in overlay overlay-solid fixed inset-0 m-auto w-[440px] rounded-[20px] p-6 text-fg backdrop:bg-black/45">
       <h2 id="recovery-title" className="text-[17px] font-semibold">An AI edit didn't finish</h2>
       <p id="recovery-description" className="mt-3 text-[13px] text-muted">Keep the changes it made, or go back to the version before it started?</p>
       {error && <p role="alert" className="mt-3 flex items-start gap-2 text-[13px] text-danger"><AlertCircle size={16} className="shrink-0" />{error}</p>}
@@ -833,10 +833,11 @@ export default function App() {
         </Suspense>
       )}
       {/* On the home screen at the grid's left edge, clear of the sidebar; in the editor over the library, clear of the rail, or with the
-          library folded, over the timeline's start; always clear of a panel docked left. */}
+          library folded, over the timeline beside the track headers; always clear of a panel docked left. */}
       <Toasts
         bottom={home || !dock.placed ? 18 : panes.timeline + 18}
-        left={home ? 268 : introRuns ? MARGIN + 12 : (dock.open && dock.mode === "left" ? dock.width + MARGIN : 0) + (!dock.placed || dock.libraryInline ? 18 : MARGIN + RAIL + GAP + 12)}
+        left={home ? 268 : introRuns ? MARGIN + 12 : (dock.open && dock.mode === "left" ? dock.width + MARGIN : 0) + (!dock.placed ? MARGIN + HEADER_COL + 12 : dock.libraryInline ? 18 : MARGIN + RAIL + GAP + 12)}
+        height={home ? win.h - TOP_BAR : dock.placed ? win.h - TOP_BAR - GAP - MARGIN - panes.timeline : panes.timeline}
         room={home || !dock.placed ? undefined : panes.library + (dock.libraryInline ? RAIL + GAP : 0) - 24}
       />
       <DisabledHint />

@@ -540,7 +540,7 @@ export function StylePage() {
       ) : !view ? null : editing ? (
         <TextEditor view={view} onDone={() => setEditing(false)} />
       ) : (
-        <div className="min-h-0 flex-1 overflow-y-auto pr-10 pb-24 pl-8">
+        <div className="toast-room min-h-0 flex-1 overflow-y-auto pr-10 pb-24 pl-8">
           <div className="flex max-w-[920px] flex-col gap-8">
             <RewrittenCard view={view} />
             {empty ? <Empty /> : <SignInCard />}

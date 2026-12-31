@@ -6,10 +6,10 @@ import { chose } from "../../lib/exit";
 import { SPEEDS, speedLabel, usePreview } from "../../lib/preview";
 import { useEditor } from "../../lib/store";
 import { useKeyLabels } from "../../lib/keys";
-import { KeyCaps } from "../ui";
+import { KeyCaps, lockedProps } from "../ui";
 
 /** The preview's playback speed in the middle of the transport: what it plays at now, and a menu to choose the speed Play uses. */
-export function SpeedMenu({ disabled }: { disabled: boolean }) {
+export function SpeedMenu({ disabledReason }: { disabledReason: string | null }) {
   const { key } = useKeyLabels();
   const playing = useEditor((s) => s.playing);
   const rate = usePreview((s) => s.rate);
@@ -21,7 +21,8 @@ export function SpeedMenu({ disabled }: { disabled: boolean }) {
   const shown = playing ? Math.abs(rate) : speed;
   const backward = playing && rate < 0;
   const keys = [key("playBackward"), key("stop"), key("playForward")].filter(Boolean).join(", ");
-  const title = recording ? "The voiceover records at 1×" : `Playback speed${keys ? ` (${keys})` : ""}`;
+  const why = recording ? "The voiceover records at 1×" : disabledReason;
+  const title = `Playback speed${keys ? ` (${keys})` : ""}`;
 
   const closeToTrigger = () => {
     setOpen(null);
@@ -88,10 +89,10 @@ export function SpeedMenu({ disabled }: { disabled: boolean }) {
         aria-expanded={!!open}
         aria-label={`Playback speed: ${backward ? "backwards at " : ""}${speedLabel(shown)}`}
         title={title}
-        disabled={disabled || recording}
         onClick={(e) => setOpen(open ? null : { keyboard: e.detail === 0 })}
-        className={`tabular flex h-7 min-w-[46px] items-center justify-center gap-1 rounded-full px-2.5 text-[13px] font-semibold shadow-[inset_0_1px_0_rgb(255_255_255/.12)] transition-colors duration-[120ms] ease-out disabled:cursor-not-allowed disabled:opacity-40 ${
-          open ? "bg-white/[.15]" : "bg-white/[.07] enabled:hover:bg-white/[.12]"
+        {...lockedProps(why)}
+        className={`tabular flex h-7 min-w-[46px] items-center justify-center gap-1 rounded-full px-2.5 text-[13px] font-semibold shadow-[inset_0_1px_0_rgb(255_255_255/.12)] transition-colors duration-[120ms] ease-out aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${
+          open ? "bg-white/[.15]" : "bg-white/[.07] not-aria-disabled:hover:bg-white/[.12]"
         } ${shown !== 1 || backward ? "text-accent" : "text-fg"}`}
       >
         {backward && <Rewind size={12} fill="currentColor" aria-hidden />}

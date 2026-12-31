@@ -3,7 +3,8 @@ import { candidateOf, playEnding, toggleReelPlay, useReels } from "../../lib/ree
 import { keptByCrop } from "../../lib/reelRules";
 import { useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
-import { IconButton } from "../ui";
+import { IconButton, lockedProps } from "../ui";
+import { labelOr } from "../preview/Transport";
 import { useKeyLabels } from "../../lib/keys";
 import { SafeZone } from "../preview/SafeZone";
 
@@ -19,25 +20,25 @@ export function ReelBar() {
   const playing = useEditor((s) => s.playing);
   const current = useReels((s) => s.current);
   const c = useEditor((s) => candidateOf(s.snap?.project, current));
-  const none = !c;
+  const why = c ? null : "Choose a reel first";
   return (
     <div className="bar grid h-11 w-full max-w-[620px] grid-cols-[1fr_auto_1fr] items-center gap-2 rounded-full pl-[18px] pr-1.5">
       <Where />
       <div className="flex items-center gap-2.5">
-        <IconButton round label={withKey("Reel start", "goStart")} disabled={none} onClick={() => c && useEditor.getState().seek(c.startUs)}>
+        <IconButton round label={labelOr("Reel start", withKey("Reel start", "goStart"), why)} disabled={!!why} onClick={() => c && useEditor.getState().seek(c.startUs)}>
           <SkipBack size={16} />
         </IconButton>
         <button
           type="button"
           aria-label={withKey(playing ? "Pause" : "Play the reel", "playPause")}
           title={withKey(playing ? "Pause" : "Play the reel", "playPause")}
-          disabled={none}
           onClick={toggleReelPlay}
-          className="flex h-9 w-9 items-center justify-center rounded-full bg-fg text-black shadow-[0_1px_3px_rgb(0_0_0/.4)] transition-transform duration-[120ms] ease-out active:scale-95 disabled:cursor-not-allowed disabled:opacity-40"
+          {...lockedProps(why)}
+          className="flex h-9 w-9 items-center justify-center rounded-full bg-fg text-black shadow-[0_1px_3px_rgb(0_0_0/.4)] transition-transform duration-[120ms] ease-out not-aria-disabled:active:scale-95 aria-disabled:cursor-not-allowed aria-disabled:opacity-40"
         >
           {playing ? <Pause size={16} fill="currentColor" /> : <Play size={16} fill="currentColor" className="translate-x-px" />}
         </button>
-        <IconButton round label={withKey("Hear the ending", "goEnd")} disabled={none} onClick={playEnding}>
+        <IconButton round label={labelOr("Hear the ending", withKey("Hear the ending", "goEnd"), why)} disabled={!!why} onClick={playEnding}>
           <SkipForward size={16} />
         </IconButton>
       </div>

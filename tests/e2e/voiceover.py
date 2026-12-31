@@ -188,7 +188,7 @@ def voiceover(r):
         # The take keeps time with the picture at 1x: the preview's speed waits.
         r.key('l')
         time.sleep(0.4)
-        seen['speed'] = r.s.run("const b = document.querySelector('[data-speed]'); return b && [b.disabled, b.title, b.getAttribute('aria-label')]")
+        seen['speed'] = r.s.run("const b = document.querySelector('[data-speed]'); return b && [b.getAttribute('aria-disabled') === 'true', b.title, b.getAttribute('aria-label')]")
         # The editor's keys wait while it records, Command ones too: Cmd+Z would undo the typed script.
         r.key('z', metaKey=True)
         r.key('z', ctrlKey=True)
