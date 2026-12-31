@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ownTransform } from "../../lib/keyframes";
 import { create } from "zustand";
-import { AlignCenter, AlignLeft, AlignRight, CircleSlash, RotateCcw } from "lucide-react";
+import { AlignCenter, AlignLeft, AlignRight, Check, CircleSlash, RotateCcw } from "lucide-react";
 import { parseNumber } from "../../lib/numbers";
 import { BOX_RADIUS, KEYWORD_COLOR, KEYWORD_PICKS, TEXT_GROUPS, TEXT_PRESETS, isLook, sameStyle, scaleStyle, weightOf } from "../../lib/presets";
 import { ALL_WEIGHTS, ARRIVE_FROM, BOX, CASES, DEFAULT_FONT, HIGHLIGHT, KEY_LINE, SHADOW, WEIGHT_NAMES, across, boxColorPatch, boxOpacity, boxOpacityPatch, builtInStyles, captionLookEdits, forTrack, keyColorPatch, keyLinePatch, keyPickPatch, markedByHand, shadowPatch, sizeRange, titleCmds, unlitReason } from "../../lib/textStyle";
@@ -10,7 +10,9 @@ import { applyCaptionLook, captionLookCmds, captionPlace, editClip, endPreview, 
 import type { CaptionPreset, Clip, EditCmd, Project, TextAlign, TextPreset, TextShadow, TextStyle, Track, Transform } from "../../lib/types";
 import { FontPicker } from "../FontPicker";
 import { useSpeechLanguage } from "../panel/CaptionLanguages";
-import { MyStyles, StyleTile, useMyStyles, useRestyleSource, type Tile } from "./CaptionStyles";
+import { useVideoTeam } from "../../lib/teamItems";
+import { TeamStyles } from "../team/TeamLooks";
+import { MyStyles, StyleTile, useMyStyles, useRestyleSource, type OwnTile, type Tile } from "./CaptionStyles";
 import { useFontWeights } from "../../lib/fonts";
 import { Button, Checkbox, Chip, ColorInput, LockReason, PictureGrid, ROW_LABEL, Section, Segmented, Slider, TextSwatch, lockedProps, useLockReason } from "../ui";
 import { captionKeys, keyAsText } from "../../lib/keywords";
@@ -255,8 +257,9 @@ function CaptionLooks({
   // Only the captions the tile plays need the look: the edits for the others would only slow drawing it down.
   const tileCmds = (look: CaptionPreset) => (project: Project, from: number, until: number) =>
     everyCaption ? captionLookCmds(project, captionLook(look), trackId, (c) => c.startUs < until && c.startUs + c.durationUs > from) : thisCaption(look);
-  const tile: Tile = (original, own) => {
-    const look = forTrack(original, translation, !!own);
+  /** `kept`: saved by a person, theirs or the team's, so it keeps its size on a translation too. */
+  const draw = (original: CaptionPreset, kept: boolean, own?: OwnTile) => {
+    const look = forTrack(original, translation, kept);
     const current = (everyCaption ?? [clip]).every((c) => c.content.type === "text" && isLook(look, c.content.style, c.animIn, c.animOut, unit));
     return (
       <StyleTile
@@ -272,11 +275,26 @@ function CaptionLooks({
       />
     );
   };
+  const tile: Tile = (original, own) => draw(original, !!own, own);
+  const team = useVideoTeam();
+  // Saved like the built-in ones, for 1080p, so a style looks the same on any canvas.
+  const own = <MyStyles look={{ style: scaleStyle(style, 1 / unit), animIn: clip.animIn ?? null, animOut: clip.animOut ?? null }} mine={mine} tile={tile} team={team} />;
+  const builtIn = <PictureGrid>{builtInStyles(translation).map((p) => tile(p))}</PictureGrid>;
+  if (!team)
+    return (
+      <>
+        {builtIn}
+        {own}
+      </>
+    );
   return (
     <>
-      <PictureGrid>{builtInStyles(translation).map((p) => tile(p))}</PictureGrid>
-      {/* Saved like the built-in ones, for 1080p, so a style looks the same on any canvas. */}
-      <MyStyles look={{ style: scaleStyle(style, 1 / unit), animIn: clip.animIn ?? null, animOut: clip.animOut ?? null }} mine={mine} tile={tile} />
+      <TeamStyles team={team} tile={(preset) => draw(preset, true)} use={(preset) => ({ label: everyCaption ? "Use on all captions" : "Use on this caption", icon: <Check size={14} />, run: () => apply(forTrack(preset, translation, true)), disabled: lock })} />
+      {own}
+      <div className="flex flex-col gap-1.5">
+        <h3 className="text-[13px] font-semibold text-fg">Built in</h3>
+        {builtIn}
+      </div>
     </>
   );
 }
@@ -357,6 +375,7 @@ export function MainStyle({ style, styles, setStyle, unit = 1, scale = 1, scales
   const size = sizeRange(scale, scales ?? [], unit, maxSize);
   const fonts = differ((s) => s.fontFamily);
   const own = useFontWeights(style.fontFamily);
+  const otherFonts = useEditor((s) => s.otherFonts);
   return (
     <>
       <FieldRow label="Font">
@@ -370,6 +389,11 @@ export function MainStyle({ style, styles, setStyle, unit = 1, scale = 1, scales
           onWeight={(fontWeight) => setStyle({ fontWeight, bold: fontWeight >= 600 }, "weight")}
         />
       </FieldRow>
+      {!fonts && style.fontFamily && otherFonts.includes(style.fontFamily) && (
+        <p role="status" data-other-font className="-mt-1 text-[12px] leading-4 text-muted">
+          This computer has its own version of {style.fontFamily}, so it may look a little different for others.
+        </p>
+      )}
       <Slider label="Size" stacked mixed={sizeMixed} value={style.fontSize * scale} min={size.min} max={size.max} step={1} format={(v) => String(Math.round(v))} onChange={(v) => setStyle(size.patch(v), "size")} />
       <ColorInput label="Color" mixed={differ((s) => s.color)} value={style.color} onChange={(v) => setStyle({ color: v }, "color")} />
       <div className="flex min-h-[26px] items-center gap-2">

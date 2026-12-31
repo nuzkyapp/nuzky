@@ -1,12 +1,9 @@
 import { agentName, useAgent } from "./agent";
 import { currentEpoch, lockWhy, readOnlyWhy, showError, toast, useEditor, whenIdle } from "./store";
-import { moveVideo, teamOf, useTeams } from "./teams";
+import { ended, moveVideo, teamOf, useTeams } from "./teams";
 
 /** The team the open video is for while the account is in it, else null. */
 export const videoTeam = () => teamOf(useTeams.getState().view, useEditor.getState().snap?.project.team?.id);
-
-/** Text that ends a sentence with a team's or a thing's name, which may end in a full stop itself, as "Alpine Co." does. */
-export const sentence = (text: string) => (/[.!?…]$/.test(text) ? text : `${text}.`);
 
 /** Why the open video cannot change whose it is now, or null. */
 export function moveBlocked(): string | null {
@@ -35,7 +32,7 @@ export async function switchVideo(team: string | null) {
     const back = before === null || teamOf(useTeams.getState().view, before);
     toast({
       kind: "info",
-      text: name ? sentence(`Now for ${name}`) : "Now a personal video.",
+      text: name ? ended(`Now for ${name}`) : "Now a personal video.",
       detail: "What's in the video stays as it is.",
       action: back ? { label: "Undo", valid: still, run: () => void moveVideo(before).catch(showError) } : undefined,
     });

@@ -377,7 +377,7 @@ pub fn items(expected: &str, team: &str, kind: Option<Kind>, trashed: bool, cach
     let when = |item: &Item| item.updated_at.parse::<jiff::Timestamp>().ok();
     items.sort_by_cached_key(|item| std::cmp::Reverse(when(item)));
     let here = team_library::files_here(team)?;
-    let entries = crate::jobs::several(items, PICTURES_AT_ONCE, |item| {
+    let entries = crate::jobs::several(items, PICTURES_AT_ONCE, |mut item| {
         let hash = item.sha256.as_deref();
         let path = hash.filter(|hash| here.contains(*hash)).and_then(|hash| team_library::file(team, hash).ok()?);
         let thumbnail = match (&path, item.kind) {
@@ -392,6 +392,9 @@ pub fn items(expected: &str, team: &str, kind: Option<Kind>, trashed: bool, cach
             Some(_) if path.is_some() => TeamFileState::Here,
             Some(_) => TeamFileState::Coming,
         };
+        // The account says how big a file is once it has it; until then the one here does.
+        let size = || Some(path.as_ref()?.metadata().ok()?.len());
+        item.size = item.size.or_else(size);
         let mut changes = library.pending.iter().filter(|change| change.item_id == item.id).peekable();
         Entry {
             waiting: changes.peek().is_some(),
@@ -518,6 +521,13 @@ pub fn picture_url(expected: &str, team: &str, item: &str, library: &Library, ca
 pub fn sound_file(expected: &str, team: &str, item: &str) -> Result<PathBuf> {
     let item = found(expected, team, item)?;
     let hash = item.sha256.as_deref().filter(|_| item.kind == Kind::Sound).context("INVALID_ARGUMENTS: no sound")?;
+    team_library::file(team, hash)?.with_context(|| missing(&item))
+}
+
+/// Where a font of a team is on this device, to show it in its own face.
+pub fn font_file(expected: &str, team: &str, item: &str) -> Result<PathBuf> {
+    let item = found(expected, team, item)?;
+    let hash = item.sha256.as_deref().filter(|_| item.kind == Kind::Font).context("INVALID_ARGUMENTS: no font")?;
     team_library::file(team, hash)?.with_context(|| missing(&item))
 }
 
@@ -1137,7 +1147,10 @@ pub fn use_edits(
             let id = format!("youtube:{video}");
             match crate::sounds::existing_in(assets, &id) {
                 Some(known) => (Some(known), None),
-                None => (None, Some(sounds::asset(&id, cache, cancelled, progress)?)),
+                None => {
+                    let song = sounds::asset(&id, cache, cancelled, progress)?;
+                    (None, Some(Asset { name: item.name.clone(), ..song }))
+                }
             }
         }
         _ => bail!("INVALID_ARGUMENTS: {} is not put on the timeline", item.name),

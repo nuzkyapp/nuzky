@@ -94,6 +94,8 @@ interface EditorState {
   zoom: number;
   jobs: Record<string, JobEvent>;
   toasts: Toast[];
+  /** Fonts of the video this computer has in another version than the video's team. */
+  otherFonts: string[];
   /** Extra space under the toasts, e.g. for the transcript's Delete bar while it shows. */
   toastLift: number;
   /** Label of the AI run editing the project right now, or null. */
@@ -597,6 +599,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   zoom: 60,
   jobs: {},
   toasts: [],
+  otherFonts: [],
   toastLift: 0,
   aiRun: null,
   comparing: null,

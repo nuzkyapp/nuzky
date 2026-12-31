@@ -25,6 +25,7 @@ import { AGENT_VISION_MODELS } from "./components/ModelQuestionDialog";
 import { showsVisionDownload } from "./components/setup/steps/VisionStep";
 import { useYoutube } from "./lib/youtube";
 import { useTeams } from "./lib/teams";
+import { watchTeams } from "./lib/teamWatch";
 import { addToTeam } from "./lib/teamShare";
 import { importLutPaths, useLuts } from "./lib/color";
 import { MEDIA_EXTENSIONS, importPaths, mediaKind, refreshMissing, resolveDrop } from "./components/panel/assets";
@@ -411,6 +412,7 @@ function useBackendEvents() {
     void loadVisionModels();
     const offStyle = listenStyle();
     const offTemplate = listenTemplate();
+    const offTeams = watchTeams();
     void loadStyle();
     offs.push(listen("transcripts-changed", () => useSpeech.setState((s) => ({ stored: s.stored + 1 }))));
     offs.push(listen("cut-level-changed", () => void loadCutLevel()));
@@ -551,6 +553,7 @@ function useBackendEvents() {
       unwatch();
       offStyle();
       offTemplate();
+      offTeams();
       offs.forEach((p) => p.then((off) => off()));
     };
   }, []);

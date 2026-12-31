@@ -1,9 +1,11 @@
-import { AlertCircle, AudioLines, Check, Copy, FolderPlus, Link2, Loader2, Pause, Play, Plus, SlidersHorizontal, Trash2, WifiOff, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { AlertCircle, AudioLines, Check, Copy, Ellipsis, FolderPlus, Link2, Loader2, Pause, Play, Plus, SlidersHorizontal, Trash2, UsersRound, WifiOff, X } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, errorText, plainError } from "../../lib/api";
-import { addSound, answerRights, copyCredits, importOwn, installYtdlp, isOwn, loadBuiltIn, loadDownloaded, madeByAi, openLink, removeOwn, searchSounds, stopPreview, togglePreview, useSounds } from "../../lib/sounds";
+import { addSound, answerRights, copyCredits, importOwn, installYtdlp, isOwn, loadBuiltIn, loadDownloaded, madeByAi, openLink, removeOwn, searchSounds, stopPreview, togglePreview, useReplacing, useSounds } from "../../lib/sounds";
 import { pickFiles } from "../../lib/pick";
 import { useEditor } from "../../lib/store";
+import { useOwnShown, useVideoTeam } from "../../lib/teamItems";
+import { addToTeam } from "../../lib/teamShare";
 import { creditsNeeded, librarySounds } from "../../lib/usage";
 import { MakeSound } from "./MakeSound";
 import { FreesoundKey, OPENVERSE, SEARCH_SENDS } from "./FreesoundKey";
@@ -11,7 +13,9 @@ import { formatDuration } from "../../lib/time";
 import type { Sound, SoundKind } from "../../lib/types";
 import { useToastsAbove } from "../Toasts";
 import { AUDIO_EXTENSIONS, ImportPlaceholder } from "./assets";
-import { Button, Chip, IconButton, LockReason, SearchField, lockedProps, trapTab, useLockReason } from "../ui";
+import { OwnHead } from "../team/TeamParts";
+import { TeamSounds } from "../team/TeamSounds";
+import { Button, Chip, IconButton, LockReason, Menu, SearchField, lockedProps, trapTab, useLockReason } from "../ui";
 import { GetYtdlp, Nowrap } from "../YoutubeDialog";
 
 /** Round row action, as on the project's own audio. */
@@ -28,9 +32,26 @@ function SoundRow({ sound, inProject, showKind = true, ready = false }: { sound:
   const online = !own && sound.provider !== "Built in";
   const license = sound.license === "by" ? "CC BY" : "CC0";
   const licensed = online && sound.license !== null;
+  const replacing = useReplacing();
+  const team = useVideoTeam();
+  // Everyone has Nuzky's own sounds; the others can go to the team the video is for.
+  const shares = team && !sound.id.startsWith("nuzky:") ? team.team : null;
+  const [menu, setMenu] = useState<{ at: { x: number; y: number }; keyboard: boolean } | null>(null);
+  const addLabel = replacing ? `Put it in place of ${replacing.name}` : "Add at playhead";
   return (
     <div
       data-sound={sound.id}
+      onContextMenu={(e) => {
+        if (!shares) return;
+        e.preventDefault();
+        setMenu({ at: { x: e.clientX, y: e.clientY }, keyboard: false });
+      }}
+      onKeyDown={(e) => {
+        if (!shares || (e.key !== "ContextMenu" && !(e.shiftKey && e.key === "F10"))) return;
+        e.preventDefault();
+        const r = (e.target as Element).getBoundingClientRect();
+        setMenu({ at: { x: r.left, y: r.bottom + 4 }, keyboard: true });
+      }}
       onClick={(e) => e.detail === 1 && !(e.target as Element).closest("button") && togglePreview(sound)}
       onDoubleClick={(e) => !lock && !(e.target as Element).closest("button") && addSound(sound)}
       className={`group relative flex cursor-pointer items-center gap-2.5 rounded-xl p-1.5 focus-within:bg-raised hover:bg-raised ${preview ? "bg-raised" : ""}`}
@@ -84,8 +105,22 @@ function SoundRow({ sound, inProject, showKind = true, ready = false }: { sound:
         </button>
       )}
       <span className="grid shrink-0 items-center justify-items-end">
-        <span className={`tabular text-[12px] text-muted [grid-area:1/1] ${own ? "group-focus-within:opacity-0 group-hover:opacity-0" : ""}`}>{sound.durationUs > 0 ? formatDuration(sound.durationUs) : ""}</span>
-        {own && (
+        <span className={`tabular text-[12px] text-muted [grid-area:1/1] ${own || shares ? "group-focus-within:opacity-0 group-hover:opacity-0" : ""}`}>{sound.durationUs > 0 ? formatDuration(sound.durationUs) : ""}</span>
+        {shares ? (
+          <button
+            type="button"
+            aria-label={`More about ${sound.title}`}
+            aria-haspopup="menu"
+            title="More"
+            onClick={(e) => {
+              const r = e.currentTarget.getBoundingClientRect();
+              setMenu({ at: { x: r.left, y: r.bottom + 4 }, keyboard: e.detail === 0 });
+            }}
+            className={`text-muted opacity-0 [grid-area:1/1] group-focus-within:opacity-100 group-hover:opacity-100 hover:bg-white/[.08] hover:text-fg ${ACTION}`}
+          >
+            <Ellipsis size={15} />
+          </button>
+        ) : own && (
           <button
             type="button"
             aria-label={`Remove ${sound.title} from your sounds`}
@@ -118,7 +153,7 @@ function SoundRow({ sound, inProject, showKind = true, ready = false }: { sound:
           <button
             type="button"
             aria-label={inProject ? `Add ${sound.title} at playhead again, it is in this project` : `Add ${sound.title} at playhead`}
-            title={inProject ? "In this project. Add it again at the playhead" : "Add at playhead"}
+            title={replacing ? addLabel : inProject ? "In this project. Add it again at the playhead" : "Add at playhead"}
             onClick={() => addSound(sound)}
             {...lockedProps(lock)}
             className={`btn-prominent ${ACTION} ${inProject ? "hidden group-focus-within:flex group-hover:flex" : ready ? "" : "opacity-0 group-focus-within:opacity-100 group-hover:opacity-100"}`}
@@ -126,6 +161,23 @@ function SoundRow({ sound, inProject, showKind = true, ready = false }: { sound:
             <Plus size={16} />
           </button>
         </>
+      )}
+      {menu && shares && (
+        <Menu
+          label={sound.title}
+          at={menu.at}
+          keyboard={menu.keyboard}
+          onClose={() => setMenu(null)}
+          items={[
+            { label: addLabel, icon: <Plus size={15} />, run: () => void addSound(sound), disabled: lock },
+            {
+              label: `Add to ${shares.name}`,
+              icon: <UsersRound size={15} />,
+              run: () => void addToTeam({ team: shares.id, kind: sound.id.startsWith("youtube:") ? "youtube-song" : "sound", names: [sound.title], rights: sound.license === null, ids: [`sound:${sound.id}`] }),
+            },
+            ...(own ? ["separator" as const, { label: "Remove from your sounds", icon: <Trash2 size={15} />, danger: true, run: () => void removeOwn(sound) }] : []),
+          ]}
+        />
       )}
     </div>
   );
@@ -279,7 +331,7 @@ function useDownloaded() {
 }
 
 /** Sounds under their heading with how many there are, without it unless `titled`; nothing when there are none. */
-function SoundList({ title, titled = true, sounds, className = "", showKind, ready }: { title: string; titled?: boolean; sounds: Sound[]; className?: string; showKind?: boolean; ready?: boolean }) {
+function SoundList({ title, titled = true, sounds, className = "", showKind, ready, before }: { title: string; titled?: boolean; sounds: Sound[]; className?: string; showKind?: boolean; ready?: boolean; /** Between the heading and the sounds. */ before?: ReactNode }) {
   const inProject = useInProject();
   if (sounds.length === 0) return null;
   return (
@@ -289,9 +341,29 @@ function SoundList({ title, titled = true, sounds, className = "", showKind, rea
           {title} <span className="tabular text-[12px] font-normal text-muted">{sounds.length}</span>
         </h3>
       )}
+      {before}
       {sounds.map((sound) => (
         <SoundRow key={sound.id} sound={sound} inProject={inProject.has(sound.id)} showKind={showKind} ready={ready} />
       ))}
+    </section>
+  );
+}
+
+/** The person's own sounds in a video for a team, under the team's: folded to their count, with making and adding one at hand. */
+function OwnSounds({ title, kind, count, shown, onToggle, searching, children }: { title: string; kind: SoundKind; count: number; shown: boolean; onToggle: () => void; /** What matches shows, folded or not. */ searching: boolean; children: ReactNode }) {
+  if (searching) return <>{children}</>;
+  return (
+    <section aria-label={title} className="mb-2 flex flex-col gap-0.5 border-b border-white/[.07] pb-2">
+      <div className="px-1.5 pb-1">
+        <OwnHead title={title} count={count} shown={shown} onToggle={onToggle} />
+      </div>
+      <MakeSound kind={kind} />
+      {shown && (
+        <>
+          <AddOwn kind={kind} />
+          {children}
+        </>
+      )}
     </section>
   );
 }
@@ -306,21 +378,36 @@ function Effects() {
   const making = useSounds((s) => s.draft.effect.state !== "closed");
   const made = downloaded.filter((s) => madeByAi(s) && s.kind === "effect" && (making || s.title.toLowerCase().includes(query)));
   const own = downloaded.filter((s) => isOwn(s) && s.kind === "effect" && s.title.toLowerCase().includes(query));
+  const team = useVideoTeam();
+  const [ownShown, toggleOwn] = useOwnShown("effect");
   const shown = builtIn.filter((s) => (query ? [s.title, s.category ?? ""].some((t) => t.toLowerCase().includes(query)) : !category || s.category === category));
+  const kinds = !making && !query && (
+    <div role="group" aria-label="Kinds of sound effects" className="flex shrink-0 gap-1.5 overflow-x-auto px-1.5 pb-2 [scrollbar-width:none] [&>*]:shrink-0">
+      {[null, ...categories].map((c) => (
+        <Chip key={c ?? "all"} pressed={category === c} onClick={() => setCategory(c)}>
+          {c ?? "All"}
+        </Chip>
+      ))}
+    </div>
+  );
+  if (team && !making)
+    return (
+      <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3.5">
+        <TeamSounds team={team} kind="effect" words={query} />
+        <OwnSounds title="Your sounds" kind="effect" count={own.length + made.length} shown={ownShown} onToggle={toggleOwn} searching={!!query}>
+          <SoundList title="Added by you" sounds={own} className="mb-2" />
+          <SoundList title="Made by AI" sounds={made} className="mb-2" />
+        </OwnSounds>
+        <SoundList title="Built in" sounds={shown} showKind={!!query || !category} before={kinds} />
+        <OnlineResults kind="effect" />
+      </div>
+    );
   // Kinds and the list scroll together, so the smallest window still shows several sounds.
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3.5">
       <MakeSound kind="effect" />
       {making && <SoundList title="Made by AI" sounds={made} ready />}
-      {!making && !query && (
-        <div role="group" aria-label="Kinds of sound effects" className="flex shrink-0 gap-1.5 overflow-x-auto px-1.5 pb-2 [scrollbar-width:none] [&>*]:shrink-0">
-          {[null, ...categories].map((c) => (
-            <Chip key={c ?? "all"} pressed={category === c} onClick={() => setCategory(c)}>
-              {c ?? "All"}
-            </Chip>
-          ))}
-        </div>
-      )}
+      {kinds}
       {!making && (
         <>
           <AddOwn kind="effect" />
@@ -493,6 +580,32 @@ function Music() {
   const made = downloaded.filter((s) => madeByAi(s) && s.kind === "music" && (making || s.title.toLowerCase().includes(words)));
   const shown = downloaded.filter((s) => s.id !== linked && !madeByAi(s) && !isOwn(s) && matching(s));
   const own = downloaded.filter((s) => isOwn(s) && s.kind === "music" && matching(s));
+  const team = useVideoTeam();
+  const [ownShown, toggleOwn] = useOwnShown("music");
+  const ideas = !words && (
+    <div role="group" aria-label="Music ideas" className="flex flex-wrap gap-1.5 px-1.5 pb-2">
+      {MUSIC_IDEAS.map((idea) => (
+        <button key={idea} type="button" onClick={() => searchSounds("music", idea)} className="h-[26px] rounded-full bg-white/[.06] px-2.5 text-[12px] font-medium text-muted transition-colors duration-[120ms] ease-out hover:text-fg">
+          {idea}
+        </button>
+      ))}
+    </div>
+  );
+  if (team && !making)
+    return (
+      <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3.5">
+        <LinkResult />
+        <TeamSounds team={team} kind="music" words={words} />
+        <OwnSounds title="Your music" kind="music" count={own.length + made.length + shown.length} shown={ownShown} onToggle={toggleOwn} searching={!!words}>
+          <SoundList title="Added by you" sounds={own} className="mb-2" />
+          <SoundList title="Made by AI" sounds={made} className="mb-2" />
+          <SoundList title="From YouTube" sounds={shown} className="mb-2" />
+        </OwnSounds>
+        {ideas}
+        <SoundList title="Built in" sounds={songs} />
+        {words && <OnlineResults kind="music" titled />}
+      </div>
+    );
   if (making)
     return (
       <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3.5">
@@ -504,15 +617,7 @@ function Music() {
     <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto px-2 pb-3.5">
       <MakeSound kind="music" />
       <LinkResult />
-      {!words && (
-        <div role="group" aria-label="Music ideas" className="flex flex-wrap gap-1.5 px-1.5 pb-2">
-          {MUSIC_IDEAS.map((idea) => (
-            <button key={idea} type="button" onClick={() => searchSounds("music", idea)} className="h-[26px] rounded-full bg-white/[.06] px-2.5 text-[12px] font-medium text-muted transition-colors duration-[120ms] ease-out hover:text-fg">
-              {idea}
-            </button>
-          ))}
-        </div>
-      )}
+      {ideas}
       <AddOwn kind="music" />
       <SoundList title="Your music" sounds={own} className="mb-2" />
       <SoundList title="Made by AI" sounds={made} className="mb-2" />

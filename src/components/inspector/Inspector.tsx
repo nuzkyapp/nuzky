@@ -1,3 +1,5 @@
+import { silentSong } from "../../lib/songs";
+import { MissingSong } from "../team/MissingSong";
 import { useEffect } from "react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
@@ -175,9 +177,10 @@ function ClipInspector({ clip, kind, asset, music, chosen, onChoose }: { clip: C
       {tab === "animation" && <AnimationSection clip={clip} />}
       {tab === "audio" && c.type === "media" && (
         <>
+          {asset && silentSong(asset) && <MissingSong clip={clip} asset={asset} />}
           {asset?.speech && <SpeechSection clipId={clip.id} speech={asset.speech} />}
           <AudioSection clip={clip} content={c} />
-          {music && asset && <BeatsSection clip={clip} asset={asset} />}
+          {music && asset && !silentSong(asset) && <BeatsSection clip={clip} asset={asset} />}
           {c.stem !== "background" && <VoiceSection clips={[clip]} coalesce={clip.id} />}
           <SoundEffectSections clips={[clip]} coalesce={clip.id} />
           {kind === "audio" && <SpeedSection clip={clip} content={c} asset={asset} />}

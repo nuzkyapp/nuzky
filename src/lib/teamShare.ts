@@ -5,8 +5,7 @@ import { api, errorText, plainError } from "./api";
 import { fileName } from "./importText";
 import { pickFiles } from "./pick";
 import { showError, toast } from "./store";
-import { sentence } from "./teamVideo";
-import { asAccount, loadTeamItems, openTeamHome, teamOf, useTeams } from "./teams";
+import { asAccount, ended, loadTeamItems, openTeamHome, teamOf, useTeams } from "./teams";
 import type { SoundKind, TeamAdded, TeamItemKind } from "./types";
 
 /** Why a video stays out of a team, where adding one is offered for other things. */
@@ -40,8 +39,6 @@ export const PLURAL: Record<TeamItemKind, string> = {
 };
 
 export const nameOf = ({ names, kind }: ToShare) => (names.length === 1 ? names[0] : `${names.length} ${PLURAL[kind]}`);
-
-const YOURS: Partial<Record<TeamItemKind, string>> = { sound: "It stays in your own music.", "youtube-song": "It stays in your own music.", image: "It stays in this video." };
 
 /** Adds things to a team, after the question about the rights to them where one is due. The answer comes as a message with Undo. */
 export async function addToTeam(what: ToShare) {
@@ -110,18 +107,18 @@ async function tell(what: ToShare, added: TeamAdded, had: Set<string>, replaced:
     return toast({
       kind: "warning",
       text: `${nameOf(what)} needs ${formatBytes(sizeOf(mine))} and the team has ${formatBytes(Math.max(0, left))} left.`,
-      detail: YOURS[what.kind] ?? "It stays only yours.",
+      detail: "ids" in what && what.kind === "sound" ? "It stays in your own music." : "It wasn't shared.",
       action: { label: "See what takes space", run: () => openTeamHome(team.id, "people") },
     });
   }
   const names = what.names.length === 1 ? what.names[0] : null;
   if (fresh.length === 0) {
-    if (added.items.length > 0) toast({ kind: replaced ? "success" : "info", text: replaced ? `${team.name} has your version of ${nameOf(what)} now.` : sentence(`${team.name} already has ${names ?? "them"}`) });
+    if (added.items.length > 0) toast({ kind: replaced ? "success" : "info", text: replaced ? `${team.name} has your version of ${nameOf(what)} now.` : ended(`${team.name} already has ${names ?? "them"}`) });
     return;
   }
   toast({
     kind: "success",
-    text: sentence(fresh.length === 1 ? `${names ?? entries.find(({ item }) => item.id === fresh[0])?.item.name ?? "It"} is in ${team.name}` : `${fresh.length} ${PLURAL[what.kind]} are in ${team.name}`),
+    text: ended(fresh.length === 1 ? `${names ?? entries.find(({ item }) => item.id === fresh[0])?.item.name ?? "It"} is in ${team.name}` : `${fresh.length} ${PLURAL[what.kind]} are in ${team.name}`),
     action: { label: "Undo", run: () => void asAccount((account) => api.teamTrashItems(account, team.id, fresh, true)).then(() => loadTeamItems(team.id), showError) },
   });
 }

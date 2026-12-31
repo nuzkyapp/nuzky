@@ -85,6 +85,8 @@ export const api = {
   /** The asset's thumbnail picture in each look, as PNG data URLs; `null` for a look whose LUT is not in the library. */
   colorPreviews: (assetId: string, looks: ColorLook[]) => invoke<(string | null)[] | null>("color_previews", { assetId, looks }),
   listLuts: () => invoke<LutInfo[]>("list_luts"),
+  /** The ids of every LUT clips can play with here, those of teams included. */
+  keptLuts: () => invoke<string[]>("kept_luts"),
   /** Copies a .cube file into Nuzky's LUT library; a file Nuzky can't read is refused with why. */
   importLut: (path: string) => invoke<LutInfo>("import_lut", { path }),
   removeLut: (id: string) => invoke<void>("remove_lut", { id }),
@@ -251,6 +253,8 @@ export const api = {
   bringBackSong: (assetId: string, epoch: string) => invoke<Snapshot>("bring_back_song", { assetId, expectedEpoch: epoch }),
   /** The fonts of the open project of which this computer keeps another version than its team's. */
   otherFontVersions: (epoch: string) => invoke<string[]>("other_font_versions", { expectedEpoch: epoch }),
+  /** The bytes of a font the team shares, to show it in its own face. */
+  teamFont: (account: string, team: string, item: string) => invoke<ArrayBuffer>("team_font", { account, team, item }),
   /** A new project of the team from one of its templates, opened at once; songs that did not come are silence (`missingSongs`). */
   teamNewProject: (account: string, team: string, item: string) => invoke<Snapshot>("team_new_project", { account, team, item }),
   /** Makes the open video one of a team, or with null a personal one: no undo step, and refused with RUN_ACTIVE while AI edits. */
@@ -341,7 +345,7 @@ export const api = {
   soundCancel: (id: string) => invoke<void>("sound_cancel", { id }),
   /** Adds the sound at `startUs` on an audio track, as one undo step. */
   /** `underSpeech`: it gets quieter whenever someone speaks, in the same undo step. */
-  soundAdd: (id: string, startUs: number, underSpeech: boolean, epoch: Epoch) => invoke<Snapshot>("sound_add", { id, startUs: Math.round(startUs), underSpeech, expectedEpoch: epoch }),
+  soundAdd: (id: string, startUs: number, underSpeech: boolean, epoch: Epoch, clipId?: string) => invoke<Snapshot>("sound_add", { id, startUs: Math.round(startUs), underSpeech, clipId, expectedEpoch: epoch }),
   /** Nuzky's own stickers and the emoji, in the order the Text tab shows them. */
   stickerCatalog: () => invoke<StickerCatalog>("sticker_catalog"),
   /** Keys of the emoji and stickers that match, best first. */
