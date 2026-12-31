@@ -1,9 +1,13 @@
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api, errorText, plainError, type InTeam } from "./api";
+import { showHome, useLibrary } from "./library";
 import { stored } from "./stored";
 import { currentEpoch, useEditor } from "./store";
 import type { OwnStyleRule, Project, ProjectTeam, Team, TeamEntry, TeamsView, TeamStyle, TeamStyleAction, TeamView } from "./types";
+
+/** The tabs of Team home, and its Trash. */
+export type TeamTab = "everything" | "templates" | "images" | "music" | "style" | "looks" | "people" | "trash";
 
 /**
  * The teams of the account signed in, as this computer knows them, also without the internet. The backend syncs them by
@@ -20,10 +24,14 @@ type Teams = {
   styles: Record<string, TeamStyle>;
   /** Teams the account is no longer in, told by the window until `forgetLeft`. */
   left: Team[];
+  /** What Team home shows. */
+  tab: TeamTab;
+  /** The item whose details and earlier versions stand open beside it. */
+  item: string | null;
   error: string | null;
 };
 
-export const useTeams = create<Teams>(() => ({ view: null, shown: null, items: {}, styles: {}, left: [], error: null }));
+export const useTeams = create<Teams>(() => ({ view: null, shown: null, items: {}, styles: {}, left: [], tab: "everything", item: null, error: null }));
 
 const set = useTeams.setState;
 const get = useTeams.getState;
@@ -75,6 +83,15 @@ export function showTeam(id: string | null) {
   const shown = teamOf(view, id)?.team.id ?? null;
   if (view?.account) localStorage.setItem(shownKey(view.account), JSON.stringify(shown));
   set({ shown });
+}
+
+/** Opens Team home of `team` on `tab`, with the details and earlier versions of `item` beside it when given. */
+export function openTeamHome(team: string, tab: TeamTab = "everything", item: string | null = null) {
+  showTeam(team);
+  if (get().shown !== team) return;
+  set({ tab, item });
+  useLibrary.setState({ page: "team", filter: "all", selection: [] });
+  showHome();
 }
 
 /** Where a new project is made: the team shown now, or none. */

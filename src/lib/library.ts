@@ -47,8 +47,8 @@ interface LibraryState {
   collections: Collection[];
   /** "all" or a collection id. */
   filter: string;
-  /** What the home screen shows: the projects, the templates, the creator's style, or CapCut's drafts. */
-  page: "projects" | "templates" | "style" | "drafts";
+  /** What the home screen shows: the projects, the templates, the creator's style, CapCut's drafts, or Team home. */
+  page: "projects" | "templates" | "style" | "drafts" | "team";
   sort: Sort;
   /** Paths of the selected projects on the home screen. */
   selection: string[];

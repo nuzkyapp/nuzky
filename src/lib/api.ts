@@ -811,6 +811,17 @@ const PLAIN: ErrorWords = {
     `Nuzky couldn't use the system keychain for your ChatGPT sign-in. ${KEYCHAIN_HELP}`,
 };
 
+/** Of teams, whose own words say what to do next. */
+for (const code of `ACCOUNT_CHANGED NOT_IN_TEAM TEAM_BUSY TEAM_REFUSED TEAM_INVALID
+  TEAM_GONE TEAM_BLOCKED TEAM_TOO_LARGE TEAM_FILE_DAMAGED TEAM_FILE_MISSING TEAM_FILE_REFUSED
+  TEAM_ITEM_EXISTS TEAM_CHANGE_WAITING TEAM_UNWRITABLE STORAGE_FULL LAST_ADMIN TOO_MANY_TEAMS
+  TOO_MANY_INVITES TOO_MANY_ITEMS ALREADY_MEMBER INVALID_EMAIL MAIL_FAILED FILE_GONE
+  FILE_CHANGED FILE_NOT_SENT ADMIN_ONLY FILES_UNAVAILABLE ITEM_GONE RIGHTS_UNCONFIRMED
+  UNKNOWN_PROPOSAL TEMPLATE_HAS_VIDEO SOUND_ORIGIN SONG_DOES_NOT_FIT SONG_ON_COMPUTER
+  TEAM_UNREADABLE UNKNOWN_RULE`.split(/\s+/))
+  PLAIN[code] = (detail) => sentence(detail).replace(/[.]?$/, ".");
+PLAIN.TEAM_OFFLINE = "Nuzky can't reach your account. Check your internet connection.";
+
 /**
  * Text for people: a known "CODE: detail" becomes plain words with a next step, wherever it sits in
  * the message ("Export failed: CODE: …"); anything else is shown as it came.
