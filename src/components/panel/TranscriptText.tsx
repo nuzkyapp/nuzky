@@ -609,7 +609,8 @@ export function TranscriptText({
 
   return (
     <>
-      <div className="scroll-shown contents [@media(max-height:820px)]:flex [@media(max-height:820px)]:min-h-0 [@media(max-height:820px)]:flex-1 [@media(max-height:820px)]:flex-col [@media(max-height:820px)]:overflow-y-auto [@media(max-height:820px)]:*:shrink-0" data-transcript-scroller>
+      <div className="scroll-shown contents [@media(max-height:820px)]:flex [@media(max-height:820px)]:min-h-0 [@media(max-height:820px)]:flex-1 [@media(max-height:820px)]:flex-col [@media(max-height:820px)]:overflow-y-scroll [@media(max-height:820px)]:*:shrink-0" data-transcript-scroller>
+      {/* In a small window its scrollbar lies in the panel's margin, so the actions keep their width. */}
       {above}
       <div
         ref={box}
@@ -629,7 +630,7 @@ export function TranscriptText({
           else if (i !== null) startEdit(i);
         }}
         onKeyDown={onKeyDown}
-        className="scroll-shown min-h-0 flex-1 overflow-y-auto px-3.5 pt-3 pb-6 focus-visible:-outline-offset-2! [@media(max-height:820px)]:flex-none [@media(max-height:820px)]:overflow-visible"
+        className="scroll-shown min-h-0 flex-1 overflow-y-auto px-3.5 pt-3 pb-6 focus-visible:-outline-offset-2! [@media(max-height:820px)]:flex-none [@media(max-height:820px)]:pr-1 [@media(max-height:820px)]:overflow-visible"
       >
         {paras.map(({ from, to, blocks }) => (
           <Paragraph

@@ -189,11 +189,12 @@ export function Toasts({
   // instead of jumping there; a moved or resized stack moves them at once.
   const ids = toasts.map((t) => t.id).join();
   const stays = toasts.some((t) => lifetime(t) === null);
+  const overPreview = top !== undefined;
   // Opened over the preview, the older ones cover it for a moment rather than make the video small.
-  const newestOnly = small && (collapsed || top !== undefined);
+  const newestOnly = small && (collapsed || overPreview);
   const isAtEnd = (host: HTMLElement) => host.scrollTop + host.clientHeight >= host.scrollHeight - 1;
   /** Shows as many whole toasts as fit half of the place, and a new one, unless the person is at the stack. */
-  const fit = (small: boolean, stays: boolean, newestOnly: boolean) => {
+  const fit = (small: boolean, stays: boolean, newestOnly: boolean, overPreview: boolean) => {
     const host = stack.current!;
     const items = [...host.querySelectorAll<HTMLElement>("[data-toast]:not([hidden])")];
     const scrolledTo = host.scrollTop;
@@ -212,7 +213,7 @@ export function Toasts({
     atEnd.current = isAtEnd(host);
     const root = document.documentElement;
     if (items.length === 0) delete root.dataset.toasts;
-    else root.dataset.toasts = stays ? "stay" : "";
+    else root.dataset.toasts = overPreview ? (stays ? "preview" : "") : "library";
     root.style.setProperty("--toasts", `${newestOnly ? (items.at(-1)?.offsetHeight ?? 0) : host.offsetHeight}px`);
     // The room they took may have pushed the control the person is on out of view.
     const at = document.activeElement;
@@ -240,13 +241,13 @@ export function Toasts({
     tops.current = placed;
   };
   useLayoutEffect(() => {
-    fit(small, stays, newestOnly);
+    fit(small, stays, newestOnly, overPreview);
     place(true);
-  }, [ids, small, stays, newestOnly]);
+  }, [ids, small, stays, newestOnly, overPreview]);
   useLayoutEffect(() => {
-    fit(small, stays, newestOnly);
+    fit(small, stays, newestOnly, overPreview);
     place(false);
-  }, [bottom, top, left, lift, width, height, collapsed, small, stays, newestOnly]);
+  }, [bottom, top, left, lift, width, height, collapsed, small, stays, newestOnly, overPreview]);
   const toggle = () => {
     atEnd.current = true;
     setOpened(!opened);

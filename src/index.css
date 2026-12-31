@@ -279,16 +279,16 @@ select {
 /* In a small window (RAIL_WHOLE_H in layout.ts) the content ends above them instead, and a footer stays where it is under them.
    Over the preview only those that stay take room, so the picture does not change size for news that goes by itself. */
 @media (max-height: 820px) {
-  [data-toasts] .toast-room:not(.overflow-y-auto, :has([data-below-toasts])) {
+  [data-toasts="library"] .toast-room:not(.overflow-y-auto, :has([data-below-toasts])) {
     padding-bottom: calc(var(--toasts) + 12px);
   }
-  [data-toasts] .toast-room.overflow-y-auto {
+  [data-toasts="library"] .toast-room.overflow-y-auto {
     margin-bottom: calc(var(--toasts) + 26px);
   }
-  [data-toasts] .toast-room [data-below-toasts] {
+  [data-toasts="library"] .toast-room [data-below-toasts] {
     margin-top: calc(var(--toasts) + 12px);
   }
-  [data-toasts="stay"] .toasts-over-preview {
+  [data-toasts="preview"] .toasts-over-preview {
     padding-top: calc(var(--toasts) + 12px);
   }
 }

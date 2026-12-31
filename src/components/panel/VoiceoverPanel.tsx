@@ -145,7 +145,7 @@ function Recorder() {
           : atVideoEnd);
   return (
     <>
-      <div className={`-mx-3.5 -mt-1 flex min-h-0 flex-1 flex-col -mb-0.5 px-3.5 pt-1 pb-0.5 [&_textarea]:min-h-[88px] ${recording || counting ? "" : "scroll-shown overflow-y-auto"}`}>
+      <div className={`-mx-3.5 -mt-1 flex min-h-0 flex-1 flex-col -mb-0.5 px-3.5 pt-1 pb-0.5 ${recording || counting ? "" : "scroll-shown [@media(max-height:820px)]:overflow-y-auto [@media(max-height:820px)]:[&_textarea]:min-h-[88px]"}`}>
         <Microphone reading={recording || counting} />
 
         {recording || counting ? <ReadingView /> : <ScriptField disabled={lock} />}

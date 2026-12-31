@@ -44,6 +44,7 @@ for (const el of root.querySelectorAll('button, select, input, textarea, [role=t
   if (el.closest('[data-lane]')) continue;
   const v = shownIn(el);
   if (unreachable(el)) cut.push(`${name(el)} out of reach`);
+  if (el.tagName === 'BUTTON' && (el.scrollWidth > el.clientWidth + 1 || [...el.querySelectorAll('svg[width]')].some((i) => i.checkVisibility() && i.getBoundingClientRect().width < i.getAttribute('width') - 1))) cut.push(`${name(el)} wider than its button`);
   if (v.r - v.l < 8 || v.b - v.t < 8) continue;
   const corners = [[0.5, 0.5], [0.15, 0.5], [0.85, 0.5], [0.5, 0.15], [0.5, 0.85]];
   for (const [x, y] of corners) {
