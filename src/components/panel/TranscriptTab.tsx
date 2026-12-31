@@ -356,7 +356,7 @@ export function TranscriptTab() {
     const reading = busy && heard.length > 0;
     return (
       <div className="flex min-h-0 flex-1 flex-col">
-        <div className={`flex flex-col gap-3.5 overflow-y-auto p-3.5 ${reading ? "shrink-0" : ""} ${reading || chaptersOpen ? "above-another" : ""}`}>
+        <div className={`flex flex-col gap-3.5 overflow-y-auto p-3.5 ${reading ? "shrink-0 [@media(max-height:820px)]:shrink" : ""} ${reading || chaptersOpen ? "above-another" : ""}`}>
           <p className="text-[12px] text-muted">Transcribe the timeline, then cut the video by deleting words.</p>
           <SpeechFields disabled={busy} />
           {running ? (
@@ -385,7 +385,8 @@ export function TranscriptTab() {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    // Where the actions, the suggestions and a few lines of words do not fit a small window, they scroll; Delete stays at the foot.
+    <div className="no-scrollbar flex min-h-0 flex-1 flex-col [@media(max-height:820px)]:overflow-y-auto">
       <div className="flex shrink-0 flex-col gap-3 border-b border-white/[.07] p-3.5">
         {/* What the transcript is, on its own line; under it the actions that work from it, side by side. */}
         <div className="-my-1 flex items-center gap-2">
@@ -396,7 +397,7 @@ export function TranscriptTab() {
             <RefreshCw size={13} />
           </IconButton>
         </div>
-        <div className="flex gap-2 [&>*]:min-w-0 [&>*]:flex-1">
+        <div className="flex gap-2 [&>*]:min-w-0 [&>*]:flex-1 [@media(max-height:820px)]:[&>*]:flex-auto">
           <SuggestZoomsButton state={zooms} blocker={cutBlocker ?? (busy ? "Wait for speech recognition to finish" : null)} />
           <SuggestBrollButton state={broll} blocker={busy ? "Wait for speech recognition to finish" : null} />
         </div>
@@ -440,15 +441,15 @@ export function TranscriptTab() {
           ) : (
             <Button
               variant="primary"
-              className="h-auto min-h-8 flex-wrap gap-y-0 py-1.5"
+              className="h-auto min-h-8 flex-wrap gap-y-0 py-1.5 [@media(max-height:820px)]:px-1.5 [@media(max-height:820px)]:text-[12px]"
               data-remove-retakes
               disabled={!rough || !!retakesBlocker}
               disabledReason={retakesBlocker ?? `No retakes, filler words, hesitations or pauses over ${formatDuration(view.tightness.pauseUs)}`}
               title={retakes ?? `Cut earlier attempts of repeated sentences, filler words and hesitations, and ${speed ? `speed up pauses ${speed}x` : "cut pauses"}`}
               onClick={removeAllRetakes}
             >
-              <span className="inline-flex items-center gap-1.5">
-                <Scissors size={15} /> {speed ? "Remove retakes, speed up pauses" : "Remove retakes and pauses"}
+              <span className="inline-flex min-w-0 items-center gap-1.5 whitespace-normal">
+                <Scissors size={15} className="shrink-0" /> {speed ? "Remove retakes, speed up pauses" : "Remove retakes and pauses"}
               </span>{" "}
               {rough && !retakesBlocker && (
                 <span className="tabular font-normal opacity-80">{[count(rough.roughCuts, "cut"), count(rough.roughPauses, "pause"), formatDuration(rough.roughCutUs)].filter(Boolean).join(" · ")}</span>

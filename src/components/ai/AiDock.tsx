@@ -2,7 +2,7 @@ import { useRef } from "react";
 import { create } from "zustand";
 import { followPointer } from "../../lib/drag";
 import { DOCK_DEFAULT, DOCK_LABELS, DOCK_MIN, clampFloat, clampWidth, columnMax, dockMax, useDock, type DockMode, type Rect } from "../../lib/dock";
-import { MARGIN, TOP_BAR } from "../../lib/layout";
+import { MARGIN, topBar } from "../../lib/layout";
 import { useEditor } from "../../lib/store";
 import { Splitter } from "../ui";
 import { AiPanel } from "./AiPanel";
@@ -17,10 +17,11 @@ const useDrag = create<{ target: DockMode; zone: Rect } | null>(() => null);
 function targetAt(x: number, y: number, float: Rect, slot: DOMRect | undefined): { target: DockMode; zone: Rect } {
   const w = window.innerWidth;
   const h = window.innerHeight;
-  if (dockMax(w) !== null && y > TOP_BAR) {
+  const top = topBar(h);
+  if (dockMax(w) !== null && y > top) {
     const width = clampWidth(useDock.getState().width, w);
-    if (x < EDGE) return { target: "left", zone: { x: MARGIN, y: TOP_BAR, w: width, h: h - TOP_BAR - MARGIN } };
-    if (x > w - EDGE) return { target: "right", zone: { x: w - MARGIN - width, y: TOP_BAR, w: width, h: h - TOP_BAR - MARGIN } };
+    if (x < EDGE) return { target: "left", zone: { x: MARGIN, y: top, w: width, h: h - top - MARGIN } };
+    if (x > w - EDGE) return { target: "right", zone: { x: w - MARGIN - width, y: top, w: width, h: h - top - MARGIN } };
   }
   if (slot && x >= slot.left && x <= slot.right && y >= slot.top && y <= slot.bottom) return { target: "inspector", zone: { x: slot.left, y: slot.top, w: slot.width, h: slot.height } };
   return { target: "float", zone: float };

@@ -1,5 +1,5 @@
 import { Languages, Mic, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useCover } from "../../lib/cover";
 import { useDock } from "../../lib/dock";
 import { openDub } from "../../lib/dub";
@@ -83,7 +83,7 @@ function DubButton() {
   );
 }
 
-export function LeftPanel({ width, max, folded, over, onResize, onReset }: { width: number; max: number; folded: boolean; over: boolean; onResize: (w: number) => void; onReset: () => void }) {
+export function LeftPanel({ width, max, folded, over, railBelow, onResize, onReset }: { width: number; max: number; folded: boolean; over: boolean; railBelow: number; onResize: (w: number) => void; onReset: () => void }) {
   const tab = useEditor((s) => s.panelTab);
   const open = useEditor((s) => s.libraryOpen);
   // In the cover editor the library's place holds the frames for the cover; the tabs act on the video.
@@ -117,30 +117,19 @@ export function LeftPanel({ width, max, folded, over, onResize, onReset }: { wid
     wasFolded.current = folded;
   }, [folded]);
 
-  // The views that take the library's place have no tab, so they take the rail's place too.
-  const whole = width + RAIL + GAP;
-  if (reels)
-    return (
-      <aside className="pane toast-room flex shrink-0 flex-col overflow-hidden" style={{ width: whole }} aria-label="Reel">
-        <AiLock>
-          <ReelTrim />
-        </AiLock>
+  // The views that take the library's place have no tab, so they take the rail's place too; where the rail stands beside the
+  // timeline as well, it stays, so the timeline does.
+  const instead = (label: string, off: string, view: ReactNode) => (
+    <div className="flex shrink-0 gap-1.5">
+      {railBelow > 0 && <LibraryRail ref={rail} value={null} folded={false} below={railBelow} off={off} onChoose={() => {}} />}
+      <aside className="pane toast-room flex shrink-0 flex-col overflow-hidden" style={{ width: railBelow > 0 ? width : width + RAIL + GAP }} aria-label={label}>
+        {view}
       </aside>
-    );
-  if (cover)
-    return (
-      <aside className="pane toast-room flex shrink-0 flex-col overflow-hidden" style={{ width: whole }} aria-label="Cover frames">
-        <CoverFrames format={cover} />
-      </aside>
-    );
-  if (voiceover)
-    return (
-      <aside className="pane toast-room flex shrink-0 flex-col overflow-hidden" style={{ width: whole }} aria-label="Voiceover">
-        <AiLock>
-          <VoiceoverPanel />
-        </AiLock>
-      </aside>
-    );
+    </div>
+  );
+  if (reels) return instead("Reel", "Leave reels first.", <AiLock><ReelTrim /></AiLock>);
+  if (cover) return instead("Cover frames", "Close the cover editor first.", <CoverFrames format={cover} />);
+  if (voiceover) return instead("Voiceover", "Close the voiceover first.", <AiLock><VoiceoverPanel /></AiLock>);
 
   const shown = !folded || open;
   const choose = (id: PanelTab, keyboard: boolean) => {
@@ -168,7 +157,7 @@ export function LeftPanel({ width, max, folded, over, onResize, onReset }: { wid
       onClickCapture={touch}
       onKeyDownCapture={touch}
     >
-      <LibraryRail ref={rail} value={shown ? tab : null} folded={folded} onChoose={choose} />
+      <LibraryRail ref={rail} value={shown ? tab : null} folded={folded} below={railBelow} onChoose={choose} />
       {shown && (
         <div
           data-library-pane
@@ -179,7 +168,7 @@ export function LeftPanel({ width, max, folded, over, onResize, onReset }: { wid
           }`}
           style={over ? { left: RAIL + GAP, width } : { width }}
         >
-          <header className={`flex shrink-0 items-center gap-2 ${done && !over ? "pt-3 pr-1.5 pb-2 pl-3.5" : over ? "h-12 border-b border-white/[.07] pr-2 pl-4" : "h-10 pr-1.5 pl-3.5"}`}>
+          <header className={`flex shrink-0 items-center gap-2 ${done && !over ? "pt-3 pr-1.5 pb-2 pl-3.5" : over ? "h-12 border-b border-white/[.07] pr-2 pl-4" : "h-10 pr-1.5 pl-3.5 [@media(max-height:720px)]:h-[34px]"}`}>
             {done ? <FirstEdit over={over} /> : <h2 className={`min-w-0 flex-1 truncate font-semibold text-fg ${over ? "text-[15px]" : "text-[13px]"}`}>{label}</h2>}
             {tab === "audio" && !done && (
               <>

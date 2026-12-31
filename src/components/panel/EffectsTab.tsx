@@ -4,6 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import { Aperture, X } from "lucide-react";
 import { EFFECTS_FULL, HITS, LOOKS, MAX_EFFECTS, effectOf, hitEdit, sameEffect, type PluginEffect } from "../../lib/effects";
 import { loadPlugins, plainDetail, pluginLooks, usePlugins } from "../../lib/plugins";
+import { useShortWindow } from "../../lib/layout";
 import { editClip, effectTarget, useEditor } from "../../lib/store";
 import { hitScene } from "../../lib/tileScenes";
 import { useRestingPlayhead, type TileSource } from "../../lib/tiles";
@@ -60,6 +61,7 @@ export function EffectsTab() {
 }
 
 function Effects({ clip, name, atUs, plugins }: { clip: Clip; name: string; atUs: number; plugins: PluginEffect[] }) {
+  const short = useShortWindow();
   const edit = useEditor((s) => s.edit);
   const epoch = useEditor((s) => s.snap?.sessionEpoch);
   const revision = useEditor((s) => s.snap?.revision);
@@ -152,7 +154,7 @@ function Effects({ clip, name, atUs, plugins }: { clip: Clip; name: string; atUs
       {/* A list of its own scroll, so the other one opens at its top. */}
       <div key={view} className="scroll-shown flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-3.5 pt-1.5 pb-3.5">
         {view === "moment" ? (
-          <PictureGrid>
+          <PictureGrid dense={short}>
             {HITS.map((effect) => (
               <PresetTile
                 key={effect.effect}
@@ -166,11 +168,11 @@ function Effects({ clip, name, atUs, plugins }: { clip: Clip; name: string; atUs
           </PictureGrid>
         ) : (
           <>
-            <PictureGrid>{LOOKS.map(tile)}</PictureGrid>
+            <PictureGrid dense={short}>{LOOKS.map(tile)}</PictureGrid>
             {plugins.length > 0 && (
               <section className="flex flex-col gap-2" aria-label="From plugins">
                 <h3 className="text-[13px] font-semibold text-fg">From plugins</h3>
-                <PictureGrid>{plugins.map(tile)}</PictureGrid>
+                <PictureGrid dense={short}>{plugins.map(tile)}</PictureGrid>
               </section>
             )}
             <SharedLooks kind="effect" blocked={on.length >= MAX_EFFECTS ? EFFECTS_FULL : null} onAdd={(e) => putEffect(clip.id, e, false)} />

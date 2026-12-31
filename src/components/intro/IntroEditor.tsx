@@ -4,7 +4,7 @@ import { useAgent } from "../../lib/agent";
 import { DOCK_DEFAULT, DOCK_MIN, dockMax, useWindowSize } from "../../lib/dock";
 import { fadeLeft, finishMotion, ease, GLIDE_MS, LEAVE_MS, lessMotion, move as glide, useGlide } from "../../lib/glide";
 import { aiShows, cutRest, showIntroAi, skipIntro, useIntro, useMove } from "../../lib/intro";
-import { GAP, MARGIN, RAIL, TOP_CAPSULE, paneLayout, usePanes } from "../../lib/layout";
+import { GAP, MARGIN, RAIL, TOP_CAPSULE, paneLayout, topBar, usePanes } from "../../lib/layout";
 import { projectDuration, useEditor } from "../../lib/store";
 import { US, formatLength } from "../../lib/time";
 import { useWindowButtons } from "../../lib/window";
@@ -128,7 +128,7 @@ export function IntroTopBar({ canAsk }: { canAsk: boolean }) {
   const buttonsInBar = useWindowButtons((s) => s.inBar);
   const shown = useCounted(duration);
   return (
-    <header data-tauri-drag-region="deep" className="grid h-[60px] shrink-0 grid-cols-[1fr_minmax(0,auto)_1fr] items-center gap-x-5 px-2">
+    <header data-tauri-drag-region="deep" className="grid shrink-0 grid-cols-[1fr_minmax(0,auto)_1fr] items-center gap-x-5 px-2" style={{ height: topBar(useWindowSize().h) }}>
       <div className={buttonsInBar ? "pl-[84px]" : ""} />
       <div className="flex min-w-0 items-center gap-2 text-[13px]">
         <span className="truncate font-semibold text-fg">{name}</span>

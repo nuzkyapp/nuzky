@@ -1,6 +1,7 @@
 import { useRef } from "react";
-import { useDockLayout } from "../lib/dock";
-import { GAP, MARGIN, PANE_MIN, paneLayout, setPane } from "../lib/layout";
+import { useDockLayout, useWindowSize } from "../lib/dock";
+import { GAP, MARGIN, PANE_MIN, RAIL, RAIL_WHOLE_H, paneLayout, setPane } from "../lib/layout";
+import { useGlide } from "../lib/glide";
 import { usePreview } from "../lib/preview";
 import { useReels } from "../lib/reels";
 import { useEditor } from "../lib/store";
@@ -50,6 +51,11 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
     paddingLeft: dock.open && dock.mode === "left" ? GAP : MARGIN,
     paddingRight: dock.open && (dock.mode === "right" || dock.mode === "inspector") ? GAP : MARGIN,
   };
+  // In a low window the rail runs down beside the timeline, so its items stay as large and as far apart as in a high one.
+  const railWhole = useWindowSize().h <= RAIL_WHOLE_H && !intro;
+  const railRoom = useGlide(railWhole ? RAIL + GAP : 0, intro !== null);
+  const timelineH = Math.round(useGlide(panes.timeline, intro !== null));
+  const besideRail = { ...sides, paddingLeft: sides.paddingLeft + railRoom };
   return (
     <div ref={root} className="flex h-full flex-col" inert={recovery || home || launcherOpen || starts} aria-hidden={home || undefined}>
       {intro ? <IntroTopBar canAsk={intro.canAsk} /> : <TopBar />}
@@ -66,6 +72,7 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
               max={panes.max.library}
               folded={dock.folded}
               over={!dock.placed}
+              railBelow={railWhole ? timelineH + GAP : 0}
               onResize={(w) => setPane("library", w)}
               onReset={() => setPane("library", null)}
             />
@@ -84,7 +91,7 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
                 className="relative -mx-0.5"
               />
             )}
-            <div data-settles className="flex min-w-0 flex-1">
+            <div data-settles className="toasts-over-preview flex min-w-0 flex-1">
               <Preview />
             </div>
             {!intro && !reels && !(dock.open && dock.mode === "inspector") && (
@@ -116,9 +123,10 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
             onResize={(h) => setPane("timeline", h)}
             onReset={() => setPane("timeline", null)}
             className="relative -my-0.5"
+            style={{ marginLeft: railRoom }}
           />}
-          <div className="shrink-0 pb-2" style={intro ? { paddingLeft: MARGIN, paddingRight: intro.aiSlot > 0 ? GAP : MARGIN } : sides}>
-            {reels ? <ReelList height={panes.timeline} /> : looks ? <LookList height={panes.timeline} /> : <Timeline height={panes.timeline} />}
+          <div className="shrink-0 pb-2" style={intro ? { paddingLeft: MARGIN, paddingRight: intro.aiSlot > 0 ? GAP : MARGIN } : besideRail}>
+            {reels ? <ReelList height={timelineH} /> : looks ? <LookList height={timelineH} /> : <Timeline height={timelineH} />}
           </div>
         </div>
         <IntroAi width={intro?.panes.aiW ?? 0} slot={intro?.aiSlot ?? 0} shown={!!intro?.ai} leaves={!intro && !dock.open} />

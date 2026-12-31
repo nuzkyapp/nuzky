@@ -10,14 +10,22 @@ import type { JobEvent, SpeechModel } from "../../lib/types";
 import { Button, Field, ProgressBar } from "../ui";
 import { LogsButton } from "../Feedback";
 
-/** A native select drawn as a white 9 % field with a chevron, like the font picker. */
-export function Select(props: SelectHTMLAttributes<HTMLSelectElement>) {
+/**
+ * A native select drawn as a white 9 % field with a chevron, like the font picker. WebKitGTK cuts a chosen option that
+ * does not fit without an ellipsis, so one that may not fit comes in `shown`, which is drawn over the select's own.
+ */
+export function Select({ shown, ...props }: SelectHTMLAttributes<HTMLSelectElement> & { shown?: string }) {
   return (
     <span className="relative flex has-[:disabled]:opacity-40">
       <select
         {...props}
-        className="h-8 min-w-0 flex-1 appearance-none rounded-lg bg-white/[.09] pr-8 pl-2.5 text-[13px] text-fg shadow-[inset_0_0_0_1px_rgb(255_255_255/.06),inset_0_1px_0_rgb(255_255_255/.06)] transition-colors duration-[120ms] ease-out enabled:hover:bg-white/[.13] disabled:cursor-not-allowed"
+        className={`h-8 min-w-0 flex-1 appearance-none rounded-lg bg-white/[.09] pr-8 pl-2.5 text-[13px] shadow-[inset_0_0_0_1px_rgb(255_255_255/.06),inset_0_1px_0_rgb(255_255_255/.06)] transition-colors duration-[120ms] ease-out enabled:hover:bg-white/[.13] disabled:cursor-not-allowed ${shown ? "text-transparent [&>option]:text-fg" : "text-fg"}`}
       />
+      {shown && (
+        <span aria-hidden className="pointer-events-none absolute inset-y-0 right-8 left-2.5 truncate text-[13px] leading-8 text-fg">
+          {shown}
+        </span>
+      )}
       <ChevronDown size={14} aria-hidden className="pointer-events-none absolute top-1/2 right-2.5 -translate-y-1/2 text-muted" />
     </span>
   );
@@ -38,6 +46,8 @@ export function useSpeechJobs(kind: JobEvent["kind"]) {
   );
 }
 
+const modelText = (m: SpeechModel) => `${m.label} (${m.sizeMb} MB)${m.downloaded ? "" : " · download"}`;
+
 /** Spoken language and model, shared by Captions and Transcript. */
 export function SpeechFields({ disabled }: { disabled: boolean }) {
   const model = useSpeech((s) => s.model);
@@ -56,6 +66,7 @@ export function SpeechFields({ disabled }: { disabled: boolean }) {
       (e) => setModelsError(plainError(errorText(e))),
     );
   }, [running?.id, settings]);
+  const chosen = models.find((m) => m.id === model);
   return (
     <>
       <Field label="Spoken language">
@@ -74,10 +85,10 @@ export function SpeechFields({ disabled }: { disabled: boolean }) {
             Could not load the models: {modelsError}
           </span>
         ) : (
-          <Select value={model} disabled={disabled} onChange={(e) => void setSpeechModel(e.target.value)}>
+          <Select value={model} disabled={disabled} shown={chosen && modelText(chosen)} title={chosen && modelText(chosen)} onChange={(e) => void setSpeechModel(e.target.value)}>
             {models.map((m) => (
               <option key={m.id} value={m.id}>
-                {m.label} ({m.sizeMb} MB){m.downloaded ? "" : " · download"}
+                {modelText(m)}
               </option>
             ))}
           </Select>

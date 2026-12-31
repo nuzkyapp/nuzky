@@ -91,7 +91,7 @@ function Row({ plugin: p, open }: { plugin: Plugin; open: boolean }) {
 function Empty() {
   const lock = useLockReason();
   return (
-    <div className="flex flex-col items-center px-5 pt-8 pb-4 text-center">
+    <div className="scroll-shown flex min-h-0 flex-1 flex-col items-center overflow-y-auto px-5 pt-8 pb-4 text-center *:shrink-0">
       <Puzzle size={30} strokeWidth={1.6} className="text-muted" aria-hidden />
       <h3 className="mt-2.5 text-[13px] font-semibold text-fg">No plugins yet</h3>
       <p className="mt-1 mb-3.5 max-w-[260px] text-[12px] text-muted">Tell the AI what you’re missing. It writes a plugin that shows up here.</p>

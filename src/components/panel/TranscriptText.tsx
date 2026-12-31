@@ -468,7 +468,7 @@ export function TranscriptText({
   finish.current = (text) => {
     const t = editing === null ? null : opened.current;
     setEditing(null);
-    box.current?.focus();
+    box.current?.focus({ preventScroll: true });
     const typed = text?.trim();
     if (t?.kind === "word" && typed && typed !== t.text) void onCorrect(t.i, typed, t.text);
   };
@@ -476,7 +476,7 @@ export function TranscriptText({
 
   const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
     if (e.button !== 0 || e.target instanceof HTMLInputElement) return;
-    box.current?.focus();
+    box.current?.focus({ preventScroll: true });
     const i = indexAt(e.target);
     if (i === null) return;
     e.preventDefault();
@@ -504,7 +504,7 @@ export function TranscriptText({
     const i = doubled.current ?? indexAt(e.target);
     if (i === null) return;
     setEditing(null);
-    box.current?.focus();
+    box.current?.focus({ preventScroll: true });
     const [from, to] = sentenceAt(tokens, i);
     setSel({ anchor: from, focus: to });
     seekTo(from);
@@ -624,7 +624,7 @@ export function TranscriptText({
           else if (i !== null) startEdit(i);
         }}
         onKeyDown={onKeyDown}
-        className="scroll-shown min-h-0 flex-1 overflow-y-auto px-3.5 pt-3 pb-6 focus-visible:-outline-offset-2!"
+        className="scroll-shown min-h-0 flex-1 overflow-y-auto px-3.5 pt-3 pb-6 [@media(max-height:820px)]:min-h-[72px] focus-visible:-outline-offset-2!"
       >
         {paras.map(({ from, to, blocks }) => (
           <Paragraph
@@ -648,7 +648,7 @@ export function TranscriptText({
         ))}
       </div>
       {lo >= 0 && (
-        <div ref={bar} className="shrink-0 border-t border-white/[.07] px-3.5 py-2" onKeyDown={onDeleteKey}>
+        <div ref={bar} className="shrink-0 border-t border-white/[.07] px-3.5 py-2 [@media(max-height:820px)]:sticky [@media(max-height:820px)]:bottom-0 [@media(max-height:820px)]:bg-panel" onKeyDown={onDeleteKey}>
           {hinted && (
             <p ref={hint} className="mb-1.5 truncate text-[12px] text-muted" title={MORE}>
               Drag or Shift-click to select more words
