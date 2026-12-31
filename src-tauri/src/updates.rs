@@ -709,6 +709,8 @@ pub fn open_feedback(app: AppHandle, kind: nuzky_core::feedback::FeedbackKind) -
 #[serde(rename_all = "camelCase")]
 pub enum WebPage {
     ChatGptUsage,
+    ElevenLabsKeys,
+    ElevenLabsCredits,
     ClaudeCodeSetup,
     CodexSetup,
     OpenCodeSetup,
@@ -719,6 +721,8 @@ pub enum WebPage {
 fn web_page_url(page: WebPage) -> &'static str {
     match page {
         WebPage::ChatGptUsage => "https://chatgpt.com/settings/usage",
+        WebPage::ElevenLabsKeys => "https://elevenlabs.io/app/settings/api-keys",
+        WebPage::ElevenLabsCredits => "https://elevenlabs.io/app/subscription",
         WebPage::ClaudeCodeSetup => "https://code.claude.com/docs/en/setup",
         WebPage::CodexSetup => "https://learn.chatgpt.com/docs/codex/cli",
         WebPage::OpenCodeSetup => "https://opencode.ai/docs",

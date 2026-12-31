@@ -54,6 +54,11 @@ pub enum Engine {
     },
     /// Ming 3.0, a person's own voice.
     Ming(Person),
+    /// ElevenLabs, on the user's account there: nothing of it is on this computer.
+    ElevenLabs {
+        /// Its id at ElevenLabs.
+        voice: String,
+    },
 }
 
 /// What Nuzky keeps of a person's voice, made from a recording that is gone.
@@ -78,6 +83,9 @@ pub struct Terms {
     pub forbidden: &'static [&'static str],
 }
 
+/// How the id of a voice of the user's ElevenLabs account starts.
+pub const ELEVENLABS_VOICE: &str = "elevenlabs-";
+
 /// What a person's own voice takes while it reads, in megabytes.
 pub const OWN_MEMORY_MB: u32 = 2_200;
 
@@ -95,6 +103,22 @@ impl Voice {
             caution: Some(
                 "This is a computer voice made from your recording, not you speaking. Check its words before you publish.",
             ),
+            terms: None,
+            sample: &[],
+        }
+    }
+
+    /// A voice of the user's ElevenLabs account, speaking `language`.
+    pub fn elevenlabs(voice: &str, name: String, sounds: &'static str, language: &'static str) -> Self {
+        Self {
+            id: Cow::Owned(format!("{ELEVENLABS_VOICE}{voice}-{language}")),
+            name: Cow::Owned(name),
+            language,
+            speaks: if language == "cs" { "Czech" } else { "English" },
+            sounds,
+            engine: Engine::ElevenLabs { voice: voice.into() },
+            optional: false,
+            caution: None,
             terms: None,
             sample: &[],
         }
@@ -122,6 +146,7 @@ impl Voice {
             Engine::Zonos { .. } => 1_200,
             Engine::Moss { .. } => 7_000,
             Engine::Ming(_) => OWN_MEMORY_MB,
+            Engine::ElevenLabs { .. } => 0,
         }
     }
 
@@ -133,6 +158,7 @@ impl Voice {
             Engine::Supertonic { style } => [SUPERTONIC.as_slice(), &[*style]].concat(),
             Engine::Moss { label, .. } => vec![Model { label, ..MOSS }],
             Engine::Ming(_) => vec![MING],
+            Engine::ElevenLabs { .. } => Vec::new(),
         }
     }
 

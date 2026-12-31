@@ -8,6 +8,7 @@ import { setLimits } from "./lib/limits";
 import { onFacesJob } from "./lib/faces";
 import { onReframeJob } from "./lib/reframe";
 import { loadOwnSetup, OWN_DOWNLOAD, onOwnDownload, onOwnVoiceJob } from "./lib/ownVoice";
+import { onDubJob } from "./lib/dub";
 import { onSpeechJob, onVoiceJob } from "./lib/readAloud";
 import { onSplitSoundJob } from "./lib/splitSound";
 import { onFollowJob } from "./lib/follow";
@@ -243,6 +244,7 @@ function onJob(job: JobEvent) {
   if (job.kind === "faces") onFacesJob(job);
   if (job.kind === "split-sound") onSplitSoundJob(job);
   if (job.kind === "speech") onSpeechJob(job);
+  if (job.kind === "dub") onDubJob(job);
   if (job.id === OWN_DOWNLOAD) void onOwnDownload(job);
   else if (job.kind === "voice-model") {
     void onVoiceJob(job);

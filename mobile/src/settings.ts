@@ -80,6 +80,8 @@ export type Settings = {
   aiChoices: Partial<Record<AiProvider, { model?: string; effort?: string }>>;
   /** Whose AI the user agreed to send the transcript and the frames to. */
   aiConsent: Partial<Record<AiProvider, boolean>>;
+  /** Who made the last sound, to be chosen first again. */
+  soundMaker: 'openrouter' | 'elevenlabs' | null;
   /** Colours picked lately, the last one first, as `#rrggbb`. */
   recentColors: string[];
   /** Places and edges of clips the user saved to use again. */
@@ -130,6 +132,7 @@ const DEFAULTS: Settings = {
   aiModel: null,
   aiChoices: {},
   aiConsent: {},
+  soundMaker: null,
   recentColors: [],
   layouts: [],
   skinTone: 0,

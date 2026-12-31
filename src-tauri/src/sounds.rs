@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use nuzky_mcp::sounds::{self, Kind, Page, Sound};
+use nuzky_mcp::elevenlabs::{self, Account};
+use nuzky_mcp::sounds::{self, Kind, MakerName, Page, Sound};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -76,22 +77,56 @@ pub async fn sound_list_own(id: String, listed: bool) -> CmdResult<()> {
     blocking(move || sounds::list_own(&id, listed)).await
 }
 
-/// Has ChatGPT make the sound `description` asks for, into the library; `sound_cancel("make-sound")` stops it.
+/// Has ChatGPT or ElevenLabs make the sound `description` asks for, into the library; `sound_cancel("make-sound")` stops
+/// it.
 #[tauri::command]
-pub async fn sound_make(app: AppHandle, description: String, kind: Kind, seconds: f64) -> CmdResult<Sound> {
+pub async fn sound_make(
+    app: AppHandle,
+    maker: MakerName,
+    description: String,
+    kind: Kind,
+    seconds: f64,
+) -> CmdResult<Sound> {
     const ID: &str = "make-sound";
     let state = app.state::<AppState>();
     let cancel = Arc::new(AtomicBool::new(false));
     {
         let mut downloads = state.sounds.downloads.lock().unwrap();
         if downloads.contains_key(ID) {
-            return Err("BUSY: ChatGPT is already making a sound".into());
+            return Err("BUSY: another sound is being made".into());
         }
         downloads.insert(ID.into(), cancel.clone());
     }
-    let result = blocking(move || sounds::make(&description, kind, seconds, &sounds::Maker::ChatGpt, &cancel)).await;
+    let maker = match maker {
+        MakerName::ElevenLabs => sounds::Maker::ElevenLabs,
+        _ => sounds::Maker::ChatGpt,
+    };
+    let result = blocking(move || sounds::make(&description, kind, seconds, &maker, &cancel)).await;
     state.sounds.downloads.lock().unwrap().remove(ID);
     result
+}
+
+/// The ElevenLabs account the user connected, or None.
+#[tauri::command]
+pub async fn elevenlabs_account() -> CmdResult<Option<Account>> {
+    blocking(|| elevenlabs::labs().account()).await
+}
+
+/// Keeps the user's API key once ElevenLabs accepts it. The key never comes back.
+#[tauri::command]
+pub async fn elevenlabs_connect(key: String) -> CmdResult<Account> {
+    blocking(move || elevenlabs::connect(&key)).await
+}
+
+/// Asks ElevenLabs for the account's voices again; `voices` then lists them.
+#[tauri::command]
+pub async fn elevenlabs_voices() -> CmdResult<()> {
+    blocking(elevenlabs::refresh_voices).await
+}
+
+#[tauri::command]
+pub async fn elevenlabs_disconnect() -> CmdResult<()> {
+    blocking(elevenlabs::disconnect).await
 }
 
 #[tauri::command]

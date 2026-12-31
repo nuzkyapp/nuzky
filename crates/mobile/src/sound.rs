@@ -12,7 +12,7 @@ use nuzky_core::beats::{self, BeatCuts, Rhythm};
 use nuzky_core::voiceover::Recorder;
 use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::model::{Asset, AssetKind};
-use nuzky_mcp::sounds;
+use nuzky_mcp::sounds::{self, Kind, Maker, MakerName};
 use nuzky_session::Expect;
 use serde_json::{Value, json};
 
@@ -60,20 +60,36 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
 const EFFECT_LENGTHS: [f64; 4] = [2.0, 5.0, 10.0, 30.0];
 const MUSIC_LENGTHS: [f64; 3] = [30.0, 60.0, 120.0];
 
-/// Who makes each kind of sound for OpenRouter, and about how many dollars each length costs.
+/// About how many dollars each length of each kind of sound costs at OpenRouter, with the company whose AI makes it there,
+/// and at ElevenLabs.
 fn prices() -> Value {
-    let of = |music: bool, lengths: &[f64]| {
-        let price =
-            |&seconds: &f64| json!({ "seconds": seconds, "dollars": nuzky_agent::sound_dollars(music, seconds) });
-        json!({ "company": nuzky_agent::sound_company(music), "lengths": lengths.iter().map(price).collect::<Vec<_>>() })
+    let of = |kind: Kind, lengths: &[f64]| {
+        let music = kind == Kind::Music;
+        let costs = |dollars: &dyn Fn(f64) -> f64| {
+            let price = |&seconds: &f64| json!({ "seconds": seconds, "dollars": dollars(seconds) });
+            lengths.iter().map(price).collect::<Vec<_>>()
+        };
+        json!({
+            "openrouter": {
+                "company": nuzky_agent::sound_company(music),
+                "lengths": costs(&|seconds| nuzky_agent::sound_dollars(music, seconds)),
+            },
+            "elevenlabs": {
+                "company": "ElevenLabs",
+                "lengths": costs(&|seconds| sounds::elevenlabs_price(kind, seconds)),
+            },
+        })
     };
-    json!({ "effect": of(false, &EFFECT_LENGTHS), "music": of(true, &MUSIC_LENGTHS) })
+    json!({ "effect": of(Kind::Effect, &EFFECT_LENGTHS), "music": of(Kind::Music, &MUSIC_LENGTHS) })
 }
 
 /// Makes one sound at a time into the library. It belongs to no project, so it goes on when the open one closes.
 fn make_sound(args: &Args) -> Result<Value> {
     let (description, kind, seconds) = (args.text("description")?, args.read("kind")?, args.read("seconds")?);
-    let maker = crate::ai::sounds()?;
+    let maker = match args.read::<MakerName>("maker")? {
+        MakerName::ElevenLabs => Maker::ElevenLabs,
+        _ => crate::ai::sounds()?,
+    };
     let work = move |cancel: &_, _: jobs::Report| Ok(json!(sounds::make(&description, kind, seconds, &maker, cancel)?));
     jobs::spawn_as("makeSound".into(), format!("makeSound:{}", new_id()), "makeSound", work, || {})
 }

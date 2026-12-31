@@ -2,7 +2,7 @@ import type { AgentId } from "./agent";
 import { invoke, type Channel } from "@tauri-apps/api/core";
 import { SHARED_WORDS, asItIs, sentence, type ErrorWords } from "./errorWords";
 import type { GalleryPlugin, GalleryState } from "./gallery";
-import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
+import type { DubPlan, DubRequest, ElevenLabsAccount, SoundMaker, StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
 import type { LinkState, NearbyStatus, PhoneCode, SignInOptions, OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionGhost, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PausesView, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundImport, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileLook, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
@@ -17,7 +17,7 @@ type Epoch = string | undefined;
 export type ExportDestination = { bytes: number; modifiedMs: number | null };
 
 export type FeedbackKind = "idea" | "message";
-export type WebPage = "chatGptUsage" | "claudeCodeSetup" | "codexSetup" | "openCodeSetup" | "antigravitySetup" | "supertonicTerms";
+export type WebPage = "chatGptUsage" | "elevenLabsKeys" | "elevenLabsCredits" | "claudeCodeSetup" | "codexSetup" | "openCodeSetup" | "antigravitySetup" | "supertonicTerms";
 
 export const api = {
   setUiContext: (selection: string[], playheadUs: number) => invoke<void>("set_ui_context", { selection, playheadUs: Math.round(playheadUs) }),
@@ -211,8 +211,19 @@ export const api = {
   soundLibrary: () => invoke<Sound[]>("sound_library"),
   /** One page of online results; only the query leaves the computer. */
   soundSearch: (query: string, kind: SoundKind, page: number) => invoke<SoundPage>("sound_search", { query, kind, page }),
-  /** Has ChatGPT make a sound through the user's Codex and keeps it in the library; `soundCancel("make-sound")` stops it. */
-  soundMake: (description: string, kind: SoundKind, seconds: number) => invoke<Sound>("sound_make", { description, kind, seconds }),
+  /** Has ChatGPT or ElevenLabs make a sound and keeps it in the library; `soundCancel("make-sound")` stops it. */
+  soundMake: (maker: SoundMaker, description: string, kind: SoundKind, seconds: number) => invoke<Sound>("sound_make", { maker, description, kind, seconds }),
+  /** What dubbing the open timeline takes; nothing is sent. */
+  dubPlan: (expectedEpoch?: string) => invoke<DubPlan>("dub_plan", { expectedEpoch }),
+  /** Dubs the open timeline as a job; the timeline in the other language is added when it is done. */
+  startDub: (request: DubRequest, expectedEpoch?: string) => invoke<string>("start_dub", { request, expectedEpoch }),
+  /** The ElevenLabs account the user connected, with its credits, or null. */
+  elevenLabsAccount: () => invoke<ElevenLabsAccount | null>("elevenlabs_account"),
+  /** Keeps the API key once ElevenLabs accepts it; the key never comes back. */
+  elevenLabsConnect: (key: string) => invoke<ElevenLabsAccount>("elevenlabs_connect", { key }),
+  /** Asks ElevenLabs for the account's voices again; `voices` then lists them. */
+  elevenLabsVoices: () => invoke<void>("elevenlabs_voices"),
+  elevenLabsDisconnect: () => invoke<void>("elevenlabs_disconnect"),
   /** The video of a YouTube or YouTube Music link as a sound, looked up through the user's yt-dlp. */
   soundLink: (url: string) => invoke<Sound>("sound_link", { url }),
   /** Songs from YouTube links that any project added, sounds ChatGPT made and the user's own, newest first; they play and add without the network. */

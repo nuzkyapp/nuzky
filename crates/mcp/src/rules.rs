@@ -88,6 +88,8 @@ pub(crate) const TOOLS: &[Rules] = &[
     rules("mark_object", When("with `dry_run: true`", |args| args["dry_run"] == true), false, true, true),
     // With clip_id it replaces what a clip says.
     rules("add_speech", Never, true, false, true),
+    // Adds a timeline beside the open one, which stays as it is.
+    rules("dub_video", Never, false, false, true),
     // Only the user picks, downloads and removes models.
     rules("list_speech_models", Always, false, true, false),
     rules("transcribe", Never, false, false, true),

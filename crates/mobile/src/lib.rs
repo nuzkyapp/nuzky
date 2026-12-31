@@ -16,6 +16,7 @@ mod args;
 mod assistant;
 mod colour;
 mod cover;
+mod elevenlabs;
 mod export;
 mod home;
 mod jobs;
@@ -48,6 +49,7 @@ const AREAS: &[Area] = &[
     platform::AREA,
     home::AREA,
     sound::AREA,
+    elevenlabs::AREA,
     words::AREA,
     timeline::AREA,
     pauses::AREA,

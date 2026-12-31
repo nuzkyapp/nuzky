@@ -56,7 +56,7 @@ pub use installed::{McpServer, TurnRequest, gets_whole};
 pub use offer::{OFFERED_VAR, named as tools_named, needed as needed_tools};
 pub use openrouter::{LONGEST_EFFECT_SECONDS, OpenRouter, company as sound_company, dollars as sound_dollars};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-pub use sound::make as make_sound;
+pub use sound::{available as makes_sounds, make as make_sound};
 pub use turn::{INSTRUCTED_VAR, LONGEST_WAIT_S, Message, Turn, WAIT_VAR};
 #[cfg(target_os = "linux")]
 pub use user_env::in_appimage;

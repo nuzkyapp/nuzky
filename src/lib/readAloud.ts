@@ -69,6 +69,17 @@ export async function loadVoices() {
   }
 }
 
+let voicesAsked = 0;
+
+/** Lists the voices again with those the user added at ElevenLabs since, at most once in ten minutes. */
+export async function refreshOnlineVoices(now = false) {
+  if (!now && Date.now() - voicesAsked < 10 * 60_000) return;
+  voicesAsked = Date.now();
+  // Offline, the voices listed before stay.
+  await api.elevenLabsVoices().catch(() => {});
+  await loadVoices();
+}
+
 /** What a clip says when it was read aloud from text. */
 export function speechOf(project: Project, clip: Clip | undefined): Speech | null {
   const content = clip?.content;

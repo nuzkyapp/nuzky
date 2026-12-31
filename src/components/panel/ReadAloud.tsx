@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Loader2, Play, Plus, Square, TriangleAlert } from "lucide-react";
 import { api } from "../../lib/api";
+import { about, useElevenLabs } from "../../lib/elevenlabs";
 import { addBlocker, addSpeech, askForVoice, draft, listen, loadVoices, pickVoice, selectedSpeech, setCaptions, stopSpeech, useReadAloud, voiceDownload } from "../../lib/readAloud";
 import { stopPreview, useSounds } from "../../lib/sounds";
 import { useEditor } from "../../lib/store";
@@ -98,6 +99,7 @@ export function ReadAloud() {
   const project = useEditor((s) => s.snap?.project);
   const selection = useEditor((s) => s.selection);
   const playhead = useEditor((s) => s.timeUs);
+  const account = useElevenLabs((s) => s.account);
   const running = useEditor((s) => (job ? s.jobs[job.id] : undefined));
   const playing = useSounds((s) => (s.preview?.id === "speech" ? s.preview : null));
   const lock = useLockReason();
@@ -144,6 +146,8 @@ export function ReadAloud() {
   if (!voices) return null;
 
   const noVoice = voice ? (voice.notHere ?? unspoken?.why ?? null) : "Pick a voice first";
+  const thousand = account?.prices.speechThousandCharacters;
+  const price = thousand && text.trim() ? about(([...text.trim()].length / 1000) * thousand) : null;
   const others = voices.filter((v) => unspoken?.instead.includes(v.id));
   const showVoices = (of: VoiceInfo) => setListed({ language: of.speaks.split(" (")[0], times: (listed?.times ?? 0) + 1 });
   const blocker = noVoice ?? addBlocker(project, playhead, text, edited ? !!drafts[edited.clip.id] || (captions && !follows) : null);
@@ -236,6 +240,7 @@ export function ReadAloud() {
             {!follows && voice && <Checkbox label="Add captions" checked={captions} onChange={setCaptions} />}
             <p className={`mb-2 text-[12px] leading-4 text-muted ${follows ? "" : "mt-2"}`}>
               {!voice ? "Pick a voice above to have your text read." : follows ? "The captions of this speech change too." : <>{edited ? "The new speech starts" : "Starts"} at <span className="tabular">{formatTime(edited?.clip.startUs ?? playhead)}</span>.</>}
+              {voice?.elevenlabs && price && ` ${price}, charged once.`}
               {!unspoken && !!voice?.downloadMb && ` The first time, the voice is downloaded (${voice.downloadMb} MB).`}
             </p>
             <div className="flex gap-2">

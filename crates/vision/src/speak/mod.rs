@@ -34,7 +34,8 @@ use crate::nets::{cancellable, check_cancel, ort_error};
 use kokoro::Kokoro;
 pub use language::unspoken;
 pub use voices::{
-    Engine, KOKORO, MING, OWN_MEMORY_MB, Person, SUPERTONIC_TERMS, Terms, VOICES, Voice, voice, voice_of,
+    ELEVENLABS_VOICE, Engine, KOKORO, MING, OWN_MEMORY_MB, Person, SUPERTONIC_TERMS, Terms, VOICES, Voice, voice,
+    voice_of,
 };
 use words::{Breath, Piece, Reader, Sound, pieces};
 
@@ -133,6 +134,8 @@ pub fn speak(
             let listen = listen.context("This voice needs somebody to listen to it")?;
             natural::read(&pieces, voice, models, listen, cancel, progress)?
         }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        Engine::ElevenLabs { .. } => anyhow::bail!("VOICES_UNAVAILABLE: this voice does not speak on this computer"),
         #[cfg(any(target_os = "ios", target_os = "android"))]
         _ => {
             let _ = listen;

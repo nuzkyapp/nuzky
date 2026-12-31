@@ -4,6 +4,7 @@ import { useAccount } from "../../lib/account";
 import { phonesHere, useNearby } from "../../lib/nearby";
 import { api } from "../../lib/api";
 import { useChatGpt } from "../../lib/chatgpt";
+import { loadElevenLabs, useElevenLabs } from "../../lib/elevenlabs";
 import { usePlugins } from "../../lib/plugins";
 import { useRemote } from "../../lib/remote";
 import { PANE_TITLES, useSettings, type Pane } from "../../lib/settings";
@@ -104,6 +105,8 @@ export function PrivacyPane() {
   const flathub = useUpdates((s) => s.way === "flathub");
   const auto = useUpdates((s) => s.enabled && s.auto);
   const chatgpt = useChatGpt((s) => s.status);
+  const labs = useElevenLabs((s) => s.account);
+  useEffect(() => void loadElevenLabs(), []);
   const account = useAccount((s) => s.status);
   const sharing = useRemote((s) => !!s.sharing);
   const phones = phonesHere(useNearby((s) => s.status)).length;
@@ -119,6 +122,7 @@ export function PrivacyPane() {
     { title: "Sound library", detail: "Openverse, or Freesound with your key, gets only the words you search for.", state: "When you search", pane: "sounds", target: "freesound" },
     { title: "YouTube", detail: "YouTube, only for a link you paste, and GitHub once a week for a newer yt-dlp.", state: "When you paste a link", pane: "sounds", target: "ytdlp" },
     { title: "Sounds made by ChatGPT", detail: "OpenAI gets the sound's description and length and your Codex instructions (AGENTS.md).", state: "When you ask" },
+    { title: "ElevenLabs", detail: "With your API key, ElevenLabs gets what you have made there: a sound's description, the text to read, the speech to dub.", state: labs ? "Connected" : "Not connected", on: !!labs, pane: "ai", target: "elevenlabs" },
     {
       title: "ChatGPT",
       detail: "OpenAI gets the conversation, Nuzky's guide and what its tools found.",

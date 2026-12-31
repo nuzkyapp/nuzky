@@ -22,9 +22,9 @@ const RECOGNITION: [&str; 4] = ["captions", "transcript", "transcribe", "style"]
 
 /// Work on the open project whose result only that project can take: recognition (files recognised by then keep their
 /// transcript), Reframe, following, the face check, picking the cover and finding its person, finding and making
-/// reels, splitting sound, reading text aloud, finding moments to zoom on
+/// reels, splitting sound, reading text aloud, dubbing, finding moments to zoom on
 /// and listening for silence.
-const PROJECT_WORK: [&str; 14] = [
+const PROJECT_WORK: [&str; 15] = [
     "captions",
     "transcript",
     "transcribe",
@@ -37,6 +37,7 @@ const PROJECT_WORK: [&str; 14] = [
     "cover-mask",
     "split-sound",
     "speech",
+    "dub",
     "zooms",
     "pauses",
 ];
@@ -130,7 +131,7 @@ fn busy(jobs: &HashMap<String, Arc<AtomicBool>>, id: &str) -> bool {
             _ if RECOGNITION.contains(&kind) => RECOGNITION.contains(&running) && !stopping,
             "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model"
             | "cover-pick" | "cover-mask" | "cover-export" | "reframe" | "follow" | "faces" | "reels" | "reels-find"
-            | "split-sound" | "speech" | "own-voice" | "zooms"
+            | "split-sound" | "speech" | "dub" | "own-voice" | "zooms"
             // The phone shows one sign-in page at a time, whoever's it is.
             | "signIn"
             // Each one decodes a whole video; the next file waits, so the preview keeps some of the machine.

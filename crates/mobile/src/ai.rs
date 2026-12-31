@@ -34,7 +34,14 @@ const LEFT_OUT: [&str; 6] =
     ["list_plugins", "plugin_gallery", "save_plugin", "run_plugin", "add_youtube_video", "export_timeline"];
 
 /// `generate_sound` as the phone has it: on a computer the user's Codex makes the sound instead.
-fn sound_tool() -> String {
+fn sound_tool(labs: bool) -> String {
+    let both = if labs {
+        " ElevenLabs makes sounds too, on the user's account there, for about 1 cent for 5 s of an effect (at most 30 s) and \
+15 cents a minute of music. Leave maker out unless the user named one or chose one earlier in this chat; WHICH_MAKER: ask \
+them once per chat with suggest_options. PRICE_UNCONFIRMED: ask first."
+    } else {
+        ""
+    };
     let cents = |music, seconds| (nuzky_agent::sound_dollars(music, seconds) * 100.0).round();
     format!(
         "Have an AI of OpenRouter make an effect, ambience or instrumental music, never singing, speech or a named \
@@ -46,7 +53,7 @@ choose from. OpenRouter gets only description and seconds; the sound can come ou
 a job, which can take a minute or more: the result or the job to wait for with job action wait. Result: sound, whose id \
 goes to add_sound or mix_sound; it stays in the library and needs no credit. Ask the user to listen. SOUND_REFUSED: \
 never ask for it in other words. KEY_MISSING: tell the user to add their OpenRouter key in Settings, AI for editing. CONSENT_MISSING: tell them what it asks. After \
-any other failure tell the user why and do not call it again unless they ask.",
+any other failure tell the user why and do not call it again unless they ask.{both}",
         effect = cents(false, 10.0),
         longest = nuzky_agent::LONGEST_EFFECT_SECONDS,
         short = cents(true, 30.0),
@@ -62,8 +69,17 @@ pub fn keep_agreed(args: &Args) {
     SOUNDS_AGREED.store(args.flag("soundsAgreed"), Ordering::Relaxed);
 }
 
-/// Who makes the sounds the AI asks for, whichever company runs that AI.
-pub fn sounds_for_ai() -> Result<Maker> {
+/// Who can make the sounds the AI asks for, whichever company runs that AI; why nobody can when none is set up.
+pub fn sounds_for_ai() -> Result<Vec<Maker>> {
+    let labs = nuzky_mcp::elevenlabs::connected().then_some(Maker::ElevenLabs);
+    match (openrouter_for_ai(), labs) {
+        (Ok(maker), labs) => Ok([maker].into_iter().chain(labs).collect()),
+        (Err(_), Some(labs)) => Ok(vec![labs]),
+        (Err(why), None) => Err(why),
+    }
+}
+
+fn openrouter_for_ai() -> Result<Maker> {
     let maker = sounds()?;
     anyhow::ensure!(
         SOUNDS_AGREED.load(Ordering::Relaxed),
@@ -288,9 +304,13 @@ pub fn send(host: &Arc<Host>, path: &Path, cache: &Path, send: Send) -> Result<V
     }
     let mut tools = nuzky_mcp::tool_list()?;
     if let Some(list) = tools.as_array_mut() {
-        list.retain(|tool| !LEFT_OUT.contains(&tool["name"].as_str().unwrap_or_default()));
+        let labs = nuzky_mcp::elevenlabs::connected();
+        list.retain(|tool| {
+            let name = tool["name"].as_str().unwrap_or_default();
+            !LEFT_OUT.contains(&name) && (labs || name != "dub_video")
+        });
         for tool in list.iter_mut().filter(|tool| tool["name"] == "generate_sound") {
-            tool["description"] = json!(sound_tool());
+            tool["description"] = json!(sound_tool(labs));
         }
     }
     let reader = Reader { known: Known::new(host, path, &conversation.owner).ok(), styled: true };

@@ -9,7 +9,7 @@ use nuzky_engine::edit::EditCmd;
 use nuzky_mcp::read_aloud::{self, Made, Place, Reading};
 use nuzky_session::Stamp;
 use nuzky_vision::models::Model;
-use nuzky_vision::speak::Voice;
+use nuzky_vision::speak::{Engine, Voice};
 use serde::Serialize;
 
 use crate::jobs::{Jobs, Open, Report, check_cancelled, kind};
@@ -50,6 +50,8 @@ pub struct VoiceInfo {
     pub model: String,
     /// The person made it from a recording of themselves.
     pub own: bool,
+    /// It speaks on the user's ElevenLabs account, which gets the text and charges for it.
+    pub elevenlabs: bool,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -87,8 +89,9 @@ impl From<&Voice> for VoiceInfo {
             size_mb: mb(models.iter().map(|model| model.size).sum()),
             download_mb: mb(read_aloud::left(voice)),
             started: read_aloud::started(voice),
-            model: models[0].file.into(),
+            model: models.first().map_or(&*voice.id, |model| model.file).into(),
             own: voice.is_own(),
+            elevenlabs: matches!(voice.engine, Engine::ElevenLabs { .. }),
         }
     }
 }
@@ -101,6 +104,11 @@ pub fn voices() -> Result<Vec<VoiceInfo>, String> {
             .to_owned()
     })?;
     Ok(read_aloud::voices().iter().map(VoiceInfo::from).collect())
+}
+
+/// The voices of the user's ElevenLabs account, which speak without anything on this device.
+pub fn online_voices() -> Vec<VoiceInfo> {
+    nuzky_mcp::elevenlabs::voices().iter().map(VoiceInfo::from).collect()
 }
 
 /// The id of the job that downloads a voice, also when an agent asked for it, so it never downloads twice.
@@ -146,7 +154,9 @@ pub fn listen(request: &Request, cache: &Path, cancel: &AtomicBool, report: Repo
 fn read(request: &Request, cache: &Path, cancel: &AtomicBool, report: Report) -> anyhow::Result<(Voice, Made)> {
     let voice = read_aloud::voice(&request.voice)?;
     read_aloud::check_text(&request.text, &voice)?;
-    nuzky_vision::runtime::require()?;
+    if !matches!(voice.engine, Engine::ElevenLabs { .. }) {
+        nuzky_vision::runtime::require()?;
+    }
     read_aloud::require_here(&voice)?;
     let downloads = read_aloud::left(&voice) > 0;
     anyhow::ensure!(

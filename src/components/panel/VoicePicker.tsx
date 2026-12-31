@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Check, ChevronDown, Info, Mic } from "lucide-react";
+import { loadElevenLabs, useElevenLabs } from "../../lib/elevenlabs";
 import { loadOwnSetup, openOwnVoice, useOwnVoice } from "../../lib/ownVoice";
-import { toggleSample } from "../../lib/readAloud";
+import { refreshOnlineVoices, toggleSample } from "../../lib/readAloud";
 import { stopPreview, useSounds } from "../../lib/sounds";
 import type { VoiceInfo } from "../../lib/types";
 import { formatBytes } from "../settings/parts";
+import { ElevenLabsKey } from "../ElevenLabsKey";
 import { Button, Segmented } from "../ui";
 import { TermsLink, VoiceSample } from "../VoiceTerms";
 
@@ -23,6 +25,9 @@ const hears = (v: VoiceInfo) => !v.own || v.downloadMb === 0;
 
 /** What the natural voices ask of the computer, said before anything is downloaded. */
 export const naturalNeeds = (v: VoiceInfo) => `While one reads, it uses about ${formatBytes(v.memoryMb * 1e6).replace(".0", "")} of memory, so close other large apps.`;
+
+/** How many ElevenLabs voices show before Show all, the user's own first. */
+const FEW = 4;
 
 /** How much of a voice is here. */
 const state = (v: VoiceInfo) => (v.downloadMb === 0 ? "Downloaded" : `${formatBytes(v.downloadMb * 1e6)} ${v.started ? "left" : "download"}`);
@@ -99,7 +104,17 @@ export function VoicePicker({ voices, value, listed, onChange, onShown }: { voic
   const here = voices.filter((v) => language(v) === shown);
   const natural = here.filter((v) => v.natural);
   const own = here.filter((v) => v.own);
-  const light = here.filter((v) => !v.natural && !v.own);
+  const online = here.filter((v) => v.elevenlabs);
+  const light = here.filter((v) => !v.natural && !v.own && !v.elevenlabs);
+  const [allOnline, setAllOnline] = useState(false);
+  const [connects, setConnects] = useState(false);
+  const account = useElevenLabs((s) => s.account);
+  useEffect(() => {
+    void loadElevenLabs();
+    void refreshOnlineVoices();
+  }, []);
+  const pickedOnline = online.findIndex((v) => v.id === value);
+  const listedOnline = allOnline || pickedOnline >= FEW ? online : online.slice(0, FEW);
   const setup = useOwnVoice((s) => s.setup);
   useEffect(() => void loadOwnSetup(), []);
   const row = (v: VoiceInfo, size: boolean) => (
@@ -145,7 +160,7 @@ export function VoicePicker({ voices, value, listed, onChange, onShown }: { voic
             className={`flex h-full min-w-0 flex-1 items-center gap-2 rounded-lg pr-2.5 text-left -outline-offset-2 ${voice && hears(voice) ? "pl-1" : "pl-2.5"}`}
           >
             <span className="shrink-0 truncate text-[13px] font-medium text-fg">{voice?.name ?? "A voice this Nuzky does not have"}</span>
-            {voice && <span className="min-w-0 flex-1 truncate text-[12px] text-muted">{[voice.sounds, language(voice), voice.own ? null : voice.natural ? "natural" : "light"].filter(Boolean).join(", ")}</span>}
+            {voice && <span className="min-w-0 flex-1 truncate text-[12px] text-muted">{[voice.sounds, language(voice), voice.own ? null : voice.elevenlabs ? "ElevenLabs" : voice.natural ? "natural" : "light"].filter(Boolean).join(", ")}</span>}
             <ChevronDown size={14} aria-hidden className={`ml-auto shrink-0 text-muted transition-transform duration-150 motion-reduce:transition-none ${open ? "rotate-180" : ""}`} />
           </button>
         </div>
@@ -153,6 +168,16 @@ export function VoicePicker({ voices, value, listed, onChange, onShown }: { voic
       {open && (
         <div id="read-aloud-voices" role="group" aria-labelledby="read-aloud-voice" className={value ? "mt-2" : ""} onKeyDown={(e) => byKeys(e, names(), voices)}>
           <Segmented label="Language" options={languages.map((name) => ({ id: name, label: name }))} value={shown} onChange={setShown} />
+          {online.length > 0 && (
+            <Kind title="ElevenLabs" list={listedOnline.map((v) => row(v, false))}>
+              Your text is sent to ElevenLabs.
+              {listedOnline.length < online.length && (
+                <button type="button" className="ml-1.5 font-medium text-accent hover:underline" onClick={() => setAllOnline(true)}>
+                  Show all {online.length}
+                </button>
+              )}
+            </Kind>
+          )}
           {natural[0] &&
             (natural[0].notHere ? (
               <Kind title="Natural voices">{natural[0].notHere}</Kind>
@@ -175,6 +200,20 @@ export function VoicePicker({ voices, value, listed, onChange, onShown }: { voic
           {light[0] && (
             <Kind title="Light voices" list={light.map((v) => row(v, true))}>
               They sound more like a computer{light.some((v) => v.caution) && " and get some words wrong"}, but work on any computer.
+            </Kind>
+          )}
+          {account === null && (
+            <Kind title="ElevenLabs">
+              Voices that sound like a person, on your ElevenLabs account, which it charges for them.
+              {connects ? (
+                <div className="mt-2">
+                  <ElevenLabsKey />
+                </div>
+              ) : (
+                <Button className="mt-2 h-7 px-2.5 text-[12px]" onClick={() => setConnects(true)}>
+                  Connect ElevenLabs…
+                </Button>
+              )}
             </Kind>
           )}
         </div>

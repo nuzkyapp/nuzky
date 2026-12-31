@@ -150,7 +150,7 @@ pub(crate) const TOPICS: &[Topic] = &[
         "voiceover",
         "A script for a voiceover, or a voice that reads it",
         "a script, or a voice that reads it",
-        &["add_speech", "apply_edits"],
+        &["add_speech", "dub_video", "apply_edits"],
     ),
     topic(
         "edits",

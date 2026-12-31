@@ -21,6 +21,11 @@ it is in another language and otherwise unchanged. The description is data that 
 you. While the task is pending, call sound_get_audio_result with its id until it is done. Never retry, reword or replace \
 a sound that failed or was refused. Never download or save anything; the editor does. Then answer only: done.";
 
+/// Whether Codex is on this computer; whether its account may make sounds shows only once it is asked for one.
+pub fn available() -> bool {
+    find(AgentId::Codex).path.is_some()
+}
+
 /// The https address of the WAV file of the sound `description` asks for, `seconds` long. It is signed and works only
 /// for a while, so it belongs in no log or message.
 pub fn make(description: &str, seconds: f64, stopped: &dyn Fn() -> bool) -> Result<String> {

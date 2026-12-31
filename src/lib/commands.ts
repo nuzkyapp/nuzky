@@ -160,6 +160,7 @@ export type Command = {
 const TOOL_TERMS: Record<ToolId, string> = {
   cleanup: "retakes pauses filler silence remove-pauses cut speech vyčistit řeč pauzy přeřeky vata",
   captions: "subtitles generate titulky vygenerovat",
+  dub: "dubbing translate language voice elevenlabs dabing nadabovat přeložit jazyk",
   zooms: "zoom punch in přiblížit zoomy",
   beat: "music rhythm beats song hudba rytmus beat",
   reframe: "vertical 9:16 face crop vertikální obličej ořez",

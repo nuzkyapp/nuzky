@@ -10,6 +10,8 @@ import {
   Folder,
   FolderPlus,
   Globe,
+  Languages,
+  Mic,
   Pause,
   Play,
   Plus,
@@ -102,7 +104,7 @@ const SHORT_US = 10e6;
 const lengthOf = (us: number) => (us < SHORT_US ? formatDuration(us) : time(Math.ceil(us / 1e6) * 1e6));
 
 const isOwn = (row: Row) => row.id.startsWith('own:');
-const madeByAi = (row: Row) => row.id.startsWith('openrouter:');
+const madeByAi = (row: Row) => /^(openrouter|elevenlabs):/.test(row.id);
 
 const isMood = (word: string) => MOODS.some((m) => m.toLowerCase() === word);
 
@@ -510,6 +512,7 @@ export default function Sounds() {
             <>
               <AddOwn kind={tab} getting={getting?.kind === tab ? getting : null} onAdd={() => addOwn(tab)} onStop={() => bringing.current?.stop()} />
               <MakeRow kind={tab} typed={query.trim()} />
+              {!query.trim() && !target && <MoreWays />}
             </>
           )
         }
@@ -641,6 +644,21 @@ function AddOwn({
   );
 }
 
+/** The other ways to new sound, on the user's ElevenLabs account. */
+function MoreWays() {
+  const router = useRouter();
+  const open = (sheet: '/read-aloud' | '/dub') => {
+    stopSound();
+    router.push(sheet);
+  };
+  return (
+    <View style={styles.ways}>
+      <Button Icon={Mic} kind="raised" height={44} label="Read aloud" onPress={() => open('/read-aloud')} style={styles.way} />
+      <Button Icon={Languages} kind="raised" height={44} label="Dub" onPress={() => open('/dub')} style={styles.way} />
+    </View>
+  );
+}
+
 /** Above the library's sounds: has AI make a new one, and says how that goes. */
 function MakeRow({ kind, typed }: { kind: SoundKind; typed: string }) {
   const router = useRouter();
@@ -683,7 +701,7 @@ function MakeRow({ kind, typed }: { kind: SoundKind; typed: string }) {
       <View style={styles.play}>{failed ? <CircleAlert size={16} color={color.warn} /> : <Sparkles size={16} color="#fff" />}</View>
       <View accessibilityRole={failed ? 'alert' : undefined} style={styles.rowText}>
         <Text style={styles.rowTitle}>{failed ? `${kind === 'music' ? 'The music' : 'The sound'} was not made` : `Make ${what}`}</Text>
-        <Text style={styles.byline}>{failed ? failed.why : 'Describe it and AI makes it'}</Text>
+        <Text style={styles.byline}>{failed ? failed.why : 'With OpenRouter or ElevenLabs'}</Text>
       </View>
       <ChevronRight size={16} color={color.subtle} />
     </Pressable>
@@ -883,6 +901,8 @@ function Playback({ row, progress }: { row: Row; progress: number }) {
 }
 
 const styles = StyleSheet.create({
+  ways: { flexDirection: 'row', gap: 8, paddingVertical: 6 },
+  way: { flex: 1 },
   sheet: { flex: 1, backgroundColor: liquidGlass ? '#1c1c1fe6' : color.panel },
   controls: { paddingHorizontal: 16, paddingBottom: 12, gap: 12 },
   tab: { height: 32 },

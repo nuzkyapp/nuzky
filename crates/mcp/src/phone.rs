@@ -19,7 +19,7 @@ pub struct Phone {
     pub encoder: Arc<Mutex<()>>,
     pub speech: fn() -> Speech,
     /// Who makes the sounds the agent asks for, or why nobody can.
-    pub sounds: fn() -> Result<Maker>,
+    pub sounds: fn() -> Result<Vec<Maker>>,
 }
 
 /// How the phone's settings recognise speech, when the agent does not say otherwise.
@@ -72,8 +72,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nuzky-phone-{}", nuzky_engine::edit::new_id()));
         let speech =
             || Speech { model: "small".into(), language: "auto".into(), timing: Timing::Off, any_model: false };
-        let phone =
-            Phone { exports: dir.join("exports"), encoder: Arc::default(), speech, sounds: || Ok(Maker::ChatGpt) };
+        let phone = Phone {
+            exports: dir.join("exports"),
+            encoder: Arc::default(),
+            speech,
+            sounds: || Ok(vec![Maker::ChatGpt]),
+        };
         for path in ["reel.mp4", "/tmp/reel.mp4", "../../reel.mp4"] {
             assert_eq!(phone.export_path(path).unwrap(), dir.join("exports/reel.mp4"), "{path}");
         }

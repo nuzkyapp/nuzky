@@ -1000,11 +1000,11 @@
         },
         {
           "name": "generate_sound",
-          "summary": "Have ChatGPT make a sound effect, ambience or instrumental music, through the Codex on this computer.",
+          "summary": "Have ChatGPT or ElevenLabs make a sound effect, ambience or instrumental music.",
           "unstable": "OpenAI offers sound generation only inside Codex and ChatGPT, not in its API, and may change it.",
           "changes": ["nuzky"],
           "output": "The `sound`, whose `id` works in `add_sound` and `mix_sound`. It usually answers with a job first; wait for it with `job`.",
-          "errors": ["CODEX_MISSING", "CODEX_SIGNED_OUT", "SOUND_NOT_OFFERED", "SOUND_REFUSED", "USAGE_LIMIT", "SOUND_FAILED", "SOUND_SILENT", "CANCELLED"],
+          "errors": ["WHICH_MAKER", "NO_MAKER", "PRICE_UNCONFIRMED", "CODEX_MISSING", "CODEX_SIGNED_OUT", "SOUND_NOT_OFFERED", "SOUND_REFUSED", "USAGE_LIMIT", "ELEVENLABS_NOT_CONNECTED", "ELEVENLABS_KEY", "KEY_NOT_ALLOWED", "PLAN_NEEDED", "OUT_OF_CREDITS", "SOUND_FAILED", "SOUND_SILENT", "CANCELLED"],
           "arguments": {"kind": "effect", "description": "a single soft wooden door creak", "seconds": 2},
           "result": {
             "revision": 1,
@@ -1095,6 +1095,21 @@
               "clips": [{"background": "BACKGROUND_CLIP_ID", "clip_id": "CLIP_ID", "voice": "VOICE_CLIP_ID"}],
               "revision": 5
             }
+          }
+        },
+        {
+          "name": "dub_video",
+          "summary": "Dub the video into another language on the user's ElevenLabs account, as a timeline of its own.",
+          "unstable": "Added after Nuzky 0.1.21. The languages and the price can change.",
+          "changes": ["project", "nuzky"],
+          "output": "A job. Its result names the timeline that plays the dub.",
+          "errors": ["PRICE_UNCONFIRMED", "INVALID_LANGUAGE", "SAME_LANGUAGE", "NOTHING_TO_DUB", "ELEVENLABS_NOT_CONNECTED", "ELEVENLABS_KEY", "KEY_NOT_ALLOWED", "PLAN_NEEDED", "OUT_OF_CREDITS", "DUB_FAILED"],
+          "arguments": {"run_id": "RUN_ID", "language": "en", "price_agreed": true},
+          "result": {
+            "job_id": "JOB_ID",
+            "kind": "dub",
+            "status": "done",
+            "result": {"name": "English", "revision": 4, "timeline_id": "TIMELINE_ID"}
           }
         },
         {
@@ -1907,7 +1922,18 @@
     "SOUND_FAILED": "ChatGPT did not make the sound, or its file did not arrive. The message says why.",
     "SOUND_NOT_OFFERED": "The Codex or the ChatGPT account has no sound generation. It needs the newest Codex and a paid plan.",
     "SOUND_REFUSED": "OpenAI refused the description, such as one that asks for singing or a named artist's style.",
-    "SOUND_SILENT": "ChatGPT sent a file with nothing to hear, which happens now and then. Ask once more.",
+    "WHICH_MAKER": "Both ChatGPT and ElevenLabs can make the sound. Ask the user which one should, then pass `maker`.",
+    "NO_MAKER": "Neither ChatGPT nor ElevenLabs is set up to make sounds.",
+    "PRICE_UNCONFIRMED": "ElevenLabs charges more than a few cents for this. Tell the user the price in the message, and pass `price_agreed` once they agree.",
+    "ELEVENLABS_NOT_CONNECTED": "There is no ElevenLabs API key. The user adds one in Settings, AI.",
+    "ELEVENLABS_KEY": "ElevenLabs does not accept the API key. The user has to copy it again or make a new one.",
+    "KEY_NOT_ALLOWED": "The ElevenLabs API key may not do this. The user allows it for the key at ElevenLabs.",
+    "PLAN_NEEDED": "The user's ElevenLabs plan does not include this.",
+    "OUT_OF_CREDITS": "The ElevenLabs account or its key has too few credits left.",
+    "SAME_LANGUAGE": "The video already speaks this language.",
+    "NOTHING_TO_DUB": "No track has speech to dub.",
+    "DUB_FAILED": "ElevenLabs could not dub this recording. The message says why.",
+    "SOUND_SILENT": "The maker sent a file with nothing to hear, which happens now and then. Ask once more.",
     "SOUND_UNAVAILABLE": "The video is private, removed, too large or cannot be played.",
     "SOUND_UNKNOWN": "This id is not from `search_sounds` or `generate_sound`.",
     "SOURCE_FAILED": "The server failed or stopped sending.",

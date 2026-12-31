@@ -54,7 +54,7 @@ pub fn speaks(asset: &Asset) -> bool {
     let path = Path::new(&asset.path);
     let folder = path.parent().and_then(Path::file_name).and_then(|n| n.to_str());
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-    let kept = ["youtube-", "openai-", "openrouter-"].iter().any(|source| name.starts_with(source));
+    let kept = ["youtube-", "openai-", "openrouter-", "elevenlabs-"].iter().any(|source| name.starts_with(source));
     let library = (folder == Some("sounds") && kept) || folder == Some("plugin-files") || added_to_library(name);
     has_audio(asset) && (asset.kind == AssetKind::Video || (asset.credit.is_none() && !library))
 }

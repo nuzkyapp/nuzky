@@ -10,7 +10,9 @@ mod claude_code;
 mod compact;
 pub mod cut_level;
 mod cuts;
+pub mod dub;
 pub mod editors;
+pub mod elevenlabs;
 pub mod enhance;
 mod findings;
 mod fonts;
@@ -378,7 +380,7 @@ fn catalog() -> Result<Vec<Tool>> {
         )?,
         tool::<params::GenerateSound>(
             "generate_sound",
-            "Have ChatGPT make an effect, ambience or instrumental music, never singing, speech or a named artist's style, through the user's Codex. It uses up some of their paid plan, so call it when they ask for a made sound or search_sounds has nothing that fits, once per sound. Nuzky gives Codex only description and seconds. Runs as a job (15 s for an effect, 30 s for a minute of music): the result or the job to wait for with job action wait. Result: sound, whose id goes to add_sound or mix_sound; it stays in the library and needs no credit. Ask the user to listen. SOUND_REFUSED: never ask for it in other words. SOUND_SILENT: ask once more. CODEX_MISSING, CODEX_SIGNED_OUT, SOUND_NOT_OFFERED or USAGE_LIMIT: tell the user and take one from search_sounds.",
+            "Have ChatGPT or ElevenLabs make an effect, ambience or instrumental music, never singing, speech or a named artist's style. ChatGPT works through the user's Codex and uses up some of their paid plan; ElevenLabs charges their account (5 s of an effect about 1 cent, a minute of music about $0.15). Call it when they ask for a made sound or search_sounds has nothing that fits, once per sound. Leave maker out unless the user named one or chose one earlier in this chat: with one set up Nuzky uses it, with both it answers WHICH_MAKER, and you ask them once per chat with suggest_options. PRICE_UNCONFIRMED: ask before a sound over $0.25. Only description and seconds are sent. Runs as a job (15 s for an effect, 30 s for a minute of music): the result or the job to wait for with job action wait. Result: sound, whose id goes to add_sound or mix_sound; it stays in the library and needs no credit. Tell the user who made it and, for ElevenLabs, about what it cost, and ask them to listen. SOUND_REFUSED: never ask for it in other words. SOUND_SILENT: ask once more. NO_MAKER, CODEX_MISSING, CODEX_SIGNED_OUT, SOUND_NOT_OFFERED, USAGE_LIMIT, ELEVENLABS_NOT_CONNECTED, ELEVENLABS_KEY, KEY_NOT_ALLOWED, PLAN_NEEDED or OUT_OF_CREDITS: tell the user and take one from search_sounds.",
         )?,
         tool::<params::AddSound>(
             "add_sound",
@@ -437,9 +439,13 @@ fn catalog() -> Result<Vec<Tool>> {
             "mark_object",
             "Cut an object such as a car, a dog or a product out of a video or image clip, as a job (topic object). Points on it in one frame select it and Nuzky follows it through the clip. First with dry_run: selection_path shows the selection in green. Then with run_id; the result says where to mark it again.",
         )?,
+        tool::<params::DubVideo>(
+            "dub_video",
+            "Dub the open timeline into another language on the user's ElevenLabs account, only when they ask for it. It adds a timeline named after the language: a copy of this one where the dub plays in place of the speech, the music goes on and the captions are the dub's words; this timeline stays as it is and open. The speech, never the picture or the music, goes to ElevenLabs, which charges about $2.20 a minute of video: PRICE_UNCONFIRMED names the price, so tell the user, ask with suggest_options and only then pass price_agreed true. Finish the cut first, as a later cut needs another dub. A job inside run_id that takes minutes; wait with job action wait. Result: timeline_id, name, revision. Dubbing the same speech again picks up the dub that was paid for. ELEVENLABS_NOT_CONNECTED or KEY_NOT_ALLOWED: the user connects ElevenLabs with an API key in Settings, AI, or allows dubbing for it. NOTHING_TO_DUB, SAME_LANGUAGE, INVALID_LANGUAGE, OUT_OF_CREDITS, DUB_FAILED: say so.",
+        )?,
         tool::<params::AddSpeech>(
             "add_speech",
-            "Have a voice on this computer read English or Czech text aloud onto an audio track, only when the user asks for a voice; read the guide's voiceover topic first, which names the voices. LANGUAGE_NOT_SPOKEN: use the voice it names, or tell the user there is none; never respell or translate the text unasked. A job inside run_id; wait with job action wait. New speech needs voice and start_us. With clip_id a clip read aloud before says the new text in its place, and its captions follow. Never transcribe it: its word times are known. Result: clip_id, track_id, asset_id, start_us, end_us, words, captions, talks_over, past_the_picture_us, revision. A missing voice asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without it.",
+            "Have a voice on this computer or of the user's ElevenLabs account read English or Czech text aloud onto an audio track, only when the user asks for a voice; read the guide's voiceover topic first, which names the voices. An ElevenLabs voice gets the text and charges about $0.08 for 1000 characters; PRICE_UNCONFIRMED: ask the user first. LANGUAGE_NOT_SPOKEN: use the voice it names, or tell the user there is none; never respell or translate the text unasked. A job inside run_id; wait with job action wait. New speech needs voice and start_us. With clip_id a clip read aloud before says the new text in its place, and its captions follow. Never transcribe it: its word times are known. Result: clip_id, track_id, asset_id, start_us, end_us, words, captions, talks_over, past_the_picture_us, revision. A missing voice asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without it.",
         )?,
         tool::<params::ListSpeechModels>(
             "list_speech_models",

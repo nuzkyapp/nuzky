@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/preview", "crates/engine", "crates/cli", "src-tauri", "crates/analysis", "crates/session", "crates/mcp", "crates/agent", "crates/vision", "crates/interchange", "crates/chatgpt", "crates/oauth", "crates/account", "crates/mobile", "crates/core", "crates/launcher"]
+members = ["crates/preview", "crates/engine", "crates/cli", "src-tauri", "crates/analysis", "crates/session", "crates/mcp", "crates/agent", "crates/vision", "crates/interchange", "crates/chatgpt", "crates/elevenlabs", "crates/oauth", "crates/account", "crates/mobile", "crates/core", "crates/launcher"]
 
 [workspace.package]
 version = "0.1.23-alpha"
@@ -18,6 +18,7 @@ nuzky-analysis = { path = "crates/analysis" }
 nuzky-vision = { path = "crates/vision" }
 nuzky-interchange = { path = "crates/interchange" }
 nuzky-chatgpt = { path = "crates/chatgpt" }
+nuzky-elevenlabs = { path = "crates/elevenlabs" }
 nuzky-oauth = { path = "crates/oauth" }
 nuzky-account = { path = "crates/account" }
 nuzky-core = { path = "crates/core" }
@@ -44,6 +45,7 @@ nuzky-app = { opt-level = 0 }
 nuzky-chatgpt = { opt-level = 0 }
 nuzky-cli = { opt-level = 0 }
 nuzky-core = { opt-level = 0 }
+nuzky-elevenlabs = { opt-level = 0 }
 nuzky-mcp = { opt-level = 0 }
 nuzky-mobile = { opt-level = 0 }
 nuzky-oauth = { opt-level = 0 }
