@@ -80,11 +80,16 @@ def voices(r):
         ids: [...l.querySelectorAll('[data-pick-voice]')].map((b) => b.dataset.pickVoice)}""", retries=3)
 
 
+def choose_language(r, root, language):
+    r.s.run("""const s = document.querySelector(arguments[0] + ' [data-language]');
+        s.value = [...s.options].find((o) => o.textContent === arguments[1]).value; s.dispatchEvent(new Event('change', {bubbles: true}))""", root, language)
+
+
 def show_voices(r, language):
     if not voices(r):
         click(r, '[data-voices-toggle]')
         wait(lambda: voices(r), 5)
-    r.s.run("[...document.querySelectorAll('#read-aloud-voices [data-seg]')].find((b) => b.dataset.seg === arguments[0]).click()", language)
+    choose_language(r, '#read-aloud-voices', language)
 
 
 def pick(r, language, voice):
@@ -203,6 +208,7 @@ def read_aloud(r):
     shown = wait(lambda: (p := panel(r)) and 'Voice' in p['text'] and p, 10)
     voiceover = lambda: r.s.run('const v = window.__nuzky.voiceover.getState(); return [v.phase, v.mode, v.microphone]')
     r.check('Read aloud keeps the microphone closed', shown and wait(lambda: voiceover() == ['ready', 'read', None], 5), voiceover())
+    show_voices(r, 'English')
     r.check('the voices stand open until one is picked', voices(r) and 'en-heart' in voices(r)['ids'] and panel(r)['add'] == 'true', voices(r))
     r.shot('read-aloud-voices')
     natural_voices(r)

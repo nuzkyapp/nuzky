@@ -1557,7 +1557,7 @@ fn the_tools_every_request_carries_stay_small() {
     for name in ["get_guide", "get_state", "begin_run", "end_run", "get_transcript", "job"] {
         assert!(always.contains(&name), "{name} is not offered from the start: {always:?}");
     }
-    assert!(all <= 153_900, "every tool: {all} characters");
+    assert!(all <= 156_000, "every tool: {all} characters");
     assert!(first <= 36_000, "the tools offered from the start: {first} characters");
     let guide = include_str!("../../../../skills/nuzky-edit/SKILL.md").replace("\r\n", "\n");
     let graphics = include_str!("../../../../skills/nuzky-edit/motion-graphics.md").replace("\r\n", "\n").len();
@@ -2685,6 +2685,9 @@ fn cover_tools_name_missing_models_and_never_download_them() {
     assert!(optional.contains("MODEL_MISSING") && optional.contains("only the user decides"), "{optional}");
     let tone = c.error("add_speech", json!({"run_id":run,"text":"Hello.","clip_id":placed}));
     assert!(tone.contains("NOT_READ_ALOUD"), "{tone}");
+    // Before anything is sent to be dubbed, only the user knows whether their own sound is a song.
+    let unsure = c.error("dub_video", json!({"run_id":run,"language":"en"}));
+    assert!(unsure.contains("SONG_OR_SPEECH") && unsure.contains("tone.wav"), "{unsure}");
     assert_eq!(c.call("get_state", json!({}))["revision"], before);
     assert!(!c.dir.join("data/nuzky/models").exists(), "nothing was downloaded");
     c.finish();

@@ -11,6 +11,7 @@ pub mod broll;
 pub mod cover;
 pub mod crash;
 pub mod diagnostics;
+pub mod dub;
 pub mod export;
 pub mod feedback;
 pub mod jobs;

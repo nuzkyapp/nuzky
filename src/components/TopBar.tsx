@@ -161,7 +161,7 @@ export function JobIndicator() {
         {body}
       </span>
     );
-  if (j.kind === "proxy" || j.kind === "agent" || j.kind === "beats" || j.kind === "zooms" || j.kind === "stabilize" || j.kind === "enhance" || j.kind === "object" || j.kind === "speech" || j.kind === "own-voice")
+  if (j.kind === "proxy" || j.kind === "agent" || j.kind === "beats" || j.kind === "zooms" || j.kind === "stabilize" || j.kind === "enhance" || j.kind === "object" || j.kind === "speech" || j.kind === "dub" || j.kind === "own-voice")
     return (
       <span className="bar flex h-[34px] items-center gap-1.5 rounded-full pl-3 pr-1 text-[12px] font-medium text-fg" role="status" title={narrow ? (j.phase ?? j.label) : undefined}>
         {body}
@@ -179,6 +179,8 @@ export function JobIndicator() {
                   ? "Stop measuring the camera's motion and turn Stabilization off for this video"
                   : j.kind === "own-voice"
                     ? "Stop making your voice. Nothing of the recording is kept."
+                  : j.kind === "dub"
+                    ? "Stop dubbing. Speech that was already sent to ElevenLabs is charged."
                   : j.kind === "speech"
                     ? "Stop reading aloud. Nothing in the video changes."
                     : j.kind === "enhance"

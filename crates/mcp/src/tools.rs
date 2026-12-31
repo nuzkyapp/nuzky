@@ -33,8 +33,8 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use crate::{
-    activity, chapters, compact, cuts, findings, foresight, inputs, media, mix, pacing, params::*, phone, read_aloud,
-    reels, transcript, translate, video_map, vision_models, waveform,
+    activity, chapters, compact, cuts, dub, findings, foresight, inputs, media, mix, pacing, params::*, phone,
+    read_aloud, reels, transcript, translate, video_map, vision_models, waveform,
 };
 
 pub(crate) mod alone;
@@ -833,6 +833,7 @@ impl Backend {
             "enhance_clip" => self.enhance_clip(parse(arguments)?, state),
             "mark_object" => self.mark_object(parse(arguments)?, state),
             "add_speech" => self.add_speech(parse(arguments)?, state),
+            "dub_video" => self.dub_video(parse(arguments)?, state),
             "list_speech_models" => {
                 let a: ListSpeechModels = parse(arguments)?;
                 let mut models = crate::speech_models::list(a.language.as_deref().unwrap_or("auto"))?;
@@ -1484,7 +1485,12 @@ impl Backend {
     }
 
     fn generate_sound(&self, args: GenerateSound, state: &SessionState) -> Result<Value> {
-        let maker = self.phone.as_ref().map_or(Ok(crate::sounds::Maker::ChatGpt), |phone| (phone.sounds)())?;
+        let agreed = args.price_agreed == Some(true);
+        let makers = match &self.phone {
+            Some(phone) => (phone.sounds)()?,
+            None => crate::sounds::makers_here(),
+        };
+        let maker = crate::sounds::maker_for_agent(args.maker, makers, args.kind, args.seconds, agreed)?;
         let job = self.start_job(state, "sound", move |cancel, progress| {
             progress.set("making_sound", None);
             let sound = crate::sounds::make(&args.description, args.kind, args.seconds, &maker, &cancel)?;
@@ -2193,6 +2199,61 @@ impl Backend {
         })
     }
 
+    /// Dubs the open timeline into another language and adds the timeline that plays the dub, as one edit of the run.
+    fn dub_video(&self, args: DubVideo, state: &SessionState) -> Result<Value> {
+        owns_run(state, &args.run_id)?;
+        let request = dub::Request {
+            to: args.language,
+            same_voice: args.same_voice,
+            also: args.also.clone().unwrap_or_default(),
+        };
+        dub::language_name(&request.to)?;
+        let (cache, transcripts) = (self.host.cache_dir.clone(), self.host.transcripts.clone());
+        let media = self.media_project(&state.project);
+        let plan = dub::plan(&media, &transcripts)?;
+        let unknown: Vec<String> = plan.unknown.iter().map(|(id, name)| format!("{name} ({id})")).collect();
+        ensure!(
+            unknown.is_empty() || args.also.is_some(),
+            "SONG_OR_SPEECH: Only the user knows whether these are songs, which stay, or somebody speaking: {}. Call again with also: the ids of those where somebody speaks, or [].",
+            unknown.join(", ")
+        );
+        ensure!(
+            request.also.iter().all(|id| plan.unknown.iter().any(|(file, _)| file == id)),
+            "INVALID_ARGUMENTS: also takes ids of these files: {}",
+            unknown.join(", ")
+        );
+        dub::Speech::of(&media, &transcripts, &request)?;
+        crate::sounds::ask_before(crate::sounds::MakerName::ElevenLabs, plan.price, args.price_agreed == Some(true))?;
+        let host = Arc::downgrade(&self.host);
+        let (project_dir, run_id) = (self.project_dir.clone(), args.run_id);
+        let on = state.project.open_timeline().0.to_owned();
+        self.start_job(state, "dub", move |cancel, progress| {
+            let speech = dub::Speech::of(&media, &transcripts, &request)?;
+            let from = speech.language(&transcripts);
+            let dubbed = dub::make(&speech, from.as_deref(), &request, &cache, &cancel, &mut |part, _| {
+                progress.set("dubbing", (part > 0.0).then_some(part));
+            })?;
+            let host = host.upgrade().context("APP_CLOSED: project is closed")?;
+            let asset = dub::keep(&dubbed, &request, &transcripts)?;
+            let mut name = String::new();
+            let applied = read_aloud::with_newest(&host.session, &on, |state| {
+                let now = with_full_paths(&state.project, &project_dir);
+                let stores = (&transcripts, cache.as_path());
+                let edits;
+                (edits, name) = dub::edits(&speech, (&state.project, &now), &asset, &request, stores, &cancel)?;
+                host.session.apply_edits(&run_id, &new_id(), edits, state.unchanged())
+            })
+            .inspect_err(|_| drop(std::fs::remove_file(&asset.path)))?;
+            let timeline = dub::timeline_called(&host.session.state_on(&on)?.project, &name);
+            let mut done = json!({"timeline_id": timeline, "name": name, "revision": applied.stamp.revision});
+            if request.same_voice && dubbed.replaced {
+                done["voice_replaced"] =
+                    json!("ElevenLabs did not allow a copy of a voice, so another one speaks. Tell the user.");
+            }
+            Ok(done)
+        })
+    }
+
     /// Reads text aloud and puts it on the timeline, or in the place of speech there, as one edit of the run.
     fn add_speech(&self, args: AddSpeech, state: &SessionState) -> Result<Value> {
         owns_run(state, &args.run_id)?;
@@ -2215,6 +2276,7 @@ impl Backend {
         };
         read_aloud::check_text(&args.text, &voice)?;
         read_aloud::require_here(&voice)?;
+        read_aloud::check_price(&args.text, &voice, args.price_agreed == Some(true))?;
         ensure!(
             !voice.is_own() || read_aloud::left(&voice) == 0,
             "VOICE_NOT_DOWNLOADED: {} is the user's own voice and the model it speaks with was removed. Ask them to pick it in Voiceover › Read aloud, which downloads the model again, or use another voice.",

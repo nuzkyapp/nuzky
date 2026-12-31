@@ -6,10 +6,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 
 use nuzky_engine::edit::EditCmd;
+use nuzky_mcp::elevenlabs;
 use nuzky_mcp::read_aloud::{self, Made, Place, Reading};
 use nuzky_session::Stamp;
 use nuzky_vision::models::Model;
-use nuzky_vision::speak::Voice;
+use nuzky_vision::speak::{Engine, Voice};
 use serde::Serialize;
 
 use crate::jobs::{Jobs, Open, Report, check_cancelled, kind};
@@ -25,6 +26,10 @@ const DOWNLOAD: f32 = 0.7;
 pub struct VoiceInfo {
     pub id: String,
     pub name: String,
+    /// The code of the language it speaks, which the id of an ElevenLabs voice ends with.
+    pub language: String,
+    /// Every language it speaks, by code and English name: one but for a voice of ElevenLabs, which is listed once.
+    pub languages: Vec<(String, String)>,
     /// The language and accent as people read them.
     pub speaks: String,
     /// "Woman" or "Man".
@@ -50,6 +55,12 @@ pub struct VoiceInfo {
     pub model: String,
     /// The person made it from a recording of themselves.
     pub own: bool,
+    /// It speaks on the user's ElevenLabs account, which gets the text and charges for it.
+    pub elevenlabs: bool,
+    /// The user cloned or designed it at ElevenLabs.
+    pub mine: bool,
+    /// The code of the language an ElevenLabs voice speaks best, when that is known.
+    pub native: Option<String>,
 }
 
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -68,10 +79,13 @@ impl From<&Voice> for VoiceInfo {
     fn from(voice: &Voice) -> Self {
         let mb = |bytes: u64| bytes.div_ceil(1_000_000) as u32;
         let models: Vec<Model> = read_aloud::files(voice);
+        let name = voice.speaks.split(" (").next().unwrap_or(&voice.speaks);
         Self {
             id: voice.id.to_string(),
             name: voice.name.to_string(),
-            speaks: voice.speaks.into(),
+            language: voice.language.to_string(),
+            languages: vec![(voice.language.to_string(), name.into())],
+            speaks: voice.speaks.to_string(),
             sounds: voice.sounds.into(),
             natural: voice.natural(),
             memory_mb: voice.memory_mb(),
@@ -87,8 +101,14 @@ impl From<&Voice> for VoiceInfo {
             size_mb: mb(models.iter().map(|model| model.size).sum()),
             download_mb: mb(read_aloud::left(voice)),
             started: read_aloud::started(voice),
-            model: models[0].file.into(),
+            model: models.first().map_or(&*voice.id, |model| model.file).into(),
             own: voice.is_own(),
+            elevenlabs: matches!(voice.engine, Engine::ElevenLabs { .. }),
+            mine: matches!(voice.engine, Engine::ElevenLabs { mine: true, .. }),
+            native: match &voice.engine {
+                Engine::ElevenLabs { native, .. } => native.clone(),
+                _ => None,
+            },
         }
     }
 }
@@ -100,7 +120,21 @@ pub fn voices() -> Result<Vec<VoiceInfo>, String> {
         "VOICES_UNAVAILABLE: Text can't be read aloud on this computer, as the part of Nuzky that runs voices did not start. Recording works."
             .to_owned()
     })?;
-    Ok(read_aloud::voices().iter().map(VoiceInfo::from).collect())
+    Ok(listed(&read_aloud::voices()))
+}
+
+fn listed(voices: &[Voice]) -> Vec<VoiceInfo> {
+    let languages = elevenlabs::languages();
+    let info = |voice| {
+        let info = VoiceInfo::from(voice);
+        if info.elevenlabs { VoiceInfo { languages: languages.clone(), ..info } } else { info }
+    };
+    voices.iter().map(info).collect()
+}
+
+/// The voices of the user's ElevenLabs account, which speak without anything on this device.
+pub fn online_voices() -> Vec<VoiceInfo> {
+    listed(&elevenlabs::voices())
 }
 
 /// The id of the job that downloads a voice, also when an agent asked for it, so it never downloads twice.
@@ -146,7 +180,9 @@ pub fn listen(request: &Request, cache: &Path, cancel: &AtomicBool, report: Repo
 fn read(request: &Request, cache: &Path, cancel: &AtomicBool, report: Report) -> anyhow::Result<(Voice, Made)> {
     let voice = read_aloud::voice(&request.voice)?;
     read_aloud::check_text(&request.text, &voice)?;
-    nuzky_vision::runtime::require()?;
+    if !matches!(voice.engine, Engine::ElevenLabs { .. }) {
+        nuzky_vision::runtime::require()?;
+    }
     read_aloud::require_here(&voice)?;
     let downloads = read_aloud::left(&voice) > 0;
     anyhow::ensure!(

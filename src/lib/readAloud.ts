@@ -27,6 +27,8 @@ export const useReadAloud = create<{
   voices: VoiceInfo[] | null;
   /** Why no voice can speak on this computer. */
   unavailable: string | null;
+  /** Why the voices of the ElevenLabs account could not be listed. */
+  onlineFailed: string | null;
   /** The voice picked last, for new speech; empty until one is. */
   voice: string;
   /** Also make captions of the words. */
@@ -44,6 +46,7 @@ export const useReadAloud = create<{
 }>(() => ({
   voices: null,
   unavailable: null,
+  onlineFailed: null,
   voice: localStorage.getItem(VOICE_KEY) ?? "",
   captions: localStorage.getItem(CAPTIONS_KEY) === "true",
   job: null,
@@ -67,6 +70,20 @@ export async function loadVoices() {
   } catch (e) {
     useReadAloud.setState({ unavailable: plainError(errorText(e)) });
   }
+}
+
+let voicesAsked = 0;
+
+/** Lists the voices again with those the user added at ElevenLabs since, once in ten minutes when that works. */
+export async function refreshOnlineVoices(now = false) {
+  if (!now && !useReadAloud.getState().onlineFailed && Date.now() - voicesAsked < 10 * 60_000) return;
+  voicesAsked = Date.now();
+  const onlineFailed = await api.elevenLabsVoices().then(
+    () => null,
+    (e) => errorText(e),
+  );
+  useReadAloud.setState({ onlineFailed });
+  await loadVoices();
 }
 
 /** What a clip says when it was read aloud from text. */

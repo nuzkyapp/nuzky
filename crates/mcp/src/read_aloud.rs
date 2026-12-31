@@ -16,11 +16,12 @@ use nuzky_session::jobs::check_cancel;
 use nuzky_session::transcripts::{Record, Segment, TranscriptStore, VERSION};
 use nuzky_session::{ProjectSession, SessionState};
 use nuzky_vision::models::Model;
-use nuzky_vision::speak::{self, SpokenWord, VOICES, Voice};
+use nuzky_vision::speak::{self, Engine, SpokenWord, VOICES, Voice};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::elevenlabs;
 use crate::model_download::check_room;
 use crate::own_voices;
 use crate::params::Captions;
@@ -40,9 +41,14 @@ pub enum Place {
     Instead(String),
 }
 
-/// Every voice: those the person made of their own, then those that come with Nuzky.
+/// Every voice: those of the person's ElevenLabs account, those they made of their own, then those that come with Nuzky.
 pub fn voices() -> Vec<Voice> {
-    own_voices::all().into_iter().chain(VOICES.iter().cloned()).collect()
+    elevenlabs::voices().into_iter().chain(local_voices()).collect()
+}
+
+/// The voices that speak on this computer.
+fn local_voices() -> impl Iterator<Item = Voice> {
+    own_voices::all().into_iter().chain(VOICES.iter().cloned())
 }
 
 /// The voice `id`, or an error that lists the voices there are. "own" is the voice the person made of their own, whose id
@@ -61,12 +67,13 @@ pub fn voice(id: &str) -> Result<Voice> {
     speak::voice(id)
         .cloned()
         .or_else(|| own_voices::find(id))
+        .or_else(|| elevenlabs::voice(id))
         .with_context(|| format!("UNKNOWN_VOICE: there is no voice {id}. {}", choice()))
 }
 
 /// The voices in words, for an agent to choose from: how each sounds and what it would take.
 pub fn choice() -> String {
-    let voices = voices().into_iter().map(|voice| {
+    let voices = local_voices().map(|voice| {
         let kind = if voice.is_own() {
             "the user's own"
         } else if voice.natural() {
@@ -81,7 +88,7 @@ pub fn choice() -> String {
         };
         format!("{} ({}, {}, {kind}, {here})", voice.id, voice.speaks, voice.sounds.to_lowercase())
     });
-    format!("The voices are {}.", voices.collect::<Vec<_>>().join("; "))
+    format!("The voices are {}.{}", voices.collect::<Vec<_>>().join("; "), elevenlabs::choice().unwrap_or_default())
 }
 
 /// The text `voice` reads: something in its language, and no more than a voiceover script may hold.
@@ -101,6 +108,14 @@ pub fn check_text<'a>(text: &'a str, voice: &Voice) -> Result<&'a str> {
     Ok(text)
 }
 
+/// Before an ElevenLabs voice reads a long text for an agent, the user has to agree to what it costs.
+pub fn check_price(text: &str, voice: &Voice, agreed: bool) -> Result<()> {
+    let thousands = text.trim().chars().count() as f64 / 1000.0;
+    let paid = matches!(voice.engine, Engine::ElevenLabs { .. });
+    let dollars = if paid { thousands * nuzky_elevenlabs::PRICES.speech_thousand_characters } else { 0.0 };
+    crate::sounds::ask_before(crate::sounds::MakerName::ElevenLabs, dollars, agreed)
+}
+
 /// Why a voice may not read a text: it is in another language, and read as if it were its own it would be gibberish.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[derive(Serialize, Clone, Debug)]
@@ -112,13 +127,21 @@ pub struct NoVoice {
 }
 
 pub fn no_voice_for(text: &str, voice: &Voice) -> Option<NoVoice> {
-    let language = speak::unspoken(text, voice.language)?;
-    let instead: Vec<Voice> = voices()
-        .into_iter()
+    let language = speak::unspoken(text, &voice.language)?;
+    let online = elevenlabs::voices_in(language).into_iter();
+    let own = voice.speaks.split(" (").next().unwrap_or(&voice.speaks);
+    if let Engine::ElevenLabs { voice: id, .. } = &voice.engine {
+        let same = |v: &Voice| matches!(&v.engine, Engine::ElevenLabs { voice, .. } if voice == id);
+        let why = match language {
+            "" => format!("This text does not look {own}."),
+            language => format!("This text is in {language}, not {own}."),
+        };
+        return Some(NoVoice { why, instead: online.filter(same).map(|voice| voice.id.into()).collect() });
+    }
+    let local = local_voices()
         .filter(|v| v.language != voice.language && (v.speaks == language || language.is_empty()))
-        .filter(|v| unavailable(v).is_none())
-        .collect();
-    let own = voice.speaks.split(" (").next().unwrap_or(voice.speaks);
+        .filter(|v| unavailable(v).is_none());
+    let instead: Vec<Voice> = online.chain(local).collect();
     let why = match language {
         "" => format!("This text does not look {own}, and {} speaks only {own}.", voice.name),
         language if instead.is_empty() => {
@@ -156,7 +179,7 @@ pub fn agree(voice: &Voice) -> Result<()> {
 pub fn files(voice: &Voice) -> Vec<Model> {
     let mut files = voice.models();
     if voice.apart()
-        && let Some(model) = nuzky_analysis::align_model(voice.language)
+        && let Some(model) = nuzky_analysis::align_model(&voice.language)
     {
         let AlignModel { file, url, size, sha256, .. } = *model;
         files.push(Model { file, label: "word timing model", url, size, sha256 });
@@ -256,6 +279,15 @@ pub fn sample(voice: &Voice, cache: &Path, cancel: &AtomicBool) -> Result<PathBu
     if voice.is_own() {
         return Ok(make(voice.sample_text(), voice, cache, cancel, &mut |_| {})?.path);
     }
+    if let Engine::ElevenLabs { voice: id, .. } = &voice.engine {
+        let path = cache.join("speech").join(format!("sample-{id}.mp3"));
+        if !path.is_file() {
+            let url =
+                elevenlabs::sample(id).context("SOUND_UNAVAILABLE: ElevenLabs has no recording of this voice.")?;
+            write_whole(&path, &elevenlabs::labs().sample(&url, cancel)?)?;
+        }
+        return Ok(path);
+    }
     let path = cache.join("speech").join(format!("sample-{}.ogg", voice.id));
     if std::fs::read(&path).ok().as_deref() != Some(voice.sample) {
         write_whole(&path, voice.sample)?;
@@ -302,7 +334,10 @@ pub fn make(
     {
         return Ok(Made { path, words });
     }
-    let spoken = if voice.apart() {
+    let mut parts = nuzky_elevenlabs::Parts::new(&folder);
+    let spoken = if let Engine::ElevenLabs { voice: id, .. } = &voice.engine {
+        speak_online(text, (id, &voice.language), &mut parts, cancel, progress)
+    } else if voice.apart() {
         speak_naturally(text, voice, &folder, cancel, progress)
     } else {
         speak::speak(text, voice, &nuzky_analysis::models_dir(), &folder, None, cancel, &mut |part| {
@@ -314,11 +349,31 @@ pub fn make(
     sound.extend(spoken.samples.iter().flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes()));
     write_whole(&path, &sound)?;
     write_whole(&times, &serde_json::to_vec(&spoken.words)?)?;
+    parts.clear();
     if voice.is_own() && own_voices::find(&voice.id).is_none() {
         own_voices::remove(&voice.id, cache)?;
         bail!("UNKNOWN_VOICE: {} was deleted meanwhile", voice.name);
     }
     Ok(Made { path, words: spoken.words })
+}
+
+/// Read on the user's ElevenLabs account, which charges for it; kept by the text like every other, so what was listened to
+/// is not paid for again when it is added.
+fn speak_online(
+    text: &str,
+    (voice, language): (&str, &str),
+    parts: &mut nuzky_elevenlabs::Parts,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(Reading),
+) -> Result<speak::Spoken> {
+    let part = &mut |part| progress(Reading::At(part));
+    let said = elevenlabs::labs().speak(voice, text, language, parts, cancel, part)?;
+    let words = said.words.into_iter();
+    Ok(speak::Spoken {
+        samples: said.samples.into_iter().map(|sample| f32::from(sample) / 32768.0).collect(),
+        rate: said.rate,
+        words: words.map(|w| SpokenWord { text: w.text, start_us: w.start_us, end_us: w.end_us }).collect(),
+    })
 }
 
 /// One voice of nuzky-speaker speaks at a time on this computer, in the app, for an agent and on the command line: two would need
@@ -336,7 +391,7 @@ fn speak_naturally(
     let _turn = crate::transcript::recognition_slot(&models.join(NATURAL_TURN), cancel, |waiting| {
         progress(if waiting { Reading::Waiting } else { Reading::At(0.0) });
     })?;
-    let timing = nuzky_analysis::align_model(voice.language).context("No model hears this voice's language")?;
+    let timing = nuzky_analysis::align_model(&voice.language).context("No model hears this voice's language")?;
     let aligner = Aligner::load(&models.join(timing.file))?;
     let listen = |words: &[&str], sound: &[f32]| {
         let stop = || cancel.load(std::sync::atomic::Ordering::Relaxed);
@@ -424,7 +479,7 @@ fn record(made: &Made, asset: &Asset, voice: &Voice, transcripts: &TranscriptSto
         .map(|w| Word { start_us: end(w.start_us), end_us: end(w.end_us), text: w.text.clone(), probability: 1.0 })
         .collect();
     let segments = words
-        .split_inclusive(|word| word.text.ends_with(['.', '!', '?', '…']))
+        .split_inclusive(|word| word.text.ends_with(['.', '!', '?', '…', '。', '！', '？']))
         .filter_map(|said| {
             let text = said.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
             Some(Segment { start_us: said.first()?.start_us, end_us: said.last()?.end_us, text })
@@ -435,7 +490,7 @@ fn record(made: &Made, asset: &Asset, voice: &Voice, transcripts: &TranscriptSto
         fingerprint: transcripts.fingerprint(asset)?,
         duration_us: asset.duration_us,
         model: MADE.into(),
-        language: voice.language.into(),
+        language: voice.language.to_string(),
         words,
         segments,
         alignment: Some(MADE.into()),
@@ -552,7 +607,11 @@ fn free_of_others(project: &Project, span: TimeRange, own: &[(i64, String)]) -> 
 }
 
 /// The words the clip `id` says, muted or not, and how captions show them after what is said before it.
-fn said_by(media: &Project, id: &str, transcripts: &TranscriptStore) -> Result<(Derived, Vec<TimelineWord>)> {
+pub(crate) fn said_by(
+    media: &Project,
+    id: &str,
+    transcripts: &TranscriptStore,
+) -> Result<(Derived, Vec<TimelineWord>)> {
     let mut heard = media.clone();
     for track in &mut heard.tracks {
         let Some(clip) = track.clips.iter_mut().find(|c| c.id == id) else { continue };
@@ -588,9 +647,11 @@ pub fn answer(project: &Project, asset: &Asset, transcripts: &TranscriptStore) -
 /// Every voice, for a list to choose from.
 pub fn list() -> Value {
     let models = nuzky_analysis::models_dir();
+    // The id of such a voice ends with the language it reads in.
+    let online: Value = elevenlabs::languages().into_iter().map(|(code, _)| code).collect();
     let voices = voices().into_iter().map(|voice| {
         let missing = nuzky_vision::models::missing(&files(&voice), &models);
-        json!({
+        let mut listed = json!({
             "id": voice.id, "name": voice.name, "own": voice.is_own(), "language": voice.language, "speaks": voice.speaks,
             "sounds": voice.sounds, "natural": voice.natural(), "memory_mb": voice.memory_mb(),
             "not_here": unavailable(&voice),
@@ -601,7 +662,11 @@ pub fn list() -> Value {
             })),
             "downloaded": missing.is_empty(),
             "download_mb": missing.iter().map(|m| m.size).sum::<u64>().div_ceil(1_000_000),
-        })
+        });
+        if matches!(voice.engine, Engine::ElevenLabs { .. }) {
+            listed["languages"] = online.clone();
+        }
+        listed
     });
     voices.collect()
 }

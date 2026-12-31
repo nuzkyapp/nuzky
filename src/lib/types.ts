@@ -1003,6 +1003,53 @@ export type DeletedCollection = {
  */
 export type Delivery = "reels" | "shorts" | "youtube_1080p" | "youtube_4k" | "instagram_feed" | "square";
 
+/**
+ * What there is to dub on a timeline, shown before anything is sent.
+ */
+export type DubPlan = {
+  /**
+   * The language of the speech, as its transcript has it; None before one is made.
+   */
+  from: string | null,
+  durationUs: number,
+  /**
+   * About what ElevenLabs charges for one language, in US dollars.
+   */
+  price: number,
+  /**
+   * The languages to choose from, by code and name.
+   */
+  languages: Array<[string, string]>,
+  /**
+   * The music that stays as it is and is not sent.
+   */
+  musicStays: boolean,
+  /**
+   * Whether somebody speaks for certain, besides in the files of `unknown`.
+   */
+  speaks: boolean,
+  /**
+   * The user's own sound files that may be a song or a voice, by id and name. They stay as they are unless the request
+   * names them.
+   */
+  unknown: Array<[string, string]>,
+};
+
+export type DubRequest = {
+  /**
+   * One of `LANGUAGES`.
+   */
+  to: string,
+  /**
+   * Whether every speaker keeps their own voice, rather than getting one of ElevenLabs'.
+   */
+  sameVoice: boolean,
+  /**
+   * The files of `DubPlan::unknown` in which somebody speaks, by id.
+   */
+  also: Array<string>,
+};
+
 export type Ease = "linear" | "smooth" | "easeIn" | "easeOut" | {
   "curve": [number, number, number, number]
 };
@@ -1497,6 +1544,41 @@ export type Effect = {
 export type EffectValue = boolean | number | string;
 
 /**
+ * What the app shows of the account behind the key. It never carries the key.
+ */
+export type ElevenLabsAccount = {
+  /**
+   * The key's last characters, so the user can tell which one it is.
+   */
+  hint: string,
+  /**
+   * None when the key may not read it, or ElevenLabs could not be reached.
+   */
+  credits: ElevenLabsCredits | null,
+  prices: ElevenLabsPrices,
+};
+
+export type ElevenLabsCredits = {
+  /**
+   * The plan's name, such as "creator".
+   */
+  plan: string,
+  used: number,
+  limit: number,
+};
+
+/**
+ * What ElevenLabs charges in US dollars on every plan (https://elevenlabs.io/pricing/api, 31 Dec 2026), to say about how
+ * much something costs before it is made.
+ */
+export type ElevenLabsPrices = {
+  effectMinute: number,
+  musicMinute: number,
+  speechThousandCharacters: number,
+  dubMinute: number,
+};
+
+/**
  * A clip that becomes an empty shot.
  */
 export type EmptyClip = {
@@ -1806,7 +1888,7 @@ export type ImportedKeys = {
 
 export type JobEvent = {
   id: string,
-  kind: "audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "object" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model" | "own-voice" | "split-sound" | "speech" | "cover" | "reframe" | "follow" | "faces" | "reels" | "reels-find" | "speech-model" | "agent" | "beats" | "zooms" | "pauses",
+  kind: "audio" | "proxy" | "matte" | "eyes" | "stabilize" | "enhance" | "object" | "export" | "captions" | "transcript" | "style" | "vision-models" | "scene-model" | "separation-model" | "enhance-model" | "object-model" | "voice-model" | "own-voice" | "split-sound" | "speech" | "dub" | "cover" | "reframe" | "follow" | "faces" | "reels" | "reels-find" | "speech-model" | "agent" | "beats" | "zooms" | "pauses",
   label: string,
   status: "running" | "done" | "failed" | "cancelled",
   progress: number,
@@ -2961,8 +3043,8 @@ export type SongDrop = {
 export type Sound = {
   /**
    * `nuzky:whoosh` for a built-in sound, `openverse:<uuid>`, `freesound:<number>`, `youtube:<video id>`,
-   * `openai:<id>` for one made by ChatGPT, `openrouter:<id>` for one made by a model of OpenRouter or
-   * `own:<id>` for a file the user added.
+   * `openai:<id>`, `openrouter:<id>` or `elevenlabs:<id>` for one made by ChatGPT, a model of OpenRouter or
+   * ElevenLabs, or `own:<id>` for a file the user added.
    */
   id: string,
   kind: SoundKind,
@@ -3012,6 +3094,11 @@ export type SoundImport = {
 };
 
 export type SoundKind = "music" | "effect";
+
+/**
+ * Who makes a sound from words.
+ */
+export type SoundMaker = "chatgpt" | "openrouter" | "elevenlabs";
 
 /**
  * One page of online results.
@@ -4516,6 +4603,14 @@ export type VoiceInfo = {
   id: string,
   name: string,
   /**
+   * The code of the language it speaks, which the id of an ElevenLabs voice ends with.
+   */
+  language: string,
+  /**
+   * Every language it speaks, by code and English name: one but for a voice of ElevenLabs, which is listed once.
+   */
+  languages: Array<[string, string]>,
+  /**
    * The language and accent as people read them.
    */
   speaks: string,
@@ -4564,6 +4659,18 @@ export type VoiceInfo = {
    * The person made it from a recording of themselves.
    */
   own: boolean,
+  /**
+   * It speaks on the user's ElevenLabs account, which gets the text and charges for it.
+   */
+  elevenlabs: boolean,
+  /**
+   * The user cloned or designed it at ElevenLabs.
+   */
+  mine: boolean,
+  /**
+   * The code of the language an ElevenLabs voice speaks best, when that is known.
+   */
+  native: string | null,
 };
 
 export type VoiceTerms = {

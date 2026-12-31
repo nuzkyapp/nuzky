@@ -3,7 +3,7 @@
 
 # MCP tools
 
-Every tool of Nuzky's MCP server, `nuzky mcp` or `nuzky-app mcp`: 72 tools.
+Every tool of Nuzky's MCP server, `nuzky mcp` or `nuzky-app mcp`: 73 tools.
 New to this? Start with [Automate Nuzky](AUTOMATION.md), which connects an agent and goes through three whole edits.
 
 The inputs, the access and the full descriptions come from the running program, so they are what an agent gets. Every example was run against the real server. Ids and keys in them are replaced by names in capitals such as `CLIP_ID`, long numbers are rounded and `"…"` stands for what was left out. A tool that starts a job answers with its `job_id` at once; its example shows the job once [`job`](#job) says it is done. `timeline`, the id and name of the timeline an answer is about, which every answer has in a project with several, is not shown.
@@ -14,9 +14,9 @@ The inputs, the access and the full descriptions come from the running program, 
 | --- | --- |
 | Only reads | [`get_guide`](#get_guide), [`get_state`](#get_state), [`clip_metadata`](#clip_metadata), [`frame_sheet`](#frame_sheet), [`inspect_image`](#inspect_image), [`describe_clip`](#describe_clip), [`track_object`](#track_object), [`list_history`](#list_history), [`find_broll`](#find_broll), [`list_speech_models`](#list_speech_models), [`get_transcript`](#get_transcript), [`text_styles`](#text_styles), [`get_waveform`](#get_waveform), [`quiet_point`](#quiet_point), [`search_sounds`](#search_sounds), [`inspect_frames`](#inspect_frames), [`activity`](#activity), [`segment_subject`](#segment_subject), [`inspect_thumbnail`](#inspect_thumbnail), [`get_chapters`](#get_chapters), [`get_style`](#get_style), [`list_templates`](#list_templates), [`list_plugins`](#list_plugins), [`suggest_options`](#suggest_options) |
 | Only reads with some arguments, named at the tool | [`job`](#job), [`analyze`](#analyze), [`edit_transcript`](#edit_transcript), [`get_cuts`](#get_cuts), [`translate_captions`](#translate_captions), [`zoom_on_clicks`](#zoom_on_clicks), [`mark_object`](#mark_object), [`enhance_clip`](#enhance_clip), [`mix_sound`](#mix_sound), [`cut_to_beats`](#cut_to_beats), [`measure_template`](#measure_template), [`plugin_gallery`](#plugin_gallery), [`run_plugin`](#run_plugin) |
-| Changes the project | [`begin_run`](#begin_run), [`apply_edits`](#apply_edits), [`end_run`](#end_run), [`undo_run`](#undo_run), [`undo_to`](#undo_to), [`resolve_recovery`](#resolve_recovery), [`import_media`](#import_media), [`relink_media`](#relink_media), [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`add_sticker`](#add_sticker), [`edit_transcript`](#edit_transcript), [`choose_take`](#choose_take), [`correct_words`](#correct_words), [`rough_cut`](#rough_cut), [`build_captions`](#build_captions), [`translate_captions`](#translate_captions), [`reframe`](#reframe), [`follow_object`](#follow_object), [`apply_zooms`](#apply_zooms), [`apply_motion`](#apply_motion), [`zoom_on_clicks`](#zoom_on_clicks), [`mark_object`](#mark_object), [`enhance_clip`](#enhance_clip), [`mix_sound`](#mix_sound), [`add_sound`](#add_sound), [`cut_to_beats`](#cut_to_beats), [`split_voice`](#split_voice), [`add_speech`](#add_speech), [`propose_chapters`](#propose_chapters), [`propose_reels`](#propose_reels), [`make_reels`](#make_reels), [`use_template`](#use_template), [`run_plugin`](#run_plugin) |
+| Changes the project | [`begin_run`](#begin_run), [`apply_edits`](#apply_edits), [`end_run`](#end_run), [`undo_run`](#undo_run), [`undo_to`](#undo_to), [`resolve_recovery`](#resolve_recovery), [`import_media`](#import_media), [`relink_media`](#relink_media), [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`add_sticker`](#add_sticker), [`edit_transcript`](#edit_transcript), [`choose_take`](#choose_take), [`correct_words`](#correct_words), [`rough_cut`](#rough_cut), [`build_captions`](#build_captions), [`translate_captions`](#translate_captions), [`reframe`](#reframe), [`follow_object`](#follow_object), [`apply_zooms`](#apply_zooms), [`apply_motion`](#apply_motion), [`zoom_on_clicks`](#zoom_on_clicks), [`mark_object`](#mark_object), [`enhance_clip`](#enhance_clip), [`mix_sound`](#mix_sound), [`add_sound`](#add_sound), [`cut_to_beats`](#cut_to_beats), [`split_voice`](#split_voice), [`dub_video`](#dub_video), [`add_speech`](#add_speech), [`propose_chapters`](#propose_chapters), [`propose_reels`](#propose_reels), [`make_reels`](#make_reels), [`use_template`](#use_template), [`run_plugin`](#run_plugin) |
 | Writes new files | [`get_cuts`](#get_cuts), [`rough_cut`](#rough_cut), [`export_thumbnail`](#export_thumbnail), [`make_reels`](#make_reels), [`export_video`](#export_video), [`export_timeline`](#export_timeline) |
-| Changes Nuzky's own data on this computer | [`import_media`](#import_media), [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`add_sticker`](#add_sticker), [`transcribe`](#transcribe), [`analyze`](#analyze), [`set_cut_level`](#set_cut_level), [`rough_cut`](#rough_cut), [`mix_sound`](#mix_sound), [`generate_sound`](#generate_sound), [`add_sound`](#add_sound), [`add_speech`](#add_speech), [`export_video`](#export_video), [`change_style`](#change_style), [`measure_template`](#measure_template), [`save_template`](#save_template), [`use_template`](#use_template), [`plugin_gallery`](#plugin_gallery), [`save_plugin`](#save_plugin), [`run_plugin`](#run_plugin) |
+| Changes Nuzky's own data on this computer | [`import_media`](#import_media), [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`add_sticker`](#add_sticker), [`transcribe`](#transcribe), [`analyze`](#analyze), [`set_cut_level`](#set_cut_level), [`rough_cut`](#rough_cut), [`mix_sound`](#mix_sound), [`generate_sound`](#generate_sound), [`add_sound`](#add_sound), [`dub_video`](#dub_video), [`add_speech`](#add_speech), [`export_video`](#export_video), [`change_style`](#change_style), [`measure_template`](#measure_template), [`save_template`](#save_template), [`use_template`](#use_template), [`plugin_gallery`](#plugin_gallery), [`save_plugin`](#save_plugin), [`run_plugin`](#run_plugin) |
 | Uses the internet | [`import_web_image`](#import_web_image), [`add_youtube_video`](#add_youtube_video), [`mix_sound`](#mix_sound), [`search_sounds`](#search_sounds), [`generate_sound`](#generate_sound), [`add_sound`](#add_sound), [`measure_template`](#measure_template), [`plugin_gallery`](#plugin_gallery) |
 
 Everything but reading needs a server started with `--allow-write`; without it those calls fail with `READ_ONLY`. A model a tool lacks is downloaded only after the person agreed in the open app; without the app the tool answers `MODEL_MISSING`. The tools that recognise speech, [`transcribe`](#transcribe) and [`measure_template`](#measure_template), download the model that times words without asking. Tools that only read may still keep what they prepared, such as sound or outlines of people, in Nuzky's own folders.
@@ -29,7 +29,7 @@ Everything but reading needs a server started with `--allow-write`; without it t
 - **Speech and cuts:** [`list_speech_models`](#list_speech_models), [`transcribe`](#transcribe), [`get_transcript`](#get_transcript), [`analyze`](#analyze), [`edit_transcript`](#edit_transcript), [`choose_take`](#choose_take), [`correct_words`](#correct_words), [`get_cuts`](#get_cuts), [`set_cut_level`](#set_cut_level), [`rough_cut`](#rough_cut)
 - **Captions and titles:** [`build_captions`](#build_captions), [`translate_captions`](#translate_captions), [`text_styles`](#text_styles)
 - **Picture and camera:** [`reframe`](#reframe), [`follow_object`](#follow_object), [`apply_zooms`](#apply_zooms), [`apply_motion`](#apply_motion), [`zoom_on_clicks`](#zoom_on_clicks), [`mark_object`](#mark_object), [`enhance_clip`](#enhance_clip)
-- **Sound:** [`get_waveform`](#get_waveform), [`quiet_point`](#quiet_point), [`mix_sound`](#mix_sound), [`search_sounds`](#search_sounds), [`generate_sound`](#generate_sound), [`add_sound`](#add_sound), [`cut_to_beats`](#cut_to_beats), [`split_voice`](#split_voice), [`add_speech`](#add_speech)
+- **Sound:** [`get_waveform`](#get_waveform), [`quiet_point`](#quiet_point), [`mix_sound`](#mix_sound), [`search_sounds`](#search_sounds), [`generate_sound`](#generate_sound), [`add_sound`](#add_sound), [`cut_to_beats`](#cut_to_beats), [`split_voice`](#split_voice), [`dub_video`](#dub_video), [`add_speech`](#add_speech)
 - **Check your work:** [`inspect_frames`](#inspect_frames), [`activity`](#activity)
 - **Covers:** [`segment_subject`](#segment_subject), [`inspect_thumbnail`](#inspect_thumbnail), [`export_thumbnail`](#export_thumbnail)
 - **Chapters and reels:** [`get_chapters`](#get_chapters), [`propose_chapters`](#propose_chapters), [`propose_reels`](#propose_reels), [`make_reels`](#make_reels)
@@ -2449,7 +2449,7 @@ Find music (kind music) or sound effects (kind effect) that a monetized video ma
 
 ### generate_sound
 
-Have ChatGPT make a sound effect, ambience or instrumental music, through the Codex on this computer.
+Have ChatGPT or ElevenLabs make a sound effect, ambience or instrumental music.
 
 **Access:** Changes Nuzky's own data on this computer. Uses the internet.
 
@@ -2459,11 +2459,13 @@ Have ChatGPT make a sound effect, ambience or instrumental music, through the Co
 
 - `description` (string; required): What to hear, best in English: for an effect the source, how it moves and how near it is; for music the tempo, mood, instruments and how it goes on. At most 1000 characters.
 - `kind` (one of `"music"`, `"effect"`; required)
-- `seconds` (number; required): 0.5 to 180.
+- `seconds` (number; required): 0.5 to 180; ElevenLabs 0.5 to 30 for an effect, 3 to 600 for music.
+- `maker` (one of `"chatgpt"`, `"openrouter"`, `"elevenlabs"`; optional): Only once the user named or chose one.
+- `price_agreed` (boolean; optional): true once the user agreed to the price in PRICE_UNCONFIRMED.
 
 **Output:** The `sound`, whose `id` works in `add_sound` and `mix_sound`. It usually answers with a job first; wait for it with `job`.
 
-**Errors:** `CANCELLED`, `CODEX_MISSING`, `CODEX_SIGNED_OUT`, `SOUND_FAILED`, `SOUND_NOT_OFFERED`, `SOUND_REFUSED`, `SOUND_SILENT`, `USAGE_LIMIT`
+**Errors:** `CANCELLED`, `CODEX_MISSING`, `CODEX_SIGNED_OUT`, `ELEVENLABS_KEY`, `ELEVENLABS_NOT_CONNECTED`, `KEY_NOT_ALLOWED`, `NO_MAKER`, `OUT_OF_CREDITS`, `PLAN_NEEDED`, `PRICE_UNCONFIRMED`, `SOUND_FAILED`, `SOUND_NOT_OFFERED`, `SOUND_REFUSED`, `SOUND_SILENT`, `USAGE_LIMIT`, `WHICH_MAKER`
 
 **Example**
 
@@ -2493,7 +2495,7 @@ Have ChatGPT make a sound effect, ambience or instrumental music, through the Co
 <details>
 <summary>Full description, as agents read it</summary>
 
-Have ChatGPT make an effect, ambience or instrumental music, never singing, speech or a named artist's style, through the user's Codex. It uses up some of their paid plan, so call it when they ask for a made sound or search_sounds has nothing that fits, once per sound. Nuzky gives Codex only description and seconds. Runs as a job (15 s for an effect, 30 s for a minute of music): the result or the job to wait for with job action wait. Result: sound, whose id goes to add_sound or mix_sound; it stays in the library and needs no credit. Ask the user to listen. SOUND_REFUSED: never ask for it in other words. SOUND_SILENT: ask once more. CODEX_MISSING, CODEX_SIGNED_OUT, SOUND_NOT_OFFERED or USAGE_LIMIT: tell the user and take one from search_sounds.
+Have ChatGPT or ElevenLabs make an effect, ambience or instrumental music, never singing, speech or a named artist's style. ChatGPT uses up some of the user's paid plan; ElevenLabs charges their account, about 1 cent for a 5 s effect and $0.15 for a minute of music. Call it when they ask for a made sound or search_sounds has nothing that fits, once per sound. WHICH_MAKER: both are set up, so ask once per chat who makes them. PRICE_UNCONFIRMED: ask before one over $0.25. Only description and seconds are sent. Runs as a job (15 s for an effect, 30 s for a minute of music): the result or the job to wait for with job action wait. Result: sound, whose id goes to add_sound or mix_sound; it stays in the library and needs no credit. Say who made it and ask the user to listen. SOUND_REFUSED: never ask for it in other words. SOUND_SILENT: ask once more. Another error: tell the user and take one from search_sounds.
 
 </details>
 
@@ -2665,6 +2667,48 @@ Split the sound of clips into the voice and the background (music, the street, t
 
 </details>
 
+### dub_video
+
+Dub the video into another language on the user's ElevenLabs account, as a timeline of its own.
+
+**Access:** Changes the project and changes Nuzky's own data on this computer.
+
+**Not settled yet:** Added after Nuzky 0.1.21. The languages and the price can change.
+
+**Input**
+
+- `language` (string; required): An ISO 639-1 code such as en or de; an unknown one answers with the list.
+- `run_id` (string; required)
+- `also` (array of strings; optional): The ids SONG_OR_SPEECH named in which somebody speaks.
+- `price_agreed` (boolean; optional): true once the user agreed to the price in PRICE_UNCONFIRMED.
+- `same_voice` (boolean; optional): false has voices of ElevenLabs speak instead of copies of the speakers' own.
+
+**Output:** A job. Its result names the timeline that plays the dub, and `voice_replaced` says when ElevenLabs did not copy a voice.
+
+**Errors:** `DUB_FAILED`, `DUB_OUTDATED`, `ELEVENLABS_KEY`, `ELEVENLABS_NOT_CONNECTED`, `INVALID_LANGUAGE`, `KEY_NOT_ALLOWED`, `NOTHING_TO_DUB`, `OUT_OF_CREDITS`, `PLAN_NEEDED`, `PRICE_UNCONFIRMED`, `SAME_LANGUAGE`, `SONG_OR_SPEECH`
+
+**Example**
+
+```json
+{"name": "dub_video", "arguments": {"language": "en", "price_agreed": true, "run_id": "RUN_ID"}}
+```
+
+```json
+{
+  "job_id": "JOB_ID",
+  "kind": "dub",
+  "result": {"name": "English", "revision": 4, "timeline_id": "TIMELINE_ID"},
+  "status": "done"
+}
+```
+
+<details>
+<summary>Full description, as agents read it</summary>
+
+Dub the open timeline into another language on the user's ElevenLabs account, only when they ask. It adds a copy of the timeline with the dub in place of the speech and captions of its words; this one stays as it is. The speech goes to ElevenLabs, which charges about $2.20 a minute: PRICE_UNCONFIRMED names the price, so ask with suggest_options and only then pass price_agreed. Finish the cut first; cut nothing meanwhile. A job inside run_id that takes minutes; wait with job action wait. Result: timeline_id, name, revision. The same speech again picks up the dub that was paid for. ELEVENLABS_NOT_CONNECTED, KEY_NOT_ALLOWED: the user connects ElevenLabs in Settings, AI, or allows dubbing for the key.
+
+</details>
+
 ### add_speech
 
 Have a voice on this computer read a text aloud, with captions if you want them.
@@ -2679,12 +2723,13 @@ Have a voice on this computer read a text aloud, with captions if you want them.
 - `text` (string; required): In English or Czech, at most 60000 characters.
 - `captions` (boolean; optional): Also make captions of its words.
 - `clip_id` (string; optional)
+- `price_agreed` (boolean; optional): true once the user agreed to the price in PRICE_UNCONFIRMED.
 - `start_us` (integer; optional)
 - `voice` (string; optional): "en-heart", or "own", the user's; left out, the clip's, else the answer lists them.
 
 **Output:** A job. Its result says when the speech ends and what it talks over.
 
-**Errors:** `LANGUAGE_NOT_SPOKEN`, `MODEL_DECLINED`, `MODEL_MISSING`, `NOTHING_TO_SAY`, `NO_OWN_VOICE`, `TEXT_TOO_LONG`, `UNKNOWN_VOICE`, `VOICE_LOST`, `VOICE_NOT_DOWNLOADED`, `VOICE_NOT_HERE`, `VOICE_STOPPED`, `WHICH_OWN_VOICE`
+**Errors:** `LANGUAGE_NOT_SPOKEN`, `MODEL_DECLINED`, `MODEL_MISSING`, `NOTHING_TO_SAY`, `NO_OWN_VOICE`, `PRICE_UNCONFIRMED`, `TEXT_TOO_LONG`, `UNKNOWN_VOICE`, `VOICE_LOST`, `VOICE_NOT_DOWNLOADED`, `VOICE_NOT_HERE`, `VOICE_STOPPED`, `WHICH_OWN_VOICE`
 
 **Example**
 
@@ -2721,7 +2766,7 @@ Have a voice on this computer read a text aloud, with captions if you want them.
 <details>
 <summary>Full description, as agents read it</summary>
 
-Have a voice on this computer read English or Czech text aloud onto an audio track, only when the user asks for a voice; read the guide's voiceover topic first, which names the voices. LANGUAGE_NOT_SPOKEN: use the voice it names, or tell the user there is none; never respell or translate the text unasked. A job inside run_id; wait with job action wait. New speech needs voice and start_us. With clip_id a clip read aloud before says the new text in its place, and its captions follow. Never transcribe it: its word times are known. Result: clip_id, track_id, asset_id, start_us, end_us, words, captions, talks_over, past_the_picture_us, revision. A missing voice asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without it.
+Have a voice on this computer or of the user's ElevenLabs account read text aloud onto an audio track, only when the user asks for a voice; read the guide's voiceover topic first, which names the voices. An ElevenLabs voice costs about $0.08 for 1000 characters; PRICE_UNCONFIRMED: ask first. LANGUAGE_NOT_SPOKEN: use the voice it names, or tell the user there is none; never respell or translate the text unasked. A job inside run_id; wait with job action wait. New speech needs voice and start_us. With clip_id a clip read aloud before says the new text in its place, and its captions follow. Never transcribe it: its word times are known. Result: clip_id, track_id, asset_id, start_us, end_us, words, captions, talks_over, past_the_picture_us, revision. A missing voice asks the user (phase waiting_for_user); after MODEL_DECLINED carry on without it.
 
 </details>
 
@@ -4002,7 +4047,11 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `CODEX_SIGNED_OUT` | Codex is not signed in to ChatGPT. |
 | `CUTS_CHANGED` | The timeline changed between two pages. Start again without `cursor`. |
 | `CUT_LEVEL_UNWRITABLE` | The setting could not be saved. |
+| `DUB_FAILED` | ElevenLabs could not dub this recording. The message says why. |
+| `DUB_OUTDATED` | The speech changed while it was being dubbed, so the dub does not fit it. Undo that and dub again to get it without paying twice. |
 | `EDIT_REJECTED` | An edit does not fit the project, such as one of an unknown clip. Nothing of the batch was applied. |
+| `ELEVENLABS_KEY` | ElevenLabs does not accept the API key. The user has to copy it again or make a new one. |
+| `ELEVENLABS_NOT_CONNECTED` | There is no ElevenLabs API key. The user adds one in Settings, AI. |
 | `EMPTY_SHOTS` | The video has template shots without footage, so it does not export. |
 | `EXPORT_NOT_DONE` | The export still runs or failed. Wait for its job. |
 | `FOOTAGE_FRAMED` | Footage was cropped or stacked to fill the canvas it has, so a wide one would not show it whole. The message says how to undo that. |
@@ -4028,6 +4077,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `INVALID_URL` | Give a whole https address. |
 | `INVALID_WORD_INDEX` | There is no word with this number. |
 | `INVALID_WORD_RANGE` | A range of words is outside the transcript. |
+| `KEY_NOT_ALLOWED` | The ElevenLabs API key may not do this. The user allows it for the key at ElevenLabs. |
 | `LANGUAGE_NOT_SPOKEN` | The voice does not speak the language of the text. The message names one that does. |
 | `MASK_NOT_READY` | The outline of the person is being made. The message names a job; wait for it, then call again. |
 | `MATTE_NOT_READY` | The person, object or eyes in the clips are being found. The message names a job; wait for it, then call again. |
@@ -4040,6 +4090,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `MUSIC_MISSING` | There is no song on the timeline. |
 | `MUSIC_UNKNOWN` | This is neither a mood, a sound from `search_sounds` nor a file of the project. |
 | `NOTHING_TO_CUT` | There is nothing to delete and no pause to shorten. |
+| `NOTHING_TO_DUB` | No track has speech to dub. |
 | `NOTHING_TO_EXPORT` | The timeline has nothing the other editor could get. |
 | `NOTHING_TO_SAY` | The text is empty. |
 | `NOT_A_PICTURE` | Nuzky cannot read the file as a picture. Find a PNG. |
@@ -4050,6 +4101,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `NO_CAPTIONS` | The chosen clips have no speech. |
 | `NO_DROP` | The song has no drop. Start the change at a beat. |
 | `NO_FOOTAGE` | The main track is empty. Name `shots`. |
+| `NO_MAKER` | Neither ChatGPT nor ElevenLabs is set up to make sounds. |
 | `NO_OBJECT` | Mark the object in one frame first. |
 | `NO_OWN_VOICE` | The person has made no voice of their own. Only they can, at the microphone in Nuzky: Voiceover, Read aloud. |
 | `NO_PICTURE` | The file has no picture, or the web page has none. |
@@ -4061,6 +4113,8 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `NO_STEADY_BEAT` | The song has no steady beat. Choose another. |
 | `OFFLINE` | The service cannot be reached. |
 | `OUTPUT_EXISTS` | The file is already there. Nuzky replaces no file for an agent; choose another name. |
+| `OUT_OF_CREDITS` | The ElevenLabs account or its key has too few credits left. |
+| `PLAN_NEEDED` | The user's ElevenLabs plan does not include this. |
 | `PLAYLIST` | The link is a playlist. Give the link of one video. |
 | `PLUGIN_API_NEWER` | The plugin needs a newer Nuzky. |
 | `PLUGIN_API_OLD` | The plugin was made for an older Nuzky. |
@@ -4078,6 +4132,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `PLUGIN_TIMEOUT` | The plugin ran longer than 60 seconds and was stopped. |
 | `PLUGIN_TOO_MANY_EDITS` | The plugin returned more than 5000 edits. |
 | `PLUGIN_TOO_MANY_TOOLS` | The plugin called more than 20 tools. |
+| `PRICE_UNCONFIRMED` | ElevenLabs charges more than a few cents for this. Tell the user the price in the message, and pass `price_agreed` once they agree. |
 | `PROJECT_BUSY` | Another program has the project open for writing. |
 | `RATE_LIMITED` | The service refuses more requests for now. Try again in a minute. |
 | `READ_ONLY` | The server was started without `--allow-write`. |
@@ -4092,13 +4147,15 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `RUN_ACTIVE` | A run is open. End it first. |
 | `RUN_BUSY` | A run is already open, yours or another client's. |
 | `RUN_STOPPED` | The person stopped the run. Do not go on by yourself. |
+| `SAME_LANGUAGE` | The video already speaks this language. |
 | `SCREEN_NOT_FOUND` | No green or blue screen fills enough of the clip. Give its colour. |
 | `SHOT_TOO_SHORT` | No shot is long enough for a piece between two beats. |
 | `SIMILAR_RULE` | The style has a rule about the same thing. The message names it; change that one. |
+| `SONG_OR_SPEECH` | A sound file of the user's own may be a song or somebody speaking. Ask them, then call again with `also`. |
 | `SOUND_FAILED` | ChatGPT did not make the sound, or its file did not arrive. The message says why. |
 | `SOUND_NOT_OFFERED` | The Codex or the ChatGPT account has no sound generation. It needs the newest Codex and a paid plan. |
 | `SOUND_REFUSED` | OpenAI refused the description, such as one that asks for singing or a named artist's style. |
-| `SOUND_SILENT` | ChatGPT sent a file with nothing to hear, which happens now and then. Ask once more. |
+| `SOUND_SILENT` | The maker sent a file with nothing to hear, which happens now and then. Ask once more. |
 | `SOUND_UNAVAILABLE` | The video is private, removed, too large or cannot be played. |
 | `SOUND_UNKNOWN` | This id is not from `search_sounds` or `generate_sound`. |
 | `SOURCE_FAILED` | The server failed or stopped sending. |
@@ -4138,6 +4195,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `VOICE_NOT_DOWNLOADED` | The model that the person's own voice speaks with was removed. They download it again in Voiceover, Read aloud. |
 | `VOICE_NOT_HERE` | The voice does not run on this computer. The message says why; use another one. |
 | `VOICE_STOPPED` | The voice ended before it was done, mostly for want of memory. |
+| `WHICH_MAKER` | Both ChatGPT and ElevenLabs can make the sound. Ask the user which one should, then pass `maker`. |
 | `WHICH_OWN_VOICE` | The person made several voices of their own. The message lists them; ask which one. |
 | `WORD_MISMATCH` | A word reads otherwise than you expected, so nothing was corrected. Read the transcript again. |
 | `YTDLP_FAILED` | yt-dlp, which downloads from YouTube, failed. The message says why. |

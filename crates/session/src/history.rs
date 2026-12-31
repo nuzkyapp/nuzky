@@ -295,6 +295,10 @@ pub(crate) fn label(cmds: &[EditCmd]) -> &'static str {
     if cmds.iter().any(|c| matches!(c, EditCmd::AddAssets { assets } if assets.iter().any(|a| a.speech.is_some()))) {
         return "Read aloud";
     }
+    // A dub plays on a copy of the timeline.
+    if matches!(cmd, EditCmd::DuplicateTimeline { .. }) && cmds.iter().any(|c| matches!(c, EditCmd::AddAssets { .. })) {
+        return "Dub";
+    }
     // A recorded take goes on the timeline together with its file.
     if let [EditCmd::AddAssets { assets }, EditCmd::AddClip { .. }] = cmds
         && let [asset] = &assets[..]

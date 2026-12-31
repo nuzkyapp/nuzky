@@ -28,6 +28,7 @@ const ENTRIES: { label: string; pane: Pane; target: string; words?: string }[] =
   { label: "Keys from another editor", pane: "general", target: "keys-question", words: "ask again capcut premiere final cut davinci resolve shortcuts" },
   { label: "Terminal command", pane: "general", target: "terminal", words: "cli command line shell script nuzky path" },
   { label: "ChatGPT account", pane: "ai", target: "chatgpt", words: "openai sign in out plan usage" },
+  { label: "ElevenLabs account", pane: "ai", target: "elevenlabs", words: "api key sounds music voices credits connect disconnect" },
   { label: "Agent access", pane: "ai", target: "agent-access", words: "mcp agents outside edit" },
   { label: "Connect Claude Code, Codex or Gemini", pane: "ai", target: "agents", words: "agent cursor opencode claude desktop mcp setup copy" },
   { label: "Learn from my edits", pane: "ai", target: "learn", words: "your style export" },

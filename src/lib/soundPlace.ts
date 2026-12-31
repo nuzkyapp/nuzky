@@ -28,8 +28,8 @@ export function videoEndReason(project: Project | undefined, timeUs: number) {
   return project && atPictureEnd(project, timeUs) ? "The video ends here. Move the playhead to where the voiceover starts." : null;
 }
 
-/** A take Nuzky recorded, which is a voice, never a song to cut to. */
-export const isRecordedVoiceover = (asset: Asset | undefined) => !!asset && /[\\/]recordings[\\/]voiceover-[^\\/]+\.wav$/.test(asset.path);
+/** A take Nuzky recorded or a dub, which is a voice, never a song to cut to. */
+export const isRecordedVoiceover = (asset: Asset | undefined) => !!asset && /[\\/]recordings[\\/]voiceover-[^\\/]+\.(wav|flac)$/.test(asset.path);
 
 /** What the microphone's warning asks for, in one line. */
 export const MIC_ADVICE: Record<MicWarning, string> = {

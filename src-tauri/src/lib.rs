@@ -16,6 +16,7 @@ mod cover;
 #[cfg(debug_assertions)]
 mod dev_port;
 mod diagnostics;
+mod dub;
 mod editors;
 mod engine;
 mod export_destination;
@@ -1779,6 +1780,12 @@ pub fn run() {
             sounds::sound_import,
             sounds::sound_list_own,
             sounds::sound_make,
+            sounds::elevenlabs_account,
+            dub::dub_plan,
+            dub::start_dub,
+            sounds::elevenlabs_connect,
+            sounds::elevenlabs_disconnect,
+            sounds::elevenlabs_voices,
             sounds::sound_search,
             sounds::sound_link,
             sounds::install_ytdlp,

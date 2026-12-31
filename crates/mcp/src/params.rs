@@ -142,6 +142,25 @@ pub struct AddSpeech {
     /// Also make captions of its words.
     #[serde(default)]
     pub captions: bool,
+    /// true once the user agreed to the price in PRICE_UNCONFIRMED.
+    pub price_agreed: Option<bool>,
+}
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DubVideo {
+    pub run_id: String,
+    /// An ISO 639-1 code such as en or de; an unknown one answers with the list.
+    pub language: String,
+    /// false has voices of ElevenLabs speak instead of copies of the speakers' own.
+    #[serde(default = "yes")]
+    pub same_voice: bool,
+    /// The ids SONG_OR_SPEECH named in which somebody speaks.
+    pub also: Option<Vec<String>>,
+    /// true once the user agreed to the price in PRICE_UNCONFIRMED.
+    pub price_agreed: Option<bool>,
+}
+fn yes() -> bool {
+    true
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -369,8 +388,12 @@ pub struct GenerateSound {
     /// What to hear, best in English: for an effect the source, how it moves and how near it is; for music the tempo, mood, instruments and how it goes on. At most 1000 characters.
     pub description: String,
     pub kind: crate::sounds::Kind,
-    /// 0.5 to 180.
+    /// 0.5 to 180; ElevenLabs 0.5 to 30 for an effect, 3 to 600 for music.
     pub seconds: f64,
+    /// Only once the user named or chose one.
+    pub maker: Option<crate::sounds::MakerName>,
+    /// true once the user agreed to the price in PRICE_UNCONFIRMED.
+    pub price_agreed: Option<bool>,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

@@ -3922,6 +3922,7 @@ dependencies = [
  "nuzky-chatgpt",
  "nuzky-cli",
  "nuzky-core",
+ "nuzky-elevenlabs",
  "nuzky-engine",
  "nuzky-interchange",
  "nuzky-mcp",
@@ -4038,6 +4039,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "nuzky-elevenlabs"
+version = "0.1.23-alpha"
+dependencies = [
+ "anyhow",
+ "base64 0.23.1",
+ "nuzky-oauth",
+ "percent-encoding",
+ "serde",
+ "serde_json",
+ "sha2 0.11.0",
+ "ts-rs",
+ "ureq",
+ "uuid",
+]
+
+[[package]]
 name = "nuzky-engine"
 version = "0.1.23-alpha"
 dependencies = [
@@ -4103,6 +4120,7 @@ dependencies = [
  "log",
  "nuzky-agent",
  "nuzky-analysis",
+ "nuzky-elevenlabs",
  "nuzky-engine",
  "nuzky-interchange",
  "nuzky-session",

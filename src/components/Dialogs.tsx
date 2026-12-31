@@ -1,6 +1,7 @@
 import { useStyle } from "../lib/style";
 import { useEditor } from "../lib/store";
 import { BugReportDialog } from "./BugReportDialog";
+import { DubDialog } from "./DubDialog";
 import { EnhanceDialog } from "./EnhanceDialog";
 import { ExportDialog } from "./ExportDialog";
 import { HistoryDialog } from "./HistoryDialog";
@@ -50,6 +51,7 @@ export default function Dialogs() {
       <SplitSoundDialog />
       <EnhanceModelDialog />
       <VoiceDialog />
+      <DubDialog />
       <EnhanceDialog />
       <OpenedDraftDialog />
       <BugReportDialog />

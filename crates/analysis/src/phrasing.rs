@@ -156,11 +156,11 @@ fn has_digit(text: &str) -> bool {
 }
 
 pub(crate) fn ends_sentence(text: &str) -> bool {
-    closed(text).ends_with(['.', '!', '?', '…'])
+    closed(text).ends_with(['.', '!', '?', '…', '。', '！', '？'])
 }
 
 fn ends_clause(text: &str) -> bool {
-    closed(text).ends_with([',', ';', ':', '–', '—'])
+    closed(text).ends_with([',', ';', ':', '–', '—', '、', '，'])
 }
 
 fn closes(text: &str) -> bool {

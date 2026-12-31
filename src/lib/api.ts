@@ -2,9 +2,10 @@ import type { AgentId } from "./agent";
 import { invoke, type Channel } from "@tauri-apps/api/core";
 import { SHARED_WORDS, asItIs, sentence, type ErrorWords } from "./errorWords";
 import type { GalleryPlugin, GalleryState } from "./gallery";
-import type { StorageUsage, StyleSettings, TelemetryStatus } from "./types";
+import type { DubPlan, DubRequest, ElevenLabsAccount, SoundMaker, StorageUsage, StyleSettings, TelemetryStatus } from "./types";
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
+import { spoken } from "./languages";
 import type { LinkState, NearbyStatus, PhoneCode, SignInOptions, OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionGhost, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PausesView, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundImport, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, RevisionView, TemplateInfo, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileLook, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
 import { KEYCHAIN_HELP, WINDOWS } from "./system";
 
@@ -17,7 +18,7 @@ type Epoch = string | undefined;
 export type ExportDestination = { bytes: number; modifiedMs: number | null };
 
 export type FeedbackKind = "idea" | "message";
-export type WebPage = "chatGptUsage" | "claudeCodeSetup" | "codexSetup" | "openCodeSetup" | "antigravitySetup" | "supertonicTerms";
+export type WebPage = "chatGptUsage" | "elevenLabsKeys" | "elevenLabsCredits" | "claudeCodeSetup" | "codexSetup" | "openCodeSetup" | "antigravitySetup" | "supertonicTerms";
 
 export const api = {
   setUiContext: (selection: string[], playheadUs: number) => invoke<void>("set_ui_context", { selection, playheadUs: Math.round(playheadUs) }),
@@ -211,8 +212,19 @@ export const api = {
   soundLibrary: () => invoke<Sound[]>("sound_library"),
   /** One page of online results; only the query leaves the computer. */
   soundSearch: (query: string, kind: SoundKind, page: number) => invoke<SoundPage>("sound_search", { query, kind, page }),
-  /** Has ChatGPT make a sound through the user's Codex and keeps it in the library; `soundCancel("make-sound")` stops it. */
-  soundMake: (description: string, kind: SoundKind, seconds: number) => invoke<Sound>("sound_make", { description, kind, seconds }),
+  /** Has ChatGPT or ElevenLabs make a sound and keeps it in the library; `soundCancel("make-sound")` stops it. */
+  soundMake: (maker: SoundMaker, description: string, kind: SoundKind, seconds: number) => invoke<Sound>("sound_make", { maker, description, kind, seconds }),
+  /** What dubbing the open timeline takes; nothing is sent. */
+  dubPlan: (expectedEpoch?: string) => invoke<DubPlan>("dub_plan", { expectedEpoch }),
+  /** Dubs the open timeline as a job; the timeline in the other language is added when it is done. */
+  startDub: (request: DubRequest, expectedEpoch?: string) => invoke<string>("start_dub", { request, expectedEpoch }),
+  /** The ElevenLabs account the user connected, with its credits, or null. */
+  elevenLabsAccount: () => invoke<ElevenLabsAccount | null>("elevenlabs_account"),
+  /** Keeps the API key once ElevenLabs accepts it; the key never comes back. */
+  elevenLabsConnect: (key: string) => invoke<ElevenLabsAccount>("elevenlabs_connect", { key }),
+  /** Asks ElevenLabs for the account's voices again; `voices` then lists them. */
+  elevenLabsVoices: () => invoke<void>("elevenlabs_voices"),
+  elevenLabsDisconnect: () => invoke<void>("elevenlabs_disconnect"),
   /** The video of a YouTube or YouTube Music link as a sound, looked up through the user's yt-dlp. */
   soundLink: (url: string) => invoke<Sound>("sound_link", { url }),
   /** Songs from YouTube links that any project added, sounds ChatGPT made and the user's own, newest first; they play and add without the network. */
@@ -337,7 +349,7 @@ export const api = {
   /** Downloads the missing cover models (or the "background" set) as a `vision-models` job; `repair` downloads damaged ones again too. */
   startVisionModels: (repair = false, set?: "background" | "person" | "eyes" | "face" | "separation" | "enhance" | "object") => invoke<string>("start_vision_models", { repair, set }),
   /** The voices that read text aloud; fails when none can speak on this computer. */
-  voices: () => invoke<VoiceInfo[]>("voices"),
+  voices: () => invoke<VoiceInfo[]>("voices").then(spoken),
   /** Has the voice say its sample, which comes with Nuzky, as `soundPreview` plays a sound under the name `id`. */
   voiceSample: (voice: string, id: string) => invoke<PreviewStarted>("voice_sample", { voice, id }),
   /** Keeps that the person agreed to the voice's terms, without which its download is refused. */
@@ -358,7 +370,7 @@ export const api = {
   /** Ends the recording and makes a voice of it as an `own-voice` job, whose output is its `VoiceInfo`. */
   startOwnVoice: () => invoke<string>("start_own_voice"),
   /** Removes the voice and those that share its model, or a person's own alone, and answers what is left. */
-  removeVoice: (voice: string) => invoke<VoiceInfo[]>("remove_voice", { voice }),
+  removeVoice: (voice: string) => invoke<VoiceInfo[]>("remove_voice", { voice }).then(spoken),
   /** Reads the text aloud as a `speech` job, getting the voice first; its output names the sound for `speechPlay`. */
   startSpeechPreview: (text: string, voice: string) => invoke<string>("start_speech_preview", { text, voice }),
   /** Why no voice may read the text, when it is in a language none speaks. */

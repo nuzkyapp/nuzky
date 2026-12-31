@@ -25,9 +25,14 @@ const ACCENTED_IN: usize = 3;
 const LONG: usize = 12;
 
 /// The language of `text` when a voice that speaks `language` cannot read it, or "" when only that much is sure. Whoever
-/// picked a Czech voice said that the text is Czech, so only one in other letters is refused.
+/// picked a Czech voice said that the text is Czech, so only one in other letters is refused. The other languages, which
+/// only ElevenLabs reads, are taken at their word.
 pub fn unspoken(text: &str, language: &str) -> Option<&'static str> {
-    if language == "en" { not_english(text) } else { in_other_letters(text) }
+    match language {
+        "en" => not_english(text),
+        "cs" => in_other_letters(text),
+        _ => None,
+    }
 }
 
 fn in_other_letters(text: &str) -> Option<&'static str> {

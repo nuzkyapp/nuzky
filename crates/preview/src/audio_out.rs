@@ -236,6 +236,8 @@ fn open_stream(
     let mut scratch: Vec<f32> = Vec::new();
     let mut last = [0f32; 2];
     let failed = clock.clone();
+    // The UI walks play everything as users hear it, only without a sound.
+    let silent = cfg!(debug_assertions) && std::env::var("NUZKY_TEST_SILENT").is_ok_and(|silent| silent == "1");
     let stream = device
         .build_output_stream::<f32, _, _>(
             config,
@@ -267,6 +269,9 @@ fn open_stream(
                     phase += frames_out as f64 * step;
                     got
                 };
+                if silent {
+                    out.fill(0.0);
+                }
                 let ts = info.timestamp();
                 if let Some(lat) = ts.playback.checked_duration_since(ts.callback) {
                     clock.latency_us.store(lat.as_micros() as i64, Ordering::Relaxed);

@@ -18,7 +18,7 @@ export function VoicesSection() {
   useEffect(() => void loadVoices(), []);
   if (!voices && !unavailable) return null;
   const own = voices?.filter((v) => v.own) ?? [];
-  const others = voices?.filter((v) => !v.own) ?? [];
+  const others = voices?.filter((v) => !v.own && !v.elevenlabs) ?? [];
   const models = [...new Set(others.map((v) => v.model))];
   return (
     <Group title="Voices" id="voices" note="They read your text aloud in Voiceover.">

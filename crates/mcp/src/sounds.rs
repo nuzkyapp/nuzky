@@ -3,8 +3,8 @@
 //! allow monetized videos. Searching sends the search text; previewing or adding a sound downloads
 //! that one file. Nothing from the project leaves the computer. Music from a YouTube link comes through
 //! the user's own yt-dlp (`crate::youtube`), and the user answers for its rights. A sound nobody has yet is made by
-//! AI from the user's words: on a computer by ChatGPT (`nuzky_agent::make_sound`), on the phone by a model of OpenRouter.
-//! The user's own sound files are copied in and never leave the device.
+//! AI from the user's words: on a computer by ChatGPT (`nuzky_agent::make_sound`), on the phone by a model of OpenRouter,
+//! on both by ElevenLabs (`nuzky_elevenlabs`). The user's own sound files are copied in and never leave the device.
 use std::collections::HashMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -58,8 +58,8 @@ pub enum Kind {
 #[serde(rename_all = "camelCase")]
 pub struct Sound {
     /// `nuzky:whoosh` for a built-in sound, `openverse:<uuid>`, `freesound:<number>`, `youtube:<video id>`,
-    /// `openai:<id>` for one made by ChatGPT, `openrouter:<id>` for one made by a model of OpenRouter or
-    /// `own:<id>` for a file the user added.
+    /// `openai:<id>`, `openrouter:<id>` or `elevenlabs:<id>` for one made by ChatGPT, a model of OpenRouter or
+    /// ElevenLabs, or `own:<id>` for a file the user added.
     pub id: String,
     pub kind: Kind,
     pub title: String,
@@ -670,9 +670,8 @@ pub fn downloaded() -> Vec<Sound> {
             let (source, id) = name.to_str()?.strip_suffix(".json")?.split_once('-')?;
             let sound = match source {
                 "youtube" => saved_youtube(id)?,
-                OPENAI | OPENROUTER => saved_made(source, id)?,
                 OWN => saved_own(id)?,
-                _ => return None,
+                _ => saved_made(MakerName::of(source)?, id)?,
             };
             Some((entry.metadata().ok()?.modified().ok()?, sound))
         })
@@ -723,26 +722,154 @@ pub fn confirm_youtube_rights() -> Result<()> {
 
 // ---------- Made by AI ----------
 
-const OPENAI: &str = "openai";
-const OPENROUTER: &str = "openrouter";
-
 /// Who makes a sound from words.
-pub enum Maker {
-    /// ChatGPT, on the user's plan through their Codex.
+#[cfg_attr(feature = "ts", derive(ts_rs::TS), ts(rename = "SoundMaker"))]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum MakerName {
     ChatGpt,
-    /// A model of OpenRouter, on the user's API key.
-    OpenRouter(nuzky_agent::OpenRouter),
+    OpenRouter,
+    ElevenLabs,
 }
 
-/// What OpenAI's Sound makes in one go.
-pub const MADE_SECONDS: std::ops::RangeInclusive<f64> = 0.5..=180.0;
+impl MakerName {
+    const ALL: [Self; 3] = [Self::ChatGpt, Self::OpenRouter, Self::ElevenLabs];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ChatGpt => "ChatGPT",
+            Self::OpenRouter => "OpenRouter",
+            Self::ElevenLabs => "ElevenLabs",
+        }
+    }
+
+    /// The start of its sounds' ids and file names.
+    fn source(self) -> &'static str {
+        match self {
+            Self::ChatGpt => "openai",
+            Self::OpenRouter => "openrouter",
+            Self::ElevenLabs => "elevenlabs",
+        }
+    }
+
+    fn of(source: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|maker| maker.source() == source)
+    }
+}
+
+/// Who makes a sound, with what it takes to ask them.
+pub enum Maker {
+    /// ChatGPT, on the user's plan through their Codex on a computer.
+    ChatGpt,
+    /// A model of OpenRouter, on the user's API key on the phone.
+    OpenRouter(nuzky_agent::OpenRouter),
+    /// ElevenLabs, on the user's account there.
+    ElevenLabs,
+}
+
+impl Maker {
+    pub fn who(&self) -> MakerName {
+        match self {
+            Self::ChatGpt => MakerName::ChatGpt,
+            Self::OpenRouter(_) => MakerName::OpenRouter,
+            Self::ElevenLabs => MakerName::ElevenLabs,
+        }
+    }
+
+    /// How long a sound of the kind it makes in one go.
+    fn seconds(&self, kind: Kind) -> std::ops::RangeInclusive<f64> {
+        match (self, kind) {
+            (Self::OpenRouter(_), Kind::Effect) => 0.5..=nuzky_agent::LONGEST_EFFECT_SECONDS,
+            (Self::ChatGpt | Self::OpenRouter(_), _) => 0.5..=180.0,
+            (Self::ElevenLabs, Kind::Effect) => nuzky_elevenlabs::EFFECT_SECONDS,
+            (Self::ElevenLabs, Kind::Music) => nuzky_elevenlabs::MUSIC_SECONDS,
+        }
+    }
+
+    /// About what the sound costs in US dollars; None on a plan already paid for.
+    fn price(&self, kind: Kind, seconds: f64) -> Option<f64> {
+        match self {
+            Self::ChatGpt => None,
+            Self::OpenRouter(_) => Some(nuzky_agent::sound_dollars(kind == Kind::Music, seconds)),
+            Self::ElevenLabs => Some(elevenlabs_price(kind, seconds)),
+        }
+    }
+}
+
+pub fn elevenlabs_price(kind: Kind, seconds: f64) -> f64 {
+    let prices = nuzky_elevenlabs::PRICES;
+    let minute = if kind == Kind::Music { prices.music_minute } else { prices.effect_minute };
+    minute * seconds / 60.0
+}
+
+/// Who the user has set up on a computer to make sounds.
+pub fn makers_here() -> Vec<Maker> {
+    let mut makers = Vec::new();
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    if nuzky_agent::makes_sounds() {
+        makers.push(Maker::ChatGpt);
+    }
+    if crate::elevenlabs::connected() {
+        makers.push(Maker::ElevenLabs);
+    }
+    makers
+}
+
+/// An agent asks the user again before something that costs more than this, in US dollars.
+const ASK_ABOVE: f64 = 0.25;
+
+/// Has an agent ask the user before it spends more than a few cents of theirs at `who`.
+pub(crate) fn ask_before(who: MakerName, dollars: f64, agreed: bool) -> Result<()> {
+    ensure!(
+        dollars <= ASK_ABOVE || agreed,
+        "PRICE_UNCONFIRMED: {} charges the user {} for this. Say so, ask with suggest_options, and only when they agree call again with price_agreed true.",
+        who.name(),
+        nuzky_elevenlabs::about(dollars)
+    );
+    Ok(())
+}
+
+/// Who of `makers` makes the sound an agent asked for: the one the user chose, else the only one set up. With several, and
+/// before a sound that costs more than a few cents, the agent has to ask the user.
+pub fn maker_for_agent(
+    asked: Option<MakerName>,
+    mut makers: Vec<Maker>,
+    kind: Kind,
+    seconds: f64,
+    price_agreed: bool,
+) -> Result<Maker> {
+    if let Some(asked) = asked {
+        makers.retain(|maker| maker.who() == asked);
+        ensure!(
+            !makers.is_empty(),
+            "NO_MAKER: {} is not set up here. The user sets it up in the app: Audio, Make a new sound.",
+            asked.name()
+        );
+    }
+    if makers.len() > 1 {
+        let named = makers.iter().map(|maker| {
+            let costs = maker.price(kind, seconds).map(nuzky_elevenlabs::about);
+            format!("{} ({})", maker.who().name(), costs.unwrap_or("uses their plan".into()))
+        });
+        bail!(
+            "WHICH_MAKER: the user has several. Ask with suggest_options who should make sounds in this chat, with what this one costs: {}. Then pass maker, here and for every later sound in this chat, without asking again.",
+            named.collect::<Vec<_>>().join(" or ")
+        );
+    }
+    let maker = makers.pop().context(
+        "NO_MAKER: nothing makes sounds yet. The user sets one up in the app: Audio, Make a new sound. Until then take a sound from search_sounds.",
+    )?;
+    ask_before(maker.who(), maker.price(kind, seconds).unwrap_or_default(), price_agreed)?;
+    Ok(maker)
+}
+
 const MAX_DESCRIPTION_CHARS: usize = 1000;
 /// OpenAI keeps the files its tools make on hosts under this one.
 const MADE_HOST: &str = ".oaiusercontent.com";
 
-fn made(source: &str, id: &str, title: String, kind: Kind, filetype: &str, file: String) -> Sound {
+fn made(maker: MakerName, id: &str, title: String, kind: Kind, filetype: &str, file: String) -> Sound {
     Sound {
-        id: format!("{source}:{id}"),
+        id: format!("{}:{id}", maker.source()),
         kind,
         title,
         author: "Made by AI".into(),
@@ -751,7 +878,7 @@ fn made(source: &str, id: &str, title: String, kind: Kind, filetype: &str, file:
         license_version: String::new(),
         license_url: String::new(),
         url: String::new(),
-        provider: if source == OPENAI { "ChatGPT" } else { "OpenRouter" }.into(),
+        provider: maker.name().into(),
         category: None,
         mood: None,
         file,
@@ -759,15 +886,15 @@ fn made(source: &str, id: &str, title: String, kind: Kind, filetype: &str, file:
     }
 }
 
-fn saved_made(source: &str, id: &str) -> Option<Sound> {
+fn saved_made(maker: MakerName, id: &str) -> Option<Sound> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric()) {
         return None;
     }
-    let details = details_of(source, id)?;
+    let details = details_of(maker.source(), id)?;
     let (title, kind) = (line(Some(&details.title), 300), details.kind.unwrap_or(Kind::Effect));
     let filetype = Path::new(&details.file).extension()?.to_str()?;
     let duration_us = details.duration_us;
-    let sound = Sound { duration_us, ..made(source, id, title, kind, filetype, String::new()) };
+    let sound = Sound { duration_us, ..made(maker, id, title, kind, filetype, String::new()) };
     (file_name(&sound) == details.file && library_dir().join(&details.file).is_file()).then_some(sound)
 }
 
@@ -802,32 +929,45 @@ pub fn make(description: &str, kind: Kind, seconds: f64, maker: &Maker, cancel: 
         description.chars().count() <= MAX_DESCRIPTION_CHARS,
         "INVALID_ARGUMENTS: describe the sound in at most {MAX_DESCRIPTION_CHARS} characters"
     );
-    ensure!(MADE_SECONDS.contains(&seconds), "INVALID_ARGUMENTS: seconds must be 0.5 to 180");
+    let lengths = maker.seconds(kind);
+    ensure!(
+        lengths.contains(&seconds),
+        "INVALID_ARGUMENTS: {} makes this in one go {} to {} s long",
+        maker.who().name(),
+        lengths.start(),
+        lengths.end()
+    );
     let seconds = (seconds * 10.0).round() / 10.0;
     let stopped = || cancel.load(Ordering::Relaxed);
     let (id, title) = (new_id(), line(Some(description), 80));
+    let keep = |file: Vec<u8>, filetype: &str| -> Result<(Sound, PathBuf)> {
+        let sound = made(maker.who(), &id, title.clone(), kind, filetype, String::new());
+        let path = library_dir().join(file_name(&sound));
+        publish(&path, |out| Ok(std::io::Write::write_all(out, &file)?))?;
+        Ok((sound, path))
+    };
     let (mut sound, path) = match maker {
         Maker::ChatGpt => {
             let what = if kind == Kind::Music { "Instrumental music: " } else { "" };
             let asked = format!("{what}{}. {AUDIBLE}", description.trim_end_matches('.'));
             let url = nuzky_agent::make_sound(&asked, seconds, &stopped)?;
             ensure!(from_openai(&url), "SOUND_FAILED: ChatGPT answered with an address Nuzky does not download from");
-            let sound = made(OPENAI, &id, title, kind, "wav", url);
+            let sound = made(MakerName::ChatGpt, &id, title.clone(), kind, "wav", url);
             let path = library_dir().join(file_name(&sound));
             download(&sound, &path, cancel, |_| {})?;
             (sound, path)
         }
         Maker::OpenRouter(account) => {
-            ensure!(
-                kind == Kind::Music || seconds <= nuzky_agent::LONGEST_EFFECT_SECONDS,
-                "INVALID_ARGUMENTS: an effect is at most {} seconds long here",
-                nuzky_agent::LONGEST_EFFECT_SECONDS
-            );
             let (file, filetype) = account.make_sound(description, kind == Kind::Music, seconds, &stopped)?;
-            let sound = made(OPENROUTER, &id, title, kind, filetype, String::new());
-            let path = library_dir().join(file_name(&sound));
-            publish(&path, |out| Ok(std::io::Write::write_all(out, &file)?))?;
-            (sound, path)
+            keep(file, filetype)?
+        }
+        Maker::ElevenLabs => {
+            let labs = crate::elevenlabs::labs();
+            let file = match kind {
+                Kind::Effect => labs.effect(description, seconds, cancel),
+                Kind::Music => labs.music(description, seconds, cancel),
+            }?;
+            keep(file, "mp3")?
         }
     };
     let kept = nuzky_engine::media::probe(&path, new_id())
@@ -1060,9 +1200,8 @@ pub fn sound(id: &str) -> Result<Sound> {
             freesound_sound(number)
         }
         ("youtube", video) => youtube_sound(video),
-        (OPENAI | OPENROUTER, made) => saved_made(source, made).ok_or_else(unknown),
         (OWN, own) => saved_own(own).ok_or_else(unknown),
-        _ => Err(unknown()),
+        (source, made) => MakerName::of(source).and_then(|maker| saved_made(maker, made)).ok_or_else(unknown),
     }
 }
 
@@ -1266,7 +1405,7 @@ pub fn existing<'a>(assets: &'a [Asset], id: &str) -> Option<&'a Asset> {
     let linked = |a: &Asset| {
         let path = Path::new(&a.path);
         // Asset paths are canonical, as probe stores them.
-        matches!(source, "youtube" | OPENAI | OPENROUTER | OWN)
+        (matches!(source, "youtube" | OWN) || MakerName::of(source).is_some())
             && path.file_stem().is_some_and(|s| *s == *name)
             && path.parent().map(Path::to_path_buf) == dunce::canonicalize(library_dir()).ok()
     };

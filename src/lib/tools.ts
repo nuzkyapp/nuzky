@@ -1,9 +1,10 @@
-import { AudioLines, AudioWaveform, Captions, Clapperboard, ScanFace, ZoomIn, type LucideIcon } from "lucide-react";
+import { AudioLines, AudioWaveform, Captions, Clapperboard, Languages, ScanFace, ZoomIn, type LucideIcon } from "lucide-react";
 import { api, errorText, plainError } from "./api";
 import { useBeats } from "./beats";
 import { RHYTHMS } from "./beatText";
 import { captionsOf, counted, musicClipOf, zoomedClips } from "./projectStatus";
 import { showInspector } from "./dock";
+import { openDub } from "./dub";
 import { FORMATS, canvasSize, canvasUnit, formatLabel } from "./presets";
 import { useReframe, reframe, whyNotReframe } from "./reframe";
 import { captionLook, cleanupSummary, knownTranscriptView, startSpeech } from "./speech";
@@ -12,7 +13,7 @@ import { lockWhy, openLibrary, openRecap, undoAction, useEditor, type PanelTab }
 import type { BeatPlans, JobEvent, Project, RecapInfo, TranscriptView, VisionModels } from "./types";
 import { stopFindingZooms, suggestZooms, useZooms } from "./zooms";
 
-export type ToolId = "cleanup" | "captions" | "zooms" | "beat" | "reframe" | "recap";
+export type ToolId = "cleanup" | "captions" | "dub" | "zooms" | "beat" | "reframe" | "recap";
 
 export const withPeriod = (why: string) => (/[.!?…]$/.test(why) ? why : `${why}.`);
 
@@ -157,6 +158,14 @@ function captions(x: ToolInputs): ToolState {
   };
 }
 
+function dub(x: ToolInputs): ToolState {
+  const job = running(x.jobs, (j) => j.kind === "dub");
+  const blocker = speechBlocker(x.project);
+  const action: ToolAction = { label: "Choose…", name: "Dub into another language", title: "Choose the language and see the price first", why: blocker, run: () => void openDub() };
+  if (job) return { line: null, job: jobOf(job, "Dubbing", "Stop dubbing"), action };
+  return { line: muted(blocker ? NEEDS_SOUND : "With your ElevenLabs account"), job: null, action };
+}
+
 function zooms(x: ToolInputs): ToolState {
   const zoomed = zoomedClips(x.project);
   // Suggesting again would scale the zoomed pieces once more.
@@ -245,7 +254,7 @@ function recap(x: ToolInputs): ToolState {
   return { line: muted(`${counted(cuts, "change")} to show`), job: null, action: make };
 }
 
-export const TOOL_STATE: Record<ToolId, (x: ToolInputs) => ToolState> = { cleanup, captions, zooms, beat, reframe: reframeTool, recap };
+export const TOOL_STATE: Record<ToolId, (x: ToolInputs) => ToolState> = { cleanup, captions, dub, zooms, beat, reframe: reframeTool, recap };
 
 /** The inputs as the stores hold them now, for a command that cannot wait for answers. */
 function inputsNow(): ToolInputs | null {
@@ -309,6 +318,7 @@ const tool = (id: ToolId, label: string, detail: string, icon: LucideIcon): Tool
 export const TOOLS: Tool[] = [
   tool("cleanup", "Clean up speech", "Retakes, pauses and filler words.", AudioWaveform),
   tool("captions", "Captions", "Transcribed, in your caption style.", Captions),
+  tool("dub", "Dub", "Your voice in another language.", Languages),
   tool("zooms", "Suggest zooms", "Punch in where you make a point.", ZoomIn),
   tool("beat", "Cut to beat", "Cuts land on the beat of the song.", AudioLines),
   tool("reframe", "Reframe for vertical", "Keeps the face in frame at 9:16.", ScanFace),

@@ -1,6 +1,7 @@
 import { useFocusEffect, useRouter } from 'expo-router';
 import {
   AtSign,
+  AudioLines,
   Bug,
   Captions,
   Clapperboard,
@@ -27,6 +28,7 @@ import { showActionSheet } from '../../src/ActionSheet';
 import { aiReady, loadStatus, providerName, useAi } from '../../src/ai';
 import { AccountRow } from '../../src/components/SignIn';
 import { VisionStopped, useVisionDownload } from '../../src/components/VisionDownload';
+import { loadElevenLabs, useElevenLabs } from '../../src/elevenlabs';
 import { call, fail, result, useEngine } from '../../src/engine';
 import { amount } from '../../src/errors';
 import {
@@ -73,11 +75,13 @@ export default function Settings() {
       .then((saved) => setLearns(saved.learnFromEdits))
       .catch(fail);
   const ready = useAi(aiReady);
+  const labs = useElevenLabs((s) => s.account);
   const unread = useUnread();
 
   useFocusEffect(
     useCallback(() => {
       loadStatus().catch(() => {});
+      loadElevenLabs();
       refreshModels().catch(() => {});
       refreshVision().catch(() => {});
       result<StorageUsage>('storageUsage')
@@ -140,6 +144,13 @@ export default function Settings() {
             value={!online ? 'Offline' : ready ? providerName(settings.aiModel) : 'Set up'}
             disabled={!online}
             onPress={() => router.push('/ai-picker')}
+          />
+          <Row
+            Icon={AudioLines}
+            label="ElevenLabs"
+            value={!online ? 'Offline' : labs ? 'Connected' : labs === null ? 'Set up' : ''}
+            disabled={!online}
+            onPress={() => router.push('/elevenlabs')}
           />
           <Row
             Icon={SwatchBook}

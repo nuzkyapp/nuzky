@@ -217,6 +217,10 @@ fn generate() -> String {
     types.visit::<crate::youtube_videos::VideoPreview>();
     types.visit::<crate::preview_window::PreviewWindowBoot>();
     types.visit::<nuzky_core::sounds::SoundSettings>();
+    types.visit::<nuzky_mcp::sounds::MakerName>();
+    types.visit::<nuzky_elevenlabs::Account>();
+    types.visit::<nuzky_mcp::dub::DubPlan>();
+    types.visit::<nuzky_mcp::dub::Request>();
     types.visit::<crate::shortcuts::ImportedKeys>();
     types.visit::<nuzky_core::style::StyleTimelineResult>();
     types.visit::<nuzky_mcp::style::TimelinePlan>();

@@ -4,10 +4,11 @@ import { openStyle, useStyle } from "../../lib/style";
 import { Button, Switch } from "../ui";
 import { AgentsSection } from "./AgentsSection";
 import { ChatGptSection } from "./ChatGptSection";
+import { ElevenLabsSection } from "./ElevenLabsSection";
 import { LearnSwitch } from "./LearnSwitch";
 import { Group, Item } from "./parts";
 
-/** Settings › AI: the ChatGPT account, the agents outside Nuzky, and how Your style learns. */
+/** Settings › AI: the ChatGPT and ElevenLabs accounts, the agents outside Nuzky, and how Your style learns. */
 export function AiPane() {
   const rules = useStyle((s) => (s.view ? s.view.own.length + s.view.rules.length : null));
   const suggestions = useStyle((s) => s.view?.suggestions.length ?? 0);
@@ -17,6 +18,10 @@ export function AiPane() {
       <section data-setting="chatgpt" aria-label="ChatGPT account" className="flex flex-col gap-2 rounded-[14px]">
         <h3 className="text-[12px] font-semibold text-muted">ChatGPT account</h3>
         <ChatGptSection />
+      </section>
+      <section data-setting="elevenlabs" aria-label="ElevenLabs account" className="flex flex-col gap-2 rounded-[14px]">
+        <h3 className="text-[12px] font-semibold text-muted">ElevenLabs account</h3>
+        <ElevenLabsSection />
       </section>
       <section data-setting="agents" aria-label="Agents outside Nuzky" className="flex flex-col gap-2 rounded-[14px]">
         <h3 className="text-[12px] font-semibold text-muted">Agents outside Nuzky</h3>

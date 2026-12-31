@@ -5,7 +5,8 @@ import { copyText } from "./clipboard";
 import { fileName } from "./importText";
 import { offersSong } from "./nextMove";
 import { aiLocked, currentEpoch, soundStartUs, useEditor } from "./store";
-import type { Sound, SoundKind } from "./types";
+import { loadElevenLabs } from "./elevenlabs";
+import type { Sound, SoundKind, SoundMaker } from "./types";
 
 export type AudioTab = "project" | "music" | "effects";
 
@@ -28,17 +29,25 @@ export type Link = { url: string; sound: Sound | null; loading: boolean; error: 
 const NO_LINK: Link = { url: "", sound: null, loading: false, error: null };
 const waitsForYtdlp = (link: Link) => !!link.error?.startsWith("YTDLP_");
 
+/** What the user asks to have made: `closed` until they open it, `done` once it was made, so the new sound shows right under it. */
+export type Draft = { state: "closed" | "open" | "done"; description: string; seconds: number };
+
+export const MAKER_NAMES: Record<SoundMaker, string> = { chatgpt: "ChatGPT", openrouter: "OpenRouter", elevenlabs: "ElevenLabs" };
+
 type State = {
   tab: AudioTab;
   builtIn: Sound[];
-  /** Songs from YouTube links, sounds ChatGPT made and the user's own, already in the sound library, from any project. */
+  /** Songs from YouTube links, sounds made by AI and the user's own, already in the sound library, from any project. */
   downloaded: Sound[];
   /** The user's own files being copied into the library. */
   importing: { key: number; kind: SoundKind; names: string[] }[];
-  /** What ChatGPT is making now, one sound at a time. */
-  making: { kind: SoundKind; description: string; startedAt: number } | null;
-  /** Why the last sound was not made, under the words it was asked with. */
-  makeError: { kind: SoundKind; description: string; text: string } | null;
+  draft: Record<SoundKind, Draft>;
+  /** Who makes sounds, as the user chose last; null before they did. */
+  maker: SoundMaker | null;
+  /** What is being made now, one sound at a time. */
+  making: { kind: SoundKind; maker: SoundMaker; description: string; startedAt: number } | null;
+  /** Why the last sound was not made. */
+  makeError: { kind: SoundKind; maker: SoundMaker; text: string } | null;
   search: Record<SoundKind, Search>;
   /** The sound playing, or still loading to play. */
   preview: { id: string; loading: boolean } | null;
@@ -55,11 +64,19 @@ type State = {
   installError: string | null;
 };
 
+const MAKER_KEY = "nuzky.soundMaker";
+const savedMaker = () => {
+  const saved = localStorage.getItem(MAKER_KEY);
+  return saved === "chatgpt" || saved === "elevenlabs" ? saved : null;
+};
+
 export const useSounds = create<State>(() => ({
   tab: "project",
   builtIn: [],
   downloaded: [],
   importing: [],
+  draft: { effect: { state: "closed", description: "", seconds: 5 }, music: { state: "closed", description: "", seconds: 30 } },
+  maker: savedMaker(),
   making: null,
   makeError: null,
   search: { music: EMPTY, effect: EMPTY },
@@ -101,7 +118,7 @@ export async function loadDownloaded() {
   if (mine === reads) useSounds.setState({ downloaded });
 }
 
-export const madeByChatGpt = (sound: Sound) => sound.id.startsWith("openai:");
+export const madeByAi = (sound: Sound) => /^(openai|openrouter|elevenlabs):/.test(sound.id);
 
 export const isOwn = (sound: Sound) => sound.id.startsWith("own:");
 
@@ -139,23 +156,38 @@ export async function removeOwn(sound: Sound) {
   if (await list(false)) toast({ kind: "info", text: `Removed ${sound.title} from your sounds. Videos that use it keep it.`, action: { label: "Undo", run: () => void list(true) } });
 }
 
-/** Has ChatGPT make the sound; it then leads the ones it made in the library, to be played and added like any other. */
-export async function makeSound(kind: SoundKind, description: string, seconds: number) {
+export function setDraft(kind: SoundKind, change: Partial<Draft>) {
+  useSounds.setState((s) => ({ draft: { ...s.draft, [kind]: { ...s.draft[kind], ...change } } }));
+}
+
+export function pickMaker(maker: SoundMaker) {
+  localStorage.setItem(MAKER_KEY, maker);
+  useSounds.setState({ maker, makeError: null });
+}
+
+/** Whether the panel shows where a sound of this kind is made. */
+const makerShown = (kind: SoundKind) => useEditor.getState().view === "editor" && !!document.querySelector(`[data-make-sound="${kind}"]`);
+
+/** Has `maker` make what the draft describes; it then leads the sounds made by AI, to be played and added like any other. */
+export async function makeSound(kind: SoundKind, maker: SoundMaker) {
   if (useSounds.getState().making) return;
-  useSounds.setState({ making: { kind, description, startedAt: Date.now() }, makeError: null });
+  const { description: typed, seconds } = useSounds.getState().draft[kind];
+  const description = typed.trim();
+  const { toast } = useEditor.getState();
+  useSounds.setState({ making: { kind, maker, description, startedAt: Date.now() }, makeError: null });
   try {
-    const sound = await api.soundMake(description, kind, seconds);
+    const sound = await api.soundMake(maker, description, kind, seconds);
     useSounds.setState((s) => ({ downloaded: [sound, ...s.downloaded.filter((d) => d.id !== sound.id)] }));
-    useEditor.getState().toast({ kind: "success", text: `ChatGPT made “${sound.title}”. Play it in the sound library.` });
+    setDraft(kind, { state: "done" });
+    if (!makerShown(kind)) toast({ kind: "success", text: `${MAKER_NAMES[maker]} made “${sound.title}”. Play it in the sound library.` });
   } catch (e) {
     const text = errorText(e);
     if (text.startsWith("CANCELLED")) return;
-    // The row says why only under the words that failed; a toast does where it no longer shows them.
-    const shown = useEditor.getState().view === "editor" && !!document.querySelector(`[data-make-sound="${kind}"]`) && useSounds.getState().search[kind].query.trim() === description;
-    if (shown) useSounds.setState({ makeError: { kind, description, text } });
-    else useEditor.getState().toast({ kind: "error", text: `ChatGPT did not make “${description}”: ${text}` });
+    useSounds.setState({ makeError: { kind, maker, text } });
+    if (!makerShown(kind)) toast({ kind: "error", text: `${MAKER_NAMES[maker]} did not make “${description}”: ${text}` });
   } finally {
     useSounds.setState({ making: null });
+    if (maker === "elevenlabs") void loadElevenLabs();
   }
 }
 

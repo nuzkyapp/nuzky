@@ -5,8 +5,9 @@ import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-nati
 import type { SoundKind } from '../../src/lib/types';
 import { askConsent, loadStatus, useAi } from '../src/ai';
 import { call, fail } from '../src/engine';
-import { describe, makeSound, price, useMaking, type Prices } from '../src/makeSound';
-import { useOnline } from '../src/settings';
+import { loadElevenLabs, useElevenLabs } from '../src/elevenlabs';
+import { MAKER_NAMES, describe, makeSound, price, useMaking, type PhoneMaker, type Prices } from '../src/makeSound';
+import { useOnline, useSettings } from '../src/settings';
 import { color, field, font } from '../src/theme';
 import { Button, FitSheet, Segmented } from '../src/ui';
 
@@ -20,7 +21,7 @@ const EXAMPLE: Record<SoundKind, string> = {
 
 const lengthLabel = (seconds: number) => (seconds < 60 ? `${seconds} s` : `${seconds / 60} min`);
 
-/** Describes a sound for AI to make on the user's OpenRouter key: how long, what it costs and who gets the words. */
+/** Describes a sound for AI to make on the user's account at OpenRouter or ElevenLabs: how long, what it costs and who gets the words. */
 export default function MakeSound() {
   const router = useRouter();
   const { kind } = useLocalSearchParams<{ kind: SoundKind }>();
@@ -28,45 +29,39 @@ export default function MakeSound() {
   const keys = useAi((s) => s.keys);
   const text = useMaking((s) => s.drafts[kind]);
   const making = useMaking((s) => s.making);
-  const failed = useMaking((s) => (s.failed?.kind === kind ? s.failed : null));
+  const failure = useMaking((s) => (s.failed?.kind === kind ? s.failed : null));
   const [prices, setPrices] = useState<Prices | null>(null);
   const [seconds, setSeconds] = useState(USUAL[kind]);
+  const labs = useElevenLabs((s) => s.account);
+  const last = useSettings((s) => s.soundMaker);
+  const [picked, setPicked] = useState<PhoneMaker | null>(null);
   const music = kind === 'music';
 
   useEffect(() => {
     loadStatus().catch(fail);
+    loadElevenLabs();
     call<Prices>('soundPrices').then(setPrices).catch(fail);
   }, []);
 
   const title = music ? 'Make music' : 'Make a sound effect';
-  if (!prices || !keys)
+  if (!prices || !keys || labs === undefined)
     return (
       <FitSheet title={title}>
         <ActivityIndicator accessibilityLabel="Loading" color={color.muted} style={styles.loading} />
       </FitSheet>
     );
 
-  const { company, lengths } = prices[kind];
+  const ready = { openrouter: keys.openrouter.key, elevenlabs: !!labs };
+  const maker = picked ?? last ?? (labs && !ready.openrouter ? 'elevenlabs' : 'openrouter');
+  const name = MAKER_NAMES[maker];
+  const { company, lengths } = prices[kind][maker];
   const cost = (at: number) => price(lengths.find((length) => length.seconds === at)?.dollars ?? 0);
+  const failed = failure?.maker === maker ? failure : null;
 
   const openKey = async () => {
-    if (await askConsent('openrouter', 'sounds')) router.push({ pathname: '/ai-key', params: { provider: 'openrouter', use: 'sounds' } });
+    if (maker === 'elevenlabs') router.push('/elevenlabs');
+    else if (await askConsent('openrouter', 'sounds')) router.push({ pathname: '/ai-key', params: { provider: 'openrouter', use: 'sounds' } });
   };
-
-  if (!keys.openrouter.key) {
-    return (
-      <FitSheet title={title}>
-        <View style={styles.content}>
-          <Text style={styles.text}>
-            {music ? 'Describe the music and AI makes it.' : 'Describe a sound and AI makes it.'} It needs an API key of OpenRouter, a paid service. {lengthLabel(USUAL[kind])} of {music ? 'music' : 'sound'} costs about{' '}
-            {cost(USUAL[kind])}.
-          </Text>
-          <Text style={styles.note}>A ChatGPT plan or an Anthropic key can&apos;t make sounds on the phone.</Text>
-          <Button label="Add OpenRouter key" onPress={openKey} />
-        </View>
-      </FitSheet>
-    );
-  }
 
   const reason = making
     ? 'Another sound is being made. Wait for it or stop it first.'
@@ -76,9 +71,9 @@ export default function MakeSound() {
         ? `Describe the ${music ? 'music' : 'sound'} first.`
         : null;
   const make = async () => {
-    if (!(await askConsent('openrouter', 'sounds')) || useMaking.getState().making) return;
+    if ((maker === 'openrouter' && !(await askConsent('openrouter', 'sounds'))) || useMaking.getState().making) return;
     router.back();
-    makeSound(kind, seconds).catch(fail);
+    makeSound(kind, seconds, maker).catch(fail);
   };
   return (
     <FitSheet title={title}>
@@ -98,28 +93,48 @@ export default function MakeSound() {
           style={styles.input}
         />
         <Segmented
-          label="Length"
+          label="Made by"
           fill
-          value={seconds}
-          options={lengths.map((length) => ({ value: length.seconds, label: lengthLabel(length.seconds) }))}
-          onChange={setSeconds}
+          value={maker}
+          options={(['openrouter', 'elevenlabs'] as const).map((value) => ({ value, label: MAKER_NAMES[value] }))}
+          onChange={setPicked}
         />
-        <Text style={styles.price}>
-          Uses about {cost(seconds)} of your OpenRouter credit. Stopping it can cost the same.
-        </Text>
-        {failed && (
-          <Text accessibilityRole="alert" style={styles.failed}>
-            {failed.why}
-          </Text>
-        )}
-        {failed?.badKey ? (
-          <Button label="Replace OpenRouter key" onPress={openKey} />
+        {!ready[maker] ? (
+          <>
+            <Text style={styles.text}>
+              It needs an API key of {name}, a paid service. {lengthLabel(USUAL[kind])} of {music ? 'music' : 'sound'} costs about {cost(USUAL[kind])}.
+            </Text>
+            <Text style={styles.note}>A ChatGPT plan or an Anthropic key can&apos;t make sounds on the phone.</Text>
+            <Button label={maker === 'openrouter' ? 'Add OpenRouter key' : 'Connect ElevenLabs'} onPress={openKey} />
+          </>
         ) : (
-          <Button label="Make" reason={reason} onPress={make} />
+          <>
+            <Segmented
+              label="Length"
+              fill
+              value={seconds}
+              options={lengths.map((length) => ({ value: length.seconds, label: lengthLabel(length.seconds) }))}
+              onChange={setSeconds}
+            />
+            <Text style={styles.price}>
+              Uses about {cost(seconds)} of your {name} credit. Stopping it can cost the same.
+            </Text>
+            {failed && (
+              <Text accessibilityRole="alert" style={styles.failed}>
+                {failed.why}
+              </Text>
+            )}
+            {failed?.badKey ? (
+              <Button label={`Replace ${name} key`} onPress={openKey} />
+            ) : (
+              <Button label="Make" reason={reason} onPress={make} />
+            )}
+            <Text style={styles.note}>
+              {music ? 'No singing and no imitating of real artists.' : 'The length can differ a little.'}{' '}
+              {maker === 'openrouter' ? `OpenRouter and ${company}, whose AI makes it, get` : 'ElevenLabs gets'} only this description.
+            </Text>
+          </>
         )}
-        <Text style={styles.note}>
-          {music ? 'No singing and no imitating of real artists.' : 'The length can differ a little.'} OpenRouter and {company}, whose AI makes it, get only this description.
-        </Text>
       </View>
     </FitSheet>
   );

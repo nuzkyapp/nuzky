@@ -81,6 +81,8 @@ fn lasting(kind: &str) -> Option<(&'static str, Needs)> {
         "object-model" => ("Downloading the object model", Needs::Network),
         "voice-model" => ("Downloading the voice", Needs::Network),
         "makeSound" => ("Making a sound", Needs::Network),
+        "speech" => ("Reading aloud", Needs::Network),
+        "dub" => ("Dubbing the video", Needs::Network),
         "ai" => ("AI is editing", Needs::Network),
         _ => return None,
     })

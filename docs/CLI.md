@@ -594,7 +594,7 @@ and read with --voice own
 
 **Writes:** Nothing.
 
-**Output:** JSON on the standard output: each voice with its `id`, language, size, whether it is `downloaded`, whether it is `natural`, the memory it takes and, when it cannot run on this computer, why in `not_here`. A voice you made of your own in the app has `own` and comes first; no command makes one.
+**Output:** JSON on the standard output: each voice with its `id`, language, size, whether it is `downloaded`, whether it is `natural`, the memory it takes and, when it cannot run on this computer, why in `not_here`. A voice you made of your own in the app has `own` and comes first; no command makes one. A voice of your ElevenLabs account is listed once, with `languages`: to have it read in another language, replace the `-en` its id ends with by one of their codes, such as `-es`.
 
 **Errors:** None.
 

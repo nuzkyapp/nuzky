@@ -1,10 +1,12 @@
-import { X } from "lucide-react";
+import { Languages, Mic, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useCover } from "../../lib/cover";
 import { useDock } from "../../lib/dock";
+import { openDub } from "../../lib/dub";
+import { speechBlocker } from "../../lib/transcript";
 import { GAP, PANE_MIN, RAIL } from "../../lib/layout";
 import { useReels } from "../../lib/reels";
-import { closeVoiceover, useVoiceover } from "../../lib/voiceover";
+import { closeVoiceover, openVoiceover, useVoiceover } from "../../lib/voiceover";
 import { useIntro } from "../../lib/intro";
 import { wholeLength } from "../../lib/nextMove";
 import { openLibrary, projectDuration, useEditor, type PanelTab } from "../../lib/store";
@@ -12,7 +14,7 @@ import { US, formatLength } from "../../lib/time";
 import { CoverFrames } from "../cover/CoverFrames";
 import { ReelTrim } from "../reels/ReelTrim";
 import { ToolsPanel } from "../tools/ToolsPanel";
-import { AiLock, IconButton, Splitter, TabPanel } from "../ui";
+import { AiLock, Button, IconButton, LockReason, Splitter, TabPanel } from "../ui";
 import { useCounted } from "../intro/IntroEditor";
 import { AudioTab } from "./AudioTab";
 import { CaptionsTab } from "./CaptionsTab";
@@ -70,6 +72,17 @@ const JUST_WORKED_MS = 2000;
  * The library: its rail of tabs and the pane beside it, `width` wide, up to `max`. `folded`, while the AI panel is docked,
  * the pane opens from the rail and closes again; `over` where there is no room beside the rail, so it opens over the preview.
  */
+/** Dub beside Voiceover, where people look for a voice; it asks before anything is sent. */
+function DubButton() {
+  const why = useEditor((s) => (s.snap ? speechBlocker(s.snap.project) : null));
+  const dubbing = useEditor((s) => Object.values(s.jobs).some((j) => j.kind === "dub" && j.status === "running"));
+  return (
+    <Button className="mr-2 h-[26px] gap-1.5 px-2.5 text-[12px]" title="Your voice in another language" disabled={!!why || dubbing} disabledReason={why ?? "The video is being dubbed"} onClick={() => void openDub()}>
+      <Languages size={13} /> Dub
+    </Button>
+  );
+}
+
 export function LeftPanel({ width, max, folded, over, onResize, onReset }: { width: number; max: number; folded: boolean; over: boolean; onResize: (w: number) => void; onReset: () => void }) {
   const tab = useEditor((s) => s.panelTab);
   const open = useEditor((s) => s.libraryOpen);
@@ -168,6 +181,16 @@ export function LeftPanel({ width, max, folded, over, onResize, onReset }: { wid
         >
           <header className={`flex shrink-0 items-center gap-2 ${done && !over ? "pt-3 pr-1.5 pb-2 pl-3.5" : over ? "h-12 border-b border-white/[.07] pr-2 pl-4" : "h-10 pr-1.5 pl-3.5"}`}>
             {done ? <FirstEdit over={over} /> : <h2 className={`min-w-0 flex-1 truncate font-semibold text-fg ${over ? "text-[15px]" : "text-[13px]"}`}>{label}</h2>}
+            {tab === "audio" && !done && (
+              <>
+              <LockReason.Provider value={null}>
+                <Button className="h-[26px] gap-1.5 px-2.5 text-[12px]" title="Record your voice, or have your text read aloud" onClick={() => void openVoiceover()}>
+                  <Mic size={13} /> Voiceover
+                </Button>
+              </LockReason.Provider>
+              <DubButton />
+              </>
+            )}
             {folded && (
               <IconButton
                 label="Close library (Esc)"
