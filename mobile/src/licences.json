@@ -5207,20 +5207,6 @@
      ]
     },
     {
-     "name": "pollster",
-     "version": "0.4.0",
-     "licence": "Apache-2.0/MIT",
-     "url": "https://github.com/zesterer/pollster",
-     "texts": [
-      {
-       "by": [
-        "Copyright (c) 2020-2021 Joshua Barretto"
-       ],
-       "text": 24
-      }
-     ]
-    },
-    {
      "name": "polycool",
      "version": "0.4.0",
      "licence": "MIT OR Apache-2.0",
