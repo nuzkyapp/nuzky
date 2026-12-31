@@ -463,7 +463,7 @@ export function TranscriptTab() {
       </div>
       <ZoomBar state={zooms} blocker={cutBlocker} />
       <BrollBar state={broll} blocker={null} />
-      <ChaptersBar />
+      <ChaptersBar aboveText />
       <TranscriptText
         tokens={tokens}
         blocker={tightBlocker}

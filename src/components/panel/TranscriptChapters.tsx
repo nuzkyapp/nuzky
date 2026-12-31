@@ -34,7 +34,7 @@ const back = () => document.querySelector<HTMLElement>("[data-chapters-toggle]")
  * The chapters above the text: each with its time in the video as it plays now, which moves the playhead there, and
  * its title to edit; Copy puts the list for YouTube on the clipboard. Esc closes it and focus returns to Chapters.
  */
-export function ChaptersBar() {
+export function ChaptersBar({ aboveText = false }: { aboveText?: boolean }) {
   const open = useChapters((s) => s.open);
   const finding = useChapters((s) => s.finding);
   const { list, error } = useChapterList();
@@ -129,7 +129,7 @@ export function ChaptersBar() {
           <X size={14} />
         </IconButton>
       </div>
-      <div className="above-another scroll-shown mt-1.5 flex min-h-0 flex-col gap-1.5 overflow-y-auto px-3.5">
+      <div className={`${aboveText ? "above-another" : ""} scroll-shown mt-1.5 flex min-h-0 flex-col gap-1.5 overflow-y-auto px-3.5`}>
         {chapters.length > 0 && (
           <ol className="flex flex-col" aria-label="Chapters in the order they play">
             {chapters.map((c, i) => (
