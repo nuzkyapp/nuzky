@@ -119,12 +119,14 @@ export function WholeRow({
   const open = () => {
     requestAnimationFrame(() => openAt.current > 0 && scroll.current?.scrollTo({ x: openAt.current * step, animated: false }));
   };
-  useEffect(() => {
-    if (!known || awaited || opened.current) return;
+  const openFirst = useEffectEvent(() => {
     opened.current = true;
     openAt.current = page;
     open();
-  }, [known, awaited, page, step]);
+  });
+  useEffect(() => {
+    if (known && !awaited && !opened.current) openFirst();
+  }, [known, awaited]);
 
   const view = (x: number) => {
     if (!onView || !known) return;
