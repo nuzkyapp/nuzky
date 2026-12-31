@@ -6,7 +6,7 @@ import { formatDuration } from "../../lib/time";
 import type { BrollSuggestions, SuggestedBroll, TranscriptView } from "../../lib/types";
 import { Button, IconButton } from "../ui";
 
-const NO_RECORDING = "No screen recording in this project yet. Record your screen in Media, then suggest B-roll again.";
+const NO_RECORDING = "No screen recording in this project yet. Record your screen in Media first.";
 const NO_MATCH = "No recording here is named after an app or tool you mention.";
 
 export interface BrollSuggestionState {

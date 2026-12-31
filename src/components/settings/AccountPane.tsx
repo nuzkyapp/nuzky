@@ -93,7 +93,7 @@ function SignedOut({ email }: { email: string | null }) {
         <div>
           <h3 className="text-[13px] font-semibold text-fg">Sign in to Nuzky</h3>
           <p className="mt-1 text-[12px] leading-[18px] text-muted">
-            Your projects copy between your phone and this computer by themselves, straight over your Wi-Fi, and Your style comes along to every device. Everything in Nuzky works without an account.
+            Your projects and your style on your phone and this computer. Nuzky works without an account too.
           </p>
         </div>
         {waiting ? (
@@ -101,7 +101,7 @@ function SignedOut({ email }: { email: string | null }) {
         ) : (
           <>
             <SignInButtons />
-            <p className="text-[12px] text-muted">Each opens your browser. Use the same one on your phone.</p>
+            <p className="text-[12px] text-muted">Use the same one on your phone.</p>
           </>
         )}
       </section>
@@ -163,7 +163,7 @@ function Devices() {
   const last = (ms: number | null) => (ms ? `Last connected ${when(ms)}` : "Not connected yet");
   const devices = status?.devices ?? [];
   return (
-    <Group title="Your devices" note="Projects and videos go straight between your phone and this computer over your Wi-Fi, never through Nuzky's server.">
+    <Group title="Your devices" note="Projects and videos go over your Wi-Fi, never through Nuzky's server.">
       <Item icon={<Laptop size={15} />} title={THIS_COMPUTER} detail="All your projects" />
       {devices.map((device) => (
         <Item
@@ -264,7 +264,7 @@ export function AccountPane() {
               <AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" />
               {notice === "ended"
                 ? "Your sign-in ended. Sign in again to keep using your account."
-                : "Signed out on this computer, but Nuzky couldn't reach the account server to end the sign-in there."}
+                : "Signed out here, but Nuzky couldn't reach the account server to end the sign-in there."}
             </p>
           )}
           <SignedOut email={status?.state === "signedOut" ? status.email : null} />

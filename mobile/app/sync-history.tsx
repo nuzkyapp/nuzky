@@ -175,7 +175,7 @@ function BackToDefault({ view }: { view: StyleView }) {
   const ask = () =>
     Alert.alert(
       'Go back to the default style?',
-      "Your AI goes back to Nuzky's defaults. What was learned from your videos is forgotten; your rules and the style itself come back from History.",
+      "What was learned from your videos is forgotten. Your rules and the style itself come back from History.",
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Back to default', style: 'destructive', onPress: () => changeStyle({ type: 'reset' }, 'Your style is the default now') },

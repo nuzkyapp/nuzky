@@ -159,7 +159,7 @@ def file_dialog(r):
     seen = time.monotonic() - first
     r.check('the check of the closed dialog leaves the new one alone', hid < 2.9 and seen < 3.6 and still, [hid, seen])
     closed = wait(lambda: webdriver('GET', sheet) is None, 6)
-    told = wait(lambda: "macOS didn't show the window for choosing a file. Quit Nuzky, open it again" in r.s.run(toasts), 5)
+    told = wait(lambda: "macOS didn't show the window for choosing a file. Quit Nuzky and open it again" in r.s.run(toasts), 5)
     r.check('Nuzky closes it within seconds and a toast says to reopen Nuzky', closed and told, r.s.run(toasts))
     r.check('the export dialog stays open and nothing is exported', r.s.run(DIALOG)
             and not any(j['kind'] == 'export' for j in r.state()['jobs']), r.state()['jobs'])

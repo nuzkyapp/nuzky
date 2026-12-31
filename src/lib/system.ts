@@ -10,6 +10,9 @@ export const ON_THIS_COMPUTER = MAC ? "on this Mac" : "on this computer";
 /** Set at boot: in a Flatpak that keeps the computer's programs from Nuzky, the terminal command that lets it start them. */
 export const useSandbox = create<{ allowPrograms: string | null }>(() => ({ allowPrograms: null }));
 
+/** What to do when the system keychain refuses Nuzky. */
+export const KEYCHAIN_HELP = MAC || WINDOWS ? "Allow Nuzky when the system asks." : "Start GNOME Keyring or KWallet, then restart Nuzky.";
+
 /** What the system calls the place deleted files go to. */
 export const TRASH = WINDOWS ? "Recycle Bin" : "Trash";
 

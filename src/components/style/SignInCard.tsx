@@ -29,7 +29,7 @@ export function SignInCard() {
           <h2 id="style-sign-in-title" className="text-[13px] font-medium text-fg">
             Keep your style on every device
           </h2>
-          <p className="text-[12px] text-muted">Sign in and Your style and your caption styles come along to every device you edit on, your phone too.</p>
+          <p className="text-[12px] text-muted">Sign in to have your style and caption styles on every device.</p>
         </div>
         <IconButton label="Don't show again" onClick={close}>
           <X size={14} />

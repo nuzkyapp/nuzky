@@ -1124,8 +1124,8 @@ export async function toggleTrackLink() {
   });
   if (!done) return;
   const text = linked
-    ? "Tracks linked: trimming and deleting on the main track moves captions, overlays and sound with the picture again"
-    : "Tracks unlinked: trimming and deleting on the main track leaves captions, overlays and sound where they are, so they can end up over other picture";
+    ? "Tracks linked: captions, overlays and sound move with the main track again"
+    : "Tracks unlinked: captions, overlays and sound stay where they are when you cut the main track";
   toast({ kind: "info", text, action: undoAction(done) });
 }
 

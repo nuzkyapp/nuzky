@@ -124,7 +124,7 @@ export function TemplatesPage() {
               {mine.length > 0 ? (
                 <Grid templates={mine} label="Your templates" />
               ) : (
-                <p className="max-w-[440px] text-[13px] text-muted">None yet. Open a finished project, then save it here as a template: the next video starts with its titles, music and cuts and waits for new shots.</p>
+                <p className="max-w-[440px] text-[13px] text-muted">None yet. Save a finished project here, and your next video starts with its titles, music and cuts.</p>
               )}
             </section>
             <section aria-label="Templates made by Nuzky">

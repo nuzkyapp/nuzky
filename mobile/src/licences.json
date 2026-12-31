@@ -5293,7 +5293,7 @@
     },
     {
      "name": "proc-macro-crate",
-     "version": "1.3.1",
+     "version": "3.5.0",
      "licence": "MIT OR Apache-2.0",
      "url": "https://github.com/bkchr/proc-macro-crate",
      "texts": [
@@ -6602,13 +6602,13 @@
     },
     {
      "name": "toml_datetime",
-     "version": "0.6.3",
+     "version": "1.1.1+spec-1.1.0",
      "licence": "MIT OR Apache-2.0",
      "url": "https://github.com/toml-rs/toml",
      "texts": [
       {
        "by": [
-        "Copyright (c) 2014 Alex Crichton"
+        "Copyright (c) Individual contributors"
        ],
        "text": 24
       }
@@ -6616,7 +6616,21 @@
     },
     {
      "name": "toml_edit",
-     "version": "0.19.15",
+     "version": "0.25.15+spec-1.1.0",
+     "licence": "MIT OR Apache-2.0",
+     "url": "https://github.com/toml-rs/toml",
+     "texts": [
+      {
+       "by": [
+        "Copyright (c) Individual contributors"
+       ],
+       "text": 24
+      }
+     ]
+    },
+    {
+     "name": "toml_parser",
+     "version": "1.1.3+spec-1.1.0",
      "licence": "MIT OR Apache-2.0",
      "url": "https://github.com/toml-rs/toml",
      "texts": [
@@ -7138,7 +7152,7 @@
     },
     {
      "name": "winnow",
-     "version": "0.5.40",
+     "version": "1.0.4",
      "licence": "MIT",
      "url": "https://github.com/winnow-rs/winnow",
      "texts": [

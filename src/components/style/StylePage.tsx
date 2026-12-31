@@ -422,7 +422,7 @@ function ResetDialog({ view, onClose }: { view: StyleView; onClose: () => void }
           Go back to the default style?
         </h2>
         <p id="reset-text" className="mt-2 text-[13px] text-fg/85">
-          Your AI goes back to Nuzky's defaults. What was learned from your videos is forgotten; your rules and the style itself come back from Versions.
+          What was learned from your videos is forgotten. Your rules and the style itself come back from Versions.
         </p>
         <div className="mt-6 flex justify-end gap-2">
           <Button pill onClick={onClose}>
@@ -491,7 +491,7 @@ function Empty() {
   return (
     <div className="mx-auto flex max-w-[420px] flex-col items-center py-16 text-center">
       <h2 className="text-[17px] font-semibold text-fg">Nuzky learns how you edit</h2>
-      <p className="mt-2 text-[13px] text-muted">Export a video you cut, or show it videos and projects you made before. Nothing leaves this computer.</p>
+      <p className="mt-2 text-[13px] text-muted">Export a video you cut, or show it older ones. Nothing leaves this computer.</p>
       <Button pill variant="primary" className="mt-5" onClick={() => useStyle.setState({ learnOpen: true })}>
         Learn my style…
       </Button>

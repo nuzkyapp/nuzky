@@ -58,8 +58,7 @@ export default function MakeSound() {
       <FitSheet title={title}>
         <View style={styles.content}>
           <Text style={styles.text}>
-            {music ? 'Describe the music and AI makes it.' : 'Describe a sound and AI makes it.'} You need an account with credit at
-            OpenRouter, a paid service that runs AI, and its API key. {lengthLabel(USUAL[kind])} of {music ? 'music' : 'sound'} costs about{' '}
+            {music ? 'Describe the music and AI makes it.' : 'Describe a sound and AI makes it.'} It needs an API key of OpenRouter, a paid service. {lengthLabel(USUAL[kind])} of {music ? 'music' : 'sound'} costs about{' '}
             {cost(USUAL[kind])}.
           </Text>
           <Text style={styles.note}>A ChatGPT plan or an Anthropic key can&apos;t make sounds on the phone.</Text>

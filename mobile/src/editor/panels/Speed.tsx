@@ -53,7 +53,7 @@ type Patch = Omit<Extract<EditCmd, { type: 'updateClip' }>, 'type' | 'clipId'>;
 
 export const SpeedPanel = ({ project, item }: { project: Project; item: Item }) => <SpeedOf project={project} items={[item]} />;
 
-const NO_WORDS = 'Played backwards, a clip says no words: it gets no captions and the transcript leaves it out.';
+const NO_WORDS = 'Played backwards, a clip gets no captions or transcript.';
 
 /** How fast clips play, at one speed or along a ramp, and whether backwards. */
 export function SpeedOf({ project, items }: { project: Project; items: Item[] }) {

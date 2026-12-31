@@ -6,12 +6,14 @@ import { Button, Checkbox, trapTab } from "./ui";
 const CHOICES = [
   {
     label: "Problems and usage",
-    detail: "Crashes, errors, which features you use and how fast Nuzky runs. Never your videos, sound, captions or file names.",
+    detail: "Crashes, errors and the features you use.",
+    exact: "Crashes, errors, which features you use and how fast Nuzky runs. Never your videos, sound, captions or file names.",
   },
   {
     label: "AI conversations",
-    detail:
-      "What you write in the AI panel, what the AI answers, the tools it calls with their inputs and why an answer failed, so I can see where it misunderstands you. These can quote what is said in your videos, caption and thumbnail text and web addresses.",
+    detail: "What you write to the AI and what it answers.",
+    exact:
+      "What you write in the AI panel, what the AI answers, the tools it calls with their inputs and why an answer failed. These can quote what is said in your videos, caption and thumbnail text and web addresses.",
   },
 ] as const;
 
@@ -22,7 +24,7 @@ const CHOICES = [
 export function ImproveDialog() {
   const open = useTelemetry((s) => s.open);
   const [ticked, setTicked] = useState<Record<string, boolean>>({});
-  const [example, setExample] = useState(false);
+  const [exact, setExact] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const d = dialog.current;
@@ -69,11 +71,9 @@ export function ImproveDialog() {
             </h2>
             <div id="improve-text" className="mt-2 flex flex-col gap-2 text-[13px]">
               <p className="text-fg/85">
-                I build Nuzky alone in my free time and can only test it on my own videos and my own computer. To make it work well for you too, I need to see where
-                it breaks on other setups and how people really use it.
+                I build it alone and can only test it on my own computer.
               </p>
               <p className="text-[12px] text-muted">Tomáš Mach, author of Nuzky</p>
-              <p className="text-muted">What you share is never tied to your name, email or account. You can change it any time in Settings › Privacy.</p>
             </div>
             <div role="group" aria-label="What Nuzky may send" className="mt-4 flex flex-col rounded-xl bg-white/[.055] shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">
               {CHOICES.map((c, i) => (
@@ -91,17 +91,27 @@ export function ImproveDialog() {
             </div>
             <button
               type="button"
-              aria-expanded={example}
-              onClick={() => setExample(!example)}
+              aria-expanded={exact}
+              onClick={() => setExact(!exact)}
               className="-mx-2 mt-2 flex h-8 items-center gap-1.5 rounded-md px-2 text-[13px] font-semibold transition-colors duration-[120ms] ease-out hover:bg-white/[.05]"
             >
-              {example ? <ChevronDown size={14} className="text-muted" /> : <ChevronRight size={14} className="text-muted" />}
-              Example of a problem report
+              {exact ? <ChevronDown size={14} className="text-muted" /> : <ChevronRight size={14} className="text-muted" />}
+              See exactly what is sent
             </button>
-            {example && (
-              <pre className="mt-1 whitespace-pre-wrap break-words rounded-[10px] bg-black/25 px-3 py-2.5 font-mono text-[11px] leading-[17px] text-fg/80 shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">
-                {REPORT_EXAMPLE.join("\n")}
-              </pre>
+            {exact && (
+              <div className="mt-1 flex flex-col gap-2 text-[12px] text-muted">
+                {CHOICES.map((c) => (
+                  <p key={c.label}>
+                    <span className="font-medium text-fg">{c.label}: </span>
+                    {c.exact}
+                  </p>
+                ))}
+                <p>Never tied to your name, email or account. Settings › Privacy shows what was sent and turns it off.</p>
+                <p>A problem report looks like this:</p>
+                <pre className="whitespace-pre-wrap break-words rounded-[10px] bg-black/25 px-3 py-2.5 font-mono text-[11px] leading-[17px] text-fg/80 shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">
+                  {REPORT_EXAMPLE.join("\n")}
+                </pre>
+              </div>
             )}
           </div>
           <div className="flex shrink-0 justify-end gap-2 px-6 pt-4 pb-6">

@@ -223,7 +223,7 @@ function Settings({
   return (
     <>
       {issue && (
-        <Note text={`${effect.name} is too slow for the preview on this phone, so the preview goes without it. An export still has it.`} />
+        <Note text={`${effect.name} is too slow for the preview on this phone, so only the export has it.`} />
       )}
       {params.map((param) => (
         <Param

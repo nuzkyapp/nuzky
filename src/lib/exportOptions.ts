@@ -33,8 +33,8 @@ export const AUDIO_FORMATS = [
 export type AudioFormat = (typeof AUDIO_FORMATS)[number]["id"];
 export const LOUDNESS: { id: AudioLoudness; label: string; title?: string }[] = [
   { id: "project", label: "As in project" },
-  { id: "podcast", label: "Podcast −16", title: "Up to −16 LUFS, as podcast apps expect, with music as far under speech as in the project" },
-  { id: "social", label: "Social −14", title: "Up to −14 LUFS, where YouTube, Instagram and TikTok play, with music as far under speech as in the project" },
+  { id: "podcast", label: "Podcast −16", title: "Up to −16 LUFS, as podcast apps expect" },
+  { id: "social", label: "Social −14", title: "Up to −14 LUFS, where YouTube, Instagram and TikTok play" },
 ];
 type PerQuality = Record<ExportRequest["quality"], number>;
 /**

@@ -652,14 +652,12 @@ function ErrorNotice({ code, message, retryText, retryAttachments, retryTask, la
     ) : (
       <>run {cmd} and sign in</>
     );
-  // A message that failed after the agent began answering stays in the conversation, with Try again, not in the field.
-  const kept = retryText !== undefined ? message : <>{message} Your message is still here.</>;
   const [icon, title, body, buttons]: [ReactNode, string, ReactNode, ReactNode] =
     code === "SESSION_GONE"
       ? [
           <AlertTriangle size={16} className="text-warn" />,
           agent === "chatgpt" ? "This chat is too long for ChatGPT" : `${name} no longer has this chat`,
-          agent === "chatgpt" ? message : "It clears old chats after a while, so it can't pick this one up. Start a new chat with your message; this one stays here to read.",
+          agent === "chatgpt" ? message : "It clears old chats after a while. This one stays here to read.",
           button("New chat with this message", () => {
             newChat();
             // A message ChatGPT began answering stays in the old chat, so the new one starts with it in the field.
@@ -672,28 +670,28 @@ function ErrorNotice({ code, message, retryText, retryAttachments, retryTask, la
         ]
       : agent === "chatgpt"
       ? code === "NOT_SIGNED_IN"
-        ? [<AlertCircle size={16} className="text-danger" />, "ChatGPT isn't signed in.", kept, <>{button("Sign in…", continueWithChatGpt)}{retry}{switchTo}</>]
+        ? [<AlertCircle size={16} className="text-danger" />, "ChatGPT isn't signed in.", message, <>{button("Sign in…", continueWithChatGpt)}{retry}{switchTo}</>]
         : code === "USAGE_LIMIT"
           ? [
               // OpenAI asks to keep ChatGPT's identity on its usage-limit message.
               <ChatGptLogo size={16} className="text-warn" />,
               "ChatGPT can't run on your plan right now.",
-              kept,
+              message,
               <>{button(<>Manage usage <ExternalLink size={12} /></>, () => openWebPage("chatGptUsage"))}{retry}{switchTo}</>,
             ]
           : code === "PLAN_UNAVAILABLE"
-            ? [<AlertTriangle size={16} className="text-warn" />, "Nuzky can't use your ChatGPT plan.", kept, <>{button("ChatGPT account…", openChatGpt)}{switchTo}</>]
+            ? [<AlertTriangle size={16} className="text-warn" />, "Nuzky can't use your ChatGPT plan.", message, <>{button("ChatGPT account…", openChatGpt)}{switchTo}</>]
             : [<AlertCircle size={16} className="text-danger" />, "ChatGPT stopped with an error.", <Failure message={message} />, retry]
       : code === "NOT_SIGNED_IN"
-      ? [<AlertCircle size={16} className="text-danger" />, `${name} isn't signed in.`, <>Open a terminal, {signIn}. Your message is still here.</>, <>{retry}{switchTo}</>]
+      ? [<AlertCircle size={16} className="text-danger" />, `${name} isn't signed in.`, <>Open a terminal, {signIn}.</>, <>{retry}{switchTo}</>]
       : code === "USAGE_LIMIT"
-        ? [<AlertTriangle size={16} className="text-warn" />, `${name} usage limit reached.`, <>{message} The limit comes from your plan, not from Nuzky. Your message is still here.</>, switchTo]
+        ? [<AlertTriangle size={16} className="text-warn" />, `${name} usage limit reached.`, message, switchTo]
         : code === "NOT_INSTALLED" && allowPrograms
           ? [
               <AlertCircle size={16} className="text-danger" />,
               `${missingAgent(agent)}.`,
               <>
-                To let it, run this in a terminal, then quit and open Nuzky again. Your message is still here.
+                To let it, run this in a terminal, then restart Nuzky.
                 <Command parts={allowPrograms.split(" ")} />
               </>,
               switchTo,
@@ -702,7 +700,7 @@ function ErrorNotice({ code, message, retryText, retryAttachments, retryTask, la
           ? [
               <AlertCircle size={16} className="text-danger" />,
               `${name} isn't installed.`,
-              <>Install it and sign in from a terminal. Your message is still here.</>,
+              "Install it and sign in from a terminal.",
               <Button className="h-7 px-2.5 text-[12px]" onClick={() => openWebPage(INSTALL[agent as CliAgentId])}>
                 Install <ExternalLink size={12} />
               </Button>,
@@ -782,20 +780,20 @@ function ChatGptSignIn() {
       <h3 className="text-[15px] font-semibold text-fg">{signedIn ? "Allow Nuzky to use your ChatGPT plan" : "Use your ChatGPT plan"}</h3>
       <p className="mb-3 mt-1.5 text-[12px] leading-[18px] text-muted">
         {signedIn
-          ? "Continue with ChatGPT and allow it when the browser asks. If a work or school workspace blocks it, sign out in ChatGPT account… and use a personal account."
-          : "Sign in with ChatGPT, and ChatGPT edits your video right here. What it uses counts toward your ChatGPT plan's usage limits."}
+          ? "Allow it when the browser asks. If a work or school workspace blocks it, use a personal account."
+          : "ChatGPT edits your video right here, within your plan's usage limits."}
       </p>
       <ContinueButton onClick={continueWithChatGpt} />
       {allowPrograms ? (
         <div className="mt-6 w-full">
           <p className="text-[12px] leading-[18px] text-muted">
-            Or use Claude Code, Codex, OpenCode or Gemini here. Flatpak keeps Nuzky from starting programs on your computer. To let it, run this in a terminal, then quit and open Nuzky again.
+            Or let Nuzky start Claude Code, Codex, OpenCode or Gemini outside Flatpak: run this in a terminal, then restart Nuzky.
           </p>
           <Command parts={allowPrograms.split(" ")} />
         </div>
       ) : !agents.some((a) => a.path) && (
         <div className="mt-6 flex w-full flex-col">
-          <p className="mb-1.5 text-[12px] leading-[18px] text-muted">Or use Claude Code, Codex, OpenCode or Gemini: install one, sign in from your terminal, then check again.</p>
+          <p className="mb-1.5 text-[12px] leading-[18px] text-muted">Or install one of these and sign in from your terminal.</p>
           {agents.map((a) => (
             <div key={a.id} className="flex h-9 items-center gap-2.5 border-t border-white/[.07] text-[13px]">
               <AgentMark agent={a.id} />
@@ -852,7 +850,7 @@ function Empty() {
   return (
     <div className="mt-auto flex flex-col gap-0.5">
       <p className="mb-2 px-2 text-[12px] text-muted">
-        {about === "style" ? "Tell the AI how you edit. Once you agree, your style changes here at once, with Undo." : "Edits show up live. One Undo takes back all it did for a message, unless you edit in between."}
+        {about === "style" ? "Tell the AI how you edit. Your style changes once you agree." : "Edits show up live. One Undo takes back a whole message."}
       </p>
       {(about === "style" ? STYLE_STARTERS : draft ? [DRAFT_STARTER, ...STARTERS] : unfilled ? [FILL_STARTER, ...STARTERS] : STARTERS).map(([icon, text]) => (
         <button
@@ -1349,7 +1347,7 @@ function Composer() {
   const sendTitle = !working
     ? "Send (Enter)"
     : agent === "codex" || agent === "opencode"
-      ? `Send now (Enter). ${name} stops its current step and goes on with this, or answers it next when it has not started yet`
+      ? `Send now (Enter). ${name} stops its current step for it`
       : `Send now (Enter). ${name} takes it after its current step`;
   const sendButton = (
     <button
@@ -1471,7 +1469,7 @@ function Composer() {
               {jobText(running[0])}
               {running.length > 1 && <span className="text-muted"> · {running.length - 1} more</span>}
             </span>
-            <Button className="h-6 px-2 text-[12px]" disabled={running.every((j) => j.cancel_requested)} title="Stop what the agent started. It can start it again when you ask." onClick={() => void stop()}>
+            <Button className="h-6 px-2 text-[12px]" disabled={running.every((j) => j.cancel_requested)} title="Stop what the agent started" onClick={() => void stop()}>
               Stop
             </Button>
           </div>
@@ -1515,7 +1513,7 @@ function Composer() {
         />
         <div className="relative flex items-center gap-0.5">
           <IconButton
-              label={pictures ? "Attach pictures or videos. You can also drop them on the chat or paste them." : `${name} can't see pictures here`}
+              label={pictures ? "Attach pictures or videos, or drop or paste them here" : `${name} can't see pictures here`}
               disabled={!pictures}
               onClick={() => void pickAttachments()}
               className="h-7 w-7"
@@ -1553,7 +1551,7 @@ function Composer() {
                 pill
                 className="h-7 gap-1.5 bg-white/[.09]! px-[11px]! text-[12px] font-semibold hover:bg-white/[.14]! aria-disabled:hover:bg-white/[.09]!"
                 disabled={status === "stopping"}
-                title={several ? "Stop all agents. What they did so far stays, and Undo takes it back." : "Stop the agent. What it did so far stays, and Undo takes it back."}
+                title={several ? "Stop all agents. What they did so far stays." : "Stop the agent. What it did so far stays."}
                 onClick={() => void stop()}
               >
                 <Square size={10} strokeWidth={2.5} /> {several ? "Stop all" : "Stop"}

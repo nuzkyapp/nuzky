@@ -306,7 +306,7 @@ export function acceptVersion({ plugin, effect, version, installed, transition, 
 /** What an effect's row in the inspector says about it. */
 export function issueRow(i: EffectIssue) {
   if (i.installed) return `This project was made with version ${i.version}. Version ${i.installed} is installed, so it may look different.`;
-  if (i.slow) return "It's too slow for the preview on this computer, so the preview goes without it. An export still has it.";
+  if (i.slow) return "It's too slow for the preview on this computer, so only the export has it.";
   const without = i.transition ? "this cut has a plain transition instead" : "the clip is drawn without it";
   if (i.newer) return `It needs a newer Nuzky, so ${without}. Update Nuzky to see it.`;
   return i.broken ? `It has an error, so ${without}.` : `It isn't installed on this computer, so ${without}.`;
@@ -317,7 +317,7 @@ export function drawnWithout(issues: EffectIssue[]) {
   const one = issues.length === 1;
   const who = names(issues.map((i) => i.name));
   if (issues[0].newer) return `${who} ${one ? "needs" : "need"} a newer Nuzky, so the video plays and exports without ${one ? "it" : "them"}. Update Nuzky to see ${one ? "it" : "them"}.`;
-  if (issues[0].slow) return `${who} ${one ? "is" : "are"} too slow for the preview on this computer, so the preview plays without ${one ? "it" : "them"}. An export still has ${one ? "it" : "them"}.`;
+  if (issues[0].slow) return `${who} ${one ? "is" : "are"} too slow for the preview on this computer, so only the export has ${one ? "it" : "them"}.`;
   return issues[0].broken
     ? `${who} ${one ? "has an error" : "have errors"}, so the video plays without ${one ? "it" : "them"}.`
     : `${who} ${one ? "isn't" : "aren't"} installed on this computer, so the video plays and exports without ${one ? "it" : "them"}.`;

@@ -71,8 +71,7 @@ export default function Report() {
           )}
         </View>
         <Text style={styles.note}>
-          It names no folders, captions or other text of your projects. The form on GitHub is public. Nothing is sent until you share the
-          report or submit the form.
+          It has no folders or text of your projects. The form on GitHub is public, and nothing is sent until you submit it or share the report.
         </Text>
       </ScrollView>
       <View style={[styles.footer, { paddingBottom: typing ? 16 : Math.max(insets.bottom, 16) }]}>

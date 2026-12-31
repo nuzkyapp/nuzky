@@ -19,7 +19,7 @@ type SignedIn = Extract<AccountStatus, { state: 'signedIn' }>;
 
 const NOTICE = {
   ended: 'Your sign-in ended. Sign in again to keep using your account.',
-  notRevoked: "Signed out on this phone, but Nuzky couldn't reach the account server to end the sign-in there.",
+  notRevoked: "Signed out here, but Nuzky couldn't reach the account server to end the sign-in there.",
 };
 
 /** The optional Nuzky account: signing in, or who is signed in, how their style syncs, and its password and deletion. */
@@ -47,8 +47,7 @@ export default function Account() {
           <>
             {status.notice && <Warning text={NOTICE[status.notice]} />}
             <Text style={styles.text}>
-              Your projects copy between your phone and your computer over Wi-Fi, and Your style comes along. Use the same account on both.
-              Everything in Nuzky works without one.
+              Use the same account on your computer, and your projects and your style are on both. Nuzky works without one too.
             </Text>
             <SignInButtons email={status.email} />
           </>
@@ -90,7 +89,7 @@ function SignedInAccount({ status }: { status: SignedIn }) {
   const askDelete = () =>
     Alert.alert(
       'Delete your Nuzky account?',
-      "You delete it on Nuzky's account page, which opens now. Your email, your devices, your synced style and caption styles and their history go for good. Everything on this phone stays.",
+      "You confirm it on the page that opens. Your email, devices and synced styles go for good; everything on this phone stays.",
       [
         { text: 'Cancel', style: 'cancel' },
         { text: 'Continue', style: 'destructive', onPress: () => openAccountPage('#delete') },

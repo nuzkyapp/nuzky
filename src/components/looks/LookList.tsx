@@ -38,7 +38,7 @@ export function LookList({ height }: { height: number }) {
           <Button variant="ghost" className="h-7 px-2.5 text-[12px]" title="Close without using a version (Esc). They stay in the chat." onClick={closeLooks}>
             Keep the project as it is
           </Button>
-          <Button variant="primary" pill disabled={using || !shown} title="Put this version in the project. Undo takes it back, and the others stay in the chat." onClick={() => void takeLook()} className="max-w-[240px]">
+          <Button variant="primary" pill disabled={using || !shown} title="Put this version in the project. The others stay in the chat." onClick={() => void takeLook()} className="max-w-[240px]">
             <span className="truncate">Use {shown?.name ?? "this version"}</span>
           </Button>
         </div>

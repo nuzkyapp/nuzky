@@ -130,7 +130,7 @@ function Moment({ project, c }: { project: Project; c: ReelCandidate }) {
       <View style={styles.words}>
         {error && <Note text={error} />}
         {!view && !error && <ActivityIndicator color={color.muted} style={styles.waiting} />}
-        {changed && <Note text="The video changed since this reel was found. Find again proposes it anew." />}
+        {changed && <Note text="The video changed since this reel was found. Use Find again." />}
         {said && (
           <>
             <Ends tokens={tokens} why={why} onPut={put} />
@@ -160,7 +160,7 @@ function Moment({ project, c }: { project: Project; c: ReelCandidate }) {
           kind={picked ? 'raised' : 'prominent'}
           Icon={picked ? Check : undefined}
           label={picked ? 'Checked' : 'Check'}
-          reason={changed ? 'Its words moved since it was found. Find again proposes it anew.' : decided}
+          reason={changed ? 'Its words moved since it was found. Use Find again.' : decided}
           onPress={() => setStatus([c.id], picked ? 'proposed' : 'picked')}
           style={styles.flex}
         />

@@ -47,7 +47,7 @@ function KeepTracks({ project }: { project: Project }) {
           key={t.id}
           label={names(t.clips) || t.name}
           checked={t.keepInPlace}
-          title="Checked: this track is not cut and keeps playing across cuts. Unchecked: it is cut together with the video."
+          title="Checked, this track keeps playing across cuts"
           onChange={(v) => useEditor.getState().edit({ type: "updateTrack", trackId: t.id, keepInPlace: v })}
         />
       ))}

@@ -101,8 +101,8 @@ async function toggleLink(project: Project) {
   const done = await edit([{ type: 'linkTracks', linked }]);
   sayDone(
     linked
-      ? 'Tracks linked: trimming and deleting on the main track moves captions, overlays and sound with the picture again.'
-      : 'Tracks unlinked: trimming and deleting on the main track leaves captions, overlays and sound where they are.',
+      ? 'Tracks linked: captions, overlays and sound move with the main track again.'
+      : 'Tracks unlinked: captions, overlays and sound stay where they are when you cut the main track.',
     done,
   );
 }

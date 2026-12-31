@@ -121,9 +121,9 @@ function Step({ manage }: { manage: boolean }) {
   const label = (id: string) => models.find((m) => m.id === id)?.label ?? id;
   const chosen =
     setup.picked !== null && model !== setup.automatic
-      ? `You picked this model; pick ${label(setup.automatic)} to let Nuzky choose again. Transcripts and captions you already have stay as they are until you choose Transcribe again.`
+      ? `You picked this model. Pick ${label(setup.automatic)} to let Nuzky choose again.`
       : model === setup.recommended
-        ? "Nuzky chose this model for this computer and language."
+        ? null
         : "Nuzky uses the most accurate model you have downloaded.";
   const pick = async (id: string) => {
     setRemoved(null);
@@ -172,11 +172,12 @@ function Step({ manage }: { manage: boolean }) {
           label="Spoken language"
           hint={
             setup.language === "auto"
-              ? "Word times are measured in Czech and English; pick one to download its word timing model now."
-              : (language === "auto" ? `Nuzky hears what each video is spoken in, and goes with ${name} when it can't tell. ` : "") +
-                (setup.wordTimingMb === null
-                  ? `Word times in ${name} are estimates, so a cut between words can land slightly off.`
-                  : `${name} has a word timing model, so cuts land between words.`)
+              ? "Cuts between words are the most exact in Czech and English."
+              : language === "auto"
+                ? `Nuzky hears what each video is spoken in, and goes with ${name} when it can't tell.`
+                : setup.wordTimingMb === null
+                  ? `In ${name}, a cut between words can land slightly off.`
+                  : undefined
           }
         >
           <Select value={language} disabled={!!(lock ?? busy)} title={lock ?? busy ?? undefined} onChange={(e) => {
@@ -257,24 +258,20 @@ function Step({ manage }: { manage: boolean }) {
             );
           })}
         </div>
-        {manage && <p className="text-[12px] text-muted">{chosen}</p>}
+        {manage && chosen && <p className="text-[12px] text-muted">{chosen}</p>}
         {setup.cardFailed ? (
           <div className="flex items-center gap-3">
             <p className="min-w-0 flex-1 text-[12px] text-muted">
-              The graphics card closed Nuzky while it recognised speech, so the processor does it now and smaller models are much quicker. Update the graphics driver before you use the card again.
+              The graphics card closed Nuzky, so the slower processor recognises speech now. Update its driver before you use the card again.
             </p>
             <Button disabled={!!(lock ?? busy)} disabledReason={lock ?? busy ?? undefined} onClick={() => void returnToCard()} className="shrink-0">
               Use the graphics card
             </Button>
           </div>
         ) : (
-          <p className="text-[12px] text-muted">
-            {!setup.gpu
-              ? "This computer recognises speech on its processor, so smaller models are much quicker."
-              : setup.smallCard
-                ? "This computer recognises speech on its graphics card, which has little memory for the largest model."
-                : "This computer recognises speech on its graphics card."}
-          </p>
+          (!setup.gpu || setup.smallCard) && (
+            <p className="text-[12px] text-muted">{setup.gpu ? "This computer's graphics card has little memory for the largest model." : "Smaller models are much quicker on this computer."}</p>
+          )
         )}
       </div>
       {running ? (

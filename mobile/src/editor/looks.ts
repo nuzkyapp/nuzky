@@ -141,7 +141,7 @@ export function useLookIssues() {
         const [are, them] = slow.length === 1 ? ['is', 'it'] : ['are', 'them'];
         const text = [
           withoutText(without, 'the video plays and exports'),
-          ...(slow.length === 0 ? [] : [`${listed(slow)} ${are} too slow for the preview on this phone, so the preview plays without ${them}. An export still has ${them}.`]),
+          ...(slow.length === 0 ? [] : [`${listed(slow)} ${are} too slow for the preview on this phone, so only the export has ${them}.`]),
         ].filter(Boolean).join(' ');
         if (text) say(text, without.luts.length > 0 ? { label: 'Import LUT', run: () => importLut([]) } : null);
       })

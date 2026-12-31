@@ -34,8 +34,7 @@ export default function SoundSources() {
     <FitSheet title="Where to search">
       <View style={styles.content}>
         <Text style={styles.body}>
-          Openverse finds music and sounds from Freesound and Wikimedia Commons, only under CC0 and CC BY. Searching sends only what you
-          type, never your project.
+          Openverse finds free music and sounds (CC0 and CC BY). Only what you type is sent.
         </Text>
         {settings?.hasKey && (
           <Group style={styles.card}>
@@ -47,7 +46,7 @@ export default function SoundSources() {
           </Group>
         )}
         <Text style={styles.body}>
-          Freesound needs your own free API key. It offers the key only for non-commercial use; the sounds stay CC0 or CC BY.
+          Freesound needs your own API key, free for non-commercial use.
         </Text>
         {settings && !settings.hasKey && (
           <>

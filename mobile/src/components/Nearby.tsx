@@ -68,7 +68,7 @@ export function ComputerRow() {
         <View style={styles.words}>
           <Text style={styles.name}>Now sign in on your computer</Text>
           <Text style={styles.detail}>
-            Get Nuzky at nuzky.app and sign in there with the same account. Your projects then show on both.
+            Get Nuzky at nuzky.app and sign in with the same account.
           </Text>
         </View>
         <Pressable
@@ -277,7 +277,7 @@ export function NewAccountNotice({ bottom }: { bottom: number }) {
       asks
       Icon={Laptop}
       title="This is a new account"
-      text="If you already use Nuzky on your computer, sign in with the account you have there. With two accounts, your projects don't copy."
+      text="If you use Nuzky on your computer, sign in with the same account."
       action="Scan the code on my computer"
       onAction={() => router.push('/scan')}
       more={{ label: 'Keep this account', onPress: keepAccount }}

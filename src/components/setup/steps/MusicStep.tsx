@@ -41,8 +41,8 @@ function Step() {
   return (
     <div className="flex flex-col gap-3 pt-3">
       <p className={`leading-[18px] ${quiet ? "text-[12px] text-muted" : "text-[13px] text-fg"}`}>
-        Nuzky can add a song from a YouTube or YouTube Music link in Audio's Music tab.
-        <span className="block text-muted">It needs yt-dlp, a free tool. Nuzky keeps its own copy up to date, so YouTube doesn't refuse an old one.</span>
+        Add a song from a YouTube link in Audio's Music tab.
+        <span className="block text-muted">It needs yt-dlp, a free tool that Nuzky keeps up to date.</span>
       </p>
       {done ? (
         <p className="flex items-center gap-1.5 text-[12px] text-fg">

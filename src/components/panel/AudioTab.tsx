@@ -27,7 +27,7 @@ function AudioItem({ asset }: { asset: Asset }) {
       onPointerDown={assetDragHandler(asset.id)}
       onDoubleClick={() => addAtPlayhead(asset.id)}
       className="group relative flex cursor-grab items-center gap-2.5 rounded-xl p-1.5 hover:bg-raised active:cursor-grabbing"
-      title={`${asset.name}${asset.credit ? `\nBy ${asset.credit.author}, ${asset.credit.license === "by" ? "CC BY" : "CC0"} ${asset.credit.licenseVersion}` : ""}\nDrag onto the timeline, or press + to add at the playhead`}
+      title={`${asset.name}${asset.credit ? `\nBy ${asset.credit.author}, ${asset.credit.license === "by" ? "CC BY" : "CC0"} ${asset.credit.licenseVersion}` : ""}\nDrag it onto the timeline or press +`}
     >
       <div className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-md ${missing ? "bg-bg text-warn" : "bg-clip-audio text-fg"}`}>
         {missing ? <TriangleAlert size={18} /> : <AudioLines size={18} />}

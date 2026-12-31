@@ -56,7 +56,7 @@ export function GalleryList() {
     void loadGallery();
   }, []);
   if (error) return <Problem error={error} />;
-  const shared = <p className="shrink-0 px-3.5 pt-1 pb-1.5 text-[12px] text-muted">Shared by other people. Nuzky’s maintainer checks each one before it’s listed.</p>;
+  const shared = <p className="shrink-0 px-3.5 pt-1 pb-1.5 text-[12px] text-muted">Shared by other people and checked by Nuzky’s maintainer.</p>;
   if (!list)
     return (
       <>

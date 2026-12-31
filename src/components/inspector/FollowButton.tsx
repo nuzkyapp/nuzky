@@ -32,7 +32,7 @@ export function FollowButton({ clip, asset }: { clip: Clip; asset: Asset }) {
         title={
           picking
             ? "Stop choosing what to follow"
-            : `Box a person or a thing in the preview, and the picture keeps it in the frame through the clip${clip.keyframes.length > 0 ? ", replacing the clip's keyframes" : ""}`
+            : `Box a person or a thing, and the picture follows it${clip.keyframes.length > 0 ? ", replacing the clip's keyframes" : ""}`
         }
         onClick={() => (picking ? stopPicking() : startPicking(clip.id))}
       >

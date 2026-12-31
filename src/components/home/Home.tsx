@@ -636,7 +636,7 @@ function DraftsPage() {
   if (drafts?.length === 0)
     return (
       <Empty icon={<Film size={28} className="text-muted" />} title="No CapCut drafts on this computer">
-        <span className="block">Drafts CapCut keeps here show up by themselves. For drafts kept elsewhere, add their folder.</span>
+        <span className="block">Keep them elsewhere? Add their folder.</span>
         <Button pill onClick={() => void addDraftFolder()} className="mt-4">
           <FolderPlus size={15} /> Add a draft folder…
         </Button>
@@ -659,7 +659,7 @@ export function SpeechNote({ query, said, hits, projects, inScope, collection }:
       {text}
     </p>
   );
-  if (result.transcribed === 0) return note(`${collection ? `No project in ${collection}` : "None of your projects"} is transcribed yet, so only names were searched. Transcribe a project in its Transcript tab.`);
+  if (result.transcribed === 0) return note(`${collection ? `No project in ${collection}` : "None of your projects"} is transcribed yet, so only names were searched.`);
   return (
     <>
       {hits === 0 && <p className="py-1 text-[13px] text-muted">Nobody says “{query.trim()}” in {collection ? `the transcribed videos of ${collection}` : "your transcribed videos"}.</p>}

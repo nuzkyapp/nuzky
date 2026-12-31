@@ -465,7 +465,7 @@ function useBackendEvents() {
     );
     offs.push(
       listen("file-dialog-hidden", () =>
-        useEditor.getState().toast({ kind: "error", text: "macOS didn't show the window for choosing a file. Quit Nuzky, open it again and try once more." }),
+        useEditor.getState().toast({ kind: "error", text: "macOS didn't show the window for choosing a file. Quit Nuzky and open it again." }),
       ),
     );
     // A reloaded page starts on the projects, while the backend still remembers the editor.
@@ -484,14 +484,14 @@ function useBackendEvents() {
     offs.push(listen("settings-set-aside", setAside));
     offs.push(
       listen("sound-failed", () =>
-        useEditor.getState().toast({ kind: "error", text: "The sound output didn't open, so the preview plays without sound. Check the system's sound settings or restart the computer." }),
+        useEditor.getState().toast({ kind: "error", text: "The sound output didn't open, so the preview is silent. Check the system's sound settings." }),
       ),
     );
     setAside();
     offs.push(listen("close-while-installing", () => useEditor.getState().toast({ kind: "info", text: `Installing ${useUpdates.getState().back ? `Nuzky ${useUpdates.getState().back}` : "the update"}. Nuzky restarts in a moment.` })));
     offs.push(
       listen<string>("close-save-failed", (e) =>
-        useEditor.getState().toast({ kind: "error", text: `Your last changes could not be saved: ${e.payload}. Free some disk space and close again, or close again to quit without them.` }),
+        useEditor.getState().toast({ kind: "error", text: `Your last changes could not be saved: ${e.payload}. Free some disk space, or close again to quit without them.` }),
       ),
     );
     offs.push(
@@ -680,7 +680,7 @@ async function sayCardFailed() {
   if (!(await api.speechCardNotice().catch(() => false))) return;
   useEditor.getState().toast({
     kind: "warning",
-    text: "Your graphics card closed Nuzky while it recognised speech, so the processor recognises it now, which takes longer. After you update the graphics driver, you can use the card again.",
+    text: "Your graphics card closed Nuzky while it recognised speech, so the slower processor does it now.",
     action: { label: "Open Settings", run: () => openSettings("models", "speech") },
   });
 }
