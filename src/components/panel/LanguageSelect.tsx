@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { yoursFirst, type Language } from "../../lib/languages";
 import { chosenLanguages, rememberLanguage } from "../../lib/chosenLanguages";
 import { Select } from "./SpeechControls";
@@ -11,7 +12,9 @@ const options = (languages: Language[]) =>
 
 /** A menu of languages, with those the user chose before and those of the computer above the rest. */
 export function LanguageSelect({ languages, value, onChange, ...rest }: { languages: Language[]; value: string; onChange: (code: string) => void; "aria-label"?: string }) {
-  const { yours, others } = yoursFirst(languages, chosenLanguages(), navigator.languages);
+  // The order stays while the menu is there: on Windows the arrow keys pick at once, and would go round in a moving one.
+  const [chosen] = useState(chosenLanguages);
+  const { yours, others } = yoursFirst(languages, chosen, navigator.languages);
   return (
     <Select
       {...rest}

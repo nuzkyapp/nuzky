@@ -98,7 +98,7 @@ pub struct SpokenWord {
 }
 
 #[derive(Deserialize)]
-struct Alignment {
+pub(crate) struct Alignment {
     characters: Vec<String>,
     character_start_times_seconds: Vec<f64>,
     character_end_times_seconds: Vec<f64>,
@@ -264,8 +264,10 @@ pub(crate) fn split(text: &str, longest: usize) -> Vec<&str> {
     let (mut parts, mut rest) = (Vec::new(), text.trim());
     while let Some((end, _)) = rest.char_indices().nth(longest) {
         let head = &rest[..end];
-        let sentence = head.rmatch_indices(['.', '!', '?', '…', '\n']).map(|(at, mark)| at + mark.len());
-        let cut = sentence.into_iter().find(|&at| rest[at..].starts_with(char::is_whitespace));
+        let sentence = head.rmatch_indices(['.', '!', '?', '…', '\n', '。', '！', '？']);
+        let ends = |at: usize, mark: &str| mark.len() > 1 && mark != "…" || rest[at..].starts_with(char::is_whitespace);
+        let cut =
+            sentence.map(|(at, mark)| (at + mark.len(), mark)).find(|&(at, mark)| ends(at, mark)).map(|(at, _)| at);
         let cut = cut.or_else(|| head.rfind(char::is_whitespace)).filter(|&at| at > 0).unwrap_or(end);
         parts.push(rest[..cut].trim_end());
         rest = rest[cut..].trim_start();
@@ -276,7 +278,20 @@ pub(crate) fn split(text: &str, longest: usize) -> Vec<&str> {
     parts
 }
 
-fn words(times: &Alignment, from_us: i64) -> Vec<SpokenWord> {
+/// Whether a word written without spaces, as in Chinese and Japanese, ends before `next`: after a mark, where a Japanese
+/// phrase ends, which is written in hiragana, or once it is long. Captions could not be cut anywhere else.
+fn ends_before(word: &str, next: &str) -> bool {
+    let hiragana = |c: char| ('\u{3041}'..='\u{309f}').contains(&c);
+    let spaceless = |c: char| matches!(c, '\u{3041}'..='\u{30ff}' | '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}');
+    let (Some(last), Some(next)) = (word.chars().last(), next.chars().next()) else { return false };
+    if !spaceless(next) || "ぁぃぅぇぉっゃゅょァィゥェォッャュョー・々".contains(next) {
+        return false;
+    }
+    let long = word.chars().count();
+    "。、，！？；：".contains(last) || long >= 4 && hiragana(last) && !hiragana(next) || long >= 8
+}
+
+pub(crate) fn words(times: &Alignment, from_us: i64) -> Vec<SpokenWord> {
     let us = |seconds: f64| from_us + (seconds * 1e6).round() as i64;
     let spans = times.character_start_times_seconds.iter().zip(&times.character_end_times_seconds);
     let mut words: Vec<SpokenWord> = Vec::new();
@@ -284,7 +299,7 @@ fn words(times: &Alignment, from_us: i64) -> Vec<SpokenWord> {
     for (letter, (&start, &end)) in times.characters.iter().zip(spans) {
         if letter.chars().all(char::is_whitespace) {
             inside = false;
-        } else if let Some(word) = words.last_mut().filter(|_| inside) {
+        } else if let Some(word) = words.last_mut().filter(|word| inside && !ends_before(&word.text, letter)) {
             word.text += letter;
             word.end_us = us(end);
         } else {

@@ -479,7 +479,7 @@ fn record(made: &Made, asset: &Asset, voice: &Voice, transcripts: &TranscriptSto
         .map(|w| Word { start_us: end(w.start_us), end_us: end(w.end_us), text: w.text.clone(), probability: 1.0 })
         .collect();
     let segments = words
-        .split_inclusive(|word| word.text.ends_with(['.', '!', '?', '…']))
+        .split_inclusive(|word| word.text.ends_with(['.', '!', '?', '…', '。', '！', '？']))
         .filter_map(|said| {
             let text = said.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
             Some(Segment { start_us: said.first()?.start_us, end_us: said.last()?.end_us, text })

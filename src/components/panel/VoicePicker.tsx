@@ -88,12 +88,16 @@ export function VoicePicker({ voices, value, listed, onChange, onShown }: { voic
   const voice = voices.find((v) => v.id === value);
   const languages = languagesOf(voices);
   const [open, setOpen] = useState(!value);
-  const [shown, setShown] = useState(voice?.language ?? yoursFirst(languages, chosenLanguages(), navigator.languages).yours[0]?.[0] ?? "en");
+  const [asked, setShown] = useState(voice?.language);
+  // Without the account its languages are gone too.
+  const shown = languages.find(([code]) => code === asked)?.[0] ?? yoursFirst(languages, chosenLanguages(), navigator.languages).yours[0]?.[0] ?? "en";
   const root = useRef<HTMLDivElement>(null);
-  // A clip selected on the timeline, or a voice picked elsewhere, may speak another language.
+  // A clip selected on the timeline, or a voice picked elsewhere, may speak another language. Listing the voices again
+  // leaves the language the user looks at.
+  const speaks = voice?.language;
   useEffect(() => {
-    if (voice) setShown(voice.language);
-  }, [voice]);
+    if (speaks) setShown(speaks);
+  }, [value, speaks]);
   const shownName = languages.find(([code]) => code === shown)?.[1] ?? "English";
   useEffect(() => onShown(shownName), [onShown, shownName]);
   useEffect(() => {

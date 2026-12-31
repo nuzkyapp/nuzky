@@ -94,7 +94,15 @@ pub fn voice(id: &str) -> Option<Voice> {
 /// The account's voices in a language by the name the detector gives it (`speak::unspoken`).
 pub fn voices_in(language: &str) -> Vec<Voice> {
     let Listed { voices, languages } = kept();
-    let named = |(code, name): &(String, String)| name == language || code == "zh" && language == "Mandarin";
+    // The detector calls these otherwise than ElevenLabs.
+    let called = match language {
+        "Mandarin" => "zh",
+        "Slovene" => "sl",
+        "Tagalog" => "fil",
+        "Bokmal" => "no",
+        _ => "",
+    };
+    let named = |(code, name): &(String, String)| name == language || code == called;
     let Some(language) = languages.into_iter().find(named) else { return Vec::new() };
     voices.into_iter().map(|info| speaking(info, language.clone())).collect()
 }

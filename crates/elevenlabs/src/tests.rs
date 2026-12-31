@@ -128,5 +128,20 @@ fn a_long_text_is_read_in_parts_with_every_word_in_its_time() {
     assert_eq!(spoken.samples.len(), 48_000);
     let starts: Vec<i64> = spoken.words.iter().map(|w| w.start_us).collect();
     assert_eq!(starts, [0, 500_000, 1_000_000, 1_500_000]);
+    let said = "昨日は公園で、大きな犬に会いました。とても楽しかった！";
+    let at = |i: usize| i as f64 / 10.0;
+    let letters: Vec<String> = said.chars().map(String::from).collect();
+    let times = json!({"characters": letters, "character_start_times_seconds": (0..letters.len()).map(at).collect::<Vec<_>>(),
+        "character_end_times_seconds": (1..=letters.len()).map(at).collect::<Vec<_>>()});
+    let words = speech::words(&serde_json::from_value(times).unwrap(), 0);
+    let said_at: Vec<(&str, i64)> = words.iter().map(|w| (&*w.text, w.start_us)).collect();
+    let parts = [
+        ("昨日は公園で、", 0),
+        ("大きな犬に", 700_000),
+        ("会いました。", 1_200_000),
+        ("とても楽しかった！", 1_800_000),
+    ];
+    assert_eq!(said_at, parts);
+    assert_eq!(speech::split(said, 20), ["昨日は公園で、大きな犬に会いました。", "とても楽しかった！"]);
     assert!(speech::split(&text, 500).iter().all(|part| part.ends_with('.') && part.chars().count() <= 500));
 }
