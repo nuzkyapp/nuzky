@@ -1,10 +1,11 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { AlertCircle, ArrowUpFromLine, Clapperboard, Eye, GalleryVerticalEnd, History, ImageIcon, LayoutGrid, Loader2, Redo2, Settings, Smartphone, Sparkles, Undo2 } from "lucide-react";
+import { AlertCircle, ArrowUpFromLine, Clapperboard, Eye, GalleryVerticalEnd, History, LayoutGrid, Loader2, Redo2, Settings, Smartphone, Sparkles, Undo2 } from "lucide-react";
 import { useAgent } from "../lib/agent";
 import { api, errorText } from "../lib/api";
 import { togglePanel, useDock, useWindowSize } from "../lib/dock";
 import { exportCover, openCover, useCover } from "../lib/cover";
-import { chooseDeliverable, deliverableBlocker, useDeliverable } from "../lib/deliverable";
+import { chooseDeliverable, type Deliverable } from "../lib/deliverable";
+import { offersReels, useReels } from "../lib/reels";
 import { stopRecording, useScreen, watchScreenRecording } from "../lib/screen";
 import { useStyle } from "../lib/style";
 import { openTemplate, useTemplate } from "../lib/template";
@@ -288,28 +289,19 @@ function AiToggle() {
   );
 }
 
-/** Video, Reels or Cover: what the user delivers, beside Export. Navigation, not an edit, so the AI lock leaves it alone. */
 function DeliverableSwitch() {
-  const value = useDeliverable();
-  const project = useEditor((s) => s.snap?.project);
+  const reels = useReels((s) => s.open);
+  const offered = useEditor((s) => !!s.snap && offersReels(s.snap.project));
   const narrow = useWindowSize().w < 1280;
-  const option = (id: "video" | "reels" | "cover", name: string, icon: ReactNode) => ({
-    id,
-    name: narrow ? name : undefined,
-    label: narrow ? icon : name,
-    disabled: value === id ? null : deliverableBlocker(id, project),
-  });
+  if (!offered && !reels) return null;
+  const option = (id: Deliverable, name: string, icon: ReactNode) => ({ id, name: narrow ? name : undefined, label: narrow ? icon : name });
   return (
     <Segmented
       variant="bar"
       label="Deliver"
-      value={value}
+      value={reels ? "reels" : "video"}
       onChange={chooseDeliverable}
-      options={[
-        option("video", "Video", <Clapperboard size={15} />),
-        option("reels", "Reels", <GalleryVerticalEnd size={15} />),
-        option("cover", "Cover", <ImageIcon size={15} />),
-      ]}
+      options={[option("video", "Video", <Clapperboard size={15} />), option("reels", "Reels", <GalleryVerticalEnd size={15} />)]}
     />
   );
 }
@@ -376,10 +368,8 @@ export function TopBar() {
   const snap = useEditor((s) => s.snap);
   const { undo, redo } = useEditor.getState();
   const aiRun = useEditor((s) => s.aiRun);
-  const deliverable = useDeliverable();
-  const cover = deliverable === "cover";
-  // Choosing reels makes them, each a project to export on its own; the long video is not exported there.
-  const reels = deliverable === "reels";
+  const cover = useCover((s) => !!s.open);
+  const reels = useReels((s) => s.open) && !cover;
   const empty = !snap || projectDuration(snap.project) === 0;
   const exporting = useExportCapsuleShown();
   // The preview shows a version of the AI's then, and Export would export the project.
@@ -447,7 +437,7 @@ export function TopBar() {
         </div>
         {/* The quality the video exports at sits just before Export; the cover and the reels export their own. */}
         {!cover && !reels && !comparing && <QualityChip />}
-        {!comparing && <DeliverableSwitch />}
+        {!cover && !comparing && <DeliverableSwitch />}
         {exporting ? (
           <ExportCapsule />
         ) : comparing ? null : (

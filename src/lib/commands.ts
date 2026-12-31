@@ -87,7 +87,7 @@ import { ANIMATIONS, DEFAULT_ANIMATION_US, FORMATS, TRANSITIONS } from "./preset
 import { switchBlocked } from "./timelines";
 import { usePreview } from "./preview";
 import { openReelsToFind, useReels } from "./reels";
-import { chooseDeliverable, deliverableBlocker } from "./deliverable";
+import { chooseDeliverable, reelsBlocker } from "./deliverable";
 import { TOOLS, withPeriod, type ToolId } from "./tools";
 import { openPhone } from "./remote";
 import { useSource } from "./source";
@@ -545,7 +545,7 @@ const COMMANDS: Command[] = [
       if (!s.snap) return "Open a project first.";
       if (useReels.getState().open) return "Reels are open.";
       if (usePreview.getState().full) return FULL;
-      const why = deliverableBlocker("reels", s.snap.project);
+      const why = reelsBlocker(s.snap.project);
       return why && `${why}.`;
     },
     run: () => chooseDeliverable("reels"),

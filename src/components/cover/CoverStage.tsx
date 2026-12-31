@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Loader2 } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
-import { COVER_FORMATS, frameAt, chooseFrame, coverFormat, downloadModels, draftCover, editCover, editOverlay, editText, mask, selectPart, switchFormat, thumbnailOf, useCover } from "../../lib/cover";
+import { COVER_FORMATS, closeCover, frameAt, chooseFrame, coverFormat, downloadModels, draftCover, editCover, editOverlay, editText, mask, selectPart, switchFormat, thumbnailOf, useCover } from "../../lib/cover";
 import { useEffectsVersion } from "../../lib/plugins";
 import { projectDuration, useLockWhy, useEditor } from "../../lib/store";
 import { formatTime } from "../../lib/time";
@@ -271,7 +271,6 @@ function StatusChip({ view }: { view: CoverView | null }) {
   );
 }
 
-/** In place of the transport: the frame's time, or the image the cover is made from, and the format. */
 export function CoverBar({ format }: { format: ThumbnailFormat }) {
   const time = useEditor((s) => thumbnailOf(s.snap?.project, format)?.timeUs ?? s.timeUs);
   const image = useEditor((s) => {
@@ -310,6 +309,9 @@ export function CoverBar({ format }: { format: ThumbnailFormat }) {
           options={COVER_FORMATS.map((f) => ({ id: f.id, label: <><span className="@max-[460px]:hidden">{f.label}</span><span className="hidden @max-[460px]:inline">{f.short}</span></>, title: `${f.width}×${f.height}` }))}
         />
       </div>
+      <Button pill className="h-8 justify-self-end px-4 text-[13px] font-semibold" title="Back to the video (Esc)" onClick={closeCover}>
+        Done
+      </Button>
     </div>
   );
 }
