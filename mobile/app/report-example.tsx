@@ -2,7 +2,7 @@ import { StyleSheet, Text, View } from 'react-native';
 
 import { SHARED } from '../src/telemetry';
 import { color, font, type } from '../src/theme';
-import { FitSheet } from '../src/ui';
+import { FitSheet, SheetScroll } from '../src/ui';
 
 const EXAMPLE = `Export failed: MEDIA_UNREADABLE
 File 1 (video, 4 clips): mov · hevc 1080×1920 29.97 fps VFR · rotated 90° · aac 48 kHz · iPhone 15 Pro
@@ -13,7 +13,7 @@ Before it: import 2 files · user splitClip · job captions done · job export s
 export default function ReportExample() {
   return (
     <FitSheet title="What is sent">
-      <View style={styles.content}>
+      <SheetScroll upTo={0.75} style={styles.content}>
         {Object.values(SHARED).map(({ label, detail }) => (
           <View key={label} style={styles.part}>
             <Text style={styles.label}>{label}</Text>
@@ -24,8 +24,11 @@ export default function ReportExample() {
         <Text selectable style={[type.measure, styles.example]}>
           {EXAMPLE}
         </Text>
-        <Text style={styles.detail}>Settings, Privacy shows everything this phone sent, word for word, and deletes it.</Text>
-      </View>
+        <Text style={styles.detail}>
+          Never tied to your name, email or account. Stop sharing any time in Settings, Privacy, which also shows the newest of what this
+          phone sent, word for word, and deletes all of it.
+        </Text>
+      </SheetScroll>
     </FitSheet>
   );
 }
