@@ -56,6 +56,7 @@ import { exportVideo } from "./components/ExportDialog";
 import { addProjects, findDrafts, listenStyle, loadStyle, useStyle } from "./lib/style";
 import { listenTemplate, measure, useTemplate } from "./lib/template";
 import { TEMPLATE_EXTENSION, importTemplate } from "./lib/templates";
+import { dropOnTeam, forTeams } from "./lib/teamHome";
 import { closeCover, closeExport, deleteOverlay, deleteText, loadModels as loadVisionModels, onCoverJob, selectedOverlay, useCover } from "./lib/cover";
 import { answerNextFolder, answerNextSave, foldersAsked, savesAsked } from "./lib/exportFolder";
 import { candidateOf, closeReels, onFindHereJob, onReelsJob, openReelsToFind, playEnding, toggleReelPlay, useReels } from "./lib/reels";
@@ -507,7 +508,7 @@ function useBackendEvents() {
         // While media files are dragged over the window, the timeline shows where they would land.
         if (p.type === "enter") {
           const media = p.paths.filter(isMedia);
-          hasMedia = media.length > 0;
+          hasMedia = media.length > 0 || (useEditor.getState().view === "home" && useLibrary.getState().page === "team" && p.paths.some(forTeams));
           // Several files of one kind, such as songs, are offered only the places that kind can go.
           single = new Set(media.map(mediaKind)).size === 1 ? mediaKind(media[0]) : null;
           several = media.length > 1;
@@ -533,6 +534,8 @@ function useBackendEvents() {
           const project = p.paths.find((path) => path.toLowerCase().endsWith(".nuzky"));
           const media = p.paths.filter(isMedia);
           if (project) return openProject({ path: project, name: project.split(/[\\/]/).pop()?.replace(/\.nuzky$/i, "") ?? "project" });
+          const team = useLibrary.getState().page === "team" ? useTeams.getState().shown : null;
+          if (team) return void dropOnTeam(team, p.paths);
           if (media.length > 0) return newProjectFromMedia(media);
         }
         const paths = p.paths.filter(isMedia);

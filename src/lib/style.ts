@@ -7,6 +7,7 @@ import { listDrafts, rememberDraftFolder } from "./capcut";
 import { showHome, useLibrary } from "./library";
 import { loadModels, resolved, useModels } from "./models";
 import { useEditor } from "./store";
+import { showTeam } from "./teams";
 import { aiNews, learnedNews, learnedText } from "./styleText";
 import type { CapCutDraft, JobEvent, StyleAction, StylePair, StylePairResult, StyleTimelineResult, StyleView, SyncStatus, TimelinePlan } from "./types";
 
@@ -190,6 +191,8 @@ export async function saveLearned(jobId: string): Promise<boolean> {
 }
 
 export function openStyle() {
+  // The person's own style, which shows only among the personal things.
+  showTeam(null);
   useLibrary.setState({ page: "style", selection: [] });
   showHome();
 }

@@ -4,8 +4,8 @@ import { silentClips } from "./songs";
 import { closeSource } from "./source";
 import { currentEpoch, showError, toast, useEditor } from "./store";
 import { stored } from "./stored";
-import { sentence, switchVideo, videoTeam } from "./teamVideo";
-import { changeTeamStyle, confirmProposal, loadTeamItems, loadTeamStyle, openTeamHome, refuseProposal, useTeams } from "./teams";
+import { switchVideo, videoTeam } from "./teamVideo";
+import { changeTeamStyle, confirmProposal, ended, loadTeamItems, loadTeamStyle, openTeamHome, refuseProposal, useTeams } from "./teams";
 import type { TeamStyleProposal } from "./types";
 
 type ProposalItem = Extract<ChatItem, { kind: "teamStyle" }>;
@@ -45,7 +45,7 @@ function showProposals() {
       const next: ChatItem[] = [...items.filter((it) => it.kind !== "teamStyle" || it.decided || it.proposal.id !== proposal.id), { kind: "teamStyle", name: team.team.name, proposal, decided: null }];
       useAgent.setState({ items: next });
       if (chat) void saveChat(chat, next);
-    } else toast({ kind: "info", sticky: true, text: sentence(`AI suggests a change to the style of ${team.team.name}`), action: { label: "See it", run: () => openTeamHome(team.team.id, "style") } });
+    } else toast({ kind: "info", sticky: true, text: ended(`AI suggests a change to the style of ${team.team.name}`), action: { label: "See it", run: () => openTeamHome(team.team.id, "style") } });
   }
 }
 
@@ -94,7 +94,7 @@ async function tellFonts() {
   const fresh = families.filter((family) => !before.includes(`${team.team.id} ${family}`));
   if (fresh.length === 0) return;
   localStorage.setItem(FONTS, JSON.stringify([...before, ...fresh.map((family) => `${team.team.id} ${family}`)].slice(-200)));
-  toast({ kind: "info", text: `This computer has its own version of ${fresh.join(" and ")}.`, detail: sentence(`Nuzky keeps it, so text may look a little different here than for others in ${team.team.name}`) });
+  toast({ kind: "info", text: `This computer has its own version of ${fresh.join(" and ")}.`, detail: ended(`Nuzky keeps it, so text may look a little different here than for others in ${team.team.name}`) });
 }
 
 /** The songs of the video that are silent here, by their clips; the export says so before it starts. */
@@ -117,7 +117,7 @@ function tellLeft() {
   toast({
     kind: "info",
     sticky: true,
-    text: sentence(`You're no longer in ${team.name}`),
+    text: ended(`You're no longer in ${team.name}`),
     detail: "This video still opens and exports. From now on the AI follows your own style in it.",
     action: { label: "Make it personal", valid: () => useEditor.getState().snap?.project.team?.id === team.id && !videoTeam(), run: () => void switchVideo(null) },
   });

@@ -5,8 +5,7 @@ import { api, errorText, plainError } from "./api";
 import { fileName } from "./importText";
 import { pickFiles } from "./pick";
 import { showError, toast } from "./store";
-import { sentence } from "./teamVideo";
-import { asAccount, loadTeamItems, openTeamHome, teamOf, useTeams } from "./teams";
+import { asAccount, ended, loadTeamItems, openTeamHome, teamOf, useTeams } from "./teams";
 import type { SoundKind, TeamAdded, TeamItemKind } from "./types";
 
 /** Why a video stays out of a team, where adding one is offered for other things. */
@@ -114,12 +113,12 @@ async function tell(what: ToShare, added: TeamAdded, had: Set<string>, replaced:
   }
   const names = what.names.length === 1 ? what.names[0] : null;
   if (fresh.length === 0) {
-    if (added.items.length > 0) toast({ kind: replaced ? "success" : "info", text: replaced ? `${team.name} has your version of ${nameOf(what)} now.` : sentence(`${team.name} already has ${names ?? "them"}`) });
+    if (added.items.length > 0) toast({ kind: replaced ? "success" : "info", text: replaced ? `${team.name} has your version of ${nameOf(what)} now.` : ended(`${team.name} already has ${names ?? "them"}`) });
     return;
   }
   toast({
     kind: "success",
-    text: sentence(fresh.length === 1 ? `${names ?? entries.find(({ item }) => item.id === fresh[0])?.item.name ?? "It"} is in ${team.name}` : `${fresh.length} ${PLURAL[what.kind]} are in ${team.name}`),
+    text: ended(fresh.length === 1 ? `${names ?? entries.find(({ item }) => item.id === fresh[0])?.item.name ?? "It"} is in ${team.name}` : `${fresh.length} ${PLURAL[what.kind]} are in ${team.name}`),
     action: { label: "Undo", run: () => void asAccount((account) => api.teamTrashItems(account, team.id, fresh, true)).then(() => loadTeamItems(team.id), showError) },
   });
 }

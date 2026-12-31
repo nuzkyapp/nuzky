@@ -7,7 +7,7 @@ import { currentEpoch, useEditor } from "./store";
 import type { OwnStyleRule, Project, ProjectTeam, Team, TeamEntry, TeamsView, TeamStyle, TeamStyleAction, TeamView } from "./types";
 
 /** The tabs of Team home, and its Trash. */
-export type TeamTab = "everything" | "templates" | "images" | "music" | "style" | "looks" | "people" | "trash";
+export type TeamTab = "everything" | "templates" | "images" | "music" | "style" | "looks" | "people" | "trash" | "largest";
 
 /**
  * The teams of the account signed in, as this computer knows them, also without the internet. The backend syncs them by
@@ -40,6 +40,9 @@ const NOBODY = "Sign in to your Nuzky account first.";
 const shownKey = (account: string) => `nuzky.team.${account}`;
 
 export const teamOf = (view: TeamsView | null, id: string | null | undefined): TeamView | null => view?.teams.find(({ team }) => team.id === id) ?? null;
+
+/** A name at the end of a sentence, whose own full stop is the sentence's, as in Alpine Co. */
+export const ended = (name: string) => (name.endsWith(".") ? name : `${name}.`);
 
 /** The team a video is for while the account is in it; a video of a team one left counts as personal. */
 export const projectTeam = (project: Project | undefined) => (s: Teams) => teamOf(s.view, project?.team?.id);
@@ -191,11 +194,16 @@ export async function bringBackSong(assetId: string) {
 
 export const forgetLeft = () => set({ left: [] });
 
+/** Teams the person is leaving or closing here, which nobody has to tell them about. */
+const leaving = new Set<string>();
+
+export const expectLeft = (team: string, on: boolean) => void (on ? leaving.add(team) : leaving.delete(team));
+
 void listen<TeamsView>("teams-changed", (e) => {
   came++;
   take(e.payload);
 });
-void listen<Team[]>("teams-left", (e) => set((s) => ({ left: [...s.left, ...e.payload] })));
+void listen<Team[]>("teams-left", (e) => set((s) => ({ left: [...s.left, ...e.payload.filter(({ id }) => !leaving.has(id))] })));
 void listen("team-style-changed", () => {
   for (const team of Object.keys(get().styles)) void loadTeamStyle(team);
 });

@@ -87,6 +87,11 @@ pub struct SoundOrigin {
     pub youtube: Option<String>,
 }
 
+/// What sharing the person's own template `id` takes before anything is chosen, for one no team has yet.
+pub fn first_plan(id: &str) -> Result<SharePlan> {
+    plan_of(&prepared(id, &ShareChoices::default())?)
+}
+
 /// A template with what the person chose, its media copied out.
 struct Prepared {
     name: String,

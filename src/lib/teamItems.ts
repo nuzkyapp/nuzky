@@ -7,8 +7,7 @@ import { withSong } from "./songs";
 import { loadDownloaded, replacingNow, useSounds } from "./sounds";
 import { aiLocked, currentEpoch, showError, soundStartUs, toast, useEditor, whenIdle } from "./store";
 import { stored } from "./stored";
-import { sentence } from "./teamVideo";
-import { asAccount, loadTeamItems, projectTeam, useInVideo as putInVideo, useTeams } from "./teams";
+import { asAccount, ended, loadTeamItems, projectTeam, useInVideo as putInVideo, useTeams } from "./teams";
 import type { CaptionPreset, TeamEntry, TeamItemKind, TeamView } from "./types";
 
 const NONE: TeamEntry[] = [];
@@ -150,7 +149,7 @@ export async function changeTeam(team: string, run: (account: string) => Promise
 export async function trashTeamItem(team: TeamView, { item }: TeamEntry) {
   const move = (away: boolean) => changeTeam(team.team.id, (account) => api.teamTrashItems(account, team.team.id, [item.id], away));
   if (await move(true))
-    toast({ kind: "info", text: sentence(`Moved ${item.name} to the trash of ${team.team.name}`), detail: "Videos that use it keep it. It can come back for 30 days.", action: { label: "Undo", run: () => void move(false) } });
+    toast({ kind: "info", text: ended(`Moved ${item.name} to the trash of ${team.team.name}`), detail: "Videos that use it keep it. It can come back for 30 days.", action: { label: "Undo", run: () => void move(false) } });
 }
 
 const OWN = "nuzky.teamOwn";

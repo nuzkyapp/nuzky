@@ -16,6 +16,7 @@ import {
   Download,
   Film,
   Folder,
+  House,
   FolderInput,
   FolderOpen,
   Clapperboard,
@@ -129,7 +130,7 @@ import type { AnimationKind, Clip, Project } from "./types";
 import { setVoiceoverMode, useVoiceover } from "./voiceover";
 import { chooseEarlier, earlierVersions, useUpdates } from "./updates";
 import { hasNotes, openWhatsNew, useWhatsNew } from "./whatsNew";
-import { hasTeams, useTeams } from "./teams";
+import { hasTeams, openTeamHome, showTeam, useTeams } from "./teams";
 import { moveBlocked, switchVideo, videoTeam } from "./teamVideo";
 import { openTemplate } from "./template";
 import { openSaveTemplate, showTemplates } from "./templates";
@@ -725,6 +726,20 @@ const goHome = (page: "projects" | "drafts", filter = "all") => {
   showHome();
 };
 
+/** Each team's Team home, and whose projects the home screen shows; nothing for somebody without a team. */
+function homeTeamCommands(): Command[] {
+  const { view, shown } = useTeams.getState();
+  if (!view?.teams.length) return [];
+  const common = { section: "App" as const, icon: House, home: true, why: () => null };
+  return [
+    ...view.teams.flatMap(({ team }): Command[] => [
+      { ...common, id: `team:${team.id}`, label: view.teams.length > 1 ? `Team home of ${team.name}` : "Team home", detail: `What ${team.name} shares`, terms: "team company logos music templates style people tým firma", run: () => openTeamHome(team.id) },
+      ...(shown === team.id ? [] : [{ ...common, id: `show:${team.id}`, label: `Show ${team.name}`, detail: "Its projects and things", terms: "team switch projects přepnout tým", run: () => (showTeam(team.id), goHome("projects")) }]),
+    ]),
+    ...(shown ? [{ ...common, id: "show:personal", label: "Show Personal", detail: "Your own projects and things", terms: "team switch personal projects přepnout osobní", run: () => (showTeam(null), goHome("projects")) }] : []),
+  ];
+}
+
 /** What the home screen does, found from either screen: starting and opening projects, its pages and each collection. */
 function homeCommands(): Command[] {
   const ready = () => null;
@@ -748,6 +763,7 @@ function homeCommands(): Command[] {
     { id: "drafts", label: "CapCut drafts", section: "App", detail: "Open one as a project", icon: Film, terms: "capcut draft koncepty", home: true, why: ready, run: () => goHome("drafts") },
     { id: "setup", label: "Get set up", section: "App", detail: "Models, music and your AI", icon: ListChecks, terms: "setup start models download nastavení modely", home: true, why: ready, run: () => useSetup.getState().openSetup() },
     { id: "intro", label: "Play the intro again", section: "App", detail: "On a new project with a video of yours", icon: Clapperboard, terms: "intro onboarding first cut help learn úvod průvodce začátek", home: true, why: ready, run: () => void startIntro() },
+    ...homeTeamCommands(),
     ...useLibrary.getState().collections.map((c): Command => ({
       id: `collection:${c.id}`,
       label: c.name,

@@ -21,7 +21,7 @@ export type InTeam = { account: string; team: string } | null;
 export type ExportDestination = { bytes: number; modifiedMs: number | null };
 
 export type FeedbackKind = "idea" | "message";
-export type WebPage = "chatGptUsage" | "elevenLabsKeys" | "elevenLabsCredits" | "claudeCodeSetup" | "codexSetup" | "openCodeSetup" | "antigravitySetup" | "supertonicTerms";
+export type WebPage = "chatGptUsage" | "elevenLabsKeys" | "elevenLabsCredits" | "claudeCodeSetup" | "codexSetup" | "openCodeSetup" | "antigravitySetup" | "supertonicTerms" | "teamTerms";
 
 export const api = {
   setUiContext: (selection: string[], playheadUs: number) => invoke<void>("set_ui_context", { selection, playheadUs: Math.round(playheadUs) }),
@@ -192,7 +192,13 @@ export const api = {
   teamItems: (account: string, team: string, kind: TeamItemKind | null, trashed: boolean) => invoke<TeamEntry[]>("team_items", { account, team, kind, trashed }),
   /** What takes up the team's storage, by kind. */
   teamStorage: (account: string, team: string) => invoke<TeamStorage>("team_storage", { account, team }),
-  /** The picture of an image or a template as a data URL; null for other kinds and while the file is not here. */
+  /** The small pictures `TeamEntry.thumbnail` and `TeamSuggestion.thumbnail` name, as data URLs in their order. */
+  teamThumbnails: (paths: string[]) => invoke<(string | null)[]>("team_thumbnails", { paths }),
+  /** Gives an image, a sound, a font or a filter another file; videos that use the old one keep it. */
+  teamReplaceFile: (account: string, team: string, item: string, path: string, rights: boolean) => invoke<void>("team_replace_file", { account, team, item, path, rights }),
+  /** The names of the person's videos that use an image, a sound or a song of the team, the last changed first. */
+  teamItemVideos: (account: string, team: string, item: string) => invoke<string[]>("team_item_videos", { account, team, item }),
+  /** The picture of an image, a template or a filter as a data URL; null for other kinds and while the file is not here. */
   teamPicture: (account: string, team: string, item: string) => invoke<string | null>("team_picture", { account, team, item }),
   /** Plays a sound of the team; `sound-preview-ended` names it `team:<item>` and `soundStop` stops it. */
   teamSoundPreview: (account: string, team: string, item: string) => invoke<PreviewStarted>("team_sound_preview", { account, team, item }),
@@ -200,8 +206,8 @@ export const api = {
   teamAddFiles: (account: string, team: string, kind: TeamItemKind, paths: string[], rights: boolean, role: SoundKind | null = null) => invoke<TeamAdded>("team_add_files", { account, team, kind, paths, rights, role }),
   /** Shares a song by its YouTube link, never its sound. Resolves with the item's id. */
   teamAddSong: (account: string, team: string, link: string, rights: boolean) => invoke<string>("team_add_song", { account, team, link, rights }),
-  /** What the person already has that the team may want, without what it has. */
-  teamSuggestions: (account: string, team: string) => invoke<TeamSuggestion[]>("team_suggestions", { account, team }),
+  /** What the person already has that the team may want, without what it has; with null for a team they are about to make. */
+  teamSuggestions: (account: string, team: string | null) => invoke<TeamSuggestion[]>("team_suggestions", { account, team }),
   /** Shares things the person has: `image:<path>`, `sound:<Sound.id>`, `font:<family>`, `lut:<id>`, `caption-style:<name>`, `template:<id>`. */
   teamAddOwn: (account: string, team: string, ids: string[], rights: boolean, replace = false) => invoke<TeamAdded>("team_add_own", { account, team, ids, rights, replace }),
   /** The fonts the person installed themselves; those of the system are not shared. */
@@ -291,6 +297,8 @@ export const api = {
   /** For a project that is not open; the open one is renamed with an edit. */
   renameProject: (path: string, name: string) => invoke<void>("rename_project", { path, name }),
   /** Returns the copy's path. */
+  /** Takes the team off a closed project of a team one left. */
+  makeProjectPersonal: (path: string) => invoke<void>("make_project_personal", { path }),
   duplicateProject: (path: string) => invoke<string>("duplicate_project", { path }),
   trashProjects: (paths: string[]) => invoke<void>("trash_projects", { paths }),
   restoreProjects: (paths: string[]) => invoke<void>("restore_projects", { paths }),
