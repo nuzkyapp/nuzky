@@ -6,8 +6,12 @@
 //! template keeps under `media/`. It carries no footage of the empty shots, nothing said in them and no path of the
 //! computer it was made on. A file from elsewhere is read as data only: its media is copied out under names Nuzky
 //! chooses, probed as any import is, and its project goes through the same checks as a project file.
+//!
+//! What only a sound's name says goes along too, as the media lose theirs: music is `media/m<n>`, anything else
+//! `media/<n>`, and `songs` names the YouTube video of each song. One shared with a team (`share`) holds silence in
+//! place of such songs and no video. A team's template has the id `team:<team>:<item>`.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -20,11 +24,20 @@ use nuzky_engine::export::frame_time_us;
 use nuzky_engine::model::{
     Asset, AssetKind, Background, Clip, ClipContent, Stabilize, Stem, Track, TrackKind, same_time,
 };
+use nuzky_engine::speech::{OWN_ID_CHARS, speaks, youtube_song};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use crate::songs::{self, MissingSong};
+use crate::team_library::{self, Item};
+
 mod builtin;
+mod share;
+
+pub use share::{
+    ShareChoices, ShareFont, ShareLut, SharePlan, ShareSound, SoundOrigin, export_shared, share, share_plan,
+};
 
 pub const EXTENSION: &str = "nuzkytemplate";
 /// The newest template file this Nuzky reads.
@@ -43,17 +56,37 @@ struct File {
     saved_by: String,
     name: String,
     project: Value,
+    /// None in a file an older Nuzky saved, which does not know which of its sounds are songs from YouTube.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    songs: Option<Vec<FileSong>>,
+    /// Sounds that came from such a file, so whether they are songs from YouTube is for the person to say.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unsure: Vec<String>,
+}
+
+/// A song from YouTube among the media of a template.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileSong {
+    media: String,
+    /// The video's id.
+    id: String,
+    /// The file holds silence as long as the song in its place.
+    #[serde(default)]
+    silent: bool,
 }
 
 /// A template as the app, the agents and the CLI list it.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TemplateInfo {
     pub id: String,
     pub name: String,
     /// Made by Nuzky, so it cannot be renamed or removed.
     pub built_in: bool,
+    /// The team that shares it, by its id.
+    pub team: Option<String>,
     /// The empty shots in the order they play.
     pub shots: Vec<TemplateShot>,
     pub duration_us: i64,
@@ -61,6 +94,8 @@ pub struct TemplateInfo {
     pub height: u32,
     /// The song it plays, by name.
     pub music: Option<String>,
+    /// Songs from YouTube it holds only silence in place of, which a computer downloads for a project made from it.
+    pub songs: Vec<MissingSong>,
     /// What this computer lacks, one line each, and what happens without it.
     pub missing: Vec<String>,
     /// Why it cannot be used, for a file that does not open.
@@ -150,15 +185,9 @@ pub fn list() -> Vec<TemplateInfo> {
             Some(info(&id).unwrap_or_else(|error| TemplateInfo {
                 name: id.clone(),
                 id,
-                built_in: false,
-                shots: Vec::new(),
-                duration_us: 0,
-                width: 0,
-                height: 0,
-                music: None,
-                missing: Vec::new(),
                 error: Some(format!("{error:#}")),
                 modified_ms: modified_ms(&path),
+                ..TemplateInfo::default()
             }))
         })
         .collect();
@@ -171,9 +200,59 @@ pub fn list() -> Vec<TemplateInfo> {
     mine
 }
 
+const TEAM: &str = "team:";
+
+/// The team and the item of a team's template.
+fn team_of(id: &str) -> Option<(&str, &str)> {
+    id.strip_prefix(TEAM)?.split_once(':')
+}
+
+/// The templates the team shares, by name. One whose file is still on its way says so in `error`.
+pub fn list_team(team: &str) -> Result<Vec<TemplateInfo>> {
+    crate::team_looks::place(team)?;
+    let mut items = team_library::items(team, Some(team_library::Kind::Template))?;
+    items.sort_by_key(|item| (item.name.to_lowercase(), item.id.clone()));
+    let info = |item: &Item| {
+        let id = format!("{TEAM}{team}:{}", item.id);
+        info(&id).unwrap_or_else(|error| {
+            let number = |field: &str| item.meta.get(field).and_then(Value::as_i64).unwrap_or(0);
+            TemplateInfo {
+                id,
+                name: item.name.clone(),
+                team: Some(team.to_owned()),
+                duration_us: number("durationUs"),
+                width: number("width").try_into().unwrap_or(0),
+                height: number("height").try_into().unwrap_or(0),
+                error: Some(format!("{error:#}")),
+                modified_ms: changed_ms(item),
+                ..TemplateInfo::default()
+            }
+        })
+    };
+    Ok(items.iter().map(info).collect())
+}
+
+fn changed_ms(item: &Item) -> u64 {
+    item.updated_at.parse::<jiff::Timestamp>().map_or(0, |at| at.as_millisecond().try_into().unwrap_or(0))
+}
+
+fn team_item(team: &str, item: &str) -> Result<Item> {
+    let items = team_library::items(team, Some(team_library::Kind::Template))?;
+    items.into_iter().find(|known| known.id == item).context("UNKNOWN_TEMPLATE: the team no longer has this template")
+}
+
 /// The template named or with the id `which`, the user's own before Nuzky's; case does not matter.
 pub fn find(which: &str) -> Result<TemplateInfo> {
-    let all = list();
+    find_for(None, which)
+}
+
+/// As `find` for a project of `team`, whose templates come first; a personal one never gets a team's by its name.
+pub fn find_for(team: Option<&str>, which: &str) -> Result<TemplateInfo> {
+    let mut all = team.map(list_team).transpose()?.unwrap_or_default();
+    if team_of(which).is_some_and(|(of, _)| team != Some(of)) {
+        return info(which);
+    }
+    all.extend(list());
     let asked = which.trim().to_lowercase();
     let found = all.iter().find(|t| t.id == which).or_else(|| all.iter().find(|t| t.name.to_lowercase() == asked));
     let found = found.with_context(|| {
@@ -188,6 +267,7 @@ pub fn find(which: &str) -> Result<TemplateInfo> {
 
 pub fn info(id: &str) -> Result<TemplateInfo> {
     let (name, project) = read(id)?;
+    let shared = team_of(id).map(|(team, item)| team_item(team, item)).transpose()?;
     let built_in = builtin::IDS.contains(&id);
     let shots = project.empty_shots();
     let shots = shots
@@ -200,16 +280,25 @@ pub fn info(id: &str) -> Result<TemplateInfo> {
         .collect();
     Ok(TemplateInfo {
         id: id.to_owned(),
-        name,
+        name: shared.as_ref().map_or(name, |item| item.name.clone()),
         built_in,
+        team: team_of(id).map(|(team, _)| team.to_owned()),
         shots,
         duration_us: project.duration_us(),
         width: project.canvas.width,
         height: project.canvas.height,
         music: music(&project).map(|a| a.name.clone()),
-        missing: missing(&project),
+        songs: songs::missing(&project),
+        missing: match team_of(id) {
+            Some((team, _)) => [missing(&project), other_versions(team, &project)].concat(),
+            None => missing(&project),
+        },
         error: None,
-        modified_ms: if built_in { 0 } else { modified_ms(&path_of(id)) },
+        modified_ms: match &shared {
+            Some(item) => changed_ms(item),
+            None if built_in => 0,
+            None => modified_ms(&path_of(id)),
+        },
     })
 }
 
@@ -236,7 +325,25 @@ pub fn missing(project: &Project) -> Vec<String> {
     let effects: BTreeSet<String> =
         nuzky_engine::plugin_effects::issues(project).iter().map(|issue| issue.sentence()).collect();
     out.extend(effects);
+    let on_computer = songs::setup().tool != songs::SongTool::OnComputer;
+    out.extend(songs::missing(project).into_iter().map(|song| {
+        let what = if on_computer {
+            "Nuzky can download it for the project"
+        } else {
+            "Choose other music, or open the project in Nuzky on a computer"
+        };
+        format!("The song “{}” is from YouTube and not here, so silence plays in its place. {what}.", song.title)
+    }));
     out
+}
+
+/// What looks a little different here than at others of the team, one line each.
+fn other_versions(team: &str, project: &Project) -> Vec<String> {
+    let kept = crate::team_looks::other_version_for(team, project).into_iter();
+    kept.map(|font| {
+        format!("This device keeps its own version of the team's font {font}, so texts may look a little different.")
+    })
+    .collect()
 }
 
 // --- Making -------------------------------------------------------------------------------------
@@ -362,7 +469,9 @@ pub fn make(project: &Project, empty: &[EmptyClip]) -> Result<(Project, Vec<Stri
         let muted = track.muted;
         track.clips.retain(|clip| {
             let ClipContent::Media { asset_id, .. } = &clip.content else { return true };
-            let take = project.asset(asset_id).is_some_and(|a| nuzky_session::is_voiceover(Path::new(&a.path)));
+            let take = project
+                .asset(asset_id)
+                .is_some_and(|a| a.speech.is_some() || nuzky_session::is_voiceover(Path::new(&a.path)));
             let sound = footage.contains(asset_id.as_str());
             (detached, takes) = (detached || sound, takes || take);
             if sound && !muted {
@@ -578,6 +687,7 @@ fn write(file: &mut std::fs::File, name: &str, template: &Project) -> Result<()>
     let options =
         || zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(true);
     let mut n = 0;
+    let (mut songs, mut unsure) = (Vec::new(), Vec::new());
     for asset in &mut template.assets {
         if asset.empty_shot {
             asset.path = String::new();
@@ -589,7 +699,17 @@ fn write(file: &mut std::fs::File, name: &str, template: &Project) -> Result<()>
             format!("MEDIA_MISSING: {} is not where it was. Relink it, or make it an empty shot.", asset.name)
         })?;
         let extension = from.extension().and_then(|x| x.to_str()).filter(|x| plain(x)).unwrap_or("bin");
-        asset.path = format!("media/{n}.{}", extension.to_lowercase());
+        let sound = asset.kind == AssetKind::Audio;
+        let song = youtube_song(asset).map(|(id, silent)| (id.to_owned(), silent));
+        let song = match song {
+            None if sound && asset.credit.is_none() => songs::origin(&from).map(|id| (id, false)),
+            song => song,
+        };
+        let mark = if sound && (song.is_some() || !speaks(asset)) { "m" } else { "" };
+        let asks = song.is_none() && of_unknown_origin(asset);
+        asset.path = format!("media/{mark}{n}.{}", extension.to_lowercase());
+        unsure.extend(asks.then(|| asset.path.clone()));
+        songs.extend(song.map(|(id, silent)| FileSong { media: asset.path.clone(), id, silent }));
         zip.start_file(asset.path.as_str(), options())?;
         std::io::copy(&mut media, &mut zip)?;
     }
@@ -598,11 +718,22 @@ fn write(file: &mut std::fs::File, name: &str, template: &Project) -> Result<()>
         saved_by: nuzky_engine::format::NUZKY_VERSION.to_owned(),
         name: name.to_owned(),
         project: serde_json::to_value(&template)?,
+        songs: Some(songs),
+        unsure,
     };
     zip.start_file(JSON, options())?;
     zip.write_all(&serde_json::to_vec(&file)?)?;
     zip.finish()?;
     Ok(())
+}
+
+/// Whether the sound came from a template an older Nuzky saved, which kept neither its name nor where it is from.
+fn of_unknown_origin(asset: &Asset) -> bool {
+    let path = Path::new(&asset.path);
+    let number = path.file_stem().and_then(|stem| stem.to_str()).is_some_and(is_number);
+    // Asset paths are canonical, as probe stores them.
+    let kept = || dunce::canonicalize(dir().join("media")).is_ok_and(|kept| path.starts_with(kept));
+    asset.kind == AssetKind::Audio && asset.credit.is_none() && number && kept()
 }
 
 fn plain(text: &str) -> bool {
@@ -614,15 +745,32 @@ fn read(id: &str) -> Result<(String, Project)> {
     if builtin::IDS.contains(&id) {
         return builtin::template(id);
     }
-    let (name, project, _) = read_file(&path_of(id))?;
-    Ok((name, project))
+    let opened = read_file(&file_of(id)?)?;
+    Ok((opened.name, opened.project))
+}
+
+/// The file of a template that is not Nuzky's.
+fn file_of(id: &str) -> Result<PathBuf> {
+    let Some((team, item)) = team_of(id) else { return Ok(path_of(id)) };
+    let item = team_item(team, item)?;
+    let file = team_library::file(team, item.sha256.as_deref().unwrap_or_default())?;
+    file.context("TEAM_FILE_MISSING: it is not downloaded yet. It comes once Nuzky is online.")
 }
 
 const BROKEN: &str = "This is not a Nuzky template, or the file is damaged";
 
 type Archive = zip::ZipArchive<std::io::BufReader<std::fs::File>>;
 
-fn read_file(path: &Path) -> Result<(String, Project, Archive)> {
+/// A template file as it reads, before its media are copied out.
+struct Opened {
+    name: String,
+    project: Project,
+    zip: Archive,
+    /// The name in the file of each media, by the asset's id.
+    entries: HashMap<String, String>,
+}
+
+fn read_file(path: &Path) -> Result<Opened> {
     let file = std::fs::File::open(path).with_context(|| format!("Opening {}", path.display()))?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).context(BROKEN)?;
     let mut bytes = Vec::new();
@@ -660,16 +808,36 @@ fn read_file(path: &Path) -> Result<(String, Project, Archive)> {
         stamp.update(entry.crc32().to_le_bytes());
         stamp.update(entry.size().to_le_bytes());
     }
+    let known = file.songs.is_some();
+    let songs: HashMap<String, FileSong> =
+        file.songs.into_iter().flatten().map(|song| (song.media.clone(), song)).collect();
+    ensure!(songs.values().all(|song| crate::youtube::valid_id(&song.id)), "{BROKEN}");
     ensure!(total <= MAX_MEDIA, "The media of this template is larger than {} GB", MAX_MEDIA >> 30);
     let hash: String = stamp.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
     let folder = dir().join("media").join(hash);
+    let file_unsure: HashSet<String> = file.unsure.into_iter().collect();
+    let mut entries = HashMap::new();
     for asset in &mut project.assets {
         if asset.empty_shot {
             asset.path = empty_shot(String::new(), (asset.width, asset.height))?.path;
             asset.kind = AssetKind::Image;
-        } else {
-            asset.path = folder.join(asset.path.trim_start_matches("media/")).to_string_lossy().into_owned();
+            continue;
         }
+        let entry = std::mem::take(&mut asset.path);
+        let file = entry.trim_start_matches("media/");
+        let (stem, kind) = file.split_once('.').context(BROKEN)?;
+        let sound = asset.kind == AssetKind::Audio;
+        let path = match songs.get(&entry).filter(|_| sound) {
+            // In a folder of its own, as two sounds of one video may differ.
+            Some(song) if song.silent => folder.join(stem).join(songs::silent_name(&song.id)),
+            Some(song) => folder.join(stem).join(format!("youtube-{}.{kind}", song.id)),
+            None if sound && known && !is_music(file) && !file_unsure.contains(&entry) => {
+                folder.join(format!("sound-{file}"))
+            }
+            None => folder.join(file),
+        };
+        asset.path = path.to_string_lossy().into_owned();
+        entries.insert(asset.id.clone(), entry);
     }
     // Only what a template is made of: a file made by hand may hold more.
     let project = Project {
@@ -687,24 +855,50 @@ fn read_file(path: &Path) -> Result<(String, Project, Archive)> {
     project.version = project.format();
     nuzky_session::validate(&project).context(BROKEN)?;
     ensure!(!project.empty_shots().is_empty(), "This template has no empty shots");
-    Ok((checked_name(&file.name)?, project, zip))
+    Ok(Opened { name: checked_name(&file.name)?, project, zip, entries })
+}
+
+/// Whether the media of a template with this name is music.
+fn is_music(entry: &str) -> bool {
+    let number = entry.strip_prefix('m').and_then(|rest| rest.split('.').next());
+    number.is_some_and(is_number)
+}
+
+fn is_number(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Copies the template's media out of its file, where projects made from it keep reading it, and takes from each what
 /// it really is.
-fn unpack(project: &mut Project, zip: &mut Archive) -> Result<()> {
+fn unpack(Opened { project, zip, entries, .. }: &mut Opened) -> Result<()> {
     for asset in project.assets.iter_mut().filter(|a| !a.empty_shot) {
-        let to = PathBuf::from(&asset.path);
-        let name = format!("media/{}", to.file_name().unwrap_or_default().to_string_lossy());
-        let mut entry = zip.by_name(&name).context(BROKEN)?;
-        let size = entry.size();
-        if std::fs::metadata(&to).map(|m| m.len()).ok() != Some(size) {
-            crate::sounds::publish(&to, |file| {
-                let copied = std::io::copy(&mut (&mut entry).take(size + 1), file)?;
-                ensure!(copied == size, "{BROKEN}");
-                file.rewind()?;
-                Ok(())
-            })?;
+        let mut to = PathBuf::from(&asset.path);
+        let entry = entries.get(&asset.id).context(BROKEN)?;
+        if let Some((id, true)) = youtube_song(asset) {
+            // Made here, not taken from the file, so it is silence whoever made the template.
+            let silence = songs::silence(id, asset.duration_us).context(BROKEN)?;
+            if std::fs::read(&to).ok().as_ref() != Some(&silence) {
+                crate::sounds::publish(&to, |file| Ok(file.write_all(&silence)?))?;
+            }
+        } else {
+            let music = youtube_song(asset).is_none() && is_music(entry.trim_start_matches("media/"));
+            if asset.kind == AssetKind::Audio && music {
+                let mut hash = Sha256::new();
+                std::io::copy(&mut zip.by_name(entry).context(BROKEN)?, &mut Hashing(&mut hash))?;
+                let hash: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+                let kind = to.extension().unwrap_or_default().to_string_lossy().into_owned();
+                to.set_file_name(format!("own-{}.{kind}", &hash[..OWN_ID_CHARS]));
+            }
+            let mut entry = zip.by_name(entry).context(BROKEN)?;
+            let size = entry.size();
+            if std::fs::metadata(&to).map(|m| m.len()).ok() != Some(size) {
+                crate::sounds::publish(&to, |file| {
+                    let copied = std::io::copy(&mut (&mut entry).take(size + 1), file)?;
+                    ensure!(copied == size, "{BROKEN}");
+                    file.rewind()?;
+                    Ok(())
+                })?;
+            }
         }
         let real = nuzky_engine::media::probe(&to, asset.id.clone())
             .with_context(|| format!("{} in this template does not open", asset.name))?;
@@ -719,11 +913,25 @@ fn unpack(project: &mut Project, zip: &mut Archive) -> Result<()> {
     nuzky_session::validate(project).context(BROKEN)
 }
 
+struct Hashing<'a>(&'a mut Sha256);
+
+impl Write for Hashing<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Adds the template in `file`, which someone else may have made. A name taken gets a number.
 pub fn import(file: &Path) -> Result<TemplateInfo> {
-    let (name, mut project, mut zip) = read_file(file)?;
+    let mut opened = read_file(file)?;
     // Read whole before it joins the others, so a damaged file says so now.
-    unpack(&mut project, &mut zip)?;
+    unpack(&mut opened)?;
+    let Opened { name, project, .. } = opened;
     let taken: Vec<String> = list().into_iter().filter(|t| !t.built_in).map(|t| t.name.to_lowercase()).collect();
     let free = (1..)
         .map(|n| if n == 1 { name.clone() } else { format!("{name} {n}") })
@@ -744,7 +952,7 @@ pub fn export(id: &str, to: &Path) -> Result<()> {
         let (name, template) = builtin::template(id)?;
         return crate::sounds::publish(to, |file| write(file, &name, &template));
     }
-    let from = path_of(id);
+    let from = file_of(id)?;
     crate::sounds::publish(to, |file| Ok(std::io::copy(&mut std::fs::File::open(&from)?, file).map(drop)?))
 }
 
@@ -752,8 +960,9 @@ pub fn rename(id: &str, name: &str) -> Result<TemplateInfo> {
     let name = checked_name(name)?;
     ensure!(!builtin::IDS.contains(&id), "A template made by Nuzky keeps its name");
     ensure!(named(&name).is_none_or(|t| t.id == id), "TEMPLATE_EXISTS: there is already a template called “{name}”");
-    let (_, mut project, mut zip) = read_file(&path_of(id))?;
-    unpack(&mut project, &mut zip)?;
+    let mut opened = read_file(&path_of(id))?;
+    unpack(&mut opened)?;
+    let Opened { project, zip, .. } = opened;
     drop(zip);
     crate::sounds::publish(&path_of(id), |file| write(file, &name, &project))?;
     info(id)
@@ -771,17 +980,72 @@ pub fn files(id: &str) -> Result<Vec<PathBuf>> {
 
 /// The template's name and what it puts in place of a timeline, its media ready to play.
 pub fn timeline(id: &str) -> Result<(String, TemplateTimeline)> {
+    let (name, project) = ready(id)?;
+    Ok((name, timeline_of(project)))
+}
+
+/// As `timeline`, with the songs from YouTube it holds only silence for downloaded, when the person agreed to that and
+/// this device can. One that does not come stays silence, which `missing` tells.
+pub fn timeline_with_songs(
+    id: &str,
+    cache_dir: &Path,
+    cancelled: impl Fn() -> bool,
+) -> Result<(String, TemplateTimeline)> {
+    let (name, mut project) = ready(id)?;
+    download_songs(&mut project, cache_dir, cancelled)?;
+    Ok((name, timeline_of(project)))
+}
+
+fn ready(id: &str) -> Result<(String, Project)> {
     if builtin::IDS.contains(&id) {
-        let (name, project) = builtin::template(id)?;
-        return Ok((name, timeline_of(project)));
+        return builtin::template(id);
     }
-    timeline_in(&path_of(id))
+    let Some((team, item)) = team_of(id) else { return ready_in(&path_of(id)) };
+    let (item, file) = (team_item(team, item)?, file_of(id)?);
+    ensure!(
+        Some(team_library::hash_of(&file)?) == item.sha256,
+        "TEAM_FILE_DAMAGED: this template did not arrive whole"
+    );
+    let mut opened = read_file(&file)?;
+    unpack(&mut opened)?;
+    share::check(&opened.project)?;
+    crate::team_looks::place(team)?;
+    Ok((item.name, with_songs_here(opened.project)))
+}
+
+fn ready_in(file: &Path) -> Result<(String, Project)> {
+    let mut opened = read_file(file)?;
+    unpack(&mut opened)?;
+    Ok((opened.name, with_songs_here(opened.project)))
+}
+
+/// Puts the songs from YouTube in place of the silence in `project`, those that come.
+pub fn download_songs(project: &mut Project, cache_dir: &Path, cancelled: impl Fn() -> bool) -> Result<()> {
+    let ready = songs::setup().ready();
+    for song in songs::missing(project).into_iter().filter(|song| song.here || ready) {
+        match songs::bring_back(project, &song.asset_id, cache_dir, &cancelled, |_| {}) {
+            Ok(edit) => drop(project.apply(edit)?),
+            Err(_) if cancelled() => bail!("CANCELLED: the download stopped"),
+            Err(error) => log::warn!("The song {} stays silence: {error:#}", song.video_id),
+        }
+    }
+    Ok(())
+}
+
+/// The project with the songs this device has already in place of their silence.
+fn with_songs_here(mut project: Project) -> Project {
+    for song in songs::missing(&project).into_iter().filter(|song| song.here) {
+        let edit = songs::bring_back(&project, &song.asset_id, Path::new(""), || false, |_| {});
+        if let Err(error) = edit.and_then(|edit| project.apply(edit)) {
+            log::warn!("The song {} stays silence: {error:#}", song.video_id);
+        }
+    }
+    project
 }
 
 /// As `timeline`, of a template file anywhere.
 pub fn timeline_in(file: &Path) -> Result<(String, TemplateTimeline)> {
-    let (name, mut project, mut zip) = read_file(file)?;
-    unpack(&mut project, &mut zip)?;
+    let (name, project) = ready_in(file)?;
     Ok((name, timeline_of(project)))
 }
 
@@ -943,7 +1207,7 @@ mod tests {
             speech: None,
             ..empty_shot(String::new(), (400, 400)).unwrap()
         };
-        let song = tone(dir, "song.wav", 8);
+        let song = Asset { name: "song.wav".into(), ..tone(dir, "youtube-dQw4w9WgXcQ.wav", 8) };
         let clip = |asset: &Asset, start: i64, duration: i64, from: i64| {
             let mut content = nuzky_engine::edit::media(asset, Default::default(), None);
             if let ClipContent::Media { source_in_us, .. } = &mut content {
@@ -991,7 +1255,11 @@ mod tests {
     fn a_template_file_keeps_the_format_and_nothing_of_the_footage() {
         let dir = std::env::temp_dir().join(format!("nuzky-template-{}", new_id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let original = video(&dir);
+        let mut original = video(&dir);
+        let intro = tone(&dir, "intro.wav", 2);
+        let said = Clip::new(new_id(), 0, 2_000_000, nuzky_engine::edit::media(&intro, Default::default(), None));
+        original.tracks[2].clips.push(Clip { start_us: 2_000_000, ..said });
+        original.assets.push(intro);
         let plan = plan(&original).unwrap();
         assert_eq!(
             plan.clips.iter().map(|c| (c.duration_us, c.empty)).collect::<Vec<_>>(),
@@ -1026,6 +1294,23 @@ mod tests {
         let song = made.assets.iter().find(|a| a.name == "song.wav").unwrap();
         assert!(Path::new(&song.path).is_file() && !song.path.starts_with(&*dir.to_string_lossy()));
         assert_eq!((made.name.as_str(), made.empty_shots().len(), made.format()), ("Trip", 2, 9));
+        let of = |project: &Project, name: &str| project.assets.iter().find(|a| a.name == name).unwrap().clone();
+        assert!(!speaks(&song) && speaks(&of(&made, "intro.wav")), "the lyrics would be captions");
+        assert_eq!(youtube_song(&song), Some(("dQw4w9WgXcQ", false)));
+
+        // A team gets the link of a song from YouTube, never its sound.
+        let id = new_id();
+        crate::sounds::publish(&path_of(&id), |to| write(to, "Trip", &template)).unwrap();
+        let shared = dir.join("Shared.nuzkytemplate");
+        export_shared(&id, &ShareChoices::default(), &shared).unwrap();
+        std::fs::remove_file(path_of(&id)).unwrap();
+        let bytes = std::fs::read(&shared).unwrap();
+        assert_eq!(bytes.windows(8).filter(|w| w == b"WAVEfmt ").count(), 1, "the sound of the song went along");
+        let theirs = project(timeline_in(&shared).unwrap()).unwrap();
+        let silence = of(&theirs, "song.wav");
+        assert_eq!(songs::missing(&theirs).iter().map(|s| s.video_id.as_str()).collect::<Vec<_>>(), ["dQw4w9WgXcQ"]);
+        assert_eq!(silence.duration_us, song.duration_us);
+        assert!(!speaks(&silence) && speaks(&of(&theirs, "intro.wav")));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

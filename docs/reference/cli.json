@@ -274,11 +274,11 @@
       "entries": [
         {
           "name": "template list",
-          "summary": "The saved templates, yours and Nuzky's, with their shots.",
+          "summary": "The saved templates, yours and Nuzky's, with their shots, or those a team shares.",
           "writes": "Nothing.",
           "unstable": "Added after Nuzky 0.1.21.",
           "output": "JSON on the standard output.",
-          "errors": "None.",
+          "errors": "With `--team`: this account is not in that team.",
           "example": "nuzky template list",
           "result": "[\n  {\n    \"id\": \"nuzky-quick-cuts\",\n    \"name\": \"Quick cuts\",\n    \"builtIn\": true,\n    \"shots\": [\n      {\n        \"name\": \"The opening\",\n        \"startUs\": 0,\n        \"durationUs\": 2000000\n      },\n      …\n    ],\n    …\n  },\n  …\n]"
         },
@@ -303,6 +303,16 @@
           "result": "…\nStill empty: the shot of 1.0 s at 8.0 s\nStill empty: the shot of 3.0 s at 9.0 s\nWrote from-template.nuzky"
         },
         {
+          "name": "template songs",
+          "summary": "Download the songs from YouTube that a project holds only silence in place of.",
+          "writes": "The project file and the songs in Nuzky's sound library. Every clip and trim stays.",
+          "unstable": "Added after Nuzky 0.1.23.",
+          "output": "A line for each song on the standard error.",
+          "errors": "No song is missing, yt-dlp is not here, you have not agreed yet in the app that the rights are yours to check, or a song is shorter than its clips. The silence stays then.",
+          "example": "nuzky template songs from-template.nuzky",
+          "result": "Moonlight plays again"
+        },
+        {
           "name": "template export",
           "summary": "Save a template with its media as one file.",
           "writes": "The file. It never replaces one.",
@@ -321,6 +331,16 @@
           "errors": "The file is no template, or a newer Nuzky made it.",
           "example": "nuzky template import my-format.nuzkytemplate",
           "result": "{\n  \"id\": \"24bc9c304c7d\",\n  \"name\": \"My format 2\",\n  …\n}"
+        },
+        {
+          "name": "template share",
+          "summary": "Give a template to your team, with the fonts and LUTs it needs.",
+          "writes": "The team's library on this computer. The app sends it to the team.",
+          "unstable": "Added after Nuzky 0.1.23.",
+          "output": "What goes along and what does not on the standard error, and the id the team's template has. A song from YouTube goes as a link, never as sound.",
+          "errors": "The template holds a video, Nuzky cannot tell whether a sound is a song from YouTube, or the team has a template of that name and `--replace` is missing.",
+          "example": "nuzky template share \"My format\" 0b9f3a52-6c1d-4f7e-9a34-2d5e8c7b1a60",
+          "result": "Goes as a link, with silence in its place: Moonlight\nGoes along, so the team needs the rights to it: AlpineSans-Bold.ttf\n…\nteam:0b9f3a52-6c1d-4f7e-9a34-2d5e8c7b1a60:77eeec33-d18f-49e7-a1ee-c1c03bdf87f9"
         },
         {
           "name": "style learn",

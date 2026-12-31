@@ -546,6 +546,9 @@ impl Backend {
                         if let Some(side) = nuzky_engine::audio::sound_only_in(&self.host.cache_dir, asset) {
                             json["soundOnlyIn"] = json!(side);
                         }
+                        if let Some((video, true)) = nuzky_engine::speech::youtube_song(asset) {
+                            json["missingSong"] = json!(format!("youtube:{video}"));
+                        }
                     }
                 }
                 if !unfiltered {
@@ -2706,11 +2709,13 @@ impl Backend {
         };
         let mut answer = json!({});
         if let Some(which) = &args.template {
-            let info = crate::templates::find(which)?;
-            let (name, timeline) = crate::templates::timeline(&info.id)?;
+            let team = crate::team_library::of(&project).map(|team| team.id);
+            let info = crate::templates::find_for(team.as_deref(), which)?;
+            let stopped = || self.closed.load(Ordering::Acquire) || self.host.session.check_run(&run_id).is_err();
+            let (name, timeline) = crate::templates::timeline_with_songs(&info.id, &self.host.cache_dir, stopped)?;
             apply(&mut project, EditCmd::UseTemplate { timeline: Box::new(timeline) })?;
             answer["template"] = json!(name);
-            answer["missing"] = json!(info.missing);
+            answer["missing"] = json!(crate::templates::missing(&project));
         }
         let empty: Vec<String> = project.empty_shots().iter().map(|c| c.id.clone()).collect();
         ensure!(!empty.is_empty(), "NO_SHOTS: this project has no empty shots; give template");
