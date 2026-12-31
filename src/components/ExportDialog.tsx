@@ -1,3 +1,5 @@
+import { silentClips } from "../lib/songs";
+import { showSilent } from "../lib/teamWatch";
 import { useEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { savedTo, showInFolder } from "../lib/folder";
@@ -770,6 +772,7 @@ export function ExportDialog() {
           ? "Nothing was cut out, so a recap has nothing to show."
           : null;
   const emptyCount = emptyShots(project).length;
+  const silent = project ? silentClips(project) : [];
   const unfilled = emptyCount === 0 ? null : `${emptyCount === 1 ? "1 shot is" : `${emptyCount} shots are`} still empty. Put your footage in, or delete ${emptyCount === 1 ? "it" : "them"}.`;
   const nothingToWrite = several
     ? chosen.length === 0
@@ -1249,6 +1252,21 @@ export function ExportDialog() {
               <Button className="h-7 self-start px-2.5 text-[12px]" onClick={showEmptyShot}>
                 Show the first
               </Button>
+            </Notice>
+          )}
+          {silent.length > 0 && (what === "video" || what === "audio") && (!several || chosen.some((t) => t.id === openId)) && !footerBusy && !failed && !asking && (
+            <Notice kind="warn" className="flex-1 flex-row! items-start justify-between gap-3!" role="status">
+              <span data-silent-export>{silent.length === 1 ? `${silent[0].asset.name} is missing, so the video will be silent where it plays.` : `${silent.length} songs are missing, so the video will be silent where they play.`}</span>
+              <button
+                type="button"
+                className="shrink-0 font-semibold text-fg hover:underline"
+                onClick={() => {
+                  closeExport();
+                  showSilent();
+                }}
+              >
+                Show {silent.length === 1 ? "it" : "the first"}
+              </button>
             </Notice>
           )}
           {what === "audio" && nothingToWrite && !footerBusy && <Notice kind="warn">{nothingToWrite}</Notice>}

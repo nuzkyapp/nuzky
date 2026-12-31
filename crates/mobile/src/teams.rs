@@ -158,7 +158,7 @@ fn app(method: &str, args: &Args, app: &mut App) -> Option<Result<Value>> {
             let library = app.library.clone();
             with(args, "item", move |account, team, item| teams::picture(account, team, item, &library, &cache))
         }
-        "teamSuggestions" => on_team(args, move |account, team| teams::suggestions(account, team, &cache)),
+        "teamSuggestions" => on_team(args, move |account, team| teams::suggestions(account, Some(team), &cache)),
         "teamAddOwn" => of(args).and_then(|(account, team)| {
             let (ids, rights) = (args.read::<Vec<String>>("ids")?, args.flag("rights"));
             let replace = args.flag("replace");

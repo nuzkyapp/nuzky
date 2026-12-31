@@ -37,7 +37,7 @@ mod builtin;
 mod share;
 
 pub use share::{
-    ShareChoices, ShareFont, ShareLut, SharePlan, ShareSound, SoundOrigin, export_shared, share, share_plan,
+    ShareChoices, ShareFont, ShareLut, SharePlan, ShareSound, SoundOrigin, export_shared, first_plan, share, share_plan,
 };
 
 pub const EXTENSION: &str = "nuzkytemplate";

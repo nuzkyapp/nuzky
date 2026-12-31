@@ -1,9 +1,13 @@
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api, errorText, plainError, type InTeam } from "./api";
+import { refreshLibrary, showHome, useLibrary } from "./library";
 import { stored } from "./stored";
 import { currentEpoch, useEditor } from "./store";
 import type { OwnStyleRule, Project, ProjectTeam, Team, TeamEntry, TeamsView, TeamStyle, TeamStyleAction, TeamView } from "./types";
+
+/** The tabs of Team home, and its Trash. */
+export type TeamTab = "everything" | "templates" | "images" | "music" | "style" | "looks" | "people" | "trash" | "largest";
 
 /**
  * The teams of the account signed in, as this computer knows them, also without the internet. The backend syncs them by
@@ -20,10 +24,14 @@ type Teams = {
   styles: Record<string, TeamStyle>;
   /** Teams the account is no longer in, told by the window until `forgetLeft`. */
   left: Team[];
+  /** What Team home shows. */
+  tab: TeamTab;
+  /** The item whose details and earlier versions stand open beside it. */
+  item: string | null;
   error: string | null;
 };
 
-export const useTeams = create<Teams>(() => ({ view: null, shown: null, items: {}, styles: {}, left: [], error: null }));
+export const useTeams = create<Teams>(() => ({ view: null, shown: null, items: {}, styles: {}, left: [], tab: "everything", item: null, error: null }));
 
 const set = useTeams.setState;
 const get = useTeams.getState;
@@ -32,6 +40,9 @@ const NOBODY = "Sign in to your Nuzky account first.";
 const shownKey = (account: string) => `nuzky.team.${account}`;
 
 export const teamOf = (view: TeamsView | null, id: string | null | undefined): TeamView | null => view?.teams.find(({ team }) => team.id === id) ?? null;
+
+/** A name at the end of a sentence, whose own full stop is the sentence's, as in Alpine Co. */
+export const ended = (name: string) => (name.endsWith(".") ? name : `${name}.`);
 
 /** The team a video is for while the account is in it; a video of a team one left counts as personal. */
 export const projectTeam = (project: Project | undefined) => (s: Teams) => teamOf(s.view, project?.team?.id);
@@ -54,6 +65,9 @@ function take(view: TeamsView) {
   const items = still(get().items);
   set({ view, shown, items, styles: still(get().styles), ...(switched ? { left: [] } : {}) });
   for (const team of Object.keys(items)) void loadTeamItems(team);
+  // Whose a project is follows from the teams the account is in.
+  const inTeams = (of: TeamsView | null) => (of?.teams ?? []).map(({ team }) => team.id).join();
+  if (switched || inTeams(before) !== inTeams(view)) void refreshLibrary();
 }
 
 /** Counts the views that came, so an answer older than an event is dropped. */
@@ -75,6 +89,15 @@ export function showTeam(id: string | null) {
   const shown = teamOf(view, id)?.team.id ?? null;
   if (view?.account) localStorage.setItem(shownKey(view.account), JSON.stringify(shown));
   set({ shown });
+}
+
+/** Opens Team home of `team` on `tab`, with the details and earlier versions of `item` beside it when given. */
+export function openTeamHome(team: string, tab: TeamTab = "everything", item: string | null = null) {
+  showTeam(team);
+  if (get().shown !== team) return;
+  set({ tab, item });
+  useLibrary.setState({ page: "team", filter: "all", selection: [] });
+  showHome();
 }
 
 /** Where a new project is made: the team shown now, or none. */
@@ -174,11 +197,16 @@ export async function bringBackSong(assetId: string) {
 
 export const forgetLeft = () => set({ left: [] });
 
+/** Teams the person is leaving or closing here, which nobody has to tell them about. */
+const leaving = new Set<string>();
+
+export const expectLeft = (team: string, on: boolean) => void (on ? leaving.add(team) : leaving.delete(team));
+
 void listen<TeamsView>("teams-changed", (e) => {
   came++;
   take(e.payload);
 });
-void listen<Team[]>("teams-left", (e) => set((s) => ({ left: [...s.left, ...e.payload] })));
+void listen<Team[]>("teams-left", (e) => set((s) => ({ left: [...s.left, ...e.payload.filter(({ id }) => !leaving.has(id))] })));
 void listen("team-style-changed", () => {
   for (const team of Object.keys(get().styles)) void loadTeamStyle(team);
 });

@@ -47,8 +47,8 @@ interface LibraryState {
   collections: Collection[];
   /** "all" or a collection id. */
   filter: string;
-  /** What the home screen shows: the projects, the templates, the creator's style, or CapCut's drafts. */
-  page: "projects" | "templates" | "style" | "drafts";
+  /** What the home screen shows: the projects, the templates, the creator's style, CapCut's drafts, or Team home. */
+  page: "projects" | "templates" | "style" | "drafts" | "team";
   sort: Sort;
   /** Paths of the selected projects on the home screen. */
   selection: string[];
@@ -420,6 +420,18 @@ export async function duplicateProject(p: LibraryProject) {
     failed(e);
   }
   await refreshLibrary();
+}
+
+/** Makes projects of a team one left personal ones; the videos stay as they are. */
+export async function makePersonal(projects: LibraryProject[]) {
+  const open = useEditor.getState().snap?.path;
+  let made = 0;
+  for (const p of projects) {
+    if (blocked(p)) continue;
+    await (p.path === open ? moveVideo(null) : api.makeProjectPersonal(p.path)).then(() => made++, failed);
+  }
+  await refreshLibrary();
+  if (made > 0) toast({ kind: "success", text: made === 1 ? `“${projects.find((p) => !blocked(p))?.name}” is a personal video now.` : `${made} videos are personal now.` });
 }
 
 /** Why these projects cannot go to the Trash now. */

@@ -21,7 +21,7 @@ export type InTeam = { account: string; team: string } | null;
 export type ExportDestination = { bytes: number; modifiedMs: number | null };
 
 export type FeedbackKind = "idea" | "message";
-export type WebPage = "chatGptUsage" | "elevenLabsKeys" | "elevenLabsCredits" | "claudeCodeSetup" | "codexSetup" | "openCodeSetup" | "antigravitySetup" | "supertonicTerms";
+export type WebPage = "chatGptUsage" | "elevenLabsKeys" | "elevenLabsCredits" | "claudeCodeSetup" | "codexSetup" | "openCodeSetup" | "antigravitySetup" | "supertonicTerms" | "teamTerms";
 
 export const api = {
   setUiContext: (selection: string[], playheadUs: number) => invoke<void>("set_ui_context", { selection, playheadUs: Math.round(playheadUs) }),
@@ -85,6 +85,8 @@ export const api = {
   /** The asset's thumbnail picture in each look, as PNG data URLs; `null` for a look whose LUT is not in the library. */
   colorPreviews: (assetId: string, looks: ColorLook[]) => invoke<(string | null)[] | null>("color_previews", { assetId, looks }),
   listLuts: () => invoke<LutInfo[]>("list_luts"),
+  /** The ids of every LUT clips can play with here, those of teams included. */
+  keptLuts: () => invoke<string[]>("kept_luts"),
   /** Copies a .cube file into Nuzky's LUT library; a file Nuzky can't read is refused with why. */
   importLut: (path: string) => invoke<LutInfo>("import_lut", { path }),
   removeLut: (id: string) => invoke<void>("remove_lut", { id }),
@@ -190,7 +192,13 @@ export const api = {
   teamItems: (account: string, team: string, kind: TeamItemKind | null, trashed: boolean) => invoke<TeamEntry[]>("team_items", { account, team, kind, trashed }),
   /** What takes up the team's storage, by kind. */
   teamStorage: (account: string, team: string) => invoke<TeamStorage>("team_storage", { account, team }),
-  /** The picture of an image or a template as a data URL; null for other kinds and while the file is not here. */
+  /** The small pictures `TeamEntry.thumbnail` and `TeamSuggestion.thumbnail` name, as data URLs in their order. */
+  teamThumbnails: (paths: string[]) => invoke<(string | null)[]>("team_thumbnails", { paths }),
+  /** Gives an image, a sound, a font or a filter another file; videos that use the old one keep it. */
+  teamReplaceFile: (account: string, team: string, item: string, path: string, rights: boolean) => invoke<void>("team_replace_file", { account, team, item, path, rights }),
+  /** The names of the person's videos that use an image, a sound or a song of the team, the last changed first. */
+  teamItemVideos: (account: string, team: string, item: string) => invoke<string[]>("team_item_videos", { account, team, item }),
+  /** The picture of an image, a template or a filter as a data URL; null for other kinds and while the file is not here. */
   teamPicture: (account: string, team: string, item: string) => invoke<string | null>("team_picture", { account, team, item }),
   /** Plays a sound of the team; `sound-preview-ended` names it `team:<item>` and `soundStop` stops it. */
   teamSoundPreview: (account: string, team: string, item: string) => invoke<PreviewStarted>("team_sound_preview", { account, team, item }),
@@ -198,8 +206,8 @@ export const api = {
   teamAddFiles: (account: string, team: string, kind: TeamItemKind, paths: string[], rights: boolean, role: SoundKind | null = null) => invoke<TeamAdded>("team_add_files", { account, team, kind, paths, rights, role }),
   /** Shares a song by its YouTube link, never its sound. Resolves with the item's id. */
   teamAddSong: (account: string, team: string, link: string, rights: boolean) => invoke<string>("team_add_song", { account, team, link, rights }),
-  /** What the person already has that the team may want, without what it has. */
-  teamSuggestions: (account: string, team: string) => invoke<TeamSuggestion[]>("team_suggestions", { account, team }),
+  /** What the person already has that the team may want, without what it has; with null for a team they are about to make. */
+  teamSuggestions: (account: string, team: string | null) => invoke<TeamSuggestion[]>("team_suggestions", { account, team }),
   /** Shares things the person has: `image:<path>`, `sound:<Sound.id>`, `font:<family>`, `lut:<id>`, `caption-style:<name>`, `template:<id>`. */
   teamAddOwn: (account: string, team: string, ids: string[], rights: boolean, replace = false) => invoke<TeamAdded>("team_add_own", { account, team, ids, rights, replace }),
   /** The fonts the person installed themselves; those of the system are not shared. */
@@ -245,6 +253,8 @@ export const api = {
   bringBackSong: (assetId: string, epoch: string) => invoke<Snapshot>("bring_back_song", { assetId, expectedEpoch: epoch }),
   /** The fonts of the open project of which this computer keeps another version than its team's. */
   otherFontVersions: (epoch: string) => invoke<string[]>("other_font_versions", { expectedEpoch: epoch }),
+  /** The bytes of a font the team shares, to show it in its own face. */
+  teamFont: (account: string, team: string, item: string) => invoke<ArrayBuffer>("team_font", { account, team, item }),
   /** A new project of the team from one of its templates, opened at once; songs that did not come are silence (`missingSongs`). */
   teamNewProject: (account: string, team: string, item: string) => invoke<Snapshot>("team_new_project", { account, team, item }),
   /** Makes the open video one of a team, or with null a personal one: no undo step, and refused with RUN_ACTIVE while AI edits. */
@@ -287,6 +297,8 @@ export const api = {
   /** For a project that is not open; the open one is renamed with an edit. */
   renameProject: (path: string, name: string) => invoke<void>("rename_project", { path, name }),
   /** Returns the copy's path. */
+  /** Takes the team off a closed project of a team one left. */
+  makeProjectPersonal: (path: string) => invoke<void>("make_project_personal", { path }),
   duplicateProject: (path: string) => invoke<string>("duplicate_project", { path }),
   trashProjects: (paths: string[]) => invoke<void>("trash_projects", { paths }),
   restoreProjects: (paths: string[]) => invoke<void>("restore_projects", { paths }),
@@ -333,7 +345,7 @@ export const api = {
   soundCancel: (id: string) => invoke<void>("sound_cancel", { id }),
   /** Adds the sound at `startUs` on an audio track, as one undo step. */
   /** `underSpeech`: it gets quieter whenever someone speaks, in the same undo step. */
-  soundAdd: (id: string, startUs: number, underSpeech: boolean, epoch: Epoch) => invoke<Snapshot>("sound_add", { id, startUs: Math.round(startUs), underSpeech, expectedEpoch: epoch }),
+  soundAdd: (id: string, startUs: number, underSpeech: boolean, epoch: Epoch, clipId?: string) => invoke<Snapshot>("sound_add", { id, startUs: Math.round(startUs), underSpeech, clipId, expectedEpoch: epoch }),
   /** Nuzky's own stickers and the emoji, in the order the Text tab shows them. */
   stickerCatalog: () => invoke<StickerCatalog>("sticker_catalog"),
   /** Keys of the emoji and stickers that match, best first. */
@@ -810,6 +822,17 @@ const PLAIN: ErrorWords = {
   KEYCHAIN_UNAVAILABLE:
     `Nuzky couldn't use the system keychain for your ChatGPT sign-in. ${KEYCHAIN_HELP}`,
 };
+
+/** Of teams, whose own words say what to do next. */
+for (const code of `ACCOUNT_CHANGED NOT_IN_TEAM TEAM_BUSY TEAM_REFUSED TEAM_INVALID
+  TEAM_GONE TEAM_BLOCKED TEAM_TOO_LARGE TEAM_FILE_DAMAGED TEAM_FILE_MISSING TEAM_FILE_REFUSED
+  TEAM_ITEM_EXISTS TEAM_CHANGE_WAITING TEAM_UNWRITABLE STORAGE_FULL LAST_ADMIN TOO_MANY_TEAMS
+  TOO_MANY_INVITES TOO_MANY_ITEMS ALREADY_MEMBER INVALID_EMAIL MAIL_FAILED FILE_GONE
+  FILE_CHANGED FILE_NOT_SENT ADMIN_ONLY FILES_UNAVAILABLE ITEM_GONE RIGHTS_UNCONFIRMED
+  UNKNOWN_PROPOSAL TEMPLATE_HAS_VIDEO SOUND_ORIGIN SONG_DOES_NOT_FIT SONG_ON_COMPUTER
+  TEAM_UNREADABLE UNKNOWN_RULE`.split(/\s+/))
+  PLAIN[code] = (detail) => sentence(detail).replace(/[.]?$/, ".");
+PLAIN.TEAM_OFFLINE = "Nuzky can't reach your account. Check your internet connection.";
 
 /**
  * Text for people: a known "CODE: detail" becomes plain words with a next step, wherever it sits in

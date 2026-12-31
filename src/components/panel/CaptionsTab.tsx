@@ -1,4 +1,4 @@
-import { Captions, Languages, ScanFace, SlidersHorizontal } from "lucide-react";
+import { Captions, Check, Languages, ScanFace, SlidersHorizontal } from "lucide-react";
 import { useRef, useState } from "react";
 import { checkFaces, useFaces } from "../../lib/faces";
 import { useFollow } from "../../lib/follow";
@@ -12,6 +12,8 @@ import { MAIN_TRACK, isCaptionTrack, isSpeechCaptionTrack, presetOver, useCanvas
 import type { CaptionPreset, Clip, Track } from "../../lib/types";
 import { CaptionLanguages, useSpeechLanguage, useTranslateBlocked } from "./CaptionLanguages";
 import { MyStyles, StyleTile, useGenerateSource, useMyStyles, type Tile } from "../inspector/CaptionStyles";
+import { useTeamStyles, useVideoTeam } from "../../lib/teamItems";
+import { TeamStyles } from "../team/TeamLooks";
 import { showCaptionText } from "../inspector/Inspector";
 import { showInspector } from "../../lib/dock";
 import { useToastsAbove } from "../Toasts";
@@ -112,6 +114,8 @@ export function CaptionsTab() {
   const lines = useSpeech((s) => s.captionLines) ?? shown.style.maxLines ?? 0;
   const look = { ...shown, style: { ...shown.style, maxLines: lines || null } };
   const mine = useMyStyles();
+  const team = useVideoTeam();
+  const teamStyles = useTeamStyles(team);
   const busy = !!running;
   const faceBlocker = useEditor((s) =>
     s.snap?.project.tracks.some((t) => !t.hidden && t.clips.length > 0 && (t.kind === "text" || (t.kind === "video" && t.id !== MAIN_TRACK)))
@@ -177,7 +181,7 @@ export function CaptionsTab() {
             <div className="flex min-w-0 items-baseline justify-between gap-2">
               <h3 className="shrink-0 text-[13px] font-semibold text-fg">{heading}</h3>
               <span className="truncate text-[12px] text-muted" data-caption-look>
-                {lookName(captions.clips, !!translation, mine.styles, unit) ?? "Custom"}
+                {lookName(captions.clips, !!translation, [...teamStyles.flatMap(({ preset }) => preset ?? []), ...mine.styles], unit) ?? "Custom"}
               </span>
             </div>
             {/* It only selects a caption, so it works while the AI edits. */}
@@ -192,11 +196,17 @@ export function CaptionsTab() {
         ) : (
           !translation && (
             <>
+              {team && (
+                <>
+                  <TeamStyles team={team} tile={(preset) => tile(preset)} use={(preset) => ({ label: "Use for new captions", icon: <Check size={14} />, run: () => choose(preset), disabled: lock ?? (busy ? BUSY : null) })} />
+                  <MyStyles look={pending} mine={mine} tile={tile} team={team} />
+                </>
+              )}
               <div className="flex flex-col gap-1.5">
-                <h3 className="text-[13px] font-semibold text-fg">{heading}</h3>
+                <h3 className="text-[13px] font-semibold text-fg">{team ? "Built in" : heading}</h3>
                 <PictureGrid>{builtInStyles(false).map((s) => tile(s))}</PictureGrid>
               </div>
-              <MyStyles look={pending} mine={mine} tile={tile} />
+              {!team && <MyStyles look={pending} mine={mine} tile={tile} />}
             </>
           )
         )}
@@ -249,7 +259,7 @@ export function CaptionsTab() {
   );
 }
 
-/** The name of the style every caption of `clips` has, built in or the user's own, or null. */
+/** The name of the style every caption of `clips` has, built in, the team's or the user's own, or null. */
 function lookName(clips: Clip[], translation: boolean, own: CaptionPreset[], unit: number) {
   const has = (p: CaptionPreset) => clips.every((c) => c.content.type === "text" && isLook(p, c.content.style, c.animIn, c.animOut, unit));
   return builtInStyles(translation).find((p) => has(forTrack(p, translation, false)))?.name ?? own.find((p) => has(forTrack(p, translation, true)))?.name ?? null;

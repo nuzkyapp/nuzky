@@ -14,7 +14,7 @@ import { graphicName } from "./graphics";
 import { formatTime } from "./time";
 import { shapeName } from "./shapes";
 import { useSandbox } from "./system";
-import type { Clip, Project, Snapshot, TimeRange } from "./types";
+import type { Clip, Project, Snapshot, TeamStyleProposal, TimeRange } from "./types";
 
 export type { AiTask, Attachment, Choice, PromptContext, RunChange, Step } from "./agentSteps";
 
@@ -88,6 +88,8 @@ export type ChatItem =
   | { kind: "stopped" }
   | TeamItem
   | LooksItem
+  /** What the agent proposes for the style of the team the video is for, called `name`, and what the person decided. */
+  | { kind: "teamStyle"; name: string; proposal: TeamStyleProposal; decided: "accepted" | "refused" | null; undone?: boolean }
   /** `retry`: the message that failed after the agent had begun answering, for Try again, with what was attached to it. */
   | { kind: "error"; code: AgentErrorCode; message: string; retry?: string; retryAttachments?: Attachment[]; retryTask?: AiTask };
 
@@ -301,7 +303,7 @@ export async function openChat(id: string) {
 }
 
 /** Keeps the chat with its project: after each turn, and when something in it changes between turns. */
-async function saveChat(chat: string, items: ChatItem[]) {
+export async function saveChat(chat: string, items: ChatItem[]) {
   // A problem is about that moment: reopened, its Try again would no longer be about it.
   // What was said on the Your style page, which shares the conversation, is about every project.
   let style = false;
@@ -700,7 +702,10 @@ function onEvent(e: AgentEvent) {
   if (isTeamEvent(e)) {
     useAgent.setState({ items: withTeam(items, e, Date.now(), (tool) => HIDDEN.has(toolName(tool))) });
   } else if (e.type === "text") {
-    if (last?.kind === "agent" && !last.ended) items[items.length - 1] = { kind: "agent", text: last.text + e.text };
+    // A card about the team's style that came in the middle of a sentence does not break it.
+    const at = items.findLastIndex((it) => it.kind !== "teamStyle");
+    const said = items[at];
+    if (said?.kind === "agent" && !said.ended) items[at] = { kind: "agent", text: said.text + e.text };
     else items.push({ kind: "agent", text: e.text });
     useAgent.setState({ items });
   } else if (e.type === "tool") {
@@ -733,7 +738,7 @@ function onEvent(e: AgentEvent) {
     // A run of a stopped turn was stopped, whether by the panel's Stop or the one in the timeline.
     const runs = turn.filter((it) => it.kind === "run").map((it) => (stopped ? { ...it, stopped: true } : it));
     const looks = turn.filter((it) => it.kind === "looks");
-    const ordered = [...marked.slice(0, turnStart), ...turn.filter((it) => it.kind !== "run" && it.kind !== "looks"), ...runs, ...looks];
+    const ordered = [...marked.slice(0, turnStart), ...turn.filter((it) => it.kind !== "run" && it.kind !== "looks" && it.kind !== "teamStyle"), ...runs, ...looks, ...turn.filter((it) => it.kind === "teamStyle")];
     // The first agent asked something before the others started, so the answer goes to as many.
     const asked = !e.stopped && s.sentTeam && !turn.some((it) => it.kind === "team") && turn.some((it) => it.kind === "options" && it.chosen === null);
     const draft = s.next && !next ? (s.draft ? `${s.next.text}\n${s.draft}` : s.next.text) : s.draft;

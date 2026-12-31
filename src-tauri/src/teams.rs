@@ -274,9 +274,38 @@ pub fn set_project_team(
 }
 
 #[tauri::command]
-pub async fn team_suggestions(state: State<'_, AppState>, account: String, team: String) -> CmdResult<Vec<Suggestion>> {
+pub async fn team_suggestions(
+    state: State<'_, AppState>,
+    account: String,
+    team: Option<String>,
+) -> CmdResult<Vec<Suggestion>> {
     let cache = state.cache_dir.clone();
-    blocking(move || teams::suggestions(&account, &team, &cache)).await
+    blocking(move || teams::suggestions(&account, team.as_deref(), &cache)).await
+}
+
+/// The small pictures entries and suggestions name by `thumbnail`, as data URLs in the order asked.
+#[tauri::command]
+pub async fn team_thumbnails(state: State<'_, AppState>, paths: Vec<PathBuf>) -> CmdResult<Vec<Option<String>>> {
+    let cache = state.cache_dir.clone();
+    blocking(move || Ok(paths.iter().map(|path| teams::thumbnail_url(&cache, path)).collect())).await
+}
+
+/// Gives an image, a sound, a font or a LUT of the team another file.
+#[tauri::command]
+pub async fn team_replace_file(
+    account: String,
+    team: String,
+    item: String,
+    path: PathBuf,
+    rights: bool,
+) -> CmdResult<()> {
+    blocking(move || teams::replace_file(&account, &team, &item, &path, rights)).await
+}
+
+/// The person's videos that use an image, a sound or a song of the team, by name.
+#[tauri::command]
+pub async fn team_item_videos(account: String, team: String, item: String) -> CmdResult<Vec<String>> {
+    blocking(move || teams::used_in(&account, &team, &item)).await
 }
 
 /// Adds things the person has, by the ids `team_suggestions` gives them.
@@ -379,4 +408,11 @@ pub async fn bring_back_song(app: AppHandle, asset_id: String, expected_epoch: S
 pub fn other_font_versions(state: State<'_, AppState>, expected_epoch: String) -> CmdResult<Vec<String>> {
     let current = lock_session(&state.session, Some(&expected_epoch))?;
     Ok(team_looks::other_version(&current.host.session.state().map_err(err)?.project))
+}
+
+/// The bytes of a font the team shares, for the font picker to show it in its own face.
+#[tauri::command]
+pub async fn team_font(account: String, team: String, item: String) -> CmdResult<tauri::ipc::Response> {
+    let read = move || Ok(std::fs::read(teams::font_file(&account, &team, &item)?)?);
+    blocking(read).await.map(tauri::ipc::Response::new)
 }

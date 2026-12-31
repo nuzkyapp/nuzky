@@ -14,6 +14,13 @@ pub async fn list_luts() -> CmdResult<Vec<LutInfo>> {
     tauri::async_runtime::spawn_blocking(move || luts::list(&dir)).await.map_err(err)?
 }
 
+/// The ids of every LUT clips can play with here, those of teams included.
+#[tauri::command]
+pub async fn kept_luts() -> CmdResult<Vec<String>> {
+    let dir = luts::dir()?;
+    tauri::async_runtime::spawn_blocking(move || luts::kept(&dir)).await.map_err(err)
+}
+
 /// A paused preview draws again, so a clip whose LUT just came or went shows as the export will.
 fn redraw(app: &AppHandle) {
     app.state::<AppState>().engine.send(crate::engine::Msg::Redraw);

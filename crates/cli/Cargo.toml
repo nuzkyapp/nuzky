@@ -22,7 +22,7 @@ nuzky-vision.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-dirs = "6"
+dirs = "7"
 dunce = "1.0.5"
 ts-rs = { workspace = true, optional = true }
 

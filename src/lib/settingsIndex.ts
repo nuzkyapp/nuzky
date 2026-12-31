@@ -19,6 +19,7 @@ export const PANE_ICONS: Record<Pane, LucideIcon> = {
 /** What the palette finds in Settings besides the keys: a setting's name, the pane and row it is on, and other words people use for it. */
 const ENTRIES: { label: string; pane: Pane; target: string; words?: string }[] = [
   { label: "Nuzky account", pane: "account", target: "account", words: "sign in sign up log in register create google email password profile sync" },
+  { label: "Teams", pane: "account", target: "teams", words: "new team company share invite people logos firma tým" },
   { label: "Check for updates", pane: "general", target: "updates", words: "version update new" },
   { label: "Check for updates automatically", pane: "general", target: "auto-update", words: "daily" },
   { label: "Go back to an earlier version", pane: "general", target: "updates", words: "downgrade previous older" },

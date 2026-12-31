@@ -23,13 +23,14 @@ type Graded = Extract<Clip["content"], { type: "media" | "adjustment" }>;
 export function ColorSection({ clip, content }: { clip: Clip; content: Graded }) {
   const edit = useEditor((s) => s.edit);
   const luts = useLuts((s) => s.list);
+  const kept = useLuts((s) => s.kept);
   useEffect(() => {
     if (luts === null) void loadLuts();
   }, [luts]);
   const profile = profileOf(content.type === "media" ? (content.log ?? "none") : "none");
   const lut = lutOf(content.lut);
   if (!profile && !lut) return null;
-  const missing = lut && luts !== null && !luts.some((l) => l.id === lut.id);
+  const missing = lut && luts !== null && !kept.includes(lut.id);
   const row = (name: string, remove: string, onRemove: () => void) => (
     <div className="flex min-h-6 items-center justify-between gap-2">
       <span className="truncate text-[12px] font-medium text-fg/80">{name}</span>

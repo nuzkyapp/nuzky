@@ -15,6 +15,7 @@ use base64::Engine as _;
 use nuzky_engine::edit::{CaptionPreset, EditCmd, new_id};
 use nuzky_engine::media::probe;
 use nuzky_engine::model::{Asset, AssetKind, Credit, ProjectTeam};
+use nuzky_engine::speech::OWN_ID_CHARS;
 use nuzky_engine::{Project, color, text};
 use nuzky_mcp::sounds::{self, Kind as SoundKind};
 use nuzky_mcp::team_library::{self, Item, Kind, Role, Team};
@@ -38,6 +39,8 @@ const MAX_NAME: usize = 120;
 /// Longest side of an item's picture in pixels: sharp on a 2× screen at the size of a card.
 const PICTURE_SIDE: u32 = 360;
 const PICTURES_AT_ONCE: usize = 4;
+/// The template whose photo shows what a LUT does, from this part of its height on, below its titles.
+const LUT_PHOTO: (&str, f32) = ("nuzky-before-and-after", 0.63);
 /// Projects looked through for what a new team may want.
 const PROJECTS_LOOKED_AT: usize = 60;
 const MANY: usize = 30;
@@ -204,7 +207,15 @@ pub struct Suggestion {
     pub name: String,
     /// The person has to confirm that they may share it.
     pub needs_rights: bool,
+    /// A template that asks something first, such as for a video in it to become an empty shot (`share_plan`).
+    pub asks: bool,
     pub thumbnail: Option<String>,
+    /// How much of the team's storage it takes; 0 for what goes without a file.
+    pub bytes: u64,
+    /// How long a sound is.
+    pub duration_us: Option<i64>,
+    /// Whom to credit for a sound with a licence, "Ketsa, CC BY 4.0".
+    pub credit: Option<String>,
 }
 
 const RIGHTS: &str = "RIGHTS_UNCONFIRMED: Confirm first that you may share this with your team.";
@@ -366,7 +377,7 @@ pub fn items(expected: &str, team: &str, kind: Option<Kind>, trashed: bool, cach
     let when = |item: &Item| item.updated_at.parse::<jiff::Timestamp>().ok();
     items.sort_by_cached_key(|item| std::cmp::Reverse(when(item)));
     let here = team_library::files_here(team)?;
-    let entries = crate::jobs::several(items, PICTURES_AT_ONCE, |item| {
+    let entries = crate::jobs::several(items, PICTURES_AT_ONCE, |mut item| {
         let hash = item.sha256.as_deref();
         let path = hash.filter(|hash| here.contains(*hash)).and_then(|hash| team_library::file(team, hash).ok()?);
         let thumbnail = match (&path, item.kind) {
@@ -381,6 +392,9 @@ pub fn items(expected: &str, team: &str, kind: Option<Kind>, trashed: bool, cach
             Some(_) if path.is_some() => TeamFileState::Here,
             Some(_) => TeamFileState::Coming,
         };
+        // The account says how big a file is once it has it; until then the one here does.
+        let size = || Some(path.as_ref()?.metadata().ok()?.len());
+        item.size = item.size.or_else(size);
         let mut changes = library.pending.iter().filter(|change| change.item_id == item.id).peekable();
         Entry {
             waiting: changes.peek().is_some(),
@@ -449,13 +463,44 @@ fn image_picture(cache: &Path, hash: &str, path: &Path) -> Result<PathBuf> {
     Ok(to)
 }
 
-/// A PNG of an image or a template, drawn when it is not yet; none for what has no picture or is not downloaded.
+/// A photo in the looks of a team's LUT, for its card.
+fn lut_picture(cache: &Path, hash: &str, path: &Path) -> Result<PathBuf> {
+    let to = picture_path(cache, hash);
+    if to.is_file() {
+        return Ok(to);
+    }
+    let photo = cache.join("team-pictures").join("photo.jpg");
+    if !photo.is_file() {
+        let jpg = templates::built_in_poster(LUT_PHOTO.0).context("the photo is not built in")?;
+        sounds::publish(&photo, |file| Ok(std::io::Write::write_all(file, jpg)?))?;
+    }
+    let asset = probe(&photo, new_id())?;
+    let (whole, width, tall) = crate::thumbs::frame(cache, &asset, asset.height.max(1) as f32, asset.height)?
+        .context("the photo has no picture")?;
+    let above = (tall as f32 * LUT_PHOTO.1) as u32;
+    let (mut rgba, height) = (whole[(above * width * 4) as usize..].to_vec(), tall - above);
+    let lut = color::read_cube(path).map_err(anyhow::Error::msg)?;
+    color::apply_to_rgba(&mut rgba, Default::default(), Some((&lut, 1.0)));
+    let png = nuzky_engine::enhance::png(&rgba, width, height)?;
+    sounds::publish(&to, |file| Ok(std::io::Write::write_all(file, &png)?))?;
+    Ok(to)
+}
+
+/// The small picture at `path`, one of those `items` and `suggestions` name, as a data URL.
+pub fn thumbnail_url(cache: &Path, path: &Path) -> Option<String> {
+    let ours = path.parent() == Some(&cache.join("team-pictures")) && path.extension().is_some_and(|x| x == "png");
+    let png = ours.then(|| std::fs::read(path).ok()).flatten()?;
+    Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png)))
+}
+
+/// A PNG of an image, a template or a LUT, drawn when it is not yet; none for what has no picture or is not downloaded.
 pub fn picture(expected: &str, team: &str, item: &str, library: &Library, cache: &Path) -> Result<Option<PathBuf>> {
     let item = found(expected, team, item)?;
     let Some(hash) = item.sha256.as_deref() else { return Ok(None) };
     let Some(path) = team_library::file(team, hash)? else { return Ok(None) };
     match item.kind {
         Kind::Image => image_picture(cache, hash, &path).map(Some),
+        Kind::Lut => lut_picture(cache, hash, &path).map(Some),
         Kind::Template => {
             let id = template_id(&item.id);
             let drawn = crate::templates::poster(library, &id)?;
@@ -476,6 +521,13 @@ pub fn picture_url(expected: &str, team: &str, item: &str, library: &Library, ca
 pub fn sound_file(expected: &str, team: &str, item: &str) -> Result<PathBuf> {
     let item = found(expected, team, item)?;
     let hash = item.sha256.as_deref().filter(|_| item.kind == Kind::Sound).context("INVALID_ARGUMENTS: no sound")?;
+    team_library::file(team, hash)?.with_context(|| missing(&item))
+}
+
+/// Where a font of a team is on this device, to show it in its own face.
+pub fn font_file(expected: &str, team: &str, item: &str) -> Result<PathBuf> {
+    let item = found(expected, team, item)?;
+    let hash = item.sha256.as_deref().filter(|_| item.kind == Kind::Font).context("INVALID_ARGUMENTS: no font")?;
     team_library::file(team, hash)?.with_context(|| missing(&item))
 }
 
@@ -609,7 +661,12 @@ fn font_name(meta: &Map<String, Value>) -> String {
         _ => "Black",
     };
     let italic = if meta["italic"] == true { " Italic" } else { "" };
-    format!("{} {weight}{italic}", meta["family"].as_str().unwrap_or_default())
+    let family = meta["family"].as_str().unwrap_or_default();
+    // Some families are named by their weight already, such as Arial Black.
+    if family.ends_with(&format!(" {weight}")) {
+        return format!("{family}{italic}");
+    }
+    format!("{family} {weight}{italic}")
 }
 
 /// Adds files to the team: images, sounds, fonts, LUTs or template files. For sounds and fonts the person has to confirm
@@ -810,6 +867,53 @@ pub fn rename_item(expected: &str, team: &str, item: &str, name: &str) -> Result
         }
         team_library::put(team, Some(&item.id), item.kind, &name, meta, item.sha256).map(drop)
     })
+}
+
+/// Gives an image, a sound, a font or a LUT another file, for everyone. Videos that use the old one keep their copy.
+/// `rights` confirms those to a sound or a font.
+pub fn replace_file(expected: &str, team: &str, item: &str, path: &Path, rights: bool) -> Result<()> {
+    on(expected, team, |team| {
+        let item = found(expected, &team.id, item)?;
+        let file = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        let refused = |error: anyhow::Error| anyhow::anyhow!("TEAM_FILE_REFUSED: {file} {error:#}.");
+        ensure!(
+            matches!(item.kind, Kind::Image | Kind::Sound | Kind::Font | Kind::Lut),
+            "INVALID_ARGUMENTS: {} is not replaced by a file",
+            item.name
+        );
+        ensure!(rights || !matches!(item.kind, Kind::Sound | Kind::Font), RIGHTS);
+        if item.kind == Kind::Sound && songs::origin(path).is_some() {
+            return Err(refused(anyhow::anyhow!("is a song from YouTube, which a team shares as a link")));
+        }
+        let mut meta = check_file(item.kind, path).map_err(refused)?;
+        meta.insert("fileName".into(), carry::plain_name(&file).into());
+        if item.kind == Kind::Sound {
+            meta.insert("role".into(), item.meta["role"].clone());
+        }
+        let name = if item.kind == Kind::Font { font_name(&meta) } else { item.name.clone() };
+        let extension = path.extension().and_then(|extension| extension.to_str()).map(str::to_lowercase);
+        let extension = extension.filter(|x| x.len() <= 16 && x.bytes().all(|b| b.is_ascii_alphanumeric()));
+        let hash = team_library::add_file(&team.id, path, extension.as_deref(), None)?;
+        if item.sha256.as_deref() == Some(&hash) {
+            return Ok(());
+        }
+        team_library::put(&team.id, Some(&item.id), item.kind, &name, meta.into(), Some(hash)).map(drop)
+    })
+}
+
+/// The person's videos that use an image, a sound or a song of the team as it is now, the last changed first.
+pub fn used_in(expected: &str, team: &str, item: &str) -> Result<Vec<String>> {
+    let item = found(expected, team, item)?;
+    let stem = match (item.kind, item.sha256.as_deref()) {
+        (Kind::Image | Kind::Sound, Some(hash)) => format!("own-{}", &hash[..OWN_ID_CHARS]),
+        (Kind::YoutubeSong, _) => format!("youtube-{}", item.meta["videoId"].as_str().unwrap_or_default()),
+        _ => return Ok(Vec::new()),
+    };
+    let uses = |project: &Project| {
+        project.assets.iter().any(|asset| Path::new(&asset.path).file_stem().is_some_and(|name| *name == *stem))
+    };
+    let projects = newest_projects().into_iter().filter_map(|path| store::read_valid(&path).ok());
+    Ok(projects.filter(|read| uses(&read.project)).map(|read| read.project.name).collect())
 }
 
 /// Puts items into the team's trash, or with `away` off back from it, which everyone may for 30 days.
@@ -1043,7 +1147,10 @@ pub fn use_edits(
             let id = format!("youtube:{video}");
             match crate::sounds::existing_in(assets, &id) {
                 Some(known) => (Some(known), None),
-                None => (None, Some(sounds::asset(&id, cache, cancelled, progress)?)),
+                None => {
+                    let song = sounds::asset(&id, cache, cancelled, progress)?;
+                    (None, Some(Asset { name: item.name.clone(), ..song }))
+                }
             }
         }
         _ => bail!("INVALID_ARGUMENTS: {} is not put on the timeline", item.name),
@@ -1119,10 +1226,14 @@ pub fn made_for(project: &mut Project, team: Option<ProjectTeam>) {
 
 /// What the person already has that a team may want: pictures several of their videos use, as a logo is, their own sounds
 /// and songs, the fonts of their videos and caption styles, their LUTs, caption styles and templates. What the team has
-/// is left out.
-pub fn suggestions(expected: &str, team: &str, cache: &Path) -> Result<Vec<Suggestion>> {
-    member(expected, team)?;
-    let has = team_library::items(team, None)?;
+/// is left out; without a team, for one about to be made, nothing is.
+pub fn suggestions(expected: &str, team: Option<&str>, cache: &Path) -> Result<Vec<Suggestion>> {
+    signed_in(expected)?;
+    let has = match team {
+        Some(team) => team_library::items(&member(expected, team)?.id, None)?,
+        None => Vec::new(),
+    };
+    let size = |path: &Path| path.metadata().map_or(0, |meta| meta.len());
     let named = |kind: Kind, name: &str| {
         let name = caption_styles::normalized(name);
         has.iter().any(|item| item.kind == kind && caption_styles::normalized(&item.name) == name)
@@ -1133,7 +1244,11 @@ pub fn suggestions(expected: &str, team: &str, cache: &Path) -> Result<Vec<Sugge
         kind,
         name: line(name),
         needs_rights,
+        asks: false,
         thumbnail: None,
+        bytes: 0,
+        duration_us: None,
+        credit: None,
     };
     let (images, mut families) = in_projects(team);
     let mut out = Vec::new();
@@ -1143,8 +1258,12 @@ pub fn suggestions(expected: &str, team: &str, cache: &Path) -> Result<Vec<Sugge
             continue;
         }
         let Ok(thumbnail) = image_picture(cache, &hash, &path) else { continue };
-        let thumbnail = Some(thumbnail.to_string_lossy().into_owned());
-        out.push(Suggestion { thumbnail, ..suggest(Kind::Image, format!("image:{}", path.display()), &name, false) });
+        let (thumbnail, bytes) = (Some(thumbnail.to_string_lossy().into_owned()), size(&path));
+        out.push(Suggestion {
+            thumbnail,
+            bytes,
+            ..suggest(Kind::Image, format!("image:{}", path.display()), stem_of(&name), false)
+        });
     }
     let styles = caption_styles::list()?;
     for style in styles.iter().filter(|style| !named(Kind::CaptionStyle, &style.name)) {
@@ -1152,7 +1271,19 @@ pub fn suggestions(expected: &str, team: &str, cache: &Path) -> Result<Vec<Sugge
     }
     let own = templates::list().into_iter().filter(|template| !template.built_in && template.error.is_none());
     for template in own.filter(|template| !named(Kind::Template, &template.name)) {
-        out.push(suggest(Kind::Template, format!("template:{}", template.id), &template.name, true));
+        let Ok(plan) = templates::first_plan(&template.id) else { continue };
+        let own = suggest(
+            Kind::Template,
+            format!("template:{}", template.id),
+            &template.name,
+            !plan.sounds.is_empty() || !plan.fonts.is_empty(),
+        );
+        out.push(Suggestion {
+            asks: !plan.videos.is_empty() || !plan.stuck.is_empty() || !plan.unsure.is_empty(),
+            bytes: templates::files(&template.id).unwrap_or_default().first().map_or(0, |file| size(file)),
+            duration_us: Some(template.duration_us),
+            ..own
+        });
     }
     for sound in sounds::downloaded().into_iter().take(MANY) {
         let (kind, there) = match sound.id.split_once(':') {
@@ -1163,37 +1294,54 @@ pub fn suggestions(expected: &str, team: &str, cache: &Path) -> Result<Vec<Sugge
             _ => (Kind::Sound, named(Kind::Sound, &sound.title)),
         };
         if !there {
-            out.push(suggest(kind, format!("sound:{}", sound.id), &sound.title, true));
+            let credit = sound.credit();
+            out.push(Suggestion {
+                bytes: if kind == Kind::Sound { size(&sounds::kept_at(&sound)) } else { 0 },
+                duration_us: Some(sound.duration_us),
+                credit: credit.as_ref().map(|credit| format!("{}, {}", credit.author, credit.license_name())),
+                ..suggest(kind, format!("sound:{}", sound.id), &sound.title, credit.is_none())
+            });
         }
     }
     families.extend(styles.iter().filter_map(|style| style.style.font_family.clone()));
-    let installed: HashSet<String> = nuzky_mcp::fonts::installed().iter().map(|(family, _)| family.clone()).collect();
-    let mut families: Vec<String> = families.into_iter().filter(|family| installed.contains(family)).collect();
+    let mut installed: BTreeMap<String, u64> = BTreeMap::new();
+    for (family, path) in nuzky_mcp::fonts::installed().iter() {
+        *installed.entry(family.clone()).or_default() += size(path);
+    }
+    let mut families: Vec<String> = families.into_iter().filter(|family| installed.contains_key(family)).collect();
     families.sort();
     for family in families {
         if !has.iter().any(|item| item.kind == Kind::Font && text(item, "family") == family) {
-            out.push(suggest(Kind::Font, format!("font:{family}"), &family, true));
+            let bytes = installed[&family];
+            out.push(Suggestion { bytes, ..suggest(Kind::Font, format!("font:{family}"), &family, true) });
         }
     }
-    let luts = crate::luts::dir().and_then(|dir| crate::luts::list(&dir)).map_err(anyhow::Error::msg)?;
+    let dir = crate::luts::dir().map_err(anyhow::Error::msg)?;
+    let luts = crate::luts::list(&dir).map_err(anyhow::Error::msg)?;
     for lut in luts.into_iter().filter(|lut| !has.iter().any(|item| text(item, "lutId") == lut.id)) {
-        out.push(suggest(Kind::Lut, format!("lut:{}", lut.id), &lut.name, false));
+        let bytes = color::lut_file(&dir, &lut.id).map_or(0, |path| size(&path));
+        out.push(Suggestion { bytes, ..suggest(Kind::Lut, format!("lut:{}", lut.id), &lut.name, false) });
     }
     Ok(out)
 }
 
-/// The pictures at least two of the person's newest projects use, the most used first, and the fonts of all of them.
-/// Projects of another team than `team` are left out: what is in them is that team's.
-fn in_projects(team: &str) -> (Vec<(PathBuf, String)>, HashSet<String>) {
+fn newest_projects() -> Vec<PathBuf> {
     let mut paths = known_projects().unwrap_or_default();
     let changed = |path: &PathBuf| std::fs::metadata(path).and_then(|meta| meta.modified()).ok();
     paths.sort_by_cached_key(|path| std::cmp::Reverse(changed(path)));
+    paths.truncate(PROJECTS_LOOKED_AT);
+    paths
+}
+
+/// The pictures at least two of the person's newest projects use, the most used first, and the fonts of all of them.
+/// Projects of another team than `team` are left out: what is in them is that team's.
+fn in_projects(team: Option<&str>) -> (Vec<(PathBuf, String)>, HashSet<String>) {
     let mut images: BTreeMap<PathBuf, (usize, String)> = BTreeMap::new();
     let mut families = HashSet::new();
     let stickers = store::data_dir().join("stickers");
-    for project in paths.iter().take(PROJECTS_LOOKED_AT).filter_map(|path| store::read_valid(path).ok()) {
+    for project in newest_projects().iter().filter_map(|path| store::read_valid(path).ok()) {
         let project = project.project;
-        if project.team.as_ref().is_some_and(|of| of.id != team) {
+        if project.team.as_ref().is_some_and(|of| Some(of.id.as_str()) != team) {
             continue;
         }
         families.extend(nuzky_mcp::fonts::families(&project).map(str::to_owned));
@@ -1269,10 +1417,12 @@ pub fn add_own(
 }
 
 fn in_projects_name(team: &str, path: &Path) -> Option<String> {
-    in_projects(team).0.into_iter().find(|(known, _)| known == path).map(|(_, name)| {
-        let stem = Path::new(&name).file_stem().map(|stem| stem.to_string_lossy().into_owned());
-        stem.unwrap_or(name)
-    })
+    in_projects(Some(team)).0.into_iter().find(|(known, _)| known == path).map(|(_, name)| stem_of(&name).to_owned())
+}
+
+/// A picture's name without the file's extension.
+fn stem_of(name: &str) -> &str {
+    Path::new(name).file_stem().and_then(|stem| stem.to_str()).unwrap_or(name)
 }
 
 fn add_lut(expected: &str, team: &Team, id: &str) -> Result<String> {

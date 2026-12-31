@@ -90,7 +90,10 @@ function ToastItem({ toast: t, narrow, paused, dismiss }: { toast: Toast; narrow
       ) : (
         <Info size={18} className="shrink-0 text-muted" />
       )}
-      <span className="min-w-0 flex-1 break-words">{t.text}</span>
+      <span className="min-w-0 flex-1 break-words">
+        {t.text}
+        {t.detail && <span className="mt-0.5 block text-[12px] leading-4 font-normal text-muted">{t.detail}</span>}
+      </span>
       {action && !stacked && choice(action)}
       {/* After the text, so Tab reaches the actions before Dismiss, which `order` keeps on the first line. */}
       {action && stacked && (

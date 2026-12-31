@@ -110,7 +110,10 @@ function Action({ plugin: p }: { plugin: GalleryPlugin }) {
   return <div ref={box}>{body}</div>;
 }
 
-/** A plugin of the gallery: what Nuzky lets it do, the button, then what its author says and its files. */
+/**
+ * A plugin of the gallery: what Nuzky lets it do, the button, then what its author says and its files. Nuzky's words come
+ * first, so the author's never read as Nuzky's.
+ */
 export function GalleryInspector({ plugin: p }: { plugin: GalleryPlugin }) {
   return (
     <>

@@ -79,6 +79,20 @@ pub async fn rename_project(app: AppHandle, path: String, name: String) -> CmdRe
     .map_err(err)?
 }
 
+/// For a project that is not open here; the open one changes through `set_project_team`.
+#[tauri::command]
+pub async fn make_project_personal(app: AppHandle, path: String) -> CmdResult<()> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        if key(Path::new(&path)) == current_path(&state) {
+            return Err("The open project changes in the editor.".to_string());
+        }
+        state.library.make_personal(Path::new(&path)).map_err(err)
+    })
+    .await
+    .map_err(err)?
+}
+
 #[tauri::command]
 pub async fn duplicate_project(app: AppHandle, path: String) -> CmdResult<String> {
     tauri::async_runtime::spawn_blocking(move || {

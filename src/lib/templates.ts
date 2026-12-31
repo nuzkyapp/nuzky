@@ -2,7 +2,8 @@ import { pickFiles, pickSavePath } from "./pick";
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { newProjectFromTemplate, showHome, useLibrary } from "./library";
-import { inShownTeam } from "./teams";
+import { inShownTeam, openTeamHome, teamOf, useTeams } from "./teams";
+import { useTeamHome } from "./teamHome";
 import { openAi } from "./plugins";
 import { emptyShots, planFill } from "./shots";
 import { undoAction, useEditor, toast, showError as failed } from "./store";
@@ -43,7 +44,7 @@ export async function loadTemplates() {
 const loading = new Set<string>();
 
 /** Asks for the card's picture once per version of the template. */
-export function loadPoster({ id, modifiedMs }: TemplateInfo) {
+export function loadPoster({ id, modifiedMs }: Pick<TemplateInfo, "id" | "modifiedMs">) {
   const key = `${id}:${modifiedMs}`;
   if (useTemplates.getState().posters[id]?.version === modifiedMs || loading.has(key)) return;
   loading.add(key);
@@ -54,7 +55,10 @@ export function loadPoster({ id, modifiedMs }: TemplateInfo) {
     .finally(() => loading.delete(key));
 }
 
+/** The templates page, or while the home screen shows a team the templates of that team. */
 export function showTemplates() {
+  const team = useTeams.getState().shown;
+  if (team) return openTeamHome(team, "templates");
   useLibrary.setState({ page: "templates", selection: [] });
   showHome();
 }
@@ -167,7 +171,10 @@ export async function saveTemplate(name: string, empty: EmptyClip[], replace: bo
       showTemplates();
       focusCard(saved.id);
     };
-    toast({ kind: "success", text: `Saved “${saved.name}” as a template`, action: { label: "Show", run: show } });
+    const team = teamOf(useTeams.getState().view, useTeams.getState().shown)?.team;
+    if (team)
+      toast({ kind: "success", text: `Saved “${saved.name}” among your own templates.`, action: { label: `Share with ${team.name}…`, run: () => useTeamHome.setState({ sharing: { team: team.id, ids: [saved.id], all: 1 } }) } });
+    else toast({ kind: "success", text: `Saved “${saved.name}” as a template`, action: { label: "Show", run: show } });
     return null;
   } catch (e) {
     return plainError(errorText(e));

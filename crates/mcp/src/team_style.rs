@@ -420,8 +420,14 @@ fn propose(team: &Team, project: &str, changes: Vec<ProposedChange>) -> Result<P
     let subject = team_library::subject()?;
     ensure!(team_library::team(&team.id)?.is_some(), "NOT_IN_TEAM: this account isn't in that team");
     let mut all = proposals(&team.id)?;
-    if let Some(there) = all.iter().find(|there| there.subject == subject && there.changes == changes) {
-        return Ok(there.clone());
+    // Asked for again, it comes up again where the agent works now rather than waiting unseen since the first time.
+    if let Some(at) = all.iter().position(|there| there.subject == subject && there.changes == changes) {
+        let mut again = all.remove(at);
+        again.project = project.to_owned();
+        again.at = jiff::Timestamp::now().to_string();
+        all.push(again.clone());
+        write_proposals(&team.id, &all)?;
+        return Ok(again);
     }
     ensure!(
         all.len() < MAX_PROPOSALS,

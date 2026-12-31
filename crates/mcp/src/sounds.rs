@@ -1274,6 +1274,11 @@ pub fn library_dir() -> PathBuf {
 }
 
 /// A safe file name for the sound, keeping the extension of what was downloaded.
+/// Where a sound this device has is kept.
+pub fn kept_at(sound: &Sound) -> PathBuf {
+    library_dir().join(file_name(sound))
+}
+
 fn file_name(sound: &Sound) -> String {
     let stem: String =
         sound.id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '-' }).collect();
