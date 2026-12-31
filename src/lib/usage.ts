@@ -1,4 +1,18 @@
-import type { Clip, Project } from "./types";
+import type { Asset, Clip, Project } from "./types";
+
+/** Music from YouTube and sounds AI made have no credit; their files in the library are named after them. */
+const KEPT_FILE = /^(youtube-[\w-]{11}|(?:openai|openrouter)-[a-z\d]+)\.\w+$/;
+
+/** Ids of the library sounds the project already has. A credited video, such as one from YouTube, is no sound. */
+export const librarySounds = (assets: Asset[]) =>
+  new Set(
+    assets.flatMap((a) => {
+      if (a.kind !== "audio") return [];
+      if (a.credit) return [`${a.credit.source}:${a.credit.id}`];
+      const kept = KEPT_FILE.exec(a.path.split(/[\\/]/).pop() ?? "")?.[1];
+      return kept ? [kept.replace("-", ":")] : [];
+    }),
+  );
 
 /** The pictures a graphic's scene shows in its image nodes, in both of its layouts. */
 export function sceneImages(scene: unknown): string[] {

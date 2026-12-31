@@ -283,13 +283,13 @@ function changeKey(provider: KeyProvider, change: () => Promise<KeyChange>): Pro
 }
 
 /** Keeps the key once its company accepts it and edits with that AI from then on; resolves with why it did not work, or null. */
-export async function setKey(provider: KeyProvider, key: string): Promise<string | null> {
+export async function setKey(provider: KeyProvider, key: string, edits = true): Promise<string | null> {
   try {
     await changeKey(provider, () => result('aiSetKey', { provider, key }));
   } catch (e) {
     return message(e);
   }
-  editWith(provider);
+  if (edits) editWith(provider);
   await loadModels();
   return null;
 }
@@ -384,13 +384,13 @@ useSettings.subscribe((s, before) => {
 let asked: ((agreed: boolean) => void) | null = null;
 
 /** Asks once for each AI company before anything is sent to it; resolves whether the user agreed. */
-export function askConsent(provider: AiProvider): Promise<boolean> {
+export function askConsent(provider: AiProvider, use?: 'sounds'): Promise<boolean> {
   if (useSettings.getState().aiConsent[provider]) return Promise.resolve(true);
   asked?.(false);
   return new Promise((resolve) => {
     // What comes next may open a sheet of its own, which the system refuses while this one still closes.
     asked = (agreed) => (agreed ? setTimeout(() => resolve(true), SHEET_CLOSES_MS) : resolve(false));
-    router.push({ pathname: '/ai-consent', params: { provider } });
+    router.push({ pathname: '/ai-consent', params: { provider, use } });
   });
 }
 

@@ -19,23 +19,45 @@ use nuzky_core::agent_panel::{
 use nuzky_core::team::{self, Team, TeamEvent};
 use nuzky_core::telemetry::AiTurn;
 use nuzky_mcp::known::Known;
+use nuzky_mcp::sounds::Maker;
 use nuzky_oauth::{Entry, Vault};
 use nuzky_session::host::Host;
 use serde_json::{Value, json};
 
 use crate::{assistant, emit, jobs, trash};
 
-/// Tools that cannot work on the phone: plugins are compiled out, there is no yt-dlp and no Codex, and a timeline for another editor
+/// Tools that cannot work on the phone: plugins are compiled out, there is no yt-dlp, and a timeline for another editor
 /// names media by paths no other app can open.
-const LEFT_OUT: [&str; 7] = [
-    "list_plugins",
-    "plugin_gallery",
-    "save_plugin",
-    "run_plugin",
-    "add_youtube_video",
-    "generate_sound",
-    "export_timeline",
-];
+const LEFT_OUT: [&str; 6] =
+    ["list_plugins", "plugin_gallery", "save_plugin", "run_plugin", "add_youtube_video", "export_timeline"];
+
+/// `generate_sound` as the phone has it: on a computer the user's Codex makes the sound instead.
+fn sound_tool() -> String {
+    let cents = |music, seconds| (nuzky_agent::sound_dollars(music, seconds) * 100.0).round();
+    format!(
+        "Have an AI of OpenRouter make an effect, ambience or instrumental music, never singing, speech or a named \
+artist's style, on the user's OpenRouter API key. Every sound costs them real money: about {effect} cents for 10 s of an \
+effect (at most {longest} s), {short} cents for music up to 30 s, which is always 30 s long, and {long} cents for longer \
+music (45 s or more). Call it only when the user asked for a made sound, or agreed in this chat after you told them that \
+it uses their OpenRouter credit and about how much; else take one from search_sounds. Once per sound, never as takes to \
+choose from. OpenRouter gets only description and seconds; the sound can come out longer or shorter than seconds. Runs as \
+a job, which can take a minute or more: the result or the job to wait for with job action wait. Result: sound, whose id \
+goes to add_sound or mix_sound; it stays in the library and needs no credit. Ask the user to listen. SOUND_REFUSED: \
+never ask for it in other words. KEY_MISSING: tell the user to add their OpenRouter key in Settings, AI for editing. After \
+any other failure tell the user why and do not call it again unless they ask.",
+        effect = cents(false, 10.0),
+        longest = nuzky_agent::LONGEST_EFFECT_SECONDS,
+        short = cents(true, 30.0),
+        long = cents(true, 60.0),
+    )
+}
+
+/// The user's account at OpenRouter, which makes sounds whatever AI edits with them.
+pub fn sounds() -> Result<Maker> {
+    let key = key(Service::OpenRouter)?
+        .context("KEY_MISSING: Making a sound needs your OpenRouter API key. Add it in Settings, AI for editing.")?;
+    Ok(Maker::OpenRouter(nuzky_agent::OpenRouter { api: reach(Service::OpenRouter).0, key }))
+}
 
 /// What the guide, written for a computer, does not know.
 const HERE: &str = "This Nuzky is the app on the user's phone. There is no terminal, no desktop window and no folder \
@@ -45,7 +67,8 @@ rate and the loudness, and the phone's encoder writes HEVC or H.264. Leave chapt
 them from Transcript, Chapters. Where the guide sends the user to Get set up or the Transcript tab for a model, say \
 Settings. Settings downloads only the face models, which reframe and analyze kind thumbnail_frames read; the larger person \
 model comes from the cover editor or when you ask again after the user's next message, so without it leave out only what \
-cuts out a person.";
+cuts out a person. generate_sound works and costs as its own description says, not on the user's ChatGPT plan as the \
+guide does.";
 
 pub static PANEL: LazyLock<AgentPanel> = LazyLock::new(AgentPanel::default);
 
@@ -244,6 +267,9 @@ pub fn send(host: &Arc<Host>, path: &Path, cache: &Path, send: Send) -> Result<V
     let mut tools = nuzky_mcp::tool_list()?;
     if let Some(list) = tools.as_array_mut() {
         list.retain(|tool| !LEFT_OUT.contains(&tool["name"].as_str().unwrap_or_default()));
+        for tool in list.iter_mut().filter(|tool| tool["name"] == "generate_sound") {
+            tool["description"] = json!(sound_tool());
+        }
     }
     let reader = Reader { known: Known::new(host, path, &conversation.owner).ok(), styled: true };
     let mut prompt = message(cache, &send.text, &send.context, &project, &reader).map_err(anyhow::Error::msg)?;

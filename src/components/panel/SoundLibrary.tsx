@@ -4,7 +4,7 @@ import { api, errorText, plainError } from "../../lib/api";
 import { loadAgents, useAgent } from "../../lib/agent";
 import { addSound, answerRights, copyCredits, installYtdlp, loadBuiltIn, loadDownloaded, madeByChatGpt, makeSound, openLink, searchSounds, stopPreview, togglePreview, useSounds } from "../../lib/sounds";
 import { useEditor } from "../../lib/store";
-import { creditsNeeded } from "../../lib/usage";
+import { creditsNeeded, librarySounds } from "../../lib/usage";
 import { FreesoundKey, OPENVERSE, SEARCH_SENDS } from "./FreesoundKey";
 import { formatDuration } from "../../lib/time";
 import type { Sound, SoundKind } from "../../lib/types";
@@ -163,21 +163,7 @@ function SoundSearch({ kind }: { kind: SoundKind }) {
   return <SearchField value={query} onChange={change} onEnter={() => change(query, true)} placeholder={kind === "music" ? "Search free music" : "Search sound effects"} />;
 }
 
-/** Music from YouTube and sounds ChatGPT made have no credit; their files in the library are named after them. */
-const KEPT_FILE = /^(youtube-[\w-]{11}|openai-[a-z\d]+)\.\w+$/;
-
-/** Ids of the library sounds the project already has. A credited video, such as one from YouTube, is no sound. */
-function useInProject() {
-  const assets = useEditor((s) => s.snap?.project.assets);
-  return new Set(
-    (assets ?? []).flatMap((a) => {
-      if (a.kind !== "audio") return [];
-      if (a.credit) return [`${a.credit.source}:${a.credit.id}`];
-      const kept = KEPT_FILE.exec(a.path.split(/[\\/]/).pop() ?? "")?.[1];
-      return kept ? [kept.replace("-", ":")] : [];
-    }),
-  );
-}
+const useInProject = () => librarySounds(useEditor((s) => s.snap?.project.assets) ?? []);
 
 function OnlineResults({ kind, titled = kind === "effect" }: { kind: SoundKind; titled?: boolean }) {
   const search = useSounds((s) => s.search[kind]);

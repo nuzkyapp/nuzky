@@ -1484,9 +1484,10 @@ impl Backend {
     }
 
     fn generate_sound(&self, args: GenerateSound, state: &SessionState) -> Result<Value> {
+        let maker = self.phone.as_ref().map_or(Ok(crate::sounds::Maker::ChatGpt), |phone| (phone.sounds)())?;
         let job = self.start_job(state, "sound", move |cancel, progress| {
             progress.set("making_sound", None);
-            let sound = crate::sounds::make(&args.description, args.kind, args.seconds, &cancel)?;
+            let sound = crate::sounds::make(&args.description, args.kind, args.seconds, &maker, &cancel)?;
             Ok(json!({"sound": sound}))
         })?;
         self.answer_job(&job)
@@ -5023,7 +5024,7 @@ fn texts(thumbnail: &Thumbnail, hidden: &[f32]) -> Value {
     )
 }
 
-/// Built-in sounds of the kind, and those already added from YouTube or made by ChatGPT, first, then a page from online; offline
+/// Built-in sounds of the kind, and those already added from YouTube or made by AI, first, then a page from online; offline
 /// those still come back.
 fn search_sounds(args: SearchSounds) -> Result<Value> {
     use crate::sounds::{built_in, search};

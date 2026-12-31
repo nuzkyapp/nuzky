@@ -29,6 +29,7 @@ import {
   View,
 } from 'react-native';
 
+import { Elapsed } from '../../components/Elapsed';
 import { jobTitle } from '../../../../src/lib/agentSteps';
 import { MODE_NAMES } from '../../../../src/lib/agentTeam';
 import { showActionSheet } from '../../ActionSheet';
@@ -356,7 +357,7 @@ export function Doing() {
           <Text numberOfLines={1} accessibilityLiveRegion="polite" style={styles.statusLabel}>
             {label}
           </Text>
-          {turn && started && !asking && !stopping && <Elapsed start={started} />}
+          {turn && started && !asking && !stopping && <Elapsed start={started} style={styles.elapsed} />}
         </View>
         {!asking && (
           <View style={styles.track}>
@@ -366,21 +367,6 @@ export function Doing() {
       </View>
       <StopButton height={40} label={agents > 0 ? 'Stop all' : 'Stop'} />
     </View>
-  );
-}
-
-/** How long the AI has worked on the message. */
-function Elapsed({ start }: { start: number }) {
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => tick((n) => n + 1), 1000);
-    return () => clearInterval(timer);
-  }, []);
-  const s = Math.max(0, Math.floor((Date.now() - start) / 1000));
-  return (
-    <Text accessibilityElementsHidden importantForAccessibility="no" style={styles.elapsed}>
-      {Math.floor(s / 60)}:{String(s % 60).padStart(2, '0')}
-    </Text>
   );
 }
 

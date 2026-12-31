@@ -16,6 +16,7 @@ const OF_THE_APP = new Set([
   'exportReels',
   'style',
   'template',
+  'makeSound',
 ]);
 
 /** The work on the open project that ends with it, the newest one: captions, a transcript, Reframe or the AI. */

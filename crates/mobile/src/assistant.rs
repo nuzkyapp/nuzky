@@ -181,7 +181,7 @@ fn speech() -> Speech {
 
 /// What the phone does otherwise for the AI's tools.
 pub fn phone(cache: &Path) -> Phone {
-    Phone { exports: exports(cache), encoder: ENCODER.clone(), speech }
+    Phone { exports: exports(cache), encoder: ENCODER.clone(), speech, sounds: crate::ai::sounds }
 }
 
 /// The shell, which shows a question in the AI sheet or over the screen.

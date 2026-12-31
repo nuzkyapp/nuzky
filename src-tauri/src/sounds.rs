@@ -77,7 +77,7 @@ pub async fn sound_make(app: AppHandle, description: String, kind: Kind, seconds
         }
         downloads.insert(ID.into(), cancel.clone());
     }
-    let result = blocking(move || sounds::make(&description, kind, seconds, &cancel)).await;
+    let result = blocking(move || sounds::make(&description, kind, seconds, &sounds::Maker::ChatGpt, &cancel)).await;
     state.sounds.downloads.lock().unwrap().remove(ID);
     result
 }

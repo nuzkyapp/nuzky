@@ -19,6 +19,7 @@ mod event;
 mod flatpak;
 mod offer;
 mod opencode;
+mod openrouter;
 mod sound;
 mod turn;
 mod user_env;
@@ -37,6 +38,7 @@ pub use event::{AgentEvent, ErrorCode, ToolStatus};
 pub use flatpak::{Sandbox, hidden, on_host, one_file_only, runtime_dir, sandbox, videos, work_dir};
 pub use offer::{OFFERED_VAR, named as tools_named, needed as needed_tools};
 pub use opencode::models as opencode_models;
+pub use openrouter::{LONGEST_EFFECT_SECONDS, OpenRouter, company as sound_company, dollars as sound_dollars};
 pub use sound::make as make_sound;
 pub use turn::{LONGEST_WAIT_S, McpServer, Message, Turn, TurnRequest, WAIT_VAR, gets_whole};
 #[cfg(target_os = "linux")]

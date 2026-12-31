@@ -43,7 +43,7 @@ export const CUT_LEVEL_NAMES = ["Natural", "Relaxed", "Balanced", "Tight", "Aggr
 /** The file may hold speech: a video with sound or the user's own sound file, as the engine's `speaks` decides. */
 export function speaks(asset: Asset): boolean {
   const [folder, name] = asset.path.split(/[\\/]/).slice(-2);
-  const library = (folder === "sounds" && /^(youtube|openai)-/.test(name ?? "")) || folder === "plugin-files";
+  const library = (folder === "sounds" && /^(youtube|openai|openrouter)-/.test(name ?? "")) || folder === "plugin-files";
   return asset.hasAudio && (asset.kind === "video" || (asset.kind === "audio" && !asset.credit && !library));
 }
 
