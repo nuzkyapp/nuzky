@@ -46,7 +46,7 @@ function AppleButton({ size = "h-10 w-[236px] text-[14px]" }: { size?: string })
   );
 }
 
-/** Apple once the account server offers it, Google and email. */
+/** Apple once the account server offers it, Google and email. One `size` for all: Apple's button may never be smaller than the others. */
 export function SignInButtons({ size = "h-10 w-[236px] text-[14px]", row = false }: { size?: string; row?: boolean }) {
   const apple = useAccount((s) => !!s.options?.apple);
   useEffect(() => void loadOptions(), []);

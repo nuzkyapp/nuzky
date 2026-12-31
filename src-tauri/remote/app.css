@@ -33,6 +33,7 @@ body {
   height: 100%;
   background: var(--bg);
   color: var(--fg);
+  /* The system's font: Inter would add 880 KB to every load over the phone's connection. */
   font: 15px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
@@ -707,6 +708,7 @@ svg.fill {
   border-radius: 22px;
   padding: 11px 16px;
   background: var(--raised);
+  /* Under 16 px iOS zooms the page when the field takes focus. */
   font-size: 16px;
   line-height: 22px;
   outline: none;
