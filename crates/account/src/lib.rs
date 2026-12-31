@@ -2,11 +2,13 @@
 //! browser signs in, with an email and password or with Google, a listener on 127.0.0.1 takes the
 //! code back, and the tokens live only in the system keychain; the frontend gets the status, never
 //! a token. Nothing in Nuzky needs the account. Signed in, it keeps documents the app syncs between
-//! the user's computers, which the app reads and writes here, so the token never leaves this crate.
+//! the user's computers, which the app reads and writes here, and what the teams the user is in share (`teams`), so
+//! the token never leaves this crate.
 
 mod devices;
 mod link;
 mod picture;
+pub mod teams;
 
 use std::collections::BTreeMap;
 use std::fs;

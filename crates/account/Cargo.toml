@@ -16,6 +16,7 @@ serde_json.workspace = true
 log.workspace = true
 nuzky-oauth.workspace = true
 ureq = "3.4.2"
+sha2 = "0.11.0"
 uuid = { version = "1.28.0", features = ["v4"] }
 jiff = { version = "0.2.37", default-features = false, features = ["std"] }
 ts-rs = { workspace = true, optional = true }
