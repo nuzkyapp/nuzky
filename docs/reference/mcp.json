@@ -1102,7 +1102,7 @@
           "summary": "Dub the video into another language on the user's ElevenLabs account, as a timeline of its own.",
           "unstable": "Added after Nuzky 0.1.21. The languages and the price can change.",
           "changes": ["project", "nuzky"],
-          "output": "A job. Its result names the timeline that plays the dub.",
+          "output": "A job. Its result names the timeline that plays the dub, and `voice_replaced` says when ElevenLabs did not copy a voice.",
           "errors": ["PRICE_UNCONFIRMED", "INVALID_LANGUAGE", "SAME_LANGUAGE", "NOTHING_TO_DUB", "SONG_OR_SPEECH", "ELEVENLABS_NOT_CONNECTED", "ELEVENLABS_KEY", "KEY_NOT_ALLOWED", "PLAN_NEEDED", "OUT_OF_CREDITS", "DUB_FAILED", "DUB_OUTDATED"],
           "arguments": {"run_id": "RUN_ID", "language": "en", "price_agreed": true},
           "result": {

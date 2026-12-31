@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import { AlertTriangle } from "lucide-react";
 import { closeDub, dubInto, openDub, speaksIn, startDub, useDub } from "../lib/dub";
+import { SIMILAR_VOICE } from "../lib/dubWords";
 import { about, loadElevenLabs, useElevenLabs } from "../lib/elevenlabs";
 import { formatDuration } from "../lib/time";
 import { languageName } from "../lib/transcript";
@@ -72,12 +73,13 @@ export function DubDialog() {
                     value={sameVoice ? "same" : "other"}
                     onChange={(id) => useDub.setState({ sameVoice: id === "same" })}
                     options={[
-                      { id: "same", label: "The same", title: "ElevenLabs copies the voice of everyone who speaks" },
+                      { id: "same", label: "Similar", title: "ElevenLabs makes a copy of the voice of everyone who speaks" },
                       { id: "other", label: "Another", title: "A voice from ElevenLabs reads instead" },
                     ]}
                   />
                 </span>
               </div>
+              {sameVoice && <p className="text-[12px] leading-[18px] text-muted">{SIMILAR_VOICE}</p>}
               {plan.unknown.map(([id, name]) => (
                 <Checkbox key={id} label={`Somebody speaks in ${name}, so dub it too`} checked={also.includes(id)} onChange={(speaks) => speaksIn(id, speaks)} />
               ))}

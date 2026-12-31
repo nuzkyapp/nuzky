@@ -2245,7 +2245,12 @@ impl Backend {
             })
             .inspect_err(|_| drop(std::fs::remove_file(&asset.path)))?;
             let timeline = dub::timeline_called(&host.session.state_on(&on)?.project, &name);
-            Ok(json!({"timeline_id": timeline, "name": name, "revision": applied.stamp.revision}))
+            let mut done = json!({"timeline_id": timeline, "name": name, "revision": applied.stamp.revision});
+            if request.same_voice && dubbed.replaced {
+                done["voice_replaced"] =
+                    json!("ElevenLabs did not allow a copy of a voice, so another one speaks. Tell the user.");
+            }
+            Ok(done)
         })
     }
 

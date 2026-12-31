@@ -2683,7 +2683,7 @@ Dub the video into another language on the user's ElevenLabs account, as a timel
 - `price_agreed` (boolean; optional): true once the user agreed to the price in PRICE_UNCONFIRMED.
 - `same_voice` (boolean; optional): false has voices of ElevenLabs speak instead of copies of the speakers' own.
 
-**Output:** A job. Its result names the timeline that plays the dub.
+**Output:** A job. Its result names the timeline that plays the dub, and `voice_replaced` says when ElevenLabs did not copy a voice.
 
 **Errors:** `DUB_FAILED`, `DUB_OUTDATED`, `ELEVENLABS_KEY`, `ELEVENLABS_NOT_CONNECTED`, `INVALID_LANGUAGE`, `KEY_NOT_ALLOWED`, `NOTHING_TO_DUB`, `OUT_OF_CREDITS`, `PLAN_NEEDED`, `PRICE_UNCONFIRMED`, `SAME_LANGUAGE`, `SONG_OR_SPEECH`
 

@@ -25,7 +25,7 @@ pub fn start_dub(app: AppHandle, request: Request, expected_epoch: Option<String
         let added = nuzky_core::dub::add(&open, &request, &cache, cancel, report)?;
         Ok(Some(
             serde_json::json!({ "revision": added.step.revision, "sessionEpoch": added.step.session_epoch,
-                "timelineId": added.timeline_id, "name": added.name })
+                "timelineId": added.timeline_id, "name": added.name, "voiceReplaced": added.voice_replaced })
             .to_string(),
         ))
     })

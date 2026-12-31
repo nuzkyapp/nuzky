@@ -3,6 +3,7 @@ import { Check, ChevronDown } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { SIMILAR_VOICE, VOICE_REPLACED } from '../../src/lib/dubWords';
 import { formatDuration } from '../../src/lib/time';
 import { languageName } from '../../src/lib/transcript';
 import type { DubPlan } from '../../src/lib/types';
@@ -21,7 +22,7 @@ async function dub(to: string, sameVoice: boolean, also: string[]) {
   waitJob(id).then(({ error, cancelled, result }) => {
     if (cancelled) return say('Stopped. If the speech was already sent, ElevenLabs charges for it. Dub into the same language again to get that dub without paying twice.');
     if (error) return useEngine.setState({ error: message(error) });
-    if (snapshot && isOpen(snapshot)) say(`${result.name} version ready`, { label: 'Open', run: () => openTimeline(result.timelineId).catch(fail) });
+    if (snapshot && isOpen(snapshot)) say(`${result.name} version ready${result.voiceReplaced ? `. ${VOICE_REPLACED}` : ''}`, { label: 'Open', run: () => openTimeline(result.timelineId).catch(fail) });
   });
 }
 
@@ -85,10 +86,11 @@ export default function Dub() {
               value={sameVoice ? 'same' : 'other'}
               onChange={(v) => setSameVoice(v === 'same')}
               options={[
-                { value: 'same', label: 'The same voice' },
+                { value: 'same', label: 'A similar voice' },
                 { value: 'other', label: 'Another voice' },
               ]}
             />
+            {sameVoice && <Text style={styles.body}>{SIMILAR_VOICE}</Text>}
             {plan.unknown.map(([id, file]) => {
               const speaks = also.includes(id);
               return (

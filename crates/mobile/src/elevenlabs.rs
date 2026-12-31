@@ -60,7 +60,7 @@ fn start_dub(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
     jobs::spawn("dub", move |cancel, report| {
         let report = &mut |p, phase: Option<&str>| report(p, phase.unwrap_or_default());
         let added = nuzky_core::dub::add(&open, &request, &cache, cancel, report)?;
-        Ok(json!({ "timelineId": added.timeline_id, "name": added.name }))
+        Ok(json!({ "timelineId": added.timeline_id, "name": added.name, "voiceReplaced": added.voice_replaced }))
     })
 }
 

@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { currentEpoch, useEditor } from "./store";
 import { openTimeline } from "./timelines";
+import { VOICE_REPLACED } from "./dubWords";
 import type { DubPlan, JobEvent } from "./types";
 
 const LANGUAGE_KEY = "nuzky.dubLanguage";
@@ -65,7 +66,7 @@ export function onDubJob(job: JobEvent) {
   // What was sent is charged, so nobody should think that stopping took it back or that it has to be paid for again.
   if (job.status === "cancelled") return toast({ kind: "info", text: "Stopped. If the speech was already sent, ElevenLabs charges for it. Dub into the same language again to get that dub without paying twice." });
   if (!job.output) return;
-  const out = JSON.parse(job.output) as { revision: number; sessionEpoch: string; timelineId: string; name: string };
+  const out = JSON.parse(job.output) as { revision: number; sessionEpoch: string; timelineId: string; name: string; voiceReplaced: boolean };
   if (!snap || currentEpoch() !== out.sessionEpoch) return;
-  toast({ kind: "success", text: `${out.name} version ready`, action: { label: "Open", run: () => void openTimeline(out.timelineId) } });
+  toast({ kind: out.voiceReplaced ? "warning" : "success", text: `${out.name} version ready${out.voiceReplaced ? `. ${VOICE_REPLACED}` : ""}`, action: { label: "Open", run: () => void openTimeline(out.timelineId) } });
 }

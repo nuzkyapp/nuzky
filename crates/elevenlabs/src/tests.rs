@@ -66,6 +66,7 @@ fn a_dub_is_told_before_the_wait_and_its_files_are_fetched_without_the_key() {
             ["POST", "/v1/dubbing/project"] => json!({"project_id": "p1", "status": "queued"}),
             ["GET", "/v1/dubbing/project/p1"] => json!({"project_id": "p1", "status": "ready", "language_ids": ["l1"]}),
             ["GET", "/v1/dubbing/project/p1/language/l1"] => json!({"status": "completed",
+                "warnings": [{"type": "voices_not_permitted", "speaker_ids": ["s1"], "message": "No."}],
                 "outputs": {"lossless_audio": format!("{home}/files/a"), "subtitles": format!("{home}/files/b")}}),
             _ => return (200, b"file".to_vec()),
         };
@@ -79,6 +80,7 @@ fn a_dub_is_told_before_the_wait_and_its_files_are_fetched_without_the_key() {
     let dub = Dub { sound: &sound, from: Some("cs"), to: "en", same_voice: true };
     let done = labs.dub(&dub, &into, &AtomicBool::new(false), &mut |step| steps.push(step)).unwrap();
     assert_eq!((std::fs::read(&done.sound).unwrap(), done.subtitles.as_deref()), (b"file".to_vec(), Some("file")));
+    assert!(done.replaced, "nobody is told that somebody else speaks");
     assert!(steps.contains(&DubStep::Sent("p1".into())), "{steps:?}");
     let seen = seen.lock().unwrap();
     assert!(seen.iter().any(|r| r.contains("name=\"target_language\"\r\n\r\nen\r\n")));

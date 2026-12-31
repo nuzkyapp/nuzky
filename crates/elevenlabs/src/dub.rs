@@ -54,6 +54,18 @@ pub struct Dubbed {
     pub sound: PathBuf,
     /// What it says as WebVTT, timed to the recording.
     pub subtitles: Option<String>,
+    /// ElevenLabs did not allow a copy of somebody's voice, so another one speaks for them.
+    pub replaced: bool,
+}
+
+#[derive(Deserialize)]
+struct Warning {
+    #[serde(rename = "type", default)]
+    kind: String,
+}
+
+fn replaces(warnings: &[Warning]) -> bool {
+    warnings.iter().any(|warning| warning.kind == "voices_not_permitted")
 }
 
 #[derive(Deserialize)]
@@ -69,6 +81,8 @@ struct Project {
     #[serde(default)]
     language_ids: Vec<String>,
     error: Option<Failure>,
+    #[serde(default)]
+    warnings: Vec<Warning>,
 }
 
 #[derive(Deserialize)]
@@ -76,6 +90,8 @@ struct Language {
     status: String,
     outputs: Option<Outputs>,
     error: Option<Failure>,
+    #[serde(default)]
+    warnings: Vec<Warning>,
 }
 
 #[derive(Deserialize)]
@@ -181,6 +197,7 @@ impl ElevenLabs {
         };
         let home = format!("/v1/dubbing/project/{project}");
         let (begun, mut failed, mut language) = (Instant::now(), 0, None::<String>);
+        let mut replaced = false;
         loop {
             let look = ask(match &language {
                 Some(id) => format!("{home}/language/{id}"),
@@ -195,6 +212,7 @@ impl ElevenLabs {
                 Ok(answer) if language.is_none() => {
                     failed = 0;
                     let project: Project = request::read(&answer)?;
+                    replaced = replaces(&project.warnings);
                     match project.status.as_str() {
                         "failed" => bail!(not_dubbed(project.error)),
                         "rejected" => {
@@ -214,7 +232,8 @@ impl ElevenLabs {
                     match (language.status.as_str(), language.outputs) {
                         ("failed", _) => bail!(not_dubbed(language.error)),
                         ("completed" | "stale", Some(Outputs { lossless_audio: Some(sound), subtitles })) => {
-                            return self.fetch(&sound, subtitles, into, cancel);
+                            let dubbed = self.fetch(&sound, subtitles, into, cancel)?;
+                            return Ok(Dubbed { replaced: replaced || replaces(&language.warnings), ..dubbed });
                         }
                         _ => step(DubStep::Dubbing),
                     }
@@ -245,6 +264,7 @@ impl ElevenLabs {
         Ok(Dubbed {
             sound: into.to_owned(),
             subtitles: subtitles.map(|vtt| String::from_utf8_lossy(&vtt).into_owned()),
+            replaced: false,
         })
     }
 }

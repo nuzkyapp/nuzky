@@ -17,6 +17,8 @@ pub struct Added {
     pub step: Stamp,
     pub timeline_id: String,
     pub name: String,
+    /// ElevenLabs did not copy every voice, though that was asked for.
+    pub voice_replaced: bool,
 }
 
 /// Dubs the timeline the job was started on and adds the copy that plays the dub. The timeline as it is by then is
@@ -35,6 +37,7 @@ pub fn add(
     let from = speech.language(&transcripts);
     let dubbed = dub::make(&speech, from.as_deref(), request, cache, cancel, &mut |p, phase| report(p, Some(phase)))?;
     let asset = dub::keep(&dubbed, request, &transcripts)?;
+    let voice_replaced = request.same_voice && dubbed.replaced;
     let mut tries = 0;
     let added = loop {
         tries += 1;
@@ -52,7 +55,7 @@ pub fn add(
                 let step = host.session.edit(commands.take().unwrap_or_default(), None, expect.clone())?.stamp;
                 let timeline_id = dub::timeline_called(&host.session.state()?.project, &name);
                 let timeline_id = timeline_id.ok_or_else(|| anyhow::anyhow!("The dub is not on a timeline"))?;
-                Ok(Added { step, timeline_id, name: name.clone() })
+                Ok(Added { step, timeline_id, name: name.clone(), voice_replaced })
             })
         })();
         match done {
