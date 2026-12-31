@@ -3172,9 +3172,9 @@
     },
     {
      "name": "dirs",
-     "version": "6.0.0",
+     "version": "7.0.0",
      "licence": "MIT OR Apache-2.0",
-     "url": "https://github.com/soc/dirs-rs",
+     "url": "https://codeberg.org/dirs/dirs-rs",
      "texts": [
       {
        "by": [
