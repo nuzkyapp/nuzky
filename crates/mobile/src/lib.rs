@@ -244,7 +244,11 @@ fn call(method: &str, args: &Value) -> Result<Value> {
         }
         "visionModels" => Ok(vision::models()),
         "downloadVisionModels" => vision::download(args["set"].as_str().unwrap_or("all")),
-        "sounds" => Ok(json!(nuzky_mcp::sounds::built_in(""))),
+        "sounds" => {
+            let mut sounds = nuzky_mcp::sounds::downloaded();
+            sounds.extend(nuzky_mcp::sounds::built_in(""));
+            Ok(json!(sounds))
+        }
         "searchSounds" => media::search(text("query")?, given.read("kind")?, args["page"].as_u64().unwrap_or(1) as u32),
         "playSound" => {
             let source = match args["path"].as_str() {
@@ -282,6 +286,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                 }
                 "aiSend" => {
                     assistant::keep_speech(&given)?;
+                    ai::keep_agreed(&given);
                     let send = ai::Send {
                         turn: text("turn")?,
                         chat: text("chat")?,

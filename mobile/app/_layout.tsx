@@ -101,6 +101,11 @@ export default function Root() {
         <Stack.Screen name="report-example" options={fitted} />
         <Stack.Screen name="improve" options={sheet(0.92)} />
         <Stack.Screen name="sound-sources" options={fitted} />
+        <Stack.Screen name="make-sound" options={fitted} />
+        <Stack.Screen
+          name="report-answer"
+          options={({ route }) => ((route.params as { over?: string })?.over === 'sheet' ? { presentation: 'fullScreenModal' } : {})}
+        />
         <Stack.Screen name="reels-review" options={{ gestureEnabled: false }} />
         <Stack.Screen name="ai-picker" options={fitted} />
         <Stack.Screen name="ai-agents" options={fitted} />

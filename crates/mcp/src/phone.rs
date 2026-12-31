@@ -1,5 +1,6 @@
 //! What a phone does otherwise for the agent in its app: exports go where the app hands them over from, through the one
-//! hardware encoder phones have, and speech is recognised as the phone's settings say.
+//! hardware encoder phones have, speech is recognised as the phone's settings say, and sounds are made on the user's
+//! OpenRouter key, as no Codex runs there.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -8,6 +9,7 @@ use anyhow::{Context, Result};
 use nuzky_engine::Project;
 use nuzky_engine::export::{ExportOptions, VideoCodec, export_fps, export_size, hardware_hevc};
 
+use crate::sounds::Maker;
 use crate::transcript::Timing;
 
 pub struct Phone {
@@ -16,6 +18,8 @@ pub struct Phone {
     /// Held by an export while it encodes, the user's own exports too.
     pub encoder: Arc<Mutex<()>>,
     pub speech: fn() -> Speech,
+    /// Who makes the sounds the agent asks for, or why nobody can.
+    pub sounds: fn() -> Result<Maker>,
 }
 
 /// How the phone's settings recognise speech, when the agent does not say otherwise.
@@ -68,7 +72,8 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nuzky-phone-{}", nuzky_engine::edit::new_id()));
         let speech =
             || Speech { model: "small".into(), language: "auto".into(), timing: Timing::Off, any_model: false };
-        let phone = Phone { exports: dir.join("exports"), encoder: Arc::default(), speech };
+        let phone =
+            Phone { exports: dir.join("exports"), encoder: Arc::default(), speech, sounds: || Ok(Maker::ChatGpt) };
         for path in ["reel.mp4", "/tmp/reel.mp4", "../../reel.mp4"] {
             assert_eq!(phone.export_path(path).unwrap(), dir.join("exports/reel.mp4"), "{path}");
         }

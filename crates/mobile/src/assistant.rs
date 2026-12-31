@@ -119,6 +119,7 @@ fn attach(path: PathBuf, cache: PathBuf) -> Result<Value> {
 /// A message to the working AI: `taken` in this answer, or `next` once it ended.
 fn steer(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
     keep_speech(args)?;
+    crate::ai::keep_agreed(args);
     let context: PromptContext = args.read("context")?;
     let prompt = panel::message(cache, &args.text("text")?, &context, &open.project()?, &Default::default())
         .map_err(Error::msg)?;
@@ -181,7 +182,7 @@ fn speech() -> Speech {
 
 /// What the phone does otherwise for the AI's tools.
 pub fn phone(cache: &Path) -> Phone {
-    Phone { exports: exports(cache), encoder: ENCODER.clone(), speech }
+    Phone { exports: exports(cache), encoder: ENCODER.clone(), speech, sounds: crate::ai::sounds_for_ai }
 }
 
 /// The shell, which shows a question in the AI sheet or over the screen.

@@ -2960,8 +2960,8 @@ export type SongDrop = {
  */
 export type Sound = {
   /**
-   * `nuzky:whoosh` for a built-in sound, `openverse:<uuid>`, `freesound:<number>`, `youtube:<video id>` or
-   * `openai:<id>` for one made by ChatGPT.
+   * `nuzky:whoosh` for a built-in sound, `openverse:<uuid>`, `freesound:<number>`, `youtube:<video id>`,
+   * `openai:<id>` for one made by ChatGPT or `openrouter:<id>` for one made by a model of OpenRouter.
    */
   id: string,
   kind: SoundKind,
@@ -2972,7 +2972,7 @@ export type Sound = {
    */
   durationUs: number,
   /**
-   * None for music from a YouTube link, whose rights are the user's to check, and for a sound ChatGPT made.
+   * None for music from a YouTube link, whose rights are the user's to check, and for a sound AI made.
    */
   license: License | null,
   licenseVersion: string,

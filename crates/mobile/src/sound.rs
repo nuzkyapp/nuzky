@@ -1,5 +1,5 @@
 //! The project's sound: the beat of a song and cutting to it, voice settings, voiceovers
-//! recorded on the phone, credits, lost files and where the sound library searches.
+//! recorded on the phone, credits, lost files, sounds made by AI and where the sound library searches.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -10,8 +10,9 @@ use std::time::Duration;
 use anyhow::{Error, Result, ensure};
 use nuzky_core::beats::{self, BeatCuts, Rhythm};
 use nuzky_core::voiceover::Recorder;
-use nuzky_engine::edit::EditCmd;
+use nuzky_engine::edit::{EditCmd, new_id};
 use nuzky_engine::model::{Asset, AssetKind};
+use nuzky_mcp::sounds;
 use nuzky_session::Expect;
 use serde_json::{Value, json};
 
@@ -44,6 +45,8 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
             Ok(Value::Null)
         }
         "voiceoverState" => Ok(json!(RECORDER.state())),
+        "soundPrices" => Ok(prices()),
+        "makeSound" => make_sound(args),
         "soundSettings" => Ok(json!(nuzky_core::sounds::settings())),
         "setSoundSettings" => {
             let key = args.maybe_text("key").map(str::to_owned);
@@ -51,6 +54,28 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
         }
         _ => return None,
     })
+}
+
+/// The lengths the shell offers for a made sound, in seconds.
+const EFFECT_LENGTHS: [f64; 4] = [2.0, 5.0, 10.0, 30.0];
+const MUSIC_LENGTHS: [f64; 3] = [30.0, 60.0, 120.0];
+
+/// Who makes each kind of sound for OpenRouter, and about how many dollars each length costs.
+fn prices() -> Value {
+    let of = |music: bool, lengths: &[f64]| {
+        let price =
+            |&seconds: &f64| json!({ "seconds": seconds, "dollars": nuzky_agent::sound_dollars(music, seconds) });
+        json!({ "company": nuzky_agent::sound_company(music), "lengths": lengths.iter().map(price).collect::<Vec<_>>() })
+    };
+    json!({ "effect": of(false, &EFFECT_LENGTHS), "music": of(true, &MUSIC_LENGTHS) })
+}
+
+/// Makes one sound at a time into the library. It belongs to no project, so it goes on when the open one closes.
+fn make_sound(args: &Args) -> Result<Value> {
+    let (description, kind, seconds) = (args.text("description")?, args.read("kind")?, args.read("seconds")?);
+    let maker = crate::ai::sounds()?;
+    let work = move |cancel: &_, _: jobs::Report| Ok(json!(sounds::make(&description, kind, seconds, &maker, cancel)?));
+    jobs::spawn_as("makeSound".into(), format!("makeSound:{}", new_id()), "makeSound", work, || {})
 }
 
 fn project(method: &str, args: &Args, open: &Open, cache: &Path) -> Option<Result<Value>> {

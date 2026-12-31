@@ -1,6 +1,8 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import {
   Check,
+  ChevronRight,
+  CircleAlert,
   Copy,
   Ellipsis,
   ExternalLink,
@@ -13,6 +15,7 @@ import {
   Replace,
   Search,
   SlidersHorizontal,
+  Sparkles,
   Square,
   WifiOff,
 } from 'lucide-react-native';
@@ -34,9 +37,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { heardUs, soundStart } from '../../src/lib/soundPlace';
 import { formatDuration } from '../../src/lib/time';
-import type { Sound, SoundPage, SoundSettings } from '../../src/lib/types';
-import { creditsNeeded } from '../../src/lib/usage';
+import type { Sound, SoundKind, SoundPage, SoundSettings } from '../../src/lib/types';
+import { creditsNeeded, librarySounds } from '../../src/lib/usage';
 import { showActionSheet } from '../src/ActionSheet';
+import { Elapsed } from '../src/components/Elapsed';
+import { useReported } from '../src/components/ReportAnswer';
 import { copyCredits } from '../src/credits';
 import { acceptLate, result, call, edit, message, startJob, useEngine, waitJob } from '../src/engine';
 import { sayWhy } from '../src/Messages';
@@ -45,6 +50,7 @@ import { stopSound } from '../src/editor/panels/Sound';
 import { importAssets, pickFiles, removeAssets, removeLabel, selections, type Asset } from '../src/editor/panels/Media';
 import { loadPeaks, usePeaks } from '../src/editor/panels/Waveform';
 import { select, selected, useEditor, useLock } from '../src/editor/state';
+import { describe, stopMaking, useMaking } from '../src/makeSound';
 import { useOnline } from '../src/settings';
 import { color, font, liquidGlass, time } from '../src/theme';
 import type { Project, Snapshot } from '../src/types';
@@ -119,6 +125,7 @@ export default function Sounds() {
   const selection = useEditor((s) => s.selection);
   const lock = useLock();
   const { online } = useOnline();
+  const made = useMaking((s) => s.made);
   const finding = useFinding((s) => s.assetId);
   const [tab, setTab] = useState<Tab>(params.tab ?? 'music');
   const [library, setLibrary] = useState<Sound[]>([]);
@@ -141,9 +148,6 @@ export default function Sounds() {
   const [step] = useState(() => `sounds:${++visits}`);
 
   useEffect(() => {
-    call<Sound[]>('sounds')
-      .then(setLibrary)
-      .catch((e) => useEngine.setState({ error: message(e) }));
     call('pause').catch(() => {});
     shown.current = true;
     return () => {
@@ -152,6 +156,18 @@ export default function Sounds() {
       stopSound();
     };
   }, []);
+
+  useEffect(() => {
+    call<Sound[]>('sounds')
+      .then(setLibrary)
+      .catch((e) => useEngine.setState({ error: message(e) }));
+    if (made) setChosen(made.id);
+  }, [made]);
+
+  useEffect(() => {
+    useMaking.setState({ shown: tab === 'project' ? null : tab });
+    return () => useMaking.setState({ shown: null });
+  }, [tab]);
 
   useEffect(() => {
     if (!progress?.done) return;
@@ -210,7 +226,8 @@ export default function Sounds() {
   const matches = (s: Row) => !typed || [s.title, s.author, s.category ?? '', s.mood ?? ''].some((t) => t.toLowerCase().includes(typed));
   const fits = (s: Row) => !short || tab !== 'music' || (s.durationUs > 0 && s.durationUs < 60e6);
   const results = found?.kind === tab ? found : null;
-  const rows: Row[] = (
+  const justMade: Row | null = made?.kind === tab ? made : null;
+  const listed: Row[] = (
     tab === 'project'
       ? projectSounds(project, missing ?? []).filter(matches)
       : [
@@ -218,7 +235,8 @@ export default function Sounds() {
           ...(results?.sounds.map((s) => ({ ...s, online: true })) ?? []),
         ]
   ).filter(fits);
-  const inProject = new Set(project.assets.flatMap((a) => (a.kind === 'audio' && a.credit ? [`${a.credit.source}:${a.credit.id}`] : [])));
+  const rows = justMade ? [justMade, ...listed.filter((s) => s.id !== justMade.id)] : listed;
+  const inProject = librarySounds(project.assets);
   const credits = creditsNeeded(project);
 
   const chooseTab = (next: Tab) => {
@@ -228,6 +246,7 @@ export default function Sounds() {
   };
 
   const type = (text: string) => {
+    useMaking.setState({ made: null });
     setQuery(text);
     clearTimeout(typing.current);
     if (!text.trim()) search('');
@@ -235,6 +254,7 @@ export default function Sounds() {
   };
 
   const chooseMood = (next: string) => {
+    useMaking.setState({ made: null });
     const rest = words.filter((w) => !isMood(w));
     const text = (next === mood ? rest : [next.toLowerCase(), ...rest]).join(' ');
     setQuery(text);
@@ -314,6 +334,14 @@ export default function Sounds() {
     } finally {
       setAdding(null);
     }
+  };
+
+  const report = (row: Row) => {
+    showActionSheet({ title: row.title, options: ['Report this sound', 'Cancel'], cancelButtonIndex: 1 }, (i) => {
+      if (i !== 0) return;
+      useReported.setState({ text: `AI made this sound from: ${row.title}`, model: row.provider ?? null, what: 'sound' });
+      router.push({ pathname: '/report-answer', params: { over: 'sheet' } });
+    });
   };
 
   const more = ({ asset }: Row) => {
@@ -427,7 +455,9 @@ export default function Sounds() {
               </View>
               <Text style={styles.rowTitle}>Import from Files</Text>
             </Pressable>
-          ) : undefined
+          ) : (
+            <MakeRow kind={tab} typed={query.trim()} />
+          )
         }
         ListEmptyComponent={results?.loading || results?.error ? undefined : <Text style={styles.empty}>{empty}</Text>}
         ListFooterComponent={
@@ -475,7 +505,7 @@ export default function Sounds() {
               onPlay={() => play(item)}
               onAdd={() => (mine ? adding.job && call('cancel', { id: adding.job }) : add(item))}
               onFind={() => item.asset && findLost(item.asset)}
-              onMore={item.asset ? () => more(item) : undefined}
+              onMore={item.asset ? () => more(item) : madeByAi(item) ? () => report(item) : undefined}
             />
           );
         }}
@@ -497,6 +527,57 @@ export default function Sounds() {
         </View>
       )}
     </View>
+  );
+}
+
+const madeByAi = (row: Row) => row.id.startsWith('openrouter:');
+
+/** Above the library's sounds: has AI make a new one, and says how that goes. */
+function MakeRow({ kind, typed }: { kind: SoundKind; typed: string }) {
+  const router = useRouter();
+  const making = useMaking((s) => (s.making?.kind === kind ? s.making : null));
+  const failed = useMaking((s) => (s.failed?.kind === kind ? s.failed : null));
+  const what = kind === 'music' ? 'music' : 'a sound';
+  const open = () => {
+    stopSound();
+    if (typed && !useMaking.getState().drafts[kind].trim()) describe(kind, typed);
+    router.push({ pathname: '/make-sound', params: { kind } });
+  };
+  if (making)
+    return (
+      <View style={[styles.row, styles.top]}>
+        <View style={styles.play}>
+          <ActivityIndicator size="small" color="#fff" />
+        </View>
+        <View accessible accessibilityLiveRegion="polite" accessibilityLabel={`Making ${what}: ${making.description}`} style={styles.rowText}>
+          <Text style={styles.rowTitle}>Making {what}</Text>
+          <Text numberOfLines={1} style={styles.byline}>
+            <Elapsed start={making.startedAt} /> · {making.description}
+          </Text>
+        </View>
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={`Stop making ${what}`}
+          accessibilityHint="It can still cost the full price"
+          accessibilityState={{ disabled: !making.job }}
+          disabled={!making.job}
+          hitSlop={6}
+          onPress={stopMaking}
+          style={styles.add}>
+          <Square size={10} color="#000" fill="#000" />
+          <Text style={styles.addLabel}>Stop</Text>
+        </Pressable>
+      </View>
+    );
+  return (
+    <Pressable accessibilityRole="button" onPress={open} style={[styles.row, styles.top]}>
+      <View style={styles.play}>{failed ? <CircleAlert size={16} color={color.warn} /> : <Sparkles size={16} color="#fff" />}</View>
+      <View accessibilityRole={failed ? 'alert' : undefined} style={styles.rowText}>
+        <Text style={styles.rowTitle}>{failed ? `${kind === 'music' ? 'The music' : 'The sound'} was not made` : `Make ${what}`}</Text>
+        <Text style={styles.byline}>{failed ? failed.why : 'Describe it and AI makes it'}</Text>
+      </View>
+      <ChevronRight size={16} color={color.subtle} />
+    </Pressable>
   );
 }
 

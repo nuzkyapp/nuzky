@@ -18,10 +18,12 @@ const COMPANY: Record<AiProvider, { name: string; policy: string; gets: string }
   chatgpt: { name: 'OpenAI', policy: 'https://openai.com/policies/privacy-policy', gets: 'OpenAI gets' },
 };
 
+const SOUNDS = 'only its description is sent, to OpenRouter and the company whose AI makes it.';
+
 /** Asks once for each AI company, before a sign-in, a key or the first message, whether what the AI needs may go to it. */
 export default function AiConsent() {
   const router = useRouter();
-  const { provider } = useLocalSearchParams<{ provider: AiProvider }>();
+  const { provider, use } = useLocalSearchParams<{ provider: AiProvider; use?: 'sounds' }>();
   const { name, policy, gets } = COMPANY[provider];
   // Closing the sheet any other way is no.
   useEffect(() => () => answerConsent(provider, false), [provider]);
@@ -32,9 +34,12 @@ export default function AiConsent() {
   return (
     <FitSheet title={`Send to ${name}?`}>
       <View style={styles.content}>
+        {use === 'sounds' && <Text style={styles.text}>To make a sound, {SOUNDS}</Text>}
         <Text style={styles.text}>
+          {use === 'sounds' && 'If you also edit with OpenRouter: '}
           {gets} your messages and pictures, editing style, the transcript and some video frames. The videos stay on this phone.
         </Text>
+        {provider === 'openrouter' && use !== 'sounds' && <Text style={styles.text}>When you have a sound made, {SOUNDS}</Text>}
         <Button label="Agree" onPress={agree} />
         <Button kind="raised" label="Not now" onPress={() => router.back()} />
         <Pressable

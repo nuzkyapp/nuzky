@@ -40,6 +40,7 @@ pub fn refused(kind: &str) -> &'static str {
         "vision-models" => "The models are already downloading",
         "signIn" => "A sign-in page is already open. Finish there or close it first.",
         "faces" => "Nuzky is already looking for faces",
+        "makeSound" => "Another sound is being made. Wait for it or stop it first.",
         _ => "This is already running",
     }
 }
@@ -70,6 +71,7 @@ fn lasting(kind: &str) -> Option<(&'static str, bool)> {
         "enhance-model" => ("Downloading the enhancing model", false),
         "object-model" => ("Downloading the object model", false),
         "voice-model" => ("Downloading the voice", false),
+        "makeSound" => ("Making a sound", false),
         "ai" => ("AI is editing", false),
         _ => return None,
     })
@@ -228,7 +230,7 @@ pub fn ai_ended(turn: &str, stopped: bool) {
 }
 
 /// The jobs that do not belong to a project and go on when it closes.
-const APP_JOBS: [&str; 17] = [
+const APP_JOBS: [&str; 18] = [
     "models",
     "speech-model",
     "vision-models",
@@ -242,6 +244,7 @@ const APP_JOBS: [&str; 17] = [
     "moment",
     "soundSearch",
     "soundPreview",
+    "makeSound",
     "library",
     "account",
     "style",

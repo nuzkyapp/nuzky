@@ -7,8 +7,8 @@ import { modelName, useAi } from '../ai';
 import { useSettings } from '../settings';
 import { color } from '../theme';
 
-/** The answer being reported, as the AI gave it, and the model that did. */
-export const useReported = create<{ text: string; model: string | null }>(() => ({ text: '', model: null }));
+/** What is reported: an answer as the AI gave it, or the description a sound was made from, and the model that did. */
+export const useReported = create<{ text: string; model: string | null; what: 'answer' | 'sound' }>(() => ({ text: '', model: null, what: 'answer' }));
 
 /** Among a finished answer's actions: opens the report of it. */
 export function ReportAnswer({ text }: { text: string }) {
@@ -16,7 +16,7 @@ export function ReportAnswer({ text }: { text: string }) {
   const finished = useAi((s) => !s.turn);
   if (!finished || !text) return null;
   const open = () => {
-    useReported.setState({ text, model: modelName(useAi.getState().models, useSettings.getState().aiModel) });
+    useReported.setState({ text, model: modelName(useAi.getState().models, useSettings.getState().aiModel), what: 'answer' });
     router.push('/report-answer');
   };
   return (

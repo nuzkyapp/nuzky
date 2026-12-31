@@ -104,7 +104,7 @@ const TITLES: Record<string, string> = {
   relink_media: "Relinking missing media",
   add_sticker: "Adding a sticker",
   search_sounds: "Looking for sounds",
-  generate_sound: "Making a sound with ChatGPT",
+  generate_sound: "Making a sound",
   add_sound: "Adding a sound",
   mix_sound: "Mixing the sound",
   find_broll: "Looking for B-roll",

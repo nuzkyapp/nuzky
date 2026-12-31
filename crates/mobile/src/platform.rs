@@ -106,6 +106,7 @@ impl Rest {
                 | "voice-model"
                 | "signIn"
                 | "soundSearch"
+                | "makeSound"
         );
         Self { worked: Instant::now(), rests: !light }
     }

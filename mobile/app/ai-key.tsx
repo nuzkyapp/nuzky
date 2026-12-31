@@ -4,6 +4,7 @@ import { ActivityIndicator, Alert, Linking, Pressable, StyleSheet, Text, TextInp
 
 import { NAMES, forgetKey, setKey as keepKey, useAi, type KeyProvider } from '../src/ai';
 import { message } from '../src/engine';
+import { useMaking } from '../src/makeSound';
 import { useOnline } from '../src/settings';
 import { color, font } from '../src/theme';
 import { Button, FitSheet } from '../src/ui';
@@ -19,7 +20,7 @@ const KEYS: Record<KeyProvider, { company: string; starts: string; bills: string
   openrouter: {
     company: 'OpenRouter',
     starts: 'sk-or-…',
-    bills: 'AI edits use your OpenRouter credit.',
+    bills: 'AI edits and the sounds it makes use your OpenRouter credit.',
     get: 'Get a key on OpenRouter',
     url: 'https://openrouter.ai/settings/keys',
   },
@@ -27,7 +28,7 @@ const KEYS: Record<KeyProvider, { company: string; starts: string; bills: string
 
 /** Adds, replaces or removes the user's API key for one AI. */
 export default function AiKey() {
-  const { provider } = useLocalSearchParams<{ provider: KeyProvider }>();
+  const { provider, use } = useLocalSearchParams<{ provider: KeyProvider; use?: 'sounds' }>();
   const { company, starts, bills, get, url } = KEYS[provider];
   const router = useRouter();
   const { online } = useOnline();
@@ -40,14 +41,15 @@ export default function AiKey() {
     if (!key.trim() || checking) return;
     setChecking(true);
     setError(null);
-    const why = await keepKey(provider, key);
+    const why = await keepKey(provider, key, use !== 'sounds');
     setChecking(false);
-    if (why) setError(why);
-    else router.back();
+    if (why) return setError(why);
+    if (provider === 'openrouter') useMaking.setState({ failed: null });
+    router.back();
   };
 
   const remove = () =>
-    Alert.alert('Remove the API key?', `AI stops editing with ${NAMES[provider]} until you add a key again.`, [
+    Alert.alert('Remove the API key?', `AI stops editing ${provider === 'openrouter' ? 'and making sounds ' : ''}with ${NAMES[provider]} until you add a key again.`, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Remove',
