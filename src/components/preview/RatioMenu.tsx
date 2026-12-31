@@ -7,7 +7,7 @@ import { picturedClips } from "../../lib/framing";
 import { layOut, reframe, useReframe } from "../../lib/reframe";
 import { pickedFormat } from "../../lib/screen";
 import { useLockWhy, useEditor } from "../../lib/store";
-import { Button, PresetTile } from "../ui";
+import { Button, PresetTile, lockedProps } from "../ui";
 
 type Style = "fill" | "fade" | "stack";
 
@@ -58,7 +58,6 @@ export function RatioMenu() {
   const edit = useEditor((s) => s.edit);
   const open = useEditor((s) => s.ratioOpen);
   const lockWhy = useLockWhy();
-  const locked = lockWhy !== null;
   const short = Math.min(canvas.width, canvas.height);
   const setOpen = (ratioOpen: boolean) => useEditor.setState({ ratioOpen });
   const [layouts, setLayouts] = useState<string | null>(null);
@@ -111,11 +110,11 @@ export function RatioMenu() {
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={`Ratio: ${formatLabel(canvas.width, canvas.height)}`}
-        title={locked ? lockWhy : "Canvas ratio"}
-        disabled={locked}
+        title="Canvas ratio"
         onClick={() => setOpen(!open)}
-        className={`flex h-9 items-center gap-[3px] rounded-full pr-[7px] pl-2.5 text-[13px] font-medium text-fg transition-colors duration-[120ms] ease-out disabled:cursor-not-allowed disabled:opacity-40 @max-[460px]:pr-2.5 ${
-          open ? "bg-white/[.14]" : "enabled:hover:bg-white/[.08]"
+        {...lockedProps(lockWhy)}
+        className={`flex h-9 items-center gap-[3px] rounded-full pr-[7px] pl-2.5 text-[13px] font-medium text-fg transition-colors duration-[120ms] ease-out aria-disabled:cursor-not-allowed aria-disabled:opacity-40 @max-[460px]:pr-2.5 ${
+          open ? "bg-white/[.14]" : "not-aria-disabled:hover:bg-white/[.08]"
         }`}
       >
         <span className="tabular max-w-[88px] truncate">{formatLabel(canvas.width, canvas.height)}</span>

@@ -121,7 +121,7 @@ export function LeftPanel({ width, max, folded, over, onResize, onReset }: { wid
   const whole = width + RAIL + GAP;
   if (reels)
     return (
-      <aside className="pane flex shrink-0 flex-col overflow-hidden" style={{ width: whole }} aria-label="Reel">
+      <aside className="pane toast-room flex shrink-0 flex-col overflow-hidden" style={{ width: whole }} aria-label="Reel">
         <AiLock>
           <ReelTrim />
         </AiLock>
@@ -129,13 +129,13 @@ export function LeftPanel({ width, max, folded, over, onResize, onReset }: { wid
     );
   if (cover)
     return (
-      <aside className="pane flex shrink-0 flex-col overflow-hidden" style={{ width: whole }} aria-label="Cover frames">
+      <aside className="pane toast-room flex shrink-0 flex-col overflow-hidden" style={{ width: whole }} aria-label="Cover frames">
         <CoverFrames format={cover} />
       </aside>
     );
   if (voiceover)
     return (
-      <aside className="pane flex shrink-0 flex-col overflow-hidden" style={{ width: whole }} aria-label="Voiceover">
+      <aside className="pane toast-room flex shrink-0 flex-col overflow-hidden" style={{ width: whole }} aria-label="Voiceover">
         <AiLock>
           <VoiceoverPanel />
         </AiLock>
@@ -172,7 +172,7 @@ export function LeftPanel({ width, max, folded, over, onResize, onReset }: { wid
       {shown && (
         <div
           data-library-pane
-          className={`pane flex flex-col overflow-hidden ${
+          className={`pane toast-room flex flex-col overflow-hidden ${
             over
               ? "absolute top-0 bottom-0 z-40 bg-[#1a1a1d] shadow-[0_1px_3px_rgb(0_0_0/.35),0_24px_56px_rgb(0_0_0/.55),inset_0_1px_0_rgb(255_255_255/.08)] outline-white/[.12]"
               : "shrink-0"

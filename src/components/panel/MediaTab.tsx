@@ -306,13 +306,9 @@ export function MediaTab() {
       <EmptyShots />
       {assets.length === 0 && importing.length === 0 ? (
         // Empty: one invitation in the middle, rather than an import tile above a second frame saying the same.
-        <>
-          {team && (
-            <div className="px-3.5">
-              <TeamImages team={team} />
-            </div>
-          )}
-          <div className="mx-3.5 mb-3.5 flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
+        <div className="scroll-shown flex min-h-0 flex-1 flex-col overflow-y-auto px-3.5">
+          {team && <TeamImages team={team} />}
+          <div className="flex shrink-0 grow flex-col items-center justify-center gap-2 p-6 pb-[38px] text-center">
             <Film size={28} className="text-muted" />
             <p className="text-[13px] font-medium text-fg">No media yet</p>
             <p className="max-w-[240px] text-[12px] text-muted">Import videos, music or images, or drop files anywhere on the window.</p>
@@ -320,7 +316,7 @@ export function MediaTab() {
             <YoutubeTile className="w-full max-w-[240px]" />
             <RecordTile className="w-full max-w-[240px]" />
           </div>
-        </>
+        </div>
       ) : (
         <>
           <div className="mx-3.5 flex gap-2">

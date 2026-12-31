@@ -20,6 +20,8 @@ const PREVIEW_MIN_H = 300;
 export const TOP_BAR = 60;
 export const GAP = 6;
 export const MARGIN = 8;
+/** The track headers at the timeline's left edge. */
+export const HEADER_COL = 146;
 export const TOP_CAPSULE = "h-[34px] shadow-[inset_0_1px_0_rgb(255_255_255/.05),inset_0_0_0_1px_rgb(255_255_255/.09)] contrast-more:shadow-[inset_0_0_0_1px_rgb(255_255_255/.35)]";
 export const TRANSPORT = "bar grid h-11 w-full max-w-[744px] grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center rounded-full shadow-[inset_0_1px_0_rgb(255_255_255/.05),inset_0_0_0_1px_rgb(255_255_255/.06)] contrast-more:shadow-[inset_0_0_0_1px_rgb(255_255_255/.35)]";
 export const TRANSPORT_FG = "not-aria-pressed:not-aria-disabled:text-fg";

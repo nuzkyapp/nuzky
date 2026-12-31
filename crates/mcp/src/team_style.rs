@@ -647,7 +647,11 @@ fn change(team: &str, change: impl FnOnce(&mut Library) -> Result<()>) -> Result
 
 /// `name` and `text` as a rule or value may be kept.
 fn said(kind: Kind, name: &str, text: &str) -> Result<Said> {
-    let (name, text) = (name.split_whitespace().collect::<Vec<_>>().join(" "), text.trim());
+    let (mut name, text) = (name.split_whitespace().collect::<Vec<_>>().join(" "), text.trim());
+    // A rule about nothing in particular, as "Always end on the logo", stands under the heading of such rules.
+    if kind == Kind::Rule && name.is_empty() {
+        name = Topic::General.heading().to_owned();
+    }
     ensure!(
         (1..=MAX_HEADING).contains(&name.chars().count()) && !name.starts_with('#'),
         "INVALID_ARGUMENTS: a heading has 1 to {MAX_HEADING} characters and does not start with #"

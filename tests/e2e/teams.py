@@ -188,6 +188,11 @@ def teams_flow(r):
                 shows(r, 'Two lines at most.', MAIN) and 'Keep every laugh' not in text(r, MAIN), text(r, MAIN))
         team = signed_in_team(r)
 
+        tab(r, 'Style')
+        fill(r, '[data-new-rule]', 'Always end on the logo')
+        r.s.run("document.querySelector('[data-new-rule]').dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', bubbles: true}))")
+        r.check('a rule about nothing in particular joins the style', shows(r, 'Always end on the logo', f'{MAIN} section[aria-label=Rules]'), text(r, MAIN))
+
         logo(r.work / 'Alpine logo.png')
         r.s.run(ANSWER_FILE_DIALOG, [str(r.work / 'Alpine logo.png')])
         tab(r, 'Images')

@@ -15,6 +15,8 @@ const PAN_STEP = 60;
 /** One picture of a clip before and after Enhance, under a line to drag between them, with what enhancing the clip takes. */
 export function EnhanceDialog() {
   const comparing = useEnhance((s) => s.comparing);
+  const [shownUntilClosed, setShownUntilClosed] = useState(comparing);
+  if (comparing && comparing !== shownUntilClosed) setShownUntilClosed(comparing);
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const d = dialog.current;
@@ -25,6 +27,7 @@ export function EnhanceDialog() {
   const close = () => useEnhance.setState({ comparing: null });
   return (
     <dialog
+      data-exit
       data-enhance-dialog
       ref={dialog}
       aria-labelledby="enhance-title"
@@ -32,13 +35,14 @@ export function EnhanceDialog() {
         e.preventDefault();
         close();
       }}
+      onClose={() => setShownUntilClosed(null)}
       onKeyDown={(e) => {
         e.stopPropagation();
         trapTab(e);
       }}
       className="dialog-in overlay overlay-solid fixed inset-0 m-auto w-[min(1040px,calc(100vw-48px))] rounded-[20px] p-5 text-fg outline-none backdrop:bg-black/45"
     >
-      {comparing && <Comparison key={`${comparing.clipId}:${comparing.atUs}`} clipId={comparing.clipId} atUs={comparing.atUs} epoch={comparing.epoch} onClose={close} />}
+      {shownUntilClosed && <Comparison key={`${shownUntilClosed.clipId}:${shownUntilClosed.atUs}`} clipId={shownUntilClosed.clipId} atUs={shownUntilClosed.atUs} epoch={shownUntilClosed.epoch} onClose={close} />}
     </dialog>
   );
 }

@@ -14,12 +14,19 @@
   --ok: #30d158;
   --warn: #ff9f0a;
   --danger: #ff453a;
-  --clip-video: #245891;
+  --clip-video: #17243c;
   --clip-image: #43468e;
-  --clip-audio: #17603c;
-  --clip-title: #865316;
+  --clip-audio: #12302a;
+  --clip-audio-fg: #d6efe3;
+  --clip-audio-icon: #8fd9b4;
+  --clip-title: #2b3448;
+  --clip-title-selected: #36445f;
+  --clip-title-fg: #dce2ee;
+  --clip-title-icon: #a9b4ca;
   --clip-captions: #4b3a80;
   --clip-adjustment: #7a3566;
+  --clip-shape: #1d6670;
+  --clip-graphic: #8a2e2a;
   --hair: rgb(255 255 255 / 0.07);
   --off: rgb(242 242 245 / 0.35);
   color-scheme: dark;
@@ -419,6 +426,12 @@ svg.fill {
 .clip.adjustment {
   background: var(--clip-adjustment);
 }
+.clip.shape {
+  background: var(--clip-shape);
+}
+.clip.graphic {
+  background: var(--clip-graphic);
+}
 .chip {
   position: absolute;
   left: 3px;
@@ -440,17 +453,32 @@ svg.fill {
   height: 11px;
 }
 .clip.title .chip,
-.clip.adjustment .chip {
+.clip.adjustment .chip,
+.clip.shape .chip,
+.clip.graphic .chip {
   background: none;
   top: 0;
   bottom: 0;
   height: 18px;
   margin: auto 0;
 }
+.clip.title .chip {
+  color: var(--clip-title-fg);
+}
+.clip.title .chip svg {
+  color: var(--clip-title-icon);
+}
+.clip.title.sel {
+  background: var(--clip-title-selected);
+}
 .clip.audio .chip {
+  color: var(--clip-audio-fg);
   position: static;
   background: none;
   padding: 3px 5px 0;
+}
+.clip.audio .chip svg {
+  color: var(--clip-audio-icon);
 }
 /* A caption shows only the words that fit whole: the rest wraps onto a line that is cut off. */
 .clip.caption {

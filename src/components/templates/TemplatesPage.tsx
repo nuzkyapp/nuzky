@@ -118,7 +118,7 @@ export function TemplatesPage() {
           <LayoutTemplate size={15} className="shrink-0" /> <span className="truncate">{project ? `Save “${project.name}” as a template…` : "Save a project as a template…"}</span>
         </Button>
       </PageHeader>
-      <div className="min-h-0 flex-1 overflow-y-auto pr-10 pb-24 pl-8">
+      <div className="toast-room min-h-0 flex-1 overflow-y-auto pr-10 pb-24 pl-8">
         {list === null ? (
           <div aria-busy aria-label="Loading templates" className={`${CARD_GRID} pt-1`}>
             {Array.from({ length: 3 }, (_, i) => (
