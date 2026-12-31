@@ -380,7 +380,8 @@ export function TopBar() {
   const readOnly = !!snap?.readOnly;
   return (
     // The middle column centres the name on the window; the side columns are equal until one side needs more room, and
-    // only then does the name move away from it.
+    // only then does the name move away from it. The height and the space at the start fit macOS's window buttons, which
+    // `trafficLightPosition` in tauri.conf.json places.
     <header data-tauri-drag-region="deep" className="grid h-[60px] shrink-0 grid-cols-[1fr_minmax(0,auto)_1fr] items-center gap-x-5 px-2">
       <div data-arrives className={`flex items-center gap-1.5 ${buttonsInBar ? "pl-[84px]" : ""}`}>
         <ProjectsButton />

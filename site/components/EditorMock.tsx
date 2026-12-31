@@ -71,7 +71,7 @@ import {
 import { fitSizes, viewSizes } from "@/lib/fit";
 
 // The Nuzky editor as it looks in a 1440 × 900 window on macOS, drawn with the app's own sizes, tokens and materials
-// (DESIGN.md, src/components) and shown at 5/6, so it takes MOCK_W × MOCK_H on the page. Every position the tour
+// (src/index.css, src/components) and shown at 5/6, so it takes MOCK_W × MOCK_H on the page. Every position the tour
 // gives (Showcase.tsx) is in that page space. `focus` is the tour tab: Edit and Captions show the editor, Reels and
 // Cover those modes of it, and Export the editor under its dialog (Showcase.tsx). `framed` says a phone shows one part
 // of the editor enlarged (Fit's `view`), so its images load for that size.

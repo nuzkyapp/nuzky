@@ -4,7 +4,7 @@ Studio Cut is the approved direction for Nuzky's editor: CapCut's layout finishe
 
 ## What wins
 
-`DESIGN.md` and `docs/INTERACTION.md` stay the law for everything the mockups do not deliberately change. The mockups' colours and sizes are close to the tokens but not exact, so build with the tokens (see [Mockup values and tokens](#mockup-values-and-tokens)). Each deliberate change below goes into `DESIGN.md` or `docs/INTERACTION.md` in the same pull request that builds it.
+`DESIGN.md` and `docs/INTERACTION.md` stay the law for everything the mockups do not deliberately change. The mockups' colours and sizes are close to the tokens but not exact, so build with the tokens (see [Mockup values and tokens](#mockup-values-and-tokens)). A change of behaviour below goes into `docs/INTERACTION.md` in the same pull request that builds it, and a change of a general visual rule into `DESIGN.md`.
 
 ## Screens
 
@@ -53,7 +53,7 @@ A new feature picks one of these homes before it gets any UI, and appears in ⌘
 
 - Screens 05, 09, 10, 11 and 12 still show the old row of five library tabs. Build them with the rail.
 - The mockups' top bar lacks the Settings gear (Ctrl+,) and the recording indicator that `origin/main` has. Keep both.
-- The inspector in 05 and 12 groups rows in boxes. `DESIGN.md` says settings sit straight on the pane, never a box inside a box. Follow `DESIGN.md`.
+- The inspector in 05 and 12 groups rows in boxes. `DESIGN.md` forbids a box inside a box. Follow `DESIGN.md`.
 - Settings is drawn only for Account (15). The other panes (General, AI, Models, Sounds & YouTube, Plugins, Keyboard, Storage, Privacy) exist today; restyle them in the same language.
 - Names, e-mail addresses, counts and times are sample content.
 

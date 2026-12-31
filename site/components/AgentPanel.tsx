@@ -129,7 +129,7 @@ function Chip({ i: I, children }: { i: typeof Film; children: React.ReactNode })
   );
 }
 
-// The app's AI panel (DESIGN.md, AI panel), signed in with ChatGPT.
+// The app's AI panel (src/components/ai/AiPanel.tsx), signed in with ChatGPT.
 export function AgentPanel({
   className = "",
   draft = "",

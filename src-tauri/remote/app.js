@@ -353,7 +353,7 @@ function drawClip(d, c, t, top) {
     d.dataset.thumb = thumb;
     d.style.backgroundImage = thumb;
   }
-  // Names show only whole (DESIGN.md): a clip too short for its name shows its length, a shorter one nothing, and a
+  // Names show only whole: a clip too short for its name shows its length, a shorter one nothing, and a
   // caption too short for its first word a dot.
   const fits = (text, extra) => textWidth(text) + extra <= w;
   let label = caption ? c.label : fits(c.label, 30) ? c.label : w >= 56 ? `${(c.durationUs / US).toFixed(1)} s` : "";
