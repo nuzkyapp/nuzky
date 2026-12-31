@@ -40,7 +40,7 @@ import { Button, DisabledHint, Tooltip } from "./components/ui";
 import { Home } from "./components/home/Home";
 import { openDraft, useCapCut, openDraftFolder } from "./lib/capcut";
 import { newProjectFromMedia, openProject, refreshLibrary, showHome, trashProjects, useLibrary } from "./lib/library";
-import { useSandbox } from "./lib/system";
+import { dragPoint, useSandbox } from "./lib/system";
 import { checkForUpdates, startUpdates, useUpdates } from "./lib/updates";
 import { startWelcome, useWelcome } from "./lib/welcome";
 import { startWhatsNew } from "./lib/whatsNew";
@@ -71,7 +71,7 @@ import { useMicLevel, useVoiceover } from "./lib/voiceover";
 const isMedia = (path: string) => MEDIA_EXTENSIONS.includes(path.split(".").pop()?.toLowerCase() ?? "");
 
 /** Whether a point is over the AI panel, and not over something that covers it. */
-const overChat = (x: number, y: number) => !!document.elementFromPoint(x, y)?.closest("aside[aria-label=AI]");
+const overChat = ({ x, y }: { x: number; y: number }) => !!document.elementFromPoint(x, y)?.closest("aside[aria-label=AI]");
 
 const TEXT_INPUTS = new Set(["text", "search", "email", "number", "password", "url", "tel"]);
 
@@ -497,7 +497,6 @@ function useBackendEvents() {
     offs.push(
       getCurrentWebview().onDragDropEvent((e) => {
         if (introStarts()) return;
-        const dpr = window.devicePixelRatio || 1;
         const p = e.payload;
         // While media files are dragged over the window, the timeline shows where they would land.
         if (p.type === "enter") {
@@ -509,10 +508,10 @@ function useBackendEvents() {
           carried = { files: p.paths.length, taken: media.filter((path) => mediaKind(path) !== "audio").length };
         }
         // A drag without files, such as of selected text, is none of the chat's.
-        const onChat = p.type !== "leave" && carried.files > 0 && overChat(p.position.x / dpr, p.position.y / dpr);
+        const onChat = p.type !== "leave" && carried.files > 0 && overChat(dragPoint(p.position));
         if (p.type === "enter" || p.type === "over") {
           // One place at a time shows that it takes the files.
-          useEditor.setState({ fileDrag: hasMedia && !onChat ? { x: p.position.x / dpr, y: p.position.y / dpr, kind: single, several } : null });
+          useEditor.setState({ fileDrag: hasMedia && !onChat ? { ...dragPoint(p.position), kind: single, several } : null });
           const fileDrop = onChat ? carried.taken : null;
           if (fileDrop !== useAgent.getState().fileDrop) useAgent.setState({ fileDrop });
         } else {
@@ -536,7 +535,8 @@ function useBackendEvents() {
           return;
         }
         // The same as while dragging, so a drop lands where the highlight said.
-        const target = resolveDrop(p.position.x / dpr, p.position.y / dpr, single ? { kind: single, several } : null) ?? undefined;
+        const { x, y } = dragPoint(p.position);
+        const target = resolveDrop(x, y, single ? { kind: single, several } : null) ?? undefined;
         importPaths(paths, target);
       }),
     );

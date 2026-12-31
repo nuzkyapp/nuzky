@@ -1,5 +1,5 @@
 """The intro: a person's own video is cut one drawn move at a time, by hand and with an AI, until the whole editor is there."""
-import subprocess
+import subprocess, time
 from pathlib import Path
 
 from e2e.harness import FIXTURES, flow, link_models, press, wait
@@ -17,6 +17,8 @@ return {step: document.querySelector('[data-intro-move]')?.dataset.introMove ?? 
   seconds: Math.max(0, ...p.tracks.find((t) => t.id === 'main').clips.map((c) => c.startUs + c.durationUs)) / 1e6,
   captions: p.tracks.filter((t) => t.id !== 'main').reduce((sum, t) => sum + t.clips.length, 0), song: !!document.querySelector('[data-song-lane]'),
   words: i.words.state, draws: n.nextMove.getState().on, text: document.body.innerText};"""
+
+MENU = "return !!document.querySelector('[role=menu][aria-label=\"You speak\"]')"
 
 
 def talk(r):
@@ -53,7 +55,11 @@ def first_cuts(r, video):
     r.s.run('window.__nuzky.startIntro()')
     r.check('it starts by asking for a video', wait(lambda: state(r)['start'], 5), state(r)['text'][:300])
     r.s.run('window.__nuzky.openIntroVideos([arguments[0]])', str(video))
-    r.check('the pauses are drawn and the first cut is next', at(r, 'split') and state(r)['drawn'] == len(PAUSES), state(r))
+    r.check('the language menu opens', at(r, 'listen') and r.s.run("document.querySelector('#intro-language')?.click(); return true") and wait(lambda: r.s.run(MENU), 2))
+    time.sleep(3)
+    r.check('the step waits while it is open', r.s.run(MENU) and state(r)['step'] == 'listen', state(r))
+    r.key('Escape')
+    r.check('Esc closes only the menu, and then the pauses are drawn and the first cut is next', at(r, 'split') and state(r)['drawn'] == len(PAUSES), state(r))
     r.check('nothing drawn is in the project', state(r)['clips'] == 1 and abs(state(r)['seconds'] - WHOLE) < 0.1, state(r))
     press('s')
     r.check('S splits where the pause begins', at(r, 'trim', 5) and state(r)['clips'] == 2, state(r))

@@ -1,10 +1,11 @@
 """Setup at the first launch: a cut starts it, each question keeps its answer over a restart in the middle, CapCut's keys
 and drafts come over, nothing is shared without a click, and afterwards neither setup nor its questions come back by
 themselves. Run again from Settings it shows the present answers, and going through it changes nothing."""
-import json, time
+import json, re, subprocess, time
 
 from e2e.capcut_open import DRAFTS, draft, media
-from e2e.harness import MACOS, flow, press, wait
+from e2e.diagnostics import app_pid
+from e2e.harness import MACOS, WINDOWS, flow, press, wait
 from e2e.home import projects_dir
 from e2e.setup import relaunch
 from pathlib import Path
@@ -39,6 +40,15 @@ def at(r, step, timeout=10):
         "return !document.querySelector('[data-welcome]').getAnimations({subtree: true}).some((a) => a.playState === 'running' && a.effect.getComputedTiming().endTime !== Infinity)"), timeout)
 
 
+def open_to_network(r):
+    """The ports the app listens on for other computers, not only for this one."""
+    pid = str(app_pid(r))
+    command = ['netstat', '-ano', '-p', 'TCP'] if WINDOWS else ['lsof', '-nP', '-a', '-p', pid, '-iTCP', '-sTCP:LISTEN'] if MACOS else ['ss', '-ltnpH']
+    lines = subprocess.run(command, capture_output=True, text=True).stdout.splitlines()
+    mine = [l for l in lines if (l.split()[-1:] == [pid] and 'LISTENING' in l if WINDOWS else MACOS or f'pid={pid},' in l)]
+    return [l for l in mine if re.search(r'(\*|0\.0\.0\.0|\[::\]):[1-9]\d*\s', l)]
+
+
 def sharing(r):
     path = r.work / 'data/nuzky/telemetry/settings.json'
     return json.loads(path.read_text()) if path.exists() else None
@@ -48,6 +58,7 @@ def sharing(r):
       'a click, and running it again from Settings changes nothing', before=before, home=True, welcome=True)
 def welcome(r):
     r.check('the first launch opens setup over the home screen', at(r, 'take') and r.s.run(STATE)['view'] == 'home', r.s.run(STATE))
+    r.check('with nobody signed in nothing listens on the network, so Windows asks nothing about it', open_to_network(r) == [], open_to_network(r))
     r.shot('1-one-take')
     press('s')
     r.check('S makes the first cut', at(r, 'editor'), r.s.run(STATE))

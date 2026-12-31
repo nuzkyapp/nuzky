@@ -11,7 +11,7 @@ import { useEditor } from "../../lib/store";
 import { MAC } from "../../lib/system";
 import { SPEECH_LANGUAGES, languageName } from "../../lib/transcript";
 import type { Project } from "../../lib/types";
-import { ProgressBar } from "../ui";
+import { Menu, ProgressBar } from "../ui";
 import { Keycap } from "./Keycap";
 
 const capital = (s: string) => s[0].toUpperCase() + s.slice(1);
@@ -111,34 +111,56 @@ function useDownload(): number | null {
 function LanguageMenu() {
   const language = useSpeech((s) => s.language);
   const started = useIntro((s) => s.words.state !== "off");
-  useEffect(() => () => choosingLanguage(false), []);
+  const [menu, setMenu] = useState<{ x: number; y: number; width: number; keyboard: boolean } | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    choosingLanguage(!!menu);
+    return () => choosingLanguage(false);
+  }, [menu]);
+  const nameOf = (code: string) => (code === "auto" ? "Any language" : languageName(code));
   return (
     <div className="flex shrink-0 items-center gap-3">
-      <label htmlFor="intro-language" className="text-[14px] text-muted">
+      <span id="intro-speak" className="text-[14px] text-muted">
         You speak
-      </label>
-      <span className="relative flex">
-        <select
-          id="intro-language"
-          value={language}
-          onPointerDown={() => choosingLanguage(true)}
-          onFocus={() => choosingLanguage(true)}
-          onBlur={() => choosingLanguage(false)}
-          onChange={(e) => {
-            setSpeechLanguage(e.target.value);
-            void speakLanguage(started);
-            choosingLanguage(false);
-          }}
-          className="h-9 max-w-[190px] appearance-none rounded-full bg-white/[.08] pr-9 pl-4 text-[14px] font-semibold text-fg transition-colors duration-[120ms] hover:bg-white/[.13]"
-        >
-          {SPEECH_LANGUAGES.map(([code]) => (
-            <option key={code} value={code}>
-              {code === "auto" ? "Any language" : languageName(code)}
-            </option>
-          ))}
-        </select>
-        <ChevronDown size={15} aria-hidden className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-muted" />
       </span>
+      <button
+        ref={button}
+        id="intro-language"
+        type="button"
+        data-menu
+        aria-haspopup="menu"
+        aria-expanded={!!menu}
+        aria-labelledby="intro-speak intro-language"
+        onClick={(e) => {
+          const box = e.currentTarget.getBoundingClientRect();
+          setMenu(menu ? null : { x: box.right, y: box.bottom + 4, width: box.width, keyboard: e.detail === 0 });
+        }}
+        className="flex h-9 max-w-[190px] items-center gap-1.5 rounded-full bg-white/[.08] pr-3 pl-4 text-[14px] font-semibold text-fg transition-colors duration-[120ms] hover:bg-white/[.13]"
+      >
+        <span className="truncate">{nameOf(language)}</span>
+        <ChevronDown size={15} aria-hidden className="shrink-0 text-muted" />
+      </button>
+      {menu && (
+        <Menu
+          items={SPEECH_LANGUAGES.map(([code]) => ({
+            label: nameOf(code),
+            checked: code === language,
+            run: () => {
+              if (code === language) return;
+              setSpeechLanguage(code);
+              void speakLanguage(started);
+            },
+          }))}
+          label="You speak"
+          at={{ x: menu.x, y: menu.y, align: "end" }}
+          keyboard={menu.keyboard}
+          minWidth={menu.width}
+          onClose={() => {
+            setMenu(null);
+            button.current?.focus({ preventScroll: true });
+          }}
+        />
+      )}
     </div>
   );
 }

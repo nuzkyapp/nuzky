@@ -6,6 +6,7 @@ import { useWindowSize } from "../../lib/dock";
 import type { Attachment } from "../../lib/agent";
 import { lookAround, openVideos, pickVideo, sendFromPhone, skipIntro, useIntro } from "../../lib/intro";
 import { MARGIN, usePanes } from "../../lib/layout";
+import { dragPoint } from "../../lib/system";
 import { useWelcome } from "../../lib/welcome";
 import { useWindowButtons } from "../../lib/window";
 import { Button, trapTab } from "../ui";
@@ -24,7 +25,6 @@ function useDragged() {
     let picture: string | null = null;
     let name = "";
     const off = getCurrentWebview().onDragDropEvent(({ payload: p }) => {
-      const k = window.devicePixelRatio || 1;
       if (p.type === "leave") return setDragged(null);
       if (p.type === "drop") {
         setDragged(null);
@@ -44,7 +44,7 @@ function useDragged() {
           () => {},
         );
       }
-      setDragged({ name, x: p.position.x / k, y: p.position.y / k, preview: picture });
+      setDragged({ name, ...dragPoint(p.position), preview: picture });
     });
     return () => void off.then((unlisten) => unlisten());
   }, []);

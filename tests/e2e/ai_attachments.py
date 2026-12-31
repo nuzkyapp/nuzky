@@ -28,7 +28,7 @@ def paste(r, w, h, name):
 
 def drag(r, event, paths, where):
     """Files dragged from the desktop, at the middle of `where`."""
-    return r.s.call("""(() => { const b = document.querySelector(arguments[2]).getBoundingClientRect(), d = window.devicePixelRatio || 1;
+    return r.s.call("""(() => { const b = document.querySelector(arguments[2]).getBoundingClientRect(), d = navigator.userAgent.includes("Windows") ? window.devicePixelRatio : 1;
         return window.__TAURI_INTERNALS__.invoke('plugin:event|emit', {event: `tauri://drag-${arguments[0]}`,
           payload: {paths: arguments[1], position: {x: (b.left + b.width / 2) * d, y: (b.top + b.height / 2) * d}}}); })()""",
                     event, [str(p) for p in paths], where)

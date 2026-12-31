@@ -12,3 +12,9 @@ export const useSandbox = create<{ allowPrograms: string | null }>(() => ({ allo
 
 /** What the system calls the place deleted files go to. */
 export const TRASH = WINDOWS ? "Recycle Bin" : "Trash";
+
+/** Where in the window a file is dragged, in CSS px. Tauri calls the position physical, but only on Windows it is; macOS and GTK give it in CSS px already. */
+export const dragPoint = ({ x, y }: { x: number; y: number }) => {
+  const k = WINDOWS ? window.devicePixelRatio || 1 : 1;
+  return { x: x / k, y: y / k };
+};
