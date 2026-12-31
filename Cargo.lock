@@ -4116,6 +4116,7 @@ dependencies = [
  "dunce",
  "getrandom 0.4.3",
  "imagesize",
+ "jiff",
  "libc",
  "log",
  "nuzky-agent",
@@ -4143,6 +4144,7 @@ dependencies = [
  "unicode-normalization",
  "ureq",
  "url",
+ "uuid",
  "windows-sys 0.61.2",
  "zip",
 ]

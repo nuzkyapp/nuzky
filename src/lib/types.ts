@@ -2565,6 +2565,11 @@ export type Project = {
    * How captions look while the project has none, as the template it was made from had them.
    */
   captionLook?: CaptionLook | null,
+  /**
+   * The team the video is made for, whose library and style apply to it; none for a personal one. The person says so
+   * beside the history: no undo, version or agent changes it (`Editor::set_team`).
+   */
+  team?: ProjectTeam | null,
 };
 
 /**
@@ -2590,6 +2595,14 @@ export type ProjectSummary = {
   name: string,
   modifiedMs: number,
   durationUs: number,
+};
+
+/**
+ * A team as a project names it: by its id, and by the name to show once the account is no longer in it.
+ */
+export type ProjectTeam = {
+  id: string,
+  name: string,
 };
 
 /**

@@ -1417,3 +1417,19 @@ fn an_ai_run_across_timelines_is_one_step_and_a_discarded_one_leaves_the_user_wh
     s.end_run(&run, EndAction::Keep).unwrap();
     assert_eq!(s.peek(false).unwrap().label, "Duplicate timeline");
 }
+
+#[test]
+fn a_video_stays_in_its_team_through_undo_redo_and_versions() {
+    let f = Fixture::new();
+    let s = f.open();
+    s.edit(rename("One"), None, Expect::default()).unwrap();
+    let team = ProjectTeam { id: "0b9f3a52-6c1d-4f7e-9a34-2d5e8c7b1a60".into(), name: "Alpine Co.".into() };
+    s.set_team(Some(team.clone()), Expect::default()).unwrap();
+    let kept = || s.state().unwrap().project.team.clone();
+    s.undo().unwrap();
+    assert_eq!(kept(), Some(team.clone()));
+    s.redo().unwrap();
+    assert_eq!(kept(), Some(team.clone()));
+    s.follow(Project::new("From the phone"), "Edited on the phone", Expect::default()).unwrap();
+    assert_eq!(kept(), None, "the person took it out of the team on the phone");
+}

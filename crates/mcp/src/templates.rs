@@ -348,6 +348,7 @@ pub fn make(project: &Project, empty: &[EmptyClip]) -> Result<(Project, Vec<Stri
     ensure!(!shots.is_empty(), "NO_SHOTS: a template needs at least one empty shot, so leave one for new footage");
     let mut out = project.clone();
     out.timelines.clear();
+    out.team = None;
     let mut left_out = Vec::new();
     left_out.extend(project.has_timelines().then(|| other_timelines(project)));
     out.caption_look = crate::caption_choices::look_of(project).or(out.caption_look);
@@ -679,6 +680,7 @@ fn read_file(path: &Path) -> Result<(String, Project, Archive)> {
         script: String::new(),
         imported: None,
         timelines: Vec::new(),
+        team: None,
         ..project
     };
     let mut project = project;

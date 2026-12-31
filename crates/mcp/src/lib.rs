@@ -58,6 +58,7 @@ pub mod stickers;
 mod still;
 pub mod style;
 pub mod takes;
+pub mod team_library;
 pub mod templates;
 mod told;
 mod tools;
