@@ -164,12 +164,7 @@ pub(crate) const TOPICS: &[Topic] = &[
         "the user's plugins and effects",
         &["list_plugins", "plugin_gallery", "save_plugin", "run_plugin"],
     ),
-    topic(
-        "style",
-        "The creator's style",
-        "reading or changing how the creator or their team edits",
-        &["get_style", "change_style"],
-    ),
+    topic("style", "The creator's style", "reading or changing how the creator edits", &["get_style", "change_style"]),
     topic(
         "template",
         "Templates and cutting like another video",

@@ -244,14 +244,13 @@ pub struct MeasureTemplate {
 pub enum TemplateTarget {
     /// Only this project, as one edit of your run.
     Project,
-    /// The creator's style, for every video, once they agreed. In a project of a team it proposes the rules for the
-    /// team's style instead.
+    /// The creator's style, for every video, once they agreed; in a project of a team a proposal for its style.
     Style,
 }
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UseTemplate {
-    /// A saved template's name or id, or the id of one of team_templates.
+    /// The name or id of a saved template or of one of team_templates.
     pub template: Option<String>,
     /// Footage for the empty shots.
     pub shots: Option<Vec<ShotFill>>,
@@ -362,7 +361,7 @@ pub struct UndoTo {
 #[serde(deny_unknown_fields)]
 pub struct Import {
     pub run_id: String,
-    /// Files, or in a project of a team ids of list_team_images.
+    /// Files, or ids of list_team_images.
     pub paths: Vec<String>,
     /// Reuse this id with the same paths to retry a failed save without importing twice.
     pub request_id: Option<String>,
@@ -404,7 +403,7 @@ pub struct GenerateSound {
 #[serde(deny_unknown_fields)]
 pub struct AddSound {
     pub run_id: String,
-    /// A sound id from search_sounds, its team_sounds too, or generate_sound.
+    /// A sound id from search_sounds or generate_sound.
     pub id: String,
     /// Where the clip starts on the timeline.
     pub at_us: i64,
