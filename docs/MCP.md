@@ -3386,7 +3386,7 @@ Change that style. It holds for every later video, so the person has to agree to
   {type: "accept", seen?: string[], titles: string[]} | {type: "reject", title: string} | {type: "remove", title: string} | {type: "revert", title: string} | {type: "learnAgain", title: string} | {type: "setOwn", beside?: boolean, index?: integer, onlyFor?: string, text: string, topic?: "captions" | "export" | "general" | "cuts" | "picture" | "sound" | "covers", was?: string} | {type: "setValue", name: string, value: string} | {type: "setText", baseVersion: integer, text: string} | {type: "restore", index: integer} | {type: "reset"}
   ```
 
-**Output:** The style after the change, as `get_style` gives it. In a project of a team, what was `proposed` and a `note`; nothing has changed yet.
+**Output:** The style after the change, as `get_style` gives it. In a project of a team, what was `proposed`, its `proposal_id` and `team_id`, and a `note`; nothing has changed yet.
 
 **Errors:** `NOT_SUGGESTED`, `SIMILAR_RULE`, `STYLE_CHANGED`, `TEAM_STYLE`, `TOO_LONG`, `UNKNOWN_RULE`
 

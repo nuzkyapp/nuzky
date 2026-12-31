@@ -588,9 +588,11 @@ fn proposed(kind: Kind, there: Option<&Item>, after: Option<Said>) -> Option<Pro
     })
 }
 
-/// What an agent is told once it proposed a change.
+/// What an agent is told once it proposed a change, with the ids by which the app's chat offers to `confirm` it.
 pub(crate) fn told(team: &Team, proposal: &Proposal) -> Value {
     json!({
+        "proposal_id": proposal.id,
+        "team_id": proposal.team,
         "proposed": in_short(proposal),
         "note": format!(
             "Nothing changed yet: this waits for a person to confirm it in Nuzky, in the style of the team {}, also when Nuzky is not open now. Tell the user what you proposed, and until get_style shows it, follow the team's style as it is.",

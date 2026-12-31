@@ -1422,7 +1422,7 @@
           "name": "change_style",
           "summary": "Change that style. It holds for every later video, so the person has to agree to the exact change. In a project of a team it only proposes the change: it holds for the whole team once a person confirms it in Nuzky.",
           "changes": ["nuzky"],
-          "output": "The style after the change, as `get_style` gives it. In a project of a team, what was `proposed` and a `note`; nothing has changed yet.",
+          "output": "The style after the change, as `get_style` gives it. In a project of a team, what was `proposed`, its `proposal_id` and `team_id`, and a `note`; nothing has changed yet.",
           "errors": ["UNKNOWN_RULE", "NOT_SUGGESTED", "TOO_LONG", "TEAM_STYLE"],
           "arguments": {"action": {"type": "setOwn", "text": "Captions stay on one line.", "topic": "captions"}},
           "result": {
