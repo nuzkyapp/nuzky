@@ -23,14 +23,13 @@ anyhow.workspace = true
 unicode-normalization = "0.1.25"
 serde.workspace = true
 serde_json.workspace = true
-log.workspace = true
+log = { workspace = true, features = ["std"] }
 libc = "0.2.190"
 base64 = "0.23.1"
 dunce = "1.0.5"
 png = "0.18.1"
 sha2 = "0.11.0"
 ts-rs = { workspace = true, optional = true }
-env_logger = "0.11"
 jiff = { version = "0.2.37", default-features = false, features = ["std"] }
 uuid = { version = "1", features = ["v4"] }
 ureq = "3.4.2"

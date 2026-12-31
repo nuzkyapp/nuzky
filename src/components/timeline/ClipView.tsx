@@ -245,6 +245,8 @@ export const ClipView = memo(function ClipView({
   const sourceInUs = timing?.sourceInUs ?? (c.type === "media" ? c.sourceInUs : 0);
   const soundStrip = visual && c.type === "media" && asset.kind === "video" && asset.hasAudio && c.volume > 0;
   const local: [number, number] = [visible[0] - left, visible[1] - left];
+  // Decided here rather than by `content-visibility: auto`, with which WebKit can leave a clip on screen without its
+  // name, waveform and selection ring.
   const onScreen = local[1] > 0 && local[0] < width;
   const fade = sound && c.type === "media" ? (fades ?? { inUs: c.fadeInUs, outUs: c.fadeOutUs }) : null;
   /** The bar of an entry or exit animation, never past the clip's middle. */

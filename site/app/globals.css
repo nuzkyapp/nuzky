@@ -100,7 +100,7 @@
     }
   }
 
-  /* App capsule from DESIGN.md (`bar`). */
+  /* The app's capsule (`bar` in src/index.css). */
   .capsule {
     background: rgb(255 255 255 / 0.075);
     box-shadow:

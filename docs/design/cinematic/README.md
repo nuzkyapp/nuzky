@@ -7,11 +7,11 @@ Build the screens to look exactly like these pictures.
 - The source is `../../nuzky-cinematic.pen` on page "Page 1". It is plain JSON. Read exact values from it (colours, padding, radii, font sizes, copy) and do not measure the PNGs. Every picture here is a top-level frame with the name given in the tables below.
 - Photos, project names, songs and numbers in the pictures are sample content.
 
-`DESIGN.md` and `docs/INTERACTION.md` are still the law. Where a picture shows behaviour those files do not describe, the section "New behaviour" below lists it. Write that behaviour into `docs/INTERACTION.md`, and new visual values into `DESIGN.md`, in the same PR that builds it.
+`DESIGN.md` and `docs/INTERACTION.md` are still the law. Where a picture shows behaviour those files do not describe, the section "New behaviour" below lists it. Write that behaviour into `docs/INTERACTION.md` in the same PR that builds it. New visual values go into the code; `DESIGN.md` changes only with a general rule.
 
 ## Tokens
 
-The `.pen` file defines them as variables named `m-*`. They have the same values as the tokens in `DESIGN.md`: `m-bg` `#060607`, `m-panel` `#18181b`, `m-well` `#111113`, `m-raised` `#2c2c30`, `m-fg` `#f2f2f5`, `m-muted` `#a1a1a9`, `m-subtle` `#6e6e75`, `m-accent` `#2997ff`, `m-accent-strong` `#0071e3`, `m-ok`, `m-danger` and `m-warn`, plus the clip colours `m-clip-video`, `m-clip-image`, `m-clip-audio`, `m-clip-title` and `m-clip-captions`.
+The `.pen` file defines them as variables named `m-*`. They have the same values as the tokens in `src/index.css`: `m-bg` `#060607`, `m-panel` `#18181b`, `m-well` `#111113`, `m-raised` `#2c2c30`, `m-fg` `#f2f2f5`, `m-muted` `#a1a1a9`, `m-subtle` `#6e6e75`, `m-accent` `#2997ff`, `m-accent-strong` `#0071e3`, `m-ok`, `m-danger` and `m-warn`, plus the clip colours `m-clip-video`, `m-clip-image`, `m-clip-audio`, `m-clip-title` and `m-clip-captions`.
 
 ## Mobile
 

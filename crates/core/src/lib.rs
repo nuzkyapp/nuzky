@@ -41,6 +41,7 @@ pub mod team_sync;
 pub mod teams;
 pub mod telemetry;
 pub mod templates;
+pub mod terminal;
 pub mod thumbs;
 pub mod tiles;
 pub mod timeline;

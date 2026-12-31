@@ -9,7 +9,7 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
-dirs = "6"
+dirs = "7"
 dunce = "1.0.5"
 serde.workspace = true
 serde_json.workspace = true
@@ -28,7 +28,7 @@ memmap2 = "0.9"
 nnnoiseless = { version = "0.5.2", default-features = false }
 # Real FFT (MIT OR Apache-2.0) for Reduce echo; nnnoiseless already builds it.
 realfft = "3.5.0"
-uuid = { version = "1", features = ["v4", "serde"] }
+uuid = { version = "1", features = ["v4"] }
 png = "0.18.1"
 # The WGSL front end wgpu builds already, to check plugin effects before any GPU sees them.
 naga = { version = "30.0.1", features = ["wgsl-in"] }

@@ -17,6 +17,7 @@ use log::{Level, Log, Metadata, Record};
 use nuzky_engine::model::{Asset, Clip, ClipContent, Project, TrackKind};
 
 use crate::crash::Crash;
+use crate::terminal::Terminal;
 
 const LOG: &str = "nuzky.log";
 const OLDER_LOG: &str = "nuzky.1.log";
@@ -52,17 +53,17 @@ pub fn logs_dir() -> PathBuf {
 
 /// Logs to `terminal` as before, when there is one, and from the same records to the log file in `dir`; records
 /// panics. Without a terminal it logs from info up.
-pub fn init(dir: &Path, terminal: Option<env_logger::Logger>) {
+pub fn init(dir: &Path, terminal: Option<Terminal>) {
     let file = LogFile::open(dir).inspect_err(|error| eprintln!("Nuzky cannot write its log: {error}")).ok();
     set_aside_named_logs(dir);
-    log::set_max_level(terminal.as_ref().map_or(log::LevelFilter::Info, env_logger::Logger::filter));
+    log::set_max_level(terminal.as_ref().map_or(log::LevelFilter::Info, Terminal::max_level));
     if log::set_boxed_logger(Box::new(Logger { terminal, file })).is_ok() {
         record_panics();
     }
 }
 
 struct Logger {
-    terminal: Option<env_logger::Logger>,
+    terminal: Option<Terminal>,
     file: Option<LogFile>,
 }
 
@@ -73,7 +74,7 @@ impl Log for Logger {
 
     fn log(&self, record: &Record) {
         if let Some(terminal) = &self.terminal {
-            if !terminal.matches(record) {
+            if !terminal.shows(record) {
                 return;
             }
             terminal.log(record);
@@ -682,10 +683,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nuzky-panic-log-{}", std::process::id()));
         std::fs::remove_dir_all(&dir).ok();
         let file = LogFile::open(&dir).unwrap();
-        let logger = Logger {
-            terminal: Some(env_logger::Builder::new().filter_level(log::LevelFilter::Trace).is_test(true).build()),
-            file: Some(file),
-        };
+        let logger = Logger { terminal: Some(Terminal::from_env("trace")), file: Some(file) };
         // The test binary has one logger; this one writes into `dir` for as long as the test needs it.
         assert!(log::set_boxed_logger(Box::new(logger)).is_ok(), "another test installed a logger");
         log::set_max_level(log::LevelFilter::Trace);
