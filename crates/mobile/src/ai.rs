@@ -68,7 +68,8 @@ pub fn sounds_for_ai() -> Result<Maker> {
     anyhow::ensure!(
         SOUNDS_AGREED.load(Ordering::Relaxed),
         "CONSENT_MISSING: The user has not agreed yet that OpenRouter gets the descriptions of sounds. Ask them to open \
-Audio, Sound effects, Make a sound, agree there once and ask you again."
+Audio, Sound effects, Make a sound and describe one: Make asks them to agree, then makes and charges that sound. After \
+that they can ask you too."
     );
     Ok(maker)
 }

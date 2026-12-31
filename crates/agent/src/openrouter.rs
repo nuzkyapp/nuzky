@@ -1,7 +1,8 @@
 //! A sound made by a model of OpenRouter on the user's own API key: an effect by its speech endpoint
 //! (https://openrouter.ai/docs/guides/overview/multimodal/tts), music by a chat completion that streams sound.
 
-use std::io::{BufRead, BufReader};
+use std::cell::Cell;
+use std::io::{BufRead, BufReader, Read};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
@@ -96,17 +97,16 @@ impl OpenRouter {
             .user_agent(concat!("Nuzky/", env!("CARGO_PKG_VERSION")))
             .build()
             .into();
-        let mut response = http
+        let body = body.to_string();
+        let sent = Cell::new(false);
+        let mut leaving = Leaving { body: body.as_bytes(), sent: &sent };
+        let answer = http
             .post(url)
             .header("authorization", format!("Bearer {}", self.key))
             .header("content-type", "application/json")
-            .send(body.to_string())
-            .map_err(|error| match error {
-                ureq::Error::HostNotFound
-                | ureq::Error::ConnectionFailed
-                | ureq::Error::Timeout(ureq::Timeout::Resolve | ureq::Timeout::Connect) => unreachable_now(error),
-                error => lost(error),
-            })?;
+            .header("content-length", body.len().to_string())
+            .send(ureq::SendBody::from_reader(&mut leaving));
+        let mut response = answer.map_err(|error| if sent.get() { lost(error) } else { unreachable_now(error) })?;
         let status = response.status().as_u16();
         let json =
             response.headers().get("content-type").is_some_and(|kind| kind.as_bytes().starts_with(b"application/json"));
@@ -174,6 +174,19 @@ fn streamed(lines: impl BufRead, left: &AtomicBool) -> Result<Vec<u8>> {
     ensure!(ended, lost("the stream ended early"));
     ensure!(!sound.is_empty(), "SOUND_FAILED: OpenRouter sent no sound. Try again or describe it in another way.");
     Ok(sound)
+}
+
+/// A request's body that tells once it began to leave for OpenRouter.
+struct Leaving<'a> {
+    body: &'a [u8],
+    sent: &'a Cell<bool>,
+}
+
+impl Read for Leaving<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.sent.set(true);
+        self.body.read(buffer)
+    }
 }
 
 const MAY_COST: &str = "It may have used your credit already.";
