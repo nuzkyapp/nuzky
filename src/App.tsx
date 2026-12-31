@@ -44,7 +44,7 @@ import { dragPoint, useSandbox } from "./lib/system";
 import { checkForUpdates, startUpdates, useUpdates } from "./lib/updates";
 import { startWelcome, useWelcome } from "./lib/welcome";
 import { startWhatsNew } from "./lib/whatsNew";
-import { useSounds } from "./lib/sounds";
+import { importOwn, useSounds } from "./lib/sounds";
 import { useStickers } from "./lib/stickers";
 import { useGallery } from "./lib/gallery";
 import { listenEffects, listenPlugins, loadEffectIssues, runPlugin, usePlugins, warnExported } from "./lib/plugins";
@@ -634,7 +634,7 @@ window.addEventListener("focus", () => {
 // Test hook for WebDriver runs; native file dialogs cannot be automated.
 if (import.meta.env.DEV)
   Object.assign(window, {
-    __nuzky: { importPaths, importLutPaths, luts: useLuts, exportVideo, plugins: usePlugins, runPlugin, gallery: useGallery, store: useEditor, cover: useCover, reels: useReels, looks: useLooks, chapters: useChapters, openReelsToFind, speech: useSpeech, names: useNames, api, agent: useAgent, agentCursor: useAgentCursor, dock: useDock, setup: useSetup, library: useLibrary, style: useStyle, template: useTemplate, measureTemplate: measure, addProjects, findDrafts, newProjectFromMedia, capcut: useCapCut, openDraft, openDraftFolder, openProject, refreshLibrary, trashProjects, updates: useUpdates, checkForUpdates, sounds: useSounds, stickers: useStickers, youtube: useYoutube, previewWindow: appWindow, separateWindow: usePreviewWindow, remote: useRemote, nearby: useNearby, source: useSource, keys: useKeys, keysQuestion: useKeysQuestion, welcome: useWelcome, telemetry: useTelemetry, settings: useSettings, openSettings, voiceover: useVoiceover, micLevel: useMicLevel, answerNextSave, savesAsked, account: useAccount, answerNextFolder, foldersAsked, intro: useIntro, startIntro, openIntroVideos: openVideos, nextMove: useNextMove },
+    __nuzky: { importPaths, importLutPaths, luts: useLuts, exportVideo, plugins: usePlugins, runPlugin, gallery: useGallery, store: useEditor, cover: useCover, reels: useReels, looks: useLooks, chapters: useChapters, openReelsToFind, speech: useSpeech, names: useNames, api, agent: useAgent, agentCursor: useAgentCursor, dock: useDock, setup: useSetup, library: useLibrary, style: useStyle, template: useTemplate, measureTemplate: measure, addProjects, findDrafts, newProjectFromMedia, capcut: useCapCut, openDraft, openDraftFolder, openProject, refreshLibrary, trashProjects, updates: useUpdates, checkForUpdates, sounds: useSounds, importOwn, stickers: useStickers, youtube: useYoutube, previewWindow: appWindow, separateWindow: usePreviewWindow, remote: useRemote, nearby: useNearby, source: useSource, keys: useKeys, keysQuestion: useKeysQuestion, welcome: useWelcome, telemetry: useTelemetry, settings: useSettings, openSettings, voiceover: useVoiceover, micLevel: useMicLevel, answerNextSave, savesAsked, account: useAccount, answerNextFolder, foldersAsked, intro: useIntro, startIntro, openIntroVideos: openVideos, nextMove: useNextMove },
   });
 
 async function startEditor() {

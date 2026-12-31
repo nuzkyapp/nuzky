@@ -2,6 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api, errorText } from "./api";
 import { copyText } from "./clipboard";
+import { fileName } from "./importText";
 import { offersSong } from "./nextMove";
 import { aiLocked, currentEpoch, soundStartUs, useEditor } from "./store";
 import type { Sound, SoundKind } from "./types";
@@ -30,8 +31,10 @@ const waitsForYtdlp = (link: Link) => !!link.error?.startsWith("YTDLP_");
 type State = {
   tab: AudioTab;
   builtIn: Sound[];
-  /** Songs from YouTube links and sounds ChatGPT made, already in the sound library, from any project. */
+  /** Songs from YouTube links, sounds ChatGPT made and the user's own, already in the sound library, from any project. */
   downloaded: Sound[];
+  /** The user's own files being copied into the library. */
+  importing: { key: number; kind: SoundKind; names: string[] }[];
   /** What ChatGPT is making now, one sound at a time. */
   making: { kind: SoundKind; description: string; startedAt: number } | null;
   /** Why the last sound was not made, under the words it was asked with. */
@@ -56,6 +59,7 @@ export const useSounds = create<State>(() => ({
   tab: "project",
   builtIn: [],
   downloaded: [],
+  importing: [],
   making: null,
   makeError: null,
   search: { music: EMPTY, effect: EMPTY },
@@ -89,11 +93,51 @@ export async function loadBuiltIn() {
   if (useSounds.getState().builtIn.length === 0) useSounds.setState({ builtIn: await api.soundLibrary() });
 }
 
+let reads = 0;
+/** An answer that comes after a later read was asked for is dropped, as it may miss what was added since. */
 export async function loadDownloaded() {
-  useSounds.setState({ downloaded: await api.soundDownloaded() });
+  const mine = ++reads;
+  const downloaded = await api.soundDownloaded();
+  if (mine === reads) useSounds.setState({ downloaded });
 }
 
 export const madeByChatGpt = (sound: Sound) => sound.id.startsWith("openai:");
+
+export const isOwn = (sound: Sound) => sound.id.startsWith("own:");
+
+let imports = 0;
+/** Copies the user's sound files into the library, where they lead the user's own, to be played and added in every project. */
+export async function importOwn(kind: SoundKind, paths: string[]) {
+  const { toast } = useEditor.getState();
+  const mine = { key: ++imports, kind, names: paths.map(fileName) };
+  useSounds.setState((s) => ({ importing: [...s.importing, mine] }));
+  try {
+    const { failed } = await api.soundImport(paths, kind);
+    await loadDownloaded();
+    if (failed.length > 0) toast({ kind: "error", text: failed.join(" ") });
+  } catch (e) {
+    toast({ kind: "error", text: errorText(e) });
+  } finally {
+    useSounds.setState((s) => ({ importing: s.importing.filter((i) => i !== mine) }));
+  }
+}
+
+/** Takes the user's own sound off the library at once; the toast's Undo puts it back. Projects that use it keep it. */
+export async function removeOwn(sound: Sound) {
+  const { toast } = useEditor.getState();
+  const list = async (listed: boolean) => {
+    try {
+      await api.soundListOwn(sound.id, listed);
+      await loadDownloaded();
+      return true;
+    } catch (e) {
+      toast({ kind: "error", text: errorText(e) });
+      return false;
+    }
+  };
+  if (useSounds.getState().preview?.id === sound.id) stopPreview();
+  if (await list(false)) toast({ kind: "info", text: `Removed ${sound.title} from your sounds. Videos that use it keep it.`, action: { label: "Undo", run: () => void list(true) } });
+}
 
 /** Has ChatGPT make the sound; it then leads the ones it made in the library, to be played and added like any other. */
 export async function makeSound(kind: SoundKind, description: string, seconds: number) {

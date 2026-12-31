@@ -1776,6 +1776,8 @@ pub fn run() {
             stickers::sticker_add,
             sounds::sound_library,
             sounds::sound_downloaded,
+            sounds::sound_import,
+            sounds::sound_list_own,
             sounds::sound_make,
             sounds::sound_search,
             sounds::sound_link,

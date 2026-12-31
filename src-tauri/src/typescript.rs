@@ -210,6 +210,7 @@ fn generate() -> String {
     types.visit::<nuzky_core::cover::CoverView>();
     types.visit::<nuzky_core::cover::CoverPick>();
     types.visit::<nuzky_mcp::sounds::Page>();
+    types.visit::<nuzky_mcp::sounds::Import>();
     types.visit::<nuzky_mcp::stickers::StickerCatalog>();
     types.visit::<crate::sounds::PreviewStarted>();
     types.visit::<nuzky_mcp::videos::Video>();

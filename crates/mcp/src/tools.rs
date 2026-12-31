@@ -5024,7 +5024,7 @@ fn texts(thumbnail: &Thumbnail, hidden: &[f32]) -> Value {
     )
 }
 
-/// Built-in sounds of the kind, and those already added from YouTube or made by AI, first, then a page from online; offline
+/// Built-in sounds of the kind, and the user's own, those added from YouTube or made by AI, first, then a page from online; offline
 /// those still come back.
 fn search_sounds(args: SearchSounds) -> Result<Value> {
     use crate::sounds::{built_in, search};

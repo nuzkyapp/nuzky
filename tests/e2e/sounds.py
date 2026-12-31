@@ -248,6 +248,34 @@ def sounds(r):
     r.check('+ adds the built-in Whoosh at the playhead', wait(lambda: len(library_assets(r)) == 3, 10), r.state()['assets'])
     r.check('built-in sounds reach no server', len(r.openverse.requests) == before, r.openverse.requests[before:])
 
+    # The user's own files: copied into the library for every project, and taken off its list without breaking a video.
+    r.s.run(CLICK, '#audio-tab-music')
+    r.s.run(TYPE, 'Search free music', '')
+    song, notes = r.work / 'Summer demo.mp3', r.work / 'notes.mp3'
+    song.write_bytes(r.openverse.files['lanterns.mp3'])
+    notes.write_text('not a sound')
+    r.check('Music offers to add your own files', r.s.run("return [...document.querySelectorAll('button')].some((b) => b.innerText.includes('Add your own music'))"))
+    r.s.call("window.__nuzky.importOwn('music', arguments[0])", [str(song), str(notes)])
+    own = wait(lambda: [x for x in rows(r) if x['id'].startswith('own:')], 10) or []
+    r.check('an own song shows under Your music by its file name', len(own) == 1 and own[0]['text'].startswith('Summer demo'), own)
+    refused = r.errors()
+    r.check('a file that is no sound is named', any('notes.mp3 is not a sound file Nuzky can play.' in str(e) for e in refused), refused)
+    r.s.run("window.__nuzky.store.setState({toasts: []})")
+    song.unlink()
+    r.s.run(CLICK, f'[data-sound="{own[0]["id"]}"] button[aria-label^="Add"]')
+    asset = wait(lambda: next((a for a in r.state()['assets'] if a['name'] == 'Summer demo'), None), 10)
+    r.check('+ adds it from the library, though the file it came from is gone', asset and len(clips_of(r, asset['id'])) == 1, r.state()['assets'])
+    r.check('its row shows it is in the project', wait(lambda: r.s.run(f"""return !!document.querySelector('[data-sound="{own[0]["id"]}"] [title="In this project"]')"""), 5))
+    shot(r, 'music-own')
+    r.s.run(CLICK, f'[data-sound="{own[0]["id"]}"] button[aria-label^="Remove"]')
+    r.check('Remove takes it off the list', wait(lambda: not any(x['id'] == own[0]['id'] for x in rows(r)), 5), rows(r))
+    r.check('the video keeps it', not r.s.run('return window.__nuzky.store.getState().snap.missing') and len(clips_of(r, asset['id'])) == 1)
+    shot(r, 'music-own-removed')
+    r.s.run("[...document.querySelectorAll('button')].find((b) => b.textContent === 'Undo' && b.closest('[role=status], [role=alert], [data-toast]')).click()")
+    r.check('Undo in the toast puts it back', wait(lambda: any(x['id'] == own[0]['id'] for x in rows(r)), 5), rows(r))
+    r.s.call('window.__nuzky.store.getState().undo()')
+    r.s.run(CLICK, '#audio-tab-effects')
+
     # The export carries the credits beside it; the built-in and CC0 sounds need none.
     timeline = max(c['startUs'] + c['durationUs'] for t in r.state()['tracks'] for c in t['clips']) / 1e6
     video = export(r, 'reel.mp4')

@@ -42,8 +42,8 @@ const RUNNING: &str = "running-";
 const STARTING: &str = "starting-";
 /// The media files Nuzky opens, whose extension a path in the log keeps.
 pub const MEDIA_EXTENSIONS: &[&str] = &[
-    "mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "png", "jpg",
-    "jpeg", "heic", "heif", "webp", "gif", "bmp",
+    "mp4", "mov", "m4v", "mkv", "webm", "avi", "mts", "mp3", "wav", "m4a", "aac", "flac", "ogg", "opus", "aif", "aiff",
+    "wma", "caf", "amr", "png", "jpg", "jpeg", "heic", "heif", "webp", "gif", "bmp",
 ];
 
 pub fn logs_dir() -> PathBuf {

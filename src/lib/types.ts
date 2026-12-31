@@ -2961,7 +2961,8 @@ export type SongDrop = {
 export type Sound = {
   /**
    * `nuzky:whoosh` for a built-in sound, `openverse:<uuid>`, `freesound:<number>`, `youtube:<video id>`,
-   * `openai:<id>` for one made by ChatGPT or `openrouter:<id>` for one made by a model of OpenRouter.
+   * `openai:<id>` for one made by ChatGPT, `openrouter:<id>` for one made by a model of OpenRouter or
+   * `own:<id>` for a file the user added.
    */
   id: string,
   kind: SoundKind,
@@ -2972,7 +2973,8 @@ export type Sound = {
    */
   durationUs: number,
   /**
-   * None for music from a YouTube link, whose rights are the user's to check, and for a sound AI made.
+   * None for music from a YouTube link and the user's own files, whose rights are the user's to check, and for a
+   * sound AI made.
    */
   license: License | null,
   licenseVersion: string,
@@ -2993,6 +2995,20 @@ export type Sound = {
    * What a built-in song feels like, such as "calm".
    */
   mood?: string | null,
+};
+
+/**
+ * What adding the user's own files came to.
+ */
+export type SoundImport = {
+  /**
+   * The added sounds in the order the files were given, which the library lists them in too.
+   */
+  sounds: Array<Sound>,
+  /**
+   * A sentence for each file that is no sound Nuzky can add.
+   */
+  failed: Array<string>,
 };
 
 export type SoundKind = "music" | "effect";

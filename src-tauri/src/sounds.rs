@@ -64,6 +64,18 @@ pub async fn sound_downloaded() -> CmdResult<Vec<Sound>> {
     blocking(|| Ok(sounds::downloaded())).await
 }
 
+/// Copies the user's own sound files into the library as music or effects.
+#[tauri::command]
+pub async fn sound_import(paths: Vec<PathBuf>, kind: Kind) -> CmdResult<sounds::Import> {
+    blocking(move || sounds::import(&paths, kind, &AtomicBool::new(false))).await
+}
+
+/// Takes a sound the user added off the library's list, or puts it back; projects that use it keep it.
+#[tauri::command]
+pub async fn sound_list_own(id: String, listed: bool) -> CmdResult<()> {
+    blocking(move || sounds::list_own(&id, listed)).await
+}
+
 /// Has ChatGPT make the sound `description` asks for, into the library; `sound_cancel("make-sound")` stops it.
 #[tauri::command]
 pub async fn sound_make(app: AppHandle, description: String, kind: Kind, seconds: f64) -> CmdResult<Sound> {
