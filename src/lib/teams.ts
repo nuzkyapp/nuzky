@@ -1,7 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { create } from "zustand";
 import { api, errorText, plainError, type InTeam } from "./api";
-import { showHome, useLibrary } from "./library";
+import { refreshLibrary, showHome, useLibrary } from "./library";
 import { stored } from "./stored";
 import { currentEpoch, useEditor } from "./store";
 import type { OwnStyleRule, Project, ProjectTeam, Team, TeamEntry, TeamsView, TeamStyle, TeamStyleAction, TeamView } from "./types";
@@ -65,6 +65,9 @@ function take(view: TeamsView) {
   const items = still(get().items);
   set({ view, shown, items, styles: still(get().styles), ...(switched ? { left: [] } : {}) });
   for (const team of Object.keys(items)) void loadTeamItems(team);
+  // Whose a project is follows from the teams the account is in.
+  const inTeams = (of: TeamsView | null) => (of?.teams ?? []).map(({ team }) => team.id).join();
+  if (switched || inTeams(before) !== inTeams(view)) void refreshLibrary();
 }
 
 /** Counts the views that came, so an answer older than an event is dropped. */

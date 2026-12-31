@@ -154,7 +154,7 @@ export function ProjectCard({
                 </>
               )}
             </span>
-            {detail.ratio && <span className="shrink-0 whitespace-pre">{` · ${detail.ratio}`}</span>}
+            {detail.ratio && !was && <span className="shrink-0 whitespace-pre">{` · ${detail.ratio}`}</span>}
             {collection && (
               <span data-collection title={collection} className="min-w-0 shrink-[9999] truncate whitespace-pre text-muted">
                 {` · ${collection}`}

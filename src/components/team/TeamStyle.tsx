@@ -119,7 +119,10 @@ function TalkAction({ team }: { team: string }) {
   // The panel's agent goes by the style of the open video.
   const why = fits ? null : "Open a video of the team first. The AI works on the style of the video that is open.";
   return (
-    <button type="button" title={why ?? undefined} onClick={() => useStyle.setState({ chatOpen: true })} {...lockedProps(why)} className="-mx-1.5 flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[12px] font-medium text-accent hover:underline aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:no-underline">
+    <button type="button" title={why ?? undefined} onClick={() => {
+        openItem(null);
+        useStyle.setState({ chatOpen: true });
+      }} {...lockedProps(why)} className="-mx-1.5 flex h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[12px] font-medium text-accent hover:underline aria-disabled:cursor-not-allowed aria-disabled:opacity-40 aria-disabled:hover:no-underline">
       <Sparkles size={13} /> Talk it through with AI
     </button>
   );
@@ -525,14 +528,14 @@ function OwnStyle({ view: { team }, blocked }: { view: TeamView; blocked: string
     <Fold title="From your own style" count={rules.length} note="Used only where the team says nothing">
       <ul className="-mx-3 flex flex-col">
         {rules.map((rule, i) => (
-          <li key={i} className="grid min-h-9 grid-cols-[112px_minmax(0,1fr)] items-center gap-x-3 px-3 py-1.5 text-[13px]">
-            <span className="self-start truncate font-medium text-fg/85">{rule.kind === "setting" ? "" : ruleWords(rule.name, rule.text).about}</span>
+          <li key={i} className="grid grid-cols-[112px_minmax(0,1fr)] items-start gap-x-3 px-3 py-2 text-[13px] leading-5">
+            <span className="truncate font-medium text-fg/85">{rule.kind === "setting" ? "" : ruleWords(rule.name, rule.text).about}</span>
             <span className="text-muted [overflow-wrap:anywhere]">{rule.kind === "setting" ? `${valueName(rule.name)}: ${valueText(rule.name, rule.text)}` : ruleWords(rule.name, rule.text).text}</span>
           </li>
         ))}
       </ul>
       <Button pill disabled={!!blocked} disabledReason={blocked ?? undefined} onClick={() => useTeamHome.setState({ bringing: team.id })} className="mt-2">
-        {`Bring some to ${team.name}…`}
+        Bring some to the team…
       </Button>
     </Fold>
   );

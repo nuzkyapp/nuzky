@@ -98,7 +98,7 @@ import { ArrivingCard, CopyingLine } from "./Nearby";
 import { keyLabel } from "../settings/KeysPane";
 import { useSyncedLabel } from "../settings/AccountPane";
 import { TRASH } from "../../lib/system";
-import { forgetLeft, hasTeams, listedIn, loadTeamItems, openTeamHome, teamOf, useTeams, waitingProposals } from "../../lib/teams";
+import { ended, forgetLeft, hasTeams, listedIn, loadTeamItems, openTeamHome, teamOf, useTeams, waitingProposals } from "../../lib/teams";
 import { openNewTeam, teamDialogOpen } from "../../lib/teamHome";
 import { HomeTeamSwitcher } from "../TeamSwitcher";
 import { ItemPane, closeItem } from "../team/ItemPane";
@@ -148,13 +148,14 @@ function AiButton() {
 /** The AI beside Your style: what the creator says there is about their style. */
 function StyleChat() {
   const panel = useRef<HTMLElement>(null);
-  return <AiPanel about="style" panelRef={panel} className="w-[340px] shrink-0" onClose={() => useStyle.setState({ chatOpen: false })} />;
+  return <AiPanel about="style" panelRef={panel} className="mr-2 w-[340px] shrink-0" onClose={() => useStyle.setState({ chatOpen: false })} />;
 }
 
 export function Home() {
   const all = useLibrary((s) => s.projects);
   const team = useTeams((s) => teamOf(s.view, s.shown)?.team ?? null);
   const teamTab = useTeams((s) => s.tab);
+  const teamItem = useTeams((s) => s.item);
   const projects = useMemo(() => all?.filter((p) => listedIn(p, team?.id ?? null)) ?? null, [all, team?.id]);
   const collections = useLibrary((s) => s.collections);
   const filter = useLibrary((s) => s.filter);
@@ -474,7 +475,7 @@ export function Home() {
         <AiRunCapsule />
         <JobIndicator />
         <ExportCapsule home />
-        {(page === "style" || (page === "team" && teamTab === "style" && chatOpen)) && <AiButton />}
+        {(page === "style" || (page === "team" && teamTab === "style" && !teamItem && chatOpen)) && <AiButton />}
       </header>
       <div className="relative flex min-h-0 flex-1 gap-1.5 pb-2 pl-2">
         <Sidebar projects={projects} team={team} drag={drag} creating={creating} setCreating={setCreating} showMenu={showMenu} paletteKey={keyOnHome} />
@@ -645,7 +646,7 @@ export function Home() {
           )}
         </main>
         {page === "team" && <ItemPane />}
-        {(page === "style" || (page === "team" && teamTab === "style")) && chatOpen && <StyleChat />}
+        {(page === "style" || (page === "team" && teamTab === "style" && !teamItem)) && chatOpen && <StyleChat />}
       </div>
       {menu && <Menu items={menu.items} at={menu.at} label={menu.label} keyboard={menu.keyboard} onClose={closeMenu} />}
       {drag && (
@@ -694,7 +695,7 @@ function LeftTeams({ projects }: { projects: LibraryProject[] }) {
     <div role="status" data-left-team className="mb-6 flex items-center gap-3.5 rounded-xl bg-white/[.045] px-4 py-3 shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)]">
       <TeamMark name={left[0].name} className="size-7 rounded-[7px] text-[14px]" />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="text-[13px] font-semibold text-fg">{`You're no longer in ${names}.`}</span>
+        <span className="text-[13px] font-semibold text-fg">{`You're no longer in ${ended(names)}`}</span>
         <span className="text-[13px] text-muted">
           {`Its logos, music and style are gone from here.${videos.length > 0 ? ` Your ${videos.length === 1 ? "video" : `${videos.length} videos`} made for it ${videos.length === 1 ? "is" : "are"} below and ${videos.length === 1 ? "works" : "work"} as before.` : ""}`}
         </span>

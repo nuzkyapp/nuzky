@@ -12,7 +12,7 @@ import { loadPoster } from "../../lib/templates";
 import { formatDuration } from "../../lib/time";
 import type { ShareChoices, SharePlan, SongSetup, TemplateInfo } from "../../lib/types";
 import { Button, Checkbox, Notice, ProgressBar } from "../ui";
-import { Nowrap } from "../YoutubeDialog";
+import { GetYtdlp, Nowrap } from "../YoutubeDialog";
 import { BringDialog, NewTeamDialog } from "./NewTeamDialog";
 import { PersonMark, TeamDialog } from "./parts";
 
@@ -56,19 +56,23 @@ function Link({ team }: { team: string }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const close = () => useTeamHome.setState({ linking: null });
-  const why = !link.trim() ? "Paste a link first" : !rights ? "Confirm the rights first" : busy ? "Looking the song up" : null;
-  const add = async () => {
-    if (why) return;
+  const installing = useSounds((s) => s.installing);
+  const progress = useSounds((s) => s.progress["yt-dlp"] ?? 0);
+  const lacksTool = /^YTDLP_(MISSING|OUTDATED)/.test(error ?? "");
+  const why = !link.trim() ? "Paste a link first" : !rights ? "Confirm the rights first" : busy ? "Looking the song up" : lacksTool ? "Download yt-dlp first" : null;
+  const add = async (now = false) => {
+    if (why && !now) return;
     setBusy(true);
     setError(null);
     try {
       const id = await asAccount((account) => api.teamAddSong(account, team, link.trim(), rights));
-      await loadTeamItems(team);
-      const name = useTeams.getState().items[team]?.find(({ item }) => item.id === id)?.item.name ?? "The song";
+      const songs = await asAccount((account) => api.teamItems(account, team, "youtube-song", false));
+      const name = songs.find(({ item }) => item.id === id)?.item.name ?? "The song";
+      void loadTeamItems(team);
       close();
       toast({ kind: "success", text: `“${name}” is in ${teamName(team)} as a link.` });
     } catch (e) {
-      setError(plainError(errorText(e)));
+      setError(errorText(e));
     } finally {
       setBusy(false);
     }
@@ -90,7 +94,10 @@ function Link({ team }: { team: string }) {
     >
       <label className={`${FIELD} mt-4 flex h-9 items-center gap-2 focus-within:border-accent`}>
         <Link2 size={15} className="shrink-0 text-muted" />
-        <input data-autofocus aria-label="Link of the song" placeholder="youtube.com/watch?v=…" value={link} onChange={(e) => setLink(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void add()} className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted" />
+        <input data-autofocus aria-label="Link of the song" placeholder="youtube.com/watch?v=…" value={link} onChange={(e) => {
+            setLink(e.target.value);
+            setError(null);
+          }} onKeyDown={(e) => e.key === "Enter" && void add()} className="min-w-0 flex-1 bg-transparent outline-none placeholder:text-muted" />
       </label>
       <div className="mt-4 flex">
         <Checkbox label="We have the rights to use this song" checked={rights} onChange={setRights}>
@@ -100,7 +107,23 @@ function Link({ team }: { team: string }) {
           </span>
         </Checkbox>
       </div>
-      {error && <Failed>{error}</Failed>}
+      {lacksTool ? (
+        <GetYtdlp
+          of="song"
+          className="mt-4"
+          outdated={!!error?.startsWith("YTDLP_OUTDATED")}
+          installing={installing ? progress : null}
+          onInstall={() =>
+            void installYtdlp(false).then(() => {
+              const { installError } = useSounds.getState();
+              if (installError) setError(installError);
+              else void add(true);
+            })
+          }
+        />
+      ) : (
+        error && <Failed>{plainError(error)}</Failed>
+      )}
     </TeamDialog>
   );
 }

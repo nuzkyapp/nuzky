@@ -384,7 +384,7 @@ function TemplatesTab({ view, entries, templates }: { view: TeamView; entries: T
         </Items>
       ) : (
         <Nothing title="No templates yet" action={mine.length > 0 ? { label: "Share one of yours", run: () => shareTemplates(view.team.id, [mine[0].id]), menu: mine.map((t) => ({ label: t.name, run: () => shareTemplates(view.team.id, [t.id]) })) } : undefined}>
-          {mine.length > 0 ? "Everyone starts from it with their own shots." : "Save a finished video as a template first, then share it here."}
+          {mine.length > 0 ? "Everyone starts a video from one with their own shots." : "Save a finished video as a template first, then share it here."}
         </Nothing>
       )}
       <Fold title="From your own templates" count={mine.length} note="Nobody else in the team sees them">

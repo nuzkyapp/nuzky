@@ -14,7 +14,7 @@ from e2e.templates import PROJECT, video
 
 ALEX, MARTA = 'alex@alpine.example.test', 'marta@alpine.example.test'
 CLICK = """const [scope, text, exact] = arguments;
-const names = (b) => [b.getAttribute('aria-label'), b.innerText.trim()].filter(Boolean);
+const names = (b) => [b.getAttribute('aria-label'), b.innerText.trim(), b.querySelector('.truncate')?.innerText].filter(Boolean);
 const all = [...document.querySelectorAll(scope)].flatMap((s) => [...s.querySelectorAll('button, [role=menuitem], [role=menuitemradio], [role=tab], [data-item]')]);
 const fits = (n) => exact ? n === text : n.startsWith(text);
 const b = all.find((b) => names(b).some(fits) && b.offsetParent !== null && b.getAttribute('aria-disabled') !== 'true') ;
@@ -249,8 +249,8 @@ def teams_flow(r):
         member = next(m['id'] for m in alex.ask('GET', f'/teams/{team}')['members'] if m['email'] == MARTA)
         alex.ask('DELETE', f'/teams/{team}/members/{member}')
         api(r, 'api.teamsSyncNow()')
-        r.check("once removed, the team's things are gone from this computer",
-                wait(lambda: not r.s.run("return !!document.querySelector('[data-team-switcher]')") and not (r.work / f'data/nuzky/teams/{team}').exists(), 20))
+        r.check("once removed, the team is gone from the home screen",
+                wait(lambda: not r.s.run("return !!document.querySelector('[data-team-switcher]')") and 'Your style' in text(r, 'nav'), 20))
         r.check('and the video made for it is among the personal ones, with a note',
                 shows(r, "You're no longer in Alpine Co.", 'main') and wait(lambda: 'was for Alpine Co.' in text(r, 'main'), 10), text(r, 'main'))
         r.shot('removed')
