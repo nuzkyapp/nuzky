@@ -21,7 +21,7 @@ export const questionTitle = (kind: ModelKind, asked: ModelQuestion | null) => (
 /** What an agent's question says: of a voice, whose it is and what it is to read. */
 function questionText(kind: ModelKind, asked: ModelQuestion & { spoken?: string }) {
   const need = asked.voice ? `The AI wants ${asked.voice.name} to read a commentary in ${asked.voice.speaks.split(" (")[0]}` : MODELS[kind].need;
-  return `${need}. A one-time download${ofSize(asked.sizeMb)}${asked.spoken ? ` for ${asked.spoken} speech` : ""} that runs on this computer.`;
+  return `${need}. Runs on this computer after a one-time download${ofSize(asked.sizeMb)}${asked.spoken ? ` for ${asked.spoken} speech` : ""}.`;
 }
 
 /** The label of the download of the face and person models an agent asked for (src-tauri/src/model_question.rs). */

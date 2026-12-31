@@ -66,7 +66,7 @@ export function PluginsPane() {
       <Group
         title="Full access"
         id="plugins-access"
-        note="It can read, change and delete your files, use the internet and run other apps. Nuzky asks before the first run."
+        note="Such a plugin can read, change and delete your files, use the internet and run other apps. Nuzky asks before the first run and after a change."
       >
         {full.length === 0 ? (
           <Item title="No plugin asks for full access" />

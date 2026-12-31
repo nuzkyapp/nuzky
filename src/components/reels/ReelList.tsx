@@ -92,7 +92,7 @@ function Card({ c, current, tabbable, stale }: { c: ReelCandidate; current: bool
         {stale ? (
           <p className="flex items-start gap-1.5 text-[12px] leading-4 text-fg">
             <AlertTriangle size={12} className="mt-0.5 shrink-0 text-warn" />
-            Its words moved since it was found. Find reels again.
+            Its words moved since it was found. Use Find again.
           </p>
         ) : (
           c.why && <p className="line-clamp-2 text-[12px] leading-4 text-muted">{c.why}</p>
@@ -366,7 +366,7 @@ function NoReels() {
           </>
         }
       >
-        Nuzky finds moments that work on their own. An AI picks better, as it understands what is said.
+        Nuzky picks moments by how they start, end and sound. An AI picks better, as it understands what is said.
       </Empty>
     );
   return (

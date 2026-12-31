@@ -787,7 +787,7 @@ function ChatGptSignIn() {
       {allowPrograms ? (
         <div className="mt-6 w-full">
           <p className="text-[12px] leading-[18px] text-muted">
-            Or use Claude Code, Codex, OpenCode or Gemini: run this in a terminal, then restart Nuzky.
+            Or let Nuzky start Claude Code, Codex, OpenCode or Gemini outside Flatpak: run this in a terminal, then restart Nuzky.
           </p>
           <Command parts={allowPrograms.split(" ")} />
         </div>
@@ -850,7 +850,7 @@ function Empty() {
   return (
     <div className="mt-auto flex flex-col gap-0.5">
       <p className="mb-2 px-2 text-[12px] text-muted">
-        {about === "style" ? "Tell the AI how you edit. Your style changes once you agree." : "Edits show up live. One Undo takes them back."}
+        {about === "style" ? "Tell the AI how you edit. Your style changes once you agree." : "Edits show up live. One Undo takes back a whole message."}
       </p>
       {(about === "style" ? STYLE_STARTERS : draft ? [DRAFT_STARTER, ...STARTERS] : unfilled ? [FILL_STARTER, ...STARTERS] : STARTERS).map(([icon, text]) => (
         <button
@@ -1347,7 +1347,7 @@ function Composer() {
   const sendTitle = !working
     ? "Send (Enter)"
     : agent === "codex" || agent === "opencode"
-      ? `Send now (Enter). ${name} turns to it right away`
+      ? `Send now (Enter). ${name} stops its current step for it`
       : `Send now (Enter). ${name} takes it after its current step`;
   const sendButton = (
     <button

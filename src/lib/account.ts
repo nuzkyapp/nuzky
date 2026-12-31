@@ -41,7 +41,7 @@ const WORDS: Record<string, string> = {
   SIGN_IN_DENIED: "Signing in was cancelled in the browser. Choose how to sign in to try again.",
   SIGN_IN_TIMEOUT: "Nuzky stopped waiting for the browser after 5 minutes. Sign in again when you're ready.",
   KEYCHAIN_UNAVAILABLE:
-    `Nuzky couldn't keep your sign-in in the system keychain. ${KEYCHAIN_HELP}`,
+    `Nuzky couldn't use the system keychain for your sign-in. ${KEYCHAIN_HELP}`,
 };
 
 const accountError = (text: string) => WORDS[/\b([A-Z][A-Z_]{3,}):/.exec(text)?.[1] ?? ""] ?? plainError(text);

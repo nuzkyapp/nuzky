@@ -183,7 +183,7 @@ export function AgentsSection() {
       )}
       {allowPrograms && (
         <div>
-          <p className="text-[12px] leading-[18px] text-muted">To use them in Nuzky's own AI panel too, run this in a terminal, then restart Nuzky.</p>
+          <p className="text-[12px] leading-[18px] text-muted">To use them in Nuzky's own AI panel too, let Nuzky start programs outside Flatpak: run this in a terminal, then restart Nuzky.</p>
           <Command parts={allowPrograms.split(" ")} />
         </div>
       )}

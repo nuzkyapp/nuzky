@@ -129,7 +129,7 @@ export function PrivacyPane() {
     },
     {
       title: "Nuzky account",
-      detail: "account.nuzky.app gets your sign-in, your style, your caption styles and this computer's address on your network. Signed in with Google, your picture comes from googleusercontent.com.",
+      detail: "account.nuzky.app gets your email, this computer's name and network address, your style and your caption styles. Signed in with Google, your picture comes from googleusercontent.com.",
       state: account?.state === "signedIn" ? "Signed in" : "Signed out",
       on: account?.state === "signedIn",
       pane: "account" as const,

@@ -477,7 +477,7 @@ function Projects({ tab }: { tab: ProjectsTab }) {
             {running
               ? "Keeps running if you close this."
               : confirming
-                ? "Replace all learned rules, also those you changed? Your rules stay, and Versions bring the old style back."
+                ? "Replace all learned rules, also ones you edited? Rules you wrote stay, and Versions bring the old style back."
                 : preview
                   ? replacing
                     ? ""

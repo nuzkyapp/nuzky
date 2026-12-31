@@ -12,4 +12,4 @@ export const MODELS: Record<ModelKind, { name: string; need: string }> = {
 };
 
 /** Why the agent needs the model, for the AI panel's card, whose button says the size. */
-export const questionNeed = (kind: ModelKind) => `${MODELS[kind].need}. A one-time download that runs on this computer.`;
+export const questionNeed = (kind: ModelKind) => `${MODELS[kind].need}. Runs on this computer after a one-time download.`;

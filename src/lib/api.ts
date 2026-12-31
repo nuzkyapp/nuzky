@@ -708,7 +708,7 @@ const PLAIN: ErrorWords = {
   SIGN_IN_TIMEOUT: "Nuzky stopped waiting for the browser after 5 minutes. Continue with ChatGPT to try again.",
   WRONG_ACCOUNT: (detail) => `That's another ChatGPT account. ${detail}`,
   KEYCHAIN_UNAVAILABLE:
-    `Nuzky couldn't keep your ChatGPT sign-in in the system keychain. ${KEYCHAIN_HELP}`,
+    `Nuzky couldn't use the system keychain for your ChatGPT sign-in. ${KEYCHAIN_HELP}`,
 };
 
 /**

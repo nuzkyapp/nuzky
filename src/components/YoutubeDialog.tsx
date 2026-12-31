@@ -329,7 +329,7 @@ export function Rights({ onAnswer }: { onAnswer: (agree: boolean) => void }) {
       <p className="text-[13px] font-semibold">YouTube videos are yours to clear</p>
       <div className="mt-1.5 flex flex-col gap-2 text-[13px] text-fg/85">
         <p>
-          You're responsible for having the rights to it and for following YouTube's Terms of Service. A video with someone else's footage or music can be muted, blocked or demonetized.
+          You're responsible for having the rights to the video and for following YouTube's Terms of Service. A video with someone else's footage or music can be muted, blocked or demonetized.
         </p>
       </div>
       <div className="mt-4 flex justify-end gap-2">
