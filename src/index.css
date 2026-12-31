@@ -265,6 +265,15 @@ select {
   }
 }
 
+/* Where toasts lie over content that scrolls (Toasts.tsx), it scrolls on by their height, so nothing in it stays under them. */
+[data-toasts] :is(.toast-room.overflow-y-auto, .toast-room :is(.overflow-y-auto, .overflow-y-scroll):not(.overflow-y-auto *, [class*="max-h-"]))::after {
+  content: "";
+  display: block;
+  flex-shrink: 0;
+  grid-column: 1 / -1;
+  height: calc(var(--toasts) + 8px);
+}
+
 /* A row that scrolls sideways without room for a scrollbar, as the timeline tabs. */
 .no-scrollbar::-webkit-scrollbar {
   display: none;

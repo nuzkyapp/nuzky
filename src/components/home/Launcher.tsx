@@ -86,7 +86,12 @@ function detail(p: LibraryProject, collection: string | undefined): ReactNode {
         <Lock size={12} className="shrink-0" /> In use elsewhere
       </>
     );
-  if (unreadable(p)) return <span className={p.state === "broken" ? "text-danger" : ""}>{unreadableLabel(p)}</span>;
+  if (unreadable(p))
+    return (
+      <>
+        {p.state === "broken" && <TriangleAlert size={12} className="shrink-0 text-danger" />} {unreadableLabel(p)}
+      </>
+    );
   if (p.state === "missing")
     return (
       <>
@@ -109,12 +114,12 @@ function Row({ active, icon, title, sub, end, keys, off, nudged }: { active: boo
       <div className="flex min-w-0 flex-1 items-center gap-3">
         <span className={`max-w-[65%] shrink-0 truncate text-[14px] font-medium text-fg ${dim}`}>{title}</span>
         {sub && (
-          <span className={`min-w-0 truncate text-[13px] transition-colors duration-300 ease-out ${nudged ? "text-fg" : "text-tertiary"}`} data-nudged={nudged || undefined}>
+          <span className={`min-w-0 truncate text-[13px] [&>svg]:mr-0.5 [&>svg]:inline [&>svg]:align-[-1px] transition-colors duration-300 ease-out ${nudged ? "text-fg" : active ? "text-muted" : "text-tertiary"}`} data-nudged={nudged || undefined}>
             {sub}
           </span>
         )}
       </div>
-      {end && <div className={`flex shrink-0 items-center gap-0.5 text-[12px] text-tertiary ${dim}`}>{end}</div>}
+      {end && <div className={`flex shrink-0 items-center gap-0.5 text-[12px] ${active ? "text-muted" : "text-tertiary"} ${dim}`}>{end}</div>}
       {keys && (
         <span className={active && !off ? "sr-only" : `flex shrink-0 ${dim}`}>
           <Key chord={keys} />
@@ -204,7 +209,7 @@ export function Launcher() {
     id: `p:${p.path}`,
     disabled: blocked(p),
     run: () => openProject(p),
-    node: (on) => <Row active={on} icon={<Thumb p={p} />} title={p.name} sub={detail(p, scope ? undefined : collectionName(p))} end={end ?? whenLabel(p.modifiedMs)} />,
+    node: (on) => <Row active={on} icon={<Thumb p={p} />} title={p.name} sub={detail(p, scope ? undefined : collectionName(p))} end={end ?? whenLabel(p.modifiedMs)} off={!!blocked(p)} />,
   });
   const hitOption = (hit: SaidHit): Option | null => {
     const p = projects?.find((x) => x.path === hit.path);
@@ -213,7 +218,7 @@ export function Launcher() {
       id: `s:${hit.path}:${hit.startUs}`,
       disabled: blocked(p),
       run: () => openProject(p, hit.startUs),
-      node: (on) => <Row active={on} icon={<Thumb p={p} />} title={p.name} sub={<Quote hit={hit} />} end={<span className="tabular">{formatLength(hit.startUs)}</span>} />,
+      node: (on) => <Row active={on} icon={<Thumb p={p} />} title={p.name} sub={<Quote hit={hit} />} end={<span className="tabular">{formatLength(hit.startUs)}</span>} off={!!blocked(p)} />,
     };
   };
   const linkOption = (id: string, label: string, run: () => void, count?: number): Option => ({
@@ -488,7 +493,6 @@ export function Launcher() {
       title={(!option.saysWhy && option.disabled) || undefined}
       onPointerMove={() => i !== at && setActive(i)}
       onClick={() => choose(option)}
-      className={option.disabled && !option.saysWhy ? "opacity-60" : ""}
     >
       {option.node(i === at && !pending)}
     </div>

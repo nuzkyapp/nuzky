@@ -9,8 +9,8 @@ import { FROM_PREVIEW_WINDOW, actionOf, chordsOf, suppressSpaceRelease, useKeyLa
 import { TRANSPORT, TRANSPORT_ICON } from "../../lib/layout";
 import { formatTime } from "../../lib/time";
 import type { PreviewProject, Transport } from "../../lib/types";
-import { IconButton } from "../ui";
-import { PlayButton, TimeFace } from "./Transport";
+import { DisabledHint, IconButton } from "../ui";
+import { PlayButton, TIMELINE_EMPTY, TimeFace, labelOr } from "./Transport";
 
 /** What the window shows, as the editor's engine reports it. The time changes with every frame, so only the timecode reads it. */
 const useWindow = create(() => ({
@@ -125,6 +125,7 @@ export default function PreviewWindow() {
   const aspect = width / height;
   const fit = height === 0 ? { w: 0, h: 0 } : box.w / box.h > aspect ? { h: box.h, w: box.h * aspect } : { w: box.w, h: box.w / aspect };
   const empty = durationUs === 0;
+  const emptyWhy = empty ? TIMELINE_EMPTY : null;
   return (
     <main className="@container fixed inset-0 flex flex-col bg-black" aria-label="Preview window">
       <div ref={boxRef} className="relative mx-1 mt-1.5 min-h-0 flex-1 overflow-hidden">
@@ -152,13 +153,13 @@ export default function PreviewWindow() {
         <div data-transport className={TRANSPORT}>
           <div className="flex min-w-0 items-center justify-between gap-2 pr-2">
             <Timecode />
-            <IconButton round label={withKey("Go to start", "goStart")} onClick={() => send("goStart")} disabled={empty} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
+            <IconButton round label={labelOr("Go to start", withKey("Go to start", "goStart"), emptyWhy)} onClick={() => send("goStart")} disabled={empty} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
               <SkipBack size={18} />
             </IconButton>
           </div>
-          <PlayButton playing={playing} label={withKey(playing ? "Pause" : "Play", "playPause")} title={withKey(playing ? "Pause" : "Play", "playPause")} disabled={empty} onClick={() => send("playPause")} />
+          <PlayButton playing={playing} label={withKey(playing ? "Pause" : "Play", "playPause")} title={withKey(playing ? "Pause" : "Play", "playPause")} disabledReason={emptyWhy} onClick={() => send("playPause")} />
           <div className="flex min-w-0 items-center justify-between gap-1.5 pr-2 pl-2.5">
-            <IconButton round label={withKey("Go to end", "goEnd")} onClick={() => send("goEnd")} disabled={empty} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
+            <IconButton round label={labelOr("Go to end", withKey("Go to end", "goEnd"), emptyWhy)} onClick={() => send("goEnd")} disabled={empty} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
               <SkipForward size={18} />
             </IconButton>
             <IconButton round label={withKey(full ? "Exit full screen" : "Full screen", "fullScreen")} onClick={() => void toggleFull()} className={`${TRANSPORT_ICON} ml-auto`}>
@@ -167,6 +168,7 @@ export default function PreviewWindow() {
           </div>
         </div>
       </div>
+      <DisabledHint />
     </main>
   );
 }

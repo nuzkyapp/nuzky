@@ -244,7 +244,7 @@ export function Home() {
     return [
       { label: "Open", icon: <FolderOpen size={15} />, keys: "Enter", run: () => open(p), disabled: many ? "Open one project at a time." : reason },
       { label: "Rename", icon: <Pencil size={15} />, keys: "F2", run: () => useLibrary.setState({ renaming: p.path }), disabled: many ? "Rename one project at a time." : reason },
-      { label: "Duplicate", icon: <Copy size={15} />, shortcut: systemKey("Ctrl+D"), run: () => void duplicateProject(p), disabled: many ? "Duplicate one project at a time." : unreadable(p) ? reason : null },
+      { label: "Duplicate", icon: <Copy size={15} />, keys: systemKey("Ctrl+D"), run: () => void duplicateProject(p), disabled: many ? "Duplicate one project at a time." : unreadable(p) ? reason : null },
       {
         label: "Move to collection",
         icon: <FolderInput size={15} />,
@@ -523,7 +523,7 @@ export function Home() {
               </>
             )}
           </PageHeader>
-          <div className="min-h-0 flex-1 overflow-y-auto pr-10 pb-24 pl-8">
+          <div className="toast-room min-h-0 flex-1 overflow-y-auto pr-10 pb-24 pl-8">
             {page === "drafts" ? (
               <DraftsPage />
             ) : firstRun ? (

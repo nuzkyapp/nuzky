@@ -279,13 +279,15 @@ export function MediaTab() {
       <EmptyShots />
       {assets.length === 0 && importing.length === 0 ? (
         // Empty: one invitation in the middle, rather than an import tile above a second frame saying the same.
-        <div className="mx-3.5 mb-3.5 flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center">
-          <Film size={28} className="text-muted" />
-          <p className="text-[13px] font-medium text-fg">No media yet</p>
-          <p className="max-w-[240px] text-[12px] text-muted">Import videos, music or images, or drop files anywhere on the window.</p>
-          <ImportTile label="Import media" hint={key("import")} shortcut={ariaKeys(key("import"))} onClick={() => pickAndImport()} className="mt-3 w-full max-w-[240px]" />
-          <YoutubeTile className="w-full max-w-[240px]" />
-          <RecordTile className="w-full max-w-[240px]" />
+        <div className="scroll-shown min-h-0 flex-1 overflow-y-auto px-3.5">
+          <div className="flex min-h-full flex-col items-center justify-center gap-2 p-6 pb-[38px] text-center">
+            <Film size={28} className="text-muted" />
+            <p className="text-[13px] font-medium text-fg">No media yet</p>
+            <p className="max-w-[240px] text-[12px] text-muted">Import videos, music or images, or drop files anywhere on the window.</p>
+            <ImportTile label="Import media" hint={key("import")} shortcut={ariaKeys(key("import"))} onClick={() => pickAndImport()} className="mt-3 w-full max-w-[240px]" />
+            <YoutubeTile className="w-full max-w-[240px]" />
+            <RecordTile className="w-full max-w-[240px]" />
+          </div>
         </div>
       ) : (
         <>

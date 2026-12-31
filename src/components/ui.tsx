@@ -123,12 +123,16 @@ export function IconButton({
 
 /**
  * While a disabled control has keyboard focus, its reason (the tooltip text) shows just below it,
- * as hovering shows the tooltip. Mount once.
+ * as hovering shows the tooltip. A `Menu` keeps the focus itself, so there it is the item the keys are on. It is a
+ * popover, as the tooltip is, so it shows over a menu and a modal dialog too. Mount once.
  */
 export function DisabledHint() {
   const [hint, setHint] = useState<{ text: string; x: number; y: number; above: boolean } | null>(null);
   const keyboard = useRef(false);
-  const show = (el: HTMLElement | null) => {
+  const box = useRef<HTMLDivElement>(null);
+  const isMenu = (el: Element | null) => el?.getAttribute("role") === "menu";
+  const show = (focused: HTMLElement | null) => {
+    const el = isMenu(focused) ? document.getElementById(focused!.getAttribute("aria-activedescendant") ?? "") : focused;
     const text = el?.getAttribute("aria-disabled") === "true" ? el.getAttribute("title") : null;
     if (!el || !text || !keyboard.current) return setHint(null);
     const r = el.getBoundingClientRect();
@@ -144,37 +148,57 @@ export function DisabledHint() {
   useEffect(() => {
     const onKey = () => (keyboard.current = true);
     const onPointer = () => (keyboard.current = false);
+    const onOver = (e: PointerEvent) => e.target instanceof Element && e.target.closest("[role=menu]") && onPointer();
     // A focused control that becomes enabled, or gets another reason, while it has focus updates its hint.
     const changes = new MutationObserver((records) => show(records[0].target as HTMLElement));
     const onFocus = (e: FocusEvent) => {
       const el = e.target instanceof HTMLElement ? e.target : null;
       changes.disconnect();
-      if (el) changes.observe(el, { attributes: true, attributeFilter: ["aria-disabled", "title"] });
+      if (el) changes.observe(el, { attributes: true, attributeFilter: ["aria-disabled", "title", "aria-activedescendant"] });
       show(el);
     };
     const hide = () => {
       changes.disconnect();
       setHint(null);
     };
+    const onScroll = () => (isMenu(document.activeElement) ? show(document.activeElement as HTMLElement) : hide());
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("pointerdown", onPointer, true);
+    window.addEventListener("pointerover", onOver, true);
     window.addEventListener("focusin", onFocus);
     window.addEventListener("focusout", hide);
-    window.addEventListener("scroll", hide, true);
+    window.addEventListener("scroll", onScroll, true);
     return () => {
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("pointerdown", onPointer, true);
+      window.removeEventListener("pointerover", onOver, true);
       window.removeEventListener("focusin", onFocus);
       window.removeEventListener("focusout", hide);
-      window.removeEventListener("scroll", hide, true);
+      window.removeEventListener("scroll", onScroll, true);
       changes.disconnect();
     };
   }, []);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!hint || !el || !("showPopover" in el)) return;
+    const underLaterDialog = el.matches(":popover-open");
+    if (underLaterDialog) el.hidePopover();
+    el.showPopover();
+  }, [hint]);
+  // WebKit sends no focusout when the focused element is removed, as a menu that closes.
+  useEffect(() => {
+    if (!hint) return;
+    const timer = window.setInterval(() => document.activeElement === document.body && setHint(null), 250);
+    return () => window.clearInterval(timer);
+  }, [hint]);
   if (!hint) return null;
   return (
     <div
+      ref={box}
+      data-disabled-hint
       aria-hidden
-      className={`overlay pointer-events-none fixed z-[130] w-max -translate-x-1/2 text-fg ${hint.above ? "-translate-y-full" : ""} ${
+      popover="manual"
+      className={`overlay pointer-events-none fixed inset-auto z-[150] m-0 w-max overflow-visible border-0 -translate-x-1/2 text-fg ${hint.above ? "-translate-y-full" : ""} ${
         hint.text === AI_EDITING ? "flex max-w-[340px] items-center gap-2.5 rounded-xl px-3 py-[9px] text-[13px] leading-4 font-medium" : "max-w-[260px] rounded-lg px-2.5 py-1.5 text-[12px]"
       }`}
       style={{ left: hint.x, top: hint.y }}

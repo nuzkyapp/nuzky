@@ -22,7 +22,7 @@ import { CropGuide, ReelBar } from "../reels/ReelBar";
 import { AiRunCapsule } from "../AiRunCapsule";
 import { CropOverlay, CropStatus, useCropAspect } from "./CropOverlay";
 import { CompareDivider } from "./CompareDivider";
-import { PlayButton, TimeFace } from "./Transport";
+import { PlayButton, TIMELINE_EMPTY, TimeFace, labelOr } from "./Transport";
 import { IconButton, LockReason, RangeInput, trapTab } from "../ui";
 import { TRANSPORT, TRANSPORT_FG, TRANSPORT_ICON } from "../../lib/layout";
 import { KindIcon } from "../panel/assets";
@@ -62,7 +62,7 @@ function Timecode({ duration, lengthClass = "@max-[620px]:hidden" }: { duration:
 }
 
 /** The intro's transport: the time and Play, and nothing else to learn yet. */
-function IntroTransport({ duration, disabled }: { duration: number; disabled: boolean }) {
+function IntroTransport({ duration }: { duration: number }) {
   const { withKey } = useKeyLabels();
   const playing = useEditor((s) => s.playing);
   const label = withKey(playing ? "Pause" : "Play", "playPause");
@@ -70,7 +70,7 @@ function IntroTransport({ duration, disabled }: { duration: number; disabled: bo
     <div data-transport className="relative flex h-11 w-full items-center">
       <Timecode duration={useCounted(duration)} lengthClass="" />
       <span className="absolute left-1/2 -translate-x-1/2">
-        <PlayButton playing={playing} label={label} title={label} disabled={disabled} onClick={() => useEditor.getState().togglePlay()} />
+        <PlayButton playing={playing} label={label} title={label} disabledReason={duration === 0 ? TIMELINE_EMPTY : null} onClick={() => useEditor.getState().togglePlay()} />
       </span>
     </div>
   );
@@ -83,24 +83,25 @@ function SourceTransport({ children }: { children: React.ReactNode }) {
   const timeUs = useSource((s) => s.timeUs);
   const duration = useSource(sourceDuration);
   const picture = useSource((s) => s.asset?.kind === "image");
-  const idle = duration === 0;
+  const failed = useSource((s) => s.error !== null);
+  const why = picture ? "A picture does not play" : duration > 0 ? null : failed ? "This file could not be opened" : "Opening the file";
   return (
     <div data-transport className={TRANSPORT}>
       <div className="flex min-w-0 items-center justify-between gap-2 pr-2">
         {picture ? <span /> : <TimeFace now={formatTime(timeUs)} length={formatTime(duration)} lengthClass="@max-[620px]:hidden" />}
-        <IconButton round label={withKey("Go to start", "goStart")} onClick={() => seekSource(0)} disabled={idle} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
+        <IconButton round label={labelOr("Go to start", withKey("Go to start", "goStart"), why)} onClick={() => seekSource(0)} disabled={!!why} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
           <SkipBack size={18} />
         </IconButton>
       </div>
       <PlayButton
         playing={playing}
         label={withKey(playing ? "Pause" : "Play", "playPause")}
-        title={picture ? "A picture does not play" : withKey(playing ? "Pause" : "Play", "playPause")}
-        disabled={idle}
+        title={withKey(playing ? "Pause" : "Play", "playPause")}
+        disabledReason={why}
         onClick={toggleSourcePlay}
       />
       <div className="flex min-w-0 items-center justify-between gap-1.5 pr-2 pl-2.5">
-        <IconButton round label={withKey("Go to end", "goEnd")} onClick={() => seekSource(duration)} disabled={idle} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
+        <IconButton round label={labelOr("Go to end", withKey("Go to end", "goEnd"), why)} onClick={() => seekSource(duration)} disabled={!!why} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
           <SkipForward size={18} />
         </IconButton>
         <div className="ml-auto flex items-center">{children}</div>
@@ -304,6 +305,7 @@ export function Preview() {
   const fit = across / room > aspect ? { h: room, w: room * aspect } : { w: across, h: across / aspect };
   const bleed = { x: (box.w - fit.w) / 2, y: (box.h - fit.h) / 2 };
   const empty = duration === 0;
+  const emptyWhy = empty ? TIMELINE_EMPTY : null;
   const sourceAspect = sourcePreview ? sourcePreview.width / sourcePreview.height : source && source.width > 0 && source.height > 0 ? source.width / source.height : 16 / 9;
   const scrub = source && source.kind !== "image" ? SCRUB : 0;
   const sourceBox = { w: box.w, h: Math.max(0, box.h - scrub) };
@@ -431,7 +433,7 @@ export function Preview() {
             <AiRunCapsule />
           </div>
         )}
-        {intro && !full ? <IntroTransport duration={duration} disabled={empty} /> : cover ? <CoverBar format={cover} /> : reels ? <ReelBar /> : source ? (
+        {intro && !full ? <IntroTransport duration={duration} /> : cover ? <CoverBar format={cover} /> : reels ? <ReelBar /> : source ? (
           <SourceTransport>
             {muteButton}
             {windowButton("@max-[460px]:hidden")}
@@ -445,21 +447,21 @@ export function Preview() {
                 <IconButton round label={withKey(loop ? "Stop looping" : "Loop", "loop")} active={loop} onClick={toggleLoop} className={`${TRANSPORT_ICON} @max-[540px]:hidden`} data-loop>
                   <Repeat size={18} />
                 </IconButton>
-                <IconButton round label={withKey("Go to start", "goStart")} onClick={() => seek(0)} disabled={empty} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
+                <IconButton round label={labelOr("Go to start", withKey("Go to start", "goStart"), emptyWhy)} onClick={() => seek(0)} disabled={empty} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
                   <SkipBack size={18} />
                 </IconButton>
               </div>
             </div>
-            <PlayButton playing={playing} label={withKey(playing ? "Pause" : "Play", "playPause")} title={withKey(playing ? "Pause" : "Play", "playPause")} disabled={empty} onClick={togglePlay} />
+            <PlayButton playing={playing} label={withKey(playing ? "Pause" : "Play", "playPause")} title={withKey(playing ? "Pause" : "Play", "playPause")} disabledReason={emptyWhy} onClick={togglePlay} />
             <div data-arrives className="flex min-w-0 items-center justify-between gap-1.5 pr-2 pl-2.5">
               <div className="flex items-center gap-1.5">
-                <IconButton round label={withKey("Go to end", "goEnd")} onClick={() => seek(duration)} disabled={empty} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
+                <IconButton round label={labelOr("Go to end", withKey("Go to end", "goEnd"), emptyWhy)} onClick={() => seek(duration)} disabled={empty} className={`${TRANSPORT_ICON} @max-[540px]:hidden`}>
                   <SkipForward size={18} />
                 </IconButton>
                 {/* The speed changes nothing in the project, so it stays open to the user while an agent edits. */}
                 <LockReason.Provider value={null}>
                   <div className="@max-[460px]:hidden">
-                    <SpeedMenu disabled={empty} />
+                    <SpeedMenu disabledReason={emptyWhy} />
                   </div>
                 </LockReason.Provider>
               </div>
