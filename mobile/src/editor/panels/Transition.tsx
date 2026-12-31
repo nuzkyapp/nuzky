@@ -166,7 +166,7 @@ export function TransitionTool({ project }: { project: Project }) {
 const styles = StyleSheet.create({
   off: { opacity: 0.4 },
   row: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  rowLabel: { width: 80, color: color.fg, fontFamily: font.regular, fontSize: 13 },
+  rowLabel: { width: 80, color: color.muted, fontFamily: font.regular, fontSize: 13 },
   slider: { flex: 1 },
   value: { width: 48, textAlign: 'right', color: color.muted, fontFamily: font.regular, fontSize: 12 },
   all: {

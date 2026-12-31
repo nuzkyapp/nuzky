@@ -5,7 +5,7 @@ import {
   Captions,
   ChevronLeft,
   ChevronRight,
-  Clapperboard,
+  GalleryVerticalEnd,
   Film,
   Replace,
   Scissors,
@@ -28,7 +28,7 @@ import { say } from './Messages';
 import { cancelFinding, chooseOpen, chooseSource, findMoments, moments, transcribe, useReels } from './reels';
 import { useKeyboardHeight } from './phone';
 import { setSettings, useOnline, useSettings } from './settings';
-import { color, font, time } from './theme';
+import { color, field, font, time } from './theme';
 import type { HomeProject } from './types';
 import { Button, GlassButton, Group, NavBar, Progress, Row, ScreenTitle, Segmented, megabytes } from './ui';
 
@@ -208,7 +208,7 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
               </View>
             ) : (
               <View style={styles.center}>
-                <Clapperboard size={22} color={color.muted} />
+                <GalleryVerticalEnd size={22} color={color.muted} />
                 <Text style={styles.chooseLabel}>Choose a long video</Text>
               </View>
             )}
@@ -246,7 +246,7 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
         {source && source.candidates.length > 0 && !busy && (
           <Group>
             <Row
-              Icon={Clapperboard}
+              Icon={GalleryVerticalEnd}
               label={waiting > 0 ? 'Moments' : 'Reels made'}
               value={heldText({ moments: waiting, made: source.candidates.length - waiting })}
               onPress={() => router.push('/reels-moments')}
@@ -306,7 +306,7 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
                     value={framing}
                     options={[
                       { value: 'crop', label: 'Center crop' },
-                      { value: 'blur', label: 'Blur behind' },
+                      { value: 'blur', label: 'Blurred background' },
                     ]}
                     onChange={(reelFraming) => setSettings({ reelFraming })}
                   />
@@ -472,9 +472,8 @@ const styles = StyleSheet.create({
   projectDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
   choiceRow: { paddingRight: 8 },
   topic: {
+    ...field.box,
     height: 52,
-    borderRadius: 20,
-    backgroundColor: color.panel,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 12,

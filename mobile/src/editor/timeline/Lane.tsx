@@ -1,3 +1,4 @@
+import { ChevronsLeftRight } from 'lucide-react-native';
 import { memo, useEffect, useReducer, useRef } from 'react';
 import { PanResponder, Pressable, StyleSheet, View } from 'react-native';
 
@@ -7,7 +8,7 @@ import type { Clip, Project, Track } from '../../types';
 import { editedCaptions, useCaptionUi } from '../captions';
 import { TRANSITIONS } from '../panels/Transition';
 import { MAIN_TRACK, clipKind, selectCut, useEditor } from '../state';
-import { COMPACT, ClipView, FILL, HEIGHT, cornerOf } from './ClipView';
+import { COMPACT, ClipView, HEIGHT, cornerOf, fillOf } from './ClipView';
 import { Closing, Gaps, SETTLE_MS, keyOf, useChange } from './Closing';
 import { useMove, useTrim, type LiftHandlers } from './gestures';
 import { clipAt, drawnWidth, lanePieces, type Shown } from './pieces';
@@ -57,6 +58,13 @@ function useLeaving(tall: number | undefined) {
   }, [tall]);
   return tall ? undefined : was.current;
 }
+
+/** Whether `clip` is the next piece of the same file as `before`, right after it. */
+const goesOn = (before: Clip, clip: Clip) =>
+  before.content.type === 'media' &&
+  clip.content.type === 'media' &&
+  before.content.assetId === clip.content.assetId &&
+  Math.abs(before.startUs + before.durationUs - clip.startUs) < 1000;
 
 /** One track's clips, with the cuts between those of the main track and the frame and handles of the selected one. */
 export const Lane = memo(function Lane({
@@ -112,6 +120,7 @@ export const Lane = memo(function Lane({
   const isMarked = (id: string) => id === selectedClip || id === marked || !!picked?.includes(id) || captionsOpen;
   const off = track.hidden || (track.muted && kind === 'audio');
   const kept = new Set(tall && change ? clips.map(keyOf) : []);
+  const continued = new Set(clips.filter((clip, i) => i > 0 && goesOn(clips[i - 1], clip)).map((clip) => clip.id));
   const named = trim ? (clip: Clip) => clip.id : keyOf;
   const draw = ({ clip, ...place }: Shown, own?: LiftHandlers, high = tall) => (
     <ClipView
@@ -125,6 +134,7 @@ export const Lane = memo(function Lane({
       tall={high}
       selected={isMarked(clip.id)}
       framed={clip.id === chosen?.id}
+      continued={continued.has(clip.id)}
       lifted={!!lifted?.includes(clip.id)}
       off={off}
       muted={track.muted}
@@ -142,7 +152,7 @@ export const Lane = memo(function Lane({
           onPress={(e) => handlers.onTap(clipAt(band, band.left + e.nativeEvent.locationX, x).id)}
           style={[
             styles.band,
-            { left: band.left, width: band.width, backgroundColor: FILL[kind] },
+            { left: band.left, width: band.width, backgroundColor: fillOf(project, band.clips[0], kind) },
             off && styles.off,
             band.clips.some((c) => isMarked(c.id)) && styles.bandOn,
           ]}
@@ -186,8 +196,8 @@ export const Lane = memo(function Lane({
               accessibilityState={{ selected: cut === clip.id }}
               hitSlop={{ top: CUT_SLOP, bottom: CUT_SLOP, left: beside(clips[i - 1]), right: beside(clip) }}
               onPress={() => selectCut(clip.id)}
-              style={[styles.cut, { left: at - 9, top: (height - CUT_SIZE) / 2 }, cut === clip.id && styles.cutChosen]}>
-              {Icon && clip.transitionIn ? <Icon size={11} color="#000" strokeWidth={2.5} /> : <View style={styles.cutMark} />}
+              style={[styles.cut, !!clip.transitionIn && styles.cutSet, { left: at - 9, top: (height - CUT_SIZE) / 2 }, cut === clip.id && styles.cutChosen]}>
+              {Icon && clip.transitionIn ? <Icon size={11} color="#000" strokeWidth={2.5} /> : <ChevronsLeftRight size={11} color={color.fg} />}
             </Pressable>
           );
         })}
@@ -347,11 +357,12 @@ const styles = StyleSheet.create({
     width: CUT_SIZE,
     height: CUT_SIZE,
     borderRadius: 4,
-    backgroundColor: '#ffffff',
-    boxShadow: '0px 0px 4px #00000099',
+    borderWidth: 1,
+    borderColor: '#ffffff4d',
+    backgroundColor: '#18181bf2',
     alignItems: 'center',
     justifyContent: 'center',
   },
+  cutSet: { backgroundColor: color.fg, borderColor: '#00000066' },
   cutChosen: { outlineWidth: 2, outlineColor: color.accent, outlineOffset: 1 },
-  cutMark: { width: 2, height: 8, borderRadius: 1, backgroundColor: color.well },
 });

@@ -49,7 +49,7 @@ import { call, fail as tell, fileUri, seek, useEngine } from '../../engine';
 import { say } from '../../Messages';
 import { useReducedMotion } from '../../phone';
 import { useSettings } from '../../settings';
-import { color, font, gallery, time } from '../../theme';
+import { choice, color, font, gallery, time } from '../../theme';
 import { addToPhotos, creditsOf, photosError, post, saveToFiles } from '../ExportDone';
 import { select, useEditor, useLock } from '../state';
 import { madeName, madeSize, openMade } from './made';
@@ -565,9 +565,9 @@ const styles = StyleSheet.create({
     gap: 10,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#ffffff0f',
+    ...choice.chip,
   },
-  chosen: { backgroundColor: '#2997ff26' },
+  chosen: choice.on,
   optionLabel: { color: color.fg, fontFamily: font.medium, fontSize: 14 },
   changes: { marginVertical: -4 },
   change: { minHeight: 28, flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 4 },

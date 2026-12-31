@@ -204,7 +204,7 @@ function Overview({ project, ghosts, width, height }: { project: Project; ghosts
     <View style={[styles.overview, { width, height }]}>
       {mainClips(project).map((clip) => (
         <View key={clip.id} style={[styles.overPart, { left: x(clip.startUs) }]}>
-          <Waveform project={project} clip={clip} from={0} to={x(clip.durationUs)} height={height} zoom={zoom} bars="#ffffffb0" />
+          <Waveform project={project} clip={clip} from={0} to={x(clip.durationUs)} height={height} zoom={zoom} bars={color.muted} />
         </View>
       ))}
       {ghosts.map((ghost) => {
@@ -530,7 +530,7 @@ const styles = StyleSheet.create({
   lock: { position: 'absolute', top: 6, width: 40, height: 50, alignItems: 'center', justifyContent: 'center' },
   toolPlace: { position: 'absolute' },
   tool: { flex: 1, borderRadius: 25, alignItems: 'center', justifyContent: 'center', gap: 4 },
-  toolOn: { backgroundColor: '#2997ff24' },
+  toolOn: { backgroundColor: color.accentTint },
   toolMain: { flexDirection: 'row', gap: 9, marginLeft: 4, backgroundColor: color.accentStrong },
   toolLabel: { fontFamily: font.medium, fontSize: 11 },
   toolLabelOn: { fontFamily: font.semibold },

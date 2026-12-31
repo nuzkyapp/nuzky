@@ -143,7 +143,7 @@ export function ThereCard({ project, width }: { project: NearbyProject; width: n
     : coming && paused
       ? 'Paused'
       : copying
-        ? `${Math.floor((copying.done / Math.max(1, copying.total)) * 100)} %`
+        ? `${Math.floor((copying.done / Math.max(1, copying.total)) * 100)}%`
         : coming
           ? 'Waiting'
           : amount(project.bytes);

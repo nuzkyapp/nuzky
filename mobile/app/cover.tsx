@@ -135,7 +135,7 @@ function Editor({ project, onBack }: { project: Project; onBack: () => void }) {
   );
 }
 
-const percent = (job: Job) => (job.progress ? ` ${Math.round(job.progress * 100)} %` : '…');
+const percent = (job: Job) => (job.progress ? ` ${Math.round(job.progress * 100)}%` : '…');
 
 /** What the cover waits for: its export, the person being cut out of it, or their models. */
 function Status({ cutting }: { cutting: ReturnType<typeof useCutOut> }) {

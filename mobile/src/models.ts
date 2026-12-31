@@ -22,9 +22,9 @@ type ModelsState = {
 export const useModels = create<ModelsState>(() => ({ speech: null, download: null, vision: null, visionDownload: null }));
 
 export const SPEECH_CHOICES = [
-  { id: 'base', label: 'Base', detail: 'Fastest, misses more words' },
-  { id: 'small', label: 'Small', detail: 'Between the other two' },
-  { id: 'large-v3-turbo-q5_0', label: 'Large', detail: 'Most accurate, slower' },
+  { id: 'base', label: 'Fast', detail: 'Misses more words' },
+  { id: 'small', label: 'Balanced', detail: 'Between the other two' },
+  { id: 'large-v3-turbo-q5_0', label: 'Most accurate', detail: 'Slower' },
 ];
 
 export const choiceLabel = (id: string) => SPEECH_CHOICES.find((c) => c.id === id)?.label ?? id;

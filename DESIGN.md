@@ -2,7 +2,7 @@
 
 Dark only, like Final Cut Pro and CapCut: an editor for video, where the video is the brightest thing on screen. The layout follows CapCut; the finish follows Apple's pro apps. Solid graphite panes sit on a darker window with gaps between them, and the controls that float above them (top bar groups, transport, timeline tools) are glass capsules. Everything is drawn by CSS inside the webview, so it looks the same in WebKitGTK on Linux, WebView2 on Windows and WKWebView on macOS.
 
-This file is the law for how Nuzky looks; [docs/INTERACTION.md](docs/INTERACTION.md) is the law for how it behaves. A change to either goes into the same PR as the code. The phone app in `mobile/` uses the same tokens; where its look differs (system glass, a white playhead and selection, mono timecodes), [mobile/README.md](mobile/README.md) is its law.
+This file is the law for how Nuzky looks; [docs/INTERACTION.md](docs/INTERACTION.md) is the law for how it behaves. A change to either goes into the same PR as the code. The phone app in `mobile/` uses the same tokens; where its look differs (system glass, a blurred frame behind the preview, dots on the ruler), [mobile/README.md](mobile/README.md) is its law.
 
 ## What Nuzky should feel like
 
@@ -100,7 +100,7 @@ Clip tokens. They always come with an icon and a label, never colour alone; capt
 
 ## Type
 
-Inter for the whole UI, the nearest open face to SF Pro, and Geist Mono (`timecode`, bundled like Inter) for timecodes and the lengths and times beside them: the transport, the ruler, the playhead, clip and media lengths, the lengths on the home screen's cards, the percentage of a card's export and a folder's path in the Export dialog. 11 px minimum for anything informative: ruler labels, badges, clip names and durations, library tab labels; only the marks on timeline clips and the numbers of the split-screen layouts are 10 px, semibold. Never light weights. Section titles are sentence case, no uppercase eyebrows. Timecodes and every number that changes use tabular numerals.
+Inter for the whole UI, the nearest open face to SF Pro, and Geist Mono (`timecode`, bundled like Inter) for timecodes and the lengths and times beside them: the transport, the ruler, the playhead, clip and media lengths, chapter times, the lengths on the home screen's cards, the percentage of a card's export and a folder's path in the Export dialog. 11 px minimum for anything informative: ruler labels, badges, clip names and durations, library tab labels; only the marks on timeline clips and the numbers of the split-screen layouts are 10 px, semibold. Never light weights. Section titles are sentence case, no uppercase eyebrows. Timecodes and every number that changes use tabular numerals.
 
 ## Shape and spacing
 

@@ -328,8 +328,7 @@ export function Button({
   style?: StyleProp<ViewStyle>;
 }) {
   const off = disabled || !!reason;
-  const quiet = off && kind === 'prominent';
-  const fg = quiet ? '#f2f2f580' : danger ? color.danger : kind === 'raised' ? color.fg : '#fff';
+  const fg = danger ? color.danger : kind === 'raised' ? color.fg : '#fff';
   return (
     <Pressable
       accessibilityRole="button"
@@ -342,13 +341,12 @@ export function Button({
         styles.button,
         { minHeight: height, borderRadius: height / 2 },
         styles[kind],
-        kind === 'prominent' && !quiet && styles.glow,
-        quiet && styles.quiet,
-        off && !quiet && styles.dimmed,
+        danger && styles.danger,
+        off && styles.dimmed,
         style,
         pressed && !off && styles.pressed,
       ]}>
-      {kind === 'prominent' && !quiet && <View pointerEvents="none" style={[styles.highlight, { borderRadius: height / 2 }]} />}
+      {kind === 'prominent' && <View pointerEvents="none" style={[styles.highlight, { borderRadius: height / 2 }]} />}
       {Icon && <Icon size={18} color={fg} />}
       <Text numberOfLines={1} adjustsFontSizeToFit maxFontSizeMultiplier={LARGE_TEXT} style={[styles.buttonLabel, { color: fg }]}>
         {label}
@@ -396,16 +394,16 @@ const styles = StyleSheet.create({
   rowValue: { maxWidth: '70%', color: color.muted, fontFamily: font.regular, fontSize: 15 },
   rowValueUnder: { maxWidth: '100%' },
   dimmed: { opacity: 0.4 },
-  switch: { width: 44, height: 26, borderRadius: 13, padding: 2, backgroundColor: color.raised, justifyContent: 'center' },
-  switchOn: { backgroundColor: color.ok },
-  knob: { width: 22, height: 22, borderRadius: 11, backgroundColor: '#fff' },
+  switch: { width: 44, height: 26, borderRadius: 13, padding: 2, backgroundColor: '#ffffff29', justifyContent: 'center' },
+  switchOn: { backgroundColor: color.accentStrong },
+  knob: { width: 22, height: 22, borderRadius: 11, backgroundColor: '#fff', boxShadow: '0px 1px 2px #00000047' },
   knobOn: { alignSelf: 'flex-end' },
-  segmented: { flexDirection: 'row', backgroundColor: color.well, borderRadius: 12, padding: 3, gap: 2 },
+  segmented: { flexDirection: 'row', backgroundColor: '#ffffff0d', borderRadius: 12, padding: 3, gap: 2 },
   segment: {
     minHeight: 30,
     paddingHorizontal: 12,
     borderRadius: 9,
-    borderWidth: 1,
+    borderTopWidth: 1,
     borderColor: 'transparent',
     flexDirection: 'row',
     gap: 6,
@@ -413,7 +411,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
   },
   segmentFill: { flex: 1, paddingHorizontal: 4 },
-  segmentOn: { backgroundColor: color.raised, borderColor: '#ffffff1f' },
+  segmentOn: { backgroundColor: '#ffffff26', borderColor: '#ffffff1a' },
   segmentLabel: { color: color.muted, fontFamily: font.medium, fontSize: 13 },
   segmentLabelOn: { color: color.fg, fontFamily: font.semibold },
   button: {
@@ -423,13 +421,12 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     paddingHorizontal: 20,
   },
-  prominent: { backgroundColor: color.accentStrong },
-  glow: { boxShadow: '0px 6px 18px #0071e340' },
+  prominent: { backgroundColor: color.accentStrong, boxShadow: '0px 1px 3px #00000073' },
+  danger: { backgroundColor: '#ff453a26', borderWidth: 1, borderColor: '#ff453a66' },
   raised: { backgroundColor: color.raised },
-  quiet: { backgroundColor: '#ffffff14' },
   pressed: { filter: [{ brightness: 0.9 }] },
-  highlight: { ...StyleSheet.absoluteFill, borderTopWidth: 1, borderColor: '#ffffff30' },
+  highlight: { ...StyleSheet.absoluteFill, borderTopWidth: 1, borderColor: '#ffffff33' },
   buttonLabel: { fontFamily: font.semibold, fontSize: 16 },
-  track: { height: 4, borderRadius: 2, backgroundColor: color.raised, overflow: 'hidden', flex: 1 },
+  track: { height: 4, borderRadius: 2, backgroundColor: '#ffffff1a', overflow: 'hidden', flex: 1 },
   bar: { height: 4, borderRadius: 2, backgroundColor: color.accent },
 });

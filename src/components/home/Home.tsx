@@ -22,12 +22,12 @@ import {
   Loader2,
   Pencil,
   Plus,
-  Scissors,
   Search,
   Sparkles,
   Trash2,
   Upload,
   X,
+  SwatchBook,
 } from "lucide-react";
 import { followPointer } from "../../lib/drag";
 import { addDraftFolder, findDrafts, useCapCut } from "../../lib/capcut";
@@ -912,7 +912,7 @@ function Sidebar({
           <Row icon={<LayoutGrid size={16} />} label="All projects" count={empty ? 0 : projects?.length} on={page === "projects" && filter === "all"} onClick={() => pick("all")} onKeyDown={rowKeys} />
           <Row icon={<LayoutTemplate size={16} />} label="Templates" count={undefined} on={page === "templates"} onClick={() => useLibrary.setState({ page: "templates", selection: [] })} onKeyDown={rowKeys} />
           <Row
-            icon={<Scissors size={16} />}
+            icon={<SwatchBook size={16} />}
             label="Your style"
             count={suggestions || undefined}
             countLabel={suggestions === 1 ? "1 suggestion" : `${suggestions} suggestions`}

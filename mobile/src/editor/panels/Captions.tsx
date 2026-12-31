@@ -192,7 +192,7 @@ function ForRow({ chosen, clipIds }: { chosen: string[]; clipIds: string[] | nul
   );
 }
 
-/** Before there are captions of the speech: their style, language, model and words, then Make captions. */
+/** Before there are captions of the speech: their style, language, model and words, then Generate captions. */
 function Start({ project, busy, children }: { project: Project; busy: boolean; children: ReactNode }) {
   const settings = useSettings();
   const lock = useLock();
@@ -227,7 +227,7 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
       </View>
       {!busy && (
         <>
-          <Button label={clipIds ? `Make captions for ${count(clipIds.length, 'clip')}` : 'Make captions'} reason={lock} onPress={make} />
+          <Button label={clipIds ? `Generate captions for ${count(clipIds.length, 'clip')}` : 'Generate captions'} reason={lock} onPress={make} />
           {!facesBlocker(project) && <FaceCheckRow why={lock} />}
         </>
       )}
@@ -289,7 +289,7 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
           height={44}
           label={
             clipIds && captionsOver(project, clipIds) === 0
-              ? `Make captions for ${count(clipIds.length, 'clip')}`
+              ? `Generate captions for ${count(clipIds.length, 'clip')}`
               : same || !maxWords || maxWords === made
                 ? maxWords === 0 && maxWords !== made
                   ? 'Regenerate in phrases'

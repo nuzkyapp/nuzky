@@ -9,7 +9,7 @@ import { openPanel } from '../../src/editor/state';
 import { call, message, result, useEngine } from '../../src/engine';
 import { fold, matches, open, refresh } from '../../src/library';
 import type { HomeProject, Said } from '../../src/types';
-import { color, font, time } from '../../src/theme';
+import { color, field, font, time } from '../../src/theme';
 import { Group, Row, ScreenTitle } from '../../src/ui';
 
 const TYPING_MS = 250;
@@ -153,9 +153,8 @@ const styles = StyleSheet.create({
   content: { paddingTop: 16, paddingHorizontal: 20, gap: 16 },
   titleRow: { minHeight: 44, justifyContent: 'center' },
   field: {
+    ...field.box,
     height: 44,
-    borderRadius: 22,
-    backgroundColor: color.panel,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,

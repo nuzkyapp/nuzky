@@ -4,6 +4,7 @@ import { isRetimed, retime, type Timing } from "../../lib/retime";
 import { graphicName } from "../../lib/graphics";
 import { shapeName } from "../../lib/shapes";
 import { adjustmentName } from "../../lib/effects";
+import { fadeCurve, fadeShade } from "../../lib/fades";
 import { MAIN_TRACK, isCaptionTrack, stemName, useEditor, waveformKey } from "../../lib/store";
 import { US, formatDuration, formatTime } from "../../lib/time";
 import { PEEK_WORDS, type PeekMark } from "../../lib/peek";
@@ -35,9 +36,6 @@ const FADE_HANDLE = 16;
 const WAVE_TOP = 18;
 /** The strip of a video's sound under its pictures. */
 export const SOUND_H = 14;
-
-const fadeCurve = (x: number, run: number, h: number) => `M${x} ${h}C${x + 0.278 * run} ${0.414 * h} ${x + 0.556 * run} ${0.069 * h} ${x + run} 0`;
-const fadeShade = (x: number, run: number, h: number) => `M${x} 0H${x + run}C${x + 0.556 * run} ${0.069 * h} ${x + 0.278 * run} ${0.414 * h} ${x} ${h}Z`;
 
 /** What a clip's look takes from its track, the same object while that stays, whatever happens to the other clips. */
 export type ClipTrack = { id: string; kind: Track["kind"]; hidden: boolean; captions: boolean; locked: boolean };

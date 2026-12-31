@@ -39,7 +39,7 @@ import { say } from '../../Messages';
 import { useReducedMotion } from '../../phone';
 import { useSettings } from '../../settings';
 import { stopUsing } from '../../template';
-import { FIXED_TEXT, color, font, gallery, timecode } from '../../theme';
+import { FIXED_TEXT, choice, color, font, gallery, timecode } from '../../theme';
 import type { ProjectTemplate } from '../../../../src/lib/types';
 import { useEditor, useLock } from '../state';
 import { useAsking } from './Questions';
@@ -345,7 +345,7 @@ export function Doing() {
             ? '1 agent works'
             : `${agents} agents work`
         : job
-        ? [jobTitle(job.kind), progress && `${Math.round(progress * 100)} %`].filter(Boolean).join(' · ')
+        ? [jobTitle(job.kind), progress && `${Math.round(progress * 100)}%`].filter(Boolean).join(' · ')
         : editing
           ? 'Editing'
           : 'Working';
@@ -423,12 +423,12 @@ const styles = StyleSheet.create({
     gap: 6,
     flexDirection: 'row',
     alignItems: 'center',
-    backgroundColor: '#ffffff0f',
+    ...choice.chip,
   },
-  chipBody: { height: 32, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  chipOn: { backgroundColor: '#2997ff26' },
+  chipBody: { height: 30, flexDirection: 'row', alignItems: 'center', gap: 6 },
+  chipOn: choice.on,
   chipLabel: { maxWidth: 190, color: color.fg, fontFamily: font.medium, fontSize: 12, fontVariant: ['tabular-nums'] },
-  chipLabelOn: { color: color.accent },
+  chipLabelOn: choice.labelOn,
   picture: { width: 20, height: 20, borderRadius: 5 },
   remove: { width: 28, height: 32, alignItems: 'center', justifyContent: 'center' },
   adding: { paddingRight: 12 },
@@ -485,7 +485,7 @@ const styles = StyleSheet.create({
   bar: { height: 4, borderRadius: 2, backgroundColor: color.accent },
   failed: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4, paddingBottom: 8 },
   failedText: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
-  stopButton: { paddingHorizontal: 14, gap: 6, flexDirection: 'row', alignItems: 'center', backgroundColor: '#ffffff' },
-  stopSquare: { width: 10, height: 10, borderRadius: 2, backgroundColor: '#000' },
-  stopLabel: { color: '#000', fontFamily: font.semibold, fontSize: 14 },
+  stopButton: { paddingHorizontal: 14, gap: 6, flexDirection: 'row', alignItems: 'center', backgroundColor: '#ffffff1a' },
+  stopSquare: { width: 10, height: 10, borderRadius: 2, borderWidth: 1.5, borderColor: color.fg },
+  stopLabel: { color: color.fg, fontFamily: font.semibold, fontSize: 14 },
 });

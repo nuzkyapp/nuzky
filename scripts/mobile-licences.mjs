@@ -149,7 +149,7 @@ const groups = [
     title: 'Fonts, pictures and sounds',
     items: [
       ...fonts,
-      fromFiles({ name: 'JetBrains Mono', licence: 'OFL-1.1' }, [path.join(mobile, 'node_modules/@expo-google-fonts/jetbrains-mono/LICENSE_FONT')]),
+      fromFiles({ name: 'Geist Mono', licence: 'OFL-1.1' }, [path.join(mobile, 'node_modules/@expo-google-fonts/geist-mono/LICENSE_FONT')]),
       fromFiles({ name: 'Emoji and stickers', licence: 'Apache-2.0, CC0-1.0 and Unicode-3.0' }, stickers.map((name) => assets('stickers', name))),
       fromFiles({ name: 'Voices of Read aloud', licence: 'Apache-2.0' }, [assets('voices', 'CREDITS.txt')]),
       fromFiles({ name: 'Songs and sound effects', licence: 'CC0-1.0' }, [assets('sounds', 'CC0-1.0.txt')]),

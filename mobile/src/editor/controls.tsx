@@ -37,7 +37,7 @@ export function Slide({
   min,
   max,
   step = 1,
-  format = (v) => `${v} %`,
+  format = (v) => `${v}%`,
   change,
 }: {
   ids: string[];
@@ -195,7 +195,7 @@ export function Tiles<T>({
 
 const styles = StyleSheet.create({
   row: { minHeight: 32, flexDirection: 'row', alignItems: 'center', gap: 10 },
-  label: { flex: 1, marginLeft: 2, color: color.fg, fontFamily: font.regular, fontSize: 14 },
+  label: { flex: 1, marginLeft: 2, color: color.muted, fontFamily: font.regular, fontSize: 14 },
   mixed: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   head: { height: 30, paddingHorizontal: 12, borderRadius: 15, backgroundColor: color.raised, justifyContent: 'center' },
   headIcon: { width: 38, paddingHorizontal: 0, alignItems: 'center' },
@@ -215,7 +215,7 @@ const styles = StyleSheet.create({
     borderColor: 'transparent',
     backgroundColor: color.raised,
   },
-  tileOn: { backgroundColor: '#2997ff26', borderColor: color.accent },
+  tileOn: { backgroundColor: color.accentTint, borderColor: color.accent },
   drawing: { height: 22, justifyContent: 'center', alignItems: 'center' },
   tileLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11 },
 });

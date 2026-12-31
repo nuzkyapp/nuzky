@@ -37,6 +37,10 @@ type Props = {
   onStep?: (value: number) => void;
   disabled?: boolean;
   knob?: number;
+  /** Where 0 lies along the track of a range with both signs: the fill runs from there to the knob, and a tick marks it. */
+  origin?: number;
+  /** A CSS gradient of what the slider changes, drawn as the track in place of the fill. */
+  tint?: string;
   /** Only the finger's way, over something that shows the value itself. */
   bare?: boolean;
   label: string;
@@ -49,7 +53,7 @@ type Props = {
 const clamp = (v: number) => Math.min(1, Math.max(0, v));
 
 /** A track with an `accent` fill and a white knob, dragged or tapped anywhere along it. */
-export function Slider({ value, onChange, onDone, onStep, disabled, knob = 24, bare, label, text, step = 0.05 }: Props) {
+export function Slider({ value, onChange, onDone, onStep, disabled, knob = 24, origin = 0, tint, bare, label, text, step = 0.05 }: Props) {
   const [width, setWidth] = useState(0);
   const start = useRef(0);
   const last = useRef(value);
@@ -73,6 +77,7 @@ export function Slider({ value, onChange, onDone, onStep, disabled, knob = 24, b
     }),
   ).current;
   const x = clamp(value) * width;
+  const zero = origin * width;
   return (
     <View
       accessible
@@ -93,8 +98,11 @@ export function Slider({ value, onChange, onDone, onStep, disabled, knob = 24, b
       {...responder.panHandlers}>
       {!bare && (
         <>
-          <View pointerEvents="none" style={styles.base} />
-          <View pointerEvents="none" style={[styles.fill, { width: x }]} />
+          {origin > 0 && <View pointerEvents="none" style={[styles.zero, { left: zero - 1 }]} />}
+          <View pointerEvents="none" style={[styles.base, !!tint && { backgroundImage: tint }]} />
+          {!!tint && <View pointerEvents="none" style={[styles.dimmed, { left: 0, width: Math.min(x, zero) }]} />}
+          {!!tint && <View pointerEvents="none" style={[styles.dimmed, { left: Math.max(x, zero), right: 0 }]} />}
+          {!tint && <View pointerEvents="none" style={[styles.fill, { left: Math.min(x, zero), width: Math.abs(x - zero) }]} />}
           <View
             pointerEvents="none"
             style={[
@@ -110,8 +118,10 @@ export function Slider({ value, onChange, onDone, onStep, disabled, knob = 24, b
 
 const styles = StyleSheet.create({
   track: { justifyContent: 'center' },
-  base: { height: 4, borderRadius: 2, backgroundColor: color.raised },
-  fill: { position: 'absolute', left: 0, height: 4, borderRadius: 2, backgroundColor: color.accent },
+  base: { height: 4, borderRadius: 2, backgroundColor: '#ffffff21' },
+  dimmed: { position: 'absolute', height: 4, backgroundColor: '#18181b80' },
+  zero: { position: 'absolute', width: 2, height: 18, borderRadius: 1, backgroundColor: '#ffffff4d' },
+  fill: { position: 'absolute', height: 4, borderRadius: 2, backgroundColor: color.accent },
   knob: {
     position: 'absolute',
     backgroundColor: '#fff',

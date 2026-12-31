@@ -79,7 +79,7 @@ export function ImproveQuestion({ onNext }: { onNext: () => void }) {
           label={what ? `Share ${what}` : 'Share'}
           reason={what ? null : 'Turn on what Nuzky may send first.'}
           onPress={() => answer(chosen.problems, chosen.conversations)}
-          style={[styles.action, styles.flat]}
+          style={styles.action}
         />
       </Rise>
     </>
@@ -101,5 +101,4 @@ const styles = StyleSheet.create({
   note: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   actions: { flexDirection: 'row', gap: 10 },
   action: { flex: 1, paddingHorizontal: 8 },
-  flat: { boxShadow: [] },
 });

@@ -76,7 +76,7 @@ const styles = StyleSheet.create({
   words: { gap: 14 },
   head: { flexDirection: 'row', alignItems: 'center', gap: 12 },
   icon: { width: 36, height: 36, borderRadius: 18, backgroundColor: '#ff453a26', alignItems: 'center', justifyContent: 'center' },
-  asks: { backgroundColor: '#2997ff26' },
+  asks: { backgroundColor: color.accentTint },
   title: { flexShrink: 1, color: color.fg, fontFamily: font.semibold, fontSize: 17 },
   text: { color: color.muted, fontFamily: font.regular, fontSize: 15, lineHeight: 21 },
   buttons: { gap: 10, marginTop: 4 },

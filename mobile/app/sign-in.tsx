@@ -109,7 +109,7 @@ const styles = StyleSheet.create({
   tracksSmall: { gap: 2, padding: 5, paddingBottom: 9 },
   track: { flexDirection: 'row', gap: 2 },
   clip: { borderRadius: 3 },
-  playhead: { position: 'absolute', top: 3, bottom: 3, left: '46%', width: 2, borderRadius: 1, backgroundColor: color.fg },
+  playhead: { position: 'absolute', top: 3, bottom: 3, left: '46%', width: 2, borderRadius: 1, backgroundColor: color.playhead },
   base: { position: 'absolute', left: 0, top: 182, width: 324, height: 10, borderBottomLeftRadius: 10, borderBottomRightRadius: 10, borderTopLeftRadius: 3, borderTopRightRadius: 3, backgroundColor: color.raised },
   halo: { position: 'absolute', right: -6, top: 40, padding: 6, borderRadius: 25, backgroundColor: color.bg },
   phone: { width: 92, height: 184, borderRadius: 19, padding: 5, backgroundColor: '#000', borderWidth: 1, borderColor: '#ffffff40' },

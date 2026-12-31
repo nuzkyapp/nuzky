@@ -120,7 +120,7 @@ function useFinding(kind: keyof typeof WORK, paths: string[]) {
   }, [on, downloading, kind, wanted, ended]);
 
   const lacks = on && !!vision && vision[set].missing > 0 && paths.some((p) => missing.includes(p));
-  const percent = (part: number | undefined) => `${Math.round((part ?? 0) * 100)} %`;
+  const percent = (part: number | undefined) => `${Math.round((part ?? 0) * 100)}%`;
   const detail = downloading
     ? `${getting.phase ?? 'Downloading'} · ${percent(getting.progress)}`
     : job.part !== null

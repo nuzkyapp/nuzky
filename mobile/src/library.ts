@@ -219,7 +219,7 @@ export function collectionMenu(collection: Collection) {
 /** What can be done with one project, from its card. */
 export function projectMenu(p: HomeProject) {
   const actions = unreadable(p) ? [] : (['Rename', 'Duplicate', 'Move to collection'] as const);
-  const options = [...actions, 'Select', 'Delete', 'Cancel'];
+  const options = [...actions, 'Select', 'Move to Trash', 'Cancel'];
   showActionSheet(
     {
       title: p.name,
@@ -233,7 +233,7 @@ export function projectMenu(p: HomeProject) {
       else if (options[i] === 'Duplicate') duplicateProject(p);
       else if (options[i] === 'Move to collection') moveToCollection([p]);
       else if (options[i] === 'Select') useLibrary.setState({ selection: [p.path] });
-      else if (options[i] === 'Delete') trashProjects([p]);
+      else if (options[i] === 'Move to Trash') trashProjects([p]);
     },
   );
 }

@@ -255,7 +255,7 @@ function Stage({ project, c, startUs, endUs }: { project: Project; c: ReelCandid
         </View>
         <Round Icon={SkipBack} label="Reel start" onPress={() => seek(startUs)} />
         <Pressable accessibilityRole="button" accessibilityLabel={playing ? 'Pause' : 'Play the reel'} onPress={toggle} style={styles.play}>
-          {playing ? <Pause size={20} color="#000" fill="#000" /> : <Play size={20} color="#000" style={styles.playGlyph} />}
+          {playing ? <Pause size={20} color="#000" fill="#000" /> : <Play size={20} color="#000" fill="#000" style={styles.playGlyph} />}
         </Pressable>
         <Round Icon={SkipForward} label="Hear the ending" onPress={playEnding} />
         <View style={[styles.side, styles.right]}>

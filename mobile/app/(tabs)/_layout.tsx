@@ -1,5 +1,5 @@
 import { Tabs, type BottomTabBarProps } from 'expo-router/js-tabs';
-import { Clapperboard, FolderOpen, Search, Settings, SwatchBook } from 'lucide-react-native';
+import { GalleryVerticalEnd, LayoutGrid, Search, Settings, SwatchBook } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { Keyboard, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -9,8 +9,8 @@ import { FIXED_TEXT, color, font } from '../../src/theme';
 import { GlassButton } from '../../src/ui';
 
 const TABS = [
-  { name: 'index', label: 'Projects', Icon: FolderOpen },
-  { name: 'reels', label: 'Reels', Icon: Clapperboard },
+  { name: 'index', label: 'Projects', Icon: LayoutGrid },
+  { name: 'reels', label: 'Reels', Icon: GalleryVerticalEnd },
   { name: 'style', label: 'Style', Icon: SwatchBook },
   { name: 'settings', label: 'Settings', Icon: Settings },
 ] as const;
@@ -99,7 +99,7 @@ const styles = StyleSheet.create({
   capsule: { flex: 1 },
   tabs: { height: SEARCH, padding: INSET, gap: 2, flexDirection: 'row' },
   tab: { borderRadius: SEARCH / 2 - INSET, gap: 3, alignItems: 'center', justifyContent: 'center' },
-  tabOn: { backgroundColor: '#2997ff26' },
+  tabOn: { backgroundColor: color.accentTint },
   label: { color: color.fg, fontFamily: font.medium, fontSize: 10 },
-  labelOn: { color: color.accent, fontFamily: font.semibold },
+  labelOn: { color: color.fg, fontFamily: font.semibold },
 });

@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
-import { RefreshCw, RotateCcw, ScanFace, Trash2, WandSparkles } from 'lucide-react-native';
+import { RefreshCw, RotateCcw, ScanFace, Trash2, Sparkles } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
 import { PanResponder, Pressable, ScrollView, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 
@@ -210,7 +210,7 @@ function Making({ project, made }: { project: Project; made: boolean }) {
       <Button
         kind={project.thumbnails?.length ? 'raised' : 'prominent'}
         height={44}
-        Icon={WandSparkles}
+        Icon={Sparkles}
         label="Make it with AI"
         reason={lock}
         onPress={() => {

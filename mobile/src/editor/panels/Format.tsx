@@ -135,7 +135,7 @@ function usePlacing() {
   return { job, why };
 }
 
-const progress = (job: Job) => `${job.phase ?? 'Following the face'} · ${Math.round((job.progress ?? 0) * 100)} %`;
+const progress = (job: Job) => `${job.phase ?? 'Following the face'} · ${Math.round((job.progress ?? 0) * 100)}%`;
 
 /**
  * How the clips `clipIds`, or every clip that fills the frame, fill it: in a vertical one Fill, Fade and Stack, else
@@ -388,7 +388,7 @@ export function FormatTool({ project }: { project: Project }) {
                 value={Math.round(canvas.backgroundBlur * 100)}
                 min={5}
                 max={100}
-                format={(v) => `${v} %`}
+                format={(v) => `${v}%`}
                 onMove={(v) => showEdits([setCanvas({ backgroundBlur: v / 100 })])}
                 onDone={(v, key) => fillSpace({ backgroundBlur: v / 100 }, key)}
               />
@@ -423,7 +423,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  tileOn: { backgroundColor: '#2997ff26', borderColor: color.accent },
+  tileOn: { backgroundColor: color.accentTint, borderColor: color.accent },
   glyph: { borderWidth: 1.5, borderRadius: 3 },
   dashed: { borderStyle: 'dashed' },
   label: { color: color.muted, fontFamily: font.medium, fontSize: 11 },
@@ -436,7 +436,7 @@ const styles = StyleSheet.create({
   option: { height: 36, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   space: { gap: 10 },
   spaceHead: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingLeft: 2 },
-  spaceLabel: { width: 88, color: color.fg, fontFamily: font.regular, fontSize: 14 },
+  spaceLabel: { width: 88, color: color.muted, fontFamily: font.regular, fontSize: 14 },
   spaceTabs: { flex: 1 },
   facts: { paddingLeft: 2, color: color.muted, fontFamily: font.regular, fontSize: 12, fontVariant: ['tabular-nums'] },
 });

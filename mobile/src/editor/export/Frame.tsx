@@ -19,8 +19,8 @@ import { fit } from './size';
 const WHAT: { value: What; label: string }[] = [
   { value: 'video', label: 'Video' },
   { value: 'audio', label: 'Audio' },
-  { value: 'recap', label: 'Recap' },
   { value: 'timeline', label: 'Timeline' },
+  { value: 'recap', label: 'Recap' },
 ];
 
 /** What the main button does, and why it cannot now. */

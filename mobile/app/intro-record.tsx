@@ -307,7 +307,7 @@ const styles = StyleSheet.create({
     borderRadius: 4,
   },
   pauseLabel: { color: '#ffffff', fontFamily: font.semibold, fontSize: 12, fontVariant: ['tabular-nums'] },
-  now: { position: 'absolute', top: 0, width: 2, height: STRIP.height, backgroundColor: '#ffffff' },
+  now: { position: 'absolute', top: 0, width: 2, height: STRIP.height, backgroundColor: color.playhead },
   controls: { position: 'absolute', left: 16, right: 16, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
   shutter: { width: 80, height: 80, borderRadius: 40, backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center' },
   pressed: { opacity: 0.85 },

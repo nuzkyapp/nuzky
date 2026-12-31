@@ -8,7 +8,7 @@ import { findClip } from '../../../../src/lib/project';
 import { restyleClip, titleCmds, type StylePatch } from '../../../../src/lib/textStyle';
 import { edit, fail } from '../../engine';
 import { Glass } from '../../Glass';
-import { FIXED_TEXT, color, font, liquidGlass } from '../../theme';
+import { FIXED_TEXT, color, field, font, liquidGlass } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { useInView } from '../controls';
 import { KeyboardRoom, LockNote, PanelBody, SideRow } from '../parts';
@@ -240,11 +240,10 @@ const styles = StyleSheet.create({
   content: { paddingTop: 10, paddingHorizontal: 16, paddingBottom: 12, gap: 10 },
   inputRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   field: {
+    ...field.box,
     flex: 1,
     minHeight: 38,
     maxHeight: 76,
-    borderRadius: 10,
-    backgroundColor: color.raised,
     paddingHorizontal: 12,
     paddingTop: 9,
     paddingBottom: 9,

@@ -1,5 +1,5 @@
 import { useFocusEffect, useNavigation, useRouter } from 'expo-router';
-import { ArrowDownWideNarrow, Check, ChevronLeft, ChevronRight, Clapperboard, Sparkles, TriangleAlert } from 'lucide-react-native';
+import { ArrowDownWideNarrow, Check, ChevronLeft, ChevronRight, GalleryVerticalEnd, Sparkles, TriangleAlert } from 'lucide-react-native';
 import { useCallback, useEffect, useEffectEvent, useMemo, useState } from 'react';
 import { Alert, Image, PixelRatio, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -26,7 +26,7 @@ import {
   type Reel,
 } from '../src/reels';
 import { useSettings } from '../src/settings';
-import { color, font, time } from '../src/theme';
+import { choice, color, font, time } from '../src/theme';
 import { useTranscript } from '../src/transcript';
 import { Button, GlassButton } from '../src/ui';
 
@@ -273,7 +273,7 @@ export default function ReelsMoments() {
             />
           ) : (
             <Button
-              Icon={Clapperboard}
+              Icon={GalleryVerticalEnd}
               label={label}
               disabled={starting || !open}
               reason={
@@ -445,7 +445,7 @@ const styles = StyleSheet.create({
     borderColor: 'transparent',
     backgroundColor: color.panel,
   },
-  momentOn: { backgroundColor: '#2997ff14', borderColor: '#2997ff59' },
+  momentOn: choice.on,
   body: { flex: 1, minHeight: 90, flexDirection: 'row', alignItems: 'center', gap: 12 },
   rejected: { opacity: 0.45 },
   thumb: {

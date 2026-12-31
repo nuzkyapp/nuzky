@@ -1,7 +1,7 @@
 import { AlertTriangle, RotateCcw, Unlink, X } from "lucide-react";
 import { LIMITS } from "../../lib/limits";
 import { loadLuts, lutOf, profileOf, useLuts } from "../../lib/color";
-import { ADJUST_ROWS, NO_ADJUST, RAMP_PRESETS, SPEED_PRESETS, sameAdjust } from "../../lib/presets";
+import { ADJUST_ROWS, ADJUST_TINTS, NO_ADJUST, RAMP_PRESETS, SPEED_PRESETS, sameAdjust } from "../../lib/presets";
 import { movePoint, pointName, rampLine, samePoints, speedShare } from "../../lib/ramp";
 import { RampCurve } from "./RampCurve";
 import { useEffect, useState } from "react";
@@ -82,12 +82,6 @@ export function ColorSection({ clip, content }: { clip: Clip; content: Graded })
   );
 }
 
-/** What Saturation, Temperature and Tint change, from their min to their max, drawn as their tracks. */
-const TINTS: Partial<Record<keyof Adjust, string>> = {
-  saturation: "linear-gradient(to right, #8a8a90, #e5533f)",
-  temperature: "linear-gradient(to right, #4c8fe8, #9a9aa0 50%, #f0a43a)",
-  tint: "linear-gradient(to right, #46b866, #9a9aa0 50%, #d660c4)",
-};
 const GROUPS: { name: string; keys: (keyof Adjust)[] }[] = [
   { name: "Light", keys: ["exposure", "brightness", "contrast", "highlights", "shadows"] },
   { name: "Colour", keys: ["saturation", "temperature", "tint"] },
@@ -100,7 +94,7 @@ function AdjustRow({ clip, adjust, k }: { clip: Clip; adjust: Adjust; k: keyof A
   // Built from the latest confirmed values, so a second slider never overwrites the first.
   const set = (v: number) =>
     editClip(clip.id, (c) => (c.content.type === "media" || c.content.type === "adjustment" ? { type: "updateClip", clipId: c.id, adjust: { ...c.content.adjust, [k]: v / 100 } } : null), `${clip.id}:adjust:${k}`);
-  return <Slider label={row.label} neutral={0} tint={TINTS[k]} value={adjust[k] * 100} min={row.min} max={100} step={1} format={(v) => String(Math.round(v))} onChange={set} />;
+  return <Slider label={row.label} neutral={0} tint={ADJUST_TINTS[k]} value={adjust[k] * 100} min={row.min} max={100} step={1} format={(v) => String(Math.round(v))} onChange={set} />;
 }
 
 /**

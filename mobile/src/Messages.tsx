@@ -106,14 +106,14 @@ function Message({
 }) {
   const Icon = failed ? CircleAlert : Info;
   return (
-    <View style={[styles.message, { maxWidth }]}>
+    <View style={[styles.message, failed && styles.failed, { maxWidth }]}>
       <Pressable
         accessibilityRole="alert"
         accessibilityLiveRegion="polite"
         accessibilityHint="Dismisses the message"
         onPress={onClose}
         style={styles.body}>
-        <Icon size={18} color={failed ? color.danger : color.accent} />
+        <Icon size={18} color={failed ? color.danger : color.muted} />
         <Text style={styles.text}>{text}</Text>
         {!offer && <X size={16} color={color.muted} />}
       </Pressable>
@@ -137,13 +137,14 @@ const styles = StyleSheet.create({
   message: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderRadius: 12,
+    borderRadius: 14,
     borderWidth: 1,
     borderColor: color.rim,
     backgroundColor: color.raised,
   },
+  failed: { borderColor: '#ff453a8c' },
   body: { flexShrink: 1, flexDirection: 'row', alignItems: 'center', gap: 10, padding: 12 },
-  text: { flexShrink: 1, color: color.fg, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
+  text: { flexShrink: 1, color: color.fg, fontFamily: font.medium, fontSize: 13, lineHeight: 18 },
   offer: { minHeight: 44, justifyContent: 'center', paddingHorizontal: 14 },
   offerLabel: { color: color.accent, fontFamily: font.semibold, fontSize: 14 },
 });

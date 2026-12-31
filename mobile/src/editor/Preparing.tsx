@@ -40,7 +40,7 @@ export function Preparing({ project, children }: { project: Project; children: R
   const job = work ?? preparing;
   if (!job) return children;
   const what = work ? work.label : job.phase;
-  const percent = `${Math.round((job.progress ?? 0) * 100)} %`;
+  const percent = `${Math.round((job.progress ?? 0) * 100)}%`;
   const stop = work
     ? { label: 'Stop', run: () => stopWork(work) }
     : {

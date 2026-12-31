@@ -18,7 +18,8 @@ type Peaks = { fine: Uint8Array; coarse: Uint8Array; complete: boolean; perSecon
 export const usePeaks = create<Record<string, Peaks>>(() => ({}));
 
 const BAR = 3;
-const SILENT = 3;
+/** The dB under full scale a bar spans, as on the desktop; quieter sound draws the lowest bar, so pauses read as pauses. */
+const RANGE_DB = 42;
 /** Beats closer than this would blur into a band, so only the starts of bars show. */
 const MIN_GAP = 6;
 /** Peaks in one of the coarse ones, which a long sound far zoomed out is drawn from. */
@@ -82,7 +83,7 @@ const lines = (xs: number[], tall: number) => xs.map((x) => `M${x + 0.5} 0V${tal
 
 /**
  * The part of a clip's waveform from `from` to `to`, in points from the clip's start, `zoom` points per second:
- * mirrored around its middle with the beat of a song once it is found, or with `rising` standing on its bottom edge. It follows the clip's
+ * bars rising from its bottom edge, with `beats` under the beat of a song once it is found. It follows the clip's
  * speed, ramp and direction, and its volume.
  */
 export const Waveform = memo(function Waveform({
@@ -93,7 +94,7 @@ export const Waveform = memo(function Waveform({
   height,
   zoom,
   bars,
-  rising,
+  beats,
 }: {
   project: Project;
   clip: Clip;
@@ -102,12 +103,12 @@ export const Waveform = memo(function Waveform({
   height: number;
   zoom: number;
   bars: string;
-  rising?: boolean;
+  beats?: boolean;
 }) {
   const content = clip.content.type === 'media' ? clip.content : null;
   const asset = content ? project.assets.find((a) => a.id === content.assetId) : undefined;
   const peaks = usePeaks((s) => (asset ? s[asset.path] : undefined));
-  const song = useBeats((s) => (asset && !rising ? s.songs[asset.path] : undefined));
+  const song = useBeats((s) => (asset && beats ? s.songs[asset.path] : undefined));
 
   const assetId = asset?.id;
   const path = asset?.path;
@@ -122,7 +123,7 @@ export const Waveform = memo(function Waveform({
   const { d, read } = useMemo(() => {
     if (!peaks || !map) return { d: '', read: 0 };
     const at = (x: number) => (map.sourceAt((x / zoom) * 1e6) / 1e6) * peaks.perSecond;
-    const reach = rising ? height - 3 : height - 8;
+    const reach = height - 2;
     let path = '';
     let read = to;
     for (let i = Math.floor(from / BAR); i * BAR < to; i++) {
@@ -132,25 +133,23 @@ export const Waveform = memo(function Waveform({
         read = Math.min(read, i * BAR);
         continue;
       }
-      const loud = Math.sqrt(Math.min(1, (loudest(peaks, Math.max(0, first), Math.max(first + 1, last)) / 255) * volume)) * reach;
-      if (loud < (rising ? 1 : SILENT)) continue;
-      const x = i * BAR - from + 1;
-      const h = Math.max(2, loud);
-      path += rising ? `M${x} ${height}V${height - h}` : `M${x} ${(height - h) / 2 + 1}V${(height + h) / 2 - 1}`;
+      const peak = (loudest(peaks, Math.max(0, first), Math.max(first + 1, last)) / 255) * volume;
+      const level = peak > 0 ? Math.min(1, Math.max(0, 1 + (20 * Math.log10(peak)) / RANGE_DB)) : 0;
+      path += `M${i * BAR - from + 1} ${height}V${height - Math.max(1, level * reach)}`;
     }
     return { d: path, read };
-  }, [peaks, map, from, to, height, zoom, rising, volume]);
+  }, [peaks, map, from, to, height, zoom, volume]);
 
   if (!content || !asset || to <= from) return null;
   return (
     <View pointerEvents="none" style={[styles.wave, { width: to - from, height }]}>
       <Svg width={to - from} height={height} style={StyleSheet.absoluteFill}>
-        <Path d={d} stroke={bars} strokeWidth={2} strokeLinecap={rising ? 'butt' : 'round'} />
+        <Path d={d} stroke={bars} strokeWidth={2} />
         {beat.beats.length > 0 && <Path d={lines(beat.beats, 5)} stroke="#ffffff99" strokeWidth={1} />}
         {beat.bars.length > 0 && <Path d={lines(beat.bars, 9)} stroke="#ffffffe6" strokeWidth={1.5} />}
         {beat.drops.length > 0 && <Path d={lines(beat.drops, height)} stroke="#ffffffe6" strokeWidth={1} />}
       </Svg>
-      {read < to && !rising && <Reading left={Math.max(0, read - from)} />}
+      {read < to && beats && <Reading left={Math.max(0, read - from)} />}
       {beat.drops.map((x) => (
         <View key={x} style={[styles.drop, { left: x + 1 }]}>
           <Flag size={9} color="#fff" />
@@ -179,7 +178,7 @@ function Reading({ left }: { left: number }) {
 
 const styles = StyleSheet.create({
   wave: { overflow: 'hidden' },
-  reading: { position: 'absolute', right: 0, top: 7, bottom: 7, borderRadius: 4, backgroundColor: '#7fe0a41f' },
+  reading: { position: 'absolute', right: 0, top: 2, bottom: 0, borderRadius: 3, backgroundColor: '#4cc38a1f' },
   drop: {
     position: 'absolute',
     top: 0,

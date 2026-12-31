@@ -5,7 +5,7 @@ import {
   Captions,
   Clapperboard,
   Film,
-  Gift,
+  Newspaper,
   HardDrive,
   Images,
   Info,
@@ -160,7 +160,7 @@ export default function Settings() {
             Icon={ScanFace}
             label="Face models"
             value={
-              faces.ready ? megabytes(faces.total) : faces.running ? `${Math.round((100 * faces.done) / faces.total)} %` : 'Not downloaded'
+              faces.ready ? megabytes(faces.total) : faces.running ? `${Math.round((100 * faces.done) / faces.total)}%` : 'Not downloaded'
             }
             disabled={!faces.ready && !faces.running && !online}
             onPress={faces.ready ? undefined : faces.running ? stopFaces : askFaces}
@@ -182,8 +182,8 @@ export default function Settings() {
         </Group>
         <Group title="Help">
           <Row Icon={Clapperboard} label="Play the intro again" onPress={() => startIntro(router)} />
-          <Row Icon={Scissors} label="Go through setup again" onPress={() => router.push({ pathname: '/welcome', params: { again: '1' } })} />
-          <Row Icon={Bug} label="Report a problem" onPress={() => router.push('/report')} />
+          <Row Icon={Scissors} label="Run setup again" onPress={() => router.push({ pathname: '/welcome', params: { again: '1' } })} />
+          <Row Icon={Bug} label="Report a bug" onPress={() => router.push('/report')} />
           <Row Icon={Lightbulb} label="Share an idea" onPress={() => feedback('idea')} />
           <Row Icon={Mail} label="Write an email" onPress={() => visit(SUPPORT)} />
           <Row Icon={AtSign} label="Message me on X" onPress={() => feedback('message')} />
@@ -191,7 +191,7 @@ export default function Settings() {
         <Group title="About">
           <Row Icon={Shield} label="Privacy" onPress={() => router.push('/privacy')} />
           <Row Icon={Scale} label="Licences" onPress={() => router.push('/licences')} />
-          <Row Icon={Gift} label="What's new" value={unread ? 'New' : undefined} onPress={() => router.push('/whats-new')} />
+          <Row Icon={Newspaper} label="What's new" value={unread ? 'New' : undefined} onPress={() => router.push('/whats-new')} />
           <Row Icon={Info} label="Version" value={version} />
         </Group>
       </ScrollView>

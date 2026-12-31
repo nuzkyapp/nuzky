@@ -25,7 +25,7 @@ export const projectWork = (s: { jobs: Record<string, Job> }): Job | null =>
 
 /** What a job does and how far it is, for one line. */
 export const workText = (job: Job) =>
-  [job.label, job.progress === undefined ? null : `${Math.round(job.progress * 100)} %`].filter(Boolean).join(' · ');
+  [job.label, job.progress === undefined ? null : `${Math.round(job.progress * 100)}%`].filter(Boolean).join(' · ');
 
 /** The label inside a sentence: "AI is editing" becomes "the AI", others lose their capital. */
 export const lower = (label: string) => (label.startsWith('AI ') ? 'the AI' : label[0].toLowerCase() + label.slice(1));

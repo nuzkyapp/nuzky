@@ -7,7 +7,7 @@ import { askConsent, loadStatus, useAi } from '../src/ai';
 import { call, fail } from '../src/engine';
 import { describe, makeSound, price, useMaking, type Prices } from '../src/makeSound';
 import { useOnline } from '../src/settings';
-import { color, font } from '../src/theme';
+import { color, field, font } from '../src/theme';
 import { Button, FitSheet, Segmented } from '../src/ui';
 
 /** The most the engine takes. */
@@ -134,12 +134,11 @@ const styles = StyleSheet.create({
   failed: { color: color.danger, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   price: { color: color.fg, fontFamily: font.medium, fontSize: 13, lineHeight: 18 },
   input: {
+    ...field.box,
     minHeight: 108,
     maxHeight: 180,
-    borderRadius: 20,
     padding: 16,
     paddingTop: 16,
-    backgroundColor: color.raised,
     color: color.fg,
     fontFamily: font.regular,
     fontSize: 15,

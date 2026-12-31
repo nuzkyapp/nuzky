@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { message, result } from '../src/engine';
 import { useKeyboardHeight } from '../src/phone';
 import { showChanged, useStyle, type StyleView } from '../src/style';
-import { color, font } from '../src/theme';
+import { color, field, font } from '../src/theme';
 import { Button, GlassButton, NavBar } from '../src/ui';
 import { useBack } from '../src/useBack';
 
@@ -124,13 +124,12 @@ const styles = StyleSheet.create({
   save: { paddingHorizontal: 18 },
   error: { color: color.danger, fontFamily: font.regular, fontSize: 13, lineHeight: 18, paddingHorizontal: 20, paddingBottom: 8 },
   text: {
+    ...field.box,
     flex: 1,
     marginHorizontal: 12,
     marginTop: 4,
     padding: 14,
     paddingTop: 14,
-    borderRadius: 20,
-    backgroundColor: color.well,
     color: color.fg,
     fontFamily: font.mono,
     fontSize: 13,

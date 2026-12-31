@@ -137,14 +137,14 @@ export function ChaptersBar() {
                 <div className="flex items-center gap-1.5">
                   <span aria-hidden className={`size-2 shrink-0 rounded-[2px] ${i === current ? "bg-accent" : c.leftOut ? "border border-warn/70" : "bg-white/25"}`} />
                   {c.startUs === null ? (
-                    <span data-chapter-time className="tabular w-[52px] shrink-0 px-1 text-[12px] text-muted">
+                    <span data-chapter-time className="timecode w-[52px] shrink-0 px-1 text-[12px] text-muted">
                       --:--
                     </span>
                   ) : (
                     <button
                       type="button"
                       data-chapter-time
-                      className={`tabular w-[52px] shrink-0 rounded-md px-1 py-0.5 text-left text-[12px] hover:bg-white/[.06] hover:text-fg ${c.leftOut ? "text-muted line-through" : "text-fg/80"}`}
+                      className={`timecode w-[52px] shrink-0 rounded-md px-1 py-0.5 text-left text-[12px] hover:bg-white/[.06] hover:text-fg ${c.leftOut ? "text-muted line-through" : "text-fg/80"}`}
                       title={`Go to ${c.time}`}
                       onClick={() => useEditor.getState().seek(c.startUs!)}
                     >

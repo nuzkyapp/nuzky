@@ -17,7 +17,7 @@ const LOOKS: { id: CoverLook; label: string }[] = [
 /** Never 0, so dragging it down does not turn the background back to as filmed under the finger. */
 const LEAST_BLUR = 1;
 
-const percent = (v: number) => `${v} %`;
+const percent = (v: number) => `${v}%`;
 
 /** What is behind the person, and the line around them. */
 export function BehindTool({ cover: { background, outline, format } }: { cover: Thumbnail }) {

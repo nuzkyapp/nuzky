@@ -67,7 +67,7 @@ export function VolumePanel({ item }: { project: Project; item: Item }) {
       <Slider
         label="Volume"
         value={volume / MAX}
-        text={item.kind === 'audio' ? decibels(volume) : `${Math.round(volume * 100)} %`}
+        text={item.kind === 'audio' ? decibels(volume) : `${Math.round(volume * 100)}%`}
         disabled={!!lock}
         onChange={(v) => setVolume(round(v))}
         onDone={(v) => round(v) !== saved && run({ volume: round(v) })}

@@ -157,7 +157,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
   },
-  tileOn: { borderColor: color.accent, backgroundColor: '#2997ff26' },
+  tileOn: { borderColor: color.accent, backgroundColor: color.accentTint },
   picture: { width: '100%', height: '100%' },
   source: {
     width: 76,

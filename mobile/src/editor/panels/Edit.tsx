@@ -10,7 +10,7 @@ import {
   Scissors,
   Snowflake,
   SquareDashedMousePointer,
-  TextCursorInput,
+  ScrollText,
   ZoomIn,
   type LucideIcon,
 } from 'lucide-react-native';
@@ -172,14 +172,14 @@ export function EditTool({ project }: { project: Project }) {
           { id: 'split', label: 'Split here', Icon: Scissors, why: splitWhy, onPress: run('split', () => splitHere(project), splitWhy) },
           {
             id: 'left',
-            label: 'Delete left',
+            label: 'Trim left',
             Icon: PanelLeftClose,
             why: sideWhy,
             onPress: run('left', () => deleteSide(project, 'left'), sideWhy),
           },
           {
             id: 'right',
-            label: 'Delete right',
+            label: 'Trim right',
             Icon: PanelRightClose,
             why: sideWhy,
             onPress: run('right', () => deleteSide(project, 'right'), sideWhy),
@@ -210,7 +210,7 @@ export function EditTool({ project }: { project: Project }) {
         ];
 
   const entries = [
-    { title: 'Transcript', detail: 'Cut by deleting words', Icon: TextCursorInput, onPress: () => openTranscript('words') },
+    { title: 'Transcript', detail: 'Cut by deleting words', Icon: ScrollText, onPress: () => openTranscript('words') },
     { title: 'Format', detail: formatName(project), Icon: Proportions, onPress: () => openPanel('format') },
   ];
   return (
@@ -324,14 +324,14 @@ const ROW = 48 + 6 + 14;
 const styles = StyleSheet.create({
   entries: { flexDirection: 'row', gap: 10 },
   entry: { flex: 1, backgroundColor: color.raised, borderRadius: 14, padding: 14, gap: 10 },
-  entryIcon: { width: 34, height: 34, borderRadius: 10, backgroundColor: '#2997ff26', alignItems: 'center', justifyContent: 'center' },
+  entryIcon: { width: 34, height: 34, borderRadius: 10, backgroundColor: color.accentTint, alignItems: 'center', justifyContent: 'center' },
   entryText: { gap: 2 },
   entryTitle: { color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   entryDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   actions: { minHeight: ROW * 2 + 14 + 4, flexDirection: 'row', flexWrap: 'wrap', rowGap: 14, paddingBottom: 4 },
   action: { width: '25%', alignItems: 'center', gap: 6 },
   actionIcon: { width: 48, height: 48, borderRadius: 24, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
-  actionOn: { backgroundColor: '#2997ff26' },
+  actionOn: { backgroundColor: color.accentTint },
   actionLabel: { color: color.fg, fontFamily: font.medium, fontSize: 11, textAlign: 'center' },
   off: { opacity: 0.35 },
   floating: { position: 'absolute', left: 12, right: 12 },

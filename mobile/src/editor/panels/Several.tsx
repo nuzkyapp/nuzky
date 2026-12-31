@@ -64,7 +64,7 @@ export function SeveralTransform({ items }: Props) {
     }),
   );
   const values = (k: (typeof KEYS)[number]) => items.map((_, i) => flat[i * KEYS.length + KEYS.indexOf(k)]);
-  const percent = (v: number) => `${v} %`;
+  const percent = (v: number) => `${v}%`;
   return (
     <ToolPanel title="Transform" right={<HeadButton label="Reset" onPress={() => changeClips(ids, resetTransform).catch(fail)} />}>
       <Slide ids={ids} label="Scale" values={values('scale')} min={10} max={400} change={(scale) => setTransform({ scale })} />
