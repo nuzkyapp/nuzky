@@ -244,7 +244,8 @@ pub fn sound_cancel(state: State<'_, AppState>, id: String) {
     }
 }
 
-/// Adds the sound at `start_us` on an audio track as one undo step, downloading it first when needed.
+/// Adds the sound at `start_us` on an audio track, or puts it in place of what the clip `clip_id` plays, as one undo
+/// step, downloading it first when needed.
 /// A sound the project already has gets another clip of the same asset. `under_speech` lowers it whenever someone speaks.
 #[tauri::command]
 pub async fn sound_add(
@@ -252,6 +253,7 @@ pub async fn sound_add(
     id: String,
     start_us: i64,
     under_speech: Option<bool>,
+    clip_id: Option<String>,
     expected_epoch: Option<String>,
 ) -> CmdResult<Snapshot> {
     let state = app.state::<AppState>();
@@ -273,7 +275,10 @@ pub async fn sound_add(
             Some(result?)
         }
     };
-    let cmds = nuzky_core::sounds::add_edits(existing, asset, start_us);
+    let cmds = match clip_id {
+        Some(clip_id) => nuzky_core::sounds::replace_edits(existing, asset, clip_id),
+        None => nuzky_core::sounds::add_edits(existing, asset, start_us),
+    };
     let step = (under_speech == Some(true)).then(|| format!("song:{}", nuzky_engine::edit::new_id()));
     let mut snap = state.apply_batch(cmds, step.clone(), here, expected_epoch.as_deref())?;
     if step.is_some()

@@ -380,3 +380,10 @@ pub fn other_font_versions(state: State<'_, AppState>, expected_epoch: String) -
     let current = lock_session(&state.session, Some(&expected_epoch))?;
     Ok(team_looks::other_version(&current.host.session.state().map_err(err)?.project))
 }
+
+/// The bytes of a font the team shares, for the font picker to show it in its own face.
+#[tauri::command]
+pub async fn team_font(account: String, team: String, item: String) -> CmdResult<tauri::ipc::Response> {
+    let read = move || Ok(std::fs::read(teams::font_file(&account, &team, &item)?)?);
+    blocking(read).await.map(tauri::ipc::Response::new)
+}

@@ -73,6 +73,15 @@ pub fn list(dir: &Path) -> Result<Vec<LutInfo>, String> {
     read_index(dir)
 }
 
+/// The ids of every LUT whose file is here, also those of teams, which the list leaves out.
+pub fn kept(dir: &Path) -> Vec<String> {
+    let files = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path());
+    files
+        .filter_map(|file| file.file_stem()?.to_str().map(str::to_owned))
+        .filter(|id| color::lut_file(dir, id).is_some_and(|file| file.is_file()))
+        .collect()
+}
+
 /// Takes the LUT off the list, `delete` doing away with its file first; clips that use it draw without it. A file that
 /// projects of a team use stays.
 pub fn remove(dir: &Path, id: &str, delete: impl FnOnce(&Path) -> Result<(), String>) -> Result<(), String> {
