@@ -1,4 +1,5 @@
 import { EDGES, isCropped, uncropEdits, withEdge } from '../../../../src/lib/crop';
+import { flipCrop, flipsOf } from '../../../../src/lib/flip';
 import { transformAtPlayhead } from '../../../../src/lib/keyframes';
 import { NO_CROP } from '../../../../src/lib/presets';
 import { edit, fail } from '../../engine';
@@ -11,10 +12,11 @@ import { placed, useKeyframeNote } from './Transform';
 /** The crop tool, while whose panel is open the picture's edges can be dragged in the preview. */
 export const CROP = 'crop';
 
-/** How much of each side of the picture is cut, by value; the crop follows the keyframes as the place does. */
+/** How much of each side of the picture is cut, by value, each the side the preview shows there after a flip; the crop follows the keyframes as the place does. */
 export function CropPanel({ project, item }: { project: Project; item: Item }) {
   const { clip } = item;
-  const crop = useReadout((tUs) => transformAtPlayhead(clip, tUs).crop ?? NO_CROP);
+  const flips = flipsOf(clip);
+  const crop = useReadout((tUs) => flipCrop(transformAtPlayhead(clip, tUs).crop ?? NO_CROP, flips));
   const note = useKeyframeNote(project, clip);
   return (
     <ToolPanel
@@ -36,7 +38,7 @@ export function CropPanel({ project, item }: { project: Project; item: Item }) {
           min={0}
           max={95}
           step={0.5}
-          change={(v) => placed((t) => ({ crop: withEdge(t.crop ?? NO_CROP, key, v) }))}
+          change={(v) => placed((t) => ({ crop: flipCrop(withEdge(flipCrop(t.crop ?? NO_CROP, flips), key, v), flips) }))}
         />
       ))}
     </ToolPanel>

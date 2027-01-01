@@ -3,10 +3,12 @@ import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { PanResponder, Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native';
 import Svg, { ClipPath, Defs, Polygon } from 'react-native-svg';
 
+import { flipCrop, flipTransform, flipsOf, type Flips } from '../../../src/lib/flip';
 import { alongQuad, onLayer, shapeHit, type Pt } from '../../../src/lib/hit';
 import { masksOf, transformAtPlayhead, withMasks } from '../../../src/lib/keyframes';
 import { EDGE_CORNERS, centreOf, cropDrag, stretchDrag, type Edge, type Guides, type ShapeSize } from '../../../src/lib/layerBox';
 import { maskOutline, maskValues } from '../../../src/lib/mask';
+import { NO_CROP } from '../../../src/lib/presets';
 import { findClip, transformEdit } from '../../../src/lib/project';
 import { isLine } from '../../../src/lib/shapes';
 import type { EditCmd, LayerBounds, Mask, Transform } from '../../../src/lib/types';
@@ -82,6 +84,8 @@ type Grip = { edge: Edge; off: Pt };
 
 type Gesture = {
   mode: Mode;
+  /** How the clip is mirrored: its crop and masks are kept of the picture as recorded, and dragged where they show. */
+  flips: Flips;
   grip: Grip | null;
   clipId: string;
   tUs: number;
@@ -106,6 +110,9 @@ type Press = { at: Pt; hit: LayerBounds | null; holds: boolean; grip: Grip | nul
 
 type Box = { width: number; height: number };
 
+/** The masks of `t` where the box of a clip mirrored by `flips` shows them. */
+const shownMasks = (t: Transform, flips: Flips) => masksOf(flipTransform(t, flips));
+
 /**
  * The topmost layer at `p`, in canvas pixels, `k` points each. A thin line catches a finger beside it, and so does any
  * picture or text over the video, which fills the frame, when the finger misses its box by a little.
@@ -115,7 +122,7 @@ function layerAt(project: Project, layers: LayerBounds[], p: Pt, tUs: number, k:
     const clip = findClip(project, layer.clipId)?.clip;
     if (!clip) return false;
     const radius = clip.content.type === 'media' ? (clip.content.shape?.radius ?? 0) : 0;
-    return onLayer(p, layer, { radius, masks: masksOf(transformAtPlayhead(clip, tUs)), shape: shapeHit(clip) }, FINGER_PT / k);
+    return onLayer(p, layer, { radius, masks: shownMasks(transformAtPlayhead(clip, tUs), flipsOf(clip)), shape: shapeHit(clip) }, FINGER_PT / k);
   });
   const onVideo = (layer: LayerBounds) => findClip(project, layer.clipId)?.track.id === MAIN_TRACK;
   if (hit && !onVideo(hit)) return hit;
@@ -194,7 +201,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
   const { cw, ch, k, ox, oy } = placeCanvas(project, box);
 
   const layer = useMemo(() => (layers.find((l) => l.clipId === clip?.id) as Shown | undefined) ?? null, [layers, clip?.id]);
-  const masks = shown ? masksOf(transformAtPlayhead(clip, tUs)) : [];
+  const masks = shown ? shownMasks(transformAtPlayhead(clip, tUs), flipsOf(clip)) : [];
   const chosen = useChosenMask(clip?.id, masks.length);
   const mode = modeOf(clip, panel, masks.length > 0);
   const onMain = item?.kind === 'video';
@@ -268,6 +275,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     const every = !one && isCaptionTrack(found.track) && keyframes.length === 0;
     return {
       mode,
+      flips: flipsOf(found.clip),
       grip,
       clipId,
       tUs,
@@ -335,7 +343,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
 
   const drag = (g: Gesture, touches: Pt[]) => {
     const guides = g.grip ? dragEdge(g, g.grip, touches) : g.mode === 'mask' ? dragMask(g, touches) : dragLayer(g, touches);
-    setLive({ ...g.live, guides, masks: masksOf(g.now) });
+    setLive({ ...g.live, guides, masks: shownMasks(g.now, g.flips) });
     const cmds = editsOf(now.current.project, g);
     if (cmds.length > 0) showEdits(cmds);
   };
@@ -373,8 +381,9 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
       tick(g, guides.x.length + guides.y.length > 0);
       return guides;
     }
-    const { crop, corners, guides } = cropDrag(held, [dx, dy], size, SNAP_PT / k);
-    g.now = { ...g.base, crop };
+    const base = { ...g.base, crop: flipCrop(g.base.crop ?? NO_CROP, g.flips) };
+    const { crop, corners, guides } = cropDrag({ ...held, base }, [dx, dy], size, SNAP_PT / k);
+    g.now = { ...g.base, crop: flipCrop(crop, g.flips) };
     g.live = { corners, frame: g.from.frame };
     tick(g, guides.x.length + guides.y.length > 0);
     return guides;
@@ -383,7 +392,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
   /** The mask under the fingers, wherever on the preview they are; its middle holds onto the picture's. */
   const dragMask = (g: Gesture, touches: Pt[]): Guides => {
     const { chosen } = now.current;
-    const m = masksOf(g.base)[chosen];
+    const m = shownMasks(g.base, g.flips)[chosen];
     if (!m) return { x: [], y: [] };
     const { two, dx, dy, ratio, angle } = travel(g, touches);
     const { frame } = g.from;
@@ -393,11 +402,16 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     const sized = (side: number) => Math.round(Math.max(0.01, Math.min(4, side * ratio)) * 1000) / 1000;
     g.now = {
       ...g.base,
-      ...maskValues(g.base, chosen, {
-        x: Math.round(x * 1000) / 1000,
-        y: Math.round(y * 1000) / 1000,
-        ...(two ? { width: sized(m.width), height: sized(m.height), rotation: Math.round(rotation * 10) / 10 } : {}),
-      }),
+      ...maskValues(
+        g.base,
+        chosen,
+        {
+          x: Math.round(x * 1000) / 1000,
+          y: Math.round(y * 1000) / 1000,
+          ...(two ? { width: sized(m.width), height: sized(m.height), rotation: Math.round(rotation * 10) / 10 } : {}),
+        },
+        g.flips,
+      ),
     };
     tick(g, (x === 0 && m.x !== 0) || (y === 0 && m.y !== 0) || (two && rotation % 90 === 0 && rotation !== m.rotation));
     return { x: [], y: [] };

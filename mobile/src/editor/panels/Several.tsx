@@ -13,6 +13,7 @@ import { ChipRow, PanelTabs } from '../parts';
 import { itemsOf, useLock, type Item } from '../state';
 import { canvasUnit, changing, editNext, useDrawnTexts, type TextPreset } from '../styles';
 import { ToolPanel } from '../ToolPanel';
+import { FlipRow } from './Flip';
 import { LookPanels } from './Look';
 import { hasPace } from './Speed';
 import { StyleTiles } from './TextEdit';
@@ -67,6 +68,7 @@ export function SeveralTransform({ items }: Props) {
   const percent = (v: number) => `${v}%`;
   return (
     <ToolPanel title="Transform" right={<HeadButton label="Reset" onPress={() => changeClips(ids, resetTransform).catch(fail)} />}>
+      <FlipRow items={items} />
       <Slide ids={ids} label="Scale" values={values('scale')} min={10} max={400} change={(scale) => setTransform({ scale })} />
       <Slide ids={ids} label="Position X" values={values('x')} min={-100} max={100} format={percent} change={(x) => setTransform({ x })} />
       <Slide ids={ids} label="Position Y" values={values('y')} min={-100} max={100} format={percent} change={(y) => setTransform({ y })} />

@@ -1,6 +1,6 @@
 import type { Pt } from "./hit";
 import { masksOf, withMasks } from "./keyframes";
-import type { Clip, Crop, Mask, Transform } from "./types";
+import type { Clip, Crop, EditCmd, Mask, Track, Transform } from "./types";
 
 /** A clip's picture mirrored left to right, then top to bottom, inside its box, as the engine's `Clip::flips`. */
 export type Flips = [boolean, boolean];
@@ -12,6 +12,15 @@ export type FlipAxis = "horizontal" | "vertical";
 export function flipsOf(clip: Clip): Flips {
   const c = clip.content;
   return c.type === "media" ? [!!c.flipHorizontal, !!c.flipVertical] : NO_FLIPS;
+}
+
+/** A video or image: media on a video track, which only takes pictures. */
+export const flippable = ({ clip, track }: { clip: Clip; track: Track }) => track.kind === "video" && clip.content.type === "media";
+
+/** The edits that mirror the videos and images `clips`; when every one of them already is, they flip them back. */
+export function flipEdits(clips: Clip[], axis: FlipAxis): EditCmd[] {
+  const on = !clips.every((clip) => flipsOf(clip)[axis === "horizontal" ? 0 : 1]);
+  return clips.map((clip): EditCmd => (axis === "horizontal" ? { type: "updateClip", clipId: clip.id, flipHorizontal: on } : { type: "updateClip", clipId: clip.id, flipVertical: on }));
 }
 
 /**

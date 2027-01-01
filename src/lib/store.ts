@@ -12,7 +12,7 @@ import { shownKey } from "./keys";
 import { share } from "./share";
 import { allClips, attributeTargets, copiesOf, duplicateEdits, findClip, isFreeze, lockedClips, lookNames, mainClips, MIN_ZOOM, onVideoTrack, perProject, projectDuration, rotateEdits, sideEdits, splitBlocker, splitEdits, splitTargets, transformEdit, type TransformPatch } from "./project";
 import type { ExportOrigin } from "./exportOrigin";
-import { flipsOf, type FlipAxis } from "./flip";
+import { flipEdits, flippable, type FlipAxis } from "./flip";
 import { usePreview } from "./preview";
 import { captionLookCmds, captionTrack, restyleCaptionEdits, textScale, type CaptionLook, type StylePatch } from "./textStyle";
 import { keyWordEdits, type CaptionWordRef } from "./keywords";
@@ -1276,13 +1276,12 @@ export function rotateSelection() {
   return editClips(useEditor.getState().selection, rotateEdits);
 }
 
-/** A video or image: media on a video track, which only takes pictures. */
-const flippable = (found: { clip: Clip; track: Track } | null) => !!found && found.track.kind === "video" && found.clip.content.type === "media";
+const flippableClips = (project: Project, ids: string[]) => ids.flatMap((id) => findClip(project, id) ?? []).filter(flippable);
 
 /** Why Flip has no picture to mirror in the selection, or null. */
 export function flipBlocker(project: Project, selection: string[]): string | null {
   if (selection.length === 0) return "Select a clip first";
-  return selection.some((id) => flippable(findClip(project, id))) ? null : "Only videos and images flip";
+  return flippableClips(project, selection).length > 0 ? null : "Only videos and images flip";
 }
 
 /**
@@ -1291,10 +1290,8 @@ export function flipBlocker(project: Project, selection: string[]): string | nul
  */
 export function flipClips(ids: string[], axis: FlipAxis) {
   return useEditor.getState().edit((project) => {
-    const clips = ids.map((id) => findClip(project, id)).filter(flippable).map((found) => found!.clip);
-    if (clips.length === 0) return null;
-    const on = !clips.every((clip) => flipsOf(clip)[axis === "horizontal" ? 0 : 1]);
-    return clips.map((clip): EditCmd => (axis === "horizontal" ? { type: "updateClip", clipId: clip.id, flipHorizontal: on } : { type: "updateClip", clipId: clip.id, flipVertical: on }));
+    const clips = flippableClips(project, ids).map(({ clip }) => clip);
+    return clips.length > 0 ? flipEdits(clips, axis) : null;
   });
 }
 

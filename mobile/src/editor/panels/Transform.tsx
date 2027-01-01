@@ -1,6 +1,7 @@
 import { ChevronLeft, ChevronRight, Diamond, Move, RotateCwSquare } from 'lucide-react-native';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
+import { flippable } from '../../../../src/lib/flip';
 import { fillScale, framingOf } from '../../../../src/lib/framing';
 import { fillsFrame } from '../../../../src/lib/graphics';
 import {
@@ -25,6 +26,7 @@ import { ChipRow, PanelTabs } from '../parts';
 import { useLock, type Item } from '../state';
 import type { ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
+import { FlipButtons } from './Flip';
 
 export const transformOf = (clip: Clip): Transform | null =>
   'transform' in clip.content && !(clip.content.type === 'graphic' && fillsFrame(clip.content.scene)) ? clip.content.transform : null;
@@ -71,17 +73,22 @@ function TransformPanel({ project, item }: { project: Project; item: Item }) {
         </View>
       }>
       {asset && (
-        <Dimmed why={lock}>
-          <PanelTabs<'fit' | 'fill' | 'own'>
-            label="Fit or fill"
-            value={framing ?? 'own'}
-            onChange={(to) => to !== 'own' && frame(to)}
-            tabs={[
-              { id: 'fit', label: 'Fit' },
-              { id: 'fill', label: 'Fill' },
-            ]}
-          />
-        </Dimmed>
+        <View style={styles.framing}>
+          <View style={styles.fit}>
+            <Dimmed why={lock}>
+              <PanelTabs<'fit' | 'fill' | 'own'>
+                label="Fit or fill"
+                value={framing ?? 'own'}
+                onChange={(to) => to !== 'own' && frame(to)}
+                tabs={[
+                  { id: 'fit', label: 'Fit' },
+                  { id: 'fill', label: 'Fill' },
+                ]}
+              />
+            </Dimmed>
+          </View>
+          {flippable(item) && <FlipButtons items={[item]} />}
+        </View>
       )}
       <Slide ids={ids} label="Scale" values={[scale]} min={10} max={400} change={(scale) => placed({ scale })} />
       <Slide ids={ids} label="Position X" values={[x]} min={-100} max={100} step={0.5} format={percent} change={(x) => placed({ x })} />
@@ -215,6 +222,8 @@ export const TRANSFORM_TOOLS: ItemTool[] = [
 
 const styles = StyleSheet.create({
   head: { flexDirection: 'row', gap: 8 },
+  framing: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  fit: { flex: 1 },
   keys: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   step: { width: 44, height: 44, borderRadius: 22, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
   toggle: {
