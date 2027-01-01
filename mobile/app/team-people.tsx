@@ -1,11 +1,12 @@
 import { useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
 import { ChevronDown, Flag, LogOut, Mail, Pencil, Trash2, UserPlus, XCircle } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { TeamInvite, TeamMember, TeamPeople, TeamRole, TeamStorage } from '../../src/lib/types';
 import { promptText, showActionSheet } from '../src/ActionSheet';
 import { fail, message } from '../src/engine';
+import { useRoom } from '../src/layout';
 import { say, sayWhy } from '../src/Messages';
 import { useOnline } from '../src/settings';
 import { showTeam, teams } from '../src/teams';
@@ -36,7 +37,7 @@ export default function TeamPeopleScreen() {
   const [storage, setStorage] = useState<TeamStorage | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const large = useWindowDimensions().fontScale >= LARGE_TEXT;
+  const large = useRoom().fontScale >= LARGE_TEXT;
   const team = view?.team;
   const admin = team?.role === 'admin';
   const load = useCallback(() => {
@@ -235,7 +236,7 @@ export default function TeamPeopleScreen() {
 }
 
 function PersonRow({ member, onPress }: { member: TeamMember; onPress?: () => void }) {
-  const large = useWindowDimensions().fontScale >= LARGE_TEXT;
+  const large = useRoom().fontScale >= LARGE_TEXT;
   const lines = large ? undefined : 1;
   const role = <Text style={styles.role}>{ROLE[member.role]}</Text>;
   const body = (

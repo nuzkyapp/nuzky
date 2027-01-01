@@ -1,10 +1,11 @@
 import { useRouter } from 'expo-router';
 import { ChevronLeft, FolderOpen, Plus } from 'lucide-react-native';
 import { useState, type ReactNode } from 'react';
-import { ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
+import { ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { TemplateInfo } from '../../src/lib/types';
+import { useRoom } from '../src/layout';
 import { useShownTeam } from '../src/teams';
 import { Empty, PartHead, SyncNote } from '../src/team/parts';
 import { openTemplateFile } from '../src/team/ownTemplates';
@@ -20,7 +21,7 @@ const GAP = 12;
 export default function Templates() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const { width } = useWindowDimensions();
+  const { width } = useRoom();
   const team = useShownTeam();
   const shared = useTemplatesOf(team);
   const own = useOwnTemplates();

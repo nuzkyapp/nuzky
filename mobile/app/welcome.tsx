@@ -10,7 +10,6 @@ import {
   StyleSheet,
   Text,
   View,
-  useWindowDimensions,
   type StyleProp,
   type ViewStyle,
 } from 'react-native';
@@ -20,6 +19,7 @@ import { checkAccount, loadOptions } from '../src/account';
 import { loadStatus } from '../src/ai';
 import { greetLater } from '../src/greet';
 import { startIntro } from '../src/intro';
+import { Region, contentOf, hasRail, leftPageOf, useRoom, useWhole } from '../src/layout';
 import { useReducedMotion } from '../src/phone';
 import { WELCOME_STEPS, setSettings, useSettings } from '../src/settings';
 import { LARGE_TEXT, color, font } from '../src/theme';
@@ -66,10 +66,28 @@ function stageOf(width: number, height: number, top: number, bottom: number): St
  * with `again`, which remembers nothing.
  */
 export default function Welcome() {
+  const whole = useWhole();
+  const { layout, insets } = whole;
+  const page = leftPageOf(whole);
+  const content = contentOf(whole);
+  const beside = { ...insets, left: page ? 0 : content.left, right: whole.width - content.left - content.width };
+  // The take is as tall and wide as a phone, so on two pages it has the right one.
+  const left = page ? page.left + page.width : 0;
+  return (
+    <Region
+      frame={hasRail(layout) ? { left, top: 0, width: whole.width - left, height: whole.height } : null}
+      insets={beside}
+      style={styles.screen}>
+      <Setup />
+    </Region>
+  );
+}
+
+function Setup() {
   const router = useRouter();
   const again = useLocalSearchParams<{ again?: string }>().again === '1';
   const insets = useSafeAreaInsets();
-  const { width, height } = useWindowDimensions();
+  const { width, height } = useRoom();
   const calm = useReducedMotion();
   const reads = useScreenReader();
   const [first] = useState(() => {
@@ -270,7 +288,7 @@ export default function Welcome() {
         <Take film={film} onReady={ready} />
         {going === CUT && <View style={StyleSheet.absoluteFill} {...fingers.panHandlers} />}
         {stands.includes(CUT) && (
-          <Leaves gone={shown !== CUT} style={[styles.instruction, { top: Math.min(film.y(782), height - insets.bottom - 26) }]}>
+          <Leaves gone={shown !== CUT} style={[styles.instruction, { left: 16 + insets.left, right: 16 + insets.right, top: Math.min(film.y(782), height - insets.bottom - 26) }]}>
             <Appear>
               {reads ? (
                 <Button label="Make the first cut" onPress={() => go(1)} style={styles.cut} />
@@ -293,7 +311,7 @@ export default function Welcome() {
         )}
         {going !== CUT && shown === null && <Pressable accessible={false} onPress={hurry} style={StyleSheet.absoluteFill} />}
         {question && (
-          <Leaves key={question} gone={shown !== question} style={[styles.gap, gapOf(stage.gaps[question - 1])]}>
+          <Leaves key={question} gone={shown !== question} style={[styles.gap, { left: insets.left, right: insets.right }, gapOf(stage.gaps[question - 1])]}>
             <ScrollView alwaysBounceVertical={false} showsVerticalScrollIndicator={false} contentContainerStyle={styles.question}>
               {question === 1 && <AccountQuestion onNext={next} />}
               {question === 2 && <AiQuestion onNext={next} />}
@@ -307,7 +325,7 @@ export default function Welcome() {
             <End y={(unit) => film.y(unit)} shut={shut} turned={turned} onBack={go} onLater={skip} onPick={pick} />
           </Leaves>
         )}
-        {going !== END && <Skip top={insets.top + 8} onPress={skip} />}
+        {going !== END && <Skip top={insets.top + 8} right={insets.right} onPress={skip} />}
       </Animated.View>
     </View>
   );
@@ -353,9 +371,9 @@ function useScreenReader() {
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
-  instruction: { position: 'absolute', left: 16, right: 16, alignItems: 'center' },
+  instruction: { position: 'absolute', alignItems: 'center' },
   swipe: { color: '#0a1d45', fontFamily: font.bold, fontSize: 18, lineHeight: 22, letterSpacing: -0.5 },
   cut: { minWidth: 240, marginTop: -14 },
-  gap: { position: 'absolute', left: 0, right: 0 },
+  gap: { position: 'absolute' },
   question: { flexGrow: 1, paddingTop: 24, paddingHorizontal: 20, paddingBottom: 20 },
 });
