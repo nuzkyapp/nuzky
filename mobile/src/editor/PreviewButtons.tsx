@@ -158,7 +158,11 @@ export function PreviewButtons({
   const muted = useSettings((s) => s.previewMuted);
   if (panel && !muted) return null;
   const column = (side: 'left' | 'right', children: ReactNode) => {
-    const at: StyleProp<ViewStyle> = { top: video.top, [side]: Math.max(-margin, video[side] - TARGET) };
+    const apart = video[side] >= TARGET + APART;
+    const at: StyleProp<ViewStyle> =
+      size === 34
+        ? { top: video.top + (apart ? -5 : 3), [side]: video[side] + (apart ? -TARGET - APART : 3) }
+        : { top: video.top, [side]: Math.max(-margin, video[side] - TARGET) };
     return (
       <View pointerEvents="box-none" style={[styles.column, at]}>
         {children}
@@ -209,6 +213,8 @@ export function SafeZone({ project: { canvas } }: { project: Project }) {
 }
 
 const TARGET = 44;
+/** How far from the video the larger buttons stand where there is room, otherwise they lie in its corners. */
+const APART = 20;
 
 const styles = StyleSheet.create({
   target: { width: TARGET, height: TARGET, alignItems: 'center', justifyContent: 'center' },

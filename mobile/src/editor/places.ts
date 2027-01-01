@@ -33,6 +33,8 @@ const STRIP = 38;
 /** The buttons of the preview are 44 pt to press and 34 pt to see. */
 const TARGET = 44;
 const SEEN = (TARGET - 34) / 2;
+/** What the buttons beside the video take at each side of it. */
+const BESIDE = 64;
 /** What the words of a text and its tabs need over the keyboard. */
 const TYPING = 124;
 /** The panel of a voiceover that is being recorded, without its script. */
@@ -139,14 +141,14 @@ function page({ whole: { height }, aspect, open, keyboard, words }: Given, width
 function sideways({ whole: { height }, aspect, open, keyboard, words }: Given, width: number): Places {
   if (isWide(aspect)) {
     if (open === 'nothing') {
-      const tall = 221;
-      const across = Math.min(width - 180, tall * aspect);
+      const across = Math.min(width - 180, 221 * aspect);
+      const tall = across / aspect;
       const left = (width - across) / 2;
       const room = Math.max(across, 340);
       return {
         ...NONE,
         title: { left: 90, top: 4, width: width - 180, height: 18, middle: true },
-        video: { left, top: 26, width: across, height: tall },
+        video: { left: left - BESIDE, top: 26 + (221 - tall) / 2, width: across + 2 * BESIDE, height: tall },
         buttons: { kind: 'beside' },
         transport: { left: (width - room) / 2, top: 256, width: room, height: TRANSPORT },
         timeline: { left: 0, top: 308, width, height: height - 308, strip: false },
