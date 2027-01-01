@@ -1,8 +1,8 @@
 //! Record screen in Media: the whole screen or one window, recorded by macOS's own `screencapture` or by Nuzky through
 //! Windows' capture (`windows`) into Nuzky's folder while the user works in another app, and added to the project's
-//! media when they stop. Only the user's click starts it, and the system shows that the screen is being recorded.
-//! Where the pointer was and where it clicked is kept beside the recording (`nuzky_engine::pointer`), for zooms on the
-//! clicks. On Linux desktops on X11 Nuzky records the same way (`x11`); on Wayland the desktop's own question gives it a
+//! media when they stop. Only the user's click starts it, and the system, except X11, shows that the screen is being
+//! recorded. Where the pointer was and where it clicked is kept beside the recording (`nuzky_engine::pointer`), for
+//! zooms on the clicks. On Linux desktops on X11 Nuzky records the same way (`x11`); on Wayland the desktop's own question gives it a
 //! screen or a window, without its clicks (`linux`).
 use std::collections::HashMap;
 use std::path::PathBuf;

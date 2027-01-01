@@ -15,7 +15,7 @@ use x11rb::protocol::composite::{ConnectionExt as _, Redirect};
 use x11rb::protocol::damage::{ConnectionExt as _, ReportLevel};
 use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::shm::ConnectionExt as _;
-use x11rb::protocol::xfixes::ConnectionExt as _;
+use x11rb::protocol::xfixes::{ConnectionExt as _, CursorNotifyMask};
 use x11rb::protocol::xinput::{ConnectionExt as _, Device, EventMask, XIEventMask};
 use x11rb::protocol::xproto::{Atom, AtomEnum, ConnectionExt as _, ImageFormat, ImageOrder, MapState, Window};
 use x11rb::protocol::{Event, damage, shm};
@@ -42,6 +42,7 @@ pub fn here() -> bool {
 
 x11rb::atom_manager! {
     Atoms: AtomsCookie {
+        _NET_CLIENT_LIST,
         _NET_CLIENT_LIST_STACKING,
         _NET_FRAME_EXTENTS,
         _NET_WM_NAME,
@@ -83,8 +84,29 @@ impl Desktop {
         read().unwrap_or_default()
     }
 
+    /// The windows of apps, from the back to the front where the window manager says so.
+    fn clients(&self) -> Vec<Window> {
+        let stacked = self.numbers(self.root, self.atoms._NET_CLIENT_LIST_STACKING);
+        if stacked.is_empty() { self.numbers(self.root, self.atoms._NET_CLIENT_LIST) } else { stacked }
+    }
+
+    /// The name of the app a window belongs to, as the app tells the window manager.
+    fn class(&self, window: Window) -> Option<String> {
+        // The name of the instance, then of the app, each ended by a zero.
+        let class = self.text(window, AtomEnum::WM_CLASS.into());
+        class.split('\0').filter(|name| !name.is_empty()).nth(1).map(str::to_owned)
+    }
+
+    /// Whether `window` is Nuzky's. Its process alone does not tell in a Flatpak, where every app counts its own.
     fn ours(&self, window: Window) -> bool {
         self.numbers(window, self.atoms._NET_WM_PID).first() == Some(&std::process::id())
+            && self.class(window).is_some_and(|class| class.eq_ignore_ascii_case("nuzky-app"))
+    }
+
+    /// Whether `frame`, a window right on the screen, is Nuzky's with its title bar.
+    fn holds_ours(&self, frame: Window) -> bool {
+        let mut ours = self.clients().into_iter().filter(|&window| self.ours(window));
+        ours.any(|window| window == frame || self.frame(window).is_ok_and(|around| around == frame))
     }
 
     /// The window of the window manager that holds `window`, or `window` itself.
@@ -104,6 +126,13 @@ impl Desktop {
         Ok([at.dst_x.into(), at.dst_y.into(), size.width.into(), size.height.into()])
     }
 
+    /// Where a window is with the border X itself draws around it, which its picture holds too.
+    fn bordered(&self, window: Window) -> Result<Area> {
+        let border = i32::from(self.x.get_geometry(window)?.reply()?.border_width);
+        let [left, top, width, height] = self.place(window)?;
+        Ok([left - border, top - border, width + 2 * border, height + 2 * border])
+    }
+
     /// A window with its title bar and without the shadow some apps draw around themselves.
     fn visible(&self, window: Window) -> Result<Area> {
         let [left, top, width, height] = self.place(window)?;
@@ -113,7 +142,10 @@ impl Desktop {
         };
         let (bar, shadow) = (edges(self.atoms._NET_FRAME_EXTENTS), edges(self.atoms._GTK_FRAME_EXTENTS));
         let [l, r, t, b] = std::array::from_fn(|i| bar[i] - shadow[i]);
-        Ok([left - l, top - t, width + l + r, height + t + b])
+        // A window manager may name edges its frame does not have.
+        let [x, y, w, h] = self.bordered(self.frame(window)?)?;
+        let (x0, y0) = ((left - l).max(x), (top - t).max(y));
+        Ok([x0, y0, (left + width + r).min(x + w) - x0, (top + height + b).min(y + h) - y0])
     }
 
     fn on_screen(&self, window: Window) -> bool {
@@ -138,15 +170,31 @@ impl Desktop {
         if width < 100 || height < 100 {
             return None;
         }
-        // The name of the instance, then of the app, each ended by a zero.
-        let class = self.text(window, AtomEnum::WM_CLASS.into());
-        let app = class.split('\0').filter(|name| !name.is_empty()).nth(1)?.to_owned();
+        let app = app_name(&self.class(window)?);
         let title = match self.text(window, self.atoms._NET_WM_NAME) {
             title if title.is_empty() => self.text(window, AtomEnum::WM_NAME.into()),
             title => title,
         };
-        Some(ScreenWindow { id: window, app, title })
+        Some(ScreenWindow { id: window, title: without_app(&title, &app), app })
     }
+}
+
+/// "Google chrome" for the class "Google-chrome" and "Nautilus" for "org.gnome.Nautilus".
+fn app_name(class: &str) -> String {
+    let name = if class.split('.').count() > 2 { class.rsplit('.').next().unwrap_or(class) } else { class };
+    let mut letters = name.replace(['-', '_'], " ").chars().collect::<Vec<_>>();
+    if let Some(first) = letters.first_mut() {
+        first.make_ascii_uppercase();
+    }
+    letters.into_iter().collect()
+}
+
+/// A title without the app's name at its end, as in "Inbox - Google Chrome".
+fn without_app(title: &str, app: &str) -> String {
+    let split = title.rsplit_once([' ', '\u{a0}'].as_slice()).map(|_| title.len().saturating_sub(app.len()));
+    let rest = split.filter(|&at| title.is_char_boundary(at) && title[at..].eq_ignore_ascii_case(app));
+    let rest = rest.map(|at| title[..at].trim_end_matches([' ', '-', '\u{2013}', '\u{2014}']));
+    rest.filter(|rest| !rest.is_empty()).unwrap_or(title).to_owned()
 }
 
 /// Ordinary windows of other apps, at least 100 pixels each way, frontmost first.
@@ -158,8 +206,7 @@ pub fn windows() -> Vec<ScreenWindow> {
             return Vec::new();
         }
     };
-    let all = desktop.numbers(desktop.root, desktop.atoms._NET_CLIENT_LIST_STACKING);
-    all.into_iter().rev().filter_map(|window| desktop.listed(window)).collect()
+    desktop.clients().into_iter().rev().filter_map(|window| desktop.listed(window)).collect()
 }
 
 /// What is recorded and the size of its video, for placing the pointer on it.
@@ -238,29 +285,32 @@ struct Screen {
     /// Whether something was drawn since the last picture, and where the pointer was in it.
     drawn: bool,
     pointer: (i16, i16),
+    /// Pictures that failed one after another.
+    failures: u32,
 }
-
-// SAFETY: made and used on one thread; the mapped memory is not tied to it.
-unsafe impl Send for Screen {}
 
 impl Screen {
     fn of(window: Option<Window>) -> Result<Screen> {
         let desktop = Desktop::open()?;
         let x = &desktop.x;
         let setup = x.setup();
-        let plain = setup.pixmap_formats.iter().filter(|f| f.depth >= 24).all(|f| f.bits_per_pixel == 32);
-        ensure!(plain && setup.image_byte_order == ImageOrder::LSB_FIRST, "This screen's colours are not 24 bits");
+        let little = setup.image_byte_order == ImageOrder::LSB_FIRST;
         x.composite_query_version(0, 4)?.reply()?;
         x.xfixes_query_version(5, 0)?.reply()?;
         x.shm_query_version()?.reply()?;
+        x.damage_query_version(1, 1)?.reply()?;
+        // The pointer turning into a hand is a new picture too.
+        x.xfixes_select_cursor_input(desktop.root, CursorNotifyMask::DISPLAY_CURSOR)?.check()?;
         let frame = window.map(|window| desktop.frame(window)).transpose()?;
+        let depth = x.get_geometry(frame.unwrap_or(desktop.root))?.reply()?.depth;
+        let wide = setup.pixmap_formats.iter().any(|f| f.depth == depth && f.bits_per_pixel == 32);
+        ensure!(little && wide && matches!(depth, 24 | 32), "This screen's colours are not 24 bits");
         if let Some(frame) = frame {
             x.composite_redirect_window(frame, Redirect::AUTOMATIC)?.check()?;
         }
-        x.damage_query_version(1, 1)?.reply()?;
         let damage = x.generate_id()?;
         x.damage_create(damage, frame.unwrap_or(desktop.root), ReportLevel::NON_EMPTY)?.check()?;
-        Ok(Screen { desktop, window, frame, shared: None, damage, drawn: true, pointer: (0, 0) })
+        Ok(Screen { desktop, window, frame, shared: None, damage, drawn: true, pointer: (0, 0), failures: 0 })
     }
 
     /// Reads `area` of the screen, or of the frame's own picture, and draws the pointer into it.
@@ -279,7 +329,7 @@ impl Screen {
             Some(frame) => {
                 let pixmap = x.generate_id()?;
                 x.composite_name_window_pixmap(frame, pixmap)?.check()?;
-                (pixmap, self.desktop.place(frame)?)
+                (pixmap, self.desktop.bordered(frame)?)
             }
             None => (self.desktop.root, [0; 4]),
         };
@@ -317,7 +367,7 @@ impl Screen {
     fn changed(&mut self) -> Result<bool> {
         let x = &self.desktop.x;
         while let Some(event) = x.poll_for_event()? {
-            self.drawn |= matches!(event, Event::DamageNotify(_));
+            self.drawn |= matches!(event, Event::DamageNotify(_) | Event::XfixesCursorNotify(_));
         }
         let at = x.query_pointer(self.desktop.root)?.reply()?;
         Ok(self.drawn || (at.root_x, at.root_y) != self.pointer)
@@ -345,15 +395,18 @@ impl Camera for Screen {
         self.desktop.x.damage_subtract(self.damage, x11rb::NONE, x11rb::NONE)?;
         self.drawn = false;
         let now = Instant::now();
-        // A window that moves or closes between the question and the picture shows in the next one.
         let (width, height) = match self.read(area) {
             Ok(size) => size,
-            Err(_) if self.window.is_some() => {
-                self.drawn = true;
+            // A window that moves, or a screen that changes its size, between the question and the picture shows in the
+            // next one. One that keeps failing, as after the window manager gave it another frame, ends the recording.
+            Err(_) if self.failures < 30 => {
+                (self.drawn, self.failures) = (true, self.failures + 1);
+                std::thread::sleep(REST);
                 return Ok(());
             }
             Err(error) => return Err(error),
         };
+        self.failures = 0;
         let Some(shared) = self.shared.as_mut() else { return Ok(()) };
         let pixels = &shared.pixels()[..width as usize * height as usize * 4];
         show(now, &Picture { pixels, stride: width as usize * 4, width, height })
@@ -393,21 +446,10 @@ fn follow(first_frame: Instant, target: Target, done: &AtomicBool, trail: &mut T
         let Some(area) = desktop.area(target.window) else { continue };
         let on_video = share(area, target.video, (at.root_x.into(), at.root_y.into()));
         let t = now.saturating_duration_since(first_frame).as_micros() as i64;
-        if clicked && !on_ours(&desktop, at.child)? {
+        if clicked && !desktop.holds_ours(at.child) {
             trail.click(t, on_video);
         }
         trail.look(t, on_video);
     }
     Ok(())
-}
-
-/// Whether the pointer is on Nuzky, whose window is somewhere inside `frame`.
-fn on_ours(desktop: &Desktop, mut frame: Window) -> Result<bool> {
-    while frame != x11rb::NONE {
-        if desktop.ours(frame) {
-            return Ok(true);
-        }
-        frame = desktop.x.query_pointer(frame)?.reply()?.child;
-    }
-    Ok(false)
 }
