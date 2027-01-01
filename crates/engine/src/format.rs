@@ -41,9 +41,8 @@ pub const MIGRATIONS: &[Migration] = &[];
 /// shapes, and masks that take away (`Transform::masks`), 16 more than one timeline
 /// (`Project::timelines`), 17 locked tracks (`Track::locked`) and flipped pictures (`Clip::flips`), 18 a dimmed room
 /// (`Background::Blur::dim`), key words on a line of their own (`Keywords::line`) and letters that sharpen out of a colour
-/// (`TextStyle::arrive_from`), 19 the team a video is made for (`Project::team`), 20 when each file was added or
-/// recorded (`Asset::added_ms`, `Asset::created_ms`).
-const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
+/// (`TextStyle::arrive_from`), 19 the team a video is made for (`Project::team`).
+const ADDS_ONLY: &[u32] = &[2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
 
 /// The formats from `version` on that a step brings a file up from.
 fn steps(version: u32) -> impl Iterator<Item = u32> {
@@ -482,7 +481,7 @@ mod tests {
     }
 
     #[test]
-    fn locked_tracks_save_in_format_17_letters_that_sharpen_in_18_teams_in_19_and_dates_in_20_and_none_as_before() {
+    fn locked_tracks_save_in_format_17_and_letters_that_sharpen_in_18_and_neither_as_before() {
         let mut project = read(OLD.as_bytes()).unwrap().project;
         assert!(project.tracks.iter().all(|t| !t.locked));
         let lock = |on: bool| crate::edit::EditCmd::UpdateTrack {
@@ -507,26 +506,6 @@ mod tests {
         assert_eq!(saved["version"], 18);
         let opened = read(&serde_json::to_vec(&saved).unwrap()).unwrap();
         assert!(opened.project.format() == 18 && !opened.migrated() && !opened.newer());
-
-        // A project of a team says format 19; one older than that stays as before.
-        project.team = Some(crate::model::ProjectTeam { id: "team-1".into(), name: "Alpine Co.".into() });
-        project.version = project.format();
-        let saved = serde_json::to_value(Saved::new(&project)).unwrap();
-        assert_eq!(saved["version"], 19);
-        let opened = read(&serde_json::to_vec(&saved).unwrap()).unwrap();
-        assert!(opened.project.format() == 19 && !opened.migrated() && !opened.newer());
-
-        // A file that records when it was added says format 20; one older than that stays as before.
-        project.assets.push(crate::model::Asset { id: "a".into(), added_ms: 1, ..Default::default() });
-        project.version = project.format();
-        let saved = serde_json::to_value(Saved::new(&project)).unwrap();
-        assert_eq!(saved["version"], 20);
-        let opened = read(&serde_json::to_vec(&saved).unwrap()).unwrap();
-        assert!(opened.project.format() == 20 && !opened.migrated() && !opened.newer());
-        let mut with_date = project;
-        with_date.team = None;
-        with_date.assets = vec![crate::model::Asset { id: "b".into(), created_ms: 1, ..Default::default() }];
-        assert_eq!(with_date.format(), 20);
     }
 
     #[test]

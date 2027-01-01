@@ -170,14 +170,6 @@ export type Asset = {
    * (`EditCmd::ReplaceSpeech`). None for every other file.
    */
   speech?: Speech | null,
-  /**
-   * When the file was added to the project, in Unix milliseconds; 0 when unknown (projects saved before this was kept).
-   */
-  addedMs?: number,
-  /**
-   * When the media was recorded or created, in Unix milliseconds (from container metadata, else the file's date); 0 when unknown.
-   */
-  createdMs?: number,
 };
 
 export type AssetKind = "video" | "audio" | "image";

@@ -170,8 +170,6 @@ The project as it is now: its media, tracks and clips, canvas, open run and revi
 {
   "assets": [
     {
-      "addedMs": 1767225600000,
-      "createdMs": 1765125736000,
       "durationUs": 14200000,
       "fps": 30,
       "hasAudio": true,
@@ -512,7 +510,7 @@ The low-level tool: apply a batch of edits, all or none. Anything the other tool
 - `edits` (array of objects; optional): Each item is a EditCmd, one of:
 
   ```ts
-  {type: "addAssets", assets: ({addedMs?: integer, createdMs?: integer, credit?: {author: string, id: string, license: "cc0" | "by", licenseUrl: string, licenseVersion: string, source: string, title: string, url?: string}, durationUs: integer, emptyShot?: boolean, fps: number, hasAudio: boolean, height: integer, id: string, kind: "video" | "audio" | "image", mirror?: boolean, name: string, part?: {endUs: integer, startUs: integer}, path: string, rotation?: integer, speech?: {text: string, voice: string}, width: integer})[]}
+  {type: "addAssets", assets: ({credit?: {author: string, id: string, license: "cc0" | "by", licenseUrl: string, licenseVersion: string, source: string, title: string, url?: string}, durationUs: integer, emptyShot?: boolean, fps: number, hasAudio: boolean, height: integer, id: string, kind: "video" | "audio" | "image", mirror?: boolean, name: string, part?: {endUs: integer, startUs: integer}, path: string, rotation?: integer, speech?: {text: string, voice: string}, width: integer})[]}
   {type: "removeAsset", assetId: string}
   {type: "addClip", assetId: string, startUs?: integer, trackId?: string}
   {type: "addPictureInPicture", animIn?: Animation, animOut?: Animation, assetId: string, durationUs?: integer, startUs: integer, transform?: Transform}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { AlertCircle, ArrowUpFromLine, Clapperboard, Eye, GalleryVerticalEnd, History, LayoutGrid, Loader2, Redo2, Settings, Smartphone, Sparkles, Undo2 } from "lucide-react";
+import { AlertCircle, ArrowUpFromLine, ChevronDown, Clapperboard, Eye, GalleryVerticalEnd, History, LayoutGrid, Loader2, Redo2, Settings, Smartphone, Sparkles, Undo2 } from "lucide-react";
 import { useAgent } from "../lib/agent";
 import { api, errorText } from "../lib/api";
 import { togglePanel, useDock, useWindowSize } from "../lib/dock";
@@ -16,7 +16,7 @@ import { OWN_DOWNLOAD } from "../lib/ownVoice";
 import { voiceShown } from "../lib/readAloud";
 import { useVoiceover } from "../lib/voiceover";
 import { exportBlocked, READ_ONLY, readOnlyWhy, openExport, openLibrary, projectDuration, restoreVersion, stopEnhancing, stopStabilizing, useLockWhy, useEditor, whenIdle } from "../lib/store";
-import type { JobEvent, ProjectVersion } from "../lib/types";
+import type { Asset, JobEvent, ProjectVersion } from "../lib/types";
 import { Button, IconButton, Menu, ProgressBar, Segmented } from "./ui";
 import { ExportCapsule, useExportCapsuleShown } from "./ExportCapsule";
 import { ShareButton } from "./ShareDialog";
@@ -124,6 +124,8 @@ function ProjectsButton() {
   );
 }
 
+const UP_NEXT_SHOWN = 50;
+
 const MODEL_STOP: Record<string, string> = {
   "speech-model": "Stop downloading the speech model",
   "vision-models": "Stop downloading the face and person models",
@@ -169,6 +171,8 @@ function stopJob(job: JobEvent) {
 }
 
 const SHOW_KINDS = new Set(["captions", "transcript", "cover", "style"]);
+/** What the project needs as it is, so it would start again at once after a Stop. */
+const UNSTOPPABLE = new Set(["audio", "matte", "eyes"]);
 
 function showTitle(job: JobEvent) {
   if (job.kind === "cover") return "Show the cover";
@@ -203,14 +207,12 @@ function jobProgress(job: JobEvent, jobs: Record<string, JobEvent>) {
     : job.progress;
 }
 
-function JobRow({ job, jobs }: { job: JobEvent; jobs: Record<string, JobEvent> }) {
+function JobRow({ job, jobs, onPress }: { job: JobEvent; jobs: Record<string, JobEvent>; onPress: () => void }) {
   const progress = jobProgress(job, jobs);
   const pct = progress > 0 ? `${Math.round(progress * 100)}%` : null;
-  const title = SHOW_KINDS.has(job.kind) ? showTitle(job) : stopTitle(job);
   return (
     <div className="flex flex-col gap-1.5 px-4 py-2">
-      <div className="flex items-center gap-2">
-        <Loader2 size={14} className="shrink-0 animate-spin text-accent" />
+      <div className="flex min-h-6 items-center gap-2">
         <div className="flex min-w-0 flex-1 flex-col">
           <span className="truncate text-[12px] font-medium text-fg" title={job.label}>
             {job.label}
@@ -222,18 +224,51 @@ function JobRow({ job, jobs }: { job: JobEvent; jobs: Record<string, JobEvent> }
           )}
         </div>
         {pct && <span className="tabular shrink-0 text-[12px] text-muted">{pct}</span>}
-        {SHOW_KINDS.has(job.kind) ? (
-          <Button pill className="h-6 shrink-0 px-2.5 text-[12px]" title={title} onClick={() => showJob(job)}>
-            Show
-          </Button>
-        ) : (
-          <Button pill className="h-6 shrink-0 px-2.5 text-[12px]" aria-label={title} title={title} onClick={() => stopJob(job)}>
-            Stop
-          </Button>
-        )}
+        {!UNSTOPPABLE.has(job.kind) && <JobButton job={job} onPress={onPress} />}
       </div>
-      {progress > 0 && <ProgressBar value={progress} label={job.label} className="h-1!" />}
+      <ProgressBar value={progress} label={job.label} className="h-1!" />
     </div>
+  );
+}
+
+/** Show opens where the work has its own controls, Stop ends it. */
+function JobButton({ job, onPress }: { job: JobEvent; onPress: () => void }) {
+  const shows = SHOW_KINDS.has(job.kind);
+  const title = shows ? showTitle(job) : stopTitle(job);
+  return (
+    <Button pill className="h-6 shrink-0 px-2.5 text-[12px]" aria-label={title} title={title} onClick={() => { onPress(); if (shows) showJob(job); else stopJob(job); }}>
+      {shows ? "Show" : "Stop"}
+    </Button>
+  );
+}
+
+/** The videos whose preview copy waits for the one being made. Stop previews leaves every one of them without a copy. */
+function UpNext({ videos, making, onPress }: { videos: Asset[]; making: JobEvent | undefined; onPress: () => void }) {
+  const stopAll = () => {
+    for (const video of videos) void api.cancelJob(`proxy:${video.path}`);
+    if (making) void api.cancelJob(making.id);
+    useEditor.setState({ proxyQueue: [] });
+    onPress();
+  };
+  return (
+    <section aria-label="Previews up next" className="mt-1 border-t border-white/[.07] pt-2 pb-2">
+      <div className="flex min-h-6 items-center gap-2 px-4">
+        <h3 className="min-w-0 flex-1 text-[12px] font-medium text-fg">
+          Previews up next <span className="tabular font-normal text-muted">{videos.length}</span>
+        </h3>
+        <Button pill className="h-6 shrink-0 px-2.5 text-[12px]" title="Stop preparing previews until Nuzky restarts. These videos play from their original files, which can stutter." onClick={stopAll}>
+          Stop previews
+        </Button>
+      </div>
+      <ul className="mt-1 flex flex-col gap-0.5 px-4">
+        {videos.slice(0, UP_NEXT_SHOWN).map((video) => (
+          <li key={video.id} className="truncate text-[12px] leading-[17px] text-muted" title={video.name}>
+            {video.name}
+          </li>
+        ))}
+        {videos.length > UP_NEXT_SHOWN && <li className="tabular text-[12px] leading-[17px] text-muted">{videos.length - UP_NEXT_SHOWN} more</li>}
+      </ul>
+    </section>
   );
 }
 
@@ -245,7 +280,8 @@ function JobRow({ job, jobs }: { job: JobEvent; jobs: Record<string, JobEvent> }
  */
 export function JobIndicator() {
   const jobs = useEditor((s) => s.jobs);
-  const proxyQueue = useEditor((s) => s.proxyQueue);
+  const queue = useEditor((s) => s.proxyQueue);
+  const assets = useEditor((s) => s.snap?.project.assets);
   const narrow = useWindowSize().w < 1280;
   // The voiceover panel has the Stop of what it reads aloud and of the voice it downloads while it shows them.
   const reading = useVoiceover((s) => s.phase !== "closed" && s.mode === "read");
@@ -258,9 +294,14 @@ export function JobIndicator() {
     setOpen(false);
     if (back) box.current?.querySelector<HTMLElement>("[data-job-capsule]")?.focus();
   };
+  // A stopped task's row goes away with its button, so the focus stays in the list.
+  const keepFocus = () => box.current?.querySelector<HTMLElement>("[role=dialog]")?.focus();
+  const waiting = queue.flatMap((path) => (jobs[`proxy:${path}`] ? [] : (assets?.find((a) => a.path === path) ?? [])));
+  // Between two preview copies, while Nuzky tries whether the next video needs one, nothing runs for a moment.
+  const over = running.length === 0 && waiting.length === 0;
   useEffect(() => {
-    if (running.length === 0) setOpen(false);
-  }, [running.length]);
+    if (over) setOpen(false);
+  }, [over]);
   useEffect(() => {
     if (!open) return;
     if (keyboard.current) box.current?.querySelector<HTMLElement>("[role=dialog]")?.focus();
@@ -280,88 +321,69 @@ export function JobIndicator() {
       window.removeEventListener("keydown", key, true);
     };
   }, [open]);
-  if (running.length === 0) return null;
-  const j =
+  if (running.length === 0 && (!open || over)) return null;
+  const j: JobEvent | undefined =
     // Its Stop is here (and in Get set up for the download it started); recognition has its own in its tab.
     running.find((x) => x.kind === "speech-model" || x.kind === "vision-models" || x.kind === "scene-model" || x.kind === "separation-model" || x.kind === "enhance-model" || x.kind === "object-model" || x.kind === "voice-model") ??
     running.find((x) => x.kind === "captions" || x.kind === "transcript") ??
     // Ahead of the audio prepared beside them, so their Stop is there.
     running.find((x) => x.kind === "proxy" || x.kind === "agent" || x.kind === "beats" || x.kind === "zooms" || x.kind === "stabilize" || x.kind === "enhance" || x.kind === "object") ??
     running[0];
-  const progress = jobProgress(j, jobs);
+  const progress = j ? jobProgress(j, jobs) : 0;
   const pct = progress > 0 ? `${Math.round(progress * 100)}%` : null;
+  const status = j ? (j.phase ?? j.label) : "Preparing previews";
   // A reframe, a follow or a split of sound shows its progress and Stop on the preview, finding and making reels and reading text aloud beside their button.
   const onStage =
-    j.kind === "audio" || j.kind === "matte" || j.kind === "eyes" || j.kind === "reframe" || j.kind === "follow" || j.kind === "faces" || j.kind === "reels" || j.kind === "reels-find" || j.kind === "split-sound" || (j.kind === "speech" && reading);
-  const stoppable =
-    !onStage &&
-    (j.kind === "proxy" || j.kind === "agent" || j.kind === "beats" || j.kind === "zooms" || j.kind === "stabilize" || j.kind === "enhance" || j.kind === "object" || j.kind === "speech" || j.kind === "dub" || j.kind === "own-voice" || j.kind in MODEL_STOP);
+    !j || j.kind === "audio" || j.kind === "matte" || j.kind === "eyes" || j.kind === "reframe" || j.kind === "follow" || j.kind === "faces" || j.kind === "reels" || j.kind === "reels-find" || j.kind === "split-sound" || (j.kind === "speech" && reading);
   const body = (
     <>
       <Loader2 size={14} className="shrink-0 animate-spin text-accent" />
-      <span className={narrow ? "sr-only" : "max-w-[220px] truncate"}>{j.phase ?? j.label}</span>
+      <span className={narrow ? "sr-only" : "max-w-[220px] truncate"}>{status}</span>
       {pct && <span className="tabular text-muted">{pct}</span>}
-      {running.length > 1 && <span className="text-muted">+{running.length - 1}</span>}
+      {running.length > 1 && <span className="text-muted">
+          +{running.length - 1}
+          <span className="sr-only"> more tasks</span>
+        </span>}
     </>
   );
-  const rank = (job: JobEvent) => (job.id === j.id ? 0 : job.kind === "proxy" ? 1 : job.kind === "audio" ? 2 : 3);
+  const rank = (job: JobEvent) => (job.id === j?.id ? 0 : job.kind === "proxy" ? 1 : job.kind === "audio" ? 2 : 3);
   const ordered = [...running].sort((a, b) => rank(a) - rank(b));
   return (
     <div className="relative" ref={box}>
-      <div className={`bar flex h-[34px] items-center rounded-full text-[12px] font-medium text-fg ${stoppable ? "gap-0.5 pr-1" : ""}`}>
+      <div className={`bar flex h-[34px] items-center rounded-full text-[12px] font-medium text-fg ${onStage ? "" : "gap-0.5 pr-1"}`}>
         <button
           type="button"
           data-job-capsule
           aria-haspopup="dialog"
           aria-expanded={open}
-          title={narrow ? (j.phase ?? j.label) : "Show background tasks"}
+          title={`${status}. Show background tasks`}
           onClick={(ev) => {
             keyboard.current = ev.detail === 0;
             setOpen((shown) => !shown);
           }}
-          className={`flex h-full items-center gap-1.5 rounded-full pl-3 transition-colors duration-[120ms] ease-out hover:bg-white/[.09] ${stoppable ? "pr-1" : "pr-3"}`}
+          className={`flex h-full items-center gap-1.5 rounded-full pl-3 transition-colors duration-[120ms] ease-out hover:bg-white/[.09] ${onStage ? "pr-3" : "pr-1"}`}
         >
           <span className="flex items-center gap-1.5" role="status">
             {body}
           </span>
+          <ChevronDown size={12} className="shrink-0 text-muted" />
         </button>
-        {stoppable && (
-          <Button pill className="h-6 shrink-0 px-2.5 text-[12px]" aria-label={stopTitle(j)} title={stopTitle(j)} onClick={() => stopJob(j)}>
-            Stop
-          </Button>
-        )}
+        {!onStage && <JobButton job={j} onPress={() => SHOW_KINDS.has(j.kind) && close(false)} />}
       </div>
       {open && (
         <div
+          data-exit
           role="dialog"
           aria-label="Background tasks"
           tabIndex={-1}
           onKeyDown={(ev) => ev.stopPropagation()}
           className="overlay overlay-solid menu-in outline-none absolute right-0 top-[42px] z-50 flex w-[22rem] max-w-[calc(100vw-1rem)] origin-top-right flex-col rounded-[14px] shadow-[inset_0_0_0_1px_rgb(255_255_255/.12),0_16px_40px_rgb(0_0_0/.6)]"
         >
-          <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-2 text-[12px] font-semibold text-fg">
-            <span>
-              {running.length} running{proxyQueue.length > 0 ? ` · ${proxyQueue.length} waiting` : ""}
-            </span>
-          </div>
-          <div className="scroll-shown flex max-h-[20rem] flex-col overflow-y-auto pb-1">
+          <div className="scroll-shown flex max-h-[min(24rem,calc(100vh-7rem))] flex-col overflow-y-auto py-1.5">
             {ordered.map((job) => (
-              <JobRow key={job.id} job={job} jobs={jobs} />
+              <JobRow key={job.id} job={job} jobs={jobs} onPress={() => (SHOW_KINDS.has(job.kind) ? close(false) : keepFocus())} />
             ))}
-            {proxyQueue.length > 0 && (
-              <>
-                <div className="mx-4 my-1 border-t border-white/[.07]" />
-                <div className="px-4 pt-2 pb-1 text-[12px] font-medium text-muted">Up next ({proxyQueue.length})</div>
-                <div className="flex flex-col gap-0.5 px-4 pb-2">
-                  {proxyQueue.slice(0, 50).map((item) => (
-                    <span key={item.id} className="truncate text-[12px] text-muted" title={item.name}>
-                      {item.name}
-                    </span>
-                  ))}
-                  {proxyQueue.length > 50 && <span className="text-[12px] text-muted">+{proxyQueue.length - 50} more</span>}
-                </div>
-              </>
-            )}
+            {waiting.length > 0 && <UpNext videos={waiting} making={running.find((x) => x.kind === "proxy")} onPress={keepFocus} />}
           </div>
         </div>
       )}

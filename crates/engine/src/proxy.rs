@@ -18,8 +18,7 @@ use ffmpeg_next as ff;
 use crate::audio::lock_cache;
 use crate::hold;
 use crate::media::{
-    VideoDecoder, file_key, is_full_range, is_image_format, matrix, open_input, set_sws_colorspace, sws_colorspace,
-    video_stream,
+    Scaler, VideoDecoder, file_key, is_full_range, is_image_format, matrix, open_input, sws_colorspace, video_stream,
 };
 
 /// Raised whenever proxies are made differently, so ones made before are made again.
@@ -301,6 +300,9 @@ fn decode_parts(
     }
 }
 
+/// On one thread, scaling 4K held up both the decoder and the encoder; more than two gain nothing (docs/PERFORMANCE.md).
+const SCALING_THREADS: i64 = 2;
+
 /// What a scaler was built for: source format and size, destination size, matrix and full range.
 type ScalerKey = (Pixel, u32, u32, u32, u32, color::Space, bool);
 
@@ -314,7 +316,7 @@ fn encode_parts(
 ) -> Result<()> {
     let send = |batch| batches.send(Ok(batch)).map_err(|_| anyhow::anyhow!("Stopped"));
     let mut encoder = None;
-    let mut scaler: Option<(ScalerKey, scaling::Context, frame::Video)> = None;
+    let mut scaler: Option<(ScalerKey, Scaler, frame::Video)> = None;
     for message in decoded {
         match message? {
             Decoded::Frame(part, t, mut f) => {
@@ -330,18 +332,22 @@ fn encode_parts(
                 };
                 if f.format() == Pixel::YUV420P && f.width() == w && f.height() == h {
                     f.set_pts(Some(t));
+                    // The original's frame types would be forced on the encoder, which places its own keyframes.
+                    f.set_kind(ff::util::picture::Type::None);
                     enc.send_frame(&f)?;
                 } else {
                     let key = (f.format(), f.width(), f.height(), w, h, matrix(&f), is_full_range(&f));
                     if scaler.as_ref().is_none_or(|(cached, ..)| *cached != key) {
                         let (format, sw, sh, _, _, space, full) = key;
-                        let mut ctx =
-                            scaling::Context::get(format, sw, sh, Pixel::YUV420P, w, h, scaling::Flags::BILINEAR)?;
-                        set_sws_colorspace(&mut ctx, sws_colorspace(space), full, sws_colorspace(space), full);
-                        scaler = Some((key, ctx, frame::Video::new(Pixel::YUV420P, w, h)));
+                        // Only the size and bit depth change: the same matrix and range on both sides.
+                        let colours = [(sws_colorspace(space), full); 2];
+                        let to = (Pixel::YUV420P, w, h);
+                        let flags = scaling::Flags::BILINEAR;
+                        let made = Scaler::on_threads(SCALING_THREADS, (format, sw, sh), to, flags, colours)?;
+                        scaler = Some((key, made, frame::Video::new(Pixel::YUV420P, w, h)));
                     }
-                    let (_, ctx, yuv) = scaler.as_mut().expect("scaler was just built");
-                    ctx.run(&f, yuv)?;
+                    let (_, scaler, yuv) = scaler.as_mut().expect("scaler was just built");
+                    scaler.run(&f, yuv)?;
                     yuv.set_pts(Some(t));
                     enc.send_frame(yuv)?;
                 }

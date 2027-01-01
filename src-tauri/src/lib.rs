@@ -826,7 +826,6 @@ const FILES_READ_AT_ONCE: usize = 4;
 async fn probe_media(
     paths: Vec<String>,
 ) -> CmdResult<(Vec<nuzky_engine::model::Asset>, Vec<ImportFailure>, Vec<ImportFailure>)> {
-    let added_ms = nuzky_engine::media::now_ms();
     let probed = tauri::async_runtime::spawn_blocking(move || {
         nuzky_core::jobs::several(paths, FILES_READ_AT_ONCE, |p| {
             // FFmpeg would open URLs and protocol prefixes; only local files are media.
@@ -860,10 +859,7 @@ async fn probe_media(
             silent.push(ImportFailure { path: path.clone(), error: why.into() });
         }
         match result {
-            Ok(mut asset) => {
-                asset.added_ms = added_ms;
-                assets.push(asset);
-            }
+            Ok(a) => assets.push(a),
             Err(e) => failed.push(ImportFailure { path, error: format!("{e:#}") }),
         }
     }
@@ -897,6 +893,28 @@ async fn import_media(app: AppHandle, paths: Vec<String>, expected_epoch: Option
 fn missing_media(state: State<'_, AppState>, expected_epoch: Option<String>) -> CmdResult<Vec<String>> {
     let project = lock_session(&state.session, expected_epoch.as_deref())?.host.session.state().map_err(err)?.project;
     Ok(nuzky_session::missing(&project))
+}
+
+/// When each of the media was recorded, by id, or null where nothing says so, as when its file is gone.
+#[tauri::command]
+async fn media_dates(
+    state: State<'_, AppState>,
+    asset_ids: Vec<String>,
+    expected_epoch: Option<String>,
+) -> CmdResult<HashMap<String, Option<nuzky_engine::capture::FileDate>>> {
+    let project = lock_session(&state.session, expected_epoch.as_deref())?.host.session.state().map_err(err)?.project;
+    tauri::async_runtime::spawn_blocking(move || {
+        use nuzky_engine::model::{Asset, AssetKind};
+        let wanted = project.assets.into_iter().filter(|a| asset_ids.contains(&a.id)).collect();
+        nuzky_core::jobs::several(wanted, FILES_READ_AT_ONCE, |asset: Asset| {
+            let photo = asset.kind == AssetKind::Image;
+            (asset.id, nuzky_engine::capture::file_date(Path::new(&asset.path), photo))
+        })
+        .into_iter()
+        .collect()
+    })
+    .await
+    .map_err(err)
 }
 
 #[derive(Serialize)]
@@ -1586,13 +1604,13 @@ fn cancel_job(state: State<'_, AppState>, id: String) {
         let _ = state.session.lock().unwrap().host.jobs.get(job, true);
         return;
     }
+    // A preview proxy the user stopped, also one still waiting its turn, stays stopped until the app restarts.
+    if let Some(source) = id.strip_prefix("proxy:") {
+        let proxy = nuzky_engine::proxy::proxy_path(&state.cache_dir, Path::new(source));
+        state.proxy_skipped.lock().unwrap().insert(proxy);
+    }
     if let Some(flag) = state.jobs.lock().unwrap().get(&id) {
         flag.store(true, std::sync::atomic::Ordering::Relaxed);
-        // A preview proxy the user stopped stays stopped until the app restarts.
-        if let Some(source) = id.strip_prefix("proxy:") {
-            let proxy = nuzky_engine::proxy::proxy_path(&state.cache_dir, Path::new(source));
-            state.proxy_skipped.lock().unwrap().insert(proxy);
-        }
         // An object the user stopped following is followed again when they say so.
         if let Some(source) = id.strip_prefix("object:") {
             state.objects_skipped.lock().unwrap().insert(source.to_owned());
@@ -1955,6 +1973,7 @@ pub fn run() {
             import_media,
             relink_media,
             missing_media,
+            media_dates,
             thumbnail,
             waveform,
             match_gain,

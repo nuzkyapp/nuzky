@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use nuzky_engine::edit::{EditCmd, MAX_SPEED, MAX_TRANSITION_US, MIN_SPEED, new_id};
-use nuzky_engine::media::{now_ms, probe};
+use nuzky_engine::media::probe;
 use nuzky_engine::model::{
     Asset, AssetKind, BOX_RADIUS, CAPTIONS_TRACK, Clip, ClipContent, Imported, Keyframe, MAX_LEFT_OUT, Project,
     TextAlign, TextStyle, Track, TrackKind, Transform, Transition, TransitionKind,
@@ -214,8 +214,6 @@ fn assets(timeline: &timeline::ImportedTimeline, project: &Project, left: &mut L
                     part: None,
                     empty_shot: false,
                     speech: None,
-                    added_ms: now_ms(),
-                    created_ms: 0,
                 }
             });
             out.by_path.insert(key, asset.id.clone());
@@ -474,50 +472,5 @@ fn lanes(
             clips,
             translation: None,
         });
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn missing_media_stand_in_keeps_when_it_was_added_and_validates() {
-        let timeline = timeline::ImportedTimeline {
-            name: "Missing".into(),
-            tracks: vec![timeline::Track {
-                name: "Video 1".into(),
-                kind: timeline::TrackKind::Video,
-                hidden: false,
-                muted: false,
-                clips: vec![timeline::MediaClip {
-                    name: "missing.mp4".into(),
-                    path: Some(std::env::temp_dir().join("nuzky-import-missing.mp4")),
-                    source_in_us: 0,
-                    source_out_us: 2_000_000,
-                    start_us: 0,
-                    duration_us: 2_000_000,
-                    speed: 1.0,
-                    volume: None,
-                    transform: None,
-                    keyframes: Vec::new(),
-                    transition_in: None,
-                    still: false,
-                    media_size: Some((1920, 1080)),
-                    fade_in_us: 0,
-                    fade_out_us: 0,
-                }],
-                texts: Vec::new(),
-            }],
-            ..Default::default()
-        };
-        let mut project = Project::new("import");
-        let mut left = Left::default();
-        let imported = assets(&timeline, &project, &mut left);
-        assert_eq!(imported.list.len(), 1);
-        assert!(imported.list[0].added_ms > 0);
-        project.assets = imported.list;
-        project.version = project.format();
-        nuzky_session::validate(&project).unwrap();
     }
 }

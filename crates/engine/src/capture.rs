@@ -89,6 +89,36 @@ pub fn capture(path: &Path) -> Result<Capture> {
     Ok(capture)
 }
 
+/// When a file was made, for sorting: what the file itself says, else its dates on disk.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum FileDate {
+    /// As `Capture::recorded_at`.
+    Recorded(String),
+    /// Milliseconds since 1970.
+    OnDisk(u64),
+}
+
+/// `photo` reads only its EXIF, as opening a picture as `capture` does decodes the whole of it.
+pub fn file_date(path: &Path, photo: bool) -> Option<FileDate> {
+    let recorded = if photo {
+        find_exif(path).and_then(|exif| exif::read(&exif).recorded_at)
+    } else {
+        capture(path).ok().and_then(|capture| capture.recorded_at)
+    };
+    recorded.map(FileDate::Recorded).or_else(|| on_disk_ms(path).map(FileDate::OnDisk))
+}
+
+/// The earlier of a file's creation and last change, as a copy is created later than it was last changed.
+fn on_disk_ms(path: &Path) -> Option<u64> {
+    let metadata = std::fs::metadata(path).ok()?;
+    [metadata.created(), metadata.modified()]
+        .into_iter()
+        .filter_map(|time| Some(time.ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_millis() as u64))
+        .filter(|ms| *ms > 0)
+        .min()
+}
+
 fn tag_list(metadata: ffmpeg_next::DictionaryRef<'_>) -> Vec<(String, String)> {
     metadata.iter().map(|(k, v)| (k.to_owned(), v.to_owned())).collect()
 }

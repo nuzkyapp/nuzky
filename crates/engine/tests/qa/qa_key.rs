@@ -43,9 +43,8 @@ fn set_key(project: &mut Project, track: usize, key: ChromaKey) {
 /// The picture at `path` over a plain one on the main track, with `key`.
 fn over(dir: &Path, path: &Path, key: ChromaKey) -> Project {
     let mut project = Project::new("key");
-    let top = Asset { added_ms: 0, created_ms: 0, ..probe(path, "top".into()).unwrap() };
-    let below =
-        Asset { added_ms: 0, created_ms: 0, ..probe(&patches(dir, "below", &[BELOW; 3]), "below".into()).unwrap() };
+    let top = probe(path, "top".into()).unwrap();
+    let below = probe(&patches(dir, "below", &[BELOW; 3]), "below".into()).unwrap();
     (project.canvas.width, project.canvas.height) = (top.width, top.height);
     let mut plain = clip("below", "below", 0, 2_000_000);
     if let ClipContent::Media { transform, .. } = &mut plain.content {

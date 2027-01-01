@@ -79,6 +79,8 @@ export const api = {
     invoke<{ snapshot: Snapshot; added: string[]; failed: { path: string; error: string }[]; silent: { path: string; error: string }[] }>("import_media", { paths, expectedEpoch: epoch }),
   /** The media whose file is gone now, by id. */
   missingMedia: (epoch: Epoch) => invoke<string[]>("missing_media", { expectedEpoch: epoch }),
+  /** When each of the media was recorded, by id, for `new Date()`; null where nothing says so. */
+  mediaDates: (assetIds: string[], epoch: Epoch) => invoke<Record<string, string | number | null>>("media_dates", { assetIds, expectedEpoch: epoch }),
   /** Points missing media at `path`, and the project's other missing media at files of the same names found where it moved too, as one step; `relinked` lists them all. */
   relinkMedia: (assetId: string, path: string, epoch: Epoch) => invoke<{ snapshot: Snapshot; relinked: string[] }>("relink_media", { assetId, path, expectedEpoch: epoch }),
   thumbnail: (assetId: string) => invoke<string | null>("thumbnail", { assetId }),

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
+import { showAllMedia } from "./mediaView";
 import { runAutomatically } from "./plugins";
 import { aiLocked, currentEpoch, useEditor } from "./store";
 import type { Part, YoutubeVideo } from "./types";
@@ -21,6 +22,7 @@ export async function addYoutubeVideo(video: YoutubeVideo, part: Part | null, ur
   const addId = `youtube-${++adds}`;
   const pending = { key: -adds, name: video.title, kind: "video" as const, stop: () => api.youtubeVideoStopAdd(addId) };
   useEditor.setState({ importing: [...useEditor.getState().importing, pending] });
+  showAllMedia();
   try {
     setSnap(await api.youtubeVideoAdd(video, part, addId, currentEpoch()));
     void runAutomatically("import");

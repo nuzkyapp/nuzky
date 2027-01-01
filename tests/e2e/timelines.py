@@ -190,9 +190,8 @@ input.dispatchEvent(new Event('input', {bubbles: true})); return true;"""), 5)
     r.wait_saved()
 
     saved = json.loads(r.saved_project().read_text())
-    r.check('the file says format 20 and which timeline is open in its own fields',
-            saved['version'] == 20 and any(a.get('addedMs', 0) > 0 for a in saved['assets'])
-            and [(t['name'], 'content' in t) for t in saved['timelines']] == [('Timeline 1', True), ('Short', False)], saved['timelines'][1])
+    r.check('the file says the format that holds timelines, with the open one in its own fields',
+            saved['version'] == 16 and [(t['name'], 'content' in t) for t in saved['timelines']] == [('Timeline 1', True), ('Short', False)], saved['timelines'][1])
     r.s.close()
     r.s = Session()
     wait(lambda: r.s.run('return !!window.__nuzky?.store.getState().snap', retries=3), 60)

@@ -409,7 +409,11 @@ function useBackendEvents() {
       }),
     );
     offs.push(listen<JobEvent>("job", (e) => onJob(e.payload)));
-    offs.push(listen<{ id: string; name: string }[]>("proxy-queue", (e) => useEditor.setState({ proxyQueue: e.payload })));
+    offs.push(
+      listen<string[]>("proxy-queue", (e) => {
+        if (e.payload.join("\n") !== useEditor.getState().proxyQueue.join("\n")) useEditor.setState({ proxyQueue: e.payload });
+      }),
+    );
     offs.push(listen<HeardWords>("speech-heard", (e) => onSpeechHeard(e.payload)));
     offs.push(listen<string>("agent-tool", (e) => agentUsed(e.payload)));
     offs.push(listen<ModelQuestion | null>("speech-model-question", (e) => useEditor.setState({ speechModelQuestion: e.payload })));

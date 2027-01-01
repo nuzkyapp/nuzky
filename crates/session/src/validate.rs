@@ -104,8 +104,6 @@ fn validate_open(project: &Project) -> Result<()> {
             "INVALID_PROJECT: asset {} timing",
             asset.id
         );
-        ensure!(asset.added_ms >= 0, "INVALID_PROJECT: asset {} added time", asset.id);
-        ensure!(asset.created_ms >= 0, "INVALID_PROJECT: asset {} created time", asset.id);
         local_media_path(&asset.path)?;
         if let Some(part) = asset.part {
             ensure!(
@@ -1490,22 +1488,6 @@ mod tests {
         for (what, change) in broken {
             let error = with(change).unwrap_err().to_string();
             assert!(error.starts_with("INVALID_PROJECT"), "{what}: {error}");
-        }
-    }
-
-    #[test]
-    fn an_asset_added_before_the_epoch_is_refused() {
-        for (field, label) in [("added", "added time"), ("created", "created time")] {
-            let mut project = Project::new("added");
-            let asset = if field == "added" {
-                Asset { added_ms: -1, ..asset("clip", AssetKind::Video) }
-            } else {
-                Asset { created_ms: -1, ..asset("clip", AssetKind::Video) }
-            };
-            project.assets.push(asset);
-            project.version = project.format();
-            let error = validate(&project).unwrap_err().to_string();
-            assert!(error.starts_with("INVALID_PROJECT:") && error.contains(label), "{error}");
         }
     }
 }

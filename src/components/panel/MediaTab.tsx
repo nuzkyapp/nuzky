@@ -1,7 +1,8 @@
-import { useEffect, useLayoutEffect, useState, type MouseEvent } from "react";
-import { AppWindow, ArrowDownWideNarrow, AudioLines, CalendarDays, Check, ChevronDown, Eye, Film, FolderSearch, Layers2, Monitor, MonitorDot, PictureInPicture2, Plus, SearchX, Trash2, TriangleAlert, UsersRound } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AppWindow, ArrowDownWideNarrow, AudioLines, Check, Eye, Film, FolderSearch, Layers2, Monitor, MonitorDot, PictureInPicture2, Plus, SearchX, Trash2, TriangleAlert, UsersRound, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { closeSource, openSource, useSource } from "../../lib/source";
+import { KINDS, PERIODS, SORTS, showAllMedia, useMediaView, useViewOf, viewed } from "../../lib/mediaView";
 import { usedAssets, useEditor } from "../../lib/store";
 import { formatDuration } from "../../lib/time";
 import { openYoutube } from "../../lib/youtube";
@@ -14,7 +15,7 @@ import { api, errorText } from "../../lib/api";
 import { startRecording, useScreen } from "../../lib/screen";
 import type { ScreenWindow } from "../../lib/types";
 import type { Asset } from "../../lib/types";
-import { Chip, FadeImg, Menu, ProgressBar, lockedProps, useLockReason } from "../ui";
+import { Chip, FadeImg, IconButton, LockReason, Menu, ProgressBar, lockedProps, useLockReason } from "../ui";
 import { ImportPlaceholder, ImportTile, KindIcon, addAtPlayhead, addOverlay, addPictureInPicture, assetDragHandler, pickAndImport, pickAndRelink, removeAsset } from "./assets";
 import { EmptyShots, useEmptyShots } from "./EmptyShots";
 import { ariaKeys, useKeyLabels } from "../../lib/keys";
@@ -293,107 +294,78 @@ function RecordTile({ compact = false, className = "" }: { compact?: boolean; cl
   );
 }
 
-/** The 26 px capsule the date and sort menu buttons share with Chip. */
-const MENU_CAPSULE = "flex h-[26px] items-center gap-1.5 rounded-full px-2.5 text-[12px] font-medium transition-colors duration-[120ms] ease-out";
+/** Where the focus goes when the control that had it goes away with the filter. */
+const focusSort = () => document.querySelector<HTMLElement>("[data-media-sort]")?.focus({ preventScroll: true });
 
-type KindFilter = "all" | "video" | "image" | "audio";
-type DateFilter = "any" | "today" | "week" | "month";
-
-const DATE_FILTERS: { value: DateFilter; label: string }[] = [
-  { value: "any", label: "Any time" },
-  { value: "today", label: "Today" },
-  { value: "week", label: "Last 7 days" },
-  { value: "month", label: "Last 30 days" },
-];
-
-const DATE_LABELS: Record<DateFilter, string> = Object.fromEntries(DATE_FILTERS.map((d) => [d.value, d.label])) as Record<
-  DateFilter,
-  string
->;
-
-const KIND_FILTERS: { value: KindFilter; label: string }[] = [
-  { value: "all", label: "All" },
-  { value: "video", label: "Videos" },
-  { value: "image", label: "Images" },
-  { value: "audio", label: "Audio" },
-];
-
-type Sort = "newest" | "oldest" | "name" | "nameDesc" | "kind";
-
-const SORTS: { value: Sort; label: string }[] = [
-  { value: "newest", label: "Newest first" },
-  { value: "oldest", label: "Oldest first" },
-  { value: "name", label: "Name A–Z" },
-  { value: "nameDesc", label: "Name Z–A" },
-  { value: "kind", label: "Kind" },
-];
-
-const SORT_LABELS: Record<Sort, string> = Object.fromEntries(SORTS.map((s) => [s.value, s.label])) as Record<Sort, string>;
-
-/** Where a filter-row menu opens: under its button, marked opened by the keyboard. */
-type MenuAnchor = { x: number; y: number; keyboard: boolean; opener: HTMLElement };
-type FilterMenu = MenuAnchor & { id: "date" | "sort" };
-
-function anchorMenu(id: FilterMenu["id"], e: MouseEvent<HTMLButtonElement>): FilterMenu {
-  const r = e.currentTarget.getBoundingClientRect();
-  return { id, x: r.left, y: r.bottom + 4, keyboard: e.detail === 0, opener: e.currentTarget };
-}
-
-const byName = (a: Asset, b: Asset) => a.name.localeCompare(b.name, "en", { numeric: true, sensitivity: "base" });
-const kindOrder = (kind: Asset["kind"]) => (kind === "video" ? 0 : kind === "image" ? 1 : 2);
-const mediaDate = (a: Asset) => a.createdMs || a.addedMs || 0;
-
-function bySort(sort: Sort, a: Asset, b: Asset) {
-  switch (sort) {
-    case "newest":
-      return mediaDate(b) - mediaDate(a) || byName(a, b);
-    case "oldest":
-      return mediaDate(a) - mediaDate(b) || byName(a, b);
-    case "name":
-      return byName(a, b);
-    case "nameDesc":
-      return byName(b, a);
-    case "kind":
-      return kindOrder(a.kind) - kindOrder(b.kind);
-  }
+/** Which kinds Media shows, and a menu of the order and the time the files are from. */
+function MediaFilters({ assets, view }: { assets: Asset[]; view: ReturnType<typeof useViewOf>["view"] }) {
+  const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean; opener: HTMLElement } | null>(null);
+  const close = () => {
+    menu?.opener.focus({ preventScroll: true });
+    setMenu(null);
+  };
+  const kinds = KINDS.filter((k) => view.kind === k.value || assets.some((a) => a.kind === k.value));
+  const sorted = SORTS.find((s) => s.value === view.sort)!.label;
+  const period = PERIODS.find((p) => p.value === view.period)!.short;
+  return (
+    <div className="mx-3.5 flex items-start gap-1.5">
+      <div role="group" aria-label="Show only" className="flex min-w-0 flex-1 flex-wrap gap-1.5">
+        {kinds.length > 1 &&
+          kinds.map((k) => (
+            <Chip key={k.value} pressed={view.kind === k.value} onClick={() => useMediaView.setState({ kind: view.kind === k.value ? null : k.value })}>
+              {k.label}
+            </Chip>
+          ))}
+        {view.period !== "any" && (
+          <Chip pressed aria-label={`${period}, show any time`} title="Show any time" onClick={() => { useMediaView.setState({ period: "any" }); focusSort(); }} className="flex items-center gap-1 pr-2!">
+            {period} <X size={12} />
+          </Chip>
+        )}
+      </div>
+      <IconButton
+        label={`Sort and filter (${sorted})`}
+        data-media-sort
+        aria-haspopup="menu"
+        aria-expanded={!!menu}
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          setMenu({ x: r.right, y: r.bottom + 4, keyboard: e.detail === 0, opener: e.currentTarget });
+        }}
+        className={`h-[26px]! w-[26px]! ${view.sort !== "added" ? "text-accent!" : ""}`}
+      >
+        <ArrowDownWideNarrow size={15} />
+      </IconButton>
+      {menu && (
+        <Menu
+          label="Sort and filter"
+          at={{ ...menu, align: "end" }}
+          keyboard={menu.keyboard}
+          minWidth={180}
+          onClose={close}
+          items={[
+            ...SORTS.map((s) => ({ label: s.label, checked: view.sort === s.value, run: () => useMediaView.setState({ sort: s.value }) })),
+            "separator" as const,
+            ...PERIODS.map((p) => ({ label: p.label, checked: view.period === p.value, run: () => useMediaView.setState({ period: p.value }) })),
+          ]}
+        />
+      )}
+    </div>
+  );
 }
 
 export function MediaTab() {
   const { key } = useKeyLabels();
   const assets = useEditor(useShallow((s) => s.snap?.project.assets.filter((a) => !a.emptyShot) ?? []));
   const importing = useEditor((s) => s.importing);
-  const [kindFilter, setKindFilter] = useState<KindFilter>("all");
-  const [dateFilter, setDateFilter] = useState<DateFilter>("any");
-  const [sort, setSort] = useState<Sort>("newest");
-  const [filterMenu, setFilterMenu] = useState<FilterMenu | null>(null);
-  const projectPath = useEditor((s) => s.snap?.path);
-  useLayoutEffect(() => {
-    setKindFilter("all");
-    setDateFilter("any");
-    setSort("newest");
-    setFilterMenu(null);
-  }, [projectPath]);
-  useEffect(() => {
-    if (assets.length === 0) setFilterMenu(null);
-  }, [assets.length]);
-  const now = Date.now();
-  const midnight = new Date(now);
-  midnight.setHours(0, 0, 0, 0);
-  const cutoff = dateFilter === "today" ? midnight.getTime() : dateFilter === "week" ? now - 7 * 86400000 : dateFilter === "month" ? now - 30 * 86400000 : 0;
-  const filtered = assets.filter((a) => {
-    const at = mediaDate(a);
-    return (kindFilter === "all" || a.kind === kindFilter) && (dateFilter === "any" || (at > 0 && at >= cutoff));
-  });
-  const sorted = [...filtered].sort((a, b) => bySort(sort, a, b));
+  const epoch = useEditor((s) => s.snap?.sessionEpoch);
+  const { view, ready } = useViewOf(assets, epoch);
+  const shown = useMemo(() => (ready ? viewed(assets, view) : assets), [assets, view, ready]);
+  const grid = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => grid.current?.scrollTo(0, 0), [view.kind, view.period, view.sort]);
   // While shots wait for footage, the videos and pictures to drag there come before the template's music.
   const filling = useEmptyShots().length > 0;
   const team = useVideoTeam();
-  const listed = filling ? [...sorted].sort((a, b) => Number(a.kind === "audio") - Number(b.kind === "audio")) : sorted;
-  const closeFilterMenu = () => {
-    filterMenu?.opener.focus({ preventScroll: true });
-    setFilterMenu(null);
-  };
-  const noMatch = assets.length > 0 && filtered.length === 0 && importing.length === 0;
+  const listed = filling ? [...shown].sort((a, b) => Number(a.kind === "audio") - Number(b.kind === "audio")) : shown;
   return (
     <div className="@container flex min-h-0 flex-1 flex-col gap-3.5 pt-3.5">
       <EmptyShots />
@@ -417,107 +389,38 @@ export function MediaTab() {
             <YoutubeTile compact />
             <RecordTile compact />
           </div>
-          {assets.length > 0 && (
-            <div className="mx-3.5 flex flex-wrap items-center gap-1.5">
-              <div role="group" aria-label="Kind of media" className="flex flex-wrap items-center gap-1.5">
-                {KIND_FILTERS.map((f) => (
-                  <Chip key={f.value} pressed={kindFilter === f.value} onClick={() => setKindFilter(f.value)}>
-                    {f.label}
-                  </Chip>
-                ))}
+          {assets.length > 1 && (
+            <LockReason.Provider value={null}>
+              <MediaFilters assets={assets} view={view} />
+            </LockReason.Provider>
+          )}
+          <div ref={grid} className="scroll-shown grid min-h-0 grid-cols-[repeat(auto-fill,minmax(106px,1fr))] content-start gap-x-2 gap-y-3 overflow-y-auto px-3.5 pb-6">
+            {team && (
+              <>
+                <div className="col-span-full">
+                  <TeamImages team={team} />
+                </div>
+                <h3 className="col-span-full flex items-baseline gap-1.5 text-[13px] font-semibold text-fg">
+                  This video <span className="tabular text-[12px] font-normal text-muted">{listed.length}</span>
+                </h3>
+              </>
+            )}
+            {listed.map((a) => (
+              <MediaItem key={a.id} asset={a} />
+            ))}
+            {listed.length === 0 && importing.length === 0 && (
+              <div className="col-span-full flex flex-col items-center gap-1.5 px-6 py-10 text-center">
+                <SearchX size={22} className="text-muted" />
+                <p className="text-[13px] font-medium text-fg">No media matches</p>
+                <button type="button" onClick={() => { showAllMedia(); focusSort(); }} className="text-[12px] font-medium text-accent transition-colors duration-[120ms] ease-out hover:brightness-125">
+                  Show all media
+                </button>
               </div>
-              <button
-                type="button"
-                aria-haspopup="menu"
-                aria-expanded={filterMenu?.id === "date"}
-                title="Filter by date"
-                onClick={(e) => setFilterMenu(anchorMenu("date", e))}
-                className={`${MENU_CAPSULE} ${
-                  dateFilter !== "any"
-                    ? "bg-accent/[.18] text-fg shadow-[inset_0_0_0_1px_rgb(41_151_255/.5)] hover:brightness-125"
-                    : "bg-white/[.06] text-muted hover:text-fg"
-                }`}
-              >
-                <CalendarDays size={13} className="shrink-0" />
-                <span>{DATE_LABELS[dateFilter]}</span>
-                <ChevronDown size={12} className="shrink-0" />
-              </button>
-              {filterMenu?.id === "date" && (
-                <Menu
-                  label="Date"
-                  at={filterMenu}
-                  keyboard={filterMenu.keyboard}
-                  onClose={closeFilterMenu}
-                  items={DATE_FILTERS.map((d) => ({
-                    label: d.label,
-                    checked: dateFilter === d.value,
-                    run: () => setDateFilter(d.value),
-                  }))}
-                />
-              )}
-              <button
-                type="button"
-                aria-haspopup="menu"
-                aria-expanded={filterMenu?.id === "sort"}
-                title="Sort media"
-                onClick={(e) => setFilterMenu(anchorMenu("sort", e))}
-                className={`${MENU_CAPSULE} bg-white/[.06] text-muted hover:text-fg`}
-              >
-                <ArrowDownWideNarrow size={13} className="shrink-0" />
-                <span>{SORT_LABELS[sort]}</span>
-                <ChevronDown size={12} className="shrink-0" />
-              </button>
-              {filterMenu?.id === "sort" && (
-                <Menu
-                  label="Sort by"
-                  at={filterMenu}
-                  keyboard={filterMenu.keyboard}
-                  onClose={closeFilterMenu}
-                  items={SORTS.map((s) => ({
-                    label: s.label,
-                    checked: sort === s.value,
-                    run: () => setSort(s.value),
-                  }))}
-                />
-              )}
-            </div>
-          )}
-          {noMatch ? (
-            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-1.5 p-6 text-center">
-              <SearchX size={22} className="text-muted" />
-              <p className="text-[13px] font-medium text-fg">No media matches these filters</p>
-              <p className="text-[12px] text-muted">Try another kind or date.</p>
-              <button
-                type="button"
-                onClick={() => {
-                  setKindFilter("all");
-                  setDateFilter("any");
-                }}
-                className="mt-1 text-[12px] font-medium text-accent transition-colors duration-[120ms] ease-out hover:brightness-125"
-              >
-                Clear filters
-              </button>
-            </div>
-          ) : (
-            <div className="scroll-shown grid min-h-0 grid-cols-[repeat(auto-fill,minmax(106px,1fr))] content-start gap-x-2 gap-y-3 overflow-y-auto px-3.5 pb-6">
-              {team && (
-                <>
-                  <div className="col-span-full">
-                    <TeamImages team={team} />
-                  </div>
-                  <h3 className="col-span-full flex items-baseline gap-1.5 text-[13px] font-semibold text-fg">
-                    This video <span className="tabular text-[12px] font-normal text-muted">{listed.length}</span>
-                  </h3>
-                </>
-              )}
-              {listed.map((a) => (
-                <MediaItem key={a.id} asset={a} />
-              ))}
-              {importing.map((i) => (
-                <ImportPlaceholder key={i.key} name={i.name} onStop={i.stop} />
-              ))}
-            </div>
-          )}
+            )}
+            {importing.map((i) => (
+              <ImportPlaceholder key={i.key} name={i.name} onStop={i.stop} />
+            ))}
+          </div>
         </>
       )}
     </div>

@@ -30,7 +30,7 @@
           "output": "JSON on the standard output. `durationUs` is in microseconds.",
           "errors": "The file is missing or is no media Nuzky reads.",
           "example": "nuzky probe interview.mp4",
-          "result": "{\n  \"id\": \"8d5f388487ef\",\n  \"name\": \"interview.mp4\",\n  \"path\": \"/Users/me/Movies/interview.mp4\",\n  \"kind\": \"video\",\n  \"durationUs\": 43133333,\n  \"width\": 1080,\n  \"height\": 1920,\n  \"fps\": 30.0,\n  \"hasAudio\": true,\n  \"rotation\": 0,\n  \"addedMs\": 1767225600000,\n  \"createdMs\": 1765125736000\n}"
+          "result": "{\n  \"id\": \"8d5f388487ef\",\n  \"name\": \"interview.mp4\",\n  \"path\": \"/Users/me/Movies/interview.mp4\",\n  \"kind\": \"video\",\n  \"durationUs\": 43133333,\n  \"width\": 1080,\n  \"height\": 1920,\n  \"fps\": 30.0,\n  \"hasAudio\": true,\n  \"rotation\": 0\n}"
         }
       ]
     },

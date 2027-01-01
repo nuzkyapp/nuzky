@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorText } from "./api";
+import { showAllMedia } from "./mediaView";
 import { currentEpoch, undoAction, useEditor } from "./store";
 import type { ScreenRecording, ScreenWindow } from "./types";
 
@@ -49,6 +50,7 @@ export async function stopRecording(keep: boolean) {
     const snap = await api.screenRecordStop(keep, !!before && !formatPicked.has(before.path), currentEpoch());
     if (snap) {
       setSnap(snap);
+      showAllMedia();
       const added = snap.project.assets[snap.project.assets.length - 1];
       const { width, height } = snap.project.canvas;
       const shaped = before && (before.project.canvas.width !== width || before.project.canvas.height !== height);

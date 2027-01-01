@@ -173,9 +173,21 @@ On an Apple M3 Pro (11 cores), a 30 s 4K 30 fps 10-bit HEVC clip copied to 1080p
 
 `bilinear` is now used: it matches `qa_proxy`'s reference filter and measured 22 % less CPU, 23 % smaller files and 6 % less wall time. `h264_videotoolbox` stays off by default: two copies in parallel took 11.52 s on hardware against 5.83 s with `libx264`.
 
+Scaling then still held up everything else: in a profile of a 4K copy the thread that scales was busy all the time, nine tenths of it in swscale, while the decoder waited for it three quarters of the time. On two threads the copy is the same file, byte for byte. 60 s of 4K 30 fps 10-bit HEVC at 45 Mbit/s on an M4 Pro (12 cores), five runs each in turns, beside other work that kept the load average at 6 to 20, engine optimised as in a release:
+
+| | Time (s) | Median | Processor time, median |
+|---|---|---|---|
+| Bicubic, parts of 2 s | 7.4, 8.3, 9.2, 14.7, 19.1 | 9.2 s | 50.1 s |
+| Bilinear, longer parts | 6.0, 7.1, 7.2, 7.6, 8.5 | 7.2 s | 48.0 s |
+| and scaling on two threads | 4.7, 5.8, 5.9, 6.5, 6.9 | 5.9 s | 52.7 s |
+| on three | 5.1, 5.9, 6.2, 7.2, 7.6 | 6.2 s | 54.1 s |
+| on eight | 5.5, 5.7, 5.8, 6.0, 7.8 | 5.8 s | 54.8 s |
+
+1080p HEVC took the same time either way, one run each: x264 takes most of it.
+
 What changed in this pass:
 
-- `crates/engine/src/proxy.rs`: adaptive `part_us` (2 to 10 s, `duration / 4` clamped to that range) cuts encoder teardowns on long clips, with `PARTS_AHEAD` lowered to 2 (about 20 s lookahead). The scaler and its destination frame are reused across parts and rebuilt only when format, size, matrix or range changes. A `YUV420P` frame already at proxy size (such as 1080p) skips `sws_scale` and goes straight to the encoder.
+- `crates/engine/src/proxy.rs`: adaptive `part_us` (2 to 10 s, `duration / 4` clamped to that range) cuts encoder teardowns on long clips, with `PARTS_AHEAD` lowered to 2 (about 20 s lookahead). The scaler and its destination frame are reused across parts and rebuilt only when format, size, matrix or range changes, and scaling runs on two threads (below). A `YUV420P` frame already at proxy size (such as 1080p) skips `sws_scale` and goes straight to the encoder.
 - `crates/core/src/prepare.rs`: preview copies are ordered open timeline's visible video tracks first (high `at_once` first, then earliest start), then hidden tracks and closed timelines, then unplaced library assets.
 - `crates/engine/src/plays.rs`: deterministic failures (missing keyframe info, keyframes over 10 s apart, decoder error or cancellation) skip the second try; timing misses still retry once.
 - `crates/core/src/jobs.rs` and `src-tauri/src/lib.rs`: a cancelled preview copy releases its slot immediately, switching projects cancels only proxies for files the next project lacks, and filmstrip decodes are capped at 2 at a time without blocking cache hits or thumbnails.

@@ -96,8 +96,8 @@ interface EditorState {
   /** Timeline zoom in pixels per second. */
   zoom: number;
   jobs: Record<string, JobEvent>;
-  /** Preview copies waiting for the one being made, from the `proxy-queue` event. */
-  proxyQueue: { id: string; name: string }[];
+  /** The files that may still need a preview copy, the one being tried or made first, by path, from the `proxy-queue` event. */
+  proxyQueue: string[];
   toasts: Toast[];
   /** Fonts of the video this computer has in another version than the video's team. */
   otherFonts: string[];

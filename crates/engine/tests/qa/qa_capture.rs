@@ -1,5 +1,5 @@
 use crate::qa_support::*;
-use nuzky_engine::capture::capture;
+use nuzky_engine::capture::{FileDate, capture, file_date};
 
 /// An iPhone keeps the local time with its offset and the place in QuickTime tags; MP4's creation
 /// time is UTC. Nuzky reads them as ffprobe does.
@@ -41,6 +41,8 @@ fn phone_video_tells_when_and_where_it_was_recorded() {
     let at = c.location.unwrap();
     assert_eq!((at.latitude, at.longitude, at.altitude_m, at.accuracy_m), (50.0755, 14.4378, Some(250.0), Some(4.7)));
     assert_eq!(c.device.as_deref(), Some("Apple iPhone 15 Pro"));
+
+    assert_eq!(file_date(&iphone, false), Some(FileDate::Recorded("2024-05-12T14:03:22+02:00".into())));
 
     // An Android phone: only the UTC creation time and the ©xyz place.
     let android = d.join("android.mp4");
