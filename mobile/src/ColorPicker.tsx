@@ -4,6 +4,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { create } from 'zustand';
 
 import { readHex, toHex, toHsv, type Hsv } from './colors';
+import { useSides } from './layout';
 import { MessageHost } from './Messages';
 import { setSettings, useSettings } from './settings';
 import { color, field, font } from './theme';
@@ -37,6 +38,7 @@ const clamp = (v: number) => Math.min(1, Math.max(0, v));
 
 function Picker({ ask }: { ask: Ask }) {
   const insets = useSafeAreaInsets();
+  const { left, right } = useSides();
   const recent = useSettings((s) => s.recentColors);
   const [hsv, setHsv] = useState(() => toHsv(ask.value));
   const [typed, setTyped] = useState<string | null>(null);
@@ -67,7 +69,7 @@ function Picker({ ask }: { ask: Ask }) {
     <Modal transparent statusBarTranslucent navigationBarTranslucent animationType="slide" onRequestClose={close}>
       <Pressable accessibilityLabel="Close" style={StyleSheet.absoluteFill} onPress={close} />
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : 'height'} style={styles.bottom} pointerEvents="box-none">
-        <View style={[styles.sheet, { paddingBottom: insets.bottom + 12 }]}>
+        <View style={[styles.sheet, { marginLeft: left, marginRight: right, paddingBottom: insets.bottom + 12 }]}>
           <SheetHeader title={ask.title} onClose={close} closeLabel="Done" />
           <View style={styles.content}>
             <Area
