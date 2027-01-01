@@ -1,12 +1,11 @@
 import { Redirect, useFocusEffect, useRouter } from 'expo-router';
 import { Check, ChevronRight, Ellipsis, FileX, FolderInput, GalleryVerticalEnd, Play, Plus, Trash2, X, type LucideIcon } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Animated, Image, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { Animated, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { daysAgo, whenLabel } from '../../../src/lib/time';
 import { showActionSheet } from '../../src/ActionSheet';
-import { LastProject, useTallest } from '../../src/components/LastProject';
+import { LastProject, contentPad, useTallest } from '../../src/components/LastProject';
 import { ClashNotice, ComputerRow, NewAccountNotice, ThereCard } from '../../src/components/Nearby';
 import { useWorking } from '../../src/components/WorkLine';
 import { sameProject, useEngine } from '../../src/engine';
@@ -25,7 +24,10 @@ import {
   unreadableLabel,
   useLibrary,
 } from '../../src/library';
+import { hasRail, leftPageOf, useRoom, useSides, useWhole } from '../../src/layout';
 import { useNearby } from '../../src/nearby';
+import { RailButton } from '../../src/Rail';
+import { EdgeButtons, useTabTop } from '../../src/Screen';
 import { setSettings, useSettings } from '../../src/settings';
 import { startIntro } from '../../src/intro';
 import { listedIn, useHasTeams, useShownTeam } from '../../src/teams';
@@ -52,8 +54,11 @@ const EDGE = 20;
 const COLUMNS = 3;
 /** From this text size on the cards stand two in a row, so their names fit. */
 const TWO_COLUMNS_FROM = 1.5;
+/** The least a card of a wide window takes, which has room for more of them. */
+const CARD_LEAST = 130;
 const GAP = 10;
-const TAB_BAR = 62;
+/** The picture of a card beside the last project, lower so that more rows show. */
+const CARD_SHAPE = 114 / 170;
 const NEW_PROJECT = 48;
 /** From this many on, projects sorted by date show under titles such as Today. */
 const GROUPED_FROM = 12;
@@ -76,9 +81,14 @@ function sectionsOf(projects: HomeProject[], byDate: boolean, title: string): Se
 const editedLine = (ago: string, device: string | undefined) => (device ? `${ago} on ${device}` : `edited ${ago}`);
 
 export default function Home() {
-  const insets = useSafeAreaInsets();
   const router = useRouter();
-  const window = useWindowDimensions();
+  const { fontScale } = useRoom();
+  const whole = useWhole();
+  const { insets, layout } = whole;
+  const rail = hasRail(layout);
+  const leftPage = leftPageOf(whole);
+  const sides = useSides();
+  const pad = leftPage ? { left: sides.left + 21, right: sides.right + 8 } : rail ? contentPad(whole) : { left: EDGE, right: EDGE };
   const all = useEngine((s) => s.projects);
   const everyCollection = useEngine((s) => s.collections);
   const hasTeams = useHasTeams();
@@ -99,13 +109,15 @@ export default function Home() {
   const changedOn = (p: HomeProject) => Object.entries(nearby?.changedOn ?? {}).find(([path]) => sameProject(path, p.path))?.[1];
   const sort = useSettings((s) => s.projectSort);
   const selecting = selection !== null;
-  const whole = !selecting && collection === null;
+  const allShown = !selecting && collection === null;
   const working = useWorking();
-  const there = whole ? (nearby?.there ?? []) : [];
+  const there = allShown ? (nearby?.there ?? []) : [];
   const openPath = useEngine((s) => s.snapshot?.path);
   // Work on the open project shows here whoever the project is for, as Stop is here.
   const last = (working && all?.find((p) => sameProject(p.path, openPath))) || projects?.find((p) => !unreadable(p));
-  const led = whole && (projects === null ? !listError : !!last);
+  const led = allShown && (projects === null ? !listError : !!last);
+  /** The last project has the left page to itself, whatever the right one shows. */
+  const beside = !!leftPage && !!last;
   const tallest = useTallest();
   const [scrollY] = useState(() => new Animated.Value(0));
   const [nameTop, setNameTop] = useState(tallest);
@@ -113,13 +125,17 @@ export default function Home() {
   const underBar = led
     ? scrollY.interpolate({ inputRange: [nameUnderBar - 60, nameUnderBar], outputRange: [0, 1], extrapolate: 'clamp' })
     : 1;
-  const columns = window.fontScale >= TWO_COLUMNS_FROM ? 2 : COLUMNS;
-  const tile = Math.floor((window.width - 2 * EDGE - (columns - 1) * GAP) / columns);
-  const tabTop = Math.max(insets.bottom, 16) + TAB_BAR;
+  const room = whole.width - pad.left - pad.right;
+  const most = layout === 'phone' ? COLUMNS : Math.max(COLUMNS, Math.floor((room + GAP) / (CARD_LEAST + GAP)));
+  const columns = fontScale >= TWO_COLUMNS_FROM ? 2 : most;
+  const tile = Math.floor((room - (columns - 1) * GAP) / columns);
+  const shape = leftPage ? CARD_SHAPE : undefined;
+  const tabTop = useTabTop();
+  const floats = tabTop + (rail ? 8 : 22);
   const shown = useMemo(() => {
-    const some = (projects ?? []).filter((p) => (collection === null ? !whole || p !== last : p.collection === collection));
+    const some = (projects ?? []).filter((p) => (collection === null ? !allShown || p !== last : p.collection === collection));
     return sort === 'name' ? [...some].sort(byName) : some;
-  }, [projects, collection, whole, last, sort]);
+  }, [projects, collection, allShown, last, sort]);
   const sections = useMemo(() => sectionsOf(shown, sort === 'recent', sort === 'name' ? 'By name' : 'Recent'), [shown, sort]);
   const chosen = (projects ?? []).filter((p) => selection?.includes(p.path));
 
@@ -145,6 +161,17 @@ export default function Home() {
     if (await open(project)) router.push('/editor');
   };
 
+  const reels = allShown && !team && projects !== null && (
+    <Pressable accessibilityRole="button" onPress={() => router.push('/reels-from-video')} style={[styles.reels, beside && styles.reelsOver]}>
+      <View style={styles.reelsIcon}>
+        <GalleryVerticalEnd size={18} color={color.fg} />
+      </View>
+      <Text style={styles.reelsLabel}>Make reels from a long video</Text>
+      <ChevronRight size={18} color={color.subtle} />
+    </Pressable>
+  );
+  const stop = <GlassButton Icon={X} label="Stop selecting" onPress={() => useLibrary.setState({ selection: null })} />;
+
   const more = () => {
     const sorts = sort === 'name' ? 'Sort by last opened' : 'Sort by name';
     const options = [...(projects?.length ? [sorts, 'Select projects'] : []), 'New collection…', 'Trash', 'Cancel'];
@@ -164,8 +191,18 @@ export default function Home() {
         contentInsetAdjustmentBehavior="never"
         scrollEventThrottle={16}
         onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: true })}
-        contentContainerStyle={[styles.content, { paddingTop: led ? 0 : insets.top + 4, paddingBottom: tabTop + 22 + NEW_PROJECT + 24 }]}>
-        {led && last && (
+        scrollIndicatorInsets={rail ? { right: sides.right } : undefined}
+        contentContainerStyle={[
+          styles.content,
+          leftPage && { minHeight: whole.height },
+          {
+            paddingLeft: pad.left,
+            paddingRight: pad.right,
+            paddingTop: leftPage ? 22 : led ? 0 : insets.top + 4,
+            paddingBottom: rail ? floats + (selecting ? NEW_PROJECT + 16 : 16) : tabTop + 22 + NEW_PROJECT + 24,
+          },
+        ]}>
+        {(led || beside) && last && (
           <LastProject
             key={last.path}
             project={last}
@@ -174,25 +211,30 @@ export default function Home() {
             scrollY={scrollY}
             onNameTop={setNameTop}
             switcher={hasTeams && <HomeSwitcher />}
+            foot={reels}
+            off={selecting}
             onOpen={() => press(last)}
-            onMore={more}
+            onMore={rail && layout !== 'sideways' ? undefined : more}
           />
         )}
-        {led && !last && <View style={[styles.waiting, { height: tallest }]} />}
-        {!led && (
+        {led && !last && <View style={[styles.waiting, leftPage ? [styles.waitingBeside, leftPage] : { marginLeft: -pad.left, marginRight: -pad.right, height: tallest }]} />}
+        {selecting && beside && (
           <View style={styles.titleRow}>
-            {selection || !hasTeams ? <ScreenTitle>{selection ? `${selection.length} selected` : 'Projects'}</ScreenTitle> : <HomeSwitcher />}
-            {selecting ? (
-              <GlassButton Icon={X} label="Stop selecting" onPress={() => useLibrary.setState({ selection: null })} />
-            ) : (
-              <GlassButton Icon={Ellipsis} label="More" onPress={more} />
-            )}
+            <ScreenTitle>{`${selection.length} selected`}</ScreenTitle>
           </View>
         )}
-        {whole && <ComputerRow />}
+        {!led && !beside && (
+          <View style={[styles.titleRow, leftPage && [styles.titleBeside, { left: leftPage.left + 28, width: leftPage.width - 56 }]]}>
+            {selection || !hasTeams ? <ScreenTitle>{selection ? `${selection.length} selected` : 'Projects'}</ScreenTitle> : <HomeSwitcher />}
+            {selecting
+              ? !rail && stop
+              : (!rail || layout === 'sideways') && <GlassButton Icon={Ellipsis} label="More" onPress={more} />}
+          </View>
+        )}
+        {allShown && <ComputerRow />}
         {collections.length > 0 && <Collections collections={collections} current={collection} />}
-        {projects === null && (listError ? <ListError why={listError} /> : <Loading tile={tile} />)}
-        {whole && team && projects !== null && <TemplateRow team={team} />}
+        {projects === null && (listError ? <ListError why={listError} /> : <Loading tile={tile} shape={shape} />)}
+        {allShown && team && projects !== null && <TemplateRow team={team} />}
         {projects?.length === 0 && team && (
           <View style={styles.empty}>
             <Text style={styles.recent}>Start your first {team.team.name} video</Text>
@@ -207,15 +249,7 @@ export default function Home() {
             <Button kind="raised" Icon={Play} label="Play the intro" onPress={() => startIntro(router)} />
           </View>
         )}
-        {whole && !team && projects !== null && (
-          <Pressable accessibilityRole="button" onPress={() => router.push('/reels-from-video')} style={styles.reels}>
-            <View style={styles.reelsIcon}>
-              <GalleryVerticalEnd size={18} color={color.fg} />
-            </View>
-            <Text style={styles.reelsLabel}>Make reels from a long video</Text>
-            <ChevronRight size={18} color={color.subtle} />
-          </Pressable>
-        )}
+        {!beside && reels}
         {collection !== null && shown.length === 0 && (
           <View style={styles.empty}>
             <Text style={styles.emptyText}>No projects here yet. Touch and hold a project to move it here, or start a new one.</Text>
@@ -229,7 +263,7 @@ export default function Home() {
             </Text>
             <View style={styles.grid}>
               {there.map((project) => (
-                <ThereCard key={project.id} project={project} width={tile} />
+                <ThereCard key={project.id} project={project} width={tile} shape={shape} />
               ))}
             </View>
           </View>
@@ -248,6 +282,7 @@ export default function Home() {
                   key={project.path}
                   project={project}
                   width={tile}
+                  shape={shape}
                   selected={selection ? selection.includes(project.path) : null}
                   onPress={() => press(project)}
                 />
@@ -258,11 +293,11 @@ export default function Home() {
       </Animated.ScrollView>
       <Animated.View pointerEvents="none" style={[styles.statusBar, { height: insets.top, opacity: underBar }]} />
       {selecting ? (
-        <View style={[styles.actions, { bottom: tabTop + 22 }]}>
+        <View style={[styles.actions, { left: pad.left, right: pad.right, bottom: floats }]}>
           <Act Icon={FolderInput} label="Move" projects={chosen} run={moveToCollection} />
           <Act Icon={Trash2} label="Move to Trash" projects={chosen} run={trashProjects} />
         </View>
-      ) : (
+      ) : rail ? null : (
         <Button
           Icon={Plus}
           label="New project"
@@ -270,6 +305,20 @@ export default function Home() {
           onPress={() => router.push('/new')}
           style={[styles.newProject, { bottom: tabTop + 22 }]}
         />
+      )}
+      {rail && (
+        <EdgeButtons order={-1}>
+          <RailButton
+            kind="main"
+            Icon={Plus}
+            label="New project"
+            reason={selecting ? 'Stop selecting projects first.' : null}
+            onPress={() => router.push('/new')}
+          />
+        </EdgeButtons>
+      )}
+      {rail && (selecting || layout !== 'sideways') && (
+        <EdgeButtons order={1}>{selecting ? stop : <GlassButton Icon={Ellipsis} label="More" onPress={more} />}</EdgeButtons>
       )}
       <CrashNotice bottom={tabTop + 12} />
       <ClashNotice bottom={tabTop + 12} />
@@ -341,12 +390,12 @@ function Act({
   );
 }
 
-function Loading({ tile }: { tile: number }) {
+function Loading({ tile, shape }: { tile: number; shape?: number }) {
   return (
     <View accessible accessibilityLabel="Loading projects" style={styles.section}>
       <View style={styles.grid}>
         {[0, 1, 2].map((i) => (
-          <View key={i} style={[styles.thumb, { width: tile }]} />
+          <View key={i} style={[styles.thumb, { width: tile }, !!shape && { aspectRatio: shape }]} />
         ))}
       </View>
     </View>
@@ -378,11 +427,14 @@ function Lost({ label, over }: { label: string; over: boolean }) {
 function Card({
   project,
   width,
+  shape,
   selected,
   onPress,
 }: {
   project: HomeProject;
   width: number;
+  /** Of its picture, 9:16 without it. */
+  shape?: number;
   /** Whether it is selected, or `null` while nothing is being selected. */
   selected: boolean | null;
   onPress: () => void;
@@ -399,7 +451,7 @@ function Card({
       onPress={onPress}
       onLongPress={selected === null ? menu : undefined}
       style={[styles.card, { width }]}>
-      <View style={styles.thumb}>
+      <View style={[styles.thumb, !!shape && { aspectRatio: shape }]}>
         {project.poster && <Image source={{ uri: `file://${project.poster}` }} style={StyleSheet.absoluteFill} resizeMode="cover" />}
         {(project.missing || broken) && <Lost label={broken ? unreadableLabel(project) : 'Media missing'} over={!!project.poster} />}
         {project.durationUs > 0 && (
@@ -431,12 +483,13 @@ const tabular = { fontVariant: ['tabular-nums' as const] };
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
-  content: { paddingHorizontal: EDGE, gap: 16 },
+  content: { gap: 16 },
   statusBar: { position: 'absolute', top: 0, left: 0, right: 0, backgroundColor: color.bg },
   waiting: {
-    marginHorizontal: -EDGE,
     backgroundImage: `linear-gradient(180deg, ${color.panel} 0%, ${color.bg} 100%)`,
   },
+  waitingBeside: { position: 'absolute', marginHorizontal: 0 },
+  titleBeside: { position: 'absolute', top: 22 },
   titleRow: { minHeight: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 12 },
   chipRow: { marginHorizontal: -EDGE },
   chip: { height: 36, maxWidth: 200, borderRadius: 18, paddingHorizontal: 14, justifyContent: 'center' },
@@ -458,6 +511,7 @@ const styles = StyleSheet.create({
     paddingLeft: 12,
     paddingRight: 16,
   },
+  reelsOver: { backgroundColor: '#26262ae6', borderWidth: 1, borderColor: color.rim },
   reelsIcon: { width: 36, height: 36, borderRadius: 10, backgroundColor: color.raised, alignItems: 'center', justifyContent: 'center' },
   reelsLabel: { flex: 1, color: color.fg, fontFamily: font.semibold, fontSize: 15 },
   recentHeader: {
@@ -503,6 +557,6 @@ const styles = StyleSheet.create({
   },
   selectOn: { backgroundColor: color.accentStrong, borderColor: '#fff' },
   newProject: { position: 'absolute', right: EDGE, width: 160 },
-  actions: { position: 'absolute', left: EDGE, right: EDGE, flexDirection: 'row', gap: 10 },
+  actions: { position: 'absolute', flexDirection: 'row', gap: 10 },
   act: { flex: 1 },
 });
