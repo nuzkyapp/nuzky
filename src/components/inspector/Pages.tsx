@@ -7,7 +7,7 @@ import { cutoutOf } from "../../lib/cutout";
 import { isEnhanced } from "../../lib/enhance";
 import { masksOf, motionOf, ownTransform } from "../../lib/keyframes";
 import { NO_ADJUST, sameAdjust } from "../../lib/presets";
-import { equalizerOf, roomOf, voiceOf } from "../../lib/soundEffects";
+import { equalizerOf, roomOf, voiceOf } from "../../lib/soundChoices";
 import { stabilizeOf } from "../../lib/stabilize";
 import { useEditor } from "../../lib/store";
 import type { Canvas, Clip } from "../../lib/types";
