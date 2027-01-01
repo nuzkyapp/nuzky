@@ -587,7 +587,8 @@ export function Timeline({ height }: { height: number }) {
   );
   const elsewhere = useEditor((s) => s.snap?.elsewhere ?? null);
   const running = useEditor((s) => !!s.aiRun && s.lockShown);
-  const locked = running || !!agentHeld || !!elsewhere;
+  const comparing = useEditor((s) => s.comparing !== null);
+  const locked = running || comparing || !!agentHeld || !!elsewhere;
   const lockWhy = useLockWhy() ?? AI_EDITING;
   const recent = useAgentCursor((s) => s.recent);
   // In the cover editor the timeline chooses the cover's frame: clicks and drags move the playhead, which is the frame.
@@ -614,7 +615,7 @@ export function Timeline({ height }: { height: number }) {
   const playheadTail = useRef<HTMLDivElement>(null);
   const toolbar = useRef<HTMLDivElement>(null);
   const rightTools = useRef<HTMLDivElement>(null);
-  const shortRun = useShortRun(toolbar, rightTools, running);
+  const shortRun = useShortRun(toolbar, rightTools, running || comparing);
   const rows = useRef(new Map<string, HTMLDivElement>());
   /** The empty lane above the main track that puts dropped media over the video. */
   const overlayLane = useRef<HTMLDivElement>(null);

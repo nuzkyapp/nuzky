@@ -18,9 +18,9 @@ use nuzky_engine::Project;
 use nuzky_mcp::known::Known;
 use nuzky_session::host::Host;
 use nuzky_session::turns::{Queue, Turns};
-use nuzky_session::{EndAction, Mode as Open, ProjectSession, Target};
+use nuzky_session::{EndAction, Mode as Open, ProjectSession, SessionEvent, Target};
 use serde::Serialize;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
@@ -84,6 +84,10 @@ pub enum TeamEvent {
         state: State,
         message: Option<String>,
     },
+    /// The agent changed its copy, so what shows it is out of date.
+    MemberChanged {
+        member: usize,
+    },
     Looks {
         looks: Vec<Look>,
     },
@@ -104,26 +108,37 @@ pub fn use_look(host: &Arc<Host>, panel: &AgentPanel, version: u64) -> anyhow::R
     replaced.map(drop)
 }
 
-/// How a kept version looks: its frame at `at_us` as a JPEG data URL, about 320 pixels on the long side. Without a time
-/// it is the middle of its first motion graphic or title, which tells looks apart better than the footage does.
+/// How a kept version looks (`still`).
 pub fn look_still(host: &Host, version: u64, at_us: Option<i64>) -> anyhow::Result<String> {
+    still(&host.session.kept(&Target::Index(version))?, &host.session.state()?.project, &host.cache_dir, at_us)
+}
+
+/// A frame of `project` at `at_us` as a JPEG data URL, about 320 pixels on the long side. Without a time it is the middle
+/// of its first motion graphic or title, which tells looks apart better than the footage does: one that `shared`, which
+/// the looks were made from, does not have, when there is one.
+pub fn still(project: &Project, shared: &Project, cache: &Path, at_us: Option<i64>) -> anyhow::Result<String> {
     use base64::Engine as _;
     use nuzky_engine::model::ClipContent;
-    let project = host.session.kept(&Target::Index(version))?;
-    let clips = |wanted: fn(&ClipContent) -> bool| {
+    let old: HashSet<&str> = shared.tracks.iter().flat_map(|t| &t.clips).map(|clip| clip.id.as_str()).collect();
+    let clips = |own: bool, wanted: fn(&ClipContent) -> bool| {
         let clips = project.tracks.iter().filter(|t| !t.hidden && !t.is_captions()).flat_map(|t| &t.clips);
-        clips.filter(move |clip| wanted(&clip.content)).min_by_key(|clip| clip.start_us)
+        let clips = clips.filter(|clip| !own || !old.contains(clip.id.as_str()));
+        clips.filter(|clip| wanted(&clip.content)).min_by_key(|clip| clip.start_us)
     };
-    let telling = clips(|content| matches!(content, ClipContent::Graphic { .. }))
-        .or_else(|| clips(|content| matches!(content, ClipContent::Text { .. })))
+    let telling = [true, false]
+        .into_iter()
+        .find_map(|own| {
+            clips(own, |content| matches!(content, ClipContent::Graphic { .. }))
+                .or_else(|| clips(own, |content| matches!(content, ClipContent::Text { .. })))
+        })
         .map_or(project.duration_us() / 3, |clip| clip.start_us + clip.duration_us / 2);
     let at = at_us.unwrap_or(telling).clamp(0, (project.duration_us() - 1).max(0));
     let (w, h) = (project.canvas.width.max(1) as f32, project.canvas.height.max(1) as f32);
     let k = 320.0 / w.max(h);
     let side = |v: f32| ((v * k).round() as u32).max(16) & !1;
     let mut renderer = nuzky_engine::Renderer::new()?;
-    renderer.use_mattes(host.cache_dir.clone(), nuzky_engine::Pending::Original);
-    let rgba = renderer.render(&project, at, side(w), side(h), nuzky_engine::Wait::Exact, false)?;
+    renderer.use_mattes(cache.to_owned(), nuzky_engine::Pending::Original);
+    let rgba = renderer.render(project, at, side(w), side(h), nuzky_engine::Wait::Exact, false)?;
     let jpeg = nuzky_engine::thumbnail::jpeg(&rgba, side(w), side(h), 3)?;
     Ok(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(jpeg)))
 }
@@ -503,7 +518,9 @@ impl Team {
         let path = folder.join(format!("{}.nuzky", i + 1));
         nuzky_session::store::create(&path, base)?;
         nuzky_mcp::cut_level::carry(&host.session.path(), &path)?;
-        let session = ProjectSession::open_with_idle_timeout(&path, Open::Write, COPY_IDLE, None)?;
+        let (events, changes) = mpsc::channel();
+        let session = ProjectSession::open_with_idle_timeout(&path, Open::Write, COPY_IDLE, Some(events))?;
+        self.tell_changes(i, changes)?;
         let team = Arc::downgrade(self);
         let turns = Turns::new(queue.clone(), move |waits| {
             if let Some(team) = team.upgrade() {
@@ -520,6 +537,30 @@ impl Team {
             said: String::new(),
             ended: None,
         })
+    }
+
+    /// Says that agent `i` changed its copy, until the copy closes.
+    fn tell_changes(self: &Arc<Self>, i: usize, changes: mpsc::Receiver<SessionEvent>) -> std::io::Result<()> {
+        let team = Arc::downgrade(self);
+        let tell = move || {
+            while let Ok(event) = changes.recv() {
+                let more =
+                    changes.try_iter().fold(false, |more, event| more | matches!(event, SessionEvent::Changed { .. }));
+                if more || matches!(event, SessionEvent::Changed { .. }) {
+                    let Some(team) = team.upgrade() else { return };
+                    team.shell.emit(TeamEvent::MemberChanged { member: i });
+                }
+            }
+        };
+        std::thread::Builder::new().name("nuzky-copy-changes".into()).spawn(tell).map(drop)
+    }
+
+    /// The project as agent `i` has made it so far, with the timelines it does not see; None once no copies are left.
+    pub fn project(&self, i: usize) -> Option<Project> {
+        let work = self.work.lock().unwrap();
+        let work = work.as_ref()?;
+        let copy = work.members.get(i)?.host.session.state().ok()?.project;
+        Some(work.whole.with_open(copy))
     }
 
     fn member_event(&self, i: usize, event: &AgentEvent) {

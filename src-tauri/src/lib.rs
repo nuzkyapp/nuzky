@@ -227,6 +227,8 @@ struct OpenSession {
     stopped: Arc<AtomicBool>,
     /// When to learn the creator's style from their edits of an AI's cut.
     learn_at: Arc<Mutex<Option<std::time::Instant>>>,
+    /// What the editor shows in place of the project: an agent's copy or a version, with the project's revision then.
+    shown: Option<(u64, Project)>,
 }
 
 fn lock_session<'a>(
@@ -280,6 +282,7 @@ impl OpenSession {
             path,
             stopped: Arc::new(AtomicBool::new(false)),
             learn_at: Arc::default(),
+            shown: None,
         };
         if !read_only {
             session.start_bridge();
@@ -312,6 +315,15 @@ impl OpenSession {
             return Err(error);
         }
         Ok(())
+    }
+
+    /// The project as the editor shows it. A change to the project itself ends what was shown in its place.
+    fn shown_project(&self) -> CmdResult<Project> {
+        let state = self.host.session.state().map_err(err)?;
+        Ok(match &self.shown {
+            Some((revision, project)) if *revision == state.stamp.revision => project.clone(),
+            _ => state.project,
+        })
     }
 
     fn snapshot(&self, select: Vec<String>) -> CmdResult<Snapshot> {
@@ -382,11 +394,11 @@ impl OpenSession {
                         if matches!(origin, Origin::User | Origin::Undo | Origin::Redo | Origin::Restore) {
                             *learn_at.lock().unwrap() = Some(std::time::Instant::now() + style::LEARN_AFTER);
                         }
-                        if let Ok(snap) = current.snapshot(Vec::new()) {
-                            state.publish_project(&snap.project);
+                        if let (Ok(snap), Ok(shown)) = (current.snapshot(Vec::new()), current.shown_project()) {
+                            state.publish_project(&shown);
                             // Media an agent added, or rebound to another file under the same id,
                             // needs its sound prepared too; prepared sources are skipped.
-                            jobs::prepare_media(&state, &snap.project);
+                            jobs::prepare_media(&state, &shown);
                             // User edits already return this snapshot; agent undo also reaches the UI.
                             if !matches!(origin, Origin::User | Origin::Opened) {
                                 app.emit("project-changed", snap).ok();
@@ -451,8 +463,9 @@ impl Drop for OpenSession {
 }
 
 impl AppState {
+    /// The project as the editor shows it, which can be an agent's copy or a version.
     fn project(&self) -> CmdResult<Project> {
-        self.session.lock().unwrap().host.session.state().map(|state| state.project).map_err(err)
+        self.session.lock().unwrap().shown_project()
     }
 
     fn publish_project(&self, project: &Project) {
@@ -495,7 +508,7 @@ impl AppState {
     ) -> CmdResult<Option<T>> {
         let (asset, lock) = {
             let current = self.session.lock().unwrap();
-            let Some(asset) = current.host.session.state().map_err(err)?.project.asset(asset_id).cloned() else {
+            let Some(asset) = current.shown_project()?.asset(asset_id).cloned() else {
                 return Ok(None);
             };
             let mut locks = self.preview_locks.lock().unwrap();
@@ -573,6 +586,7 @@ fn boot(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Boot> {
     // Taken first: a Nuzky that ended for its update did not crash.
     let update_note = updates::take_note();
     telemetry::booted();
+    agent_panel::show_own(&state)?;
     Ok(Boot {
         limits: *nuzky_engine::edit::LIMITS,
         snapshot: state.session.lock().unwrap().snapshot(Vec::new())?,
@@ -658,7 +672,7 @@ fn preview_edits(
         return Ok(());
     }
     *last = id;
-    let project = current.host.session.state().map_err(err)?.project;
+    let project = current.shown_project()?;
     let shown = cmds.and_then(|cmds| timeline::with_edits(&project, cmds).ok()).unwrap_or(project);
     state.engine.send(Msg::Project(Arc::new(shown)));
     Ok(())
@@ -1368,7 +1382,7 @@ async fn look_at_project<T: Send + 'static>(
     let (cache_dir, project) = {
         let state = app.state::<AppState>();
         let current = lock_session(&state.session, expected_epoch.as_deref())?;
-        (state.cache_dir.clone(), current.host.session.state().map_err(err)?.project)
+        (state.cache_dir.clone(), current.shown_project()?)
     };
     tauri::async_runtime::spawn_blocking(move || look(&cache_dir, &project)).await.map_err(err)?.map_err(err)
 }
@@ -2018,8 +2032,8 @@ pub fn run() {
             agent_panel::agent_stop,
             agent_panel::agent_stop_member,
             agent_panel::agent_use_look,
-            agent_panel::agent_show_look,
-            agent_panel::agent_look_still,
+            agent_panel::agent_show,
+            agent_panel::agent_still,
             agent_panel::agent_steer,
             agent_panel::agent_jobs,
             attachments::agent_attach_file,

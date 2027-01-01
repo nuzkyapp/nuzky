@@ -8,7 +8,7 @@ import { downloadModels, loadModels, useCover } from "./cover";
 import { useDock } from "./dock";
 import { languageName } from "./transcript";
 import { HIDDEN, OFFER, chatTitle, jobTitle, offered, settled, toolName, withCall, type AiTask, type Attachment, type ChatSummary as Summary, type Choice, type PromptContext, type RunChange, type Step } from "./agentSteps";
-import { isTeamEvent, teamContext, withTeam, withTeamsEnded, type LooksItem, type TeamAsk, type TeamEvent, type TeamItem, type TeamMode } from "./agentTeam";
+import { AT_WORK, isTeamEvent, teamContext, withTeam, withTeamsEnded, type LooksItem, type TeamAsk, type TeamEvent, type TeamItem, type TeamMode } from "./agentTeam";
 import { useEditor } from "./store";
 import { graphicName } from "./graphics";
 import { formatTime } from "./time";
@@ -138,6 +138,8 @@ interface AgentState {
   sentTeam: TeamAsk | null;
   /** The agent of the team whose work the panel shows. */
   member: number;
+  /** The agent the user went with before all were done: its version goes into the project by itself. `asIs`: it had ended already. */
+  goingWith: { member: number; asIs: boolean } | null;
   /** Sent while the agent worked, but it could not take it in that turn: it goes as the next message once the turn ends. `stopped`: Codex stopped for it. */
   next: { text: string; context: PromptContext; stopped: boolean } | null;
   /** The language the agent was asked to translate the captions into, until its turn ends. */
@@ -188,6 +190,7 @@ export const useAgent = create<AgentState>(() => ({
   teamMode: localStorage.getItem(TEAM_KEY) === "split" ? "split" : "looks",
   sentTeam: null,
   member: 0,
+  goingWith: null,
   next: null,
   translating: null,
   pauses: null,
@@ -347,9 +350,23 @@ async function watchJobs() {
 }
 
 /** What the next message would carry, as the chips show it. */
+/** How many agents a message goes to now, when several work on it. */
+function teamAtWork(s: AgentState): number {
+  const team = s.status === "idle" ? undefined : s.items.findLast((it) => it.kind === "team");
+  return team?.kind === "team" && team.endedAt === null ? team.members.filter((m) => AT_WORK.has(m.state)).length : 0;
+}
+
+/** The selected clips a message can name: of a copy on show, several agents know only those all of them started from. */
+export function selectionToSend({ selection, own, watching }: Pick<ReturnType<typeof useEditor.getState>, "selection" | "own" | "watching">, s: AgentState): string[] {
+  if (watching === null || !own || teamAtWork(s) < 2) return selection;
+  const shared = new Set(own.project.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+  return selection.every((id) => shared.has(id)) ? selection : selection.filter((id) => shared.has(id));
+}
+
 function promptContext(about: AiAbout, attachments: Attachment[]): PromptContext {
   if (about === "style") return { selection: null, playheadUs: null, frame: false, style: true, thumbnail: false, attachments };
-  const { selection, timeUs } = useEditor.getState();
+  const { timeUs } = useEditor.getState();
+  const selection = selectionToSend(useEditor.getState(), useAgent.getState());
   const { dropSelection, dropPlayhead, frame, thumbnail, agent } = useAgent.getState();
   return {
     selection: dropSelection || selection.length === 0 ? null : [...selection],
@@ -533,6 +550,7 @@ export async function send(text = useAgent.getState().draft.trim(), about: AiAbo
     agentCount: 1,
     sentTeam: team,
     member: 0,
+    goingWith: null,
     about,
     draft: fromDraft ? "" : s.draft,
     attachments: attachments === undefined && fromDraft ? [] : s.attachments,

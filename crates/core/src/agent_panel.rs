@@ -353,6 +353,11 @@ impl AgentPanel {
         }
     }
 
+    /// The project as one of the agents that work on copies has made it so far.
+    pub fn member_project(&self, member: usize) -> Option<nuzky_engine::Project> {
+        self.team()?.project(member)
+    }
+
     /// Stops what the panel's agents do and waits until nothing of a team is left, for an app that quits.
     pub fn quit(&self) {
         let team = self.team.lock().unwrap().clone();

@@ -2,9 +2,10 @@ import { useState, type ReactNode } from "react";
 import { AlertCircle, AlertTriangle, Check, CheckCircle2, ChevronRight, CircleStop, Clock, Loader2, Undo2, Users } from "lucide-react";
 import { costOf, MODE_LINES, MODE_NAMES, MOST_AGENTS, AT_WORK, memberLine, type LooksItem, type Member, type MemberState, type TeamItem, type TeamMode } from "../../lib/agentTeam";
 import { chooseCount, chooseTeamMode, stopMember, teamBlocked, useAgent, type ChatItem } from "../../lib/agent";
-import { compareBlocked, openLooks } from "../../lib/compareLooks";
+import { closeLooks, compareBlocked, goWith, lookKey, memberKey, openLooks, showLook, takeLook, teamShown, useLooks } from "../../lib/agentVersions";
+import { useShortWindow } from "../../lib/layout";
 import { undoRun, useEditor } from "../../lib/store";
-import { Button, IconButton, SegThumb, Segmented, tabIds, tabListKeys } from "../ui";
+import { Button, IconButton, LockReason, Segmented, tabIds, tabListKeys } from "../ui";
 import { ChangeRow, Elapsed, Item, Menu, MenuItem, STEP_ROW, Steps } from "./AiPanel";
 import { Markdown } from "./Markdown";
 
@@ -83,36 +84,116 @@ const ICON: Record<MemberState, ReactNode> = {
   failed: <AlertCircle size={13} className="shrink-0 text-danger" />,
 };
 
-/** The agents at work: each has a tab with its own conversation. Names give way to numbers when they would not fit. */
+interface Cell {
+  id: string;
+  name: string;
+  icon: ReactNode;
+  /** What it does now, or what sets it apart. */
+  about: string;
+  still: string | null | undefined;
+}
+
+/** What several agents make, side by side in the video's shape: a click, or ←/→ here, switches the preview and the timeline to it at the same moment. */
+function Strip({ label, cells, value, onChange, panel }: { label: string; cells: Cell[]; value: string; onChange: (id: string) => void; panel?: string }) {
+  const canvas = useEditor((s) => s.snap?.project.canvas);
+  const ratio = canvas ? canvas.width / canvas.height : 9 / 16;
+  const width = `min(100%, ${Math.round((useShortWindow() ? 92 : 168) * ratio)}px)`;
+  return (
+    <div role="tablist" aria-label={label} data-team-tabs onKeyDown={tabListKeys(cells.map((c) => c.id), value, onChange)} className="flex shrink-0 justify-center gap-2.5 border-b border-white/[.07] px-4 pt-3.5 pb-2">
+      {cells.map((c) => {
+        const on = c.id === value;
+        return (
+          <button
+            key={c.id}
+            type="button"
+            role="tab"
+            id={tabIds(label, c.id).tab}
+            data-tab={c.id}
+            aria-selected={on}
+            aria-controls={on ? panel : undefined}
+            aria-label={`${c.name}: ${c.about}`}
+            title={`${c.name}: ${c.about}`}
+            tabIndex={on ? 0 : -1}
+            onClick={() => onChange(c.id)}
+            className={`group flex min-w-0 flex-1 flex-col items-center gap-1.5 rounded-md text-[12px] font-medium transition-colors duration-[120ms] ease-out focus-visible:outline-offset-4 ${on ? "text-fg" : "text-muted hover:text-fg"}`}
+          >
+            <span className={`block bg-stage outline ${on ? "outline-2 outline-offset-2 outline-accent" : "outline-1 outline-white/10 group-hover:outline-white/30"}`} style={{ width, aspectRatio: ratio }}>
+              {c.still ? <img src={c.still} alt="" draggable={false} className="h-full w-full" /> : c.still === undefined && <span className="skeleton block h-full w-full opacity-60" />}
+            </span>
+            {/* More than three leave a name no room beside its icon. */}
+            <span className={`flex max-w-full items-center gap-1 ${cells.length > 3 ? "flex-col text-[11px]" : "h-6"}`}>
+              {c.icon}
+              <span className="max-w-full truncate">{c.name}</span>
+            </span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+/** The agents at work: each has a tab with a frame of what it has made so far and its own conversation. */
 export function TeamTabs({ team }: { team: TeamItem }) {
   const member = useAgent((s) => s.member);
-  const ids = team.members.map((_, i) => String(i));
-  // As many letters as fit the narrowest panel beside the icons.
-  const named = team.members.reduce((letters, m) => letters + m.name.length + 5, 0) <= 44;
+  const stills = useLooks((s) => s.stills);
+  const cells = team.members.map((m, i) => ({ id: String(i), name: m.name, icon: ICON[m.state], about: memberLine(m), still: stills[memberKey(i)] }));
+  return <Strip label="Agents" cells={cells} value={String(member)} onChange={(id) => useAgent.setState({ member: Number(id) })} panel={tabIds("Agents", String(member)).panel} />;
+}
+
+/** The versions being compared. */
+export function LooksTabs() {
+  const { looks, stills } = useLooks();
+  const version = useEditor((s) => s.comparing?.version);
+  const cells = looks.map((l) => ({
+    id: String(l.version),
+    name: l.name,
+    icon: l.finished ? null : ICON.stopped,
+    about: l.finished ? l.about : `${l.about}. Not finished`,
+    still: stills[lookKey(l.version)],
+  }));
+  return <Strip label="Versions" cells={cells} value={String(version)} onChange={(id) => void showLook(Number(id))} />;
+}
+
+/** Under the conversation: going with the agent on show before all are done, and using the version on show once they are. */
+export function VersionActions() {
+  const comparing = useEditor((s) => s.comparing);
+  const { looks, using } = useLooks();
+  const look = looks.find((l) => l.version === comparing?.version);
+  const team = useAgent((s) => (s.status === "working" ? teamShown(s.items, true, false) : null));
+  const index = useAgent((s) => s.member);
+  const going = useAgent((s) => s.goingWith);
+  if (look)
+    return (
+      <LockReason.Provider value={null}>
+        <div data-version-actions className="flex shrink-0 flex-col gap-2 px-3 pt-2 pb-2.5">
+          <p className="line-clamp-2 px-1 text-[12px] leading-[17px] text-muted">{look.finished ? look.about : `${look.about}. Not finished.`}</p>
+          <div className="flex gap-2">
+            <Button variant="ghost" className="shrink-0 px-2.5 text-[12px]" title="Keep the project as it is (Esc). The versions stay in the chat." onClick={closeLooks}>
+              Keep as it was
+            </Button>
+            <Button variant="primary" pill disabled={using} title="Put this version in the project. The others stay in the chat." onClick={() => void takeLook()} className="min-w-0 flex-1">
+              <span className="truncate">Use {look.name}</span>
+            </Button>
+          </div>
+        </div>
+      </LockReason.Provider>
+    );
+  const member = team?.mode === "looks" ? team.members[index] : null;
+  if (!team || !member) return null;
+  const chosen = going && team.members[going.member];
   return (
-    <div role="tablist" aria-label="Agents" data-team-tabs onKeyDown={tabListKeys(ids, String(member), (id) => useAgent.setState({ member: Number(id) }))} className="seg-track relative mx-2.5 mt-2.5 flex shrink-0 gap-0.5 rounded-[9px] p-0.5">
-      <SegThumb value={String(member)} className="rounded-[7px]" />
-      {team.members.map((m, i) => (
-        <button
-          key={i}
-          type="button"
-          role="tab"
-          id={tabIds("agents", String(i)).tab}
-          data-seg={i}
-          data-tab={i}
-          aria-selected={i === member}
-          aria-controls={i === member ? tabIds("agents", String(i)).panel : undefined}
-          aria-label={`${m.name}: ${memberLine(m)}`}
-          title={`${m.name}: ${memberLine(m)}`}
-          tabIndex={i === member ? 0 : -1}
-          onClick={() => useAgent.setState({ member: i })}
-          className={`relative flex h-7 min-w-0 flex-1 items-center justify-center gap-1.5 rounded-[7px] px-1.5 text-[12px] font-medium transition-colors duration-[120ms] ease-out ${i === member ? "text-fg" : "text-muted hover:text-fg"}`}
-        >
-          {ICON[m.state]}
-          <span className="tabular truncate">{named ? m.name : i + 1}</span>
-        </button>
-      ))}
-    </div>
+    <LockReason.Provider value={null}>
+      <div data-version-actions className="flex h-[74px] shrink-0 flex-col justify-end gap-1.5 px-3 pb-2.5">
+        <p role="status" className={`px-1 text-[12px] leading-[17px] ${chosen ? "text-fg/90" : "text-center text-muted"}`}>
+          {chosen ? `${chosen.name} goes into your project when it is done.` : AT_WORK.has(member.state) ? "The other agents stop, and this one finishes." : "The other agents stop, and this goes in as it is."}
+        </p>
+        {!chosen && (
+          <Button variant={member.changes ? "primary" : "secondary"} pill title={`The other agents stop, and ${member.name} goes into the project when it is done. What the others did so far stays in the chat.`} onClick={() => goWith(index)} className="w-full">
+            <span className="truncate">Go with {member.name}</span>
+          </Button>
+        )}
+      </div>
+    </LockReason.Provider>
   );
 }
 
@@ -144,7 +225,7 @@ export function MemberView({ team }: { team: TeamItem }) {
   // A step's own spinner right above it is enough.
   const stepRunning = last?.kind === "steps" && last.steps.at(-1)?.status === "running";
   return (
-    <div role="tabpanel" id={tabIds("agents", String(at)).panel} aria-labelledby={tabIds("agents", String(at)).tab} className="flex flex-col gap-2">
+    <div role="tabpanel" id={tabIds("Agents", String(at)).panel} aria-labelledby={tabIds("Agents", String(at)).tab} className="flex flex-col gap-2">
       <div className="flex items-center gap-2 border-t border-white/[.07] pt-2">
         <h3 className="min-w-0 flex-1 truncate text-[13px] font-semibold text-fg" title={member.task}>
           <span className="tabular font-normal text-muted">{at + 1} · </span>
@@ -221,6 +302,8 @@ export function LooksCard({ item, past }: { item: LooksItem; past: boolean }) {
   useAgent((s) => s.status);
   const blocked = compareBlocked();
   const { looks } = item;
+  // Compared, they are the tabs over the conversation already.
+  const open = useEditor((e) => looks.some((l) => l.version === e.comparing?.version));
   const used = item.used?.undone ? null : item.used;
   const newest = useEditor((s) => !!used?.runId && s.snap?.undoRun === used.runId);
   const chosen = looks.find((l) => l.version === used?.version);
@@ -275,7 +358,7 @@ export function LooksCard({ item, past }: { item: LooksItem; past: boolean }) {
       )}
       <div className="mt-0.5 flex items-center gap-2 pl-6">
         {chosen && looks.length > 1 && <span className="min-w-0 flex-1 text-[12px] leading-[16px] text-muted">{looks.length === 2 ? "The other one is still here" : `The other ${looks.length - 1} are still here`}</span>}
-        {(!chosen || looks.length > 1) && compare(!chosen)}
+        {(!chosen || looks.length > 1) && !open && compare(!chosen)}
       </div>
     </div>
   );

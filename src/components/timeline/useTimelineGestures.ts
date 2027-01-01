@@ -265,7 +265,7 @@ export function useTimelineGestures({
         if (isCaptionTrack(track) || !isCaptionTrack(t))
           for (const c of t.clips) if (c.id !== clip.id && !group?.includes(c) && !block?.includes(c)) candidates.push(c.startUs, c.startUs + c.durationUs);
       // While the AI edits, pressing a clip only selects it.
-      const locked = !!useEditor.getState().aiRun;
+      const locked = !!useEditor.getState().aiRun || useEditor.getState().own !== null;
       const el = scroller.current;
       const maxLeft = el ? el.scrollWidth - el.clientWidth : 0;
       let d: Drag = { clip, trackId: track.id, mode, atCut: !!atCut, startX: e.clientX, startY: e.clientY, startScroll: el?.scrollLeft ?? 0, moved: false, toggle: e.shiftKey || (MAC ? e.metaKey : e.ctrlKey), dxUs: 0, target: undefined, snapUs: null, candidates, ...trimLimits(project, track, clip), fadeUs: (mode === "fadeIn" ? media?.fadeInUs : media?.fadeOutUs) ?? 0, maxFadeUs: maxFadeUs(clip.durationUs), group, block };

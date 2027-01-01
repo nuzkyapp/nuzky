@@ -946,6 +946,8 @@ useEditor.subscribe((s, prev) => {
     useAgentCursor.setState({ inspected: null });
   }
   const started = agentRun(s.aiRun) && !agentRun(prev.aiRun);
+  // Another agent's copy or a version is no edit to act out.
+  if (s.watching !== prev.watching || s.comparing?.version !== prev.comparing?.version) return flush();
   if (s.snap && prev.snap && !sameTimeline(s.snap, prev.snap)) return flush();
   // Playing, moving the playhead or dragging media in needs the timeline as it is.
   const busy = (s.playing && !prev.playing) || (s.seeks !== prev.seeks && !beside) || (!!s.fileDrag && !prev.fileDrag) || (!!s.assetDrag && !prev.assetDrag);
@@ -1004,6 +1006,7 @@ useEditor.subscribe((s, prev) => {
     return;
   }
   if (!s.snap || !prev.snap || s.snap.revision <= prev.snap.revision) return;
+  if (s.watching !== prev.watching || s.comparing?.version !== prev.comparing?.version) return useAgentCursor.setState({ recent: null });
   const ids = changedClips(prev.snap.project, s.snap.project);
   if (ids.size) useAgentCursor.setState({ recent: { ids, color: who(s.snap.openRunAgent).color } });
 });

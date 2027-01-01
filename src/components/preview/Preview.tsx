@@ -159,7 +159,7 @@ export function Preview() {
   const { withKey } = useKeyLabels();
   const url = useEditor((s) => s.previewUrl);
   const canvas = useEditor((s) => s.snap?.project.canvas);
-  const duration = useEditor((s) => s.comparing?.durationUs ?? (s.snap ? projectDuration(s.snap.project) : 0));
+  const duration = useEditor((s) => s.snap ? projectDuration(s.snap.project) : 0);
   const playing = useEditor((s) => s.playing);
   const engineError = useEditor((s) => s.engineError);
   // The cover editor shows the cover here in place of the video.
@@ -169,7 +169,7 @@ export function Preview() {
   const crop = useReels((s) => s.framing === "crop");
   const reel = useReels((s) => s.current);
   const picture = useEditor((s) => (reels ? pictureAspect(s.snap?.project, reel) : 0));
-  // A version of the AI's in place of the project: its layers are not the timeline's.
+  // A version of the AI's in place of the project: its layers take no edits.
   const looks = useEditor((s) => s.comparing !== null);
   const home = useEditor((s) => s.view === "home");
   const adjusted = useEditor((s) => !!s.snap && isGraded(s.snap.project));

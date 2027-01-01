@@ -16,8 +16,8 @@ import { useVoiceover } from "./voiceover";
 export const RESTS_IN_COVER = new Set<ActionId>(["playPause", "playBackward", "stop", "playForward", "split", "deleteLeft", "deleteRight", "freeze", "crop", "addTransition", "duplicate", "copy", "cut", "paste", "pasteAttributes", "delete", "nextTimeline", "previousTimeline"]);
 /** What choosing reels lets through to the editor. */
 export const WORKS_IN_REELS = new Set<ActionId>(["undo", "redo", "framePrev", "frameNext", "secondBack", "secondForward", "previewWindow"]);
-/** What comparing the AI's versions lets through to the preview. */
-export const WORKS_IN_LOOKS = new Set<ActionId>(["playPause", "playBackward", "stop", "playForward", "goStart", "goEnd", "secondBack", "secondForward", "mute", "fullScreen", "previewWindow"]);
+/** What comparing the AI's versions lets through: playing and looking around the timeline. */
+export const WORKS_IN_LOOKS = new Set<ActionId>(["playPause", "playBackward", "stop", "playForward", "goStart", "goEnd", "secondBack", "secondForward", "framePrev", "frameNext", "cutPrev", "cutNext", "loop", "slower", "faster", "zoomIn", "zoomOut", "mute", "fullScreen", "previewWindow", "aiPanel"]);
 /** What the intro has no place for yet: it shows only the panes a step needs, and one project. */
 export const RESTS_IN_INTRO = new Set<ActionId>(["projects", "crop", "addTransition", "import", "export", "aiPanel", "nextTimeline", "previousTimeline"]);
 /** What would change the hidden timeline unseen in the full screen preview. */
