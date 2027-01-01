@@ -113,6 +113,8 @@ import { Region, pageOf, useHalfFolded, useRoom, useWhole } from '../src/layout'
 import { RailButton } from '../src/Rail';
 
 const DOCK = 62;
+/** The least room over the top bar, which a window beside another app gets no safe area for. */
+const LEAST_TOP = 10;
 const DOCK_ROOM = 90;
 const TIMELINE_ROOM = 160;
 const PANEL_TIMELINE = 388;
@@ -150,7 +152,8 @@ export default function EditorScreen() {
 }
 
 function Editor({ paged }: { paged: boolean }) {
-  const insets = useSafeAreaInsets();
+  const safe = useSafeAreaInsets();
+  const insets = { ...safe, top: Math.max(safe.top, LEAST_TOP) };
   const router = useRouter();
   const snapshot = useEngine((s) => s.snapshot);
   const playing = useEngine((s) => s.transport.playing);
