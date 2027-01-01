@@ -279,14 +279,14 @@ function Done({ result, title, cover, back = 'Back to export settings', onBack, 
     </Pressable>
   );
 
-  const below = sideways ? Math.max(insets.bottom, 16) : 0;
+  const below = sideways ? Math.max(insets.bottom, 16) : stacked ? 20 : 0;
   const still = !!done && typeOf(done.path).startsWith('image/');
   // A sound and a YouTube thumbnail are nothing to post to the apps for short videos.
   const plain = sound || (still && done.aspect > 1);
   const most = page ? { width: page.width - 56, height: page.height - 40 } : box && { width: Math.min(box.width - 40, 358), height: Math.min(box.height - 4 - below, 398) };
   const card = most && fit(done?.aspect ?? result.aspect, most.width, most.height);
   const hero = (
-    <View style={[styles.hero, { paddingBottom: below }, stacked && styles.heroOver, page && [styles.heroBeside, page]]} onLayout={(e) => setBox(e.nativeEvent.layout)}>
+    <View style={[styles.hero, { paddingBottom: below }, page && [styles.heroBeside, page]]} onLayout={(e) => setBox(e.nativeEvent.layout)}>
       {card && still && (
         <View style={[styles.card, card]}>
           <Image resizeMode="cover" source={{ uri: fileUri(done.path) }} style={styles.cardInside} />
@@ -516,7 +516,6 @@ const styles = StyleSheet.create({
   flex: { flex: 1 },
   // The video is placed on the left page from the screen's own corner.
   parts: { position: 'static' },
-  heroOver: { paddingBottom: 20 },
   heroBeside: { position: 'absolute', flex: 0, paddingTop: 0 },
   under: { flexGrow: 0, flexShrink: 0 },
   end: { flexGrow: 1, justifyContent: 'flex-end' },
