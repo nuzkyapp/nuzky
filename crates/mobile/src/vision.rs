@@ -18,9 +18,21 @@ use crate::jobs::{self, Report};
 use crate::platform;
 use crate::work::check_room;
 
+/// What the engine holds at most while an object is marked and followed through a 1080p video, its frames looked at on
+/// the processor: 1.7 GB for one frame and 2.3 GB for the whole way, far more than the 69 MB of the model.
+const OBJECT_HOLDS: u64 = 2_300_000_000;
+
+/// Why no object can be marked on this phone, when it lacks the memory.
+pub fn require_object_memory() -> Result<()> {
+    match platform::lacks_memory(OBJECT_HOLDS) {
+        Some(gb) => Err(anyhow!("Cutting out an object needs a phone with {gb} GB of memory.")),
+        None => Ok(()),
+    }
+}
+
 /// The size of each set of models and what of it is not on the phone yet, in bytes: `frames` is what Get set up
-/// offers, the others but `all` what one feature reads; and the gigabytes of memory splitting sound needs when this
-/// phone has less.
+/// offers, the others but `all` what one feature reads; `splitNeedsGb` and the object's `needsGb` are the memory
+/// splitting sound and marking an object need when this phone has less.
 pub fn models() -> Value {
     let dir = models_dir();
     let sizes = |set: &[Model]| {
@@ -29,12 +41,14 @@ pub fn models() -> Value {
             "missing": models::missing(set, &dir).iter().map(|m| m.size).sum::<u64>(),
         })
     };
-    json!({
+    let mut models = json!({
         "all": sizes(models::ALL), "reframe": sizes(models::REFRAME), "frames": sizes(models::FRAMES),
         "mask": sizes(models::MASK), "background": sizes(models::BACKGROUND), "person": sizes(models::PERSON), "eyes": sizes(models::EYES),
         "object": sizes(models::OBJECT), "separation": sizes(models::SEPARATION),
         "splitNeedsGb": platform::lacks_memory(nuzky_vision::separate::PHONE_MEMORY),
-    })
+    });
+    models["object"]["needsGb"] = json!(platform::lacks_memory(OBJECT_HOLDS));
+    models
 }
 
 /// What the phone calls the face models, and the phase their download reports.

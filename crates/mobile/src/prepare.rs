@@ -25,6 +25,27 @@ pub struct Skipped {
     sound: Mutex<HashSet<PathBuf>>,
     copies: Mutex<HashSet<PathBuf>>,
     people: Mutex<HashSet<String>>,
+    objects: Mutex<HashSet<String>>,
+}
+
+impl Skipped {
+    /// The files through which no object is followed until the user says so.
+    pub fn objects(&self) -> HashSet<String> {
+        self.objects.lock().unwrap().clone()
+    }
+
+    pub fn follow_again(&self, path: &str) {
+        self.objects.lock().unwrap().remove(path);
+    }
+
+    /// The user stopped following the object in the file at `path`; what is done stays.
+    pub fn stop_following(&self, path: &str) {
+        self.objects.lock().unwrap().insert(path.to_owned());
+    }
+
+    fn of(&self, people: People) -> &Mutex<HashSet<String>> {
+        if people == People::Objects { &self.objects } else { &self.people }
+    }
 }
 
 /// The disk space a copy for the preview leaves free: projects, exports and the phone itself need it more.
@@ -147,7 +168,7 @@ fn copy_heavy(skipped: &Arc<Skipped>, engine: &Arc<Engine>, project: &Project, c
 /// Finds the person or the eyes in the frames clips show, a file at a time; the preview shows them as recorded until
 /// then and switches as parts get done. Nothing starts while the models are missing.
 fn find_people(skipped: &Arc<Skipped>, engine: &Arc<Engine>, project: &Project, cache: &Path, people: People) {
-    let failed = skipped.people.lock().unwrap().clone();
+    let failed = skipped.of(people).lock().unwrap().clone();
     for (asset, chunks) in people.to_prepare(project, cache, &jobs::JOBS, &failed) {
         let key = format!("{}:{}", people.kind(), asset.path);
         let (skipped, engine, cache) = (skipped.clone(), engine.clone(), cache.to_path_buf());
@@ -163,7 +184,7 @@ fn find_people(skipped: &Arc<Skipped>, engine: &Arc<Engine>, project: &Project, 
                 }
             });
             engine.send(Msg::Redraw);
-            keep_failure(&skipped.people, asset.path, result.is_err(), cancel);
+            keep_failure(skipped.of(people), asset.path, result.is_err(), cancel);
             result.map(|found| json!({ "found": found, "name": asset.name }))
         };
         jobs::spawn_as(key, id(people.kind()), people.kind(), work, go_on).ok();

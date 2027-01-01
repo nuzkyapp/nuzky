@@ -22,6 +22,7 @@ import { captionAt, editedCaptions, useCaptionUi } from './captions';
 import { placeCanvas, useLayers } from './layers';
 import { Loupe } from './Loupe';
 import { MASK, MaskPen, POINT_PT, PointDots, useChosenMask, useMasks } from './MaskPen';
+import { ObjectBrush, useObject } from './ObjectBrush';
 import { ScreenPicker, usePickingScreen } from './panels/ChromaKey';
 import { CROP, keptShare } from './panels/Crop';
 import { FollowBox, useFollowBox } from './panels/Follow';
@@ -189,7 +190,8 @@ function editsOf(project: Project, g: Gesture): EditCmd[] {
  * and move it, snapping to the frame's edges and middle as the desktop's selection box does. A drag that starts on
  * another picture or text over the video selects and moves that one. While Crop is open a finger on an edge crops it and
  * while a shape's look is open it stretches the shape; while Mask is open the fingers move, size and turn the mask, and one
- * on a point of a drawn mask moves that point; Follow, and a mask while it is drawn, put their own in place of all this.
+ * on a point of a drawn mask moves that point; Follow, a mask
+ * while it is drawn and the brush over an object put their own in place of all this.
  * While the Captions panel is open, the caption under the playhead is held as if it were selected, and moves every caption
  * with it. One gesture is one undo step; on a clip with keyframes it changes the keyframe at the playhead.
  */
@@ -197,8 +199,10 @@ export function LayerGestures({ project, item, box }: { project: Project; item: 
   const following = useFollowBox(project, item);
   const pickingScreen = usePickingScreen();
   const drawing = useMasks((s) => s.drawing !== null);
+  const marking = useObject((s) => s.marking !== null);
   if (pickingScreen) return <ScreenPicker project={project} box={box} />;
   if (drawing) return <MaskPen project={project} box={box} />;
+  if (marking) return <ObjectBrush project={project} box={box} />;
   if (following && item) return <FollowBox project={project} clip={item.clip} box={box} />;
   return <Layers project={project} item={item} box={box} />;
 }

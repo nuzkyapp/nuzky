@@ -151,7 +151,7 @@ pub fn memory() -> Option<u64> {
 
 /// How many gigabytes of memory a phone needs for a model of `bytes`, when this one has less: beside a speech model
 /// recognition holds the sound and about as much again, and the system ends an app that takes more than about half of
-/// the phone's memory.
+/// the phone's memory. Other work asks with the memory it holds (`vision::OBJECT_HOLDS`).
 pub fn lacks_memory(bytes: u64) -> Option<u64> {
     const LARGE: u64 = 400_000_000;
     (bytes > LARGE && memory().is_some_and(|memory| memory < 5_000_000_000)).then_some(6)

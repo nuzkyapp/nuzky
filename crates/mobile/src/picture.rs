@@ -1,13 +1,14 @@
-//! What the picture's tools ask besides edits: following what the user boxed in a video, and which files still wait
-//! for their person or eyes to be found.
+//! What the picture's tools ask besides edits: following what the user boxed in a video, what the brush selects of an
+//! object, and which files still wait for their person, eyes or object to be found.
 
 use std::collections::BTreeSet;
 use std::path::Path;
 
 use anyhow::Result;
+use nuzky_core::thumbs::png_url;
 use nuzky_engine::Project;
 use nuzky_engine::key;
-use nuzky_engine::model::Asset;
+use nuzky_engine::model::{Asset, CutoutMark};
 use nuzky_preview::Msg;
 use serde_json::{Value, json};
 
@@ -16,7 +17,18 @@ use crate::jobs;
 use crate::open::Open;
 use crate::vision::Opened;
 
-pub const AREA: Area = Area { free: |_, _| None, app: |_, _, _| None, project };
+pub const AREA: Area = Area { free, app: |_, _, _| None, project };
+
+fn free(method: &str, _: &Args) -> Option<Result<Value>> {
+    Some(match method {
+        // The brush was put away. A look that still runs holds the model, so this waits on a thread of its own.
+        "stopLookingAtObjects" => {
+            std::thread::spawn(nuzky_vision::object::stop_looking);
+            Ok(Value::Null)
+        }
+        _ => return None,
+    })
+}
 
 fn project(method: &str, args: &Args, open: &Open, cache: &Path) -> Option<Result<Value>> {
     Some(match method {
@@ -42,6 +54,13 @@ fn project(method: &str, args: &Args, open: &Open, cache: &Path) -> Option<Resul
             look_at_clips(args, open, cache, move |cache, project| {
                 Ok(json!(nuzky_core::vision::stabilizing(project, cache, &ids)))
             })
+        }),
+        "lookAtObject" => look_at_object(args, open, cache),
+        "followingObject" => following_object(args, open, cache),
+        "followObjectAgain" => args.text("path").and_then(|path| {
+            open.shared.skipped.follow_again(&path);
+            crate::prepare::start(&open.shared.skipped, &open.engine, &open.project()?, cache);
+            Ok(Value::Null)
         }),
         _ => return None,
     })
@@ -83,6 +102,52 @@ fn look_at_clips(
     open.check_epoch(args.epoch())?;
     let (cache, project) = (cache.to_owned(), open.project()?);
     jobs::spawn("library", move |_, _| look(&cache, &project))
+}
+
+/// What `mark` of the brush selects in the picture of the clip `clipId` at `tUs`, or what the clip has there without one:
+/// the look and `picture`, which darkens the rest of the clip's whole upright picture, or null when nothing is selected.
+fn look_at_object(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
+    open.check_epoch(args.epoch())?;
+    crate::vision::require_object_memory()?;
+    let (clip_id, t_us) = (args.text("clipId")?, args.int("tUs")?);
+    let mark = args.read::<Option<CutoutMark>>("mark")?;
+    let (cache, project) = (cache.to_owned(), open.project()?);
+    jobs::spawn("objectLook", move |cancel, _| {
+        let (look, alpha) = nuzky_core::vision::look_at_object(&project, &cache, &clip_id, t_us, mark, cancel)?;
+        let found = alpha.iter().any(|a| *a > 127);
+        let picture = found.then(|| png_url(&selection(&alpha, look.width), look.width, look.height)).transpose()?;
+        Ok(json!({ "look": look, "picture": picture }))
+    })
+}
+
+/// How dark what is not selected gets, and the line around what is, as the desktop's brush draws them.
+const DIM: u32 = 150;
+const LINE: [u8; 4] = [255, 255, 255, 235];
+
+/// The outline `alpha` of a picture `width` across as RGBA over it: dark outside, with a white line around it, so a dark
+/// object on a dark ground reads too.
+fn selection(alpha: &[u8], width: u32) -> Vec<u8> {
+    let w = width as usize;
+    let h = alpha.len() / w;
+    let line = (w.max(h) / 480).max(1);
+    let on = |x: usize, y: usize| alpha[y.min(h - 1) * w + x.min(w - 1)] > 127;
+    let mut picture = Vec::with_capacity(alpha.len() * 4);
+    for (i, a) in alpha.iter().enumerate() {
+        let (x, y) = (i % w, i / w);
+        let beside =
+            || on(x.saturating_sub(line), y) || on(x + line, y) || on(x, y.saturating_sub(line)) || on(x, y + line);
+        let dark = (DIM * (255 - u32::from(*a)) / 255) as u8;
+        picture.extend(if *a <= 127 && beside() { LINE } else { [0, 0, 0, dark] });
+    }
+    picture
+}
+
+/// How far following the object of the clip `clipId` is and where it needs a look.
+fn following_object(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
+    let (clip_id, stopped) = (args.text("clipId")?, open.shared.skipped.objects());
+    look_at_clips(args, open, cache, move |cache, project| {
+        Ok(json!(nuzky_core::vision::following(project, cache, &[clip_id], &stopped)))
+    })
 }
 
 /// The paths of the files whose clips with a background wait for their person (`matte`), and of those whose clips with

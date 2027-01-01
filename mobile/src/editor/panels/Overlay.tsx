@@ -15,6 +15,7 @@ import {
 } from 'lucide-react-native';
 import { StyleSheet, View } from 'react-native';
 
+import { cutoutOf } from '../../../../src/lib/cutout';
 import { fillScale } from '../../../../src/lib/framing';
 import { masksOf, motionOf, ownTransform } from '../../../../src/lib/keyframes';
 import { pipBox } from '../../../../src/lib/presets';
@@ -25,6 +26,7 @@ import { edit, fail } from '../../engine';
 import type { Clip, Project } from '../../types';
 import { useInView } from '../controls';
 import { MASK } from '../MaskPen';
+import { BACKGROUND } from '../ObjectBrush';
 import { MAIN_TRACK, select, useLock } from '../state';
 import type { Item, ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
@@ -181,12 +183,12 @@ export const PICTURE_TOOLS: ItemTool[] = [
   { id: 'layout', label: 'Layout', Icon: LayoutTemplate, kinds: ['overlay'], when: isMedia, Panel: LayoutPanel },
   { id: CROP, label: 'Crop', Icon: Crop, kinds: ['video', 'overlay'], when: (item) => isMedia(item) || isShape(item), Panel: CropPanel },
   {
-    id: 'background',
+    id: BACKGROUND,
     label: 'Background',
     Icon: ScanFace,
     kinds: ['video', 'overlay'],
     when: isMedia,
-    useOn: ({ clip }) => backgroundOf(clip).type !== 'none',
+    useOn: ({ clip }) => backgroundOf(clip).type !== 'none' || !!cutoutOf(clip),
     Panel: ({ project, item }) => <BackgroundPanel project={project} items={[item]} />,
   },
   {
