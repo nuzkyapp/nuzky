@@ -218,6 +218,26 @@ pub fn transcribe_by_region<'a>(
     Ok((transcript, regions))
 }
 
+/// Seconds into a region by which its text begins. The voice detector starts a region 120 ms before the speech; allowed to
+/// begin a second into it, Whisper left out first words such as "Na jednom konci" and whole sentences such as "To je
+/// všechno.".
+const SPEECH_BEGINS: f32 = 0.3;
+
+/// Speech without a pause that a text leaves out once it is this long, in samples. The decoder may stop after a short
+/// sentence and call the rest silence, as with "That's everything. Thanks for watching, and see you next week.", and it
+/// does so again whatever silence it hears. The voice detector ends a region at a shorter pause.
+const LEFT_OUT: usize = RATE / 2;
+
+/// Whether segments `written` at these places leave [`LEFT_OUT`] or more between `from` and `end` uncovered in a row.
+fn leaves_out(written: impl Iterator<Item = (usize, usize)>, from: usize, end: usize) -> bool {
+    let mut until = from;
+    written.chain([(end, end)]).any(|(start, stop)| {
+        let gap = start.min(end).saturating_sub(until);
+        until = until.max(stop);
+        gap >= LEFT_OUT
+    })
+}
+
 /// The chance from which Whisper counts as sure of a language.
 const SURE: f32 = 0.8;
 /// How many times likelier than the computer's language another one has to be. Whisper is sure of a wrong language mostly
@@ -350,6 +370,13 @@ impl<'a> Recogniser<'a> {
             }
         }
         Ok((said, tokens, sure / tokens.max(1) as f32))
+    }
+
+    /// Whether the text of what `recognise` heard leaves out speech between its samples `from` and `end`.
+    pub(crate) fn leaves_out(&self, from: usize, end: usize) -> bool {
+        let state = self.state.as_ref().expect("recognise comes first");
+        let sample = |hundredths: i64| usize::try_from(hundredths).unwrap_or(0) * CS;
+        leaves_out(state.as_iter().map(|s| (sample(s.start_timestamp()), sample(s.end_timestamp()))), from, end)
     }
 
     /// How likely each language is after `recognise` detected it, from the same pass whisper.cpp chose the likeliest in.
@@ -543,6 +570,7 @@ pub(crate) fn recognition_params<'a, 'b>(language: &'a str, hint: &'b [i32], thr
     params.set_no_context(true);
     params.set_temperature(0.0);
     params.set_temperature_inc(0.0);
+    params.set_max_initial_ts(SPEECH_BEGINS);
     // Suppressing symbols also bans the opening quote Whisper sometimes needs before a word, and it then
     // skips the word: a restarted "Hele, mě…" lost its "Hele". Annotations are dropped in WordBuilder instead.
     params.set_suppress_nst(false);
@@ -800,6 +828,14 @@ mod tests {
         let unclear = [("cs", 0.001), ("pl", 0.6), ("en", 0.3)];
         assert_eq!(decide(&unclear, Some("cs")), ("cs", false));
         assert_eq!(decide(&unclear, None), ("pl", false));
+    }
+
+    #[test]
+    fn speech_a_text_stops_before_is_left_out_of_it() {
+        // "That's everything. Thanks for watching, and see you next week.", written as its first sentence.
+        assert!(leaves_out([(0, 16_000)].into_iter(), 0, 63_296));
+        assert!(leaves_out([(13_000, 32_000), (32_000, 60_000)].into_iter(), 0, 63_296));
+        assert!(!leaves_out([(2_000, 16_000), (16_000, 60_000)].into_iter(), 0, 63_296));
     }
 
     #[test]

@@ -21,9 +21,33 @@ const CZECH: [(f64, f64, &str); 6] = [
 const ENGLISH: &str = "Welcome back to the channel Today we cut a short video on the laptop First we import the clips \
      then we remove the pauses and add captions so everyone can follow along without sound";
 
+/// How videos begin and end their last words, in one breath.
+const CLOSINGS: [(&str, [&str; 4], [&str; 4]); 2] = [
+    (
+        "en",
+        ["That's everything.", "That's it for today.", "And we are done.", "So that is how I do it."],
+        [
+            "Thanks for watching, and see you next week.",
+            "Thank you for watching.",
+            "Please like and subscribe.",
+            "See you in the next video, bye.",
+        ],
+    ),
+    (
+        "cs",
+        ["To je všechno.", "A je to hotové.", "Tak to je pro dnešek celé.", "A takhle to dělám já."],
+        [
+            "Díky za sledování a uvidíme se příští týden.",
+            "Děkuji za pozornost.",
+            "Nezapomeňte dát odběr.",
+            "Uvidíme se u dalšího videa, ahoj.",
+        ],
+    ),
+];
+
 struct Phrase {
     sound: Vec<f32>,
-    said: &'static str,
+    said: String,
 }
 
 #[test]
@@ -33,7 +57,7 @@ fn phrases_in_one_window_are_heard_each_in_its_place() -> Result<()> {
     let czech = samples(&root.join("tmp-test/krysar-cs.wav"))?;
     let phrase = |k: usize| {
         let (from, to, said) = CZECH[k];
-        Phrase { sound: czech[(from * RATE as f64) as usize..(to * RATE as f64) as usize].to_vec(), said }
+        Phrase { sound: czech[(from * RATE as f64) as usize..(to * RATE as f64) as usize].to_vec(), said: said.into() }
     };
     // Said again right away, as a retake, and after a long pause.
     let takes = [0, 1, 1, 2, 3, 3, 3, 4, 5, 0, 5, 2].map(phrase);
@@ -41,12 +65,34 @@ fn phrases_in_one_window_are_heard_each_in_its_place() -> Result<()> {
     let quiet = hear(&root, "cs", &takes, &pauses, 0.0005)?;
     let noisy = hear(&root, "cs", &takes, &pauses, 0.012)?;
     let english = samples(&root.join("tmp-test/speech.wav"))?;
-    let twice = [0, 1, 2].map(|_| Phrase { sound: english.clone(), said: ENGLISH });
+    let twice = [0, 1, 2].map(|_| Phrase { sound: english.clone(), said: ENGLISH.into() });
     let spoken = hear(&root, "en", &twice, &[1.2, 8.0, 0.5], 0.0005)?;
     // Recognised one by one, 7 words of the quiet Czech are wrong, 13 of the noisy one and none of the English.
     for (name, wrong, most) in [("Czech", quiet, 9), ("Czech in noise", noisy, 16), ("English", spoken, 2)] {
         eprintln!("{name}: {wrong} words wrong");
         ensure!(wrong <= most, "{name}: {wrong} words wrong, more than {most}");
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs espeak-ng and the large-v3-turbo-q5_0 and Silero models from scripts/fixtures.sh"]
+fn a_closing_said_right_after_a_short_sentence_is_not_lost() -> Result<()> {
+    let root = dunce::canonicalize(Path::new(env!("CARGO_MANIFEST_DIR")).join("../.."))?;
+    // The Czech computer voice is misheard in 24 words; every sentence has at least 3.
+    for ((language, sentences, closings), most) in CLOSINGS.into_iter().zip([2, 26]) {
+        let mut takes = Vec::new();
+        for sentence in sentences {
+            for closing in closings {
+                let mut sound = spoken(&root, language, sentence)?;
+                sound.resize(sound.len() + RATE / 5, 0.0);
+                sound.extend(spoken(&root, language, closing)?);
+                takes.push(Phrase { sound, said: format!("{sentence} {closing}") });
+            }
+        }
+        let wrong = hear(&root, language, &takes, &[1.2; 16], 0.0)?;
+        eprintln!("{language}: {wrong} words wrong");
+        ensure!(wrong <= most, "{language}: {wrong} words wrong, more than {most}");
     }
     Ok(())
 }
@@ -97,7 +143,7 @@ fn hear(root: &Path, language: &str, phrases: &[Phrase], pauses: &[f64], noise: 
     ensure!(stray.is_empty(), "words where nobody speaks: {stray:?}");
     let mut wrong = 0;
     for (phrase, place) in phrases.iter().zip(&places) {
-        let said = spelled(phrase.said);
+        let said = spelled(&phrase.said);
         let text: Vec<_> =
             heard.words.iter().filter(|word| inside(word, place)).map(|word| word.text.as_str()).collect();
         let text = text.join(" ");
@@ -106,6 +152,27 @@ fn hear(root: &Path, language: &str, phrases: &[Phrase], pauses: &[f64], noise: 
         wrong += missed;
     }
     Ok(wrong)
+}
+
+/// `text` in the computer voice of scripts/fixtures.sh, without the silence around it.
+fn spoken(root: &Path, language: &str, text: &str) -> Result<Vec<f32>> {
+    let dir = root.join("tmp-test/analysis").join(format!("spoken-{}", std::process::id()));
+    std::fs::create_dir_all(&dir)?;
+    let file = dir.join("said.wav");
+    let status = Command::new("espeak-ng")
+        .args(["-v", if language == "en" { "en-us" } else { language }, "-s", "145", "-w"])
+        .arg(&file)
+        .arg(text)
+        .status()
+        .context("Starting espeak-ng")?;
+    ensure!(status.success(), "espeak-ng could not say “{text}”");
+    let sound = samples(&file)?;
+    std::fs::remove_dir_all(&dir).ok();
+    let loud = |sample: &f32| sample.abs() > 0.003;
+    let (Some(from), Some(to)) = (sound.iter().position(loud), sound.iter().rposition(loud)) else {
+        anyhow::bail!("espeak-ng said nothing for “{text}”");
+    };
+    Ok(sound[from..=to].to_vec())
 }
 
 fn samples(file: &Path) -> Result<Vec<f32>> {
