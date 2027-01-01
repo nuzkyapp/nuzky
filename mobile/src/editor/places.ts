@@ -222,7 +222,7 @@ function pages({ whole, aspect, open, keyboard }: Given, width: number): Places 
   const shown = keyboard ? height - keyboard - 28 : height - 40;
 
   if (open === 'words') {
-    const room = { left: 16, top: 20, width: middle - 33, height: Math.min(shown, height - 169) };
+    const room = { left: 64, top: 20, width: middle - 128, height: Math.min(shown, height - 169) };
     return {
       ...NONE,
       title,
