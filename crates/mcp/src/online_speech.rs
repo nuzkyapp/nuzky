@@ -218,8 +218,7 @@ pub fn recognise(
     let sure = said.language_probability.unwrap_or_default() >= SURE && spoken != "auto";
     let mut words = words(&said, asset.duration_us);
     if !words.is_empty() {
-        let stopped = || cancel.load(Ordering::Relaxed);
-        nuzky_analysis::align_to_sound(&mut words, asset, cache, None, stopped, |_| {})?;
+        nuzky_analysis::follow_to_pauses(&mut words, asset, cache, || cancel.load(Ordering::Relaxed))?;
     }
     let record = Record {
         version: VERSION,
