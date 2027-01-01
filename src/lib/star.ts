@@ -1,4 +1,5 @@
 import { openWebPage } from "../components/WebPage";
+import { useSource } from "./source";
 import { useEditor } from "./store";
 import { stored } from "./stored";
 import type { JobEvent } from "./types";
@@ -36,7 +37,7 @@ export function countExport(job: JobEvent) {
 
 /** The toast about the export has gone, and the person is in Nuzky with nothing playing, open or running. */
 function askWhenQuiet() {
-  if (useEditor.getState().toasts.length > 0 || restartBlocker() || !leftAlone()) return;
+  if (useEditor.getState().toasts.length > 0 || useSource.getState().playing || document.querySelector("[role=dialog]") || restartBlocker() || !leftAlone()) return;
   window.clearInterval(waiting);
   waiting = 0;
   const { asked } = load();

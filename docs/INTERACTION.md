@@ -560,7 +560,7 @@ What Nuzky may send its author, to see where it breaks and how it is used; both 
 ### A star on GitHub
 A toast with Nuzky's icon asks "Like Nuzky?". Star on GitHub opens the repository in the browser, and the toast says "Thank you!" for a moment. Unanswered, it closes by itself like other news and never takes the keyboard.
 
-- **When**: after the third finished video export, the person's own or their agent's, then again after at least three more exports and 30 days, and from then on at most every 180 days. It waits until no other toast is up, nothing plays or runs, no dialog or menu is open and Nuzky is the window in use, so someone who went to look at the file sees it when they come back.
+- **When**: after the third finished export, the person's own or their agent's, covers by an agent and sound alone included, then again after at least three more exports and 30 days, and from then on at most every 180 days. It waits until no other toast is up, nothing plays or runs, no dialog or menu is open and Nuzky is the window in use, so someone who went to look at the file sees it when they come back.
 - **Never again**: Star on GitHub ends it for good, whether or not a star was given, as Nuzky cannot tell. The first time the only other way out is ×; from the second time on, Don't ask again stands beside it.
 
 ### Your phone
