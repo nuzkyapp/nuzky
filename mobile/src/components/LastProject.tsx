@@ -248,7 +248,13 @@ export function LastProject({
   const { page } = space;
   /** On a page of its own it stays while the projects beside it scroll. */
   const [stays] = useState(() => new Animated.Value(page ? 1 : 0));
-  useLayoutEffect(() => stays.setValue(page ? 1 : 0), [stays, page]);
+  useLayoutEffect(() => {
+    const hold = () => stays.setValue(page ? 1 : 0);
+    hold();
+    // The same commit writes the style it knew before the list was scrolled over the native one.
+    const again = requestAnimationFrame(hold);
+    return () => cancelAnimationFrame(again);
+  }, [stays, page, whole]);
   const [held] = useState(() => Animated.multiply(scrollY, stays));
   const total = page ? space.height : wanted ? nameEnd(h, whole) : insets.top + (stacked ? 250 : 140);
   const nameOver = page ? (foot ? FOOT_ROW : FOOT) : 0;
