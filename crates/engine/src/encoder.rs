@@ -9,6 +9,7 @@ use ffmpeg_next as ff;
 
 use crate::export::Quality;
 use crate::media::init;
+use crate::vaapi::{self, Crop, Surfaces};
 
 /// The format of an exported video.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -73,8 +74,8 @@ impl VideoCodec {
     /// Tried in this order; one that this FFmpeg has still opens only where the graphics chip and its driver do.
     fn hardware(self) -> &'static [&'static str] {
         match self {
-            Self::H264 => &["h264_videotoolbox", "h264_nvenc", "h264_qsv", "h264_amf", "h264_mediacodec"],
-            Self::Hevc => &["hevc_videotoolbox", "hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_mediacodec"],
+            Self::H264 => &["h264_videotoolbox", "h264_nvenc", "h264_qsv", "h264_amf", "h264_vaapi", "h264_mediacodec"],
+            Self::Hevc => &["hevc_videotoolbox", "hevc_nvenc", "hevc_qsv", "hevc_amf", "hevc_vaapi", "hevc_mediacodec"],
             Self::Av1 => &["av1_nvenc", "av1_qsv", "av1_amf"],
             Self::Prores422 | Self::Prores4444 => &["prores_videotoolbox"],
         }
@@ -155,8 +156,11 @@ impl Target {
             return opens;
         }
         let video = Video { target: *self, codec, rate: Rate::Quality(Quality::Recommended.crf()), speed: "medium" };
-        let opened = video.open(false).inspect_err(|error| log::info!("No {} at {self:?}: {error:#}", codec.name()));
-        let opens = opened.is_ok();
+        let opened = video.open(false).and_then(|encoder| {
+            drop(encoder);
+            if video.on_card() { crate::export::check_picture(&video) } else { Ok(()) }
+        });
+        let opens = opened.inspect_err(|error| log::info!("No {} at {self:?}: {error:#}", codec.name())).is_ok();
         known().push((codec.name().to_owned(), *self, opens));
         opens
     }
@@ -202,7 +206,8 @@ fn known() -> MutexGuard<'static, Known> {
 }
 
 pub(crate) fn is_hardware(codec: &ff::Codec) -> bool {
-    ["_videotoolbox", "_nvenc", "_qsv", "_amf", "_mediacodec"].iter().any(|kind| codec.name().ends_with(kind))
+    let kinds = ["_videotoolbox", "_nvenc", "_qsv", "_amf", "_vaapi", "_mediacodec"];
+    kinds.iter().any(|kind| codec.name().ends_with(kind))
 }
 
 /// The context of an error the video encoder gave while opening or taking frames, so an export can tell it from a
@@ -246,6 +251,37 @@ fn by_quality<T>(crf: u8, best: T, balanced: T, smaller: T) -> T {
     }
 }
 
+/// An open encoder, which takes pictures of the format `pixel`.
+pub(crate) struct Encoder {
+    pub encoder: ff::encoder::Video,
+    pub pixel: Pixel,
+    /// The card's memory each picture is copied to first, for an encoder that reads only from there.
+    surfaces: Option<Surfaces>,
+    crop: Option<Crop>,
+}
+
+impl Encoder {
+    fn new(encoder: ff::encoder::Video, pixel: Pixel, surfaces: Option<Surfaces>) -> Self {
+        Self { encoder, pixel, surfaces, crop: None }
+    }
+
+    pub(crate) fn send(&mut self, picture: &ff::frame::Video) -> Result<()> {
+        let copy = self.surfaces.as_ref().map(|surfaces| surfaces.copy(picture)).transpose()?;
+        Ok(self.encoder.send_frame(copy.as_ref().unwrap_or(picture))?)
+    }
+
+    pub(crate) fn receive(&mut self, packet: &mut ff::Packet) -> Result<(), ff::Error> {
+        self.encoder.receive_packet(packet)?;
+        if self.surfaces.is_none() || self.encoder.id() != ff::codec::Id::HEVC {
+            return Ok(());
+        }
+        if self.crop.is_none() {
+            self.crop = Some(Crop::new(packet, (self.encoder.width(), self.encoder.height()))?);
+        }
+        self.crop.as_mut().map_or(Ok(()), |crop| crop.apply(packet))
+    }
+}
+
 /// An encoder and what it is to write.
 #[derive(Clone, Copy)]
 pub(crate) struct Video<'a> {
@@ -259,6 +295,11 @@ pub(crate) struct Video<'a> {
 impl Video<'_> {
     pub(crate) fn hardware(&self) -> bool {
         is_hardware(&self.codec)
+    }
+
+    /// Whether the encoder takes only pictures that are on the graphics card.
+    fn on_card(&self) -> bool {
+        self.codec.name().ends_with("_vaapi")
     }
 
     fn pixel(&self) -> Pixel {
@@ -275,19 +316,40 @@ impl Video<'_> {
                     Pixel::YUV420P10LE
                 }
             }
-            _ if self.codec.name().ends_with("_qsv") => Pixel::NV12,
+            _ if self.codec.name().ends_with("_qsv") || self.on_card() => Pixel::NV12,
             _ => Pixel::YUV420P,
         }
     }
 
-    pub(crate) fn open(&self, global_header: bool) -> Result<ff::encoder::Video> {
+    pub(crate) fn open(&self, global_header: bool) -> Result<Encoder> {
+        let pixel = self.pixel();
+        if !self.on_card() {
+            return Ok(Encoder::new(self.open_with(None, global_header)?, pixel, None));
+        }
+        let (w, h, _) = self.target.size;
+        let mut failed = anyhow!("This computer has no graphics card with VA-API");
+        for card in vaapi::cards() {
+            let opened = Surfaces::new(&card, pixel, (w, h))
+                .and_then(|surfaces| Ok((self.open_with(Some(&surfaces), global_header)?, surfaces)));
+            match opened {
+                Ok((encoder, surfaces)) => return Ok(Encoder::new(encoder, pixel, Some(surfaces))),
+                Err(error) => failed = error.context(format!("{} does not encode this", card.display())),
+            }
+        }
+        Err(failed)
+    }
+
+    fn open_with(&self, surfaces: Option<&Surfaces>, global_header: bool) -> Result<ff::encoder::Video> {
         let Target { codec: format, hdr, size: (w, h, fps) } = self.target;
         let name = self.codec.name();
         let mut venc = ff::codec::context::Context::new_with_codec(self.codec).encoder().video()?;
         let (space, primaries, transfer) = self.target.colors();
         venc.set_width(w);
         venc.set_height(h);
-        venc.set_format(self.pixel());
+        match surfaces {
+            Some(surfaces) => surfaces.give(&mut venc)?,
+            None => venc.set_format(self.pixel()),
+        }
         venc.set_time_base((1, fps as i32));
         venc.set_frame_rate(Some((fps as i32, 1)));
         venc.set_colorspace(space);
@@ -302,7 +364,8 @@ impl Video<'_> {
         }
         // For a global header FFmpeg's MediaCodec encoder encodes a frame, ends the stream and flushes, after which
         // Android's own H.264 encoder takes no more frames; MP4 takes the parameter sets from the first packet instead.
-        if global_header && !name.ends_with("_mediacodec") {
+        // AMD's driver writes others than the ones FFmpeg's VA-API encoder would put there, and HEVC is garbled with those.
+        if global_header && !name.ends_with("_mediacodec") && !self.on_card() {
             venc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
         }
         let mut options = ff::Dictionary::new();
