@@ -67,6 +67,15 @@ export function useRoom() {
   return room ? { width: room.width, height: room.height, fontScale: window.fontScale } : window;
 }
 
+/** `value` as it was, while all it holds is the same, so those who read it from a context do not draw again. */
+function useSame<T extends object | null>(value: T): T {
+  const [kept, setKept] = useState(value);
+  const keys = Object.keys(value ?? {}) as (keyof T)[];
+  const same = !kept === !value && keys.every((key) => kept![key] === value![key]);
+  if (!same) setKept(value);
+  return same ? kept : value;
+}
+
 const NO_INSETS: EdgeInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 
 /** A part of the window whose content measures the part and not the window: its size is `useRoom`, its safe areas are
@@ -85,10 +94,12 @@ export function Region({
   const whole = useWhole();
   const own = useSafeAreaInsets();
   const room = useContext(Room);
+  const around = useSame(frame ?? room);
+  const inside = useSame(frame ? insets : own);
   return (
     <WholeWindow value={whole}>
-      <Room value={frame ?? room}>
-        <SafeAreaInsetsContext.Provider value={frame ? insets : own}>
+      <Room value={around}>
+        <SafeAreaInsetsContext.Provider value={inside}>
           <View style={[frame ? { position: 'absolute', overflow: 'hidden', ...frame } : { flex: 1 }, style]}>{children}</View>
         </SafeAreaInsetsContext.Provider>
       </Room>
