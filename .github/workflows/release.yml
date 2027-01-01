@@ -130,6 +130,8 @@ jobs:
               file=$(find "$side" -type f -name "build-info-$platform.txt" -print -quit)
               if [ -n "$file" ]; then
                 sed '1{/^Nuzky .*, commit/d;}; /^rustc /d; /^macOS signature:/d' "$file" > "$side/$platform.normalized"
+                # Only the Mac's archive holds nuzky-speaker's source, which is not under the GPL; the line names it.
+                [ "$platform" = darwin ] || sed -i '/^nuzky-speaker /d' "$side/$platform.normalized"
                 grep '^ONNX Runtime ' "$file" > "$side/$platform.onnx" || onnx_match=false
               else
                 : > "$side/$platform.normalized"

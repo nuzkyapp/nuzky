@@ -455,6 +455,8 @@ Collect the rest by hand. Collecting the third-party source is a required releas
 - **Windows.** `build-info-win32.txt` names the BtbN build, the FFmpeg commit it was built from and the FFmpeg-Builds tag whose `scripts.d` pin the source of every library in it. Add FFmpeg at that commit, the build scripts at that tag and each source they pin.
 - **ONNX Runtime** is MIT, © Microsoft; the installers carry its `LICENSE` and `ThirdPartyNotices.txt` in `licenses/onnxruntime/`. Add its source at the commit the build-info files name, with the dependencies its `cmake/deps.txt` lists.
 
+nuzky-speaker is audio.cpp (Apache-2.0) with ggml, cJSON, libyaml and utf8proc (MIT) and sentencepiece (Apache-2.0), whose licences every installer carries in `licenses/nuzky-speaker/`. None of them asks for source; `build-info` names the commit, and the patch is in this repository.
+
 whisper.cpp and ggml are MIT. The Linux and Windows installers carry them as separate libraries with their `LICENSE` in `licenses/whisper.cpp/`; their source is the commit of nuzkyapp/whisper-rs that the root `Cargo.toml` pins, with its `sys/whisper.cpp` submodule.
 
 ### Bundled sounds
