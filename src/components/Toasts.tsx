@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 import { flushSync } from "react-dom";
-import { AlertCircle, AlertTriangle, CheckCircle2, ChevronDown, Info, X, type LucideIcon } from "lucide-react";
+import { AlertCircle, AlertTriangle, CheckCircle2, ChevronDown, Info, X } from "lucide-react";
+import appIcon from "../../src-tauri/icons/128x128.png";
 import { useEditor, type Toast } from "../lib/store";
 import { useUpdates } from "../lib/updates";
 
@@ -14,8 +15,6 @@ const EDGE = {
 } as const;
 
 const WIDTH = 336;
-/** Under this, the buttons of a question have room for their words only. */
-const TIGHT = 280;
 /** Over the preview, so a sentence stays on one line and the video keeps its size. */
 const WIDE = 560;
 
@@ -40,10 +39,72 @@ export function useToastsAbove(bar: RefObject<HTMLElement | null>, shown = true)
 /** The toasts a small window keeps behind the newest one. */
 type Rest = { count: number; open: boolean; toggle: () => void };
 
+const THANKS_MS = 3000;
+/** A toast narrower than this has room for both choices of a request only with smaller gaps. */
+const TIGHT = 280;
+
+/** What a request of Nuzky's own holds (`thanks` in the store); always as high, whatever it offers. */
+function Request({ toast: t, tight, thanked, onThank, close }: { toast: Toast; tight: boolean; thanked: boolean; onThank: () => void; close: (button: HTMLButtonElement) => void }) {
+  const link = "-mx-1.5 -my-1 rounded-md px-1.5 py-1 whitespace-nowrap transition-colors duration-[120ms] ease-out hover:bg-white/[.08]";
+  return (
+    <>
+      <img src={appIcon} alt="" draggable={false} className="-m-0.5 size-11 shrink-0" />
+      <div className="min-w-0 flex-1">
+        <span className="block text-[14px] leading-[18px] font-semibold tracking-[-0.01em]">{thanked ? t.thanks : t.text}</span>
+        {!thanked && (
+          <div className={`mt-[3px] flex text-[12px] leading-4 ${tight ? "gap-2.5" : "gap-3.5"}`}>
+            {t.action && (
+              <button
+                type="button"
+                className={`${link} font-semibold text-accent`}
+                onClick={(e) => {
+                  e.currentTarget.blur();
+                  t.action?.run();
+                  onThank();
+                }}
+              >
+                {t.action.label}
+              </button>
+            )}
+            {t.secondary && (
+              <button
+                type="button"
+                className={`${link} text-muted hover:text-fg`}
+                onClick={(e) => {
+                  t.secondary?.run();
+                  close(e.currentTarget);
+                }}
+              >
+                {t.secondary.label}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {!thanked && (
+        <button
+          type="button"
+          aria-label="Dismiss"
+          title="Dismiss (Esc)"
+          className="absolute top-2 right-2 flex size-[22px] items-center justify-center rounded-full text-muted transition-colors duration-[120ms] ease-out hover:bg-white/[.08] hover:text-fg"
+          onClick={(e) => close(e.currentTarget)}
+        >
+          <X size={13} />
+        </button>
+      )}
+    </>
+  );
+}
+
 /** One toast. Its time runs only while the stack is neither hovered nor focused. */
 function ToastItem({ toast: t, narrow, tight, small, open, paused, hidden, rest, dismiss }: { toast: Toast; narrow: boolean; tight: boolean; small: boolean; open: boolean; paused: boolean; hidden: boolean; rest: Rest | null; dismiss: (id: number) => void }) {
   const onDismiss = useCallback(() => dismiss(t.id), [dismiss, t.id]);
   const left = useRef(lifetime(t));
+  const [thanked, setThanked] = useState(false);
+  // Before the clock's effect, whose cleanup has taken off the time the request itself was up.
+  useEffect(() => {
+    if (thanked) left.current = THANKS_MS;
+  }, [thanked]);
   useEffect(() => {
     if (paused || left.current === null) return;
     const started = Date.now();
@@ -52,12 +113,11 @@ function ToastItem({ toast: t, narrow, tight, small, open, paused, hidden, rest,
       window.clearTimeout(timer);
       if (left.current !== null) left.current -= Date.now() - started;
     };
-  }, [paused, onDismiss]);
+  }, [paused, onDismiss, thanked]);
   const action = t.action && (t.action.valid?.() ?? true) ? t.action : null;
   // Two actions, or a long one beside a long text, would leave the text a narrow column; they go under it instead, as
   // any does over a narrow library.
-  const stacked = !!t.secondary || (!t.question && !!action && (narrow || action.label.length >= 12) && t.text.length + action.label.length > 40);
-  const centred = stacked && !!t.question;
+  const stacked = !!t.secondary || (!!action && (narrow || action.label.length >= 12) && t.text.length + action.label.length > 40);
   // A clicked button that goes with its toast would leave the stack thinking it has the focus, and every clock stopped.
   const close = (button: HTMLButtonElement) => {
     if (document.activeElement === button) button.blur();
@@ -75,24 +135,14 @@ function ToastItem({ toast: t, narrow, tight, small, open, paused, hidden, rest,
       {c.label}
     </button>
   );
-  const answer = (c: { label: string; run: () => void }, look: string, Icon?: LucideIcon) => (
-    <button
-      type="button"
-      className={`btn btn-pill h-7! shrink-0 px-2.5! text-[12px]! whitespace-nowrap transition-colors duration-[120ms] ease-out active:brightness-90 ${look}`}
-      onClick={(e) => {
-        c.run();
-        close(e.currentTarget);
-      }}
-    >
-      {Icon && !tight && <Icon size={14} className="shrink-0" />}
-      {c.label}
-    </button>
-  );
   // A toast about an action that no longer applies, such as Undo after another change, goes.
   const expired = !!t.action && !action;
   useEffect(() => {
     if (expired) onDismiss();
   }, [expired, onDismiss]);
+  const shell = t.thanks
+    ? `relative h-16 w-full max-w-[336px]! rounded-[16px] ${tight ? "gap-2.5 px-2.5" : "gap-3 px-3"}`
+    : `min-h-12 rounded-[14px] py-2 pr-2 pl-3.5 ${stacked ? "flex-wrap gap-x-2.5 gap-y-0" : "gap-2.5"}`;
   return (
     <div
       data-toast={t.id}
@@ -102,58 +152,56 @@ function ToastItem({ toast: t, narrow, tight, small, open, paused, hidden, rest,
       role={t.kind === "error" ? "alert" : undefined}
       // Only the keyboard (F8, Esc) focuses a toast, so it always shows the focus outline; a click on its text does not focus it.
       onMouseDown={(e) => !(e.target as Element).closest("button") && e.preventDefault()}
-      className={`overlay toast-in pointer-events-auto flex min-h-12 max-w-full shrink-0 items-center rounded-[14px] py-2 pr-2 pl-3.5 text-[13px] font-medium text-fg focus:outline-2 focus:outline-offset-1 focus:outline-accent ${
-        stacked ? "flex-wrap gap-x-2.5 gap-y-0" : "gap-2.5"
-      } ${t.question ? "relative w-full max-w-[336px]!" : ""} ${centred ? "p-3!" : ""} ${t.kind === "error" || t.kind === "warning" ? EDGE[t.kind] : ""}`}
+      className={`overlay toast-in pointer-events-auto flex max-w-full shrink-0 items-center text-[13px] font-medium text-fg focus:outline-2 focus:outline-offset-1 focus:outline-accent ${shell} ${t.kind === "error" || t.kind === "warning" ? EDGE[t.kind] : ""}`}
     >
-      {t.question ? null : t.kind === "error" ? (
-        <AlertCircle size={18} className="shrink-0 text-danger" />
-      ) : t.kind === "warning" ? (
-        <AlertTriangle size={18} className="shrink-0 text-warn" />
-      ) : t.kind === "success" ? (
-        <CheckCircle2 size={18} className="shrink-0 text-ok" />
+      {t.thanks ? (
+        <Request toast={t} tight={tight} thanked={thanked} onThank={() => setThanked(true)} close={close} />
       ) : (
-        <Info size={18} className="shrink-0 text-muted" />
+        <>
+          {t.kind === "error" ? (
+            <AlertCircle size={18} className="shrink-0 text-danger" />
+          ) : t.kind === "warning" ? (
+            <AlertTriangle size={18} className="shrink-0 text-warn" />
+          ) : t.kind === "success" ? (
+            <CheckCircle2 size={18} className="shrink-0 text-ok" />
+          ) : (
+            <Info size={18} className="shrink-0 text-muted" />
+          )}
+          <span className={`min-w-0 flex-1 break-words ${small && !open ? "line-clamp-6" : ""}`} title={small && t.text.length > 60 ? t.text : undefined}>
+            {t.text}
+            {t.detail && <span className="mt-0.5 block text-[12px] leading-4 font-normal text-muted">{t.detail}</span>}
+          </span>
+          {action && !stacked && choice(action)}
+          {/* After the text, so Tab reaches the actions before Dismiss, which `order` keeps on the first line. */}
+          {action && stacked && (
+            <div className="order-2 mt-1 flex basis-full flex-wrap justify-end gap-1">
+              {t.secondary && choice(t.secondary)}
+              {choice(action)}
+            </div>
+          )}
+          {rest && (
+            <button
+              type="button"
+              aria-expanded={rest.open}
+              aria-label={rest.open ? "Show only the newest notification" : `Show ${rest.count} more ${rest.count === 1 ? "notification" : "notifications"}`}
+              title={rest.open ? "Show only the newest" : `Show ${rest.count} more`}
+              className="tabular order-1 flex h-[26px] min-w-[26px] shrink-0 items-center justify-center rounded-full bg-white/[.1] px-1.5 text-[12px] font-semibold text-fg transition-colors duration-[120ms] ease-out hover:bg-white/[.16]"
+              onClick={rest.toggle}
+            >
+              {rest.open ? <ChevronDown size={14} /> : `+${rest.count}`}
+            </button>
+          )}
+          <button
+            type="button"
+            aria-label="Dismiss"
+            title="Dismiss (Esc)"
+            className="order-1 flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full text-muted transition-colors duration-[120ms] ease-out hover:bg-white/[.08] hover:text-fg"
+            onClick={(e) => close(e.currentTarget)}
+          >
+            <X size={14} />
+          </button>
+        </>
       )}
-      <span className={`min-w-0 break-words ${centred ? "basis-full px-7 text-center leading-5" : "flex-1"} ${t.question ? "font-semibold" : ""} ${small && !open ? "line-clamp-6" : ""}`} title={small && t.text.length > 60 ? t.text : undefined}>
-        {t.text}
-        {t.detail && <span className="mt-0.5 block text-[12px] leading-4 font-normal text-muted">{t.detail}</span>}
-      </span>
-      {action && !stacked && (t.question ? answer(action, "btn-prominent", t.question.icon) : choice(action))}
-      {/* After the text, so Tab reaches the actions before Dismiss, which `order` keeps on the first line. */}
-      {action && centred && t.question && (
-        <div className="mt-2.5 grid basis-full grid-cols-2 gap-2">
-          {t.secondary && answer(t.secondary, "bg-white/[.1] text-fg hover:bg-white/[.15]")}
-          {answer(action, "btn-prominent", t.question.icon)}
-        </div>
-      )}
-      {action && stacked && !centred && (
-        <div className="order-2 mt-1 flex basis-full flex-wrap justify-end gap-1">
-          {t.secondary && choice(t.secondary)}
-          {choice(action)}
-        </div>
-      )}
-      {rest && (
-        <button
-          type="button"
-          aria-expanded={rest.open}
-          aria-label={rest.open ? "Show only the newest notification" : `Show ${rest.count} more ${rest.count === 1 ? "notification" : "notifications"}`}
-          title={rest.open ? "Show only the newest" : `Show ${rest.count} more`}
-          className="tabular order-1 flex h-[26px] min-w-[26px] shrink-0 items-center justify-center rounded-full bg-white/[.1] px-1.5 text-[12px] font-semibold text-fg transition-colors duration-[120ms] ease-out hover:bg-white/[.16]"
-          onClick={rest.toggle}
-        >
-          {rest.open ? <ChevronDown size={14} /> : `+${rest.count}`}
-        </button>
-      )}
-      <button
-        type="button"
-        aria-label="Dismiss"
-        title="Dismiss (Esc)"
-        className={`order-1 flex h-[26px] w-[26px] shrink-0 items-center justify-center rounded-full text-muted transition-colors duration-[120ms] ease-out hover:bg-white/[.08] hover:text-fg ${centred ? "absolute top-[9px] right-[9px]" : ""}`}
-        onClick={(e) => close(e.currentTarget)}
-      >
-        <X size={14} />
-      </button>
     </div>
   );
 }

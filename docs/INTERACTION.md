@@ -558,7 +558,7 @@ What Nuzky may send its author, to see where it breaks and how it is used; both 
 - **After a crash**: the notice offers Send crash report, which sends the report Report a bug… would save, cleaned the same way and with every project in the projects folder and its files' names taken out as well, even with both off, and closes the notice; a toast says "Crash report sent. Thank you!", or why it could not be sent with Report a bug…. Sharing Problems and usage in the question while the notice is up sends that report the same way. With Problems and usage already on, the report goes by itself and the notice offers Report a bug….
 
 ### A star on GitHub
-A toast asks "Like Nuzky?". Star on GitHub opens the repository in the browser. It closes by itself like other news and never takes the keyboard.
+A toast with Nuzky's icon asks "Like Nuzky?". Star on GitHub opens the repository in the browser, and the toast says "Thank you!" for a moment. Unanswered, it closes by itself like other news and never takes the keyboard.
 
 - **When**: after the third finished video export, the person's own or their agent's, then again after at least three more exports and 30 days, and from then on at most every 180 days. It waits until no other toast is up, nothing plays or runs, no dialog or menu is open and Nuzky is the window in use, so someone who went to look at the file sees it when they come back.
 - **Never again**: Star on GitHub ends it for good, whether or not a star was given, as Nuzky cannot tell. The first time the only other way out is ×; from the second time on, Don't ask again stands beside it.

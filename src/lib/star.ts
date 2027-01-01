@@ -1,4 +1,3 @@
-import { Star } from "lucide-react";
 import { openWebPage } from "../components/WebPage";
 import { useEditor } from "./store";
 import { stored } from "./stored";
@@ -45,8 +44,8 @@ function askWhenQuiet() {
   const never = () => save({ done: true });
   useEditor.getState().toast({
     kind: "info",
-    question: { icon: Star },
     text: "Like Nuzky?",
+    thanks: "Thank you!",
     action: {
       label: "Star on GitHub",
       run: () => {

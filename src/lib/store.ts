@@ -1,4 +1,3 @@
-import type { LucideIcon } from "lucide-react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { api, errorText, plainError } from "./api";
@@ -36,8 +35,8 @@ export interface Toast {
   action?: { label: string; run: () => void; valid?: () => boolean };
   /** A second choice beside `action`, such as Download from GitHub beside Try again; both then sit under the text. */
   secondary?: { label: string; run: () => void };
-  /** A question to the person instead of news: no icon of its kind, and its choices are buttons, `icon` in the one for `action`. */
-  question?: { icon: LucideIcon };
+  /** Nuzky itself asks: its app icon stands beside the text, the choices lie under it, and `thanks` takes their place once `action` is chosen. */
+  thanks?: string;
 }
 
 /** An export as it was asked for: the file and the picture it writes, kept apart from the project open now. */
