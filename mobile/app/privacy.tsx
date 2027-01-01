@@ -23,6 +23,7 @@ export default function Privacy() {
   const status = useAi((s) => s.status);
   const keys = useAi((s) => s.keys);
   const account = useAccount((s) => s.status);
+  const labs = useElevenLabs((s) => s.account);
   useFocusEffect(
     useCallback(() => {
       loadStatus().catch(() => {});
@@ -31,7 +32,6 @@ export default function Privacy() {
       refreshTelemetry().catch(() => {});
     }, []),
   );
-  const labs = useElevenLabs((s) => s.account);
   const ai = () => router.push('/ai-picker');
   const signedIn = account?.state === 'signedIn';
   const inTeams = useHasTeams();
@@ -92,7 +92,7 @@ export default function Privacy() {
           />
         </Group>
         <Group title="Stays on this phone">
-          <Row label="Videos, projects and transcripts" detail="Captions, faces, cutting and export all run here, unless you choose ElevenLabs for captions." />
+          <Row label="Videos, projects and transcripts" detail="Captions, faces, cutting and export all run here, and so do the voices on this phone, unless you choose ElevenLabs." />
         </Group>
         <Group>
           <Row label="Privacy policy" onPress={() => Linking.openURL(POLICY).catch((e) => useEngine.setState({ error: message(e) }))} />

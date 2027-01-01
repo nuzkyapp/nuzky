@@ -296,7 +296,7 @@ fn product(out: &mut [f32], (x, cols): (&[f32], usize), (y, width): (&[f32], usi
     let rows = x.len() / cols;
     // SAFETY: the callers checked that `x` is rows × cols, `y` cols × width and `out` rows × width, and nothing else
     // refers to `out`.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     unsafe {
         let (across, down) = if turned { (cols as isize, 1) } else { (1, width as isize) };
         gemm::gemm(
@@ -323,7 +323,7 @@ fn product(out: &mut [f32], (x, cols): (&[f32], usize), (y, width): (&[f32], usi
     }
     // Apple's own library is several times as fast there, as only it reaches the matrix unit of the processor. It takes
     // the cores it needs itself.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     {
         let _ = cores;
         const ROW_AFTER_ROW: i32 = 101;
@@ -353,7 +353,7 @@ fn product(out: &mut [f32], (x, cols): (&[f32], usize), (y, width): (&[f32], usi
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 #[link(name = "Accelerate", kind = "framework")]
 unsafe extern "C" {
     fn cblas_sgemm(

@@ -121,6 +121,7 @@ export default function Root() {
         <Stack.Screen name="dub" options={fitted} />
         <Stack.Screen name="online-speech" options={fitted} />
         <Stack.Screen name="read-aloud" options={sheet(0.92)} />
+        <Stack.Screen name="voice-terms" options={fitted} />
         <Stack.Screen name="ai-consent" options={fitted} />
         <Stack.Screen name="style-rule" options={fitted} />
         <Stack.Screen name="team-switch" options={fitted} />

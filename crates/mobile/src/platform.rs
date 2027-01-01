@@ -228,6 +228,14 @@ impl Drop for MemoryWatch {
     }
 }
 
+/// Why a voice that takes `mb` of memory while it reads does not read on this phone: an app may take about half of the
+/// memory, and the open project needs some of it.
+pub fn lacks_memory_to_read(mb: u32) -> Option<String> {
+    const LARGE: u32 = 800;
+    (mb > LARGE && memory().is_some_and(|memory| memory < 5_000_000_000))
+        .then(|| "This voice needs a phone with 6 GB of memory.".into())
+}
+
 /// When the system last said that memory runs short.
 static SHORT_OF_MEMORY: Mutex<Option<Instant>> = Mutex::new(None);
 const SHORT_FOR: Duration = Duration::from_secs(10 * 60);

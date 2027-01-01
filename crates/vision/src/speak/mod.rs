@@ -5,22 +5,17 @@
 //! `supertonic`; when each word is said comes from where they look in the text (`follow`). Those that read letters get
 //! a text whose numbers are written out (`letters`).
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod chance;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod follow;
 mod language;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod letters;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod natural;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod person;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod supertonic;
 mod voices;
 mod words;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod zonos;
 
 use std::path::Path;
@@ -78,6 +73,20 @@ pub use natural::{resampled, unavailable};
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub use person::{Made, Recording, make as make_person};
 
+/// Says why a voice that takes this many megabytes of memory cannot speak on this device, or `None` when it can.
+type Lacks = fn(u32) -> Option<String>;
+static LACKS: std::sync::OnceLock<Lacks> = std::sync::OnceLock::new();
+
+/// Has `lacks` decide which of the voices made in this process a device has the memory for, as on a phone.
+pub fn limit_memory(lacks: Lacks) {
+    LACKS.set(lacks).ok();
+}
+
+/// Why `voice`, made in this process, does not speak on this device.
+pub fn too_large(voice: &Voice) -> Option<String> {
+    LACKS.get().and_then(|lacks| lacks(voice.memory_mb()))
+}
+
 /// A phone has none of them in `VOICES`.
 #[cfg(any(target_os = "ios", target_os = "android"))]
 pub fn unavailable(_own: bool) -> Option<String> {
@@ -123,9 +132,7 @@ pub fn speak(
             pieces = fitting(pieces, &voice.language, |text| Ok(kokoro::length(&reader.read(text)?.1, reads)))?;
             (kokoro::RATE, read_english(&pieces, &reader, reads, &style.path(models), models, cancel, progress)?)
         }
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Engine::Zonos { voice } => (zonos::RATE as u32, read_with_zonos(&pieces, voice, models, cancel, progress)?),
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         Engine::Supertonic { style } => {
             (supertonic::RATE, read_with_supertonic(&pieces, &style.path(models), models, cancel, progress)?)
         }
@@ -227,10 +234,8 @@ fn read_english(
 }
 
 /// The same text in the same voice sounds the same; another number is another way to say it.
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 const SEED: u64 = 1;
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn read_with_supertonic(
     pieces: &[Piece],
     style: &Path,
@@ -254,7 +259,6 @@ fn read_with_supertonic(
 }
 
 /// Codes of every piece first, then the sound of them all, so only one of the two networks is in memory at a time.
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn read_with_zonos(
     pieces: &[Piece],
     voice: &[u8; 768],
@@ -349,13 +353,11 @@ fn read_with_zonos(
     Ok(said)
 }
 
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn letters(text: &letters::Said, places: &[std::ops::Range<usize>]) -> Vec<usize> {
     places.iter().map(|place| text.text[place.clone()].chars().count()).collect()
 }
 
 /// Where each written word is, from where the spoken ones are.
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 fn written_spans(text: &letters::Said, words: &[(usize, usize)]) -> Vec<Option<(usize, usize)>> {
     let span = |range: &std::ops::Range<usize>| {
         let own = words.get(range.clone())?;

@@ -5363,6 +5363,10 @@ export type VoiceInfo = {
 export type VoiceTerms = {
   name: string,
   /**
+   * The whole licence.
+   */
+  url: string,
+  /**
    * What the person has to do.
    */
   duty: string,

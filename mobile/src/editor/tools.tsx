@@ -27,6 +27,7 @@ import {
   Type,
   Volume2,
   Sparkles,
+  Speech as SpeechIcon,
   ZoomIn,
   type LucideIcon,
 } from 'lucide-react-native';
@@ -71,6 +72,7 @@ import { TRANSFORM_TOOLS } from './panels/Transform';
 import { ZoomTool } from './panels/Zoom';
 import { copyClips, duplicateAsLayer, duplicateClips, lookBlocker, pasteLook } from './clipActions';
 import { GRAPHIC_EDIT, TEXT_EDIT, openPanel, select, useEditor, useEditorWidth, useLock, type ClipKind, type Item } from './state';
+import { speechOf } from '../speechClip';
 import { VOICEOVER } from './voiceover';
 
 export type { Item } from './state';
@@ -142,6 +144,14 @@ const useSideWhy = ({ clip }: Item, project: Project) =>
 export const ITEM_TOOLS: ItemTool[] = [
   { id: TEXT_EDIT, label: 'Edit', Icon: Type, kinds: ['text'], Panel: TextEditPanel },
   { id: 'soundVolume', label: 'Volume', Icon: Volume2, kinds: ['audio'], Panel: VolumePanel },
+  {
+    id: 'speech',
+    label: 'Words',
+    Icon: SpeechIcon,
+    kinds: ['audio'],
+    when: ({ clip }, project) => !!speechOf(project, clip),
+    run: async ({ clip }) => router.push({ pathname: '/read-aloud', params: { clip: clip.id } }),
+  },
   ...SOUND_TOOLS,
   ...CAPTION_TOOLS,
   ...PICTURE_TOOLS,
@@ -280,6 +290,7 @@ const ORDER = [
   'captionText',
   'captionStyle',
   'shape',
+  'speech',
   'soundVolume',
   'speed',
   'soundSpeed',
