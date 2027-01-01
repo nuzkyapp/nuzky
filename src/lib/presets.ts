@@ -277,3 +277,6 @@ export const RAMP_PRESETS: { name: string; points: { at: number; speed: number }
   { name: "Burst out", points: [{ at: 0, speed: 1 }, { at: 0.7, speed: 1 }, { at: 1, speed: 5 }] },
   { name: "Pulse", points: [{ at: 0, speed: 2 }, { at: 0.3, speed: 0.5 }, { at: 0.5, speed: 2 }, { at: 0.8, speed: 0.5 }, { at: 1, speed: 2 }] },
 ];
+
+/** The light left in a dimmed room that has no color of its own, as the engine draws it. */
+export const ROOM_LIGHT = "#99b8eb";

@@ -151,6 +151,7 @@ function TextRows({
       part={part}
       texts={[{ style: text.style, scale: text.transform.scale }]}
       unit={1}
+      still
       maxSize={maxTextSize(format)}
       {...changing((patch: StylePatch) => withText(index, (t) => ({ ...t, style: patched(t.style, patch, t.transform.scale) })))}
     />

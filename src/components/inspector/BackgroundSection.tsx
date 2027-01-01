@@ -5,6 +5,7 @@ import { api, errorText, plainError } from "../../lib/api";
 import { isKeyed } from "../../lib/chromaKey";
 import { cutoutOf } from "../../lib/cutout";
 import { aiLocked, patchBlur, setBackground, useEditor, useJobs } from "../../lib/store";
+import { ROOM_LIGHT } from "../../lib/presets";
 import type { Background, Clip } from "../../lib/types";
 import { IMAGE_EXTENSIONS, importPaths } from "../panel/assets";
 import { Button, ColorInput, Menu, ProgressBar, Section, Segmented, Slider, lockedProps, useLockReason } from "../ui";
@@ -14,8 +15,6 @@ import { JobRow } from "./MediaSections";
 type Kind = Background["type"];
 
 const DEFAULT_BLUR = 0.5;
-/** The light left in a dimmed room that has no color of its own, as the engine draws it. */
-const ROOM_LIGHT = "#99b8eb";
 const DEFAULT_COLOR = "#1c1c1e";
 const NONE: Background = { type: "none" };
 
