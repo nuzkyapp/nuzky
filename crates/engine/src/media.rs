@@ -18,6 +18,7 @@ use ffmpeg_next as ff;
 
 use crate::audio::PeakWriter;
 use crate::card::Card;
+use crate::coded::Coded;
 use crate::gpu::Texels;
 use crate::model::{Asset, AssetKind, CHANNELS, SAMPLE_RATE};
 
@@ -1013,9 +1014,15 @@ pub struct VideoDecoder {
     pub frame_duration_us: i64,
     /// `convert` gives HDR frames in 16-bit floats, for an HDR export.
     pub deep: bool,
+    /// `convert` leaves the hardware's pictures as they are (`crate::coded`).
+    pub(crate) coded: bool,
     pub activity: Arc<Activity>,
     card: Option<Box<Card>>,
     pieces: Option<Pieces>,
+    /// The file to go on with in software once the hardware fails on a frame (`open_to_read`).
+    in_reserve: Option<PathBuf>,
+    /// Where the last `seek` went.
+    sought_us: i64,
 }
 
 unsafe impl Send for VideoDecoder {}
@@ -1107,9 +1114,12 @@ impl VideoDecoder {
             scaler: None,
             frame_duration_us: (1_000_000.0 / fps.clamp(1.0, 240.0)) as i64,
             deep: false,
+            coded: false,
             activity: Arc::default(),
             card: None,
             pieces: None,
+            in_reserve: None,
+            sought_us: 0,
         })
     }
 
@@ -1179,18 +1189,46 @@ impl VideoDecoder {
         Ok(decoder)
     }
 
-    /// For an export, which reads a file straight through: on a Mac what phones record is decoded on the GPU, and
-    /// `next_frame` errs on a picture unlike the software decoder's (`Card::compare`).
+    /// For an export, which reads a file straight through: on a Mac and on phones what phones record is decoded by the
+    /// hardware, and `next_frame` errs on a picture unlike the software decoder's (`Card::compare`).
     pub(crate) fn open_for_export(path: &Path) -> Result<Self> {
         let decoder = Self::open(path)?;
         let phones = matches!(decoder.decoder.id(), ff::codec::Id::H264 | ff::codec::Id::HEVC)
             && matches!(decoder.decoder.format(), Pixel::YUV420P | Pixel::YUVJ420P | Pixel::YUV420P10LE);
-        if !cfg!(target_os = "macos") || !phones || decoder.is_image {
+        let has_hardware = cfg!(any(target_vendor = "apple", target_os = "android"));
+        if !has_hardware || !phones || decoder.is_image {
             return Ok(decoder);
         }
         Ok(Self::open_hardware(path)
             .map(|hardware| Self { card: Some(Box::new(Card::new(path))), ..hardware })
             .unwrap_or(decoder))
+    }
+
+    /// For work that reads stretches of a file in order, such as looking for eyes in every frame: as `open_for_export`,
+    /// and it goes on in software by itself once the hardware fails.
+    pub(crate) fn open_to_read(path: &Path) -> Result<Self> {
+        let decoder = Self::open_for_export(path)?;
+        let in_reserve = decoder.on_hardware().then(|| path.to_owned());
+        Ok(Self { in_reserve, ..decoder })
+    }
+
+    /// Goes on in software from the frame after the last one given, or from where the last `seek` went.
+    fn leave_hardware(&mut self, path: &Path, why: &anyhow::Error) -> Result<()> {
+        log::warn!("Decoding {} in software: {why:#}", path.display());
+        let (given, sought) = (self.given_us, self.sought_us);
+        let software = Self::open(path)?;
+        *self = Self { activity: self.activity.clone(), deep: self.deep, coded: self.coded, ..software };
+        if given.is_some() || sought > 0 {
+            self.seek(given.unwrap_or(sought))?;
+        }
+        while let Some(given) = given {
+            let next = self.next_in_file()?;
+            if next.as_ref().is_none_or(|(t, _)| *t > given) {
+                (self.pending, self.given_us) = (next, Some(given));
+                break;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn on_hardware(&self) -> bool {
@@ -1229,6 +1267,7 @@ impl VideoDecoder {
                 self.turn_to(at)?;
             }
         }
+        self.sought_us = t_us;
         // Demuxers without an index (MPEG-TS) search packet timestamps and can land after the
         // keyframe, so decoding starts at a later one, or finds none in the last GOP. Seek further
         // back until it does not.
@@ -1334,6 +1373,17 @@ impl VideoDecoder {
     }
 
     fn next_in_file(&mut self) -> Result<Option<(i64, frame::Video)>> {
+        let why = match self.next_decoded() {
+            Err(why) if !self.activity.abandon.load(Ordering::Relaxed) => why,
+            Ok(None) if self.given_us.is_none() && self.in_reserve.is_some() => anyhow!("no picture came"),
+            decoded => return decoded,
+        };
+        let Some(path) = self.in_reserve.take() else { return Err(why) };
+        self.leave_hardware(&path, &why)?;
+        self.next_decoded()
+    }
+
+    fn next_decoded(&mut self) -> Result<Option<(i64, frame::Video)>> {
         if std::mem::take(&mut self.image_rewound)
             && let Some((t, f)) = &self.image
         {
@@ -1451,6 +1501,12 @@ impl VideoDecoder {
 
     pub fn convert(&mut self, f: &frame::Video, t_us: i64, w: u32, h: u32) -> Result<RgbaFrame> {
         let size = (w.max(2), h.max(2));
+        if self.coded
+            && let Some((coded, data)) = Coded::of(f)
+        {
+            let (data, texels) = (Arc::new(data), Texels::Coded(coded));
+            return Ok(RgbaFrame { t_us, width: size.0, height: size.1, data, transfer: transfer(f), texels });
+        }
         if f.format() == Pixel::NV12 && size == (f.width(), f.height()) {
             // swscale's special converter for NV12 (`rgba_flags`) garbles widths that are no multiple of 16 (FFmpeg 8.1).
             return to_rgba(&mut self.scaler, &crate::card::planar(f)?, t_us, size, self.deep);

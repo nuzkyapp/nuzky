@@ -23,6 +23,7 @@ use crate::gpu::{Image, texture_uv};
 use crate::key::Key;
 use crate::media::{VideoDecoder, file_key};
 use crate::model::{Asset, AssetKind, Clip, ClipContent, Cutout, Project, TrackKind};
+use crate::proxy::PHONE;
 use crate::render::{settled, visible_clips};
 use crate::retime::NEAR_US;
 use ffmpeg_next as ff;
@@ -37,9 +38,11 @@ pub const LONG_SIDE: u32 = 960;
 pub(crate) const CHUNK_US: i64 = 2_000_000;
 /// Decoded before a run of chunks, so the model has seen the person before the first frame it keeps.
 const CONTEXT_US: i64 = 300_000;
-/// How much of the file goes to the person model at once at least: two frames of a 30 fps video. A model that looks
-/// closely at the last of them only stays fast, and a hand does not get far meanwhile.
-const TOGETHER_US: i64 = 60_000;
+/// How much of the file goes to the person model at once at least: two frames of a 30 fps video, four on a phone, which
+/// then takes half as long and draws outlines 0.2 of 255 levels off (10 s of a speaker on a chair, at most 0.5 % of a
+/// frame's pixels far off). A model that looks closely at the last of them only stays fast, and a hand does not get far
+/// meanwhile.
+const TOGETHER_US: i64 = if PHONE { 125_000 } else { 60_000 };
 /// Most frames a chunk can hold: 2 s at 240 fps, with room for odd timestamps.
 pub(crate) const MAX_FRAMES: usize = 1024;
 /// The share of a frame a person covers at least: one an eighth as tall as the frame covers 1.3 %, and the specks the
@@ -372,8 +375,7 @@ pub fn prepare_held(cache_dir: &Path, asset: &Asset, look: i64, subject: &mut Su
     let person = frame.as_ref().and_then(|(t, _)| mattes.alpha(&asset.path, middle, *t));
     if let (Some((t, frame)), Some(person)) = (frame, person) {
         let small = decoder.convert(&frame, t, size.0, size.1)?;
-        let pixels = small.data.as_chunks::<4>().0;
-        let picture: Vec<u8> = shown.iter().flat_map(|&i| pixels[i]).collect();
+        let picture = turned(&small.data, &shown);
         let Some(all) = subject(&picture, upright)? else {
             unseen().insert(path);
             return Ok(());
@@ -485,8 +487,7 @@ pub fn prepare(
     if todo.is_empty() {
         return Ok(());
     }
-    let source = Path::new(&asset.path);
-    let mut decoder = VideoDecoder::open(source)?;
+    let mut decoder = VideoDecoder::open_to_read(Path::new(&asset.path))?;
     let mut nobody = Nobody::until_seen(cache_dir, &key)?;
     let runs = runs_of(todo);
     let fps = if asset.fps > 0.0 { asset.fps.min(240.0) } else { 30.0 };
@@ -621,8 +622,7 @@ fn outline(
             continue;
         };
         let small = decoder.convert(&frame, t, size.0, size.1)?;
-        let pixels = small.data.as_chunks::<4>().0;
-        together.push((t, shown.iter().flat_map(|&i| pixels[i]).collect()));
+        together.push((t, turned(&small.data, &shown)));
         let last = pending.as_ref().is_none_or(|(t, _)| *t >= end);
         if !last && given.is_some_and(|given| t - given < TOGETHER_US) {
             continue;
@@ -661,6 +661,16 @@ pub(crate) fn upright_pixels((w, h): (u32, u32), asset: &Asset) -> ((u32, u32), 
         })
         .collect();
     ((uw, uh), shown)
+}
+
+/// The upright picture of the stored pixels `rgba`, as `upright_pixels` names them.
+pub(crate) fn turned(rgba: &[u8], shown: &[usize]) -> Vec<u8> {
+    let stored = rgba.as_chunks::<4>().0;
+    let mut upright = vec![[0; 4]; shown.len()];
+    for (to, &from) in upright.iter_mut().zip(shown) {
+        *to = stored[from];
+    }
+    upright.into_flattened()
 }
 
 pub(crate) fn encoded(alpha: &[u8], (width, height): (u32, u32)) -> Result<Vec<u8>> {

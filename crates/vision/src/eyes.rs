@@ -9,7 +9,7 @@ use nuzky_engine::{eyes, model::Asset};
 
 use crate::frame::Frame;
 use crate::models;
-use crate::nets::{FaceMesh, Yunet, check_cancel};
+use crate::nets::{Detection, FaceMesh, Yunet, check_cancel};
 
 /// The longer side of the copy YuNet looks for the face in.
 const DETECT_SIDE: u32 = 640;
@@ -30,22 +30,33 @@ pub fn prepare_file(
 ) -> Result<()> {
     models::require(models::EYES, models_dir)?;
     let (mut yunet, mut mesh) = (Yunet::load(models_dir)?, FaceMesh::load(models_dir)?);
-    let mut measure = |rgba: &[u8], (width, height): (u32, u32)| -> Result<Option<Vec<[f32; 3]>>> {
-        let frame = Frame { width, height, rgba: rgba.to_vec() };
-        let small = frame.fit(DETECT_SIDE);
-        let k = width as f32 / small.width as f32;
-        // The speaker is the largest face.
-        let faces = yunet.detect(&small, cancel)?;
-        let Some(face) = faces.iter().max_by(|a, b| (a.rect[2] * a.rect[3]).total_cmp(&(b.rect[2] * b.rect[3]))) else {
-            return Ok(None);
-        };
-        let face = face.scaled(k);
-        let taps = (face.rect[2].max(face.rect[3]) * MESH_SCALE / MESH_SIDE).ceil().max(1.0) as usize;
-        Ok(mesh.landmarks_sampled(&frame, &face, taps, cancel)?.map(|landmarks| landmarks.points))
+    let mut find = |rgba: &mut Vec<u8>, size| -> Result<Option<Detection>> {
+        with_frame(rgba, size, |frame| {
+            let small = frame.fit(DETECT_SIDE);
+            let k = frame.width as f32 / small.width as f32;
+            // The speaker is the largest face.
+            let faces = yunet.detect(&small, cancel)?;
+            let largest = faces.iter().max_by(|a, b| (a.rect[2] * a.rect[3]).total_cmp(&(b.rect[2] * b.rect[3])));
+            Ok(largest.map(|face| face.scaled(k)))
+        })
     };
-    eyes::prepare(cache_dir, asset, chunks, &mut measure, &mut |p| {
+    let mut landmarks = |rgba: &mut Vec<u8>, size, face: &Detection| {
+        let taps = (face.rect[2].max(face.rect[3]) * MESH_SCALE / MESH_SIDE).ceil().max(1.0) as usize;
+        with_frame(rgba, size, |frame| {
+            Ok(mesh.landmarks_sampled(frame, face, taps, cancel)?.map(|landmarks| landmarks.points))
+        })
+    };
+    eyes::prepare(cache_dir, asset, chunks, &mut find, &mut landmarks, &mut |p| {
         check_cancel(cancel)?;
         progress(p);
         Ok(())
     })
+}
+
+/// Lends the pixels `rgba` to `look` as a frame.
+fn with_frame<T>(rgba: &mut Vec<u8>, (width, height): (u32, u32), look: impl FnOnce(&Frame) -> T) -> T {
+    let frame = Frame { width, height, rgba: std::mem::take(rgba) };
+    let seen = look(&frame);
+    *rgba = frame.rgba;
+    seen
 }

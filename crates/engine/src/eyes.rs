@@ -14,12 +14,15 @@
 use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::mpsc::sync_channel;
 
 use anyhow::{Context as _, Result};
 
 use crate::audio::lock_cache;
 use crate::gpu::{Texels, texture_uv};
-use crate::matte::{CHUNK_US, WHOLE_CLIP, chunk_of, remove_others, runs_of, shown_chunks, unmade, upright_pixels};
+use crate::matte::{
+    CHUNK_US, WHOLE_CLIP, chunk_of, remove_others, runs_of, shown_chunks, turned, unmade, upright_pixels,
+};
 use crate::media::{RgbaFrame, VideoDecoder, file_key};
 use crate::model::{Asset, AssetKind, ClipContent, Project};
 use crate::retime::NEAR_US;
@@ -128,17 +131,25 @@ pub fn missing(cache_dir: &Path, project: &Project) -> Vec<(Asset, BTreeSet<i64>
     unmade(needed(project), |_, key, c| chunk_path(cache_dir, key, c))
 }
 
-/// The face model: an upright RGBA frame with its width and height in, the 478 Face Mesh landmarks of its face in
-/// its pixels out (x, y and depth on the scale of x), or `None` when it shows no face.
-pub type Measure<'a> = dyn FnMut(&[u8], (u32, u32)) -> Result<Option<Vec<[f32; 3]>>> + 'a;
+/// Finds the speaker's face in an upright RGBA frame with its width and height; `None` when it shows none. It leaves the
+/// frame as it is.
+pub type Find<'a, Face> = dyn FnMut(&mut Vec<u8>, (u32, u32)) -> Result<Option<Face>> + Send + 'a;
+/// The 478 Face Mesh landmarks of a face in the frame's pixels (x, y and depth on the scale of x), or `None` when it is
+/// no face after all.
+pub type Landmarks<'a, Face> = dyn FnMut(&mut Vec<u8>, (u32, u32), &Face) -> Result<Option<Vec<[f32; 3]>>> + Send + 'a;
 
-/// Measures the `chunks` of `asset`'s eyes that are not measured yet, from the file itself. Other callers for the same
-/// file wait for this one. An error from `progress` stops it and leaves no unfinished chunk.
-pub fn prepare(
+/// Frames that wait between two steps of `prepare`.
+const WAITING: usize = 2;
+
+/// Measures the `chunks` of `asset`'s eyes that are not measured yet, from the file itself. Reading the file, finding the
+/// face and its landmarks and following the head run at once, each on the frame after the one the next step has. Other
+/// callers for the same file wait for this one. An error from `progress` stops it and leaves no unfinished chunk.
+pub fn prepare<Face: Send>(
     cache_dir: &Path,
     asset: &Asset,
     chunks: &BTreeSet<i64>,
-    measure: &mut Measure,
+    find: &mut Find<Face>,
+    landmarks: &mut Landmarks<Face>,
     progress: &mut dyn FnMut(f32) -> Result<()>,
 ) -> Result<()> {
     let key = file_key(&asset.path);
@@ -147,7 +158,7 @@ pub fn prepare(
     if todo.is_empty() {
         return Ok(());
     }
-    let mut decoder = VideoDecoder::open(Path::new(&asset.path))?;
+    let mut decoder = VideoDecoder::open_to_read(Path::new(&asset.path))?;
     let runs = runs_of(todo);
     let fps = if asset.fps > 0.0 { asset.fps.min(240.0) } else { 30.0 };
     let total =
@@ -156,45 +167,84 @@ pub fn prepare(
     let scale = (ANALYSIS_LONG_SIDE as f32 / w.max(h).max(1) as f32).min(1.0);
     let size = ((w as f32 * scale).round().max(2.0) as u32, (h as f32 * scale).round().max(2.0) as u32);
     let (upright, shown) = upright_pixels(size, asset);
+    fn as_picture(rgba: &[u8], (width, height): (u32, u32)) -> iris::Picture<'_> {
+        iris::Picture { rgba, width: width as usize, height: height as usize }
+    }
     let mut done = 0.0;
     for (first, last) in runs {
         let (start, end) = (first * CHUNK_US - CONTEXT_US, (last + 1) * CHUNK_US + CONTEXT_US);
         decoder.seek(start.max(0))?;
-        let mut frames: Vec<Measured> = Vec::new();
-        let mut before = None;
-        let mut next = first;
-        while let Some((t, frame)) = decoder.next_frame()? {
-            if t >= end {
-                break;
+        let (read, to_find) = sync_channel::<Result<(i64, Vec<u8>)>>(WAITING);
+        let (found, to_measure) = sync_channel(WAITING);
+        let (measured, to_follow) = sync_channel(WAITING);
+        let (decoder, shown, find, landmarks) = (&mut decoder, &shown, &mut *find, &mut *landmarks);
+        // A step whose receiver is gone stops: the steps after it ended, and the last one says why.
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let mut next = || -> Result<Option<(i64, Vec<u8>)>> {
+                    while let Some((t, frame)) = decoder.next_frame()? {
+                        if t >= end {
+                            break;
+                        }
+                        if t >= start {
+                            let rgba = decoder.convert(&frame, t, size.0, size.1)?;
+                            return Ok(Some((t, turned(&rgba.data, shown))));
+                        }
+                    }
+                    Ok(None)
+                };
+                while let Some(frame) = next().transpose() {
+                    if read.send(frame).is_err() {
+                        return;
+                    }
+                }
+            });
+            scope.spawn(move || {
+                for frame in to_find {
+                    let face = frame.and_then(|(t, mut rgba)| Ok((t, find(&mut rgba, upright)?, rgba)));
+                    if found.send(face).is_err() {
+                        return;
+                    }
+                }
+            });
+            scope.spawn(move || {
+                for frame in to_measure {
+                    let raw = frame.and_then(|(t, face, mut rgba)| {
+                        let points = face.map(|face| landmarks(&mut rgba, upright, &face)).transpose()?.flatten();
+                        let scan = (t as f64 / 1e6 * fps).round() as i64 % SCAN_EVERY == 0;
+                        let raw = points.and_then(|points| Raw::of(as_picture(&rgba, upright), points, scan));
+                        anyhow::Ok((t, raw, rgba))
+                    });
+                    if measured.send(raw).is_err() {
+                        return;
+                    }
+                }
+            });
+            let mut frames: Vec<Measured> = Vec::new();
+            let mut before = None;
+            let mut next = first;
+            for frame in to_follow {
+                let (t, raw, rgba) = frame?;
+                // A later frame at the same time is the one shown.
+                if frames.last().is_some_and(|last| last.t_us == t) {
+                    frames.pop();
+                }
+                let (measured, seen) = Measured::next(t, as_picture(&rgba, upright), raw, before.as_ref());
+                (before, _) = (seen, frames.push(measured));
+                // A chunk is written once the frames after it are in, so a job stopped later keeps it.
+                while next <= last && t >= (next + 1) * CHUNK_US + CONTEXT_US {
+                    write_measured(cache_dir, &key, next, &frames, upright.0)?;
+                    next += 1;
+                    frames.retain(|f| f.t_us >= next * CHUNK_US - CONTEXT_US);
+                }
+                done += 1.0;
+                progress((done / total).min(1.0) as f32)?;
             }
-            if t < start {
-                continue;
+            for c in next..=last {
+                write_measured(cache_dir, &key, c, &frames, upright.0)?;
             }
-            let rgba = decoder.convert(&frame, t, size.0, size.1)?;
-            let pixels = rgba.data.as_chunks::<4>().0;
-            let picture: Vec<u8> = shown.iter().flat_map(|&i| pixels[i]).collect();
-            // A later frame at the same time is the one shown.
-            if frames.last().is_some_and(|last| last.t_us == t) {
-                frames.pop();
-            }
-            let points = measure(&picture, upright)?;
-            let picture = iris::Picture { rgba: &picture, width: upright.0 as usize, height: upright.1 as usize };
-            let scan = (t as f64 / 1e6 * fps).round() as i64 % SCAN_EVERY == 0;
-            let raw = points.and_then(|points| Raw::of(picture, points, scan));
-            let (measured, seen) = Measured::next(t, picture, raw, before.as_ref());
-            (before, _) = (seen, frames.push(measured));
-            // A chunk is written once the frames after it are in, so a job stopped later keeps it.
-            while next <= last && t >= (next + 1) * CHUNK_US + CONTEXT_US {
-                write_measured(cache_dir, &key, next, &frames, upright.0)?;
-                next += 1;
-                frames.retain(|f| f.t_us >= next * CHUNK_US - CONTEXT_US);
-            }
-            done += 1.0;
-            progress((done / total).min(1.0) as f32)?;
-        }
-        for c in next..=last {
-            write_measured(cache_dir, &key, c, &frames, upright.0)?;
-        }
+            anyhow::Ok(())
+        })?;
     }
     Ok(())
 }
@@ -328,6 +378,7 @@ impl Texels {
                 let at = i * 8 + c * 2;
                 half::f16::from_le_bytes([data[at], data[at + 1]]).to_f32() * 255.0
             }
+            Texels::Coded(_) => 0.0,
         })
     }
 
@@ -339,6 +390,7 @@ impl Texels {
                     let at = i * 8 + c * 2;
                     data[at..at + 2].copy_from_slice(&half::f16::from_f32(v / 255.0).to_le_bytes());
                 }
+                Texels::Coded(_) => {}
             }
         }
     }

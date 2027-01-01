@@ -20,7 +20,7 @@ use crate::frame::Frame;
 use crate::lean::{put, put_varint};
 use crate::matte::give_way;
 use crate::models;
-use crate::nets::{Yunet, check_cancel, ort_error, run};
+use crate::nets::{HAS_CHIP, Yunet, check_cancel, chip_builder, ort_error, run, with_chip};
 
 /// How much the networks enlarge.
 const NET: usize = nuzky_engine::enhance::ENLARGED as usize;
@@ -400,7 +400,7 @@ impl Net {
                 let line = source.row(from + y);
                 row.iter_mut().enumerate().for_each(|(x, v)| *v = line[x * 3 + channel] / 255.0);
             });
-            let drawn = run(&mut self.session, &[1, 3, rows_seen, w], &input, cancel)?;
+            let drawn = with_chip(cancel, || run(&mut self.session, &[1, 3, rows_seen, w], &input, cancel))?;
             let drawn = &drawn.first().context("The enlarging model gave no picture")?.data;
             let (width, plane) = (w * NET, w * NET * rows_seen * NET);
             ensure!(drawn.len() == 6 * plane, "Unexpected size of the enlarged picture");
@@ -417,23 +417,11 @@ impl Net {
     }
 }
 
-/// On a Mac the graphics chip runs the network, about seven times as fast as the processor; elsewhere, or where it
-/// cannot, the processor does, with a few cores left to the editor.
+/// On a Mac the graphics chip runs the network, about seven times as fast as the processor, and on an iPhone; elsewhere,
+/// or where it cannot, the processor does, with a few cores left to the editor.
 fn session(model: &[u8]) -> Result<Session> {
-    #[cfg(target_os = "macos")]
-    {
-        use ort::ep::coreml::{ComputeUnits, CoreML, ModelFormat};
-        let chip = CoreML::default()
-            .with_model_format(ModelFormat::MLProgram)
-            .with_compute_units(ComputeUnits::CPUAndGPU)
-            .with_static_input_shapes(true)
-            .build()
-            .error_on_failure();
-        let built = Session::builder()
-            .map_err(ort_error)?
-            .with_execution_providers([chip])
-            .map_err(ort_error)
-            .and_then(|mut builder| builder.commit_from_memory(model).map_err(ort_error));
+    if HAS_CHIP {
+        let built = chip_builder(&[]).and_then(|mut builder| builder.commit_from_memory(model).map_err(ort_error));
         match built {
             Ok(session) => return Ok(session),
             Err(error) => log::warn!("Enlarging on the processor: {error:#}"),

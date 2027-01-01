@@ -694,7 +694,7 @@ pub enum From {
 
 impl Frames {
     pub fn open(asset: &Asset, side: u32) -> Result<Self> {
-        let decoder = VideoDecoder::open(Path::new(&asset.path))?;
+        let decoder = VideoDecoder::open_to_read(Path::new(&asset.path))?;
         let size = matte_size(decoder.source_size());
         let (upright, outline) = upright_pixels(size, asset);
         let fps = if asset.fps > 0.0 { asset.fps.min(240.0) } else { 30.0 };
@@ -776,8 +776,7 @@ impl Frames {
 
     fn squeezed(&mut self, frame: &ffmpeg_next::frame::Video, t: i64) -> Result<Vec<u8>> {
         let small = self.decoder.convert(frame, t, self.side, self.side)?;
-        let pixels = small.data.as_chunks::<4>().0;
-        Ok(self.square.iter().flat_map(|&i| pixels[i]).collect())
+        Ok(crate::matte::turned(&small.data, &self.square))
     }
 
     /// The next frame's time and its upright square of RGBA; `None` past the last one of the file.

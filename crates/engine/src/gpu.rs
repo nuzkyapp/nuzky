@@ -9,11 +9,13 @@ use std::time::{Duration, Instant};
 use anyhow::{Context as _, Result, anyhow, bail};
 use wgpu::util::DeviceExt;
 
+use crate::coded::{Coded, Converter};
 use crate::color::{LogConversion, Lut3d};
 use crate::graphics::three::draw::{Canvas, Place, Three, pooled, texture};
 use crate::key::{KEY_WGSL, Key};
 use crate::media::Transfer;
 use crate::model::{self, Adjust, MAX_MASKS};
+use crate::planes::{Layout, Planes};
 use crate::stabilize::Warp;
 
 /// HDR to SDR conversion, shared by the compositor and plugin effects, whose own names never start with `nuzky_`.
@@ -822,6 +824,8 @@ pub enum Texels {
     Rgba8,
     /// 16-bit floats, little-endian: HDR footage in an HDR export, which 8 bits would show in bands.
     Rgba16Float,
+    /// A hardware decoder's picture, which only the graphics chip reads (`crate::coded`).
+    Coded(Coded),
 }
 
 impl Texels {
@@ -829,12 +833,13 @@ impl Texels {
         match self {
             Self::Rgba8 => 4,
             Self::Rgba16Float => 8,
+            Self::Coded(_) => 0,
         }
     }
 
     fn format(self) -> wgpu::TextureFormat {
         match self {
-            Self::Rgba8 => wgpu::TextureFormat::Rgba8Unorm,
+            Self::Rgba8 | Self::Coded(_) => wgpu::TextureFormat::Rgba8Unorm,
             Self::Rgba16Float => wgpu::TextureFormat::Rgba16Float,
         }
     }
@@ -1193,6 +1198,7 @@ struct Target {
     /// Buffers frames were read back through, for the next ones.
     readbacks: Vec<wgpu::Buffer>,
     padded_row: u32,
+    planes: Option<Planes>,
 }
 
 /// A frame the GPU draws while the CPU goes on.
@@ -1200,7 +1206,8 @@ pub(crate) struct Submitted {
     device: wgpu::Device,
     size: (u32, u32),
     readback: wgpu::Buffer,
-    padded_row: u32,
+    /// Bytes of a row of RGBA in `readback`; `None` when it holds planes.
+    padded_row: Option<u32>,
     last: wgpu::SubmissionIndex,
     mapped: std::sync::mpsc::Receiver<Result<(), wgpu::BufferAsyncError>>,
     hung: bool,
@@ -1274,6 +1281,10 @@ pub struct Gpu {
     fields: Option<crate::graphics::fields::draw::Fields>,
     /// Frames are HLG BT.2020 in 16-bit floats, for an HDR export, instead of SDR BT.709 in 8 bits.
     hdr: bool,
+    /// Frames are handed back in the planes an encoder takes (`crate::planes`) instead of RGBA.
+    pub in_planes: bool,
+    /// Draw a decoder's pictures in 8 bits and in 16-bit floats, each made with the first one.
+    converters: [Option<Converter>; 2],
 }
 
 /// Two textures a layer's effects draw into in turn, and the one their picture is shrunk into for a smaller output.
@@ -1672,6 +1683,8 @@ impl Gpu {
             fields: None,
             crown: None,
             hdr,
+            in_planes: false,
+            converters: [None, None],
         })
     }
 
@@ -1710,12 +1723,15 @@ impl Gpu {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: self.frame_format(),
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::COPY_SRC
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
             });
             let view = texture.create_view(&Default::default());
             let padded_row = (w * self.frame_texel_bytes()).div_ceil(256) * 256;
-            self.target = Some(Target { size: (w, h), texture, view, readbacks: Vec::new(), padded_row });
+            let planes = self.in_planes.then(|| Planes::new(&self.device, Layout::new((w, h), self.hdr)));
+            self.target = Some(Target { size: (w, h), texture, view, readbacks: Vec::new(), padded_row, planes });
         }
         self.target.as_ref().unwrap()
     }
@@ -1731,8 +1747,20 @@ impl Gpu {
             || image.height == 0
             || image.width.max(image.height) > max
             || image.data.len() < image.width as usize * image.height as usize * image.texels.bytes()
+            || matches!(image.texels, Texels::Coded(coded) if image.data.len() != coded.bytes())
         {
             bail!("Cannot draw a {}×{} layer (GPU limit {max} px)", image.width, image.height);
+        }
+        if let Texels::Coded(coded) = image.texels {
+            let deep = self.hdr && coded.ten_bits;
+            let converter = self.converters[usize::from(deep)].get_or_insert_with(|| {
+                let texels = if deep { Texels::Rgba16Float } else { Texels::Rgba8 };
+                Converter::new(&self.device, texels.format())
+            });
+            let size = (image.width, image.height);
+            let tex = converter.draw(&self.device, &self.queue, coded, &image.data, size);
+            self.textures.insert(key, (image.data.clone(), tex.clone()));
+            return Ok(tex);
         }
         let tex = self.device.create_texture_with_data(
             &self.queue,
@@ -2410,32 +2438,36 @@ impl Gpu {
         let mut encoder = self.encode(w, h, background, layers)?;
         let device = self.device.clone();
         let target = self.target.as_mut().expect("encoding a frame makes its target");
-        let padded_row = target.padded_row;
+        let padded_row = target.planes.is_none().then_some(target.padded_row);
+        let size = match &target.planes {
+            Some(planes) => planes.layout().bytes(),
+            None => target.padded_row as u64 * h as u64,
+        };
         let readback = target.readbacks.pop().unwrap_or_else(|| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("readback"),
-                size: padded_row as u64 * h as u64,
+                size,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             })
         });
-        encoder.copy_texture_to_buffer(
-            wgpu::TexelCopyTextureInfo {
-                texture: &target.texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            wgpu::TexelCopyBufferInfo {
-                buffer: &readback,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(padded_row),
-                    rows_per_image: None,
+        if let Some(planes) = &target.planes {
+            planes.encode(&device, &mut encoder, &target.view, &readback);
+        } else {
+            encoder.copy_texture_to_buffer(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &target.texture,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
                 },
-            },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
-        );
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: padded_row, rows_per_image: None },
+                },
+                wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            );
+        }
         let last = self.queue.submit(Some(encoder.finish()));
         let (tx, mapped) = std::sync::mpsc::channel();
         readback.slice(..).map_async(wgpu::MapMode::Read, move |r| {
@@ -2470,12 +2502,19 @@ impl Gpu {
         let mapped = mapped.map_err(|_| GpuFault::Lost("no answer from the GPU".into()))?;
         mapped.map_err(|_| GpuFault::Lost("the frame could not be read back".into()))?;
         let row = (w * self.frame_texel_bytes()) as usize;
-        let mut out = Vec::with_capacity(row * h as usize);
+        let planes = padded_row.is_none();
+        let mut out = Vec::new();
         {
             let data = readback.slice(..).get_mapped_range().context("Reading back the frame failed")?;
-            for y in 0..h as usize {
-                let start = y * *padded_row as usize;
-                out.extend_from_slice(&data[start..start + row]);
+            match padded_row {
+                None => out.extend_from_slice(&data),
+                Some(padded_row) => {
+                    out.reserve_exact(row * h as usize);
+                    for y in 0..h as usize {
+                        let start = y * *padded_row as usize;
+                        out.extend_from_slice(&data[start..start + row]);
+                    }
+                }
             }
         }
         readback.unmap();
@@ -2483,7 +2522,7 @@ impl Gpu {
             target.readbacks.push(submitted.readback);
         }
         self.drew = true;
-        if self.hdr {
+        if self.hdr && !planes {
             half_to_u16(&mut out);
         }
         Ok(out)

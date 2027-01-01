@@ -46,6 +46,11 @@ pub fn hold(on: bool) {
     }
 }
 
+/// Whether drawing is held now.
+pub(crate) fn held() -> bool {
+    gate().held
+}
+
 /// Waits while drawing is held; false once `stop` is set.
 pub fn wait(stop: &AtomicBool) -> bool {
     drop(released(stop));
@@ -80,14 +85,24 @@ pub fn again_after_hold<T>(stop: &AtomicBool, mut work: impl FnMut() -> Result<T
     }
 }
 
-/// A frame being drawn, which `hold` waits for.
-pub(crate) struct Drawing;
+/// A frame being drawn or a model running on the graphics chip, which `hold` waits for.
+pub struct Drawing;
 
 /// Waits until drawing is allowed and says that a frame is being drawn until the answer is dropped; `None` once `stop`
 /// is set.
-pub(crate) fn drawing(stop: &AtomicBool) -> Option<Drawing> {
+pub fn drawing(stop: &AtomicBool) -> Option<Drawing> {
     let mut gate = released(stop);
     if stop.load(Ordering::Relaxed) {
+        return None;
+    }
+    gate.drawing += 1;
+    Some(Drawing)
+}
+
+/// As `drawing`, for work the processor can do as well: `None` at once while drawing is held.
+pub fn drawing_now() -> Option<Drawing> {
+    let mut gate = gate();
+    if gate.held {
         return None;
     }
     gate.drawing += 1;
