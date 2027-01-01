@@ -2,7 +2,7 @@
 //! derived from how many mixed samples the device has consumed.
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -37,6 +37,51 @@ fn sounding(on: bool) {
     }
 }
 
+/// How loud this computer plays the preview; the project and the export keep their sound.
+pub struct Loudness {
+    muted: AtomicBool,
+    /// The bits of an `f32`.
+    gain: AtomicU32,
+}
+
+impl Default for Loudness {
+    fn default() -> Self {
+        Self { muted: AtomicBool::new(false), gain: AtomicU32::new(1f32.to_bits()) }
+    }
+}
+
+impl Loudness {
+    /// Silences playback while its clock runs on, so the picture plays on in time.
+    pub fn mute(&self, on: bool) {
+        self.muted.store(on, Ordering::Relaxed);
+    }
+
+    /// `volume` goes from 0 to 1 in steps the ear hears as even, so half of it is a quarter of the amplitude.
+    pub fn set_volume(&self, volume: f32) {
+        let volume = volume.clamp(0.0, 1.0);
+        self.gain.store((volume * volume).to_bits(), Ordering::Relaxed);
+    }
+
+    /// Takes over how loud `other` plays.
+    pub fn copy(&self, other: &Self) {
+        self.muted.store(other.muted.load(Ordering::Relaxed), Ordering::Relaxed);
+        self.gain.store(other.gain.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+
+    fn gain(&self) -> f32 {
+        if self.muted.load(Ordering::Relaxed) { 0.0 } else { f32::from_bits(self.gain.load(Ordering::Relaxed)) }
+    }
+}
+
+/// Scales the stereo frames of `buf` from the gain `from` evenly to `to`, so a change of volume does not click.
+fn fade(buf: &mut [f32], from: f32, to: f32) {
+    let frames = (buf.len() / CHANNELS) as f32;
+    for (i, frame) in buf.chunks_mut(CHANNELS).enumerate() {
+        let gain = from + (to - from) * ((i + 1) as f32 / frames);
+        frame.iter_mut().for_each(|sample| *sample *= gain);
+    }
+}
+
 #[derive(Default)]
 struct Clock {
     consumed: AtomicU64,
@@ -58,14 +103,13 @@ pub struct AudioOut {
 }
 
 impl AudioOut {
-    /// `muted` silences the output while the clock keeps running, so the picture plays on in time. `rate` is the
-    /// preview's playback speed, below zero backwards; faster sound keeps its pitch.
+    /// `rate` is the preview's playback speed, below zero backwards; faster sound keeps its pitch.
     pub fn start(
         project: Arc<Mutex<Arc<Project>>>,
         start_us: i64,
         rate: f64,
         cache_dir: PathBuf,
-        muted: Arc<AtomicBool>,
+        loudness: Arc<Loudness>,
     ) -> Self {
         let (mut producer, mut consumer) = rtrb::RingBuffer::<f32>::new(RING_FRAMES * CHANNELS);
         let stop = Arc::new(AtomicBool::new(false));
@@ -114,6 +158,7 @@ impl AudioOut {
 
         sounding(true);
         let clock = Arc::new(Clock::default());
+        let mut gain = loudness.gain();
         let stream = open_stream(clock.clone(), started, move |out: &mut [f32]| {
             let n = out.len().min(consumer.slots());
             if let Ok(chunk) = consumer.read_chunk(n) {
@@ -122,8 +167,9 @@ impl AudioOut {
                 out[a.len()..a.len() + b.len()].copy_from_slice(b);
                 chunk.commit_all();
             }
-            let audible = if muted.load(Ordering::Relaxed) { 0 } else { n };
-            out[audible..].fill(0.0);
+            let before = std::mem::replace(&mut gain, loudness.gain());
+            fade(&mut out[..n], before, gain);
+            out[n..].fill(0.0);
             n / CHANNELS
         });
         // ALSA names a default output on a computer that has none.

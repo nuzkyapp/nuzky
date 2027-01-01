@@ -3,7 +3,6 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -16,7 +15,7 @@ use nuzky_engine::{DecodeStalled, FramePending, Pending, Project, Renderer, Wait
 use pace::{Drawn, Pace, drawn_at};
 use serde::Serialize;
 
-pub use audio_out::{AudioOut, on_sound};
+pub use audio_out::{AudioOut, Loudness, on_sound};
 
 mod audio_out;
 pub mod microphone;
@@ -146,8 +145,7 @@ pub struct Engine {
     pub transport: Arc<Mutex<Transport>>,
     /// Why the preview is unavailable; kept for a UI that subscribes after the event.
     pub error: Arc<Mutex<Option<String>>>,
-    /// Silences playback on this computer only; the project and the export keep their sound.
-    pub muted: Arc<AtomicBool>,
+    pub loudness: Arc<Loudness>,
 }
 
 impl Engine {
@@ -171,13 +169,13 @@ impl Engine {
         let (tx, rx) = channel();
         let transport = Arc::new(Mutex::new(Transport::default()));
         let error = Arc::new(Mutex::new(None));
-        let muted = Arc::new(AtomicBool::new(false));
-        let (t, e, m) = (transport.clone(), error.clone(), muted.clone());
+        let loudness = Arc::new(Loudness::default());
+        let (t, e, m) = (transport.clone(), error.clone(), loudness.clone());
         std::thread::Builder::new()
             .name("preview-engine".into())
             .spawn(move || run(rx, events, server, project, cache_dir, t, e, m, renderer))
             .expect("spawn preview engine");
-        Self { tx, transport, error, muted }
+        Self { tx, transport, error, loudness }
     }
 
     pub fn send(&self, msg: Msg) {
@@ -264,7 +262,7 @@ fn run<F: Frames>(
     cache_dir: PathBuf,
     transport: Arc<Mutex<Transport>>,
     error: Arc<Mutex<Option<String>>>,
-    muted: Arc<AtomicBool>,
+    loudness: Arc<Loudness>,
     make_renderer: impl Fn() -> Result<F>,
 ) {
     let report = |message: Option<String>| {
@@ -371,7 +369,7 @@ fn run<F: Frames>(
                                 st.t_us,
                                 rate,
                                 cache_dir.clone(),
-                                muted.clone(),
+                                loudness.clone(),
                             ));
                         }
                         st.dirty = true;
@@ -379,12 +377,12 @@ fn run<F: Frames>(
                     }
                     Msg::Play | Msg::PlayAt(_) if renderer.is_none() => {}
                     Msg::Play if st.audio.is_none() => {
-                        state_changed |= play(&mut st, 1.0, &cache_dir, &muted);
+                        state_changed |= play(&mut st, 1.0, &cache_dir, &loudness);
                     }
                     Msg::Play => {
                         if let Some(a) = st.audio.take_if(|a| a.rate() != 1.0) {
                             st.t_us = a.now_us().clamp(0, st.project.duration_us().max(0));
-                            play(&mut st, 1.0, &cache_dir, &muted);
+                            play(&mut st, 1.0, &cache_dir, &loudness);
                             st.dirty = true;
                             state_changed = true;
                         }
@@ -397,7 +395,7 @@ fn run<F: Frames>(
                         if let Some(a) = st.audio.take() {
                             st.t_us = a.now_us().clamp(0, st.project.duration_us().max(0));
                         }
-                        play(&mut st, rate, &cache_dir, &muted);
+                        play(&mut st, rate, &cache_dir, &loudness);
                         st.dirty = true;
                         state_changed = true;
                     }
@@ -438,7 +436,7 @@ fn run<F: Frames>(
                 st.t_us = lost.now_us().clamp(0, st.project.duration_us().max(0));
                 // A device lost again at once has nothing to play on, so playback pauses instead of trying for ever.
                 if st.reopened.replace(Instant::now()).is_none_or(|at| at.elapsed() > REOPEN_AFTER) {
-                    play(&mut st, lost.rate(), &cache_dir, &muted);
+                    play(&mut st, lost.rate(), &cache_dir, &loudness);
                 }
                 st.dirty = true;
                 state_changed = true;
@@ -632,7 +630,7 @@ const MIN_RATE: f64 = 0.25;
 
 /// Starts playback at `rate` from the playhead, from the start when forwards at the end, from the end when
 /// backwards at the start. Returns whether it plays.
-fn play(st: &mut State, rate: f64, cache_dir: &std::path::Path, muted: &Arc<AtomicBool>) -> bool {
+fn play(st: &mut State, rate: f64, cache_dir: &std::path::Path, loudness: &Arc<Loudness>) -> bool {
     let end = st.project.duration_us();
     if end <= 0 {
         return false;
@@ -643,7 +641,8 @@ fn play(st: &mut State, rate: f64, cache_dir: &std::path::Path, muted: &Arc<Atom
     } else if rate < 0.0 && st.t_us <= frame {
         st.t_us = end;
     }
-    st.audio = Some(AudioOut::start(st.shared_project.clone(), st.t_us, rate, cache_dir.to_path_buf(), muted.clone()));
+    st.audio =
+        Some(AudioOut::start(st.shared_project.clone(), st.t_us, rate, cache_dir.to_path_buf(), loudness.clone()));
     true
 }
 
@@ -656,7 +655,7 @@ pub fn last_frame_at_end(project: &Project, t_us: i64) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     struct Recorder(Arc<Mutex<Vec<Option<String>>>>);
 
@@ -795,7 +794,7 @@ mod tests {
         };
         engine.send(Msg::Redraw);
         rests();
-        engine.muted.store(true, std::sync::atomic::Ordering::Relaxed);
+        engine.loudness.mute(true);
         engine.send(Msg::Play);
         // Counted in frames, not in time: a busy computer's sleeps last longer, and so does each frame.
         let shows = |simpler: usize| {

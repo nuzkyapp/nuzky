@@ -196,7 +196,7 @@ impl Open {
 
     /// Silences playback while its clock runs on; the project and the export keep their sound.
     pub fn mute(&self, on: bool) {
-        self.engine.muted.store(on, Ordering::Relaxed);
+        self.engine.loudness.mute(on);
     }
 }
 

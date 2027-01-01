@@ -991,9 +991,17 @@ fn set_preview_unkeyed(state: State<'_, AppState>, clip_id: Option<String>, stea
 
 #[tauri::command]
 fn set_preview_muted(state: State<'_, AppState>, muted: bool) {
-    state.engine.muted.store(muted, Ordering::Relaxed);
+    state.engine.loudness.mute(muted);
     if let Some((engine, _)) = state.source_preview.lock().unwrap().as_ref() {
-        engine.muted.store(muted, Ordering::Relaxed);
+        engine.loudness.mute(muted);
+    }
+}
+
+#[tauri::command]
+fn set_preview_volume(state: State<'_, AppState>, volume: f32) {
+    state.engine.loudness.set_volume(volume);
+    if let Some((engine, _)) = state.source_preview.lock().unwrap().as_ref() {
+        engine.loudness.set_volume(volume);
     }
 }
 
@@ -1892,6 +1900,7 @@ pub fn run() {
             set_preview_compare,
             set_preview_unkeyed,
             set_preview_muted,
+            set_preview_volume,
             list_projects,
             list_fonts,
             font_weights,

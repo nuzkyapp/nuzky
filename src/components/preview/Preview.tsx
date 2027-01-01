@@ -2,14 +2,14 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useFrameStream, useKeptShape } from "../../lib/frameStream";
 import { glowFade, makeGlow, type GlowLayout } from "../../lib/glow";
-import { AudioLines, Maximize2, Minimize2, Repeat, SkipBack, SkipForward, ScreenShare, SquareDashed, SquareSplitHorizontal, Volume2, VolumeX, X } from "lucide-react";
+import { AudioLines, Maximize2, Minimize2, Repeat, SkipBack, SkipForward, ScreenShare, SquareDashed, SquareSplitHorizontal, X } from "lucide-react";
 import { api } from "../../lib/api";
 import { useCover } from "../../lib/cover";
 import { finishCrop } from "../../lib/cropUi";
 import { stopPickingScreen, useKey } from "../../lib/chromaKey";
 import { stopPicking, useFollow } from "../../lib/follow";
 import { stopMarking, useObject } from "../../lib/object";
-import { toggleCompare, toggleFullPreview, toggleLoop, toggleMuted, usePreview } from "../../lib/preview";
+import { toggleCompare, toggleFullPreview, toggleLoop, usePreview } from "../../lib/preview";
 import { isGraded } from "../../lib/looks";
 import { useMaskUi } from "../../lib/maskUi";
 import { togglePreviewWindow, usePreviewWindow } from "../../lib/previewWindow";
@@ -37,6 +37,7 @@ import { ScreenPicker, ScreenPickerStatus } from "./ScreenPicker";
 import { RatioMenu } from "./RatioMenu";
 import { SafeZone } from "./SafeZone";
 import { SpeedMenu } from "./SpeedMenu";
+import { VolumeControl } from "./VolumeControl";
 import { FacesStatus } from "./FacesStatus";
 import { ReframeStatus } from "./ReframeStatus";
 import { SplitSoundStatus } from "./SplitSoundStatus";
@@ -173,7 +174,7 @@ export function Preview() {
   const looks = useEditor((s) => s.comparing !== null);
   const home = useEditor((s) => s.view === "home");
   const adjusted = useEditor((s) => !!s.snap && isGraded(s.snap.project));
-  const { muted, loop, full, compare } = usePreview();
+  const { muted, volume, loop, full, compare } = usePreview();
   const windowOpen = usePreviewWindow((s) => s.open);
   const picking = useFollow((s) => !!s.picking);
   const pickingScreen = useKey((s) => !!s.picking);
@@ -244,6 +245,7 @@ export function Preview() {
   }, [sourcePreview]);
 
   useEffect(() => void api.setPreviewMuted(muted), [muted]);
+  useEffect(() => void api.setPreviewVolume(volume), [volume]);
   // The home screen sits under the preview's full screen; leaving the editor leaves full screen first.
   useEffect(() => {
     if (home && usePreview.getState().full) void toggleFullPreview();
@@ -310,11 +312,6 @@ export function Preview() {
   const scrub = source && source.kind !== "image" ? SCRUB : 0;
   const sourceBox = { w: box.w, h: Math.max(0, box.h - scrub) };
   const sourceFit = sourceBox.w / sourceBox.h > sourceAspect ? { h: sourceBox.h, w: sourceBox.h * sourceAspect } : { w: sourceBox.w, h: sourceBox.w / sourceAspect };
-  const muteButton = (
-    <IconButton round label={withKey(muted ? "Unmute the preview" : "Mute the preview", "mute")} active={muted} onClick={toggleMuted} className={TRANSPORT_FG}>
-      {muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
-    </IconButton>
-  );
   // The window only shows the video, so it opens while an agent edits too. A narrow preview leaves it to Shift+F.
   const windowButton = (hide: string) => (
     <LockReason.Provider value={null}>
@@ -435,7 +432,7 @@ export function Preview() {
         )}
         {intro && !full ? <IntroTransport duration={duration} /> : cover ? <CoverBar format={cover} /> : reels ? <ReelBar /> : source ? (
           <SourceTransport>
-            {muteButton}
+            <VolumeControl />
             {windowButton("@max-[460px]:hidden")}
             {fullButton}
           </SourceTransport>
@@ -466,7 +463,7 @@ export function Preview() {
                 </LockReason.Provider>
               </div>
               <div className="flex items-center">
-                {muteButton}
+                <VolumeControl />
                 <IconButton
                   round
                   label={area ? (showSafe ? "Hide the safe zones for Reels and TikTok" : "Show the safe zones for Reels and TikTok") : "The safe zones apply to vertical videos"}

@@ -199,6 +199,7 @@ pub const COMMANDS: &[&str] = &[
     "set_preview_compare",
     "set_preview_muted",
     "set_preview_unkeyed",
+    "set_preview_volume",
     "set_preview_window_box",
     "set_sound_settings",
     "set_style_settings",
