@@ -1,4 +1,4 @@
-//! Eye contact, experimental: a speaker who reads a script from a screen beside the lens gets their eyes turned back
+//! Eye contact: a speaker who reads a script from a screen beside the lens gets their eyes turned back
 //! to the lens. Eyes that look into the lens have their irises, taken together, in the middle of their eyes, but for
 //! what comes with the turn of the head, so where the lens is follows from the face alone and nothing about the take
 //! has to be known. `iris` finds each iris in the picture, `head` follows the head from frame to frame, `filter` turns

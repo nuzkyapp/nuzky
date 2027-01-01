@@ -11,7 +11,7 @@ import { JobRow } from "./MediaSections";
 const isOn = (clip: Clip) => clip.content.type === "media" && !!clip.content.eyeContact;
 
 /**
- * Eye contact for one or more video clips, experimental: a speaker reading a script from beside the lens gets their
+ * Eye contact for one or more video clips: a speaker reading a script from beside the lens gets their
  * eyes turned to it (`crates/engine/src/eyes.rs`). The eyes are measured once per file in
  * the background; meanwhile the preview shows the clips as recorded and the section says how far it is.
  */
@@ -49,7 +49,7 @@ export function EyeContactSection({ clips, fold = false }: { clips: Clip[]; fold
   const folding = useFold("eyes", [said, status].filter(Boolean).join(" · "), some);
 
   return (
-    <Section title="Eye contact" tag="Experimental" fold={fold ? folding : undefined}>
+    <Section title="Eye contact" fold={fold ? folding : undefined}>
       <div className="flex items-center justify-between gap-2">
         <span className="text-[12px] text-muted">Turn the eyes to the lens</span>
         <Switch label="Eye contact" checked={on} onChange={(v) => setEyeContact(ids, v)} disabledReason={unavailable && !some ? unavailable : undefined} />
