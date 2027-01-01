@@ -132,7 +132,7 @@ export function Screen({
   return (
     <AroundScreen value={edge}>
       <View style={styles.screen}>
-        {uses !== 'window' && edgeOfScreen}
+        {uses === 'page' && edgeOfScreen}
         {edge.title && <TitleAside handed={handed} />}
         <Region
           key="content"
@@ -141,7 +141,7 @@ export function Screen({
           style={styles.content}>
           {children}
         </Region>
-        {uses === 'window' && edgeOfScreen}
+        {uses !== 'page' && edgeOfScreen}
       </View>
     </AroundScreen>
   );
