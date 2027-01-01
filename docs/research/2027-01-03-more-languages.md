@@ -4,12 +4,11 @@ Measured by Claude Opus 5.6 in every language that both Whisper and FLEURS have,
 
 ## Decision
 
-- **19 more languages are offered, marked Experimental**, because nobody who speaks them has tried Nuzky in them.
-- **Japanese and Chinese are good enough too, but not offered yet.** They put no spaces between words, and correcting a word in the transcript has to find it in a caption without them, which gets a change of its own.
+- **21 more languages are offered, marked Experimental**, because nobody who speaks them has tried Nuzky in them.
 - **A language is offered when Most accurate gets fewer than 15 of 100 words wrong in it**, or 10 of 100 characters in Korean, Japanese and Chinese. That is the line of "good in" ([caption models](2026-12-23-caption-models.md)): more, and somebody would rewrite much of the captions.
 - **A language is offered only where its letters can be drawn**: by a font of Nuzky's or of the device.
 
-## Good enough
+## Offered
 
 Out of 100 words said, how many the model wrote otherwise, left out or added:
 

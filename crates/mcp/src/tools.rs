@@ -3375,7 +3375,7 @@ impl Backend {
         if !plan.captions_kept.is_empty() {
             response["captions_kept"] = json!(plan.captions_kept);
             response["note"] = json!(
-                "captions_kept show a part of a corrected word whose other part was deleted, moved or edited by hand, so they were left as they are; build_captions makes them again from the corrected words"
+                "captions_kept were deleted in part, moved or edited by hand, so where they show a corrected word is not certain and they were left as they are; build_captions makes them again from the corrected words"
             );
         }
         let prepared = PreparedTranscriptEdit { arguments, expect: state.unchanged(), response, edits: plan.edits };
