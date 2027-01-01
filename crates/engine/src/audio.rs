@@ -155,6 +155,13 @@ pub(crate) fn with_blocks(version: String) -> [String; 2] {
     [format!("{version}.f32"), format!("{version}.{}.blocks", level::VERSION)]
 }
 
+/// Those of a cache whose waveform peaks are written with it.
+pub(crate) fn with_peaks(version: String) -> [String; 3] {
+    let peaks = format!("{version}.{PEAKS_VERSION}.peaks");
+    let [cache, blocks] = with_blocks(version);
+    [cache, blocks, peaks]
+}
+
 /// Locks `<path>.lock`, so only one process makes the cache at `path`; released when the file is dropped.
 /// Waiting for another caller still asks `progress`, so a cancelled job stops at once.
 pub(crate) fn lock_cache(path: &Path, progress: &mut impl FnMut(f32) -> Result<()>) -> Result<File> {
@@ -188,8 +195,7 @@ pub fn ensure_pcm(cache_dir: &Path, asset: &Asset, mut progress: impl FnMut(f32)
     let _lock = lock_cache(&path, &mut progress)?;
     if !path.exists() {
         extract_pcm(Path::new(&asset.path), &path, &peaks_for(&path), progress)?;
-        let [cache, blocks] = with_blocks(PCM_VERSION.into());
-        remove_older_versions(&path, asset, &[cache, blocks, format!("{PCM_VERSION}.{PEAKS_VERSION}.peaks")]);
+        remove_older_versions(&path, asset, &with_peaks(PCM_VERSION.into()));
     }
     Ok(path)
 }
@@ -1473,9 +1479,9 @@ impl PeakWriter {
 }
 
 /// Waveform peaks `from..to` (at `PEAKS_PER_SECOND`) of `asset`'s sound, and whether they are final.
-/// While its cache is extracted, only the part decoded so far is there. A cache extracted before peaks
-/// were written, and the voice or the background alone, gets them from its samples, reading only that part. Until the
-/// file is split the voice shows the whole sound and the background none, as they play.
+/// While its cache is extracted, only the part decoded so far is there. A cache extracted or split before peaks were
+/// written gets them from its samples, reading only that part. Until the file is split the voice shows the whole sound
+/// and the background none, as they play.
 pub fn waveform_peaks(cache_dir: &Path, asset: &Asset, stem: Stem, from: usize, to: usize) -> Result<(Vec<u8>, bool)> {
     // Nothing will be decoded: no sound, or the file is gone.
     if !has_audio(asset) || !Path::new(&asset.path).is_file() {

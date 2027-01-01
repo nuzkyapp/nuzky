@@ -333,7 +333,7 @@ fn call(method: &str, args: &Value) -> Result<Value> {
                     ai::send(&open.host, &open.path, &cache, send)
                 }
                 "aiStop" => ai::stop(&open.host, args["turn"].as_str()),
-                "peaks" => media::peaks(&open.project()?, &text("assetId")?, &cache),
+                "peaks" => media::peaks(&open.project()?, &text("assetId")?, given.read("stem")?, &cache),
                 "reframe" => {
                     open.check_epoch(given.epoch())?;
                     let size = (int("width")? as u32, int("height")? as u32);

@@ -5,7 +5,8 @@ import Svg, { Path } from 'react-native-svg';
 import { create } from 'zustand';
 
 import { retime, type Retime } from '../../../../src/lib/retime';
-import type { SongBeats } from '../../../../src/lib/types';
+import type { SongBeats, Stem } from '../../../../src/lib/types';
+import { listen } from '../../../modules/nuzky-engine';
 import { call, useEngine } from '../../engine';
 import { useReducedMotion } from '../../phone';
 import type { Clip, Project } from '../../types';
@@ -14,7 +15,7 @@ import { useBeats } from '../beats';
 type Answer = { peaks: number[]; complete: boolean; perSecond: number };
 type Peaks = { fine: Uint8Array; coarse: Uint8Array; complete: boolean; perSecond: number };
 
-/** Each sound's waveform by its file, as the engine wrote it beside the prepared sound. */
+/** Each sound's waveform by its `peaksKey`, as the engine wrote it beside the prepared sound. */
 export const usePeaks = create<Record<string, Peaks>>(() => ({}));
 
 const BAR = 3;
@@ -25,30 +26,44 @@ const MIN_GAP = 6;
 /** Peaks in one of the coarse ones, which a long sound far zoomed out is drawn from. */
 const COARSE = 32;
 
-/** The files whose waveform is being loaded, by the session that asked. */
+/** A file's voice and background, once they are split, each have a waveform of their own. */
+const peaksKey = (path: string, stem: Stem = 'full') => (stem === 'full' ? path : `${path}#${stem}`);
+
+/** The waveforms being loaded by their `peaksKey`, by the session that asked. */
 const loading = new Map<string, string | undefined>();
 
-/** Loads the waveform of a file once for all its clips, again each second while its sound is still being prepared. */
-export function loadPeaks(assetId: string, path: string) {
+/** Loads a waveform once for all the clips that draw it: again each second while its sound is still being prepared, and
+ * after each finished job while the voice or the background is not split yet. */
+export function loadPeaks(assetId: string, path: string, stem: Stem = 'full') {
+  const key = peaksKey(path, stem);
   const epoch = useEngine.getState().snapshot?.sessionEpoch;
-  if (loading.get(path) === epoch || usePeaks.getState()[path]?.complete) return;
-  loading.set(path, epoch);
+  if (loading.get(key) === epoch || usePeaks.getState()[key]?.complete) return;
+  loading.set(key, epoch);
   const load = () =>
-    call<Answer>('peaks', { assetId })
+    call<Answer>('peaks', { assetId, stem })
       .then(({ peaks, complete, perSecond }) => {
-        if (loading.get(path) !== epoch || useEngine.getState().snapshot?.sessionEpoch !== epoch) return;
+        if (loading.get(key) !== epoch || useEngine.getState().snapshot?.sessionEpoch !== epoch) return;
         const fine = Uint8Array.from(peaks);
         const coarse = new Uint8Array(Math.ceil(fine.length / COARSE));
         fine.forEach((v, i) => {
           const at = Math.floor(i / COARSE);
           if (v > coarse[at]) coarse[at] = v;
         });
-        usePeaks.setState({ [path]: { fine, coarse, complete, perSecond } });
-        if (complete) loading.delete(path);
-        else setTimeout(load, 1000);
+        usePeaks.setState({ [key]: { fine, coarse, complete, perSecond } });
+        if (complete) loading.delete(key);
+        else if (stem === 'full') setTimeout(load, 1000);
+        else afterJob(load);
       })
-      .catch(() => loading.delete(path));
+      .catch(() => loading.delete(key));
   load();
+}
+
+function afterJob(run: () => void) {
+  const hearing = listen((kind, value) => {
+    if (kind !== 'job' || !value.done) return;
+    hearing.remove();
+    run();
+  });
 }
 
 /** The loudest peak from `from` up to `to`. */
@@ -105,19 +120,20 @@ export const Waveform = memo(function Waveform({
   zoom: number;
   bars: string;
   beats?: boolean;
-  /** The part whose peaks are still being read pulses. */
+  /** The part whose peaks are still being read pulses; a background is empty until its sound is split, as it plays. */
   pulse?: boolean;
 }) {
   const content = clip.content.type === 'media' ? clip.content : null;
   const asset = content ? project.assets.find((a) => a.id === content.assetId) : undefined;
-  const peaks = usePeaks((s) => (asset ? s[asset.path] : undefined));
+  const stem = content?.stem;
+  const peaks = usePeaks((s) => (asset ? s[peaksKey(asset.path, stem)] : undefined));
   const song = useBeats((s) => (asset && beats ? s.songs[asset.path] : undefined));
 
   const assetId = asset?.id;
   const path = asset?.path;
   useEffect(() => {
-    if (assetId && path) loadPeaks(assetId, path);
-  }, [assetId, path]);
+    if (assetId && path) loadPeaks(assetId, path, stem);
+  }, [assetId, path, stem]);
 
   const { durationUs } = clip;
   const map = useMemo(() => content && retime(content, durationUs), [content, durationUs]);
@@ -152,7 +168,7 @@ export const Waveform = memo(function Waveform({
         {beat.bars.length > 0 && <Path d={lines(beat.bars, 9)} stroke="#ffffffe6" strokeWidth={1.5} />}
         {beat.drops.length > 0 && <Path d={lines(beat.drops, height)} stroke="#ffffffe6" strokeWidth={1} />}
       </Svg>
-      {read < to && pulse && <Reading left={Math.max(0, read - from)} />}
+      {read < to && pulse && stem !== 'background' && <Reading left={Math.max(0, read - from)} />}
       {beat.drops.map((x) => (
         <View key={x} style={[styles.drop, { left: x + 1 }]}>
           <Flag size={9} color="#fff" />
