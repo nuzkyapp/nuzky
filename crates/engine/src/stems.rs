@@ -12,7 +12,10 @@ use std::sync::OnceLock;
 
 use anyhow::{Context as _, Result, ensure};
 
-use crate::audio::{PCM_VERSION, Pcm, ensure_pcm, has_audio, lock_cache, pcm_path, remove_older_versions};
+use crate::audio::{
+    PCM_VERSION, Pcm, PeakWriter, ensure_pcm, has_audio, lock_cache, pcm_path, peaks_for, remove_older_versions,
+    with_peaks,
+};
 use crate::model::{Asset, CHANNELS, ClipContent, Project, Stem};
 
 /// Raised whenever the separation changes its output, so sound split before is split again.
@@ -106,8 +109,7 @@ pub fn ensure_stem(
     let _turn = lock_cache(&cache_dir.join("stems/separator"), &mut |_| progress(raw_share))?;
     if !split(cache_dir, asset) {
         write_stems(cache_dir, asset, &raw, |p| progress(raw_share + p * (1.0 - raw_share)))?;
-        let kinds = [Stem::Voice, Stem::Background]
-            .map(|stem| crate::audio::with_blocks(format!("{PCM_VERSION}{}", version(stem))));
+        let kinds = [Stem::Voice, Stem::Background].map(|stem| with_peaks(format!("{PCM_VERSION}{}", version(stem))));
         remove_older_versions(&path, asset, &kinds.concat());
     }
     Ok(path)
@@ -119,12 +121,14 @@ fn write_stems(cache_dir: &Path, asset: &Asset, raw: &Path, mut progress: impl F
     let input = pcm.samples();
     let input = &input[..input.len() / CHANNELS * CHANNELS];
     let part = cache_dir.join("stems").join(format!(".nuzky-stems-{}", crate::edit::new_id()));
-    let parts = [part.with_extension("voice.part"), part.with_extension("background.part")];
+    let parts = ["voice.part", "background.part", "voice-peaks.part", "background-peaks.part"]
+        .map(|name| part.with_extension(name));
     let result = (|| {
         let create = |path: &PathBuf| -> Result<_> {
             Ok(BufWriter::with_capacity(1 << 20, File::options().write(true).create_new(true).open(path)?))
         };
         let (mut voice, mut background) = (create(&parts[0])?, create(&parts[1])?);
+        let (mut voice_peaks, mut background_peaks) = (PeakWriter::create(&parts[2])?, PeakWriter::create(&parts[3])?);
         let mut done = 0;
         let mut rest = Vec::new();
         let mut write = |samples: &[f32]| -> Result<()> {
@@ -134,6 +138,8 @@ fn write_stems(cache_dir: &Path, asset: &Asset, raw: &Path, mut progress: impl F
             rest.extend(input[done..end].iter().zip(samples).map(|(whole, voice)| whole - voice));
             voice.write_all(bytemuck::cast_slice(samples))?;
             background.write_all(bytemuck::cast_slice(&rest))?;
+            voice_peaks.push(samples, CHANNELS)?;
+            background_peaks.push(&rest, CHANNELS)?;
             done = end;
             Ok(())
         };
@@ -142,8 +148,13 @@ fn write_stems(cache_dir: &Path, asset: &Asset, raw: &Path, mut progress: impl F
         voice.flush()?;
         background.flush()?;
         drop((voice, background));
-        std::fs::rename(&parts[1], stem_path(cache_dir, asset, Stem::Background))?;
-        std::fs::rename(&parts[0], stem_path(cache_dir, asset, Stem::Voice))?;
+        voice_peaks.finish()?;
+        background_peaks.finish()?;
+        let [voice, background] = [Stem::Voice, Stem::Background].map(|stem| stem_path(cache_dir, asset, stem));
+        std::fs::rename(&parts[2], peaks_for(&voice))?;
+        std::fs::rename(&parts[3], peaks_for(&background))?;
+        std::fs::rename(&parts[1], background)?;
+        std::fs::rename(&parts[0], voice)?;
         Ok(())
     })();
     if result.is_err() {
@@ -219,6 +230,11 @@ mod tests {
         assert!(stopped.is_err() && !split(&cache, &asset), "a stopped split leaves nothing");
         ensure_stem(&cache, &asset, Stem::Voice, |_| Ok(())).unwrap();
         assert!(missing(&cache, &editor.project).is_empty());
+        for stem in [Stem::Voice, Stem::Background] {
+            let pcm = stem_path(&cache, &asset, stem);
+            let whole = crate::audio::peaks(Pcm::open(&pcm).unwrap().samples());
+            assert_eq!(std::fs::read(peaks_for(&pcm)).unwrap(), whole, "the waveform is written with the split");
+        }
         assert!(apart(&mix(&cache, &whole), &mix(&cache, &editor.project)) < 1e-6, "split");
 
         let edits = [
