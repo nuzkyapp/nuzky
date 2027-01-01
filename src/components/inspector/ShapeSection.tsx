@@ -28,7 +28,7 @@ export function CropFields({ clip }: { clip: Clip }) {
     else void setClipTransform(clip.id, (t) => ({ crop: cut(t.crop) }), `${clip.id}:crop:${edge}`);
   };
   return (
-    <div className="grid grid-cols-2 gap-2" role="group" aria-label="Crop">
+    <div className="grid grid-cols-[repeat(auto-fill,minmax(104px,1fr))] gap-2" role="group" aria-label="Crop">
       {EDGES.map((e) => (
         <span key={e.key} className="relative flex items-center">
           <span aria-hidden className={`pointer-events-none absolute left-2 text-[12px] ${crop[e.key] > 0 ? "text-fg" : "text-muted"}`}>
