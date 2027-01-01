@@ -599,8 +599,8 @@ export const api = {
   suggestBroll: () => invoke<BrollSuggestions>("suggest_broll"),
   /** The chosen recordings over the whole frame of their words, as one undo step. */
   addBroll: (key: string, choices: BrollChoice[], epoch: Epoch) => invoke<Snapshot>("add_broll", { key, choices, expectedEpoch: epoch }),
-  /** Other apps' windows, frontmost first; none on Linux, where the desktop asks what to record. */
-  screenWindows: () => invoke<ScreenWindow[]>("screen_windows"),
+  /** Other apps' windows, frontmost first; null where the desktop itself asks what to record, as on Wayland. */
+  screenWindows: () => invoke<ScreenWindow[] | null>("screen_windows"),
   screenRecording: () => invoke<ScreenRecording | null>("screen_recording"),
   /** Records the whole screen, or `window`, until `screenRecordStop`. */
   screenRecordStart: (window: ScreenWindow | null) => invoke<ScreenRecording>("screen_record_start", { window }),

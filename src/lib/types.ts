@@ -3023,6 +3023,10 @@ export type ScreenRecording = {
    */
   window: ScreenWindow | null,
   /**
+   * Whether its clicks are kept for zooms, which Wayland does not let an app see.
+   */
+  clicks: boolean,
+  /**
    * It stopped but could not be added to the project, such as while the AI edits; Stop adds it again.
    */
   ended: boolean,
