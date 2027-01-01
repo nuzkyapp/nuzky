@@ -446,7 +446,7 @@
           "name": "list_speech_models",
           "summary": "The models `transcribe` can use, with their size and how many words each gets wrong. Only the person downloads or removes one.",
           "unstable": "Added after Nuzky 0.1.21.",
-          "output": "`models` with their `id`, and `used_without_model`, the one `transcribe` takes by itself. In Korean `words_wrong_percent` counts characters.",
+          "output": "`models` with their `id`, and `used_without_model`, the one `transcribe` takes by itself. In Chinese, Japanese and Korean `words_wrong_percent` counts characters.",
           "arguments": {},
           "result": {
             "language": "auto",
