@@ -69,9 +69,10 @@ function covering(area: Area, ratio: number, box: Box) {
 const BESIDE = { picture: 0.693, name: 0.566 };
 /** Half of a tall window is under the fold, which no button may lie on. */
 const OVER_FOLD = 24;
-/** Under the name on a left page of its own, with and without what stands at its foot. */
+/** Under what stands at the foot of a left page, between it and the name, and how tall it is in the system's usual text. */
 const FOOT = 41;
-const FOOT_ROW = 115;
+const OVER_FOOT = 14;
+const FOOT_ROW = 60;
 
 /** How the last project lies on the window: the room of its picture, whether that is a page of its own, and how far the
  * words stand from its sides. */
@@ -257,7 +258,8 @@ export function LastProject({
   }, [stays, page, whole]);
   const [held] = useState(() => Animated.multiply(scrollY, stays));
   const total = page ? space.height : wanted ? nameEnd(h, whole) : insets.top + (stacked ? 250 : 140);
-  const nameOver = page ? (foot ? FOOT_ROW : FOOT) : 0;
+  const [footRow, setFootRow] = useState(FOOT_ROW);
+  const nameOver = page ? FOOT + (foot ? footRow + OVER_FOOT : 0) : 0;
   /** How far the picture's end lies under the name's. */
   const under = page ? 0 : total - h;
   const pulled = [
@@ -338,7 +340,7 @@ export function LastProject({
           {switcher}
         </View>
       )}
-      {foot && page && <View style={[styles.foot, { left: space.left, right: space.right }]}>{foot}</View>}
+      {foot && page && <View onLayout={(e) => setFootRow(e.nativeEvent.layout.height)} style={[styles.foot, { left: space.left, right: space.right }]}>{foot}</View>}
       {onMore && <GlassButton Icon={Ellipsis} label="More" onPress={onMore} style={[styles.more, { right: space.right, top: insets.top + (hasRail(layout) ? 20 : 4) }]} />}
     </Animated.View>
   );
