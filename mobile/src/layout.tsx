@@ -22,6 +22,7 @@ const PAGES = { width: 840, height: 600 };
 const STACKED_WIDTH = 600;
 
 type Size = { width: number; height: number };
+export type Frame = Size & { left: number; top: number };
 
 export function layoutOf({ width, height }: Size, { left, right }: Pick<EdgeInsets, 'left' | 'right'>): Layout {
   if (Platform.OS !== 'ios') return 'phone';
@@ -34,7 +35,7 @@ export function layoutOf({ width, height }: Size, { left, right }: Pick<EdgeInse
 export type Whole = Size & { insets: EdgeInsets; layout: Layout; /** Where the edge with the controls is. */ side: Side };
 
 const WholeWindow = createContext<Whole | null>(null);
-const Room = createContext<Size | null>(null);
+const Room = createContext<Frame | null>(null);
 
 /** The whole window with its safe areas and its layout, also inside a `Region`. The size and the safe areas come from one
  * event, so no frame shows a new size with the old safe areas. */
@@ -67,7 +68,7 @@ export function Region({
   style,
   children,
 }: {
-  frame: (Size & { left: number; top: number }) | null;
+  frame: Frame | null;
   insets?: EdgeInsets;
   style?: StyleProp<ViewStyle>;
   children: ReactNode;
@@ -104,6 +105,41 @@ export function pageOf(whole: Whole) {
     frame: { left, top: 0, width: content.left + content.width - left, height },
     insets: { top: insets.top, bottom: insets.bottom, left: 0, right: 0 },
   };
+}
+
+/** Whether the controls stand at the side of the window, on an edge of their own. */
+export const hasRail = (layout: Layout) => layout === 'page' || layout === 'sideways' || layout === 'pages';
+
+/** The left page of two, or null where there is one. */
+export function leftPageOf(whole: Whole) {
+  if (whole.layout !== 'pages') return null;
+  const { left } = contentOf(whole);
+  return { left, top: 0, width: Math.round(whole.width / 2) - left, height: whole.height };
+}
+
+/** Where the content of the right page stands while a part of the screen has the left one. */
+export function rightPage(whole: Whole) {
+  const { left, width } = contentOf(whole);
+  return { paddingTop: 14, paddingLeft: Math.round(whole.width / 2) + 17, paddingRight: whole.width - left - width + 8 };
+}
+
+/** How far the window reaches past the `Region` around, for what covers the whole screen from inside it. */
+export function useSpill() {
+  const whole = useWhole();
+  const room = useContext(Room);
+  if (!room) return { left: 0, top: 0, right: 0, bottom: 0 };
+  const { left, top, width, height } = room;
+  return { left: -left, top: -top, right: left + width - whole.width, bottom: top + height - whole.height };
+}
+
+/** How far from the sides of what is around a card or a message stays to lie on one page: nothing in a `Region`, which is one. */
+export function useSides() {
+  const whole = useWhole();
+  const room = useContext(Room);
+  const page = room && room.width < whole.width ? null : pageOf(whole);
+  if (!page) return { left: 0, right: 0 };
+  const { left, width } = page.frame;
+  return { left, right: whole.width - left - width };
 }
 
 const useHinge = create(() => ({ half: false }));
