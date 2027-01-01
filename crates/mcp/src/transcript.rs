@@ -1344,7 +1344,8 @@ fn shaped_cut(
     shape: Shape,
 ) -> Result<(Vec<TimeRange>, Vec<TimeRange>)> {
     let (bounds, mut unnumbered, mut speech) = editing_bounds(project, derived);
-    // Words recognition left out stay as long as a word beside them does, and go with the words around them.
+    // Words recognition left out stay as long as a word beside them does, and go with the words around them or with one
+    // that somebody else says over them.
     let voices = derived.unwritten_on(project);
     let listed = |ranges: &[[usize; 2]], i: usize| ranges.iter().any(|&[from, to]| from <= i && i <= to);
     let stays: Vec<bool> = (0..bounds.len())
@@ -1360,7 +1361,11 @@ fn shaped_cut(
                 // What is kept ends with its first and last word.
                 let outside =
                     keep.is_some() && [before, after].iter().any(|side| !side.is_empty() && !side.contains(&true));
-                bounds.is_empty() || beside && !outside
+                let under = bounds
+                    .iter()
+                    .zip(&stays)
+                    .any(|(w, stays)| !stays && w.start_us < voice.end_us && voice.start_us < w.end_us);
+                bounds.is_empty() || beside && !outside && !under
             })
             .map(|voice| TimeRange { start_us: voice.start_us, end_us: voice.end_us }),
     );
@@ -3006,6 +3011,20 @@ pub(crate) mod tests {
         let gone = tight_ranges(&cut.preview, &after, Some(&apart), Tightness::pauses(300_000), false, &[]).unwrap();
         let left = plan_cut(&cut.preview, &after, gone).unwrap().preview;
         assert!(after.unwritten_on(&left).is_empty(), "nothing of it stays once its pauses were cut before");
+        // Left out while somebody on another track speaks, they do not keep a word of theirs that is deleted.
+        let mut two = project.clone();
+        let other = Asset { id: "other".into(), kind: nuzky_engine::model::AssetKind::Audio, ..two.assets[0].clone() };
+        two.apply(EditCmd::AddAssets { assets: vec![other] }).unwrap();
+        two.apply(EditCmd::AddClip { asset_id: "other".into(), start_us: Some(0), track_id: None }).unwrap();
+        let mut sources = derived.sources.clone();
+        sources.insert("other".into(), (1..5).map(|i| word(i * 1_000_000, "b")).collect());
+        sources.insert("talk".into(), vec![word(0, "first"), word(8_000_000, "second")]);
+        for (start_us, end_us) in [(1_900_000, 3_500_000), (1_900_000, 2_500_000), (2_250_000, 3_500_000)] {
+            let mut both = Derived::new(&two, sources.clone(), vec![]);
+            both.unwritten.insert("talk".into(), vec![TimeRange { start_us, end_us }]);
+            let gone = tight_ranges(&two, &both, Some(&[[2, 2]]), Tightness::pauses(300_000), false, &[]).unwrap();
+            assert!(gone.iter().any(|r| r.start_us <= 2_000_000 && 2_400_000 <= r.end_us), "{gone:?}");
+        }
         // A shot parted by hand that holds more than the words left out stays when the words around it go.
         let mut parted = project.clone();
         for at_us in [1_000_000, 2_800_000] {
