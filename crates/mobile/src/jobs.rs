@@ -75,6 +75,7 @@ fn lasting(kind: &str) -> Option<(&'static str, Needs)> {
         "reframe" => ("Following the face", Needs::Processor),
         "faces" => ("Looking for faces", Needs::Processor),
         "follow" => ("Following", Needs::Gpu),
+        "reels-find" => ("Finding reels", Needs::Processor),
         "reels" => ("Making reels", Needs::Processor),
         "split-sound" => ("Splitting voice and background", Needs::Processor),
         "models" | "speech-model" => ("Downloading the captions model", Needs::Network),

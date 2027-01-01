@@ -8,12 +8,13 @@ import { FIND_REELS, candidateOf, leftOut, runsInto, whyNoReels } from '../../sr
 import { count as counted } from '../../src/lib/transcript';
 import type { MadeReel, ReelCandidate, ReelStatus } from '../../src/lib/types';
 import { share } from '../modules/nuzky-engine';
-import { exportedPath, request, stop } from './ai';
+import { aiReady, exportedPath, request, stop, useAi } from './ai';
 import { offerCredits } from './credits';
 import { withoutText, type Without } from './editor/looks';
 import { mainClips, projectDuration, useLock } from './editor/state';
 import { editNext } from './editor/styles';
 import {
+  acceptLate,
   call,
   createProject,
   fail,
@@ -39,7 +40,7 @@ import { fileName, plainAddress } from './files';
 import { keep } from './importMedia';
 import { say } from './Messages';
 import { onScreen } from './phone';
-import { useSettings } from './settings';
+import { useOnline, useSettings } from './settings';
 import { inShownTeam } from './teams';
 import { recogniser } from './onlineSpeech';
 import { askModel, speechArgs, speechMessage } from './speech';
@@ -76,9 +77,10 @@ type ReelsState = {
   count: number;
   lengthS: number;
   topic: string;
-  /** Find moments: recognising the speech, then the AI looking for moments. */
-  phase: 'idle' | 'transcribing' | 'finding';
-  transcribing: string | null;
+  /** Find moments: recognising the speech, then the AI looking for moments, or Nuzky itself. */
+  phase: 'idle' | 'transcribing' | 'finding' | 'looking';
+  /** The job that recognises the speech or looks for moments without an AI. */
+  job: string | null;
   /** The long video whose speech is recognised. */
   transcribed: string | null;
   /** The words moments were moved to while the engine measures them, by moment, so they show at once. */
@@ -96,7 +98,7 @@ export const useReels = create<ReelsState>(() => ({
   lengthS: 30,
   topic: '',
   phase: 'idle',
-  transcribing: null,
+  job: null,
   transcribed: null,
   trims: {},
   steps: { revision: undefined, done: 0, undone: 0 },
@@ -180,9 +182,9 @@ export async function transcribe(anyModel = false, refresh = false): Promise<str
   set({ phase: 'transcribing' });
   try {
     const id = await startJob('transcribe', { ...(await speechArgs()), model: await recogniser(), refresh, anyModel, epoch });
-    set({ transcribing: id });
+    set({ job: id });
     const job = await waitJob(id);
-    set({ phase: 'idle', transcribing: null });
+    set({ phase: 'idle', job: null });
     if (job.error?.includes('MODEL_WEAK')) {
       const answer = await askModel(job.error);
       return answer && epoch === useEngine.getState().snapshot?.sessionEpoch ? transcribe(answer.anyModel, refresh) : null;
@@ -191,23 +193,75 @@ export async function transcribe(anyModel = false, refresh = false): Promise<str
     set({ transcribed: useReels.getState().source?.path ?? null });
     return null;
   } catch (e) {
-    set({ phase: 'idle', transcribing: null });
+    set({ phase: 'idle', job: null });
     throw e;
   }
 }
 
-/**
- * Asks the AI for the moments, after recognising the speech when that has not run. They replace the ones not made yet.
- * Resolves with how many new ones it proposed and, without any, why; no reason when the user stopped it.
- */
-export async function findMoments(): Promise<{ found: number; why: string | null }> {
-  const { count, lengthS, topic, source, transcribed } = useReels.getState();
-  if (!source) return { found: 0, why: null };
-  if (transcribed !== source.path) {
+/** Whether Nuzky finds the moments itself, as no AI is set up or the phone is offline. */
+export function useFindsAlone() {
+  const { online } = useOnline();
+  return useAi((s) => s.status !== null && !(online && aiReady(s)));
+}
+
+/** How many new moments were found and, without any, why; no reason when the user stopped it. */
+type Found = { found: number; why: string | null };
+
+/** Recognises the speech of the long video unless that has run; answers why moments cannot be found, or null. */
+async function heard(source: Source): Promise<Found | null> {
+  if (useReels.getState().transcribed !== source.path) {
     const why = await transcribe();
     if (why || useReels.getState().transcribed !== source.path) return { found: 0, why };
   }
   await openSource();
+  return null;
+}
+
+const openTimeline = () => useEngine.getState().snapshot?.timelines.find((t) => t.open)?.id;
+
+/**
+ * Finds moments on the phone from the words and the sound, without an AI. They replace the ones not made yet, on the
+ * timeline that was open. Words missing from a clip added since the speech was recognised are recognised first, `again`.
+ */
+export async function findMomentsHere(again = false): Promise<Found> {
+  const { count, source } = useReels.getState();
+  if (!source) return { found: 0, why: null };
+  const failed = await heard(source);
+  if (failed) return failed;
+  const [epoch, timeline] = [sessionEpoch(), openTimeline()];
+  set({ phase: 'looking' });
+  try {
+    const id = await startJob('findReels', { epoch });
+    set({ job: id });
+    const job = await waitJob(id);
+    if (job.cancelled || epoch !== sessionEpoch()) return { found: 0, why: null };
+    if (job.error?.includes('SPEECH_CHANGED'))
+      return { found: 0, why: 'The video changed while Nuzky was looking for moments. Find them again.' };
+    if (job.error?.includes('TRANSCRIPT_MISSING') && !again) {
+      set({ transcribed: null });
+      return await findMomentsHere(true);
+    }
+    if (job.error) return { found: 0, why: message(job.error) };
+    // The job can end before the project it changed arrives.
+    acceptLate(await call<Snapshot>('snapshot'));
+    if (timeline !== openTimeline()) return { found: 0, why: null };
+    const found = moments(useReels.getState().source?.candidates);
+    if (!job.result) return { found: 0, why: NOTHING_HERE + (found.length > 0 ? ' The moments found before stay.' : '') };
+    await pickBest(found, count);
+    return { found: found.length, why: null };
+  } finally {
+    set({ phase: 'idle', job: null });
+  }
+}
+
+const NOTHING_HERE = 'Nuzky found no moment of 15 to 60 s that stands on its own. An AI, which understands what is said, may find some.';
+
+/** Asks the AI for the moments, after recognising the speech when that has not run. They replace the ones not made yet. */
+export async function findMoments(): Promise<Found> {
+  const { count, lengthS, topic, source } = useReels.getState();
+  if (!source) return { found: 0, why: null };
+  const failed = await heard(source);
+  if (failed) return failed;
   const known = new Set(useReels.getState().source?.candidates.map((c) => c.id));
   const prompt = [
     FIND_REELS,
@@ -243,15 +297,17 @@ async function pickBest(found: ReelCandidate[], count: number) {
 }
 
 export async function cancelFinding() {
-  const { phase, transcribing } = useReels.getState();
-  if (phase === 'transcribing' && transcribing) await call('cancel', { id: transcribing });
+  const { phase, job } = useReels.getState();
+  if (job) await call('cancel', { id: job });
   if (phase === 'finding') await stop();
 }
 
-/** Why the moments cannot change now, or null: the AI holds the project, or reels are being made of them. */
+/** Why the moments cannot change now, or null: the AI holds the project, or they are being looked for or made. */
 export function useReelsLock() {
   const lock = useLock();
   const making = useEngine((s) => isRunning(latestJob('reels')(s)));
+  const looking = useReels((s) => s.phase === 'looking');
+  if (looking) return 'Nuzky is looking for other moments. Cancel that to change these.';
   return lock ?? (making ? 'Reels are being made. Cancel that to change the moments.' : null);
 }
 
