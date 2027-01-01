@@ -276,7 +276,9 @@ function onJob(job: JobEvent) {
   const retry = accountPage(job.message) ?? { label: "Try again", run: () => retrySpeech(job.id), valid: () => canRetrySpeech(job.id) };
   if ((job.kind === "captions" || job.kind === "transcript") && job.status === "failed")
     void offerBetterModel(job.id, job.message ?? "").then((offered) => {
-      if (!offered) toast({ kind: "error", text: `${job.kind === "captions" ? "Captions" : "Transcript"} failed: ${plainError(job.message ?? "")}`, action: retry });
+      const shown = document.querySelector<HTMLElement>("[data-library-pane]")?.offsetParent && useEditor.getState().panelTab === (job.kind === "captions" ? "captions" : "transcript");
+      const told = shown && (accountPage(job.message) || job.message?.includes("ANSWER_LOST"));
+      if (!offered && !told) toast({ kind: "error", text: `${job.kind === "captions" ? "Captions" : "Transcript"} failed: ${plainError(job.message ?? "")}`, action: retry });
     });
   if ((job.kind === "captions" || job.kind === "transcript") && job.status === "cancelled" && isCharged(phase)) {
     toast({ kind: "info", text: STOPPED, sticky: true });

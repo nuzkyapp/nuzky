@@ -9,7 +9,7 @@ use anyhow::Result;
 use nuzky_engine::model::{Asset, Project, language_name};
 use nuzky_mcp::online_speech::{self, Cost, MODEL, Stage};
 use nuzky_mcp::speech_models;
-use nuzky_mcp::transcript::Timing;
+use nuzky_mcp::transcript::{MODELS, Timing};
 use nuzky_session::transcripts::{Record, TranscriptStore};
 use serde::Serialize;
 
@@ -30,6 +30,10 @@ pub struct OnlineSpeech {
     /// What it gets when the files without a transcript are recognised, and when every file is recognised again.
     pub missing: Cost,
     pub again: Cost,
+    /// What it has already and charges for, while the words did not come yet.
+    pub awaited: Cost,
+    /// The language asked about, when ElevenLabs says that it gets at most 5 of 100 words wrong in it.
+    pub excellent_in: Option<String>,
     /// This device gets many words of the language wrong; None where it does well or nobody measured.
     pub short: Option<FallsShort>,
 }
@@ -40,12 +44,32 @@ pub struct OnlineSpeech {
 pub struct FallsShort {
     /// The code of the language.
     pub language: String,
-    /// Words out of 100 that the model used here gets wrong in it.
+    /// The model used here, as the app calls it, and the words out of 100 it gets wrong in it.
+    pub model: String,
     pub words_wrong: f64,
+    /// The most accurate model this device has the memory for, when that gets fewer wrong.
+    pub better: Option<BetterModel>,
     /// ElevenLabs says that it gets at most 5 of 100 wrong in it.
     pub excellent_there: bool,
     /// A transcript of this project was already made so.
     pub made: bool,
+}
+
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BetterModel {
+    pub name: String,
+    pub words_wrong: f64,
+}
+
+fn better(model: &str, language: &str) -> Option<BetterModel> {
+    let wrong = |id: &str| speech_models::words_wrong(id, language);
+    let used = wrong(model)?;
+    let fitting = MODELS.iter().filter(|(id, ..)| speech_models::fits(id));
+    let fewer = fitting.filter_map(|(id, name, _)| Some((name, wrong(id).filter(|wrong| *wrong < used)?)));
+    let (name, words_wrong) = fewer.min_by(|a, b| a.1.total_cmp(&b.1))?;
+    Some(BetterModel { name: (*name).into(), words_wrong })
 }
 
 /// Looks at the speech `clip_ids` play, or all of it, for recognition in `language` with `model` on this device.
@@ -80,6 +104,8 @@ pub fn look(
         on: online_speech::on(),
         missing: cost(false),
         again: cost(true),
+        awaited: online_speech::awaited(store, &heard, language),
+        excellent_in: Some(speech_models::likely(language)).filter(|l| online_speech::excellent(l)).map(str::to_owned),
         short: falls_short(&records, model, language),
     })
 }
@@ -91,16 +117,18 @@ fn weak(model: &str, language: &str) -> Option<f64> {
 fn falls_short(records: &[Option<Record>], model: &str, language: &str) -> Option<FallsShort> {
     let poor = records.iter().flatten().find_map(|record| {
         weak(speech_models::recommended(&record.language), &record.language)?;
-        Some((record.language.clone(), weak(&record.model, &record.language)?))
+        weak(&record.model, &record.language).map(|wrong| (record.model.as_str(), record.language.as_str(), wrong))
     });
-    let short = |language: String, words_wrong, made| FallsShort {
-        excellent_there: online_speech::excellent(&language),
-        language,
+    let short = |model: &str, language: &str, words_wrong, made| FallsShort {
+        model: speech_models::name(model).into(),
+        better: better(model, language),
+        excellent_there: online_speech::excellent(language),
+        language: language.into(),
         words_wrong,
         made,
     };
-    if let Some((language, words_wrong)) = poor {
-        return Some(short(language, words_wrong, true));
+    if let Some((model, language, words_wrong)) = poor {
+        return Some(short(model, language, words_wrong, true));
     }
     if !records.is_empty() && records.iter().all(Option::is_some) {
         return None;
@@ -109,12 +137,7 @@ fn falls_short(records: &[Option<Record>], model: &str, language: &str) -> Optio
     let language = if language == "auto" { known.unwrap_or(speech_models::likely(language)) } else { language };
     language_name(language)?;
     weak(speech_models::recommended(language), language)?;
-    Some(short(language.to_owned(), weak(model, language)?, false))
-}
-
-/// What the job says it costs, such as ", about 3 cents on ElevenLabs".
-pub(crate) fn price_note(cost: Cost) -> String {
-    if cost.duration_us == 0 { String::new() } else { format!(", {}", online_speech::about(cost.price)) }
+    Some(short(model, language, weak(model, language)?, false))
 }
 
 /// Recognises each file once, storing every transcript as soon as it is there.
@@ -127,8 +150,6 @@ pub(crate) fn recognise(
 ) -> Result<()> {
     online_speech::check_agreed()?;
     let total = assets.iter().map(|asset| asset.duration_us.max(1) as f64).sum::<f64>();
-    let waiting =
-        format!("ElevenLabs is transcribing{}", price_note(online_speech::cost(store, assets, &request.language)));
     let (mut done, mut recognised) = (0.0, HashSet::new());
     for asset in assets {
         check_cancelled(cancel)?;
@@ -136,9 +157,9 @@ pub(crate) fn recognise(
         if recognised.insert(store.fingerprint(asset)?) {
             let mut stage = |stage| {
                 let (part, phase) = match stage {
-                    Stage::Preparing(part) => (part * 0.4, "Preparing the sound for ElevenLabs"),
-                    Stage::Sending(part) => (0.4 + part * 0.6, "Sending the sound to ElevenLabs"),
-                    Stage::Waiting => return report(0.0, Some(&waiting)),
+                    Stage::Preparing(part) => (part * 0.4, "Preparing the sound"),
+                    Stage::Sending(part) => (0.4 + part * 0.6, "Sending the sound"),
+                    Stage::Waiting => return report(0.0, Some("ElevenLabs is transcribing")),
                 };
                 report(((done + weight * f64::from(part)) / total) as f32, Some(phase));
             };

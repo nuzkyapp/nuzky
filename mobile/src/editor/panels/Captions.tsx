@@ -4,17 +4,20 @@ import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { CAPTION_STYLES } from '../../../../src/lib/presets';
 import { findClip } from '../../../../src/lib/project';
+import { ELEVENLABS } from '../../../../src/lib/onlineWords';
 import { count, languageName } from '../../../../src/lib/transcript';
 import { showActionSheet } from '../../ActionSheet';
 import { loadStatus } from '../../ai';
 import { saveCaptions } from '../../captionFiles';
 import { useSpeechDownload } from '../../components/SpeechDownload';
+import { OnlineOffer, OnlinePrice, SpeechFailure } from '../../components/OnlineSpeech';
 import { SpeechProgress, WaitingForModel } from '../../components/SpeechRun';
 import { edit, fail, latestJob, result, useEngine } from '../../engine';
 import { sayWhy } from '../../Messages';
 import { SPEECH_CHOICES, choiceLabel, chooseLanguage } from '../../models';
+import { useOnlineLook } from '../../onlineSpeech';
 import { useOnline, useSettings } from '../../settings';
-import { askAgain, openModels, speechMessage, startSpeech, useSpeechFailure, useWaitingSpeech, type CaptionRequest } from '../../speech';
+import { askAgain, openModels, speechMessage, startSpeech, useWaitingSpeech, type CaptionRequest } from '../../speech';
 import { color, font } from '../../theme';
 import type { Clip, Project, Track } from '../../types';
 import { Button } from '../../ui';
@@ -134,7 +137,6 @@ function useRecognised() {
 export function CaptionsTool({ project }: { project: Project }) {
   const translation = useCaptionUi((s) => s.translation);
   const captionsJob = useEngine(latestJob('captions'));
-  const failure = useSpeechFailure('captions');
   const download = useSpeechDownload();
   const waiting = useWaitingSpeech((s) => s.request?.captions ?? null);
   const track = editedCaptions(project, translation);
@@ -154,7 +156,7 @@ export function CaptionsTool({ project }: { project: Project }) {
   const work = (
     <>
       {running && <SpeechProgress job={running} />}
-      {failure && !running && <Text style={styles.error}>{failure}</Text>}
+      {!running && <SpeechFailure kind="captions" />}
     </>
   );
   return track ? (
@@ -200,7 +202,8 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
   const [style, setStyle] = useState({ name: FIRST_STYLE.name, look: lookOf(FIRST_STYLE) });
   const [perCaption, setPerCaption] = useState<number | null>(null);
   const [lines, setLines] = useState<number | null>(null);
-  const model = `${choiceLabel(settings.speechModel)}${settings.exactTiming ? ' · word timing' : ''}`;
+  const online = useOnlineLook(clipIds);
+  const model = online?.on ? choiceLabel(ELEVENLABS) : `${choiceLabel(settings.speechModel)}${settings.exactTiming ? ' · word timing' : ''}`;
   const make = () => {
     const { name, look } = style;
     const scaled = { ...look, style: scaleStyle(look.style, canvasUnit(project.canvas)) };
@@ -221,10 +224,12 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
         />
         <Option label="Spoken language" value={languageName(settings.speechLanguage)} onPress={() => chooseLanguage()} />
         <Option label="Recognition" value={model} onPress={() => openModels('Captions')} />
+        {!busy && <OnlineOffer look={online} again={() => startSpeech({ refresh: true }).catch(fail)} />}
         <ChipRow label="Words" items={PER_CAPTION} current={perCaption} onPick={setPerCaption} />
         <ChipRow label="Lines" items={LINES} current={lines} onPick={setLines} />
         <ForRow chosen={chosen} clipIds={clipIds} />
       </View>
+      <OnlinePrice look={online} />
       {!busy && (
         <>
           <Button label={clipIds ? `Generate captions for ${count(clipIds.length, 'clip')}` : 'Generate captions'} reason={lock} onPress={make} />
@@ -248,7 +253,8 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
   const recognised = useRecognised();
   const [picked, setPicked] = useState<number | null>();
   const [pickedLines, setPickedLines] = useState<number | null>();
-  const model = SPEECH_CHOICES.find((c) => c.id === recognised?.model)?.label;
+  const model = recognised?.model === ELEVENLABS ? choiceLabel(ELEVENLABS) : SPEECH_CHOICES.find((c) => c.id === recognised?.model)?.label;
+  const online = useOnlineLook(clipIds);
   const words = track.clips.reduce((n, c) => n + wordCount(c), 0);
   const spoken = captionTracks(project).speech?.clips ?? [];
   const made = wordsPer(spoken);
@@ -256,7 +262,7 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
   const madeLines = sharedLook(spoken)?.style.maxLines ?? null;
   const maxLines = pickedLines === undefined ? madeLines : pickedLines;
   const same = maxWords === made && maxLines === madeLines;
-  const madeWith = reworded ? 'differ from the transcript' : model && `${model} model`;
+  const madeWith = reworded ? 'differ from the transcript' : recognised?.model === ELEVENLABS ? model : model && `${model} model`;
   const facts = track.translation ? [count(track.clips.length, 'caption')] : [count(words, 'word'), madeWith];
 
   /** Captions made again in the look most of them share. */
@@ -273,6 +279,7 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
       { text: 'Regenerate', onPress: () => makeCaptions(request(clipIds)) },
     ]);
   };
+  const afresh = () => startSpeech({ captions: request(null), refresh: true }).catch(fail);
   const wordRows = (
     <>
       <ForRow chosen={chosen} clipIds={clipIds} />
@@ -283,6 +290,7 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
         value={[model, recognised && languageName(recognised.language)].filter(Boolean).join(' · ')}
         onPress={() => askAgain({ captions: request(null) }, 'Captions')}
       />
+      <OnlinePrice look={online} again={busy ? undefined : () => askAgain({ captions: request(null) }, 'Captions')} />
       {!busy && (
         <Button
           kind={same ? 'raised' : 'prominent'}
@@ -306,6 +314,7 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
     <PanelFrame>
       <PanelHead title="Captions" detail={facts.filter(Boolean).join(' · ')} />
       <Languages project={project} track={track} language={language} />
+      {!busy && !track.translation && !lock && <OnlineOffer look={online} again={afresh} remakes />}
       {uncaptioned.length > 0 && !busy && !track.translation && (
         <Note
           text={`${count(uncaptioned.length, 'clip')} ${uncaptioned.length === 1 ? 'has' : 'have'} no captions`}
@@ -423,7 +432,6 @@ const styles = StyleSheet.create({
   body: { gap: 10 },
   off: { opacity: 0.4 },
   scope: { width: 196, flexShrink: 1 },
-  error: { color: color.danger, fontFamily: font.regular, fontSize: 12 },
   languages: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   names: { flex: 1 },
   translate: {

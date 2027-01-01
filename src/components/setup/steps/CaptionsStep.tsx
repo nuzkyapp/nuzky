@@ -68,7 +68,7 @@ function Dot({ on, value, blocked, onPick }: { on: boolean; value: string; block
 
 /** ElevenLabs as one of the choices: it runs there, needs no download and charges the user's account. */
 function OnlineChoice({ online, language, blocked, manage }: { online: OnlineSpeech | null; language: string; blocked: string | null; manage: boolean }) {
-  const good = online?.short?.language === language && online.short.excellentThere;
+  const good = online?.excellentIn === language;
   return (
     <label title={blocked ?? undefined} className={`${CARD} ${cardLook(!!online?.on)}`} data-online-choice>
       <Dot on={!!online?.on} value={ELEVENLABS} blocked={!!blocked || !online} onPick={() => void chooseElevenLabs()} />
@@ -78,9 +78,9 @@ function OnlineChoice({ online, language, blocked, manage }: { online: OnlineSpe
           <span className="text-[13px] font-medium text-fg">ElevenLabs</span>
           <span className="tabular ml-auto text-[12px] text-muted">$0.20 an hour</span>
         </span>
-        {good && <span className={`block text-[12px] leading-4 ${manage ? "mb-0.5 text-fg/85" : "text-muted"}`}>5% of words wrong or fewer in {languageName(language)}, by its own tests</span>}
+        {good && <span className={`block text-[12px] leading-4 ${manage ? "mb-0.5 text-fg/85" : "text-muted"}`}>5% or fewer words wrong in {languageName(language)}, by its own tests</span>}
         <span className="flex gap-2 text-[12px] leading-4 text-muted">
-          <span className="min-w-0 flex-1">It gets the sound and charges your account</span>
+          <span className="min-w-0 flex-1">Gets the sound of your recordings, charges your account</span>
           <span className="shrink-0">No download</span>
         </span>
       </span>

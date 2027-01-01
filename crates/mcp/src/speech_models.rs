@@ -79,6 +79,11 @@ pub fn recommend_for_phone(fits: fn(u64) -> bool) {
     FITS.set(fits).ok();
 }
 
+/// Whether this device has the memory for `model`.
+pub fn fits(model: &str) -> bool {
+    FITS.get().is_none_or(|fits| MODELS.iter().any(|(id, _, file)| *id == model && fits(file.size)))
+}
+
 fn recommend(language: &str, strong_card: bool) -> &'static str {
     if strong_card {
         MOST_ACCURATE

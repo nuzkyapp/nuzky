@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
 import { useElevenLabs } from "./elevenlabs";
+import { isCharged } from "./onlineWords";
 import { setSpeechModel, useSpeech } from "./speech";
 import { useEditor } from "./store";
 import type { OnlineSpeech } from "./types";
@@ -15,8 +16,8 @@ export const useOnlineSpeech = create<{
   on: boolean | null;
   /** Counts changes of it, so what it costs is read again. */
   changes: number;
-  /** What the user is asked to agree to; `again` transcribes anew what this computer got wrong, once they do. */
-  asking: { look: OnlineSpeech; again: (() => void) | null } | null;
+  /** What the user is asked to agree to; `again` transcribes anew what this computer got wrong, once they do, and `remakes` the captions. */
+  asking: { look: OnlineSpeech; again: (() => void) | null; remakes: boolean } | null;
   saving: boolean;
   error: string | null;
   /** The languages in which Not now was chosen. */
@@ -46,6 +47,7 @@ export function useOnlineLook(clipIds: string[] | null = null): OnlineSpeech | n
   const stored = useSpeech((s) => s.stored);
   const changes = useOnlineSpeech((s) => s.changes);
   const account = useElevenLabs((s) => !!s.account);
+  const ended = useEditor((s) => Object.values(s.jobs).filter((j) => (j.kind === "transcript" || j.kind === "captions") && (j.status !== "running" || isCharged(j.phase))).length);
   const revision = useEditor((s) => s.snap?.revision);
   const epoch = useEditor((s) => s.snap?.sessionEpoch);
   const ids = clipIds?.join(" ") ?? null;
@@ -59,7 +61,7 @@ export function useOnlineLook(clipIds: string[] | null = null): OnlineSpeech | n
       live = false;
       window.clearTimeout(timer);
     };
-  }, [model, language, stored, changes, account, revision, epoch, ids]);
+  }, [model, language, stored, changes, account, ended, revision, epoch, ids]);
   return look?.epoch === epoch ? look!.look : null;
 }
 
@@ -70,10 +72,10 @@ export async function pickModel(model: string) {
 }
 
 /** Chooses ElevenLabs: at once when the user agreed to it before, else the dialog says what that means first. */
-export async function chooseElevenLabs(again: (() => void) | null = null) {
+export async function chooseElevenLabs(again: (() => void) | null = null, remakes = false) {
   const look = await lookOnline();
   if (!look) return;
-  if (!look.agreed) return set({ asking: { look, again }, error: null });
+  if (!look.agreed) return set({ asking: { look, again, remakes }, error: null });
   if (await keep(true)) again?.();
 }
 

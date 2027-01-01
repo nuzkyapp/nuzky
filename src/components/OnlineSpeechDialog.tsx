@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { AlertTriangle } from "lucide-react";
 import { loadElevenLabs, useElevenLabs } from "../lib/elevenlabs";
 import { agree, askAnew, closeAsking, useOnlineSpeech } from "../lib/onlineSpeech";
-import { FREE_ACCOUNT, PAID, SENT, STANDING, WITHOUT_REASON, about, offerText } from "../lib/onlineWords";
+import { KEY, PAID, REMADE, SENT, STANDING, WITHOUT_REASON, about, offerText } from "../lib/onlineWords";
 import { formatDuration } from "../lib/time";
 import { ElevenLabsKey } from "./ElevenLabsKey";
 import { ElevenLabsLogo } from "./ElevenLabsLogo";
@@ -26,6 +26,7 @@ export function OnlineSpeechDialog() {
     d.focus();
   }, [open]);
   const cost = shown && (shown.again ? shown.look.again : shown.look.missing);
+  const button = shown?.again ? "Transcribe again" : "Use ElevenLabs";
   const row = "flex items-baseline gap-4";
   return (
     <dialog
@@ -52,7 +53,7 @@ export function OnlineSpeechDialog() {
             <p className="mt-2">{shown.look.short ? offerText(shown.look.short, "computer") : WITHOUT_REASON}</p>
             <dl className="mt-4 flex flex-col gap-2 [&_dt]:w-[72px] [&_dt]:shrink-0 [&_dt]:text-muted [&_dd]:text-fg">
               <div className={row}>
-                <dt>It gets</dt>
+                <dt>Sent</dt>
                 <dd>{SENT}</dd>
               </div>
               <div className={row}>
@@ -66,13 +67,14 @@ export function OnlineSpeechDialog() {
                 <span className="tabular font-semibold text-fg">{about(cost.price)}</span>
               </div>
             )}
+            {shown.again && shown.remakes && <p className="mt-3">{REMADE}</p>}
             {account === null && (
               <div className="mt-4">
-                <p className="mb-2 text-[12px] leading-[18px] text-muted">{FREE_ACCOUNT}</p>
+                <p className="mb-2 text-[12px] leading-[18px] text-muted">{KEY}</p>
                 <ElevenLabsKey onConnected={() => void askAnew()} />
               </div>
             )}
-            <p className="mt-3 text-[12px] leading-[18px] text-muted">{STANDING("Accuracy")}</p>
+            <p className="mt-3 text-[12px] leading-[18px] text-muted">{STANDING(button, "Accuracy")}</p>
             {error && (
               <p role="alert" className="mt-3 flex items-start gap-1.5 text-[12px] leading-[18px] text-fg">
                 <AlertTriangle size={14} className="mt-0.5 shrink-0 text-warn" />
@@ -92,7 +94,7 @@ export function OnlineSpeechDialog() {
               onClick={() => void agree()}
               data-online-agree
             >
-              {shown.again ? "Transcribe again" : "Use ElevenLabs"}
+              {button}
             </Button>
           </div>
         </>

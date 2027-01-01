@@ -25,6 +25,9 @@ import { call, latestJob, message, result, sameProject, useEngine } from './engi
 import { pickedName } from './importMedia';
 import { open, refresh, unreadable } from './library';
 import { say } from './Messages';
+import { isOnline } from '../../src/lib/onlineWords';
+import { OnlineOffer, OnlinePrice } from './components/OnlineSpeech';
+import { useOnlineLook } from './onlineSpeech';
 import { cancelFinding, chooseOpen, chooseSource, findMoments, moments, transcribe, useReels } from './reels';
 import { useKeyboardHeight } from './phone';
 import { setSettings, useOnline, useSettings } from './settings';
@@ -168,6 +171,7 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
   };
 
   const busy = phase !== 'idle';
+  const look = useOnlineLook();
   const waiting = moments(source?.candidates).length;
   const percent = transcribing?.progress ?? 0;
   return (
@@ -228,9 +232,9 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
             <View style={styles.job}>
               <View style={styles.jobRow}>
                 <AudioLines size={16} color={color.accent} />
-                <Text style={styles.jobLabel}>{phase === 'transcribing' ? 'Transcribing' : 'Finding moments'}</Text>
+                <Text style={styles.jobLabel}>{phase !== 'transcribing' ? 'Finding moments' : isOnline(transcribing?.phase) ? transcribing!.phase : 'Transcribing'}</Text>
                 {phase === 'transcribing' ? (
-                  <Text style={styles.percent}>{Math.round(percent * 100)}%</Text>
+                  percent > 0 && <Text style={styles.percent}>{Math.round(percent * 100)}%</Text>
                 ) : (
                   <ActivityIndicator size="small" color={color.accent} />
                 )}
@@ -241,9 +245,11 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
                   <Text style={styles.cancel}>Cancel</Text>
                 </Pressable>
               </View>
+              {phase === 'transcribing' && <OnlinePrice look={look} />}
             </View>
           )}
         </View>
+        {source && isOpen && !busy && <OnlineOffer look={look} again={() => run(() => transcribe(false, true), "Couldn't transcribe the video")} />}
         {source && source.candidates.length > 0 && !busy && (
           <Group>
             <Row

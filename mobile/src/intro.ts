@@ -29,6 +29,7 @@ import type { Rect } from './intro/motion';
 import { say, sayWhy } from './Messages';
 import { cancelDownload, modelReady, refreshModels, useModels } from './models';
 import { drawNextMoveIn, setSettings, useSettings, type KeptIntro, type Settings } from './settings';
+import { lookOnline } from './onlineSpeech';
 import { startSpeech, useWaitingSpeech } from './speech';
 import type { Project, Snapshot } from './types';
 
@@ -541,7 +542,8 @@ export async function hearWords(online: boolean) {
     await refreshModels().catch(() => {});
     if (useIntro.getState().epoch !== epoch || useWaitingSpeech.getState().request) return;
     const { speechModel, exactTiming } = useSettings.getState();
-    if (!online && !modelReady(useModels.getState().speech, speechModel, exactTiming)) return;
+    const look = await lookOnline();
+    if (!online && (look?.on || !modelReady(useModels.getState().speech, speechModel, exactTiming))) return;
     await startSpeech({ quiet: true });
   } catch (e) {
     fail(e);

@@ -97,14 +97,34 @@ pub struct Cost {
     pub price: f64,
 }
 
-/// What recognising `assets` in `language` costs. Files it recognised before cost nothing, nor does one imported twice.
+/// What recognising `assets` in `language` costs. Files it recognised before, or has now, cost nothing more, nor does one
+/// imported twice.
 pub fn cost<'a>(store: &TranscriptStore, assets: impl IntoIterator<Item = &'a Asset>, language: &str) -> Cost {
+    sum(store, assets, |file| kept(store, file, language).is_none() && !has_it(&answer_path(store, file, language)))
+}
+
+/// What of `assets` ElevenLabs has and charges for, while its answer did not come yet.
+pub fn awaited<'a>(store: &TranscriptStore, assets: impl IntoIterator<Item = &'a Asset>, language: &str) -> Cost {
+    sum(store, assets, |file| has_it(&answer_path(store, file, language)))
+}
+
+fn sum<'a>(
+    store: &TranscriptStore,
+    assets: impl IntoIterator<Item = &'a Asset>,
+    counts: impl Fn(&str) -> bool,
+) -> Cost {
     let mut seen = HashSet::new();
-    let sent = assets.into_iter().filter(|asset| {
-        store.fingerprint(asset).is_ok_and(|file| kept(store, &file, language).is_none() && seen.insert(file))
-    });
-    let duration_us = sent.map(|asset| asset.duration_us).sum();
+    let counted = assets
+        .into_iter()
+        .filter(|asset| store.fingerprint(asset).is_ok_and(|file| counts(&file) && seen.insert(file)));
+    let duration_us = counted.map(|asset| asset.duration_us).sum();
     Cost { duration_us, price: duration_us as f64 / 3.6e9 * PRICES.transcript_hour }
+}
+
+/// Whether all of the sound this answer is for was sent in a request that still runs.
+fn has_it(answer: &Path) -> bool {
+    let underway = UNDERWAY.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|path| path == answer);
+    underway && answer.with_extension("sent").exists()
 }
 
 /// Whether ElevenLabs says that it gets at most 5 of 100 words wrong in the language.
@@ -170,7 +190,7 @@ impl Drop for Underway {
     }
 }
 
-const LOST: &str = "ANSWER_LOST: ElevenLabs got the sound, but its answer never came, so it may have charged for it. Transcribing again sends the sound again.";
+const LOST: &str = "ANSWER_LOST: ElevenLabs got the sound, but its answer never came. It may have charged for it. Trying again sends the sound again and may charge again.";
 
 /// Recognises the whole file in its own time and stores its words, replacing an older record. Whoever calls it made sure
 /// that the user agreed.

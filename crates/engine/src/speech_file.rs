@@ -92,8 +92,8 @@ fn filtered(stereo: &[f32], centre: usize, filter: &[f32]) -> f32 {
     let first = centre.saturating_sub(REACH);
     let past = (centre + REACH + 1).min(frames);
     let taps = &filter[first + REACH - centre..];
-    let mono = stereo[first * CHANNELS..past * CHANNELS].chunks_exact(CHANNELS);
-    mono.zip(taps).map(|(frame, tap)| frame.iter().sum::<f32>() / CHANNELS as f32 * tap).sum()
+    let mono = stereo[first * CHANNELS..past * CHANNELS].as_chunks::<CHANNELS>().0;
+    mono.iter().zip(taps).map(|(frame, tap)| frame.iter().sum::<f32>() / CHANNELS as f32 * tap).sum()
 }
 
 fn to_16_bits(sample: f32) -> i16 {

@@ -454,7 +454,7 @@ def elevenlabs_transcript(r):
     wait(lambda: len(labs.heard) == before + 1 and 'ElevenLabs is transcribing' in text(r, TAB), 20)
     r.shot('transcript-running')
     r.s.run(PRESS, TAB, 'Cancel')
-    r.check('Cancel ends the wait and says what is charged', wait(lambda: 'without paying twice' in r.s.run("return document.body.innerText"), 10), text(r, TAB))
+    r.check('Cancel ends the wait and says what is charged', wait(lambda: 'at no extra cost' in r.s.run("return document.body.innerText"), 10), text(r, TAB))
     r.shot('transcript-stopped')
     go()
     time.sleep(1)

@@ -8,6 +8,7 @@ import { MAX_NAMES, languageName } from '../../src/lib/transcript';
 import { prompt } from '../src/ActionSheet';
 import { DownloadProgress, DownloadStopped, useSpeechDownload } from '../src/components/SpeechDownload';
 import { say, sayWhy } from '../src/Messages';
+import { fail } from '../src/engine';
 import {
   SPEECH_CHOICES,
   choiceBytes,
@@ -18,6 +19,7 @@ import {
   removeSpeech,
   useModels,
 } from '../src/models';
+import { chooseElevenLabs, pickModel, useOnlineLook } from '../src/onlineSpeech';
 import { deleteName, loadNames, renameName, saveName, useNames } from '../src/names';
 import { setSettings, useOnline, useSettings } from '../src/settings';
 import { color, font } from '../src/theme';
@@ -72,6 +74,8 @@ export default function CaptionsModel() {
   const { online, cellular } = useOnline();
   const missing = missingBytes(speech, speechModel, exactTiming);
   const timing = speech?.wordTiming;
+  const look = useOnlineLook();
+  const elsewhere = !!look?.on;
 
   useEffect(() => {
     refreshModels().catch(() => {});
@@ -99,7 +103,7 @@ export default function CaptionsModel() {
         <Group title="Model">
           {SPEECH_CHOICES.map((choice) => {
             const model = speech?.models.find((m) => m.id === choice.id);
-            const on = choice.id === speechModel;
+            const on = !elsewhere && choice.id === speechModel;
             const lacks = model?.needsGb && !model.installed ? `Needs a phone with ${model.needsGb} GB of memory` : null;
             const detail = lacks ?? accuracy(model, choice.detail);
             const facts = [choice.id === speech?.recommended && !lacks && 'Recommended', model?.installed && 'On this phone']
@@ -113,7 +117,7 @@ export default function CaptionsModel() {
                   accessibilityState={{ selected: on, disabled: running || !!lacks }}
                   accessibilityLabel={[choice.label, detail, facts].filter(Boolean).join(', ')}
                   disabled={running}
-                  onPress={() => (lacks ? sayWhy(`${lacks}.`) : setSettings({ speechModel: choice.id, speechModelChosen: true }))}
+                  onPress={() => (lacks ? sayWhy(`${lacks}.`) : pickModel(choice.id).catch(fail))}
                   style={styles.pick}>
                   <View style={[styles.radio, on && styles.radioOn]}>{on && <Check size={12} color={color.accent} strokeWidth={3} />}</View>
                   <View style={styles.choiceText}>
@@ -138,8 +142,24 @@ export default function CaptionsModel() {
               </View>
             );
           })}
+          <View style={styles.choice}>
+            <Pressable
+              accessibilityRole="radio"
+              accessibilityState={{ selected: elsewhere, disabled: running }}
+              disabled={running}
+              onPress={() => chooseElevenLabs()}
+              style={styles.pick}>
+              <View style={[styles.radio, elsewhere && styles.radioOn]}>{elsewhere && <Check size={12} color={color.accent} strokeWidth={3} />}</View>
+              <View style={styles.choiceText}>
+                <Text style={styles.choiceLabel}>ElevenLabs</Text>
+                {look?.excellentIn && <Text style={styles.choiceDetail}>5% or fewer wrong in {languageName(look.excellentIn)}, it says</Text>}
+                <Text style={styles.choiceDetail}>Gets the sound, charges your account</Text>
+              </View>
+            </Pressable>
+            <Text style={styles.size}>$0.20 an hour</Text>
+          </View>
         </Group>
-        <Group title="Timing">
+        {!elsewhere && <Group title="Timing">
           <Row
             label="Exact word timing"
             detail={
@@ -157,7 +177,7 @@ export default function CaptionsModel() {
               onChange: (value) => setSettings({ exactTiming: value }),
             }}
           />
-        </Group>
+        </Group>}
         {running && (
           <View style={styles.download}>
             <View style={styles.downloadHead}>
@@ -167,7 +187,7 @@ export default function CaptionsModel() {
             <DownloadProgress />
           </View>
         )}
-        {!running && missing > 0 && (
+        {!running && !elsewhere && missing > 0 && (
           <Button
             label={online ? `Download ${megabytes(missing)}` : 'Download when you are online'}
             disabled={!online}

@@ -4,7 +4,7 @@ import { AlertCircle, ChevronDown, Loader2, X } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
 import { useSettings } from "../../lib/settings";
 import { chooseElevenLabs, pickModel } from "../../lib/onlineSpeech";
-import { ELEVENLABS } from "../../lib/onlineWords";
+import { ELEVENLABS, isOnline } from "../../lib/onlineWords";
 import { setSpeechLanguage, useSpeech } from "../../lib/speech";
 import { SPEECH_LANGUAGES } from "../../lib/transcript";
 import { useEditor } from "../../lib/store";
@@ -113,7 +113,7 @@ export function SpeechFields({ disabled, online }: { disabled: boolean; online: 
 
 /** Progress of a running recognition job, with Cancel. */
 export function SpeechJobCard({ job }: { job: JobEvent }) {
-  const online = job.phase?.includes("ElevenLabs");
+  const online = isOnline(job.phase);
   // No fill, so the empty part of the progress track stays visible.
   return (
     <div className="flex flex-col gap-2 rounded-[10px] border border-white/[.08] py-2 pr-1.5 pl-3" role="status">

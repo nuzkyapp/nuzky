@@ -251,6 +251,11 @@ export type BeatPlans = {
   coverFrame: boolean,
 };
 
+export type BetterModel = {
+  name: string,
+  wordsWrong: number,
+};
+
 export type Boot = {
   limits: Limits,
   snapshot: Snapshot,
@@ -1757,9 +1762,14 @@ export type FallsShort = {
    */
   language: string,
   /**
-   * Words out of 100 that the model used here gets wrong in it.
+   * The model used here, as the app calls it, and the words out of 100 it gets wrong in it.
    */
+  model: string,
   wordsWrong: number,
+  /**
+   * The most accurate model this device has the memory for, when that gets fewer wrong.
+   */
+  better: BetterModel | null,
   /**
    * ElevenLabs says that it gets at most 5 of 100 wrong in it.
    */
@@ -2424,6 +2434,14 @@ export type OnlineSpeech = {
    */
   missing: SpeechCost,
   again: SpeechCost,
+  /**
+   * What it has already and charges for, while the words did not come yet.
+   */
+  awaited: SpeechCost,
+  /**
+   * The language asked about, when ElevenLabs says that it gets at most 5 of 100 words wrong in it.
+   */
+  excellentIn: string | null,
   /**
    * This device gets many words of the language wrong; None where it does well or nobody measured.
    */

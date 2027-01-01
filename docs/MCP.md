@@ -1256,7 +1256,7 @@ The models transcribe can use, as Settings › Models compares them: size, downl
 
 ### transcribe
 
-Recognise what is said, with a time for every word. Needed once for each recording before anything that works with words. The first time for English or Czech it also downloads a model that times the words (207 or 373 MB) without asking, unless it is there.
+Recognise what is said, with a time for every word. Needed once for each recording before anything that works with words. It runs on this device unless the user has ElevenLabs transcribe, which charges their account and needs their agreement to the price. The first time for English or Czech it also downloads a model that times the words (207 or 373 MB) without asking, unless it is there.
 
 **Access:** Changes Nuzky's own data on this computer.
 
@@ -1265,11 +1265,12 @@ Recognise what is said, with a time for every word. Needed once for each recordi
 - `again` (boolean; optional): Recognise again with the same model and language, which gives the same; only when the user asks for it.
 - `asset_ids` (array of strings; optional)
 - `language` (string; optional)
-- `model` (string; optional): Id of an installed model from list_speech_models or absolute local .bin path. Defaults to the user's.
+- `model` (string; optional): Id of an installed model from list_speech_models, absolute local .bin path, or "elevenlabs". Defaults to the user's.
+- `price_agreed` (boolean; optional): true once the user agreed to the price in PRICE_UNCONFIRMED.
 
 **Output:** A job. Its result lists each file with the number of words and the language. Read them with `get_transcript`.
 
-**Errors:** `CANCELLED`, `MEDIA_MISSING`, `MODEL_DECLINED`, `MODEL_MISSING`, `MODEL_WEAK`
+**Errors:** `ANSWER_LOST`, `CANCELLED`, `ELEVENLABS_KEY`, `ELEVENLABS_NOT_CONNECTED`, `KEY_NOT_ALLOWED`, `MEDIA_MISSING`, `MODEL_DECLINED`, `MODEL_MISSING`, `MODEL_WEAK`, `OUT_OF_CREDITS`, `PRICE_UNCONFIRMED`
 
 **Example**
 
@@ -1292,7 +1293,7 @@ Recognise what is said, with a time for every word. Needed once for each recordi
 <details>
 <summary>Full description, as agents read it</summary>
 
-Recognise source files locally and store reusable word timestamps. Omit asset_ids to recognise every heard asset lacking a stored transcript (includes detached sound and the user's own sound files such as a voice-over; sound library music and effects are never heard). Supply asset_ids and name another model or language to recognise them again, only when the user wants that; otherwise a file with a transcript keeps it and the answer says so. Omit language unless the user names it: it is their pick in Nuzky, else the one heard. sounds_like names the language a file sounds like when its words are wrong; ask the user before passing it. MODEL_WEAK: ask the user to pick the better model in Settings › Models, or pass language to go on. model defaults to the one the user picked in Settings, else the most accurate installed (list_speech_models). When none is installed and model is left out, the open Nuzky app asks the user to download one (phase waiting_for_user) and the job goes on by itself; keep waiting. MODEL_DECLINED: the user said no or stopped the download; do not call transcribe again, tell the user what you can do without a transcript. Without the app MODEL_MISSING says what to tell the user. The word timing model of the recognised language (Czech, English) is downloaded once and measures word times; without it they are estimates. Returns job_id; wait with job action wait and call it again while running. Result assets lists asset_id, words count, language and word_times: measured or estimated; skipped lists those whose file cannot be read (MEDIA_MISSING: relink_media). Then use get_transcript.
+Recognise source files on this device and store reusable word timestamps. Omit asset_ids to recognise every heard asset lacking a stored transcript (includes detached sound and the user's own sound files such as a voice-over; sound library music and effects are never heard). Supply asset_ids and name another model or language to recognise them again, only when the user wants that; otherwise a file with a transcript keeps it and the answer says so. Omit language unless the user names it: it is their pick in Nuzky, else the one heard. sounds_like names the language a file sounds like when its words are wrong; ask the user before passing it. MODEL_WEAK: ask the user to pick the better model in Settings › Models, or pass language to go on. model defaults to the one the user picked in Settings, else the most accurate installed (list_speech_models). model "elevenlabs" sends the sound to the user's ElevenLabs account, which charges about $0.20 an hour: only when they ask for it or chose it in the app, and PRICE_UNCONFIRMED says what to ask them first. When none is installed and model is left out, the open Nuzky app asks the user to download one (phase waiting_for_user) and the job goes on by itself; keep waiting. MODEL_DECLINED: the user said no or stopped the download; do not call transcribe again, tell the user what you can do without a transcript. Without the app MODEL_MISSING says what to tell the user. The word timing model of the recognised language (Czech, English) is downloaded once and measures word times; without it they are estimates. Returns job_id; wait with job action wait and call it again while running. Result assets lists asset_id, words count, language and word_times: measured or estimated; skipped lists those whose file cannot be read (MEDIA_MISSING: relink_media). Then use get_transcript.
 
 </details>
 
@@ -4078,6 +4079,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | --- | --- |
 | `AGENT_ACCESS_OFF` | The person has not turned on Agent access in Nuzky (Settings, AI). Only for `--current`. |
 | `AMBIGUOUS_CAPTIONS` | There are several caption tracks of the speech. Replace one with `apply_edits` and `replaceCaptions`. |
+| `ANSWER_LOST` | ElevenLabs got the sound to transcribe, but its answer never came, so it may have charged for it. Ask the user before you call again, which sends the sound again. |
 | `APP_CLOSED` | Nuzky closed the project, quit or turned Agent access off. With `--current` the next call attaches to the project open then, so read `get_state` before you edit. With `--project`, start the server again. |
 | `APP_NOT_RUNNING` | No project is open in Nuzky. Only for `--current`. |
 | `AUDIO_NOT_READY` | The sound is being prepared. The message names a job; wait for it, then call again. |
@@ -4179,7 +4181,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `PLUGIN_TIMEOUT` | The plugin ran longer than 60 seconds and was stopped. |
 | `PLUGIN_TOO_MANY_EDITS` | The plugin returned more than 5000 edits. |
 | `PLUGIN_TOO_MANY_TOOLS` | The plugin called more than 20 tools. |
-| `PRICE_UNCONFIRMED` | ElevenLabs charges more than a few cents for this. Tell the user the price in the message, and pass `price_agreed` once they agree. |
+| `PRICE_UNCONFIRMED` | ElevenLabs charges more than a few cents for this, or would get the sound of a file to transcribe. Tell the user the price in the message, and pass `price_agreed` once they agree. |
 | `PROJECT_BUSY` | Another program has the project open for writing. |
 | `RATE_LIMITED` | The service refuses more requests for now. Try again in a minute. |
 | `READ_ONLY` | The server was started without `--allow-write`. |

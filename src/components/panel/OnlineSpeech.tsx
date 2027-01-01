@@ -1,32 +1,33 @@
 import { X } from "lucide-react";
 import { chooseElevenLabs, notNow, useOnlineSpeech } from "../../lib/onlineSpeech";
-import { about, offerText, offerTitle, priceLine } from "../../lib/onlineWords";
+import { againLabel, isOld, offerText, offerTitle, priceLine } from "../../lib/onlineWords";
 import type { OnlineSpeech } from "../../lib/types";
 import { ElevenLabsLogo } from "../ElevenLabsLogo";
 import { Button, IconButton } from "../ui";
 
-/** What ElevenLabs charges for the transcript that starts beside it. Words this computer got wrong before can be recognised
+/** What ElevenLabs charges for the transcript that starts beside it. Words that are from this computer can be recognised
  * anew with `again`. */
 export function OnlinePrice({ look, again, busy }: { look: OnlineSpeech | null; again: () => void; busy: boolean }) {
   if (!look?.on) return null;
-  const old = look.missing.durationUs === 0 && look.again.durationUs > 0;
-  const weak = old && !!look.short?.made;
+  if (isOld(look) && !busy)
+    return (
+      <div className="flex flex-col gap-1.5" data-online-price>
+        <p className="text-[12px] leading-4 text-muted">These words are from this computer.</p>
+        <Button className="tabular h-7 text-[12px]" onClick={again} data-online-again>
+          <ElevenLabsLogo size={11} /> {againLabel(look)}
+        </Button>
+      </div>
+    );
   return (
-    <p className="tabular flex min-w-0 flex-wrap items-center gap-x-1.5 text-[12px] leading-4 text-muted" data-online-price>
-      <ElevenLabsLogo size={11} />
-      <span className="min-w-0">{weak ? "These words are from this computer." : priceLine(look)}</span>
-      {old && !busy && (
-        <button type="button" onClick={again} className="font-medium text-accent hover:underline" data-online-again>
-          Transcribe again, {about(look.again.price).toLowerCase()}
-        </button>
-      )}
+    <p className="tabular flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-muted" data-online-price>
+      <ElevenLabsLogo size={11} /> {priceLine(look)}
     </p>
   );
 }
 
 /** Offers ElevenLabs where this computer gets many words wrong, until it is used or Not now is chosen. `again` recognises
- * anew what was already recognised here. */
-export function OnlineOffer({ look, again, blocked }: { look: OnlineSpeech | null; again: () => void; blocked?: string | null }) {
+ * anew what was already recognised here, and `remakes` the captions then. */
+export function OnlineOffer({ look, again, remakes = false, blocked }: { look: OnlineSpeech | null; again: () => void; remakes?: boolean; blocked?: string | null }) {
   const closed = useOnlineSpeech((s) => s.closed);
   const short = look?.short;
   if (!short || look.on || closed.includes(short.language)) return null;
@@ -38,7 +39,7 @@ export function OnlineOffer({ look, again, blocked }: { look: OnlineSpeech | nul
         <X size={14} />
       </IconButton>
       <span className="mt-1.5 flex">
-        <Button className="h-7 text-[12px]" disabled={!!blocked} disabledReason={blocked ?? undefined} onClick={() => void chooseElevenLabs(short.made ? again : null)}>
+        <Button className="h-7 text-[12px]" disabled={!!blocked} disabledReason={blocked ?? undefined} onClick={() => void chooseElevenLabs(short.made ? again : null, remakes)}>
           <ElevenLabsLogo size={11} /> {short.made ? "Transcribe with ElevenLabs…" : "Use ElevenLabs…"}
         </Button>
       </span>

@@ -121,7 +121,7 @@ def setup_captions(r):
 def run(r):
     d = open_setup(r, first_start=True)
     if not r.check('Get set up opens on Captions model with three models', d and d['panel'] == 'Captions model'
-                   and [c['lines'][0] for c in d['cards']] == ['Fast', 'Balanced', 'Most accurate'], d):
+                   and [c['lines'][0] for c in d['cards']] == ['Fast', 'Balanced', 'Most accurate', 'ElevenLabs'], d):
         return
     r.check('opening puts the focus on the step in the rail, not on Download or Skip', d['focus'] == 'tab', d['focus'])
     r.check('the spoken language starts as Detect automatically, which goes with Czech, the system language, when unsure',
