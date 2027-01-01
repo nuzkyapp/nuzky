@@ -22,7 +22,7 @@ import {
 } from 'lucide-react-native';
 import { useCallback, useState } from 'react';
 import { Alert, Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { showActionSheet } from '../../src/ActionSheet';
 import { aiReady, loadStatus, providerName, useAi } from '../../src/ai';
@@ -43,10 +43,11 @@ import {
 } from '../../src/models';
 import { startIntro } from '../../src/intro';
 import { useOnlineLook } from '../../src/onlineSpeech';
+import { useTabEnd, useTabTop } from '../../src/Screen';
 import { setSettings, useOnline, useSettings } from '../../src/settings';
 import type { StorageUsage } from '../../src/types';
 import { color, font } from '../../src/theme';
-import { Group, Row, ScreenTitle, megabytes } from '../../src/ui';
+import { Group, Row, TitleRow, megabytes } from '../../src/ui';
 import { useUnread } from '../../src/whatsNew';
 import { RESOLUTIONS } from '../../../src/lib/exportOptions';
 import { ELEVENLABS } from '../../../src/lib/onlineWords';
@@ -58,7 +59,6 @@ const quality = (side: number | null) => QUALITIES.find((q) => q.id === side)?.l
 const SUPPORT = 'mailto:tomades1@gmail.com?subject=Nuzky';
 
 export default function Settings() {
-  const insets = useSafeAreaInsets();
   const router = useRouter();
   const settings = useSettings();
   const speech = useModels((s) => s.speech);
@@ -127,10 +127,8 @@ export default function Settings() {
 
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
-      <ScrollView contentInsetAdjustmentBehavior="never" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 96 }]}>
-        <View style={styles.titleRow}>
-          <ScreenTitle>Settings</ScreenTitle>
-        </View>
+      <ScrollView contentInsetAdjustmentBehavior="never" contentContainerStyle={[styles.content, { paddingBottom: useTabEnd(96) }]}>
+        <TitleRow title="Settings" />
         {!online && (
           <View style={styles.offline}>
             <WifiOff size={18} color={color.muted} />
@@ -209,7 +207,7 @@ export default function Settings() {
           <Row Icon={Info} label="Version" value={version} />
         </Group>
       </ScrollView>
-      <VisionStopped bottom={Math.max(insets.bottom, 16) + 62 + 12} />
+      <VisionStopped bottom={useTabTop() + 12} />
     </SafeAreaView>
   );
 }
@@ -217,7 +215,6 @@ export default function Settings() {
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
   content: { paddingTop: 4, paddingHorizontal: 20, gap: 20 },
-  titleRow: { minHeight: 44, justifyContent: 'center' },
   offline: { flexDirection: 'row', gap: 12, alignItems: 'center', backgroundColor: color.well, borderRadius: 20, padding: 16 },
   offlineText: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
 });

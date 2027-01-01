@@ -1,12 +1,13 @@
 import { useRouter } from 'expo-router';
 import { Pause, Play, SlidersHorizontal, X } from 'lucide-react-native';
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
-import { Alert, FlatList, Image, PixelRatio, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Alert, FlatList, Image, PixelRatio, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Note } from '../src/editor/parts';
 import { select } from '../src/editor/state';
 import { Preview, call, latestJob, message, openProject, sameProject, stopWork, useEngine } from '../src/engine';
+import { useRoom } from '../src/layout';
 import { exportReels, useMadeReels, useReels, type Reel } from '../src/reels';
 import { color, font, time } from '../src/theme';
 import { Glass } from '../src/Glass';
@@ -31,7 +32,7 @@ function backTo(path: string | undefined) {
 export default function ReelsReview() {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const window = useWindowDimensions();
+  const window = useRoom();
   const { ids, at } = useReels((s) => s.review);
   const made = useMadeReels();
   const reels = useMemo(() => made.filter((r): r is Here => r.path !== null && ids.includes(r.id)), [made, ids]);
@@ -141,7 +142,7 @@ export default function ReelsReview() {
         left={close}
         title={`Reel ${index + 1} of ${reels.length}`}
         subtitle={`${reel.title} · ${time(reel.durationUs)}`}
-        right={
+        action={
           <Glass radius={22} style={busy && !running && styles.dim}>
             <Pressable
               accessibilityRole="button"

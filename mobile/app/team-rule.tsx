@@ -87,7 +87,7 @@ export default function TeamRuleScreen() {
       <NavBar
         left={<GlassButton Icon={X} label="Close" onPress={close} />}
         title={value ? opened.heading : known ? 'Rule' : 'New rule'}
-        right={<Button label="Save" height={44} disabled={busy} reason={missing ?? (changed ? null : 'Nothing has changed yet.')} onPress={save} style={styles.save} />}
+        action={<Button label="Save" height={44} disabled={busy} reason={missing ?? (changed ? null : 'Nothing has changed yet.')} onPress={save} style={styles.save} />}
       />
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 24 }]}>
         {error && (
