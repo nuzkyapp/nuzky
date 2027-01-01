@@ -668,7 +668,7 @@ async function startEditor() {
   useEditor.setState({ previewUrl: boot.previewUrl, playing: boot.transport.playing, timeUs: boot.transport.tUs });
   if (boot.engineError) useEditor.setState({ engineError: boot.engineError });
   useEditor.getState().setSnap(boot.snapshot, true, true);
-  useEditor.setState({ saveState: "saved" });
+  useEditor.setState({ saveState: "saved", proxyQueue: boot.proxyQueue });
   startWhatsNew(boot.version);
   useSandbox.setState({ allowPrograms: boot.allowPrograms });
   startUpdates(boot.version, boot.updateChecks, boot.updateWay, boot.updateNote);

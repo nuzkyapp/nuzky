@@ -310,6 +310,7 @@ fn ensure_proxies(state: &AppState, project: &Project) {
     let skipped = state.proxy_skipped.lock().unwrap().clone();
     let to_make = nuzky_core::prepare::proxies_to_make(project, &state.cache_dir, &state.jobs, &skipped);
     let paths: Vec<String> = to_make.iter().map(|heavy| heavy.asset.path.clone()).collect();
+    *state.proxy_queue.lock().unwrap() = paths.clone();
     app.emit("proxy-queue", paths).ok();
     for nuzky_core::prepare::Heavy { asset, path, at_once } in to_make {
         let id = format!("proxy:{}", asset.path);

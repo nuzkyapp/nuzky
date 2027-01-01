@@ -190,7 +190,7 @@ What changed in this pass:
 - `crates/engine/src/proxy.rs`: adaptive `part_us` (2 to 10 s, `duration / 4` clamped to that range) cuts encoder teardowns on long clips, with `PARTS_AHEAD` lowered to 2 (about 20 s lookahead). The scaler and its destination frame are reused across parts and rebuilt only when format, size, matrix or range changes, and scaling runs on two threads (below). A `YUV420P` frame already at proxy size (such as 1080p) skips `sws_scale` and goes straight to the encoder.
 - `crates/core/src/prepare.rs`: preview copies are ordered open timeline's visible video tracks first (high `at_once` first, then earliest start), then hidden tracks and closed timelines, then unplaced library assets.
 - `crates/engine/src/plays.rs`: deterministic failures (missing keyframe info, keyframes over 10 s apart, decoder error or cancellation) skip the second try; timing misses still retry once.
-- `crates/core/src/jobs.rs` and `src-tauri/src/lib.rs`: a cancelled preview copy releases its slot immediately, switching projects cancels only proxies for files the next project lacks, and filmstrip decodes are capped at 2 at a time without blocking cache hits or thumbnails.
+- `crates/core/src/jobs.rs` and `src-tauri/src/lib.rs`: a cancelled preview copy releases its slot immediately, switching projects cancels only proxies for files the next project lacks, and filmstrip decodes are capped at 2 at a time, apart from thumbnails.
 
 ## Export of a video full of graphics
 

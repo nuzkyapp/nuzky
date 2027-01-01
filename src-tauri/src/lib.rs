@@ -118,6 +118,8 @@ pub struct AppState {
     objects_skipped: Mutex<std::collections::HashSet<String>>,
     /// Preview proxies not to make: of video that decodes fast enough, that failed or that the user stopped.
     proxy_skipped: Mutex<std::collections::HashSet<PathBuf>>,
+    /// The files told last in `proxy-queue`.
+    proxy_queue: Mutex<Vec<String>>,
     /// Saving failed when the window was closed; the next close quits without retrying the warning.
     close_failed: AtomicBool,
     /// The user agreed to cancel running work when closing the window.
@@ -126,7 +128,7 @@ pub struct AppState {
     editor_shown: AtomicBool,
     thumbs: Mutex<HashMap<String, String>>,
     filmstrips: Mutex<HashMap<String, Filmstrip>>,
-    /// Caps filmstrip decodes at once without holding up cache hits or thumbnails.
+    /// Caps filmstrips made at once without holding up thumbnails.
     filmstrip_limit: Limit,
     preview_locks: Mutex<HashMap<String, PreviewLock>>,
     bounds_text: Mutex<Option<nuzky_engine::text::TextRenderer>>,
@@ -169,7 +171,7 @@ struct PreviewLock {
 /// Filmstrip decodes running at once, apart from thumbnails so a burst of strips does not starve them.
 const FILMSTRIPS_AT_ONCE: usize = 2;
 
-/// Caps how many jobs hold a slot at once. Waiting holds no other lock, and the slot is freed when its guard drops.
+/// Caps how many jobs hold a slot at once. The slot is freed when its guard drops.
 struct Limit {
     capacity: usize,
     running: Mutex<usize>,
@@ -230,6 +232,8 @@ pub struct Boot {
     telemetry: telemetry::TelemetryStatus,
     /// What the Nuzky before this one left when it restarted to update (`restartToUpdate` in src/lib/updates.ts).
     update_note: Option<String>,
+    /// The files that may still need a preview copy, first told before the UI listened.
+    proxy_queue: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -642,6 +646,7 @@ fn boot(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Boot> {
         update_note,
         crashed: diagnostics::crashed_before(),
         telemetry: telemetry::status(),
+        proxy_queue: state.proxy_queue.lock().unwrap().clone(),
     })
 }
 
@@ -1803,6 +1808,7 @@ pub fn run() {
                 copies_failed: Mutex::new(Default::default()),
                 objects_skipped: Mutex::new(Default::default()),
                 proxy_skipped: Mutex::new(Default::default()),
+                proxy_queue: Mutex::default(),
                 close_failed: AtomicBool::new(false),
                 quit_confirmed: AtomicBool::new(false),
                 editor_shown: AtomicBool::new(false),

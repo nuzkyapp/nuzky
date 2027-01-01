@@ -21,7 +21,7 @@ use crate::media::{
     Scaler, VideoDecoder, file_key, is_full_range, is_image_format, matrix, open_input, sws_colorspace, video_stream,
 };
 
-/// Raised whenever proxies are made differently, so ones made before are made again.
+/// Raised when proxies made before no longer do, so they are made again.
 pub const PROXY_VERSION: &str = "v2";
 pub(crate) const PHONE: bool = cfg!(any(target_os = "ios", target_os = "android"));
 /// Proxies are at most 1080p: the preview is at most 1280 px on its longer side. A phone's are 720p, which is that
@@ -320,14 +320,16 @@ fn encode_parts(
     for message in decoded {
         match message? {
             Decoded::Frame(part, t, mut f) => {
-                let (w, h) = proxy_size(&f);
                 let mut parameters = None;
-                let enc = match &mut encoder {
-                    Some(encoder) => encoder,
+                // The encoder reads every frame at the size it was opened with, so one of another size, as in a
+                // recorded call, is scaled to that too.
+                let (enc, (w, h)) = match &mut encoder {
+                    Some((enc, size)) => (enc, *size),
                     None => {
                         let opened = open_encoder(codec, &f, frame_us)?;
                         parameters = Some(ff::codec::Parameters::from(&opened));
-                        encoder.insert(opened)
+                        let (enc, size) = encoder.insert((opened, proxy_size(&f)));
+                        (enc, *size)
                     }
                 };
                 if f.format() == Pixel::YUV420P && f.width() == w && f.height() == h {
@@ -355,7 +357,7 @@ fn encode_parts(
             }
             Decoded::End(part) => {
                 let mut packets = Vec::new();
-                if let Some(mut enc) = encoder.take() {
+                if let Some((mut enc, _)) = encoder.take() {
                     enc.send_eof()?;
                     packets = receive_packets(&mut enc);
                 }

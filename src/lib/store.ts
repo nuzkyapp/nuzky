@@ -96,7 +96,7 @@ interface EditorState {
   /** Timeline zoom in pixels per second. */
   zoom: number;
   jobs: Record<string, JobEvent>;
-  /** The files that may still need a preview copy, the one being tried or made first, by path, from the `proxy-queue` event. */
+  /** The files that may still need a preview copy, the one being tried or made first, by path, from the `proxy-queue` event, which can name a project's before it opens here. */
   proxyQueue: string[];
   toasts: Toast[];
   /** Fonts of the video this computer has in another version than the video's team. */
@@ -746,7 +746,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       // An agent's jobs end with their project, whose last events never arrive; its other work stops with it.
       // Another timeline shows from where the user left it.
       ...(there ? { timeUs: Math.min(there.timeUs, projectDuration(snap.project)), zoom: there.zoom, generation: Infinity, seeks: get().seeks + 1 } : {}),
-      ...(switched ? { clipboard: null, thumbs: {}, filmstrips: {}, waveforms: {}, proxyQueue: [], jobs: Object.fromEntries(Object.entries(get().jobs).filter(([, j]) => j.kind !== "agent" && !stops(j))) } : {}),
+      ...(switched ? { clipboard: null, thumbs: {}, filmstrips: {}, waveforms: {}, jobs: Object.fromEntries(Object.entries(get().jobs).filter(([, j]) => j.kind !== "agent" && !stops(j))) } : {}),
       ...(rebound.length > 0 ? { thumbs: without(get().thumbs), filmstrips: without(get().filmstrips), waveforms: without(get().waveforms) } : {}),
     });
     if (there) {

@@ -1,6 +1,6 @@
 //! When, where and on what a file was recorded, as the file itself says: a phone video's QuickTime
 //! tags, or a photo's EXIF. Nothing is guessed from the file's dates on disk, which say when it was
-//! copied.
+//! copied; only `file_date`, which sorts files, falls back to them.
 use std::io::Read;
 use std::path::Path;
 
