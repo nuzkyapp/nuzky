@@ -41,7 +41,9 @@ pub fn unspoken(text: &str, language: &str) -> Option<&'static str> {
 /// Whether the Latin letters of a Russian text may be names: iPhone 17 Pro and its like are often most of a sentence, or
 /// all of a short one.
 fn only_names(text: &str) -> bool {
-    text.chars().any(|c| ('Ѐ'..='ӿ').contains(&c)) || text.chars().filter(|c| c.is_alphabetic()).count() < LONGEST_NAMES
+    let mut letters = text.chars().filter(|c| c.is_alphabetic());
+    let latin = |c: char| c < '\u{250}';
+    letters.clone().any(|c| ('Ѐ'..='ӿ').contains(&c)) || letters.clone().count() < LONGEST_NAMES && letters.all(latin)
 }
 
 fn in_other_letters(text: &str, own: Script) -> Option<&'static str> {

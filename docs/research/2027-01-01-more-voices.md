@@ -22,7 +22,7 @@ A woman and a man each. Words wrong are of the words read, in sentences of FLEUR
 - Each voice was made up by the model without a recording to follow, several a language, and read after its own clip. Where the voices of a language read it worse, one made up in another language reads it: the Spanish, Dutch, Polish and Turkish women, and both Romanian voices.
 - The voices of the last five languages stay themselves, 0.54 to 0.86 in each sentence, the Polish man 0.43 to 0.78. The two voices of a language are less alike than that.
 - In the app every reading is heard by the word timing model, and a sentence with a lost word is said again, as in Czech. In these languages that model writes numbers and units as 24 and km, so it missed the words said for them and a German sentence with a date and a price was refused. Such words now count as said where the voice speaks for at least 0.02 s a letter; those it did say took 0.024 s or more.
-- So a number left out is not always found there, unlike a word. In 15 more texts with prices, times and shares Whisper found one such miss: the German man stopped after "9:00 to" of "9:00–18:30". Comparing the digits the model hears does not help, as it hears 2025 as 225 and some numbers not at all.
+- So where a number is missing, only the silence tells. In 21 more texts with prices, times, shares and scores Whisper found none missing. One end of a sentence was: Nuzky itself cut off what follows the last written word it knew, such as "dreißig" after "18:30 Uhr". Now every spoken word belongs to a written one.
 - A sentence with a date, a time and a price was read in the app by one voice of each language, and by the other on the command line.
 
 ## What is not
