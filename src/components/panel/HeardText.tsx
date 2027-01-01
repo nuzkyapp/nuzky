@@ -55,7 +55,7 @@ export function HeardText({ words }: { words: HeardWord[] }) {
         const { scrollHeight, scrollTop, clientHeight } = e.currentTarget;
         follows.current = scrollHeight - scrollTop - clientHeight < AT_END_PX;
       }}
-      className="min-h-0 flex-1 overflow-y-auto border-t border-white/[.07] p-3.5 select-text"
+      className="min-h-0 flex-1 overflow-y-auto [@media(max-height:820px)]:min-h-[72px] border-t border-white/[.07] p-3.5 select-text"
     >
       {paras.map((p) => (
         <Paragraph key={p.from} startUs={p.startUs} text={p.text} />

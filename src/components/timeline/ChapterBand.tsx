@@ -4,8 +4,8 @@ import { openChapters, useChapterList, useChapters } from "../../lib/chapters";
 import { currentChapter } from "../../lib/transcript";
 import { useEditor } from "../../lib/store";
 import { US, formatDuration } from "../../lib/time";
+import { BAND_H } from "../../lib/trackRows";
 
-export const BAND_H = 24;
 /** A segment's padding, half a left-out mark and the space kept between a mark and a title, in px. */
 const PAD = 6;
 const HALF_MARK = 7;

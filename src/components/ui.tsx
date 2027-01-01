@@ -1445,6 +1445,7 @@ export function Splitter({
   onResize,
   onReset,
   className,
+  style,
 }: {
   /** The pane it resizes, as in "Resize the timeline". */
   what: string;
@@ -1457,6 +1458,7 @@ export function Splitter({
   onResize: (size: number) => void;
   onReset: () => void;
   className: string;
+  style?: CSSProperties;
 }) {
   const [active, setActive] = useState(false);
   const x = axis === "x";
@@ -1470,6 +1472,7 @@ export function Splitter({
       aria-valuemin={min}
       aria-valuemax={max}
       tabIndex={0}
+      style={style}
       title={`Drag to resize the ${what}. Double-click to reset.`}
       onPointerDown={(e) => {
         if (e.button !== 0) return;

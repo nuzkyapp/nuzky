@@ -89,16 +89,14 @@ export function useAiPanelHeight() {
 const EDGE = liquidGlass ? 16 : 0;
 /** The editor's bar with Back and Export, which the sheet leaves in view. */
 const TOP_BAR = 54;
-/** The row with Play under the video. */
-const PLAYBACK = 48;
 /** What stays of the video over the sheet and the keyboard, with the bar over it, also where the sheet then covers some. */
 const TYPING_ROOM = 160;
 
 const mostOver = (keyboard: number, window: number, top: number) =>
   keyboard ? window - keyboard - top - 24 : window - top - TOP_BAR - EDGE;
 
-/** How much of the window the editor keeps over the AI sheet. With the keyboard up the row with Play goes under the sheet,
- * so the video has all of the little room there is. */
+/** How much of the window the editor keeps over the AI sheet. With the keyboard up the row with Play is away, so
+ * the video has all of the little room there is. */
 export function useRoomOverAi() {
   const { height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
@@ -106,7 +104,7 @@ export function useRoomOverAi() {
   const sheet = useAiPanelHeight();
   if (!keyboard) return height - sheet - EDGE;
   const room = height - keyboard - Math.min(sheet, mostOver(keyboard, height, insets.top)) - EDGE;
-  return Math.max(room, insets.top + TYPING_ROOM) + PLAYBACK;
+  return Math.max(room, insets.top + TYPING_ROOM);
 }
 
 export function AiTool() {
@@ -267,7 +265,13 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   if (header) return body;
   const moved = { transform: [{ translateY: pull }] };
   if (!liquidGlass)
-    return <Animated.View style={[styles.solid, moved, { bottom: keyboard, height: fit ? undefined : height }]}>{body}</Animated.View>;
+    return (
+      <Animated.View style={[styles.solid, moved, { bottom: keyboard, height: fit ? undefined : height }]}>
+        <View style={[styles.solidEdge, styles.solidFace]} />
+        {body}
+        <View pointerEvents="none" style={[styles.solidEdge, styles.solidRim]} />
+      </Animated.View>
+    );
   return (
     <Animated.View style={[styles.floating, moved, { bottom: keyboard, height: fit ? undefined : height + EDGE }]}>
       <Glass radius={40} tint={SHEET_TINT} shadow={SHEET_SHADOW} fill style={styles.full}>
@@ -627,16 +631,11 @@ const styles = StyleSheet.create({
   replyActions: { flexDirection: 'row', alignItems: 'center', gap: 6, marginTop: -4, marginLeft: -6 },
   floating: { position: 'absolute', left: 0, right: 0, padding: 8, backgroundColor: color.bg },
   full: { width: '100%' },
-  solid: {
-    position: 'absolute',
-    left: 0,
-    right: 0,
-    backgroundColor: color.panel,
-    borderTopLeftRadius: 34,
-    borderTopRightRadius: 34,
-    borderTopWidth: 1,
-    borderColor: color.rim,
-  },
+  solid: { position: 'absolute', left: 0, right: 0, paddingTop: 1, backgroundColor: color.bg },
+  solidEdge: { ...StyleSheet.absoluteFill, borderTopLeftRadius: 34, borderTopRightRadius: 34 },
+  solidFace: { backgroundColor: color.panel },
+  /** Apart from the face, which Android would draw short of the sheet's sides under a border of its own. */
+  solidRim: { borderTopWidth: 1, borderColor: color.rim },
   flex: { flex: 1 },
   fitted: { flexGrow: 0 },
   dim: { opacity: 0.35 },

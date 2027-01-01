@@ -87,6 +87,8 @@ import { DraftsSection } from "./Drafts";
 import { Poster } from "./Poster";
 import { VersionRow } from "../Updates";
 import { FeedbackButton } from "../Feedback";
+import { useWindowSize } from "../../lib/dock";
+import { topBar } from "../../lib/layout";
 import { useWindowButtons } from "../../lib/window";
 import { openSettings } from "../../lib/settings";
 import { openPalette } from "../../lib/palette";
@@ -457,7 +459,7 @@ export function Home() {
   const arriving = useNearby((s) => s.status?.there) ?? NONE;
   return (
     <div className="flex h-full flex-col bg-bg" aria-label="Projects">
-      <header data-tauri-drag-region="deep" className={`flex h-[60px] shrink-0 items-center gap-2 pr-2 ${buttonsInBar ? "pl-[92px]" : "pl-2"}`}>
+      <header data-tauri-drag-region="deep" className={`flex shrink-0 items-center gap-2 pr-2 ${buttonsInBar ? "pl-[92px]" : "pl-2"}`} style={{ height: topBar(useWindowSize().h) }}>
         <button
           type="button"
           title="Back to the editor (Esc)"

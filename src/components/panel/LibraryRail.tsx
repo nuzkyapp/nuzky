@@ -1,5 +1,5 @@
 import { Aperture, Blend, Captions, Clapperboard, Music2, Palette, Puzzle, ScrollText, Type, WandSparkles } from "lucide-react";
-import { Fragment, type Ref } from "react";
+import { Fragment, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { RAIL } from "../../lib/layout";
 import type { PanelTab } from "../../lib/store";
 import { SegThumb, tabIds, tabListKeys } from "../ui";
@@ -20,20 +20,34 @@ export const LIBRARY_TABS: { id: PanelTab; label: string; icon: typeof Clapperbo
 
 const IDS = LIBRARY_TABS.map((t) => t.id);
 
+/** The least height for the labels under the icons. In less, as when the timeline is dragged up, the icons' tooltips name them. */
+const LABELS_MIN = 400;
+
 /**
- * The library's tabs as a rail, icon over label. `value` is the tab shown, or null while the library is folded and closed.
+ * The library's tabs as a rail, icon over label. `below`: how far it runs on under the library, beside the timeline. `off`: why no tab opens now, as in the cover editor. `value` is the tab shown, or null while the library is folded and closed.
  * Beside the library, selection follows focus; folded, ↑/↓ only move focus and Enter or a click opens or closes it.
  */
-export function LibraryRail({ ref, value, folded, onChoose }: { ref: Ref<HTMLDivElement>; value: PanelTab | null; folded: boolean; onChoose: (id: PanelTab, keyboard: boolean) => void }) {
+export function LibraryRail({ ref, value, folded, below, off, onChoose }: { ref: Ref<HTMLDivElement>; value: PanelTab | null; folded: boolean; below: number; off?: string; onChoose: (id: PanelTab, keyboard: boolean) => void }) {
+  const list = useRef<HTMLDivElement>(null);
+  const [bare, setBare] = useState(false);
+  useLayoutEffect(() => {
+    const el = list.current!;
+    const measure = () => setBare(el.clientHeight < LABELS_MIN);
+    measure();
+    const resized = new ResizeObserver(measure);
+    resized.observe(el);
+    return () => resized.disconnect();
+  }, []);
   return (
-    <div ref={ref} className="pane shrink-0 overflow-hidden [container-type:size]" style={{ width: RAIL }}>
+    <div ref={ref} className="pane shrink-0 overflow-hidden [container-type:size]" style={{ width: RAIL, height: `calc(100% + ${below}px)` }}>
       <div
+        ref={list}
         role="tablist"
         aria-label="Library"
         aria-orientation="vertical"
         data-folded={folded || undefined}
-        onKeyDown={tabListKeys(IDS, value, (id) => onChoose(id, true), { vertical: true, follow: !folded })}
-        className="relative flex h-full flex-col items-center gap-0.5 no-scrollbar overflow-x-hidden overflow-y-auto px-[2px] py-2 [@container(max-height:380px)]:gap-px [@container(max-height:380px)]:py-1 [@container(max-height:332px)]:gap-0"
+        onKeyDown={tabListKeys(IDS, value, (id) => onChoose(id, true), { vertical: true, follow: !folded && !off })}
+        className="relative flex h-full flex-col items-center gap-0.5 no-scrollbar overflow-x-hidden overflow-y-auto px-[2px] py-2 [@container(max-height:380px)]:py-1"
       >
         <SegThumb value={value} className="rounded-[10px] bg-white/[.12]" />
         {LIBRARY_TABS.map((t) => {
@@ -48,15 +62,18 @@ export function LibraryRail({ ref, value, folded, onChoose }: { ref: Ref<HTMLDiv
                 data-tab={t.id}
                 data-seg={t.id}
                 aria-selected={on}
+                aria-label={bare ? t.label : undefined}
+                aria-disabled={!!off || undefined}
+                title={off ?? (bare ? t.label : undefined)}
                 aria-controls={on ? tabIds("library", t.id).panel : undefined}
                 tabIndex={(value ?? IDS[0]) === t.id ? 0 : -1}
-                onClick={(e) => onChoose(t.id, e.detail === 0)}
-                className={`group relative flex min-h-[31px] w-full flex-[0_1_47px] [@container(max-height:332px)]:min-h-[30px] flex-col items-center justify-center gap-[5px] rounded-[10px] [@container(max-height:380px)]:gap-0.5 text-[11px] leading-[13px] font-medium tracking-[-0.045em] whitespace-nowrap transition-colors duration-[120ms] ease-out ${
-                  on ? "text-fg" : "text-muted hover:text-fg"
+                onClick={off ? undefined : (e) => onChoose(t.id, e.detail === 0)}
+                className={`group relative flex min-h-7 w-full flex-[0_1_47px] flex-col items-center justify-center gap-[5px] rounded-[10px] [@container(max-height:470px)]:gap-0.5 text-[11px] leading-[13px] font-medium tracking-[-0.045em] whitespace-nowrap transition-colors duration-[120ms] ease-out ${
+                  off ? "cursor-not-allowed text-muted opacity-40" : on ? "text-fg" : "text-muted hover:text-fg"
                 }`}
               >
-                <t.icon size={18} className={`shrink-0 [@container(max-height:380px)]:size-4 transition-colors duration-[120ms] ease-out ${on ? "text-white" : "text-fg/80 group-hover:text-fg"}`} />
-                <span>{t.label}</span>
+                <t.icon size={18} className={`shrink-0 transition-colors duration-[120ms] ease-out ${on ? "text-white" : off ? "text-fg/80" : "text-fg/80 group-hover:text-fg"}`} />
+                {!bare && <span>{t.label}</span>}
               </button>
             </Fragment>
           );

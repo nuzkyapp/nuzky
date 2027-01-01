@@ -72,18 +72,23 @@ function boxOf(area: Area, ratio: number, window: Box, top: number): Box & { top
   return { width: window.width, height: bottom - start, top: start };
 }
 
-/** The last picture drawn of each project by its path, and what of the project it was drawn for. Without a `uri` only the
- * part its poster is to show is known. */
-const pictures = new Map<string, { area: Area; drawnFor?: string; uri?: string }>();
+/** The `cover` it shows, or null for a frame, and what of the project it was drawn for. Without a `uri` only the part its
+ * poster is to show is known. */
+type Picture = { cover: HomeProject['cover'] | null; area: Area; drawnFor?: string; uri?: string };
+
+/** The last picture drawn of each project by its path. */
+const pictures = new Map<string, Picture>();
 
 function usePicture(project: HomeProject) {
   const window = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const { path, width: pw, height: ph, durationUs } = project;
+  const cover = project.cover ?? null;
+  const ratio = cover ? (cover === 'cover_9x16' ? 9 / 16 : 16 / 9) : pw / ph;
   const key = `${project.modifiedMs}:${window.width}x${window.height}`;
-  /** The picture of its card, when that is a cover or when a file is gone and the frame itself could be black. */
-  const still = project.cover || project.missing ? project.poster : null;
-  const wanted = durationUs > 0 && (!project.missing || !!still);
+  /** The picture of its card, when a file is gone and the frame itself could be black. */
+  const still = project.missing && !cover ? project.poster : null;
+  const wanted = durationUs > 0 && (!project.missing || !!project.poster);
   const [, redraw] = useState(0);
   useFocusEffect(
     useCallback(() => {
@@ -93,15 +98,22 @@ function usePicture(project: HomeProject) {
       const stop = () => {
         if (job) call('cancel', { id: job }).catch(() => {});
       };
-      const keep = (picture: { area: Area; drawnFor?: string; uri?: string }) => {
+      const keep = (picture: Picture) => {
         pictures.set(path, picture);
         redraw((n) => n + 1);
       };
-      (async () => {
-        if (!pictures.has(path)) {
+      const pixels = (area: Area) => covering(area, ratio, boxOf(area, ratio, window, insets.top)).width * PixelRatio.get();
+      const drawCover = async () => {
+        job = await startJob('projectCover', { path, width: Math.round(pixels(WHOLE)) }).catch(() => undefined);
+        if (!live) return stop();
+        const drawn = job && (await waitJob(job)).result;
+        if (live && drawn) keep({ cover, area: WHOLE, drawnFor: drawn.provisional ? undefined : key, uri: `file://${drawn.path}` });
+      };
+      const drawFrame = async () => {
+        if (pictures.get(path)?.cover !== null) {
           const area = await pictured(path, posterTime(durationUs)).catch(() => WHOLE);
           if (!live) return;
-          keep({ area });
+          keep({ cover, area });
         }
         job = await startJob('projectMoment', { path }).catch(() => undefined);
         if (!live) return stop();
@@ -110,32 +122,31 @@ function usePicture(project: HomeProject) {
         const tUs: number = best ?? posterTime(durationUs);
         const area = await pictured(path, tUs).catch(() => WHOLE);
         if (!live) return;
-        const shown = covering(area, pw / ph, boxOf(area, pw / ph, window, insets.top));
-        const scale = Math.min((shown.width / pw) * PixelRatio.get(), LONGEST / Math.max(pw, ph));
+        const scale = Math.min(pixels(area) / pw, LONGEST / Math.max(pw, ph));
         const frame = await call<string>('projectFrame', {
           path,
           tUs,
           width: Math.round(pw * scale) & ~1,
           height: Math.round(ph * scale) & ~1,
         }).catch(() => null);
-        if (live) keep({ area, drawnFor: key, uri: frame ? `file://${frame}` : undefined });
-      })();
+        if (live) keep({ cover, area, drawnFor: key, uri: frame ? `file://${frame}` : undefined });
+      };
+      void (cover ? drawCover() : drawFrame());
       return () => {
         live = false;
         stop();
       };
-    }, [key, wanted, still, path, pw, ph, durationUs, window, insets.top]),
+    }, [key, wanted, still, cover, ratio, path, pw, ph, durationUs, window, insets.top]),
   );
   // The file is gone once the cache was cleared: the poster shows until it is drawn again.
   const onError = () => {
     const known = pictures.get(path);
     if (still || !known?.uri) return;
-    pictures.set(path, { area: known.area });
+    pictures.set(path, { cover: known.cover, area: known.area });
     redraw((n) => n + 1);
   };
-  const known = still ? undefined : pictures.get(path);
-  const coverRatio = project.cover === 'cover_9x16' ? 9 / 16 : 16 / 9;
-  const ratio = still && project.cover ? coverRatio : pw / ph;
+  const last = still ? undefined : pictures.get(path);
+  const known = last?.cover === cover ? last : undefined;
   const area = known?.area ?? WHOLE;
   const box = boxOf(area, ratio, window, insets.top);
   const file = (uri: string | null | undefined) => (uri ? `file://${uri}` : undefined);
@@ -143,7 +154,7 @@ function usePicture(project: HomeProject) {
     wanted,
     box,
     /** Under the picture until it has faded in. */
-    poster: known && file(project.poster),
+    poster: known || cover ? file(project.poster) : undefined,
     uri: still ? file(still) : known?.uri,
     style: covering(area, ratio, box),
     onError,

@@ -1,12 +1,14 @@
 import { Image } from 'expo-image';
 import { Search, X } from 'lucide-react-native';
 import { useEffect, useMemo, useState } from 'react';
-import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { create } from 'zustand';
 
 import { TONES, toned, type SkinTone } from '../../../../src/lib/emoji';
 import type { StickerCatalog, StickerItem } from '../../../../src/lib/types';
 import { acceptLate, call, edit, fail, playhead, sessionEpoch, useEngine } from '../../engine';
+import { useKeyboardHeight } from '../../phone';
 import { setSettings, useSettings } from '../../settings';
 import { choice, color, field, font, timecode } from '../../theme';
 import type { Project, Snapshot } from '../../types';
@@ -200,6 +202,7 @@ function EmojiGrid() {
   const [query, setQuery] = useState('');
   const [found, setFound] = useState<StickerItem[] | null>(null);
   const [toning, setToning] = useState(false);
+  const list = useEmojiList();
   const asked = query.trim();
   useEffect(() => {
     if (!asked) return setFound(null);
@@ -294,7 +297,7 @@ function EmojiGrid() {
       )}
       <ScrollView
         keyboardShouldPersistTaps="handled"
-        style={styles.emoji}
+        style={{ height: list }}
         contentContainerStyle={styles.wrap}
         showsVerticalScrollIndicator={false}>
         {items?.map((item) => (
@@ -308,6 +311,19 @@ function EmojiGrid() {
 }
 
 const EMOJI_PX = 72;
+const EMOJI_TILE = 40;
+const EMOJI_LIST = 176;
+/** The editor's top bar and the panel around the list of emoji, which stay on the screen over the keyboard. */
+const EMOJI_AROUND = 262;
+
+/** How tall the list of emoji is: a low phone with the keyboard up has less room for it. */
+function useEmojiList() {
+  const { width, height } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
+  const keyboard = useKeyboardHeight();
+  if (!keyboard || width > height) return EMOJI_LIST;
+  return Math.max(EMOJI_TILE, Math.min(EMOJI_LIST, height - keyboard - insets.top - EMOJI_AROUND));
+}
 
 function Emoji({ name, emoji }: { name: string; emoji: string }) {
   const url = useStickers((s) => s.thumbs[`${emoji}@${EMOJI_PX}`]);
@@ -349,8 +365,7 @@ const styles = StyleSheet.create({
   wrap: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   chip: { height: 30, paddingHorizontal: 12, borderRadius: 15, justifyContent: 'center' },
   chipLabel: { fontFamily: font.medium, fontSize: 12 },
-  emoji: { height: 176 },
-  emojiTile: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
+  emojiTile: { width: EMOJI_TILE, height: EMOJI_TILE, alignItems: 'center', justifyContent: 'center' },
   find: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   search: {
     ...field.box,

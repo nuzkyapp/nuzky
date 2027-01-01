@@ -159,12 +159,18 @@ struct Spoken {
     untranscribed: bool,
 }
 
+enum Draw {
+    /// The card's picture: this cover, when there is one that can be drawn, and otherwise the frame.
+    Card(Option<ThumbnailFormat>),
+    /// This cover alone, so many pixels wide.
+    Cover(ThumbnailFormat, u32),
+    /// The frame at this moment.
+    At(i64),
+}
+
 struct PosterRequest {
     project: Project,
-    /// The cover to draw, when it can be drawn; otherwise the frame.
-    cover: Option<ThumbnailFormat>,
-    /// The moment of the frame, `poster_time` without one.
-    at_us: Option<i64>,
+    draw: Draw,
     reply: Sender<Option<Poster>>,
 }
 
@@ -920,7 +926,7 @@ impl Library {
             return Ok(Some(PosterPicture { png: draft.png.clone(), provisional: true }));
         }
         let cover = shown.map(|c| c.format);
-        let Some(poster) = self.render_poster(project, cover, None) else {
+        let Some(poster) = self.render_poster(project, Draw::Card(cover)) else {
             self.failed_posters.lock().unwrap().insert(cache_key);
             return Ok(None);
         };
@@ -943,16 +949,31 @@ impl Library {
         Ok(Some(PosterPicture { png: poster.png, provisional: false }))
     }
 
+    /// The cover the card of the project at `path` shows, `width` pixels wide, for a place larger than a card. It is not
+    /// kept; `None` when there is none or it cannot be drawn.
+    pub fn cover_picture(&self, path: &Path, width: u32) -> Result<Option<PosterPicture>> {
+        let project = store::load(path)?;
+        nuzky_session::validate(&project)?;
+        if project.duration_us() == 0 || !network::waiting(&project).is_empty() {
+            return Ok(None);
+        }
+        let Some(format) = shown_cover(&project).filter(|c| drawable(&project, c)).map(|c| c.format) else {
+            return Ok(None);
+        };
+        let drawn = self.render_poster(project, Draw::Cover(format, width));
+        Ok(drawn.map(|poster| PosterPicture { png: poster.png, provisional: poster.waits_for.is_some() }))
+    }
+
     /// The frame a card of `project` shows, as a PNG, without keeping it; `None` when it cannot be drawn.
     pub fn picture_of(&self, project: Project) -> Option<Vec<u8>> {
         network::check(&project).ok()?;
-        self.render_poster(project, None, None).map(|poster| poster.png)
+        self.render_poster(project, Draw::Card(None)).map(|poster| poster.png)
     }
 
     /// `picture_of` at the moment `at_us` instead of the one a poster shows.
     pub(crate) fn picture_at(&self, project: Project, at_us: i64) -> Option<Vec<u8>> {
         network::check(&project).ok()?;
-        self.render_poster(project, None, Some(at_us)).map(|poster| poster.png)
+        self.render_poster(project, Draw::At(at_us)).map(|poster| poster.png)
     }
 
     pub(crate) fn cache(&self) -> &Path {
@@ -965,9 +986,9 @@ impl Library {
     }
 
     /// One renderer draws posters one after another; it is freed after a while without requests.
-    fn render_poster(&self, project: Project, cover: Option<ThumbnailFormat>, at_us: Option<i64>) -> Option<Poster> {
+    fn render_poster(&self, project: Project, draw: Draw) -> Option<Poster> {
         let (reply, answer) = mpsc::channel();
-        let mut request = Some(PosterRequest { project, cover, at_us, reply });
+        let mut request = Some(PosterRequest { project, draw, reply });
         let mut posters = self.posters.lock().unwrap();
         for _ in 0..2 {
             let sender =
@@ -1015,13 +1036,25 @@ fn spawn_poster_worker(cache: PathBuf, forget_names: fn(&Project)) -> Sender<Pos
             };
             let project = &request.project;
             forget_names(project);
-            let drawn = request.cover.and_then(|format| project.thumbnail(format)).and_then(|cover| {
-                guarded(&mut renderer, &cache, |r| draw_cover(r, project, cover, &cache))
+            let (format, width) = match request.draw {
+                Draw::Card(format) => (format, None),
+                Draw::Cover(format, width) => (Some(format), Some(width)),
+                Draw::At(_) => (None, None),
+            };
+            let drawn = format.and_then(|format| project.thumbnail(format)).and_then(|cover| {
+                let (full, high) = cover.format.size();
+                let width = width.map_or_else(|| poster_size(full, high).0, |width| width.clamp(16, full));
+                guarded(&mut renderer, &cache, |r| draw_cover(r, project, cover, width, &cache))
                     .inspect_err(|error| log::warn!("The cover of “{}” cannot be drawn: {error:#}", project.name))
                     .ok()
             });
             let poster = drawn.or_else(|| {
-                guarded(&mut renderer, &cache, |r| draw_frame(r, project, request.at_us))
+                let at_us = match request.draw {
+                    Draw::Cover(..) => return None,
+                    Draw::At(at_us) => Some(at_us),
+                    Draw::Card(_) => None,
+                };
+                guarded(&mut renderer, &cache, |r| draw_frame(r, project, at_us))
                     .map(|png| Poster { png, waits_for: None })
                     .inspect_err(|error| log::warn!("No poster for “{}”: {error:#}", project.name))
                     .ok()
@@ -1117,9 +1150,15 @@ fn draw_frame(renderer: &mut Renderer, project: &Project, at_us: Option<i64>) ->
     nuzky_engine::enhance::png(&rgba, width, height)
 }
 
-/// The cover at the size of a poster, drawn as its export draws it. A poster never makes the person's outlines or
-/// mask: without them the cover is drawn as the cover editor shows it meanwhile.
-fn draw_cover(renderer: &mut Renderer, project: &Project, cover: &Thumbnail, cache: &Path) -> Result<Poster> {
+/// The cover `width` pixels wide, drawn as its export draws it. A poster never makes the person's outlines or mask:
+/// without them the cover is drawn as the cover editor shows it meanwhile.
+fn draw_cover(
+    renderer: &mut Renderer,
+    project: &Project,
+    cover: &Thumbnail,
+    width: u32,
+    cache: &Path,
+) -> Result<Poster> {
     if let Some(image) = cover.image.as_deref().and_then(|id| project.asset(id)) {
         // This renderer leaves out a picture that does not decode, where the export fails.
         VideoDecoder::open(Path::new(&image.path))?.next_frame()?.context("The cover's image has no picture")?;
@@ -1135,9 +1174,7 @@ fn draw_cover(renderer: &mut Renderer, project: &Project, cover: &Thumbnail, cac
         (file, seen)
     });
     let mask = mask_file.as_ref().and_then(|_| nuzky_vision::cached_alpha(&frame.data, size, cache));
-    let (width, height) = cover.format.size();
-    let (rendered, draft) =
-        crate::cover::draw(renderer, project, cover, &frame, mask.as_deref(), poster_size(width, height).0)?;
+    let (rendered, draft) = crate::cover::draw(renderer, project, cover, &frame, mask.as_deref(), width)?;
     if draft {
         log::info!(
             "The card of “{}” shows its cover without the person cut out until their mask is made",

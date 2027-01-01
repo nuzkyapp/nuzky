@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { create } from "zustand";
-import { GAP, MARGIN, PANE_MIN, PREVIEW_MIN, RAIL, TOP_BAR } from "./layout";
+import { GAP, MARGIN, PANE_MIN, PREVIEW_MIN, RAIL, topBar } from "./layout";
 import { useEditor } from "./store";
 
 /** Where the AI panel sits: a full-height column at either edge, sharing the inspector's column, or floating. */
@@ -29,7 +29,10 @@ const KEY = "nuzky.aiPanel";
 /** Saved places from before the right column became the default say so, so the inspector's place moves to it once. */
 const PLACES = 2;
 
-const defaultFloat = (): Rect => ({ x: window.innerWidth - MARGIN - 380, y: TOP_BAR + GAP, w: 380, h: Math.min(600, window.innerHeight - TOP_BAR - GAP - MARGIN) });
+const defaultFloat = (): Rect => {
+  const y = topBar(window.innerHeight) + GAP;
+  return { x: window.innerWidth - MARGIN - 380, y, w: 380, h: Math.min(600, window.innerHeight - y - MARGIN) };
+};
 
 function load(): Saved {
   const fallback: Saved = { open: false, mode: "right", width: DOCK_DEFAULT, float: defaultFloat() };
