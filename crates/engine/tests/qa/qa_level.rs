@@ -331,7 +331,7 @@ fn cleaning_up_after_a_new_cache_keeps_every_current_file() {
         format!("pcm/{stem}.v3.f32"),
         format!("pcm/{stem}.v4.lvl0.blocks"),
         format!("voice/{stem}.v4.voice0.f32"),
-        format!("voice/{stem}.v4.echo0.voice1.f32"),
+        format!("voice/{stem}.v4.echo0.{}.f32", nuzky_engine::voice::VERSION),
         format!("dereverb/{stem}.v4.echo0.f32.lock"),
     ];
     for (i, chain) in [(false, false), (true, false), (false, true), (true, true)].into_iter().enumerate() {

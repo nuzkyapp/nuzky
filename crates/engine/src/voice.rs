@@ -52,6 +52,8 @@ const CLEAR_DB: f32 = 24.0;
 /// The noise under a band is its level in the quietest tenth of the 5 s before and after, found anew every 1.25 s.
 const FLOOR_FRAMES: usize = 937;
 const FLOOR_STEP: usize = 234;
+/// A band quieter than this is a switched-off microphone or a gap in the file, not the noise of the room.
+const SILENT_DB: f32 = -110.0;
 /// What is left per frame of how clear a band was, so the end of a word dies away instead of stopping.
 const CLEAR_RELEASE: f32 = 0.9;
 
@@ -321,7 +323,7 @@ impl Bands {
         let harsh_edges: Vec<usize> = HARSH_HZ.iter().map(|&hz| (bin(hz).ceil() as usize).min(BINS)).collect();
         let noise_centers: Vec<f32> = noise_edges.windows(2).map(|e| (e[0] + e[1] - 1) as f32 / 2.0).collect();
         let harsh_centers: Vec<f32> = HARSH_HZ.windows(2).map(|e| (e[0] * e[1]).sqrt().ln()).collect();
-        // Turning down fades in over the sixth of an octave under the first harsh band's centre.
+        // Turning down fades in over the third of an octave under the first harsh band's centre.
         let onset = (HARSH_HZ[0] * 0.85).ln();
         let harsh = (0..BINS).map(|i| {
             let hz = (i as f32 * SAMPLE_RATE as f32 / FFT as f32).max(1.0).ln();
@@ -393,8 +395,13 @@ fn noise_gains(levels: &[Levels], from: usize) -> Vec<[f32; NOISE_BANDS]> {
                 let around = &smooth[t.saturating_sub(FLOOR_FRAMES)..(t + FLOOR_FRAMES).min(count)];
                 for (b, floor) in floor.iter_mut().enumerate() {
                     sorted.clear();
-                    sorted.extend(around.iter().map(|s| s[b]));
-                    *floor = *sorted.select_nth_unstable_by(around.len() / 10, f32::total_cmp).1;
+                    sorted.extend(around.iter().map(|s| s[b]).filter(|&level| level > SILENT_DB));
+                    let quietest = sorted.len() / 10;
+                    *floor = if sorted.is_empty() {
+                        SILENT_DB
+                    } else {
+                        *sorted.select_nth_unstable_by(quietest, f32::total_cmp).1
+                    };
                 }
             }
             std::array::from_fn(|b| {
@@ -567,7 +574,9 @@ mod tests {
         speech.extend(std::iter::repeat_n(0.0, pause));
         let n = speech.len();
         // White noise at -45 dBFS in one take, hum at -26 dBFS in another.
-        let input: Vec<f64> = speech.iter().map(|s| s + noise.next() * 0.0097).collect();
+        let mut input: Vec<f64> = speech.iter().map(|s| s + noise.next() * 0.0097).collect();
+        // The microphone is switched on a second late.
+        input[..second].fill(0.0);
         let output = run(&input);
         let humming: Vec<f64> = speech.iter().zip(sine(50.0, 0.07, n)).map(|(s, h)| s + h).collect();
         let hum_drop = tone_db(&run(&humming)[second..], 50.0) - tone_db(&humming[second..], 50.0);
