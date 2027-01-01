@@ -5,10 +5,10 @@ use nuzky_engine::model::Asset;
 use unicode_normalization::UnicodeNormalization;
 
 use crate::{
-    AlignModel, Aligner, Heard, Transcript, Word,
+    AlignModel, Aligner, HESITATION_US, Heard, Range as Times, Transcript, Word,
     audio::{open_pcm, speech_rate},
     boundaries::refine_words,
-    distance, speech,
+    distance, hesitations, speech,
 };
 
 /// Measures a fresh transcript, retrying only VAD regions with speech missing from Whisper's text. `early` holds what
@@ -119,8 +119,36 @@ pub fn align_transcript(
             }
         }
     }
+    transcript.unwritten = unwritten(&transcript.words, &audio, aligner, cancelled)?;
     progress(1.0);
     Ok(measured)
+}
+
+/// The voices between `words` in which the word timing model hears more than a hesitation (`says_more`), so words that
+/// recognition left out.
+fn unwritten(words: &[Word], audio: &[f32], aligner: &Aligner, cancelled: &dyn Fn() -> bool) -> Result<Vec<Times>> {
+    let gaps: Vec<_> = words
+        .windows(2)
+        .map(|pair| Times { start_us: pair[0].end_us, end_us: pair[1].start_us })
+        .filter(|gap| gap.end_us - gap.start_us >= HESITATION_US)
+        .collect();
+    let peak = |part: &[f32]| (part.iter().fold(0.0f32, |most, s| most.max(s.abs())) * 255.0).round().min(255.0) as u8;
+    let peaks: Vec<u8> = audio.chunks(16_000 / 50).map(peak).collect();
+    let mut found = Vec::new();
+    for voice in hesitations(&peaks, &gaps).into_iter().flatten() {
+        if says_more(&aligner.letters(audio, voice, cancelled)?) {
+            found.push(voice);
+        }
+    }
+    Ok(found)
+}
+
+/// Whether `letters` are more than somebody who hesitates says: a drawn-out vowel, so a few with another consonant than
+/// those of "ähm", or many, are words.
+fn says_more(letters: &str) -> bool {
+    const HESITATING: &str = "aeiouyäöüéèêáíóúůýěəhmnаеєиіїоуюяґгмнхэы";
+    let letters: Vec<char> = letters.nfc().flat_map(char::to_lowercase).filter(|c| c.is_alphabetic()).collect();
+    letters.len() >= 8 || letters.len() >= 2 && letters.iter().any(|&c| !HESITATING.contains(c))
 }
 
 /// Hears each transcript sent on `transcripts`, the words so far as recognition goes on, with the word timing model
@@ -156,7 +184,7 @@ fn normalise(text: &str) -> String {
     if text.chars().any(|c| c.is_ascii_digit()) {
         return "#".into();
     }
-    text.nfd().flat_map(char::to_lowercase).filter(char::is_ascii_alphabetic).collect()
+    text.nfd().flat_map(char::to_lowercase).filter(|c| c.is_alphabetic()).collect()
 }
 
 fn number(word: &str) -> bool {
@@ -277,5 +305,11 @@ mod tests {
         assert!(mismatch(&words("a krysař"), &words("a krysař a")).1.is_empty());
         assert!(!mismatch(&words("a krysař"), &words("a krysař stále")).1.is_empty());
         assert!(!mismatch(&words("A tak mám auto"), &words("a tak a tak mám auto")).1.is_empty());
+        assert!(!mismatch(&words("Я маю авто"), &words("я маю нове гарне авто")).1.is_empty());
+    }
+    #[test]
+    fn a_voice_between_words_that_says_more_is_no_hesitation() {
+        assert!(["glaube", "noch", "de", "ГЛЯНЬ"].into_iter().all(says_more));
+        assert!(!["ähm", "eee", "", "em", "EH"].into_iter().any(says_more));
     }
 }

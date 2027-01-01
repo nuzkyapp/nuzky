@@ -1235,7 +1235,7 @@ The models transcribe can use, as Settings › Models compares them: size, downl
 
 ### transcribe
 
-Recognise what is said, with a time for every word. Needed once for each recording before anything that works with words. It runs on this device unless the user has ElevenLabs transcribe, which charges their account and needs their agreement to the price. The first time for English or Czech it also downloads a model that times the words (207 or 373 MB) without asking, unless it is there.
+Recognise what is said, with a time for every word. Needed once for each recording before anything that works with words. It runs on this device unless the user has ElevenLabs transcribe, which charges their account and needs their agreement to the price. The first time in a language it also downloads a model that times the words (207 to 373 MB, one for all languages but English and Czech) without asking, unless it is there.
 
 **Access:** Changes Nuzky's own data on this computer.
 
@@ -1272,7 +1272,7 @@ Recognise what is said, with a time for every word. Needed once for each recordi
 <details>
 <summary>Full description, as agents read it</summary>
 
-Recognise source files on this device and store reusable word timestamps. Omit asset_ids to recognise every heard asset lacking a stored transcript (includes detached sound and the user's own sound files such as a voice-over; sound library music and effects are never heard). Supply asset_ids and name another model or language to recognise them again, only when the user wants that; otherwise a file with a transcript keeps it and the answer says so. Omit language unless the user names it: it is their pick in Nuzky, else the one heard. sounds_like names the language a file sounds like when its words are wrong; ask the user before passing it. MODEL_WEAK: ask the user to pick the better model in Settings › Models, or name the model used to go on all the same. model defaults to the one the user picked in Settings, else the most accurate installed that is not that weak in the language (list_speech_models). model "elevenlabs" sends the sound to the user's ElevenLabs account, which charges about $0.20 an hour: only when they ask for it or chose it in the app, and PRICE_UNCONFIRMED says what to ask them first. When none is installed and model is left out, the open Nuzky app asks the user to download one (phase waiting_for_user) and the job goes on by itself; keep waiting. MODEL_DECLINED: the user said no or stopped the download; do not call transcribe again, tell the user what you can do without a transcript. Without the app MODEL_MISSING says what to tell the user. The word timing model of the recognised language (Czech, English) is downloaded once and measures word times; without it they are estimates. Returns job_id; wait with job action wait and call it again while running. Result assets lists asset_id, words count, language and word_times: measured or estimated; skipped lists those whose file cannot be read (MEDIA_MISSING: relink_media). Then use get_transcript.
+Recognise source files on this device and store reusable word timestamps. Omit asset_ids to recognise every heard asset lacking a stored transcript (includes detached sound and the user's own sound files such as a voice-over; sound library music and effects are never heard). Supply asset_ids and name another model or language to recognise them again, only when the user wants that; otherwise a file with a transcript keeps it and the answer says so. Omit language unless the user names it: it is their pick in Nuzky, else the one heard. sounds_like names the language a file sounds like when its words are wrong; ask the user before passing it. MODEL_WEAK: ask the user to pick the better model in Settings › Models, or name the model used to go on all the same. model defaults to the one the user picked in Settings, else the most accurate installed that is not that weak in the language (list_speech_models). model "elevenlabs" sends the sound to the user's ElevenLabs account, which charges about $0.20 an hour: only when they ask for it or chose it in the app, and PRICE_UNCONFIRMED says what to ask them first. When none is installed and model is left out, the open Nuzky app asks the user to download one (phase waiting_for_user) and the job goes on by itself; keep waiting. MODEL_DECLINED: the user said no or stopped the download; do not call transcribe again, tell the user what you can do without a transcript. Without the app MODEL_MISSING says what to tell the user. The word timing model of the recognised language is downloaded once and measures word times; without it they are estimates. Returns job_id; wait with job action wait and call it again while running. Result assets lists asset_id, words count, language and word_times: measured or estimated; skipped lists those whose file cannot be read (MEDIA_MISSING: relink_media). Then use get_transcript.
 
 </details>
 
@@ -1365,6 +1365,7 @@ Find things in the video: repeated sentences, filler words, silences, loudness, 
       "why": "only whole take"
     }
   ],
+  "maybe_fillers": [],
   "review": [],
   "revision": 0,
   "suggested_delete": [[0, 6]],
@@ -1380,8 +1381,8 @@ Find things in the video: repeated sentences, filler words, silences, loudness, 
 Local analysis, by kind. The guide's topic named with a kind (get_guide) says what its result means and what to do with it.
 
 Of the whole timeline, without asset_id, answering at once with words numbered exactly as get_transcript (same transcript_key); TRANSCRIPT_MISSING while a heard clip is untranscribed:
-- retakes (topic cut; takes and takes_key: topic restore): groups of attempts at one sentence, also inside one sentence: sentences, keep (an index), why; fillers; unfinished, words said again right after; review, with a reason; suggested_delete: INCLUSIVE word ranges ready for edit_transcript delete. Sentences and fillers are from-to [what is wrong with it] text; get_transcript times the words.
-- fillers (topic cut): fillers as in retakes and hesitations {after_word,start_us,end_us}, voice of at least 0.15 s between two words of one clip.
+- retakes (topic cut; takes and takes_key: topic restore): groups of attempts at one sentence, also inside one sentence: sentences, keep (an index), why; fillers; maybe_fillers, words that may carry meaning, yours to decide; unfinished, words said again right after; review, with a reason; suggested_delete: INCLUSIVE word ranges ready for edit_transcript delete. Sentences and fillers are from-to [what is wrong with it] text; get_transcript times the words.
+- fillers (topic cut): fillers and maybe_fillers as in retakes and hesitations {after_word,start_us,end_us}, voice of at least 0.15 s between two words of one clip.
 - emphasis (topic zoom): zooms {from,to,start_us,end_us,text,score,scale}, sentences of 1.2-8 s and three words or more, loudness against the median sentence; scale 1.15-1.3 by score.
 AUDIO_NOT_READY names a job that prepares the sound of the files; wait with job action wait, then analyze again.
 
@@ -1395,7 +1396,7 @@ Of one file, with asset_id, as a job, in source microseconds:
 - loudness: dbfs, RMS per window_us from range_us[0] on (up to 600 values, or 3000 with window_us given), loudest [[at_us, dbfs]] in 0.1 s, integrated_lufs (null for silence) and true_peak_dbtp of the whole file.
 - scenes: threshold (0.18), min_gap_us (300000).
 - beats of a song (topic beats): bpm (folded into 78-160), confidence 0..1 (under 0.3 there is no steady beat to cut to), beats (how many), first_downbeat (index of the first beat that starts a 4/4 bar), steady_from_us (beats before it continue its grid back through an intro), beats_us from index first_listed on (past 64 beats only those in range_us), drops [{beat, at_us, rise_db}] and sections [{beat, at_us, level_db}].
-- fillers: dictionary fillers and stutters in the file's stored words (Czech and English) and hesitations; transcribe first.
+- fillers: hesitation sounds and words that may fill a sentence in the file's stored words, stutters in Czech and English, and hesitations; transcribe first.
 
 </details>
 
@@ -3398,7 +3399,7 @@ Change the creator's editing style, which every agent follows in all their video
 
 ### measure_template
 
-Measure how a finished video is edited, to cut another one like it. It keeps numbers, never the picture or the words. The first time for English or Czech it also downloads the model that times words (207 or 373 MB) without asking, also without `--allow-write`.
+Measure how a finished video is edited, to cut another one like it. It keeps numbers, never the picture or the words. The first time in a language it also downloads the model that times words (207 to 373 MB, one for all languages but English and Czech) without asking, also without `--allow-write`.
 
 **Access:** Only reads without `link`. Otherwise it changes Nuzky's own data on this computer. Uses the internet.
 

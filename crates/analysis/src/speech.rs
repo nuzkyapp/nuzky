@@ -95,6 +95,9 @@ pub struct Transcript {
     /// The language Whisper clearly hears in it, whatever was requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heard: Option<String>,
+    /// Where the word timing model hears words the text lacks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unwritten: Vec<Range>,
 }
 
 /// The language speech is recognised in: the one asked for, or with "auto" the one Whisper hears.
@@ -152,7 +155,13 @@ pub fn transcribe_by_region<'a>(
         }
     };
     ensure!(audio.iter().all(|s| s.is_finite()), "Speech audio contains non-finite samples");
-    let mut transcript = Transcript { language: language.into(), words: Vec::new(), segments: Vec::new(), heard: None };
+    let mut transcript = Transcript {
+        language: language.into(),
+        words: Vec::new(),
+        segments: Vec::new(),
+        heard: None,
+        unwritten: Vec::new(),
+    };
     if audio.is_empty() {
         progress(1.0);
         return Ok((transcript, Vec::new()));
@@ -358,7 +367,13 @@ impl<'a> Recogniser<'a> {
         let state = self.state.as_ref().expect("recognise comes first");
         let language =
             whisper_rs::get_lang_str(state.full_lang_id_from_state()).context("Missing detected language")?;
-        let mut said = Transcript { language: language.into(), words: Vec::new(), segments: Vec::new(), heard: None };
+        let mut said = Transcript {
+            language: language.into(),
+            words: Vec::new(),
+            segments: Vec::new(),
+            heard: None,
+            unwritten: Vec::new(),
+        };
         let end_token = self.context().token_eot();
         append_segments(state, end_token, mapping, alone, &mut said, &cancelled)?;
         let (mut tokens, mut sure) = (0, 0.0);
@@ -483,7 +498,13 @@ pub(crate) fn recognise_again(
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(f32),
 ) -> Result<Transcript> {
-    let mut transcript = Transcript { language: language.into(), words: Vec::new(), segments: Vec::new(), heard: None };
+    let mut transcript = Transcript {
+        language: language.into(),
+        words: Vec::new(),
+        segments: Vec::new(),
+        heard: None,
+        unwritten: Vec::new(),
+    };
     let hint = hint_tokens(recogniser.context(), names);
     recogniser.new_state()?;
     recognise_regions(recogniser, audio, pieces, &hint, &mut transcript, cancelled, progress, &mut |_, _| {})?;

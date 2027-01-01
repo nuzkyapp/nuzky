@@ -49,6 +49,8 @@ const MIN_SHARE_US: i64 = 100_000;
 const MAX_SHIFT_US: i64 = 1_500_000;
 /// Spans the model hears at once, each on all cores: one alone left most cores waiting between its matrix products.
 const HEARD_AT_ONCE: usize = 4;
+/// Sound around a voice the model is asked about, as it hears letters by those beside them.
+const AROUND_US: i64 = 400_000;
 /// A model with more tokens than any one alphabet has knows many scripts.
 const MANY_TOKENS: usize = 1000;
 /// Phones hear one span after another as they are placed: each span heard at once holds its own working memory, about
@@ -318,6 +320,30 @@ impl Aligner {
         });
         anyhow::ensure!(!cancelled(), "CANCELLED: transcription cancelled");
         Ok(done)
+    }
+
+    /// The letters the model hears in `range` of `audio`, mono at 16 kHz, heard with what is around it.
+    pub(crate) fn letters(&self, audio: &[f32], range: crate::Range, cancelled: &dyn Fn() -> bool) -> Result<String> {
+        let sample = |us: i64| ((us.max(0) as i128 * 16_000 / 1_000_000) as usize).min(audio.len());
+        let (first, last) = (sample(range.start_us - AROUND_US), sample(range.end_us + AROUND_US));
+        if last <= first + RECEPTIVE {
+            return Ok(String::new());
+        }
+        let emissions = self.emissions(&audio[first..last], cancelled)?;
+        let (blank, separator) = (emissions.column(self.alphabet.blank), emissions.column(self.alphabet.separator));
+        let mut previous = blank;
+        let mut letters = String::new();
+        for frame in 0..emissions.frames {
+            let row = emissions.row(frame);
+            let best = (0..row.len()).max_by(|&a, &b| row[a].total_cmp(&row[b]));
+            let at = sample_us(first) + frame as i64 * FRAME_US;
+            if best != previous && best != blank && best != separator && (range.start_us..range.end_us).contains(&at) {
+                let heard = best.and_then(|best| emissions.token(best));
+                letters.push_str(heard.map_or("", |token| &self.model.tokens[token]));
+            }
+            previous = best;
+        }
+        Ok(letters)
     }
 
     fn greedy(&self, emissions: &Emissions, origin: i64) -> Vec<Word> {

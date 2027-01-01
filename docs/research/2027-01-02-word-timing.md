@@ -39,6 +39,8 @@ How far the start of a word is from where it is said. "Over 100 ms" is the share
 
 **Whisper rarely writes the sounds themselves.** It wrote none in those 33,592 words, though people hesitate there. Such a sound is then a pause that a voice fills: with exact word times Nuzky finds it in the sound in every language, as it does in Czech and English, and shows it as Hesitation. The lists matter where Whisper does write it, and for transcripts made with ElevenLabs, which Nuzky asks to write them.
 
+**Not every voice between words is a hesitation.** The same recordings had 344 such voices, and in at least 45 of them the text has words that Whisper left out, which Remove retakes and pauses would have cut as hesitations, in Czech and English too. Now Nuzky hears again the places where the word timing model hears more than the text says, which it did only in Latin letters before, and then asks that model about every voice left: one in which it hears letters other than a drawn-out vowel, as in "ähm", is words and stays. Checked on the voices with what is said around them, cut out and recognised again: in German, Spanish, French, Italian and Slovak 15 of the 39 places with missing words still have a voice that is cut. The model hears no letters in 14 of them and "emi" in one; what is there is the hesitation beside the words.
+
 **In ordinary sentences nothing goes.** Every different sentence of FLEURS, about 1950 and 32,000 to 49,000 words a language, went through what Remove retakes and pauses cuts: none of the 286,000 words in Slovak, German, Polish, Spanish, French, Italian and Ukrainian was taken, and six were pointed at.
 
 ## Again

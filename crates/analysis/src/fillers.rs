@@ -134,6 +134,7 @@ mod tests {
             language: "cs".into(),
             segments: vec![],
             heard: None,
+            unwritten: Vec::new(),
             words: text
                 .split_whitespace()
                 .enumerate()

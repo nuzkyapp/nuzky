@@ -480,6 +480,11 @@ fn recognise_with(
             .collect(),
         alignment: aligner.filter(|_| measured).map(|(_, m)| m.id.to_owned()),
         heard: result.heard,
+        unwritten: result
+            .unwritten
+            .iter()
+            .map(|range| TimeRange { start_us: range.start_us, end_us: range.end_us })
+            .collect(),
     };
     store.put(asset, &record)?;
     Ok(record)
@@ -687,6 +692,8 @@ pub struct Derived {
     pub originals: HashMap<(String, i64, String), String>,
     /// The language recognised in each heard file.
     pub languages: HashMap<String, String>,
+    /// Where words are heard in each heard file that its transcript lacks, in its own time.
+    pub unwritten: HashMap<String, Vec<TimeRange>>,
     /// Some heard file's word times are recognition's estimates, not measured in its sound.
     pub estimated: bool,
     pub(crate) retakes: std::sync::OnceLock<nuzky_analysis::Retakes>,
@@ -720,6 +727,7 @@ impl Derived {
             unavailable: Vec::new(),
             originals,
             languages: HashMap::new(),
+            unwritten: HashMap::new(),
             estimated: false,
             retakes: Default::default(),
         }
@@ -785,6 +793,7 @@ impl Derived {
 pub fn derive(project: &Project, store: &TranscriptStore) -> Result<Derived> {
     let mut sources = HashMap::new();
     let mut languages = HashMap::new();
+    let mut unwritten = HashMap::new();
     let mut untranscribed = Vec::new();
     let mut unavailable = Vec::new();
     let mut estimated = false;
@@ -803,6 +812,7 @@ pub fn derive(project: &Project, store: &TranscriptStore) -> Result<Derived> {
             Some(record) => {
                 if plays {
                     languages.insert(asset.id.clone(), record.language);
+                    unwritten.insert(asset.id.clone(), record.unwritten);
                     estimated |= record.alignment.is_none();
                 }
                 sources.insert(asset.id.clone(), record.words);
@@ -817,7 +827,7 @@ pub fn derive(project: &Project, store: &TranscriptStore) -> Result<Derived> {
             None => {}
         }
     }
-    Ok(Derived { languages, unavailable, estimated, ..Derived::new(project, sources, untranscribed) })
+    Ok(Derived { languages, unwritten, unavailable, estimated, ..Derived::new(project, sources, untranscribed) })
 }
 
 /// The heard files `transcribe` has yet to read; one whose file or transcript cannot be read is not among them.
@@ -1649,10 +1659,14 @@ pub fn hesitations(project: &Project, derived: &Derived, cache_dir: &Path) -> Ve
                 end_us: source_time(clip, words[i + 1].start_us),
             })
             .collect();
+        let unwritten = derived.unwritten.get(asset_id).map_or(&[][..], Vec::as_slice);
         for (&(i, clip), range) in gaps.iter().zip(nuzky_analysis::hesitations(&peaks, &ranges)) {
             let (Some(range), Some(retime)) = (range, Retime::of(clip)) else {
                 continue;
             };
+            if unwritten.iter().any(|said| said.start_us < range.end_us && range.start_us < said.end_us) {
+                continue;
+            }
             let place = |t: i64| {
                 (clip.start_us + retime.offset_of(t as f64).round() as i64)
                     .clamp(words[i].end_us, words[i + 1].start_us)
@@ -3543,7 +3557,7 @@ pub(crate) mod tests {
             }
         });
         let model = nuzky_analysis::AlignModel {
-            language: "cs",
+            languages: &["cs"],
             id: "test",
             file: "model.gguf",
             url,

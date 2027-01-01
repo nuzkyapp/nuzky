@@ -693,7 +693,7 @@ nuzky speech-models en
 
 ### nuzky speech-models download
 
-Download one of those models. Needed once before anything that works with words. With `en` or `cs` it also downloads the model that times the words.
+Download one of those models. Needed once before anything that works with words. With a language it also downloads the model that times its words.
 
 ```text
 nuzky speech-models download <model id> [<language>]

@@ -81,7 +81,7 @@ fn main() -> Result<()> {
                         .or_else(|| model.parent().map(|p| p.join(nuzky_analysis::VAD_MODEL)).filter(|p| p.is_file()))
                         .or_else(|| find_model(nuzky_analysis::VAD_MODEL))
                         .context("Pass --vad-model with a local Silero model path")?;
-                    transcribe_by_region(
+                    let (mut transcript, regions) = transcribe_by_region(
                         AudioSource::Asset { asset: &asset, cache: &cache },
                         &model,
                         &vad,
@@ -90,8 +90,24 @@ fn main() -> Result<()> {
                         || false,
                         |_| {},
                         |_, _| {},
-                    )?
-                    .0
+                    )?;
+                    // As the app does, which hears again what recognition left out.
+                    if let Some(path) = timing.take() {
+                        let aligner = nuzky_analysis::Aligner::load(&path)?;
+                        nuzky_analysis::align_transcript(
+                            &mut transcript,
+                            &regions,
+                            &asset,
+                            &cache,
+                            &aligner,
+                            None,
+                            &model,
+                            &names,
+                            &|| false,
+                            &mut |_| {},
+                        )?;
+                    }
+                    transcript
                 }
             };
             if known_times || timing.is_some() {
