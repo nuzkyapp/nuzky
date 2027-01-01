@@ -4,11 +4,11 @@ import { create } from 'zustand';
 
 import { allClips, isCaptionTrack, isSpeechCaptionTrack, perProject } from '../../../src/lib/project';
 import type { CaptionLook } from '../../../src/lib/textStyle';
-import { SPEECH_LANGUAGES, languageName, speaks } from '../../../src/lib/transcript';
+import { languageName, speaks } from '../../../src/lib/transcript';
 import { listen } from '../../modules/nuzky-engine';
-import { showActionSheet } from '../ActionSheet';
 import { aiReady, followProject, loadModels, send, useAi } from '../ai';
 import { call, edit, fail, message, result, sessionEpoch, useEngine } from '../engine';
+import { askLanguage } from '../languages';
 import { say } from '../Messages';
 import { useSettings } from '../settings';
 import type { Clip, Project, Track } from '../types';
@@ -171,20 +171,11 @@ export async function translateCaptions(language: string) {
   }
 }
 
-/** Lets the user choose the language to translate into, English first, among those without captions yet. */
+/** Lets the user choose the language to translate into among those without captions yet. */
 export function chooseTranslation(project: Project, speech: string | null) {
   if (!canTranslate()) return;
-  const taken = new Set([speech, 'auto', ...captionTracks(project).translations.map((t) => t.translation)]);
-  const free = SPEECH_LANGUAGES.filter(([code]) => !taken.has(code)).sort(([a], [b]) => Number(b === 'en') - Number(a === 'en'));
-  showActionSheet(
-    {
-      title: 'Translate the captions into',
-      options: [...free.map(([, name]) => name), 'Cancel'],
-      cancelButtonIndex: free.length,
-      userInterfaceStyle: 'dark',
-    },
-    (i) => free[i] && translateCaptions(free[i][0]),
-  );
+  const taken = [speech ?? '', ...captionTracks(project).translations.map((t) => t.translation ?? '')];
+  askLanguage({ title: 'Translate the captions into', without: taken, onPick: translateCaptions });
 }
 
 export async function deleteCaptions(track: Track, name: string) {

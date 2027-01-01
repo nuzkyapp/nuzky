@@ -6,7 +6,8 @@ import Svg, { Path } from 'react-native-svg';
 
 import { CAPTION_STYLES } from '../../../src/lib/presets';
 import { captionPlace } from '../../../src/lib/project';
-import { SPEECH_LANGUAGES } from '../../../src/lib/transcript';
+import { ofLocale } from '../../../src/lib/languages';
+import { AUTO, languageName } from '../../../src/lib/transcript';
 import { mainClips, projectDuration } from '../editor/state';
 import { useFrame } from '../editor/panels/CaptionLook';
 import { Waveform } from '../editor/panels/Waveform';
@@ -157,14 +158,12 @@ function Tool({ tool: { label, Icon, on, main, why, onPress }, rect, order }: { 
   );
 }
 
-const phoneLanguage = () => Intl.DateTimeFormat().resolvedOptions().locale.slice(0, 2).toLowerCase();
-
 /** The language spoken in the video, which the captions need; until one is chosen it is taken for the phone's, and Nuzky
  * still tells it from the sound. */
 export function LanguagePill({ foot }: { foot: number }) {
   const chosen = useSettings((s) => s.speechLanguage);
-  const code = chosen === 'auto' ? phoneLanguage() : chosen;
-  const name = SPEECH_LANGUAGES.find(([id]) => id === code && id !== 'auto')?.[1];
+  const code = chosen === AUTO ? ofLocale(Intl.DateTimeFormat().resolvedOptions().locale) : chosen;
+  const name = code && languageName(code);
   const change = () => {
     chooseWhileListening(true);
     chooseLanguage(() => chooseWhileListening(false));

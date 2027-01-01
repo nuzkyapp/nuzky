@@ -124,6 +124,7 @@ pub fn save(mut style: CaptionPreset) -> Result<Vec<CaptionPreset>> {
     let _lock = lock()?;
     let mut styles = read()?;
     style.name = style.name.trim().into();
+    style.style.language = None;
     name_available(&style.name, &styles)?;
     validate(&style)?;
     styles.push(style);

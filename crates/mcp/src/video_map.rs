@@ -1008,7 +1008,7 @@ fn writing_placed(canvas: &Canvas, asset: &Asset, texts: &[Line], face: Option<[
     let whole = open_area(canvas);
     let least = least_height(canvas);
     let all = placed(canvas, asset, &lines, whole)?;
-    let said = |block: &[&Line]| block.iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join(" ");
+    let said = |block: &[&Line]| nuzky_engine::writing::join(block.iter().map(|(text, _)| text));
     let mut blocks: Vec<_> = blocks(&lines)
         .into_iter()
         .filter_map(|block| {
@@ -1130,7 +1130,7 @@ fn speaker_face(samples: &[Sample]) -> Option<[f32; 4]> {
 }
 
 fn says_something(text: &str) -> bool {
-    text.chars().count() >= 15 && text.split_whitespace().count() >= 3
+    nuzky_engine::writing::letters_wide(text) >= 15 && nuzky_engine::writing::words(text).count() >= 3
 }
 
 /// How high lines of writing are, in canvas pixels, and the transform of the clip that shows them so.
@@ -1320,7 +1320,7 @@ fn sentences(words: &[TimelineWord]) -> Vec<(usize, usize)> {
     for [a, b] in transcript::sentences(words) {
         let from_word = *from.get_or_insert(a);
         let gap = words.get(b + 1).is_none_or(|next| next.start_us - words[b].end_us >= 600_000);
-        if gap || words[b].text.trim_end().ends_with(['.', '!', '?', '…']) {
+        if gap || words[b].text.trim_end().ends_with(['.', '!', '?', '…', '。', '！', '？', '؟']) {
             out.push((from_word, b));
             from = None;
         }

@@ -153,6 +153,7 @@ const groups = [
       fromFiles({ name: 'Emoji and stickers', licence: 'Apache-2.0, CC0-1.0 and Unicode-3.0' }, stickers.map((name) => assets('stickers', name))),
       fromFiles({ name: 'Voices of Read aloud', licence: 'Apache-2.0' }, [assets('voices', 'CREDITS.txt')]),
       fromFiles({ name: 'Songs and sound effects', licence: 'CC0-1.0' }, [assets('sounds', 'CC0-1.0.txt')]),
+      fromFiles({ name: 'Phrases of Chinese and Japanese (BudouX, OpenCC)', licence: 'Apache-2.0', url: 'https://github.com/google/budoux' }, [assets('phrases', 'LICENSE')]),
       fromFiles({ name: 'Simple Icons', licence: 'CC0-1.0', url: 'https://simpleicons.org' }, [assets('sounds', 'CC0-1.0.txt')]),
     ],
   },

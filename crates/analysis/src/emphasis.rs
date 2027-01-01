@@ -321,7 +321,7 @@ fn select_paced(words: &[TimelineWord], energy: &[Energy], timeline_us: i64, pun
                 to,
                 start_us: words[from].start_us,
                 end_us: words[to].end_us,
-                text: words[from..=to].iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" "),
+                text: nuzky_engine::writing::join(words[from..=to].iter().map(|w| w.text.trim())),
                 score: score as f64 / 100.0,
                 scale: scale as f64 / 100.0,
             }
@@ -475,7 +475,7 @@ fn sentences(words: &[TimelineWord]) -> Vec<(usize, usize)> {
     let mut out = Vec::new();
     let mut from = 0;
     for (i, word) in words.iter().enumerate() {
-        let ends = word.text.trim_end().ends_with(['.', '!', '?', '…'])
+        let ends = word.text.trim_end().ends_with(['.', '!', '?', '…', '。', '！', '？', '؟'])
             || words
                 .get(i + 1)
                 .is_none_or(|next| next.start_us - word.end_us >= SENTENCE_GAP_US || next.asset_id != word.asset_id);

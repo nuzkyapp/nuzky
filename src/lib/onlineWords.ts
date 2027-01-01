@@ -1,6 +1,6 @@
 /** What both apps say about transcribing with ElevenLabs. The phone app shares it, so it imports nothing of Tauri, the store or the DOM. */
 import { formatDuration } from "./time";
-import { languageName } from "./transcript";
+import { countedIn, languageName } from "./transcript";
 import type { FallsShort, OnlineSpeech } from "./types";
 
 /** What stands for ElevenLabs where a speech model is named, as `MODEL` in crates/mcp/src/online_speech.rs. */
@@ -24,7 +24,7 @@ const wrong = (n: number) => Math.round(n);
 export function offerText({ model, language, wordsWrong, better, excellentThere }: FallsShort, device: Device) {
   const here = better ? "" : `, the best model this ${device} can run,`;
   return [
-    `${model}${here} gets about ${wrong(wordsWrong)} of 100 ${languageName(language)} words wrong.`,
+    `${model}${here} gets about ${wrong(wordsWrong)} of 100 ${languageName(language)} ${countedIn(language)} wrong.`,
     better && `${better.name} gets ${wrong(better.wordsWrong)}, but is much slower on this ${device}.`,
     excellentThere && "ElevenLabs says it gets 5 or fewer wrong.",
   ]

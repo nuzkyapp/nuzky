@@ -2,6 +2,7 @@
 
 use nuzky_engine::edit::{CaptionLayout, CaptionSegment};
 use nuzky_engine::model::CaptionWord;
+use nuzky_engine::writing;
 
 use crate::Word;
 use crate::phrasing::{Language, break_costs, ends_sentence};
@@ -99,7 +100,7 @@ pub fn group_words(
                 Some(&next) if next - said < grouping.hold_us + MIN_BLANK_US => next,
                 _ => cuts.iter().copied().filter(|&cut| cut >= said).fold(said + grouping.hold_us, i64::min),
             };
-            let text = group.iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ");
+            let text = writing::join(group.iter().map(|w| w.text.trim()));
             let words = group
                 .iter()
                 .map(|w| CaptionWord {
@@ -123,8 +124,8 @@ pub fn group_words(
 
 /// `Wrap` measured for the words of the captions, so no phrase tried is drawn.
 struct Fit {
-    widths: Vec<f32>,
-    space: f32,
+    /// Of each word, and of the space before it.
+    widths: Vec<(f32, f32)>,
     max_width: f32,
     max_lines: usize,
 }
@@ -132,20 +133,25 @@ struct Fit {
 impl Fit {
     fn of(words: &[Word], wrap: Option<Wrap>) -> Self {
         let Some(wrap) = wrap else {
-            return Self { widths: Vec::new(), space: 0.0, max_width: 0.0, max_lines: usize::MAX };
+            return Self { widths: Vec::new(), max_width: 0.0, max_lines: usize::MAX };
         };
         let outline_and_box = 2.0 * (wrap.width)("n") - (wrap.width)("nn");
         let space = ((wrap.width)("n n") - (wrap.width)("nn")).max(0.0);
-        let widths = words.iter().map(|w| (wrap.width)(w.text.trim()) - outline_and_box).collect();
-        Self { widths, space, max_width: wrap.max_width - outline_and_box, max_lines: wrap.max_lines }
+        let before = |i: usize| i.checked_sub(1).map_or("", |i| words[i].text.trim());
+        let widths = words.iter().enumerate().map(|(i, w)| {
+            let word = w.text.trim();
+            let apart = if writing::spaced(before(i), word) { space } else { 0.0 };
+            ((wrap.width)(word) - outline_and_box, apart)
+        });
+        Self { widths: widths.collect(), max_width: wrap.max_width - outline_and_box, max_lines: wrap.max_lines }
     }
 
     /// Whether the words from `start` to `end` wrap into no more lines than allowed.
     fn holds(&self, start: usize, end: usize) -> bool {
         let Some(widths) = self.widths.get(start..end) else { return true };
         let (mut lines, mut line) = (1, 0.0);
-        for width in widths {
-            let longer = if line > 0.0 { line + self.space + width } else { *width };
+        for (width, space) in widths {
+            let longer = if line > 0.0 { line + space + width } else { *width };
             if line > 0.0 && longer > self.max_width {
                 lines += 1;
                 line = *width;
@@ -173,8 +179,10 @@ fn phrases<'a>(
         let mut least = (i64::MAX, end - 1);
         let (mut shown, mut chars) = (0, 0);
         for start in (0..end).rev() {
-            shown += words[start].text.split_whitespace().count();
-            chars += words[start].text.trim().chars().count() + usize::from(start + 1 < end);
+            let word = words[start].text.trim();
+            shown += writing::words(word).count();
+            chars += writing::letters_wide(word);
+            chars += usize::from(start + 1 < end && writing::spaced(word, words[start + 1].text.trim()));
             let number = (start + 1..end).all(|i| continues_number(words[i - 1], words[i]));
             let over = shown > grouping.max_words.max(1) || chars > grouping.max_chars || !fit.holds(start, end);
             if !number && over {
@@ -210,11 +218,11 @@ fn phrases<'a>(
 /// in parts of up to `max_words`, which share its time by their length. A word too short to give each
 /// part a frame stays whole, since captions starting within a frame of each other merge into one.
 fn parts(word: &Word, max_words: usize, frame_us: i64) -> Vec<Word> {
-    let shown: Vec<&str> = word.text.split_whitespace().collect();
+    let shown: Vec<&str> = writing::words(&word.text).collect();
     if shown.len() <= max_words {
         return vec![word.clone()];
     }
-    let texts: Vec<String> = shown.chunks(max_words).map(|chunk| chunk.join(" ")).collect();
+    let texts: Vec<String> = shown.chunks(max_words).map(writing::join).collect();
     let total = texts.iter().map(|t| t.chars().count() as i64).sum::<i64>();
     let span = word.end_us - word.start_us;
     let mut said = 0;

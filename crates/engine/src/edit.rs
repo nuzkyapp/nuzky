@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::layout::{DEFAULT_BACKGROUND_BLUR, Layout};
 use crate::timelines::Shown;
+use crate::writing;
 use std::collections::HashMap;
 
 use crate::model::{
@@ -14,7 +15,7 @@ use crate::model::{
     LogProfile, LoopAnimation, Lut, MAX_CANVAS_SIDE, MAX_CLIP_EFFECTS, MAX_FPS, MAX_SCRIPT_CHARS, Mono, Project,
     ProjectTeam, ProjectTemplate, ReelCandidate, Room, Shape, ShapeKind, ShapeStyle, SpeedPoint, Stabilize, Stem,
     TextAlign, TextShadow, TextStyle, Thumbnail, ThumbnailFormat, Track, TrackKind, Transform, Transition, VoiceEffect,
-    WordCorrection, language_name, word_ranges,
+    WordCorrection, draws_by_language, language_name, word_ranges,
 };
 
 pub const MAIN_TRACK: &str = "main";
@@ -3406,7 +3407,11 @@ impl Project {
                             *tx = x;
                         }
                         if let Some(x) = style {
-                            *st = TextStyle { even_lines: st.even_lines || x.even_lines, ..x };
+                            *st = TextStyle {
+                                even_lines: st.even_lines || x.even_lines,
+                                language: st.language.take(),
+                                ..x
+                            };
                         }
                     }
                     ClipContent::Adjustment { adjust: adj, lut: lt } => {
@@ -3591,7 +3596,9 @@ impl Project {
         let min = min_duration(self);
         match cmd {
             EditCmd::AddCaptions { segments, style, anim_in, anim_out, transform, translation } => {
-                let clips = caption_clips(segments, &style, [anim_in, anim_out], transform, &self.canvas, min)?;
+                let language = translation.as_deref();
+                let clips =
+                    caption_clips(segments, &style, [anim_in, anim_out], transform, &self.canvas, language, min)?;
                 out.select = clips.iter().map(|c| c.id.clone()).take(1).collect();
                 self.tracks.push(Track {
                     id: new_id(),
@@ -3607,7 +3614,9 @@ impl Project {
             }
             EditCmd::ReplaceCaptions { track_id, segments, style, anim_in, anim_out, transform, ranges } => {
                 let ti = self.caption_track(&track_id)?;
-                let mut clips = caption_clips(segments, &style, [anim_in, anim_out], transform, &self.canvas, min)?;
+                let language = self.tracks[ti].translation.as_deref();
+                let mut clips =
+                    caption_clips(segments, &style, [anim_in, anim_out], transform, &self.canvas, language, min)?;
                 keep_marks(&self.tracks[ti].clips, &mut clips);
                 out.select = clips.iter().map(|c| c.id.clone()).take(1).collect();
                 if let Some(ranges) = ranges {
@@ -4272,7 +4281,7 @@ impl Project {
                 (ClipContent::Text { style, transform, .. }, ClipContent::Text { style: s, transform: t, .. }) => {
                     let (max_width, even_lines) =
                         if caption { (s.max_width, s.even_lines) } else { (style.max_width, style.even_lines) };
-                    *s = TextStyle { max_width, even_lines, ..style.clone() };
+                    *s = TextStyle { max_width, even_lines, language: s.language.take(), ..style.clone() };
                     *t = transform.clone();
                     clip.keyframes =
                         from.keyframes.iter().map(|k| Keyframe { t_us: stretch(k.t_us), ..k.clone() }).collect();
@@ -4607,6 +4616,7 @@ fn caption_clips(
     [anim_in, anim_out]: [Option<Animation>; 2],
     place: Option<TransformPatch>,
     canvas: &Canvas,
+    translation: Option<&str>,
     min: i64,
 ) -> Result<Vec<Clip>> {
     let layout = caption_layout(canvas);
@@ -4619,6 +4629,10 @@ fn caption_clips(
         style.max_width = safe_caption_width(canvas, transform.scale);
     }
     style.even_lines = true;
+    // The look of a translation comes from the captions of the speech, which are in another language.
+    if let Some(language) = translation {
+        style.language = draws_by_language(language).then(|| language.to_owned());
+    }
     segments.retain(|s| s.end_us > s.start_us && !s.text.trim().is_empty());
     segments.sort_by_key(|s| s.start_us);
     let mut merged: Vec<CaptionSegment> = Vec::with_capacity(segments.len());
@@ -4626,13 +4640,13 @@ fn caption_clips(
         let text = s.text.trim().to_string();
         // A highlight following other words than the ones shown would mark the wrong word.
         ensure!(
-            s.words.is_empty() || s.words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ") == text,
+            s.words.is_empty() || word_ranges(&text, &s.words).is_some(),
             "Caption words must be the caption text split at single spaces: {text:?}"
         );
         let start_us = s.start_us.max(0);
         match merged.last_mut() {
             Some(prev) if start_us < prev.start_us + min => {
-                prev.text = format!("{} {text}", prev.text);
+                prev.text = writing::join([&prev.text, &text]);
                 prev.end_us = prev.end_us.max(s.end_us);
                 // Both or neither keep their words, so the merged text still matches them.
                 if prev.words.is_empty() || s.words.is_empty() {
@@ -4734,13 +4748,20 @@ fn bounded_lut(lut: Lut) -> Lut {
 /// A caption corrected word for word keeps its timing: when the new text has as many words as were heard in it (split
 /// at single spaces and line breaks), each word takes its new text and keeps its times, whatever the text was in
 /// between, as while a word is deleted and typed again. A corrected word may hold a space ("na pivo"), so each takes as
-/// many as it had. Any other edit leaves the words as they were, so they no longer match and nothing is highlighted.
-fn retext_words(words: &mut [CaptionWord], new: &str) {
+/// many as it had. In writing without spaces nobody types word for word, so its phrases are timed anew (`time_phrases`).
+/// Any other edit leaves the words as they were, so they no longer match and nothing is highlighted.
+fn retext_words(words: &mut Vec<CaptionWord>, new: &str) {
     let apart = [' ', '\n'];
     let size = |word: &CaptionWord| word.text.split(apart).count();
     let mut left = new.trim_matches(apart);
     let typed = left.split(apart);
-    if typed.clone().any(str::is_empty) || typed.count() != words.iter().map(size).sum::<usize>() {
+    if typed.clone().any(str::is_empty) || words.is_empty() {
+        return;
+    }
+    if left.chars().any(writing::is_cjk) {
+        return time_phrases(words, left);
+    }
+    if typed.count() != words.iter().map(size).sum::<usize>() {
         return;
     }
     for word in words {
@@ -4749,6 +4770,50 @@ fn retext_words(words: &mut [CaptionWord], new: &str) {
         word.text = left[..end].into();
         left = left.get(end + 1..).unwrap_or_default();
     }
+}
+
+/// Times the phrases of `new` by the letters of `words`: what stayed at the start and at the end is said when it was, and
+/// what changed between takes the time of what it took the place of, by its length.
+fn time_phrases(words: &mut Vec<CaptionWord>, new: &str) {
+    let letters = |text: &str| text.chars().filter(|c| !c.is_whitespace()).collect::<Vec<char>>();
+    let old: Vec<char> = words.iter().flat_map(|word| letters(&word.text)).collect();
+    let now = letters(new);
+    let same = |a: &mut dyn Iterator<Item = (&char, &char)>| a.take_while(|(a, b)| a == b).count();
+    let start = same(&mut old.iter().zip(&now));
+    let end = same(&mut old[start..].iter().rev().zip(now[start..].iter().rev()));
+    let (gone, come) = (old.len() - start - end, now.len() - start - end);
+    let was = |at: usize| match at {
+        _ if at <= start => at as f64,
+        _ if at >= start + come => (at + old.len() - now.len()) as f64,
+        _ => start as f64 + (at - start) as f64 * gone as f64 / come as f64,
+    };
+    let time = |at: f64, ends: bool| {
+        let mut before = 0.0;
+        for (i, word) in words.iter().enumerate() {
+            let long = letters(&word.text).len() as f64;
+            let within = at - before;
+            if within < long || ends && within <= long || i + 1 == words.len() {
+                let part = if long > 0.0 { (within / long).clamp(0.0, 1.0) } else { 0.0 };
+                return word.start_us + ((word.end_us - word.start_us) as f64 * part).round() as i64;
+            }
+            before += long;
+        }
+        0
+    };
+    let mut at = 0;
+    let timed = writing::words(new).map(|text| {
+        let from = at;
+        at += letters(text).len();
+        let kept = words.iter().find(|word| word.text == text);
+        CaptionWord {
+            text: text.into(),
+            start_us: time(was(from), false),
+            end_us: time(was(at), true),
+            key: kept.is_some_and(|word| word.key),
+            marked: kept.and_then(|word| word.marked),
+        }
+    });
+    *words = timed.collect();
 }
 
 /// The words of a generated caption heard in it before `from` and from `to` on (clip time), each where its
@@ -4805,7 +4870,11 @@ fn set_words(clip: &mut Clip, kept: Vec<CaptionWord>) {
             for (i, word) in kept.iter().enumerate() {
                 if i > 0 {
                     let between = at(&kept[i - 1]).zip(at(word)).and_then(|(a, b)| text.get(a.end..b.start));
-                    said.push(if between.is_some_and(|between| between.contains('\n')) { '\n' } else { ' ' });
+                    if between.is_some_and(|between| between.contains('\n')) {
+                        said.push('\n');
+                    } else if writing::spaced(&said, &word.text) {
+                        said.push(' ');
+                    }
                 }
                 said.push_str(&word.text);
             }
@@ -5135,6 +5204,20 @@ impl Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_corrected_caption_without_spaces_keeps_when_its_phrases_are_said() {
+        let word = |text: &str, start_us, end_us| CaptionWord {
+            text: text.into(),
+            start_us,
+            end_us,
+            key: false,
+            marked: None,
+        };
+        let mut words = vec![word("今日は", 0, 300), word("天気です。", 300, 800)];
+        retext_words(&mut words, "今日は雨です。");
+        assert_eq!(words, [word("今日は", 0, 300), word("雨です。", 300, 800)]);
+    }
     use crate::model::BOX_RADIUS;
 
     fn asset(id: &str, kind: AssetKind, secs: i64) -> Asset {
@@ -5701,6 +5784,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            language: None,
             arrive_from: None,
         };
         let seg = |start_us, end_us, text: &str| CaptionSegment {
@@ -6877,6 +6961,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            language: None,
             arrive_from: None,
         };
         let seg =
@@ -7058,6 +7143,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            language: None,
             arrive_from: None,
         };
         let seg =
@@ -7068,6 +7154,7 @@ mod tests {
             [None, None],
             None,
             &Project::new("c").canvas,
+            None,
             33_334,
         )
         .unwrap();
@@ -7102,6 +7189,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            language: None,
             arrive_from: None,
         };
         p.apply(EditCmd::AddText {
@@ -7166,6 +7254,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            language: None,
             arrive_from: None,
         };
         let seg = CaptionSegment {
@@ -7229,6 +7318,7 @@ mod tests {
                 box_radius: BOX_RADIUS,
                 max_lines: None,
                 even_lines: false,
+                language: None,
                 arrive_from: None,
             };
             p.apply(EditCmd::AddCaptions {
@@ -7546,6 +7636,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            language: None,
             arrive_from: None,
         };
         p.apply(EditCmd::AddText {

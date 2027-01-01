@@ -3143,6 +3143,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            language: None,
             arrive_from: None,
         };
         for (id, start) in [("out", 0), ("in", 1_000_000)] {
@@ -3347,6 +3348,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            language: None,
             arrive_from: None,
         };
         // The longest reel caption, 15 characters, is wider than the safe area at 95 px and wraps.
@@ -3404,6 +3406,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            language: None,
             arrive_from: None,
         };
         let image = text.render("Ahoj světe", &style, 1.0, 972.0).image;
@@ -3480,6 +3483,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            language: None,
             arrive_from: None,
         };
         let word = |text: &str, start: i64, end: i64| CaptionWord {

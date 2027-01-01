@@ -1835,6 +1835,10 @@ export type FontFamilies = {
    * Those of `system` that only a team gave this computer.
    */
   teams: Array<string>,
+  /**
+   * Codes of the caption languages no font here has the letters of.
+   */
+  undrawnLanguages: Array<string>,
 };
 
 /**
@@ -4709,6 +4713,11 @@ export type TextStyle = {
    * made with it.
    */
   evenLines?: boolean,
+  /**
+   * The language of captions whose letters it changes (`draws_by_language`): the capital of i is İ in Turkish, and
+   * Chinese and Japanese draw the same characters a little differently.
+   */
+  language?: string | null,
   /**
    * `#rrggbb` the letters sharpen out of one by one, each word as it is said.
    */

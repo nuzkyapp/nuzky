@@ -186,6 +186,8 @@ struct Words {
     at_us: Option<i64>,
     /// Where Generate would caption: the selected clips, or the whole video.
     ranges: Option<Vec<TimeRange>>,
+    /// The language of the speech, once it is known.
+    language: Option<String>,
     seed: u64,
 }
 
@@ -285,6 +287,7 @@ impl Worker {
                 let seed = hash(&(base, key));
                 return Ok(Words {
                     project: project.clone(),
+                    language: transcript::spoken_language(&derived),
                     words: derived.caption_words(),
                     keys,
                     at_us: None,
@@ -300,6 +303,7 @@ impl Worker {
                     keys,
                     at_us: None,
                     ranges: None,
+                    language: None,
                     seed: hash(&(base, said_instead, at_us)),
                 });
             }
@@ -478,7 +482,7 @@ fn picture_words(project: &Project, cache: &Path) -> Result<Words> {
     scene.apply(fill)?;
     let (words, keys) = crate::pauses::stand_in_words(&scene, SAID, SAID_AT_US);
     let seed = hash(&("picture", serde_json::to_vec(&scene.canvas).unwrap_or_default()));
-    Ok(Words { project: scene, words, keys, at_us: Some(SAID_AT_US), ranges: None, seed })
+    Ok(Words { project: scene, words, keys, at_us: Some(SAID_AT_US), ranges: None, language: None, seed })
 }
 
 /// The captions Generate would make, all of them so they group as Generate groups them, keeping only those the tile
@@ -501,7 +505,7 @@ fn captions_shot(
         &words.words,
         &words.keys,
         &words.project,
-        preset,
+        transcript::in_language(preset, words.language.clone()),
         grouping,
         words.ranges.as_deref(),
         Default::default(),

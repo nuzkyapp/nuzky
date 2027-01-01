@@ -18,6 +18,7 @@ import {
   type TakeRows,
   type Token,
 } from '../../../../src/lib/transcript';
+import { joinWords } from '../../../../src/lib/writing';
 import type { TakeGroup } from '../../../../src/lib/types';
 import { useEngine } from '../../engine';
 import { sayWhy } from '../../Messages';
@@ -398,7 +399,7 @@ const TokenView = memo(function TokenView({
     if (cut.words.length > 0) {
       return (
         <Pressable {...common} accessibilityLabel={label} style={[styles.word, on && styles.picked]}>
-          <Text style={[styles.wordText, styles.struck]}>{cut.words.join(' ')}</Text>
+          <Text style={[styles.wordText, styles.struck]}>{joinWords(cut.words)}</Text>
         </Pressable>
       );
     }

@@ -286,10 +286,11 @@ fn weak_advice(stored: &Record) -> String {
         return format!(". Most words are wrong. {}", error.to_string().trim_start_matches("MODEL_NO_MEMORY: "));
     }
     format!(
-        ". {} gets about {:.0}% of {} words wrong: choose {} under Accuracy, then Transcribe again in Transcript",
+        ". {} gets about {:.0}% of {} {} wrong: choose {} under Accuracy, then Transcribe again in Transcript",
         speech_models::name(&stored.model),
         speech_models::words_wrong(&stored.model, &stored.language).unwrap_or_default().round(),
         language_name(&stored.language).unwrap_or("these"),
+        speech_models::counted(&stored.language),
         speech_models::name(speech_models::trusted(&stored.language)),
     )
 }

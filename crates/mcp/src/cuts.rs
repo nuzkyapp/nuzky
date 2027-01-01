@@ -45,7 +45,7 @@ pub(crate) fn list(project: &Project, words: &[TimelineWord], clip_ids: Option<&
                 "start_us": start,
                 "end_us": end,
                 "words": (!heard.is_empty()).then(|| [from, to - 1]),
-                "text": heard.iter().map(|word| word.text.trim()).collect::<Vec<_>>().join(" "),
+                "text": nuzky_engine::writing::join(heard.iter().map(|word| word.text.trim())),
             });
             describe(project, clip, &mut cut);
             cut["overlays"] = overlays

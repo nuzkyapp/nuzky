@@ -1114,6 +1114,14 @@ def keep_transcripts(r):
             os.replace(part, target)
 
 
+def pick_language(r, code, button='[data-spoken-language]'):
+    """Picks a language in the searchable list that `button` opens."""
+    r.s.run('document.querySelector(arguments[0]).click()', button)
+    option = "const o = document.querySelector(`[role=option][data-code='${arguments[0]}']`); if (!o) return false; o.click(); return true"
+    if not wait(lambda: r.s.run(option, code), 5):
+        raise AssertionError(f'{code} is not in the list of languages')
+
+
 def link_models(r, names=('ggml-small.bin', 'ggml-silero-v5.1.2.bin')):
     models = r.work / 'data/nuzky/models'
     models.mkdir(parents=True)

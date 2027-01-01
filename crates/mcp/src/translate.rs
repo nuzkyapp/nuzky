@@ -6,7 +6,8 @@ use anyhow::{Context, Result, ensure};
 use nuzky_analysis::{CaptionGrouping, Language, Word, group_words};
 use nuzky_engine::Project;
 use nuzky_engine::edit::{CaptionPreset, CaptionSegment, EditCmd, TransformPatch, translation_y};
-use nuzky_engine::model::{Canvas, Clip, ClipContent, TextStyle, Track, language_name};
+use nuzky_engine::model::{CAPTION_LANGUAGES, Canvas, Clip, ClipContent, TextStyle, Track, language_name};
+use nuzky_engine::writing::{self, ends_sentence};
 use sha2::{Digest, Sha256};
 
 use crate::team_style::Whose;
@@ -79,10 +80,6 @@ pub fn sentences(track: &Track) -> Vec<Sentence> {
     out
 }
 
-fn ends_sentence(text: &str) -> bool {
-    text.trim_end_matches(['"', '\'', '”', '“', '»', '«', ')', ']']).ends_with(['.', '!', '?', '…'])
-}
-
 /// What the sentences say and when, so translations of captions that changed since are refused.
 pub fn key(sentences: &[Sentence]) -> String {
     let mut hash = Sha256::new();
@@ -104,7 +101,7 @@ pub fn translated_segments(
     let language = Language::of(translations.iter().map(String::as_str));
     let mut segments = Vec::new();
     for (i, (sentence, text)) in sentences.iter().zip(translations).enumerate() {
-        let words: Vec<&str> = text.split_whitespace().collect();
+        let words: Vec<&str> = writing::words(text).collect();
         if words.is_empty() {
             continue;
         }
@@ -165,6 +162,13 @@ pub fn translated_look(
     (preset, transform)
 }
 
+/// Refuses a language Nuzky has no captions in, or none this device can draw.
+pub fn ensure_offered(language: &str) -> Result<()> {
+    let codes = || CAPTION_LANGUAGES.iter().map(|offered| offered.code.as_str()).collect::<Vec<_>>().join(", ");
+    ensure!(language_name(language).is_some(), "INVALID_LANGUAGE: captions translate into {}", codes());
+    crate::transcript::ensure_drawn(Some(language))
+}
+
 /// The edit that puts the translations into `language`'s track: a new one, or the same track again, keeping its look
 /// and place unless `look` or `transform` say otherwise.
 pub fn translation_edit(
@@ -175,10 +179,7 @@ pub fn translation_edit(
     transform: Option<TransformPatch>,
     source: &Track,
 ) -> Result<EditCmd> {
-    ensure!(
-        language_name(language).is_some(),
-        "INVALID_LANGUAGE: captions translate into cs, sk, en, de, pl, es, fr, it or uk"
-    );
+    ensure_offered(language)?;
     ensure!(!segments.is_empty(), "NO_CAPTIONS: every translation is empty");
     let kept = translation_track(project, language)
         .and_then(|track| Some((track, look_of(track)?, crate::transcript::placement(track))));

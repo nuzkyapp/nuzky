@@ -1,6 +1,7 @@
 import { clipOffset, motionOf, ownTransform, transformAt } from "./keyframes";
 import { US } from "./time";
 import type { Canvas, Clip, EditCmd, MotionKind, TimeRange, TranscriptView } from "./types";
+import { endsSentence } from "./writing";
 
 // The slow camera moves of a picture, for the desktop's Motion section and the phone's.
 
@@ -26,7 +27,7 @@ export function sentenceRange(clip: Clip, timeUs: number, view: TranscriptView):
   const words = view.words.filter((w) => w.endUs > timeUs);
   if (words.length === 0 || words[0].startUs >= end)
     return view.untranscribed.length > 0 ? "Transcribe the timeline first, so the sentence end is known." : "No speech after the playhead in this clip.";
-  const last = words.find((w, i) => /[.!?…]\s*$/.test(w.text) || (i + 1 < words.length && words[i + 1].startUs - w.endUs >= SENTENCE_GAP_US));
+  const last = words.find((w, i) => endsSentence(w.text) || (i + 1 < words.length && words[i + 1].startUs - w.endUs >= SENTENCE_GAP_US));
   return { startUs: Math.round(timeUs), endUs: Math.min(end, (last ?? words[words.length - 1]).endUs) };
 }
 

@@ -194,7 +194,7 @@
           "output": "JSON on the standard output.",
           "errors": "A language Nuzky does not know.",
           "example": "nuzky speech-models en",
-          "result": "{\n  \"language\": \"en\",\n  \"models\": [\n    {\n      \"download_mb\": 465,\n      \"downloaded\": false,\n      \"good_in\": [\n        \"en\",\n        \"de\",\n        \"es\",\n        \"it\"\n      ],\n      \"id\": \"small\",\n      \"name\": \"Balanced\",\n      …\n    },\n    …\n  ],\n  …\n}"
+          "result": "{\n  \"language\": \"en\",\n  \"models\": [\n    {\n      \"download_mb\": 465,\n      \"downloaded\": false,\n      \"good_in\": [\n        \"en\",\n        \"de\",\n        \"es\",\n        \"it\",\n        \"ko\",\n        \"pt\",\n        \"ru\"\n      ],\n      \"id\": \"small\",\n      \"name\": \"Balanced\",\n      …\n    },\n    …\n  ],\n  …\n}"
         },
         {
           "name": "speech-models download",

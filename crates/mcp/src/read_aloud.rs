@@ -500,7 +500,7 @@ fn record(made: &Made, asset: &Asset, voice: &Voice, transcripts: &TranscriptSto
     let segments = words
         .split_inclusive(|word| word.text.ends_with(['.', '!', '?', '…', '。', '！', '？']))
         .filter_map(|said| {
-            let text = said.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+            let text = nuzky_engine::writing::join(said.iter().map(|w| &w.text));
             Some(Segment { start_us: said.first()?.start_us, end_us: said.last()?.end_us, text })
         })
         .collect();
@@ -705,6 +705,12 @@ pub fn with_newest<T>(
             done => return done,
         }
     }
+}
+
+/// Refuses a voice whose words would become captions this device cannot draw, before anybody pays for the reading.
+pub fn check_captions(project: &Project, place: &Place, captions: bool, voice: &Voice) -> Result<()> {
+    let again = matches!(place, Place::Instead(id) if captioned(project, id));
+    if captions || again { crate::transcript::ensure_drawn(Some(&voice.language)) } else { Ok(()) }
 }
 
 /// Whether reading the clip `id` again changes captions too, those made from what it says.

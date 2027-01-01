@@ -546,7 +546,7 @@ fn join(a: &mut Clip, b: Clip) {
                 ..w
             }));
             let parts = [text.trim_matches([' ', '\n']), rest.trim_matches([' ', '\n'])];
-            *text = parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ");
+            *text = crate::writing::join(parts);
         }
     } else if let (ClipContent::Media { fade_out_us, .. }, ClipContent::Media { fade_out_us: last, .. }) =
         (&mut a.content, &b.content)

@@ -4,7 +4,7 @@ import { useEffect } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { MAX_NAMES, RETIRED_MODEL, languageName } from '../../src/lib/transcript';
+import { MAX_NAMES, RETIRED_MODEL, countedIn, experimentalNote, isExperimental, languageName } from '../../src/lib/transcript';
 import { prompt } from '../src/ActionSheet';
 import { DownloadProgress, DownloadStopped, useSpeechDownload } from '../src/components/SpeechDownload';
 import { say, sayWhy } from '../src/Messages';
@@ -88,7 +88,7 @@ export default function CaptionsModel() {
 
   /** How many words the model gets wrong in the spoken language, as Nuzky measured. */
   const accuracy = (model: Model) =>
-    model.wordsWrong === null ? '' : `${Math.round(model.wordsWrong)}% of words wrong in ${languageName(speech?.language ?? speechLanguage)}`;
+    model.wordsWrong === null ? '' : `${Math.round(model.wordsWrong)}% of ${countedIn(speech?.language ?? speechLanguage)} wrong in ${languageName(speech?.language ?? speechLanguage)}`;
   const askName = () =>
     (names?.length ?? 0) >= MAX_NAMES
       ? sayWhy(`Nuzky keeps up to ${MAX_NAMES} names. Delete one you no longer say first.`)
@@ -104,6 +104,7 @@ export default function CaptionsModel() {
         <Group>
           <Row label="Spoken language" value={languageName(speechLanguage)} disabled={running} onPress={() => chooseLanguage()} />
         </Group>
+        {isExperimental(speechLanguage) && <Text style={styles.note}>{experimentalNote(speechLanguage)}</Text>}
         <Group title="Model">
           {(speech?.models ?? []).map((model) => {
             const choice = { id: model.id, label: choiceLabel(model.id) };
@@ -235,6 +236,7 @@ const styles = StyleSheet.create({
   choiceLabel: { color: color.fg, fontFamily: font.medium, fontSize: 15 },
   choiceDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   size: { color: color.muted, fontFamily: font.regular, fontSize: 13, fontVariant: ['tabular-nums'] },
+  note: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18, paddingHorizontal: 16, marginTop: -10 },
   cannot: { color: color.fg, fontFamily: font.regular, fontSize: 14, lineHeight: 20, paddingHorizontal: 16 },
   remove: { color: color.accent, fontFamily: font.medium, fontSize: 13 },
   download: { backgroundColor: color.panel, borderRadius: 20, padding: 16, gap: 12 },

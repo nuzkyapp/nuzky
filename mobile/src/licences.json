@@ -343,6 +343,18 @@
      ]
     },
     {
+     "name": "Phrases of Chinese and Japanese (BudouX, OpenCC)",
+     "version": null,
+     "licence": "Apache-2.0",
+     "url": "https://github.com/google/budoux",
+     "texts": [
+      {
+       "by": [],
+       "text": 11
+      }
+     ]
+    },
+    {
      "name": "Simple Icons",
      "version": null,
      "licence": "CC0-1.0",

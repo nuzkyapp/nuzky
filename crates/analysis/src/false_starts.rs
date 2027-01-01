@@ -262,7 +262,7 @@ impl Said<'_> {
     }
 
     fn ends_sentence(&self) -> bool {
-        self.word.text.trim_end().ends_with(['.', '!', '?', '…'])
+        nuzky_engine::writing::ends_sentence(&self.word.text)
     }
 
     fn trails_off(&self) -> bool {

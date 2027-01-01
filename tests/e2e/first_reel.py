@@ -8,7 +8,7 @@ The export starts with the options the dialog saved once Reels & TikTok was pick
 import difflib, json, subprocess, time
 
 from e2e.corrections import Hands
-from e2e.harness import FIXTURES, MODELS, flow, link_models, preview_crop, preview_rect, press, wait
+from e2e.harness import FIXTURES, MODELS, flow, link_models, pick_language, preview_crop, preview_rect, press, wait
 from e2e.layout import resize
 from e2e.reel import (MODEL, RATE, check_captions, check_cut, check_file, check_words, db, heard, pcm, phrases, played,
                       recognise, truth, words)
@@ -33,9 +33,6 @@ COVERED = """return arguments[0].map((q) => document.querySelector(q)).filter((b
     return [[0.05, 0.2], [0.95, 0.2], [0.5, 0.5], [0.05, 0.8], [0.95, 0.8]].some(([x, y]) =>
       !b.contains(document.elementFromPoint(r.left + r.width * x, r.top + r.height * y)));
   }).map((b) => b.textContent.trim());"""
-CHOOSE = """const select = [...document.querySelectorAll('select')].find((s) => [...s.options].some((o) => o.value === arguments[0]));
-    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(select, arguments[0]);
-    select.dispatchEvent(new Event('change', {bubbles: true}));"""
 
 
 def setup(r):
@@ -217,7 +214,7 @@ def first_reel(r):
 
     # Captions as a new user makes them: Czech, the default accuracy, Generate.
     tab(r, 'captions')
-    r.s.run(CHOOSE, 'cs')
+    pick_language(r, 'cs')
     if not json.loads(r.s.call(SETUP, 'cs')['value'])['gpu']:
         # On the processor Nuzky suggests a quicker model; the checks below are for the one a GPU gets, which a person
         # picks as Most accurate.
