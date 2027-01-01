@@ -176,6 +176,7 @@ export function Timeline({ project, bottomInset, compact: low, strip, missing, o
   const lanes = useRef<ScrollViewInstance>(null);
   const visible = useRef(0);
   const scrolled = useRef(0);
+  const lanesHeight = useRef(0);
   const [lanesY] = useState(() => new Animated.Value(0));
   const [from] = useState(() => ({ x: (playhead() / 1e6) * useEditor.getState().zoom, y: 0 }));
   const placedFor = useRef('');
@@ -611,6 +612,15 @@ export function Timeline({ project, bottomInset, compact: low, strip, missing, o
   const showLanesNow = useEffectEvent(showLanes);
   useEffect(() => showLanesNow(), [bottomInset]);
 
+  /** The system moves the lanes back without a word once more of them fit, and the ruler over them has to follow. */
+  const keepInside = () => {
+    const most = Math.max(0, lanesHeight.current - room() - bottomInset);
+    if (scrolled.current <= most) return;
+    scrolled.current = most;
+    lanesY.setValue(most);
+    lanes.current?.scrollTo({ y: most, animated: false });
+  };
+
   /** The finger let the lanes go. */
   const rest = (e: NativeSyntheticEvent<NativeScrollEvent>) => {
     if (!useEditor.getState().panel) lanesLeft = { place: placeName(), tracks: trackIds, y: Math.max(0, e.nativeEvent.contentOffset.y) };
@@ -644,11 +654,16 @@ export function Timeline({ project, bottomInset, compact: low, strip, missing, o
       onLayout={(e) => {
         visible.current = e.nativeEvent.layout.height;
         place();
+        keepInside();
         showLanes();
       }}>
       <Animated.ScrollView
         ref={lanes}
         scrollEventThrottle={1}
+        onContentSizeChange={(_, height) => {
+          lanesHeight.current = height;
+          keepInside();
+        }}
         onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: lanesY } } }], {
           useNativeDriver: true,
           listener: (e: NativeSyntheticEvent<NativeScrollEvent>) => {
