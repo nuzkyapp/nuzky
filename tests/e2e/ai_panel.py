@@ -859,8 +859,8 @@ def ai_panel_chats(r):
       'offers choices, stops at once and keeps a failed message',
       before=setup, alone=not LINUX)
 def ai_panel(r):
-    r.check('the panel starts closed, with Ask AI in the top bar', panel(r) is None and r.s.run(
-        "return !![...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'Ask AI')"))
+    r.check('the panel starts closed, with Ask AI in the top bar', wait(lambda: r.s.run(
+        "return !![...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'Ask AI')"), 5) and panel(r) is None)
     r.s.run('document.body.focus()')
     r.key('j', ctrlKey=True)
     p = wait(lambda: panel(r), 5)
