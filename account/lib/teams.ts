@@ -58,6 +58,7 @@ export function createTeamTables(database: DatabaseSync) {
   CREATE TABLE IF NOT EXISTS team_invite_used (
     token_hash TEXT NOT NULL,
     user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+    invite_id TEXT NOT NULL,
     team_id TEXT NOT NULL REFERENCES team(id) ON DELETE CASCADE,
     at TEXT NOT NULL,
     PRIMARY KEY (token_hash, user_id)

@@ -222,16 +222,22 @@ export default function FillShots() {
         if (fillsShot(asset, shot)) cmds.push({ type: 'replaceClip', clipId: shot.clip.id, assetId: asset.id });
         else short.push(asset.name);
       });
-      // From here on the project names the files, so closing the screen no longer throws them away.
+      // From here on closing the screen throws away neither the files, which the project names, nor the project made.
       const brought = files.waiting.splice(0);
+      const { made } = files;
+      files.made = null;
       const after = await (cmds.length > 0 ? edit([...newAssets(now, assets), ...cmds]) : Promise.resolve(useEngine.getState().snapshot!)).catch((e) => {
-        if (files.closed) for (const waiting of brought) waiting.discard();
-        else files.waiting.push(...brought);
+        if (files.closed) {
+          for (const waiting of brought) waiting.discard();
+          if (made) discardProject(made).catch(() => {});
+        } else {
+          files.waiting.push(...brought);
+          files.made = made;
+        }
         throw e;
       });
       for (const waiting of brought) waiting.done();
       if (files.closed) return;
-      files.made = null;
       select(null);
       // The first shot still empty, else the moment of the card's picture, where the template's title shows.
       const waits = emptyShots(after.project)[0];

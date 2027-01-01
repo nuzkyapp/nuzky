@@ -560,6 +560,17 @@ impl Backend {
         )
     }
 
+    /// Whose style the client may change: the one it read last. What was agreed for a team never becomes the creator's own,
+    /// as once they sign out, nor the other way.
+    fn whose_style(&self, project: &Project) -> Result<Whose> {
+        let whose = Whose::of(project);
+        ensure!(
+            whose.owns(&self.style_read.lock().unwrap()),
+            "STYLE_CHANGED: this video goes by another style than the one you read. Call get_style and agree on the change with the user again."
+        );
+        Ok(whose)
+    }
+
     /// `fingerprint` is of the style this client's instructions were made of, which may be of another project than this.
     pub(crate) fn instructed(self, fingerprint: Option<String>) -> Self {
         if let Some(fingerprint) = fingerprint {
@@ -775,13 +786,7 @@ impl Backend {
             }
             "change_style" => {
                 let a: ChangeStyle = parse(arguments)?;
-                let whose = Whose::of(&state.project);
-                // What was agreed for a team never becomes the creator's own, as once they sign out, nor the other way.
-                ensure!(
-                    whose.owns(&self.style_read.lock().unwrap()),
-                    "STYLE_CHANGED: this video goes by another style than the one you read. Call get_style and agree on the change with the user again."
-                );
-                if let Whose::Team(team) = whose {
+                if let Whose::Team(team) = self.whose_style(&state.project)? {
                     let proposal = crate::team_style::change_for_agent(&team, &state.project.name, a.action)?;
                     return Ok(crate::team_style::told(&team, &proposal));
                 }
@@ -2742,7 +2747,7 @@ impl Backend {
             }
             TemplateTarget::Style => {
                 ensure!(args.run_id.is_none(), "INVALID_ARGUMENTS: the style needs no run_id");
-                if let Whose::Team(team) = Whose::of(&state.project) {
+                if let Whose::Team(team) = self.whose_style(&state.project)? {
                     let project = &state.project.name;
                     let proposal = crate::team_style::add_template(&team, project, &template, &args.leave_out)?;
                     return Ok(crate::team_style::told(&team, &proposal));

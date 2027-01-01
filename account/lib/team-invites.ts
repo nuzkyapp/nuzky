@@ -37,10 +37,19 @@ export function createInvites(database: DatabaseSync, config: Config, mail: Mail
   };
 
   /** The team the person joined with the link, while they are in it, for a request sent again after its answer got lost. */
-  function joined(token: string | undefined, userId: string): string | null {
-    const used = token && database.prepare("SELECT team_id AS team FROM team_invite_used WHERE token_hash = ? AND user_id = ?").get(hash(token), userId);
-    const { team } = (used || {}) as { team?: string };
-    return team && isIn(team, userId) ? team : null;
+  function joined(token: string | undefined, userId: string): { team: string; invite: string } | null {
+    const used =
+      token && database.prepare("SELECT team_id AS team, invite_id AS invite FROM team_invite_used WHERE token_hash = ? AND user_id = ?").get(hash(token), userId);
+    const found = (used || null) as { team: string; invite: string } | null;
+    return found && isIn(found.team, userId) ? found : null;
+  }
+
+  /** Uses the invitation up, and remembers for whom. */
+  function spend(invite: OpenInvite, token: string | undefined, userId: string) {
+    if (!database.prepare("DELETE FROM team_invite WHERE id = ?").run(invite.id).changes) throw new Refused(404, "INVITE_GONE");
+    database
+      .prepare("INSERT OR REPLACE INTO team_invite_used (token_hash, user_id, invite_id, team_id, at) VALUES (?, ?, ?, ?, ?)")
+      .run(hash(token ?? ""), userId, invite.id, invite.teamId, new Date().toISOString());
   }
 
   function refuseWhenOver(code: string, ...seconds: number[]) {
@@ -155,13 +164,13 @@ export function createInvites(database: DatabaseSync, config: Config, mail: Mail
     /** Uses the invitation up and lets the person in: the one with the invited address, or who has the code sent to it. */
     accept(person: Person & { emailVerified: boolean }, token: string | undefined, id: unknown, code: unknown): { team: string } {
       const already = joined(token, person.id);
-      if (already) return { team: already };
+      if (already && already.invite === id) return { team: already.team };
       const invite = shown(token, id);
       if (isAccountBlocked(database, person.email)) throw new Refused(403, "BLOCKED");
       const invited = person.emailVerified && person.email.toLowerCase() === invite.email;
       if (isIn(invite.teamId, person.id)) {
         if (!invited) throw new Refused(409, "ALREADY_MEMBER");
-        database.prepare("DELETE FROM team_invite WHERE id = ?").run(invite.id);
+        inTransaction(database, () => spend(invite, token, person.id));
         return { team: invite.teamId };
       }
       if (!invited) {
@@ -169,11 +178,8 @@ export function createInvites(database: DatabaseSync, config: Config, mail: Mail
         checkCode(invite.id, person.id, code);
       }
       return inTransaction(database, () => {
-        if (!database.prepare("DELETE FROM team_invite WHERE id = ?").run(invite.id).changes) throw new Refused(404, "INVITE_GONE");
+        spend(invite, token, person.id);
         addMember(database, invite.teamId, person.id, "member");
-        database
-          .prepare("INSERT OR REPLACE INTO team_invite_used (token_hash, user_id, team_id, at) VALUES (?, ?, ?, ?)")
-          .run(hash(token ?? ""), person.id, invite.teamId, new Date().toISOString());
         return { team: invite.teamId };
       });
     },
