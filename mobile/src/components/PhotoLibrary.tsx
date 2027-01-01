@@ -16,7 +16,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { showActionSheet } from '../ActionSheet';
 import { call, fail, fileUri } from '../engine';
-import { useRoom } from '../layout';
+import { useLayout, useRoom } from '../layout';
 import type { Source } from '../importMedia';
 import { FIXED_TEXT, color, font, gallery, time } from '../theme';
 import type { Project } from '../types';
@@ -155,10 +155,11 @@ export function LibraryGrid({
 }) {
   const { width } = useRoom();
   const { bottom } = useSafeAreaInsets();
+  const stacked = useLayout() === 'stacked';
   const tile = (width - (COLUMNS - 1) * 2) / COLUMNS;
   if (access === 'denied')
     return (
-      <View style={styles.denied}>
+      <View style={[styles.denied, stacked && styles.deniedOver]}>
         <Text style={styles.deniedText}>Nuzky can't see your library. Pick what this project needs:</Text>
         <Button kind="raised" Icon={Images} label={`Pick from ${gallery}`} disabled={busy} onPress={onPhotos} />
         <Button kind="raised" Icon={Folder} label="Import from Files" disabled={busy} onPress={onFiles} />
@@ -238,6 +239,8 @@ const tabular = { fontVariant: ['tabular-nums' as const] };
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   denied: { flex: 1, justifyContent: 'center', gap: 12, paddingHorizontal: 20 },
+  /** Ends over the fold of a tall window. */
+  deniedOver: { justifyContent: 'flex-start', paddingTop: 24 },
   deniedText: { color: color.fg, fontFamily: font.regular, fontSize: 15, lineHeight: 21, paddingBottom: 4 },
   link: { minHeight: 44, justifyContent: 'center', alignItems: 'center' },
   linkLabel: { color: color.accent, fontFamily: font.semibold, fontSize: 14 },
