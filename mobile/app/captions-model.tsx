@@ -156,8 +156,7 @@ export default function CaptionsModel() {
               <View style={[styles.radio, elsewhere && styles.radioOn]}>{elsewhere && <Check size={12} color={color.accent} strokeWidth={3} />}</View>
               <View style={styles.choiceText}>
                 <Text style={styles.choiceLabel}>ElevenLabs</Text>
-                {look?.excellentIn && <Text style={styles.choiceDetail}>5% or fewer wrong in {languageName(look.excellentIn)}, it says</Text>}
-                <Text style={styles.choiceDetail}>Gets the sound, charges your account</Text>
+                <Text style={styles.choiceDetail}>{look?.excellentIn ? '5% or fewer words wrong · Online' : 'Online'}</Text>
               </View>
             </Pressable>
             <Text style={styles.size}>$0.20 an hour</Text>

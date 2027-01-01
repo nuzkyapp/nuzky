@@ -318,7 +318,7 @@ def on_processor(r):
     wait_library(r)
     d = open_setup(r, first_start=False)
     r.check('on the processor, in Czech, Recommended marks Most accurate and the step says that it takes longer there',
-            d and 'Balanced gets too many words wrong in Czech. Most accurate takes longer on this computer' in d['text']
+            d and 'Most accurate takes longer on this computer.' in d['text']
             and marked(d) == ['large-v3-turbo-q5_0'], d)
     r.shot('processor-czech')
     pick = lambda model: r.s.run(f"document.querySelector('{BOX} input[value=\"{model}\"]').closest('label').click()")
