@@ -34,10 +34,11 @@ export type Job = {
   staysOpen?: boolean;
 };
 
-export type VisionSet = 'all' | 'reframe' | 'frames' | 'mask' | 'background' | 'person' | 'eyes';
+export type VisionSet = 'all' | 'reframe' | 'frames' | 'mask' | 'background' | 'person' | 'eyes' | 'separation';
 
-/** The face and person models: the size of each set and what of it still has to download, in bytes. */
-export type VisionModels = Record<VisionSet, { bytes: number; missing: number }>;
+/** The face, person and voice separation models: the size of each set and what of it still has to download, in bytes;
+ * `splitNeedsGb` is the memory splitting sound needs when this phone has less. */
+export type VisionModels = Record<VisionSet, { bytes: number; missing: number }> & { splitNeedsGb: number | null };
 
 export type SpeechModels = {
   /** The language all of this is for: the one asked about, and for `auto` the phone's when Nuzky offers it. */

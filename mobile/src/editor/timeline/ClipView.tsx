@@ -22,7 +22,7 @@ import { adjustmentName } from '../../../../src/lib/effects';
 import { fadeCurve, fadeShade } from '../../../../src/lib/fades';
 import { flipsOf } from '../../../../src/lib/flip';
 import { graphicName } from '../../../../src/lib/graphics';
-import { isFreeze } from '../../../../src/lib/project';
+import { isFreeze, stemName } from '../../../../src/lib/project';
 import { retime } from '../../../../src/lib/retime';
 import { shapeName } from '../../../../src/lib/shapes';
 import { useEngine } from '../../engine';
@@ -73,8 +73,8 @@ export function clipName(project: Project, kind: ClipKind, clip: Clip): string {
   if (content.type === 'shape') return shapeName(content.kind);
   if (content.type === 'adjustment') return adjustmentName(clip);
   const asset = assetOf(project, clip);
-  if (kind === 'audio' && asset?.credit) return [asset.credit.title, asset.credit.author].filter(Boolean).join(' · ');
-  return asset?.name ?? '';
+  if (kind === 'audio' && asset?.credit) return [stemName(clip), asset.credit.title, asset.credit.author].filter(Boolean).join(' · ');
+  return [stemName(clip), asset?.name].filter(Boolean).join(' · ');
 }
 
 function iconOf(project: Project, clip: Clip, kind: ClipKind): LucideIcon {

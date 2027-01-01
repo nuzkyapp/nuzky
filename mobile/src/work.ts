@@ -46,7 +46,7 @@ const LEFT: Record<string, string> = {
 /** What to say of a piece of work that ended other than well when no screen shows it. The AI hears of its own jobs itself. */
 export function endText(job: Job) {
   if (!job.error || job.cancelled || !(job.kind in LEFT) || job.id.startsWith('agent:')) return null;
-  return `${job.phase ?? 'Preparing a file'} failed: ${plain(job.error)}. ${LEFT[job.kind]}`;
+  return `${job.phase ?? 'Preparing a file'} failed: ${plain(job.error).replace(/\.$/, '')}. ${LEFT[job.kind]}`;
 }
 
 /** What to say once the person was looked for in a file and nobody is in it. */

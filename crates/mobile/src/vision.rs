@@ -15,10 +15,12 @@ use nuzky_vision::models::{self, Model};
 use serde_json::{Value, json};
 
 use crate::jobs::{self, Report};
+use crate::platform;
 use crate::work::check_room;
 
 /// The size of each set of models and what of it is not on the phone yet, in bytes: `frames` is what Get set up
-/// offers, the others but `all` what one feature reads.
+/// offers, the others but `all` what one feature reads; and the gigabytes of memory splitting sound needs when this
+/// phone has less.
 pub fn models() -> Value {
     let dir = models_dir();
     let sizes = |set: &[Model]| {
@@ -30,7 +32,8 @@ pub fn models() -> Value {
     json!({
         "all": sizes(models::ALL), "reframe": sizes(models::REFRAME), "frames": sizes(models::FRAMES),
         "mask": sizes(models::MASK), "background": sizes(models::BACKGROUND), "person": sizes(models::PERSON), "eyes": sizes(models::EYES),
-        "object": sizes(models::OBJECT),
+        "object": sizes(models::OBJECT), "separation": sizes(models::SEPARATION),
+        "splitNeedsGb": platform::lacks_memory(nuzky_vision::separate::PHONE_MEMORY),
     })
 }
 
@@ -45,7 +48,7 @@ pub fn get(set: &[Model], (label, phase): (&str, &str), cancel: &AtomicBool, rep
         .map_err(|error| download_failed(error, &label.to_lowercase()))
 }
 
-/// Downloads the models of `name` (`all`, `frames`, `background`, `person`, `eyes` or `object`) that are missing, each checked against its pinned
+/// Downloads the models of `name` (`all`, `frames`, `background`, `person`, `eyes`, `object` or `separation`) that are missing, each checked against its pinned
 /// SHA-256, continuing where a download stopped. What the open project's clips waited for them to find starts then.
 pub fn download(name: &str) -> Result<Value> {
     let set = nuzky_core::vision::set(Some(name));

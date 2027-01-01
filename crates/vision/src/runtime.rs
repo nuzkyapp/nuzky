@@ -25,8 +25,12 @@ static LOADED: OnceLock<Result<PathBuf, String>> = OnceLock::new();
 /// Whether a phone has the memory the subject model takes at once, 1.25 GB on an iPhone, with some to spare: the system
 /// ends an app that asks for more than is left. Always on a computer, which swaps.
 pub fn room_for_the_subject_model() -> bool {
-    const NEEDED: u64 = 1_500_000_000;
-    free_memory().is_none_or(|free| free >= NEEDED)
+    room_for(1_500_000_000)
+}
+
+/// Whether a phone has `bytes` of memory free now; always on a computer.
+pub(crate) fn room_for(bytes: u64) -> bool {
+    free_memory().is_none_or(|free| free >= bytes)
 }
 
 /// What the app may still take before the system ends it, where the system says.

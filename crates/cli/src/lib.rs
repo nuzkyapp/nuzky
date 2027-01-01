@@ -1079,7 +1079,7 @@ fn render(project: &Project, out: &Path, options: ExportOptions) -> Result<()> {
 }
 
 pub fn run(mut args: Vec<String>) -> Result<()> {
-    nuzky_vision::separate::install(nuzky_analysis::models_dir);
+    nuzky_vision::separate::install(nuzky_analysis::models_dir, nuzky_vision::separate::COMPUTER);
     if let Some(at) = args.iter().position(|arg| arg == "--timeline") {
         ensure!(at + 1 < args.len(), "--timeline needs the name or the id of a timeline");
         let named = args.drain(at..at + 2).nth(1).expect("checked above");
