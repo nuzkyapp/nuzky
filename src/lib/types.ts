@@ -1812,6 +1812,10 @@ export type FormatOffer = {
   hardware: boolean,
   software: boolean,
   /**
+   * The hardware encoder keeps a quality, as the software one does, and writes no more than that takes.
+   */
+  byQuality: boolean,
+  /**
    * Why this computer cannot write it, as a sentence for the user; absent when it can.
    */
   unavailable?: string | null,

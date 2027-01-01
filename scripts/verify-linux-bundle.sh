@@ -92,7 +92,7 @@ verify_rpm() {
     if [ -f "$libdir/$soname" ]; then continue; fi
     case "$soname" in
       libc.so*|libm.so*|libgcc_s.so*|libstdc++.so*|ld-linux*) ;;
-      libav*|libsw*|libx26*|libwebkit2gtk*|libgtk-3*|libasound*|libSvtAv1*|libdav1d*|libmp3lame*|libvpl*)
+      libav*|libsw*|libx26*|libwebkit2gtk*|libgtk-3*|libasound*|libSvtAv1*|libdav1d*|libmp3lame*|libvpl*|libva*|libdrm*)
         grep -Fxq "$soname()(64bit)" "$target/release/rpm-requires.txt" || {
           echo "The rpm does not require $soname, which the binary links" >&2
           exit 1

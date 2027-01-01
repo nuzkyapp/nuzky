@@ -39,8 +39,8 @@ export const LOUDNESS: { id: AudioLoudness; label: string; title?: string }[] = 
 type PerQuality = Record<ExportRequest["quality"], number>;
 /**
  * The formats of a video, as `VideoCodec` in the engine's encoder.rs. `software` and `hardware` are the bits per pixel
- * of each frame its encoders typically write; the real size depends on how much the picture moves, but not from a
- * hardware encoder of an MP4, which the engine gives this very bit rate.
+ * of each frame its encoders typically write; the real size depends on how much the picture moves, but not from most
+ * hardware encoders of an MP4, which the engine gives this very bit rate.
  */
 export const FORMATS: { id: VideoCodec; label: string; about: string; ext: "mp4" | "mov"; software: PerQuality; hardware: PerQuality }[] = [
   { id: "h264", label: "H.264", about: "MP4 · plays everywhere", ext: "mp4", software: { high: 0.12, recommended: 0.07, small: 0.035 }, hardware: { high: 0.26, recommended: 0.15, small: 0.085 } },
@@ -49,6 +49,11 @@ export const FORMATS: { id: VideoCodec; label: string; about: string; ext: "mp4"
   { id: "prores_422", label: "ProRes 422", about: "MOV · for editing", ext: "mov", software: { high: 2, recommended: 1.2, small: 0.8 }, hardware: { high: 2, recommended: 1.2, small: 0.8 } },
   { id: "prores_4444", label: "ProRes 4444", about: "MOV · transparent background", ext: "mov", software: { high: 2.8, recommended: 2.8, small: 2.8 }, hardware: { high: 2.8, recommended: 2.8, small: 2.8 } },
 ];
+/** The same for a hardware encoder that keeps a quality instead (`FormatOffer.byQuality`), AMD's and Intel's on Linux. */
+const BY_QUALITY: Partial<Record<VideoCodec, PerQuality>> = {
+  h264: { high: 0.12, recommended: 0.07, small: 0.035 },
+  hevc: { high: 0.12, recommended: 0.067, small: 0.037 },
+};
 export const formatOf = (id: VideoCodec) => FORMATS.find((f) => f.id === id)!;
 export const isProres = (id: VideoCodec) => formatOf(id).ext === "mov";
 /** The flavour of ProRes 422 each quality writes. */
@@ -73,7 +78,9 @@ export function videoBps(w: number, h: number, options: Pick<ExportRequest, "fps
   const codec = codecOf(options);
   const byHand = bitrateFor(codec, options.bitrate);
   if (byHand) return byHand;
-  return w * h * options.fps * formatOf(codec)[inHardware(options, offer) ? "hardware" : "software"][options.quality];
+  const format = formatOf(codec);
+  const hardware = (offer?.byQuality && BY_QUALITY[codec]) || format.hardware;
+  return w * h * options.fps * (inHardware(options, offer) ? hardware : format.software)[options.quality];
 }
 
 /** The size of a file of `durationUs`, its sound at 192 kbps in MP4 and as 24-bit PCM in MOV. */

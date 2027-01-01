@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use ff::software::scaling;
 use ff::util::{format::Pixel, frame};
 use ffmpeg_next as ff;
@@ -13,8 +13,8 @@ use ffmpeg_next as ff;
 use crate::audio::{Chain, Mixer, Mixers, chains, has_audio};
 use crate::check::{Measured, Watch};
 use crate::edit::TimeRange;
+use crate::encoder::{Encoder, Rate, Video, is_hardware};
 pub use crate::encoder::{EncoderChoice, FormatOffer, Target, VideoCodec, VideoEncoderFailed, hardware_bits_per_pixel};
-use crate::encoder::{Rate, Video, is_hardware};
 use crate::loudness::{Limiter, Meter, balance_change, db_to_gain};
 use crate::media::{Scaler, init};
 use crate::model::{AssetKind, CHANNELS, Clip, ClipContent, Project, SAMPLE_RATE, Track, TrackKind};
@@ -1176,7 +1176,7 @@ pub fn format_offers(project: &Project, options: &ExportOptions) -> Result<Vec<F
 /// A video file written a frame at a time: MP4 with AAC, or MOV of ProRes with 24-bit PCM, the sound at 48 kHz stereo.
 pub(crate) struct VideoWriter {
     octx: ff::format::context::Output,
-    venc: ff::encoder::Video,
+    venc: Encoder,
     aenc: ff::encoder::Audio,
     vindex: usize,
     aindex: usize,
@@ -1199,10 +1199,10 @@ impl VideoWriter {
             ff::format::output_as(out, format.ext()).with_context(|| format!("Cannot create {}", out.display()))?;
         let global_header = octx.format().flags().contains(ff::format::Flags::GLOBAL_HEADER);
         let venc = video.open(global_header).context(VideoEncoderFailed)?;
-        let yuv = venc.format();
+        let yuv = venc.pixel;
         let vindex = {
             let mut st = octx.add_stream(vcodec)?;
-            st.set_parameters(&venc);
+            st.set_parameters(&venc.encoder);
             if vcodec.id() == ff::codec::Id::HEVC {
                 // Apple's players and the Photos app play HEVC in MP4 only with the hvc1 sample entry.
                 unsafe { (*(*st.as_mut_ptr()).codecpar).codec_tag = u32::from_le_bytes(*b"hvc1") };
@@ -1272,7 +1272,7 @@ impl VideoWriter {
         }
         self.to_yuv.run(&self.rgba, &mut self.yuv).context("Converting the frame to YUV failed")?;
         self.yuv.set_pts(Some(index as i64));
-        self.venc.send_frame(&self.yuv).context(VideoEncoderFailed)?;
+        self.venc.send(&self.yuv).context(VideoEncoderFailed)?;
         self.drain_video()
     }
 
@@ -1289,7 +1289,7 @@ impl VideoWriter {
     }
 
     pub(crate) fn finish(mut self) -> Result<()> {
-        self.venc.send_eof().context(VideoEncoderFailed)?;
+        self.venc.encoder.send_eof().context(VideoEncoderFailed)?;
         self.drain_video()?;
         self.aenc.send_eof()?;
         drain_audio(&mut self.aenc, &mut self.octx, self.aindex)?;
@@ -1301,7 +1301,7 @@ impl VideoWriter {
         let to = self.octx.stream(self.vindex).unwrap().time_base();
         let mut packet = ff::Packet::empty();
         loop {
-            match self.venc.receive_packet(&mut packet) {
+            match self.venc.receive(&mut packet) {
                 Ok(()) => {}
                 Err(ff::Error::Eof | ff::Error::Other { errno: ff::util::error::EAGAIN }) => return Ok(()),
                 Err(error) => return Err(error).context(VideoEncoderFailed),
@@ -1312,6 +1312,70 @@ impl VideoWriter {
             packet.write_interleaved(&mut self.octx)?;
         }
     }
+}
+
+/// Errs when the file of `video`'s encoder does not show the picture it was given: a driver can write another one, or
+/// one of another size, without a word. It compares every row and column, also of the colours, of the last of a few
+/// frames.
+pub(crate) fn check_picture(video: &Video) -> Result<()> {
+    struct Gone(PathBuf);
+    impl Drop for Gone {
+        fn drop(&mut self) {
+            std::fs::remove_file(&self.0).ok();
+        }
+    }
+    /// So far may a row or column be off on average, of 255.
+    const OFF: f64 = 6.0;
+    const FRAMES: u64 = 4;
+    let Target { hdr, size: (w, h, _), .. } = video.target;
+    let (wide, high) = (w as usize, h as usize);
+    let mut drawn = Vec::with_capacity(wide * high * if hdr { 8 } else { 4 });
+    for y in 0..high {
+        for x in 0..wide {
+            for share in [(x + 1) as f64 / wide as f64, (y + 1) as f64 / high as f64, 0.5, 1.0] {
+                if hdr {
+                    drawn.extend_from_slice(&((share * 65_535.0) as u16).to_le_bytes());
+                } else {
+                    drawn.push((share * 255.0) as u8);
+                }
+            }
+        }
+    }
+    let file = Gone(std::env::temp_dir().join(format!("nuzky-encoder-{}.mp4", crate::edit::new_id())));
+    let mut writer = VideoWriter::create(&file.0, video)?;
+    for index in 0..FRAMES {
+        writer.frame(index, &drawn)?;
+    }
+    let given = writer.rgba.clone();
+    writer.finish()?;
+    let mut decoder = crate::media::VideoDecoder::open(&file.0)?;
+    let mut shown = None;
+    while let Some((_, frame)) = decoder.next_frame()? {
+        shown = Some(frame);
+    }
+    let shown = shown.context("The encoder wrote no picture")?;
+    ensure!((shown.width(), shown.height()) == (w, h), "The encoder wrote {}×{}", shown.width(), shown.height());
+    let mut wanted = frame::Video::new(shown.format(), w, h);
+    to_yuv(w, h, shown.format(), hdr)?.run(&given, &mut wanted)?;
+    let level = |frame: &frame::Video, plane: usize, x: usize, y: usize| {
+        let row = &frame.data(plane)[y * frame.stride(plane)..];
+        if hdr { f64::from(u16::from_le_bytes([row[x * 2], row[x * 2 + 1]])) / 4.0 } else { f64::from(row[x]) }
+    };
+    let mut worst = 0f64;
+    for plane in 0..shown.planes() {
+        let (wide, high) = (shown.plane_width(plane) as usize, shown.plane_height(plane) as usize);
+        let (mut rows, mut columns) = (vec![0.0; high], vec![0.0; wide]);
+        for (y, row) in rows.iter_mut().enumerate() {
+            for (x, column) in columns.iter_mut().enumerate() {
+                let off = (level(&shown, plane, x, y) - level(&wanted, plane, x, y)).abs();
+                *row += off / wide as f64;
+                *column += off / high as f64;
+            }
+        }
+        worst = rows.into_iter().chain(columns).fold(worst, f64::max);
+    }
+    ensure!(worst <= OFF, "The encoder wrote another picture than it was given, {worst:.0} of 255 off");
+    Ok(())
 }
 
 /// Adds 48 kHz stereo sound to the file: its encoder, opened after `set` made its own settings, and its stream's index.

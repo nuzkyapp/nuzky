@@ -119,6 +119,7 @@ const OWN_PROGRAMS = {
   'crates/vision/src/speak/natural.rs': "nuzky-speaker, Nuzky's own program for the natural voices, which carries its libraries",
   'src-tauri/src/chatgpt.rs': "the UI flows' stand-in browser in debug builds",
   'src-tauri/src/screen.rs': 'screencapture and open on macOS',
+  'src-tauri/src/system_libva.rs': 'Nuzky itself once more, which needs the libraries it was started with',
   'src-tauri/src/voiceover.rs': 'open on macOS',
 };
 

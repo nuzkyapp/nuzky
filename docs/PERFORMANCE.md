@@ -187,6 +187,41 @@ Not measured: Windows, Linux, a slower Mac, and scenes with lamps and shadows, w
 - x264 at `veryfast` would take about a third off an export by the shares above, but changes the file.
 - Seeking, scrubbing, playing and zooming already show their frame within one to four refreshes of the display.
 
+## Hardware encoding on Linux
+
+AMD and Intel graphics encode through VA-API. **Run** on 1 January 2027 on a Radeon RX 6800 XT and a Ryzen 7 5800X3D, Mesa 26.3 and FFmpeg 9.1, a debug build, whose engine is optimised.
+
+36 s of 1080 × 1920 at 30 frames a second, two talking heads and a reel, at Balanced. Three exports each in turns, the fastest and the slowest, as other work kept the processor busy:
+
+| | Time | Processor time | File |
+|---|---|---|---|
+| H.264, software | 10.1 to 18.6 s | 68 to 74 s | 6.2 MB |
+| H.264, the card | 7.0 to 12.4 s | 21 to 25 s | 7.0 MB |
+| HEVC, software | 17.8 to 35.8 s | 123 to 132 s | 3.9 MB |
+| HEVC, the card | 7.5 to 18.2 s | 21 to 27 s | 4.0 MB |
+
+8 s of HDR took 13 to 15 s both ways, as drawing it takes longer than encoding it, but 31 instead of 62 s of the processor.
+
+**The picture.** Four clips of 4 s exported by Nuzky, measured with VMAF against the same export in ProRes 422 HQ; size in kB and VMAF:
+
+| | close head | talking head | head far away | nearly still |
+|---|---|---|---|---|
+| H.264 Balanced, software | 1901, 94.4 | 1708, 94.4 | 494, 95.6 | 327, 96.4 |
+| H.264 Balanced, the card | 1684, 95.4 | 1852, 96.8 | 695, 97.0 | 218, 95.4 |
+| H.264 at 4 Mbps, software | 1830, 94.1 | 1804, 94.2 | 1642, 96.8 | 845, 96.8 |
+| H.264 at 4 Mbps, the card | 1463, 94.4 | 1507, 95.8 | 1065, 97.0 | 1023, 95.5 |
+| HEVC Balanced, software | 756, 93.1 | 661, 94.0 | 319, 95.5 | 174, 95.4 |
+| HEVC Balanced, the card | 978, 92.6 | 1054, 94.3 | 398, 95.2 | 104, 92.8 |
+| HEVC at 4 Mbps, software | 1875, 95.6 | 1847, 96.2 | 1666, 97.3 | 894, 96.3 |
+| HEVC at 4 Mbps, the card | 2092, 95.5 | 2127, 96.4 | 1542, 97.2 | 718, 95.6 |
+
+So the card's H.264 keeps the picture of x264 at `medium` in a file of about the same size, and its HEVC takes up to 1.6 times the file of x265 at Balanced, but is as good at the same 4 Mbps. That took two changes from how the other hardware encoders are run (`encoder.rs`):
+
+- **A quality instead of a bit rate.** Given an average and a peak, AMD's encoder stops at a quality of its own: asked for 4 Mbps of H.264 it wrote 0.3 to 2.2 and lost up to 5 VMAF to x264. Now it keeps one quantizer, 18, 20 and 25 for the three qualities in H.264 and 22, 26 and 29 in HEVC, and a finer one for the keyframes, which still shots show for seconds: that is worth 1.2 VMAF there and 3 to 8 % of the file elsewhere.
+- **A constant bit rate where the user sets one**, without the empty data the encoder fills it up with, half of the file for a still picture.
+
+Intel graphics were not measured.
+
 ## The preview under stacked looks
 
 Stabilization, Enhance, a chroma key, a cut out object, masks and effects are drawn on the graphics card for every frame, and people put several on one clip. This part records what they cost in the preview, how it keeps up on a weak card, and how to measure it again:

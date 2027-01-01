@@ -131,7 +131,6 @@ What the sandbox keeps from Nuzky, the app says where the user meets it:
 - **Media dropped on the window from outside Videos.** A drop gives Nuzky only the file's place, which it does not see. A toast says to choose the file with Import media, whose dialog lets it in.
 - **Paths from agents outside Videos.** `import_media` and the exports answer `FLATPAK_FOLDER` with the folder to use, and the agent's instructions name it from the start.
 - **Captions beside an export outside Videos.** The export says so before it starts.
-- **Quick Sync.** GNOME's runtime has no Intel encoder, so Intel graphics encode in software. NVENC works.
 
 #### Flathub
 
@@ -320,6 +319,15 @@ node scripts/build-bundles.mjs
 The script puts each FFmpeg DLL next to `nuzky-app.exe` in the NSIS installer. This lets the Windows loader resolve FFmpeg before Rust starts, without a runtime PATH change or a machine-wide FFmpeg installation. Tauri also bundles the Visual C++ runtime; its default WebView2 installer downloads the runtime if missing, so first installation may require internet. The installer is not Authenticode signed and can trigger SmartScreen.
 
 The uninstaller keeps the user's data. With **Delete the application data** checked it first asks, with No as the default, as `%APPDATA%\nuzky` holds the projects, the voice-overs and the videos from the phone or YouTube; Yes deletes that folder and the cache in `%LOCALAPPDATA%\nuzky` (`src-tauri/windows-installer.nsh`). An update and a silent uninstall never delete them.
+
+## Hardware encoding on Linux
+
+AMD and Intel graphics encode H.264 and HEVC through VA-API (`crates/engine/src/vaapi.rs`), after NVENC and Quick Sync were tried. Ubuntu's, Arch's and GNOME's FFmpeg have it, and `scripts/setup-fedora-deps.sh` builds it into the `.rpm`'s. The driver is the system's: `mesa-va-drivers` or Intel's `intel-media-va-driver` on Ubuntu, which brings both with `libva2`, and Flatpak's own for the Flatpak, Intel's included. Fedora builds Mesa without the H.264 and HEVC encoders; RPM Fusion's `mesa-va-drivers-freeworld` has them.
+
+- **What the drivers get wrong.** AMD's writes other HEVC parameter sets than the ones FFmpeg puts at the front of the file, so Nuzky takes those of the first packet; with FFmpeg's the whole picture is garbage. Mesa 25.2 with FFmpeg 6.1 also gives 1080p HEVC 1088 rows, so Nuzky writes the crop itself. Before it offers a VA-API encoder for a size, it encodes a few frames and compares the file's picture with the one it drew (`check_picture` in `export.rs`), and without a match it exports in software.
+- **The AppImage's libva.** FFmpeg does not start without libva, so the AppImage carries Ubuntu's. libva loads only drivers no newer than itself, and on a newer system there was none: 1.20 refuses Mesa built for 1.24. `src-tauri/src/system_libva.rs` therefore starts the app once more with the system's libva where there is one.
+
+Tried on a Radeon RX 6800 XT: with Mesa 26.3 and FFmpeg 9 on Arch, with Mesa 25.2 and FFmpeg 6.1 in an Ubuntu 24.04 container, and FFmpeg itself in GNOME's runtime. Intel graphics have not been tried; where FFmpeg does not open Intel's usual encoder, Nuzky asks for the low-power one, the only one on newer chips.
 
 ## What ffmpeg-sys-next actually reads
 

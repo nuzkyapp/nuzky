@@ -46,6 +46,7 @@ pub mod subtitles;
 pub mod text;
 pub mod thumbnail;
 pub mod timelines;
+mod vaapi;
 pub mod voice;
 pub mod worker;
 
