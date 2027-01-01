@@ -324,13 +324,14 @@ impl Video<'_> {
     pub(crate) fn open(&self, global_header: bool) -> Result<Encoder> {
         let pixel = self.pixel();
         if !self.on_card() {
-            return Ok(Encoder::new(self.open_with(None, global_header)?, pixel, None));
+            return Ok(Encoder::new(self.open_with(None, false, global_header)?, pixel, None));
         }
         let (w, h, _) = self.target.size;
         let mut failed = anyhow!("This computer has no graphics card with VA-API");
-        for card in vaapi::cards() {
+        // Newer Intel graphics have only the encoder FFmpeg calls low power, and it takes that one only when told.
+        for (card, low_power) in vaapi::cards().into_iter().flat_map(|card| [(card.clone(), false), (card, true)]) {
             let opened = Surfaces::new(&card, pixel, (w, h))
-                .and_then(|surfaces| Ok((self.open_with(Some(&surfaces), global_header)?, surfaces)));
+                .and_then(|surfaces| Ok((self.open_with(Some(&surfaces), low_power, global_header)?, surfaces)));
             match opened {
                 Ok((encoder, surfaces)) => return Ok(Encoder::new(encoder, pixel, Some(surfaces))),
                 Err(error) => failed = error.context(format!("{} does not encode this", card.display())),
@@ -339,7 +340,12 @@ impl Video<'_> {
         Err(failed)
     }
 
-    fn open_with(&self, surfaces: Option<&Surfaces>, global_header: bool) -> Result<ff::encoder::Video> {
+    fn open_with(
+        &self,
+        surfaces: Option<&Surfaces>,
+        low_power: bool,
+        global_header: bool,
+    ) -> Result<ff::encoder::Video> {
         let Target { codec: format, hdr, size: (w, h, fps) } = self.target;
         let name = self.codec.name();
         let mut venc = ff::codec::context::Context::new_with_codec(self.codec).encoder().video()?;
@@ -369,6 +375,9 @@ impl Video<'_> {
             venc.set_flags(ff::codec::Flags::GLOBAL_HEADER);
         }
         let mut options = ff::Dictionary::new();
+        if low_power {
+            options.set("low_power", "1");
+        }
         if format.is_prores() {
             let profile = match (format, self.rate) {
                 (VideoCodec::Prores4444, _) => 4,

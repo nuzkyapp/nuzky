@@ -1315,7 +1315,8 @@ impl VideoWriter {
 }
 
 /// Errs when the file of `video`'s encoder does not show the picture it was given: a driver can write another one, or
-/// one of another size, without a word. It compares every row and column of the last of a few frames.
+/// one of another size, without a word. It compares every row and column, also of the colours, of the last of a few
+/// frames.
 pub(crate) fn check_picture(video: &Video) -> Result<()> {
     struct Gone(PathBuf);
     impl Drop for Gone {
@@ -1323,7 +1324,7 @@ pub(crate) fn check_picture(video: &Video) -> Result<()> {
             std::fs::remove_file(&self.0).ok();
         }
     }
-    /// So far may the brightness of a row or column be off on average, of 255.
+    /// So far may a row or column be off on average, of 255.
     const OFF: f64 = 6.0;
     const FRAMES: u64 = 4;
     let Target { hdr, size: (w, h, _), .. } = video.target;
@@ -1356,19 +1357,23 @@ pub(crate) fn check_picture(video: &Video) -> Result<()> {
     ensure!((shown.width(), shown.height()) == (w, h), "The encoder wrote {}×{}", shown.width(), shown.height());
     let mut wanted = frame::Video::new(shown.format(), w, h);
     to_yuv(w, h, shown.format(), hdr)?.run(&given, &mut wanted)?;
-    let level = |frame: &frame::Video, x: usize, y: usize| {
-        let row = &frame.data(0)[y * frame.stride(0)..];
+    let level = |frame: &frame::Video, plane: usize, x: usize, y: usize| {
+        let row = &frame.data(plane)[y * frame.stride(plane)..];
         if hdr { f64::from(u16::from_le_bytes([row[x * 2], row[x * 2 + 1]])) / 4.0 } else { f64::from(row[x]) }
     };
-    let (mut rows, mut columns) = (vec![0.0; high], vec![0.0; wide]);
-    for (y, row) in rows.iter_mut().enumerate() {
-        for (x, column) in columns.iter_mut().enumerate() {
-            let off = (level(&shown, x, y) - level(&wanted, x, y)).abs();
-            *row += off / wide as f64;
-            *column += off / high as f64;
+    let mut worst = 0f64;
+    for plane in 0..shown.planes() {
+        let (wide, high) = (shown.plane_width(plane) as usize, shown.plane_height(plane) as usize);
+        let (mut rows, mut columns) = (vec![0.0; high], vec![0.0; wide]);
+        for (y, row) in rows.iter_mut().enumerate() {
+            for (x, column) in columns.iter_mut().enumerate() {
+                let off = (level(&shown, plane, x, y) - level(&wanted, plane, x, y)).abs();
+                *row += off / wide as f64;
+                *column += off / high as f64;
+            }
         }
+        worst = rows.into_iter().chain(columns).fold(worst, f64::max);
     }
-    let worst = rows.into_iter().chain(columns).fold(0.0, f64::max);
     ensure!(worst <= OFF, "The encoder wrote another picture than it was given, {worst:.0} of 255 off");
     Ok(())
 }

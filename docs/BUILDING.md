@@ -327,7 +327,7 @@ AMD and Intel graphics encode H.264 and HEVC through VA-API (`crates/engine/src/
 - **What the drivers get wrong.** AMD's writes other HEVC parameter sets than the ones FFmpeg puts at the front of the file, so Nuzky takes those of the first packet; with FFmpeg's the whole picture is garbage. Mesa 25.2 with FFmpeg 6.1 also gives 1080p HEVC 1088 rows, so Nuzky writes the crop itself. Before it offers a VA-API encoder for a size, it encodes a few frames and compares the file's picture with the one it drew (`check_picture` in `export.rs`), and without a match it exports in software.
 - **The AppImage's libva.** FFmpeg does not start without libva, so the AppImage carries Ubuntu's. libva loads only drivers no newer than itself, and on a newer system there was none: 1.20 refuses Mesa built for 1.24. `src-tauri/src/system_libva.rs` therefore starts the app once more with the system's libva where there is one.
 
-Tried on a Radeon RX 6800 XT: with Mesa 26.3 and FFmpeg 9 on Arch, with Mesa 25.2 and FFmpeg 6.1 in an Ubuntu 24.04 container, and FFmpeg itself in GNOME's runtime. Intel graphics have not been tried.
+Tried on a Radeon RX 6800 XT: with Mesa 26.3 and FFmpeg 9 on Arch, with Mesa 25.2 and FFmpeg 6.1 in an Ubuntu 24.04 container, and FFmpeg itself in GNOME's runtime. Intel graphics have not been tried; where FFmpeg does not open Intel's usual encoder, Nuzky asks for the low-power one, the only one on newer chips.
 
 ## What ffmpeg-sys-next actually reads
 
