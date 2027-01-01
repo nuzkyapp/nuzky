@@ -1,3 +1,4 @@
+import { isOnline } from "../../lib/onlineWords";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { useAgent } from "../../lib/agent";
@@ -96,7 +97,7 @@ function useSaid(move: Move, project: Project): Said {
   return {
     id: "waiting",
     title: "Captions are on their way",
-    why: chosen ? "Your style is picked. They come in it by themselves." : downloading ? "Pick a style now. The speech model downloads only once." : online ? `Pick a style now. ElevenLabs is writing down what you say, ${online}.` : "Pick a style now. Nuzky is writing down what you say.",
+    why: chosen ? "Your style is picked. They come in it by themselves." : downloading ? "Pick a style now. The speech model downloads only once." : online ? "Pick a style now. ElevenLabs is writing down what you say." : "Pick a style now. Nuzky is writing down what you say.",
     brief: chosen ? "Your style is picked." : "Pick a style now.",
   };
 }
@@ -174,6 +175,7 @@ function Waiting({ narrow }: { narrow: boolean }) {
   const downloadMb = useIntro((s) => s.downloadMb);
   const download = useDownload();
   const progress = useEditor((s) => Object.values(s.jobs).find((j) => j.kind === "transcript" && j.status === "running")?.progress ?? 0);
+  const phase = useEditor((s) => Object.values(s.jobs).find((j) => j.kind === "transcript" && j.status === "running")?.phase);
   if (words.state === "failed")
     return (
       <div className="flex shrink-0 items-center gap-5">
@@ -186,7 +188,8 @@ function Waiting({ narrow }: { narrow: boolean }) {
       </div>
     );
   const part = download ?? progress;
-  const label = download !== null && downloadMb > 0 ? `${Math.round(download * downloadMb)} of ${downloadMb} MB` : part > 0 ? `${Math.round(part * 100)} %` : "Starting";
+  const price = isOnline(phase) ? phase?.split(", ")[1] : null;
+  const label = download !== null && downloadMb > 0 ? `${Math.round(download * downloadMb)} of ${downloadMb} MB` : price ? price[0].toUpperCase() + price.slice(1) : part > 0 ? `${Math.round(part * 100)} %` : "Starting";
   return (
     <div className={`flex shrink-0 flex-col gap-[9px] ${narrow ? "w-[230px]" : "w-[300px]"}`}>
       <div className="flex items-baseline justify-between gap-3">

@@ -451,7 +451,7 @@ def elevenlabs_transcript(r):
 
     labs.wait.clear()
     go()
-    wait(lambda: len(labs.heard) == before + 1 and 'ElevenLabs is transcribing' in text(r, TAB), 20)
+    wait(lambda: len(labs.heard) == before + 1 and 'ElevenLabs transcribes, about 1¢' in text(r, TAB), 20)
     r.shot('transcript-running')
     r.s.run(PRESS, TAB, 'Cancel')
     r.check('Cancel ends the wait and says what is charged', wait(lambda: 'at no extra cost' in r.s.run("return document.body.innerText"), 10), text(r, TAB))
@@ -493,7 +493,7 @@ def elevenlabs_transcript(r):
     bridge = Bridge(r, r.saved_project())
     unasked = refused_with(bridge, 'transcribe', {})
     r.check('an agent has to ask before it spends, also once the user chose ElevenLabs', 'PRICE_UNCONFIRMED' in unasked and len(labs.heard) == before + 1, unasked)
-    made = bridge.call('transcribe', {'model': 'elevenlabs', 'price_agreed': True})
+    made = bridge.call('transcribe', {'price_agreed': True})
     made = bridge.call('job', {'action': 'wait', 'job_id': made['job_id']})
     r.check('and sends only the new file once they agreed', made['status'] == 'done' and len(labs.heard) == before + 2, made)
     bridge.close()

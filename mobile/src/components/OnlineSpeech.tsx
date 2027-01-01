@@ -14,7 +14,7 @@ import { Button } from '../ui';
 /** What ElevenLabs charges for the transcript that starts beside it. Words that are from this phone can be recognised anew
  * with `again`. */
 export function OnlinePrice({ look, again, job }: { look: OnlineSpeech | null; again?: () => void; job?: Job | null }) {
-  if (!look?.on) return null;
+  if (!look?.on || isOnline(job?.phase)) return null;
   if (again && !job && isOld(look))
     return (
       <View style={styles.old}>
@@ -22,7 +22,7 @@ export function OnlinePrice({ look, again, job }: { look: OnlineSpeech | null; a
         <Button kind="raised" height={44} label={againLabel(look)} onPress={again} />
       </View>
     );
-  const line = priceLine(look, isOnline(job?.phase));
+  const line = priceLine(look);
   return <Text style={styles.price}>ElevenLabs: {line[0].toLowerCase() + line.slice(1)}</Text>;
 }
 

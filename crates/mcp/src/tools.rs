@@ -2648,7 +2648,9 @@ impl Backend {
         };
         let named = args.language.clone();
         let stays = |record: &nuzky_session::transcripts::Record| {
-            args.model.is_none() && !args.again && named.as_ref().is_none_or(|language| *language == record.language)
+            args.model.is_none()
+                && !args.again
+                && named.as_ref().is_none_or(|language| *language == record.language || language == "auto")
         };
         let language = args.language.or_else(chosen).unwrap_or_else(|| "auto".into());
         nuzky_analysis::check_language(&language)?;
@@ -2678,10 +2680,9 @@ impl Backend {
         let cost = online_speech::cost(&store, &assets, &language);
         ensure!(
             args.price_agreed == Some(true) || cost.duration_us == 0,
-            "PRICE_UNCONFIRMED: ElevenLabs would get {:.1} minutes of the sound of the user's files and charge them {}. Say so, ask with suggest_options, and only when they agree call again with model \"{}\" and price_agreed true. To recognise it on this device, name a model of list_speech_models instead.",
+            "PRICE_UNCONFIRMED: ElevenLabs would get {:.1} minutes of the sound of the user's files and charge them {}. Say so, ask with suggest_options, and only when they agree call again with the same arguments and price_agreed true. To recognise it on this device, name a model of list_speech_models instead.",
             cost.duration_us as f64 / 60e6,
-            online_speech::about(cost.price),
-            online_speech::MODEL
+            online_speech::about(cost.price)
         );
         let cache = self.host.cache_dir.clone();
         self.start_job(state, "transcription", move |cancel, progress| {

@@ -140,7 +140,18 @@ fn falls_short(records: &[Option<Record>], model: &str, language: &str) -> Optio
     Some(short(model, language, weak(model, language)?, false))
 }
 
-/// Recognises each file once, storing every transcript as soon as it is there.
+/// The price as the apps write it beside the work it is for, and nothing for work that costs nothing more.
+fn priced(cost: Cost) -> String {
+    let cents = (cost.price * 100.0 - 1e-6).ceil().max(1.0) as u64;
+    match cents {
+        _ if cost.duration_us == 0 => String::new(),
+        1..100 => format!(", about {cents}¢"),
+        _ => format!(", about ${}.{:02}", cents / 100, cents % 100),
+    }
+}
+
+/// Recognises each file once, storing every transcript as soon as it is there. Every phase names what ElevenLabs charges
+/// for these very files, whatever started the work.
 pub(crate) fn recognise(
     (store, cache): (&TranscriptStore, &Path),
     assets: &[Asset],
@@ -149,6 +160,9 @@ pub(crate) fn recognise(
     report: Report,
 ) -> Result<()> {
     let total = assets.iter().map(|asset| asset.duration_us.max(1) as f64).sum::<f64>();
+    let price = priced(online_speech::cost(store, assets, &request.language));
+    let [preparing, sending, waiting] =
+        ["Preparing sound", "Sending sound", "ElevenLabs transcribes"].map(|phase| format!("{phase}{price}"));
     let (mut done, mut recognised) = (0.0, HashSet::new());
     for asset in assets {
         check_cancelled(cancel)?;
@@ -157,9 +171,9 @@ pub(crate) fn recognise(
         if recognised.insert(store.fingerprint(asset)?) {
             let mut stage = |stage| {
                 let (part, phase) = match stage {
-                    Stage::Preparing(part) => (part * 0.4, "Preparing the sound"),
-                    Stage::Sending(part) => (0.4 + part * 0.6, "Sending the sound"),
-                    Stage::Waiting => return report(0.0, Some("ElevenLabs is transcribing")),
+                    Stage::Preparing(part) => (part * 0.4, preparing.as_str()),
+                    Stage::Sending(part) => (0.4 + part * 0.6, sending.as_str()),
+                    Stage::Waiting => return report(0.0, Some(&waiting)),
                 };
                 report(((done + weight * f64::from(part)) / total) as f32, Some(phase));
             };

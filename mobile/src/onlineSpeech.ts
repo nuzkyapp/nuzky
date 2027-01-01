@@ -2,7 +2,7 @@ import { router } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { create } from 'zustand';
 
-import { ELEVENLABS, about, isCharged } from '../../src/lib/onlineWords';
+import { ELEVENLABS, isCharged } from '../../src/lib/onlineWords';
 import type { OnlineSpeech } from '../../src/lib/types';
 import { useElevenLabs } from './elevenlabs';
 import { call, fail, result, useEngine } from './engine';
@@ -12,13 +12,11 @@ import { setSettings, useSettings } from './settings';
 export const useOnlineSpeech = create<{
   /** Captions and transcripts are recognised there. */
   on: boolean;
-  /** About what it charged or charges for what was last asked for, such as "about 1¢". */
-  price: string;
   /** Counts changes of it, so what it costs is read again. */
   changes: number;
   /** What the sheet asks about; `again` recognises anew what this phone got wrong, once the user agreed, and `remakes` the captions. */
   asking: { look: OnlineSpeech; again: (() => void) | null; remakes: boolean } | null;
-}>(() => ({ on: false, price: '', changes: 0, asking: null }));
+}>(() => ({ on: false, changes: 0, asking: null }));
 
 const set = useOnlineSpeech.setState;
 
@@ -55,10 +53,7 @@ export function useOnlineLook(clipIds: string[] | null = null): OnlineSpeech | n
 
 /** Who recognises speech the user asks for: ElevenLabs once they chose it, else the model on this phone. */
 export async function recogniser(clipIds: string[] | null = null) {
-  const look = await read(clipIds);
-  if (!look.on) return useSettings.getState().speechModel;
-  set({ price: about(look.missing.price || look.awaited.price || look.again.price).toLowerCase() });
-  return ELEVENLABS;
+  return (await read(clipIds)).on ? ELEVENLABS : useSettings.getState().speechModel;
 }
 
 async function keep(on: boolean) {

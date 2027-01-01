@@ -54,14 +54,13 @@ export function useWaiting(): Waiting {
   const speech = useModels((s) => s.speech);
   const { speechModel, exactTiming } = useSettings();
   const elsewhere = useOnlineSpeech((s) => s.on);
-  const price = useOnlineSpeech((s) => s.price);
   const why = [useSpeechFailure('captions'), useSpeechFailure('transcribe')].find((said) => said !== null);
   if (making || (made && !why)) return { kind: 'making' };
   if (why) return { kind: 'failed', why };
   if (words?.length) return { kind: 'words' };
   if (download.running) return { kind: 'download', done: download.done, total: download.total, cellular };
   if (download.error && waits) return { kind: 'refused' };
-  if (transcribe && !transcribe.done) return { kind: 'writing', progress: transcribe.progress ?? 0, by: isOnline(transcribe.phase) ? `${transcribe.phase}, ${price}` : undefined };
+  if (transcribe && !transcribe.done) return { kind: 'writing', progress: transcribe.progress ?? 0, by: isOnline(transcribe.phase) ? transcribe.phase : undefined };
   if (!words) return { kind: 'reading' };
   if (transcribe?.done && !transcribe.error) return { kind: 'silent' };
   if (hearing || !speech || waits) return { kind: 'writing', progress: 0 };

@@ -256,7 +256,12 @@ function WordsTab({
   if (error) return <Note text={error} />;
   const words = !!view?.words.length;
   if (!view) return <ActivityIndicator color={color.muted} style={styles.loading} />;
-  const recognition = running ? <SpeechProgress job={running} /> : failure ? <SpeechFailure kind="transcribe" /> : words && <OnlineWords />;
+  const recognition = running ? <SpeechProgress job={running} /> : (
+    <>
+      {failure && <SpeechFailure kind="transcribe" />}
+      {words && <OnlineWords />}
+    </>
+  );
   if (view.words.length === 0 && view.cuts.length === 0)
     return (
       <Start project={project} view={view} running={!!running}>

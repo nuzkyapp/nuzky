@@ -39,11 +39,11 @@ export const KEY = "Nuzky connects with an API key, a code you copy from your El
 export const REMADE = "Your captions are made again. Ones you changed by hand go back to what was said.";
 export const STANDING = (button: string, where: string) => `Once you choose ${button}, Nuzky transcribes there without asking again and always shows the price. Change it back any time under ${where}.`;
 
-/** What a transcript costs now, for the line by the button that starts it, or while one is `sending` its sound. */
-export function priceLine({ missing, again, awaited }: OnlineSpeech, sending = false): string {
-  if (awaited.durationUs > 0) return `Sent already and charged once, ${about(awaited.price).toLowerCase()}`;
-  const cost = sending && missing.durationUs === 0 ? again : missing;
-  return cost.durationUs > 0 ? `${about(cost.price)} for ${formatDuration(cost.durationUs)} of sound` : "Already transcribed, so nothing is sent";
+/** What a transcript costs now, for the line by the button that starts it. */
+export function priceLine({ missing, awaited }: OnlineSpeech): string {
+  const sent = awaited.durationUs > 0;
+  if (missing.durationUs > 0) return `${about(missing.price)} for ${formatDuration(missing.durationUs)} of sound${sent ? ", the rest is sent already" : ""}`;
+  return sent ? `Sent already and charged once, ${about(awaited.price).toLowerCase()}` : "Already transcribed, so nothing is sent";
 }
 
 /** The words there are from this device, though ElevenLabs recognises speech now. */
@@ -51,9 +51,11 @@ export const isOld = ({ on, missing, again, awaited }: OnlineSpeech) => on && mi
 export const againLabel = ({ again }: OnlineSpeech) => `Transcribe with ElevenLabs, ${about(again.price).toLowerCase()}`;
 
 /** Nobody should think that stopping took back what was sent, or that it has to be paid for again. */
-export const STOPPED = "Stopped. ElevenLabs already has the sound and charges for it. Keep Nuzky open and start again to get the words at no extra cost.";
-const WAITING = "ElevenLabs is transcribing";
+export const STOPPED = "Stopped. ElevenLabs already has the sound it was sent and charges for it. Keep Nuzky open and start again to get those words at no extra cost.";
+/** The phases of a job that ElevenLabs does, as crates/core/src/online_speech.rs names them, each followed by the price. */
+const WAITING = "ElevenLabs transcribes";
+const PHASES = [WAITING, "Preparing sound", "Sending sound"];
 /** Whether a job in this phase has sent everything. */
-export const isCharged = (phase: string | null | undefined) => phase === WAITING;
-/** Whether ElevenLabs does a job in this phase, or gets its sound. */
-export const isOnline = (phase: string | null | undefined) => !!phase && [WAITING, "Preparing the sound", "Sending the sound"].includes(phase);
+export const isCharged = (phase: string | null | undefined) => !!phase?.startsWith(WAITING);
+/** Whether ElevenLabs does a job in this phase, or gets its sound; the phase then names the price. */
+export const isOnline = (phase: string | null | undefined) => PHASES.some((online) => phase?.startsWith(online));

@@ -386,6 +386,8 @@ function NoReels() {
 
 /** Find again, by the AI when there is one, and a menu with the other way. */
 function FindAgain() {
+  const online = useOnlineLook();
+  const price = online?.on && online.missing.durationUs > 0 ? `, ElevenLabs transcribes first: ${about(online.missing.price).toLowerCase()}` : "";
   const ai = useHasAi();
   const blocked = useAgent(() => findBlocked());
   const hereBlocked = useHereBlocked();
@@ -397,7 +399,7 @@ function FindAgain() {
         className="h-7 px-2 text-[12px] text-accent! hover:text-accent!"
         disabled={!!why}
         disabledReason={why ?? undefined}
-        title={`${ai ? "Ask your AI again" : "Look again on this computer"}. Reels not made yet are replaced.`}
+        title={`${ai ? "Ask your AI again" : `Look again on this computer${price}`}. Reels not made yet are replaced.`}
         onClick={ai ? findReels : () => void findHere()}
       >
         {ai ? <Sparkles size={14} /> : <AudioLines size={14} />} Find again
@@ -410,7 +412,7 @@ function FindAgain() {
         label="Find reels again"
         items={ai ? [
           { label: "With your AI", icon: <Sparkles size={15} />, disabled: blocked, run: findReels },
-          { label: "Without AI, on this computer", icon: <AudioLines size={15} />, disabled: hereBlocked, run: () => void findHere() },
+          { label: `Without AI, on this computer${price}`, icon: <AudioLines size={15} />, disabled: hereBlocked, run: () => void findHere() },
         ] : AI_WAYS}
       >
         <ChevronDown size={14} />

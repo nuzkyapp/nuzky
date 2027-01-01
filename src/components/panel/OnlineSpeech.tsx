@@ -8,7 +8,7 @@ import { Button, IconButton } from "../ui";
 /** What ElevenLabs charges for the transcript that starts beside it. Words that are from this computer can be recognised
  * anew with `again`. */
 export function OnlinePrice({ look, again, job }: { look: OnlineSpeech | null; again: () => void; job: JobEvent | undefined }) {
-  if (!look?.on) return null;
+  if (!look?.on || isOnline(job?.phase)) return null;
   if (isOld(look) && !job)
     return (
       <div className="flex flex-col gap-1.5" data-online-price>
@@ -20,7 +20,7 @@ export function OnlinePrice({ look, again, job }: { look: OnlineSpeech | null; a
     );
   return (
     <p className="tabular flex min-w-0 items-center gap-1.5 text-[12px] leading-4 text-muted" data-online-price>
-      <ElevenLabsLogo size={11} /> {priceLine(look, isOnline(job?.phase))}
+      <ElevenLabsLogo size={11} /> {priceLine(look)}
     </p>
   );
 }
