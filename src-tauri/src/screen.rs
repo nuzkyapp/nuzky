@@ -1,10 +1,11 @@
-//! Record screen in Media: the whole screen or one window, recorded by macOS's own `screencapture` into Nuzky's
-//! folder while the user works in another app, and added to the project's media when they stop. Only the user's
-//! click starts it, and macOS shows that the screen is being recorded. Where the pointer was and where it clicked is
-//! kept beside the recording (`nuzky_engine::pointer`), for zooms on the clicks. On Linux the desktop's own question
-//! gives Nuzky a screen or a window, without its clicks (`linux`). Nothing is recorded on Windows yet.
+//! Record screen in Media: the whole screen or one window, recorded by macOS's own `screencapture` or by Nuzky through
+//! Windows' capture (`windows`) into Nuzky's folder while the user works in another app, and added to the project's
+//! media when they stop. Only the user's click starts it, and the system shows that the screen is being recorded.
+//! Where the pointer was and where it clicked is kept beside the recording (`nuzky_engine::pointer`), for zooms on the
+//! clicks. On Linux the desktop's own question gives Nuzky a screen or a window, without its clicks (`linux`).
 use std::collections::HashMap;
 use std::path::PathBuf;
+#[cfg(not(windows))]
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -19,8 +20,12 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::{AppState, CmdResult, Snapshot};
 
+#[cfg(windows)]
+mod film;
 #[cfg(target_os = "linux")]
 mod linux;
+#[cfg(windows)]
+mod windows;
 
 /// A window the user can record, as the system lists it, frontmost first.
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -55,8 +60,63 @@ pub struct ScreenRecording {
     pub ended: bool,
 }
 
+/// What writes the recording.
+enum Recorder {
+    #[cfg(not(windows))]
+    Program(Child),
+    #[cfg(windows)]
+    Film(film::Film),
+}
+
+impl Recorder {
+    fn ended(&mut self) -> bool {
+        match self {
+            #[cfg(not(windows))]
+            Recorder::Program(child) => matches!(child.try_wait(), Ok(Some(_))),
+            #[cfg(windows)]
+            Recorder::Film(film) => film.ended(),
+        }
+    }
+
+    /// What the user should know when it ended by itself.
+    fn why(&self) -> Option<&'static str> {
+        match self {
+            #[cfg(not(windows))]
+            Recorder::Program(_) => None,
+            #[cfg(windows)]
+            Recorder::Film(film) => film.why(),
+        }
+    }
+
+    /// Ends it so it finishes the file. `screencapture` takes Ctrl+C, as on macOS 27 a key on its input no longer ends
+    /// it and it records on; it is killed when it does not end.
+    fn finish(&mut self) {
+        match self {
+            #[cfg(not(windows))]
+            Recorder::Program(child) => {
+                if matches!(child.try_wait(), Ok(None)) {
+                    unsafe {
+                        libc::kill(child.id() as i32, libc::SIGINT);
+                    }
+                }
+                let deadline = Instant::now() + Duration::from_secs(20);
+                while matches!(child.try_wait(), Ok(None)) {
+                    if Instant::now() >= deadline {
+                        child.kill().ok();
+                        child.wait().ok();
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+            #[cfg(windows)]
+            Recorder::Film(film) => film.finish(),
+        }
+    }
+}
+
 struct Recording {
-    child: Child,
+    recorder: Recorder,
     path: PathBuf,
     shown: ScreenRecording,
     /// How often each window was in front, for naming a recording of the whole screen after what it showed.
@@ -101,6 +161,7 @@ impl ScreenRecorder {
 }
 
 /// `screencapture`, or in debug builds the tests' stand-in, which needs no permission.
+#[cfg(not(windows))]
 fn program() -> (PathBuf, bool) {
     #[cfg(debug_assertions)]
     if let Some(path) = std::env::var_os("NUZKY_SCREENCAPTURE") {
@@ -110,6 +171,7 @@ fn program() -> (PathBuf, bool) {
 }
 
 /// The recording starts this long after `screencapture` does, as measured on macOS 27 on an M-series Mac.
+#[cfg(not(windows))]
 const FIRST_FRAME: Duration = Duration::from_millis(120);
 
 /// Deletes a recording and its pointer.
@@ -118,14 +180,8 @@ fn delete(asset: &Asset) {
     std::fs::remove_file(pointer::sidecar(std::path::Path::new(&asset.path))).ok();
 }
 
-const UNSUPPORTED: &str = "SCREEN_UNSUPPORTED: Nuzky records the screen on macOS and Linux for now. Record it with \
-                           another app and import the video.";
-
 /// Whether Nuzky may record the screen; the first time, macOS asks the user.
 fn may_record() -> CmdResult<()> {
-    if !cfg!(any(target_os = "macos", target_os = "linux")) {
-        return Err(UNSUPPORTED.into());
-    }
     #[cfg(target_os = "macos")]
     if program().1 && !mac::may_record() {
         return Err("SCREEN_PERMISSION: Allow Nuzky in System Settings › Privacy & Security › Screen & System Audio Recording, then quit and open Nuzky again.".into());
@@ -146,7 +202,12 @@ fn windows() -> Vec<ScreenWindow> {
     mac::windows()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+fn windows() -> Vec<ScreenWindow> {
+    windows::windows().collect()
+}
+
+#[cfg(target_os = "linux")]
 fn windows() -> Vec<ScreenWindow> {
     Vec::new()
 }
@@ -158,7 +219,7 @@ pub fn screen_recording(state: State<'_, AppState>) -> Option<ScreenRecording> {
 }
 
 /// Starts recording the whole screen, or `window`, until `screen_record_stop`; on Linux the desktop asks which. When it
-/// ends by itself, such as from the system's own Stop, `screen-recording-ended` says so.
+/// ends by itself, such as from the system's own Stop, `screen-recording-ended` says so, and why if the user should know.
 #[tauri::command]
 pub async fn screen_record_start(app: AppHandle, window: Option<ScreenWindow>) -> CmdResult<ScreenRecording> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -185,16 +246,53 @@ fn start(app: &AppHandle, window: Option<ScreenWindow>) -> CmdResult<ScreenRecor
     let dir = crate::store::data_dir().join("recordings");
     std::fs::create_dir_all(&dir).map_err(crate::err)?;
     let path = dir.join(format!("screen-{}.mov", new_id()));
-    let (program, real) = program();
     // The desktop's question waits for the user, so nothing is locked while it does.
     #[cfg(target_os = "linux")]
-    let cast = if real { Some(linux::ask()?) } else { None };
+    let cast = if program().1 { Some(linux::ask()?) } else { None };
     #[cfg(target_os = "linux")]
-    let command = cast.as_ref().map(|cast| linux::recorder(cast, &path));
-    #[cfg(not(target_os = "linux"))]
-    let (command, _) = (None, real);
-    let mut command = command.unwrap_or_else(|| screencapture(&program, window.as_ref(), &path));
+    let command =
+        cast.as_ref().map_or_else(|| screencapture(window.as_ref(), &path), |cast| linux::recorder(cast, &path));
+    #[cfg(target_os = "macos")]
+    let command = screencapture(window.as_ref(), &path);
+    #[cfg(not(windows))]
     let mut current = state.screen.current.lock().unwrap();
+    #[cfg(not(windows))]
+    let (recorder, first_frame) = launch(command, &path)?;
+    #[cfg(windows)]
+    let (recorder, first_frame, target) = {
+        let (film, target) = windows::record(window.as_ref().map(|w| w.id), &path)?;
+        let first_frame = film.first_frame;
+        (Recorder::Film(film), first_frame, target)
+    };
+    #[cfg(windows)]
+    let mut current = state.screen.current.lock().unwrap();
+    #[cfg(not(windows))]
+    let target = window.as_ref().map(|w| w.id);
+    let started_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64() * 1000.0;
+    let shown = ScreenRecording { started_ms, window, ended: false };
+    let (seen, done) = (Arc::new(Mutex::new(HashMap::new())), Arc::new(AtomicBool::new(false)));
+    let pointer = {
+        let (app, done) = (app.clone(), done.clone());
+        std::thread::spawn(move || follow_pointer(&app, first_frame, target, &done))
+    };
+    *current = Some(Recording {
+        recorder,
+        path,
+        shown: shown.clone(),
+        seen: seen.clone(),
+        done: done.clone(),
+        pointer: Some(pointer),
+        #[cfg(target_os = "linux")]
+        _cast: cast,
+    });
+    drop(current);
+    let app = app.clone();
+    std::thread::spawn(move || watch(app, seen, done));
+    Ok(shown)
+}
+
+#[cfg(not(windows))]
+fn launch(mut command: Command, path: &std::path::Path) -> CmdResult<(Recorder, Instant)> {
     let mut child = command
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -206,7 +304,7 @@ fn start(app: &AppHandle, window: Option<ScreenWindow>) -> CmdResult<ScreenRecor
     let deadline = Instant::now() + Duration::from_millis(600);
     while Instant::now() < deadline {
         if let Ok(Some(_)) = child.try_wait() {
-            std::fs::remove_file(&path).ok();
+            std::fs::remove_file(path).ok();
             let said = child.stderr.take().map(std::io::read_to_string).and_then(Result::ok).unwrap_or_default();
             let said = said.trim();
             return Err(if cfg!(target_os = "linux") {
@@ -222,31 +320,12 @@ fn start(app: &AppHandle, window: Option<ScreenWindow>) -> CmdResult<ScreenRecor
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let started_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64() * 1000.0;
-    let shown = ScreenRecording { started_ms, window, ended: false };
-    let (seen, done) = (Arc::new(Mutex::new(HashMap::new())), Arc::new(AtomicBool::new(false)));
-    let pointer = {
-        let (app, done, window) = (app.clone(), done.clone(), shown.window.as_ref().map(|w| w.id));
-        std::thread::spawn(move || follow_pointer(&app, first_frame, window, &done))
-    };
-    *current = Some(Recording {
-        child,
-        path,
-        shown: shown.clone(),
-        seen: seen.clone(),
-        done: done.clone(),
-        pointer: Some(pointer),
-        #[cfg(target_os = "linux")]
-        _cast: cast,
-    });
-    drop(current);
-    let app = app.clone();
-    std::thread::spawn(move || watch(app, seen, done));
-    Ok(shown)
+    Ok((Recorder::Program(child), first_frame))
 }
 
-fn screencapture(program: &std::path::Path, window: Option<&ScreenWindow>, path: &std::path::Path) -> Command {
-    let mut command = Command::new(program);
+#[cfg(not(windows))]
+fn screencapture(window: Option<&ScreenWindow>, path: &std::path::Path) -> Command {
+    let mut command = Command::new(program().0);
     command.args(["-x", "-v"]);
     if let Some(window) = window {
         // Without its shadow, the picture is the window, so the pointer can be placed on it.
@@ -256,28 +335,43 @@ fn screencapture(program: &std::path::Path, window: Option<&ScreenWindow>, path:
     command
 }
 
+/// The window in front.
+fn front() -> Option<ScreenWindow> {
+    #[cfg(windows)]
+    return windows::windows().next();
+    #[cfg(not(windows))]
+    windows().into_iter().next()
+}
+
 /// Once a second: which window is in front, and whether the recording ended by itself.
 fn watch(app: AppHandle, seen: Arc<Mutex<HashMap<(String, String), u32>>>, done: Arc<AtomicBool>) {
     while !done.load(Ordering::Acquire) {
-        if let Some(front) = windows().into_iter().next() {
+        if let Some(front) = front() {
             *seen.lock().unwrap().entry((front.app, front.title)).or_default() += 1;
         }
         let state = app.state::<AppState>();
-        let ended = match state.screen.current.lock().unwrap().as_mut() {
-            Some(recording) if Arc::ptr_eq(&recording.done, &done) => matches!(recording.child.try_wait(), Ok(Some(_))),
+        let (ended, why) = match state.screen.current.lock().unwrap().as_mut() {
+            Some(recording) if Arc::ptr_eq(&recording.done, &done) => {
+                (recording.recorder.ended(), recording.recorder.why())
+            }
             _ => return,
         };
         if ended {
-            app.emit("screen-recording-ended", ()).ok();
+            app.emit("screen-recording-ended", why).ok();
             return;
         }
         std::thread::sleep(Duration::from_secs(1));
     }
 }
 
+#[cfg(windows)]
+type Target = windows::Target;
+#[cfg(not(windows))]
+type Target = Option<u32>;
+
 /// Where the pointer was and clicked until `done`, in the time of the recording that starts at `first_frame`, on the
-/// whole screen or on the window `window`. In debug builds `NUZKY_FAKE_POINTER` names a file that stands in for it.
-fn follow_pointer(app: &AppHandle, first_frame: Instant, window: Option<u32>, done: &AtomicBool) -> Pointer {
+/// whole screen or on the window recorded. In debug builds `NUZKY_FAKE_POINTER` names a file that stands in for it.
+fn follow_pointer(app: &AppHandle, first_frame: Instant, target: Target, done: &AtomicBool) -> Pointer {
     #[cfg(debug_assertions)]
     if let Some(path) = std::env::var_os("NUZKY_FAKE_POINTER") {
         while !done.load(Ordering::Acquire) {
@@ -286,33 +380,23 @@ fn follow_pointer(app: &AppHandle, first_frame: Instant, window: Option<u32>, do
         return std::fs::read(path).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     }
     #[cfg(target_os = "macos")]
-    return mac::follow_pointer(app, first_frame, window, done);
-    #[cfg(not(target_os = "macos"))]
+    return mac::follow_pointer(app, first_frame, target, done);
+    #[cfg(windows)]
     {
-        let _ = (app, first_frame, window, done);
+        let _ = app;
+        windows::follow_pointer(first_frame, target, done)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = (app, first_frame, target, done);
         Pointer::default()
     }
 }
 
-/// Ends `screencapture` with Ctrl+C so it finishes the file, or kills it when it does not. Returns the file and the
-/// pointer kept while it recorded. On macOS 27 a key on its input no longer ends it, and it records on.
+/// Ends the recording. Returns the file and the pointer kept while it recorded.
 fn finish(mut recording: Recording) -> (PathBuf, Pointer) {
     recording.done.store(true, Ordering::Release);
-    #[cfg(unix)]
-    if matches!(recording.child.try_wait(), Ok(None)) {
-        unsafe {
-            libc::kill(recording.child.id() as i32, libc::SIGINT);
-        }
-    }
-    let deadline = Instant::now() + Duration::from_secs(20);
-    while matches!(recording.child.try_wait(), Ok(None)) {
-        if Instant::now() >= deadline {
-            recording.child.kill().ok();
-            recording.child.wait().ok();
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
+    recording.recorder.finish();
     let pointer = recording.pointer.take().and_then(|thread| thread.join().ok()).unwrap_or_default();
     (recording.path, pointer)
 }
@@ -424,7 +508,7 @@ mod mac {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use nuzky_engine::pointer::{Pointer, VERSION};
+    use nuzky_engine::pointer::{Pointer, Trail};
     use tauri::AppHandle;
 
     use super::ScreenWindow;
@@ -540,29 +624,18 @@ mod mac {
             at.saturating_duration_since(first_frame).as_micros() as i64
                 - first_frame.saturating_duration_since(at).as_micros() as i64
         };
-        let mut pointer = Pointer { version: VERSION, ..Pointer::default() };
+        let mut trail = Trail::default();
         let mut recorded = area(window);
         let mut looked = Instant::now();
         let height = main_display().height;
         let since = time(started);
-        // The last look, kept when the pointer starts to move after resting, so it is not read as moving all along.
-        let mut last: Option<(i64, f32, f32)> = None;
-        let mut follow = |recorded: Option<Rect>, pointer: &mut Pointer, now: Instant| {
+        let mut follow = |recorded: Option<Rect>, now: Instant| {
             let Some(area) = recorded else { return };
             // Each click on the window where it was then.
             for (at, x, y) in std::mem::take(&mut *clicks.lock().unwrap()) {
-                let [x, y] = area.share(Point { x, y: height - y });
-                pointer.clicks.push((since + ((at - uptime) * 1e6) as i64, x, y));
+                trail.click(since + ((at - uptime) * 1e6) as i64, area.share(Point { x, y: height - y }));
             }
-            let [x, y] = area.share(location());
-            let t = time(now);
-            if pointer.moves.last().is_none_or(|&(_, px, py)| (px - x).abs() > 1e-4 || (py - y).abs() > 1e-4) {
-                if let Some(rest) = last.filter(|rest| pointer.moves.last().is_some_and(|m| m.0 < rest.0)) {
-                    pointer.moves.push(rest);
-                }
-                pointer.moves.push((t, x, y));
-            }
-            last = Some((t, x, y));
+            trail.look(time(now), area.share(location()));
         };
         while !done.load(Ordering::Acquire) {
             std::thread::sleep(EVERY);
@@ -573,14 +646,13 @@ mod mac {
                 recorded = area(window).or(recorded);
                 looked = now;
             }
-            follow(recorded, &mut pointer, now);
+            follow(recorded, now);
         }
         app.run_on_main_thread(stop_watching_clicks).ok();
         // SAFETY: the activity begun above, ended once.
         unsafe { process.endActivity(&activity) };
-        follow(recorded, &mut pointer, Instant::now());
-        pointer.clicks.sort_by_key(|c| c.0);
-        pointer
+        follow(recorded, Instant::now());
+        trail.finish()
     }
 
     /// Whether Nuzky may record the screen; the first time, macOS asks the user, and later the settings open.

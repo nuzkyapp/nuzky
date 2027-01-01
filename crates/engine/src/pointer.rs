@@ -21,6 +21,38 @@ pub struct Pointer {
     pub clicks: Vec<(i64, f32, f32)>,
 }
 
+/// A `Pointer` as it is recorded.
+#[derive(Default)]
+pub struct Trail {
+    pointer: Pointer,
+    /// The last look, kept when the pointer starts to move after resting, so it is not read as moving all along.
+    last: Option<(i64, f32, f32)>,
+}
+
+impl Trail {
+    /// The pointer is at `[x, y]`.
+    pub fn look(&mut self, t_us: i64, [x, y]: [f32; 2]) {
+        let moves = &mut self.pointer.moves;
+        if moves.last().is_none_or(|&(_, px, py)| (px - x).abs() > 1e-4 || (py - y).abs() > 1e-4) {
+            if let Some(rest) = self.last.filter(|rest| moves.last().is_some_and(|m| m.0 < rest.0)) {
+                moves.push(rest);
+            }
+            moves.push((t_us, x, y));
+        }
+        self.last = Some((t_us, x, y));
+    }
+
+    pub fn click(&mut self, t_us: i64, [x, y]: [f32; 2]) {
+        self.pointer.clicks.push((t_us, x, y));
+    }
+
+    pub fn finish(mut self) -> Pointer {
+        self.pointer.version = VERSION;
+        self.pointer.clicks.sort_by_key(|c| c.0);
+        self.pointer
+    }
+}
+
 /// The file beside `media` that keeps its pointer.
 pub fn sidecar(media: &Path) -> PathBuf {
     let mut name = media.file_name().unwrap_or_default().to_os_string();

@@ -163,7 +163,7 @@ export const comparisons: Comparison[] = [
       { label: "Languages", nuzky: "Transcribes 9 languages. No dubbing.", rival: "Transcribes 25 languages and dubs speech into 30" },
       {
         label: "Recording and teamwork",
-        nuzky: "Records your voice, and your screen on Mac and Linux. No remote guests, shared projects or comments.",
+        nuzky: "Records your voice and your screen. No remote guests, shared projects or comments.",
         rival: "Records your screen and remote guests. Teams edit and comment together.",
       },
       { label: "Where it runs", nuzky: "Mac with Apple silicon, Linux and Windows", rival: "Mac, Intel included, Windows 11 and the browser" },

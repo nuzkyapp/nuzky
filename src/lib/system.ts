@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 export const MAC = navigator.userAgent.includes("Mac");
 export const WINDOWS = navigator.userAgent.includes("Windows");
+export const LINUX = !MAC && !WINDOWS;
 
 /** What the app calls the computer it runs on. */
 export const THIS_COMPUTER = MAC ? "This Mac" : "This computer";

@@ -34,6 +34,7 @@ pub mod plugin_effects;
 pub mod pointer;
 pub mod proxy;
 pub mod recap;
+pub mod recording;
 pub mod render;
 pub mod replace;
 pub mod retime;

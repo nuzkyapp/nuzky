@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""A window to record: white with a square that is red until it is clicked, then blue, then red again, so a recording
+shows where and when a click landed. Takes the file it writes its square's middle to, in pixels of the screen, then the
+window's position and size. The word "move" on its input moves it 120 pixels right and down; its end closes it."""
+import json, os, sys, threading, tkinter
+from pathlib import Path
+
+SQUARE = 60
+
+
+def main():
+    if sys.platform == 'win32':
+        import ctypes
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+    told, x, y, width, height = Path(sys.argv[1]), *map(int, sys.argv[2:])
+    root = tkinter.Tk()
+    root.title('Click target')
+    root.geometry(f'{width}x{height}+{x}+{y}')
+    root.attributes('-topmost', True)
+    canvas = tkinter.Canvas(root, background='white', highlightthickness=0)
+    canvas.pack(fill='both', expand=True)
+    left, top = width * 3 // 4, height // 4
+    square = canvas.create_rectangle(left, top, left + SQUARE, top + SQUARE, fill='#ff0000', width=0)
+
+    def tell(_=None):
+        middle = [canvas.winfo_rootx() + left + SQUARE // 2, canvas.winfo_rooty() + top + SQUARE // 2]
+        part = told.with_suffix('.part')
+        part.write_text(json.dumps(middle))
+        os.replace(part, told)
+
+    def press(_):
+        canvas.itemconfig(square, fill='#0000ff' if canvas.itemcget(square, 'fill') == '#ff0000' else '#ff0000')
+
+    def move():
+        root.geometry(f'+{root.winfo_x() + 120}+{root.winfo_y() + 120}')
+
+    def listen():
+        for line in sys.stdin:
+            if line.strip() == 'move':
+                root.after(0, move)
+        root.after(0, root.destroy)
+
+    canvas.bind('<Button>', press)
+    root.bind('<Configure>', tell)
+    threading.Thread(target=listen, daemon=True).start()
+    root.mainloop()
+
+
+main()
