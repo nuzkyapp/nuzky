@@ -409,7 +409,8 @@ const styles = StyleSheet.create({
   navSide: { minWidth: 44, flexDirection: 'row', alignItems: 'center' },
   navAside: { minHeight: 20 },
   navNone: { minWidth: 0 },
-  navLarge: { alignItems: 'flex-start', paddingLeft: 6 },
+  /** 6 from the side, less the gap after the empty place of `left`. */
+  navLarge: { alignItems: 'flex-start', marginLeft: -2 },
   navTitleLarge: { fontFamily: font.bold, fontSize: 26, letterSpacing: -0.5 },
   navRight: { justifyContent: 'flex-end' },
   navTitles: { flex: 1, alignItems: 'center', gap: 1 },
