@@ -221,6 +221,7 @@ fn generate() -> String {
     types.visit::<nuzky_core::sounds::SoundSettings>();
     types.visit::<nuzky_mcp::sounds::MakerName>();
     types.visit::<nuzky_elevenlabs::Account>();
+    types.visit::<nuzky_core::online_speech::OnlineSpeech>();
     types.visit::<nuzky_mcp::dub::DubPlan>();
     types.visit::<nuzky_mcp::dub::Request>();
     types.visit::<crate::shortcuts::ImportedKeys>();

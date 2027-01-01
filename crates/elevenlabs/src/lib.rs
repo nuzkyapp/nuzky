@@ -1,11 +1,13 @@
-//! Sounds, music, voices and dubbing made by ElevenLabs on the user's own API key
+//! Sounds, music, voices, dubbing and transcripts made by ElevenLabs on the user's own API key
 //! (https://elevenlabs.io/docs/api-reference/introduction). The key lives only in the system keychain and goes only to
 //! api.elevenlabs.io; the frontend gets the account, never the key. Every request here costs the user credits but for
 //! `connect`, `account` and `voices`, so nothing is sent before they or their agent ask for it.
 
 mod dub;
 mod request;
+mod scribe;
 mod speech;
+mod upload;
 
 #[cfg(test)]
 mod tests;
@@ -19,7 +21,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 pub use dub::{Dub, DubStep, Dubbed};
+pub use scribe::{EXCELLENT, Scribed, Token, TokenKind};
 pub use speech::{Parts, Spoken, SpokenWord, VoiceInfo};
+pub use upload::Told;
 
 const API: &str = "https://api.elevenlabs.io";
 const NAME: &str = "ElevenLabs";
@@ -32,7 +36,7 @@ pub const EFFECT_SECONDS: std::ops::RangeInclusive<f64> = 0.5..=30.0;
 /// How long music may be.
 pub const MUSIC_SECONDS: std::ops::RangeInclusive<f64> = 3.0..=600.0;
 
-/// What ElevenLabs charges in US dollars on every plan (https://elevenlabs.io/pricing/api, 31 Dec 2026), to say about how
+/// What ElevenLabs charges in US dollars on every plan (https://elevenlabs.io/pricing/api, 1 Jan 2027), to say about how
 /// much something costs before it is made.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts", ts(rename = "ElevenLabsPrices"))]
@@ -43,10 +47,17 @@ pub struct Prices {
     pub music_minute: f64,
     pub speech_thousand_characters: f64,
     pub dub_minute: f64,
+    /// Silence counts too, and every second is charged for itself.
+    pub transcript_hour: f64,
 }
 
-pub const PRICES: Prices =
-    Prices { effect_minute: 0.12, music_minute: 0.15, speech_thousand_characters: 0.08, dub_minute: 2.2 };
+pub const PRICES: Prices = Prices {
+    effect_minute: 0.12,
+    music_minute: 0.15,
+    speech_thousand_characters: 0.08,
+    dub_minute: 2.2,
+    transcript_hour: 0.2,
+};
 
 /// A price in words, such as "about $0.30" or "about 1 cent".
 pub fn about(dollars: f64) -> String {

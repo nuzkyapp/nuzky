@@ -1568,7 +1568,7 @@ export type ElevenLabsCredits = {
 };
 
 /**
- * What ElevenLabs charges in US dollars on every plan (https://elevenlabs.io/pricing/api, 31 Dec 2026), to say about how
+ * What ElevenLabs charges in US dollars on every plan (https://elevenlabs.io/pricing/api, 1 Jan 2027), to say about how
  * much something costs before it is made.
  */
 export type ElevenLabsPrices = {
@@ -1576,6 +1576,10 @@ export type ElevenLabsPrices = {
   musicMinute: number,
   speechThousandCharacters: number,
   dubMinute: number,
+  /**
+   * Silence counts too, and every second is charged for itself.
+   */
+  transcriptHour: number,
 };
 
 /**
@@ -1745,6 +1749,25 @@ export type ExportRequest = {
    * Only this part of the timeline (`ExportOptions::range`); absent is all of it. Takes no `.srt` or chapters.
    */
   range?: TimeRange | null,
+};
+
+export type FallsShort = {
+  /**
+   * The code of the language.
+   */
+  language: string,
+  /**
+   * Words out of 100 that the model used here gets wrong in it.
+   */
+  wordsWrong: number,
+  /**
+   * ElevenLabs says that it gets at most 5 of 100 wrong in it.
+   */
+  excellentThere: boolean,
+  /**
+   * A transcript of this project was already made so.
+   */
+  made: boolean,
 };
 
 /**
@@ -2378,6 +2401,33 @@ export type ObjectLook = {
    * Whether the model is sure of the outline.
    */
   sure: boolean,
+};
+
+/**
+ * Where the speech of the open project can be recognised, for the panels that start it.
+ */
+export type OnlineSpeech = {
+  /**
+   * An ElevenLabs account is connected.
+   */
+  connected: boolean,
+  /**
+   * The user agreed to have speech recognised there, so nothing asks again.
+   */
+  agreed: boolean,
+  /**
+   * Captions and transcripts are recognised there now.
+   */
+  on: boolean,
+  /**
+   * What it gets when the files without a transcript are recognised, and when every file is recognised again.
+   */
+  missing: SpeechCost,
+  again: SpeechCost,
+  /**
+   * This device gets many words of the language wrong; None where it does well or nobody measured.
+   */
+  short: FallsShort | null,
 };
 
 /**
@@ -3308,6 +3358,14 @@ export type Speech = {
    * The id of the voice, such as "en-heart".
    */
   voice: string,
+};
+
+/**
+ * What ElevenLabs would get of some files, and about what it charges for it in US dollars.
+ */
+export type SpeechCost = {
+  durationUs: number,
+  price: number,
 };
 
 /**

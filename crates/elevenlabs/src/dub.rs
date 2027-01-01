@@ -2,16 +2,14 @@
 //! there when Nuzky stops waiting, so the project it made is told at once: whoever keeps its id can come back for the dub
 //! without paying again.
 
-use std::fs::File;
-use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
+use crate::upload::Upload;
 use crate::{ElevenLabs, request};
 
 const DUB: &str = "dub";
@@ -19,10 +17,7 @@ const MODEL: &str = "dubbing_v2.5";
 const LOOK_AGAIN: Duration = if cfg!(test) { Duration::from_millis(20) } else { Duration::from_secs(5) };
 /// A dub that takes longer than this is stuck.
 const MAX_WAIT: Duration = Duration::from_secs(3 * 60 * 60);
-/// Sending that gets no further for this long has lost its connection.
-const STALLED: Duration = Duration::from_secs(60);
-/// The longest wait for the project once the whole recording is there, and the longest after a stop.
-const MAX_ANSWER: Duration = Duration::from_secs(10 * 60);
+/// The longest wait for the project once the whole recording is there and the user stopped.
 const LAST_ANSWER: Duration = Duration::from_secs(20);
 /// How often in a row asking may fail before the wait ends, as a connection drops now and then.
 const MAX_FAILED: u32 = 24;
@@ -109,72 +104,16 @@ impl ElevenLabs {
     }
 
     fn send(&self, dub: &Dub, cancel: &AtomicBool, step: &mut dyn FnMut(DubStep)) -> Result<String> {
-        let file = File::open(dub.sound).context("Reading the sound to dub")?;
-        let length = file.metadata()?.len();
-        let boundary = format!("nuzky-{}", uuid::Uuid::new_v4().simple());
         let mut fields = vec![("target_language", dub.to), ("model_id", MODEL)];
         fields.extend(dub.from.map(|from| ("source_language", from)));
         if !dub.same_voice {
             fields.push(("disable_voice_cloning", "true"));
         }
-        let mut head: String = fields
-            .iter()
-            .map(|(name, value)| {
-                format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
-            })
-            .collect();
-        let kind = dub.sound.extension().and_then(|e| e.to_str()).unwrap_or("flac").to_ascii_lowercase();
-        // The user's file name stays here.
-        head += &format!(
-            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.{kind}\"\r\nContent-Type: audio/{kind}\r\n\r\n"
-        );
-        let tail = format!("\r\n--{boundary}--\r\n");
-        let total = head.len() as u64 + length + tail.len() as u64;
-        let (stop, sent) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicU64::new(0)));
-        let body = Cursor::new(head).chain(file.take(length)).chain(Cursor::new(tail));
-        let mut body = Sending { body, sent: sent.clone(), total, stop: stop.clone() };
-        let (key, api) = (self.key()?, self.api.clone());
-        let done = std::thread::Builder::new().name("elevenlabs-send".into()).spawn(move || {
-            let request = request::agent(&api, MAX_ANSWER)
-                .post(format!("{api}/v1/dubbing/project"))
-                .header("xi-api-key", &key)
-                .header("content-type", format!("multipart/form-data; boundary={boundary}"))
-                .header("content-length", total.to_string());
-            request::answer(request.send(ureq::SendBody::from_reader(&mut body)), DUB)
-        })?;
-        let (mut gone, mut moved, mut stopping) = (0, Instant::now(), None::<Instant>);
-        while !done.is_finished() {
-            std::thread::sleep(Duration::from_millis(50));
-            let now = sent.load(Ordering::Relaxed);
-            if now != gone {
-                let percent = |bytes: u64| (bytes * 100 / total) as u8;
-                if percent(now) != percent(gone) {
-                    step(DubStep::Sending(percent(now)));
-                }
-                (gone, moved) = (now, Instant::now());
-            }
-            if cancel.load(Ordering::Relaxed) {
-                stopping.get_or_insert_with(Instant::now);
-            }
-            // Once all of it is there, the project exists and is charged, so its id is waited for even when stopped.
-            let over = match (gone >= total, stopping) {
-                (false, Some(_)) => true,
-                (false, None) => moved.elapsed() > STALLED,
-                (true, Some(since)) => since.elapsed() > LAST_ANSWER,
-                (true, None) => moved.elapsed() > MAX_ANSWER,
-            };
-            if over {
-                stop.store(true, Ordering::Relaxed);
-                request::stopped(cancel)?;
-                bail!("OFFLINE: Sending the speech to ElevenLabs got stuck. Check your internet connection.");
-            }
-        }
-        let answer =
-            done.join().map_err(|_| anyhow::anyhow!("SOURCE_FAILED: Sending to ElevenLabs stopped unexpectedly"))?;
-        if answer.is_err() {
-            request::stopped(cancel)?;
-        }
-        Ok(request::read::<Project>(&answer?)?.project_id)
+        // Once all of it is there, the project exists and is charged, so its id is waited for even when stopped.
+        let upload =
+            Upload { path: "/v1/dubbing/project", what: DUB, fields, sound: dub.sound, last_answer: LAST_ANSWER };
+        let answer = upload.send(self, cancel, &mut |percent| step(DubStep::Sending(percent)), ())?;
+        Ok(request::read::<Project>(&answer)?.project_id)
     }
 
     /// Waits for the dub of a project `dub` told about, and puts it to `into`. DUB_GONE says that the account has no such
@@ -279,23 +218,4 @@ fn passing(error: &anyhow::Error) -> bool {
 
 fn not_dubbed(error: Option<Failure>) -> String {
     format!("DUB_FAILED: ElevenLabs couldn't dub this.{}", request::said(&error.map(|e| e.message).unwrap_or_default()))
-}
-
-/// The body on its way, which counts how much is gone and ends with an error once stopped before the last byte.
-struct Sending<R> {
-    body: R,
-    sent: Arc<AtomicU64>,
-    total: u64,
-    stop: Arc<AtomicBool>,
-}
-
-impl<R: Read> Read for Sending<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        if self.sent.load(Ordering::Relaxed) < self.total && self.stop.load(Ordering::Relaxed) {
-            return Err(std::io::Error::other("stopped"));
-        }
-        let read = self.body.read(buffer)?;
-        self.sent.fetch_add(read as u64, Ordering::Relaxed);
-        Ok(read)
-    }
 }

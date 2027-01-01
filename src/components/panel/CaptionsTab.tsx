@@ -5,6 +5,7 @@ import { useFollow } from "../../lib/follow";
 import { useReframe } from "../../lib/reframe";
 import { isLook, scaleStyle } from "../../lib/presets";
 import { translateCaptions } from "../../lib/agent";
+import { useOnlineLook } from "../../lib/onlineSpeech";
 import { PHRASE_WORDS, startSpeech, useSpeech } from "../../lib/speech";
 import { type CaptionLook, builtInStyles, forTrack } from "../../lib/textStyle";
 import { languageName, speaks, speechBlocker } from "../../lib/transcript";
@@ -19,6 +20,7 @@ import { showInspector } from "../../lib/dock";
 import { useShortWindow } from "../../lib/layout";
 import { useToastsAbove } from "../Toasts";
 import { Button, LockReason, PictureGrid, Segmented, useLockReason } from "../ui";
+import { OnlineOffer, OnlinePrice } from "./OnlineSpeech";
 import { JobError, SpeechFields, SpeechJobCard, useSpeechJobs } from "./SpeechControls";
 
 const WORDS = [
@@ -135,6 +137,7 @@ export function CaptionsTab() {
   const whole = useSpeech((s) => s.captionsWhole);
   const ids = selected && !whole ? selected.split(" ") : [];
   const replaced = useCaptionsOver(ids);
+  const online = useOnlineLook(ids.length > 0 ? ids : null);
   const remake = ids.length > 0 ? replaced > 0 : hasCaptions;
 
   // Regenerating keeps the look of the captions already there, edits included.
@@ -159,6 +162,9 @@ export function CaptionsTab() {
   const heading = translations.length > 0 && editing ? `Style · ${editing.translation ? languageName(editing.translation) : (spoken ?? "Captions")}` : "Style";
 
   const making = !translation && !running;
+  const again = () => void startSpeech(hasCaptions ? look : null, true);
+  const weak = !!online?.short?.made;
+  const offer = !busy && <OnlineOffer look={online} again={again} />;
   const main = translation ? (
     <TranslateAgain language={translation.translation ?? ""} />
   ) : running ? (
@@ -190,10 +196,12 @@ export function CaptionsTab() {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="scroll-shown flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto p-3.5 pb-6">
+        {weak && !translation && offer}
         {speech && <CaptionLanguages speech={speech} language={spoken} translations={translations} editing={editing?.id ?? speech.id} onEdit={(id) => setPicked(id === speech.id ? null : id)} />}
         {!translation && (
           <>
-            <SpeechFields disabled={busy} />
+            <SpeechFields disabled={busy} online={online} />
+            {!weak && offer}
             <div className="flex flex-col gap-1.5">
               <span className="truncate text-[12px] text-muted" title={hasCaptions ? "Applies when you regenerate" : undefined}>
                 Words per caption
@@ -260,6 +268,7 @@ export function CaptionsTab() {
             />
           </div>
         )}
+        {!translation && !blocker && <OnlinePrice look={online} again={again} busy={busy} />}
         {short ? (
           <div className="flex items-center gap-2 *:first:min-w-0 *:first:flex-1">
             {main}

@@ -1948,6 +1948,8 @@ pub fn run() {
             jobs::speech_models,
             jobs::remove_speech_model,
             jobs::speech_setup,
+            jobs::online_speech,
+            jobs::set_online_speech,
             jobs::pick_speech_language,
             jobs::pick_speech_model,
             jobs::speech_card_notice,

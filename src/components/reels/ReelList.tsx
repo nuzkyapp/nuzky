@@ -9,6 +9,8 @@ import { useDock } from "../../lib/dock";
 import { useLibrary } from "../../lib/library";
 import { useTranscriptView } from "../../lib/speech";
 import { REEL_LIMIT_US, candidates, choose, findBlocked, findHere, findHereBlocked, findReels, makeReels, moved, openReel, pickAll, setFinish, setFraming, setPicked, setRejected, stopFindingHere, toggleReelPlay, useReels } from "../../lib/reels";
+import { useOnlineLook } from "../../lib/onlineSpeech";
+import { about } from "../../lib/onlineWords";
 import { openSettings } from "../../lib/settings";
 import { useEditor } from "../../lib/store";
 import { formatDuration } from "../../lib/time";
@@ -279,6 +281,7 @@ function NoReels() {
   const failed = useAgent((s) => s.items[s.items.length - 1]?.kind === "error");
   const blocked = useAgent(() => findBlocked());
   const hereBlocked = useHereBlocked();
+  const online = useOnlineLook();
   useEffect(() => {
     if (agents === null) void loadAgents();
   }, [agents]);
@@ -295,6 +298,7 @@ function NoReels() {
         {here.step === "transcript" ? "Then Nuzky looks for reels. You can go on editing." : "You can go on editing."}
       </Empty>
     );
+  const first = untranscribed && online?.on && online.missing.durationUs > 0 ? ` ElevenLabs transcribes the video first: ${about(online.missing.price).toLowerCase()}.` : "";
   const withAi = (
     <Button variant="primary" pill disabled={!!blocked} disabledReason={blocked ?? undefined} onClick={findReels} data-find-reels>
       <Sparkles size={15} /> Find reels
@@ -366,7 +370,7 @@ function NoReels() {
           </>
         }
       >
-        Nuzky picks moments by how they start, end and sound. An AI picks better, as it understands what is said.
+        Nuzky picks moments by how they start, end and sound. An AI picks better, as it understands what is said.{first}
       </Empty>
     );
   return (
@@ -375,7 +379,7 @@ function NoReels() {
       title="No reels yet"
       actions={both}
     >
-      Your AI picks the moments that work on their own.
+      Your AI picks the moments that work on their own.{first && ` Without AI,${first}`}
     </Empty>
   );
 }

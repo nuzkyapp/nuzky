@@ -20,6 +20,7 @@ pub mod luts;
 pub mod model_question;
 pub mod nearby;
 // Phones have neither the memory nor the room for the model it speaks with.
+pub mod online_speech;
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 pub mod own_voice;
 pub mod pauses;

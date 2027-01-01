@@ -12,6 +12,18 @@ export function openWebPage(page: WebPage, failed: (url: string) => void = toast
   api.openWebPage(page).catch(failed);
 }
 
+const ACCOUNT_PAGES: [code: string, label: string, page: WebPage][] = [
+  ["KEY_NOT_ALLOWED", "Open keys", "elevenLabsKeys"],
+  ["ELEVENLABS_KEY", "Open keys", "elevenLabsKeys"],
+  ["OUT_OF_CREDITS", "Add credits", "elevenLabsCredits"],
+];
+
+/** The page at ElevenLabs that helps with a failure of the user's account there, or null for any other failure. */
+export function accountPage(message: string | null | undefined) {
+  const found = ACCOUNT_PAGES.find(([code]) => message?.includes(code));
+  return found ? { label: found[1], run: () => openWebPage(found[2]) } : null;
+}
+
 const failure = (url: string) => `Couldn't open your browser. Go to ${url.replace("https://", "")} in it.`;
 
 function toastFailure(url: string) {

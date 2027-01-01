@@ -527,6 +527,33 @@ pub async fn pick_speech_language(language: String) -> CmdResult<()> {
     nuzky_mcp::speech_models::pick_language(&language).map_err(crate::err)
 }
 
+/// Whether ElevenLabs recognises speech, what it would charge for the speech `clip_ids` play, or all of it, and whether
+/// this computer falls short in the language with `model`.
+#[tauri::command]
+pub async fn online_speech(
+    app: AppHandle,
+    model: String,
+    language: String,
+    clip_ids: Option<Vec<String>>,
+) -> CmdResult<OnlineSpeech> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let host = app.state::<AppState>().session.lock().unwrap().host.clone();
+        let project = host.session.state()?.project;
+        nuzky_core::online_speech::look(Some(&project), &host.transcripts, (&model, &language), clip_ids.as_deref())
+    })
+    .await
+    .map_err(err)?
+    .map_err(crate::err)
+}
+
+/// Keeps whether ElevenLabs recognises speech from now on. On means that the user was told what it gets and that it
+/// charges them, and agreed.
+#[tauri::command]
+pub async fn set_online_speech(on: bool) -> CmdResult<()> {
+    let keep = if on { nuzky_mcp::online_speech::agree } else { nuzky_mcp::online_speech::turn_off };
+    tauri::async_runtime::spawn_blocking(keep).await.map_err(err)?.map_err(crate::err)
+}
+
 /// Whether to say now that a crash moved recognition from the graphics card to the processor; true once a crash.
 #[tauri::command]
 pub async fn speech_card_notice() -> bool {
@@ -625,6 +652,7 @@ pub fn start_vision_models(app: AppHandle, repair: Option<bool>, set: Option<Str
     Ok(id)
 }
 
+use nuzky_core::online_speech::OnlineSpeech;
 pub(crate) use nuzky_core::speech::{CaptionRequest, SpeechRequest};
 use nuzky_mcp::style::Hearing;
 use nuzky_mcp::transcript::Timing;
@@ -808,13 +836,14 @@ pub fn start_face_check(app: AppHandle, expected_epoch: Option<String>) -> Resul
 pub fn start_captions(
     app: AppHandle,
     request: CaptionRequest,
+    refresh: bool,
     any_model: bool,
     expected_epoch: Option<String>,
 ) -> Result<String, String> {
     let (model, language) = (request.model.clone(), request.language.clone());
     start_speech(
         app,
-        SpeechRequest { model, language, refresh: false, any_model, timing: Timing::Download, captions: Some(request) },
+        SpeechRequest { model, language, refresh, any_model, timing: Timing::Download, captions: Some(request) },
         expected_epoch.as_deref(),
     )
 }

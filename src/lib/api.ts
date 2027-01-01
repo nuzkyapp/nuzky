@@ -6,7 +6,7 @@ import type { DubPlan, DubRequest, ElevenLabsAccount, SoundMaker, StorageUsage, 
 import type { EffectIssue, ListedPlugin, PluginRow, PluginValues } from "./plugins";
 import type { ColorLook, LutInfo } from "./color";
 import { spoken } from "./languages";
-import type { LinkState, NearbyStatus, PhoneCode, SignInOptions, OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionGhost, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PausesView, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundImport, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, Team, TeamAdded, TeamEntry, TeamFontChoice, TeamItemKind, TeamPeople, TeamReady, TeamRevision, TeamRole, TeamStorage, TeamStyle, TeamStyleAction, OwnStyle, MissingSong, ShareChoices, SharePlan, SongSetup, TeamSuggestion, TeamsView, RevisionView, TemplateInfo, TemplatePictures, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileLook, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
+import type { LinkState, NearbyStatus, PhoneCode, SignInOptions, OwnVoiceSetup, OwnVoiceText, CutoutMark, Following, ObjectLook, AccountProvider, AccountStatus, AgentAccess, ImportedKeys, AgentConnection, AgentKind, AgentSetup, AgentStatus, Animation, BeatCutDone, BeatPlans, Boot, BrollChoice, BrollSuggestions, CapCutDraft, CaptionGhost, CaptionPreset, ChapterList, ChatGptStatus, Collection, CoverView, CutLevel, DeletedCollection, SpeechModel, SpeechSetup, OnlineSpeech, EditCmd, EmptyClip, EnhanceLook, Enhancing, ExportModels, ExportFile, ExportRequest, FormatOffer, Filmstrip, FontFamilies, HistoryPeek, LayerBounds, Library, Mono, Part, PausesView, PreviewStarted, PreviewWindowBoot, Project, ProjectPoster, ProjectSummary, ProjectTemplate, ProjectVersion, RecapInfo, ReelCandidate, RecordedClicks, ReelFinish, ReelFraming, Rhythm, Said, ScreenRecording, ScreenWindow, Snapshot, Stem, Sound, SoundImport, SoundKind, SoundPage, SoundSettings, Stabilizing, StickerCatalog, StyleAction, StyleFormEnd, StylePair, StyleView, SyncRevision, SyncStatus, Team, TeamAdded, TeamEntry, TeamFontChoice, TeamItemKind, TeamPeople, TeamReady, TeamRevision, TeamRole, TeamStorage, TeamStyle, TeamStyleAction, OwnStyle, MissingSong, ShareChoices, SharePlan, SongSetup, TeamSuggestion, TeamsView, RevisionView, TemplateInfo, TemplatePictures, TemplatePlan, TemplatePreview, TemplateView, TerminalCommand, TakeChosen, TextStyle, Thumbnail, ThumbnailFormat, TileFrame, TileLook, TileRequest, TimelineExport, TimelineFormat, TimelinePlan, TranscriptCut, TranscriptView, VideoPreview, VisionModels, WordsCorrected, YoutubeVideo, ZoomedOnClicks, ZoomsApplied, NoVoice, VoiceInfo, VoiceoverState } from "./types";
 import { KEYCHAIN_HELP, WINDOWS } from "./system";
 
 /**
@@ -433,6 +433,10 @@ export const api = {
   pickSpeechLanguage: (language: string) => invoke<void>("pick_speech_language", { language }),
   /** Keeps the model the user picked, for agents too; the one Nuzky would use for `language` lets Nuzky choose again. */
   pickSpeechModel: (model: string, language: string) => invoke<void>("pick_speech_model", { model, language }),
+  /** Whether ElevenLabs recognises speech, what it would charge for the speech of `clipIds` or the whole video, and whether this computer falls short with `model`. */
+  onlineSpeech: (model: string, language: string, clipIds: string[] | null) => invoke<OnlineSpeech>("online_speech", { model, language, clipIds }),
+  /** On keeps that the user agreed to have speech recognised by ElevenLabs from now on. */
+  setOnlineSpeech: (on: boolean) => invoke<void>("set_online_speech", { on }),
   /** Whether to say now that a crash moved speech recognition to the processor; true once a crash. */
   speechCardNotice: () => invoke<boolean>("speech_card_notice"),
   /** Recognises speech on the graphics card again after it crashed Nuzky. */
@@ -515,9 +519,10 @@ export const api = {
     look: { style: TextStyle; animIn: Animation | null; animOut: Animation | null },
     maxWords: number | null,
     clipIds: string[] | null,
+    refresh: boolean,
     anyModel: boolean,
     epoch: Epoch,
-  ) => invoke<string>("start_captions", { request: { model, language, ...look, maxWords, clipIds }, anyModel, expectedEpoch: epoch }),
+  ) => invoke<string>("start_captions", { request: { model, language, ...look, maxWords, clipIds }, refresh, anyModel, expectedEpoch: epoch }),
   /** The user's own caption styles, kept beside the projects; each change returns the list. */
   captionStyles: () => invoke<CaptionPreset[]>("caption_styles"),
   saveCaptionStyle: (style: CaptionPreset) => invoke<CaptionPreset[]>("save_caption_style", { style }),

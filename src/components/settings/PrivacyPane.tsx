@@ -122,7 +122,7 @@ export function PrivacyPane() {
     { title: "Sound library", detail: "Openverse, or Freesound with your key, gets only the words you search for.", state: "When you search", pane: "sounds", target: "freesound" },
     { title: "YouTube", detail: "YouTube, only for a link you paste, and GitHub once a week for a newer yt-dlp.", state: "When you paste a link", pane: "sounds", target: "ytdlp" },
     { title: "Sounds made by ChatGPT", detail: "OpenAI gets the sound's description and length and your Codex instructions (AGENTS.md).", state: "When you ask" },
-    { title: "ElevenLabs", detail: "With your API key, ElevenLabs gets what you have made there: a sound's description, the text to read, the speech to dub.", state: labs ? "Connected" : "Not connected", on: !!labs, pane: "ai", target: "elevenlabs" },
+    { title: "ElevenLabs", detail: "With your API key, ElevenLabs gets what you have made there: a sound's description, the text to read, the speech to dub and, once you choose it for captions, the sound of your recordings.", state: labs ? "Connected" : "Not connected", on: !!labs, pane: "ai", target: "elevenlabs" },
     {
       title: "ChatGPT",
       detail: "OpenAI gets the conversation, Nuzky's guide and what its tools found.",

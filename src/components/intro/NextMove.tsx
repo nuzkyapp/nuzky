@@ -46,6 +46,7 @@ function useSaid(move: Move, project: Project): Said {
   const captions = useIntro((s) => !!s.captions);
   const making = useIntro((s) => s.making);
   const downloadMb = useIntro((s) => s.downloadMb);
+  const online = useIntro((s) => s.online);
   const asked = useIntro((s) => s.asked);
   const ai = useIntro(withAi);
   const showing = useAgentCursor((s) => s.held !== null);
@@ -87,7 +88,7 @@ function useSaid(move: Move, project: Project): Said {
       : { id: "rest", title: `Cut ${count}`, why: keptText(project, kept), key: { ...enter, label: `Cut ${count}` } };
   }
   if (making) return { id: "making", title: "These captions stay", why: "The whole editor comes next." };
-  if (captions) return { id: "captions", title: "Click a style to keep the captions", why: talked ? "Your words, already timed to your voice." : `Written on this ${MAC ? "Mac" : "computer"} from your voice. No AI account.`, key: { pointer: true, label: "" } };
+  if (captions) return { id: "captions", title: "Click a style to keep the captions", why: talked ? "Your words, already timed to your voice." : online ? "Written by ElevenLabs from your voice." : `Written on this ${MAC ? "Mac" : "computer"} from your voice. No AI account.`, key: { pointer: true, label: "" } };
   if (words.state === "failed")
     return words.downloading
       ? { id: "offline", title: "Captions need the internet once", why: `Nuzky downloads the speech model${downloadMb > 0 ? ` (${downloadMb} MB)` : ""} only once. Captions wait for you in Tools.`, brief: "They wait for you in Tools." }
@@ -95,7 +96,7 @@ function useSaid(move: Move, project: Project): Said {
   return {
     id: "waiting",
     title: "Captions are on their way",
-    why: chosen ? "Your style is picked. They come in it by themselves." : downloading ? "Pick a style now. The speech model downloads only once." : "Pick a style now. Nuzky is writing down what you say.",
+    why: chosen ? "Your style is picked. They come in it by themselves." : downloading ? "Pick a style now. The speech model downloads only once." : online ? `Pick a style now. ElevenLabs is writing down what you say, ${online}.` : "Pick a style now. Nuzky is writing down what you say.",
     brief: chosen ? "Your style is picked." : "Pick a style now.",
   };
 }

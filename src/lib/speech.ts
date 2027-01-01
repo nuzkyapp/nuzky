@@ -8,6 +8,7 @@ import { aiLocked, currentEpoch, enqueue, findClip, undoAction, useEditor, whenI
 import { CAPTION_STYLES, scaleStyle } from "./presets";
 import { loadNames, rememberName, useNames } from "./names";
 import { DEFAULT_CUT_LEVEL, PAUSE_SPEEDS, SPEECH_LANGUAGES, SPEECH_MODEL_IDS, nameToSave, sameView, weakModels } from "./transcript";
+import { ELEVENLABS } from "./onlineWords";
 import { formatDuration } from "./time";
 import type { CaptionLook } from "./textStyle";
 import type { CutLevelSource, HeardWord, HeardWords, Project, TakeChosen, TranscriptCut, TranscriptView, WordsCorrected } from "./types";
@@ -330,8 +331,8 @@ export const PHRASE_WORDS = 12;
 export const maxCaptionWords = (words: number) => words || null;
 
 /**
- * Starts recognition for the transcript, of every heard file with `refresh`, or for captions in `captions`, only over
- * `clipIds` when given. `anyModel` goes on with a model that writes nonsense in the language heard. Resolves to the job,
+ * Starts recognition for the transcript or for captions in `captions`, only over `clipIds` when given, of every heard file
+ * with `refresh`, by ElevenLabs when the user has it do so. `anyModel` goes on with a model that writes nonsense in the language heard. Resolves to the job,
  * or null when it did not start, which a toast explains.
  */
 export async function startSpeech(captions: CaptionLook | null, refresh = false, clipIds: string[] | null = null, anyModel = false): Promise<string | null> {
@@ -340,13 +341,14 @@ export async function startSpeech(captions: CaptionLook | null, refresh = false,
   // Taken before waiting, so a project opened meanwhile refuses the request instead of running it.
   const epoch = currentEpoch();
   await followModel();
-  const { model, language, captionWords } = useSpeech.getState();
+  const { model: here, language, captionWords } = useSpeech.getState();
+  const model = (await api.onlineSpeech(here, language, clipIds).catch(() => null))?.on ? ELEVENLABS : here;
   // The backend transcribes the project as it is when the job starts; wait for queued edits.
   await whenIdle();
   forgetHeard();
   try {
     const job = captions
-      ? await api.startCaptions(model, language, captions, maxCaptionWords(captionWords), clipIds, anyModel, epoch)
+      ? await api.startCaptions(model, language, captions, maxCaptionWords(captionWords), clipIds, refresh, anyModel, epoch)
       : await api.startTranscript(model, language, refresh, anyModel, epoch);
     asked.set(job, { captions, refresh, clipIds, anyModel, epoch });
     return job;

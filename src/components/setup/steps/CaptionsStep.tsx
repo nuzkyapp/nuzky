@@ -2,10 +2,13 @@ import { useEffect, useState } from "react";
 import { AlertTriangle, Check } from "lucide-react";
 import { api, errorText, plainError } from "../../../lib/api";
 import { useSetup } from "../../../lib/setup";
-import { followModel, setSpeechLanguage, setSpeechModel, useSpeech } from "../../../lib/speech";
+import { chooseElevenLabs, pickModel, useOnlineLook } from "../../../lib/onlineSpeech";
+import { followModel, setSpeechLanguage, useSpeech } from "../../../lib/speech";
+import { ELEVENLABS } from "../../../lib/onlineWords";
 import { SPEECH_LANGUAGES, languageName } from "../../../lib/transcript";
 import { useEditor } from "../../../lib/store";
-import type { SpeechModel, SpeechSetup } from "../../../lib/types";
+import type { OnlineSpeech, SpeechModel, SpeechSetup } from "../../../lib/types";
+import { ElevenLabsLogo } from "../../ElevenLabsLogo";
 import { JobError, Select } from "../../panel/SpeechControls";
 import { AiLock, Button, Field, useLockReason } from "../../ui";
 import { StepActions, StepDownload, useDownloadFocus, useInSettings } from "../StepActions";
@@ -45,6 +48,46 @@ export function CaptionsStep({ manage = false }: { manage?: boolean }) {
   );
 }
 
+const CARD = "flex cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2 transition-colors duration-[120ms] ease-out has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-40";
+const cardLook = (on: boolean) =>
+  on ? "bg-white/[.08] shadow-[inset_0_0_0_1.5px_var(--color-accent)]" : "bg-white/[.055] shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)] has-[:enabled]:hover:bg-white/[.08]";
+
+function Dot({ on, value, blocked, onPick }: { on: boolean; value: string; blocked: boolean; onPick: () => void }) {
+  return (
+    <span className="relative mt-0.5 inline-flex">
+      <input type="radio" name="captions-model" value={value} checked={on} disabled={blocked} onChange={onPick} className="peer absolute inset-0 m-0 h-full w-full cursor-[inherit] opacity-0" />
+      <span
+        aria-hidden
+        className={`size-4 rounded-full border transition-colors duration-[120ms] ease-out peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-accent ${
+          on ? "border-[5px] border-accent-strong bg-white" : "border-white/25 bg-white/[.07]"
+        }`}
+      />
+    </span>
+  );
+}
+
+/** ElevenLabs as one of the choices: it runs there, needs no download and charges the user's account. */
+function OnlineChoice({ online, language, blocked, manage }: { online: OnlineSpeech | null; language: string; blocked: string | null; manage: boolean }) {
+  const good = online?.short?.language === language && online.short.excellentThere;
+  return (
+    <label title={blocked ?? undefined} className={`${CARD} ${cardLook(!!online?.on)}`} data-online-choice>
+      <Dot on={!!online?.on} value={ELEVENLABS} blocked={!!blocked || !online} onPick={() => void chooseElevenLabs()} />
+      <span className="min-w-0 flex-1">
+        <span className="flex items-center gap-1.5 leading-5">
+          <ElevenLabsLogo size={11} />
+          <span className="text-[13px] font-medium text-fg">ElevenLabs</span>
+          <span className="tabular ml-auto text-[12px] text-muted">$0.20 an hour</span>
+        </span>
+        {good && <span className={`block text-[12px] leading-4 ${manage ? "mb-0.5 text-fg/85" : "text-muted"}`}>5% of words wrong or fewer in {languageName(language)}, by its own tests</span>}
+        <span className="flex gap-2 text-[12px] leading-4 text-muted">
+          <span className="min-w-0 flex-1">It gets the sound and charges your account</span>
+          <span className="shrink-0">No download</span>
+        </span>
+      </span>
+    </label>
+  );
+}
+
 function Step({ manage }: { manage: boolean }) {
   const quiet = useInSettings();
   const lock = useLockReason();
@@ -65,6 +108,8 @@ function Step({ manage }: { manage: boolean }) {
   const [error, setError] = useState<string | null>(null);
   const [removed, setRemoved] = useState<string | null>(null);
   const running = job?.status === "running";
+  const online = useOnlineLook();
+  const on = !!online?.on;
 
   // An answer for a language changed meanwhile would put its numbers back.
   const keep = (read: SpeechSetup & { spoken: string }) => {
@@ -90,8 +135,8 @@ function Step({ manage }: { manage: boolean }) {
 
   const downloaded = !!models?.find((m) => m.id === model)?.downloaded;
   useEffect(() => {
-    if (downloaded && !done) useSetup.getState().finishStep("captions");
-  }, [downloaded, done]);
+    if ((downloaded || on) && !done) useSetup.getState().finishStep("captions");
+  }, [downloaded, on, done]);
 
   useDownloadFocus(running, STOP, job?.status);
 
@@ -127,7 +172,7 @@ function Step({ manage }: { manage: boolean }) {
         : "Nuzky uses the most accurate model you have downloaded.";
   const pick = async (id: string) => {
     setRemoved(null);
-    await setSpeechModel(id);
+    await pickModel(id);
     keep(await readSetup(language).catch(() => setup));
   };
   const remove = async (m: SpeechModel) => {
@@ -193,7 +238,7 @@ function Step({ manage }: { manage: boolean }) {
         </Field>
         <div role="radiogroup" aria-label="Model" className="flex flex-col gap-1.5">
           {models.map((m) => {
-            const on = m.id === model;
+            const chosen = !on && m.id === model;
             const facts = setup.models.find((s) => s.id === m.id)!;
             const partial = !m.downloaded && facts.missingMb < m.sizeMb;
             const removable = manage && (m.downloaded || partial);
@@ -201,27 +246,9 @@ function Step({ manage }: { manage: boolean }) {
               <div key={m.id} className="relative">
                 <label
                   title={lock ?? busy ?? undefined}
-                  className={`flex cursor-pointer items-start gap-2.5 rounded-xl px-3 py-2 transition-colors duration-[120ms] ease-out has-[:disabled]:cursor-not-allowed has-[:disabled]:opacity-40 ${
-                    on ? "bg-white/[.08] shadow-[inset_0_0_0_1.5px_var(--color-accent)]" : "bg-white/[.055] shadow-[inset_0_0_0_1px_rgb(255_255_255/.06)] has-[:enabled]:hover:bg-white/[.08]"
-                  }`}
+                  className={`${CARD} ${cardLook(chosen)}`}
                 >
-                  <span className="relative mt-0.5 inline-flex">
-                    <input
-                      type="radio"
-                      name="captions-model"
-                      value={m.id}
-                      checked={on}
-                      disabled={!!(lock ?? busy)}
-                      onChange={() => void pick(m.id)}
-                      className="peer absolute inset-0 m-0 h-full w-full cursor-[inherit] opacity-0"
-                    />
-                    <span
-                      aria-hidden
-                      className={`size-4 rounded-full border transition-colors duration-[120ms] ease-out peer-focus-visible:outline-2 peer-focus-visible:outline-offset-1 peer-focus-visible:outline-accent ${
-                        on ? "border-[5px] border-accent-strong bg-white" : "border-white/25 bg-white/[.07]"
-                      }`}
-                    />
-                  </span>
+                  <Dot on={chosen} value={m.id} blocked={!!(lock ?? busy)} onPick={() => void pick(m.id)} />
                   <span className="min-w-0 flex-1">
                     <span className="flex items-baseline gap-2 leading-5">
                       <span className="text-[13px] font-medium text-fg">{m.label}</span>
@@ -257,8 +284,9 @@ function Step({ manage }: { manage: boolean }) {
               </div>
             );
           })}
+          <OnlineChoice online={online} language={setup.language} blocked={lock ?? busy} manage={manage} />
         </div>
-        {manage && chosen && <p className="text-[12px] text-muted">{chosen}</p>}
+        {manage && !on && chosen && <p className="text-[12px] text-muted">{chosen}</p>}
         {setup.cardFailed ? (
           <div className="flex items-center gap-3">
             <p className="min-w-0 flex-1 text-[12px] text-muted">
@@ -293,11 +321,11 @@ function Step({ manage }: { manage: boolean }) {
         <p className="mt-3 text-[12px] text-fg" role="status">
           {removed}
         </p>
-      ) : missing > 0 ? (
+      ) : missing > 0 && !on ? (
         <p className="tabular mt-3 text-[12px] text-muted">Download gets {contents}.</p>
       ) : null}
       {/* A stop while the last file was checked leaves nothing to fetch, only to install. */}
-      {!running && (missing > 0 || !downloaded) && (
+      {!running && !on && (missing > 0 || !downloaded) && (
         <StepActions>
           <Button pill variant={done || quiet ? "secondary" : "primary"} onClick={download}>
             {again === "failed" ? "Try again" : again === "cancelled" ? "Resume download" : missing > 0 ? `Download ${missing} MB` : "Download"}

@@ -4,6 +4,7 @@ import { api, errorText, plainError } from "../../lib/api";
 import { loadBeats, useBeats } from "../../lib/beats";
 import { usePausesGone } from "../../lib/intro";
 import { useReframe } from "../../lib/reframe";
+import { useOnlineLook } from "../../lib/onlineSpeech";
 import { useSpeechSetupMissing, useTranscriptView } from "../../lib/speech";
 import { undoAction, useEditor } from "../../lib/store";
 import { TOOLS, TOOL_STATE, musicOf, withPeriod, type ToolId, type ToolInputs, type ToolState } from "../../lib/tools";
@@ -43,6 +44,7 @@ function useToolInputs(): ToolInputs {
   const jobs = useEditor((s) => s.jobs);
   const { view, error } = useTranscriptView();
   const speechMissingMb = useSpeechSetupMissing();
+  const online = useOnlineLook();
   const found = useSuggestedZooms(view?.key);
   const findingZooms = useFindingZooms();
   const music = useMemo(() => musicOf(project), [project]);
@@ -64,6 +66,7 @@ function useToolInputs(): ToolInputs {
     view,
     viewError: error,
     speechMissingMb,
+    online,
     zoomsFound: found?.length ?? null,
     findingZooms,
     beats: { plans, error: beatError },
