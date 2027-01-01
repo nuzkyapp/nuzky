@@ -3,6 +3,7 @@ import {
   ClipboardPaste,
   History,
   Layers2,
+  LayoutTemplate,
   Link2,
   Magnet,
   PanelLeftClose,
@@ -128,6 +129,8 @@ export function EditTool({ project }: { project: Project }) {
   const copied = useEditor((s) => s.clipboard?.length ?? 0);
   const splitWhy = useEngine((s) => why(splitTarget(project, Math.round(s.transport.tUs))));
   const sideWhy = useEngine((s) => why(sideTarget(project, Math.round(s.transport.tUs))));
+  const path = useEngine((s) => s.snapshot?.path ?? '');
+  const templateWhy = mainClips(project).length > 0 ? null : 'Add a video or photo first.';
   const freezeWhy = useEngine((s) => why(freezeTarget(project, Math.round(s.transport.tUs))));
   const run =
     (id: string, work: () => Promise<string | void>, blocked: string | null = null) =>
@@ -172,6 +175,14 @@ export function EditTool({ project }: { project: Project }) {
             onPress: () => (lock ? sayWhy(lock) : router.push('/versions')),
           },
           { id: 'timelines', label: 'Timelines', Icon: Layers2, always: true, onPress: () => router.push('/timelines') },
+          {
+            id: 'template',
+            label: 'Save as template',
+            Icon: LayoutTemplate,
+            why: templateWhy,
+            always: true,
+            onPress: () => (templateWhy ? sayWhy(templateWhy) : router.push({ pathname: '/save-template', params: { path, name: project.name } })),
+          },
         ]
       : [
           { id: 'split', label: 'Split here', Icon: Scissors, why: splitWhy, onPress: run('split', () => splitHere(project), splitWhy) },

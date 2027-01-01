@@ -1,5 +1,5 @@
 import { useRouter } from 'expo-router';
-import { ChevronLeft, Plus } from 'lucide-react-native';
+import { ChevronLeft, FolderOpen, Plus } from 'lucide-react-native';
 import { useState, type ReactNode } from 'react';
 import { ScrollView, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { TemplateInfo } from '../../src/lib/types';
 import { useShownTeam } from '../src/teams';
 import { Empty, PartHead, SyncNote } from '../src/team/parts';
+import { openTemplateFile } from '../src/team/ownTemplates';
 import { TemplateCard, useTemplatesOf } from '../src/team/TemplateCard';
 import { useOwnTemplates } from '../src/team/templates';
 import { color } from '../src/theme';
@@ -38,7 +39,9 @@ export default function Templates() {
               label={`Add a template to ${team.team.name}`}
               onPress={() => router.push({ pathname: '/team-add', params: { team: team.team.id, kind: 'template' } })}
             />
-          ) : undefined
+          ) : (
+            <GlassButton Icon={FolderOpen} label="Open a template file" onPress={openTemplateFile} />
+          )
         }
       />
       <ScrollView contentContainerStyle={[styles.content, { paddingBottom: insets.bottom + 24 }]}>
@@ -47,7 +50,7 @@ export default function Templates() {
           <View style={styles.part}>
             <PartHead mark={team.team.name} title={team.team.name} count={shared.length} />
             {shared.length === 0 ? (
-              <Empty>No templates yet. Save a video as a template in Nuzky on a computer and add it to the team there.</Empty>
+              <Empty>No templates yet. Save a video as a template in the editor, under Edit and Timeline, then add it here with +.</Empty>
             ) : (
               <View style={styles.grid}>
                 {shared.map(({ template, why }) => (

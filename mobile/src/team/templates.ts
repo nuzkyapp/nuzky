@@ -21,13 +21,15 @@ const set = useTemplates.setState;
 /** The item of a team a template's id names. */
 export const itemOf = ({ id }: Pick<TemplateInfo, 'id'>) => id.replace(/^team:/, '');
 
+/** Reads the person's own templates and Nuzky's again, as after one was saved, renamed or deleted. */
+export const loadOwnTemplates = () =>
+  result<TemplateInfo[]>('templates')
+    .then((now) => set({ own: now }))
+    .catch(fail);
+
 export function useOwnTemplates() {
   const own = useTemplates((s) => s.own);
-  useEffect(() => {
-    result<TemplateInfo[]>('templates')
-      .then((now) => set({ own: now }))
-      .catch(fail);
-  }, []);
+  useEffect(() => void loadOwnTemplates(), []);
   return own;
 }
 

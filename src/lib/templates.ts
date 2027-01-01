@@ -159,15 +159,6 @@ export function openSaveTemplate(project: { path: string; name: string }) {
   void loadTemplates();
 }
 
-/** `name`, or with the first number that makes it free among the user's templates. */
-export function freeName(name: string, list: TemplateInfo[] | null): string {
-  const taken = new Set((list ?? []).filter((t) => !t.builtIn).map((t) => t.name.toLowerCase()));
-  for (let n = 1; ; n++) {
-    const free = n === 1 ? name : `${name} ${n}`;
-    if (!taken.has(free.toLowerCase())) return free;
-  }
-}
-
 /** Saves the project as a template; answers why it could not, or null once it is saved. */
 export async function saveTemplate(name: string, empty: EmptyClip[], replace: boolean): Promise<string | null> {
   const { saving } = useTemplates.getState();

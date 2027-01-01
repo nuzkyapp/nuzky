@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { create } from 'zustand';
 
 import { importFailures, withoutSound } from '../../../../src/lib/importText';
@@ -113,6 +114,15 @@ export async function removeAssets(project: Project, assets: Asset[]) {
 export function removeLabel(project: Project, assets: Asset[]) {
   const clips = assets.reduce((n, a) => n + clipsOf(project, a.id), 0);
   return `Remove from the project${clips > 0 ? ` with ${clips === 1 ? `${assets.length > 1 ? 'their' : 'its'} clip` : `${clips} clips`}` : ''}`;
+}
+
+/** The picture of a file, drawn when it is first asked for; undefined until then, and for a sound. */
+export function useThumb(asset: Asset | undefined) {
+  const thumb = useThumbs((s) => (asset ? s[asset.path] : undefined));
+  useEffect(() => {
+    if (asset && !thumb && asset.kind !== 'audio') loadThumb(asset).catch(() => {});
+  }, [asset, thumb]);
+  return thumb;
 }
 
 async function place(cmds: object[], step?: string): Promise<Selection[]> {

@@ -104,6 +104,7 @@ export default function Root() {
         <Stack.Screen name="sounds" options={sheet(SOUNDS_HEIGHT)} />
         <Stack.Screen name="versions" options={sheet(0.72)} />
         <Stack.Screen name="timelines" options={fitted} />
+        <Stack.Screen name="save-template" options={sheet(0.92)} />
         <Stack.Screen name="report-example" options={fitted} />
         <Stack.Screen name="improve" options={fitted} />
         <Stack.Screen name="sound-sources" options={fitted} />
