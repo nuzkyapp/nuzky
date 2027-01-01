@@ -1,4 +1,4 @@
-//! Reads written text aloud on this computer. The natural voices, English and Czech, come from one large model in a
+//! Reads written text aloud on this computer. The natural voices come from one large model in a
 //! program of its own (`natural`), and are listened to for their words' times and mistakes. The light ones run here:
 //! English on Kokoro, one model with many voices, on ONNX Runtime from the phonemes of eSpeak NG's rules (`words`); it
 //! decides how long every phoneme takes before it makes its sound. Czech on two models that read letters, `zonos` and

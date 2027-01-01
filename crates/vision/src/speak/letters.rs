@@ -58,8 +58,20 @@ const AFTER_SECONDS: [&str; 4] = ["a", "i", "nebo", "až"];
 /// A text of fewer letters is said after a sentence that is cut off then: alone, one network babbles on after it, and
 /// the other lost "Dobrou chuť!" four times of four.
 const SHORT: usize = 40;
-const LEAD: [(&str, &str); 2] =
-    [("cs", "Tak dobře, poslouchejte, prosím, tohle."), ("en", "All right, please listen to this now.")];
+const LEAD: [(&str, &str); 12] = [
+    ("cs", "Tak dobře, poslouchejte, prosím, tohle."),
+    ("en", "All right, please listen to this now."),
+    ("de", "Also gut, hört euch jetzt bitte das hier an."),
+    ("es", "Muy bien, escuchad ahora esto, por favor."),
+    ("fr", "Très bien, écoutez maintenant ceci, je vous prie."),
+    ("it", "Va bene, ascoltate adesso questo, per favore."),
+    ("nl", "Goed dan, luister nu alsjeblieft even hiernaar."),
+    ("pl", "No dobrze, posłuchajcie teraz, proszę, tego."),
+    ("pt", "Muito bem, escutem agora isto, por favor."),
+    ("ro", "Bine, ascultați acum asta, vă rog."),
+    ("ru", "Ну хорошо, послушайте, пожалуйста, вот это."),
+    ("tr", "Peki, şimdi lütfen şunu dinleyin."),
+];
 
 /// A text as a voice says it.
 #[derive(Debug, PartialEq)]
@@ -89,6 +101,18 @@ impl Said {
         Self { text: format!("{lead} {}", self.text), written: self.written, words }
     }
 
+    /// For each spoken word, whether it is another than the one written, such as those of 24 or km.
+    pub fn rewritten(&self) -> Vec<bool> {
+        let spoken: Vec<&str> = words(&self.text).collect();
+        let mut rewritten = vec![true; spoken.len()];
+        for (written, range) in self.written.iter().zip(&self.words) {
+            if plain(written) == plain(&spoken[range.clone()].concat()) {
+                rewritten[range.clone()].fill(false);
+            }
+        }
+        rewritten
+    }
+
     /// Where each spoken word lies in the text, without the marks around it.
     pub fn places(&self) -> Vec<Range<usize>> {
         words(&self.text)
@@ -116,7 +140,7 @@ pub struct Letters<'a> {
 }
 
 impl<'a> Letters<'a> {
-    /// Reads texts in `language`, "cs" or "en".
+    /// Reads texts in `language`, one of those with a voice.
     pub fn new(language: &'a str) -> Self {
         Self { rules: Normalizer::new(), language }
     }
@@ -127,6 +151,7 @@ impl<'a> Letters<'a> {
 
     fn plain(&self, text: &str) -> String {
         let text = text.replace(is_picture, " ").replace("https://", "").replace("http://", "");
+        let text = if self.language == "de" { german(&text) } else { text };
         let said = self.rules.normalize(&text, self.language);
         said.split_whitespace().collect::<Vec<_>>().join(" ")
     }
@@ -239,6 +264,35 @@ impl<'a> Letters<'a> {
     }
 }
 
+/// Times such as 18:30, 18:30 Uhr and 18.30 Uhr and short words the rules for German do not know, as they are said.
+fn german(text: &str) -> String {
+    let number = |part: &str| part.len() <= 2 && !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+    let mut said: Vec<String> = Vec::new();
+    let mut words = text.split_whitespace().peekable();
+    while let Some(word) = words.next() {
+        let (time, mut marks) = word.split_at(word.trim_end_matches(|c: char| !c.is_alphanumeric()).len());
+        let uhr = words
+            .peek()
+            .and_then(|next| next.strip_prefix("Uhr"))
+            .filter(|rest| !rest.starts_with(char::is_alphanumeric));
+        let parts = time.split_once(':').or_else(|| time.split_once('.').filter(|_| uhr.is_some()));
+        if let Some((hour, minute)) = parts.filter(|(hour, minute)| number(hour) && number(minute)) {
+            if let Some(rest) = uhr {
+                marks = rest;
+                words.next();
+            }
+            let minute = minute.trim_start_matches('0');
+            let space = if minute.is_empty() { "" } else { " " };
+            said.push(format!("{hour} Uhr{space}{minute}{marks}"));
+            continue;
+        }
+        let known = [("Min.", "Minuten"), ("Std.", "Stunden"), ("Sek.", "Sekunden")];
+        let long = known.iter().find_map(|(short, long)| Some(format!("{long}{}", word.strip_prefix(short)?)));
+        said.push(long.unwrap_or_else(|| word.to_owned()));
+    }
+    said.join(" ")
+}
+
 /// Emoji and what joins them, which are seen and not said.
 fn is_picture(c: char) -> bool {
     matches!(c, '\u{2600}'..='\u{27bf}' | '\u{2b00}'..='\u{2bff}' | '\u{1f000}'..='\u{1faff}' | '\u{fe0f}' | '\u{200d}' | '\u{20e3}')
@@ -308,6 +362,14 @@ mod tests {
             let text = format!("{start} {rest}");
             assert_eq!(super::super::words::pieces(&text, "cs", Breath { fill: 90, longest: 280 }).len(), 1, "{text}");
         }
+    }
+
+    /// The rules read a time without "Uhr" and leave "Min." as it is.
+    #[test]
+    fn german_times_are_said_as_times() {
+        let said = |text: &str| Letters::new("de").read(text).text;
+        assert_eq!(said("Um 18:30 und 9:00 Uhr, 90 Min."), "Um achtzehn uhr dreißig und neun uhr, neunzig Minuten.");
+        assert_eq!(said("Um 18:30 Uhr, 18.05 Uhr."), "Um achtzehn uhr dreißig, achtzehn uhr fünf.");
     }
 
     /// Captions show 24. 12. 2026 while the voice says it, so each written word must know which spoken ones are its own.

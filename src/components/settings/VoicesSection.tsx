@@ -133,7 +133,8 @@ function OwnVoiceRow({ voice }: { voice: VoiceInfo }) {
 /** One model with the voices that share it. */
 function VoiceRow({ voices }: { voices: VoiceInfo[] }) {
   const [voice] = voices;
-  const names = LIST.format(voices.map((v) => v.name));
+  const names = voice.natural ? "Natural voices" : LIST.format(voices.map((v) => v.name));
+  const languages = [...new Set(voices.map((v) => v.speaks.split(" (")[0]))];
   // Any of them may be the one that downloads what they share.
   const job = useEditor((s) => voices.map((v) => s.jobs[voiceJob(v.id)]).find((j) => j?.status === "running"));
   const running = !!job;
@@ -160,8 +161,7 @@ function VoiceRow({ voices }: { voices: VoiceInfo[] }) {
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <span className="text-[13px] font-medium text-fg">{names}</span>
           <span className="tabular text-[12px] text-muted">
-            {voice.natural && "Natural, "}
-            {LIST.format([...new Set(voices.map((v) => v.speaks.split(" (")[0]))])} · {whole}
+            {voice.natural ? `${voices.length} voices in ${languages.length} languages` : LIST.format(languages)} · {whole}
             {state}
           </span>
         </div>

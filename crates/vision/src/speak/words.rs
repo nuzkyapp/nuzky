@@ -47,8 +47,23 @@ const CZECH_SHORT: &str = "dr ing mgr bc prof doc judr mudr phdr např tj tzv mj
 const ENGLISH_SHORT: &str = "mr mrs ms dr prof st mt ft gen sen rep gov lt col sgt capt rev hon vs";
 const ENGLISH_BEFORE_NUMBER: &str = "no nos vol fig p pp ch sec art approx est";
 
+/// The same in the other languages the natural voices speak; single letters are initials or parts of such as "z. B.".
+const OTHER_SHORT: [(&str, &str); 10] = [
+    ("de", "dr prof hr hrn fr dipl ing mag st nr abs art bd str tel ca bzw vgl evtl inkl max min mind ggf geb"),
+    ("es", "sr sra srta sres dr dra dña ud uds prof núm art av avda pág vol tel aprox sto sta lic ing"),
+    ("fr", "mm dr pr me st ste no art av bd vol fig env tél"),
+    ("it", "sig sigg dott prof avv ing arch on art pag vol tel ca geom rag"),
+    ("nl", "dhr mevr mr mw dr drs ir ing prof st nr art blz ca tel bijv"),
+    ("pl", "dr prof inż mgr ks św ul al pl nr art str tel ok tzw np gen płk"),
+    ("pt", "sr sra srta dr dra prof profa eng av art pág vol tel aprox sto sta exmo"),
+    ("ro", "dl dna dr prof ing str bd nr art pag tel sf cca gen"),
+    ("ru", "ул кв стр им проф акад рис гл др см тел"),
+    ("tr", "dr prof doç av sn no cad sok mah tel alb gen"),
+];
+
 /// Whether the sentence goes on after the dot `before` ends with: after an abbreviation, in Czech in a date, such as 24.
-/// 12. 2026, and in English after an initial, as in J. Smith or U.S. Army.
+/// 12. 2026, in German and Turkish after any such number, as in 24. Dezember, and elsewhere after an initial, as in
+/// J. Smith or U.S. Army.
 fn goes_on(before: &str, after: &str, language: &str) -> bool {
     let Some(word) = before.trim_end().strip_suffix('.') else { return false };
     let word = word.rsplit(|c: char| c.is_whitespace() || matches!(c, '(' | '.')).next().unwrap_or(word);
@@ -63,7 +78,13 @@ fn goes_on(before: &str, after: &str, language: &str) -> bool {
             let initial = word.len() == 1 && word != "I" && word.chars().all(|c| c.is_ascii_alphabetic());
             initial || among(ENGLISH_SHORT) || (to_number && among(ENGLISH_BEFORE_NUMBER))
         }
-        _ => false,
+        _ => {
+            let initial = word.chars().count() == 1 && word.chars().all(char::is_alphabetic);
+            let ordinal = matches!(language, "de" | "tr")
+                && (1..=2).contains(&word.len())
+                && word.chars().all(|c| c.is_ascii_digit());
+            initial || ordinal || OTHER_SHORT.iter().any(|(code, known)| *code == language && among(known))
+        }
     }
 }
 
@@ -285,6 +306,16 @@ mod tests {
         let alone: Vec<&str> =
             pieces(&text, "en", Breath { fill: 6, longest: 160 }).iter().map(|piece| piece.text.trim()).collect();
         assert_eq!(alone, sentences);
+        for (language, sentences) in [
+            ("de", ["Am 24. Dezember kam Dr. Weber.", "Er blieb z. B. bei uns."]),
+            ("fr", ["Hier, M. Dupont est venu.", "Il est resté."]),
+            ("es", ["El Sr. García vino ayer.", "Se quedó."]),
+        ] {
+            let text = sentences.join(" ");
+            let alone: Vec<&str> =
+                pieces(&text, language, Breath { fill: 6, longest: 160 }).iter().map(|p| p.text.trim()).collect();
+            assert_eq!(alone, sentences);
+        }
         std::fs::remove_dir_all(data).ok();
     }
 }

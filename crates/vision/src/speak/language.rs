@@ -25,25 +25,26 @@ const ACCENTED_IN: usize = 3;
 const LONG: usize = 12;
 
 /// The language of `text` when a voice that speaks `language` cannot read it, or "" when only that much is sure. Whoever
-/// picked a Czech voice said that the text is Czech, so only one in other letters is refused. The other languages, which
-/// only ElevenLabs reads, are taken at their word.
+/// picked a Czech voice said that the text is Czech, so only one in other letters is refused. The other languages are
+/// taken at their word too, but one of a voice on this computer has its own letters.
 pub fn unspoken(text: &str, language: &str) -> Option<&'static str> {
     match language {
         "en" => not_english(text),
-        "cs" => in_other_letters(text),
+        "cs" | "de" | "es" | "fr" | "it" | "nl" | "pl" | "pt" | "ro" | "tr" => in_other_letters(text, Script::Latin),
+        "ru" => in_other_letters(text, Script::Cyrillic),
         _ => None,
     }
 }
 
-fn in_other_letters(text: &str) -> Option<&'static str> {
-    let found = detect(text).filter(|found| found.script() != Script::Latin)?;
+fn in_other_letters(text: &str, own: Script) -> Option<&'static str> {
+    let found = detect(text).filter(|found| found.script() != own)?;
     Some(if found.confidence() >= LIKELY { found.lang().eng_name() } else { "" })
 }
 
 /// A text too short to tell is let through: with these numbers, of 3,000 Tatoeba sentences a language, 0.4 % of single English ones are taken
 /// for another language, and 12 % of single Czech ones, 3 % of two together and none of four pass as English.
 fn not_english(text: &str) -> Option<&'static str> {
-    if let Some(other) = in_other_letters(text) {
+    if let Some(other) = in_other_letters(text, Script::Latin) {
         return Some(other);
     }
     let found = detect(text)?;

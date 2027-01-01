@@ -77,6 +77,8 @@ pub fn choice() -> String {
     let voices = local_voices().map(|voice| {
         let kind = if voice.is_own() {
             "the user's own"
+        } else if voice.natural() && voice.caution.is_some() {
+            "natural, experimental"
         } else if voice.natural() {
             "natural"
         } else {
@@ -145,6 +147,9 @@ pub fn no_voice_for(text: &str, voice: &Voice) -> Option<NoVoice> {
     let instead: Vec<Voice> = online.chain(local).collect();
     let why = match language {
         "" => format!("This text does not look {own}, and {} speaks only {own}.", voice.name),
+        language if instead.is_empty() && local_voices().any(|v| v.speaks == language) => {
+            format!("The {language} voices do not run on this computer, and {} speaks only {own}.", voice.name)
+        }
         language if instead.is_empty() => {
             format!("There is no {language} voice yet, and {} speaks only {own}.", voice.name)
         }
