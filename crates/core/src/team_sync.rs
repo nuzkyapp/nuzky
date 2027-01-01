@@ -397,10 +397,13 @@ pub fn round(account: &Account) -> bool {
     !matches!(ended, Err(TeamError::Offline(_) | TeamError::Busy(_)))
 }
 
-/// The answer to a change of an item: how it is now.
+/// The answer to a change of an item.
 #[derive(Deserialize)]
 struct Written {
-    item: Item,
+    /// How it is now; none once it was deleted for good.
+    item: Option<Item>,
+    /// The revision the change made; none when a later one of somebody else's stays.
+    made: Option<u64>,
 }
 
 /// The answer to which teams the account is in.
@@ -618,10 +621,10 @@ impl Round<'_> {
                 continue;
             }
             match self.send_one(subject, team, &library, change, &mut used) {
-                Ok(item) => {
+                Ok(written) => {
                     any = true;
                     let settled = |library: &mut Library| {
-                        settle(library, change, item);
+                        settle(library, change, written);
                         Ok(())
                     };
                     team_library::update(&team.id, settled).map_err(here)?;
@@ -651,7 +654,7 @@ impl Round<'_> {
         Ok(any)
     }
 
-    /// The item as it is after `change`, when the account says.
+    /// What the account says of `change`, when it does.
     fn send_one(
         &self,
         subject: &str,
@@ -659,7 +662,7 @@ impl Round<'_> {
         library: &Library,
         change: &Change,
         used: &mut u64,
-    ) -> Result<Option<Item>, TeamError> {
+    ) -> Result<Option<Written>, TeamError> {
         let known = library.items.iter().any(|item| item.id == change.item_id);
         let over = over(change);
         match &change.action {
@@ -684,7 +687,7 @@ impl Round<'_> {
                     let again = ItemChange { over: Over { revision: 0, ..over }, ..written };
                     return put(&change.id, &again).map(|_| None);
                 }
-                Ok(Some(answer?.item))
+                Ok(Some(answer?))
             }
             Action::Trash | Action::Restore if !known => Ok(None),
             Action::Trash => gone_is_fine(self.account.trash_team_item(subject, &team.id, &change.item_id, over)),
@@ -798,10 +801,10 @@ pub(crate) fn over(change: &Change) -> Over<'_> {
     Over { id: &change.id, revision: change.revision, changed_at: &change.changed_at }
 }
 
-fn gone_is_fine(ended: Result<Written, TeamError>) -> Result<Option<Item>, TeamError> {
+fn gone_is_fine(ended: Result<Written, TeamError>) -> Result<Option<Written>, TeamError> {
     match ended {
         Err(error) if error.refusal() == Some("NOT_FOUND") => Ok(None),
-        ended => ended.map(|written| Some(written.item)),
+        ended => ended.map(Some),
     }
 }
 
@@ -816,7 +819,7 @@ pub(crate) fn take(library: &mut Library, item: Item) {
 
 /// Lets go of a change the account took. What was changed here while it was on its way is over the item it made, and a
 /// trash or restore taken back meanwhile is undone there too.
-fn settle(library: &mut Library, sent: &Change, item: Option<Item>) {
+fn settle(library: &mut Library, sent: &Change, written: Option<Written>) {
     let waited = library.pending.iter().any(|change| change.id == sent.id);
     library.pending.retain(|change| change.id != sent.id);
     let more = library.pending.iter().any(|change| change.item_id == sent.item_id);
@@ -834,13 +837,16 @@ fn settle(library: &mut Library, sent: &Change, item: Option<Item>) {
             library.pending.push(Change { id: uuid::Uuid::new_v4().to_string(), action, ..sent.clone() });
         }
     }
-    if let Some(item) = item {
-        for change in library.pending.iter_mut().filter(|change| change.item_id == sent.item_id) {
-            if change.revision == sent.revision {
-                change.revision = item.revision;
-            }
+    let Some(Written { item, made }) = written else { return };
+    for change in library.pending.iter_mut().filter(|change| change.item_id == sent.item_id) {
+        // Only over the revision of its own: over a later one of somebody else's it would undo that one.
+        if let Some(made) = made.filter(|_| change.revision == sent.revision) {
+            change.revision = made;
         }
-        take(library, item);
+    }
+    match item {
+        Some(item) => take(library, item),
+        None => library.items.retain(|known| known.id != sent.item_id),
     }
 }
 

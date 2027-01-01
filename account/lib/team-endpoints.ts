@@ -112,7 +112,7 @@ const ROUTES: Record<string, Handler> = {
     enter(teams.database, userId, team, forever ? "admin" : "member");
     if (!forever) {
       const [id, revision, changedAt] = ["id", "revision", "changedAt"].map((name) => search.get(name));
-      return { item: trashItem(teams.database, team, one, readOver({ id, revision: Number(revision ?? NaN), changedAt })) };
+      return trashItem(teams.database, team, one, readOver({ id, revision: Number(revision ?? NaN), changedAt }));
     }
     purgeItem(teams.database, team, one);
     teams.files.release();
@@ -120,7 +120,7 @@ const ROUTES: Record<string, Handler> = {
   },
   "POST /teams/:team/items/:one/restore": inTeam("member", async (asked) => {
     const { given } = await bodyInTeam(asked);
-    return { item: restoreItem(asked.teams.database, asked.team, asked.one, readOver(given)) };
+    return restoreItem(asked.teams.database, asked.team, asked.one, readOver(given));
   }),
   "GET /teams/:team/items/:one/history": inTeam("member", ({ teams, team, one }) => ({ revisions: itemHistory(teams.database, team, one) })),
   "POST /teams/:team/items/:one/revert": inTeam("member", async (asked) => {

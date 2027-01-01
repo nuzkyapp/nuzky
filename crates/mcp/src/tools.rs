@@ -775,7 +775,13 @@ impl Backend {
             }
             "change_style" => {
                 let a: ChangeStyle = parse(arguments)?;
-                if let Whose::Team(team) = Whose::of(&state.project) {
+                let whose = Whose::of(&state.project);
+                // What was agreed for a team never becomes the creator's own, as once they sign out, nor the other way.
+                ensure!(
+                    whose.owns(&self.style_read.lock().unwrap()),
+                    "STYLE_CHANGED: this video goes by another style than the one you read. Call get_style and agree on the change with the user again."
+                );
+                if let Whose::Team(team) = whose {
                     let proposal = crate::team_style::change_for_agent(&team, &state.project.name, a.action)?;
                     return Ok(crate::team_style::told(&team, &proposal));
                 }

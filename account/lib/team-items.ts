@@ -116,13 +116,13 @@ function hasFile(database: DatabaseSync, teamId: string, sha256: string): boolea
   return database.prepare("SELECT 1 FROM team_file WHERE team_id = ? AND sha256 = ?").get(teamId, sha256) !== undefined;
 }
 
-function keepRevision(database: DatabaseSync, teamId: string, itemId: string, revision: number, content: Content, author: string, change: { id: string | null; changedAt: string }, won: boolean) {
+function keepRevision(database: DatabaseSync, teamId: string, itemId: string, revision: number, content: Content, author: string, changedAt: string, won: boolean) {
   database
     .prepare(
-      `INSERT INTO team_revision (team_id, item_id, revision, name, meta, sha256, author, changed_at, stored_at, won, change_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO team_revision (team_id, item_id, revision, name, meta, sha256, author, changed_at, stored_at, won)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
-    .run(teamId, itemId, revision, content.name, content.meta, content.sha256, author, change.changedAt, new Date().toISOString(), won ? 1 : 0, change.id);
+    .run(teamId, itemId, revision, content.name, content.meta, content.sha256, author, changedAt, new Date().toISOString(), won ? 1 : 0);
 }
 
 /** Keeps the file an item no longer has as long as the trash. */
@@ -131,7 +131,7 @@ function trashFile(database: DatabaseSync, teamId: string, itemId: string, sha25
 }
 
 /** Makes `content` what the item is now, out of the trash if it was there. */
-function put(database: DatabaseSync, teamId: string, itemId: string, kind: string, content: Content, author: string, change: { id: string | null; changedAt: string }) {
+function put(database: DatabaseSync, teamId: string, itemId: string, kind: string, content: Content, author: string, changedAt: string): number {
   const before = find(database, teamId, itemId);
   const revision = (before?.lastRevision ?? 0) + 1;
   database
@@ -140,10 +140,24 @@ function put(database: DatabaseSync, teamId: string, itemId: string, kind: strin
        VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8, ?9, ?10)
        ON CONFLICT DO UPDATE SET name = ?4, meta = ?5, sha256 = ?6, revision = ?7, last_revision = ?7, seq = ?8, author = ?9, changed_at = ?10, deleted_at = NULL`,
     )
-    .run(teamId, itemId, kind, content.name, content.meta, content.sha256, revision, nextSeq(database, teamId), author, change.changedAt);
-  keepRevision(database, teamId, itemId, revision, content, author, change, true);
+    .run(teamId, itemId, kind, content.name, content.meta, content.sha256, revision, nextSeq(database, teamId), author, changedAt);
+  keepRevision(database, teamId, itemId, revision, content, author, changedAt, true);
   if (before?.sha256 && before.sha256 !== content.sha256) trashFile(database, teamId, itemId, before.sha256);
   if (content.sha256) database.prepare("DELETE FROM team_replaced WHERE team_id = ? AND item_id = ? AND sha256 = ?").run(teamId, itemId, content.sha256);
+  return revision;
+}
+
+/** What a change of the app's came to: the item as it is now, none once it is deleted for good, and the revision the change made, null when a later one of somebody else's stays. */
+export type Taken = { item: Item | null; made: number | null };
+
+/** Takes a change of the app's once: sent again, it changes nothing and answers the revision it made then. */
+function take(database: DatabaseSync, teamId: string, itemId: string, over: Over, change: () => number | null): Taken {
+  return inTransaction(database, () => {
+    const before = database.prepare("SELECT made FROM team_change WHERE team_id = ? AND id = ?").get(teamId, over.id) as { made: number | null } | undefined;
+    const made = before ? before.made : change();
+    if (!before) database.prepare("INSERT INTO team_change (team_id, id, made, at) VALUES (?, ?, ?, ?)").run(teamId, over.id, made, new Date().toISOString());
+    return { item: find(database, teamId, itemId) ? readItem(database, teamId, itemId) : null, made };
+  });
 }
 
 function makeRoom(database: DatabaseSync, teamId: string, itemId: string, meta: string) {
@@ -155,29 +169,24 @@ function makeRoom(database: DatabaseSync, teamId: string, itemId: string, meta: 
 
 /**
  * Writes an item over the revision the app has. When someone changed it meanwhile the later change wins, and the
- * history keeps both, the beaten one marked. A repeated request, whose answer got lost, changes nothing.
+ * history keeps both, the beaten one marked.
  */
-export function writeItem(database: DatabaseSync, teamId: string, userId: string, author: string, itemId: string, change: Change): { item: Item; won: boolean } {
-  return inTransaction(database, () => {
+export function writeItem(database: DatabaseSync, teamId: string, userId: string, author: string, itemId: string, change: Change): Taken {
+  return take(database, teamId, itemId, change, () => {
     const current = find(database, teamId, itemId);
     if (current && current.kind !== change.kind) throw invalid();
     if (!current && database.prepare("SELECT 1 FROM team_gone WHERE team_id = ? AND item_id = ?").get(teamId, itemId)) throw new Refused(410, "GONE");
     if (change.sha256 && !hasFile(database, teamId, change.sha256)) throw new Refused(409, "NO_FILE");
 
-    const repeated = database.prepare("SELECT won FROM team_revision WHERE team_id = ? AND item_id = ? AND change_id = ?").get(teamId, itemId, change.id) as
-      | { won: number }
-      | undefined;
-    if (repeated) return { item: readItem(database, teamId, itemId), won: repeated.won === 1 };
-
-    const stale = current !== undefined && current.revision !== change.revision;
     makeRoom(database, teamId, itemId, change.meta);
     if (change.sha256) database.prepare("DELETE FROM team_upload WHERE team_id = ? AND user_id = ? AND sha256 = ? AND stored = 1").run(teamId, userId, change.sha256);
+    const stale = current !== undefined && current.revision !== change.revision;
     if (current && stale && change.changedAt <= current.changedAt) {
       const revision = current.lastRevision + 1;
-      keepRevision(database, teamId, itemId, revision, change, author, change, false);
+      keepRevision(database, teamId, itemId, revision, change, author, change.changedAt, false);
       database.prepare("UPDATE team_item SET last_revision = ? WHERE team_id = ? AND id = ?").run(revision, teamId, itemId);
       if (change.sha256 && change.sha256 !== current.sha256) trashFile(database, teamId, itemId, change.sha256);
-      return { item: readItem(database, teamId, itemId), won: false };
+      return null;
     }
     if (stale)
       database
@@ -186,8 +195,7 @@ export function writeItem(database: DatabaseSync, teamId: string, userId: string
            AND revision = (SELECT max(revision) FROM team_revision WHERE team_id = ?1 AND item_id = ?2 AND won = 1)`,
         )
         .run(teamId, itemId);
-    put(database, teamId, itemId, change.kind, change, author, change);
-    return { item: readItem(database, teamId, itemId), won: true };
+    return put(database, teamId, itemId, change.kind, change, author, change.changedAt);
   });
 }
 
@@ -195,19 +203,15 @@ export function writeItem(database: DatabaseSync, teamId: string, userId: string
  * Moves the item to the trash or back, as a new revision, so a change made offline before that does not undo it. Nor does
  * a move made offline undo what somebody did with the item later.
  */
-function setDeleted(database: DatabaseSync, teamId: string, itemId: string, over: Over, deleted: boolean): Item {
-  return inTransaction(database, () => {
+function setDeleted(database: DatabaseSync, teamId: string, itemId: string, over: Over, deleted: boolean): Taken {
+  return take(database, teamId, itemId, over, () => {
     const current = existing(database, teamId, itemId);
-    const beaten = current.revision !== over.revision && over.changedAt <= current.changedAt;
-    if (!beaten && (current.deletedAt !== null) !== deleted) {
-      database
-        .prepare(
-          `UPDATE team_item SET deleted_at = ?, changed_at = ?, seq = ?, revision = last_revision + 1, last_revision = last_revision + 1
-           WHERE team_id = ? AND id = ?`,
-        )
-        .run(deleted ? new Date().toISOString() : null, over.changedAt, nextSeq(database, teamId), teamId, itemId);
-    }
-    return readItem(database, teamId, itemId);
+    if (current.revision !== over.revision && over.changedAt <= current.changedAt) return null;
+    const revision = current.lastRevision + 1;
+    database
+      .prepare("UPDATE team_item SET deleted_at = ?, changed_at = ?, seq = ?, revision = ?, last_revision = ? WHERE team_id = ? AND id = ?")
+      .run(deleted ? (current.deletedAt ?? new Date().toISOString()) : null, over.changedAt, nextSeq(database, teamId), revision, revision, teamId, itemId);
+    return revision;
   });
 }
 
@@ -264,14 +268,15 @@ export function revertItem(database: DatabaseSync, teamId: string, author: strin
     if (!content) throw notFound();
     if (content.sha256 && !hasFile(database, teamId, content.sha256)) throw new Refused(409, "FILE_GONE");
     makeRoom(database, teamId, itemId, content.meta);
-    put(database, teamId, itemId, kind, content, author, { id: null, changedAt: new Date().toISOString() });
+    put(database, teamId, itemId, kind, content, author, new Date().toISOString());
     return readItem(database, teamId, itemId);
   });
 }
 
 /**
  * Forgets revisions older than HISTORY_DAYS, beyond the newest HISTORY_LIMIT of an item or beyond MAX_HISTORY_TEXT of a
- * team, but never the one an item is at now, and which items were purged HISTORY_DAYS ago.
+ * team, but never the one an item is at now, and which items were purged and which changes taken
+ * HISTORY_DAYS ago.
  */
 export function tidyHistory(database: DatabaseSync, now = Date.now()) {
   const before = new Date(now - HISTORY_DAYS * DAY_MS).toISOString();
@@ -293,5 +298,6 @@ export function tidyHistory(database: DatabaseSync, now = Date.now()) {
       .prepare("UPDATE team SET gone_before = max(gone_before, coalesce((SELECT max(seq) FROM team_gone WHERE team_id = team.id AND at < ?), 0))")
       .run(before);
     database.prepare("DELETE FROM team_gone WHERE at < ?").run(before);
+    database.prepare("DELETE FROM team_change WHERE at < ?").run(before);
   });
 }

@@ -125,7 +125,12 @@ describe("teams", () => {
     assert.deepEqual(await api(accessToken, "DELETE", `${item}?forever=1`), { status: 409, body: { code: "NOT_IN_TRASH" } });
     assert.ok((await api(accessToken, "DELETE", `${item}?${moving(2)}`)).body.item.deletedAt);
     assert.equal((await api(accessToken, "POST", `${item}/restore`, moved(3))).body.item.deletedAt, null);
-    assert.equal((await api(accessToken, "DELETE", `${item}?${moving(1, offline)}`)).body.item.deletedAt, null);
+    const late = await api(accessToken, "DELETE", `${item}?${moving(1, offline)}`);
+    assert.deepEqual([late.body.item.deletedAt, late.body.made], [null, null]);
+
+    assert.equal((await api(accessToken, "DELETE", `${item}?${moving(4)}`)).status, 200);
+    assert.equal((await api(accessToken, "DELETE", `${item}?forever=1`)).status, 200);
+    assert.deepEqual(await api(accessToken, "PUT", item, ahead), { status: 200, body: { item: null, made: 1 } });
   });
 
   test("a file two items share outlives the one deleted for good and goes with the other", async () => {
