@@ -78,6 +78,16 @@ impl Recorder {
         }
     }
 
+    /// What the user should know when it ended by itself.
+    fn why(&self) -> Option<&'static str> {
+        match self {
+            #[cfg(not(windows))]
+            Recorder::Program(_) => None,
+            #[cfg(windows)]
+            Recorder::Film(film) => film.why(),
+        }
+    }
+
     /// Ends it so it finishes the file. `screencapture` takes Ctrl+C, as on macOS 27 a key on its input no longer ends
     /// it and it records on; it is killed when it does not end.
     fn finish(&mut self) {
@@ -194,7 +204,7 @@ fn windows() -> Vec<ScreenWindow> {
 
 #[cfg(windows)]
 fn windows() -> Vec<ScreenWindow> {
-    windows::windows()
+    windows::windows().collect()
 }
 
 #[cfg(target_os = "linux")]
@@ -209,7 +219,7 @@ pub fn screen_recording(state: State<'_, AppState>) -> Option<ScreenRecording> {
 }
 
 /// Starts recording the whole screen, or `window`, until `screen_record_stop`; on Linux the desktop asks which. When it
-/// ends by itself, such as from the system's own Stop, `screen-recording-ended` says so.
+/// ends by itself, such as from the system's own Stop, `screen-recording-ended` says so, and why if the user should know.
 #[tauri::command]
 pub async fn screen_record_start(app: AppHandle, window: Option<ScreenWindow>) -> CmdResult<ScreenRecording> {
     tauri::async_runtime::spawn_blocking(move || {
@@ -244,6 +254,7 @@ fn start(app: &AppHandle, window: Option<ScreenWindow>) -> CmdResult<ScreenRecor
         cast.as_ref().map_or_else(|| screencapture(window.as_ref(), &path), |cast| linux::recorder(cast, &path));
     #[cfg(target_os = "macos")]
     let command = screencapture(window.as_ref(), &path);
+    #[cfg(not(windows))]
     let mut current = state.screen.current.lock().unwrap();
     #[cfg(not(windows))]
     let (recorder, first_frame) = launch(command, &path)?;
@@ -253,6 +264,8 @@ fn start(app: &AppHandle, window: Option<ScreenWindow>) -> CmdResult<ScreenRecor
         let first_frame = film.first_frame;
         (Recorder::Film(film), first_frame, target)
     };
+    #[cfg(windows)]
+    let mut current = state.screen.current.lock().unwrap();
     #[cfg(not(windows))]
     let target = window.as_ref().map(|w| w.id);
     let started_ms = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64() * 1000.0;
@@ -322,19 +335,29 @@ fn screencapture(window: Option<&ScreenWindow>, path: &std::path::Path) -> Comma
     command
 }
 
+/// The window in front.
+fn front() -> Option<ScreenWindow> {
+    #[cfg(windows)]
+    return windows::windows().next();
+    #[cfg(not(windows))]
+    windows().into_iter().next()
+}
+
 /// Once a second: which window is in front, and whether the recording ended by itself.
 fn watch(app: AppHandle, seen: Arc<Mutex<HashMap<(String, String), u32>>>, done: Arc<AtomicBool>) {
     while !done.load(Ordering::Acquire) {
-        if let Some(front) = windows().into_iter().next() {
+        if let Some(front) = front() {
             *seen.lock().unwrap().entry((front.app, front.title)).or_default() += 1;
         }
         let state = app.state::<AppState>();
-        let ended = match state.screen.current.lock().unwrap().as_mut() {
-            Some(recording) if Arc::ptr_eq(&recording.done, &done) => recording.recorder.ended(),
+        let (ended, why) = match state.screen.current.lock().unwrap().as_mut() {
+            Some(recording) if Arc::ptr_eq(&recording.done, &done) => {
+                (recording.recorder.ended(), recording.recorder.why())
+            }
             _ => return,
         };
         if ended {
-            app.emit("screen-recording-ended", ()).ok();
+            app.emit("screen-recording-ended", why).ok();
             return;
         }
         std::thread::sleep(Duration::from_secs(1));

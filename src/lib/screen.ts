@@ -22,7 +22,10 @@ export function watchScreenRecording() {
   void api.screenRecording().then((recording) => useScreen.setState({ recording }));
   if (listening) return;
   listening = true;
-  void listen("screen-recording-ended", () => void stopRecording(true));
+  void listen<string | null>("screen-recording-ended", async ({ payload: why }) => {
+    await stopRecording(true);
+    if (why) useEditor.getState().toast({ kind: "error", text: why });
+  });
 }
 
 export async function startRecording(window: ScreenWindow | null) {

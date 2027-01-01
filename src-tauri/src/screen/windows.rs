@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, anyhow};
 use nuzky_engine::pointer::{Pointer, Trail};
 use nuzky_engine::recording::Picture;
+use windows::Foundation::Metadata::ApiInformation;
 use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{
     Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem, GraphicsCaptureSession,
@@ -49,10 +50,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN,
     WM_XBUTTONDOWN, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WindowFromPoint,
 };
-use windows::core::{BOOL, Interface, PCWSTR, PWSTR, factory, w};
+use windows::core::{BOOL, HSTRING, Interface, PCWSTR, PWSTR, factory, w};
 
 use super::ScreenWindow;
-use super::film::{Area, Camera, Film, REST, share};
+use super::film::{Area, Camera, FULL, Film, REST, room, share};
 use crate::CmdResult;
 
 const OLD_WINDOWS: &str = "SCREEN_UNSUPPORTED: Recording the screen needs Windows 10 version 1903 or newer. Record it \
@@ -98,13 +99,13 @@ fn bounds(hwnd: HWND) -> Option<Area> {
 }
 
 impl Source {
-    /// Where it is on the desktop now. None for a minimized or closed window and a screen unplugged.
+    /// Where it is on the desktop now. None for a minimized, hidden or closed window and a screen unplugged.
     fn area(self) -> Option<Area> {
         match self {
             Source::Window(handle) => {
-                // SAFETY: a stale handle only makes the call answer no.
-                let minimized = unsafe { IsIconic(window(handle)) }.as_bool();
-                (!minimized).then(|| bounds(window(handle))).flatten()
+                // SAFETY: a stale handle only makes the calls answer no.
+                let shown = unsafe { IsWindowVisible(window(handle)).as_bool() && !IsIconic(window(handle)).as_bool() };
+                shown.then(|| bounds(window(handle))).flatten()
             }
             Source::Screen(handle) => {
                 let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
@@ -145,8 +146,14 @@ pub struct Target {
 
 /// Records the main screen, or the window `id`, into `path`.
 pub fn record(id: Option<u32>, path: &Path) -> CmdResult<(Film, Target)> {
-    if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
+    // The eighth version of this contract is Windows 10 1903, the first that lets an app name what it records.
+    let contract = HSTRING::from("Windows.Foundation.UniversalApiContract");
+    let new = ApiInformation::IsApiContractPresentByMajor(&contract, 8).unwrap_or(false);
+    if !new || !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
         return Err(OLD_WINDOWS.into());
+    }
+    if !room(path) {
+        return Err(FULL.into());
     }
     let source = match id {
         Some(id) => Source::Window(id as i32 as isize),
@@ -236,6 +243,7 @@ struct Capture {
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
     newest: Arc<Newest>,
+    arrivals: i64,
     /// The size of the pictures in `pool`.
     size: SizeInt32,
     staging: Option<(ID3D11Texture2D, (u32, u32))>,
@@ -255,17 +263,18 @@ impl Capture {
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&shared, FORMAT, BUFFERS, size)?;
         let newest = Arc::new(Newest::default());
         let arriving = newest.clone();
-        pool.FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, _>::new(move |pool, _| {
-            if let Some(frame) = pool.as_ref().and_then(|pool| pool.TryGetNextFrame().ok()) {
-                arriving.put(frame);
-            }
-            Ok(())
-        }))?;
+        let arrivals =
+            pool.FrameArrived(&TypedEventHandler::<Direct3D11CaptureFramePool, _>::new(move |pool, _| {
+                if let Some(frame) = pool.as_ref().and_then(|pool| pool.TryGetNextFrame().ok()) {
+                    arriving.put(frame);
+                }
+                Ok(())
+            }))?;
         let session = pool.CreateCaptureSession(&item)?;
         // Windows 11 24H2 otherwise skips pictures of a 60 Hz screen that come a little early; older ones have no limit.
         session.SetMinUpdateInterval(TimeSpan { Duration: 10_000 }).ok();
         session.StartCapture()?;
-        Ok(Capture { source, device, context, shared, pool, session, newest, size, staging: None })
+        Ok(Capture { source, device, context, shared, pool, session, newest, arrivals, size, staging: None })
     }
 
     fn read(&mut self, frame: &Direct3D11CaptureFrame, show: &mut dyn FnMut(&Picture) -> Result<()>) -> Result<()> {
@@ -273,9 +282,13 @@ impl Capture {
         // SAFETY: the surface of a live frame as large as `size`; the rows stay inside the mapping.
         unsafe {
             let texture: ID3D11Texture2D = frame.Surface()?.cast::<IDirect3DDxgiInterfaceAccess>()?.GetInterface()?;
+            let mut desc = D3D11_TEXTURE2D_DESC::default();
+            texture.GetDesc(&mut desc);
+            // Drawn before the buffers took the size of a window that grew.
+            if desc.Width < size.0 || desc.Height < size.1 {
+                return Ok(());
+            }
             if self.staging.as_ref().is_none_or(|(_, have)| *have != size) {
-                let mut desc = D3D11_TEXTURE2D_DESC::default();
-                texture.GetDesc(&mut desc);
                 let desc = D3D11_TEXTURE2D_DESC {
                     Width: size.0,
                     Height: size.1,
@@ -334,13 +347,18 @@ impl Camera for Capture {
     }
 
     fn there(&self) -> bool {
-        self.source.there()
+        // SAFETY: no pointers. It fails once the graphics driver restarted, after which no picture comes.
+        self.source.there() && unsafe { self.device.GetDeviceRemovedReason() }.is_ok()
     }
 }
 
 impl Drop for Capture {
     fn drop(&mut self) {
+        self.pool.RemoveFrameArrived(self.arrivals).ok();
         self.session.Close().ok();
+        if let Some(frame) = self.newest.take(Instant::now()) {
+            frame.Close().ok();
+        }
         self.pool.Close().ok();
     }
 }
@@ -458,7 +476,7 @@ fn described(file: &[u16]) -> Option<String> {
             return None;
         }
         let [language, page] = *language.cast::<[u16; 2]>();
-        let key = windows::core::HSTRING::from(format!("\\StringFileInfo\\{language:04x}{page:04x}\\FileDescription"));
+        let key = HSTRING::from(format!("\\StringFileInfo\\{language:04x}{page:04x}\\FileDescription"));
         let (name, length) = value(PCWSTR(key.as_ptr()))?;
         let name = String::from_utf16_lossy(std::slice::from_raw_parts(name.cast::<u16>(), length));
         Some(name.trim_end_matches('\0').trim().to_owned()).filter(|name| !name.is_empty())
@@ -495,7 +513,7 @@ fn listed(hwnd: HWND) -> bool {
 }
 
 /// Ordinary windows of other apps, at least 100 pixels each way, frontmost first.
-pub fn windows() -> Vec<ScreenWindow> {
+pub fn windows() -> impl Iterator<Item = ScreenWindow> {
     unsafe extern "system" fn keep(hwnd: HWND, into: LPARAM) -> BOOL {
         // SAFETY: the vector below, which outlives the enumeration.
         unsafe { (*(into.0 as *mut Vec<HWND>)).push(hwnd) };
@@ -518,5 +536,4 @@ pub fn windows() -> Vec<ScreenWindow> {
                 title,
             })
         })
-        .collect()
 }

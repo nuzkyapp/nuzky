@@ -43,8 +43,9 @@ impl Picture<'_> {
         unsafe {
             let f = frame.as_mut_ptr();
             let pixels = self.pixels.as_ptr().cast_mut();
-            let flags = AV_BUFFER_FLAG_READONLY as i32;
-            (*f).buf[0] = av_buffer_create(pixels, self.pixels.len() as _, Some(kept), std::ptr::null_mut(), flags);
+            let length = self.pixels.len() as _;
+            (*f).buf[0] =
+                av_buffer_create(pixels, length, Some(kept), std::ptr::null_mut(), AV_BUFFER_FLAG_READONLY as _);
             ensure!(!(*f).buf[0].is_null(), "No memory for a picture of the screen");
             (*f).data[0] = pixels;
             (*f).linesize[0] = self.stride as i32;
@@ -85,7 +86,6 @@ pub struct Writer {
     thread: Option<JoinHandle<Result<()>>>,
     scaler: Option<(Scaler, (u32, u32))>,
     size: (u32, u32),
-    /// How often a picture had to wait for room in the queue.
     waits: u32,
 }
 
@@ -116,9 +116,9 @@ impl Writer {
         self.size
     }
 
-    /// Whether this computer encodes slower than the pictures come.
-    pub fn behind(&self) -> bool {
-        self.waits >= 10
+    /// How often a picture had to wait for the encoder.
+    pub fn waits(&self) -> u32 {
+        self.waits
     }
 
     /// Shows `picture`, or the one before it again, from `at_us` on, after every moment given before.
