@@ -361,7 +361,9 @@ export function MediaTab() {
   const { view, ready } = useViewOf(assets, epoch);
   const shown = useMemo(() => (ready ? viewed(assets, view) : assets), [assets, view, ready]);
   const grid = useRef<HTMLDivElement>(null);
-  useLayoutEffect(() => grid.current?.scrollTo(0, 0), [view.kind, view.period, view.sort]);
+  useLayoutEffect(() => {
+    grid.current?.scrollTo(0, 0);
+  }, [view.kind, view.period, view.sort]);
   // While shots wait for footage, the videos and pictures to drag there come before the template's music.
   const filling = useEmptyShots().length > 0;
   const team = useVideoTeam();
