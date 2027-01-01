@@ -92,7 +92,7 @@ export function RailButton({
 /** The glass capsule of the edge, one tool under another. */
 export function RailCapsule({ tint, children }: { tint?: string; children: ReactNode }) {
   return (
-    <Glass radius={WIDE / 2} tint={tint} fill style={styles.capsule}>
+    <Glass radius={WIDE / 2} tint={tint}>
       <View style={styles.tools}>{children}</View>
     </Glass>
   );
@@ -166,7 +166,6 @@ const styles = StyleSheet.create({
   edge: { ...StyleSheet.absoluteFill, borderRadius: WIDE / 2, borderTopWidth: 1, borderColor: '#ffffff33' },
   dimmed: { opacity: 0.4 },
   pressed: { filter: [{ brightness: 0.9 }] },
-  capsule: { width: WIDE },
   tools: { width: WIDE, paddingVertical: CAPSULE_EDGES / 2, alignItems: 'center' },
   tool: { width: 44, height: TOOL, borderRadius: 20, gap: 4, alignItems: 'center', justifyContent: 'center' },
   open: { backgroundColor: color.accentTint },
