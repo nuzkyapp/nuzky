@@ -116,7 +116,7 @@ const OWN_PROGRAMS = {
   'crates/mcp/src/plugins.rs': "Nuzky's own plugin sandbox, which needs the libraries Nuzky was started with",
   'crates/mcp/src/youtube.rs': 'ditto on macOS and taskkill on Windows',
   'crates/preview/examples/preview_stacks.rs': 'ffmpeg, for the media of a benchmark no package has',
-  'crates/vision/src/speak/natural.rs': "nuzky-speaker, Nuzky's own program for the natural voices, only on macOS so far",
+  'crates/vision/src/speak/natural.rs': "nuzky-speaker, Nuzky's own program for the natural voices, which carries its libraries",
   'src-tauri/src/chatgpt.rs': "the UI flows' stand-in browser in debug builds",
   'src-tauri/src/screen.rs': 'screencapture and open on macOS',
   'src-tauri/src/voiceover.rs': 'open on macOS',
@@ -127,4 +127,12 @@ test("every program Nuzky starts gets the user's environment, not the AppImage's
   const added = starts.filter((file) => !(file in OWN_PROGRAMS));
   assert.deepEqual(added, [], `${added.join(', ')} starts a program with Command::new. From an AppImage it would get the AppImage's Python, libraries and GTK: use nuzky_agent::user_command, or list the file in OWN_PROGRAMS with the program of Nuzky's own it starts.`);
   assert.deepEqual(Object.keys(OWN_PROGRAMS).filter((file) => !starts.includes(file)), [], 'no longer starts a program: remove it from OWN_PROGRAMS');
+});
+
+test('the Flatpak builds nuzky-speaker from the sources its build script pins', () => {
+  const script = readFileSync(path.join(root, 'scripts/build-speaker.mjs'), 'utf8');
+  const manifest = readFileSync(path.join(root, 'packaging/flatpak/app.nuzky.Nuzky.yml'), 'utf8');
+  const pinned = [...script.matchAll(/COMMIT = '([0-9a-f]{40})'/g)].map((m) => m[1]);
+  assert.equal(pinned.length, 2);
+  for (const commit of pinned) assert.ok(manifest.includes(`commit: ${commit}`), `packaging/flatpak/app.nuzky.Nuzky.yml does not have ${commit} of scripts/build-speaker.mjs`);
 });

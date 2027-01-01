@@ -14,7 +14,6 @@ from e2e.read_aloud import button, captions, click, panel, show_voices, speech, 
 RATE = 48_000
 MODEL, SIZE = 'ming-3.0-tts-0.5b-q8_0.gguf', 1_742_280_896
 REAL = (MODELS / MODEL).is_file()
-RUNS = sys.platform == 'darwin' and platform.machine() == 'arm64'
 OTHER = 'We looked for this place all week. In the end our landlord showed it to us, and we stayed there until the evening.'
 TEXT = 'We looked for this place all week. In the end our landlord showed it to us.'
 
@@ -93,8 +92,9 @@ def own_voice(r):
     r.s.run("[...document.querySelectorAll('[data-voiceover] [data-seg]')].find((b) => b.dataset.seg === 'read').click()")
     wait(lambda: listed(r), 10)
     show_voices(r, 'English')
-    if not RUNS:
-        r.check('where it does not run, the list says why', wait(lambda: 'A voice of your own runs only on a Mac' in listed(r)['text'], 10), listed(r))
+    offered = wait(lambda: (own := listed(r)['text'].partition('Your own voice')[2]) and own, 10) or ''
+    if 'A computer voice that sounds like you' not in offered:
+        r.check('where it does not run, the list says why', 'A voice of your own needs' in offered or 'Install Nuzky again' in offered, offered)
         return
     entry = lambda: r.s.run("return !!document.querySelector('[data-own-voice-open]')")
     r.check('the list offers it with what it downloads', wait(entry, 10) and 'GB download' in listed(r)['text'].split('Your own voice')[1].split('Light voices')[0], listed(r))

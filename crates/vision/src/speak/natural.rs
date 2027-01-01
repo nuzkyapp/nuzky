@@ -80,8 +80,9 @@ mod here {
     }
 }
 
-/// Windows and Linux: the natural voices on a graphics card with memory of its own, through Vulkan, and a person's own
-/// voice on the processor, which reads it about as fast as it speaks (docs/research/2027-01-01-voices-on-pcs.md).
+/// Windows and Linux: the natural voices on the graphics, through Vulkan, and a person's own voice on the processor. How
+/// fast either reads hangs on how fast it goes through the model, so nuzky-speaker measures that on this very computer
+/// (docs/research/2027-01-01-voices-on-pcs.md).
 #[cfg(not(target_os = "macos"))]
 mod here {
     use std::io::Read;
@@ -94,12 +95,18 @@ mod here {
 
     use super::{hidden, missing, program};
 
-    /// The memory of a card sold with 8 GB, in bytes. The natural voices take 6.8 GB of it while they read.
+    /// What the natural voices need, in bytes: they take 6.8 GB of a card's memory, so one sold with 8 GB. Graphics
+    /// that share the computer's memory leave the rest of it to everything else, so there it is a computer sold with 16.
     const CARD_NEEDS: f64 = 8e9;
-    /// The same of a computer sold with 8 GB, some of which its graphics may keep. A person's own voice takes 2 GB.
+    const SHARED_NEEDS: f64 = 15e9;
+    /// A computer sold with 8 GB, for a person's own voice, which takes 2 GB.
     const OWN_NEEDS: f64 = 7e9;
+    /// Graphics that go through the model this fast, in bytes a second, take about two minutes for a minute of speech.
+    const NATURAL_READS: f64 = 90e9;
+    /// With fewer threads than these, making a voice and reading with it takes minutes.
+    const OWN_THREADS: usize = 4;
     /// A driver that answers later than this does not work.
-    const ANSWERS: Duration = Duration::from_secs(20);
+    const ANSWERS: Duration = Duration::from_secs(30);
 
     #[derive(Clone, Deserialize)]
     struct Device {
@@ -109,6 +116,9 @@ mod here {
         kind: String,
         name: String,
         bytes: f64,
+        /// How fast graphics go through a model. A processor does not say.
+        #[serde(default)]
+        reads: f64,
     }
 
     /// What nuzky-speaker can compute on. Asked once, as nobody puts a card into a running computer.
@@ -141,12 +151,38 @@ mod here {
         }
         let mut said = String::new();
         child.stdout.take().context("nuzky-speaker says nothing")?.read_to_string(&mut said)?;
-        Ok(serde_json::from_str::<Answer>(&said).context("reading what nuzky-speaker can compute on")?.devices)
+        let answer: Answer = serde_json::from_str(&said).context("reading what nuzky-speaker can compute on")?;
+        for device in &answer.devices {
+            log::info!(
+                "Voices: {} has {:.1} GB and reads {:.0} GB/s",
+                device.name,
+                device.bytes / 1e9,
+                device.reads / 1e9
+            );
+        }
+        Ok(answer.devices)
     }
 
-    /// The card with the most memory.
-    fn card(devices: &[Device]) -> Option<&Device> {
-        devices.iter().filter(|device| device.kind == "gpu").max_by(|a, b| a.bytes.total_cmp(&b.bytes))
+    /// The processor's cores, of which more than eight hardly read faster.
+    fn threads() -> usize {
+        std::thread::available_parallelism().map_or(4, |threads| threads.get() / 2).clamp(4, 8)
+    }
+
+    fn memory_fits(device: &Device) -> bool {
+        device.bytes >= CARD_NEEDS || device.kind == "igpu" && shared() >= SHARED_NEEDS
+    }
+
+    /// The computer's own memory.
+    fn shared() -> f64 {
+        devices().ok().and_then(|all| all.iter().find(|device| device.kind == "cpu")).map_or(0.0, |device| device.bytes)
+    }
+
+    /// The graphics that read fastest of those whose memory holds the model, or else the one nearest to it.
+    fn graphics() -> Option<&'static Device> {
+        let graphics = devices().ok()?.iter().filter(|device| device.kind != "cpu");
+        graphics.max_by(|a, b| {
+            (memory_fits(a), a.reads).partial_cmp(&(memory_fits(b), b.reads)).unwrap_or(std::cmp::Ordering::Equal)
+        })
     }
 
     /// Whether the processor has what nuzky-speaker is compiled for (scripts/build-speaker.mjs).
@@ -171,30 +207,35 @@ mod here {
         };
         let gb = |bytes: f64| (bytes / f64::from(1 << 30)).round();
         if own {
-            let memory = devices.iter().find(|device| device.kind == "cpu").map_or(0.0, |device| device.bytes);
-            return (memory < OWN_NEEDS)
-                .then(|| format!("{what} a computer with 8 GB of memory. This one has {} GB.", gb(memory)));
+            let processor = devices.iter().find(|device| device.kind == "cpu")?;
+            return if processor.bytes < OWN_NEEDS {
+                Some(format!("{what} a computer with 8 GB of memory. This one has {} GB.", gb(processor.bytes)))
+            } else if std::thread::available_parallelism().is_ok_and(|threads| threads.get() < OWN_THREADS) {
+                Some(format!(
+                    "{what} a processor that runs {OWN_THREADS} threads at once. This one would take minutes."
+                ))
+            } else {
+                None
+            };
         }
-        match card(devices) {
-            Some(card) if card.bytes >= CARD_NEEDS => None,
-            Some(card) => Some(format!(
-                "{what} a graphics card with 8 GB of its own memory. The {} has {} GB.",
-                card.name,
-                gb(card.bytes)
-            )),
-            None => Some(format!(
-                "{what} a graphics card with 8 GB of its own memory and a current driver. Nuzky found none here."
-            )),
+        let card = "a graphics card with 8 GB of its own memory";
+        match graphics() {
+            None => Some(format!("{what} {card} and a current driver. Nuzky found no card here.")),
+            Some(found) if !memory_fits(found) && found.kind == "gpu" => {
+                Some(format!("{what} {card}. The {} has {} GB.", found.name, gb(found.bytes)))
+            }
+            Some(found) if !memory_fits(found) || found.reads < NATURAL_READS => {
+                Some(format!("{what} {card}. On the {} a minute of speech would take many to read.", found.name))
+            }
+            Some(_) => None,
         }
     }
 
     /// The backend, the device and the threads for nuzky-speaker.
     pub(super) fn runs_on(own: bool) -> Vec<String> {
-        // Half the threads are the processor's cores; beyond eight of them reading hardly got faster.
-        let threads = std::thread::available_parallelism().map_or(4, |threads| threads.get() / 2).clamp(4, 8);
-        let card = devices().ok().and_then(card).filter(|_| !own);
-        let (backend, index) = card.map_or(("cpu", 0), |card| (card.backend.as_str(), card.index));
-        vec![backend.into(), index.to_string(), threads.to_string()]
+        let (backend, index) =
+            graphics().filter(|_| !own).map_or(("cpu", 0), |found| (found.backend.as_str(), found.index));
+        vec![backend.into(), index.to_string(), threads().to_string()]
     }
 }
 

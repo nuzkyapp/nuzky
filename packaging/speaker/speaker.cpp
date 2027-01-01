@@ -5,7 +5,8 @@
 //   nuzky-speaker devices
 //
 // Without a backend it takes the best there is. `devices` answers what it can compute on, {"devices":[{"backend":"vulkan",
-// "index":0,"kind":"gpu","name":…,"bytes":…}]}, where "igpu" is graphics that share the computer's memory.
+// "index":0,"kind":"gpu","name":…,"bytes":…,"reads":…}]}, where "igpu" is graphics that share the computer's memory and
+// "reads", but for the processor, how many bytes of a model it goes through in a second, which sets how fast a voice reads.
 //
 // It answers {"ready":true} once the model is loaded, then reads one request after another from the standard input until
 // that closes. A request is a line of JSON, {"text":…, "language":…, "options":{…}}, with "voice":{"rate":…,"frames":…}
@@ -14,8 +15,13 @@
 #include "audiocpp.h"
 #include "cJSON.h"
 #include "engine/framework/core/backend.h"
+#include "ggml-alloc.h"
+#include "ggml-backend.h"
+#include "ggml.h"
 
+#include <algorithm>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -28,7 +34,6 @@
 #include <io.h>
 #include <windows.h>
 #else
-#include <chrono>
 #include <thread>
 #include <dlfcn.h>
 #include <unistd.h>
@@ -144,6 +149,38 @@ void prepare_vulkan() {
 #endif
 }
 
+// Multiplies a quarter of a gigabyte of weights in 8 bits by a vector, as a voice's model does for every step of speech,
+// and answers the bytes it went through in a second at its best, or 0 where that fails.
+double measure(const std::string & name) {
+    constexpr int64_t WIDE = 4096;
+    constexpr int64_t ROWS = 60000;
+    constexpr double SECONDS = 0.25;
+    ggml_backend_dev_t device = ggml_backend_dev_by_name(name.c_str());
+    std::unique_ptr<ggml_backend, decltype(&ggml_backend_free)> backend(
+        device == nullptr ? nullptr : ggml_backend_dev_init(device, nullptr), ggml_backend_free);
+    if (backend == nullptr) return 0;
+    const ggml_init_params params{ggml_tensor_overhead() * 8 + ggml_graph_overhead(), nullptr, true};
+    std::unique_ptr<ggml_context, decltype(&ggml_free)> context(ggml_init(params), ggml_free);
+    ggml_tensor * weights = ggml_new_tensor_2d(context.get(), GGML_TYPE_Q8_0, WIDE, ROWS);
+    ggml_tensor * vector = ggml_new_tensor_1d(context.get(), GGML_TYPE_F32, WIDE);
+    ggml_cgraph * graph = ggml_new_graph(context.get());
+    ggml_build_forward_expand(graph, ggml_mul_mat(context.get(), weights, vector));
+    std::unique_ptr<ggml_backend_buffer, decltype(&ggml_backend_buffer_free)> buffer(
+        ggml_backend_alloc_ctx_tensors(context.get(), backend.get()), ggml_backend_buffer_free);
+    if (buffer == nullptr) return 0;
+    ggml_backend_buffer_clear(buffer.get(), 0);
+    using Clock = std::chrono::steady_clock;
+    const auto began = Clock::now();
+    double best = 0;
+    do {
+        const auto from = Clock::now();
+        if (ggml_backend_graph_compute(backend.get(), graph) != GGML_STATUS_SUCCESS) return 0;
+        const std::chrono::duration<double> took = Clock::now() - from;
+        best = std::max(best, static_cast<double>(ggml_nbytes(weights)) / took.count());
+    } while (std::chrono::duration<double>(Clock::now() - began).count() < SECONDS);
+    return best;
+}
+
 int list_devices() {
     Json json(cJSON_CreateObject(), cJSON_Delete);
     cJSON * devices = cJSON_AddArrayToObject(json.get(), "devices");
@@ -156,6 +193,8 @@ int list_devices() {
         cJSON_AddStringToObject(entry, "kind", kind.c_str());
         cJSON_AddStringToObject(entry, "name", device.name.c_str());
         cJSON_AddNumberToObject(entry, "bytes", device.memory.available ? static_cast<double>(device.memory.total_bytes) : 0);
+        // A processor busy with something else at the moment would seem many times slower than it is.
+        if (kind != "cpu") cJSON_AddNumberToObject(entry, "reads", measure(device.device_name));
         cJSON_AddItemToArray(devices, entry);
     }
     answer(json);

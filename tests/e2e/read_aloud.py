@@ -8,7 +8,7 @@ Undo takes that back. An agent has a commentary read aloud over MCP and undoing 
 import time
 
 from e2e.graphics import Models
-from e2e.harness import FIXTURES, MODELS, Bridge, flow, wait
+from e2e.harness import FIXTURES, MACOS, MODELS, Bridge, flow, wait
 from e2e.layout import resize
 
 SOURCE = '/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29'
@@ -19,6 +19,7 @@ CZECH_SOURCE = '/Supertone/supertonic-3/resolve/3cadd1ee6394adea1bd021217a0e650e
 TERMS = 'dialog[aria-labelledby="choose-voice-model-title"]'
 CZECH = 'Tohle místo jsme hledali celý týden. Nakonec nám ho ukázal pan domácí.'
 NATURAL = ('moss-tts-local-v1.5-q8_0.gguf', 'wav2vec2-xls-r-300m-cs-250-q8_0.gguf')
+NATURAL_NEEDS = '7 GB of memory' if MACOS else "7 GB of the graphics card's memory"
 NATURAL_TEXT = 'Stříhat tohle video trvalo 3 týdny. A upřímně? Málem skončilo v koši.'
 TEXT = 'We looked for this place all week. In the end our landlord showed it to us.'
 CHANGED = 'We found this place on the very first day. The lady from the bakery on the corner showed it to us.'
@@ -105,10 +106,10 @@ def natural_voices(r):
     list_ = wait(lambda: (v := voices(r)) and 'cs-klara' in v['ids'] and v, 5)
     natural = [v for v in ('cs-jakub', 'cs-eliska', 'cs-ondrej', 'cs-tereza') if v in list_['ids']]
     if not natural:
-        r.check('where the natural voices do not run, the list says why', 'run only on a Mac' in list_['text'] or 'need a Mac with 16 GB' in list_['text'], list_)
+        r.check('where the natural voices do not run, the list says why', 'need a Mac with 16 GB' in list_['text'] or 'need a graphics card with 8 GB' in list_['text'], list_)
         return
     r.check('the natural voices say what they need before anything is downloaded', len(natural) == 4 and '7.5 GB download' in list_['text']
-            and '7 GB of memory' in list_['text'] and 'work on this Mac' in list_['text'], list_)
+            and NATURAL_NEEDS in list_['text'] and 'work on this' in list_['text'], list_)
     r.shot('read-aloud-voices-czech')
     label = lambda: r.s.run("return document.querySelector('#read-aloud-voices [data-voice-sample]').getAttribute('aria-label')")
     click(r, '#read-aloud-voices [data-voice-sample]')
@@ -121,7 +122,7 @@ def natural_voices(r):
     r.shot('read-aloud-natural-picked')
     click(r, '[data-get-voice]')
     asked = wait(lambda: r.s.run("const d = document.querySelector(arguments[0]); return d?.open ? d.innerText : ''", TERMS), 5)
-    r.check('Download asks with its size and memory', asked and '7.5 GB' in asked and '7 GB of memory' in asked, asked)
+    r.check('Download asks with its size and memory', asked and '7.5 GB' in asked and NATURAL_NEEDS in asked, asked)
     r.shot('read-aloud-natural-download')
     button(r, TERMS, 'Not now')
     r.check('Not now downloads nothing', not r.models.requests, r.models.requests)

@@ -194,7 +194,13 @@ pub fn unavailable(voice: &Voice) -> Option<String> {
 
 /// Fails for a voice that cannot speak here, before anything of it is downloaded.
 pub fn require_here(voice: &Voice) -> Result<()> {
-    unavailable(voice).map_or(Ok(()), |why| bail!("VOICE_NOT_HERE: {why} Pick another voice."))
+    let Some(why) = unavailable(voice) else { return Ok(()) };
+    let online = if voice.natural() {
+        " A connected ElevenLabs account (Settings › AI) brings voices that sound like a person to any computer."
+    } else {
+        ""
+    };
+    bail!("VOICE_NOT_HERE: {why} Pick another voice.{online}")
 }
 
 /// What is left to download of the voice, in bytes.
