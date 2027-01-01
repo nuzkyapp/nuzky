@@ -151,9 +151,23 @@ impl<'a> Letters<'a> {
 
     fn plain(&self, text: &str) -> String {
         let text = text.replace(is_picture, " ").replace("https://", "").replace("http://", "");
-        let text = if self.language == "en" { text } else { readable(&text, self.language) };
+        let text = if self.language == "en" {
+            text
+        } else {
+            let words = readable(&text, self.language);
+            words.split_whitespace().map(|word| self.unspelled(word)).collect::<Vec<_>>().join(" ")
+        };
         let said = self.rules.normalize(&text, self.language);
         said.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    /// `word` without the dots before a dash or a comma where the rules take it for an address because of them and spell
+    /// it, such as Mo.-Fr. and MwSt.,
+    fn unspelled(&self, word: &str) -> String {
+        let bare = word.replace(".-", "-").replace(".,", ",");
+        let single = |word: &&str| word.chars().filter(|c| c.is_alphanumeric()).count() == 1;
+        let spelled = |word: &str| self.rules.normalize(word, self.language).split_whitespace().filter(single).count();
+        if bare != word && spelled(word) > spelled(&bare) { bare } else { word.to_owned() }
     }
 
     fn czech(&self, text: &str) -> String {
@@ -294,8 +308,8 @@ fn readable(text: &str, language: &str) -> String {
             continue;
         }
         let counts = |word: &str| word.starts_with(|c: char| c.is_ascii_digit());
-        let at_least =
-            words.peek().is_some_and(|next| counts(next)) && !said.last().is_some_and(|before| counts(before));
+        let at_least = words.peek().is_some_and(|next| counts(next))
+            && !said.last().is_some_and(|before| before.ends_with(|c: char| c.is_ascii_digit()));
         let as_said = match (language, core) {
             (_, "24/7") => format!("{open}24 7{marks}"),
             ("de", "4K") => format!("{open}vier Ka{marks}"),
@@ -473,6 +487,11 @@ mod tests {
                 "de",
                 "Um 16:10 Uhr, 16:10-18:00 Uhr, 1 Std. 30 Min. in 8K, 30 Sek. 3 Runden.",
                 "Um sechzehn uhr zehn, sechzehn uhr zehn bis achtzehn uhr, eine Stunde dreißig Minuten in acht Ka, dreißig Sekunden drei Runden.",
+            ),
+            (
+                "de",
+                "Mo.-Fr. 9-17 Uhr, inkl. MwSt., Stifte usw., ab 18, Min. 2 Nächte.",
+                "Mo-Fr. neun bis siebzehn uhr, inklusive MwSt, Stifte und so weiter, ab achtzehn, Min. zwei Nächte.",
             ),
             ("it", "Il formato 16:9 in 4K, 24/7.", "Il formato sedici nove in quattro cappa, ventiquattro sette."),
         ] {
