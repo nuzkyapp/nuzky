@@ -52,7 +52,7 @@ export async function stopRecording(keep: boolean) {
       const added = snap.project.assets[snap.project.assets.length - 1];
       const { width, height } = snap.project.canvas;
       const shaped = before && (before.project.canvas.width !== width || before.project.canvas.height !== height);
-      const unseen = clicks || saidNoClicks ? "" : ". Wayland hides your clicks from apps, so Nuzky can't zoom in on them";
+      const unseen = clicks || saidNoClicks ? "" : ". Wayland hides clicks, so it won't zoom in on them";
       saidNoClicks ||= !clicks;
       toast({ kind: "success", text: `${added?.name ?? "The recording"} is in Media${shaped ? ", and the project has its shape" : ""}${unseen}`, action: undoAction(snap) });
     } else if (!keep) toast({ kind: "info", text: "Recording deleted" });
