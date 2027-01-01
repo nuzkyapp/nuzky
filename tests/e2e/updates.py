@@ -10,7 +10,7 @@ import gzip, json, os, re, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from e2e import diagnostics
-from e2e.harness import FIXTURES, MACOS, ROOT, WINDOWS, Bridge, close_window, flow, leave_editor, press, wait, webdriver
+from e2e.harness import FIXTURES, MACOS, ROOT, WINDOW, WINDOWS, Bridge, close_window, flow, leave_editor, press, wait, webdriver
 
 # npm puts a .cmd beside the script on Windows, which runs no script by its first line.
 TAURI = str(ROOT / 'node_modules/.bin' / ('tauri.cmd' if WINDOWS else 'tauri'))
@@ -261,8 +261,8 @@ def updates(r):
                                const list = document.querySelector('[data-sidebar-list]').getBoundingClientRect();
                                return b.bottom <= window.innerHeight - 6 && b.top >= list.bottom && b.width > 180;"""))
             r.shot('update-available-small')
-        webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-        wait(lambda: r.s.run('return window.innerWidth') == 1440, 5)
+        webdriver('POST', r.s.path + '/window/rect', {'width': WINDOW[0], 'height': WINDOW[1]})
+        wait(lambda: r.s.run('return window.innerWidth') == WINDOW[0], 5)
 
         r.s.run("window.__nuzky.store.setState({view: 'editor'})")
         button = wait(lambda: (b := r.s.run(EDITOR_BUTTON)) and b['width'] > 100 and b, 5) or r.s.run(EDITOR_BUTTON)
@@ -286,8 +286,8 @@ def updates(r):
             r.check('in a 1024 px window the capsule says only Update and leaves the project name clear',
                     button and button['text'] == 'Update' and accent_fill(button['fill']) and header['update'][1] <= header['name'][0], (button, header))
             r.shot('editor-update-small')
-        webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-        wait(lambda: r.s.run('return window.innerWidth') == 1440, 5)
+        webdriver('POST', r.s.path + '/window/rect', {'width': WINDOW[0], 'height': WINDOW[1]})
+        wait(lambda: r.s.run('return window.innerWidth') == WINDOW[0], 5)
         r.s.run("window.__nuzky.store.setState({view: 'home', toasts: []})")
         time.sleep(0.5)
         r.s.run("window.__nuzky.store.setState({view: 'editor'})")
@@ -507,8 +507,8 @@ def install(r, server, version):
                 small and len(small['shown']) == 2 and re.fullmatch(r'\d{1,3}%', small['shown'][0]) and small['shown'][1] == 'Stop'
                 and small['width'] < progress['width'] - 100 and (h := r.s.run(HEADER))['update'][1] <= h['name'][0], (small, progress, r.s.run(HEADER)))
         r.shot('update-downloading-editor-small')
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-    wait(lambda: r.s.run('return window.innerWidth') == 1440, 5)
+    webdriver('POST', r.s.path + '/window/rect', {'width': WINDOW[0], 'height': WINDOW[1]})
+    wait(lambda: r.s.run('return window.innerWidth') == WINDOW[0], 5)
     r.s.run("document.querySelector('[data-update-progress] button').focus()")
     r.s.run('document.activeElement.click()')
     stopped = wait(lambda: r.s.run(INSTALL) is None and (b := r.s.run(EDITOR_BUTTON)) and b['focused'] and b, 5)
@@ -683,8 +683,8 @@ def install(r, server, version):
                 and r.s.run("return document.querySelector('[data-update-button]').title") == button['label']
                 and (h := r.s.run(HEADER))['update'][1] <= h['name'][0], (button, r.s.run(HEADER)))
         r.shot('restart-to-update-small')
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-    wait(lambda: r.s.run('return window.innerWidth') == 1440, 5)
+    webdriver('POST', r.s.path + '/window/rect', {'width': WINDOW[0], 'height': WINDOW[1]})
+    wait(lambda: r.s.run('return window.innerWidth') == WINDOW[0], 5)
 
     # Once more, ready while the Report a bug dialog is open and the user types in it.
     r.installed.rmdir()
@@ -890,7 +890,7 @@ def go_back(r):
         if wait(lambda: r.s.run('return window.innerWidth') == 1024, 5):
             r.check('all of it fits a 1024 x 640 window', (r.s.run(DIALOG) or {}).get('fits'), r.s.run(DIALOG))
             r.shot('go-back-small')
-        webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
+        webdriver('POST', r.s.path + '/window/rect', {'width': WINDOW[0], 'height': WINDOW[1]})
         press('Down')
         r.check('the arrow keys choose another version', wait(lambda: (r.s.run(DIALOG) or {}).get('chosen') == target, 3), r.s.run(DIALOG))
         press('Escape')
@@ -912,7 +912,7 @@ def go_back(r):
         time.sleep(0.5)
         r.check('which still fits a 1024 x 640 window', (r.s.run(DIALOG) or {}).get('fits'), r.s.run(DIALOG))
         r.shot('go-back-command')
-        webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
+        webdriver('POST', r.s.path + '/window/rect', {'width': WINDOW[0], 'height': WINDOW[1]})
         r.s.run(choose, first_with)
         r.check('and nothing for a version that has the command',
                 wait(lambda: (d := r.s.run(DIALOG)) and d['chosen'] == first_with and 'nuzky command' not in d['text'], 3), r.s.run(DIALOG))
@@ -1019,7 +1019,7 @@ def go_back(r):
 def toast_layout(r):
     """Over a library narrower than a toast a long text keeps its width, so its action sits under it, clear of Dismiss, as
     two always do; Tab reaches actions before Dismiss."""
-    for width, height in ((1440, 900), (1024, 640)):
+    for width, height in (WINDOW, (1024, 640)):
         webdriver('POST', r.s.path + '/window/rect', {'width': width, 'height': height})
         wait(lambda: r.s.run('return window.innerWidth') == width, 5)
         editor(r)
@@ -1040,4 +1040,4 @@ def toast_layout(r):
                          return Math.round(b('Try again').top - b('Dismiss').bottom)""")
         r.check(f'at {width} x {height} two actions sit under the text, clear of Dismiss', gap is not None and gap >= 2, gap)
         r.shot(f'toasts-{width}')
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
+    webdriver('POST', r.s.path + '/window/rect', {'width': WINDOW[0], 'height': WINDOW[1]})

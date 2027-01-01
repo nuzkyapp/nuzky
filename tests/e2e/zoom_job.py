@@ -1,6 +1,6 @@
 import json, subprocess, time
 
-from e2e.harness import AI_EDITING, FIXTURES, Bridge, flow, link_models, press, wait
+from e2e.harness import AI_EDITING, FIXTURES, WINDOW, Bridge, flow, link_models, press, wait
 from e2e.reel import truth
 from e2e.screens_tools import ROWS, SIZES, resize
 
@@ -123,7 +123,7 @@ def shots(r, name):
         r.s.run("document.querySelector('[data-tool=zooms]').scrollIntoView({block: 'center'})")
         time.sleep(0.6)
         r.shot(f'{width}x{height}-{name}')
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
     tools(r)
 
 

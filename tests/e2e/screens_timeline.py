@@ -1,6 +1,6 @@
 import time
 
-from e2e.harness import FIXTURES, Bridge, flow, wait
+from e2e.harness import FIXTURES, WINDOW, Bridge, flow, wait
 from e2e.screens import SIZES, EDITOR, close_all, resize, set_ai, setup, step
 
 ST = 'window.__nuzky.store.getState()'
@@ -58,12 +58,12 @@ def mockups(r, main):
     music = next(c['id'] for t in r.state()['tracks'] if t['kind'] == 'audio' for c in t['clips'])
     title = next(c['id'] for t in r.state()['tracks'] for c in t['clips'] if c.get('text'))
     r.s.run(f"{ST}.edit({{type: 'updateClip', clipId: arguments[0], fadeInUs: 700000}})", music)
-    for width, height in ((1512, 945), (1440, 900)):
-        tag = f'{width}x{height}'
-        resize(r, width, height)
+    resize(r, *WINDOW)
+    for docked in (True, False):
+        tag = f'{WINDOW[0]}x{WINDOW[1]}{"-ai-docked" if docked else ""}'
         close_all(r)
         editor(r)
-        set_ai(r, width == 1512)
+        set_ai(r, docked)
         r.s.run(f"{ST}.setZoom(105); {ST}.select([]); {ST}.seek(6000000)")
         time.sleep(0.5)
         r.s.run(LEFT)
@@ -99,7 +99,7 @@ def mockups(r, main):
 
 
 @flow('screens-timeline', 'The timeline toolbar, the AI capsule and its Stop, the dashed mark on what the agent changed, '
-      'the empty timeline, the ruler corner and Rotate 90° in the clip menu at 1440 x 900, 1512 x 945 and 1024 x 640', before=setup)
+      'the empty timeline, the ruler corner and Rotate 90° in the clip menu in full screen and at 1024 x 640', before=setup)
 def screens_timeline(r):
     wait(lambda: r.s.run(EDITOR), 20)
     r.import_media(FIXTURES / 'music.mp3')
@@ -157,19 +157,19 @@ def screens_timeline(r):
 
     mockups(r, main)
 
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
     close_all(r)
     r.focus_clip(main[0]['id'])
     time.sleep(0.5)
     r.s.run("""const el = document.querySelector(`[data-clip-id='${arguments[0]}']`); const b = el.getBoundingClientRect();
                el.dispatchEvent(new MouseEvent('contextmenu', {bubbles: true, clientX: b.left + 40, clientY: b.top + 20}));""", main[0]['id'])
-    step(r, '1440x900-clip-menu', lambda: (wait(lambda: r.s.run("return !!document.querySelector('[role=menu][aria-label=\"Clip actions\"]')"), 5), time.sleep(0.6)))
+    step(r, f'{WINDOW[0]}x{WINDOW[1]}-clip-menu', lambda: (wait(lambda: r.s.run("return !!document.querySelector('[role=menu][aria-label=\"Clip actions\"]')"), 5), time.sleep(0.6)))
     r.check('the clip menu has Rotate 90°', r.s.run("return [...document.querySelectorAll('[role=menu] [role=menuitem]')].some((i) => i.textContent === 'Rotate 90°')"))
     r.key('Escape')
     time.sleep(0.3)
     r.s.run(f'{ST}.select([])')
     r.s.run("window.dispatchEvent(new KeyboardEvent('keydown', {key: 'Tab'})); document.querySelector('[data-replace-media]').focus()")
-    step(r, '1440x900-replace-disabled-focus', lambda: time.sleep(0.6))
+    step(r, f'{WINDOW[0]}x{WINDOW[1]}-replace-disabled-focus', lambda: time.sleep(0.6))
     r.s.run('document.activeElement?.blur()')
 
     clips = [c['id'] for t in r.state()['tracks'] for c in t['clips']]

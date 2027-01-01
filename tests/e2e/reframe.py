@@ -9,7 +9,7 @@ import subprocess, time
 
 import json
 
-from e2e.harness import CLI, FIXTURES, Bridge, changed_share, ffprobe, flow, link_models, preview_crop, preview_rect, press, wait
+from e2e.harness import CLI, FIXTURES, WINDOW, Bridge, changed_share, ffprobe, flow, link_models, preview_crop, preview_rect, press, wait
 from e2e.home import resize
 
 RATIO = 'section[aria-label=Preview] button[data-ratio]'
@@ -143,7 +143,7 @@ def reframe(r):
         whole = r.s.run('const c = document.querySelector("section[aria-label=Preview] [role=status] span"); return c.scrollWidth <= c.clientWidth')
         r.check('the chip says it whole in the smallest window', whole)
         r.shot('reframe-1024')
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
     r.s.run("""[...document.querySelectorAll('section[aria-label=Preview] [role=status] button')]
         .find((b) => b.textContent.trim() === 'Undo').click()""")
     back = wait(lambda: (p := r.s.run(PROJECT)) and p['canvas']['width'] == 1920 and p, 10)

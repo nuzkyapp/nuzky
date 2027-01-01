@@ -1,6 +1,6 @@
 import subprocess, time
 
-from e2e.harness import CLI, FIXTURES, Bridge, flow, wait
+from e2e.harness import CLI, FIXTURES, WINDOW, Bridge, flow, wait
 from e2e.screens import EDITOR, FAKE, SIZES, close_all, resize, set_ai, step
 
 ST = 'window.__nuzky.store.getState()'
@@ -29,7 +29,7 @@ def select(r, clip_id, tab=None):
     time.sleep(0.8)
 
 
-@flow('screens-inspector', 'The inspector at 1440 x 900, 1512 x 945 and 1024 x 640: the project with nothing on the timeline, with music, '
+@flow('screens-inspector', 'The inspector in full screen and at 1024 x 640: the project with nothing on the timeline, with music, '
       'a video clip on each page, several clips, a title, an image, an adjustment layer, a freeze frame and a '
       'backwards clip, and the clip and the project while an agent edits', before=setup)
 def screens_inspector(r):
@@ -126,7 +126,7 @@ def screens_inspector(r):
             wait(lambda: r.s.run(f'return {ST}.lockShown'), 10)
             step(r, f'{tag}-locked-video', lambda: select(r, talk['id'], 'basic'))
             step(r, f'{tag}-locked-project', lambda: select(r, None))
-            if tag == '1440x900':
+            if (width, height) == WINDOW:
                 locked = r.s.run("return [...document.querySelectorAll('aside[aria-label=Inspector] [role=group] button')].every((b) => b.getAttribute('aria-disabled') === 'true' || b.disabled)")
                 r.check('while the agent edits, Aspect ratio, Frame rate and Background are locked', locked)
             bridge.call('end_run', {'run_id': run['run_id'], 'action': 'keep'})

@@ -4,7 +4,7 @@ exports the cover as PNG and the YouTube thumbnail as JPEG. Checks the saved pro
 editor draws and the exported files. The face and person models are linked from tmp-test, so nothing downloads."""
 import json, subprocess, time
 
-from e2e.harness import CLI, FIXTURES, STAND_INS, changed_share, flow, link_models, wait, webdriver
+from e2e.harness import CLI, FIXTURES, STAND_INS, WINDOW, changed_share, flow, link_models, wait, webdriver
 
 VISION = ('yunet-2026may.onnx', 'face-landmarks-v2.onnx', 'face-blendshapes-v2.onnx', 'selfie-segmenter.onnx',
           'birefnet-lite.onnx')
@@ -72,7 +72,7 @@ def job(r, prefix, timeout):
 @flow('thumbnail', 'The cover editor: Pick for me, a hook behind the person, undo, Make a thumbnail and PNG and JPEG export',
       before=setup)
 def thumbnail(r):
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
+    webdriver('POST', r.s.path + '/window/rect', {'width': WINDOW[0], 'height': WINDOW[1]})
     time.sleep(1)
     # A copy of the clip to undo in the editor, with the playhead in it: the shorter video clamps the playhead.
     r.focus_clip(r.track()[0]['id'])
@@ -265,8 +265,8 @@ def thumbnail(r):
     click(r, '9:16 Cover')
     time.sleep(2)
     r.shot('cover-1024')
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-    wait(lambda: r.s.run('return window.innerWidth') == 1440, 5)
+    webdriver('POST', r.s.path + '/window/rect', {'width': WINDOW[0], 'height': WINDOW[1]})
+    wait(lambda: r.s.run('return window.innerWidth') == WINDOW[0], 5)
 
     # One click sends the thumbnail prompt without wishes and makes both covers live in one undoable run.
     before = {f: cover(r, f) for f in ('cover_9x16', 'youtube_16x9')}

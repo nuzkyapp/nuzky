@@ -9,7 +9,7 @@ run locks the style. What the user sees is
 checked in the project, the saved file and the engine's frame."""
 import json, time
 
-from e2e.harness import AI_EDITING, Bridge, flow, press, wait, webdriver
+from e2e.harness import AI_EDITING, WINDOW, Bridge, flow, press, wait, webdriver
 from e2e.text_style import engine_frame, grey, select_all, type_value
 
 # The frame in window pixels: the selection box draws over exactly the frame.
@@ -70,7 +70,7 @@ def reveal(selector):
 
 
 def views(r, name, show):
-    for width, height, suffix in ((1024, 640, '-1024'), (1440, 900, '')):
+    for width, height, suffix in ((1024, 640, '-1024'), (*WINDOW, '')):
         webdriver('POST', r.s.path + '/window/rect', {'width': width, 'height': height})
         wait(lambda: r.s.run('return window.innerWidth') == width, 5)
         r.s.run(show)
@@ -301,8 +301,8 @@ def caption_text(r):
     r.check('at 1024 × 640 with Boxed checked, Edit style shows Style from its heading with the keyboard on Font',
             wait(lambda: (top := style_top()) is not None and 0 <= top <= 24 and on_font(), 5), [style_top(), on_font()])
     r.shot('inspector-edit-style-own-1024')
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-    wait(lambda: r.s.run('return window.innerWidth') == 1440, 5)
+    webdriver('POST', r.s.path + '/window/rect', {'width': WINDOW[0], 'height': WINDOW[1]})
+    wait(lambda: r.s.run('return window.innerWidth') == WINDOW[0], 5)
 
     # An agent can add a second captions track; a caption there styles the captions of its own track only.
     tracks = lambda: r.s.run("""return window.__nuzky.store.getState().snap.project.tracks.filter((t) => t.kind === 'text' && t.name === 'Captions')

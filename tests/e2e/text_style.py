@@ -5,7 +5,7 @@ changes to the shadow both stick, an AI run locks the controls with a reason, an
 three texts selected, as with every caption, one shadow goes on all of them at once."""
 import json, subprocess, time
 
-from e2e.harness import AI_EDITING, CLI, Bridge, changed_share, export, flow, preview_crop, preview_rect, press, wait, webdriver
+from e2e.harness import AI_EDITING, CLI, WINDOW, Bridge, changed_share, export, flow, preview_crop, preview_rect, press, wait, webdriver
 
 SECTION = 'aside[aria-label=Inspector]'
 STYLE = """const p = window.__nuzky.store.getState().snap.project;
@@ -113,10 +113,10 @@ def type_value(r, label, value):
 
 
 def look(r, name):
-    """The Style section in view, from Case and down to the shadow, at 1440 x 900 and at the smallest window,
+    """The Style section in view, from Case and down to the shadow, in full screen and at the smallest window,
     1024 x 640."""
     views = {'case': f'{CASE}.scrollIntoView({{block: "center"}})', 'shadow': SHADOW_VIEW}
-    for width, height, suffix in ((1024, 640, '-1024'), (1440, 900, '')):
+    for width, height, suffix in ((1024, 640, '-1024'), (*WINDOW, '')):
         webdriver('POST', r.s.path + '/window/rect', {'width': width, 'height': height})
         wait(lambda: r.s.run('return window.innerWidth') == width, 5)
         for part, show in views.items():

@@ -8,7 +8,7 @@ Undo takes that back. An agent has a commentary read aloud over MCP and undoing 
 import time
 
 from e2e.graphics import Models
-from e2e.harness import FIXTURES, MACOS, MODELS, Bridge, flow, wait
+from e2e.harness import FIXTURES, MACOS, MODELS, WINDOW, Bridge, flow, wait
 from e2e.layout import resize
 
 SOURCE = '/onnx-community/Kokoro-82M-v1.0-ONNX-timestamped/resolve/dd4401a9add81ac692d20e240d22ec9dda82cc29'
@@ -254,7 +254,7 @@ def read_aloud(r):
     r.shot('read-aloud-added')
     if resize(r, 1024, 640):
         r.shot('read-aloud-small')
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
     undo(r)
     r.check('one Undo takes the speech and its captions back, and the text is in the panel again',
             wait(lambda: not speech(r) and not captions(r) and store(r, 's.snap.project.script') == TEXT, 5), [speech(r), captions(r)])

@@ -1,6 +1,6 @@
 import time
 
-from e2e.harness import FIXTURES, flow, wait, webdriver
+from e2e.harness import FIXTURES, WINDOW, flow, wait, webdriver
 
 # Where the cut between two main-track clips is: its x on the page and the top of the main track's lane.
 CUT = """const [a, b] = [arguments[0], arguments[1]].map((id) => document.querySelector(`[data-clip-id='${id}']`).getBoundingClientRect());
@@ -107,8 +107,8 @@ def transitions(r):
                    "return r.top >= a.top && r.bottom <= a.bottom && document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest('button') === b; }).length")
     r.check('in the smallest window Duration and a row of tiles still show', r.s.run(FOOTER) and rows >= 3, rows)
     r.shot('set-1024')
-    webdriver('POST', r.s.path + '/window/rect', {'width': 1440, 'height': 900})
-    wait(lambda: r.s.run('return window.innerWidth') == 1440, 5)
+    webdriver('POST', r.s.path + '/window/rect', {'width': WINDOW[0], 'height': WINDOW[1]})
+    wait(lambda: r.s.run('return window.innerWidth') == WINDOW[0], 5)
 
     r.s.run(LEAVE)
     time.sleep(0.4)

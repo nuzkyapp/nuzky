@@ -5,7 +5,7 @@ sign-in of a deleted account and stays signed in while the server cannot be reac
 import json, shutil, subprocess, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
-from e2e.harness import ROOT, Session, close_window, flow, leave_editor, wait
+from e2e.harness import ROOT, WINDOW, Session, close_window, flow, leave_editor, wait
 from e2e.home import TYPE, resize
 
 SERVER = ROOT / 'account/.next/standalone/server.js'
@@ -140,7 +140,7 @@ def shot(r, name):
       "account's sign-in and stays signed in offline", before=setup, needs=needs)
 def account(r):
     try:
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
         open_account(r)
         r.check('the account sits at the top of the panes as Sign in, Nuzky account',
                 (view(r).get('tab') or '').split('\n') == ['Sign in', 'Nuzky account'], view(r))
@@ -214,7 +214,7 @@ def account(r):
         if not wait(lambda: r.s.run('return !!window.__nuzky?.store.getState().snap', retries=3), 60):
             raise RuntimeError('the app did not start again')
         r.s.run("window.__nuzky.store.setState({view: 'editor'})")
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
         open_account(r)
         r.check('after a restart Nuzky is still signed in as the email', EMAIL in view(r)['text'] and 'Sign out' in view(r)['text'], view(r))
 

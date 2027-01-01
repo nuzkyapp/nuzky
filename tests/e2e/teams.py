@@ -7,7 +7,7 @@ from pathlib import Path
 
 from e2e import account, account_sync
 from e2e.account_sync import OtherComputer
-from e2e.harness import Bridge, flow, wait, webdriver
+from e2e.harness import WINDOW, Bridge, flow, wait, webdriver
 from e2e.home import resize
 from e2e.relink import ANSWER_FILE_DIALOG
 from e2e.templates import PROJECT, video
@@ -172,7 +172,7 @@ def switch(r, name):
       'changed what, and keeps the video as a personal one once removed', before=setup, needs=account.needs, home=True)
 def teams_flow(r):
     try:
-        resize(r, 1440, 900)
+        resize(r, *WINDOW)
         dialog = '[role=dialog][aria-labelledby=team-dialog-title]'
         r.check('nobody without a team sees any of it on the home screen',
                 not r.s.run("return !!document.querySelector('[data-team-switcher]')") and 'Your style' in text(r, 'nav'))

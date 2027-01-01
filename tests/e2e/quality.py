@@ -7,7 +7,7 @@ import json
 import subprocess
 import time
 
-from e2e.harness import FIXTURES, changed_share, flow, preview_crop, preview_rect, wait
+from e2e.harness import FIXTURES, WINDOW, changed_share, flow, preview_crop, preview_rect, wait
 from e2e.home import resize
 
 CANVAS = 'return window.__nuzky.store.getState().snap.project.canvas'
@@ -179,7 +179,7 @@ def quality_chip(r):
     r.check('while the AI edits the chip is locked and opens nothing', locked and not r.s.run(f"return !!document.querySelector('{POPOVER}')"))
     r.s.run("window.__nuzky.store.setState({aiRun: null, lockShown: false})")
 
-    for width, height in ((1440, 900), (1024, 640)):
+    for width, height in (WINDOW, (1024, 640)):
         resize(r, width, height)
         time.sleep(0.5)
         quality(r, shot=f'quality-{width}')

@@ -4,7 +4,7 @@ plugin's files and nothing else."""
 import hashlib, io, json, shutil, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from e2e.harness import FIXTURES, ROOT, TRASH, flow, press, wait, webdriver
+from e2e.harness import FIXTURES, ROOT, TRASH, WINDOW, flow, press, wait, webdriver
 
 COMMIT = 'c0ffee' * 6 + 'c0ff'
 EXAMPLE = ROOT / 'skills/nuzky-plugin/examples/remove-short-clips'
@@ -262,7 +262,7 @@ def plugins_gallery(r):
         return {fits: text.top >= box.top && text.bottom <= box.bottom, after: a.closest('section').previousElementSibling.querySelector('[data-gallery-main]') !== null};""")
     r.check('at 1024 × 640 the author\'s text follows the button and shows whole one page down', page == {'fits': True, 'after': True}, page)
     shot(r, 'gallery-detail-1024-scrolled')
-    resize(r, 1440, 900)
+    resize(r, *WINDOW)
 
     flash = f'/{COMMIT}/plugins/beat-flash/flash.png'
     g.slow[flash] = threading.Event()
