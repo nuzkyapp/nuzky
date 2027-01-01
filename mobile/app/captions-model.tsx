@@ -4,17 +4,19 @@ import { useEffect } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { MAX_NAMES, languageName } from '../../src/lib/transcript';
+import { MAX_NAMES, RETIRED_MODEL, languageName } from '../../src/lib/transcript';
 import { prompt } from '../src/ActionSheet';
 import { DownloadProgress, DownloadStopped, useSpeechDownload } from '../src/components/SpeechDownload';
 import { say, sayWhy } from '../src/Messages';
 import { fail } from '../src/engine';
 import {
-  SPEECH_CHOICES,
   choiceBytes,
+  choiceLabel,
   chooseLanguage,
   downloadSpeech,
+  lacksMemory,
   missingBytes,
+  noMemory,
   refreshModels,
   removeSpeech,
   useModels,
@@ -76,6 +78,8 @@ export default function CaptionsModel() {
   const timing = speech?.wordTiming;
   const look = useOnlineLook();
   const elsewhere = !!look?.on;
+  const cannot = !elsewhere && noMemory(speech);
+  const lacking = !elsewhere && lacksMemory(speech);
 
   useEffect(() => {
     refreshModels().catch(() => {});
@@ -83,8 +87,8 @@ export default function CaptionsModel() {
   }, []);
 
   /** How many words the model gets wrong in the spoken language, as Nuzky measured. */
-  const accuracy = (model: Model | undefined, detail: string) =>
-    typeof model?.wordsWrong === 'number' ? `${Math.round(model.wordsWrong)}% of words wrong in ${languageName(speech?.language ?? speechLanguage)}` : detail;
+  const accuracy = (model: Model) =>
+    model.wordsWrong === null ? '' : `${Math.round(model.wordsWrong)}% of words wrong in ${languageName(speech?.language ?? speechLanguage)}`;
   const askName = () =>
     (names?.length ?? 0) >= MAX_NAMES
       ? sayWhy(`Nuzky keeps up to ${MAX_NAMES} names. Delete one you no longer say first.`)
@@ -101,15 +105,15 @@ export default function CaptionsModel() {
           <Row label="Spoken language" value={languageName(speechLanguage)} disabled={running} onPress={() => chooseLanguage()} />
         </Group>
         <Group title="Model">
-          {SPEECH_CHOICES.map((choice) => {
-            const model = speech?.models.find((m) => m.id === choice.id);
+          {(speech?.models ?? []).map((model) => {
+            const choice = { id: model.id, label: choiceLabel(model.id) };
             const on = !elsewhere && choice.id === speechModel;
-            const lacks = model?.needsGb && !model.installed ? `Needs a phone with ${model.needsGb} GB of memory` : null;
-            const detail = lacks ?? accuracy(model, choice.detail);
-            const facts = [choice.id === speech?.recommended && !lacks && 'Recommended', model?.installed && 'On this phone']
+            const lacks = model.needsGb && !model.installed ? `Needs a phone with ${model.needsGb} GB of memory` : null;
+            const detail = lacks ?? accuracy(model);
+            const facts = [choice.id === speech?.recommended && !lacks && 'Recommended', model.installed && 'On this phone']
               .filter(Boolean)
               .join(' · ');
-            const removable = !!model && model.kept > 0 && !on;
+            const removable = model.kept > 0 && !on;
             return (
               <View key={choice.id} style={[styles.choice, !!lacks && styles.off]}>
                 <Pressable
@@ -122,7 +126,7 @@ export default function CaptionsModel() {
                   <View style={[styles.radio, on && styles.radioOn]}>{on && <Check size={12} color={color.accent} strokeWidth={3} />}</View>
                   <View style={styles.choiceText}>
                     <Text style={styles.choiceLabel}>{choice.label}</Text>
-                    <Text style={styles.choiceDetail}>{detail}</Text>
+                    {!!detail && <Text style={styles.choiceDetail}>{detail}</Text>}
                     {!!facts && <Text style={styles.choiceDetail}>{facts}</Text>}
                   </View>
                 </Pressable>
@@ -137,7 +141,7 @@ export default function CaptionsModel() {
                     <Text style={styles.remove}>Remove</Text>
                   </Pressable>
                 ) : (
-                  model && <Text style={styles.size}>{megabytes(model.bytes)}</Text>
+                  <Text style={styles.size}>{megabytes(model.bytes)}</Text>
                 )}
               </View>
             );
@@ -159,6 +163,12 @@ export default function CaptionsModel() {
             <Text style={styles.size}>$0.20 an hour</Text>
           </View>
         </Group>
+        {!!lacking && <Text style={styles.cannot}>{lacking}</Text>}
+        {!!speech?.retired && (
+          <Group>
+            <Row label="Delete old model files" detail="Nuzky no longer uses them" value={megabytes(speech.retired)} acts onPress={() => removeSpeech(RETIRED_MODEL)} />
+          </Group>
+        )}
         {!elsewhere && <Group title="Timing">
           <Row
             label="Exact word timing"
@@ -187,7 +197,7 @@ export default function CaptionsModel() {
             <DownloadProgress />
           </View>
         )}
-        {!running && !elsewhere && missing > 0 && (
+        {!running && !elsewhere && !cannot && missing > 0 && (
           <Button
             label={online ? `Download ${megabytes(missing)}` : 'Download when you are online'}
             disabled={!online}
@@ -226,6 +236,7 @@ const styles = StyleSheet.create({
   choiceLabel: { color: color.fg, fontFamily: font.medium, fontSize: 15 },
   choiceDetail: { color: color.muted, fontFamily: font.regular, fontSize: 12 },
   size: { color: color.muted, fontFamily: font.regular, fontSize: 13, fontVariant: ['tabular-nums'] },
+  cannot: { color: color.fg, fontFamily: font.regular, fontSize: 14, lineHeight: 20, paddingHorizontal: 16 },
   remove: { color: color.accent, fontFamily: font.medium, fontSize: 13 },
   download: { backgroundColor: color.panel, borderRadius: 20, padding: 16, gap: 12 },
   downloadHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' },

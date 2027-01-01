@@ -8,7 +8,25 @@ Measured by Claude Opus 5.6 for the list in Settings › Models, `list_speech_mo
 - **A model is "good in" a language with fewer than 15 % of words wrong.** That is English and Spanish for Fast, English, German, Spanish and Italian for Balanced, and every language offered for Most accurate.
 - **No new models.**
 
+**Changed on 1 January 2027: Fast is gone.** It got 75 of 100 words wrong in Czech, 69 in Slovak and 53 in French. Nuzky offers Balanced and Most accurate, and never recommends a model with a third of the words or more wrong in the language nor uses it there by itself, so a computer without a strong graphics card gets Most accurate in Czech and Slovak too. A phone with less than 5 GB of memory gets Balanced in 8 bits ([why](2027-01-01-phone-memory.md)). The numbers of Fast stay below as they were measured.
+
 ## Words wrong
+
+Measured again on 1 January 2027, after recognition had changed twice, on the same recordings. These are the numbers the app shows:
+
+| Language | Words | Balanced in 5 bits (`small-q5_1`) | Balanced in 8 bits (`small-q8_0`) | Balanced (`small`) | Most accurate (`large-v3-turbo-q5_0`) |
+|---|---|---|---|---|---|
+| Czech | 1170 | 46.5 | 45.4 | 46.4 | 13.0 |
+| Slovak | 1167 | 42.8 | 42.9 | 42.9 | 11.9 |
+| English | 1322 | 6.5 | 6.2 | 6.4 | 4.8 |
+| German | 1383 | 11.5 | 11.2 | 11.3 | 5.9 |
+| Polish | 1064 | 21.2 | 20.6 | 20.4 | 7.8 |
+| Spanish | 1525 | 6.9 | 6.8 | 6.8 | 4.1 |
+| French | 1628 | 15.7 | 15.1 | 15.3 | 7.3 |
+| Italian | 1650 | 7.5 | 6.7 | 6.8 | 3.2 |
+| Ukrainian | 1145 | 20.3 | 19.4 | 19.7 | 8.0 |
+
+Fewer bits cost Balanced nothing that shows here. The table of 23 December:
 
 Out of 100 words said, how many the model wrote otherwise, left out or added:
 

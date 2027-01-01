@@ -71,13 +71,15 @@ export async function followModel() {
   if (unsaved) return;
   await moveOldPick(language).catch(() => {});
   const setup = await api.speechSetup(language).catch(() => null);
-  if (setup && at === picks && useSpeech.getState().language === language) useSpeech.setState({ model: setup.picked ?? setup.automatic });
+  if (setup && at === picks && useSpeech.getState().language === language) useSpeech.setState({ model: setup.picked ?? setup.automatic, slow: !setup.gpu || setup.smallCard });
 }
 
 interface SpeechState {
   /** Shared by Captions and Transcript, so both use the same recognition. */
   model: string;
   language: string;
+  /** This computer has no graphics card strong enough for the most accurate model, which then takes longer. */
+  slow: boolean;
   /** 1 to 3 words per caption, `PHRASE_WORDS` for whole phrases, or 0 for what suits the video. */
   captionWords: number;
   /** The most lines new captions wrap into, 0 for what suits the video; null keeps the look's. */
@@ -122,6 +124,7 @@ export const useSpeech = create<SpeechState>(() => ({
   model: "large-v3-turbo-q5_0",
   // Until the user picks one, each video is recognised in the language heard in it.
   language: languagePicked() ?? "auto",
+  slow: false,
   captionWords: 0,
   captionLines: null,
   captionLook: { style: { ...CAPTION_STYLES[0].style, fontFamily: null }, animIn: CAPTION_STYLES[0].animIn ?? null, animOut: CAPTION_STYLES[0].animOut ?? null },

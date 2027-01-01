@@ -9,11 +9,13 @@ import { onFacesJob } from "./lib/faces";
 import { onReframeJob } from "./lib/reframe";
 import { loadOwnSetup, OWN_DOWNLOAD, onOwnDownload, onOwnVoiceJob } from "./lib/ownVoice";
 import { onDubJob } from "./lib/dub";
+import { lookOnline } from "./lib/onlineSpeech";
 import { STOPPED, isCharged } from "./lib/onlineWords";
 import { onSpeechJob, onVoiceJob } from "./lib/readAloud";
 import { onSplitSoundJob } from "./lib/splitSound";
 import { onFollowJob } from "./lib/follow";
 import { canRetrySpeech, followModel, forgetHeard, loadCutLevel, offerBetterModel, onSpeechHeard, retrySpeech, shareLanguage, useSpeech } from "./lib/speech";
+import { SPEECH_MODEL_IDS } from "./lib/transcript";
 import { useNames } from "./lib/names";
 import { reportBug } from "./lib/diagnostics";
 import { CRASHED, sendReport, startTelemetry, useTelemetry } from "./lib/telemetry";
@@ -672,6 +674,7 @@ async function startEditor() {
   shareLanguage();
   void followModel();
   void sayCardFailed();
+  void sayFastGone();
   void resumeAtLaunch();
   // A warning stays until dismissed, so the reason a different project opened is not missed.
   // Once per launch: StrictMode and Try again can start the editor more than once.
@@ -701,6 +704,22 @@ async function sayCardFailed() {
   useEditor.getState().toast({
     kind: "warning",
     text: "Your graphics card closed Nuzky while it recognised speech, so the slower processor does it now.",
+    action: { label: "Open Settings", run: () => openSettings("models", "speech") },
+  });
+}
+
+/** Says once to somebody who used the model Fast which one captions use now, and what that one still has to download. */
+async function sayFastGone() {
+  if (!(await api.retiredModelNotice().catch(() => false))) return;
+  await followModel();
+  const { model, slow } = useSpeech.getState();
+  const now = (await api.speechModels().catch(() => [])).find((m) => m.id === model);
+  if (!now) return;
+  const longer = slow && model === SPEECH_MODEL_IDS[SPEECH_MODEL_IDS.length - 1] ? " It takes longer on this computer." : "";
+  const instead = (await lookOnline())?.on ? "Captions still use ElevenLabs." : `Captions now use ${now.label}${now.downloaded ? "" : `, which downloads ${now.sizeMb} MB the first time`}.${longer}`;
+  useEditor.getState().toast({
+    kind: "warning",
+    text: `The captions model Fast is gone, because it got too many words wrong. ${instead}`,
     action: { label: "Open Settings", run: () => openSettings("models", "speech") },
   });
 }

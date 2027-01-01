@@ -56,6 +56,7 @@ import { fileName, plainAddress } from './files';
 import { Import, Stopped } from './importMedia';
 import { say } from './Messages';
 import { allowExport, confirmCellular, missingBytes, refreshModels, refreshVision, useModels } from './models';
+import type { SpeechModels } from './types';
 import { onCellular, setSettings, useSettings, type AiProvider } from './settings';
 import { speechArgs } from './speech';
 import type { Project, Snapshot } from './types';
@@ -1103,11 +1104,15 @@ export async function makeCover() {
 
 const QUESTION_JOB: Record<ModelKind, string> = { speech: 'speech-model', vision: 'vision-models', scene: 'scene-model', separation: 'separation-model', enhance: 'enhance-model', object: 'object-model', voice: 'voice-model' };
 
+/** The speech models for the language the AI asked about, when it is another than the one chosen. */
+const useAskedSpeech = create<{ speech: SpeechModels | null }>(() => ({ speech: null }));
+
 /** What the download a question asks about adds up to, in bytes; for the speech model, with what the spoken language needs. */
 export function questionBytes(question: ModelQuestion, speech = useModels.getState().speech) {
   if (question.kind !== 'speech') return (question.sizeMb ?? 0) * 1e6;
   const { speechModel, exactTiming } = useSettings.getState();
-  return missingBytes(speech, speechModel, exactTiming);
+  const asked = useAskedSpeech.getState().speech;
+  return asked ? missingBytes(asked, asked.automatic, exactTiming) : missingBytes(speech, speechModel, exactTiming);
 }
 
 /** Answers what the AI's tools wait for; over mobile data Download asks once more. */
@@ -1119,12 +1124,23 @@ export async function answerQuestion(kind: ModelKind, download: boolean) {
   const { speechModel, exactTiming } = useSettings.getState();
   if (download) set((s) => ({ downloads: { ...s.downloads, [kind]: `${QUESTION_JOB[kind]}:${question.voice?.id ?? question.id}` } }));
   const speech = { ...(await speechArgs()), timing: exactTiming ? 'download' : 'off' };
-  await call('answerModelQuestion', { id: question.id, download, model: speechModel, ...(download ? { speech } : {}) }).catch(tell);
+  const model = (kind === 'speech' && useAskedSpeech.getState().speech?.automatic) || speechModel;
+  await call('answerModelQuestion', { id: question.id, download, model, ...(download ? { speech } : {}) }).catch(tell);
 }
 
-function onQuestion({ kind, question }: { kind: ModelKind; question: ModelQuestion | null }) {
+let speechQuestions = 0;
+
+async function onQuestion({ kind, question }: { kind: ModelKind; question: ModelQuestion | null }) {
+  if (kind === 'speech') {
+    const mine = ++speechQuestions;
+    const { speechLanguage } = useSettings.getState();
+    const other = question?.language && question.language !== speechLanguage ? question.language : null;
+    const speech = other ? await call<SpeechModels>('speechModels', { language: other }).catch(() => null) : null;
+    if (question) await refreshModels().catch(() => {});
+    if (mine !== speechQuestions) return;
+    useAskedSpeech.setState({ speech });
+  }
   set((s) => ({ questions: { ...s.questions, [kind]: question ?? undefined } }));
-  if (kind === 'speech' && question) refreshModels().catch(() => {});
 }
 
 listen((kind, value) => {

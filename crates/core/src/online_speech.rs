@@ -9,7 +9,7 @@ use anyhow::Result;
 use nuzky_engine::model::{Asset, Project, language_name};
 use nuzky_mcp::online_speech::{self, Cost, MODEL, Stage};
 use nuzky_mcp::speech_models;
-use nuzky_mcp::transcript::{MODELS, Timing};
+use nuzky_mcp::transcript::Timing;
 use nuzky_session::transcripts::{Record, TranscriptStore};
 use serde::Serialize;
 
@@ -66,7 +66,7 @@ pub struct BetterModel {
 fn better(model: &str, language: &str) -> Option<BetterModel> {
     let wrong = |id: &str| speech_models::words_wrong(id, language);
     let used = wrong(model)?;
-    let fitting = MODELS.iter().filter(|(id, ..)| speech_models::fits(id));
+    let fitting = speech_models::offered().iter().filter(|(id, ..)| speech_models::fits(id));
     let fewer = fitting.filter_map(|(id, name, _)| Some((name, wrong(id).filter(|wrong| *wrong < used)?)));
     let (name, words_wrong) = fewer.min_by(|a, b| a.1.total_cmp(&b.1))?;
     Some(BetterModel { name: (*name).into(), words_wrong })

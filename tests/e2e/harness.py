@@ -1091,7 +1091,7 @@ def transcript_pool():
 def reuse_transcripts(r):
     """The app's store keys a transcript by the file's contents only, so the flow gets those of the model it will use: the
     most accurate one linked into it, as the app picks."""
-    model = next((m for m in ('large-v3-turbo-q5_0', 'small', 'base') if (r.work / f'data/nuzky/models/ggml-{m}.bin').exists()), None)
+    model = next((m for m in ('large-v3-turbo-q5_0', 'small') if (r.work / f'data/nuzky/models/ggml-{m}.bin').exists()), None)
     pool = transcript_pool() / str(model)
     if model and pool.is_dir():
         shutil.copytree(pool, r.work / 'data/nuzky/transcripts', dirs_exist_ok=True)

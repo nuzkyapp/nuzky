@@ -231,6 +231,7 @@ pub const COMMANDS: &[&str] = &[
     "source_preview_resize",
     "source_preview_seek",
     "speech_card_notice",
+    "retired_model_notice",
     "speech_language",
     "speech_models",
     "speech_captioned",

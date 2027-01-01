@@ -45,8 +45,8 @@ export type SpeechModels = {
   /** `kept` is how much of the model is on the phone, also of one only partly downloaded, in bytes; `needsGb` the memory
    * it needs when this phone has less. */
   models: { id: string; label: string; bytes: number; kept: number; installed: boolean; needsGb: number | null; wordsWrong: number | null }[];
-  /** The model for this phone and the spoken language. */
-  recommended: string;
+  /** The model for this phone and the spoken language; null when none it has the memory for writes sense in it. */
+  recommended: string | null;
   /** The model captions use until the user picks one: the recommended one, or a more accurate one already on this phone. */
   automatic: string;
   voiceDetector: { bytes: number; installed: boolean };
@@ -54,4 +54,10 @@ export type SpeechModels = {
   wordTiming: { bytes: number; installed: boolean } | null;
   /** The word timing models of every language that has one are on the phone. */
   timingInstalled: boolean;
+  /** No model this phone has the memory for writes sense in the language chosen. */
+  noMemory: boolean;
+  /** What the file of Fast, a model Nuzky no longer offers, still takes, in bytes. */
+  retired: number;
+  /** One of them is Fast. */
+  fastHere: boolean;
 };

@@ -113,7 +113,7 @@ fn speaks() -> Vec<Model> {
 /// The size of them and of what recognises the text that is read, and what of it is still to come, in bytes.
 fn sizes() -> [u64; 2] {
     let (dir, hears) = (models_dir(), speech_models::trusted(LANGUAGE));
-    let recognises = transcript::MODELS.iter().find(|(id, ..)| *id == hears).map_or(0, |(.., file)| file.size);
+    let recognises = speech_models::file(hears).map_or(0, |file| file.size);
     let mut files: Vec<_> = speaks().iter().map(|model| (model.path(&dir), model.size)).collect();
     files.push((model_path(hears), recognises));
     files.push((dir.join(nuzky_analysis::VAD_MODEL), VAD_INTEGRITY.size));

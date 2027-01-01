@@ -4,7 +4,7 @@ import { api, errorText, plainError } from "../lib/api";
 import { usePreview } from "../lib/preview";
 import { MODELS } from "../lib/modelQuestion";
 import { useSpeech } from "../lib/speech";
-import { languageName } from "../lib/transcript";
+import { SPEECH_MODEL_IDS, languageName } from "../lib/transcript";
 import { aboutTime, answerEnhance, useEnhance } from "../lib/enhance";
 import { answerSplitSound, useSplitSound } from "../lib/splitSound";
 import { useEditor } from "../lib/store";
@@ -19,9 +19,9 @@ const ofSize = (mb: number | null) => (mb === null ? "" : ` of ${formatBytes(mb 
 export const questionTitle = (kind: ModelKind, asked: ModelQuestion | null) => (asked?.voice?.natural ? "Download the natural voices?" : `Download ${asked?.voice ? `the voice ${asked.voice.name}` : MODELS[kind].name}?`);
 
 /** What an agent's question says: of a voice, whose it is and what it is to read. */
-function questionText(kind: ModelKind, asked: ModelQuestion & { spoken?: string }) {
+function questionText(kind: ModelKind, asked: ModelQuestion & { spoken?: string; slow?: boolean }) {
   const need = asked.voice ? `The AI wants ${asked.voice.name} to read a commentary in ${asked.voice.speaks.split(" (")[0]}` : MODELS[kind].need;
-  return `${need}. Runs on this computer after a one-time download${ofSize(asked.sizeMb)}${asked.spoken ? ` for ${asked.spoken} speech` : ""}.`;
+  return `${need}. Runs on this computer after a one-time download${ofSize(asked.sizeMb)}${asked.spoken ? ` for ${asked.spoken} speech` : ""}.${asked.slow ? " Recognising takes longer on this computer, which has no graphics card strong enough for it." : ""}`;
 }
 
 /** The label of the download of the face and person models an agent asked for (src-tauri/src/model_question.rs). */
@@ -52,18 +52,21 @@ export async function answerModelQuestion(kind: ModelKind, download: boolean, mo
  * timing model, which the transcript gets itself for the language it hears. Null until known.
  */
 function useSpeechQuestion(question: ModelQuestion | null) {
-  const [known, setKnown] = useState<(ModelQuestion & { model: string; spoken?: string }) | null>(null);
+  const [known, setKnown] = useState<(ModelQuestion & { model: string; spoken?: string; slow?: boolean }) | null>(null);
   useEffect(() => {
     if (!question) return;
-    const { model, language } = useSpeech.getState();
+    const own = useSpeech.getState();
+    const language = question.language ?? own.language;
     let live = true;
     api.speechSetup(language).then(
       (s) => {
+        const model = language === own.language ? own.model : (s.picked ?? s.automatic);
+        const slow = (!s.gpu || s.smallCard) && model === SPEECH_MODEL_IDS[SPEECH_MODEL_IDS.length - 1];
         const sizeMb = (s.models.find((m) => m.id === model)?.missingMb ?? 0) + s.voiceDetectorMissingMb + s.wordTimingMissingMb;
         const spoken = s.language === "auto" ? undefined : languageName(s.language);
-        if (live) setKnown({ ...question, model, sizeMb, spoken });
+        if (live) setKnown({ ...question, model, sizeMb, spoken, slow });
       },
-      () => live && setKnown({ ...question, model }),
+      () => live && setKnown({ ...question, model: own.model }),
     );
     return () => {
       live = false;
@@ -78,7 +81,7 @@ export function ModelQuestionDialog({ kind }: { kind: ModelKind }) {
   const full = usePreview((s) => s.full);
   const pending = useEditor((s) => (kind !== "speech" && s.aiChats > 0 && s.view === "editor" && !full && !s[question(kind)]?.voice?.terms ? null : s[question(kind)]));
   const speech = useSpeechQuestion(kind === "speech" ? pending : null);
-  const asked: (ModelQuestion & { spoken?: string }) | null = kind === "speech" ? speech : pending;
+  const asked: (ModelQuestion & { spoken?: string; slow?: boolean }) | null = kind === "speech" ? speech : pending;
   const answer = (download: boolean) => void answerModelQuestion(kind, download, speech?.model);
   return <DownloadDialog name={kind} asked={asked && { key: asked.id, title: questionTitle(kind, asked), text: questionText(kind, asked), voice: asked.voice }} onAnswer={answer} />;
 }

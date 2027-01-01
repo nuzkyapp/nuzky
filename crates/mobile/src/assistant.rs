@@ -174,10 +174,9 @@ pub fn keep_speech(args: &Args) -> Result<()> {
 
 fn speech() -> Speech {
     let said = SPEECH.lock().unwrap().clone();
-    let any_model = !crate::words::holds_every_model();
     let unsaid =
-        || Speech { model: best_model().into(), language: "auto".into(), timing: Timing::Installed, any_model };
-    Speech { any_model, ..said.unwrap_or_else(unsaid) }
+        || Speech { model: best_model(None).into(), language: "auto".into(), timing: Timing::Installed, picked: false };
+    said.unwrap_or_else(unsaid)
 }
 
 /// What the phone does otherwise for the AI's tools.
@@ -196,7 +195,9 @@ impl Ui for Shell {
 
 /// Has the AI's tools ask the user for the models they lack, as the app starts.
 pub fn start() {
-    nuzky_mcp::transcript::ask_for_model_with(|cancel, progress| model_question::ask_speech(&Shell, cancel, progress));
+    nuzky_mcp::transcript::ask_for_model_with(|language, installed, cancel, progress| {
+        model_question::ask_speech(&Shell, language, installed, cancel, progress)
+    });
     nuzky_mcp::vision_models::ask_for_models_with(|needed, cancel, progress| {
         model_question::ask_vision(&Shell, needed, cancel, progress)
     });

@@ -14,7 +14,7 @@ pub use nuzky_mcp::model_download::free_bytes;
 use nuzky_mcp::online_speech::made;
 pub use nuzky_mcp::speech_models::download_setup;
 use nuzky_mcp::speech_models::{self, mb};
-use nuzky_mcp::transcript::{self, MODELS, Timing, VAD_INTEGRITY, download_speech, missing_model_bytes};
+use nuzky_mcp::transcript::{self, Timing, VAD_INTEGRITY, download_speech, missing_model_bytes};
 use nuzky_session::transcripts::{Record, TranscriptStore};
 use serde::{Deserialize, Serialize};
 
@@ -32,7 +32,7 @@ pub struct SpeechModel {
 }
 
 pub fn speech_models() -> Vec<SpeechModel> {
-    MODELS
+    speech_models::offered()
         .iter()
         .map(|(id, label, integrity)| SpeechModel {
             id,
@@ -106,6 +106,8 @@ pub struct SpeechSetup {
     pub automatic: &'static str,
     /// The model the user picked; None while Nuzky chooses.
     pub picked: Option<&'static str>,
+    /// What the file of Fast, a model Nuzky no longer offers, still takes; None once it is gone.
+    pub retired_mb: Option<u32>,
 }
 
 pub fn speech_setup(language: &str) -> SpeechSetup {
@@ -120,7 +122,7 @@ pub fn speech_setup(language: &str) -> SpeechSetup {
         word_timing_missing_mb: align
             .map_or(0, |model| mb(missing_model_bytes(&models_dir().join(model.file), model.size))),
         voice_detector_missing_mb: mb(missing_model_bytes(&models_dir().join(VAD_MODEL), VAD_INTEGRITY.size)),
-        models: MODELS
+        models: speech_models::offered()
             .iter()
             .map(|(id, ..)| SpeechSetupModel {
                 id,
@@ -133,6 +135,7 @@ pub fn speech_setup(language: &str) -> SpeechSetup {
         recommended: speech_models::recommended(language),
         automatic: speech_models::automatic(language),
         picked: speech_models::picked(),
+        retired_mb: Some(mb(speech_models::retired_bytes())).filter(|mb| *mb > 0),
     }
 }
 
@@ -279,6 +282,9 @@ impl SpeechRequest {
 
 /// What to do about a transcript whose model writes nonsense in its language.
 fn weak_advice(stored: &Record) -> String {
+    if let Some(error) = speech_models::check_memory(&stored.language).err() {
+        return format!(". Most words are wrong. {}", error.to_string().trim_start_matches("MODEL_NO_MEMORY: "));
+    }
     format!(
         ". {} gets about {:.0}% of {} words wrong: choose {} under Accuracy, then Transcribe again in Transcript",
         speech_models::name(&stored.model),
@@ -327,7 +333,7 @@ fn heard_words(open: &impl Open, asset: &Asset, words: &[Word]) -> Option<HeardW
 pub fn check_request(request: &SpeechRequest) -> Result<(), String> {
     if online_speech::asked(request) {
         nuzky_mcp::online_speech::check_agreed().map_err(|e| format!("{e:#}"))?;
-    } else if !MODELS.iter().any(|(id, ..)| *id == request.model) {
+    } else if speech_models::file(&request.model).is_none() {
         return Err("Unknown speech model".into());
     }
     nuzky_analysis::check_language(&request.language).map_err(|e| format!("{e:#}"))

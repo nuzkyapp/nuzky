@@ -29,9 +29,9 @@ pub struct Speech {
     pub model: String,
     pub language: String,
     pub timing: Timing,
-    /// This phone cannot hold a better model where this one writes nonsense, so it goes on with it.
-    #[serde(skip)]
-    pub any_model: bool,
+    /// The user picked the model; else Nuzky chose it for the language.
+    #[serde(default)]
+    pub picked: bool,
 }
 
 impl Phone {
@@ -70,8 +70,7 @@ mod tests {
     #[test]
     fn an_export_stays_in_the_folder_the_app_shows() {
         let dir = std::env::temp_dir().join(format!("nuzky-phone-{}", nuzky_engine::edit::new_id()));
-        let speech =
-            || Speech { model: "small".into(), language: "auto".into(), timing: Timing::Off, any_model: false };
+        let speech = || Speech { model: "small".into(), language: "auto".into(), timing: Timing::Off, picked: false };
         let phone = Phone {
             exports: dir.join("exports"),
             encoder: Arc::default(),

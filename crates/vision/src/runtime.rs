@@ -31,7 +31,7 @@ pub fn room_for_the_subject_model() -> bool {
 
 /// What the app may still take before the system ends it, where the system says.
 #[cfg(target_os = "ios")]
-fn free_memory() -> Option<u64> {
+pub fn free_memory() -> Option<u64> {
     unsafe extern "C" {
         safe fn os_proc_available_memory() -> usize;
     }
@@ -40,14 +40,14 @@ fn free_memory() -> Option<u64> {
 }
 
 #[cfg(target_os = "android")]
-fn free_memory() -> Option<u64> {
+pub fn free_memory() -> Option<u64> {
     let memory = std::fs::read_to_string("/proc/meminfo").ok()?;
     let free = memory.lines().find_map(|line| line.strip_prefix("MemAvailable:"))?;
     Some(free.trim().trim_end_matches("kB").trim().parse::<u64>().ok()? * 1024)
 }
 
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
-fn free_memory() -> Option<u64> {
+pub fn free_memory() -> Option<u64> {
     None
 }
 

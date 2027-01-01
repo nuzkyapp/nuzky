@@ -439,6 +439,8 @@ export const api = {
   setOnlineSpeech: (on: boolean) => invoke<void>("set_online_speech", { on }),
   /** Whether to say now that a crash moved speech recognition to the processor; true once a crash. */
   speechCardNotice: () => invoke<boolean>("speech_card_notice"),
+  /** Whether to say now that the model Fast is gone; true once, to somebody who had it. */
+  retiredModelNotice: () => invoke<boolean>("retired_model_notice"),
   /** Recognises speech on the graphics card again after it crashed Nuzky. */
   useSpeechCard: () => invoke<void>("use_speech_card"),
   /** Downloads everything the first transcript of `language` with `model` needs, as the `speech-model:setup` job; refused with NO_SPACE when it does not fit. */

@@ -2,11 +2,12 @@ import { Alert } from 'react-native';
 import { create } from 'zustand';
 
 import { ELEVENLABS } from '../../src/lib/onlineWords';
-import { SPEECH_LANGUAGES } from '../../src/lib/transcript';
+import { RETIRED_MODEL, SPEECH_LANGUAGES, languageName } from '../../src/lib/transcript';
 import type { ExportModels } from '../../src/lib/types';
 import { showActionSheet } from './ActionSheet';
 import { call, message, result, runJob, startJob, useEngine, waitJob } from './engine';
-import { sayWhy } from './Messages';
+import { say, sayWhy } from './Messages';
+import { lookOnline } from './onlineSpeech';
 import { onCellular, setSettings, useSettings } from './settings';
 import type { SpeechModels, VisionModels, VisionSet } from './types';
 import { megabytes } from './ui';
@@ -22,13 +23,31 @@ type ModelsState = {
 
 export const useModels = create<ModelsState>(() => ({ speech: null, download: null, vision: null, visionDownload: null }));
 
-export const SPEECH_CHOICES = [
-  { id: 'base', label: 'Fast', detail: 'Misses more words' },
-  { id: 'small', label: 'Balanced', detail: 'Between the other two' },
-  { id: 'large-v3-turbo-q5_0', label: 'Most accurate', detail: 'Slower' },
-];
+const LABELS: Record<string, string> = { [ELEVENLABS]: 'ElevenLabs', [RETIRED_MODEL]: 'Fast', small: 'Balanced', 'small-q8_0': 'Balanced', 'large-v3-turbo-q5_0': 'Most accurate' };
 
-export const choiceLabel = (id: string) => (id === ELEVENLABS ? 'ElevenLabs' : (SPEECH_CHOICES.find((c) => c.id === id)?.label ?? id));
+export const choiceLabel = (id: string) => LABELS[id] ?? id;
+
+/** Why captions in the language chosen cannot be made on this phone, or null. */
+export const noMemory = (speech: SpeechModels | null) =>
+  speech?.noMemory ? lacksMemory(speech) : null;
+
+/** The same about the language captions are likely in, also while Nuzky hears it in each video. */
+export const lacksMemory = (speech: SpeechModels | null) =>
+  speech && !speech.recommended ? `This phone doesn't have enough memory for captions in ${languageName(speech.language)}. Choose ElevenLabs to make them.` : null;
+
+/** Says once to somebody who used the model Fast which one captions use now, and what that one still has to download. */
+async function sayFastGone(speech: SpeechModels, had: boolean) {
+  if (useSettings.getState().fastGone || !(had || speech.fastHere)) return;
+  setSettings({ fastGone: true });
+  const now = speech.models.find((m) => m.id === useSettings.getState().speechModel);
+  const elsewhere = (await lookOnline())?.on;
+  const left = now && !now.installed ? `, which downloads ${megabytes(now.bytes - now.kept)} the first time` : '';
+  const instead = elsewhere ? 'Captions still use ElevenLabs.' : (lacksMemory(speech) ?? `Captions now use ${choiceLabel(now?.id ?? '')}${left}.`);
+  say(
+    `The captions model Fast is gone, because it got too many words wrong. ${instead}`,
+    speech.retired > 0 ? { label: 'Delete its file', run: () => void removeSpeech(RETIRED_MODEL) } : undefined,
+  );
+}
 
 /**
  * Keeps an answer about the models, unless another language was chosen meanwhile. Until the user picks a model, and on a
@@ -40,9 +59,10 @@ async function keepSpeech(ask: (language: string) => Promise<SpeechModels>) {
   const { speechLanguage, speechModel, speechModelChosen } = useSettings.getState();
   if (language !== speechLanguage) return;
   const chosen = speech.models.find((m) => m.id === speechModel);
-  const lacks = !!chosen?.needsGb && !chosen.installed;
-  if ((!speechModelChosen || lacks) && speechModel !== speech.automatic) setSettings({ speechModel: speech.automatic });
+  const lacks = !chosen || (!!chosen.needsGb && !chosen.installed);
+  if ((!speechModelChosen || lacks) && speechModel !== speech.automatic) setSettings({ speechModel: speech.automatic, speechModelChosen: false });
   useModels.setState({ speech });
+  void sayFastGone(speech, speechModel === RETIRED_MODEL);
 }
 
 export const refreshModels = () => keepSpeech((language) => call('speechModels', { language }));

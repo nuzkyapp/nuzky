@@ -39,6 +39,7 @@ export const SHARED_WORDS: ErrorWords = {
   HISTORY_CORRUPT: "That version could not be read, so the project is unchanged.",
   // The models' ids are for agents.
   MODEL_WEAK: (detail) => detail.replace(/ \([\w.-]+\)/g, ""),
+  MODEL_NO_MEMORY: (detail) => detail,
   MODEL_INVALID: "The model did not download completely. Try again to download it anew.",
   NO_ROOM: (detail) => sentence(detail),
   THUMBNAIL_MISSING: "This project has no cover in that format yet.",

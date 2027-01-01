@@ -6,7 +6,7 @@ import { useSettings } from "../../lib/settings";
 import { chooseElevenLabs, pickModel } from "../../lib/onlineSpeech";
 import { ELEVENLABS, isOnline } from "../../lib/onlineWords";
 import { setSpeechLanguage, useSpeech } from "../../lib/speech";
-import { SPEECH_LANGUAGES } from "../../lib/transcript";
+import { SPEECH_LANGUAGES, SPEECH_MODEL_IDS } from "../../lib/transcript";
 import { useEditor } from "../../lib/store";
 import type { JobEvent, OnlineSpeech, SpeechModel } from "../../lib/types";
 import { Button, Field, ProgressBar } from "../ui";
@@ -57,6 +57,7 @@ const ONLINE_TEXT = "ElevenLabs · online";
 export function SpeechFields({ disabled, online }: { disabled: boolean; online: OnlineSpeech | null }) {
   const model = useSpeech((s) => s.model);
   const language = useSpeech((s) => s.language);
+  const slow = useSpeech((s) => s.slow);
   const [models, setModels] = useState<SpeechModel[]>([]);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const { running } = useSpeechJobs("captions");
@@ -84,7 +85,7 @@ export function SpeechFields({ disabled, online }: { disabled: boolean; online: 
           ))}
         </Select>
       </Field>
-      <Field label="Accuracy">
+      <Field label="Accuracy" hint={!on && slow && model === SPEECH_MODEL_IDS[SPEECH_MODEL_IDS.length - 1] ? "Takes longer on this computer, which has no graphics card strong enough for it." : undefined}>
         {modelsError && models.length === 0 ? (
           <span className="flex gap-1.5 text-[12px] text-danger" role="alert">
             <AlertCircle size={14} className="mt-px shrink-0" />

@@ -560,6 +560,12 @@ pub async fn speech_card_notice() -> bool {
     nuzky_analysis::tell_card_failed()
 }
 
+/// Whether to say now that the model Fast is gone; true once, to somebody who had it.
+#[tauri::command]
+pub async fn retired_model_notice() -> bool {
+    nuzky_mcp::speech_models::tell_retired()
+}
+
 /// Recognises speech on the graphics card again after it crashed Nuzky.
 #[tauri::command]
 pub async fn use_speech_card() -> CmdResult<()> {

@@ -5,7 +5,7 @@ import { useSetup } from "../../../lib/setup";
 import { chooseElevenLabs, pickModel, useOnlineLook } from "../../../lib/onlineSpeech";
 import { followModel, setSpeechLanguage, useSpeech } from "../../../lib/speech";
 import { ELEVENLABS } from "../../../lib/onlineWords";
-import { SPEECH_LANGUAGES, languageName } from "../../../lib/transcript";
+import { RETIRED_MODEL, SPEECH_LANGUAGES, SPEECH_MODEL_IDS, languageName } from "../../../lib/transcript";
 import { useEditor } from "../../../lib/store";
 import type { OnlineSpeech, SpeechModel, SpeechSetup } from "../../../lib/types";
 import { ElevenLabsLogo } from "../../ElevenLabsLogo";
@@ -35,6 +35,14 @@ const wholeNote = ({ wordsWrong, quicker }: Facts, language: string) =>
 /** The languages the model is good in. */
 const goodIn = ({ goodIn }: Facts) =>
   goodIn.length === SPEECH_LANGUAGES.length - 1 ? "Good in every language here" : `Good in ${LIST.format(goodIn.map(languageName))}`;
+
+/** What recognising without a strong graphics card means for the language: a quicker model, or a wait where that one fails. */
+const slowly = ({ gpu, recommended }: SpeechSetup, language: string) =>
+  recommended === SPEECH_MODEL_IDS[SPEECH_MODEL_IDS.length - 1]
+    ? `Balanced gets too many words wrong in ${language}. Most accurate takes longer on this computer, ${gpu ? "whose graphics card has little memory for it" : "which has no graphics card for it"}.`
+    : gpu
+      ? "This computer's graphics card has little memory for the largest model."
+      : "Balanced is much quicker on this computer.";
 
 /**
  * Captions model: the spoken language, the model, and Download for everything the first transcript needs. In Settings
@@ -193,6 +201,18 @@ function Step({ manage }: { manage: boolean }) {
       setError(plainError(errorText(e)));
     }
   };
+  const removeRetired = async () => {
+    setError(null);
+    try {
+      await api.removeSpeechModel(RETIRED_MODEL);
+      keep(await readSetup(language));
+      setRemoved("The file of Fast is deleted.");
+      document.querySelector<HTMLElement>("input[name=captions-model]:checked")?.focus();
+    } catch (e) {
+      asked = { model, language };
+      setError(plainError(errorText(e)));
+    }
+  };
   const returnToCard = async () => {
     setError(null);
     try {
@@ -287,6 +307,14 @@ function Step({ manage }: { manage: boolean }) {
           <OnlineChoice online={online} language={setup.language} blocked={lock ?? busy} manage={manage} />
         </div>
         {manage && !on && chosen && <p className="text-[12px] text-muted">{chosen}</p>}
+        {manage && setup.retiredMb !== null && (
+          <div className="flex items-center gap-3" data-retired-model>
+            <p className="tabular min-w-0 flex-1 text-[12px] text-muted">Nuzky no longer uses the model Fast. Its file takes {setup.retiredMb} MB.</p>
+            <Button disabled={!!(lock ?? busy)} disabledReason={lock ?? busy ?? undefined} onClick={() => void removeRetired()} className="shrink-0">
+              Delete the file
+            </Button>
+          </div>
+        )}
         {setup.cardFailed ? (
           <div className="flex items-center gap-3">
             <p className="min-w-0 flex-1 text-[12px] text-muted">
@@ -298,7 +326,7 @@ function Step({ manage }: { manage: boolean }) {
           </div>
         ) : (
           (!setup.gpu || setup.smallCard) && (
-            <p className="text-[12px] text-muted">{setup.gpu ? "This computer's graphics card has little memory for the largest model." : "Smaller models are much quicker on this computer."}</p>
+            <p className="text-[12px] text-muted">{slowly(setup, name)}</p>
           )
         )}
       </div>

@@ -14,10 +14,24 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 TOOL = os.environ.get('NUZKY_ANALYZE', ROOT / 'target/release/nuzky-analyze')
-MODELS = ['base', 'small', 'large-v3-turbo-q5_0']
+MODELS = ['small-q8_0', 'small', 'large-v3-turbo-q5_0']
 VAD = 'ggml-silero-v5.1.2.bin'
 FLEURS = 'https://huggingface.co/datasets/google/fleurs/resolve/main/data'
-LANGUAGES = dict(cs='cs_cz', sk='sk_sk', en='en_us', de='de_de', pl='pl_pl', es='es_419', fr='fr_fr', it='it_it', uk='uk_ua')
+# Every language that both Whisper and FLEURS have.
+LANGUAGES = dict(
+    cs='cs_cz', sk='sk_sk', en='en_us', de='de_de', pl='pl_pl', es='es_419', fr='fr_fr', it='it_it', uk='uk_ua',
+    af='af_za', am='am_et', ar='ar_eg', az='az_az', be='be_by', bg='bg_bg', bn='bn_in', bs='bs_ba', ca='ca_es', cy='cy_gb',
+    da='da_dk', el='el_gr', et='et_ee', fa='fa_ir', fi='fi_fi', gl='gl_es', gu='gu_in', ha='ha_ng', he='he_il', hi='hi_in',
+    hr='hr_hr', hu='hu_hu', hy='hy_am', id='id_id', ja='ja_jp', jw='jv_id', ka='ka_ge', kk='kk_kz', km='km_kh', kn='kn_in',
+    ko='ko_kr', lb='lb_lu', ln='ln_cd', lo='lo_la', lt='lt_lt', lv='lv_lv', mi='mi_nz', mk='mk_mk', ml='ml_in', mn='mn_mn',
+    mr='mr_in', ms='ms_my', mt='mt_mt', my='my_mm', ne='ne_np', nl='nl_nl', no='nb_no', oc='oc_fr', pa='pa_in', ps='ps_af',
+    pt='pt_br', ro='ro_ro', ru='ru_ru', sd='sd_in', sl='sl_si', sn='sn_zw', so='so_so', sr='sr_rs', sv='sv_se', sw='sw_ke',
+    ta='ta_in', te='te_in', tg='tg_tj', th='th_th', tl='fil_ph', tr='tr_tr', ur='ur_pk', uz='uz_uz', vi='vi_vn', yo='yo_ng',
+    yue='yue_hant_hk', zh='cmn_hans_cn')
+# Written without spaces between words, so their characters are compared.
+SPACELESS = {'ja', 'km', 'lo', 'my', 'th', 'yue', 'zh'}
+# Vowel points that Arabic and Hebrew leave out at will.
+POINTS = re.compile('[\u0591-\u05bd\u05bf-\u05c7\u0640\u064b-\u0652\u0670\u200d]')
 RECORDINGS, SPEED_RECORDINGS, RUNS, RATE, LEVEL_DB = 60, 8, 5, 16_000, -20
 SPEED_LANGUAGES = ['cs', 'en', 'de']
 
@@ -61,10 +75,14 @@ def fetch(folder, language):
     return f'{language}: {len(sounds)} recordings, {sum(map(len, sounds)) / RATE / 2 / 60:.1f} min'
 
 
-def words(text):
-    """Lower-case words without punctuation; the apostrophe and the hyphen split words on both sides alike."""
-    text = unicodedata.normalize('NFKC', text).lower()
-    return re.sub(r'[^\w\s]|_', ' ', text).split()
+def words(text, language):
+    """Lower-case words without punctuation, characters where no spaces part the words; the apostrophe and the hyphen split
+    words on both sides alike. The vowel signs of Hindi, Thai and others belong to their letters, and a digit counts the
+    same in every script."""
+    text = POINTS.sub('', unicodedata.normalize('NFKC', text).lower()).replace('\u200c', ' ' if language == 'fa' else '')
+    plain = ''.join(str(unicodedata.digit(c)) if c.isdigit() else c if c.isalnum() or unicodedata.category(c)[0] == 'M' else ' '
+                    for c in text)
+    return list(''.join(plain.split())) if language in SPACELESS else plain.split()
 
 
 def wrong(said, heard):
@@ -86,12 +104,13 @@ def recognise(folder, models, model, language, name):
 
 def measure_words(folder, models, languages):
     for language in languages or LANGUAGES:
-        said = words((folder / f'{language}.txt').read_text('utf-8'))
+        said = words((folder / f'{language}.txt').read_text('utf-8'), language)
         row = {}
-        for model in MODELS:
+        for model in os.environ.get('MODELS', ' '.join(MODELS)).split():
             heard, _ = recognise(folder, models, model, language, language)
-            row[model] = round(100 * wrong(said, words(' '.join(w['text'] for w in heard['words']))) / len(said), 1)
-        print(language, len(said), 'words', row, flush=True)
+            (folder / f'{language}-{model}.json').write_text(json.dumps(heard, ensure_ascii=False), 'utf-8')
+            row[model] = round(100 * wrong(said, words(' '.join(w['text'] for w in heard['words']), language)) / len(said), 1)
+        print(language, len(said), 'characters' if language in SPACELESS else 'words', row, flush=True)
 
 
 def measure_speed(folder, models, languages):
