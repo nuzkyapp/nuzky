@@ -2,8 +2,9 @@ import { useEffect, useRef, useState } from 'react';
 import { PanResponder, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 import { create } from 'zustand';
 
+import { NO_FLIPS, flipsOf, recordedFrame } from '../../../../src/lib/flip';
 import { alongQuad, type Pt } from '../../../../src/lib/hit';
-import { mainClips } from '../../../../src/lib/project';
+import { findClip, mainClips } from '../../../../src/lib/project';
 import { COMMON_GREEN, KEY_AMOUNTS, KEY_START, hasHue, isKeyed, keyOf, type ScreenKey } from '../../../../src/lib/screenKey';
 import { call, fail, playhead, result, sessionEpoch, useEngine } from '../../engine';
 import { color as tint, font } from '../../theme';
@@ -257,7 +258,8 @@ export function ScreenPicker({ project, box }: { project: Project; box: { width:
   const take = ([x, y]: Pt) => {
     if (!picking) return;
     if (!frame) return useKey.setState({ picking: { ...picking, said: "The clip isn't shown at the playhead" } });
-    pick(picking, alongQuad(frame, [x * cw, y * ch])).catch(fail);
+    const clip = findClip(project, picking.clipId)?.clip;
+    pick(picking, alongQuad(recordedFrame(frame, clip ? flipsOf(clip) : NO_FLIPS), [x * cw, y * ch])).catch(fail);
   };
   const at = (e: GestureResponderEvent): Pt => [(e.nativeEvent.locationX - ox) / (cw * k), (e.nativeEvent.locationY - oy) / (ch * k)];
   const follow = ([x, y]: Pt) => setRing([within(x), within(y)]);

@@ -11,7 +11,7 @@ import { call, edit, fail, latestJob, sessionEpoch, useEngine } from '../../engi
 import { getVision, refreshVision, useModels } from '../../models';
 import { useOnline } from '../../settings';
 import { color, font } from '../../theme';
-import type { Clip, Project } from '../../types';
+import type { Clip, Project, VisionSet } from '../../types';
 import { megabytes } from '../../ui';
 import { changeClips, showChange, type Change } from '../clipActions';
 import { Dimmed, HeadButton, Slide, Switch } from '../controls';
@@ -50,13 +50,14 @@ const setStrength =
     return { type: 'updateClip', clipId: clip.id, background };
   };
 
-const assetsOf = (project: Project, clips: Clip[]) => {
+export const assetsOf = (project: Project, clips: Clip[]) => {
   const ids = new Set(clips.flatMap(({ content }) => (content.type === 'media' ? [content.assetId] : [])));
   return project.assets.filter((a) => ids.has(a.id));
 };
 
-/** What finding the person or the eyes in the files of clips is at, by the kind of its jobs. */
-const WORK = {
+/** What finding the person or the eyes in the files of clips, or how their camera moved, is at, by the kind of its jobs;
+ * the camera's motion needs no model. */
+const WORK: Record<'matte' | 'eyes' | 'stabilize', Record<'doing' | 'waiting' | 'failed', string> & { set?: VisionSet; models?: string }> = {
   matte: {
     set: 'background',
     models: 'person model',
@@ -71,19 +72,24 @@ const WORK = {
     waiting: 'Waiting to measure the eyes',
     failed: 'The eyes could not be measured.',
   },
-} as const;
+  stabilize: {
+    doing: 'Measuring motion',
+    waiting: 'Waiting to measure motion',
+    failed: "The camera's motion could not be measured.",
+  },
+};
 
 /**
- * How far finding the person (`matte`) or the eyes in the files at `paths` is, for the panel's head: running, waiting
- * for another file, failed, or without its models, which `get` downloads.
+ * How far finding the person (`matte`), the eyes or the camera's motion (`stabilize`) in the files at `paths` is, for the
+ * panel's head: running, waiting for another file, failed, or without its models, which `get` downloads.
  */
-function useFinding(kind: keyof typeof WORK, paths: string[]) {
+export function useFinding(kind: keyof typeof WORK, paths: string[]) {
   const { set, models, doing, waiting, failed } = WORK[kind];
   const { cellular } = useOnline();
   const on = paths.length > 0;
   const vision = useModels((s) => s.vision);
   const getting = useEngine(latestJob('vision-models'));
-  const downloading = !!getting && !getting.done;
+  const downloading = !!set && !!getting && !getting.done;
   const job = useEngine(
     useShallow((s) => {
       const last = new Map(
@@ -119,7 +125,8 @@ function useFinding(kind: keyof typeof WORK, paths: string[]) {
     };
   }, [on, downloading, kind, wanted, ended]);
 
-  const lacks = on && !!vision && vision[set].missing > 0 && paths.some((p) => missing.includes(p));
+  const bytes = (set && vision?.[set].missing) || 0;
+  const lacks = on && bytes > 0 && paths.some((p) => missing.includes(p));
   const percent = (part: number | undefined) => `${Math.round((part ?? 0) * 100)}%`;
   const detail = downloading
     ? `${getting.phase ?? 'Downloading'} · ${percent(getting.progress)}`
@@ -131,17 +138,17 @@ function useFinding(kind: keyof typeof WORK, paths: string[]) {
   return {
     detail,
     failed: on && job.failed && job.part === null ? failed : null,
-    lacks: lacks && !downloading ? `Showing and exporting it needs the ${models} (${megabytes(vision[set].missing)}).` : null,
+    lacks: lacks && !downloading ? `Showing and exporting it needs the ${models} (${megabytes(bytes)}).` : null,
     running: job.part !== null,
     nobody: job.part === null && paths.some((p) => empty.includes(p) && !missing.includes(p)),
     /** Stops the download that runs. */
     stop: downloading ? () => void call('cancel', { id: getting.id }).catch(fail) : null,
-    get: () => getVision(set, cellular),
+    get: async () => !set || getVision(set, cellular),
   };
 }
 
 /** What keeps the clips from showing as they will be exported, and what helps. */
-function FindingNote({ finding, off }: { finding: ReturnType<typeof useFinding>; off: string }) {
+export function FindingNote({ finding, off }: { finding: ReturnType<typeof useFinding>; off: string }) {
   if (finding.failed) return <Note text={`${finding.failed} The clip shows as recorded; ${off} to export it.`} />;
   if (finding.nobody) return <Note text="No person was found, so the clip shows and exports as recorded." />;
   if (finding.lacks)
@@ -158,7 +165,7 @@ function FindingNote({ finding, off }: { finding: ReturnType<typeof useFinding>;
 }
 
 /** Stops the download, or with `onStop` what the clips are looked at for, while either runs. */
-function StopFinding({ finding, onStop }: { finding: ReturnType<typeof useFinding>; onStop: () => void }) {
+export function StopFinding({ finding, onStop }: { finding: ReturnType<typeof useFinding>; onStop: () => void }) {
   if (finding.stop) return <HeadButton label="Stop" always onPress={finding.stop} />;
   return finding.running ? <HeadButton label="Stop" onPress={onStop} /> : null;
 }

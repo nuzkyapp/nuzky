@@ -4,6 +4,7 @@ import { StyleSheet, View } from 'react-native';
 import Svg, { Circle, Path, Polygon, Rect } from 'react-native-svg';
 import { create } from 'zustand';
 
+import { flipTransform, flipsOf } from '../../../../src/lib/flip';
 import { masksOf, transformAtPlayhead } from '../../../../src/lib/keyframes';
 import {
   MASK_SHAPES,
@@ -76,7 +77,8 @@ export function MaskPanel({ project, item }: { project: Project; item: Item }) {
   const ids = [clip.id];
   const [tabbed, setTabbed] = useState<Tab>('size');
   const [adding, setAdding] = useState(false);
-  const shownMasks = useReadout((tUs) => JSON.stringify(masksOf(transformAtPlayhead(clip, tUs))));
+  const flips = flipsOf(clip);
+  const shownMasks = useReadout((tUs) => JSON.stringify(masksOf(flipTransform(transformAtPlayhead(clip, tUs), flips))));
   const masks = useMemo(() => JSON.parse(shownMasks) as Mask[], [shownMasks]);
   const chosen = useChosenMask(clip.id, masks.length);
   const note = useKeyframeNote(project, clip);
@@ -114,7 +116,7 @@ export function MaskPanel({ project, item }: { project: Project; item: Item }) {
       max={max}
       step={step}
       format={turn ? (v) => `${v}°` : undefined}
-      change={(v) => placed((t) => maskValues(t, chosen, { [key]: v / per }))}
+      change={(v) => placed((t) => maskValues(t, chosen, { [key]: v / per }, flips))}
     />
   );
   const full = tooManyMasks(masks.length);
