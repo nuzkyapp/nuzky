@@ -71,7 +71,8 @@ import {
   type ChatItem,
   type CliAgentId,
   type RunChange,
-  type Step, selectionToSend,
+  type Step,
+  selectionToSend,
 } from "../../lib/agent";
 import { useSandbox } from "../../lib/system";
 import { Command } from "../setup/agentConnect";
