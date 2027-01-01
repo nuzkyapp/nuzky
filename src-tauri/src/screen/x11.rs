@@ -46,7 +46,6 @@ x11rb::atom_manager! {
         _NET_CLIENT_LIST_STACKING,
         _NET_FRAME_EXTENTS,
         _NET_WM_NAME,
-        _NET_WM_PID,
         _NET_WM_WINDOW_TYPE,
         _NET_WM_WINDOW_TYPE_DESKTOP,
         _NET_WM_WINDOW_TYPE_DOCK,
@@ -97,16 +96,15 @@ impl Desktop {
         class.split('\0').filter(|name| !name.is_empty()).nth(1).map(str::to_owned)
     }
 
-    /// Whether `window` is Nuzky's. Its process alone does not tell in a Flatpak, where every app counts its own.
+    /// Whether `window` is Nuzky's, by its name: a window from a Flatpak does not tell its process.
     fn ours(&self, window: Window) -> bool {
-        self.numbers(window, self.atoms._NET_WM_PID).first() == Some(&std::process::id())
-            && self.class(window).is_some_and(|class| class.eq_ignore_ascii_case("nuzky-app"))
+        self.class(window).is_some_and(|class| class.eq_ignore_ascii_case("nuzky-app"))
     }
 
-    /// Whether `frame`, a window right on the screen, is Nuzky's with its title bar.
+    /// Whether `frame`, a window right on the screen, is Nuzky's with its title bar, or a list it opened.
     fn holds_ours(&self, frame: Window) -> bool {
         let mut ours = self.clients().into_iter().filter(|&window| self.ours(window));
-        ours.any(|window| window == frame || self.frame(window).is_ok_and(|around| around == frame))
+        self.ours(frame) || ours.any(|window| self.frame(window).is_ok_and(|around| around == frame))
     }
 
     /// The window of the window manager that holds `window`, or `window` itself.
@@ -191,10 +189,9 @@ fn app_name(class: &str) -> String {
 
 /// A title without the app's name at its end, as in "Inbox - Google Chrome".
 fn without_app(title: &str, app: &str) -> String {
-    let split = title.rsplit_once([' ', '\u{a0}'].as_slice()).map(|_| title.len().saturating_sub(app.len()));
-    let rest = split.filter(|&at| title.is_char_boundary(at) && title[at..].eq_ignore_ascii_case(app));
-    let rest = rest.map(|at| title[..at].trim_end_matches([' ', '-', '\u{2013}', '\u{2014}']));
-    rest.filter(|rest| !rest.is_empty()).unwrap_or(title).to_owned()
+    let parts = [" - ", " \u{2013} ", " \u{2014} "].into_iter().filter_map(|between| title.rsplit_once(between));
+    let named = parts.filter(|(rest, last)| last.eq_ignore_ascii_case(app) && !rest.is_empty());
+    named.map(|(rest, _)| rest).next().unwrap_or(title).to_owned()
 }
 
 /// Ordinary windows of other apps, at least 100 pixels each way, frontmost first.
