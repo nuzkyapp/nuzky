@@ -10,7 +10,6 @@ import {
   Replace,
   Scissors,
   Sparkles,
-  WifiOff,
   ZoomIn,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
@@ -20,7 +19,6 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { LONG_VIDEO_US } from '../../src/lib/reelRules';
 import { count as counted } from '../../src/lib/transcript';
 import { aiReady, loadModels, loadStatus, useAi } from './ai';
-import { useLock } from './editor/state';
 import { call, latestJob, message, result, sameProject, useEngine } from './engine';
 import { pickedName } from './importMedia';
 import { open, refresh, unreadable } from './library';
@@ -28,7 +26,7 @@ import { say } from './Messages';
 import { isOnline } from '../../src/lib/onlineWords';
 import { OnlineOffer, OnlinePrice } from './components/OnlineSpeech';
 import { useOnlineLook } from './onlineSpeech';
-import { cancelFinding, chooseOpen, chooseSource, findMoments, moments, transcribe, useReels } from './reels';
+import { cancelFinding, chooseOpen, chooseSource, findMoments, findMomentsHere, moments, transcribe, useFindsAlone, useReels, useReelsLock } from './reels';
 import { useKeyboardHeight } from './phone';
 import { setSettings, useOnline, useSettings } from './settings';
 import { listedIn, useShownTeam } from './teams';
@@ -64,10 +62,11 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
   const source = useReels((s) => s.source);
   const { count, lengthS, topic, phase } = useReels();
   const { reelFinish: finish, reelFraming: framing } = useSettings();
-  const lock = useLock();
+  const lock = useReelsLock();
   const isOpen = useEngine((s) => sameProject(s.snapshot?.path, source?.path));
   const [last, setLast] = useState<string>();
   const transcribing = useEngine((s) => (phase === 'transcribing' ? latestJob('transcribe')(s) : null));
+  const looking = useEngine((s) => (phase === 'looking' ? latestJob('reels-find')(s) : null));
   const status = useAi((s) => s.status);
   const models = useAi((s) => s.models);
   const model = useSettings((s) => s.aiModel);
@@ -76,6 +75,7 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
   const keys = useAi((s) => s.keys);
   const ready = aiReady({ status, keys });
   const hasModels = models !== null;
+  const alone = useFindsAlone();
   const scroll = useRef<ComponentRef<typeof ScrollView>>(null);
   const topicField = useRef<ComponentRef<typeof TextInput>>(null);
 
@@ -160,10 +160,10 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
     else run(() => transcribe(), "Couldn't transcribe the video");
   };
 
-  const find = () => {
+  const find = (here: boolean) => {
     Keyboard.dismiss();
     return run(async () => {
-      const { found, why } = await findMoments();
+      const { found, why } = await (here ? findMomentsHere() : findMoments());
       if (found > 0 && navigation.isFocused()) router.push('/reels-moments');
       else if (found > 0) say(`Found ${counted(found, 'moment')}.`, { label: 'Show', run: () => router.push('/reels-moments') });
       return why;
@@ -173,7 +173,8 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
   const busy = phase !== 'idle';
   const look = useOnlineLook();
   const waiting = moments(source?.candidates).length;
-  const percent = transcribing?.progress ?? 0;
+  const percent = (transcribing ?? looking)?.progress ?? 0;
+  const blocked = !source ? 'Choose a long video first.' : isOpen && !busy && !choosing ? lock : null;
   return (
     <SafeAreaView edges={['top']} style={styles.screen}>
       {onBack && <NavBar left={<GlassButton Icon={ChevronLeft} label="Back" onPress={onBack} />} title="Reels from a video" />}
@@ -233,14 +234,14 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
               <View style={styles.jobRow}>
                 <AudioLines size={16} color={color.accent} />
                 <Text style={styles.jobLabel}>{phase !== 'transcribing' ? 'Finding moments' : isOnline(transcribing?.phase) ? transcribing!.phase : 'Transcribing'}</Text>
-                {phase === 'transcribing' ? (
+                {phase !== 'finding' ? (
                   percent > 0 && <Text style={styles.percent}>{Math.round(percent * 100)}%</Text>
                 ) : (
                   <ActivityIndicator size="small" color={color.accent} />
                 )}
               </View>
               <View style={styles.jobRow}>
-                {phase === 'transcribing' ? <Progress value={percent} /> : <View style={styles.flex} />}
+                {phase !== 'finding' ? <Progress value={percent} /> : <View style={styles.flex} />}
                 <Pressable accessibilityRole="button" hitSlop={8} onPress={() => cancelFinding().catch(() => {})}>
                   <Text style={styles.cancel}>Cancel</Text>
                 </Pressable>
@@ -275,18 +276,20 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
                 />
               }
             />
-            <Row
-              label="Length"
-              style={styles.choiceRow}
-              right={
-                <Segmented
-                  label="Length"
-                  value={lengthS}
-                  options={[15, 30, 60].map((s) => ({ value: s, label: `${s} s` }))}
-                  onChange={(s) => useReels.setState({ lengthS: s })}
-                />
-              }
-            />
+            {!alone && (
+              <Row
+                label="Length"
+                style={styles.choiceRow}
+                right={
+                  <Segmented
+                    label="Length"
+                    value={lengthS}
+                    options={[15, 30, 60].map((s) => ({ value: s, label: `${s} s` }))}
+                    onChange={(s) => useReels.setState({ lengthS: s })}
+                  />
+                }
+              />
+            )}
           </Group>
           <Group>
             {(
@@ -321,40 +324,45 @@ export function ReelsPick({ bottom, onBack, fixed }: { bottom: number; onBack?: 
               />
             )}
           </Group>
-          <View style={styles.topic}>
-            <Sparkles size={16} color={color.muted} />
-            <TextInput
-              ref={topicField}
-              value={topic}
-              onChangeText={(text) => useReels.setState({ topic: text })}
-              placeholder="What should the reels be about?"
-              placeholderTextColor={color.muted}
-              style={styles.topicInput}
-            />
-          </View>
+          {!alone && (
+            <View style={styles.topic}>
+              <Sparkles size={16} color={color.muted} />
+              <TextInput
+                ref={topicField}
+                value={topic}
+                onChangeText={(text) => useReels.setState({ topic: text })}
+                placeholder="What should the reels be about?"
+                placeholderTextColor={color.muted}
+                style={styles.topicInput}
+              />
+            </View>
+          )}
         </View>
       </ScrollView>
       <View style={[styles.footer, { paddingBottom: keyboard ? keyboard + 12 : bottom }]}>
-        {!online && (
-          <View style={styles.offline}>
-            <WifiOff size={18} color={color.muted} />
-            <Text style={styles.offlineText}>Finding moments needs the internet.</Text>
-          </View>
+        {alone && (
+          <Text style={styles.aloneText}>
+            {ready
+              ? 'You are offline, so Nuzky finds the moments itself, from the words and the sound. Your AI picks better.'
+              : 'Nuzky finds the moments from the words and the sound. An AI understands what is said, picks better and names them.'}
+          </Text>
         )}
-        {status && !ready ? (
-          <>
-            <Text style={styles.signInText}>AI finds the moments for you.</Text>
-            <Button Icon={Sparkles} label="Set up AI" disabled={!online} onPress={() => router.push('/ai-picker')} />
-          </>
-        ) : (
+        <View style={styles.ways}>
           <Button
             label={waiting > 0 ? 'Find again' : 'Find moments'}
-            disabled={busy || choosing || (!!source && (!online || !model))}
-            reason={!source ? 'Choose a long video first.' : isOpen && !busy && !choosing ? lock : null}
-            onPress={find}
-            style={busy ? styles.half : null}
+            disabled={busy || choosing || (!alone && !!source && !model)}
+            reason={blocked}
+            onPress={() => find(alone)}
+            style={[styles.flex, busy && styles.half]}
           />
-        )}
+          {status && !ready ? (
+            <Button kind="raised" Icon={Sparkles} label="Set up AI" disabled={!online} onPress={() => router.push('/ai-picker')} style={styles.flex} />
+          ) : (
+            !alone && (
+              <Button kind="raised" label="Find without AI" disabled={busy || choosing} reason={blocked} onPress={() => find(true)} style={styles.flex} />
+            )
+          )}
+        </View>
       </View>
     </SafeAreaView>
   );
@@ -491,7 +499,6 @@ const styles = StyleSheet.create({
   topicInput: { flex: 1, color: color.fg, fontFamily: font.regular, fontSize: 15 },
   footer: { paddingTop: 12, paddingHorizontal: 20, gap: 10, backgroundColor: color.bg, borderTopWidth: 1, borderColor: color.hairline },
   half: { opacity: 0.5 },
-  offline: { flexDirection: 'row', gap: 12, alignItems: 'center', backgroundColor: color.well, borderRadius: 14, padding: 12 },
-  offlineText: { flex: 1, color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
-  signInText: { color: color.fg, fontFamily: font.regular, fontSize: 14, lineHeight: 20 },
+  aloneText: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
+  ways: { flexDirection: 'row', gap: 10 },
 });

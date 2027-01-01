@@ -1,5 +1,6 @@
-//! Reels from a long video: the projects that hold moments, moving a moment's start and end to any word, and making the
-//! ones the user picked projects of their own beside it, as the desktop does (`nuzky_core::reels`), and exporting them.
+//! Reels from a long video: the projects that hold moments, finding them without an AI, moving a moment's start and end
+//! to any word, and making the ones the user picked projects of their own beside it, as the desktop does
+//! (`nuzky_core::reels`), and exporting them.
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,6 +18,7 @@ use serde_json::{Value, json};
 
 use crate::args::{Area, Args};
 use crate::open::Open;
+use crate::vision::Opened;
 use crate::work::{check_space, encoder, prepare_export};
 use crate::{App, jobs, open, words};
 
@@ -32,6 +34,7 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
 fn app(method: &str, args: &Args, app: &mut App) -> Option<Result<Value>> {
     Some(match method {
         "exportReels" => export(app, args),
+        "findReels" => find(app, args),
         "makeReels" => make(app, args),
         _ => return None,
     })
@@ -70,6 +73,24 @@ fn bounds(args: &Args, open: &Open) -> Result<Value> {
     open.check_epoch(args.epoch())?;
     let (id, from, to) = (args.text("id")?, args.read("from")?, args.read("to")?);
     words::reading(open, transcript::explain, move |host| nuzky_core::reels::bounds(host, &id, from, to))
+}
+
+/// Finds moments in the words and sound of the open video without an AI, as the desktop does, and puts them in the place
+/// of those not made yet, as one undo step. Answers how many there are.
+fn find(app: &App, args: &Args) -> Result<Value> {
+    let open = app.open.as_ref().context("No project is open")?;
+    open.check_epoch(args.epoch())?;
+    let view = open.host.session.state()?;
+    ensure!(view.open_run.is_none(), "RUN_ACTIVE: The AI is editing this video. Try again when it's done.");
+    let (transcripts, cache) = (open.host.transcripts.clone(), open.host.cache_dir.clone());
+    let opened = Opened::of(open.host.clone());
+    jobs::spawn("reels-find", move |cancel, report| {
+        let stop = || cancel.load(Ordering::Relaxed);
+        let found = nuzky_core::reels::find(&opened, &view, (&transcripts, &cache), &stop, &mut |part, phase| {
+            report(part, phase.unwrap_or_default());
+        })?;
+        Ok(json!(found))
+    })
 }
 
 /// Writes a project for each moment in `ids`, filling 9:16 as `framing` says, then marks them made in the long video as
