@@ -133,11 +133,11 @@ impl ModelKind {
             }
             Self::Enhance => {
                 "Do not call enhance_clip again in this conversation. Go on with the clip as recorded, and tell the \
-                 user that Enhance in a clip's Video tab downloads it whenever they want."
+                 user that Enhance in a clip's Fix settings downloads it whenever they want."
             }
             Self::Object => {
                 "Do not call mark_object again in this conversation. Go on with the clip as recorded, and tell the \
-                 user that Cut out object in a clip's Video tab downloads it whenever they want."
+                 user that Cut out object in a clip's Cutout settings downloads it whenever they want."
             }
             Self::Voice => {
                 "Do not ask for a voice again in this conversation. Offer the user the text as a script to read \

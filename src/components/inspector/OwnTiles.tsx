@@ -154,14 +154,14 @@ export function OwnTiles<T extends { name: string }>({
         </div>
       ) : (
         !naming && (
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
               {...lockedProps(blocked)}
               onClick={blocked ? undefined : startNaming}
               className={`flex min-w-0 items-center justify-center gap-1 whitespace-nowrap rounded-[10px] border border-dashed border-white/[.15] text-[11px] text-muted transition-colors duration-[120ms] hover:border-white/30 hover:text-fg aria-disabled:cursor-not-allowed aria-disabled:opacity-40 ${short ? "h-9" : "aspect-[4/3]"}`}
             >
-              <Plus size={12} /> Save {what}
+              <Plus size={12} className="shrink-0" /> Save {what}
             </button>
           </div>
         )

@@ -694,6 +694,9 @@ export function Slider({
 }) {
   const lock = useLockReason();
   disabled = disabled || !!lock;
+  const inInspector = useContext(SmallSegments);
+  // Beside the inspector's rail a row is short: its value takes what its longest text needs, and the track the rest.
+  const fieldWidth = inInspector && !unit && max <= 100 ? "w-11" : narrow || (inInspector && !(unit === "px" && max >= 1000)) ? "w-14" : "w-16";
   const inline = !narrow && !stacked && label.length <= INLINE_LABEL;
   const changed = !disabled && neutral !== undefined && (mixed || format(value) !== format(neutral));
   return (
@@ -717,7 +720,7 @@ export function Slider({
           tint={tint}
           className="min-w-0 flex-1"
         />
-        <PropertyField className={narrow ? "w-14" : "w-16"} unit={unit}>
+        <PropertyField className={fieldWidth} unit={unit}>
           <NumberInput bare label={`${name} value`} value={value} min={min} max={max} step={step} onChange={onChange} format={format} parse={parse} disabled={disabled} mixed={mixed} />
         </PropertyField>
       </div>
@@ -1289,8 +1292,9 @@ export function FadeImg({ className = "", onLoad, onError, ...props }: Component
  * Tiles of pictures of the project fill the row, as many as fit at the least width a caption still reads at in the
  * canvas's shape: two in a pane at its default width for a tall or square canvas, one for a wide one.
  */
-export function PictureGrid({ dense = false, children }: { /** Pictures whose whole frame changes, as a transition's, which read smaller: one column more. */ dense?: boolean; children: ReactNode }) {
-  const least = (useCanvasRatio() > 1.25 ? 180 : 112) * (dense ? 0.66 : 1);
+export function PictureGrid({ dense = false, narrow = false, children }: { /** Pictures whose whole frame changes, as a transition's, which read smaller: one column more. */ dense?: boolean; /** Two columns in the inspector, beside its rail. */ narrow?: boolean; children: ReactNode }) {
+  const ratio = useCanvasRatio();
+  const least = narrow ? 92 : (ratio > 1.25 ? 180 : 112) * (dense ? 0.66 : 1);
   return (
     <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${least}px, 1fr))` }}>
       {children}

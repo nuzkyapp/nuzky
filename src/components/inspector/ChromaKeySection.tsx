@@ -4,14 +4,12 @@ import { KEY_AMOUNTS } from "../../lib/screenKey";
 import { useEditor } from "../../lib/store";
 import type { Clip } from "../../lib/types";
 import { Button, ColorInput, IconButton, Section, Slider, Switch } from "../ui";
-import { useFold } from "./folds";
 
 /**
  * Takes a green or blue screen out of one or more video and image clips, so the tracks below show through. Turned on,
- * it finds the screen's colour itself; the eyedropper picks it from the preview. `fold`: the section folds, as in a
- * clip's Video tab.
+ * it finds the screen's colour itself; the eyedropper picks it from the preview.
  */
-export function ChromaKeySection({ clips, fold = false }: { clips: Clip[]; fold?: boolean }) {
+export function ChromaKeySection({ clips }: { clips: Clip[] }) {
   const ids = clips.map((c) => c.id);
   const finding = useKey((s) => ids.some((id) => s.finding.includes(id)));
   const lost = useKey((s) => s.notFound);
@@ -23,9 +21,6 @@ export function ChromaKeySection({ clips, fold = false }: { clips: Clip[]; fold?
   const on = found.length === clips.length;
   const same = (value: (k: ScreenKey) => string | number) => found.every((k) => value(k) === value(first));
   const gray = found.some((k) => !hasHue(k.color));
-  const problem = notFound ? "no screen found" : gray ? "nothing removed" : null;
-  const said = finding ? "Finding the screen" : on ? "On" : first ? "Mixed" : "Off";
-  const folding = useFold("key", [said, problem].filter(Boolean).join(" · "), !!first);
   // On the main track nothing lies below, so the subject would stand on the canvas colour without a word why.
   const bare = useEditor((s) => {
     const main = s.snap?.project.tracks.find((t) => t.id === "main");
@@ -41,7 +36,7 @@ export function ChromaKeySection({ clips, fold = false }: { clips: Clip[]; fold?
   const batch = ids.join(",");
 
   return (
-    <Section title="Chroma key" fold={fold ? folding : undefined}>
+    <Section title="Chroma key">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[12px] text-muted">Remove the green or blue screen</span>
         <Switch label="Chroma key" checked={on || finding} onChange={(v) => void (v ? turnOn(clips) : turnOff(clips))} />

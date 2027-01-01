@@ -38,13 +38,13 @@ export function SplitSoundRow({ clip }: { clip: Clip }) {
   return (
     <Button
       data-split-sound
-      className="w-full"
+      className="w-full px-1.5"
       disabled={!!blocker}
       disabledReason={blocker ?? undefined}
       title="Puts the voice and everything else on audio tracks of their own"
       onClick={() => void splitSound([clip.id])}
     >
-      <AudioWaveform size={14} /> Split voice and background
+      <AudioWaveform size={14} className="shrink-0" /> Split voice and background
     </Button>
   );
 }

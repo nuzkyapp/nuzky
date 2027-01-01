@@ -1,12 +1,12 @@
 import subprocess, time
 
-from e2e.harness import CLI, FIXTURES, Bridge, flow, unfold, wait
+from e2e.harness import CLI, FIXTURES, Bridge, flow, wait
 from e2e.screens import EDITOR, FAKE, SIZES, close_all, resize, set_ai, step
 
 ST = 'window.__nuzky.store.getState()'
 TAB = """const t = document.querySelector(`[role=tablist][aria-label="Clip settings"] [data-tab="${arguments[0]}"]`);
 if (!t) return false; t.click(); return true"""
-TABS = "return [...document.querySelectorAll('[role=tablist][aria-label=\"Clip settings\"] [role=tab]')].map((t) => t.textContent.trim())"
+TABS = "return [...document.querySelectorAll('[role=tablist][aria-label=\"Clip settings\"] [role=tab]')].map((t) => t.dataset.tab)"
 HEADER = "const h = document.querySelector('aside[aria-label=Inspector] > div:first-child'); return h ? h.innerText.split('\\n') : null"
 DETAIL = "return document.querySelector('aside[aria-label=Inspector] > div:first-child [title] + [title]')?.title ?? null"
 PROJECT = """const a = document.querySelector('aside[aria-label=Inspector]');
@@ -29,14 +29,8 @@ def select(r, clip_id, tab=None):
     time.sleep(0.8)
 
 
-def show(r, title):
-    r.s.run("""const h = [...document.querySelectorAll('aside[aria-label=Inspector] h3')].find((h) => h.textContent === arguments[0]);
-               h?.scrollIntoView({block: 'start'})""", title)
-    time.sleep(0.5)
-
-
 @flow('screens-inspector', 'The inspector at 1440 x 900, 1512 x 945 and 1024 x 640: the project with nothing on the timeline, with music, '
-      'a video clip in each tab with Animation folded in Video, a title, an image, an adjustment layer, a freeze frame and a '
+      'a video clip on each page, several clips, a title, an image, an adjustment layer, a freeze frame and a '
       'backwards clip, and the clip and the project while an agent edits', before=setup)
 def screens_inspector(r):
     wait(lambda: r.s.run(EDITOR), 20)
@@ -87,27 +81,25 @@ def screens_inspector(r):
     image_asset = next(a['id'] for a in project['assets'] if a['name'] == 'face-open.png')
     image = next(c['id'] for c in every if c['content'].get('assetId') == image_asset)
 
-    select(r, talk['id'], 'video')
-    r.check('a video with sound has Video, Audio, Speed and Color', r.s.run(TABS) == ['Video', 'Audio', 'Speed', 'Color'], r.s.run(TABS))
+    select(r, talk['id'], 'basic')
+    r.check('a video with sound has its eight pages', r.s.run(TABS) == ['basic', 'shape', 'cutout', 'motion', 'fix', 'audio', 'speed', 'color'], r.s.run(TABS))
     header = r.s.run(HEADER)
     r.check('its header says the kind, the length, the resolution and the frame rate, and its tooltip where it starts',
             header and header[1].startswith('Video · 00:0') and header[1].endswith(' fps') and ' fps · from 00:00.00 of ' in (r.s.run(DETAIL) or ''),
             [header, r.s.run(DETAIL)])
-    r.check('Animation is a fold of the Video tab that says what is set', unfold(r, 'Animation'))
-    r.s.run("const b = [...document.querySelectorAll('aside[aria-label=Inspector] section button[aria-expanded]')].find((b) => b.querySelector('h3')?.textContent === 'Animation'); b.click()")
-    folded = r.s.run("return [...document.querySelectorAll('aside[aria-label=Inspector] section button[aria-expanded]')].find((b) => b.querySelector('h3')?.textContent === 'Animation')?.innerText.replace(/\\s+/g, ' ')")
-    r.check('folded, Animation says In: Fade 0.5 s', folded == 'Animation In: Fade 0.5 s', folded)
+    said = r.s.run("return document.querySelector('[role=tablist][aria-label=\"Clip settings\"] [data-tab=motion]').title")
+    r.check('the rail says that Animation is set on Motion', said == 'Motion: Animation', said)
     select(r, text, 'text')
     header = r.s.run(HEADER)
     r.check("a title's header is its first line and says Title", header and header[0] == 'AIRTIME' and header[1].startswith('Title · 00:0'), header)
     r.check('the Text tab has no Text title over its field',
             not r.s.run("return [...document.querySelectorAll('aside[aria-label=Inspector] h3')].some((h) => h.textContent === 'Text')"))
-    select(r, image, 'video')
-    r.check('an image has Image and Color', r.s.run(TABS) == ['Image', 'Color'], r.s.run(TABS))
+    select(r, image, 'basic')
+    r.check('an image has no Audio and no Speed', r.s.run(TABS) == ['basic', 'shape', 'cutout', 'motion', 'fix', 'color'], r.s.run(TABS))
     select(r, adjustment)
-    r.check('an adjustment layer has no tabs, as Color is its only one', r.s.run(TABS) == [], r.s.run(TABS))
+    r.check('an adjustment layer has no rail, as Color is its only page', r.s.run(TABS) == [], r.s.run(TABS))
     select(r, still['id'])
-    r.check('a freeze frame has Video and Color', r.s.run(TABS) == ['Video', 'Color'], r.s.run(TABS))
+    r.check('a freeze frame has no Audio and no Speed', r.s.run(TABS) == ['basic', 'shape', 'cutout', 'motion', 'fix', 'color'], r.s.run(TABS))
 
     for width, height in SIZES:
         tag = f'{width}x{height}'
@@ -115,24 +107,24 @@ def screens_inspector(r):
         set_ai(r, False)
         close_all(r)
         step(r, f'{tag}-project', lambda: select(r, None))
-        step(r, f'{tag}-video', lambda: select(r, talk['id'], 'video'))
-        step(r, f'{tag}-video-animation', lambda: (unfold(r, 'Animation'), show(r, 'Animation')))
-        r.s.run("const b = [...document.querySelectorAll('aside[aria-label=Inspector] section button[aria-expanded]')].find((b) => b.querySelector('h3')?.textContent === 'Animation'); b?.getAttribute('aria-expanded') === 'true' && b.click()")
-        step(r, f'{tag}-video-folds', lambda: (select(r, talk['id'], 'video'), show(r, 'Crop and shape')))
+        step(r, f'{tag}-video', lambda: select(r, talk['id'], 'basic'))
+        for page in ('shape', 'cutout', 'motion', 'fix'):
+            step(r, f'{tag}-{page}', lambda: select(r, talk['id'], page))
         step(r, f'{tag}-audio', lambda: select(r, talk['id'], 'audio'))
         step(r, f'{tag}-speed', lambda: select(r, talk['id'], 'speed'))
         step(r, f'{tag}-color', lambda: select(r, talk['id'], 'color'))
+        step(r, f'{tag}-several', lambda: (r.s.run(f'{ST}.select(arguments[0])', [talk['id'], backwards['id']]), time.sleep(0.8)))
         step(r, f'{tag}-title', lambda: select(r, text, 'text'))
         step(r, f'{tag}-title-transform', lambda: select(r, text, 'transform'))
-        step(r, f'{tag}-image', lambda: select(r, image, 'video'))
+        step(r, f'{tag}-image', lambda: select(r, image, 'basic'))
         step(r, f'{tag}-adjustment', lambda: select(r, adjustment))
-        step(r, f'{tag}-freeze', lambda: select(r, still['id'], 'video'))
-        step(r, f'{tag}-backwards', lambda: select(r, backwards['id'], 'video'))
+        step(r, f'{tag}-freeze', lambda: select(r, still['id'], 'basic'))
+        step(r, f'{tag}-backwards', lambda: select(r, backwards['id'], 'basic'))
         bridge = Bridge(r, r.s.run(f'return {ST}.snap.path'))
         try:
             run = bridge.call('begin_run', {'label': 'Tighten the opener'})
             wait(lambda: r.s.run(f'return {ST}.lockShown'), 10)
-            step(r, f'{tag}-locked-video', lambda: select(r, talk['id'], 'video'))
+            step(r, f'{tag}-locked-video', lambda: select(r, talk['id'], 'basic'))
             step(r, f'{tag}-locked-project', lambda: select(r, None))
             if tag == '1440x900':
                 locked = r.s.run("return [...document.querySelectorAll('aside[aria-label=Inspector] [role=group] button')].every((b) => b.getAttribute('aria-disabled') === 'true' || b.disabled)")

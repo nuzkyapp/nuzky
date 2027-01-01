@@ -7,13 +7,9 @@ import { useEditor, useJobs } from "../../lib/store";
 import { formatTime } from "../../lib/time";
 import type { Clip } from "../../lib/types";
 import { Button, ProgressBar, Section, Segmented } from "../ui";
-import { openFold, useFold } from "./folds";
 
 /** Opens the section above, where what shows behind the object is chosen. */
-const showBackground = () => {
-  openFold("background");
-  requestAnimationFrame(() => document.querySelector<HTMLElement>('[role=group][aria-label=Background] button')?.focus());
-};
+const showBackground = () => document.querySelector<HTMLElement>('[role=group][aria-label=Background] button')?.focus();
 
 /** Parts worth a look shown at once; the others follow once these are corrected. */
 const SHOWN = 3;
@@ -49,26 +45,9 @@ export function ObjectSection({ clip }: { clip: Clip }) {
 
   const section = (el: HTMLElement | null) => el?.setAttribute("data-object-section", "");
 
-  const said = cutout ? (cutout.remove ? "Background kept" : "Object kept") : "Off";
-  const status = running
-    ? `following it${job.progress! > 0 ? ` ${Math.round(job.progress! * 100)}%` : ""}`
-    : job?.failed != null
-      ? "not followed"
-      : cutout && unavailable
-        ? "can't run here"
-        : cutout && needsModel
-          ? "needs its model"
-          : stopped
-            ? "stopped"
-            : waits
-              ? "waiting"
-              : unsure.length > 0
-                ? `${unsure.length} to check`
-                : null;
-  const folding = useFold("object", [said, status].filter(Boolean).join(" · "), !!cutout);
 
   return (
-    <Section title="Cut out object" fold={folding} ref={section}>
+    <Section title="Cut out object" ref={section}>
       {cutout && (
         <Segmented
           label="Cut out object"

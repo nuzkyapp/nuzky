@@ -8,7 +8,6 @@ import { DEFAULT_CUT_LEVEL } from "../../lib/transcript";
 import { editClip, undoAction, useEditor } from "../../lib/store";
 import type { Clip, MotionKind, TimeRange } from "../../lib/types";
 import { PresetTile, Section, Segmented } from "../ui";
-import { useFold } from "./folds";
 
 const ICONS: Record<MotionKind, LucideIcon> = { pushIn: ZoomIn, pullOut: ZoomOut, kenBurns: MoveRight };
 
@@ -86,11 +85,9 @@ export function MotionSection({ clip }: { clip: Clip }) {
     if (shown !== undefined) lastStrength = shown;
   }, [shown]);
 
-  const fold = useFold("motion", motion ? `${MOTIONS.find((m) => m.kind === motion.kind)?.label ?? "Motion"} · ${Math.round(motion.strength * 100)}%` : "None", !!motion);
-
   return (
-    <Section title="Motion" fold={fold}>
-      <div className="grid grid-cols-4 gap-2">
+    <Section title="Motion">
+      <div className="grid grid-cols-[repeat(3,minmax(0,1fr))_minmax(54px,1fr)] gap-1 tracking-[-0.045em]">
         <PresetTile label="None" selected={ks.length === 0} title="No motion" onClick={() => applyMotion(clip, null, strength, range)}>
           <span className="absolute inset-0 flex items-center justify-center text-muted">
             <Ban size={18} />

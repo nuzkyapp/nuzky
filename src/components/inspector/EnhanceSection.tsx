@@ -4,7 +4,6 @@ import { aboutTime, compareEnhanced, downloadEnhanceModel, enhanceClips, isEnhan
 import { setEnhance, stopEnhancing, useEditor, useJobs } from "../../lib/store";
 import type { Clip } from "../../lib/types";
 import { Button, ProgressBar, Section, Switch } from "../ui";
-import { useFold } from "./folds";
 
 const size = (w: number, h: number) => `${w} × ${h}`;
 
@@ -13,7 +12,7 @@ const size = (w: number, h: number) => `${w} × ${h}`;
  * original (`crates/engine/src/enhance.rs`), made in the background while the clips show the original. Before it starts
  * it says how long it takes and compares one picture; after, whether it helped.
  */
-export function EnhanceSection({ clips, fold = false }: { clips: Clip[]; fold?: boolean }) {
+export function EnhanceSection({ clips }: { clips: Clip[] }) {
   const project = useEditor((s) => s.snap!.project);
   const ids = clips.map((c) => c.id);
   const on = clips.every(isEnhanced);
@@ -38,12 +37,9 @@ export function EnhanceSection({ clips, fold = false }: { clips: Clip[]; fold?: 
   const ready = some && !job && !waiting && !needsModel && made.length > 0;
   const one = about.length === 1 ? about[0] : null;
 
-  const status =
-    job?.progress != null ? `${Math.round(job.progress * 100)}%` : job?.failed != null ? "not made" : some && unavailable ? "can't run here" : needsModel ? "needs its model" : waiting ? "waiting" : null;
-  const folding = useFold("enhance", [on ? "On" : some ? "Mixed" : "Off", status].filter(Boolean).join(" · "), some);
 
   return (
-    <Section title="Enhance" fold={fold ? folding : undefined}>
+    <Section title="Enhance">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[12px] text-muted">Sharpen and enlarge</span>
         <Switch

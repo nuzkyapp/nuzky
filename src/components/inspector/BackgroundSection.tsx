@@ -9,7 +9,6 @@ import type { Background, Clip } from "../../lib/types";
 import { IMAGE_EXTENSIONS, importPaths } from "../panel/assets";
 import { Button, ColorInput, Menu, ProgressBar, Section, Segmented, Slider, lockedProps, useLockReason } from "../ui";
 import { AGENT_VISION_MODELS } from "../ModelQuestionDialog";
-import { useFold } from "./folds";
 import { JobRow } from "./MediaSections";
 
 type Kind = Background["type"];
@@ -22,14 +21,11 @@ const NONE: Background = { type: "none" };
 
 const backgroundOf = (clip: Clip): Background => (clip.content.type === "media" ? (clip.content.background ?? NONE) : NONE);
 
-const NAMES: Record<Kind, string> = { none: "None", blur: "Blur", color: "Color", image: "Image" };
-
 /**
  * Blur or replace what is behind the person in one or more video and image clips. The person is found once per
  * file in the background; meanwhile the preview shows the clips as recorded and the section says how far it is.
- * `fold`: the section folds, as in a clip's Video tab, and says while folded how far finding the person is.
  */
-export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold?: boolean }) {
+export function BackgroundSection({ clips }: { clips: Clip[] }) {
   const lock = useLockReason();
   const project = useEditor((s) => s.snap!.project);
   const ids = clips.map((c) => c.id);
@@ -80,24 +76,9 @@ export function BackgroundSection({ clips, fold = false }: { clips: Clip[]; fold
   };
   const unavailable = models?.unavailable ? plainError(models.unavailable) : null;
   const thumb = useEditor((s) => (picture ? s.thumbs[picture.id] : null));
-  // Folded, the row still says what keeps the background from showing.
-  const finding =
-    job?.progress != null
-      ? `finding the person${job.progress > 0 ? ` ${Math.round(job.progress * 100)}%` : ""}`
-      : job?.failed != null
-        ? "person not found"
-        : on && unavailable
-          ? "can't run here"
-          : on && models && !models.downloaded
-            ? "needs the person model"
-            : waiting
-              ? "waiting"
-              : null;
-  const said = kind === null ? "Mixed" : first.type === "blur" && kind === "blur" ? `Blur ${Math.round(first.strength * 100)} %` : NAMES[kind];
-  const folding = useFold("background", [said, finding].filter(Boolean).join(" · "), backgrounds.some((b) => b.type !== "none"));
 
   return (
-    <Section title="Background" fold={fold ? folding : undefined}>
+    <Section title="Background">
       <Segmented
         label="Background"
         value={kind}

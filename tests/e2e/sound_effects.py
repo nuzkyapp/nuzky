@@ -1,7 +1,7 @@
 """The voice changer, the equalizer and the rooms of a talking head: each choice is heard on the clip's own sound before it
 is chosen, without changing the project, and chosen it is in the export as in the preview's mix. A room rings on over the
 next shot, and past the end of the video when the last frame is held. An agent sets the same over MCP."""
-from e2e.harness import FIXTURES, Bridge, export, ffprobe, flow, press, unfold, wait
+from e2e.harness import FIXTURES, Bridge, export, ffprobe, flow, press, open_section, wait
 
 STORE = 'window.__nuzky.store.getState()'
 CONTENT = f"""const c = {STORE}.snap.project.tracks[0].clips[arguments[0]]?.content;
@@ -27,9 +27,8 @@ def sound_effects(r):
         r.add_clip(name)
     first, last = (c['id'] for c in r.track())
     r.focus_clip(first)
-    r.s.run(f"[...{INSPECTOR}.querySelectorAll('[role=tab]')].find((t) => t.textContent === 'Audio').click()")
-    opened = [unfold(r, title) for title in ('Voice changer', 'Equalizer', 'Echo and rooms')]
-    r.check('the Audio tab has the three sections', all(opened), opened)
+    opened = [open_section(r, title) for title in ('Voice changer', 'Equalizer', 'Echo and rooms')]
+    r.check('the Audio page has the three sections', all(opened), opened)
     r.seek(3_000_000)
     r.shot('sound-effects-none')
 
@@ -64,6 +63,7 @@ def sound_effects(r):
     r.shot('sound-effects-chosen')
 
     r.s.run(f'{STORE}.select([arguments[0], arguments[1]])', first, last)
+    open_section(r, 'Voice changer')
     some = wait(lambda: (p := r.s.run(f"return {INSPECTOR}.querySelector('[data-choice=robot]')?.getAttribute('aria-pressed')")) == 'mixed' and p, 5)
     r.check('with both clips selected, a dash marks what one of them has', some)
     r.s.run(f"{INSPECTOR}.querySelector('[data-choice=robot]').scrollIntoView({{block: 'center'}})")
