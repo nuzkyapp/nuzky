@@ -635,6 +635,7 @@ fn append_segments(
         if transcript.language == "zh" {
             compact_words.iter_mut().for_each(|word| word.text = writing::simplified(&word.text));
         }
+        drop_credits(&mut compact_words);
         let mut segment_words = Vec::new();
         for mut word in compact_words {
             let range = match (alone, mapping) {
@@ -843,6 +844,46 @@ impl WordBuilder {
     }
 }
 
+/// Who made the subtitles Whisper learned from, as letters alone. It writes them where nobody speaks, and nobody says them.
+const CREDITS: &[&str] = &[
+    "请不吝点赞订阅转发打赏支持明镜与点点栏目",
+    "ترجمةنانسيقنقر",
+    "υπότιτλοιauthorwave",
+    "субтитрысделалdimatorzok",
+    "субтитрысоздавалdimatorzok",
+    "редакторсубтитровасинецкаякорректораегорова",
+    "titulkyvytvořiljohnyx",
+    "subtitlesbytheamaraorgcommunity",
+    "untertitelderamaraorgcommunity",
+    "subtítulosrealizadosporlacomunidaddeamaraorg",
+    "soustitresréalisésparlacommunautédamaraorg",
+    "sottotitolicreatidallacomunitàamaraorg",
+    "legendaspelacomunidadeamaraorg",
+    "napisystworzoneprzezspołecznośćamaraorg",
+    "ondertitelsingedienddoordeamaraorggemeenschap",
+];
+
+fn drop_credits(words: &mut Vec<Word>) {
+    let letters =
+        |text: &str| text.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    let mut text = String::new();
+    let places: Vec<std::ops::Range<usize>> = words
+        .iter()
+        .map(|word| {
+            let from = text.len();
+            text.push_str(&letters(&word.text));
+            from..text.len()
+        })
+        .collect();
+    let found: Vec<_> =
+        CREDITS.iter().flat_map(|credit| text.match_indices(credit).map(|(at, of)| at..at + of.len())).collect();
+    let mut places = places.into_iter();
+    words.retain(|_| {
+        let place = places.next().unwrap_or_default();
+        !found.iter().any(|credit| credit.start < place.end && place.start < credit.end)
+    });
+}
+
 fn is_annotation(text: &str) -> bool {
     let text = text.trim_matches(|c: char| c.is_whitespace() || c == '.');
     // One annotation only: "[Hudba] Ahoj. [Hudba]" is speech between two of them.
@@ -953,6 +994,23 @@ mod tests {
         assert_eq!(words[0].text, "Příklad.");
         assert!((words[0].probability - 0.9).abs() < 1e-6);
         assert_eq!(words[1].text, "Ahoj");
+    }
+
+    #[test]
+    fn credits_of_subtitles_nobody_said_are_left_out() {
+        let word = |text: &str| Word { start_us: 0, end_us: 0, text: text.into(), probability: 0.9 };
+        for (said, left) in [
+            (vec!["للأطفال", "ترجمة", "نانسي", "قنقر", "تذكر"], vec!["للأطفال", "تذكر"]),
+            (
+                vec!["金属", "请", "不吝点", "赞", "订阅", "转发", "打赏", "支持", "明镜", "与", "点点栏目"],
+                vec!["金属"],
+            ),
+            (vec!["Titulky", "vytvořil", "můj", "kamarád."], vec!["Titulky", "vytvořil", "můj", "kamarád."]),
+        ] {
+            let mut words: Vec<Word> = said.into_iter().map(word).collect();
+            drop_credits(&mut words);
+            assert_eq!(words.iter().map(|word| word.text.as_str()).collect::<Vec<_>>(), left);
+        }
     }
 
     #[test]
