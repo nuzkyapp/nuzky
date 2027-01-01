@@ -648,7 +648,7 @@ export function RangeInput({
 
 /**
  * A property row as in CapCut: a short label, the slider and a typeable value on one line; a label too long for its
- * 80 px column, and a narrow row beside another, put it above.
+ * 80 px column goes above.
  */
 export function Slider({
   label,
@@ -664,7 +664,6 @@ export function Slider({
   disabled,
   mixed,
   title,
-  narrow = false,
   stacked = false,
   neutral,
   tint,
@@ -677,8 +676,6 @@ export function Slider({
   tint?: string;
   /** What screen readers call it, when the row it sits in names the rest ("Shadow blur" under Shadow). */
   name?: string;
-  /** A narrower value field, for two property rows side by side. */
-  narrow?: boolean;
   value: number;
   min: number;
   max: number;
@@ -694,7 +691,11 @@ export function Slider({
 }) {
   const lock = useLockReason();
   disabled = disabled || !!lock;
-  const inline = !narrow && !stacked && label.length <= INLINE_LABEL;
+  const inInspector = useContext(SmallSegments);
+  // Beside the inspector's rail a row is short: its value takes what its longest text needs, and the track the rest.
+  const longest = Math.max(...[min, min + step, max - step, max].map((v) => format(v).length)) + unit.length + (/^[a-z]/i.test(unit) ? 1 : 0);
+  const fieldWidth = !inInspector ? "w-16" : longest <= 5 ? "w-[58px]" : "w-[68px]";
+  const inline = !stacked && label.length <= INLINE_LABEL;
   const changed = !disabled && neutral !== undefined && (mixed || format(value) !== format(neutral));
   return (
     <div data-peek-row className={inline ? "flex min-h-[26px] items-center gap-2" : "flex flex-col gap-1.5"} title={lock ?? title}>
@@ -717,7 +718,7 @@ export function Slider({
           tint={tint}
           className="min-w-0 flex-1"
         />
-        <PropertyField className={narrow ? "w-14" : "w-16"} unit={unit}>
+        <PropertyField className={fieldWidth} unit={unit}>
           <NumberInput bare label={`${name} value`} value={value} min={min} max={max} step={step} onChange={onChange} format={format} parse={parse} disabled={disabled} mixed={mixed} />
         </PropertyField>
       </div>
@@ -873,10 +874,10 @@ export function ColorInput({ label, name = label, value, onChange, mixed = false
         {label}
       </span>
       {/* The swatch, the hex and the chevron are one button over a see-through colour well, as WebKitGTK draws the well like a switch. */}
-      <span className="relative ml-auto flex h-6 items-center gap-2 rounded-lg pr-1 pl-1 has-[:enabled:hover]:bg-white/[.05] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-1 has-[:focus-visible]:outline-accent">
-        <span className="h-5 w-8 rounded-[5px] shadow-[inset_0_0_0_1px_rgb(255_255_255/.18)]" style={{ background: mixed ? "transparent" : value.slice(0, 7) }} />
-        <span className="tabular text-[12px] font-medium text-muted">{mixed ? "—" : value.slice(0, 7).toUpperCase()}</span>
-        <ChevronDown size={14} className="text-muted" />
+      <span className="relative ml-auto flex h-6 min-w-0 items-center gap-2 rounded-lg pr-1 pl-1 has-[:enabled:hover]:bg-white/[.05] has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-1 has-[:focus-visible]:outline-accent">
+        <span className="h-5 w-8 min-w-3 rounded-[5px] shadow-[inset_0_0_0_1px_rgb(255_255_255/.18)]" style={{ background: mixed ? "transparent" : value.slice(0, 7) }} />
+        <span className="tabular shrink-0 text-[12px] font-medium text-muted">{mixed ? "—" : value.slice(0, 7).toUpperCase()}</span>
+        <ChevronDown size={14} className="shrink-0 text-muted" />
         <input
           type="color"
           aria-label={name}
@@ -1289,8 +1290,9 @@ export function FadeImg({ className = "", onLoad, onError, ...props }: Component
  * Tiles of pictures of the project fill the row, as many as fit at the least width a caption still reads at in the
  * canvas's shape: two in a pane at its default width for a tall or square canvas, one for a wide one.
  */
-export function PictureGrid({ dense = false, children }: { /** Pictures whose whole frame changes, as a transition's, which read smaller: one column more. */ dense?: boolean; children: ReactNode }) {
-  const least = (useCanvasRatio() > 1.25 ? 180 : 112) * (dense ? 0.66 : 1);
+export function PictureGrid({ dense = false, narrow = false, children }: { /** Pictures whose whole frame changes, as a transition's, which read smaller: one column more. */ dense?: boolean; /** Two columns in the inspector, beside its rail. */ narrow?: boolean; children: ReactNode }) {
+  const ratio = useCanvasRatio();
+  const least = narrow ? 92 : (ratio > 1.25 ? 180 : 112) * (dense ? 0.66 : 1);
   return (
     <div className="grid gap-2" style={{ gridTemplateColumns: `repeat(auto-fill, minmax(${least}px, 1fr))` }}>
       {children}

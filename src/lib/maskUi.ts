@@ -50,13 +50,12 @@ export const useHeldMask = (clipId: string | null, count: number) => useMaskUi((
 export const chooseMask = (clipId: string, index: number) => useMaskUi.setState({ chosen: { clipId, index }, released: false, drawing: null });
 export const releaseMask = () => useMaskUi.setState({ released: true });
 
-/** Hands the preview's handles to the clip's masks while its section is open. */
-export function useMaskSection(clipId: string, open: boolean) {
+/** Hands the preview's handles to the clip's masks while their section shows. */
+export function useMaskSection(clipId: string) {
   useEffect(() => {
-    if (!open) return;
     useMaskUi.setState({ open: clipId, released: false });
     return () => useMaskUi.setState({ open: null });
-  }, [clipId, open]);
+  }, [clipId]);
 }
 
 /** Adds a mask of this shape and chooses it; a drawn one opens the pen. */

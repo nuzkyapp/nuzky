@@ -1,6 +1,5 @@
 import { useShallow } from "zustand/react/shallow";
 import { ChevronLeft, ChevronRight, Diamond } from "lucide-react";
-import { flipsOf } from "../../lib/flip";
 import { fillScale, framingOf } from "../../lib/framing";
 import { clipOffset, curveIndex, keyframeIndexAt, keyframeTolerance, ownTransform, transformAt, upsertKeyframe } from "../../lib/keyframes";
 import { useKeyLabels } from "../../lib/keys";
@@ -12,7 +11,6 @@ import { FlipButtons } from "./FlipButtons";
 import { FollowButton } from "./FollowButton";
 import { KeyframeCurve } from "./KeyframeCurve";
 import { ZoomOnClicksButton } from "./ZoomOnClicksButton";
-import { summaryOf, useFold } from "./folds";
 import { QUIET } from "./Header";
 
 function KeyframeControls({ clip, at }: { clip: Clip; at: AtPlayhead }) {
@@ -93,34 +91,20 @@ function atPlayhead(clip: Clip, timeUs: number, fps: number): AtPlayhead {
 export const resetTransform = (clipId: string) =>
   editClip(clipId, (c, track, project) => resetEdits(c, track, useEditor.getState().timeUs, project.canvas));
 
-/** What the folded Transform says is set: "Scale 116 % · moved · flipped · 2 keyframes". */
-function summary(t: Moves, keyframes: number, flipped: boolean) {
-  const parts = [
-    Math.abs(t.scale - 1) > 1e-4 && `scale ${Math.round(t.scale * 100)} %`,
-    (Math.abs(t.x) > 1e-4 || Math.abs(t.y) > 1e-4) && "moved",
-    Math.abs(t.rotation) > 1e-4 && `rotated ${Math.round(t.rotation)}°`,
-    flipped && "flipped",
-    keyframes > 0 && `${keyframes} keyframe${keyframes === 1 ? "" : "s"}`,
-  ].filter((p): p is string => !!p);
-  return summaryOf(parts).replace(/, /g, " · ");
-}
-
 /**
- * `caption`: says that this moves the one caption, since its style can go to every caption. `fold`: the section
- * folds, as in a video's or image's tab with other sections under it. `follow`: offers Follow under Fit and Fill.
+ * `caption`: says that this moves the one caption, since its style can go to every caption. `follow`: offers Follow
+ * under Fit and Fill.
  */
 export function TransformSection({
   clip,
   asset,
   caption = false,
-  fold = false,
   follow = false,
   onCrop,
 }: {
   clip: Clip;
   asset?: Asset;
   caption?: boolean;
-  fold?: boolean;
   follow?: boolean;
   onCrop?: () => void;
 }) {
@@ -135,13 +119,11 @@ export function TransformSection({
   const set = (patch: Partial<Transform>, key: string) => setClipTransform(clip.id, patch, `${clip.id}:${key}`);
   const keyed = clip.keyframes.length > 0;
   const fill = fillScale(asset, canvas);
-  const said = summary(transform, clip.keyframes.length, flipsOf(clip).some(Boolean));
-  const folding = useFold("transform", said, said !== "None");
 
   return (
     <>
-      <Section title="Transform" fold={fold ? folding : undefined} actions={<KeyframeControls clip={clip} at={at} />}>
-        {caption && <p className="-mt-1 text-[12px] text-muted">Moves this caption only. To move all, use the Text tab.</p>}
+      <Section title="Transform" actions={<KeyframeControls clip={clip} at={at} />}>
+        {caption && <p className="-mt-1 text-[12px] text-muted">Moves this caption only. To move all, use Text.</p>}
         {keyed && (
           <div className="-mt-1 flex min-h-6 items-center justify-between gap-2">
             <p className="tabular text-[12px] text-muted">{atIndex >= 0 ? `Edits change keyframe ${atIndex + 1}` : "Edits add a keyframe"}</p>
@@ -189,13 +171,14 @@ export function RotateRow({ value, onChange, flip, mixed = false }: { value: num
       <span data-row-label className={`${ROW_LABEL} ${turned ? "text-fg" : "text-muted"}`}>
         Rotate
       </span>
-      <PropertyField className="w-16" unit="°">
+      <PropertyField className="w-[58px]" unit="°">
         <NumberInput bare label="Rotation value" value={value} min={-180} max={180} step={1} format={(v) => String(Math.round(v))} onChange={onChange} mixed={mixed} />
       </PropertyField>
       {flip && (
         <>
-          <span className="min-w-0 flex-1" />
-          <FlipButtons clip={flip} />
+          <span className="ml-auto flex items-center gap-1.5">
+            <FlipButtons clip={flip} />
+          </span>
         </>
       )}
     </div>
@@ -210,9 +193,9 @@ export function PositionRow({ x, y, onChange, mixed }: { x: number; y: number; o
       <span data-row-label className={`${ROW_LABEL} truncate ${moved ? "text-fg" : "text-muted"}`}>
         Position
       </span>
-      <div className="grid min-w-0 flex-1 grid-cols-2 gap-2">
+      <div className="grid min-w-0 flex-1 grid-cols-2 gap-1.5">
         {(["x", "y"] as const).map((axis) => (
-          <PropertyField key={axis} className="w-full min-w-0" lead={<span aria-hidden className="text-faint">{axis.toUpperCase()}</span>}>
+          <PropertyField key={axis} className="w-full min-w-0 gap-1! px-1.5!" lead={<span aria-hidden className="text-faint">{axis.toUpperCase()}</span>}>
             <NumberInput
               bare
               label={`Position ${axis.toUpperCase()} value`}

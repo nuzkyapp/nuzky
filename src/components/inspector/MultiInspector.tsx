@@ -5,8 +5,9 @@ import { ADJUST_ROWS, DEFAULT_TRANSFORM, NO_ADJUST, SPEED_PRESETS, sameAdjust } 
 import { UNDER_ALL, corner, cornerUnder, isPip, placedIn, rotated, splitsFor, topDown, type Cell, type Split } from "../../lib/splitScreen";
 import { captionPlace, clipFacts, deleteSelection, duplicateSelection, editClips, findClip, isCaptionTrack, patched, readoutTime, textScale, transformAtPlayhead, useAiLocked, useCanvasUnit, useEditor, useTextScales, type StylePatch } from "../../lib/store";
 import type { Adjust, Canvas, Clip, EditCmd, Track, Transform } from "../../lib/types";
-import { Button, IconButton, PresetTile, Section, Segmented, Slider } from "../ui";
-import { BODY, InspectorHeader, QUIET } from "./Header";
+import { IconButton, PresetTile, Section, Segmented, Slider } from "../ui";
+import { InspectorHeader, QUIET } from "./Header";
+import { Pages, useChosen, type PageId } from "./Pages";
 import { BackgroundSection } from "./BackgroundSection";
 import { ChromaKeySection } from "./ChromaKeySection";
 import { EnhanceSection } from "./EnhanceSection";
@@ -107,7 +108,7 @@ function SplitDiagram({ split, canvas }: { split: Split; canvas: Canvas }) {
     cells[0] = [Math.min(l * w, r * w - WINDOW_PX), t * h, r * w, Math.max(b * h, t * h + WINDOW_PX)];
   }
   return (
-    <svg aria-hidden className="absolute inset-0 m-auto" width={w} height={h} viewBox={`0 0 ${w} ${h}`}>
+    <svg aria-hidden className="absolute inset-0 m-auto max-w-[calc(100%-8px)]" width={w} height={h} viewBox={`0 0 ${w} ${h}`}>
       {[...cells.keys()].reverse().map((i) => {
         const [l, t, r, b] = cells[i];
         const box = { x: l + 1, y: t + 1, width: r - l - 2, height: b - t - 2, rx: 2 };
@@ -171,7 +172,7 @@ function SplitScreenRows({ found }: { found: Found[] }) {
         </IconButton>
       }
     >
-      <div className="grid grid-cols-3 gap-2" data-split-screen>
+      <div className={`grid gap-2 ${project.canvas.width >= project.canvas.height * (4 / 3) ? "grid-cols-2" : "grid-cols-3"}`} data-split-screen>
         {splits.map((split) => {
           const clips = (split === current && chosen) || ordered;
           const off = under(split, clips);
@@ -280,7 +281,7 @@ function StyleRows({ found, coalesce }: { found: Found[]; coalesce: string }) {
   return <StyleSection style={styles[0]} styles={styles} setStyle={setStyle} unit={unit} scale={scales[0]} scales={scales} />;
 }
 
-/** Several clips: the controls they all share, each change applied to all of them as one undo step. */
+/** Several clips: the pages they all share as one clip has them, each change applied to all of them as one undo step. */
 export function MultiInspector({ ids }: { ids: string[] }) {
   const { withKey } = useKeyLabels();
   const project = useEditor((s) => s.snap!.project);
@@ -290,34 +291,70 @@ export function MultiInspector({ ids }: { ids: string[] }) {
   const counts = new Map<string, number>();
   for (const i of info) counts.set(i.kind, (counts.get(i.kind) ?? 0) + 1);
   const detail = [...counts].map(([kind, n]) => plural(n, KIND_NOUNS[kind] ?? kind)).join(" · ");
+  const clips = found.map((f) => f.clip);
+  const videos = info.every((i) => i.kind === "video");
+  const pages: PageId[] = [
+    ...(all("text") ? (["text", "transform"] as const) : all("transform") ? (["basic"] as const) : []),
+    ...(found.length >= 2 && found.length <= 4 && all("adjust") && found.every((f) => f.track.kind === "video") ? (["split"] as const) : []),
+    ...(all("adjust") ? (["cutout", "fix"] as const) : []),
+    ...(all("sound") ? (["audio"] as const) : []),
+    ...(all("speed") ? (["speed"] as const) : []),
+    ...(all("adjust") ? (["color"] as const) : []),
+  ];
+  const chosen = useChosen((s) => s.several);
+  const page = pages.find((p) => p === chosen) ?? pages[0];
   // Scoped to this selection, so a drag is one undo step and never merges with another selection's.
   const coalesce = `multi:${ids.join(",")}`;
   const locked = useAiLocked();
   return (
     <>
-      <InspectorHeader icon={Layers} title={`${found.length} clips selected`} detail={detail} />
-      <div data-ai-dim={locked || undefined} className={BODY}>
-        <div className="grid shrink-0 grid-cols-2 gap-2">
-          <Button onClick={duplicateSelection} title={withKey("Duplicate", "duplicate")}>
-            <Copy size={14} /> Duplicate
-          </Button>
-          <Button variant="danger" onClick={deleteSelection} title={withKey("Delete", "delete")}>
-            <Trash2 size={14} /> Delete
-          </Button>
-        </div>
-        {found.length >= 2 && found.length <= 4 && all("adjust") && found.every((f) => f.track.kind === "video") && <SplitScreenRows found={found} />}
-        {all("transform") && <TransformRows found={found} coalesce={coalesce} />}
-        {all("text") && <StyleRows found={found} coalesce={coalesce} />}
-        {info.every((i) => i.kind === "video") && <StabilizeSection clips={found.map((f) => f.clip)} />}
-        {all("adjust") && found.every((f) => f.clip.content.type === "media") && <EnhanceSection clips={found.map((f) => f.clip)} />}
-        {all("adjust") && <BackgroundSection clips={found.map((f) => f.clip)} />}
-        {all("adjust") && <ChromaKeySection clips={found.map((f) => f.clip)} />}
-        {info.every((i) => i.kind === "video") && <EyeContactSection clips={found.map((f) => f.clip)} />}
-        {all("adjust") && <AdjustRows found={found} coalesce={coalesce} />}
-        {all("speed") && <SpeedRows found={found} coalesce={coalesce} />}
-        {all("sound") && <VolumeRow found={found} coalesce={coalesce} />}
-        {all("sound") && found.every((f) => f.clip.content.type !== "media" || f.clip.content.stem !== "background") && <VoiceSection clips={found.map((f) => f.clip)} coalesce={coalesce} />}
-        {all("sound") && <SoundEffectSections clips={found.map((f) => f.clip)} coalesce={coalesce} />}
+      <InspectorHeader
+        icon={Layers}
+        title={`${found.length} clips selected`}
+        detail={detail}
+        actions={
+          <>
+            <IconButton label={withKey("Duplicate", "duplicate")} className="size-7 rounded-md" quiet onClick={duplicateSelection}>
+              <Copy size={16} />
+            </IconButton>
+            <IconButton label={withKey("Delete", "delete")} className="size-7 rounded-md" quiet onClick={deleteSelection}>
+              <Trash2 size={16} />
+            </IconButton>
+          </>
+        }
+      />
+      <div data-ai-dim={locked || undefined} className="flex min-h-0 flex-1 flex-col">
+        {page ? (
+          <Pages pages={pages} value={page} clips={clips} onChange={(id) => useChosen.setState({ several: id })}>
+            {(page === "basic" || page === "transform") && <TransformRows found={found} coalesce={coalesce} />}
+            {page === "split" && <SplitScreenRows found={found} />}
+            {page === "text" && <StyleRows found={found} coalesce={coalesce} />}
+            {page === "cutout" && (
+              <>
+                <BackgroundSection clips={clips} />
+                <ChromaKeySection clips={clips} />
+              </>
+            )}
+            {page === "fix" && (
+              <>
+                {videos && <StabilizeSection clips={clips} />}
+                <EnhanceSection clips={clips} />
+                {videos && <EyeContactSection clips={clips} />}
+              </>
+            )}
+            {page === "audio" && (
+              <>
+                <VolumeRow found={found} coalesce={coalesce} />
+                {clips.every((c) => c.content.type !== "media" || c.content.stem !== "background") && <VoiceSection clips={clips} coalesce={coalesce} />}
+                <SoundEffectSections clips={clips} coalesce={coalesce} />
+              </>
+            )}
+            {page === "speed" && <SpeedRows found={found} coalesce={coalesce} />}
+            {page === "color" && <AdjustRows found={found} coalesce={coalesce} />}
+          </Pages>
+        ) : (
+          <p className="px-2.5 pt-3.5 text-[12px] text-muted">These clips have no settings in common.</p>
+        )}
       </div>
     </>
   );

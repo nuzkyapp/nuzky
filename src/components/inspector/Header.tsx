@@ -7,7 +7,7 @@ import { FadeImg } from "../ui";
 /** The quiet 24 px icon buttons of a section header: keyframes and reset. */
 export const QUIET = "size-6 rounded-md";
 
-export const BODY = "scroll-shown flex min-h-0 flex-1 flex-col gap-2.5 overflow-y-scroll pt-2.5 pb-2.5 pl-2.5";
+export const BODY = "scroll-shown flex min-h-0 flex-1 flex-col gap-2.5 overflow-x-hidden overflow-y-scroll pt-2.5 pb-2.5 pl-2.5";
 
 /** The header of a plugin's settings or gallery page: its mark, its name, what is under it, and buttons at the right. */
 export function PluginHeader({ plugin, detail, actions }: { plugin: Pick<Plugin, "name" | "error">; detail?: ReactNode; actions: ReactNode }) {

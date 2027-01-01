@@ -2,6 +2,7 @@ import { create } from "zustand";
 import { agentName, useAgent } from "./agent";
 import { type Action, plan } from "./agentPlan";
 import { stepTitle } from "./agentSteps";
+import { masksOf, ownTransform } from "./keyframes";
 import { usePreview } from "./preview";
 import { labelWidth } from "./textWidth";
 import { MAIN_TRACK, PLUGIN_RUN, type PanelTab, findClip, isCaptionTrack, useEditor } from "./store";
@@ -588,23 +589,34 @@ async function change(a: Extract<Action, { kind: "change" }>, before: Project, a
   if (was && now) follow = () => settings(was, now);
 }
 
-const AUDIO = ["volume", "fadeInUs", "fadeOutUs", "cleanVoice", "dereverb", "normalize", "leveler", "voiceEffect", "equalizer", "room", "duckDb", "mono"];
+const AUDIO = ["volume", "fadeInUs", "fadeOutUs", "cleanVoice", "dereverb", "normalize", "leveler", "duckDb", "mono"];
+const SOUND_EFFECTS = ["voiceEffect", "equalizer", "room"];
 const SPEED = ["speed", "keepPitch", "reverse", "ramp"];
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
-/** The inspector's tab that shows what changed on a clip. */
+/** What Crop and shape and Mask cut off a clip, at its first keyframe once it has some. */
+const cutOf = (clip: Clip) => {
+  const t = clip.keyframes[0]?.transform ?? ownTransform(clip);
+  return [t.crop ?? null, masksOf(t)];
+};
+
+/** The inspector's page that shows what changed on a clip. */
 function settingsTab(a: Clip, b: Clip) {
   const [ca, cb] = [a.content as Record<string, unknown>, b.content as Record<string, unknown>];
   const differs = (keys: string[]) => keys.some((k) => !same(ca[k], cb[k]));
-  if (!same([a.animIn, a.animOut, a.animLoop], [b.animIn, b.animOut, b.animLoop])) return cb.type === "media" ? "video" : "animation";
+  if (!same([a.animIn, a.animOut, a.animLoop], [b.animIn, b.animOut, b.animLoop])) return cb.type === "media" ? "motion" : "animation";
   if (differs(["text", "style"])) return cb.type === "shape" ? "shape" : "text";
   if (differs(AUDIO)) return "audio";
+  if (differs(SOUND_EFFECTS)) return "effects";
   if (differs(SPEED)) return "speed";
   if (differs(["adjust", "lut", "log"]) || !same(a.effects, b.effects)) return "color";
-  return cb.type === "text" || cb.type === "shape" || cb.type === "graphic" ? "transform" : "video";
+  if (differs(["shape"]) || !same(cutOf(a), cutOf(b))) return "shape";
+  if (differs(["background", "cutout", "chromaKey"])) return "cutout";
+  if (differs(["stabilize", "enhance", "eyeContact"])) return "fix";
+  return cb.type === "text" || cb.type === "shape" || cb.type === "graphic" ? "transform" : "basic";
 }
 
-/** After a click on a changed clip: the pointer opens the inspector's tab of the setting that changed. */
+/** After a click on a changed clip: the pointer opens the inspector's page of the setting that changed. */
 async function settings(was: Clip, now: Clip) {
   const gen = generation;
   await frame();
@@ -613,8 +625,8 @@ async function settings(was: Clip, now: Clip) {
   if (queue.length) return;
   const tab = settingsTab(was, now);
   const inspector = (id: string) => document.querySelector<HTMLElement>(`[role="tablist"][aria-label="Clip settings"] [data-tab="${id}"]`);
-  // A sound on its own has its speed in Audio. A transition is no setting of the clip: no tab shows the cut it is on.
-  const el = !same(was.transitionIn, now.transitionIn) ? null : (inspector(tab) ?? (tab === "speed" ? inspector("audio") : null));
+  // A video has its sound effects in Audio. A transition is no setting of the clip: no tab shows the cut it is on.
+  const el = !same(was.transitionIn, now.transitionIn) ? null : (inspector(tab) ?? (tab === "effects" ? inspector("audio") : null));
   const place = `${now.id} ${tab}`;
   if (recent(place) || !(await click(el, place))) return linger(ending ? 300 : 1000);
   // The run is over: the pointer has little time left to go back.

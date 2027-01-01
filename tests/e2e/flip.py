@@ -7,7 +7,7 @@ import json, subprocess, time
 
 from PIL import Image, ImageStat
 
-from e2e.harness import CLI, Bridge, changed_share, export, flow, preview_crop, preview_rect, press, unfold, wait, webdriver
+from e2e.harness import CLI, Bridge, changed_share, export, flow, preview_crop, preview_rect, press, open_section, wait, webdriver
 
 AT_US = 500_000
 SECTION = "aside[aria-label=Inspector]"
@@ -114,8 +114,8 @@ def flipped(r):
         return {{h: [box(h).width, box(h).height], v: [box(v).width, box(v).height], gap: box(v).left - box(h).right,
                  sameRow: Math.abs(box(h).top - box(rot).top) < 4 && box(h).left > box(rot).right,
                  radius: getComputedStyle(h).borderRadius, background: getComputedStyle(h).backgroundColor, icon: getComputedStyle(h).color}};""")
-    r.check('each button is 30 × 26 with a 6 px radius and 8 px between them, right of the rotation field',
-            row['h'] == [30, 26] and row['v'] == [30, 26] and row['gap'] == 8 and row['sameRow'] and row['radius'] == '6px', row)
+    r.check('each button is 30 × 26 with a 6 px radius and 6 px between them, right of the rotation field',
+            row['h'] == [30, 26] and row['v'] == [30, 26] and row['gap'] == 6 and row['sameRow'] and row['radius'] == '6px', row)
     time.sleep(0.5)
     r.shot('inspector')
 
@@ -158,7 +158,7 @@ def flipped(r):
     r.s.run("""window.__nuzky.store.getState().edit({type: 'updateClip', clipId: arguments[0],
         chromaKey: {type: 'color', color: '#00ff00', strength: 0.1, softness: 0.1, spill: 0}})""", clip_id)
     select(r, [clip_id])
-    unfold(r, 'Chroma key')
+    open_section(r, 'Chroma key')
     wait(lambda: r.s.run("const b = document.querySelector('[data-pick-screen]'); b?.click(); return !!b"), 5)
     wait(lambda: r.s.run("return !!document.querySelector('[data-testid=screen-picker]')"), 5)
     time.sleep(0.5)
@@ -172,7 +172,7 @@ def flipped(r):
 
     # Crop's Left cuts what shows on the left: the picture's right side, kept on the picture as it flips.
     select(r, [clip_id])
-    unfold(r, 'Crop and shape')
+    open_section(r, 'Crop and shape')
     field = f"document.querySelector('{SECTION} input[aria-label=\"Crop left\"]')"
     wait(lambda: r.s.run(f'const f = {field}; if (!f) return false; f.focus(); f.select(); return true'), 5)
     time.sleep(0.3)
@@ -195,6 +195,7 @@ def flipped(r):
 
     # Under the AI lock the buttons are disabled and say why; an agent flips with updateClip and reads it in get_state.
     select(r, [clip_id])
+    open_section(r, 'Transform')
     bridge = Bridge(r, r.saved_project())
     try:
         run = bridge.call('begin_run', {'label': 'Flip'})['run_id']

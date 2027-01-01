@@ -6,7 +6,7 @@ import json, subprocess, time as clock
 
 from PIL import Image
 
-from e2e.harness import CLI, FIXTURES, MACOS, Bridge, flow, pointer, press as real_key, preview_crop, preview_rect, unfold, wait
+from e2e.harness import CLI, FIXTURES, MACOS, Bridge, flow, pointer, press as real_key, preview_crop, preview_rect, open_section, wait
 
 HANDLE = """const at = (el) => { const b = el.getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]; };
     const send = (type, [clientX, clientY], to, more) => to.dispatchEvent(new PointerEvent(type, {clientX, clientY, button: 0, bubbles: true, cancelable: true, ...more}));"""
@@ -63,7 +63,7 @@ def masks(r):
 
     r.focus_clip(clip)
     r.seek(1_000_000)
-    r.check('Mask is a folded section of the Video tab', unfold(r, 'Mask'))
+    r.check('Mask is a section of the Shape page', open_section(r, 'Mask'))
     show = lambda name: (r.s.run("document.querySelector(\"[aria-label='Mask shape'], [data-mask-shape], [data-mask-row]\").scrollIntoView({block: 'center'})"), r.shot(name))
     show('shapes')
     tile('heart')
@@ -190,7 +190,7 @@ def masks(r):
     clock.sleep(1)
     whole = look('stabilized')
     r.focus_clip(second['id'])
-    unfold(r, 'Mask')
+    open_section(r, 'Mask')
     tile('path')
     wait(lambda: 'Click around the part' in r.s.run(PEN), 5)
     clock.sleep(1)

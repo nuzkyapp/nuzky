@@ -7,7 +7,6 @@ import { animationScene, loopOf, loopScene } from "../../lib/tileScenes";
 import { US } from "../../lib/time";
 import type { AnimationKind, Clip, EditCmd, TileScene } from "../../lib/types";
 import { PictureGrid, PresetTile, Section, Segmented, Slider } from "../ui";
-import { useFold } from "./folds";
 
 type Slot = "in" | "out" | "loop";
 
@@ -16,22 +15,18 @@ const NONE = "No animation";
 const nameOf = (kind: AnimationKind) => ANIMATIONS.find((a) => a.kind === kind)?.label;
 const loopName = (clip: Clip) => LOOPS.find((l) => l.kind === clip.animLoop?.kind)?.label;
 
-function summary(clip: Clip) {
-  const said = (slot: string, a: Clip["animIn"]) => a && `${slot}: ${nameOf(a.kind)} ${(a.durationUs / US).toFixed(1)} s`;
-  const parts = [said("In", clip.animIn), said("Out", clip.animOut), clip.animLoop && `Loop: ${loopName(clip)}`].filter(Boolean);
-  return parts.length ? parts.join(" · ") : "None";
-}
-
-export function AnimationSection({ clip, fold = false }: { clip: Clip; fold?: boolean }) {
-  const said = summary(clip);
-  const folding = useFold("animation", said, said !== "None");
+/** `below`: another section is over it on the page, which then opens at its top rather than at the chosen preset. */
+export function AnimationSection({ clip, below = false }: { clip: Clip; below?: boolean }) {
   const [slot, setSlot] = useState<Slot>("in");
   const text = clip.content.type === "text";
   const dot = (set: boolean) => (set ? <span aria-label="set" className="ml-1 inline-block h-1.5 w-1.5 rounded-full bg-accent align-middle" /> : null);
   const section = useRef<HTMLElement>(null);
+  const scrolled = useRef(below ? slot : null);
   useEffect(() => {
+    if (scrolled.current === slot) return;
+    scrolled.current = below ? slot : null;
     section.current?.querySelector(`[aria-pressed="true"]:not([data-seg]):not([title="${NONE}"])`)?.scrollIntoView({ block: "nearest" });
-  }, [slot, clip.id]);
+  }, [slot, clip.id, below]);
   const choice = (
       <Segmented
         label="Animation slot"
@@ -49,7 +44,7 @@ export function AnimationSection({ clip, fold = false }: { clip: Clip; fold?: bo
       />
   );
   return (
-    <Section title="Animation" fold={fold ? folding : undefined} ref={section}>
+    <Section title="Animation" ref={section}>
       {slot === "loop" ? <LoopPresets clip={clip} choice={choice} /> : <EndPresets clip={clip} slot={slot} presets={ANIMATIONS.filter((a) => text || !a.textOnly)} choice={choice} />}
     </Section>
   );
@@ -64,7 +59,7 @@ function Pinned({ children }: { children: ReactNode }) {
 function Presets({ children }: { children: ReactNode }) {
   return (
     <div className="[&_button]:scroll-mt-[92px]">
-      <PictureGrid>{children}</PictureGrid>
+      <PictureGrid narrow>{children}</PictureGrid>
     </div>
   );
 }

@@ -7,7 +7,7 @@ import { OwnTiles } from "./OwnTiles";
 function LayoutDiagram({ parts, aspect }: { parts: LayoutPart[]; aspect: number }) {
   const [w, h] = aspect >= 4 / 3 ? [80, 80 / aspect] : [44 * aspect, 44];
   return (
-    <svg aria-hidden className="absolute inset-0 m-auto" width={w} height={h} viewBox={`0 0 ${w} ${h}`}>
+    <svg aria-hidden className="absolute inset-0 m-auto max-w-[calc(100%-8px)]" width={w} height={h} viewBox={`0 0 ${w} ${h}`}>
       <rect x={0.5} y={0.5} width={w - 1} height={h - 1} rx={2} className="fill-none stroke-white/[.14]" />
       {parts
         .map((part, i) => ({ part, i }))
