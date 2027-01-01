@@ -20,8 +20,8 @@ const VERSION: &str = "split1";
 /// Part of the progress bar the raw cache takes when it is extracted first.
 const RAW_SHARE: f32 = 0.05;
 
-/// The phone, which has not the memory the model takes.
-const NO_SEPARATOR: &str = "SPLIT_UNAVAILABLE: Splitting sound into voice and background takes more memory than a phone has. Open the project in Nuzky on a computer for that.";
+/// A phone without the memory the model takes.
+const NO_SEPARATOR: &str = "SPLIT_UNAVAILABLE: Splitting sound into voice and background needs a phone with at least 6 GB of memory. Open the project in Nuzky on a computer for that.";
 
 /// Finds the voice in interleaved 48 kHz stereo sound and hands it on in order, as long as the sound. An error from the
 /// progress callback, which gets the share done several times a second, stops it.

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 
@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use crate::args::{Area, Args};
 use crate::media::{self, Target};
 use crate::open::Open;
+use crate::vision::{self, Opened};
 use crate::{emit, jobs, said};
 
 pub const AREA: Area = Area { free, app: |_, _, _| None, project };
@@ -103,6 +104,8 @@ fn project(method: &str, args: &Args, open: &Open, cache: &Path) -> Option<Resul
         "cutToBeat" => cut_to_beat,
         "matchGain" => match_gain,
         "soundOnlyIn" => sound_only_in,
+        "splitSound" => split_sound,
+        "stemsMissing" => stems_missing,
         "relink" => relink,
         "voiceoverStart" => voiceover_start,
         // Another project open by now still ends the take, which then waits for its own.
@@ -111,6 +114,31 @@ fn project(method: &str, args: &Args, open: &Open, cache: &Path) -> Option<Resul
         _ => return None,
     };
     Some(open.check_epoch(args.epoch()).and_then(|()| work(args, open, cache)))
+}
+
+/// Splits the sound of the clips `clipIds` into clips of the voice and the background, as one undo step once their files
+/// are split, getting the model first when it is not there.
+fn split_sound(args: &Args, open: &Open, cache: &Path) -> Result<Value> {
+    const KIND: &str = "split-sound";
+    nuzky_engine::stems::available()?;
+    nuzky_vision::runtime::require()?;
+    let clip_ids: Vec<String> = args.read("clipIds")?;
+    let (view, cache) = (open.host.session.state()?, cache.to_path_buf());
+    let opened = Opened::of(open.host.clone());
+    let work = move |cancel: &AtomicBool, report: jobs::Report| {
+        let called = nuzky_core::vision::set_label(Some("separation"));
+        vision::get(nuzky_vision::models::SEPARATION, called, cancel, report)?;
+        let report = &mut |part, phase: Option<&str>| report(part, phase.unwrap_or_default());
+        let (step, clips) = nuzky_core::split::split_sound(&opened, &view, &clip_ids, &cache, cancel, report)?;
+        Ok(json!({ "revision": step.revision, "clips": clips }))
+    };
+    jobs::spawn_as(KIND.into(), format!("{KIND}:{}", new_id()), KIND, work, || {})
+}
+
+/// The files whose clips play the voice or the background alone and that are not split on this phone yet.
+fn stems_missing(_: &Args, open: &Open, cache: &Path) -> Result<Value> {
+    let project = open.project()?;
+    Ok(json!(nuzky_engine::stems::missing(cache, &project).iter().map(|asset| &asset.id).collect::<Vec<_>>()))
 }
 
 fn add_sound(args: &Args, open: &Open, cache: &Path) -> Result<Value> {

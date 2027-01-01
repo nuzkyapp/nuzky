@@ -1620,7 +1620,7 @@ pub fn run() {
             log::warn!("The nuzky command still starts another AppImage: {error:#}");
         }
     });
-    nuzky_vision::separate::install(nuzky_analysis::models_dir);
+    nuzky_vision::separate::install(nuzky_analysis::models_dir, nuzky_vision::separate::COMPUTER);
     let (builder, context) = (tauri::Builder::default(), tauri::generate_context!());
     #[cfg(all(target_os = "macos", debug_assertions))]
     let (builder, context) = test_bridge::prepare(builder, context);

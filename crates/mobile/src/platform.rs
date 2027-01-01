@@ -149,7 +149,7 @@ pub fn memory() -> Option<u64> {
     }
 }
 
-/// How many gigabytes of memory a phone needs for a speech model of `bytes`, when this one has less: beside the model
+/// How many gigabytes of memory a phone needs for a model of `bytes`, when this one has less: beside a speech model
 /// recognition holds the sound and about as much again, and the system ends an app that takes more than about half of
 /// the phone's memory.
 pub fn lacks_memory(bytes: u64) -> Option<u64> {
