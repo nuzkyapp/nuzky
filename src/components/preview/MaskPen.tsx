@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../../lib/api";
 import { alongQuad, type Pt } from "../../lib/hit";
 import { LIMITS } from "../../lib/limits";
-import { addPoint, finishDrawing, stopDrawing, undoPoint, useMaskUi, whyNotDrawn } from "../../lib/maskUi";
+import { whyNotDrawn } from "../../lib/mask";
+import { addPoint, finishDrawing, stopDrawing, undoPoint, useMaskUi } from "../../lib/maskUi";
 import { useEditor } from "../../lib/store";
 import { CHIP, ChipButton, useChoosing } from "./ReframeStatus";
 

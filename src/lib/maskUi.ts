@@ -111,11 +111,6 @@ export const undoPoint = () => redraw((points) => points.slice(0, -1));
 
 export const addPoint = (point: Pt, most: number) => redraw((points) => (points.length < most ? [...points, point] : points));
 
-export function whyNotDrawn({ points }: Drawing) {
-  if (points.length < 3) return "A shape needs at least 3 points";
-  return drawnMask(points) ? null : "These points are on one line or too far from the clip";
-}
-
 export function finishDrawing() {
   const { drawing } = useMaskUi.getState();
   const mask = drawing && drawnMask(drawing.points);
