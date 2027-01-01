@@ -2,6 +2,7 @@ import {
   AudioWaveform,
   ClipboardPaste,
   History,
+  Layers2,
   Link2,
   Magnet,
   PanelLeftClose,
@@ -170,6 +171,7 @@ export function EditTool({ project }: { project: Project }) {
             Icon: History,
             onPress: () => (lock ? sayWhy(lock) : router.push('/versions')),
           },
+          { id: 'timelines', label: 'Timelines', Icon: Layers2, always: true, onPress: () => router.push('/timelines') },
         ]
       : [
           { id: 'split', label: 'Split here', Icon: Scissors, why: splitWhy, onPress: run('split', () => splitHere(project), splitWhy) },

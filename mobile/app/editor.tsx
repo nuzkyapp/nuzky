@@ -75,10 +75,9 @@ import { LayerGestures } from '../src/editor/LayerGestures';
 import { VoiceoverGuard } from '../src/editor/panels/Voiceover';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar, type DockTool } from '../src/editor/tools';
 import { closeVoiceover } from '../src/editor/voiceover';
-import { Preview, call, closeProject, message, openTimeline, redo, seek, undo, useEngine, resolveRecovery, type Step } from '../src/engine';
+import { Preview, call, closeProject, message, redo, seek, undo, useEngine, resolveRecovery, type Step } from '../src/engine';
 import { say, sayWhy } from '../src/Messages';
 import { Glass } from '../src/Glass';
-import { showActionSheet } from '../src/ActionSheet';
 import { CaptionGhosts, PauseGhosts } from '../src/intro/GhostLayer';
 import { IntroBottom } from '../src/intro/Bottom';
 import { BUTTON, CAPTION_ROOM, DOCK as INTRO_DOCK, lanesOf, stageOf } from '../src/intro/layout';
@@ -305,21 +304,6 @@ export default function Editor() {
 
   const timelines = snapshot.timelines;
   const openName = timelines.length > 1 ? timelines.find((t) => t.open)?.name : null;
-  /** The project's timelines to go to. New ones are made on the computer, which the sheet says. */
-  const pickTimeline = () =>
-    showActionSheet(
-      {
-        title: 'Timelines',
-        message: 'Add, rename or delete them in Nuzky on the computer.',
-        options: [...timelines.map((t) => `${t.open ? '✓ ' : ''}${t.name} · ${time(t.durationUs)}`), 'Rename project', 'Cancel'],
-        cancelButtonIndex: timelines.length + 1,
-      },
-      (i) => {
-        if (i === timelines.length) return renameOpen(project.name);
-        const chosen = timelines[i];
-        if (chosen && !chosen.open) void closeVoiceover().then(() => openTimeline(chosen.id)).catch((e) => sayWhy(message(e)));
-      },
-    );
   const skipButton = (
     <Glass radius={22}>
       <Pressable accessibilityRole="button" accessibilityLabel="Skip intro" onPress={skipIntro} style={styles.skip}>
@@ -335,9 +319,9 @@ export default function Editor() {
   const renaming = {
     accessibilityRole: 'button' as const,
     accessibilityLabel: `${project.name}, ${lock ?? meta}`,
-    accessibilityHint: lock ?? (openName ? 'Opens another timeline or renames the project' : 'Renames the project'),
+    accessibilityHint: lock ?? (openName ? 'Lists the timelines of the project' : 'Renames the project'),
     accessibilityState: { disabled: !!lock },
-    onPress: () => (lock ? sayWhy(lock) : openName ? pickTimeline() : renameOpen(project.name)),
+    onPress: () => (lock ? sayWhy(lock) : openName ? router.push('/timelines') : renameOpen(project.name)),
   };
   const lockedBy = snapshot.openRunLabel ? `${providerName(aiModel)} is editing` : `On ${snapshot.elsewhere}`;
   const metaState = (
