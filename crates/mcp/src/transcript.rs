@@ -737,6 +737,29 @@ impl Derived {
         }
     }
 
+    /// The same files on `project`, an edit of the one they were read for.
+    pub fn on(&self, project: &Project) -> Self {
+        Self {
+            languages: self.languages.clone(),
+            unwritten: self.unwritten.clone(),
+            estimated: self.estimated,
+            ..Self::new(project, self.sources.clone(), Vec::new())
+        }
+    }
+
+    /// The words recognition left out where they are heard on the timeline of `project`, without their text.
+    fn unwritten_on(&self, project: &Project) -> Vec<TimelineWord> {
+        let said = |range: &TimeRange| Word {
+            start_us: range.start_us,
+            end_us: range.end_us,
+            text: String::new(),
+            probability: 0.0,
+        };
+        let voices: HashMap<String, Vec<Word>> =
+            self.unwritten.iter().map(|(asset, ranges)| (asset.clone(), ranges.iter().map(said).collect())).collect();
+        map_words(project, &voices)
+    }
+
     pub fn retakes(&self) -> &nuzky_analysis::Retakes {
         self.retakes.get_or_init(|| nuzky_analysis::retakes(&self.words, &self.languages))
     }
@@ -1309,6 +1332,23 @@ fn spread_out(
     kept
 }
 
+/// `range` without those of `gone` that lie over it and a little around them, and then without pieces too short for a
+/// clip of their own.
+fn around(range: TimeRange, gone: &[TimeRange]) -> Vec<TimeRange> {
+    let mut left = Vec::new();
+    let mut from = range.start_us;
+    for cut in gone.iter().filter(|cut| cut.start_us < range.end_us && range.start_us < cut.end_us) {
+        left.push(TimeRange { start_us: from, end_us: cut.start_us - AFTER_WORD_US });
+        from = cut.end_us + AFTER_WORD_US;
+    }
+    if left.is_empty() {
+        return vec![range];
+    }
+    left.push(TimeRange { start_us: from, end_us: range.end_us });
+    left.retain(|piece| piece.end_us - piece.start_us >= SLIVER_US);
+    left
+}
+
 #[allow(clippy::too_many_arguments)]
 fn shaped_cut(
     project: &Project,
@@ -1320,7 +1360,41 @@ fn shaped_cut(
     padding: [Option<i64>; 2],
     shape: Shape,
 ) -> Result<(Vec<TimeRange>, Vec<TimeRange>)> {
-    let (bounds, unnumbered, speech) = editing_bounds(project, derived);
+    let (bounds, mut unnumbered, mut speech) = editing_bounds(project, derived);
+    // Words recognition left out stay as long as a word beside them does, and go with the words around them.
+    let voices = derived.unwritten_on(project);
+    let listed = |ranges: &[[usize; 2]], i: usize| ranges.iter().any(|&[from, to]| from <= i && i <= to);
+    let stays: Vec<bool> = (0..bounds.len())
+        .map(|i| !delete.is_some_and(|gone| listed(gone, i)) && keep.is_none_or(|kept| listed(kept, i)))
+        .collect();
+    // What somebody else says over them still goes, and with it their part there.
+    let gone = bounds.iter().zip(&stays).filter(|(_, stays)| !**stays).map(|(w, _)| (w.start_us, w.end_us));
+    let gone = gone.chain(hesitations.iter().map(|h| (h.start_us, h.end_us)));
+    let gone = merge_ranges(gone.map(|(start_us, end_us)| TimeRange { start_us, end_us }).collect());
+    unnumbered.extend(
+        voices
+            .iter()
+            .filter(|voice| {
+                let middle = (voice.start_us + voice.end_us) / 2;
+                let (before, after) = stays.split_at(bounds.partition_point(|w| (w.start_us + w.end_us) / 2 < middle));
+                let beside = before.last() == Some(&true) || after.first() == Some(&true);
+                // What is kept ends with its first and last word.
+                let outside =
+                    keep.is_some() && [before, after].iter().any(|side| !side.is_empty() && !side.contains(&true));
+                bounds.is_empty() || beside && !outside
+            })
+            .flat_map(|voice| around(TimeRange { start_us: voice.start_us, end_us: voice.end_us }, &gone)),
+    );
+    // Once the pauses around them are cut, they are a clip of their own, which a cut may still take. One with more in it,
+    // such as a shot nobody speaks in but for them, is the user's.
+    let alone = |clip: &&Clip| {
+        let said = voices.iter().filter(|voice| voice.clip_id == clip.id).map(|voice| voice.end_us - voice.start_us);
+        let said: i64 = said.sum();
+        said > 0 && clip.duration_us - said < SLIVER_US
+    };
+    let clips = project.tracks.iter().flat_map(|t| &t.clips).filter(alone);
+    speech.extend(clips.map(|clip| TimeRange { start_us: clip.start_us, end_us: clip.end_us() }));
+    unnumbered.sort_by_key(|range| range.start_us);
     let hesitations: Vec<_> =
         hesitations.iter().map(|h| TimeRange { start_us: h.start_us, end_us: h.end_us }).collect();
     // A pause sped up lies between speech and goes with the words around it, but is not shortened again.
@@ -2919,6 +2993,80 @@ pub(crate) mod tests {
             let over = cut.preview.tracks[1].clips.last().unwrap();
             assert_eq!(over.end_us() - main.last().unwrap().end_us(), 4_000_000);
         }
+    }
+
+    #[test]
+    fn words_recognition_left_out_stay_in_the_pause_they_are_heard_in() {
+        let (project, mut sources) = fixture();
+        let word =
+            |start_us, text: &str| Word { start_us, end_us: start_us + 400_000, text: text.into(), probability: 1.0 };
+        sources.insert("talk".into(), vec![word(0, "first"), word(3_400_000, "second")]);
+        let mut derived = Derived::new(&project, sources, vec![]);
+        derived.unwritten.insert("talk".into(), vec![TimeRange { start_us: 1_200_000, end_us: 2_200_000 }]);
+        let taken = |ranges: &[TimeRange]| ranges.iter().any(|r| r.start_us < 2_200_000 && 1_200_000 < r.end_us);
+        let ranges = tight_ranges(&project, &derived, None, Tightness::pauses(300_000), true, &[]).unwrap();
+        assert!(!taken(&ranges) && ranges.iter().any(|r| r.end_us <= 1_200_000), "{ranges:?}");
+        let pauses = tight_pauses(&project, &derived, Tightness::pauses(300_000)).unwrap();
+        plan_speed_up(
+            &project,
+            &derived,
+            pauses.iter().map(|p| TimeRange { start_us: p.start_us, end_us: p.end_us }).collect(),
+            4.0,
+        )
+        .unwrap();
+        assert!(!pauses.iter().any(|p| taken(&[TimeRange { start_us: p.start_us, end_us: p.end_us }])), "{pauses:?}");
+        let deleted =
+            tight_ranges(&project, &derived, Some(&[[0, 1]]), Tightness::pauses(300_000), false, &[]).unwrap();
+        assert!(taken(&deleted), "deleting the words on both sides takes what is between them: {deleted:?}");
+        let apart = [[0, 0], [1, 1]];
+        let keep =
+            shaped_cut(&project, &derived, None, Some(&apart), Some(PauseCut::every(300_000)), &[], [None; 2], SHAPE);
+        assert!(!taken(&keep.unwrap().0), "both words stay, however they were listed");
+        let cut = plan_cut(&project, &derived, ranges).unwrap();
+        let after = derived.on(&cut.preview);
+        let gone = tight_ranges(&cut.preview, &after, Some(&apart), Tightness::pauses(300_000), false, &[]).unwrap();
+        let left = plan_cut(&cut.preview, &after, gone).unwrap().preview;
+        assert!(after.unwritten_on(&left).is_empty(), "nothing of it stays once its pauses were cut before");
+        // Nor does a deleted word take the ones right beside it.
+        let mut beside = derived.sources.clone();
+        beside.insert("talk".into(), vec![word(0, "a"), word(1_000_000, "b"), word(4_000_000, "c")]);
+        let mut beside = Derived::new(&project, beside, vec![]);
+        for (start_us, end_us) in [(1_460_000, 1_860_000), (1_460_000, 2_460_000), (540_000, 940_000)] {
+            beside.unwritten.insert("talk".into(), vec![TimeRange { start_us, end_us }]);
+            let gone =
+                tight_ranges(&project, &beside, Some(&[[1, 1]]), Tightness::pauses(300_000), false, &[]).unwrap();
+            assert!(gone.iter().any(|r| r.start_us <= 1_000_000 && 1_400_000 <= r.end_us), "{gone:?}");
+            assert!(!gone.iter().any(|r| r.start_us < end_us && start_us < r.end_us), "{gone:?}");
+        }
+        // Left out while somebody on another track speaks, they do not keep a word of theirs that is deleted.
+        let mut two = project.clone();
+        let other = Asset { id: "other".into(), kind: nuzky_engine::model::AssetKind::Audio, ..two.assets[0].clone() };
+        two.apply(EditCmd::AddAssets { assets: vec![other] }).unwrap();
+        two.apply(EditCmd::AddClip { asset_id: "other".into(), start_us: Some(0), track_id: None }).unwrap();
+        let mut sources = derived.sources.clone();
+        sources.insert("other".into(), (1..5).map(|i| word(i * 1_000_000, "b")).collect());
+        sources.insert("talk".into(), vec![word(0, "first"), word(8_000_000, "second")]);
+        for (start_us, end_us) in [(1_900_000, 3_500_000), (1_900_000, 2_500_000), (2_250_000, 3_500_000)] {
+            let mut both = Derived::new(&two, sources.clone(), vec![]);
+            both.unwritten.insert("talk".into(), vec![TimeRange { start_us, end_us }]);
+            let gone = tight_ranges(&two, &both, Some(&[[2, 2]]), Tightness::pauses(300_000), false, &[]).unwrap();
+            assert!(gone.iter().any(|r| r.start_us <= 2_000_000 && 2_400_000 <= r.end_us), "{gone:?}");
+            assert!(end_us < 3_000_000 || !gone.iter().any(|r| r.end_us > 2_600_000), "the rest stays: {gone:?}");
+        }
+        let mut both = Derived::new(&two, sources.clone(), vec![]);
+        both.unwritten.insert("talk".into(), vec![TimeRange { start_us: 4_500_000, end_us: 7_500_000 }]);
+        let heard = Hesitation { start_us: 5_500_000, end_us: 5_900_000, after_word: 4 };
+        let gone = tight_ranges(&two, &both, None, Tightness::pauses(300_000), false, &[heard]).unwrap();
+        assert!(gone.iter().any(|r| r.start_us <= 5_500_000 && 5_900_000 <= r.end_us), "{gone:?}");
+        // A shot parted by hand that holds more than the words left out stays when the words around it go.
+        let mut parted = project.clone();
+        for at_us in [1_000_000, 2_800_000] {
+            let clip = parted.tracks[0].clips.iter().find(|c| c.contains(at_us)).unwrap().id.clone();
+            parted.apply(EditCmd::SplitClip { clip_id: clip, at_us }).unwrap();
+        }
+        let shown = derived.on(&parted);
+        let gone = tight_ranges(&parted, &shown, Some(&apart), Tightness::pauses(300_000), false, &[]).unwrap();
+        assert!(!gone.iter().any(|r| r.start_us <= 1_200_000 && 2_200_000 <= r.end_us), "{gone:?}");
     }
 
     /// A second take that speaks from its first moment: shortening the pause between the takes

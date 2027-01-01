@@ -73,6 +73,26 @@ const MIN_RANGE_DB: f32 = 20.0;
 /// 10th and 90th percentile of `peaks`, the waveform peaks of the whole file from its start. A
 /// stretch that runs into either word is that word's own sound, so quiet must part it from both.
 pub fn hesitations(peaks: &[u8], gaps: &[Range]) -> Vec<Option<Range>> {
+    let whole = |voiced: Vec<Range>| Some(Range { start_us: voiced.first()?.start_us, end_us: voiced.last()?.end_us });
+    voiced(peaks, gaps).into_iter().map(whole).collect()
+}
+
+/// The stretches of `hesitations` in each of `gaps`, those with less than `quiet_us` between them as one.
+pub(crate) fn voices(peaks: &[u8], gaps: &[Range], quiet_us: i64) -> Vec<Range> {
+    let mut voices: Vec<Range> = Vec::new();
+    for stretches in voiced(peaks, gaps) {
+        let from = voices.len();
+        for stretch in stretches {
+            match voices[from..].last_mut() {
+                Some(last) if stretch.start_us - last.end_us < quiet_us => last.end_us = stretch.end_us,
+                _ => voices.push(stretch),
+            }
+        }
+    }
+    voices
+}
+
+fn voiced(peaks: &[u8], gaps: &[Range]) -> Vec<Vec<Range>> {
     let db = |peak: u8| 20.0 * (f32::from(peak).max(0.5) / 255.0).log10();
     let mut counts = [0usize; 256];
     for &p in peaks {
@@ -85,9 +105,9 @@ pub fn hesitations(peaks: &[u8], gaps: &[Range]) -> Vec<Option<Range>> {
             seen * 100 >= peaks.len() * share
         })
     };
-    let (Some(room), Some(speech)) = (percentile(10), percentile(90)) else { return vec![None; gaps.len()] };
+    let (Some(room), Some(speech)) = (percentile(10), percentile(90)) else { return vec![Vec::new(); gaps.len()] };
     if db(speech) - db(room) < MIN_RANGE_DB {
-        return vec![None; gaps.len()];
+        return vec![Vec::new(); gaps.len()];
     }
     let gate = (db(room) + db(speech)) / 2.0;
     let loud = |block: i64| peaks.get(block as usize).is_some_and(|&p| db(p) > gate);
@@ -104,9 +124,10 @@ pub fn hesitations(peaks: &[u8], gaps: &[Range]) -> Vec<Option<Range>> {
                     _ => runs.push((block, block + 1)),
                 }
             }
-            let voiced: Vec<_> =
-                runs.into_iter().filter(|&(a, b)| a > first && b < end && (b - a) * PEAK_US >= HESITATION_US).collect();
-            Some(Range { start_us: voiced.first()?.0 * PEAK_US, end_us: voiced.last()?.1 * PEAK_US })
+            runs.into_iter()
+                .filter(|&(a, b)| a > first && b < end && (b - a) * PEAK_US >= HESITATION_US)
+                .map(|(a, b)| Range { start_us: a * PEAK_US, end_us: b * PEAK_US })
+                .collect()
         })
         .collect()
 }
@@ -187,6 +208,13 @@ mod tests {
     #[test]
     fn sound_running_into_a_word_is_the_word() {
         // The previous word's tail goes on past its measured end into the gap.
+        let (apart, pause) = (peaks(&[(50, 65), (68, 76), (140, 150)]), [gap(800_000, 3_500_000)]);
+        let apart = voices(&apart, &pause, 1_000_000);
+        assert_eq!(
+            apart.iter().map(|v| (v.start_us, v.end_us)).collect::<Vec<_>>(),
+            [(1_000_000, 1_520_000), (2_800_000, 3_000_000)],
+            "the quiet between two sounds belongs to neither"
+        );
         assert_eq!(hesitations(&peaks(&[(40, 60)]), &[gap(800_000, 1_500_000)]), [None]);
         // Its tail, quiet, then an "eee": only the "eee".
         let found = hesitations(&peaks(&[(40, 45), (50, 60)]), &[gap(800_000, 1_500_000)]);
