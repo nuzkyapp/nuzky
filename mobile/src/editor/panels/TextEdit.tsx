@@ -1,7 +1,7 @@
 import { Image } from 'expo-image';
 import { Check } from 'lucide-react-native';
 import { useEffect, useMemo, useRef, useState, type ComponentRef, type ReactNode } from 'react';
-import { Keyboard, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Keyboard, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { sameStyle } from '../../../../src/lib/presets';
 import { findClip } from '../../../../src/lib/project';
@@ -11,8 +11,8 @@ import { Glass } from '../../Glass';
 import { FIXED_TEXT, color, field, font, liquidGlass } from '../../theme';
 import type { Clip, Project } from '../../types';
 import { useInView } from '../controls';
-import { KeyboardRoom, LockNote, PanelBody, SideRow } from '../parts';
-import { openPanel, useEditorWidth, type Item } from '../state';
+import { KeyboardRoom, LockNote, PanelBody, PanelGlass, SideRow } from '../parts';
+import { openPanel, useEditorWidth, usePanelSlot, type Item } from '../state';
 import { passEntry } from '../steps';
 import { canvasUnit, changing, editNext, useDrawnTexts, useLock, usePresets, useSamples, type TextPreset, type TextStyle } from '../styles';
 import { Animations } from './Animation';
@@ -114,6 +114,7 @@ const SELECT_MS = 50;
 export function WordsField({ clip, lock, sample, children }: { clip: Clip; lock: string | null; sample?: boolean; children: ReactNode }) {
   useInView(clip);
   const width = useEditorWidth();
+  const slot = usePanelSlot();
   const text = clip.content.type === 'text' ? clip.content.text : '';
   const [words, setWords] = useState(text);
   const typing = useRef<{ timer: ReturnType<typeof setTimeout>; words: string } | null>(null);
@@ -153,26 +154,43 @@ export function WordsField({ clip, lock, sample, children }: { clip: Clip; lock:
     openPanel(null);
   };
 
+  const input = (
+    <View style={styles.inputRow}>
+      <TextInput
+        ref={field}
+        accessibilityLabel="Text"
+        value={words}
+        onChangeText={type}
+        editable={!lock}
+        multiline
+        selectTextOnFocus={sample}
+        onFocus={() => sample && setTimeout(() => field.current?.setSelection(0, words.length), SELECT_MS)}
+        keyboardAppearance="dark"
+        selectionColor={color.accent}
+        style={styles.field}
+      />
+      <Pressable accessibilityRole="button" accessibilityLabel="Done" hitSlop={4} onPress={done} style={styles.check}>
+        <Check size={18} color="#000" strokeWidth={2.5} />
+      </Pressable>
+    </View>
+  );
+  if (slot)
+    return (
+      <PanelGlass>
+        <View style={styles.slotInput}>{input}</View>
+        <ScrollView
+          alwaysBounceVertical={false}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
+          contentContainerStyle={styles.slotContent}>
+          <LockNote reason={lock} />
+          {children}
+        </ScrollView>
+      </PanelGlass>
+    );
   const body = (
     <View style={[styles.content, liquidGlass && { width: width - 24 }]}>
-      <View style={styles.inputRow}>
-        <TextInput
-          ref={field}
-          accessibilityLabel="Text"
-          value={words}
-          onChangeText={type}
-          editable={!lock}
-          multiline
-          selectTextOnFocus={sample}
-          onFocus={() => sample && setTimeout(() => field.current?.setSelection(0, words.length), SELECT_MS)}
-          keyboardAppearance="dark"
-          selectionColor={color.accent}
-          style={styles.field}
-        />
-        <Pressable accessibilityRole="button" accessibilityLabel="Done" hitSlop={4} onPress={done} style={styles.check}>
-          <Check size={18} color="#000" strokeWidth={2.5} />
-        </Pressable>
-      </View>
+      {input}
       <LockNote reason={lock} />
       {children}
     </View>
@@ -241,6 +259,8 @@ export function StyleTiles({ looks, unit, onPick }: { looks: TextStyle[]; unit: 
 const styles = StyleSheet.create({
   solid: { backgroundColor: color.panel, borderTopColor: color.hairline, borderTopWidth: 1 },
   content: { paddingTop: 10, paddingHorizontal: 16, paddingBottom: 12, gap: 10 },
+  slotInput: { paddingTop: 12, paddingHorizontal: 14, paddingBottom: 8 },
+  slotContent: { paddingHorizontal: 14, paddingBottom: 14, gap: 10 },
   inputRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   field: {
     ...field.box,

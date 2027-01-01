@@ -1,9 +1,10 @@
 import { Mic, Plus, Square, TriangleAlert } from 'lucide-react-native';
-import { useEffect, useRef, useState } from 'react';
-import { Keyboard, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View, useWindowDimensions } from 'react-native';
+import { createContext, useContext, useEffect, useRef, useState } from 'react';
+import { Keyboard, Linking, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 
 import { MIC_ADVICE } from '../../../../src/lib/soundPlace';
 import { edit, message, useEngine, useMic } from '../../engine';
+import { useRoom } from '../../layout';
 import { color, field, font, timecode } from '../../theme';
 import type { Project } from '../../types';
 import { Button } from '../../ui';
@@ -91,6 +92,20 @@ function Script({ script, locked, onTyping }: { script: string; locked: boolean;
   );
 }
 
+const NO_SCRIPT = 'No script. Say what you like while the video plays.';
+
+/** The script stands beside the video while the take runs, and not in the panel. */
+export const ScriptBeside = createContext(false);
+
+/** The script large beside the video, to read from a phone that stands on a table. */
+export function ScriptToRead({ script }: { script: string }) {
+  return (
+    <ScrollView style={styles.beside} contentContainerStyle={styles.besideInside} accessibilityLabel="Script">
+      <Text style={[styles.large, !script && styles.empty]}>{script || NO_SCRIPT}</Text>
+    </ScrollView>
+  );
+}
+
 /**
  * Record voiceover: the microphone's meter, the script, and Record, which counts down and records from the playhead while
  * the video plays without its sound. Stop puts the take on the timeline where it started.
@@ -105,6 +120,7 @@ export function VoiceoverTool({ project }: { project: Project }) {
   const reading = recording || phase === 'countdown';
   const stopping = phase === 'stopping';
   const script = project.script ?? '';
+  const beside = useContext(ScriptBeside);
 
   const detail = recording ? timecode(recordedUs) : phase === 'countdown' ? timecode(startUs) : (microphone ?? undefined);
   const footer =
@@ -159,9 +175,9 @@ export function VoiceoverTool({ project }: { project: Project }) {
         ) : (
           <Meter />
         ))}
-      {reading ? (
+      {reading && beside ? null : reading ? (
         <ScrollView style={styles.words} contentContainerStyle={styles.readInside} accessibilityLabel="Script">
-          <Text style={[styles.read, !script && styles.empty]}>{script || 'No script. Say what you like while the video plays.'}</Text>
+          <Text style={[styles.read, !script && styles.empty]}>{script || NO_SCRIPT}</Text>
         </ScrollView>
       ) : (
         <Script script={script} locked={!!lock} onTyping={(on) => useVoiceover.setState({ typing: on })} />
@@ -175,12 +191,12 @@ export function VoiceoverTool({ project }: { project: Project }) {
 /** While the countdown and the take run nothing but the voiceover's panel can be touched, as a moved playhead or clip
  * would put the voice out of time; it shows 3, 2, 1 over the video, or with `quiet` only guards. While the script is
  * typed, a tap beside the panel closes the keyboard, which covers Record. */
-export function VoiceoverGuard({ quiet }: { quiet?: boolean }) {
+export function VoiceoverGuard({ quiet, over }: { quiet?: boolean; /** It lies over the video alone. */ over?: boolean }) {
   const phase = useVoiceover((s) => s.phase);
   const count = useVoiceover((s) => s.count);
-  const window = useWindowDimensions();
+  const window = useRoom();
   const panel = useEditor((s) => s.covered);
-  const covered = window.width > window.height ? SIDE_LANES : panel;
+  const covered = over ? 0 : window.width > window.height ? SIDE_LANES : panel;
   const typing = useVoiceover((s) => s.typing);
   if (typing) return <Pressable accessibilityLabel="Close the keyboard" onPress={Keyboard.dismiss} style={styles.guard} />;
   if (phase !== 'countdown' && phase !== 'recording' && phase !== 'stopping') return null;
@@ -237,6 +253,9 @@ const styles = StyleSheet.create({
   },
   readInside: { paddingBottom: 24 },
   read: { color: color.fg, fontFamily: font.regular, fontSize: 19, lineHeight: 30 },
+  beside: { flex: 1 },
+  besideInside: { paddingVertical: 16 },
+  large: { color: color.fg, fontFamily: font.semibold, fontSize: 28, lineHeight: 36 },
   empty: { color: color.muted },
   note: { color: color.muted, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   buttons: { flexDirection: 'row', gap: 8 },

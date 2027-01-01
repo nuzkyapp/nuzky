@@ -21,6 +21,8 @@ export type Places = {
   film: Rect | null;
   /** The tools along the bottom. */
   dock: Rect | null;
+  /** The script beside the video while a voiceover is recorded. */
+  script: Rect | null;
 };
 
 /** What stands beside the video: nothing, a panel, or the Transcript, which may have a page for itself. */
@@ -33,6 +35,8 @@ const TARGET = 44;
 const SEEN = (TARGET - 34) / 2;
 /** What the words of a text and its tabs need over the keyboard. */
 const TYPING = 124;
+/** The panel of a voiceover that is being recorded, without its script. */
+const RECORDING = 164;
 /** The least the video keeps over a panel with the keyboard under it. */
 const LEAST_VIDEO = 120;
 
@@ -47,6 +51,8 @@ type Given = {
   keyboard: number;
   /** Only the words of a text are typed, so the panel needs no more than them. */
   words: boolean;
+  /** A voiceover is being recorded. */
+  reading?: boolean;
 };
 
 /** Where every part of the editor lies beside or under the edge with the controls. */
@@ -82,6 +88,7 @@ const NONE: Omit<Places, 'video'> = {
   page: false,
   film: null,
   dock: null,
+  script: null,
 };
 
 /** The video over the panel over the keyboard, with nothing else. */
@@ -269,13 +276,26 @@ function pages({ whole, aspect, open, keyboard }: Given, width: number): Places 
   };
 }
 
-function stacked({ whole: { width, height }, open, keyboard }: Given): Places {
+function stacked({ whole: { width, height }, aspect, open, keyboard, reading }: Given): Places {
   const fold = height / 2;
   const title = { left: 84, top: 22, width: 320, height: 48, middle: false };
   const video = { left: 18, top: 84, width: width - 36, height: fold - 35 - 84 };
   const from = fold + 28;
   if (keyboard && open !== 'nothing')
     return { ...NONE, title, video, panel: { left: 12, top: fold + 20, width: width - 24, height: height - keyboard - 8 - fold - 20 } };
+  if (reading) {
+    const beside = !isWide(aspect);
+    const across = Math.min(300, video.height * aspect);
+    const lanes = from + RECORDING + 12;
+    return {
+      ...NONE,
+      title,
+      video: beside ? { ...video, left: 36, width: across } : video,
+      script: beside ? { left: 36 + across + 36, top: video.top, width: width - across - 109, height: video.height } : null,
+      panel: { left: 12, top: from, width: width - 24, height: RECORDING },
+      timeline: { left: 0, top: lanes, width, height: height - lanes, strip: false },
+    };
+  }
   const dock = { left: 20, top: height - 87, width: width - 40, height: 62 };
   const shared = {
     title,

@@ -18,12 +18,13 @@ import {
 } from 'lucide-react-native';
 import { router } from 'expo-router';
 import { useState, type ReactNode } from 'react';
-import { ActivityIndicator, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { noPauses, removablePauses } from '../../../../src/lib/transcript';
 import { edit, message, seek, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
+import { useRoom } from '../../layout';
 import { sayDone, sayWhy } from '../../Messages';
 import { useSettings } from '../../settings';
 import { LARGE_TEXT, color, font, liquidGlass } from '../../theme';
@@ -225,7 +226,7 @@ export function EditTool({ project }: { project: Project }) {
           },
         ];
 
-  const { width, height } = useWindowDimensions();
+  const { width, height } = useRoom();
   const entries = [
     { title: 'Transcript', detail: 'Cut by deleting words', Icon: ScrollText, onPress: () => openTranscript('words') },
     { title: 'Format', detail: formatName(project), Icon: Proportions, onPress: () => openPanel('format') },

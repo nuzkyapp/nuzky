@@ -23,7 +23,7 @@ import type { Project } from '../../types';
 import { Toggle } from '../../ui';
 import { PanelFrame, PanelHead } from '../parts';
 import { changeSong, heardSongs, useMissingSongs } from '../songs';
-import { openPanel, openTranscript, projectDuration, select, useEditorWidth, useLock } from '../state';
+import { openPanel, openTranscript, projectDuration, select, useEditor, useEditorWidth, useLock } from '../state';
 
 type Action = { label: string; name: string; main?: boolean; why?: string | null; run: () => void };
 
@@ -50,12 +50,14 @@ export function StatusTool({ project }: { project: Project }) {
   const [silent] = useMemo(() => heardSongs(project, songs), [project, songs]);
   const covers = coversOf(project);
   const drawNextMove = useDrawsNext();
+  /** It also stands where a panel would be while none is open, and then there is nothing to close. */
+  const stands = useEditor((s) => s.panel !== 'project');
   const durationUs = projectDuration(project);
   /** Beside the video with the phone held sideways a second button would leave a song's name no room. */
   const narrow = useEditorWidth() < 340;
   return (
     <PanelFrame gap={6}>
-      <PanelHead title="Project" detail={`${time(durationUs)} · ${project.canvas.fps} fps`} />
+      <PanelHead done={!stands} title="Project" detail={`${time(durationUs)} · ${project.canvas.fps} fps`} />
       {waiting.length > 0 && (
         <Step
           Icon={Clapperboard}

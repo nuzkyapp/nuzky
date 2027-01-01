@@ -22,7 +22,6 @@ import {
   StyleSheet,
   Text,
   View,
-  useWindowDimensions,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
 } from 'react-native';
@@ -52,6 +51,7 @@ import { AI_TINTS, AiMark } from '../../components/AiMarks';
 import { ReportAnswer } from '../../components/ReportAnswer';
 import { message, useEngine } from '../../engine';
 import { Glass } from '../../Glass';
+import { useRoom } from '../../layout';
 import { say } from '../../Messages';
 import { useKeyboardHeight, useReducedMotion } from '../../phone';
 import { useOnline, useSettings } from '../../settings';
@@ -64,7 +64,8 @@ import { Chats, dayAndTime } from '../ai/Chats';
 import { Composer, Doing, StopButton } from '../ai/Composer';
 import { ModelCards, useAsking } from '../ai/Questions';
 import { LooksCard, MemberView, SharedPart, TeamDone, TeamTabs, teamAtWork } from '../ai/Team';
-import { openPanel } from '../state';
+import { PanelGlass } from '../parts';
+import { openPanel, usePanelSlot } from '../state';
 
 const STARTERS = ['Cut retakes and long pauses', 'Add captions', 'Make it 30 s', 'Make a reel and export it', CUT_LIKE, MAKE_COVER];
 const STYLE_STARTERS = ['What do you cut in my videos, and why?', 'Never cut my sign-off at the end', 'Leave my pauses a bit longer'];
@@ -77,7 +78,7 @@ const quiet = (s: { items: ChatItem[]; turn: unknown }) => s.items.length === 0 
 /** The AI sheet's height; the editor keeps the video above it. Without a conversation the sheet is only as tall as
  * what it shows. */
 export function useAiPanelHeight() {
-  const { height } = useWindowDimensions();
+  const { height } = useRoom();
   const insets = useSafeAreaInsets();
   const empty = useAi(quiet);
   const fitted = useEmptyHeight((s) => s.height);
@@ -98,7 +99,7 @@ const mostOver = (keyboard: number, window: number, top: number) =>
 /** How much of the window the editor keeps over the AI sheet. With the keyboard up the row with Play is away, so
  * the video has all of the little room there is. */
 export function useRoomOverAi() {
-  const { height } = useWindowDimensions();
+  const { height } = useRoom();
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboardHeight();
   const sheet = useAiPanelHeight();
@@ -112,11 +113,11 @@ export function AiTool() {
 }
 
 /** The AI sheet: about the open project in the editor, or about the style over Your style, which `onClose` leaves. With
- * `header` it is the AI column beside the editor with the phone held sideways. */
+ * `header` it is the AI column beside the editor with the phone held sideways, and in a slot it fills that. */
 export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbout; onClose?: () => void; header?: ReactNode }) {
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const window = useWindowDimensions();
+  const window = useRoom();
   const keyboard = useKeyboardHeight();
   const fullHeight = useAiPanelHeight();
   const online = useOnline().online;
@@ -130,9 +131,11 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   const readOnly = useAi((s) => !!s.gone || longChat(s.items));
   const asking = useAsking();
   const team = useAi(teamAtWork);
+  const slot = usePanelSlot();
+  const beside = !!header || !!slot;
   const [listing, setListing] = useState(false);
   const close = () => (onClose ? onClose() : openPanel(null));
-  const fit = !header && about === 'project' && empty && !listing && !asking;
+  const fit = !beside && about === 'project' && empty && !listing && !asking;
   const most = mostOver(keyboard, window.height, insets.top);
   const room = fit ? 0 : Math.max(0, most - fullHeight);
   /** How much taller than it opens a finger made the sheet. */
@@ -193,9 +196,10 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
 
   const body = (
     <View
-      style={header ? styles.flex : { height: fit ? undefined : height, width: liquidGlass ? window.width - 16 : window.width }}
+      style={beside ? styles.flex : { height: fit ? undefined : height, width: liquidGlass ? window.width - 16 : window.width }}
       onLayout={fit ? (e) => useEmptyHeight.setState({ height: Math.round(e.nativeEvent.layout.height) }) : undefined}>
-      {header ?? (
+      {header}
+      {!beside && (
         <View {...drag.panHandlers}>
           <Pressable
             accessibilityRole="button"
@@ -209,7 +213,11 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
           <Head about={about} listing={listing} onList={setListing} />
         </View>
       )}
-      {header && <Head about={about} listing={listing} onList={setListing} narrow />}
+      {beside && (
+        <View style={!!slot && styles.slotHead}>
+          <Head about={about} listing={listing} onList={setListing} narrow />
+        </View>
+      )}
       {listing ? (
         <Chats onBack={() => setListing(false)} />
       ) : (
@@ -220,8 +228,8 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
               <Text style={styles.offlineText}>AI chat needs the internet. Connect to send a message. Editing still works.</Text>
             </View>
           )}
-          {team && about === 'project' && <TeamTabs team={team} narrow={!!header} />}
-          <Thread about={about} fit={fit} narrow={!!header} fadeFrom={fadeFrom}>
+          {team && about === 'project' && <TeamTabs team={team} narrow={beside} />}
+          <Thread about={about} fit={fit} narrow={beside} fadeFrom={fadeFrom}>
             {!ready && status && (
               <View style={styles.signIn}>
                 <Text style={styles.text}>
@@ -243,17 +251,17 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
               </View>
             )}
           </Thread>
-          {ready && empty && <Starters about={about} wrap={!!header} />}
+          {ready && empty && <Starters about={about} wrap={beside} />}
           <View
             style={[
               styles.composer,
-              !!header && styles.narrow,
-              { paddingBottom: header ? keyboard + 14 : keyboard ? 10 : liquidGlass ? 16 : insets.bottom + 8 },
+              beside && styles.narrow,
+              { paddingBottom: slot ? 14 : header ? keyboard + 14 : keyboard ? 10 : liquidGlass ? 16 : insets.bottom + 8 },
             ]}>
             <Doing />
             {ready && !readOnly && (
               <View pointerEvents={online ? 'auto' : 'none'} style={!online && styles.dim}>
-                <Composer about={about} narrow={!!header} />
+                <Composer about={about} narrow={beside} />
               </View>
             )}
           </View>
@@ -263,6 +271,7 @@ export function AiPanel({ about = 'project', onClose, header }: { about?: AiAbou
   );
 
   if (header) return body;
+  if (slot) return <PanelGlass tint={SHEET_TINT}>{body}</PanelGlass>;
   const moved = { transform: [{ translateY: pull }] };
   if (!liquidGlass)
     return (
@@ -642,6 +651,7 @@ const styles = StyleSheet.create({
   grabberRow: { alignItems: 'center', paddingTop: 8, paddingBottom: 6 },
   grabber: { width: 36, height: 5, borderRadius: 3, backgroundColor: '#ffffff40' },
   head: { flexDirection: 'row', alignItems: 'center', minHeight: 36, paddingLeft: 20, paddingRight: 12 },
+  slotHead: { paddingTop: 8 },
   headNarrow: { paddingLeft: 14, paddingRight: 6 },
   headBack: { paddingLeft: 6 },
   headButton: { width: 44, height: 36, alignItems: 'center', justifyContent: 'center' },

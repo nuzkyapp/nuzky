@@ -106,6 +106,8 @@ type Props = {
   bottomInset: number;
   /** The short timeline beside the preview with the phone held sideways: no ruler or empty lanes. */
   compact?: boolean;
+  /** Only the main track, this tall, in a strip of its own over an open panel. */
+  strip?: number;
   /** The assets whose files are gone; their clips say so, and tapping one calls `onMissing`. */
   missing: string[];
   onMissing: () => void;
@@ -165,7 +167,8 @@ function offerUnlock(track: Track) {
   );
 }
 
-export function Timeline({ project, bottomInset, compact, missing, onMissing, onSeek, onScrubbing, tall, above = 0, over }: Props) {
+export function Timeline({ project, bottomInset, compact: low, strip, missing, onMissing, onSeek, onScrubbing, tall, above = 0, over }: Props) {
+  const compact = low || !!strip;
   const width = useEditorWidth();
   const half = width / 2;
   const root = useRef<ComponentRef<typeof View>>(null);
@@ -190,14 +193,14 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
   const soundUs = contentEnd(project);
   const x = (us: number) => half + (us / 1e6) * zoom;
   const contentWidth = x(Math.max(durationUs, trimmedTo)) + half;
-  const tracks = useMemo(() => displayTracks(project).filter((t) => !above || !isCaptionTrack(t)), [project, above]);
+  const tracks = useMemo(() => displayTracks(project).filter((t) => (strip ? t.id === MAIN_TRACK : !above || !isCaptionTrack(t))), [project, above, strip]);
   const chapters = !compact && !!project.chapters?.length;
   /** How far the main track stands moved down: the lane of the captions that come takes that room over without a movement. */
   const stood = useRef(0);
   if (above) stood.current = above;
   else if (!tracks.some(isCaptionTrack)) stood.current = 0;
   const moved = stood.current;
-  const { rows, bottom } = useMemo(() => lanesOf(tracks, compact, chapters, tall), [tracks, compact, chapters, tall]);
+  const { rows, bottom } = useMemo(() => lanesOf(tracks, compact, chapters, strip ?? tall), [tracks, compact, chapters, strip, tall]);
   const step = useEngine((s) => Math.floor(((s.transport.tUs / 1e6) * zoom) / VIEW_STEP));
   const view = useMemo<[number, number]>(() => [(step - 1) * VIEW_STEP, (step + 2) * VIEW_STEP + width], [step, width]);
   const hasSound = project.tracks.some((t) => t.kind === 'audio' && t.clips.length > 0);
@@ -551,7 +554,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
 
   const trackIds = tracks.map((t) => t.id).join();
   const layout = `${trackIds} ${bottomInset}`;
-  const room = () => visible.current - (compact ? TOP_PAD : 1) - bottomInset;
+  const room = () => visible.current - (strip ? 0 : compact ? TOP_PAD : 1) - bottomInset;
   /**
    * With more tracks than fit, the timeline opens with the main track and the sound under it right above the dock. A
    * panel scrolls the main track into the room it leaves, and once it closes the lanes go back to where a finger left
@@ -576,7 +579,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
     lanes.current?.scrollTo({ y: scrolled.current, animated: false });
   };
   /** The open project, upright or sideways, where the lanes have other heights. */
-  const placeName = () => `${sessionEpoch()} ${!!compact}`;
+  const placeName = () => `${sessionEpoch()} ${compact} ${!!strip}`;
   /** The room a lane takes on the screen, the ruler that stays over the lanes included. */
   const span = (r: Row) => [Math.max(0, r.top - (compact ? 0 : RULER) - REVEAL_MARGIN), r.top + r.height + REVEAL_MARGIN];
   const opening = (main: Row) => {
@@ -637,7 +640,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
     <View
       ref={root}
       {...pinchResponder.panHandlers}
-      style={[styles.timeline, compact && styles.compact]}
+      style={[styles.timeline, compact && styles.compact, !!strip && styles.strip]}
       onLayout={(e) => {
         visible.current = e.nativeEvent.layout.height;
         place();
@@ -697,6 +700,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
                   origin={half}
                   view={view}
                   compact={compact}
+                  strip={strip}
                   tall={tall}
                   missing={missing}
                   selectedClip={selection?.trackId === track.id ? selection.clipId : null}
@@ -718,7 +722,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
               </View>
             )}
             {mainRow && over?.({ x, view, zoom, main: mainRow, above })}
-            {mainRow && !tall && drawn(half - COVER, COVER) && (
+            {mainRow && !tall && !strip && drawn(half - COVER, COVER) && (
               <CoverTile
                 project={project}
                 size={compact ? COMPACT.video : COVER_SIDE}
@@ -771,7 +775,7 @@ export function Timeline({ project, bottomInset, compact, missing, onMissing, on
           return row && (track.hidden || track.muted || track.locked) && <TrackFlag key={track.id} track={track} row={row} compact={compact} />;
         })}
       </Animated.ScrollView>
-      <View pointerEvents="none" style={[styles.playhead, compact && styles.playheadCompact, { left: half - 1, bottom: bottomInset }]} />
+      <View pointerEvents="none" style={[styles.playhead, compact && styles.playheadCompact, !!strip && styles.playheadStrip, { left: half - 1, bottom: bottomInset }]} />
       {!compact && <View pointerEvents="none" style={[styles.playheadGrip, { left: half - 6 }]} />}
       <RecordingClip playhead={half} bottom={bottomInset} pxPerSecond={zoom} />
     </View>
@@ -1034,6 +1038,7 @@ const COVER = COVER_SIDE + 24;
 const styles = StyleSheet.create({
   timeline: { flex: 1, backgroundColor: color.well, borderTopWidth: 1, borderTopColor: color.hairline },
   compact: { flex: 0, height: 128, paddingTop: TOP_PAD, borderTopWidth: 0 },
+  strip: { flex: 1, height: undefined, paddingTop: 8 },
   lanes: { flexGrow: 1 },
   content: { flex: 1 },
   rulerPlace: { position: 'absolute', top: 0, left: 0, right: 0, height: RULER, backgroundColor: color.well },
@@ -1093,5 +1098,6 @@ const styles = StyleSheet.create({
   hidden: { opacity: 0 },
   playhead: { position: 'absolute', top: 19, width: 2, backgroundColor: color.playhead, boxShadow: '0px 0px 3px #00000099' },
   playheadCompact: { top: 4 },
+  playheadStrip: { top: 0 },
   playheadGrip: { position: 'absolute', top: 15, width: 12, height: 8, borderRadius: 3, backgroundColor: color.playhead },
 });

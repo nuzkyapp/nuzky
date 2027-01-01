@@ -12,6 +12,7 @@ import {
   StepBack,
   StepForward,
   Undo2,
+  X,
   type LucideIcon,
 } from 'lucide-react-native';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
@@ -25,12 +26,11 @@ import {
   StyleSheet,
   Text,
   View,
-  useWindowDimensions,
   type ScrollViewInstance,
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { AI_EDITING, EditorWidth, useEditorWidth, useLock } from '../src/editor/state';
+import { AI_EDITING, AROUND_PANEL, EditorWidth, useEditorWidth, useLock } from '../src/editor/state';
 import { ElsewhereNotice } from '../src/components/Nearby';
 import { Notice } from '../src/components/Notice';
 import { ExportDone } from '../src/editor/ExportDone';
@@ -50,7 +50,11 @@ import { togglePlay, useLoopedPreview, useMutedPreview } from '../src/editor/pla
 import { PreviewButtons, SafeZone } from '../src/editor/PreviewButtons';
 import { AiPanel, RunPill, useRoomOverAi } from '../src/editor/panels/Ai';
 import { FacesBar } from '../src/editor/panels/Faces';
-import { PickPanel, PickToolbar } from '../src/editor/panels/Pick';
+import { PickToolbar } from '../src/editor/panels/Pick';
+import { OpenTool, opensPanel } from '../src/editor/OpenTool';
+import { PagedEditor } from '../src/editor/PagedEditor';
+import { isWide, placesOf } from '../src/editor/places';
+import { MORE_TOOLS } from '../src/editor/SideTools';
 import { Timecode } from '../src/editor/parts';
 import type { Project } from '../src/types';
 import { fileName } from '../../src/lib/importText';
@@ -60,6 +64,7 @@ import {
   GRAPHIC_EDIT,
   TEXT_EDIT,
   coverBottom,
+  itemsOf,
   mainClips,
   openPanel,
   projectDuration,
@@ -74,8 +79,8 @@ import { findLost, lostAssets, lostKind, useFinding } from '../src/editor/missin
 import { LayerGestures } from '../src/editor/LayerGestures';
 import { useMarking } from '../src/editor/marking';
 import { VoiceoverGuard } from '../src/editor/panels/Voiceover';
-import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar, type DockTool } from '../src/editor/tools';
-import { closeVoiceover } from '../src/editor/voiceover';
+import { DOCK_TOOLS, ItemToolbar, type DockTool } from '../src/editor/tools';
+import { closeVoiceover, useVoiceover } from '../src/editor/voiceover';
 import { Preview, call, closeProject, message, pauseToMove, redo, seek, undo, useEngine, resolveRecovery, type Step } from '../src/engine';
 import { say, sayWhy } from '../src/Messages';
 import { Glass } from '../src/Glass';
@@ -104,6 +109,8 @@ import { useSpeechAfterDownload } from '../src/speech';
 import { FIXED_TEXT, color, font, liquidGlass, time, type } from '../src/theme';
 import { Button, GlassButton, megabytes } from '../src/ui';
 import { useBack } from '../src/useBack';
+import { Region, pageOf, useHalfFolded, useRoom, useWhole } from '../src/layout';
+import { RailButton } from '../src/Rail';
 
 const DOCK = 62;
 const DOCK_ROOM = 90;
@@ -129,7 +136,20 @@ const NOWHERE = { left: 0, top: 0, width: 0, height: 0 };
 /** Where captions will be before their words are known: one over each clip. */
 const blanks = (project: Project) => mainClips(project).map((c) => ({ startUs: c.startUs, endUs: c.startUs + c.durationUs, text: '' }));
 
-export default function Editor() {
+/** The editor in the window's layout. The intro is drawn for a phone, so elsewhere it has a page of its own. */
+export default function EditorScreen() {
+  const whole = useWhole();
+  const step = useStep();
+  const teaches = step !== null && step !== 'whole';
+  const page = teaches ? pageOf(whole) : null;
+  return (
+    <Region frame={page?.frame ?? null} insets={page?.insets}>
+      <Editor paged={whole.layout !== 'phone' && !teaches} />
+    </Region>
+  );
+}
+
+function Editor({ paged }: { paged: boolean }) {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const snapshot = useEngine((s) => s.snapshot);
@@ -147,8 +167,10 @@ export default function Editor() {
   const undoneFor = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
   const [middle, setMiddle] = useState(0);
-  const window = useWindowDimensions();
-  const sideways = window.width > window.height;
+  const window = useRoom();
+  const whole = useWhole();
+  const halfFolded = useHalfFolded();
+  const sideways = !paged && window.width > window.height;
   const roomOverAi = useRoomOverAi();
   const project = snapshot?.project ?? null;
   const gone = snapshot?.missing;
@@ -157,7 +179,9 @@ export default function Editor() {
   const missing = lost[0] ?? null;
   const finding = useFinding((s) => s.assetId !== null);
   const [skipped, setSkipped] = useState<string | null>(null);
-  const keyboard = useKeyboardHeight() > 0;
+  const keyboardHeight = useKeyboardHeight();
+  const keyboard = keyboardHeight > 0;
+  const reading = useVoiceover((s) => s.phase === 'recording' || s.phase === 'stopping' || s.phase === 'countdown');
   const typing = keyboard && (panel === TEXT_EDIT || panel === CAPTION_EDIT || panel === GRAPHIC_EDIT);
   const faces = useFaces((s) => s.found !== null);
   const comparing = useComparing() && !fullScreen;
@@ -232,7 +256,11 @@ export default function Editor() {
   const marking = useMarking();
   const item = selected(project, selection);
   /** A card over the toolbar says why the selected song is silent. */
-  const saysSilent = !!useSilentSong(item?.clip) && !panel && !picking;
+  const silentSong = useSilentSong(item?.clip);
+  const saysSilent = !!silentSong && !panel && !picking;
+  useEffect(() => {
+    if (!paged && panel === MORE_TOOLS) openPanel(null);
+  }, [paged, panel]);
 
   useBack(() => {
     if (versions) closeVersions();
@@ -255,7 +283,7 @@ export default function Editor() {
   const coming = readable(waiting) || held === 'captions' ? 'words' : 'coming';
   /** Where the intro puts everything, null in the editor as it always is. */
   const stage =
-    step && step !== 'whole' && !panel && !sideways
+    step && step !== 'whole' && !panel && !sideways && !paged
       ? stageOf(step, coming, byAi, { width: window.width, height: window.height, top: insets.top, bottom: insets.bottom }, aspect)
       : null;
   const result = !stage && !panel && !sideways && intro ? resultText(project, view) : '';
@@ -266,12 +294,25 @@ export default function Editor() {
     : window.height - (liquidGlass ? dockBottom : insets.bottom) - DOCK - TIMELINE_ROOM - (toast ? TOAST : 0);
   const plainLanes = window.height - plainHead - (liquidGlass ? 0 : insets.bottom + DOCK);
   /** The intro is on screen: it lays everything out as the whole editor does, and its steps only slide it (`Slide`). */
-  const inIntro = step !== null && !panel && !sideways;
+  const inIntro = step !== null && !panel && !sideways && !paged;
   const switches = hasTeams && !step && !sideways;
   const placed = inIntro
     ? { width: window.width - (wide ? 80 : 0), height: plainHead - insets.top - 46 - 18 - 57 - RESULT }
     : null;
-  const shownBox = placed ?? box;
+  /** What is open beside the video or under it. On two pages the project's steps stand there while nothing is. */
+  const opened = panel && (panel === MORE_TOOLS || opensPanel({ panel, item: panel === 'ai' ? null : item, picking: picking && panel !== 'ai' })) ? panel : null;
+  const stands = !opened && !saysSilent && whole.layout === 'pages' && (!isWide(aspect) || halfFolded) ? 'project' : null;
+  const places = paged
+    ? placesOf({
+        whole,
+        aspect,
+        open: opened === 'transcript' ? 'words' : opened || stands || saysSilent ? 'panel' : 'nothing',
+        keyboard: keyboardHeight,
+        words: typing,
+        reading,
+      })
+    : null;
+  const shownBox = placed ?? places?.video ?? box;
   const video = fitted(shownBox, aspect);
   const home = placed && video ? { left: video.left + (wide ? 40 : 0), top: video.top + insets.top + 56, width: video.width, height: video.height } : NOWHERE;
   const playTop = plainHead - 57 - RESULT;
@@ -452,6 +493,27 @@ export default function Editor() {
       </Pressable>
     );
   };
+  const playback = (size: number) => (
+    <>
+      <GoToEnds disabled={empty}>
+        <Glass radius={18}>
+          <View style={styles.pill}>
+            <Text maxFontSizeMultiplier={FIXED_TEXT} style={type.timecode}>
+              <Timecode />
+            </Text>
+          </View>
+        </Glass>
+      </GoToEnds>
+      <View pointerEvents="box-none" style={styles.playSlot}>
+        {frameButton(-1)}
+        {playButton(size)}
+        {frameButton(1)}
+      </View>
+      <Glass radius={18} style={lock ? styles.dimmed : undefined}>
+        <View style={[styles.pill, styles.undoPill]}>{undoRedo}</View>
+      </Glass>
+    </>
+  );
   const emptyFrame = empty && !missingFrame && (
     <View pointerEvents="box-none" style={styles.missing}>
       <Text style={styles.missingLabel}>Your video appears here</Text>
@@ -514,7 +576,7 @@ export default function Editor() {
   const above = stage && step === 'captions' ? CAPTION_ROOM : 0;
   const tall = stage && !stage.listed ? stage.main : undefined;
   const nextMove = !step && !panel && drawNext && !item && !lock && !captionTracks(project).speech ? left : null;
-  const timeline = (
+  const timelineIn = (bottomInset: number, strip?: number) => (
     <Timeline
       tall={tall}
       above={above}
@@ -547,9 +609,10 @@ export default function Editor() {
       }
       project={project}
       compact={sideways}
+      strip={strip}
       missing={lostIds}
       onMissing={() => setSkipped(null)}
-      bottomInset={!liquidGlass || stage ? 0 : !sideways ? covered || dockBottom + DOCK : item || picking ? dockBottom + DOCK : 0}
+      bottomInset={bottomInset}
       onScrubbing={(on) => {
         useEngine.setState({ scrubbing: on });
         if (on) pauseToMove();
@@ -557,6 +620,7 @@ export default function Editor() {
       onSeek={seek}
     />
   );
+  const timeline = timelineIn(!liquidGlass || stage ? 0 : !sideways ? covered || dockBottom + DOCK : item || picking ? dockBottom + DOCK : 0);
   const bottom = (
     <Bottom
       project={project}
@@ -591,6 +655,64 @@ export default function Editor() {
     )}
     </>
   );
+  const pagedEditor = () => {
+    if (!places) return null;
+    const over = video && (
+      <View pointerEvents="none" style={[styles.card, { top: video.top, left: video.left, width: video.width, height: video.height }]}>
+        <Preview style={StyleSheet.absoluteFill} />
+        <SafeZone project={project} />
+        <View style={styles.cardRim} />
+      </View>
+    );
+    return (
+      <PagedEditor
+        project={project}
+        places={places}
+        panel={opened ?? stands}
+        marked={opened ?? stands}
+        item={item}
+        picking={picking}
+        silent={saysSilent ? silentSong : null}
+        onFull={() => setFullScreen(true)}
+        video={
+          <View style={styles.under} onLayout={(e) => setBox(e.nativeEvent.layout)}>
+            {over}
+            {layers}
+            {missingFrame || emptyFrame || shotToFill}
+            {video && !empty && places.buttons?.kind === 'beside' && (
+              <PreviewButtons project={project} video={video} size={34} panel={!!opened || saysSilent} onFull={() => setFullScreen(true)} />
+            )}
+          </View>
+        }
+        title={
+          <>
+            <Pressable {...renaming} style={styles.pagedName}>
+              <Text numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={[styles.pagedTitle, lock && styles.dimmed]}>
+                {project.name}
+              </Text>
+              {picking ? <PickedCount project={project} /> : result ? <Text style={styles.metaText}>{result}</Text> : metaRow}
+            </Pressable>
+            {hasTeams && !step && <VideoSwitcher project={project} />}
+          </>
+        }
+        transport={
+          lock && panel !== 'ai' ? (
+            <RunPill label={snapshot.openRunLabel ?? ''} />
+          ) : faces && panel !== 'ai' ? (
+            <View style={styles.pagedFaces}>
+              <FacesBar />
+            </View>
+          ) : (
+            <View style={styles.pagedPlayback}>{playback(44)}</View>
+          )
+        }
+        timeline={timelineIn}
+        back={<RailButton Icon={ChevronLeft} label="Back to projects" onPress={leave} />}
+        exportButton={<RailButton kind="main" Icon={ArrowUpFromLine} label="Export" reason={exportOff} onPress={askExport} />}
+        bar={{ back, exportButton }}
+      />
+    );
+  };
   const lostNotice = !!missing && missing.path !== skipped && !exports && !fullScreen && !versions;
   const covering = fullScreen || !!versions || exports || !!made || lostNotice;
   return (
@@ -601,7 +723,9 @@ export default function Editor() {
         style={styles.under}
         accessibilityElementsHidden={covering}
         importantForAccessibility={covering ? 'no-hide-descendants' : 'auto'}>
-        {sideways ? (
+        {paged ? (
+          pagedEditor()
+        ) : sideways ? (
           // Without a key React reuses the upright preview's view here, and that keeps its height.
           <View key="sideways" style={styles.row}>
             <View
@@ -808,23 +932,7 @@ export default function Editor() {
                   <Reveal
                     shown={calm && !stage?.side}
                     style={[styles.playbackRow, compactPreview && styles.playbackRowCompact]}>
-                  <GoToEnds disabled={empty}>
-                    <Glass radius={18}>
-                      <View style={styles.pill}>
-                        <Text maxFontSizeMultiplier={FIXED_TEXT} style={type.timecode}>
-                          <Timecode />
-                        </Text>
-                      </View>
-                    </Glass>
-                  </GoToEnds>
-                  <View pointerEvents="box-none" style={styles.playSlot}>
-                    {frameButton(-1)}
-                    {playButton(48)}
-                    {frameButton(1)}
-                  </View>
-                  <Glass radius={18} style={lock ? styles.dimmed : undefined}>
-                    <View style={[styles.pill, styles.undoPill]}>{undoRedo}</View>
-                  </Glass>
+                    {playback(48)}
                   </Reveal>
                 </Shift>
               )}
@@ -869,10 +977,15 @@ export default function Editor() {
             ) : (
               bottom
             )}
-            {toast && (
+            {toast && !paged && (
               <SkippedToast kept={(view?.shorterUs ?? 0) > 0} bottom={(liquidGlass ? dockBottom : insets.bottom) + DOCK + 12} />
             )}
           </>
+        )}
+        {paged && toast && (
+          <View pointerEvents="box-none" style={[styles.pagedToast, { left: insets.left, right: insets.right }]}>
+            <SkippedToast kept={(view?.shorterUs ?? 0) > 0} bottom={places?.dock ? window.height - places.dock.top + 12 : insets.bottom + 8} />
+          </View>
         )}
       </View>
       {fullScreen && <FullScreen project={project} durationUs={durationUs} onClose={() => setFullScreen(false)} />}
@@ -911,6 +1024,23 @@ function Buttons({ after, children }: { after: number | null; children: ReactNod
     <Arrive after={after} pointerEvents="box-none" style={StyleSheet.absoluteFill}>
       {children}
     </Arrive>
+  );
+}
+
+/** How many clips are picked and how long they are, in place of the project's length, with the way out. */
+function PickedCount({ project }: { project: Project }) {
+  const picked = useEditor((s) => s.picked);
+  const items = itemsOf(project, picked ?? []);
+  const length = items.reduce((sum, { clip }) => sum + clip.durationUs, 0);
+  return (
+    <>
+      <Text accessibilityLiveRegion="polite" numberOfLines={1} maxFontSizeMultiplier={FIXED_TEXT} style={styles.metaText}>
+        {items.length === 0 ? 'Tap clips to select them' : `${items.length} ${items.length === 1 ? 'clip' : 'clips'} · ${time(length)}`}
+      </Text>
+      <Pressable accessibilityRole="button" accessibilityLabel="Stop selecting clips" hitSlop={12} onPress={() => select(null)}>
+        <X size={15} color={color.muted} />
+      </Pressable>
+    </>
   );
 }
 
@@ -975,17 +1105,6 @@ function fitted(box: { width: number; height: number }, aspect: number) {
 }
 
 /** The dock, an open tool's panel, or the toolbar of the selected item or the picked clips with its open tool's panel above it. */
-/** The panel of the open tool: of the picked clips, the selected one or the whole video. */
-function OpenTool({ project, panel, item, picking }: { project: Project; panel: string | null; item: Item | null; picking: boolean }) {
-  if (picking) return <PickPanel project={project} id={panel} />;
-  if (item) {
-    const tool = ITEM_TOOLS.find((t) => t.id === panel);
-    return tool?.Panel ? <tool.Panel project={project} item={item} /> : null;
-  }
-  const tool = DOCK_TOOLS.find((t) => t.id === panel);
-  return tool?.Panel ? <tool.Panel project={project} /> : null;
-}
-
 function Bottom({
   project,
   panel,
@@ -1064,7 +1183,7 @@ function DockScroll({
   const [from] = useState(at.current);
   const scroll = useRef<ScrollViewInstance>(null);
   const touched = useRef(false);
-  const { fontScale } = useWindowDimensions();
+  const { fontScale } = useRoom();
   const all = useEditorWidth() - (liquidGlass ? 24 : 0) - 2 * DOCK_EDGE;
   const least = DOCK_TOOL * Math.min(Math.max(fontScale, 1), FIXED_TEXT);
   const fit = tools.length * least <= all;
@@ -1102,7 +1221,7 @@ function DockScroll({
 
 /** The dock's tools in a column with the phone held sideways, which rests on whole ones and says when more follow. */
 function RailScroll({ tools, children }: { tools: DockTool[]; children: (tool: DockTool, height: number) => ReactNode }) {
-  const { fontScale } = useWindowDimensions();
+  const { fontScale } = useRoom();
   const [all, setAll] = useState(0);
   const [more, setMore] = useState(true);
   const least = RAIL_TOOL * Math.min(Math.max(fontScale, 1), FIXED_TEXT);
@@ -1257,6 +1376,11 @@ const styles = StyleSheet.create({
     paddingRight: 26,
   },
   playbackRowCompact: { marginBottom: 0 },
+  pagedName: { flexShrink: 1, height: 30, flexDirection: 'row', alignItems: 'center', gap: 8 },
+  pagedTitle: { flexShrink: 1, color: color.fg, fontFamily: font.semibold, fontSize: 13 },
+  pagedPlayback: { height: 44, flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  pagedFaces: { marginHorizontal: -AROUND_PANEL / 2 },
+  pagedToast: { position: 'absolute', top: 0, bottom: 0 },
   pill: { height: 36, paddingHorizontal: 12, gap: 4, flexDirection: 'row', alignItems: 'center' },
   undoPill: { paddingHorizontal: 14, gap: 18 },
   playSlot: {
