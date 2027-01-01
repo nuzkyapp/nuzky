@@ -3,10 +3,11 @@ import { useEffect, useMemo, useRef, useState, type ComponentRef } from 'react';
 import { PanResponder, Platform, StyleSheet, View, type GestureResponderEvent } from 'react-native';
 import Svg, { ClipPath, Defs, Polygon } from 'react-native-svg';
 
+import { cropEdits, dragCrop, type CropGrip } from '../../../src/lib/crop';
 import { flipCrop, flipTransform, flipsOf, type Flips } from '../../../src/lib/flip';
 import { alongQuad, onLayer, shapeHit, type Pt } from '../../../src/lib/hit';
 import { masksOf, transformAtPlayhead, withMasks } from '../../../src/lib/keyframes';
-import { EDGE_CORNERS, centreOf, cropDrag, stretchDrag, type Edge, type Guides, type ShapeSize } from '../../../src/lib/layerBox';
+import { EDGE_CORNERS, centreOf, cropDrag, cropQuad, stretchDrag, type Edge, type Guides, type ShapeSize } from '../../../src/lib/layerBox';
 import { maskOutline, maskValues } from '../../../src/lib/mask';
 import { NO_CROP } from '../../../src/lib/presets';
 import { findClip, transformEdit } from '../../../src/lib/project';
@@ -20,7 +21,7 @@ import type { Clip, Project } from '../types';
 import { captionAt, editedCaptions, useCaptionUi } from './captions';
 import { placeCanvas, useLayers } from './layers';
 import { ScreenPicker, usePickingScreen } from './panels/ChromaKey';
-import { CROP } from './panels/Crop';
+import { CROP, keptShare } from './panels/Crop';
 import { FollowBox, useFollowBox } from './panels/Follow';
 import { MASK, useChosenMask } from './panels/Mask';
 import { SHAPE } from './panels/Shape';
@@ -79,6 +80,8 @@ function modeOf(clip: Clip | null, panel: string | null, mask: boolean): Mode {
   return panel === MASK && mask ? 'mask' : 'place';
 }
 
+const CROP_GRIPS: Record<Edge, CropGrip> = { left: [-1, 0], right: [1, 0], top: [0, -1], bottom: [0, 1] };
+
 /** An edge under a finger, and how far from the edge itself the finger sees it: one out of sight waits at the rim. */
 type Grip = { edge: Edge; off: Pt };
 
@@ -86,6 +89,8 @@ type Gesture = {
   mode: Mode;
   /** How the clip is mirrored: its crop and masks are kept of the picture as recorded, and dragged where they show. */
   flips: Flips;
+  /** The width over the height a crop keeps while an edge is dragged; null on Free. */
+  share: number | null;
   grip: Grip | null;
   clipId: string;
   tUs: number;
@@ -161,6 +166,7 @@ function editsOf(project: Project, g: Gesture): EditCmd[] {
   if (g.captions) return [{ type: 'restyleTrack', trackId: g.captions, transform: { x, y, ...(g.turned ? { scale, rotation } : {}) } }];
   const clip = findClip(project, g.clipId)?.clip;
   if (!clip) return [];
+  if (g.mode === 'crop' && g.share !== null) return cropEdits(clip, project, g.tUs, crop ?? NO_CROP);
   const moved = transformEdit(clip, project, g.tUs, patch);
   if (!g.stretched || clip.content.type !== 'shape') return [moved];
   return [{ type: 'updateClip', clipId: clip.id, shapeStyle: { ...clip.content.style, ...g.stretched } }, moved];
@@ -276,6 +282,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     return {
       mode,
       flips: flipsOf(found.clip),
+      share: mode === 'crop' ? keptShare(project, found.clip, base) : null,
       grip,
       clipId,
       tUs,
@@ -382,6 +389,14 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
       return guides;
     }
     const base = { ...g.base, crop: flipCrop(g.base.crop ?? NO_CROP, g.flips) };
+    if (g.share !== null) {
+      const { frame } = g.from;
+      const [u, v] = alongQuad(frame, [frame[0][0] + dx, frame[0][1] + dy]);
+      const crop = dragCrop(base.crop, CROP_GRIPS[edge], [u, v], [0, 0], g.share);
+      g.now = { ...g.base, crop: flipCrop(crop, g.flips) };
+      g.live = { corners: cropQuad(frame, crop), frame };
+      return { x: [], y: [] };
+    }
     const { crop, corners, guides } = cropDrag({ ...held, base }, [dx, dy], size, SNAP_PT / k);
     g.now = { ...g.base, crop: flipCrop(crop, g.flips) };
     g.live = { corners, frame: g.from.frame };

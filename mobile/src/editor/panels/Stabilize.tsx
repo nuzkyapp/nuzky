@@ -9,6 +9,7 @@ import type { Project } from '../../types';
 import { changeClips, type Change } from '../clipActions';
 import { Dimmed, Slide, Switch } from '../controls';
 import { Note, PanelTabs } from '../parts';
+import { turnOff } from '../Preparing';
 import { useLock, type Item } from '../state';
 import { ToolPanel } from '../ToolPanel';
 import { FindingNote, StopFinding, assetsOf, useFinding } from './Background';
@@ -64,7 +65,7 @@ export function StabilizePanel({ project, items }: { project: Project; items: It
     <ToolPanel
       title="Stabilize"
       detail={finding.detail}
-      right={<StopFinding finding={finding} onStop={() => set(steady({ type: 'none' }))} />}>
+      right={<StopFinding finding={finding} onStop={() => void turnOff(project, paths, { stabilize: { type: 'none' } }).catch(fail)} />}>
       <Switch
         label="Take out the camera shake"
         on={all.map((s) => s.type !== 'none')}

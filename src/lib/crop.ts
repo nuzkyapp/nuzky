@@ -120,11 +120,13 @@ export function shareRatio(ratio: CropRatio, asset: Asset, turns: number): numbe
   return ((across / down) * h) / w;
 }
 
-/** The ratio the crop has within half a percent; Free for any other and for the whole picture. */
+/** Whether the crop has the ratio within half a percent. */
+export const hasRatio = (seen: Crop, ratio: CropRatio, asset: Asset, turns: number) =>
+  Math.abs((1 - seen.left - seen.right) / (1 - seen.top - seen.bottom) / (shareRatio(ratio, asset, turns) ?? Infinity) - 1) < 0.005;
+
+/** The ratio the crop has; Free for any other and for the whole picture. */
 export function ratioOf(seen: Crop, asset: Asset, turns: number): CropRatio {
-  if (!cuts(seen)) return "free";
-  const share = (1 - seen.left - seen.right) / (1 - seen.top - seen.bottom);
-  return CROP_RATIOS.find(({ id }) => Math.abs(share / (shareRatio(id, asset, turns) ?? Infinity) - 1) < 0.005)?.id ?? "free";
+  return (cuts(seen) && CROP_RATIOS.find(({ id }) => hasRatio(seen, id, asset, turns))?.id) || "free";
 }
 
 const clamp = (v: number, low: number, high: number) => Math.max(low, Math.min(high, v));

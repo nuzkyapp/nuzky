@@ -5,7 +5,9 @@ import { useCallback, useRef, useState, type ReactNode } from 'react';
 import { Animated, Image, PixelRatio, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { flipCrop, flipsOf } from '../../../src/lib/flip';
 import { transformAtPlayhead } from '../../../src/lib/keyframes';
+import { NO_CROP } from '../../../src/lib/presets';
 import { posterTime } from '../../../src/lib/time';
 import { call, startJob, waitJob } from '../engine';
 import { projectMenu } from '../library';
@@ -42,7 +44,7 @@ async function pictured(path: string, tUs: number): Promise<Area> {
   const fit = Math.min(cw / asset.width, ch / asset.height) * t.scale;
   const [w, h] = [asset.width * fit, asset.height * fit];
   const [left, top] = [cw * (0.5 + t.x) - w / 2, ch * (0.5 + t.y) - h / 2];
-  const crop = t.crop ?? { left: 0, top: 0, right: 0, bottom: 0 };
+  const crop = flipCrop(t.crop ?? NO_CROP, flipsOf(clip));
   const [x0, y0] = [Math.max(0, left + crop.left * w), Math.max(0, top + crop.top * h)];
   const [x1, y1] = [Math.min(cw, left + (1 - crop.right) * w), Math.min(ch, top + (1 - crop.bottom) * h)];
   if (x1 - x0 < 1 || y1 - y0 < 1) return WHOLE;
