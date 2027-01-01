@@ -45,10 +45,10 @@ function askWhenQuiet() {
   const never = () => save({ done: true });
   useEditor.getState().toast({
     kind: "info",
-    icon: Star,
+    question: { icon: Star },
     text: "Like Nuzky?",
     action: {
-      label: "Star on GitHub…",
+      label: "Star on GitHub",
       run: () => {
         never();
         openWebPage("repository");

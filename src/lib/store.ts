@@ -28,8 +28,6 @@ export interface Toast {
   id: number;
   /** Errors and warnings stay until dismissed; info and success close by themselves unless `sticky`. */
   kind: "info" | "success" | "warning" | "error";
-  /** In place of the kind's own icon. */
-  icon?: LucideIcon;
   text: string;
   /** A second, quieter line: what stays as it is, or what comes next. */
   detail?: string;
@@ -38,6 +36,8 @@ export interface Toast {
   action?: { label: string; run: () => void; valid?: () => boolean };
   /** A second choice beside `action`, such as Download from GitHub beside Try again; both then sit under the text. */
   secondary?: { label: string; run: () => void };
+  /** A question to the person instead of news: no icon of its kind, and its choices are buttons, `icon` in the one for `action`. */
+  question?: { icon: LucideIcon };
 }
 
 /** An export as it was asked for: the file and the picture it writes, kept apart from the project open now. */

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
 import { flushSync } from "react-dom";
-import { AlertCircle, AlertTriangle, CheckCircle2, ChevronDown, Info, X } from "lucide-react";
+import { AlertCircle, AlertTriangle, CheckCircle2, ChevronDown, Info, X, type LucideIcon } from "lucide-react";
 import { useEditor, type Toast } from "../lib/store";
 import { useUpdates } from "../lib/updates";
 
@@ -14,6 +14,8 @@ const EDGE = {
 } as const;
 
 const WIDTH = 336;
+/** Under this, the buttons of a question have room for their words only. */
+const TIGHT = 280;
 /** Over the preview, so a sentence stays on one line and the video keeps its size. */
 const WIDE = 560;
 
@@ -39,7 +41,7 @@ export function useToastsAbove(bar: RefObject<HTMLElement | null>, shown = true)
 type Rest = { count: number; open: boolean; toggle: () => void };
 
 /** One toast. Its time runs only while the stack is neither hovered nor focused. */
-function ToastItem({ toast: t, narrow, small, open, paused, hidden, rest, dismiss }: { toast: Toast; narrow: boolean; small: boolean; open: boolean; paused: boolean; hidden: boolean; rest: Rest | null; dismiss: (id: number) => void }) {
+function ToastItem({ toast: t, narrow, tight, small, open, paused, hidden, rest, dismiss }: { toast: Toast; narrow: boolean; tight: boolean; small: boolean; open: boolean; paused: boolean; hidden: boolean; rest: Rest | null; dismiss: (id: number) => void }) {
   const onDismiss = useCallback(() => dismiss(t.id), [dismiss, t.id]);
   const left = useRef(lifetime(t));
   useEffect(() => {
@@ -54,7 +56,7 @@ function ToastItem({ toast: t, narrow, small, open, paused, hidden, rest, dismis
   const action = t.action && (t.action.valid?.() ?? true) ? t.action : null;
   // Two actions, or a long one beside a long text, would leave the text a narrow column; they go under it instead, as
   // any does over a narrow library.
-  const stacked = !!t.secondary || (!!action && (narrow || action.label.length >= 12) && t.text.length + action.label.length > 40);
+  const stacked = !!t.secondary || (!t.question && !!action && (narrow || action.label.length >= 12) && t.text.length + action.label.length > 40);
   // A clicked button that goes with its toast would leave the stack thinking it has the focus, and every clock stopped.
   const close = (button: HTMLButtonElement) => {
     if (document.activeElement === button) button.blur();
@@ -69,6 +71,19 @@ function ToastItem({ toast: t, narrow, small, open, paused, hidden, rest, dismis
         close(e.currentTarget);
       }}
     >
+      {c.label}
+    </button>
+  );
+  const answer = (c: { label: string; run: () => void }, look: string, Icon?: LucideIcon) => (
+    <button
+      type="button"
+      className={`btn btn-pill h-7! shrink-0 px-2.5! text-[12px]! whitespace-nowrap transition-colors duration-[120ms] ease-out active:brightness-90 ${look}`}
+      onClick={(e) => {
+        c.run();
+        close(e.currentTarget);
+      }}
+    >
+      {Icon && !tight && <Icon size={14} className="shrink-0" />}
       {c.label}
     </button>
   );
@@ -88,16 +103,14 @@ function ToastItem({ toast: t, narrow, small, open, paused, hidden, rest, dismis
       onMouseDown={(e) => !(e.target as Element).closest("button") && e.preventDefault()}
       className={`overlay toast-in pointer-events-auto flex min-h-12 max-w-full shrink-0 items-center rounded-[14px] py-2 pr-2 pl-3.5 text-[13px] font-medium text-fg focus:outline-2 focus:outline-offset-1 focus:outline-accent ${
         stacked ? "flex-wrap gap-x-2.5 gap-y-0" : "gap-2.5"
-      } ${t.kind === "error" || t.kind === "warning" ? EDGE[t.kind] : ""}`}
+      } ${t.question ? "w-full max-w-[336px]!" : ""} ${t.kind === "error" || t.kind === "warning" ? EDGE[t.kind] : ""}`}
     >
-      {t.kind === "error" ? (
+      {t.question ? null : t.kind === "error" ? (
         <AlertCircle size={18} className="shrink-0 text-danger" />
       ) : t.kind === "warning" ? (
         <AlertTriangle size={18} className="shrink-0 text-warn" />
       ) : t.kind === "success" ? (
         <CheckCircle2 size={18} className="shrink-0 text-ok" />
-      ) : t.icon ? (
-        <t.icon size={18} className="shrink-0 text-muted" />
       ) : (
         <Info size={18} className="shrink-0 text-muted" />
       )}
@@ -105,9 +118,15 @@ function ToastItem({ toast: t, narrow, small, open, paused, hidden, rest, dismis
         {t.text}
         {t.detail && <span className="mt-0.5 block text-[12px] leading-4 font-normal text-muted">{t.detail}</span>}
       </span>
-      {action && !stacked && choice(action)}
+      {action && !stacked && (t.question ? answer(action, "btn-prominent", t.question.icon) : choice(action))}
       {/* After the text, so Tab reaches the actions before Dismiss, which `order` keeps on the first line. */}
-      {action && stacked && (
+      {action && stacked && t.question && (
+        <div className="order-2 mt-2 mb-1 grid basis-full grid-cols-2 gap-2 pr-1">
+          {t.secondary && answer(t.secondary, "bg-white/[.1] text-fg hover:bg-white/[.15]")}
+          {answer(action, "btn-prominent", t.question.icon)}
+        </div>
+      )}
+      {action && stacked && !t.question && (
         <div className="order-2 mt-1 flex basis-full flex-wrap justify-end gap-1">
           {t.secondary && choice(t.secondary)}
           {choice(action)}
@@ -316,7 +335,7 @@ export function Toasts({
       {toasts.map((t, i) => {
         const last = i === toasts.length - 1;
         const rest = small && last && i > 0 ? { count: i, open: opened, toggle } : null;
-        return <ToastItem key={t.id} toast={t} narrow={width < WIDTH} small={small} open={opened} paused={hovered || focused || (collapsed && !last)} hidden={collapsed && !last} rest={rest} dismiss={dismiss} />;
+        return <ToastItem key={t.id} toast={t} narrow={width < WIDTH} tight={width < TIGHT} small={small} open={opened} paused={hovered || focused || (collapsed && !last)} hidden={collapsed && !last} rest={rest} dismiss={dismiss} />;
       })}
     </div>
   );
