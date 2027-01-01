@@ -61,7 +61,7 @@ function Parts({ stage, settings, line, note, action, second }: Props) {
   const busy = useExporting((s) => s.busy);
   const still = useExporting((s) => s.dragging);
   const tabs = (
-    <View style={styles.tabs}>
+    <View style={[styles.tabs, page && styles.edgeless]}>
       <Segmented
         label="What to export"
         fill
@@ -74,13 +74,13 @@ function Parts({ stage, settings, line, note, action, second }: Props) {
     </View>
   );
   const rows = (
-    <View style={styles.settings}>
+    <View style={[styles.settings, page && styles.edgeless]}>
       {settings}
       {line && <View style={[styles.line, busy && styles.dimmed]}>{line}</View>}
     </View>
   );
   const footer = (
-    <View style={[styles.footer, { paddingBottom: Math.max(insets.bottom, 16) }]}>
+    <View style={[styles.footer, page && styles.edgeless, { paddingBottom: Math.max(insets.bottom, 16) }]}>
       {!busy && !!note && <Text style={styles.note}>{note}</Text>}
       {busy ? (
         <Progress />
@@ -97,7 +97,7 @@ function Parts({ stage, settings, line, note, action, second }: Props) {
     <NavBar
       left={<GlassButton Icon={ChevronLeft} label="Back to editor" disabled={busy} onPress={closeExport} />}
       title="Export"
-      style={[styles.nav, page && styles.navBeside]}
+      style={[styles.nav, page && styles.edgeless]}
     />
   );
   if (layout === 'phone' && room.width > room.height)
@@ -319,11 +319,12 @@ function usePicture(project: Project, tUs: number) {
 export const styles = StyleSheet.create({
   screen: { backgroundColor: color.bg },
   flex: { flex: 1 },
-  navBeside: { paddingHorizontal: 0 },
+  /** On two pages the page itself keeps its sides free. */
+  edgeless: { paddingHorizontal: 0 },
   loose: { display: 'contents' },
   stageBeside: { position: 'absolute', flex: 0, paddingTop: 20 },
-  scrollBeside: { flex: 1, marginTop: 12 },
-  scrollUnder: { flex: 1, marginTop: 40 },
+  scrollBeside: { flexGrow: 1, flexBasis: 0, marginTop: 12 },
+  scrollUnder: { flexGrow: 1, flexBasis: 0, marginTop: 40 },
   nav: { height: 48, paddingTop: 4 },
   tabs: { paddingHorizontal: 16, paddingTop: 8 },
   tab: { minHeight: 38 },
