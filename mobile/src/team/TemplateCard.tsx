@@ -6,6 +6,7 @@ import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import type { TeamView, TemplateInfo } from '../../../src/lib/types';
 import { sayWhy } from '../Messages';
 import { LARGE_TEXT, color, font, time } from '../theme';
+import { templateMenu } from './ownTemplates';
 import { PartHead, useTeamItems } from './parts';
 import { itemOf, usePoster, useTeamTemplates } from './templates';
 import { counted, unusable } from './words';
@@ -15,13 +16,13 @@ const TALL = 16 / 9;
 
 export const shotsText = ({ shots, durationUs }: TemplateInfo) => [shots.length > 0 && counted(shots.length, 'shot'), durationUs > 0 && time(durationUs)].filter(Boolean).join(' · ');
 
-/** A template by its picture. Pressing it picks the videos for its shots; touching and holding one of a team opens what can be done with it. */
+/** A template by its picture. Pressing it picks the videos for its shots; touching and holding it opens what can be done with it. */
 export function TemplateCard({ template, width, why = null }: { template: TemplateInfo; width: number; why?: string | null }) {
   const router = useRouter();
   const poster = usePoster(template);
   const { team } = template;
   const off = why ?? (template.error ? 'This template does not open on this phone. Update Nuzky, or ask who added it to share it again.' : null);
-  const manage = team ? () => router.push({ pathname: '/team-item', params: { team, item: itemOf(template) } }) : undefined;
+  const manage = team ? () => router.push({ pathname: '/team-item', params: { team, item: itemOf(template) } }) : () => templateMenu(template);
   const Icon = why ? CloudDownload : template.error ? TriangleAlert : LayoutTemplate;
   return (
     <Pressable
@@ -29,8 +30,8 @@ export function TemplateCard({ template, width, why = null }: { template: Templa
       accessibilityLabel={`${template.name}, ${shotsText(template)}`}
       accessibilityHint={off ?? 'Starts a video from it'}
       accessibilityState={{ disabled: !!off }}
-      accessibilityActions={manage && [{ name: 'activate' }, { name: 'longpress', label: 'Rename, earlier versions or move to Trash' }]}
-      onAccessibilityAction={(e) => (e.nativeEvent.actionName === 'longpress' ? manage?.() : off ? sayWhy(off) : start(router, template))}
+      accessibilityActions={[{ name: 'activate' }, { name: 'longpress', label: team ? 'Rename, earlier versions or move to Trash' : template.builtIn ? 'Share' : 'Share, rename or delete' }]}
+      onAccessibilityAction={(e) => (e.nativeEvent.actionName === 'longpress' ? manage() : off ? sayWhy(off) : start(router, template))}
       onPress={() => (off ? sayWhy(off) : start(router, template))}
       onLongPress={manage}
       style={[styles.card, { width }]}>

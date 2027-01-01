@@ -9,7 +9,7 @@ import { FILTERS, LibraryGrid, fromAsset, usePhotoLibrary, type Pick } from '../
 import { ImportProgress } from '../src/components/ProgressRow';
 import { probe } from '../src/editor/panels/Media';
 import { createProject, leaveWork, message, useEngine } from '../src/engine';
-import { inShownTeam, useHasTeams } from '../src/teams';
+import { inShownTeam } from '../src/teams';
 import { Import, Stopped, type Progress } from '../src/importMedia';
 import { discardProject, joinShownCollection } from '../src/library';
 import { color, font, time } from '../src/theme';
@@ -45,7 +45,6 @@ export default function NewProject() {
   const [picking, setPicking] = useState(false);
   const library = usePhotoLibrary(filter);
   const { sees } = library;
-  const hasTeams = useHasTeams();
   const files = useRef(NO_FILES()).current;
   const strip = useRef<ComponentRef<typeof ScrollView>>(null);
   const stripWidth = useRef(0);
@@ -144,7 +143,7 @@ export default function NewProject() {
         subtitle={sees ? library.title : undefined}
         right={sees ? <GlassButton Icon={Images} label="Choose an album" onPress={library.chooseAlbum} /> : undefined}
       />
-      {hasTeams && chosen.length === 0 && (
+      {chosen.length === 0 && (
         <Pressable accessibilityRole="button" disabled={busy} onPress={() => router.replace('/templates')} style={styles.template}>
           <LayoutTemplate size={18} color={color.fg} />
           <Text style={styles.templateLabel}>Start from a template</Text>

@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { CircleMinus, TriangleAlert, X } from "lucide-react";
 import { api, errorText, plainError } from "../../lib/api";
 import { useEditor } from "../../lib/store";
-import { freeName, saveTemplate, useTemplates } from "../../lib/templates";
+import { freeTemplateName } from "../../lib/templateNames";
+import { saveTemplate, useTemplates } from "../../lib/templates";
 import { clock, formatDuration } from "../../lib/time";
 import type { PlannedClip, TemplatePlan } from "../../lib/types";
 import { Button, Checkbox, FadeImg, IconButton, Notice, trapTab } from "../ui";
@@ -20,7 +21,7 @@ function Dialog({ path, suggested }: { path: string; suggested: string }) {
   const list = useTemplates((s) => s.list);
   // Saving a video made from a template must not replace it by default; its name typed here does, and says so.
   const [typed, setName] = useState<string | null>(null);
-  const name = typed ?? freeName(suggested, list);
+  const name = typed ?? freeTemplateName(suggested, list);
   const [plan, setPlan] = useState<TemplatePlan | null>(null);
   const [empty, setEmpty] = useState<Set<number>>(new Set());
   /** What belongs in each shot, by its place in the plan. */

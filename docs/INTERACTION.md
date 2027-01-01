@@ -444,6 +444,7 @@ Someone who keeps making the same kind of video keeps its format as a template: 
 - **Captions**: a project made from a template starts its Captions tab with the template's caption look; picking a style there replaces it.
 - **A file for another computer**: Save to a file… writes one `.nuzkytemplate` file with the music and pictures the template keeps, and nothing of the footage. Open a template file… on the page, or dropping the file on the window, adds it. A name already taken gets a number.
 - **What is missing**: a font, a LUT or a plugin's effect the computer lacks never stops a template. Its card says what is missing, or how many things, its tooltip each and what shows instead, and a toast says the same when it is added and when a project is started from it. The page looks again when Nuzky's window comes to the front.
+- **On the phone** New project starts from a template too, and a project is saved as one from its card's menu or from Edit under Timeline, with the same choice of shots (`mobile/README.md`, Teams). A deleted template is gone for good there, after a question, as the phone's Trash holds projects alone.
 - **With Cut like a video**: that keeps how another finished video is cut, as rules for the AI. A project's rules go into its template, so the AI follows them in every video made from it, and the AI's field shows them as Like X there too.
 
 ### Cut like a video

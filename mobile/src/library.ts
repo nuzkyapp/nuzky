@@ -1,3 +1,4 @@
+import { router } from 'expo-router';
 import { Alert } from 'react-native';
 import { create } from 'zustand';
 
@@ -218,7 +219,7 @@ export function collectionMenu(collection: Collection) {
 
 /** What can be done with one project, from its card. */
 export function projectMenu(p: HomeProject) {
-  const actions = unreadable(p) ? [] : (['Rename', 'Duplicate', 'Move to collection'] as const);
+  const actions = unreadable(p) ? [] : (['Rename', 'Duplicate', 'Move to collection', 'Save as a template'] as const);
   const options = [...actions, 'Select', 'Move to Trash', 'Cancel'];
   showActionSheet(
     {
@@ -232,6 +233,7 @@ export function projectMenu(p: HomeProject) {
       if (options[i] === 'Rename') renameProject(p);
       else if (options[i] === 'Duplicate') duplicateProject(p);
       else if (options[i] === 'Move to collection') moveToCollection([p]);
+      else if (options[i] === 'Save as a template') router.push({ pathname: '/save-template', params: { path: p.path, name: p.name, from: 'home' } });
       else if (options[i] === 'Select') useLibrary.setState({ selection: [p.path] });
       else if (options[i] === 'Move to Trash') trashProjects([p]);
     },
