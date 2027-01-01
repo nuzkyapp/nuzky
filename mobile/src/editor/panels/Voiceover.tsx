@@ -45,10 +45,10 @@ function Meter() {
   );
 }
 
-/** How tall the script is: in a slot it leaves room for Record under it. */
+/** How tall the script is: in a slot it takes what the rest of the panel leaves. */
 function useWordsHeight() {
   const slot = usePanelSlot();
-  return slot ? Math.max(LEAST_WORDS, Math.min(WORDS, slot.height - AROUND_WORDS)) : WORDS;
+  return slot ? Math.max(LEAST_WORDS, slot.height - AROUND_WORDS) : WORDS;
 }
 
 let focuses = 0;
