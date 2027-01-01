@@ -1,11 +1,11 @@
 import { AlertTriangle } from "lucide-react";
 import { api, plainError } from "../../lib/api";
-import { setStabilize, stabilizeOf, stopStabilizing, useEditor, useJobs } from "../../lib/store";
+import { STABILIZE_STRENGTH, stabilizeOf } from "../../lib/stabilize";
+import { setStabilize, stopStabilizing, useEditor, useJobs } from "../../lib/store";
 import { useSettled } from "../../lib/settled";
 import type { Clip, Stabilizing } from "../../lib/types";
 import { Button, ProgressBar, Section, Segmented, Slider, Switch } from "../ui";
 
-const DEFAULT_STRENGTH = 0.5;
 const askStabilizing = (ids: string, epoch: string | undefined) => api.stabilizing(ids.split("\n"), epoch);
 
 /**
@@ -20,7 +20,7 @@ export function StabilizeSection({ clips }: { clips: Clip[] }) {
   const first = settings.find((s) => s.type !== "none");
   const on = settings.every((s) => s.type !== "none");
   const kind = on && settings.every((s) => s.type === first?.type) ? first!.type : null;
-  const strengths = settings.flatMap((s) => (s.type === "smooth" ? [s.strength ?? DEFAULT_STRENGTH] : []));
+  const strengths = settings.flatMap((s) => (s.type === "smooth" ? [s.strength ?? STABILIZE_STRENGTH] : []));
   const paths = clips.flatMap((c) => {
     if (c.content.type !== "media" || stabilizeOf(c).type === "none") return [];
     const assetId = c.content.assetId;
@@ -38,13 +38,13 @@ export function StabilizeSection({ clips }: { clips: Clip[] }) {
     <Section title="Stabilization">
       <div className="flex items-center justify-between gap-2">
         <span className="text-[12px] text-muted">Take out the camera shake</span>
-        <Switch label="Stabilization" checked={on} onChange={(v) => setStabilize(ids, v ? { type: "smooth", strength: DEFAULT_STRENGTH } : { type: "none" })} />
+        <Switch label="Stabilization" checked={on} onChange={(v) => setStabilize(ids, v ? { type: "smooth", strength: STABILIZE_STRENGTH } : { type: "none" })} />
       </div>
       {first && (
         <Segmented
           label="How the camera moves"
           value={kind}
-          onChange={(id) => id !== kind && setStabilize(ids, id === "tripod" ? { type: "tripod" } : { type: "smooth", strength: strengths[0] ?? DEFAULT_STRENGTH })}
+          onChange={(id) => id !== kind && setStabilize(ids, id === "tripod" ? { type: "tripod" } : { type: "smooth", strength: strengths[0] ?? STABILIZE_STRENGTH })}
           options={[
             { id: "smooth", label: "Smooth", title: "The camera moves as it did, without the shake" },
             { id: "tripod", label: "Tripod", title: "The picture stands still" },

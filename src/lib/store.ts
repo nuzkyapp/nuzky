@@ -13,6 +13,7 @@ import { share } from "./share";
 import { allClips, attributeTargets, copiesOf, duplicateEdits, findClip, isFreeze, lockedClips, lookNames, mainClips, MIN_ZOOM, onVideoTrack, perProject, projectDuration, rotateEdits, sideEdits, splitBlocker, splitEdits, splitTargets, transformEdit, type TransformPatch } from "./project";
 import type { ExportOrigin } from "./exportOrigin";
 import { flipEdits, flippable, type FlipAxis } from "./flip";
+import { stabilizeOf } from "./stabilize";
 import { usePreview } from "./preview";
 import { captionLookCmds, captionTrack, restyleCaptionEdits, textScale, type CaptionLook, type StylePatch } from "./textStyle";
 import { keyWordEdits, type CaptionWordRef } from "./keywords";
@@ -1326,8 +1327,6 @@ export function setEyeContact(ids: string[], eyeContact: boolean) {
     return project.assets.some((a) => a.id === assetId && a.kind === "video") ? { type: "updateClip", clipId: c.id, eyeContact } : null;
   });
 }
-
-export const stabilizeOf = (clip: Clip): Stabilize => (clip.content.type === "media" ? (clip.content.stabilize ?? { type: "none" }) : { type: "none" });
 
 /** Steadies the camera of these video clips, or shows them as recorded again (`crates/engine/src/stabilize.rs`). */
 export function setStabilize(ids: string[], stabilize: Stabilize, coalesce?: string) {

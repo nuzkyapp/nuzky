@@ -21,6 +21,7 @@ import {
   Trash2,
   Type,
   Unlink,
+  Vibrate,
   Volume2,
   Sparkles,
   type LucideIcon,
@@ -61,6 +62,7 @@ import { BackgroundPanel, EyeContactPanel } from './Background';
 import { SeveralLook, SeveralSound, SeveralStyle, SeveralTransform, sharedFacts } from './Several';
 import { ChromaKeyPanel } from './ChromaKey';
 import { SpeedOf } from './Speed';
+import { StabilizePanel } from './Stabilize';
 
 type Panel = ComponentType<{ project: Project; items: Item[] }>;
 
@@ -73,6 +75,7 @@ const PANELS: Record<string, Panel> = {
   pickLook: SeveralLook,
   pickBackground: BackgroundPanel,
   pickKey: ChromaKeyPanel,
+  pickStabilize: StabilizePanel,
   pickEyes: EyeContactPanel,
   pickStyle: SeveralStyle,
 };
@@ -135,6 +138,7 @@ export function PickToolbar({ project, active }: { project: Project; active: str
     facts.adjust && { id: 'pickLook', label: 'Adjust', Icon: SlidersHorizontal },
     facts.adjust && { id: 'pickBackground', label: 'Background', Icon: ScanFace },
     facts.adjust && { id: 'pickKey', label: 'Chroma key', Icon: Pipette },
+    facts.video && { id: 'pickStabilize', label: 'Stabilize', Icon: Vibrate },
     facts.video && { id: 'pickEyes', label: 'Eye contact', Icon: Eye },
     detachable(project, ids).length > 0 && { id: 'detach', label: 'Detach', Icon: Unlink, run: () => detachSounds(ids) },
     ids.some((id) => canRotate(project, id)) && { id: 'rotate', label: 'Rotate', Icon: RotateCwSquare, run: () => rotateClips(ids) },

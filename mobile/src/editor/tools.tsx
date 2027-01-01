@@ -297,6 +297,7 @@ const ORDER = [
   'captionClip',
   'background',
   'chromaKey',
+  'stabilize',
   'animation',
   'motion',
   'keyframes',
