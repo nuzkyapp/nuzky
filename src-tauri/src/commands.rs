@@ -116,6 +116,7 @@ pub const COMMANDS: &[&str] = &[
     "stop_looking_at_objects",
     "maximize_window",
     "missing_media",
+    "media_dates",
     "nearby_copy",
     "nearby_edit_here",
     "nearby_poster",

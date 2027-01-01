@@ -99,12 +99,13 @@ impl Jobs {
     }
 
     /// Opening `next` stops the project work of the one open before, so `next` shows none of it, and preparing the
-    /// sound or finding the beat of files `next` does not have; `prepare_media` stops what else no clip of `next`
-    /// needs. Exports, downloads and learning the style go on.
+    /// sound, finding the beat or making the preview copy of files `next` does not have; `prepare_media` stops what
+    /// else no clip of `next` needs. Exports, downloads and learning the style go on.
     pub fn stop_project_work(&self, next: &Project) {
         for (id, cancel) in self.0.lock().unwrap().iter() {
             let (kind, asset) = id.split_once(':').unwrap_or((id, ""));
-            let gone = matches!(kind, "audio" | "beats") && !next.assets.iter().any(|a| a.id == asset);
+            let gone = matches!(kind, "audio" | "beats") && !next.assets.iter().any(|a| a.id == asset)
+                || kind == "proxy" && !next.assets.iter().any(|a| a.path == asset);
             if PROJECT_WORK.contains(&kind) || gone {
                 cancel.store(true, Ordering::Relaxed);
             }
@@ -119,13 +120,13 @@ impl Jobs {
 
 /// Exports run one at a time; captions, transcripts and style learning share one recognition slot. Project work
 /// being stopped leaves its slot at once, so the project opened next can start its own: the lock beside the models
-/// (`transcript::recognise`) makes recognition wait until the last one has let go. Sound is decoded a few files at a
-/// time.
+/// (`transcript::recognise`) makes recognition wait until the last one has let go. A stopped preview copy leaves its
+/// slot at once too. Sound is decoded a few files at a time.
 fn busy(jobs: &HashMap<String, Arc<AtomicBool>>, id: &str) -> bool {
     let kind = self::kind(id);
     let conflicts = |(running, cancel): (&String, &Arc<AtomicBool>)| {
         let running = self::kind(running);
-        let stopping = PROJECT_WORK.contains(&running) && cancel.load(Ordering::Relaxed);
+        let stopping = (PROJECT_WORK.contains(&running) || running == "proxy") && cancel.load(Ordering::Relaxed);
         match kind {
             "export" => running == "export",
             _ if RECOGNITION.contains(&kind) => RECOGNITION.contains(&running) && !stopping,
@@ -237,5 +238,48 @@ mod tests {
         assert!(jobs.register("audio:50").is_some() && jobs.register("audio:51").is_none());
         running[1].store(true, Ordering::Relaxed);
         assert!(jobs.register("audio:51").is_some(), "a file that left the project holds nobody up");
+    }
+
+    /// A cancelled preview copy leaves its slot for the next file, and switching projects stops only the copies of
+    /// files the next project does not have.
+    #[test]
+    fn a_cancelled_proxy_leaves_its_slot_and_only_absent_ones_stop_on_switch() {
+        let jobs = Jobs::default();
+        let first = jobs.register("proxy:/videos/a.mov").unwrap();
+        assert!(jobs.register("proxy:/videos/b.mov").is_none(), "one file at a time");
+        first.store(true, Ordering::Relaxed);
+        let second = jobs.register("proxy:/videos/b.mov").unwrap();
+        assert!(jobs.register("proxy:/videos/c.mov").is_none(), "the next one still waits");
+        jobs.unregister("proxy:/videos/a.mov");
+
+        let mut next = Project::new("Next");
+        let kept = serde_json::json!({
+            "id": "kept", "name": "b", "path": "/videos/b.mov", "kind": "video",
+            "durationUs": 1_000_000, "width": 1920, "height": 1080, "fps": 30.0, "hasAudio": false
+        });
+        next.assets.push(serde_json::from_value(kept).unwrap());
+        jobs.stop_project_work(&next);
+        assert!(!second.load(Ordering::Relaxed), "a proxy for an asset next still has goes on");
+        jobs.unregister("proxy:/videos/b.mov");
+
+        let absent = jobs.register("proxy:/videos/gone.mov").unwrap();
+        jobs.stop_project_work(&next);
+        assert!(absent.load(Ordering::Relaxed), "a proxy for an asset next lacks stops");
+
+        let mut win = Project::new("Win");
+        let kept_win = serde_json::json!({
+            "id": "keep", "name": "keep", "path": r"C:\Users\me\keep.mp4", "kind": "video",
+            "durationUs": 1_000_000, "width": 1920, "height": 1080, "fps": 30.0, "hasAudio": false
+        });
+        win.assets.push(serde_json::from_value(kept_win).unwrap());
+        let (keep_flag, gone_flag) = (Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+        {
+            let mut running = jobs.0.lock().unwrap();
+            running.insert(r"proxy:C:\Users\me\keep.mp4".into(), keep_flag.clone());
+            running.insert(r"proxy:C:\Users\me\gone.mp4".into(), gone_flag.clone());
+        }
+        jobs.stop_project_work(&win);
+        assert!(!keep_flag.load(Ordering::Relaxed), "a proxy for a Windows path next still has goes on");
+        assert!(gone_flag.load(Ordering::Relaxed), "a proxy for a Windows path next lacks stops");
     }
 }

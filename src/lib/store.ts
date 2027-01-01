@@ -96,6 +96,8 @@ interface EditorState {
   /** Timeline zoom in pixels per second. */
   zoom: number;
   jobs: Record<string, JobEvent>;
+  /** The files that may still need a preview copy, the one being tried or made first, by path, from the `proxy-queue` event, which can name a project's before it opens here. */
+  proxyQueue: string[];
   toasts: Toast[];
   /** Fonts of the video this computer has in another version than the video's team. */
   otherFonts: string[];
@@ -631,6 +633,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   generation: 0,
   zoom: 60,
   jobs: {},
+  proxyQueue: [],
   toasts: [],
   otherFonts: [],
   toastLift: 0,

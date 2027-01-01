@@ -4,6 +4,7 @@ import { api, errorText } from "../../lib/api";
 import { zoomPlaced } from "../../lib/clicks";
 import { followPointer } from "../../lib/drag";
 import { runAutomatically } from "../../lib/plugins";
+import { showAllMedia } from "../../lib/mediaView";
 import { fileName, importFailures, relinkedText, withoutSound } from "../../lib/importText";
 import { MAIN_TRACK, aiLocked, currentEpoch, findClip, soundStartUs, undoAction, useEditor } from "../../lib/store";
 import type { Asset, EditCmd } from "../../lib/types";
@@ -49,6 +50,8 @@ export async function importPaths(paths: string[], place?: DropTarget | { replac
   // Placeholders show at once, while the files are probed.
   const pending = paths.map((p) => ({ key: ++importKey, name: fileName(p), kind: mediaKind(p) }));
   useEditor.setState({ importing: [...useEditor.getState().importing, ...pending] });
+  // No filter hides what was just brought in.
+  showAllMedia();
   const done = () => useEditor.setState({ importing: useEditor.getState().importing.filter((i) => !pending.includes(i)) });
   try {
     const res = await api.importMedia(paths, epoch);

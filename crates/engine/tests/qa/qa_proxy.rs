@@ -187,3 +187,40 @@ fn proxy_of_8_bit_phone_video_has_the_pictures_ffmpeg_decodes() {
         assert!(worst < 2.5, "{encoder}: proxy pixels differ from FFmpeg's original by MAE {worst:.2}");
     }
 }
+
+/// A recorded call changes its size on the way, as the connection allows. The proxy shows all of every picture, as the
+/// original and its export do, and reads nothing past a smaller one.
+#[test]
+fn proxy_of_a_video_that_changes_its_size_shows_whole_pictures() {
+    if !has_encoder("libvpx-vp9") {
+        return;
+    }
+    let d = dir("proxy-resized");
+    let cache = d.join("cache");
+    std::fs::remove_dir_all(&cache).ok();
+    let part = |name: &str, size: &str| {
+        let input = format!("testsrc2=s={size}:r=30:d=0.5");
+        let encode = ["-pix_fmt", "yuv420p", "-colorspace", "bt709", "-c:v", "libvpx-vp9", "-deadline", "realtime"];
+        ff(&[&["-f", "lavfi", "-i", &input][..], &encode].concat(), &d.join(name));
+    };
+    part("small.webm", "640x360");
+    part("large.webm", "1280x720");
+    let list = d.join("parts.txt");
+    std::fs::write(&list, "file small.webm\nfile large.webm\nfile small.webm\n").unwrap();
+    let clip = d.join("call.webm");
+    ff(&["-f", "concat", "-i", list.to_str().unwrap(), "-c", "copy"], &clip);
+
+    let made = proxy::ensure_proxy(&cache, &clip, |_| Ok(())).unwrap();
+    let (mut original, mut copy) = (VideoDecoder::open(&clip).unwrap(), VideoDecoder::open_proxy(&made).unwrap());
+    // Small enough that the detail a picture loses at the proxy's size does not count.
+    let (w, h) = (160, 90);
+    let mut frames = 0;
+    while let Some((t, f)) = original.next_frame().unwrap() {
+        let (at, g) = copy.next_frame().unwrap().expect("the proxy has every frame");
+        assert_eq!(at, t);
+        let error = mae(&copy.convert(&g, at, w, h).unwrap().data, &original.convert(&f, t, w, h).unwrap().data);
+        assert!(error < 2.0, "the picture at {t} us differs by MAE {error:.2}");
+        frames += 1;
+    }
+    assert_eq!(frames, 45);
+}

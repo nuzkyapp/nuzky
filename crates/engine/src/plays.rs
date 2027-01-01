@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::Project;
@@ -64,6 +64,12 @@ pub fn known(cache_dir: &Path, source: &Path, at_once: usize) -> bool {
     }) && used(&path)
 }
 
+/// Why a try failed: `Slow` may pass on a quieter processor, `Always` will not.
+enum Fail {
+    Slow(anyhow::Error),
+    Always(anyhow::Error),
+}
+
 /// Tries whether the preview plays `source` smoothly, forwards, backwards and in jumps, while `at_once` videos like it
 /// are decoded at once, and keeps a yes for `known`. No when it cannot tell, and always on a phone, where a short try
 /// says nothing about heat and battery.
@@ -71,13 +77,22 @@ pub fn smoothly(cache_dir: &Path, source: &Path, at_once: usize, stop: &AtomicBo
     if PHONE || at_once > MOST_AT_ONCE {
         return false;
     }
-    let smooth = (0..TRIES).any(|_| match try_out(source, at_once, stop) {
-        Ok(()) => true,
-        Err(why) => {
-            log::info!("{} needs a preview copy with {at_once} at once: {why:#}", source.display());
-            false
+    let mut smooth = false;
+    for _ in 0..TRIES {
+        match try_out(source, at_once, stop) {
+            Ok(()) => {
+                smooth = true;
+                break;
+            }
+            Err(Fail::Slow(why)) => {
+                log::info!("{} needs a preview copy with {at_once} at once: {why:#}", source.display());
+            }
+            Err(Fail::Always(why)) => {
+                log::info!("{} needs a preview copy with {at_once} at once: {why:#}", source.display());
+                break;
+            }
         }
-    });
+    }
     smooth && keep(cache_dir, source, at_once).inspect_err(|e| log::warn!("Cannot keep how it plays: {e:#}")).is_ok()
 }
 
@@ -88,34 +103,38 @@ fn keep(cache_dir: &Path, source: &Path, at_once: usize) -> Result<()> {
     Ok(std::fs::write(path, serde_json::to_vec(&found)?)?)
 }
 
-/// Errs with what was too slow.
-fn try_out(source: &Path, at_once: usize, stop: &AtomicBool) -> Result<()> {
-    let mut file = VideoDecoder::open(source)?;
+/// Errs with what was too slow, or why a copy is certain.
+fn try_out(source: &Path, at_once: usize, stop: &AtomicBool) -> std::result::Result<(), Fail> {
+    let mut file = VideoDecoder::open(source).map_err(Fail::Always)?;
     let (w, h) = file.source_size();
     let scale = (PREVIEW_SIDE / f64::from(w.max(h).max(1))).min(1.0);
     let size = ((f64::from(w) * scale) as u32, (f64::from(h) * scale) as u32);
     let (duration, frame) = (file.duration_us(), file.frame_duration_us.max(1));
     let spots = (0..SPOTS)
         .map(|i| last_before_keyframe(&mut file, duration * (i * 2 + 1) / (SPOTS * 2), duration))
-        .collect::<Result<Vec<_>>>()?;
+        .collect::<std::result::Result<Vec<_>, Fail>>()?;
     let ended = AtomicBool::new(false);
-    let one = |shift: usize| -> Result<()> {
+    let one = |shift: usize| -> std::result::Result<(), Fail> {
         let mut worker = VideoWorker::spawn_for_seeking(source.to_owned());
-        let mut get = |t: i64, playing: bool, backward: bool, within: Duration| -> Result<Duration> {
-            if stop.load(Ordering::Relaxed) {
-                bail!("Stopped");
-            }
-            let started = Instant::now();
-            let patience = Patience { stop: &ended, within: Some(within) };
-            let got = worker.get(t, size, playing, Some(patience), backward);
-            if let Some(error) = worker.error() {
-                bail!(error);
-            }
-            match got {
-                Ok(Some(_)) => Ok(started.elapsed()),
-                _ => bail!("the frame at {t} us took over {} ms", within.as_millis()),
-            }
-        };
+        let mut get =
+            |t: i64, playing: bool, backward: bool, within: Duration| -> std::result::Result<Duration, Fail> {
+                if stop.load(Ordering::Relaxed) {
+                    return Err(Fail::Always(anyhow::anyhow!("Stopped")));
+                }
+                let started = Instant::now();
+                let patience = Patience { stop: &ended, within: Some(within) };
+                let got = worker.get(t, size, playing, Some(patience), backward);
+                if stop.load(Ordering::Relaxed) {
+                    return Err(Fail::Always(anyhow::anyhow!("Stopped")));
+                }
+                if let Some(error) = worker.error() {
+                    return Err(Fail::Always(anyhow::anyhow!("{error}")));
+                }
+                match got {
+                    Ok(Some(_)) => Ok(started.elapsed()),
+                    _ => Err(Fail::Slow(anyhow::anyhow!("the frame at {t} us took over {} ms", within.as_millis()))),
+                }
+            };
         const OPENING: Duration = Duration::from_millis(1500);
         get(0, false, false, OPENING)?;
         for i in 0..spots.len() {
@@ -123,7 +142,7 @@ fn try_out(source: &Path, at_once: usize, stop: &AtomicBool) -> Result<()> {
         }
         let played = PLAYED_US.min(duration);
         let from = spots[shift % spots.len()].min(duration - played);
-        let mut play = |backward: bool, share: f64| -> Result<()> {
+        let mut play = |backward: bool, share: f64| -> std::result::Result<(), Fail> {
             let limit = Duration::from_micros(played as u64).mul_f64(share).max(JUMP);
             let started = Instant::now();
             for i in 0..played / frame {
@@ -139,25 +158,39 @@ fn try_out(source: &Path, at_once: usize, stop: &AtomicBool) -> Result<()> {
         let (one, ended) = (&one, &ended);
         let run = move |shift| one(shift).inspect_err(|_| ended.store(true, Ordering::Relaxed));
         let tries: Vec<_> = (0..at_once.max(1)).map(|shift| scope.spawn(move || run(shift))).collect();
-        let results: Vec<_> =
-            tries.into_iter().map(|t| t.join().unwrap_or_else(|_| bail!("Decoding panicked"))).collect();
-        results.into_iter().collect()
+        let results: Vec<_> = tries
+            .into_iter()
+            .map(|t| t.join().unwrap_or_else(|_| Err(Fail::Always(anyhow::anyhow!("Decoding panicked")))))
+            .collect();
+        let mut first: std::result::Result<(), Fail> = Ok(());
+        for result in results {
+            match result {
+                Ok(()) => {}
+                Err(Fail::Always(e)) => return Err(Fail::Always(e)),
+                Err(Fail::Slow(e)) => {
+                    if first.is_ok() {
+                        first = Err(Fail::Slow(e));
+                    }
+                }
+            }
+        }
+        first
     })
 }
 
 /// The time just before the keyframe after the one at or before `t_us`.
-fn last_before_keyframe(file: &mut VideoDecoder, t_us: i64, duration: i64) -> Result<i64> {
-    let unknown = "The file does not say where its keyframes are";
-    let keyframe = file.keyframe_at(t_us).context(unknown)?;
+fn last_before_keyframe(file: &mut VideoDecoder, t_us: i64, duration: i64) -> std::result::Result<i64, Fail> {
+    let unknown = || Fail::Always(anyhow::anyhow!("The file does not say where its keyframes are"));
+    let keyframe = file.keyframe_at(t_us).ok_or_else(unknown)?;
     let mut at = t_us;
     while at < duration {
         at += 250_000;
-        let next = file.keyframe_at(at.min(duration)).context(unknown)?;
+        let next = file.keyframe_at(at.min(duration)).ok_or_else(unknown)?;
         if next > keyframe {
             return Ok(next - 1);
         }
         if at - keyframe > KEYFRAMES_US {
-            bail!("its keyframes are over {} s apart", KEYFRAMES_US / 1_000_000);
+            return Err(Fail::Always(anyhow::anyhow!("its keyframes are over {} s apart", KEYFRAMES_US / 1_000_000)));
         }
     }
     Ok((duration - 1).max(0))

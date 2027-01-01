@@ -308,8 +308,11 @@ fn ensure_sound(state: &AppState, project: &Project) {
 fn ensure_proxies(state: &AppState, project: &Project) {
     let app = state.app.clone();
     let skipped = state.proxy_skipped.lock().unwrap().clone();
-    for heavy in nuzky_core::prepare::proxies_to_make(project, &state.cache_dir, &state.jobs, &skipped) {
-        let nuzky_core::prepare::Heavy { asset, path, at_once } = heavy;
+    let to_make = nuzky_core::prepare::proxies_to_make(project, &state.cache_dir, &state.jobs, &skipped);
+    let paths: Vec<String> = to_make.iter().map(|heavy| heavy.asset.path.clone()).collect();
+    *state.proxy_queue.lock().unwrap() = paths.clone();
+    app.emit("proxy-queue", paths).ok();
+    for nuzky_core::prepare::Heavy { asset, path, at_once } in to_make {
         let id = format!("proxy:{}", asset.path);
         let Some(flag) = register(&app, &id) else { continue };
         let (worker, job, cache) = (app.clone(), id.clone(), state.cache_dir.clone());
@@ -320,7 +323,7 @@ fn ensure_proxies(state: &AppState, project: &Project) {
             // Video that decodes fast enough needs none; a file that cannot be read shows its error in the preview.
             if !proxy::wanted(&source).unwrap_or(false) {
                 skip(path);
-            } else if !nuzky_engine::plays::smoothly(&cache, &source, at_once, &flag) {
+            } else if !nuzky_engine::plays::smoothly(&cache, &source, at_once, &flag) && !flag.load(Ordering::Relaxed) {
                 let mut rep = Reporter::new(&app, &id, "proxy", format!("Preparing preview of {}", asset.name));
                 let result = catching(|| {
                     proxy::ensure_proxy(&cache, &source, |p| {

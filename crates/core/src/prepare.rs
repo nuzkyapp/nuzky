@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use nuzky_analysis::models_dir;
 use nuzky_engine::audio::{Chain, chains, has_audio};
-use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project};
+use nuzky_engine::model::{Asset, AssetKind, ClipContent, Project, TrackKind};
 use nuzky_engine::object::Track;
 use nuzky_vision::models::{self, Model};
 
@@ -220,8 +220,20 @@ pub struct Heavy {
     pub at_once: usize,
 }
 
+/// Records the earliest start of each media asset on `track` in `places`, keeping the lowest tier and then the
+/// earliest start there.
+fn record_places<'a>(track: &'a nuzky_engine::model::Track, tier: u8, places: &mut HashMap<&'a str, (u8, i64)>) {
+    for clip in &track.clips {
+        let ClipContent::Media { asset_id, .. } = &clip.content else { continue };
+        let place = (tier, clip.start_us);
+        places.entry(asset_id.as_str()).and_modify(|current| *current = (*current).min(place)).or_insert(place);
+    }
+}
+
 /// The videos of `project` without a proxy whose original is not known to play smoothly here (`nuzky_engine::plays`),
-/// leaving out those `skipped`. Proxy jobs of files that left the project stop, and the proxies it has count as used.
+/// leaving out those `skipped`; open-timeline videos first, those playing at once before the rest, then closed
+/// timelines, then the rest of the library. Proxy jobs of files that left the project stop, and the proxies it has
+/// count as used.
 pub fn proxies_to_make(project: &Project, cache: &Path, jobs: &Jobs, skipped: &HashSet<PathBuf>) -> Vec<Heavy> {
     let wanted: HashSet<&str> = project.assets.iter().map(|a| a.path.as_str()).collect();
     jobs.cancel_unwanted("proxy", |source| wanted.contains(source));
@@ -233,15 +245,30 @@ pub fn proxies_to_make(project: &Project, cache: &Path, jobs: &Jobs, skipped: &H
     if without.is_empty() {
         return Vec::new();
     }
+    let mut places: HashMap<&str, (u8, i64)> = HashMap::new();
+    for track in &project.tracks {
+        let tier = if track.kind == TrackKind::Video && !track.hidden { 0 } else { 1 };
+        record_places(track, tier, &mut places);
+    }
+    for (_, content) in project.closed() {
+        for track in &content.tracks {
+            record_places(track, 1, &mut places);
+        }
+    }
     let at_once = nuzky_engine::plays::at_once(project);
-    without
+    let mut heavy: Vec<_> = without
         .into_iter()
         .map(|(asset, path)| {
             let at_once = at_once.get(asset.id.as_str()).copied().unwrap_or(1);
             Heavy { asset: asset.clone(), path, at_once }
         })
         .filter(|heavy| !nuzky_engine::plays::known(cache, Path::new(&heavy.asset.path), heavy.at_once))
-        .collect()
+        .collect();
+    heavy.sort_by_key(|heavy| {
+        let (tier, start_us) = places.get(heavy.asset.id.as_str()).copied().unwrap_or((2, i64::MAX));
+        (tier, std::cmp::Reverse(heavy.at_once), start_us)
+    });
+    heavy
 }
 
 /// What is found in the frames clips show, as a job per file: the person behind whom a clip's background goes, the eyes
@@ -481,5 +508,42 @@ mod tests {
         project.apply(EditCmd::DeleteTimeline { timeline_id: first }).unwrap();
         Sound::Voice.to_prepare(&project, cache, &jobs, &HashSet::new());
         assert!(stop.load(Ordering::Relaxed) && outdated(&project));
+    }
+
+    /// The open timeline gets its copies first, those decoding more than one video at once before the rest, then the
+    /// closed timelines, then the library's.
+    #[test]
+    fn proxies_come_for_the_open_timeline_first() {
+        let dir = std::env::temp_dir().join(format!("prepare-proxies-{}", nuzky_engine::edit::new_id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cache = dir.join("cache");
+        let mut assets = Vec::new();
+        for id in ["high", "early", "late", "closed", "library"] {
+            let path = dir.join(format!("{id}.mp4"));
+            std::fs::write(&path, b"").unwrap();
+            let asset = serde_json::json!({
+                "id": id, "name": id, "path": path.to_string_lossy(), "kind": "video",
+                "durationUs": 1_000_000, "width": 1920, "height": 1080, "fps": 30.0, "hasAudio": false
+            });
+            assets.push(serde_json::from_value(asset).unwrap());
+        }
+        let mut project = Project::new("Import");
+        project.apply(EditCmd::AddAssets { assets }).unwrap();
+        project.apply(EditCmd::AddClip { asset_id: "closed".into(), start_us: Some(0), track_id: None }).unwrap();
+        project.apply(EditCmd::AddTimeline { name: None, width: None, height: None }).unwrap();
+        project.apply(EditCmd::AddClip { asset_id: "high".into(), start_us: Some(2_000_000), track_id: None }).unwrap();
+        let high = project.tracks[0].clips[0].id.clone();
+        let faster = serde_json::json!({"type": "updateClip", "clipId": high, "speed": 1.5});
+        project.apply(serde_json::from_value(faster).unwrap()).unwrap();
+        project.apply(EditCmd::AddClip { asset_id: "early".into(), start_us: Some(0), track_id: None }).unwrap();
+        project.apply(EditCmd::AddClip { asset_id: "late".into(), start_us: Some(4_000_000), track_id: None }).unwrap();
+        let jobs = Jobs::default();
+        let made = proxies_to_make(&project, &cache, &jobs, &HashSet::new());
+        let order: Vec<_> = made.iter().map(|heavy| heavy.asset.id.as_str()).collect();
+        assert_eq!(order, ["high", "early", "late", "closed", "library"]);
+        let at_once = nuzky_engine::plays::at_once(&project);
+        assert_eq!(made[0].at_once, at_once["high"]);
+        assert!(made[0].at_once > made[1].at_once);
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

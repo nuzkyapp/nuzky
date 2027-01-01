@@ -715,6 +715,17 @@ impl Scaler {
     /// `colorspace` is the YUV matrix (`SWS_CS_*`) and full range of the source and of the destination; swscale
     /// would otherwise assume BT.601.
     pub(crate) fn new(
+        src: (Pixel, u32, u32),
+        dst: (Pixel, u32, u32),
+        flags: scaling::Flags,
+        colorspace: [(i32, bool); 2],
+    ) -> Result<Self> {
+        Self::on_threads(i64::MAX, src, dst, flags, colorspace)
+    }
+
+    /// As `new`, on at most `most` threads.
+    pub(crate) fn on_threads(
+        most: i64,
         (src, src_w, src_h): (Pixel, u32, u32),
         (dst, dst_w, dst_h): (Pixel, u32, u32),
         flags: scaling::Flags,
@@ -733,7 +744,7 @@ impl Scaler {
             (c"dsth", dst_h as i64),
             (c"dst_format", AVPixelFormat::from(dst) as i64),
             (c"sws_flags", flags.bits() as i64),
-            (c"threads", scaler_threads(src, (src_w, src_h), (dst_w, dst_h))),
+            (c"threads", scaler_threads(src, (src_w, src_h), (dst_w, dst_h)).min(most)),
         ];
         for (name, value) in options {
             if unsafe { av_opt_set_int(scaler.0.cast(), name.as_ptr(), value, 0) } < 0 {

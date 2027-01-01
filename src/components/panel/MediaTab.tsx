@@ -1,7 +1,8 @@
-import { useEffect, useState } from "react";
-import { AppWindow, AudioLines, Check, Eye, Film, FolderSearch, Layers2, Monitor, MonitorDot, PictureInPicture2, Plus, Trash2, TriangleAlert, UsersRound } from "lucide-react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { AppWindow, ArrowDownWideNarrow, AudioLines, Check, Eye, Film, FolderSearch, Layers2, Monitor, MonitorDot, PictureInPicture2, Plus, SearchX, Trash2, TriangleAlert, UsersRound, X } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { closeSource, openSource, useSource } from "../../lib/source";
+import { KINDS, PERIODS, SORTS, showAllMedia, useMediaView, useViewOf, viewed } from "../../lib/mediaView";
 import { usedAssets, useEditor } from "../../lib/store";
 import { formatDuration } from "../../lib/time";
 import { openYoutube } from "../../lib/youtube";
@@ -14,7 +15,7 @@ import { api, errorText } from "../../lib/api";
 import { startRecording, useScreen } from "../../lib/screen";
 import type { ScreenWindow } from "../../lib/types";
 import type { Asset } from "../../lib/types";
-import { FadeImg, Menu, ProgressBar, lockedProps, useLockReason } from "../ui";
+import { Chip, FadeImg, IconButton, LockReason, Menu, ProgressBar, lockedProps, useLockReason } from "../ui";
 import { ImportPlaceholder, ImportTile, KindIcon, addAtPlayhead, addOverlay, addPictureInPicture, assetDragHandler, pickAndImport, pickAndRelink, removeAsset } from "./assets";
 import { EmptyShots, useEmptyShots } from "./EmptyShots";
 import { ariaKeys, useKeyLabels } from "../../lib/keys";
@@ -293,14 +294,80 @@ function RecordTile({ compact = false, className = "" }: { compact?: boolean; cl
   );
 }
 
+/** Where the focus goes when the control that had it goes away with the filter. */
+const focusSort = () => document.querySelector<HTMLElement>("[data-media-sort]")?.focus({ preventScroll: true });
+
+/** Which kinds Media shows, and a menu of the order and the time the files are from. */
+function MediaFilters({ assets, view }: { assets: Asset[]; view: ReturnType<typeof useViewOf>["view"] }) {
+  const [menu, setMenu] = useState<{ x: number; y: number; keyboard: boolean; opener: HTMLElement } | null>(null);
+  const close = () => {
+    menu?.opener.focus({ preventScroll: true });
+    setMenu(null);
+  };
+  const kinds = KINDS.filter((k) => view.kind === k.value || assets.some((a) => a.kind === k.value));
+  const sorted = SORTS.find((s) => s.value === view.sort)!.label;
+  const period = PERIODS.find((p) => p.value === view.period)!.short;
+  return (
+    <div className="mx-3.5 flex items-start gap-1.5">
+      <div role="group" aria-label="Show only" className="flex min-w-0 flex-1 flex-wrap gap-1.5">
+        {kinds.length > 1 &&
+          kinds.map((k) => (
+            <Chip key={k.value} pressed={view.kind === k.value} onClick={() => useMediaView.setState({ kind: view.kind === k.value ? null : k.value })}>
+              {k.label}
+            </Chip>
+          ))}
+        {view.period !== "any" && (
+          <Chip pressed aria-label={`${period}, show any time`} title="Show any time" onClick={() => { useMediaView.setState({ period: "any" }); focusSort(); }} className="flex items-center gap-1 pr-2!">
+            {period} <X size={12} />
+          </Chip>
+        )}
+      </div>
+      <IconButton
+        label={`Sort and filter (${sorted})`}
+        data-media-sort
+        aria-haspopup="menu"
+        aria-expanded={!!menu}
+        onClick={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          setMenu({ x: r.right, y: r.bottom + 4, keyboard: e.detail === 0, opener: e.currentTarget });
+        }}
+        className={`h-[26px]! w-[26px]! ${view.sort !== "added" ? "text-accent!" : ""}`}
+      >
+        <ArrowDownWideNarrow size={15} />
+      </IconButton>
+      {menu && (
+        <Menu
+          label="Sort and filter"
+          at={{ ...menu, align: "end" }}
+          keyboard={menu.keyboard}
+          minWidth={180}
+          onClose={close}
+          items={[
+            ...SORTS.map((s) => ({ label: s.label, checked: view.sort === s.value, run: () => useMediaView.setState({ sort: s.value }) })),
+            "separator" as const,
+            ...PERIODS.map((p) => ({ label: p.label, checked: view.period === p.value, run: () => useMediaView.setState({ period: p.value }) })),
+          ]}
+        />
+      )}
+    </div>
+  );
+}
+
 export function MediaTab() {
   const { key } = useKeyLabels();
   const assets = useEditor(useShallow((s) => s.snap?.project.assets.filter((a) => !a.emptyShot) ?? []));
   const importing = useEditor((s) => s.importing);
+  const epoch = useEditor((s) => s.snap?.sessionEpoch);
+  const { view, ready } = useViewOf(assets, epoch);
+  const shown = useMemo(() => (ready ? viewed(assets, view) : assets), [assets, view, ready]);
+  const grid = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    grid.current?.scrollTo(0, 0);
+  }, [view.kind, view.period, view.sort]);
   // While shots wait for footage, the videos and pictures to drag there come before the template's music.
   const filling = useEmptyShots().length > 0;
   const team = useVideoTeam();
-  const listed = filling ? [...assets].sort((a, b) => Number(a.kind === "audio") - Number(b.kind === "audio")) : assets;
+  const listed = filling ? [...shown].sort((a, b) => Number(a.kind === "audio") - Number(b.kind === "audio")) : shown;
   return (
     <div className="@container flex min-h-0 flex-1 flex-col gap-3.5 pt-3.5">
       <EmptyShots />
@@ -324,7 +391,12 @@ export function MediaTab() {
             <YoutubeTile compact />
             <RecordTile compact />
           </div>
-          <div className="scroll-shown grid min-h-0 grid-cols-[repeat(auto-fill,minmax(106px,1fr))] content-start gap-x-2 gap-y-3 overflow-y-auto px-3.5 pb-6">
+          {assets.length > 1 && (
+            <LockReason.Provider value={null}>
+              <MediaFilters assets={assets} view={view} />
+            </LockReason.Provider>
+          )}
+          <div ref={grid} className="scroll-shown grid min-h-0 grid-cols-[repeat(auto-fill,minmax(106px,1fr))] content-start gap-x-2 gap-y-3 overflow-y-auto px-3.5 pb-6">
             {team && (
               <>
                 <div className="col-span-full">
@@ -338,6 +410,15 @@ export function MediaTab() {
             {listed.map((a) => (
               <MediaItem key={a.id} asset={a} />
             ))}
+            {listed.length === 0 && importing.length === 0 && (
+              <div className="col-span-full flex flex-col items-center gap-1.5 px-6 py-10 text-center">
+                <SearchX size={22} className="text-muted" />
+                <p className="text-[13px] font-medium text-fg">No media matches</p>
+                <button type="button" onClick={() => { showAllMedia(); focusSort(); }} className="text-[12px] font-medium text-accent transition-colors duration-[120ms] ease-out hover:brightness-125">
+                  Show all media
+                </button>
+              </div>
+            )}
             {importing.map((i) => (
               <ImportPlaceholder key={i.key} name={i.name} onStop={i.stop} />
             ))}

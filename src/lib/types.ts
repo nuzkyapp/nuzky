@@ -292,6 +292,10 @@ export type Boot = {
    * What the Nuzky before this one left when it restarted to update (`restartToUpdate` in src/lib/updates.ts).
    */
   updateNote: string | null,
+  /**
+   * The files that may still need a preview copy, first told before the UI listened.
+   */
+  proxyQueue: Array<string>,
 };
 
 /**

@@ -409,6 +409,11 @@ function useBackendEvents() {
       }),
     );
     offs.push(listen<JobEvent>("job", (e) => onJob(e.payload)));
+    offs.push(
+      listen<string[]>("proxy-queue", (e) => {
+        if (e.payload.join("\n") !== useEditor.getState().proxyQueue.join("\n")) useEditor.setState({ proxyQueue: e.payload });
+      }),
+    );
     offs.push(listen<HeardWords>("speech-heard", (e) => onSpeechHeard(e.payload)));
     offs.push(listen<string>("agent-tool", (e) => agentUsed(e.payload)));
     offs.push(listen<ModelQuestion | null>("speech-model-question", (e) => useEditor.setState({ speechModelQuestion: e.payload })));
@@ -663,7 +668,7 @@ async function startEditor() {
   useEditor.setState({ previewUrl: boot.previewUrl, playing: boot.transport.playing, timeUs: boot.transport.tUs });
   if (boot.engineError) useEditor.setState({ engineError: boot.engineError });
   useEditor.getState().setSnap(boot.snapshot, true, true);
-  useEditor.setState({ saveState: "saved" });
+  useEditor.setState({ saveState: "saved", proxyQueue: boot.proxyQueue });
   startWhatsNew(boot.version);
   useSandbox.setState({ allowPrograms: boot.allowPrograms });
   startUpdates(boot.version, boot.updateChecks, boot.updateWay, boot.updateNote);

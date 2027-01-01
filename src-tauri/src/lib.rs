@@ -80,7 +80,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 use nuzky_engine::Project;
 use nuzky_engine::edit::{EditCmd, new_id};
@@ -118,6 +118,8 @@ pub struct AppState {
     objects_skipped: Mutex<std::collections::HashSet<String>>,
     /// Preview proxies not to make: of video that decodes fast enough, that failed or that the user stopped.
     proxy_skipped: Mutex<std::collections::HashSet<PathBuf>>,
+    /// The files told last in `proxy-queue`.
+    proxy_queue: Mutex<Vec<String>>,
     /// Saving failed when the window was closed; the next close quits without retrying the warning.
     close_failed: AtomicBool,
     /// The user agreed to cancel running work when closing the window.
@@ -126,6 +128,8 @@ pub struct AppState {
     editor_shown: AtomicBool,
     thumbs: Mutex<HashMap<String, String>>,
     filmstrips: Mutex<HashMap<String, Filmstrip>>,
+    /// Caps filmstrips made at once without holding up thumbnails.
+    filmstrip_limit: Limit,
     preview_locks: Mutex<HashMap<String, PreviewLock>>,
     bounds_text: Mutex<Option<nuzky_engine::text::TextRenderer>>,
     covers: Mutex<cover::Covers>,
@@ -164,6 +168,43 @@ struct PreviewLock {
     strip: Arc<Mutex<()>>,
 }
 
+/// Filmstrip decodes running at once, apart from thumbnails so a burst of strips does not starve them.
+const FILMSTRIPS_AT_ONCE: usize = 2;
+
+/// Caps how many jobs hold a slot at once. The slot is freed when its guard drops.
+struct Limit {
+    capacity: usize,
+    running: Mutex<usize>,
+    freed: Condvar,
+}
+
+struct LimitGuard<'a> {
+    limit: &'a Limit,
+}
+
+impl Limit {
+    fn new(capacity: usize) -> Self {
+        Self { capacity: capacity.max(1), running: Mutex::new(0), freed: Condvar::new() }
+    }
+
+    fn acquire(&self) -> LimitGuard<'_> {
+        let mut running = self.running.lock().unwrap_or_else(|e| e.into_inner());
+        while *running >= self.capacity {
+            running = self.freed.wait(running).unwrap_or_else(|e| e.into_inner());
+        }
+        *running += 1;
+        LimitGuard { limit: self }
+    }
+}
+
+impl Drop for LimitGuard<'_> {
+    fn drop(&mut self) {
+        let mut running = self.limit.running.lock().unwrap_or_else(|e| e.into_inner());
+        *running -= 1;
+        self.limit.freed.notify_one();
+    }
+}
+
 pub use nuzky_session::{HistoryPeek, Snapshot};
 
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -191,6 +232,8 @@ pub struct Boot {
     telemetry: telemetry::TelemetryStatus,
     /// What the Nuzky before this one left when it restarted to update (`restartToUpdate` in src/lib/updates.ts).
     update_note: Option<String>,
+    /// The files that may still need a preview copy, first told before the UI listened.
+    proxy_queue: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -603,6 +646,7 @@ fn boot(app: AppHandle, state: State<'_, AppState>) -> CmdResult<Boot> {
         update_note,
         crashed: diagnostics::crashed_before(),
         telemetry: telemetry::status(),
+        proxy_queue: state.proxy_queue.lock().unwrap().clone(),
     })
 }
 
@@ -854,6 +898,28 @@ async fn import_media(app: AppHandle, paths: Vec<String>, expected_epoch: Option
 fn missing_media(state: State<'_, AppState>, expected_epoch: Option<String>) -> CmdResult<Vec<String>> {
     let project = lock_session(&state.session, expected_epoch.as_deref())?.host.session.state().map_err(err)?.project;
     Ok(nuzky_session::missing(&project))
+}
+
+/// When each of the media was recorded, by id, or null where nothing says so, as when its file is gone.
+#[tauri::command]
+async fn media_dates(
+    state: State<'_, AppState>,
+    asset_ids: Vec<String>,
+    expected_epoch: Option<String>,
+) -> CmdResult<HashMap<String, Option<nuzky_engine::capture::FileDate>>> {
+    let project = lock_session(&state.session, expected_epoch.as_deref())?.host.session.state().map_err(err)?.project;
+    tauri::async_runtime::spawn_blocking(move || {
+        use nuzky_engine::model::{Asset, AssetKind};
+        let wanted = project.assets.into_iter().filter(|a| asset_ids.contains(&a.id)).collect();
+        nuzky_core::jobs::several(wanted, FILES_READ_AT_ONCE, |asset: Asset| {
+            let photo = asset.kind == AssetKind::Image;
+            (asset.id, nuzky_engine::capture::file_date(Path::new(&asset.path), photo))
+        })
+        .into_iter()
+        .collect()
+    })
+    .await
+    .map_err(err)
 }
 
 #[derive(Serialize)]
@@ -1408,7 +1474,10 @@ async fn filmstrip(app: AppHandle, asset_id: String) -> CmdResult<Option<Filmstr
             &asset_id,
             &state.filmstrips,
             |locks| &locks.strip,
-            |asset| thumbs::filmstrip(&state.cache_dir, asset),
+            |asset| {
+                let _decoding = state.filmstrip_limit.acquire();
+                thumbs::filmstrip(&state.cache_dir, asset)
+            },
         )
     })
     .await
@@ -1540,13 +1609,13 @@ fn cancel_job(state: State<'_, AppState>, id: String) {
         let _ = state.session.lock().unwrap().host.jobs.get(job, true);
         return;
     }
+    // A preview proxy the user stopped, also one still waiting its turn, stays stopped until the app restarts.
+    if let Some(source) = id.strip_prefix("proxy:") {
+        let proxy = nuzky_engine::proxy::proxy_path(&state.cache_dir, Path::new(source));
+        state.proxy_skipped.lock().unwrap().insert(proxy);
+    }
     if let Some(flag) = state.jobs.lock().unwrap().get(&id) {
         flag.store(true, std::sync::atomic::Ordering::Relaxed);
-        // A preview proxy the user stopped stays stopped until the app restarts.
-        if let Some(source) = id.strip_prefix("proxy:") {
-            let proxy = nuzky_engine::proxy::proxy_path(&state.cache_dir, Path::new(source));
-            state.proxy_skipped.lock().unwrap().insert(proxy);
-        }
         // An object the user stopped following is followed again when they say so.
         if let Some(source) = id.strip_prefix("object:") {
             state.objects_skipped.lock().unwrap().insert(source.to_owned());
@@ -1739,11 +1808,13 @@ pub fn run() {
                 copies_failed: Mutex::new(Default::default()),
                 objects_skipped: Mutex::new(Default::default()),
                 proxy_skipped: Mutex::new(Default::default()),
+                proxy_queue: Mutex::default(),
                 close_failed: AtomicBool::new(false),
                 quit_confirmed: AtomicBool::new(false),
                 editor_shown: AtomicBool::new(false),
                 thumbs: Mutex::new(HashMap::new()),
                 filmstrips: Mutex::new(HashMap::new()),
+                filmstrip_limit: Limit::new(FILMSTRIPS_AT_ONCE),
                 preview_locks: Mutex::new(HashMap::new()),
                 bounds_text: Mutex::new(None),
                 covers: Mutex::default(),
@@ -1908,6 +1979,7 @@ pub fn run() {
             import_media,
             relink_media,
             missing_media,
+            media_dates,
             thumbnail,
             waveform,
             match_gain,
