@@ -109,7 +109,7 @@ import { useSpeechAfterDownload } from '../src/speech';
 import { FIXED_TEXT, color, font, liquidGlass, time, type } from '../src/theme';
 import { Button, GlassButton, megabytes } from '../src/ui';
 import { useBack } from '../src/useBack';
-import { Region, pageOf, useHalfFolded, useRoom, useWhole } from '../src/layout';
+import { Region, pageOf, useHalfFolded, useRoom, useSides, useWhole } from '../src/layout';
 import { RailButton } from '../src/Rail';
 
 const DOCK = 62;
@@ -172,7 +172,10 @@ function Editor({ paged }: { paged: boolean }) {
   const [middle, setMiddle] = useState(0);
   const window = useRoom();
   const whole = useWhole();
+  /** The intro fits such a window also turned. */
+  const roomy = whole.layout === 'pages' || whole.layout === 'stacked';
   const halfFolded = useHalfFolded();
+  const sides = useSides();
   const sideways = !paged && window.width > window.height;
   const roomOverAi = useRoomOverAi();
   const project = snapshot?.project ?? null;
@@ -721,7 +724,7 @@ function Editor({ paged }: { paged: boolean }) {
   const covering = fullScreen || !!versions || exports || !!made || lostNotice;
   return (
     <View style={styles.screen}>
-      <Stack.Screen options={{ orientation: running && step !== 'whole' ? 'portrait' : 'default' }} />
+      <Stack.Screen options={{ orientation: running && step !== 'whole' && !roomy ? 'portrait' : 'default' }} />
       <IntroWork project={project} step={step} />
       <View
         style={styles.under}
@@ -987,7 +990,7 @@ function Editor({ paged }: { paged: boolean }) {
           </>
         )}
         {paged && toast && (
-          <View pointerEvents="box-none" style={[styles.pagedToast, { left: insets.left, right: insets.right }]}>
+          <View pointerEvents="box-none" style={[styles.pagedToast, sides]}>
             <SkippedToast kept={(view?.shorterUs ?? 0) > 0} bottom={places?.dock ? window.height - places.dock.top + 12 : insets.bottom + 8} />
           </View>
         )}
