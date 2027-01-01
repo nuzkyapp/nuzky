@@ -121,6 +121,8 @@ export class Film {
   calm = false;
   private stage: Stage = { width: 390, height: HEIGHT, top: 54, gaps: [] };
   private scale = 1;
+  /** Of the surface. expo-gl names its size only from the start, also once the window has another one. */
+  private density = 1;
   private cropped = 0;
   private left = 0;
 
@@ -185,6 +187,7 @@ export class Film {
     this.quads = new Quads(gl);
     this.pictures = files.map((file) => picture(gl, file));
     this.sized = '';
+    this.density = gl.drawingBufferWidth / this.stage.width;
     this.gl = gl;
   }
 
@@ -658,9 +661,9 @@ export class Film {
   draw(presents = true) {
     const { gl, stage, scale } = this;
     if (!gl) return;
-    const width = gl.drawingBufferWidth;
-    const height = gl.drawingBufferHeight;
-    const wide = Math.round(width);
+    const width = Math.round(stage.width * this.density);
+    const height = Math.round(stage.height * this.density);
+    const wide = width;
     const tall = Math.round((width * HEIGHT * scale) / stage.width);
     if (this.sized !== `${wide} ${tall}`) {
       this.take = target(gl, wide, tall);
