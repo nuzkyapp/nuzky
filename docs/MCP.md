@@ -1184,7 +1184,7 @@ The models `transcribe` can use, with their size and how many words each gets wr
 
 - `language` (string; optional): Language spoken in the video, such as cs, which recommended depends on; auto when left out.
 
-**Output:** `models` with their `id`, and `used_without_model`, the one `transcribe` takes by itself. In Chinese, Japanese and Korean `words_wrong_percent` counts characters.
+**Output:** `models` with their `id`, and `used_without_model`, the one `transcribe` takes by itself. In Korean `words_wrong_percent` counts characters.
 
 **Example**
 
