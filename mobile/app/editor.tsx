@@ -477,6 +477,7 @@ function Editor({ paged }: { paged: boolean }) {
   );
   /** Beside a panel the row under the preview has room for the time without the video's length. */
   const tight = sideways && middle > 0 && middle < TIGHT;
+  const narrow = !!places?.transport && places.transport.width < PLAY_ROW;
   const frameButton = (dir: 1 | -1) => {
     const Icon = dir > 0 ? StepForward : StepBack;
     return (
@@ -488,7 +489,7 @@ function Editor({ paged }: { paged: boolean }) {
         disabled={empty}
         onPress={() => stepPlayhead(dir)}
         onLongPress={() => goToEdge(dir)}
-        style={[styles.frameStep, tight && styles.frameStepTight, empty && styles.dimmed]}>
+        style={[styles.frameStep, tight && styles.frameStepTight, narrow && styles.frameStepNarrow, empty && styles.dimmed]}>
         <Icon size={18} color={color.fg} />
       </Pressable>
     );
@@ -497,7 +498,7 @@ function Editor({ paged }: { paged: boolean }) {
     <>
       <GoToEnds disabled={empty}>
         <Glass radius={18}>
-          <View style={styles.pill}>
+          <View style={[styles.pill, narrow && styles.pillNarrow]}>
             <Text maxFontSizeMultiplier={FIXED_TEXT} style={type.timecode}>
               <Timecode />
             </Text>
@@ -510,7 +511,7 @@ function Editor({ paged }: { paged: boolean }) {
         {frameButton(1)}
       </View>
       <Glass radius={18} style={lock ? styles.dimmed : undefined}>
-        <View style={[styles.pill, styles.undoPill]}>{undoRedo}</View>
+        <View style={[styles.pill, styles.undoPill, narrow && styles.undoPillNarrow]}>{undoRedo}</View>
       </Glass>
     </>
   );
@@ -1263,6 +1264,8 @@ function Bar({ floating, tint = BAR_TINT, children }: { floating: boolean; tint?
 
 /** The narrowest preview held sideways whose row has room for the video's length too. */
 const TIGHT = 410;
+/** The narrowest row with Play, the time and Undo in their full size. */
+const PLAY_ROW = 310;
 const DOCK_EDGE = 6;
 /** The least width of a dock's tool, whose longest label then fits whole. */
 const DOCK_TOOL = 56;
@@ -1382,7 +1385,9 @@ const styles = StyleSheet.create({
   pagedFaces: { marginHorizontal: -AROUND_PANEL / 2 },
   pagedToast: { position: 'absolute', top: 0, bottom: 0 },
   pill: { height: 36, paddingHorizontal: 12, gap: 4, flexDirection: 'row', alignItems: 'center' },
+  pillNarrow: { paddingHorizontal: 8 },
   undoPill: { paddingHorizontal: 14, gap: 18 },
+  undoPillNarrow: { paddingHorizontal: 11, gap: 14 },
   playSlot: {
     position: 'absolute',
     left: 0,
@@ -1396,6 +1401,7 @@ const styles = StyleSheet.create({
   },
   frameStep: { width: 44, height: 44, alignItems: 'center', justifyContent: 'center' },
   frameStepTight: { width: 36 },
+  frameStepNarrow: { width: 30 },
   play: { backgroundColor: '#ffffff', alignItems: 'center', justifyContent: 'center', boxShadow: '0px 4px 14px #00000080' },
   playGlyph: { marginLeft: 2 },
   floatingPanel: { position: 'absolute', left: 12, right: 12, gap: 8 },
