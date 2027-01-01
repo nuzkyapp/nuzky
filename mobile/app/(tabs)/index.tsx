@@ -191,6 +191,7 @@ export default function Home() {
         contentInsetAdjustmentBehavior="never"
         scrollEventThrottle={16}
         onScroll={Animated.event([{ nativeEvent: { contentOffset: { y: scrollY } } }], { useNativeDriver: true })}
+        automaticallyAdjustsScrollIndicatorInsets={!rail}
         scrollIndicatorInsets={rail ? { right: sides.right } : undefined}
         contentContainerStyle={[
           styles.content,
