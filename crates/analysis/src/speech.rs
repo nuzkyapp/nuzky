@@ -221,12 +221,13 @@ pub fn transcribe_by_region<'a>(
 /// Seconds into a region by which its text begins. The voice detector starts a region 120 ms before the speech; allowed to
 /// begin a second into it, Whisper left out first words such as "Na jednom konci" and whole sentences such as "To je
 /// všechno.".
-const SPEECH_BEGINS: f32 = 0.3;
+const SPEECH_BEGINS: f32 = 0.4;
 
 /// Speech without a pause that a text leaves out once it is this long, in samples. The decoder may stop after a short
 /// sentence and call the rest silence, as with "That's everything. Thanks for watching, and see you next week.", and it
-/// does so again whatever silence it hears. The voice detector ends a region at a shorter pause.
-const LEFT_OUT: usize = RATE / 2;
+/// does so again whatever silence it hears. The voice detector ends a region at a shorter pause. With 0.5 s here and 0.3
+/// above, twice as much was recognised again for three more of 1052 sentences.
+const LEFT_OUT: usize = RATE * 7 / 10;
 
 /// Whether segments `written` at these places leave [`LEFT_OUT`] or more between `from` and `end` uncovered in a row.
 fn leaves_out(written: impl Iterator<Item = (usize, usize)>, from: usize, end: usize) -> bool {
