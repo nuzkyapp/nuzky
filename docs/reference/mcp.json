@@ -505,7 +505,7 @@
           "name": "transcribe",
           "summary": "Recognise what is said, with a time for every word. Needed once for each recording before anything that works with words. It runs on this device unless the user has ElevenLabs transcribe, which charges their account and needs their agreement to the price. The first time for English or Czech it also downloads a model that times the words (207 or 373 MB) without asking, unless it is there.",
           "changes": ["nuzky"],
-          "output": "A job. Its result lists each file with the number of words and the language. Read them with `get_transcript`.",
+          "output": "A job. Its result lists each file with the number of words and the language. Read them with `get_transcript`. `skipped` lists files that cannot be read and, with ElevenLabs, those never sent there, such as library music (`NOT_A_RECORDING`).",
           "errors": ["CANCELLED", "MODEL_WEAK", "PRICE_UNCONFIRMED", "ELEVENLABS_NOT_CONNECTED", "ELEVENLABS_KEY", "KEY_NOT_ALLOWED", "OUT_OF_CREDITS", "ANSWER_LOST"],
           "arguments": {"language": "en"},
           "result": {

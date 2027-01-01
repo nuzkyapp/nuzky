@@ -335,7 +335,7 @@ function Start({ project, view, running, children }: { project: Project; view: T
       <Missing project={project} view={view} running={running} first />
       {children}
       {silent && !running && <Note text="No words were recognised." />}
-      {!blocker && <OnlinePrice look={online} job={job} />}
+      {!blocker && <OnlinePrice look={online} job={job} again={silent ? () => transcribe(true) : undefined} />}
       {!running && (
         <Button
           label={silent ? 'Transcribe again' : 'Transcribe'}

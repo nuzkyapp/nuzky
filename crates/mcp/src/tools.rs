@@ -2646,6 +2646,10 @@ impl Backend {
             Some(phone) => Some((phone.speech)().language),
             None => crate::speech_models::picked_language(),
         };
+        let named = args.language.clone();
+        let stays = |record: &nuzky_session::transcripts::Record| {
+            args.model.is_none() && !args.again && named.as_ref().is_none_or(|language| *language == record.language)
+        };
         let language = args.language.or_else(chosen).unwrap_or_else(|| "auto".into());
         nuzky_analysis::check_language(&language)?;
         ensure!(
@@ -2662,7 +2666,7 @@ impl Backend {
         let store = self.host.transcripts.clone();
         let mut unchanged = Vec::new();
         assets.retain(|asset| match store.get(asset) {
-            Ok(Some(record)) if online_speech::made(&record, &language) || (args.model.is_none() && !args.again) => {
+            Ok(Some(record)) if online_speech::made(&record, &language) || stays(&record) => {
                 unchanged.push(json!({"asset_id": asset.id, "words": record.words.len(), "language": record.language}));
                 false
             }

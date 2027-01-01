@@ -1268,7 +1268,7 @@ Recognise what is said, with a time for every word. Needed once for each recordi
 - `model` (string; optional): Id of an installed model from list_speech_models, absolute local .bin path, or "elevenlabs". Defaults to the user's.
 - `price_agreed` (boolean; optional): true once the user agreed to the price in PRICE_UNCONFIRMED.
 
-**Output:** A job. Its result lists each file with the number of words and the language. Read them with `get_transcript`.
+**Output:** A job. Its result lists each file with the number of words and the language. Read them with `get_transcript`. `skipped` lists files that cannot be read and, with ElevenLabs, those never sent there, such as library music (`NOT_A_RECORDING`).
 
 **Errors:** `ANSWER_LOST`, `CANCELLED`, `ELEVENLABS_KEY`, `ELEVENLABS_NOT_CONNECTED`, `KEY_NOT_ALLOWED`, `MEDIA_MISSING`, `MODEL_DECLINED`, `MODEL_MISSING`, `MODEL_WEAK`, `OUT_OF_CREDITS`, `PRICE_UNCONFIRMED`
 

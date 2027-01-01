@@ -252,6 +252,7 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
   const lock = useLock();
   const { chosen, clipIds } = useChosenClips(project);
   const { language, uncaptioned, reworded } = useCaptionFacts(project);
+  const left = useOnlineLook(uncaptioned.length > 0 ? uncaptioned : null);
   const recognised = useRecognised();
   const [picked, setPicked] = useState<number | null>();
   const [pickedLines, setPickedLines] = useState<number | null>();
@@ -325,7 +326,7 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
           onAction={() => makeCaptions(request(uncaptioned))}
         />
       )}
-      {uncaptioned.length > 0 && !busy && !track.translation && !!online?.missing.durationUs && <OnlinePrice look={online} />}
+      {uncaptioned.length > 0 && !busy && !track.translation && !!left?.missing.durationUs && <OnlinePrice look={left} />}
       <CaptionLookTabs
         project={project}
         track={track}

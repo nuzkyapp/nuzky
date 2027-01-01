@@ -57,7 +57,7 @@ export function useOnlineLook(clipIds: string[] | null = null): OnlineSpeech | n
 export async function recogniser(clipIds: string[] | null = null) {
   const look = await read(clipIds);
   if (!look.on) return useSettings.getState().speechModel;
-  set({ price: about(look.missing.price || look.again.price).toLowerCase() });
+  set({ price: about(look.missing.price || look.awaited.price || look.again.price).toLowerCase() });
   return ELEVENLABS;
 }
 
