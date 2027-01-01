@@ -4,7 +4,7 @@ import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpat
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMMIT as ORT_COMMIT, VERSION as ORT_VERSION, fetchOnnxRuntime } from './fetch-onnxruntime.mjs';
-import { buildSpeaker, speakerRuns } from './build-speaker.mjs';
+import { buildSpeaker } from './build-speaker.mjs';
 import { createDmg } from './macos-signing.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -29,13 +29,13 @@ let fedoraRpm = false;
 let ffmpegSource;
 // ONNX Runtime ships beside the app and is opened only when covers run (crates/vision/src/runtime.rs).
 const ort = await fetchOnnxRuntime();
-// The program of the natural voices (crates/vision/src/speak/natural.rs).
-const speaker = speakerRuns() ? buildSpeaker() : null;
+// The program of the natural voices and a person's own (crates/vision/src/speak/natural.rs).
+const speaker = buildSpeaker();
 // The emoji and stickers (assets/stickers) and the fonts (assets/fonts) are built into the binary; their licences go
 // with it, and so do the credits of the voices Read aloud downloads (assets/voices).
 const notices = Object.fromEntries([
   ...ort.notices.map((n) => [n, `licenses/onnxruntime/${path.basename(n)}`]),
-  ...(speaker?.notices ?? []).map((n) => [n, `licenses/nuzky-speaker/${path.basename(n)}`]),
+  ...speaker.notices.map((n) => [n, `licenses/nuzky-speaker/${path.basename(n)}`]),
   ...['stickers', 'voices'].flatMap((dir) => readdirSync(`assets/${dir}`).filter((n) => n.endsWith('.txt'))
     .map((n) => [path.join(root, 'assets', dir, n), `licenses/${dir}/${n}`])),
   ...readdirSync('assets/fonts', { withFileTypes: true }).filter((d) => d.isDirectory())
@@ -100,11 +100,13 @@ function carriedFFmpeg() {
 
 // The `nuzky` command starts the app itself, which costs the installers a few kilobytes (crates/cli/src/command.rs).
 const command = path.join(root, 'packaging', 'command', 'nuzky');
+// Where the app looks for what it opens or starts itself: usr/lib/Nuzky on Linux, beside nuzky-app.exe on Windows.
+const beside = { [ort.library]: path.basename(ort.library), [speaker.program]: path.basename(speaker.program), ...notices };
 const onPath = { '/usr/bin/nuzky': command };
 switch (process.platform) {
   case 'linux': {
     if (flatpak) {
-      config.bundle.resources = { [ort.library]: path.basename(ort.library), ...notices };
+      config.bundle.resources = { ...beside };
       break;
     }
     if (rpmHost) {
@@ -115,7 +117,7 @@ switch (process.platform) {
       // package installs only where the FFmpeg it was linked against is present. Tauri adds WebKitGTK and GTK itself.
       const sonames = ['libasound.so.2', 'libvulkan.so.1'];
       // Resources land in usr/lib/Nuzky, where the app looks.
-      config.bundle.resources = { [ort.library]: path.basename(ort.library), ...notices };
+      config.bundle.resources = { ...beside };
       fedoraRpm = bundles === 'rpm' && systemIds('ID').includes('fedora');
       if (fedoraRpm) {
         const carried = carriedFFmpeg();
@@ -148,7 +150,7 @@ switch (process.platform) {
     const [source, sourceVersion] = output('dpkg-query', ['-W', '-f=${source:Package} ${source:Version}', avcodec]).split(' ');
     ffmpegSource = `FFmpeg in the AppImage: Ubuntu's ${source} ${sourceVersion}, source https://launchpad.net/ubuntu/+source/${source}/${sourceVersion} (apt-get source ${source}=${sourceVersion}). The .deb uses the system's.`;
     // Resources land in usr/lib/Nuzky in both the AppImage and the deb, where the app looks.
-    config.bundle.resources = { [ort.library]: path.basename(ort.library), ...notices };
+    config.bundle.resources = { ...beside };
     // Allow the bundler's own AppImages to run on hosts without mounted FUSE.
     process.env.APPIMAGE_EXTRACT_AND_RUN = '1';
     break;
@@ -171,7 +173,7 @@ switch (process.platform) {
     const dlls = readdirSync(path.join(ffmpeg, 'bin')).filter(name => name.endsWith('.dll'));
     if (!dlls.some(name => name.startsWith('avcodec-'))) throw new Error('FFmpeg DLLs missing.');
     config.bundle.resources = Object.fromEntries(dlls.map(name => [path.join(ffmpeg, 'bin', name), name]));
-    Object.assign(config.bundle.resources, { [ort.library]: path.basename(ort.library) }, notices);
+    Object.assign(config.bundle.resources, beside);
     // Linked with the C runtime, as the copy of it beside nuzky-app.exe is not where this one looks.
     const launcher = path.join(target, 'launcher');
     execFileSync('cargo', ['build', '--release', '--locked', '-p', 'nuzky-launcher', '--target-dir', launcher],
@@ -269,7 +271,7 @@ function installFlatpak() {
   const put = (from, to, mode = '644') => run('install', [`-Dm${mode}`, from, path.join(dest, to)]);
   put(path.join(target, 'release', 'nuzky-app'), 'bin/nuzky-app', '755');
   put(command, 'bin/nuzky', '755');
-  for (const [from, to] of Object.entries(config.bundle.resources)) put(path.resolve('src-tauri', from), `lib/Nuzky/${to}`);
+  for (const [from, to] of Object.entries(config.bundle.resources)) put(path.resolve('src-tauri', from), `lib/Nuzky/${to}`, from === speaker.program ? '755' : '644');
   put('LICENSE', `share/licenses/${id}/LICENSE`);
   put('src-tauri/icons/icon.png', `share/icons/hicolor/512x512/apps/${id}.png`);
   put('src-tauri/icons/128x128@2x.png', `share/icons/hicolor/256x256/apps/${id}.png`);
@@ -302,7 +304,7 @@ const info = [
   ...(fedoraRpm ? [] : [output('ffmpeg', ['-version'])]),
   ffmpegSource,
   `ONNX Runtime ${ORT_VERSION} from ${ort.url} (SHA-256 ${ort.sha256}), source https://github.com/microsoft/onnxruntime/tree/${ORT_COMMIT} with the dependencies its cmake/deps.txt pins.`,
-  ...(speaker ? [`nuzky-speaker from ${speaker.source} with packaging/speaker/audio.cpp.patch.`] : []),
+  `nuzky-speaker from ${speaker.source} with packaging/speaker/audio.cpp.patch.`,
   'The rest of the corresponding source is collected by hand: docs/BUILDING.md, Redistribution.',
 ];
 if (process.platform === 'darwin') {

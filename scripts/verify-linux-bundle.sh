@@ -51,6 +51,14 @@ if ! $debian_like && [ "${#rpms[@]}" -eq 0 ] && [ "${#images[@]}" -eq 0 ] && [ "
   exit 1
 fi
 
+# nuzky-speaker starts where it was put, also without a graphics driver, and names at least the processor.
+speaker_starts() {
+  "$1" devices | jq -e '.devices | any(.kind == "cpu")' >/dev/null || {
+    echo "$1 does not start" >&2
+    exit 1
+  }
+}
+
 verify_rpm() {
   one .rpm "${rpms[@]}"
   rpm -qlpv "${rpms[0]}" >"$target/release/rpm-contents.txt"
@@ -77,8 +85,9 @@ verify_rpm() {
   # Every library the binary and the FFmpeg it may carry link must be in the package or a requirement, or the package
   # installs where it cannot start.
   carried="$(mktemp -d)"
-  (cd "$carried" && rpm2archive -n "${rpms[0]}" | tar -x --wildcards './usr/lib/Nuzky/*.so*')
+  (cd "$carried" && rpm2archive -n "${rpms[0]}" | tar -x --wildcards './usr/lib/Nuzky/*.so*' './usr/lib/Nuzky/nuzky-speaker')
   libdir="$carried/usr/lib/Nuzky"
+  speaker_starts "$libdir/nuzky-speaker"
   for soname in $(objdump -p "$binary" "$libdir"/lib{av,sw,x26}*.so* | awk '/NEEDED/ {print $2}' | sort -u); do
     if [ -f "$libdir/$soname" ]; then continue; fi
     case "$soname" in
@@ -155,6 +164,7 @@ verify_appimage() {
       exit 1
     fi
   done
+  speaker_starts "$extract/squashfs-root/usr/lib/Nuzky/nuzky-speaker"
   stat --printf='%n: %s bytes\n' "${images[0]}"
 }
 
@@ -174,6 +184,7 @@ verify_deb() {
     exit 1
   }
   "$unpacked/usr/bin/nuzky" version
+  speaker_starts "$unpacked/usr/lib/Nuzky/nuzky-speaker"
   rm -rf "$unpacked"
   for lib in "${ggml_libs[@]}"; do
     grep -Eq "^-.* (\./)?usr/lib/Nuzky/${lib//./\\.}\$" "$target/release/deb-contents.txt" || {

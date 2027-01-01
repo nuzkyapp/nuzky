@@ -125,6 +125,10 @@ jobs:
             if (-not (Test-Path (Join-Path $dir $dll))) { throw "$dll is missing beside nuzky-app.exe" }
           }
           Get-ChildItem $dir -Filter *.dll | Select-Object Name, Length | Format-Table -AutoSize
+          # The runner has no graphics driver, which nuzky-speaker must start without.
+          $devices = (& (Join-Path $dir 'nuzky-speaker.exe') devices | ConvertFrom-Json).devices
+          $devices | Format-Table -AutoSize
+          if ($devices.kind -notcontains 'cpu') { throw 'nuzky-speaker.exe does not start' }
       # Every installer brings the `nuzky` command (docs/BUILDING.md, The nuzky command).
       - name: Verify the command of the Windows installer
         if: runner.os == 'Windows' && matrix.part == 'installers'

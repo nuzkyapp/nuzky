@@ -7,3 +7,5 @@ skills/nuzky-edit/SKILL.md text eol=lf
 # Written by crates/cli/tests/cli/reference.rs and compared with what the program says.
 docs/MCP.md linguist-generated=true text eol=lf
 docs/CLI.md linguist-generated=true text eol=lf
+# git apply takes the patch only with the line ends of the sources it changes.
+packaging/speaker/* text eol=lf

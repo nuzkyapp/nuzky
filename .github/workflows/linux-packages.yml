@@ -11,7 +11,9 @@ on:
       - .github/workflows/linux-packages.yml
       - packaging/command/**
       - packaging/flatpak/**
+      - packaging/speaker/**
       - scripts/build-bundles.mjs
+      - scripts/build-speaker.mjs
       - scripts/check-command.sh
       - scripts/fetch-onnxruntime.mjs
       - scripts/setup-fedora-deps.sh
