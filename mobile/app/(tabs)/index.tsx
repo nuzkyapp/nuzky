@@ -227,9 +227,7 @@ export default function Home() {
         {!led && !beside && (
           <View style={[styles.titleRow, leftPage && [styles.titleBeside, { left: leftPage.left + 28, width: leftPage.width - 56 }]]}>
             {selection || !hasTeams ? <ScreenTitle>{selection ? `${selection.length} selected` : 'Projects'}</ScreenTitle> : <HomeSwitcher />}
-            {selecting
-              ? !rail && stop
-              : (!rail || layout === 'sideways') && <GlassButton Icon={Ellipsis} label="More" onPress={more} />}
+            {(!rail || layout === 'sideways') && (selecting ? stop : <GlassButton Icon={Ellipsis} label="More" onPress={more} />)}
           </View>
         )}
         {allShown && <ComputerRow />}
@@ -318,7 +316,7 @@ export default function Home() {
           />
         </EdgeButtons>
       )}
-      {rail && (selecting || layout !== 'sideways') && (
+      {rail && layout !== 'sideways' && (
         <EdgeButtons order={1}>{selecting ? stop : <GlassButton Icon={Ellipsis} label="More" onPress={more} />}</EdgeButtons>
       )}
       <CrashNotice bottom={tabTop + 12} />
