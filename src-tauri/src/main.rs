@@ -2,6 +2,11 @@
 
 fn main() {
     // SAFETY: no other thread exists yet.
+    #[cfg(target_os = "linux")]
+    unsafe {
+        nuzky_app::system_libva::prefer()
+    };
+    // SAFETY: no other thread exists yet.
     unsafe { nuzky_analysis::keep_vulkan_fp32() };
     #[cfg(all(target_os = "macos", debug_assertions))]
     nuzky_app::test_bridge::take_token();

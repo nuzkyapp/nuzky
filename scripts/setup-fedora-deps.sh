@@ -35,7 +35,7 @@ fi
     rust cargo nodejs22 nodejs22-npm \
     webkit2gtk4.1-devel gtk3-devel libsoup3-devel alsa-lib-devel dbus-devel openssl-devel librsvg2-devel \
     vulkan-loader-devel vulkan-headers glslc \
-    x264-devel x265-devel svt-av1-devel libdav1d-devel lame-devel libvpl-devel 'pkgconfig(ffnvcodec)' zlib-devel bzip2-devel xz-devel
+    x264-devel x265-devel svt-av1-devel libdav1d-devel lame-devel libvpl-devel libva-devel libdrm-devel 'pkgconfig(ffnvcodec)' zlib-devel bzip2-devel xz-devel
 } >&2
 
 if [ ! -f "$PREFIX/.ready" ]; then
@@ -55,7 +55,7 @@ if [ ! -f "$PREFIX/.ready" ]; then
     ./configure --prefix="$PREFIX" --enable-shared --disable-static --enable-gpl --enable-version3 \
       --disable-autodetect --disable-network --disable-programs --disable-doc --disable-avdevice --disable-avfilter \
       --enable-libx264 --enable-libx265 --enable-libsvtav1 --enable-libdav1d --enable-libmp3lame \
-      --enable-libvpl --enable-ffnvcodec --enable-nvenc --enable-zlib --enable-bzlib --enable-lzma
+      --enable-libvpl --enable-vaapi --enable-libdrm --enable-ffnvcodec --enable-nvenc --enable-zlib --enable-bzlib --enable-lzma
     make -j"$(nproc)"
     make install
     install -Dm644 COPYING.GPLv3 LICENSE.md -t "$PREFIX/licenses"
