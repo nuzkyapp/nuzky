@@ -1381,7 +1381,7 @@ Find things in the video: repeated sentences, filler words, silences, loudness, 
 Local analysis, by kind. The guide's topic named with a kind (get_guide) says what its result means and what to do with it.
 
 Of the whole timeline, without asset_id, answering at once with words numbered exactly as get_transcript (same transcript_key); TRANSCRIPT_MISSING while a heard clip is untranscribed:
-- retakes (topic cut; takes and takes_key: topic restore): groups of attempts at one sentence, also inside one sentence: sentences, keep (an index), why; fillers; maybe_fillers, words that may carry meaning, yours to decide; unfinished, words said again right after; review, with a reason; suggested_delete: INCLUSIVE word ranges ready for edit_transcript delete. Sentences and fillers are from-to [what is wrong with it] text; get_transcript times the words.
+- retakes (topic cut; takes and takes_key: topic restore): groups of attempts at one sentence, also inside one sentence: sentences, keep (an index), why; fillers; maybe_fillers, yours to decide; unfinished, words said again right after; review, with a reason; suggested_delete: INCLUSIVE word ranges ready for edit_transcript delete. Sentences and fillers are from-to [what is wrong with it] text; get_transcript times the words.
 - fillers (topic cut): fillers and maybe_fillers as in retakes and hesitations {after_word,start_us,end_us}, voice of at least 0.15 s between two words of one clip.
 - emphasis (topic zoom): zooms {from,to,start_us,end_us,text,score,scale}, sentences of 1.2-8 s and three words or more, loudness against the median sentence; scale 1.15-1.3 by score.
 AUDIO_NOT_READY names a job that prepares the sound of the files; wait with job action wait, then analyze again.
@@ -1396,7 +1396,7 @@ Of one file, with asset_id, as a job, in source microseconds:
 - loudness: dbfs, RMS per window_us from range_us[0] on (up to 600 values, or 3000 with window_us given), loudest [[at_us, dbfs]] in 0.1 s, integrated_lufs (null for silence) and true_peak_dbtp of the whole file.
 - scenes: threshold (0.18), min_gap_us (300000).
 - beats of a song (topic beats): bpm (folded into 78-160), confidence 0..1 (under 0.3 there is no steady beat to cut to), beats (how many), first_downbeat (index of the first beat that starts a 4/4 bar), steady_from_us (beats before it continue its grid back through an intro), beats_us from index first_listed on (past 64 beats only those in range_us), drops [{beat, at_us, rise_db}] and sections [{beat, at_us, level_db}].
-- fillers: hesitation sounds and words that may fill a sentence in the file's stored words, stutters in Czech and English, and hesitations; transcribe first.
+- fillers: hesitation sounds, filler words and stutters in the file's stored words and hesitations; transcribe first.
 
 </details>
 

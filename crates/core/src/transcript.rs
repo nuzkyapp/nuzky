@@ -242,7 +242,7 @@ fn rough_cut(
     let mut after = (project.clone(), None);
     if !ranges.is_empty() {
         let (cuts, removed_us, plan) = planned(project, derived, ranges, hesitations, &kinds)?;
-        let derived = derived.on(&plan.preview);
+        let derived = Derived::new(&plan.preview, derived.sources.clone(), Vec::new());
         (rough.cuts, rough.removed_us, rough.start_us) = (cuts, removed_us, plan.ranges[0].start_us);
         rough.edits.push(plan.edit);
         after = (plan.preview, Some(derived));

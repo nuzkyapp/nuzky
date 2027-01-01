@@ -3249,7 +3249,7 @@ impl Backend {
         }
         let mut sped_up = Value::Null;
         if let Some(speed) = speed {
-            let derived = derived.on(&project);
+            let derived = transcript::Derived::new(&project, derived.sources.clone(), Vec::new());
             let pauses = transcript::pause_ranges(
                 &project,
                 &derived,
