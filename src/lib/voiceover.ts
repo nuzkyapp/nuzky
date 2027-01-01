@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
-import { api, errorText } from "./api";
+import { api, errorText, plainError } from "./api";
 import { usePreview } from "./preview";
 import { aiLocked, currentEpoch, projectDuration, undoAction, useEditor } from "./store";
 import { US, formatTime } from "./time";
@@ -113,7 +113,7 @@ async function openMicrophone() {
     if (still()) useVoiceover.setState({ phase: "ready", microphone, unsaved, asking: false });
   } catch (e) {
     const { unsaved } = await api.voiceoverState().catch(() => ({ unsaved: false }));
-    if (still()) useVoiceover.setState({ phase: "ready", microphone: null, unsaved, asking: false, error: errorText(e) });
+    if (still()) useVoiceover.setState({ phase: "ready", microphone: null, unsaved, asking: false, error: plainError(errorText(e)) });
   }
 }
 
