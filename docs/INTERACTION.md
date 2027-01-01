@@ -580,6 +580,13 @@ Signed in to the same account, on the same network and with Nuzky open on both, 
 - **Changed on both** while they were apart: neither is touched until the user chooses on the phone which one goes on; the other one stays in Versions on the device it was made on.
 - **Deleting** a project the phone has too moves it to the Trash on both, unless it was changed on the other one since, which brings it back. Undo brings it back on both. A project that is only missing is never deleted anywhere.
 
+### A phone that folds
+The phone app lays itself out by the window and its safe areas, never by the device, so Split View works as well. What stands where is in `mobile/README.md` (Windows with the controls at the side).
+
+- **Opening, closing, turning or folding the phone** keeps the screen, its scroll, what is selected and what is typed.
+- **Every window has every function.** What moves is its place: the tabs and a screen's round buttons go to the edge with the controls, where the system keeps its own.
+- **On two pages** Home has the last project on the left page, which stays while the projects on the right one scroll; while projects are being selected it is dimmed and takes no taps. New project and the shots of a template have the library on the left and what is picked from it on the right, where a tap on a picked clip takes it out.
+
 ### Teams on the phone
 The phone's own screens are in `mobile/README.md` (Teams); what has to hold is here.
 
