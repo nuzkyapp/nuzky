@@ -271,23 +271,25 @@ function RecordingIndicator() {
   );
 }
 
-/** Opens and closes the AI panel; it stays open or closed across launches. "Ask AI" while closed, "AI" in `accent` while open. */
+/** Opens and closes the AI panel; it stays open or closed across launches. White while closed, in `accent` while open, as wide either way. In a small window the reels leave room only for "AI". */
 function AiToggle() {
   const { withKey } = useKeyLabels();
+  const reels = useReels((s) => s.open);
+  const short = useWindowSize().w < 1280 && reels;
   const open = useDock((s) => s.open);
   const working = useAgent((s) => s.status !== "idle");
   return (
     <Button
-      variant={open ? "accent" : "ghost"}
+      variant={open ? "accent" : "plain"}
       pill
       data-ai-toggle
       aria-pressed={open}
       title={open ? withKey("Close AI", "aiPanel") : working ? `${withKey("Open AI", "aiPanel")}. It is still working.` : withKey("Open AI", "aiPanel")}
       onClick={togglePanel}
-      className={`h-[34px] gap-[7px] font-medium! ${open ? "px-3.5" : "w-[94px] px-0 text-fg/[.87]! shadow-[inset_0_0_0_1px_rgb(255_255_255/.08)] hover:text-fg!"}`}
+      className={`h-[34px] gap-[7px] px-0 font-semibold! ${short ? "w-16" : "w-[106px]"} ${open ? "" : "bg-fg! text-black! hover:bg-white!"}`}
     >
-      {working && !open ? <Loader2 size={16} className="animate-spin text-accent" /> : <Sparkles size={16} className={open ? "text-accent" : "text-muted"} />}
-      {open ? "AI" : "Ask AI"}
+      {working && !open ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} className={open ? "text-accent-light" : ""} />}
+      {short ? "AI" : "Ask AI"}
     </Button>
   );
 }
@@ -425,7 +427,6 @@ export function TopBar() {
         {(reels || comparing) && <AiRunCapsule />}
         <RecordingIndicator />
         <JobIndicator />
-        <AiToggle />
         <div className="flex items-center">
           {(cover || reels) && (
             <>
@@ -442,9 +443,10 @@ export function TopBar() {
             <Settings size={16} />
           </IconButton>
         </div>
-        {/* The quality the video exports at sits just before Export; the cover and the reels export their own. */}
+        {/* The quality the video exports at sits by Export; the cover and the reels export their own. */}
         {!cover && !reels && !comparing && <QualityChip />}
         {!cover && !comparing && <DeliverableSwitch />}
+        <AiToggle />
         {exporting ? (
           <ExportCapsule />
         ) : comparing ? null : (
