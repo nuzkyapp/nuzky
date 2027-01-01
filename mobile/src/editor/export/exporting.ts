@@ -3,7 +3,7 @@ import { requestPermissionsAsync } from 'expo-media-library/next';
 import { Platform } from 'react-native';
 import { create } from 'zustand';
 
-import { changeOptions, defaultPart, partName, rememberOptions, startOptions, type SavedOptions } from '../../../../src/lib/exportOptions';
+import { changeOptions, defaultPart, partName, rememberOptions, savedFormat, startOptions, type SavedOptions } from '../../../../src/lib/exportOptions';
 import { fileName as nameOf } from '../../../../src/lib/importText';
 import type { ExportModels, ExportRequest, ThumbnailFormat, TimeRange, TimelineFormat } from '../../../../src/lib/types';
 import { exportedPath } from '../../ai';
@@ -94,7 +94,7 @@ export function openExport() {
   set({
     ...CLOSED,
     open: true,
-    options: { ...startOptions(project.canvas, kept, null), srt: !!kept.srt, chapters: !!kept.chapters, hdr: !!kept.hdr },
+    options: { ...startOptions(project.canvas, kept, null), ...savedFormat(kept), srt: !!kept.srt, chapters: !!kept.chapters, hdr: !!kept.hdr },
     firstPart: defaultPart(project, picked ?? (selection ? [selection.clipId] : []), transport.tUs),
   });
   call('pause').catch(() => {});
