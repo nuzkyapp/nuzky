@@ -669,7 +669,7 @@ export function Timeline({ project, bottomInset, compact: low, strip, missing, o
           scrollEnabled={still}
           showsHorizontalScrollIndicator={false}
           scrollEventThrottle={16}
-          contentContainerStyle={{ width: contentWidth }}
+          contentContainerStyle={[{ width: contentWidth }, !!strip && styles.stripLanes]}
           onScrollBeginDrag={() => {
             dragging.current = true;
             onScrubbing(true);
@@ -1038,7 +1038,9 @@ const COVER = COVER_SIDE + 24;
 const styles = StyleSheet.create({
   timeline: { flex: 1, backgroundColor: color.well, borderTopWidth: 1, borderTopColor: color.hairline },
   compact: { flex: 0, height: 128, paddingTop: TOP_PAD, borderTopWidth: 0 },
-  strip: { flex: 1, height: undefined, paddingTop: 8 },
+  strip: { flex: 1, height: undefined, paddingTop: 0 },
+  /** Inside what scrolls, so the frame of a selected clip shows over it. */
+  stripLanes: { paddingTop: 8 },
   lanes: { flexGrow: 1 },
   content: { flex: 1 },
   rulerPlace: { position: 'absolute', top: 0, left: 0, right: 0, height: RULER, backgroundColor: color.well },
