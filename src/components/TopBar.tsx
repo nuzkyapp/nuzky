@@ -15,7 +15,7 @@ import { editHere } from "../lib/nearby";
 import { OWN_DOWNLOAD } from "../lib/ownVoice";
 import { voiceShown } from "../lib/readAloud";
 import { useVoiceover } from "../lib/voiceover";
-import { READ_ONLY, readOnlyWhy, openExport, openLibrary, projectDuration, restoreVersion, stopEnhancing, stopStabilizing, useLockWhy, useEditor, whenIdle } from "../lib/store";
+import { exportBlocked, READ_ONLY, readOnlyWhy, openExport, openLibrary, projectDuration, restoreVersion, stopEnhancing, stopStabilizing, useLockWhy, useEditor, whenIdle } from "../lib/store";
 import type { ProjectVersion } from "../lib/types";
 import { Button, IconButton, Menu, Segmented } from "./ui";
 import { ExportCapsule, useExportCapsuleShown } from "./ExportCapsule";
@@ -377,8 +377,9 @@ export function TopBar() {
   const reels = useReels((s) => s.open) && !cover;
   const empty = !snap || projectDuration(snap.project) === 0;
   const exporting = useExportCapsuleShown();
-  // The preview shows a version of the AI's then, and Export would export the project.
   const comparing = useEditor((s) => s.comparing !== null);
+  // The editor shows a version of the AI's or an agent's copy then, and Export would export the project.
+  const exportWaits = useEditor(exportBlocked);
   const buttonsInBar = useWindowButtons((s) => s.inBar);
   const readOnly = !!snap?.readOnly;
   return (
@@ -424,7 +425,7 @@ export function TopBar() {
         </div>
       </div>
       <div data-arrives className="flex items-center justify-end gap-2">
-        {(reels || comparing) && <AiRunCapsule />}
+        {reels && <AiRunCapsule />}
         <RecordingIndicator />
         <JobIndicator />
         <div className="flex items-center">
@@ -444,18 +445,18 @@ export function TopBar() {
           </IconButton>
         </div>
         {/* The quality the video exports at sits by Export; the cover and the reels export their own. */}
-        {!cover && !reels && !comparing && <QualityChip />}
+        {!cover && !reels && <QualityChip />}
         {!cover && !comparing && <DeliverableSwitch />}
         <AiToggle />
         {exporting ? (
           <ExportCapsule />
-        ) : comparing ? null : (
+        ) : (
           <Button
             data-spot="export"
             variant="primary"
             pill
-            disabled={empty || reels}
-            disabledReason={reels ? "Each reel exports on its own: open it from its card" : "Add a clip to the timeline to export"}
+            disabled={empty || reels || !!exportWaits}
+            disabledReason={exportWaits ?? (reels ? "Each reel exports on its own: open it from its card" : "Add a clip to the timeline to export")}
             aria-label={cover ? "Export cover" : "Export"}
             title={withKey(cover ? "Export cover" : "Export video", "export")}
             onClick={cover ? () => void exportCover() : openExport}

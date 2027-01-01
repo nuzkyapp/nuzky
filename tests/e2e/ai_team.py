@@ -11,8 +11,13 @@ return l && {names: l.looks.map((x) => x.name), finished: l.looks.map((x) => x.f
 TITLES = """return window.__nuzky.store.getState().snap.project.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === 'text')
   .sort((a, b) => a.startUs - b.startUs).map((c) => c.content.text);"""
 TABS = "return [...document.querySelectorAll('[data-team-tabs] [role=tab]')].map((t) => [t.textContent.trim(), t.getAttribute('aria-selected')])"
-CARDS = """return [...document.querySelectorAll('[data-look]')].map((c) => ({text: c.innerText, chosen: c.getAttribute('aria-selected') === 'true',
+CARDS = """return [...document.querySelectorAll('[data-team-tabs] [role=tab]')].map((c) => ({text: c.getAttribute('aria-label'), chosen: c.getAttribute('aria-selected') === 'true',
   picture: !!c.querySelector('img')?.naturalWidth}))"""
+# The titles the project itself has, whatever the editor shows in its place, and those drawn on the timeline.
+OWN = """const s = window.__nuzky.store.getState();
+  return (s.own ?? s.snap).project.tracks.flatMap((t) => t.clips).filter((c) => c.content.type === 'text').map((c) => c.content.text);"""
+DRAWN = "return [...document.querySelectorAll('section[aria-label=Timeline] [data-clip-id]')].map((c) => c.innerText).join(' ')"
+ACTIONS = '[data-version-actions]'
 MENU = '[role=menu][aria-label=Agents]'
 
 
@@ -68,8 +73,14 @@ def ai_team_looks(r):
     r.check('they go on from what the first one read, each in a conversation of its own',
             len(forks) == 3 and len({f['session'] for f in forks} | {first['session']}) == 4
             and all(f['argv'][f['argv'].index('--resume') + 1] == first['session'] for f in forks), [f['argv'][-6:] for f in forks])
+    r.check('the timeline and the preview show what the open agent has made so far, and the project stays as it was',
+            wait(lambda: r.s.run(TITLES) == ['Spotlight'] and 'Spotlight' in r.s.run(DRAWN), 15) and r.s.run(OWN) == [], [r.s.run(TITLES), r.s.run(DRAWN), r.s.run(OWN)])
+    r.check('each agent has a frame of its work', wait(lambda: all(c['picture'] for c in r.s.run(CARDS)), 15), r.s.run(CARDS))
     r.shot('working')
+    r.s.run('window.__nuzky.store.getState().seek(1500000)')
     r.s.run("document.querySelectorAll('[data-team-tabs] [role=tab]')[1].click()")
+    r.check('another tab shows the work of that agent at the same moment', wait(lambda: r.s.run(TITLES) == ['Magazine'] and 'Magazine' in r.s.run(DRAWN), 10)
+            and r.s.run('return window.__nuzky.store.getState().timeUs') == 1500000, [r.s.run(TITLES), r.s.run(DRAWN)])
     send(r, 'Make it louder')
     r.check('a message meanwhile reaches the agents and leaves their tabs', wait(lambda: (r.work / 'fake/steered.jsonl').exists() and 'louder' in (r.work / 'fake/steered.jsonl').read_text(), 5)
             and len(r.s.run(TABS)) == 3, r.s.run(TABS))
@@ -80,33 +91,40 @@ def ai_team_looks(r):
     r.check('all three versions are kept, the cut-short one marked', looks['names'] == ['Spotlight', 'Magazine', 'Brick wall'] and looks['finished'] == [True, True, False], looks)
     r.check('the lock of the project leaves no card of its own', 'Making 3' not in panel(r)['text'], panel(r)['text'])
     r.check('nor a notice', not any('Making 3' in t for t in r.s.run('return window.__nuzky.store.getState().toasts.map((t) => t.text)')), r.s.run('return window.__nuzky.store.getState().toasts.map((t) => t.text)'))
-    r.check('the project has the shared cut only', r.s.run(TITLES) == [] and r.state()['tracks'] != before, r.s.run(TITLES))
+    r.check('the version of the agent watched last stays on the timeline to compare, and the project has the shared cut only',
+            wait(lambda: r.s.run('return window.__nuzky.store.getState().comparing?.version') == looks['versions'][1], 10) and r.s.run(TITLES) == ['Magazine'] and r.s.run(OWN) == [], [r.s.run(TITLES), r.s.run(OWN)])
     r.check('nothing of the agents is left on the computer', wait(lambda: left(r) == [], 15), left(r))
     r.shot('ready')
+    r.s.run('document.activeElement?.blur()')
+    r.key('Escape')
+    r.check('Esc shows the project again', wait(lambda: r.s.run(TITLES) == [] and r.state()['tracks'] != before, 5), r.s.run(TITLES))
 
     click(r, 'Compare')
-    r.check('the versions take the timeline\'s place, each with its picture', wait(lambda: (c := r.s.run(CARDS)) and len(c) == 3 and all(x['picture'] for x in c), 30), r.s.run(CARDS))
+    r.check('the versions show over the chat, each with its picture', wait(lambda: (c := r.s.run(CARDS)) and len(c) == 3 and all(x['picture'] for x in c), 30), r.s.run(CARDS))
     r.s.run('window.__nuzky.store.getState().seek(1500000)')
     r.shot('compare-first')
-    r.check('Export, which would export the project, rests while a version plays', not r.s.run("return [...document.querySelectorAll('header button')].some((b) => b.textContent.trim() === 'Export')"))
+    r.check('Export, which would export the project, rests while a version plays', r.s.run("return [...document.querySelectorAll('header button')].find((b) => b.textContent.trim() === 'Export')?.getAttribute('aria-disabled')") == 'true')
     r.check('each version says what sets it apart', all('title' in c['text'] for c in r.s.run(CARDS)), r.s.run(CARDS))
     r.s.run('window.__nuzky.store.getState().togglePlay()')
     time.sleep(0.5)
-    r.s.run('document.activeElement?.blur()')
-    r.key('ArrowRight')
+    r.s.run("const t = document.querySelector('[data-team-tabs] [aria-selected=true]'); t.focus(); t.dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowRight', bubbles: true, cancelable: true}))")
     r.check('an arrow switches to the next version while it plays', wait(lambda: r.s.run(CARDS)[1]['chosen'], 5) and r.s.run('return window.__nuzky.store.getState().playing'), r.s.run(CARDS))
     r.s.run('window.__nuzky.api.pause()')
     r.s.run('window.__nuzky.store.getState().seek(1500000)')
+    r.check('with its own timeline', wait(lambda: 'Magazine' in r.s.run(DRAWN), 5), r.s.run(DRAWN))
+    r.s.run('document.activeElement?.blur()')
+    r.key('ArrowRight')
+    r.check('elsewhere the arrows move the playhead as ever', wait(lambda: r.s.run('return window.__nuzky.store.getState().timeUs') > 1500000, 5) and r.s.run(CARDS)[1]['chosen'])
     r.shot('compare-second')
     if resize(r, 1024, 640):
         r.shot('compare-small')
-        fits = r.s.run("""const box = document.querySelector('section[aria-label=Versions]').getBoundingClientRect();
-          return [...document.querySelectorAll('section[aria-label=Versions] button, [data-look]')].every((e) => { const b = e.getBoundingClientRect(); return b.left >= box.left && b.right <= box.right; });""")
+        fits = r.s.run("""const box = document.querySelector('aside[aria-label=AI]').getBoundingClientRect();
+          return [...document.querySelectorAll('[data-team-tabs] [role=tab], [data-version-actions] button')].every((e) => { const b = e.getBoundingClientRect(); return b.left >= box.left && b.right <= box.right && b.bottom <= box.bottom; });""")
         r.check('the versions fit the smallest window', fits, fits)
         resize(r, 1440, 900)
     r.s.run("window.__nuzky.store.getState().edit({type: 'renameProject', name: 'x'})")
     r.check('nothing edits the project meanwhile', r.s.run("return window.__nuzky.store.getState().toasts.map((t) => t.text)")[-1:] == ['Use a version or keep the project as it is, then edit.'], r.s.run("return window.__nuzky.store.getState().toasts.map((t) => t.text)"))
-    r.s.run("[...document.querySelectorAll('section[aria-label=Versions] button')].find((b) => b.textContent.trim() === 'Use Magazine').click()")
+    click(r, 'Use Magazine', ACTIONS)
     r.check('the version goes in', wait(lambda: r.s.run(TITLES) == ['Magazine'] and r.s.run(LOOKS)['used'] == looks['versions'][1], 10), [r.s.run(TITLES), r.s.run(LOOKS)])
     r.shot('used')
     r.s.run('document.activeElement?.blur()')
@@ -125,16 +143,53 @@ def ai_team_looks(r):
     later = r.state()['tracks']
     click(r, 'Compare')
     wait(lambda: len(r.s.run(CARDS)) == 3, 10)
-    r.s.run("document.querySelectorAll('[data-look]')[0].click()")
+    r.s.run("document.querySelectorAll('[data-team-tabs] [role=tab]')[0].click()")
     wait(lambda: r.s.run(CARDS)[0]['chosen'], 5)
-    r.s.run("[...document.querySelectorAll('section[aria-label=Versions] button')].find((b) => b.textContent.trim() === 'Use Spotlight').click()")
-    wait(lambda: 'Spotlight' in r.s.run(TITLES), 10)
+    click(r, 'Use Spotlight', ACTIONS)
+    wait(lambda: 'Spotlight' in r.s.run(OWN), 10)
     r.check('a version put in after a later message leaves the card of that one', 'Add a caption' in panel(r)['text'], panel(r)['text'])
     r.s.run('document.activeElement?.blur()')
     r.key('z', ctrlKey=True)
     r.check('and Undo takes back the version alone', wait(lambda: r.state()['tracks'] == later, 10), r.s.run(TITLES))
     r.check('no error toast', not r.errors(), r.errors())
 
+
+
+@flow('ai_team_go_with', 'The user goes with one of three agents before they are done: the others stop, and its version goes into the '
+      'project by itself once it is done, which one Undo takes back with the cut', before=setup)
+def ai_team_go_with(r):
+    open_panel(r)
+    before = r.state()['tracks']
+    choose(r, 3, 'Different looks')
+    r.key('Escape')
+    send(r, 'Make it nice')
+    wait(lambda: r.s.run(TEAM), 30)
+    r.s.run("document.querySelectorAll('[data-team-tabs] [role=tab]')[2].click()")
+    r.check('the third agent\'s work is on the timeline', wait(lambda: r.s.run(TITLES) == ['Brick wall'], 15), r.s.run(TITLES))
+    click(r, 'Go with Brick wall', ACTIONS)
+    r.check('the others stop and it goes on', wait(lambda: [m['state'] for m in r.s.run(TEAM)['members']] in (['stopped', 'stopped', 'working'], ['done', 'stopped', 'working']), 10), r.s.run(TEAM))
+    r.shot('going')
+    wait(lambda: idle(r), 30)
+    r.check('its version goes into the project by itself', wait(lambda: (l := r.s.run(LOOKS)) and l['used'] and r.s.run(OWN) == ['Brick wall'], 15), [r.s.run(LOOKS), r.s.run(OWN)])
+    r.check('the editor shows the project, which takes edits again', wait(lambda: r.s.run("const s = window.__nuzky.store.getState(); return s.own === null && s.aiRun === null"), 5))
+    r.check('the others are kept too', len(r.s.run(LOOKS)['names']) == 3, r.s.run(LOOKS))
+    r.shot('in')
+    r.s.run('document.activeElement?.blur()')
+    r.key('z', ctrlKey=True)
+    r.check('one Undo takes back the version and the cut', wait(lambda: r.state()['tracks'] == before, 10), r.s.run(TITLES))
+    choose(r, 2, 'Different looks')
+    r.key('Escape')
+    send(r, 'This will take long')
+    wait(lambda: r.s.run(TITLES) == ['Spotlight'], 30)
+    r.s.run("document.activeElement?.blur(); window.__nuzky.store.getState().edit({type: 'renameProject', name: 'x'})")
+    wait(lambda: r.s.run("const b = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Stop and edit'); b?.click(); return !!b"), 5)
+    wait(lambda: idle(r), 15)
+    time.sleep(1)
+    r.s.run("window.__nuzky.store.getState().edit({type: 'renameProject', name: 'mine'})")
+    r.check('Stop and edit gives back the project itself, which takes edits, and keeps the versions', wait(lambda: r.s.run("const s = window.__nuzky.store.getState(); return s.own === null && s.snap.project.name") == 'mine', 5)
+            and r.s.run(TITLES) == [] and len(r.s.run(LOOKS)['names']) == 2, [r.s.run(TITLES), r.s.run(LOOKS)])
+    r.check('nothing of the agents is left on the computer', wait(lambda: left(r) == [], 15), left(r))
+    r.check('no error toast', not r.errors(), r.errors())
 
 @flow('ai_team_split', 'Four agents share one video: their parts come together in the project, the first agent looks it over, one Undo '
       'takes all back; stopping one or all keeps what they did, and another project leaves nothing running', before=setup)

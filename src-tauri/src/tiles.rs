@@ -41,7 +41,7 @@ async fn draw(
     let state = app.state::<AppState>();
     let (project, store) = {
         let current = crate::lock_session(&state.session, expected_epoch)?;
-        (current.host.session.state().map_err(err)?.project, current.host.transcripts.clone())
+        (current.shown_project()?, current.host.transcripts.clone())
     };
     let answer = state.tiles.draw(project, store, state.cache_dir.clone(), requests, motion);
     tauri::async_runtime::spawn_blocking(move || {

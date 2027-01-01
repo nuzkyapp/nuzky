@@ -63,7 +63,7 @@ import { dropOnTeam, forTeams } from "./lib/teamHome";
 import { closeCover, closeExport, deleteOverlay, deleteText, loadModels as loadVisionModels, onCoverJob, selectedOverlay, useCover } from "./lib/cover";
 import { answerNextFolder, answerNextSave, foldersAsked, savesAsked } from "./lib/exportFolder";
 import { candidateOf, closeReels, onFindHereJob, onReelsJob, openReelsToFind, playEnding, toggleReelPlay, useReels } from "./lib/reels";
-import { closeLooks, stepLook, useLooks } from "./lib/compareLooks";
+import { closeLooks, useLooks } from "./lib/agentVersions";
 import { useChapters } from "./lib/chapters";
 import { onBeatsFound } from "./lib/beats";
 import { onZoomsJob } from "./lib/zooms";
@@ -160,13 +160,9 @@ function useShortcuts() {
           return;
         }
       }
-      // Comparing versions, the arrows switch them; playback keys work as ever, the clip keys rest.
+      // Comparing versions, playback and the timeline's view work as ever, the clip keys rest.
       if (s.comparing !== null) {
         if (escape && !usePreview.getState().full) return closeLooks();
-        if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
-          e.preventDefault();
-          return stepLook(e.key === "ArrowLeft" ? -1 : 1);
-        }
         if (action && !WORKS_IN_LOOKS.has(action)) return e.preventDefault();
       }
       // Choosing reels plays the current reel; undo, redo and frame steps work as in the editor, the clip keys rest.
@@ -403,7 +399,7 @@ function useBackendEvents() {
     offs.push(listen<string | null>("source-preview-error", (e) => useSource.setState({ error: e.payload })));
     offs.push(
       listen<{ revision: number; error: string | null }>("saved", (e) => {
-        const snap = useEditor.getState().snap;
+        const snap = useEditor.getState().own ?? useEditor.getState().snap;
         if (e.payload.error) useEditor.setState({ saveState: "error" });
         else if (!snap || e.payload.revision >= snap.revision) useEditor.setState({ saveState: "saved" });
       }),
@@ -810,8 +806,8 @@ export default function App() {
   const column = side ? dock.width + MARGIN : 0;
   const tabs = useEditor((s) => (s.snap?.timelines.length ?? 1) > 1);
   const reels = useReels((s) => s.open);
-  // The reels and the versions compared, in the timeline's place, need its usual height.
-  const rows = useEditor((s) => (s.snap && !introRuns && !reels && s.comparing === null ? wholeTimelineHeight(s.snap.project, tabs, win.h <= SHORT_H) : undefined));
+  // The reels, in the timeline's place, need its usual height.
+  const rows = useEditor((s) => (s.snap && !introRuns && !reels ? wholeTimelineHeight(s.snap.project, tabs, win.h <= SHORT_H) : undefined));
   const libraryOpen = useEditor((s) => s.libraryOpen);
   const transcript = useEditor((s) => s.panelTab === "transcript");
   const panes = paneLayout(usePanes(), win.w - column, win.h, !dock.placed, side, tabs, rows);

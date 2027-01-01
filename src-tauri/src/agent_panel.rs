@@ -525,29 +525,74 @@ pub fn agent_stop_member(panel: State<'_, AgentPanel>, member: usize) {
     panel.stop_member(member);
 }
 
-/// Shows a kept version in the preview in place of the project, which stays as it is; None shows the project again.
-/// Answers how long the version is.
-#[tauri::command]
-pub fn agent_show_look(state: State<'_, AppState>, version: Option<u64>, expected_epoch: String) -> CmdResult<i64> {
-    let current = crate::lock_session(&state.session, Some(&expected_epoch))?;
-    let session = &current.host.session;
-    let project = match version {
-        Some(version) => session.kept(&nuzky_session::Target::Index(version)).map_err(err)?,
-        None => session.state().map_err(err)?.project,
-    };
-    let duration = project.duration_us();
-    // Its music and effects are not in the project, so their sound may not be prepared yet.
-    crate::jobs::prepare_media(&state, &project);
-    state.engine.send(crate::engine::Msg::Project(std::sync::Arc::new(project)));
-    Ok(duration)
+/// What the editor shows in place of the open project.
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Instead {
+    /// What one of the agents that work on copies has made so far.
+    Member(usize),
+    /// A kept version.
+    Version(u64),
 }
 
+impl Instead {
+    /// The panel's lock and the session's are never held together, as in `send`.
+    fn project(self, app: &AppHandle, expected_epoch: &str) -> CmdResult<nuzky_engine::Project> {
+        match self {
+            Self::Member(member) => {
+                app.state::<AgentPanel>().member_project(member).ok_or_else(|| "This agent has ended.".into())
+            }
+            Self::Version(version) => {
+                let state = app.state::<AppState>();
+                let current = crate::lock_session(&state.session, Some(expected_epoch))?;
+                current.host.session.kept(&nuzky_session::Target::Index(version)).map_err(err)
+            }
+        }
+    }
+}
+
+/// Shows an agent's copy or a version in the editor in place of the project, which stays as it is; None shows the
+/// project again. Answers the project's snapshot with what is shown.
 #[tauri::command]
-pub async fn agent_look_still(app: AppHandle, version: u64, expected_epoch: String) -> CmdResult<String> {
+pub async fn agent_show(
+    app: AppHandle,
+    instead: Option<Instead>,
+    expected_epoch: String,
+) -> CmdResult<crate::Snapshot> {
     tauri::async_runtime::spawn_blocking(move || {
+        let project = instead.map(|instead| instead.project(&app, &expected_epoch)).transpose()?;
+        let state = app.state::<AppState>();
+        let mut current = crate::lock_session(&state.session, Some(&expected_epoch))?;
+        let revision = current.host.session.stamp().revision;
+        current.shown = project.map(|project| (revision, project));
+        let mut snap = current.snapshot(Vec::new())?;
+        snap.project = current.shown_project()?;
+        state.publish_project(&snap.project);
+        // Its music and effects are not in the project, so their sound may not be prepared yet.
+        crate::jobs::prepare_media(&state, &snap.project);
+        Ok(snap)
+    })
+    .await
+    .map_err(err)?
+}
+
+/// The project itself again: for a page that starts anew and knows nothing of what it showed, or for the user to edit.
+pub(crate) fn show_own(state: &AppState) -> CmdResult<()> {
+    let mut current = state.session.lock().unwrap();
+    if current.shown.take().is_some() {
+        state.publish_project(&current.shown_project()?);
+    }
+    Ok(())
+}
+
+/// A frame of an agent's copy or of a version that tells it from the others.
+#[tauri::command]
+pub async fn agent_still(app: AppHandle, instead: Instead, expected_epoch: String) -> CmdResult<String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let project = instead.project(&app, &expected_epoch)?;
         let state = app.state::<AppState>();
         let host = crate::lock_session(&state.session, Some(&expected_epoch))?.host.clone();
-        team::look_still(&host, version, None).map_err(err)
+        team::still(&project, &host.session.state().map_err(err)?.project, &host.cache_dir, None).map_err(err)
     })
     .await
     .map_err(err)?
@@ -593,8 +638,11 @@ pub async fn agent_steer(
 }
 
 fn steer(app: &AppHandle, turn: &str, text: &str, context: &PromptContext) -> CmdResult<&'static str> {
-    let host = app.state::<AppState>().session.lock().unwrap().host.clone();
-    let project = host.session.state().map_err(err)?.project;
+    let (host, project) = {
+        let state = app.state::<AppState>();
+        let current = state.session.lock().unwrap();
+        (current.host.clone(), current.shown_project()?)
+    };
     let prompt = shared::message(&store::cache_dir(), text, context, &project, &shared::Reader::default())?;
     app.state::<AgentPanel>().steer(&host, turn, &prompt)
 }

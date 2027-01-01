@@ -104,6 +104,7 @@ import { useStickers } from "./stickers";
 import { openStyle } from "./style";
 import {
   AI_EDITING,
+  exportBlocked,
   lockWhy,
   readOnlyWhy,
   addTransition,
@@ -203,7 +204,7 @@ function whyNot(action: ActionId): string | null {
   if (useReels.getState().open && !WORKS_IN_REELS.has(action)) return "Leave reels first.";
   if (usePreview.getState().full && RESTS_IN_FULL.has(action)) return FULL;
   if (EDITS.has(action) && s.snap.readOnly) return readOnlyWhy(s.snap);
-  if (EDITS.has(action) && s.aiRun && s.lockShown) return AI_EDITING;
+  if (EDITS.has(action) && lockWhy(s)) return lockWhy(s);
   const t = Math.round(s.timeUs);
   switch (action) {
     case "split":
@@ -234,7 +235,7 @@ function whyNot(action: ActionId): string | null {
     case "pasteAttributes":
       return pasteAttributesBlocker(project, s.selection, s.clipboard);
     case "export": {
-      return runningExports(s.jobs).length > 0 || projectDuration(project) > 0 ? null : "Add a video or picture first.";
+      return runningExports(s.jobs).length > 0 ? null : exportBlocked(s) ?? (projectDuration(project) > 0 ? null : "Add a video or picture first.");
     }
     case "undo":
       return s.snap.canUndo ? null : "Nothing to undo.";
@@ -668,7 +669,7 @@ function animationWhy(kind: AnimationKind, textOnly: boolean): string | null {
   if (useCover.getState().open) return "Close the cover editor first.";
   if (useReels.getState().open) return "Leave reels first.";
   if (s.snap.readOnly) return readOnlyWhy(s.snap);
-  if (s.aiRun && s.lockShown) return AI_EDITING;
+  if (lockWhy(s)) return lockWhy(s);
   const project = s.snap.project;
   const clips = s.selection.map((id) => findClip(project, id)?.clip).filter((c): c is Clip => !!c);
   if (!clips.length) return "Select a clip first.";

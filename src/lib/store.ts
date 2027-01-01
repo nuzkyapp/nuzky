@@ -100,8 +100,12 @@ interface EditorState {
   toastLift: number;
   /** Label of the AI run editing the project right now, or null. */
   aiRun: string | null;
-  /** The version of the AI's the preview shows in place of the project, which takes no edits meanwhile. */
-  comparing: { version: number; durationUs: number } | null;
+  /** The version of the AI's the editor shows in place of the project, which takes no edits meanwhile. */
+  comparing: { version: number } | null;
+  /** The agent, of several at work, whose copy of the project the editor shows in its place. */
+  watching: number | null;
+  /** The open project's own snapshot while `snap` holds a version or an agent's copy in its place. */
+  own: Snapshot | null;
   /** Whether the lock of `aiRun` shows; a plugin's run shows it only once it takes a moment. */
   lockShown: boolean;
   saveState: "saved" | "saving" | "error";
@@ -165,6 +169,10 @@ interface EditorState {
 
   /** `opened`: the snapshot of a project just opened, created or booted; others must belong to the open session. */
   setSnap: (snap: Snapshot, keepSelection?: boolean, opened?: boolean) => void;
+  /** Shows the project of `snap`, a version or an agent's copy, in place of the open one. False when the open one changed meanwhile. */
+  showInstead: (snap: Snapshot, instead: { version: number } | { member: number }) => boolean;
+  /** Shows the open project itself again. */
+  showOwn: () => void;
   /**
    * Queues an edit. A function is called with the latest confirmed project right before
    * sending, so edits fired before the previous snapshot arrives build on it instead of
@@ -407,7 +415,7 @@ export async function restoreVersion(version: ProjectVersion) {
 /** Why editing is locked while an agent's run is open. */
 export const AI_EDITING = "AI is editing. Stop it to edit yourself.";
 
-/** Why nothing can be edited while versions are compared: the preview shows one of them, not the project. */
+/** Why nothing can be edited while versions are compared: the editor shows one of them, not the project. */
 export const COMPARING = "Use a version or keep the project as it is, then edit.";
 
 /** Why a project a newer Nuzky saved, open to look at, takes no edits. */
@@ -433,7 +441,7 @@ export function aiLocked(): boolean {
     if (!toasts.some((t) => t.text === text)) toast({ kind: "info", text });
     return true;
   }
-  if (useEditor.getState().comparing !== null) {
+  if (showsVersion(useEditor.getState())) {
     if (!toasts.some((t) => t.text === COMPARING)) toast({ kind: "info", text: COMPARING });
     return true;
   }
@@ -447,6 +455,10 @@ export function aiLocked(): boolean {
 
 let discarding = false;
 
+/** Whether the user stopped the run to go on with the project themselves, until another one starts. */
+let taken = false;
+export const takenBack = () => taken;
+
 /**
  * Ends the agent's run so the user can edit: kept, Undo then removes the whole run; with `discard`,
  * its changes are taken back. False when it could not be stopped.
@@ -455,10 +467,14 @@ export async function stopAiRun(discard = false) {
   // Kept until the run ends: one whose taking back could not be saved is still taken back when
   // it ends later, also by Stop and edit.
   discarding ||= discard;
+  taken = true;
   try {
     useEditor.getState().setSnap(await api.stopRun(currentEpoch(), discard));
+    // To edit it, the user gets the project, not an agent's copy of it.
+    useEditor.getState().showOwn();
     return true;
   } catch (e) {
+    taken = false;
     useEditor.getState().toast({ kind: "error", text: errorText(e) });
     return false;
   }
@@ -585,6 +601,20 @@ function loadPicture<T>(kind: "thumbs" | "filmstrips", assetId: string, ask: () 
   drawNext();
 }
 
+/** How many times a version or an agent's copy was shown; it sets their revisions apart from the project's and each other's. */
+let shownInstead = 0;
+
+/** What the selection and the playhead keep when `project` takes the place of the one shown. */
+function carried(s: EditorState, project: Project) {
+  const ids = new Set(allClips(project).map((c) => c.id));
+  const fixed = lockedClips(project);
+  return {
+    selection: s.selection.filter((id) => ids.has(id) && !fixed.has(id)),
+    cut: s.cut && mainCuts(project).some((c) => c.clipId === s.cut) ? s.cut : null,
+    timeUs: Math.min(s.timeUs, projectDuration(project)),
+  };
+}
+
 export const useEditor = create<EditorState>((set, get) => ({
   snap: null,
   previewUrl: "",
@@ -603,6 +633,8 @@ export const useEditor = create<EditorState>((set, get) => ({
   toastLift: 0,
   aiRun: null,
   comparing: null,
+  watching: null,
+  own: null,
   lockShown: false,
   saveState: "saved",
   engineError: null,
@@ -639,7 +671,35 @@ export const useEditor = create<EditorState>((set, get) => ({
   objectModelJob: null,
   voiceModelJob: null,
 
+  showInstead: (snap, instead) => {
+    const { own, snap: before } = get();
+    const real = own ?? before;
+    if (!before || !real || snap.sessionEpoch !== real.sessionEpoch || snap.revision !== real.revision) return false;
+    const project = share(before.project, snap.project);
+    set({
+      own: real,
+      snap: { ...real, project, revision: real.revision + ++shownInstead / 1e6, select: [], shown: null },
+      comparing: "version" in instead ? instead : null,
+      watching: "member" in instead ? instead.member : null,
+      ...carried(get(), project),
+    });
+    return true;
+  },
+
+  showOwn: () => {
+    const { own } = get();
+    if (own) set({ own: null, snap: { ...own, select: [], shown: null }, comparing: null, watching: null, ...carried(get(), own.project) });
+  },
+
   setSnap: (snap, keepSelection = true, opened = false) => {
+    const { own } = get();
+    if (own?.sessionEpoch === snap.sessionEpoch) {
+      if (snap.revision < own.revision) return;
+      const { project, revision } = get().snap!;
+      // The project itself is as it was, so what is shown in its place stays.
+      if (snap.revision === own.revision) return set({ own: snap, snap: { ...snap, project, revision, select: [], shown: null }, aiRun: snap.openRunLabel });
+      get().showOwn();
+    }
     const previous = get().snap;
     if (previous?.sessionEpoch === snap.sessionEpoch && snap.revision < previous.revision) return;
     // A late reply from the project open before must not switch the editor back to it.
@@ -673,6 +733,9 @@ export const useEditor = create<EditorState>((set, get) => ({
       saveState: switched ? "saved" : changed ? "saving" : get().saveState,
       timeUs: Math.min(get().timeUs, projectDuration(snap.project)),
       aiRun: snap.openRunLabel,
+      own: null,
+      comparing: null,
+      watching: null,
       // A copied project can reuse asset ids for other files, so media previews start over.
       // An agent's jobs end with their project, whose last events never arrive; its other work stops with it.
       // Another timeline shows from where the user left it.
@@ -727,7 +790,7 @@ export const useEditor = create<EditorState>((set, get) => ({
 
   seek: (tUs) => {
     const snap = get().snap;
-    const end = get().comparing?.durationUs ?? (snap ? projectDuration(snap.project) : 0);
+    const end = snap ? projectDuration(snap.project) : 0;
     const t = Math.max(0, Math.min(end, tUs));
     // Moving the playhead shows the timeline again.
     closeSource();
@@ -808,6 +871,7 @@ const PLUGIN_LOCK_DELAY_MS = 400;
 let lockTimer = 0;
 useEditor.subscribe((s, prev) => {
   if (!!s.aiRun === !!prev.aiRun) return;
+  if (s.aiRun) taken = false;
   window.clearTimeout(lockTimer);
   if (s.aiRun?.startsWith(PLUGIN_RUN)) lockTimer = window.setTimeout(() => useEditor.setState({ lockShown: !!useEditor.getState().aiRun }), PLUGIN_LOCK_DELAY_MS);
   else useEditor.setState({ lockShown: !!s.aiRun });
@@ -815,8 +879,10 @@ useEditor.subscribe((s, prev) => {
 
 /** The open canvas's `canvasUnit`. */
 export const useCanvasUnit = () => useEditor((s) => (s.snap ? canvasUnit(s.snap.project.canvas) : 1));
+/** Whether the editor shows a version, or an agent's copy once no agent works, rather than the project. */
+const showsVersion = (s: EditorState) => s.comparing !== null || (s.watching !== null && s.aiRun === null);
 /** Why the editing controls are locked: another device edits the project, versions are compared, or an agent's run is open. */
-export const lockWhy = (s: EditorState) => (s.snap?.elsewhere ? readOnlyWhy(s.snap) : s.comparing !== null ? COMPARING : s.aiRun !== null && s.lockShown ? AI_EDITING : null);
+export const lockWhy = (s: EditorState) => (s.snap?.elsewhere ? readOnlyWhy(s.snap) : showsVersion(s) ? COMPARING : s.aiRun !== null && s.lockShown ? AI_EDITING : null);
 export const useLockWhy = () => useEditor(lockWhy);
 export const useAiLocked = () => useLockWhy() !== null;
 
@@ -1502,9 +1568,14 @@ export function exportEta(job: Pick<JobEvent, "id" | "progress">, startedAtMs: n
   return seconds < 60 ? `${Math.max(1, Math.ceil(seconds))} s left` : `${Math.ceil(seconds / 60)} min left`;
 }
 
+/** Why the project cannot be exported while the editor shows a version or an agent's copy in its place, or null. */
+export const exportBlocked = (s: EditorState) => (s.own === null ? null : s.comparing !== null ? "Use a version or keep the project as it is, then export." : "Export when the agents are done.");
+
 /** Export, also Ctrl+E: while an export runs its popover opens, where it can be followed or cancelled; else the dialog. */
 export function openExport() {
-  const { snap, jobs } = useEditor.getState();
+  const { snap, jobs, toast } = useEditor.getState();
+  const why = exportBlocked(useEditor.getState());
   if (runningExports(jobs).length) useEditor.setState({ exportPopover: true });
+  else if (why) toast({ kind: "info", text: why });
   else if (snap && projectDuration(snap.project) > 0) useEditor.setState({ exportOpen: true });
 }

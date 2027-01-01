@@ -14,7 +14,6 @@ import { useIntro, useIntroStarts } from "../lib/intro";
 import { Inspector } from "./inspector/Inspector";
 import { LeftPanel } from "./panel/LeftPanel";
 import { Preview } from "./preview/Preview";
-import { LookList } from "./looks/LookList";
 import { ReelList } from "./reels/ReelList";
 import { Timeline } from "./timeline/Timeline";
 import { TopBar } from "./TopBar";
@@ -38,7 +37,6 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
   const launcherOpen = useEditor((s) => s.launcherOpen);
   // Choosing reels: the candidates in the timeline's place, the preview wide without the inspector.
   const reels = useReels((s) => s.open);
-  const looks = useEditor((s) => s.comparing !== null);
   const full = usePreview((s) => s.full);
   const starts = useIntroStarts();
   const { intro, settling } = useIntroLayout();
@@ -126,7 +124,7 @@ export default function Editor({ panes, dock }: { panes: ReturnType<typeof paneL
             style={{ marginLeft: railRoom }}
           />}
           <div className="shrink-0 pb-2" style={intro ? { paddingLeft: MARGIN, paddingRight: intro.aiSlot > 0 ? GAP : MARGIN } : besideRail}>
-            {reels ? <ReelList height={timelineH} /> : looks ? <LookList height={timelineH} /> : <Timeline height={timelineH} />}
+            {reels ? <ReelList height={timelineH} /> : <Timeline height={timelineH} />}
           </div>
         </div>
         <IntroAi width={intro?.panes.aiW ?? 0} slot={intro?.aiSlot ?? 0} shown={!!intro?.ai} leaves={!intro && !dock.open} />

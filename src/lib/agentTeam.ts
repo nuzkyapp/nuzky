@@ -23,6 +23,8 @@ export interface Member {
   /** Why it stopped, in the agent's words. */
   message: string | null;
   items: MemberItem[];
+  /** How many times it changed its copy of the project, so what shows the copy follows it. */
+  changes?: number;
 }
 
 /** A version an agent made, kept among the project's versions under `version`. */
@@ -56,10 +58,11 @@ export type TeamEvent =
   | { type: "team"; mode: TeamMode; members: { name: string; task: string }[] }
   | { type: "member"; member: number; event: { type: "text"; text: string } | ({ type: "tool" } & ToolCall) }
   | { type: "memberState"; member: number; state: MemberState; message: string | null }
+  | { type: "memberChanged"; member: number }
   | { type: "looks"; looks: Look[] }
   | { type: "together" };
 
-export const isTeamEvent = (e: { type: string }): e is TeamEvent => ["team", "member", "memberState", "looks", "together"].includes(e.type);
+export const isTeamEvent = (e: { type: string }): e is TeamEvent => ["team", "member", "memberState", "memberChanged", "looks", "together"].includes(e.type);
 
 export const AT_WORK = new Set<MemberState>(["working", "waiting"]);
 
@@ -82,6 +85,7 @@ export function withTeam<T extends { kind: string }>(items: T[], e: TeamEvent, n
   const put = (next: TeamItem) => items.map((it, i) => (i === at ? next : it));
   const change = (i: number, how: (m: Member) => Member) => put({ ...team, members: team.members.map((m, j) => (i === j ? how(m) : m)) });
   if (e.type === "member") return change(e.member, (m) => ({ ...m, items: said(m.items, e.event, hidden) }));
+  if (e.type === "memberChanged") return change(e.member, (m) => ({ ...m, changes: (m.changes ?? 0) + 1 }));
   if (e.type === "memberState")
     return change(e.member, (m) => {
       // News of a wait can come after the agent ended.

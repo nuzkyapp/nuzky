@@ -1,3 +1,4 @@
+import { useShallow } from "zustand/react/shallow";
 import { openTimeline } from "../../lib/timelines";
 import { Fragment, createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import {
@@ -71,6 +72,7 @@ import {
   type CliAgentId,
   type RunChange,
   type Step,
+  selectionToSend,
 } from "../../lib/agent";
 import { useSandbox } from "../../lib/system";
 import { Command } from "../setup/agentConnect";
@@ -96,7 +98,9 @@ import { VoiceDetails } from "../VoiceTerms";
 import { TeamMark } from "../team/TeamMark";
 import { ProposalCard } from "../team/ProposalCard";
 import { projectTeam, teamOf, useTeams } from "../../lib/teams";
-import { LooksCard, MemberView, SharedPart, TeamDone, TeamMenu, TeamTabs } from "./Team";
+import { LooksCard, LooksTabs, MemberView, SharedPart, TeamDone, TeamMenu, TeamTabs, VersionActions } from "./Team";
+import { teamShown } from "../../lib/agentVersions";
+import { AT_WORK } from "../../lib/agentTeam";
 import { Markdown } from "./Markdown";
 import { IMAGE_EXTENSIONS, VIDEO_EXTENSIONS } from "../panel/assets";
 import { AttachmentLooks, DraftAttachments, SentAttachments } from "./Attachments";
@@ -1126,8 +1130,10 @@ function Conversation() {
   const answering = working ? Math.max(0, items.findLastIndex((it) => it.kind === "user" && (it.at ?? 0) <= (startedAt ?? Infinity))) : items.length;
   const turnReplies = replies(items.slice(0, answering));
   // A message sent to the agents meanwhile comes after them.
-  const teamAt = working ? items.findLastIndex((it) => it.kind === "team" && it.endedAt === null) : -1;
-  const team = items[teamAt]?.kind === "team" ? items[teamAt] : null;
+  const watching = useEditor((s) => s.watching !== null);
+  const comparing = useEditor((s) => s.comparing !== null);
+  const team = teamShown(items, working, watching);
+  const teamAt = team ? items.indexOf(team) : -1;
   const askedAt = items.slice(0, Math.max(0, teamAt)).findLastIndex((it) => it.kind === "user");
   // A reopened chat says when it was, and when today's part of it starts.
   const sentAt = (from: number) => {
@@ -1143,7 +1149,7 @@ function Conversation() {
   }
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      {team && <TeamTabs team={team} />}
+      {team ? <TeamTabs team={team} /> : project && comparing && <LooksTabs />}
       <div
         ref={scroller}
         onScroll={(e) => {
@@ -1296,13 +1302,14 @@ function Composer() {
   const agent = useAgent((s) => s.agent);
   const hasItems = useAgent((s) => s.items.length > 0);
   const reopened = useAgent((s) => s.pastCount !== null) && about === "project";
-  const selected = useEditor((s) => s.selection.length);
   // From the selection and the project only, so playing does not recompute it every frame.
-  const selection = useEditor((s) => s.selection);
+  const chosen = useEditor(useShallow((s) => ({ selection: s.selection, own: s.own, watching: s.watching })));
+  const selection = useAgent(useShallow((s) => selectionToSend(chosen, s)));
+  const selected = selection.length;
   const project = useEditor((s) => s.snap?.project);
   const range = useMemo(() => {
-    const chosen = new Set(selection);
-    const clips = project?.tracks.flatMap((t) => t.clips).filter((c) => chosen.has(c.id)) ?? [];
+    const ids = new Set(selection);
+    const clips = project?.tracks.flatMap((t) => t.clips).filter((c) => ids.has(c.id)) ?? [];
     if (!clips.length) return null;
     if (clips.length === 1) return { one: clipName(clips[0], project!) };
     const start = clips.reduce((m, c) => Math.min(m, c.startUs), Infinity);
@@ -1321,10 +1328,9 @@ function Composer() {
   const plan = useChatGpt((s) => agent === "chatgpt" && planReady(s.status));
   const installed = agent !== "chatgpt" && !!agents?.find((a) => a.id === agent)?.path;
   const working = status !== "idle";
-  const several = useAgent((s) => {
-    const team = s.status === "idle" ? undefined : s.items.findLast((it) => it.kind === "team" && it.endedAt === null);
-    return team?.kind === "team" ? team.members.length : 0;
-  });
+  // A message meanwhile goes to those still at work.
+  const atWork = useAgent(useShallow((s) => teamShown(s.items, s.status !== "idle", false)?.members.filter((m) => AT_WORK.has(m.state)).map((m) => m.name) ?? []));
+  const several = atWork.length > 1 ? atWork.length : 0;
   const blocked = attaching ? "Wait until the attachment is added" : working ? steerBlocked() : sendBlocked();
 
   useLayoutEffect(() => {
@@ -1517,7 +1523,7 @@ function Composer() {
           rows={1}
           value={draft}
           aria-label={`Message to ${name}`}
-          placeholder={several ? `Tell all ${several} agents more…` : working ? `Tell ${name} more while it works…` : blocked === "Start a new chat to send this" ? `${name} can't continue this chat` : reopened ? `Continue with ${name}` : agent === "chatgpt" && !plan ? "Sign in to ChatGPT to start" : thumbnail ? "Add a note, e.g. the hook (optional)" : about === "style" ? "What should change in how you edit?" : hasItems ? "Ask for another change…" : `Ask ${name} to edit…`}
+          placeholder={several ? `Tell all ${several} agents more…` : working ? `Tell ${atWork[0] ?? name} more while it works…` : blocked === "Start a new chat to send this" ? `${name} can't continue this chat` : reopened ? `Continue with ${name}` : agent === "chatgpt" && !plan ? "Sign in to ChatGPT to start" : thumbnail ? "Add a note, e.g. the hook (optional)" : about === "style" ? "What should change in how you edit?" : hasItems ? "Ask for another change…" : `Ask ${name} to edit…`}
           onChange={(e) => useAgent.setState({ draft: e.target.value })}
           onPaste={(e) => {
             // A screenshot, or a file copied in Finder; text pastes as usual.
@@ -1872,6 +1878,7 @@ export function AiPanel({
       ) : (
         <AttachmentLooks>
           <Conversation />
+          {about === "project" && <VersionActions />}
           <Composer />
           <FileDrop />
         </AttachmentLooks>

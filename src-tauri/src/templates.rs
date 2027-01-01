@@ -17,12 +17,11 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> CmdResult<T> + Send 
 /// The project at `path` as it is now, with the open one's latest edits.
 fn project_at(app: &AppHandle, path: &str) -> CmdResult<Project> {
     let state = app.state::<AppState>();
-    let open = {
+    {
         let current = state.session.lock().unwrap();
-        key(&current.path) == key(Path::new(path))
-    };
-    if open {
-        return state.project();
+        if key(&current.path) == key(Path::new(path)) {
+            return Ok(current.host.session.state().map_err(err)?.project);
+        }
     }
     let project = store::load(Path::new(path)).map_err(err)?;
     nuzky_session::network::check(&project).map_err(err)?;
