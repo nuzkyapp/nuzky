@@ -663,7 +663,7 @@ export function ExportDialog() {
       : !offer.software
         ? `This copy of FFmpeg has no software ${format.label} encoder.`
         : null;
-  const sameSize = isProres(made.codec) || !!made.bitrate;
+  const sameSize = isProres(made.codec) || !!made.bitrate || (made.codec === "h264" && !!offer?.byQuality);
   const setAside = [made.bitrate && `${made.bitrate / 1e6} Mbps`, made.encoder !== "auto" && !oneEncoder && (hardware ? "Hardware" : "Software")].filter(Boolean);
 
   const chooseSound = (patch: Partial<typeof audio>) => {

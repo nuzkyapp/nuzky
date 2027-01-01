@@ -89,48 +89,49 @@ impl Surfaces {
     }
 }
 
-/// Sets the size HEVC is shown at: the card encodes whole blocks, and Mesa before 26 writes the size of the blocks, so a
-/// 1080p video would be 1088 high with garbage in the last rows.
-pub(crate) struct Crop(*mut ffi::AVBSFContext);
+/// Puts right what the drivers write. They fill up a bit rate the picture does not need with empty data. And the card
+/// encodes whole blocks of HEVC, whose size Mesa before 26 writes for the picture's: a 1080p video would be 1088 high with
+/// garbage in the last rows.
+pub(crate) struct Tidy(*mut ffi::AVBSFContext);
 
 // SAFETY: nothing else holds the filter.
-unsafe impl Send for Crop {}
+unsafe impl Send for Tidy {}
 
-impl Drop for Crop {
+impl Drop for Tidy {
     fn drop(&mut self) {
         // SAFETY: the filter is this value's own.
         unsafe { ffi::av_bsf_free(&mut self.0) };
     }
 }
 
-impl Crop {
-    /// For the stream that starts with the packet `first`, to show `w` × `h` of it.
-    pub(crate) fn new(first: &ff::Packet, (w, h): (u32, u32)) -> Result<Self, ff::Error> {
-        let (wide, high) = coded_size(first).ok_or(ff::Error::InvalidData)?;
-        let (right, bottom) = (wide.checked_sub(w), high.checked_sub(h));
-        let (Some(right), Some(bottom)) = (right, bottom) else { return Err(ff::Error::InvalidData) };
-        let options = CString::new(format!("crop_left=0:crop_top=0:crop_right={right}:crop_bottom={bottom}"));
-        // SAFETY: each pointer is checked before it is read, and the filter is freed with this value.
+impl Tidy {
+    /// For the stream that starts with the packet `first` and shows `w` × `h`.
+    pub(crate) fn new(first: &ff::Packet, hevc: bool, (w, h): (u32, u32)) -> Result<Self, ff::Error> {
+        let (codec, filters) = if hevc {
+            let (wide, high) = coded_size(first).ok_or(ff::Error::InvalidData)?;
+            let (Some(right), Some(bottom)) = (wide.checked_sub(w), high.checked_sub(h)) else {
+                return Err(ff::Error::InvalidData);
+            };
+            let crop = format!("crop_left=0:crop_top=0:crop_right={right}:crop_bottom={bottom}");
+            (ffi::AVCodecID::AV_CODEC_ID_HEVC, format!("hevc_metadata={crop},filter_units=remove_types=38"))
+        } else {
+            (ffi::AVCodecID::AV_CODEC_ID_H264, "filter_units=remove_types=12".into())
+        };
+        let filters = CString::new(filters).map_err(|_| ff::Error::InvalidData)?;
+        let mut tidy = Self(std::ptr::null_mut());
+        // SAFETY: the list is there once it is parsed, and it is freed with this value.
         unsafe {
-            let filter = ffi::av_bsf_get_by_name(c"hevc_metadata".as_ptr());
-            if filter.is_null() {
-                return Err(ff::Error::BsfNotFound);
-            }
-            let mut crop = Self(std::ptr::null_mut());
-            done(ffi::av_bsf_alloc(filter, &mut crop.0))?;
-            (*(*crop.0).par_in).codec_type = ffi::AVMediaType::AVMEDIA_TYPE_VIDEO;
-            (*(*crop.0).par_in).codec_id = ffi::AVCodecID::AV_CODEC_ID_HEVC;
-            let options = options.map_err(|_| ff::Error::InvalidData)?;
-            let set = ffi::av_set_options_string((*crop.0).priv_data, options.as_ptr(), c"=".as_ptr(), c":".as_ptr());
-            done(set)?;
-            done(ffi::av_bsf_init(crop.0))?;
-            Ok(crop)
+            done(ffi::av_bsf_list_parse_str(filters.as_ptr(), &mut tidy.0))?;
+            (*(*tidy.0).par_in).codec_type = ffi::AVMediaType::AVMEDIA_TYPE_VIDEO;
+            (*(*tidy.0).par_in).codec_id = codec;
+            done(ffi::av_bsf_init(tidy.0))?;
         }
+        Ok(tidy)
     }
 
     pub(crate) fn apply(&mut self, packet: &mut ff::Packet) -> Result<(), ff::Error> {
         use ff::packet::Mut;
-        // SAFETY: the filter takes the packet's data and gives one packet back for each.
+        // SAFETY: the filters take the packet's data and give one packet back for each.
         unsafe {
             done(ffi::av_bsf_send_packet(self.0, packet.as_mut_ptr()))?;
             done(ffi::av_bsf_receive_packet(self.0, packet.as_mut_ptr()))

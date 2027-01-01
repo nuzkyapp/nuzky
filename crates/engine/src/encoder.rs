@@ -9,7 +9,7 @@ use ffmpeg_next as ff;
 
 use crate::export::Quality;
 use crate::media::init;
-use crate::vaapi::{self, Crop, Surfaces};
+use crate::vaapi::{self, Surfaces, Tidy};
 
 /// The format of an exported video.
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -112,6 +112,8 @@ pub struct FormatOffer {
     pub codec: VideoCodec,
     pub hardware: bool,
     pub software: bool,
+    /// The hardware encoder keeps a quality, as the software one does, and writes no more than that takes.
+    pub by_quality: bool,
     /// Why this computer cannot write it, as a sentence for the user; absent when it can.
     #[cfg_attr(feature = "ts", ts(optional = nullable))]
     pub unavailable: Option<String>,
@@ -188,9 +190,11 @@ impl Target {
     }
 
     pub fn offer(&self) -> FormatOffer {
+        let hardware = self.hardware();
         FormatOffer {
             codec: self.codec,
-            hardware: self.hardware().is_some(),
+            hardware: hardware.is_some(),
+            by_quality: hardware.is_some_and(|codec| on_card(&codec)),
             software: self.codec.software().is_some(),
             unavailable: self.unavailable(),
         }
@@ -208,6 +212,11 @@ fn known() -> MutexGuard<'static, Known> {
 pub(crate) fn is_hardware(codec: &ff::Codec) -> bool {
     let kinds = ["_videotoolbox", "_nvenc", "_qsv", "_amf", "_vaapi", "_mediacodec"];
     kinds.iter().any(|kind| codec.name().ends_with(kind))
+}
+
+/// Whether the encoder takes only pictures that are on the graphics card.
+fn on_card(codec: &ff::Codec) -> bool {
+    codec.name().ends_with("_vaapi")
 }
 
 /// The context of an error the video encoder gave while opening or taking frames, so an export can tell it from a
@@ -241,6 +250,16 @@ pub fn hardware_bits_per_pixel(crf: u8, hevc: bool) -> f64 {
     by_quality(crf, best, balanced, smaller)
 }
 
+/// The quantizer a VA-API encoder keeps for the quality x264 keeps at `crf`. By a bit rate AMD's wrote a quarter to a
+/// half of it and a worse picture than x264 (docs/PERFORMANCE.md, Hardware encoding on Linux).
+fn card_quantizer(crf: u8, hevc: bool) -> u8 {
+    let (best, balanced, smaller) = if hevc { (22, 26, 29) } else { (18, 20, 25) };
+    by_quality(crf, best, balanced, smaller)
+}
+
+/// So much finer are the pictures the others are made from, which still shots show for seconds.
+const CARD_KEYFRAMES: f32 = -8.0;
+
 fn by_quality<T>(crf: u8, best: T, balanced: T, smaller: T) -> T {
     if crf <= Quality::High.crf() {
         best
@@ -257,12 +276,12 @@ pub(crate) struct Encoder {
     pub pixel: Pixel,
     /// The card's memory each picture is copied to first, for an encoder that reads only from there.
     surfaces: Option<Surfaces>,
-    crop: Option<Crop>,
+    tidy: Option<Tidy>,
 }
 
 impl Encoder {
     fn new(encoder: ff::encoder::Video, pixel: Pixel, surfaces: Option<Surfaces>) -> Self {
-        Self { encoder, pixel, surfaces, crop: None }
+        Self { encoder, pixel, surfaces, tidy: None }
     }
 
     pub(crate) fn send(&mut self, picture: &ff::frame::Video) -> Result<()> {
@@ -272,13 +291,14 @@ impl Encoder {
 
     pub(crate) fn receive(&mut self, packet: &mut ff::Packet) -> Result<(), ff::Error> {
         self.encoder.receive_packet(packet)?;
-        if self.surfaces.is_none() || self.encoder.id() != ff::codec::Id::HEVC {
+        if self.surfaces.is_none() {
             return Ok(());
         }
-        if self.crop.is_none() {
-            self.crop = Some(Crop::new(packet, (self.encoder.width(), self.encoder.height()))?);
+        if self.tidy.is_none() {
+            let size = (self.encoder.width(), self.encoder.height());
+            self.tidy = Some(Tidy::new(packet, self.encoder.id() == ff::codec::Id::HEVC, size)?);
         }
-        self.crop.as_mut().map_or(Ok(()), |crop| crop.apply(packet))
+        self.tidy.as_mut().map_or(Ok(()), |tidy| tidy.apply(packet))
     }
 }
 
@@ -297,9 +317,8 @@ impl Video<'_> {
         is_hardware(&self.codec)
     }
 
-    /// Whether the encoder takes only pictures that are on the graphics card.
-    fn on_card(&self) -> bool {
-        self.codec.name().ends_with("_vaapi")
+    pub(crate) fn on_card(&self) -> bool {
+        on_card(&self.codec)
     }
 
     fn pixel(&self) -> Pixel {
@@ -390,6 +409,24 @@ impl Video<'_> {
                 options.set("vendor", "apl0");
                 use ff::codec::threading::{Config, Type};
                 venc.set_threading(Config { kind: Type::Frame, count: 0 });
+            }
+        } else if self.on_card() {
+            match self.rate {
+                Rate::Quality(crf) => {
+                    options.set("rc_mode", "CQP");
+                    options.set("qp", &card_quantizer(crf, format != VideoCodec::H264).to_string());
+                    unsafe { (*venc.as_mut_ptr()).i_quant_offset = CARD_KEYFRAMES };
+                }
+                // Told an average and a peak, AMD's stops at a quality of its own, far under the bit rate.
+                Rate::Bits(bits) => {
+                    options.set("rc_mode", "CBR");
+                    venc.set_bit_rate(bits as usize);
+                    unsafe {
+                        let ctx = venc.as_mut_ptr();
+                        (*ctx).rc_max_rate = i64::from(bits);
+                        (*ctx).rc_buffer_size = bits.saturating_mul(2).min(i32::MAX as u32) as i32;
+                    }
+                }
             }
         } else if self.hardware() {
             let bits = match self.rate {
