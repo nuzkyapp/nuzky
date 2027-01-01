@@ -147,7 +147,7 @@ export function PagedEditor(props: Props) {
 const at = ({ left, top, width, height }: Rect) => ({ position: 'absolute' as const, left, top, width, height });
 
 /** The room of the system's status bar at the right of a tall window's top. */
-const STATUS = 129;
+const STATUS = 140;
 
 const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: color.bg },
