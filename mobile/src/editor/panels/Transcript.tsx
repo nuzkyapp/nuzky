@@ -336,7 +336,7 @@ function Start({ project, view, running, children }: { project: Project; view: T
     <View style={styles.start}>
       <Option label="Spoken language" value={languageName(speechLanguage)} onPress={() => chooseLanguage()} />
       <Option label="Recognition" value={choiceLabel(online?.on ? ELEVENLABS : speechModel)} onPress={() => openModels('Transcript')} />
-      {!running && <OnlineOffer look={online} again={() => transcribe(true)} />}
+      {!running && !blocker && <OnlineOffer look={online} again={() => transcribe(true)} />}
       <Missing project={project} view={view} running={running} first />
       {children}
       {silent && !running && <Note text="No words were recognised." />}

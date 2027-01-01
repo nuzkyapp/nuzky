@@ -369,7 +369,7 @@ export function TranscriptTab() {
           <p className="text-[12px] text-muted">Transcribe the timeline, then cut the video by deleting words.</p>
           <SpeechFields disabled={busy} online={online} />
           <OnlinePrice look={online} again={again} job={running} />
-          {!busy && <OnlineOffer look={online} again={again} />}
+          {!busy && !blocker && <OnlineOffer look={online} again={again} />}
           {running ? (
             <SpeechJobCard job={running} />
           ) : (

@@ -5,7 +5,7 @@ import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { CAPTION_STYLES } from '../../../../src/lib/presets';
 import { findClip } from '../../../../src/lib/project';
 import { ELEVENLABS } from '../../../../src/lib/onlineWords';
-import { count, languageName } from '../../../../src/lib/transcript';
+import { count, languageName, speechBlocker } from '../../../../src/lib/transcript';
 import { showActionSheet } from '../../ActionSheet';
 import { loadStatus } from '../../ai';
 import { saveCaptions } from '../../captionFiles';
@@ -226,7 +226,7 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
         />
         <Option label="Spoken language" value={languageName(settings.speechLanguage)} onPress={() => chooseLanguage()} />
         <Option label="Recognition" value={model} onPress={() => openModels('Captions')} />
-        {!busy && <OnlineOffer look={whole} again={() => startSpeech({ refresh: true }).catch(fail)} />}
+        {!busy && !speechBlocker(project) && <OnlineOffer look={whole} again={() => startSpeech({ refresh: true }).catch(fail)} />}
         <ChipRow label="Words" items={PER_CAPTION} current={perCaption} onPick={setPerCaption} />
         <ChipRow label="Lines" items={LINES} current={lines} onPick={setLines} />
         <ForRow chosen={chosen} clipIds={clipIds} />

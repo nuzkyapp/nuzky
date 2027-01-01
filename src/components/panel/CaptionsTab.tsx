@@ -164,7 +164,7 @@ export function CaptionsTab() {
   const making = !translation && !running;
   const again = () => void startSpeech(hasCaptions || ids.length > 0 ? look : null, true, ids.length > 0 ? ids : null);
   const weak = !!online?.short?.made;
-  const offer = !busy && <OnlineOffer look={online} again={again} remakes={hasCaptions} clipIds={ids.length > 0 ? ids : null} />;
+  const offer = !busy && !blocker && <OnlineOffer look={online} again={again} remakes={hasCaptions} clipIds={ids.length > 0 ? ids : null} />;
   const main = translation ? (
     <TranslateAgain language={translation.translation ?? ""} />
   ) : running ? (
