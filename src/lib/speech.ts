@@ -2,12 +2,13 @@ import { useEffect, useState } from "react";
 import { showInFolder } from "./folder";
 import { create } from "zustand";
 import { api, errorText, plainError } from "./api";
+import { rememberLanguage } from "./chosenLanguages";
 import { copyText } from "./clipboard";
 import { askExportPath } from "./exportFolder";
 import { aiLocked, currentEpoch, enqueue, findClip, undoAction, useEditor, whenIdle } from "./store";
 import { CAPTION_STYLES, scaleStyle } from "./presets";
 import { loadNames, rememberName, useNames } from "./names";
-import { DEFAULT_CUT_LEVEL, PAUSE_SPEEDS, SPEECH_LANGUAGES, SPEECH_MODEL_IDS, nameToSave, sameView, weakModels } from "./transcript";
+import { AUTO, DEFAULT_CUT_LEVEL, PAUSE_SPEEDS, SPEECH_MODEL_IDS, SPOKEN_LANGUAGES, nameToSave, sameView, weakModels } from "./transcript";
 import { ELEVENLABS } from "./onlineWords";
 import { formatDuration } from "./time";
 import type { CaptionLook } from "./textStyle";
@@ -15,7 +16,10 @@ import type { CutLevelSource, HeardWord, HeardWords, Project, TakeChosen, Transc
 
 const LANGUAGE_KEY = "nuzky.speechLanguage";
 
-const languagePicked = () => SPEECH_LANGUAGES.find(([code]) => code === localStorage.getItem(LANGUAGE_KEY))?.[0];
+const languagePicked = () => {
+  const saved = localStorage.getItem(LANGUAGE_KEY);
+  return saved === AUTO ? AUTO : SPOKEN_LANGUAGES.find((l) => l.code === saved)?.code;
+};
 
 /** Agents recognise speech in the language picked too, so Nuzky's data folder has it as well. */
 export function shareLanguage() {
@@ -26,6 +30,7 @@ export function shareLanguage() {
 /** Picks the spoken language for Captions and Transcript and remembers it for next time. */
 export function setSpeechLanguage(language: string) {
   localStorage.setItem(LANGUAGE_KEY, language);
+  if (language !== AUTO) rememberLanguage(language);
   shareLanguage();
   useSpeech.setState({ language });
   void followModel();
@@ -123,7 +128,7 @@ export function setShowCuts(show: boolean) {
 export const useSpeech = create<SpeechState>(() => ({
   model: "large-v3-turbo-q5_0",
   // Until the user picks one, each video is recognised in the language heard in it.
-  language: languagePicked() ?? "auto",
+  language: languagePicked() ?? AUTO,
   slow: false,
   captionWords: 0,
   captionLines: null,

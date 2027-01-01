@@ -8,6 +8,7 @@ use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::{
     AudioSource, CaptionGrouping, HESITATION_US, Language, Spoken, Wrap, capitalised, finishes, group_words,
 };
+use nuzky_engine::writing;
 use nuzky_engine::{
     Project,
     audio::prepared_peaks,
@@ -16,7 +17,10 @@ use nuzky_engine::{
         stays_in_place,
     },
     effects::source_time,
-    model::{Asset, Clip, ClipContent, CutKind, MAX_CORRECTION_CHARS, SpeechCut, Track, TrackKind, WordCorrection},
+    model::{
+        Asset, Clip, ClipContent, CutKind, MAX_CORRECTION_CHARS, SpeechCut, Track, TrackKind, WordCorrection,
+        draws_by_language,
+    },
     retime::Retime,
     speech::{ByMiddle, TimelineWord, Word, is_heard, map_words},
 };
@@ -219,7 +223,7 @@ pub fn cut_level(level: u8) -> Result<Tightness> {
 
 /// The word closes a sentence: it ends in . ! ? or …, perhaps inside quotes or brackets.
 pub(crate) fn ends_sentence(text: &str) -> bool {
-    text.trim_end().trim_end_matches(['"', '\'', '”', '“', '’', '»', '«', ')', ']']).ends_with(['.', '!', '?', '…'])
+    nuzky_engine::writing::ends_sentence(text)
 }
 
 pub fn models(model: &str) -> Result<(PathBuf, PathBuf)> {
@@ -1066,8 +1070,8 @@ pub(crate) fn read_sentences(
         let text = match every_word {
             true => (from..=to).map(marked).collect::<Vec<_>>().join("\n"),
             false => {
-                let said: Vec<_> = words[from..=to].iter().map(|w| w.text.trim()).collect();
-                format!("{from}-{to} {start_us}-{end_us} {}", said.join(" "))
+                let said = nuzky_engine::writing::join(words[from..=to].iter().map(|w| w.text.trim()));
+                format!("{from}-{to} {start_us}-{end_us} {said}")
             }
         };
         (until, Sentence { from, start_us, text })
@@ -2051,21 +2055,41 @@ pub fn caption_corrections(
             if !clip.contains(at) {
                 continue;
             }
-            let words = tokens(shown);
-            let matching: Vec<(usize, usize)> = words
-                .windows(length)
-                .map(|run| (run[0].0, run[length - 1].0 + run[length - 1].1.len()))
-                .filter(|&(start, end)| comparable(&shown[start..end]) == wanted)
-                .collect();
+            let words = tokens(shown, timed);
+            let joined = phrased(shown);
+            let matching = match joined {
+                true => said_in(shown, &word.text),
+                false => words
+                    .windows(length)
+                    .map(|run| (run[0].0, run[length - 1].0 + run[length - 1].1.len()))
+                    .filter(|&(start, end)| comparable(&shown[start..end]) == wanted)
+                    .collect(),
+            };
             let before = derived.words[..index]
                 .iter()
                 .filter(|w| clip.contains(middle(w)) && comparable(&w.text) == wanted)
                 .count();
             // A karaoke caption knows when each of its words is said, which also holds after its
             // start was trimmed off; other captions count the word's earlier repeats inside them.
-            let spoken = nuzky_engine::model::spoken_word(shown, timed, at - clip.start_us)
-                .and_then(|range| matching.iter().find(|&&(start, _)| start == range.start));
-            let Some(&(start, end)) = spoken.or(matching.get(before)).or(matching.last()) else { continue };
+            let now = nuzky_engine::model::spoken_word(shown, timed, at - clip.start_us);
+            let starts = now.as_ref().and_then(|now| matching.iter().find(|&&(start, _)| start == now.start));
+            let place = match &now {
+                // Without spaces the word may be a part of the phrase said then, or stand in another one said at another time.
+                Some(now) if joined => {
+                    starts.or_else(|| matching.iter().find(|&&(start, end)| start < now.end && now.start < end))
+                }
+                _ => starts.or(matching.get(before)).or(matching.last()),
+            };
+            let Some(&(mut start, mut end)) = place else { continue };
+            if joined {
+                // With the punctuation the word has in the transcript, which a correction may change too.
+                let text = word.text.trim();
+                let core = text.trim_matches(|c: char| !c.is_alphanumeric());
+                let (lead, trail) = text.split_once(core).unwrap_or_default();
+                if shown[..start].ends_with(lead) && shown[end..].starts_with(trail) {
+                    (start, end) = (start - lead.len(), end + trail.len());
+                }
+            }
             found = true;
             plan(&mut planned, clip, start, end, replaced(&shown[start..end], [&word.text, &made[index].text], text));
         }
@@ -2124,16 +2148,30 @@ fn split_correction<'a>(
     clips.sort_by_key(|c| c.start_us);
     let mut shown: Vec<(&Clip, usize, &str)> = Vec::new();
     for clip in clips {
-        let ClipContent::Text { text, .. } = &clip.content else { continue };
-        shown.extend(tokens(text).into_iter().map(|(at, token)| (clip, at, token)));
+        let ClipContent::Text { text, words, .. } = &clip.content else { continue };
+        shown.extend(tokens(text, words).into_iter().map(|(at, token)| (clip, at, token)));
     }
     let said: Vec<&str> = word.text.split_whitespace().collect();
-    let Some(run) = shown.windows(said.len()).find(|run| run.iter().map(|w| w.2).eq(said.iter().copied())) else {
-        let wanted: Vec<String> = said.iter().map(|w| comparable(w)).collect();
-        let mut left: Vec<String> =
-            shown.iter().filter(|w| wanted.contains(&comparable(w.2))).map(|w| w.0.id.clone()).collect();
-        left.dedup();
-        return left;
+    let run = if shown.iter().any(|w| phrased(w.2)) {
+        let runs = (0..shown.len()).flat_map(|from| (from + 1..=shown.len()).map(move |to| (from, to)));
+        runs.map(|(from, to)| &shown[from..to])
+            // In the caption of the word's time it was looked for already, and is another one there.
+            .filter(|run| !run.iter().all(|w| w.0.contains(word.start_us + (word.end_us - word.start_us) / 2)))
+            .find(|run| run.iter().map(|w| w.2).collect::<String>() == word.text.trim())
+            .ok_or_else(|| shown.iter().map(|w| w.0.id.clone()).collect())
+    } else {
+        shown.windows(said.len()).find(|run| run.iter().map(|w| w.2).eq(said.iter().copied())).ok_or_else(|| {
+            let wanted: Vec<String> = said.iter().map(|w| comparable(w)).collect();
+            shown.iter().filter(|w| wanted.contains(&comparable(w.2))).map(|w| w.0.id.clone()).collect()
+        })
+    };
+    let run = match run {
+        Ok(run) => run,
+        Err(left) => {
+            let mut left: Vec<String> = left;
+            left.dedup();
+            return left;
+        }
     };
     // As (caption, start, end, how many words).
     let mut parts: Vec<(&Clip, usize, usize, usize)> = Vec::new();
@@ -2144,7 +2182,7 @@ fn split_correction<'a>(
             _ => parts.push((clip, start, end, 1)),
         }
     }
-    let new: Vec<&str> = text.split_whitespace().collect();
+    let new: Vec<&str> = writing::words(text).collect();
     let mut left = &new[..];
     let count = parts.len();
     for (i, (clip, mut start, mut end, size)) in parts.into_iter().enumerate() {
@@ -2162,19 +2200,45 @@ fn split_correction<'a>(
                 start = shown[..start].trim_end().len();
             }
         }
-        plan(planned, clip, start, end, mine.join(" "));
+        plan(planned, clip, start, end, writing::join(mine));
     }
     Vec::new()
 }
 
-/// Words of a caption text with their byte offsets.
-fn tokens(text: &str) -> Vec<(usize, &str)> {
-    let mut end = 0;
-    let pieces = text.split_inclusive(char::is_whitespace).map(|piece| {
-        end += piece.len();
-        (end - piece.len(), piece.trim_end())
-    });
-    pieces.filter(|(_, word)| !word.is_empty()).collect()
+/// Whether `text` is written without spaces, so a word of it may be several phrases of a caption.
+fn phrased(text: &str) -> bool {
+    text.chars().any(writing::is_cjk)
+}
+
+/// Everywhere `text`, written without spaces, shows `word`, but inside a longer word of letters that are not.
+fn said_in(text: &str, word: &str) -> Vec<(usize, usize)> {
+    let word = comparable(word);
+    let letter = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() && !writing::is_cjk(c));
+    let whole = |at: usize| !letter(text[..at].chars().next_back()) || !letter(text[at..].chars().next());
+    let shown = |from: usize| {
+        let mut left = word.as_str();
+        for (at, c) in text[from..].char_indices() {
+            left = left.strip_prefix(c.to_lowercase().collect::<String>().as_str())?;
+            if left.is_empty() {
+                return Some((from, from + at + c.len_utf8()));
+            }
+        }
+        None
+    };
+    let found = text.char_indices().filter_map(|(from, _)| shown(from));
+    found.filter(|&(from, to)| whole(from) && whole(to)).collect()
+}
+
+/// Words of a caption text with their byte offsets; in writing without spaces they are the phrases it was made of.
+fn tokens<'a>(text: &'a str, words: &[nuzky_engine::model::CaptionWord]) -> Vec<(usize, &'a str)> {
+    if text.chars().any(writing::is_cjk)
+        && let Some(ranges) = nuzky_engine::model::word_ranges(text, words)
+        && !ranges.is_empty()
+    {
+        return ranges.into_iter().map(|range| (range.start, &text[range])).collect();
+    }
+    let start = text.as_ptr() as usize;
+    writing::words(text).map(|word| (word.as_ptr() as usize - start, word)).collect()
 }
 
 /// A caption word that reads as Nuzky `made` it, as recognised or with the capital of a sentence, takes the correction as
@@ -2586,19 +2650,40 @@ pub fn prepare_captions(
     cache: &Path,
     cancel: &AtomicBool,
 ) -> Result<(EditCmd, usize)> {
+    let language = spoken_language(derived);
+    ensure_drawn(language.as_deref())?;
     let energy = nuzky_analysis::prepared_word_energy(&view.project, &derived.words, &derived.sources, cache)?;
     let keys = nuzky_analysis::key_words(&derived.words, &energy);
     let (mut edit, count) = caption_edit_in(
         &derived.caption_words(),
         &keys,
         &view.project,
-        look,
+        in_language(look, language),
         grouping,
         ranges,
         TransformPatch::default(),
     )?;
     keep_clear(&mut edit, &view.project, false, cancel);
     Ok((edit, count))
+}
+
+/// Refuses captions in a language this device has no font for, as they would come out empty.
+pub fn ensure_drawn(language: Option<&str>) -> Result<()> {
+    let Some(code) = language.filter(|code| !nuzky_engine::text::draws_language(code)) else { return Ok(()) };
+    let font = match code {
+        "ja" => "Noto Sans JP",
+        "ko" => "Noto Sans KR",
+        "ar" => "Noto Sans Arabic",
+        _ => "Noto Sans SC",
+    };
+    let name = nuzky_engine::model::language_name(code).unwrap_or(code);
+    bail!("LANGUAGE_NOT_DRAWN: This device has no font for captions in {name}. Add {font}, or go on without captions.")
+}
+
+/// `look` for captions in `language`, whatever language the captions it was taken from are in.
+pub fn in_language(mut look: CaptionPreset, language: Option<String>) -> CaptionPreset {
+    look.style.language = language.filter(|language| draws_by_language(language));
+    look
 }
 
 /// The language most heard files of `project` were recognised in, which names the captions of the speech.
@@ -3460,6 +3545,30 @@ pub(crate) mod tests {
         for id in [open, first] {
             assert_eq!(caption_texts(&project.viewing(&id).unwrap()), ["fixed word4 word5."]);
         }
+
+        // Without spaces a corrected word may become several phrases of its caption, and is still found when corrected again.
+        let (mut project, mut sources) = fixture();
+        let said = ["今天", "产品", "很好。"].into_iter().zip(0..);
+        let said = said.map(|(text, i)| Word {
+            start_us: 500_000 * i,
+            end_us: 500_000 * (i + 1),
+            text: text.into(),
+            probability: 1.0,
+        });
+        sources.insert("talk".into(), said.collect());
+        let derived = Derived::new(&project, sources.clone(), vec![]);
+        let (look, grouping) = (crate::params::default_look(), CaptionGrouping::default());
+        project.apply(caption_edit(&derived.caption_words(), &[], &project, look, grouping).unwrap().0).unwrap();
+        correct(&mut project, &sources, &[(1, "新产品")]).unwrap();
+        assert_eq!(caption_texts(&project).concat(), "今天新产品很好。");
+        correct(&mut project, &sources, &[(1, "Nuzky")]).unwrap();
+        correct(&mut project, &sources, &[(1, "NUZKY")]).unwrap();
+        correct(&mut project, &sources, &[(1, "今天")]).unwrap();
+        // The second of two the same changes, not the first.
+        correct(&mut project, &sources, &[(1, "明天")]).unwrap();
+        assert_eq!(caption_texts(&project).concat(), "今天明天很好。");
+        correct(&mut project, &sources, &[(2, "很好？")]).unwrap();
+        assert_eq!(caption_texts(&project).concat(), "今天明天很好？");
     }
 
     #[test]

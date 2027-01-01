@@ -40,6 +40,7 @@ import {
   tokenCounts,
   tokenize,
   type Token,
+  taggedLanguage,
 } from '../../../../src/lib/transcript';
 import type { TranscriptCutView, UnavailableKind, UnavailableTranscript } from '../../../../src/lib/types';
 import { promptText, showActionSheet } from '../../ActionSheet';
@@ -336,7 +337,7 @@ function Start({ project, view, running, children }: { project: Project; view: T
   const cannot = online?.on ? null : lacks;
   return (
     <View style={styles.start}>
-      <Option label="Spoken language" value={languageName(speechLanguage)} onPress={() => chooseLanguage()} />
+      <Option label="Spoken language" value={taggedLanguage(speechLanguage)} onPress={() => chooseLanguage()} />
       <Option label="Recognition" value={choiceLabel(online?.on ? ELEVENLABS : speechModel)} onPress={() => openModels('Transcript')} />
       {!running && !blocker && <OnlineOffer look={online} again={() => transcribe(true)} />}
       <Missing project={project} view={view} running={running} first />

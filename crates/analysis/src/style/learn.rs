@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use std::fmt::Write as _;
 
 use nuzky_engine::model::{BOX_RADIUS, KeywordPick, LetterCase, TextAlign};
+use nuzky_engine::writing::{self, ends_sentence};
 use serde::{Deserialize, Serialize};
 
 use crate::Word;
@@ -144,7 +145,7 @@ impl<'a> Edit<'a> {
     }
 
     fn text(&self, from: usize, to: usize) -> String {
-        self.words[from..=to].iter().map(|w| w.word.text.trim()).collect::<Vec<_>>().join(" ")
+        writing::join(self.words[from..=to].iter().map(|w| w.word.text.trim()))
     }
 }
 
@@ -1054,7 +1055,7 @@ fn captions(edits: &[Edit], say: &dyn Fn(&[Example]) -> String) -> Option<Rule> 
             if words.is_empty() {
                 continue;
             }
-            let text = words.iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ");
+            let text = writing::join(words.iter().map(|w| w.text.trim()));
             chars.push(text.chars().count() as i64);
             examples.push(Example {
                 source: edit.index,
@@ -1525,10 +1526,6 @@ fn spelling(sources: &[Source], say: &dyn Fn(&[Example]) -> String) -> Option<Ru
         choices,
         moments: examples,
     })
-}
-
-fn ends_sentence(text: &str) -> bool {
-    text.trim_end().ends_with(['.', '!', '?', '…'])
 }
 
 /// Up to SHOWN examples spread evenly over all of them.

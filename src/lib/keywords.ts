@@ -1,15 +1,24 @@
 /** The key words of captions. The phone app shares it, so it imports nothing of Tauri, the store or the DOM. */
 import { KEYWORD_COLOR } from "./presets";
+import { spaced } from "./writing";
 import type { CaptionWord, Clip, EditCmd, KeywordPick, TextStyle, Track } from "./types";
 
 const letters = (w: CaptionWord) => [...w.text].filter((c) => /[\p{Alphabetic}\p{N}]/u.test(c)).length;
 
 const oneLine = (text: string) => text.replaceAll("\n", " ");
 
-/** The engine colours a caption's words only while its text is them joined by single spaces or line breaks, with any
- * around them (`word_ranges` in crates/engine/src/model.rs). */
-export const wordsShown = (text: string, words: CaptionWord[]) =>
-  words.length > 0 && oneLine(words.map((w) => w.text).join(" ")) === oneLine(text).replace(/^ +| +$/g, "");
+/** The engine colours a caption's words only while its text is them joined by single spaces or line breaks, which writing
+ * without spaces may leave out, with any around them (`word_ranges` in crates/engine/src/model.rs). */
+export function wordsShown(text: string, words: CaptionWord[]) {
+  let left = oneLine(text).replace(/^ +| +$/g, "");
+  for (const [i, word] of words.entries()) {
+    if (i > 0 && left.startsWith(" ")) left = left.slice(1);
+    else if (i > 0 && spaced(words[i - 1].text, word.text)) return false;
+    if (!left.startsWith(oneLine(word.text))) return false;
+    left = left.slice(word.text.length);
+  }
+  return words.length > 0 && left === "";
+}
 
 /** Which words of a caption the pick alone makes key, as the engine does (`key_words` in crates/engine/src/model.rs). */
 function picks(words: CaptionWord[], pick: KeywordPick | null | undefined): boolean[] {

@@ -1,16 +1,16 @@
 import { Ellipsis, Eye, EyeOff, Loader2, Plus } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { agentName, loadAgents, stop, translateBlocked, translateCaptions, useAgent } from "../../lib/agent";
 import { api } from "../../lib/api";
 import { useChatGpt } from "../../lib/chatgpt";
+import { rememberLanguage } from "../../lib/chosenLanguages";
 import { useSpeech } from "../../lib/speech";
-import { languageName } from "../../lib/transcript";
+import { SPOKEN_LANGUAGES, languageName } from "../../lib/transcript";
 import { undoAction, useEditor } from "../../lib/store";
 import type { Track } from "../../lib/types";
+import { LanguageList } from "../LanguagePicker";
 import { Button, IconButton, LockReason, Menu, useLockReason } from "../ui";
 
-/** The one language the Captions tab offers to translate into. */
-export const TRANSLATE_TO = "en";
 const captions = (n: number) => `${n} ${n === 1 ? "caption" : "captions"}`;
 
 /** The name of the language the speech was recognised in, asked again when its captions change; null before any. */
@@ -52,7 +52,7 @@ export function CaptionLanguages({
 }) {
   const translating = useAgent((s) => (s.status !== "idle" ? s.translating : null));
   const agent = useAgent((s) => s.agent);
-  const missing = language !== languageName(TRANSLATE_TO) && !translations.some((t) => t.translation === TRANSLATE_TO);
+  const taken = [SPOKEN_LANGUAGES.find((l) => l.name === language)?.code ?? "", ...translations.map((t) => t.translation ?? "")];
   const order = [speech.id, ...translations.map((t) => t.id)];
   // ↑ and ↓ pick the row before or after, as in any group of radio buttons, and take the focus with them.
   const step = (from: string, by: number) => {
@@ -85,7 +85,7 @@ export function CaptionLanguages({
           </LockReason.Provider>
         </div>
       ) : (
-        missing && <AddTranslation />
+        <AddTranslation taken={taken} />
       )}
     </div>
   );
@@ -168,8 +168,8 @@ function Row({
           <Ellipsis size={14} />
         </IconButton>
       )}
-      {menu && !lock && (
-        <RowMenu name={name} at={menu} language={track.translation ?? TRANSLATE_TO} onDelete={() => void remove()} onClose={() => setMenu(null)} />
+      {menu && !lock && track.translation && (
+        <RowMenu name={name} at={menu} language={track.translation} onDelete={() => void remove()} onClose={() => setMenu(null)} />
       )}
     </div>
   );
@@ -205,31 +205,58 @@ export function useTranslateBlocked(): string | null {
   return translateBlocked();
 }
 
-function AddTranslation() {
+/** Asks for a language that has no captions yet and has the AI translate into it. */
+function AddTranslation({ taken }: { taken: string[] }) {
   const lock = useLockReason();
   const reasonId = useId();
   const unready = useTranslateBlocked();
   const blocked = lock ?? unready;
-  const name = languageName(TRANSLATE_TO);
+  const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (blocked) setAnchor(null);
+  }, [blocked]);
+  const close = () => {
+    setAnchor(null);
+    button.current?.focus({ preventScroll: true });
+  };
   return (
-    // As tall as the row that takes its place while the AI translates, so nothing under it moves. Off, it says why.
-    <button
-      type="button"
-      data-translate-captions
-      aria-disabled={blocked ? true : undefined}
-      aria-describedby={blocked ? reasonId : undefined}
-      title={blocked ?? undefined}
-      onClick={blocked ? undefined : () => translateCaptions(TRANSLATE_TO)}
-      className="flex h-11 min-w-0 flex-col items-center justify-center rounded-[10px] border border-dashed border-white/[.15] px-3 transition-colors duration-[120ms] hover:border-white/30 aria-disabled:cursor-not-allowed aria-disabled:hover:border-white/[.15]"
-    >
-      <span className={`flex items-center gap-1.5 text-[12px] ${blocked ? "text-muted" : "text-fg"}`}>
-        <Plus size={13} aria-hidden /> Add {name} captions
-      </span>
-      {blocked && (
-        <span id={reasonId} className="max-w-full truncate text-[11px] text-muted">
-          {blocked}
+    <>
+      {/* As tall as the row that takes its place while the AI translates, so nothing under it moves. Off, it says why. */}
+      <button
+        ref={button}
+        type="button"
+        data-translate-captions
+        aria-disabled={blocked ? true : undefined}
+        aria-describedby={blocked ? reasonId : undefined}
+        title={blocked ?? undefined}
+        aria-haspopup="listbox"
+        aria-expanded={!!anchor}
+        onClick={blocked ? undefined : (e) => setAnchor(anchor ? null : e.currentTarget)}
+        className="flex h-11 min-w-0 flex-col items-center justify-center rounded-[10px] border border-dashed border-white/[.15] px-3 transition-colors duration-[120ms] hover:border-white/30 aria-disabled:cursor-not-allowed aria-disabled:hover:border-white/[.15]"
+      >
+        <span className={`flex items-center gap-1.5 text-[12px] ${blocked ? "text-muted" : "text-fg"}`}>
+          <Plus size={13} aria-hidden /> Add captions in another language
         </span>
+        {blocked && (
+          <span id={reasonId} className="max-w-full truncate text-[11px] text-muted">
+            {blocked}
+          </span>
+        )}
+      </button>
+      {anchor && !blocked && (
+        <LanguageList
+          anchor={anchor}
+          label="Translate the captions into"
+          without={taken}
+          onPick={(code) => {
+            close();
+            rememberLanguage(code);
+            translateCaptions(code);
+          }}
+          onClose={close}
+        />
       )}
-    </button>
+    </>
   );
 }

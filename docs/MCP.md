@@ -1184,7 +1184,7 @@ The models `transcribe` can use, with their size and how many words each gets wr
 
 - `language` (string; optional): Language spoken in the video, such as cs, which recommended depends on; auto when left out.
 
-**Output:** `models` with their `id`, and `used_without_model`, the one `transcribe` takes by itself.
+**Output:** `models` with their `id`, and `used_without_model`, the one `transcribe` takes by itself. In Chinese, Japanese and Korean `words_wrong_percent` counts characters.
 
 **Example**
 
@@ -1199,7 +1199,7 @@ The models `transcribe` can use, with their size and how many words each gets wr
     {
       "download_mb": 0,
       "downloaded": true,
-      "good_in": ["en", "de", "es", "it"],
+      "good_in": ["en", "de", "es", "it", "ko", "pt", "ru"],
       "id": "small",
       "name": "Balanced",
       "recommended": false,
@@ -1757,7 +1757,7 @@ Finished captions of the speech, placed clear of faces and in the look you choos
 
 **Output:** How many captions there are and their texts.
 
-**Errors:** `AMBIGUOUS_CAPTIONS`, `INVALID_GROUPING`, `NO_CAPTIONS`, `TIMELINE_NOT_OPEN`, `TRANSCRIPT_MISSING`
+**Errors:** `AMBIGUOUS_CAPTIONS`, `INVALID_GROUPING`, `LANGUAGE_NOT_DRAWN`, `NO_CAPTIONS`, `TIMELINE_NOT_OPEN`, `TRANSCRIPT_MISSING`
 
 **Example**
 
@@ -1788,7 +1788,7 @@ Captions in a second language. The first call reads the sentences; you translate
 
 **Input**
 
-- `language` (string; required): The language to translate into, an ISO 639-1 code: en, cs, sk, de, pl, es, fr, it or uk.
+- `language` (string; required): The language to translate into, an ISO 639-1 code; an unknown one answers with the list.
 - `key` (string; optional): The key the sentences came with; required with translations.
 - `max_chars` (integer; optional): Most characters of one translated caption, 30 when left out.
 - `max_words` (integer; optional): Most words of one translated caption, 5 when left out.
@@ -1815,7 +1815,7 @@ Captions in a second language. The first call reads the sentences; you translate
 
 **Output:** First `key` and `sentences`; then the new `track_id` and its captions.
 
-**Errors:** `CAPTIONS_CHANGED`, `INVALID_LANGUAGE`, `UNKNOWN_TRACK`
+**Errors:** `CAPTIONS_CHANGED`, `INVALID_LANGUAGE`, `LANGUAGE_NOT_DRAWN`, `UNKNOWN_TRACK`
 
 **Example**
 
@@ -2667,7 +2667,7 @@ Dub the video into another language on the user's ElevenLabs account, as a timel
 
 **Output:** A job. Its result names the timeline that plays the dub, and `voice_replaced` says when ElevenLabs did not copy a voice.
 
-**Errors:** `DUB_FAILED`, `DUB_OUTDATED`, `ELEVENLABS_KEY`, `ELEVENLABS_NOT_CONNECTED`, `INVALID_LANGUAGE`, `KEY_NOT_ALLOWED`, `NOTHING_TO_DUB`, `OUT_OF_CREDITS`, `PLAN_NEEDED`, `PRICE_UNCONFIRMED`, `SAME_LANGUAGE`, `SONG_OR_SPEECH`
+**Errors:** `DUB_FAILED`, `DUB_OUTDATED`, `ELEVENLABS_KEY`, `ELEVENLABS_NOT_CONNECTED`, `INVALID_LANGUAGE`, `KEY_NOT_ALLOWED`, `LANGUAGE_NOT_DRAWN`, `NOTHING_TO_DUB`, `OUT_OF_CREDITS`, `PLAN_NEEDED`, `PRICE_UNCONFIRMED`, `SAME_LANGUAGE`, `SONG_OR_SPEECH`
 
 **Example**
 
@@ -2711,7 +2711,7 @@ Have a voice on this computer read a text aloud, with captions if you want them.
 
 **Output:** A job. Its result says when the speech ends and what it talks over.
 
-**Errors:** `LANGUAGE_NOT_SPOKEN`, `MODEL_DECLINED`, `MODEL_MISSING`, `NOTHING_TO_SAY`, `NO_OWN_VOICE`, `PRICE_UNCONFIRMED`, `TEXT_TOO_LONG`, `UNKNOWN_VOICE`, `VOICE_LOST`, `VOICE_NOT_DOWNLOADED`, `VOICE_NOT_HERE`, `VOICE_STOPPED`, `WHICH_OWN_VOICE`
+**Errors:** `LANGUAGE_NOT_DRAWN`, `LANGUAGE_NOT_SPOKEN`, `MODEL_DECLINED`, `MODEL_MISSING`, `NOTHING_TO_SAY`, `NO_OWN_VOICE`, `PRICE_UNCONFIRMED`, `TEXT_TOO_LONG`, `UNKNOWN_VOICE`, `VOICE_LOST`, `VOICE_NOT_DOWNLOADED`, `VOICE_NOT_HERE`, `VOICE_STOPPED`, `WHICH_OWN_VOICE`
 
 **Example**
 
@@ -4106,6 +4106,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `INVALID_WORD_INDEX` | There is no word with this number. |
 | `INVALID_WORD_RANGE` | A range of words is outside the transcript. |
 | `KEY_NOT_ALLOWED` | The ElevenLabs API key may not do this. The user allows it for the key at ElevenLabs. |
+| `LANGUAGE_NOT_DRAWN` | This device has no font with the letters of the captions' language. The message names one to add. |
 | `LANGUAGE_NOT_SPOKEN` | The voice does not speak the language of the text. The message names one that does. |
 | `MASK_NOT_READY` | The outline of the person is being made. The message names a job; wait for it, then call again. |
 | `MATTE_NOT_READY` | The person, object or eyes in the clips are being found. The message names a job; wait for it, then call again. |

@@ -8,6 +8,7 @@ import { restoreCuts } from "../../lib/speech";
 import { MAX_WORD_CHARS, MAYBE_FILLER, cutCount, cutLabel, distinctCuts, layout, sameShape, sentenceAt, speedText, takeIssues, takeRows, tokenAt, tokenCounts, type Block, type Run, type TakeRows, type Token } from "../../lib/transcript";
 import { aiLocked, markKeyWords, useEditor } from "../../lib/store";
 import { formatDuration, formatTime } from "../../lib/time";
+import { joinWords, spaced } from "../../lib/writing";
 import type { SuggestedZoom, TakeGroup } from "../../lib/types";
 import { useToastsAbove } from "../Toasts";
 import { Button, useLockReason } from "../ui";
@@ -96,7 +97,7 @@ function CutToken({ t, id, index, of, selected, rounded }: { t: Extract<Token, {
   if (cut.words.length > 0)
     return (
       <span {...common} className={`cursor-pointer line-through decoration-from-font ${selected ? "" : "rounded-sm"} ${look}`}>
-        {cut.words.join(" ")}
+        {joinWords(cut.words)}
       </span>
     );
   const chip = cut.kind === "hesitation" ? `Hesitation ${formatDuration(cut.durationUs)}` : formatDuration(cut.durationUs);
@@ -148,6 +149,11 @@ const Paragraph = memo(function Paragraph({
   const keys = keyed.split(" ");
   const whole = near || active >= 0 || lo >= 0 || editing >= 0 || marks.length > 0;
   /** The tokens of `run`, with the spaces between them. */
+  const gapBefore = (i: number) => {
+    const [before, t] = [tokens[i - 1], tokens[i]];
+    if (before.kind === "word" && t.kind === "word" && !spaced(before.text, t.text)) return "";
+    return wraps(t) ? " " : "\u00a0";
+  };
   const tokensOf = ({ from: first, to: last }: Run) => {
     const items = [];
     for (let i = first; i <= last; i++) {
@@ -156,7 +162,7 @@ const Paragraph = memo(function Paragraph({
         const start = i;
         const said = [t.text];
         for (let next = tokens[i + 1]; i < last && next.kind === "word"; next = tokens[++i + 1]) said.push(next.text);
-        items.push(<Fragment key={start}>{`${start > first ? " " : ""}${said.join(" ")}`}</Fragment>);
+        items.push(<Fragment key={start}>{`${start > first ? gapBefore(start) : ""}${joinWords(said)}`}</Fragment>);
         continue;
       }
       const selected = i >= lo && i <= hi;
@@ -173,7 +179,7 @@ const Paragraph = memo(function Paragraph({
         <Fragment key={i}>
           {/* The space between two selected tokens is filled too, so the selection reads as one band. Before a
               chip it does not break, so a chip never starts a line on its own. */}
-          {i > first && (spaceSelected || joined ? <span className={`${spaceSelected ? "bg-accent/30" : ""} ${joined ? MARK : ""}`}>{wraps(t) ? " " : "\u00a0"}</span> : wraps(t) ? " " : "\u00a0")}
+          {i > first && (spaceSelected || joined ? <span className={`${spaceSelected ? "bg-accent/30" : ""} ${joined ? MARK : ""}`}>{gapBefore(i)}</span> : gapBefore(i))}
           {mark && !joined && (
             <span aria-hidden title={`Suggested zoom, ${zoomLabel(mark.scale)}`} className="tabular mr-1 inline-flex items-center gap-0.5 text-[11px] text-accent">
               <ZoomIn size={11} />

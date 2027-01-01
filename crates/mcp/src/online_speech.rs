@@ -15,6 +15,7 @@ use nuzky_elevenlabs::{EXCELLENT, PRICES, Recording, Scribed, TokenKind, Told};
 use nuzky_engine::edit::new_id;
 use nuzky_engine::model::Asset;
 use nuzky_engine::speech::Word;
+use nuzky_engine::writing;
 use nuzky_session::jobs::check_cancel;
 use nuzky_session::transcripts::{Record, Segment, TranscriptStore, VERSION};
 use serde::{Deserialize, Serialize};
@@ -217,6 +218,9 @@ pub fn recognise(
     let asked = if language == "auto" { spoken } else { language };
     let sure = said.language_probability.unwrap_or_default() >= SURE && spoken != "auto";
     let mut words = words(&said, asset.duration_us);
+    if spoken == "zh" {
+        words.iter_mut().for_each(|word| word.text = writing::simplified(&word.text));
+    }
     if !words.is_empty() {
         nuzky_analysis::follow_to_pauses(&mut words, asset, cache, || cancel.load(Ordering::Relaxed))?;
     }
@@ -353,7 +357,37 @@ fn words(said: &Scribed, duration_us: i64) -> Vec<Word> {
         let probability = token.logprob.unwrap_or_default().exp().clamp(0.0, 1.0) as f32;
         words.push(Word { start_us, end_us, text: text.to_owned(), probability });
     }
-    words
+    let beside = |a: &Word, b: &Word| !writing::spaced(&a.text, &b.text) && b.start_us - a.end_us < SEGMENT_GAP_US;
+    words.chunk_by(beside).flat_map(phrases).collect()
+}
+
+/// `words` said right after each other, as the phrases they make where their writing has no spaces.
+fn phrases(words: &[Word]) -> Vec<Word> {
+    let text: String = words.iter().map(|word| word.text.as_str()).collect();
+    let ends = writing::phrase_ends(&text);
+    if ends.is_empty() && words.len() == 1 {
+        return words.to_vec();
+    }
+    let probability = words.iter().map(|word| word.probability).sum::<f32>() / words.len() as f32;
+    // A word that reaches into the next phrase is shared by its length.
+    let time = |at: usize, ends: bool| {
+        let mut before = 0;
+        for word in words {
+            let long = word.text.len();
+            if at < before + long || ends && at == before + long {
+                let part = (at - before) as f64 / long as f64;
+                return word.start_us + ((word.end_us - word.start_us) as f64 * part).round() as i64;
+            }
+            before += long;
+        }
+        words[words.len() - 1].end_us
+    };
+    let mut from = 0;
+    let phrase = |end: usize| {
+        let start = std::mem::replace(&mut from, end);
+        Word { start_us: time(start, false), end_us: time(end, true), text: text[start..end].to_owned(), probability }
+    };
+    ends.into_iter().chain([text.len()]).map(phrase).collect()
 }
 
 fn segments(words: &[Word]) -> Vec<Segment> {
@@ -363,8 +397,7 @@ fn segments(words: &[Word]) -> Vec<Segment> {
         match segments.last_mut().filter(|last| open && word.start_us - last.end_us < SEGMENT_GAP_US) {
             Some(last) => {
                 last.end_us = word.end_us;
-                last.text += " ";
-                last.text += &word.text;
+                last.text = writing::join([&last.text, &word.text]);
             }
             None => {
                 segments.push(Segment { start_us: word.start_us, end_us: word.end_us, text: word.text.clone() });

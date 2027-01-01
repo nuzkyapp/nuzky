@@ -5,7 +5,7 @@ import { Alert, Pressable, StyleSheet, Text, View } from 'react-native';
 import { CAPTION_STYLES } from '../../../../src/lib/presets';
 import { findClip } from '../../../../src/lib/project';
 import { ELEVENLABS } from '../../../../src/lib/onlineWords';
-import { count, languageName, speechBlocker } from '../../../../src/lib/transcript';
+import { count, languageName, speechBlocker, taggedLanguage } from '../../../../src/lib/transcript';
 import { showActionSheet } from '../../ActionSheet';
 import { loadStatus } from '../../ai';
 import { saveCaptions } from '../../captionFiles';
@@ -205,7 +205,8 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
   const online = useOnlineLook(clipIds);
   const latest = useEngine(latestJob('captions'));
   const whole = useOnlineLook();
-  const model = online?.on ? choiceLabel(ELEVENLABS) : `${choiceLabel(settings.speechModel)}${settings.exactTiming ? ' · word timing' : ''}`;
+  const timed = useModels((s) => settings.exactTiming && !!s.speech?.wordTiming);
+  const model = online?.on ? choiceLabel(ELEVENLABS) : `${choiceLabel(settings.speechModel)}${timed ? ' · word timing' : ''}`;
   const lacks = useModels((s) => noMemory(s.speech));
   const cannot = online?.on ? null : lacks;
   const make = () => {
@@ -226,7 +227,7 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
           look={style.look}
           onPick={(look, name) => setStyle({ look, name })}
         />
-        <Option label="Spoken language" value={languageName(settings.speechLanguage)} onPress={() => chooseLanguage()} />
+        <Option label="Spoken language" value={taggedLanguage(settings.speechLanguage)} onPress={() => chooseLanguage()} />
         <Option label="Recognition" value={model} onPress={() => openModels('Captions')} />
         {!busy && !speechBlocker(project) && <OnlineOffer look={whole} again={() => startSpeech({ refresh: true }).catch(fail)} />}
         <ChipRow label="Words" items={PER_CAPTION} current={perCaption} onPick={setPerCaption} />

@@ -62,7 +62,7 @@ The user's Transcript panel cuts with a slider from Natural to Aggressive; get_t
 
 ## Captions in another language
 
-When the user wants the captions in a second language as well ("přidej anglické titulky", the Captions tab's Add English captions sends "Translate the captions into English."), the Czech captions stay and the translation goes on a captions track of its own under them:
+When the user wants the captions in a second language as well ("přidej anglické titulky", the Captions tab's Add captions in another language sends "Translate the captions into English."), the Czech captions stay and the translation goes on a captions track of its own under them:
 
 1. Captions of the speech come first: build them as above when there are none.
 2. `translate_captions(language: "en")` returns `key` and `sentences` [{i, start_us, end_us, text}], the speech captions joined into sentences. Translate every sentence yourself into natural spoken English that says what the speaker means, keeping names, brands and numbers, and as short as the meaning allows, since it is read under the speech. Never send the text to another service.

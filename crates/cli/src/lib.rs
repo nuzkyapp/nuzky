@@ -596,6 +596,7 @@ fn read_aloud(path: &Path, text: &str, rest: &[&str]) -> Result<()> {
     let voice = voice.context("Name a voice with --voice; `nuzky voices` lists them")?;
     read_aloud::check_text(&text, &voice)?;
     read_aloud::require_here(&voice)?;
+    read_aloud::check_captions(&project, &place, captions, &voice)?;
     if voice.optional {
         nuzky_vision::models::require(&read_aloud::files(&voice), &nuzky_analysis::models_dir())?;
     }

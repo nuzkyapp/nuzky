@@ -224,6 +224,8 @@ pub fn add(
     cancel: &AtomicBool,
     report: Report,
 ) -> anyhow::Result<Added> {
+    let project = open.state(SWITCHED)?.project;
+    read_aloud::check_captions(&project, place, request.captions, &read_aloud::voice(&request.voice)?)?;
     let (voice, made) = read(request, cache, cancel, report)?;
     let transcripts = open.read(SWITCHED, &mut |host| Ok(host.transcripts.clone()))?;
     let asset = read_aloud::keep(&made, &request.text, &voice, &transcripts)?;

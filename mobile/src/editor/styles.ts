@@ -16,10 +16,11 @@ export type { CaptionPreset, TextPreset, TextStyle };
 
 type Presets = { texts: TextPreset[]; captions: CaptionPreset[] };
 
-const usePresetStore = create<{ presets: Presets | null; fonts: string[] | null; weights: Record<string, number[]> }>(() => ({
+const usePresetStore = create<{ presets: Presets | null; fonts: string[] | null; weights: Record<string, number[]>; undrawn: string[] | null }>(() => ({
   presets: null,
   fonts: null,
   weights: {},
+  undrawn: null,
 }));
 
 /** The engine's text and caption styles, loaded once. */
@@ -38,7 +39,7 @@ export function usePresets() {
 // A font of a team that arrived is drawn from then on.
 useTeams.subscribe(({ items }, before) => {
   const fonts = (of: typeof items) => Object.values(of).flat().flatMap(({ item, file }) => (item.kind === 'font' ? [`${item.id} ${item.revision} ${file}`] : [])).join();
-  if (items !== before.items && fonts(items) !== fonts(before.items)) usePresetStore.setState({ fonts: null, weights: {} });
+  if (items !== before.items && fonts(items) !== fonts(before.items)) usePresetStore.setState({ fonts: null, weights: {}, undrawn: null });
 });
 
 /** The families the engine draws text in: the bundled ones first. */
@@ -52,6 +53,19 @@ export function useFonts() {
       );
   }, [fonts]);
   return fonts;
+}
+
+/** Codes of the caption languages no font on this phone has the letters of; null until they are known. */
+export function useUndrawnLanguages() {
+  const undrawn = usePresetStore((s) => s.undrawn);
+  useEffect(() => {
+    if (!undrawn)
+      call<string[]>('undrawnLanguages').then(
+        (codes) => usePresetStore.setState({ undrawn: codes }),
+        () => {},
+      );
+  }, [undrawn]);
+  return undrawn;
 }
 
 /** Those of `fonts` that only a team gave this phone, for its own videos alone. */
@@ -87,7 +101,7 @@ export async function addFont(): Promise<string | null> {
   } catch (e) {
     return message(e);
   }
-  usePresetStore.setState({ fonts: null, weights: {} });
+  usePresetStore.setState({ fonts: null, weights: {}, undrawn: null });
   return null;
 }
 

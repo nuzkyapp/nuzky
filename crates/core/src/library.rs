@@ -861,7 +861,7 @@ impl Library {
                 if !hit {
                     continue;
                 }
-                let text = |words: &[SpokenWord]| words.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
+                let text = |words: &[SpokenWord]| nuzky_engine::writing::join(words.iter().map(|w| &w.text));
                 let end = start + tokens.len();
                 said.hits.push(SaidHit {
                     path: key(&path),

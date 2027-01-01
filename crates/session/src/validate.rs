@@ -11,7 +11,8 @@ use nuzky_engine::{
         MAX_FONT_HEIGHT_RATIO, MAX_LEFT_OUT, MAX_LEFT_OUT_CHARS, MAX_MASK_OFFSET, MAX_MASK_SIZE, MAX_MASKS,
         MAX_REEL_HOOK_CHARS, MAX_REEL_TITLE_CHARS, MAX_REEL_WHY_CHARS, MAX_SCRIPT_CHARS, MAX_SHADOW, MAX_SHAPE_SIDE,
         MAX_SHAPE_STROKE, MAX_SPEECH_CUTS, MAX_TEXT_WIDTH_RATIO, MaskKind, ProjectTeam, ReelCandidate, ReelStatus,
-        Stabilize, TextStyle, Thumbnail, TrackKind, Transform, language_name, max_stroke_width, unit_of,
+        Stabilize, TextStyle, Thumbnail, TrackKind, Transform, draws_by_language, language_name, max_stroke_width,
+        unit_of,
     },
     timelines::{Closed, MAX_TIMELINE_NAME_CHARS, MAX_TIMELINES},
 };
@@ -437,6 +438,11 @@ pub fn text_style(style: &TextStyle, (width, height): (u32, u32)) -> Result<()> 
         );
         color(&shadow.color, "shadow color")?;
     }
+    ensure!(
+        style.language.as_deref().is_none_or(draws_by_language),
+        "INVALID_PROJECT: {:?} is no language that changes letters",
+        style.language
+    );
     Ok(())
 }
 

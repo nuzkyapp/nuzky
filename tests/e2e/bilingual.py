@@ -3,7 +3,7 @@ import json, subprocess, time
 from e2e import ai_panel
 from e2e.caption_text import SECTION, reveal, views
 from e2e.corrections import generate_captions, tab
-from e2e.harness import FIXTURES, changed_share, export, flow, link_models, press, preview_crop, preview_rect, preview_redraw, wait, webdriver
+from e2e.harness import FIXTURES, changed_share, export, flow, link_models, pick_language, press, preview_crop, preview_rect, preview_redraw, wait, webdriver
 
 TRACKS = 'return window.__nuzky.store.getState().snap.project.tracks'
 LANGUAGES = "return [...document.querySelectorAll('[role=radiogroup][aria-label=\"Captions to style\"] [role=radio]')]" \
@@ -57,11 +57,11 @@ def bilingual(r):
     rows = wait(lambda: (rows := r.s.run(LANGUAGES)) and rows[0]['text'].startswith('Czech') and rows, 10)
     r.check('Languages names the speech captions by the language heard', rows and rows[0]['name'] == 'Czech captions', rows)
     ready = wait(lambda: r.s.run(f'return {ADD}?.getAttribute("aria-disabled") !== "true" && {ADD}?.textContent'), 15)
-    r.check('Add English captions is ready', ready and 'Add English captions' in ready,
+    r.check('Add captions in another language is ready', ready and 'Add captions in another language' in ready,
             r.s.run(f'return {ADD} && [{ADD}.textContent, {ADD}.title]'))
     r.shot('languages-before')
 
-    r.s.run(f'{ADD}.click()')
+    pick_language(r, 'en', '[data-translate-captions]')
     working = wait(lambda: r.s.run("return document.querySelector('[data-translating]')?.innerText ?? ''").startswith('Translating to English'), 10)
     r.check('the row says the AI is translating, with Stop', working and r.s.run(
         "return [...document.querySelectorAll('[data-translating] button')].some((b) => b.textContent.trim() === 'Stop')"),

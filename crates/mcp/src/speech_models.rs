@@ -6,7 +6,7 @@ use std::sync::atomic::AtomicBool;
 
 use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::{ALIGN_MODELS, VAD_MODEL, models_dir};
-use nuzky_engine::model::language_name;
+use nuzky_engine::model::{CAPTION_LANGUAGES, language_name};
 use nuzky_vision::speak::Voice;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -38,6 +38,25 @@ const WORDS_WRONG: &[(&str, [f64; 3])] = &[
     ("fr", [15.1, 15.3, 7.3]),
     ("it", [6.7, 6.8, 3.2]),
     ("uk", [19.4, 19.7, 8.0]),
+    ("ar", [29.9, 29.7, 11.6]),
+    ("bs", [43.1, 43.3, 13.3]),
+    ("bg", [43.2, 43.6, 11.9]),
+    ("ca", [19.5, 19.5, 6.1]),
+    ("hr", [38.1, 38.4, 11.4]),
+    ("nl", [20.3, 20.3, 7.2]),
+    ("fi", [35.4, 32.7, 10.7]),
+    ("gl", [33.8, 33.7, 12.0]),
+    ("el", [35.8, 35.7, 14.0]),
+    ("id", [20.0, 20.2, 7.9]),
+    ("ko", [9.5, 9.2, 4.3]),
+    ("ms", [23.2, 23.4, 7.8]),
+    ("no", [26.8, 27.0, 11.1]),
+    ("pt", [9.7, 9.7, 5.3]),
+    ("ro", [36.5, 36.5, 14.2]),
+    ("ru", [11.7, 11.8, 6.0]),
+    ("sr", [37.6, 38.4, 13.7]),
+    ("sv", [27.8, 27.9, 9.6]),
+    ("tr", [18.5, 18.0, 7.7]),
 ];
 
 /// The same of Fast, for the transcripts it made.
@@ -56,12 +75,23 @@ const RETIRED_WRONG: &[(&str, f64)] = &[
 /// How many times quicker than Most accurate each model is, on the graphics card and on the processor, measured there.
 const QUICKER: &[(&str, [u8; 2])] = &[(LIGHT, [2, 3]), (BALANCED, [2, 3])];
 
-/// A model with fewer words out of 100 wrong than this counts as good in a language.
-const GOOD: f64 = 15.0;
+/// How many words out of 100 wrong make a model good in a language, weak in it and useless for it.
+struct Limits {
+    /// It is good with fewer.
+    good: f64,
+    /// With at least this many a computer without a strong graphics card gets the most accurate model all the same.
+    weak: f64,
+    /// With at least this many it writes nonsense: Nuzky never recommends it for the language nor uses it there unasked.
+    poor: f64,
+}
 
-/// A model with at least this many words out of 100 wrong writes nonsense: Nuzky never recommends it for the language nor
-/// uses it there unasked.
-const POOR: f64 = 33.0;
+/// In languages whose mistakes are counted in characters, as many words are wrong with fewer of them.
+fn limits(language: &str) -> Limits {
+    match counted(language) == "characters" {
+        true => Limits { good: 10.0, weak: 15.0, poor: 20.0 },
+        false => Limits { good: 15.0, weak: 25.0, poor: 33.0 },
+    }
+}
 
 /// Whether recognition runs on the graphics card. With `NUZKY_TEST_SPEECH_CPU` a debug build says the processor, so the
 /// UI flows check a computer without a graphics card on any machine; recognition itself does not change.
@@ -100,7 +130,7 @@ pub fn recommended(language: &str) -> &'static str {
 /// A phone has no Get set up that shows the models before the first captions, so where Balanced is not good in the
 /// language it gets the most accurate one also on its processor, which takes longer.
 fn recommend_on_phone(language: &str, strong_card: bool) -> &'static str {
-    if strong_card || words_wrong(BALANCED, language).is_some_and(|wrong| wrong >= GOOD) {
+    if strong_card || words_wrong(BALANCED, language).is_some_and(|wrong| wrong >= limits(language).good) {
         MOST_ACCURATE
     } else {
         BALANCED
@@ -108,7 +138,8 @@ fn recommend_on_phone(language: &str, strong_card: bool) -> &'static str {
 }
 
 fn recommend(language: &str, strong_card: bool) -> &'static str {
-    if strong_card || poor(BALANCED, language) { MOST_ACCURATE } else { BALANCED }
+    let weak = words_wrong(BALANCED, language).is_some_and(|wrong| wrong >= limits(language).weak);
+    if strong_card || weak { MOST_ACCURATE } else { BALANCED }
 }
 
 /// Whether this device has the memory for `model`.
@@ -132,7 +163,11 @@ pub fn computer_language() -> Option<&'static str> {
     static LANGUAGE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     let read = || {
         let locale = sys_locale::get_locale()?;
-        let language = locale.split(['-', '_', '.']).next()?.to_lowercase();
+        let code = locale.split(['-', '_', '.']).next()?.to_lowercase();
+        let language = CAPTION_LANGUAGES
+            .iter()
+            .find(|known| known.locales.contains(&code))
+            .map_or(code, |known| known.code.clone());
         (language != "auto" && nuzky_analysis::check_language(&language).is_ok()).then_some(language)
     };
     LANGUAGE.get_or_init(read).as_deref()
@@ -144,9 +179,15 @@ pub fn likely(language: &str) -> &str {
     if language == "auto" { computer().unwrap_or(language) } else { language }
 }
 
+/// What mistakes in `language` are counted in.
+pub fn counted(language: &str) -> &'static str {
+    let characters = CAPTION_LANGUAGES.iter().any(|known| known.code == language && known.characters);
+    if characters { "characters" } else { "words" }
+}
+
 /// Whether `model` writes nonsense in `language`.
 pub fn poor(model: &str, language: &str) -> bool {
-    words_wrong(model, language).is_some_and(|wrong| wrong >= POOR)
+    words_wrong(model, language).is_some_and(|wrong| wrong >= limits(language).poor)
 }
 
 /// Fails with `MODEL_WEAK` when `model` writes nonsense in `language` and Nuzky recommends a better one for it here.
@@ -158,11 +199,12 @@ pub fn suits(model: &str, language: &str) -> Result<()> {
     check_memory(language)?;
     let better = trusted(language);
     bail!(
-        "MODEL_WEAK: The speech is in {}, where {} ({model}) gets about {:.0} of 100 words wrong and {} ({better}) \
+        "MODEL_WEAK: The speech is in {}, where {} ({model}) gets about {:.0} of 100 {} wrong and {} ({better}) \
          {:.0}. This file was not transcribed.",
         language_name(language).unwrap_or(language),
         name(model),
         wrong(model).round(),
+        counted(language),
         name(better),
         wrong(better).round(),
     )
@@ -199,7 +241,7 @@ pub fn good_in(model: &str) -> Vec<&'static str> {
     WORDS_WRONG
         .iter()
         .map(|(language, _)| *language)
-        .filter(|language| words_wrong(model, language).is_some_and(|wrong| wrong < GOOD))
+        .filter(|language| words_wrong(model, language).is_some_and(|wrong| wrong < limits(language).good))
         .collect()
 }
 
@@ -230,7 +272,8 @@ pub fn automatic(language: &str) -> &'static str {
 /// The model that checks what somebody said in `language`: the most accurate downloaded of those good in it, else the most
 /// accurate, still to be downloaded. The smallest heard 5 of 16 Czech refusals as a consent.
 pub fn trusted(language: &str) -> &'static str {
-    let good = |id: &&str| missing(id) == 0 && words_wrong(id, language).is_some_and(|wrong| wrong < GOOD);
+    let good =
+        |id: &&str| missing(id) == 0 && words_wrong(id, language).is_some_and(|wrong| wrong < limits(language).good);
     offered().iter().rev().map(|(id, ..)| *id).find(good).unwrap_or(MOST_ACCURATE)
 }
 
@@ -498,6 +541,10 @@ mod tests {
             }
         }
         assert_eq!([recommend("cs", false), recommend("en", false)], [MOST_ACCURATE, BALANCED]);
+        let good = good_in(MOST_ACCURATE);
+        for language in CAPTION_LANGUAGES.iter() {
+            assert!(good.contains(&language.code.as_str()), "{} is offered without a model good in it", language.name);
+        }
     }
 
     #[test]

@@ -6,7 +6,7 @@ from pathlib import Path
 from e2e.bilingual import ADD, english, setup, speech
 from e2e.corrections import generate_captions
 from e2e.export import EXPORT
-from e2e.harness import MACOS, flow, wait, webdriver
+from e2e.harness import MACOS, flow, pick_language, wait, webdriver
 
 DIALOG = "return document.querySelector('[role=dialog]')?.innerText ?? ''"
 BUTTON = """return (([b]) => b && {disabled: b.getAttribute('aria-disabled') === 'true' || b.disabled, title: b.title})(
@@ -154,7 +154,7 @@ def export_srt(r):
 
     # Two tracks: the AI translates the captions into English. Each language goes into a file of its own.
     ready = wait(lambda: r.s.run(f'return {ADD}?.getAttribute("aria-disabled") !== "true"'), 15)
-    r.s.run(f'{ADD}.click()')
+    pick_language(r, 'en', '[data-translate-captions]')
     en = ready and wait(lambda: r.s.run('return window.__nuzky.agent.getState().status') == 'idle' and english(r), 60)
     r.check('the AI adds English captions', en, r.s.run('return window.__nuzky.agent.getState().items.map((i) => i.kind)'))
     r.s.run("window.__nuzky.dock.setState({open: false})")

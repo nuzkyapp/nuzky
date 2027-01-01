@@ -2,6 +2,7 @@ import { ZoomIn } from 'lucide-react-native';
 import { useState } from 'react';
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 
+import { endsSentence } from '../../../../src/lib/writing';
 import { acceptSnapshot, call, edit, message, playhead, seek, sessionEpoch, useEngine } from '../../engine';
 import { sayWhy } from '../../Messages';
 import { color, font, time } from '../../theme';
@@ -24,7 +25,7 @@ const label = (scale: number) => `${scale.toFixed(2).replace(/0$/, '')}×`;
 /** Where the sentence at `atUs` ends, a little after its last word, or null without words there. */
 async function sentenceEnd(atUs: number) {
   const view = await readTranscript();
-  const last = view.words.filter((w) => w.endUs > atUs).find((w) => /[.!?…]["'”»]?$/.test(w.text));
+  const last = view.words.filter((w) => w.endUs > atUs).find((w) => endsSentence(w.text));
   return last ? last.endUs + EDGE_US : null;
 }
 

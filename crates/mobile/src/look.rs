@@ -31,6 +31,7 @@ fn free(method: &str, args: &Args) -> Option<Result<Value>> {
         "presets" => Ok(presets()),
         "fonts" => Ok(fonts(false)),
         "teamsFonts" => Ok(fonts(true)),
+        "undrawnLanguages" => Ok(json!(TEXT.lock().unwrap().get_or_insert_with(TextRenderer::new).undrawn_languages())),
         "stickers" => Ok(json!(stickers::catalog())),
         _ => return None,
     })

@@ -51,6 +51,7 @@ pub mod timelines;
 mod vaapi;
 pub mod voice;
 pub mod worker;
+pub mod writing;
 
 pub use model::Project;
 pub use render::{DecodeStalled, FramePending, Pending, Renderer, Wait, Whole};

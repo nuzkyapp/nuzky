@@ -5,7 +5,7 @@ form says so. An agent is told to ask who makes the sound while both can, and as
 import base64, json, math, re, struct, subprocess, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from e2e.harness import FIXTURES, Bridge, flow, wait
+from e2e.harness import FIXTURES, Bridge, flow, pick_language, wait
 from e2e.layout import resize
 from e2e.read_aloud import choose_language
 
@@ -411,7 +411,7 @@ def elevenlabs_transcript(r):
     r.add_clip('reel-1.mp4')
     wait(lambda: r.s.run("const s = [...document.querySelectorAll('[role=tab]')].find((t) => t.textContent.trim() === 'Transcript'); if (!s) return false; s.click(); return true"), 20)
     wait(lambda: r.s.run(f"return !!document.querySelector('{TAB} [data-transcribe]')"), 10)
-    spoken = lambda language: r.s.run(f"""const s = document.querySelector('{TAB} select'); s.value = '{language}'; s.dispatchEvent(new Event('change', {{bubbles: true}}))""")
+    spoken = lambda language: pick_language(r, language, f'{TAB} [data-spoken-language]')
     spoken('pl')
     offer = wait(lambda: text(r, '[data-online-offer]'), 10)
     r.check('a computer weak in Polish says so and offers ElevenLabs', offer and 'of 100 Polish words wrong' in offer and 'Use ElevenLabs' in offer, offer)

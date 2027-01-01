@@ -954,7 +954,7 @@ impl Captions {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TranslateCaptions {
-    /// The language to translate into, an ISO 639-1 code: en, cs, sk, de, pl, es, fr, it or uk.
+    /// The language to translate into, an ISO 639-1 code; an unknown one answers with the list.
     pub language: String,
     /// The captions track of the speech to translate; leave it out when the project has one.
     pub track_id: Option<String>,

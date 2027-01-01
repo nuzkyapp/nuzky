@@ -2,6 +2,8 @@
 //! on to its noun, a number to its unit, a negation to its verb and a Czech enclitic to the word before it, while a
 //! comma, a pause or a new clause is where a reader expects the next caption.
 
+pub(crate) use nuzky_engine::writing::{closed, ends_clause, ends_sentence};
+
 use crate::Word;
 
 /// The language whose small words are known. Any other is split by punctuation, pauses and short words alone.
@@ -155,20 +157,8 @@ fn has_digit(text: &str) -> bool {
     text.chars().any(|c| c.is_ascii_digit())
 }
 
-pub(crate) fn ends_sentence(text: &str) -> bool {
-    closed(text).ends_with(['.', '!', '?', '…', '。', '！', '？'])
-}
-
-fn ends_clause(text: &str) -> bool {
-    closed(text).ends_with([',', ';', ':', '–', '—', '、', '，'])
-}
-
 fn closes(text: &str) -> bool {
     ends_sentence(text) || ends_clause(text) && !DASHES.contains(&text.trim())
-}
-
-pub(crate) fn closed(text: &str) -> &str {
-    text.trim_end().trim_end_matches(['"', '\'', '”', '“', '’', '»', '«', ')', ']'])
 }
 
 impl Language {

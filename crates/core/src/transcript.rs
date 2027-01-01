@@ -394,7 +394,8 @@ pub fn text(project: &Project, transcripts: &TranscriptStore, timed: bool) -> Re
     let derived = transcript::derive(project, transcripts)?;
     let words = &derived.words;
     ensure!(!words.is_empty(), "There is no transcript yet. Transcribe the timeline first.");
-    let ends_sentence = |text: &str| text.trim_end_matches(['"', '”', '»', ')']).ends_with(['.', '!', '?', '…']);
+    let ends_sentence =
+        |text: &str| text.trim_end_matches(['"', '”', '»', ')']).ends_with(['.', '!', '?', '…', '。', '！', '？', '؟']);
     let mut starts = vec![0];
     for i in 1..words.len() {
         let (last, from) = (&words[i - 1], *starts.last().unwrap());
@@ -411,7 +412,7 @@ pub fn text(project: &Project, transcripts: &TranscriptStore, timed: bool) -> Re
         .iter()
         .zip(ends)
         .map(|(&from, to)| {
-            let said = words[from..to].iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ");
+            let said = nuzky_engine::writing::join(words[from..to].iter().map(|w| w.text.trim()));
             if timed { format!("{} {said}", timecode(words[from].start_us)) } else { said }
         })
         .collect();

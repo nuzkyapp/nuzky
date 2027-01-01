@@ -679,7 +679,10 @@ nuzky speech-models en
         "en",
         "de",
         "es",
-        "it"
+        "it",
+        "ko",
+        "pt",
+        "ru"
       ],
       "id": "small",
       "name": "Balanced",

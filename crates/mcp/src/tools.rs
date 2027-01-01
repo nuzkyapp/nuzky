@@ -2366,6 +2366,7 @@ impl Backend {
         read_aloud::check_text(&args.text, &voice)?;
         read_aloud::require_here(&voice)?;
         read_aloud::check_price(&args.text, &voice, args.price_agreed == Some(true))?;
+        read_aloud::check_captions(&state.project, &place, args.captions, &voice)?;
         ensure!(
             !voice.is_own() || read_aloud::left(&voice) == 0,
             "VOICE_NOT_DOWNLOADED: {} is the user's own voice and the model it speaks with was removed. Ask them to pick it in Voiceover › Read aloud, which downloads the model again, or use another voice.",
@@ -3054,7 +3055,7 @@ impl Backend {
             .into_iter()
             .filter(|c| args.range_us.is_none_or(|[a, b]| a <= c.at_us && c.at_us <= b))
             .filter(|c| page.0 <= c.at_us && c.at_us < page.1)
-            .map(|c| json!({"id": c.id, "kind": c.kind, "at_us": c.at_us, "duration_us": c.duration_us, "text": c.words.join(" ")}))
+            .map(|c| json!({"id": c.id, "kind": c.kind, "at_us": c.at_us, "duration_us": c.duration_us, "text": nuzky_engine::writing::join(&c.words)}))
             .collect();
         result["cuts"] = json!(cuts);
         result["cut_level"] = json!(crate::cut_level::of(&state.project, &self.project_path)?);
@@ -3267,7 +3268,7 @@ impl Backend {
         }
         let after = project.duration_us();
         let preview_text: String =
-            words.iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ").chars().take(PREVIEW_CHARS).collect();
+            nuzky_engine::writing::join(words.iter().map(|w| w.text.trim())).chars().take(PREVIEW_CHARS).collect();
         let mut response = json!({"duration_us":{"before":before,"after":after},
             "removed_us":before-after,"ranges":cut_ranges,"preview_text":preview_text,
             "transcript_key":transcript::word_key(&project, &nuzky_engine::speech::map_words(&project, &derived.sources)),
@@ -3771,10 +3772,7 @@ impl Backend {
         let key = translate::key(&sentences);
         let existing = translate::translation_track(project, &args.language).map(|t| t.id.clone());
         let Some(translations) = args.translations else {
-            ensure!(
-                nuzky_engine::model::language_name(&args.language).is_some(),
-                "INVALID_LANGUAGE: captions translate into cs, sk, en, de, pl, es, fr, it or uk"
-            );
+            translate::ensure_offered(&args.language)?;
             let sentences: Vec<Value> = sentences
                 .iter()
                 .enumerate()
@@ -4878,6 +4876,7 @@ pub(crate) fn caption_plan(
         derived.untranscribed.iter().all(|id| needed.as_ref().is_some_and(|needed| !needed.contains(id))),
         "TRANSCRIPT_MISSING: transcribe all heard assets before captions"
     );
+    transcript::ensure_drawn(transcript::spoken_language(&derived).as_deref())?;
     captions_of(args, project, media, (&derived, &derived.caption_words()), scope.as_deref(), cache, stopped)
 }
 
@@ -4893,13 +4892,14 @@ pub(crate) fn captions_of(
     stopped: &dyn Fn() -> bool,
 ) -> Result<(EditCmd, crate::style::Defaults)> {
     ensure!(!stopped(), "CANCELLED: job cancelled");
+    let language = transcript::spoken_language(derived);
     let mut from = crate::style::Defaults::read(project);
     let choices = crate::caption_choices::choose(args, project, &mut from)?;
     let energy = nuzky_analysis::prepared_word_energy(media, &derived.words, &derived.sources, cache)?;
     ensure!(!stopped(), "CANCELLED: job cancelled");
     let keys = nuzky_analysis::key_words(&derived.words, &energy);
-    let (edit, _) =
-        transcript::caption_edit_in(shown, &keys, project, choices.look, choices.grouping, scope, choices.place)?;
+    let look = transcript::in_language(choices.look, language);
+    let (edit, _) = transcript::caption_edit_in(shown, &keys, project, look, choices.grouping, scope, choices.place)?;
     Ok((edit, from))
 }
 
@@ -5429,7 +5429,7 @@ fn caption_stats(project: &Project) -> Value {
             },
         );
     let (count, max_chars, max_words) = captions.fold((0, 0, 0), |(count, chars, words), text| {
-        (count + 1, chars.max(text.chars().count()), words.max(text.split_whitespace().count()))
+        (count + 1, chars.max(text.chars().count()), words.max(nuzky_engine::writing::words(text).count()))
     });
     json!({"count": count, "max_chars": max_chars, "max_words": max_words})
 }

@@ -342,6 +342,7 @@ pub fn with_caption_ghosts(
     if words.is_empty() {
         return Ok(project);
     }
+    let preset = transcript::in_language(preset, transcript::spoken_language(&derived));
     let grouping = crate::speech::grouping(&project, None);
     let place = TransformPatch { y, ..TransformPatch::default() };
     let (edit, _) = transcript::caption_edit_in(&words, &keys, &project, preset, grouping, None, place)?;

@@ -289,6 +289,7 @@ mod tests {
             box_radius: BOX_RADIUS,
             max_lines: None,
             even_lines: false,
+            language: None,
             arrive_from: None,
         };
         p.apply(EditCmd::AddText {

@@ -32,7 +32,7 @@ if sys.platform == 'win32' and not sys.flags.utf8_mode:
 sys.dont_write_bytecode = True
 TESTS = Path(__file__).resolve().parent.parent / 'tests'
 sys.path.insert(0, str(TESTS))
-from e2e.harness import DEBUG_PORT, DRIVER, DRIVER_PORT, FIXTURES, FLOWS, LINUX, MACOS, MODELS, OUT, RELEASE, ROOT, WINDOWS, port_busy, run_flow, start, started, stop  # noqa: E402
+from e2e.harness import ALIGN_MODELS, DEBUG_PORT, DRIVER, DRIVER_PORT, FIXTURES, FLOWS, LINUX, MACOS, MODELS, OUT, RELEASE, ROOT, WINDOWS, port_busy, run_flow, start, started, stop  # noqa: E402
 
 for module in sorted(p.stem for p in (TESTS / 'e2e').glob('*.py') if p.stem != 'harness'):
     importlib.import_module(f'e2e.{module}')
@@ -114,7 +114,7 @@ def preflight(names):
             __import__(module)
         except ImportError:
             problems.append(f'Python package {package} is missing')
-    if (not (FIXTURES / 'talk.mp4').exists() or ('captions' in names and not (MODELS / 'ggml-small.bin').exists())
+    if (not (FIXTURES / 'talk.mp4').exists() or not all((MODELS / f).exists() for f in ALIGN_MODELS) or ('captions' in names and not (MODELS / 'ggml-small.bin').exists())
             or ('first-reel' in names and not all((FIXTURES / f).exists() for f in (
                 'first-reel.mov', 'xdg/data/nuzky/models/ggml-large-v3-turbo-q5_0.bin')))):
         problems.append('test media or models are missing: run scripts/fixtures.sh')

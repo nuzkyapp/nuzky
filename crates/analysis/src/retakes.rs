@@ -19,6 +19,7 @@ use crate::thinking::{Spoken, may_mean};
 
 /// A pause this long ends a sentence, as in get_transcript.
 const SENTENCE_GAP_US: i64 = 600_000;
+const SENTENCE_ENDS: [char; 8] = ['.', '!', '?', '…', '。', '！', '？', '؟'];
 /// A pause this long after "jakoby" or "prostě" sets it apart from the rest of the sentence.
 const FILLER_PAUSE_US: i64 = 150_000;
 const CLEAN_CUT_GAP_US: i64 = 40_000;
@@ -749,7 +750,7 @@ fn sentences(words: &[TimelineWord], spoken: Spoken) -> Vec<Sentence> {
     let mut from = 0;
     for (i, word) in words.iter().enumerate() {
         let next = words.get(i + 1);
-        let ends = word.text.trim_end().ends_with(['.', '!', '?', '…'])
+        let ends = word.text.trim_end().ends_with(SENTENCE_ENDS)
             || next.is_none_or(|n| n.start_us - word.end_us >= SENTENCE_GAP_US || n.asset_id != word.asset_id);
         if !ends {
             continue;
@@ -804,7 +805,7 @@ fn maybe_fillers(words: &[TimelineWord], spoken: Spoken) -> Vec<Filler> {
         let last = at + count.max(1) - 1;
         let begins = at == 0
             || words[at - 1].asset_id != words[at].asset_id
-            || words[at - 1].text.trim_end().ends_with(['.', '!', '?', '…'])
+            || words[at - 1].text.trim_end().ends_with(SENTENCE_ENDS)
             || set_apart(words, at - 1);
         if count > 0 && begins && last + 1 < words.len() && set_apart(words, last) {
             let text = words[at..=last].iter().map(|word| word.text.trim()).collect::<Vec<_>>().join(" ");
@@ -1083,7 +1084,7 @@ fn attempts(members: &[usize], sentences: &[Sentence], words: &[TimelineWord], f
 }
 
 fn text(words: &[TimelineWord], from: usize, to: usize) -> String {
-    words[from..=to].iter().map(|w| w.text.trim()).collect::<Vec<_>>().join(" ")
+    nuzky_engine::writing::join(words[from..=to].iter().map(|w| w.text.trim()))
 }
 
 /// The word without surrounding punctuation, as said.
