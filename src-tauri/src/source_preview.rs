@@ -1,5 +1,4 @@
 //! Plays an asset from Media without adding it to the open project's timeline.
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, OnceLock};
 
 use tauri::{AppHandle, Manager, State};
@@ -40,7 +39,7 @@ pub async fn source_preview_open(app: AppHandle, asset_id: String) -> CmdResult<
             Arc::new(project),
             state.cache_dir.clone(),
         );
-        engine.muted.store(state.engine.muted.load(Ordering::Relaxed), Ordering::Relaxed);
+        engine.loudness.copy(&state.engine.loudness);
         *current = Some((engine, preview.url.clone()));
     }
     Ok(preview)

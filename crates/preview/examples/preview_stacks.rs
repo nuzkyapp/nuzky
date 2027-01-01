@@ -405,7 +405,7 @@ fn play(folder: &Path, project: &Project, gpu: u32) -> Result<Value> {
     let engine = Engine::start(Quiet, screen.clone(), Arc::new(project.clone()), folder.join("cache"), move || {
         renderer(&from, gpu)
     });
-    engine.muted.store(true, std::sync::atomic::Ordering::Relaxed);
+    engine.loudness.mute(true);
     engine.send(Msg::Resize(SIZE.0, SIZE.1));
     screen.paused(start)?;
     screen.rested(start);
