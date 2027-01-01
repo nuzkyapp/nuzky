@@ -151,6 +151,12 @@ export function drawnMask(points: Pt[]): Mask | null {
   return drawn === whole ? null : drawn;
 }
 
+/** Why a mask cannot be made of the points drawn so far, or null when it can. */
+export function whyNotDrawn({ points }: { points: Pt[] }) {
+  if (points.length < 3) return "A shape needs at least 3 points";
+  return drawnMask(points) ? null : "These points are on one line or too far from the clip";
+}
+
 /** What a drag of a mask holds: the mask itself, a corner, one side, its turn, its soft edge, or a corner of a path. */
 export type MaskGrip = "move" | "corner" | "width" | "height" | "rotate" | "feather" | { point: number };
 

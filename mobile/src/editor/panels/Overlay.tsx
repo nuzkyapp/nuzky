@@ -24,6 +24,7 @@ import { isPip, placedIn, rotated, splitsFor } from '../../../../src/lib/splitSc
 import { edit, fail } from '../../engine';
 import type { Clip, Project } from '../../types';
 import { useInView } from '../controls';
+import { MASK } from '../MaskPen';
 import { MAIN_TRACK, select, useLock } from '../state';
 import type { Item, ItemTool } from '../tools';
 import { ToolPanel } from '../ToolPanel';
@@ -36,7 +37,7 @@ import { FOLLOW, FollowPanel, canFollow } from './Follow';
 import { ReframeRow, framed } from './Format';
 import { LayoutTile, type Cell } from './LayoutTile';
 import { MyLayouts, SwapButton } from './Layouts';
-import { MASK, MaskPanel } from './Mask';
+import { MaskPanel } from './Mask';
 import { MotionPanel } from './Motion';
 import { SHAPE, ShapePanel } from './Shape';
 import { StabilizePanel } from './Stabilize';

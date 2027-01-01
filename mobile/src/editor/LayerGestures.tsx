@@ -5,10 +5,10 @@ import Svg, { ClipPath, Defs, Polygon } from 'react-native-svg';
 
 import { cropEdits, dragCrop, type CropGrip } from '../../../src/lib/crop';
 import { flipCrop, flipTransform, flipsOf, type Flips } from '../../../src/lib/flip';
-import { alongQuad, onLayer, shapeHit, type Pt } from '../../../src/lib/hit';
+import { alongQuad, maskHalf, onLayer, shapeHit, sidesOf, type Pt } from '../../../src/lib/hit';
 import { masksOf, transformAtPlayhead, withMasks } from '../../../src/lib/keyframes';
 import { EDGE_CORNERS, centreOf, cropDrag, cropQuad, stretchDrag, type Edge, type Guides, type ShapeSize } from '../../../src/lib/layerBox';
-import { maskOutline, maskValues } from '../../../src/lib/mask';
+import { dragMask as draggedMask, maskOutline, maskValues, pathPoints, reshapePath } from '../../../src/lib/mask';
 import { NO_CROP } from '../../../src/lib/presets';
 import { findClip, lockedClips, transformEdit } from '../../../src/lib/project';
 import { isLine } from '../../../src/lib/shapes';
@@ -20,10 +20,11 @@ import { color } from '../theme';
 import type { Clip, Project } from '../types';
 import { captionAt, editedCaptions, useCaptionUi } from './captions';
 import { placeCanvas, useLayers } from './layers';
+import { Loupe } from './Loupe';
+import { MASK, MaskPen, POINT_PT, PointDots, useChosenMask, useMasks } from './MaskPen';
 import { ScreenPicker, usePickingScreen } from './panels/ChromaKey';
 import { CROP, keptShare } from './panels/Crop';
 import { FollowBox, useFollowBox } from './panels/Follow';
-import { MASK, useChosenMask } from './panels/Mask';
 import { SHAPE } from './panels/Shape';
 import { transformOf } from './panels/Transform';
 import {
@@ -107,11 +108,16 @@ type Gesture = {
   /** A shape's size at the start and as it is stretched. */
   size: ShapeSize | null;
   stretched: ShapeSize | null;
+  /** The point of the drawn mask under the finger. */
+  point: number | null;
+  /** The chosen mask as the finger took it and its points as they are now. */
+  reshaped: { index: number; held: Mask; points: Pt[]; size: Pt } | null;
   snapped: boolean;
 };
 
-/** A finger that has not moved yet: the layer it is on, whether it holds the selected one, and which of its edges. */
-type Press = { at: Pt; hit: LayerBounds | null; holds: boolean; grip: Grip | null };
+/** A finger that has not moved yet: the layer it is on, whether it holds the selected one, and which of its edges or of the
+ * points of its mask. */
+type Press = { at: Pt; hit: LayerBounds | null; holds: boolean; grip: Grip | null; point: number | null };
 
 type Box = { width: number; height: number };
 
@@ -170,6 +176,8 @@ function editsOf(project: Project, g: Gesture): EditCmd[] {
   const clip = findClip(project, g.clipId)?.clip;
   if (!clip) return [];
   if (g.mode === 'crop' && g.share !== null) return cropEdits(clip, project, g.tUs, crop ?? NO_CROP);
+  if (g.reshaped) return reshapePath(clip, g.reshaped.index, g.reshaped.held, g.reshaped.points, g.reshaped.size) ?? [];
+  if (g.point !== null) return [];
   const moved = transformEdit(clip, project, g.tUs, patch);
   if (!g.stretched || clip.content.type !== 'shape') return [moved];
   return [{ type: 'updateClip', clipId: clip.id, shapeStyle: { ...clip.content.style, ...g.stretched } }, moved];
@@ -180,15 +188,17 @@ function editsOf(project: Project, g: Gesture): EditCmd[] {
  * one go. The selected layer has its frame: one finger moves it, two fingers anywhere scale and turn it about its centre
  * and move it, snapping to the frame's edges and middle as the desktop's selection box does. A drag that starts on
  * another picture or text over the video selects and moves that one. While Crop is open a finger on an edge crops it and
- * while a shape's look is open it stretches the shape; while Mask is open the fingers move, size and turn the mask; Follow
- * puts its own box in place of all this. While the Captions panel is open, the caption under the playhead is held as if it
- * were selected, and moves every caption with it. One gesture is one undo step; on a clip with keyframes it changes the
- * keyframe at the playhead.
+ * while a shape's look is open it stretches the shape; while Mask is open the fingers move, size and turn the mask, and one
+ * on a point of a drawn mask moves that point; Follow, and a mask while it is drawn, put their own in place of all this.
+ * While the Captions panel is open, the caption under the playhead is held as if it were selected, and moves every caption
+ * with it. One gesture is one undo step; on a clip with keyframes it changes the keyframe at the playhead.
  */
 export function LayerGestures({ project, item, box }: { project: Project; item: Item | null; box: Box }) {
   const following = useFollowBox(project, item);
   const pickingScreen = usePickingScreen();
+  const drawing = useMasks((s) => s.drawing !== null);
   if (pickingScreen) return <ScreenPicker project={project} box={box} />;
+  if (drawing) return <MaskPen project={project} box={box} />;
   if (following && item) return <FollowBox project={project} clip={item.clip} box={box} />;
   return <Layers project={project} item={item} box={box} />;
 }
@@ -206,7 +216,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
   const clip = item ? (item.kind !== 'audio' && transformOf(item.clip) ? item.clip : null) : tUs === null ? null : captionAt(captions, tUs);
   const shown = !!clip && tUs !== null && tUs >= clip.startUs && tUs < clip.startUs + clip.durationUs;
   const [layers, setLayers] = useLayers(shown || !scrubbing);
-  const [live, setLive] = useState<(Shown & { guides: Guides; masks?: Mask[] }) | null>(null);
+  const [live, setLive] = useState<(Shown & { guides: Guides; masks?: Mask[]; point?: number | null }) | null>(null);
   const { cw, ch, k, ox, oy } = placeCanvas(project, box);
 
   const layer = useMemo(() => (layers.find((l) => l.clipId === clip?.id) as Shown | undefined) ?? null, [layers, clip?.id]);
@@ -220,7 +230,16 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     ? { left: pad, top: pad, right: cw - pad, bottom: ch - pad }
     : { left: pad - ox / k, top: pad - oy / k, right: (box.width - ox) / k - pad, bottom: (box.height - oy) / k - pad };
   const pin = ([x, y]: Pt): Pt => [Math.max(rim.left, Math.min(rim.right, x)), Math.max(rim.top, Math.min(rim.bottom, y))];
-  const state = { project, layers, shown, layer, clip, lock, k, ox, oy, cw, ch, playing: tUs === null, free, mode, chosen, pin };
+  const drawn = shown ? (live ?? layer) : null;
+  const edged = mode === 'crop' ? [] : (live?.masks ?? masks);
+  const path = mode === 'mask' && drawn && !lock && edged[chosen]?.kind === 'path' ? edged[chosen] : null;
+  // A point out of sight waits at the preview's side.
+  const inside = (v: number, size: number) => Math.max(RIM, Math.min(size - RIM, v));
+  const inBox = ([x, y]: Pt): Pt => [inside(ox + x * k, box.width), inside(oy + y * k, box.height)];
+  const points = path && drawn ? maskOutline(drawn.frame, path).lines[0].map(inBox) : [];
+  const reach = path && drawn ? Math.min(...maskHalf(drawn.frame, path)) * k : 0;
+  const at = { k, ox, oy, cw, ch };
+  const state = { project, layers, shown, layer, clip, lock, ...at, playing: tUs === null, free, mode, chosen, pin, inBox, points, reach };
   const now = useRef(state);
   now.current = state;
   const press = useRef<Press | null>(null);
@@ -265,6 +284,14 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     return best;
   };
 
+  /** The point of the chosen drawn mask a finger at `p` takes; the middle of a small shape is left to move it. */
+  const pointAt = (p: Pt): number | null => {
+    const { points, reach, k, ox, oy } = now.current;
+    const far = points.map((q) => dist([ox + p[0] * k, oy + p[1] * k], q));
+    const nearest = far.indexOf(Math.min(...far));
+    return nearest >= 0 && far[nearest] <= Math.min(POINT_PT, Math.max(POINT_PT / 2, reach)) ? nearest : null;
+  };
+
   /** Takes hold of a layer with the fingers that are down; null when it cannot move now. */
   const hold = (clipId: string, at: Shown, touches: Pt[], mode: Mode, grip: Grip | null = null): Gesture | null => {
     const project = useEngine.getState().snapshot?.project;
@@ -303,6 +330,8 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
       live: from,
       size: before?.stretched ?? (content.type === 'shape' ? { width: content.style.width, height: content.style.height } : null),
       stretched: null,
+      point: null,
+      reshaped: null,
       snapped: false,
     };
   };
@@ -317,7 +346,8 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     }
     const at = canvasPoint(e);
     const holds = !!layer && (mode === 'mask' || nearQuad(at, layer.corners, SLOP_PT / k));
-    press.current = { at: touches[0], hit: layerAt(project, layers, at, useEngine.getState().transport.tUs, k), holds, grip: edgeAt(at) };
+    const hit = layerAt(project, layers, at, useEngine.getState().transport.tUs, k);
+    press.current = { at: touches[0], hit, holds, grip: edgeAt(at), point: pointAt(at) };
   };
 
   const move = (e: GestureResponderEvent) => {
@@ -331,8 +361,8 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     const g = gesture.current;
     if (!g) return;
     if (touches.length !== g.touches.length) {
-      // An edge follows the finger that took it, so it stays where it is once another one comes.
-      if (g.grip) return void (g.touches = []);
+      // An edge or a point follows the finger that took it, so it stays where it is once another one comes.
+      if (g.grip || g.point !== null) return void (g.touches = []);
       Object.assign(g, { base: g.now, from: g.live, touches, turned: g.turned || touches.length >= 2 });
       return;
     }
@@ -347,7 +377,11 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     const { project, clip, layer, free, mode } = now.current;
     const start = touches.length === 1 ? [p.at] : touches;
     if (p.grip && touches.length === 1 && clip && layer) return hold(clip.id, layer, start, mode, p.grip);
-    if ((p.holds || touches.length >= 2) && clip && layer) return hold(clip.id, layer, start, mode === 'mask' ? 'mask' : 'place');
+    if ((p.holds || touches.length >= 2) && clip && layer) {
+      const g = hold(clip.id, layer, start, mode === 'mask' ? 'mask' : 'place');
+      if (g && touches.length === 1) g.point = p.point;
+      return g;
+    }
     const found = p.hit && findClip(project, p.hit.clipId);
     if (!p.hit || !found || !free || found.track.id === MAIN_TRACK || useEditor.getState().picked) return null;
     const g = hold(found.clip.id, p.hit as Shown, start, 'place');
@@ -356,8 +390,14 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
   };
 
   const drag = (g: Gesture, touches: Pt[]) => {
-    const guides = g.grip ? dragEdge(g, g.grip, touches) : g.mode === 'mask' ? dragMask(g, touches) : dragLayer(g, touches);
-    setLive({ ...g.live, guides, masks: shownMasks(g.now, g.flips) });
+    const guides = g.grip
+      ? dragEdge(g, g.grip, touches)
+      : g.point !== null
+        ? dragPoint(g, g.point, touches)
+        : g.mode === 'mask'
+          ? dragMask(g, touches)
+          : dragLayer(g, touches);
+    setLive({ ...g.live, guides, masks: shownMasks(g.now, g.flips), point: g.point });
     const cmds = editsOf(now.current.project, g);
     if (cmds.length > 0) showEdits(cmds);
   };
@@ -439,6 +479,25 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     return { x: [], y: [] };
   };
 
+  /** A point of the drawn mask under the finger. One that would make the shape a line or too large leaves it as it was. */
+  const dragPoint = (g: Gesture, point: number, touches: Pt[]): Guides => {
+    const { chosen, inBox, k, ox, oy } = now.current;
+    const held = shownMasks(g.base, g.flips)[chosen];
+    const { dx, dy } = travel(g, touches);
+    const { frame } = g.from;
+    const from = held && maskOutline(frame, held).lines[0][point];
+    if (!from) return { x: [], y: [] };
+    const [x, y] = [ox + from[0] * k, oy + from[1] * k];
+    const [seenX, seenY] = x < 0 || y < 0 || x > box.width || y > box.height ? inBox(from) : [x, y];
+    const to: Pt = [(seenX - ox) / k + dx, (seenY - oy) / k + dy];
+    const next = draggedMask(frame, held, { point }, from, to, 0, false);
+    if (next !== held) {
+      g.reshaped = { index: chosen, held, points: pathPoints(frame, held, point, from, to), size: sidesOf(frame) };
+      g.now = { ...g.base, ...maskValues(g.base, chosen, next, g.flips) };
+    }
+    return { x: [], y: [] };
+  };
+
   const end = () => {
     const p = press.current;
     const g = gesture.current;
@@ -448,7 +507,7 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
       return;
     }
     if (!g?.moved) return setLive(null);
-    setLive((l) => l && { ...l, guides: { x: [], y: [] } });
+    setLive((l) => l && { ...l, guides: { x: [], y: [] }, point: null });
     const project = useEngine.getState().snapshot?.project;
     const cmds = project ? editsOf(project, g) : [];
     saving.current = g;
@@ -494,8 +553,6 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
     }),
   ).current;
 
-  const drawn = shown ? (live ?? layer) : null;
-  const edged = mode === 'crop' ? [] : (live?.masks ?? masks);
   // The main video is drawn inside the canvas, which cuts what is beyond it; other layers show their frame past it.
   const [dx, dy] = onMain ? [0, 0] : [ox, oy];
   const toScreen = ([x, y]: Pt): Pt => [dx + x * k, dy + y * k];
@@ -528,6 +585,24 @@ function Layers({ project, item, box }: { project: Project; item: Item | null; b
         </View>
       ) : (
         outline
+      )}
+      {points.length > 0 && (
+        <Svg pointerEvents="none" style={StyleSheet.absoluteFill}>
+          <PointDots points={points} />
+        </Svg>
+      )}
+      {typeof live?.point === 'number' && points[live.point] && (
+        <Loupe
+          at={points[live.point]}
+          box={box}
+          place={at}
+          draw={(zoomed) => (
+            <>
+              <Polygon points={points.map((p) => zoomed(p).join(',')).join(' ')} fill="none" stroke={color.fg} strokeWidth={1.5} />
+              <PointDots points={points.map(zoomed)} />
+            </>
+          )}
+        />
       )}
       {live && <GuideLines guides={live.guides} size={[cw, ch]} k={k} ox={ox} oy={oy} />}
     </View>
@@ -577,6 +652,7 @@ function Dashed({ points, within, solid }: { points: Pt[]; within?: Pt[]; solid?
   );
 }
 
+const RIM = 8;
 const BAR = 32;
 const BAR_HEIGHT = 6;
 

@@ -72,6 +72,7 @@ import { goTo, goToEdge, stepPlayhead, tellStep } from '../src/editor/steps';
 import { NOTHING_YET, Timeline } from '../src/editor/Timeline';
 import { findLost, lostAssets, lostKind, useFinding } from '../src/editor/missing';
 import { LayerGestures } from '../src/editor/LayerGestures';
+import { useMarking } from '../src/editor/marking';
 import { VoiceoverGuard } from '../src/editor/panels/Voiceover';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar, type DockTool } from '../src/editor/tools';
 import { closeVoiceover } from '../src/editor/voiceover';
@@ -228,6 +229,7 @@ export default function Editor() {
   }, [snapshot?.sessionEpoch, snapshot?.recovery]);
   useEffect(() => () => select(null), []);
 
+  const marking = useMarking();
   const item = selected(project, selection);
   /** A card over the toolbar says why the selected song is silent. */
   const saysSilent = !!useSilentSong(item?.clip) && !panel && !picking;
@@ -236,6 +238,7 @@ export default function Editor() {
     if (versions) closeVersions();
     else if (fullScreen) setFullScreen(false);
     else if (missing && missing.path !== skipped) setSkipped(missing.path);
+    else if (marking) marking.leave();
     else if (panel) openPanel(null);
     else if (selection || picking) select(null);
     else leave();
@@ -403,15 +406,17 @@ export default function Editor() {
       accessibilityState={{ disabled: !can || !!lock }}
       disabled={!can && !lock}
       hitSlop={9}
-      onLongPress={() => tellStep(label === 'Redo')}
+      onLongPress={() => !marking && tellStep(label === 'Redo')}
       onPress={onPress}>
       <Icon size={18} color={can ? color.fg : color.subtle} />
     </Pressable>
   );
   const undoRedo = (
     <>
-      {stepButton('Undo', snapshot.canUndo, Undo2, history('Undid', undo))}
-      {stepButton('Redo', snapshot.canRedo, Redo2, history('Redid', redo))}
+      {marking
+        ? stepButton('Undo', !!marking.undo, Undo2, () => marking.undo?.())
+        : stepButton('Undo', snapshot.canUndo, Undo2, history('Undid', undo))}
+      {stepButton('Redo', snapshot.canRedo && !marking, Redo2, history('Redid', redo))}
     </>
   );
   const playButton = (size: number) => (
