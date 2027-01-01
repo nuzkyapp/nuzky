@@ -187,6 +187,8 @@ export async function showLook(version: number): Promise<boolean> {
   try {
     return await show({ version });
   } catch (e) {
+    // Another project took its place, so nobody waits for the version.
+    if (errorText(e).startsWith("EPOCH_CHANGED")) return false;
     useEditor.getState().toast({ kind: "error", text: `That version didn't open. ${plainError(errorText(e))}` });
     return false;
   }
