@@ -141,13 +141,14 @@ pub fn no_voice_for(text: &str, voice: &Voice) -> Option<NoVoice> {
         };
         return Some(NoVoice { why, instead: online.filter(same).map(|voice| voice.id.into()).collect() });
     }
+    let speaks = |v: &Voice| v.language != voice.language && v.speaks.split(" (").next() == Some(language);
     let local = local_voices()
-        .filter(|v| v.language != voice.language && (v.speaks == language || language.is_empty()))
+        .filter(|v| speaks(v) || (v.language != voice.language && language.is_empty()))
         .filter(|v| unavailable(v).is_none());
     let instead: Vec<Voice> = online.chain(local).collect();
     let why = match language {
         "" => format!("This text does not look {own}, and {} speaks only {own}.", voice.name),
-        language if instead.is_empty() && local_voices().any(|v| v.speaks == language) => {
+        language if instead.is_empty() && local_voices().any(|v| speaks(&v)) => {
             format!("The {language} voices do not run on this computer, and {} speaks only {own}.", voice.name)
         }
         language if instead.is_empty() => {

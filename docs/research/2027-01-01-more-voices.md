@@ -22,6 +22,7 @@ A woman and a man each. Words wrong are of the words read, in sentences of FLEUR
 - Each voice was made up by the model without a recording to follow, several a language, and read after its own clip. Where the voices of a language read it worse, one made up in another language reads it: the Spanish, Dutch, Polish and Turkish women, and both Romanian voices.
 - The voices of the last five languages stay themselves, 0.54 to 0.86 in each sentence, the Polish man 0.43 to 0.78. The two voices of a language are less alike than that.
 - In the app every reading is heard by the word timing model, and a sentence with a lost word is said again, as in Czech. In these languages that model writes numbers and units as 24 and km, so it missed the words said for them and a German sentence with a date and a price was refused. Such words now count as said where the voice speaks for at least 0.02 s a letter; those it did say took 0.024 s or more.
+- So a number left out is not always found there, unlike a word. In 15 more texts with prices, times and shares Whisper found one such miss: the German man stopped after "9:00 to" of "9:00–18:30". Comparing the digits the model hears does not help, as it hears 2025 as 225 and some numbers not at all.
 - A sentence with a date, a time and a price was read in the app by one voice of each language, and by the other on the command line.
 
 ## What is not
@@ -36,4 +37,4 @@ A woman and a man each. Words wrong are of the words read, in sentences of FLEUR
 
 ## Numbers and sentences
 
-Numbers, dates, times and amounts go through the same rules as in Czech (zyphra-textnorm), tried in every language offered. Added to them: German times ("18:30" and "18.30 Uhr" are "achtzehn Uhr dreißig") and "Min." A sentence no longer ends after "24." in "24. Dezember" or after titles such as "Dr." and "M.".
+Dates, times, amounts, percents and units go through the same rules as in Czech (zyphra-textnorm), tried in every language offered. Those rules take the shape 16:9 and the score 3:1 for times and 24/7 for a fraction, so Nuzky says them as two numbers, and it reads German times, "Min." and 4K itself. A sentence no longer ends after "24." in "24. Dezember" or after titles such as "Dr." and "M.".

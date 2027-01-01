@@ -23,6 +23,8 @@ const LIKELY: f64 = 0.1;
 const ACCENTED_IN: usize = 3;
 /// The detector is never sure of Czech without its accents, but a text this long without enough of them is not English.
 const LONG: usize = 12;
+/// Names alone have fewer letters than this.
+const LONGEST_NAMES: usize = 40;
 
 /// The language of `text` when a voice that speaks `language` cannot read it, or "" when only that much is sure. Whoever
 /// picked a Czech voice said that the text is Czech, so only one in other letters is refused. The other languages are
@@ -31,9 +33,15 @@ pub fn unspoken(text: &str, language: &str) -> Option<&'static str> {
     match language {
         "en" => not_english(text),
         "cs" | "de" | "es" | "fr" | "it" | "nl" | "pl" | "pt" | "ro" | "tr" => in_other_letters(text, Script::Latin),
-        "ru" => in_other_letters(text, Script::Cyrillic),
+        "ru" if !only_names(text) => in_other_letters(text, Script::Cyrillic),
         _ => None,
     }
+}
+
+/// Whether the Latin letters of a Russian text may be names: iPhone 17 Pro and its like are often most of a sentence, or
+/// all of a short one.
+fn only_names(text: &str) -> bool {
+    text.chars().any(|c| ('Ѐ'..='ӿ').contains(&c)) || text.chars().filter(|c| c.is_alphabetic()).count() < LONGEST_NAMES
 }
 
 fn in_other_letters(text: &str, own: Script) -> Option<&'static str> {
@@ -111,6 +119,13 @@ mod tests {
             [("Subscribe now!", None), ("Dobrý den.", None), ("Сегодня мы идём на обед.", Some("Russian"))]
         {
             assert_eq!(unspoken(text, "cs"), language, "{text}");
+        }
+        for (text, language) in [
+            ("Привет! Сегодня тестируем ChatGPT, Claude Code и GitHub Copilot.", None),
+            ("iPhone 17 Pro Max", None),
+            ("Heute zeige ich euch einen Ort, den fast niemand kennt.", Some("German")),
+        ] {
+            assert_eq!(unspoken(text, "ru"), language, "{text}");
         }
     }
 }

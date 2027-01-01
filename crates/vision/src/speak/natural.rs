@@ -590,7 +590,10 @@ fn said_otherwise(sound: &Sound, words: &[&str], rewritten: &[bool], heard: &mut
         let end = heard[to..].iter().find_map(|word| if let Heard::At(start, _) = word { Some(*start) } else { None });
         let (start, end) = (start.map_or(0, step), end.map_or(loud.len(), step));
         let spoken = loud[start.min(end)..end].iter().filter(|level| **level > voice * QUIET).count() as f64 / 100.0;
-        let letters: usize = words[from..to].iter().map(|word| word.chars().count()).sum();
+        let between = |word: &&Heard| !matches!(word, Heard::At(..));
+        let first = from - heard[..from].iter().rev().take_while(between).count();
+        let last = to + heard[to..].iter().take_while(between).count();
+        let letters: usize = words[first..last].iter().map(|word| word.chars().count()).sum();
         if spoken >= letters as f64 * LETTER {
             for i in (from..to).filter(|&i| rewritten[i] || words[i].chars().count() == 1) {
                 heard[i] = Heard::Unknown;

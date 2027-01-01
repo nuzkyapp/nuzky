@@ -151,7 +151,7 @@ impl<'a> Letters<'a> {
 
     fn plain(&self, text: &str) -> String {
         let text = text.replace(is_picture, " ").replace("https://", "").replace("http://", "");
-        let text = if self.language == "de" { german(&text) } else { text };
+        let text = if self.language == "en" { text } else { readable(&text, self.language) };
         let said = self.rules.normalize(&text, self.language);
         said.split_whitespace().collect::<Vec<_>>().join(" ")
     }
@@ -264,33 +264,91 @@ impl<'a> Letters<'a> {
     }
 }
 
-/// Times such as 18:30, 18:30 Uhr and 18.30 Uhr and short words the rules for German do not know, as they are said.
-fn german(text: &str) -> String {
-    let number = |part: &str| part.len() <= 2 && !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit());
+/// `text` with what the rules for the languages beside Czech and English read wrong as it is said: the shape 16:9 and a
+/// score, which they take for times, 24/7, 4K, and in German times and short words.
+fn readable(text: &str, language: &str) -> String {
+    let german = language == "de";
     let mut said: Vec<String> = Vec::new();
     let mut words = text.split_whitespace().peekable();
     while let Some(word) = words.next() {
-        let (time, mut marks) = word.split_at(word.trim_end_matches(|c: char| !c.is_alphanumeric()).len());
-        let uhr = words
-            .peek()
-            .and_then(|next| next.strip_prefix("Uhr"))
-            .filter(|rest| !rest.starts_with(char::is_alphanumeric));
-        let parts = time.split_once(':').or_else(|| time.split_once('.').filter(|_| uhr.is_some()));
-        if let Some((hour, minute)) = parts.filter(|(hour, minute)| number(hour) && number(minute)) {
-            if let Some(rest) = uhr {
-                marks = rest;
-                words.next();
+        let from = word.find(char::is_alphanumeric).unwrap_or(0);
+        let to = word.trim_end_matches(|c: char| !c.is_alphanumeric()).len().max(from);
+        let (open, core, mut marks) = (&word[..from], &word[from..to], &word[to..]);
+        let before = said.last().cloned().unwrap_or_default();
+        let k = ["de", "it"].iter().position(|known| *known == language).filter(|_| matches!(core, "4K" | "8K"));
+        let core = if let Some(at) = k {
+            let eight = core == "8K";
+            [["vier Ka", "acht Ka"], ["quattro cappa", "otto cappa"]][at][usize::from(eight)].to_owned()
+        } else if core == "24/7" {
+            "24 7".to_owned()
+        } else if let Some(ratio) = ratio(core, german) {
+            ratio
+        } else if german {
+            let uhr = words.peek().and_then(|next| next.strip_prefix("Uhr"));
+            let uhr = uhr.filter(|rest| !rest.starts_with(char::is_alphanumeric));
+            if let Some(time) = german_time(core, &before, uhr.is_some()) {
+                if let Some(rest) = uhr {
+                    marks = rest;
+                    words.next();
+                }
+                time
+            } else {
+                let after_number = before.ends_with(|c: char| c.is_ascii_digit());
+                let known = [("Min", "Minuten"), ("Std", "Stunden"), ("Sek", "Sekunden")];
+                match known.iter().find(|(short, _)| *short == core && after_number && marks.starts_with('.')) {
+                    Some((_, long)) => {
+                        let ends = words.peek().is_none_or(|next| next.starts_with(char::is_uppercase));
+                        marks = if ends && marks.len() == 1 { marks } else { &marks[1..] };
+                        (*long).to_owned()
+                    }
+                    None => core.to_owned(),
+                }
             }
-            let minute = minute.trim_start_matches('0');
-            let space = if minute.is_empty() { "" } else { " " };
-            said.push(format!("{hour} Uhr{space}{minute}{marks}"));
-            continue;
-        }
-        let known = [("Min.", "Minuten"), ("Std.", "Stunden"), ("Sek.", "Sekunden")];
-        let long = known.iter().find_map(|(short, long)| Some(format!("{long}{}", word.strip_prefix(short)?)));
-        said.push(long.unwrap_or_else(|| word.to_owned()));
+        } else {
+            core.to_owned()
+        };
+        said.push(format!("{open}{core}{marks}"));
     }
     said.join(" ")
+}
+
+fn digits(part: &str) -> bool {
+    (1..=2).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// 16:9, 9:16 and 3:1, whose second number is not one of minutes.
+fn ratio(word: &str, german: bool) -> Option<String> {
+    let (one, other) = word.split_once(':').filter(|(one, other)| digits(one) && digits(other))?;
+    if other.len() > 1 && word != "9:16" {
+        return None;
+    }
+    if !german {
+        return Some(format!("{one} {other}"));
+    }
+    // As a digit, the rules make it the third at the end of a sentence.
+    const LAST: [&str; 10] = ["null", "eins", "zwei", "drei", "vier", "fünf", "sechs", "sieben", "acht", "neun"];
+    let other = other.parse::<usize>().ok().and_then(|n| LAST.get(n).copied()).unwrap_or("sechzehn");
+    Some(format!("{one} zu {other}"))
+}
+
+/// A time, or two with a dash between them, where `word` is one: after such a word as "um", before "Uhr" or with two
+/// digits of hours. 2:15 alone may be a place in a video.
+fn german_time(word: &str, before: &str, uhr: bool) -> Option<String> {
+    if let Some((from, to)) = word.split_once(['–', '-']) {
+        return Some(format!("{} bis {}", german_time(from, "von", uhr)?, german_time(to, "bis", uhr)?));
+    }
+    let (hour, minute) = word.split_once(':').or_else(|| word.split_once('.').filter(|_| uhr))?;
+    let after = ["um", "ab", "bis", "von", "gegen", "vor", "nach", "seit"].contains(&before.to_lowercase().as_str());
+    let time = digits(hour) && digits(minute) && minute.len() == 2 && minute < "60";
+    if !time || hour.parse::<u8>().is_ok_and(|hour| hour > 24) {
+        return None;
+    }
+    if !uhr && !after && hour.len() == 1 {
+        return Some(format!("{hour} {minute}"));
+    }
+    let short = |part: &str| part.trim_start_matches('0').to_owned();
+    let hour = if short(hour).is_empty() { "0".into() } else { short(hour) };
+    Some(format!("{hour} Uhr {}", short(minute)).trim_end().to_owned())
 }
 
 /// Emoji and what joins them, which are seen and not said.
@@ -364,12 +422,39 @@ mod tests {
         }
     }
 
-    /// The rules read a time without "Uhr" and leave "Min." as it is.
+    /// Numbers that are times, shapes of a video or scores, as people of each language say them.
     #[test]
-    fn german_times_are_said_as_times() {
-        let said = |text: &str| Letters::new("de").read(text).text;
-        assert_eq!(said("Um 18:30 und 9:00 Uhr, 90 Min."), "Um achtzehn uhr dreißig und neun uhr, neunzig Minuten.");
-        assert_eq!(said("Um 18:30 Uhr, 18.05 Uhr."), "Um achtzehn uhr dreißig, achtzehn uhr fünf.");
+    fn times_and_ratios_are_said_as_what_they_are() {
+        for (language, text, said) in [
+            (
+                "de",
+                "Um 18:30 und 09:05 Uhr, 9:00–18:30 Uhr, 90 Min.",
+                "Um achtzehn uhr dreißig und neun uhr fünf, neun uhr bis achtzehn uhr dreißig, neunzig Minuten.",
+            ),
+            (
+                "de",
+                "Das Format 16:9 oder 9:16, nicht 4:3. Bayern gewann 3:1.",
+                "Das Format sechzehn zu neun oder neun zu sechzehn, nicht vier zu drei. Bayern gewann drei zu eins.",
+            ),
+            (
+                "de",
+                "Min. 3 Personen, 90 Min. Danach essen wir.",
+                "Min. drei Personen, neunzig Minuten. Danach essen wir.",
+            ),
+            (
+                "nl",
+                "In 9:16, het werd 3:1, om 18:30 uur.",
+                "In negen zestien, het werd drie een, om achttien uur dertig.",
+            ),
+            (
+                "pt",
+                "O formato 16:9, 20% de desconto, 5 km.",
+                "O formato dezesseis nove, vinte por cento de desconto, cinco quilômetros.",
+            ),
+            ("it", "Il formato 16:9 in 4K, 24/7.", "Il formato sedici nove in quattro cappa, ventiquattro sette."),
+        ] {
+            assert_eq!(Letters::new(language).read(text).text, said);
+        }
     }
 
     /// Captions show 24. 12. 2026 while the voice says it, so each written word must know which spoken ones are its own.
