@@ -1330,8 +1330,11 @@ function Composer() {
   useLayoutEffect(() => {
     const el = field.current;
     if (!el) return;
+    const heldBox = el.parentElement!;
+    heldBox.style.minHeight = `${heldBox.offsetHeight}px`;
     el.style.height = "auto";
     el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
+    heldBox.style.minHeight = "";
   }, [draft]);
   // The field takes focus when the panel opens, so typing can start at once.
   useEffect(() => field.current?.focus(), []);

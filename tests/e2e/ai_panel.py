@@ -1053,6 +1053,13 @@ def ai_panel(r):
     r.check('a chip that makes the field taller keeps the end of the conversation in view',
             wait(lambda: "Don't send the selected clips" in r.s.run(CHIPS), 5) and wait(lambda: r.s.run(BELOW) <= 2, 3), r.s.run(BELOW))
     r.s.run('window.__nuzky.store.getState().select([])')
+    ends = []
+    for text in ('one\ntwo', 'one\ntwo\nthree', 'one\ntwo\nthree\nfour'):
+        fill(r, text)
+        time.sleep(0.3)
+        ends.append((r.s.run(BELOW), r.s.run(JUMP)))
+    r.check('typing a message of several lines keeps the end of the conversation in view', all(below <= 2 and not jump for below, jump in ends), ends)
+    fill(r, '')
 
     r.s.run("document.querySelector('aside[aria-label=AI] .overflow-y-auto').scrollTop = 0")
     wait(lambda: r.s.run(JUMP), 3)
