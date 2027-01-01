@@ -1,4 +1,4 @@
-import { Maximize2, SquareDashed, Volume2, VolumeX, type LucideIcon } from 'lucide-react-native';
+import { Maximize2, Repeat, SquareDashed, Volume2, VolumeX, type LucideIcon } from 'lucide-react-native';
 import type { ReactNode } from 'react';
 import { Pressable, StyleSheet, Text, View, type StyleProp, type ViewStyle } from 'react-native';
 
@@ -84,6 +84,11 @@ export function SpeedButton({ size = 28 }: { size?: 28 | 44 }) {
   );
 }
 
+export function LoopButton({ size = 28 }: { size?: 28 | 44 }) {
+  const on = useSettings((s) => s.previewLoop);
+  return <PreviewButton toggle label="Loop the preview" Icon={Repeat} on={on} size={size} onPress={() => setSettings({ previewLoop: !on })} />;
+}
+
 /** Shows what Reels and TikTok cover of a vertical video; other formats have no such button. */
 export function SafeZoneButton({ project, size = 28 }: { project: Project; size?: 28 | 44 }) {
   const on = useSettings((s) => s.safeZone);
@@ -101,8 +106,8 @@ export function SafeZoneButton({ project, size = 28 }: { project: Project; size?
 }
 
 /**
- * The preview's own buttons in two columns beside the video, over its edges where there is no room beside it: its sound
- * and speed at the left, full screen and the safe zone at the right. Over an open panel only a muted sound says so.
+ * The preview's own buttons in two columns beside the video, over its edges where there is no room beside it: its sound,
+ * speed and loop at the left, full screen and the safe zone at the right. Over an open panel only a muted sound says so.
  * `margin` is the room the box leaves at the screen's sides.
  */
 export function PreviewButtons({
@@ -135,6 +140,7 @@ export function PreviewButtons({
         <>
           <MuteButton />
           {!panel && <SpeedButton />}
+          {!panel && <LoopButton />}
         </>,
       )}
       {!panel &&

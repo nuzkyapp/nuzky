@@ -74,6 +74,8 @@ export type Settings = {
   previewMuted: boolean;
   /** The speed Play plays the editor's preview at. */
   previewSpeed: number;
+  /** The editor's preview plays on from the start when the video ends. */
+  previewLoop: boolean;
   /** The preview of a vertical video shows what Reels and TikTok cover of it. */
   safeZone: boolean;
   /** The intro that runs or was skipped, null without one. */
@@ -141,6 +143,7 @@ const DEFAULTS: Settings = {
   saveToAlbum: true,
   previewMuted: false,
   previewSpeed: 1,
+  previewLoop: false,
   safeZone: false,
   intro: null,
   drawNextMove: false,

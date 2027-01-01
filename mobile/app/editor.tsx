@@ -46,7 +46,7 @@ import { Compare, useComparing } from '../src/editor/Compare';
 import { FullScreen } from '../src/editor/FullScreen';
 import { useLookIssues } from '../src/editor/looks';
 import { Preparing } from '../src/editor/Preparing';
-import { togglePlay, useMutedPreview } from '../src/editor/playback';
+import { togglePlay, useLoopedPreview, useMutedPreview } from '../src/editor/playback';
 import { PreviewButtons, SafeZone } from '../src/editor/PreviewButtons';
 import { AiPanel, RunPill, useRoomOverAi } from '../src/editor/panels/Ai';
 import { FacesBar } from '../src/editor/panels/Faces';
@@ -75,7 +75,7 @@ import { LayerGestures } from '../src/editor/LayerGestures';
 import { VoiceoverGuard } from '../src/editor/panels/Voiceover';
 import { DOCK_TOOLS, ITEM_TOOLS, ItemToolbar, type DockTool } from '../src/editor/tools';
 import { closeVoiceover } from '../src/editor/voiceover';
-import { Preview, call, closeProject, message, redo, seek, undo, useEngine, resolveRecovery, type Step } from '../src/engine';
+import { Preview, call, closeProject, message, pauseToMove, redo, seek, undo, useEngine, resolveRecovery, type Step } from '../src/engine';
 import { say, sayWhy } from '../src/Messages';
 import { Glass } from '../src/Glass';
 import { CaptionGhosts, PauseGhosts } from '../src/intro/GhostLayer';
@@ -209,6 +209,7 @@ export default function Editor() {
   );
 
   useMutedPreview();
+  useLoopedPreview();
   useSpeechAfterDownload();
   useLookIssues();
   useEffect(() => {
@@ -546,7 +547,7 @@ export default function Editor() {
       bottomInset={!liquidGlass || stage ? 0 : !sideways ? covered || dockBottom + DOCK : item || picking ? dockBottom + DOCK : 0}
       onScrubbing={(on) => {
         useEngine.setState({ scrubbing: on });
-        if (on && playing) call('pause');
+        if (on) pauseToMove();
       }}
       onSeek={seek}
     />

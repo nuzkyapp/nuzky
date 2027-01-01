@@ -3,7 +3,7 @@ import type { TimelineInfo } from '../../src/lib/types';
 import { promptText } from './ActionSheet';
 import { openPanel, useEditor } from './editor/state';
 import { VOICEOVER, closeVoiceover } from './editor/voiceover';
-import { call, edit, fail, openTimeline, seek, sessionEpoch, undo, useEngine } from './engine';
+import { call, edit, fail, openTimeline, pauseToMove, seek, sessionEpoch, undo, useEngine } from './engine';
 import { say, sayDone } from './Messages';
 
 type Format = (typeof FORMATS)[number];
@@ -25,7 +25,7 @@ async function change(cmd: object) {
   const now = after.timelines.find((t) => t.open);
   if (now && now.id !== before) {
     openPanel(null);
-    call('pause').catch(() => {});
+    pauseToMove();
     seek(0);
   }
   return { after, now };

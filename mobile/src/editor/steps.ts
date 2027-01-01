@@ -1,20 +1,16 @@
 import { describePeek } from '../../../src/lib/peek';
 import { allClips, clipEdges, edgeBeside, projectDuration } from '../../../src/lib/project';
 import { lastFrame, stepFrame } from '../../../src/lib/time';
-import { call, message, useEngine, type Step, seek } from '../engine';
+import { call, message, pauseToMove, useEngine, type Step, seek } from '../engine';
 import { say } from '../Messages';
 import type { Clip, Project, Snapshot } from '../types';
-
-const pauseFirst = () => {
-  if (useEngine.getState().transport.playing) call('pause').catch(() => {});
-};
 
 /** Moves the playhead a frame on or back, never past the video's last frame. */
 export function stepPlayhead(dir: 1 | -1) {
   const { snapshot, transport } = useEngine.getState();
   if (!snapshot) return;
   const { fps } = snapshot.project.canvas;
-  pauseFirst();
+  pauseToMove();
   seek(Math.max(0, Math.min(stepFrame(transport.tUs, dir, fps), lastFrame(projectDuration(snapshot.project), fps))));
 }
 
@@ -22,7 +18,7 @@ export function stepPlayhead(dir: 1 | -1) {
 export function goTo(end: 'start' | 'end') {
   const project = useEngine.getState().snapshot?.project;
   if (!project) return;
-  pauseFirst();
+  pauseToMove();
   seek(end === 'start' ? 0 : Math.max(0, lastFrame(projectDuration(project), project.canvas.fps)));
 }
 
@@ -30,7 +26,7 @@ export function goTo(end: 'start' | 'end') {
 export function goToEdge(dir: 1 | -1) {
   const { snapshot, transport } = useEngine.getState();
   if (!snapshot) return;
-  pauseFirst();
+  pauseToMove();
   const edge = edgeBeside(snapshot.project, transport.tUs, dir);
   seek(edge ?? (dir < 0 ? 0 : (clipEdges(snapshot.project).at(-1) ?? 0)));
 }
