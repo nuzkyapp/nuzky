@@ -48,6 +48,8 @@ export type Settings = {
   speechModel: string;
   /** The user picked the captions model; until then it follows what suits this phone and the language. */
   speechModelChosen: boolean;
+  /** The user was told that the captions model Fast is gone, or never had it. */
+  fastGone: boolean;
   /** The language spoken in the videos as Whisper names it, or `auto`. */
   speechLanguage: string;
   /** The user chose that language; before Dec 2026 the phone's was kept as if they had. */
@@ -122,6 +124,7 @@ const DEFAULTS: Settings = {
   justMe: false,
   speechModel: 'small',
   speechModelChosen: false,
+  fastGone: false,
   speechLanguage: 'auto',
   speechLanguageChosen: false,
   exactTiming: true,

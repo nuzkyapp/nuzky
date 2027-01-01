@@ -452,27 +452,6 @@
             "language": "auto",
             "models": [
               {
-                "download_mb": 141,
-                "downloaded": false,
-                "good_in": ["en", "es"],
-                "id": "base",
-                "name": "Fast",
-                "recommended": false,
-                "size_mb": 141,
-                "times_quicker_than_most_accurate": 3,
-                "words_wrong_percent": {
-                  "cs": 74.9,
-                  "de": 25.2,
-                  "en": 8.8,
-                  "es": 12.9,
-                  "fr": 52.6,
-                  "it": 18.2,
-                  "pl": 38.8,
-                  "sk": 68.6,
-                  "uk": 44.3
-                }
-              },
-              {
                 "download_mb": 0,
                 "downloaded": true,
                 "good_in": ["en", "de", "es", "it"],
@@ -1877,7 +1856,7 @@
     "MEDIA_MISSING": "A file is not where it was. Find it with `relink_media`.",
     "MODEL_DECLINED": "The person said no to downloading the model. Go on without tools that need it.",
     "MODEL_MISSING": "A model is not on this computer. Without the app nobody can be asked, so the message says how to get it.",
-    "MODEL_WEAK": "The model gets a third of the words or more wrong in the language spoken, so the file was not transcribed. The message names a better one. Name the language to go on with the same model.",
+    "MODEL_WEAK": "The model gets a third of the words or more wrong in the language spoken, so the file was not transcribed. The message names a better one. Name that model to go on with it all the same.",
     "MUSIC_AFTER_END": "The song starts after the footage ends.",
     "MUSIC_AMBIGUOUS": "There are several songs. Name one with `music_clip_id`.",
     "MUSIC_MISSING": "There is no song on the timeline.",

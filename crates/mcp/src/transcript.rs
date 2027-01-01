@@ -30,26 +30,35 @@ use serde_json::{Value, json};
 use crate::model_download::{self, Integrity, huggingface};
 use nuzky_analysis::{VAD_MODEL, models_dir};
 
-/// The caption models, quickest first and most accurate last: id, name, file.
+/// A caption model: its id, its name and its file.
+pub type SpeechModelFile = (&'static str, &'static str, Integrity<'static>);
+
+const TURBO: SpeechModelFile = (
+    "large-v3-turbo-q5_0",
+    "Most accurate",
+    Integrity { size: 574_041_195, sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2" },
+);
+
+/// The caption models, quickest first and most accurate last.
 // File sizes and SHA-256 LFS object IDs from the publishers' Hugging Face repositories, checked 2026-10-06:
 // https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main
 // https://huggingface.co/api/models/ggml-org/whisper-vad/tree/main
-pub const MODELS: &[(&str, &str, Integrity)] = &[
-    (
-        "base",
-        "Fast",
-        Integrity { size: 147_951_465, sha256: "60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe" },
-    ),
+pub const MODELS: &[SpeechModelFile] = &[
     (
         "small",
         "Balanced",
         Integrity { size: 487_601_967, sha256: "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b" },
     ),
+    TURBO,
+];
+/// Those of a phone without the memory for the others: Balanced in 8 bits takes about half of it.
+pub const LIGHT_MODELS: &[SpeechModelFile] = &[
     (
-        "large-v3-turbo-q5_0",
-        "Most accurate",
-        Integrity { size: 574_041_195, sha256: "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2" },
+        "small-q8_0",
+        "Balanced",
+        Integrity { size: 264_464_607, sha256: "49c8fb02b65e6049d5fa6c04f81f53b867b5ec9540406812c643f177317f779f" },
     ),
+    TURBO,
 ];
 pub const VAD_INTEGRITY: Integrity =
     Integrity { size: 885_098, sha256: "29940d98d42b91fbd05ce489f3ecf7c72f0a42f027e4875919a28fb4c04ea2cf" };
@@ -78,7 +87,7 @@ pub fn download_speech(
     cancel: &AtomicBool,
     mut progress: impl FnMut(f32, &'static str),
 ) -> anyhow::Result<(PathBuf, PathBuf)> {
-    let integrity = MODELS.iter().find(|(model, ..)| *model == id).context("Unknown speech model")?.2;
+    let integrity = crate::speech_models::file(id).context("Unknown speech model")?;
     let url = huggingface(&format!("https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-{id}.bin"));
     let model = model_download::download(&url, &model_path(id), integrity, cancel, |value| {
         progress(value, "Downloading speech model")
@@ -236,12 +245,24 @@ pub fn models(model: &str) -> Result<(PathBuf, PathBuf)> {
 
 const INSTALL_IN_APP: &str = "Tell the user to open Nuzky and transcribe a video once in the Transcript tab, which downloads the speech model, or to run `nuzky speech-models download` with a model of `nuzky speech-models`, then call transcribe again without model.";
 
-/// The model to recognise with when none is named, else the one the app offers.
-pub fn best_model() -> &'static str {
-    crate::speech_models::ready().unwrap_or(MODELS[MODELS.len() - 1].0)
+/// The model to recognise `language`, else the spoken language the user picked, with when none is named. It may still have
+/// to be downloaded.
+pub fn best_model(language: Option<&str>) -> &'static str {
+    let picked = language.is_none().then(crate::speech_models::picked_language).flatten();
+    let language = language.or(picked.as_deref()).unwrap_or("auto");
+    crate::speech_models::ready(language).unwrap_or_else(|| crate::speech_models::recommended(language))
 }
 
-type AskForModel = dyn Fn(&AtomicBool, &nuzky_session::jobs::Progress) -> Result<()> + Send + Sync;
+type AskForModel =
+    dyn Fn(&str, &dyn Fn() -> bool, &AtomicBool, &nuzky_session::jobs::Progress) -> Result<()> + Send + Sync;
+type Watch = dyn Fn(&str) -> Box<dyn std::any::Any> + Send + Sync;
+static WATCH: std::sync::OnceLock<Box<Watch>> = std::sync::OnceLock::new();
+
+/// Has `watch` called with the model as each recognition starts; what it gives is dropped when that one ends.
+pub fn watch_recognition_with(watch: impl Fn(&str) -> Box<dyn std::any::Any> + Send + Sync + 'static) {
+    WATCH.set(Box::new(watch)).ok();
+}
+
 static ASK_FOR_MODEL: std::sync::OnceLock<Box<AskForModel>> = std::sync::OnceLock::new();
 
 /// Whether the transcript `record` of `asset` stays: the same model hears the same words in `language`, unless the names
@@ -264,11 +285,11 @@ pub(crate) fn same_again(
 
 pub(crate) const SAME_AGAIN: &str = "These files already have a transcript in this language, and the same model would give the same words and times, so nothing ran; read get_transcript. Correct a misheard word with correct_words. When a word's time looks off at a cut, hear it with get_waveform and move the edge with trimClip to a quiet_point. Naming another model or language recognises them anew; pass again: true only when the user asks for it.";
 
-/// How the app gets the speech model an agent's transcription needs: it asks the user and downloads it when they
-/// agree, blocking until it is installed, and fails with what the agent should do when they do not. Without it,
+/// How the app gets the speech model an agent's transcription in a language needs: it asks the user and downloads it when
+/// they agree, blocking until it is installed, as the given check says, and fails with what the agent should do when they do not. Without it,
 /// as in a headless bridge where nobody can be asked, `transcribe` answers MODEL_MISSING.
 pub fn ask_for_model_with(
-    ask: impl Fn(&AtomicBool, &nuzky_session::jobs::Progress) -> Result<()> + Send + Sync + 'static,
+    ask: impl Fn(&str, &dyn Fn() -> bool, &AtomicBool, &nuzky_session::jobs::Progress) -> Result<()> + Send + Sync + 'static,
 ) {
     let _ = ASK_FOR_MODEL.set(Box::new(ask));
 }
@@ -334,6 +355,10 @@ pub fn recognise(
     // Measured on a Mac, where Whisper waits for the GPU and leaves the cores idle; elsewhere recognition may run on the
     // CPU, and a phone would hold a second word timing model in memory.
     let hear_early = timing != Timing::Off && cfg!(target_os = "macos") && nuzky_analysis::use_gpu();
+    if !any_model && crate::speech_models::poor(model, language) {
+        crate::speech_models::check_memory(language)?;
+    }
+    let _watch = WATCH.get().map(|watch| watch(model));
     let accept = |heard: &str| if any_model { Ok(()) } else { crate::speech_models::suits(model, heard) };
     let spoken = Spoken { language, likely: crate::speech_models::computer_language(), accept: &accept };
     recognise_with(store, asset, cache, model, (model_path, vad), spoken, cancel, stage, &source, hear_early)

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use nuzky_analysis::models_dir;
 use nuzky_engine::edit::new_id;
-use nuzky_mcp::transcript::{self, download_failed, download_speech};
+use nuzky_mcp::transcript::{download_failed, download_speech};
 use nuzky_session::jobs::{Progress, check_cancel};
 use nuzky_vision::models::{self, Model};
 use nuzky_vision::speak::{self, Voice};
@@ -47,6 +47,8 @@ pub struct ModelQuestion {
     pub kind: ModelKind,
     /// What the download adds up to; for the speech model the app says it, as it picks the model and the language.
     pub size_mb: Option<u32>,
+    /// For the speech model the language of the speech, or "auto".
+    pub language: Option<String>,
     /// The voice asked for, with the terms the user has to agree to.
     pub voice: Option<VoiceInfo>,
 }
@@ -150,14 +152,19 @@ impl ModelKind {
     }
 }
 
-/// Blocks an agent's transcription job until the speech model is installed, asking the user first.
-pub fn ask_speech(ui: &dyn Ui, cancel: &AtomicBool, progress: &Progress) -> anyhow::Result<()> {
-    let installed = || transcript::models(transcript::best_model()).is_ok();
-    // Installed meanwhile, by another agent's answer or a panel.
-    if installed() {
-        return Ok(());
+/// Blocks an agent's transcription job until the model for speech in `language` is `installed`, asking the user first;
+/// again when the download it waited with was for another agent's language.
+pub fn ask_speech(
+    ui: &dyn Ui,
+    language: &str,
+    installed: &dyn Fn() -> bool,
+    cancel: &AtomicBool,
+    progress: &Progress,
+) -> anyhow::Result<()> {
+    while !installed() {
+        ask(ui, ModelKind::Speech, Some(language), None, Vec::new(), None, installed, cancel, progress)?;
     }
-    ask(ui, ModelKind::Speech, None, Vec::new(), None, &installed, cancel, progress)
+    Ok(())
 }
 
 /// Blocks an agent's job until the face and person models, or the scene model, it needs are installed, asking the
@@ -181,7 +188,7 @@ pub fn ask_vision(ui: &dyn Ui, needed: &[Model], cancel: &AtomicBool, progress: 
         }
         let size_mb = missing.iter().map(|m| m.size).sum::<u64>().div_ceil(1_000_000) as u32;
         let installed = || models::missing(needed, &models_dir()).is_empty();
-        ask(ui, kind, voice.clone(), missing, Some(size_mb), &installed, cancel, progress)?;
+        ask(ui, kind, None, voice.clone(), missing, Some(size_mb), &installed, cancel, progress)?;
     }
 }
 
@@ -189,6 +196,7 @@ pub fn ask_vision(ui: &dyn Ui, needed: &[Model], cancel: &AtomicBool, progress: 
 fn ask(
     ui: &dyn Ui,
     kind: ModelKind,
+    language: Option<&str>,
     voice: Option<Voice>,
     vision: Vec<Model>,
     size_mb: Option<u32>,
@@ -203,7 +211,9 @@ fn ask(
             round.waiting += 1;
             round.outcome.clone()
         } else {
-            let question = ModelQuestion { id: new_id(), kind, size_mb, voice: voice.as_ref().map(VoiceInfo::from) };
+            let voice_info = voice.as_ref().map(VoiceInfo::from);
+            let language = language.map(str::to_owned);
+            let question = ModelQuestion { id: new_id(), kind, size_mb, language, voice: voice_info };
             ui.show(kind, Some(&question));
             let outcome = Arc::default();
             rounds[slot] =

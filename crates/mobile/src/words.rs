@@ -14,7 +14,7 @@ use nuzky_mcp::glossary;
 use nuzky_mcp::online_speech;
 use nuzky_mcp::speech_models;
 use nuzky_mcp::transcript::{
-    MODELS, Tightness, Timing, VAD_INTEGRITY, cut_level, heard_assets, missing_model_bytes, model_path,
+    Tightness, Timing, VAD_INTEGRITY, cut_level, heard_assets, missing_model_bytes, model_path,
 };
 use nuzky_session::host::Host;
 use nuzky_session::transcripts::TranscriptStore;
@@ -93,15 +93,18 @@ fn language<'a>(args: &Args<'a>) -> &'a str {
 /// The speech models, the voice detector and the word timing model of `language`, null for a language without one, each
 /// with its size and whether it is on the phone, and whether every word timing model is; `kept` is how much of a model
 /// is, also of one only partly downloaded, and `needsGb` the memory it needs when this phone has less. `language` in the
-/// answer is the one all of it is for, with `auto` the phone's.
+/// answer is the one all of it is for, with `auto` the phone's. `recommended` is null when no model the phone holds writes
+/// sense in it, `noMemory` says the same of a language chosen, never of `auto`, whose videos may be in another one, and
+/// `retired` is how much of the phone the files of models no longer offered take.
 fn models(language: &str) -> Value {
+    let no_memory = speech_models::check_memory(language).is_err();
     let language = speech_models::likely(language);
     let dir = models_dir();
     let kept = |file: &Path, size: u64| size - missing_model_bytes(file, size);
     let sizes = |file: &str, size: u64| json!({ "bytes": size, "installed": kept(&dir.join(file), size) == size });
     json!({
         "language": language,
-        "models": MODELS.iter().map(|(id, label, integrity)| {
+        "models": speech_models::offered().iter().map(|(id, label, integrity)| {
             let kept = kept(&model_path(id), integrity.size);
             json!({
                 "id": id, "label": label, "bytes": integrity.size, "kept": kept, "installed": kept == integrity.size,
@@ -109,7 +112,10 @@ fn models(language: &str) -> Value {
                 "wordsWrong": speech_models::words_wrong(id, language),
             })
         }).collect::<Vec<_>>(),
-        "recommended": speech_models::recommended(language),
+        "recommended": Some(speech_models::recommended(language)).filter(|model| !speech_models::poor(model, language)),
+        "noMemory": no_memory,
+        "retired": speech_models::retired_bytes(),
+        "fastHere": speech_models::fast_here(),
         "automatic": automatic(language),
         "voiceDetector": sizes(VAD_MODEL, VAD_INTEGRITY.size),
         "wordTiming": align_model(language).map(|model| sizes(model.file, model.size)),
@@ -120,9 +126,11 @@ fn models(language: &str) -> Value {
 /// The model captions use until the user picks one: the recommended one, or a more accurate one already on the phone that fits its memory.
 fn automatic(language: &str) -> &'static str {
     let recommended = speech_models::recommended(language);
-    let fitting = MODELS.iter().rev().filter(|(.., file)| platform::lacks_memory(file.size).is_none());
+    let fitting =
+        speech_models::offered().iter().rev().filter(|(.., file)| platform::lacks_memory(file.size).is_none());
     let mut ids = fitting.map(|(id, ..)| *id);
-    ids.find(|id| *id == recommended || speech_models::missing(id) == 0).unwrap_or(recommended)
+    ids.find(|id| *id == recommended || speech_models::missing(id) == 0 && !speech_models::poor(id, language))
+        .unwrap_or(recommended)
 }
 
 /// Downloads speech model `model` and what recognising `language` needs beside it, the word timing model only with
@@ -196,11 +204,14 @@ fn recognise(args: &Args, open: &Open, cache: &Path, captions: Option<CaptionReq
         model: args.text("model")?,
         language: language(args).to_owned(),
         refresh: args.flag("refresh"),
-        any_model: args.flag("anyModel") || !holds_every_model(),
+        any_model: args.flag("anyModel"),
         timing: args.read::<Option<Timing>>("timing")?.unwrap_or_default(),
         captions,
     };
     speech::check_request(&request).map_err(Error::msg)?;
+    if speech_models::poor(&request.model, &request.language) {
+        speech_models::check_memory(&request.language)?;
+    }
     let store = open.host.transcripts.clone();
     let assets = request.assets(open.project()?).map_err(Error::msg)?;
     let ready =
@@ -215,11 +226,6 @@ fn recognise(args: &Args, open: &Open, cache: &Path, captions: Option<CaptionReq
             .map_err(said(explain_recognition))?;
         Ok(json!({ "note": note }))
     })
-}
-
-/// Whether this phone has the memory for the most accurate model, so it can be offered where a smaller one is poor.
-pub fn holds_every_model() -> bool {
-    MODELS.iter().all(|(.., file)| platform::lacks_memory(file.size).is_none())
 }
 
 fn explain_recognition(error: Error) -> String {

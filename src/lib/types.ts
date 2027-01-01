@@ -2270,6 +2270,10 @@ export type ModelQuestion = {
    */
   sizeMb: number | null,
   /**
+   * For the speech model the language of the speech, or "auto".
+   */
+  language: string | null,
+  /**
    * The voice asked for, with the terms the user has to agree to.
    */
   voice: VoiceInfo | null,
@@ -3469,6 +3473,10 @@ export type SpeechSetup = {
    * The model the user picked; None while Nuzky chooses.
    */
   picked: string | null,
+  /**
+   * What the file of Fast, a model Nuzky no longer offers, still takes; None once it is gone.
+   */
+  retiredMb: number | null,
 };
 
 export type SpeechSetupModel = {

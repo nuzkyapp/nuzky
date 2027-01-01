@@ -2,7 +2,9 @@
 //! slower when it is hot, and to keep secrets under the system's key.
 
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, Weak};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
@@ -153,6 +155,77 @@ pub fn memory() -> Option<u64> {
 pub fn lacks_memory(bytes: u64) -> Option<u64> {
     const LARGE: u64 = 400_000_000;
     (bytes > LARGE && memory().is_some_and(|memory| memory < 5_000_000_000)).then_some(6)
+}
+
+/// What the whole app holds of the phone's memory now, as the system counts it when it ends apps that hold too much.
+#[cfg(target_vendor = "apple")]
+fn footprint() -> Option<u64> {
+    /// `task_vm_info` of mach/task_info.h up to its `phys_footprint`.
+    #[repr(C)]
+    #[derive(Default)]
+    struct VmInfo {
+        virtual_size: u64,
+        region_count: i32,
+        page_size: i32,
+        others: [u64; 16],
+        phys_footprint: u64,
+    }
+    const TASK_VM_INFO: u32 = 22;
+    unsafe extern "C" {
+        static mach_task_self_: u32;
+        fn task_info(task: u32, flavor: u32, info: *mut i32, count: *mut u32) -> i32;
+    }
+    let mut info = VmInfo::default();
+    let mut count = (size_of::<VmInfo>() / size_of::<i32>()) as u32;
+    // SAFETY: `info` has the room `count` says, which the kernel never writes past.
+    let read = unsafe { task_info(mach_task_self_, TASK_VM_INFO, (&raw mut info).cast(), &mut count) };
+    (read == 0).then_some(info.phys_footprint)
+}
+
+#[cfg(not(target_vendor = "apple"))]
+fn footprint() -> Option<u64> {
+    let status = std::fs::read_to_string("/proc/self/status").ok()?;
+    let held = |name| {
+        let line = status.lines().find_map(|line| line.strip_prefix(name))?;
+        line.trim().trim_end_matches("kB").trim().parse::<u64>().ok()
+    };
+    Some((held("RssAnon:")? + held("VmSwap:").unwrap_or(0)) * 1024)
+}
+
+/// While it lives it watches how much memory the app holds, and then notes the most of it in the log, with the limit the
+/// system sets for the app: what a phone needs for `work`, measured on that phone.
+pub struct MemoryWatch {
+    stop: mpsc::Sender<()>,
+    watcher: Option<JoinHandle<()>>,
+}
+
+impl MemoryWatch {
+    pub fn start(work: String) -> Self {
+        let (stop, stopped) = mpsc::channel::<()>();
+        let watcher = std::thread::spawn(move || {
+            let before = footprint().unwrap_or(0);
+            let (mut most, mut limit) = (before, None);
+            while stopped.recv_timeout(Duration::from_millis(100)) == Err(RecvTimeoutError::Timeout) {
+                let held = footprint().unwrap_or(0);
+                most = most.max(held);
+                limit = nuzky_vision::runtime::free_memory().map(|free| held + free).or(limit);
+            }
+            let mb = |bytes: u64| bytes / 1_000_000;
+            let allowed =
+                limit.map_or_else(String::new, |limit| format!(" of about {} MB the system allows", mb(limit)));
+            log::info!("{work} held at most {} MB of memory{allowed}, {} MB before it", mb(most), mb(before));
+        });
+        Self { stop, watcher: Some(watcher) }
+    }
+}
+
+impl Drop for MemoryWatch {
+    fn drop(&mut self) {
+        self.stop.send(()).ok();
+        if let Some(watcher) = self.watcher.take() {
+            watcher.join().ok();
+        }
+    }
 }
 
 /// When the system last said that memory runs short.

@@ -69,9 +69,10 @@ export function useSpeechFailure(kind: 'captions' | 'transcribe') {
 
 /** How this phone recognises speech by its settings, for the AI, the style and templates too. Over mobile data the word timing model is used only when it is here already. */
 export async function speechArgs() {
-  const { speechModel, speechLanguage, exactTiming } = useSettings.getState();
+  if (!useModels.getState().speech) await refreshModels().catch(() => {});
+  const { speechModel, speechModelChosen, speechLanguage, exactTiming } = useSettings.getState();
   const timing = !exactTiming ? 'off' : (await onCellular()) ? 'installed' : 'download';
-  return { model: speechModel, language: speechLanguage, timing };
+  return { model: speechModel, picked: speechModelChosen, language: speechLanguage, timing };
 }
 
 /** Starts recognition, after downloading the model when the phone lacks it; its job says how far it is. How it ended is

@@ -1696,8 +1696,14 @@ pub fn run() {
                 let _ = handle.emit("settings-set-aside", ());
             });
             let handle = app.handle().clone();
-            nuzky_mcp::transcript::ask_for_model_with(move |cancel, progress| {
-                nuzky_core::model_question::ask_speech(&model_question::Window(&handle), cancel, progress)
+            nuzky_mcp::transcript::ask_for_model_with(move |language, installed, cancel, progress| {
+                nuzky_core::model_question::ask_speech(
+                    &model_question::Window(&handle),
+                    language,
+                    installed,
+                    cancel,
+                    progress,
+                )
             });
             let handle = app.handle().clone();
             nuzky_mcp::vision_models::ask_for_models_with(move |needed, cancel, progress| {
@@ -1978,6 +1984,7 @@ pub fn run() {
             jobs::pick_speech_language,
             jobs::pick_speech_model,
             jobs::speech_card_notice,
+            jobs::retired_model_notice,
             jobs::use_speech_card,
             jobs::start_speech_setup,
             model_question::answer_model_question,

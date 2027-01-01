@@ -31,7 +31,10 @@ export const languageName = (code: string) => SPEECH_LANGUAGES.find(([c]) => c =
 export const weakModels = (message: string) => [...(message.split("MODEL_WEAK: ")[1] ?? "").matchAll(/\(([\w.-]+)\)/g)].map((m) => m[1]);
 
 /** The Whisper models the app downloads, as `MODELS` in crates/mcp/src/transcript.rs, smallest first. */
-export const SPEECH_MODEL_IDS = ["base", "small", "large-v3-turbo-q5_0"];
+export const SPEECH_MODEL_IDS = ["small", "large-v3-turbo-q5_0"];
+
+/** Fast, which Nuzky no longer offers; its file may still be there. */
+export const RETIRED_MODEL = "base";
 
 /** How many times faster pauses can play instead of being cut. */
 export const PAUSE_SPEEDS = [2, 3, 4, 6];

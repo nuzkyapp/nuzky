@@ -1,9 +1,10 @@
-"""Get set up's Captions model step on an empty install: the spoken language starts as Detect automatically, three
+"""Get set up's Captions model step on an empty install: the spoken language starts as Detect automatically, two
 models with their size, state and the recommended one for the system's language, and Download gets everything the first
 transcript in that language needs, with the percentage, Stop and resuming, Try again after a network failure and a free space check. The choice
 and the step stay after a restart, and the first captions download nothing more. On the processor, where the recommended
 model depends on the language, a model picked stays when the language changes. Settings › Models removes the model in use:
-Nuzky chooses again and the captions made with it stay. Czech is only the test's system language here."""
+Nuzky chooses again and the captions made with it stay. Who used the model Fast is told once that it is gone, and its file
+can be deleted. Czech is only the test's system language here."""
 import json, os, subprocess, time
 
 from e2e.harness import CLI, FIXTURES, MODELS, flow, missing_locale, press, share_recognition_lock, system_locale, wait
@@ -74,7 +75,16 @@ def job(r):
 def files(r):
     """Every file in the models folder with its size and when it last changed."""
     folder = r.work / 'data/nuzky/models'
-    return {p.name: (p.stat().st_size, p.stat().st_mtime_ns) for p in sorted(folder.iterdir()) if not p.name.endswith('.lock')}
+    found = {}
+    for p in sorted(folder.iterdir()):
+        if p.name.endswith('.lock'):
+            continue
+        try:
+            stat = p.stat()
+        except FileNotFoundError:
+            continue
+        found[p.name] = (stat.st_size, stat.st_mtime_ns)
+    return found
 
 
 def card(d, model):
@@ -120,28 +130,28 @@ def setup_captions(r):
 
 def run(r):
     d = open_setup(r, first_start=True)
-    if not r.check('Get set up opens on Captions model with three models', d and d['panel'] == 'Captions model'
-                   and [c['lines'][0] for c in d['cards']] == ['Fast', 'Balanced', 'Most accurate', 'ElevenLabs'], d):
+    if not r.check('Get set up opens on Captions model with two models', d and d['panel'] == 'Captions model'
+                   and [c['lines'][0] for c in d['cards']] == ['Balanced', 'Most accurate', 'ElevenLabs'], d):
         return
     r.check('opening puts the focus on the step in the rail, not on Download or Skip', d['focus'] == 'tab', d['focus'])
     r.check('the spoken language starts as Detect automatically, which goes with Czech, the system language, when unsure',
             d['language'] == 'auto' and "goes with Czech when it can't tell" in d['text'], d)
     sizes = [next((l for l in c['lines'] if l.endswith(' MB')), None) for c in d['cards'] if c['id'] != 'elevenlabs']
-    r.check('each model shows the size of its file and that it is not downloaded', sizes == ['141 MB', f'{mb(SMALL)} MB', f'{mb(TURBO)} MB']
+    r.check('each model shows the size of its file and that it is not downloaded', sizes == [f'{mb(SMALL)} MB', f'{mb(TURBO)} MB']
             and all('Not downloaded' in c['lines'] for c in d['cards'] if c['id'] != 'elevenlabs'), d['cards'])
     gpu = json.loads(r.s.call(SETUP, 'cs')['value'])['gpu']
-    recommended = 'large-v3-turbo-q5_0' if gpu else 'small'
+    recommended = 'large-v3-turbo-q5_0'
     marked = [c['id'] for c in d['cards'] if 'Recommended' in c['lines']]
     r.check(f'Recommended marks the model for recognition on the {"GPU" if gpu else "processor"}, and the step starts on it',
             marked == [recommended] and card(d, recommended)['checked']
             and r.s.run("return window.__nuzky.speech.getState().model") == recommended, {'gpu': gpu, 'cards': d['cards']})
     lines = {c['id']: ' '.join(c['lines']) for c in d['cards']}
     facts = {m['id']: m for m in json.loads(r.s.call(SETUP, 'cs')['value'])['models']}
-    r.check('each model says how many words it gets wrong in Czech, and the smaller ones how much quicker they are',
+    r.check('each model says how many words it gets wrong in Czech, and Balanced how much quicker it is',
             all(f"{int(m['wordsWrong'] + 0.5)}% of words wrong" in lines[id] for id, m in facts.items())
-            and all(f"{facts[id]['quicker']}× quicker" in lines[id] for id in ('base', 'small')), lines)
+            and f"{facts['small']['quicker']}× quicker" in lines['small'], lines)
     r.check('opening the step picks no model', json.loads(r.s.call(SETUP, 'cs')['value'])['picked'] is None)
-    file, label = (TURBO, 'Most accurate') if recommended == 'large-v3-turbo-q5_0' else (SMALL, 'Balanced')
+    file, label = TURBO, 'Most accurate'
     full = mb(file, VAD, CS_TIMING)
     r.check(f'for Czech Download gets the word timing model too, {full} MB, and the line above it adds up to that size',
             d['buttons'] == [f'Download {full} MB', 'Skip']
@@ -168,7 +178,7 @@ def run(r):
     for _ in range(3):
         if step(r)['focus'] == 'radio small':
             break
-        press('Up' if recommended == 'large-v3-turbo-q5_0' else 'Down')
+        press('Up')
         time.sleep(0.2)
     d = step(r)
     balanced = mb(SMALL, VAD, CS_TIMING)
@@ -302,47 +312,69 @@ def run(r):
 
 def on_processor(r):
     """Recognition on the processor, as on a computer without a graphics card Nuzky can use: Recommended moves with the
-    language. A downloaded Balanced stays in English, where it is better than Fast, and a picked model stays."""
+    language. Balanced, which writes nonsense in Czech, is used there only when picked, and a picked model stays."""
     r.env['NUZKY_TEST_SPEECH_CPU'] = '1'
     relaunch(r)
     wait_library(r)
     d = open_setup(r, first_start=False)
-    r.check('on the processor, in Czech, Recommended marks Balanced, which is still chosen',
-            d and 'Smaller models are much quicker on this computer.' in d['text'] and marked(d) == ['small'] and card(d, 'small')['checked'], d)
-    r.s.run(SET_LANGUAGE, 'en')
-    d = wait(lambda: (d := step(r)) and d['language'] == 'en' and marked(d) == ['base'] and d, 5)
-    time.sleep(0.4)
-    d = step(r)
-    r.check('in English Recommended moves to Fast, and Balanced, downloaded and better in English too, stays chosen with no model to download',
-            d and card(d, 'small')['checked'] and r.s.run(CHOSEN) == 'small' and d['buttons'][0] == f'Download {mb(EN_TIMING)} MB'
-            and f'Download gets the English word timing model ({mb(EN_TIMING)} MB).' in d['text'], d)
-    r.shot('processor-english-downloaded')
-    r.s.run(SET_LANGUAGE, 'cs')
-    r.check('back in Czech Balanced is chosen', wait(lambda: (d := step(r)) and d['language'] == 'cs' and card(d, 'small')['checked'], 5), step(r))
+    r.check('on the processor, in Czech, Recommended marks Most accurate and the step says that it takes longer there',
+            d and 'Balanced gets too many words wrong in Czech. Most accurate takes longer on this computer' in d['text']
+            and marked(d) == ['large-v3-turbo-q5_0'], d)
+    r.shot('processor-czech')
     pick = lambda model: r.s.run(f"document.querySelector('{BOX} input[value=\"{model}\"]').closest('label').click()")
     pick('large-v3-turbo-q5_0')
     r.check('a click picks Most accurate', wait(lambda: r.s.run(CHOSEN) == 'large-v3-turbo-q5_0', 3), r.s.run(CHOSEN))
     r.s.run(SET_LANGUAGE, 'en')
-    d = wait(lambda: (d := step(r)) and d['language'] == 'en' and marked(d) == ['base'] and d, 5)
+    d = wait(lambda: (d := step(r)) and d['language'] == 'en' and marked(d) == ['small'] and d, 5)
     time.sleep(0.4)
-    r.check('in English Recommended moves to Fast, and Most accurate, picked over Balanced, stays chosen',
-            d and card(step(r), 'large-v3-turbo-q5_0')['checked'] and r.s.run(CHOSEN) == 'large-v3-turbo-q5_0', step(r))
-    pick('base')
-    r.check('a click picks Fast', wait(lambda: r.s.run(CHOSEN) == 'base', 3), r.s.run(CHOSEN))
+    r.check('in English Recommended moves to Balanced, which is much quicker there',
+            d and 'Balanced is much quicker on this computer.' in d['text'], step(r))
+    pick('small')
+    r.check('a click picks Balanced', wait(lambda: r.s.run(CHOSEN) == 'small', 3), r.s.run(CHOSEN))
 
     relaunch(r)
     wait_library(r)
     d = open_setup(r, first_start=False)
-    r.check('after a restart the step starts in English on Fast, which Recommended marks', d and d['language'] == 'en'
-            and marked(d) == ['base'] and card(d, 'base')['checked'], d)
+    r.check('after a restart the step starts in English on Balanced, which Recommended marks', d and d['language'] == 'en'
+            and marked(d) == ['small'] and card(d, 'small')['checked'], d)
     r.shot('processor-english')
     r.s.run(SET_LANGUAGE, 'cs')
-    d = wait(lambda: (d := step(r)) and d['language'] == 'cs' and marked(d) == ['small'] and d, 5)
-    time.sleep(0.4)
-    r.check('in Czech Recommended moves to Balanced, and Fast stays picked',
-            d and card(step(r), 'base')['checked'] and r.s.run(CHOSEN) == 'base', step(r))
-    r.shot('processor-czech')
+    d = wait(lambda: (d := step(r)) and d['language'] == 'cs' and marked(d) == ['large-v3-turbo-q5_0'] and d, 5)
+    r.check('in Czech Recommended moves to Most accurate', d, step(r))
     in_settings(r)
+    fast_is_gone(r)
+
+
+FAST = 'ggml-base.bin'
+GONE = 'The captions model Fast is gone'
+
+
+def fast_is_gone(r):
+    """Who picked Fast and has its file, as an older Nuzky left them: one toast names the model captions use now, the next
+    start says nothing, and Settings deletes the file."""
+    data = r.work / 'data/nuzky'
+    choice = json.loads((data / 'speech-model.json').read_text())
+    (data / 'speech-model.json').write_text(json.dumps({**choice, 'model': 'base', 'told_retired': False}))
+    (data / 'models' / FAST).write_bytes(bytes(147_951_465))
+    told = lambda: [t['text'] for t in r.state()['toasts'] if GONE in t['text']]
+    relaunch(r)
+    wait_library(r)
+    text = wait(told, 15)
+    r.check('a toast says once that Fast is gone and that captions now use Most accurate', text and 'Captions now use Most accurate.' in text[0], text)
+    r.check('which is what captions use', r.s.run(CHOSEN) == 'large-v3-turbo-q5_0', r.s.run(CHOSEN))
+    r.shot('fast-gone')
+    relaunch(r)
+    wait_library(r)
+    time.sleep(2)
+    r.check('the next start says nothing', not told(), told())
+    r.s.run("document.querySelector('header button[aria-label^=\"Settings\"]').click()")
+    wait(lambda: r.s.run("return !!document.querySelector('#settings-tab-models')"), 5)
+    r.s.run("document.querySelector('#settings-tab-models').click()")
+    row = wait(lambda: r.s.run("return document.querySelector('[data-retired-model]')?.innerText"), 10)
+    r.check('Settings offers to delete the file of Fast with its size', row and '141 MB' in row, row)
+    r.shot('fast-file')
+    r.s.run("document.querySelector('[data-retired-model] button').click()")
+    r.check('which deletes it and the row with it', wait(lambda: FAST not in files(r) and not r.s.run("return !!document.querySelector('[data-retired-model]')"), 5), files(r))
 
 
 PANE = "return document.querySelector('[data-setting=speech]')?.innerText ?? ''"
@@ -376,12 +408,12 @@ def in_settings(r):
     pick('small')
     text = wait(lambda: (t := r.s.run(PANE)) and 'You picked this model. Pick Most accurate to let Nuzky choose again.' in t and t, 5)
     r.check('Settings says for Czech how the models compare and where each is good',
-            all(x in r.s.run(PANE) for x in ('words wrong in Czech · 6× quicker than Most accurate', 'Good in English and Spanish', 'Good in every language here')), r.s.run(PANE))
+            all(x in r.s.run(PANE) for x in ('words wrong in Czech · 3× quicker than Most accurate', 'Good in every language here')), r.s.run(PANE))
     r.check('Settings says that Balanced was picked and how to let Nuzky choose again', text, r.s.run(PANE))
     r.shot('settings-picked')
     seen = listed(r)
     r.check('the command line sees the same: Balanced picked, both downloaded', seen.get('picked_by_user') == 'small' and seen['used_without_model'] == 'small'
-            and [m['downloaded'] for m in seen['models']] == [False, True, True], seen)
+            and [m['downloaded'] for m in seen['models']] == [True, True], seen)
     r.check('Remove is offered on the model in use', r.s.run(REMOVE, 'Balanced'))
     press('Return')
     text = wait(lambda: (t := r.s.run(PANE)) and 'Balanced is removed. Captions now use Most accurate.' in t and t, 10)

@@ -673,14 +673,16 @@ nuzky speech-models en
   "language": "en",
   "models": [
     {
-      "download_mb": 141,
+      "download_mb": 465,
       "downloaded": false,
       "good_in": [
         "en",
-        "es"
+        "de",
+        "es",
+        "it"
       ],
-      "id": "base",
-      "name": "Fast",
+      "id": "small",
+      "name": "Balanced",
       …
     },
     …
@@ -710,7 +712,7 @@ downloads a model and what recognising the language needs beside it; one that wa
 **Example**
 
 ```sh
-nuzky speech-models download base en
+nuzky speech-models download small en
 ```
 
 ```text
@@ -739,7 +741,7 @@ deletes a downloaded model; transcripts and captions made with it stay
 **Example**
 
 ```sh
-nuzky speech-models remove base
+nuzky speech-models remove small
 ```
 
 ### nuzky read-aloud

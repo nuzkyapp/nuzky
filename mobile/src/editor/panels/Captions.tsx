@@ -14,7 +14,7 @@ import { OnlineOffer, OnlinePrice, SpeechFailure } from '../../components/Online
 import { SpeechProgress, WaitingForModel } from '../../components/SpeechRun';
 import { edit, fail, latestJob, result, useEngine } from '../../engine';
 import { sayWhy } from '../../Messages';
-import { SPEECH_CHOICES, choiceLabel, chooseLanguage } from '../../models';
+import { choiceLabel, chooseLanguage, noMemory, useModels } from '../../models';
 import { useOnlineLook } from '../../onlineSpeech';
 import { useOnline, useSettings } from '../../settings';
 import { askAgain, openModels, speechMessage, startSpeech, useWaitingSpeech, type CaptionRequest } from '../../speech';
@@ -206,6 +206,8 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
   const latest = useEngine(latestJob('captions'));
   const whole = useOnlineLook();
   const model = online?.on ? choiceLabel(ELEVENLABS) : `${choiceLabel(settings.speechModel)}${settings.exactTiming ? ' · word timing' : ''}`;
+  const lacks = useModels((s) => noMemory(s.speech));
+  const cannot = online?.on ? null : lacks;
   const make = () => {
     const { name, look } = style;
     const scaled = { ...look, style: scaleStyle(look.style, canvasUnit(project.canvas)) };
@@ -234,7 +236,7 @@ function Start({ project, busy, children }: { project: Project; busy: boolean; c
       <OnlinePrice look={online} job={busy ? latest : null} />
       {!busy && (
         <>
-          <Button label={clipIds ? `Generate captions for ${count(clipIds.length, 'clip')}` : 'Generate captions'} reason={lock} onPress={make} />
+          <Button label={clipIds ? `Generate captions for ${count(clipIds.length, 'clip')}` : 'Generate captions'} reason={lock ?? cannot} onPress={make} />
           {!facesBlocker(project) && <FaceCheckRow why={lock} />}
         </>
       )}
@@ -256,7 +258,7 @@ function Made({ project, track, busy, children }: { project: Project; track: Tra
   const recognised = useRecognised();
   const [picked, setPicked] = useState<number | null>();
   const [pickedLines, setPickedLines] = useState<number | null>();
-  const model = recognised?.model === ELEVENLABS ? choiceLabel(ELEVENLABS) : SPEECH_CHOICES.find((c) => c.id === recognised?.model)?.label;
+  const model = recognised && choiceLabel(recognised.model);
   const online = useOnlineLook(clipIds);
   const latest = useEngine(latestJob('captions'));
   const words = track.clips.reduce((n, c) => n + wordCount(c), 0);

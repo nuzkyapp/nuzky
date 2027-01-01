@@ -2506,12 +2506,22 @@ impl Backend {
         }
         let ask = args.model.is_none().then(transcript::ask_for_model).flatten();
         let speech = self.phone.as_ref().map(|phone| phone.speech);
+        let chosen = || speech.map_or_else(crate::speech_models::picked_language, |speech| Some(speech().language));
+        let chosen = chosen().unwrap_or_else(|| "auto".into());
+        let spoken = args.language.clone().unwrap_or_else(|| chosen.clone());
+        if args.model.is_none() {
+            crate::speech_models::check_memory(&spoken)?;
+        }
+        let (heard, other) = (spoken.clone(), args.language.as_ref().is_some_and(|language| *language != chosen));
         let installed = move || {
-            let chosen = speech.map(|speech| speech().model).filter(|model| transcript::models(model).is_ok());
-            chosen.unwrap_or_else(|| transcript::best_model().into())
+            let likely = crate::speech_models::likely(&heard);
+            let here = |model: &str| transcript::models(model).is_ok() && !crate::speech_models::poor(model, likely);
+            // What the user picked counts for the language they chose it in.
+            let chosen = speech.map(|speech| speech()).filter(|speech| speech.picked && !other || here(&speech.model));
+            chosen.map_or_else(|| transcript::best_model(Some(&heard)).into(), |speech| speech.model)
         };
         let named = args.model.clone();
-        let mut name = args.model.unwrap_or_else(installed);
+        let mut name = args.model.unwrap_or_else(&installed);
         let (mut model_paths, mut asking) = (None, None);
         if !assets.is_empty() {
             match (transcript::models(&name), ask) {
@@ -2527,8 +2537,6 @@ impl Backend {
             }
         }
         let refused = self.model_refused.clone();
-        let chosen = || speech.map_or_else(crate::speech_models::picked_language, |speech| Some(speech().language));
-        let chosen = chosen().unwrap_or_else(|| "auto".into());
         // The user's choice takes a transcript already there only from a wrong language to that of the speech, as in the app.
         let (asked, again) = (args.language, args.again);
         let language_for = move |stored: Option<&nuzky_session::transcripts::Record>| match (&asked, stored) {
@@ -2569,7 +2577,7 @@ impl Backend {
         let cache = self.host.cache_dir.clone();
         self.start_job(state, "transcription", move |cancel, progress| {
             if let Some(ask) = asking.take() {
-                if let Err(error) = ask(&cancel, &progress) {
+                if let Err(error) = ask(&spoken, &|| transcript::models(&installed()).is_ok(), &cancel, &progress) {
                     // Declined, stopped or failed: this agent's next call says so at once instead of asking again.
                     if error.to_string().starts_with("MODEL_") {
                         *refused.lock().unwrap() = Some(format!("{error:#}"));
@@ -2608,7 +2616,7 @@ impl Backend {
                 };
                 let timing = speech.map_or(transcript::Timing::Download, |speech| speech().timing);
                 let language = language_for(store.get(&asset).ok().flatten().as_ref());
-                let any_model = speech.is_some_and(|speech| speech().any_model);
+                let any_model = named.is_some();
                 let record = transcript::recognise(
                     &store, &asset, &cache, &name, models, &language, any_model, timing, &cancel, stage,
                 )?;
@@ -2738,8 +2746,14 @@ impl Backend {
         let cache = self.host.cache_dir.clone();
         let speech = self.phone.as_ref().map(|phone| phone.speech);
         let job = self.host.start_job(&self.client.id, None, "template", state.stamp.clone(), move |cancel, progress| {
-            if let (Err(_), Some(ask)) = (transcript::models(transcript::best_model()), transcript::ask_for_model()) {
-                ask(&cancel, &progress)?;
+            let chosen = || speech.map_or_else(crate::speech_models::picked_language, |speech| Some(speech().language));
+            let spoken = chosen().unwrap_or_else(|| "auto".into());
+            crate::speech_models::check_memory(&spoken)?;
+            let picked = || speech.map(|speech| speech()).filter(|speech| speech.picked).map(|speech| speech.model);
+            let wanted = || picked().unwrap_or_else(|| transcript::best_model(Some(&spoken)).into());
+            let installed = || transcript::models(&wanted()).is_ok();
+            if let (false, Some(ask)) = (installed(), transcript::ask_for_model()) {
+                ask(&spoken, &installed, &cancel, &progress)?;
             }
             let (path, name, fetched) = match (source, link) {
                 (Some((path, name)), _) => (path, name, false),
@@ -2752,7 +2766,7 @@ impl Backend {
                 }
                 (None, None) => anyhow::bail!("INVALID_ARGUMENTS: give one of path, asset_id or link"),
             };
-            let mut hearing = crate::style::Hearing::default();
+            let mut hearing = crate::style::Hearing::of(&spoken);
             if let Some(speech) = speech.map(|speech| speech()) {
                 hearing.timing = speech.timing;
                 if transcript::models(&speech.model).is_ok() {

@@ -288,7 +288,7 @@ fn learning_into_the_style_keeps_what_it_learned_from() {
     }
     let learn = |more: &[&Path]| {
         Command::new(env!("CARGO_BIN_EXE_nuzky"))
-            .args(["style", "learn"])
+            .args(["style", "learn", "--lang", "en"])
             .args(more)
             .args([&fixture.recording, &fixture.cut])
             .env("NUZKY_DATA_DIR", &nuzky_dir)

@@ -42,7 +42,7 @@ export const guides: Guide[] = [
       },
       {
         title: "Pick the language",
-        text: `Nuzky captions ${captionLanguages}. Pick yours or let Nuzky detect it, then pick Fast, Balanced or Most accurate.`,
+        text: `Nuzky captions ${captionLanguages}. Pick yours or let Nuzky detect it, then pick Balanced or Most accurate.`,
       },
       {
         title: "Generate the captions",

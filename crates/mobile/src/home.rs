@@ -286,7 +286,7 @@ fn tidy(cache: &Path) -> Result<()> {
 
 /// The phone's memory and the models downloaded, which a report and Help improve Nuzky tell.
 pub fn computer() -> Computer {
-    let models = nuzky_mcp::transcript::MODELS
+    let models = nuzky_mcp::speech_models::offered()
         .iter()
         .filter(|(id, ..)| nuzky_mcp::transcript::model_path(id).is_file())
         .map(|(id, ..)| (*id).to_owned())

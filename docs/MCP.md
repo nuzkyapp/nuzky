@@ -1197,27 +1197,6 @@ The models `transcribe` can use, with their size and how many words each gets wr
   "language": "auto",
   "models": [
     {
-      "download_mb": 141,
-      "downloaded": false,
-      "good_in": ["en", "es"],
-      "id": "base",
-      "name": "Fast",
-      "recommended": false,
-      "size_mb": 141,
-      "times_quicker_than_most_accurate": 3,
-      "words_wrong_percent": {
-        "cs": 74.9,
-        "de": 25.2,
-        "en": 8.8,
-        "es": 12.9,
-        "fr": 52.6,
-        "it": 18.2,
-        "pl": 38.8,
-        "sk": 68.6,
-        "uk": 44.3
-      }
-    },
-    {
       "download_mb": 0,
       "downloaded": true,
       "good_in": ["en", "de", "es", "it"],
@@ -1293,7 +1272,7 @@ Recognise what is said, with a time for every word. Needed once for each recordi
 <details>
 <summary>Full description, as agents read it</summary>
 
-Recognise source files on this device and store reusable word timestamps. Omit asset_ids to recognise every heard asset lacking a stored transcript (includes detached sound and the user's own sound files such as a voice-over; sound library music and effects are never heard). Supply asset_ids and name another model or language to recognise them again, only when the user wants that; otherwise a file with a transcript keeps it and the answer says so. Omit language unless the user names it: it is their pick in Nuzky, else the one heard. sounds_like names the language a file sounds like when its words are wrong; ask the user before passing it. MODEL_WEAK: ask the user to pick the better model in Settings › Models, or pass language to go on. model defaults to the one the user picked in Settings, else the most accurate installed (list_speech_models). model "elevenlabs" sends the sound to the user's ElevenLabs account, which charges about $0.20 an hour: only when they ask for it or chose it in the app, and PRICE_UNCONFIRMED says what to ask them first. When none is installed and model is left out, the open Nuzky app asks the user to download one (phase waiting_for_user) and the job goes on by itself; keep waiting. MODEL_DECLINED: the user said no or stopped the download; do not call transcribe again, tell the user what you can do without a transcript. Without the app MODEL_MISSING says what to tell the user. The word timing model of the recognised language (Czech, English) is downloaded once and measures word times; without it they are estimates. Returns job_id; wait with job action wait and call it again while running. Result assets lists asset_id, words count, language and word_times: measured or estimated; skipped lists those whose file cannot be read (MEDIA_MISSING: relink_media). Then use get_transcript.
+Recognise source files on this device and store reusable word timestamps. Omit asset_ids to recognise every heard asset lacking a stored transcript (includes detached sound and the user's own sound files such as a voice-over; sound library music and effects are never heard). Supply asset_ids and name another model or language to recognise them again, only when the user wants that; otherwise a file with a transcript keeps it and the answer says so. Omit language unless the user names it: it is their pick in Nuzky, else the one heard. sounds_like names the language a file sounds like when its words are wrong; ask the user before passing it. MODEL_WEAK: ask the user to pick the better model in Settings › Models, or name the model used to go on all the same. model defaults to the one the user picked in Settings, else the most accurate installed that is not that weak in the language (list_speech_models). model "elevenlabs" sends the sound to the user's ElevenLabs account, which charges about $0.20 an hour: only when they ask for it or chose it in the app, and PRICE_UNCONFIRMED says what to ask them first. When none is installed and model is left out, the open Nuzky app asks the user to download one (phase waiting_for_user) and the job goes on by itself; keep waiting. MODEL_DECLINED: the user said no or stopped the download; do not call transcribe again, tell the user what you can do without a transcript. Without the app MODEL_MISSING says what to tell the user. The word timing model of the recognised language (Czech, English) is downloaded once and measures word times; without it they are estimates. Returns job_id; wait with job action wait and call it again while running. Result assets lists asset_id, words count, language and word_times: measured or estimated; skipped lists those whose file cannot be read (MEDIA_MISSING: relink_media). Then use get_transcript.
 
 </details>
 
@@ -4132,7 +4111,7 @@ A call that fails answers with `isError: true` and one line, `CODE: what happene
 | `MEDIA_MISSING` | A file is not where it was. Find it with `relink_media`. |
 | `MODEL_DECLINED` | The person said no to downloading the model. Go on without tools that need it. |
 | `MODEL_MISSING` | A model is not on this computer. Without the app nobody can be asked, so the message says how to get it. |
-| `MODEL_WEAK` | The model gets a third of the words or more wrong in the language spoken, so the file was not transcribed. The message names a better one. Name the language to go on with the same model. |
+| `MODEL_WEAK` | The model gets a third of the words or more wrong in the language spoken, so the file was not transcribed. The message names a better one. Name that model to go on with it all the same. |
 | `MUSIC_AFTER_END` | The song starts after the footage ends. |
 | `MUSIC_AMBIGUOUS` | There are several songs. Name one with `music_clip_id`. |
 | `MUSIC_MISSING` | There is no song on the timeline. |

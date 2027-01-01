@@ -375,6 +375,9 @@ fn setup(data: PathBuf, cache: PathBuf, phone: &str) -> Result<Value> {
     nuzky_core::diagnostics::init(&cache, None);
     platform::hear_sound();
     platform::limit_looking();
+    nuzky_mcp::transcript::watch_recognition_with(|model| {
+        Box::new(platform::MemoryWatch::start(format!("Recognising speech with {model}")))
+    });
     nuzky_mcp::speech_models::recommend_for_phone(|bytes| platform::lacks_memory(bytes).is_none());
     assistant::start();
     std::thread::spawn(nuzky_core::team::copies::sweep);

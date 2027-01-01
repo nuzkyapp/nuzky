@@ -49,7 +49,7 @@ import { SpeechProgress, WaitingForModel } from '../../components/SpeechRun';
 import { call, result, edit, message, seek, sessionEpoch, useEngine } from '../../engine';
 import { fileName, saveText } from '../../files';
 import { say, sayWhy } from '../../Messages';
-import { choiceLabel, chooseLanguage } from '../../models';
+import { choiceLabel, chooseLanguage, noMemory, useModels } from '../../models';
 import { loadNames, saveName, useNames } from '../../names';
 import { useOnlineLook } from '../../onlineSpeech';
 import { chooseOpen } from '../../reels';
@@ -332,6 +332,8 @@ function Start({ project, view, running, children }: { project: Project; view: T
   const stuck = view.untranscribed.length > 0 && view.untranscribed.every((id) => lost.some((u) => u.assetId === id));
   const blocker = speechBlocker(project);
   const silent = !blocker && view.untranscribed.length === 0;
+  const lacks = useModels((s) => noMemory(s.speech));
+  const cannot = online?.on ? null : lacks;
   return (
     <View style={styles.start}>
       <Option label="Spoken language" value={languageName(speechLanguage)} onPress={() => chooseLanguage()} />
@@ -344,7 +346,7 @@ function Start({ project, view, running, children }: { project: Project; view: T
       {!running && (
         <Button
           label={silent ? 'Transcribe again' : 'Transcribe'}
-          reason={blocker ? `${blocker}.` : stuck ? UNAVAILABLE[lost[0].kind] : null}
+          reason={blocker ? `${blocker}.` : stuck ? UNAVAILABLE[lost[0].kind] : cannot}
           onPress={() => transcribe(silent)}
         />
       )}

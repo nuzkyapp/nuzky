@@ -10,7 +10,6 @@ use anyhow::{Context, Result, bail, ensure};
 use nuzky_analysis::style as learning;
 use nuzky_engine::speech::map_words;
 use nuzky_mcp::style::{self, Hearing};
-use nuzky_mcp::transcript::best_model;
 use nuzky_session::transcripts::TranscriptStore;
 use serde_json::json;
 
@@ -44,9 +43,9 @@ pub fn run(args: &[String], cache: &Path) -> Result<()> {
     let store = TranscriptStore::open()?;
     let video = |path: &Path| {
         let mut told = false;
-        style::video(path, &language, &Hearing::default(), &store, cache, &AtomicBool::new(false), |_| {
+        style::video(path, &language, &Hearing::of(&language), &store, cache, &AtomicBool::new(false), |_| {
             if !std::mem::replace(&mut told, true) {
-                eprintln!("Recognising speech in {} with {}", path.display(), best_model());
+                eprintln!("Recognising speech in {} with {}", path.display(), Hearing::of(&language).model);
             }
         })
     };
@@ -162,7 +161,7 @@ fn template(args: &[String], cache: &Path) -> Result<()> {
         &cancel,
         |_| {
             if !std::mem::replace(&mut told, true) {
-                eprintln!("Recognising speech in {} with {}", path.display(), best_model());
+                eprintln!("Recognising speech in {} with {}", path.display(), Hearing::default().model);
             }
         },
         &mut |_| {},

@@ -1881,7 +1881,15 @@ pub struct Hearing {
 /// The model the user picked or the best installed, or the one the app offers, and the word timing model downloaded on first use.
 impl Default for Hearing {
     fn default() -> Self {
-        Self { model: best_model().into(), timing: Timing::Download }
+        Self { model: best_model(None).into(), timing: Timing::Download }
+    }
+}
+
+impl Hearing {
+    /// The same for a video spoken in `language`, which "auto" leaves to the one the user picked.
+    pub fn of(language: &str) -> Self {
+        let language = Some(language).filter(|language| *language != "auto");
+        Self { model: best_model(language).into(), timing: Timing::Download }
     }
 }
 

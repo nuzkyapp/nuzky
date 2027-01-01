@@ -194,7 +194,7 @@
           "output": "JSON on the standard output.",
           "errors": "A language Nuzky does not know.",
           "example": "nuzky speech-models en",
-          "result": "{\n  \"language\": \"en\",\n  \"models\": [\n    {\n      \"download_mb\": 141,\n      \"downloaded\": false,\n      \"good_in\": [\n        \"en\",\n        \"es\"\n      ],\n      \"id\": \"base\",\n      \"name\": \"Fast\",\n      …\n    },\n    …\n  ],\n  …\n}"
+          "result": "{\n  \"language\": \"en\",\n  \"models\": [\n    {\n      \"download_mb\": 465,\n      \"downloaded\": false,\n      \"good_in\": [\n        \"en\",\n        \"de\",\n        \"es\",\n        \"it\"\n      ],\n      \"id\": \"small\",\n      \"name\": \"Balanced\",\n      …\n    },\n    …\n  ],\n  …\n}"
         },
         {
           "name": "speech-models download",
@@ -203,7 +203,7 @@
           "unstable": "Added after Nuzky 0.1.21.",
           "output": "Progress on the standard error.",
           "errors": "There is no such model, no connection or no room on the disk.",
-          "example": "nuzky speech-models download base en",
+          "example": "nuzky speech-models download small en",
           "result": "10%  Downloading speech model\n…"
         },
         {
@@ -213,7 +213,7 @@
           "unstable": "Added after Nuzky 0.1.21.",
           "output": "Nothing.",
           "errors": "There is no model with this id.",
-          "example": "nuzky speech-models remove base",
+          "example": "nuzky speech-models remove small",
           "result": ""
         },
         {
