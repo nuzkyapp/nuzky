@@ -1124,6 +1124,7 @@ fn set_agent_access(on: bool, at_launch: bool) -> CmdResult<connect::Access> {
 /// Families the engine can draw: bundled ones ship with Nuzky, system ones are installed on this computer.
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
 pub struct FontFamilies {
     bundled: Vec<String>,
     system: Vec<String>,
