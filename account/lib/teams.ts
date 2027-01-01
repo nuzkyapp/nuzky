@@ -15,7 +15,8 @@ export type Person = { id: string; name: string; email: string };
  * The teams with their people, items and files. A team's items and their history go with it, but not with an account:
  * an item keeps its author's name. `team_file` has one row per hash stored in the bucket, `team_upload` one per upload
  * under way or stored and not yet named by an item, `team_replaced` one per file an item gave up for another, which
- * counts as trash, and `team_garbage` the keys still to be removed from the bucket.
+ * counts as trash, and `team_garbage` the keys still to be removed from the bucket. `team_change` has every change taken from an app with the
+ * revision it made, also after the item is gone, so one sent again, as its answer got lost, is known.
  */
 export function createTeamTables(database: DatabaseSync) {
   database.exec(`CREATE TABLE IF NOT EXISTS team (
@@ -54,6 +55,13 @@ export function createTeamTables(database: DatabaseSync) {
     tries INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (invite_id, user_id)
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS team_invite_used (
+    token_hash TEXT NOT NULL,
+    user_id TEXT NOT NULL REFERENCES "user"(id) ON DELETE CASCADE,
+    team_id TEXT NOT NULL REFERENCES team(id) ON DELETE CASCADE,
+    at TEXT NOT NULL,
+    PRIMARY KEY (token_hash, user_id)
+  ) STRICT;
   CREATE TABLE IF NOT EXISTS team_item (
     team_id TEXT NOT NULL REFERENCES team(id) ON DELETE CASCADE,
     id TEXT NOT NULL,
@@ -82,9 +90,15 @@ export function createTeamTables(database: DatabaseSync) {
     changed_at TEXT NOT NULL,
     stored_at TEXT NOT NULL,
     won INTEGER NOT NULL,
-    change_id TEXT,
     PRIMARY KEY (team_id, item_id, revision),
     FOREIGN KEY (team_id, item_id) REFERENCES team_item(team_id, id) ON DELETE CASCADE
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS team_change (
+    team_id TEXT NOT NULL REFERENCES team(id) ON DELETE CASCADE,
+    id TEXT NOT NULL,
+    made INTEGER,
+    at TEXT NOT NULL,
+    PRIMARY KEY (team_id, id)
   ) STRICT;
   CREATE TABLE IF NOT EXISTS team_gone (
     team_id TEXT NOT NULL REFERENCES team(id) ON DELETE CASCADE,
@@ -317,7 +331,7 @@ export function tidyPeople(database: DatabaseSync) {
   const empty = database.prepare("SELECT id FROM team WHERE NOT EXISTS (SELECT 1 FROM team_member WHERE team_id = team.id)").all() as { id: string }[];
   for (const { id } of empty) deleteTeam(database, id);
   database.exec(`UPDATE team_member SET role = 'admin' WHERE rowid IN (
-    SELECT (SELECT rowid FROM team_member WHERE team_id = t.id ORDER BY joined_at LIMIT 1) FROM team t
+    SELECT (SELECT rowid FROM team_member o WHERE team_id = t.id AND ${UNBLOCKED} ORDER BY joined_at LIMIT 1) FROM team t
     WHERE NOT EXISTS (SELECT 1 FROM team_member WHERE team_id = t.id AND role = 'admin')
   )`);
 }

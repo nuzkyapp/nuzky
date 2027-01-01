@@ -63,7 +63,6 @@ export async function POST(request: Request, { params }: { params: Promise<{ act
     }
     const jar = await cookies();
     const result = await ACTIONS[action]({ teams, user: session.user, token: jar.get(INVITE_COOKIE)?.value, body });
-    if (action === "accept") jar.delete(INVITE_COOKIE);
     return Response.json(result);
   } catch (error) {
     if (isRefused(error)) return Response.json(error.body, { status: error.status, headers: refusedHeaders(error) });

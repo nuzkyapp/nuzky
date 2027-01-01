@@ -70,9 +70,9 @@ export async function answerShare(agree: boolean) {
 async function send(what: ToShare, rights: boolean, replace: boolean) {
   const { team } = what;
   const asked = useTeamShare.getState().asked;
-  /** Cancel closes the question while its things are on their way. */
-  const wanted = () => useTeamShare.getState().asked === asked;
-  const done = () => wanted() && useTeamShare.setState({ asked: null, busy: false });
+  /** Cancel closes the question while its things are on their way; what needed no question goes on. */
+  const wanted = () => !asked || useTeamShare.getState().asked === asked;
+  const done = () => asked && wanted() && useTeamShare.setState({ asked: null, busy: false });
   try {
     const had = new Set((await asAccount((account) => api.teamItems(account, team, null, false))).map(({ item }) => item.id));
     if (!wanted()) return;

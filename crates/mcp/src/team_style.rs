@@ -87,11 +87,21 @@ impl Whose {
         (!parts.is_empty()).then(|| parts.join("\n\n"))
     }
 
-    /// Another one whenever what an agent should follow changed.
+    /// Another one whenever what an agent should follow changed. It starts with whose it is.
     pub fn fingerprint(&self) -> String {
         let mut hash = FNV_OFFSET;
-        hash_bytes(&mut hash, self.team().map_or("", |team| &team.id).as_bytes());
         hash_bytes(&mut hash, self.text().unwrap_or_default().as_bytes());
+        format!("{}{hash:016x}", self.owner())
+    }
+
+    /// Whether `fingerprint` is of a style of the same team, or also of the creator's own.
+    pub fn owns(&self, fingerprint: &str) -> bool {
+        fingerprint.starts_with(&self.owner())
+    }
+
+    fn owner(&self) -> String {
+        let mut hash = FNV_OFFSET;
+        hash_bytes(&mut hash, self.team().map_or("", |team| &team.id).as_bytes());
         format!("{hash:016x}")
     }
 }

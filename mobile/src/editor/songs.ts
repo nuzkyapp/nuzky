@@ -45,11 +45,11 @@ export const useSilentSong = (clip: Clip | undefined) => useSongs((s) => (clip ?
 export const heardSongs = (project: Project, songs: MissingSong[]) =>
   songs.filter((song) => project.tracks.some((t) => t.clips.some((c) => plays(c, song))));
 
-/** Opens the sounds to choose another song in place of `missing`, or of the first silence of the project. */
-export async function changeSong(router: Router, missing?: MissingSong) {
+/** Opens the sounds to choose another song in place of the first silence of the project. */
+export async function changeSong(router: Router) {
   const project = useEngine.getState().snapshot?.project;
   if (!project) return;
-  const songs = missing ? [missing] : await missingSongs();
+  const songs = await missingSongs();
   for (const track of project.tracks)
     for (const clip of track.clips)
       if (songs.some((song) => plays(clip, song))) {

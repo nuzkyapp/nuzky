@@ -4,7 +4,6 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import { emptyShots, shotOf } from '../../../src/lib/shots';
 import type { MissingSong } from '../../../src/lib/types';
-import { fail } from '../engine';
 import { Glass } from '../Glass';
 import { sayWhy } from '../Messages';
 import { projectTeam, useHasTeams, useTeams } from '../teams';
@@ -14,7 +13,7 @@ import { FIXED_TEXT, color, font } from '../theme';
 import type { Clip, Project } from '../types';
 import { Button } from '../ui';
 import { PanelFrame } from './parts';
-import { bringBack, changeSong } from './songs';
+import { bringBack } from './songs';
 import { useLock } from './state';
 
 /** Whose the video is, under its name, and the sheet that changes it. There for people in a team, or a video of one. */
@@ -62,7 +61,7 @@ export function SilentSong({ song }: { song: MissingSong }) {
       </Text>
       <View style={styles.buttons}>
         {song.here && <Button Icon={Undo2} label="Put it back" height={44} reason={lock} onPress={() => void bringBack(song)} style={styles.button} />}
-        <Button Icon={Music2} kind="raised" label="Choose other music" height={44} reason={lock} onPress={() => void changeSong(router, song).catch(fail)} style={styles.button} />
+        <Button Icon={Music2} kind="raised" label="Choose other music" height={44} reason={lock} onPress={() => router.push({ pathname: '/sounds', params: { as: 'replace' } })} style={styles.button} />
       </View>
     </PanelFrame>
   );

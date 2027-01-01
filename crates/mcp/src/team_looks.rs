@@ -163,13 +163,15 @@ pub(crate) fn other_version_for(team: &str, project: &Project) -> Vec<String> {
     fonts.kept.iter().filter(|family| used.contains(family.as_str())).cloned().collect()
 }
 
+/// Whether the font file at `path` is one a team gave this device.
+pub fn is_of_team(path: &Path) -> bool {
+    let named = path.file_name().and_then(|name| name.to_str()).is_some_and(|name| name.starts_with("team-"));
+    named && added_fonts_dir().is_some_and(|dir| path.starts_with(dir))
+}
+
 /// Those of `families` this device draws only from files a team gave it, which the person's own videos do not offer.
 pub fn only_of_teams(renderer: &TextRenderer, families: &[String]) -> Vec<String> {
-    let Some(dir) = added_fonts_dir() else { return Vec::new() };
-    let of_team = |file: &Option<PathBuf>| {
-        let file = file.as_deref().filter(|file| file.starts_with(&dir));
-        file.and_then(|file| file.file_name()?.to_str()).is_some_and(|name| name.starts_with("team-"))
-    };
+    let of_team = |file: &Option<PathBuf>| file.as_deref().is_some_and(is_of_team);
     families.iter().filter(|family| renderer.files_of(family).iter().all(of_team)).cloned().collect()
 }
 

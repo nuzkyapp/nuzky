@@ -36,13 +36,10 @@ export function createInvites(database: DatabaseSync, config: Config, mail: Mail
     codesOfAddress: requestCounter(5, HOUR_MS),
   };
 
-  /** Who used which link up in the last hour, for the same request sent again after its answer got lost. */
-  const used = new Map<string, { team: string; at: number }>();
-  const joinKey = (token: string, userId: string) => `${hash(token)}:${userId}`;
-
-  /** The team the person joined with the link a moment ago, while they are in it. */
+  /** The team the person joined with the link, while they are in it, for a request sent again after its answer got lost. */
   function joined(token: string | undefined, userId: string): string | null {
-    const team = token && used.get(joinKey(token, userId))?.team;
+    const used = token && database.prepare("SELECT team_id AS team FROM team_invite_used WHERE token_hash = ? AND user_id = ?").get(hash(token), userId);
+    const { team } = (used || {}) as { team?: string };
     return team && isIn(team, userId) ? team : null;
   }
 
@@ -174,13 +171,15 @@ export function createInvites(database: DatabaseSync, config: Config, mail: Mail
       return inTransaction(database, () => {
         if (!database.prepare("DELETE FROM team_invite WHERE id = ?").run(invite.id).changes) throw new Refused(404, "INVITE_GONE");
         addMember(database, invite.teamId, person.id, "member");
-        if (token) used.set(joinKey(token, person.id), { team: invite.teamId, at: Date.now() });
+        database
+          .prepare("INSERT OR REPLACE INTO team_invite_used (token_hash, user_id, team_id, at) VALUES (?, ?, ?, ?)")
+          .run(hash(token ?? ""), person.id, invite.teamId, new Date().toISOString());
         return { team: invite.teamId };
       });
     },
 
     tidy() {
-      for (const [key, { at }] of used) if (at < Date.now() - HOUR_MS) used.delete(key);
+      database.prepare("DELETE FROM team_invite_used WHERE at < ?").run(new Date(Date.now() - DAY_MS).toISOString());
       const now = new Date().toISOString();
       database.prepare("DELETE FROM team_invite WHERE expires_at < ?").run(now);
       database.prepare("DELETE FROM team_invite_code WHERE expires_at < ?").run(now);

@@ -346,7 +346,8 @@ impl Account {
         self.get(subject, &nuzky_oauth::with_query(&self.team_url(&[team, "items"]), &[("since", &since)]))
     }
 
-    /// Writes an item: `{"item", "won"}`, where `won` is false when a later change of somebody else's stays.
+    /// Writes an item: `{"item", "made"}`, the item as it is now and the revision the change made, which is null when
+    /// a later change of somebody else's stays.
     pub fn put_team_item<T: DeserializeOwned>(
         &self,
         subject: &str,

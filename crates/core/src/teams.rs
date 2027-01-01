@@ -851,10 +851,10 @@ pub fn team_templates(expected: &str, team: &str) -> Result<Vec<TemplateInfo>> {
     templates::list_team(team)
 }
 
-/// The font families the person installed, for them to pick from.
+/// The font families the person installed, for them to pick from, without those a team gave this device.
 pub fn fonts() -> Vec<FontChoice> {
     let mut families: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (family, path) in nuzky_mcp::fonts::installed().iter() {
+    for (family, path) in nuzky_mcp::fonts::installed().iter().filter(|(_, path)| !team_looks::is_of_team(path)) {
         families.entry(family.clone()).or_default().push(path.to_string_lossy().into_owned());
     }
     families.into_iter().map(|(family, paths)| FontChoice { family, paths }).collect()
@@ -949,7 +949,13 @@ pub fn empty_trash(expected: &str, team: &str) -> Result<()> {
         for item in &library.items {
             let last = library.pending.iter().rfind(|change| change.item_id == item.id);
             if let Some(change) = last.filter(|change| change.action == Action::Restore) {
-                let _: Value = account().restore_team_item(expected, team, &item.id, team_sync::over(change))?;
+                let restored = account().restore_team_item::<Value>(expected, team, &item.id, team_sync::over(change));
+                // One that went for good meanwhile holds nothing up.
+                if let Err(error) = restored
+                    && error.refusal() != Some("NOT_FOUND")
+                {
+                    return Err(error.into());
+                }
             }
         }
         account().empty_team_trash(expected, team)?;
