@@ -1332,15 +1332,16 @@ fn spread_out(
     kept
 }
 
-/// `range` without `gone`, and without pieces too short for a clip of their own when it loses some.
+/// `range` without those of `gone` that lie over it and a little around them, and then without pieces too short for a
+/// clip of their own.
 fn around(range: TimeRange, gone: &[TimeRange]) -> Vec<TimeRange> {
     let mut left = Vec::new();
     let mut from = range.start_us;
     for cut in gone.iter().filter(|cut| cut.start_us < range.end_us && range.start_us < cut.end_us) {
-        left.push(TimeRange { start_us: from, end_us: cut.start_us });
-        from = cut.end_us;
+        left.push(TimeRange { start_us: from, end_us: cut.start_us - AFTER_WORD_US });
+        from = cut.end_us + AFTER_WORD_US;
     }
-    if from == range.start_us {
+    if left.is_empty() {
         return vec![range];
     }
     left.push(TimeRange { start_us: from, end_us: range.end_us });
@@ -1369,9 +1370,7 @@ fn shaped_cut(
     // What somebody else says over them still goes, and with it their part there.
     let gone = bounds.iter().zip(&stays).filter(|(_, stays)| !**stays).map(|(w, _)| (w.start_us, w.end_us));
     let gone = gone.chain(hesitations.iter().map(|h| (h.start_us, h.end_us)));
-    let gone =
-        gone.map(|(from, to)| TimeRange { start_us: from - AFTER_WORD_US, end_us: to + AFTER_WORD_US }).collect();
-    let gone = merge_ranges(gone);
+    let gone = merge_ranges(gone.map(|(start_us, end_us)| TimeRange { start_us, end_us }).collect());
     unnumbered.extend(
         voices
             .iter()
@@ -3028,6 +3027,17 @@ pub(crate) mod tests {
         let gone = tight_ranges(&cut.preview, &after, Some(&apart), Tightness::pauses(300_000), false, &[]).unwrap();
         let left = plan_cut(&cut.preview, &after, gone).unwrap().preview;
         assert!(after.unwritten_on(&left).is_empty(), "nothing of it stays once its pauses were cut before");
+        // Nor does a deleted word take the ones right beside it.
+        let mut beside = derived.sources.clone();
+        beside.insert("talk".into(), vec![word(0, "a"), word(1_000_000, "b"), word(4_000_000, "c")]);
+        let mut beside = Derived::new(&project, beside, vec![]);
+        for (start_us, end_us) in [(1_460_000, 1_860_000), (1_460_000, 2_460_000), (540_000, 940_000)] {
+            beside.unwritten.insert("talk".into(), vec![TimeRange { start_us, end_us }]);
+            let gone =
+                tight_ranges(&project, &beside, Some(&[[1, 1]]), Tightness::pauses(300_000), false, &[]).unwrap();
+            assert!(gone.iter().any(|r| r.start_us <= 1_000_000 && 1_400_000 <= r.end_us), "{gone:?}");
+            assert!(!gone.iter().any(|r| r.start_us < end_us && start_us < r.end_us), "{gone:?}");
+        }
         // Left out while somebody on another track speaks, they do not keep a word of theirs that is deleted.
         let mut two = project.clone();
         let other = Asset { id: "other".into(), kind: nuzky_engine::model::AssetKind::Audio, ..two.assets[0].clone() };
