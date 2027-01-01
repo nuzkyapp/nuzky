@@ -3,7 +3,8 @@
 //! hearing the silence but not the speech of the others, so no word moves from one region into the next and a sentence
 //! said twice is written twice. What the encoder makes of one region still depends a little on its neighbours, and the
 //! decoder may loop or stop early. So each region is written more than once, with other parts of the silence heard, and
-//! its text counts only when two of them agree; a region without such a text is recognised alone.
+//! its text counts only when two of them agree and it leaves out no speech; a region without such a text is recognised
+//! alone.
 
 use anyhow::Result;
 
@@ -229,7 +230,9 @@ fn recognise_window(
         })?;
         let (said, tokens, sure) = recogniser.said(mapping, mapping.len() == 1, cancelled)?;
         let text = Text::new(said, sure);
-        Ok(Some(text).filter(|text| tokens < most && sure >= SURE && (mapping.len() > 1 || !text.repeats())))
+        let one = mapping.len() == 1;
+        let whole = !one || !recogniser.leaves_out(from * FRAME, mapping[0].compact_start + mapping[0].len);
+        Ok(Some(text).filter(|text| tokens < most && sure >= SURE && whole && !(one && text.repeats())))
     };
     let mut together: Option<Option<Text>> = None;
     let mut came_out = 0;

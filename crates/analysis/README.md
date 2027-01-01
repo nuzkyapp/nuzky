@@ -68,6 +68,12 @@ that preserves both size and mtime is not detected; this is not a content hash.
   `docs/BUILDING.md`). A region's text counts once two of its decodings, which hear
   different parts of the silence, agree in 94 % of their letters; one that loops, repeats
   itself or gets no such agreement is recognised alone, with its own run of the encoder.
+- Whisper may stop after a short sentence and call the speech after it silence ("That's
+  everything. Thanks for watching, and see you next week."), or begin late and leave out
+  the first words. The voice detector ends a region at a pause, so a text has to begin
+  within 0.4 s of the region's start, and one that leaves out 0.7 s or more of the region
+  does not count in a window, so the region is recognised alone. What Whisper leaves
+  out there too is not recognised on its own: over laughter it made up "subtitles by".
 - Subword bytes are joined before UTF-8 decoding, preserving Czech characters.
   Non-speech annotation spans and segments with high no-speech probability are
   omitted. Word probability is the mean of text-token probabilities. Token timing
