@@ -9,7 +9,7 @@ import { color, field, font, timecode } from '../../theme';
 import type { Project } from '../../types';
 import { Button } from '../../ui';
 import { KeyboardRoom } from '../parts';
-import { openPanel, useEditor, useLock } from '../state';
+import { openPanel, useEditor, useLock, usePanelSlot } from '../state';
 import { ToolPanel } from '../ToolPanel';
 import { cancelCountdown, recordReason, reopenVoiceover, startCountdown, stopVoiceover, useVoiceover } from '../voiceover';
 
@@ -45,6 +45,12 @@ function Meter() {
   );
 }
 
+/** How tall the script is: in a slot it leaves room for Record under it. */
+function useWordsHeight() {
+  const slot = usePanelSlot();
+  return slot ? Math.max(LEAST_WORDS, Math.min(WORDS, slot.height - AROUND_WORDS)) : WORDS;
+}
+
 let focuses = 0;
 
 /** The project's script. While it is typed in, the field shows what was typed, not the confirmed project, which arrives a
@@ -53,6 +59,7 @@ function Script({ script, locked, onTyping }: { script: string; locked: boolean;
   const [draft, setDraft] = useState<string | null>(null);
   const pending = useRef<{ text: string; key: string; timer: ReturnType<typeof setTimeout> } | null>(null);
   const key = useRef('');
+  const height = useWordsHeight();
   const flush = () => {
     if (!pending.current) return;
     const { text, key, timer } = pending.current;
@@ -87,7 +94,7 @@ function Script({ script, locked, onTyping }: { script: string; locked: boolean;
         onTyping(false);
       }}
       selectionColor={color.accent}
-      style={[styles.words, styles.field, locked && styles.off]}
+      style={[{ height }, styles.field, locked && styles.off]}
     />
   );
 }
@@ -121,6 +128,7 @@ export function VoiceoverTool({ project }: { project: Project }) {
   const stopping = phase === 'stopping';
   const script = project.script ?? '';
   const beside = useContext(ScriptBeside);
+  const height = useWordsHeight();
 
   const detail = recording ? timecode(recordedUs) : phase === 'countdown' ? timecode(startUs) : (microphone ?? undefined);
   const footer =
@@ -176,7 +184,7 @@ export function VoiceoverTool({ project }: { project: Project }) {
           <Meter />
         ))}
       {reading && beside ? null : reading ? (
-        <ScrollView style={styles.words} contentContainerStyle={styles.readInside} accessibilityLabel="Script">
+        <ScrollView style={[styles.words, { height }]} contentContainerStyle={styles.readInside} accessibilityLabel="Script">
           <Text style={[styles.read, !script && styles.empty]}>{script || NO_SCRIPT}</Text>
         </ScrollView>
       ) : (
@@ -229,6 +237,9 @@ export function RecordingClip({ playhead, bottom, pxPerSecond }: { playhead: num
 }
 
 const WORDS = 116;
+const LEAST_WORDS = 44;
+/** The head, the meter and Record around the script. */
+const AROUND_WORDS = 166;
 /** The lanes and the row with Play under the video with the phone held sideways, where the panel stands beside it. */
 const SIDE_LANES = 172;
 
@@ -240,7 +251,7 @@ const styles = StyleSheet.create({
   advice: { height: 18, flexDirection: 'row', alignItems: 'center', gap: 6 },
   adviceText: { flexShrink: 1, color: color.fg, fontFamily: font.regular, fontSize: 13, lineHeight: 18 },
   error: { minHeight: 30, flexDirection: 'row', alignItems: 'center', gap: 6 },
-  words: { height: WORDS, flexGrow: 0 },
+  words: { flexGrow: 0 },
   field: {
     ...field.box,
     paddingHorizontal: 12,
