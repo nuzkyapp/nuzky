@@ -299,7 +299,8 @@ async function download(version: string, back: string | null) {
   });
 }
 
-const leftAlone = () =>
+/** The person is in Nuzky, with nothing playing and no dialog or menu open. */
+export const leftAlone = () =>
   document.hasFocus() && !useEditor.getState().playing && !useSounds.getState().preview && !document.querySelector("dialog[open], [aria-modal='true'], [role=menu]");
 
 /** Saves the project, installs the downloaded update and restarts; work that started meanwhile postpones the restart. */

@@ -96,6 +96,8 @@ function ToastItem({ toast: t, narrow, small, open, paused, hidden, rest, dismis
         <AlertTriangle size={18} className="shrink-0 text-warn" />
       ) : t.kind === "success" ? (
         <CheckCircle2 size={18} className="shrink-0 text-ok" />
+      ) : t.icon ? (
+        <t.icon size={18} className="shrink-0 text-muted" />
       ) : (
         <Info size={18} className="shrink-0 text-muted" />
       )}

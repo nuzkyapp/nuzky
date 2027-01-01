@@ -1,3 +1,4 @@
+import type { LucideIcon } from "lucide-react";
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
 import { api, errorText, plainError } from "./api";
@@ -27,6 +28,8 @@ export interface Toast {
   id: number;
   /** Errors and warnings stay until dismissed; info and success close by themselves unless `sticky`. */
   kind: "info" | "success" | "warning" | "error";
+  /** In place of the kind's own icon. */
+  icon?: LucideIcon;
   text: string;
   /** A second, quieter line: what stays as it is, or what comes next. */
   detail?: string;
