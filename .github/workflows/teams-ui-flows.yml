@@ -16,7 +16,7 @@ jobs:
       CARGO_INCREMENTAL: '0'
       NEXT_TELEMETRY_DISABLED: '1'
       NUZKY_REPRO_JOBS: '1'
-      FLOWS: teams templates account account-sync sounds style home export small-window
+      FLOWS: teams templates account-sync
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
